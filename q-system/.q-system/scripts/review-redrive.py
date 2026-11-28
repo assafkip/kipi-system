@@ -896,7 +896,7 @@ def escalate(path, cand):
     sys.stderr.write(
         "review-redrive: %s PR #%s still has %s failing after the machine tier "
         "(one %s at %s; the reviewer's record reads %s). cap-ladder.py takes it "
-        "at its next nightly run. %s\n"
+        "at its next run (every 2h). %s\n"
         % (cand["issue"], cand["pr"], (", ".join(cand["slots"]) or "(never posted)"), cand["action"],
            (cand["head_sha"] or "an unknown head")[:8], cand["reason"],
            cand["url"]))

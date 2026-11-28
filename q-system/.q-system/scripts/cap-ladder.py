@@ -1326,6 +1326,19 @@ def run_logged(argv: list, log: Path, env: dict, timeout: int = 2700) -> int:
 DELTA_TRIES = 3                       # failed delta-review runs before the PR takes its rung
 
 
+def mark_handled(state: dict, issue: str, row: dict, sigs: list, **fields) -> None:
+    """The one writer of the 20 h handled memory that main() reads before climb().
+
+    Every return that spent work on these caps (an RCA, a comment, a review)
+    stamps through here, the retries included. PR #906 review: the three rung
+    1-3 retry returns came after rca() and never stamped, so with StartInterval
+    7200 a stuck ticket got twelve Fable RCA sessions and twelve permanent
+    Linear RCA comments a day instead of one (ASK-5849).
+    """
+    row.update(last_at=now().isoformat(), handled=sigs, **fields)
+    state[issue] = row
+
+
 def delta_review(issue: str, sigs: list, pr: dict, slug: str, row: dict, state: dict,
                  apply: bool, tgts: list, report: list) -> str | None:
     """The approved-then-moved rung (ASK-5788): ONE review of the delta since the
@@ -1356,8 +1369,7 @@ def delta_review(issue: str, sigs: list, pr: dict, slug: str, row: dict, state: 
                KIPI_FLEET_API_KEYS="0")   # reviews bill the plan (ASK-4857)
     # Recorded BEFORE the run: a review that crashes is not asked again (one per PR).
     row.setdefault("delta_reviewed", {})[key] = {"head": pr.get("headRefOid", ""), "at": now().isoformat()}
-    row.update(last_at=now().isoformat(), handled=sigs)
-    state[issue] = row
+    mark_handled(state, issue, row, sigs)
     write_state(state)
     log = STATE.parent / "reviews" / f"{slug.replace('/', '_')}-pr-{pr['number']}-delta.log"
     rc = run_logged(REVIEWER + [str(pr["number"]), "--repo", path, "--issue", issue, "--post"], log, env)
@@ -1439,9 +1451,8 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
             report.append({"issue": issue, "rung": r, "decision": d["kind"], "red": True, "note": out})
             return out
         row.pop("pending_close", None)
-        row.update(rung=r, last_at=now().isoformat(), handled=sigs,
-                   decision={k: v for k, v in d.items() if k != "text"})
-        state[issue] = row
+        mark_handled(state, issue, row, sigs, rung=r,
+                     decision={k: v for k, v in d.items() if k != "text"})
         return out
 
     rca_path, _ = rca(issue, kind, why, pr, slug)
@@ -1465,15 +1476,18 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     if pr and pr["headRefName"] == branch:
         if not close_pr(slug, pr, f"Closed by {JOB}, rung {r} ({rung_name(r)}). Branch {branch} is kept; "
                                   f"the work continues on a new PR from it. Reopen this PR to undo."):
+            mark_handled(state, issue, row, sigs)
             return f"{issue}: rung {r} could not close PR #{pr['number']}; the cap stays, the next run retries"
         ok, new_pr = open_from_branch(slug, branch, pr.get("title") or issue, f"Resumes #{pr['number']}. " + body)
         if not ok:
+            mark_handled(state, issue, row, sigs)
             return f"{issue}: rung {r} closed PR #{pr['number']} but could not open its successor; the next run retries"
     elif pr:
         say(f"{issue}: PR #{pr['number']} is on lane branch {pr['headRefName']}; pr-owner.py (ASK-3962) owns lane PRs")
     else:
         ok, new_pr = open_from_branch(slug, branch, t.get("title") or issue, body)
         if not ok:
+            mark_handled(state, issue, row, sigs)
             return f"{issue}: rung {r} could not open a PR from {branch}; the cap stays, the next run retries"
     clear_caps(issue)
     run(SYNC + ["requeue", issue, "--exit", f"cap-ladder-rung-{r}",
@@ -1487,7 +1501,7 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
             + next_step_line(r))
     run(SYNC + ["progress", issue, note, "--agent", "sana"])
     # The state is written LAST: a run that dies above leaves the rung unspent.
-    row.update(rung=r, last_at=now().isoformat(), handled=sigs)
+    mark_handled(state, issue, row, sigs, rung=r)
     row["history"] = (row.get("history") or [])[-20:] + [{"rung": r, "at": now().isoformat(), "sigs": sigs,
                                                           "rca": rca_path, "new_pr": new_pr}]
     state[issue] = row
