@@ -247,5 +247,57 @@ class TestDetailAndVerdict(unittest.TestCase):
             self.assertIn("exit 0", res["reason"], (out, res))
 
 
+class TestTheChildRunsOnChiefsInterpreter(unittest.TestCase):
+    """ASK-5848. cap-ladder's launchd job runs under `bash -lc`, where path_helper puts
+    /usr/bin first, so a bare `python3` child was macOS's 3.9 and chief's `import tomllib`
+    died before any verdict printed. Every scheduled send logged "exit 1, no delivery
+    verdict from chief" for days while an interactive run delivered."""
+
+    def setUp(self):
+        self.mod = _load()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        p = mock.patch.object(self.mod, "_under_test", return_value=False)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def _venv_python(self, body):
+        d = os.path.join(self.tmp.name, ".venv", "bin")
+        os.makedirs(d)
+        path = os.path.join(d, "python3")
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\n" + body + "\n")
+        os.chmod(path, 0o755)
+        return path
+
+    def _env(self):
+        env = mock.patch.dict(os.environ, {"KIPI_CHIEF_ROOT": self.tmp.name})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("KIPI_FOUNDER_NOTIFY_CMD", None)
+        os.environ.pop("KIPI_CHIEF_PYTHON", None)
+
+    def _argv0(self):
+        seen = []
+        self._env()
+        self.mod.deliver("x", runner=lambda a, c, t: (seen.append(a), (1, ""))[1])
+        return seen[0][0]
+
+    def test_the_child_uses_chiefs_venv_when_it_has_one(self):
+        venv = self._venv_python("exit 1")
+        self.assertEqual(self._argv0(), venv)
+
+    def test_without_a_venv_the_child_is_this_interpreter_never_a_bare_python3(self):
+        self.assertEqual(self._argv0(), sys.executable)
+
+    def test_a_child_that_crashes_names_its_error_in_the_reason(self):
+        self._venv_python("echo 'Traceback (most recent call last):' >&2; "
+                          "echo \"ModuleNotFoundError: No module named 'tomllib'\" >&2; exit 1")
+        self._env()
+        res = self.mod.deliver("x", timeout=30)
+        self.assertFalse(res["delivered"], res)
+        self.assertIn("No module named 'tomllib'", res["reason"], res)
+
+
 if __name__ == "__main__":
     unittest.main()

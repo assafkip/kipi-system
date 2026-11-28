@@ -80,6 +80,7 @@ import json
 import os
 import shlex
 import subprocess
+import sys
 
 DEFAULT_CHIEF_ROOT = os.path.join(os.path.expanduser("~"), "projects", "chief")
 DEFAULT_CHAT = "chief"
@@ -227,12 +228,29 @@ def child(argv) -> int:
     return 0 if (res.get("delivered") or res.get("held") or res.get("queued")) else 1
 
 
+def _chief_python(root: str) -> str:
+    """The interpreter chief's code runs on, never a bare `python3` off PATH.
+
+    ASK-5848: cap-ladder's launchd job runs under `bash -lc`, and the login shell's
+    path_helper puts /usr/bin ahead of Homebrew, so `python3` was macOS's 3.9. chief
+    imports tomllib (3.11+), the child died before printing a verdict, and every
+    scheduled send logged "exit 1, no delivery verdict" for days while an interactive
+    run delivered. chief's own jobs run on its venv; so does this child."""
+    pinned = os.environ.get("KIPI_CHIEF_PYTHON")
+    if pinned:
+        return pinned
+    venv = os.path.join(root, ".venv", "bin", "python3")
+    if os.access(venv, os.X_OK):
+        return venv
+    return sys.executable
+
+
 def _argv(message, chat, detail, kind):
     raw = os.environ.get("KIPI_FOUNDER_NOTIFY_CMD")
     if raw:
         return shlex.split(raw) + [message], None
     root = os.environ.get("KIPI_CHIEF_ROOT") or DEFAULT_CHIEF_ROOT
-    return ["python3", "-c", _SNIPPET, os.path.abspath(__file__), chat, message, LABEL,
+    return [_chief_python(root), "-c", _SNIPPET, os.path.abspath(__file__), chat, message, LABEL,
             detail or "", kind or DEFAULT_KIND], root
 
 
@@ -265,9 +283,9 @@ def deliver(message: str, chat: str | None = None, runner=None, timeout: int = 6
     if runner is None:
         def runner(a, c, t):
             done = subprocess.run(a, cwd=c, capture_output=True, text=True, timeout=t)
-            return done.returncode, done.stdout or ""
+            return done.returncode, done.stdout or "", done.stderr or ""
     try:
-        rc, out = runner(argv, cwd, timeout)
+        rc, out, *err = runner(argv, cwd, timeout)
     except (OSError, subprocess.SubprocessError) as exc:
         return {"delivered": False, "reason": f"{type(exc).__name__}: {str(exc)[:160]}"}
     try:
@@ -294,6 +312,11 @@ def deliver(message: str, chat: str | None = None, runner=None, timeout: int = 6
     if not delivered:
         why = answer.get("reason") or (f"exit {rc}, no delivery verdict from chief" if not answer
                                        else f"exit {rc}, chief did not report a delivery")
+        # The child's last stderr line (a traceback's error) names WHY no verdict came.
+        # Discarding it hid a 3.9-vs-tomllib crash behind "no delivery verdict" (ASK-5848).
+        last = next((ln.strip() for ln in reversed((err[0] if err else "").splitlines()) if ln.strip()), "")
+        if not answer and last:
+            why = f"{why}: {last}"
         result["reason"] = str(why)[:200]
     return result
 
