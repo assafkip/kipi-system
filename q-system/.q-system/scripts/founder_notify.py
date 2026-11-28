@@ -237,7 +237,7 @@ def _chief_python(root: str) -> str:
     scheduled send logged "exit 1, no delivery verdict" for days while an interactive
     run delivered. chief's own jobs run on its venv; so does this child."""
     pinned = os.environ.get("KIPI_CHIEF_PYTHON")
-    if pinned:
+    if pinned and os.access(pinned, os.X_OK):
         return pinned
     venv = os.path.join(root, ".venv", "bin", "python3")
     if os.access(venv, os.X_OK):
@@ -272,7 +272,8 @@ def deliver(message: str, chat: str | None = None, runner=None, timeout: int = 6
     purpose: a refusal that read as a delivery would let a suite satisfy a delivery
     assertion without a message existing.
 
-    `runner` is the injectable subprocess seam (argv, cwd, timeout) -> (rc, stdout).
+    `runner` is the injectable subprocess seam (argv, cwd, timeout) -> (rc, stdout)
+    or (rc, stdout, stderr). Only the 3-tuple lets a crashed child name its error.
     `kind` names the message in the fallback line ("Morning brief").
     """
     if _under_test():

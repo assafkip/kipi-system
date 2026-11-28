@@ -287,6 +287,12 @@ class TestTheChildRunsOnChiefsInterpreter(unittest.TestCase):
         venv = self._venv_python("exit 1")
         self.assertEqual(self._argv0(), venv)
 
+    def test_a_stale_pinned_python_loses_to_chiefs_venv(self):
+        venv = self._venv_python("exit 1")
+        self._env()
+        os.environ["KIPI_CHIEF_PYTHON"] = os.path.join(self.tmp.name, "gone", "python3")
+        self.assertEqual(self.mod._chief_python(self.tmp.name), venv)
+
     def test_without_a_venv_the_child_is_this_interpreter_never_a_bare_python3(self):
         self.assertEqual(self._argv0(), sys.executable)
 
