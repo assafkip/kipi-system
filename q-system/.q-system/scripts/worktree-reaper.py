@@ -45,6 +45,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -488,11 +489,117 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
             "pr_lookup_failed": lookup_failed}
 
 
+# ASK-5858 SCAR, 2026-11-27/28: an agent's capability-gate load test left 9
+# busy loops (see HOG_LOOP) running 18h27m with ppid 1 (load 280 on 10 cores,
+# a 120s test took 343s). They ignored TERM. This job already runs daily, so the
+# hog sweep lives here and builds no new job. A load test must end with
+# `trap 'kill $HOGS' EXIT`; this sweep is the backstop when it does not.
+HOG_LOOP = "while :; do :; done"
+SNAPSHOT_DIR = "/shell-snapshots/"
+SNAPSHOT_MIN_AGE_S = 2 * 3600
+SNAPSHOT_MIN_CPU = 30.0
+# Never killed, whatever else matches: the fleet's own long jobs. First word only
+# for claude/codex, because ~/.claude/shell-snapshots holds ".claude" in the very
+# path the snapshot rule targets.
+PROTECTED_EXE = {"claude", "codex"}
+PROTECTED_ANY = re.compile(r"kipi-dispatch|linear-worker")
+
+
+def _etime_s(txt: str) -> int:
+    """ps etime [[dd-]hh:]mm:ss -> seconds."""
+    days, _, rest = txt.rpartition("-")
+    parts = [int(x) for x in rest.split(":")]
+    while len(parts) < 3:
+        parts.insert(0, 0)
+    return int(days or 0) * 86400 + parts[0] * 3600 + parts[1] * 60 + parts[2]
+
+
+def process_list() -> list[dict] | None:
+    try:
+        out = subprocess.run(["ps", "-axo", "pid=,ppid=,etime=,%cpu=,command="],
+                             capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if out.returncode != 0:
+        return None
+    rows = []
+    for line in out.stdout.splitlines():
+        f = line.split(None, 4)
+        if len(f) < 5:
+            continue
+        try:
+            rows.append({"pid": int(f[0]), "ppid": int(f[1]), "age_s": _etime_s(f[2]),
+                         "cpu": float(f[3]), "command": f[4]})
+        except ValueError:
+            continue
+    return rows
+
+
+def hog_verdict(p: dict) -> str | None:
+    """Why this process is a hog, or None. Pure: the one decision point."""
+    cmd = p["command"]
+    words = cmd.split()
+    first = os.path.basename(words[0]) if words else ""
+    if first in PROTECTED_EXE or PROTECTED_ANY.search(cmd):
+        return None
+    if p["ppid"] == 1 and HOG_LOOP in cmd:
+        return "orphaned busy loop"
+    if (SNAPSHOT_DIR in cmd and p["age_s"] > SNAPSHOT_MIN_AGE_S
+            and p["cpu"] > SNAPSHOT_MIN_CPU):
+        return "agent-shell snapshot over 2h at over 30% CPU"
+    return None
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def reap_hogs(apply: bool, procs: list[dict] | None = None,
+              kill=os.kill, alive=_alive, wait_s: float = 3.0) -> list[dict]:
+    """TERM, then KILL after wait_s, each hog. Logs pid, age and command."""
+    procs = process_list() if procs is None else procs
+    if procs is None:
+        print("worktree-reaper: could not list processes; no hog sweep")
+        return []
+    me = {os.getpid(), os.getppid()}   # never ourselves, whatever our argv says
+    hits = []
+    for p in procs:
+        why = hog_verdict(p)
+        if why is None or p["pid"] in me:
+            continue
+        print(f"hog: pid={p['pid']} age={p['age_s'] // 60}m cpu={p['cpu']} "
+              f"({why}, {'killing' if apply else 'dry run'}) {p['command'][:160]}")
+        hits.append(p)
+        if not apply:
+            continue
+        try:
+            kill(p["pid"], signal.SIGTERM)
+            deadline = time.time() + wait_s
+            while alive(p["pid"]) and time.time() < deadline:
+                time.sleep(0.1)
+            if alive(p["pid"]):
+                kill(p["pid"], signal.SIGKILL)
+                print(f"hog: pid={p['pid']} ignored TERM, sent KILL")
+        except ProcessLookupError:
+            pass
+        except OSError as exc:
+            print(f"hog: pid={p['pid']} not killed ({exc})")
+    print(f"worktree-reaper: hogs={len(hits)} apply={apply}")
+    return hits
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--apply", action="store_true", help="remove (default: dry run)")
     ap.add_argument("--config", help="path to worktree-reaper.json")
     args = ap.parse_args(argv)
+    reap_hogs(args.apply)
     result = run(load_config(args.config), args.apply)
     return 1 if result["failed"] else 0
 
