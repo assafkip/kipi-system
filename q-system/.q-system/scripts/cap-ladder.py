@@ -1329,8 +1329,9 @@ DELTA_TRIES = 3                       # failed delta-review runs before the PR t
 def mark_handled(state: dict, issue: str, row: dict, sigs: list, **fields) -> None:
     """The one writer of the 20 h handled memory that main() reads before climb().
 
-    Every return that spent work on these caps (an RCA, a comment, a review)
-    stamps through here, the retries included. PR #906 review: the three rung
+    Every stamp of last_at goes through here: the rung and decision successes,
+    the delta review, and the rung 1-3 retry returns. The rung 4+ retry returns
+    do not stamp yet (PR #928 review, captured). PR #906 review: the three rung
     1-3 retry returns came after rca() and never stamped, so with StartInterval
     7200 a stuck ticket got twelve Fable RCA sessions and twelve permanent
     Linear RCA comments a day instead of one (ASK-5849).
@@ -1477,18 +1478,18 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
         if not close_pr(slug, pr, f"Closed by {JOB}, rung {r} ({rung_name(r)}). Branch {branch} is kept; "
                                   f"the work continues on a new PR from it. Reopen this PR to undo."):
             mark_handled(state, issue, row, sigs)
-            return f"{issue}: rung {r} could not close PR #{pr['number']}; the cap stays, the next run retries"
+            return f"{issue}: rung {r} could not close PR #{pr['number']}; the cap stays, a run after 20h retries"
         ok, new_pr = open_from_branch(slug, branch, pr.get("title") or issue, f"Resumes #{pr['number']}. " + body)
         if not ok:
             mark_handled(state, issue, row, sigs)
-            return f"{issue}: rung {r} closed PR #{pr['number']} but could not open its successor; the next run retries"
+            return f"{issue}: rung {r} closed PR #{pr['number']} but could not open its successor; a run after 20h retries"
     elif pr:
         say(f"{issue}: PR #{pr['number']} is on lane branch {pr['headRefName']}; pr-owner.py (ASK-3962) owns lane PRs")
     else:
         ok, new_pr = open_from_branch(slug, branch, t.get("title") or issue, body)
         if not ok:
             mark_handled(state, issue, row, sigs)
-            return f"{issue}: rung {r} could not open a PR from {branch}; the cap stays, the next run retries"
+            return f"{issue}: rung {r} could not open a PR from {branch}; the cap stays, a run after 20h retries"
     clear_caps(issue)
     run(SYNC + ["requeue", issue, "--exit", f"cap-ladder-rung-{r}",
                 "--why", f"{why}; rung {r} ({rung_name(r)}); RCA {rca_path or 'none'}", "--agent", "sana"])
@@ -1623,6 +1624,8 @@ def main(argv=None) -> int:
             # here a night later means a clear failed, and acting again recovers it.
             if (set(sigs) <= set(row.get("handled") or []) and row.get("last_at")
                     and now() - datetime.fromisoformat(row["last_at"]) < timedelta(hours=20)):
+                if args.issue:   # the one-issue run says why it did nothing (PR #928 review, minor 3)
+                    say(f"{issue}: handled at {row['last_at']}; this cap waits 20h from then")
                 continue
             t = ticket(issue)
             if t is None:
