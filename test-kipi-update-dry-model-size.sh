@@ -142,7 +142,7 @@ LOG2="$T/a/run-refuse.log"
 # Exactly the floor: any estimate above 0 KB must refuse.
 KIPI_DRY_MODEL_FREE_KB=$((5 * 1024 * 1024)) \
   /bin/bash "$T/a/skeleton/kipi-update.sh" --dry-run --only fake > "$LOG2" 2>&1
-if grep -q "ERROR: dry-run model refused: model needs .* the 5 GB floor" "$LOG2"; then
+if grep -q "ERROR: dry-run model refused: model needs .*the 5 GB floor" "$LOG2"; then
   pass "fake free space refuses with a named reason"
 else
   fail "fake free space did not refuse with the named reason"
