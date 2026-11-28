@@ -50,6 +50,11 @@ def _blob(path, kib):
     path.write_bytes(b'\0' * kib * 1024)
 
 
+def CONTENT_GB(kib):
+    """`kib` KiB of written content, in the decimal GB disk_report reports."""
+    return kib * 1024 / 1e9
+
+
 def test_container_gap_is_unknown_not_purgeable():
     assert report.volume_space()[3] is None
     assert report.purgeable_note() == ''
@@ -226,7 +231,12 @@ def test_untraversable_directory_detail_is_incomplete(tmp_path, real_du):
     finally:
         d.chmod(0o755)
     assert complete is False
-    assert gb == 0.0 or gb is None
+    # PLATFORM-INDEPENDENT INVARIANT, and the reason this is not `== 0.0`.
+    # The first revision asserted the BSD number and went red on CI: GNU du on
+    # ext4 charges the directory's own 4 KiB block here (4.096e-06 GB) where BSD
+    # du prints a bare 0. Neither number is the 900 KiB inside, which is the
+    # whole defect, so that is what gets asserted.
+    assert gb is None or gb < CONTENT_GB(900) / 2
 
 
 def test_partial_total_keeps_its_number_and_is_marked_incomplete(tmp_path, real_du):
@@ -247,17 +257,25 @@ def test_partial_total_keeps_its_number_and_is_marked_incomplete(tmp_path, real_
     assert 0 < part_gb < whole_gb
 
 
-def test_size_gb_detail_reports_unknown_for_an_unreadable_root(tmp_path, real_du):
-    """No number at all is a different answer from a partial one."""
+def test_size_gb_detail_reports_no_usable_size_for_an_unreadable_root(tmp_path, real_du):
+    """A root du cannot enter yields no usable size, however the OS says so.
+
+    BSD du prints nothing (so the parse fails and gb is None); GNU du prints the
+    directory's own block. Both exit 1, so `complete` is the portable signal and
+    the number is never the 200 KiB inside. Asserting `gb is None` here is a
+    BSD-only assertion and went red on CI once already.
+    """
     locked = tmp_path / 'locked'
     _blob(locked / 'blob', 200)
     locked.chmod(0o000)
     try:
         gb, complete = report.size_gb_detail(str(locked))
+        strict = report.size_gb(str(locked))
     finally:
         locked.chmod(0o755)
-    assert gb is None
     assert complete is False
+    assert gb is None or gb < CONTENT_GB(200) / 2
+    assert strict is None
 
 
 def test_measure_rows_carry_the_completeness_flag(tmp_path, real_du):
