@@ -1806,7 +1806,7 @@ print("; ".join(h["id"] + " (" + h["why"] + ")" for h in json.load(sys.stdin).ge
 [ "$REG_OK" = "False" ] && say "worker: WARNING instance-registry.json could not be read, so reachability is UNKNOWN this run and every out-of-repo issue is reported as a routine skip"
 [ "${DEFERRED:-0}" != "0" ] && say "worker: $DEFERRED issue(s) held at needs-scope (refused as unexecutable; the DoR drafter re-scopes them)"
 STEP0_HELD="$(printf '%s' "$PICKED" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d.get("step0_already_built",0), " ".join(d.get("step0_already_built_ids",[])))' 2>/dev/null)"
-[ "${STEP0_HELD%% *}" != "0" ] && [ -n "$STEP0_HELD" ] && say "worker: ${STEP0_HELD%% *} issue(s) held at step0:already-built (the file exists; cap-ladder.py's nightly sweep drops the label once step 0 no longer stops it:${STEP0_HELD#* })"
+[ "${STEP0_HELD%% *}" != "0" ] && [ -n "$STEP0_HELD" ] && say "worker: ${STEP0_HELD%% *} issue(s) held at step0:already-built (the file exists; cap-ladder.py's 2h sweep drops the label once step 0 no longer stops it:${STEP0_HELD#* })"
 
 # THE FOUNDER QUEUE IS AN ERROR PATH (ASK-353). Directive 2026-08-03: "nothing
 # should be on me". The archived PRD called owner:assaf the designed destination
@@ -3087,7 +3087,7 @@ while IFS= read -r ISSUE; do
     # The words "is STUCK after" stay: linear-alert-triage.py's worker-stuck shape
     # reads them to close the old alert tickets this branch used to file. ASK-4014
     # retires that shape once its file is free (PR #657).
-    say "skip $ISSUE: $ISSUE is STUCK after $N/$MAX_ATTEMPTS attempts. Last reason: $STUCK_WHY. cap-ladder.py takes this cap at its next nightly run (ASK-3824)."
+    say "skip $ISSUE: $ISSUE is STUCK after $N/$MAX_ATTEMPTS attempts. Last reason: $STUCK_WHY. cap-ladder.py takes this cap at its next run (every 2h) (ASK-3824)."
     # THE CAP HANDS OFF TO THE LADDER, IT DOES NOT PAGE (ASK-3824). This used to
     # write "Human action needed" and page, and nothing read either: the issue
     # was skipped here every tick, forever. cap-ladder.py reads the attempt count
@@ -3098,7 +3098,7 @@ while IFS= read -r ISSUE; do
       python3 "$SYNC" progress "$ISSUE" \
         "**Capped after $N/$MAX_ATTEMPTS attempts.** Last recorded reason: $STUCK_WHY
 
-**Next:** cap-ladder.py (com.kipi.cap-ladder, nightly 04:40) takes this cap: a fresh RCA of the full packet, then the work continues. A second cap runs on the other runner, a third re-scopes the Definition of Ready, and the fourth ends in one recorded decision: split, close, or blocked on an owned blocker, which re-enters only when that blocker or the code moves." \
+**Next:** cap-ladder.py (com.kipi.cap-ladder, every 2h) takes this cap: a fresh RCA of the full packet, then the work continues. A second cap runs on the other runner, a third re-scopes the Definition of Ready, and the fourth ends in one recorded decision: split, close, or blocked on an owned blocker, which re-enters only when that blocker or the code moves." \
         --agent sana >/dev/null 2>&1 || true
     fi
     # Only when the picker saw it started: this skip fires on every tick, and a
@@ -3350,12 +3350,12 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
       # permanent Linear comment on every round.
       CR="$(conflict_rounds_for "$ISSUE")"
       if [ "$CR" -ge "$MAX_CONFLICT_ROUNDS" ]; then
-        say "skip $ISSUE: PR #$EXISTING_PR is '$PR_VERDICT' but $MERGE_STATE after $CR/$MAX_CONFLICT_ROUNDS conflict round(s) -- cap-ladder.py takes this cap at its next nightly run (ASK-3824)."
+        say "skip $ISSUE: PR #$EXISTING_PR is '$PR_VERDICT' but $MERGE_STATE after $CR/$MAX_CONFLICT_ROUNDS conflict round(s) -- cap-ladder.py takes this cap at its next run (every 2h) (ASK-3824)."
         # conflict_paged is what cap-ladder.py reads, so the claim stays; the page
         # it used to gate went to nobody and is now one comment naming the ladder.
         if page_once "$ISSUE" conflict_paged; then
           python3 "$SYNC" progress "$ISSUE" \
-            "PR #$EXISTING_PR is approved but still $MERGE_STATE after $MAX_CONFLICT_ROUNDS rebase round(s). **Next:** cap-ladder.py (com.kipi.cap-ladder, nightly 04:40) takes this cap: a fresh RCA, then the work continues on a new PR from the same branch." \
+            "PR #$EXISTING_PR is approved but still $MERGE_STATE after $MAX_CONFLICT_ROUNDS rebase round(s). **Next:** cap-ladder.py (com.kipi.cap-ladder, every 2h) takes this cap: a fresh RCA, then the work continues on a new PR from the same branch." \
             --agent sana >/dev/null 2>&1 || true
         fi
         [ "$PICK_STATE" = "started" ] && requeue_issue "$ISSUE" cap "PR #$EXISTING_PR still $MERGE_STATE after $CR of $MAX_CONFLICT_ROUNDS rebase rounds"
@@ -3934,7 +3934,7 @@ Anything real you find and are not fixing: capture it, never just mention it:
       "Worker run FAILED (attempt $N2 of $MAX_ATTEMPTS, rc=$rc). Log: ~/.config/kipi/linear-worker.log" \
       --agent "$AGENT" >/dev/null 2>&1 || true
     if [ "$N2" -ge "$MAX_ATTEMPTS" ]; then
-      say "$ISSUE: stuck after $MAX_ATTEMPTS attempts; cap-ladder.py takes this cap at its next nightly run (ASK-3824)"
+      say "$ISSUE: stuck after $MAX_ATTEMPTS attempts; cap-ladder.py takes this cap at its next run (every 2h) (ASK-3824)"
       requeue_issue "$ISSUE" cap "claude run failed rc=$rc, attempt $N2 of $MAX_ATTEMPTS"
     else
       requeue_issue "$ISSUE" fail "claude run failed rc=$rc, attempt $N2 of $MAX_ATTEMPTS"

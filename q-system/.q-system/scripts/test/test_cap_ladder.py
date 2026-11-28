@@ -1091,6 +1091,86 @@ def held_stays_quiet(script: Path) -> bool:
         td.cleanup()
 
 
+# The three rung 1-3 returns that leave the cap for the next run (ASK-5849).
+# Each one comes AFTER rca() spent a Fable session and posted a Linear comment.
+# PR #906 moved the ladder to every 2 h, and none of them stamped last_at, so a
+# stuck ticket paid for twelve RCAs a day instead of one.
+RETRY_PATHS = {
+    "close fails": {"close_fails": True},
+    "successor fails": {"create_fails": True},
+    "no PR, open fails": {"create_fails": True, "o/r": []},
+}
+
+
+def retry_stamps(script: Path = LADDER, only: str = "") -> dict:
+    """{path: (stamped, quiet_within_20h, retried_after_20h)} for each retry return."""
+    out = {}
+    for name, faults in RETRY_PATHS.items():
+        if only and name != only:
+            continue
+        with tempfile.TemporaryDirectory() as td:
+            env = make_world(Path(td))
+            world(env, **faults)
+            led(env, "record-capout", "ASK-1", "hit the 3-round cap on PR #10")
+            first = ladder(env, "--apply", script=script)
+            state = json.loads(Path(env["CAP_LADDER_STATE"]).read_text()) if Path(env["CAP_LADDER_STATE"]).exists() else {}
+            row = state.get("ASK-1") or {}
+            stamped = (row.get("last_at") == env["CAP_LADDER_NOW"] and bool(row.get("handled"))
+                       and int(row.get("rung", 0)) == 0 and "retries" in first)
+            rep = Path(env["CAP_LADDER_REPORT"])
+            rows = json.loads(rep.read_text()) if rep.exists() else {}
+            rows = rows.get("rows", rows) if isinstance(rows, dict) else rows
+            out[name + " report"] = any(isinstance(x, dict) and x.get("decision") == "RETRY" and x.get("red")
+                                        for x in (rows if isinstance(rows, list) else []))
+            reset(env)
+            env["CAP_LADDER_NOW"] = "2026-11-09T06:40:00+00:00"     # the next 2 h run
+            ladder(env, "--apply", script=script)
+            quiet = not log(env, "fable") and not log(env, "sync") and not writes(env)
+            reset(env)
+            env["CAP_LADDER_NOW"] = "2026-11-10T01:00:00+00:00"     # 20 h 20 m later
+            ladder(env, "--apply", script=script)
+            retried = any(c[:2] == ["--kind", "rca"] for c in log(env, "fable"))
+            out[name] = (stamped, quiet, retried)
+    return out
+
+
+def case_retry_stamp() -> None:
+    res = retry_stamps()
+    for name in RETRY_PATHS:
+        check(f"retry ({name}): the run's report carries a red RETRY row", res.pop(name + " report", False))
+    for name, (stamped, quiet, retried) in res.items():
+        check(f"retry ({name}): the run stamps last_at and handled, rung unspent", stamped)
+        check(f"retry ({name}): a run 2 h later spends no RCA and writes nothing", quiet)
+        check(f"retry ({name}): past 20 h the cap is retried, not skipped forever", retried)
+    # One mutant per retry return: drop that path's stamp and its case must go red.
+    anchors = {"close fails": "rung {r} could not close PR #", "successor fails": "rung {r} closed PR #",
+               "no PR, open fails": "rung {r} could not open a PR from"}
+    src = LADDER.read_text()
+    stamp = "mark_handled(state, issue, row, sigs)\n"
+
+    def copy_run(text: str, name: str) -> tuple:
+        # The copy keeps the repo layout: rung 0 loads ticket_step0.py from beside
+        # the ladder, and that reads improve_ground.py from the repo root.
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td) / "q-system/.q-system/scripts"
+            d.mkdir(parents=True)
+            (d / "cap-ladder.py").write_text(text)
+            for f in ("attempts-ledger.py", "linear-sync.py", "ticket_step0.py"):
+                shutil.copy(SCRIPTS / f, d / f)
+            (Path(td) / "plugins").symlink_to(SCRIPTS.parent.parent.parent / "plugins")
+            return retry_stamps(d / "cap-ladder.py", only=name)[name]
+
+    control = copy_run(src, "close fails")
+    check("mutant control: an unmutated copy is green on the same setup", control[:2] == (True, True), control)
+    for name, anchor in anchors.items():
+        i = src.index(anchor)
+        j = src.rindex(stamp, 0, i)
+        mut = src[:j] + "pass\n" + src[j + len(stamp):]
+        stamped, quiet, _ = copy_run(mut, name)
+        check(f"mutant ({name}): dropping that one stamp turns its case red",
+              i - j < 200 and not stamped and not quiet, (i - j, stamped, quiet))
+
+
 def case_mutant() -> None:
     with tempfile.TemporaryDirectory() as td:
         mut = Path(td) / "cap-ladder.py"

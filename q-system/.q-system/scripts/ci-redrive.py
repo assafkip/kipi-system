@@ -765,7 +765,7 @@ def claim_unless_capped(path, issue, flag, who, pr=""):
         sys.stderr.write(
             "%s: %s%s -- converge already gave up on this issue (%s). NOT "
             "dispatching, and the attempt is NOT spent. cap-ladder.py clears it at "
-            "its next nightly run (the same clear by hand: %s)\n"
+            "a later run (every 2h; one it already tried waits 20h) (the same clear by hand: %s)\n"
             % (who, issue, (" PR #%s" % pr) if pr else "",
                capout(path, issue) or "no reason recorded",
                CAPOUT_CLEAR % (path, issue)))
