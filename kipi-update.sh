@@ -929,6 +929,98 @@ model_rsync_excludes() {
   done
 }
 
+# LARGE FILES ARE CLONED, NOT BYTE-COPIED (ASK-5898). Scar 2026-11-28:
+# one client instance is 20 GB, 14.8 GB of it in 2,746 files over 1 MB (case
+# evidence captures), plus a 2.4 GB .git. The model byte-copied all of it, took
+# the disk from 9 GB free to 0.6 GB, rsync died with "No space left on device",
+# and a review in another lane hit the 5 GB worktree floor while the disk was
+# full. Leaving untracked bulk out would change what the model's git and its
+# digest see, so MODELED_FINAL_TREE could drift; an APFS clone keeps the model
+# byte-identical at near-zero disk cost and a write into it never reaches the
+# source (copy-on-write, unlike a hardlink, which the sync's writes would follow
+# straight into production). Off APFS, or across volumes, cp falls back to a byte
+# copy, so the preflight below counts those bytes instead of pretending.
+MODEL_CLONE_MIN_BYTES=1048576
+# The same 5 GB the worktree floor (refuse_worktree_below_gb) holds: the model
+# must never be the thing that pushes another lane under it.
+MODEL_FREE_FLOOR_KB=$((5 * 1024 * 1024))
+# GNU cp has no -c, so the clone flag exists on Darwin only (CI runs Ubuntu).
+MODEL_CP_CLONE=()
+if [ "$(uname -s)" = "Darwin" ]; then MODEL_CP_CLONE=(-c); fi
+
+# 0 when a cp -c from $1 into $2 is a real clone: macOS, same device, APFS.
+model_can_clone() {
+  [ "$(uname -s)" = "Darwin" ] || return 1
+  [ "$(stat -f %d "$1" 2>/dev/null)" = "$(stat -f %d "$2" 2>/dev/null)" ] || return 1  # portability-lint-skip: Darwin-only branch, uname checked above
+  [ -n "$(df -T apfs "$2" 2>/dev/null | tail -n +2)" ]
+}
+
+# One listing pass over what the model rsync would copy, with the same
+# MODEL_EXCLUDES, so the estimate and the copy cannot disagree about the tree.
+# Sets MODEL_SMALL_KB (byte-copied by rsync), MODEL_LARGE_KB and
+# MODEL_LARGE_COUNT (handed to cp -c), and writes the large names to $2/large-files.
+model_plan_copy() {
+  local src="$1" scratch="$2" plan
+  mkdir -p "$scratch/plan-empty" || return 1
+  rsync -a -n --out-format='%l %n' "${MODEL_EXCLUDES[@]}" "$src/" \
+    "$scratch/plan-empty/" > "$scratch/plan-list" || return 1
+  : > "$scratch/large-files" || return 1
+  plan="$(awk -v t="$MODEL_CLONE_MIN_BYTES" -v out="$scratch/large-files" '
+    { size = $1 + 0; name = substr($0, index($0, " ") + 1)
+      if (name ~ /\/$/) next
+      if (size > t) { large += size; n++; print name > out } else small += size }
+    END { printf "%d %d %d\n", (small + 1023) / 1024, (large + 1023) / 1024, n }
+  ' "$scratch/plan-list")" || return 1
+  read -r MODEL_SMALL_KB MODEL_LARGE_KB MODEL_LARGE_COUNT <<< "$plan"
+}
+
+# Copy $1 into $2 the way the model needs: rsync for small files, a clone for
+# the large ones model_plan_copy listed in $3. Prints the bytes rsync really
+# wrote, so the "byte-copied" line is measured, not restated from the plan.
+model_copy_tree() {
+  local src="$1" dst="$2" large="$3" rel copied cloned=0
+  rsync -a --delete --max-size="$MODEL_CLONE_MIN_BYTES" --out-format='%l %n' \
+    "${MODEL_EXCLUDES[@]}" "$src/" "$dst/" > "$dst.copied" || return 1
+  copied="$(awk '{ n = substr($0, index($0, " ") + 1); if (n !~ /\/$/) s += $1 }
+    END { printf "%d", (s + 1023) / 1024 }' "$dst.copied")"
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    # Only regular files: rsync already carried links and anything else.
+    [ -f "$src/$rel" ] && [ ! -L "$src/$rel" ] || continue
+    cloned=$((cloned + 1))
+    mkdir -p "$(dirname "$dst/$rel")" || return 1
+    # Clone to a side name, then rename: cp -c onto an existing checked-out file
+    # would write its bytes into that file instead of cloning.
+    cp ${MODEL_CP_CLONE[@]+"${MODEL_CP_CLONE[@]}"} -p "$src/$rel" "$dst/$rel.kipi-clone" || return 1
+    mv -f "$dst/$rel.kipi-clone" "$dst/$rel" || return 1
+  done < "$large"
+  # A name the line-based list could not carry (a newline in it) would be left
+  # out of the model silently and read as a deletion. Fail loudly instead.
+  if [ "$cloned" != "$MODEL_LARGE_COUNT" ]; then
+    echo "  dry-run model: cloned $cloned of $MODEL_LARGE_COUNT large file(s); a file name the list cannot carry" >&2
+    return 1
+  fi
+  echo "  dry-run model: byte-copied ${copied} KB, cloned $MODEL_LARGE_COUNT file(s) over 1 MB ($MODEL_LARGE_KB KB)"
+}
+
+# Refuse BEFORE copying when the model would push free space under the floor.
+# $1 source tree, $2 scratch root, $3 extra KB the .git copy will byte-write.
+# KIPI_DRY_MODEL_FREE_KB stands in for df in the fixture test only.
+model_space_preflight() {
+  local src="$1" scratch="$2" git_kb="$3" need free
+  need=$((MODEL_SMALL_KB + git_kb))
+  model_can_clone "$src" "$scratch" || need=$((need + MODEL_LARGE_KB))
+  free="${KIPI_DRY_MODEL_FREE_KB:-$(df -k "$scratch" 2>/dev/null | awk 'NR == 2 { print $4 }')}"
+  case "$free" in ''|*[!0-9]*)
+    MODEL_SPACE_REASON="could not measure free disk space under $scratch"; return 1 ;;
+  esac
+  echo "  dry-run model: needs ~${need} KB of disk, ${free} KB free, floor ${MODEL_FREE_FLOOR_KB} KB"
+  if [ $((need + MODEL_FREE_FLOOR_KB)) -gt "$free" ]; then
+    MODEL_SPACE_REASON="model needs ~${need} KB but only ${free} KB is free and ${MODEL_FREE_FLOOR_KB} KB must stay free (the 5 GB floor); refusing instead of filling the disk"
+    return 1
+  fi
+}
+
 timing_mark skeleton-preflights-begin
 echo "=== Kipi System Update ==="
 echo "Remote: $SKELETON_REMOTE"
@@ -2897,11 +2989,27 @@ PY
     fi
     ORIGINAL_BRANCH="$(git -C "$path" symbolic-ref --short -q HEAD || true)"
     MODEL_SETUP_FAILED=0
+    # What the .git copy byte-writes: nothing when cp -a -c clones it, the whole
+    # directory otherwise, and (an upper bound) the object store on the fetch path.
+    MODEL_GIT_KB=0
+    if [ -d "$path/.git" ]; then
+      model_can_clone "$path" "$DRY_MODEL_ROOT" ||
+        MODEL_GIT_KB="$(du -sk "$path/.git" 2>/dev/null | awk '{ print $1 }')"
+    elif [ -n "$SOURCE_GIT_DIR" ]; then
+      MODEL_GIT_KB="$(du -sk "$SOURCE_GIT_DIR/objects" 2>/dev/null | awk '{ print $1 }')"
+    fi
+    if ! model_plan_copy "$path" "$DRY_MODEL_ROOT"; then
+      abandon_instance "  ERROR: could not list the tree for the dry-run model" && continue
+    fi
+    if ! model_space_preflight "$path" "$DRY_MODEL_ROOT" "${MODEL_GIT_KB:-0}"; then
+      abandon_instance "  ERROR: dry-run model refused: $MODEL_SPACE_REASON" && continue
+    fi
     if [ -d "$path/.git" ]; then
       if ! mkdir -p "$DRY_MODEL_ROOT/instance" ||
-          ! rsync -a --delete "${MODEL_EXCLUDES[@]}" "$path/" \
-            "$DRY_MODEL_ROOT/instance/" ||
-          ! cp -a "$path/.git" "$DRY_MODEL_ROOT/instance/.git"; then
+          ! model_copy_tree "$path" "$DRY_MODEL_ROOT/instance" \
+            "$DRY_MODEL_ROOT/large-files" ||
+          ! cp -a ${MODEL_CP_CLONE[@]+"${MODEL_CP_CLONE[@]}"} "$path/.git" \
+            "$DRY_MODEL_ROOT/instance/.git"; then
         MODEL_SETUP_FAILED=1
       fi
     else
@@ -2925,8 +3033,8 @@ PY
               "$DRY_MODEL_ROOT/instance/.git/config" ||
             ! git -C "$DRY_MODEL_ROOT/instance" config --local \
               core.bare false ||
-            ! rsync -a --delete "${MODEL_EXCLUDES[@]}" "$path/" \
-              "$DRY_MODEL_ROOT/instance/"; }; then
+            ! model_copy_tree "$path" "$DRY_MODEL_ROOT/instance" \
+              "$DRY_MODEL_ROOT/large-files"; }; then
         MODEL_SETUP_FAILED=1
       fi
       if [ "$MODEL_SETUP_FAILED" = "0" ] &&
