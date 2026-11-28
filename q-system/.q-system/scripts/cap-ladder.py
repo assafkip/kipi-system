@@ -1477,10 +1477,12 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     if pr and pr["headRefName"] == branch:
         if not close_pr(slug, pr, f"Closed by {JOB}, rung {r} ({rung_name(r)}). Branch {branch} is kept; "
                                   f"the work continues on a new PR from it. Reopen this PR to undo."):
+            report.append({"issue": issue, "rung": r, "decision": "RETRY", "red": True})   # PR #928 r2
             mark_handled(state, issue, row, sigs)
             return f"{issue}: rung {r} could not close PR #{pr['number']}; the cap stays, a run after 20h retries"
         ok, new_pr = open_from_branch(slug, branch, pr.get("title") or issue, f"Resumes #{pr['number']}. " + body)
         if not ok:
+            report.append({"issue": issue, "rung": r, "decision": "RETRY", "red": True})   # PR #928 r2
             mark_handled(state, issue, row, sigs)
             return f"{issue}: rung {r} closed PR #{pr['number']} but could not open its successor; a run after 20h retries"
     elif pr:
@@ -1488,6 +1490,7 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     else:
         ok, new_pr = open_from_branch(slug, branch, t.get("title") or issue, body)
         if not ok:
+            report.append({"issue": issue, "rung": r, "decision": "RETRY", "red": True})   # PR #928 r2
             mark_handled(state, issue, row, sigs)
             return f"{issue}: rung {r} could not open a PR from {branch}; the cap stays, a run after 20h retries"
     clear_caps(issue)
@@ -1648,7 +1651,7 @@ def main(argv=None) -> int:
                 report.append({"issue": issue, "rung": row.get("rung", 0), "waiting_on": held_by})
                 continue
             if live(issue, pr):
-                say(f"{issue}: a run is live on it; the ladder looks again tomorrow")
+                say(f"{issue}: a run is live on it; the ladder looks again at its next run (every 2h)")
                 continue
             if done >= args.limit:
                 say(f"{issue}: over the limit of {args.limit}; it climbs at the next run")

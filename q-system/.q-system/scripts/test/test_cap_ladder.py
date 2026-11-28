@@ -1117,6 +1117,11 @@ def retry_stamps(script: Path = LADDER, only: str = "") -> dict:
             row = state.get("ASK-1") or {}
             stamped = (row.get("last_at") == env["CAP_LADDER_NOW"] and bool(row.get("handled"))
                        and int(row.get("rung", 0)) == 0 and "retries" in first)
+            rep = Path(env["CAP_LADDER_REPORT"])
+            rows = json.loads(rep.read_text()) if rep.exists() else {}
+            rows = rows.get("rows", rows) if isinstance(rows, dict) else rows
+            out[name + " report"] = any(isinstance(x, dict) and x.get("decision") == "RETRY" and x.get("red")
+                                        for x in (rows if isinstance(rows, list) else []))
             reset(env)
             env["CAP_LADDER_NOW"] = "2026-11-09T06:40:00+00:00"     # the next 2 h run
             ladder(env, "--apply", script=script)
@@ -1130,7 +1135,10 @@ def retry_stamps(script: Path = LADDER, only: str = "") -> dict:
 
 
 def case_retry_stamp() -> None:
-    for name, (stamped, quiet, retried) in retry_stamps().items():
+    res = retry_stamps()
+    for name in RETRY_PATHS:
+        check(f"retry ({name}): the run's report carries a red RETRY row", res.pop(name + " report", False))
+    for name, (stamped, quiet, retried) in res.items():
         check(f"retry ({name}): the run stamps last_at and handled, rung unspent", stamped)
         check(f"retry ({name}): a run 2 h later spends no RCA and writes nothing", quiet)
         check(f"retry ({name}): past 20 h the cap is retried, not skipped forever", retried)
