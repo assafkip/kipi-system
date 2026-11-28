@@ -19,11 +19,16 @@ Each was measured on 2026-08-17 against the real corpus before any code existed
 them non-negotiable, and a prose contract nobody executes is how two callers end
 up computing two different numbers under one name.
 
-- **Tokenization: single-document, 512-token truncation.** The chunk shape is NOT
-  the contract and the difference is not cosmetic: short-band AUC is 0.883 single
-  and 0.702 chunked against generic output, 0.836 versus 0.584 against other
-  humans. So the emitted record NAMES the shape it used; a future change cannot
-  silently move every number that was ever logged.
+- **Tokenization: the record NAMES the shape.** The draft is read whole, in
+  windows of at most WINDOW_TOKENS body tokens (`windowed-512`, ASK-5358 part 1),
+  and `authorship` is the MIN over the window scores (`authorship_median` is the
+  other key and is not the headline); each exemplar stays one vector truncated at
+  512 tokens. A backend that cannot window scores the draft the old way,
+  `single-document-512`, and says so. The chunk shape is NOT the contract and the
+  difference is not cosmetic: short-band AUC is 0.883 single and 0.702 chunked
+  against generic output, 0.836 versus 0.584 against other humans. So the emitted
+  record names the shape it used; a future change cannot silently move every
+  number that was ever logged.
 - **Combining exemplars: mean of per-document embeddings, then cosine.** Not
   cosine-of-concatenation (one long exemplar would dominate the region) and not
   mean-of-pairwise-cosines (a different statistic, and the one the 2026-08-17
@@ -34,6 +39,15 @@ up computing two different numbers under one name.
   because his weakest real posts sit below the entire control distribution and
   set the floor. Against the median, 0% of long controls and 3% of short controls
   clear the line.
+  ASK-5457: the reference is built in the DRAFT's shape, window count included.
+  A lowest-of-k falls as k rises, so for a draft of k windows only exemplars
+  holding at least k windows count; each is read over its first k windows
+  against the others. The reference is the median over them of the lowest
+  window (`authorship_reference`, pairs with `authorship`) and of the median
+  window (`authorship_reference_median`, pairs with `authorship_median`). Under
+  MIN_REFERENCE_ROWS such exemplars it is null, like a thin band. At k=1 it is
+  the first-window reference of before.
+
 - **Band by the draft's OWN word count**, at the cuts the experiment used: short
   under 60, mid 60 to 150, long over 150. Banding is per length band only --
   pooled AUC (0.664) is worse than either band alone because cosine scale rises
@@ -71,10 +85,22 @@ import statistics
 MODEL_ID = "rrivera1849/LUAR-MUD"
 
 # The record carries this string so a stored number can always be read back
-# against the shape that produced it. Changing the shape means changing this
-# value, which makes the change visible in every consumer instead of silent.
+# against the shape that produced it. This names the single-document shape (the
+# exemplars, the reference, a backend that cannot window); the windowed draft read
+# is named by TOKENIZATION_WINDOWED below, so a new shape adds a name rather than
+# going silent in every consumer.
 TOKENIZATION = "single-document-512"
 MAX_TOKENS = 512
+
+# ASK-5358 part 1. Measured 2026-11-16: the first 400 words of an 841-word draft
+# scored exactly the full draft's score, because nothing past MAX_TOKENS was read.
+# The draft is now read in windows of at most WINDOW_TOKENS body tokens, and the
+# record names this shape instead of the one above. 512 minus the two special
+# tokens, minus 6 of headroom: a window cut at a token boundary and re-tokenized
+# alone can gain a token at its start (the leading-space variant of its first
+# word), and a window that overflows is truncated, which is the bug again.
+TOKENIZATION_WINDOWED = "windowed-512"
+WINDOW_TOKENS = MAX_TOKENS - 2 - 6
 
 # The experiment's cuts, reused rather than re-derived. `band_of` is by the
 # draft's own word count, never by the channel or by the reference set.
@@ -229,16 +255,184 @@ class TransformersBackend:
             out.append([float(x) for x in vec.reshape(-1)])
         return out
 
+    def encode_windowed(self, text, documents):
+        """The draft's window vectors plus one vector per document, in one load.
+
+        The tokenizer is the one `encode` uses, so the window cut and the window
+        read cannot disagree about where a token ends.
+        """
+        self._load()
+        enc = self._tok(text, add_special_tokens=False,
+                        return_offsets_mapping=True)
+        return windowed_reply(
+            text, enc["offset_mapping"], self.encode, documents,
+            count_tokens=lambda t: len(self._tok(
+                t, add_special_tokens=False)["input_ids"]),
+            offsets_of=lambda t: self._tok(
+                t, add_special_tokens=False,
+                return_offsets_mapping=True)["offset_mapping"])
+
+    def encode_windowed_many(self, texts, documents):
+        """`encode_windowed` for N drafts in ONE model load (ASK-5540).
+
+        Scar: consulting #622 batched calibrate through this name, but only a test
+        fake defined it, so on the real backends the batch silently fell back to
+        one uv process (one 319MB load) per email. Every document-side field comes
+        from a single `windowed_reply`; later texts embed only their own windows.
+        """
+        self._load()
+        tok = self._tok
+        return windowed_many_reply(
+            texts,
+            lambda t: tok(t, add_special_tokens=False,
+                          return_offsets_mapping=True)["offset_mapping"],
+            self.encode, documents,
+            count_tokens=lambda t: len(tok(
+                t, add_special_tokens=False)["input_ids"]),
+            offsets_of=lambda t: tok(
+                t, add_special_tokens=False,
+                return_offsets_mapping=True)["offset_mapping"])
+
+
+def windowed_many_reply(texts, offsets_for, encode, documents, count_tokens,
+                        offsets_of=None):
+    """One reply for many drafts: `per_text` (window_vectors, tokens, share_read
+    for each text, in order) beside the document fields of `windowed_reply`.
+
+    The documents ride on the FIRST text only. Handing them to every text would
+    re-embed the same exemplars N times inside the one process, which is the cost
+    this exists to remove.
+    """
+    texts = list(texts)
+    if not texts:
+        # ScorerUnavailable, not ValueError: the caller's contract turns exactly
+        # that into `authorship: null` (PR #869 review).
+        raise ScorerUnavailable("encode_windowed_many needs at least one text")
+    keys = ("window_vectors", "tokens", "share_read")
+    first, per_text = None, []
+    for i, text in enumerate(texts):
+        try:
+            r = windowed_reply(
+                text, offsets_for(text), encode, documents if i == 0 else [],
+                count_tokens, offsets_of=offsets_of if i == 0 else None)
+        except Exception as exc:                      # noqa: BLE001
+            # The index is what triage needs: all-or-nothing is the design, but
+            # "which draft" must not be lost with the batch.
+            raise ScorerUnavailable(
+                f"text #{i} of {len(texts)}: {type(exc).__name__}: {exc}") from exc
+        first = first or r
+        per_text.append({k: r[k] for k in keys})
+    return {"per_text": per_text,
+            **{k: v for k, v in first.items() if k not in keys}}
+
+
+# ---------------------------------------------------------------- windows ----
+
+
+def plan_windows(n_tokens, size):
+    """Token ranges that cover all `n_tokens`, each at most `size` long.
+
+    The last window is pulled back to end on the last token rather than left
+    short: a 30-token tail would be scored on a cosine scale that rises with
+    length, and would read as the lowest window for being short, not for being
+    someone else's text.
+    """
+    if n_tokens <= size:
+        return [(0, n_tokens)]
+    k = -(-n_tokens // size)
+    plan = [(i * size, (i + 1) * size) for i in range(k - 1)]
+    plan.append((n_tokens - size, n_tokens))
+    return plan
+
+
+def share_read(ranges, n_tokens):
+    """Share of the text's tokens that some window actually read."""
+    if n_tokens <= 0:
+        return 1.0
+    covered = set()
+    for start, end in ranges:
+        covered.update(range(max(0, start), min(n_tokens, end)))
+    return len(covered) / n_tokens
+
+
+def windowed_reply(text, offsets, encode, documents, count_tokens,
+                   offsets_of=None):
+    """Cut `text` into windows on token offsets, then embed windows + documents.
+
+    Shared by every backend that can tokenize, so the cut and the share-read are
+    computed one way. `count_tokens` re-counts each cut window: a window that
+    re-tokenizes past MAX_TOKENS - 2 is truncated by the model, and the share
+    read then says so instead of claiming the whole text.
+
+    `offsets_of` (ASK-5457) is what lets the REFERENCE be built in the draft's
+    shape: with it, each document is cut into the same windows and the reply
+    carries `document_windows`, one list of window vectors per document. A
+    document that fits one window reuses its own vector, so a corpus of short
+    exemplars costs no extra embed and its reference does not move. Without it
+    the reply has no `document_windows` and the caller says so in the record.
+    """
+    offsets = [tuple(o) for o in offsets]
+    n = len(offsets)
+    plan = plan_windows(n, WINDOW_TOKENS)
+    windows, read = [], []
+    for start, end in plan:
+        if n == 0:
+            windows.append(text)
+            read.append((0, 0))
+            continue
+        piece = text[offsets[start][0]:offsets[end - 1][1]]
+        windows.append(piece)
+        held = count_tokens(piece)
+        cap = MAX_TOKENS - 2
+        # An overflowing window is read only for its first `cap` of `held`
+        # re-tokenized tokens. Map that share back onto this window's own
+        # original range. `start + cap` overshot the window (504 < 510) and
+        # marked its unread tail as read (PR #837 review, Codex P2).
+        read.append((start, end if held <= cap
+                     else start + (end - start) * cap // held))
+    documents = list(documents)
+    # (document index, piece) for every window of every multi-window document.
+    extra, doc_tokens = [], []
+    if offsets_of is not None:
+        for i, doc in enumerate(documents):
+            doc_offsets = [tuple(o) for o in offsets_of(doc)]
+            doc_tokens.append(len(doc_offsets))
+            doc_plan = plan_windows(len(doc_offsets), WINDOW_TOKENS)
+            if len(doc_plan) > 1:
+                extra += [(i, doc[doc_offsets[a][0]:doc_offsets[b - 1][1]])
+                          for a, b in doc_plan]
+    vectors = encode(windows + documents + [piece for _, piece in extra])
+    doc_vectors = vectors[len(windows):len(windows) + len(documents)]
+    reply = {"window_vectors": vectors[:len(windows)],
+             "vectors": doc_vectors,
+             "tokens": n,
+             "share_read": share_read(read, n)}
+    if offsets_of is not None:
+        by_doc = {}
+        for (i, _), vec in zip(extra, vectors[len(windows) + len(documents):]):
+            by_doc.setdefault(i, []).append(vec)
+        reply["document_windows"] = [by_doc.get(i, [doc_vectors[i]])
+                                     for i in range(len(documents))]
+        # The parent re-plans each document's windows from these, the way it
+        # re-plans the draft's, so a child cannot ship a head-only list under
+        # the windowed label (PR #857 review, Codex P2).
+        reply["document_tokens"] = doc_tokens
+    return reply
+
 
 # ------------------------------------------------------------ the one embed ----
 
 
 def embed(texts, backend):
-    """THE embed site. Every vector in this system is produced here.
+    """The single-document embed, called only for a backend with no `encode_windowed`
+    (a test fake, an old transport): its only caller is the `else` branch of the
+    scoring function. A backend that windows (both real ones) produces every vector,
+    exemplars and reference included, in `windowed_reply` via `backend.encode`, so
+    this function is not reached; that shape is named by TOKENIZATION_WINDOWED, and
+    this one by TOKENIZATION.
 
     Single-document: each text becomes exactly ONE document, so the list handed
-    to the backend has the same length as `texts`. A caller that wants chunking
-    has to change this function, which changes the tokenization name with it.
+    to the backend has the same length as `texts`.
     """
     documents = [str(t) for t in texts]
     vectors = backend.encode(documents)
@@ -353,6 +547,36 @@ def leave_one_out_median(vectors):
     return statistics.median(scores)
 
 
+def leave_one_out_window_medians(vectors, windows, k):
+    """The reference in the DRAFT's shape: (median of lowest, median of median).
+
+    For each exemplar, score its first `k` windows against the region of ALL the
+    OTHER exemplars, then take that exemplar's lowest and median window, the two
+    statistics `score` reports for a draft. The reference is the median, over
+    exemplars, of each.
+
+    `k` is the draft's own window count, and that is the point (PR #857 review,
+    MAJOR). A lowest-of-k falls as k rises, so a reference taking each exemplar's
+    lowest over however many windows IT has was incommensurable with a draft of a
+    different length in both directions: 1.0 against a 4-window draft near 0.0,
+    0.00002 against a 1-window draft that cleared it by default. Only exemplars
+    holding at least `k` windows can speak for a k-window draft; fewer than
+    MIN_REFERENCE_ROWS of them and there is no trusted reference, the same honest
+    null a thin band gets. At k=1 this is the first-window statistic, i.e. the
+    pre-ASK-5358 reference exactly. Returns (low, median, eligible_n).
+    """
+    eligible = [i for i, wins in enumerate(windows) if len(wins) >= k]
+    if len(vectors) < MIN_REFERENCE_ROWS or len(eligible) < MIN_REFERENCE_ROWS:
+        return None, None, len(eligible)
+    lows, mids = [], []
+    for i in eligible:
+        region = region_vector(vectors[:i] + vectors[i + 1:])
+        scores = [cosine(w, region) for w in windows[i][:k]]
+        lows.append(min(scores))
+        mids.append(statistics.median(scores))
+    return statistics.median(lows), statistics.median(mids), len(eligible)
+
+
 # -------------------------------------------------------------- the record ----
 
 
@@ -406,10 +630,57 @@ def score(text, exemplars, backend=None):
     # two strings are equal, and embedding it twice would double the cost of the
     # only 319MB model load in this system for no second number.
     banded_texts = [r["text"] for r in banded]
-    distinct = list(dict.fromkeys([text] + banded_texts))
-    by_text = dict(zip(distinct, embed(distinct, backend)))
-    draft_vec = by_text[text]
+    if hasattr(backend, "encode_windowed"):
+        # ASK-5358: the draft is read whole, in windows; the region and the
+        # reference stay one vector per exemplar, as measured on 2026-08-17.
+        distinct = list(dict.fromkeys(banded_texts))
+        reply = backend.encode_windowed(text, distinct)
+        # The reply crosses a process boundary. A short window list labelled
+        # windowed-512 is the original scar re-armed (head-only read, share 1.0),
+        # so the parent re-plans from the child's token count (PR #837 review).
+        try:
+            planned = len(plan_windows(int(reply["tokens"]), WINDOW_TOKENS))
+            ok = (len(reply["vectors"]) == len(distinct)
+                  and len(reply["window_vectors"]) == planned
+                  and 0.0 <= float(reply["share_read"]) <= 1.0)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ScorerUnavailable(f"malformed windowed reply: {exc}") from exc
+        if not ok:
+            raise ScorerUnavailable("windowed backend returned the wrong count")
+        by_text = dict(zip(distinct, [_unit(v) for v in reply["vectors"]]))
+        window_vecs = [_unit(v) for v in reply["window_vectors"]]
+        shape, read = TOKENIZATION_WINDOWED, reply["share_read"]
+        # ASK-5457: the exemplars' own windows, so the reference is the draft's
+        # statistic. A reply without them (a backend that cannot tokenize a
+        # document) leaves the reference in the old shape, and the record says so.
+        doc_windows = reply.get("document_windows")
+        if doc_windows is not None:
+            try:
+                doc_tokens = [int(n) for n in reply["document_tokens"]]
+                ok_docs = (isinstance(doc_windows, list)
+                           and len(doc_windows) == len(distinct) == len(doc_tokens)
+                           and all(isinstance(w, list)
+                                   and len(w) == len(plan_windows(n, WINDOW_TOKENS))
+                                   for w, n in zip(doc_windows, doc_tokens)))
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ScorerUnavailable(
+                    f"malformed exemplar windows: {exc}") from exc
+            if not ok_docs:
+                raise ScorerUnavailable("malformed exemplar windows")
+            windows_by_text = dict(zip(
+                distinct, [[_unit(v) for v in w] for w in doc_windows]))
+        else:
+            windows_by_text = None
+    else:
+        # A backend that cannot tokenize (a test fake, an old transport) scores
+        # the old way and says the share read was not measured, never 1.0.
+        distinct = list(dict.fromkeys([text] + banded_texts))
+        by_text = dict(zip(distinct, embed(distinct, backend)))
+        window_vecs = [by_text[text]]
+        shape, read = TOKENIZATION, None
+        windows_by_text = None
     region_vecs = [by_text[r["text"]] for r in region_rows]
+    window_scores = [region_cosine(v, region_vecs) for v in window_vecs]
     # The reference is a property of the BAND, so it is computed BEFORE the draft
     # holdout, never after it. Computed after, a draft the founder happened to
     # bank changed a number describing his corpus: a 3-row band fell to 2 and
@@ -419,15 +690,41 @@ def score(text, exemplars, backend=None):
     # survivors was still a number and read 1.0. Leave-one-out already stops any
     # row being compared against itself inside this computation, which is why the
     # draft's own row is safe to leave in.
-    reference = (leave_one_out_median([by_text[t] for t in banded_texts])
-                 if band in BANDED else None)
+    band_vecs = [by_text[t] for t in banded_texts]
+    ref_shape = TOKENIZATION_WINDOWED if windows_by_text is not None else TOKENIZATION
+    ref_n = len(banded_texts)
+    if band not in BANDED:
+        reference = reference_median = None
+    elif windows_by_text is not None:
+        # The reference in the draft's own shape: lowest window and median
+        # window per exemplar, each against the others (ASK-5457).
+        reference, reference_median, ref_n = leave_one_out_window_medians(
+            band_vecs, [windows_by_text[t] for t in banded_texts],
+            len(window_vecs))
+    else:
+        reference = reference_median = leave_one_out_median(band_vecs)
     return {
-        "authorship": region_cosine(draft_vec, region_vecs),
+        # The LOWEST window, decided on ASK-5358: every consumer reads this one
+        # key, and a median lets up to half the text be someone else's and still
+        # pass. One window makes it the single-document number it always was.
+        "authorship": min(window_scores),
+        "authorship_median": statistics.median(window_scores),
+        "authorship_windows": len(window_scores),
+        # Share of the draft's tokens a window read. None = not measured.
+        "authorship_share_read": read,
         "authorship_band": band,
+        # Matches `authorship` (the lowest window) ...
         "authorship_reference": reference,
+        # ... and this one matches `authorship_median`. A consumer compares a
+        # draft statistic with the reference of the SAME name, never the other.
+        "authorship_reference_median": reference_median,
         # The shape rides WITH the number. A stored score whose tokenization is
         # implicit cannot be compared to a later one.
-        "authorship_tokenization": TOKENIZATION,
+        "authorship_tokenization": shape,
+        # The region is still one vector per exemplar; the reference is windowed
+        # when the backend returned the exemplars' windows (ASK-5457) and says
+        # single-document-512 when it did not.
+        "authorship_reference_tokenization": ref_shape,
         "authorship_model": getattr(backend, "model_id", MODEL_ID),
         "authorship_words": words,
         "authorship_region_n": len(region_vecs),
@@ -442,6 +739,5 @@ def score(text, exemplars, backend=None):
         # the field lie by exactly `held_out`. `region_n + held_out` is the
         # relation, and a reader who cannot tell the two counts apart cannot read
         # either number.
-        "authorship_reference_n": (len(banded_texts)
-                                   if reference is not None else 0),
+        "authorship_reference_n": ref_n if reference is not None else 0,
     }

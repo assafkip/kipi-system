@@ -48,9 +48,10 @@ ONLY=""
 # --refuse-instance-ahead: abandon an instance BEFORE its pre-sync commit when
 # the run would overwrite a file whose instance copy the skeleton never shipped
 # (see instance_ahead_scan). Off by default: fleet-wide the hit is usually
-# hook churn, and a refusal that fires on 24 instances gets switched off. The
-# consulting run script passes it, because there "ahead" has meant real work
-# every time (2026-09-06, three times in one day).
+# hook churn, and a refusal that fires on 24 instances gets switched off. No
+# caller passes it today (checked 2026-11-18: no script, plist or workflow does);
+# the one path where "ahead" has meant real work every time (2026-09-06, three
+# times in one day) is the voiceloop engine, which refuses with no flag, below.
 REFUSE_INSTANCE_AHEAD=0
 # --refuse-unlanded-sync: abandon an instance BEFORE its pre-sync commit while its
 # checked-out branch still holds updater commits origin does not have (ASK-3655,
@@ -104,6 +105,25 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
+
+# ASK-5855: KIPI_UPDATE_TIMING=1 prints one stderr line per phase mark:
+# "TIMING <label> +<ms since last mark> @<ms since start>". stderr only, so the
+# dry-run stdout stays byte-comparable with timing on or off. A fleet dry run took
+# 10h on 2026-11-28 and nothing said which loop owned the time; guessing which
+# per-file git call to batch is how #908 saved 25% instead of the 99% needed.
+# bash 3.2 has no EPOCHREALTIME, so the clock is one python3 call per mark, paid
+# only when the flag is set.
+TIMING_T0=""
+TIMING_LAST=""
+timing_mark() {
+  [ "${KIPI_UPDATE_TIMING:-}" = "1" ] || return 0
+  local now
+  now="$(python3 -c 'import time; print(int(time.time() * 1000))')"
+  [ -n "$TIMING_T0" ] || { TIMING_T0="$now"; TIMING_LAST="$now"; }
+  echo "TIMING $1 +$((now - TIMING_LAST))ms @$((now - TIMING_T0))ms" >&2
+  TIMING_LAST="$now"
+}
+timing_mark start
 
 if [ ! -f "$REGISTRY" ]; then
   echo "ERROR: instance-registry.json not found at $REGISTRY"
@@ -396,17 +416,62 @@ fleet_ship_ref() {
   return 1
 }
 
+# ASK-5851: ONE history pass per run, not one `git rev-list <ref> -- <path>` per file.
+# The per-file walk ran 7.5h+ in lessons-daily on 2026-11-27 (282 lesson files, a
+# rev-list a second, per instance). The map (path<TAB>blob for every blob ever
+# committed) comes from kipi-update-shipped-blobs.py in ~0.3s and is looked up with
+# grep.
+#
+# SET IN THE PARENT SHELL, NEVER INSIDE $(...) (Codex P2 on PR #908). The first cut
+# assigned SHIPPED_BLOB_MAP inside a command substitution, so the assignment died with
+# the subshell: cleanup never saw the path (a /tmp file per run left behind) and a
+# pid-keyed name let a later run with a reused pid read a stale map. The file now comes
+# from mktemp, so no name is ever reused, and the ref it was built for is remembered so
+# a different ref rebuilds it.
+SHIPPED_BLOB_MAP=""
+SHIPPED_BLOB_REF=""
+# A FAILED BUILD WARNS ONCE PER REF (PR #908 review, ASK-5855). Without this every
+# lookup printed the same WARN again: one line per file per instance, thousands of
+# identical lines burying the one that mattered. The WARN is cached, not the
+# failure (PR #911 review): caching the result let one transient fault make every
+# file in every later instance read as ahead. Each call still retries the build,
+# which costs one git log pass per scan scope now that lookups are batched.
+SHIPPED_BLOB_WARNED_REF=""
+shipped_blob_map_ensure() {
+  local ship_ref="$1"
+  if [ -n "$SHIPPED_BLOB_MAP" ] && [ "$SHIPPED_BLOB_REF" = "$ship_ref" ] &&
+      [ -s "$SHIPPED_BLOB_MAP" ]; then
+    return 0
+  fi
+  [ -n "$SHIPPED_BLOB_MAP" ] && rm -f -- "$SHIPPED_BLOB_MAP"
+  SHIPPED_BLOB_MAP="$(mktemp "${TMPDIR:-/tmp}/kipi-shipped-blobs.XXXXXX")" || return 1
+  SHIPPED_BLOB_REF=""
+  # NEVER SILENT (round 2 of PR #908, major). A map that cannot be built makes every
+  # file read "not shipped", i.e. "instance ahead", which fires the no-flag voiceloop
+  # abandon and blames the instance for a fault in the skeleton's own toolchain.
+  # Say what failed on stderr before returning.
+  if ! python3 "$SCRIPT_DIR/kipi-update-shipped-blobs.py" "$SCRIPT_DIR" "$ship_ref" \
+      > "$SHIPPED_BLOB_MAP" 2>"$SHIPPED_BLOB_MAP.err" || [ ! -s "$SHIPPED_BLOB_MAP" ]; then
+    if [ "$SHIPPED_BLOB_WARNED_REF" != "$ship_ref" ]; then
+      echo "  WARN: shipped-blob map unavailable for $ship_ref ($(head -c 300 "$SHIPPED_BLOB_MAP.err" 2>/dev/null)); files will read as instance-ahead, which is a skeleton toolchain fault, not instance work" >&2
+      SHIPPED_BLOB_WARNED_REF="$ship_ref"
+    fi
+    rm -f -- "$SHIPPED_BLOB_MAP.err"
+    return 1
+  fi
+  rm -f -- "$SHIPPED_BLOB_MAP.err"
+  SHIPPED_BLOB_REF="$ship_ref"
+  # A recovery re-arms the WARN, so a fail-recover-fail run says so twice (PR #911 round 2).
+  SHIPPED_BLOB_WARNED_REF=""
+}
+
 fleet_authored_blob() {
-  local rel="$1" file="$2" blob candidate commit ship_ref
+  local rel="$1" file="$2" blob ship_ref
   ship_ref="$(fleet_ship_ref)" || return 1
   blob="$(git -C "$SCRIPT_DIR" hash-object -- "$file" 2>/dev/null || true)"
   [ -n "$blob" ] || return 1
-  while IFS= read -r commit; do
-    [ -n "$commit" ] || continue
-    candidate="$(git -C "$SCRIPT_DIR" rev-parse "$commit:$rel" 2>/dev/null || true)"
-    [ "$candidate" = "$blob" ] && return 0
-  done < <(git -C "$SCRIPT_DIR" rev-list "$ship_ref" -- "$rel" 2>/dev/null || true)
-  return 1
+  shipped_blob_map_ensure "$ship_ref" || return 1
+  grep -Fxq -- "$rel	$blob" "$SHIPPED_BLOB_MAP"
 }
 
 # INSTALL THE VENDORED HOOKS INTO THE TREE THAT RUNS THEM (ASK-1144).
@@ -452,6 +517,36 @@ install_vendored_hooks() {
   fi
 }
 
+# WIRE THE USER-LEVEL HOOKS EVERY REPO NEEDS (ASK-4948).
+#
+# A hook wired only in a project's .claude/settings.json never reaches a repo with
+# no kipi project settings. chief has none, so its builders read untrimmed Bash
+# output and ran 206k to 242k median context. These proposals add a hook block to
+# ~/.claude/settings.json through the same applier every .claude/ write goes
+# through (additive only, census ratchet, gate suite, revert on a regression), so
+# this step cannot weaken a gate. install-claude-hooks.py stays check-only on
+# settings.json; the applier is the writer, as for the gmail-trash proposal.
+# Re-running is a no-op ("already-applied"). Never fatal, same as the hook install.
+USER_LEVEL_PROPOSALS=(
+  "wire-tool-output-trim-user.json"
+)
+apply_user_level_proposals() {
+  local applier="$SCRIPT_DIR/q-system/.q-system/scripts/apply-claude-changes.sh"
+  [ -f "$applier" ] || return 0
+  [ -f "$HOME/.claude/settings.json" ] || { echo "==> no ~/.claude/settings.json, user-level hooks skipped"; return 0; }
+  local name proposal _out _rc
+  for name in "${USER_LEVEL_PROPOSALS[@]}"; do
+    proposal="$SCRIPT_DIR/q-system/.q-system/proposals/$name"
+    [ -f "$proposal" ] || continue
+    _rc=0
+    _out="$(bash "$applier" "$proposal" --root "$HOME" 2>&1)" || _rc=$?
+    printf '%s\n' "$_out"
+    if [ "$_rc" -ne 0 ]; then
+      echo "WARNING: user-level proposal $name did not apply (exit $_rc, line above)." >&2
+    fi
+  done
+}
+
 plugin_copy_rsync_flags() {
   local entry
   for entry in "${PLUGIN_COPY_EXCLUDES[@]}"; do
@@ -485,19 +580,128 @@ plugin_copy_rsync_flags() {
 INSTANCE_AHEAD_REPORT=""
 INSTANCE_AHEAD_TOTAL=0
 INSTANCE_AHEAD_HITS=0
+# ASK-2901 (engine parity). The subset of INSTANCE_AHEAD_HITS that sits under
+# plugins/kipi-core/voiceloop/. Unlike every other ahead file this one REFUSES
+# with no flag: the fleet jobs run without --refuse-instance-ahead, so a report
+# alone let the sync overwrite an engine edit made in consulting (the exporter
+# reads consulting's copy; the skeleton is the writer, consulting only carries).
+# Instance content there that the skeleton never shipped is lost work, never a
+# local tuning, so the refusal needs no opt-in.
+VOICELOOP_AHEAD_HITS=0
 
 # $1 skeleton source dir for one scope, $2 the instance dir it lands in,
 # $3 the scope's skeleton-relative prefix (for fleet_authored_blob),
 # $4 the scope's instance-relative prefix ("" at the instance root),
 # $5 the instance root (for git ls-files), $6 the instance name,
 # $7.. the rsync flags the real run uses for this scope.
+# ASK-5855: the scan below COLLECTS candidates first, then asks one batch filter
+# (kipi-update-shipped-blobs.py filter: one ls-files, one hash-object
+# --stdin-paths, one map read) which of them the old per-file checks would have
+# reported. Measured 2026-11-28: rsync -ain itemizes every file whose mtime differs,
+# which in the fresh dry-run model is all ~3,000 q-system files, and each one paid
+# an ls-files, a hash-object subshell and a grep, serially, per instance.
+# Records are kind<TAB>shown<TAB>blob_rel<TAB>file<TAB>skel_file.
 instance_ahead_scan() {
   local src="$1" dest="$2" skel_rel="$3" inst_rel="$4" root="$5" name="$6"
   shift 6
   [ -d "$src" ] && [ -d "$dest" ] || return 0
-  local line rel inst_file skel_file shown detail
+  # NO TEMP FILES HERE (PR #911 review, major). A first cut staged candidates in
+  # mktemp files and returned 0 when mktemp failed, which reads exactly like
+  # "nothing ahead": a full TMPDIR switched off the voiceloop no-flag refusal.
+  # Variables and /dev/fd process substitution need no disk.
+  local candidates survivors ship_ref map=""
+  candidates="$(instance_ahead_candidates "$src" "$dest" "$skel_rel" "$inst_rel" "$@")"
+  [ -n "$candidates" ] || return 0
+  # The map is built in THIS shell (never in $(...), PR #908 P2), and only when
+  # there is something to look up, as fleet_authored_blob did.
+  if ship_ref="$(fleet_ship_ref)" && shipped_blob_map_ensure "$ship_ref"; then
+    map="$SHIPPED_BLOB_MAP"
+  fi
+  if ! survivors="$(printf '%s\n' "$candidates" | instance_ahead_batch_filter "$root" "$map")"; then
+    # Never a silent drop: a filter that could not answer falls back to the
+    # per-file checks, which are slow but were the shipped behaviour. The
+    # fallback runs in this shell so fleet_authored_blob's map stays here too.
+    echo "  WARN: batch instance-ahead filter failed; checking file by file" >&2
+    instance_ahead_filter_per_file "$root" < <(printf '%s\n' "$candidates")
+    survivors="$AHEAD_KEPT"
+  fi
+  [ -n "$survivors" ] || return 0
+  instance_ahead_report "$name" < <(printf '%s\n' "$survivors")
+}
+
+instance_ahead_batch_filter() {
+  python3 "$SCRIPT_DIR/kipi-update-shipped-blobs.py" filter "$SCRIPT_DIR" "$1" "$2"
+}
+
+# Sets AHEAD_KEPT (a global, so the caller needs no subshell) to the records the
+# old per-file loop would have reported.
+AHEAD_KEPT=""
+instance_ahead_filter_per_file() {
+  local root="$1" kind shown blob_rel file skel_file
+  AHEAD_KEPT=""
+  while IFS=$'\t' read -r kind shown blob_rel file skel_file; do
+    [ -n "$kind" ] || continue
+    git -C "$root" ls-files --error-unmatch -- "$shown" >/dev/null 2>&1 || continue
+    fleet_authored_blob "$blob_rel" "$file" </dev/null && continue
+    AHEAD_KEPT="$AHEAD_KEPT$kind	$shown	$blob_rel	$file	$skel_file
+"
+  done
+}
+
+instance_ahead_report() {
+  local name="$1" kind shown blob_rel file skel_file detail
+  while IFS=$'\t' read -r kind shown blob_rel file skel_file; do
+    # A blank line is no record: the fallback's AHEAD_KEPT ends in a newline.
+    [ -n "$kind" ] || continue
+    if [ "$kind" = "del" ]; then
+      echo "  instance ahead: $shown (instance-only file; the sync would delete it)"
+      INSTANCE_AHEAD_HITS=$((INSTANCE_AHEAD_HITS + 1))
+      INSTANCE_AHEAD_TOTAL=$((INSTANCE_AHEAD_TOTAL + 1))
+      VOICELOOP_AHEAD_HITS=$((VOICELOOP_AHEAD_HITS + 1))
+      INSTANCE_AHEAD_REPORT="$INSTANCE_AHEAD_REPORT
+    - $name: $shown (instance-only file; the sync would delete it)"
+      continue
+    fi
+    detail="$(python3 "$SCRIPT_DIR/kipi-update-instance-ahead.py" "$file" "$skel_file" 2>/dev/null </dev/null)" \
+      || detail="differs"
+    echo "  instance ahead: $shown ($detail)"
+    INSTANCE_AHEAD_HITS=$((INSTANCE_AHEAD_HITS + 1))
+    INSTANCE_AHEAD_TOTAL=$((INSTANCE_AHEAD_TOTAL + 1))
+    case "$shown" in
+      plugins/kipi-core/voiceloop/*) VOICELOOP_AHEAD_HITS=$((VOICELOOP_AHEAD_HITS + 1)) ;;
+    esac
+    INSTANCE_AHEAD_REPORT="$INSTANCE_AHEAD_REPORT
+    - $name: $shown ($detail)"
+  done
+}
+
+# Prints one record per rsync line the old loop would have checked, in rsync order.
+instance_ahead_candidates() {
+  local src="$1" dest="$2" skel_rel="$3" inst_rel="$4"
+  shift 4
+  local line rel inst_file skel_file shown
   while IFS= read -r line; do
     case "$line" in
+      '*deleting'*)
+        # Codex P1 on PR 836: an instance-only engine file (a rules file, a
+        # fixture) is a DELETION record, not a '>f' one, so the counter never
+        # saw it and the real run's --delete removed it silently. Only the engine
+        # path refuses on a deletion; every other plugin's deletions stay quiet.
+        rel="${line#*deleting}"
+        rel="${rel#"${rel%%[! ]*}"}"
+        shown="$rel"
+        [ -n "$inst_rel" ] && shown="$inst_rel/$rel"
+        case "$shown" in
+          */) continue ;;
+          plugins/kipi-core/voiceloop/*) ;;
+          *) continue ;;
+        esac
+        # Tracked only, and round 2 of PR 836: a file the skeleton SHIPPED and
+        # later removed is a skeleton-intended deletion, byte-equal to a shipped
+        # blob, and must propagate. Only instance-authored content is ahead (same
+        # question as the '>f' branch below). Both checks run in the batch filter.
+        printf 'del\t%s\t%s\t%s\t\n' "$shown" "$skel_rel/$rel" "$dest/$rel"
+        continue ;;
       '>f+++++++++'*) continue ;;
       '>f'*) ;;
       *) continue ;;
@@ -509,16 +713,9 @@ instance_ahead_scan() {
     shown="$rel"
     [ -n "$inst_rel" ] && shown="$inst_rel/$rel"
     # Tracked only: an untracked or unstaged local edit is the dirty guard's
-    # business further down, and it refuses the whole instance.
-    git -C "$root" ls-files --error-unmatch -- "$shown" >/dev/null 2>&1 || continue
-    fleet_authored_blob "$skel_rel/$rel" "$inst_file" && continue
-    detail="$(python3 "$SCRIPT_DIR/kipi-update-instance-ahead.py" "$inst_file" "$skel_file" 2>/dev/null)" \
-      || detail="differs"
-    echo "  instance ahead: $shown ($detail)"
-    INSTANCE_AHEAD_HITS=$((INSTANCE_AHEAD_HITS + 1))
-    INSTANCE_AHEAD_TOTAL=$((INSTANCE_AHEAD_TOTAL + 1))
-    INSTANCE_AHEAD_REPORT="$INSTANCE_AHEAD_REPORT
-    - $name: $shown ($detail)"
+    # business further down, and it refuses the whole instance. The tracked and
+    # shipped-blob checks run in the batch filter.
+    printf 'mod\t%s\t%s\t%s\t%s\n' "$shown" "$skel_rel/$rel" "$inst_file" "$skel_file"
   done < <(rsync -ain "$src/" "$dest/" "$@" 2>/dev/null || true)
 }
 
@@ -529,6 +726,7 @@ instance_ahead_scan() {
 instance_ahead_preflight() {
   local path="$1" prefix="$2" name="$3" src_tmp dest kind
   INSTANCE_AHEAD_HITS=0
+  VOICELOOP_AHEAD_HITS=0
   src_tmp="$(mktemp -d)"
   if git -C "$SCRIPT_DIR" archive --format=tar HEAD -- q-system/ 2>/dev/null \
       | tar -x -C "$src_tmp" 2>/dev/null; then
@@ -545,7 +743,7 @@ instance_ahead_preflight() {
     while IFS= read -r -d '' plugin_name; do
       # shellcheck disable=SC2046
       instance_ahead_scan "$SKELETON_PLUGIN_ROOT/$plugin_name" "$path/plugins/$plugin_name" \
-        "plugins/$plugin_name" "plugins/$plugin_name" "$path" "$name" $(plugin_copy_rsync_flags)
+        "plugins/$plugin_name" "plugins/$plugin_name" "$path" "$name" --delete $(plugin_copy_rsync_flags)
     done < <(managed_plugin_names)
   fi
   for kind in agents output-styles rules; do
@@ -643,6 +841,7 @@ system_owned_paths_for_run() {
   done < <(managed_plugin_names)
 }
 FAILED_NAMES=""
+INSTANCE_FAIL_NOTE=""
 FAILED_IDS=""
 
 MODEL_SKIPPED_ROOT=""
@@ -730,6 +929,7 @@ model_rsync_excludes() {
   done
 }
 
+timing_mark skeleton-preflights-begin
 echo "=== Kipi System Update ==="
 echo "Remote: $SKELETON_REMOTE"
 echo "Branch: $SKELETON_BRANCH"
@@ -970,6 +1170,7 @@ fi
 # NOT wrapped in `[ -f ]`, for the reason spelled out at the leak gate above: a
 # guard that turns a DELETED script into a green run reproduces, one level up,
 # the exact failure it exists to prevent.
+timing_mark replica-gate-begin
 REPLICA_GATE="$SCRIPT_DIR/q-system/.q-system/scripts/fleet-replica-divergence.py"
 if [ ! -f "$REPLICA_GATE" ]; then
   echo ""
@@ -1065,6 +1266,7 @@ DRY_TMP=""
 # source is the reviewed one, and only then is it allowed to become the guard.
 if [ "$DRY_RUN" != "--dry-run" ]; then
   install_vendored_hooks
+  apply_user_level_proposals
   echo ""
 fi
 
@@ -1261,6 +1463,10 @@ cleanup_updater_temps() {
   if [ -n "${CHECKPOINT_DIR:-}" ] && [ -d "$CHECKPOINT_DIR" ]; then
     rm -r -- "$CHECKPOINT_DIR"
     CHECKPOINT_DIR=""
+  fi
+  if [ -n "${SHIPPED_BLOB_MAP:-}" ]; then
+    rm -f -- "$SHIPPED_BLOB_MAP"
+    SHIPPED_BLOB_MAP=""
   fi
   clear_run_marker
   cleanup_dry_model
@@ -1495,8 +1701,9 @@ count_instance_failure() {
   # 2-6 prd-os versions behind for weeks and each run skipped a different subset
   # (measured 2026-08-04). A count is not a report.
   FAILED_NAMES="$FAILED_NAMES
-    - ${name:-<unnamed>} (${path:-unknown path})${POST_SYNC_FAILED_STEP:+ [post-sync step failed: $POST_SYNC_FAILED_STEP]}"
+    - ${name:-<unnamed>} (${path:-unknown path})${POST_SYNC_FAILED_STEP:+ [post-sync step failed: $POST_SYNC_FAILED_STEP]}${INSTANCE_FAIL_NOTE:+ [$INSTANCE_FAIL_NOTE]}"
   POST_SYNC_FAILED_STEP=""
+  INSTANCE_FAIL_NOTE=""
   # Names only, one per line, for the sweep-history row (ASK-776). Paths stay
   # out: the row is a fleet record, and a name is all a reader needs.
   FAILED_IDS="${FAILED_IDS}${name:-<unnamed>}
@@ -1518,6 +1725,52 @@ abandon_instance() {
   return 0
 }
 
+# Stand-ins for tracked escaping links in the dry-run model (ASK-4969).
+# standin_apply repoints each listed link at a scratch directory beside the
+# model, so a sync write through it never reaches what the link points at in
+# production. It records each link's ORIGINAL text in standin-map, for two
+# readers (PR #881 review round 1):
+#   - worktree_digest hashes the original text, so the modeled final state is
+#     the same run to run and equals the real one (finding 2: a per-run scratch
+#     path in the digest made every dry run of the instance differ);
+#   - standin_restore puts the original back around the model's git history
+#     ops (finding 3: --assume-unchanged hides the repoint from git status but
+#     not from checkout, so the direct-clone rebase refused on every run). Git
+#     replaces a link, never writes through one, so the original is safe there.
+# "initial" requires every listed path to still be a link; a re-apply after the
+# history ops skips a path git has turned into something else.
+standin_apply() {
+  local model="$1" mode="${2:-again}" rel link orig n=0
+  : > "$DRY_MODEL_ROOT/standin-map" || return 1
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    link="$model/$rel"
+    if [ ! -L "$link" ]; then
+      [ "$mode" = "initial" ] && return 1
+      continue
+    fi
+    n=$((n + 1))
+    orig="$(readlink "$link")" || return 1
+    printf '%s\t%s\n' "$rel" "$orig" >> "$DRY_MODEL_ROOT/standin-map" || return 1
+    mkdir -p "$DRY_MODEL_ROOT/standins/$n" || return 1
+    rm -f -- "$link" || return 1
+    ln -s "$DRY_MODEL_ROOT/standins/$n" "$link" || return 1
+    git -C "$model" update-index --assume-unchanged -- "$rel" || return 1
+  done < "$DRY_MODEL_ROOT/standin-links"
+  MODEL_STANDIN_LINKS=$n
+}
+
+standin_restore() {
+  local model="$1" rel orig
+  [ -s "$DRY_MODEL_ROOT/standin-map" ] || return 0
+  while IFS=$'\t' read -r rel orig; do
+    [ -n "$rel" ] && [ -L "$model/$rel" ] || continue
+    git -C "$model" update-index --no-assume-unchanged -- "$rel" || return 1
+    rm -f -- "$model/$rel" || return 1
+    ln -s "$orig" "$model/$rel" || return 1
+  done < "$DRY_MODEL_ROOT/standin-map"
+}
+
 worktree_digest() {
   python3 - "$1" <<'PY'
 import hashlib
@@ -1528,6 +1781,15 @@ import sys
 
 root = pathlib.Path(sys.argv[1])
 digest = hashlib.sha256()
+# Dry-run stand-ins hash as the link text production holds (ASK-4969).
+original_link = {}
+standin_map = os.environ.get("KIPI_STANDIN_MAP", "")
+if standin_map and os.path.isfile(standin_map):
+    with open(standin_map, encoding="utf-8", errors="surrogateescape") as stream:
+        for line in stream:
+            rel, _, orig = line.rstrip("\n").partition("\t")
+            if rel:
+                original_link[rel] = orig
 for current, directories, files in os.walk(root, followlinks=False):
     directories[:] = sorted(name for name in directories if name != ".git")
     for name in sorted(directories + files):
@@ -1539,7 +1801,7 @@ for current, directories, files in os.walk(root, followlinks=False):
         digest.update(relative.encode("utf-8", "surrogateescape") + b"\0")
         digest.update(f"{stat.S_IFMT(metadata.st_mode):o}:{stat.S_IMODE(metadata.st_mode):o}".encode() + b"\0")
         if stat.S_ISLNK(metadata.st_mode):
-            digest.update(os.readlink(candidate).encode("utf-8", "surrogateescape"))
+            digest.update(original_link.get(relative, os.readlink(candidate)).encode("utf-8", "surrogateescape"))
         elif stat.S_ISREG(metadata.st_mode):
             with candidate.open("rb") as stream:
                 for chunk in iter(lambda: stream.read(1024 * 1024), b""):
@@ -1735,11 +1997,19 @@ SH
     }
   done
 
+  # No background gc after a MODELED commit. The model's sync commit is ~1900
+  # files, which trips git's auto maintenance; its detached repack was still
+  # writing .git/objects/bitmap-ref-tips_* when cleanup_dry_model removed the
+  # tree, the removal failed, and set -e ended the run after the FIRST instance.
+  # Pristine origin/main does it too with two clean instances (ASK-5795). The env
+  # route cannot carry this: this call strips GIT_CONFIG_COUNT on purpose.
+  local gc_off=()
+  [ "${MODEL_RUN:-0}" = "1" ] && gc_off=(-c gc.auto=0 -c maintenance.auto=false -c gc.autoDetach=false)
   set +e
   env -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
     GUARDED_HOOK_DIR="$guard_dir" \
     GUARDED_ORIGINAL_HOOKS="$original_hooks" \
-    git -C "$target" -c core.hooksPath="$guard_dir" \
+    git -C "$target" -c core.hooksPath="$guard_dir" ${gc_off[@]+"${gc_off[@]}"} \
       commit --no-gpg-sign -m "$message" </dev/null | dry_filter
   # PIPESTATUS[0], not $?: with dry_filter on the end of the pipe, $? is sed's
   # status and a FAILED commit would read as success. sp-a4a933ad's tagging must
@@ -2228,8 +2498,9 @@ fleet = [r for r in rows if r.get("verdict") == "BLOCKED-FLEET"]
 # `never-commit` paths are untracked INSIDE the instance loop (ASK-605), so an
 # instance blocked by nothing else must not abort the run before that loop. The
 # first version of that fix aborted the whole fleet here (PR #430 review). A
-# MIXED instance still aborts: fleet-unblock clears its other paths, and on the
-# next run it is never-commit-only, so this cannot deadlock.
+# MIXED instance aborts a run scoped to it with --only; in a fleet run it is
+# skipped and reported (ASK-5795), and fleet-unblock clears its other paths so
+# the next run sees it never-commit-only.
 def _in_loop_only(r):
     kinds = {b.get("kind") for b in (r.get("blocked_by") or [])}
     return bool(kinds) and kinds <= {"never-commit"}
@@ -2277,8 +2548,21 @@ for r in gated:
 # run. In a fleet run it must NOT abort the others -- PR #396's lesson, one
 # instance's refusal stopping every sync. The names go to a file the loop reads,
 # and each is skipped UNWRITTEN there.
-open(sys.argv[3], "w").write("".join(r["name"] + "\n" for r in gated))
-sys.exit(3 if (gated and only) else (2 if fleet else 0))
+open(sys.argv[3], "w").write("".join(r["name"] + "\n" for r in gated + (fleet if not only else [])))
+# One "name<TAB>reason" line per instance the loop must skip. The loop prints it
+# on stdout AND stderr and carries it into the summary, so a skip is never silent.
+# (ASK-5795, 2026-11-27: one instance's token-guard.py edit aborted the
+# unattended 08:00 run for all 15 instances; fleet-unblock cannot attribute it,
+# so the abort could never clear itself and 7 instances stayed stale 9 days.)
+# Scoped to --only, a blocked target still aborts: there is nothing else to run.
+with open(sys.argv[3] + ".why", "w") as fh:
+    for r in gated:
+        fh.write("%s\tblocked by its own pre-commit gate(s): %s\n" % (r["name"], ", ".join(r.get("gates_red") or [])))
+    if not only:
+        for r in fleet:
+            paths = ", ".join(str(b.get("path")) for b in (r.get("blocked_by") or [])[:3])
+            fh.write("%s\tblocked by updater exhaust: %s (fleet-unblock.py --apply, or commit it)\n" % (r["name"], paths))
+sys.exit(3 if (gated and only) else (2 if (fleet and only) else 0))
 PYEOF
   if [ "$rc" -eq 3 ]; then
     echo ""
@@ -2289,7 +2573,7 @@ PYEOF
   fi
   if [ "$rc" -eq 2 ]; then
     echo ""
-    echo "ABORT: instance(s) named above carry the updater's own exhaust."
+    echo "ABORT: the instance this run is scoped to carries the updater's own exhaust."
     echo "This is what the audit CAN see -- a dirty tree inside the synced"
     echo "pathspec. It does NOT cover a stale skeleton or a dangling symlink;"
     echo "those are separate gates, above and inside the loop."
@@ -2311,6 +2595,7 @@ PYEOF
     exit 1
   fi
 }
+timing_mark reach-preflight-begin
 reach_preflight
 
 while IFS='|' read -r name path prefix itype declared; do
@@ -2322,7 +2607,11 @@ while IFS='|' read -r name path prefix itype declared; do
   fi
   echo "--- $name ($itype) ---"
   if [ -n "${GATED_FILE:-}" ] && grep -qxF -- "$name" "$GATED_FILE" 2>/dev/null; then
-    echo "  SKIPPED UNWRITTEN: its own pre-commit gate is red (named in the reach preflight above)"
+    SKIP_WHY="$(awk -F'\t' -v n="$name" '$1 == n { print $2; exit }' "$GATED_FILE.why" 2>/dev/null || true)"
+    SKIP_WHY="${SKIP_WHY:-blocked by its own pre-commit gate (named in the reach preflight above)}"
+    echo "  SKIPPED UNWRITTEN: $SKIP_WHY"
+    echo "kipi-update: $name SKIPPED UNWRITTEN: $SKIP_WHY" >&2
+    INSTANCE_FAIL_NOTE="skipped: $SKIP_WHY"
     count_instance_failure
     echo ""
     continue
@@ -2439,6 +2728,7 @@ while IFS='|' read -r name path prefix itype declared; do
       echo "  dry-run model: skipped ${#MODEL_SKIPPED_PATHS[@]} nested repositories (separate repos, not synced)"
     fi
     if ! MODEL_IGNORED_LINKS_FILE="$DRY_MODEL_ROOT/ignored-links" \
+        MODEL_STANDIN_LINKS_FILE="$DRY_MODEL_ROOT/standin-links" \
         python3 - "$path" ${MODEL_SKIPPED_PATHS[@]+"${MODEL_SKIPPED_PATHS[@]}"} <<'PY'
 import os
 import pathlib
@@ -2471,6 +2761,8 @@ root = pathlib.Path(sys.argv[1]).resolve()
 skipped = {(root / arg).resolve(strict=False) for arg in sys.argv[2:]}
 # Links the model leaves out, one relative path per line, for the rsync excludes.
 ignored_out = open(os.environ["MODEL_IGNORED_LINKS_FILE"], "w")
+# Tracked links the model holds as a stand-in, one relative path per line.
+standin_out = open(os.environ["MODEL_STANDIN_LINKS_FILE"], "w")
 
 
 def left_out(candidate):
@@ -2496,6 +2788,35 @@ def left_out(candidate):
     if result.returncode != 0:
         return False
     ignored_out.write(rel + "\n")
+    return True
+
+
+def stood_in(candidate):
+    """True for a TRACKED link, which the model keeps at its path but repoints at
+    a scratch directory beside the model, so a write through it stays there.
+
+    Scar ASK-4969 (measured 2026-11-25): a client instance tracks a case
+    folder's link into a cloud drive, so it is repo content the model cannot
+    leave out (left_out above), and refusing it blocked every dry run of the
+    instance. An untracked, unignored escaping link still refuses: it is a stray
+    the instance should commit or ignore, not content the sync has to model.
+    Same pattern-character rule as left_out, plus --literal-pathspecs so a name
+    like ":(icase)a" asks about itself, not a pathspec match (PR #881 finding 4).
+    """
+    rel = str(candidate.relative_to(root))
+    # A tab too: standin-map is tab-delimited (PR #881 round 2, minor 2). And
+    # a newline in the TARGET, which the map stores unescaped (round 3).
+    if any(ch in rel for ch in "*?[\\\n\t") or "\n" in os.readlink(candidate):
+        return False
+    try:
+        result = subprocess.run(
+            ["git", "--literal-pathspecs", "-C", str(root), "ls-files", "--error-unmatch", "--", rel],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        return False
+    if result.returncode != 0:
+        return False
+    standin_out.write(rel + "\n")
     return True
 
 
@@ -2538,6 +2859,8 @@ for current, directories, files in os.walk(root, followlinks=False):
         else:
             internal = False
         if internal or left_out(candidate):
+            continue
+        if stood_in(candidate):
             continue
         reason = "directory" if candidate.is_dir() else "dangling"
         print(f"unsafe {reason} symlink escapes the disposable model: {candidate.relative_to(root)} -> {target}", file=sys.stderr)
@@ -2644,6 +2967,15 @@ PY
         abandon_instance "  ERROR: could not isolate linked-worktree config" && continue
       fi
     fi
+    # Stand-ins for tracked escaping links (ASK-4969). The copy above holds the
+    # link as a link, still pointing at PRODUCTION; standin_apply repoints it
+    # before any sync step runs. See standin_apply for why the map exists.
+    if [ -s "$DRY_MODEL_ROOT/standin-links" ]; then
+      if ! standin_apply "$DRY_MODEL_ROOT/instance" initial; then
+        abandon_instance "  ERROR: could not stand in for a tracked symlink in the dry-run model" && continue
+      fi
+      echo "  dry-run model: stood in for $MODEL_STANDIN_LINKS tracked symlink(s) that leave the instance (writes behind them land in a scratch directory and are not previewed)"
+    fi
     path="$DRY_MODEL_ROOT/instance"
     if [ "$itype" = "direct-clone" ]; then
       ORIGINAL_ORIGIN="$(git -C "$ORIGINAL_PATH" remote get-url origin 2>/dev/null || true)"
@@ -2667,6 +2999,7 @@ PY
   fi
 
   if [ "$DRY_RUN" != "--dry-run" ] || [ "$MODEL_RUN" = "1" ]; then
+    timing_mark "$name:model-built"
     cd "$path"
 
     # Clean up stale git lock files from crashed processes
@@ -2889,13 +3222,19 @@ disk; the managed ignore block keeps them untracked." 2>/dev/null; then
     # overwrite carry content the skeleton never shipped (sp-1ad08728). Runs in
     # every mode, so the plain dry run, the fleet dry sweep's model run and the
     # apply all print the same lines.
+    timing_mark "$name:instance-ahead-begin"
     instance_ahead_preflight "$path" "$prefix" "$name"
     if [ "$REFUSE_INSTANCE_AHEAD" = "1" ] && [ "$INSTANCE_AHEAD_HITS" -gt 0 ]; then
       abandon_instance "  ERROR: instance is ahead of the skeleton on $INSTANCE_AHEAD_HITS file(s); refusing (--refuse-instance-ahead), nothing staged, nothing written" && continue
     fi
 
+    if [ "$VOICELOOP_AHEAD_HITS" -gt 0 ]; then
+      abandon_instance "  ERROR: the voiceloop engine in this instance is ahead of the skeleton on $VOICELOOP_AHEAD_HITS file(s); refusing with no flag (ASK-2901), nothing staged, nothing written. Land the change in the skeleton first, then sync" && continue
+    fi
+
     # Same point, same reason: before anything is committed or written, in every
     # mode. Unlike the report above this one has no flag (ASK-3821).
+    timing_mark "$name:instance-ahead-done"
     if ! sync_guard_preflight "$path" "$prefix" "$itype"; then
       SYNC_GUARD_REFUSED="$SYNC_GUARD_REFUSED $name"
       abandon_instance "  ERROR: the sync would delete recent instance work, or the guard could not prove it would not (named above); refusing, nothing staged, nothing written" && continue
@@ -3229,6 +3568,7 @@ because this commit is pathspec-limited." -- "${sys_add_paths[@]}" 2>"$sys_errf"
     # everything a later restore discards is something THIS run wrote. Against
     # a DIRTY checkpoint the restore's `git checkout -- .` would throw away the
     # founder's unstaged edits, which is the opposite of the point.
+    timing_mark "$name:checkpoint-begin"
     if ! checkpoint_instance "$path" "$prefix"; then
       abandon_instance "  ERROR: could not checkpoint the instance; refusing to write" && continue
     fi
@@ -3278,6 +3618,9 @@ because this commit is pathspec-limited." -- "${sys_add_paths[@]}" 2>"$sys_errf"
       if ! git fetch origin "$SKELETON_BRANCH" --quiet 2>/dev/null; then
         abandon_instance "  ERROR: fetch failed" && continue
       fi
+      if [ "$MODEL_RUN" = "1" ] && ! standin_restore "$path"; then
+        abandon_instance "  ERROR: could not restore stand-in symlinks for the model's history ops" && continue
+      fi
       if git pull --rebase origin "$SKELETON_BRANCH" 2>&1; then
         echo "  OK"
         PASS=$((PASS + 1))
@@ -3293,6 +3636,10 @@ because this commit is pathspec-limited." -- "${sys_add_paths[@]}" 2>"$sys_errf"
           # No abandon: fall through so the config sync still runs.
           count_instance_failure
         fi
+      fi
+      if [ "$MODEL_RUN" = "1" ] && [ -s "$DRY_MODEL_ROOT/standin-map" ] &&
+          ! standin_apply "$path" again; then
+        abandon_instance "  ERROR: could not re-apply stand-in symlinks after the model's history ops" && continue
       fi
     fi
   else
@@ -3431,6 +3778,7 @@ because this commit is pathspec-limited." -- "${sys_add_paths[@]}" 2>"$sys_errf"
       [ -d "$path/.claude" ]; then
     echo "  Syncing .claude/ config..."
     CONFIG_FAILED=0
+    timing_mark "$name:copy-begin"
     if ! reject_untracked_config_collisions "$path"; then
       abandon_instance && continue
     fi
@@ -3691,9 +4039,10 @@ print("\n".join(mod.EXTRA_WATCHED))
     fi
   fi
   if [ "$MODEL_RUN" = "1" ]; then
+    timing_mark "$name:modeled-digest-begin"
     MODELED_DIFF="$(git -C "$path" diff --name-status "$ORIGINAL_HEAD" HEAD --)"
     MODELED_TREE="$(git -C "$path" rev-parse 'HEAD^{tree}')"
-    MODELED_STATE="$(worktree_digest "$path")"
+    MODELED_STATE="$(KIPI_STANDIN_MAP="$DRY_MODEL_ROOT/standin-map" worktree_digest "$path")"
     if [ -n "$MODELED_DIFF" ]; then
       echo "  Changes vs skeleton (modeled final state):"
     else
@@ -3766,6 +4115,7 @@ arm_new_jobs() {
     JOBS_NOT_ARMED="${JOBS_NOT_ARMED:- (install-plist.sh --missing exited $rc)}"
   fi
 }
+timing_mark instance-loop-done
 echo "=== Launchd jobs ==="
 arm_new_jobs
 
@@ -3818,6 +4168,7 @@ if [ -z "$DRY_RUN" ] && [ -f "$CHARS_AUDIT" ]; then
   CHARS_LINE="$(python3 "$CHARS_AUDIT" --apply 2>&1 | tail -1)" || true
 fi
 
+timing_mark summary
 echo "=== Summary ==="
 [ -n "$CHARS_LINE" ] && echo "  Instruction excludes: $CHARS_LINE"
 echo "  Updated: $PASS"

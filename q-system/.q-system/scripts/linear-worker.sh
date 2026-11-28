@@ -161,6 +161,20 @@ CODEX_OUTAGE_MAX_AGE=86400
 # so it works in a checkout or a test skeleton that has no shim at all. Without
 # this, 22 suites that copy this script into a fixture without the shim died at
 # rc=127 (PR #717 CI, validate at c7650286).
+#
+# A HAND RUN BILLS THE PLAN UNLESS TOLD OTHERWISE (ASK-5847). The dispatcher
+# decides billing per tick (kipi-dispatch.sh's API-key gate and the dated
+# plan-billing file) and marks its runs KIPI_WORKER_INVOKER=dispatcher. A manual
+# `--issue` run had no such decision and fell to the API key, so plan billing
+# depended on someone remembering KIPI_FLEET_API_KEYS=0 (memory note
+# reviews-bill-the-plan, ASK-4857). Exported so the reviewer it calls agrees.
+manual_issue_run_bills_plan() {  # manual_issue_run_bills_plan <args...>
+  [ -z "${KIPI_FLEET_API_KEYS+x}" ] || return 1
+  [ "${KIPI_WORKER_INVOKER:-}" = "dispatcher" ] && return 1
+  local a; for a in "$@"; do [ "$a" = "--issue" ] && return 0; done
+  return 1
+}
+if manual_issue_run_bills_plan "$@"; then export KIPI_FLEET_API_KEYS=0; fi
 fleet_keyed() { [ "${KIPI_FLEET_API_KEYS:-1}" != "0" ]; }
 if fleet_keyed; then
   FLEET_CLAUDE="${KIPI_FLEET_CLAUDE:-$SCRIPT_DIR/fleet-claude.sh}"
@@ -274,7 +288,18 @@ MAX_CONFLICT_ROUNDS=2
 # one means the reviewer is down or the head keeps moving under it. Neither is
 # fixed by a third round; both need a human.
 MAX_DRIFT_ROUNDS=2
+# THE BUILD WALL CLOCK, OVERRIDABLE, DEFAULT UNCHANGED (ASK-5847, option 3).
+# Measured 2026-11-27: 14 of about 20 runs died at rc=143, 12 of them ASK-4431,
+# whose DoR estimates half a day. The default stays 1800 until the per-run
+# "run-duration" line below says whether 30 or 90 minutes is right;
+# KIPI_WORKER_TIMEOUT sets it per run. A non-number falls back to 1800, loudly,
+# because a typo here would hand run_bounded a sleep it cannot parse.
 TIMEOUT_SECONDS=1800
+case "${KIPI_WORKER_TIMEOUT:-}" in
+  "") ;;
+  *[!0-9]*|0) echo "linear-worker: KIPI_WORKER_TIMEOUT='${KIPI_WORKER_TIMEOUT}' is not a positive whole number of seconds; using 1800" >&2 ;;
+  *) TIMEOUT_SECONDS="$KIPI_WORKER_TIMEOUT" ;;
+esac
 LIMIT=1
 APPLY=0
 ONLY_ISSUE=""
@@ -489,8 +514,12 @@ record_run_tokens() {
   return 0
 }
 
+# RUN_ELAPSED and RUN_TIMED_OUT are set on every return (ASK-5847): the caller
+# has to know a run hit the wall clock to save its partial tree, and the exit
+# code cannot say so (a TERM'd run and a run that failed with 143 look the same).
 run_bounded() {  # run_bounded <seconds> <cmd...>
   local secs="$1"; shift
+  local started="$SECONDS"
   set -m
   "$@" &
   local job=$!
@@ -510,7 +539,80 @@ run_bounded() {  # run_bounded <seconds> <cmd...>
   # into the same tree. run_bounded returning is the promise that the previous
   # run is over.
   reap_group "$job"
+  RUN_ELAPSED=$((SECONDS - started))
+  RUN_TIMED_OUT=0
+  [ "$RUN_ELAPSED" -ge "$secs" ] && RUN_TIMED_OUT=1
   return "$rc"
+}
+
+# commit_runner_edits <tree> <issue> <subject>: the WORKER commits what a runner
+# left uncommitted. Returns 0 only when it made a commit.
+#
+# TWO CALLERS, ONE REASON EACH (ASK-5847):
+#   - Codex's workspace-write sandbox keeps .git read-only. Measured 2026-11-27 in
+#     a probe worktree: "sandbox denied creation of Git's index.lock", and on
+#     ASK-4431 the runner parked itself blocked:capability for 14 days over it.
+#     The worker runs outside that sandbox, so Codex only edits and this commits.
+#   - A run killed at the wall clock threw its tree away and the retry started
+#     from scratch; a WIP commit lets the next attempt in this reused tree resume.
+# THE SENTINELS NEVER RIDE ALONG, and .gitignore alone does not keep them out
+# (PR #912 review round 1): it lists the three sentinels but not their .probe
+# files. A committed probe reaches a public branch, and when the worker later
+# consumes it the deleted tracked file reads dirty, so position_tree_on_pr_head
+# refuses every later round. Every runner-to-worker file is excluded by pathspec.
+# The commit hooks run (no --no-verify): a gate that refuses it is said, not dodged.
+RUNNER_SENTINEL_EXCLUDES=(':(exclude).sana-needs-scope*' ':(exclude).sana-blocked-capability*' ':(exclude).codex-blocked-capability*' ':(exclude).linear-claims.json*')
+commit_runner_edits() {
+  local tree="$1" issue="$2" subject="$3"
+  [ -n "$(git -C "$tree" status --porcelain -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" 2>/dev/null)" ] || return 1
+  git -C "$tree" add -A -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" >>"$LOG" 2>&1 || { say "WARN: $issue: git add failed in $tree; edits left uncommitted"; return 1; }
+  if git -C "$tree" commit -q -m "$subject ($issue)" >>"$LOG" 2>&1; then
+    say "$issue: the worker committed the runner's edits: $subject"
+    return 0
+  fi
+  # Unstage, so the reused tree's index does not carry a half-made commit into
+  # the next run (PR #912 review round 2). The edits stay in the working tree.
+  git -C "$tree" reset -q -- . >>"$LOG" 2>&1 || true
+  say "WARN: $issue: the commit of the runner's edits was refused (see $LOG); edits left in $tree"
+  return 2
+}
+
+# tree_fingerprint <tree>: one line that changes when any edit a runner could
+# make changes (tracked diff, status, untracked file bytes), sentinels excluded.
+# The second runner's commit is taken only when this moved across its run, so
+# leftovers it did not touch never score as a continuation (PR #912 rounds 1-2).
+tree_fingerprint() {
+  {
+    git -C "$1" status --porcelain -- . "${RUNNER_SENTINEL_EXCLUDES[@]}"
+    git -C "$1" diff HEAD -- . "${RUNNER_SENTINEL_EXCLUDES[@]}"
+    git -C "$1" ls-files -o --exclude-standard -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" \
+      | while IFS= read -r f; do cksum "$1/$f"; done
+  } 2>/dev/null | cksum
+}
+
+# edits_in_last_10m <tree>: how many tracked-or-new files changed in the last 10
+# minutes, for the run-duration line. Empty when it cannot tell.
+edits_in_last_10m() {
+  [ -d "$1" ] || return 0
+  find "$1" -path "$1/.git" -prune -o -type f -mmin -10 -print 2>/dev/null | grep -c . || true
+}
+
+# codex_runner_note <issue>: what every Codex prompt carries (ASK-5847). Codex
+# cannot commit (read-only .git, see commit_runner_edits) and its Linear connector
+# needed reauth on 2026-11-27, so the issue's DoR and comments travel in the
+# prompt and the prompt says not to call Linear or git commit.
+codex_runner_note() {
+  local brief
+  brief="$(python3 "$SYNC" comments "$1" --with-description 2>/dev/null | head -c 16000)"
+  [ -n "$brief" ] || brief="(the worker could not read $1 from Linear this run; work from the branch and its PR)"
+  printf '%s' "
+RUNNER RULES FOR CODEX (they override any step above that says otherwise):
+- Do NOT call Linear (no MCP, no linear-sync.py, no kipi linear). The issue is below.
+- Do NOT run git add or git commit: your sandbox keeps .git read-only. Edit files
+  only. The worker commits what you leave in the tree when you exit.
+
+=== $1, read by the worker from Linear ===
+$brief"
 }
 
 # reap_group <pgid>: return only when that process group is empty.
@@ -701,8 +803,26 @@ export DEFAULT_BRANCH
 # ledger, so the dedup could not collapse them and the operator got N tickets to
 # close by hand. Exactly one worker has to own it, and the registry already
 # DECLARES which one: `skeleton.linear_project`, returned as skeleton_project.
+# THE PRIVATE OVERLAY IS DEFAULTED HERE, AS IT IS IN kipi-dispatch.sh (ASK-5408).
+# Only the dispatcher exported KIPI_DISPATCH_TARGETS, so a hand-run worker (and
+# `kipi work --dry`) saw no pinned remote for any client repo and printed "290
+# issues REFUSED (remote,credentials,branch-protection)" for repos the dispatcher
+# enters. That false alarm happened twice (ASK-3636 was canceled as operator
+# error on 2026-11-01), which makes the instrument the defect. Same default path
+# and explicit-value-wins rule as the dispatcher, plus ONE extra clause: this
+# script's own fixture seam is KIPI_SKEL, which the dispatcher never uses. A test
+# that sets KIPI_SKEL or KIPI_DISPATCH_REGISTRY must never read the live overlay.
+dispatch_targets_default() {
+  if [ -n "${KIPI_DISPATCH_TARGETS+x}" ]; then
+    printf '%s' "$KIPI_DISPATCH_TARGETS"
+  elif [ -z "${KIPI_DISPATCH_REGISTRY:-}" ] && [ -z "${KIPI_SKEL:-}" ]; then
+    printf '%s' "$HOME/.config/kipi/dispatch-targets.json"
+  fi
+}
+KIPI_DISPATCH_TARGETS="$(dispatch_targets_default)"
+export KIPI_DISPATCH_TARGETS
 REGISTRY_FACTS="$(SKEL_PATH="$TARGET_REPO" REG="$SKEL/instance-registry.json" \
-  OVERLAY="${KIPI_DISPATCH_TARGETS:-}" MOD_DIR="$SCRIPT_DIR" python3 - <<'PY' 2>/dev/null
+  OVERLAY="$KIPI_DISPATCH_TARGETS" MOD_DIR="$SCRIPT_DIR" python3 - <<'PY' 2>/dev/null
 import json, os, sys
 sys.path.insert(0, os.environ["MOD_DIR"])
 import linear_registry
@@ -947,6 +1067,9 @@ def ready(i):
     # runner lacks something it cannot grant itself (a harness permission, a
     # missing tool). Excluded for the same reason, routed somewhere different.
     if "blocked:capability" in labels: return False
+    # step0:already-built is the step-0 stop (ticket_step0.py, ASK-5802): a
+    # label, never a cancel, so removing it is the whole undo.
+    if "step0:already-built" in labels: return False
     if is_fleet_alert(i):            return False   # ASK-839, see ALERT_MARKER
     if not in_this_repo(i):          return False
     d = i.get("description") or ""
@@ -968,6 +1091,7 @@ def ready_ignoring_project(i):
     labels = {l["name"] for l in i["labels"]["nodes"]}
     return ("owner:assaf" not in labels and "owner:sana" in labels
             and "needs-scope" not in labels and "blocked:capability" not in labels
+            and "step0:already-built" not in labels
             and not is_fleet_alert(i)
             and "Definition of Ready" in (i.get("description") or "")
             and (i["state"]["type"] in QUEUE_STATES
@@ -1113,6 +1237,10 @@ founder_routed = held_with("owner:assaf", founder_scope)
 # claim about the ENVIRONMENT, and averaging it into "held" would hide the one
 # number that says the loop is starving for a capability nobody has granted.
 blocked_cap = held_with("blocked:capability")
+# The step-0 hold, counted like the others (PR #903 round 5, minor 1): after
+# the labelling tick ready() never sees the ticket again, so this line is
+# the only place the held count is restated.
+step0_held = held_with("step0:already-built")
 # Expired parks are counted too (ASK-3995), after the pool is built, below: they
 # sort last rather than wait for E2 (ASK-4031, PR #663 round 1).
 
@@ -1378,7 +1506,7 @@ def refusal(i):
     # leaves out every PR whose ticket has live evidence before any kind is asked,
     # so no ticket that reaches this function has any.
     labels = {l["name"] for l in i["labels"]["nodes"]}
-    for held in ("owner:assaf", "needs-scope", "blocked:capability"):
+    for held in ("owner:assaf", "needs-scope", "blocked:capability", "step0:already-built"):
         if held in labels:
             return hold("refused-label", "ticket labelled " + held)
     if "owner:sana" not in labels:
@@ -1514,7 +1642,9 @@ print(json.dumps({
     "ready": [{"id": i["identifier"], "title": i["title"], "project": project_of(i),
                "state": i["state"]["type"], "priority": i.get("priority"),
                "expired_park": expired_park(i),
-               "why": pick_why(i)}
+               "why": pick_why(i),
+               # Step 0 reads what the ticket asks for (ticket_step0.py, ASK-5802).
+               "text": (f"{i.get('title') or ''}\n\n{i.get('description') or ''}")[:4000]}
               for i in pool],
     "started_held": started_held,
     "total_open": len(issues),
@@ -1535,6 +1665,8 @@ print(json.dumps({
     "founder_routed_ids": [i["identifier"] for i in founder_routed],
     "blocked_capability": len(blocked_cap),
     "blocked_capability_ids": [i["identifier"] for i in blocked_cap],
+    "step0_already_built": len(step0_held),
+    "step0_already_built_ids": [i["identifier"] for i in step0_held],
     "expired_parks": len(expired_parks),
     "expired_park_ids": [i["identifier"] for i in expired_parks][:10],
     # Does the derived repo identity name a project that EXISTS on the board?
@@ -1673,6 +1805,8 @@ print("; ".join(h["id"] + " (" + h["why"] + ")" for h in json.load(sys.stdin).ge
 # Fail loud rather than classify on a guess (see registry_ok in the picker).
 [ "$REG_OK" = "False" ] && say "worker: WARNING instance-registry.json could not be read, so reachability is UNKNOWN this run and every out-of-repo issue is reported as a routine skip"
 [ "${DEFERRED:-0}" != "0" ] && say "worker: $DEFERRED issue(s) held at needs-scope (refused as unexecutable; the DoR drafter re-scopes them)"
+STEP0_HELD="$(printf '%s' "$PICKED" | python3 -c 'import json,sys;d=json.load(sys.stdin);print(d.get("step0_already_built",0), " ".join(d.get("step0_already_built_ids",[])))' 2>/dev/null)"
+[ "${STEP0_HELD%% *}" != "0" ] && [ -n "$STEP0_HELD" ] && say "worker: ${STEP0_HELD%% *} issue(s) held at step0:already-built (the file exists; cap-ladder.py's nightly sweep drops the label once step 0 no longer stops it:${STEP0_HELD#* })"
 
 # THE FOUNDER QUEUE IS AN ERROR PATH (ASK-353). Directive 2026-08-03: "nothing
 # should be on me". The archived PRD called owner:assaf the designed destination
@@ -2202,6 +2336,16 @@ arm_automerge() {
     # Already armed, or the refusal WAS the no-op and the re-probe said so.
     # Silent on purpose: this is the healthy state.
     :
+  elif [ "$AUTOMERGE_ARM_HELD" = "1" ] && [ "$AUTOMERGE" = "unarmed" ]; then
+    # A SPEC HOLD IS THE EXPECTED PATH, NOT A STALL (PR #816 review, finding 2).
+    # This arm runs right after the PR opens, before closeout, so the spec still
+    # reads in-progress here on nearly every run. The unarmed branch below paged
+    # it as "sits there forever. Needs a human: gh pr merge --auto --squash N":
+    # false, since pr-owner.py re-asks the gate hourly and arms once the spec
+    # reads closed, and the command it named is the merge the gate refused.
+    # Log only, with the gate's own line, and no command to run. A hold whose
+    # disarm failed is NOT this branch: it stays "unknown" and pages below.
+    say "$ISSUE: PR #$pr held by the spec gate, not armed (${AUTOMERGE_ARM_ERR:-spec-merge-gate.py refused}). pr-owner.py's hourly pass re-asks the gate once the PR is past its own young/wait windows, and arms it when the spec reads closed."
   else
     if [ "$AUTOMERGE" = "unknown" ]; then
       AUTOMERGE="unknown"
@@ -2224,7 +2368,7 @@ arm_automerge() {
       # command a human has to run. An unarmed PR is invisible by construction
       # (everything green, nothing merges, no signal), so a log-only warning does
       # not kill the silent stall, it relocates it.
-      say "WARN: could not arm auto-merge on PR #$pr for $ISSUE -- it will sit green and unmerged until someone runs: gh pr merge --auto --squash $pr"
+      say "WARN: could not arm auto-merge on PR #$pr for $ISSUE (${AUTOMERGE_ARM_ERR:-gh printed no reason}) -- it will sit green and unmerged until someone runs: gh pr merge --auto --squash $pr"
       if page_once "$ISSUE" automerge_unarmed_paged; then
         bash "$NOTIFY" "worker: $ISSUE PR #$pr is NOT armed -- it goes green and sits there forever. Needs a human: gh pr merge --auto --squash $pr" 2>/dev/null || true
       fi
@@ -2430,9 +2574,100 @@ done
 REVIEW_MAX_ROUNDS="${KIPI_REVIEW_MAX_ROUNDS:-3}"
 case "$REVIEW_MAX_ROUNDS" in ''|*[!0-9]*) REVIEW_MAX_ROUNDS=3 ;; esac
 
+# review_unreviewed_pr <pr> <issue>: start the review a PR with no verdict is
+# waiting for, instead of printing the command for nobody (ASK-5846).
+#
+# Measured 2026-11-27: the gate-20 skip printed "run: kipi review N --issue
+# ASK-n --post" and no script ran it. PR #903 sat 5h, #896 and #902 sat 7 to
+# 11h, until the orchestrator ran the reviews by hand. The reviewer holds the
+# round cap itself (its .round-cap marker), so a call from here cannot pass it.
+# The record is read again first: a review that landed since the gate read it
+# means there is nothing to start. Returns the reviewer's exit code, 0 on a skip.
+review_unreviewed_pr() {
+  local pr="$1" issue="$2" rec rc=0
+  rec="$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$pr")"
+  if [ -n "$(verdict_from_record "$rec")" ]; then
+    say "$issue: PR #$pr has a verdict now; no review started"
+    return 0
+  fi
+  # ONE START PER PR HEAD, CLAIMED IN THE LEDGER (PR #917 review round 1). The
+  # reviewer's round cap counts only USABLE rounds, so a run that comes back
+  # unusable or refused does not move it, and without a brake every tick would
+  # pay for another run and post another PR and Linear comment. The claim is the
+  # attempts ledger's locked claim-flag, so two overlapping ticks cannot both
+  # start one. A push is new code and earns its own start. 1 = already started
+  # for this head; 2 or 3 = the ledger could not answer, and no claim means no run.
+  local head flag crc=0 table
+  # A REVIEW ALREADY RUNNING FOR THIS PR (round 2, major): review-redrive.py may
+  # have started one; a second would post twice. Same read as its reviewer_live,
+  # and an unreadable process table reads as live, the side that starts nothing.
+  if ! table="$(ps -axo command 2>/dev/null)" || [ -z "$table" ] \
+     || printf '%s\n' "$table" | grep -Eq "pr-review-agent\.sh[[:space:]]+$pr([[:space:]]|\$)"; then
+    say "$issue: PR #$pr has no recorded review verdict; a review of it is already running (or the process table is unreadable), so none is started"
+    return 0
+  fi
+  head="$(pr_head_sha "$pr")"
+  flag="gate20_review_pr${pr}_$(printf '%s' "${head:-nohead}" | cut -c1-12)"
+  python3 "$LEDGER" "$ATTEMPTS" claim-flag "$issue" "$flag" >/dev/null 2>&1 || crc=$?
+  case "$crc" in
+    0) ;;
+    1) say "$issue: PR #$pr has no recorded review verdict; a review was already started for head ${head:0:8}, so none is started again (a push earns the next one)"; return 0 ;;
+    *) say "$issue: PR #$pr has no recorded review verdict; the attempts ledger could not record the start (claim-flag rc=$crc), so no review is started this run"; return 0 ;;
+  esac
+  say "$issue: PR #$pr has no recorded review verdict; the worker starts the review now (the reviewer holds its own round cap)"
+  KIPI_REVIEW_INVOKER=worker $REVIEWER_CMD "$pr" --issue "$issue" --post --engine claude >>"$LOG" 2>&1 || rc=$?
+  if [ "$rc" = "9" ]; then
+    # The reviewer's machine-condition code, handled the way step 5 handles it:
+    # env_halt makes converge exit 9 with no charge and no "no verdict" page.
+    python3 "$LEDGER" "$ATTEMPTS" claim-flag "$issue" env_halt >/dev/null 2>&1 || true
+    # A machine refusal did not spend this head's start: release it, or no
+    # review would ever start for this head once the runner is back (round 2).
+    python3 "$LEDGER" "$ATTEMPTS" clear-flag "$issue" "$flag" >/dev/null 2>&1 || true
+    say "$issue: PR #$pr: the reviewer's runner is unavailable (rc=9), a condition of the machine; this head's start is released, so the next run after it answers starts the review"
+  elif [ -n "$(verdict_from_record "$rec")" ]; then
+    say "$issue: PR #$pr review recorded '$(verdict_from_record "$rec")'; the next run acts on it"
+  else
+    say "$issue: PR #$pr review wrote no verdict (rc=$rc); this head's one start is spent, so the next start comes with a push or from review-redrive.py"
+  fi
+  return "$rc"
+}
+
 wip_set_aside() {  # wip_set_aside <issue>: is it on the dispatcher set-aside list (ASK-3993)
   case " ${KIPI_PICK_EXCLUDE:-} " in *" $1 "*) return 0 ;; esac
   return 1
+}
+
+# ladder_owner_why <issue> <pr>: cap-ladder.py's own answer to "do you own this
+# PR", or "" (ASK-5844). ASKED, NOT COPIED: ladder_owns() answers from cap_sigs(),
+# the one definition of capped, keyed on THIS PR's .round-cap marker. A copy here
+# would be the second writer pr-owner.py already refuses to be. A ladder that
+# cannot answer reads "" so the old reason stands rather than a guess.
+ladder_owner_why() {
+  python3 - "$SCRIPT_DIR/cap-ladder.py" "$TARGET_SLUG" "$2" "sana/$(echo "$1" | tr 'A-Z' 'a-z')" "$STATE_DIR" 2>>"$LOG" <<'PY' || true
+import importlib.util, sys
+path, slug, pr, branch, state = sys.argv[1:6]
+spec = importlib.util.spec_from_file_location("cap_ladder", path)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+print(mod.ladder_owns(slug, int(pr), branch, state) or "")
+PY
+}
+
+# unreviewed_reason <issue> <pr>: the gate-20 "<kind>|<why>". A claude-engine
+# review cap is caught earlier in wip_move_why as kind cap; what reaches gate 20
+# with a ladder owner is a codex-engine cap, an escalation, a cap-out or a held
+# ticket, and it was named "the reviewer redrive owns it" while cap-ladder.py
+# owned it (ASK-5844). The KIND stays unreviewed
+# (exit: wait): only the owner named was wrong, and kind cap would close-requeue
+# a PR the ladder is about to act on.
+unreviewed_reason() {
+  local owner
+  owner="$(ladder_owner_why "$1" "$2")"
+  if [ -n "$owner" ]; then
+    printf 'unreviewed|no recorded review verdict; %s (cap-ladder.py)' "$owner"
+  else
+    printf 'unreviewed|no recorded review verdict, nothing to rework against (the worker starts its review at gate 20, review-redrive.py after that)'
+  fi
 }
 
 wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, else "<kind>|<why>"
@@ -2469,7 +2704,7 @@ wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, 
   rework_gate "$verdict" "$merge" "$reviewed" "$current" >/dev/null; gate=$?
   case "$gate" in
     10) printf 'approved|approved at its head (%s), nothing to rework' "$verdict" ;;
-    20) printf 'unreviewed|no recorded review verdict, nothing to rework against (the reviewer redrive owns it)' ;;
+    20) unreviewed_reason "$issue" "$pr" ;;
     30) [ "$(conflict_rounds_for "$issue")" -ge "$MAX_CONFLICT_ROUNDS" ] \
           && printf 'conflict|still %s after %s rebase rounds' "${merge:-unmergeable}" "$MAX_CONFLICT_ROUNDS" ;;
     40) [ "$(drift_rounds_for "$issue")" -ge "$MAX_DRIFT_ROUNDS" ] \
@@ -2909,6 +3144,40 @@ while IFS= read -r ISSUE; do
     [ "$APPLY" = "1" ] && { python3 "$LEDGER" "$ATTEMPTS" clear-flag "$ISSUE" codex_outage_noted >/dev/null 2>&1 || true; }
   fi
 
+  # STEP 0: SHOULD THIS TICKET EXIST (ASK-5802). Founder, 2026-11-26: "chekcing
+  # if the ticket should exist should be step 0". Runs before the dry pick, so
+  # a dry run shows the stop and the dispatcher moves to the next ticket, and
+  # before any claim or model call. ticket_step0.py is the one decision and
+  # the one writer (cap-ladder.py rung 0 runs the same two); it is offline and
+  # fails open with a NOT CHECKED line, so a broken check never holds the fleet.
+  # A STOP IS A LABEL, NEVER A CANCEL (founder decision on ASK-5802,
+  # 2026-11-27; rca-ask5802-five-rounds-step0-cancel-2026-11-27.md). With
+  # --apply it posts one comment naming the file and adds step0:already-built,
+  # which ready() skips. Removing the label lets the ticket through: the
+  # step0_labelled flag in this ledger makes step 0 stand down for it.
+  STEP0_RC=0
+  STEP0_ARGS=(--issue "$ISSUE" --attempts "$ATTEMPTS")
+  [ "$APPLY" = "1" ] && STEP0_ARGS+=(--apply)
+  # A WIP REWORK ROW HAS NO "text" KEY (the WIP feed rewrites "ready", above):
+  # its ticket was checked when first picked, so step 0 is skipped with a quiet
+  # line. The loud NOT CHECKED line stays for a checker that could not run
+  # (PR #910 round 1, minor 4).
+  STEP0_TEXT_KEY="$(printf '%s' "$PICKED" | python3 -c 'import json,sys
+print(next(("text" in i for i in json.load(sys.stdin).get("ready", []) if i.get("id") == sys.argv[1]), False))' "$ISSUE" 2>/dev/null)"
+  if [ "$STEP0_TEXT_KEY" = "False" ]; then
+    say "step 0 $ISSUE: skipped, a rework row (its ticket was checked when it was first picked)"
+  else
+  STEP0_OUT="$(printf '%s' "$PICKED" | python3 -c 'import json,sys
+print(next((i.get("text") or "" for i in json.load(sys.stdin).get("ready", []) if i.get("id") == sys.argv[1]), ""))' "$ISSUE" 2>/dev/null \
+    | python3 "$SCRIPT_DIR/ticket_step0.py" "${STEP0_ARGS[@]}" 2>>"$LOG")" || STEP0_RC=$?
+  STEP0_LINE="$(printf '%s' "$STEP0_OUT" | python3 -c 'import json,sys;print(json.load(sys.stdin)["line"])' 2>/dev/null)"
+  say "${STEP0_LINE:-step 0 $ISSUE: NOT CHECKED (ticket_step0.py exited $STEP0_RC with no line); the ticket proceeds unchecked}"
+  fi
+  if [ "$STEP0_RC" = "3" ]; then
+    say "skip $ISSUE: stopped at step 0, already built; labelled step0:already-built with the file named (its line above says whether the label landed), nothing canceled"
+    continue
+  fi
+
   if [ "$APPLY" = "0" ]; then
     # kipi-dispatch.sh greps `[dry] would work ASK-<n>` to choose the next
     # issue; the reason rides AFTER that shape, never inside it.
@@ -3039,7 +3308,7 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
       continue
     fi
     if [ "$GATE" = "20" ]; then
-      say "skip $ISSUE: PR #$EXISTING_PR has no recorded review verdict -- run: kipi review $EXISTING_PR --issue $ISSUE --post"
+      review_unreviewed_pr "$EXISTING_PR" "$ISSUE" || true
       continue
     fi
     if [ "$GATE" = "40" ]; then
@@ -3578,7 +3847,13 @@ Anything real you find and are not fixing: capture it, never just mention it:
   primary_run() {
     if [ "$(ladder_runner_for "$ISSUE")" = "codex" ]; then
       say "$ISSUE: cap-ladder rung 2 asked for a different runner, so Codex ($CODEX_CMD) works this attempt"
-      run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && $CODEX_CMD \"\$1\" </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$PROMPT"
+      run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && $CODEX_CMD \"\$1\" </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$PROMPT$(codex_runner_note "$ISSUE")"
+      local crc_primary=$?
+      # Not on a timeout: the WIP commit after primary_run owns that tree, so the
+      # run is counted as a timeout and gets no PR (PR #912 review round 1).
+      [ "${RUN_TIMED_OUT:-0}" = "1" ] \
+        || commit_runner_edits "$TREE" "$ISSUE" "Codex (cap-ladder rung 2) edits, committed by the worker" || true
+      return $crc_primary
     else
       # --session-id (ASK-4649/4675): the worker has to know WHICH transcript this run
       # wrote, or token cost per run cannot be read. A fresh uuid per launch, never one
@@ -3593,7 +3868,24 @@ Anything real you find and are not fixing: capture it, never just mention it:
       return $prc
     fi
   }
-  if primary_run; then
+  primary_run; PRIMARY_RC=$?
+  # THE WALL CLOCK SAVES THE TREE, AND EVERY RUN SAYS HOW LONG IT TOOK (ASK-5847).
+  # One greppable line per run is the data that decides 30 vs 90 minutes later:
+  #   grep 'run-duration' ~/.config/kipi/linear-worker.log
+  # edits_last_10m > 0 on a timeout means the run was still producing when killed.
+  RUN_WIP=""
+  EDITS10="$(edits_in_last_10m "$TREE")"
+  RUN_OUTCOME="ok"; [ "$PRIMARY_RC" = "0" ] || RUN_OUTCOME="fail rc=$PRIMARY_RC"
+  if [ "${RUN_TIMED_OUT:-0}" = "1" ]; then
+    commit_runner_edits "$TREE" "$ISSUE" "WIP: the worker's ${TIMEOUT_SECONDS}s wall clock ended this run; partial tree saved so the next attempt resumes"
+    case $? in
+      0) RUN_WIP=1; RUN_OUTCOME="timeout, WIP committed" ;;
+      2) RUN_OUTCOME="timeout, WIP commit refused, edits left in the tree" ;;
+      *) RUN_OUTCOME="timeout, nothing uncommitted to save" ;;
+    esac
+  fi
+  say "run-duration $ISSUE secs=${RUN_ELAPSED:-?} limit=${TIMEOUT_SECONDS}s edits_last_10m=${EDITS10:-?} outcome=$RUN_OUTCOME"
+  if [ "$PRIMARY_RC" = "0" ]; then
     AGENT_OUT="$(cat "$RUN_OUT_FILE" 2>/dev/null)"
     # THE OBSERVED SHAPE EXITS 0 (ASK-873). On 2026-08-15 every `claude -p` on
     # the machine printed the weekly-limit line and exited SUCCESSFULLY, so the
@@ -3616,7 +3908,7 @@ Anything real you find and are not fixing: capture it, never just mention it:
         --agent "$AGENT" >/dev/null 2>&1 || true
     fi
   else
-    rc=$?
+    rc=$PRIMARY_RC
     AGENT_OUT="$(cat "$RUN_OUT_FILE" 2>/dev/null)"
     if is_environmental "$AGENT_OUT"; then
       # NOT bump_attempt. An exhausted account is a property of the machine,
@@ -3792,6 +4084,10 @@ print(cbe.validate_recorded_probe(sys.stdin.read()))
       # A stale sentinel from a previous run would be read as this run's refusal,
       # which is the same defect the Sana sentinel already has a comment about.
       rm -f "$TREE/.codex-blocked-capability"
+      # NOT committed here: a commit of Sana's leftovers raised AHEAD on a plain
+      # refusal and opened a PR on abandoned half-work (PR #912 round 2). The
+      # fingerprint lets the commit below fire only on a tree Codex changed.
+      PRE_SECOND_RUNNER_TREE="$(tree_fingerprint "$TREE")"
       CODEX_HEAD_BEFORE="$(git -C "$TREE" rev-parse HEAD 2>/dev/null || true)"
       say "$ISSUE handing to the Codex runner before parking (ONE attempt, never a loop)"
       CODEX_PROMPT="You are Codex, the SECOND runner on Linear issue $ISSUE.
@@ -3813,10 +4109,11 @@ what she could not?
    'Not doing' line is binding on you exactly as it was on her.
 3. Reproducer first: observe it RED, then make it green, then paste the real
    command output. A fix with no check that could have caught the bug is a patch.
-4. Commit on $BRANCH with $ISSUE in the message (the commit-msg gate requires it).
-   A COMMIT IS HOW THIS RUN IS SCORED. Exiting 0 having changed nothing reads as
+4. Leave your edits in the tree. The worker commits them on $BRANCH, with $ISSUE
+   in the message, when you exit (a Codex sandbox cannot write .git).
+   A CHANGE IS HOW THIS RUN IS SCORED. Exiting 0 having changed nothing reads as
    a refusal, and the issue gets parked -- which is the correct outcome if you
-   genuinely cannot proceed, and the wrong one if you simply did not commit.
+   genuinely cannot proceed, and the wrong one if you simply changed nothing.
 5. If you are ALSO not equipped -- the capability is missing for you too, not
    merely awkward -- say so in a file and stop:
      printf '%s' \"<the exact capability YOU lack, and what refused it>\" > $TREE/.codex-blocked-capability
@@ -3832,6 +4129,9 @@ what she could not?
 NEVER route around a refused permission by another route (writing through a shell
 to dodge a guard, disabling a gate). A gate that is inconvenient is a gate doing
 its job -- if the guard is the blocker, that is exactly what step 5 is for."
+      # Appended on its own line, so the builder above stays a plain string that
+      # test-worker-rework-prompt.sh can render without the worker's functions.
+      CODEX_PROMPT="$CODEX_PROMPT$(codex_runner_note "$ISSUE")"
       # run_bounded, not a bare call: an unbounded second runner at 3am is the
       # failure mode loop-exits.md exit 7 exists for. ONE invocation, no retry --
       # a dead Codex must cost one timeout, not a spend loop. With the Opus
@@ -3851,6 +4151,10 @@ its job -- if the guard is the blocker, that is exactly what step 5 is for."
       else
         crc=$?
       fi
+      # Before the outcome is scored on HEAD moving: Codex edits, the worker commits.
+      if [ "$(tree_fingerprint "$TREE")" != "$PRE_SECOND_RUNNER_TREE" ]; then
+        commit_runner_edits "$TREE" "$ISSUE" "Codex (second runner) edits, committed by the worker" || true
+      fi
       CODEX_OUT="$(cat "$RUN_OUT_FILE" 2>/dev/null)"
       SECOND_RUNNER="Codex"; CODEX_STOOD_IN=""; CODEX_DOWN_WHY=""; CODEX_DOWN_MARK=""
       # CODEX DOWN IS NOT A BLOCKER: run the same prompt on Opus. Only if Opus
@@ -3869,6 +4173,10 @@ its job -- if the guard is the blocker, that is exactly what step 5 is for."
           crc=$?
         fi
         CODEX_OUT="$(cat "$RUN_OUT_FILE" 2>/dev/null)"
+        # Same prompt, so the stand-in was also told to leave its edits to the worker.
+        if [ "$(tree_fingerprint "$TREE")" != "$PRE_SECOND_RUNNER_TREE" ]; then
+          commit_runner_edits "$TREE" "$ISSUE" "Opus stand-in (second runner) edits, committed by the worker" || true
+        fi
       fi
       CODEX_ENV=""
       # codex_env_reason, not is_environmental: Codex prints a transcript, and
@@ -4207,7 +4515,12 @@ $SCOPE_WHY
     fi
   fi
 
-  if [ -z "$PR_NUM" ]; then
+  # A WIP SAVED AT THE WALL CLOCK IS NOT A PR (ASK-5847). It is pushed above so it
+  # survives the tree, but opening a PR would hand half a build to the reviewer
+  # and spend a review round on it. The next attempt resumes and opens the PR.
+  if [ -z "$PR_NUM" ] && [ -n "$RUN_WIP" ] && [ "${AHEAD:-0}" -gt 0 ]; then
+    say "$ISSUE: the run timed out with a WIP commit; no PR yet, the next attempt resumes from $BRANCH"
+  elif [ -z "$PR_NUM" ]; then
     if [ "${AHEAD:-0}" -gt 0 ]; then
       say "$ISSUE: $AHEAD commit(s) pushed but no PR; opening it (the agent left it unopened)"
       (cd "$TREE" && gh pr create --head "$BRANCH" --base "$DEFAULT_BRANCH" \
@@ -4245,12 +4558,19 @@ Review runs next. Do not merge without it." >/dev/null 2>&1) || true
     # decides whether this worker can be trusted unattended. Without it the
     # question "does it converge or oscillate?" is answered by memory, and memory
     # is what this whole system exists to replace.
-    ROUNDS="$(python3 -c "
+    # A ROUND IS COUNTED ONLY WHEN THE REVIEWER WROTE A VERDICT (ASK-5847). It was
+    # bumped before the call, so a reviewer refused for credit (rc=5, measured
+    # 2026-11-27 on ASK-5802) still logged "REQUEST CHANGES (round N)" off the OLD
+    # record. The record's checksum before and after is the evidence a verdict
+    # was written; pr-review-agent.sh keeps its own disk round count the same way.
+    ROUND_RECORD="$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$PR_NUM")"
+    ROUND_RECORD_BEFORE="$(cksum < "$ROUND_RECORD" 2>/dev/null || true)"
+    ROUNDS_PREV="$(python3 -c "
 import json
 try: d=json.load(open('$ATTEMPTS'))
 except Exception: d={}
-e=d.setdefault('$ISSUE',{}); e['rounds']=e.get('rounds',0)+1
-json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || echo "?")"
+print(int(d.get('$ISSUE',{}).get('rounds',0)))" 2>/dev/null || echo 0)"
+    ROUNDS=$((ROUNDS_PREV + 1))
     say "review PR #$PR_NUM for $ISSUE (round $ROUNDS)"
     # CLAUDE REVIEWS SANA'S WORK (founder-directed 2026-09-06, "forget codex go
     # with the claude fallback"). This REVERSES ASK-221 / the 2026-07-29 directive.
@@ -4276,7 +4596,8 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
     # reviewer-floor turns an absent verdict into a red required context, and the PR
     # holds. A codex fallback would be worse than none -- codex is out of credits and
     # fails at EXIT 0, so it would fill the required gate with nothing.
-    # LABEL THE INVOKER HERE, at the one place the scheduled path runs the reviewer
+    # LABEL THE INVOKER HERE, at one of the two places the scheduled path runs the
+    # reviewer (the other is review_unreviewed_pr at gate 20, ASK-5846, same label)
     # (sp-53aad86f). This is what makes a dispatcher-driven review distinguishable
     # from a hand run in the verdict record. It is set on the call rather than
     # exported once, so it cannot leak into an unrelated reviewer invocation.
@@ -4303,6 +4624,17 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
       python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" env_halt >/dev/null 2>&1 || true
     elif [ "$REVIEW_RC" != "0" ]; then
       say "WARN: the claude reviewer failed on PR #$PR_NUM (the PR stands, unreviewed)"
+    fi
+    if [ -s "$ROUND_RECORD" ] && [ "$(cksum < "$ROUND_RECORD" 2>/dev/null)" != "$ROUND_RECORD_BEFORE" ]; then
+      ROUNDS="$(python3 -c "
+import json
+try: d=json.load(open('$ATTEMPTS'))
+except Exception: d={}
+e=d.setdefault('$ISSUE',{}); e['rounds']=e.get('rounds',0)+1
+json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || echo "?")"
+    else
+      ROUNDS="$ROUNDS_PREV (this run wrote no verdict, rc=$REVIEW_RC, so no round was counted)"
+      say "$ISSUE: the reviewer wrote no verdict for PR #$PR_NUM (rc=$REVIEW_RC); review round not counted"
     fi
     # Read back the verdict RECORD the reviewer just wrote (never re-grep the
     # review prose) and state what happens next in plain terms. Rework itself
@@ -4415,6 +4747,10 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
       # The sentinel files cannot carry it: they are deleted before this line.
       # The ledger can -- both scripts already share it, through one locked writer.
       python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" refused_no_pr >/dev/null 2>&1 || true
+    elif [ -n "$RUN_WIP" ]; then
+      # The timeout was charged once at step 4; a second charge here for "no PR"
+      # would spend two of three attempts on one killed run.
+      say "$ISSUE: WIP saved on $BRANCH; the timeout is this run's one charged attempt"
     else
       bump_attempt "$ISSUE" "run exited 0 but opened no PR on $BRANCH (no output)"
       N3="$(attempts_for "$ISSUE")"

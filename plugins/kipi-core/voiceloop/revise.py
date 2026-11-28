@@ -46,8 +46,9 @@ words with a model's, which is the exact thing the voice system exists to preven
 from __future__ import annotations
 
 import os
+import re
 
-from . import prompt_render
+from . import meaning_check, prompt_render
 
 TIMEOUT_SECONDS = 120
 
@@ -201,6 +202,29 @@ RULE_GUIDANCE = {
     "slash-command": "name the command in prose without the leading slash.",
 }
 
+#: The ONLY rules whose fix is a mechanical word swap, where every number, negation, modal
+#: and condition must survive exactly. Every OTHER rule (a span rewrite, a figure removal,
+#: a style repair, a rule nobody has written yet) is checked leniently: removals allowed,
+#: negation/modal/condition compare skipped. Figures compare as a SET there (ASK-5566): a new
+#: claim that reuses a figure already in the draft is not refused by this check.
+#:
+#: why the list names the STRICT rules and not the exempt ones (ASK-5428 round 3, PR #616
+#: review): rounds 1 and 2 listed the exempt rules by name and each round missed some
+#: (`figure-in-post`, 8 of 13 `voice-style-*`). A name missing from an exempt list FAILS
+#: CLOSED: a correct repair is refused after two writer-tier calls and `decide` discards the
+#: candidate. A name missing from THIS list makes that rule lenient, and the lenient
+#: setting is BUNDLE-WIDE: while any lenient rule is in a revision's violation list, the
+#: small-word compare is skipped for the strict rules beside it too. The cost, stated: small
+#: word drift inside a revision that carries a lenient rule is not caught here; the downstream gates
+#: re-judge the result. A literal set, so a renamed RULE_GUIDANCE key fails
+#: `test_every_strict_rule_name_...` (a set derived from the keys could not fail).
+STRICT_RULES = frozenset({"banned-word", "banned-phrase", "emdash", "double-dash",
+                          "capitalization", "slash-command"})
+
+#: post_repair's fail-closed sentinel (a lint that crashed). It is not a rewrite request,
+#: so it must not switch the meaning check off for the whole revision (PR #854 review).
+_FAIL_CLOSED_RULES = frozenset({"voice-lint-error"})
+
 
 #: Who the post is attributed to inside the instruction, when the caller names nobody.
 #:
@@ -309,7 +333,8 @@ def _run_prompt(prompt, claude_bin=None, timeout=TIMEOUT_SECONDS, runner=None,
     # cross-source judgment the writer needs, not the cheap comparison a critic does.
     #
     # Through the one chokepoint, not its own subprocess (PR #410 review, ASK-2008):
-    # this call is the expensive one, up to two per draft at the writer's tier, and
+    # this call is the expensive one, up to two per revision (the meaning retry, ASK-5428) and
+    # up to four per style loop, all at the writer's tier, and
     # its own `claude -p` wrote no usage row, so a per-bot spend report charged the
     # repair loop to nobody. run_model meters it and hands back the same bytes.
     # allow_opencode=False: the reviser REQUIRES an explicit writer tier (the two
@@ -328,22 +353,77 @@ def _run_prompt(prompt, claude_bin=None, timeout=TIMEOUT_SECONDS, runner=None,
     return out
 
 
+#: Rules whose fix changes numbers by design; the figure gate re-judges the result.
+_NUMBER_RULES = frozenset({"figure-unsourced", "stats-citation", "substance-number"})
+
+
+MeaningRefused = meaning_check.MeaningRefused
+
+
+# Either quote: post_repair formats details with repr, so a phrase with an apostrophe arrives
+# double-quoted (PR #871 round 2).
+_PHRASE = re.compile(r"""banned phrase:?\s*(['"])(.+)\1""")
+
+
+def _banned_phrases(violations):
+    """The phrases a banned-phrase repair was told to delete, read from the lint detail, as a list.
+
+    why (ASK-5566): deleting "one thing you should know" loses its "should", and a strict
+    compare refused the fix twice. Allowing removals for the whole post was the first try and
+    would also forgive a dropped "not" anywhere else, so the allowance is the phrase's own
+    words, and only once the phrase is gone. An unparseable detail yields nothing: strict.
+    """
+    found = []
+    for v in violations:
+        if isinstance(v, dict) and v.get("rule") == "banned-phrase":
+            m = _PHRASE.search(str(v.get("detail", "")))
+            if m:
+                found.append(m.group(2))
+    return found
+
+
+def _meaning_changes(text, out, violations):
+    rules = {v.get("rule") for v in violations if isinstance(v, dict)}
+    span = bool(rules - STRICT_RULES - REWRITE_RULES - _NUMBER_RULES
+                - _FAIL_CLOSED_RULES - {None})
+    return meaning_check.changes(
+        text, out, skip_numbers=bool(rules & _NUMBER_RULES),
+        allow_removals=bool(rules & (REWRITE_RULES | _NUMBER_RULES)) or span, skip_small_words=span,
+        presence=span, removable=_banned_phrases(violations))
+
+
 def revise(text, violations, claude_bin=None, timeout=TIMEOUT_SECONDS, runner=None,
            model=None, author=None):
     """Return the revised post, or None. None is a discard upstream, never a hold.
 
     Raises `prompt_render.GateRefused` when the model gate refused the call: that is
     not an empty revision, and a caller must not report it as one.
+
+    Raises `MeaningRefused` when the revision changed a number, negation, modal or
+    condition word of the draft (ASK-5428). The model gets ONE retry with the changed
+    tokens named; a second drift is the refusal. Founder ruling ASK-5411: a failed check
+    lets him know and tries again, it does not fail open.
     """
-    out = _run_prompt(build_prompt(text, violations, author=author), claude_bin, timeout,
-                      runner, model=model)
-    out = prompt_render.strip_preamble(out or "")
-    if not out:
-        return None
-    # A model that echoed the prompt scaffolding back is a failure, not a revision.
-    if "FAILED CHECKS" in out or "POST:" in out:
-        return None
-    return out
+    prompt = build_prompt(text, violations, author=author)
+    for attempt in (1, 2):
+        out = _run_prompt(prompt, claude_bin, timeout, runner, model=model)
+        out = prompt_render.strip_preamble(out or "")
+        if not out:
+            return None
+        # A model that echoed the prompt scaffolding back is a failure, not a revision.
+        if "FAILED CHECKS" in out or "POST:" in out:
+            return None
+        found = _meaning_changes(text, out, violations)
+        if not found:
+            return out
+        if attempt == 2:
+            raise MeaningRefused(found)
+        prompt += ("\n---- END OF POST ----\nYOUR LAST ANSWER CHANGED THE MEANING (%s). "
+                   "Numbers, units, negations (not, never, no), modals (%s) and condition "
+                   "words (if, unless, only if, by default, except) must stay exactly as in "
+                   "the POST above, unless a check above names them. Redo it keeping them.\n"
+                   % (meaning_check.describe(found),
+                      ", ".join(sorted(meaning_check.MODALS))))
 
 
 def reviser(claude_bin=None, runner=None, model=None, author=None):

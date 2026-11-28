@@ -102,7 +102,7 @@ The alert is recorded only when the sink's own line names a ticket (round 3,
 major): see outside_alert() for why exit 0 is not that proof.
 
 A PR THE CAP LADDER OWNS IS YIELDED (ASK-3824). cap-ladder.py (com.kipi.cap-ladder,
-nightly 04:40, PR #662) is the one consumer of every cap: a capout, 3 attempts, a
+every 2h, PR #662) is the one consumer of every cap: a capout, 3 attempts, a
 paged conflict, an escalated review, a review round cap. Two writers on one PR
 is how it gets reworked by one job while the other splits its ticket. So any PR
 its ladder_owns() claims gets `ladder`, nothing else. Before PR #662 is in this
@@ -266,10 +266,31 @@ def gh_write(argv, cwd=None, env=None):
         why = merge_gate_verdict(argv, cwd or os.getcwd())
         if why:
             return 3, "", f"merge-bypass-gate.py refused it: {why}"
+        why = spec_gate_verdict(argv, cwd or os.getcwd(), env)
+        if why:
+            return 3, "", why
     return run(["gh"] + argv, env=env, cwd=cwd)
 
 
 MERGE_GATE = SCRIPTS / "merge-bypass-gate.py"
+SPEC_GATE = SCRIPTS / "spec-merge-gate.py"
+
+
+def spec_gate_verdict(gh_args, cwd, env) -> str:
+    """"" when spec-merge-gate.py allows merging the PR in gh_args, else its refusal.
+
+    ASK-4947: chief #395 merged with its dsse spec still in-progress, and every
+    dependent issue was refused by /issue-start until a closeout PR landed. Run
+    through run(), like every other child here; a non-zero answer, or a merge with
+    no PR number to judge, is no merge.
+    """
+    n = next((str(a) for a in reversed(gh_args) if str(a).isdigit()), "")
+    if not n:
+        return "spec-merge-gate.py needs a PR number, and this merge names none"
+    rc, out, err = run([sys.executable, str(SPEC_GATE), n, "--dir", str(cwd)], env=env, cwd=cwd)
+    if rc == 0:
+        return ""
+    return " ".join((out or err or "").split())[:300] or f"spec-merge-gate.py exited {rc}"
 
 
 def gh_env() -> dict:
@@ -717,7 +738,10 @@ def ladder_check(pr: dict, state_dir: str | None = None) -> str:
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
             _LADDER_MODS[str(CAP_LADDER)] = mod
-        return mod.ladder_owns(pr["slug"], int(pr["number"]), pr["branch"], sd) or ""
+        # Title and head too (ASK-5788): a capped PR on a branch with no ASK id is
+        # the ladder's by its title, and an approval of the current head is no cap.
+        return mod.ladder_owns(pr["slug"], int(pr["number"]), pr["branch"], sd,
+                               title=pr.get("title") or "", head=pr.get("head") or None) or ""
     except Exception as exc:
         raise RuntimeError(f"cap-ladder.py could not answer ({type(exc).__name__}: {exc})") from exc
 

@@ -54,7 +54,8 @@ import time
 
 # --- Thresholds ---
 RETRY_LIMIT = 3            # Same tool+input N times = block
-VOLUME_CEILING = 50         # Tool calls since last user message = block
+VOLUME_CEILING = 50         # Tool calls since last user message = block (OFF, see check_volume)
+VOLUME_CEILING_ENABLED = os.environ.get("KIPI_TOKEN_GUARD_VOLUME_CEILING") == "1"  # off unless set; only the tests that pin the mechanism set it
 VOLUME_WARNING = 35         # Tool calls since last user message = warn
 AGENT_CEILING = 30          # Agent spawns per user message = block (morning routine needs ~25)
 MCP_RATE_WINDOW = 60        # Seconds
@@ -91,6 +92,10 @@ OBSERVATION_TOOLS = frozenset((
     "mcp__playwright__browser_take_screenshot",
     "mcp__plugin_chrome-devtools-mcp_chrome-devtools__take_screenshot",
     "mcp__plugin_chrome-devtools-mcp_chrome-devtools__take_snapshot",
+    # Poll takes no input, so every Poll hashes the same and the harness adds
+    # Polls itself. Scar (ASK-5543, 2026-11-22): the 3rd Poll blocked Sana
+    # agents twice mid-task and spent the Fable escalation cap.
+    "Poll",
 ))
 # Multi-action tools where only the observation action is read-only.
 OBSERVATION_ACTIONS = {"mcp__claude-in-chrome__computer": ("screenshot", "zoom")}
@@ -420,13 +425,42 @@ def check_exact_retry(tool_name, tool_input, cache):
     return None
 
 
+# Founder, 2026-11-19 (case-057), verbatim: "Remove the 50 tool guard for 4 points".
+# The 4 Points instance holds that ruling in q-investigate/.guard-overrides.json, a
+# file the skeleton never ships, so only that instance reads "off". The helper first
+# lived only in the instance's q-system copy, which every sync overwrites (ASK-5487).
+# It still matters after the 2026-11-21 fleet default went off: setting
+# KIPI_TOKEN_GUARD_VOLUME_CEILING=1 turns the ceiling back on everywhere else.
+# Unreadable or malformed means no override, so the ceiling keeps its setting.
+def _volume_ceiling_off():
+    root = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    path = os.path.join(root, "q-investigate", ".guard-overrides.json")
+    try:
+        with open(path) as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and data.get("volume_ceiling") == "off"
+
+
+def _volume_ceiling_active():
+    return VOLUME_CEILING_ENABLED and not _volume_ceiling_off()
+
+
 def check_volume(cache):
-    """Block at ceiling, warn at warning threshold.
+    """Block at ceiling, warn at warning threshold. Both are OFF unless
+    KIPI_TOKEN_GUARD_VOLUME_CEILING=1 (founder 2026-11-21: "remove the 50 tool call block").
 
     The gate-refusal budget is spent HERE and nowhere else — only on a call the
     ceiling would otherwise have blocked. That is why granting it eagerly (on any
     refused commit, at any call count) costs nothing: a run that never reaches the
     ceiling never touches it."""
+    # Founder, 2026-11-21, verbatim: "remove the 50 tool call block from this build. Its a
+    # token suck". The ceiling stalled every agent that could only commit through REPL
+    # (the block refused the exempt commit too). The volume check is off; the retry,
+    # edit-spiral, agent and MCP checks stay.
+    if not _volume_ceiling_active():
+        return None
     calls = cache.get("tool_calls_since_user", 0)
     if calls >= VOLUME_CEILING:
         gate = cache.get("gate_grace_gate")
@@ -1576,8 +1610,16 @@ def main():
     # wrong about it costs one wasted or one skipped probe on a single tool
     # call, never correctness: the authoritative count is re-read under the lock
     # on the very next line, and a missed reset lands on the following call.
+    #
+    # The probe is paid only while something it resets can still refuse (ASK-5487
+    # review): with the volume ceiling off, fleet default or the 4 Points override,
+    # every call past VOLUME_WARNING used to shell out to git for nothing. The agent
+    # ceiling shares this reset, so a count at that ceiling still pays for it.
     head_epoch = None
-    if load_cache(actor).get("tool_calls_since_user", 0) >= VOLUME_WARNING:
+    peek = load_cache(actor)
+    if peek.get("tool_calls_since_user", 0) >= VOLUME_WARNING and (
+            _volume_ceiling_active()
+            or peek.get("agent_calls_since_user", 0) >= AGENT_CEILING):
         head_epoch = _head_commit_epoch()
 
     # Everything from here to process exit runs under this actor's lock, so the

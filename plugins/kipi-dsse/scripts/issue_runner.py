@@ -2153,6 +2153,338 @@ def cmd_complete_review(paths: Paths, args: argparse.Namespace) -> int:
     return 0
 
 
+REVIEWER_CONTEXT = "kipi/reviewer-approved"
+IMPORT_RULING = ("one review per issue through pr-review-agent.sh, a second round only for a "
+                 "blocker or major, delta only")
+_VERDICT_LINE = re.compile(r"\A## Verdict: (APPROVE(?: WITH NITS)?)[ \t]*$", re.M)
+# The public-repo floor body (pr-verdict-lib.sh review_public_counts_line) has no heading:
+# "[DEGRADED (...). ]Verdict: APPROVE. Findings: N. ...". PR #815 round 1: a real approve
+# under a success status refused because only the heading form matched.
+_FLOOR_VERDICT = re.compile(
+    r"\A(?:DEGRADED \([^)]*\)\. )?Verdict: (APPROVE(?: WITH NITS)?)\. Findings: ")
+# Any verdict, approving or not: a REQUEST CHANGES round carries findings too (ASK-5005).
+_VERDICT_ANY = re.compile(r"\A## Verdict: [A-Z]", re.M)
+_FLOOR_ANY = re.compile(r"\A(?:DEGRADED \([^)]*\)\. )?Verdict: [A-Z][A-Z ]*\. Findings: ")
+
+
+def _approve_word(body: str) -> str | None:
+    m = _VERDICT_LINE.search(body) or _FLOOR_VERDICT.search(body)
+    return m.group(1) if m else None
+
+
+def _gh_json(*args: str):
+    # PR #815 round 1: no gh on PATH raised FileNotFoundError past the refusal path as a
+    # traceback and rc=1. A missing or hung gh is a refusal like any other.
+    try:
+        r = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"gh {' '.join(args[:2])}: {exc}") from exc
+    if r.returncode != 0:
+        raise RuntimeError(f"gh {' '.join(args[:2])}: {(r.stderr or r.stdout).strip()[:200]}")
+    return json.loads(r.stdout)
+
+
+def _read_pr_verdict(repo: str, pr: str, local: str | None) -> tuple[str, dict, dict]:
+    """(head, status, comment) for the approving verdict on the PR's current head.
+
+    Raises ValueError with the refusal reason. The binding is the status, not the comment:
+    pr-review-agent.sh posts kipi/reviewer-approved on the sha it reviewed with the comment
+    as target_url, and the comment body carries no sha.
+    """
+    head = _gh_json("pr", "view", pr, "--repo", repo, "--json", "headRefOid")["headRefOid"]
+    if local != head:
+        raise ValueError(f"{repo}#{pr} head is {head[:12]} but this tree is at "
+                         f"{(local or 'no commit')[:12]}. The verdict covers different code; push "
+                         "this tree and let pr-review-agent.sh review its head")
+    statuses = _gh_json("api", f"repos/{repo}/commits/{head}/statuses?per_page=100")
+    ours = [st for st in statuses if st.get("context") == REVIEWER_CONTEXT]
+    if not ours:
+        raise ValueError(f"no {REVIEWER_CONTEXT} verdict on {repo}#{pr} head {head[:12]}. Either "
+                         "the reviewer has not run on this head or the head moved since its review")
+    newest = ours[0]   # the statuses API lists newest first; the merge gate reads the same one
+    if newest.get("state") != "success":
+        raise ValueError(f"the newest {REVIEWER_CONTEXT} on {head[:12]} is {newest.get('state')} "
+                         f"({newest.get('description') or 'no description'}). Only an approve imports")
+    m = re.search(r"#issuecomment-(\d+)$", newest.get("target_url") or "")
+    if not m:
+        raise ValueError(f"the {REVIEWER_CONTEXT} status links no PR comment "
+                         f"({newest.get('target_url')!r}), so there is no verdict to copy")
+    comment = _gh_json("api", f"repos/{repo}/issues/comments/{m.group(1)}")
+    again = _gh_json("pr", "view", pr, "--repo", repo, "--json", "headRefOid")["headRefOid"]
+    if again != head:
+        raise ValueError(f"{repo}#{pr} head moved during the import ({head[:12]} then {again[:12]})")
+    author = (comment.get("user") or {}).get("login")
+    poster = (newest.get("creator") or {}).get("login")
+    if not author or author != poster:
+        raise ValueError(f"the linked comment is by {author!r} and the status by {poster!r}; the "
+                         "verdict must come from the reviewer that set the status")
+    if not str(comment.get("issue_url", "")).endswith(f"/issues/{pr}"):
+        raise ValueError(f"the linked comment is not on {repo}#{pr}")
+    if not _approve_word(comment.get("body") or ""):
+        raise ValueError("the linked comment does not open with an approving verdict line")
+    return head, newest, comment
+
+
+_SEVERITY_ROW = re.compile(r"\A(blocker|major|minor|nit)\|", re.I)
+_LINE_SUFFIX = re.compile(r":\d+(?:-\d+)?\Z")
+
+
+def _reviewer_rounds(repo: str, pr: str, reviewer: str, upto: int) -> list[dict]:
+    """Every verdict comment `reviewer` posted on the PR, up to the approving one.
+
+    WHY ALL ROUNDS (ASK-5005). Chief #432: rounds 1 and 2 held 9 findings, one major, in
+    comments before the approving one. Reading only the approving comment left the ledger
+    empty and triage passed with nothing to check. A later comment is not this import's.
+    """
+    try:
+        r = subprocess.run(["gh", "api", f"repos/{repo}/issues/{pr}/comments?per_page=100",
+                            "--paginate", "--jq", ".[]"],
+                           capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"gh api comments: {exc}") from exc
+    if r.returncode != 0:
+        raise RuntimeError(f"gh api comments: {(r.stderr or r.stdout).strip()[:200]}")
+    out = []
+    for line in r.stdout.splitlines():
+        if not line.strip():
+            continue
+        c = json.loads(line)
+        if ((c.get("user") or {}).get("login") == reviewer and int(c.get("id", 0)) <= upto
+                and (_VERDICT_ANY.search(c.get("body") or "")
+                     or _FLOOR_ANY.search(c.get("body") or ""))):
+            out.append(c)
+    return out
+
+
+def _comment_findings(body: str) -> list[dict]:
+    """Rows of the FIRST complete FINDINGS block in one verdict comment.
+
+    First, not last: pr-review-agent.sh posts its canonical block (already picked by
+    findings_block) at the top, and the raw reviewer output below it can echo a template
+    block. Row shape: severity|claim|path[:line][|nonblocking]; a claim may hold '|'.
+    """
+    m = re.search(r"^FINDINGS:[ \t]*\n(.*?)^END FINDINGS", body, re.M | re.S)
+    rows = []
+    for line in (m.group(1).splitlines() if m else []):
+        line = line.strip()
+        if not _SEVERITY_ROW.match(line):
+            continue
+        parts = line.split("|")
+        nonblocking = len(parts) > 3 and parts[-1].strip().lower() == "nonblocking"
+        if nonblocking:
+            parts = parts[:-1]
+        if len(parts) < 3:
+            continue
+        loc = parts[-1].strip()
+        claim = "|".join(parts[1:-1]).strip()
+        if not loc or not claim:
+            continue
+        path = _LINE_SUFFIX.sub("", loc)
+        text = claim + (f" ({loc})" if loc != path else "")
+        if nonblocking:
+            text += " [reviewer marked nonblocking]"
+        rows.append({"severity": parts[0].lower(), "body": text, "affected_path": path})
+    return rows
+
+
+_STATED_COUNT = re.compile(r"(?:^|\. )Findings: (\d+)", re.M)
+
+
+def _stated_count(body: str) -> int:
+    m = _STATED_COUNT.search(body)
+    return int(m.group(1)) if m else 0
+
+
+def _local_review_rows(repo: str, pr: str) -> list[dict]:
+    """Rows from pr-review-agent.sh's own review records of this PR on this machine.
+
+    WHY (PR #819 round 1, major). On a public repo the PR comment carries counts only, by
+    design (review_public_body), so the comment held no rows and the import sealed with an
+    empty ledger: the ASK-5005 failure on the repo this plugin ships in. The reviewer keeps
+    the full review at $HOME/.config/kipi/pr-reviews/<owner>_<name>__pr-<N>-<stamp>.md;
+    each file's LAST complete block is its verdict block, as findings_block reads it.
+    Every record of the PR is read: an extra round's rows are still this reviewer's
+    findings on this PR, and over-reading is the safe direction for triage.
+    """
+    d = Path(os.environ.get("KIPI_PR_REVIEWS_DIR") or Path.home() / ".config/kipi/pr-reviews")
+    rows = []
+    for f in sorted(d.glob(f"{repo.replace('/', '_')}__pr-{pr}-*.md")):
+        try:
+            text = f.read_text(errors="replace")
+        except OSError:
+            continue
+        blocks = re.findall(r"^FINDINGS:[ \t]*\n.*?^END FINDINGS", text, re.M | re.S)
+        if blocks:
+            rows.extend(_comment_findings(blocks[-1]))
+    return rows
+
+
+def _import_findings(paths: Paths, state: dict, rounds: list[dict],
+                     repo: str = "", pr: str = "") -> tuple[int, int]:
+    """Write every round's findings through issue_findings.py add. Returns (rc, added).
+
+    The same writer /issue-review uses, so the rows are byte-for-byte the standard shape
+    (one writer to the ledger). A row already in the ledger is not written again, so a
+    retried or repeated import, or a finding a later round repeats, stays one row.
+    """
+    issue_id = state["issue_id"]
+    source = "claude-adversarial"   # pr-review-agent.sh records itself as claude-adversarial
+    existing = set()
+    path = _findings_path(paths, issue_id)
+    if path.is_file():
+        for raw in path.read_text().splitlines():
+            if raw.strip():
+                rec = json.loads(raw)
+                existing.add((rec.get("severity"), rec.get("body"), rec.get("affected_path")))
+    found, blind = [], 0
+    for c in rounds:
+        got = _comment_findings(c.get("body") or "")
+        if not got and _stated_count(c.get("body") or "") > 0:
+            blind += 1   # a counts-only round: the rows live in the local review record
+        found.extend(got)
+    if blind:
+        local = _local_review_rows(repo, pr)
+        if not local:
+            # Stated findings with no rows anywhere is a refusal, never a silent pass:
+            # findings_added 0 would read as a clean review at 3am.
+            sys.stderr.write(
+                f"refusing import: {blind} reviewer round(s) on {repo}#{pr} state findings "
+                "but carry no FINDINGS block (public-repo counts-only comment), and no local "
+                "review record of this PR was found under ~/.config/kipi/pr-reviews. Nothing "
+                "was claimed. Run the import on the machine that ran pr-review-agent.sh.\n")
+            return 2, 0
+        found.extend(local)
+    new = []
+    for row in found:
+        key = (row["severity"], row["body"], row["affected_path"])
+        if key not in existing:
+            existing.add(key)
+            new.append(row)
+    if not new:
+        return 0, 0
+    r = subprocess.run(
+        [sys.executable, str(Path(__file__).resolve().parent / "issue_findings.py"), "add",
+         issue_id, "--source", source,
+         "--allowed-files-json", json.dumps(state.get("allowed_files_snapshot", []))],
+        input=json.dumps(new), capture_output=True, text=True,
+        env={**os.environ, "CLAUDE_PROJECT_DIR": str(paths.repo_root)})
+    if r.returncode != 0:
+        sys.stderr.write(f"refusing import: the findings ledger refused the rows: "
+                         f"{(r.stderr or r.stdout).strip()[:300]}\n")
+        return 2, 0
+    return 0, len(new)
+
+
+def cmd_import_review(paths: Paths, args: argparse.Namespace) -> int:
+    """Take pr-review-agent.sh's approving verdict on the PR as this issue's standard review.
+
+    WHY (ASK-4949). The fleet's one reviewer is pr-review-agent.sh: a verdict comment on
+    the PR and the kipi/reviewer-approved status on the head it read. `close` only took a
+    receipt from /issue-review, so an issue the fleet reviewer approved could not close.
+    On chief PR #433 the receipt was made by hand: the comment copied into
+    .prd-os/reviews/, then record-review and complete-review, claiming the slot after the
+    review had run. This verb does that from the evidence, and the verdict it seals says
+    "imported" and quotes the ruling that lets it fill every required kind.
+    """
+    import contextlib
+    import io
+    state = _read_state(paths)
+    if not state.get("issue_id"):
+        sys.stderr.write("no active issue\n")
+        return 2
+    repo, pr = args.repo, str(args.pr)
+    try:
+        head, status, comment = _read_pr_verdict(repo, pr, _git_head_sha(paths.repo_root))
+        # The approving comment's id is the one the status links; _read_pr_verdict checked it.
+        upto = int(re.search(r"#issuecomment-(\d+)$", status["target_url"]).group(1))
+        rounds_seen = _reviewer_rounds(repo, pr, comment["user"]["login"], upto)
+    except (RuntimeError, ValueError, KeyError, TypeError, IndexError) as exc:
+        sys.stderr.write(f"refusing import: {exc}\n")
+        return 2
+    required = _required_review_kinds(check_budget.size_class(paths.repo_root))
+    # A kind already COMPLETED is skipped, never re-claimed (ASK-4990). On class M the real
+    # /issue-review standard pass completed and Codex never ran adversarial: the precheck
+    # refused the whole import on standard's full slot, and the override it suggested
+    # re-claimed standard past its cap and overwrote the real review's verdict and artifact.
+    # Only an APPROVING completion is skipped (PR #819 round 1): a completed REQUEST
+    # CHANGES is not a review this import may stand beside, so its kind stays in the
+    # precheck and refuses at the cap, as before.
+    completed = (state.get("review_completions") or {})
+    kinds = [k for k in required
+             if not str((completed.get(k) or {}).get("verdict", "")).strip().upper()
+             .startswith("APPROVE")]
+    # Every kind's slot is checked before any is claimed, so a refused import burns nothing.
+    # PR #815 round 1 scar: the loop claimed and sealed standard, then refused on an
+    # adversarial slot /issue-review had claimed before codex failed (chief #432's state).
+    # Each retry ate another standard round until the issue needed an override to close.
+    for k in kinds:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            cmd_record_review(paths, argparse.Namespace(kind=k, dry=True))
+        dry = json.loads(out.getvalue())
+        if not dry["would_claim"]:
+            sys.stderr.write(
+                f"refusing import: review cap reached for {k}: {dry['round']}/{dry['caps'][k]} "
+                f"(size class {dry['size_class']}). Nothing was claimed. A slot claimed by a "
+                f"review that never completed needs {REVIEW_CAP_OVERRIDE_ENV}=1 to import.\n")
+            return 2
+    # The findings go in before any slot is claimed: a ledger refusal is still a refusal
+    # that burns nothing, and a crash after this point leaves true rows a retry dedupes.
+    rc, added = _import_findings(paths, state, rounds_seen, repo, pr)
+    if rc != 0:
+        return rc
+    # Every refusal is above this line, so a refused import never burns a review slot.
+    #
+    # ONE IMPORTED VERDICT IS THE WHOLE REVIEW, AT EVERY SIZE CLASS. Founder ruling
+    # 2026-11-14 (binding): "one review per issue through pr-review-agent.sh, a second
+    # round only for a blocker or major, delta only." pr-review-agent.sh is the adversarial
+    # reviewer by its own provenance: its header says reviews are recorded as
+    # `claude-adversarial`. So its approve fills every kind the size class requires. The
+    # scar: chief #432 was class L, Codex was out, and complete-review refused the receipt
+    # for want of an adversarial pass that the ruling says the fleet reviewer already is.
+    body = comment["body"]
+    word = _approve_word(body)
+    verdict = (f"{word} (imported from pr-review-agent.sh on {repo}#{pr} at {head[:12]}; "
+               f"counts as the {{kind}} review under the founder ruling 2026-11-14: "
+               f"{IMPORT_RULING!r})")
+    imported = {"source": "pr-review-agent.sh", "repo": repo, "pr": int(pr), "head": head,
+                "comment_url": status.get("target_url"), "reviewer": comment["user"]["login"],
+                # 'delta <base>..<sha>' and DEGRADED live only here (ASK-3884); keep them.
+                "status_description": status.get("description"),
+                "ruling": IMPORT_RULING}
+    rounds, done = {}, {}
+    for k in kinds:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cmd_record_review(paths, argparse.Namespace(kind=k, dry=False))
+        if rc != 0:
+            return rc
+        rounds[k] = json.loads(out.getvalue())["round"]
+        art = paths.repo_root / ".prd-os/reviews" / f"{state['issue_id']}-{k}-r{rounds[k]}.md"
+        art.parent.mkdir(parents=True, exist_ok=True)
+        art.write_bytes(body.encode("utf-8"))   # byte for byte what the reviewer posted
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cmd_complete_review(paths, argparse.Namespace(
+                kind=k, verdict=verdict.format(kind=k), evidence_file=str(art)))
+        if rc != 0:
+            return rc
+        done = json.loads(out.getvalue())
+        # Provenance lands in the same pass that sealed this kind, so no early return can
+        # leave a sealed completion without it (PR #815 round 1).
+        state = _read_state(paths)
+        state["review_completions"][k]["imported"] = {**imported, "imported_at": _now_iso()}
+        _write_state(paths, state)
+    print(json.dumps({"imported": kinds, "skipped_completed": [k for k in required
+                                                                if k not in kinds],
+                      "rounds": rounds, "verdict": word,
+                      "findings_added": added, "rounds_read": len(rounds_seen),
+                      "reviewed": done.get("reviewed") or
+                      (state.get("receipts") or {}).get("reviewed") and state["issue_id"],
+                      "awaiting": done.get("awaiting", [])}))
+    return 0
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -2252,6 +2584,13 @@ def main(argv: list[str] | None = None) -> int:
     p_record.add_argument("--dry", action="store_true",
                           help="print the size class and its caps; claim nothing")
     p_record.set_defaults(func=cmd_record_review)
+
+    p_import = sub.add_parser("import-review",
+                              help="take pr-review-agent.sh's approving verdict on the PR's "
+                                   "current head as the standard review (ASK-4949)")
+    p_import.add_argument("--pr", required=True, type=int)
+    p_import.add_argument("--repo", required=True, help="owner/name")
+    p_import.set_defaults(func=cmd_import_review)
 
     args = parser.parse_args(argv)
     paths = Paths(_resolve_repo_root(args.repo_root))

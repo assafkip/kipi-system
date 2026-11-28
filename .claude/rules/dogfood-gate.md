@@ -1,3 +1,17 @@
+---
+description: Public pages clear our own design gate before they ship
+paths:
+  - "**/*.html"
+  - "**/*.css"
+  - "**/*.tsx"
+  - "**/*.jsx"
+  - "plugins/kipi-design/**"
+---
+
+Rule-ID: RULE-2026-11-17-SCOPE-DOGFOOD
+Enforced by: ~/projects/kipi-system/q-system/.q-system/tests/test_rule_path_scope.py
+That is the skeleton's own test, `q-system/.q-system/tests/test_rule_path_scope.py`, named by absolute path so an instance whose q-system lags its rules still finds it.
+
 # Dogfood Gate: every public page clears our own design bar before it ships (ENFORCED)
 
 We build a tool whose job is catching bad / AI-generated web design. A page we

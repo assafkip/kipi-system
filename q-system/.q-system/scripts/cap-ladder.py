@@ -55,9 +55,9 @@ So nothing just stays: every capped ticket either moves on a rung, ends on a
 recorded decision, or waits on a named, owned event, and the report file lists
 each one with what it waits on. Two rows are marked red there, and each has a
 consumer: a capped ticket with no decision on file keeps its cap, so this script
-asks again at its next nightly run; a blocker that lost its owner:* label gets
+asks again at its next run (every 2h); a blocker that lost its owner:* label gets
 owner:sana back from linear-owner-sweep.py (com.kipi.linear-owner-sweep, 02:00),
-before this script's 04:40 run reads it again.
+before this script's next 2-hourly run reads it again.
 
 HOW "CONTINUE" IS MADE REAL, AND WHY A NEW PR
 ---------------------------------------------
@@ -97,7 +97,7 @@ HOME = Path.home()
 MAX_ATTEMPTS = 3                      # linear-worker.sh MAX_ATTEMPTS
 RUNG_NAMES = {1: "rca", 2: "runner", 3: "rescope"}
 RUNNER_FLAG = "ladder_runner_codex"   # read by linear-worker.sh ladder_runner_for
-JOB = "cap-ladder.py (com.kipi.cap-ladder, nightly 04:40)"
+JOB = "cap-ladder.py (com.kipi.cap-ladder, every 2h)"
 LANE_PREFIX = "sana/"
 
 
@@ -121,7 +121,8 @@ GH = cmd("CAP_LADDER_GH", ["gh"])
 SYNC = cmd("CAP_LADDER_SYNC", [sys.executable, str(HERE / "linear-sync.py")])
 FABLE = cmd("CAP_LADDER_FABLE", [sys.executable, str(HERE / "fable-escalate.py")])
 DRAFTER = cmd("CAP_LADDER_DRAFTER", [sys.executable, str(HERE / "linear-dor-drafter.py")])
-PS = cmd("CAP_LADDER_PS", ["ps", "-Ao", "args="])
+REVIEWER = cmd("CAP_LADDER_REVIEWER", ["bash", str(HERE / "pr-review-agent.sh")])
+PS = cmd("CAP_LADDER_PS", ["ps", "-Ao", "pid=,args="])
 
 # Every path this script writes, every outside writer it calls, and the live
 # lanes dir it reads (KIPI_LANES_DIR, PR #732 round 1 minor: a test that missed
@@ -194,7 +195,8 @@ def targets() -> list:
     try:
         reg = json.loads(reg_path.read_text())
         sk = reg.get("skeleton") or {}
-        out.append({"slug": slug_of(sk.get("remote", "")), "project": sk.get("linear_project", "")})
+        out.append({"slug": slug_of(sk.get("remote", "")), "project": sk.get("linear_project", ""),
+                    "path": str(HERE.parent.parent.parent)})
         rows += reg.get("instances") or []
     except (OSError, ValueError):
         pass
@@ -206,7 +208,7 @@ def targets() -> list:
         d = r.get("dispatch") or {}
         if d.get("enabled") is True:
             out.append({"slug": slug_of(d.get("expected_remote", "")),
-                        "project": r.get("linear_project") or r.get("name", "")})
+                        "project": r.get("linear_project") or r.get("name", ""), "path": r.get("path", "")})
     final = []
     for t in out:
         if t["slug"] and t["slug"] not in seen:
@@ -228,8 +230,30 @@ def open_prs(slug: str) -> list:
 
 
 def issue_of_branch(branch: str) -> str:
-    m = re.match(r"^sana/(ask-\d+)(?:-.*)?$", branch or "")
+    # Any case (PR #913 round 1, finding 4): 16 branches here are sana/ASK-N-...
+    m = re.match(r"^sana/(ask-\d+)(?:-.*)?$", branch or "", re.I)
     return m.group(1).upper() if m else ""
+
+
+def issue_of_pr(branch: str, title: str = "") -> str:
+    """The ticket a PR works: its sana/ask-N branch, else the one ASK id in its title.
+
+    THE TITLE IS THE FALLBACK (ASK-5788). PR #885 sat on sana/fleet-plan-weekly-45
+    with ASK-5782 in its title; the reviewer capped it and nothing took the cap,
+    because only the branch was read. A lane branch still maps from the branch.
+    """
+    issue = issue_of_branch(branch)
+    if issue:
+        return issue
+    # ONE id only (PR #913 round 1, finding 3): "revert the ASK-456 fix for
+    # ASK-123" names two tickets, and guessing one closes the wrong PR.
+    ids = {n for n in re.findall(r"\bASK-(\d+)\b", title or "", re.I)}
+    return f"ASK-{ids.pop()}" if len(ids) == 1 else ""
+
+
+def title_mapped(pr: dict | None) -> bool:
+    """True for a PR whose ticket came from its title, not its branch."""
+    return bool(pr) and not issue_of_branch(pr.get("headRefName", ""))
 
 
 # --- the cap events -----------------------------------------------------------
@@ -242,7 +266,59 @@ def read_ledger() -> dict:
         return {}
 
 
-def cap_sigs(e: dict, slug: str = "", pr_number=None, reviews: Path = REVIEWS) -> list:
+PR_CAP_KINDS = ("reviewcap:", "approvedmoved:", "escalated:")
+REVIEW_MAX_ROUNDS = 3                 # pr-review-agent.sh MAX_ROUNDS default
+APPROVES = ("APPROVE", "APPROVE WITH NITS")
+
+
+def review_cap_rounds() -> int:
+    raw = os.environ.get("KIPI_REVIEW_MAX_ROUNDS", "")
+    return int(raw) if raw.isdigit() else REVIEW_MAX_ROUNDS
+
+
+def review_record(reviews: Path, slug: str, pr_number) -> dict:
+    """The gate engine's verdict record for one PR (pr-review-agent.sh writes it), or {}."""
+    p = reviews / f"{slug.replace('/', '_')}__pr-{pr_number}.verdict.json"
+    try:
+        d = json.loads(p.read_text())
+        return d if isinstance(d, dict) and d.get("usable") is True else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def review_sigs(slug: str, pr_number, reviews: Path, head: str | None) -> list:
+    """The review-cap signatures of one open PR.
+
+    A FINISHED LAST ROUND IS A CAP (ASK-5788). The marker is written only when
+    a 4th review is refused, so a PR whose round 3 ended REQUEST CHANGES waited
+    for someone to ask again (#909 had its refusal triggered by hand). The
+    reviewer's own record carries its round number, so this reads its count, it
+    does not keep a second one.
+    APPROVED, THEN A NEW HEAD, IS NOT RUNG 1 (ASK-5788, PR #892): round 3
+    approved, CI went red, the one-line fix had no route but an override of the
+    cap. That PR gets `approvedmoved`, which climb() answers with one delta
+    review. An approval of the CURRENT head is no cap at all.
+    `head` None (pr-owner.py's call) keeps the marker-only answer.
+    """
+    rec = review_record(reviews, slug, pr_number)
+    marked = any((d / f".round-cap-{slug.replace('/', '_')}-pr-{pr_number}").exists()
+                 for d in (reviews, reviews / "codex"))
+    # usable_round, never round: round counts blips too (PR #913 round 1, finding 1).
+    # A record from before usable_round existed does not count as a last round;
+    # that PR still reaches the ladder through the refusal marker and its kick
+    # (round 2, minor 3: falling back to `round` would bring finding 1 back).
+    last_round = isinstance(rec.get("usable_round"), int) and rec["usable_round"] >= review_cap_rounds()
+    approved = rec.get("verdict") in APPROVES
+    if head is not None and approved and (marked or last_round):
+        if rec.get("head_sha") == head:
+            return []
+        return [f"approvedmoved:{slug}#{pr_number}@{head}"]
+    if marked or (last_round and not approved):
+        return [f"reviewcap:{slug}#{pr_number}"]
+    return []
+
+
+def cap_sigs(e: dict, slug: str = "", pr_number=None, reviews: Path = REVIEWS, head: str | None = None) -> list:
     """Every cap signature one ledger entry holds, for one open PR or none.
 
     THE ONE DEFINITION OF "CAPPED". find_caps (this file) and ladder_owns (read
@@ -263,11 +339,9 @@ def cap_sigs(e: dict, slug: str = "", pr_number=None, reviews: Path = REVIEWS) -
             m = re.match(r"^review_escalated_[a-z]+_pr(\d+)_", key)
             if m and m.group(1) == str(pr_number):
                 out.append(f"escalated:{key}")
-        name = f".round-cap-{slug.replace('/', '_')}-pr-{pr_number}"
         # Both engines: pr-review-agent.sh writes the codex engine's marker one
         # directory down (ENGINE_DIR=$OUT_DIR/codex).
-        if (reviews / name).exists() or (reviews / "codex" / name).exists():
-            out.append(f"reviewcap:{slug}#{pr_number}")
+        out += review_sigs(slug, pr_number, reviews, head)
     return out
 
 
@@ -283,28 +357,37 @@ def find_caps(ledger: dict, prs_by_issue: dict, slug_by_pr: dict) -> dict:
     for issue in set(ledger) | set(prs_by_issue):
         pr = prs_by_issue.get(issue)
         sigs = cap_sigs(ledger.get(issue) or {}, slug_by_pr.get((issue, pr["number"]), "") if pr else "",
-                        pr["number"] if pr else None)
+                        pr["number"] if pr else None, head=pr.get("headRefOid", "") if pr else None)
         if sigs:
             caps[issue] = sigs
     return caps
 
 
-def ladder_owns(slug: str, number: int, branch: str, state_dir: str) -> str:
+def ladder_owns(slug: str, number: int, branch: str, state_dir: str, title: str = "",
+                head: str | None = None) -> str:
     """"" when cap-ladder.py does not own this PR, else a one-line reason.
 
     For pr-owner.py (ASK-3962), which loads this file by path and yields any PR
     the ladder owns. Lane branches (sana/<id>-<slug>) are never the ladder's:
-    pr-owner.py owns them. `state_dir` is the worker's KIPI_STATE_DIR, where the
-    attempts ledger and pr-reviews/ live.
+    pr-owner.py owns them. A branch with no ASK id is the ladder's when its
+    title names exactly one (issue_of_pr, ASK-5788) AND the PR holds a cap of
+    its own (review cap, escalation); a ticket capout never claims it.
+    `state_dir` is the worker's
+    KIPI_STATE_DIR, where the attempts ledger and pr-reviews/ live.
     """
-    issue = issue_of_branch(branch)
-    if not issue or branch.lower() != f"{LANE_PREFIX}{issue.lower()}":
+    issue = issue_of_pr(branch, title)
+    if not issue or (issue_of_branch(branch) and branch.lower() != f"{LANE_PREFIX}{issue.lower()}"):
         return ""
     try:
         e = (json.loads((Path(state_dir) / "linear-worker-attempts.json").read_text()) or {}).get(issue) or {}
     except (OSError, ValueError):
         e = {}
-    sigs = cap_sigs(e, slug, number, Path(state_dir) / "pr-reviews")
+    if not issue_of_branch(branch):
+        # A title-mapped PR is the ladder's only on a cap of ITS OWN (review cap,
+        # escalation): a worker capout belongs to the worker's sana/ask-N PR,
+        # never to a PR that mentions the id (PR #913 round 1, finding 3).
+        e = {k: v for k, v in e.items() if k.startswith("review_escalated_")}
+    sigs = cap_sigs(e, slug, number, Path(state_dir) / "pr-reviews", head=head)
     if e.get(HOLD_FLAG):
         sigs.append("held on a BLOCKED-ON decision")
     if not sigs:
@@ -519,7 +602,7 @@ def notify_new_asks(apply: bool = True, alert: bool = False, timeout: int = 60) 
     that send: a lock held across the call to chief, a cap that bounded the call and
     not the lock wait, an ask stamped sent with no detail saved, N pings per sweep.
     Now --founder-ask only records and returns. This function is the only caller of
-    chief for asks: the nightly run (04:40) and `--send-asks`, which the two
+    chief for asks: the scheduled run (every 2h) and `--send-asks`, which the two
     --founder-ask callers start once after their sweep.
 
     THE STATUS LOCK IS HELD TO READ AND TO STAMP, NEVER ACROSS deliver(). Senders
@@ -532,7 +615,7 @@ def notify_new_asks(apply: bool = True, alert: bool = False, timeout: int = 60) 
     send. A stamp lands only on the asks that were in the batch; an ask recorded
     during the send waits for the next one. Returns a line for the run log.
 
-    `alert` (nightly only): a failed send is filed to Sana through the fleet alert
+    `alert` (scheduled run only): a failed send is filed to Sana through the fleet alert
     path, one line per failed run, so an ask is never unsent with nobody told."""
     def read_unsent():
         return [r for r in _status_rows() if not r.get("resolved") and not r.get("notified_at") and r.get("id")]
@@ -641,7 +724,8 @@ def ticket(issue: str) -> dict | None:
             i = (json.loads(Path(fixture).read_text()) or {}).get(issue)
             if i is None:
                 return None
-            return dict(i, desc_hash=hashlib.sha256((i.get("description") or "").encode()).hexdigest()[:16])
+            return dict(i, desc_hash=hashlib.sha256((i.get("description") or "").encode()).hexdigest()[:16],
+                        text=f"{i.get('title') or ''}\n\n{i.get('description') or ''}")
         data = _sync().graphql(
             "query($id:String!){issue(id:$id){id title description state{type} team{id} "
             "project{id name} labels{nodes{name}}}}", {"id": issue})
@@ -650,10 +734,37 @@ def ticket(issue: str) -> dict | None:
                 "labels": [n["name"] for n in (i.get("labels") or {}).get("nodes") or []],
                 "project": (i.get("project") or {}).get("name") or "", "title": i.get("title") or "",
                 "desc_hash": hashlib.sha256((i.get("description") or "").encode()).hexdigest()[:16],
+                "text": f"{i.get('title') or ''}\n\n{i.get('description') or ''}",
                 "uuid": i.get("id"), "team_id": (i.get("team") or {}).get("id"),
                 "project_id": (i.get("project") or {}).get("id")}
     except Exception as exc:  # noqa: BLE001 - one unreadable ticket must not stop the run
         say(f"WARN could not read {issue} from Linear ({str(exc)[:120]}); it waits for the next run")
+        return None
+
+
+def step0_labelled() -> list | None:
+    """Open tickets carrying step0:already-built, as {id, text}; None when
+    Linear cannot be read (the sweep then says so and changes nothing)."""
+    fixture = os.environ.get("CAP_LADDER_LINEAR_FIXTURE")
+    try:
+        if fixture:
+            rows = (json.loads(Path(fixture).read_text()) or {}).items()
+            return [{"id": k, "text": f"{v.get('title') or ''}\n\n{v.get('description') or ''}"}
+                    for k, v in rows if STEP0_LABEL in (v.get("labels") or [])
+                    and v.get("state_type") in OPEN_TYPES]
+        out, cur = [], None
+        while True:
+            d = _sync().graphql(
+                "query($l:String!,$c:String){issues(first:100,after:$c,filter:{labels:{name:{eq:$l}},"
+                "state:{type:{nin:[\"completed\",\"canceled\"]}}}){nodes{identifier title description}"
+                " pageInfo{hasNextPage endCursor}}}", {"l": STEP0_LABEL, "c": cur})["issues"]
+            out += [{"id": n["identifier"], "text": f"{n.get('title') or ''}\n\n{n.get('description') or ''}"}
+                    for n in d["nodes"]]
+            if not d["pageInfo"]["hasNextPage"]:
+                return out
+            cur = d["pageInfo"]["endCursor"]
+    except Exception as exc:  # noqa: BLE001 - the sweep must not stop the ladder
+        say(f"WARN step 0 sweep could not read the {STEP0_LABEL} tickets ({str(exc)[:120]}); next run retries")
         return None
 
 
@@ -666,6 +777,9 @@ def lin(op: str, **kw):
     """create -> new identifier; state / relate -> True. Seam: CAP_LADDER_LINEAR_LOG."""
     log = os.environ.get("CAP_LADDER_LINEAR_LOG")
     if log:
+        # CAP_LADDER_LINEAR_FAIL=state: Linear answers success:false (test seam).
+        if op in os.environ.get("CAP_LADDER_LINEAR_FAIL", "").split(","):
+            return "" if op == "create" else False
         with open(log, "a") as fh:
             fh.write(json.dumps(dict(op=op, **kw)) + "\n")
         return f"ASK-9{sum(1 for _ in open(log)):03d}" if op == "create" else True
@@ -698,11 +812,43 @@ def lin(op: str, **kw):
     raise ValueError(op)
 
 
+def own_chain() -> set:
+    """The PIDs of this process and every ancestor."""
+    chain, pid = set(), os.getpid()
+    for _ in range(16):
+        chain.add(pid)
+        rc, line = run(["ps", "-o", "ppid=", "-p", str(pid)], timeout=5)
+        ppid = line.strip()
+        if rc != 0 or not ppid.isdigit() or int(ppid) <= 1:
+            break
+        pid = int(ppid)
+    return chain
+
+
+def _not_mine(row: str, chain: set) -> bool:
+    """A row with a leading PID in my chain is me; a row with no PID (the
+    suite's ps fixture prints bare argv) is never me."""
+    head = row.strip().split(None, 1)
+    return not (head and head[0].isdigit() and int(head[0]) in chain)
+
+
 def live(issue: str, pr: dict | None) -> bool:
     rc, table = run(PS, timeout=20)
     if rc != 0:
         return True   # cannot see the table: assume live, the cost is one night
-    pats = [rf"converge\.sh\s+--issue\s+{issue}(\s|$)", rf"--issue\s+{issue}(\s|$)"]
+    # MY OWN CALL CHAIN IS NOT A SECOND WRITER (PR #899 round 1, finding 1).
+    # `cap-ladder.py --issue ASK-n`, and a worker run as `--issue ASK-n`,
+    # matched "--issue ASK-n" below, so the worker's same-tick call was held
+    # by itself on every tick. Filtered by PID, not argv (PR #903 round 1,
+    # Codex P1): an argv filter also hid a second writer started identically.
+    chain = own_chain()
+    table = "\n".join(l for l in table.splitlines() if _not_mine(l, chain))
+    # ONLY WRITERS COUNT (PR #903 round 1, Codex P1): a bare "--issue ASK-n"
+    # also matched a read-only `ticket_step0.py --issue ASK-n` and the
+    # drafter, so a concurrent check held the same-tick cancel.
+    # pr-owner.py starts the reviewer as `bash kipi review <n> ... --issue ASK-n`
+    # (PR #903 round 4, minor 2): a writer too, and it was missing here.
+    pats = [rf"(converge\.sh|cap-ladder\.py|linear-worker\.sh|\bkipi\s+review)\b[^\n]*?--issue\s+{issue}(\s|$)"]
     if pr:
         pats.append(rf"pr-review-agent\.sh\s+{pr['number']}(\s|$)")
     return any(re.search(p, table, re.M) for p in pats)
@@ -750,8 +896,17 @@ def close_pr(slug: str, pr: dict, note: str) -> bool:
     return rc == 0
 
 
+# THE SUCCESSOR'S OWN PROOF (PR 866 rounds 1-2, ASK-5485). pr-review-agent.sh must tell
+# the PR this ladder opened from a hand-made reopen. State written at end of run missed
+# release(); a "Resumes #N." prefix existed on climb() only and named only the latest
+# predecessor. Every successor goes through open_from_branch, so the tag is put on line
+# one HERE, once, for every caller. The reviewer reads line one of the body for it.
+LADDER_SUCCESSOR_TAG = "Ladder-successor: opened by cap-ladder.py"
+
+
 def open_from_branch(slug: str, branch: str, title: str, body: str) -> tuple[bool, str]:
     """(ok, url). ok is False only when the branch holds work and the PR would not open."""
+    body = LADDER_SUCCESSOR_TAG + "\n\n" + body
     rc, ahead = run(GH + ["api", f"repos/{slug}/compare/main...{branch}", "--jq", ".ahead_by"])
     # ONLY A 404 MEANS "NO BRANCH" (PR #662 review, major 2). Any other failure is
     # a gh or network fault, and reading it as "nothing to resume" cleared the cap
@@ -940,10 +1095,14 @@ def decide(issue: str, kind: str, why: str, pr: dict | None, slug: str, tgts: li
                                      "refused": refused, "defaulted": True})
 
 
+CLOSE_FLAG = "close_reason_posted"
+PR_UNCLOSED = "RED: the cancel landed but the PR did not close"
+
+
 def apply_decision(issue: str, d: dict, t: dict, pr: dict | None, slug: str, r: int, row: dict) -> str:
     branch = f"{LANE_PREFIX}{issue.lower()}"
     rca_ref = d.get("rca") or "none"
-    if d["kind"] in ("SPLIT", "CLOSE") and pr:
+    if d["kind"] == "SPLIT" and pr:
         close_pr(slug, pr, f"Closed by {JOB}: {issue} {d['kind']} on cap ladder rung {r}. "
                            f"Branch {pr['headRefName']} is kept. RCA: {rca_ref}.")
     if d["kind"] == "SPLIT":
@@ -973,10 +1132,36 @@ def apply_decision(issue: str, d: dict, t: dict, pr: dict | None, slug: str, r: 
         clear_caps(issue)
         return f"{issue}: SPLIT into {', '.join(made)}"
     if d["kind"] == "CLOSE":
-        lin("state", issue=issue, type="canceled")
-        run(SYNC + ["progress", issue, f"**Canceled by {JOB}** after rung {r}: wrong premise or obsolete "
-                    f"work. Reason: RCA {rca_ref}. Reopen to undo.", "--agent", "sana"])
+        # THE ORDER IS THE CONTRACT: reason once, then cancel, then the PR, then
+        # the clears (rca-ask5802-three-rounds-2026-11-27.md). Both results were
+        # dropped, so a failed post left a reasonless cancel and a failed cancel
+        # still cleared the cap (PR #893 rounds 2-3). After each failure the
+        # cap stays, so the next run retries: a failed post posts again, a
+        # failed cancel does not (the flag), and no PR closes for a cancel that
+        # did not land.
+        rc, _ = run(LEDGER + [str(ATTEMPTS), "claim-flag", issue, CLOSE_FLAG])
+        if rc not in (0, 1):
+            return f"{issue}: CLOSE could not record its reason flag; nothing canceled, the next run retries"
+        if rc == 0:
+            prc, out = run(SYNC + ["progress", issue,
+                                   f"**Canceled by {JOB}** after rung {r}: wrong premise or obsolete "
+                                   f"work. Reason: RCA {rca_ref}. Reopen to undo.", "--agent", "sana"])
+            if prc != 0:
+                ledger(["clear-flag", issue, CLOSE_FLAG])
+                return f"{issue}: CLOSE could not post its reason ({out[-120:]}); nothing canceled, the next run retries"
+        if not lin("state", issue=issue, type="canceled"):
+            return f"{issue}: CLOSE posted its reason but the cancel failed; the cap stays and the next run retries"
+        # A PR THAT WOULD NOT CLOSE IS RED, NOT SILENT (PR #899 round 1, finding
+        # 4). The ticket is canceled, so no later run revisits it; pr-owner.py
+        # closes a canceled ticket's PR (close-comment), and the report says so.
+        unclosed = bool(pr) and not close_pr(
+            slug, pr, f"Closed by {JOB}: {issue} CLOSE on cap ladder rung {r}. "
+                      f"Branch {pr['headRefName']} is kept. RCA: {rca_ref}.")
+        ledger(["clear-flag", issue, CLOSE_FLAG])
         clear_caps(issue)
+        if unclosed:
+            return (f"{issue}: CLOSE (Canceled, RCA {rca_ref}); {PR_UNCLOSED} #{pr['number']}. pr-owner.py "
+                    f"owns it next: it closes a canceled ticket's PR, but merges one already approved and green")
         return f"{issue}: CLOSE (Canceled, RCA {rca_ref})"
     # BLOCKED-ON. The hold goes on FIRST: if it does not land, nothing is cleared,
     # so the cap record still keeps the worker off and the next run retries.
@@ -1036,12 +1221,12 @@ def rung_name(r: int) -> str:
 
 def next_step_line(r: int) -> str:
     if r < 3:
-        return f"If this caps again, {JOB} takes rung {r + 1} ({rung_name(r + 1)}) at its next nightly run."
+        return f"If this caps again, {JOB} takes rung {r + 1} ({rung_name(r + 1)}) at its next run."
     return (f"If this caps again, {JOB} takes rung 4: one recorded decision (SPLIT, CLOSE or BLOCKED-ON "
             "an owned blocker), never a timed retry.")
 
 
-def late_lane(issue: str, rung: int, report: list) -> str:
+def late_lane(issue: str, rung: int, report: list, during: str = "the RCA") -> str:
     """The lane check again, after the Fable call and before the ladder's own writes.
 
     PR #732 round 1, major: main() read the marker once, then rca() ran Fable for
@@ -1055,21 +1240,190 @@ def late_lane(issue: str, rung: int, report: list) -> str:
     if not held_by:
         return ""
     report.append({"issue": issue, "rung": rung, "waiting_on": held_by})
-    return (f"{issue}: {held_by}, which appeared while the RCA ran; nothing was closed, opened or "
+    return (f"{issue}: {held_by}, which appeared while {during} ran; nothing was closed, opened or "
             "requeued, and the rung is not spent")
+
+
+def step0_capout(entry: dict) -> bool:
+    """A capout step 0 wrote itself (linear-worker.sh writes "step 0: ...")."""
+    return str((entry or {}).get("capout_why") or "").startswith("step 0:")
+
+
+NO_RUNG = "no rung spent"
+
+
+def release_step0(issue: str, apply: bool, why: str) -> str:
+    """Step 0 no longer stops a ticket whose only cap is step 0's own: release
+    that capout, spend no rung (PR #893 round 2, finding 1: it escalated to a
+    paid rung-1 RCA, a PR close/reopen and a false cap comment)."""
+    if not apply:
+        return f"[dry] {issue}: {why}; would release its step-0 capout, {NO_RUNG}"
+    ledger(["clear-capout", issue])
+    return f"{issue}: {why}; its step-0 capout is released, {NO_RUNG}, the worker takes it"
+
+
+def rung_zero(issue: str, t: dict, apply: bool) -> dict | None:
+    """Rung 0 (ASK-5802): before the first RCA is paid for, ask whether the
+    ticket should exist. Founder 2026-11-26: "chekcing if the ticket should
+    exist should be step 0"; an RCA on a ticket that asks to build an existing
+    file studies the wrong question.
+
+    A STOP IS A LABEL, NEVER A CANCEL (founder decision on ASK-5802,
+    2026-11-27; rca-ask5802-five-rounds-step0-cancel-2026-11-27.md). Rung 0
+    used to hand a CLOSE to apply_decision; five review rounds found a real
+    ticket that the matcher canceled each time. Now it returns LABEL and
+    climb() runs ticket_step0.label_stop(), the same writer the worker uses.
+    None means go on to rung 1.
+
+    {"kind": "HOLD"}: the label is on, so the label holds it and no rung is
+    spent. Removing the label is the undo: ticket_step0.gate() then stands
+    down (the step0_labelled flag) and rung 1 runs as for any cap.
+    {"kind": "RELEASE"}: a capout step 0 wrote itself (before this rule) that
+    step 0 no longer stops (PR #893 round 2, finding 1)."""
+    if STEP0_LABEL in ((t or {}).get("labels") or []):
+        return {"kind": "HOLD"}
+    entry = read_ledger().get(issue) or {}
+    res = step0().gate(issue, (t or {}).get("text") or (t or {}).get("title") or "",
+                       LEDGER + [str(ATTEMPTS)], apply)
+    say(res["line"])
+    if res["decision"] != "stop":
+        return {"kind": "RELEASE", "why": "step 0 no longer stops it"} if step0_capout(entry) else None
+    return {"kind": "LABEL", "res": res, "cites": res["cites"]}
+
+
+STEP0_LABEL = "step0:already-built"
+
+
+_STEP0_MOD = None
+
+
+def step0():
+    """ticket_step0.py, the one should-exist decision the worker also runs."""
+    global _STEP0_MOD
+    if _STEP0_MOD is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("kipi_ticket_step0_ladder", str(HERE / "ticket_step0.py"))
+        _STEP0_MOD = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_STEP0_MOD)
+    return _STEP0_MOD
+
+
+def run_logged(argv: list, log: Path, env: dict, timeout: int = 2700) -> int:
+    """rc of a long child, its output to a file. A FILE, NEVER A PIPE: the
+    reviewer's watchdog sleep inherits stdout and held pr-owner.py's pipe open
+    for up to 40 minutes after the review ended (pr-owner.py run_logged)."""
+    try:
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with open(log, "w") as fh:
+            return subprocess.run(argv, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                  env=env, timeout=timeout).returncode
+    except subprocess.TimeoutExpired:
+        return 124
+    except OSError:
+        return 127
+
+
+DELTA_TRIES = 3                       # failed delta-review runs before the PR takes its rung
+
+
+def delta_review(issue: str, sigs: list, pr: dict, slug: str, row: dict, state: dict,
+                 apply: bool, tgts: list, report: list) -> str | None:
+    """The approved-then-moved rung (ASK-5788): ONE review of the delta since the
+    approval, the cap raised by exactly one round for it. None means this PR
+    already had its delta review, so climb() takes the normal rung instead.
+
+    Founder rule 11 (iteration-speed.md): after round 1 a review reads only the
+    delta, so the reviewer's own delta mode is the whole review here. Nothing
+    overrides the cap by hand any more: PR #892 needed KIPI_REVIEW_MAX_ROUNDS=4.
+    """
+    key = f"{slug}#{pr['number']}"
+    if key in (row.get("delta_reviewed") or {}):
+        return None
+    if not apply:
+        return f"[dry] {issue}: PR #{pr['number']} approved at the cap, then moved; would review the delta once"
+    if os.environ.get("PYTEST_CURRENT_TEST") and not os.environ.get("CAP_LADDER_REVIEWER"):
+        return f"{issue}: REFUSED under pytest: CAP_LADDER_REVIEWER not redirected (live reviewer)"
+    path = next((t.get("path") for t in tgts if t.get("slug") == slug and t.get("path")), "")
+    if not path:
+        report.append({"issue": issue, "rung": row.get("rung", 0), "decision": "DELTA", "red": True,
+                       "note": f"no checkout path for {slug}"})
+        return f"{issue}: no checkout path for {slug}, so no delta review; the cap stays"
+    late = late_lane(issue, int(row.get("rung", 0)), report, during="the delta-review check")
+    if late:
+        return late
+    rec = review_record(REVIEWS, slug, pr["number"])
+    env = dict(os.environ, KIPI_REVIEW_MAX_ROUNDS=str(int(rec.get("usable_round") or review_cap_rounds()) + 1),
+               KIPI_FLEET_API_KEYS="0")   # reviews bill the plan (ASK-4857)
+    # Recorded BEFORE the run: a review that crashes is not asked again (one per PR).
+    row.setdefault("delta_reviewed", {})[key] = {"head": pr.get("headRefOid", ""), "at": now().isoformat()}
+    row.update(last_at=now().isoformat(), handled=sigs)
+    state[issue] = row
+    write_state(state)
+    log = STATE.parent / "reviews" / f"{slug.replace('/', '_')}-pr-{pr['number']}-delta.log"
+    rc = run_logged(REVIEWER + [str(pr["number"]), "--repo", path, "--issue", issue, "--post"], log, env)
+    row["delta_reviewed"][key]["rc"] = rc
+    fails = int((row.get("delta_failed") or {}).get(key, 0)) + (1 if rc != 0 else 0)
+    if rc != 0 and fails < DELTA_TRIES:
+        # pr-review-agent.sh exits 0 on every review it ran, approve or not, so
+        # any other rc is a review that never ran (PR #913 round 1, finding 2:
+        # rc 127 from a launchd PATH with no claude; round 2: its exit-1 paths).
+        # The shot stays unspent for DELTA_TRIES runs, spaced by the 20h handled
+        # memory; after that the PR takes the normal rung.
+        row["delta_reviewed"].pop(key)
+        row.setdefault("delta_failed", {})[key] = fails
+    if rc != 0:
+        report.append({"issue": issue, "rung": row.get("rung", 0), "decision": "DELTA", "red": True,
+                       "note": f"delta review exited {rc}; log {log}"})
+    return (f"{issue}: PR #{pr['number']} approved at the cap, then moved; one delta review ran "
+            f"(rc {rc}, log {log}); the rung count is unchanged")
 
 
 def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: dict,
           apply: bool, tgts: list, report: list) -> str:
     row = state.get(issue) or {}
+    if pr and sigs and all(s.startswith("approvedmoved:") for s in sigs):
+        out = delta_review(issue, sigs, pr, slug, row, state, apply, tgts, report)
+        if out is not None:
+            return out
+        # Its one delta review is spent: a second move after it is a cap like any other.
+        sigs = [f"reviewcap:{slug}#{pr['number']}"]
     r = int(row.get("rung", 0)) + 1
     kind = sigs[0].split(":", 1)[0]
     why = f"{kind} cap ({', '.join(s.split(':', 1)[0] for s in sigs)})"
+    if r == 1 or step0_capout(read_ledger().get(issue) or {}):
+        d0 = rung_zero(issue, t, apply)
+        if d0 and d0["kind"] == "RELEASE":
+            return release_step0(issue, apply, d0["why"])
+        if d0 and d0["kind"] == "HOLD":
+            return (f"{issue}: held by its {STEP0_LABEL} label, {NO_RUNG}; removing the label "
+                    "lets rung 1 run")
+        if d0:
+            if not apply:
+                return f"[dry] {issue}: rung 0 would label it {STEP0_LABEL}, already built: {', '.join(d0['cites'])}; {NO_RUNG}"
+            # The step-0 check takes up to KIPI_STEP0_TIMEOUT; a lane that started
+            # meanwhile wins, as at every other rung (PR #899 round 1, finding 3).
+            late = late_lane(issue, int(row.get("rung", 0)), report, during="the step-0 check")
+            if late:
+                return late
+            ok, note = step0().label_stop(issue, d0["res"], LEDGER + [str(ATTEMPTS)], SYNC)
+            if not ok:
+                out = f"{issue}: rung 0 {note}; the next run retries"
+                report.append({"issue": issue, "rung": 0, "decision": "LABEL", "red": True, "note": out})
+                return out
+            # The label is the stop now, so a capout step 0 wrote itself is
+            # released: two stops on one ticket would need two undos.
+            if step0_capout(read_ledger().get(issue) or {}):
+                ledger(["clear-capout", issue])
+            report.append({"issue": issue, "rung": 0, "decision": "LABEL", "cites": d0["cites"]})
+            return f"{issue}: rung 0 {note}; nothing canceled, {NO_RUNG}, the label holds it"
     if not apply:
         return f"[dry] {issue}: would take rung {r} ({rung_name(r)}) on its {why}"
 
     if r >= 4:
-        d = decide(issue, kind, why, pr, slug, tgts)
+        # A CLOSE THAT FAILED IS RETRIED AS DECIDED (PR #903 round 1, Codex P2).
+        # Its reason may already be posted; a fresh decide() could answer SPLIT
+        # or BLOCKED-ON under a cancel comment, and spend another model run.
+        d = row.get("pending_close") or decide(issue, kind, why, pr, slug, tgts)
         if d is None:
             report.append({"issue": issue, "rung": r, "decision": None, "red": True,
                            "note": "capped with no decision record: Fable produced no RCA; retried next run"})
@@ -1079,8 +1433,12 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
             return late
         out = apply_decision(issue, d, t, pr, slug, r, row)
         if "retries" in out:
+            if d["kind"] == "CLOSE":
+                row["pending_close"] = d
+                state[issue] = row
             report.append({"issue": issue, "rung": r, "decision": d["kind"], "red": True, "note": out})
             return out
+        row.pop("pending_close", None)
         row.update(rung=r, last_at=now().isoformat(), handled=sigs,
                    decision={k: v for k, v in d.items() if k != "text"})
         state[issue] = row
@@ -1095,12 +1453,16 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
         run(SYNC + ["label", issue, "needs-scope"])
     # Continue: an OPEN PR on sana/<id> whenever that branch holds commits. A PR
     # that cannot be opened stops the rung before the clears, so the cap record
-    # survives and the next run retries it.
-    branch = f"{LANE_PREFIX}{issue.lower()}"
+    # survives and the next run retries it. A title-mapped PR (issue_of_pr)
+    # continues on its own branch: sana/<id> does not exist for it.
+    # The PR's own spelling (PR #913 round 2, finding 1): git branch names are
+    # case-sensitive, so sana/ASK-N must not be reopened as sana/ask-n.
+    lane = f"{LANE_PREFIX}{issue.lower()}"
+    branch = pr["headRefName"] if pr and (title_mapped(pr) or pr["headRefName"].lower() == lane) else lane
     body = (f"{issue}, cap ladder rung {r} ({rung_name(r)}). RCA: {rca_path or 'none produced'}. "
             f"Read the RCA comment on {issue} first: its STOP section names the approach that looped.")
     new_pr = ""
-    if pr and pr["headRefName"].lower() == branch:
+    if pr and pr["headRefName"] == branch:
         if not close_pr(slug, pr, f"Closed by {JOB}, rung {r} ({rung_name(r)}). Branch {branch} is kept; "
                                   f"the work continues on a new PR from it. Reopen this PR to undo."):
             return f"{issue}: rung {r} could not close PR #{pr['number']}; the cap stays, the next run retries"
@@ -1160,6 +1522,8 @@ def main(argv=None) -> int:
                     help="add one ask to the morning status file (other jobs call this), then exit; records only, never sends")
     ap.add_argument("--send-asks", action="store_true",
                     help="send every unsent ask to chief's phone gate as one message, then exit (the one sender)")
+    ap.add_argument("--issue", metavar="ISSUE",
+                    help="run this same loop, with every guard, for one capped issue now")
     args = ap.parse_args(argv)
     # FIRST, before any verb that writes (round 2, minor: --resolve and
     # --founder-ask ran above this and wrote the real status file under pytest).
@@ -1184,7 +1548,7 @@ def main(argv=None) -> int:
     if args.founder_ask:
         i, k, a = args.founder_ask
         # A CLOSED TICKET ASKS NOTHING (PR #687 round 4, major). The ask was listed,
-        # and the next nightly sweep resolved it as moot, often before the founder
+        # and the next scheduled sweep resolved it as moot, often before the founder
         # saw it. An unreadable ticket is not refused: the sweep reads it again.
         t = ticket(i)
         if t and t.get("state_type") in DEAD_TYPES:
@@ -1203,14 +1567,30 @@ def main(argv=None) -> int:
     tgts = targets()
     project_slug = {t["project"]: t["slug"] for t in tgts if t.get("project")}
     prs_by_issue, slug_by_pr = {}, {}
-    for tg in tgts:
-        for pr in open_prs(tg["slug"]):
-            issue = issue_of_branch(pr.get("headRefName", ""))
+    listed = [(tg["slug"], pr) for tg in tgts for pr in open_prs(tg["slug"])]
+    # BRANCH FIRST, TITLE SECOND (PR #913 round 1, finding 3): a newer PR whose
+    # title mentions ASK-1 must never shadow ASK-1's own sana/ask-1 PR.
+    for by_title in (False, True):
+        for slug, pr in listed:
+            if title_mapped(pr) != by_title:
+                continue
+            issue = issue_of_pr(pr.get("headRefName", ""), pr.get("title", ""))
             if issue and issue not in prs_by_issue:
                 prs_by_issue[issue] = pr
-                slug_by_pr[(issue, pr["number"])] = tg["slug"]
+                slug_by_pr[(issue, pr["number"])] = slug
 
     caps = find_caps(read_ledger(), prs_by_issue, slug_by_pr)
+    for issue, pr in list(prs_by_issue.items()):
+        # A title-mapped PR moves only on a cap of its own; a ticket-only cap
+        # climbs with no PR, as it did before title mapping.
+        if title_mapped(pr) and not any(s.startswith(PR_CAP_KINDS) for s in caps.get(issue, [])):
+            prs_by_issue.pop(issue)
+    # --issue: NO CLOCK, SAME GUARDS (founder 2026-11-27: "identify any unneeded
+    # holds, waits for a time of day you dont need ... and remove them"), so one
+    # capped ticket need not wait for the next 2-hourly run. It is a filter on this loop, not a second loop: PR #893's --rung0
+    # was one, and it skipped lane_hold and live() (round 3, finding 1).
+    if args.issue:
+        caps = {k: v for k, v in caps.items() if k == args.issue}
     state = read_state()
     report: list = []
     lock_path = STATE.with_suffix(".lock")
@@ -1259,7 +1639,29 @@ def main(argv=None) -> int:
                 continue
             out = climb(issue, sigs, t, pr, slug, state, args.apply, tgts, report)
             say(out)
-            done += 1
+            # --limit bounds RCA spend; a step-0 release spends none, so it takes
+            # no slot and is not counted as climbed (PR #893 round 3, minor 5).
+            done += 0 if NO_RUNG in out else 1
+        if args.issue:
+            # One ticket only: the held sweep, the founder asks and the scheduled
+            # report belong to the scheduled run, and a one-issue report would
+            # overwrite its rows.
+            if args.apply:
+                write_state(state)
+            say(f"run complete for {args.issue}: {len(caps)} capped, {done} climbed{'' if args.apply else ' (dry)'}")
+            # A RED ROW IS EXIT 1 (PR #899 round 1, finding 5): there is no report
+            # file here, so the caller's `|| WARN` is the only place it shows.
+            return 1 if any(r.get("red") for r in report) else 0
+        # THE step0:already-built CONSUMER (hold-label-consumers.json, PR #903
+        # round 5, major 1): ready() refuses the label forever, so something
+        # must re-check it. A ticket step 0 no longer stops loses the label.
+        # Silent when none is labelled: a quiet night prints nothing new
+        # (held_stays_quiet in test_cap_ladder.py pins that).
+        labelled = step0_labelled()
+        if labelled:
+            for line in step0().sweep(labelled, LEDGER + [str(ATTEMPTS)], SYNC, args.apply):
+                say(line)
+            say(f"step 0 sweep: {len(labelled)} ticket(s) labelled {STEP0_LABEL}")
         # THE HELD TICKETS: no event, no run, one line naming what it waits on.
         for issue, row in sorted(state.items()):
             # A release keeps its ask open on purpose: the question is still real

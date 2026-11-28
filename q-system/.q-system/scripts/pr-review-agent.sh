@@ -81,14 +81,17 @@
 # which status context it posts, and which directory its artifacts land in.
 #
 # Usage:  pr-review-agent.sh <pr-number> [--issue ASK-nnn] [--post]
-#                            [--engine claude|codex] [--delta | --base <sha>]
+#                            [--engine claude|codex] [--full | --base <sha>]
 #         --post also comments the review on the PR and the Linear issue.
-#         --delta reviews only `git diff <last reviewed sha> <head>`, the sha
-#         read from this engine's verdict record; with no usable record it
-#         reads the whole PR (round 1). --base <sha> names the base directly;
-#         it is trusted as the caller's last reviewed sha and wins over --delta.
-#         Either way the verdict and kipi/reviewer-approved land on the head.
-#         An empty delta, or a base equal to the head, refuses: no review runs.
+#         DEFAULT (ASK-5093): reviews only `git diff <last reviewed sha> <head>`,
+#         the sha read from this engine's verdict record; with no usable record,
+#         a base that is not an ancestor, or nothing new since it, it reads the
+#         whole PR and logs why. --full forces the whole PR. --delta is accepted
+#         as a no-op (it was the opt-in flag before delta became the default).
+#         --base <sha> names the base directly; it is trusted as the caller's
+#         last reviewed sha. Either way the verdict and kipi/reviewer-approved
+#         land on the head. With --base, an empty delta or a base equal to the
+#         head refuses: no review runs.
 #         On a PUBLIC repo the PR comment is the verdict and finding counts
 #         only, never the review text or the diff (ASK-2893).
 set -uo pipefail
@@ -208,7 +211,7 @@ review_lean_args "$SCRIPT_DIR"
 # config change (`KIPI_REVIEW_ENGINE=claude`), not an edit to the script that
 # gates every PR in the repo.
 PR=""; ISSUE=""; POST=0; ENGINE="${KIPI_REVIEW_ENGINE:-claude}"; TARGET_REPO_ARG=""
-REVIEW_BASE_ARG=""; DELTA=0; BASE_FLAG=0
+REVIEW_BASE_ARG=""; DELTA=1; FULL=0; BASE_FLAG=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --issue)  shift; ISSUE="${1:-}" ;;
@@ -216,7 +219,12 @@ while [ $# -gt 0 ]; do
     # it from this engine's own verdict record. Neither given is a full review,
     # exactly as before. Resolved below, next to the PR fetch.
     --base)   shift; REVIEW_BASE_ARG="${1:-}"; BASE_FLAG=1 ;;
-    --delta)  DELTA=1 ;;
+    # DELTA IS THE DEFAULT (ASK-5093). It was opt-in through --delta and no
+    # caller passed it: linear-worker.sh called this bare, and consulting PR
+    # #578 got three whole-PR reviews on 2026-11-14. --delta stays a no-op so an
+    # old caller keeps working; --full is the one way to force a whole read.
+    --delta)  : ;;
+    --full)   FULL=1; DELTA=0 ;;
     --engine) shift; ENGINE="${1:-}" ;;
     # WHICH REPO THE WORK IS IN (ASK-738). $SKEL is where this CODE lives; it is
     # not where the PR lives. Before this argument the two were the same
@@ -277,7 +285,7 @@ GH_R_PROMPT=""
 # form, which is what every pre-ASK-738 caller and fixture already relies on.
 STATUS_REPO_PATH="{owner}/{repo}"
 [ -n "$REVIEW_SLUG" ] && STATUS_REPO_PATH="$REVIEW_SLUG"
-[ -n "$PR" ] || { echo "usage: pr-review-agent.sh <pr-number> [--issue ASK-nnn] [--post] [--engine claude|codex] [--delta | --base <sha>]" >&2; exit 1; }
+[ -n "$PR" ] || { echo "usage: pr-review-agent.sh <pr-number> [--issue ASK-nnn] [--post] [--engine claude|codex] [--full | --base <sha>]" >&2; exit 1; }
 
 # WHAT THE ENGINE CHANGES. Everything else below this block is shared, which is
 # the whole reason this is a flag and not a second script.
@@ -365,6 +373,20 @@ TS() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 # round counter reads these files back with review_md_name_glob, and the last
 # time this line spelled the shape itself the two drifted for good (ASK-1957).
 REVIEW="$(review_md_path "$ENGINE_DIR" "$REVIEW_SLUG" "$PR" "$(date +%Y%m%d-%H%M%S)")"
+# A RUN THAT WRITES NO VERDICT IS NOT A ROUND (ASK-5847). review_round counts
+# every .md beside this one, and every exit below that leaves no verdict record
+# (exit 9 for a runner refusal, a failed engine) used to leave its partial .md
+# behind, so the NEXT real review was numbered one round too high. Measured
+# 2026-11-27 on ASK-5802: a refusal with rc=5 ("every known key's cycle credit is
+# spent") was followed by a review logged at the next round. The 3-round cap
+# itself filters with review_is_usable and never counted these (PR #912 review);
+# this keeps the round NUMBER honest too. The file is kept under a name the round
+# glob does not match, the same move the codex branch makes with .codex-failed.
+retire_unverdicted_review() {
+  [ -e "$REVIEW" ] || return 0
+  mv -f "$REVIEW" "$REVIEW.no-verdict" 2>/dev/null || true
+  echo "$(TS) no verdict this run, so no round spent; partial output kept at $REVIEW.no-verdict" >&2
+}
 
 # Same bash wall clock as the worker: macOS ships no `timeout` without coreutils,
 # and a review that never returns is worse than one that fails.
@@ -431,10 +453,128 @@ if [ -n "${KIPI_REVIEW_EXPECT_HEAD:-}" ] && [ "$HEAD_SHA" != "$KIPI_REVIEW_EXPEC
   exit 1
 fi
 [ -n "$ISSUE" ] || ISSUE="$(printf '%s' "$PR_TITLE" | grep -oE 'ASK-[0-9]+' | head -1)"
+# >>> critical-ticket routing (TestTheReviewerProducesTheFlags extracts and runs this block)
+# A focus-gate critical ticket bills the plan (founder 2026-11-24: "for the critical jobs we
+# use the normal account, not the api key"; fleet_door.critical_ticket). It rides as the
+# fleet-claude.sh shim's own flags on the reviewer call, never as env: env reached the
+# reviewer's test runs, which then read the live gate (PR #874 rounds 3 and 4, PR #875 round
+# 1). Only for the default shim (an override or the off switch is not that shim), and only
+# an ASK id and a quote-free path are spliced into the bash -c string. Appended to
+# FLEET_CLAUDE itself, so the reviewer line keeps its literal text (test_model_routing).
+_focus_gate="$HOME/.config/kipi/focus-gate/focus.json"
+if [ "${KIPI_FLEET_API_KEYS:-1}" != "0" ] && [ -z "${KIPI_FLEET_CLAUDE:-}" ]; then
+  case "$ISSUE" in
+    ASK-[0-9]*) case "$ISSUE$_focus_gate" in
+        *[!A-Za-z0-9_./-]*)
+          echo "  critical-ticket routing skipped: $ISSUE or $_focus_gate holds a character outside [A-Za-z0-9_./-]" >&2 ;;
+        *) FLEET_CLAUDE="$FLEET_CLAUDE --kipi-ticket '$ISSUE' --kipi-focus-gate '$_focus_gate'" ;;
+      esac ;;
+  esac
+fi
+# <<< critical-ticket routing
 
 echo "$(TS) reviewing PR #$PR: $PR_TITLE"
 echo "  head sha under review: ${HEAD_SHA:-unknown}"
 [ -n "$ISSUE" ] && echo "  linked issue: $ISSUE"
+
+# DEFINED ABOVE THE CAP, NOT BESIDE ITS --post CALLER BELOW: the cap block
+# posts a recorded approval through this same writer (ASK-5605), and a bash
+# function must exist before the line that calls it. Moved, not copied: one
+# writer of the gate.
+# The verdict as a COMMIT STATUS on the sha the reviewer read (ASK-217).
+#
+# WHY THIS EXISTS: the verdict record above is a LOCAL file. GitHub cannot see
+# it, so no platform mechanism can gate on it, so every approved PR ends its
+# life waiting on a human. Every prior-art integrator (merge queue, Bors,
+# Mergify, Kodiak) has one shape: every precondition is a required status check
+# and the platform does the merging. pr-receipt-gate.py is already a CI step;
+# this was the one piece still stuck on disk.
+#
+# WHY A STATUS AND NOT A PR REVIEW: a commit status needs no second identity. A
+# PR *review* would deadlock -- this agent runs as the account that authors
+# these PRs, and GitHub forbids self-approval. Proven live on PR #23, 2026-07-27.
+#
+# ABSENT IS NOT APPROVED, and that is the point. A reviewer that fails or times
+# out exits well above this, before the verdict is even computed, so no status is
+# posted at all. Once this context becomes a REQUIRED check, "absent" is what
+# holds the PR -- the safe direction. Nothing on an error path here invents one.
+# A CAP STARTS THE LADDER NOW (ASK-5788). cap-ladder.py ran once a day, then
+# every 2h, so a capped PR waited for a clock that protected nothing. The 2h
+# schedule stays as the backstop. Never from a test: a run whose HOME is not the
+# account's home is a fixture world, and kicking the live job from it would run
+# the real ladder. KIPI_CAP_LADDER_KICK overrides the command (a test points it
+# at a stub). Best effort: a failed kick leaves the 2h run to take the cap.
+kick_cap_ladder() {
+  local acct_home
+  acct_home="$(python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)' 2>/dev/null)"
+  if [ -n "${KIPI_CAP_LADDER_KICK:-}" ]; then
+    $KIPI_CAP_LADDER_KICK >/dev/null 2>&1 || true
+  elif ! command -v launchctl >/dev/null 2>&1; then  # portability-lint-skip: the guard itself
+    echo "  no launchd on this machine; the scheduled cap-ladder run takes PR #$PR"
+  elif [ -n "$acct_home" ] && [ "$HOME" = "$acct_home" ]; then
+    if launchctl kickstart "gui/$(id -u)/com.kipi.cap-ladder" >/dev/null 2>&1; then  # portability-lint-skip: guarded above
+      echo "  cap-ladder kickstarted for PR #$PR"
+    else
+      echo "  WARN: could not kickstart com.kipi.cap-ladder; its 2h run takes PR #$PR" >&2
+    fi
+  fi
+}
+
+post_reviewer_status() {
+  local sha="$1" verdict="$2" target="$3"
+  # The context is the ENGINE's slot: kipi/reviewer-approved for claude,
+  # kipi/codex-approved for the independent second opinion. Two contexts, one
+  # writer each, so a gate can require either or both without either engine
+  # being able to answer for the other.
+  local context="$STATUS_CONTEXT" state="failure" desc
+  # ONE reader of the verdict. $VERDICT is the derived-over-stated value already
+  # written to the record; re-grepping the review prose here would be a second
+  # reader with its own semantics, which is the defect class this repo keeps
+  # finding. Anything that is not an approval -- including an unstated verdict --
+  # is a failure, so an unparseable review cannot pass a gate by accident.
+  case "$verdict" in
+    "APPROVE"|"APPROVE WITH NITS") state="success" ;;
+  esac
+  desc="${verdict:-unstated: no verdict parsed from the review}"
+  # SAY IT IN THE SLOT ITSELF. The page fires once on the transition and is gone;
+  # the status description is what a human reads on the PR weeks later. Without
+  # this marker a green kipi/codex-approved is indistinguishable from a real
+  # second opinion, and the whole point of this engine is that it is not Claude.
+  [ "$DEGRADED" = "1" ] && desc="DEGRADED (codex down, Opus fallback): $desc"
+  # A delta approval covers the commits since the base, not the whole PR; the
+  # required check says so rather than reading like a full read (ASK-3884).
+  [ -n "${REVIEW_BASE:-}" ] && desc="delta ${REVIEW_BASE:0:8}..${sha:0:8}: $desc"
+  desc="$(printf '%.140s' "$desc")"
+  # STATUS_REPO_PATH, not {owner}/{repo}: `gh api` resolves those placeholders
+  # from the CWD repo and accepts no -R, so an unattended run posted
+  # kipi/reviewer-approved onto the home repo for a review of another one.
+  local args=(api -X POST "repos/$STATUS_REPO_PATH/statuses/$sha"
+              -f "state=$state" -f "context=$context" -f "description=$desc")
+  # Link only a real URL. The PR comment just above is what --post creates; when
+  # that failed there is nothing to link, and a local file path is not a URL.
+  case "$target" in https://*) args+=(-f "target_url=$target") ;; esac
+  # WHO WRITES THE GATE (ASK-362 stage 2): reviewer_status_run is the one rule,
+  # shared with receipt-carry-approval.sh's carry_post. Configured-but-empty
+  # returns REVIEWER_TOKEN_REFUSED and posts nothing; an absent status holds the
+  # PR, which is the safe side.
+  local rc=0 err
+  err="$(reviewer_status_run gh "${args[@]}" 2>&1 >/dev/null)" || rc=$?
+  # :-3, not bare: a missing lib must not kill the agent under set -u at the
+  # one step that writes the gate (PR #431 round 2). It then fails the post loudly.
+  if [ "$rc" = "${REVIEWER_TOKEN_REFUSED:-3}" ]; then
+    printf '  %s\n' "$err" >&2
+    echo "  NO commit status posted on $sha" >&2
+    return 0
+  fi
+  if [ "$rc" = 0 ]; then
+    echo "  commit status posted: $context=$state on $sha"
+  else
+    # gh's own reason, already captured in $err: an expired reviewer token and a
+    # network blip need different fixes, and "NO gate moved" alone names neither
+    # (PR #431 review nit).
+    echo "  WARN: could not post commit status '$context' (state=$state) on sha $sha; the review is recorded but NO gate moved. gh: $(printf '%s' "${err:-printed no reason}" | tr '\n' ' ' | cut -c1-300)" >&2
+  fi
+}
 
 # THE ROUND CAP. Every call below is a full paid model run, and nothing bounded
 # how many one PR could take: 4 to 7 rounds was routine and one PR took 16. The
@@ -454,9 +594,94 @@ PRIOR_ROUNDS=0
 for _f in $(review_md_glob "$ENGINE_DIR" "$REVIEW_SLUG" "$PR"); do
   [ -f "$_f" ] && review_is_usable "$_f" && PRIOR_ROUNDS=$((PRIOR_ROUNDS + 1))
 done
-if [ "$PRIOR_ROUNDS" -ge "$MAX_ROUNDS" ]; then
-  CAP_MSG="review cap reached ($MAX_ROUNDS); cap-ladder.py takes this PR at its next nightly run"
-  echo "  REFUSING: PR #$PR already has $PRIOR_ROUNDS $ENGINE review round(s). $CAP_MSG. No model call made."
+# A REOPEN IS NOT A NEW ROUND (ASK-5485, RULE-2026-11-19-A). On 2026-11-18 five
+# capped PRs were closed and reopened from the same branch (#610, #619, #839,
+# #847, #856) so this counter started again at 0. The per-PR count above cannot
+# see that, so look across PRs: a CLOSED PR on the same head branch, or for the
+# same Linear issue, that left a cap marker was closed while capped. Refuse its
+# successor and route it to cap-ladder.py, whose rung 1 is an RCA. The ONE
+# successor allowed is the one cap-ladder.py itself opened (its state history
+# names it as new_pr), because that PR is the ladder doing the routing.
+# Version-only and merge-only rounds are not reopens: they take the re-attest path.
+REOPEN_OF=""
+if [ "$PRIOR_ROUNDS" -lt "$MAX_ROUNDS" ]; then
+  _meta="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json headRefName,state,title -q '.headRefName + "\t" + .state + "\t" + .title' 2>/dev/null || true)"
+  _head="${_meta%%$'\t'*}"
+  _mrest="${_meta#*$'\t'}"; _mtitle="${_mrest#*$'\t'}"
+  # The issue id comes from THIS PR's title, read in the same call as the head
+  # branch (ASK-5485: $ISSUE was not the title's id, so the same-issue case never matched).
+  _myissue="$(printf '%s' "$_mtitle" | grep -oE 'ASK-[0-9]+' | head -1)"
+  _ladder_state="${CAP_LADDER_STATE:-$HOME/.local/state/kipi/cap-ladder/state.json}"
+  for _m in "$ENGINE_DIR"/.round-cap-"${REVIEW_SLUG//\//_}"-pr-*; do
+    [ -f "$_m" ] || continue
+    _n="${_m##*-pr-}"
+    [ "$_n" != "$PR" ] || continue
+    _o="$(gh pr view "$_n" $KIPI_GH_REPO_ARGS --json headRefName,state,title -q '.headRefName + "\t" + .state + "\t" + .title' 2>/dev/null || true)"
+    _ohead="${_o%%$'\t'*}"; _rest="${_o#*$'\t'}"; _ostate="${_rest%%$'\t'*}"; _otitle="${_rest#*$'\t'}"
+    [ "$_ostate" = "CLOSED" ] || continue
+    _oissue="$(printf '%s' "$_otitle" | grep -oE 'ASK-[0-9]+' | head -1)"
+    if { [ -n "$_head" ] && [ "$_head" = "$_ohead" ]; } || { [ -n "$_myissue" ] && [ "$_myissue" = "$_oissue" ]; }; then
+      # Fail closed on the allowance: no readable ladder record means refuse.
+      if [ -f "$_ladder_state" ] && grep -q "/pull/$PR\"" "$_ladder_state"; then continue; fi
+      # THE SUCCESSOR CARRIES ITS OWN PROOF (PR #866 rounds 1-2). The ladder state
+      # is written once at the end of a nightly run and release() never records
+      # new_pr; a per-predecessor "Resumes #N." named only the latest marker. So
+      # cap-ladder.py open_from_branch puts "Ladder-successor:" on line one of every
+      # successor body, and ONLY line one counts (a mention on line 3 is a hand-made
+      # reopen). "Resumes #N" on line one stays accepted for successors already open.
+      # A FAILED body read is UNKNOWN, never "no proof" (PR #866 round 3): refusing on
+      # a network blip marked the ladder's own successor capped and cost a rung. Same
+      # standard as READ_OK below: unknown means hands off, so warn and do not refuse.
+      if ! _bfull="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json body -q .body 2>/dev/null)"; then
+        echo "  WARN: could not read the body of PR #$PR; reopen check skipped (unknown, not refused)" >&2
+        continue
+      fi
+      _bline="$(printf '%s\n' "$_bfull" | head -1)"
+      # The legacy form must name THIS capped PR: a number-blind glob let "Resumes #11."
+      # excuse a reopen of #1.
+      case "$_bline" in "Ladder-successor: opened by cap-ladder.py"*|"Resumes #$_n"|"Resumes #$_n"[!0-9]*) continue ;; esac
+      REOPEN_OF="$_n"; break
+    fi
+  done
+fi
+if [ "$PRIOR_ROUNDS" -ge "$MAX_ROUNDS" ] || [ -n "$REOPEN_OF" ]; then
+  CAP_MSG="review cap reached ($MAX_ROUNDS); cap-ladder.py takes this PR (woken when the cap is first hit, else its 2h run)"
+  CAP_NOTE="$CAP_MSG"
+  [ -z "$REOPEN_OF" ] || CAP_MSG="PR #$PR reopens capped #$REOPEN_OF; use cap-ladder.py. Override: delete $(basename "$_m")"
+  CAP_MSG=${CAP_MSG:0:140}  # GitHub refuses a status description over 140 chars; CAP_MSG is what the pending status posts (P35)
+  [ -z "$REOPEN_OF" ] || CAP_NOTE="PR #$PR reopens capped PR #$REOPEN_OF (same branch or issue); a capped PR goes to cap-ladder.py (RCA), never a reopen. cap-ladder.py maps a PR by its sana/ask-N branch or the ASK id in its title; for a PR with neither, or to override, delete $(basename "$_m") from the reviewer pr-reviews dir"
+  # THE CAP DOES NOT HOLD A PR IT ALREADY APPROVED (ASK-5605). Consulting #644
+  # and #645 were approved at round 3 by dry runs, so kipi/reviewer-approved was
+  # never posted; every later --post hit this cap and cap-ladder.py does not take
+  # an approved PR. Nothing moved them. When THIS engine's record is a usable
+  # approval of the PR's CURRENT head, --post posts that verdict through
+  # post_reviewer_status (the one writer of the gate) and stops. No model call.
+  # Anything else (a moved head, an unusable or non-approving record, a reopen,
+  # no --post) falls through to the refusal below unchanged.
+  if [ -z "$REOPEN_OF" ] && [ -n "$HEAD_SHA" ]; then
+    _cap_rec="$(verdict_record_path "$VERDICT_DIR" "$REVIEW_SLUG" "$PR")"
+    _cap_fields="$(python3 -c 'import json,sys
+try:
+    d=json.load(open(sys.argv[1]))
+    print("\t".join(["1" if d.get("usable") is True else "0", d.get("verdict","") or "", d.get("head_sha","") or "", "1" if d.get("degraded") is True else "0", d.get("review_base","") or ""]))
+except Exception: print("0")' "$_cap_rec" 2>/dev/null || echo 0)"
+    IFS=$'\t' read -r _cap_usable _cap_verdict _cap_head _cap_degraded _cap_base <<<"$_cap_fields"
+    case "$_cap_verdict" in "APPROVE"|"APPROVE WITH NITS") _cap_approves=1 ;; *) _cap_approves=0 ;; esac
+    if [ "${_cap_usable:-0}" = "1" ] && [ "$_cap_approves" = "1" ] && [ "${_cap_head:-}" = "$HEAD_SHA" ]; then
+      echo "  cap reached ($PRIOR_ROUNDS $ENGINE rounds), but the recorded verdict for PR #$PR is a usable $_cap_verdict on the current head ${HEAD_SHA:0:12}. No model call made."
+      if [ "$POST" = "1" ]; then
+        # The record's own provenance rides into the status description, as it
+        # did when that round would have posted it.
+        DEGRADED="${_cap_degraded:-0}"; REVIEW_BASE="${_cap_base:-}"
+        echo "  posting the recorded verdict ($_cap_verdict, record $(basename "$_cap_rec")) as $STATUS_CONTEXT"
+        post_reviewer_status "$HEAD_SHA" "$_cap_verdict" ""
+      else
+        echo "  dry run: --post would post the recorded verdict ($_cap_verdict) as $STATUS_CONTEXT on ${HEAD_SHA:0:12}"
+      fi
+      exit 0
+    fi
+  fi
+  echo "  REFUSING: PR #$PR already has $PRIOR_ROUNDS $ENGINE review round(s). $CAP_NOTE. No model call made."
   if [ "$POST" = "1" ]; then
     # One comment per PR, not one per refused call: the loop may keep calling.
     # THE MARKER IS THE HAND-OFF (ASK-3824). cap-ladder.py reads this marker on
@@ -469,8 +694,9 @@ if [ "$PRIOR_ROUNDS" -ge "$MAX_ROUNDS" ]; then
     # failed comment re-fired the send on every later call (PR #501 review).
     CAP_MARK="$ENGINE_DIR/.round-cap-${REVIEW_SLUG//\//_}-pr-$PR"
     if [ ! -f "$CAP_MARK" ] && : > "$CAP_MARK"; then
-      gh pr comment "$PR" $KIPI_GH_REPO_ARGS --body "$CAP_MSG" >/dev/null 2>&1 \
+      gh pr comment "$PR" $KIPI_GH_REPO_ARGS --body "$CAP_NOTE" >/dev/null 2>&1 \
         || echo "  WARN: could not post the cap comment on PR #$PR" >&2
+      kick_cap_ladder
     fi
     # Never downgrade an approval. A cap is not a finding, so a sha that is
     # already green stays green; pending goes only over a non-success state.
@@ -1015,6 +1241,13 @@ echo "  round: $ROUND (engine: $ENGINE)"
 # meant is worse than saying no: a --base that is not a commit here, and a base
 # equal to the head (nothing new; the verdict on that sha already stands).
 REVIEW_BASE=""
+# --full and --base ask for opposite things; picking one silently hides the
+# caller's mistake behind a run that looks fine.
+if [ "$FULL" = "1" ] && [ "$BASE_FLAG" = "1" ]; then
+  echo "REFUSING: --full and --base contradict each other. No review ran; no verdict posted." >&2
+  exit 1
+fi
+[ "$FULL" = "1" ] && echo "  delta: --full given; reading the whole PR."
 # `--base` with no value is a caller mistake, not a request for a full review;
 # reading it as one would hide the mistake behind a run that looks fine.
 if [ "$BASE_FLAG" = "1" ] && [ -z "$REVIEW_BASE_ARG" ]; then
@@ -1041,6 +1274,16 @@ except Exception: print("0")' "$_rec" 2>/dev/null || echo 0)"
     echo "  delta: no usable earlier review of PR #$PR on record; reading the whole PR (round 1)."
   fi
   BASE_SOURCE="this engine's verdict record"
+  # NOTHING NEW SINCE THE RECORD, ON THE DEFAULT PATH: read the whole PR, never
+  # refuse. The refusals below exist for an explicit --base. A record is also
+  # written by a dry run and by a REQUEST CHANGES round, so refusing here would
+  # leave a --post run on that head, or a CI re-trigger commit with the same
+  # tree, unable to put any status on the head (ASK-5093).
+  if [ -n "$REVIEW_BASE" ] && { [ "$REVIEW_BASE" = "$HEAD_SHA" ] \
+       || git -C "$REVIEW_REPO" diff --quiet "$REVIEW_BASE" "$HEAD_SHA" 2>/dev/null; }; then
+    echo "  delta: nothing new since the last reviewed sha ${REVIEW_BASE:0:12}; reading the whole PR."
+    REVIEW_BASE=""
+  fi
 fi
 if [ -n "$REVIEW_BASE" ]; then
   if [ "$REVIEW_BASE" = "$HEAD_SHA" ]; then
@@ -1057,10 +1300,40 @@ if [ -n "$REVIEW_BASE" ]; then
     # on the head (PR #619 review round 2, major, repro'd). A round that reads
     # nothing must not move the gate. A full review (no flag) is the way to put a
     # verdict on this head.
-    echo "REFUSING: nothing to review: the tree at head ${HEAD_SHA:0:12} is identical to the tree at ${REVIEW_BASE:0:12}. No review ran; no verdict posted. Run without --delta/--base for a full review of this head." >&2
+    echo "REFUSING: nothing to review: the tree at head ${HEAD_SHA:0:12} is identical to the tree at ${REVIEW_BASE:0:12}. No review ran; no verdict posted. Run without --base, or with --full, for a full review of this head." >&2
     exit 1
   else
-    echo "  delta: reviewing only ${REVIEW_BASE:0:12}..${HEAD_SHA:0:12} (base from $BASE_SOURCE)"
+    # A RANGE THAT CROSSES A MERGE OF THE BASE BRANCH (PR #821 round 1, major).
+    # The delta is a two-dot diff, so base-branch commits merged into the PR
+    # between rounds land in pr.diff as if the PR owned them. pr-owner.py runs
+    # `gh pr update-branch`, which writes exactly that merge commit, and the
+    # repro'd round 2 read only another PR's code and posted green. When the
+    # fork point against the base moved, read the whole PR (anchored at the
+    # merge base, like gh pr diff). baseRefName is its own gh call rather than a
+    # third field in PR_META at the head read: dozens of test stubs answer that
+    # read with exactly two tab fields. No base name or no local ref for it:
+    # the move cannot be ruled out, so the whole PR.
+    _base_name="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null || true)"
+    _base_ref=""
+    if [ -n "$_base_name" ]; then
+      _base_ref="$(git -C "$REVIEW_REPO" rev-parse --verify --quiet "refs/remotes/origin/${_base_name}^{commit}" 2>/dev/null \
+        || git -C "$REVIEW_REPO" rev-parse --verify --quiet "refs/heads/${_base_name}^{commit}" 2>/dev/null || true)"
+    fi
+    _mb_old=""; _mb_new=""
+    if [ -n "$_base_ref" ]; then
+      _mb_old="$(git -C "$REVIEW_REPO" merge-base "$_base_ref" "$REVIEW_BASE" 2>/dev/null || true)"
+      _mb_new="$(git -C "$REVIEW_REPO" merge-base "$_base_ref" "$HEAD_SHA" 2>/dev/null || true)"
+    fi
+    if [ -z "$_base_ref" ] || [ -z "$_mb_old" ] || [ "$_mb_old" != "$_mb_new" ]; then
+      if [ -z "$_base_ref" ]; then
+        echo "  WARN: delta: could not resolve the PR's base branch '${_base_name:-?}' locally, so a merge of it into ${REVIEW_BASE:0:12}..${HEAD_SHA:0:12} cannot be ruled out; reading the whole PR." >&2
+      else
+        echo "  WARN: delta: the range ${REVIEW_BASE:0:12}..${HEAD_SHA:0:12} crosses a merge of base branch '$_base_name' (merge base moved ${_mb_old:0:12} -> ${_mb_new:0:12}); reading the whole PR." >&2
+      fi
+      REVIEW_BASE=""
+    else
+      echo "  delta: reviewing only ${REVIEW_BASE:0:12}..${HEAD_SHA:0:12} (base from $BASE_SOURCE)"
+    fi
   fi
 fi
 
@@ -1759,6 +2032,7 @@ if [ "$ENGINE" != "codex" ]; then
       # machine outage. Exit 9, the machine's code: no status is posted (absent
       # is not approved), and the worker marks env_halt for converge.
       echo "$(TS) the $ENGINE reviewer's runner is unavailable ($(environmental_reason "$(cat "$REVIEW")")); no review, no status. Exit 9." >&2
+      retire_unverdicted_review
       exit 9
     else
       REVIEW_UNUSABLE=1
@@ -1768,9 +2042,11 @@ if [ "$ENGINE" != "codex" ]; then
     rc=$?
     if is_environmental "$(cat "$REVIEW" 2>/dev/null)"; then
       echo "$(TS) the $ENGINE reviewer's runner is unavailable ($(environmental_reason "$(cat "$REVIEW")")); no review, no status. Exit 9." >&2
+      retire_unverdicted_review
       exit 9
     fi
     echo "$(TS) reviewer failed or timed out (rc=$rc). Partial output: $REVIEW" >&2
+    retire_unverdicted_review
     exit "$rc"
   fi
 elif run_engine codex "$REVIEW"; then
@@ -1815,6 +2091,7 @@ else
   else
     rc=$?
     echo "$(TS) the Opus fallback ALSO failed (rc=$rc). No status is posted at all; absent is not approved." >&2
+    retire_unverdicted_review
     exit "$rc"
   fi
 fi
@@ -1936,8 +2213,8 @@ REVIEWED_BY="$CODEX_MODEL"
 # The record path comes from the ONE resolver (repo-slug-lib.sh), passed in as
 # argv 16 rather than rebuilt in python -- a second place that knows the naming
 # rule is a second writer, which is the defect class this repo keeps finding.
-python3 - "$PR" "$ISSUE" "$VERDICT" "$REVIEW" "$(TS)" "$STATED_VERDICT" "$DERIVED_VERDICT" "$ROUND" "$HEAD_SHA" "$VERDICT_DIR" "$ENGINE" "$INVOKER" "$REVIEW_USABLE" "$REVIEWED_BY" "$DEGRADED" "$(verdict_record_write_path "$VERDICT_DIR" "$REVIEW_SLUG" "$PR")" "${REVIEW_BASE:-}" <<'PY'
-import json, sys
+KIPI_USABLE_ROUND="$((PRIOR_ROUNDS + 1))" python3 - "$PR" "$ISSUE" "$VERDICT" "$REVIEW" "$(TS)" "$STATED_VERDICT" "$DERIVED_VERDICT" "$ROUND" "$HEAD_SHA" "$VERDICT_DIR" "$ENGINE" "$INVOKER" "$REVIEW_USABLE" "$REVIEWED_BY" "$DEGRADED" "$(verdict_record_write_path "$VERDICT_DIR" "$REVIEW_SLUG" "$PR")" "${REVIEW_BASE:-}" <<'PY'
+import json, os, sys
 (pr, issue, verdict, review, ts, stated, derived, rnd, head_sha, verdict_dir,
  engine, invoker, usable, reviewed_by, degraded) = sys.argv[1:16]
 out = sys.argv[16]
@@ -1967,6 +2244,12 @@ record = {"pr": int(pr), "issue": issue, "verdict": verdict,
 # covered, next to the status description that says the same out loud.
 if review_base:
     record["review_base"] = review_base
+# THE ROUND THE CAP COUNTS (ASK-5788, PR #913 round 1, finding 1). `round` is
+# review_round(), every .md on disk + 1, blips included; the cap counts usable
+# rounds only (PRIOR_ROUNDS). cap-ladder.py reads this one, so two blips never
+# make a first real review "round 3".
+if usable == "1" and os.environ.get("KIPI_USABLE_ROUND", "").isdigit():
+    record["usable_round"] = int(os.environ["KIPI_USABLE_ROUND"])
 json.dump(record, open(out, "w"), indent=2)
 PY
 
@@ -2075,79 +2358,6 @@ EOF
   fi
 fi
 
-# The verdict as a COMMIT STATUS on the sha the reviewer read (ASK-217).
-#
-# WHY THIS EXISTS: the verdict record above is a LOCAL file. GitHub cannot see
-# it, so no platform mechanism can gate on it, so every approved PR ends its
-# life waiting on a human. Every prior-art integrator (merge queue, Bors,
-# Mergify, Kodiak) has one shape: every precondition is a required status check
-# and the platform does the merging. pr-receipt-gate.py is already a CI step;
-# this was the one piece still stuck on disk.
-#
-# WHY A STATUS AND NOT A PR REVIEW: a commit status needs no second identity. A
-# PR *review* would deadlock -- this agent runs as the account that authors
-# these PRs, and GitHub forbids self-approval. Proven live on PR #23, 2026-07-27.
-#
-# ABSENT IS NOT APPROVED, and that is the point. A reviewer that fails or times
-# out exits well above this, before the verdict is even computed, so no status is
-# posted at all. Once this context becomes a REQUIRED check, "absent" is what
-# holds the PR -- the safe direction. Nothing on an error path here invents one.
-post_reviewer_status() {
-  local sha="$1" verdict="$2" target="$3"
-  # The context is the ENGINE's slot: kipi/reviewer-approved for claude,
-  # kipi/codex-approved for the independent second opinion. Two contexts, one
-  # writer each, so a gate can require either or both without either engine
-  # being able to answer for the other.
-  local context="$STATUS_CONTEXT" state="failure" desc
-  # ONE reader of the verdict. $VERDICT is the derived-over-stated value already
-  # written to the record; re-grepping the review prose here would be a second
-  # reader with its own semantics, which is the defect class this repo keeps
-  # finding. Anything that is not an approval -- including an unstated verdict --
-  # is a failure, so an unparseable review cannot pass a gate by accident.
-  case "$verdict" in
-    "APPROVE"|"APPROVE WITH NITS") state="success" ;;
-  esac
-  desc="${verdict:-unstated: no verdict parsed from the review}"
-  # SAY IT IN THE SLOT ITSELF. The page fires once on the transition and is gone;
-  # the status description is what a human reads on the PR weeks later. Without
-  # this marker a green kipi/codex-approved is indistinguishable from a real
-  # second opinion, and the whole point of this engine is that it is not Claude.
-  [ "$DEGRADED" = "1" ] && desc="DEGRADED (codex down, Opus fallback): $desc"
-  # A delta approval covers the commits since the base, not the whole PR; the
-  # required check says so rather than reading like a full read (ASK-3884).
-  [ -n "${REVIEW_BASE:-}" ] && desc="delta ${REVIEW_BASE:0:8}..${sha:0:8}: $desc"
-  desc="$(printf '%.140s' "$desc")"
-  # STATUS_REPO_PATH, not {owner}/{repo}: `gh api` resolves those placeholders
-  # from the CWD repo and accepts no -R, so an unattended run posted
-  # kipi/reviewer-approved onto the home repo for a review of another one.
-  local args=(api -X POST "repos/$STATUS_REPO_PATH/statuses/$sha"
-              -f "state=$state" -f "context=$context" -f "description=$desc")
-  # Link only a real URL. The PR comment just above is what --post creates; when
-  # that failed there is nothing to link, and a local file path is not a URL.
-  case "$target" in https://*) args+=(-f "target_url=$target") ;; esac
-  # WHO WRITES THE GATE (ASK-362 stage 2): reviewer_status_run is the one rule,
-  # shared with receipt-carry-approval.sh's carry_post. Configured-but-empty
-  # returns REVIEWER_TOKEN_REFUSED and posts nothing; an absent status holds the
-  # PR, which is the safe side.
-  local rc=0 err
-  err="$(reviewer_status_run gh "${args[@]}" 2>&1 >/dev/null)" || rc=$?
-  # :-3, not bare: a missing lib must not kill the agent under set -u at the
-  # one step that writes the gate (PR #431 round 2). It then fails the post loudly.
-  if [ "$rc" = "${REVIEWER_TOKEN_REFUSED:-3}" ]; then
-    printf '  %s\n' "$err" >&2
-    echo "  NO commit status posted on $sha" >&2
-    return 0
-  fi
-  if [ "$rc" = 0 ]; then
-    echo "  commit status posted: $context=$state on $sha"
-  else
-    # gh's own reason, already captured in $err: an expired reviewer token and a
-    # network blip need different fixes, and "NO gate moved" alone names neither
-    # (PR #431 review nit).
-    echo "  WARN: could not post commit status '$context' (state=$state) on sha $sha; the review is recorded but NO gate moved. gh: $(printf '%s' "${err:-printed no reason}" | tr '\n' ' ' | cut -c1-300)" >&2
-  fi
-}
-
 if [ "$POST" = "1" ]; then
   COMMENT_URL=""
   # POST THE RENDERED REVIEW, NEVER THE RAW FILE (sp-48688b24). `--body-file
@@ -2232,6 +2442,11 @@ if [ "$POST" = "1" ]; then
   else
     echo "  no head sha for PR #$PR: posting NO commit status (a status on a guessed sha looks authoritative)"
   fi
+  # THE LAST ROUND ENDED WITHOUT AN APPROVAL: that is the cap (ASK-5788).
+  # cap-ladder.py reads it from the verdict record; this only wakes it now.
+  case "$VERDICT" in "APPROVE"|"APPROVE WITH NITS") ;; *)
+    [ "$REVIEW_USABLE" = "1" ] && [ $((PRIOR_ROUNDS + 1)) -ge "$MAX_ROUNDS" ] && kick_cap_ladder ;;
+  esac
   if [ -n "$ISSUE" ]; then
     # THE REVIEWER'S HALF OF THE CONVERSATION (ASK-221, founder directive
     # 2026-07-29: Sana and codex talk to each other in the issue's comments).

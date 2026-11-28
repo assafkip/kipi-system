@@ -1,3 +1,18 @@
+---
+description: Every skill with deterministic rules ships a paired hook
+paths:
+  - "plugins/**"
+  - "**/SKILL.md"
+  - "**/hooks.json"
+  - ".claude/settings*.json"
+  - ".claude/skills/**"
+  - "q-system/.q-system/scripts/**"
+---
+
+Rule-ID: RULE-2026-11-17-SCOPE-SKILLHOOK
+Enforced by: ~/projects/kipi-system/q-system/.q-system/tests/test_rule_path_scope.py
+That is the skeleton's own test, `q-system/.q-system/tests/test_rule_path_scope.py`, named by absolute path so an instance whose q-system lags its rules still finds it.
+
 # Skill-Hook Pairing (ENFORCED)
 
 Skills generate. Hooks validate. Every skill with DETERMINISTIC rules must ship a paired hook that enforces them. A skill without its hook is an aspiration.

@@ -96,6 +96,11 @@ ENV_ERROR_NAME = "LUAR_ENV_UNAVAILABLE"
 
 _IN_PROCESS_OK = set()
 
+#: Env keys this process took on the reuse path, past the build floor. Their
+#: worker runs with HF_HUB_OFFLINE=1 so a model fetch cannot happen under the
+#: floor that reuse skipped (PR #872 review, minor 2).
+_REUSED = set()
+
 #: LUAR gets its OWN caches on the internal disk (ASK-3515, measured 2026-10-30).
 #: The fleet-wide UV_CACHE_DIR / HF_HOME point at /Volumes/Storage, where a file
 #: open costs about 160 ms against 0.75 ms on the internal disk (20 opens: 3.28s
@@ -104,6 +109,15 @@ _IN_PROCESS_OK = set()
 #: until nothing finished. Scoped to this child only: the fleet env is untouched.
 MIN_FREE_BYTES = int(float(os.environ.get("KIPI_LUAR_MIN_FREE_GB", "5")) * 1024 ** 3)
 MODEL_DIR = "models--rrivera1849--LUAR-MUD"
+
+#: Bound on the offline reuse probe. Measured 2026-11-23 on the built env:
+#: `uv run --offline ... -c pass` took 0.11s. 60s is far past slow; it is hung.
+OFFLINE_CHECK_TIMEOUT_SECONDS = float(os.environ.get("KIPI_LUAR_OFFLINE_CHECK_TIMEOUT", "60"))
+
+#: Hard floor for REUSE. Reuse downloads nothing (--offline) and needs a completed
+#: env already on disk, but uv may still write metadata or clones; under 1 GB the
+#: machine is too close to the 2026-10-30 disk-full event to run anything here.
+REUSE_MIN_FREE_BYTES = int(float(os.environ.get("KIPI_LUAR_REUSE_MIN_FREE_GB", "1")) * 1024 ** 3)
 
 
 def _cache_root():
@@ -223,18 +237,25 @@ def ensure_declared_env():
         if v and v.get("status") == "failed":
             fail(v.get("detail", "an earlier build in this run failed"))
         cache = _local_cache_env()
+        cwd = os.path.dirname(HERE)
+        reusable, why_not = _built_env_reusable(cache, cwd)
+        if reusable:
+            _record(marker, {"status": "ok"})
+            _IN_PROCESS_OK.add(key)
+            _REUSED.add(key)
+            return
         os.makedirs(cache["UV_CACHE_DIR"], exist_ok=True)
         free = shutil.disk_usage(cache["UV_CACHE_DIR"]).free
         if free < MIN_FREE_BYTES:
             # Never build or seed into a nearly full disk: it hit 313 MiB free on
             # 2026-10-30 and the half-written torch install is what followed.
             fail(f"internal disk has {free // 2**20} MiB free, need "
-                 f"{MIN_FREE_BYTES // 2**20} MiB before building the LUAR env")
+                 f"{MIN_FREE_BYTES // 2**20} MiB before building the LUAR env"
+                 + (f"; {why_not}" if why_not else ""))
         try:
             _seed_hf_model(cache["HF_HOME"])
         except OSError as exc:
             fail(f"could not seed the LUAR model into {cache['HF_HOME']}: {exc}")
-        cwd = os.path.dirname(HERE)
         cmd = ["uv", "run", "--python", PYTHON_PIN,
                "--with-requirements", REQUIREMENTS, "python3", "-c", "pass"]
         try:
@@ -250,16 +271,133 @@ def ensure_declared_env():
             tail = " | ".join(err.strip().splitlines()[-3:]) or "no stderr"
             result = {"status": "failed",
                       "detail": f"env build failed (exit {rc}): {tail}"}
-        if marker:
-            tmp = marker + f".{os.getpid()}"
-            with open(tmp, "w") as fh:
-                json.dump(result, fh)
-            os.replace(tmp, marker)
+        _record(marker, result)
         if result["status"] != "ok":
             fail(result["detail"])
         _IN_PROCESS_OK.add(key)
     finally:
         lock_fh.close()
+
+
+def _record(marker, result):
+    if not marker:
+        return
+    tmp = marker + f".{os.getpid()}"
+    with open(tmp, "w") as fh:
+        json.dump(result, fh)
+    os.replace(tmp, marker)
+
+
+def _model_snapshot_complete(hf_home):
+    """A snapshot with config and weights that resolve, and no half-downloaded blob.
+
+    PR #872 review (P2): a bare model dir is what an interrupted download leaves,
+    and the worker's from_pretrained would then resume the download under the floor.
+    """
+    root = os.path.join(hf_home, "hub", MODEL_DIR)
+    blobs = os.path.join(root, "blobs")
+    if os.path.isdir(blobs) and any(n.endswith(".incomplete") for n in os.listdir(blobs)):
+        return False
+    snaps = os.path.join(root, "snapshots")
+    if not os.path.isdir(snaps):
+        return False
+    for snap in os.listdir(snaps):
+        d = os.path.join(snaps, snap)
+        has_cfg = (os.path.isfile(os.path.join(d, "config.json"))
+                   and os.path.isfile(os.path.join(d, "tokenizer_config.json")))
+        has_w = any(os.path.isfile(os.path.join(d, n))
+                    for n in ("model.safetensors", "pytorch_model.bin"))
+        if has_cfg and has_w:
+            return True
+    return False
+
+
+def _pins():
+    """(name, version) for every `name==version` line of the requirements file."""
+    out = []
+    try:
+        with open(REQUIREMENTS) as fh:
+            for line in fh:
+                line = line.split("#", 1)[0].strip()
+                if "==" in line:
+                    name, ver = (p.strip() for p in line.split("==", 1))
+                    out.append((name.lower().replace("-", "_"), ver))
+    except OSError:
+        pass
+    return out
+
+
+def _env_installed(uv_dir):
+    """A uv `--with` env holding EVERY pin of requirements-authorship.txt, fully.
+
+    PR #872 review (P1): `--offline` only disables the network; with wheels cached
+    but the env evicted, uv would re-install gigabytes before the floor ran.
+    Consulting PR #637 review (major): "any env with a torch/ dir" matched a stale
+    sibling env or a half-written one, so the probe could still install under the
+    skipped floor. Now one python{PYTHON_PIN} site-packages must hold
+    <name>-<version>.dist-info with a RECORD for each pin, read without running uv.
+    """
+    pins = _pins()
+    envs = os.path.join(uv_dir, "environments-v2")
+    if not pins or not os.path.isdir(envs):
+        return False
+    # Measured 2026-11-23 (uv on this Mac): environments-v2/<key>/<key2> is a
+    # symlink into archive-v0/<id>, which is the venv. Both depths are read.
+    candidates = []
+    for name in os.listdir(envs):
+        top = os.path.join(envs, name)
+        candidates.append(top)
+        if os.path.isdir(top):
+            candidates.extend(os.path.join(top, c) for c in os.listdir(top))
+    for env in candidates:
+        sp = os.path.join(env, "lib", f"python{PYTHON_PIN}", "site-packages")
+        if all(os.path.isfile(os.path.join(sp, f"{n}-{v}.dist-info", "RECORD"))
+               for n, v in pins):
+            return True
+    return False
+
+
+def _built_env_reusable(cache, cwd):
+    """True when the env and model are already on disk and resolve offline.
+
+    ASK-5577 scar, 2026-11-23: the free-disk floor ran in every new process, so
+    at 4086 MiB free every CRM "Draft comment" failed with LUAR_ENV_UNAVAILABLE
+    while a built 4.4 GB env sat in ~/.cache/kipi-luar. The floor exists to stop
+    a BUILD or SEED into a full disk; reusing what is built writes nothing big.
+    The env and the model are proven on disk first, without running uv; only
+    then does a bounded `--offline` probe confirm uv resolves to them, so a
+    probe that would need a download fails and the floor applies as before.
+
+    Returns (reusable, why_not). why_not is "" when nothing was there to reuse,
+    so a refusal names a failed probe instead of reading as plain low disk
+    (PR #872 review, minor 1).
+    """
+    uv_dir = cache["UV_CACHE_DIR"]
+    if not _model_snapshot_complete(cache["HF_HOME"]) or not _env_installed(uv_dir):
+        return False, ""
+    free = shutil.disk_usage(uv_dir).free
+    if free < REUSE_MIN_FREE_BYTES:
+        return False, (f"reuse refused too: {free // 2**20} MiB free, reuse needs "
+                       f"{REUSE_MIN_FREE_BYTES // 2**20} MiB")
+    cmd = ["uv", "run", "--offline", "--python", PYTHON_PIN,
+           "--with-requirements", REQUIREMENTS, "python3", "-c", "pass"]
+    try:
+        rc, err = _run_bounded(cmd, cwd, _child_env(cwd), OFFLINE_CHECK_TIMEOUT_SECONDS)
+    except OSError as exc:
+        return False, f"offline reuse check could not run: {exc}"
+    if rc == 0:
+        return True, ""
+    if rc is None:
+        return False, f"offline reuse check timed out after {OFFLINE_CHECK_TIMEOUT_SECONDS}s"
+    tail = " | ".join(err.strip().splitlines()[-2:]) or "no stderr"
+    return False, f"offline reuse check failed (exit {rc}): {tail}"
+
+
+def _worker_env(cwd):
+    env = _child_env(cwd)
+    if _env_key() in _REUSED:
+        env["HF_HUB_OFFLINE"] = "1"
+    return env
 
 
 def _uv_available():
@@ -290,7 +428,7 @@ def _child_env(package_parent):
     return env
 
 
-def encode_via_declared_env(documents):
+def encode_via_declared_env(documents, windowed_text=None, windowed_texts=None):
     """Vectors for `documents`, computed in the declared environment.
 
     Raises `ScorerUnavailable` for every failure mode, because the caller
@@ -303,6 +441,8 @@ def encode_via_declared_env(documents):
     """
     from .luar_scorer import ScorerUnavailable
 
+    if windowed_texts is not None and not list(windowed_texts):
+        raise ScorerUnavailable("encode_windowed_many needs at least one text")
     if not _uv_available():
         raise ScorerUnavailable(
             "uv is not on PATH, so the declared authorship environment "
@@ -343,13 +483,13 @@ def encode_via_declared_env(documents):
     cwd = os.path.dirname(HERE)
     try:
         proc = subprocess.run(
-            cmd, input=json.dumps({"documents": list(documents)}),
+            cmd, input=json.dumps(_request(documents, windowed_text, windowed_texts)),
             capture_output=True, text=True,
             timeout=TIMEOUT_SECONDS, cwd=cwd,
             # The child must not inherit a pytest marker: luar_scorer is imported
             # there, and a suite-detection chokepoint keyed on PYTEST_CURRENT_TEST
             # would read the worker as a test and refuse the real work.
-            env=_child_env(cwd))
+            env=_worker_env(cwd))
     except subprocess.TimeoutExpired as exc:
         raise ScorerUnavailable(
             f"declared-env embedding timed out after {TIMEOUT_SECONDS}s") from exc
@@ -387,7 +527,51 @@ def encode_via_declared_env(documents):
     vectors = payload.get("vectors")
     if not isinstance(vectors, list):
         raise ScorerUnavailable("declared-env worker returned no vectors")
+    if windowed_texts is not None:
+        _check_many(payload, vectors, windowed_texts, documents)
+        return payload
+    if windowed_text is not None:
+        if not isinstance(payload.get("window_vectors"), list):
+            raise ScorerUnavailable("declared-env worker returned no windows")
+        return payload
     return vectors
+
+
+def _check_many(payload, vectors, texts, documents):
+    """The batch reply crosses a process boundary, so each text's entry gets the
+    same re-plan the single-text path gets in score(). Scar: a head-only window
+    list labelled windowed-512 reads 1,200 tokens on 504 and reports share 1.0
+    (PR #837); the first cut of this batch path checked only the list length, and
+    a [{}, None, 7] reply passed (PR #869 review)."""
+    from .luar_scorer import ScorerUnavailable, WINDOW_TOKENS, plan_windows
+    per_text = payload.get("per_text")
+    if not isinstance(per_text, list) or len(per_text) != len(texts):
+        raise ScorerUnavailable("declared-env worker returned no per-text windows")
+    if len(vectors) != len(documents):
+        raise ScorerUnavailable("declared-env worker returned the wrong vector count")
+    for i, rec in enumerate(per_text):
+        try:
+            planned = len(plan_windows(int(rec["tokens"]), WINDOW_TOKENS))
+            ok = (len(rec["window_vectors"]) == planned
+                  and 0.0 <= float(rec["share_read"]) <= 1.0)
+        except (KeyError, TypeError, ValueError):
+            ok = False
+        if not ok:
+            raise ScorerUnavailable(
+                f"declared-env worker returned a malformed window list for text #{i}")
+
+
+def _request(documents, windowed_text, windowed_texts=None):
+    # ONE child per score (ASK-5358): the draft's windows are cut and embedded in
+    # the same process that embeds the exemplars, so the 319MB load is not paid
+    # twice to read a long draft.
+    req = {"documents": list(documents)}
+    if windowed_text is not None:
+        req["windowed_text"] = windowed_text
+    if windowed_texts is not None:
+        # ASK-5540: N drafts, one child, so the model load is paid once.
+        req["windowed_texts"] = list(windowed_texts)
+    return req
 
 
 class UvEnvBackend:
@@ -407,6 +591,12 @@ class UvEnvBackend:
 
     def encode(self, documents):
         return encode_via_declared_env(documents)
+
+    def encode_windowed(self, text, documents):
+        return encode_via_declared_env(documents, windowed_text=text)
+
+    def encode_windowed_many(self, texts, documents):
+        return encode_via_declared_env(documents, windowed_texts=list(texts))
 
 
 def _worker_main(argv):
@@ -436,8 +626,16 @@ def _worker_main(argv):
         # relative import cannot go stale on the next move.
         from .luar_scorer import TransformersBackend
         request = json.load(sys.stdin)
-        vectors = TransformersBackend().encode(request["documents"])
-        payload, code = {"vectors": vectors}, 0
+        backend = TransformersBackend()
+        if "windowed_texts" in request:
+            payload = backend.encode_windowed_many(request["windowed_texts"],
+                                                   request["documents"])
+        elif "windowed_text" in request:
+            payload = backend.encode_windowed(request["windowed_text"],
+                                              request["documents"])
+        else:
+            payload = {"vectors": backend.encode(request["documents"])}
+        code = 0
     except Exception as exc:                              # noqa: BLE001
         payload, code = {"error": f"{type(exc).__name__}: {exc}"}, 1
     with open(out_path, "w") as fh:
