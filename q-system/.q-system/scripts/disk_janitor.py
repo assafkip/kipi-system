@@ -1162,9 +1162,7 @@ def hard_floor(ctx, free, may_page):
             save_floor_state(ctx.home, state)
         return False
     if free < HARD_FLOOR_GB and may_page and not paged:
-        # ASK-5451: the page carries the purgeable clause too. This is the one
-        # moment a reader acts immediately, and "junk rules are exhausted" with a
-        # 42 GB snapshot pool unnamed sends them hunting for junk that is gone.
+        # ASK-5451: include only explicitly measured purgeable space.
         notify(ctx, ("disk-janitor: PAGE internal disk at %.2f GB free after cleanup, under the %.0f GB "
                      "hard floor; jobs that write to disk will fail. Junk rules are exhausted; see "
                      "~/.config/kipi/disk-janitor.log run %s for what is left. %s" % (
@@ -1177,36 +1175,28 @@ def hard_floor(ctx, free, may_page):
 
 
 def purgeable_clause():
-    """disk_report.purgeable_note(), or "" when it is not available.
+    """Return measured context or an explicit diagnostic if the module is unavailable.
 
     Imported lazily and never hard: install-disk-janitor.sh deploys this file to
     ~/.config/kipi/disk_janitor.py, which is what the launchd plists run. A box
     where only the janitor was deployed must still alert, so a missing or broken
-    disk_report degrades to the alert this file sent before ASK-5451.
+    disk_report adds an unavailable diagnostic while preserving the alert.
     """
     try:
         import disk_report
         return disk_report.purgeable_note()
     except Exception:       # noqa: BLE001 - an alert must never die on its own footnote
-        return ""
+        return "disk_report unavailable; purgeable space is unknown."
 
 
 def floor_alert_line(after, floor_gb):
-    """The daily run's under-floor alert.
-
-    ASK-5451: this line used to end "junk rules are exhausted, the rest is real
-    data". It went out on 7 days between 2026-11-21 and 2026-11-28 while 42.20 GB
-    sat in the APFS purgeable pool, which `shutil.disk_usage().free` cannot see.
-    The claim was true about the RULES and false about the DISK, and it sent
-    every reader looking for junk that was already gone. So the remainder is
-    called real data only when no purgeable pool was measured.
-    """
+    """Report exhausted rules without guessing what occupies the rest of the disk."""
     head = ("disk-janitor: internal disk still at %.1f GB free after cleanup (floor %.0f GB); "
             "junk rules are exhausted" % (after, floor_gb))
     clause = purgeable_clause()
     if clause:
         return "%s. %s" % (head, clause)
-    return "%s, the rest is real data" % head
+    return "%s; purgeable space is unknown or below the reporting threshold" % head
 
 
 def notify(ctx, line):

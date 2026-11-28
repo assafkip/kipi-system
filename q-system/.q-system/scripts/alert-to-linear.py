@@ -203,6 +203,13 @@ def fingerprint(message: str) -> str:
     real 2026-08-10 #general strings as same-fingerprint pairs.
     """
     norm = message.strip().lower()
+    # ASK-5451: diagnostic footnotes must not create a second daily-floor ticket.
+    # Preserve the pre-change key so existing open/closed episode handling applies.
+    daily_floor = re.match(
+        r"^((?:\[[^]\n]+\] )?disk-janitor: internal disk still at [0-9.]+ gb free after cleanup "
+        r"\(floor [0-9.]+ gb\); junk rules are exhausted)(?:[.,; ].*)?$", norm)
+    if daily_floor:
+        norm = daily_floor.group(1) + ", the rest is real data"
     for pattern, repl in _VOLATILE:
         norm = pattern.sub(repl, norm)
     return hashlib.sha256(norm.strip().encode("utf-8")).hexdigest()[:16]
