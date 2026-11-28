@@ -303,7 +303,10 @@ def merge_settings(template, existing, retired=None, report=None):
     # hooks for scripts unknown to the template survive.
     if "hooks" in existing or "hooks" in template:
         merged_hooks = {}
-        events = set(list(template.get("hooks", {})) + list(existing.get("hooks", {})))
+        # Scar ASK-5856: set() made the event order follow PYTHONHASHSEED, so a
+        # sync could rewrite settings.json with a reordered hooks block. dict
+        # keys keep insertion order: template events first, then instance-only.
+        events = list(dict.fromkeys(list(template.get("hooks", {})) + list(existing.get("hooks", {}))))
         for event in events:
             groups = ([(False, g) for g in template.get("hooks", {}).get(event, [])]
                       + [(True, g) for g in existing.get("hooks", {}).get(event, [])])
