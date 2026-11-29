@@ -48,6 +48,8 @@ from collections import defaultdict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_PAYLOAD = os.path.join(HERE, "alert-tickets-45d.json")
+FLOOD_PAYLOAD = os.path.join(HERE, "alert-tickets-30d.json")
+EXIT_STALE_PAYLOAD = 2
 ALERT_SCRIPT = os.path.join(HERE, "..", "scripts", "alert-to-linear.py")
 
 
@@ -244,8 +246,11 @@ def replay_flood(payload: dict, day: str | None = None,
     lost = []
     for node in alerts:
         if "budget_class" not in node:
-            raise SystemExit("payload predates ASK-3948: re-capture it so each "
-                             "row carries budget_class and alert_detector")
+            # Exit 2, not 1: a wrapper must tell "this payload cannot answer"
+            # from "this cap hides work" (PR #934 review round 1, finding 5).
+            print("payload predates ASK-3948: re-capture it so each row "
+                  "carries budget_class and alert_detector")
+            raise SystemExit(EXIT_STALE_PAYLOAD)
         d = _local_day(node["createdAt"])
         if day and d != day:
             continue
@@ -270,7 +275,9 @@ def replay_flood(payload: dict, day: str | None = None,
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--payload", default=DEFAULT_PAYLOAD)
+    ap.add_argument("--payload", default=None,
+                    help="default: the 45-day payload, or the 30-day one for "
+                         "--rule flood (the only one carrying budget fields)")
     ap.add_argument("--rule", choices=("scoped", "global", "flood"), default="scoped",
                     help="scoped = what ships (one fingerprint); "
                          "global = the measured refusal, every fingerprint; "
@@ -279,6 +286,8 @@ def main() -> int:
     ap.add_argument("--cap", type=int, help="flood only: global cap to score")
     ap.add_argument("--per-detector", type=int, help="flood only: per-detector cap")
     args = ap.parse_args()
+    if args.payload is None:
+        args.payload = FLOOD_PAYLOAD if args.rule == "flood" else DEFAULT_PAYLOAD
     with open(args.payload, encoding="utf-8") as fh:
         payload = json.load(fh)
     if args.rule == "flood":

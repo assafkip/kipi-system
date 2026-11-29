@@ -40,6 +40,7 @@ class StubLinear:
         self.creates = []
         self.comments = []
         self.fail_creates = fail_creates
+        self.labels_down = False
 
     def linear_api_key(self):
         return "stub"
@@ -47,12 +48,18 @@ class StubLinear:
     def graphql(self, query, variables):
         if "teams(" in query:
             return {"teams": {"nodes": [{"id": "team-1"}]}}
-        if "issueLabels" in query:
+        # Keyed on what LABELS_QUERY really sends, as test_alert_to_linear.py
+        # does. "issueLabels" matched no query, so every create here was
+        # unlabeled and the suite stayed green (PR #934 review, finding 3).
+        if "labels(first" in query:
+            if self.labels_down:
+                raise RuntimeError("stub labels outage")
             return {"team": {"labels": {"nodes": [
                 {"id": "l1", "name": "owner:sana"},
                 {"id": "l2", "name": "needs-triage"}]}}}
         if "projects(first" in query:
-            return {"team": {"projects": {"nodes": []}}}
+            return {"team": {"projects": {"nodes": [
+                {"id": "p-kipi", "name": "kipi-system"}]}}}
         if "issueCreate" in query:
             if self.fail_creates:
                 self.fail_creates -= 1
@@ -141,7 +148,6 @@ def run_day(messages, start=NOON):
 def test_flood_day_files_at_most_the_global_budget(stub):
     results = run_day(FLOOD_DAY)
     assert all(code == 0 for code, _ in results), results
-    # Red on main: every one of the 30 became its own ticket.
     # Red on main: 29 of the 30 became their own ticket (1 is held by the
     # sustained rule).
     assert len(own_tickets(stub)) == mod.BUDGET_GLOBAL_PER_DAY  # spent, not starved
@@ -272,3 +278,45 @@ def test_the_replay_can_fail_a_cap_that_hides_work():
     with open(FIXTURE_30D, encoding="utf-8") as fh:
         payload = json.load(fh)
     assert len(rep.replay_flood(payload, cap=10)["worked_lost"]) > 1
+
+
+def test_the_digest_is_labelled_and_routed(stub, monkeypatch):
+    # Without a project the digest is unreachable by every checkout (ASK-839);
+    # without the labels, the needs-triage query that is its reader misses it.
+    monkeypatch.setenv("KIPI_ALERT_PROJECT", "kipi-system")
+    run_day(FLOOD_DAY)
+    digest = [c for c in stub.creates if c["title"] == mod.DIGEST_TITLE][0]
+    assert digest.get("projectId") == "p-kipi"
+    assert sorted(digest.get("labelIds") or []) == ["l1", "l2"]
+
+
+def test_an_unlabelled_digest_says_degraded(stub):
+    stub.labels_down = True
+    results = run_day(FLOOD_DAY)
+    first_digest = [line for _, line in results if line.startswith("digested into")][0]
+    assert "DEGRADED" in first_digest
+
+
+def test_a_queued_alert_that_drains_onto_the_digest_leaves_the_queue(stub):
+    stub.fail_creates = 1
+    code, line = mod.file_alert("[/] queued-during-outage: it broke", now=NOON)
+    assert code == mod.EXIT_FAILED and "queued for retry" in line
+    run_day(FLOOD_DAY, start=NOON + 10)          # the budget is now spent
+    out = mod.drain_queued_alerts(now=NOON + 500)
+    assert out and out[0][0] is True, out
+    assert "digested" in out[0][1]
+    # Handled for good: a second drain finds nothing to retry.
+    assert mod.drain_queued_alerts(now=NOON + 600) == []
+
+
+def test_the_replay_exit_codes_separate_stale_from_fail():
+    import subprocess
+    import sys
+    here = os.path.dirname(os.path.abspath(__file__))
+    script = os.path.join(here, "replay_alert_sustained_rule.py")
+    run = lambda *a: subprocess.run([sys.executable, "-I", script, *a],
+                                    capture_output=True, text=True).returncode
+    assert run("--rule", "flood") == 0                       # default payload: 30d
+    assert run("--rule", "flood", "--cap", "10") == 1        # hides work
+    assert run("--rule", "flood", "--payload",
+               os.path.join(here, "alert-tickets-45d.json")) == 2   # stale

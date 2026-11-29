@@ -170,7 +170,8 @@ BUDGET_PER_DETECTOR_PER_DAY = 2
 # security branch is the same words is_noise's override trusts.
 _BUDGET_EXEMPT = re.compile(
     r"unsanctioned|reverted|SECURITY"
-    r"|data loss|lost data"
+    # The drain's own escalation names an alert about to be lost.
+    r"|data loss|lost data|a queued alert failed \d+ retries"
     r"|red on (?:origin/)?main|main is red"
     # [^\n], not [^.]: "9.0 GB free ... (floor 20 GB)" has a dot in between.
     r"|disk full|disk[^\n]{0,80}\bfloor\b|\bfloor\b[^\n]{0,80}disk",
@@ -1050,6 +1051,10 @@ RETRY_CAP = 5
 # discarded the alert (PR #546 review, finding 3). The identifier in the line is
 # the ticket this replay actually landed on.
 _FILED_LINE = re.compile(r"^(?:filed|repeat #\d+ on) ([A-Z][A-Z0-9]*-\d+)\b")
+# A queued alert that lands on the budget digest was HANDLED: it is on the
+# digest ticket. Scoring it as a failed retry burned RETRY_CAP on a flood day
+# and retired the entry for good (PR #934 review round 1, finding 2).
+_DIGESTED_LINE = re.compile(r"^digested\b")
 
 # A Linear identifier, as /linear-drain's mark-drained records it.
 _IDENTIFIER = re.compile(r"^[A-Z][A-Z0-9]*-\d+$")
@@ -1240,6 +1245,13 @@ def drain_queued_alerts(limit: int = DRAIN_PER_RUN,
                                "identifier": filed.group(1)})
             out.append((True, f"retried {key}: {line}"))
             continue
+        if code == EXIT_OK and _DIGESTED_LINE.match(line):
+            # "digested" is not an identifier, so _drained_identifier never
+            # adopts the digest ticket as this shape's own ticket.
+            _append_op(queue, {"op": "drain", "key": key,
+                               "identifier": "digested"})
+            out.append((True, f"retried {key}: {line}"))
+            continue
         tries = failed.get(key, 0) + 1
         _append_op(queue, {"op": "retry_failed", "key": key,
                            "reason": line[:300]})
@@ -1349,6 +1361,7 @@ def _digest(message: str, fp: str, ln, now: float, reason: str) -> tuple[int, st
                           "last_at": now})
         return EXIT_OK, f"digested (again today, counted): {title_for(message)}"
     line = f"- {reason}: `{title_for(message)}`"
+    unresolved_labels: list = []
     with _fingerprint_lock(DIGEST_KEY) as held:
         if not held:
             return _create_failed(message, fp, "digest lock not taken")
@@ -1380,14 +1393,25 @@ def _digest(message: str, fp: str, ln, now: float, reason: str) -> tuple[int, st
                         "Alerts that arrived after the day's intake budget was "
                         f"used ({BUDGET_GLOBAL_PER_DAY} a day fleet-wide, "
                         f"{BUDGET_PER_DETECTOR_PER_DAY} a day per detector). Each "
-                        "one is a comment here instead of a ticket. A detector "
+                        "one is a comment here instead of a ticket. Security, "
+                        "data loss, red main and disk floor alerts always file "
+                        "and use a slot, so a day's count can pass the cap. "
+                        "Spillover is outside the budget. A detector "
                         "that keeps landing here is the thing to fix.\n\n"
                         f"First, {day}:\n{line}\n\n```\n{message}\n```\n\n"
                         f"<!-- kipi-alert-fingerprint: {DIGEST_KEY} -->"),
                 }
-                label_ids = _label_ids(ln, nodes[0]["id"], [OWNER_LABEL, TRIAGE_LABEL])
+                label_ids = _label_ids(ln, nodes[0]["id"], [OWNER_LABEL, TRIAGE_LABEL],
+                                       unresolved_labels)
                 if label_ids:
                     payload["labelIds"] = label_ids
+                # ASK-839: a ticket with no project is unreachable by every
+                # checkout. The digest is fleet-wide, so it goes to the project
+                # of the checkout running this script, not the alerting repo.
+                project_id = _project_id_for(ln, nodes[0]["id"],
+                                             _digest_project_candidates())
+                if project_id:
+                    payload["projectId"] = project_id
                 data = ln.graphql(ISSUE_CREATE, {"input": payload})
                 issue = ((data or {}).get("issueCreate") or {}).get("issue") or {}
                 if not issue.get("id"):
@@ -1398,7 +1422,23 @@ def _digest(message: str, fp: str, ln, now: float, reason: str) -> tuple[int, st
         except Exception as exc:
             return _create_failed(message, fp, f"digest write failed ({exc})")
     _write_state(fp, {**own, "digested_day": day, "digested_count": 1, "last_at": now})
-    return EXIT_OK, f"digested into {ident} ({reason}): {title_for(message)}"
+    out = f"digested into {ident} ({reason}): {title_for(message)}"
+    if unresolved_labels:
+        out += f" [DEGRADED: no {', '.join(unresolved_labels)} label]"
+    return EXIT_OK, out
+
+
+def _digest_project_candidates() -> list:
+    """project_candidates' caller-stated and own-checkout rungs only: the
+    digest is not about the repo of whichever alert happened to open it."""
+    names = [n for n in (os.environ.get("KIPI_ALERT_PROJECT", "").strip(),
+                         os.environ.get("KIPI_ALERT_FALLBACK_PROJECT", "").strip())
+             if n]
+    with contextlib.suppress(Exception):
+        own = _own_checkout_project(_registry_rows())
+        if own and own not in names:
+            names.append(own)
+    return names
 
 
 def file_alert(message: str, now: float | None = None) -> tuple[int, str]:
