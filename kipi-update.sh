@@ -1047,6 +1047,15 @@ model_copy_tree() {
     cp ${MODEL_CP_CLONE[@]+"${MODEL_CP_CLONE[@]}"} -p "$src/$rel" "$dst/$rel.kipi-clone" || return 1
     mv -f "$dst/$rel.kipi-clone" "$dst/$rel" || return 1
   done < "$large"
+  # Catch-up pass with no size filter (PR #931 review, finding 2 and the nit):
+  # a file that grew past 1 MB after the listing was skipped by --max-size and
+  # was in no clone list, and a small "<name>.kipi-clone" beside a large <name>
+  # was overwritten by the side name. rsync's quick check skips every file
+  # already in place (clones keep size and mtime), so this copies only those.
+  rsync -a --delete --out-format='%l %n' "${MODEL_EXCLUDES[@]}" "$src/" "$dst/" \
+    > "$dst.copied2" || return 1
+  copied=$((copied + $(awk '{ n = substr($0, index($0, " ") + 1); if (n !~ /\/$/) s += $1 }
+    END { printf "%d", (s + 1023) / 1024 }' "$dst.copied2")))
   # A name the line-based list could not carry (a newline in it) would be left
   # out of the model silently and read as a deletion. Fail loudly instead.
   if [ "$cloned" != "$MODEL_LARGE_COUNT" ]; then
@@ -1058,15 +1067,19 @@ model_copy_tree() {
 
 # Refuse BEFORE copying when the model would push free space under the floor.
 # $1 source tree, $2 scratch root, $3 extra KB the .git copy will byte-write.
-# KIPI_DRY_MODEL_FREE_KB stands in for df in the fixture test only.
+# KIPI_DRY_MODEL_FREE_KB lets the fixture test fake a fuller disk. It can only
+# LOWER the measured value (PR #931 review, minor 1): a stray large value in the
+# environment must never switch the refusal off.
 model_space_preflight() {
-  local src="$1" scratch="$2" git_kb="$3" need free
+  local src="$1" scratch="$2" git_kb="$3" need free fake
   need=$((MODEL_SMALL_KB + git_kb))
   model_can_clone "$src" "$scratch" || need=$((need + MODEL_LARGE_KB))
-  free="${KIPI_DRY_MODEL_FREE_KB:-$(df -k "$scratch" 2>/dev/null | awk 'NR == 2 { print $4 }')}"
+  free="$(df -k "$scratch" 2>/dev/null | awk 'NR == 2 { print $4 }' || true)"
   case "$free" in ''|*[!0-9]*)
     MODEL_SPACE_REASON="could not measure free disk space under $scratch"; return 1 ;;
   esac
+  fake="${KIPI_DRY_MODEL_FREE_KB:-}"
+  case "$fake" in ''|*[!0-9]*) ;; *) [ "$fake" -lt "$free" ] && free="$fake" ;; esac
   echo "  dry-run model: needs ~${need} KB of disk, ${free} KB free, floor ${MODEL_FREE_FLOOR_KB} KB"
   if [ $((need + MODEL_FREE_FLOOR_KB)) -gt "$free" ]; then
     MODEL_SPACE_REASON="model needs ~${need} KB but only ${free} KB is free and ${MODEL_FREE_FLOOR_KB} KB must stay free (the 5 GB floor); refusing instead of filling the disk"
@@ -3010,8 +3023,18 @@ PY
     if ! model_plan_copy "$path" "$DRY_MODEL_ROOT"; then
       abandon_instance "  ERROR: could not list the tree for the dry-run model" && continue
     fi
+    # A SKIP, not a failure (PR #931 review, finding 1). Counted as a failure,
+    # one dry sweep under the floor became a sweep-history row that
+    # fleet-health-daily.py files as "<instance> stopped receiving fleet
+    # updates", once per instance, with nothing in it about disk.
     if ! model_space_preflight "$path" "$DRY_MODEL_ROOT" "${MODEL_GIT_KB:-0}"; then
-      abandon_instance "  ERROR: dry-run model refused: $MODEL_SPACE_REASON" && continue
+      echo "  SKIP: dry-run model refused: $MODEL_SPACE_REASON"
+      restore_instance
+      clear_run_marker
+      cleanup_dry_model
+      SKIP=$((SKIP + 1))
+      echo ""
+      continue
     fi
     if [ -d "$path/.git" ]; then
       if ! mkdir -p "$DRY_MODEL_ROOT/instance" ||

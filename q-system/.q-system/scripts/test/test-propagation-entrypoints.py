@@ -130,8 +130,9 @@ EXEMPT = {
     "and destination are both synthetic fixtures under mktemp -d",
     "test-kipi-update-cache-exclusion.sh": "test harness; its cp -R source and "
     "destination are both synthetic fixtures under mktemp -d",
-    "test-kipi-update-dry-model-size.sh": "test harness; its cp -R source and "
-    "destination are both synthetic fixtures under mktemp -d",
+    "test-kipi-update-dry-model-size.sh": "ASK-5898 harness: its cp -R in "
+    "build_fleet READS the real tree and WRITES a throwaway skeleton under "
+    "mktemp -d; no instance is a destination and only --dry-run is ever invoked",
     "test-kipi-update-config-commit-unwind.sh": "test harness; it copies the "
     "updater into a throwaway skeleton fixture, never into an instance",
     "test-kipi-update-dataloss-guards.sh": "test harness; its cp -R source and "

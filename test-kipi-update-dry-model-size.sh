@@ -89,6 +89,25 @@ if [ "$(uname -s)" = "Darwin" ]; then
   fi
 fi
 
+# A file that crosses 1 MB between the listing and the copy (PR #931 review,
+# finding 2) must still reach the model. Prints "same" or "dropped".
+grow_run() {
+  local script="$1" dir="$2"
+  mkdir -p "$dir/src" "$dir/scratch/instance"
+  head -c 512000 /dev/urandom > "$dir/src/grows.bin"
+  /bin/bash -c '
+    eval "$(cat "$1")"
+    MODEL_EXCLUDES=(--exclude=.git)
+    model_plan_copy "$2/src" "$2/scratch" || exit 1
+    head -c 2000000 /dev/urandom > "$2/src/grows.bin"
+    model_copy_tree "$2/src" "$2/scratch/instance" "$2/scratch/large-files" >/dev/null 2>&1
+    cmp -s "$2/src/grows.bin" "$2/scratch/instance/grows.bin" && echo same || echo dropped
+  ' _ <(extract_helpers "$script") "$dir"
+}
+[ "$(grow_run "$REAL/kipi-update.sh" "$T/g0")" = "same" ] &&
+  pass "a file that grew past 1 MB after the listing still reaches the model" ||
+  fail "a file that grew past 1 MB after the listing was dropped from the model"
+
 echo ""
 echo "=== integration: full --dry-run on a fixture fleet ==="
 build_fleet() {
@@ -142,7 +161,7 @@ LOG2="$T/a/run-refuse.log"
 # Exactly the floor: any estimate above 0 KB must refuse.
 KIPI_DRY_MODEL_FREE_KB=$((5 * 1024 * 1024)) \
   /bin/bash "$T/a/skeleton/kipi-update.sh" --dry-run --only fake > "$LOG2" 2>&1
-if grep -q "ERROR: dry-run model refused: model needs .*the 5 GB floor" "$LOG2"; then
+if grep -q "SKIP: dry-run model refused: model needs .*the 5 GB floor" "$LOG2"; then
   pass "fake free space refuses with a named reason"
 else
   fail "fake free space did not refuse with the named reason"
@@ -150,8 +169,22 @@ else
 fi
 grep -q "dry-run model: byte-copied" "$LOG2" && fail "refused run still copied the tree" ||
   pass "refused run copied nothing"
-grep -qE "Failed:[[:space:]]+1" "$LOG2" && pass "refusal counts as a failed instance" ||
-  fail "refusal did not count as a failed instance"
+# A skip, not a failure: a failure row is what fleet-health files as
+# "stopped receiving fleet updates" (PR #931 review, finding 1).
+grep -qE "Failed:[[:space:]]+0" "$LOG2" && grep -qE "Skipped:[[:space:]]+1" "$LOG2" &&
+  pass "refusal counts as skipped, not as a failed instance" ||
+  fail "refusal was not counted as exactly one skip and zero failures"
+# The fake can only lower free space: a huge value must not lift the refusal.
+LOG3="$T/a/run-hugefake.log"
+KIPI_DRY_MODEL_FREE_KB=999999999999 \
+  /bin/bash -c '
+    defs="$(sed -n "/^MODEL_CLONE_MIN_BYTES=/,/^model_space_preflight() {/p" "$1"; sed -n "/^model_space_preflight() {/,/^}/p" "$1" | tail -n +2)"
+    eval "$defs"
+    MODEL_SMALL_KB=999999999 MODEL_LARGE_KB=0
+    model_space_preflight "$2" "$2" 0 >/dev/null && echo allowed || echo refused
+  ' _ "$REAL/kipi-update.sh" "$T" > "$LOG3" 2>&1
+[ "$(tail -1 "$LOG3")" = "refused" ] && pass "a huge fake free value cannot switch the refusal off" ||
+  fail "a huge fake free value switched the refusal off ($(tail -1 "$LOG3"))"
 
 echo ""
 echo "=== negative self-tests: one mutant per decision point ==="
@@ -183,6 +216,14 @@ if [ "$(uname -s)" = "Darwin" ]; then
     else fail "[mutant 2] a no-clone verdict was not caught ($M)"; fi
   else fail "[mutant 2] mutation did not apply; this test is stale"; fi
 fi
+
+# M4: the catch-up pass. Without it, the grown file is dropped.
+if mutate "$T/m4.sh" '  rsync -a --delete --out-format='"'"'%l %n'"'"' "${MODEL_EXCLUDES[@]}" "$src/" "$dst/" \
+    > "$dst.copied2" || return 1' '  : > "$dst.copied2"'; then
+  [ "$(grow_run "$T/m4.sh" "$T/g4")" = "dropped" ] &&
+    pass "[mutant 4] removing the catch-up pass is caught" ||
+    fail "[mutant 4] removing the catch-up pass was not caught"
+else fail "[mutant 4] mutation did not apply; this test is stale"; fi
 
 # M3: the refusal comparison. Flipped, the fake free value must stop refusing.
 if mutate "$T/m3.sh" 'if [ $((need + MODEL_FREE_FLOOR_KB)) -gt "$free" ]; then' 'if [ $((need + MODEL_FREE_FLOOR_KB)) -lt "$free" ]; then'; then
