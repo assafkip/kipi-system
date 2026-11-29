@@ -1142,6 +1142,34 @@ def check_inert_engines(root, manifest, errors, notes):
                      "reference on any wiring surface")
 
 
+def run_inert_engines(root, manifest, errors, notes, mode):
+    """The ONE place the skeleton-vs-instance decision for F2 is made.
+
+    Inert-engine detection is a SKELETON-mode check. An instance's synced
+    scripts are wired by skeleton-root surfaces (validate.yml,
+    validate-separation.py, the kipi CLI) that do not exist inside the instance
+    repo, so re-judging with that subset flagged 3 false inerts in all 22
+    instances on first propagation (ASK-340, sp-62b744b5, 2026-07-23). A gate
+    that is RED in every instance for a reason no instance can fix trains people
+    to ignore the one signal that says a propagation went wrong.
+
+    The skip is STATED, never silent: a silent skip and a pass print the same
+    thing, which is the defect class of ASK-327.
+
+    Why a chokepoint rather than the `if` at each caller: check_inert_engines
+    takes no `mode`, so the decision belongs to whoever calls it, and two
+    callers want it -- main() and base_structure_findings() for --diff-base.
+    demote_base_findings matches the base's findings against this run's by exact
+    wording, so a condition changed in one copy alone would stop the base from
+    producing the twin finding and start refusing a push for a finding main
+    already carries (the PR #804 class, scarred inside demote_base_findings)."""
+    if mode == "skeleton":
+        check_inert_engines(root, manifest, errors, notes)
+    else:
+        notes.append("inert-engine check: skeleton-only (instance wiring is "
+                     "declared and gated in the skeleton)")
+
+
 def export_base(root, base, notes):
     """<base> as a plain directory (no .git), or None when it cannot be trusted.
 
@@ -1210,8 +1238,7 @@ def base_structure_findings(root, base, mode, notes):
             check_inert_spillover_live(dest, manifest, errors, scratch, mode)
             diff_declared_vs_actual(dest, manifest, errors, mode)
             check_required_data(dest, manifest, mode, errors)
-            if mode == "skeleton":
-                check_inert_engines(dest, manifest, errors, scratch)
+            run_inert_engines(dest, manifest, errors, scratch, mode)
         return {e.replace(str(dest), "<root>") for e in errors}
     finally:
         shutil.rmtree(dest, ignore_errors=True)
@@ -1306,16 +1333,10 @@ def main():
                              f"{e['path']} — {q['reason']}")
     diff_declared_vs_actual(root, manifest, errors, mode)
     check_required_data(root, manifest, mode, errors)
-    # Inert-engine detection is a SKELETON-mode check. An instance's synced
-    # scripts are wired by skeleton-root surfaces (validate.yml,
-    # validate-separation.py, the kipi CLI) that do not exist inside the
-    # instance repo — re-judging with that subset flagged 3 false inerts in
-    # all 22 instances on first propagation (sp rollout finding, 2026-07-23).
-    if mode == "skeleton":
-        check_inert_engines(root, manifest, errors, notes)
-    else:
-        notes.append("inert-engine check: skeleton-only (instance wiring is "
-                     "declared and gated in the skeleton)")
+    # Skeleton-only, and the skip is stated. The decision and the scars behind
+    # it live in run_inert_engines' docstring; this is a call site, not a second
+    # copy of the rule (ASK-340 bypass check).
+    run_inert_engines(root, manifest, errors, notes, mode)
     # Before run_tests, so a test failure is never compared with the base: the
     # base pass runs no test, and a red test is always this run's to answer.
     demote_base_findings(root, errors, on_base, args.diff_base, notes)
