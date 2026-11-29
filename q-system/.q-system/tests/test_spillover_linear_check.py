@@ -331,3 +331,137 @@ def test_promotion_adopts_the_capture_ticket_instead_of_filing_a_second(tmp_path
     assert body.startswith(mod.promotion_marker("sp-test01")) and "Definition of Ready" in body
     rows = [json.loads(x) for x in (root / ".prd-os" / "spillover.jsonl").read_text().splitlines()]
     assert rows[-1]["status"] == "promoted" and rows[-1]["linear_ref"] == "ASK-7001"
+
+
+# --- ASK-3949: one ticket per merged PR, zero for a capped or released PR -----
+#
+# Measured 2026-11-28 on kipi-system's ledger: 234 tickets in 14 days, one per
+# medium-or-worse row, 205 of them from PR reviews over 143 PRs, 31 from a
+# source ticket that was not Done. The fixture below has the same SHAPE (the
+# "PR #N review, nonblocking major:" prefix pr-review-agent.sh writes, several
+# rows per PR, sources in every fate) with invented text: no live row is copied.
+
+def _fixture_14_days() -> tuple:
+    rows, fates = [], {}
+    n = 0
+    plan = [  # (source, pr, rows, fate)
+        ("ASK-9001", 801, 3, {"state": "completed"}),
+        ("ASK-9002", 802, 1, {"state": "completed"}),
+        ("ASK-9003", 803, 4, {"state": "completed"}),
+        ("ASK-9004", 804, 2, {"state": "backlog", "attempts": {"wip_released_pr804": True}}),
+        ("ASK-9005", 805, 3, {"state": "unstarted", "attempts": {"capout": True}}),
+        ("ASK-9006", 806, 2, {"state": "backlog", "attempts": {"count": 3}}),
+        ("ASK-9007", 807, 2, {"state": "started"}),
+        ("ASK-9008", None, 1, {"state": "completed"}),
+        ("ASK-9009", None, 2, {"state": "backlog",
+                               "attempts": {"review_escalated_rework_pr899_x": True}}),
+    ]
+    for day, (src, pr, count, fate) in enumerate(plan):
+        fates[src] = fate
+        for k in range(count):
+            n += 1
+            desc = (f"PR #{pr} review, nonblocking major: finding {k} on {src} (x.py:{k})"
+                    if pr else f"follow-up {k} found while working {src}")
+            rows.append(_row(f"sp-a3949{n:03d}", f"2026-11-{14 + day:02d}T0{k}:00:00Z",
+                             source=src, severity="major", description=desc))
+    return rows, fates
+
+
+def test_replay_before_files_one_ticket_per_row():
+    """RED baseline: the old route, one ticket per row, is what the counter
+    reports when the per-PR collapse and the fate check are both off."""
+    check = _load("slc_a3949_before", CHECK)
+    rows, fates = _fixture_14_days()
+    got = check.replay(rows, lambda src: fates.get(src), legacy=True)
+    assert got["tickets"] == len(rows) == 20
+
+
+def test_replay_files_at_most_one_per_merged_pr_and_none_for_a_capped_pr():
+    check = _load("slc_a3949_after", CHECK)
+    rows, fates = _fixture_14_days()
+    got = check.replay(rows, lambda src: fates.get(src))
+    per = got["by_group"]
+    # Merged PRs: exactly one ticket each, later findings append to it.
+    for pr in (801, 802, 803):
+        assert per[f"ASK-9{pr - 800:03d}/pr{pr}"]["tickets"] == 1, per
+    assert per["ASK-9003/pr803"]["appended"] == 3
+    # Released, capped, out of attempts: zero tickets, every finding rides.
+    for pr in (804, 805, 806):
+        assert per[f"ASK-9{pr - 800:03d}/pr{pr}"]["tickets"] == 0, per
+        assert per[f"ASK-9{pr - 800:03d}/pr{pr}"]["rode"] == per[f"ASK-9{pr - 800:03d}/pr{pr}"]["rows"]
+    # An escalated source rides too, even with no PR named in the row.
+    assert per["ASK-9009"]["tickets"] == 0 and per["ASK-9009"]["rode"] == 2
+    # A PR still in flight files nothing YET: held for the daily check.
+    assert per["ASK-9007/pr807"]["tickets"] == 0 and per["ASK-9007/pr807"]["held"] == 2
+    # A non-PR row from a Done source keeps its own ticket (no PR to bundle on).
+    assert per["ASK-9008"]["tickets"] == 1
+    assert got["tickets"] == 4
+
+
+def test_unknown_fate_files_as_before():
+    """No Linear key, no network, a test with no fate file: fail toward
+    visibility. The finding gets its ticket; only the bundling still applies."""
+    check = _load("slc_a3949_unknown", CHECK)
+    rows, _ = _fixture_14_days()
+    got = check.replay(rows, lambda src: None)
+    assert got["by_group"]["ASK-9005/pr805"]["tickets"] == 1   # capped, but nobody could say so
+    assert got["held"] == 0 and got["rode"] == 0
+
+
+def _run_check(repo: Path, env: dict) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, str(CHECK), "--limit", "50", str(repo)],
+                          capture_output=True, text=True, env=env, timeout=120)
+
+
+def test_check_end_to_end_bundles_rides_and_holds(repo, tmp_path):
+    """Through the real daily check and the capture hatch: one alert per merged
+    PR, comments for the rest, and nothing filed for the held PR."""
+    rows, fates = _fixture_14_days()
+    now = _now()
+    _seed(repo, [dict(r, created_at=now) for r in rows])
+    cap = tmp_path / "capture.txt"
+    fates_path = tmp_path / "fates.json"
+    fates_path.write_text(json.dumps(fates))
+    env = dict(os.environ, KIPI_ALERT_CAPTURE=str(cap), KIPI_SPILLOVER_FATES=str(fates_path))
+    res = _run_check(repo, env)
+    assert res.returncode == 0, res.stdout + res.stderr
+    lines = _captured(cap)
+    alerts = [ln for ln in lines if not ln.startswith("spillover-")]
+    comments = [ln for ln in lines if ln.startswith("spillover-comment ")]
+    assert len(alerts) == 4, lines
+    # Appends on merged PRs (2 + 0 + 3) plus rides (2 + 3 + 2 + 2).
+    assert len(comments) == 14, lines
+    states = [(rec.get("linear") or {}).get("state") for rec in _ledger(repo).values()]
+    assert states.count("held") == 2, states
+    assert "held_now=2" in res.stdout
+    # A rerun files nothing new and comments on nothing new.
+    again = _run_check(repo, env)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert _captured(cap) == lines
+
+
+def test_a_ride_never_closes_the_source_ticket(repo, tmp_path):
+    """A rode row points at its SOURCE ticket. Resolving the row must never
+    close that ticket: it is the requeued work itself."""
+    rode = {"state": "rode", "identifier": "ASK-9004", "exit": 0, "at": _now()}
+    _seed(repo, [_row("sp-ride0001", _now(), status="resolved", resolution_ref="ASK-1",
+                      linear=rode)])
+    cap = tmp_path / "capture.txt"
+    assert _check(repo, cap).returncode == 0
+    assert not [ln for ln in _captured(cap) if ln.startswith("spillover-close ")]
+
+
+def test_a_bundle_ticket_closes_only_when_its_last_row_leaves(repo, tmp_path):
+    head = {"state": "filed", "identifier": "ASK-9100", "exit": 0, "at": _now()}
+    tail = {"state": "appended", "identifier": "ASK-9100", "exit": 0, "at": _now()}
+    _seed(repo, [_row("sp-head0001", _now(), status="resolved", resolution_ref="ASK-1",
+                      linear=head),
+                 _row("sp-tail0001", _now(), linear=tail)])
+    cap = tmp_path / "capture.txt"
+    _check(repo, cap)
+    assert not [ln for ln in _captured(cap) if ln.startswith("spillover-close ")]
+    _seed(repo, [_row("sp-tail0001", _now(), status="resolved", resolution_ref="ASK-1",
+                      linear=tail)])
+    _check(repo, cap)
+    closes = [ln for ln in _captured(cap) if ln.startswith("spillover-close ")]
+    assert len(closes) == 1 and "sp-head0001" in closes[0], closes
