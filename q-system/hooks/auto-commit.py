@@ -10,6 +10,7 @@ import calendar
 import hashlib
 import json
 import re
+import shutil
 import subprocess
 import sys
 import os
@@ -252,7 +253,7 @@ def classify(filepath):
 SYSTEM_STATE_TYPES = frozenset(("chore",))
 
 
-def system_state_paths(paths):
+def system_state_paths(paths, held=None):
     """Subset of paths safe for the FLEET SYNC to commit unattended.
 
     why (ASK-605): kipi-update.sh carried its own three-entry
@@ -267,9 +268,278 @@ def system_state_paths(paths):
     every instance at once is a different blast radius, and half-finished
     canonical edits are not the updater's to take.
     """
+    # The updater pipes `git status` from the instance it is in, so its losses are
+    # read there, not in CLAUDE_PROJECT_DIR (ASK-4386: "in any mode").
+    if held is None:
+        held = held_claude_paths(paths, os.getcwd())
     return [p for p in paths
             if isinstance(classify(p), tuple)
-            and classify(p)[0] in SYSTEM_STATE_TYPES]
+            and classify(p)[0] in SYSTEM_STATE_TYPES
+            and p not in held]
+
+
+# --- ASK-4386: an unattended committer never commits a .claude/ deletion --------
+#
+# THE SCAR (2026-11-10). rule_gate's baseline defect (ASK-4283) deleted tracked
+# rule files in two unattended worker trees. Both agents left the deletions
+# UNSTAGED on purpose. The `.claude/rules/` row above staged and committed them
+# anyway: 70163e63 on kipi-system sana/ask-4309 (13 files, -613) and f31929ab on
+# 4 Points sana/case-051-session (-533), after which a whole case session ran
+# without q-investigation.md and evidence-capture-protocol.md. Losing lines under
+# .claude/ removes enforcement, so no unattended committer decides it: the path
+# stays dirty, a path someone staged stays staged, and the agent commits it under
+# an issue id (apply-claude-changes.sh writes the tree, the agent commits). Pure
+# additions still commit. Prefer refusing to commit over committing a deletion.
+CLAUDE_DIR = ".claude/"
+
+
+def is_claude_path(path):
+    return path.startswith(CLAUDE_DIR) or ("/" + CLAUDE_DIR) in path
+
+
+def claude_losses(paths, cwd=None):
+    """The .claude/ paths among `paths` whose change against HEAD drops any line.
+
+    Read-only: one `git diff --numstat HEAD`, which sees staged and unstaged work.
+    A path gone from disk is a deletion even where numstat shows 0/0 (an empty
+    file). A binary diff ("-") cannot prove nothing was lost, so it is held. If
+    the diff itself fails, every .claude/ path is held: a loss cannot be ruled out.
+    """
+    cwd = cwd or PROJ_DIR
+    claude = [p for p in paths if is_claude_path(p)]
+    if not claude:
+        return set()
+    held = {p for p in claude if not os.path.lexists(os.path.join(cwd, p))}
+    if subprocess.run(["git", "rev-parse", "--verify", "-q", "HEAD"], cwd=cwd,
+                      capture_output=True, text=True).returncode != 0:
+        return held  # unborn branch: nothing committed can be lost
+    r = subprocess.run(["git", "diff", "--numstat", "-z", "--no-renames", "HEAD",
+                        "--"] + claude, cwd=cwd, capture_output=True, text=True)
+    if r.returncode != 0:
+        return set(claude)
+    for rec in r.stdout.split("\0"):
+        parts = rec.split("\t", 2)
+        if len(parts) == 3 and parts[1] != "0":
+            held.add(parts[2])
+    return held
+
+
+def held_claude_paths(paths, cwd=None):
+    """claude_losses, plus every .claude/ path absent from HEAD once any loss is held.
+
+    why (PR #738 round 1, major): numstat runs --no-renames, so a rename reads as a
+    delete plus an add. The delete was held, the add committed, and HEAD carried
+    both names, which kipi update then fans out. A move with edits, or a section
+    split into a new file, has the same two halves at any similarity, so "new
+    beside a held loss" is the test, not git's rename score. A pure addition with
+    no loss still commits.
+    """
+    cwd = cwd or PROJ_DIR
+    held = claude_losses(paths, cwd)
+    new = [p for p in paths if is_claude_path(p) and p not in held]
+    if not held or not new:
+        return held
+    r = subprocess.run(["git", "ls-tree", "-r", "-z", "--name-only", "HEAD", "--"]
+                       + new, cwd=cwd, capture_output=True, text=True)
+    if r.returncode != 0:
+        return held | set(new)  # cannot tell new from old: hold
+    in_head = set(r.stdout.split("\0"))
+    return held | {p for p in new if p not in in_head}
+
+
+def hold_claude_losses(groups):
+    """Drop every held .claude/ path (held_claude_paths) from the commit groups."""
+    paths = [p for ps in groups.values() for p in ps]
+    # get_changed_files reads `git diff HEAD` with rename detection, which lists a
+    # staged rename by its NEW name only, so the held delete half was invisible
+    # here and the add half committed alone (PR #738 round 2 reproducer).
+    r = run(["git", "diff", "--name-only", "-z", "--no-renames", "HEAD"])
+    paths += [p for p in r.stdout.split("\0")
+              if p and is_claude_path(p) and p not in paths]
+    held = held_claude_paths(paths)
+    if not held:
+        return groups
+    # THE STOP HOOK'S EXIT for a held loss (PR #738 round 2, major). Holding the
+    # commit used to be the whole fix, which left a deleted rule file MISSING from
+    # the worktree: the next session there ran without that rule and no named
+    # consumer put it back. only_absent=True restores exactly the paths that are
+    # gone from disk, which can hold no work. A path still on disk keeps whatever a
+    # live session put there and is only reported, never reverted.
+    restore_held_claude(held, PROJ_DIR, only_absent=True)
+    kept = {}
+    for key, paths in groups.items():
+        keep = [p for p in paths if p not in held]
+        if keep:
+            kept[key] = keep
+    print(f"auto-commit: held {len(held)} .claude/ path(s) that drop lines or are "
+          "new beside one that does, left uncommitted; a hook never commits a "
+          ".claude/ deletion (ASK-4386): " + ", ".join(sorted(held)))
+    return kept
+
+
+HELD_DIR_ENV = "KIPI_AUTOCOMMIT_HELD_DIR"
+
+
+def restore_held_claude(held, cwd, only_absent=False):
+    """Put held .claude/ paths back to HEAD. THE EXIT for a held loss, both modes.
+
+    THE CONTRACT, in one sentence, because the last two review rounds were spent
+    discovering it one caller at a time: an unattended committer never COMMITS a
+    .claude/ loss and never LEAVES one that holds no work; HEAD is the truth, an
+    overwritten working copy is kept, and a restore that could cost content is
+    filed for Sana.
+
+    The discriminator is whether the working copy holds anything, not which caller
+    is asking (q-system/lessons/scoping-guards-to-the-hazardous-operation.md: scope
+    the guard to the hazard, not to the context it was found in).
+
+      | mode            | absent from disk        | on disk, lines dropped          |
+      | Stop hook       | restore: nothing to lose | leave dirty + print; a session  |
+      | (only_absent)   |                          | is live in the tree to read it  |
+      | --system-state  | restore                  | restore, keep a copy, file one  |
+      |                 |                          | ticket for Sana                 |
+
+    why only_absent for the Stop hook (PR #738 round 2, major): holding the commit
+    left the deleted rule file MISSING from the worktree, so the next session there
+    ran without that rule and no named consumer put it back. A path absent from
+    disk cannot hold an agent's work in progress, so HEAD goes back over it losing
+    nothing. A path still on disk is someone's content and is never reverted while
+    a session is live, which is the negative self-test.
+
+    why the full restore under --system-state (PR #738 round 1, blocking major):
+    a held loss left dirty stays inside kipi-update.sh's own guard
+    (`git diff -- .claude/`), so the updater abandoned that instance on every run,
+    and nothing else may touch an instance's main checkout. A dry run reaches here
+    too, but it runs in the updater's disposable model, never the live instance.
+
+    Lossless: a working copy the checkout would overwrite is copied out first, and
+    if any copy fails nothing is restored. A held path new to HEAD is only
+    unstaged, never removed from disk; the guard reads tracked changes only.
+    Scope stays what this change withholds (`.claude/state/` exhaust is not system
+    state, so it is never reverted). Returns the restored paths.
+    """
+    held = sorted(p for p in held if isinstance(classify(p), tuple)
+                  and classify(p)[0] in SYSTEM_STATE_TYPES)
+    if only_absent:
+        held = [p for p in held if not os.path.lexists(os.path.join(cwd, p))]
+    if not held:
+        return []
+    r = subprocess.run(["git", "ls-tree", "-r", "-z", "--name-only", "HEAD", "--"]
+                       + held, cwd=cwd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print(f"auto-commit: cannot read HEAD; {len(held)} held .claude/ path(s) "
+              "left as they are", file=sys.stderr)
+        return []
+    in_head = [p for p in held if p in set(r.stdout.split("\0"))]
+    base = os.environ.get(HELD_DIR_ENV) or os.path.join(
+        os.path.expanduser("~"), ".local", "state", "kipi", "auto-commit-held-claude")
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + f"-{os.getpid()}"
+    copy_dir = os.path.join(base, stamp)
+    # copies_kept IS the "could this have cost content" test, and it is the same
+    # fact the copy loop already computes: a path on disk is content the checkout
+    # overwrites. page_claude_restore keys off it so the alert cannot drift from
+    # the backup.
+    copies_kept = []
+    try:
+        for p in in_head:
+            src = os.path.join(cwd, p)
+            if os.path.lexists(src):
+                dst = os.path.join(copy_dir, p)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.copy2(src, dst, follow_symlinks=False)
+                copies_kept.append(p)
+    except OSError as e:
+        print(f"auto-commit: could not keep a copy ({e}); nothing restored",
+              file=sys.stderr)
+        return []
+    # Index first, then the tree: a failed checkout leaves an unstaged change, which
+    # the guard still sees, never a staged one the updater's commit could take.
+    steps = [["git", "reset", "-q", "HEAD", "--"] + held]
+    if in_head:
+        steps.append(["git", "checkout", "HEAD", "--"] + in_head)
+    for cmd in steps:
+        rr = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+        if rr.returncode != 0:
+            print(f"auto-commit: restore step failed ({rr.stderr.strip()[:200]})",
+                  file=sys.stderr)
+            return []
+    row = {"ts": stamp, "repo": os.path.abspath(cwd), "restored": in_head,
+           "unstaged_new": [p for p in held if p not in in_head],
+           "copies": copy_dir if os.path.isdir(copy_dir) else None,
+           "why": "ASK-4386: an unattended .claude/ loss is restored from HEAD, "
+                  "never committed"}
+    try:
+        os.makedirs(base, exist_ok=True)
+        with open(os.path.join(base, "restored.jsonl"), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row) + "\n")
+    except OSError as e:
+        print(f"auto-commit: restored, but the ledger row failed ({e})", file=sys.stderr)
+    print(f"auto-commit: restored {len(in_head)} held .claude/ path(s) from HEAD "
+          f"(ASK-4386): {', '.join(in_head)}", file=sys.stderr)
+    # NAME THE CONSUMER. This print is the only notice the old cut had, and BOTH
+    # --system-state call sites redirect it away: kipi-update.sh:2940 and :3133
+    # pipe this script with `2>/dev/null`. restored.jsonl is read by nothing. So a
+    # restore that reverted a live instance's content was silent at every exit
+    # (PR #738 round 2, major; ~/.claude/rules/no-idle-escalate-to-sana.md: "there
+    # is no someone"). kipi-update.sh is outside this issue's allowed files, so the
+    # notice leaves here by the fleet's own alert path instead.
+    if copies_kept:
+        page_claude_restore(len(copies_kept), cwd, base)
+    return in_head
+
+
+def page_claude_restore(count, cwd, base):
+    """File ONE ticket for Sana per restore event that could have cost content.
+
+    Not one per path, and the path list is NOT in the message. alert-to-linear.py
+    dedupes by alert SHAPE, and the 2026-08-10 flood that moved this sink off Slack
+    was 51 auto-commit messages naming a file set that changed every turn. A stable
+    shape plus a count is what makes this one ticket with a counter rather than a
+    queue nobody can clear.
+
+    A restore of a path ABSENT from disk never reaches here: it overwrites nothing,
+    so there is no loss to report and no ticket to open.
+    """
+    notify = os.environ.get("KIPI_AUTOCOMMIT_NOTIFY") or os.path.join(
+        PROJ_DIR, "q-system", ".q-system", "scripts", "slack-notify.sh")
+    if not os.path.isfile(notify):
+        print(f"auto-commit: no pager at {notify}; this restore reached the log only",
+              file=sys.stderr)
+        return False
+    where = os.path.basename(os.path.abspath(cwd))
+    msg = (f"auto-commit restored {count} .claude/ path(s) from HEAD in {where} "
+           f"before the skeleton sync (ASK-4386): an unattended .claude/ loss is "
+           f"never committed and never left dirty in a tree the updater syncs. The "
+           f"overwritten working copies are kept; see restored.jsonl under {base}.")
+    try:
+        r = subprocess.run(["bash", notify, msg], capture_output=True, text=True,
+                           timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"auto-commit: restore pager failed ({e})", file=sys.stderr)
+        return False
+    if r.returncode != 0:
+        print(f"auto-commit: restore pager failed rc={r.returncode}", file=sys.stderr)
+        return False
+    return True
+
+
+# The commit-msg gate owns "which issue does this branch name" (ASK-4386). Asking
+# it, instead of a second regex here, keeps one parser; a tree without the gate
+# falls back to the declared bypass, which no gate there refuses either.
+GATE_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
+                           ".q-system", "scripts", "linear-issue-ref-check.py")
+_BRANCH_ISSUE = {}
+
+
+def branch_issue():
+    if "v" not in _BRANCH_ISSUE:
+        issue = None
+        if os.path.isfile(GATE_SCRIPT):
+            r = run([sys.executable, GATE_SCRIPT, "--branch-issue"])
+            if r.returncode == 0:
+                issue = r.stdout.strip() or None
+        _BRANCH_ISSUE["v"] = issue
+    return _BRANCH_ISSUE["v"]
 
 
 def group_files(files):
@@ -428,10 +698,19 @@ def commit_group(commit_type, message, files):
     # session belonged to, so it declares itself as a bypass rather than being
     # silently blocked -- which would kill the safety net that makes work
     # survive a context loss or a parallel-session branch switch.
-    # Consequence on purpose: every auto-commit shows up in the bypass ledger,
-    # so "how much work never reached Linear" is a number, not a guess.
+    # Consequence on purpose: every auto-commit on a branch that names no issue
+    # shows up in the bypass ledger, so "how much work never reached Linear" is a
+    # number, not a guess. On an issue branch it names the issue instead (below),
+    # so it is linked work and writes no ledger row.
     body_lines.append("")
-    body_lines.append("[no-issue: auto-commit safety net, unattended Stop hook]")
+    # ASK-4386: on a branch cut for an issue the bypass is refused by the gate,
+    # because the issue IS known: three bypass commits on sana/ask-4309 carried a
+    # rule deletion no gate inspected. Name the branch's issue instead.
+    issue = branch_issue()
+    if issue:
+        body_lines.append(f"Refs: {issue} (auto-commit safety net, unattended Stop hook)")
+    else:
+        body_lines.append("[no-issue: auto-commit safety net, unattended Stop hook]")
 
     full_msg = header + "\n\n" + "\n".join(body_lines)
 
@@ -1243,7 +1522,9 @@ def _commit_main():
         report_skipped(unclassified)
         return
     clear_refusal_markers()
-    groups = hold_skeleton_default_branch(groups)
+    # The claude-loss hold runs AFTER the shrink check, like the skeleton hold, so a held
+    # rule-file deletion is still seen by the shrink detector (ASK-4386).
+    groups = hold_claude_losses(hold_skeleton_default_branch(groups))
 
     if not groups:
         clear_commit_refusal_marker()
@@ -1295,10 +1576,18 @@ if __name__ == "__main__":
     # `--system-state`: read paths on stdin, print the subset the FLEET SYNC may
     # commit unattended. This is the shared-classifier chokepoint for ASK-605 --
     # kipi-update.sh shells this instead of keeping a second list that drifts.
-    # Pure and side-effect free: it touches no git state and commits nothing.
+    # It commits nothing. Its one write is restore_held_claude: a .claude/ loss
+    # the updater may not commit goes back to HEAD, or the instance never syncs
+    # again (PR #738 round 1). With nothing held it touches no git state.
     if "--system-state" in sys.argv:
-        for path in system_state_paths(
-                [ln.strip() for ln in sys.stdin if ln.strip()]):
+        lines = [ln.strip() for ln in sys.stdin if ln.strip()]
+        # The updater feeds porcelain v1, where a staged rename is one line,
+        # "old -> new". Both names count, or the rename's old half is invisible.
+        names = [n for ln in lines for n in ln.split(" -> ")]
+        held = held_claude_paths(names, os.getcwd())
+        restore_held_claude(held, os.getcwd())
+        held |= {ln for ln in lines if set(ln.split(" -> ")) & held}
+        for path in system_state_paths(lines, held=held):
             print(path)
         sys.exit(0)
     if DETACH_FLAG in sys.argv and os.environ.get(WORKER_ENV) != "1" \
