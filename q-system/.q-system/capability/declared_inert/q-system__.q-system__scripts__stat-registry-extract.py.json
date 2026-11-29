@@ -1,5 +1,5 @@
 {
  "path": "q-system/.q-system/scripts/stat-registry-extract.py",
- "reason": "sibling extractor of the stat-verify engine, same founder decision",
- "spillover_id": "sp-72b60bff"
+ "reason": "registry DRIFT audit for the now-wired stat-verify engine (PostToolUse on canonical/*.md, warnings only, exits 0 always). ASK-339 wired the sibling verifier and will resolve sp-72b60bff, so this row was repointed at its own open item: wiring the audit is a separate decision and ASK-339's allowed-files list does not cover this script",
+ "spillover_id": "sp-e8e5ed80"
 }

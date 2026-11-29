@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "slug": "wire-stat-verify",
+  "reason": "ASK-339: stat-verify.py has been 802 lines of tested, inert code since 2026-05-21 (0 references on any wiring surface, a declared_inert row instead). Triage decided WIRE, not delete: it is the only deterministic defense against a fabricated number in published content, and that defect class shipped to a live audience once (the 2026-05-21 tweet claiming SIEMs miss 76% of ATT&CK against a canonical 21%/90%). Wired PostToolUse on Edit|Write|MultiEdit in BOTH files, or settings-template-sync-check.py fails and the fleet gets the script with a dead switch. Two changes made the wiring shippable at all, both measured on this repo's own 27 in-scope markdown files: hook mode now DEGRADES when no canonical/stat-registry.json is reachable (canonical/ is an INSTANCE_OWNED_SUBTREES entry kipi update excludes and stat-registry-extract.py will not auto-write one, so 23 of 24 instances have none and exit 2 there was an outage, not a safety net), and marketing/*.md left scope (it produced 4 of 6 refusals here, all false positives: posting cadences, a PRD observation window, a loop age). Own matcher block at the head of PostToolUse so it adds no edit to an existing entry.",
+  "requires": {
+    "files_present": [
+      "q-system/.q-system/scripts/stat-verify.py",
+      "q-system/.q-system/scripts/tests/test-stat-verify.py"
+    ],
+    "template_pairs": [
+      "stat-verify.py"
+    ]
+  },
+  "edits": [
+    {
+      "file": ".claude/settings.json",
+      "op": "insert_after",
+      "anchor": "\"PostToolUse\": [",
+      "reason": "Own Edit|Write|MultiEdit block. The script self-scopes on tool_name and on tool_input.file_path and exits 0 with no output on anything out of scope.",
+      "insert": "\n      {\n        \"matcher\": \"Edit|Write|MultiEdit\",\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"if test -f \\\"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/stat-verify.py\\\"; then python3 -I \\\"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/stat-verify.py\\\"; fi\",\n            \"timeout\": 5\n          }\n        ]\n      },"
+    },
+    {
+      "file": "settings-template.json",
+      "op": "insert_after",
+      "anchor": "\"PostToolUse\": [",
+      "reason": "Fleet ship path, guarded with test -f so an instance that has not received the script yet is a no-op rather than a non-zero hook.",
+      "insert": "\n      {\n        \"matcher\": \"Edit|Write|MultiEdit\",\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"if test -f \\\"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/stat-verify.py\\\"; then python3 -I \\\"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/stat-verify.py\\\"; fi\",\n            \"timeout\": 5\n          }\n        ]\n      },"
+    }
+  ]
+}

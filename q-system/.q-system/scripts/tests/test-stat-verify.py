@@ -208,8 +208,26 @@ def test_cli_dirty_file_exits_two(tmp_path: Path) -> None:
     assert rc == 2, f"CLI dirty file should exit 2; got {rc}; out={out}; err={err}"
 
 
-def test_missing_registry_fails_closed(tmp_path: Path) -> None:
-    """No registry in tree = fail-closed (exit 2) on in-scope content."""
+def test_missing_registry_degrades_in_hook_mode(tmp_path: Path) -> None:
+    """No registry reachable = the HOOK degrades (exit 0 + a stderr note). It
+    does not refuse.
+
+    Scar (ASK-339): this hook is wired in settings-template.json, so it ships
+    to every instance. `canonical/` is an INSTANCE_OWNED_SUBTREES entry that
+    `kipi update` excludes, and stat-registry-extract.py deliberately does not
+    auto-write entries ("auto-extraction can't fully replace curation" -- its
+    own docstring), so neither the skeleton nor any script can put a registry
+    into an instance. Measured 2026-07-23: 1 of 24 instances had one. Exit 2
+    here would have made every in-scope content write in the other 23 a
+    refusal: a gate red on its own population, which is how a gate gets
+    switched off. The hazard is a claim that CONTRADICTS the registry, and with
+    no registry there is nothing to contradict.
+
+    CLI mode still exits 2 on the same condition
+    (test_cli_missing_registry_exits_two_not_one): running the verifier by hand
+    is a deliberate request to verify, and answering that with silence is the
+    lie this script exists to prevent.
+    """
     bus = tmp_path / ".q-system" / "agent-pipeline" / "bus" / "2026-05-21"
     bus.mkdir(parents=True)
     target = bus / "tl-content.json"
@@ -227,8 +245,11 @@ def test_missing_registry_fails_closed(tmp_path: Path) -> None:
             "STAT_REGISTRY_PATH": str(tmp_path / "nope-registry.json"),
         },
     )
-    assert rc == 2, f"expected fail-closed exit 2 on missing registry; got {rc}; stderr={err}"
-    assert "registry" in err.lower(), f"expected registry hint in stderr; got: {err!r}"
+    assert rc == 0, f"expected degrade exit 0 on missing registry; got {rc}; stderr={err}"
+    assert "registry" in err.lower(), f"expected registry note in stderr; got: {err!r}"
+    assert "not verified" in err.lower(), (
+        f"the degrade must SAY it did not verify, or silence reads as a pass; got: {err!r}"
+    )
 
 
 def test_bootstrap_escape_allows_missing_registry(tmp_path: Path) -> None:
@@ -291,11 +312,18 @@ def test_find_registry_does_not_walk_into_sibling_subtree(tmp_path: Path) -> Non
         text=True,
         env={k: v for k, v in os.environ.items() if k != "STAT_REGISTRY_PATH"},
     )
-    assert proc.returncode == 2, (
-        f"walk must not satisfy from sibling subtree; got {proc.returncode}; "
+    # The sibling registry must not be used. Since ASK-339 an unsatisfied
+    # lookup DEGRADES rather than refusing, so the proof moved from the exit
+    # code to the stderr note: "no canonical/stat-registry.json found" is the
+    # verifier saying it never resolved instance-B's registry. A bare exit 0
+    # would not prove that, which is why the note is asserted and not just rc.
+    assert proc.returncode == 0, (
+        f"degrade expected on an unsatisfied walk; got {proc.returncode}; "
         f"stderr={proc.stderr!r}"
     )
-    assert "registry" in proc.stderr.lower()
+    assert "no canonical/stat-registry.json found" in proc.stderr, (
+        f"walk must not satisfy from sibling subtree; got: {proc.stderr!r}"
+    )
 
 
 def test_phrasing_does_not_launder_unapproved_numeric(tmp_path: Path) -> None:
@@ -367,6 +395,41 @@ def test_dollar_range_extracted_as_one_token(tmp_path: Path) -> None:
     assert rc == 2, f"$25-99K must block (upper bound not approved); got {rc}; err={err!r}"
 
 
+def test_marketing_templates_are_out_of_scope(tmp_path: Path) -> None:
+    """A file under marketing/ is authoring instruction, not published content,
+    and must not be gated.
+
+    Scar (ASK-339): measured against this repo's own 27 in-scope markdown
+    files, `marketing/.*\\.md$` produced 4 of the 6 refusals and every one was
+    a false positive -- "7-10 days" (a follow-up cadence in
+    marketing/templates/cold-outreach.md), "2-3x" (a posting cadence),
+    "2 weeks" (a PRD observation window), "7+ days" (a loop age in a schema
+    doc). None is a stat claim. The 2026-05-21 scar was a PUBLISHED tweet, and
+    the output/ patterns already cover every published surface.
+    """
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("sv", str(SCRIPT))
+    sv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sv)
+
+    for path in (
+        "q-system/marketing/templates/cold-outreach.md",
+        "q-system/marketing/templates/prd.md",
+        "q-system/marketing/content-guardrails.md",
+    ):
+        assert not sv.is_in_scope(path), f"{path} must be out of scope"
+
+    # The published surfaces the scar was actually about stay in scope.
+    for path in (
+        "q-system/output/articles/21-byte-file.md",
+        "q-system/output/linkedin-post-2026-05-21.md",
+        "q-system/output/medium-ai-agents.md",
+        "q-system/output/x-draft-2026-05-21.md",
+    ):
+        assert sv.is_in_scope(path), f"{path} must stay in scope"
+
+
 def test_self_test_passes(tmp_path: Path) -> None:
     proc = subprocess.run(
         ["python3", str(SCRIPT), "--self-test"],
@@ -378,7 +441,8 @@ def test_self_test_passes(tmp_path: Path) -> None:
 
 TESTS = [
     test_in_scope_bus_content_with_bad_stat_blocks,
-    test_missing_registry_fails_closed,
+    test_missing_registry_degrades_in_hook_mode,
+    test_marketing_templates_are_out_of_scope,
     test_bootstrap_escape_allows_missing_registry,
     test_in_scope_bus_content_with_canonical_stat_passes,
     test_unvalidated_tag_allows_unknown_stat,
