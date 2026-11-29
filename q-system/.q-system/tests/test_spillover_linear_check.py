@@ -465,3 +465,26 @@ def test_a_bundle_ticket_closes_only_when_its_last_row_leaves(repo, tmp_path):
     _check(repo, cap)
     closes = [ln for ln in _captured(cap) if ln.startswith("spillover-close ")]
     assert len(closes) == 1 and "sp-head0001" in closes[0], closes
+
+
+def test_held_rows_spend_no_retry_budget_and_are_not_failures(repo, tmp_path):
+    """Older in-flight rows come first in the retry order. If a hold spent the
+    budget, a week of open PRs would starve every row that could be filed."""
+    fates = {"ASK-9007": {"state": "started"}, "ASK-9002": {"state": "completed"}}
+    _seed(repo, [
+        _row("sp-hold0001", "2026-11-20T00:00:00Z", source="ASK-9007",
+             description="PR #807 review, nonblocking major: a (x.py:1)"),
+        _row("sp-hold0002", "2026-11-20T01:00:00Z", source="ASK-9007",
+             description="PR #807 review, nonblocking major: b (x.py:2)"),
+        _row("sp-file0001", "2026-11-21T00:00:00Z", source="ASK-9002",
+             description="PR #802 review, nonblocking major: c (x.py:3)"),
+    ])
+    cap = tmp_path / "capture.txt"
+    fates_path = tmp_path / "fates.json"
+    fates_path.write_text(json.dumps(fates))
+    env = dict(os.environ, KIPI_ALERT_CAPTURE=str(cap), KIPI_SPILLOVER_FATES=str(fates_path))
+    res = subprocess.run([sys.executable, str(CHECK), "--limit", "1", str(repo)],
+                         capture_output=True, text=True, env=env, timeout=120)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert any("sp-file0001" in ln for ln in _captured(cap)), _captured(cap)
+    assert "held_now=2" in res.stdout and "failed_now=0" in res.stdout, res.stdout
