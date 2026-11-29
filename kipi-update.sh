@@ -929,6 +929,57 @@ model_rsync_excludes() {
   done
 }
 
+timing_mark skeleton-preflights-begin
+echo "=== Kipi System Update ==="
+echo "Remote: $SKELETON_REMOTE"
+echo "Branch: $SKELETON_BRANCH"
+[ "$DRY_RUN" = "--dry-run" ] && echo "MODE: DRY RUN (no changes)"
+echo ""
+
+# The DRY RUN half runs here because it only READS. The install itself is
+# deliberately further down, after the source-provenance preflight -- see the
+# call site below.
+if [ "$DRY_RUN" = "--dry-run" ]; then
+  _hook_installer="$SCRIPT_DIR/q-system/.q-system/scripts/install-claude-hooks.py"
+  [ -f "$_hook_installer" ] && python3 "$_hook_installer" --check || true
+  echo ""
+fi
+
+# Preflight: refuse to propagate if an enforcement hook is wired in the skeleton's
+# runtime .claude/settings.json but missing from settings-template.json -- it would
+# ship its SCRIPT to the fleet while the SWITCH never propagates (instances rebuild
+# settings from the template only). Scar 2026-06-30: 8 hooks ran dead in 18/18
+# instances exactly this way (lessons-validator, wiring-check, +6).
+SYNC_CHECK="$SCRIPT_DIR/q-system/.q-system/scripts/settings-template-sync-check.py"
+if [ -f "$SYNC_CHECK" ]; then
+  if ! CLAUDE_PROJECT_DIR="$SCRIPT_DIR" python3 "$SYNC_CHECK" --check; then
+    echo ""
+    echo "ABORT: .claude/settings.json and settings-template.json are out of sync (above)."
+    echo "Add the stranded hook(s) to settings-template.json before propagating,"
+    echo "or kipi update would ship dead enforcement to every instance."
+    exit 1
+  fi
+fi
+
+# Preflight: refuse to fan a leaked instance fact out to every instance.
+#
+# NOT wrapped in `[ -f "$LEAK_GATE" ]`, unlike the settings check directly
+# above. That guard turns a DELETED script into a green run, which is the exact
+# failure this gate exists to prevent, one level up: the gate's own absence
+# must stop the fleet, not wave it through. A leak caught after the fan-out is
+# a post-mortem -- 23 repos already hold the fact, each in a commit.
+LEAK_GATE="$SCRIPT_DIR/q-system/.q-system/scripts/propagation-leak-gate.py"
+if [ ! -f "$LEAK_GATE" ]; then
+  echo ""
+  echo "ABORT: propagation leak gate missing at $LEAK_GATE"
+  echo "It is fail-closed on purpose. Restore it or revert; do not proceed"
+  echo "with 23 instances unchecked."
+  exit 1
+fi
+
+# The model helpers sit BELOW the leak gate's first mention on purpose:
+# test-propagation-entrypoints.py reads top-level source order as execution
+# order, and a copy primitive above the gate reads as a copy before the gate.
 # LARGE FILES ARE CLONED, NOT BYTE-COPIED (ASK-5898). Scar 2026-11-28:
 # one client instance is 20 GB, 14.8 GB of it in 2,746 files over 1 MB (case
 # evidence captures), plus a 2.4 GB .git. The model byte-copied all of it, took
@@ -1021,53 +1072,6 @@ model_space_preflight() {
   fi
 }
 
-timing_mark skeleton-preflights-begin
-echo "=== Kipi System Update ==="
-echo "Remote: $SKELETON_REMOTE"
-echo "Branch: $SKELETON_BRANCH"
-[ "$DRY_RUN" = "--dry-run" ] && echo "MODE: DRY RUN (no changes)"
-echo ""
-
-# The DRY RUN half runs here because it only READS. The install itself is
-# deliberately further down, after the source-provenance preflight -- see the
-# call site below.
-if [ "$DRY_RUN" = "--dry-run" ]; then
-  _hook_installer="$SCRIPT_DIR/q-system/.q-system/scripts/install-claude-hooks.py"
-  [ -f "$_hook_installer" ] && python3 "$_hook_installer" --check || true
-  echo ""
-fi
-
-# Preflight: refuse to propagate if an enforcement hook is wired in the skeleton's
-# runtime .claude/settings.json but missing from settings-template.json -- it would
-# ship its SCRIPT to the fleet while the SWITCH never propagates (instances rebuild
-# settings from the template only). Scar 2026-06-30: 8 hooks ran dead in 18/18
-# instances exactly this way (lessons-validator, wiring-check, +6).
-SYNC_CHECK="$SCRIPT_DIR/q-system/.q-system/scripts/settings-template-sync-check.py"
-if [ -f "$SYNC_CHECK" ]; then
-  if ! CLAUDE_PROJECT_DIR="$SCRIPT_DIR" python3 "$SYNC_CHECK" --check; then
-    echo ""
-    echo "ABORT: .claude/settings.json and settings-template.json are out of sync (above)."
-    echo "Add the stranded hook(s) to settings-template.json before propagating,"
-    echo "or kipi update would ship dead enforcement to every instance."
-    exit 1
-  fi
-fi
-
-# Preflight: refuse to fan a leaked instance fact out to every instance.
-#
-# NOT wrapped in `[ -f "$LEAK_GATE" ]`, unlike the settings check directly
-# above. That guard turns a DELETED script into a green run, which is the exact
-# failure this gate exists to prevent, one level up: the gate's own absence
-# must stop the fleet, not wave it through. A leak caught after the fan-out is
-# a post-mortem -- 23 repos already hold the fact, each in a commit.
-LEAK_GATE="$SCRIPT_DIR/q-system/.q-system/scripts/propagation-leak-gate.py"
-if [ ! -f "$LEAK_GATE" ]; then
-  echo ""
-  echo "ABORT: propagation leak gate missing at $LEAK_GATE"
-  echo "It is fail-closed on purpose. Restore it or revert; do not proceed"
-  echo "with 23 instances unchecked."
-  exit 1
-fi
 # The gate reads the INDEX; this sync copies HEAD via `git archive`. Staging a
 # fix without committing it decouples the two and HEAD wins, so the gate clears
 # bytes nobody is propagating while the leak ships. Worse, a `git rm --cached`
