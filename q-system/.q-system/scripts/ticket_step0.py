@@ -27,10 +27,11 @@ labelled ticket and drops the label once step 0 no longer stops it.
 
 WHAT STOPS: improve_ground.py says already-built on a named-file basis, the
 cited file exists in this checkout, and the title CREATES THAT FILE AS A NEW
-THING. It opens with build, create or write (then at most an article or
-"new"), or with add or make followed by "a", "new" or "a new"; then the cited
-file's name or stem, at most one kind noun (script, tool, gate, ...); then
-nothing, or a short purpose phrase (for, that, which or so, at most 8 words).
+THING. It opens with build, create or write (then any run of
+articles or "new"), or with add or make followed by "a", "new" or "a new"; then the cited
+file's name or stem, then one of: the end of the title (one kind noun at most),
+a short purpose phrase (for, that, which or so, at most 8 words), or up to 5
+modifier words (no preposition) ending in a kind noun at the end of the title.
 Stops: "Build review-tier.py for risk-scored auto-merge", "add a review-tier
 script for ...". Passes, because they change the file: "fix X.py", "add Y to
 X.py", "Make X.py skip Y", "Add X.py coverage", "Write X.py output to Y",
@@ -133,10 +134,18 @@ def stop_comment(issue: str, cites: list, reason: str, matched: str) -> str:
 # the file (PR #910 round 1, major 1).
 BUILD_OPENING = (r"^\s*(?:(?:build|create|write)\s+(?:(?:a|an|the|new)\s+)*"
                  r"|(?:add|make)\s+(?:a\s+new|an?|new)\s+)")
-# After the file: one kind noun at most, then the end of the title or a short
-# purpose phrase. Anything else ("output to Y", "rows for Z") is a change.
-CREATE_TAIL = (r"(?:\s+(?:script|tool|gate|job|check|hook|helper|module|lint))?"
-               r"\s*(?:[.:]?\s*$|\s(?:for|that|which|so)\b(?:\s+\S+){0,8}\s*$)")
+# After the file, three shapes stop: the end of the title (one kind noun at
+# most), a short purpose phrase (for/that/which/so), or up to 5 modifier words
+# that END in a kind noun ("Build X.py risk-scored auto-merge gate"; PR #910
+# round 2, minor 2: the narrowing had dropped it). A modifier word may not be a
+# preposition, so "Write X.py output to the check" still changes the file.
+KIND = r"(?:script|tool|gate|job|check|hook|helper|module|lint)"
+NOT_PREP = (r"(?!(?:to|in|on|onto|into|from|of|with|without|by|at|for|that|which|so|as|via|per|"
+            r"upon|after|before|against|through|around|over|under|about|between|within|when|while|"
+            r"if|and|or|but|than|like)\b)")
+CREATE_TAIL = (rf"(?:(?:\s+{NOT_PREP}[\w-]+){{1,5}}\s+{KIND}\s*[.:]?\s*$"
+               rf"|(?:\s+{KIND})?"
+               r"\s*(?:[.:]?\s*$|\s(?:for|that|which|so)\b(?:\s+\S+){0,8}\s*$))")
 
 
 def title_proposes_file(title: str, cites: list) -> bool:

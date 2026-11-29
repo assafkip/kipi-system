@@ -75,7 +75,8 @@ def main() -> int:
         for title, why in (
                 ("Build review-tier.py for risk-scored auto-merge\n\nbuild it", "build + the file"),
                 ("add a review-tier script for risk-scored auto-merge", "add + article + the stem"),
-                ("Create the new REVIEW-TIER.PY gate for risk-scored auto-merge", "any case, two articles")):
+                ("Create the new REVIEW-TIER.PY risk-scored auto-merge gate", "any case, two articles, modifiers before the kind noun"),
+                ("Build review-tier.py risk-scored auto-merge gate", "PR #910 round 2: modifiers then kind noun")):
             rc, out = step0(title, KIPI_LESSONS_CORPORA=str(empty))
             check(f"a stop (exit 3) names the file: {why}",
                   rc == 3 and out.get("decision") == "stop" and out.get("checked") is True
@@ -136,6 +137,24 @@ def main() -> int:
             rc, out = step0(title, KIPI_LESSONS_CORPORA=str(empty))
             check(f"no stop: {why}",
                   rc == 0 and out.get("decision") == "pass" and out.get("checked") is True, (rc, out))
+        # PR #910 round 2 (ASK-5861): the tail decision itself, with the cite given,
+        # because the end-to-end path stops earlier for titles improve_ground
+        # does not name a file for. These cases pin: a modifier run stops only
+        # when it holds no preposition or conjunction, ends in a kind noun, and
+        # is at most 5 words.
+        _spec = importlib.util.spec_from_file_location("t0_tail", str(STEP0))
+        _m = importlib.util.module_from_spec(_spec)
+        _spec.loader.exec_module(_m)
+        _cite = ["q-system/.q-system/scripts/review-tier.py"]
+        for _t, _want, _why in (
+                ("Build review-tier.py risk-scored auto-merge gate", True, "modifiers then kind noun"),
+                ("Write review-tier.py output to the auto-merge gate", False, "a preposition in the run changes the file"),
+                ("Write review-tier.py output as a self-review check", False, "as changes the file (PR #932 review)"),
+                ("Build review-tier.py coverage via the self-review check", False, "via changes the file"),
+                ("Write review-tier.py rows onto the self-review check", False, "onto changes the file"),
+                ("Build review-tier.py risk-scored auto-merge", False, "a modifier run without a kind noun is not a create"),
+                ("Build review-tier.py one two three four five six gate", False, "more than 5 modifier words")):
+            check(f"tail: {_why}", _m.title_proposes_file(_t, _cite) is _want, _t)
         rc, out = step0("   \n\n", KIPI_LESSONS_CORPORA=str(empty))
         check("empty ticket text is NOT CHECKED, never a checked pass (it would clear the step-0 flags)",
               rc == 0 and out.get("checked") is False and "NOT CHECKED" in out.get("line", ""), (rc, out))
