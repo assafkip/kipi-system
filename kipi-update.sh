@@ -1019,7 +1019,9 @@ model_plan_copy() {
   plan="$(awk -v t="$MODEL_CLONE_MIN_BYTES" -v out="$scratch/large-files" '
     { size = $1 + 0; name = substr($0, index($0, " ") + 1)
       if (name ~ /\/$/) next
-      if (size > t) { large += size; n++; print name > out } else small += size }
+      # Small files count by the 4 KB block they occupy, not apparent size:
+      # 20,000 one-byte files estimated 20 KB and used 87 MB (PR #931 review, finding 3).
+      if (size > t) { large += size; n++; print name > out } else small += int((size + 4095) / 4096) * 4096 }
     END { printf "%d %d %d\n", (small + 1023) / 1024, (large + 1023) / 1024, n }
   ' "$scratch/plan-list")" || return 1
   read -r MODEL_SMALL_KB MODEL_LARGE_KB MODEL_LARGE_COUNT <<< "$plan"
@@ -1048,7 +1050,7 @@ model_copy_tree() {
   # A name the line-based list could not carry (a newline in it) would be left
   # out of the model silently and read as a deletion. Fail loudly instead.
   if [ "$cloned" != "$MODEL_LARGE_COUNT" ]; then
-    echo "  dry-run model: cloned $cloned of $MODEL_LARGE_COUNT large file(s); a file name the list cannot carry" >&2
+    echo "  dry-run model: cloned $cloned of $MODEL_LARGE_COUNT large file(s); a listed file vanished during the copy, or its name has a newline the list cannot carry" >&2
     return 1
   fi
   echo "  dry-run model: byte-copied ${copied} KB, cloned $MODEL_LARGE_COUNT file(s) over 1 MB ($MODEL_LARGE_KB KB)"
@@ -2998,9 +3000,12 @@ PY
     MODEL_GIT_KB=0
     if [ -d "$path/.git" ]; then
       model_can_clone "$path" "$DRY_MODEL_ROOT" ||
-        MODEL_GIT_KB="$(du -sk "$path/.git" 2>/dev/null | awk '{ print $1 }')"
+        MODEL_GIT_KB="$(du -sk "$path/.git" 2>/dev/null | awk '{ print $1 }' || true)"
     elif [ -n "$SOURCE_GIT_DIR" ]; then
-      MODEL_GIT_KB="$(du -sk "$SOURCE_GIT_DIR/objects" 2>/dev/null | awk '{ print $1 }')"
+      # || true: under set -e a du that hits one unreadable entry (a concurrent
+      # git removing a temp object) killed the whole fleet run with no line in
+      # the log (PR #931 review, finding 1). A short count only lowers the estimate.
+      MODEL_GIT_KB="$(du -sk "$SOURCE_GIT_DIR/objects" 2>/dev/null | awk '{ print $1 }' || true)"
     fi
     if ! model_plan_copy "$path" "$DRY_MODEL_ROOT"; then
       abandon_instance "  ERROR: could not list the tree for the dry-run model" && continue
