@@ -34,36 +34,14 @@ git_test() {
     -c commit.gpgsign=false "$@"
 }
 
-worktree_digest() {
-  python3 - "$1" <<'PY'
-import hashlib
-import os
-import pathlib
-import stat
-import sys
-
-root = pathlib.Path(sys.argv[1])
-digest = hashlib.sha256()
-for current, directories, files in os.walk(root, followlinks=False):
-    directories[:] = sorted(name for name in directories if name != ".git")
-    for name in sorted(directories + files):
-        candidate = pathlib.Path(current, name)
-        if candidate == root / ".git":
-            continue
-        relative = candidate.relative_to(root).as_posix()
-        metadata = candidate.lstat()
-        digest.update(relative.encode("utf-8", "surrogateescape") + b"\0")
-        digest.update(f"{stat.S_IFMT(metadata.st_mode):o}:{stat.S_IMODE(metadata.st_mode):o}".encode() + b"\0")
-        if stat.S_ISLNK(metadata.st_mode):
-            digest.update(os.readlink(candidate).encode("utf-8", "surrogateescape"))
-        elif stat.S_ISREG(metadata.st_mode):
-            with candidate.open("rb") as stream:
-                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                    digest.update(chunk)
-        digest.update(b"\0")
-print(digest.hexdigest())
-PY
-}
+# ONE DIGEST, THE SCRIPT'S OWN (ASK-5866). This file kept a private copy of
+# worktree_digest, so a change to what the updater hashes (run exhaust left
+# out) made the real-state comparisons below compare two different functions.
+# The script's function and the list it reads are evaluated from the script.
+eval "$(sed -n '/^SYSTEM_NEVER_COMMIT=(/,/^)/p' "$ROOT/kipi-update.sh")"
+eval "$(sed -n '/^worktree_digest() {/,/^}/p' "$ROOT/kipi-update.sh")"
+declare -F worktree_digest >/dev/null && [ "${#SYSTEM_NEVER_COMMIT[@]}" -gt 0 ] ||
+  { echo "FAIL: could not load worktree_digest from kipi-update.sh" >&2; exit 1; }
 
 modeled_diff() {
   local output="$1"

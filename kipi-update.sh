@@ -1771,8 +1771,16 @@ standin_restore() {
   done < "$DRY_MODEL_ROOT/standin-map"
 }
 
+# RUN EXHAUST IS NOT STATE (ASK-5866). Measured 2026-11-28: two dry runs of the
+# same code on frozen inputs gave 5 of 5 different digests while every
+# MODELED_FINAL_TREE matched. Dumping the per-path inputs of two brag runs found
+# exactly three differing paths: .claude-integrity-armed (a timestamp the
+# tripwire rewrites on every arm), claude-integrity-baseline.json (re-baselined
+# each run), and a __pycache__ .pyc written by the run's own imports. So the
+# SYSTEM_NEVER_COMMIT files hash by path and mode only, and bytecode is skipped
+# outright: its presence depends on what the run happened to import.
 worktree_digest() {
-  python3 - "$1" <<'PY'
+  python3 - "$1" ${SYSTEM_NEVER_COMMIT[@]+"${SYSTEM_NEVER_COMMIT[@]}"} <<'PY'
 import hashlib
 import os
 import pathlib
@@ -1780,6 +1788,7 @@ import stat
 import sys
 
 root = pathlib.Path(sys.argv[1])
+volatile = set(sys.argv[2:])
 digest = hashlib.sha256()
 # Dry-run stand-ins hash as the link text production holds (ASK-4969).
 original_link = {}
@@ -1791,8 +1800,8 @@ if standin_map and os.path.isfile(standin_map):
             if rel:
                 original_link[rel] = orig
 for current, directories, files in os.walk(root, followlinks=False):
-    directories[:] = sorted(name for name in directories if name != ".git")
-    for name in sorted(directories + files):
+    directories[:] = sorted(name for name in directories if name not in (".git", "__pycache__"))
+    for name in sorted(directories + [f for f in files if not f.endswith(".pyc")]):
         candidate = pathlib.Path(current, name)
         if candidate == root / ".git":
             continue
@@ -1802,6 +1811,8 @@ for current, directories, files in os.walk(root, followlinks=False):
         digest.update(f"{stat.S_IFMT(metadata.st_mode):o}:{stat.S_IMODE(metadata.st_mode):o}".encode() + b"\0")
         if stat.S_ISLNK(metadata.st_mode):
             digest.update(original_link.get(relative, os.readlink(candidate)).encode("utf-8", "surrogateescape"))
+        elif relative in volatile:
+            pass
         elif stat.S_ISREG(metadata.st_mode):
             with candidate.open("rb") as stream:
                 for chunk in iter(lambda: stream.read(1024 * 1024), b""):
