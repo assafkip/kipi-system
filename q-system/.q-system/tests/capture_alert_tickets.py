@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import importlib.util
 import json
 import os
@@ -117,7 +118,39 @@ def reduce_node(node: dict) -> dict:
                            else bool(REPEAT_COMMENT_RE.search(" ".join(
                                (c.get("body") or "")
                                for c in ((node.get("comments") or {}).get("nodes") or []))))),
+        # The intake budget's two inputs (ASK-3948), computed by the PRODUCTION
+        # functions from the alert body, then the body is dropped. The detector
+        # is stored hashed: its text carries the `[instance]` prefix's
+        # neighbours and the replay needs only equality. Same no-op-on-second-
+        # pass rule as repeat_comment: a reduced node has no body left.
+        **_budget_fields(node),
     }
+
+
+def _budget_fields(node: dict) -> dict:
+    if "budget_class" in node:
+        return {"budget_class": node["budget_class"],
+                "alert_detector": node.get("alert_detector", "")}
+    match = ALERT_BODY_RE.search(node.get("description") or "")
+    body = match.group(1) if match else ""
+    mod = _alert_module()
+    det = mod.alert_detector(body)
+    return {"budget_class": mod.budget_class(body),
+            "alert_detector": hashlib.sha256(det.encode()).hexdigest()[:12]}
+
+
+ALERT_BODY_RE = re.compile(r"```\n(.*?)\n```", re.DOTALL)
+_ALERT_MOD = []
+
+
+def _alert_module():
+    if not _ALERT_MOD:
+        path = os.path.join(SCRIPTS, "alert-to-linear.py")
+        spec = importlib.util.spec_from_file_location("kipi_alert_to_linear_cap", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _ALERT_MOD.append(mod)
+    return _ALERT_MOD[0]
 
 
 def portable(path: str) -> str:

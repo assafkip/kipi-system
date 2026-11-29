@@ -138,8 +138,9 @@ def test_flood_day_files_at_most_the_global_budget(stub):
     results = run_day(FLOOD_DAY)
     assert all(code == 0 for code, _ in results), results
     # Red on main: every one of the 30 became its own ticket.
-    assert len(own_tickets(stub)) <= 15
-    assert len(own_tickets(stub)) == 15  # the budget is spent, not starved
+    # Red on main: 29 of the 30 became their own ticket (1 is held by the
+    # sustained rule).
+    assert len(own_tickets(stub)) == mod.BUDGET_GLOBAL_PER_DAY  # spent, not starved
 
 
 def test_no_detector_gets_more_than_two_tickets_a_day(stub):
@@ -186,8 +187,9 @@ def test_a_failed_create_gives_its_slot_back(stub):
     stub.fail_creates = 3
     run_day(FLOOD_DAY[:3])            # three creates fail, nothing filed
     assert own_tickets(stub) == []
-    run_day(FLOOD_DAY[3:], start=NOON + 100)
-    assert len(own_tickets(stub)) == 15
+    run_day(FLOOD_DAY[3:] + [f"[/] late-{chr(97 + i)}: x" for i in range(5)],
+            start=NOON + 100)
+    assert len(own_tickets(stub)) == mod.BUDGET_GLOBAL_PER_DAY
 
 
 def test_a_new_day_has_a_new_budget(stub):
@@ -209,3 +211,59 @@ def test_a_digested_shape_repeating_is_counted_not_commented(stub):
     before = len(stub.comments)
     run_day([FLOOD_DAY[-1]] * 5, start=NOON + 200)
     assert len(stub.comments) == before
+
+
+def test_a_refused_alert_spends_no_global_slot(stub):
+    # One detector refused 20 times must not use up the fleet's day: the
+    # other detectors still get their tickets after it.
+    noisy = [f"[kipi-system] launchd watchdog: com.kipi.job-{chr(97 + i)} is down"
+             for i in range(20)]
+    others = [f"[/] detector-{chr(97 + i)}: something broke"
+              for i in range(mod.BUDGET_GLOBAL_PER_DAY - 2)]
+    run_day(noisy + others)
+    assert len(own_tickets(stub)) == mod.BUDGET_GLOBAL_PER_DAY
+
+
+def test_one_detector_in_many_worktrees_is_one_detector(stub):
+    # The `[instance]` prefix names a checkout. The same job firing from five
+    # worktrees is one detector and gets 2 tickets, not 10.
+    # Prefixes as the board shows them for disk-janitor: they differ in WORDS,
+    # not only digits, so the digit strip alone does not collapse them.
+    prefixes = ["[tmp]", "[/]", "[consulting]", "[kipi-system-ask-4948]",
+                "[kipi-system]", "[chief]", "[alice]", "[ask-583]"]
+    lines = [f"{p} reviewer: round {chr(97 + n)} of a stuck PR"
+             for n, p in enumerate(prefixes)]
+    run_day(lines)
+    assert len(own_tickets(stub)) == 2
+
+
+def _replay():
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "replay_alert_sustained_rule.py")
+    spec = importlib.util.spec_from_file_location("replay_budget", path)
+    rep = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rep)
+    return rep
+
+
+FIXTURE_30D = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           "alert-tickets-30d.json")
+
+
+def test_the_shipped_caps_hide_no_worked_ticket_in_30_days():
+    """The ticket's own check: the real 30-day board, the production predicate.
+    At most 1 worked ticket may land in the digest."""
+    import json
+    rep = _replay()
+    with open(FIXTURE_30D, encoding="utf-8") as fh:
+        payload = json.load(fh)
+    assert len(rep.replay_flood(payload)["worked_lost"]) <= 1
+
+
+def test_the_replay_can_fail_a_cap_that_hides_work():
+    # Negative control: the plan's 10 a day digests 7 worked tickets.
+    import json
+    rep = _replay()
+    with open(FIXTURE_30D, encoding="utf-8") as fh:
+        payload = json.load(fh)
+    assert len(rep.replay_flood(payload, cap=10)["worked_lost"]) > 1

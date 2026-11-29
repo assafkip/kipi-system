@@ -151,15 +151,18 @@ def sustained_defers(fp: str, observations: int) -> bool:
 # work Sana actually did, and both lose it.
 #   * Second firing first: `replay_alert_sustained_rule.py --rule global` loses
 #     8 of 11 worked tickets (ASK-2013, D9). Not built.
-#   * Global 10 a day: loses 4 worked tickets on the 45-day fixture and 3 on the
-#     30-day window captured 2026-11-28. Global 15 plus 2 per detector loses 0
-#     on both (`--rule flood`). So 15.
+#   * The cap, scored by `replay_alert_sustained_rule.py --rule flood --cap N`
+#     on the 30-day window captured 2026-11-28 (1,342 tickets, LOCAL days, the
+#     production predicate), with 2 per detector: cap 10 digests 7 worked
+#     tickets, 15 digests 5, 20 digests 1, 25 digests 0. So 25. A first cut at
+#     15 came from a sketch on UTC days; the late-evening follow-main tickets
+#     of 10-31 are what moved it.
 #   * Spillover rides this path but is NOT alert intake: 975 of 1,341 tickets
 #     in that 30-day window, 165 of them worked. Capping it loses about 150
 #     worked tickets. Its own limit is NEW-5 (ASK-3949), so it is outside the
 #     budget entirely and does not use it up.
 # The exempt classes still use a slot, and are never refused by it.
-BUDGET_GLOBAL_PER_DAY = 15
+BUDGET_GLOBAL_PER_DAY = 25
 BUDGET_PER_DETECTOR_PER_DAY = 2
 
 # Security, data loss, a red main, the disk floor. Code, not config: a class
@@ -172,7 +175,10 @@ _BUDGET_EXEMPT = re.compile(
     # [^\n], not [^.]: "9.0 GB free ... (floor 20 GB)" has a dot in between.
     r"|disk full|disk[^\n]{0,80}\bfloor\b|\bfloor\b[^\n]{0,80}disk",
     re.IGNORECASE)
-_SPILLOVER = re.compile(r"^\s*spillover\s+sp-", re.IGNORECASE)
+# spillover-linear-check.py's shape: "spillover <id> (<severity>) from <src>:".
+# The id is `sp-...` OR `defer-...`; matching only `sp-` budgeted 5 worked
+# tickets in the 30-day replay (ASK-4207..4210, 4504).
+_SPILLOVER = re.compile(r"^\s*spillover\s+\S+\s+\([a-z]+\)\s+from\s", re.IGNORECASE)
 _INSTANCE_PREFIX = re.compile(r"^\s*(?:\[[^\]]*\]\s*)+")
 
 
@@ -186,6 +192,9 @@ def alert_detector(message: str) -> str:
     """
     body = _INSTANCE_PREFIX.sub("", message or "").strip().lower()
     head = body.split(":", 1)[0] if ":" in body[:60] else " ".join(body.split()[:3])
+    # Stop at the first path: "follow-main conflict in /Users/...: x" would
+    # otherwise key the detector on a machine path.
+    head = re.split(r"\s\S*/", " " + head, maxsplit=1)[0]
     head = re.sub(r"[^a-z -]+", " ", head)
     return " ".join(head.split())[:40] or "unknown"
 
