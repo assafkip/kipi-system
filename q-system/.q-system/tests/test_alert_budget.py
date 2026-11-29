@@ -125,6 +125,10 @@ LATE_SECURITY = ("[4p-case-session] SECURITY: unsanctioned .claude/ change -- "
 LATE_DISK = ("[tmp] disk-janitor: internal disk still at 9.0 GB free after cleanup "
              "(floor 20 GB); junk rules are exhausted")
 LATE_SPILL = "spillover sp-0000abcd (major) from ASK-1: PR #1 review, nonblocking major: x"
+# The other id form spillover-linear-check.py writes. Missing it budgeted 5
+# worked tickets in the 30-day replay.
+LATE_DEFER = ("spillover defer-prd-x-2026-11-09-finding-4 (major) from prd-x: "
+              "deferred finding")
 
 
 def run_day(messages, start=NOON):
@@ -168,11 +172,12 @@ def test_every_over_budget_alert_lands_on_the_one_digest(stub):
 
 
 def test_exempt_classes_file_after_the_budget_is_gone(stub):
-    run_day(FLOOD_DAY + [LATE_SECURITY, LATE_DISK, LATE_SPILL])
+    run_day(FLOOD_DAY + [LATE_SECURITY, LATE_DISK, LATE_SPILL, LATE_DEFER])
     titles = [c["title"] for c in own_tickets(stub)]
     assert any("SECURITY" in t for t in titles), titles
     assert any("disk-janitor" in t for t in titles), titles
-    assert any(t.startswith("spillover") for t in titles), titles
+    assert any(t.startswith("spillover sp-") for t in titles), titles
+    assert any(t.startswith("spillover defer-") for t in titles), titles
 
 
 def test_one_detector_flood_files_two(stub):
