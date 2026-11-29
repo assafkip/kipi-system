@@ -557,3 +557,34 @@ def test_counts_split_tickets_from_comments_and_holds_do_not_grow_the_ledger(rep
     again = _run_check(repo, env)
     assert "held_now=2" in again.stdout, again.stdout
     assert len(ledger.read_text().splitlines()) == size, "a rerun re-appended held rows"
+
+
+def test_a_worktree_capture_bundles_onto_the_main_checkouts_ledger(tmp_path, monkeypatch):
+    """The ledger lives under the MAIN checkout for every worktree (prd_runner
+    _ledger_root). The bundle lookup read repo_root/.prd-os, so a capture from a
+    worker's issue tree, or from the kipi-scheduled job tree, saw an empty ledger
+    and filed one ticket per row again (found in the ASK-3949 live proof)."""
+    main = tmp_path / "main"
+    main.mkdir()
+    git = ["git", "-c", "user.email=t@t", "-c", "user.name=t"]
+    subprocess.run(git + ["init", "-q", str(main)], check=True)
+    (main / "f").write_text("x")
+    subprocess.run(git + ["-C", str(main), "add", "f"], check=True)
+    subprocess.run(git + ["-C", str(main), "commit", "-qm", "i"], check=True)
+    wt = tmp_path / "wt"
+    subprocess.run(git + ["-C", str(main), "worktree", "add", "-q", str(wt)], check=True)
+    (main / ".prd-os").mkdir()
+    head = _row("sp-wthead01", _now(), source="ASK-9012",
+                description="PR #812 review, nonblocking major: a (x.py:1)",
+                linear={"state": "filed", "identifier": "ASK-9120", "exit": 0})
+    (main / ".prd-os" / "spillover.jsonl").write_text(json.dumps(head) + "\n")
+    cap = tmp_path / "capture.txt"
+    fates = tmp_path / "fates.json"
+    fates.write_text(json.dumps({"ASK-9012": {"state": "completed"}}))
+    monkeypatch.setenv("KIPI_ALERT_CAPTURE", str(cap))
+    monkeypatch.setenv("KIPI_SPILLOVER_FATES", str(fates))
+    check = _load("slc_a3949_wt", CHECK)
+    new = _row("sp-wtnew001", _now(), source="ASK-9012",
+               description="PR #812 review, nonblocking major: b (x.py:2)")
+    link = check.file_record(new, wt)
+    assert link["state"] == "appended" and link["identifier"] == "ASK-9120", link
