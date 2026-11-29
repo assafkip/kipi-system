@@ -13,22 +13,26 @@ canonical/stat-registry.json.
 
 Scope:
     PostToolUse hook on Edit|Write|MultiEdit. Self-scopes by path.
-    In-scope paths:
+    In-scope paths (PUBLISHED surfaces only):
       - **/agent-pipeline/bus/**/*.json  (agent-produced content)
       - **/output/*-post-*.md
       - **/output/*-draft-*.md
       - **/output/linkedin-*.md / medium-*.md / substack-*.md
-      - **/marketing/**.md
       - **/output/articles/**.md
+    NOT in scope: **/marketing/**.md — templates and guardrails are authoring
+    instruction, not published content (ASK-339; see IN_SCOPE_PATTERNS).
     For JSON files, only content fields are inspected (keys that look like
     draft/body/text/comment/thread/post/reply/hot_take/message/dm).
     Pipeline metadata files (_meta.json, preflight.json, state-checksums.json,
     schemas, etc.) are out of scope.
 
 Exit codes:
-    0 — clean or out-of-scope.
+    0 — clean, out-of-scope, or no registry reachable (hook mode degrades on
+        absence and says so on stderr; see hook_mode for why).
     2 — at least one numeric or source claim could not be matched against
-        the canonical stat-registry and no inline opt-out was present.
+        the canonical stat-registry and no inline opt-out was present. Also
+        CLI mode with no registry reachable: an explicit request to verify is
+        answered, never silently passed.
 
 Opt-outs:
     - Inline tag {{UNVALIDATED}} or {{NEEDS_PROOF}} within 80 chars before
@@ -54,11 +58,21 @@ from pathlib import Path
 IN_SCOPE_PATTERNS = [
     re.compile(r"agent-pipeline/bus/[^/]+/[^/]+\.json$"),
     re.compile(r"output/articles/.*\.md$"),
-    re.compile(r"marketing/.*\.md$"),
     re.compile(r"output/.*-post-.*\.md$"),
     re.compile(r"output/.*-draft-.*\.md$"),
     re.compile(r"output/(linkedin|medium|substack)-.*\.md$"),
 ]
+
+# Why marketing/ is NOT in that list (ASK-339, measured 2026-11-29):
+# `marketing/.*\.md$` used to be. Run against this repo's own 27 in-scope
+# markdown files it produced 4 of the 6 refusals, and all four were false
+# positives -- "7-10 days" (a follow-up cadence in templates/cold-outreach.md),
+# "2-3x" (a posting cadence), "2 weeks" (a PRD observation window), "7+ days"
+# (a loop age in a schema doc). marketing/ holds templates, guardrails and
+# themes: authoring INSTRUCTION, read by a writer, never published. The
+# 2026-05-21 scar was a published tweet, and the output/ patterns above already
+# cover every published surface. Gating the instructions instead of the output
+# is what made this engine unshippable for four months.
 
 # Bus files that are either pipeline metadata OR ingestion (scraped third-party
 # content). Either way, they are NOT founder-authored content and must not be
@@ -617,23 +631,33 @@ def hook_mode() -> None:
 
     registry_path = find_registry(fp)
     if registry_path is None:
-        # No registry = fail-closed unless explicit bootstrap escape.
-        # STAT_VERIFY_BOOTSTRAP=1 is the one-time escape during initial
-        # registry creation. Without it, an in-scope content write with no
-        # registry to check against is a configuration error, not a clean pass.
-        if os.environ.get("STAT_VERIFY_BOOTSTRAP") == "1":
-            print(
-                "stat-verify: no canonical/stat-registry.json (bootstrap mode)",
-                file=sys.stderr,
-            )
-            sys.exit(0)
+        # No registry = DEGRADE here, with the note still printed. Writers
+        # refuse on a claim that contradicts the registry; with no registry
+        # there is nothing to contradict, so absence is a configuration note,
+        # not a hazard.
+        #
+        # Scar (ASK-339, 2026-11-29): this branch used to exit 2, and it is the
+        # one reason the engine sat unwired for four months. The hook is wired
+        # in settings-template.json, so it ships to every instance. `canonical/`
+        # is an INSTANCE_OWNED_SUBTREES entry that `kipi update` excludes, and
+        # stat-registry-extract.py deliberately does not auto-write entries
+        # ("auto-extraction can't fully replace curation"), so neither the
+        # skeleton nor any script can put a registry in an instance. Measured
+        # 2026-07-23: 1 of 24 instances had one. Exit 2 here would have made
+        # every in-scope content write in the other 23 a refusal -- a gate red
+        # on its own population, which is how a gate gets switched off and then
+        # protects nothing.
+        #
+        # CLI mode (below) still exits 2 on the same condition, on purpose:
+        # running the verifier by hand is a deliberate request to verify, and
+        # answering it with silence is the lie this script exists to prevent.
         print(
             "stat-verify: no canonical/stat-registry.json found for "
-            f"{file_path}. Create the registry or set STAT_VERIFY_BOOTSTRAP=1 "
-            "for one-time bootstrap.",
+            f"{file_path} — not verified. Create the registry to turn "
+            "verification on for this instance.",
             file=sys.stderr,
         )
-        sys.exit(2)
+        sys.exit(0)
 
     registry = load_registry(registry_path)
     violations = lint_file(fp, registry)

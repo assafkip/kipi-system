@@ -299,6 +299,16 @@
     ],
     "PostToolUse": [
       {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/stat-verify.py\"; then python3 -I \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/stat-verify.py\"; fi",
+            "timeout": 5
+          }
+        ]
+      },
+      {
         "matcher": "Bash",
         "hooks": [
           {
