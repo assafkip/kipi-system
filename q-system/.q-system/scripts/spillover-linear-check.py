@@ -319,9 +319,25 @@ def _comment_body(rec: dict, why: str) -> str:
             f"`prd_runner spillover resolve {sid}`. Posted by spillover-linear-check.py (ASK-3949).")
 
 
+_RUNNER = []
+
+
 def _ledger_rows(repo_root) -> list:
-    """Read-only last-write-wins view of the repo's ledger, for the bundle lookup."""
-    import json
+    """Read-only last-write-wins view of the repo's ledger, for the bundle lookup.
+
+    Through prd_runner's reader, the ledger's one definition: it resolves every
+    worktree to the main checkout's ledger (_ledger_root). Reading
+    repo_root/.prd-os here saw an EMPTY ledger from a worker's issue tree and
+    from the kipi-scheduled job tree, so the per-PR bundle never formed there
+    (ASK-3949 live proof). The direct read is only the fallback when prd_runner
+    cannot load.
+    """
+    try:
+        if not _RUNNER:
+            _RUNNER.append(_load_runner())
+        return list(_RUNNER[0]._read_spillover(types.SimpleNamespace(repo_root=Path(repo_root))).values())
+    except Exception:  # noqa: BLE001
+        pass
     items: dict = {}
     path = Path(repo_root) / ".prd-os" / "spillover.jsonl"
     try:
