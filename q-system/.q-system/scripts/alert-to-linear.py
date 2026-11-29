@@ -1055,6 +1055,20 @@ _FILED_LINE = re.compile(r"^(?:filed|repeat #\d+ on) ([A-Z][A-Z0-9]*-\d+)\b")
 # digest ticket. Scoring it as a failed retry burned RETRY_CAP on a flood day
 # and retired the entry for good (PR #934 review round 1, finding 2).
 _DIGESTED_LINE = re.compile(r"^digested\b")
+# THE TICKET A CALLER MAY RECORD for its alert: its own, a counted repeat, or
+# the digest it was put on. pr-owner records this to send one alert per failed
+# write; reading only _FILED_LINE, a digested alert named nothing and pr-owner
+# re-asked every hour (PR #934 CI, test-pr-owner-contract P52). _FILED_LINE
+# stays narrower on purpose: it is what proves Linear answered (file_and_drain)
+# and what a drain adopts as a shape's own ticket, and neither may be the digest.
+_TICKET_LINE = re.compile(
+    r"^(?:filed|repeat #\d+ on|digested into) ([A-Z][A-Z0-9]*-\d+)\b")
+
+
+def ticket_named(line: str) -> str:
+    """The ticket this sink line names for its alert, or ""."""
+    m = _TICKET_LINE.match(line or "")
+    return m.group(1) if m else ""
 
 # A Linear identifier, as /linear-drain's mark-drained records it.
 _IDENTIFIER = re.compile(r"^[A-Z][A-Z0-9]*-\d+$")
@@ -1359,7 +1373,8 @@ def _digest(message: str, fp: str, ln, now: float, reason: str) -> tuple[int, st
     if own.get("digested_day") == day:
         _write_state(fp, {**own, "digested_count": int(own.get("digested_count", 1)) + 1,
                           "last_at": now})
-        return EXIT_OK, f"digested (again today, counted): {title_for(message)}"
+        return EXIT_OK, (f"digested into {own.get('digest_identifier') or '?'} "
+                         f"(again today, counted): {title_for(message)}")
     line = f"- {reason}: `{title_for(message)}`"
     unresolved_labels: list = []
     with _fingerprint_lock(DIGEST_KEY) as held:
@@ -1421,7 +1436,8 @@ def _digest(message: str, fp: str, ln, now: float, reason: str) -> tuple[int, st
                                           "first_at": now})
         except Exception as exc:
             return _create_failed(message, fp, f"digest write failed ({exc})")
-    _write_state(fp, {**own, "digested_day": day, "digested_count": 1, "last_at": now})
+    _write_state(fp, {**own, "digested_day": day, "digested_count": 1, "last_at": now,
+                      "digest_identifier": ident})
     out = f"digested into {ident} ({reason}): {title_for(message)}"
     if unresolved_labels:
         out += f" [DEGRADED: no {', '.join(unresolved_labels)} label]"

@@ -320,3 +320,15 @@ def test_the_replay_exit_codes_separate_stale_from_fail():
     assert run("--rule", "flood", "--cap", "10") == 1        # hides work
     assert run("--rule", "flood", "--payload",
                os.path.join(here, "alert-tickets-45d.json")) == 2   # stale
+
+
+def test_every_digest_line_names_the_digest_ticket(stub):
+    # pr-owner records the ticket the sink names, to send one alert per failed
+    # write. A digested alert must name the digest, first time and again.
+    results = run_day(FLOOD_DAY + [FLOOD_DAY[-1]])
+    digest_lines = [line for _, line in results if line.startswith("digested")]
+    assert digest_lines
+    names = {mod.ticket_named(line) for line in digest_lines}
+    assert len(names) == 1 and "" not in names, digest_lines
+    # And the narrow regex the drain trusts still refuses them.
+    assert not any(mod._FILED_LINE.match(line) for line in digest_lines)

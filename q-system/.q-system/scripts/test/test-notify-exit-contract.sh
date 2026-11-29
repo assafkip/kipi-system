@@ -121,7 +121,7 @@ This suite must never be able to file a real ticket."; exit 1 ;;
   # A failed create is queued for retry. Its queue is a tmp file: a fixture
   # message on the real queue would be filed for real by the next good run.
   env -i PATH="$PATH" HOME="$TMP/home" KIPI_LINEAR_QUEUE="$TMP/queue.jsonl" \
-    "$@" python3 "$WRITER" "test message" 2>"$TMP/err"
+    "$@" python3 "$WRITER" "${WRITE_MSG:-test message}" 2>"$TMP/err"
 }
 
 # === the shim: guards and exit codes =========================================
@@ -192,13 +192,19 @@ grep -q "test message" "$TMP/err" \
 # --- 10. NEGATIVE SELF-TEST. If the fixture server answered everything with a
 #         success no matter what, cases 6-8 would pass while proving nothing.
 #         Prove the /ok path and the /errors path actually differ.
-write KIPI_LINEAR_API_KEY=stub KIPI_LINEAR_API_URL="http://127.0.0.1:$PORT/ok"
+#         Each write is its OWN detector: "test message" has fired about 8
+#         times by now, past the intake budget's 2 a day per detector, and an
+#         over-budget alert lands on the digest whatever the server says
+#         (ASK-3948). The self-test is about the server, not the budget.
+WRITE_MSG="self-test ok-path: fresh alert" \
+  write KIPI_LINEAR_API_KEY=stub KIPI_LINEAR_API_URL="http://127.0.0.1:$PORT/ok"
 a=$?
 # That good run also retried what case 8 queued, over the same real HTTP.
 grep -q '"op": "drain"' "$TMP/queue.jsonl" 2>/dev/null \
   && ok "the next good run drained the queued alert" \
   || bad "the queued alert was never drained by a good run"
-write KIPI_LINEAR_API_KEY=stub KIPI_LINEAR_API_URL="http://127.0.0.1:$PORT/errors"
+WRITE_MSG="self-test errors-path: fresh alert" \
+  write KIPI_LINEAR_API_KEY=stub KIPI_LINEAR_API_URL="http://127.0.0.1:$PORT/errors"
 b=$?
 [ "$a" != "$b" ] \
   && ok "negative self-test: the fixture server distinguishes success from failure" \
