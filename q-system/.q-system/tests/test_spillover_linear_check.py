@@ -374,6 +374,8 @@ def test_replay_before_files_one_ticket_per_row():
     rows, fates = _fixture_14_days()
     got = check.replay(rows, lambda src: fates.get(src), legacy=True)
     assert got["tickets"] == len(rows) == 20
+    # And the same fixture through route() files fewer: the counter is live.
+    assert check.replay(rows, lambda src: fates.get(src))["tickets"] < got["tickets"]
 
 
 def test_replay_files_at_most_one_per_merged_pr_and_none_for_a_capped_pr():
@@ -467,16 +469,21 @@ def test_a_bundle_ticket_closes_only_when_its_last_row_leaves(repo, tmp_path):
     assert len(closes) == 1 and "sp-head0001" in closes[0], closes
 
 
+def _ago(hours: int) -> str:
+    from datetime import timedelta
+    return (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def test_held_rows_spend_no_retry_budget_and_are_not_failures(repo, tmp_path):
     """Older in-flight rows come first in the retry order. If a hold spent the
     budget, a week of open PRs would starve every row that could be filed."""
     fates = {"ASK-9007": {"state": "started"}, "ASK-9002": {"state": "completed"}}
     _seed(repo, [
-        _row("sp-hold0001", "2026-11-20T00:00:00Z", source="ASK-9007",
+        _row("sp-hold0001", _ago(3), source="ASK-9007",
              description="PR #807 review, nonblocking major: a (x.py:1)"),
-        _row("sp-hold0002", "2026-11-20T01:00:00Z", source="ASK-9007",
+        _row("sp-hold0002", _ago(2), source="ASK-9007",
              description="PR #807 review, nonblocking major: b (x.py:2)"),
-        _row("sp-file0001", "2026-11-21T00:00:00Z", source="ASK-9002",
+        _row("sp-file0001", _ago(1), source="ASK-9002",
              description="PR #802 review, nonblocking major: c (x.py:3)"),
     ])
     cap = tmp_path / "capture.txt"
@@ -488,3 +495,65 @@ def test_held_rows_spend_no_retry_budget_and_are_not_failures(repo, tmp_path):
     assert res.returncode == 0, res.stdout + res.stderr
     assert any("sp-file0001" in ln for ln in _captured(cap)), _captured(cap)
     assert "held_now=2" in res.stdout and "failed_now=0" in res.stdout, res.stdout
+
+
+# --- PR #933 review round 1 ---------------------------------------------------
+
+def _fate_env(tmp_path: Path, cap: Path, fates: dict) -> dict:
+    p = tmp_path / "fates.json"
+    p.write_text(json.dumps(fates))
+    return dict(os.environ, KIPI_ALERT_CAPTURE=str(cap), KIPI_SPILLOVER_FATES=str(p))
+
+
+def test_a_run_that_appends_to_a_bundle_never_closes_it_in_the_same_run(repo, tmp_path):
+    """F1: the close gate read a snapshot from before the filing loop."""
+    head = {"state": "filed", "identifier": "ASK-9110", "exit": 0, "at": _now()}
+    _seed(repo, [
+        _row("sp-bhead001", _now(), status="resolved", resolution_ref="ASK-1",
+             source="ASK-9010", linear=head,
+             description="PR #810 review, nonblocking major: a (x.py:1)"),
+        _row("sp-bnew0001", _now(), source="ASK-9010",
+             description="PR #810 review, nonblocking major: b (x.py:2)"),
+    ])
+    cap = tmp_path / "capture.txt"
+    res = _run_check(repo, _fate_env(tmp_path, cap, {"ASK-9010": {"state": "completed"}}))
+    assert res.returncode == 0, res.stdout + res.stderr
+    lines = _captured(cap)
+    assert any(ln.startswith("spillover-comment ASK-9110 ") for ln in lines), lines
+    assert not [ln for ln in lines if ln.startswith("spillover-close ")], lines
+
+
+def test_done_wins_over_a_stale_cap_marker():
+    """F2: wip_released_* / review_escalated_* are never cleared."""
+    check = _load("slc_a3949_done", CHECK)
+    stale = {"wip_released_pr12": True, "review_escalated_rework_pr12_x": True, "count": 3}
+    assert check.fate({"state": "completed", "attempts": stale}) == "merged"
+    assert check.fate({"state": "backlog", "attempts": stale}) == "capped"
+
+
+def test_a_hold_past_its_bound_files(repo, tmp_path):
+    """F3: a source parked in Backlog must not keep a finding out of Linear."""
+    old = (datetime.now(timezone.utc).replace(microsecond=0)
+           - __import__("datetime").timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    _seed(repo, [_row("sp-old0hold", old, source="ASK-9011",
+                      description="PR #811 review, nonblocking major: a (x.py:1)")])
+    cap = tmp_path / "capture.txt"
+    res = _run_check(repo, _fate_env(tmp_path, cap, {"ASK-9011": {"state": "backlog"}}))
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert any("sp-old0hold" in ln for ln in _captured(cap)), _captured(cap)
+    assert "filed_now=1" in res.stdout and "held_now=0" in res.stdout, res.stdout
+
+
+def test_counts_split_tickets_from_comments_and_holds_do_not_grow_the_ledger(repo, tmp_path):
+    """F4 and F5: filed_now counts tickets only; an unchanged hold is not re-appended."""
+    rows, fates = _fixture_14_days()
+    _seed(repo, [dict(r, created_at=_now()) for r in rows])
+    cap = tmp_path / "capture.txt"
+    env = _fate_env(tmp_path, cap, fates)
+    res = _run_check(repo, env)
+    assert "filed_now=4 commented_now=14" in res.stdout, res.stdout
+    ledger = repo / ".prd-os" / "spillover.jsonl"
+    size = len(ledger.read_text().splitlines())
+    again = _run_check(repo, env)
+    assert "held_now=2" in again.stdout, again.stdout
+    assert len(ledger.read_text().splitlines()) == size, "a rerun re-appended held rows"

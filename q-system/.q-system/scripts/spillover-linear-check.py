@@ -80,6 +80,10 @@ LINKED_STATES = TICKET_STATES + ("appended", "rode")
 # still in flight, so whether it merges (one ticket) or caps (no ticket) is not
 # known yet. The daily check re-decides it every run.
 HELD = "held"
+# Longest hold before the row files anyway. 7 days is above the PR-age tail the
+# worker's WIP backstop uses (WIP_BACKSTOP_FLOOR_S, 3 days), so a PR that is
+# still moving keeps its hold, and a parked source cannot hide a finding.
+HOLD_MAX_DAYS = 7
 
 # The source ticket's attempts-ledger markers that mean its PR capped or was
 # released (linear-worker.sh wip_release, cap-ladder.py cap_sigs). Read only.
@@ -204,15 +208,19 @@ def fate(entry) -> str:
     """
     if not isinstance(entry, dict):
         return "file"
+    state = str(entry.get("state") or "")
+    # Done wins over every cap marker: wip_released_* and review_escalated_* are
+    # never cleared, and 72 of 440 live attempts entries carried one on
+    # 2026-11-28, so a resumed-and-merged source would otherwise ride its Done
+    # ticket and the finding would reach nobody (PR #933 review round 1).
+    if state == "completed":
+        return "merged"
     att = entry.get("attempts") if isinstance(entry.get("attempts"), dict) else {}
     count = att.get("count")
     if (att.get("capout") or (isinstance(count, int) and count >= MAX_ATTEMPTS)
             or any(str(k).startswith(("wip_released", "review_escalated_")) and att[k]
                    for k in att)):
         return "capped"
-    state = str(entry.get("state") or "")
-    if state == "completed":
-        return "merged"
     if state in ("backlog", "unstarted", "started", "triage"):
         return "pending"
     return "file"  # canceled, unknown: keep the finding visible
@@ -339,7 +347,14 @@ def file_record(rec: dict, repo_root) -> dict:
     A failure becomes a `failed` link the daily check retries, never a lost row.
     """
     try:
-        action, ident = route(rec, _ledger_rows(repo_root), fate(fate_of(rec.get("source"))))
+        fate_name = fate(fate_of(rec.get("source")))
+        created = _instant(rec.get("created_at"))
+        if (fate_name == "pending" and created is not None
+                and (datetime.now(timezone.utc) - created).days >= HOLD_MAX_DAYS):
+            # A hold is bounded: a source parked in Backlog for good would keep
+            # its finding out of Linear forever (PR #933 review round 1).
+            fate_name = "file"
+        action, ident = route(rec, _ledger_rows(repo_root), fate_name)
     except Exception:  # noqa: BLE001
         action, ident = "file", None
     if action == "hold":
@@ -473,16 +488,22 @@ def _summary_message(per_ledger: list, limit: int) -> str:
             "counted here.")
 
 
-def replay(rows: list, fates, legacy: bool = False) -> dict:
+def replay(rows: list, fates, legacy: bool = False, now: datetime | None = None) -> dict:
     """Count what the filer WOULD do for `rows`, in created order. Writes nothing.
 
     `fates(source)` gives the fate entry `fate_of` would. legacy=True is the
-    pre-ASK-3949 route (every row files a ticket): the before number.
+    pre-ASK-3949 route (every row files a ticket): the before number. With
+    `now`, a hold older than HOLD_MAX_DAYS files, as file_record does.
     """
     seen: list = []
     total = {"tickets": 0, "appended": 0, "rode": 0, "held": 0, "by_group": {}}
     for rec in sorted(rows, key=lambda r: _instant(r.get("created_at")) or CUTOFF):
-        action, ident = ("file", None) if legacy else route(rec, seen, fate(fates(rec.get("source"))))
+        fate_name = fate(fates(rec.get("source")))
+        created = _instant(rec.get("created_at"))
+        if (fate_name == "pending" and now is not None and created is not None
+                and (now - created).days >= HOLD_MAX_DAYS):
+            fate_name = "file"
+        action, ident = ("file", None) if legacy else route(rec, seen, fate_name)
         label = bundle_key(rec) or str(rec.get("source") or "?")
         g = total["by_group"].setdefault(
             label, {"rows": 0, "tickets": 0, "appended": 0, "rode": 0, "held": 0})
@@ -506,7 +527,7 @@ def _replay_main(targets: list, since: str) -> int:
     for target in targets:
         rows = [r for r in _ledger_rows(_repo_root_of(target))
                 if (_instant(r.get("created_at")) or CUTOFF) >= start and not is_minor(r)]
-        before, after = replay(rows, fate_of, legacy=True), replay(rows, fate_of)
+        before, after = replay(rows, fate_of, legacy=True), replay(rows, fate_of, now=datetime.now(timezone.utc))
         multi = sum(1 for k, g in after["by_group"].items() if "/pr" in k and g["tickets"] > 1)
         print(f"replay {_repo_root_of(target).name} since {since}: rows={len(rows)} "
               f"tickets_before={before['tickets']} tickets_after={after['tickets']} "
@@ -560,26 +581,39 @@ def main(argv: list | None = None) -> int:
         already = [r for r in new_rows if is_linked(r)]
         todo = sorted((r for r in new_rows if not is_linked(r)),
                       key=lambda r: _instant(r.get("created_at")))
-        filed_now = failed_now = held_now = 0
+        filed_now = commented_now = failed_now = held_now = 0
         for rec in todo:
             if args.dry_run or budget <= 0:
                 break
             link = file_record(rec, root)
-            runner._spillover_record_link(cfg, rec["id"], link)
             if link.get("state") == HELD:
                 # A hold writes nothing to Linear, so it spends no budget: a week
                 # of in-flight PRs must not starve the rows that can be filed.
+                # An unchanged hold is not re-appended: the ledger would grow a
+                # full row per held finding per run (PR #933 review round 1).
+                if (rec.get("linear") or {}).get("state") != HELD:
+                    runner._spillover_record_link(cfg, rec["id"], link)
                 held_now += 1
                 continue
+            runner._spillover_record_link(cfg, rec["id"], link)
             budget -= 1
-            if link.get("state") in LINKED_STATES:
+            if link.get("state") in TICKET_STATES:
                 filed_now += 1
+            elif link.get("state") in LINKED_STATES:
+                commented_now += 1
             else:
                 failed_now += 1
-        still = len(todo) - filed_now - held_now
+        still = len(todo) - filed_now - commented_now - held_now
         closed_now = close_failed = 0
         # A bundle ticket closes with its LAST row: a row still open that
-        # appended to it keeps it open (ASK-3949).
+        # appended to it keeps it open (ASK-3949). Re-read AFTER the filing loop:
+        # the snapshot above predates this run's appends, and a gate on it closed
+        # a ticket in the same run that appended to it (PR #933 review round 1).
+        if not args.dry_run:
+            try:
+                items = runner._read_spillover(cfg)
+            except Exception:  # noqa: BLE001
+                pass
         # A captured head has no identifier; its appends name it `captured:<id>`.
         open_appends = {(r.get("linear") or {}).get("identifier") for r in items.values()
                         if r.get("status") == "open"
@@ -604,7 +638,7 @@ def main(argv: list | None = None) -> int:
         print(f"spillover-linear-check {name}: open={len(open_rows)} "
               f"pre_cutoff_unlinked={len(backlog)} new_open={len(new_rows)} "
               f"already_linked={len(already)} filed_now={filed_now} "
-              f"failed_now={failed_now} held_now={held_now} still_unlinked={still} "
+              f"commented_now={commented_now} failed_now={failed_now} held_now={held_now} still_unlinked={still} "
               f"new_minor_skipped={len(new_minor)} closed_now={closed_now} "
               f"close_failed={close_failed}")
 
