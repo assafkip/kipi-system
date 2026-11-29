@@ -140,7 +140,9 @@ BUILD_OPENING = (r"^\s*(?:(?:build|create|write)\s+(?:(?:a|an|the|new)\s+)*"
 # round 2, minor 2: the narrowing had dropped it). A modifier word may not be a
 # preposition, so "Write X.py output to the check" still changes the file.
 KIND = r"(?:script|tool|gate|job|check|hook|helper|module|lint)"
-NOT_PREP = r"(?!(?:to|in|on|into|from|of|with|by|at|for|that|which|so)\b)"
+NOT_PREP = (r"(?!(?:to|in|on|onto|into|from|of|with|without|by|at|for|that|which|so|as|via|per|"
+            r"upon|after|before|against|through|around|over|under|about|between|within|when|while|"
+            r"if|and|or|but|than|like)\b)")
 CREATE_TAIL = (rf"(?:(?:\s+{NOT_PREP}[\w-]+){{1,5}}\s+{KIND}\s*[.:]?\s*$"
                rf"|(?:\s+{KIND})?"
                r"\s*(?:[.:]?\s*$|\s(?:for|that|which|so)\b(?:\s+\S+){0,8}\s*$))")

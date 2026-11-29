@@ -139,8 +139,9 @@ def main() -> int:
                   rc == 0 and out.get("decision") == "pass" and out.get("checked") is True, (rc, out))
         # PR #910 round 2 (ASK-5861): the tail decision itself, with the cite given,
         # because the end-to-end path stops earlier for titles improve_ground
-        # does not name a file for. A modifier run ending in a kind noun stops
-        # only without a preposition; one that must end in a kind noun at all.
+        # does not name a file for. These cases pin: a modifier run stops only
+        # when it holds no preposition or conjunction, ends in a kind noun, and
+        # is at most 5 words.
         _spec = importlib.util.spec_from_file_location("t0_tail", str(STEP0))
         _m = importlib.util.module_from_spec(_spec)
         _spec.loader.exec_module(_m)
@@ -148,6 +149,9 @@ def main() -> int:
         for _t, _want, _why in (
                 ("Build review-tier.py risk-scored auto-merge gate", True, "modifiers then kind noun"),
                 ("Write review-tier.py output to the auto-merge gate", False, "a preposition in the run changes the file"),
+                ("Write review-tier.py output as a self-review check", False, "as changes the file (PR #932 review)"),
+                ("Build review-tier.py coverage via the self-review check", False, "via changes the file"),
+                ("Write review-tier.py rows onto the self-review check", False, "onto changes the file"),
                 ("Build review-tier.py risk-scored auto-merge", False, "a modifier run without a kind noun is not a create"),
                 ("Build review-tier.py one two three four five six gate", False, "more than 5 modifier words")):
             check(f"tail: {_why}", _m.title_proposes_file(_t, _cite) is _want, _t)
