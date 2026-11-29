@@ -144,6 +144,89 @@ def sustained_defers(fp: str, observations: int) -> bool:
     return fp == SUSTAINED_FINGERPRINT and observations < SUSTAINED_MIN_OBSERVATIONS
 
 
+# THE INTAKE BUDGET (ASK-3948): a flood breaker on NEW tickets, nothing more.
+#
+# Why these numbers and not the plan's "10 a day plus a second-firing rule"
+# (NEW-4 of stuck-work-synthesis-2026-11-07.md): both were measured against the
+# work Sana actually did, and both lose it.
+#   * Second firing first: `replay_alert_sustained_rule.py --rule global` loses
+#     8 of 11 worked tickets (ASK-2013, D9). Not built.
+#   * Global 10 a day: loses 4 worked tickets on the 45-day fixture and 3 on the
+#     30-day window captured 2026-11-28. Global 15 plus 2 per detector loses 0
+#     on both (`--rule flood`). So 15.
+#   * Spillover rides this path but is NOT alert intake: 975 of 1,341 tickets
+#     in that 30-day window, 165 of them worked. Capping it loses about 150
+#     worked tickets. Its own limit is NEW-5 (ASK-3949), so it is outside the
+#     budget entirely and does not use it up.
+# The exempt classes still use a slot, and are never refused by it.
+BUDGET_GLOBAL_PER_DAY = 15
+BUDGET_PER_DETECTOR_PER_DAY = 2
+
+# Security, data loss, a red main, the disk floor. Code, not config: a class
+# that pages through any budget is a decision, and a decision is reviewed. The
+# security branch is the same words is_noise's override trusts.
+_BUDGET_EXEMPT = re.compile(
+    r"unsanctioned|reverted|SECURITY"
+    r"|data loss|lost data"
+    r"|red on (?:origin/)?main|main is red"
+    # [^\n], not [^.]: "9.0 GB free ... (floor 20 GB)" has a dot in between.
+    r"|disk full|disk[^\n]{0,80}\bfloor\b|\bfloor\b[^\n]{0,80}disk",
+    re.IGNORECASE)
+_SPILLOVER = re.compile(r"^\s*spillover\s+sp-", re.IGNORECASE)
+_INSTANCE_PREFIX = re.compile(r"^\s*(?:\[[^\]]*\]\s*)+")
+
+
+def alert_detector(message: str) -> str:
+    """Which job raised this alert, for the per-detector cap.
+
+    The text before the first colon, with the `[instance]` prefix dropped: the
+    prefix names a checkout, and one detector firing from five worktrees
+    (`[kipi-system-ask-4948] disk-janitor: ...`) is one detector, not five.
+    Digits go, so "PR #90" and "PR #91" are the same job.
+    """
+    body = _INSTANCE_PREFIX.sub("", message or "").strip().lower()
+    head = body.split(":", 1)[0] if ":" in body[:60] else " ".join(body.split()[:3])
+    head = re.sub(r"[^a-z -]+", " ", head)
+    return " ".join(head.split())[:40] or "unknown"
+
+
+def budget_class(message: str) -> str:
+    """'spillover' (outside the budget), 'exempt' (counted, never refused) or
+    'budgeted'. One function so the replay scores what production decides."""
+    if _SPILLOVER.search(message or ""):
+        return "spillover"
+    if _BUDGET_EXEMPT.search(message or ""):
+        return "exempt"
+    return "budgeted"
+
+
+def budget_admits(tally: dict, detector: str, klass: str) -> tuple[bool, str]:
+    """(admit, reason). `tally` is today's {"global": n, "detectors": {d: n}}
+    BEFORE this alert. Pure, so the replay and the tests call this exact rule."""
+    if klass in ("spillover", "exempt"):
+        return True, klass
+    used = int(tally.get("global", 0))
+    if used >= BUDGET_GLOBAL_PER_DAY:
+        return False, f"global budget {BUDGET_GLOBAL_PER_DAY} a day used"
+    mine = int((tally.get("detectors") or {}).get(detector, 0))
+    if mine >= BUDGET_PER_DETECTOR_PER_DAY:
+        return False, (f"detector '{detector}' used its "
+                       f"{BUDGET_PER_DETECTOR_PER_DAY} a day")
+    return True, "within budget"
+
+
+def budget_charge(tally: dict, detector: str, klass: str, sign: int = 1) -> dict:
+    """The tally after charging (sign=1) or refunding (sign=-1) one ticket."""
+    if klass == "spillover":
+        return tally
+    out = {"global": max(0, int(tally.get("global", 0)) + sign),
+           "detectors": dict(tally.get("detectors") or {})}
+    if klass == "budgeted":
+        out["detectors"][detector] = max(
+            0, int(out["detectors"].get(detector, 0)) + sign)
+    return out
+
+
 def _default_state_dir() -> str:
     """The production state dir. Kept apart from _state_dir so the retry-queue
     guard can tell a redirected (test) state dir from the real one."""
@@ -1180,6 +1263,135 @@ def file_and_drain(message: str) -> tuple[int, list[tuple[bool, str]]]:
     return code, lines
 
 
+DIGEST_KEY = "alert-budget-digest"
+DIGEST_TITLE = "Alert intake digest: alerts over the daily budget (ASK-3948)"
+
+
+def _budget_day(now: float) -> str:
+    return time.strftime("%Y-%m-%d", time.localtime(now))
+
+
+@contextlib.contextmanager
+def _budget_lock():
+    """ONE lock for the day's tally, held only for a read-modify-write.
+
+    The fingerprint lock does not cover this: two DIFFERENT shapes each hold
+    their own lock and would both read "1 used" and both create. So the slot is
+    reserved here BEFORE the create and refunded if the create fails, which is
+    how "counted only after a successful create" holds without holding a lock
+    across a 30s Linear call. Never raises; a lock that cannot be taken still
+    yields, because a stuck tally must not stop an alert.
+    """
+    fh = None
+    try:
+        os.makedirs(_state_dir(), exist_ok=True)
+        fh = open(os.path.join(_state_dir(), "budget.lock"), "a+")
+        fcntl.flock(fh, fcntl.LOCK_EX)
+    except OSError:
+        pass
+    try:
+        yield
+    finally:
+        if fh is not None:
+            with contextlib.suppress(OSError):
+                fcntl.flock(fh, fcntl.LOCK_UN)
+            fh.close()
+
+
+def _budget_key(now: float) -> str:
+    return f"budget-{_budget_day(now)}"
+
+
+def _budget_reserve(message: str, now: float) -> tuple[bool, str, tuple]:
+    """(admit, reason, refund-token). Charges the slot when admitted."""
+    detector, klass = alert_detector(message), budget_class(message)
+    with _budget_lock():
+        key = _budget_key(now)
+        tally = _read_state(key)
+        admit, reason = budget_admits(tally, detector, klass)
+        if admit:
+            _write_state(key, budget_charge(tally, detector, klass))
+    return admit, reason, (key, detector, klass)
+
+
+def _budget_refund(token: tuple) -> None:
+    key, detector, klass = token
+    with _budget_lock():
+        _write_state(key, budget_charge(_read_state(key), detector, klass, -1))
+
+
+def _digest(message: str, fp: str, ln, now: float, reason: str) -> tuple[int, str]:
+    """Put an over-budget alert on the ONE open digest ticket instead of its own.
+
+    One digest for the fleet, not one per detector: a flood across 40 detectors
+    would otherwise open 40 digests, which is the flood again. A shape already
+    put on the digest today is counted, not commented, so one alert repeating
+    all day is one line. Its own fingerprint state gets no ticket, so tomorrow
+    it files normally if it is still firing.
+
+    Called under the alert's fingerprint lock; takes the digest's lock inside
+    it. The digest path never takes another alert's lock, so the order cannot
+    invert.
+    """
+    day = _budget_day(now)
+    own = _read_state(fp)
+    if own.get("digested_day") == day:
+        _write_state(fp, {**own, "digested_count": int(own.get("digested_count", 1)) + 1,
+                          "last_at": now})
+        return EXIT_OK, f"digested (again today, counted): {title_for(message)}"
+    line = f"- {reason}: `{title_for(message)}`"
+    with _fingerprint_lock(DIGEST_KEY) as held:
+        if not held:
+            return _create_failed(message, fp, "digest lock not taken")
+        dstate = _read_state(DIGEST_KEY)
+        open_id = None
+        if dstate.get("issue_id"):
+            try:
+                issue = (ln.graphql(ISSUE_STATE_QUERY, {"id": dstate["issue_id"]})
+                         or {}).get("issue") or {}
+            except Exception:
+                issue = {}
+            st = ((issue.get("state") or {}).get("type") or "").lower()
+            if issue.get("id") and st not in ("completed", "canceled"):
+                open_id = issue["id"]
+        try:
+            if open_id:
+                ln.graphql(COMMENT_CREATE, {"input": {
+                    "issueId": open_id,
+                    "body": f"Over budget {day}:\n{line}\n\n```\n{message}\n```"}})
+                ident = dstate.get("identifier", "?")
+            else:
+                teams = (ln.graphql(TEAM_QUERY, {"key": TEAM_KEY}) or {}).get("teams") or {}
+                nodes = teams.get("nodes") or []
+                if not nodes:
+                    return _create_failed(message, fp, f"no Linear team {TEAM_KEY!r}")
+                payload = {
+                    "title": DIGEST_TITLE, "teamId": nodes[0]["id"],
+                    "description": (
+                        "Alerts that arrived after the day's intake budget was "
+                        f"used ({BUDGET_GLOBAL_PER_DAY} a day fleet-wide, "
+                        f"{BUDGET_PER_DETECTOR_PER_DAY} a day per detector). Each "
+                        "one is a comment here instead of a ticket. A detector "
+                        "that keeps landing here is the thing to fix.\n\n"
+                        f"First, {day}:\n{line}\n\n```\n{message}\n```\n\n"
+                        f"<!-- kipi-alert-fingerprint: {DIGEST_KEY} -->"),
+                }
+                label_ids = _label_ids(ln, nodes[0]["id"], [OWNER_LABEL, TRIAGE_LABEL])
+                if label_ids:
+                    payload["labelIds"] = label_ids
+                data = ln.graphql(ISSUE_CREATE, {"input": payload})
+                issue = ((data or {}).get("issueCreate") or {}).get("issue") or {}
+                if not issue.get("id"):
+                    return _create_failed(message, fp, "digest issueCreate returned no issue")
+                ident = issue.get("identifier")
+                _write_state(DIGEST_KEY, {"issue_id": issue["id"], "identifier": ident,
+                                          "first_at": now})
+        except Exception as exc:
+            return _create_failed(message, fp, f"digest write failed ({exc})")
+    _write_state(fp, {**own, "digested_day": day, "digested_count": 1, "last_at": now})
+    return EXIT_OK, f"digested into {ident} ({reason}): {title_for(message)}"
+
+
 def file_alert(message: str, now: float | None = None) -> tuple[int, str]:
     """(exit_code, human line). The whole job, in one place.
 
@@ -1312,6 +1524,27 @@ def _file_alert_serialized(message: str, fp: str, ln, now: float,
             f"{SUSTAINED_MIN_OBSERVATIONS} for this shape); NOT filed: "
             f"{title_for(message)}")
 
+    # THE INTAKE BUDGET (ASK-3948). Here, after the may_create guard and the
+    # sustained gate, so only a lock holder that would really create spends a
+    # slot, and a repeat on an open ticket (handled above) never touches it.
+    admit, reason, token = _budget_reserve(message, now)
+    if not admit:
+        return _digest(message, fp, ln, now, reason)
+    created = False
+    try:
+        code, line = _create_own_ticket(message, fp, ln, now)
+        created = line.startswith("filed ")
+        return code, line
+    finally:
+        # A slot is spent only by a ticket that exists. A failed or raising
+        # create gives it back, so a Linear outage cannot use up the day.
+        if not created:
+            _budget_refund(token)
+
+
+def _create_own_ticket(message: str, fp: str, ln, now: float) -> tuple[int, str]:
+    """The create half of _file_alert_serialized, split out so the budget's
+    refund wraps every exit of it. Same lock; called only from there."""
     # Bound BEFORE the try, never inside it. A name first assigned inside a
     # try/except is only bound on the paths that got that far, and the read of
     # it below sits outside the block -- the shape that turns one failure into a
