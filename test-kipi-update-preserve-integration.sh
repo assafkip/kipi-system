@@ -357,5 +357,184 @@ else
   fi
 fi
 
+
+# --- The pre-fan-out separation check (ASK-343) ------------------------------
+# THE TICKET'S PREMISE WAS FALSE, and this section is what proves it rather than
+# asserting it. ASK-343 says "kipi update runs no separation check during its own
+# run", reasoning that `semantic_separation_violations` in validate-separation.py
+# has exactly two callers, `kipi check` and the tests. That is true of THAT
+# function and false of the CHECK: propagation-leak-gate.py, called at
+# kipi-update.sh:1111 and armed 2026-07-25, imports the very same classifier
+# (`semantic_leakage_findings`, as `kipi_validate_separation`, at its own line
+# 284) and runs it over the copy set, pre-fan-out, blocking on seven fact
+# classes. Measured 2026-11-30: the reverted gate's gating set and the leak
+# gate's BLOCKING_FACT_CLASSES are the SAME seven strings, not merely
+# overlapping, so the second gate could not refuse one input the first allows.
+#
+# A first pass at this ticket added a SECOND gate below that one. Measured, the
+# second gate was unreachable: this file's own RED case planted a client identity
+# and the log showed `propagation leak gate: ABORT -- 1 fact(s) not in the
+# propagation baseline` with the new gate's refusal text absent (PR #944 review,
+# majors 1 and 2). It was also a third answer to "what propagates" --
+# NON_PROPAGATED_PREFIXES, against the leak gate's own copied_by_archive /
+# copied_from_worktree pair, which models `git archive HEAD -- q-system/` plus
+# the three rsync/cp roots exactly and excludes every repo-root path. Measured
+# 2026-11-30 over `git ls-files` with those two predicates: of 3,399 tracked
+# paths, _propagates called 3,069 propagating while only 2,549 are copied
+# anywhere, so 520 paths -- 69 of them repo-root files, 369 under .prd-os/ --
+# would have hard-blocked all 23 instances with a remedy ("move it under an
+# instance-owned subtree") that a repo-root path cannot follow. So the second
+# gate was reverted and the coverage it was reaching for lives here.
+#
+# What was genuinely missing is a TEST. Before this section, nothing drove a
+# classified fact through the real updater, and kipi-update.sh's mute branch for
+# this check had no coverage at all. Driven through the REAL kipi-update.sh,
+# like FIX 1 and FIX 2 above, and asserted on lines the RUNNING program prints.
+#
+# The planted line is not invented: the real classifier was run on it first and
+# returned fact_class `client_identity`, which BLOCKING_FACT_CLASSES holds and
+# the shipped baseline does not bless.
+LEAK_REL="q-system/.q-system/scripts/leaky-note.md"
+
+echo ""
+echo "=== GATE RED: a classified instance fact on a propagating path ABORTS the run ==="
+GS="$T/gate-red/skeleton"
+GI="$T/gate-red/instance"
+build_skel "$GS"
+reg "$GS" "$GI"
+printf '# Notes\n\n**Client:** Oriole Systems\n' > "$GS/$LEAK_REL"
+( cd "$GS" && g add -A >/dev/null 2>&1 && g commit -qm "plant a client identity on a generic path" ) >/dev/null 2>&1
+mkdir -p "$GI/q-system/.q-system/scripts"
+echo "seed" > "$GI/q-system/.q-system/scripts/seed.py"
+( cd "$GI" && g init -q . && g add -A >/dev/null 2>&1 && g commit -qm inst ) >/dev/null 2>&1
+
+GL="$T/gate-red.log"
+/bin/bash "$GS/kipi-update.sh" --dry-run --only fake > "$GL" 2>&1
+GATE_RED_RC=$?
+
+if [ "$GATE_RED_RC" = "0" ]; then
+  echo "  FAIL: the updater exited 0 with a planted client identity in a generic source"
+  FAILURES=$((FAILURES + 1))
+else
+  echo "  OK: the updater refused (exit $GATE_RED_RC)"
+fi
+# The separation check must be the thing that refused. Without this, any
+# unrelated abort (a missing fixture file, a broken preflight) passes the
+# exit-code check above and the case measures nothing. This is the assertion the
+# first pass got wrong: it grepped for a gate that never ran, while the log
+# carried this line.
+if grep -q "ABORT: a fact absent from the propagation baseline would be copied into" "$GL"; then
+  echo "  OK: it refused for THIS reason, not some other abort"
+else
+  echo "  FAIL: the run aborted, but not at the separation check"
+  tail -6 "$GL" | sed 's/^/      /'
+  FAILURES=$((FAILURES + 1))
+fi
+# The refusal has to be ACTIONABLE: a run that aborts without naming the file
+# sends whoever is on call to grep 2,700 paths by hand.
+if grep -q "^  $LEAK_REL: client_identity" "$GL"; then
+  echo "  OK: it named the file and the fact class"
+else
+  echo "  FAIL: the refusal did not name $LEAK_REL as client_identity"
+  grep -i "propagation leak gate" "$GL" | head -3 | sed 's/^/      /'
+  FAILURES=$((FAILURES + 1))
+fi
+# THE ASSERTION THAT MATTERS, and the whole point of the ticket. A refusal
+# printed after the first instance was already written is a post-mortem, not a
+# gate: 23 repos would each hold the fact in a commit.
+if grep -q -- "--- fake (subtree) ---" "$GL"; then
+  echo "  FAIL: the run reached the instance anyway; the check is not pre-fan-out"
+  FAILURES=$((FAILURES + 1))
+else
+  echo "  OK: no instance was touched -- the refusal came before the fan-out"
+fi
+
+echo ""
+echo "=== GATE GREEN: the same check RAN and PASSED on every clean run above ==="
+# The discrimination control, and it costs no extra updater run: FIX 1's log is a
+# clean skeleton that reached the instance. If the verdict line were absent there,
+# the RED case would prove only that SOME abort happens on a dirty tree -- not
+# that an armed check tells the two trees apart.
+if grep -q "^propagation leak gate: clean " "$L1"; then
+  echo "  OK: the clean run printed a clean verdict and proceeded"
+  grep -m1 "^propagation leak gate: clean " "$L1" | sed 's/^/      /'
+else
+  echo "  FAIL: no clean verdict in the clean run; the check did not pass, it was absent"
+  grep -i "propagation leak gate" "$L1" | head -3 | sed 's/^/      /'
+  FAILURES=$((FAILURES + 1))
+fi
+
+echo ""
+echo "=== GATE MUTE: a validator that exits 0 with no verdict ABORTS the run ==="
+# kipi-update.sh:972 closes the DELETED case with `[ ! -f "$LEAK_GATE" ]`. A
+# zero-byte or comment-only .py is a valid program that exits 0 with no output --
+# a truncated write or a bad merge is likelier than a deletion, and it is the
+# quieter failure: the run would print PASS over 23 unchecked instances. Line
+# 1117 greps for the verdict prefix for exactly that reason, and that branch had
+# NO test in this repo before this case: `grep -rl "did not report a verdict"`
+# named kipi-update.sh, kipi-new-instance.sh, build-template-repo.sh and
+# kipi-migrate.py, and no test at all.
+MS="$T/gate-mute/skeleton"
+MI="$T/gate-mute/instance"
+build_skel "$MS"
+reg "$MS" "$MI"
+mkdir -p "$MI/q-system/.q-system/scripts"
+echo "seed" > "$MI/q-system/.q-system/scripts/seed.py"
+( cd "$MI" && g init -q . && g add -A >/dev/null 2>&1 && g commit -qm inst ) >/dev/null 2>&1
+# MUTE THE GATE, NOT THE CLASSIFIER. A first pass patched validate-separation.py
+# instead, and the baseline stamps THAT file's sha256
+# (propagation-leak-gate.py `current_classifier_sha256`), so any byte edit to it
+# aborts the run at the staleness check with `--restamp` advice and the mute
+# branch is never reached (PR #944 review, major 2 -- measured: "FAIL: a mute
+# gate did not abort; rc=1"). propagation-leak-gate.py's own bytes are stamped
+# nowhere, so patching its CLI entry point is reachable. Patch ONLY that line, so
+# every importer (test-propagation-entrypoints.py, the restamp path) still gets
+# the whole module and the one thing that changed is the silent exit.
+python3 - "$MS/q-system/.q-system/scripts/propagation-leak-gate.py" <<'MUTANT'
+import sys
+
+path = sys.argv[1]
+source = open(path).read()
+live = "raise SystemExit(main())"
+if source.count(live) != 1:
+    raise SystemExit(
+        "mutant target absent or ambiguous: the CLI entry point moved. "
+        "A patch that does not apply makes this case pass against a gate "
+        "that was never muted."
+    )
+open(path, "w").write(source.replace(live, "raise SystemExit(0)  # muted"))
+MUTANT
+if [ "$?" != "0" ]; then
+  echo "  FAIL: could not build the mute mutant; the case would prove nothing"
+  FAILURES=$((FAILURES + 1))
+fi
+# Proof the mutant is really mute before the updater is asked about it. Without
+# this the case would also pass against a mutant that still printed a verdict
+# and aborted for an unrelated reason.
+if [ -n "$(python3 "$MS/q-system/.q-system/scripts/propagation-leak-gate.py" --check --repo-root "$MS" 2>&1)" ]; then
+  echo "  FAIL: the mutant still printed a verdict; it is not muted"
+  FAILURES=$((FAILURES + 1))
+else
+  echo "  OK: the mutant exits 0 and prints nothing"
+fi
+
+ML="$T/gate-mute.log"
+/bin/bash "$MS/kipi-update.sh" --dry-run --only fake > "$ML" 2>&1
+GATE_MUTE_RC=$?
+if [ "$GATE_MUTE_RC" != "0" ] &&
+   grep -q "the propagation leak gate did not report a verdict" "$ML"; then
+  echo "  OK: a mute gate aborted the run (exit $GATE_MUTE_RC)"
+else
+  echo "  FAIL: a mute gate did not abort; rc=$GATE_MUTE_RC"
+  tail -6 "$ML" | sed 's/^/      /'
+  FAILURES=$((FAILURES + 1))
+fi
+if grep -q -- "--- fake (subtree) ---" "$ML"; then
+  echo "  FAIL: the run reached the instance behind a mute gate"
+  FAILURES=$((FAILURES + 1))
+else
+  echo "  OK: no instance was touched"
+fi
+
 echo ""
 if [ "$FAILURES" = "0" ]; then echo "PASS"; exit 0; else echo "FAIL ($FAILURES)"; exit 1; fi
