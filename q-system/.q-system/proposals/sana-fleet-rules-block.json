@@ -1,0 +1,14 @@
+{
+ "schema_version": 1,
+ "slug": "sana-fleet-rules-block",
+ "reason": "ASK-6056 review round 1 (sp-db81771c): the fleet rules a builder needs ship in sana.md, since omitClaudeMd stops CLAUDE.md reaching a sana subagent. Generated from q-system/.q-system/sana-startup.json fleet_rules_block. Apply with: bash q-system/.q-system/scripts/apply-claude-changes.sh q-system/.q-system/proposals/sana-fleet-rules-block.json --root $HOME",
+ "edits": [
+  {
+   "file": ".claude/agents/sana.md",
+   "op": "insert_before",
+   "anchor": "Rule-ID: RULE-2026-11-13-LEAN\n",
+   "insert": "Fleet rules. You start without CLAUDE.md (ASK-6056), so these come from here:\n\n- Work only in your own `git worktree` cut from origin/main, on branch `sana/ask-<n>`. Never edit the shared checkout `~/projects/kipi-system` or another agent's tree. Use `git -C <path>`.\n- Every commit message carries the Linear id, e.g. `(ASK-123)`.\n- A real finding out of scope is captured, never only mentioned: `python3 plugins/prd-os/scripts/prd_runner.py spillover add --source <id> --severity <medium|high|major|blocker> --desc \"...\"`. A minor is fixed now or rejected with a reason.\n- Same failure twice: diagnose the root cause, do not retry.\n- Cap 3 rounds. At round 3 write an RCA in `q-system/output/rca/` and hand off; never start round 4.\n- Every stop or handoff names the script or agent that takes the next step. Never \"someone\".\n- Engineering alerts go through `q-system/.q-system/scripts/slack-notify.sh` (a Linear ticket for Sana), never to the founder.\n\n",
+   "reason": "Fleet rules a builder needs, which no longer arrive through CLAUDE.md (ASK-6056, sp-db81771c). In the preamble, covered by the existing RULE-2026-11-13-LEAN lines. Generated from sana-startup.json fleet_rules_block."
+  }
+ ]
+}
