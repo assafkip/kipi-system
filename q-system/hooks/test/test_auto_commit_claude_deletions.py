@@ -367,7 +367,10 @@ class RestoreNamesItsConsumer(Scratch):
 
 
 class IssueBranchCommitsNameTheIssue(Scratch):
-    branch = "sana/ask-4309"
+    # fix/, not sana/ (ASK-6026): the hook commits nothing on a sana/ branch now, so
+    # the naming is pinned where the hook may still commit, a main checkout on a
+    # branch that names an issue. The sana/ side is AgentBranchIsHeld below.
+    branch = "fix/ask-4309"
 
     def test_hook_commit_on_an_issue_branch_names_the_issue(self):
         self.write("q-system/memory/notes.md", "base\nmore\n")
@@ -375,7 +378,7 @@ class IssueBranchCommitsNameTheIssue(Scratch):
         msgs = [m.strip() for m in self.new_messages().split("\0") if m.strip()]
         self.assertTrue(msgs, "control: the hook made no commit at all:\n" + out)
         for m in msgs:
-            self.assertIn("ASK-4309", m, "a hook commit on sana/ask-4309 skipped the gate")
+            self.assertIn("ASK-4309", m, "a hook commit on fix/ask-4309 skipped the gate")
             self.assertNotIn("[no-issue:", m)
 
     def test_gate_refuses_a_bypass_on_an_issue_branch(self):
@@ -383,8 +386,20 @@ class IssueBranchCommitsNameTheIssue(Scratch):
         git(self.repo, "add", "-A")
         r = git(self.repo, "commit", "-q", "-m",
                 "chore: update rules\n\n[no-issue: auto-commit safety net]", env=self.env)
-        self.assertNotEqual(r.returncode, 0, "the gate let a bypass through on sana/ask-4309")
+        self.assertNotEqual(r.returncode, 0, "the gate let a bypass through on fix/ask-4309")
         self.assertEqual(self.head(), self.base)
+
+
+class AgentBranchIsHeld(Scratch):
+    """ASK-6026: on an agent's sana/ branch the hook commits nothing at all, so no
+    unattended commit can land there with or without an issue id."""
+    branch = "sana/ask-4309"
+
+    def test_hook_makes_no_commit_on_an_agent_branch(self):
+        self.write("q-system/memory/notes.md", "base\nmore\n")
+        out = self.run_hook().stdout
+        self.assertEqual(self.head(), self.base, "the hook committed on sana/ask-4309:\n" + out)
+        self.assertIn("held q-system/memory/notes.md", out)
 
 
 class FleetToolBypassIsNeverRefused(Scratch):
