@@ -35,6 +35,24 @@ def fleet():
     return m["name"], plugins, servers, by_plugin
 
 
+# ASK-6019: an exclude is a claudeMdExcludes glob on the job's launch. A wildcard in
+# the file name ("**/.claude/rules/*.md") would switch off every rule at once, and a
+# CLAUDE.md carries the founder's own instructions, which only he can drop. So each
+# glob names exactly one rule file under .claude/rules/, and says why.
+EXCLUDE_GLOB = re.compile(r"^\*\*/\.claude/rules/[a-z0-9][a-z0-9-]*\.md$")
+
+
+def exclude_problems(job, excludes):
+    out = []
+    for e in excludes:
+        g = str(e.get("glob", ""))
+        if not EXCLUDE_GLOB.match(g):
+            out.append(f"{job}: exclude {g!r} is not one named rule file under .claude/rules/")
+        if not str(e.get("why", "")).strip():
+            out.append(f"{job}: exclude {g!r} has no why")
+    return out
+
+
 def problems(doc, market, plugins, servers, by_plugin):
     out = []
     if set(doc.get("jobs", {})) != JOBS:
@@ -50,6 +68,7 @@ def problems(doc, market, plugins, servers, by_plugin):
             out.append(f"{job}: account_connectors must be false")
         if not str(row.get("why", "")).strip():
             out.append(f"{job}: no why")
+        out += exclude_problems(job, row.get("instruction_excludes") or [])
     for key in doc.get("interactive", {}).get("leave_user_scope", []):
         if not INSTALL_KEY.match(key):
             out.append(f"interactive: {key} is not name@marketplace")
@@ -82,6 +101,9 @@ class FleetLoadAllowlist(unittest.TestCase):
             lambda d: d["jobs"].pop("review"),
             lambda d: d["interactive"]["leave_user_scope"].append("kipi-core@" + market),
             lambda d: d["interactive"]["leave_user_scope"].append("posthog"),
+            lambda d: d["jobs"]["worker"]["instruction_excludes"].append({"glob": "**/.claude/rules/*.md", "why": "x"}),
+            lambda d: d["jobs"]["worker"]["instruction_excludes"].append({"glob": "**/CLAUDE.md", "why": "x"}),
+            lambda d: d["jobs"]["worker"]["instruction_excludes"][0].update(why=""),
         )
         for i, mutate in enumerate(cases):
             d = json.loads(json.dumps(good))

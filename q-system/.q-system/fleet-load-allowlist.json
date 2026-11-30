@@ -13,6 +13,15 @@
    "account_connectors": false,
    "why": "A builder works through these plugins' hooks: fable-discipline-lint (prd-os), rca-lint (kipi-core), the issue hooks (kipi-dsse), the dogfood gate and design door (kipi-design). It reaches Linear and GitHub through scripts, so it needs no MCP server. kipi-ops (one interpretive skill, no hooks) and kipi-notebooklm (a research MCP server) serve no build step. Its plugins' own MCP servers (kipi-core ships one) stay off: strict_mcp means the launcher passes a strict, empty MCP config.",
    "strict_mcp": true,
+   "instruction_excludes": [
+    {"glob": "**/.claude/rules/ktlyst-cluster.md", "chars": 1854, "why": "A tombstone for a cluster dissolved 2026-07-07; it says no rules load from it."},
+    {"glob": "**/.claude/rules/auto-detection.md", "chars": 2129, "why": "Fires when the founder pastes a transcript or a social screenshot, or runs /q-calibrate or /q-debrief. An unattended run has no founder turn."},
+    {"glob": "**/.claude/rules/social-reaction-gate.md", "chars": 2061, "why": "Fires when the founder shares someone's post and asks for a reaction. No founder turn in a worker run."},
+    {"glob": "**/.claude/rules/audhd-interaction.md", "chars": 1135, "why": "Shapes chat output the founder acts on. The worker has no chat with him; its brief carries Sana's voice rules for Linear and PR text."},
+    {"glob": "**/.claude/rules/focus-per-project.md", "chars": 1642, "why": "Tells a session what to keep and what to file for the fleet. The worker is the fleet; focus_gate.py is the hook that holds it either way."},
+    {"glob": "**/.claude/rules/voice-enforcement.md", "chars": 1631, "why": "Founder voice for copy sent to other people. owner:sana tickets are engineering, and voice-lint / voice-stop-gate still fire as hooks."}
+   ],
+   "instruction_excludes_why": "ASK-6019, decided by Sana 2026-11-30: rule files whose trigger cannot occur in an unattended worker run. Emitted as claudeMdExcludes by fleet_load.py settings. Each glob names ONE file (pinned by test_fleet_load_allowlist.py); a CLAUDE.md is never excluded here, that needs a founder ruling. chars = the file's size measured 2026-11-30.",
    "startup_ceiling": {
     "skills": 140,
     "deferred_tools": 20,
