@@ -70,7 +70,9 @@ it sits on, dropping or rerouting a rule's pointer to a named enforcer, changing
 a rule's frontmatter (the keys that decide whether it loads at all) by ANY op
 including the additive ones, and shortening a rule's body, cannot be done through
 this path at all. Those need a different tool and a real conversation. See
-REFUSED_SURFACES.
+REFUSED_SURFACES. One exception, ASK-6057: `rescope` replaces a rule's existing
+paths: list and nothing else, and only when the witness paths in SCOPE_WITNESSES
+(outside .claude/, so changed by a reviewed PR, never by a proposal) still match.
 
 WHAT STILL GETS THROUGH (the honest residue, do not read the list above as
 wider than it is): the census counts markers, the routes to executables, and
@@ -187,8 +189,20 @@ ADDITIVE_OPS = ("insert_after", "insert_before", "append", "create_file")
 # only thing expressible. replace is pinned to rule text (rule_text_only) and
 # watched by the rule-content census, so it cannot reach the config surface.
 REPLACE_OPS = ("replace",)
-ALL_OPS = ADDITIVE_OPS + REPLACE_OPS
+# The one op that may move a rule's frontmatter, and only its paths: list
+# (ASK-6057). Every other op still meets _guard_frontmatter. Scar: one read under
+# q-system/output/ pulled 9 path-scoped rules, 31,378 chars, because their scopes
+# were wider than what they govern, and this tool had no route to narrow one.
+# A rescope is bound to witness paths in SCOPE_WITNESSES, see check_rescope.
+RESCOPE_OPS = ("rescope",)
+ALL_OPS = ADDITIVE_OPS + REPLACE_OPS + RESCOPE_OPS
 ANCHOR_OPS = ("insert_after", "insert_before", "replace")
+
+# Outside .claude/ on purpose: this tool cannot write it, so a proposal cannot
+# declare its own witnesses in the same transaction. The second actor is the PR
+# that changes this file, and test_rule_path_scope.py re-checks every entry
+# against the live rules, so a later narrowing that drops a witness goes red.
+SCOPE_WITNESSES = os.path.join("q-system", ".q-system", "rule-scope-witnesses.json")
 
 RULES_DIR = os.path.join(".claude", "rules")
 
@@ -502,7 +516,7 @@ def is_rule_text(rel):
     return rel.startswith(RULES_DIR + os.sep) and rel.endswith(".md")
 
 
-def rule_text_only(root, rel, settings_key, template_key):
+def rule_text_only(root, rel, settings_key, template_key, op="replace"):
     """`replace` is the only non-additive op, so its reach is pinned to rule TEXT.
 
     Three checks, because each alone has a hole the other two cover:
@@ -524,13 +538,14 @@ def rule_text_only(root, rel, settings_key, template_key):
                  "./" spelling (round 2): a second name only some guards see.
     """
     if rel == settings_key or rel == template_key:
-        raise Refusal("replace may not target %s (rule text only)" % rel)
+        raise Refusal("%s may not target %s (rule text only)" % (op, rel))
     if not is_rule_text(rel):
-        raise Refusal("replace is only permitted on %s%s*.md, got %s" % (RULES_DIR, os.sep, rel))
+        raise Refusal("%s is only permitted on %s%s*.md (rule text only), got %s"
+                      % (op, RULES_DIR, os.sep, rel))
     rules_dir = os.path.realpath(os.path.join(root, RULES_DIR))
     real = os.path.realpath(os.path.join(root, rel))
     if not real.startswith(rules_dir + os.sep):
-        raise Refusal("replace target resolves outside %s%s: %s" % (RULES_DIR, os.sep, rel))
+        raise Refusal("%s target resolves outside %s%s: %s" % (op, RULES_DIR, os.sep, rel))
 
 
 def scoped_path(root, rel, paired_ok=False):
@@ -655,6 +670,16 @@ def apply_edit(content, edit, rel):
             return content, True
         new = content + ins
 
+    elif op == "rescope":
+        old_paths, span = _paths_block(content, rel)
+        new_paths = _rescope_globs(ins, rel)
+        if new_paths == old_paths:
+            return content, True
+        block = "paths:\n" + "".join('  - "%s"\n' % p for p in new_paths)
+        # The one exit that is NOT _guard_frontmatter. Only the block's own span
+        # is rebuilt, so every byte outside it, body included, is the old text.
+        return content[:span[0]] + block + content[span[1]:], False
+
     elif op == "replace":
         anchor = edit["anchor"]
         # An anchor that survives into its own replacement never converges: the
@@ -728,6 +753,105 @@ def _frontmatter(text):
     """The leading --- block, or "" when the file has none. See _FRONTMATTER."""
     match = _FRONTMATTER.match(text or "")
     return match.group(0) if match else ""
+
+
+# A top-level paths: key followed by its quoted list items, inside the frontmatter.
+# Only this one shape is read; any other spelling is refused rather than parsed,
+# so the rescope and the loader never disagree about what the list was.
+_PATHS_BLOCK = re.compile(r'^paths:\n((?:  - "[^"\n]*"\n)+)', re.M)
+_PATHS_ITEM = re.compile(r'^  - "([^"\n]*)"$', re.M)
+# Glob text only. A quote, backslash or newline would leave its YAML string.
+_SCOPE_GLOB = re.compile(r'\A[A-Za-z0-9_.*?\[\]!/@+-]+\Z')
+
+
+def _paths_block(content, rel):
+    """(old_paths, (start, end)) of the paths: block, offsets into content."""
+    front = _frontmatter(content)
+    match = _PATHS_BLOCK.search(front) if front else None
+    if not match:
+        raise Refusal("rescope needs a paths: list in the frontmatter of %s" % rel)
+    return _PATHS_ITEM.findall(match.group(1)), (match.start(), match.end())
+
+
+def _rescope_globs(ins, rel):
+    globs = [line.strip() for line in ins.splitlines() if line.strip()]
+    bad = [g for g in globs if not _SCOPE_GLOB.match(g)]
+    if bad:
+        raise Refusal("rescope glob is not plain glob text in %s: %r" % (rel, bad[0]))
+    if len(set(globs)) != len(globs):
+        raise Refusal("rescope repeats a glob in %s" % rel)
+    return globs
+
+
+def scope_glob_regex(pattern):
+    """One paths: glob as a regex, in the loader's semantics.
+
+    Written out, not glob.translate: CI runs Python 3.12 and translate is 3.13+.
+    `**/` is zero or more directories, a bare `**` is anything, `*` and `?` stay
+    inside one path segment, `[...]` is a class (`[!x]` negates). Whether Claude
+    Code agrees is not this function's claim: the receipt is a real run that
+    reads a witness path and loads the rule (ASK-6057 PR body).
+    """
+    out, i = [], 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out.append("(?:.*/)?")
+            i += 3
+        elif pattern.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif pattern[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif pattern[i] == "?":
+            out.append("[^/]")
+            i += 1
+        elif pattern[i] == "[" and "]" in pattern[i + 1:]:
+            end = pattern.index("]", i + 1)
+            body = pattern[i + 1:end]
+            if body.startswith("!"):
+                body = "^" + body[1:]
+            out.append("[" + body.replace("\\", "\\\\") + "]")
+            i = end + 1
+        else:
+            out.append(re.escape(pattern[i]))
+            i += 1
+    return re.compile("".join(out) + r"\Z")
+
+
+def scope_matches(globs, path):
+    return any(scope_glob_regex(g).match(path) for g in globs)
+
+
+def check_rescope(root, rel, before, after):
+    """A rescope lands only when its witnesses say the rule still governs its subject.
+
+    governs : paths the rule is about. Each must match the OLD scope (a witness
+              the rule never loaded on is evidence of nothing) and the NEW one
+              (dropping it is switching the rule off for its own subject, the
+              PR #70 round 3 major this file refuses everywhere else).
+    spares  : paths the narrowing is for. Each must match neither.
+    """
+    path = os.path.join(root, SCOPE_WITNESSES)
+    try:
+        with open(path) as fh:
+            data = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise Refusal("rescope needs witnesses in %s: %s" % (SCOPE_WITNESSES, exc))
+    name = os.path.relpath(rel, RULES_DIR)
+    entry = ((data or {}).get("rules") or {}).get(name)
+    if not isinstance(entry, dict) or not entry.get("governs"):
+        raise Refusal("rescope of %s has no governs witness in %s" % (name, SCOPE_WITNESSES))
+    old, _ = _paths_block(before, rel)
+    new, _ = _paths_block(after, rel)
+    for witness in entry["governs"]:
+        if not scope_matches(old, witness):
+            raise Refusal("governs witness %s is outside the old scope of %s" % (witness, name))
+        if not scope_matches(new, witness):
+            raise Refusal("rescope of %s drops governed path %s" % (name, witness))
+    for spare in entry.get("spares") or []:
+        if scope_matches(new, spare):
+            raise Refusal("rescope of %s still matches spared path %s" % (name, spare))
 
 
 def _rule_marks(rules_dir):
@@ -1208,8 +1332,8 @@ def main(argv):
     for idx, edit in enumerate(prop["edits"]):
         rel = edit["file"]
         full = scoped_path(root, rel, paired_ok=touches_settings)
-        if edit["op"] in REPLACE_OPS:
-            rule_text_only(root, rel, settings_key, template_key)
+        if edit["op"] in REPLACE_OPS + RESCOPE_OPS:
+            rule_text_only(root, rel, settings_key, template_key, edit["op"])
         if rel in staged:
             current = staged[rel]
         elif os.path.isfile(full):
@@ -1220,6 +1344,8 @@ def main(argv):
         else:
             raise Refusal("target file does not exist: %s" % rel)
         new, already = apply_edit(current, edit, rel)
+        if edit["op"] in RESCOPE_OPS and not already:
+            check_rescope(root, rel, current, new)
         staged[rel] = new
         satisfied.append(already)
         log.append("edit %d %s %s: %s (%s)" % (
