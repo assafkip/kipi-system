@@ -35,15 +35,61 @@ REQUIRED = {
     ".claude/agents/sal.md": ("RULE-2026-11-30-G13-SAL", ["A", "B", "D", "O"]),
     ".claude/agents/ryan.md": ("RULE-2026-11-30-G13-RYAN", ["E", "P", "Q"]),
 }
-SCOPED = {".claude/agents/amber.md": "social-voice", ".claude/agents/ryan.md": "Alice project"}
+# Every section is scoped (PR #961 review round 1, finding 6): each names the place it
+# applies and the neighbour it must not reach.
+SCOPED = {
+    ".claude/agents/cole.md": "4 Points cases",
+    ".claude/agents/amber.md": "social-voice",
+    ".claude/agents/josh.md": "KTLYST Labs entity",
+    ".claude/agents/sal.md": "4 Points cases",
+    ".claude/agents/ryan.md": "Alice project",
+}
+# These three files already say "STRATEGY.md wins". Main's STRATEGY.md still sells the
+# retired ops lane until G11 lands, so the section must win until it carries the
+# rulings (review round 1, finding 1).
+WINS_UNTIL = "until STRATEGY.md itself carries the RULE-2026-11-30 rulings"
+WINS_FILES = {".claude/agents/cole.md", ".claude/agents/amber.md", ".claude/agents/sal.md"}
+OFFER_FILES = {".claude/agents/cole.md", ".claude/agents/amber.md"}
+OFFERS = ["investigations into scams, fraud, malware and everything those cases touch",
+          "AI tooling for investigations", "AI accuracy inside that work",
+          "fractional fraud and trust and safety seats"]
+REQUIRES = [
+    "projects/kipi-system/q-system/.q-system/tests/test_g13_agent_pivot_sections.py",
+    "projects/consulting/q-consult/output/research/investigations-buyers-2026-11-30.md",
+    "projects/consulting/q-consult/output/research/investigations-legal-2026-11-30.md",
+    "projects/consulting/q-consult/output/research/investigations-pricing-2026-11-30.md",
+]
 Q_VERBATIM = ("I am not a PI. I don't want anything to imply that I am a PI and I don't do "
               "investigative work to track down people.")
 # Same split as rule_gate.sections(): a '#' or '##' heading, up to 3 leading spaces.
 HEADING = re.compile(r"^\s{0,3}#{1,2}(?!#)\s*\S", re.M)
 
 
+def _proposal():
+    return json.loads(PROPOSAL.read_text())
+
+
 def _edits():
-    return json.loads(PROPOSAL.read_text())["edits"]
+    return _proposal()["edits"]
+
+
+def cites(text, ruling):
+    # RULE-2026-11-30-G is a prefix of the section's own Rule-ID RULE-2026-11-30-G13-X,
+    # so a plain substring test passed on the header alone (review round 1, finding 4).
+    # Drop the Rule-ID line and refuse a match that continues into more ID characters.
+    body = "\n".join(l for l in text.splitlines() if not l.startswith("Rule-ID:"))
+    return re.search(rf"RULE-2026-11-30-{ruling}(?![-\w])", body) is not None
+
+
+def proposal_problems(prop):
+    out = problems(prop["edits"])
+    have = (prop.get("requires") or {}).get("files_present") or []
+    for p in REQUIRES:
+        if p not in have:
+            out.append(f"requires.files_present misses {p}")
+    if "--root $HOME" not in prop.get("reason", ""):
+        out.append("reason does not carry the apply command with --root $HOME")
+    return out
 
 
 def problems(edits):
@@ -70,12 +116,23 @@ def problems(edits):
         if ENFORCER not in ins.splitlines():
             out.append(f"{f}: Enforced by must name this test")
         for r in rulings:
-            if f"RULE-2026-11-30-{r}" not in ins:
+            if not cites(ins, r):
                 out.append(f"{f}: does not cite RULE-2026-11-30-{r}")
         if "Q" in rulings and Q_VERBATIM not in ins:
             out.append(f"{f}: ruling Q is not quoted verbatim")
-        if f in SCOPED and SCOPED[f] not in ins:
-            out.append(f"{f}: missing the scope line naming {SCOPED[f]}")
+        scope = [l for l in ins.splitlines() if l.startswith("Scope:")]
+        if not scope or SCOPED[f] not in ins.split("\n\n", 3)[2]:
+            out.append(f"{f}: missing the scope paragraph naming {SCOPED[f]}")
+        if "wins over both" in ins or "Buyer block" in ins:
+            out.append(f"{f}: defers to main's STRATEGY.md, which still carries the ops lane")
+        if f in WINS_FILES and WINS_UNTIL not in " ".join(ins.split()):
+            out.append(f"{f}: does not say the section wins until STRATEGY.md carries the rulings")
+        if f in OFFER_FILES:
+            for o in OFFERS:
+                if o not in " ".join(ins.split()):
+                    out.append(f"{f}: four offers not listed in the section ({o})")
+        if "Before answering" in ins:
+            out.append(f"{f}: makes reading a file a precondition for answering")
         if "—" in ins or "--" in ins:
             out.append(f"{f}: emdash or double hyphen")
     for f in REQUIRED:
@@ -85,7 +142,7 @@ def problems(edits):
 
 
 def test_proposal_holds_the_rule():
-    assert problems(_edits()) == []
+    assert proposal_problems(_proposal()) == []
 
 
 def test_this_file_names_every_rule_id():
@@ -104,7 +161,24 @@ def test_the_check_goes_red_on_each_planted_defect():
         return problems(m)
 
     amber = next(i for i, x in enumerate(e) if x["file"].endswith("amber.md"))
+    josh = next(i for i, x in enumerate(e) if x["file"].endswith("josh.md"))
+    cole = e[0]["insert"]
+    ktlyst_bullet = re.search(r"^- KTLYST ban lifted.*?(?=^- )", cole, re.M | re.S).group(0)
+    prop = _proposal()
     planted = {
+        # Finding 4: deleting the ruling-G bullet must go red even though the Rule-ID
+        # line still carries the prefix RULE-2026-11-30-G.
+        "ruling G bullet deleted": mutate(0, insert=cole.replace(ktlyst_bullet, "")),
+        "defers to STRATEGY.md": mutate(0, insert=cole.replace(
+            "this section wins.", "this section wins, and STRATEGY.md wins over both.")),
+        "wins-until dropped": mutate(0, insert=cole.replace(WINS_UNTIL, "until later")),
+        "offer list dropped": mutate(amber, insert=e[amber]["insert"].replace(
+            "AI accuracy inside that work", "AI work")),
+        "josh unscoped": mutate(josh, insert=e[josh]["insert"].replace("KTLYST Labs entity", "other")),
+        "josh precondition": mutate(josh, insert=e[josh]["insert"].replace(
+            "Earlier research", "Before answering, read the research")),
+        "requires dropped": proposal_problems({k: v for k, v in prop.items() if k != "requires"}),
+        "apply note dropped": proposal_problems({**prop, "reason": "ASK-5994"}),
         "replace op": mutate(0, op="replace"),
         "mid-section anchor": mutate(0, anchor="Never reference KTLYST in ASK material."),
         "file dropped": problems(e[1:]),
