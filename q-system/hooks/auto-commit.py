@@ -1435,14 +1435,12 @@ def hold_skeleton_default_branch(groups):
 
 
 # Every fleet issue branch is "sana/<issue>" (linear-worker.sh, converge.sh, pr-owner.py
-# OWN_PREFIX), and agent issue trees live under a `.wt/` directory (~/projects/.wt/).
+# OWN_PREFIX). Kept for a main checkout that has an agent branch checked out.
 AGENT_BRANCH_PREFIX = "sana/"
-AGENT_TREE_DIR = ".wt"
-CLAUDE_WORKTREES = os.sep + os.path.join(".claude", "worktrees") + os.sep
 
 
 def agent_tree():
-    """Why this checkout is an agent's issue tree, or None.
+    """Why this checkout is an agent's tree, or None.
 
     why (ASK-6026): this hook commits on whatever branch is checked out. In an agent's
     tree that is the agent's PR branch, so a turn end swept its half-done work into a
@@ -1450,22 +1448,23 @@ def agent_tree():
     2026-11-30, no ASK id, ahead of the agent's own commit, and its diff --stat then
     missed the file. The agent commits its own work with a real message; this net is
     not needed there. worktree-reaper.py never removes a dirty tree, so held work stays.
+
+    THE PROPERTY IS "LINKED", NOT A PATH LIST (PR #957 review, sp-53a960ed). Round 1
+    listed .wt/, round 2 added .claude/worktrees/, and the review then found live trees
+    under ~/.local/state/kipi/wt/, ~/projects/kipi-wt-* and session scratchpads. Every
+    one is a `git worktree add` tree, and so is every launchd job checkout (detached,
+    pinned to origin/main, where a commit is drift). Measured 2026-11-30: no caller of
+    this hook wants a commit in a linked tree; the only callers are the Stop hook in
+    settings.json / settings-template.json, and humans work in the main checkout.
     """
     head = run(["git", "symbolic-ref", "--short", "-q", "HEAD"]).stdout.strip()
     if head.startswith(AGENT_BRANCH_PREFIX):
         return f"branch {head}"
-    top = run(["git", "rev-parse", "--show-toplevel"]).stdout.strip()
-    if top and AGENT_TREE_DIR in os.path.realpath(top).split(os.sep):
-        return f"under {AGENT_TREE_DIR}/ ({top})"
-    # Agent-tool worktrees live in <repo>/.claude/worktrees/agent-*, on any branch name
-    # (measured 2026-11-30: ask-5802-rework, ask-5802-partial-opus-2026-11-27). Linked
-    # only: a main checkout whose path happens to contain that string is a human's.
-    if top and CLAUDE_WORKTREES in os.path.realpath(top) + os.sep:
-        gd = run(["git", "rev-parse", "--absolute-git-dir"]).stdout.strip()
-        cd = run(["git", "rev-parse", "--path-format=absolute",
-                  "--git-common-dir"]).stdout.strip()
-        if gd and cd and os.path.realpath(gd) != os.path.realpath(cd):
-            return f"Agent-tool worktree ({top})"
+    gd = run(["git", "rev-parse", "--absolute-git-dir"]).stdout.strip()
+    cd = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]).stdout.strip()
+    if gd and cd and os.path.realpath(gd) != os.path.realpath(cd):
+        top = run(["git", "rev-parse", "--show-toplevel"]).stdout.strip()
+        return f"linked worktree {top}"
     return None
 
 

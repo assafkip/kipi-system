@@ -91,7 +91,7 @@ def test_any_tree_under_a_wt_dir_gets_zero_commits(tmp_path):
     wt = _linked_tree(tmp_path, ".wt/kipi-scratch", "fix/something")
     before, after, run = _dirty_and_fire(wt)
     assert before == after, run.stdout
-    assert "agent tree" in run.stdout, run.stdout
+    assert "linked worktree" in run.stdout, run.stdout
 
 
 def test_an_agent_tool_worktree_on_any_branch_gets_zero_commits(tmp_path):
@@ -100,7 +100,7 @@ def test_an_agent_tool_worktree_on_any_branch_gets_zero_commits(tmp_path):
     wt = _linked_tree(tmp_path, "main/.claude/worktrees/agent-abc", "ask-5802-rework")
     before, after, run = _dirty_and_fire(wt)
     assert before == after, run.stdout
-    assert "Agent-tool worktree" in run.stdout, run.stdout
+    assert "linked worktree" in run.stdout, run.stdout
 
 
 def test_control_a_main_checkout_under_a_claude_worktrees_path_still_commits(tmp_path):
@@ -111,12 +111,23 @@ def test_control_a_main_checkout_under_a_claude_worktrees_path_still_commits(tmp
     assert before != after, run.stdout
 
 
-def test_control_a_linked_worktree_on_a_human_branch_still_commits(tmp_path):
-    """Negative control: the safety net still runs where it is meant to."""
-    wt = _linked_tree(tmp_path, "trees/side", "side")
+def test_a_linked_tree_at_an_arbitrary_path_on_any_branch_gets_zero_commits(tmp_path):
+    """The general rule (PR #957 review, sp-53a960ed): a path list kept missing live
+    trees (~/.local/state/kipi/wt/*, ~/projects/kipi-wt-*, scratchpad trees). Every
+    linked worktree is held, whatever its path or branch."""
+    wt = _linked_tree(tmp_path, "x", "side")
     before, after, run = _dirty_and_fire(wt)
+    assert before == after, f"the hook committed into a linked worktree:\n{run.stdout}"
+    assert "linked worktree" in run.stdout, run.stdout
+
+
+def test_control_the_main_checkout_on_a_plain_branch_still_commits(tmp_path):
+    """Negative control: the safety net still runs where it is meant to."""
+    main = _main_repo(tmp_path / "plain")
+    _git(main, "checkout", "-q", "-b", "side")
+    before, after, run = _dirty_and_fire(main)
     assert before != after, f"the safety net stopped committing:\n{run.stdout}"
-    assert "update system infrastructure" in _git(wt, "log", "-1", "--format=%s").stdout
+    assert "update system infrastructure" in _git(main, "log", "-1", "--format=%s").stdout
 
 
 def test_control_a_branch_merely_containing_sana_still_commits(tmp_path):
@@ -124,11 +135,4 @@ def test_control_a_branch_merely_containing_sana_still_commits(tmp_path):
     main = _main_repo(tmp_path / "plain")
     _git(main, "checkout", "-q", "-b", "feat/sana-notes")
     before, after, run = _dirty_and_fire(main)
-    assert before != after, run.stdout
-
-
-def test_control_a_wt_lookalike_dir_name_still_commits(tmp_path):
-    """Only a path SEGMENT named .wt counts, not a dir that ends in .wt."""
-    wt = _linked_tree(tmp_path, "notes.wt/side", "side")
-    before, after, run = _dirty_and_fire(wt)
     assert before != after, run.stdout
