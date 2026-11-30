@@ -74,9 +74,34 @@ _LEDGER_FILES = {"KIPI_FLEET_SPEND_LEDGER": "spend.jsonl",
 _TEST_DIR = {}
 
 
+#: The claude.ai connectors switch for a HEADLESS fleet run (ASK-6059). This module is
+#: the one owner of the policy: plan_env() applies it to every Python door path (and
+#: the helper inherits it), and the shell sites eval `fleet_door.py headless-exports`.
+#: Why: an unattended `claude -p` loaded all 11 claude.ai connectors (Claude Docs,
+#: Gmail, Slack, Notion...), about 40k chars of deferred names and server instructions
+#: in the first request, and in 7 days (2026-11-23..30) no fleet-worker, reviewer or
+#: chief-class run called one. Measured on a captured first request: =false drops
+#: every claude.ai server and leaves the local and plugin MCP servers. Interactive
+#: sessions never pass through here, so they keep the connectors.
+#: --disallowedTools mcp__claude_ai_Claude_Docs was measured too and is NOT the cut:
+#: it drops the 8 tool names and keeps the 1,895-char server instructions.
+CONNECTORS_VAR = "ENABLE_CLAUDEAI_MCP_SERVERS"
+#: A fleet job that does need a claude.ai connector sets this to 1 and keeps them.
+CONNECTORS_OPT_IN = "KIPI_CLAUDEAI_CONNECTORS"
+
+
+def headless_env(env=None):
+    """`env` (a copy) with the claude.ai connectors off, unless the caller opted in or
+    already chose a value itself (an explicit caller choice is never overwritten)."""
+    out = dict(os.environ if env is None else env)
+    if out.get(CONNECTORS_OPT_IN) != "1" and CONNECTORS_VAR not in out:
+        out[CONNECTORS_VAR] = "false"
+    return out
+
+
 def plan_env(env=None):
-    """The environment minus the API key: what a plan-billed `claude` runs in."""
-    src = os.environ if env is None else env
+    """The headless environment minus the API key: what a plan-billed `claude` runs in."""
+    src = headless_env(env)
     return {k: v for k, v in src.items() if k != KEY}
 
 
@@ -301,3 +326,21 @@ def runner_for_caller(actor):
         return run_for_caller(cmd, actor, **kw)
     _run.fleet_door = ("run_for_caller", actor)
     return _run
+
+
+def headless_exports(env=None):
+    """Shell lines that apply headless_env() to a shell site's own environment."""
+    src = os.environ if env is None else env
+    out = headless_env(src)
+    return "".join("export %s=%s\n" % (k, out[k]) for k in (CONNECTORS_VAR,)
+                   if out.get(k) != src.get(k))
+
+
+if __name__ == "__main__":
+    # `eval "$(python3 fleet_door.py headless-exports)"`: fleet-claude.sh and
+    # linear-worker.sh take the policy from here, so there is one writer of it.
+    if sys.argv[1:] == ["headless-exports"]:
+        sys.stdout.write(headless_exports())
+        sys.exit(0)
+    sys.stderr.write("usage: fleet_door.py headless-exports\n")
+    sys.exit(2)

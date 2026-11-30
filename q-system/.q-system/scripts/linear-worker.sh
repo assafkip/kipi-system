@@ -175,6 +175,11 @@ manual_issue_run_bills_plan() {  # manual_issue_run_bills_plan <args...>
   return 1
 }
 if manual_issue_run_bills_plan "$@"; then export KIPI_FLEET_API_KEYS=0; fi
+# ASK-6059: the worker's plan path below runs `env -u ANTHROPIC_API_KEY claude`, past
+# fleet-claude.sh, so the claude.ai connectors switch is applied here too, from the
+# same owner (fleet_door.py). 57 of 57 worker runs (7d to 2026-11-30) loaded all 11
+# claude.ai connectors and none called one.
+eval "$(python3 "$SCRIPT_DIR/fleet_door.py" headless-exports)"
 fleet_keyed() { [ "${KIPI_FLEET_API_KEYS:-1}" != "0" ]; }
 if fleet_keyed; then
   FLEET_CLAUDE="${KIPI_FLEET_CLAUDE:-$SCRIPT_DIR/fleet-claude.sh}"
