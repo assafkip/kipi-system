@@ -61,7 +61,7 @@ SCOPED = {
     # live in rule-scope-witnesses.json and are checked below.
     "folder-structure.md": (
         "RULE-2026-11-30-SCOPE-FOLDER",
-        {"CLAUDE.md", ".claude/**/*", "plugins/**/*", "q-system/*", "q-system/.q-system/**",
+        {"CLAUDE.md", ".claude/**/*", "plugins/**/*", "q-system/*.md", "q-system/.q-system/**",
          "q-system/output/prd-*"},
     ),
     "voice-loop-anywhere.md": ("RULE-2026-11-30-SCOPE-VOICELOOP", {"**/marketing/**/*.md"}),
