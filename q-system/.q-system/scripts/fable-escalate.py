@@ -63,6 +63,11 @@ import time
 
 # The triage model. Verified reachable 2026-08-02 (`FABLE_OK`, 5.35s).
 FABLE_MODEL = "claude-fable-5"
+# ASK-6017: the triage call reads one packet on stdin and calls no tool. Without
+# a strict empty MCP config, every call opened with ~34k chars of deferred MCP
+# tool names and instructions (109 runs in 7 days, measured 2026-11-30). Same
+# literal as fleet_load.STRICT_EMPTY, the config linear-worker.sh passes.
+NO_MCP_CONFIG = '{"mcpServers":{}}'
 
 DEFAULT_TIMEOUT = 45        # seconds; the hook runner's own default is 60
 DEFAULT_CAP = 2             # escalations per actor per session, then the human
@@ -346,7 +351,9 @@ def call_fable(packet, timeout):
     started = time.time()
     try:
         proc = fleet_door.run_for_caller(
-            [command, "-p", "--model", FABLE_MODEL], actor=DOOR_ACTOR,
+            [command, "-p", "--model", FABLE_MODEL,
+             "--strict-mcp-config", "--mcp-config", NO_MCP_CONFIG],
+            actor=DOOR_ACTOR,
             input=packet, capture_output=True, text=True, env=env, cwd=workdir,
             timeout=timeout)
     except subprocess.TimeoutExpired:
