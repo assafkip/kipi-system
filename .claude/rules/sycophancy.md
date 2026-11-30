@@ -6,7 +6,8 @@ paths:
 ---
 
 Rule-ID: RULE-2026-11-30-SCOPE-SYCO
-Enforced by: q-system/.q-system/tests/test_rule_path_scope.py
+Enforced by: ~/projects/kipi-system/q-system/.q-system/tests/test_rule_path_scope.py
+That is the skeleton's own test, `q-system/.q-system/tests/test_rule_path_scope.py`, named by absolute path so an instance whose q-system lags its rules still finds it.
 
 # Sycophancy (ENFORCED by wired scripts)
 

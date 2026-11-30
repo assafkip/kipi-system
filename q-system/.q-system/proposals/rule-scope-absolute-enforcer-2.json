@@ -1,0 +1,35 @@
+{
+ "schema_version": 1,
+ "slug": "rule-scope-absolute-enforcer-2",
+ "reason": "ASK-6057: name the enforcer of the four 2026-11-30 scope rules by absolute path, as #835 did. Apply with: bash q-system/.q-system/scripts/apply-claude-changes.sh q-system/.q-system/proposals/rule-scope-absolute-enforcer-2.json --root <tree>",
+ "edits": [
+  {
+   "file": ".claude/rules/folder-structure.md",
+   "op": "replace",
+   "anchor": "Rule-ID: RULE-2026-11-30-SCOPE-FOLDER\nEnforced by: q-system/.q-system/tests/test_rule_path_scope.py\n",
+   "insert": "Rule-ID: RULE-2026-11-30-SCOPE-FOLDER\nEnforced by: ~/projects/kipi-system/q-system/.q-system/tests/test_rule_path_scope.py\nThat is the skeleton's own test, `q-system/.q-system/tests/test_rule_path_scope.py`, named by absolute path so an instance whose q-system lags its rules still finds it.\n",
+   "reason": "ASK-6057 follow-up to #960: same absolute-enforcer shape as ASK-5377 (#835); a tree-relative enforcer lags in instances and rule_gate then makes the rule always-on."
+  },
+  {
+   "file": ".claude/rules/morning-pipeline.md",
+   "op": "replace",
+   "anchor": "Rule-ID: RULE-2026-11-30-SCOPE-MORNING\nEnforced by: q-system/.q-system/tests/test_rule_path_scope.py\n",
+   "insert": "Rule-ID: RULE-2026-11-30-SCOPE-MORNING\nEnforced by: ~/projects/kipi-system/q-system/.q-system/tests/test_rule_path_scope.py\nThat is the skeleton's own test, `q-system/.q-system/tests/test_rule_path_scope.py`, named by absolute path so an instance whose q-system lags its rules still finds it.\n",
+   "reason": "ASK-6057 follow-up to #960: same absolute-enforcer shape as ASK-5377 (#835); a tree-relative enforcer lags in instances and rule_gate then makes the rule always-on."
+  },
+  {
+   "file": ".claude/rules/sycophancy.md",
+   "op": "replace",
+   "anchor": "Rule-ID: RULE-2026-11-30-SCOPE-SYCO\nEnforced by: q-system/.q-system/tests/test_rule_path_scope.py\n",
+   "insert": "Rule-ID: RULE-2026-11-30-SCOPE-SYCO\nEnforced by: ~/projects/kipi-system/q-system/.q-system/tests/test_rule_path_scope.py\nThat is the skeleton's own test, `q-system/.q-system/tests/test_rule_path_scope.py`, named by absolute path so an instance whose q-system lags its rules still finds it.\n",
+   "reason": "ASK-6057 follow-up to #960: same absolute-enforcer shape as ASK-5377 (#835); a tree-relative enforcer lags in instances and rule_gate then makes the rule always-on."
+  },
+  {
+   "file": ".claude/rules/voice-loop-anywhere.md",
+   "op": "replace",
+   "anchor": "Rule-ID: RULE-2026-11-30-SCOPE-VOICELOOP\nEnforced by: q-system/.q-system/tests/test_rule_path_scope.py\n",
+   "insert": "Rule-ID: RULE-2026-11-30-SCOPE-VOICELOOP\nEnforced by: ~/projects/kipi-system/q-system/.q-system/tests/test_rule_path_scope.py\nThat is the skeleton's own test, `q-system/.q-system/tests/test_rule_path_scope.py`, named by absolute path so an instance whose q-system lags its rules still finds it.\n",
+   "reason": "ASK-6057 follow-up to #960: same absolute-enforcer shape as ASK-5377 (#835); a tree-relative enforcer lags in instances and rule_gate then makes the rule always-on."
+  }
+ ]
+}

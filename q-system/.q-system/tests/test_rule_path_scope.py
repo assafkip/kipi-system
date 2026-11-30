@@ -130,7 +130,12 @@ def test_scoped_rules_name_this_enforcer():
         rule_id = entry[0]
         text = (RULES / name).read_text()
         assert f"Rule-ID: {rule_id}" in text, f"{name} lost its Rule-ID line"
-        assert "test_rule_path_scope.py" in text, f"{name} no longer names its enforcer"
+        # Absolute, not tree-relative (ASK-5377 #835, ASK-6057): an instance whose
+        # q-system lags its rules cannot resolve a relative enforcer, and rule_gate
+        # then strips the paths: preamble so the rule goes always-on. The substring
+        # check this replaces passed on the relative form.
+        assert re.search(r"^Enforced by: ~/projects/kipi-system/q-system/\.q-system/tests/test_rule_path_scope\.py",
+                         text, re.M), f"{name} must name its enforcer by absolute path"
 
 
 def _budget_audit():
