@@ -10,8 +10,10 @@ model call). A site is ROUTED when its spawn goes through a door that reaches
 claude_failover.run: fleet_door (its plan branches call it), fleet-claude.sh (its plan
 branch execs claude-failover.sh), claude-failover.sh, or claude_failover itself.
   .py  file level: the code (AST, not a comment) calls a door, and no subprocess/os call
-       spawns a literal `[claude, ..., -p]` argv. A file with one routed and one raw call
-       through a variable argv reads routed: that is this instrument's blind spot.
+       spawns a `[claude, ..., -p]` argv literal, the head a "claude" string or a name
+       bound to one (`CLAUDE = "claude"`, `os.environ.get(..., "claude")`). BLIND SPOT: a
+       file that calls a door AND spawns raw through an argv held in a variable
+       (`cmd = [...]; subprocess.run(cmd)`) reads routed.
   .sh  door tokens are replaced by a neutral word and call_sites.sh_calls must then see
        nothing. Two shapes the detector cannot see are checked here as well: a *CLAUDE*
        variable assigned a bare `claude` (the KIPI_FLEET_API_KEYS=0 fallback that every
@@ -73,7 +75,18 @@ def _is_door_call(node):
             and f.attr in _PY_DOOR_MODULES.get(f.value.id, ()))
 
 
-def _is_raw_spawn(node):
+def _claude_names(tree):
+    """Names bound to the binary: `CLAUDE = "claude"` or `os.environ.get(..., "claude")`,
+    this repo's own idiom (audhd-output-eval.py, skill-trigger-eval.py; round 1 minor)."""
+    def names_claude(v):
+        if isinstance(v, ast.Constant):
+            return str(v.value).endswith("claude")
+        return isinstance(v, ast.Call) and any(names_claude(a) for a in v.args)
+    return {t.id for n in ast.walk(tree) if isinstance(n, ast.Assign) and names_claude(n.value)
+            for t in n.targets if isinstance(t, ast.Name)}
+
+
+def _is_raw_spawn(node, claude_names=frozenset()):
     f = node.func
     if not (isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name)):
         return False
@@ -84,14 +97,16 @@ def _is_raw_spawn(node):
         return False
     head = argv.elts[0]
     flags = {e.value for e in argv.elts if isinstance(e, ast.Constant)}
-    return (isinstance(head, ast.Constant) and str(head.value).endswith("claude")
-            and bool(flags & {"-p", "--print"}))
+    is_claude = ((isinstance(head, ast.Constant) and str(head.value).endswith("claude"))
+                 or (isinstance(head, ast.Name) and head.id in claude_names))
+    return is_claude and bool(flags & {"-p", "--print"})
 
 
 def py_raw(text):
     tree = ast.parse(text)
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
-    if any(_is_raw_spawn(n) for n in calls):
+    names = _claude_names(tree)
+    if any(_is_raw_spawn(n, names) for n in calls):
         return True
     return not any(_is_door_call(n) for n in calls)
 
@@ -157,6 +172,8 @@ def test_census_sees_each_raw_shape_and_passes_each_door():
     assert not py_raw('import fleet_door\nfleet_door.run(["claude", "-p", x], actor="a")')
     assert not py_raw('claude_failover.run(["claude", "-p", x], caller="a")')
     assert py_raw('claude_failover.run(c, caller="a")\nsubprocess.run(["claude", "-p", x])')
+    assert py_raw('import fleet_door\nCLAUDE = os.environ.get("X", "claude")\n'
+                  'fleet_door.run([CLAUDE, "-p", x], actor="a")\nsubprocess.run([CLAUDE, "-p", x])')
     assert sh_raw('env -u ANTHROPIC_API_KEY claude -p "$p"')
     assert sh_raw('  FLEET_CLAUDE="env -u ANTHROPIC_API_KEY claude"')
     assert sh_raw('exec env -u ANTHROPIC_API_KEY "${KIPI_CLAUDE_BIN:-claude}" "$@"')

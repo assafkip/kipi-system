@@ -44,6 +44,10 @@ if [ "${KIPI_FLEET_API_KEYS:-1}" = "0" ]; then
   echo "fleet-claude: KIPI_FLEET_API_KEYS=0 -- this run bills the PLAN, not the API credit" >&2
   # The plan is a LOGIN, so a limit on one is answered by the other (RULE-2026-11-30-S,
   # ASK-6053); claude_failover strips the key, the same as the `env -u` this replaced.
+  # Missing helper: refuse by name, the same rule as the key helper below.
+  [ -f "$HERE/claude_failover.py" ] || {
+    echo "fleet-claude: $HERE/claude_failover.py is missing; refusing to run without the login failover" >&2
+    exit 4; }
   exec python3 "$HERE/claude_failover.py" --caller "${KIPI_AGENT:-unknown}" \
     -- "${KIPI_CLAUDE_BIN:-claude}" "$@"
 fi
