@@ -81,3 +81,27 @@ def test_proposal_is_additive_and_scoped_to_the_sana_agent():
     preamble = [e for e in p["edits"] if "Rule-ID:" in e["insert"]]
     assert preamble and "RULE-2026-11-13-LEAN" in preamble[0]["insert"]
     assert "test_sana_agent_startup.py" in preamble[0]["insert"]
+
+
+# ASK-6056: omitClaudeMd. The 2026-11-13 decision kept the CLAUDE.md files; the
+# founder-approved token cut (RULE-2026-11-30-A) reversed it. The flag lives in the
+# decision file and the proposal is generated from it, so the two cannot drift the
+# way PR #792's numbers did.
+OMIT_PROPOSAL = QS / "proposals" / "sana-omit-claude-md.json"
+
+
+def test_omit_claude_md_proposal_matches_the_decision():
+    d = _decision()
+    assert d["omit_claude_md"] is True
+    assert d["omit_claude_md_why"].strip(), "the reversal says why"
+    assert "omitClaudeMd" not in d["not_cut"], "a choice is cut or not_cut, never both"
+    edits = json.loads(OMIT_PROPOSAL.read_text())["edits"]
+    assert [e["insert"] for e in edits] == ["omitClaudeMd: true\n"]
+
+
+def test_omit_claude_md_proposal_is_additive_frontmatter_on_sana_only():
+    edits = json.loads(OMIT_PROPOSAL.read_text())["edits"]
+    assert {e["file"] for e in edits} == {".claude/agents/sana.md"}
+    assert {e["op"] for e in edits} == {"insert_after"}
+    # Anchored on a frontmatter key: the CLI reads omitClaudeMd from frontmatter only.
+    assert edits[0]["anchor"] == "memory: user\n"
