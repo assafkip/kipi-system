@@ -2,7 +2,7 @@
 """Cross-model escalation: when Opus is stuck, Fable triages (ASK-311).
 
 Pairs with `.claude/rules/fable-escalation.md`. This script is the ONLY caller
-of `claude -p --model claude-fable-5` in the fleet, and the only writer of the
+of `claude -p --model claude-fable-5-2` in the fleet, and the only writer of the
 escalation ledger. Two callers:
 
   token-guard.py  — automatic, on a Tier-A stuck BLOCK (see WHY SYNCHRONOUS)
@@ -61,8 +61,10 @@ import subprocess
 import sys
 import time
 
-# The triage model. Verified reachable 2026-08-02 (`FABLE_OK`, 5.35s).
-FABLE_MODEL = "claude-fable-5"
+# The triage model. ASK-6025: 5-2 over 5, replayed 2026-11-30 on 2 ledger packets
+# rebuilt byte-exact, in the argv below: four sections held on both, $0.39-0.40
+# vs $0.50 per call at equal tokens. With tools on, 5-2 called tools (3-4 turns).
+FABLE_MODEL = "claude-fable-5-2"
 # ASK-6017: the triage call reads one packet on stdin and calls no tool. Without
 # a strict empty MCP config, every call opened with ~34k chars of deferred MCP
 # tool names and instructions (109 runs in 7 days, measured 2026-11-30). Same

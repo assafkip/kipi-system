@@ -589,7 +589,8 @@ def test_child_gets_no_session_continuation(actor, env, tmp_path):
     joined = " ".join(argv)
     for forbidden in ("--resume", "--continue", "-c", "--session-id", actor):
         assert forbidden not in argv, f"{forbidden} leaked into the child argv"
-    assert "--model" in argv and "claude-fable-5" in argv
+    # Pinned to the literal, not FABLE_MODEL: a revert to claude-fable-5 must go red (ASK-6025).
+    assert argv[argv.index("--model") + 1] == "claude-fable-5-2"
     assert payload["transcript_path"] not in joined, (
         "the transcript PATH must never be handed to the child: a path is a "
         "capability, and a child that can open it is not a fresh session")
@@ -639,7 +640,7 @@ def test_child_sees_exactly_the_logged_packet(actor, env, tmp_path):
 
     c = settled_calls(env["_dump"])[0]
     # The fixed flags are the call's shape, not packet content (ASK-6017 added the MCP pair).
-    flags = ("-p", "--model", "claude-fable-5", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--tools")
+    flags = ("-p", "--model", "claude-fable-5-2", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--tools")
     seen = "".join(a for a in c["argv"] if a not in flags) + c["stdin"]
     # settled_rows, NOT ledger_rows: the stub records its call BEFORE
     # fable-escalate writes the row (the row is written after call_fable

@@ -683,7 +683,7 @@ FABLE_PENDING_MAX_SKEW_SECONDS = 60  # a ts ahead of us by more than this is not
 FABLE_PENDING_TS_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
 FABLE_BANNER = (
-    "--- FABLE TRIAGE (fresh session, claude-fable-5) ---\n%s\n"
+    "--- FABLE TRIAGE (fresh session, claude-fable-5-2) ---\n%s\n"
     "--- end triage. It is a proposal, not a measurement: run its REFUTE "
     "command before acting on it. ---")
 
