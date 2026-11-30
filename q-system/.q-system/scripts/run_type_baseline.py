@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import datetime
 import json
 import os
 import statistics
@@ -76,7 +77,7 @@ def classify(path: str, recs: list, meta: dict | None, root: str = DEFAULT_ROOT)
         t = (meta or {}).get("agentType", "?")
         return "subagent:" + ("sana" if t == "sana" else "Explore" if t == "Explore" else "other")
     ent = next((r.get("entrypoint") for r in recs if r.get("entrypoint")), "")
-    if ent == "cli":
+    if ent in ("cli", "claude-desktop"):  # desktop app = a human typing too (PR #951 review, F5)
         return "interactive"
     first = ""
     for r in recs:
@@ -101,7 +102,18 @@ def classify(path: str, recs: list, meta: dict | None, root: str = DEFAULT_ROOT)
     return "other-headless"
 
 
-def cost(recs: list):
+def _ts(r: dict):
+    """Epoch seconds of a record's own timestamp, or None when absent or unparseable."""
+    v = r.get("timestamp")
+    if not isinstance(v, str):
+        return None
+    try:
+        return datetime.datetime.fromisoformat(v.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def cost(recs: list, cut: float | None = None):
     """(requests, tokens by model, usd by model, usd by component, unpriced requests).
 
     `requests` counts API calls (synthetic stand-ins excluded, matching the prototype's
@@ -115,6 +127,13 @@ def cost(recs: list):
     synth: set = set()
     for r in recs:
         if r.get("type") != "assistant" or r.get("isApiErrorMessage"):
+            continue
+        # Window by the request's own timestamp, not the file's mtime: a resumed session
+        # carries weeks of old spend in one recently touched file (PR #951 review, F1:
+        # $189.99 counted vs $1.32 in-window). A record with no timestamp is kept, since
+        # the mtime prefilter in collect() already vouches for the file.
+        t = _ts(r)
+        if cut is not None and t is not None and t < cut:
             continue
         m = r.get("message") or {}
         if not m.get("id") or not isinstance(m.get("usage"), dict):
@@ -160,14 +179,25 @@ def cost(recs: list):
     return len(best), dict(tok), dict(usd), dict(comp), unpriced
 
 
-def build_row(f: str, root: str = DEFAULT_ROOT):
+def build_row(f: str, root: str = DEFAULT_ROOT, cut: float | None = None):
     """One transcript -> one row, or None when it holds no assistant request at all."""
+    recs, bad = [], 0
     try:
         with open(f) as fh:
-            recs = [json.loads(line) for line in fh if line.strip()]
-    except (OSError, ValueError) as e:
+            for line in fh:
+                if not line.strip():
+                    continue
+                try:
+                    recs.append(json.loads(line))
+                except ValueError:
+                    # A read racing an append leaves a half line; dropping the whole run for
+                    # it lost $0.73 of a valid file (PR #951 review, F3). Skip the line, say so.
+                    bad += 1
+    except OSError as e:
         print("UNREADABLE", f, e, file=sys.stderr)
         return None
+    if bad:
+        print("SKIPPED-LINES", bad, f, file=sys.stderr)
     meta = None
     mp = f[:-6] + ".meta.json"
     if os.path.exists(mp):
@@ -176,14 +206,14 @@ def build_row(f: str, root: str = DEFAULT_ROOT):
                 meta = json.load(fh)
         except (OSError, ValueError):
             meta = None
-    reqs, tok, usd, comp, unpriced = cost(recs)
+    reqs, tok, usd, comp, unpriced = cost(recs, cut)
     if reqs == 0 and unpriced == 0:
         return None
     return {
         "file": f, "class": classify(f, recs, meta, root), "requests": reqs, "tokens": tok, "usd": usd,
         "comp": comp, "unpriced_requests": unpriced,
         "context_first": rt.report([f]).get("context_first"), "parts": sc.parts(recs),
-        "mtime": os.path.getmtime(f), "meta_model": (meta or {}).get("model"),
+        "mtime": os.path.getmtime(f), "skipped_lines": bad, "meta_model": (meta or {}).get("model"),
     }
 
 
@@ -197,7 +227,7 @@ def collect(root: str, since_days: float, only_class: str | None = None) -> list
             f = os.path.join(dirpath, nm)
             if os.path.getmtime(f) < cut:
                 continue
-            row = build_row(f, root)
+            row = build_row(f, root, cut)
             if row is None or (only_class and row["class"] != only_class):
                 continue
             rows.append(row)
@@ -288,7 +318,7 @@ def parts_table(rows: list, days: float) -> str:
 
 def main(argv: list | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--since", type=float, default=7, help="days back by file mtime (default 7)")
+    ap.add_argument("--since", type=float, default=7, help="days back by request timestamp (default 7)")
     ap.add_argument("--out", help="write one JSON row per transcript to this path")
     ap.add_argument("--class", dest="cls", help="keep only this run type")
     ap.add_argument("--table", action="store_true", help="print the run-type table")
@@ -301,6 +331,10 @@ def main(argv: list | None = None) -> int:
             for r in rows:
                 fh.write(json.dumps(r) + "\n")
     print(f"rows {len(rows)} since {a.since:g}d", file=sys.stderr)
+    if not rows:
+        # A mistyped --root/--class must not print a pasteable "$0.00/day" (F4; run_tokens refuses too).
+        print("no rows: empty, wrong --root or wrong --class", file=sys.stderr)
+        return 1
     if a.table or not a.parts:
         print(run_type_table(rows, a.since))
     if a.parts:

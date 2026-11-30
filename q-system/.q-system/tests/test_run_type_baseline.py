@@ -13,6 +13,7 @@ Hand-computed answers (not taken from the code under test):
   sonnet-5-5 request: in 10*$2 + out 1000*$10 + read 100000*$0.1
             + 5m write 600*$2*1.25 + 1h write 400*$2*2 = 23120 / 1e6 = 0.02312
 """
+import json
 import os
 import shutil
 import sys
@@ -87,9 +88,18 @@ def _copy_fixture(tmp_path):
     root = tmp_path / "projects"
     shutil.copytree(FIX, root)
     now = time.time()
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(now))
     for d, _, ns in os.walk(root):
         for n in ns:
-            os.utime(os.path.join(d, n), (now, now))
+            fp = os.path.join(d, n)
+            # The window is by request timestamp now, so the copies must be dated now too:
+            # the recorded fixtures age out of any fixed --since otherwise.
+            rs = [json.loads(line) for line in open(fp)]
+            for r in rs:
+                if "timestamp" in r:
+                    r["timestamp"] = stamp
+            open(fp, "w").write("".join(json.dumps(r) + "\n" for r in rs))
+            os.utime(fp, (now, now))
     return str(root)
 
 
@@ -101,8 +111,9 @@ def test_cli_table_flags_unpriced_and_filters_by_class(tmp_path, capsys):
     assert "UNPRICED requests (model not in the price table, counted at $0 and flagged): 1" in text
     assert "120618" in text
     assert len(out.read_text().strip().splitlines()) == 2
-    assert b.main(["--root", root, "--since", "1", "--class", "pr-reviewer", "--table"]) == 0
-    assert "UNPRICED requests (model not in the price table, counted at $0 and flagged): 0" in capsys.readouterr().out
+    # the filter excludes every row here, and an empty result is refused (rc 1), not printed as $0
+    assert b.main(["--root", root, "--since", "1", "--class", "pr-reviewer", "--table"]) == 1
+    assert "UNPRICED requests" not in capsys.readouterr().out
 
 
 def test_cli_parts_table_prints_buckets(tmp_path, capsys):
@@ -110,3 +121,71 @@ def test_cli_parts_table_prints_buckets(tmp_path, capsys):
     assert b.main(["--root", root, "--since", "1", "--parts"]) == 0
     text = capsys.readouterr().out
     assert "F_builtin_tools" in text and "fixed_system.prompt" in text
+
+
+def _fixture_at(tmp_path, days_ago, name="s.jsonl"):
+    """Fixture copy with every record timestamp moved to `days_ago`, mtime left at now."""
+    import datetime
+    import json
+    when = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days_ago)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    d = tmp_path / "projects" / "-Users-x-proj"
+    d.mkdir(parents=True, exist_ok=True)
+    f = d / name
+    with open(INTERACTIVE) as src, open(f, "w") as out:
+        for line in src:
+            r = json.loads(line)
+            if "timestamp" in r:
+                r["timestamp"] = when
+            out.write(json.dumps(r) + "\n")
+    return str(tmp_path / "projects"), str(f)
+
+
+def test_window_is_by_request_timestamp_not_file_mtime(tmp_path):
+    # PR #951 F1: a 61-day-old request in a file touched now was priced inside a 7-day window.
+    root, _ = _fixture_at(tmp_path, 61)
+    assert b.collect(root, 7) == []  # the only requests are 61 days old: nothing in window
+    root2, _ = _fixture_at(tmp_path / "new", 1)
+    rows = b.collect(root2, 7)
+    assert len(rows) == 1 and rows[0]["requests"] == 2
+
+
+def test_window_keeps_in_window_requests_of_a_mixed_file(tmp_path):
+    import datetime
+    import json
+    root, f = _fixture_at(tmp_path, 1)
+    recs = [json.loads(line) for line in open(f)]
+    old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    for r in recs:  # push the opus request (3 records, one id) out of the window
+        if r.get("type") == "assistant" and "opus" in r["message"].get("model", ""):
+            r["timestamp"] = old
+    open(f, "w").write("".join(json.dumps(r) + "\n" for r in recs))
+    row = b.collect(root, 7)[0]
+    assert row["requests"] == 1
+    assert "claude-opus-5-5" not in row["usd"]
+    assert row["usd"]["claude-sonnet-5-5"] == pytest.approx(0.02312, abs=1e-9)
+
+
+def test_half_written_last_line_keeps_the_run(tmp_path, capsys):
+    root, f = _fixture_at(tmp_path, 1)
+    with open(f, "a") as fh:
+        fh.write('{"type":"assistant","message":{"id":"msg_x","model":"claude-opus-5-5","usa')
+    row = b.build_row(f, root)
+    assert row["requests"] == 2 and row["skipped_lines"] == 1
+    assert "SKIPPED-LINES" in capsys.readouterr().err
+
+
+def test_zero_rows_exits_nonzero(tmp_path, capsys):
+    assert b.main(["--root", str(tmp_path / "nope"), "--since", "7", "--table"]) == 1
+    root = _copy_fixture(tmp_path)
+    assert b.main(["--root", root, "--since", "1", "--class", "pr-reviewr", "--table"]) == 1
+
+
+def test_claude_desktop_entrypoint_is_interactive(tmp_path):
+    import json
+    root, f = _fixture_at(tmp_path, 1)
+    recs = [json.loads(line) for line in open(f)]
+    for r in recs:
+        if "entrypoint" in r:
+            r["entrypoint"] = "claude-desktop"
+    open(f, "w").write("".join(json.dumps(r) + "\n" for r in recs))
+    assert b.build_row(f, root)["class"] == "interactive"
