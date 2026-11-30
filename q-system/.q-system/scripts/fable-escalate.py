@@ -352,7 +352,10 @@ def call_fable(packet, timeout):
     try:
         proc = fleet_door.run_for_caller(
             [command, "-p", "--model", FABLE_MODEL,
-             "--strict-mcp-config", "--mcp-config", NO_MCP_CONFIG],
+             "--strict-mcp-config", "--mcp-config", NO_MCP_CONFIG,
+             # No built-in tools either (ASK-6018): the child reads a text packet and
+             # makes zero tool calls, and each schema is re-sent on every request.
+             "--tools", ""],
             actor=DOOR_ACTOR,
             input=packet, capture_output=True, text=True, env=env, cwd=workdir,
             timeout=timeout)
