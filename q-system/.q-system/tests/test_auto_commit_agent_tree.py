@@ -86,23 +86,6 @@ def test_an_agent_branch_in_the_main_checkout_gets_zero_commits(tmp_path):
     assert before == after, run.stdout
 
 
-def test_any_tree_under_a_wt_dir_gets_zero_commits(tmp_path):
-    """~/projects/.wt/ holds agent issue trees whatever the branch is called."""
-    wt = _linked_tree(tmp_path, ".wt/kipi-scratch", "fix/something")
-    before, after, run = _dirty_and_fire(wt)
-    assert before == after, run.stdout
-    assert "linked worktree" in run.stdout, run.stdout
-
-
-def test_an_agent_tool_worktree_on_any_branch_gets_zero_commits(tmp_path):
-    """Agent-tool trees sit in <repo>/.claude/worktrees/agent-*, with no sana/ prefix
-    (measured 2026-11-30: ask-5802-rework, ask-5802-partial-opus-2026-11-27)."""
-    wt = _linked_tree(tmp_path, "main/.claude/worktrees/agent-abc", "ask-5802-rework")
-    before, after, run = _dirty_and_fire(wt)
-    assert before == after, run.stdout
-    assert "linked worktree" in run.stdout, run.stdout
-
-
 def test_control_a_main_checkout_under_a_claude_worktrees_path_still_commits(tmp_path):
     """Only a LINKED tree there is an agent's; a main checkout on any branch commits."""
     main = _main_repo(tmp_path / "x" / ".claude" / "worktrees" / "repo")
@@ -111,14 +94,39 @@ def test_control_a_main_checkout_under_a_claude_worktrees_path_still_commits(tmp
     assert before != after, run.stdout
 
 
-def test_a_linked_tree_at_an_arbitrary_path_on_any_branch_gets_zero_commits(tmp_path):
+@pytest.mark.parametrize("wt_rel,branch", [
+    ("x", "side"),                                           # arbitrary path
+    (".wt/kipi-scratch", "fix/something"),                   # round 1 scene
+    ("main/.claude/worktrees/agent-abc", "ask-5802-rework"),  # round 2 scene
+])
+def test_a_linked_tree_on_any_path_and_branch_gets_zero_commits(tmp_path, wt_rel, branch):
     """The general rule (PR #957 review, sp-53a960ed): a path list kept missing live
     trees (~/.local/state/kipi/wt/*, ~/projects/kipi-wt-*, scratchpad trees). Every
-    linked worktree is held, whatever its path or branch."""
-    wt = _linked_tree(tmp_path, "x", "side")
+    linked worktree is held. The code reads no path, so these rows are the earlier
+    rounds' scenes kept as cases of one rule, not independent checks."""
+    wt = _linked_tree(tmp_path, wt_rel, branch)
     before, after, run = _dirty_and_fire(wt)
     assert before == after, f"the hook committed into a linked worktree:\n{run.stdout}"
     assert "linked worktree" in run.stdout, run.stdout
+
+
+def test_a_held_tree_gets_zero_writes_not_even_a_claude_restore(tmp_path):
+    """PR #957 review round 2 (minor): the .claude/ loss hold restored and unstaged an
+    agent's own `git rm .claude/rules/keep.md` inside a held tree."""
+    main = _main_repo(tmp_path / "main")
+    (main / ".claude" / "rules").mkdir(parents=True)
+    (main / ".claude" / "rules" / "keep.md").write_text("rule one\n")
+    _git(main, "add", "-A")
+    _git(main, "commit", "-q", "-m", "rules")
+    wt = tmp_path / "wt"
+    assert _git(main, "worktree", "add", "-q", "-b", "sana/ask-9", str(wt)).returncode == 0
+    assert _git(wt, "rm", "-q", ".claude/rules/keep.md").returncode == 0
+    before = _git(wt, "status", "--porcelain").stdout
+    run = subprocess.run([sys.executable, HOOK], capture_output=True, text=True,
+                         cwd=wt, env=dict(os.environ, CLAUDE_PROJECT_DIR=str(wt)))
+    assert not (wt / ".claude" / "rules" / "keep.md").exists(), run.stdout
+    assert _git(wt, "status", "--porcelain").stdout == before, run.stdout
+    assert "restored" not in run.stdout, run.stdout
 
 
 def test_control_the_main_checkout_on_a_plain_branch_still_commits(tmp_path):

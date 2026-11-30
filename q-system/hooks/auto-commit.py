@@ -1569,7 +1569,14 @@ def _commit_main():
     clear_refusal_markers()
     # The claude-loss hold runs AFTER the shrink check, like the skeleton hold, so a held
     # rule-file deletion is still seen by the shrink detector (ASK-4386).
-    groups = hold_claude_losses(hold_agent_tree(hold_skeleton_default_branch(groups)))
+    groups = hold_skeleton_default_branch(groups)
+    # A HELD TREE GETS ZERO WRITES (PR #957 review round 2, minor). hold_claude_losses
+    # re-reads `git diff HEAD` on its own, so in an agent's tree it restored and
+    # unstaged the agent's own `git rm .claude/...`. The agent owns that tree.
+    if agent_tree() is not None:
+        groups = hold_agent_tree(groups)
+    else:
+        groups = hold_claude_losses(groups)
 
     if not groups:
         clear_commit_refusal_marker()
