@@ -181,7 +181,15 @@ if fleet_keyed; then
   [ -x "$FLEET_CLAUDE" ] || FLEET_CLAUDE="bash $SCRIPT_DIR/fleet-claude.sh"
 else
   echo "linear-worker: KIPI_FLEET_API_KEYS=0 -- claude runs bill the PLAN, not the API credit" >&2
-  FLEET_CLAUDE="env -u ANTHROPIC_API_KEY claude"
+  # The plan is a LOGIN: a limit on one is answered by the other (RULE-2026-11-30-S,
+  # ASK-6053). Raw only when the helper is not beside this file, which is a test
+  # skeleton that copied this script alone; said on stderr so it is never silent.
+  if [ -f "$SCRIPT_DIR/claude_failover.py" ]; then
+    FLEET_CLAUDE="bash $SCRIPT_DIR/claude-failover.sh --caller linear-worker -- claude"
+  else
+    echo "linear-worker: claude_failover.py missing beside this script -- no login failover" >&2
+    FLEET_CLAUDE="env -u ANTHROPIC_API_KEY claude"
+  fi
 fi
 # The stand-in's model is the routing table's second-runner row (ASK-4013). If the
 # read fails the string carries no --model and the run inherits ANTHROPIC_MODEL.

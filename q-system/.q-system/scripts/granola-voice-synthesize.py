@@ -30,6 +30,8 @@ import re
 import subprocess
 import sys
 import os
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import claude_failover  # noqa: E402  (ASK-6053: a limit on one login runs on the other)
 
 def _routed_model(job="on-demand"):
     """The routing table's model (ASK-4013). PR #664 round 4, minor: an empty
@@ -62,8 +64,8 @@ def run_claude(full_prompt):
            "Output ONLY a raw JSON array. No markdown fences, no prose."]
     if MODEL:
         cmd += ["--model", MODEL]
-    r = subprocess.run(cmd, input=full_prompt, capture_output=True, text=True,
-                       env=_subscription_env())
+    r = claude_failover.run(cmd, input=full_prompt, capture_output=True, text=True,
+                            env=_subscription_env(), caller="granola-voice-synthesize")
     if r.returncode != 0:
         sys.exit(f"claude -p failed (exit {r.returncode}):\n{r.stderr[:2000]}")
     out = r.stdout.strip()
