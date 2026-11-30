@@ -147,6 +147,23 @@ class TestOpenLoops(_HookCase):
                            text=True, env=env, cwd=str(self.root), timeout=60)
         self.assertIn("LOOP-MARKER-5120", r.stdout)
 
+    def test_fail_open_leaves_a_visible_record(self):
+        # The hook wires 2>/dev/null; a lagging instance without run_type.py reverted
+        # the cut with no trace (PR #953 review). The record is a file under TMPDIR.
+        import os
+        import subprocess
+        (self.sdir / "run_type.py").unlink()
+        tmp = self.root / "tmpdir"
+        tmp.mkdir()
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_", "KIPI_"))}
+        env.update(FLEET, CLAUDE_PROJECT_DIR=str(self.root), HOME=str(self.root), TMPDIR=str(tmp))
+        r = subprocess.run([sys.executable, str(self.hook)], capture_output=True, text=True,
+                           env=env, cwd=str(self.root), timeout=60)
+        self.assertIn("LOOP-MARKER-5120", r.stdout, "fail-open must inject as before")
+        log = tmp / "kipi-run-type-failopen.log"
+        self.assertTrue(log.exists(), "fail-open left no record")
+        self.assertIn("fleet-job cut OFF", log.read_text())
+
 
 if __name__ == "__main__":
     unittest.main()

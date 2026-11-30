@@ -4,11 +4,13 @@
 Why this exists: deferred / half-baked / waiting-on-external items left as prose
 in a ledger get forgotten. This reads the explicit registry
 (q-system/memory/open-loops.json) plus any genuinely-deferred prd-os findings and
-re-surfaces them EVERY SessionStart via additionalContext, so doing nothing keeps
-them in view instead of letting them rot. The agent relays them to the founder.
+re-surfaces them at every SessionStart of a founder or non-fleet session via
+additionalContext, so doing nothing keeps them in view instead of letting them rot.
+The agent relays them to the founder. A fleet job (headless AND KIPI_AGENT set, see
+run_type.py) gets nothing in hook mode (ASK-6020); `--report` is never cut.
 
 Two modes:
-  - hook mode (no args): emit {"hookSpecificOutput": {...additionalContext...}} for SessionStart.
+  - hook mode (no args): unless a fleet job, emit {"hookSpecificOutput": {...additionalContext...}} for SessionStart.
   - `--report`:  print a plain checklist for a human to read on demand.
 
 Discipline this enforces: a parked item is an entry in open-loops.json, never a
@@ -196,7 +198,16 @@ def _fleet_job_skips(hook):
         spec.loader.exec_module(mod)
         return mod.skip_injection(hook)
     except Exception as exc:
-        sys.stderr.write(f"open-loops: run_type unavailable, fleet-job cut OFF: {exc!r}\n")
+        # The hook wires 2>/dev/null, so stderr alone is invisible: a lagging instance
+        # reverted the whole cut with no record (PR #953 review). One line in a file.
+        msg = f"open-loops: run_type unavailable, fleet-job cut OFF: {exc!r}"
+        sys.stderr.write(msg + "\n")
+        try:
+            import tempfile
+            with open(os.path.join(tempfile.gettempdir(), "kipi-run-type-failopen.log"), "a") as fh:
+                fh.write(msg + "\n")
+        except Exception:
+            pass
         return False
 
 

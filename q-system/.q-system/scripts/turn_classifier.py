@@ -31,6 +31,7 @@ Classes:
 """
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
@@ -177,7 +178,14 @@ def _run_type():
             spec.loader.exec_module(mod)
             _RUN_TYPE = mod
         except Exception as exc:
-            sys.stderr.write(f"turn_classifier: run_type unavailable, fleet-job cut OFF: {exc!r}\n")
+            msg = f"turn_classifier: run_type unavailable, fleet-job cut OFF: {exc!r}"
+            sys.stderr.write(msg + "\n")
+            try:  # hooks run 2>/dev/null; keep one visible record (PR #953 review)
+                import tempfile
+                with open(os.path.join(tempfile.gettempdir(), "kipi-run-type-failopen.log"), "a") as fh:
+                    fh.write(msg + "\n")
+            except Exception:
+                pass
             _RUN_TYPE = False
     return _RUN_TYPE
 
