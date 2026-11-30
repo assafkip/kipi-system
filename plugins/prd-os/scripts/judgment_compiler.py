@@ -2255,7 +2255,16 @@ def _judge_argv(model: str) -> list[str]:
     # which is a permission ALLOWLIST and does not remove availability -- the
     # judge kept its tools and the paired test asserted the wrong flag, so the
     # test encoded the bug instead of catching it (Codex, PR #103 round 1).
-    return ["claude", "-p", "--model", model, "--tools", ""]
+    #
+    # ASK-6022: `--tools ""` does NOT stop MCP. claude.ai connectors arrive from
+    # the login and were sent in full on every judge run: first request 763,955
+    # tokens measured 2026-11-30 (583k mean over 64 transcripts in the chief
+    # worktrees/learned-to-fleet project dir; this judge is what runs there).
+    # The judge calls no MCP tool and no skill, so strict MCP with an empty
+    # config and no slash commands cut the same call to 40,942.
+    return ["claude", "-p", "--model", model, "--tools", "",
+            "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+            "--disable-slash-commands"]
 
 
 # --- The judge's view of the world: ONE constructor -------------------------

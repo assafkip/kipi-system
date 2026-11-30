@@ -2058,6 +2058,21 @@ class TestJudgeRunnerClosesTheProductionGap:
         assert argv[argv.index("--tools") + 1] == "", (
             f"tools must be disabled: {argv}")
 
+    def test_the_judge_loads_no_mcp_schema_and_no_skill_listing(self):
+        """ASK-6022. `--tools ""` removes built-in tools only. Measured
+        2026-11-30: with it alone the judge's first request was 763,955 tokens
+        (claude.ai connectors arrive from the login: Era Context 722k chars,
+        Notion 249k, Resend 329k...), 88 runs a week at about $13.6/day. The
+        judge calls no MCP tool and no skill, so both stay off: strict MCP with
+        an empty config, and no slash commands. Measured after: 40,942."""
+        jc = _load_module("jc_judge_lean", "judgment_compiler.py")
+        argv = jc._judge_argv("claude-opus-5")
+        assert "--strict-mcp-config" in argv, argv
+        assert "--mcp-config" in argv, argv
+        cfg = json.loads(argv[argv.index("--mcp-config") + 1])
+        assert cfg == {"mcpServers": {}}, cfg
+        assert "--disable-slash-commands" in argv, argv
+
     def test_malformed_output_retries_then_fails_loudly(
             self, judgment_repo, tmp_path, judge_stub):
         """Bounded retry (3, per the self-healing-retry contract) and then a
