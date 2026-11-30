@@ -4,7 +4,8 @@
 Shared by every UserPromptSubmit injector in this directory (voice-dna-loader.py,
 lessons-inject.py, knowledge-inject.py), so they agree. An instance-local hook can
 load it by path from the synced tree and must fail open when it is absent.
-Tests: test_turn_classifier.py. Stdlib only, no I/O.
+Tests: test_turn_classifier.py. Stdlib only. No I/O, except one appended line under
+~/.config/kipi when a fleet job finds run_type.py missing (_record_failopen).
 
 WHY (ASK-2511, 2026-10-06). Each injector had its own keyword trigger and none of
 them looked at the SHAPE of the turn. A background task-notification is a block of
@@ -189,10 +190,16 @@ def _run_type():
 
 
 def _record_failopen(msg: str) -> None:
-    """Append one line under ~/.local/state/kipi (job state). $TMPDIR is a scratch dir
-    the PR reviewer deletes at run end (round-2 review). O_NOFOLLOW: a planted
-    symlink is refused, not followed."""
-    d = Path(os.environ.get("KIPI_STATE_DIR") or Path.home() / ".local" / "state" / "kipi")
+    """Append one line to $KIPI_STATE_DIR/run-type-failopen.log, default ~/.config/kipi
+    like every other KIPI_STATE_DIR reader (round-3 review). Not $TMPDIR: the PR
+    reviewer deletes its TMPDIR at run end (round 2). O_NOFOLLOW: a planted symlink
+    is refused, not followed. Fleet-shaped env only, run_type's predicate inlined
+    because run_type is the missing piece: an interactive turn was never going to
+    be cut, and one line per founder turn grew the file with nothing to say (round 3)."""
+    if not ((os.environ.get("KIPI_AGENT") or "").strip()
+            and (os.environ.get("CLAUDE_CODE_ENTRYPOINT") or "").strip().startswith("sdk")):
+        return
+    d = Path(os.environ.get("KIPI_STATE_DIR") or Path.home() / ".config" / "kipi")
     d.mkdir(parents=True, exist_ok=True)
     fd = os.open(d / "run-type-failopen.log", os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o644)
     with os.fdopen(fd, "a") as fh:

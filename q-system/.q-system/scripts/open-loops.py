@@ -202,8 +202,15 @@ def _fleet_job_skips(hook):
         # reverted the whole cut with no record (PR #953 review). One line in a file.
         msg = f"open-loops: run_type unavailable, fleet-job cut OFF: {exc!r}"
         sys.stderr.write(msg + "\n")
+        # Fleet-shaped env only (run_type's predicate inlined, since run_type is what
+        # is missing): a non-fleet session was never cut, so it has nothing to record
+        # (round-3 review). ~/.config/kipi, like every other KIPI_STATE_DIR reader.
+        fleet = ((os.environ.get("KIPI_AGENT") or "").strip()
+                 and (os.environ.get("CLAUDE_CODE_ENTRYPOINT") or "").strip().startswith("sdk"))
         try:
-            d = Path(os.environ.get("KIPI_STATE_DIR") or Path.home() / ".local" / "state" / "kipi")
+            if not fleet:
+                return False
+            d = Path(os.environ.get("KIPI_STATE_DIR") or Path.home() / ".config" / "kipi")
             d.mkdir(parents=True, exist_ok=True)
             # State dir, not $TMPDIR: the PR reviewer deletes its TMPDIR at run end.
             # O_NOFOLLOW: a planted symlink is refused, not followed.
