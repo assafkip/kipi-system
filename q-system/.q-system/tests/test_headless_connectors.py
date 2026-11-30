@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import stat
 import subprocess
 import sys
@@ -69,12 +68,22 @@ class TestHeadlessDropsConnectors(Base):
         # door_env is what the key helper runs under; its child inherits it.
         self.assertEqual(fleet_door.door_env([self.fake], self.env).get(VAR), "false")
 
+    def _eval_before_plan_path(self, script, plan_line):
+        src = open(os.path.join(SCRIPTS, script)).read()
+        ev = src.find('python3 -I -S "$SCRIPT_DIR/fleet_door.py" headless-exports)"')
+        plan = src.find(plan_line)
+        self.assertGreater(plan, 0, "%s: plan path anchor moved; re-derive it" % script)
+        self.assertGreater(ev, 0, "%s lost the headless-exports eval" % script)
+        self.assertLess(ev, plan, "%s: the eval must run before the plan path" % script)
+        self.assertIn('eval "$_hx"', src[ev:plan])
+
     def test_worker_applies_the_switch_before_its_plan_path_is_chosen(self):
-        src = open(os.path.join(SCRIPTS, "linear-worker.sh")).read()
-        ev = src.find('eval "$(python3 "$SCRIPT_DIR/fleet_door.py" headless-exports)"')
-        plan = src.find('FLEET_CLAUDE="env -u ANTHROPIC_API_KEY claude"')
-        self.assertGreater(ev, 0, "linear-worker.sh lost the headless-exports eval")
-        self.assertLess(ev, plan, "the eval must run before the worker's plan path")
+        self._eval_before_plan_path("linear-worker.sh", 'FLEET_CLAUDE="env -u ANTHROPIC_API_KEY claude"')
+
+    def test_reviewer_applies_the_switch_before_its_plan_path_is_chosen(self):
+        # PR #959 review finding 1: kipi-dispatch.sh exports KIPI_FLEET_API_KEYS=0 on a
+        # plan-billing tick and launches pr-review-agent.sh directly, past every door.
+        self._eval_before_plan_path("pr-review-agent.sh", 'FLEET_CLAUDE="env -u ANTHROPIC_API_KEY claude"')
 
     def test_exports_line_is_what_the_shell_sites_eval(self):
         self.assertEqual(fleet_door.headless_exports(self.env), "export %s=false\n" % VAR)
@@ -84,6 +93,12 @@ class TestOptInAndCallerChoiceAreKept(Base):
     def test_opt_in_keeps_connectors_on_both_doors(self):
         self.assertEqual(self.door({fleet_door.CONNECTORS_OPT_IN: "1"}), "VAR=unset")
         self.assertEqual(self.shell({fleet_door.CONNECTORS_OPT_IN: "1"}), "VAR=unset")
+
+    def test_opt_in_wins_over_an_inherited_false_on_both_doors(self):
+        # PR #959 review finding 2: linear-worker.sh exports =false for its whole tree.
+        nested = {VAR: "false", fleet_door.CONNECTORS_OPT_IN: "1"}
+        self.assertEqual(self.door(nested), "VAR=unset")
+        self.assertEqual(self.shell(nested), "VAR=unset")
 
     def test_an_explicit_caller_value_is_not_overwritten(self):
         self.assertEqual(self.door({VAR: "true"}), "VAR=true")
@@ -103,8 +118,12 @@ class TestInteractiveKeepsConnectors(unittest.TestCase):
 
     def test_plain_environment_is_not_touched_by_import(self):
         # Importing the door (hooks do) must not change the importing process's env.
-        self.assertIsNone(re.search(r"os\.environ\[[^\]]*%s" % VAR, open(fleet_door.__file__).read()))
-
+        # PR #959 review finding 4: a source regex missed os.environ[CONNECTORS_VAR]; run it.
+        code = ("import os,sys; sys.path.insert(0, %r); b=dict(os.environ); import fleet_door; "
+                "print('SAME' if dict(os.environ)==b else 'CHANGED')" % SCRIPTS)
+        env = {k: v for k, v in os.environ.items() if k != VAR}
+        r = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+        self.assertEqual(r.stdout.strip(), "SAME", r.stderr)
 
 if __name__ == "__main__":
     unittest.main()

@@ -183,6 +183,8 @@ CLAUDE_MODEL="${CLAUDE_MODEL:-opus}"
 # KIPI_FLEET_API_KEYS=0 the call is the pre-ASK-4311 `env -u ANTHROPIC_API_KEY
 # claude` byte for byte, so it works in a test skeleton that copies this file
 # without the shim (rc=127 in 9 reviewer suites at c7650286 before this).
+# ASK-6059 (PR #959 review): the plan path below skips fleet-claude.sh; the connectors switch comes from fleet_door.py.
+_hx="$(python3 -I -S "$SCRIPT_DIR/fleet_door.py" headless-exports)" || echo "pr-review-agent: connectors policy NOT applied (fleet_door.py failed)" >&2; eval "$_hx"
 if [ "${KIPI_FLEET_API_KEYS:-1}" != "0" ]; then
   FLEET_CLAUDE="${KIPI_FLEET_CLAUDE:-$SCRIPT_DIR/fleet-claude.sh}"
   [ -x "$FLEET_CLAUDE" ] || FLEET_CLAUDE="bash $SCRIPT_DIR/fleet-claude.sh"

@@ -92,9 +92,15 @@ CONNECTORS_OPT_IN = "KIPI_CLAUDEAI_CONNECTORS"
 
 def headless_env(env=None):
     """`env` (a copy) with the claude.ai connectors off, unless the caller opted in or
-    already chose a value itself (an explicit caller choice is never overwritten)."""
+    already chose a value itself (an explicit caller choice is never overwritten).
+
+    The opt-in also clears an inherited "false": linear-worker.sh exports it for its
+    whole tree, so without this a nested job could never opt back in (PR #959 review)."""
     out = dict(os.environ if env is None else env)
-    if out.get(CONNECTORS_OPT_IN) != "1" and CONNECTORS_VAR not in out:
+    if out.get(CONNECTORS_OPT_IN) == "1":
+        if out.get(CONNECTORS_VAR) == "false":
+            del out[CONNECTORS_VAR]
+    elif CONNECTORS_VAR not in out:
         out[CONNECTORS_VAR] = "false"
     return out
 
@@ -332,8 +338,11 @@ def headless_exports(env=None):
     """Shell lines that apply headless_env() to a shell site's own environment."""
     src = os.environ if env is None else env
     out = headless_env(src)
-    return "".join("export %s=%s\n" % (k, out[k]) for k in (CONNECTORS_VAR,)
-                   if out.get(k) != src.get(k))
+    k = CONNECTORS_VAR
+    if out.get(k) == src.get(k):
+        return ""
+    # Only the module's own literal or a removal is ever emitted, never a caller value.
+    return "unset %s\n" % k if k not in out else "export %s=%s\n" % (k, out[k])
 
 
 if __name__ == "__main__":

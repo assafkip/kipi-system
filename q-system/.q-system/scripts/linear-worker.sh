@@ -179,7 +179,7 @@ if manual_issue_run_bills_plan "$@"; then export KIPI_FLEET_API_KEYS=0; fi
 # fleet-claude.sh, so the claude.ai connectors switch is applied here too, from the
 # same owner (fleet_door.py). 57 of 57 worker runs (7d to 2026-11-30) loaded all 11
 # claude.ai connectors and none called one.
-eval "$(python3 "$SCRIPT_DIR/fleet_door.py" headless-exports)"
+_hx="$(python3 -I -S "$SCRIPT_DIR/fleet_door.py" headless-exports)" || echo "linear-worker: connectors policy NOT applied (fleet_door.py failed)" >&2; eval "$_hx"
 fleet_keyed() { [ "${KIPI_FLEET_API_KEYS:-1}" != "0" ]; }
 if fleet_keyed; then
   FLEET_CLAUDE="${KIPI_FLEET_CLAUDE:-$SCRIPT_DIR/fleet-claude.sh}"
