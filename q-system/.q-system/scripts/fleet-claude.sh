@@ -20,6 +20,10 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HELPER="$HERE/fleet_api_key.py"
+# ASK-6059: a headless run loads no claude.ai connector (opt back in with
+# KIPI_CLAUDEAI_CONNECTORS=1). fleet_door.py owns the policy; this applies it before
+# both branches below, so the plan exec and the key helper's child both carry it.
+_hx="$(python3 -I -S "$HERE/fleet_door.py" headless-exports)" || echo "fleet-claude: connectors policy NOT applied (fleet_door.py failed)" >&2; eval "$_hx"
 
 # A critical ticket rides as this shim's own leading flags, never as env: env reached the model
 # and its test runs, which then read the live focus gate (PR #874 rounds 3 and 4, PR #875
