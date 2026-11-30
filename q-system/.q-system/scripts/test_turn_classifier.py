@@ -24,22 +24,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import turn_classifier as tc  # noqa: E402
 
-# should_inject reads the ambient run type (ASK-6020). Inside a fleet job (headless
-# + KIPI_AGENT) every in-process assertion below went red while CI stayed green
-# (PR #953 review). Scrub the run-type vars for this module so it means the same
-# thing in every shell; the fleet-cut behaviour is covered in test_run_type.py.
-_RUN_TYPE_VARS = ("KIPI_AGENT", "CLAUDE_CODE_ENTRYPOINT", "KIPI_INJECT_HOOKS")
-_SAVED_ENV = {}
-
-
-def setUpModule():
-    for k in _RUN_TYPE_VARS:
-        if k in os.environ:
-            _SAVED_ENV[k] = os.environ.pop(k)
-
-
-def tearDownModule():
-    os.environ.update(_SAVED_ENV)
+# Run-type env (KIPI_AGENT etc.) is scrubbed for every test by scripts/conftest.py.
 
 NOTIFICATION = (
     "<task-notification>\n<task-id>a0000000000000001</task-id>\n"

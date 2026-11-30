@@ -1768,10 +1768,6 @@ def run_hook(root: Path, prompt: str, extra_env: dict | None = None) -> subproce
     env = dict(os.environ)
     env["CLAUDE_PROJECT_DIR"] = str(root)
     env.pop("KNOWLEDGE_INJECT_OFF", None)
-    # The hook reads the ambient run type (ASK-6020); scrub it so a fleet job running
-    # this suite sees what CI sees (PR #953 review: red in-fleet, green in CI).
-    for k in ("KIPI_AGENT", "CLAUDE_CODE_ENTRYPOINT", "KIPI_INJECT_HOOKS"):
-        env.pop(k, None)
     env.update(extra_env or {})
     payload = json.dumps({"prompt": prompt, "session_id": "hook-session", "cwd": str(root)})
     return subprocess.run([sys.executable, str(HOOK)], input=payload, cwd=root, env=env,

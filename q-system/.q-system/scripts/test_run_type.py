@@ -149,20 +149,45 @@ class TestOpenLoops(_HookCase):
 
     def test_fail_open_leaves_a_visible_record(self):
         # The hook wires 2>/dev/null; a lagging instance without run_type.py reverted
-        # the cut with no trace (PR #953 review). The record is a file under TMPDIR.
+        # the cut with no trace (PR #953 review). The record is a file under the
+        # state dir, not TMPDIR (the PR reviewer deletes its TMPDIR).
         import os
         import subprocess
         (self.sdir / "run_type.py").unlink()
-        tmp = self.root / "tmpdir"
-        tmp.mkdir()
+        state = self.root / "state"
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_", "KIPI_"))}
-        env.update(FLEET, CLAUDE_PROJECT_DIR=str(self.root), HOME=str(self.root), TMPDIR=str(tmp))
+        env.update(FLEET, CLAUDE_PROJECT_DIR=str(self.root), HOME=str(self.root), KIPI_STATE_DIR=str(state))
         r = subprocess.run([sys.executable, str(self.hook)], capture_output=True, text=True,
                            env=env, cwd=str(self.root), timeout=60)
         self.assertIn("LOOP-MARKER-5120", r.stdout, "fail-open must inject as before")
-        log = tmp / "kipi-run-type-failopen.log"
+        log = state / "run-type-failopen.log"
         self.assertTrue(log.exists(), "fail-open left no record")
-        self.assertIn("fleet-job cut OFF", log.read_text())
+        self.assertIn("open-loops: run_type unavailable", log.read_text())
+
+
+class TestTurnClassifierFailOpen(_HookCase):
+    hook_name = "voice-dna-loader"
+
+    def test_fail_open_leaves_a_visible_record(self):
+        # The turn_classifier half: serves voice-dna-loader, lessons-inject and
+        # knowledge-inject (3 of the 4 cut hooks). Round 2: deleting it stayed green.
+        import os
+        import subprocess
+        self._sandbox(["voice-dna-loader.py"])
+        refs = self.root / "plugins" / "kipi-core" / "skills" / "founder-voice" / "references"
+        refs.mkdir(parents=True)
+        (refs / "voice-dna.md").write_text("VOICE-MARKER-7731\n" + ("a real voice rule line\n" * 120))
+        (self.sdir / "run_type.py").unlink()
+        state = self.root / "state"
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_", "KIPI_"))}
+        env.update(FLEET, CLAUDE_PROJECT_DIR=str(self.root), HOME=str(self.root), KIPI_STATE_DIR=str(state))
+        r = subprocess.run([sys.executable, str(self.sdir / "voice-dna-loader.py")],
+                           input=json.dumps({"prompt": "draft a reply to this comment"}),
+                           capture_output=True, text=True, env=env, cwd=str(self.root), timeout=60)
+        self.assertIn("VOICE-MARKER-7731", r.stdout, "fail-open must inject as before")
+        log = state / "run-type-failopen.log"
+        self.assertTrue(log.exists(), "fail-open left no record")
+        self.assertIn("turn_classifier: run_type unavailable", log.read_text())
 
 
 if __name__ == "__main__":

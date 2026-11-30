@@ -181,13 +181,22 @@ def _run_type():
             msg = f"turn_classifier: run_type unavailable, fleet-job cut OFF: {exc!r}"
             sys.stderr.write(msg + "\n")
             try:  # hooks run 2>/dev/null; keep one visible record (PR #953 review)
-                import tempfile
-                with open(os.path.join(tempfile.gettempdir(), "kipi-run-type-failopen.log"), "a") as fh:
-                    fh.write(msg + "\n")
+                _record_failopen(msg)
             except Exception:
                 pass
             _RUN_TYPE = False
     return _RUN_TYPE
+
+
+def _record_failopen(msg: str) -> None:
+    """Append one line under ~/.local/state/kipi (job state). $TMPDIR is a scratch dir
+    the PR reviewer deletes at run end (round-2 review). O_NOFOLLOW: a planted
+    symlink is refused, not followed."""
+    d = Path(os.environ.get("KIPI_STATE_DIR") or Path.home() / ".local" / "state" / "kipi")
+    d.mkdir(parents=True, exist_ok=True)
+    fd = os.open(d / "run-type-failopen.log", os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(fd, "a") as fh:
+        fh.write(msg + "\n")
 
 
 def should_inject(prompt: str, hook: str = "default") -> bool:

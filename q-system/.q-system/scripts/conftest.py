@@ -95,3 +95,20 @@ def pytest_runtest_call(item):
         raise AssertionError(
             "expect() recorded %d failure(s) that pytest would otherwise have "
             "reported as a pass: %s" % (len(added), "; ".join(map(str, added))))
+
+
+@pytest.fixture(autouse=True)
+def _not_a_fleet_job(monkeypatch, tmp_path_factory):
+    """No test inherits the run type of the job that runs it (ASK-6020).
+
+    run_type.skip_injection reads KIPI_AGENT + CLAUDE_CODE_ENTRYPOINT from the
+    ambient env, so inside any fleet job (a worker, the PR reviewer) every test that
+    fires a cut hook with an inherited environ got 0 bytes and went red while CI
+    stayed green. Round 1 fixed three files by hand, round 2 found a fourth: per-file
+    scrubs are the wrong shape. A test that wants fleet env sets it explicitly
+    (see test_run_type.FLEET). KIPI_STATE_DIR points the fail-open record at a
+    scratch dir so no test appends to the live ~/.local/state/kipi.
+    """
+    for k in ("KIPI_AGENT", "CLAUDE_CODE_ENTRYPOINT", "KIPI_INJECT_HOOKS"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("KIPI_STATE_DIR", str(tmp_path_factory.mktemp("kipi-state")))

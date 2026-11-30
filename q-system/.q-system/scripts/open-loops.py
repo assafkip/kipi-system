@@ -203,8 +203,12 @@ def _fleet_job_skips(hook):
         msg = f"open-loops: run_type unavailable, fleet-job cut OFF: {exc!r}"
         sys.stderr.write(msg + "\n")
         try:
-            import tempfile
-            with open(os.path.join(tempfile.gettempdir(), "kipi-run-type-failopen.log"), "a") as fh:
+            d = Path(os.environ.get("KIPI_STATE_DIR") or Path.home() / ".local" / "state" / "kipi")
+            d.mkdir(parents=True, exist_ok=True)
+            # State dir, not $TMPDIR: the PR reviewer deletes its TMPDIR at run end.
+            # O_NOFOLLOW: a planted symlink is refused, not followed.
+            fd = os.open(d / "run-type-failopen.log", os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+            with os.fdopen(fd, "a") as fh:
                 fh.write(msg + "\n")
         except Exception:
             pass
