@@ -190,5 +190,84 @@ class TestTurnClassifierFailOpen(_HookCase):
         self.assertIn("turn_classifier: run_type unavailable", log.read_text())
 
 
+ROOT = HERE.parents[2]
+MANIFEST = ROOT / "q-system" / ".q-system" / "capability" / "expected_tests"
+# A test file that names one of these reaches a cut hook, in-process or as a child.
+CUT_TOKENS = ("voice-dna-loader", "lessons-inject", "knowledge-inject", "open-loops.py",
+              "turn_classifier", "run_type")
+# Known owners at ASK-6020. Discovery must find each, or the fleet run proves nothing.
+KNOWN_OWNERS = ("q-system/.q-system/scripts/test_turn_classifier.py",
+                "q-system/.q-system/scripts/test/test_voice_dna_loader_is_advisory.py",
+                "q-system/.q-system/scripts/test/test-open-loops.sh",
+                "q-system/.q-system/scripts/test_lessons_inject.py",
+                "q-system/.q-system/scripts/test_knowledge_supply.py")
+
+
+def owning_tests():
+    """(path, runner, timeout) for every manifest fragment whose file reaches a cut hook."""
+    out = []
+    for frag in sorted(MANIFEST.glob("*.json")):
+        entry = json.loads(frag.read_text())
+        path = entry.get("path", "")
+        full = ROOT / path
+        if path.endswith("test_run_type.py") or not full.is_file() or entry.get("quarantine"):
+            continue
+        if any(t in full.read_text(errors="replace") for t in CUT_TOKENS):
+            out.append((path, entry["runner"], entry.get("timeout_s", 300)))
+    return out
+
+
+def declared_cmd(runner, full):
+    # Mirrors capability-gate.py run_tests(): the runner field decides the command,
+    # and `python3 <file>` never loads conftest.py. That is the whole of PR #953.
+    if runner == "pytest":
+        return ["python3", "-m", "pytest", str(full), "-q", "-p", "no:cacheprovider"]
+    if runner == "python3":
+        return ["python3", str(full)]
+    if runner == "bash":
+        return ["bash", str(full)]
+    raise AssertionError(f"unknown runner {runner!r}: teach declared_cmd, do not skip it")
+
+
+class TestOwningTestsHoldInAFleetJob(unittest.TestCase):
+    """Every owning test passes under its DECLARED runner inside a fleet job.
+
+    PR #953 drew one major per round for three rounds, all one class: a test
+    inherited KIPI_AGENT + CLAUDE_CODE_ENTRYPOINT=sdk-cli from the job running it,
+    the cut fired, the test went red, and CI (no fleet env) stayed green. Each fix
+    was checked with one runner and missed the one the manifest declares. This
+    puts the fleet env into a declared test, so CI sees the class, and a new owning
+    test is covered by discovery, not by its author remembering a scrub.
+    """
+
+    def test_discovery_finds_the_known_owners(self):
+        found = {p for p, _r, _t in owning_tests()}
+        for p in KNOWN_OWNERS:
+            self.assertIn(p, found, "discovery lost a known owner; the fleet run proves nothing")
+
+    def test_each_owning_test_is_green_under_fleet_env(self):
+        import os
+        import subprocess
+        from concurrent.futures import ThreadPoolExecutor
+        env = {k: v for k, v in os.environ.items()
+               if k not in rt.FLEET_ENV and k != "PYTEST_CURRENT_TEST"}
+        env.update(KIPI_AGENT="pr-reviewer", CLAUDE_CODE_ENTRYPOINT="sdk-cli",
+                   QROOT=str(ROOT / "q-system"), KIPI_TEST="1")
+
+        def run(item):
+            path, runner, timeout = item
+            try:
+                r = subprocess.run(declared_cmd(runner, ROOT / path), cwd=str(ROOT), env=env,
+                                   capture_output=True, text=True, timeout=timeout)
+                return path, runner, r.returncode, (r.stdout + r.stderr)[-1500:]
+            except subprocess.TimeoutExpired:
+                return path, runner, "timeout", ""
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(run, owning_tests()))
+        red = [f"{p} ({runner}) rc={rc}\n{tail}" for p, runner, rc, tail in results if rc != 0]
+        self.assertFalse(red, "red under fleet env with the declared runner:\n" + "\n---\n".join(red))
+
+
 if __name__ == "__main__":
     unittest.main()

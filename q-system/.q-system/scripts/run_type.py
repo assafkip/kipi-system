@@ -38,6 +38,10 @@ A fleet job that does want one names it: KIPI_INJECT_HOOKS=voice-dna-loader,...
 import os
 
 HEADLESS_PREFIX = "sdk"
+# Every variable this module reads. A test that must not inherit its job's run type
+# drops exactly these (test_turn_classifier.py at import, conftest.py per test). PR
+# #953 had the names copied in four files and missed a runner each round.
+FLEET_ENV = ("KIPI_AGENT", "CLAUDE_CODE_ENTRYPOINT", "KIPI_INJECT_HOOKS")
 
 
 def is_fleet_job(env=None) -> bool:

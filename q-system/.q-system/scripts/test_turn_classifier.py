@@ -22,9 +22,17 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import turn_classifier as tc  # noqa: E402
+import run_type  # noqa: E402
 
-# Run-type env (KIPI_AGENT etc.) is scrubbed for every test by scripts/conftest.py.
+# At import, not in conftest or setUpModule (ASK-6020, PR #953 round 3): the manifest
+# declares this file `runner: python3`, so `python3 test_turn_classifier.py` never
+# loads conftest.py. Inside a fleet job should_inject() read the inherited
+# KIPI_AGENT and 17 of 24 went red while CI stayed green. Import time runs under
+# every runner. test_run_type.TestOwningTestsHoldInAFleetJob fails if this goes.
+for _k in run_type.FLEET_ENV:
+    os.environ.pop(_k, None)
+
+import turn_classifier as tc  # noqa: E402
 
 NOTIFICATION = (
     "<task-notification>\n<task-id>a0000000000000001</task-id>\n"

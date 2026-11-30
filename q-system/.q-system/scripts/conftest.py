@@ -99,16 +99,23 @@ def pytest_runtest_call(item):
 
 @pytest.fixture(autouse=True)
 def _not_a_fleet_job(monkeypatch, tmp_path_factory):
-    """No test inherits the run type of the job that runs it (ASK-6020).
+    """No pytest-run test inherits the run type of the job that runs it (ASK-6020).
 
-    run_type.skip_injection reads KIPI_AGENT + CLAUDE_CODE_ENTRYPOINT from the
-    ambient env, so inside any fleet job (a worker, the PR reviewer) every test that
-    fires a cut hook with an inherited environ got 0 bytes and went red while CI
-    stayed green. Round 1 fixed three files by hand, round 2 found a fourth: per-file
-    scrubs are the wrong shape. A test that wants fleet env sets it explicitly
-    (see test_run_type.FLEET). KIPI_STATE_DIR points the fail-open record at a
-    scratch dir so no test appends to the live ~/.local/state/kipi.
+    run_type.skip_injection reads the ambient env, so inside a fleet job (a worker,
+    the PR reviewer) a test that fires a cut hook with an inherited environ got 0
+    bytes and went red while CI stayed green. This covers pytest ONLY: a file the
+    manifest declares `runner: python3` that ends in unittest.main() never loads
+    conftest (PR #953 round 3), so such a file scrubs at import itself
+    (test_turn_classifier.py). test_run_type.TestOwningTestsHoldInAFleetJob runs
+    every owning test with its declared runner under fleet env and catches a miss.
+    KIPI_STATE_DIR points the fail-open record at a scratch dir.
     """
-    for k in ("KIPI_AGENT", "CLAUDE_CODE_ENTRYPOINT", "KIPI_INJECT_HOOKS"):
+    import sys
+    from pathlib import Path
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:  # importmode=importlib does not add it
+        sys.path.insert(0, here)
+    import run_type
+    for k in run_type.FLEET_ENV:
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("KIPI_STATE_DIR", str(tmp_path_factory.mktemp("kipi-state")))
