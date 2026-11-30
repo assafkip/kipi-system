@@ -1274,6 +1274,55 @@ run_engine "$ENGINE" "$T/rs.json" "$T"
 check "15p-j a slashless glob reaching a spared path at depth refused" 2 "spare" "$RC" "$OUT"
 rm -r "$T"
 
+# 15p-k. WIDENING (PR #960 review round 1, major). The witnesses only bound the
+# narrowing direction: any glob the spares list did not name applied at exit 0,
+# so rescope could put a rule back on every .py in the tree, the per-request
+# regression this op exists to remove. A rescope may only move a rule OFF paths:
+# every real file (git ls-files, or a walk outside a repo) and every witness that
+# the new scope matches must already match the old one.
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json"]' '["q-system/output/plans/p-2026-11-30.md"]'
+SUM=$(shasum -a 256 "$T/.claude/rules/advisory-rule.md" | awk '{print $1}')
+mk_rescope "$T/rs.json" rescope-widen advisory-rule.md 'q-system/output/morning-log-*.json\n**/*.py'
+run_engine "$ENGINE" "$T/rs.json" "$T"
+check "15p-k rescope that widens onto a real file refused" 2 "widens" "$RC" "$OUT"
+check_one_line "15p-k widening" "$OUT"
+[ "$SUM" = "$(shasum -a 256 "$T/.claude/rules/advisory-rule.md" | awk '{print $1}')" ] \
+  && ok "15p-k wrote nothing" || bad "15p-k WIDENED the rule"
+rm -r "$T"
+
+# 15p-l. a PURE narrowing (fewer glob lines, nothing added) must apply. The line
+# ratchet counted paths: lines as rule lines, so dropping a glob read as gutting
+# the rule and only a padded proposal could narrow (review round 1, minor).
+T=$(mktemp -d); mk_fixture "$T"
+cat > "$T/.claude/rules/two-scope.md" <<'MD'
+---
+description: Two scopes, one of them too wide
+paths:
+  - "q-system/output/**"
+  - "q-system/canonical/**"
+---
+
+# Two Scope Rule
+
+Decisions carry an origin tag.
+MD
+printf '{"schema_version": 1, "rules": {"two-scope.md": {"governs": ["q-system/canonical/decisions.md"], "spares": ["q-system/output/plans/p.md"]}}}\n' \
+  > "$T/q-system/.q-system/rule-scope-witnesses.json"
+mk_rescope "$T/rs.json" rescope-pure two-scope.md 'q-system/canonical/**'
+run_engine "$ENGINE" "$T/rs.json" "$T"
+check "15p-l a pure narrowing applies without padding" 0 "OK applied rescope-pure" "$RC" "$OUT"
+rm -r "$T"
+
+# 15p-m. a gitignore negation glob would cancel a governed path while the
+# witness matcher read it as a literal name (review round 1, minor). Refused.
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json"]' '[]'
+mk_rescope "$T/rs.json" rescope-negate advisory-rule.md 'q-system/output/morning-log-*.json\n!q-system/output/morning-log-*.json'
+run_engine "$ENGINE" "$T/rs.json" "$T"
+check "15p-m a negation glob refused" 2 "negation" "$RC" "$OUT"
+rm -r "$T"
+
 # 15p-f. a rule with no paths: list is not rescoped: adding a scope to an
 # always-on rule is the 15l move under a new name.
 T=$(mktemp -d); mk_fixture "$T"
@@ -2316,8 +2365,46 @@ mk_rescope "$T/rs.json" rescope-fake advisory-rule.md 'q-system/canonical/**'
 MUT="$T/mutant_old.py"
 mutate "$MUT" '        if not scope_matches(old, witness):' '        if False:'
 run_engine "$MUT" "$T/rs.json" "$T"
-check "MUTATION old-scope: check dropped -> an invented witness moved the rule (15p-d goes RED as required)" \
-      0 "OK applied rescope-fake" "$RC" "$OUT"
+# Since the widening check (15p-k), a witness outside the old scope is also a
+# widening, so this mutant is refused by the second guard. Two guards, one
+# property: the case pins that it stays refused with either one gone.
+check "MUTATION old-scope: check dropped -> the widening guard still refuses the invented witness" \
+      2 "widens onto q-system/canonical/decisions.md" "$RC" "$OUT"
+rm -r "$T"
+
+echo "--- mutation: skip the widening check ---"
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json"]' '["q-system/output/plans/p-2026-11-30.md"]'
+mk_rescope "$T/rs.json" rescope-widen advisory-rule.md 'q-system/output/morning-log-*.json\n**/*.py'
+MUT="$T/mutant_widen.py"
+mutate "$MUT" '        if scope_matches(new, candidate) and not scope_matches(old, candidate):' '        if False:'
+run_engine "$MUT" "$T/rs.json" "$T"
+check "MUTATION widen: check skipped -> the rule went onto every .py (15p-k goes RED as required)" \
+      0 "OK applied rescope-widen" "$RC" "$OUT"
+rm -r "$T"
+
+echo "--- mutation: count paths: lines as rule lines again ---"
+T=$(mktemp -d); mk_fixture "$T"
+cat > "$T/.claude/rules/two-scope.md" <<'MD'
+---
+description: Two scopes, one of them too wide
+paths:
+  - "q-system/output/**"
+  - "q-system/canonical/**"
+---
+
+# Two Scope Rule
+
+Decisions carry an origin tag.
+MD
+printf '{"schema_version": 1, "rules": {"two-scope.md": {"governs": ["q-system/canonical/decisions.md"], "spares": []}}}\n' \
+  > "$T/q-system/.q-system/rule-scope-witnesses.json"
+mk_rescope "$T/rs.json" rescope-pure two-scope.md 'q-system/canonical/**'
+MUT="$T/mutant_lines.py"
+mutate "$MUT" '            scope_lines = scope.group(0).count("\n") if scope else 0' '            scope_lines = 0'
+run_engine "$MUT" "$T/rs.json" "$T"
+check "MUTATION scope-lines: paths: counted again -> the pure narrowing is refused (15p-l goes RED as required)" \
+      2 "rule_lines" "$RC" "$OUT"
 rm -r "$T"
 
 echo "--- mutation: ignore the spared paths ---"

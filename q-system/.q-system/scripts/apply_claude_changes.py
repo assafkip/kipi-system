@@ -73,6 +73,8 @@ this path at all. Those need a different tool and a real conversation. See
 REFUSED_SURFACES. One exception, ASK-6057: `rescope` replaces a rule's existing
 paths: list and nothing else, and only when the witness paths in SCOPE_WITNESSES
 (outside .claude/, so changed by a reviewed PR, never by a proposal) still match.
+It only NARROWS: a new scope that loads on any tracked file the old one did not is
+refused, so widening a rule stays out of reach like every other surface above.
 
 WHAT STILL GETS THROUGH (the honest residue, do not read the list above as
 wider than it is): the census counts markers, the routes to executables, and
@@ -775,6 +777,12 @@ def _paths_block(content, rel):
 
 def _rescope_globs(ins, rel):
     globs = [line.strip() for line in ins.splitlines() if line.strip()]
+    # A leading ! is a gitignore negation: it cancels earlier globs, and
+    # scope_matches does not model it, so a witness check would read it as a
+    # literal name and pass a scope that drops a governed path (PR #960 review).
+    negated = [g for g in globs if g.startswith("!")]
+    if negated:
+        raise Refusal("rescope glob is a negation in %s: %r" % (rel, negated[0]))
     bad = [g for g in globs if not _SCOPE_GLOB.match(g)]
     if bad:
         raise Refusal("rescope glob is not plain glob text in %s: %r" % (rel, bad[0]))
@@ -868,6 +876,33 @@ def check_rescope(root, rel, before, after):
     for spare in entry.get("spares") or []:
         if scope_matches(new, spare):
             raise Refusal("rescope of %s still matches spared path %s" % (name, spare))
+    # Narrowing only. Witnesses bound the downward direction; without this a
+    # proposal put morning-pipeline.md on every .py/.sh/.ts/.yml at exit 0 with
+    # every gate green (PR #960 review round 1, major). Checked over the real
+    # files, not the globs: glob containment is undecidable in general, a file
+    # list is not.
+    for candidate in _scope_candidates(root, entry):
+        if scope_matches(new, candidate) and not scope_matches(old, candidate):
+            raise Refusal("rescope of %s widens onto %s, which the old scope did not load on"
+                          % (name, candidate))
+
+
+def _scope_candidates(root, entry):
+    """Every path a widening could reach: the tracked files of root, or a walk of
+    root when it is not a git checkout, plus the witnesses themselves."""
+    paths = []
+    try:
+        out = subprocess.run(["git", "-C", root, "ls-files", "-z"], capture_output=True,
+                             text=True, timeout=60)
+        if out.returncode == 0:
+            paths = [p for p in out.stdout.split("\0") if p]
+    except (OSError, subprocess.SubprocessError):
+        paths = []
+    if not paths:
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if d != ".git"]
+            paths.extend(os.path.relpath(os.path.join(dirpath, f), root) for f in filenames)
+    return paths + list(entry.get("governs") or []) + list(entry.get("spares") or [])
 
 
 def _rule_marks(rules_dir):
@@ -957,7 +992,13 @@ def _rule_marks(rules_dir):
                            if _HEADING.match(line) and "(ENFORCED" in line)
             for index in range(headings):
                 token_marks.add("%s|enforced-heading|%d" % (name, index))
-            substantive = sum(1 for line in lines if line.strip())
+            # The paths: glob lines are scope, not rule text: only rescope can move
+            # them, bounded by witnesses both ways. Counting them refused every
+            # pure narrowing as "rule_lines would disappear" (PR #960 review).
+            front = _frontmatter(text)
+            scope = _PATHS_BLOCK.search(front) if front else None
+            scope_lines = scope.group(0).count("\n") if scope else 0
+            substantive = sum(1 for line in lines if line.strip()) - scope_lines
             for index in range(substantive):
                 line_marks.add("%s|line|%d" % (name, index))
     return token_marks, line_marks
