@@ -18,6 +18,7 @@ at the end proves the core assertion can fail.
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
@@ -394,6 +395,31 @@ def case_decisions() -> None:
     check("a capped ticket with no decision record is RED in the report, never silent",
           any(r["issue"] == "ASK-1" and r.get("red") and r.get("decision") is None for r in rep)
           and ledger_row(env, "ASK-1").get("capout") is True, rep)
+    td.cleanup()
+
+    # ASK-6025: markdown emphasis around DECISION parses to the decision it names.
+    # A miss here is two refusals and the SPLIT default, so each kind is pinned.
+    spec = importlib.util.spec_from_file_location("cap_ladder_re", LADDER)
+    cl = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cl)
+    forms = {"**DECISION:** SPLIT": ("SPLIT", ""), "- DECISION: SPLIT": ("SPLIT", ""),
+             "**DECISION**: CLOSE": ("CLOSE", ""), "__DECISION__: CLOSE": ("CLOSE", ""),
+             "DECISION: **CLOSE**": ("CLOSE", ""), "## DECISION: CLOSE": ("CLOSE", ""),
+             "- **DECISION:** BLOCKED-ON ASK-50": ("BLOCKED-ON", "ASK-50"),
+             "**DECISION: BLOCKED-ON ASK-50**": ("BLOCKED-ON", "ASK-50")}
+    got = {f: (lambda m: m and (m.group(1), m.group(2)))(cl.DECISION_RE.search("SURFACE: s\n" + f + "\n"))
+           for f in forms}
+    check("bold, underscore, list and heading DECISION forms parse to SPLIT, CLOSE and BLOCKED-ON",
+          got == forms, got)
+    junk = ["no decision here", "The DECISION: SPLIT is what I would pick", "**DECISION:**\nSPLIT"]
+    check("prose, a mid-sentence DECISION and a value on the next line still do not parse",
+          not any(cl.DECISION_RE.search(j) for j in junk), [j for j in junk if cl.DECISION_RE.search(j)])
+
+    td, env = decision_world([RCA + "**DECISION: BLOCKED-ON ASK-50**\n"])
+    ladder(env, "--apply")
+    check("a bold BLOCKED-ON reaches check_blocker with a clean target: related and held, no SPLIT",
+          {"op": "relate", "blocker": "ASK-50", "blocked": "ASK-1"} in writes(env)
+          and not any(x["op"] == "create" for x in writes(env)), writes(env))
     td.cleanup()
 
     # ASK-6025: every fixture above is a hand-written bare line. This one is what

@@ -963,7 +963,15 @@ def model_fp() -> str:
 
 # --- the RCA and the decision ---------------------------------------------------
 
-DECISION_RE = re.compile(r"^\s*DECISION:\s*(SPLIT|CLOSE|BLOCKED-ON)\b[ \t]*(.*)$", re.M)
+# Markdown emphasis around the label or value is accepted (ASK-6025). claude-fable-5-2
+# bolds its section labels, and a bold DECISION the bare regex missed became two
+# refusals, which decide() turns into SPLIT: permanent sub-tickets. [ \t], never \s,
+# so the label and the value must sit on the same line.
+_EM = r"(?:\*\*|__)?"
+DECISION_RE = re.compile(
+    r"^[ \t]*(?:[-*+][ \t]+|#{1,6}[ \t]+)?" + _EM + r"DECISION" + _EM + r":" + _EM
+    + r"[ \t]*" + _EM + r"(SPLIT|CLOSE|BLOCKED-ON)\b" + _EM + r"[ \t]*(.*?)[ \t]*" + _EM + r"[ \t]*$",
+    re.M)
 SUB_RE = re.compile(r"^\s*SUBTICKET:\s*(.+?)\s*::\s*(.+?)\s*$", re.M)
 PATH_RE = re.compile(r"[\w./-]+\.(?:py|sh|json|md|plist|yml|yaml|ts|js)\b")
 
