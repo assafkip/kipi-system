@@ -161,8 +161,34 @@ _SILENT = {
 }
 
 
+_RUN_TYPE = None
+
+
+def _run_type():
+    """run_type.py by path, or False when absent: fail open, say why on stderr."""
+    global _RUN_TYPE
+    if _RUN_TYPE is None:
+        import importlib.util
+        import sys
+        try:
+            lib = Path(__file__).resolve().parent / "run_type.py"
+            spec = importlib.util.spec_from_file_location("run_type", lib)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            _RUN_TYPE = mod
+        except Exception as exc:
+            sys.stderr.write(f"turn_classifier: run_type unavailable, fleet-job cut OFF: {exc!r}\n")
+            _RUN_TYPE = False
+    return _RUN_TYPE
+
+
 def should_inject(prompt: str, hook: str = "default") -> bool:
     """False means this injector stays silent on this turn."""
+    # Run type before turn shape (ASK-6020): a fleet job's brief is multi-line, so
+    # classify() calls it "writing" and every injector fired on every worker run.
+    rt = _run_type()
+    if rt and rt.skip_injection(hook):
+        return False
     return classify(prompt) not in _SILENT.get(hook, _SILENT["default"])
 
 

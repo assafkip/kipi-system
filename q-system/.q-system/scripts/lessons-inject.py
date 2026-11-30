@@ -387,7 +387,7 @@ def main():
     # Agent prose in a task-notification says "fix", "test", "hook" in every
     # paragraph; this fired up to 11,993 bytes on turns nobody typed (ASK-2511).
     tc = _turn_classifier()
-    if tc is not None and not tc.should_inject(prompt):
+    if tc is not None and not tc.should_inject(prompt, "lessons-inject"):
         return 0
     ceiling = min(PAYLOAD_CEILING_CHARS, tc.SHARES["lessons-inject"]) if tc is not None else PAYLOAD_CEILING_CHARS
 

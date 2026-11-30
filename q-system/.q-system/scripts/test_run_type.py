@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Tests for run_type.py: a fleet job gets 0 injected bytes, everyone else is unchanged.
+
+ASK-6020. Each hook test runs a COPY of the hook in a temp dir (the helpers from
+test_turn_classifier.py), so nothing here reads or writes a live corpus or ledger.
+Every "cut" assertion is paired with the same hook, same fixture, same prompt in the
+founder's interactive context, which must still inject: that pair is the quality
+guard. A cut that also silenced his session would fail the second half.
+Run: python3 -m pytest q-system/.q-system/scripts/test_run_type.py -q
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import sys
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import run_type as rt  # noqa: E402
+from test_turn_classifier import _run, _sandbox  # noqa: E402
+
+FLEET = {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli", "KIPI_AGENT": "sana"}
+INTERACTIVE = {"CLAUDE_CODE_ENTRYPOINT": "cli"}
+# A worker brief's shape: multi-line, so turn_classifier calls it "writing".
+BRIEF = ("You are Sana, working Linear issue ASK-1.\n"
+         "Fix the failing hook test, then commit the gate change.\n"
+         "Draft a reply on the ticket when done. Do not merge.")
+
+
+class TestSkipInjection(unittest.TestCase):
+    def test_the_matrix(self):
+        cases = [
+            (FLEET, True),
+            (dict(FLEET, KIPI_AGENT="pr-reviewer"), True),
+            (dict(FLEET, CLAUDE_CODE_ENTRYPOINT="sdk-py"), True),
+            # His session: a shell that exported KIPI_AGENT never cuts it.
+            (dict(INTERACTIVE, KIPI_AGENT="sana"), False),
+            (INTERACTIVE, False),
+            # Headless without KIPI_AGENT: chief's WhatsApp turns, granola transport.
+            ({"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}, False),
+            ({"CLAUDE_CODE_ENTRYPOINT": "sdk-cli", "KIPI_AGENT": "  "}, False),
+            ({}, False),
+            # A fleet job that names the hook keeps it.
+            (dict(FLEET, KIPI_INJECT_HOOKS="lessons-inject, voice-dna-loader"), False),
+        ]
+        for env, want in cases:
+            with self.subTest(env=env):
+                self.assertEqual(rt.skip_injection("voice-dna-loader", env), want)
+
+    def test_naming_one_hook_does_not_open_the_others(self):
+        env = dict(FLEET, KIPI_INJECT_HOOKS="lessons-inject")
+        self.assertFalse(rt.skip_injection("lessons-inject", env))
+        self.assertTrue(rt.skip_injection("knowledge-inject", env))
+
+
+class _HookCase(unittest.TestCase):
+    hook_name = ""
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def _sandbox(self, scripts):
+        self.root, self.sdir = _sandbox(scripts)
+        shutil.copy(HERE / "run_type.py", self.sdir / "run_type.py")
+
+    def assert_cut_for_fleet_only(self, prompt, marker):
+        live = _run(self.hook, prompt, self.root, INTERACTIVE)
+        self.assertIn(marker, live, "the interactive control must inject, or the cut proves nothing")
+        self.assertEqual(_run(self.hook, prompt, self.root, FLEET), "")
+        named = _run(self.hook, prompt, self.root, dict(FLEET, KIPI_INJECT_HOOKS=self.hook_name))
+        self.assertIn(marker, named)
+
+
+class TestVoiceLoader(_HookCase):
+    hook_name = "voice-dna-loader"
+
+    def setUp(self):
+        self._sandbox(["voice-dna-loader.py"])
+        refs = self.root / "plugins" / "kipi-core" / "skills" / "founder-voice" / "references"
+        refs.mkdir(parents=True)
+        (refs / "voice-dna.md").write_text("VOICE-MARKER-7731\n" + ("a real voice rule line\n" * 120))
+        self.hook = self.sdir / "voice-dna-loader.py"
+
+    def test_fleet_brief_gets_nothing_his_writing_request_keeps_the_voice(self):
+        self.assert_cut_for_fleet_only(BRIEF, "VOICE-MARKER-7731")
+        self.assertIn("VOICE-MARKER-7731", _run(self.hook, "draft a reply to this comment", self.root, INTERACTIVE))
+
+
+class TestLessonsInject(_HookCase):
+    hook_name = "lessons-inject"
+
+    def setUp(self):
+        self._sandbox(["lessons-inject.py"])
+        les = self.root / "q-system" / "lessons"
+        les.mkdir(parents=True)
+        for i in range(4):
+            (les / f"lesson-{i}.md").write_text(
+                f"---\nid: lesson-{i}\ntitle: fix the failing hook test {i}\n---\n\n"
+                + ("hook test fix gate commit detail line\n" * 60))
+        self.hook = self.sdir / "lessons-inject.py"
+
+    def test_fleet_brief_gets_nothing(self):
+        self.assert_cut_for_fleet_only(BRIEF, "[lessons-inject]")
+
+
+class TestKnowledgeInject(_HookCase):
+    hook_name = "knowledge-inject"
+    STUB = (
+        "def supply(root, prompt, session_id, **kw):\n"
+        "    open(str(root) + '/supply-called', 'a').write('x')\n"
+        "    return {'x': 1}\n"
+        "def render(bundle):\n"
+        "    return '[knowledge-supply] COVERAGE FULL\\nfact line\\n'\n"
+    )
+
+    def setUp(self):
+        self._sandbox(["knowledge-inject.py"])
+        (self.sdir / "knowledge_supply.py").write_text(self.STUB)
+        self.hook = self.sdir / "knowledge-inject.py"
+
+    def test_fleet_brief_gets_nothing(self):
+        self.assert_cut_for_fleet_only(BRIEF, "[knowledge-supply]")
+
+
+class TestOpenLoops(_HookCase):
+    hook_name = "open-loops"
+
+    def setUp(self):
+        self._sandbox(["open-loops.py"])
+        mem = self.root / "q-system" / "memory"
+        mem.mkdir(parents=True)
+        (mem / "open-loops.json").write_text(json.dumps({"loops": [
+            {"title": "LOOP-MARKER-5120", "next_action": "reply", "status": "open", "needs_founder": True}]}))
+        self.hook = self.sdir / "open-loops.py"
+
+    def test_fleet_session_start_gets_nothing(self):
+        self.assert_cut_for_fleet_only("", "LOOP-MARKER-5120")
+
+    def test_report_mode_still_prints_for_the_heartbeat_job(self):
+        import os
+        import subprocess
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_", "KIPI_"))}
+        env.update(FLEET, CLAUDE_PROJECT_DIR=str(self.root), HOME=str(self.root))
+        r = subprocess.run([sys.executable, str(self.hook), "--report"], capture_output=True,
+                           text=True, env=env, cwd=str(self.root), timeout=60)
+        self.assertIn("LOOP-MARKER-5120", r.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

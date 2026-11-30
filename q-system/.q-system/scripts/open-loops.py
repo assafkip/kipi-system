@@ -186,10 +186,29 @@ def render(loops, unclassified=0):
     return "\n".join(lines)
 
 
+def _fleet_job_skips(hook):
+    """run_type.skip_injection by path; False (inject as before) when it is absent."""
+    try:
+        import importlib.util
+        lib = Path(__file__).resolve().parent / "run_type.py"
+        spec = importlib.util.spec_from_file_location("run_type", lib)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.skip_injection(hook)
+    except Exception as exc:
+        sys.stderr.write(f"open-loops: run_type unavailable, fleet-job cut OFF: {exc!r}\n")
+        return False
+
+
 def main():
     try:
         project_dir = os.environ.get("CLAUDE_PROJECT_DIR", ".")
         report_mode = "--report" in sys.argv[1:]
+        # Hook mode only (ASK-6020): "surface these to the founder" reached every
+        # fleet worker run, 2.3k chars and 81 KB at p90, and a worker never talks
+        # to him. --report stays: the heartbeat job runs it on purpose.
+        if not report_mode and _fleet_job_skips("open-loops"):
+            sys.exit(0)
         loops, unclassified = collect(project_dir)
         if not loops and not unclassified:
             if report_mode:
