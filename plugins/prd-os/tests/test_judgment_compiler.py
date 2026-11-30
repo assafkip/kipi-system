@@ -2073,6 +2073,23 @@ class TestJudgeRunnerClosesTheProductionGap:
         assert cfg == {"mcpServers": {}}, cfg
         assert "--disable-slash-commands" in argv, argv
 
+    def test_the_judge_reads_no_settings_sources(self):
+        """ASK-6022 round 2. The judge prompt is a closed world, but project
+        UserPromptSubmit hooks fire on `claude -p` and injected 10,108 chars
+        of out-of-packet context into it. `--setting-sources ""` loads no
+        user, project or local settings, so no hook can add to the prompt."""
+        jc = _load_module("jc_judge_nosettings", "judgment_compiler.py")
+        argv = jc._judge_argv("claude-opus-5")
+        assert "--setting-sources" in argv, argv
+        assert argv[argv.index("--setting-sources") + 1] == "", argv
+
+    def test_the_judge_leaves_no_session_transcript(self):
+        """ASK-6022 round 2. Each judge run wrote a transcript; 64 runs
+        measured 225 MB under the project dir. Nothing reads them back."""
+        jc = _load_module("jc_judge_nopersist", "judgment_compiler.py")
+        argv = jc._judge_argv("claude-opus-5")
+        assert "--no-session-persistence" in argv, argv
+
     def test_malformed_output_retries_then_fails_loudly(
             self, judgment_repo, tmp_path, judge_stub):
         """Bounded retry (3, per the self-healing-retry contract) and then a
