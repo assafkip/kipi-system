@@ -94,6 +94,23 @@ def test_any_tree_under_a_wt_dir_gets_zero_commits(tmp_path):
     assert "agent tree" in run.stdout, run.stdout
 
 
+def test_an_agent_tool_worktree_on_any_branch_gets_zero_commits(tmp_path):
+    """Agent-tool trees sit in <repo>/.claude/worktrees/agent-*, with no sana/ prefix
+    (measured 2026-11-30: ask-5802-rework, ask-5802-partial-opus-2026-11-27)."""
+    wt = _linked_tree(tmp_path, "main/.claude/worktrees/agent-abc", "ask-5802-rework")
+    before, after, run = _dirty_and_fire(wt)
+    assert before == after, run.stdout
+    assert "Agent-tool worktree" in run.stdout, run.stdout
+
+
+def test_control_a_main_checkout_under_a_claude_worktrees_path_still_commits(tmp_path):
+    """Only a LINKED tree there is an agent's; a main checkout on any branch commits."""
+    main = _main_repo(tmp_path / "x" / ".claude" / "worktrees" / "repo")
+    _git(main, "checkout", "-q", "-b", "ask-5802-rework")
+    before, after, run = _dirty_and_fire(main)
+    assert before != after, run.stdout
+
+
 def test_control_a_linked_worktree_on_a_human_branch_still_commits(tmp_path):
     """Negative control: the safety net still runs where it is meant to."""
     wt = _linked_tree(tmp_path, "trees/side", "side")

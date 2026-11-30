@@ -1438,6 +1438,7 @@ def hold_skeleton_default_branch(groups):
 # OWN_PREFIX), and agent issue trees live under a `.wt/` directory (~/projects/.wt/).
 AGENT_BRANCH_PREFIX = "sana/"
 AGENT_TREE_DIR = ".wt"
+CLAUDE_WORKTREES = os.sep + os.path.join(".claude", "worktrees") + os.sep
 
 
 def agent_tree():
@@ -1456,6 +1457,15 @@ def agent_tree():
     top = run(["git", "rev-parse", "--show-toplevel"]).stdout.strip()
     if top and AGENT_TREE_DIR in os.path.realpath(top).split(os.sep):
         return f"under {AGENT_TREE_DIR}/ ({top})"
+    # Agent-tool worktrees live in <repo>/.claude/worktrees/agent-*, on any branch name
+    # (measured 2026-11-30: ask-5802-rework, ask-5802-partial-opus-2026-11-27). Linked
+    # only: a main checkout whose path happens to contain that string is a human's.
+    if top and CLAUDE_WORKTREES in os.path.realpath(top) + os.sep:
+        gd = run(["git", "rev-parse", "--absolute-git-dir"]).stdout.strip()
+        cd = run(["git", "rev-parse", "--path-format=absolute",
+                  "--git-common-dir"]).stdout.strip()
+        if gd and cd and os.path.realpath(gd) != os.path.realpath(cd):
+            return f"Agent-tool worktree ({top})"
     return None
 
 
