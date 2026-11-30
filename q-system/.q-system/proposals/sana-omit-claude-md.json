@@ -6,9 +6,9 @@
   {
    "file": ".claude/agents/sana.md",
    "op": "insert_after",
-   "anchor": "memory: user\n",
+   "anchor": "---\nname: sana\ndescription: Systems engineer for the kipi fleet. Use for building and hardening code, engineering discipline, triage decisions on what deserves a run, migrations, data paths, tests, gates, and turning a spec into shipped work. Sana decides what gets built - triage is an engineering call, not a founder call.\nmodel: opus\nmemory: user\n",
    "insert": "omitClaudeMd: true\n",
-   "reason": "Skip the CLAUDE.md and rule files at sana subagent start-up (ASK-6056). Frontmatter key proven by a real subagent run: first request measured before and after with startup_census.py."
+   "reason": "Skip the CLAUDE.md and rule files at sana subagent start-up (ASK-6056). Anchor spans the frontmatter from its opening '---' so the key cannot land in the body (review round 1, minor)."
   }
  ]
 }
