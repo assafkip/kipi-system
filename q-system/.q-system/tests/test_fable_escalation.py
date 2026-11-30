@@ -613,6 +613,22 @@ def test_child_carries_no_mcp_servers(actor, env, tmp_path):
     assert json.loads(cfg) == {"mcpServers": {}}
 
 
+def test_child_carries_no_builtin_tools(actor, env, tmp_path):
+    """The triage call sends ZERO built-in tool schemas: `--tools ""`. Scar
+    (ASK-6018, measured 2026-11-30): after ASK-6017 the first request was still
+    49.3k tokens, about 58k chars of it built-in tool schemas, and the call made
+    zero tool calls in every run. The packet is the whole input; a tool the child
+    cannot use is schema paid for on every request."""
+    seed(actor, edit_targets={"/tmp/spiral-target.py": EDIT_FAIL_LIMIT - 1})
+    payload = edit_payload(actor)
+    payload["transcript_path"] = _transcript(tmp_path, "CANARY-HEAD", "TAIL-MARK")
+    run_guard(payload, guard_env(env))
+
+    argv = settled_calls(env["_dump"])[0]["argv"]
+    assert "--tools" in argv
+    assert argv[argv.index("--tools") + 1] == ""
+
+
 def test_child_sees_exactly_the_logged_packet(actor, env, tmp_path):
     """Whatever Fable saw hashes to the packet the ledger recorded. This is what
     makes the ledger row auditable rather than decorative."""
@@ -623,7 +639,7 @@ def test_child_sees_exactly_the_logged_packet(actor, env, tmp_path):
 
     c = settled_calls(env["_dump"])[0]
     # The fixed flags are the call's shape, not packet content (ASK-6017 added the MCP pair).
-    flags = ("-p", "--model", "claude-fable-5", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}')
+    flags = ("-p", "--model", "claude-fable-5", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--tools")
     seen = "".join(a for a in c["argv"] if a not in flags) + c["stdin"]
     # settled_rows, NOT ledger_rows: the stub records its call BEFORE
     # fable-escalate writes the row (the row is written after call_fable
