@@ -46,6 +46,8 @@ import tempfile
 import threading
 import urllib.parse
 from pathlib import Path
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import claude_failover  # noqa: E402  (ASK-6053: a limit on one login runs on the other)
 
 DEFAULT_MODEL = "claude-haiku-4-5"
 DEFAULT_VIEWPORTS = [[1440, 900]]
@@ -373,10 +375,10 @@ def ask_claude(png: Path, system: str, model: str, questions: list[str]) -> dict
               + "\n".join(f"{i + 1}. {q}" for i, q in enumerate(questions)))
     with tempfile.TemporaryDirectory(prefix="reader-") as wd:
         shutil.copy(png, Path(wd) / "screen.png")
-        r = subprocess.run(["claude", "-p", "--safe-mode", "--model", model, "--system-prompt", system,
+        r = claude_failover.run(["claude", "-p", "--safe-mode", "--model", model, "--system-prompt", system,
                             "--allowedTools", "Read", "--output-format", "json", prompt],
                            cwd=wd, capture_output=True, text=True, timeout=300,
-                           env=_subscription_env())
+                           env=_subscription_env(), caller="design-reader-gate")
     try:
         doc = json.loads(r.stdout)
         text = doc.get("result", "")

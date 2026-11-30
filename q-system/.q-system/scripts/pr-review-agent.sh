@@ -190,7 +190,15 @@ if [ "${KIPI_FLEET_API_KEYS:-1}" != "0" ]; then
   [ -x "$FLEET_CLAUDE" ] || FLEET_CLAUDE="bash $SCRIPT_DIR/fleet-claude.sh"
 else
   echo "pr-review-agent: KIPI_FLEET_API_KEYS=0 -- the review bills the PLAN, not the API credit" >&2
-  FLEET_CLAUDE="env -u ANTHROPIC_API_KEY claude"
+  # The plan is a LOGIN: a limit on one is answered by the other (RULE-2026-11-30-S,
+  # ASK-6053). Raw only when the helper is not beside this file, which is a test
+  # skeleton that copied this script alone; said on stderr so it is never silent.
+  if [ -f "$SCRIPT_DIR/claude_failover.py" ]; then
+    FLEET_CLAUDE="bash $SCRIPT_DIR/claude-failover.sh --caller pr-review-agent -- claude"
+  else
+    echo "pr-review-agent: claude_failover.py missing beside this script -- no login failover" >&2
+    FLEET_CLAUDE="env -u ANTHROPIC_API_KEY claude"
+  fi
 fi
 CODEX_MODEL="${KIPI_REVIEW_CODEX_MODEL:-gpt-5.6-sol}"
 # Verdict semantics live in ONE place, shared with the worker. Two scripts each

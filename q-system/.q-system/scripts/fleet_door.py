@@ -57,6 +57,10 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import claude_failover  # noqa: E402  (ASK-6053: the plan branches fail over between logins)
+
 HELPER = os.path.join(HERE, "fleet_api_key.py")
 KEY = "ANTHROPIC_API_KEY"
 
@@ -305,7 +309,7 @@ def run(cmd, actor, env=None, **kw):
         sys.stderr.write("fleet_door: KIPI_FLEET_API_KEYS=0 -- %s bills the PLAN, not the "
                          "API credit\n" % actor)
         sys.stderr.flush()
-        return _spawn(list(cmd), list(cmd), env=plan_env(src), **kw)
+        return _plan(cmd, actor, src, **kw)
     res = _spawn(door_argv(cmd, actor), list(cmd), env=door_env(cmd, src), **kw)
     _say_refusal(actor, res)
     return res
@@ -316,7 +320,17 @@ def run_for_caller(cmd, actor, env=None, **kw):
     src = os.environ if env is None else env
     if in_fleet_run(src):
         return run(cmd, actor, env=env, **kw)
-    return _spawn(list(cmd), list(cmd), env=plan_env(src), **kw)
+    return _plan(cmd, actor, src, **kw)
+
+
+def _plan(cmd, actor, src, **kw):
+    """A plan-billed run. Through claude_failover, because the plan is a LOGIN and a
+    limit on one login is answered by the other (RULE-2026-11-30-S). Both plan branches
+    above used to call _spawn here directly, so eight Python callers failed on a weekly
+    limit while the other login had usage left (ASK-6053)."""
+    return claude_failover.run(
+        list(cmd), caller=actor, env=plan_env(src),
+        spawn=lambda argv, **k: _spawn(argv, list(cmd), **k), **kw)
 
 
 def runner(actor):
