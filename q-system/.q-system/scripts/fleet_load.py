@@ -6,7 +6,8 @@ that file into launch arguments, so the worker does not keep a second copy of th
 
   settings   --job J --tree T [--guard-json S]   settings JSON for `claude -p --settings`:
              the guard set S (may be empty) plus enabledPlugins=false for every plugin
-             the machine knows about whose name the job's row does not list. Prints
+             the machine knows about whose name the job's row does not list, plus
+             claudeMdExcludes for the row's instruction_excludes (ASK-6019). Prints
              nothing when there is nothing to pass, so the caller adds no --settings.
   mcp-config --job J                             the strict MCP config for --mcp-config.
   startup    --session SID --ticket T --record OUT [--job J]
@@ -98,11 +99,21 @@ def known_plugins(tree: Path, cfg: Path) -> set[str]:
 
 
 def lean_settings(job: str, tree: Path, guard_json: str, cfg: Path, allow: Path = ALLOW) -> str:
-    keep = set(job_row(job, allow)["plugins"])
+    row = job_row(job, allow)
+    keep = set(row["plugins"])
     off = {i: False for i in sorted(known_plugins(tree, cfg)) if i.split("@", 1)[0] not in keep}
     doc = json.loads(guard_json) if guard_json.strip() else {}
     if off:
         doc["enabledPlugins"] = {**(doc.get("enabledPlugins") or {}), **off}
+    # Instruction files this job never acts on (ASK-6019). Rule files cannot be
+    # narrowed in place: apply_claude_changes.py refuses every frontmatter change and
+    # every body cut, and a `paths:` scope is per file read, not per run type, so it
+    # would also change what the founder's sessions load. claudeMdExcludes on this
+    # job's own launch is the one lever that cuts the worker and nothing else.
+    # Measured 2026-11-30: it drops user and project rule files; auto-memory stays.
+    excl = [e["glob"] for e in row.get("instruction_excludes") or []]
+    if excl:
+        doc["claudeMdExcludes"] = list(doc.get("claudeMdExcludes") or []) + excl
     return json.dumps(doc) if doc else ""
 
 
