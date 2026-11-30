@@ -1464,6 +1464,12 @@ nor calls, the PR's unchanged design, CI or wiring the delta did not change, and
 the tests of unchanged code. Run only the test files the delta adds or changes,
 or that import a file the delta changes. Every finding still needs its executed
 reproducer; the scope is what shrinks, not the standard."
+  # MEDIUM EFFORT ON A DELTA ROUND ONLY (ASK-6021). The scoped prompt alone did not
+  # cut cost: replayed 2026-11-30 it moved PR #906 -17% and #908 +33%. With
+  # --effort medium both fell below the old delta prompt, and a regression planted
+  # in the delta was still caught. Round 1 and --full keep the model default. The
+  # model is unchanged; Part H showed a cheaper model drops breadth.
+  REVIEW_LEAN_FLAGS="${REVIEW_LEAN_FLAGS:-} --effort medium"
 fi
 
 PROMPT="You are a SENIOR STAFF ENGINEER at Meta. You have NEVER seen this codebase before.

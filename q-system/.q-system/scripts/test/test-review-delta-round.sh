@@ -95,6 +95,7 @@ cat > "$STUB/claude" <<EOF
 #!/usr/bin/env bash
 echo call >> "$CLAUDE_LOG"
 n="\$(wc -l < "$CLAUDE_LOG" | tr -d ' ')"
+printf '%s\n' "\$*" | grep -o -- '--effort [a-z]*' > "$SEEN/call-\$n.effort" || : > "$SEEN/call-\$n.effort"
 for a in "\$@"; do
   p="\$(printf '%s' "\$a" | grep -o '/[^ ]*/pr\.diff' | head -1)"
   if [ -n "\$p" ]; then
@@ -200,6 +201,13 @@ grep -q 'AFTER you have formed your own read' "$P2" \
   && fail "round 2 prompt still says to read earlier findings AFTER an own read; in a delta round they are the checklist"
 grep -q 'Read comments.txt FIRST' "$P2" || fail "round 2 prompt does not make the earlier findings the first read"
 ok "round 2 prompt states the delta size, its two jobs, its out-of-scope list, and reads earlier findings first"
+# DELTA ROUNDS RUN AT MEDIUM EFFORT (ASK-6021); round 1 keeps the model default.
+# Replays 2026-11-30: the scoped prompt alone moved #906 -17% and #908 +33%;
+# with --effort medium both fell below the old delta prompt and the planted
+# in-delta regression was still caught.
+[ "$(cat "$SEEN/call-1.effort")" = "" ] || fail "round 1 ran with '$(cat "$SEEN/call-1.effort")'; it must keep the model default"
+[ "$(cat "$SEEN/call-2.effort")" = "--effort medium" ] || fail "the delta round ran with '$(cat "$SEEN/call-2.effort")', not --effort medium"
+ok "the delta round runs at --effort medium; round 1 names no effort"
 sleep 1
 
 # --- no flag on the head already reviewed: a whole read, logged, never a refusal --
@@ -229,6 +237,7 @@ grep -q 'THIS IS A DELTA ROUND' "$SEEN/call-$(calls).prompt" && fail "the --full
 # A full later round keeps the fresh-eyes order (ASK-6021 changes it for deltas only).
 grep -q 'AFTER you have formed your own read' "$SEEN/call-$(calls).prompt" \
   || fail "the --full later round lost the read-earlier-findings-AFTER rule"
+[ "$(cat "$SEEN/call-$(calls).effort")" = "" ] || fail "the --full round ran with '$(cat "$SEEN/call-$(calls).effort")'; a whole read keeps the model default"
 python3 -c 'import json,sys;sys.exit("review_base" in json.load(open(sys.argv[1])))' "$REC" \
   || fail "the --full run wrote a review_base key"
 ok "--full: whole PR, no delta text, no review_base key"
