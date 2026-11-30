@@ -4,7 +4,7 @@ paths:
   - "CLAUDE.md"
   - ".claude/**/*"
   - "plugins/**/*"
-  - "q-system/*"
+  - "q-system/*.md"
   - "q-system/.obsidian-starter/**"
   - "q-system/.q-system/**"
   - "q-system/canonical/**"
