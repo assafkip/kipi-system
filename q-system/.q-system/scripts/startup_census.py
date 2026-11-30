@@ -123,8 +123,31 @@ def usage(recs: list[dict]) -> dict:
     return {"tool_calls": dict(tools), "skills_called": dict(skills), "mcp_servers_called": dict(mcp)}
 
 
+def path_scoped_rules(recs: list[dict]) -> dict:
+    """Chars of each path-scoped rule the run pulled in, keyed by its display path.
+
+    Not part of the first request: a rule with paths: arrives as a nested_memory
+    attachment once the run touches a matching file, and is then re-read on every
+    later request. ASK-6057 measured one read under q-system/output/ pulling 9 of
+    them. The CLI nests the sent body under content.content, frontmatter removed.
+    """
+    out: dict = {}
+    for r in recs:
+        att = r.get("attachment") or {}
+        if r.get("type") != "attachment" or att.get("type") != "nested_memory":
+            continue
+        path = att.get("displayPath") or att.get("path") or ""
+        if "/rules/" not in "/" + path:
+            continue
+        body = att.get("content")
+        body = body.get("content") if isinstance(body, dict) else body
+        out[path] = len(body or "")
+    return out
+
+
 def census(recs: list[dict]) -> dict:
-    return {"parts_chars": parts(recs), "instruction_files": instruction_files(recs), **usage(recs)}
+    return {"parts_chars": parts(recs), "instruction_files": instruction_files(recs),
+            "path_scoped_rules": path_scoped_rules(recs), **usage(recs)}
 
 
 def census_file(path: str) -> dict:

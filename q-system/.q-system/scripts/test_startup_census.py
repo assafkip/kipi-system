@@ -126,6 +126,21 @@ def test_string_content_blob_is_counted():
     assert sum(startup_census.parts(recs).values()) == len(text)
 
 
+def test_path_scoped_rules_are_counted_from_nested_memory():
+    # Producer record, copied whole from a real `claude -p` that read a file under
+    # q-system/output/ (ASK-6057). A path-scoped rule arrives as a nested_memory
+    # attachment AFTER the first request, so parts() never sees it; the CLI sends
+    # the body without its frontmatter, 1,282 chars of the 1,466-char file.
+    fx = HERE / "fixtures" / "startup_census" / "nested_rule.ndjson"
+    recs = [json.loads(line) for line in fx.read_text().splitlines() if line.strip()]
+    assert startup_census.path_scoped_rules(recs) == {".claude/rules/sycophancy.md": 1282}
+    assert startup_census.census(recs)["path_scoped_rules"] == {".claude/rules/sycophancy.md": 1282}
+    # A nested_memory that is not a rule (a subdirectory CLAUDE.md) is not one.
+    other = {"type": "attachment", "attachment": {"type": "nested_memory", "displayPath": "sub/CLAUDE.md",
+                                                   "content": {"content": "x" * 50}}}
+    assert startup_census.path_scoped_rules([other]) == {}
+
+
 def test_empty_shape_is_named_as_present(tmp_path):
     f = tmp_path / "e.ndjson"
     f.write_text(json.dumps({"type": "api-request-shape", "shape": {"system": [], "tools": []}}) + "\n")
