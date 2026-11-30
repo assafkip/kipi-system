@@ -396,6 +396,21 @@ def case_decisions() -> None:
           and ledger_row(env, "ASK-1").get("capout") is True, rep)
     td.cleanup()
 
+    # ASK-6025: every fixture above is a hand-written bare line. This one is what
+    # claude-fable-5-2 really answered on a rebuilt ASK-5322 rung-4 packet. 5-2
+    # bolds its triage labels, and a bolded DECISION defaults to SPLIT after two
+    # refusals, so a model bump must prove its answer parses, not defaults.
+    real = (Path(__file__).resolve().parent / "fixtures/fable-rung4/ask-5322-fable-5-2.md").read_text()
+    td, env = decision_world([real])
+    ladder(env, "--apply")
+    w = writes(env)
+    check("a recorded claude-fable-5-2 rung-4 answer parses as SPLIT with its 4 sub-tickets, not defaulted",
+          sum(1 for x in w if x["op"] == "create") == 4
+          and {"op": "state", "issue": "ASK-1", "type": "completed"} in w
+          and not any("Defaulted to SPLIT" in str(c) for c in log(env, "sync"))
+          and sum(1 for c in log(env, "fable") if c[:2] == ["--kind", "rca"]) == 1, (w, log(env, "sync")))
+    td.cleanup()
+
 
 def case_events() -> None:
     for name, poke in (

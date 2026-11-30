@@ -640,8 +640,12 @@ def test_child_sees_exactly_the_logged_packet(actor, env, tmp_path):
 
     c = settled_calls(env["_dump"])[0]
     # The fixed flags are the call's shape, not packet content (ASK-6017 added the MCP pair).
-    flags = ("-p", "--model", "claude-fable-5-2", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--tools")
-    seen = "".join(a for a in c["argv"] if a not in flags) + c["stdin"]
+    # The model VALUE is dropped by position, not by literal: a literal here made a
+    # model bump fail this test as "packet tampered" (PR #958 review, minor 3).
+    flags = ("-p", "--model", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--tools")
+    argv = list(c["argv"])
+    del argv[argv.index("--model") + 1]
+    seen = "".join(a for a in argv if a not in flags) + c["stdin"]
     # settled_rows, NOT ledger_rows: the stub records its call BEFORE
     # fable-escalate writes the row (the row is written after call_fable
     # returns), so a call record on disk does not imply a ledger row yet.
@@ -650,6 +654,19 @@ def test_child_sees_exactly_the_logged_packet(actor, env, tmp_path):
     row = settled_rows(env)[0]
     assert hashlib.sha256(seen.encode()).hexdigest() == row["packet_sha256"], (
         "the child received something other than the logged packet")
+
+
+def test_banner_names_the_model_that_ran():
+    """FABLE_BANNER tells the receiving agent which model wrote the triage. It is a
+    literal in token-guard.py, so nothing tied it to FABLE_MODEL (PR #958 review,
+    minor 2): a banner-only drift named a model that never ran and stayed green."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("fable_escalate_for_banner", ESCALATE)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    guard_src = open(GUARD, encoding="utf-8").read()
+    assert "(fresh session, %s)" % mod.FABLE_MODEL in guard_src, (
+        "token-guard.py FABLE_BANNER does not name FABLE_MODEL %r" % mod.FABLE_MODEL)
 
 
 def test_canary_outside_the_window_never_reaches_the_child(actor, env, tmp_path):
