@@ -222,9 +222,18 @@ def test_an_output_read_pulls_only_the_rules_that_govern_output():
     assert pulled == OUTPUT_READ_RULES, f"an output/ read pulls {sorted(pulled)}"
 
 
-# NO "every q-system/ subtree is covered" test (removed in PR #960 round 2). It went
-# red on any PR that tracked a new q-system/<dir>, and since rescope refuses widening
-# nothing in reach could turn it green: a red gate with no route gets switched off.
+def test_folder_structure_still_covers_every_q_system_subtree_but_output():
+    # folder-structure.md lists q-system subtrees by name since ASK-6057, so a new
+    # one falls outside the layout rule. Red here, with the route to green named.
+    tracked = subprocess.run(["git", "-C", str(REPO), "ls-files", "q-system"],
+                             capture_output=True, text=True, check=True).stdout.split()
+    tops = {p.split("/")[1] for p in tracked if p.count("/") >= 2} - {"output"}
+    scope = _paths("folder-structure.md")
+    missing = sorted(t for t in tops if not ENGINE.scope_matches(scope, f"q-system/{t}/x.md"))
+    assert not missing, (
+        f"folder-structure.md does not cover q-system/{missing}. Widening a rule scope is out "
+        f"of reach of apply-claude-changes.sh by design (PR #960): add the glob in a reviewed "
+        f"PR to .claude/rules/folder-structure.md, or move the files under a listed subtree.")
 
 
 def test_voice_loop_scope_covers_every_draft_voice_lint_sees():

@@ -73,8 +73,9 @@ this path at all. Those need a different tool and a real conversation. See
 REFUSED_SURFACES. One exception, ASK-6057: `rescope` replaces a rule's existing
 paths: list and nothing else, and only when the witness paths in SCOPE_WITNESSES
 (outside .claude/, so changed by a reviewed PR, never by a proposal) still match.
-It only NARROWS: a new scope that loads on any tracked file the old one did not is
-refused, so widening a rule stays out of reach like every other surface above.
+It only NARROWS: every new glob must be provably inside an old glob (_glob_covered,
+decided on the globs, so ignored and not-yet-created paths count), and a second
+layer re-checks the tracked files. A glob the check cannot prove is refused.
 
 WHAT STILL GETS THROUGH (the honest residue, do not read the list above as
 wider than it is): the census counts markers, the routes to executables, and
@@ -881,10 +882,68 @@ def check_rescope(root, rel, before, after):
     # every gate green (PR #960 review round 1, major). Checked over the real
     # files, not the globs: glob containment is undecidable in general, a file
     # list is not.
+    # Layer 1, on the globs themselves (review round 2, major): a candidate file
+    # list cannot see an ignored or not-yet-created subtree, so a widening onto
+    # q-system/output/analyses/** applied at exit 0. Every new glob must be
+    # PROVABLY inside an old one; anything the check cannot prove is refused.
+    for glob in new:
+        if not any(_glob_covered(o, glob) for o in old):
+            raise Refusal("rescope of %s widens: %s is not provably inside the old scope"
+                          % (name, glob))
+    # Layer 2, cheap: the real files and witnesses, in the loader's semantics.
     for candidate in _scope_candidates(root, entry):
         if scope_matches(new, candidate) and not scope_matches(old, candidate):
             raise Refusal("rescope of %s widens onto %s, which the old scope did not load on"
                           % (name, candidate))
+
+
+_GLOB_META = re.compile(r"[*?\[\]]")
+
+
+def _norm_glob(glob):
+    """A slashless glob matches a name at any depth: spell that out as **/glob."""
+    glob = glob.strip("/")
+    return glob if "/" in glob else "**/" + glob
+
+
+def _segment_inside(new_seg, old_seg):
+    """Conservative: True only when every name new_seg matches, old_seg matches."""
+    if new_seg == old_seg or old_seg == "*":
+        return True
+    if old_seg.startswith("*") and not _GLOB_META.search(old_seg[1:]):
+        tail = old_seg[1:]
+        return new_seg.endswith(tail) and not _GLOB_META.search(new_seg[-len(tail):])
+    if old_seg.endswith("*") and not _GLOB_META.search(old_seg[:-1]):
+        head = old_seg[:-1]
+        return new_seg.startswith(head) and not _GLOB_META.search(new_seg[:len(head)])
+    return False
+
+
+def _glob_covered(old, new):
+    """Is every path `new` loads on also loaded by `old`? Syntactic, never a file list.
+
+    Proves three shapes and refuses the rest:
+      equal          : the same glob after slashless normalisation.
+      D/** or D/**/* : D all literal; covers a new glob whose leading segments
+                       are D, literally, with at least one segment after.
+      **/S           : S one segment; covers a new glob whose LAST segment is
+                       provably inside S (exact, `*`, `*literal`, `literal*`).
+                       Loader semantics make this sound: a new match is a path
+                       with some component matching that last segment, and old
+                       matches any path with a component matching S.
+    """
+    old, new = _norm_glob(old), _norm_glob(new)
+    if old == new:
+        return True
+    o, n = old.split("/"), new.split("/")
+    for tail in (["**"], ["**", "*"]):
+        d = o[:-len(tail)]
+        if o[-len(tail):] == tail and d and not any(_GLOB_META.search(s) for s in d):
+            if len(n) > len(d) and n[:len(d)] == d:
+                return True
+    if len(o) == 2 and o[0] == "**" and "**" not in o[1]:
+        return _segment_inside(n[-1], o[1])
+    return False
 
 
 def _scope_candidates(root, entry):
