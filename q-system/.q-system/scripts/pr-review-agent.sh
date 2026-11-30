@@ -1397,14 +1397,19 @@ $(findings_block "$_f")
 fi
 
 ROUND_RULE=""
+# Fresh eyes first on a FULL later round. On a DELTA round the earlier findings
+# are the checklist itself, so they are read first (ASK-6021, DELTA_RULE below).
+_EARLIER_ORDER="Read them
+AFTER you have formed your own read of the code, never before -- your value is
+that you did not inherit anyone's frame."
+[ -n "$REVIEW_BASE" ] && _EARLIER_ORDER="This is a delta round: read them
+first, as the checklist for job 1 below."
 if [ "$ROUND" -gt 1 ]; then
   ROUND_RULE="
 
 ## THIS IS REVIEW ROUND $ROUND OF THIS PR
 
-Earlier rounds are in the PR comments, fetched for you: $PR_CONTEXT_DIR/comments.txt. Read them
-AFTER you have formed your own read of the code, never before -- your value is
-that you did not inherit anyone's frame.
+Earlier rounds are in the PR comments, fetched for you: $PR_CONTEXT_DIR/comments.txt. $_EARLIER_ORDER
 
 Then apply this rule, which is binding:
 
@@ -1427,17 +1432,38 @@ DELTA_RULE=""
 PR_DIFF_LABEL="(gh ${GH_R_PROMPT}pr diff $PR)"
 if [ -n "$REVIEW_BASE" ]; then
   PR_DIFF_LABEL="(git diff ${REVIEW_BASE:0:12} ${HEAD_SHA:0:12}: ONLY the commits since the last reviewed round)"
+  # THE JOB, NOT ONLY THE DIFF (ASK-6021). The first delta prompt said what pr.diff
+  # held and nothing about the scope of the work. Measured 2026-11-30 over 7 days:
+  # delta rounds were handed a median 17% of the PR's lines and still cost 78% of
+  # round 1 ($57/day); a 3-line delta (PR #921) ran 59 requests re-auditing CI,
+  # plists and tests of code it never touched. The size is computed so the
+  # reviewer sees how small the delta is instead of inferring it.
+  _DELTA_STAT="$(git -C "$REVIEW_REPO" diff --shortstat "$REVIEW_BASE" "$HEAD_SHA" 2>/dev/null | sed 's/^ *//')"
   DELTA_RULE="
 
-## THIS IS A DELTA ROUND
+## THIS IS A DELTA ROUND: REVIEW THE DELTA, NOT THE PR
 
 An earlier round of this review read this PR up to commit ${REVIEW_BASE:0:12}. Rounds
 after the first read only what changed since the last reviewed sha (founder rule,
 2026-11-06), so pr.diff below holds \`git diff ${REVIEW_BASE:0:12} ${HEAD_SHA:0:12}\`, not the
-whole PR. Review that delta. Code outside it was reviewed already: raise a finding
-there only when the delta changes how that code behaves, and say how. An earlier
-blocking finding counts as fixed only if the tree at the head shows it fixed, and
-the whole tree at the head is in front of you to check that."
+whole PR: ${_DELTA_STAT:-size unknown}. Everything else in the PR was reviewed already.
+
+This round has exactly two jobs. Do them in this order, then write the verdict.
+
+1. EARLIER FINDINGS. Read comments.txt FIRST: in a delta round the earlier
+   findings are your checklist. For each earlier blocker or major, say FIXED or
+   STILL LIVE, settled by ONE check: the fix site in the tree at the head, or the
+   one test or repro that covers it. Earlier minors and nits get one line each.
+2. NEW DEFECTS IN THE DELTA. Read every hunk of pr.diff. For each function the
+   delta changes, grep once for its callers and read the ones whose behaviour the
+   change alters. A finding in code outside the delta is in scope only when a
+   delta line changes how that code behaves: cite that delta line.
+
+Out of scope in a delta round: files and code paths the delta neither touches
+nor calls, the PR's unchanged design, CI or wiring the delta did not change, and
+the tests of unchanged code. Run only the test files the delta adds or changes,
+or that import a file the delta changes. Every finding still needs its executed
+reproducer; the scope is what shrinks, not the standard."
 fi
 
 PROMPT="You are a SENIOR STAFF ENGINEER at Meta. You have NEVER seen this codebase before.
