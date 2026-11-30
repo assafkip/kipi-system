@@ -1,9 +1,10 @@
-"""claude_failover: a limit on one login moves the work to the other, nothing else does (ASK-6053).
+"""claude_failover: an account that is out moves the work down the account list (ASK-6053).
 
 RULE-2026-11-30-S: "Whenever one of them runs out, the other one should be the one to run on
-as a backup." The stub `claude` answers by which login it runs under (CLAUDE_CONFIG_DIR), so
-each test reads which login ran from the stub's own call log. Both login dirs, the state and
-the log are tmp_path paths: no test reads ~/.claude-bots or writes a live file.
+as a backup." The switch rule and the account-list shape match the consulting writer (PR
+#667). The stub `claude` answers by which account it runs under (CLAUDE_CONFIG_DIR's name,
+unset = default), so each test reads which accounts ran from the stub's own call log. Every
+account dir, the list, the state and the log are tmp_path paths created at run time.
 """
 from __future__ import annotations
 
@@ -22,22 +23,29 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import claude_failover as cf  # noqa: E402
 
-# The live text, measured 2026-11-30 on the bots login.
+# The live text, measured 2026-11-30.
 WEEKLY = "You've hit your weekly limit · resets Dec 1 at 1pm (America/Los_Angeles)"
+GATES = ["bash hooks/destructive-op-deny.sh", "python3 hooks/linear_gate.py"]
 
 STUB = r"""#!/bin/bash
-login=default; [ -n "${CLAUDE_CONFIG_DIR:-}" ] && login=bots
-echo "$login" >> "$STUB_CALLS"
+case "$(basename "${CLAUDE_CONFIG_DIR:-.claude}")" in
+  .claude-bots) acct=bots; mode="${STUB_BOTS:-ok}" ;;
+  .claude-routines) acct=routines; mode="${STUB_ROUTINES:-ok}" ;;
+  *) acct=default; mode="${STUB_DEFAULT:-ok}" ;;
+esac
+echo "$acct" >> "$STUB_CALLS"
 [ -n "${ANTHROPIC_API_KEY:-}" ] && echo "key-leaked" >> "$STUB_CALLS"
-if [ "$login" = bots ]; then mode="${STUB_BOTS:-ok}"; else mode="${STUB_DEFAULT:-ok}"; fi
 case "$mode" in
-  ok) echo "answer from $login" ;;
+  ok) echo "answer from $acct" ;;
   weekly) echo "$STUB_WEEKLY"; exit 1 ;;
   weekly0) echo "$STUB_WEEKLY"; exit 0 ;;
   slowlimit) sleep 1.2; echo "$STUB_WEEKLY"; exit 1 ;;
   json429) echo '{"type":"result","is_error":true,"api_error_status":429,"result":"x"}' ;;
+  expired) echo "Failed to authenticate: OAuth session expired" >&2; exit 1 ;;
+  json401) echo '{"type":"result","is_error":true,"api_error_status":401,"result":"x"}' ;;
   forbid) echo "API Error: 403 model not available on this account"; exit 1 ;;
-  auth) echo "Invalid API key · Please run /login" >&2; exit 1 ;;
+  overloaded) echo "API Error: 529 Overloaded. This is a server-side issue"; exit 1 ;;
+  json400) echo '{"type":"result","is_error":true,"api_error_status":400,"result":"bad"}' ;;
   refuse) echo "I can't help with that."; exit 1 ;;
   mention) echo "Done. The client retries on a rate limit, see retry.py."; exit 0 ;;
   empty) exit 0 ;;
@@ -46,17 +54,32 @@ esac
 """
 
 
+def _settings(config_dir, commands):
+    (config_dir / "settings.json").write_text(json.dumps({"hooks": {"PreToolUse": [
+        {"matcher": "*", "hooks": [{"type": "command", "command": c} for c in commands]}]}}))
+
+
 @pytest.fixture
 def rig(tmp_path, monkeypatch):
     stub = tmp_path / "claude"
     stub.write_text(STUB)
     stub.chmod(0o755)
-    for d in ("bots-login", "default-login"):
-        (tmp_path / d).mkdir()
+    # Real shape, not empty dirs (round 2 BLOCK): an account dir is a settings layer whose
+    # hooks are the fleet's gates. All carry the same gates unless a test drops one.
+    dirs = {}
+    for name in (".claude", ".claude-bots", ".claude-routines"):
+        d = tmp_path / name
+        d.mkdir()
+        _settings(d, GATES)
+        dirs[name] = d
+    listing = tmp_path / "claude-accounts.json"
+    listing.write_text(json.dumps({"accounts": [str(dirs[".claude-bots"]),
+                                                str(dirs[".claude-routines"]),
+                                                str(dirs[".claude"])]}))
     calls = tmp_path / "calls.log"
     log = tmp_path / "failover.jsonl"
-    monkeypatch.setenv("KIPI_BOTS_CONFIG_DIR", str(tmp_path / "bots-login"))
-    monkeypatch.setenv("KIPI_DEFAULT_CONFIG_DIR", str(tmp_path / "default-login"))
+    monkeypatch.setenv("KIPI_CLAUDE_ACCOUNTS", str(listing))
+    monkeypatch.setenv("KIPI_DEFAULT_CONFIG_DIR", str(dirs[".claude"]))
     monkeypatch.setenv("KIPI_CLAUDE_FAILOVER_LOG", str(log))
     monkeypatch.setenv("KIPI_CLAUDE_LOGIN_STATE", str(tmp_path / "state.json"))
     monkeypatch.setenv("STUB_CALLS", str(calls))
@@ -67,7 +90,7 @@ def rig(tmp_path, monkeypatch):
     class Rig:
         pass
     r = Rig()
-    r.stub, r.bots, r.log, r.tmp = str(stub), tmp_path / "bots-login", log, tmp_path
+    r.stub, r.dirs, r.log, r.tmp, r.listing = str(stub), dirs, log, tmp_path, listing
     r.calls = lambda: calls.read_text().split() if calls.exists() else []
     r.rows = lambda: [json.loads(x) for x in log.read_text().splitlines()]
     r.reset = lambda: calls.unlink() if calls.exists() else None
@@ -78,91 +101,97 @@ def _run(r, **kw):
     return cf.run([r.stub, "-p", "x"], caller="t", capture_output=True, text=True, **kw)
 
 
-def _shell(r, *extra, script="claude-failover.sh", env=None):
+def _shell(r, script="claude-failover.sh", env=None):
     argv = ["bash", str(SCRIPTS / script)]
     if script == "claude-failover.sh":
-        argv += ["--caller", "t", *extra, "--", r.stub]
+        argv += ["--caller", "t", "--", r.stub]
     return subprocess.run(argv + ["-p", "x"], capture_output=True, text=True, env=env)
 
 
-# ----------------------------------------------------------- python replay ----
-def test_weekly_limit_on_default_answers_on_bots(rig, monkeypatch, capsys):
-    monkeypatch.setenv("STUB_DEFAULT", "weekly")
+# ------------------------------------------------------ the account list ----
+def test_the_shipped_list_has_pr_667s_shape_and_no_machine_path():
+    doc = json.loads((SCRIPTS.parent / "config" / "claude-accounts.json").read_text())
+    assert doc["accounts"] == ["~/.claude-bots", "~/.claude-routines", "~/.claude"]
+
+
+def test_the_walk_starts_on_the_callers_account_then_follows_the_list(rig):
+    order = [cf.label(a) for a in cf.walk(dict(os.environ))]
+    assert order == ["default", "bots", "routines"]
+    env = {**os.environ, "CLAUDE_CONFIG_DIR": str(rig.dirs[".claude-routines"])}
+    assert [cf.label(a) for a in cf.walk(env)] == ["routines", "bots", "default"]
+
+
+def test_a_listed_dir_that_does_not_exist_is_skipped(rig):
+    shutil.rmtree(rig.dirs[".claude-bots"])
+    assert [cf.label(a) for a in cf.walk(dict(os.environ))] == ["default", "routines"]
+
+
+def test_the_interactive_login_runs_with_the_variable_unset(rig, monkeypatch):
+    # PR #667, live 2026-11-30: ~/.claude NAMED as CLAUDE_CONFIG_DIR answered "OAuth
+    # session expired" while the same login with the variable unset wrote.
+    assert "CLAUDE_CONFIG_DIR" not in cf.env_for(str(rig.dirs[".claude"]),
+                                                 {"CLAUDE_CONFIG_DIR": "x"})
+
+
+# ----------------------------------------------------------- what moves ----
+@pytest.mark.parametrize("mode", ["weekly", "json429", "expired", "json401", "weekly0"])
+def test_this_accounts_usage_or_login_moves_the_run(rig, monkeypatch, mode):
+    monkeypatch.setenv("STUB_DEFAULT", mode)
     p = _run(rig)
-    assert (p.returncode, p.stdout.strip()) == (0, "answer from bots")
-    assert rig.calls() == ["default", "bots"]
+    assert (p.stdout.strip(), rig.calls()) == ("answer from bots", ["default", "bots"])
     row, = rig.rows()
-    assert (row["login"], row["failover_from"], row["limited"]) == ("bots", "default", ["default"])
-    assert "@" not in json.dumps(row)
-    assert "answered on bots" in capsys.readouterr().err
+    assert (row["account"], row["out"], row["failover"]) == ("bots", ["default"], "answered")
+    assert "@" not in json.dumps(row) and "/" not in json.dumps(row["account"])
 
 
-def test_limit_on_bots_answers_on_default(rig, monkeypatch):
-    monkeypatch.setenv("STUB_BOTS", "weekly")
-    p = _run(rig, env={**os.environ, "CLAUDE_CONFIG_DIR": str(rig.bots)})
-    assert p.stdout.strip() == "answer from default"
-    assert rig.calls() == ["bots", "default"]
-
-
-def test_json_429_is_a_limit(rig, monkeypatch):
-    monkeypatch.setenv("STUB_DEFAULT", "json429")
-    assert _run(rig).stdout.strip() == "answer from bots"
-
-
-def test_the_measured_exit_0_limit_is_a_limit(rig, monkeypatch):
-    # ASK-873: on 2026-08-15 every run printed the weekly-limit line and exited 0.
-    monkeypatch.setenv("STUB_DEFAULT", "weekly0")
-    assert _run(rig).stdout.strip() == "answer from bots"
-
-
-@pytest.mark.parametrize("mode", ["auth", "refuse", "empty", "forbid", "mention"])
-def test_not_a_limit_is_not_retried(rig, monkeypatch, mode):
+@pytest.mark.parametrize("mode", ["overloaded", "json400", "refuse", "empty", "forbid",
+                                  "mention"])
+def test_the_service_or_the_prompt_never_moves_the_run(rig, monkeypatch, mode):
     monkeypatch.setenv("STUB_DEFAULT", mode)
     _run(rig)
     assert rig.calls() == ["default"]
 
 
-def test_a_retry_that_fails_otherwise_keeps_the_limit_evidence(rig, monkeypatch, capsys):
+def test_the_walk_goes_down_the_whole_list(rig, monkeypatch):
+    monkeypatch.setenv("STUB_DEFAULT", "weekly")
+    monkeypatch.setenv("STUB_BOTS", "expired")
+    p = _run(rig)
+    assert (p.stdout.strip(), rig.calls()) == ("answer from routines", ["default", "bots", "routines"])
+    assert rig.rows()[0]["out"] == ["default", "bots"]
+
+
+def test_every_account_out_returns_the_first_output(rig, monkeypatch, capsys):
+    for k in ("STUB_DEFAULT", "STUB_BOTS", "STUB_ROUTINES"):
+        monkeypatch.setenv(k, "weekly")
+    p = _run(rig)
+    assert p.stdout.strip() == WEEKLY and rig.calls() == ["default", "bots", "routines"]
+    assert rig.rows()[0]["failover"] == "every account out"
+    assert "every account out" in capsys.readouterr().err
+
+
+def test_a_later_unrelated_failure_keeps_the_first_output(rig, monkeypatch):
     # Round 1 major 3: B's 403 replaced A's limit line and the outage detector went blind.
     monkeypatch.setenv("STUB_DEFAULT", "weekly")
     monkeypatch.setenv("STUB_BOTS", "forbid")
-    p = _run(rig)
-    assert p.stdout.strip() == WEEKLY
-    assert rig.rows()[0]["failover"] == "retry failed, limit kept"
+    assert _run(rig).stdout.strip() == WEEKLY
+    assert rig.rows()[0]["failover"] == "bots failed otherwise, first output kept"
 
 
-def test_both_limited_says_so(rig, monkeypatch, capsys):
+def test_a_later_timeout_keeps_the_first_output_and_its_row(rig, monkeypatch):
     monkeypatch.setenv("STUB_DEFAULT", "weekly")
-    monkeypatch.setenv("STUB_BOTS", "weekly")
-    p = _run(rig)
-    assert p.returncode == 1 and rig.calls() == ["default", "bots"]
-    assert rig.rows()[0]["failover"] == "exhausted"
-    assert "both logins limited" in capsys.readouterr().err
+    monkeypatch.setenv("STUB_BOTS", "slow")
+    assert _run(rig, timeout=2).stdout.strip() == WEEKLY
+    assert rig.rows()[0]["failover"] == "bots did not finish, first output kept"
 
 
-def test_no_other_login_on_this_machine_no_retry_either_way(rig, monkeypatch):
-    monkeypatch.setenv("STUB_DEFAULT", "weekly")
-    monkeypatch.setenv("STUB_BOTS", "weekly")
-    monkeypatch.setenv("KIPI_BOTS_CONFIG_DIR", str(rig.tmp / "absent"))
-    _run(rig)
-    assert rig.calls() == ["default"]
-    rig.reset()
-    monkeypatch.setenv("KIPI_BOTS_CONFIG_DIR", str(rig.bots))
-    monkeypatch.setenv("KIPI_DEFAULT_CONFIG_DIR", str(rig.tmp / "absent"))
-    monkeypatch.setenv("KIPI_CLAUDE_LOGIN_STATE", str(rig.tmp / "state2.json"))
-    _run(rig, env={**os.environ, "CLAUDE_CONFIG_DIR": str(rig.bots)})
-    assert rig.calls() == ["bots"]
-
-
-def test_the_replay_stays_inside_the_callers_timeout(rig, monkeypatch):
+def test_the_walk_stays_inside_the_callers_timeout(rig, monkeypatch):
     monkeypatch.setenv("STUB_DEFAULT", "slowlimit")
     t0 = time.monotonic()
     _run(rig, timeout=1.8)
     assert rig.calls() == ["default"] and time.monotonic() - t0 < 1.8
-    assert rig.rows()[0]["failover"] == "no time left"
 
 
-def test_check_applies_to_the_answer_not_the_limited_first_run(rig, monkeypatch):
+def test_check_applies_to_the_answer(rig, monkeypatch):
     monkeypatch.setenv("STUB_DEFAULT", "weekly")
     assert _run(rig, check=True).returncode == 0
 
@@ -173,7 +202,7 @@ def test_the_api_key_never_reaches_a_login_run(rig, monkeypatch):
     assert "key-leaked" not in rig.calls()
 
 
-def test_a_limit_mark_starts_the_next_run_on_the_other_login(rig, monkeypatch):
+def test_a_mark_starts_the_next_run_past_the_account(rig, monkeypatch):
     monkeypatch.setenv("STUB_DEFAULT", "weekly")
     _run(rig)
     rig.reset()
@@ -181,25 +210,48 @@ def test_a_limit_mark_starts_the_next_run_on_the_other_login(rig, monkeypatch):
     assert rig.calls() == ["bots"]
 
 
+# ------------------------------------------------------------ the gate ----
+def test_no_move_to_an_account_missing_a_gate_hook(rig, monkeypatch):
+    # Round 2 BLOCK: ~/.claude-bots carried 1 hook entry to ~/.claude's 37.
+    _settings(rig.dirs[".claude-bots"], GATES[:1])
+    _settings(rig.dirs[".claude-routines"], [])
+    monkeypatch.setenv("STUB_DEFAULT", "weekly")
+    _run(rig)
+    assert rig.calls() == ["default"]
+    assert rig.rows()[0]["failover"].startswith("not switched: routines lacks 2 gate hook")
+    rig.reset()
+    assert _shell(rig).stdout == WEEKLY + "\n"
+    rig.reset()
+    _shell(rig)
+    assert rig.calls() == ["default"]
+
+
+def test_the_gate_skips_to_an_account_that_carries_the_hooks(rig, monkeypatch):
+    _settings(rig.dirs[".claude-bots"], [])
+    monkeypatch.setenv("STUB_DEFAULT", "weekly")
+    assert _run(rig).stdout.strip() == "answer from routines"
+    assert rig.calls() == ["default", "routines"]
+
+
+def test_a_tool_less_run_moves_whatever_the_hooks(rig, monkeypatch):
+    _settings(rig.dirs[".claude-bots"], [])
+    monkeypatch.setenv("STUB_DEFAULT", "weekly")
+    p = cf.run([rig.stub, "-p", "x", "--tools", ""], caller="t", capture_output=True, text=True)
+    assert p.stdout.strip() == "answer from bots"
+
+
 # ------------------------------------------------------------ shell door ----
-def test_shell_door_never_replays_and_the_next_run_starts_on_the_other_login(rig, monkeypatch):
+def test_shell_door_never_replays_and_the_next_run_starts_past_the_account(rig, monkeypatch):
     # Round 1 major 2: the worker's agent posts to Linear and opens PRs; a replay repeats
-    # them. The limited run's bytes come back untouched (the worker's outage halt reads
-    # them), and the NEXT run goes to the login that has usage.
+    # them. The out run's bytes come back untouched; the NEXT run moves.
     monkeypatch.setenv("STUB_DEFAULT", "weekly")
     p = _shell(rig)
     assert (p.returncode, p.stdout, p.stderr) == (1, WEEKLY + "\n", "")
     assert rig.calls() == ["default"]
+    assert rig.rows()[0]["failover"] == "next run: bots"
     rig.reset()
     p = _shell(rig)
     assert (p.returncode, p.stdout.strip(), rig.calls()) == (0, "answer from bots", ["bots"])
-
-
-def test_shell_door_exit_0_limit_is_marked_and_passed_through(rig, monkeypatch):
-    monkeypatch.setenv("STUB_DEFAULT", "weekly0")
-    p = _shell(rig)
-    assert (p.returncode, p.stdout) == (0, WEEKLY + "\n")
-    assert rig.rows()[0]["failover"] == "next run"
 
 
 def test_shell_door_streams_so_a_killed_run_keeps_its_bytes(rig, monkeypatch, tmp_path):
@@ -214,12 +266,6 @@ def test_shell_door_streams_so_a_killed_run_keeps_its_bytes(rig, monkeypatch, tm
         os.killpg(proc.pid, signal.SIGTERM)
         proc.wait(timeout=10)
     assert out.read_text() == "agent line 1\n"
-
-
-def test_shell_door_replay_is_opt_in(rig, monkeypatch):
-    monkeypatch.setenv("STUB_DEFAULT", "weekly")
-    p = _shell(rig, "--replay")
-    assert (p.returncode, p.stdout.strip(), rig.calls()) == (0, "answer from bots", ["default", "bots"])
 
 
 def test_fleet_claude_plan_branch_routes_to_the_door(rig, monkeypatch):
@@ -248,13 +294,13 @@ def test_fleet_door_plan_branches_fail_over(rig, monkeypatch):
     assert p.stdout.strip() == "answer from bots"
     for k in ("KIPI_FLEET_API_KEYS", "KIPI_FLEET_KEY_SLOT", "KIPI_FLEET_RUN"):
         env.pop(k, None)
+    monkeypatch.setenv("KIPI_CLAUDE_LOGIN_STATE", str(rig.tmp / "state2.json"))
     p = fleet_door.run_for_caller([rig.stub, "-p", "x"], "t", env=env,
                                   capture_output=True, text=True)
     assert p.stdout.strip() == "answer from bots"
 
 
 def test_a_stub_binary_never_touches_the_live_files(rig, monkeypatch):
-    # Shell tests run the worker with a stub claude and none of these seams set.
     for k in ("KIPI_CLAUDE_FAILOVER_LOG", "KIPI_CLAUDE_LOGIN_STATE", "PYTEST_CURRENT_TEST"):
         monkeypatch.delenv(k, raising=False)
     assert cf._live_path("KIPI_CLAUDE_LOGIN_STATE", "~/x", [rig.stub]) is None
@@ -262,8 +308,8 @@ def test_a_stub_binary_never_touches_the_live_files(rig, monkeypatch):
 
 def test_classifier_reads_the_measured_text_and_not_an_answer():
     done = subprocess.CompletedProcess
-    assert cf.is_limit(done([], 1, WEEKLY, ""))
-    assert cf.is_limit(done([], 0, WEEKLY + "\n", ""))
-    assert cf.is_limit(done([], 1, "", "Claude AI usage limit reached|1764000000"))
-    assert not cf.is_limit(done([], 0, "We discuss the rate limit here.\nAnd more.", ""))
-    assert not cf.is_limit(done([], 0, "ok", "approaching usage limit"))
+    assert cf.account_out(done([], 1, WEEKLY, ""))
+    assert cf.account_out(done([], 0, WEEKLY + "\n", ""))
+    assert cf.account_out(done([], 1, "", "Claude AI usage limit reached|1764000000"))
+    assert not cf.account_out(done([], 0, "We discuss the rate limit here.\nAnd more.", ""))
+    assert not cf.account_out(done([], 0, "ok", "approaching usage limit"))
