@@ -174,6 +174,18 @@ def test_half_written_last_line_keeps_the_run(tmp_path, capsys):
     assert "SKIPPED-LINES" in capsys.readouterr().err
 
 
+def test_torn_multibyte_tail_keeps_the_run_and_the_walk(tmp_path):
+    # A read racing an append can cut a UTF-8 character in half. Before ASK-6015
+    # round 3 that raised UnicodeDecodeError out of collect() and aborted the whole
+    # walk (PR #951 round-2 review, sp-a6c7ae50).
+    root, f = _fixture_at(tmp_path, 1)
+    with open(f, "ab") as fh:
+        fh.write('{"type":"assistant","note":"café'.encode("utf-8")[:-1])
+    row = b.build_row(f, root)
+    assert row is not None and row["requests"] == 2 and row["skipped_lines"] == 1
+    assert len(b.collect(root, 7)) == 1
+
+
 def test_zero_rows_exits_nonzero(tmp_path, capsys):
     assert b.main(["--root", str(tmp_path / "nope"), "--since", "7", "--table"]) == 1
     root = _copy_fixture(tmp_path)

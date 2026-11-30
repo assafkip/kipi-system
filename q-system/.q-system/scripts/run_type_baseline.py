@@ -183,7 +183,9 @@ def build_row(f: str, root: str = DEFAULT_ROOT, cut: float | None = None):
     """One transcript -> one row, or None when it holds no assistant request at all."""
     recs, bad = [], 0
     try:
-        with open(f) as fh:
+        # errors="replace": a torn UTF-8 tail becomes one unparseable line (skipped and
+        # counted below) instead of a UnicodeDecodeError that aborts the walk (sp-a6c7ae50).
+        with open(f, encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 if not line.strip():
                     continue
