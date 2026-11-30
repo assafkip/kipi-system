@@ -357,5 +357,144 @@ else
   fi
 fi
 
+
+# --- The pre-fan-out separation gate (ASK-343, sp-35f9910a) ------------------
+# `kipi update` ran NO separation check of its own: semantic_separation_violations
+# had exactly two callers, `kipi check` and the tests. A classified instance fact
+# on a generic skeleton path fanned out to all 23 subtree instances SUCCESSFULLY,
+# and was found only by a later `kipi check` -- 23 commits too late.
+#
+# Driven through the REAL kipi-update.sh, like FIX 1 and FIX 2 above, and asserted
+# on lines the RUNNING program prints. The planted line is not invented: the real
+# classifier was run on it first and returned fact_class `client_identity` at
+# line 3, which partition_semantic_violations puts in the GATING half.
+LEAK_REL="q-system/.q-system/scripts/leaky-note.md"
+
+echo ""
+echo "=== GATE RED: a classified instance fact on a propagating path ABORTS the run ==="
+GS="$T/gate-red/skeleton"
+GI="$T/gate-red/instance"
+build_skel "$GS"
+reg "$GS" "$GI"
+printf '# Notes\n\n**Client:** Oriole Systems\n' > "$GS/$LEAK_REL"
+( cd "$GS" && g add -A >/dev/null 2>&1 && g commit -qm "plant a client identity on a generic path" ) >/dev/null 2>&1
+mkdir -p "$GI/q-system/.q-system/scripts"
+echo "seed" > "$GI/q-system/.q-system/scripts/seed.py"
+( cd "$GI" && g init -q . && g add -A >/dev/null 2>&1 && g commit -qm inst ) >/dev/null 2>&1
+
+GL="$T/gate-red.log"
+/bin/bash "$GS/kipi-update.sh" --dry-run --only fake > "$GL" 2>&1
+GATE_RED_RC=$?
+
+if [ "$GATE_RED_RC" = "0" ]; then
+  echo "  FAIL: the updater exited 0 with a planted client identity in a generic source"
+  FAILURES=$((FAILURES + 1))
+else
+  echo "  OK: the updater refused (exit $GATE_RED_RC)"
+fi
+# The gate must be the thing that refused. Without this, any unrelated abort
+# (a missing fixture file, a broken preflight) passes the exit-code check above
+# and the case measures nothing.
+if grep -q "a classified instance fact sits on a path this run propagates" "$GL"; then
+  echo "  OK: it refused for THIS reason, not some other abort"
+else
+  echo "  FAIL: the run aborted, but not at the separation gate"
+  tail -6 "$GL" | sed 's/^/      /'
+  FAILURES=$((FAILURES + 1))
+fi
+if grep -q "^  $LEAK_REL:3: client_identity" "$GL"; then
+  echo "  OK: it named the file, the line and the fact class"
+else
+  echo "  FAIL: the refusal did not name $LEAK_REL:3"
+  grep -i "semantic separation gate" "$GL" | head -3 | sed 's/^/      /'
+  FAILURES=$((FAILURES + 1))
+fi
+# THE ASSERTION THAT MATTERS. A refusal printed after the first instance was
+# already written is a post-mortem, not a gate.
+if grep -q -- "--- fake (subtree) ---" "$GL"; then
+  echo "  FAIL: the run reached the instance anyway; the gate is not pre-fan-out"
+  FAILURES=$((FAILURES + 1))
+else
+  echo "  OK: no instance was touched -- the refusal came before the fan-out"
+fi
+
+echo ""
+echo "=== GATE GREEN: the same gate RAN and PASSED on every clean run above ==="
+# The discrimination control, and it costs no extra updater run: FIX 1's log is a
+# clean skeleton that reached the instance. If the verdict line were absent there,
+# the RED case would prove only that a missing validator aborts -- not that an
+# armed gate tells the two trees apart.
+if grep -q "^semantic separation gate: 0 gating," "$L1"; then
+  echo "  OK: the clean run printed a 0-gating verdict and proceeded"
+  grep -m1 "^semantic separation gate: " "$L1" | sed 's/^/      /'
+else
+  echo "  FAIL: no 0-gating verdict in the clean run; the gate did not pass, it was absent"
+  grep -i "semantic separation" "$L1" | head -3 | sed 's/^/      /'
+  FAILURES=$((FAILURES + 1))
+fi
+
+echo ""
+echo "=== GATE MUTE: a validator that exits 0 with no verdict ABORTS the run ==="
+# `[ -f ]` only closes the DELETED case. A zero-byte or comment-only .py is a
+# valid program that exits 0 with no output -- a truncated write or a bad merge
+# is likelier than a deletion, and it is the quieter failure: the run would have
+# printed PASS over 23 unchecked instances.
+MS="$T/gate-mute/skeleton"
+MI="$T/gate-mute/instance"
+build_skel "$MS"
+reg "$MS" "$MI"
+mkdir -p "$MI/q-system/.q-system/scripts"
+echo "seed" > "$MI/q-system/.q-system/scripts/seed.py"
+( cd "$MI" && g init -q . && g add -A >/dev/null 2>&1 && g commit -qm inst ) >/dev/null 2>&1
+# A SURGICAL mutant, not a truncated file. propagation-leak-gate.py imports this
+# same module (as `kipi_validate_separation`, for semantic_leakage_findings), so
+# emptying it aborts the run at the LEAK gate instead -- which would pass an
+# exit-code assertion while measuring the wrong gate entirely. Patch only the
+# `--semantic-gate` branch, so the module still exports what the leak gate needs
+# and the ONLY thing that changed is that this gate now exits 0 in silence.
+python3 - "$MS/validate-separation.py" <<'MUTANT'
+import sys
+
+path = sys.argv[1]
+source = open(path).read()
+live = 'sys.exit(semantic_gate(_flag_value("--repo-root")))'
+if live not in source:
+    raise SystemExit(
+        "mutant target absent: the --semantic-gate call site moved. "
+        "A patch that does not apply makes this case pass against a gate "
+        "that was never muted."
+    )
+open(path, "w").write(source.replace(live, "sys.exit(0)  # muted"))
+MUTANT
+if [ "$?" != "0" ]; then
+  echo "  FAIL: could not build the mute mutant; the case would prove nothing"
+  FAILURES=$((FAILURES + 1))
+fi
+# Proof the mutant is really mute before the updater is asked about it.
+if [ -n "$(python3 "$MS/validate-separation.py" --semantic-gate --repo-root "$MS" 2>&1)" ]; then
+  echo "  FAIL: the mutant still printed a verdict; it is not muted"
+  FAILURES=$((FAILURES + 1))
+else
+  echo "  OK: the mutant exits 0 and prints nothing"
+fi
+
+ML="$T/gate-mute.log"
+/bin/bash "$MS/kipi-update.sh" --dry-run --only fake > "$ML" 2>&1
+GATE_MUTE_RC=$?
+if [ "$GATE_MUTE_RC" != "0" ] &&
+   grep -q "the semantic separation gate did not report a verdict" "$ML"; then
+  echo "  OK: a mute gate aborted the run (exit $GATE_MUTE_RC)"
+else
+  echo "  FAIL: a mute gate did not abort; rc=$GATE_MUTE_RC"
+  tail -6 "$ML" | sed 's/^/      /'
+  FAILURES=$((FAILURES + 1))
+fi
+if grep -q -- "--- fake (subtree) ---" "$ML"; then
+  echo "  FAIL: the run reached the instance behind a mute gate"
+  FAILURES=$((FAILURES + 1))
+else
+  echo "  OK: no instance was touched"
+fi
+
 echo ""
 if [ "$FAILURES" = "0" ]; then echo "PASS"; exit 0; else echo "FAIL ($FAILURES)"; exit 1; fi

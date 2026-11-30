@@ -4,6 +4,11 @@
 Usage: python3 validate-separation.py <phase> [--verbose]
 Runs all checks up to and including the specified phase.
 Exit code 0 = all checks pass. Non-zero = failure.
+
+Usage: python3 validate-separation.py --semantic-gate [--repo-root <path>]
+Runs ONLY Gate 1.3b's semantic containment check, over the paths `kipi update`
+actually propagates, as a pre-fan-out gate for the updater (see semantic_gate).
+Exit 0 = clean, 1 = a classified fact would fan out, 2 = scope unprovable.
 """
 
 import collections
@@ -741,6 +746,186 @@ def semantic_separation_violations(repo_root=SCRIPT_DIR):
     return violations
 
 
+# ---------- `kipi update` PRE-FAN-OUT GATE (ASK-343, sp-35f9910a) ----------
+
+# ONE verdict line, printed on every outcome including the refusals, because
+# kipi-update.sh greps for this prefix before it believes the exit code. A gate
+# that exits 0 with no output is indistinguishable from a gate that never ran,
+# and a truncated or comment-only .py is a likelier accident than a deletion.
+# Same proof-of-execution contract the propagation leak gate already holds.
+SEMANTIC_GATE_VERDICT_PREFIX = "semantic separation gate: "
+
+# Caps the LISTING only. The counts in the verdict line are always complete.
+SEMANTIC_GATE_LIST_LIMIT = 20
+
+
+def _batch_indexed_texts(root, object_ids):
+    """Read many index blobs through ONE `git cat-file --batch`.
+
+    The same bytes `read_indexed_target` returns per file, in one subprocess
+    instead of N. Measured on kipi-system 2026-11-29 (ASK-343): the per-file
+    form spawns `git cat-file blob` TWICE for every tracked path -- once inside
+    enumerate_containment_targets to test decodability, once to read it -- at
+    ~0.05s a spawn, and the full Gate 1.3b scan took 253.8s over 3,399 tracked
+    paths. `kipi check` can afford that. A gate that runs before every fan-out,
+    three times inside its own integration test, cannot.
+
+    Returns (texts, binary): texts maps object id -> str, binary holds the ids
+    whose bytes are not UTF-8. That is enumerate_containment_targets's own
+    "generated-or-binary-asset" exclusion, applied to the same bytes by the
+    same rule, so the two callers cannot disagree about what is text.
+    """
+    unique_ids = list(dict.fromkeys(object_ids))
+    if not unique_ids:
+        return {}, set()
+    for object_id in unique_ids:
+        # The id goes to a subprocess on stdin, so it is checked here the way
+        # read_indexed_target checks it before shelling out.
+        if re.fullmatch(r"[0-9a-fA-F]{40,64}", object_id) is None:
+            raise RuntimeError(f"invalid target object identity: {object_id}")
+    try:
+        completed = subprocess.run(
+            ["git", "cat-file", "--batch"],
+            cwd=root,
+            input="".join(f"{oid}\n" for oid in unique_ids).encode("ascii"),
+            check=True,
+            capture_output=True,
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise RuntimeError(
+            "cannot read tracked objects from the Git index"
+        ) from exc
+
+    out = completed.stdout
+    texts = {}
+    binary = set()
+    position = 0
+    for object_id in unique_ids:
+        # `<oid> <type> <size>\n<content>\n` per request. Parsed by the declared
+        # size and never by splitting on newlines: a blob's own content contains
+        # newlines, so a line-based reader desynchronises on the first file and
+        # then silently attributes every later file's content to the wrong path.
+        newline = out.find(b"\n", position)
+        if newline < 0:
+            raise RuntimeError("git cat-file --batch output ended early")
+        header = out[position:newline].decode("ascii", "replace").split()
+        if len(header) != 3 or header[0] != object_id or header[1] != "blob":
+            raise RuntimeError(
+                "git cat-file --batch did not return a blob for "
+                f"{object_id}: {' '.join(header)}"
+            )
+        size = int(header[2])
+        start = newline + 1
+        content = out[start:start + size]
+        if len(content) != size:
+            raise RuntimeError(
+                f"git cat-file --batch output truncated at {object_id}"
+            )
+        position = start + size + 1
+        try:
+            texts[object_id] = content.decode("utf-8")
+        except UnicodeDecodeError:
+            binary.add(object_id)
+    return texts, binary
+
+
+def semantic_gate_violations(repo_root):
+    """Gate 1.3b's findings over PROPAGATING paths only, read in one batch.
+
+    Scope and exclusions come from containment-targets.py -- the same module
+    `kipi check` enumerates with -- so the two callers cannot disagree about
+    what counts as a generic target. Only the TRANSPORT differs. Two readers of
+    "what propagates" is the defect NON_PROPAGATED_PREFIXES was written to fix
+    (see its comment); do not add a third here.
+
+    Returns (violations, scanned) so the verdict line can state the population
+    it measured. A finding count with no population is unreadable: 0 gating over
+    0 targets and 0 gating over 3,000 targets are different facts.
+    """
+    root = os.path.abspath(os.fspath(repo_root))
+    target_module = _load_containment_targets()
+    # Private helpers on purpose: reusing the enumerator's own prefix and
+    # symlink rules is the point. Re-stating them here would be the second
+    # answer this docstring refuses to add.
+    entries = target_module._tracked_entries(root)
+    index_sha256 = target_module._index_sha256(entries)
+
+    candidates = []
+    for entry in entries:
+        relative_path = entry["path"]
+        if target_module._prefix_reason(relative_path) is not None:
+            continue
+        if entry["mode"] == "120000":
+            continue
+        if not _propagates(relative_path):
+            continue
+        candidates.append((relative_path, entry["object_id"]))
+
+    texts, binary = _batch_indexed_texts(
+        root,
+        [object_id for _, object_id in candidates],
+    )
+    violations = []
+    scanned = 0
+    for relative_path, object_id in candidates:
+        if object_id in binary:
+            continue
+        scanned += 1
+        for finding in semantic_leakage_findings(
+            texts[object_id],
+            source_path=relative_path,
+        ):
+            violations.append(
+                {
+                    "fact_class": finding["fact_class"],
+                    "line": finding["line"],
+                    "path": relative_path,
+                }
+            )
+    target_module.assert_index_unchanged(root, index_sha256)
+    return violations, scanned
+
+
+def semantic_gate(repo_root=None):
+    """Refuse a fan-out that would copy a classified instance fact.
+
+    THE SCAR (sp-35f9910a / ASK-343): semantic_separation_violations had exactly
+    two callers, `kipi check` and the tests. The update run itself ran NO
+    separation check, so a classified fact on a generic skeleton path fanned out
+    to all 23 subtree instances SUCCESSFULLY and was found only by a later
+    `kipi check` -- by which point 23 repos each held it in a commit, and the
+    repair is 23 repos wide instead of one line.
+
+    Returns the process exit code: 0 clean, 1 a fact would fan out, 2 the scope
+    could not be proven. 2 is distinct because its repair is different: a gate
+    that cannot read the tree it is gating reports green over coverage it never
+    had, so it refuses to give one.
+    """
+    root = os.path.abspath(repo_root or SCRIPT_DIR)
+    try:
+        violations, scanned = semantic_gate_violations(root)
+    except Exception as exc:
+        print(
+            f"{SEMANTIC_GATE_VERDICT_PREFIX}BLOCKED -- cannot prove "
+            f"containment scope over {root} ({exc})"
+        )
+        return 2
+
+    gating, advisory = partition_semantic_violations(violations)
+    print(
+        f"{SEMANTIC_GATE_VERDICT_PREFIX}{len(gating)} gating, "
+        f"{len(advisory)} advisory over {scanned} propagating target(s) "
+        f"in {root}"
+    )
+    if not gating:
+        return 0
+    for violation in gating[:SEMANTIC_GATE_LIST_LIMIT]:
+        print("  {path}:{line}: {fact_class}".format(**violation))
+    if len(gating) > SEMANTIC_GATE_LIST_LIMIT:
+        print(f"  ... and {len(gating) - SEMANTIC_GATE_LIST_LIMIT} more")
+    return 1
+
+
 # ---------- PHASES ----------
 
 def phase_0():
@@ -1343,8 +1528,23 @@ def phase_5():
     check(f"No KTLYST references in documentation ({doc_ktlyst})", doc_ktlyst == 0)
 
 
+def _flag_value(flag):
+    """The argument after `flag` in sys.argv, or None when the flag is absent."""
+    if flag not in sys.argv:
+        return None
+    index = sys.argv.index(flag) + 1
+    if index >= len(sys.argv):
+        raise SystemExit(f"{flag} needs a value")
+    return sys.argv[index]
+
+
 def main():
     global verbose
+
+    # `kipi update`'s pre-fan-out gate, parsed BEFORE the positional phase
+    # number: that line int()s argv[1] and would die on a flag.
+    if "--semantic-gate" in sys.argv:
+        sys.exit(semantic_gate(_flag_value("--repo-root")))
 
     phase = int(sys.argv[1]) if len(sys.argv) > 1 else 0
     verbose = "--verbose" in sys.argv
