@@ -194,7 +194,7 @@ def save_cache(actor_key, cache):
 #
 # The lost mutation that cost real money is `fable_escalations`, the counter
 # request_escalation reads to decide whether this actor has spent its
-# KIPI_FABLE_CAP budget of billed `claude -p --model claude-fable-5` calls. A
+# KIPI_FABLE_CAP budget of billed `claude -p --model claude-fable-5-2` calls. A
 # dropped increment let the next process read a stale count, believe it was
 # under the cap, and buy another one.
 #

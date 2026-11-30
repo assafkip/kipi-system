@@ -397,29 +397,58 @@ def case_decisions() -> None:
           and ledger_row(env, "ASK-1").get("capout") is True, rep)
     td.cleanup()
 
-    # ASK-6025: markdown emphasis around DECISION parses to the decision it names.
-    # A miss here is two refusals and the SPLIT default, so each kind is pinned.
-    spec = importlib.util.spec_from_file_location("cap_ladder_re", LADDER)
+    # ASK-6025: markdown is handled in ONE place, normalize_answer(), applied in
+    # decide() before every parser. A miss is two refusals and the SPLIT default,
+    # or (round 2) a parsed SPLIT that drops its named sub-tickets.
+    spec = importlib.util.spec_from_file_location("cap_ladder_norm", LADDER)
     cl = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(cl)
+
+    def dec(t):
+        m = cl.last_decision(cl.normalize_answer("SURFACE: s\n" + t + "\n"))
+        return m and (m.group(1), m.group(2).strip())
     forms = {"**DECISION:** SPLIT": ("SPLIT", ""), "- DECISION: SPLIT": ("SPLIT", ""),
+             "*DECISION:* SPLIT": ("SPLIT", ""), "1. DECISION: CLOSE": ("CLOSE", ""),
              "**DECISION**: CLOSE": ("CLOSE", ""), "__DECISION__: CLOSE": ("CLOSE", ""),
              "DECISION: **CLOSE**": ("CLOSE", ""), "## DECISION: CLOSE": ("CLOSE", ""),
-             "- **DECISION:** BLOCKED-ON ASK-50": ("BLOCKED-ON", "ASK-50"),
+             "> DECISION: CLOSE": ("CLOSE", ""),
+             "DECISION: BLOCKED-ON **ASK-50**": ("BLOCKED-ON", "ASK-50"),
+             "**DECISION:** BLOCKED-ON `https://github.com/o/r/pull/9`": ("BLOCKED-ON", "https://github.com/o/r/pull/9"),
              "**DECISION: BLOCKED-ON ASK-50**": ("BLOCKED-ON", "ASK-50")}
-    got = {f: (lambda m: m and (m.group(1), m.group(2)))(cl.DECISION_RE.search("SURFACE: s\n" + f + "\n"))
-           for f in forms}
-    check("bold, underscore, list and heading DECISION forms parse to SPLIT, CLOSE and BLOCKED-ON",
-          got == forms, got)
-    junk = ["no decision here", "The DECISION: SPLIT is what I would pick", "**DECISION:**\nSPLIT"]
-    check("prose, a mid-sentence DECISION and a value on the next line still do not parse",
-          not any(cl.DECISION_RE.search(j) for j in junk), [j for j in junk if cl.DECISION_RE.search(j)])
+    got = {f: dec(f) for f in forms}
+    check("normalized: bold, italic, underscore, list, heading and quote DECISION forms give SPLIT, CLOSE and "
+          "BLOCKED-ON with a clean target", got == forms, {f: g for f, g in got.items() if g != forms[f]})
+    junk = ["no decision here", "The DECISION: SPLIT is what I would pick"]
+    check("normalized: prose and a mid-sentence DECISION still do not parse",
+          not any(dec(j) for j in junk), [j for j in junk if dec(j)])
+    check("the LAST DECISION line wins: a STOP bullet naming CLOSE does not outrank the answer's SPLIT",
+          dec("STOP: x\n- **DECISION: CLOSE** was tried\nNEXT: y\nDECISION: SPLIT") == ("SPLIT", ""),
+          dec("STOP: x\n- **DECISION: CLOSE** was tried\nNEXT: y\nDECISION: SPLIT"))
+    # Values that start or end in code but are not wrapped must keep every character.
+    plain = (RCA + "NEXT: `kipi review 9` then read the log\nDECISION: SPLIT\n"
+             "SUBTICKET: part one :: one works\nREFUTE: run `y`")
+    check("a plain answer is byte-identical after normalizing", cl.normalize_answer(plain) == plain,
+          cl.normalize_answer(plain))
 
-    td, env = decision_world([RCA + "**DECISION: BLOCKED-ON ASK-50**\n"])
+    td, env = decision_world([RCA + "**DECISION:** BLOCKED-ON **ASK-50**\n"])
     ladder(env, "--apply")
-    check("a bold BLOCKED-ON reaches check_blocker with a clean target: related and held, no SPLIT",
+    check("a bold BLOCKED-ON with a bold target reaches check_blocker clean: related and held, no SPLIT",
           {"op": "relate", "blocker": "ASK-50", "blocked": "ASK-1"} in writes(env)
           and not any(x["op"] == "create" for x in writes(env)), writes(env))
+    td.cleanup()
+
+    # The recorded 5-2 ASK-5322 answer, bolded the way 5-2 bolds its triage labels
+    # (**DIAGNOSIS:**), plus a bulleted bold sub-ticket. Every named title survives.
+    rec = (Path(__file__).resolve().parent / "fixtures/fable-rung4/ask-5322-fable-5-2.md").read_text()
+    names = [t for t, _o in cl.SUB_RE.findall(rec)]
+    bold = re.sub(r"^(SURFACE|STRUCTURAL|STOP|NEXT|REFUTE|DECISION):", r"**\1:**", rec, flags=re.M)
+    bold = re.sub(r"^SUBTICKET: (.+?) :: ", r"- **SUBTICKET:** **\1** :: ", bold, flags=re.M)
+    td, env = decision_world([bold])
+    ladder(env, "--apply")
+    made = [x["title"] for x in writes(env) if x["op"] == "create"]
+    check("a bold 5-2 SPLIT with 4 bulleted bold sub-tickets files those 4 by name and completes the parent",
+          len(names) == 4 and made == names
+          and {"op": "state", "issue": "ASK-1", "type": "completed"} in writes(env), (names, made))
     td.cleanup()
 
     # ASK-6025: every fixture above is a hand-written bare line. This one is what
