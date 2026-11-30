@@ -820,7 +820,23 @@ def scope_glob_regex(pattern):
 
 
 def scope_matches(globs, path):
-    return any(scope_glob_regex(g).match(path) for g in globs)
+    """Does a rule with these paths: globs load when `path` is touched?
+
+    Gitignore semantics, which is what the loader showed on a real run: a glob
+    that matches a PARENT directory matches every file below it, and a glob with
+    no slash matches a name at any depth. Scar, 2026-11-30: `q-system/*` passed
+    plain-glob witnesses here, then a real `claude -p` read of
+    q-system/output/plans/<x>.md still loaded folder-structure.md (12,957 chars).
+    """
+    parts = path.strip("/").split("/")
+    prefixes = ["/".join(parts[:i]) for i in range(1, len(parts) + 1)]
+    for glob in globs:
+        glob = glob.strip("/")
+        names = parts if "/" not in glob else prefixes
+        rx = scope_glob_regex(glob)
+        if any(rx.match(name) for name in names):
+            return True
+    return False
 
 
 def check_rescope(root, rel, before, after):

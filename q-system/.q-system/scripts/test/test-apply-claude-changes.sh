@@ -1254,6 +1254,26 @@ run_engine "$ENGINE" "$T/rs.json" "$T"
 check "15p-e rescope that still matches a spared path refused" 2 "spare" "$RC" "$OUT"
 rm -r "$T"
 
+# 15p-i. the loader matches a glob against every PARENT directory too (gitignore
+# style): `q-system/*` matches the directory q-system/output and so every file
+# under it. Measured on a real `claude -p` read of an output/ plan, 2026-11-30:
+# folder-structure.md loaded through `q-system/*` after a rescope this engine
+# had passed with plain-glob semantics.
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json"]' '["q-system/output/plans/p-2026-11-30.md"]'
+mk_rescope "$T/rs.json" rescope-parent advisory-rule.md 'q-system/*'
+run_engine "$ENGINE" "$T/rs.json" "$T"
+check "15p-i a scope reaching a spared path through its parent directory refused" 2 "spare" "$RC" "$OUT"
+rm -r "$T"
+
+# 15p-j. a glob with no slash matches a name at any depth (gitignore style).
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json"]' '["q-system/output/plans/p-2026-11-30.md"]'
+mk_rescope "$T/rs.json" rescope-basename advisory-rule.md 'morning-log-*.json\n*.md'
+run_engine "$ENGINE" "$T/rs.json" "$T"
+check "15p-j a slashless glob reaching a spared path at depth refused" 2 "spare" "$RC" "$OUT"
+rm -r "$T"
+
 # 15p-f. a rule with no paths: list is not rescoped: adding a scope to an
 # always-on rule is the 15l move under a new name.
 T=$(mktemp -d); mk_fixture "$T"
@@ -2309,6 +2329,28 @@ mutate "$MUT" '        if scope_matches(new, spare):' '        if False:'
 run_engine "$MUT" "$T/rs.json" "$T"
 check "MUTATION spares: check dropped -> a scope still loading on a spared path applied (15p-e goes RED as required)" \
       0 "OK applied rescope-spare" "$RC" "$OUT"
+rm -r "$T"
+
+echo "--- mutation: match the full path only, never a parent directory ---"
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json"]' '["q-system/output/plans/p-2026-11-30.md"]'
+mk_rescope "$T/rs.json" rescope-parent advisory-rule.md 'q-system/*\nq-system/output/morning-log-*.json'
+MUT="$T/mutant_parent.py"
+mutate "$MUT" '        names = parts if "/" not in glob else prefixes' '        names = parts if "/" not in glob else [path]'
+run_engine "$MUT" "$T/rs.json" "$T"
+check "MUTATION parent: prefixes dropped -> q-system/* passed with a spared output/ plan below it (15p-i goes RED as required)" \
+      0 "OK applied rescope-parent" "$RC" "$OUT"
+rm -r "$T"
+
+echo "--- mutation: a slashless glob is anchored at the root ---"
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json"]' '["q-system/output/plans/p-2026-11-30.md"]'
+mk_rescope "$T/rs.json" rescope-basename advisory-rule.md 'q-system/output/morning-log-*.json\n*.md'
+MUT="$T/mutant_base.py"
+mutate "$MUT" '        names = parts if "/" not in glob else prefixes' '        names = prefixes'
+run_engine "$MUT" "$T/rs.json" "$T"
+check "MUTATION basename: slashless glob anchored -> *.md passed with a spared .md at depth (15p-j goes RED as required)" \
+      0 "OK applied rescope-basename" "$RC" "$OUT"
 rm -r "$T"
 
 echo "--- mutation: let a single * cross a directory ---"
