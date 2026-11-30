@@ -111,7 +111,10 @@ def lean_settings(job: str, tree: Path, guard_json: str, cfg: Path, allow: Path 
     # would also change what the founder's sessions load. claudeMdExcludes on this
     # job's own launch is the one lever that cuts the worker and nothing else.
     # Measured 2026-11-30: it drops user and project rule files; auto-memory stays.
-    excl = [e["glob"] for e in row.get("instruction_excludes") or []]
+    # `~` is expanded here, not left to the CLI: the one user-scope entry
+    # (~/.claude/CLAUDE.md, ASK-6055) must match the absolute path the CLI loads, and
+    # the measured proof used the expanded form.
+    excl = [os.path.expanduser(e["glob"]) for e in row.get("instruction_excludes") or []]
     if excl:
         doc["claudeMdExcludes"] = list(doc.get("claudeMdExcludes") or []) + excl
     return json.dumps(doc) if doc else ""

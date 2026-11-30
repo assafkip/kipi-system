@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -112,8 +113,14 @@ class LeanSettings(Base):
         row = json.loads(self.allow.read_text())["jobs"]["worker"]
         guard = json.dumps({"claudeMdExcludes": ["/g/CLAUDE.md"]})
         doc = json.loads(fleet_load.lean_settings("worker", self.tree, guard, self.cfg, self.allow))
-        self.assertEqual(doc["claudeMdExcludes"], ["/g/CLAUDE.md"] + [e["glob"] for e in row["instruction_excludes"]])
+        self.assertEqual(doc["claudeMdExcludes"], ["/g/CLAUDE.md"] + [os.path.expanduser(e["glob"]) for e in row["instruction_excludes"]])
         self.assertIn("**/.claude/rules/auto-detection.md", doc["claudeMdExcludes"])
+
+    def test_the_user_claude_md_entry_is_expanded_to_the_absolute_path(self):
+        # ASK-6055: the CLI matches absolute paths; a literal "~" would never match.
+        doc = json.loads(fleet_load.lean_settings("worker", self.tree, "", self.cfg, self.allow))
+        self.assertIn(os.path.expanduser("~/.claude/CLAUDE.md"), doc["claudeMdExcludes"])
+        self.assertFalse([g for g in doc["claudeMdExcludes"] if g.startswith("~")])
 
     def test_a_job_with_no_excludes_gets_no_claudeMdExcludes(self):
         doc = json.loads(fleet_load.lean_settings("review", self.tree, "", self.cfg, self.allow))
