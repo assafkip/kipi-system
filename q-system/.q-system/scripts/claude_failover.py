@@ -194,14 +194,36 @@ def parity(default=None, listed=None):
     if len(logins) < 2:
         return ["no backup login listed in claude-accounts.json exists on this machine"]
     hooks = [(label(a), _hooks(a)) for a in logins]
-    # Unreadable is named on the login that is unreadable (round 1: it was blamed on
-    # every backup when only the default was broken).
-    problems = ["%s: settings.json unreadable" % n for n, h in hooks if h is None]
-    for src, want in hooks:
-        for dst, have in hooks:
-            if src != dst and want is not None and have is not None and want - have:
+    # Named on the login at fault (round 1: an unreadable default was blamed on every
+    # backup), and missing told apart from corrupt (round 2: both read "unreadable").
+    problems = ["%s: settings.json %s" % (n, "missing" if not os.path.isfile(
+        os.path.join(a, "settings.json")) else "unreadable")
+        for a, (n, h) in zip(logins, hooks) if h is None]
+    # Pairs by POSITION, not label (round 2 nit): two dirs sharing a basename share a
+    # label and were never compared.
+    for i, (src, want) in enumerate(hooks):
+        for j, (dst, have) in enumerate(hooks):
+            if i != j and want is not None and have is not None and want - have:
                 problems.append("%s lacks %d gate hook(s) of %s" % (dst, len(want - have), src))
     return problems
+
+
+def _own_options(argv):
+    """The leading tokens that are THIS module's options, up to where the command starts.
+
+    Round 2: `"--parity" in argv` matched a `--parity` inside the wrapped claude command,
+    so that run was silently replaced by a parity report at exit 0. Only a token before
+    the command counts.
+    """
+    own, i = [], 0
+    while i < len(argv):
+        if argv[i] == "--caller":
+            own, i = own + argv[i:i + 2], i + 2
+        elif argv[i].startswith("--caller=") or argv[i] == "--parity":
+            own, i = own + [argv[i]], i + 1
+        else:
+            break
+    return own
 
 
 # --------------------------------------------------------------- classifier ----
@@ -455,7 +477,7 @@ def main(argv=None):
     `</dev/null`). Nothing of this module's own is printed: the worker reads a `2>&1`
     capture holding ONLY the limit line as an outage."""
     argv = sys.argv[1:] if argv is None else argv
-    if "--parity" in argv:
+    if "--parity" in _own_options(argv):
         # The live read of the ASK-6072 enforcer: exit 1 while any two logins could not
         # fail over to each other, so drift is loud on a machine.
         problems = parity()

@@ -1,4 +1,4 @@
-"""Enforcer for ASK-6072: every backup Claude login carries every gate hook of the default.
+"""Enforcer for ASK-6072: every Claude login carries every gate hook of every other one.
 
 RULE-2026-11-30-S: "Whenever one of them runs out, the other one should be the one to run
 on as a backup." claude_failover.may_switch refuses to move a tool-using run to a login
@@ -31,7 +31,7 @@ GATES = ["bash hooks/destructive-op-deny.sh", "python3 hooks/linear_gate.py",
 
 
 def _settings(d, commands, extra=None):
-    d.mkdir(exist_ok=True)
+    d.mkdir(parents=True, exist_ok=True)
     body = {"hooks": {"PreToolUse": [
         {"matcher": "*", "hooks": [{"type": "command", "command": c} for c in commands]}]}}
     body.update(extra or {})
@@ -113,6 +113,31 @@ def test_parity_is_honoured_next_to_another_argument(logins):
     assert p.returncode == 0, p.stderr
 
 
+def test_a_parity_token_inside_the_wrapped_command_is_not_ours(logins, tmp_path):
+    # Round 2: a `--parity` in the claude command line replaced the model run.
+    stub = tmp_path / "echo-claude"
+    stub.write_text("#!/bin/bash\necho ran \"$@\"\n")
+    stub.chmod(0o755)
+    p = subprocess.run([sys.executable, str(SCRIPTS / "claude_failover.py"), "--caller", "t",
+                        "--", str(stub), "-p", "x", "--parity"], capture_output=True, text=True,
+                       env=dict(os.environ, KIPI_CLAUDE_FAILOVER_LOG=str(tmp_path / "f.jsonl"),
+                                KIPI_CLAUDE_LOGIN_STATE=str(tmp_path / "s.json")),
+                       stdin=subprocess.DEVNULL)
+    assert p.stdout.strip() == "ran -p x --parity", p.stdout + p.stderr
+
+
+def test_a_missing_settings_file_is_named_missing_not_unreadable(logins):
+    (logins / ".claude-bots" / "settings.json").unlink()
+    assert cf.parity() == ["bots: settings.json missing"]
+
+
+def test_two_logins_sharing_a_label_are_still_compared(logins):
+    # Round 2 nit: pairs were keyed by label, so same-basename dirs were skipped.
+    twin = _settings(logins / "other" / ".claude-bots", [])
+    problems = cf.parity(listed=[str(logins / ".claude-bots"), twin])
+    assert "bots lacks 4 gate hook(s) of bots" in problems
+
+
 def test_the_output_names_logins_never_paths(logins):
     _settings(logins / ".claude-bots", [])
     (logins / ".claude-routines" / "settings.json").write_text("{not json")
@@ -122,7 +147,7 @@ def test_the_output_names_logins_never_paths(logins):
 
 @pytest.mark.skipif(os.environ.get("KIPI_LIVE_LOGIN_PARITY") != "1",
                     reason="live logins are read only on request (KIPI_LIVE_LOGIN_PARITY=1)")
-def test_live_backup_logins_carry_every_default_gate_hook(monkeypatch):
+def test_live_logins_carry_each_others_gate_hooks(monkeypatch):
     monkeypatch.delenv("KIPI_CLAUDE_ACCOUNTS", raising=False)
     monkeypatch.delenv("KIPI_DEFAULT_CONFIG_DIR", raising=False)
     problems = cf.parity()
