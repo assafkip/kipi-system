@@ -272,3 +272,30 @@ def test_revert_keeps_the_file_mode(world, monkeypatch):
     assert _snap(home) == snap
     for d in snap:
         assert (home / d / "settings.json").stat().st_mode & 0o777 == 0o600
+
+
+def test_revert_removes_a_settings_file_the_mirror_created(world, monkeypatch):
+    home, root = world
+    (home / ".claude-routines" / "settings.json").unlink()
+    real = acc._write_login
+
+    def torn(path, text, *rest):
+        if path.endswith(os.path.join(".claude-routines", "settings.json")):
+            text = "{}"  # lands without the hooks it was meant to gain
+        real(path, text, *rest)
+    monkeypatch.setattr(acc, "_write_login", torn)
+    assert acc.main(["--mirror-login-hooks", "--root", str(root)]) == 3
+    assert not (home / ".claude-routines" / "settings.json").exists()
+
+
+def test_a_bad_local_hook_list_is_strict_not_a_crash(world, tmp_path):
+    home, root = world
+    cfg = tmp_path / "accounts.json"
+    cfg.write_text(json.dumps({"accounts": [], "login_local_hooks": 5}))
+    os.environ["KIPI_CLAUDE_ACCOUNTS"] = str(cfg)  # monkeypatched by world, restored after
+    # strict side: the local hook counts, so a backup without it lacks it
+    assert LOCAL in cf._hooks(str(home / ".claude"))
+    (root / "q-system" / ".q-system" / "config" / "claude-accounts.json").write_text(
+        json.dumps({"accounts": ["~/.claude", "~/.claude-bots"], "login_local_hooks": 5}))
+    proc = _run(root, home, "--mirror-login-hooks")
+    assert proc.returncode == 2 and "login_local_hooks" in proc.stdout

@@ -147,6 +147,8 @@ def local_hook_scripts(path=None):
     with open(path or os.environ.get("KIPI_CLAUDE_ACCOUNTS") or ACCOUNTS_PATH,
               encoding="utf-8") as fh:
         listed = json.load(fh).get("login_local_hooks") or []
+    if not isinstance(listed, list):  # PR #973 r2: a scalar escaped as TypeError
+        raise ValueError("login_local_hooks must be a list")
     names = set()
     for entry in listed:
         if not (isinstance(entry, dict) and isinstance(entry.get("script"), str)
@@ -173,7 +175,7 @@ def _hooks(config_dir):
     """
     try:
         local = local_hook_scripts()
-    except (OSError, ValueError, AttributeError):
+    except (OSError, ValueError, AttributeError, TypeError):
         local = frozenset()  # no exemption list: every hook must match, the strict side
     try:
         with open(os.path.join(config_dir, "settings.json"), encoding="utf-8") as fh:

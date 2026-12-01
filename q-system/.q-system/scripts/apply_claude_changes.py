@@ -1822,7 +1822,7 @@ def mirror_login_hooks(root, log):
     targets = login_targets(root)
     try:
         local = _cf().local_hook_scripts(os.path.join(root, LOGIN_ACCOUNTS))
-    except (OSError, ValueError, AttributeError) as exc:
+    except (OSError, ValueError, AttributeError, TypeError) as exc:
         raise Refusal("login_local_hooks in %s is unreadable: %s" % (LOGIN_ACCOUNTS, exc))
     log.append("login-local hooks, never copied: %s" % (", ".join(sorted(local)) or "none"))
 
@@ -1840,7 +1840,7 @@ def mirror_login_hooks(root, log):
         log.append("login %s: hooks %d -> %d" % (entry, len(_hook_entries(b)), len(_hook_entries(a))))
     changed = [i for i, (b, a) in enumerate(zip(before, after)) if b != a]
     if not changed:
-        return emit("OK already-applied login-hook-mirror: %d logins carry the same hooks"
+        return emit("OK already-applied login-hook-mirror: %d logins carry the same gate hooks"
                     % len(targets), log, root, 0)
 
     # Backup OUTSIDE the repo: the content carries machine paths. A login with
@@ -1848,12 +1848,11 @@ def mirror_login_hooks(root, log):
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     backup_dir = os.path.join(os.path.expanduser(LOGIN_BACKUPS), "%s-%d" % (stamp, os.getpid()))
     os.makedirs(backup_dir, mode=0o700)
-    backups, modes = {}, {}
+    backups = {}
     for i in changed:
         path = targets[i][1]
         backups[i] = os.path.join(backup_dir, "%d-%s.settings.json%s" % (
             i, os.path.basename(os.path.dirname(path)), ".ABSENT" if raw[i] is None else ""))
-        modes[i] = stat.S_IMODE(os.stat(path).st_mode) if raw[i] is not None else None
         with open(backups[i], "w") as fh:
             fh.write(raw[i] or "")
     log.append("backup: %s" % backup_dir)
@@ -1893,9 +1892,9 @@ def mirror_login_hooks(root, log):
                     if os.path.lexists(path):
                         os.remove(path)
                 else:
-                    # _write_login keeps the mode of the file it replaces, and
-                    # falls back to the backed-up mode (round-1 nit: copy2 did not)
-                    _write_login(path, raw[i], modes[i])
+                    # _write_login keeps the mode of the file it replaces
+                    # (round-1 nit: copy2 stamped the backup's umask mode)
+                    _write_login(path, raw[i])
             except Exception as rexc:  # keep restoring the rest; name this one
                 failed.append("%s (%s)" % (targets[i][0], _snip(str(rexc), 60)))
         log.append("validation failed after write: %s" % exc)
@@ -1908,7 +1907,7 @@ def mirror_login_hooks(root, log):
         return emit("REVERTED login-hook-mirror: %s, %d login(s) restored"
                     % (_snip(str(exc), 120), len(written)), log, root, 3)
 
-    return emit("OK applied login-hook-mirror: %d login(s) gained hooks, %d logins carry %d hooks"
+    return emit("OK applied login-hook-mirror: %d login(s) gained hooks, %d logins carry %d gate hooks"
                 % (len(changed), len(targets), len(union)), log, root, 0)
 
 
