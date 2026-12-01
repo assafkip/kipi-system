@@ -226,6 +226,26 @@ def test_no_move_to_an_account_missing_a_gate_hook(rig, monkeypatch):
     assert rig.calls() == ["default"]
 
 
+@pytest.mark.parametrize("body", ["{not json", "[]", '{"hooks": "x"}'])
+def test_an_unreadable_source_login_refuses_the_switch(rig, body):
+    # PR #963 round 3 nit (ASK-6072): an unreadable SOURCE read as "no hooks", so
+    # nothing was missing and a tool-using run moved to a login with unknown gates.
+    (rig.dirs[".claude"] / "settings.json").write_text(body)
+    why = cf.may_switch([rig.stub, "-p", "x"], str(rig.dirs[".claude"]),
+                        str(rig.dirs[".claude-bots"]))
+    assert why and why.startswith("cannot read default settings.json")
+    # A tool-less run still moves: with no tools there is no gate to lose.
+    assert cf.may_switch([rig.stub, "-p", "x", "--tools", ""], str(rig.dirs[".claude"]),
+                         str(rig.dirs[".claude-bots"])) is None
+
+
+def test_an_unreadable_source_login_keeps_the_run_home(rig, monkeypatch):
+    (rig.dirs[".claude"] / "settings.json").write_text("{not json")
+    monkeypatch.setenv("STUB_DEFAULT", "weekly")
+    _run(rig)
+    assert rig.calls() == ["default"]
+
+
 def test_the_gate_skips_to_an_account_that_carries_the_hooks(rig, monkeypatch):
     _settings(rig.dirs[".claude-bots"], [])
     monkeypatch.setenv("STUB_DEFAULT", "weekly")

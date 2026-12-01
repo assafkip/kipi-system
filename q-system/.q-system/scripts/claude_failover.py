@@ -134,18 +134,26 @@ def walk(env):
 
 # --------------------------------------------------------------------- gate ----
 def _hooks(config_dir):
-    """Every hook command registered in an account's settings.json (its user layer)."""
+    """Every hook command in an account's settings.json (its user layer), or None when
+    the file cannot be read as settings.
+
+    None, not an empty set (PR #963 round 3 nit, ASK-6072): an empty set for an unreadable
+    SOURCE made `src - dst` empty, so a login whose gates we could not see "lacked
+    nothing" and the switch was allowed. Unknown is not "no hooks"; the caller refuses.
+    """
     try:
         with open(os.path.join(config_dir, "settings.json"), encoding="utf-8") as fh:
             settings = json.load(fh)
-    except (OSError, ValueError):
-        return set()
-    found = set()
-    for groups in (settings.get("hooks") or {}).values():
-        for group in groups or []:
-            for hook in (group or {}).get("hooks") or []:
-                if isinstance(hook, dict) and hook.get("command"):
-                    found.add(hook["command"])
+        found = set()
+        for groups in (settings.get("hooks") or {}).values():
+            for group in groups or []:
+                for hook in (group or {}).get("hooks") or []:
+                    if isinstance(hook, dict) and hook.get("command"):
+                        found.add(hook["command"])
+    except (OSError, ValueError, AttributeError, TypeError):
+        # AttributeError/TypeError: valid JSON of the wrong shape (a list, a string
+        # under "hooks") is as unreadable as broken JSON, and used to raise here.
+        return None
     return found
 
 
@@ -158,10 +166,34 @@ def may_switch(cmd, src, dst):
     """None when `cmd` may move from account `src` to `dst`, else why not (difference 2)."""
     if tool_less(cmd):
         return None
-    missing = _hooks(src) - _hooks(dst)
+    have, want = _hooks(dst), _hooks(src)
+    for side, hooks in ((src, want), (dst, have)):
+        if hooks is None:
+            return "cannot read %s settings.json, so its gate hooks are unknown" % label(side)
+    missing = want - have
     if missing:
         return "%s lacks %d gate hook(s) of %s" % (label(dst), len(missing), label(src))
     return None
+
+
+def parity(default=None, listed=None):
+    """{label: gate hooks of the default login that this listed login lacks} for every
+    listed login, [] when it carries them all, None when its settings cannot be read.
+
+    The enforcer for ASK-6072: a backup login without the default's gates is a login a
+    tool-using run may never fail over to (may_switch), so RULE-2026-11-30-S holds only
+    while this is empty. Built on _hooks, the one reader may_switch uses, so the check
+    and the gate cannot disagree about what a hook is.
+    """
+    default = default or default_dir()
+    want = _hooks(default)
+    out = {}
+    for a in (accounts() if listed is None else listed):
+        if _same(a, default):
+            continue
+        have = _hooks(a)
+        out[label(a)] = None if (want is None or have is None) else sorted(want - have)
+    return out
 
 
 # --------------------------------------------------------------- classifier ----
@@ -414,6 +446,16 @@ def main(argv=None):
     (difference 3). stdin is closed (every shell site passes the prompt as an argument and
     `</dev/null`). Nothing of this module's own is printed: the worker reads a `2>&1`
     capture holding ONLY the limit line as an outage."""
+    argv = sys.argv[1:] if argv is None else argv
+    if argv == ["--parity"]:
+        # The live read of the ASK-6072 enforcer: exit 1 while any listed login lacks a
+        # gate hook of the default one (or cannot be read), so drift is loud on a machine.
+        gaps = parity()
+        for name, missing in sorted(gaps.items()):
+            print("%s: %s" % (name, "settings.json unreadable" if missing is None
+                                  else "ok" if not missing
+                                  else "lacks %d gate hook(s) of default" % len(missing)))
+        return 1 if any(m is None or m for m in gaps.values()) else 0
     ap = argparse.ArgumentParser(prog="claude_failover")
     ap.add_argument("--caller", required=True)
     ap.add_argument("cmd", nargs=argparse.REMAINDER)
