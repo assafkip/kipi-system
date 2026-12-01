@@ -141,8 +141,10 @@ def local_hook_scripts(path=None):
     failover the backup's first tool call was denied on the exhausted login's number.
     A hook like that is not a gate a backup must carry; it is the default login's own.
     Listed by script NAME in claude-accounts.json (no machine path), each with a why,
-    and read by both this gate and apply-claude-changes --mirror-login-hooks, so the
-    two never disagree about which hooks must match.
+    and read by both this gate and apply-claude-changes --mirror-login-hooks from the
+    same committed file. The one way they can read different lists: this gate honours
+    KIPI_CLAUDE_ACCOUNTS (its test seam for the account list too), and the mirror
+    refuses it on purpose, since an env var any caller sets must not pick write targets.
     """
     with open(path or os.environ.get("KIPI_CLAUDE_ACCOUNTS") or ACCOUNTS_PATH,
               encoding="utf-8") as fh:
