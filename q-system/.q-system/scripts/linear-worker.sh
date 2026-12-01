@@ -3805,6 +3805,11 @@ Work here. Never \`cd\` to $TARGET_REPO and never switch this branch -- the foun
    Refusing is a correct outcome and is not counted as a failed attempt. Refuse when the DoR is
    genuinely unexecutable, not when it is merely hard.
 
+Three engineering lessons that used to arrive through the auto-memory index (ASK-6069):
+  - Run git as: git -C $TREE <cmd>. A failed cd falls back to another session's cwd without an error.
+  - Before you say a change is shipped, read the branch: git -C $TREE status and git -C $TREE diff --stat origin/$DEFAULT_BRANCH. Staging explicit paths drops edited files silently.
+  - A fix on an unmerged branch protects no other worktree. Before you tell anyone to rely on a fix, check git -C $TREE log origin/$DEFAULT_BRANCH -1 -- <path>.
+
 Anything real you find and are not fixing: capture it, never just mention it:
   python3 $SKEL/plugins/prd-os/scripts/prd_runner.py spillover add --source $ISSUE --severity <medium|high|major|blocker> --desc \"...\" (a minor is fixed now or rejected, never queued)"
 

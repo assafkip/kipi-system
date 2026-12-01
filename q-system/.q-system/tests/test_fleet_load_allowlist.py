@@ -76,6 +76,12 @@ def problems(doc, market, plugins, servers, by_plugin):
         if not str(row.get("why", "")).strip():
             out.append(f"{job}: no why")
         out += exclude_problems(job, row.get("instruction_excludes") or [])
+        # ASK-6069: auto_memory is a bool, and turning the index off names why.
+        if "auto_memory" in row:
+            if not isinstance(row["auto_memory"], bool):
+                out.append(f"{job}: auto_memory must be true or false")
+            elif row["auto_memory"] is False and not str(row.get("auto_memory_why", "")).strip():
+                out.append(f"{job}: auto_memory off has no auto_memory_why")
     for key in doc.get("interactive", {}).get("leave_user_scope", []):
         if not INSTALL_KEY.match(key):
             out.append(f"interactive: {key} is not name@marketplace")
@@ -111,6 +117,8 @@ class FleetLoadAllowlist(unittest.TestCase):
             lambda d: d["jobs"]["worker"]["instruction_excludes"].append({"glob": "**/.claude/rules/*.md", "why": "x"}),
             lambda d: d["jobs"]["worker"]["instruction_excludes"].append({"glob": "**/CLAUDE.md", "why": "x"}),
             lambda d: d["jobs"]["worker"]["instruction_excludes"][0].update(why=""),
+            lambda d: d["jobs"]["worker"].pop("auto_memory_why"),
+            lambda d: d["jobs"]["worker"].update(auto_memory="no"),
             # ASK-6055: the user-scope file is the worker's alone, and only as that literal.
             lambda d: d["jobs"]["review"].setdefault("instruction_excludes", []).append({"glob": USER_CLAUDE_MD, "why": "x"}),
             lambda d: d["jobs"]["worker"]["instruction_excludes"].append({"glob": "~/.claude/*.md", "why": "x"}),
@@ -120,6 +128,10 @@ class FleetLoadAllowlist(unittest.TestCase):
             d = json.loads(json.dumps(good))
             mutate(d)
             self.assertTrue(problems(d, market, plugins, servers, by_plugin), f"case {i} passed")
+
+    def test_the_worker_row_turns_auto_memory_off(self):
+        # ASK-6069: remove the key and the worker loads the 14.9k-char memory index again.
+        self.assertIs(json.loads(ALLOW.read_text())["jobs"]["worker"]["auto_memory"], False)
 
     def test_the_worker_row_drops_the_user_claude_md(self):
         # ASK-6055: the pin. Remove the entry and the worker loads the founder's 9,674
