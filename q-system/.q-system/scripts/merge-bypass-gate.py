@@ -518,10 +518,139 @@ def _merge_verdict(seg: list[str], cwd: str, note: str | None = None) -> str | N
         # no opinion, so the one shape this gate exists to refuse was the one
         # shape that walked straight through. A gate that fails open on its
         # own error is worse than no gate, because it is trusted.
+        # GitHub's own answer comes first, and only it can open this path
+        # (ASK-5997). See _github_reports_required_green for why this is not a
+        # bypass.
+        if _github_reports_required_green(rest, cwd):
+            return None
         reason = _receipt_missing(rest, cwd)
         if reason:
             return reason + "\n  " + _SAFE_SHAPE
     return None
+
+
+# Total wall-clock budget for the GitHub lookup below. The hook runs under a 5s
+# PreToolUse timeout (settings-template.json), and four calls measured ~0.4-0.6s
+# each on 2026-11-30. A slow network must end in "unknown" (deny), not in a hook
+# killed mid-call.
+_GREEN_LOOKUP_BUDGET_S = 3.0
+
+
+def _gh_json(args: list[str], cwd: str, deadline: float):
+    """One `gh` call parsed as JSON, or None on ANY failure or a spent budget."""
+    import time
+    remaining = deadline - time.monotonic()
+    if remaining <= 0.05:
+        return None
+    try:
+        r = subprocess.run(["gh", *args], cwd=cwd, capture_output=True,
+                           text=True, timeout=remaining)
+        if r.returncode != 0:
+            return None
+        return json.loads(r.stdout)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _github_reports_required_green(rest: list[str], cwd: str) -> bool:
+    """True ONLY when GitHub says every required check is success on the PR head.
+
+    WHY A PLAIN MERGE IS ALLOWED HERE (ASK-5997, sp-4166f24d). Consulting PR #701,
+    2026-11-30: validate and kipi/reviewer-approved both green, mergeStateStatus
+    CLEAN. `gh pr merge --auto` was refused BY GITHUB ("Pull request is in clean
+    status": auto-merge cannot be armed on a PR that is already mergeable), and
+    the plain merge was refused by this gate. A PR that went green before it was
+    armed could never merge, by any sanctioned path.
+
+    This is not a bypass. GitHub enforces the same required checks on a plain
+    merge as on an auto-merge; `--admin` is what skips them, and `--admin` is
+    still refused before this function is reached (unknown-flag rule). The plain
+    merge only covers the case where auto-merge cannot be armed.
+
+    What it trusts, and what it never trusts:
+      - the required list comes from branch protection on the PR's base branch,
+        never a hardcoded list, so a newly required check is honoured unread;
+      - the results come from the commit status and check-run APIs for the PR's
+        CURRENT headRefOid, so a green on an older sha counts for nothing;
+      - never a local file. The receipt path below is the same actor's word.
+    Any failed call, spent budget, missing check, pagination gap, or required
+    check pinned to an app with no matching check run -> False, and the caller
+    falls through to the existing refusal.
+
+    Residual: an actor holding the admin credential can POST a success status
+    for a context with no app pin. That is equally true for `--auto`, so this
+    opens nothing new; the server-side fix is a pinned app_id on the check.
+    """
+    import time
+    prs = [t for t in rest if t.isdigit()]
+    # URL refs can name another repo than `cwd`; only a bare number is looked up
+    # in the same repo the merge will act on.
+    if len(prs) != 1 or len(prs) != len([t for t in rest if _PR_REF.match(t)]):
+        return False
+    pr = prs[0]
+    deadline = time.monotonic() + _GREEN_LOOKUP_BUDGET_S
+
+    view = _gh_json(["pr", "view", pr, "--json", "state,headRefOid,baseRefName"],
+                    cwd, deadline)
+    if not isinstance(view, dict) or view.get("state") != "OPEN":
+        return False
+    head, base = view.get("headRefOid"), view.get("baseRefName")
+    if not (isinstance(head, str) and re.fullmatch(r"[0-9a-f]{40}", head)
+            and isinstance(base, str) and base):
+        return False
+
+    req = _gh_json(["api", f"repos/{{owner}}/{{repo}}/branches/{base}/protection"
+                    "/required_status_checks"], cwd, deadline)
+    if not isinstance(req, dict):
+        return False
+    required: dict[str, object] = {}
+    for c in req.get("checks") or []:
+        if isinstance(c, dict) and isinstance(c.get("context"), str):
+            required[c["context"]] = c.get("app_id")
+    for ctx in req.get("contexts") or []:
+        if isinstance(ctx, str):
+            required.setdefault(ctx, None)
+    if not required:
+        return False  # nothing required: nothing GitHub would hold, no opinion
+
+    status = _gh_json(["api", f"repos/{{owner}}/{{repo}}/commits/{head}/status"
+                       "?per_page=100"], cwd, deadline)
+    runs = _gh_json(["api", f"repos/{{owner}}/{{repo}}/commits/{head}/check-runs"
+                     "?per_page=100"], cwd, deadline)
+    if not isinstance(status, dict) or not isinstance(runs, dict):
+        return False
+    if status.get("sha") not in (None, head):
+        return False
+    statuses = status.get("statuses") or []
+    check_runs = runs.get("check_runs") or []
+    if (status.get("total_count", len(statuses)) > len(statuses)
+            or runs.get("total_count", len(check_runs)) > len(check_runs)):
+        return False  # a page this did not read could hold a failing run
+
+    status_ok = {s.get("context") for s in statuses
+                 if isinstance(s, dict) and s.get("state") == "success"}
+    latest: dict[tuple[str, object], dict] = {}
+    for cr in check_runs:
+        if not isinstance(cr, dict) or cr.get("head_sha") not in (None, head):
+            continue
+        key = (cr.get("name"), (cr.get("app") or {}).get("id"))
+        if key not in latest or (cr.get("id") or 0) > (latest[key].get("id") or 0):
+            latest[key] = cr
+
+    def run_ok(name: str, app_id) -> bool:
+        hits = [cr for (n, a), cr in latest.items()
+                if n == name and (app_id is None or a == app_id)]
+        return bool(hits) and all(cr.get("status") == "completed"
+                                  and cr.get("conclusion") == "success"
+                                  for cr in hits)
+
+    for ctx, app_id in required.items():
+        if app_id is not None:
+            if not run_ok(ctx, app_id):
+                return False
+        elif not (ctx in status_ok or run_ok(ctx, None)):
+            return False
+    return True
 
 
 def _protection_exists(cwd: str) -> bool | None:
