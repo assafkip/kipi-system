@@ -2,7 +2,7 @@
 
 All notable changes to the `prd-os` plugin are recorded here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow semantic versioning; see `README.md` for the bump policy and the distinction between plugin version and config schema version.
 
-## [0.32.3] - 2026-11-30
+## [0.32.4] - 2026-11-30
 
 ### Fixed - the judge loads no MCP schema and no skill listing (ASK-6022)
 
@@ -12,6 +12,8 @@ judge's first request was 763,955 tokens (Era Context 722k chars, Notion 249k,
 Resend 329k, linear 120k). `_judge_argv` now adds `--strict-mcp-config
 --mcp-config '{"mcpServers":{}}' --disable-slash-commands`: 40,942 tokens, same
 disposition on the same input (2 of 2 runs each, old and new argv).
+
+## [0.32.3] - 2026-11-30
 
 ### Changed - the judge fails over to the other Claude login on a limit (ASK-6053)
 
