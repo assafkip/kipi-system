@@ -170,6 +170,9 @@ class TestClassifier(unittest.TestCase):
             "write a post about why we left Node.js",
             "rewrite the opening of my talk on how we killed pytest flakes",
             "rewrite this in my voice, it is for the ASK-6058 writeup",
+            # His content with no writing verb: the noun is the ask.
+            "tighten my talk on how we killed pytest flakes",
+            "shorten the deck slide on run_type.py",
             "make the second paragraph shorter",
             PASTED_POST + "\n\nedit this",
             "here is my draft body\n\nWe cut 15k chars a turn in run_type.py.\n\nASK-6058 shipped it.\n\nedit this",
