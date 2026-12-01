@@ -1660,6 +1660,13 @@ def main(argv):
 # them already runs as him, and the union changes which sessions run it, never
 # what runs.
 #
+# WHAT STILL GETS THROUGH (PR #973 round 1, said here, not hidden): the engine
+# cannot read what a hook DOES. A PreToolUse hook that emits permissionDecision
+# "allow" in default rides into the backups the same as a deny gate. No static
+# check separates the two (the command is an opaque script), and the source is a
+# login that already runs that hook as the founder. Today the one such hook in
+# default, auto-approve-git.sh, exits 0 before every criterion (retired).
+#
 # WHAT IT CAN DO: append a hook group to a listed login's settings.json. Nothing
 # else. verify_login_add_only refuses any staged or written result where an
 # existing group, a non-hook key, or a census member moved; failing that after
@@ -1696,8 +1703,12 @@ def login_targets(root):
         if os.path.islink(login) or os.path.dirname(os.path.realpath(login)) != home:
             raise Refusal("login %s resolves outside the home dir" % entry)
         settings = os.path.join(login, "settings.json")
-        if os.path.islink(settings) or not os.path.isfile(settings):
-            raise Refusal("login %s: settings.json is missing or a symlink" % entry)
+        # Missing is fine: a logged-in dir need not carry a settings file yet, and
+        # the mirror creating one is still add-only (PR #973 round 1: refusing it
+        # left the red parity it reports with no tool that could fix it).
+        if os.path.islink(settings) or (os.path.lexists(settings)
+                                        and not os.path.isfile(settings)):
+            raise Refusal("login %s: settings.json is a symlink or not a file" % entry)
         out.append((entry, settings))
     if len(out) < 2:
         raise Refusal("fewer than two listed logins exist here; nothing to mirror")
@@ -1716,11 +1727,13 @@ def _login_settings(text, entry):
     return data
 
 
-def mirror_hooks(settings_list):
+def mirror_hooks(settings_list, local=frozenset()):
     """New settings per login: each gains, as appended groups, every hook another lacks.
 
     Pure. Keyed like the census (_hook_entries: event|matcher|command), so a
-    command wired on another event or matcher still counts as missing.
+    command wired on another event or matcher still counts as missing. A hook
+    naming a script in `local` (claude_failover.local_hook_scripts) is never
+    copied: its state belongs to the login that has it.
     """
     have = [_hook_entries(s) for s in settings_list]
     out = []
@@ -1735,6 +1748,8 @@ def mirror_hooks(settings_list):
                     take = []
                     for hook in group.get("hooks") or []:
                         if not (isinstance(hook, dict) and "command" in hook):
+                            continue
+                        if _cf().is_local_hook(hook["command"], local):
                             continue
                         key = "%s|%s|%s" % (event, group.get("matcher", ""), hook["command"])
                         if key not in added:
@@ -1769,8 +1784,25 @@ def verify_login_add_only(entry, before, after):
         raise Refusal("login %s: enforcement ratchet: %d hook(s) would disappear" % (entry, len(gone)))
 
 
-def _write_login(path, text):
-    mode = stat.S_IMODE(os.stat(path).st_mode)
+def _cf():
+    """claude_failover, loaded from beside this engine. HARD: the mirror's exemption
+    list and the parity gate must be one definition, so no copy means no mirror."""
+    mod = sys.modules.get("claude_failover")
+    if mod is not None:
+        return mod
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "claude_failover.py")
+    if not os.path.isfile(path):
+        raise Refusal("claude_failover.py is not beside the engine; cannot mirror")
+    spec = importlib.util.spec_from_file_location("claude_failover", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    sys.modules["claude_failover"] = mod
+    return mod
+
+
+def _write_login(path, text, mode=0o600):
+    if os.path.isfile(path):
+        mode = stat.S_IMODE(os.stat(path).st_mode)
     tmp_path = path + ".claude-changes.tmp"
     with open(tmp_path, "w") as fh:
         fh.write(text)
@@ -1778,14 +1810,31 @@ def _write_login(path, text):
     os.replace(tmp_path, path)
 
 
+def _read_login(path):
+    """The file's text, or None when the login has no settings.json yet."""
+    if not os.path.lexists(path):
+        return None
+    with open(path) as fh:
+        return fh.read()
+
+
 def mirror_login_hooks(root, log):
     targets = login_targets(root)
+    try:
+        local = _cf().local_hook_scripts(os.path.join(root, LOGIN_ACCOUNTS))
+    except (OSError, ValueError, AttributeError) as exc:
+        raise Refusal("login_local_hooks in %s is unreadable: %s" % (LOGIN_ACCOUNTS, exc))
+    log.append("login-local hooks, never copied: %s" % (", ".join(sorted(local)) or "none"))
+
+    def gates(settings):
+        return {e for e in _hook_entries(settings)
+                if not _cf().is_local_hook(e.split("|", 2)[2], local)}
+
     raw, before = [], []
     for entry, path in targets:
-        with open(path) as fh:
-            raw.append(fh.read())
-        before.append(_login_settings(raw[-1], entry))
-    after = mirror_hooks(before)
+        raw.append(_read_login(path))
+        before.append({} if raw[-1] is None else _login_settings(raw[-1], entry))
+    after = mirror_hooks(before, local)
     for (entry, _), b, a in zip(targets, before, after):
         verify_login_add_only(entry, b, a)
         log.append("login %s: hooks %d -> %d" % (entry, len(_hook_entries(b)), len(_hook_entries(a))))
@@ -1794,50 +1843,67 @@ def mirror_login_hooks(root, log):
         return emit("OK already-applied login-hook-mirror: %d logins carry the same hooks"
                     % len(targets), log, root, 0)
 
-    # Backup OUTSIDE the repo: the content carries machine paths.
+    # Backup OUTSIDE the repo: the content carries machine paths. A login with
+    # no settings.json is backed up as ABSENT, so a revert deletes what we made.
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     backup_dir = os.path.join(os.path.expanduser(LOGIN_BACKUPS), "%s-%d" % (stamp, os.getpid()))
     os.makedirs(backup_dir, mode=0o700)
-    backups = {}
+    backups, modes = {}, {}
     for i in changed:
-        backups[i] = os.path.join(backup_dir, "%d-%s.settings.json" % (
-            i, os.path.basename(os.path.dirname(targets[i][1]))))
+        path = targets[i][1]
+        backups[i] = os.path.join(backup_dir, "%d-%s.settings.json%s" % (
+            i, os.path.basename(os.path.dirname(path)), ".ABSENT" if raw[i] is None else ""))
+        modes[i] = stat.S_IMODE(os.stat(path).st_mode) if raw[i] is not None else None
         with open(backups[i], "w") as fh:
-            fh.write(raw[i])
+            fh.write(raw[i] or "")
     log.append("backup: %s" % backup_dir)
 
     # Claude Code itself rewrites a login's settings.json (/config, theme). A
     # file that moved since it was read is refused before ANY write, so the
     # mirror never lays its copy over a change it did not see.
     for i in changed:
-        with open(targets[i][1]) as fh:
-            if fh.read() != raw[i]:
-                raise Refusal("login %s: settings.json changed while staging; nothing written"
-                              % targets[i][0])
+        if _read_login(targets[i][1]) != raw[i]:
+            raise Refusal("login %s: settings.json changed while staging; nothing written"
+                          % targets[i][0])
 
     written = []
     try:
         for i in changed:
+            written.append(i)  # before the write: a torn write is restored too
             _write_login(targets[i][1], json.dumps(after[i], indent=2) + "\n")
-            written.append(i)
         # Read back what landed and judge THAT, not what was meant to land.
         landed = []
         for i, (entry, path) in enumerate(targets):
-            with open(path) as fh:
-                landed.append(_login_settings(fh.read(), entry))
+            text = _read_login(path)
+            landed.append({} if text is None else _login_settings(text, entry))
             verify_login_add_only(entry, before[i], landed[-1])
-        union = set().union(*(_hook_entries(s) for s in landed))
-        short = [targets[i][0] for i, s in enumerate(landed) if _hook_entries(s) != union]
+        union = set().union(*(gates(x) for x in landed))
+        short = [targets[i][0] for i, x in enumerate(landed) if gates(x) != union]
         if short:
             raise Refusal("after the write %s still lack hooks" % ", ".join(short))
     except Exception as exc:  # any failure after a write restores; none is "fine"
-        for i in changed:
-            leftover = targets[i][1] + ".claude-changes.tmp"
-            if os.path.isfile(leftover):
-                os.remove(leftover)
+        failed = []
         for i in written:
-            shutil.copy2(backups[i], targets[i][1])
+            path = targets[i][1]
+            try:
+                leftover = path + ".claude-changes.tmp"
+                if os.path.isfile(leftover):
+                    os.remove(leftover)
+                if raw[i] is None:
+                    if os.path.lexists(path):
+                        os.remove(path)
+                else:
+                    # _write_login keeps the mode of the file it replaces, and
+                    # falls back to the backed-up mode (round-1 nit: copy2 did not)
+                    _write_login(path, raw[i], modes[i])
+            except Exception as rexc:  # keep restoring the rest; name this one
+                failed.append("%s (%s)" % (targets[i][0], _snip(str(rexc), 60)))
         log.append("validation failed after write: %s" % exc)
+        if failed:
+            # Still ONE line and a documented code. The backup is the way back.
+            log.append("RESTORE FAILED for %s; backup kept at %s" % (", ".join(failed), backup_dir))
+            return emit("REVERT-FAILED login-hook-mirror: %s; restore failed for %s, backup at %s"
+                        % (_snip(str(exc), 80), ", ".join(failed), backup_dir), log, root, 3)
         log.append("AUTO-REVERTED %d login(s) from %s" % (len(written), backup_dir))
         return emit("REVERTED login-hook-mirror: %s, %d login(s) restored"
                     % (_snip(str(exc), 120), len(written)), log, root, 3)

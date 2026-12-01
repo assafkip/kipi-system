@@ -5,5 +5,20 @@
     "~/.claude-bots",
     "~/.claude-routines",
     "~/.claude"
-  ]
+  ],
+  "login_local_hooks": [
+    {
+      "script": "usage-stop-95.py",
+      "why": "Reads the usage file that only the default login's statusline writes. In a backup it denies every tool call on the exhausted login's number (PR #973 round 1)."
+    },
+    {
+      "script": "usage_gate.py",
+      "why": "Reads the default login's real /usage. Same failure as usage-stop-95.py in a backup that took over because default ran out."
+    },
+    {
+      "script": "cc-status",
+      "why": "iTerm2 status display for interactive sessions. Not a gate; a headless backup run has no terminal to paint."
+    }
+  ],
+  "_login_local_hooks": "Hooks whose state belongs to one login. claude_failover._hooks leaves them out of the parity and switch checks, and apply-claude-changes --mirror-login-hooks never copies them. Script name only, never a path: this repo is public."
 }

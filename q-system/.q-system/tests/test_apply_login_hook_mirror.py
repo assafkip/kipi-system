@@ -27,6 +27,8 @@ import claude_failover as cf  # noqa: E402
 GATES = ["bash hooks/destructive-op-deny.sh", "python3 hooks/linear_gate.py",
          "python3 hooks/rule_gate.py"]
 BACKUP_ONLY = "python3 hooks/new-view-gate.py"
+# Reads state only the default login writes; listed in login_local_hooks (PR #973 r1).
+LOCAL = "python3 hooks/usage-stop-95.py"
 
 
 def _write(d, commands, extra=None, matcher="*"):
@@ -45,11 +47,14 @@ def world(tmp_path, monkeypatch):
     cfg = root / "q-system" / ".q-system" / "config"
     cfg.mkdir(parents=True)
     (cfg / "claude-accounts.json").write_text(json.dumps(
-        {"accounts": ["~/.claude-bots", "~/.claude-routines", "~/.claude"]}))
-    _write(home / ".claude", GATES, extra={"model": "opus", "permissions": {"allow": ["Read"]}})
+        {"accounts": ["~/.claude-bots", "~/.claude-routines", "~/.claude"],
+         "login_local_hooks": [{"script": "usage-stop-95.py", "why": "default's usage"}]}))
+    _write(home / ".claude", GATES + [LOCAL],
+           extra={"model": "opus", "permissions": {"allow": ["Read"]}})
     _write(home / ".claude-bots", [BACKUP_ONLY], extra={"theme": "dark"})
     _write(home / ".claude-routines", [BACKUP_ONLY], extra={"theme": "dark"})
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("KIPI_CLAUDE_ACCOUNTS", str(cfg / "claude-accounts.json"))
     monkeypatch.setenv("KIPI_NOTIFY", "/usr/bin/true")
     return home, root
 
@@ -81,7 +86,8 @@ def test_hook_add_to_listed_login_is_applied(world):
     assert "OK applied login-hook-mirror" in proc.stdout
     for d in before:
         after = json.loads((home / d / "settings.json").read_text())
-        assert _commands(home / d / "settings.json") == set(GATES) | {BACKUP_ONLY}
+        want = set(GATES) | {BACKUP_ONLY} | ({LOCAL} if d == ".claude" else set())
+        assert _commands(home / d / "settings.json") == want
         # add-only: every key and every existing group is the old one, in place
         assert {k: v for k, v in after.items() if k != "hooks"} == \
             {k: v for k, v in before[d].items() if k != "hooks"}
@@ -155,8 +161,8 @@ def test_modify_or_remove_on_a_login_is_refused(world, tmp_path, monkeypatch):
     # last: an in-process main() holds the apply lock until the test ends
     real = acc.mirror_hooks
 
-    def dropping(settings):
-        out = real(settings)
+    def dropping(settings, *rest):
+        out = real(settings, *rest)
         out[0]["hooks"]["PreToolUse"][0]["hooks"] = []
         return out
     monkeypatch.setattr(acc, "mirror_hooks", dropping)
@@ -171,14 +177,14 @@ def test_auto_revert_on_failed_validation(world, monkeypatch, capsys):
     real = acc._write_login
     calls = []
 
-    def torn(path, text):
+    def torn(path, text, *rest):
         # first login lands fine, the second lands without its pre-existing hook
         calls.append(path)
         if len(calls) == 2:
             data = json.loads(text)
             data["hooks"]["PreToolUse"][0]["hooks"] = []
             text = json.dumps(data)
-        real(path, text)
+        real(path, text, *rest)
     monkeypatch.setattr(acc, "_write_login", torn)
     rc = acc.main(["--mirror-login-hooks", "--root", str(root)])
     assert rc == 3
@@ -194,12 +200,75 @@ def test_auto_revert_when_a_login_still_lacks_hooks(world, monkeypatch, capsys):
     real = acc._write_login
     calls = []
 
-    def short(path, text):
+    def short(path, text, *rest):
         calls.append(path)
         if len(calls) == 2:
             text = snap[os.path.basename(os.path.dirname(path))].decode()
-        real(path, text)
+        real(path, text, *rest)
     monkeypatch.setattr(acc, "_write_login", short)
     assert acc.main(["--mirror-login-hooks", "--root", str(root)]) == 3
     assert "still lack hooks" in capsys.readouterr().out
     assert _snap(home) == snap
+
+
+def test_a_login_without_settings_gets_one(world):
+    home, root = world
+    (home / ".claude-routines" / "settings.json").unlink()
+    assert _run(root, home, "--mirror-login-hooks").returncode == 0
+    assert _commands(home / ".claude-routines" / "settings.json") == set(GATES) | {BACKUP_ONLY}
+
+
+def test_a_login_that_moves_while_staging_is_refused(world, monkeypatch):
+    home, root = world
+    real = acc.mirror_hooks
+    moved = b'{"theme": "light"}'
+
+    def racing(settings, *rest):
+        (home / ".claude-bots" / "settings.json").write_bytes(moved)  # Claude Code wrote
+        return real(settings, *rest)
+    monkeypatch.setattr(acc, "mirror_hooks", racing)
+    snap = _snap(home)
+    with pytest.raises(acc.Refusal, match="changed while staging"):
+        acc.main(["--mirror-login-hooks", "--root", str(root)])
+    assert (home / ".claude-bots" / "settings.json").read_bytes() == moved
+    assert _snap(home)[".claude"] == snap[".claude"]
+
+
+def test_a_failed_restore_still_reports_one_line(world, monkeypatch, capsys):
+    home, root = world
+    (home / ".claude-bots" / "settings.json").chmod(0o600)
+    real = acc._write_login
+    calls = []
+
+    def broken(path, text, *rest):
+        calls.append(path)
+        if len(calls) == 2:
+            raise OSError(28, "No space left on device")
+        if len(calls) > 3:  # the restores: the first fails, the rest must still run
+            if len(calls) == 4:
+                raise OSError(28, "No space left on device")
+        real(path, text, *rest)
+    monkeypatch.setattr(acc, "_write_login", broken)
+    assert acc.main(["--mirror-login-hooks", "--root", str(root)]) == 3
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1 and out.startswith("REVERT-FAILED login-hook-mirror")
+
+
+def test_revert_keeps_the_file_mode(world, monkeypatch):
+    home, root = world
+    for d in (".claude", ".claude-bots", ".claude-routines"):
+        (home / d / "settings.json").chmod(0o600)
+    snap = _snap(home)
+    real = acc._write_login
+    calls = []
+
+    def torn(path, text, *rest):
+        calls.append(path)
+        if len(calls) == 2:
+            text = "{}"
+        real(path, text, *rest)
+    monkeypatch.setattr(acc, "_write_login", torn)
+    assert acc.main(["--mirror-login-hooks", "--root", str(root)]) == 3
+    assert _snap(home) == snap
+    for d in snap:
+        assert (home / d / "settings.json").stat().st_mode & 0o777 == 0o600

@@ -133,6 +133,36 @@ def walk(env):
 
 
 # --------------------------------------------------------------------- gate ----
+def local_hook_scripts(path=None):
+    """Script names whose hook reads state ONE login owns; raises ValueError on a bad list.
+
+    PR #973 round 1 (major): the mirror copied usage-stop-95.py into the backups. It
+    reads the usage file only the default login's statusline writes, so after a
+    failover the backup's first tool call was denied on the exhausted login's number.
+    A hook like that is not a gate a backup must carry; it is the default login's own.
+    Listed by script NAME in claude-accounts.json (no machine path), each with a why,
+    and read by both this gate and apply-claude-changes --mirror-login-hooks, so the
+    two never disagree about which hooks must match.
+    """
+    with open(path or os.environ.get("KIPI_CLAUDE_ACCOUNTS") or ACCOUNTS_PATH,
+              encoding="utf-8") as fh:
+        listed = json.load(fh).get("login_local_hooks") or []
+    names = set()
+    for entry in listed:
+        if not (isinstance(entry, dict) and isinstance(entry.get("script"), str)
+                and entry["script"].strip() and "/" not in entry["script"]
+                and isinstance(entry.get("why"), str) and entry["why"].strip()):
+            raise ValueError("login_local_hooks entry needs a bare script name and a why: %r"
+                             % (entry,))
+        names.add(entry["script"])
+    return frozenset(names)
+
+
+def is_local_hook(command, names):
+    """True when any word of `command` is a path whose last part is a listed script."""
+    return any(os.path.basename(word) in names for word in re.split(r"[\s;&|()'\"]+", command))
+
+
 def _hooks(config_dir):
     """Every hook command in an account's settings.json (its user layer), or None when
     the file cannot be read as settings.
@@ -142,13 +172,18 @@ def _hooks(config_dir):
     nothing" and the switch was allowed. Unknown is not "no hooks"; the caller refuses.
     """
     try:
+        local = local_hook_scripts()
+    except (OSError, ValueError, AttributeError):
+        local = frozenset()  # no exemption list: every hook must match, the strict side
+    try:
         with open(os.path.join(config_dir, "settings.json"), encoding="utf-8") as fh:
             settings = json.load(fh)
         found = set()
         for groups in (settings.get("hooks") or {}).values():
             for group in groups or []:
                 for hook in (group or {}).get("hooks") or []:
-                    if isinstance(hook, dict) and hook.get("command"):
+                    if isinstance(hook, dict) and hook.get("command") \
+                            and not is_local_hook(hook["command"], local):
                         found.add(hook["command"])
     except (OSError, ValueError, AttributeError, TypeError):
         # AttributeError/TypeError: valid JSON of the wrong shape (a list, a string
