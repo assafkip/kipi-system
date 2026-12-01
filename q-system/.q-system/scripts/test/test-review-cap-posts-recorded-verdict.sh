@@ -104,9 +104,11 @@ chmod +x "$STUB/notify"
 calls() { wc -l <"$CLAUDE_LOG" | tr -d ' '; }
 run_reviewer() {  # run_reviewer <out-file> [extra args...]
   local out="$1"; shift
+  # --full: every run here re-reviews one fixture head, which the default
+  # now answers from the record with no model call (ASK-6052).
   ( cd "$WORK/skel" \
     && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
-       bash "$AGENT" 1 --engine claude "$@" ) >"$out" 2>&1
+       bash "$AGENT" 1 --engine claude --full "$@" ) >"$out" 2>&1
   echo $? > "$out.rc"
 }
 

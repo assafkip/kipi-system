@@ -150,10 +150,12 @@ run_post() {  # run_post <tag> <visibility> <review-file>
   local tag="$1"; echo "$2" > "$WORK/visibility"; cp "$3" "$WORK/review.txt"
   [ -d "$WORK/home-$tag" ] || mkhome "$tag"
   rm -f "$POSTED"/*.txt "$WORK/ctx-comments.txt"; : > "$GH_LOG"
+  # --full: every run here re-reviews one fixture head, which the default
+  # now answers from the record with no model call (ASK-6052).
   ( cd "$WORK/skel" \
     && HOME="$WORK/home-$tag" KIPI_STATE_DIR="$WORK/state-$tag" KIPI_NOTIFY="/usr/bin/true" \
        KIPI_REVIEW_SCRATCH_BASE="$WORK/scratch-$tag" \
-       bash "$AGENT" 1 --engine claude --post ) >"$WORK/run-$tag.out" 2>&1
+       bash "$AGENT" 1 --engine claude --full --post ) >"$WORK/run-$tag.out" 2>&1
 }
 
 body_of() { cat "$POSTED"/*.txt 2>/dev/null; }
