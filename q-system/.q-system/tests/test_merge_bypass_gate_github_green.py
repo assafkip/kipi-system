@@ -18,6 +18,8 @@ REF HATCH: point KIPI_MBG_GATE at an older gate. Measured 2026-11-30:
   origin/main (pre-fix): 2 failed (the ALLOW case; the head-sha read), 7 passed.
   PR #974 round-1 build: 3 failed (status hiding a failed run, --merge/--rebase
   allowed, slow gh killed at the 5s hook timeout), 6 passed.
+  PR #974 round-2 build: 3 failed (allow path at 0.9s/call, receipt path
+  starved by the shared budget, --match-head-commit refused), 10 passed.
 """
 from __future__ import annotations
 
@@ -45,6 +47,9 @@ if scen.get("__sleep__"):
     time.sleep(scen["__sleep__"])
 for prefix, body in scen.items():
     if key.startswith(prefix):
+        if isinstance(body, dict) and "__fail__" in body:
+            sys.stderr.write(body["__fail__"])
+            sys.exit(1)
         print(json.dumps(body))
         sys.exit(0)
 sys.stderr.write("fake gh: no answer for " + key + "\n")
@@ -136,16 +141,57 @@ def test_success_on_an_older_sha_but_not_on_head_is_denied(tmp_path):
     assert any(HEAD in c and "/check-runs" in c for c in calls), calls
 
 
+def _unpinned(s):
+    s["api repos/{owner}/{repo}/branches/main/protection/required_status_checks"] = {
+        "contexts": ["validate", "kipi/reviewer-approved"], "checks": []}
+    return s
+
+
+def test_unpinned_required_checks_all_success_is_allowed(tmp_path):
+    """The legacy `contexts`-only protection shape, no app pins at all."""
+    decision, out, _ = _run(tmp_path, _unpinned(_green_scenario()), PLAIN)
+    assert decision is None, out
+
+
 def test_a_success_status_does_not_hide_a_failed_same_name_run(tmp_path):
-    s = _green_scenario()
+    """Unpinned `validate`: a success STATUS named validate next to a failed
+    validate RUN. GitHub blocks this; the gate must not call it green."""
+    s = _unpinned(_green_scenario())
+    st = _ok_status(HEAD)
+    st["statuses"].append({"context": "validate", "state": "success"})
+    st["total_count"] = 2
+    s[f"api repos/{{owner}}/{{repo}}/commits/{HEAD}/status"] = st
     runs = _ok_runs(HEAD)
-    runs["check_runs"].append(
-        {"id": 8, "name": "kipi/reviewer-approved", "head_sha": HEAD,
-         "status": "completed", "conclusion": "failure", "app": {"id": 1}})
-    runs["total_count"] = 2
+    runs["check_runs"][0]["conclusion"] = "failure"
     s[f"api repos/{{owner}}/{{repo}}/commits/{HEAD}/check-runs"] = runs
     decision, out, _ = _run(tmp_path, s, PLAIN)
     assert decision == "deny", out
+
+
+def test_match_head_commit_on_the_head_is_allowed_and_elsewhere_denied(tmp_path):
+    ok, out, _ = _run(tmp_path, _green_scenario(),
+                      f"gh pr merge --squash --match-head-commit {HEAD} 701")
+    assert ok is None, out
+    bad, out, _ = _run(tmp_path, _green_scenario(),
+                       f"gh pr merge --squash --match-head-commit {OLD} 701")
+    assert bad == "deny", out
+    short, out, _ = _run(tmp_path, _green_scenario(),
+                         "gh pr merge --squash --match-head-commit abc 701")
+    assert short == "deny", out
+
+
+def test_the_receipt_path_is_not_starved_by_the_green_lookup(tmp_path):
+    """Unprotected base + a green receipt for the head, every gh call 1.0s.
+    The pre-PR gate allowed this; round 2 denied it on a spent budget."""
+    s = _green_scenario()
+    s["api repos/{owner}/{repo}/branches/main/protection"] = {
+        "__fail__": "gh: Branch not protected (HTTP 404)"}
+    s["__sleep__"] = 1.0
+    rec = tmp_path / ".prd-os" / "pr-receipts"
+    rec.mkdir(parents=True)
+    (rec / "pr-701.json").write_text(json.dumps({"result": "green", "sha": HEAD}))
+    decision, out, _ = _run(tmp_path, s, PLAIN)
+    assert decision is None, out
 
 
 def test_merge_commit_and_rebase_stay_denied_even_when_green(tmp_path):
@@ -186,3 +232,12 @@ def test_env_prefix_is_denied_even_when_github_is_green(tmp_path):
     decision, out, _ = _run(tmp_path, _green_scenario(),
                             "GH_REPO=x/y gh pr merge --squash 701")
     assert decision == "deny", out
+
+
+def test_the_allow_path_survives_a_slow_github(tmp_path):
+    """0.9s per gh call. Round 2's serial four-call lookup (2.5s budget) denied
+    a green PR here, re-wedging the exact case ASK-5997 fixes (PR #974 r2)."""
+    s = _green_scenario()
+    s["__sleep__"] = 0.9
+    decision, out, _ = _run(tmp_path, s, PLAIN)
+    assert decision is None, out

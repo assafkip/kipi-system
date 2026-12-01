@@ -485,7 +485,7 @@ def _merge_verdict(seg: list[str], cwd: str, note: str | None = None) -> str | N
                 "which is how two earlier bypasses worked, so every form but the "
                 "plain one is refused.\n  " + _SAFE_SHAPE)
 
-    rest = args[2:]
+    rest, pin = _split_head_pin(args[2:])
     unknown = [t for t in rest
                if t not in _GH_MERGE_ALLOWED_FLAGS and not _PR_REF.match(t)]
     if unknown:
@@ -523,12 +523,42 @@ def _merge_verdict(seg: list[str], cwd: str, note: str | None = None) -> str | N
         # GitHub's own answer comes first, and only it can open this path
         # (ASK-5997). See _github_reports_required_green for why this is not a
         # bypass.
-        if _github_reports_required_green(rest, cwd):
+        if _github_reports_required_green(rest, cwd, pin):
             return None
         reason = _receipt_missing(rest, cwd)
         if reason:
             return reason + "\n  " + _SAFE_SHAPE
     return None
+
+
+_SHA40 = re.compile(r"^[0-9a-f]{40}$")
+
+
+def _split_head_pin(rest: list[str]) -> tuple[list[str], str | None]:
+    """Pull `--match-head-commit <sha>` out of the merge args.
+
+    It is the one flag that makes a plain merge race-free: GitHub refuses the
+    merge if the head moved after this gate read it (PR #974 r2). Only a full
+    40-hex value is lifted out; any other spelling stays in `rest` and is
+    refused as an unrecognised argument, the fail-closed direction.
+    """
+    out: list[str] = []
+    pin: str | None = None
+    i = 0
+    while i < len(rest):
+        tok = rest[i]
+        val = None
+        if tok == "--match-head-commit" and i + 1 < len(rest):
+            val, step = rest[i + 1], 2
+        elif tok.startswith("--match-head-commit="):
+            val, step = tok.split("=", 1)[1], 1
+        if val is not None and _SHA40.match(val) and pin in (None, val):
+            pin = val
+            i += step
+            continue
+        out.append(tok)
+        i += 1
+    return out, pin
 
 
 # ONE wall-clock budget for EVERY gh network call a single classify() makes.
@@ -540,9 +570,17 @@ def _merge_verdict(seg: list[str], cwd: str, note: str | None = None) -> str | N
 # does. Spent budget -> the gh call fails -> unknown -> deny.
 # The local `git` calls on the push side are NOT on this budget: an exhausted
 # _remote_url returns None, which reads as "not GitHub" -> allow.
+# The green lookup is TWO round-trips, not four: `pr view`, then protection,
+# status and check-runs in PARALLEL (PR #974 r2 measured the serial version
+# flipping to deny at ~0.55s/call, inside the 0.4-0.6s range seen live).
 _GH_BUDGET_S = 4.0
-_GREEN_LOOKUP_BUDGET_S = 2.5
+_GREEN_LOOKUP_BUDGET_S = 3.0
 _gh_deadline = [0.0]
+# What the green lookup already learned, so the receipt path after it does not
+# pay for the same answers again (PR #974 r2: it starved on the shared budget).
+# Reset per classify(). Keys: ("head", cwd, pr) -> sha;
+# ("unprotected", cwd, branch) -> True only on GitHub's "Branch not protected".
+_lookup_cache: dict[tuple, object] = {}
 
 
 def _gh_timeout(cap: float) -> float:
@@ -555,23 +593,55 @@ def _gh_timeout(cap: float) -> float:
     return min(cap, left)
 
 
+def _gh_parallel(calls: list[list[str]], cwd: str, deadline: float) -> list:
+    """Run gh calls concurrently. Each result is (rc, stdout, stderr) or None on
+    any failure or a spent budget. Every child is killed on the way out."""
+    import time
+    procs: list = []
+    results: list = [None] * len(calls)
+    try:
+        for args in calls:
+            procs.append(subprocess.Popen(["gh", *args], cwd=cwd, text=True,
+                                          stdout=subprocess.PIPE,
+                                          stderr=subprocess.PIPE))
+        for i, pr in enumerate(procs):
+            try:
+                left = min(_gh_timeout(_GH_BUDGET_S), deadline - time.monotonic())
+                if left <= 0.05:
+                    break
+                out, err = pr.communicate(timeout=left)
+                results[i] = (pr.returncode, out, err)
+            except Exception:  # noqa: BLE001
+                break
+    except Exception:  # noqa: BLE001
+        pass
+    finally:
+        for pr in procs:
+            if pr.poll() is None:
+                pr.kill()
+                try:
+                    pr.communicate(timeout=1)
+                except Exception:  # noqa: BLE001
+                    pass
+    return results
+
+
 def _gh_json(args: list[str], cwd: str, deadline: float):
     """One `gh` call parsed as JSON, or None on ANY failure or a spent budget."""
-    import time
+    return _parse_json(_gh_parallel([args], cwd, deadline)[0])
+
+
+def _parse_json(res):
+    if not res or res[0] != 0:
+        return None
     try:
-        remaining = min(_gh_timeout(_GH_BUDGET_S), deadline - time.monotonic())
-        if remaining <= 0.05:
-            return None
-        r = subprocess.run(["gh", *args], cwd=cwd, capture_output=True,
-                           text=True, timeout=remaining)
-        if r.returncode != 0:
-            return None
-        return json.loads(r.stdout)
+        return json.loads(res[1])
     except Exception:  # noqa: BLE001
         return None
 
 
-def _github_reports_required_green(rest: list[str], cwd: str) -> bool:
+def _github_reports_required_green(rest: list[str], cwd: str,
+                                   pin: str | None = None) -> bool:
     """True ONLY when GitHub says every required check is success on the PR head.
 
     WHY A PLAIN MERGE IS ALLOWED HERE (ASK-5997, sp-4166f24d). Consulting PR #701,
@@ -619,12 +689,23 @@ def _github_reports_required_green(rest: list[str], cwd: str) -> bool:
     if not isinstance(view, dict) or view.get("state") != "OPEN":
         return False
     head, base = view.get("headRefOid"), view.get("baseRefName")
-    if not (isinstance(head, str) and re.fullmatch(r"[0-9a-f]{40}", head)
+    if not (isinstance(head, str) and _SHA40.match(head)
             and isinstance(base, str) and base):
         return False
+    _lookup_cache[("head", cwd, pr)] = head
+    if pin is not None and pin != head:
+        return False  # the caller pinned a head that is no longer the head
 
-    req = _gh_json(["api", f"repos/{{owner}}/{{repo}}/branches/{base}/protection"
-                    "/required_status_checks"], cwd, deadline)
+    req_res, status_res, runs_res = _gh_parallel([
+        ["api", f"repos/{{owner}}/{{repo}}/branches/{base}/protection"
+                "/required_status_checks"],
+        ["api", f"repos/{{owner}}/{{repo}}/commits/{head}/status?per_page=100"],
+        ["api", f"repos/{{owner}}/{{repo}}/commits/{head}/check-runs?per_page=100"],
+    ], cwd, deadline)
+    if (req_res and req_res[0] != 0
+            and "Branch not protected" in (req_res[2] or "") + (req_res[1] or "")):
+        _lookup_cache[("unprotected", cwd, base)] = True
+    req = _parse_json(req_res)
     if not isinstance(req, dict):
         return False
     required: dict[str, object] = {}
@@ -637,10 +718,7 @@ def _github_reports_required_green(rest: list[str], cwd: str) -> bool:
     if not required:
         return False  # nothing required: nothing GitHub would hold, no opinion
 
-    status = _gh_json(["api", f"repos/{{owner}}/{{repo}}/commits/{head}/status"
-                       "?per_page=100"], cwd, deadline)
-    runs = _gh_json(["api", f"repos/{{owner}}/{{repo}}/commits/{head}/check-runs"
-                     "?per_page=100"], cwd, deadline)
+    status, runs = _parse_json(status_res), _parse_json(runs_res)
     if not isinstance(status, dict) or not isinstance(runs, dict):
         return False
     if status.get("sha") not in (None, head):
@@ -695,6 +773,8 @@ def _protection_exists(cwd: str) -> bool | None:
     as "assume it does", because the receipt path must never open on a repo whose
     protection state is unknown.
     """
+    if _lookup_cache.get(("unprotected", cwd, "main")):
+        return False  # GitHub's own sentence, read moments ago (ASK-5997)
     try:
         r = subprocess.run(
             ["gh", "api", "repos/{owner}/{repo}/branches/{branch}/protection"
@@ -810,7 +890,9 @@ def _receipt_missing(rest: list[str], cwd: str) -> str | None:
     if receipt.get("result") != "green":
         return f"the receipt for PR #{pr} does not say green."
     try:
-        head = subprocess.run(
+        cached = _lookup_cache.get(("head", cwd, pr))
+        head = cached and subprocess.CompletedProcess([], 0, cached, "")
+        head = head or subprocess.run(
             ["gh", "pr", "view", pr, "--json", "headRefOid", "-q", ".headRefOid"],
             cwd=cwd, capture_output=True, text=True, timeout=_gh_timeout(20))
         current = head.stdout.strip() if head.returncode == 0 else ""
@@ -922,6 +1004,7 @@ def classify(command: str, cwd: str, _depth: int = 0) -> tuple[str, str]:
     if _depth == 0:
         import time
         _gh_deadline[0] = time.monotonic() + _GH_BUDGET_S
+        _lookup_cache.clear()
     if _depth > 4:
         # A wrapper chain deep enough to hit this is not a command anyone types.
         return "deny", ("nested shell wrappers too deep to analyse.\n  " + _SAFE_SHAPE)
@@ -996,6 +1079,10 @@ def classify(command: str, cwd: str, _depth: int = 0) -> tuple[str, str]:
 
 REMEDY = (
     "  Let the machinery merge it:  gh pr merge --auto --squash <n>\n"
+    "  If GitHub refuses --auto because the PR is already clean, run\n"
+    "    gh pr merge --squash <n>\n"
+    "  which this gate allows once GitHub reports every required check green on\n"
+    "  the PR head (ASK-5997).\n"
     "  GitHub then merges it itself once 'validate' and 'kipi/reviewer-approved' "
     "are green. No human in the loop, which is the point.\n"
     "  If a check is wrong, fix the check. Do not route around it."
