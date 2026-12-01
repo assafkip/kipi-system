@@ -10,8 +10,8 @@ file makes a drift red instead of a silent "not switched" row.
 
 Two layers. The fixture tests run everywhere (CI has no backup login) and prove the
 check catches drift. The live test reads this machine's logins and runs only when
-KIPI_LIVE_LOGIN_PARITY=1, so no default run touches a live settings file; the same read
-is `python3 q-system/.q-system/scripts/claude_failover.py --parity`.
+KIPI_LIVE_LOGIN_PARITY=1, so no default run touches a live settings file; the same
+parity() read is `python3 q-system/.q-system/scripts/claude_failover.py --parity`.
 """
 import json
 import os
@@ -57,41 +57,67 @@ def _cli():
 
 
 def test_matching_logins_have_no_gap(logins):
-    assert cf.parity() == {"bots": [], "routines": []}
+    assert cf.parity() == []
     p = _cli()
     assert p.returncode == 0, p.stdout + p.stderr
-    assert p.stdout.splitlines() == ["bots: ok", "routines: ok"]
+    assert p.stdout.strip() == "ok: every login carries the same gate hooks"
 
 
 def test_a_backup_login_missing_a_gate_is_red(logins):
     # The measured 2026-11-30 shape: the backups hold one unrelated hook, no gates.
     _settings(logins / ".claude-bots", ["python3 hooks/new-view-gate.py"])
-    gaps = cf.parity()
-    assert gaps["bots"] == sorted(GATES)
-    assert gaps["routines"] == []
+    problems = cf.parity()
+    assert "bots lacks 4 gate hook(s) of default" in problems
+    assert "routines lacks 1 gate hook(s) of bots" in problems  # bots' extra hook
+    assert not any(x.endswith("of default") and x.startswith("routines") for x in problems)
     p = _cli()
     assert p.returncode == 1
-    assert "bots: lacks 4 gate hook(s) of default" in p.stdout
+    assert "bots lacks 4 gate hook(s) of default" in p.stdout
 
 
-def test_an_extra_hook_on_a_backup_is_not_drift(logins):
-    # Parity is one-way: a backup may carry more gates, never fewer.
+def test_an_extra_hook_on_a_backup_is_drift_because_the_walk_can_start_there(logins):
+    # PR #968 round 1: default -> backup only was green while may_switch refused
+    # routines -> bots. The walk starts on the caller's login, which may be a backup.
     _settings(logins / ".claude-routines", GATES + ["python3 hooks/extra.py"])
-    assert cf.parity() == {"bots": [], "routines": []}
+    problems = cf.parity()
+    assert "bots lacks 1 gate hook(s) of routines" in problems
+    assert "default lacks 1 gate hook(s) of routines" in problems
+    assert cf.may_switch(["claude", "-p", "x"], str(logins / ".claude-routines"),
+                         str(logins / ".claude-bots"))
 
 
-@pytest.mark.parametrize("which", [".claude", ".claude-bots"])
-def test_an_unreadable_login_is_red_not_green(logins, which):
+@pytest.mark.parametrize("which,name", [(".claude", "default"), (".claude-bots", "bots")])
+def test_an_unreadable_login_is_red_and_named(logins, which, name):
+    # Round 1: an unreadable default was blamed on every backup.
     (logins / which / "settings.json").write_text("{not json")
-    gaps = cf.parity()
-    assert None in gaps.values()
+    assert cf.parity() == ["%s: settings.json unreadable" % name]
     assert _cli().returncode == 1
+
+
+@pytest.mark.parametrize("listing", ["missing-dirs", "unreadable"])
+def test_no_backup_login_is_red_not_silent(logins, listing):
+    # Round 1 major: no backup at all printed nothing and exited 0.
+    f = logins / "claude-accounts.json"
+    if listing == "unreadable":
+        f.write_text("{not json")
+    else:
+        f.write_text(json.dumps({"accounts": [str(logins / "gone-a"), str(logins / "gone-b")]}))
+    assert cf.parity() == ["no backup login listed in claude-accounts.json exists on this machine"]
+    p = _cli()
+    assert p.returncode == 1 and "no backup login" in p.stdout
+
+
+def test_parity_is_honoured_next_to_another_argument(logins):
+    p = subprocess.run([sys.executable, str(SCRIPTS / "claude_failover.py"), "--caller", "t",
+                        "--parity"], capture_output=True, text=True, env=dict(os.environ))
+    assert p.returncode == 0, p.stderr
 
 
 def test_the_output_names_logins_never_paths(logins):
     _settings(logins / ".claude-bots", [])
+    (logins / ".claude-routines" / "settings.json").write_text("{not json")
     out = _cli().stdout
-    assert str(logins) not in out and "/" not in out
+    assert out and str(logins) not in out and "/" not in out
 
 
 @pytest.mark.skipif(os.environ.get("KIPI_LIVE_LOGIN_PARITY") != "1",
@@ -99,7 +125,5 @@ def test_the_output_names_logins_never_paths(logins):
 def test_live_backup_logins_carry_every_default_gate_hook(monkeypatch):
     monkeypatch.delenv("KIPI_CLAUDE_ACCOUNTS", raising=False)
     monkeypatch.delenv("KIPI_DEFAULT_CONFIG_DIR", raising=False)
-    gaps = cf.parity()
-    assert gaps, "no backup login listed in claude-accounts.json exists on this machine"
-    bad = {k: ("unreadable" if v is None else len(v)) for k, v in gaps.items() if v is None or v}
-    assert not bad, "backup login(s) lack default gate hooks: %s" % bad
+    problems = cf.parity()
+    assert not problems, "logins cannot fail over to each other: %s" % problems

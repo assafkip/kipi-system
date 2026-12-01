@@ -177,23 +177,31 @@ def may_switch(cmd, src, dst):
 
 
 def parity(default=None, listed=None):
-    """{label: gate hooks of the default login that this listed login lacks} for every
-    listed login, [] when it carries them all, None when its settings cannot be read.
+    """Every reason a tool-using run could not fail over between two logins; [] when none.
 
-    The enforcer for ASK-6072: a backup login without the default's gates is a login a
-    tool-using run may never fail over to (may_switch), so RULE-2026-11-30-S holds only
-    while this is empty. Built on _hooks, the one reader may_switch uses, so the check
-    and the gate cannot disagree about what a hook is.
+    The enforcer for ASK-6072: RULE-2026-11-30-S holds only while this is empty. Built on
+    _hooks and the same wording as may_switch, the one gate it predicts, so the check and
+    the gate cannot disagree about what a hook is.
+
+    Every ORDERED PAIR, not default -> backup only (PR #968 round 1): the walk starts on
+    the caller's login, so a backup with an extra hook is a source the gate refuses to
+    leave. No backup at all is red too: that is the state the rule most plainly breaks,
+    and the first version printed nothing and exited 0 there.
     """
     default = default or default_dir()
-    want = _hooks(default)
-    out = {}
-    for a in (accounts() if listed is None else listed):
-        if _same(a, default):
-            continue
-        have = _hooks(a)
-        out[label(a)] = None if (want is None or have is None) else sorted(want - have)
-    return out
+    logins = [default] + [a for a in (accounts() if listed is None else listed)
+                          if not _same(a, default)]
+    if len(logins) < 2:
+        return ["no backup login listed in claude-accounts.json exists on this machine"]
+    hooks = [(label(a), _hooks(a)) for a in logins]
+    # Unreadable is named on the login that is unreadable (round 1: it was blamed on
+    # every backup when only the default was broken).
+    problems = ["%s: settings.json unreadable" % n for n, h in hooks if h is None]
+    for src, want in hooks:
+        for dst, have in hooks:
+            if src != dst and want is not None and have is not None and want - have:
+                problems.append("%s lacks %d gate hook(s) of %s" % (dst, len(want - have), src))
+    return problems
 
 
 # --------------------------------------------------------------- classifier ----
@@ -447,15 +455,12 @@ def main(argv=None):
     `</dev/null`). Nothing of this module's own is printed: the worker reads a `2>&1`
     capture holding ONLY the limit line as an outage."""
     argv = sys.argv[1:] if argv is None else argv
-    if argv == ["--parity"]:
-        # The live read of the ASK-6072 enforcer: exit 1 while any listed login lacks a
-        # gate hook of the default one (or cannot be read), so drift is loud on a machine.
-        gaps = parity()
-        for name, missing in sorted(gaps.items()):
-            print("%s: %s" % (name, "settings.json unreadable" if missing is None
-                                  else "ok" if not missing
-                                  else "lacks %d gate hook(s) of default" % len(missing)))
-        return 1 if any(m is None or m for m in gaps.values()) else 0
+    if "--parity" in argv:
+        # The live read of the ASK-6072 enforcer: exit 1 while any two logins could not
+        # fail over to each other, so drift is loud on a machine.
+        problems = parity()
+        print("\n".join(problems) if problems else "ok: every login carries the same gate hooks")
+        return 1 if problems else 0
     ap = argparse.ArgumentParser(prog="claude_failover")
     ap.add_argument("--caller", required=True)
     ap.add_argument("cmd", nargs=argparse.REMAINDER)
