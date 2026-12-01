@@ -95,6 +95,7 @@ cat > "$STUB/claude" <<EOF
 #!/usr/bin/env bash
 echo call >> "$CLAUDE_LOG"
 n="\$(wc -l < "$CLAUDE_LOG" | tr -d ' ')"
+printf '%s\n' "\$*" | grep -o -- '--effort [a-z]*' > "$SEEN/call-\$n.effort" || : > "$SEEN/call-\$n.effort"
 for a in "\$@"; do
   p="\$(printf '%s' "\$a" | grep -o '/[^ ]*/pr\.diff' | head -1)"
   if [ -n "\$p" ]; then
@@ -182,6 +183,31 @@ ok "round 2 posted kipi/reviewer-approved=success on the new head, labelled as a
 [ "$(rec_field head_sha)" = "$SHA2" ] || fail "round 2 receipt head_sha is '$(rec_field head_sha)', expected $SHA2"
 [ "$(rec_field review_base)" = "$SHA1" ] || fail "round 2 receipt review_base is '$(rec_field review_base)', expected $SHA1"
 ok "round 2 receipt records head $SHA2 and review_base $SHA1"
+
+# --- round 2's prompt SCOPES the work to the delta (ASK-6021) -----------------
+# Measured 2026-11-30 over 7 days: delta rounds handed the reviewer a median 17%
+# of the PR's lines and still cost 78% of round 1, because the prompt said what
+# the diff was but not what the job was. A 3-line delta (PR #921) ran 59
+# requests re-auditing the whole system. So the delta prompt must (a) state the
+# delta's size, computed, so the reviewer can see it is small; (b) name the two
+# jobs and what is out of scope; (c) make the earlier findings the checklist,
+# read first, instead of the full round's "read them AFTER your own read".
+P2="$SEEN/call-2.prompt"
+_stat="$(git -C "$WORK/skel" diff --shortstat "$SHA1" "$SHA2" | sed 's/^ *//')"
+grep -qF "$_stat" "$P2" || fail "round 2 prompt does not state the delta's size ('$_stat')"
+grep -q 'This round has exactly two jobs' "$P2" || fail "round 2 prompt does not name the delta round's two jobs"
+grep -q 'Out of scope in a delta round' "$P2" || fail "round 2 prompt does not say what is out of scope"
+grep -q 'AFTER you have formed your own read' "$P2" \
+  && fail "round 2 prompt still says to read earlier findings AFTER an own read; in a delta round they are the checklist"
+grep -q 'Read comments.txt FIRST' "$P2" || fail "round 2 prompt does not make the earlier findings the first read"
+ok "round 2 prompt states the delta size, its two jobs, its out-of-scope list, and reads earlier findings first"
+# DELTA ROUNDS RUN AT MEDIUM EFFORT (ASK-6021); round 1 keeps the model default.
+# Replays 2026-11-30: the scoped prompt alone moved #906 -17% and #908 +33%;
+# with --effort medium both fell below the old delta prompt and the planted
+# in-delta regression was still caught.
+[ "$(cat "$SEEN/call-1.effort")" = "" ] || fail "round 1 ran with '$(cat "$SEEN/call-1.effort")'; it must keep the model default"
+[ "$(cat "$SEEN/call-2.effort")" = "--effort medium" ] || fail "the delta round ran with '$(cat "$SEEN/call-2.effort")', not --effort medium"
+ok "the delta round runs at --effort medium; round 1 names no effort"
 sleep 1
 
 # --- no flag on the head already reviewed: a whole read, logged, never a refusal --
@@ -208,6 +234,10 @@ run_reviewer "$WORK/r3.out" --full
 [ "$(calls)" = "$((before + 1))" ] || fail "the --full run did not reach the stub"
 grep -q WHOLE_PR_DIFF_MARKER "$SEEN/call-$(calls).diff" || fail "--full did not read the whole PR"
 grep -q 'THIS IS A DELTA ROUND' "$SEEN/call-$(calls).prompt" && fail "the --full run's prompt says delta"
+# A full later round keeps the fresh-eyes order (ASK-6021 changes it for deltas only).
+grep -q 'AFTER you have formed your own read' "$SEEN/call-$(calls).prompt" \
+  || fail "the --full later round lost the read-earlier-findings-AFTER rule"
+[ "$(cat "$SEEN/call-$(calls).effort")" = "" ] || fail "the --full round ran with '$(cat "$SEEN/call-$(calls).effort")'; a whole read keeps the model default"
 python3 -c 'import json,sys;sys.exit("review_base" in json.load(open(sys.argv[1])))' "$REC" \
   || fail "the --full run wrote a review_base key"
 ok "--full: whole PR, no delta text, no review_base key"
