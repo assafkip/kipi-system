@@ -1609,3 +1609,19 @@ def test_claude_is_found_off_a_launchd_path(monkeypatch, tmp_path):
     assert mod.claude_binary() == str(exe)
     exe.unlink()
     assert mod.claude_binary() is None
+
+
+def test_rule_names_the_model_the_door_calls():
+    """RULE-2026-11-30-FABLEMODEL: .claude/rules/fable-escalation.md names the model
+    fable-escalate.py actually calls. Scar (2026-11-30, PR #958): the constant moved to
+    claude-fable-5-2 and the rule's prose moved with it, but the changed section carried no
+    Rule-ID, so the rule gate reverted it and the integrity tripwire put it back on every
+    tool call in the shared checkout. The prose now has an owner: this test."""
+    import re
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[3]
+    script = (root / "q-system/.q-system/scripts/fable-escalate.py").read_text()
+    model = re.search(r'^FABLE_MODEL\s*=\s*"([^"]+)"', script, re.M).group(1)
+    rule = (root / ".claude/rules/fable-escalation.md").read_text()
+    assert "RULE-2026-11-30-FABLEMODEL" in rule
+    assert f"`claude -p --model {model}`" in rule

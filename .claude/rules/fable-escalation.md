@@ -10,6 +10,9 @@ paths:
 
 # Fable Escalation: when Opus is stuck, a different model triages (ASK-311)
 
+Rule-ID: RULE-2026-11-30-FABLEMODEL
+Enforced by: q-system/.q-system/tests/test_fable_escalation.py
+
 PATHS-SCOPED ON PURPOSE. Tier A needs no prompt budget at all: the PreToolUse
 hook `token-guard.py` staples the triage to its own refusal, so that half of
 the mechanism runs as a script whether or
