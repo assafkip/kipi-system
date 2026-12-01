@@ -75,6 +75,9 @@ GH_LOG="$WORK/gh-calls.txt"; : > "$GH_LOG"
 cat > "$STUB/gh" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$GH_LOG"
+# A one-shot hook for the race cases (ASK-6052): runs once, mid-review, on the
+# --name-only read, which sits between the delta block and the reuse check.
+case "\$*" in *"--name-only"*) [ -f "$WORK/on-name-only" ] && { bash "$WORK/on-name-only"; mv "$WORK/on-name-only" "$WORK/on-name-only.done"; } ;; esac
 case "\$*" in
   *"pr view"*"headRefOid"*) printf '%s\t%s\n' "\$(cat "$WORK/head")" "a PR title" ;;
   *"pr view"*"baseRefName"*) echo main ;;
@@ -280,6 +283,23 @@ set_rec_field reviewed_by '"some-other-model"'
 same_head_reads "a record by another model" "$WORK/r3m.out"
 grep -q 'not reused (it was written by some-other-model' "$WORK/r3m.out" || fail "the model decline is silent"
 ok "a record written by another model is not reused: whole read, says why"
+cp "$WORK/rec.saved" "$REC"
+# The record is re-read at the reuse, not trusted from the delta block: another
+# run can rewrite it in between (here, on the gh read that sits between them).
+cat > "$WORK/on-name-only" <<HOOK
+python3 -c 'import json,sys;p=sys.argv[1];d=json.load(open(p));d["usable"]=False;json.dump(d,open(p,"w"))' "$REC"
+HOOK
+same_head_reads "a record turned unusable mid-run" "$WORK/r3u.out"
+grep -q 'not reused (it is no longer usable' "$WORK/r3u.out" || fail "the mid-run unusable decline is silent:
+$(tail -10 "$WORK/r3u.out")"
+cp "$WORK/rec.saved" "$REC"
+cat > "$WORK/on-name-only" <<HOOK
+python3 -c 'import json,sys;p=sys.argv[1];d=json.load(open(p));d["head_sha"]="0"*40;json.dump(d,open(p,"w"))' "$REC"
+HOOK
+same_head_reads "a record moved to another head mid-run" "$WORK/r3h.out"
+grep -q 'not reused (its head_sha is no longer' "$WORK/r3h.out" || fail "the mid-run head decline is silent"
+[ -f "$WORK/on-name-only" ] && fail "the mid-run hook never fired, so the two race checks above are vacuous"
+ok "a record rewritten between the delta block and the reuse is re-read: unusable or moved, it is not reused"
 cp "$WORK/rec.saved" "$REC"
 same_head_reads "--full on the reviewed head" "$WORK/r3f.out" --full
 grep -q 'reusing the recorded' "$WORK/r3f.out" && fail "--full on the reviewed head reused the record"
