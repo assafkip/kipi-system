@@ -21,7 +21,7 @@ pre-commit ratchet), and a rule that does not have to be always-on must not be.
 Opus keeps the work. Fable is the triage lens, in a fresh session, and it never
 implements. The executable is
 `q-system/.q-system/scripts/fable-escalate.py` — the only caller of
-`claude -p --model claude-fable-5` in this fleet and the only writer of the
+`claude -p --model claude-fable-5-2` in this fleet and the only writer of the
 escalation ledger. Its paired test is
 `q-system/.q-system/tests/test_fable_escalation.py` (19 cases, 7/7 mutants
 killed).

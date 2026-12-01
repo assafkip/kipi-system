@@ -683,14 +683,15 @@ def test_a_worktree_does_not_refuse_on_the_main_checkouts_lock(tmp_path):
     lock = main_git / "index.lock"
     lock.write_text("held by the main checkout")
     try:
-        _fire(wt)
+        out = _fire(wt).stdout
     finally:
         lock.unlink()
-    log = subprocess.run(["git", "log", "--oneline"], cwd=wt,
-                         capture_output=True, text=True).stdout
-    assert "chore" in log, (
+    # A linked worktree commits nothing since ASK-6026 (the hold runs AFTER this lock
+    # guard), so "got past the guard" is read from the output, not from a commit:
+    # the hold line only prints once the lock guard has let the run through.
+    assert "another commit is in flight" not in out and "linked worktree" in out, (
         "the worktree refused on a lock in the MAIN checkout's git dir, which "
-        "cannot block it. The guard is reading --git-common-dir, not --git-dir.")
+        "cannot block it. The guard is reading --git-common-dir, not --git-dir.\n" + out)
 
 
 def test_a_worktree_still_refuses_on_its_own_lock(tmp_path):

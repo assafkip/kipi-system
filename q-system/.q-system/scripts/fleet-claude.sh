@@ -20,6 +20,10 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HELPER="$HERE/fleet_api_key.py"
+# ASK-6059: a headless run loads no claude.ai connector (opt back in with
+# KIPI_CLAUDEAI_CONNECTORS=1). fleet_door.py owns the policy; this applies it before
+# both branches below, so the plan exec and the key helper's child both carry it.
+_hx="$(python3 -I -S "$HERE/fleet_door.py" headless-exports)" || echo "fleet-claude: connectors policy NOT applied (fleet_door.py failed)" >&2; eval "$_hx"
 
 # A critical ticket rides as this shim's own leading flags, never as env: env reached the model
 # and its test runs, which then read the live focus gate (PR #874 rounds 3 and 4, PR #875
@@ -42,7 +46,14 @@ done
 
 if [ "${KIPI_FLEET_API_KEYS:-1}" = "0" ]; then
   echo "fleet-claude: KIPI_FLEET_API_KEYS=0 -- this run bills the PLAN, not the API credit" >&2
-  exec env -u ANTHROPIC_API_KEY "${KIPI_CLAUDE_BIN:-claude}" "$@"
+  # The plan is a LOGIN, so a limit on one is answered by the other (RULE-2026-11-30-S,
+  # ASK-6053); claude_failover strips the key, the same as the `env -u` this replaced.
+  # Missing helper: refuse by name, the same rule as the key helper below.
+  [ -f "$HERE/claude_failover.py" ] || {
+    echo "fleet-claude: $HERE/claude_failover.py is missing; refusing to run without the login failover" >&2
+    exit 4; }
+  exec python3 "$HERE/claude_failover.py" --caller "${KIPI_AGENT:-unknown}" \
+    -- "${KIPI_CLAUDE_BIN:-claude}" "$@"
 fi
 
 if [ ! -f "$HELPER" ]; then

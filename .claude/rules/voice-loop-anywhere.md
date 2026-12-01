@@ -1,8 +1,37 @@
 ---
 description: The style half of the voice engine (bands, templated shapes, corpus echo) on written drafts
 paths:
-  - "**/*.md"
+  - "**/articles/**/*.md"
+  - "**/blog/**/*.md"
+  - "**/posts/**/*.md"
+  - "**/newsletter/**/*.md"
+  - "**/launch/**/*.md"
+  - "**/outreach/**/*.md"
+  - "**/marketing/**/*.md"
+  - "**/social/**/*.md"
+  - "**/linkedin*.md"
+  - "**/twitter*.md"
+  - "**/x[-_]*.md"
+  - "**/medium*.md"
+  - "**/substack*.md"
+  - "**/email[-_]*.md"
+  - "**/dm[-_]*.md"
+  - "**/reply[-_]*.md"
+  - "**/post[-_]*.md"
+  - "**/draft[-_]*.md"
+  - "**/*[-_]post[-_]*.md"
+  - "**/*[-_]draft[-_]*.md"
+  - "**/*[-_]reply[-_]*.md"
+  - "**/*[-_]post[-_]*/**/*.md"
+  - "**/*[-_]draft[-_]*/**/*.md"
+  - "**/*[-_]reply[-_]*/**/*.md"
+  - "q-system/output/linkedin-*/**/*.md"
+  - "q-system/output/medium-*/**/*.md"
+  - "q-system/output/substack-*/**/*.md"
 ---
+
+Rule-ID: RULE-2026-11-30-SCOPE-VOICELOOP
+Enforced by: q-system/.q-system/tests/test_rule_path_scope.py
 
 # Band lint anywhere: an advisory linter for the style half of the voice engine
 

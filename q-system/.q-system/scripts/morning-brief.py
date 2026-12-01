@@ -67,6 +67,8 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import claude_failover  # noqa: E402  (ASK-6053: a limit on one login runs on the other)
 
 HERE = Path(__file__).resolve().parent
 # scripts/ -> .q-system/ -> q-system/   (the folder-structure QROOT rule)
@@ -122,10 +124,10 @@ def run_claude(prompt: str, tools: list, timeout: int = CLAUDE_TIMEOUT):
     env = _subscription_env()
     env["ANTHROPIC_MODEL"] = BRIEF_MODEL
     try:
-        proc = subprocess.run(
+        proc = claude_failover.run(
             ["claude", "-p", prompt, "--allowedTools", *tools],
             capture_output=True, text=True, timeout=timeout,
-            stdin=subprocess.DEVNULL, env=env)
+            stdin=subprocess.DEVNULL, env=env, caller="morning-brief")
     except FileNotFoundError:
         return None, "claude CLI not on PATH (a bare launchd PATH omits ~/.local/bin)"
     except subprocess.TimeoutExpired:

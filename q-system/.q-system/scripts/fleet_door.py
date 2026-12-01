@@ -57,6 +57,10 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import claude_failover  # noqa: E402  (ASK-6053: the plan branches fail over between logins)
+
 HELPER = os.path.join(HERE, "fleet_api_key.py")
 KEY = "ANTHROPIC_API_KEY"
 
@@ -74,9 +78,40 @@ _LEDGER_FILES = {"KIPI_FLEET_SPEND_LEDGER": "spend.jsonl",
 _TEST_DIR = {}
 
 
+#: The claude.ai connectors switch for a HEADLESS fleet run (ASK-6059). This module is
+#: the one owner of the policy: plan_env() applies it to every Python door path (and
+#: the helper inherits it), and the shell sites eval `fleet_door.py headless-exports`.
+#: Why: an unattended `claude -p` loaded all 11 claude.ai connectors (Claude Docs,
+#: Gmail, Slack, Notion...), about 40k chars of deferred names and server instructions
+#: in the first request, and in 7 days (2026-11-23..30) no fleet-worker, reviewer or
+#: chief-class run called one. Measured on a captured first request: =false drops
+#: every claude.ai server and leaves the local and plugin MCP servers. Interactive
+#: sessions never pass through here, so they keep the connectors.
+#: --disallowedTools mcp__claude_ai_Claude_Docs was measured too and is NOT the cut:
+#: it drops the 8 tool names and keeps the 1,895-char server instructions.
+CONNECTORS_VAR = "ENABLE_CLAUDEAI_MCP_SERVERS"
+#: A fleet job that does need a claude.ai connector sets this to 1 and keeps them.
+CONNECTORS_OPT_IN = "KIPI_CLAUDEAI_CONNECTORS"
+
+
+def headless_env(env=None):
+    """`env` (a copy) with the claude.ai connectors off, unless the caller opted in or
+    already chose a value itself (an explicit caller choice is never overwritten).
+
+    The opt-in also clears an inherited "false": linear-worker.sh exports it for its
+    whole tree, so without this a nested job could never opt back in (PR #959 review)."""
+    out = dict(os.environ if env is None else env)
+    if out.get(CONNECTORS_OPT_IN) == "1":
+        if out.get(CONNECTORS_VAR) == "false":
+            del out[CONNECTORS_VAR]
+    elif CONNECTORS_VAR not in out:
+        out[CONNECTORS_VAR] = "false"
+    return out
+
+
 def plan_env(env=None):
-    """The environment minus the API key: what a plan-billed `claude` runs in."""
-    src = os.environ if env is None else env
+    """The headless environment minus the API key: what a plan-billed `claude` runs in."""
+    src = headless_env(env)
     return {k: v for k, v in src.items() if k != KEY}
 
 
@@ -274,7 +309,7 @@ def run(cmd, actor, env=None, **kw):
         sys.stderr.write("fleet_door: KIPI_FLEET_API_KEYS=0 -- %s bills the PLAN, not the "
                          "API credit\n" % actor)
         sys.stderr.flush()
-        return _spawn(list(cmd), list(cmd), env=plan_env(src), **kw)
+        return _plan(cmd, actor, src, **kw)
     res = _spawn(door_argv(cmd, actor), list(cmd), env=door_env(cmd, src), **kw)
     _say_refusal(actor, res)
     return res
@@ -285,7 +320,17 @@ def run_for_caller(cmd, actor, env=None, **kw):
     src = os.environ if env is None else env
     if in_fleet_run(src):
         return run(cmd, actor, env=env, **kw)
-    return _spawn(list(cmd), list(cmd), env=plan_env(src), **kw)
+    return _plan(cmd, actor, src, **kw)
+
+
+def _plan(cmd, actor, src, **kw):
+    """A plan-billed run. Through claude_failover, because the plan is a LOGIN and a
+    limit on one login is answered by the other (RULE-2026-11-30-S). Both plan branches
+    above used to call _spawn here directly, so eight Python callers failed on a weekly
+    limit while the other login had usage left (ASK-6053)."""
+    return claude_failover.run(
+        list(cmd), caller=actor, env=plan_env(src),
+        spawn=lambda argv, **k: _spawn(argv, list(cmd), **k), **kw)
 
 
 def runner(actor):
@@ -301,3 +346,24 @@ def runner_for_caller(actor):
         return run_for_caller(cmd, actor, **kw)
     _run.fleet_door = ("run_for_caller", actor)
     return _run
+
+
+def headless_exports(env=None):
+    """Shell lines that apply headless_env() to a shell site's own environment."""
+    src = os.environ if env is None else env
+    out = headless_env(src)
+    k = CONNECTORS_VAR
+    if out.get(k) == src.get(k):
+        return ""
+    # Only the module's own literal or a removal is ever emitted, never a caller value.
+    return "unset %s\n" % k if k not in out else "export %s=%s\n" % (k, out[k])
+
+
+if __name__ == "__main__":
+    # `eval "$(python3 fleet_door.py headless-exports)"`: fleet-claude.sh and
+    # linear-worker.sh take the policy from here, so there is one writer of it.
+    if sys.argv[1:] == ["headless-exports"]:
+        sys.stdout.write(headless_exports())
+        sys.exit(0)
+    sys.stderr.write("usage: fleet_door.py headless-exports\n")
+    sys.exit(2)

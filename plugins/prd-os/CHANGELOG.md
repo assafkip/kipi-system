@@ -13,6 +13,13 @@ Resend 329k, linear 120k). `_judge_argv` now adds `--strict-mcp-config
 --mcp-config '{"mcpServers":{}}' --disable-slash-commands`: 40,942 tokens, same
 disposition on the same input (2 of 2 runs each, old and new argv).
 
+### Changed - the judge fails over to the other Claude login on a limit (ASK-6053)
+
+`run_judge` now spawns through `q-system/.q-system/scripts/claude_failover.py`, loaded
+by path from the repo it runs in. A usage, session or weekly limit on one login is run
+once more on the other (RULE-2026-11-30-S). A tree with no q-system runs the bare spawn
+and says so on stderr.
+
 ## [0.32.0] - 2026-11-06
 
 ### Changed - receipts and gates are one file per row, so parallel closes merge clean (ASK-3829)

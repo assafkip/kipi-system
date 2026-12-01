@@ -1,0 +1,59 @@
+{
+ "schema_version": 1,
+ "slug": "rule-scope-output-narrowing",
+ "reason": "ASK-6057: one read under q-system/output/ pulled 9 path-scoped rules, 29,907 chars sent. Four of them govern something narrower than their scope. Witnesses: q-system/.q-system/rule-scope-witnesses.json. Apply with: bash q-system/.q-system/scripts/apply-claude-changes.sh q-system/.q-system/proposals/rule-scope-output-narrowing.json --root <tree>",
+ "edits": [
+  {
+   "file": ".claude/rules/folder-structure.md",
+   "op": "rescope",
+   "insert": "CLAUDE.md\n.claude/**/*\nplugins/**/*\nq-system/*\nq-system/.obsidian-starter/**\nq-system/.q-system/**\nq-system/canonical/**\nq-system/hooks/**\nq-system/lessons/**\nq-system/lib/**\nq-system/marketing/**\nq-system/memory/**\nq-system/methodology/**\nq-system/my-project/**\nq-system/research/**\nq-system/sources/**\nq-system/output/prd-*\nkipi\n*.sh\n*.py\n",
+   "reason": "The layout rule governs where a file goes. Under q-system/output/ it says one thing, the PRD name, so output/ keeps only prd-*; every other q-system subtree stays listed by name."
+  },
+  {
+   "file": ".claude/rules/folder-structure.md",
+   "op": "insert_before",
+   "anchor": "# Folder Structure (ENFORCED)\n",
+   "insert": "Rule-ID: RULE-2026-11-30-SCOPE-FOLDER\nEnforced by: q-system/.q-system/tests/test_rule_path_scope.py\n\n",
+   "reason": "A changed preamble is a new rule_gate section; without a Rule-ID the gate strips the paths: block and the rule goes always-on."
+  },
+  {
+   "file": ".claude/rules/voice-loop-anywhere.md",
+   "op": "rescope",
+   "insert": "**/articles/**/*.md\n**/blog/**/*.md\n**/posts/**/*.md\n**/newsletter/**/*.md\n**/launch/**/*.md\n**/outreach/**/*.md\n**/marketing/**/*.md\n**/social/**/*.md\n**/linkedin*.md\n**/twitter*.md\n**/x[-_]*.md\n**/medium*.md\n**/substack*.md\n**/email[-_]*.md\n**/dm[-_]*.md\n**/reply[-_]*.md\n**/post[-_]*.md\n**/draft[-_]*.md\n**/*[-_]post[-_]*.md\n**/*[-_]draft[-_]*.md\n**/*[-_]reply[-_]*.md\n**/*[-_]post[-_]*/**/*.md\n**/*[-_]draft[-_]*/**/*.md\n**/*[-_]reply[-_]*/**/*.md\nq-system/output/linkedin-*/**/*.md\nq-system/output/medium-*/**/*.md\nq-system/output/substack-*/**/*.md\n",
+   "reason": "The rule is about drafts, and a draft is what voice-lint.py is_published_path says it is. The scope mirrors PUBLISHED_PATH_PATTERNS for .md; test_rule_path_scope.py pins it as a superset."
+  },
+  {
+   "file": ".claude/rules/voice-loop-anywhere.md",
+   "op": "insert_before",
+   "anchor": "# Band lint anywhere: an advisory linter for the style half of the voice engine\n",
+   "insert": "Rule-ID: RULE-2026-11-30-SCOPE-VOICELOOP\nEnforced by: q-system/.q-system/tests/test_rule_path_scope.py\n\n",
+   "reason": "Same rule_gate preamble reason as folder-structure."
+  },
+  {
+   "file": ".claude/rules/morning-pipeline.md",
+   "op": "rescope",
+   "insert": "q-system/.q-system/**\nq-system/output/morning-log-*.json\n",
+   "reason": "Its only output/ file is the morning log; the bus and the harnesses are under .q-system/."
+  },
+  {
+   "file": ".claude/rules/morning-pipeline.md",
+   "op": "insert_before",
+   "anchor": "# Preflight, Fail-Fast, and Audit Harness (ENFORCED)\n",
+   "insert": "Rule-ID: RULE-2026-11-30-SCOPE-MORNING\nEnforced by: q-system/.q-system/tests/test_rule_path_scope.py\n\n",
+   "reason": "Same rule_gate preamble reason as folder-structure."
+  },
+  {
+   "file": ".claude/rules/sycophancy.md",
+   "op": "rescope",
+   "insert": "q-system/.q-system/agent-pipeline/**\nq-system/canonical/decisions.md\n",
+   "reason": "The body names decisions.md, the agent pipeline and four scripts; nothing under q-system/output/."
+  },
+  {
+   "file": ".claude/rules/sycophancy.md",
+   "op": "insert_before",
+   "anchor": "# Sycophancy (ENFORCED by wired scripts)\n",
+   "insert": "Rule-ID: RULE-2026-11-30-SCOPE-SYCO\nEnforced by: q-system/.q-system/tests/test_rule_path_scope.py\n\n",
+   "reason": "Same rule_gate preamble reason as folder-structure."
+  }
+ ]
+}

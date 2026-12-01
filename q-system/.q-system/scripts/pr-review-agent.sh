@@ -183,12 +183,22 @@ CLAUDE_MODEL="${CLAUDE_MODEL:-opus}"
 # KIPI_FLEET_API_KEYS=0 the call is the pre-ASK-4311 `env -u ANTHROPIC_API_KEY
 # claude` byte for byte, so it works in a test skeleton that copies this file
 # without the shim (rc=127 in 9 reviewer suites at c7650286 before this).
+# ASK-6059 (PR #959 review): the plan path below skips fleet-claude.sh; the connectors switch comes from fleet_door.py.
+_hx="$(python3 -I -S "$SCRIPT_DIR/fleet_door.py" headless-exports)" || echo "pr-review-agent: connectors policy NOT applied (fleet_door.py failed)" >&2; eval "$_hx"
 if [ "${KIPI_FLEET_API_KEYS:-1}" != "0" ]; then
   FLEET_CLAUDE="${KIPI_FLEET_CLAUDE:-$SCRIPT_DIR/fleet-claude.sh}"
   [ -x "$FLEET_CLAUDE" ] || FLEET_CLAUDE="bash $SCRIPT_DIR/fleet-claude.sh"
 else
   echo "pr-review-agent: KIPI_FLEET_API_KEYS=0 -- the review bills the PLAN, not the API credit" >&2
-  FLEET_CLAUDE="env -u ANTHROPIC_API_KEY claude"
+  # The plan is a LOGIN: a limit on one is answered by the other (RULE-2026-11-30-S,
+  # ASK-6053). Raw only when the helper is not beside this file, which is a test
+  # skeleton that copied this script alone; said on stderr so it is never silent.
+  if [ -f "$SCRIPT_DIR/claude_failover.py" ]; then
+    FLEET_CLAUDE="bash $SCRIPT_DIR/claude-failover.sh --caller pr-review-agent -- claude"
+  else
+    echo "pr-review-agent: claude_failover.py missing beside this script -- no login failover" >&2
+    FLEET_CLAUDE="env -u ANTHROPIC_API_KEY claude"
+  fi
 fi
 CODEX_MODEL="${KIPI_REVIEW_CODEX_MODEL:-gpt-5.6-sol}"
 # Verdict semantics live in ONE place, shared with the worker. Two scripts each

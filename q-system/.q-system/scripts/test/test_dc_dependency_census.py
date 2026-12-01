@@ -153,6 +153,13 @@ class Census(unittest.TestCase):
         for p in design_scripts():
             found |= third_party_imports(p)
         found -= {p.stem.replace("-", "_") for p in design_scripts()}
+        # In-repo modules a design script imports by name, not third-party (ASK-6053:
+        # design-reader-gate spawns its reader through the login failover).
+        in_repo = {"claude_failover"}
+        scripts = Path(__file__).resolve().parents[1]
+        for mod in in_repo:
+            self.assertTrue((scripts / (mod + ".py")).is_file(), mod)
+        found -= in_repo
         self.assertEqual(found - DECLARED_THIRD_PARTY, set(), "undeclared third-party import")
         self.assertIn("PIL", found, "Pillow is declared but nothing imports it: the scan is unbound")
 
