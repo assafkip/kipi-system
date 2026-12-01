@@ -247,6 +247,22 @@ $(cat "$GH_LOG")"
 [ "$(cksum < "$REC")" = "$rec_before" ] || fail "the --post reuse rewrote the verdict record"
 ok "--post on the already-reviewed head: the recorded APPROVE re-posted on $SHA2, no model call"
 
+# EVERY CALLER GETS IT: the argv each one passes, replayed on the reviewed head.
+# linear-worker.sh:4605 and :2618, cap-ladder.py:1376, pr-owner.py:1281 (and
+# review-redrive.py's hand-out, both through `kipi review`), converge.sh:732.
+for shape in "worker|--issue ASK-1 --post" "cap-ladder|--repo $WORK/skel --issue ASK-1 --post" \
+             "pr-owner|--repo $WORK/skel --post" "converge|--issue ASK-1 --post"; do
+  who="${shape%%|*}"; read -r -a cargs <<<"${shape#*|}"
+  before="$(calls)"; : > "$GH_LOG"
+  run_reviewer "$WORK/r3c-$who.out" "${cargs[@]}"
+  [ "$(calls)" = "$before" ] || fail "$who's argv on the reviewed head still called the model:
+$(tail -10 "$WORK/r3c-$who.out")"
+  grep "statuses/$SHA2" "$GH_LOG" | grep -q 'state=success' || fail "$who's argv did not re-post the recorded verdict:
+$(tail -10 "$WORK/r3c-$who.out")"
+  [ "$(cksum < "$REC")" = "$rec_before" ] || fail "$who's argv rewrote the verdict record"
+done
+ok "the worker, cap-ladder, pr-owner/redrive and converge argv on the reviewed head: reused, no model call"
+
 # A recorded REQUEST CHANGES on the same head is re-posted as a failure: the
 # reuse carries the verdict, it never turns a finding into a pass.
 set_rec_field() { python3 -c 'import json,sys
