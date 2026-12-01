@@ -52,6 +52,19 @@ def config_dir() -> Path:
     return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
 
 
+def user_scope_path(glob: str, cfg: Path) -> str:
+    """Resolve a `~/.claude/...` allowlist entry against the CLI's config dir.
+
+    Scar (PR #965 review, ASK-6069): expanduser() sent the exclude to $HOME/.claude,
+    but a run under the failover login (ASK-6048) sets CLAUDE_CONFIG_DIR to another
+    dir, so the CLI loaded <that dir>/CLAUDE.md and the exclude missed it, silently.
+    `cfg` is config_dir(): CLAUDE_CONFIG_DIR when set, else ~/.claude.
+    """
+    if glob == "~/.claude" or glob.startswith("~/.claude/"):
+        return str(cfg) + glob[len("~/.claude"):]
+    return os.path.expanduser(glob)
+
+
 def job_row(job: str, allow: Path = ALLOW) -> dict:
     return json.loads(allow.read_text())["jobs"][job]
 
@@ -114,9 +127,16 @@ def lean_settings(job: str, tree: Path, guard_json: str, cfg: Path, allow: Path 
     # `~` is expanded here, not left to the CLI: the one user-scope entry
     # (~/.claude/CLAUDE.md, ASK-6055) must match the absolute path the CLI loads, and
     # the measured proof used the expanded form.
-    excl = [os.path.expanduser(e["glob"]) for e in row.get("instruction_excludes") or []]
+    excl = [user_scope_path(e["glob"], cfg) for e in row.get("instruction_excludes") or []]
     if excl:
         doc["claudeMdExcludes"] = list(doc.get("claudeMdExcludes") or []) + excl
+    # Auto-memory index (ASK-6069): the CLI loads <config dir>/projects/<repo>/memory/
+    # MEMORY.md into every first request (14.9k chars, ~6.8k tokens measured 2026-11-30).
+    # autoMemoryEnabled is the supported key; --settings outranks the tree's own
+    # settings.json, which sets it true (measured: the key in --settings dropped
+    # MEMORY.md from the transcript). A missing row key leaves the CLI default alone.
+    if row.get("auto_memory") is False:
+        doc["autoMemoryEnabled"] = False
     return json.dumps(doc) if doc else ""
 
 
