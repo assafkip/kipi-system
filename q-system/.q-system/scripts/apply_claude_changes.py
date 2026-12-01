@@ -63,6 +63,12 @@ Everything runs against a COPY of .claude/ first. The live tree is touched only
 after all of L1, L2 and the preconditions pass on that copy, so a refusal never
 half-writes.
 
+ONE TARGET OUTSIDE THE REPO, ONE OP (ASK-6072): `--mirror-login-hooks` takes no
+proposal. It appends hook groups to the settings.json of the Claude logins listed
+in q-system/.q-system/config/claude-accounts.json until each carries every hook
+any of them carries. It cannot remove or change a hook or touch any other key or
+file; see mirror_login_hooks. A proposal still cannot name a login dir.
+
 OUT OF REACH BY DESIGN (say so, do not pretend otherwise): removing a hook,
 deleting a rule, narrowing a matcher, widening permissions.allow or defaultMode,
 dropping an occurrence of a rule's (ENFORCED marker or moving it off the heading
@@ -1360,6 +1366,7 @@ def main(argv):
     global _ROOT
     root = None
     proposal_path = None
+    mirror = False
     rest = list(argv)
     while rest:
         arg = rest.pop(0)
@@ -1373,6 +1380,8 @@ def main(argv):
             # at a temp tree. A refusal path must never write to a tree the run
             # was not pointed at.
             _ROOT = os.path.abspath(root)
+        elif arg == "--mirror-login-hooks":
+            mirror = True
         elif arg.startswith("--"):
             # No --force exists. An unknown flag is refused, never ignored.
             raise Refusal("unknown option %s" % arg)
@@ -1381,8 +1390,14 @@ def main(argv):
         else:
             raise Refusal("unexpected argument %s" % arg)
 
-    if proposal_path is None:
-        raise Refusal("usage: apply-claude-changes.sh <proposal.json> [--root DIR]")
+    if mirror and proposal_path is not None:
+        # The mirror reads its content from the logins, never from a file the
+        # caller wrote. A proposal beside it would be a second input the proposer
+        # controls, which is the thing this mode exists not to have.
+        raise Refusal("--mirror-login-hooks takes no proposal file")
+    if proposal_path is None and not mirror:
+        raise Refusal("usage: apply-claude-changes.sh <proposal.json> [--root DIR] "
+                      "| --mirror-login-hooks [--root DIR]")
     root = os.path.abspath(root or repo_root_from_script())
     _ROOT = root
     if not os.path.isdir(os.path.join(root, ".claude")):
@@ -1394,6 +1409,8 @@ def main(argv):
     assert lock is not None  # keep a reference; releasing early reopens the race
 
     log = []
+    if mirror:
+        return mirror_login_hooks(root, log)
     prop = load_proposal(proposal_path)
     slug = prop["slug"]
     log.append("proposal %s: %s" % (slug, prop["reason"]))
@@ -1611,6 +1628,222 @@ def main(argv):
                 % (slug, len(prop["edits"]), len(written),
                    len(before_census["hooks"]), len(after_census["hooks"]), registered),
                 log, root, 0)
+
+
+# ------------------------------------------------------ login hook mirror
+
+# ASK-6072, RULE-2026-11-30-S (founder, verbatim): "Whenever one of them runs out,
+# the other one should be the one to run on as a backup." claude_failover only
+# moves a tool-using run to a login that carries every hook of the one it leaves,
+# because a login's config dir IS its user settings layer. Measured 2026-11-30:
+# ~/.claude-bots and ~/.claude-routines each lacked 25 of default's gate hooks
+# (destructive-op-deny, linear_gate, rule_gate among them), so no worker could
+# fail over, and this engine refused the sync: "edit path is outside .claude/".
+#
+# WHY THE ENGINE COPIES, NOT A PROPOSAL. The hook commands carry machine paths
+# (/Users/<name>/...), and this repo is public, so a proposal could never be
+# committed. A proposal generated at apply time would still be a second input the
+# caller writes, read after it was written (a window), and a place to smuggle a
+# hook in. Here the caller supplies nothing but the flag: the targets come from
+# the committed accounts list, the content from the logins themselves, read under
+# the apply lock. Nothing with a machine path is written anywhere but the logins
+# and a backup under ~/.config/kipi/.
+#
+# WHY A UNION, NOT DEFAULT -> BACKUPS. may_switch refuses a move in EITHER
+# direction when the target lacks a hook of the source, and parity checks every
+# ordered pair. Default lacked one hook both backups carry: new-view-gate. Default
+# loads that hook through the kipi-core plugin, but parity reads settings.json
+# only, and a plugin can be disabled per login, so the settings entry is the one
+# the check can see. The hook reads the transcript and writes nothing, so in
+# default it runs twice per write and its verdict is the same both times. Every
+# listed login is the founder's own on this machine: a command already in one of
+# them already runs as him, and the union changes which sessions run it, never
+# what runs.
+#
+# WHAT IT CAN DO: append a hook group to a listed login's settings.json. Nothing
+# else. verify_login_add_only refuses any staged or written result where an
+# existing group, a non-hook key, or a census member moved; failing that after
+# the write restores every login from the backup (exit 3).
+LOGIN_ACCOUNTS = os.path.join("q-system", ".q-system", "config", "claude-accounts.json")
+# A listed entry must be the default login or a sibling ~/.claude-<name>. The
+# list is changed by a reviewed PR; this fence keeps a bad entry from aiming the
+# mirror at ~/.ssh or a repo, and KIPI_CLAUDE_ACCOUNTS is NOT honoured here: an
+# env var any caller can set would be a target list any caller can write.
+_LOGIN_ENTRY = re.compile(r"\A~/\.claude(?:-[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*)?\Z")
+LOGIN_BACKUPS = os.path.join("~", ".config", "kipi", "login-hook-mirror", "backups")
+
+
+def login_targets(root):
+    """[(entry, settings_path)] for every listed login dir that exists on this machine."""
+    path = os.path.join(root, LOGIN_ACCOUNTS)
+    try:
+        with open(path) as fh:
+            listed = json.load(fh)["accounts"]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise Refusal("cannot read the login list %s: %s" % (LOGIN_ACCOUNTS, exc))
+    if not isinstance(listed, list):
+        raise Refusal("%s: accounts must be a list" % LOGIN_ACCOUNTS)
+    home = os.path.realpath(os.path.expanduser("~"))
+    out = []
+    for entry in listed:
+        if not isinstance(entry, str) or not _LOGIN_ENTRY.match(entry):
+            raise Refusal("login list entry %r is not ~/.claude or ~/.claude-<name>" % (entry,))
+        login = os.path.expanduser(entry)
+        if not os.path.isdir(login):
+            continue  # same rule as claude_failover.accounts(): absent is skipped
+        # A symlinked login dir or settings file would let the write land
+        # somewhere the list never named.
+        if os.path.islink(login) or os.path.dirname(os.path.realpath(login)) != home:
+            raise Refusal("login %s resolves outside the home dir" % entry)
+        settings = os.path.join(login, "settings.json")
+        if os.path.islink(settings) or not os.path.isfile(settings):
+            raise Refusal("login %s: settings.json is missing or a symlink" % entry)
+        out.append((entry, settings))
+    if len(out) < 2:
+        raise Refusal("fewer than two listed logins exist here; nothing to mirror")
+    return out
+
+
+def _login_settings(text, entry):
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        raise Refusal("login %s: settings.json is not valid JSON: %s" % (entry, exc))
+    hooks = data.get("hooks", {}) if isinstance(data, dict) else None
+    if not isinstance(hooks, dict) or not all(
+            isinstance(g, list) and all(isinstance(x, dict) for x in g) for g in hooks.values()):
+        raise Refusal("login %s: settings.json hooks are not {event: [group, ...]}" % entry)
+    return data
+
+
+def mirror_hooks(settings_list):
+    """New settings per login: each gains, as appended groups, every hook another lacks.
+
+    Pure. Keyed like the census (_hook_entries: event|matcher|command), so a
+    command wired on another event or matcher still counts as missing.
+    """
+    have = [_hook_entries(s) for s in settings_list]
+    out = []
+    for i, target in enumerate(settings_list):
+        new = json.loads(json.dumps(target))
+        added = set(have[i])
+        for j, source in enumerate(settings_list):
+            if i == j:
+                continue
+            for event, groups in (source.get("hooks") or {}).items():
+                for group in groups:
+                    take = []
+                    for hook in group.get("hooks") or []:
+                        if not (isinstance(hook, dict) and "command" in hook):
+                            continue
+                        key = "%s|%s|%s" % (event, group.get("matcher", ""), hook["command"])
+                        if key not in added:
+                            added.add(key)
+                            take.append(dict(hook))
+                    if take:
+                        shape = {k: v for k, v in group.items() if k != "hooks"}
+                        shape["hooks"] = take
+                        new.setdefault("hooks", {}).setdefault(event, []).append(shape)
+        out.append(new)
+    return out
+
+
+def verify_login_add_only(entry, before, after):
+    """Refuse unless `after` is `before` plus appended hook groups. Nothing else.
+
+    Checked on the staged result AND on the bytes read back after the write, so a
+    defect in mirror_hooks cannot modify or remove a hook through this path.
+    """
+    if not isinstance(after, dict):
+        raise Refusal("login %s: settings would not be an object" % entry)
+    if {k: v for k, v in before.items() if k != "hooks"} != \
+            {k: v for k, v in after.items() if k != "hooks"}:
+        raise Refusal("login %s: a key other than hooks would change" % entry)
+    old, new = before.get("hooks") or {}, after.get("hooks") or {}
+    for event, groups in old.items():
+        if new.get(event, [])[:len(groups)] != groups:
+            raise Refusal("login %s: an existing %s hook group would be modified or removed"
+                          % (entry, event))
+    gone = _hook_entries(before) - _hook_entries(after)
+    if gone:
+        raise Refusal("login %s: enforcement ratchet: %d hook(s) would disappear" % (entry, len(gone)))
+
+
+def _write_login(path, text):
+    mode = stat.S_IMODE(os.stat(path).st_mode)
+    tmp_path = path + ".claude-changes.tmp"
+    with open(tmp_path, "w") as fh:
+        fh.write(text)
+    os.chmod(tmp_path, mode)
+    os.replace(tmp_path, path)
+
+
+def mirror_login_hooks(root, log):
+    targets = login_targets(root)
+    raw, before = [], []
+    for entry, path in targets:
+        with open(path) as fh:
+            raw.append(fh.read())
+        before.append(_login_settings(raw[-1], entry))
+    after = mirror_hooks(before)
+    for (entry, _), b, a in zip(targets, before, after):
+        verify_login_add_only(entry, b, a)
+        log.append("login %s: hooks %d -> %d" % (entry, len(_hook_entries(b)), len(_hook_entries(a))))
+    changed = [i for i, (b, a) in enumerate(zip(before, after)) if b != a]
+    if not changed:
+        return emit("OK already-applied login-hook-mirror: %d logins carry the same hooks"
+                    % len(targets), log, root, 0)
+
+    # Backup OUTSIDE the repo: the content carries machine paths.
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    backup_dir = os.path.join(os.path.expanduser(LOGIN_BACKUPS), "%s-%d" % (stamp, os.getpid()))
+    os.makedirs(backup_dir, mode=0o700)
+    backups = {}
+    for i in changed:
+        backups[i] = os.path.join(backup_dir, "%d-%s.settings.json" % (
+            i, os.path.basename(os.path.dirname(targets[i][1]))))
+        with open(backups[i], "w") as fh:
+            fh.write(raw[i])
+    log.append("backup: %s" % backup_dir)
+
+    # Claude Code itself rewrites a login's settings.json (/config, theme). A
+    # file that moved since it was read is refused before ANY write, so the
+    # mirror never lays its copy over a change it did not see.
+    for i in changed:
+        with open(targets[i][1]) as fh:
+            if fh.read() != raw[i]:
+                raise Refusal("login %s: settings.json changed while staging; nothing written"
+                              % targets[i][0])
+
+    written = []
+    try:
+        for i in changed:
+            _write_login(targets[i][1], json.dumps(after[i], indent=2) + "\n")
+            written.append(i)
+        # Read back what landed and judge THAT, not what was meant to land.
+        landed = []
+        for i, (entry, path) in enumerate(targets):
+            with open(path) as fh:
+                landed.append(_login_settings(fh.read(), entry))
+            verify_login_add_only(entry, before[i], landed[-1])
+        union = set().union(*(_hook_entries(s) for s in landed))
+        short = [targets[i][0] for i, s in enumerate(landed) if _hook_entries(s) != union]
+        if short:
+            raise Refusal("after the write %s still lack hooks" % ", ".join(short))
+    except Exception as exc:  # any failure after a write restores; none is "fine"
+        for i in changed:
+            leftover = targets[i][1] + ".claude-changes.tmp"
+            if os.path.isfile(leftover):
+                os.remove(leftover)
+        for i in written:
+            shutil.copy2(backups[i], targets[i][1])
+        log.append("validation failed after write: %s" % exc)
+        log.append("AUTO-REVERTED %d login(s) from %s" % (len(written), backup_dir))
+        return emit("REVERTED login-hook-mirror: %s, %d login(s) restored"
+                    % (_snip(str(exc), 120), len(written)), log, root, 3)
+
+    return emit("OK applied login-hook-mirror: %d login(s) gained hooks, %d logins carry %d hooks"
+                % (len(changed), len(targets), len(union)), log, root, 0)
 
 
 def _tripwire_module(root):
