@@ -1,0 +1,334 @@
+#!/usr/bin/env python3
+"""Pins the alert intake budget in alert-to-linear.py (ASK-3948).
+
+The flood-day fixture below is the SHAPE of 2026-11-09, the worst non-spillover
+day in the 30-day window captured 2026-11-28 (39 alert tickets, 31 detectors,
+9 SECURITY). The detector names and message forms are copied from those
+tickets; client names and paths are left out because this repo is public. The
+one-detector flood is 2026-09-13's shape (114 alerts in a day, the 45-day max).
+
+Everything runs against a tmp state dir and a stub Linear. Nothing here can
+reach ~/.cache/kipi or the real board.
+"""
+import importlib.util
+import os
+
+import pytest
+
+SCRIPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts")
+SCRIPT = os.environ.get("KIPI_ALERT_SCRIPT_UNDER_TEST",
+                        os.path.join(SCRIPTS, "alert-to-linear.py"))
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("alert_to_linear_budget", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+mod = _load()
+
+# A fixed local noon, so every alert of one test lands on one budget day.
+NOON = 1795000000.0
+
+
+class StubLinear:
+    """Records every create and comment. Each create gets a fresh open issue."""
+
+    def __init__(self, fail_creates=0):
+        self.creates = []
+        self.comments = []
+        self.fail_creates = fail_creates
+        self.labels_down = False
+
+    def linear_api_key(self):
+        return "stub"
+
+    def graphql(self, query, variables):
+        if "teams(" in query:
+            return {"teams": {"nodes": [{"id": "team-1"}]}}
+        # Keyed on what LABELS_QUERY really sends, as test_alert_to_linear.py
+        # does. "issueLabels" matched no query, so every create here was
+        # unlabeled and the suite stayed green (PR #934 review, finding 3).
+        if "labels(first" in query:
+            if self.labels_down:
+                raise RuntimeError("stub labels outage")
+            return {"team": {"labels": {"nodes": [
+                {"id": "l1", "name": "owner:sana"},
+                {"id": "l2", "name": "needs-triage"}]}}}
+        if "projects(first" in query:
+            return {"team": {"projects": {"nodes": [
+                {"id": "p-kipi", "name": "kipi-system"}]}}}
+        if "issueCreate" in query:
+            if self.fail_creates:
+                self.fail_creates -= 1
+                raise RuntimeError("stub outage")
+            self.creates.append(variables["input"])
+            n = len(self.creates)
+            return {"issueCreate": {"success": True, "issue": {
+                "id": f"iss-{n}", "identifier": f"ASK-{900 + n}",
+                "url": "https://linear.app/x"}}}
+        if "issue(id" in query:
+            return {"issue": {"id": variables["id"], "state": {"type": "backlog"}}}
+        if "commentCreate" in query:
+            self.comments.append(variables["input"])
+            return {"commentCreate": {"success": True}}
+        return {}
+
+
+@pytest.fixture
+def stub(tmp_path, monkeypatch):
+    monkeypatch.setattr(mod, "_state_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("KIPI_LINEAR_QUEUE", str(tmp_path / "linear-queue.jsonl"))
+    monkeypatch.setenv("KIPI_ALERT_LOCK_WAIT_SECONDS", "2")
+    fake = StubLinear()
+    monkeypatch.setattr(mod, "_load_linear", lambda: fake)
+    return fake
+
+
+def own_tickets(fake):
+    digest = getattr(mod, "DIGEST_TITLE", None)
+    return [c for c in fake.creates if c["title"] != digest]
+
+
+# 2026-11-09, by detector, in arrival order. Distinct wording per line so each
+# is its own fingerprint, as it was on the board.
+FLOOD_DAY = [
+    "[/] carrier report UNREACHABLE: could not reach the sheet",
+    "[kipi-system] worker: git fetch failed in the consulting checkout, the run did NO work",
+    "[chief] Lifeguard: chief respond reports kb drift 13 (known 5, new 13)",
+    "[/] D35: the usage pause is lifted (7 repos); dispatch resumes on its next tick.",
+    "[kipi-system] worker: ASK-142 worktree does not hold PR #12's commits and has local work",
+    "[kipi-system] converge ASK-142: stalled at 'REQUEST CHANGES', no code change in round 2",
+    "[kipi-system] kipi usage-pacer: home account at 99% (stop 99%): log in to the other account",
+    "[alice] Gate deadlock in alice: rule_gate deletes three rules files",
+    "[alice] ASK-4159 escalation: the rule_gate tripwire loop also fires on the Stop hook",
+    "[kipi-system] kipi worker: dispatch HALTED, the runner itself is unavailable",
+    "[/] heartbeat: sweep HALTED, the runner itself is unavailable",
+    "[kipi-system] launchd watchdog: 10 job issue(s) -- com.alice.account-sweep",
+    "[consulting] launchd fleet: 5 job(s) reporting a nonzero last exit",
+    "[/] Daily podcast failed: curation produced no valid candidates JSON",
+    "[/] BLOCK daily-podcast: uncaught exit rc=1",
+    "[chief] mailroom sort: degraded sources: gmail could not read (HTTP 403)",
+    "[chief] chief client_ask: 8 of 8 projects gave no answer",
+    "[chief] chief client_ask: degraded sources: slack could not read",
+    "[/] kipi usage-pacer: other account at 12%, above the budget line",
+    "[chief] Lifeguard: mailroom trash did not land by 08:00 (scheduled 07:00)",
+    "[4p] huntkit sync BLOCKED: manifest names missing source file",
+    "[consulting] 8 project update(s) posted. Not on track: Chief offTrack",
+    "[/] Fleet learning: 10 new lesson(s), fleet updated from main",
+    "[chief] Lifeguard: learned daily did not land by 08:20 (scheduled 07:20)",
+    "[/] linear-triage-health: 385 unrouted (no project); 121 on a project no checkout backs",
+    "[kipi-system] launchd watchdog: 16 job issue(s) -- com.alice.account-sweep and com.kipi.x",
+    "[kipi-system] kipi dispatch: worktree reaper ran and dispatch is still short of room",
+    "[ask-583] auto-commit could not commit in ask-583: 'chore: update session memory' was refused",
+    "[/] delivery reconciler: podcast newest delivery marker is 30.1h old",
+    "[chief] Lifeguard: mailroom brief did not land by 09:45 (scheduled 08:45)",
+]
+# Arrives LAST, after the budget is gone: the case the exemption exists for.
+LATE_SECURITY = ("[4p-case-session] SECURITY: unsanctioned .claude/ change -- "
+                 "1 modified, 0 added, 5 removed")
+LATE_DISK = ("[tmp] disk-janitor: internal disk still at 9.0 GB free after cleanup "
+             "(floor 20 GB); junk rules are exhausted")
+LATE_SPILL = "spillover sp-0000abcd (major) from ASK-1: PR #1 review, nonblocking major: x"
+# The other id form spillover-linear-check.py writes. Missing it budgeted 5
+# worked tickets in the 30-day replay.
+LATE_DEFER = ("spillover defer-prd-x-2026-11-09-finding-4 (major) from prd-x: "
+              "deferred finding")
+
+
+def run_day(messages, start=NOON):
+    out = []
+    for i, msg in enumerate(messages):
+        out.append(mod.file_alert(msg, now=start + i))
+    return out
+
+
+def test_flood_day_files_at_most_the_global_budget(stub):
+    results = run_day(FLOOD_DAY)
+    assert all(code == 0 for code, _ in results), results
+    # Red on main: 29 of the 30 became their own ticket (1 is held by the
+    # sustained rule).
+    assert len(own_tickets(stub)) == mod.BUDGET_GLOBAL_PER_DAY  # spent, not starved
+
+
+def test_no_detector_gets_more_than_two_tickets_a_day(stub):
+    run_day(FLOOD_DAY)
+    per = {}
+    for c in own_tickets(stub):
+        body = c["description"].split("```\n", 1)[1].split("\n```", 1)[0]
+        det = mod.alert_detector(body)
+        per[det] = per.get(det, 0) + 1
+    assert max(per.values()) <= 2, per
+
+
+def test_every_over_budget_alert_lands_on_the_one_digest(stub):
+    results = run_day(FLOOD_DAY)
+    digests = [c for c in stub.creates if c["title"] == mod.DIGEST_TITLE]
+    assert len(digests) == 1
+    # The converge-stall line is held by the older sustained rule (ASK-2013)
+    # before the budget is asked, so it is neither a ticket nor a digest line.
+    held = [line for _, line in results if line.startswith("deferred")]
+    assert len(held) == 1
+    # Every other alert is exactly one of: own ticket, the digest's opening
+    # line, or a comment on the digest. None is dropped.
+    assert (len(own_tickets(stub)) + 1 + len(stub.comments)
+            == len(FLOOD_DAY) - len(held))
+
+
+def test_exempt_classes_file_after_the_budget_is_gone(stub):
+    run_day(FLOOD_DAY + [LATE_SECURITY, LATE_DISK, LATE_SPILL, LATE_DEFER])
+    titles = [c["title"] for c in own_tickets(stub)]
+    assert any("SECURITY" in t for t in titles), titles
+    assert any("disk-janitor" in t for t in titles), titles
+    assert any(t.startswith("spillover sp-") for t in titles), titles
+    assert any(t.startswith("spillover defer-") for t in titles), titles
+
+
+def test_one_detector_flood_files_two(stub):
+    # 2026-09-13 shape: one job, 60 distinct lines in one day.
+    flood = [f"[kipi-system] launchd watchdog: com.kipi.job-{chr(97 + i % 26)}"
+             f"{chr(97 + i // 26)} is down" for i in range(60)]
+    run_day(flood)
+    assert len(own_tickets(stub)) == 2
+
+
+def test_a_failed_create_gives_its_slot_back(stub):
+    stub.fail_creates = 3
+    run_day(FLOOD_DAY[:3])            # three creates fail, nothing filed
+    assert own_tickets(stub) == []
+    run_day(FLOOD_DAY[3:] + [f"[/] late-{chr(97 + i)}: x" for i in range(5)],
+            start=NOON + 100)
+    assert len(own_tickets(stub)) == mod.BUDGET_GLOBAL_PER_DAY
+
+
+def test_a_new_day_has_a_new_budget(stub):
+    run_day(FLOOD_DAY)
+    run_day([LATE_SECURITY.replace("5 removed", "6 removed and a sentinel"),
+             "[/] brand-new detector: something broke"], start=NOON + 86400)
+    assert any("brand-new" in c["title"] for c in own_tickets(stub))
+
+
+def test_a_repeat_on_an_open_ticket_spends_nothing(stub):
+    run_day([FLOOD_DAY[0]] * 20)
+    assert len(own_tickets(stub)) == 1
+    tally = mod._read_state(mod._budget_key(NOON))
+    assert tally.get("global") == 1
+
+
+def test_a_digested_shape_repeating_is_counted_not_commented(stub):
+    run_day(FLOOD_DAY)
+    before = len(stub.comments)
+    run_day([FLOOD_DAY[-1]] * 5, start=NOON + 200)
+    assert len(stub.comments) == before
+
+
+def test_a_refused_alert_spends_no_global_slot(stub):
+    # One detector refused 20 times must not use up the fleet's day: the
+    # other detectors still get their tickets after it.
+    noisy = [f"[kipi-system] launchd watchdog: com.kipi.job-{chr(97 + i)} is down"
+             for i in range(20)]
+    others = [f"[/] detector-{chr(97 + i)}: something broke"
+              for i in range(mod.BUDGET_GLOBAL_PER_DAY - 2)]
+    run_day(noisy + others)
+    assert len(own_tickets(stub)) == mod.BUDGET_GLOBAL_PER_DAY
+
+
+def test_one_detector_in_many_worktrees_is_one_detector(stub):
+    # The `[instance]` prefix names a checkout. The same job firing from five
+    # worktrees is one detector and gets 2 tickets, not 10.
+    # Prefixes as the board shows them for disk-janitor: they differ in WORDS,
+    # not only digits, so the digit strip alone does not collapse them.
+    prefixes = ["[tmp]", "[/]", "[consulting]", "[kipi-system-ask-4948]",
+                "[kipi-system]", "[chief]", "[alice]", "[ask-583]"]
+    lines = [f"{p} reviewer: round {chr(97 + n)} of a stuck PR"
+             for n, p in enumerate(prefixes)]
+    run_day(lines)
+    assert len(own_tickets(stub)) == 2
+
+
+def _replay():
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "replay_alert_sustained_rule.py")
+    spec = importlib.util.spec_from_file_location("replay_budget", path)
+    rep = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rep)
+    return rep
+
+
+FIXTURE_30D = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           "alert-tickets-30d.json")
+
+
+def test_the_shipped_caps_hide_no_worked_ticket_in_30_days():
+    """The ticket's own check: the real 30-day board, the production predicate.
+    At most 1 worked ticket may land in the digest."""
+    import json
+    rep = _replay()
+    with open(FIXTURE_30D, encoding="utf-8") as fh:
+        payload = json.load(fh)
+    assert len(rep.replay_flood(payload)["worked_lost"]) <= 1
+
+
+def test_the_replay_can_fail_a_cap_that_hides_work():
+    # Negative control: the plan's 10 a day digests 7 worked tickets.
+    import json
+    rep = _replay()
+    with open(FIXTURE_30D, encoding="utf-8") as fh:
+        payload = json.load(fh)
+    assert len(rep.replay_flood(payload, cap=10)["worked_lost"]) > 1
+
+
+def test_the_digest_is_labelled_and_routed(stub, monkeypatch):
+    # Without a project the digest is unreachable by every checkout (ASK-839);
+    # without the labels, the needs-triage query that is its reader misses it.
+    monkeypatch.setenv("KIPI_ALERT_PROJECT", "kipi-system")
+    run_day(FLOOD_DAY)
+    digest = [c for c in stub.creates if c["title"] == mod.DIGEST_TITLE][0]
+    assert digest.get("projectId") == "p-kipi"
+    assert sorted(digest.get("labelIds") or []) == ["l1", "l2"]
+
+
+def test_an_unlabelled_digest_says_degraded(stub):
+    stub.labels_down = True
+    results = run_day(FLOOD_DAY)
+    first_digest = [line for _, line in results if line.startswith("digested into")][0]
+    assert "DEGRADED" in first_digest
+
+
+def test_a_queued_alert_that_drains_onto_the_digest_leaves_the_queue(stub):
+    stub.fail_creates = 1
+    code, line = mod.file_alert("[/] queued-during-outage: it broke", now=NOON)
+    assert code == mod.EXIT_FAILED and "queued for retry" in line
+    run_day(FLOOD_DAY, start=NOON + 10)          # the budget is now spent
+    out = mod.drain_queued_alerts(now=NOON + 500)
+    assert out and out[0][0] is True, out
+    assert "digested" in out[0][1]
+    # Handled for good: a second drain finds nothing to retry.
+    assert mod.drain_queued_alerts(now=NOON + 600) == []
+
+
+def test_the_replay_exit_codes_separate_stale_from_fail():
+    import subprocess
+    import sys
+    here = os.path.dirname(os.path.abspath(__file__))
+    script = os.path.join(here, "replay_alert_sustained_rule.py")
+    run = lambda *a: subprocess.run([sys.executable, "-I", script, *a],
+                                    capture_output=True, text=True).returncode
+    assert run("--rule", "flood") == 0                       # default payload: 30d
+    assert run("--rule", "flood", "--cap", "10") == 1        # hides work
+    assert run("--rule", "flood", "--payload",
+               os.path.join(here, "alert-tickets-45d.json")) == 2   # stale
+
+
+def test_every_digest_line_names_the_digest_ticket(stub):
+    # pr-owner records the ticket the sink names, to send one alert per failed
+    # write. A digested alert must name the digest, first time and again.
+    results = run_day(FLOOD_DAY + [FLOOD_DAY[-1]])
+    digest_lines = [line for _, line in results if line.startswith("digested")]
+    assert digest_lines
+    names = {mod.ticket_named(line) for line in digest_lines}
+    assert len(names) == 1 and "" not in names, digest_lines
+    # And the narrow regex the drain trusts still refuses them.
+    assert not any(mod._FILED_LINE.match(line) for line in digest_lines)

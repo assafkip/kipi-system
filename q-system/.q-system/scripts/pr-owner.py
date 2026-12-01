@@ -826,10 +826,12 @@ def filed_ticket(out: str) -> str:
     own line is the first stdout line (file_and_drain prints it before any retry
     line), so a drained retry's "filed ASK-n" is never read as this one's.
     """
+    # ticket_named, not _FILED_LINE: an alert over the intake budget lands on
+    # the digest ticket, and that is the ticket to record (ASK-3948). With the
+    # narrower regex a digested alert named nothing, so its next run re-asked.
     for line in (out or "").splitlines():
         if line.startswith("alert-to-linear: "):
-            m = alert_sink()._FILED_LINE.match(line[len("alert-to-linear: "):])
-            return m.group(1) if m else ""
+            return alert_sink().ticket_named(line[len("alert-to-linear: "):])
     return ""
 
 

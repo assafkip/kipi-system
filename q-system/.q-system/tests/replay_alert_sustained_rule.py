@@ -48,6 +48,8 @@ from collections import defaultdict
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_PAYLOAD = os.path.join(HERE, "alert-tickets-45d.json")
+FLOOD_PAYLOAD = os.path.join(HERE, "alert-tickets-30d.json")
+EXIT_STALE_PAYLOAD = 2
 ALERT_SCRIPT = os.path.join(HERE, "..", "scripts", "alert-to-linear.py")
 
 
@@ -205,15 +207,100 @@ def summarize(payload: dict, rule: str = "scoped") -> dict:
     }
 
 
+# The producer charges the budget by time.localtime() on the fleet Mac, which
+# runs in Pacific. Pinned here, not read from this machine: CI runs in UTC, and
+# UTC days moved the cap's measured loss from 0 to 5 worked tickets.
+PRODUCER_TZ = "America/Los_Angeles"
+
+
+def _local_day(created_at: str, tz: str = PRODUCER_TZ) -> str:
+    """The budget day alert-to-linear.py would have charged."""
+    import datetime
+    import zoneinfo
+    stamp = datetime.datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+    return stamp.astimezone(zoneinfo.ZoneInfo(tz)).strftime("%Y-%m-%d")
+
+
+def replay_flood(payload: dict, day: str | None = None,
+                 cap: int | None = None, per_detector: int | None = None) -> dict:
+    """The intake budget (ASK-3948), scored with the production predicate.
+
+    Reads `budget_class` and `alert_detector` from a reduced payload; both
+    were computed by alert-to-linear.py's own functions at capture time. Walks
+    each local day in creation order and asks budget_admits, charging with
+    budget_charge, exactly as _budget_reserve does. A refused ticket would have
+    been a digest line, so a refused WORKED ticket is work the budget would
+    have hidden. The gate allows at most 1 (the ticket's own threshold).
+    """
+    mod = _alert_module()
+    # --cap / --per-detector score a candidate number with the same predicate.
+    if cap is not None:
+        mod.BUDGET_GLOBAL_PER_DAY = cap
+    if per_detector is not None:
+        mod.BUDGET_PER_DETECTOR_PER_DAY = per_detector
+    alerts = sorted((n for n in payload["nodes"] if fingerprint_of(n)),
+                    key=lambda n: n.get("createdAt") or "")
+    tallies: dict = defaultdict(dict)
+    filed: dict = defaultdict(int)
+    digested: dict = defaultdict(int)
+    lost = []
+    for node in alerts:
+        if "budget_class" not in node:
+            # Exit 2, not 1: a wrapper must tell "this payload cannot answer"
+            # from "this cap hides work" (PR #934 review round 1, finding 5).
+            print("payload predates ASK-3948: re-capture it so each row "
+                  "carries budget_class and alert_detector")
+            raise SystemExit(EXIT_STALE_PAYLOAD)
+        d = _local_day(node["createdAt"])
+        if day and d != day:
+            continue
+        klass, det = node["budget_class"], node.get("alert_detector", "")
+        admit, _ = mod.budget_admits(tallies[d], det, klass)
+        if admit:
+            tallies[d] = mod.budget_charge(tallies[d], det, klass)
+            filed[d] += 1
+            continue
+        digested[d] += 1
+        if (node.get("state") or {}).get("type") in WORKED_STATE_TYPES:
+            lost.append(node["identifier"])
+    budgeted = defaultdict(int)
+    for d, t in tallies.items():
+        budgeted[d] = int(t.get("global", 0))
+    return {"days": sorted(set(filed) | set(digested)),
+            "filed": sum(filed.values()), "digested": sum(digested.values()),
+            "max_counted_per_day": max(budgeted.values() or [0]),
+            "worked_lost": lost, "per_day": {d: (filed[d], digested[d])
+                                              for d in sorted(set(filed) | set(digested))}}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--payload", default=DEFAULT_PAYLOAD)
-    ap.add_argument("--rule", choices=("scoped", "global"), default="scoped",
+    ap.add_argument("--payload", default=None,
+                    help="default: the 45-day payload, or the 30-day one for "
+                         "--rule flood (the only one carrying budget fields)")
+    ap.add_argument("--rule", choices=("scoped", "global", "flood"), default="scoped",
                     help="scoped = what ships (one fingerprint); "
-                         "global = the measured refusal, every fingerprint")
+                         "global = the measured refusal, every fingerprint; "
+                         "flood = the intake budget (ASK-3948)")
+    ap.add_argument("--day", help="flood only: replay one local day (YYYY-MM-DD)")
+    ap.add_argument("--cap", type=int, help="flood only: global cap to score")
+    ap.add_argument("--per-detector", type=int, help="flood only: per-detector cap")
     args = ap.parse_args()
+    if args.payload is None:
+        args.payload = FLOOD_PAYLOAD if args.rule == "flood" else DEFAULT_PAYLOAD
     with open(args.payload, encoding="utf-8") as fh:
         payload = json.load(fh)
+    if args.rule == "flood":
+        r = replay_flood(payload, args.day, args.cap, args.per_detector)
+        print(f"payload captured_at={payload.get('captured_at')} rule=flood "
+              f"days={len(r['days'])}{' day=' + args.day if args.day else ''}")
+        print(f"  filed (own tickets)      : {r['filed']}")
+        print(f"  digested                 : {r['digested']}")
+        print(f"  max counted in one day   : {r['max_counted_per_day']}")
+        print(f"  worked tickets digested  : {len(r['worked_lost'])} {r['worked_lost']}")
+        gate = len(r["worked_lost"]) <= 1
+        print(f"  GATE (at most 1 worked ticket digested): {'PASS' if gate else 'FAIL'}")
+        return 0 if gate else 1
     s = summarize(payload, args.rule)
     print(f"payload captured_at={payload.get('captured_at')} "
           f"window={payload.get('days')}d rule={s['rule']}")
