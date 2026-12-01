@@ -441,8 +441,10 @@ _GH_PR_OTHER_SUBCOMMANDS = {
 }
 _PR_REF = re.compile(r"^(?:\d+|https://github\.com/[^/]+/[^/]+/pull/\d+)$")
 
-_SAFE_SHAPE = ("the only merge this gate permits is:\n"
+_SAFE_SHAPE = ("the merges this gate permits are:\n"
                "    gh pr merge --auto [--squash] [<n>]\n"
+               "    gh pr merge --squash <n>   only when GitHub reports every "
+               "required check success on the PR head (ASK-5997)\n"
                "  no global flags (-R / --repo / --hostname), no env prefix, "
                "no other flags.")
 
@@ -529,20 +531,37 @@ def _merge_verdict(seg: list[str], cwd: str, note: str | None = None) -> str | N
     return None
 
 
-# Total wall-clock budget for the GitHub lookup below. The hook runs under a 5s
-# PreToolUse timeout (settings-template.json), and four calls measured ~0.4-0.6s
-# each on 2026-11-30. A slow network must end in "unknown" (deny), not in a hook
-# killed mid-call.
-_GREEN_LOOKUP_BUDGET_S = 3.0
+# ONE wall-clock budget for EVERY gh network call a single classify() makes.
+# The hook runs under a 5s PreToolUse timeout (settings-template.json). Round 1
+# of PR #974 measured the first version, which budgeted only the green lookup
+# (3s) and then ran _protection_exists at timeout=20: at ~1.9s per gh call the
+# hook was KILLED, emitted no deny, and a `&& git push origin main` in the same
+# command walked through with it. Per-call budgets do not add up; one deadline
+# does. Spent budget -> the gh call fails -> unknown -> deny.
+# The local `git` calls on the push side are NOT on this budget: an exhausted
+# _remote_url returns None, which reads as "not GitHub" -> allow.
+_GH_BUDGET_S = 4.0
+_GREEN_LOOKUP_BUDGET_S = 2.5
+_gh_deadline = [0.0]
+
+
+def _gh_timeout(cap: float) -> float:
+    """Seconds left for one gh call, capped. Raises when spent, so each caller's
+    existing except-branch turns it into its own fail-closed answer."""
+    import time
+    left = _gh_deadline[0] - time.monotonic()
+    if left <= 0.05:
+        raise TimeoutError("gh budget spent")
+    return min(cap, left)
 
 
 def _gh_json(args: list[str], cwd: str, deadline: float):
     """One `gh` call parsed as JSON, or None on ANY failure or a spent budget."""
     import time
-    remaining = deadline - time.monotonic()
-    if remaining <= 0.05:
-        return None
     try:
+        remaining = min(_gh_timeout(_GH_BUDGET_S), deadline - time.monotonic())
+        if remaining <= 0.05:
+            return None
         r = subprocess.run(["gh", *args], cwd=cwd, capture_output=True,
                            text=True, timeout=remaining)
         if r.returncode != 0:
@@ -586,6 +605,11 @@ def _github_reports_required_green(rest: list[str], cwd: str) -> bool:
     # URL refs can name another repo than `cwd`; only a bare number is looked up
     # in the same repo the merge will act on.
     if len(prs) != 1 or len(prs) != len([t for t in rest if _PR_REF.match(t)]):
+        return False
+    # Squash only. Every fleet caller squashes; a merge commit or a rebase onto
+    # main is a different action this path was never asked to open (PR #974 r1).
+    flags = set(rest)
+    if not flags & {"--squash", "-s"} or flags & {"--merge", "-m", "--rebase", "-r"}:
         return False
     pr = prs[0]
     deadline = time.monotonic() + _GREEN_LOOKUP_BUDGET_S
@@ -644,11 +668,22 @@ def _github_reports_required_green(rest: list[str], cwd: str) -> bool:
                                   and cr.get("conclusion") == "success"
                                   for cr in hits)
 
+    status_seen = {s.get("context") for s in statuses if isinstance(s, dict)}
     for ctx, app_id in required.items():
         if app_id is not None:
+            # Pinned: only a check run from that app counts. A commit status
+            # carries no app id here, so it cannot prove the pin (fail closed).
             if not run_ok(ctx, app_id):
                 return False
-        elif not (ctx in status_ok or run_ok(ctx, None)):
+            continue
+        # Unpinned: EVERY piece of evidence must agree, never any one of them.
+        # An `or` let a success status hide a failed same-name run (PR #974 r1).
+        has_run = any(n == ctx for (n, _a) in latest)
+        if not (ctx in status_seen or has_run):
+            return False
+        if ctx in status_seen and ctx not in status_ok:
+            return False
+        if has_run and not run_ok(ctx, None):
             return False
     return True
 
@@ -665,7 +700,7 @@ def _protection_exists(cwd: str) -> bool | None:
             ["gh", "api", "repos/{owner}/{repo}/branches/{branch}/protection"
              .replace("{branch}", "main"),
              "-q", ".required_status_checks.contexts | length"],
-            cwd=cwd, capture_output=True, text=True, timeout=20)
+            cwd=cwd, capture_output=True, text=True, timeout=_gh_timeout(20))
     except Exception:
         return None
     if r.returncode != 0:
@@ -777,7 +812,7 @@ def _receipt_missing(rest: list[str], cwd: str) -> str | None:
     try:
         head = subprocess.run(
             ["gh", "pr", "view", pr, "--json", "headRefOid", "-q", ".headRefOid"],
-            cwd=cwd, capture_output=True, text=True, timeout=20)
+            cwd=cwd, capture_output=True, text=True, timeout=_gh_timeout(20))
         current = head.stdout.strip() if head.returncode == 0 else ""
     except Exception:
         current = ""
@@ -884,6 +919,9 @@ def classify(command: str, cwd: str, _depth: int = 0) -> tuple[str, str]:
     """
     if not command or not command.strip():
         return "allow", ""
+    if _depth == 0:
+        import time
+        _gh_deadline[0] = time.monotonic() + _GH_BUDGET_S
     if _depth > 4:
         # A wrapper chain deep enough to hit this is not a command anyone types.
         return "deny", ("nested shell wrappers too deep to analyse.\n  " + _SAFE_SHAPE)
