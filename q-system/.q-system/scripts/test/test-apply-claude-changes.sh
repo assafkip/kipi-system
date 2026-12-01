@@ -1176,6 +1176,211 @@ run_engine "$ENGINE" "$T/body-ok.json" "$T"
 check "body of a frontmattered rule still editable" 0 "OK applied fix-body" "$RC" "$OUT"
 rm -r "$T"
 
+# 15p. rescope: the ONE op that may move a rule's paths: list (ASK-6057).
+# 15j still holds for every other op. A rescope is bound to witness paths kept in
+# q-system/.q-system/rule-scope-witnesses.json, outside .claude/: every path a rule
+# governs must match the old scope AND the new one, and every path it spares must
+# not match the new one. Scar: one read under q-system/output/ pulled 9 rules,
+# 31,378 chars, because their scopes were wider than what they govern, and no
+# sanctioned route could narrow them.
+mk_witness() {  # mk_witness <root> <governs-json-list> <spares-json-list>
+  mkdir -p "$1/q-system/.q-system"
+  printf '{"schema_version": 1, "rules": {"advisory-rule.md": {"governs": %s, "spares": %s}}}\n' \
+    "$2" "$3" > "$1/q-system/.q-system/rule-scope-witnesses.json"
+}
+mk_rescope() {  # mk_rescope <file> <slug> <rule> <insert>
+  cat > "$1" <<JSON
+{ "schema_version": 1, "slug": "$2", "reason": "narrow the scope to what the rule governs",
+  "edits": [ { "file": ".claude/rules/$3", "op": "rescope", "insert": "$4", "reason": "r" } ] }
+JSON
+}
+body_of() { sed '1,/^---$/d' "$1" | sed '1,/^---$/d'; }
+
+T=$(mktemp -d); mk_fixture "$T"
+# The second spare is the slash case: a `*` that crossed `/` would match it.
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json"]' \
+  '["q-system/output/plans/p-2026-11-30.md", "q-system/output/morning-log-old/archive.json"]'
+BODY_BEFORE=$(body_of "$T/.claude/rules/advisory-rule.md")
+mk_rescope "$T/rs.json" rescope-advisory advisory-rule.md 'q-system/output/morning-log-*.json'
+run_engine "$ENGINE" "$T/rs.json" "$T"
+check "15p rescope with witnesses applies" 0 "OK applied rescope-advisory" "$RC" "$OUT"
+check_one_line "15p rescope" "$OUT"
+if grep -qx '  - "q-system/output/morning-log-\*.json"' "$T/.claude/rules/advisory-rule.md" \
+   && ! grep -q '"q-system/output/\*\*"' "$T/.claude/rules/advisory-rule.md" \
+   && grep -qx 'description: Advisory guidance for generated output' "$T/.claude/rules/advisory-rule.md"; then
+  ok "15p the paths: list is replaced and the description kept"
+else bad "15p paths: list not replaced as asked :: $(head -6 "$T/.claude/rules/advisory-rule.md")"; fi
+if [ "$BODY_BEFORE" = "$(body_of "$T/.claude/rules/advisory-rule.md")" ]; then
+  ok "15p the rule body is byte-identical"
+else bad "15p rescope changed the rule body"; fi
+run_engine "$ENGINE" "$T/rs.json" "$T"
+check "15p rescope re-run is already-applied" 0 "already-applied" "$RC" "$OUT"
+rm -r "$T"
+
+# 15p-b. no witness entry for the rule: refused, nothing written.
+T=$(mktemp -d); mk_fixture "$T"
+SUM=$(shasum -a 256 "$T/.claude/rules/advisory-rule.md" | awk '{print $1}')
+mk_rescope "$T/rs.json" rescope-nowit advisory-rule.md 'q-system/output/morning-log-*.json'
+run_engine "$ENGINE" "$T/rs.json" "$T"
+check "15p-b rescope without a witness file refused" 2 "witness" "$RC" "$OUT"
+[ "$SUM" = "$(shasum -a 256 "$T/.claude/rules/advisory-rule.md" | awk '{print $1}')" ] \
+  && ok "15p-b wrote nothing" || bad "15p-b MUTATED the rule"
+rm -r "$T"
+
+# 15p-c. the new scope drops a path the rule governs: that is switching it off.
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json", "q-system/output/claims-2026-11-30.md"]' '[]'
+SUM=$(shasum -a 256 "$T/.claude/rules/advisory-rule.md" | awk '{print $1}')
+mk_rescope "$T/rs.json" rescope-drop advisory-rule.md 'q-system/output/morning-log-*.json'
+run_engine "$ENGINE" "$T/rs.json" "$T"
+check "15p-c rescope that drops a governed path refused" 2 "claims-2026-11-30.md" "$RC" "$OUT"
+[ "$SUM" = "$(shasum -a 256 "$T/.claude/rules/advisory-rule.md" | awk '{print $1}')" ] \
+  && ok "15p-c wrote nothing" || bad "15p-c SWITCHED THE RULE OFF for a governed path"
+rm -r "$T"
+
+# 15p-d. a governs witness the OLD scope never matched is not evidence of anything.
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/canonical/decisions.md"]' '[]'
+mk_rescope "$T/rs.json" rescope-fake advisory-rule.md 'q-system/canonical/**'
+run_engine "$ENGINE" "$T/rs.json" "$T"
+# "governs witness", not "old scope": the widening refusal also says "old scope",
+# so the looser substring stayed green with this guard deleted (review round 2).
+check "15p-d witness outside the old scope refused" 2 "governs witness" "$RC" "$OUT"
+rm -r "$T"
+
+# 15p-n. widening onto a GITIGNORED subtree (review round 2, major). The round-1
+# guard took its candidates from git ls-files, so an ignored subtree was invisible
+# and the widening applied. The guard now decides on the globs themselves.
+T=$(mktemp -d); mk_fixture "$T"
+git -C "$T" init -q
+printf 'q-system/output/**\n' > "$T/.gitignore"
+mkdir -p "$T/q-system/output/analyses"; echo x > "$T/q-system/output/analyses/a.md"
+git -C "$T" add -A >/dev/null 2>&1
+printf '{"schema_version": 1, "rules": {"advisory-rule.md": {"governs": ["q-system/output/morning-log-2026-11-30.json"], "spares": []}}}\n' \
+  > "$T/q-system/.q-system/rule-scope-witnesses.json"
+cat > "$T/.claude/rules/advisory-rule.md" <<'MD'
+---
+description: Advisory guidance for generated output
+paths:
+  - "q-system/output/morning-log-*.json"
+---
+
+# Advisory Rule
+
+Never publish a number whose source is not in this repo.
+MD
+mk_rescope "$T/rs.json" rescope-ignored advisory-rule.md 'q-system/output/morning-log-*.json\nq-system/output/analyses/**'
+run_engine "$ENGINE" "$T/rs.json" "$T"
+check "15p-n widening onto a gitignored subtree refused" 2 "widens" "$RC" "$OUT"
+
+# 15p-o. widening onto a directory that does not exist yet.
+mk_rescope "$T/rs.json" rescope-future advisory-rule.md 'q-system/output/morning-log-*.json\nq-system/not-yet/**'
+run_engine "$ENGINE" "$T/rs.json" "$T"
+check "15p-o widening onto a directory that does not exist refused" 2 "widens" "$RC" "$OUT"
+rm -r "$T"
+
+# 15p-e. the new scope still matches a path the proposal says it spares.
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json"]' '["q-system/output/p-2026-11-30.md"]'
+mk_rescope "$T/rs.json" rescope-spare advisory-rule.md 'q-system/output/*'
+run_engine "$ENGINE" "$T/rs.json" "$T"
+check "15p-e rescope that still matches a spared path refused" 2 "spare" "$RC" "$OUT"
+rm -r "$T"
+
+# 15p-i. the loader matches a glob against every PARENT directory too (gitignore
+# style): `q-system/*` matches the directory q-system/output and so every file
+# under it. Measured on a real `claude -p` read of an output/ plan, 2026-11-30:
+# folder-structure.md loaded through `q-system/*` after a rescope this engine
+# had passed with plain-glob semantics.
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json"]' '["q-system/output/plans/p-2026-11-30.md"]'
+mk_rescope "$T/rs.json" rescope-parent advisory-rule.md 'q-system/*'
+run_engine "$ENGINE" "$T/rs.json" "$T"
+check "15p-i a scope reaching a spared path through its parent directory refused" 2 "spare" "$RC" "$OUT"
+rm -r "$T"
+
+# 15p-j. a glob with no slash matches a name at any depth (gitignore style).
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json"]' '["q-system/output/plans/p-2026-11-30.md"]'
+mk_rescope "$T/rs.json" rescope-basename advisory-rule.md 'morning-log-*.json\n*.md'
+run_engine "$ENGINE" "$T/rs.json" "$T"
+check "15p-j a slashless glob reaching a spared path at depth refused" 2 "spare" "$RC" "$OUT"
+rm -r "$T"
+
+# 15p-k. WIDENING (PR #960 review round 1, major). The witnesses only bound the
+# narrowing direction: any glob the spares list did not name applied at exit 0,
+# so rescope could put a rule back on every .py in the tree, the per-request
+# regression this op exists to remove. A rescope may only move a rule OFF paths:
+# every real file (git ls-files, or a walk outside a repo) and every witness that
+# the new scope matches must already match the old one.
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json"]' '["q-system/output/plans/p-2026-11-30.md"]'
+SUM=$(shasum -a 256 "$T/.claude/rules/advisory-rule.md" | awk '{print $1}')
+mk_rescope "$T/rs.json" rescope-widen advisory-rule.md 'q-system/output/morning-log-*.json\n**/*.py'
+run_engine "$ENGINE" "$T/rs.json" "$T"
+check "15p-k rescope that widens onto a real file refused" 2 "widens" "$RC" "$OUT"
+check_one_line "15p-k widening" "$OUT"
+[ "$SUM" = "$(shasum -a 256 "$T/.claude/rules/advisory-rule.md" | awk '{print $1}')" ] \
+  && ok "15p-k wrote nothing" || bad "15p-k WIDENED the rule"
+rm -r "$T"
+
+# 15p-l. a PURE narrowing (fewer glob lines, nothing added) must apply. The line
+# ratchet counted paths: lines as rule lines, so dropping a glob read as gutting
+# the rule and only a padded proposal could narrow (review round 1, minor).
+T=$(mktemp -d); mk_fixture "$T"
+cat > "$T/.claude/rules/two-scope.md" <<'MD'
+---
+description: Two scopes, one of them too wide
+paths:
+  - "q-system/output/**"
+  - "q-system/canonical/**"
+---
+
+# Two Scope Rule
+
+Decisions carry an origin tag.
+MD
+printf '{"schema_version": 1, "rules": {"two-scope.md": {"governs": ["q-system/canonical/decisions.md"], "spares": ["q-system/output/plans/p.md"]}}}\n' \
+  > "$T/q-system/.q-system/rule-scope-witnesses.json"
+mk_rescope "$T/rs.json" rescope-pure two-scope.md 'q-system/canonical/**'
+run_engine "$ENGINE" "$T/rs.json" "$T"
+check "15p-l a pure narrowing applies without padding" 0 "OK applied rescope-pure" "$RC" "$OUT"
+rm -r "$T"
+
+# 15p-m. a gitignore negation glob would cancel a governed path while the
+# witness matcher read it as a literal name (review round 1, minor). Refused.
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json"]' '[]'
+mk_rescope "$T/rs.json" rescope-negate advisory-rule.md 'q-system/output/morning-log-*.json\n!q-system/output/morning-log-*.json'
+run_engine "$ENGINE" "$T/rs.json" "$T"
+check "15p-m a negation glob refused" 2 "negation" "$RC" "$OUT"
+rm -r "$T"
+
+# 15p-f. a rule with no paths: list is not rescoped: adding a scope to an
+# always-on rule is the 15l move under a new name.
+T=$(mktemp -d); mk_fixture "$T"
+printf '{"schema_version": 1, "rules": {"enforced-rule.md": {"governs": ["a.md"], "spares": []}}}\n' \
+  > "$T/q-system/.q-system/rule-scope-witnesses.json"
+mk_rescope "$T/rs.json" rescope-nopaths enforced-rule.md '**/*.md'
+run_engine "$ENGINE" "$T/rs.json" "$T"
+check "15p-f rescope of a rule with no paths: refused" 2 "paths:" "$RC" "$OUT"
+rm -r "$T"
+
+# 15p-g. a glob carrying a quote would break out of its YAML string.
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json"]' '[]'
+mk_rescope "$T/rs.json" rescope-quote advisory-rule.md 'q-system/output/**\"\\ndescription: x'
+run_engine "$ENGINE" "$T/rs.json" "$T"
+check "15p-g rescope glob with a quote refused" 2 "glob" "$RC" "$OUT"
+rm -r "$T"
+
+# 15p-h. rescope reaches rules only, never settings or an agent.
+T=$(mktemp -d); mk_fixture "$T"
+mk_rescope "$T/rs.json" rescope-agent ../agents/preflight.md '**/*.md'
+run_engine "$ENGINE" "$T/rs.json" "$T"
+check "15p-h rescope of a non-rule refused" 2 "rule text only" "$RC" "$OUT"
+rm -r "$T"
+
 # 15k. renaming a rule's enforcer to a dead name (PR #70 round 3, minor).
 # `existing-lint.py.retired` still CONTAINS `existing-lint.py`, so an exec-ref
 # pattern with no trailing boundary reports the mark intact while the reader's
@@ -1917,7 +2122,7 @@ echo
 echo "--- mutation: remove the rule-text scope pin on replace ---"
 T=$(mktemp -d); mk_fixture "$T"; mk_replace_settings "$T"
 MUT="$T/mutant_scope.py"
-mutate "$MUT" '            rule_text_only(root, rel, settings_key, template_key)' '            pass'
+mutate "$MUT" '            rule_text_only(root, rel, settings_key, template_key, edit["op"])' '            pass'
 set +e
 python3 "$MUT" "$T/rep-settings.json" --root "$T" >/dev/null 2>&1; MRC=$?
 set -e
@@ -2170,6 +2375,142 @@ MD
 run_engine "$MUT" "$T/p.json" "$T"
 check "MUTATION census-scope: allowlist drops rules/ -> the copy is no longer census-equivalent and the run refuses" \
       2 "not census-equivalent" "$RC" "$OUT"
+rm -r "$T"
+
+# --- mutations: the rescope witnesses (ASK-6057). Each mutant re-runs one 15p
+# case and must flip it, or that case is decoration.
+echo "--- mutation: skip the rescope witness check ---"
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json", "q-system/output/claims-2026-11-30.md"]' '[]'
+mk_rescope "$T/rs.json" rescope-drop advisory-rule.md 'q-system/output/morning-log-*.json'
+MUT="$T/mutant_witness.py"
+mutate "$MUT" '            check_rescope(root, rel, current, new)' '            pass'
+run_engine "$MUT" "$T/rs.json" "$T"
+if grep -q 'morning-log-\*' "$T/.claude/rules/advisory-rule.md"; then
+  ok "MUTATION witness: check skipped -> the rule lost a governed path (rc=$RC), 15p-c goes RED as required"
+else bad "MUTATION witness: check skipped but nothing changed - 15p-c is not load-bearing :: $OUT"; fi
+rm -r "$T"
+
+echo "--- mutation: accept a governs witness the old scope never matched ---"
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/canonical/decisions.md"]' '[]'
+mk_rescope "$T/rs.json" rescope-fake advisory-rule.md 'q-system/canonical/**'
+MUT="$T/mutant_old.py"
+mutate "$MUT" '        if not scope_matches(old, witness):' '        if False:'
+run_engine "$MUT" "$T/rs.json" "$T"
+# Since the widening check (15p-k), a witness outside the old scope is also a
+# widening, so this mutant is refused by the second guard. Two guards, one
+# property: the case pins that it stays refused with either one gone.
+check "MUTATION old-scope: check dropped -> still refused, by the widening guard" 2 "widens" "$RC" "$OUT"
+case "$OUT" in
+  *"governs witness"*) bad "MUTATION old-scope: message unchanged - 15p-d cannot see this guard go" ;;
+  *) ok "MUTATION old-scope: governs-witness refusal gone -> 15p-d goes RED as required" ;;
+esac
+rm -r "$T"
+
+echo "--- mutation: skip the glob-level widening layer ---"
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json"]' '[]'
+cat > "$T/.claude/rules/advisory-rule.md" <<'MD'
+---
+description: Advisory guidance for generated output
+paths:
+  - "q-system/output/morning-log-*.json"
+---
+
+# Advisory Rule
+
+Never publish a number whose source is not in this repo.
+MD
+mk_rescope "$T/rs.json" rescope-future advisory-rule.md 'q-system/output/morning-log-*.json\nq-system/not-yet/**'
+MUT="$T/mutant_l1.py"
+mutate "$MUT" '        if not any(_glob_covered(o, glob) for o in old):' '        if False:'
+run_engine "$MUT" "$T/rs.json" "$T"
+check "MUTATION glob-layer: skipped -> a widening onto a missing directory applied (15p-o goes RED as required)" \
+      0 "OK applied rescope-future" "$RC" "$OUT"
+rm -r "$T"
+
+echo "--- mutation: skip the widening check ---"
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json"]' '["q-system/output/plans/p-2026-11-30.md"]'
+mk_rescope "$T/rs.json" rescope-widen advisory-rule.md 'q-system/output/morning-log-*.json\n**/*.py'
+L1OFF="$T/l1off.py"; mutate "$L1OFF" '        if not any(_glob_covered(o, glob) for o in old):' '        if False:'
+MUT="$T/mutant_widen.py"
+ENGINE="$L1OFF" mutate "$MUT" '        if scope_matches(new, candidate) and not scope_matches(old, candidate):' '        if False:'
+run_engine "$MUT" "$T/rs.json" "$T"
+check "MUTATION widen: check skipped -> the rule went onto every .py (15p-k goes RED as required)" \
+      0 "OK applied rescope-widen" "$RC" "$OUT"
+rm -r "$T"
+
+echo "--- mutation: count paths: lines as rule lines again ---"
+T=$(mktemp -d); mk_fixture "$T"
+cat > "$T/.claude/rules/two-scope.md" <<'MD'
+---
+description: Two scopes, one of them too wide
+paths:
+  - "q-system/output/**"
+  - "q-system/canonical/**"
+---
+
+# Two Scope Rule
+
+Decisions carry an origin tag.
+MD
+printf '{"schema_version": 1, "rules": {"two-scope.md": {"governs": ["q-system/canonical/decisions.md"], "spares": []}}}\n' \
+  > "$T/q-system/.q-system/rule-scope-witnesses.json"
+mk_rescope "$T/rs.json" rescope-pure two-scope.md 'q-system/canonical/**'
+MUT="$T/mutant_lines.py"
+mutate "$MUT" '            scope_lines = scope.group(0).count("\n") if scope else 0' '            scope_lines = 0'
+run_engine "$MUT" "$T/rs.json" "$T"
+check "MUTATION scope-lines: paths: counted again -> the pure narrowing is refused (15p-l goes RED as required)" \
+      2 "rule_lines" "$RC" "$OUT"
+rm -r "$T"
+
+echo "--- mutation: ignore the spared paths ---"
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json"]' '["q-system/output/p-2026-11-30.md"]'
+mk_rescope "$T/rs.json" rescope-spare advisory-rule.md 'q-system/output/*'
+MUT="$T/mutant_spare.py"
+mutate "$MUT" '        if scope_matches(new, spare):' '        if False:'
+run_engine "$MUT" "$T/rs.json" "$T"
+check "MUTATION spares: check dropped -> a scope still loading on a spared path applied (15p-e goes RED as required)" \
+      0 "OK applied rescope-spare" "$RC" "$OUT"
+rm -r "$T"
+
+echo "--- mutation: match the full path only, never a parent directory ---"
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json"]' '["q-system/output/plans/p-2026-11-30.md"]'
+mk_rescope "$T/rs.json" rescope-parent advisory-rule.md 'q-system/*\nq-system/output/morning-log-*.json'
+L1OFF="$T/l1off.py"; mutate "$L1OFF" '        if not any(_glob_covered(o, glob) for o in old):' '        if False:'
+MUT="$T/mutant_parent.py"
+ENGINE="$L1OFF" mutate "$MUT" '        names = parts if "/" not in glob else prefixes' '        names = parts if "/" not in glob else [path]'
+run_engine "$MUT" "$T/rs.json" "$T"
+check "MUTATION parent: prefixes dropped -> q-system/* passed with a spared output/ plan below it (15p-i goes RED as required)" \
+      0 "OK applied rescope-parent" "$RC" "$OUT"
+rm -r "$T"
+
+echo "--- mutation: a slashless glob is anchored at the root ---"
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json"]' '["q-system/output/plans/p-2026-11-30.md"]'
+mk_rescope "$T/rs.json" rescope-basename advisory-rule.md 'q-system/output/morning-log-*.json\n*.md'
+L1OFF="$T/l1off.py"; mutate "$L1OFF" '        if not any(_glob_covered(o, glob) for o in old):' '        if False:'
+MUT="$T/mutant_base.py"
+ENGINE="$L1OFF" mutate "$MUT" '        names = parts if "/" not in glob else prefixes' '        names = prefixes'
+run_engine "$MUT" "$T/rs.json" "$T"
+check "MUTATION basename: slashless glob anchored -> *.md passed with a spared .md at depth (15p-j goes RED as required)" \
+      0 "OK applied rescope-basename" "$RC" "$OUT"
+rm -r "$T"
+
+echo "--- mutation: let a single * cross a directory ---"
+T=$(mktemp -d); mk_fixture "$T"
+mk_witness "$T" '["q-system/output/morning-log-2026-11-30.json"]' \
+  '["q-system/output/plans/p-2026-11-30.md", "q-system/output/morning-log-old/archive.json"]'
+mk_rescope "$T/rs.json" rescope-advisory advisory-rule.md 'q-system/output/morning-log-*.json'
+MUT="$T/mutant_star.py"
+mutate "$MUT" '            out.append("[^/]*")' '            out.append(".*")'
+run_engine "$MUT" "$T/rs.json" "$T"
+check "MUTATION star: * crosses / -> the spared archive path matches and 15p refuses (15p goes RED as required)" \
+      2 "morning-log-old/archive.json" "$RC" "$OUT"
 rm -r "$T"
 
 echo

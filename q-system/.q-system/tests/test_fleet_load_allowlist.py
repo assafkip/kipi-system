@@ -35,6 +35,31 @@ def fleet():
     return m["name"], plugins, servers, by_plugin
 
 
+# ASK-6019: an exclude is a claudeMdExcludes glob on the job's launch. A wildcard in
+# the file name ("**/.claude/rules/*.md") would switch off every rule at once, and a
+# CLAUDE.md carries the founder's own instructions, which only he can drop. So each
+# glob names exactly one rule file under .claude/rules/, and says why.
+EXCLUDE_GLOB = re.compile(r"^\*\*/\.claude/rules/[a-z0-9][a-z0-9-]*\.md$")
+# ASK-6055: the ONE CLAUDE.md the founder ruled out of the worker (RULE-2026-11-30-A):
+# his user-scope file. Spelled out as a literal, never a pattern, so a project CLAUDE.md
+# ("**/CLAUDE.md") or a wildcard cannot ride in on it.
+USER_CLAUDE_MD = "~/.claude/CLAUDE.md"
+
+
+def exclude_problems(job, excludes):
+    out = []
+    for e in excludes:
+        g = str(e.get("glob", ""))
+        if g == USER_CLAUDE_MD:
+            if job != "worker":
+                out.append(f"{job}: only the worker may drop {USER_CLAUDE_MD} (ASK-6055)")
+        elif not EXCLUDE_GLOB.match(g):
+            out.append(f"{job}: exclude {g!r} is not one named rule file under .claude/rules/")
+        if not str(e.get("why", "")).strip():
+            out.append(f"{job}: exclude {g!r} has no why")
+    return out
+
+
 def problems(doc, market, plugins, servers, by_plugin):
     out = []
     if set(doc.get("jobs", {})) != JOBS:
@@ -50,6 +75,13 @@ def problems(doc, market, plugins, servers, by_plugin):
             out.append(f"{job}: account_connectors must be false")
         if not str(row.get("why", "")).strip():
             out.append(f"{job}: no why")
+        out += exclude_problems(job, row.get("instruction_excludes") or [])
+        # ASK-6069: auto_memory is a bool, and turning the index off names why.
+        if "auto_memory" in row:
+            if not isinstance(row["auto_memory"], bool):
+                out.append(f"{job}: auto_memory must be true or false")
+            elif row["auto_memory"] is False and not str(row.get("auto_memory_why", "")).strip():
+                out.append(f"{job}: auto_memory off has no auto_memory_why")
     for key in doc.get("interactive", {}).get("leave_user_scope", []):
         if not INSTALL_KEY.match(key):
             out.append(f"interactive: {key} is not name@marketplace")
@@ -82,11 +114,30 @@ class FleetLoadAllowlist(unittest.TestCase):
             lambda d: d["jobs"].pop("review"),
             lambda d: d["interactive"]["leave_user_scope"].append("kipi-core@" + market),
             lambda d: d["interactive"]["leave_user_scope"].append("posthog"),
+            lambda d: d["jobs"]["worker"]["instruction_excludes"].append({"glob": "**/.claude/rules/*.md", "why": "x"}),
+            lambda d: d["jobs"]["worker"]["instruction_excludes"].append({"glob": "**/CLAUDE.md", "why": "x"}),
+            lambda d: d["jobs"]["worker"]["instruction_excludes"][0].update(why=""),
+            lambda d: d["jobs"]["worker"].pop("auto_memory_why"),
+            lambda d: d["jobs"]["worker"].update(auto_memory="no"),
+            # ASK-6055: the user-scope file is the worker's alone, and only as that literal.
+            lambda d: d["jobs"]["review"].setdefault("instruction_excludes", []).append({"glob": USER_CLAUDE_MD, "why": "x"}),
+            lambda d: d["jobs"]["worker"]["instruction_excludes"].append({"glob": "~/.claude/*.md", "why": "x"}),
+            lambda d: d["jobs"]["worker"]["instruction_excludes"].append({"glob": "~/projects/x/CLAUDE.md", "why": "x"}),
         )
         for i, mutate in enumerate(cases):
             d = json.loads(json.dumps(good))
             mutate(d)
             self.assertTrue(problems(d, market, plugins, servers, by_plugin), f"case {i} passed")
+
+    def test_the_worker_row_turns_auto_memory_off(self):
+        # ASK-6069: remove the key and the worker loads the 14.9k-char memory index again.
+        self.assertIs(json.loads(ALLOW.read_text())["jobs"]["worker"]["auto_memory"], False)
+
+    def test_the_worker_row_drops_the_user_claude_md(self):
+        # ASK-6055: the pin. Remove the entry and the worker loads the founder's 9,674
+        # chars of interactive rules again on every run.
+        row = json.loads(ALLOW.read_text())["jobs"]["worker"]
+        self.assertIn(USER_CLAUDE_MD, [e["glob"] for e in row["instruction_excludes"]])
 
 
 if __name__ == "__main__":

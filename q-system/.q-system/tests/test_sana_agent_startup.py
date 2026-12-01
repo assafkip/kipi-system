@@ -81,3 +81,183 @@ def test_proposal_is_additive_and_scoped_to_the_sana_agent():
     preamble = [e for e in p["edits"] if "Rule-ID:" in e["insert"]]
     assert preamble and "RULE-2026-11-13-LEAN" in preamble[0]["insert"]
     assert "test_sana_agent_startup.py" in preamble[0]["insert"]
+
+
+# ASK-6056: omitClaudeMd. The 2026-11-13 decision kept the CLAUDE.md files; the
+# founder-approved token cut (RULE-2026-11-30-A) reversed it. The flag lives in the
+# decision file and the proposal is generated from it, so the two cannot drift the
+# way PR #792's numbers did.
+OMIT_PROPOSAL = QS / "proposals" / "sana-omit-claude-md.json"
+# Separate file: the engine refuses a partly applied proposal, and the key landed first.
+BLOCK_PROPOSAL = QS / "proposals" / "sana-fleet-rules-block.json"
+
+
+def _omit_edits():
+    return [e for f in (OMIT_PROPOSAL, BLOCK_PROPOSAL) for e in json.loads(f.read_text())["edits"]]
+
+
+def _frontmatter(text):
+    assert text.startswith("---\n")
+    return text.split("---\n", 2)[1]
+
+
+def test_omit_claude_md_proposal_matches_the_decision():
+    d = _decision()
+    assert d["omit_claude_md"] is True
+    assert d["omit_claude_md_why"].strip(), "the reversal says why"
+    assert "omitClaudeMd" not in d["not_cut"], "a choice is cut or not_cut, never both"
+    assert [e["insert"] for e in _omit_edits()] == ["omitClaudeMd: true\n", d["fleet_rules_block"]]
+
+
+def test_omit_claude_md_proposal_is_additive_on_sana_only():
+    edits = _omit_edits()
+    assert {e["file"] for e in edits} == {".claude/agents/sana.md"}
+    assert {e["op"] for e in edits} <= {"insert_after", "insert_before"}
+
+
+def test_omit_key_anchor_is_pinned_to_frontmatter():
+    # Round 1 of PR #956: the anchor was the bare line "memory: user\n". On an agent
+    # file holding that text in its body, the engine inserted the key there and said
+    # "OK applied", with the flag inert. The anchor now starts at the opening "---".
+    anchor = _omit_edits()[0]["anchor"]
+    assert anchor.startswith("---\nname: sana\n")
+    assert "\n---" not in anchor, "the anchor ends inside the frontmatter"
+
+
+def test_omit_key_never_lands_in_the_body():
+    import sys
+    sys.path.insert(0, str(QS / "scripts"))
+    import apply_claude_changes as engine
+    edit = _omit_edits()[0]
+    good = edit["anchor"] + "disallowedTools: x\n---\n\n# Sana\n"
+    new, _ = engine.apply_edit(good, edit, ".claude/agents/sana.md")
+    assert "omitClaudeMd: true" in _frontmatter(new)
+    body_only = "---\nname: sana\n---\n\nIts memory: user\n"
+    try:
+        engine.apply_edit(body_only, edit, ".claude/agents/sana.md")
+    except engine.Refusal:
+        return
+    raise AssertionError("a body-only 'memory: user' must be refused, not edited")
+
+
+def test_fleet_rules_block_covers_the_rules_a_builder_needs():
+    block = _decision()["fleet_rules_block"]
+    for must in ("git worktree", "Linear id", "spillover add", "Same failure twice", "Cap 3 rounds"):
+        assert must in block, must
+    # rule_gate reverted a headed block that reused RULE-2026-11-13-LEAN (one Rule-ID
+    # per section). The block lives in the preamble that rule's lines already cover:
+    # no heading of its own, no Rule-ID of its own, inserted right above those lines.
+    assert "Rule-ID" not in block
+    assert not any(line.startswith("#") for line in block.splitlines())
+    assert _omit_edits()[1]["op"] == "insert_before"
+    assert _omit_edits()[1]["anchor"] == "Rule-ID: RULE-2026-11-13-LEAN\n"
+
+
+def test_live_sana_agent_carries_the_decision():
+    # Ties the record to the file the CLI reads, so a re-cut sana.md (ASK-6034) that
+    # drops the key or the block goes red here. Read-only; skipped where it is absent.
+    import os
+    import pytest
+    live = Path(os.path.expanduser("~/.claude/agents/sana.md"))
+    if not live.is_file():
+        pytest.skip("no live sana agent on this machine")
+    text = live.read_text()
+    d = _decision()
+    assert ("omitClaudeMd: true" in _frontmatter(text)) is d["omit_claude_md"]
+    assert d["fleet_rules_block"] in text
+
+
+# ---- ASK-6034: built-in tool allowlist ------------------------------------------------
+TOOLS_PROPOSAL = QS / "proposals" / "sana-tools-allowlist.json"
+# Called by sana subagents in the 7 days to 2026-11-30 (137 runs). An allowlist that
+# drops one of these takes a tool away from a run that was measured needing it.
+MEASURED_CALLED = {
+    "Bash", "Write", "Read", "Edit", "ToolSearch", "Monitor", "TaskStop", "REPL", "Poll", "Skill",
+    "searchTools", "Agent", "bash", "Grep", "describeTool", "Glob", "Yield", "SendMessage",
+    "EnterWorktree", "mcp__linear", "mcp__miyo",
+}
+# 0 calls in the same window. Artifact alone was 37,533 of 53,319 builtin chars.
+MEASURED_UNUSED = {"Artifact", "ListAgents", "ReportFindings", "SubagentHandback", "advisor"}
+
+
+def _tools_edit():
+    edits = json.loads(TOOLS_PROPOSAL.read_text())["edits"]
+    assert len(edits) == 1
+    return edits[0]
+
+
+def _allow(d=None):
+    d = d or _decision()
+    return d["tools_allow_builtin"] + ["mcp__" + s for s in d["keep_mcp_servers"]]
+
+
+def test_tools_line_is_generated_from_the_decision():
+    assert _tools_edit()["insert"] == "tools: " + ", ".join(_allow()) + "\n"
+
+
+def test_every_tool_a_run_called_stays():
+    d = _decision()
+    assert MEASURED_CALLED <= set(_allow(d))
+    assert set(d["tools_measured"]) - {"_"} <= set(_allow(d)), "a measured tool is missing from the line"
+
+
+def test_unused_tools_and_denied_servers_stay_out():
+    d = _decision()
+    allow = set(_allow(d))
+    assert not allow & MEASURED_UNUSED
+    assert not allow & {"mcp__" + s for s in d["deny_mcp_servers"]}, "a denied server is allowed"
+    assert all(d["tools_dropped"][t].strip() for t in MEASURED_UNUSED), "each drop says why"
+
+
+def test_deferred_tools_keep_their_loader():
+    # MCP tools and Monitor/TaskStop/SendMessage arrive deferred; without ToolSearch a
+    # run sees their names and cannot call one (the probe: select:mcp__linear__whoami).
+    allow = _allow()
+    assert any(t.startswith("mcp__") for t in allow)
+    assert "ToolSearch" in allow
+
+
+def test_kept_servers_are_server_level_specs():
+    for spec in _allow():
+        if spec.startswith("mcp__"):
+            server = spec[len("mcp__"):]
+            assert server and "*" not in server and "__" not in server, spec
+
+
+def test_tools_proposal_is_additive_on_sana_only():
+    e = _tools_edit()
+    assert e["file"] == ".claude/agents/sana.md"
+    assert e["op"] == "insert_after"
+    omit = _omit_edits()[0]
+    assert e["anchor"] == omit["anchor"] + omit["insert"], "anchored on the frontmatter through omitClaudeMd"
+
+
+def test_tools_line_never_lands_in_the_body():
+    # Same engine call the apply makes. A sana.md whose omitClaudeMd line is gone (the
+    # rollback) must refuse, not put the tools line somewhere the CLI does not read.
+    import sys
+    sys.path.insert(0, str(QS / "scripts"))
+    import apply_claude_changes as engine
+    e = _tools_edit()
+    good = e["anchor"] + "disallowedTools: x\n---\n\n# Sana\n"
+    new, _ = engine.apply_edit(good, e, ".claude/agents/sana.md")
+    assert e["insert"].strip() in _frontmatter(new).splitlines()
+    rolled_back = good.replace("omitClaudeMd: true\n", "")
+    try:
+        engine.apply_edit(rolled_back, e, ".claude/agents/sana.md")
+    except engine.Refusal:
+        return
+    raise AssertionError("no omitClaudeMd anchor must refuse, not edit")
+
+
+def test_live_sana_agent_carries_the_allowlist():
+    # The record is only true if the file the CLI loads matches it. Set comparison: a
+    # later add-a-tool insert puts its name at the front of the line.
+    import os
+    import pytest
+    live = Path(os.path.expanduser("~/.claude/agents/sana.md"))
+    if not live.is_file():
+        pytest.skip("no live sana agent on this machine")
+    lines = [l for l in _frontmatter(live.read_text()).splitlines() if l.startswith("tools: ")]
+    assert len(lines) == 1, "exactly one tools: line in the live frontmatter"
+    assert set(lines[0][len("tools: "):].split(", ")) == set(_allow())

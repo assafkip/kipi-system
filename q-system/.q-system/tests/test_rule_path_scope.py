@@ -57,6 +57,22 @@ SCOPED = {
          "**/*.plist", "**/hooks.json", ".mcp.json", "**/canonical/**", "agent-pipeline/**",
          "**/*.json", "**/*.yml", "**/*.yaml"},
     ),
+    # ASK-6057: narrowed off q-system/output/ by the rescope op. Their witnesses
+    # live in rule-scope-witnesses.json and are checked below.
+    "folder-structure.md": (
+        "RULE-2026-11-30-SCOPE-FOLDER",
+        {"CLAUDE.md", ".claude/**/*", "plugins/**/*", "q-system/*.md", "q-system/.q-system/**",
+         "q-system/output/prd-*"},
+    ),
+    "voice-loop-anywhere.md": ("RULE-2026-11-30-SCOPE-VOICELOOP", {"**/marketing/**/*.md"}),
+    "morning-pipeline.md": (
+        "RULE-2026-11-30-SCOPE-MORNING",
+        {"q-system/.q-system/**", "q-system/output/morning-log-*.json"},
+    ),
+    "sycophancy.md": (
+        "RULE-2026-11-30-SCOPE-SYCO",
+        {"q-system/.q-system/agent-pipeline/**", "q-system/canonical/decisions.md"},
+    ),
 }
 
 _FRONTMATTER = re.compile(r"\A---\n(.*?)\n---(?:\n|\Z)", re.S)
@@ -155,3 +171,88 @@ def test_the_check_goes_red_on_each_planted_defect():
     }
     for label, text in planted.items():
         assert scope_violations(text, required), f"planted defect not caught: {label}"
+
+
+# ---------------------------------------------------------------- ASK-6057
+# The rescope witnesses, re-checked against the LIVE rules on every run, so a later
+# edit that drops a governed path or re-widens onto a spared one goes red here, not
+# only at apply time. Matching uses the engine's own scope_matches: one reader.
+import json  # noqa: E402
+import subprocess  # noqa: E402
+import importlib.util as _ilu  # noqa: E402
+
+SCRIPTS = REPO / "q-system" / ".q-system" / "scripts"
+WITNESSES = REPO / "q-system" / ".q-system" / "rule-scope-witnesses.json"
+# One read under q-system/output/ (a plan): the rules it may still pull. Before
+# ASK-6057 it was 9 rules, 31,378 file chars, 29,907 chars sent. A rule added to
+# this set is a deliberate change made here, never a silent widening.
+OUTPUT_READ = "q-system/output/plans/new-plan-2026-11-30.md"
+OUTPUT_READ_RULES = {"anti-misclassification.md", "content-output.md", "linear-first.md",
+                     "security.md", "token-discipline.md"}
+
+
+def _load(name, path):
+    spec = _ilu.spec_from_file_location(name, path)
+    mod = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+ENGINE = _load("apply_claude_changes", SCRIPTS / "apply_claude_changes.py")
+
+
+def _paths(name):
+    return frontmatter_lists((RULES / name).read_text()).get("paths", [])
+
+
+def test_witnesses_hold_against_the_live_rules():
+    data = json.loads(WITNESSES.read_text())
+    assert data["rules"], "no witnesses"
+    for name, entry in data["rules"].items():
+        scope = _paths(name)
+        for path in entry["governs"]:
+            assert ENGINE.scope_matches(scope, path), f"{name} no longer loads on governed {path}"
+        for path in entry.get("spares", []):
+            assert not ENGINE.scope_matches(scope, path), f"{name} loads again on spared {path}"
+
+
+def test_an_output_read_pulls_only_the_rules_that_govern_output():
+    pulled = {p.name for p in sorted(RULES.glob("*.md"))
+              if (s := _paths(p.name)) and ENGINE.scope_matches(s, OUTPUT_READ)}
+    assert pulled == OUTPUT_READ_RULES, f"an output/ read pulls {sorted(pulled)}"
+
+
+def test_folder_structure_still_covers_every_q_system_subtree_but_output():
+    # folder-structure.md lists q-system subtrees by name since ASK-6057, so a new
+    # one falls outside the layout rule. Red here, with the route to green named.
+    tracked = subprocess.run(["git", "-C", str(REPO), "ls-files", "q-system"],
+                             capture_output=True, text=True, check=True).stdout.split()
+    tops = {p.split("/")[1] for p in tracked if p.count("/") >= 2} - {"output"}
+    scope = _paths("folder-structure.md")
+    missing = sorted(t for t in tops if not ENGINE.scope_matches(scope, f"q-system/{t}/x.md"))
+    assert not missing, (
+        f"folder-structure.md does not cover q-system/{missing}. Widening a rule scope is out "
+        f"of reach of apply-claude-changes.sh by design (PR #960): add the glob in a reviewed "
+        f"PR to .claude/rules/folder-structure.md, or move the files under a listed subtree.")
+
+
+def test_voice_loop_scope_covers_every_draft_voice_lint_sees():
+    # The rule is about drafts; voice-lint.py is_published_path is the one definition
+    # of a draft. Superset over every tracked .md plus one sample per pattern shape.
+    vl = _load("voice_lint", SCRIPTS / "voice-lint.py")
+    scope = _paths("voice-loop-anywhere.md")
+    tracked = subprocess.run(["git", "-C", str(REPO), "ls-files", "*.md"],
+                             capture_output=True, text=True, check=True).stdout.split()
+    data = json.loads(WITNESSES.read_text())["rules"]["voice-loop-anywhere.md"]
+    samples = data["governs"] + [
+        "q-system/output/a/b-post-c/d.md", "q-system/output/linkedin-x/y.md",
+        "q-system/output/medium-x/y.md", "q-system/output/substack-x/y.md",
+        "a/marketing/b/c.md", "a/articles/b/c.md"]
+    for path in data["governs"]:
+        assert vl.is_published_path(path), f"witness {path} is not a draft to voice-lint"
+    missed = [p for p in tracked + samples if p.endswith(".md") and vl.is_published_path(p)
+              and not ENGINE.scope_matches(scope, p)]
+    # Red only when voice-lint's draft list grows. rescope refuses widening, so the
+    # matching scope change is a reviewed PR to the rule, outside apply-claude-changes.
+    assert not missed, (f"voice-loop-anywhere.md misses drafts: {missed[:5]}. Widening a rule "
+                        f"scope is out of reach of apply-claude-changes.sh by design (PR #960).")

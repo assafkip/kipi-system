@@ -175,13 +175,26 @@ manual_issue_run_bills_plan() {  # manual_issue_run_bills_plan <args...>
   return 1
 }
 if manual_issue_run_bills_plan "$@"; then export KIPI_FLEET_API_KEYS=0; fi
+# ASK-6059: the worker's plan path below runs `env -u ANTHROPIC_API_KEY claude`, past
+# fleet-claude.sh, so the claude.ai connectors switch is applied here too, from the
+# same owner (fleet_door.py). 57 of 57 worker runs (7d to 2026-11-30) loaded all 11
+# claude.ai connectors and none called one.
+_hx="$(python3 -I -S "$SCRIPT_DIR/fleet_door.py" headless-exports)" || echo "linear-worker: connectors policy NOT applied (fleet_door.py failed)" >&2; eval "$_hx"
 fleet_keyed() { [ "${KIPI_FLEET_API_KEYS:-1}" != "0" ]; }
 if fleet_keyed; then
   FLEET_CLAUDE="${KIPI_FLEET_CLAUDE:-$SCRIPT_DIR/fleet-claude.sh}"
   [ -x "$FLEET_CLAUDE" ] || FLEET_CLAUDE="bash $SCRIPT_DIR/fleet-claude.sh"
 else
   echo "linear-worker: KIPI_FLEET_API_KEYS=0 -- claude runs bill the PLAN, not the API credit" >&2
-  FLEET_CLAUDE="env -u ANTHROPIC_API_KEY claude"
+  # The plan is a LOGIN: a limit on one is answered by the other (RULE-2026-11-30-S,
+  # ASK-6053). Raw only when the helper is not beside this file, which is a test
+  # skeleton that copied this script alone; said on stderr so it is never silent.
+  if [ -f "$SCRIPT_DIR/claude_failover.py" ]; then
+    FLEET_CLAUDE="bash $SCRIPT_DIR/claude-failover.sh --caller linear-worker -- claude"
+  else
+    echo "linear-worker: claude_failover.py missing beside this script -- no login failover" >&2
+    FLEET_CLAUDE="env -u ANTHROPIC_API_KEY claude"
+  fi
 fi
 # The stand-in's model is the routing table's second-runner row (ASK-4013). If the
 # read fails the string carries no --model and the run inherits ANTHROPIC_MODEL.
@@ -3791,6 +3804,11 @@ Work here. Never \`cd\` to $TARGET_REPO and never switch this branch -- the foun
    burns the budget again (observed on ASK-148 and ASK-149, three dispatches, zero diffs).
    Refusing is a correct outcome and is not counted as a failed attempt. Refuse when the DoR is
    genuinely unexecutable, not when it is merely hard.
+
+Three engineering lessons that used to arrive through the auto-memory index (ASK-6069):
+  - Run git as: git -C $TREE <cmd>. A failed cd falls back to another session's cwd without an error.
+  - Before you say a change is shipped, read the branch: git -C $TREE status and git -C $TREE diff --stat origin/$DEFAULT_BRANCH. Staging explicit paths drops edited files silently.
+  - A fix on an unmerged branch protects no other worktree. Before you tell anyone to rely on a fix, check git -C $TREE log origin/$DEFAULT_BRANCH -1 -- <path>.
 
 Anything real you find and are not fixing: capture it, never just mention it:
   python3 $SKEL/plugins/prd-os/scripts/prd_runner.py spillover add --source $ISSUE --severity <medium|high|major|blocker> --desc \"...\" (a minor is fixed now or rejected, never queued)"

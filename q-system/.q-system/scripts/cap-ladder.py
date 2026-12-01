@@ -965,6 +965,63 @@ def model_fp() -> str:
 
 DECISION_RE = re.compile(r"^\s*DECISION:\s*(SPLIT|CLOSE|BLOCKED-ON)\b[ \t]*(.*)$", re.M)
 SUB_RE = re.compile(r"^\s*SUBTICKET:\s*(.+?)\s*::\s*(.+?)\s*$", re.M)
+
+# ONE PLACE FOR MARKDOWN (ASK-6025). claude-fable-5-2 bolds its labels. Widening
+# DECISION_RE alone (PR #958 round 2) left SUB_RE bare, so a bold SPLIT parsed,
+# lost its four named sub-tickets, filed one invented one and completed the
+# parent. Every parser reads the answer only after this pass, so the regexes stay
+# plain. It strips line-leading quote/heading/list markers, emphasis at a label,
+# at a value's ends and around " :: ", and on the DECISION line around each word
+# (its value is keywords, ids and URLs). It never touches the middle of a value,
+# so a title naming __init__.py keeps it.
+_EMPH = r"(?:[*_`]+)"
+_LEAD = re.compile(r"^[ \t]*(?:(?:>|#{1,6}|[-*+]|\d+[.)])[ \t]+)+")
+_LABEL = re.compile(r"^(?P<lead>[*_`]+)?(?P<name>[A-Z][A-Z-]+)(?P<close>[*_`]+)?[ \t]*:(?P<post>[*_`]+)?[ \t]*")
+_WORD_EMPH = re.compile(r"(?<!\S)" + _EMPH + r"|" + _EMPH + r"(?!\S)")
+
+
+def _peel(part: str, open_run: str = "") -> str:
+    """One value part without its wrapping. `open_run` is a run the label opened
+    and never closed (`**SUBTICKET: b**`); its closer is dropped from the end.
+    Otherwise only a BALANCED pair is dropped, so `run y` stays code."""
+    part = part.strip()
+    if open_run and part.endswith(open_run):
+        part = part[:-len(open_run)].rstrip()
+    vm = re.match(_EMPH, part)
+    if vm and len(part) > 2 * len(vm.group(0)) and part.endswith(vm.group(0)):
+        part = part[len(vm.group(0)):-len(vm.group(0))].strip()
+    return part
+
+
+def normalize_answer(text: str) -> str:
+    out = []
+    for line in (text or "").splitlines():
+        s = _LEAD.sub("", line)
+        m = _LABEL.match(s)
+        if m:
+            name, value = m.group("name"), s[m.end():]
+            # The label's own run opened and never closed: it wraps the value too.
+            open_run = m.group("lead") if m.group("lead") and not (m.group("close") or m.group("post")) else ""
+            if name == "SUBTICKET" and "::" in value:
+                title, outcome = value.split("::", 1)
+                # The label's closer sits before :: or at the line end, never both.
+                t_run = open_run if title.strip().endswith(open_run or "\0") else ""
+                value = "%s :: %s" % (_peel(title, t_run), _peel(outcome, "" if t_run else open_run))
+            else:
+                value = _peel(value, open_run)
+                if name == "DECISION":
+                    value = _WORD_EMPH.sub("", value)
+            s = "%s: %s" % (name, value)
+        out.append(s)
+    return "\n".join(out)
+
+
+def last_decision(text: str):
+    """The DECISION line the prompt asks for. DECIDE_ASK comes after the five
+    sections, so the answer's own decision is its LAST one; a STOP bullet that
+    names a decision not to repeat must not outrank it (PR #958 round 2)."""
+    found = list(DECISION_RE.finditer(text or ""))
+    return found[-1] if found else None
 PATH_RE = re.compile(r"[\w./-]+\.(?:py|sh|json|md|plist|yml|yaml|ts|js)\b")
 
 
@@ -1072,10 +1129,13 @@ def validated_decision(ask, parse, label: str, again_for: str, default, say_fn=N
 def decide(issue: str, kind: str, why: str, pr: dict | None, slug: str, tgts: list) -> dict | None:
     """One validated decision, or None when Fable answered nothing at all."""
     def ask(attempt: int, _refused: list) -> tuple[str, str]:
-        return rca(issue, kind, why, pr, slug, decide="any" if attempt == 1 else "split-close")
+        # Normalized ONCE, here: parse, SUB_RE and section() in apply_decision all
+        # read this text (d["text"]), so no parser handles markdown itself.
+        path, text = rca(issue, kind, why, pr, slug, decide="any" if attempt == 1 else "split-close")
+        return path, normalize_answer(text)
 
     def parse(text: str, attempt: int) -> tuple[dict | None, str]:
-        m = DECISION_RE.search(text)
+        m = last_decision(text)
         d = m.group(1) if m else ""
         if d in ("SPLIT", "CLOSE"):
             return {"kind": d}, ""

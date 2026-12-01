@@ -18,6 +18,7 @@ at the end proves the core assertion can fail.
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
@@ -394,6 +395,75 @@ def case_decisions() -> None:
     check("a capped ticket with no decision record is RED in the report, never silent",
           any(r["issue"] == "ASK-1" and r.get("red") and r.get("decision") is None for r in rep)
           and ledger_row(env, "ASK-1").get("capout") is True, rep)
+    td.cleanup()
+
+    # ASK-6025: markdown is handled in ONE place, normalize_answer(), applied in
+    # decide() before every parser. A miss is two refusals and the SPLIT default,
+    # or (round 2) a parsed SPLIT that drops its named sub-tickets.
+    spec = importlib.util.spec_from_file_location("cap_ladder_norm", LADDER)
+    cl = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cl)
+
+    def dec(t):
+        m = cl.last_decision(cl.normalize_answer("SURFACE: s\n" + t + "\n"))
+        return m and (m.group(1), m.group(2).strip())
+    forms = {"**DECISION:** SPLIT": ("SPLIT", ""), "- DECISION: SPLIT": ("SPLIT", ""),
+             "*DECISION:* SPLIT": ("SPLIT", ""), "1. DECISION: CLOSE": ("CLOSE", ""),
+             "**DECISION**: CLOSE": ("CLOSE", ""), "__DECISION__: CLOSE": ("CLOSE", ""),
+             "DECISION: **CLOSE**": ("CLOSE", ""), "## DECISION: CLOSE": ("CLOSE", ""),
+             "> DECISION: CLOSE": ("CLOSE", ""),
+             "DECISION: BLOCKED-ON **ASK-50**": ("BLOCKED-ON", "ASK-50"),
+             "**DECISION:** BLOCKED-ON `https://github.com/o/r/pull/9`": ("BLOCKED-ON", "https://github.com/o/r/pull/9"),
+             "**DECISION: BLOCKED-ON ASK-50**": ("BLOCKED-ON", "ASK-50")}
+    got = {f: dec(f) for f in forms}
+    check("normalized: bold, italic, underscore, list, heading and quote DECISION forms give SPLIT, CLOSE and "
+          "BLOCKED-ON with a clean target", got == forms, {f: g for f, g in got.items() if g != forms[f]})
+    junk = ["no decision here", "The DECISION: SPLIT is what I would pick"]
+    check("normalized: prose and a mid-sentence DECISION still do not parse",
+          not any(dec(j) for j in junk), [j for j in junk if dec(j)])
+    check("the LAST DECISION line wins: a STOP bullet naming CLOSE does not outrank the answer's SPLIT",
+          dec("STOP: x\n- **DECISION: CLOSE** was tried\nNEXT: y\nDECISION: SPLIT") == ("SPLIT", ""),
+          dec("STOP: x\n- **DECISION: CLOSE** was tried\nNEXT: y\nDECISION: SPLIT"))
+    # Values that start or end in code but are not wrapped must keep every character.
+    plain = (RCA + "NEXT: `kipi review 9` then read the log\nDECISION: SPLIT\n"
+             "SUBTICKET: part one :: one works\nREFUTE: run `y`")
+    check("a plain answer is byte-identical after normalizing", cl.normalize_answer(plain) == plain,
+          cl.normalize_answer(plain))
+
+    td, env = decision_world([RCA + "**DECISION:** BLOCKED-ON **ASK-50**\n"])
+    ladder(env, "--apply")
+    check("a bold BLOCKED-ON with a bold target reaches check_blocker clean: related and held, no SPLIT",
+          {"op": "relate", "blocker": "ASK-50", "blocked": "ASK-1"} in writes(env)
+          and not any(x["op"] == "create" for x in writes(env)), writes(env))
+    td.cleanup()
+
+    # The recorded 5-2 ASK-5322 answer, bolded the way 5-2 bolds its triage labels
+    # (**DIAGNOSIS:**), plus a bulleted bold sub-ticket. Every named title survives.
+    rec = (Path(__file__).resolve().parent / "fixtures/fable-rung4/ask-5322-fable-5-2.md").read_text()
+    names = [t for t, _o in cl.SUB_RE.findall(rec)]
+    bold = re.sub(r"^(SURFACE|STRUCTURAL|STOP|NEXT|REFUTE|DECISION):", r"**\1:**", rec, flags=re.M)
+    bold = re.sub(r"^SUBTICKET: (.+?) :: ", r"- **SUBTICKET:** **\1** :: ", bold, flags=re.M)
+    td, env = decision_world([bold])
+    ladder(env, "--apply")
+    made = [x["title"] for x in writes(env) if x["op"] == "create"]
+    check("a bold 5-2 SPLIT with 4 bulleted bold sub-tickets files those 4 by name and completes the parent",
+          len(names) == 4 and made == names
+          and {"op": "state", "issue": "ASK-1", "type": "completed"} in writes(env), (names, made))
+    td.cleanup()
+
+    # ASK-6025: every fixture above is a hand-written bare line. This one is what
+    # claude-fable-5-2 really answered on a rebuilt ASK-5322 rung-4 packet. 5-2
+    # bolds its triage labels, and a bolded DECISION defaults to SPLIT after two
+    # refusals, so a model bump must prove its answer parses, not defaults.
+    real = (Path(__file__).resolve().parent / "fixtures/fable-rung4/ask-5322-fable-5-2.md").read_text()
+    td, env = decision_world([real])
+    ladder(env, "--apply")
+    w = writes(env)
+    check("a recorded claude-fable-5-2 rung-4 answer parses as SPLIT with its 4 sub-tickets, not defaulted",
+          sum(1 for x in w if x["op"] == "create") == 4
+          and {"op": "state", "issue": "ASK-1", "type": "completed"} in w
+          and not any("Defaulted to SPLIT" in str(c) for c in log(env, "sync"))
+          and sum(1 for c in log(env, "fable") if c[:2] == ["--kind", "rca"]) == 1, (w, log(env, "sync")))
     td.cleanup()
 
 

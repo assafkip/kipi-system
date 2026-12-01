@@ -1,0 +1,13 @@
+{
+ "schema_version": 1,
+ "slug": "rule-scope-folder-parent-fix",
+ "reason": "ASK-6057 round 2: folder-structure.md listed q-system/*, which the loader matches against the directory q-system/output and so every file under it (measured on a real claude -p read of an output/ plan). The root files it meant are q-system/*.md. Apply with: bash q-system/.q-system/scripts/apply-claude-changes.sh q-system/.q-system/proposals/rule-scope-folder-parent-fix.json --root <tree>",
+ "edits": [
+  {
+   "file": ".claude/rules/folder-structure.md",
+   "op": "rescope",
+   "insert": "CLAUDE.md\n.claude/**/*\nplugins/**/*\nq-system/*.md\nq-system/.obsidian-starter/**\nq-system/.q-system/**\nq-system/canonical/**\nq-system/hooks/**\nq-system/lessons/**\nq-system/lib/**\nq-system/marketing/**\nq-system/memory/**\nq-system/methodology/**\nq-system/my-project/**\nq-system/research/**\nq-system/sources/**\nq-system/output/prd-*\nkipi\n*.sh\n*.py\n",
+   "reason": "q-system/* reached q-system/output/ through its parent directory; the two root files are .md."
+  }
+ ]
+}

@@ -6,7 +6,8 @@ that file into launch arguments, so the worker does not keep a second copy of th
 
   settings   --job J --tree T [--guard-json S]   settings JSON for `claude -p --settings`:
              the guard set S (may be empty) plus enabledPlugins=false for every plugin
-             the machine knows about whose name the job's row does not list. Prints
+             the machine knows about whose name the job's row does not list, plus
+             claudeMdExcludes for the row's instruction_excludes (ASK-6019). Prints
              nothing when there is nothing to pass, so the caller adds no --settings.
   mcp-config --job J                             the strict MCP config for --mcp-config.
   startup    --session SID --ticket T --record OUT [--job J]
@@ -49,6 +50,19 @@ class Unservable(Exception):
 
 def config_dir() -> Path:
     return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+
+
+def user_scope_path(glob: str, cfg: Path) -> str:
+    """Resolve a `~/.claude/...` allowlist entry against the CLI's config dir.
+
+    Scar (PR #965 review, ASK-6069): expanduser() sent the exclude to $HOME/.claude,
+    but a run under the failover login (ASK-6048) sets CLAUDE_CONFIG_DIR to another
+    dir, so the CLI loaded <that dir>/CLAUDE.md and the exclude missed it, silently.
+    `cfg` is config_dir(): CLAUDE_CONFIG_DIR when set, else ~/.claude.
+    """
+    if glob == "~/.claude" or glob.startswith("~/.claude/"):
+        return str(cfg) + glob[len("~/.claude"):]
+    return os.path.expanduser(glob)
 
 
 def job_row(job: str, allow: Path = ALLOW) -> dict:
@@ -98,11 +112,31 @@ def known_plugins(tree: Path, cfg: Path) -> set[str]:
 
 
 def lean_settings(job: str, tree: Path, guard_json: str, cfg: Path, allow: Path = ALLOW) -> str:
-    keep = set(job_row(job, allow)["plugins"])
+    row = job_row(job, allow)
+    keep = set(row["plugins"])
     off = {i: False for i in sorted(known_plugins(tree, cfg)) if i.split("@", 1)[0] not in keep}
     doc = json.loads(guard_json) if guard_json.strip() else {}
     if off:
         doc["enabledPlugins"] = {**(doc.get("enabledPlugins") or {}), **off}
+    # Instruction files this job never acts on (ASK-6019). Rule files cannot be
+    # narrowed in place: apply_claude_changes.py refuses every frontmatter change and
+    # every body cut, and a `paths:` scope is per file read, not per run type, so it
+    # would also change what the founder's sessions load. claudeMdExcludes on this
+    # job's own launch is the one lever that cuts the worker and nothing else.
+    # Measured 2026-11-30: it drops user and project rule files; auto-memory stays.
+    # `~` is expanded here, not left to the CLI: the one user-scope entry
+    # (~/.claude/CLAUDE.md, ASK-6055) must match the absolute path the CLI loads, and
+    # the measured proof used the expanded form.
+    excl = [user_scope_path(e["glob"], cfg) for e in row.get("instruction_excludes") or []]
+    if excl:
+        doc["claudeMdExcludes"] = list(doc.get("claudeMdExcludes") or []) + excl
+    # Auto-memory index (ASK-6069): the CLI loads <config dir>/projects/<repo>/memory/
+    # MEMORY.md into every first request (14.9k chars, ~6.8k tokens measured 2026-11-30).
+    # autoMemoryEnabled is the supported key; --settings outranks the tree's own
+    # settings.json, which sets it true (measured: the key in --settings dropped
+    # MEMORY.md from the transcript). A missing row key leaves the CLI default alone.
+    if row.get("auto_memory") is False:
+        doc["autoMemoryEnabled"] = False
     return json.dumps(doc) if doc else ""
 
 

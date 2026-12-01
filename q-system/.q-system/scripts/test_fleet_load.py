@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -102,7 +103,77 @@ class LeanSettings(Base):
                   self.cfg / "skills" / "last30days" / ".claude-plugin" / "plugin.json",
                   self.cfg / "plugins" / "synced" / "acct_org" / "dab4db2f" / ".claude-plugin" / "plugin.json"):
             f.unlink()
+        d = json.loads(self.allow.read_text())
+        d["jobs"]["worker"].pop("instruction_excludes")
+        d["jobs"]["worker"].pop("auto_memory")   # ASK-6069: also a setting the worker row emits
+        self.allow.write_text(json.dumps(d))
         self.assertEqual(fleet_load.lean_settings("worker", self.tree, "", self.cfg, self.allow), "")
+
+    def test_the_row_excludes_become_claudeMdExcludes_after_the_guards(self):
+        # ASK-6019: the worker's launch drops the rule files its row names, and only those.
+        row = json.loads(self.allow.read_text())["jobs"]["worker"]
+        guard = json.dumps({"claudeMdExcludes": ["/g/CLAUDE.md"]})
+        doc = json.loads(fleet_load.lean_settings("worker", self.tree, guard, self.cfg, self.allow))
+        self.assertEqual(doc["claudeMdExcludes"], ["/g/CLAUDE.md"] + [fleet_load.user_scope_path(e["glob"], self.cfg) for e in row["instruction_excludes"]])
+        self.assertIn("**/.claude/rules/auto-detection.md", doc["claudeMdExcludes"])
+
+    def test_the_user_claude_md_entry_is_resolved_from_the_config_dir_not_home(self):
+        # ASK-6055 + ASK-6069: the CLI matches absolute paths, and loads the user CLAUDE.md
+        # from CLAUDE_CONFIG_DIR when set (the failover login, ASK-6048). cfg here is a
+        # scratch dir that is NOT ~/.claude: an exclude built from $HOME misses it and
+        # this test fails (PR #965 review, minor 2).
+        doc = json.loads(fleet_load.lean_settings("worker", self.tree, "", self.cfg, self.allow))
+        self.assertIn(str(self.cfg / "CLAUDE.md"), doc["claudeMdExcludes"])
+        self.assertNotIn(os.path.expanduser("~/.claude/CLAUDE.md"), doc["claudeMdExcludes"])
+        self.assertFalse([g for g in doc["claudeMdExcludes"] if g.startswith("~")])
+
+    def test_the_cli_resolves_the_exclude_from_CLAUDE_CONFIG_DIR(self):
+        # Through main(), the path the worker takes: the env var, not a parameter.
+        old = os.environ.get("CLAUDE_CONFIG_DIR")
+        os.environ["CLAUDE_CONFIG_DIR"] = str(self.cfg)
+        try:
+            with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()):
+                self.assertEqual(fleet_load.main(["settings", "--job", "worker", "--tree", str(self.tree)]), 0)
+        finally:
+            if old is None:
+                os.environ.pop("CLAUDE_CONFIG_DIR")
+            else:
+                os.environ["CLAUDE_CONFIG_DIR"] = old
+        self.assertIn(str(self.cfg / "CLAUDE.md"), json.loads(out.getvalue())["claudeMdExcludes"])
+
+    def test_only_the_user_scope_prefix_is_rewritten(self):
+        c = Path("/scratch/cfg")
+        self.assertEqual(fleet_load.user_scope_path("~/.claude/CLAUDE.md", c), "/scratch/cfg/CLAUDE.md")
+        self.assertEqual(fleet_load.user_scope_path("**/.claude/rules/x.md", c), "**/.claude/rules/x.md")
+        self.assertEqual(fleet_load.user_scope_path("~/.claudex/y", c), os.path.expanduser("~/.claudex/y"))
+
+    def test_the_worker_turns_auto_memory_off_and_other_jobs_do_not(self):
+        # ASK-6069: measured with a real claude -p, autoMemoryEnabled=false in --settings
+        # dropped MEMORY.md from the first request (57,089 to 50,296 tokens).
+        w = json.loads(fleet_load.lean_settings("worker", self.tree, "", self.cfg, self.allow))
+        self.assertIs(w["autoMemoryEnabled"], False)
+        r = json.loads(fleet_load.lean_settings("review", self.tree, "", self.cfg, self.allow) or "{}")
+        self.assertNotIn("autoMemoryEnabled", r)
+
+    def test_a_worker_row_without_the_flag_keeps_the_cli_default(self):
+        d = json.loads(self.allow.read_text())
+        d["jobs"]["worker"].pop("auto_memory")
+        self.allow.write_text(json.dumps(d))
+        w = json.loads(fleet_load.lean_settings("worker", self.tree, "", self.cfg, self.allow))
+        self.assertNotIn("autoMemoryEnabled", w)
+
+    def test_the_worker_brief_carries_the_three_lessons_the_memory_index_used_to_deliver(self):
+        # ASK-6069: with the index off, these are the only copy the worker sees.
+        src = (Path(__file__).resolve().parent / "linear-worker.sh").read_text()
+        brief = src[src.index('PROMPT="You are Sana'):]
+        brief = brief[:brief.index("Anything real you find")]
+        for marker in ("git -C $TREE <cmd>", "git -C $TREE diff --stat origin/$DEFAULT_BRANCH",
+                       "log origin/$DEFAULT_BRANCH -1 -- <path>"):
+            self.assertIn(marker, brief)
+
+    def test_a_job_with_no_excludes_gets_no_claudeMdExcludes(self):
+        doc = json.loads(fleet_load.lean_settings("review", self.tree, "", self.cfg, self.allow))
+        self.assertNotIn("claudeMdExcludes", doc)
 
     def test_a_record_that_does_not_parse_is_an_error_not_an_empty_set(self):
         (self.cfg / "plugins" / "installed_plugins.json").write_text("{not json")

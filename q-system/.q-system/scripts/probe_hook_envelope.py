@@ -27,6 +27,8 @@ import subprocess
 import sys
 import tempfile
 import uuid
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import claude_failover  # noqa: E402  (ASK-6053: a limit on one login runs on the other)
 
 ARMS = {
     "nested_with_name": '{"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "%s"}}',
@@ -88,8 +90,8 @@ def ask(root: pathlib.Path) -> str:
     env = _subscription_env()
     env["CLAUDE_PROJECT_DIR"] = str(root)
     try:
-        r = subprocess.run(["claude", "-p", PROMPT, "--model", _routed_model()], cwd=str(root), env=env,
-                           capture_output=True, text=True, timeout=180)
+        r = claude_failover.run(["claude", "-p", PROMPT, "--model", _routed_model()], cwd=str(root), env=env,
+                                capture_output=True, text=True, timeout=180, caller="probe-hook-envelope")
     except (OSError, subprocess.TimeoutExpired) as exc:
         return "RUN-FAILED: %s" % exc
     return (r.stdout or r.stderr or "").strip()

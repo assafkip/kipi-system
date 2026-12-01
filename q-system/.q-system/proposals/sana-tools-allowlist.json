@@ -1,0 +1,14 @@
+{
+ "schema_version": 1,
+ "slug": "sana-tools-allowlist",
+ "reason": "ASK-6034 (RULE-2026-11-13-LEAN, token program F2): the sana subagent gets only the tools its runs call. Drops Artifact (37,533 chars, 0 calls in 137 runs) and the other 0-call tools from every request. Generated from q-system/.q-system/sana-startup.json tools_allow_builtin + keep_mcp_servers. Apply with: bash q-system/.q-system/scripts/apply-claude-changes.sh q-system/.q-system/proposals/sana-tools-allowlist.json --root $HOME",
+ "edits": [
+  {
+   "file": ".claude/agents/sana.md",
+   "op": "insert_after",
+   "anchor": "---\nname: sana\ndescription: Systems engineer for the kipi fleet. Use for building and hardening code, engineering discipline, triage decisions on what deserves a run, migrations, data paths, tests, gates, and turning a spec into shipped work. Sana decides what gets built - triage is an engineering call, not a founder call.\nmodel: opus\nmemory: user\nomitClaudeMd: true\n",
+   "insert": "tools: Bash, Read, Edit, Write, Grep, Glob, Agent, Skill, ToolSearch, Monitor, TaskStop, SendMessage, EnterWorktree, ExitWorktree, WebFetch, WebSearch, REPL, Poll, Yield, searchTools, describeTool, bash, mcp__linear, mcp__claude_ai_Gmail, mcp__miyo\n",
+   "reason": "Tool allowlist from the 7-day count (ASK-6034). Anchor spans the frontmatter from its opening '---' through omitClaudeMd, so the line cannot land in the body."
+  }
+ ]
+}

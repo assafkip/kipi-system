@@ -2,6 +2,15 @@
 
 All notable changes to the `prd-os` plugin are recorded here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow semantic versioning; see `README.md` for the bump policy and the distinction between plugin version and config schema version.
 
+## [0.32.3] - 2026-11-30
+
+### Changed - the judge fails over to the other Claude login on a limit (ASK-6053)
+
+`run_judge` now spawns through `q-system/.q-system/scripts/claude_failover.py`, loaded
+by path from the repo it runs in. A usage, session or weekly limit on one login is run
+once more on the other (RULE-2026-11-30-S). A tree with no q-system runs the bare spawn
+and says so on stderr.
+
 ## [0.32.0] - 2026-11-06
 
 ### Changed - receipts and gates are one file per row, so parallel closes merge clean (ASK-3829)

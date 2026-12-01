@@ -1,0 +1,89 @@
+{
+  "schema_version": 1,
+  "_why": "ASK-6057. apply_claude_changes.py rescope reads this file: every governs path must match a rule's old and new paths: scope, no spares path may match the new one. test_rule_path_scope.py re-checks every entry against the live rules. Changed by a reviewed PR, never by a proposal.",
+  "rules": {
+    "folder-structure.md": {
+      "governs": [
+        "CLAUDE.md",
+        ".claude/rules/new-rule.md",
+        "plugins/kipi-core/skills/new-skill/SKILL.md",
+        "q-system/CLAUDE.md",
+        "q-system/canonical/decisions.md",
+        "q-system/lessons/new-lesson.md",
+        "q-system/memory/last-handoff.md",
+        "q-system/my-project/current-state.md",
+        "q-system/marketing/templates/prd.md",
+        "q-system/.q-system/scripts/new-script.py",
+        "q-system/.q-system/agent-pipeline/agents/05-new-agent.md",
+        "q-system/output/prd-new-thing-2026-11-30.md",
+        "kipi",
+        "kipi-update.sh",
+        "validate-separation.py"
+      ],
+      "spares": [
+        "q-system/output/plans/new-plan-2026-11-30.md",
+        "q-system/output/rca/rca-new-2026-11-30.md",
+        "q-system/output/analyses/new-analysis-2026-11-30.md",
+        "q-system/output/lessons-daily.out"
+      ]
+    },
+    "voice-loop-anywhere.md": {
+      "governs": [
+        "q-system/output/articles/new-article.md",
+        "q-system/marketing/new-post.md",
+        "q-system/output/launch-post-2026-11-30.md",
+        "q-system/output/reply-draft-2026-11-30.md",
+        "q-system/output/linkedin-2026-11-30.md",
+        "q-system/output/medium-2026-11-30.md",
+        "q-system/output/substack-2026-11-30.md",
+        "drafts/blog/new.md",
+        "drafts/posts/new.md",
+        "drafts/newsletter/new.md",
+        "drafts/launch/new.md",
+        "drafts/outreach/new.md",
+        "drafts/social/new.md",
+        "drafts/twitter-thread.md",
+        "drafts/x-thread.md",
+        "drafts/email-to-client.md",
+        "drafts/dm_to-founder.md",
+        "drafts/reply-to-post.md",
+        "drafts/post_launch.md",
+        "drafts/draft-intro.md",
+        "drafts/intro-post-v2.md",
+        "drafts/intro_draft_v2.md",
+        "drafts/thread-reply-v2.md"
+      ],
+      "spares": [
+        "q-system/output/plans/new-plan-2026-11-30.md",
+        "q-system/output/rca/rca-new-2026-11-30.md",
+        "q-system/output/analyses/new-analysis-2026-11-30.md",
+        "README.md"
+      ]
+    },
+    "morning-pipeline.md": {
+      "governs": [
+        "q-system/output/morning-log-2026-11-30.json",
+        "q-system/.q-system/preflight.md",
+        "q-system/.q-system/audit-morning.py",
+        "q-system/.q-system/agent-pipeline/agents/step-orchestrator.md",
+        "q-system/.q-system/agent-pipeline/bus/2026-11-30/hitlist.json"
+      ],
+      "spares": [
+        "q-system/output/plans/new-plan-2026-11-30.md",
+        "q-system/output/rca/rca-new-2026-11-30.md",
+        "q-system/output/morning-log-old/archive.json"
+      ]
+    },
+    "sycophancy.md": {
+      "governs": [
+        "q-system/canonical/decisions.md",
+        "q-system/.q-system/agent-pipeline/agents/09-sycophancy-audit.md",
+        "q-system/.q-system/agent-pipeline/bus/2026-11-30/sycophancy-audit.json"
+      ],
+      "spares": [
+        "q-system/output/plans/new-plan-2026-11-30.md",
+        "q-system/output/rca/rca-new-2026-11-30.md"
+      ]
+    }
+  }
+}

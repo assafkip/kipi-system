@@ -1,0 +1,442 @@
+#!/usr/bin/env python3
+"""THE account failover for a `claude` run billed to a subscription login (ASK-6053).
+
+Founder ruling RULE-2026-11-30-S: "Whenever one of them runs out, the other one should
+be the one to run on as a backup."
+
+THE ACCOUNTS. An ordered list of CLAUDE_CONFIG_DIRs in q-system/.q-system/config/
+claude-accounts.json ({"accounts": [...]}, KIPI_CLAUDE_ACCOUNTS for another file), the SAME
+shape and the SAME switch rule as the consulting writer (PR #667, writer-accounts.json), so
+the skeleton and that instance do not keep two failover rules. A dir that does not exist is
+skipped. ~/.claude runs with CLAUDE_CONFIG_DIR UNSET: live 2026-11-30 the same login named
+by the variable answered "OAuth session expired" (PR #667).
+
+WHAT MOVES A RUN (PR #667's rule): the run FAILED and the failure is THIS account's usage or
+login: api_error_status 401/403/429, or the text names a usage/session/weekly/rate limit, a
+missing or expired login. Never a timeout, a spawn error, a 5xx/overloaded or a 400: the
+next account fails those the same way. One addition, measured here: a run that exits 0 and
+whose EVERY line is the CLI's own limit notice (ASK-873, 2026-08-15) is out too.
+
+THREE DIFFERENCES FROM PR #667, each from a scar in this repo:
+  1. The walk starts on the CALLER's login, then follows the list. Nothing in the fleet is
+     assigned to an account; starting every fleet call on the list's head would move all
+     billing at merge.
+  2. A move needs may_switch: the run can call no tool (`--tools ""`), or the next account
+     registers every hook the current one does. A config dir is the user settings layer;
+     measured, ~/.claude-bots carried 1 hook entry to ~/.claude's 37, so a move ran the
+     unattended worker with destructive-op-deny and linear_gate off (PR #963 round 2 BLOCK).
+  3. Agentic doors never replay. The shell front end (worker, reviewer, heartbeat,
+     fleet-claude.sh) runs once, streams its bytes untouched and MARKS the account; the
+     next run starts past it (MARK_TTL). Its agent commits, posts to Linear and opens PRs,
+     so a replay repeats permanent writes (round 1 major 2). Python one-shot callers
+     (run()) do walk the list inside the caller's own timeout; when no account answers,
+     the FIRST run's output comes back, so the outage evidence is never replaced by an
+     unrelated later failure (round 1 major 3).
+
+THE RECORD AND THE STATE. `_record` writes one row per run naming accounts by label
+(`default`, `bots`, `routines`: the dir name), never an email or a path; `_mark` is the one
+writer of the state. Neither is written for a stub binary under a temp dir or under pytest
+without the explicit seams KIPI_CLAUDE_FAILOVER_LOG / KIPI_CLAUDE_LOGIN_STATE.
+
+  python3 claude_failover.py --caller NAME -- claude -p ...   (shell front end)
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import datetime
+import fcntl
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ACCOUNTS_PATH = os.path.join(os.path.dirname(HERE), "config", "claude-accounts.json")
+
+# PR #667's account rule, word for word: this account's usage or login, nothing else.
+ACCOUNT_STATUSES = frozenset({401, 403, 429})
+ACCOUNT_TEXT = re.compile(
+    r"weekly limit|session limit|usage limit|rate limit|please run /login|not logged in"
+    r"|invalid api key|authentication_error|failed to authenticate|oauth session expired", re.I)
+HEAD = 300
+# The exit-0 addition: every line is the CLI's own sentence, anchored from its first word
+# like env-failure-lib.sh's ENV_LINE_RE. Unanchored, "Done. The client retries on a rate
+# limit." read as a limit.
+NOTICE_LINE = re.compile(
+    r"^\s{0,3}((you've |you have )?hit your (weekly|usage|session|\d{1,3}-hour) limit"
+    r"|(claude ai )?usage limit reached)\b.{0,160}$", re.I)
+NOTICE_MAX = 400
+# How long a mark sends runs past an account. Expiry costs one fast refused call.
+MARK_TTL = 3600
+KEEP = 4096
+
+
+# ----------------------------------------------------------------- accounts ----
+def default_dir():
+    """The interactive login's dir. KIPI_DEFAULT_CONFIG_DIR is the test seam."""
+    return os.path.expanduser(os.environ.get("KIPI_DEFAULT_CONFIG_DIR") or "~/.claude")
+
+
+def accounts(path=None):
+    """The listed account dirs that exist, in order. An unreadable file is no list."""
+    try:
+        with open(path or os.environ.get("KIPI_CLAUDE_ACCOUNTS") or ACCOUNTS_PATH,
+                  encoding="utf-8") as fh:
+            listed = json.load(fh).get("accounts") or []
+    except (OSError, ValueError, AttributeError):
+        return []
+    dirs = [os.path.expanduser(str(a)) for a in listed if str(a).strip()]
+    return [d for d in dirs if os.path.isdir(d)]
+
+
+def _same(a, b):
+    return os.path.realpath(a) == os.path.realpath(b)
+
+
+def account_of(env):
+    """The config dir `env` runs on: CLAUDE_CONFIG_DIR, else the interactive login."""
+    cfg = (env or {}).get("CLAUDE_CONFIG_DIR")
+    return os.path.expanduser(cfg) if cfg else default_dir()
+
+
+def label(account):
+    """`default`, or the dir's name without `.claude-`: a name, never a path or email."""
+    if _same(account, default_dir()):
+        return "default"
+    name = os.path.basename(os.path.normpath(account)).lstrip(".")
+    return name[len("claude-"):] if name.startswith("claude-") else name
+
+
+def env_for(account, env):
+    """`env` on `account`. The interactive login runs with the variable unset (PR #667)."""
+    out = dict(env)
+    if _same(account, default_dir()):
+        out.pop("CLAUDE_CONFIG_DIR", None)
+    else:
+        out["CLAUDE_CONFIG_DIR"] = account
+    return out
+
+
+def walk(env):
+    """The caller's account first, then every listed account not yet in the walk."""
+    order = [account_of(env)]
+    for a in accounts():
+        if not any(_same(a, b) for b in order):
+            order.append(a)
+    return order
+
+
+# --------------------------------------------------------------------- gate ----
+def _hooks(config_dir):
+    """Every hook command registered in an account's settings.json (its user layer)."""
+    try:
+        with open(os.path.join(config_dir, "settings.json"), encoding="utf-8") as fh:
+            settings = json.load(fh)
+    except (OSError, ValueError):
+        return set()
+    found = set()
+    for groups in (settings.get("hooks") or {}).values():
+        for group in groups or []:
+            for hook in (group or {}).get("hooks") or []:
+                if isinstance(hook, dict) and hook.get("command"):
+                    found.add(hook["command"])
+    return found
+
+
+def tool_less(cmd):
+    """`--tools ""`: the run can call no tool, so no gate hook has anything to gate."""
+    return any(a == "--tools" and b == "" for a, b in zip(cmd, cmd[1:]))
+
+
+def may_switch(cmd, src, dst):
+    """None when `cmd` may move from account `src` to `dst`, else why not (difference 2)."""
+    if tool_less(cmd):
+        return None
+    missing = _hooks(src) - _hooks(dst)
+    if missing:
+        return "%s lacks %d gate hook(s) of %s" % (label(dst), len(missing), label(src))
+    return None
+
+
+# --------------------------------------------------------------- classifier ----
+def _text(value):
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return value or ""
+
+
+def said(proc):
+    """(failed, api_error_status, text, whole) of a finished run."""
+    # getattr: a test's fake run may carry only the fields its caller reads.
+    out, err = _text(getattr(proc, "stdout", None)), _text(getattr(proc, "stderr", None))
+    failed = getattr(proc, "returncode", 0) != 0
+    status, head, whole = None, out[:HEAD], (out + "\n" + err).strip()
+    try:
+        payload = json.loads(out)
+    except ValueError:
+        payload = None
+    if isinstance(payload, dict):
+        failed = failed or bool(payload.get("is_error"))
+        status = payload.get("api_error_status")
+        head = str(payload.get("result") or "")[:HEAD]
+        whole = (head + "\n" + err).strip()
+    return failed, status, head + " " + err[-HEAD:], whole
+
+
+def account_out(proc):
+    """True when THIS account is out: its usage or its login (see WHAT MOVES A RUN)."""
+    if proc is None:
+        return False
+    failed, status, text, whole = said(proc)
+    if failed:
+        return (isinstance(status, int) and status in ACCOUNT_STATUSES) \
+            or bool(ACCOUNT_TEXT.search(text))
+    lines = [ln for ln in whole.splitlines() if ln.strip()]
+    return (bool(lines) and len(whole) <= NOTICE_MAX
+            and all(NOTICE_LINE.match(ln) for ln in lines))
+
+
+is_limit = account_out  # the name the round-1 callers and tests read
+
+
+def _failed(proc):
+    return said(proc)[0] or account_out(proc)
+
+
+# --------------------------------------------------------------- live files ----
+_TEMP_ROOTS = tuple(os.path.realpath(p) for p in
+                    {tempfile.gettempdir(), "/tmp", "/private/tmp", "/var/folders",
+                     "/private/var/folders"})
+
+
+def _stub(cmd):
+    """A binary under a temp dir is a test's stub: its runs never touch the live files."""
+    found = shutil.which(cmd[0]) if cmd else None
+    return bool(found) and os.path.realpath(found).startswith(_TEMP_ROOTS)
+
+
+def _live_path(var, default, cmd):
+    explicit = os.environ.get(var)
+    if explicit:
+        return explicit
+    if os.environ.get("PYTEST_CURRENT_TEST") or _stub(cmd):
+        return None
+    return os.path.expanduser(default)
+
+
+def _record(row, cmd):
+    """The one writer of the failover log. A log that cannot be written never fails a run."""
+    path = _live_path("KIPI_CLAUDE_FAILOVER_LOG", "~/.config/kipi/claude-failover.jsonl", cmd)
+    if not path:
+        return
+    row = {"at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+           **row}
+    try:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, sort_keys=True) + "\n")
+    except OSError:
+        pass  # silent: a line of ours in the worker's 2>&1 capture charges an issue
+
+
+@contextlib.contextmanager
+def _locked_state(cmd):
+    """The state dict under an exclusive lock; the caller's edits are written back."""
+    path = _live_path("KIPI_CLAUDE_LOGIN_STATE", "~/.config/kipi/claude-login-state.json", cmd)
+    if not path:
+        yield {}
+        return
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path + ".lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            with open(path, encoding="utf-8") as fh:
+                state = json.load(fh)
+        except (OSError, ValueError):
+            state = {}
+        before = json.dumps(state, sort_keys=True)
+        yield state
+        if json.dumps(state, sort_keys=True) != before:
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(state, fh, sort_keys=True)
+            os.replace(tmp, path)
+
+
+def _mark(account, cmd):
+    """The one writer of the state: `account` is out now. Silent on failure, for the same
+    reason as _record."""
+    try:
+        with _locked_state(cmd) as state:
+            state.setdefault("out", {})[label(account)] = time.time()
+    except OSError:
+        pass
+
+
+def _marked(cmd):
+    """Labels of the accounts marked out within MARK_TTL."""
+    try:
+        with _locked_state(cmd) as state:
+            now = time.time()
+            return {k for k, at in (state.get("out") or {}).items()
+                    if now - float(at) < MARK_TTL}
+    except (OSError, ValueError, TypeError):
+        return set()
+
+
+def start_env(env, cmd):
+    """The env to start on: the caller's account unless it is marked out, else the first
+    account in the walk that is not marked and that the run may move to."""
+    here = account_of(env)
+    marked = _marked(cmd)
+    if label(here) not in marked:
+        return env
+    for a in walk(env)[1:]:
+        if label(a) not in marked and not may_switch(cmd, here, a):
+            return env_for(a, env)
+    return env
+
+
+def _say(caller, line, announce):
+    if announce:
+        sys.stderr.write("claude_failover: %s: %s\n" % (caller, line))
+
+
+# ------------------------------------------------------------------- python ----
+def run(cmd, *, caller, spawn=None, env=None, announce=True, replay=True, **kw):
+    """`subprocess.run(cmd, **kw)` on the plan, with the account failover.
+
+    `spawn` replaces subprocess.run (fleet_door's process group). `env` defaults to
+    os.environ; ANTHROPIC_API_KEY is always stripped (this is the plan path). The walk
+    stays inside `timeout=`. `check=True` applies to the answer returned. Without
+    captured output there is nothing to classify: no mark, no walk. A TimeoutExpired or
+    OSError of the FIRST run propagates unchanged; one of a later account ends the walk
+    and the first run's output comes back.
+    """
+    cmd = list(cmd)
+    spawn = spawn or subprocess.run
+    check = kw.pop("check", False)
+    env = {k: v for k, v in (os.environ if env is None else env).items()
+           if k != "ANTHROPIC_API_KEY"}
+    env = start_env(env, cmd)
+    started = time.monotonic()
+    here = account_of(env)
+    first = spawn(cmd, env=env, **kw)
+    row = {"caller": caller, "account": label(here), "rc": getattr(first, "returncode", None)}
+    final = first
+    if account_out(first):
+        _mark(here, cmd)
+        row["out"] = [label(here)]
+        row["failover"] = "no other account"
+        marked = _marked(cmd)
+        for a in walk(env)[1:]:
+            if label(a) in marked and label(a) not in row["out"]:
+                continue
+            blocked = may_switch(cmd, here, a)
+            if blocked:
+                row["failover"] = "not switched: " + blocked
+                continue
+            if not replay:
+                row["failover"] = "next run: " + label(a)
+                break
+            left = None if kw.get("timeout") is None else kw["timeout"] - (time.monotonic() - started)
+            if left is not None and left < 1:
+                row["failover"] = "no time left"
+                break
+            try:
+                nxt = spawn(cmd, env=env_for(a, env), **{**kw, **({"timeout": left} if left else {})})
+            except (subprocess.TimeoutExpired, OSError):
+                row["failover"] = "%s did not finish, first output kept" % label(a)
+                break
+            if account_out(nxt):
+                _mark(a, cmd)
+                row["out"].append(label(a))
+                row["failover"] = "every account out"
+                continue
+            if _failed(nxt):
+                row["failover"] = "%s failed otherwise, first output kept" % label(a)
+                break
+            final = nxt
+            row.update(account=label(a), rc=nxt.returncode, failover="answered")
+            break
+        _say(caller, "%s out; %s" % (label(here), row["failover"]), announce)
+    _record(row, cmd)
+    if check and getattr(final, "returncode", 0):
+        raise subprocess.CalledProcessError(final.returncode, cmd, final.stdout, final.stderr)
+    return final
+
+
+def runner(caller, spawn=None):
+    """run() as a subprocess.run drop-in (lean_call.run(runner=), run_model(run=))."""
+    def _run(cmd, **kw):
+        return run(cmd, caller=caller, spawn=spawn, **kw)
+    _run.claude_failover = caller
+    return _run
+
+
+# -------------------------------------------------------------------- shell ----
+def _pump(src, dst, keep_tail, out):
+    kept = bytearray()
+    for chunk in iter(lambda: src.read1(KEEP), b""):
+        dst.write(chunk)
+        dst.flush()
+        kept += chunk
+        if len(kept) > 2 * KEEP:
+            kept = kept[-KEEP:] if keep_tail else kept[:KEEP]
+    out.append(bytes(kept[-KEEP:] if keep_tail else kept[:KEEP]))
+
+
+def stream(cmd, *, env):
+    """Run `cmd`, passing stdout and stderr through as they come; return the stdout head
+    and stderr tail for classification. A buffered front end left 0 bytes when the
+    worker's run_bounded killed it (round 1 major 4)."""
+    proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    outs, errs = [], []
+    threads = [threading.Thread(target=_pump, args=(proc.stdout, sys.stdout.buffer, False, outs)),
+               threading.Thread(target=_pump, args=(proc.stderr, sys.stderr.buffer, True, errs))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    rc = proc.wait()
+    return subprocess.CompletedProcess(cmd, rc, outs[0] if outs else b"", errs[0] if errs else b"")
+
+
+def main(argv=None):
+    """Shell front end: one run, streamed, marked when its account is out; never a replay
+    (difference 3). stdin is closed (every shell site passes the prompt as an argument and
+    `</dev/null`). Nothing of this module's own is printed: the worker reads a `2>&1`
+    capture holding ONLY the limit line as an outage."""
+    ap = argparse.ArgumentParser(prog="claude_failover")
+    ap.add_argument("--caller", required=True)
+    ap.add_argument("cmd", nargs=argparse.REMAINDER)
+    args = ap.parse_args(argv)
+    cmd = args.cmd[1:] if args.cmd[:1] == ["--"] else args.cmd
+    if not cmd:
+        ap.error("no command after --")
+    try:
+        env = start_env({k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}, cmd)
+        proc = stream(cmd, env=env)
+    except OSError as exc:
+        sys.stderr.write("claude_failover: %s could not run: %s\n" % (args.caller, exc))
+        return 127
+    here = account_of(env)
+    row = {"caller": args.caller, "account": label(here), "rc": proc.returncode}
+    if account_out(proc):
+        _mark(here, cmd)
+        nxt = [a for a in walk(env)[1:] if not may_switch(cmd, here, a)]
+        row.update(out=[label(here)],
+                   failover=("next run: " + label(nxt[0])) if nxt else "no account to move to")
+    _record(row, cmd)
+    return proc.returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1434,6 +1434,51 @@ def hold_skeleton_default_branch(groups):
     return {}
 
 
+# Every fleet issue branch is "sana/<issue>" (linear-worker.sh, converge.sh, pr-owner.py
+# OWN_PREFIX). Kept for a main checkout that has an agent branch checked out.
+AGENT_BRANCH_PREFIX = "sana/"
+
+
+def agent_tree():
+    """Why this checkout is an agent's tree, or None.
+
+    why (ASK-6026): this hook commits on whatever branch is checked out. In an agent's
+    tree that is the agent's PR branch, so a turn end swept its half-done work into a
+    generic commit: 3da0d9f6 "chore: update system infrastructure" on sana/ask-6019,
+    2026-11-30, no ASK id, ahead of the agent's own commit, and its diff --stat then
+    missed the file. The agent commits its own work with a real message; this net is
+    not needed there. worktree-reaper.py never removes a dirty tree, so held work stays.
+
+    THE PROPERTY IS "LINKED", NOT A PATH LIST (PR #957 review, sp-53a960ed). Round 1
+    listed .wt/, round 2 added .claude/worktrees/, and the review then found live trees
+    under ~/.local/state/kipi/wt/, ~/projects/kipi-wt-* and session scratchpads. Every
+    one is a `git worktree add` tree, and so is every launchd job checkout (detached,
+    pinned to origin/main, where a commit is drift). Measured 2026-11-30: no caller of
+    this hook wants a commit in a linked tree; the only callers are the Stop hook in
+    settings.json / settings-template.json, and humans work in the main checkout.
+    """
+    head = run(["git", "symbolic-ref", "--short", "-q", "HEAD"]).stdout.strip()
+    if head.startswith(AGENT_BRANCH_PREFIX):
+        return f"branch {head}"
+    gd = run(["git", "rev-parse", "--absolute-git-dir"]).stdout.strip()
+    cd = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]).stdout.strip()
+    if gd and cd and os.path.realpath(gd) != os.path.realpath(cd):
+        top = run(["git", "rev-parse", "--show-toplevel"]).stdout.strip()
+        return f"linked worktree {top}"
+    return None
+
+
+def hold_agent_tree(groups):
+    """Commit NOTHING in an agent's issue tree (ASK-6026). Files stay on disk."""
+    why = agent_tree()
+    if why is None:
+        return groups
+    for p in sorted(p for paths in groups.values() for p in paths):
+        print(f"auto-commit: agent tree ({why}): held {p} (uncommitted; the agent "
+              "commits its own work with its issue id)")
+    return {}
+
+
 def main():
     paused =git_operation_in_progress()
     if paused is not None:
@@ -1524,7 +1569,14 @@ def _commit_main():
     clear_refusal_markers()
     # The claude-loss hold runs AFTER the shrink check, like the skeleton hold, so a held
     # rule-file deletion is still seen by the shrink detector (ASK-4386).
-    groups = hold_claude_losses(hold_skeleton_default_branch(groups))
+    groups = hold_skeleton_default_branch(groups)
+    # A HELD TREE GETS ZERO WRITES (PR #957 review round 2, minor). hold_claude_losses
+    # re-reads `git diff HEAD` on its own, so in an agent's tree it restored and
+    # unstaged the agent's own `git rm .claude/...`. The agent owns that tree.
+    if agent_tree() is not None:
+        groups = hold_agent_tree(groups)
+    else:
+        groups = hold_claude_losses(groups)
 
     if not groups:
         clear_commit_refusal_marker()

@@ -144,7 +144,9 @@ def sh_violations(text):
 _SUBPROCESS = {"run", "Popen", "check_output", "check_call", "call"}
 # lean_call.run (scripts/lean_call.py) is subprocess.run with the lean flags; its
 # env= is the caller's, so the caller is checked exactly like a subprocess call.
-_RUNNERS = {"subprocess", "lean_call"}
+# claude_failover.run (ASK-6053) is subprocess.run plus the login failover; its env=
+# is the caller's too, so it is checked the same way rather than trusted as a door.
+_RUNNERS = {"subprocess", "lean_call", "claude_failover"}
 
 
 def _argv_list(node):
