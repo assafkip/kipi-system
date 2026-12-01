@@ -1251,6 +1251,7 @@ echo "  round: $ROUND (engine: $ENGINE)"
 # meant is worse than saying no: a --base that is not a commit here, and a base
 # equal to the head (nothing new; the verdict on that sha already stands).
 REVIEW_BASE=""
+SAME_HEAD_REC=""
 # --full and --base ask for opposite things; picking one silently hides the
 # caller's mistake behind a run that looks fine.
 if [ "$FULL" = "1" ] && [ "$BASE_FLAG" = "1" ]; then
@@ -1289,8 +1290,18 @@ except Exception: print("0")' "$_rec" 2>/dev/null || echo 0)"
   # written by a dry run and by a REQUEST CHANGES round, so refusing here would
   # leave a --post run on that head, or a CI re-trigger commit with the same
   # tree, unable to put any status on the head (ASK-5093).
-  if [ -n "$REVIEW_BASE" ] && { [ "$REVIEW_BASE" = "$HEAD_SHA" ] \
-       || git -C "$REVIEW_REPO" diff --quiet "$REVIEW_BASE" "$HEAD_SHA" 2>/dev/null; }; then
+  # THE SAME SHA IS NOT RE-READ (ASK-6052). It used to fall to a whole read
+  # here too: 18 of 48 round-2+ full reads in the 7 days to 2026-11-30 were a
+  # re-review of the exact head already on record (about $10/day on opus-5),
+  # mostly linear-worker.sh reviewing again after a build attempt that failed
+  # without a push. The reuse check sits below the model route, because the
+  # record is reused only when this run would use the model that wrote it.
+  # A same-tree commit with a NEW sha (a CI re-trigger) still reads the whole PR:
+  # the record names a different sha, and a status is a claim about one sha.
+  if [ -n "$REVIEW_BASE" ] && [ "$REVIEW_BASE" = "$HEAD_SHA" ]; then
+    SAME_HEAD_REC="$_rec"
+    REVIEW_BASE=""
+  elif [ -n "$REVIEW_BASE" ] && git -C "$REVIEW_REPO" diff --quiet "$REVIEW_BASE" "$HEAD_SHA" 2>/dev/null; then
     echo "  delta: nothing new since the last reviewed sha ${REVIEW_BASE:0:12}; reading the whole PR."
     REVIEW_BASE=""
   fi
@@ -1382,6 +1393,47 @@ fi
 gh pr diff "$PR" $KIPI_GH_REPO_ARGS --name-only > "$PR_CONTEXT_DIR/pr.files" 2>>"$PR_CONTEXT_DIR/err" || : > "$PR_CONTEXT_DIR/pr.files"
 _ROUTED="$(python3 "$SCRIPT_DIR/model_route.py" pick --job review --files-from "$PR_CONTEXT_DIR/pr.files" --repo "$REVIEW_SLUG" --tree "$REVIEW_REPO" 2>>"$PR_CONTEXT_DIR/err")"
 [ -n "$_ROUTED" ] && CLAUDE_MODEL="$_ROUTED"
+# REUSE THE VERDICT ON AN UNMOVED HEAD (ASK-6052). Set in the delta block above
+# only on the default path, so --full and --base never get here. A model call on
+# the sha this engine already reviewed returns the same code to the same model:
+# about $3.42 a run for a verdict already on disk. Every caller (linear-worker.sh
+# retry, review-redrive.py, converge.sh, cap-ladder.py, pr-owner.py) runs this
+# script, so the reuse lives here, once. The record is re-read, not trusted from
+# the delta block: another run may have rewritten it since. It is reused only if
+# it is still a usable, non-degraded verdict on THIS head by THIS run's model; a
+# degraded record is exactly what rearm-degraded-approvals.sh re-reviews, and a
+# re-route to another model is a request for that model's read. No new .md and
+# no record write, so no round is spent (the cap and linear-worker.sh's round
+# counter both key on those). --post re-posts through post_reviewer_status, the
+# one writer of the gate, with the record's own provenance, as the cap block's
+# ASK-5605 reuse does.
+if [ -n "$SAME_HEAD_REC" ]; then
+  _want_model="$CLAUDE_MODEL"; [ "$ENGINE" = "claude" ] || _want_model="$CODEX_MODEL"
+  _same_fields="$(python3 -c 'import json,sys
+try:
+    d=json.load(open(sys.argv[1]))
+    print("\t".join(["1" if d.get("usable") is True else "0", "1" if d.get("degraded") is True else "0", d.get("verdict","") or "-", d.get("head_sha","") or "-", d.get("reviewed_by","") or "-", d.get("review_base","") or "-"]))
+except Exception: print("0")' "$SAME_HEAD_REC" 2>/dev/null || echo 0)"
+  IFS=$'\t' read -r _same_usable _same_degraded _same_verdict _same_head _same_by _same_base <<<"$_same_fields"
+  _same_why=""
+  [ "${_same_by:--}" = "$_want_model" ] || _same_why="it was written by ${_same_by:-an unnamed model} and this run uses $_want_model"
+  [ "${_same_degraded:-1}" = "0" ] || _same_why="it is a degraded (fallback-model) review"
+  [ "${_same_verdict:--}" != "-" ] || _same_why="it names no verdict"
+  [ "${_same_head:--}" = "$HEAD_SHA" ] || _same_why="its head_sha is no longer ${HEAD_SHA:0:12}"
+  [ "${_same_usable:-0}" = "1" ] || _same_why="it is no longer usable"
+  if [ -z "$_same_why" ]; then
+    echo "  delta: nothing new since the last reviewed sha ${HEAD_SHA:0:12}; reusing the recorded $_same_verdict ($(basename "$SAME_HEAD_REC"), $_same_by). No model call made. --full forces a new whole read."
+    command rm -rf -- "$PR_CONTEXT_DIR"   # the EXIT trap does not clean it yet
+    if [ "$POST" = "1" ]; then
+      DEGRADED=0; REVIEW_BASE=""; [ "$_same_base" = "-" ] || REVIEW_BASE="$_same_base"
+      post_reviewer_status "$HEAD_SHA" "$_same_verdict" ""
+    else
+      echo "  dry run: --post would post the recorded verdict ($_same_verdict) as $STATUS_CONTEXT on ${HEAD_SHA:0:12}"
+    fi
+    exit 0
+  fi
+  echo "  delta: nothing new since the last reviewed sha ${HEAD_SHA:0:12}, but the record is not reused ($_same_why); reading the whole PR."
+fi
 if [ "$ROUND" -gt 1 ]; then
   gh pr view "$PR" $KIPI_GH_REPO_ARGS --comments > "$PR_CONTEXT_DIR/comments.txt" 2>/dev/null || true
   # A PUBLIC PR CARRIES ONLY COUNTS (ASK-2893, the post block below), so the

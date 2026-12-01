@@ -75,6 +75,9 @@ GH_LOG="$WORK/gh-calls.txt"; : > "$GH_LOG"
 cat > "$STUB/gh" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$GH_LOG"
+# A one-shot hook for the race cases (ASK-6052): runs once, mid-review, on the
+# --name-only read, which sits between the delta block and the reuse check.
+case "\$*" in *"--name-only"*) [ -f "$WORK/on-name-only" ] && { bash "$WORK/on-name-only"; mv "$WORK/on-name-only" "$WORK/on-name-only.done"; } ;; esac
 case "\$*" in
   *"pr view"*"headRefOid"*) printf '%s\t%s\n' "\$(cat "$WORK/head")" "a PR title" ;;
   *"pr view"*"baseRefName"*) echo main ;;
@@ -210,18 +213,113 @@ ok "round 2 prompt states the delta size, its two jobs, its out-of-scope list, a
 ok "the delta round runs at --effort medium; round 1 names no effort"
 sleep 1
 
-# --- no flag on the head already reviewed: a whole read, logged, never a refusal --
-# A dry run writes a usable record too, so a refusal here would leave a --post
-# run on the same head unable to put a status on it at all.
-before="$(calls)"
+# --- no flag on the head already reviewed: reuse the verdict, no model call ------
+# ASK-6052. This used to be a whole read: 18 of 48 round-2+ full reads in the 7
+# days to 2026-11-30 were this exact case (about $10/day on opus-5), mostly
+# linear-worker.sh reviewing again after a build attempt that pushed nothing.
+# Never a refusal either: a dry run writes a usable record too, so a --post run
+# on the same head must still be able to put the status on it (ASK-5093).
+MDS="$WORK/home/.config/kipi/pr-reviews"
+n_md() { ls "$MDS"/example-owner_example-repo__pr-1-*.md 2>/dev/null | wc -l | tr -d ' '; }
+before="$(calls)"; md_before="$(n_md)"; rec_before="$(cksum < "$REC")"; : > "$GH_LOG"
 run_reviewer "$WORK/r3a.out"
-[ "$(calls)" = "$((before + 1))" ] || fail "no flag on the reviewed head did not run a review:
+[ "$(calls)" = "$before" ] || fail "THE DEFECT (ASK-6052): a dry run on the reviewed head called the model again:
 $(tail -10 "$WORK/r3a.out")"
-[ "$(cat "$WORK/r3a.out.rc")" = "0" ] || fail "no flag on the reviewed head exited $(cat "$WORK/r3a.out.rc")"
-grep -q WHOLE_PR_DIFF_MARKER "$SEEN/call-$(calls).diff" || fail "no flag on the reviewed head did not read the whole PR"
-grep -q 'reading the whole PR' "$WORK/r3a.out" || fail "the same-head fallback is silent"
-ok "no flag on the already-reviewed head: whole PR, logged, exit 0"
-sleep 1
+[ "$(cat "$WORK/r3a.out.rc")" = "0" ] || fail "a dry run on the reviewed head exited $(cat "$WORK/r3a.out.rc"):
+$(tail -10 "$WORK/r3a.out")"
+grep -q 'reusing the recorded APPROVE' "$WORK/r3a.out" || fail "the same-head reuse does not name the verdict it reused:
+$(tail -10 "$WORK/r3a.out")"
+grep -q 'No model call made' "$WORK/r3a.out" || fail "the same-head reuse does not say no model ran"
+grep -q 'statuses/' "$GH_LOG" && fail "a dry run on the reviewed head posted a status:
+$(cat "$GH_LOG")"
+[ "$(n_md)" = "$md_before" ] || fail "the reuse wrote a review file, so it spent a round"
+[ "$(cksum < "$REC")" = "$rec_before" ] || fail "the reuse rewrote the verdict record (linear-worker.sh counts that as a round)"
+ok "no flag on the already-reviewed head: recorded verdict reused, no model call, no status, no round spent"
+
+before="$(calls)"; : > "$GH_LOG"
+run_reviewer "$WORK/r3p.out" --post
+[ "$(calls)" = "$before" ] || fail "THE DEFECT (ASK-6052): --post on the reviewed head called the model again:
+$(tail -10 "$WORK/r3p.out")"
+[ "$(cat "$WORK/r3p.out.rc")" = "0" ] || fail "--post on the reviewed head exited $(cat "$WORK/r3p.out.rc")"
+grep "statuses/$SHA2" "$GH_LOG" | grep 'context=kipi/reviewer-approved' | grep -q 'state=success' \
+  || fail "--post on the reviewed head did not re-post the recorded APPROVE on $SHA2 (a dry run then --post must still gate):
+$(cat "$GH_LOG")"
+[ "$(cksum < "$REC")" = "$rec_before" ] || fail "the --post reuse rewrote the verdict record"
+ok "--post on the already-reviewed head: the recorded APPROVE re-posted on $SHA2, no model call"
+
+# EVERY CALLER GETS IT: the argv each one passes, replayed on the reviewed head.
+# linear-worker.sh:4605 and :2618, cap-ladder.py:1376, pr-owner.py:1281 (and
+# review-redrive.py's hand-out, both through `kipi review`), converge.sh:732.
+for shape in "worker|--issue ASK-1 --post" "cap-ladder|--repo $WORK/skel --issue ASK-1 --post" \
+             "pr-owner|--repo $WORK/skel --post" "converge|--issue ASK-1 --post"; do
+  who="${shape%%|*}"; read -r -a cargs <<<"${shape#*|}"
+  before="$(calls)"; : > "$GH_LOG"
+  run_reviewer "$WORK/r3c-$who.out" "${cargs[@]}"
+  [ "$(calls)" = "$before" ] || fail "$who's argv on the reviewed head still called the model:
+$(tail -10 "$WORK/r3c-$who.out")"
+  grep "statuses/$SHA2" "$GH_LOG" | grep -q 'state=success' || fail "$who's argv did not re-post the recorded verdict:
+$(tail -10 "$WORK/r3c-$who.out")"
+  [ "$(cksum < "$REC")" = "$rec_before" ] || fail "$who's argv rewrote the verdict record"
+done
+ok "the worker, cap-ladder, pr-owner/redrive and converge argv on the reviewed head: reused, no model call"
+
+# A recorded REQUEST CHANGES on the same head is re-posted as a failure: the
+# reuse carries the verdict, it never turns a finding into a pass.
+set_rec_field() { python3 -c 'import json,sys
+p,k,v=sys.argv[1:4]; d=json.load(open(p)); d[k]=json.loads(v); json.dump(d,open(p,"w"))' "$REC" "$1" "$2"; }
+cp "$REC" "$WORK/rec.saved"
+set_rec_field verdict '"REQUEST CHANGES"'
+before="$(calls)"; : > "$GH_LOG"
+run_reviewer "$WORK/r3rc.out" --post
+[ "$(calls)" = "$before" ] || fail "a recorded REQUEST CHANGES on the head still called the model"
+grep "statuses/$SHA2" "$GH_LOG" | grep -q 'state=failure' || fail "a recorded REQUEST CHANGES was not re-posted as a failure:
+$(cat "$GH_LOG")"
+grep 'statuses/' "$GH_LOG" | grep -q 'state=success' && fail "a recorded REQUEST CHANGES posted success"
+ok "a recorded REQUEST CHANGES on the head is re-posted as failure, no model call"
+cp "$WORK/rec.saved" "$REC"
+
+# Negative controls: each one keeps the model call. Without them the reuse
+# could swallow a review that has a reason to run.
+same_head_reads() {  # same_head_reads <label> <out> [args...]: must call the model, whole PR
+  local label="$1" out="$2"; shift 2
+  local b; b="$(calls)"
+  run_reviewer "$out" "$@"
+  [ "$(calls)" = "$((b + 1))" ] || fail "$label: the review did not run:
+$(tail -10 "$out")"
+  grep -q WHOLE_PR_DIFF_MARKER "$SEEN/call-$(calls).diff" || fail "$label: did not read the whole PR"
+  sleep 1
+}
+set_rec_field degraded true
+same_head_reads "a degraded record" "$WORK/r3d.out"
+grep -q 'not reused (it is a degraded' "$WORK/r3d.out" || fail "the degraded decline is silent:
+$(tail -10 "$WORK/r3d.out")"
+ok "a degraded record on the head is not reused: whole read, says why"
+cp "$WORK/rec.saved" "$REC"
+set_rec_field reviewed_by '"some-other-model"'
+same_head_reads "a record by another model" "$WORK/r3m.out"
+grep -q 'not reused (it was written by some-other-model' "$WORK/r3m.out" || fail "the model decline is silent"
+ok "a record written by another model is not reused: whole read, says why"
+cp "$WORK/rec.saved" "$REC"
+# The record is re-read at the reuse, not trusted from the delta block: another
+# run can rewrite it in between (here, on the gh read that sits between them).
+cat > "$WORK/on-name-only" <<HOOK
+python3 -c 'import json,sys;p=sys.argv[1];d=json.load(open(p));d["usable"]=False;json.dump(d,open(p,"w"))' "$REC"
+HOOK
+same_head_reads "a record turned unusable mid-run" "$WORK/r3u.out"
+grep -q 'not reused (it is no longer usable' "$WORK/r3u.out" || fail "the mid-run unusable decline is silent:
+$(tail -10 "$WORK/r3u.out")"
+cp "$WORK/rec.saved" "$REC"
+cat > "$WORK/on-name-only" <<HOOK
+python3 -c 'import json,sys;p=sys.argv[1];d=json.load(open(p));d["head_sha"]="0"*40;json.dump(d,open(p,"w"))' "$REC"
+HOOK
+same_head_reads "a record moved to another head mid-run" "$WORK/r3h.out"
+grep -q 'not reused (its head_sha is no longer' "$WORK/r3h.out" || fail "the mid-run head decline is silent"
+[ -f "$WORK/on-name-only" ] && fail "the mid-run hook never fired, so the two race checks above are vacuous"
+ok "a record rewritten between the delta block and the reuse is re-read: unusable or moved, it is not reused"
+cp "$WORK/rec.saved" "$REC"
+same_head_reads "--full on the reviewed head" "$WORK/r3f.out" --full
+grep -q 'reusing the recorded' "$WORK/r3f.out" && fail "--full on the reviewed head reused the record"
+ok "--full on the reviewed head still forces a whole read"
 
 # --- --full: the whole PR even with a usable record ------------------------------
 # On a NEW head, so the default would have read a delta: on the reviewed head the
