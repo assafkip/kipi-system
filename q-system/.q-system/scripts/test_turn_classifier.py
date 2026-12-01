@@ -149,6 +149,42 @@ class TestClassifier(unittest.TestCase):
              "<command-args>draft a post about the audit</command-args>")
         self.assertNotEqual(tc.classify(p), "notification")
 
+    def test_engineering_class(self):
+        # ASK-6058. Shapes from the 2026-11-30 replay of 828 interactive prompts.
+        eng = [
+            "go and close the gap that focus_add.py will close",
+            "Fix the failing test in run_type.py, then open PR #12.\nPost the proof as a comment.\nDo not merge.",
+            "<bash-stdout>3 files changed</bash-stdout><bash-stderr></bash-stderr>",
+            "\n\n<pasted_content id=\"a1\">\nToken program, round 2. Read the plan first.\n"
+            "Work only in your own git worktree, branch sana/ask-6058.\n</pasted_content>",
+            # A surface word past the opening is a line in the brief, not his ask.
+            "Continue the gate work in run_type.py.\n" + ("Keep every test green.\n" * 20)
+            + "Then reply on the ticket with the proof.",
+        ]
+        for p in eng:
+            with self.subTest(p=p[:40]):
+                self.assertEqual(tc.classify(p), "engineering")
+        content = [
+            "draft a LinkedIn post about how run_type.py cut our tokens",
+            "write a reply to her email about PR #12",
+            "rewrite this in my voice, it is for the ASK-6058 writeup",
+            "make the second paragraph shorter",
+            PASTED_POST + "\n\nedit this",
+            # Harness text that quotes a whole session keeps its old class.
+            "This session is being continued from a previous conversation.\nrun_type.py\n\nmore",
+        ]
+        for p in content:
+            with self.subTest(p=p[:40]):
+                self.assertNotEqual(tc.classify(p), "engineering")
+
+    def test_engineering_falls_back_to_its_old_class_outside_his_session(self):
+        # This file scrubs the run-type env at import, so should_inject sees no
+        # interactive entrypoint: an engineering turn injects exactly as before.
+        p = "Fix the failing test in run_type.py.\nThen open PR #12.\nDo not merge."
+        self.assertEqual(tc.classify(p), "engineering")
+        self.assertEqual(tc._shape(p), "writing")
+        self.assertTrue(tc.should_inject(p, "voice-dna-loader"))
+
     def test_typed_text_before_a_quoted_notification_is_not_silenced(self):
         p = "write a reply based on this:\n" + NOTIFICATION
         self.assertEqual(tc.classify(p), "writing")

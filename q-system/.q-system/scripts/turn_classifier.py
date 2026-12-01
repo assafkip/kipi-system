@@ -27,8 +27,16 @@ Classes:
   notification  system event, not a person. Nothing is injected.
   trivial       3 words or fewer, no writing verb, nothing pasted ("ok", "go").
   status        a short question about progress, no writing verb, nothing pasted.
+  engineering   an engineering artifact (ticket id, PR number, code file, traceback,
+                git) and no content surface word in his ask (ASK-6058). In his
+                interactive session voice, lessons and knowledge stay silent;
+                anywhere else the turn falls back to its class below.
   writing       a writing verb or pasted content. Every injector may run.
   other         everything else. Each injector applies its own trigger.
+
+ASK-6058 NARROWS THE RULE ABOVE for one case: a GENERIC writing verb ("post the
+proof as a comment", "edit run_type.py") yields to an engineering artifact. A
+SURFACE word in the opening (reply, email, LinkedIn, voice, ...) still always wins.
 """
 from __future__ import annotations
 
@@ -44,21 +52,44 @@ from pathlib import Path
 # writing request. Deliberately NOT voice-dna-loader's 60-pattern list: words
 # like "text", "message", "thread", "send", "offer" are status vocabulary too,
 # and that overlap is what made the loader fire on progress questions.
-WRITING_VERB_RE = re.compile(
-    r"(?i)\b("
+# Two halves of one list (ASK-6058 split it, the union is unchanged). GENERIC verbs
+# also have an engineering sense: "post the proof as a comment", "edit run_type.py",
+# "draft PR". SURFACE words name something a person reads in his voice and have none.
+_GENERIC_WRITING = (
     r"draft\w*|re-?draft\w*|write|writes|writing|written|wrote|rewrit\w*|"
-    r"compose|composing|post|posts|posting|repl(?:y|ies|ying)|e-?mail\w*|"
+    r"compose|composing|post|posts|posting|"
     # Short revision asks the voice loader always matched (PR #523 review):
     # "edit it", "polish this", "reword the opener" must never lose the voice.
     r"edit|edits|editing|revis\w*|polish\w*|rephras\w*|reword\w*|"
-    r"comment|comments|dm|dms|tweet\w*|caption\w*|headline\w*|"
+    r"comment|comments"
+)
+_CONTENT_SURFACE = (
+    r"repl(?:y|ies|ying)|e-?mail\w*|dm|dms|tweet\w*|caption\w*|headline\w*|"
     r"essay|newsletter|outreach|"
     # Outreach and surface words the voice loader always matched that have no
     # status reading here (PR #523 review, round 2): "pitch it", "counter-offer".
     r"pitch|pitches|proposal|counter-?offer\w*|negotiat\w*|rebut\w*|"
     r"linkedin|substack|reddit|article|opener|cta|subject\s+line"
-    r")\b"
 )
+WRITING_VERB_RE = re.compile(r"(?i)\b(" + _GENERIC_WRITING + "|" + _CONTENT_SURFACE + r")\b")
+# "voice" is added for the engineering check only: "rewrite this in my voice" is his
+# ask even with a file name in it. Not in WRITING_VERB_RE, so the old classes hold.
+CONTENT_SURFACE_RE = re.compile(r"(?i)\b(" + _CONTENT_SURFACE + r"|voice)\b")
+
+# An artifact only engineering work names. Artifacts, not verbs: "fix the second
+# paragraph" is a drafting ask, and a verb list loses the way the ASK-2511 lists did.
+ENGINEERING_MARK_RE = re.compile(
+    r"\bASK-\d{2,}\b|\bPR\s*#?\d+\b|(?<![\w/])#\d{3,}\b"
+    r"|\b[\w./-]+\.(?:py|sh|js|mjs|ts|tsx|json|jsonl|yml|yaml|toml|sql|rs|go)\b"
+    r"|```|Traceback \(most recent call last\)|\bexit (?:code|status) \d"
+    r"|\b(?:worktree|pytest|git\s+[a-z-]+|stderr|stdout)\b"
+)
+# Where his ask sits. Measured 2026-11-30 on 828 unique interactive prompts (7 days):
+# a whole-prompt surface check kept 27 engineering briefs as "writing" because one
+# line deep inside said "voice-dna-loader" or "reply on the ticket". His content
+# asks put the surface word in the first sentence ("draft a reply", "LinkedIn post").
+OPENING_CHARS = 300
+_COMPACTION_OPENER = "This session is being continued from a previous conversation"
 
 # How a short progress question or ack opens. Typos stay in: "whats", "is this done/".
 _STATUS_OPENERS = frozenset(
@@ -122,9 +153,31 @@ def has_writing_verb(prompt: str) -> bool:
     return bool(WRITING_VERB_RE.search(prompt or ""))
 
 
+def is_engineering(prompt: str) -> bool:
+    """An engineering artifact anywhere, and no content surface word in his ask.
+
+    A compaction summary is harness text that quotes the whole session, content
+    sessions included: it keeps its old class. Fail direction: a missed engineering
+    turn costs bytes, a content turn called engineering costs his voice, so the
+    markers are artifacts and any surface word in the opening wins."""
+    s = prompt or ""
+    if s.lstrip().startswith(_COMPACTION_OPENER) or not ENGINEERING_MARK_RE.search(s):
+        return False
+    ask = re.sub(r"</?pasted_content[^>]*>", "", s).strip()[:OPENING_CHARS]
+    return not CONTENT_SURFACE_RE.search(ask)
+
+
 def classify(prompt: str) -> str:
     if is_notification(prompt):
         return "notification"
+    if is_engineering(prompt):
+        return "engineering"
+    return _shape(prompt)
+
+
+def _shape(prompt: str) -> str:
+    """The pre-ASK-6058 class of a turn that is not a notification. should_inject()
+    falls back to it for an engineering turn outside his interactive session."""
     if has_pasted_content(prompt) or has_writing_verb(prompt):
         return "writing"
     words = (prompt or "").split()
@@ -213,7 +266,14 @@ def should_inject(prompt: str, hook: str = "default") -> bool:
     rt = _run_type()
     if rt and rt.skip_injection(hook):
         return False
-    return classify(prompt) not in _SILENT.get(hook, _SILENT["default"])
+    cls = classify(prompt)
+    if cls == "engineering":
+        # ASK-6058: silent only in his interactive session (run_type decides). Chief,
+        # granola and a missing run_type.py get the turn's old class: fail open.
+        if rt and rt.skip_engineering(hook):
+            return False
+        cls = _shape(prompt)
+    return cls not in _SILENT.get(hook, _SILENT["default"])
 
 
 # ---------------------------------------------------------------------------

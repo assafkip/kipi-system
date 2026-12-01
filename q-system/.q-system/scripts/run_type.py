@@ -26,14 +26,18 @@ THE CUT IS FLEET JOBS ONLY: a headless entrypoint (`claude -p` sets sdk-*) AND a
 KIPI_AGENT the fleet launcher set (linear-worker.sh, pr-review-agent.sh,
 open-loops-heartbeat.sh). Both, never one:
   - the founder's interactive sessions run with CLAUDE_CODE_ENTRYPOINT=cli and are
-    never cut, whatever KIPI_AGENT a shell exported. What he sees in his own
-    session is his call, not this file's.
+    never cut by THIS rule, whatever KIPI_AGENT a shell exported. What he sees in
+    his own session is his call: his one ruling so far (A2) is skip_engineering below.
   - headless runs WITHOUT KIPI_AGENT (chief's WhatsApp turns, consulting's granola
     transport) are unchanged. Chief copies knowledge-inject and lessons-inject into
     its runs on purpose (chief/agent.py KB_HOOKS); cutting them here would change
     his WhatsApp answers.
 A fleet job that does want one names it: KIPI_INJECT_HOOKS=voice-dna-loader,...
 (comma separated, the hook's script name without .py).
+
+INTERACTIVE ENGINEERING TURNS (ASK-6058) are the one cut inside his session, and
+only for turns turn_classifier.classify() calls "engineering": skip_engineering().
+A content or drafting turn in the same session is never touched.
 """
 import os
 
@@ -59,3 +63,32 @@ def skip_injection(hook: str, env=None) -> bool:
     """True means this injector emits nothing in this run."""
     env = os.environ if env is None else env
     return is_fleet_job(env) and hook not in named_hooks(env)
+
+
+# ASK-6058 (founder-approved A2, RULE-2026-11-30-A): in his interactive session, a
+# turn turn_classifier calls "engineering" gets none of these three. Measured on one
+# real pasted engineering brief: voice 6,049 + lessons 5,558 + knowledge 3,725 chars
+# on its first request, none of it about the code the turn asked for.
+ENGINEERING_CUT_HOOKS = frozenset({"voice-dna-loader", "lessons-inject", "knowledge-inject"})
+
+
+def is_interactive(env=None) -> bool:
+    """A person at a terminal: an entrypoint that is set and not headless.
+
+    Unset is NOT interactive: a hook run by hand or by a test with the env scrubbed
+    (run_type.FLEET_ENV) keeps the old behaviour. Only a known entrypoint cuts."""
+    env = os.environ if env is None else env
+    entry = (env.get("CLAUDE_CODE_ENTRYPOINT") or "").strip()
+    return bool(entry) and not entry.startswith(HEADLESS_PREFIX)
+
+
+def skip_engineering(hook: str, env=None) -> bool:
+    """True means an engineering-class turn gets nothing from this injector.
+
+    Interactive only. Headless runs without KIPI_AGENT (chief's WhatsApp turns, the
+    granola transport) keep their injections: chief copies knowledge-inject and
+    lessons-inject on purpose, and a WhatsApp message naming a ticket id must not
+    lose them. KIPI_INJECT_HOOKS opens a hook back up, same as for fleet jobs."""
+    env = os.environ if env is None else env
+    return (is_interactive(env) and hook in ENGINEERING_CUT_HOOKS
+            and hook not in named_hooks(env))

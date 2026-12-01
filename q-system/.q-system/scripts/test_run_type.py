@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Tests for run_type.py: a fleet job gets 0 injected bytes, everyone else is unchanged.
+"""Tests for run_type.py: a fleet job gets 0 injected bytes (ASK-6020), and in his
+interactive session an engineering turn gets no voice, lessons or knowledge while a
+content turn keeps the voice (ASK-6058).
 
-ASK-6020. Each hook test runs a COPY of the hook in a temp dir (the helpers from
+Each hook test runs a COPY of the hook in a temp dir (the helpers from
 test_turn_classifier.py), so nothing here reads or writes a live corpus or ledger.
-Every "cut" assertion is paired with the same hook, same fixture, same prompt in the
-founder's interactive context, which must still inject: that pair is the quality
-guard. A cut that also silenced his session would fail the second half.
+Every "cut" assertion in this test file is paired with a control run of the same hook,
+fixture and prompt where the hook still injects. A cut that also silenced the control
+fails the assertion.
 Run: python3 -m pytest q-system/.q-system/scripts/test_run_type.py -q
 """
 from __future__ import annotations
@@ -55,6 +57,45 @@ class TestSkipInjection(unittest.TestCase):
         self.assertTrue(rt.skip_injection("knowledge-inject", env))
 
 
+class TestSkipEngineering(unittest.TestCase):
+    """ASK-6058: the engineering cut is his interactive session only."""
+
+    def test_the_matrix(self):
+        cases = [
+            (INTERACTIVE, True),
+            (dict(INTERACTIVE, KIPI_AGENT="sana"), True),
+            ({"CLAUDE_CODE_ENTRYPOINT": "claude-vscode"}, True),
+            # Headless: fleet jobs are cut by skip_injection already; chief and
+            # granola (no KIPI_AGENT) keep their injections.
+            (FLEET, False),
+            ({"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}, False),
+            # Unset is a hand run or a scrubbed test, never a cut.
+            ({}, False),
+            ({"CLAUDE_CODE_ENTRYPOINT": "  "}, False),
+            (dict(INTERACTIVE, KIPI_INJECT_HOOKS="voice-dna-loader"), False),
+        ]
+        for env, want in cases:
+            with self.subTest(env=env):
+                self.assertEqual(rt.skip_engineering("voice-dna-loader", env), want)
+
+    def test_only_the_three_turn_injectors(self):
+        for hook in ("voice-dna-loader", "lessons-inject", "knowledge-inject"):
+            self.assertTrue(rt.skip_engineering(hook, INTERACTIVE), hook)
+        for hook in ("open-loops", "default", "lessons-index"):
+            self.assertFalse(rt.skip_engineering(hook, INTERACTIVE), hook)
+
+
+# His engineering turn: a ticket id, a PR number and a code file, and generic writing
+# verbs ("post", "comment") that used to make it a "writing" turn. Multi-line, so the
+# old class is "writing" and every injector fired.
+ENGINEERING = ("Fix the failing test in run_type.py, then open PR #12 for ASK-6058.\n"
+               "Post the proof as a comment on the ticket.\nDo not merge.")
+# His content turns that NAME engineering artifacts: the surface word decides.
+CONTENT = ("draft a LinkedIn post about how run_type.py cut our tokens",
+           "write a reply to her email about PR #12")
+HEADLESS_NO_AGENT = {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}
+
+
 class _HookCase(unittest.TestCase):
     hook_name = ""
 
@@ -72,6 +113,22 @@ class _HookCase(unittest.TestCase):
         named = _run(self.hook, prompt, self.root, dict(FLEET, KIPI_INJECT_HOOKS=self.hook_name))
         self.assertIn(marker, named)
 
+    def assert_engineering_cut_in_his_session_only(self, marker):
+        """The A2 guard (ASK-6058). Controls first: the same prompt outside his
+        session must inject, or the cut proves nothing. _run asserts exit 0."""
+        def run(env, n):
+            # Own TMPDIR per run: lessons-inject dedupes per session there and _run
+            # keys the session on the prompt, so a 4th run of one prompt found every
+            # lesson already seen and read as a cut (first run of this guard).
+            tmp = self.root / f"tmp{n}"
+            tmp.mkdir()
+            return _run(self.hook, ENGINEERING, self.root, dict(env, TMPDIR=str(tmp)))
+        for n, env in enumerate((HEADLESS_NO_AGENT, {})):
+            self.assertIn(marker, run(env, n), f"control {env}: the engineering prompt must still inject here")
+        self.assertEqual(run(INTERACTIVE, 2), "")
+        named = run(dict(INTERACTIVE, KIPI_INJECT_HOOKS=self.hook_name), 3)
+        self.assertIn(marker, named, "KIPI_INJECT_HOOKS must open the hook back up")
+
 
 class TestVoiceLoader(_HookCase):
     hook_name = "voice-dna-loader"
@@ -86,6 +143,14 @@ class TestVoiceLoader(_HookCase):
     def test_fleet_brief_gets_nothing_his_writing_request_keeps_the_voice(self):
         self.assert_cut_for_fleet_only(BRIEF, "VOICE-MARKER-7731")
         self.assertIn("VOICE-MARKER-7731", _run(self.hook, "draft a reply to this comment", self.root, INTERACTIVE))
+
+    def test_his_engineering_turn_gets_no_voice(self):
+        self.assert_engineering_cut_in_his_session_only("VOICE-MARKER-7731")
+
+    def test_his_content_turn_keeps_the_voice_even_naming_code(self):
+        for p in CONTENT:
+            with self.subTest(p=p):
+                self.assertIn("VOICE-MARKER-7731", _run(self.hook, p, self.root, INTERACTIVE))
 
 
 class TestLessonsInject(_HookCase):
@@ -103,6 +168,9 @@ class TestLessonsInject(_HookCase):
 
     def test_fleet_brief_gets_nothing(self):
         self.assert_cut_for_fleet_only(BRIEF, "[lessons-inject]")
+
+    def test_his_engineering_turn_gets_no_lessons(self):
+        self.assert_engineering_cut_in_his_session_only("[lessons-inject]")
 
 
 class TestKnowledgeInject(_HookCase):
@@ -122,6 +190,9 @@ class TestKnowledgeInject(_HookCase):
 
     def test_fleet_brief_gets_nothing(self):
         self.assert_cut_for_fleet_only(BRIEF, "[knowledge-supply]")
+
+    def test_his_engineering_turn_gets_no_knowledge(self):
+        self.assert_engineering_cut_in_his_session_only("[knowledge-supply]")
 
 
 class TestOpenLoops(_HookCase):
@@ -259,13 +330,22 @@ class TestOwningTestsHoldInAFleetJob(unittest.TestCase):
             self.assertIn(p, found, "discovery lost a known owner; the fleet run proves nothing")
 
     def test_each_owning_test_is_green_under_fleet_env(self):
+        self._all_green(KIPI_AGENT="pr-reviewer", CLAUDE_CODE_ENTRYPOINT="sdk-cli")
+
+    def test_each_owning_test_is_green_in_his_interactive_session(self):
+        # ASK-6058 cuts on CLAUDE_CODE_ENTRYPOINT=cli, the env every test inherits
+        # when he (or an agent in his session) runs it. Same class as PR #953, the
+        # other side: an owning test that fires a hook on an engineering-shaped
+        # prompt without scrubbing goes red there and green in CI.
+        self._all_green(CLAUDE_CODE_ENTRYPOINT="cli")
+
+    def _all_green(self, **run_env):
         import os
         import subprocess
         from concurrent.futures import ThreadPoolExecutor
         env = {k: v for k, v in os.environ.items()
                if k not in rt.FLEET_ENV and k != "PYTEST_CURRENT_TEST"}
-        env.update(KIPI_AGENT="pr-reviewer", CLAUDE_CODE_ENTRYPOINT="sdk-cli",
-                   QROOT=str(ROOT / "q-system"), KIPI_TEST="1")
+        env.update(run_env, QROOT=str(ROOT / "q-system"), KIPI_TEST="1")
 
         def run(item):
             path, runner, timeout = item
@@ -280,7 +360,7 @@ class TestOwningTestsHoldInAFleetJob(unittest.TestCase):
             results = list(pool.map(run, owning_tests()))
         red = [f"{p} ({runner}) rc={rc}\n{tail}" for p, runner, rc, tail in results if rc != 0]
         if red:
-            self.fail("red under fleet env with the declared runner:\n" + "\n---\n".join(red))
+            self.fail(f"red under {run_env} with the declared runner:\n" + "\n---\n".join(red))
 
 
 if __name__ == "__main__":
