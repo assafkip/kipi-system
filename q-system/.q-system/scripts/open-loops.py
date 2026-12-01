@@ -4,11 +4,13 @@
 Why this exists: deferred / half-baked / waiting-on-external items left as prose
 in a ledger get forgotten. This reads the explicit registry
 (q-system/memory/open-loops.json) plus any genuinely-deferred prd-os findings and
-re-surfaces them EVERY SessionStart via additionalContext, so doing nothing keeps
-them in view instead of letting them rot. The agent relays them to the founder.
+re-surfaces them at every SessionStart of a founder or non-fleet session via
+additionalContext, so doing nothing keeps them in view instead of letting them rot.
+The agent relays them to the founder. A fleet job (headless AND KIPI_AGENT set, see
+run_type.py) gets nothing in hook mode (ASK-6020); `--report` is never cut.
 
 Two modes:
-  - hook mode (no args): emit {"hookSpecificOutput": {...additionalContext...}} for SessionStart.
+  - hook mode (no args): unless a fleet job, emit {"hookSpecificOutput": {...additionalContext...}} for SessionStart.
   - `--report`:  print a plain checklist for a human to read on demand.
 
 Discipline this enforces: a parked item is an entry in open-loops.json, never a
@@ -186,10 +188,49 @@ def render(loops, unclassified=0):
     return "\n".join(lines)
 
 
+def _fleet_job_skips(hook):
+    """run_type.skip_injection by path; False (inject as before) when it is absent."""
+    try:
+        import importlib.util
+        lib = Path(__file__).resolve().parent / "run_type.py"
+        spec = importlib.util.spec_from_file_location("run_type", lib)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.skip_injection(hook)
+    except Exception as exc:
+        # The hook wires 2>/dev/null, so stderr alone is invisible: a lagging instance
+        # reverted the whole cut with no record (PR #953 review). One line in a file.
+        msg = f"open-loops: run_type unavailable, fleet-job cut OFF: {exc!r}"
+        sys.stderr.write(msg + "\n")
+        # Fleet-shaped env only (run_type's predicate inlined, since run_type is what
+        # is missing): a non-fleet session was never cut, so it has nothing to record
+        # (round-3 review). ~/.config/kipi, like every other KIPI_STATE_DIR reader.
+        fleet = ((os.environ.get("KIPI_AGENT") or "").strip()
+                 and (os.environ.get("CLAUDE_CODE_ENTRYPOINT") or "").strip().startswith("sdk"))
+        try:
+            if not fleet:
+                return False
+            d = Path(os.environ.get("KIPI_STATE_DIR") or Path.home() / ".config" / "kipi")
+            d.mkdir(parents=True, exist_ok=True)
+            # State dir, not $TMPDIR: the PR reviewer deletes its TMPDIR at run end.
+            # O_NOFOLLOW: a planted symlink is refused, not followed.
+            fd = os.open(d / "run-type-failopen.log", os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+            with os.fdopen(fd, "a") as fh:
+                fh.write(msg + "\n")
+        except Exception:
+            pass
+        return False
+
+
 def main():
     try:
         project_dir = os.environ.get("CLAUDE_PROJECT_DIR", ".")
         report_mode = "--report" in sys.argv[1:]
+        # Hook mode only (ASK-6020): "surface these to the founder" reached every
+        # fleet worker run, 2.3k chars and 81 KB at p90, and a worker never talks
+        # to him. --report stays: the heartbeat job runs it on purpose.
+        if not report_mode and _fleet_job_skips("open-loops"):
+            sys.exit(0)
         loops, unclassified = collect(project_dir)
         if not loops and not unclassified:
             if report_mode:

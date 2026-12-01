@@ -269,7 +269,7 @@ def main():
     # when its words match the list above: agent prose says "post" and "reply"
     # constantly. 6,141 bytes went in on every one of them (ASK-2511).
     tc = _turn_classifier()
-    if tc is not None and not tc.should_inject(user_prompt):
+    if tc is not None and not tc.should_inject(user_prompt, "voice-dna-loader"):
         sys.exit(0)
     # The corpus path first. The legacy dump stays reachable ONLY when voiceloop or the
     # corpus is absent, so this cannot leave an instance with no voice anchor at all;

@@ -1,0 +1,7 @@
+{
+ "path": "q-system/.q-system/scripts/test_run_type.py",
+ "runner": "python3",
+ "timeout_s": 300,
+ "serial": true,
+ "serial_reason": "TestOwningTestsHoldInAFleetJob re-runs 9 owning suites 4 wide (23s locally, ASK-6020); pooled, it would run each suite concurrently with the gate's own copy of it"
+}
