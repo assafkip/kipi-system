@@ -153,23 +153,31 @@ class TestClassifier(unittest.TestCase):
         # ASK-6058. Shapes from the 2026-11-30 replay of 828 interactive prompts.
         eng = [
             "go and close the gap that focus_add.py will close",
-            "Fix the failing test in run_type.py, then open PR #12.\nPost the proof as a comment.\nDo not merge.",
+            "Fix the failing hook test in run_type.py, then open PR #12.\nRun pytest again.\nDo not merge.",
             "<bash-stdout>3 files changed</bash-stdout><bash-stderr></bash-stderr>",
             "\n\n<pasted_content id=\"a1\">\nToken program, round 2. Read the plan first.\n"
             "Work only in your own git worktree, branch sana/ask-6058.\n</pasted_content>",
-            # A surface word past the opening is a line in the brief, not his ask.
-            "Continue the gate work in run_type.py.\n" + ("Keep every test green.\n" * 20)
-            + "Then reply on the ticket with the proof.",
+            # Lowercase marks count (round 1, minor 4).
+            "fix the failing test for ask-6058 and open pr #12 now please",
         ]
         for p in eng:
             with self.subTest(p=p[:40]):
                 self.assertEqual(tc.classify(p), "engineering")
         content = [
             "draft a LinkedIn post about how run_type.py cut our tokens",
+            "draft a post about how run_type.py cut our tokens",
             "write a reply to her email about PR #12",
+            "write a post about why we left Node.js",
+            "rewrite the opening of my talk on how we killed pytest flakes",
             "rewrite this in my voice, it is for the ASK-6058 writeup",
             "make the second paragraph shorter",
             PASTED_POST + "\n\nedit this",
+            "here is my draft body\n\nWe cut 15k chars a turn in run_type.py.\n\nASK-6058 shipped it.\n\nedit this",
+            # One writing word anywhere wins, however deep (round 1, major).
+            "Continue the gate work in run_type.py.\n" + ("Keep every test green.\n" * 20)
+            + "Then reply on the ticket with the proof.",
+            "We moved the gate into run_type.py under ASK-6058.\n" + ("It measured the first request.\n" * 12)
+            + "Turn this into a LinkedIn piece.",
             # Harness text that quotes a whole session keeps its old class.
             "This session is being continued from a previous conversation.\nrun_type.py\n\nmore",
         ]
@@ -184,6 +192,21 @@ class TestClassifier(unittest.TestCase):
         self.assertEqual(tc.classify(p), "engineering")
         self.assertEqual(tc._shape(p), "writing")
         self.assertTrue(tc.should_inject(p, "voice-dna-loader"))
+        # A trivial-shaped one must stay silent as before. "engineering" is in no
+        # _SILENT set, so only this case fails if the fallback is deleted (round 1,
+        # minor 2: the writing-shaped case above passed with the fallback gone).
+        short = "fix ASK-12"
+        self.assertEqual(tc.classify(short), "engineering")
+        self.assertEqual(tc._shape(short), "trivial")
+        self.assertFalse(tc.should_inject(short, "voice-dna-loader"))
+
+    def test_the_engineering_mark_is_linear_on_a_dense_line(self):
+        # Round 1, minor 5: the old file alternative took 9.5s on 32 KB of "a.".
+        import time
+        for s in ("a." * 16000, "a.b/" * 8000, "x-" * 16000 + "."):
+            t0 = time.perf_counter()
+            tc.classify(s)
+            self.assertLess(time.perf_counter() - t0, 0.5, s[:8])
 
     def test_typed_text_before_a_quoted_notification_is_not_silenced(self):
         p = "write a reply based on this:\n" + NOTIFICATION

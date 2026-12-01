@@ -28,15 +28,15 @@ Classes:
   trivial       3 words or fewer, no writing verb, nothing pasted ("ok", "go").
   status        a short question about progress, no writing verb, nothing pasted.
   engineering   an engineering artifact (ticket id, PR number, code file, traceback,
-                git) and no content surface word in his ask (ASK-6058). In his
-                interactive session voice, lessons and knowledge stay silent;
-                anywhere else the turn falls back to its class below.
+                git) and not one writing word anywhere (ASK-6058). In his
+                interactive session voice and lessons stay silent, and knowledge
+                too unless the turn is a question; anywhere else the turn falls
+                back to its class below.
   writing       a writing verb or pasted content. Every injector may run.
   other         everything else. Each injector applies its own trigger.
 
-ASK-6058 NARROWS THE RULE ABOVE for one case: a GENERIC writing verb ("post the
-proof as a comment", "edit run_type.py") yields to an engineering artifact. A
-SURFACE word in the opening (reply, email, LinkedIn, voice, ...) still always wins.
+ASK-6058 KEEPS THAT RULE: any writing word anywhere, generic or surface, keeps the
+turn off the engineering class (PR #972 round 1).
 """
 from __future__ import annotations
 
@@ -72,23 +72,28 @@ _CONTENT_SURFACE = (
     r"linkedin|substack|reddit|article|opener|cta|subject\s+line"
 )
 WRITING_VERB_RE = re.compile(r"(?i)\b(" + _GENERIC_WRITING + "|" + _CONTENT_SURFACE + r")\b")
-# "voice" is added for the engineering check only: "rewrite this in my voice" is his
-# ask even with a file name in it. Not in WRITING_VERB_RE, so the old classes hold.
-CONTENT_SURFACE_RE = re.compile(r"(?i)\b(" + _CONTENT_SURFACE + r"|voice)\b")
+# Any of these ANYWHERE keeps a turn off the engineering class. Every writing word,
+# generic and surface, plus asks that are his content without a writing verb ("in
+# my voice", "my talk", "the deck"). Not in WRITING_VERB_RE, so the old classes hold.
+# PR #972 round 1 (major): a 300-char opening window and a surface-only list let
+# "draft a post about how run_type.py cut our tokens", paste-then-"edit this" and a
+# long ask ending in "LinkedIn" lose the voice. The item saves $0.22/day; a lost
+# voice is never worth it, so one writing word anywhere wins.
+ANY_WRITING_RE = re.compile(
+    r"(?i)\b(" + _GENERIC_WRITING + "|" + _CONTENT_SURFACE
+    + r"|voice|talk|talks|deck|decks|slides?|keynote|bio|blurb)\b")
 
 # An artifact only engineering work names. Artifacts, not verbs: "fix the second
 # paragraph" is a drafting ask, and a verb list loses the way the ASK-2511 lists did.
+# Case-insensitive: he types "ask-6058" and "pr #12" (round 1, minor 4).
+# The file alternative anchors on the ".ext" itself, never on a [\w./-]+ run before
+# it: that run backtracked quadratically, 9.5s on a 32 KB "a.a.a..." line (minor 5).
 ENGINEERING_MARK_RE = re.compile(
-    r"\bASK-\d{2,}\b|\bPR\s*#?\d+\b|(?<![\w/])#\d{3,}\b"
-    r"|\b[\w./-]+\.(?:py|sh|js|mjs|ts|tsx|json|jsonl|yml|yaml|toml|sql|rs|go)\b"
+    r"(?i)\bASK-\d{2,}\b|\bPR\s*#?\d+\b|(?<![\w/])#\d{3,}\b"
+    r"|(?<=[\w-])\.(?:py|sh|js|mjs|ts|tsx|json|jsonl|yml|yaml|toml|sql|rs|go)\b"
     r"|```|Traceback \(most recent call last\)|\bexit (?:code|status) \d"
     r"|\b(?:worktree|pytest|git\s+[a-z-]+|stderr|stdout)\b"
 )
-# Where his ask sits. Measured 2026-11-30 on 828 unique interactive prompts (7 days):
-# a whole-prompt surface check kept 27 engineering briefs as "writing" because one
-# line deep inside said "voice-dna-loader" or "reply on the ticket". His content
-# asks put the surface word in the first sentence ("draft a reply", "LinkedIn post").
-OPENING_CHARS = 300
 _COMPACTION_OPENER = "This session is being continued from a previous conversation"
 
 # How a short progress question or ack opens. Typos stay in: "whats", "is this done/".
@@ -154,17 +159,34 @@ def has_writing_verb(prompt: str) -> bool:
 
 
 def is_engineering(prompt: str) -> bool:
-    """An engineering artifact anywhere, and no content surface word in his ask.
+    """An engineering artifact, and not one writing word anywhere in the prompt.
 
     A compaction summary is harness text that quotes the whole session, content
     sessions included: it keeps its old class. Fail direction: a missed engineering
     turn costs bytes, a content turn called engineering costs his voice, so the
-    markers are artifacts and any surface word in the opening wins."""
+    markers are artifacts and any writing word anywhere wins."""
     s = prompt or ""
-    if s.lstrip().startswith(_COMPACTION_OPENER) or not ENGINEERING_MARK_RE.search(s):
+    if s.lstrip().startswith(_COMPACTION_OPENER) or ANY_WRITING_RE.search(s):
         return False
-    ask = re.sub(r"</?pasted_content[^>]*>", "", s).strip()[:OPENING_CHARS]
-    return not CONTENT_SURFACE_RE.search(ask)
+    return bool(ENGINEERING_MARK_RE.search(s))
+
+
+# Acks and go-aheads open a turn but are not a question.
+_NOT_QUESTION = frozenset("go ok okay yes yeah yep continue proceed so".split())
+
+
+def is_question(prompt: str) -> bool:
+    """His lookup shape: opens with a question word or ends its first line with "?".
+
+    knowledge-inject exists for these. "what did we promise the client about the
+    audit scope for ASK-5001" names a ticket and is still a client lookup (PR #972
+    round 1, minor 3), so a question keeps knowledge even on an engineering turn."""
+    s = (prompt or "").strip()
+    if not s:
+        return False
+    first = re.sub(r"[^a-z']", "", s.split()[0].lower())
+    return (first in _STATUS_OPENERS and first not in _NOT_QUESTION) \
+        or s.splitlines()[0].rstrip().endswith("?")
 
 
 def classify(prompt: str) -> str:
@@ -270,7 +292,7 @@ def should_inject(prompt: str, hook: str = "default") -> bool:
     if cls == "engineering":
         # ASK-6058: silent only in his interactive session (run_type decides). Chief,
         # granola and a missing run_type.py get the turn's old class: fail open.
-        if rt and rt.skip_engineering(hook):
+        if rt and rt.skip_engineering(hook) and not (hook == "knowledge-inject" and is_question(prompt)):
             return False
         cls = _shape(prompt)
     return cls not in _SILENT.get(hook, _SILENT["default"])

@@ -85,14 +85,27 @@ class TestSkipEngineering(unittest.TestCase):
             self.assertFalse(rt.skip_engineering(hook, INTERACTIVE), hook)
 
 
-# His engineering turn: a ticket id, a PR number and a code file, and generic writing
-# verbs ("post", "comment") that used to make it a "writing" turn. Multi-line, so the
-# old class is "writing" and every injector fired.
-ENGINEERING = ("Fix the failing test in run_type.py, then open PR #12 for ASK-6058.\n"
-               "Post the proof as a comment on the ticket.\nDo not merge.")
-# His content turns that NAME engineering artifacts: the surface word decides.
-CONTENT = ("draft a LinkedIn post about how run_type.py cut our tokens",
-           "write a reply to her email about PR #12")
+# His engineering turn: a ticket id, a PR number and a code file, no writing word.
+# Multi-line, so the old class is "writing"; "hook" fires the voice loader's own
+# trigger, so the control proves the voice would have arrived.
+ENGINEERING = ("Fix the failing hook test in run_type.py, then open PR #12 for ASK-6058.\n"
+               "Run pytest again.\nDo not merge.")
+# His content turns that NAME engineering artifacts: one writing word anywhere keeps
+# the voice. The round-1 review reproducers (PR #972) are each one of these.
+_ARTIFACT_PASTE = ("here is my draft body\n\nWe cut 15k chars a turn in run_type.py.\n\n"
+                   "ASK-6058 shipped it.")
+CONTENT = (
+    "draft a LinkedIn post about how run_type.py cut our tokens",
+    "draft a post about how run_type.py cut our tokens",       # same, "LinkedIn" removed
+    "write a reply to her email about PR #12",
+    "write a post about why we left Node.js",
+    "rewrite the opening of my talk on how we killed pytest flakes",
+    _ARTIFACT_PASTE + "\n\nedit this",                          # paste, then the ask
+    # A long ask whose only writing word is at the very end.
+    "We moved the gate into run_type.py under ASK-6058 and PR #12.\n"
+    + ("It measured the first request with startup_census on a real run.\n" * 12)
+    + "Turn this into a LinkedIn piece.",
+)
 HEADLESS_NO_AGENT = {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}
 
 
@@ -193,6 +206,13 @@ class TestKnowledgeInject(_HookCase):
 
     def test_his_engineering_turn_gets_no_knowledge(self):
         self.assert_engineering_cut_in_his_session_only("[knowledge-supply]")
+
+    def test_a_client_question_naming_a_ticket_keeps_knowledge(self):
+        # PR #972 round 1, minor 3: a lookup that names a ticket is still a lookup.
+        p = "what did we promise the client about the audit scope for ASK-5001"
+        import turn_classifier as tc
+        self.assertEqual(tc.classify(p), "engineering", "fixture must be engineering-class")
+        self.assertIn("[knowledge-supply]", _run(self.hook, p, self.root, INTERACTIVE))
 
 
 class TestOpenLoops(_HookCase):
