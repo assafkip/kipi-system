@@ -134,18 +134,26 @@ def walk(env):
 
 # --------------------------------------------------------------------- gate ----
 def _hooks(config_dir):
-    """Every hook command registered in an account's settings.json (its user layer)."""
+    """Every hook command in an account's settings.json (its user layer), or None when
+    the file cannot be read as settings.
+
+    None, not an empty set (PR #963 round 3 nit, ASK-6072): an empty set for an unreadable
+    SOURCE made `src - dst` empty, so a login whose gates we could not see "lacked
+    nothing" and the switch was allowed. Unknown is not "no hooks"; the caller refuses.
+    """
     try:
         with open(os.path.join(config_dir, "settings.json"), encoding="utf-8") as fh:
             settings = json.load(fh)
-    except (OSError, ValueError):
-        return set()
-    found = set()
-    for groups in (settings.get("hooks") or {}).values():
-        for group in groups or []:
-            for hook in (group or {}).get("hooks") or []:
-                if isinstance(hook, dict) and hook.get("command"):
-                    found.add(hook["command"])
+        found = set()
+        for groups in (settings.get("hooks") or {}).values():
+            for group in groups or []:
+                for hook in (group or {}).get("hooks") or []:
+                    if isinstance(hook, dict) and hook.get("command"):
+                        found.add(hook["command"])
+    except (OSError, ValueError, AttributeError, TypeError):
+        # AttributeError/TypeError: valid JSON of the wrong shape (a list, a string
+        # under "hooks") is as unreadable as broken JSON, and used to raise here.
+        return None
     return found
 
 
@@ -158,10 +166,64 @@ def may_switch(cmd, src, dst):
     """None when `cmd` may move from account `src` to `dst`, else why not (difference 2)."""
     if tool_less(cmd):
         return None
-    missing = _hooks(src) - _hooks(dst)
+    have, want = _hooks(dst), _hooks(src)
+    for side, hooks in ((src, want), (dst, have)):
+        if hooks is None:
+            return "cannot read %s settings.json, so its gate hooks are unknown" % label(side)
+    missing = want - have
     if missing:
         return "%s lacks %d gate hook(s) of %s" % (label(dst), len(missing), label(src))
     return None
+
+
+def parity(default=None, listed=None):
+    """Every reason a tool-using run could not fail over between two logins; [] when none.
+
+    The enforcer for ASK-6072: RULE-2026-11-30-S holds only while this is empty. Built on
+    _hooks and the same wording as may_switch, the one gate it predicts, so the check and
+    the gate cannot disagree about what a hook is.
+
+    Every ORDERED PAIR, not default -> backup only (PR #968 round 1): the walk starts on
+    the caller's login, so a backup with an extra hook is a source the gate refuses to
+    leave. No backup at all is red too: that is the state the rule most plainly breaks,
+    and the first version printed nothing and exited 0 there.
+    """
+    default = default or default_dir()
+    logins = [default] + [a for a in (accounts() if listed is None else listed)
+                          if not _same(a, default)]
+    if len(logins) < 2:
+        return ["no backup login listed in claude-accounts.json exists on this machine"]
+    hooks = [(label(a), _hooks(a)) for a in logins]
+    # Named on the login at fault (round 1: an unreadable default was blamed on every
+    # backup), and missing told apart from corrupt (round 2: both read "unreadable").
+    problems = ["%s: settings.json %s" % (n, "missing" if not os.path.isfile(
+        os.path.join(a, "settings.json")) else "unreadable")
+        for a, (n, h) in zip(logins, hooks) if h is None]
+    # Pairs by POSITION, not label (round 2 nit): two dirs sharing a basename share a
+    # label and were never compared.
+    for i, (src, want) in enumerate(hooks):
+        for j, (dst, have) in enumerate(hooks):
+            if i != j and want is not None and have is not None and want - have:
+                problems.append("%s lacks %d gate hook(s) of %s" % (dst, len(want - have), src))
+    return problems
+
+
+def _own_options(argv):
+    """The leading tokens that are THIS module's options, up to where the command starts.
+
+    Round 2: `"--parity" in argv` matched a `--parity` inside the wrapped claude command,
+    so that run was silently replaced by a parity report at exit 0. Only a token before
+    the command counts.
+    """
+    own, i = [], 0
+    while i < len(argv):
+        if argv[i] == "--caller":
+            own, i = own + argv[i:i + 2], i + 2
+        elif argv[i].startswith("--caller=") or argv[i] == "--parity":
+            own, i = own + [argv[i]], i + 1
+        else:
+            break
+    return own
 
 
 # --------------------------------------------------------------- classifier ----
@@ -414,6 +476,13 @@ def main(argv=None):
     (difference 3). stdin is closed (every shell site passes the prompt as an argument and
     `</dev/null`). Nothing of this module's own is printed: the worker reads a `2>&1`
     capture holding ONLY the limit line as an outage."""
+    argv = sys.argv[1:] if argv is None else argv
+    if "--parity" in _own_options(argv):
+        # The live read of the ASK-6072 enforcer: exit 1 while any two logins could not
+        # fail over to each other, so drift is loud on a machine.
+        problems = parity()
+        print("\n".join(problems) if problems else "ok: every login carries the same gate hooks")
+        return 1 if problems else 0
     ap = argparse.ArgumentParser(prog="claude_failover")
     ap.add_argument("--caller", required=True)
     ap.add_argument("cmd", nargs=argparse.REMAINDER)
