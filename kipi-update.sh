@@ -3881,8 +3881,13 @@ because this commit is pathspec-limited." -- "${sys_add_paths[@]}" 2>"$sys_errf"
         rm -r -- "$ARCHIVE_TMP"
         ARCHIVE_TMP=""
         cd "$path"
+        # git's stderr is kept and printed on failure. It was sent to /dev/null,
+        # so "could not stage q-system sync" hid "paths are ignored" for days
+        # across 14 instances (ASK-6192, PR #978 review minor 2).
+        stage_err=""
         if ! wait_for_index_lock "$path" "q-system sync staging" ||
-            ! stage_q_system_sync "$path" "$prefix" 2>/dev/null; then
+            ! stage_err="$(stage_q_system_sync "$path" "$prefix" 2>&1 >/dev/null)"; then
+          [ -n "$stage_err" ] && printf '%s\n' "$stage_err" | head -20 | sed 's/^/    git: /'
           unstage_scope "$path" "$prefix/"
           abandon_instance "  ERROR: could not stage q-system sync" && continue
         fi

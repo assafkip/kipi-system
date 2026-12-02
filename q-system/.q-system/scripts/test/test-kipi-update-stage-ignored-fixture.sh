@@ -40,6 +40,10 @@ cat > "$SK/q-system/.q-system/state/propagation-leak-baseline.json" <<'JSON'
 JSON
 printf 'generic skeleton content\n' > "$SK/q-system/tracked.md"
 printf '{"run_type":"baseline"}\n' > "$SK/q-system/$FIX/a.jsonl"
+# A tracked name that is also a glob. Without --literal-pathspecs the forced add
+# reads it as a pattern and stages the instance-only local.jsonl below (PR #978
+# review, minor 1: dropping the flag left this test green before this file).
+printf '{"literal":true}\n' > "$SK/q-system/$FIX/*.jsonl"
 ( cd "$SK" && G init -q -b main && G add -A -f && G commit -qm skel )
 printf '{"instances":[{"name":"testinst","path":"%s","subtree_prefix":"q-system","type":"subtree"}]}\n' \
   "$INS" > "$SK/instance-registry.json"
