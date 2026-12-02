@@ -235,3 +235,22 @@ def test_no_tracked_fixture_ends_in_jsonl():
                              capture_output=True, text=True, timeout=30).stdout.split()
     assert tracked, "control: the fixtures folder must list files, or this test proves nothing"
     assert [t for t in tracked if t.endswith(".jsonl")] == []
+
+
+def test_no_fixture_names_a_client_case_or_the_consulting_checkout():
+    """ASK-6192 round 2, review of #980: the 'synthetic' fixture carried a real client engagement folder
+    (a path ending in the case name), a crawl command and a source URL. kipi-system is public and its
+    fixtures cannot name the machine or a client. Scrubbed fields are replaced with placeholders; the tests
+    use only model, request counts and usage from the record."""
+    import json
+    banned = ("/projects/consulting", "Duco", "encyclopedia.ushmm.org", "q-investigate")
+    seen = 0
+    for dirpath, _dirs, files in os.walk(_FIX_SRC):
+        for name in files:
+            text = open(os.path.join(dirpath, name), encoding="utf-8").read()
+            seen += 1
+            for needle in banned:
+                assert needle not in text, "%s names %r" % (name, needle)
+    assert seen >= 2, "control: the walk must see both fixtures or this proves nothing"
+    # control: the detector fires on a planted string
+    assert any(n in "cd /projects/consulting/projects/x Duco" for n in banned)
