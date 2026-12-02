@@ -1,6 +1,6 @@
 ---
 name: founder-voice
-description: "Founder voice enforcement for all written output. Apply to any text another person will read."
+description: "Founder voice enforcement. Words need the founder's voice when they leave this machine to a person who will read them as written by the founder. Not for search terms, filters, logins, internal notes, case files or replies to the founder."
 ---
 
 # Founder Voice Skill

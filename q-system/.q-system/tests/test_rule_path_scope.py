@@ -73,6 +73,14 @@ SCOPED = {
         "RULE-2026-11-30-SCOPE-SYCO",
         {"q-system/.q-system/agent-pipeline/**", "q-system/canonical/decisions.md"},
     ),
+    # ASK-6173 step 7: scoped, not always-on, because the always-on budget was already over
+    # its baseline and the founder-voice skill description carries the definition every
+    # session. The subject: the voice gates, the opt-in file, the skill, any scope registry.
+    "voice-scope.md": (
+        "RULE-2026-12-01-VSCOPE",
+        {"q-system/.q-system/scripts/voice-*.py", "q-system/.q-system/data/voice-*",
+         "plugins/kipi-core/skills/founder-voice/**", "**/voice-scope*", "**/voice_scope*"},
+    ),
 }
 
 _FRONTMATTER = re.compile(r"\A---\n(.*?)\n---(?:\n|\Z)", re.S)
@@ -203,6 +211,31 @@ ENGINE = _load("apply_claude_changes", SCRIPTS / "apply_claude_changes.py")
 
 def _paths(name):
     return frontmatter_lists((RULES / name).read_text()).get("paths", [])
+
+
+# PR #979 review minor 1: SCOPED restates the rule's own globs, so a scope that matched no
+# voice file stayed green. These are real tracked files the rule describes; each must exist
+# AND load the rule, judged by the engine's matcher.
+VSCOPE_GOVERNS = ("q-system/.q-system/scripts/voice-stop-gate.py",
+                  "q-system/.q-system/scripts/voice-dna-loader.py",
+                  "plugins/kipi-core/skills/founder-voice/SKILL.md")
+
+
+def _vscope_misses(scope):
+    return [p for p in VSCOPE_GOVERNS if not (REPO / p).is_file() or not ENGINE.scope_matches(scope, p)]
+
+
+def test_the_voice_scope_rule_loads_on_the_files_it_describes():
+    assert _vscope_misses(_paths("voice-scope.md")) == []
+
+
+def test_the_voice_scope_witness_can_fail():
+    # Judged on the matcher alone, with the files present, so the control cannot pass
+    # because a file went missing (PR #979 round 2 nit).
+    assert all((REPO / p).is_file() for p in VSCOPE_GOVERNS)
+    narrow = ["q-system/.q-system/data/voice-*", "**/voice_scope*"]
+    assert not any(ENGINE.scope_matches(narrow, p) for p in VSCOPE_GOVERNS)
+    assert _vscope_misses(narrow) == list(VSCOPE_GOVERNS)
 
 
 def test_witnesses_hold_against_the_live_rules():

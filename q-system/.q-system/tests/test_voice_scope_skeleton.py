@@ -229,3 +229,49 @@ def test_the_skeleton_itself_ships_no_opt_in_file():
     if not (root / "kipi-update.sh").exists():
         pytest.skip("not the kipi-system skeleton")
     assert not root.joinpath(*gate.VOICE_SCOPE_LINT_OPT_IN).exists()
+
+
+# --- ASK-6173 step 7: the rule and the skill say what the code reads ----------------------------
+# The text lives here, not in an instance: rules and plugins/kipi-core are skeleton-owned, so a
+# consulting-only edit reverted at the next sync (consulting PR #731 review, major). Generic wording
+# because this repo is public. An instance registry's `definition` must equal DEFINITION too.
+DEFINITION = ("Words need the founder's voice when they leave this machine to a person "
+              "who will read them as written by the founder.")
+REPO = pathlib.Path(__file__).resolve().parents[3]
+VSCOPE_RULE = REPO / ".claude" / "rules" / "voice-scope.md"
+SKILL = REPO / "plugins" / "kipi-core" / "skills" / "founder-voice" / "SKILL.md"
+
+
+def _skill_description(text):
+    import re
+    found = re.search(r'(?m)^description:\s*"(.*)"\s*$', text)
+    return found.group(1) if found else ""
+
+
+def _vscope_rule_problems(rule_text, skill_text):
+    problems = []
+    if "Rule-ID: RULE-2026-12-01-VSCOPE" not in rule_text:
+        problems.append("no Rule-ID line")
+    if DEFINITION not in rule_text:
+        problems.append("the rule does not state the definition")
+    if DEFINITION not in _skill_description(skill_text):
+        problems.append("the founder-voice skill description does not carry the definition")
+    if "/".join(gate.VOICE_SCOPE_LINT_OPT_IN) not in rule_text:
+        problems.append("the rule does not name the opt-in path the gate reads")
+    if '{"narrow": true}' not in rule_text:
+        problems.append('the rule does not name the {"narrow": true} content')
+    return problems
+
+
+def test_the_vscope_rule_and_the_skill_carry_one_definition_and_the_opt_in_the_gate_reads():
+    assert _vscope_rule_problems(VSCOPE_RULE.read_text("utf-8"), SKILL.read_text("utf-8")) == []
+
+
+def test_the_vscope_rule_check_can_fail():
+    # Controls: each planted defect must be caught, or the check above proves nothing.
+    rule, skill = VSCOPE_RULE.read_text("utf-8"), SKILL.read_text("utf-8")
+    old_skill = skill.replace(_skill_description(skill), "Founder voice enforcement for all written output.")
+    assert _vscope_rule_problems(rule, old_skill)
+    assert _vscope_rule_problems(rule.replace(DEFINITION, ""), skill)
+    assert _vscope_rule_problems(rule.replace("voice-scope-lint.json", "voice-scope.json"), skill)
+    assert _vscope_rule_problems(rule.replace("RULE-2026-12-01-VSCOPE", "RULE-X"), skill)
