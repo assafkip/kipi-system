@@ -3887,7 +3887,12 @@ because this commit is pathspec-limited." -- "${sys_add_paths[@]}" 2>"$sys_errf"
         stage_err=""
         if ! wait_for_index_lock "$path" "q-system sync staging" ||
             ! stage_err="$(stage_q_system_sync "$path" "$prefix" 2>&1 >/dev/null)"; then
-          [ -n "$stage_err" ] && printf '%s\n' "$stage_err" | head -20 | sed 's/^/    git: /'
+          # No pipe: `printf | head` took SIGPIPE under pipefail on a large
+          # stderr and exited before the unstage below (PR #978 round 2,
+          # reproduced rc=141). sed reads a here-string and prints 20 lines.
+          if [ -n "$stage_err" ]; then
+            sed -n '1,20s/^/    git: /p' <<<"$stage_err"
+          fi
           unstage_scope "$path" "$prefix/"
           abandon_instance "  ERROR: could not stage q-system sync" && continue
         fi
