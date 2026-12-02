@@ -4,7 +4,7 @@ voice-dna-loader.py - Inject voice DNA into context on writing requests.
 
 UserPromptSubmit hook for Claude Code.
 
-Detects writing requests (post, draft, comment, reply, etc.) and reads the
+Detects a request to write something for a person or channel (a write verb plus a thing written, or the route classifier; ASK-6173 step 5, not single words) and reads the
 canonical voice-dna.md + writing-samples.md from the kipi-core founder-voice
 skill. Injects both as additionalContext so Claude literally cannot draft
 without seeing the voice profile.
@@ -35,32 +35,41 @@ import sys
 from pathlib import Path
 
 
-WRITING_TRIGGER_PATTERNS = [
-    # Direct write intents
-    r"\bwrit\w*\b", r"\bdraft\w*\b", r"\bcompose\w*\b",
-    r"\brewrite\w*\b", r"\brevise\w*\b", r"\bedit\w*\b",
-    r"\bredraft\w*\b", r"\bredo\b", r"\bpolish\w*\b",
-    # Content surfaces
-    r"\bpost\b", r"\bemail\w*\b", r"\bdm\b", r"\bmessage\b", r"\bmsg\b",
-    r"\breply\w*\b", r"\brespond\w*\b", r"\bcomment\w*\b", r"\bresponse\b",
-    r"\barticle\b", r"\bessay\b", r"\bnewsletter\b",
-    r"\bsend\b", r"\btext\b", r"\bping\b",
-    # Platform-specific
-    r"\blinkedin\b", r"\btwitter\b", r"\bmedium\b",
-    r"\bsubstack\b", r"\bthread\b", r"\btweet\w*\b",
-    r"\binstagram\b", r"\btiktok\b", r"\breddit\b",
-    # Outreach / negotiation
-    r"\boutreach\b", r"\bsales letter\b", r"\bcold email\b",
-    r"\bcounter\b", r"\bcounter-?offer\b", r"\bnegotiat\w*\b",
-    r"\bpitch\b", r"\bproposal\b", r"\boffer\b", r"\brebut\w*\b",
-    # Structural elements
-    r"\bcaption\b", r"\bheadline\b", r"\bsubject line\b",
-    r"\bhook\b", r"\bopener\b", r"\bcloser\b", r"\bcta\b",
-    # Meta intents
-    r"\bvoice\b", r"\bcadence\b", r"\bdraft a\b",
-    r"\bwhat (should|do) I (write|say|send|reply)\b",
-    r"\bcan you (write|draft|compose)\b",
+# ASK-6173 step 5 (RULE-2026-12-01-VSCOPE). The old trigger list matched single words ("hook",
+# "text", "edit", "message", "thread", "tiktok", "reply"), so 6 of 6 prompts that need no voice
+# material injected about 6 KB of it (reproduced 2026-12-01). The loader now reads INTENT: an
+# explicit request to write something for a person or channel, or a prompt the route classifier
+# already routes. Advisory only; it never blocks.
+_VERB = (r"(?<![\w-])(?:write|wrote|draft|compose|rewrite|redraft|revise|polish|edit|reply|respond|"
+         r"answer|send|ghostwrite|redo|make|create|generate|give|produce|craft|tweak|tighten|shorten|"
+         r"rephrase)(?![\w-])")
+_TARGET = (r"(?<![\w-])(?:post|comment|reply|message|msg|email|e-mail|dm|note|thread|tweet|article|"
+           r"essay|newsletter|caption|outreach|response|intro|pitch|blurb|letter|linkedin|reddit|"
+           r"substack|twitter|medium|instagram|headline|counter-?offer)(?![\w-])")
+# what he is asking for is CODE, not words: the thing written sits between the verb and the surface
+_CODE_NOUN = re.compile(r"(?<![\w-])(?:test|tests|function|script|query|code|regex|migration|hook|gate|"
+                        r"parser|class|module|endpoint|api|sql|schema|workflow|ticket|pr|diff|commit|"
+                        r"config|cron|job|bug|fix|file|files)(?![\w-])")
+# a write verb, up to 8 words, then a thing written; or reply/respond/answer straight to a person; or his
+# own phrases for asking for his voice
+# a bare iteration verb, and "what should I write", name no surface; a code noun in the 3 words after
+# them means the ask is about code ("rewrite this test"; PR #729 review, #976 round 3)
+_ASK = r"(?<![\w-])what\s+(?:should|do|would)\s+(?:i|we)\s+(?:write|say|send|post|reply)(?![\w-])"
+_BARE = r"(?<![\w-])(?:rewrite|redraft|rephrase|ghostwrite|polish|edit)(?![\w-])"
+INTENT_PATTERNS = [
+    _VERB + r"\W+(?:[\w'-]+\W+){0,8}?" + _TARGET,
+    r"(?<![\w-])(?:reply|respond|answer)(?![\w-])\s+(?:to|for)\s+\w+",
+    r"(?<![\w-])cold\s+email(?![\w-])", r"(?<![\w-])sales\s+letter(?![\w-])",
+    r"(?<![\w-])negotiat\w*(?![\w-])",
+    r"(?<![\w-])(?:in|with|using)\s+my\s+voice(?![\w-])", r"(?<![\w-])sounds?\s+like\s+me(?![\w-])",
+    r"(?<![\w-])voice\s*-?\s*loop(?![\w-])",
+    # his own "what do I write" and iteration asks that name no surface (skeleton review, PR #976)
+    _ASK,
+    _BARE,
 ]
+_INTENT_RES = [re.compile(p) for p in INTENT_PATTERNS]
+# knowledge_supply.py derives its writing vocabulary from this name (owner, not a copy)
+WRITING_TRIGGER_PATTERNS = INTENT_PATTERNS
 
 VOICE_DNA_REL_PATH = "plugins/kipi-core/skills/founder-voice/references/voice-dna.md"
 WRITING_SAMPLES_REL_PATH = "plugins/kipi-core/skills/founder-voice/references/writing-samples.md"
@@ -70,12 +79,62 @@ EMPTY_TEMPLATE_MARKERS = ("(paste here)", "{{SETUP_NEEDED}}", "{{NAME}}")
 MIN_POPULATED_BYTES = 1500
 
 
-def looks_like_writing_request(text):
-    text_lower = text.lower()
-    for pattern in WRITING_TRIGGER_PATTERNS:
-        if re.search(pattern, text_lower):
+def _route_classifier():
+    """pipeline.route_classifier from the project's q-consult, or None when the instance has no lane.
+    A lane that is PRESENT but fails to load is named on stderr, not silently dropped (PR #725 review,
+    same lesson as the turn_classifier note below): the regex then runs alone."""
+    for root in (find_project_root(), CANONICAL_KIPI_SYSTEM):
+        if root and (Path(root) / "q-consult" / "pipeline" / "route_classifier.py").exists():
+            try:
+                sys.path.insert(0, str(Path(root) / "q-consult"))
+                from pipeline import route_classifier  # noqa: PLC0415
+                return route_classifier
+            except Exception as exc:  # noqa: BLE001 - advisory hook: fall back to the regex, out loud
+                sys.stderr.write(f"route_classifier unavailable, intent regex only: {exc!r}\n")
+                return None
+    return None
+
+
+_WINDOW_WORDS = 3
+
+
+def _code_in_window(text_lower, m):
+    """A code noun in the match or in the _WINDOW_WORDS words after it.
+    why (#976 round 3): reading the whole prompt dropped "polish this before I ship the fix". The
+    object of a bare verb sits right after it ("rewrite this test", "redraft the PR description"); a
+    code noun further on belongs to another clause. Six words still reached "fix" there, so three."""
+    after = " ".join(text_lower[m.end():].split()[:_WINDOW_WORDS])
+    return bool(_CODE_NOUN.search(m.group(0) + " " + after))
+
+
+def _regex_intent(text_lower):
+    for i, r in enumerate(_INTENT_RES):
+        for m in r.finditer(text_lower):
+            if i == 0 and _CODE_NOUN.search(m.group(0)):
+                continue  # "write a test for the linkedin post code": the thing written is code
+            if r.pattern in (_BARE, _ASK) and _code_in_window(text_lower, m):
+                continue  # "rewrite this test", "what should I write in the test docstring": about code
             return True
     return False
+
+
+_UNSET = object()
+
+
+def looks_like_writing_request(text, classifier=_UNSET):
+    """True for a request to write something for a person or channel. `classifier` is the route
+    classifier module (tests pass one, or None for an instance with no lane)."""
+    if _regex_intent(text.lower()):
+        return True
+    rc = _route_classifier() if classifier is _UNSET else classifier
+    if rc is None:
+        return False
+    try:
+        # unsupported is the classifier's own verdict for a real writing request with no generator
+        return rc.classify(text).status in ("route", "ambiguous", "unsupported")
+    except Exception as exc:  # noqa: BLE001
+        sys.stderr.write(f"route_classifier failed on this prompt, intent regex only: {exc!r}\n")
+        return False
 
 
 def find_project_root():
