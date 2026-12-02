@@ -73,7 +73,7 @@ def test_a_draft_section_is_linted_and_one_quoted_in_a_fence_is_not():
     assert gate.extract_lintable(QUOTING_REPLY) == ""
 
 
-OPT_IN = ("q-system", ".q-system", "config", "voice-scope-lint.json")
+OPT_IN = ("q-system", ".q-system", "data", "voice-scope-lint.json")
 
 
 @pytest.mark.parametrize("content, want", (
@@ -186,3 +186,46 @@ def test_edit_this_after_a_pasted_post_is_a_writing_ask(prompt, want):
     # test_turn_classifier.py::test_a_pasted_post_gets_the_voice_payload was green on main and red on
     # #976: the old list matched "edit", the bare-verb list did not
     assert loader.looks_like_writing_request(prompt, classifier=None) is want, prompt
+
+
+@pytest.mark.parametrize("prompt", ("edit the docstring in the parser so it matches", "edit CLAUDE.md to add the new rule",
+                                    "edit settings.json and add the hook", "edit line 42 of the loader",
+                                    "edit it so the import is at the top", "edit the readme",
+                                    "please edit the assertion in that spec"))
+def test_edit_is_not_a_bare_trigger(prompt):
+    # #976 round 4: "edit" as a bare verb flipped 10 of 10 engineering prompts to inject; only a
+    # closing "edit this" under pasted text is an ask about words
+    assert not loader.looks_like_writing_request(prompt, classifier=None), prompt
+
+
+@pytest.mark.parametrize("prompt", ("what should I write to the PR author about this", "what should I say to the job candidate",
+                                    "what should I post about the bug bounty we paid",
+                                    "what should I send the client about the fix we shipped",
+                                    "what should I reply to the commit author"))
+def test_what_should_i_write_to_a_person_is_kept_when_a_code_word_names_who_or_what(prompt):
+    # #976 round 4: the code-noun skip on this pattern dropped 3 of 5 person-directed asks; it now skips
+    # only "what should I write IN <code thing>"
+    assert loader.looks_like_writing_request(prompt, classifier=None), prompt
+
+
+def test_knowledge_supply_uses_the_guarded_intent_not_the_raw_patterns():
+    # #976 round 4: knowledge_supply ran INTENT_PATTERNS raw, so the code-noun window never applied there
+    import importlib.util as _u
+    spec = _u.spec_from_file_location("ks_followup", SCRIPTS / "knowledge_supply.py")
+    ks = _u.module_from_spec(spec)
+    spec.loader.exec_module(ks)
+    import datetime as _dt
+    acme = [{"name": "acme"}]
+    assert ks.classify("rewrite the migration script for acme", acme, [], _dt.date(2026, 12, 2))[0] == "entity_lookup"
+    assert ks.classify("polish the acme config file", acme, [], _dt.date(2026, 12, 2))[0] == "entity_lookup"
+    assert ks.classify("draft a linkedin post about acme", acme, [], _dt.date(2026, 12, 2))[0] == "writing"
+
+
+def test_the_skeleton_itself_ships_no_opt_in_file():
+    # #976 round 4: "the skeleton ships no such file" was a docstring claim; committing it here would
+    # narrow every instance the sync reaches. Runs only in kipi-system (kipi-update.sh marks it); an
+    # instance that opted in carries the file on purpose.
+    root = gate.INSTANCE_ROOT
+    if not (root / "kipi-update.sh").exists():
+        pytest.skip("not the kipi-system skeleton")
+    assert not root.joinpath(*gate.VOICE_SCOPE_LINT_OPT_IN).exists()
