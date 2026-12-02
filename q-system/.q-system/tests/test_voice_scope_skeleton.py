@@ -73,7 +73,7 @@ def test_a_draft_section_is_linted_and_one_quoted_in_a_fence_is_not():
     assert gate.extract_lintable(QUOTING_REPLY) == ""
 
 
-OPT_IN = ("q-system", ".q-system", "config", "voice-scope-lint.json")
+OPT_IN = ("q-system", ".q-system", "data", "voice-scope-lint.json")
 
 
 @pytest.mark.parametrize("content, want", (

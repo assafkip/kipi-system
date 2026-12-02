@@ -370,18 +370,19 @@ def extract_publishable(text):
 _DRAFT_SECTION_RE = re.compile(r"(?ms)^=== DRAFT ===[ \t]*\n(.*?)(?=^=== [A-Z][A-Z ]+ ===|\Z)")
 
 
-VOICE_SCOPE_LINT_OPT_IN = ("q-system", ".q-system", "config", "voice-scope-lint.json")
+VOICE_SCOPE_LINT_OPT_IN = ("q-system", ".q-system", "data", "voice-scope-lint.json")
 
 
 def voice_scope_active():
-    """True only where this instance carries q-system/.q-system/config/voice-scope-lint.json with
+    """True only where this instance carries q-system/.q-system/data/voice-scope-lint.json with
     {"narrow": true}. Absent, unreadable, corrupt, non-UTF-8 or any other value: False, the old
     whole-message lint (ASK-6173, RULE-2026-12-01-VSCOPE).
     why: the narrowing is safe only where an exit gate stands behind this lint, so a SENT inline draft
     still meets a voice check. Three probes tried to infer that from other components' config (the
     registry path, a hardcoded checkout, settings.json text) and each misread a login or instance it
     never saw: #976 round 3, the bot logins under CLAUDE_CONFIG_DIR. The instance now declares it.
-    The skeleton ships no such file. RCA: q-system/output/rca/rca-stop-gate-narrowing-predicate-2026-12-02.md
+    The skeleton ships no such file. data/, not config/: the skeleton sync excludes data/ (an
+    instance-owned subtree), like authorship-reporter.path and voice-channels.json (PR #730 review). RCA: q-system/output/rca/rca-stop-gate-narrowing-predicate-2026-12-02.md
     in consulting."""
     try:
         data = json.loads(INSTANCE_ROOT.joinpath(*VOICE_SCOPE_LINT_OPT_IN).read_bytes().decode("utf-8"))
