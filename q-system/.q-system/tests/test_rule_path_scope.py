@@ -213,6 +213,26 @@ def _paths(name):
     return frontmatter_lists((RULES / name).read_text()).get("paths", [])
 
 
+# PR #979 review minor 1: SCOPED restates the rule's own globs, so a scope that matched no
+# voice file stayed green. These are real tracked files the rule describes; each must exist
+# AND load the rule, judged by the engine's matcher.
+VSCOPE_GOVERNS = ("q-system/.q-system/scripts/voice-stop-gate.py",
+                  "q-system/.q-system/scripts/voice-dna-loader.py",
+                  "plugins/kipi-core/skills/founder-voice/SKILL.md")
+
+
+def _vscope_misses(scope):
+    return [p for p in VSCOPE_GOVERNS if not (REPO / p).is_file() or not ENGINE.scope_matches(scope, p)]
+
+
+def test_the_voice_scope_rule_loads_on_the_files_it_describes():
+    assert _vscope_misses(_paths("voice-scope.md")) == []
+
+
+def test_the_voice_scope_witness_can_fail():
+    assert _vscope_misses(["q-system/.q-system/data/voice-*", "**/voice_scope*"])
+
+
 def test_witnesses_hold_against_the_live_rules():
     data = json.loads(WITNESSES.read_text())
     assert data["rules"], "no witnesses"
