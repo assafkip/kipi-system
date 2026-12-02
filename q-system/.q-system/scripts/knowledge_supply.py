@@ -250,6 +250,20 @@ def writing_patterns() -> list[re.Pattern]:
     return [re.compile(p, re.IGNORECASE) for p in (pats or WRITING_FALLBACK)]
 
 
+def writing_intent(prompt: str) -> bool:
+    """The loader's guarded intent (regex_intent) when it loads, else the raw patterns.
+    why (#976 round 4): the raw patterns carry no code-noun guard, so "rewrite the migration script for
+    acme" was classed as writing here while the loader itself stayed quiet on it."""
+    loader = Path(__file__).resolve().parent / "voice-dna-loader.py"
+    try:
+        spec = importlib.util.spec_from_file_location("voice_dna_loader_intent", loader)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return bool(mod.regex_intent(prompt))
+    except Exception:  # noqa: BLE001 - an older loader without regex_intent: the raw patterns
+        return any(p.search(prompt) for p in writing_patterns())
+
+
 # ------------------------------------------------------------------ discovery
 
 def find_qroot(root: Path) -> Path | None:
@@ -646,7 +660,7 @@ def classify(prompt: str, entities: list[dict], capability_hits: list, now: dt.d
             return "temporal_event", window_for(m.group(1).casefold(), now)
         if PROMISE_RE.search(prompt):
             return "commitment", None
-        if any(p.search(prompt) for p in writing_patterns()):
+        if writing_intent(prompt):
             return "writing", None
         return "entity_lookup", None
     if capability_hits:

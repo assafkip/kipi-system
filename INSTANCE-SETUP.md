@@ -145,6 +145,10 @@ Research mode (`/research <topic>`) is included in kipi-core. No extra install n
 
 The "Entrepreneur OS" output style is set by default in `settings-template.json` and enforces voice rules on all responses.
 
+### Voice Stop gate scope (opt-in)
+
+By default the voice Stop gate lints a whole reply that has publish framing. An instance with an exit gate behind it (a voice check at the send) can narrow that to set-off drafts only, so replies to the founder are not held. Opt in with `q-system/.q-system/data/voice-scope-lint.json` containing `{"narrow": true}`. Any other content, or no file, keeps the default. `data/` is instance-owned, so the skeleton sync leaves it alone. The skeleton never ships this file (`test_voice_scope_skeleton.py::test_the_skeleton_itself_ships_no_opt_in_file`).
+
 ---
 
 ## Directory Structure

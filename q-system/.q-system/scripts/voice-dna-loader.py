@@ -55,7 +55,10 @@ _CODE_NOUN = re.compile(r"(?<![\w-])(?:test|tests|function|script|query|code|reg
 # a bare iteration verb, and "what should I write", name no surface; a code noun in the 3 words after
 # them means the ask is about code ("rewrite this test"; PR #729 review, #976 round 3)
 _ASK = r"(?<![\w-])what\s+(?:should|do|would)\s+(?:i|we)\s+(?:write|say|send|post|reply)(?![\w-])"
-_BARE = r"(?<![\w-])(?:rewrite|redraft|rephrase|ghostwrite|polish|edit)(?![\w-])"
+_BARE = r"(?<![\w-])(?:rewrite|redraft|rephrase|ghostwrite|polish)(?![\w-])"
+# "edit this" closing a prompt is about the pasted text above it; a bare "edit" anywhere else is
+# mostly about code ("edit line 42"), so it is not a bare trigger (#976 round 4: 10 of 10 injected)
+_EDIT_THIS = r"(?<![\w-])edit\s+(?:this|it|that)\W*$"
 INTENT_PATTERNS = [
     _VERB + r"\W+(?:[\w'-]+\W+){0,8}?" + _TARGET,
     r"(?<![\w-])(?:reply|respond|answer)(?![\w-])\s+(?:to|for)\s+\w+",
@@ -66,6 +69,7 @@ INTENT_PATTERNS = [
     # his own "what do I write" and iteration asks that name no surface (skeleton review, PR #976)
     _ASK,
     _BARE,
+    _EDIT_THIS,
 ]
 _INTENT_RES = [re.compile(p) for p in INTENT_PATTERNS]
 # knowledge_supply.py derives its writing vocabulary from this name (owner, not a copy)
@@ -107,13 +111,22 @@ def _code_in_window(text_lower, m):
     return bool(_CODE_NOUN.search(m.group(0) + " " + after))
 
 
+def regex_intent(text):
+    """The intent regex with its code-noun guards, for other consumers (knowledge_supply.classify).
+    why (#976 round 4): knowledge_supply ran INTENT_PATTERNS raw, so the code-noun skips never reached it."""
+    return _regex_intent(text.lower())
+
+
 def _regex_intent(text_lower):
     for i, r in enumerate(_INTENT_RES):
         for m in r.finditer(text_lower):
             if i == 0 and _CODE_NOUN.search(m.group(0)):
                 continue  # "write a test for the linkedin post code": the thing written is code
-            if r.pattern in (_BARE, _ASK) and _code_in_window(text_lower, m):
-                continue  # "rewrite this test", "what should I write in the test docstring": about code
+            if r.pattern == _BARE and _code_in_window(text_lower, m):
+                continue  # "rewrite this test": a bare verb about code
+            if r.pattern == _ASK and re.match(r"\s+(?:in|inside|into)\s", text_lower[m.end():]) \
+                    and _code_in_window(text_lower, m):
+                continue  # "what should I write in the test docstring"; "... to the PR author" is a person
             return True
     return False
 
