@@ -73,6 +73,14 @@ SCOPED = {
         "RULE-2026-11-30-SCOPE-SYCO",
         {"q-system/.q-system/agent-pipeline/**", "q-system/canonical/decisions.md"},
     ),
+    # ASK-6173 step 7: scoped, not always-on, because the always-on budget was already over
+    # its baseline and the founder-voice skill description carries the definition every
+    # session. The subject: the voice gates, the opt-in file, the skill, any scope registry.
+    "voice-scope.md": (
+        "RULE-2026-12-01-VSCOPE",
+        {"q-system/.q-system/scripts/voice-*.py", "q-system/.q-system/data/voice-*",
+         "plugins/kipi-core/skills/founder-voice/**", "**/voice-scope*", "**/voice_scope*"},
+    ),
 }
 
 _FRONTMATTER = re.compile(r"\A---\n(.*?)\n---(?:\n|\Z)", re.S)
