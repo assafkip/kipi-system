@@ -1956,7 +1956,13 @@ for source in sys.stdin.buffer.read().split(b"\0"):
     target = os.fsencode(prefix) + b"/" + relative
     sys.stdout.buffer.write(target + b"\0")
 ' "$managed_prefix" "${INSTANCE_OWNED_SUBTREES[@]}" |
-    git -C "$target" add --pathspec-from-file=- --pathspec-file-nul
+    # -f: the skeleton tracks files an instance may gitignore (#951 shipped
+    # run_type_baseline *.jsonl fixtures; every instance ignores *.jsonl), and a
+    # plain add exits 1 on them, which abandoned all 14 instances (ASK-6192).
+    # The force is safe ONLY because every pathspec here is one exact file from
+    # the skeleton ls-tree; --literal-pathspecs keeps a name with * or ? from
+    # globbing onto instance-only ignored files.
+    git --literal-pathspecs -C "$target" add -f --pathspec-from-file=- --pathspec-file-nul
 }
 
 # Staging is not atomic: `git add -u` then a second add that can fail leaves the
