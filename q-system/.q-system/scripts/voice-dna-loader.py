@@ -52,6 +52,9 @@ _CODE_NOUN = re.compile(r"(?<![\w-])(?:test|tests|function|script|query|code|reg
                         r"config|cron|job|bug|fix)(?![\w-])")
 # a write verb, up to 8 words, then a thing written; or reply/respond/answer straight to a person; or his
 # own phrases for asking for his voice
+# a bare iteration verb names no surface; a code noun ANYWHERE in the prompt means it is about code
+# ("rewrite this test"), so the guard reads the whole prompt for this one (PR #729 review)
+_BARE = r"(?<![\w-])(?:rewrite|redraft|rephrase|ghostwrite|polish)(?![\w-])"
 INTENT_PATTERNS = [
     _VERB + r"\W+(?:[\w'-]+\W+){0,8}?" + _TARGET,
     r"(?<![\w-])(?:reply|respond|answer)(?![\w-])\s+(?:to|for)\s+\w+",
@@ -61,7 +64,7 @@ INTENT_PATTERNS = [
     r"(?<![\w-])voice\s*-?\s*loop(?![\w-])",
     # his own "what do I write" and iteration asks that name no surface (skeleton review, PR #976)
     r"(?<![\w-])what\s+(?:should|do|would)\s+(?:i|we)\s+(?:write|say|send|post|reply)(?![\w-])",
-    r"(?<![\w-])(?:rewrite|redraft|rephrase|ghostwrite|polish)(?![\w-])",
+    _BARE,
 ]
 _INTENT_RES = [re.compile(p) for p in INTENT_PATTERNS]
 # knowledge_supply.py derives its writing vocabulary from this name (owner, not a copy)
@@ -96,6 +99,8 @@ def _regex_intent(text_lower):
         for m in r.finditer(text_lower):
             if i == 0 and _CODE_NOUN.search(m.group(0)):
                 continue  # "write a test for the linkedin post code": the thing written is code
+            if r.pattern == _BARE and _CODE_NOUN.search(text_lower):
+                continue  # "rewrite this test": a bare verb about code
             return True
     return False
 

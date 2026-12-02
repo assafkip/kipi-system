@@ -73,16 +73,24 @@ def test_a_draft_section_is_linted_and_one_quoted_in_a_fence_is_not():
     assert gate.extract_lintable(QUOTING_REPLY) == ""
 
 
-def test_the_narrowing_applies_only_where_the_voice_scope_registry_exists(monkeypatch, tmp_path):
+def _settings(root, text):
+    (root / ".claude").mkdir(parents=True, exist_ok=True)
+    (root / ".claude" / "settings.json").write_text(text)
+
+
+def test_the_narrowing_applies_only_where_an_exit_gate_stands_behind_the_lint(monkeypatch, tmp_path):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setattr(pathlib.Path, "home", classmethod(lambda cls: home))
     monkeypatch.setattr(gate, "INSTANCE_ROOT", tmp_path / "instance")
-    assert gate.voice_scope_active() is False      # another founder's instance: the old whole-message lint
-    reg = tmp_path / "instance" / "q-consult" / "config"
-    reg.mkdir(parents=True)
-    (reg / "voice-scope.json").write_text("{}")
-    assert gate.voice_scope_active() is True       # this instance carries the registry
+    assert gate.voice_scope_active() is False          # another founder's instance: whole-message lint
+    _settings(tmp_path / "instance", '{"hooks": {"Stop": ["voice-stop-gate.py"]}}')
+    assert gate.voice_scope_active() is False          # the Stop gate alone is not an exit gate
+    _settings(home, '{"hooks": {"PreToolUse": ["python3 outbound_gate.py"]}}')
+    assert gate.voice_scope_active() is True           # a user-level exit gate stands behind it
+    _settings(home, "{}")
+    _settings(tmp_path / "instance", '{"hooks": {"PreToolUse": ["python3 automation/chrome_exit_gate.py"]}}')
+    assert gate.voice_scope_active() is True           # or the instance's own
 
 
 def _main(monkeypatch, tmp_path, reply, active, calls):
@@ -122,3 +130,9 @@ def test_main_never_lints_an_analysis_reply_where_the_registry_exists(monkeypatc
 @pytest.mark.parametrize("prompt", ("what should I write to him", "rewrite this", "polish this version"))
 def test_the_loader_keeps_his_own_iteration_asks(prompt):
     assert loader.looks_like_writing_request(prompt, classifier=None)
+
+
+@pytest.mark.parametrize("prompt", ("rewrite this test", "polish the regex", "redraft the migration"))
+def test_a_bare_iteration_verb_about_code_injects_nothing(prompt):
+    # review of #729: the bare verbs skipped the code guard and flipped engineering prompts to inject
+    assert not loader.looks_like_writing_request(prompt, classifier=None)

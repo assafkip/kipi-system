@@ -371,12 +371,21 @@ _DRAFT_SECTION_RE = re.compile(r"(?ms)^=== DRAFT ===[ \t]*\n(.*?)(?=^=== [A-Z][A
 
 
 def voice_scope_active():
-    """True where the voice-scope registry (q-consult/config/voice-scope.json) exists: this instance
-    or the consulting checkout on this machine. Only there is the lint narrowed (ASK-6173 step 4).
-    why (skeleton review, PR #976): in another founder's instance there are no exit gates, and this Stop
-    gate is the ONLY voice check an inline draft gets, so narrowing it there would drop that check."""
-    rel = Path("q-consult") / "config" / "voice-scope.json"
-    return (INSTANCE_ROOT / rel).exists() or (Path.home() / "projects" / "consulting" / rel).exists()
+    """True where an exit gate stands behind this lint: the instance's own settings or the user-level
+    settings register outbound_gate.py or chrome_exit_gate.py (ASK-6173 step 4).
+    why (skeleton review, PR #976; consulting review, PR #729): the narrowing is safe only because an
+    inline draft that is SENT still meets an exit gate. In another founder's instance there is none, and
+    this Stop gate is the only voice check an inline draft gets, so there it keeps the whole-message read.
+    A registry-file probe was wrong twice: the file exists in one repo only, and a hardcoded checkout
+    path turned the narrowing on in instances with nothing behind them."""
+    for settings in (INSTANCE_ROOT / ".claude" / "settings.json", Path.home() / ".claude" / "settings.json"):
+        try:
+            text = settings.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        if "outbound_gate.py" in text or "chrome_exit_gate.py" in text:
+            return True
+    return False
 
 
 def extract_lintable(text):
@@ -393,7 +402,7 @@ def extract_lintable(text):
 
     `extract_publishable` above is NOT changed: the gtm chat gates (reddit, assaf) and the route path
     import it, and the whole-message fallback is what lets their persona lint and semantic judge see an
-    inline draft (PR #724 review, majors 1 and 2). main() calls this one only where voice_scope_active()."""
+    inline draft (PR #724 review, majors 1 and 2). main() calls this one only where voice_scope_active() (an exit gate stands behind the lint)."""
     unfenced = _FENCE_RE.sub("", text)
     segments = [m.strip() for m in _DRAFT_SECTION_RE.findall(unfenced)]
     if _PUBLISH_MARKER_RE.search(text):
