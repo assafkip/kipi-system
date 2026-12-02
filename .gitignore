@@ -63,10 +63,9 @@ q-system/output/marketing/linkedin/*
 # free-text, safe for a public repo.
 !.prd-os/receipts.jsonl
 # Trimmed copies of two real transcripts: the known-answer and negative controls for
-# run_type_baseline.py (ASK-6015). Ignored by the blanket rule they never reached CI,
-# so the test would pass locally and fail on a fresh clone. Content trimmed to 200
-# chars, account and org ids zeroed.
-!q-system/.q-system/tests/fixtures/run_type_baseline/**/*.jsonl
+# run_type_baseline.py (ASK-6015). They are tracked as *.jsonl.fixture, not *.jsonl: the blanket
+# rule above ignores .jsonl, and instances refuse a tracked .jsonl at commit (ASK-6192 round 2).
+# The test copies them to .jsonl in a temp folder. Content trimmed to 200 chars, ids zeroed.
 # ASK-3829: each close now writes its receipt as one new file here, because
 # GitHub ignores merge=union and parallel closes conflicted on receipts.jsonl.
 # Tracked for the same reason the ledger is. lefthook admits these names only,

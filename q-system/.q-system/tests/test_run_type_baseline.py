@@ -24,7 +24,28 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
 import run_type_baseline as b  # noqa: E402
 
-FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "run_type_baseline")
+_FIX_SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "run_type_baseline")
+
+
+def _materialize(src):
+    """Copy the fixtures to a temp folder, naming each `*.jsonl.fixture` back to `*.jsonl`. why (ASK-6192
+    round 2): instances ignore *.jsonl and refuse it at commit, so the skeleton tracks them under another
+    name. The producer's code reads .jsonl, so the tests give it that."""
+    import atexit
+    import shutil
+    import tempfile
+    dst = tempfile.mkdtemp(prefix="run-type-baseline-")
+    atexit.register(shutil.rmtree, dst, ignore_errors=True)
+    for dirpath, _dirs, files in os.walk(src):
+        for name in files:
+            out = os.path.join(dst, os.path.relpath(dirpath, src))
+            os.makedirs(out, exist_ok=True)
+            shutil.copy(os.path.join(dirpath, name),
+                        os.path.join(out, name[:-len(".fixture")] if name.endswith(".jsonl.fixture") else name))
+    return dst
+
+
+FIX = _materialize(_FIX_SRC)
 INTERACTIVE = os.path.join(FIX, "-Users-assafkipnis-projects-kipi-system", "c211af47-188f-44d5-a312-8c975b99ab6e.jsonl")
 SYNTHETIC = os.path.join(FIX, "-Users-assafkipnis-synthetic-only", "aaaa0000-synthetic-only.jsonl")
 
@@ -201,3 +222,16 @@ def test_claude_desktop_entrypoint_is_interactive(tmp_path):
             r["entrypoint"] = "claude-desktop"
     open(f, "w").write("".join(json.dumps(r) + "\n" for r in recs))
     assert b.build_row(f, root)["class"] == "interactive"
+
+
+def test_no_tracked_fixture_ends_in_jsonl():
+    """ASK-6192 round 2. Instances ignore *.jsonl and their pre-commit blocked-paths check refuses it, so a
+    tracked .jsonl fixture makes every fleet sync fail at the commit step (consulting, 4 Points, ktlyst and
+    the lawyer repo, 2026-12-02: 'BLOCK: these paths should not be committed'). Fixtures ship as
+    .jsonl.fixture and the tests copy them to .jsonl in a temp folder."""
+    import subprocess
+    root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+    tracked = subprocess.run(["git", "-C", root, "ls-files", "q-system/.q-system/tests/fixtures"],
+                             capture_output=True, text=True, timeout=30).stdout.split()
+    assert tracked, "control: the fixtures folder must list files, or this test proves nothing"
+    assert [t for t in tracked if t.endswith(".jsonl")] == []
