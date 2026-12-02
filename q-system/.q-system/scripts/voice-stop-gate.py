@@ -370,6 +370,15 @@ def extract_publishable(text):
 _DRAFT_SECTION_RE = re.compile(r"(?ms)^=== DRAFT ===[ \t]*\n(.*?)(?=^=== [A-Z][A-Z ]+ ===|\Z)")
 
 
+def voice_scope_active():
+    """True where the voice-scope registry (q-consult/config/voice-scope.json) exists: this instance
+    or the consulting checkout on this machine. Only there is the lint narrowed (ASK-6173 step 4).
+    why (skeleton review, PR #976): in another founder's instance there are no exit gates, and this Stop
+    gate is the ONLY voice check an inline draft gets, so narrowing it there would drop that check."""
+    rel = Path("q-consult") / "config" / "voice-scope.json"
+    return (INSTANCE_ROOT / rel).exists() or (Path.home() / "projects" / "consulting" / rel).exists()
+
+
 def extract_lintable(text):
     """The draft content the voice LINT reads, or '' when the message is a reply to the founder.
 
@@ -384,13 +393,11 @@ def extract_lintable(text):
 
     `extract_publishable` above is NOT changed: the gtm chat gates (reddit, assaf) and the route path
     import it, and the whole-message fallback is what lets their persona lint and semantic judge see an
-    inline draft (PR #724 review, majors 1 and 2). Only main()'s lint path calls this one."""
+    inline draft (PR #724 review, majors 1 and 2). main() calls this one only where voice_scope_active()."""
     unfenced = _FENCE_RE.sub("", text)
     segments = [m.strip() for m in _DRAFT_SECTION_RE.findall(unfenced)]
     if _PUBLISH_MARKER_RE.search(text):
-        segments += [body for info, body in _FENCE_RE.findall(text)
-                     if info.strip().lower() in _PROSE_FENCE_LANGS]
-        segments += _QUOTE_RE.findall(text)
+        segments.append(extract_setoff_draft(text))
     return "\n\n".join(s.strip() for s in segments if s.strip())
 
 
@@ -1198,8 +1205,8 @@ def main():
     # Gate only real drafts; a conversational reply to the founder is not voice-checked.
     # ASK-6173 step 4: the LINT reads only set-off drafts. The route-receipt decision below keeps the
     # loose reading, so a routed turn whose draft is inline is still held (PR #724 review, major 2).
-    draft = extract_lintable(text)
     loose = extract_publishable(text)
+    draft = extract_lintable(text) if voice_scope_active() else loose
     if len(draft.encode("utf-8")) < MIN_TEXT_BYTES:
         # NOT a bare `finish_ok()`, and the difference is the founder's actual
         # workflow. He types "write me a post"; the assistant answers with the

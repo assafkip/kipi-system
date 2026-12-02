@@ -57,3 +57,68 @@ def test_the_loader_injects_on_writing_intent(prompt):
                                     "write a test for the linkedin post ranking code"))
 def test_the_loader_injects_nothing_on_a_prompt_that_only_shares_a_word(prompt):
     assert not loader.looks_like_writing_request(prompt, classifier=None)
+
+
+SECTION = ("Result from the lane.\n\n=== DRAFT ===\nThe audit found the gate green and the test "
+           "never ran. Nobody owned the handoff.\n=== ROUTE RECEIPT ===\n{}\n")
+QUOTING_REPLY = ("The lane printed this:\n```\n=== DRAFT ===\nMost teams drown their analysts in dashboards "
+                 "and call it visibility. The dashboard is not the decision.\n```\n\nSo the section marker "
+                 "is what the regex keys on. Nothing above went to anyone.\nI will post the numbers on the "
+                 "issue and then stop for the night.\n")
+
+
+def test_a_draft_section_is_linted_and_one_quoted_in_a_fence_is_not():
+    # the === DRAFT === branch is the only genuinely new extraction; deleting it must turn this red
+    assert "audit found the gate green" in gate.extract_lintable(SECTION)
+    assert gate.extract_lintable(QUOTING_REPLY) == ""
+
+
+def test_the_narrowing_applies_only_where_the_voice_scope_registry_exists(monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(pathlib.Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(gate, "INSTANCE_ROOT", tmp_path / "instance")
+    assert gate.voice_scope_active() is False      # another founder's instance: the old whole-message lint
+    reg = tmp_path / "instance" / "q-consult" / "config"
+    reg.mkdir(parents=True)
+    (reg / "voice-scope.json").write_text("{}")
+    assert gate.voice_scope_active() is True       # this instance carries the registry
+
+
+def _main(monkeypatch, tmp_path, reply, active, calls):
+    import io
+    import json
+    path = tmp_path / "t.jsonl"
+
+    def rec(text, role):
+        return {"type": role, "isSidechain": False, "userType": "external",
+                "message": {"role": role, "content": [{"type": "text", "text": text}]}}
+    path.write_text("\n".join(json.dumps(r) for r in (rec("what did the replay find", "user"),
+                                                       rec(reply, "assistant"))), encoding="utf-8")
+    monkeypatch.setattr(gate, "INSTANCE_ROOT", tmp_path)
+    monkeypatch.setattr(gate, "voice_scope_active", lambda: active)
+    monkeypatch.setattr(gate, "run_check", lambda *a, **k: (calls.append("lint") or (2, "voice violations")))
+    monkeypatch.setattr(gate, "request_is_current", lambda *_: True)
+    monkeypatch.setattr("sys.argv", ["voice-stop-gate.py"])
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"transcript_path": str(path)})))
+    monkeypatch.setattr("sys.stderr", io.StringIO())
+    with pytest.raises(SystemExit) as exit_info:
+        gate.main()
+    return exit_info.value.code
+
+
+def test_main_lints_an_inline_draft_where_the_registry_is_absent_and_not_where_it_exists(monkeypatch, tmp_path):
+    calls = []
+    assert _main(monkeypatch, tmp_path, INLINE, False, calls) == 2 and calls   # the skeleton default: held
+    calls = []
+    assert _main(monkeypatch, tmp_path, INLINE, True, calls) == 0 and not calls  # this machine: exit gates apply
+
+
+def test_main_never_lints_an_analysis_reply_where_the_registry_exists(monkeypatch, tmp_path):
+    calls = []
+    assert _main(monkeypatch, tmp_path, ANALYSIS, True, calls) == 0 and not calls
+
+
+@pytest.mark.parametrize("prompt", ("what should I write to him", "rewrite this", "polish this version"))
+def test_the_loader_keeps_his_own_iteration_asks(prompt):
+    assert loader.looks_like_writing_request(prompt, classifier=None)

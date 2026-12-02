@@ -59,6 +59,9 @@ INTENT_PATTERNS = [
     r"(?<![\w-])negotiat\w*(?![\w-])",
     r"(?<![\w-])(?:in|with|using)\s+my\s+voice(?![\w-])", r"(?<![\w-])sounds?\s+like\s+me(?![\w-])",
     r"(?<![\w-])voice\s*-?\s*loop(?![\w-])",
+    # his own "what do I write" and iteration asks that name no surface (skeleton review, PR #976)
+    r"(?<![\w-])what\s+(?:should|do|would)\s+(?:i|we)\s+(?:write|say|send|post|reply)(?![\w-])",
+    r"(?<![\w-])(?:rewrite|redraft|rephrase|ghostwrite|polish)(?![\w-])",
 ]
 _INTENT_RES = [re.compile(p) for p in INTENT_PATTERNS]
 # knowledge_supply.py derives its writing vocabulary from this name (owner, not a copy)
