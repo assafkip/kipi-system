@@ -230,7 +230,12 @@ def test_the_voice_scope_rule_loads_on_the_files_it_describes():
 
 
 def test_the_voice_scope_witness_can_fail():
-    assert _vscope_misses(["q-system/.q-system/data/voice-*", "**/voice_scope*"])
+    # Judged on the matcher alone, with the files present, so the control cannot pass
+    # because a file went missing (PR #979 round 2 nit).
+    assert all((REPO / p).is_file() for p in VSCOPE_GOVERNS)
+    narrow = ["q-system/.q-system/data/voice-*", "**/voice_scope*"]
+    assert not any(ENGINE.scope_matches(narrow, p) for p in VSCOPE_GOVERNS)
+    assert _vscope_misses(narrow) == list(VSCOPE_GOVERNS)
 
 
 def test_witnesses_hold_against_the_live_rules():
