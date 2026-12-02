@@ -143,7 +143,7 @@ Available plugins:
 
 Research mode (`/research <topic>`) is included in kipi-core. No extra install needed.
 
-The "Entrepreneur OS" output style is set by default in `settings-template.json` and enforces voice rules on all responses.
+The "AUDHD" output style is set by default in `settings-template.json` (`"outputStyle": "AUDHD"`).
 
 ### Voice Stop gate scope (opt-in)
 
