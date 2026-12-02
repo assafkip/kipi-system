@@ -370,22 +370,24 @@ def extract_publishable(text):
 _DRAFT_SECTION_RE = re.compile(r"(?ms)^=== DRAFT ===[ \t]*\n(.*?)(?=^=== [A-Z][A-Z ]+ ===|\Z)")
 
 
+VOICE_SCOPE_LINT_OPT_IN = ("q-system", ".q-system", "config", "voice-scope-lint.json")
+
+
 def voice_scope_active():
-    """True where an exit gate stands behind this lint: the instance's own settings or the user-level
-    settings register outbound_gate.py or chrome_exit_gate.py (ASK-6173 step 4).
-    why (skeleton review, PR #976; consulting review, PR #729): the narrowing is safe only because an
-    inline draft that is SENT still meets an exit gate. In another founder's instance there is none, and
-    this Stop gate is the only voice check an inline draft gets, so there it keeps the whole-message read.
-    A registry-file probe was wrong twice: the file exists in one repo only, and a hardcoded checkout
-    path turned the narrowing on in instances with nothing behind them."""
-    for settings in (INSTANCE_ROOT / ".claude" / "settings.json", Path.home() / ".claude" / "settings.json"):
-        try:
-            text = settings.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        if "outbound_gate.py" in text or "chrome_exit_gate.py" in text:
-            return True
-    return False
+    """True only where this instance carries q-system/.q-system/config/voice-scope-lint.json with
+    {"narrow": true}. Absent, unreadable, corrupt, non-UTF-8 or any other value: False, the old
+    whole-message lint (ASK-6173, RULE-2026-12-01-VSCOPE).
+    why: the narrowing is safe only where an exit gate stands behind this lint, so a SENT inline draft
+    still meets a voice check. Three probes tried to infer that from other components' config (the
+    registry path, a hardcoded checkout, settings.json text) and each misread a login or instance it
+    never saw: #976 round 3, the bot logins under CLAUDE_CONFIG_DIR. The instance now declares it.
+    The skeleton ships no such file. RCA: q-system/output/rca/rca-stop-gate-narrowing-predicate-2026-12-02.md
+    in consulting."""
+    try:
+        data = json.loads(INSTANCE_ROOT.joinpath(*VOICE_SCOPE_LINT_OPT_IN).read_bytes().decode("utf-8"))
+        return isinstance(data, dict) and data.get("narrow") is True
+    except Exception:  # noqa: BLE001 - any failure to read the declaration means not declared
+        return False
 
 
 def extract_lintable(text):

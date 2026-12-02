@@ -49,12 +49,13 @@ _TARGET = (r"(?<![\w-])(?:post|comment|reply|message|msg|email|e-mail|dm|note|th
 # what he is asking for is CODE, not words: the thing written sits between the verb and the surface
 _CODE_NOUN = re.compile(r"(?<![\w-])(?:test|tests|function|script|query|code|regex|migration|hook|gate|"
                         r"parser|class|module|endpoint|api|sql|schema|workflow|ticket|pr|diff|commit|"
-                        r"config|cron|job|bug|fix)(?![\w-])")
+                        r"config|cron|job|bug|fix|file|files)(?![\w-])")
 # a write verb, up to 8 words, then a thing written; or reply/respond/answer straight to a person; or his
 # own phrases for asking for his voice
-# a bare iteration verb names no surface; a code noun ANYWHERE in the prompt means it is about code
-# ("rewrite this test"), so the guard reads the whole prompt for this one (PR #729 review)
-_BARE = r"(?<![\w-])(?:rewrite|redraft|rephrase|ghostwrite|polish)(?![\w-])"
+# a bare iteration verb, and "what should I write", name no surface; a code noun in the 3 words after
+# them means the ask is about code ("rewrite this test"; PR #729 review, #976 round 3)
+_ASK = r"(?<![\w-])what\s+(?:should|do|would)\s+(?:i|we)\s+(?:write|say|send|post|reply)(?![\w-])"
+_BARE = r"(?<![\w-])(?:rewrite|redraft|rephrase|ghostwrite|polish|edit)(?![\w-])"
 INTENT_PATTERNS = [
     _VERB + r"\W+(?:[\w'-]+\W+){0,8}?" + _TARGET,
     r"(?<![\w-])(?:reply|respond|answer)(?![\w-])\s+(?:to|for)\s+\w+",
@@ -63,7 +64,7 @@ INTENT_PATTERNS = [
     r"(?<![\w-])(?:in|with|using)\s+my\s+voice(?![\w-])", r"(?<![\w-])sounds?\s+like\s+me(?![\w-])",
     r"(?<![\w-])voice\s*-?\s*loop(?![\w-])",
     # his own "what do I write" and iteration asks that name no surface (skeleton review, PR #976)
-    r"(?<![\w-])what\s+(?:should|do|would)\s+(?:i|we)\s+(?:write|say|send|post|reply)(?![\w-])",
+    _ASK,
     _BARE,
 ]
 _INTENT_RES = [re.compile(p) for p in INTENT_PATTERNS]
@@ -94,13 +95,25 @@ def _route_classifier():
     return None
 
 
+_WINDOW_WORDS = 3
+
+
+def _code_in_window(text_lower, m):
+    """A code noun in the match or in the _WINDOW_WORDS words after it.
+    why (#976 round 3): reading the whole prompt dropped "polish this before I ship the fix". The
+    object of a bare verb sits right after it ("rewrite this test", "redraft the PR description"); a
+    code noun further on belongs to another clause. Six words still reached "fix" there, so three."""
+    after = " ".join(text_lower[m.end():].split()[:_WINDOW_WORDS])
+    return bool(_CODE_NOUN.search(m.group(0) + " " + after))
+
+
 def _regex_intent(text_lower):
     for i, r in enumerate(_INTENT_RES):
         for m in r.finditer(text_lower):
             if i == 0 and _CODE_NOUN.search(m.group(0)):
                 continue  # "write a test for the linkedin post code": the thing written is code
-            if r.pattern == _BARE and _CODE_NOUN.search(text_lower):
-                continue  # "rewrite this test": a bare verb about code
+            if r.pattern in (_BARE, _ASK) and _code_in_window(text_lower, m):
+                continue  # "rewrite this test", "what should I write in the test docstring": about code
             return True
     return False
 

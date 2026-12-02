@@ -73,24 +73,47 @@ def test_a_draft_section_is_linted_and_one_quoted_in_a_fence_is_not():
     assert gate.extract_lintable(QUOTING_REPLY) == ""
 
 
-def _settings(root, text):
-    (root / ".claude").mkdir(parents=True, exist_ok=True)
-    (root / ".claude" / "settings.json").write_text(text)
+OPT_IN = ("q-system", ".q-system", "config", "voice-scope-lint.json")
 
 
-def test_the_narrowing_applies_only_where_an_exit_gate_stands_behind_the_lint(monkeypatch, tmp_path):
+@pytest.mark.parametrize("content, want", (
+    (None, False),                          # absent: any other instance keeps the whole-message lint
+    (b'{"narrow": true}', True),            # the instance declared that an exit gate stands behind it
+    (b'{"narrow": false}', False),
+    (b'{"narrow": "true"}', False),         # only the JSON literal true opts in
+    (b'[true]', False),                     # wrong shape
+    (b'{"narrow": tru', False),             # corrupt
+    (b'\xff\xfe{"narrow": true}', False),   # non-UTF-8 (review of #729: it used to raise out of main)
+))
+def test_the_narrowing_is_on_only_where_the_instance_opted_in(monkeypatch, tmp_path, content, want):
+    # RCA 2026-12-02 (rca-stop-gate-narrowing-predicate): three probes of other components' config each
+    # met a login or instance they misread; the instance now declares it, so there is a ground truth.
+    monkeypatch.setattr(gate, "INSTANCE_ROOT", tmp_path)
+    if content is not None:
+        f = tmp_path.joinpath(*OPT_IN)
+        f.parent.mkdir(parents=True)
+        f.write_bytes(content)
+    assert gate.voice_scope_active() is want
+
+
+def test_a_directory_where_the_opt_in_file_should_be_is_not_narrowed(monkeypatch, tmp_path):
+    monkeypatch.setattr(gate, "INSTANCE_ROOT", tmp_path)
+    tmp_path.joinpath(*OPT_IN).mkdir(parents=True)
+    assert gate.voice_scope_active() is False
+
+
+def test_settings_naming_an_exit_gate_do_not_turn_the_narrowing_on(monkeypatch, tmp_path):
+    # the old probe read settings.json; a settings file is not the declaration (#976 round 3: it ignored
+    # CLAUDE_CONFIG_DIR and turned the narrowing on under the bot logins)
     home = tmp_path / "home"
-    home.mkdir()
+    for root in (home, tmp_path):
+        (root / ".claude").mkdir(parents=True, exist_ok=True)
+        (root / ".claude" / "settings.json").write_text(
+            '{"hooks": {"PreToolUse": [{"hooks": [{"command": "python3 outbound_gate.py chrome_exit_gate.py"}]}]}}')
     monkeypatch.setattr(pathlib.Path, "home", classmethod(lambda cls: home))
-    monkeypatch.setattr(gate, "INSTANCE_ROOT", tmp_path / "instance")
-    assert gate.voice_scope_active() is False          # another founder's instance: whole-message lint
-    _settings(tmp_path / "instance", '{"hooks": {"Stop": ["voice-stop-gate.py"]}}')
-    assert gate.voice_scope_active() is False          # the Stop gate alone is not an exit gate
-    _settings(home, '{"hooks": {"PreToolUse": ["python3 outbound_gate.py"]}}')
-    assert gate.voice_scope_active() is True           # a user-level exit gate stands behind it
-    _settings(home, "{}")
-    _settings(tmp_path / "instance", '{"hooks": {"PreToolUse": ["python3 automation/chrome_exit_gate.py"]}}')
-    assert gate.voice_scope_active() is True           # or the instance's own
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / ".claude"))
+    monkeypatch.setattr(gate, "INSTANCE_ROOT", tmp_path)
+    assert gate.voice_scope_active() is False
 
 
 def _main(monkeypatch, tmp_path, reply, active, calls):
@@ -136,3 +159,30 @@ def test_the_loader_keeps_his_own_iteration_asks(prompt):
 def test_a_bare_iteration_verb_about_code_injects_nothing(prompt):
     # review of #729: the bare verbs skipped the code guard and flipped engineering prompts to inject
     assert not loader.looks_like_writing_request(prompt, classifier=None)
+
+
+@pytest.mark.parametrize("prompt", ("polish this before I ship the fix", "what should I say to him about the bug"))
+def test_a_code_noun_outside_the_verb_window_does_not_drop_a_writing_ask(prompt):
+    # #976 round 3: reading the whole prompt for a code noun dropped this ask. The object of a bare
+    # verb sits in the 3 words after it; a code noun further on belongs to another clause.
+    assert loader.looks_like_writing_request(prompt, classifier=None), prompt
+
+
+@pytest.mark.parametrize("prompt", ("rephrase the commit message", "redraft the PR description",
+                                    "polish the migration script before I run it",
+                                    "what should I write in the test docstring",
+                                    "what should we say in the hook refusal"))
+def test_a_code_noun_inside_the_verb_window_injects_nothing(prompt):
+    # the "what should I write" pattern skips on a code noun too (#976 round 3 brief)
+    assert not loader.looks_like_writing_request(prompt, classifier=None), prompt
+
+
+@pytest.mark.parametrize("prompt, want", (
+    ("We shipped the audit.\n\nNobody owned the handoff after the form submitted.\n\nedit this", True),
+    ("edit the regex so it anchors", False),
+    ("edit this file to add the import", False),
+))
+def test_edit_this_after_a_pasted_post_is_a_writing_ask(prompt, want):
+    # test_turn_classifier.py::test_a_pasted_post_gets_the_voice_payload was green on main and red on
+    # #976: the old list matched "edit", the bare-verb list did not
+    assert loader.looks_like_writing_request(prompt, classifier=None) is want, prompt
