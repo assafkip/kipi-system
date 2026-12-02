@@ -50,6 +50,20 @@ INTERACTIVE = os.path.join(FIX, "-Users-assafkipnis-projects-kipi-system", "c211
 SYNTHETIC = os.path.join(FIX, "-Users-assafkipnis-synthetic-only", "aaaa0000-synthetic-only.jsonl")
 
 
+def test_fixtures_are_tracked_under_the_fixture_suffix():
+    """why (ASK-6192 round 3): verify_select maps a changed data file to the tests that NAME its
+    exact basename. After the rename nothing named `*.jsonl.fixture`, so a change to one selected
+    no test and fell back to the whole suite, which has a test red on main. Naming the two files
+    here makes this file the owner, and also pins the rename: a `.jsonl` copy would be refused at
+    commit in an instance."""
+    for rel in (
+        "-Users-assafkipnis-projects-kipi-system/c211af47-188f-44d5-a312-8c975b99ab6e.jsonl.fixture",
+        "-Users-assafkipnis-synthetic-only/aaaa0000-synthetic-only.jsonl.fixture",
+    ):
+        assert os.path.isfile(os.path.join(_FIX_SRC, rel)), rel
+        assert not os.path.exists(os.path.join(_FIX_SRC, rel[: -len(".fixture")])), "a bare .jsonl is back"
+
+
 def test_known_answer_context_first_and_class():
     row = b.build_row(INTERACTIVE, FIX)
     assert row["context_first"] == 120618  # 2 + 85743 cache write + 34873 cache read
