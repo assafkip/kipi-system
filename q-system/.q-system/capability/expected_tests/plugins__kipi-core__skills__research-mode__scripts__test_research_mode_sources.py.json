@@ -1,0 +1,5 @@
+{
+ "path": "plugins/kipi-core/skills/research-mode/scripts/test_research_mode_sources.py",
+ "runner": "python3",
+ "timeout_s": 60
+}
