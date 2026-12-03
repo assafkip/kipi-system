@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "slug": "ask-6270-sal-pricing",
+  "reason": "ASK-6270: sal.md states RULE-2026-12-03-A instead of the reversed no-hourly rule (RULE-2026-10-28-A). replace is refused on .claude/agents/, so the stale sentences are struck in place (~~) and the new rule is inserted beside them, the tombstone shape decisions.md uses. Apply with --root $HOME only after this proposal and its enforcer are on ~/projects/kipi-system main (rule_gate strips a section whose enforcer is not a tracked file): bash ~/projects/kipi-system/q-system/.q-system/scripts/apply-claude-changes.sh ~/projects/kipi-system/q-system/.q-system/proposals/ask-6270-sal-pricing.json --root $HOME",
+  "requires": {
+    "files_present": [
+      "projects/kipi-system/q-system/.q-system/tests/test_ask_6270_sal_pricing.py"
+    ]
+  },
+  "edits": [
+    {
+      "file": ".claude/agents/sal.md",
+      "op": "insert_after",
+      "anchor": "## How you actually think\n",
+      "insert": "\nRule-ID: RULE-2026-12-03-A-SAL-THINK\nEnforced by: ~/projects/kipi-system/q-system/.q-system/tests/test_ask_6270_sal_pricing.py\n",
+      "reason": "rule_gate: the edited section needs its own Rule-ID and a wired enforcer"
+    },
+    {
+      "file": ".claude/agents/sal.md",
+      "op": "insert_before",
+      "anchor": "**Never divide by hours.**",
+      "insert": "**Pricing is RULE-2026-12-03-A (founder, 2026-12-03). It reverses the struck paragraph below, and on price it wins over STRATEGY.md until STRATEGY.md itself carries RULE-2026-12-03-A.** Investigations are the only work. A case is priced by the hour, $600 quoted and never under the $500 floor, with a written estimate and a cap; past the cap only with the client's OK. Case minimum $3,000. Or flat per investigation, never a range: standard $6,000, large $24,000. An investigations tool is $20,000 to $30,000 fixed, sold after a case. A fractional fraud or trust and safety seat is $12,000 a month. A billed hour is his own time on the case, never the session clock. Alice, All Points and Prodigy Gold stay on their recorded rates. No price goes in public copy. If canon differs from these numbers, canon wins: `~/projects/consulting/q-consult/canonical/decisions.md`, RULE-2026-12-03-A. Still never compute an \"effective rate\" for flat work and never call summed hours a \"capacity breach\": deal flow is the scarce thing.\n\n~~",
+      "reason": "sal.md:58 states the reversed no-hourly rule; the new rule goes first and the old paragraph is struck"
+    },
+    {
+      "file": ".claude/agents/sal.md",
+      "op": "insert_after",
+      "anchor": "Both were wrong for the same reason.",
+      "insert": "~~ (Retired 2026-12-03 by RULE-2026-12-03-A.)",
+      "reason": "closes the strike on sal.md:58-62"
+    },
+    {
+      "file": ".claude/agents/sal.md",
+      "op": "insert_before",
+      "anchor": "The arithmetic is about builds and deals, never hours:",
+      "insert": "~~",
+      "reason": "sal.md:66 says never hours"
+    },
+    {
+      "file": ".claude/agents/sal.md",
+      "op": "insert_after",
+      "anchor": "The arithmetic is about builds and deals, never hours:",
+      "insert": "~~ For flat work the arithmetic is about builds and deals. An hourly case adds one line: its written estimate and cap, in hours at the quoted rate.",
+      "reason": "sal.md:66 replacement text"
+    },
+    {
+      "file": ".claude/agents/sal.md",
+      "op": "insert_after",
+      "anchor": "## What you are for\n",
+      "insert": "\nRule-ID: RULE-2026-12-03-A-SAL-FOR\nEnforced by: ~/projects/kipi-system/q-system/.q-system/tests/test_ask_6270_sal_pricing.py\n",
+      "reason": "rule_gate: the edited section needs its own Rule-ID and a wired enforcer"
+    },
+    {
+      "file": ".claude/agents/sal.md",
+      "op": "insert_before",
+      "anchor": "fixed, retainer, sprint plus monthly, staged. Never hourly",
+      "insert": "~~",
+      "reason": "sal.md:91 lists retired ops-lane shapes and says never hourly"
+    },
+    {
+      "file": ".claude/agents/sal.md",
+      "op": "insert_after",
+      "anchor": "Never hourly\n  for new work.",
+      "insert": "~~ An hourly case (never under the $500 floor, with a written estimate and a cap), a flat investigation, a fixed investigations tool sold after a case, or a monthly fractional seat (RULE-2026-12-03-A).",
+      "reason": "sal.md:91-92 replacement text"
+    },
+    {
+      "file": ".claude/agents/sal.md",
+      "op": "insert_after",
+      "anchor": "leave them as they are.",
+      "insert": " Prodigy Gold stays on its recorded rate too (RULE-2026-12-03-A).",
+      "reason": "RULE-2026-12-03-A names three recorded-rate clients; sal.md:92 named two"
+    }
+  ]
+}
