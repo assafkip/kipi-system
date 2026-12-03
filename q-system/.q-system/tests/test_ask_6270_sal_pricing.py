@@ -138,10 +138,16 @@ def sal_proposal_problems(proposals_dir):
     for p in sorted(proposals_dir.glob("*.json")):
         if p.name == PROPOSAL.name:
             continue
-        for e in json.loads(p.read_text()).get("edits", []):
-            if e.get("file") == REL:
-                body = _unstruck(e.get("insert", ""))
-                out += [f"{p.name}: {rx.pattern}" for rx in RETIRED if rx.search(body)]
+        # One proposal's inserts are read together: this PR's own shape opens a strike in
+        # one edit and closes it in the next, so a per-edit balance check crashed on it
+        # (PR #981 review round 2). An odd total is reported, never raised.
+        joined = "\n".join(e.get("insert", "") for e in json.loads(p.read_text()).get("edits", [])
+                           if e.get("file") == REL)
+        if joined.count("~~") % 2:
+            out.append(f"{p.name}: unbalanced strike markers")
+            continue
+        body = re.sub(r"~~.*?~~", "", joined, flags=re.S)
+        out += [f"{p.name}: {rx.pattern}" for rx in RETIRED if rx.search(body)]
     return out
 
 
@@ -155,6 +161,12 @@ def test_the_sweep_catches_a_proposal_like_the_old_g13(tmp_path):
         "file": REL, "op": "insert_before", "anchor": "## What you are not for\n",
         "insert": "- Prices (RULE-2026-11-30-O): per case from $7,500.\n- Never hourly for new work.\n"}]}))
     assert len(sal_proposal_problems(tmp_path)) >= 3
+
+
+def test_the_sweep_reads_a_split_strike_without_crashing(tmp_path):
+    # A future proposal in this PR's own shape must be judged, not crash the sweep.
+    (tmp_path / "next.json").write_text(PROPOSAL.read_text())
+    assert sal_proposal_problems(tmp_path) == []
 
 
 def test_apply_waits_for_this_enforcer_to_be_on_main():
