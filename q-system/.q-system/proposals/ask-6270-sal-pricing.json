@@ -17,9 +17,16 @@
     },
     {
       "file": ".claude/agents/sal.md",
+      "op": "insert_after",
+      "anchor": "disciplined.",
+      "insert": " One floor holds anyway: an hour is never quoted under $500 (RULE-2026-12-03-A). This paragraph is about every price above it.",
+      "reason": "PR #981 review: the booked-floor paragraph argued against the $500 floor this proposal installs"
+    },
+    {
+      "file": ".claude/agents/sal.md",
       "op": "insert_before",
       "anchor": "**Never divide by hours.**",
-      "insert": "**Pricing is RULE-2026-12-03-A (founder, 2026-12-03). It reverses the struck paragraph below, and on price it wins over STRATEGY.md until STRATEGY.md itself carries RULE-2026-12-03-A.** Investigations are the only work. A case is priced by the hour, $600 quoted and never under the $500 floor, with a written estimate and a cap; past the cap only with the client's OK. Case minimum $3,000. Or flat per investigation, never a range: standard $6,000, large $24,000. An investigations tool is $20,000 to $30,000 fixed, sold after a case. A fractional fraud or trust and safety seat is $12,000 a month. A billed hour is his own time on the case, never the session clock. Alice, All Points and Prodigy Gold stay on their recorded rates. No price goes in public copy. If canon differs from these numbers, canon wins: `~/projects/consulting/q-consult/canonical/decisions.md`, RULE-2026-12-03-A. Still never compute an \"effective rate\" for flat work and never call summed hours a \"capacity breach\": deal flow is the scarce thing.\n\n~~",
+      "insert": "**Pricing is RULE-2026-12-03-A (founder, 2026-12-03). It reverses the struck paragraph below, and on price it wins over STRATEGY.md and over `pipeline.sizer` output until each of them carries RULE-2026-12-03-A.** Investigations are the only work. A case is priced by the hour, $600 quoted and never under the $500 floor, with a written estimate and a cap; past the cap only with the client's OK. Case minimum $3,000. Or flat per investigation, never a range: standard $6,000, large $24,000. An investigations tool is $20,000 to $30,000 fixed, sold after a case. A fractional fraud or trust and safety seat is $12,000 a month. A billed hour is his own time on the case, never the session clock. Alice, All Points and Prodigy Gold stay on their recorded rates. No price goes in public copy. If canon differs from these numbers, canon wins: `~/projects/consulting/q-consult/canonical/decisions.md`, RULE-2026-12-03-A. Still never compute an \"effective rate\" for flat work and never call summed hours a \"capacity breach\": deal flow is the scarce thing.\n\n~~",
       "reason": "sal.md:58 states the reversed no-hourly rule; the new rule goes first and the old paragraph is struck"
     },
     {

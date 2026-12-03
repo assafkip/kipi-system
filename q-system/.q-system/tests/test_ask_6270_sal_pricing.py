@@ -93,7 +93,7 @@ def test_applied_file_states_the_new_rule_and_its_prices():
     assert re.search(r"RULE-2026-12-03-A(?![0-9A-Za-z-])", body)
     for price in PRICES:
         assert price in body, price
-    assert "wins over STRATEGY.md until STRATEGY.md itself carries" in body
+    assert "wins over STRATEGY.md and over `pipeline.sizer` output until each of them carries" in body
 
 
 def test_each_edited_section_owns_its_rule_id_and_names_this_test():
@@ -115,6 +115,46 @@ def test_every_other_section_is_byte_identical():
 def test_apply_is_idempotent():
     once = _apply(FIXTURE.read_text())
     assert _apply(once) == once
+
+
+def test_the_floor_paragraph_and_the_recorded_rate_line_carry_the_rule():
+    # PR #981 review, minors: the booked-floor paragraph argued against the $500 floor,
+    # and the Prodigy Gold edit was pinned by nothing.
+    sections = _sections(_apply(FIXTURE.read_text()))
+    think = " ".join(_unstruck(sections["## How you actually think"]).split())
+    assert "One floor holds anyway: an hour is never quoted under $500" in think
+    assert "over `pipeline.sizer` output" in think
+    assert "Prodigy Gold stays on its recorded rate too" in sections["## What you are for"]
+
+
+# Retired prices and sentences a proposal must never put back into sal.md.
+RETIRED = STALE + [re.compile(p) for p in (r"\$7,500", r"\$9,000", r"standard build", r"RULE-2026-11-30-O")]
+
+
+def sal_proposal_problems(proposals_dir):
+    """Every OTHER proposal editing sal.md must not reinstall the reversed rule. The G13
+    proposal did exactly that while sitting unapplied (PR #981 review, major)."""
+    out = []
+    for p in sorted(proposals_dir.glob("*.json")):
+        if p.name == PROPOSAL.name:
+            continue
+        for e in json.loads(p.read_text()).get("edits", []):
+            if e.get("file") == REL:
+                body = _unstruck(e.get("insert", ""))
+                out += [f"{p.name}: {rx.pattern}" for rx in RETIRED if rx.search(body)]
+    return out
+
+
+def test_no_other_proposal_reinstalls_the_reversed_rule():
+    assert sal_proposal_problems(PROPOSAL.parent) == []
+
+
+def test_the_sweep_catches_a_proposal_like_the_old_g13(tmp_path):
+    # Negative control, built from the G13 sal edit as it stood before this PR.
+    (tmp_path / "old-g13.json").write_text(json.dumps({"edits": [{
+        "file": REL, "op": "insert_before", "anchor": "## What you are not for\n",
+        "insert": "- Prices (RULE-2026-11-30-O): per case from $7,500.\n- Never hourly for new work.\n"}]}))
+    assert len(sal_proposal_problems(tmp_path)) >= 3
 
 
 def test_apply_waits_for_this_enforcer_to_be_on_main():
