@@ -1,4 +1,4 @@
-"""RULE-2026-11-30-G13-COLE, -AMBER, -JOSH, -SAL, -RYAN: the ASK agents carry the
+"""RULE-2026-11-30-G13-COLE, -AMBER, -JOSH, -RYAN: the ASK agents carry the
 investigations rulings (consulting RULE-2026-11-30-A to S, ASK-5994).
 
 Why one new section per agent and not a rewrite: apply-claude-changes refuses `replace`
@@ -32,7 +32,9 @@ REQUIRED = {
     ".claude/agents/amber.md": ("RULE-2026-11-30-G13-AMBER",
                                 ["A", "B", "C", "E", "F", "G", "J", "O", "P", "Q", "R"]),
     ".claude/agents/josh.md": ("RULE-2026-11-30-G13-JOSH", ["A", "B", "C", "D", "G", "O", "P", "Q"]),
-    ".claude/agents/sal.md": ("RULE-2026-11-30-G13-SAL", ["A", "B", "D", "O"]),
+    # sal.md left G13 on 2026-12-03 (ASK-6270, PR #981 review): its whole section was the
+    # RULE-2026-11-30-O prices and "Never hourly for new work", both retired by
+    # RULE-2026-12-03-A. Applying it would have undone ask-6270-sal-pricing.json.
     ".claude/agents/ryan.md": ("RULE-2026-11-30-G13-RYAN", ["E", "P", "Q"]),
 }
 # Every section is scoped (PR #961 review round 1, finding 6): each names the place it
@@ -41,14 +43,13 @@ SCOPED = {
     ".claude/agents/cole.md": "4 Points cases",
     ".claude/agents/amber.md": "social-voice",
     ".claude/agents/josh.md": "KTLYST Labs entity",
-    ".claude/agents/sal.md": "4 Points cases",
     ".claude/agents/ryan.md": "Alice project",
 }
 # These three files already say "STRATEGY.md wins". Main's STRATEGY.md still sells the
 # retired ops lane until G11 lands, so the section must win until it carries the
 # rulings (review round 1, finding 1).
 WINS_UNTIL = "until STRATEGY.md itself carries the RULE-2026-11-30 rulings"
-WINS_FILES = {".claude/agents/cole.md", ".claude/agents/amber.md", ".claude/agents/sal.md"}
+WINS_FILES = {".claude/agents/cole.md", ".claude/agents/amber.md"}
 OFFER_FILES = {".claude/agents/cole.md", ".claude/agents/amber.md"}
 OFFERS = ["investigations into scams, fraud, malware and everything those cases touch",
           "AI tooling for investigations", "AI accuracy inside that work",
