@@ -353,8 +353,13 @@ class Holders:
                 r"^\s*def\s+test_|^\s*check\(|^if __name__", src, re.M):
             return False
         full = path.resolve()
+        # ASK-6341: inside `git commit` the hook inherits GIT_DIR, and with it
+        # set `-C` no longer finds the work tree, so every tracked test read as
+        # untracked and every worktree commit was refused. Let -C discover it.
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
         r = subprocess.run(["git", "-C", str(full.parent), "ls-files", "--error-unmatch",
-                            str(full)], capture_output=True, text=True, check=False)
+                            str(full)], capture_output=True, text=True, check=False, env=env)
         return r.returncode == 0
 
     def holder_ok(self, name: str) -> tuple[bool, str]:
