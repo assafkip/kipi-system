@@ -1,0 +1,106 @@
+"""Produced from the real q-consult/pipeline/generate.py of the instance hashed
+e3d0688ea958 (origin/main d4c2e049, the OLD shape: env inside a splatted kw dict) by keeping its env constant, subscription_env and
+the three runner functions; docstrings and comments dropped. Do not hand-edit:
+re-extract if the real file changes shape (ASK-6372)."""
+import os
+import subprocess
+NO_CLAUDEAI_CONNECTORS_ENV = {'ENABLE_CLAUDEAI_MCP_SERVERS': 'false'}
+
+def subscription_env():
+    env = {k: v for k, v in os.environ.items() if k not in ('ANTHROPIC_API_KEY', 'KIPI_VOICE_LANE', 'KIPI_VOICE_CHANNEL')}
+    from . import decide
+    lane = decide.lane()
+    if lane:
+        env['KIPI_VOICE_LANE'] = lane
+        env['KIPI_VOICE_CHANNEL'] = decide._QUESTIONS_ON.get()
+    env.update(NO_CLAUDEAI_CONNECTORS_ENV)
+    return env
+
+def _shell_recorded(argv, *, run, clock, caller, model, log_path, timeout, extra=None, agent=None):
+    started = clock()
+    row = {'at': _now_iso(), 'caller': caller, 'model': model}
+    if agent:
+        row['agent'] = agent
+    text = proc = exc = None
+    try:
+        kw = dict(capture_output=True, text=True, timeout=timeout, env=subscription_env(), stdin=subprocess.DEVNULL)
+        kw.update(extra or {})
+        proc = run(argv, **kw)
+        row.update(rc=proc.returncode, stderr=(proc.stderr or '')[-300:])
+        try:
+            payload = json.loads(proc.stdout or '')
+        except ValueError:
+            payload = None
+            row['stdout_head'] = (proc.stdout or '')[:300]
+            if proc.returncode == 0:
+                text = proc.stdout
+        if payload is not None and (not isinstance(payload, dict)):
+            if proc.returncode == 0:
+                text = proc.stdout
+        elif isinstance(payload, dict):
+            row.update(is_error=payload.get('is_error'), subtype=payload.get('subtype'), api_error_status=payload.get('api_error_status'), duration_ms=payload.get('duration_ms'))
+            if agent:
+                row['models_used'] = sorted(payload.get('modelUsage') or {})
+            if payload.get('is_error'):
+                row['result_head'] = str(payload.get('result') or '')[:300]
+            elif proc.returncode == 0:
+                text = payload.get('result')
+    except subprocess.TimeoutExpired as caught:
+        row.update(rc=None, timeout=True)
+        exc = caught
+    except OSError as caught:
+        row.update(rc=None, oserror=str(caught)[:200])
+        exc = caught
+    row['secs'] = round(clock() - started, 2)
+    row['ok'] = bool(text)
+    failed = row.get('rc') not in (0,) or row.get('is_error')
+    cause = None if text or not failed else environmental_cause(row.get('api_error_status'), ' '.join((str(row.get(k) or '') for k in ('result_head', 'stderr'))))
+    if cause:
+        row['environmental'] = cause
+    _record_model_call(row, log_path)
+    return (text, proc, exc, cause)
+
+def _measured_runner(binary, *, timeout, caller, model=None, log_path=None, run=None, clock=None, stop_on_environmental=False):
+    import time as _time
+    run = run or subprocess.run
+    clock = clock or _time.monotonic
+
+    def _runner(prompt):
+        argv = no_tools_argv([binary, *_engine.NO_MCP_ARGS, '-p', prompt, '--output-format', 'json'])
+        if model:
+            argv[1:1] = ['--model', model]
+        text, _proc, _exc, cause = _shell_recorded(argv, run=run, clock=clock, caller=caller, model=model, log_path=log_path, timeout=timeout)
+        if cause and stop_on_environmental:
+            raise ModelUnavailable(f'writer model unavailable, {cause}')
+        return text
+    return _runner
+
+def _measured_run(*, caller, model=None, log_path=None, run=None, clock=None, stash=None, agent=None, agents_file=None):
+    import time as _time
+    run = run or subprocess.run
+    clock = clock or _time.monotonic
+
+    def _run(argv, **kw):
+        extra = {'cwd': kw['cwd']} if kw.get('cwd') else None
+        if agent:
+            argv = ryan_argv(argv, agent, agents_file)
+        else:
+            argv = no_tools_argv(argv)
+        _text, proc, exc, cause = _shell_recorded(argv, run=run, clock=clock, caller=caller, model=model, log_path=log_path, timeout=kw.get('timeout'), extra=extra, agent=agent)
+        if proc is not None and proc.returncode == 0:
+            shelled.append(True)
+        if cause and stash is not None:
+            stash['cause'] = cause
+        if stash is not None and proc is not None:
+            stash['rc'], stash['stderr'] = (proc.returncode, proc.stderr)
+        if exc is not None:
+            raise exc
+        return proc
+
+    def _record(text):
+        if shelled:
+            from . import writer_provenance
+            writer_provenance.produced(text)
+    shelled = []
+    _run.record = _record
+    return _run
