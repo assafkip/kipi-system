@@ -10,12 +10,14 @@ import os
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("storage_move", os.path.join(HERE, "storage-move.py"))
 sm = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sm)
+REAL_DEV = sm._dev
 
 REL = "inv"
 MIXED = "case-053"   # tracked + untracked
@@ -29,6 +31,9 @@ class StorageMoveTest(unittest.TestCase):
         self.repo = os.path.join(t, "repo")
         self.dest = os.path.join(t, "storage")
         self.state = os.path.join(t, "state")
+        # Every tempdir is on one disk. Report the dest's parent (t) as another
+        # volume; the one test of the real check restores REAL_DEV.
+        sm._dev = lambda p: 2 if os.path.abspath(p) == os.path.abspath(t) else 1
         self.mixed = os.path.join(self.repo, REL, MIXED)
         self.loose = os.path.join(self.repo, REL, LOOSE)
         os.makedirs(os.path.join(self.mixed, "evidence"))
@@ -44,6 +49,7 @@ class StorageMoveTest(unittest.TestCase):
         self.write(os.path.join(self.loose, "raw", "deep", "c.json"), "{}\n")
 
     def tearDown(self):
+        sm._dev = REAL_DEV
         self.tmp.cleanup()
 
     def write(self, p, s):
@@ -227,6 +233,43 @@ class StorageMoveTest(unittest.TestCase):
         sm.remove(keep, True, self.loose)
         self.assertTrue(os.path.isdir(self.loose))
         self.assertTrue(os.path.isdir(os.path.join(self.repo, REL)))
+
+    # PR #990 review major: --dest on the repo's own disk refuses. Real _dev here.
+    def test_dest_on_the_repo_volume_refuses_before_any_copy(self):
+        sm._dev = REAL_DEV
+        with self.assertRaises(SystemExit):
+            self.archive()
+        self.assertFalse(os.path.exists(self.dest))
+
+    def test_dest_whose_parent_is_missing_refuses(self):
+        far = os.path.join(self.tmp.name, "not-mounted", "storage")
+        with self.assertRaises(SystemExit):
+            sm.archive_case(MIXED, self.repo, REL, far, None, self.state, apply=True, make_dmg=False)
+        self.assertFalse(os.path.exists(os.path.dirname(far)))
+
+    def test_case_with_no_files_refuses(self):
+        os.makedirs(os.path.join(self.repo, REL, "case-empty", "sub"))
+        with self.assertRaises(SystemExit):
+            self.archive("case-empty")
+        self.assertNotIn("case-empty", sm.load_state(self.state))
+
+    # The ejected-volume guard: an archive copy that is gone blocks removal.
+    def test_missing_archive_copy_blocks_removal(self):
+        self.archive()
+        os.remove(os.path.join(self.dest, MIXED, "evidence", "b.png"))
+        keep, problems = self.plan()
+        self.assertNotIn("b.png", [os.path.basename(p) for p in keep])
+        self.assertEqual(len(problems), 1)
+
+    # PR #990 review minor: an NFD filename on disk vs git's NFC name.
+    def test_nfd_filename_is_planned_not_flagged(self):
+        subprocess.run(["git", "-C", self.repo, "config", "core.precomposeunicode", "true"], check=True)
+        nfd = unicodedata.normalize("NFD", "café.md")
+        self.write(os.path.join(self.mixed, "evidence", nfd), "x\n")
+        self.archive()
+        keep, problems = self.plan()
+        self.assertEqual(problems, [])
+        self.assertEqual(len(keep), 3)
 
 
 if __name__ == "__main__":
