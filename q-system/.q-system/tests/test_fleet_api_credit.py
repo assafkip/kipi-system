@@ -206,7 +206,11 @@ class Base(unittest.TestCase):
             "FAKE_CLAUDE_RECORD": self.record,
             "KIPI_DISPATCH_RESET_HOUR": "7",
         })
-        os.environ.pop("KIPI_FLEET_NOW", None)
+        # Every case runs on the suite clock unless it sets its own. The pop
+        # this replaces left those cases on the REAL clock, so the whole class
+        # went red the day the wall clock passed the fixture cycle's expiry
+        # (EXP_NOV26): 34 failures on 2026-12-04, none from a code change.
+        os.environ["KIPI_FLEET_NOW"] = NOW
         os.environ.pop("FAKE_CLAUDE_DEAD_KEY", None)
         spend._WARNED.clear()
 
