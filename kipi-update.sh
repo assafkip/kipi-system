@@ -1604,7 +1604,7 @@ abandon_instance() {
 # "initial" requires every listed path to still be a link; a re-apply after the
 # history ops skips a path git has turned into something else.
 standin_apply() {
-  local model="$1" mode="${2:-again}" rel link orig n=0
+  local model="$1" mode="${2:-again}" rel link orig src n=0
   : > "$DRY_MODEL_ROOT/standin-map" || return 1
   while IFS= read -r rel; do
     [ -n "$rel" ] || continue
@@ -1616,7 +1616,18 @@ standin_apply() {
     n=$((n + 1))
     orig="$(readlink "$link")" || return 1
     printf '%s\t%s\n' "$rel" "$orig" >> "$DRY_MODEL_ROOT/standin-map" || return 1
-    mkdir -p "$DRY_MODEL_ROOT/standins/$n" || return 1
+    # A file link stands in as a copy of the production file, so a sync that
+    # reads it first (settings.json merge) models what production reads
+    # (ASK-5707). Copied once: a re-apply keeps what the model wrote.
+    src=""
+    [ -s "$DRY_MODEL_ROOT/standin-files" ] &&
+      src="$(awk -F'\t' -v r="$rel" '$1 == r { sub(/^[^\t]*\t/, ""); print; exit }' "$DRY_MODEL_ROOT/standin-files")"
+    if [ -n "$src" ]; then
+      mkdir -p "$DRY_MODEL_ROOT/standins" || return 1
+      [ -e "$DRY_MODEL_ROOT/standins/$n" ] || cp -p -- "$src" "$DRY_MODEL_ROOT/standins/$n" || return 1
+    else
+      mkdir -p "$DRY_MODEL_ROOT/standins/$n" || return 1
+    fi
     rm -f -- "$link" || return 1
     ln -s "$DRY_MODEL_ROOT/standins/$n" "$link" || return 1
     git -C "$model" update-index --assume-unchanged -- "$rel" || return 1
@@ -2600,6 +2611,9 @@ skipped = {(root / arg).resolve(strict=False) for arg in sys.argv[2:]}
 ignored_out = open(os.environ["MODEL_IGNORED_LINKS_FILE"], "w")
 # Tracked links the model holds as a stand-in, one relative path per line.
 standin_out = open(os.environ["MODEL_STANDIN_LINKS_FILE"], "w")
+# Tracked FILE links among them, "rel<TAB>production file", so the stand-in is a
+# copy of the file rather than a directory (ASK-5707).
+standin_files_out = open(os.path.join(os.path.dirname(os.environ["MODEL_STANDIN_LINKS_FILE"]), "standin-files"), "w")
 
 
 def left_out(candidate):
@@ -2653,6 +2667,11 @@ def stood_in(candidate):
         return False
     if result.returncode != 0:
         return False
+    if candidate.is_file():
+        source = str(candidate.resolve())
+        if "\n" in source:
+            return False
+        standin_files_out.write(rel + "\t" + source + "\n")
     standin_out.write(rel + "\n")
     return True
 
@@ -2668,14 +2687,10 @@ for current, directories, files in os.walk(root, followlinks=False):
             continue
         target = os.readlink(candidate)
         # is_file() follows the whole chain and is False for both a directory
-        # and a dangling target, which is the line that matters. A link to a
-        # real file is safe everywhere: rsync and git replace the link rather
-        # than writing through it, so it cannot mutate what it points at.
-        if candidate.is_file():
-            continue
-        # Not a file, so a write can descend into it or materialise it. It is
-        # only safe if the whole chain is relative AND stays inside the
-        # instance: relative hops follow the copy into the model, an absolute
+        # and a dangling target.
+        is_file = candidate.is_file()
+        # The link is only safe if the whole chain is relative AND stays inside
+        # the instance: relative hops follow the copy into the model, an absolute
         # hop keeps pointing at PRODUCTION even when it names a path inside
         # the instance -- which is the isolation break, not the escape.
         hop = candidate
@@ -2695,11 +2710,27 @@ for current, directories, files in os.walk(root, followlinks=False):
                 break
         else:
             internal = False
-        if internal or left_out(candidate):
+        if internal:
             continue
-        if stood_in(candidate):
-            continue
-        reason = "directory" if candidate.is_dir() else "dangling"
+        if is_file:
+            # rsync and git replace a file link rather than write through it, so
+            # one under q-system/ or plugins/ (every venv's bin/) is safe. The
+            # config sync is not: it cp's .claude/{agents,rules,output-styles}/*.md
+            # and rewrites .claude/settings.json, and both follow a link at the
+            # destination. Scar ASK-5707 (PR #881 review, 2026-11-25): a dry run
+            # overwrote the outside target of a tracked .claude/agents/*.md link.
+            # Tracked: a stand-in anywhere. Untracked under .claude/: left out
+            # when ignored, else refused.
+            if stood_in(candidate):
+                continue
+            rel_parts = candidate.relative_to(root).parts
+            if rel_parts[0] != ".claude" or left_out(candidate):
+                continue
+            reason = "file"
+        else:
+            if left_out(candidate) or stood_in(candidate):
+                continue
+            reason = "directory" if candidate.is_dir() else "dangling"
         print(f"unsafe {reason} symlink escapes the disposable model: {candidate.relative_to(root)} -> {target}", file=sys.stderr)
         raise SystemExit(1)
 PY

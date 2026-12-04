@@ -374,6 +374,60 @@ echo "$OUT6D3" | grep -q "left out 2 gitignored symlink" || \
 rm "$I6/.claude"
 echo "PASS: a gitignored escaping symlink is left out of the model, a tracked one is modeled by a stand-in, and neither directory target is written (ASK-3887, ASK-4969)"
 
+# case D4 (ASK-5707): an escaping FILE symlink on a path the config sync writes.
+# The sync copies .claude/agents/*.md with cp, and cp writes THROUGH a link at the
+# destination, so "rsync and git replace a file link" does not cover .claude/.
+# PR #881 review round 1 reproduced a dry run overwriting the outside file.
+# Tracked: modeled by a stand-in, the outside file is byte-identical afterwards.
+mkdir -p "$SK6/.claude/agents"
+printf 'SKELETON AGENT v2\n' > "$SK6/.claude/agents/example.md"
+( cd "$SK6" && G add -f .claude/agents/example.md && G commit -qm skel-agent )
+printf 'FOUNDER FILE OUTSIDE THE INSTANCE\n' > "$OUT6DIR/example.md"
+mkdir -p "$I6/.claude/agents"
+ln -s "$OUT6DIR/example.md" "$I6/.claude/agents/example.md"
+printf 'vendor/original\n' > "$I6/.gitignore"
+( cd "$I6" && G add .gitignore && G commit -qm unignore-claude && G add .claude/agents/example.md && G commit -qm tracked-agent-link )
+BEFORE6D4="$(snapshot_out6)"
+OUT6D4="$(bash "$SK6/kipi-update.sh" --dry-run --only venvinst 2>&1 || true)"
+grep -q "FOUNDER FILE OUTSIDE THE INSTANCE" "$OUT6DIR/example.md" || \
+  fail "the dry run wrote through a tracked .claude file symlink into the file outside the instance: $OUT6D4"
+[ "$BEFORE6D4" = "$(snapshot_out6)" ] || \
+  fail "the dry run changed a file outside the instance through a tracked .claude file symlink"
+echo "$OUT6D4" | grep -q "stood in for 1 tracked symlink" || \
+  fail "the dry run did not stand in for a tracked .claude file symlink: $OUT6D4"
+[ "$(readlink "$I6/.claude/agents/example.md")" = "$OUT6DIR/example.md" ] || \
+  fail "the dry run changed the production tracked file symlink"
+( cd "$I6" && G rm -q --cached .claude/agents/example.md && G commit -qm untrack-agent-link )
+# Untracked and not ignored, on a synced .claude path: nothing models it safely,
+# so the instance refuses, the same as an untracked escaping directory link.
+OUT6D4B="$(bash "$SK6/kipi-update.sh" --dry-run --only venvinst 2>&1 || true)"
+echo "$OUT6D4B" | grep -q "unsafe file symlink" || \
+  fail "an untracked escaping file symlink under .claude/ was modeled instead of refused: $OUT6D4B"
+grep -q "FOUNDER FILE OUTSIDE THE INSTANCE" "$OUT6DIR/example.md" || \
+  fail "the dry run wrote through an untracked .claude file symlink"
+rm "$I6/.claude/agents/example.md"
+# The stand-in for a FILE link is a copy of the production file, not a directory:
+# the settings merge reads .claude/settings.json before it writes it. Behind a
+# directory stand-in the merge is skipped, so a settings file production cannot
+# merge (here, not JSON) would preview as a clean sync.
+cp "$ROOT/kipi-settings-merge.py" "$SK6/kipi-settings-merge.py"
+printf '{"permissions": {"allow": []}, "hooks": {}}\n' > "$SK6/settings-template.json"
+( cd "$SK6" && G add -f kipi-settings-merge.py settings-template.json && G commit -qm skel-settings )
+printf '{not json\n' > "$OUT6DIR/settings.json"
+ln -s "$OUT6DIR/settings.json" "$I6/.claude/settings.json"
+( cd "$I6" && G add .claude/settings.json && G commit -qm tracked-settings-link )
+BEFORE6D4C="$(snapshot_out6)"
+OUT6D4C="$(bash "$SK6/kipi-update.sh" --dry-run --only venvinst 2>&1 || true)"
+echo "$OUT6D4C" | grep -q "stood in for 1 tracked symlink" || \
+  fail "the dry run did not stand in for a tracked .claude/settings.json link: $OUT6D4C"
+echo "$OUT6D4C" | grep -q "settings.json sync failed" || \
+  fail "the model did not merge the settings file behind a file link's stand-in, so a merge production fails previewed clean: $OUT6D4C"
+[ "$BEFORE6D4C" = "$(snapshot_out6)" ] || \
+  fail "the dry run wrote through a tracked .claude/settings.json link into the file outside the instance"
+( cd "$I6" && G rm -q --cached .claude/settings.json && G commit -qm untrack-settings-link )
+rm "$I6/.claude/settings.json"
+echo "PASS: an escaping file symlink under .claude/ is stood in when tracked and refused when untracked; the outside file is unchanged (ASK-5707)"
+
 # --- the dry-run model must not copy nested repositories --------------------
 # The model is built with `rsync -a --delete --exclude=.git` of the WHOLE
 # instance tree. Measured 2026-07-25: one registered instance's path is the
