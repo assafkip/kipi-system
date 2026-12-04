@@ -6,7 +6,7 @@ Window W = the last 10 minutes before the kill (the run-duration line's time).
 Rule order (first match wins), written before looking at the result table:
  1. WAITING: at the kill the model was not acting. Either its turn had ended
     (a stop_hook_summary with no later tool call) or a non-Agent tool call had been
-    pending for >= 5 minutes. Sub-split: "turn ended", "long call: <tool>".
+    pending for >= 3 minutes. Sub-split: "turn ended", "long call: <tool>".
  2. BLOCKED: >= 50% of tool results in W are denials (PreToolUse hook errors or CLI
     permission refusals) and no Edit/Write succeeded in W.
  3. LOOPING: some identical call (same tool + same input) ran >= 3 times in W and no

@@ -13,7 +13,7 @@ All 29 were joined to their transcript.
 |---|---|---|
 | Still producing at the kill | 20 | 13 had successful Edit/Write calls in the last 10 min; 7 were running Bash, Read, git or gh calls that kept returning, with no edit in the window |
 | Waiting | 9 | 5 on one long call (Bash 5.1, 5.3, 5.3, 10.2 min; Agent 24.8 min); 4 had ended their turn and the process stayed alive 0.2, 2.3, 2.4 and 12.0 min until the kill (3 of the 4 had launched 3 to 8 background tasks) |
-| Blocked by a guard | 0 | no run had denials in at least half of its last-10-minute results |
+| Blocked by a guard | 0 | rules apply in order, so blocked is checked only on runs that were not waiting. ASK-1072 (last run) had 3 denials in 5 window results (60%) but had ended its turn, so it counts as waiting. No other run reached half |
 | Looping | 0 | no run repeated one identical call 3 or more times in the window without an edit |
 | Total | 29 | |
 

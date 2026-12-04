@@ -78,8 +78,28 @@ elif [ -z "$PRIMARY" ]; then
 else
   ok "primary_run leaves the row pending"
 fi
-grep -q '^  flush_run_tokens "\$PR_NUM"$' "$WORKER" \
-  && ok "step 5 flushes the row with \$PR_NUM" || bad "no flush with \$PR_NUM after step 5"
+# ORDER, not presence (PR #993 review round 1): a flush moved above the block
+# where the worker opens the PR itself keeps the text and drops pr on the 12 of
+# 52 runs that PR is opened for. So the flush must come after the LAST $PR_NUM
+# assignment, and before the next issue starts.
+FLUSH_AT="$(grep -n '^  flush_run_tokens "\$PR_NUM"$' "$WORKER" | cut -d: -f1)"
+LAST_ASSIGN="$(grep -n 'PR_NUM="\$(' "$WORKER" | tail -1 | cut -d: -f1)"
+LOOP_END="$(grep -n '^done$' "$WORKER" | tail -1 | cut -d: -f1)"
+if [ -n "$FLUSH_AT" ] && [ -n "$LAST_ASSIGN" ] && [ "$FLUSH_AT" -gt "$LAST_ASSIGN" ] \
+   && [ "$FLUSH_AT" -lt "$LOOP_END" ]; then
+  ok "step 5 flushes the row with \$PR_NUM after the last PR_NUM assignment"
+else
+  bad "the \$PR_NUM flush is missing or runs before the PR is final" \
+      "flush line ${FLUSH_AT:-none}, last PR_NUM assignment ${LAST_ASSIGN:-none}, loop end ${LOOP_END:-none}"
+fi
+# The loop is the right side of a pipe: a flush after `done` runs in the parent
+# shell and never sees the pending row, so the last one must be inside the body.
+if [ "$(sed -n "$((LOOP_END - 1))p" "$WORKER")" = '  flush_run_tokens ""' ] \
+   && ! sed -n "$((LOOP_END + 1)),\$p" "$WORKER" | grep -q '^flush_run_tokens'; then
+  ok "the last flush is inside the loop body, not after done"
+else
+  bad "the end-of-iteration flush is missing or sits after done (a dead flush)"
+fi
 grep -q 'say "run-duration \$ISSUE .*session=\${RUN_SID:-none}' "$WORKER" \
   && ok "the run-duration line carries the session id" || bad "the run-duration line has no session id"
 

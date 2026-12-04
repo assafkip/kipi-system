@@ -534,9 +534,11 @@ record_run_tokens() {
 # with, and log one `run-result` line keyed by session (ASK-6415). primary_run
 # only marks the row pending; the PR is known at step 5, after the worker may
 # have opened it itself (12 of 52 runs to 2026-12-04 had the worker open it, most
-# after a timeout). Called there, before the env-halt break, at the top of the
-# next issue and after the loop, so no exit path drops a row. The last three
-# pass "" on purpose: $PR_NUM there can belong to an older issue.
+# after a timeout). Called there, before the env-halt break, and at the top and
+# end of each loop iteration, so no exit path drops a row. Never after `done`:
+# the loop is the right side of a pipe, so its variables die with it (PR #993
+# review round 1). The last three pass "" on purpose: $PR_NUM there can belong
+# to an older issue.
 flush_run_tokens() {
   [ -n "${RUN_TOKENS_ISSUE:-}" ] || return 0
   say "run-result $RUN_TOKENS_ISSUE session=${RUN_TOKENS_SID:-none} pr=${1:-none}"
@@ -4829,8 +4831,8 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
   # the next ready issue and spends its budget on one that can actually yield a
   # diff.
   [ -n "$REFUSED" ] || DONE=$((DONE+1))
+  flush_run_tokens ""
 done
-flush_run_tokens ""
 
 # THE ONE ALERT (ASK-873). Fired here rather than at the point of detection so
 # it can state how many issues went UNATTEMPTED -- that number is only knowable
