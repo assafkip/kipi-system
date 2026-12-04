@@ -51,7 +51,7 @@ MSG="${1:-}"
 # SCAR (ASK-6375). ASK-636 rewrote this file from a base that predated ASK-604
 # and silently dropped this line and the degenerate guard below, two hours after
 # they landed. The live board then carried 22 alert tickets labelled "[/]".
-# test-slack-notify-label.sh asserts both; run it after any rewrite of this file.
+# scripts/test/test-slack-notify-label.sh asserts both; capability-gate.py runs it.
 LABEL="${KIPI_NOTIFY_LABEL:-${KIPI_INSTANCE_NAME:-}}"
 if [ -z "$LABEL" ]; then
   LABEL="$(basename "$(git rev-parse --show-toplevel 2>/dev/null || echo "$PWD")")"

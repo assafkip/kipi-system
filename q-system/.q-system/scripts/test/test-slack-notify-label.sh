@@ -14,10 +14,12 @@
 # the message it would have sent to stderr. That refused text is what we assert
 # on, so the test reads the real formatting code without touching the webhook.
 #
-# Run: bash test-slack-notify-label.sh
+# Run: bash q-system/.q-system/scripts/test/test-slack-notify-label.sh
+# Wired through capability/expected_tests so capability-gate.py runs it. At the
+# repo root it was run by nothing, and a guard nobody runs is how ASK-6375 recurred.
 set -uo pipefail
 
-REAL="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REAL="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"  # repo root
 NOTIFY="$REAL/q-system/.q-system/scripts/slack-notify.sh"
 FIXTURE_URL="http://127.0.0.1:9/graphql"
 FAILURES=0
@@ -107,7 +109,7 @@ printf '#!/bin/bash\nprintf "%%s|%%s\\n" "${KIPI_NOTIFY_LABEL:-}" "$(pwd -P)"\n'
   > "$SANDBOX/stub-pager.sh"
 WANT_DIR="$(cd "$SANDBOX/consulting" && pwd -P)"
 GOT="$(cd / && env KIPI_INSTANCE_NAME=client_b CLAUDE_PROJECT_DIR="$SANDBOX/consulting" \
-  python3 - "$REAL/q-system/hooks/auto-commit.py" "$SANDBOX/stub-pager.sh" <<'PY' 2>&1
+  python3 -B - "$REAL/q-system/hooks/auto-commit.py" "$SANDBOX/stub-pager.sh" <<'PY' 2>&1
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location("ac", sys.argv[1])
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
@@ -123,7 +125,7 @@ else
   FAILURES=$((FAILURES + 1))
 fi
 # Every pager call goes through run_pager; a direct subprocess call bypasses it.
-DIRECT="$(grep -c '\["bash", notify' "$REAL/q-system/hooks/auto-commit.py")"
+DIRECT="$(grep -cE '\["bash", *[A-Za-z_]+' "$REAL/q-system/hooks/auto-commit.py")"
 if [ "$DIRECT" = "1" ]; then
   echo "  OK: run_pager is the only place auto-commit invokes the pager"
 else
