@@ -516,14 +516,32 @@ AGENT="sana"
 # INHERITS the worker's own process group, so `kill -- -$job` would either fail
 # (no such group) or signal the worker itself. With it, the job is the leader of
 # a group of its own and the whole tree under it can be signalled by pgid.
-# record_run_tokens <session> <issue> <repo>: one row of tokens for the run just
+# record_run_tokens <session> <issue> <repo> <pr>: one row of tokens for the run just
 # finished, in ~/.local/state/kipi/run-tokens.jsonl. Observability only: it logs one
 # line on failure and returns 0, so a failed read never fails or delays a run.
+# The pr is an argument, never read from $PR_NUM here (ASK-6415): this used to read
+# $PR_NUM straight after the run, before step 5 ever assigned it, so all 217 rows
+# had pr="" and cost per merged PR could not be computed.
 record_run_tokens() {
   [ -n "${1:-}" ] || return 0
   python3 "$SCRIPT_DIR/run_tokens.py" --record "${KIPI_RUN_TOKENS_FILE:-$HOME/.local/state/kipi/run-tokens.jsonl}" \
-    --session "$1" --ticket "$2" --repo "$3" --pr "${PR_NUM:-}" >/dev/null 2>>"$LOG" \
+    --session "$1" --ticket "$2" --repo "$3" --pr "${4:-}" >/dev/null 2>>"$LOG" \
     || echo "$(TS) $2: run tokens not recorded (see line above)" >>"$LOG"
+  return 0
+}
+
+# flush_run_tokens <pr>: write the pending run's token row with the PR it ended
+# with, and log one `run-result` line keyed by session (ASK-6415). primary_run
+# only marks the row pending; the PR is known at step 5, after the worker may
+# have opened it itself (12 of 52 runs to 2026-12-04 had the worker open it, most
+# after a timeout). Called there, before the env-halt break, at the top of the
+# next issue and after the loop, so no exit path drops a row. The last three
+# pass "" on purpose: $PR_NUM there can belong to an older issue.
+flush_run_tokens() {
+  [ -n "${RUN_TOKENS_ISSUE:-}" ] || return 0
+  say "run-result $RUN_TOKENS_ISSUE session=${RUN_TOKENS_SID:-none} pr=${1:-none}"
+  record_run_tokens "${RUN_TOKENS_SID:-}" "$RUN_TOKENS_ISSUE" "${RUN_TOKENS_REPO:-}" "${1:-}"
+  RUN_TOKENS_SID=""; RUN_TOKENS_ISSUE=""; RUN_TOKENS_REPO=""
   return 0
 }
 
@@ -3062,6 +3080,7 @@ fi
 # spaces, so the reason is everything after the second one.
 printf '%s' "$PICKED" | python3 -c 'import json,sys;[print(i["id"], i.get("state") or "-", i.get("why") or "") for i in json.load(sys.stdin)["ready"]]' | \
 while IFS= read -r ISSUE; do
+  flush_run_tokens ""
   PICK_STATE=""; PICK_WHY=""
   case "$ISSUE" in
     *" "*) PICK_REST="${ISSUE#* }"; ISSUE="${ISSUE%% *}"
@@ -3863,6 +3882,7 @@ Anything real you find and are not fixing: capture it, never just mention it:
   # census still sees it. Codex takes no --settings or --model; it runs in its own
   # workspace-write sandbox, the shape the second-runner path already uses.
   primary_run() {
+    RUN_SID=""; RUN_TOKENS_ISSUE="$ISSUE"; RUN_TOKENS_REPO="$TARGET_SLUG"; RUN_TOKENS_SID=""
     if [ "$(ladder_runner_for "$ISSUE")" = "codex" ]; then
       say "$ISSUE: cap-ladder rung 2 asked for a different runner, so Codex ($CODEX_CMD) works this attempt"
       run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && $CODEX_CMD \"\$1\" </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$PROMPT$(codex_runner_note "$ISSUE")"
@@ -3881,7 +3901,7 @@ Anything real you find and are not fixing: capture it, never just mention it:
       RUN_SID="$(python3 -c 'import uuid;print(uuid.uuid4())' 2>/dev/null)"
       run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && KIPI_AGENT='$AGENT' $FLEET_CLAUDE -p \"\$1\" \${4:+--session-id \"\$4\"} \${3:+--model \"\$3\"} \${2:+--settings \"\$2\"} \${5:+--strict-mcp-config --mcp-config \"\$5\"} </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$PROMPT" "$(lean_settings_now)" "$WORK_MODEL" "$RUN_SID" "$(lean_mcp_config_now)"
       local prc=$?
-      record_run_tokens "$RUN_SID" "$ISSUE" "$TARGET_SLUG"
+      RUN_TOKENS_SID="$RUN_SID"
       record_startup "$RUN_SID" "$ISSUE"
       return $prc
     fi
@@ -3902,7 +3922,7 @@ Anything real you find and are not fixing: capture it, never just mention it:
       *) RUN_OUTCOME="timeout, nothing uncommitted to save" ;;
     esac
   fi
-  say "run-duration $ISSUE secs=${RUN_ELAPSED:-?} limit=${TIMEOUT_SECONDS}s edits_last_10m=${EDITS10:-?} outcome=$RUN_OUTCOME"
+  say "run-duration $ISSUE secs=${RUN_ELAPSED:-?} limit=${TIMEOUT_SECONDS}s edits_last_10m=${EDITS10:-?} session=${RUN_SID:-none} outcome=$RUN_OUTCOME"
   if [ "$PRIMARY_RC" = "0" ]; then
     AGENT_OUT="$(cat "$RUN_OUT_FILE" 2>/dev/null)"
     # THE OBSERVED SHAPE EXITS 0 (ASK-873). On 2026-08-15 every `claude -p` on
@@ -3987,6 +4007,7 @@ Anything real you find and are not fixing: capture it, never just mention it:
     # the queue behind it is bounded by --limit, so "every ready issue after this
     # one" would overstate a number a human then cannot reconcile against the log.
     printf '%s|%s|%s' "$ISSUE" "$DONE" "$ENV_FAIL" > "$ENV_HALT_FILE" 2>/dev/null || true
+    flush_run_tokens ""
     break
   fi
 
@@ -4553,6 +4574,7 @@ Review runs next. Do not merge without it." >/dev/null 2>&1) || true
       [ -n "$PR_NUM" ] && say "$ISSUE: opened PR #$PR_NUM"
     fi
   fi
+  flush_run_tokens "$PR_NUM"
 
   if [ -n "$PR_NUM" ]; then
     # ARM AUTO-MERGE, on BOTH paths that resolve $PR_NUM above: the PR the agent
@@ -4808,6 +4830,7 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
   # diff.
   [ -n "$REFUSED" ] || DONE=$((DONE+1))
 done
+flush_run_tokens ""
 
 # THE ONE ALERT (ASK-873). Fired here rather than at the point of detection so
 # it can state how many issues went UNATTEMPTED -- that number is only knowable
