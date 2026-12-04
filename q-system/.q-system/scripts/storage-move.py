@@ -15,13 +15,17 @@ Subcommands:
   archive       copy each case to the Storage archive (plain files, which Miyo
                 indexes) and verify a sha256 manifest; build an AES-256 dmg and
                 copy it into the Drive folder. Copies only; never removes anything.
+                A case is archived once: a second run on the same case refuses.
   mark-drive    record the md5 that Google Drive reports for a case's dmg. It is
                 refused unless it equals the local dmg md5.
   plan-removal  print what `remove` would delete: untracked files only, each one
                 still byte-identical to its archived copy.
-  remove        delete exactly that list. Refuses unless ALLOW_DESTRUCTIVE=1 is in
-                the environment of the FOUNDER's shell (destructive-op-deny.sh
-                contract; an agent never sets it) and Drive is verified.
+  remove        delete exactly that list. Refuses unless Drive is verified AND it
+                runs on an interactive terminal where a person types the case
+                names back. Why not ALLOW_DESTRUCTIVE (PR #975 review, major 3):
+                destructive-op-deny.sh has no pattern for this script, so an env
+                prefix was a gate an agent could satisfy inline. An agent's Bash
+                has no TTY on stdin; that is the property this gate reads.
 
 Runs under /usr/bin/python3 (3.9): no 3.10+ syntax.
 """
@@ -33,6 +37,8 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
 
 STATE_DIR = os.path.expanduser("~/.local/state/kipi/storage-move")
 KEYCHAIN_SERVICE = "ask-case-archive-dmg"
@@ -58,6 +64,13 @@ def manifest(root):
                 out[rel] = "link:" + os.readlink(p)
             elif os.path.isfile(p):
                 out[rel] = sha256(p)
+        # os.walk lists a symlink to a directory under dirs, not files, while git
+        # lists it as a file. Unrecorded, it was a "changed or missing" problem
+        # on every run (PR #975 review minor).
+        for name in dirs:
+            p = os.path.join(d, name)
+            if os.path.islink(p):
+                out[os.path.relpath(p, root)] = "link:" + os.readlink(p)
     return out
 
 
@@ -72,8 +85,9 @@ def load_state(state_dir):
 def save_state(state_dir, state):
     os.makedirs(state_dir, exist_ok=True)
     p = os.path.join(state_dir, "state.json")
-    tmp = p + ".tmp"
-    with open(tmp, "w") as f:
+    # Unique temp name: a fixed state.json.tmp let two runs clobber each other.
+    fd, tmp = tempfile.mkstemp(dir=state_dir, prefix="state.", suffix=".tmp")
+    with os.fdopen(fd, "w") as f:
         json.dump(state, f, indent=2, sort_keys=True)
     os.replace(tmp, p)
 
@@ -92,9 +106,31 @@ def archive_password(create):
     if not create:
         raise SystemExit("no keychain entry %s" % KEYCHAIN_SERVICE)
     pw = secrets.token_urlsafe(32)
-    subprocess.run(["security", "add-generic-password", "-a", "storage-move", "-s",
-                    KEYCHAIN_SERVICE, "-w", pw], check=True)
+    # `security -i` reads the command on stdin, so the password never sits in argv
+    # where `ps` shows it to every local process. token_urlsafe has no spaces.
+    subprocess.run(["security", "-i"], check=True, text=True, capture_output=True,
+                   input="add-generic-password -a storage-move -s %s -w %s\n" % (KEYCHAIN_SERVICE, pw))
+    r = subprocess.run(["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-w"],
+                       capture_output=True, text=True)
+    if r.stdout.strip() != pw:
+        raise SystemExit("keychain write for %s did not read back" % KEYCHAIN_SERVICE)
     return pw
+
+
+def drive_mount_ok(drive_dir):
+    """True only for an EXISTING folder inside a Google Drive File Provider root
+    (~/Library/CloudStorage/GoogleDrive-<account>/...). PR #975 review, major 2:
+    makedirs on a signed-out or mistyped Drive path made a same-disk "offsite"
+    copy that was recorded as verified. A folder that must exist cannot be invented."""
+    if not drive_dir or not os.path.isdir(drive_dir):
+        return False
+    d = os.path.abspath(drive_dir)
+    while os.path.dirname(d) != d:
+        parent = os.path.dirname(d)
+        if os.path.basename(d).startswith("GoogleDrive-") and os.path.basename(parent) == "CloudStorage":
+            return True
+        d = parent
+    return False
 
 
 def archive_case(case, repo, cases_rel, dest_root, drive_dir, state_dir, apply, make_dmg=True):
@@ -102,7 +138,18 @@ def archive_case(case, repo, cases_rel, dest_root, drive_dir, state_dir, apply, 
     dest = os.path.join(dest_root, case)
     if not os.path.isdir(src):
         raise SystemExit("missing case folder: %s" % src)
+    # PR #975 review, major 1: after `remove` the source is only the stub, and a
+    # re-run rebuilt the manifest as {} and overwrote the Drive dmg with an empty
+    # one while printing success. A case is archived once; any trace refuses.
+    if case in load_state(state_dir):
+        raise SystemExit("%s: already archived (state.json has it); refusing to rebuild" % case)
+    if os.path.exists(os.path.join(src, STUB)):
+        raise SystemExit("%s: %s present, the source was already archived" % (case, STUB))
+    if make_dmg and not drive_mount_ok(drive_dir):
+        raise SystemExit("--drive-dir is not an existing folder in a Google Drive mount: %s" % drive_dir)
     src_m = {k: v for k, v in manifest(src).items() if k != STUB}
+    if not src_m:
+        raise SystemExit("%s: no files to archive" % case)
     print("%s: %d files" % (case, len(src_m)))
     if not apply:
         print("  dry: would copy to %s and build %s.dmg" % (dest, case))
@@ -120,7 +167,9 @@ def archive_case(case, repo, cases_rel, dest_root, drive_dir, state_dir, apply, 
     if make_dmg:
         dmg = os.path.join(dest_root, case + ".dmg")
         if os.path.exists(dmg):
-            os.replace(dmg, dmg + ".prev")  # hdiutil refuses to overwrite; keep, never drop
+            # hdiutil refuses to overwrite. A timestamped name keeps every earlier
+            # generation; one fixed .prev slot dropped the oldest on the third run.
+            os.replace(dmg, "%s.prev-%s" % (dmg, time.strftime("%Y%m%dT%H%M%S")))
         pw = archive_password(create=True)
         subprocess.run(["hdiutil", "create", "-quiet", "-encryption", "AES-256", "-stdinpass",
                         "-srcfolder", src, "-volname", case, "-format", "UDZO", dmg],
@@ -128,10 +177,8 @@ def archive_case(case, repo, cases_rel, dest_root, drive_dir, state_dir, apply, 
         rec["dmg"] = dmg
         rec["dmg_md5"] = sha256(dmg, "md5")
         rec["dmg_size"] = os.path.getsize(dmg)
-        if drive_dir:
-            os.makedirs(drive_dir, exist_ok=True)
-            shutil.copy2(dmg, os.path.join(drive_dir, case + ".dmg"))
-            rec["drive_path"] = os.path.join(drive_dir, case + ".dmg")
+        shutil.copy2(dmg, os.path.join(drive_dir, case + ".dmg"))
+        rec["drive_path"] = os.path.join(drive_dir, case + ".dmg")
     with open(os.path.join(src, STUB), "w") as f:
         f.write("# Archived %s\n\nStorage copy: %s\nDrive copy: %s\nFiles: %d\nTicket: ASK-6171\n"
                 % (case, dest, rec.get("drive_path", "none"), len(src_m)))
@@ -194,7 +241,10 @@ def removal_plan(case, repo, cases_rel, state_dir, require_drive=True):
         return [], ["%s: not archived" % case]
     if require_drive and not rec.get("drive_md5_verified"):
         return [], ["%s: Drive copy not verified" % case]
-    with open(os.path.join(state_dir, case + ".manifest.json")) as f:
+    mpath = os.path.join(state_dir, case + ".manifest.json")
+    if not os.path.exists(mpath):
+        return [], ["%s: manifest missing at %s" % (case, mpath)]
+    with open(mpath) as f:
         archived = json.load(f)
     rel_case = os.path.join(cases_rel, case)
     keep, problems = [], []
@@ -216,15 +266,39 @@ def removal_plan(case, repo, cases_rel, state_dir, require_drive=True):
     return keep, problems
 
 
-def remove(paths, apply):
+def remove(paths, apply, stop_at):
+    """Delete paths; prune emptied folders up to, never including, stop_at (the
+    case folder). The old loop had no boundary and climbed past --repo."""
+    stop = os.path.abspath(stop_at)
+    done = 0
     for p in paths:
-        if apply:
-            os.remove(p)
-            d = os.path.dirname(p)
-            while d and not os.listdir(d):
-                os.rmdir(d)
-                d = os.path.dirname(d)
-    return len(paths)
+        if not apply:
+            continue
+        if not os.path.abspath(p).startswith(stop + os.sep):
+            raise SystemExit("refusing path outside %s: %s" % (stop, p))
+        os.remove(p)
+        done += 1
+        d = os.path.dirname(os.path.abspath(p))
+        while d != stop and d.startswith(stop + os.sep) and not os.listdir(d):
+            os.rmdir(d)
+            d = os.path.dirname(d)
+    return done
+
+
+def _isatty():
+    return sys.stdin.isatty()
+
+
+def confirm_interactive(cases):
+    if not _isatty():
+        print("refused: remove --apply needs an interactive terminal (run it in your own shell)")
+        return False
+    want = " ".join(cases)
+    got = input("type the case names to remove, space separated:\n  %s\n> " % want)
+    if got.strip() != want:
+        print("refused: typed names do not match")
+        return False
+    return True
 
 
 def main(argv=None):
@@ -234,7 +308,7 @@ def main(argv=None):
     ap.add_argument("--cases-rel", default="q-investigate/investigations")
     ap.add_argument("--case", action="append", required=True)
     ap.add_argument("--dest", help="archive folder on the second volume (archive needs it)")
-    ap.add_argument("--drive-dir", help="folder inside the Google Drive mount (archive needs it)")
+    ap.add_argument("--drive-dir", help="existing folder inside the Google Drive mount (archive needs it)")
     ap.add_argument("--state-dir", default=STATE_DIR)
     ap.add_argument("--md5")
     ap.add_argument("--drive-size", type=int, help="byte size Google's API reports")
@@ -248,8 +322,12 @@ def main(argv=None):
             archive_case(c, a.repo, a.cases_rel, a.dest, a.drive_dir, a.state_dir, a.apply)
         return 0
     if a.command == "mark-drive":
+        if len(a.case) != 1:
+            ap.error("mark-drive takes exactly one --case")
         mark_drive(a.case[0], a.md5 or "", a.state_dir, a.drive_size, a.uploaded_flag)
         return 0
+    if a.command == "remove" and a.apply and not confirm_interactive(a.case):
+        return 2
     total_bad = 0
     for c in a.case:
         keep, problems = removal_plan(c, a.repo, a.cases_rel, a.state_dir)
@@ -257,10 +335,13 @@ def main(argv=None):
             print("  SKIP %s" % p)
         total_bad += len(problems)
         if a.command == "remove" and a.apply:
-            if os.environ.get("ALLOW_DESTRUCTIVE") != "1":
-                print("refused: run from your own shell with ALLOW_DESTRUCTIVE=1")
-                return 2
-            n = remove(keep, True)
+            stop = os.path.join(a.repo, a.cases_rel, c)
+            try:
+                n = remove(keep, True, stop)
+            except OSError as e:
+                # A partial removal must leave a log row; files are already gone.
+                log(a.state_dir, action="remove-partial", case=c, error=str(e))
+                raise SystemExit("%s: removal stopped part way: %s" % (c, e))
             log(a.state_dir, action="remove", case=c, files=n)
             print("%s: removed %d untracked files" % (c, n))
         else:

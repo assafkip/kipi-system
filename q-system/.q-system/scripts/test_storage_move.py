@@ -8,6 +8,7 @@ sparse checkout, measured 2026-12-01): two cases were wholly untracked (ls-files
 import importlib.util
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -72,7 +73,7 @@ class StorageMoveTest(unittest.TestCase):
         keep, problems = self.plan(LOOSE)
         self.assertEqual(problems, [])
         self.assertEqual(sorted(os.path.basename(p) for p in keep), ["c.json", "notes.md"])
-        sm.remove(keep, True)
+        sm.remove(keep, True, self.loose)
         # Only the stub remains; the emptied subfolders are gone.
         self.assertEqual(os.listdir(self.loose), [sm.STUB])
 
@@ -133,20 +134,99 @@ class StorageMoveTest(unittest.TestCase):
         self.assertTrue(rec["drive_md5_verified"])
         self.assertEqual(rec["drive_verify_method"], "size+uploaded-flag")
 
-    def test_remove_apply_refused_without_founder_env(self):
-        self.archive()
+    def verified(self, case=MIXED):
+        self.archive(case)
         state = sm.load_state(self.state)
-        state[MIXED]["drive_md5_verified"] = True
+        state[case]["drive_md5_verified"] = True
         sm.save_state(self.state, state)
-        env_had = os.environ.pop("ALLOW_DESTRUCTIVE", None)
+
+    def run_remove(self, tty, typed):
+        sm._isatty = lambda: tty
+        import builtins
+        real_input = builtins.input
+        builtins.input = lambda prompt="": typed
         try:
-            rc = sm.main(["remove", "--apply", "--repo", self.repo, "--cases-rel", REL,
-                          "--case", MIXED, "--state-dir", self.state])
+            return sm.main(["remove", "--apply", "--repo", self.repo, "--cases-rel", REL,
+                            "--case", MIXED, "--state-dir", self.state])
         finally:
-            if env_had is not None:
-                os.environ["ALLOW_DESTRUCTIVE"] = env_had
+            builtins.input = real_input
+            sm._isatty = lambda: sys.stdin.isatty()
+
+    # Major 3: the gate reads "is a person at a terminal", not an env var an agent
+    # can prefix. ALLOW_DESTRUCTIVE=1 in the env must not open it.
+    def test_remove_apply_refused_without_a_tty_even_with_env(self):
+        self.verified()
+        os.environ["ALLOW_DESTRUCTIVE"] = "1"
+        try:
+            rc = self.run_remove(tty=False, typed=MIXED)
+        finally:
+            os.environ.pop("ALLOW_DESTRUCTIVE", None)
         self.assertEqual(rc, 2)
         self.assertTrue(os.path.exists(os.path.join(self.mixed, "evidence", "a.jsonl")))
+
+    def test_remove_apply_refused_on_wrong_typed_names(self):
+        self.verified()
+        self.assertEqual(self.run_remove(tty=True, typed="case-999"), 2)
+        self.assertTrue(os.path.exists(os.path.join(self.mixed, "evidence", "a.jsonl")))
+
+    def test_remove_apply_with_tty_and_names_removes_untracked_only(self):
+        # Positive control for the two refusals above.
+        self.verified()
+        self.assertEqual(self.run_remove(tty=True, typed=MIXED), 0)
+        self.assertFalse(os.path.exists(os.path.join(self.mixed, "evidence", "a.jsonl")))
+        self.assertTrue(os.path.exists(os.path.join(self.mixed, "tracked.md")))
+
+    # Major 1: a second archive of the same case refuses instead of rebuilding
+    # the manifest from what is left on disk.
+    def test_rearchive_after_removal_refuses_and_keeps_manifest(self):
+        self.archive(LOOSE)
+        keep, _ = self.plan(LOOSE)
+        sm.remove(keep, True, self.loose)
+        mpath = os.path.join(self.state, LOOSE + ".manifest.json")
+        before = open(mpath).read()
+        with self.assertRaises(SystemExit):
+            self.archive(LOOSE)
+        self.assertEqual(open(mpath).read(), before)
+
+    def test_rearchive_refuses_from_state_even_without_the_stub(self):
+        # The stub is a plain file anyone can delete; state.json is the record.
+        self.archive(LOOSE)
+        os.remove(os.path.join(self.loose, sm.STUB))
+        with self.assertRaises(SystemExit):
+            self.archive(LOOSE)
+
+    def test_stub_in_source_refuses_with_fresh_state(self):
+        self.write(os.path.join(self.loose, sm.STUB), "stub\n")
+        with self.assertRaises(SystemExit):
+            self.archive(LOOSE)
+        self.assertFalse(os.path.exists(os.path.join(self.dest, LOOSE)))
+
+    # Major 2: the Drive folder must already exist inside a GoogleDrive- mount.
+    def test_drive_dir_that_does_not_exist_refuses_before_any_copy(self):
+        missing = os.path.join(self.tmp.name, "CloudStorage", "GoogleDrive-x", "My Drive", "ASK Archive")
+        with self.assertRaises(SystemExit):
+            sm.archive_case(MIXED, self.repo, REL, self.dest, missing, self.state, apply=True)
+        self.assertFalse(os.path.exists(missing))
+        self.assertFalse(os.path.exists(self.dest))
+
+    def test_drive_mount_ok_needs_a_googledrive_root(self):
+        good = os.path.join(self.tmp.name, "CloudStorage", "GoogleDrive-a@b", "My Drive", "A")
+        # Same CloudStorage parent, other provider: only the GoogleDrive- prefix
+        # tells these apart.
+        bad = os.path.join(self.tmp.name, "CloudStorage", "OneDrive-a@b", "A")
+        os.makedirs(good)
+        os.makedirs(bad)
+        self.assertTrue(sm.drive_mount_ok(good))
+        self.assertFalse(sm.drive_mount_ok(bad))
+
+    # Minor: pruning empty folders stops at the case folder.
+    def test_remove_prunes_no_higher_than_the_case_folder(self):
+        self.archive(LOOSE)
+        keep, _ = self.plan(LOOSE)
+        os.remove(os.path.join(self.loose, sm.STUB))
+        sm.remove(keep, True, self.loose)
+        self.assertTrue(os.path.isdir(self.loose))
+        self.assertTrue(os.path.isdir(os.path.join(self.repo, REL)))
 
 
 if __name__ == "__main__":
