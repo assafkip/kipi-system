@@ -1,5 +1,5 @@
 """Produced from the real q-consult/pipeline/generate.py of the instance hashed
-e3d0688ea958 (origin/main sana/ask-6372, ASK-6372 fix) by keeping its env constant, subscription_env and
+e3d0688ea958 (origin/main d4c2e049, the OLD shape: env inside a splatted kw dict) by keeping its env constant, subscription_env and
 the three runner functions; docstrings and comments dropped. Do not hand-edit:
 re-extract if the real file changes shape (ASK-6372)."""
 import os
@@ -23,7 +23,9 @@ def _shell_recorded(argv, *, run, clock, caller, model, log_path, timeout, extra
         row['agent'] = agent
     text = proc = exc = None
     try:
-        proc = run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL, **extra or {}, env=subscription_env())
+        kw = dict(capture_output=True, text=True, timeout=timeout, env=subscription_env(), stdin=subprocess.DEVNULL)
+        kw.update(extra or {})
+        proc = run(argv, **kw)
         row.update(rc=proc.returncode, stderr=(proc.stderr or '')[-300:])
         try:
             payload = json.loads(proc.stdout or '')

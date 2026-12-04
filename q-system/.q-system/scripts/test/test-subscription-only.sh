@@ -193,7 +193,9 @@ def _model_expr(node, scope, funcs, depth=0):
         if any(rec(r.value, fn) for r in ast.walk(fn) if isinstance(r, ast.Return)):
             return True
     # An argv transformer (`no_tools_argv(argv)`, `list(argv)`) fed a model argv
-    # returns one (ASK-6372). Over-reading only adds an env= check; never a pass.
+    # returns one (ASK-6372). Over-reading adds an env= check on that call, but it
+    # also satisfies the file-level "no model call recognized" net, so an unresolved
+    # model call elsewhere in the SAME file can go unreported (review round 2, minor).
     if isinstance(node, ast.Call):
         return any(rec(a) for a in node.args)
     return False
@@ -255,6 +257,12 @@ def _is_helper_call(node):
 
 def _env_ok(call, scope):
     env = next((k.value for k in call.keywords if k.arg == "env"), None)
+    if env is None and any(k.arg is None for k in call.keywords):
+        # why (ASK-6372 round 2): generate.py set env=subscription_env() in a kw dict,
+        # then kw.update(extra), then run(argv, **kw). The key was stripped, so "inherits
+        # os.environ" was a false alarm, but any later update could replace env with no
+        # error. The rule is env= AT the call, where a splat carrying env is a TypeError.
+        return "no env= at the call; env reaches it only through a ** splat a caller can override"
     if env is None:
         return "no env= (inherits os.environ, key included)"
     if _is_helper_call(env):
@@ -585,8 +593,11 @@ INJECTED = ('import os, subprocess\n' + HELPER +
             '    run = run or subprocess.run\n'
             '    return _shell(no_tools([BIN, "-p", p]), run=run)\n')
 _got = py_violations(INJECTED.replace("{ENV}", ""))
-(ok if _got and "no env=" in _got[0] else bad)(
-    "negative control caught: python, an injected runner with no env= (%s)" % _got[:1])
+(ok if _got and "** splat" in _got[0] else bad)(
+    "negative control caught: python, an injected runner with no env= at the call (%s)" % _got[:1])
+_got = py_violations('import subprocess\nsubprocess.run(["claude", "-p", x], text=True)\n')
+(ok if _got and "inherits os.environ" in _got[0] else bad)(
+    "control: a call with no env= and no splat still reads as inheriting the key (%s)" % _got[:1])
 _got = py_violations(INJECTED.replace("{ENV}", ", env=subscription_env()"))
 (ok if not _got else bad)("positive control: an injected runner with env=subscription_env() "
                           "is accepted%s" % ((" (%s)" % _got[:1]) if _got else ""))
@@ -614,17 +625,18 @@ _got = py_violations(REL_HELPER.replace("{MUT}", "os.environ"))
     "negative control caught: python, a helper that restores the key under a stubbed branch (%s)"
     % _got[:1])
 
-# The real shape, extracted from the instance file (not hand-written): it passes as
-# shipped, and goes red when its env= is removed at the call.
+# The real shapes, both extracted verbatim by `ast` from the instance file, never
+# hand-edited (review round 2, finding 1: a hand-edited fixture asserted the one
+# shape the real file did not have). OLD: env set in a kw dict, kw.update(extra),
+# run(argv, **kw); it must FAIL as a splat. FIXED: env=subscription_env() in the
+# run() call itself; it must PASS.
 _FIX = ROOT / "q-system" / ".q-system" / "scripts" / "test" / "fixtures" / "subscription-only"
-_real = (_FIX / "injected-runner.py.fixture").read_text()
-_got = py_violations(_real)
-(ok if not _got else bad)("fixture from the real file: the injected-runner shape is read and "
-                          "accepted%s" % ((" (%s)" % _got[:1]) if _got else ""))
-_cut = _real.replace(", env=subscription_env())", ")")
-_got = py_violations(_cut)
-(ok if _cut != _real and _got and "no env=" in _got[0] else bad)(
-    "negative control caught: the real shape with env= removed at the call (%s)" % _got[:1])
+_got = py_violations((_FIX / "injected-runner-old.py.fixture").read_text())
+(ok if _got and "** splat" in _got[0] else bad)(
+    "negative control caught: the real OLD shape, env only through a splatted kw dict (%s)" % _got[:1])
+_got = py_violations((_FIX / "injected-runner-fixed.py.fixture").read_text())
+(ok if not _got else bad)("fixture from the real FIXED file: env=subscription_env() at the run() "
+                          "call is read and accepted%s" % ((" (%s)" % _got[:1]) if _got else ""))
 
 # An instance checkout is really read: a bare call in a throwaway repo is caught,
 # and the same file stripped at the call passes.
