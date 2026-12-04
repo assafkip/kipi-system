@@ -96,14 +96,41 @@ else
   echo "  FAIL: body derived '$PROJECT_NAME'"
   FAILURES=$((FAILURES + 1))
 fi
-# And prove the wiring: auto-commit must actually SET the env var and the cwd.
-if grep -q 'KIPI_NOTIFY_LABEL=project' "$REAL/q-system/hooks/auto-commit.py" &&
-   grep -q 'cwd=PROJ_DIR, env=env' "$REAL/q-system/hooks/auto-commit.py"; then
+# And prove the wiring by RUNNING it, not by grepping for a line. ASK-6375: the
+# old check grepped for one exact spelling, so it could not tell a refactor from
+# a regression. Here auto-commit's own run_pager() drives a stub pager that
+# echoes what it received, from a hostile ambient state: an inherited
+# KIPI_INSTANCE_NAME=client_b and a cwd of /. The stub never files anything.
+SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/notify-label.XXXXXX")"
+mkdir -p "$SANDBOX/consulting"
+printf '#!/bin/bash\nprintf "%%s|%%s\\n" "${KIPI_NOTIFY_LABEL:-}" "$(pwd -P)"\n' \
+  > "$SANDBOX/stub-pager.sh"
+WANT_DIR="$(cd "$SANDBOX/consulting" && pwd -P)"
+GOT="$(cd / && env KIPI_INSTANCE_NAME=client_b CLAUDE_PROJECT_DIR="$SANDBOX/consulting" \
+  python3 - "$REAL/q-system/hooks/auto-commit.py" "$SANDBOX/stub-pager.sh" <<'PY' 2>&1
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("ac", sys.argv[1])
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+print(m.run_pager(sys.argv[2], "test message").stdout.strip())
+PY
+)"
+if [ "$GOT" = "consulting|$WANT_DIR" ]; then
   echo "  OK: auto-commit passes both the label and the cwd"
 else
   echo "  FAIL: auto-commit no longer passes the label/cwd; the two sources can drift again"
+  echo "      want: consulting|$WANT_DIR"
+  echo "      got:  $GOT"
   FAILURES=$((FAILURES + 1))
 fi
+# Every pager call goes through run_pager; a direct subprocess call bypasses it.
+DIRECT="$(grep -c '\["bash", notify' "$REAL/q-system/hooks/auto-commit.py")"
+if [ "$DIRECT" = "1" ]; then
+  echo "  OK: run_pager is the only place auto-commit invokes the pager"
+else
+  echo "  FAIL: $DIRECT direct pager calls in auto-commit.py (want 1, inside run_pager)"
+  FAILURES=$((FAILURES + 1))
+fi
+rm -f "$SANDBOX/stub-pager.sh"; rmdir "$SANDBOX/consulting" "$SANDBOX"
 
 echo ""
 if [ "$FAILURES" = "0" ]; then echo "PASS"; exit 0; else echo "FAIL ($FAILURES)"; exit 1; fi

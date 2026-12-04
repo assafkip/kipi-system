@@ -488,6 +488,29 @@ def restore_held_claude(held, cwd, only_absent=False):
     return in_head
 
 
+def run_pager(notify, msg, project_dir=None):
+    """Run the alert script with the project label and cwd stated, not inferred.
+
+    ONE source for the project name (ASK-604, re-landed ASK-6375). Every message
+    body here names basename(abspath(<dir>)); the "[label]" prefix slack-notify.sh
+    adds must name the same thing. Without KIPI_NOTIFY_LABEL the prefix fell to an
+    inherited KIPI_INSTANCE_NAME (a ticket read "[client_b]" about consulting's
+    files) or to the agent's ambient cwd, and PROJ_DIR defaults to "." so
+    basename gave "[/]": 22 live alert tickets carried that label.
+
+    cwd matters past the label: slack-notify.sh derives KIPI_ALERT_REPO_PATH, the
+    Linear routing rung, from `git rev-parse` in its cwd. A missing directory
+    drops cwd rather than raising, because two callers do not catch OSError and a
+    Stop hook must not crash on its own alert.
+    """
+    where = os.path.abspath(project_dir or PROJ_DIR)
+    env = dict(os.environ,
+               KIPI_NOTIFY_LABEL=os.path.basename(where) or "unknown-project")
+    cwd = where if os.path.isdir(where) else None
+    return subprocess.run(["bash", notify, msg], capture_output=True, text=True,
+                          timeout=60, cwd=cwd, env=env)
+
+
 def page_claude_restore(count, cwd, base):
     """File ONE ticket for Sana per restore event that could have cost content.
 
@@ -512,8 +535,7 @@ def page_claude_restore(count, cwd, base):
            f"never committed and never left dirty in a tree the updater syncs. The "
            f"overwritten working copies are kept; see restored.jsonl under {base}.")
     try:
-        r = subprocess.run(["bash", notify, msg], capture_output=True, text=True,
-                           timeout=60)
+        r = run_pager(notify, msg, cwd)
     except (OSError, subprocess.TimeoutExpired) as e:
         print(f"auto-commit: restore pager failed ({e})", file=sys.stderr)
         return False
@@ -875,8 +897,7 @@ def page_commit_refusal(subject, reason, restored, log):
     msg = (f"auto-commit could not commit in {where}: '{subject}' was refused: "
            f"{reason[:200]}. {tail} Full output: {log}")
     try:
-        r = subprocess.run(["bash", notify, msg], capture_output=True, text=True,
-                           timeout=60)
+        r = run_pager(notify, msg)
     except (OSError, subprocess.TimeoutExpired) as e:
         print(f"auto-commit: pager failed ({e}); will retry next refused turn")
         return False
@@ -1085,8 +1106,7 @@ def page_refusal(refusals):
         msg = (f"auto-commit REFUSED in {where}: {len(refusals)} file(s) would lose "
                f"lines, e.g. {first_path}: {first_reason}. Nothing committed; check "
                "for a rollback before committing by hand.")
-    r = subprocess.run(["bash", notify, msg], capture_output=True, text=True,
-                       timeout=60)
+    r = run_pager(notify, msg)
     if r.returncode != 0:
         print(f"auto-commit: pager failed rc={r.returncode}; will retry next turn")
         return False
@@ -1383,7 +1403,7 @@ def page_held_content(paths):
            f"branch in {os.path.abspath(PROJ_DIR)}: {shown}. Land them through a "
            "worktree branch cut from origin/main and a PR (ASK-5583); local main "
            "takes no unattended commit.")
-    r = subprocess.run(["bash", notify, msg], capture_output=True, text=True, timeout=60)
+    r = run_pager(notify, msg)
     if r.returncode != 0:
         print(f"auto-commit: pager failed rc={r.returncode}; will retry next turn")
         return False
