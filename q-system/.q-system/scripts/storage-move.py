@@ -39,6 +39,10 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
+from contextlib import contextmanager
+
+import fcntl
 
 STATE_DIR = os.path.expanduser("~/.local/state/kipi/storage-move")
 KEYCHAIN_SERVICE = "ask-case-archive-dmg"
@@ -53,13 +57,21 @@ def sha256(path, algo="sha256"):
     return h.hexdigest()
 
 
+def nfc(s):
+    # macOS hands os.walk names in whatever form they were created (often NFD),
+    # while git reports NFC (core.precomposeunicode). Unnormalised, a byte-identical
+    # archived file was "changed or missing" forever (PR #990 review minor).
+    return unicodedata.normalize("NFC", s)
+
+
 def manifest(root):
-    """relpath -> sha256 for regular files; symlinks are recorded, never followed."""
+    """relpath -> sha256 for regular files; symlinks are recorded, never followed.
+    Keys are NFC."""
     out = {}
     for d, dirs, files in os.walk(root, followlinks=False):
         for name in files:
             p = os.path.join(d, name)
-            rel = os.path.relpath(p, root)
+            rel = nfc(os.path.relpath(p, root))
             if os.path.islink(p):
                 out[rel] = "link:" + os.readlink(p)
             elif os.path.isfile(p):
@@ -70,7 +82,7 @@ def manifest(root):
         for name in dirs:
             p = os.path.join(d, name)
             if os.path.islink(p):
-                out[os.path.relpath(p, root)] = "link:" + os.readlink(p)
+                out[nfc(os.path.relpath(p, root))] = "link:" + os.readlink(p)
     return out
 
 
@@ -90,6 +102,20 @@ def save_state(state_dir, state):
     with os.fdopen(fd, "w") as f:
         json.dump(state, f, indent=2, sort_keys=True)
     os.replace(tmp, p)
+
+
+@contextmanager
+def state_lock(state_dir):
+    """Hold an exclusive lock across load_state -> change -> save_state. Two runs
+    each saving their own read of state.json dropped the other's record, and a
+    case with no record is wedged (PR #990 review minor)."""
+    os.makedirs(state_dir, exist_ok=True)
+    with open(os.path.join(state_dir, "state.lock"), "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
 
 
 def log(state_dir, **row):
@@ -118,10 +144,13 @@ def archive_password(create):
 
 
 def drive_mount_ok(drive_dir):
-    """True only for an EXISTING folder inside a Google Drive File Provider root
-    (~/Library/CloudStorage/GoogleDrive-<account>/...). PR #975 review, major 2:
-    makedirs on a signed-out or mistyped Drive path made a same-disk "offsite"
-    copy that was recorded as verified. A folder that must exist cannot be invented."""
+    """True for an EXISTING folder with a `CloudStorage/GoogleDrive-*` ancestor.
+    PR #975 review, major 2: makedirs on a signed-out or mistyped Drive path made
+    a same-disk "offsite" copy that was recorded as verified. What this proves:
+    the folder already exists and its path has the Drive shape, so a typo or a
+    signed-out account (whose folder is gone) refuses. What it does not prove:
+    that the folder is a live File Provider mount. A hand-made folder with that
+    name passes; mark-drive's uploaded flag is the check that Google has it."""
     if not drive_dir or not os.path.isdir(drive_dir):
         return False
     d = os.path.abspath(drive_dir)
@@ -131,6 +160,19 @@ def drive_mount_ok(drive_dir):
             return True
         d = parent
     return False
+
+
+def _dev(path):
+    return os.stat(path).st_dev
+
+
+def second_volume_ok(dest_root, repo):
+    """The archive folder's parent must already exist and sit on a different
+    filesystem than the repo. PR #990 review, major: makedirs on --dest let the
+    tool create its own "second volume" on the disk it was freeing, verify it,
+    and then clear the originals for removal. Same shape as the --drive-dir fix."""
+    parent = os.path.dirname(os.path.abspath(dest_root))
+    return os.path.isdir(parent) and _dev(parent) != _dev(repo)
 
 
 def archive_case(case, repo, cases_rel, dest_root, drive_dir, state_dir, apply, make_dmg=True):
@@ -147,7 +189,9 @@ def archive_case(case, repo, cases_rel, dest_root, drive_dir, state_dir, apply, 
         raise SystemExit("%s: %s present, the source was already archived" % (case, STUB))
     if make_dmg and not drive_mount_ok(drive_dir):
         raise SystemExit("--drive-dir is not an existing folder in a Google Drive mount: %s" % drive_dir)
-    src_m = {k: v for k, v in manifest(src).items() if k != STUB}
+    if not second_volume_ok(dest_root, repo):
+        raise SystemExit("--dest must sit in an existing folder on another volume than the repo: %s" % dest_root)
+    src_m ={k: v for k, v in manifest(src).items() if k != STUB}
     if not src_m:
         raise SystemExit("%s: no files to archive" % case)
     print("%s: %d files" % (case, len(src_m)))
@@ -180,11 +224,13 @@ def archive_case(case, repo, cases_rel, dest_root, drive_dir, state_dir, apply, 
         shutil.copy2(dmg, os.path.join(drive_dir, case + ".dmg"))
         rec["drive_path"] = os.path.join(drive_dir, case + ".dmg")
     with open(os.path.join(src, STUB), "w") as f:
-        f.write("# Archived %s\n\nStorage copy: %s\nDrive copy: %s\nFiles: %d\nTicket: ASK-6171\n"
-                % (case, dest, rec.get("drive_path", "none"), len(src_m)))
-    state = load_state(state_dir)
-    state[case] = rec
-    save_state(state_dir, state)
+        f.write("# Archived %s\n\nStorage copy: %s\nDrive copy: %s\nFiles: %d\n"
+                "Drive dmg password: macOS keychain, service %s\nTicket: ASK-6171\n"
+                % (case, dest, rec.get("drive_path", "none"), len(src_m), KEYCHAIN_SERVICE))
+    with state_lock(state_dir):
+        state = load_state(state_dir)
+        state[case] = rec
+        save_state(state_dir, state)
     log(state_dir, action="archive", case=case, files=len(src_m), dmg_md5=rec.get("dmg_md5"))
     print("  archived: %d files verified, dmg md5 %s" % (len(src_m), rec.get("dmg_md5")))
 
@@ -200,6 +246,11 @@ def mark_drive(case, md5, state_dir, drive_size=None, uploaded_flag=None):
     local staged bytes, not Google's. A hash of the local copy would be a fake
     match; size plus the uploaded flag is the honest weaker proof. The content
     proof is the Storage copy's sha256 manifest."""
+    with state_lock(state_dir):
+        _mark_drive_locked(case, md5, state_dir, drive_size, uploaded_flag)
+
+
+def _mark_drive_locked(case, md5, state_dir, drive_size, uploaded_flag):
     state = load_state(state_dir)
     rec = state.get(case)
     if not rec or "dmg_md5" not in rec:
@@ -249,7 +300,7 @@ def removal_plan(case, repo, cases_rel, state_dir, require_drive=True):
     rel_case = os.path.join(cases_rel, case)
     keep, problems = [], []
     for p in untracked(repo, rel_case):
-        rel = os.path.relpath(p, rel_case)
+        rel = nfc(os.path.relpath(p, rel_case))
         if rel == STUB:
             continue
         full = os.path.join(repo, p)
