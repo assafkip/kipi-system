@@ -3754,6 +3754,13 @@ Push to the SAME branch $BRANCH. Do not open a second PR."
 You are in a DEDICATED GIT WORKTREE at $TREE, already on branch $BRANCH off origin/$DEFAULT_BRANCH.
 Work here. Never \`cd\` to $TARGET_REPO and never switch this branch -- the founder may be using that checkout.
 
+TIME LIMIT. This run is killed after $TIMEOUT_SECONDS seconds of wall clock, counted from launch.
+At the kill, the worker makes a WIP commit only when there are uncommitted edits, and opens no PR for
+that WIP; the next attempt resumes from $BRANCH. With nothing uncommitted, nothing is saved, and your
+existing commits are pushed. So: commit each finished step as you go, open the PR right after the first
+green commit, and do not start a command or a background task that will outlast the time left. Time
+spent waiting on background work after your turn ends still counts.
+
 1. Read the issue: \`python3 $SYNC progress $ISSUE\` is for REPORTING; to read it use the Linear MCP or
    \`gh\`-style inspection. The issue carries a Definition of Ready: Outcome, Files, Check, Blast radius, Not doing.
 2. Work ONLY what the DoR scopes. The 'Not doing' line is binding.
