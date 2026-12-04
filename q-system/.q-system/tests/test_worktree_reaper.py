@@ -517,3 +517,154 @@ def test_every_layout_agents_cut_trees_in_is_a_root(layout):
     roots = [os.path.expanduser(r) for r in mod.load_config()["roots"]]
     # candidates() uses glob, where * never crosses a slash; fnmatch's does. Match depth too.
     assert any(fnmatch.fnmatch(path, r) and path.count("/") == r.count("/") for r in roots)
+
+
+# ---- Salvage (ASK-6174) ----------------------------------------------------------
+# The 2026-12-01 sweep salvaged dirty trees once; three days later 13 were back
+# (5.5 GB). These pin the repeating version: work is saved and proven before a
+# tree goes, and every doubt keeps the tree. The second volume is a tmp dir that
+# the fixture reports as another device; one test runs the real device check.
+
+@pytest.fixture
+def salv(env, monkeypatch):
+    dest = env.tmp / "storage"
+    dest.mkdir()
+    real = mod._device
+    monkeypatch.setattr(mod, "_device",
+                        lambda p: -1 if os.path.realpath(p).startswith(str(dest)) else real(p))
+    env.cfg.update({"salvage_dir": str(dest), "salvage_idle_hours": 12,
+                    "salvage_max_mb": 5, "salvage_exclude": []})
+    env.dest = dest
+    return env
+
+
+def _dirty(env, name, merged=True):
+    wt = env.make(name, merged=merged)
+    (wt / "notes.md").write_text("unsaved work\n")
+    (wt / "a.txt").write_text("edited\n")
+    return wt
+
+
+def test_dirty_idle_tree_is_saved_then_removed_and_restores_from_the_bundle(salv):
+    wt = _dirty(salv, "dirty")
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert out["removed"] == [os.path.realpath(wt)] and not wt.exists()
+    row = json.loads((salv.dest / mod.SALVAGE_LOG).read_text().splitlines()[0])
+    assert git(salv.primary, "show", f"{row['ref']}:notes.md") == "unsaved work"
+    # The bundle alone, against a fresh clone of origin, gives the work back.
+    fresh = salv.tmp / "fresh"
+    subprocess.run(["git", "clone", "-q", str(salv.tmp / "origin.git"), str(fresh)], check=True)
+    git(fresh, "fetch", "-q", row["bundle"], f"{row['ref']}:{row['ref']}")
+    assert git(fresh, "show", f"{row['ref']}:a.txt") == "edited"
+
+
+def test_clean_unpushed_tree_with_no_pr_is_bundled_then_removed(salv):
+    wt = salv.make("lonely")   # committed, never pushed, no PR
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert out["removed"] == [os.path.realpath(wt)]
+    row = json.loads((salv.dest / mod.SALVAGE_LOG).read_text())
+    assert row["bundle"] and git(salv.primary, "show", f"{row['ref']}:lonely.txt") == "lonely"
+
+
+def test_salvage_is_off_without_a_salvage_dir(salv):
+    wt = _dirty(salv, "dirty")
+    del salv.cfg["salvage_dir"]
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert out["kept"][os.path.realpath(wt)] == mod.DIRTY and wt.exists()
+
+
+def test_a_keep_that_is_not_dirty_or_unpushed_is_never_salvaged(salv):
+    wt = salv.make("live")
+    git(salv.primary, "worktree", "lock", str(wt))
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert out["kept"][os.path.realpath(wt)] == "locked"
+
+
+def test_excluded_tree_is_kept(salv):
+    wt = _dirty(salv, "chief-x")
+    salv.cfg["salvage_exclude"] = [str(salv.roots / "chief*")]
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert "excluded" in out["kept"][os.path.realpath(wt)] and wt.exists()
+
+
+def test_locked_dirty_tree_is_kept(salv):
+    wt = _dirty(salv, "dirty")
+    git(salv.primary, "worktree", "lock", str(wt))
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert "locked or in use" in out["kept"][os.path.realpath(wt)] and wt.exists()
+
+
+def test_recently_edited_file_keeps_the_tree_even_when_git_is_idle(salv):
+    wt = _dirty(salv, "dirty")
+    gitdir = git(wt, "rev-parse", "--absolute-git-dir")
+    old = time.time() - 3 * 86400
+    for name in ("index", "HEAD", os.path.join("logs", "HEAD")):
+        os.utime(os.path.join(gitdir, name), (old, old))
+    out = mod.run(salv.cfg, apply=True, now=time.time())   # notes.md written just now
+    assert "salvage waits" in out["kept"][os.path.realpath(wt)] and wt.exists()
+
+
+def test_open_pr_keeps_a_dirty_tree(salv):
+    wt = _dirty(salv, "dirty", merged=False)
+    salv.prs.write_text(json.dumps([{"number": 988, "state": "OPEN", "headRefName": "dirty",
+                                     "headRefOid": "x"}]))
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert "PR for it is open" in out["kept"][os.path.realpath(wt)] and wt.exists()
+
+
+def test_unmounted_salvage_dir_keeps_the_tree(salv):
+    wt = _dirty(salv, "dirty")
+    salv.cfg["salvage_dir"] = str(salv.tmp / "Volumes" / "Storage")   # not there
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert "not mounted" in out["kept"][os.path.realpath(wt)] and wt.exists()
+    assert not (salv.tmp / "Volumes").exists()   # never created on the internal disk
+
+
+def test_salvage_dir_on_the_same_disk_keeps_the_tree(salv, monkeypatch):
+    monkeypatch.setattr(mod, "_device", lambda p: os.stat(p).st_dev)   # the real check
+    wt = _dirty(salv, "dirty")
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert "same disk" in out["kept"][os.path.realpath(wt)] and wt.exists()
+
+
+def test_changed_files_over_the_cap_keep_the_tree(salv):
+    wt = _dirty(salv, "dirty")
+    (wt / "big.bin").write_bytes(b"x" * 6_000_000)   # cap is 5 MB
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert "over salvage_max_mb" in out["kept"][os.path.realpath(wt)] and wt.exists()
+
+
+def test_a_write_during_salvage_keeps_the_tree(salv, monkeypatch):
+    wt = _dirty(salv, "dirty")
+    real = mod.salvage
+
+    def racing(tree, cfg, stamp):
+        rec = real(tree, cfg, stamp)
+        (wt / "late.md").write_text("an agent came back")
+        return rec
+
+    monkeypatch.setattr(mod, "salvage", racing)
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert "changed during salvage" in out["kept"][os.path.realpath(wt)]
+    assert (wt / "late.md").exists()
+
+
+def test_shipped_salvage_dir_is_never_the_pure_spectrum_archive():
+    cfg = mod.load_config()
+    assert cfg["salvage_dir"] and "pure-spectrum" not in cfg["salvage_dir"].lower()
+    dest, why = mod._salvage_target({"salvage_dir": "/Volumes/Storage/pure-spectrum/x"}, "/")
+    assert dest is None and "Pure Spectrum" in why
+
+
+def test_a_bundle_that_fails_verify_keeps_the_tree(salv, monkeypatch):
+    wt = _dirty(salv, "dirty")
+    real = mod._git
+
+    def bad_verify(cwd, *args, **kw):
+        if args[:2] == ("bundle", "verify"):
+            return subprocess.CompletedProcess(args, 1, "", "bad bundle")
+        return real(cwd, *args, **kw)
+
+    monkeypatch.setattr(mod, "_git", bad_verify)
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert "bundle not verified" in out["kept"][os.path.realpath(wt)] and wt.exists()
