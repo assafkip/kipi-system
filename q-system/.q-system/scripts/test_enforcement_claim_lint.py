@@ -306,6 +306,16 @@ def test_real_repo_is_clean():
           and "test_spillover_combined_rule.py" in line37)
 
 
+def test_clean_under_git_hook_env():
+    # ASK-6341: lefthook runs this inside `git commit`, which exports GIT_DIR.
+    # The lint's `git -C <dir> ls-files` then took <dir> as the work tree, so
+    # every held_by test read as untracked and every worktree commit was refused.
+    gd = subprocess.run(["git", "-C", str(REPO), "rev-parse", "--absolute-git-dir"],
+                        capture_output=True, text=True, check=False).stdout.strip()
+    rc, out = run([str(LINT), "--all", "--root", str(REPO)], env_extra={"GIT_DIR": gd})
+    check("lint is clean under the GIT_DIR a commit hook inherits", rc == 0 and "nothing tracks" not in out, out)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):
