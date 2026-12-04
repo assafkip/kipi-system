@@ -247,6 +247,13 @@ build_skel() {
   cp -R "$REAL/q-system" "$S/q-system"
   cp "$REAL"/*.py "$REAL"/*.sh "$S/" 2>/dev/null
   cp "$REAL"/*.json "$REAL"/*.yml "$S/" 2>/dev/null
+  # The globs above skip dotfiles, and the updater reads the skeleton's root
+  # .gitignore for its never-commit stanza (kipi-update-gitignore-block.py,
+  # added in #165 the same day as FIX 2). Without it the block write fails and
+  # the updater, correctly, skips the untrack: FIX 2 was red from #165 on and
+  # read as an ASK-6192 regression on 2026-12-04 (ASK-6373). No "|| true":
+  # a missing source must fail loudly, not rebuild the same blind fixture.
+  cp "$REAL/.gitignore" "$S/.gitignore"
   cp -R "$REAL/plugins" "$S/plugins" 2>/dev/null
   chmod +x "$S/kipi-update.sh"
   rm -f "$S/$BASELINE_REL" "$S/$ARMED_REL"
@@ -271,9 +278,17 @@ reg() {  # $1=skeleton $2=instance path
 JSON
 }
 
-run_case() {  # $1=label $2=track-the-baseline? $3=logfile
+run_case() {  # $1=label $2=track-the-baseline? $3=logfile [$4=no-gitignore]
   local S="$T/$1/skeleton" I="$T/$1/instance"
   build_skel "$S"
+  # no-gitignore: the managed ignore block cannot be written, so the baseline
+  # stays visible to auto-commit and only the chokepoint stands between it and
+  # a commit. That is the path FIX 1 must prove. With the block in place the
+  # file is ignored and the chokepoint never sees it (ASK-6373).
+  if [ "${4:-}" = "no-gitignore" ]; then
+    rm -f "$S/.gitignore"
+    ( cd "$S" && g add -A >/dev/null 2>&1 && g commit -qm "drop .gitignore: block write fails" ) >/dev/null 2>&1
+  fi
   reg "$S" "$I"
   mkdir -p "$I/q-system/.q-system/scripts"
   echo "seed" > "$I/q-system/.q-system/scripts/seed.py"
@@ -292,7 +307,7 @@ echo "=== FIX 1: the updater must never COMMIT the baseline (chokepoint) ==="
 # auto-commit.py --system-state, which classifies the whole tree. Committing the
 # baseline is what makes it tracked, which is what hands it to rule 3.
 L1="$T/fix1.log"
-run_case fix1 untracked "$L1"
+run_case fix1 untracked "$L1" no-gitignore
 if ! grep -q -- "--- fake (subtree) ---" "$L1"; then
   echo "  FAIL: the run never reached the instance, so nothing was measured"
   tail -4 "$L1" | sed 's/^/      /'
