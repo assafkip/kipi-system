@@ -145,7 +145,8 @@ def test_defaults_sit_between_a_normal_day_and_the_runaway():
     # (2026-10-01) was critic.judge() 1180, fleet 1679. Above normal, or the gate
     # refuses ordinary work; at most half the runaway, or it stops nothing in time.
     assert 213 * 1.5 <= model_gate.PER_JOB_DEFAULT <= 1180 / 2
-    assert 412 * 1.5 <= model_gate.FLEET_DEFAULT <= 1679 / 2
+    # RULE-2026-12-04-A: no fleet-wide ceiling unless KIPI_MODEL_GATE_FLEET sets one.
+    assert model_gate.FLEET_DEFAULT is None
 
 
 def test_default_per_job_limit_stops_a_critic_judge_loop(gate):
@@ -454,3 +455,13 @@ def test_one_job_in_three_casings_alerts_once_a_day(gate, monkeypatch):
         model_gate.check(job, now=AFTER)
     sent = [s for s in gate() if "judge" in s.lower()]
     assert len(sent) == 1, sent
+
+
+def test_no_fleet_cap_by_default_rule_2026_12_04_a(gate, monkeypatch):
+    """RULE-2026-12-04-A: with no KIPI_MODEL_GATE_FLEET set, many jobs past 800 fleet calls
+    are still admitted. Red on the old 800 default."""
+    monkeypatch.setenv("KIPI_MODEL_GATE_MODE", "enforce")
+    monkeypatch.setenv("KIPI_MODEL_GATE_PER_JOB", "1000")
+    for i in range(3):
+        for _ in range(300):
+            assert model_gate.check(f"job-{i}")["admit"]

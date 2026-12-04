@@ -44,7 +44,10 @@ import tempfile
 # ledger's `job` field (CHIEF_JOB or the caller name, e.g. critic.judge()), not
 # the bot, so one looping caller stops without starving the rest of its bot.
 PER_JOB_DEFAULT = 400
-FLEET_DEFAULT = 800
+# No fleet-wide ceiling by default (RULE-2026-12-04-A, founder: "I never asked for this cap.
+# It doesn't need to exist."). The 800 default starved the reading lanes on 2026-12-04.
+# KIPI_MODEL_GATE_FLEET still sets one explicitly.
+FLEET_DEFAULT = None
 ENFORCE_FROM = "2026-10-10"
 #: The alert key for a fleet-wide breach. Not a valid job name, so it cannot collide.
 FLEET_KEY = "*fleet*"
@@ -63,7 +66,7 @@ def mode(day: str | None = None) -> str:
     return raw if raw in ("report", "enforce") else "enforce"
 
 
-def _limit(env: str, default: int) -> int:
+def _limit(env: str, default: int | None) -> int | None:
     raw = os.environ.get(env, "").strip()
     return int(raw) if raw.isdigit() else default
 
@@ -202,7 +205,7 @@ def check(job: str, item: str | None = None, now=None) -> dict:
                                   "admitted, his own requests are never refused")
             elif job_n >= per_job:
                 reason = f"job {job} at {job_n}/{per_job} calls today"
-            elif fleet_n >= fleet:
+            elif fleet is not None and fleet_n >= fleet:
                 reason = f"fleet at {fleet_n}/{fleet} calls today (first over: job {job})"
             # A fleet breach is ONE event, so it alerts under one key. Keyed on the job,
             # one breach filed one identical ticket per distinct caller (PR #509 review).
