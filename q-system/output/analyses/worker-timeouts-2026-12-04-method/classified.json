@@ -1,0 +1,766 @@
+[
+ {
+  "issue": "ASK-5451",
+  "outcome": "timeout, nothing uncommitted to save",
+  "edits10_log": "0",
+  "startup_min": 0.1,
+  "calls_total": 24,
+  "subagent_files": 0,
+  "bg_launched": 0,
+  "window_results": {
+   "ok": 3,
+   "perm": 3,
+   "err": 3
+  },
+  "window_edits_ok": 0,
+  "window_max_repeat": 1,
+  "window_tools": {
+   "ToolSearch": 1,
+   "TaskStop": 1,
+   "Bash": 6
+  },
+  "sub_results_in_window": 0,
+  "idle_at_kill_min": null,
+  "class": "waiting",
+  "detail": "long call: Bash, 5.1 min at kill",
+  "ts": "2026-11-28T16:12:52Z",
+  "session": "5deb5440-67c3-4c63-a8c5-4f8f608e2052"
+ },
+ {
+  "issue": "ASK-568",
+  "outcome": "timeout, WIP committed",
+  "edits10_log": "8",
+  "startup_min": 0.2,
+  "calls_total": 96,
+  "subagent_files": 1,
+  "bg_launched": 0,
+  "window_results": {
+   "ok": 10,
+   "perm": 3,
+   "hook": 1
+  },
+  "window_edits_ok": 2,
+  "window_max_repeat": 1,
+  "window_tools": {
+   "Bash": 11,
+   "Write": 3
+  },
+  "sub_results_in_window": 0,
+  "idle_at_kill_min": null,
+  "class": "producing",
+  "detail": "edits ok in window: 2",
+  "ts": "2026-11-28T17:02:54Z",
+  "session": "e18bb20c-7df2-46c8-b010-3eca66d1cfb9"
+ },
+ {
+  "issue": "ASK-5451",
+  "outcome": "timeout, nothing uncommitted to save",
+  "edits10_log": "1",
+  "startup_min": 0.1,
+  "calls_total": 98,
+  "subagent_files": 0,
+  "bg_launched": 6,
+  "window_results": {
+   "perm": 2,
+   "ok": 18,
+   "hook": 4
+  },
+  "window_edits_ok": 0,
+  "window_max_repeat": 2,
+  "window_tools": {
+   "Bash": 15,
+   "Read": 5,
+   "Write": 4
+  },
+  "sub_results_in_window": 0,
+  "idle_at_kill_min": null,
+  "class": "producing",
+  "detail": "edits ok in window: 0",
+  "ts": "2026-11-28T17:22:47Z",
+  "session": "534ef3d1-6281-48e3-92e8-4dd6f3144958"
+ },
+ {
+  "issue": "ASK-4417",
+  "outcome": "timeout, nothing uncommitted to save",
+  "edits10_log": "8",
+  "startup_min": 0.1,
+  "calls_total": 104,
+  "subagent_files": 1,
+  "bg_launched": 0,
+  "window_results": {
+   "ok": 21,
+   "hook": 5,
+   "err": 2,
+   "perm": 4
+  },
+  "window_edits_ok": 10,
+  "window_max_repeat": 1,
+  "window_tools": {
+   "Write": 5,
+   "Bash": 18,
+   "Edit": 9
+  },
+  "sub_results_in_window": 0,
+  "idle_at_kill_min": null,
+  "class": "producing",
+  "detail": "edits ok in window: 10",
+  "ts": "2026-11-28T17:24:02Z",
+  "session": "c3426cab-6f2e-423e-9fec-a610c7ecaa1e"
+ },
+ {
+  "issue": "ASK-5451",
+  "outcome": "timeout, nothing uncommitted to save",
+  "edits10_log": "17",
+  "startup_min": 0.1,
+  "calls_total": 108,
+  "subagent_files": 1,
+  "bg_launched": 2,
+  "window_results": {
+   "ok": 46,
+   "hook": 5,
+   "perm": 3,
+   "err": 16
+  },
+  "window_edits_ok": 12,
+  "window_max_repeat": 3,
+  "window_tools": {
+   "Read": 8,
+   "Write": 9,
+   "Agent": 1,
+   "Edit": 7,
+   "Bash": 46
+  },
+  "sub_results_in_window": 45,
+  "idle_at_kill_min": null,
+  "class": "producing",
+  "detail": "edits ok in window: 12",
+  "ts": "2026-11-28T17:59:19Z",
+  "session": "e385b41b-3744-4e2b-b929-57f41c59255d"
+ },
+ {
+  "issue": "ASK-4417",
+  "outcome": "timeout, nothing uncommitted to save",
+  "edits10_log": "2",
+  "startup_min": 0.1,
+  "calls_total": 101,
+  "subagent_files": 1,
+  "bg_launched": 0,
+  "window_results": {
+   "ok": 16,
+   "hook": 3,
+   "err": 1,
+   "perm": 1
+  },
+  "window_edits_ok": 9,
+  "window_max_repeat": 1,
+  "window_tools": {
+   "Edit": 11,
+   "Bash": 6,
+   "Write": 2,
+   "Read": 1
+  },
+  "sub_results_in_window": 3,
+  "idle_at_kill_min": null,
+  "class": "producing",
+  "detail": "edits ok in window: 9",
+  "ts": "2026-11-28T18:08:35Z",
+  "session": "c0807994-2560-4045-b3e4-94aa97f12ccf"
+ },
+ {
+  "issue": "ASK-5451",
+  "outcome": "timeout, nothing uncommitted to save",
+  "edits10_log": "5",
+  "startup_min": 0.1,
+  "calls_total": 115,
+  "subagent_files": 2,
+  "bg_launched": 2,
+  "window_results": {
+   "ok": 28,
+   "err": 4,
+   "hook": 1
+  },
+  "window_edits_ok": 7,
+  "window_max_repeat": 1,
+  "window_tools": {
+   "Bash": 21,
+   "Write": 4,
+   "Edit": 4,
+   "Read": 2,
+   "ToolSearch": 1
+  },
+  "sub_results_in_window": 0,
+  "idle_at_kill_min": null,
+  "class": "producing",
+  "detail": "edits ok in window: 7",
+  "ts": "2026-11-28T20:56:54Z",
+  "session": "eeb99cf0-5d48-4a12-834d-ae72e15c5aaa"
+ },
+ {
+  "issue": "ASK-5451",
+  "outcome": "timeout, nothing uncommitted to save",
+  "edits10_log": "11",
+  "startup_min": 0.1,
+  "calls_total": 73,
+  "subagent_files": 0,
+  "bg_launched": 0,
+  "window_results": {
+   "ok": 26,
+   "perm": 4,
+   "err": 1,
+   "hook": 2
+  },
+  "window_edits_ok": 10,
+  "window_max_repeat": 1,
+  "window_tools": {
+   "Edit": 6,
+   "Bash": 20,
+   "Write": 6,
+   "Read": 1
+  },
+  "sub_results_in_window": 0,
+  "idle_at_kill_min": null,
+  "class": "producing",
+  "detail": "edits ok in window: 10",
+  "ts": "2026-11-28T21:49:44Z",
+  "session": "6ce94e1d-a83e-48b0-b3ca-2685acab888b"
+ },
+ {
+  "issue": "ASK-285",
+  "outcome": "timeout, nothing uncommitted to save",
+  "edits10_log": "13",
+  "startup_min": 0.3,
+  "calls_total": 86,
+  "subagent_files": 0,
+  "bg_launched": 0,
+  "window_results": {
+   "ok": 24,
+   "perm": 6
+  },
+  "window_edits_ok": 10,
+  "window_max_repeat": 1,
+  "window_tools": {
+   "Read": 1,
+   "Edit": 7,
+   "Bash": 19,
+   "Write": 2
+  },
+  "sub_results_in_window": 0,
+  "idle_at_kill_min": null,
+  "class": "producing",
+  "detail": "edits ok in window: 10",
+  "ts": "2026-11-28T22:43:15Z",
+  "session": "2ad421a7-208e-4da3-b58d-100b42ba74de"
+ },
+ {
+  "issue": "ASK-314",
+  "outcome": "timeout, nothing uncommitted to save",
+  "edits10_log": "0",
+  "startup_min": 0.8,
+  "calls_total": 72,
+  "subagent_files": 1,
+  "bg_launched": 0,
+  "window_results": {
+   "hook": 4,
+   "ok": 13,
+   "perm": 2
+  },
+  "window_edits_ok": 0,
+  "window_max_repeat": 1,
+  "window_tools": {
+   "Write": 3,
+   "Bash": 14,
+   "ToolSearch": 1,
+   "Read": 3,
+   "Agent": 1
+  },
+  "sub_results_in_window": 9,
+  "idle_at_kill_min": null,
+  "class": "producing",
+  "detail": "edits ok in window: 0",
+  "ts": "2026-11-28T23:52:15Z",
+  "session": "d3df6f7f-dc2b-4527-9408-aca771e9d6a0"
+ },
+ {
+  "issue": "ASK-1067",
+  "outcome": "timeout, WIP committed",
+  "edits10_log": "38",
+  "startup_min": 0.6,
+  "calls_total": 42,
+  "subagent_files": 0,
+  "bg_launched": 0,
+  "window_results": {
+   "ok": 1,
+   "err": 1
+  },
+  "window_edits_ok": 0,
+  "window_max_repeat": 1,
+  "window_tools": {
+   "Bash": 1
+  },
+  "sub_results_in_window": 0,
+  "idle_at_kill_min": null,
+  "class": "waiting",
+  "detail": "long call: Bash, 10.2 min at kill",
+  "ts": "2026-11-29T00:23:22Z",
+  "session": "da12e57f-f006-4f1a-b764-f98dccfa3e02"
+ },
+ {
+  "issue": "ASK-314",
+  "outcome": "timeout, nothing uncommitted to save",
+  "edits10_log": "0",
+  "startup_min": 0.1,
+  "calls_total": 73,
+  "subagent_files": 1,
+  "bg_launched": 0,
+  "window_results": {
+   "ok": 20,
+   "err": 1,
+   "perm": 1
+  },
+  "window_edits_ok": 0,
+  "window_max_repeat": 1,
+  "window_tools": {
+   "Bash": 21
+  },
+  "sub_results_in_window": 22,
+  "idle_at_kill_min": null,
+  "class": "producing",
+  "detail": "edits ok in window: 0",
+  "ts": "2026-11-29T01:00:03Z",
+  "session": "d99831e9-509a-4071-a497-760d72ead450"
+ },
+ {
+  "issue": "ASK-1067",
+  "outcome": "timeout, WIP committed",
+  "edits10_log": "11",
+  "startup_min": 0.2,
+  "calls_total": 50,
+  "subagent_files": 0,
+  "bg_launched": 0,
+  "window_results": {
+   "ok": 7,
+   "err": 2
+  },
+  "window_edits_ok": 1,
+  "window_max_repeat": 1,
+  "window_tools": {
+   "Bash": 7,
+   "Write": 1
+  },
+  "sub_results_in_window": 0,
+  "idle_at_kill_min": null,
+  "class": "waiting",
+  "detail": "long call: Bash, 5.3 min at kill",
+  "ts": "2026-11-29T01:07:28Z",
+  "session": "d3c4e19d-c4f4-46c1-a914-49bd221b1661"
+ },
+ {
+  "issue": "ASK-1195",
+  "outcome": "timeout, WIP committed",
+  "edits10_log": "0",
+  "startup_min": -0.1,
+  "calls_total": 82,
+  "subagent_files": 1,
+  "bg_launched": 0,
+  "window_results": {
+   "ok": 19,
+   "perm": 1
+  },
+  "window_edits_ok": 0,
+  "window_max_repeat": 1,
+  "window_tools": {
+   "Bash": 20
+  },
+  "sub_results_in_window": 20,
+  "idle_at_kill_min": null,
+  "class": "producing",
+  "detail": "edits ok in window: 0",
+  "ts": "2026-11-29T01:11:46Z",
+  "session": "fe81bb6b-093c-4e8e-acf5-37a313c3c946"
+ },
+ {
+  "issue": "ASK-316",
+  "outcome": "timeout, nothing uncommitted to save",
+  "edits10_log": "3",
+  "startup_min": 0.6,
+  "calls_total": 52,
+  "subagent_files": 0,
+  "bg_launched": 1,
+  "window_results": {
+   "ok": 9,
+   "perm": 1
+  },
+  "window_edits_ok": 1,
+  "window_max_repeat": 1,
+  "window_tools": {
+   "Bash": 8,
+   "Write": 1
+  },
+  "sub_results_in_window": 0,
+  "idle_at_kill_min": null,
+  "class": "producing",
+  "detail": "edits ok in window: 1",
+  "ts": "2026-11-29T01:43:53Z",
+  "session": "4afa2ea5-8f82-44ca-bf27-0775cd42e27c"
+ },
+ {
+  "issue": "ASK-4404",
+  "outcome": "timeout, nothing uncommitted to save",
+  "edits10_log": "6",
+  "startup_min": 0.5,
+  "calls_total": 125,
+  "subagent_files": 1,
+  "bg_launched": 0,
+  "window_results": {
+   "ok": 20,
+   "perm": 4,
+   "hook": 7
+  },
+  "window_edits_ok": 2,
+  "window_max_repeat": 2,
+  "window_tools": {
+   "Bash": 19,
+   "Edit": 6,
+   "Read": 3,
+   "Write": 1
+  },
+  "sub_results_in_window": 8,
+  "idle_at_kill_min": null,
+  "class": "producing",
+  "detail": "edits ok in window: 2",
+  "ts": "2026-11-29T01:48:46Z",
+  "session": "7a04d795-b3cb-44ba-bea5-b4aaf72c5284"
+ },
+ {
+  "issue": "ASK-1751",
+  "outcome": "timeout, WIP committed",
+  "edits10_log": "22",
+  "startup_min": 0.2,
+  "calls_total": 104,
+  "subagent_files": 1,
+  "bg_launched": 0,
+  "window_results": {
+   "ok": 20,
+   "hook": 2,
+   "err": 1,
+   "perm": 4
+  },
+  "window_edits_ok": 5,
+  "window_max_repeat": 1,
+  "window_tools": {
+   "Edit": 3,
+   "Write": 5,
+   "Read": 1,
+   "Bash": 16
+  },
+  "sub_results_in_window": 11,
+  "idle_at_kill_min": null,
+  "class": "producing",
+  "detail": "edits ok in window: 5",
+  "ts": "2026-11-29T01:56:36Z",
+  "session": "6af45227-7b80-430f-882d-a1209d83f577"
+ },
+ {
+  "issue": "ASK-4404",
+  "outcome": "timeout, nothing uncommitted to save",
+  "edits10_log": "7",
+  "startup_min": 0.2,
+  "calls_total": 147,
+  "subagent_files": 2,
+  "bg_launched": 0,
+  "window_results": {
+   "hook": 4,
+   "perm": 4,
+   "ok": 23,
+   "err": 1
+  },
+  "window_edits_ok": 5,
+  "window_max_repeat": 1,
+  "window_tools": {
+   "Edit": 5,
+   "Bash": 24,
+   "Write": 2
+  },
+  "sub_results_in_window": 1,
+  "idle_at_kill_min": null,
+  "class": "producing",
+  "detail": "edits ok in window: 5",
+  "ts": "2026-11-29T02:31:14Z",
+  "session": "ba978894-aec9-429b-973c-47c08d1d5034"
+ },
+ {
+  "issue": "ASK-316",
+  "outcome": "timeout, nothing uncommitted to save",
+  "edits10_log": "10",
+  "startup_min": 0.2,
+  "calls_total": 97,
+  "subagent_files": 0,
+  "bg_launched": 0,
+  "window_results": {
+   "ok": 32,
+   "perm": 2,
+   "err": 2
+  },
+  "window_edits_ok": 6,
+  "window_max_repeat": 1,
+  "window_tools": {
+   "Read": 6,
+   "Write": 2,
+   "Edit": 4,
+   "Bash": 24
+  },
+  "sub_results_in_window": 0,
+  "idle_at_kill_min": null,
+  "class": "producing",
+  "detail": "edits ok in window: 6",
+  "ts": "2026-11-29T02:32:33Z",
+  "session": "0b9feb29-96f6-4c67-81e0-990cf77ce87d"
+ },
+ {
+  "issue": "ASK-1195",
+  "outcome": "timeout, nothing uncommitted to save",
+  "edits10_log": "0",
+  "startup_min": 0.2,
+  "calls_total": 50,
+  "subagent_files": 1,
+  "bg_launched": 0,
+  "window_results": {},
+  "window_edits_ok": 0,
+  "window_max_repeat": 0,
+  "window_tools": {},
+  "sub_results_in_window": 0,
+  "idle_at_kill_min": null,
+  "class": "waiting",
+  "detail": "long call: Agent, 24.8 min at kill",
+  "ts": "2026-11-29T03:19:08Z",
+  "session": "b737dedb-3c50-4ab2-a477-54524a8624d3"
+ },
+ {
+  "issue": "ASK-343",
+  "outcome": "timeout, nothing uncommitted to save",
+  "edits10_log": "3405",
+  "startup_min": 0.2,
+  "calls_total": 79,
+  "subagent_files": 0,
+  "bg_launched": 6,
+  "window_results": {
+   "ok": 12,
+   "err": 1,
+   "hook": 1
+  },
+  "window_edits_ok": 1,
+  "window_max_repeat": 3,
+  "window_tools": {
+   "Bash": 8,
+   "Read": 4,
+   "Monitor": 1,
+   "Edit": 1
+  },
+  "sub_results_in_window": 0,
+  "idle_at_kill_min": 2.3,
+  "class": "waiting",
+  "detail": "turn ended, process alive (bg tasks launched: 6)",
+  "ts": "2026-11-30T00:47:59Z",
+  "session": "e44a6e24-bc2f-4930-b5de-9dbdc770f9de"
+ },
+ {
+  "issue": "ASK-343",
+  "outcome": "timeout, nothing uncommitted to save",
+  "edits10_log": "4",
+  "startup_min": 0.1,
+  "calls_total": 75,
+  "subagent_files": 0,
+  "bg_launched": 3,
+  "window_results": {
+   "ok": 16
+  },
+  "window_edits_ok": 0,
+  "window_max_repeat": 1,
+  "window_tools": {
+   "Bash": 15
+  },
+  "sub_results_in_window": 0,
+  "idle_at_kill_min": 2.4,
+  "class": "waiting",
+  "detail": "turn ended, process alive (bg tasks launched: 3)",
+  "ts": "2026-11-30T01:22:31Z",
+  "session": "b31f95a7-d4b5-4696-8c42-1468e612566d"
+ },
+ {
+  "issue": "ASK-343",
+  "outcome": "timeout, nothing uncommitted to save",
+  "edits10_log": "51",
+  "startup_min": 0.1,
+  "calls_total": 75,
+  "subagent_files": 0,
+  "bg_launched": 2,
+  "window_results": {
+   "ok": 18,
+   "hook": 1,
+   "err": 2
+  },
+  "window_edits_ok": 1,
+  "window_max_repeat": 2,
+  "window_tools": {
+   "Bash": 19,
+   "Write": 1
+  },
+  "sub_results_in_window": 0,
+  "idle_at_kill_min": null,
+  "class": "waiting",
+  "detail": "long call: Bash, 5.3 min at kill",
+  "ts": "2026-11-30T03:43:59Z",
+  "session": "e8b5c273-e3ef-4332-80c1-34630b3e5d75"
+ },
+ {
+  "issue": "ASK-343",
+  "outcome": "timeout, nothing uncommitted to save",
+  "edits10_log": "0",
+  "startup_min": 0.1,
+  "calls_total": 108,
+  "subagent_files": 0,
+  "bg_launched": 8,
+  "window_results": {},
+  "window_edits_ok": 0,
+  "window_max_repeat": 0,
+  "window_tools": {},
+  "sub_results_in_window": 0,
+  "idle_at_kill_min": 12.0,
+  "class": "waiting",
+  "detail": "turn ended, process alive (bg tasks launched: 8)",
+  "ts": "2026-11-30T11:16:20Z",
+  "session": "062f4417-b953-40e2-b6af-0522ce86c9b9"
+ },
+ {
+  "issue": "ASK-4905",
+  "outcome": "timeout, WIP committed",
+  "edits10_log": "8",
+  "startup_min": 0.1,
+  "calls_total": 137,
+  "subagent_files": 1,
+  "bg_launched": 0,
+  "window_results": {
+   "ok": 33,
+   "perm": 3,
+   "hook": 2
+  },
+  "window_edits_ok": 7,
+  "window_max_repeat": 1,
+  "window_tools": {
+   "Bash": 30,
+   "Write": 5,
+   "Read": 1,
+   "Edit": 2
+  },
+  "sub_results_in_window": 0,
+  "idle_at_kill_min": null,
+  "class": "producing",
+  "detail": "edits ok in window: 7",
+  "ts": "2026-11-30T16:24:57Z",
+  "session": "cabc5155-9d2a-4f34-8dfb-a41a13d5b60a"
+ },
+ {
+  "issue": "ASK-4905",
+  "outcome": "timeout, nothing uncommitted to save",
+  "edits10_log": "0",
+  "startup_min": -0.0,
+  "calls_total": 55,
+  "subagent_files": 0,
+  "bg_launched": 0,
+  "window_results": {
+   "ok": 3,
+   "hook": 1
+  },
+  "window_edits_ok": 0,
+  "window_max_repeat": 1,
+  "window_tools": {
+   "Read": 2,
+   "Edit": 1,
+   "Bash": 1
+  },
+  "sub_results_in_window": 0,
+  "idle_at_kill_min": null,
+  "class": "producing",
+  "detail": "edits ok in window: 0",
+  "ts": "2026-12-04T21:54:31Z",
+  "session": "92e6e5b6-588a-43eb-88bf-70726cd9acaf"
+ },
+ {
+  "issue": "ASK-1072",
+  "outcome": "timeout, WIP commit refused, edits left in the tree",
+  "edits10_log": "5",
+  "startup_min": -0.0,
+  "calls_total": 58,
+  "subagent_files": 0,
+  "bg_launched": 0,
+  "window_results": {
+   "hook": 3,
+   "ok": 2
+  },
+  "window_edits_ok": 0,
+  "window_max_repeat": 1,
+  "window_tools": {
+   "Edit": 2,
+   "Bash": 2,
+   "Read": 1
+  },
+  "sub_results_in_window": 0,
+  "idle_at_kill_min": 0.2,
+  "class": "waiting",
+  "detail": "turn ended, process alive (bg tasks launched: 0)",
+  "ts": "2026-12-04T21:55:51Z",
+  "session": "61a4422e-50c0-4c83-8e27-5ff953f09ec9"
+ },
+ {
+  "issue": "ASK-1195",
+  "outcome": "timeout, WIP committed",
+  "edits10_log": "0",
+  "startup_min": 0.0,
+  "calls_total": 59,
+  "subagent_files": 1,
+  "bg_launched": 0,
+  "window_results": {
+   "ok": 9,
+   "err": 1
+  },
+  "window_edits_ok": 0,
+  "window_max_repeat": 1,
+  "window_tools": {
+   "Bash": 10
+  },
+  "sub_results_in_window": 10,
+  "idle_at_kill_min": null,
+  "class": "producing",
+  "detail": "edits ok in window: 0",
+  "ts": "2026-12-04T21:58:08Z",
+  "session": "02237512-08fa-4efd-a9c0-45e83146e9f1"
+ },
+ {
+  "issue": "ASK-4905",
+  "outcome": "timeout, nothing uncommitted to save",
+  "edits10_log": "1",
+  "startup_min": 0.0,
+  "calls_total": 31,
+  "subagent_files": 0,
+  "bg_launched": 0,
+  "window_results": {
+   "err": 1,
+   "hook": 2,
+   "ok": 11,
+   "perm": 1
+  },
+  "window_edits_ok": 0,
+  "window_max_repeat": 1,
+  "window_tools": {
+   "Bash": 11,
+   "Read": 2,
+   "Write": 1
+  },
+  "sub_results_in_window": 0,
+  "idle_at_kill_min": null,
+  "class": "producing",
+  "detail": "edits ok in window: 0",
+  "ts": "2026-12-04T23:06:49Z",
+  "session": "164f6972-4b5e-432a-9276-28fc0a2db835"
+ }
+]
