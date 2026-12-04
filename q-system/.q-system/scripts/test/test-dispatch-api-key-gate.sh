@@ -312,15 +312,18 @@ else
       "$(cat "$WORK/broken-pages/dispatch.log" 2>/dev/null)"
 fi
 
-# --- 9: the day's allowance spent --------------------------------------------
+# --- 9: a day past its old daily share still runs (ASK-4761) ----------------
+# The daily allowance is gone (founder 2026-12-04: run "until you run out of API
+# credits"). $50 spent today on a $200 key used to stop the tick at the day's
+# share; now only the key probe's reserve floor stops it.
 printf '{"day": "2026-11-09", "slot": 1, "cost_usd": 50.0}\n' > "$WORK/spent-spend.jsonl"
 GATE_LEDGER="$WORK/spent-spend.jsonl" KIPI_FLEET_FAKE_KEY_1=k1 KIPI_FLEET_FAKE_KEY_2=k2 \
   KIPI_FLEET_NOW="$NOW12" run_gate spent
-if ! through spent && marker "$WORK/spent-pages" api-budget \
+if through spent && ! marker "$WORK/spent-pages" api-budget \
    && ! marker "$WORK/spent-pages" api-helper-broken; then
-  ok "case 9: a spent day stops the tick under the budget page"
+  ok "case 9: a day past its old daily share still runs (no daily allowance)"
 else
-  bad "case 9: a spent day pages api-budget" \
+  bad "case 9: a spent daily share must not stop the tick" \
       "through=$(through spent && echo yes || echo no) markers=$(ls "$WORK/spent-pages" 2>/dev/null | tr '\n' ' ')"
 fi
 
