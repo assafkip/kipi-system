@@ -37,18 +37,19 @@ def load(path: Path, name: str):
     return mod
 
 
-def suffix_world(c, td: str, prs: list) -> dict:
+def suffix_world(c, td: str, prs: list, capout: bool = True, ahead: int = 2) -> dict:
     """The base world with `prs` as o/r's open PRs, a fake reviewer and a checkout path."""
     env = c.make_world(Path(td))
     w = json.loads((Path(td) / "gh-world.json").read_text())
     w["o/r"] = [{"number": n, "headRefName": b, "headRefOid": "a" * 40, "title": "hiring signal (ASK-1)",
                  "baseRefName": "main", "url": f"u/{n}", "state": "OPEN"} for n, b in prs]
-    w["branches"] = {b: 2 for _, b in prs}
+    w["branches"] = {b: ahead for _, b in prs}
     (Path(td) / "gh-world.json").write_text(json.dumps(w))
     (Path(td) / "bin/reviewer").write_text(FAKE_REVIEWER)
     env["CAP_LADDER_REVIEWER"] = f"{sys.executable} {td}/bin/reviewer"
     env["CAP_LADDER_TARGETS"] = json.dumps([{"slug": "o/r", "project": "kipi-system", "path": td}])
-    c.led(env, "record-capout", "ASK-1", "hit the 3-round cap still at 'REQUEST CHANGES' on PR #10")
+    if capout:
+        c.led(env, "record-capout", "ASK-1", "hit the 3-round cap still at 'REQUEST CHANGES' on PR #10")
     return env
 
 
@@ -71,8 +72,9 @@ def case_suffix_rung(c) -> None:
         c.check("suffix lane: the reviewer runs once, on the successor PR, with --post",
                 len(rv) == 1 and rv[0][0].isdigit() and rv[0][0] != "10" and "--post" in rv[0]
                 and rv[0][rv[0].index("--repo") + 1] == td, (rv, new))
-        c.check("suffix lane: the Linear note says why there is no requeue",
-                any(x[0] == "progress" and "Not requeued" in x[2] for x in sync), sync)
+        c.check("suffix lane: the Linear note says why there is no requeue and what pr-owner.py may do (r2, C)",
+                any(x[0] == "progress" and "Not requeued now" in x[2] and "may close it and requeue" in x[2]
+                    and "Review of the new PR: ran (rc 0" in x[2] for x in sync), sync)
     # The bare lane keeps its old path: requeue, no successor review.
     with tempfile.TemporaryDirectory() as td:
         env = suffix_world(c, td, [(10, "sana/ask-1")])
@@ -80,6 +82,31 @@ def case_suffix_rung(c) -> None:
         c.check("bare lane: still requeued, no successor review",
                 any(x[:2] == ["requeue", "ASK-1"] for x in c.log(env, "sync")) and not c.log(env, "reviewer"),
                 (c.log(env, "sync"), c.log(env, "reviewer")))
+
+
+def case_nothing_to_resume(c) -> None:
+    """Round 2, finding B: a suffix branch with nothing ahead of main opens no successor."""
+    with tempfile.TemporaryDirectory() as td:
+        env = suffix_world(c, td, [(10, BRANCH)], ahead=0)
+        c.ladder(env, "--apply")
+        gh, sync = c.log(env, "gh"), c.log(env, "sync")
+        c.check("suffix lane, nothing to resume: no successor, so requeued like a bare lane, no review, no false note",
+                not any(x[:2] == ["pr", "create"] for x in gh)
+                and any(x[:2] == ["requeue", "ASK-1"] for x in sync) and not c.log(env, "reviewer")
+                and not any(x[0] == "progress" and "Not requeued" in x[2] for x in sync), (gh, sync))
+
+
+def case_own_cap_wins(c) -> None:
+    """Round 2, finding A: the suffix PR holds the only cap; an uncapped bare PR must not hide it."""
+    for order in ([(10, "sana/ask-1"), (11, BRANCH)], [(11, BRANCH), (10, "sana/ask-1")]):
+        with tempfile.TemporaryDirectory() as td:
+            env = suffix_world(c, td, order, capout=False)
+            (Path(td) / "reviews/.round-cap-o_r-pr-11").write_text("")
+            out = c.ladder(env, "--apply")
+            gh = c.log(env, "gh")
+            closed = [x[2] for x in gh if x[:2] == ["pr", "close"]]
+            c.check(f"own cap wins, list order {[n for n, _ in order]}: capped suffix #11 is closed and resumed, bare #10 untouched",
+                    closed == ["11"] and any(x[:2] == ["pr", "create"] and BRANCH in x for x in gh), (closed, out))
 
 
 def case_owner_agrees(c) -> None:
@@ -112,6 +139,8 @@ def main() -> int:
     case_suffix_rung(c)
     case_owner_agrees(c)
     case_two_prs(c)
+    case_nothing_to_resume(c)
+    case_own_cap_wins(c)
     # The match is exactly "equal, or <lane>-". Nothing wider (brief, ASK-6341).
     m = load(c.LADDER, "cl_suffix")
     want = {("sana/ask-1", "ASK-1"): True, ("sana/ask-1-hiring", "ASK-1"): True,

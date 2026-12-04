@@ -1479,7 +1479,7 @@ def review_successor(issue: str, slug: str, new_pr: str, tgts: list, report: lis
     if not num.isdigit() or not path:
         why = f"no PR number in {new_pr!r}" if not num.isdigit() else f"no checkout path for {slug}"
         report.append({"issue": issue, "rung": r, "decision": "REVIEW", "red": True, "note": why})
-        return f"no review ran ({why}); pr-owner.py takes it after 48h"
+        return f"none ran ({why})"
     if os.environ.get("PYTEST_CURRENT_TEST") and not os.environ.get("CAP_LADDER_REVIEWER"):
         return "REFUSED under pytest: CAP_LADDER_REVIEWER not redirected (live reviewer)"
     log = STATE.parent / "reviews" / f"{slug.replace('/', '_')}-pr-{num}-successor.log"
@@ -1488,7 +1488,7 @@ def review_successor(issue: str, slug: str, new_pr: str, tgts: list, report: lis
     if rc != 0:
         report.append({"issue": issue, "rung": r, "decision": "REVIEW", "red": True,
                        "note": f"successor review exited {rc}; log {log}"})
-    return f"rc {rc}, log {log}"
+    return f"ran (rc {rc}, log {log})"
 
 
 def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: dict,
@@ -1596,8 +1596,11 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     # works sana/<id> only and finds its PR with --head sana/<id>, so a requeue
     # would start a fresh attempt beside the successor and leave it orphaned.
     # The opener runs the reviewer instead, once, as delta_review() does.
-    suffix = bool(pr) and not title_mapped(pr) and branch.lower() != lane
-    reviewed = review_successor(issue, slug, new_pr, tgts, report, r) if suffix and new_pr else ""
+    # No successor (the branch held nothing ahead of main) is nothing to review:
+    # the ticket is requeued like a bare lane, or it would sit with no PR and no
+    # attempt, so it could never cap again (PR #982 round 2, finding B).
+    suffix = bool(pr) and bool(new_pr) and not title_mapped(pr) and branch.lower() != lane
+    reviewed = review_successor(issue, slug, new_pr, tgts, report, r) if suffix else ""
     if not suffix:
         run(SYNC + ["requeue", issue, "--exit", f"cap-ladder-rung-{r}",
                     "--why", f"{why}; rung {r} ({rung_name(r)}); RCA {rca_path or 'none'}", "--agent", "sana"])
@@ -1605,7 +1608,9 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
         run(DRAFTER + ["--issue", issue, "--limit", "1", "--apply"], timeout=900)
     note = (f"**Cap ladder, rung {r} ({rung_name(r)}).** {issue} hit a {why}. RCA: {rca_path or 'none produced'}. "
             + (f"New PR {new_pr} on {branch}, which is kept. " if new_pr else "")
-            + (f"Not requeued: linear-worker.sh works {lane} only. {JOB} ran the reviewer on it: {reviewed}. "
+            + (f"Not requeued now: linear-worker.sh works {lane} only, so a requeue would start a fresh "
+               f"attempt beside this PR. Review of the new PR: {reviewed}. If that review asks for changes, "
+               f"pr-owner.py takes the PR after 48h and may close it and requeue {issue} on {lane}. "
                if suffix else "")
             + ("The next attempt runs on the other runner (Codex). " if r == 2 else "")
             + ("The Definition of Ready is rewritten by linear-dor-drafter.py in this run. " if r == 3 else "")
@@ -1695,25 +1700,34 @@ def main(argv=None) -> int:
     listed = [(tg["slug"], pr) for tg in tgts for pr in open_prs(tg["slug"])]
     # BRANCH FIRST, TITLE SECOND (PR #913 round 1, finding 3): a newer PR whose
     # title mentions ASK-1 must never shadow ASK-1's own sana/ask-1 PR.
-    # BARE LANE BEFORE SUFFIX (PR #982 round 1, finding 3): rungs act on a
-    # sana/<id>-<suffix> PR now, so with both open, gh's list order must not
-    # decide which one is closed. sana/<id> is the worker's, so it wins.
-    def rank(pr: dict) -> int:
+    # WHICH LANE PR IS THE ISSUE'S (PR #982 rounds 1-2). Rungs act on sana/<id>-<suffix>
+    # PRs now, and ladder_owns() claims a capped one, so the pick must never leave
+    # a claimed PR unseen (round 2, finding A: a suffix PR with its own review cap
+    # sat behind an uncapped bare-lane PR, owned by the ladder and moved by no one).
+    # Order: a PR holding a cap OF ITS OWN, then the bare lane (the worker's), then
+    # a suffix lane, then a title-mapped PR. gh's list order never decides (round 1, 3).
+    ledger_now = read_ledger()
+
+    def rank(slug: str, pr: dict) -> int:
         b = pr.get("headRefName", "")
         if title_mapped(pr):
-            return 2
-        return 0 if b.lower() == f"{LANE_PREFIX}{issue_of_branch(b).lower()}" else 1
+            return 4
+        issue = issue_of_branch(b)
+        sigs = cap_sigs(ledger_now.get(issue) or {}, slug, pr["number"], head=pr.get("headRefOid", ""))
+        own = any(x.startswith(PR_CAP_KINDS) for x in sigs)
+        bare = b.lower() == f"{LANE_PREFIX}{issue.lower()}"
+        return (0 if bare else 1) if own else (2 if bare else 3)
 
-    for want in (0, 1, 2):
+    for want in (0, 1, 2, 3, 4):
         for slug, pr in listed:
-            if rank(pr) != want:
+            if rank(slug, pr) != want:
                 continue
             issue = issue_of_pr(pr.get("headRefName", ""), pr.get("title", ""))
             if issue and issue not in prs_by_issue:
                 prs_by_issue[issue] = pr
                 slug_by_pr[(issue, pr["number"])] = slug
 
-    caps = find_caps(read_ledger(), prs_by_issue, slug_by_pr)
+    caps = find_caps(ledger_now, prs_by_issue, slug_by_pr)
     for issue, pr in list(prs_by_issue.items()):
         # A title-mapped PR moves only on a cap of its own; a ticket-only cap
         # climbs with no PR, as it did before title mapping.
