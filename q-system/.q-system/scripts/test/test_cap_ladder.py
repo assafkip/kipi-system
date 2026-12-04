@@ -1002,11 +1002,14 @@ def case_owns() -> None:
             "review cap (codex engine)": m.ladder_owns("o/r", 9, "sana/ask-7", td),
             "held": m.ladder_owns("o/r", 4, "sana/ask-5", td),
             "uncapped": m.ladder_owns("o/r", 5, "sana/ask-6", td),
-            "lane branch": m.ladder_owns("o/r", 3, "sana/ask-1-slug", td),
+            "suffix lane branch": m.ladder_owns("o/r", 3, "sana/ask-1-slug", td),
+            "suffix lane, uncapped": m.ladder_owns("o/r", 5, "sana/ask-6-slug", td),
             "human branch": m.ladder_owns("o/r", 3, "fix/thing", td),
         }
-    want_owned = {"capout", "escalated on this PR", "review cap (codex engine)", "held"}
-    check("ladder_owns: owned exactly when a cap record or hold names this PR, never a lane or human branch",
+    # A capped sana/<id>-<suffix> PR is the ladder's (PR #982 round 1, major 1):
+    # rungs 1-3 act on it, so pr-owner.py must stand down on it too.
+    want_owned = {"capout", "escalated on this PR", "review cap (codex engine)", "held", "suffix lane branch"}
+    check("ladder_owns: owned exactly when a cap record or hold names this PR, never an uncapped or human branch",
           {k for k, v in got.items() if v} == want_owned and all(v.startswith("cap-ladder owns it") for k, v in got.items() if v),
           got)
 

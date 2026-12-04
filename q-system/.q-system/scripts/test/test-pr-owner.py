@@ -371,7 +371,9 @@ if real_src:
     real_owns = {c: try_call(lambda *a: po.ladder_check(*a), lpr(*c), str(LSTATE)) for c in REAL_CASES}
     check("real ladder: sana/ask-777 with a capout -> owned",
           str(real_owns[("sana/ask-777", 10)]).startswith("cap-ladder owns it: ASK-777"), True)
-    check("real ladder: a lane branch is never the ladder's", real_owns[("sana/ask-777-slug", 10)], "")
+    # PR #982 round 1, major 1: rungs 1-3 act on sana/<id>-<suffix>, so a capped one is the ladder's.
+    check("real ladder: a capped suffix lane branch -> owned",
+          str(real_owns[("sana/ask-777-slug", 10)]).startswith("cap-ladder owns it: ASK-777"), True)
     check("real ladder: a round-cap marker for o/fx#55 -> owned",
           str(real_owns[("sana/ask-555", 55)]).startswith("cap-ladder owns it: ASK-555"), True)
     check("real ladder: an entry with no cap -> not owned", real_owns[("sana/ask-778", 10)], "")

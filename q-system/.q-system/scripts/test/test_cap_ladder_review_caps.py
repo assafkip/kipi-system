@@ -187,8 +187,12 @@ def case_owns_title() -> None:
             "lane branch, title id": m.ladder_owns("o/r", 3, "sana/ask-1-slug", td, title="x (ASK-1)"),
             "upper-case lane branch": m.ladder_owns("o/r", 3, "sana/ASK-1-slug", td, title="x (ASK-1)"),
         }
-    T.check("ladder_owns: a ticket capout never makes a title-mapped PR the ladder's; lanes stay pr-owner's",
-            not any(got.values()), got)
+    # PR #982 round 1, major 1: a capped sana/<id>-<suffix> PR is the ladder's (any
+    # case), since rungs 1-3 act on it; a ticket capout still never claims a title-mapped PR.
+    lanes = ("lane branch, title id", "upper-case lane branch")
+    T.check("ladder_owns: a ticket capout never makes a title-mapped PR the ladder's; a capped suffix lane is",
+            not any(v for k, v in got.items() if k not in lanes)
+            and all(got[k].startswith("cap-ladder owns it: ASK-1 holds capout") for k in lanes), got)
     with tempfile.TemporaryDirectory() as td:
         (Path(td) / "pr-reviews").mkdir()
         (Path(td) / "linear-worker-attempts.json").write_text("{}")
@@ -196,8 +200,8 @@ def case_owns_title() -> None:
         own = m.ladder_owns("o/r", 3, "fix/thing", td, title="x (ASK-1)")
         lane = m.ladder_owns("o/r", 3, "sana/ASK-1-rows", td, title="x (ASK-1)")
     T.check("ladder_owns: a title-mapped PR with its own review cap is the ladder's", bool(own), own)
-    T.check("ladder_owns: an upper-case lane branch is a lane, never title-mapped (round 1, finding 4)",
-            lane == "", lane)
+    T.check("ladder_owns: an upper-case lane branch is a lane, owned on its own review cap (PR #982 r1)",
+            lane.startswith("cap-ladder owns it: ASK-1 holds reviewcap"), lane)
 
 
 def main() -> int:
