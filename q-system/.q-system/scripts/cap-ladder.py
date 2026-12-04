@@ -251,6 +251,18 @@ def issue_of_pr(branch: str, title: str = "") -> str:
     return f"ASK-{ids.pop()}" if len(ids) == 1 else ""
 
 
+def is_lane_branch(branch: str, issue: str) -> bool:
+    """True when `branch` is sana/<issue> or sana/<issue>-<suffix>, any case.
+
+    ASK-6341: PR #762 sat capped on sana/ask-6337-hiring-signal. Rung 1 compared
+    to sana/ask-6337 EXACTLY, deferred the suffix to pr-owner.py, and pr-owner
+    skips PRs under 48h, so nobody moved it. The "-" keeps ask-12 and ask-1x
+    from counting as ask-1. Used by rungs 1-3 only; ladder_owns() is unchanged.
+    """
+    lane, b = f"{LANE_PREFIX}{issue.lower()}", (branch or "").lower()
+    return b == lane or b.startswith(lane + "-")
+
+
 def title_mapped(pr: dict | None) -> bool:
     """True for a PR whose ticket came from its title, not its branch."""
     return bool(pr) and not issue_of_branch(pr.get("headRefName", ""))
@@ -1530,7 +1542,7 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     # The PR's own spelling (PR #913 round 2, finding 1): git branch names are
     # case-sensitive, so sana/ASK-N must not be reopened as sana/ask-n.
     lane = f"{LANE_PREFIX}{issue.lower()}"
-    branch = pr["headRefName"] if pr and (title_mapped(pr) or pr["headRefName"].lower() == lane) else lane
+    branch = pr["headRefName"] if pr and (title_mapped(pr) or is_lane_branch(pr["headRefName"], issue)) else lane
     body = (f"{issue}, cap ladder rung {r} ({rung_name(r)}). RCA: {rca_path or 'none produced'}. "
             f"Read the RCA comment on {issue} first: its STOP section names the approach that looped.")
     new_pr = ""
