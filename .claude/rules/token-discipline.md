@@ -13,23 +13,23 @@ below IS that script. When it blocks you (exit 2), follow it; do not work around
 Rule-ID: RULE-2026-12-05-TOKDISC
 Enforced by: q-system/.q-system/tests/test_token_rules_match_guard.py
 
-Common blocks and what to do. The numbers are token-guard.py's own constants; the test above fails when they drift:
-- Exact retry (`RETRY_LIMIT=3`): the same tool with the same input already ran twice, so the third is blocked. Change the input or the approach. If nothing gets past it, say what is blocking you in the final report; the worker routes it to Sana.
+Common blocks and what to do. The numbers are token-guard.py's own constants; the test above fails when they drift. **When nothing gets past a block:** in a worker run, refuse in a file as the worker brief's step 7 says, `.sana-blocked-capability` when the runner lacks something or `.sana-needs-scope` when the spec is wrong; a refusal left only in prose or a final report is invisible to the loop. In a session, say it in your reply.
+- Exact retry (`RETRY_LIMIT=3`): the same tool with the same input was let through twice, so the third is blocked. Change the input or the approach; if nothing gets past it, refuse as above.
 - "50 tool calls" (`VOLUME_CEILING=50`): OFF since 2026-11-21 (founder: "remove the 50 tool call block"); it fires only with `KIPI_TOKEN_GUARD_VOLUME_CEILING=1`, which only the tests that pin it set.
 - "30 subagents" (`AGENT_CEILING=30`) and "N agents no output" (`AGENT_NO_OUTPUT_LIMIT=3`): Agents are expensive and these aren't helping. Use Grep/Glob/Read directly.
 - "30 MCP calls" (`MCP_RATE_LIMIT=30` per 60 seconds): You're hammering an API. Batch your requests or reduce scope.
 - "15 reads without write" (`READ_SPIRAL_LIMIT=15`): You're exploring, not producing. Pick a direction.
 - "read [file] N times" (`FILE_REREAD_LIMIT=3`): counted per path, not per line range. If you are re-reading the same lines, use what you already read.
 - "N searches without output" (`GREP_DRIFT_LIMIT=5`): You're grep-drifting. Pick the best result and write something.
-- "N edit attempts on [file]" (`EDIT_FAIL_LIMIT=3`): the earlier edits did not apply. Read the file again and match its exact current text. If it still will not apply, say what is wrong in the final report; the worker routes it to Sana.
+- "N edit attempts on [file]" (`EDIT_FAIL_LIMIT=3`): the earlier edits were not recorded as applied. Read the file again and match its exact current text; if it still will not apply, refuse as above.
 - "N minutes since last write" (`STALL_TIME_SECONDS=120`): You may be stuck. Summarize what you've tried and what's blocking you.
 
 Self-monitoring rules (Layer 2, always active even without hook triggers):
-- If a tool call fails, do NOT retry the same call or brute-force it. Diagnose why it failed first and change the approach. If no approach works, say it in the final report; the worker routes it to Sana.
-- After 10 tool calls, pause and check: "Am I closer to the goal than 10 calls ago?" If not, change the approach, or say it in the final report; the worker routes it to Sana.
+- If a tool call fails, do NOT retry the same call or brute-force it. Diagnose why it failed first and change the approach; if no approach works, refuse as above.
+- After 10 tool calls, pause and check: "Am I closer to the goal than 10 calls ago?" If not, change the approach, or refuse as above.
 - Never spawn an Explore/research agent for something a single Grep or Glob could answer.
 - Before spawning any Agent, ask: "Is this worth 50K+ tokens?" If the answer is "maybe," use direct tools instead.
-- If you've read 5+ files without writing anything, pick a direction, or say in the final report what you're looking for and why; the worker routes it to Sana.
+- If you've read 5+ files without writing anything, pick a direction, or refuse as above with what you're looking for and why.
 - Never hold large API responses in context. Process and discard immediately.
 
 ## Cleanup / Migration Rule (ENFORCED)

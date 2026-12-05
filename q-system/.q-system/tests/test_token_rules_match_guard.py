@@ -16,6 +16,7 @@ runs the guard and never touches a guard cache.
 """
 
 import ast
+import importlib.util
 import os
 import re
 
@@ -23,8 +24,18 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")
 GUARD = os.path.join(ROOT, "q-system", ".q-system", "token-guard.py")
 TOKEN_DISCIPLINE = os.path.join(ROOT, ".claude", "rules", "token-discipline.md")
 LOOP_EXITS = os.path.join(ROOT, ".claude", "rules", "loop-exits.md")
+WORKER = os.path.join(ROOT, "q-system", ".q-system", "scripts", "linear-worker.sh")
 
-FOUNDER_ASK = re.compile(r"(tell|ask) the founder", re.I)
+# Synonyms too (PR #1016 review): "escalate to the founder" is the same ask.
+FOUNDER_ASK = re.compile(
+    r"\b(tell|ask|escalate to|ping|notify|message|page|contact|check with|wait for) the founder",
+    re.I)
+# Env vars the rules cite as NAME=value. Every OTHER cited NAME must be a
+# token-guard constant, so a renamed or env-driven constant fails here instead
+# of leaving the rule citing a name the guard no longer reads (PR #1016 review).
+CITED_ENV_VARS = {"KIPI_TOKEN_GUARD_VOLUME_CEILING", "ALLOW_DESTRUCTIVE"}
+# The worker reads a refusal only from these files (linear-worker.sh, brief step 7).
+REFUSAL_FILES = (".sana-blocked-capability", ".sana-needs-scope")
 
 
 def _read(path):
@@ -56,16 +67,47 @@ def test_every_constant_a_rule_cites_matches_the_guard():
     assert consts.get("AGENT_CEILING"), "token-guard.py lost AGENT_CEILING"
     for path in (TOKEN_DISCIPLINE, LOOP_EXITS):
         cited = re.findall(r"`?\b([A-Z][A-Z_]+)=(\d+)", _read(path))
+        dangling = sorted({n for n, _ in cited if n not in consts and n not in CITED_ENV_VARS})
+        assert dangling == [], f"{os.path.basename(path)} cites names token-guard.py does not define as int literals: {dangling}"
         checked = [(n, v) for n, v in cited if n in consts]
         assert checked, f"{os.path.basename(path)} cites no token-guard constant"
         wrong = [(n, v, consts[n]) for n, v in checked if int(v) != consts[n]]
         assert wrong == [], f"{os.path.basename(path)} cites stale values: {wrong}"
 
 
+def _load_guard():
+    """A fresh module object, so VOLUME_CEILING_ENABLED is read from the env as
+    the test set it. Importing runs no hook: main() sits behind __name__."""
+    spec = importlib.util.spec_from_file_location("token_guard_under_test", GUARD)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_the_volume_ceiling_is_off_by_default(monkeypatch, tmp_path):
+    # Asks the activation path itself, not a source substring (PR #1016 review):
+    # re-enabling the ceiling inside _volume_ceiling_active must turn this red.
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
+    monkeypatch.delenv("KIPI_TOKEN_GUARD_VOLUME_CEILING", raising=False)
+    assert _load_guard()._volume_ceiling_active() is False
+    # Control: the same path does report ON when the env var is set, so the
+    # assertion above can fail.
+    monkeypatch.setenv("KIPI_TOKEN_GUARD_VOLUME_CEILING", "1")
+    assert _load_guard()._volume_ceiling_active() is True
+
+
+def test_blocked_agents_are_sent_to_the_worker_refusal_files():
+    # PR #1016 review, major: "say it in the final report; the worker routes it
+    # to Sana" named a route no code has. The worker reads only these files.
+    worker = _read(WORKER)
+    text = _read(TOKEN_DISCIPLINE)
+    for name in REFUSAL_FILES:
+        assert name in worker, f"linear-worker.sh no longer reads {name}"
+        assert name in text, f"token-discipline.md does not name {name}"
+    assert "routes it to Sana" not in text
+
+
 def test_token_discipline_says_the_volume_block_is_off():
-    src = _read(GUARD)
-    # The guard: off unless the env var is exactly "1".
-    assert 'os.environ.get("KIPI_TOKEN_GUARD_VOLUME_CEILING") == "1"' in src
     lines = [l for l in _read(TOKEN_DISCIPLINE).splitlines() if "50 tool calls" in l]
     assert lines, "token-discipline.md no longer names the 50-call block"
     for line in lines:
