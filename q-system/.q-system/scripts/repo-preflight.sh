@@ -212,8 +212,49 @@ def scripts(h):
                 for m in re.findall(r"[\w.-]+\.(?:py|sh)", hk.get("command", "") or ""):
                     out.add(m)
     return out
+# JUDGE WHAT THE AGENT RUNS: THE TREE OWN HOOKS PLUS THE WORKER OVERLAY
+# (ASK-5212). Since ASK-3957 linear-worker.sh hands a tree WITH settings the
+# skeleton guard hooks it lacks (`skeleton-guard-settings.py --for-tree`, through
+# `claude -p --settings`). This branch kept demanding the tree carry every guard
+# itself, so a non-instance repo with a small settings file of its own was
+# refused every tick for weeks (chief, from 2026-11-25) on guards its agent
+# was in fact given. Same renderer, same call, so what is approved here is what
+# the agent gets, the rule the no-settings branch above already follows.
+#
+# HOOKS NO OVERLAY CAN CARRY (EXCLUDED in the renderer) stay required for a tree
+# with the instance layout (q-system/.q-system/), where they work and the fleet
+# updater ships them. A tree without that layout is exempt from them, exactly as
+# the no-settings branch is: they write instance files or report on the skeleton,
+# so they break there (the renderer header names the measured reason for each).
+#
+# FAIL CLOSED: if the renderer is missing or raises, nothing is supplied or
+# exempt and the old strict parity decides, which refuses such a tree as before.
+import importlib.util, os
+supplied, exempt, overlay_note = set(), set(), ""
+try:
+    _gen = os.path.join(sys.argv[3], "q-system", ".q-system", "scripts", "skeleton-guard-settings.py")
+    _spec = importlib.util.spec_from_file_location("skeleton_guard_settings", _gen)
+    _mod = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_mod)
+    _overlay_hooks = (_mod.overlay_for_tree(sys.argv[4])[0] or {}).get("hooks") or {}
+    for _event, _groups in _overlay_hooks.items():
+        repo[_event] = list(repo.get(_event) or []) + list(_groups)
+    supplied = scripts(_overlay_hooks)
+    if not os.path.isdir(os.path.join(sys.argv[4], "q-system", ".q-system")):
+        # The renderer drops a whole ROW when it names any EXCLUDED script, so a
+        # script named only in dropped rows (slack-notify.sh, in the tripwire
+        # self-heal row) is exempt with it; one also named in a kept row is not.
+        _dropped, _kept = set(), set()
+        for _arr in skel.values():
+            for _g in _arr or []:
+                for _h in _g.get("hooks", []) or []:
+                    _names = set(re.findall(r"[\w.-]+\.(?:py|sh)", _h.get("command", "") or ""))
+                    (_dropped if _names & set(_mod.EXCLUDED) else _kept).update(_names)
+        exempt = _dropped - _kept
+except Exception as e:
+    overlay_note = "overlay=unavailable(%s)" % type(e).__name__
 missing_events = sorted(set(skel) - {k for k, v in repo.items() if v})
-missing_scripts = sorted(scripts(skel) - scripts(repo))
+missing_scripts = sorted(scripts(skel) - scripts(repo) - exempt)
 # A NAME IS NOT AN EXECUTABLE. Comparing basenames pulled out of settings.json
 # passed a repo that copied settings.json and none of the guard files -- the
 # green fixture in this test suite was itself that shape. Resolve each guard the
@@ -262,7 +303,9 @@ def _shipping(dirname):
 
 skel_root, repo_root = sys.argv[3], sys.argv[4]
 absent = []
-for rel in sorted(scripts(skel)):
+for rel in sorted(scripts(skel) - supplied - exempt):
+    # A supplied guard runs from an absolute path in the pinned skeleton, never from
+    # the tree, so its file need not be in the tree (ASK-5212).
     hits = []
     for base, dirs, files in os.walk(skel_root):
         dirs[:] = [d for d in dirs if _shipping(d)]

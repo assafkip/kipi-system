@@ -1310,6 +1310,60 @@ OUT="$(bash "$FAKEPF" "$NOSET" "https://github.com/assafkip/noset.git" 2>&1)"; R
   || bad "a skeleton with no generator let a no-settings target through (rc=$RC): $OUT"
 
 echo
+echo "== 25. a target WITH settings is judged on its own hooks plus the worker overlay (ASK-5212) =="
+# linear-worker.sh hands a tree with settings the guard hooks it lacks (ASK-3957,
+# skeleton-guard-settings.py --for-tree). Check 3 kept demanding every guard in
+# the tree itself, so a non-instance repo with a small settings file of its own
+# was refused every tick on guards its agent was given. Shape modelled on that
+# repo: no q-system/.q-system/, one hook command, no guard files.
+NONINST="$(make_good_repo noninst noguards)"
+fixture_git "$NONINST" rm -rq q-system >/dev/null 2>&1
+printf '%s\n' '{"hooks":{"PreToolUse":[{"matcher":".*","hooks":[{"type":"command","command":"true"}]}]}}' \
+  > "$NONINST/.claude/settings.json"
+fixture_git "$NONINST" add -A >/dev/null 2>&1
+fixture_git "$NONINST" commit -qm small-settings >/dev/null 2>&1
+OUT="$(run_preflight "$NONINST")"
+{ [ "$(pf_rc "$NONINST")" = "0" ] && ! echo "$OUT" | grep -q '^FAIL hooks'; } \
+  && ok "non-instance tree with its own settings: accepted through the overlay the worker supplies" \
+  || bad "a non-instance tree is refused on guards the worker overlay supplies: $OUT"
+
+# The exemption for hooks no overlay can carry is scoped to a tree WITHOUT the
+# instance layout. An instance that drops one still refuses, by name.
+INSTX="$(make_good_repo instexcl)"
+python3 - "$INSTX/.claude/settings.json" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p))
+for ev, groups in d.get("hooks", {}).items():
+    for g in groups:
+        g["hooks"] = [h for h in g.get("hooks", []) if "stop-logger.sh" not in (h.get("command") or "")]
+json.dump(d, open(p, "w"))
+PY
+fixture_git "$INSTX" commit -qam drop-stop-logger >/dev/null 2>&1
+OUT="$(run_preflight "$INSTX")"
+{ [ "$(pf_rc "$INSTX")" != "0" ] && echo "$OUT" | grep -q '^FAIL hooks:.*stop-logger.sh'; } \
+  && ok "an instance that drops a guard no overlay can carry still refuses, naming it" \
+  || bad "the non-instance exemption leaked to an instance tree: $OUT"
+
+# FAIL CLOSED: a skeleton copy with no renderer cannot supply or exempt anything,
+# so the same non-instance tree falls back to strict parity and refuses. Control
+# first, on the intact copy, so the refusal is caused by the missing renderer.
+FAKESK25="$WORK/fakeskel25"
+mkdir -p "$FAKESK25/q-system/.q-system/scripts"
+cp "$PREFLIGHT" "$REPO/q-system/.q-system/scripts/skeleton-guard-settings.py" "$FAKESK25/q-system/.q-system/scripts/"
+cp "$SKEL_SETTINGS" "$FAKESK25/settings-template.json"
+copy_guards "$FAKESK25"
+FAKEPF25="$FAKESK25/q-system/.q-system/scripts/repo-preflight.sh"
+OUT="$(bash "$FAKEPF25" "$NONINST" "https://github.com/assafkip/noninst.git" 2>&1)"
+[ $? = 0 ] \
+  && ok "control: the intact skeleton copy accepts the non-instance tree" \
+  || bad "control: the intact skeleton copy refused the non-instance tree: $OUT"
+rm -f "$FAKESK25/q-system/.q-system/scripts/skeleton-guard-settings.py"
+OUT="$(bash "$FAKEPF25" "$NONINST" "https://github.com/assafkip/noninst.git" 2>&1)"; RC=$?
+{ [ "$RC" != "0" ] && echo "$OUT" | grep -q '^FAIL hooks:'; } \
+  && ok "no renderer: the non-instance tree is refused on strict parity (fail closed)" \
+  || bad "no renderer let a non-instance tree through (rc=$RC): $OUT"
+
+echo
 echo "-------- $PASS passed, $FAIL failed --------"
 [ "$FAIL" -eq 0 ] || exit 1
 echo "PASS: no repo is entered until every named preflight check passes, and selection rotates"
