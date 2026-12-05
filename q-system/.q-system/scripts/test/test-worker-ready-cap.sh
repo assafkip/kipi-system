@@ -297,7 +297,60 @@ assert {"op": "add", "vars": {"id": "ASK-11", "labelId": "L-parked"}} in log
 assert {"op": "remove", "vars": {"id": "ASK-11", "labelId": "L-icebox"}} in log
 PY
 
-# --- 6. NEGATIVE SELF-TEST: drop the refill and the check must go red --------
+# --- 6. the label pass: --icebox-only writes, starts no work ----------------
+# PR #1018 codex P1: the dry pick and converge --issue never write the labels, so
+# the dispatcher runs this pass. It must write and must not start an issue.
+board full
+: > "$WORK/mut.log"
+OUT6="$(env KIPI_SKEL="$ROOT" KIPI_STATE_DIR="$WORK/state" KIPI_LINEAR_API_URL="$URL" \
+    KIPI_LINEAR_API_KEY="fixture-key-not-a-secret" KIPI_NOTIFY="/usr/bin/true" \
+    bash "$WORKER" --icebox-only 2>&1)"
+NADD="$(python3 -c 'import json,sys; print(sum(1 for l in open(sys.argv[1]) if json.loads(l)["op"]=="add" and json.loads(l)["vars"]["labelId"]=="L-icebox"))' "$WORK/mut.log")"
+if [ "$NADD" = "100" ] && ! printf '%s' "$OUT6" | grep -q 'would work\|starting\|claim'; then
+  ok "--icebox-only labels 100 overflow tickets in one tick and starts no issue"
+else
+  bad "--icebox-only labels the overflow and starts nothing" "icebox adds=$NADD
+     $(printf '%s\n' "$OUT6" | tail -4 | cut -c1-200)"
+fi
+
+# --- 7. producer and consumer agree: the dispatcher greps what the worker says -
+DISPATCH="$(git -C "$REPO_SCRIPTS" rev-parse --show-toplevel 2>/dev/null)/kipi-dispatch.sh"
+board full
+DRYOUT="$(run_worker "$WORKER" 999)"
+PAT="$(grep -o "grep -q 'worker: ready cap: '" "$DISPATCH" | sed "s/grep -q '//;s/'$//")"
+if [ -n "$PAT" ] && printf '%s' "$DRYOUT" | grep -qF "$PAT" \
+   && grep -q 'kipi work \$WORK_ARGS --icebox-only' "$DISPATCH"; then
+  ok "the dispatcher runs --icebox-only exactly when the dry pick prints the cap line"
+else
+  bad "the dispatcher is wired to the worker's cap line" "pattern [$PAT] in $DISPATCH"
+fi
+
+# --- 8. tickets the loop skips take no slot ----------------------------------
+# PR #1018 codex P2: 3 capped tickets in the top of the view would leave 32
+# workable picks while ticket 36 waits outside it.
+held_holds() {  # held_holds <worker>
+  board full
+  mkdir -p "$WORK/state"
+  python3 - "$WORK" <<'PY'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from boards import rank
+nodes = sorted(json.load(open(sys.argv[1] + "/board.json")), key=rank)
+json.dump({n["identifier"]: {"count": 3} for n in nodes[:3]}, open(sys.argv[1] + "/state/linear-worker-attempts.json", "w"))
+open(sys.argv[1] + "/capped.txt", "w").write(" ".join(n["identifier"] for n in nodes[:3]))
+PY
+  local got n
+  got="$(picks "$(run_worker "$1" 999)")"; n="$(printf '%s' "$got" | wc -w | tr -d ' ')"
+  python3 -c 'import os,sys; os.path.exists(sys.argv[1]) and os.unlink(sys.argv[1])' "$WORK/state/linear-worker-attempts.json"
+  [ "$n" = "35" ] && ! printf '%s' "$got" | grep -qE "(^| )($(sed 's/ /|/g' "$WORK/capped.txt")) "
+}
+if held_holds "$WORKER"; then
+  ok "3 capped tickets take no slot: the run still has 35 workable picks"
+else
+  bad "capped tickets take no slot" "fewer than 35 workable picks"
+fi
+
+# --- 9. NEGATIVE SELF-TEST: each mutant must turn its own check red ----------
 MUT="$WORK/mutant-scripts"
 mkdir -p "$MUT"
 (cd "$REPO_SCRIPTS" && tar --exclude=./test --exclude=./__pycache__ -cf - .) | tar -xf - -C "$MUT"
@@ -310,6 +363,16 @@ if grep -q 'refill = waiting\[:max(0, room - len(keep))\]' "$MUT/linear-sync.py"
   fi
 else
   bad "mutant (refill dropped) is caught" "the refill line was not found to mutate; update this test with the code"
+fi
+if grep -q 'pick_order_key, _held)' "$MUT/linear-worker.sh"; then
+  sed -i.bak 's/pick_order_key, _held)/pick_order_key)/' "$MUT/linear-worker.sh"
+  if held_holds "$MUT/linear-worker.sh"; then
+    bad "mutant (held tickets counted) is caught" "the held assertion stayed green"
+  else
+    ok "mutant (held tickets counted against the cap): the held assertion goes red"
+  fi
+else
+  bad "mutant (held tickets counted) is caught" "the held call was not found to mutate; update this test with the code"
 fi
 
 echo

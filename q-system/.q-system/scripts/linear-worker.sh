@@ -318,6 +318,7 @@ APPLY=0
 ONLY_ISSUE=""
 TARGET_REPO_ARG=""
 RELEASE_ONLY=0
+ICEBOX_ONLY=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -326,6 +327,10 @@ while [ $# -gt 0 ]; do
     --issue) shift; ONLY_ISSUE="${1:-}" ;;
     --repo) shift; TARGET_REPO_ARG="${1:-}" ;;
     --release-only) RELEASE_ONLY=1 ;;
+    # Move the ready-cap labels and stop before any issue loop (ASK-3950). The
+    # dispatcher picks with a dry run and works through converge --issue, and
+    # neither writes the labels; this is the pass that does, spending no model call.
+    --icebox-only) ICEBOX_ONLY=1 ;;
     # Print the pick list and exit, before anything with a side effect. The
     # daily API-credit report's only source for "tickets left" (ASK-4311).
     --ready-json) READY_JSON=1 ;;
@@ -914,7 +919,8 @@ fi
 export WIP_OWN_RC WIP_OWN_PRS
 
 # --- pick ready issues ------------------------------------------------------
-PICKED="$(KIPI_ICEBOX_APPLY="$APPLY" KIPI_ICEBOX_READ_ONLY="${READY_JSON:-0}" python3 - "$ONLY_ISSUE" "$STATE_DIR" <<'PY'
+_ICEBOX_WRITES=0; { [ "$APPLY" = "1" ] || [ "$ICEBOX_ONLY" = "1" ]; } && _ICEBOX_WRITES=1
+PICKED="$(KIPI_ICEBOX_APPLY="$_ICEBOX_WRITES" KIPI_MAX_ATTEMPTS="$MAX_ATTEMPTS" KIPI_ICEBOX_READ_ONLY="${READY_JSON:-0}" python3 - "$ONLY_ISSUE" "$STATE_DIR" <<'PY'
 import importlib.util, json, os, sys, pathlib
 from datetime import datetime, timezone
 here = pathlib.Path(os.environ["SCRIPT_DIR"])
@@ -1379,7 +1385,23 @@ if not only:
         _cap = int(os.environ.get("KIPI_READY_CAP") or ls.READY_CAP)
     except ValueError:
         _cap = ls.READY_CAP
-    _plan = ls.icebox_plan(pool, _cap, TODAY_LOCAL, pick_order_key)
+    # TICKETS THE LOOP WILL SKIP DO NOT TAKE A SLOT (PR #1018 codex P2). Capped at
+    # MAX_ATTEMPTS, held by cap-ladder.py, or set aside by the dispatcher: the issue
+    # loop passes over each, so counting them would leave a view of 35 that the run
+    # cannot work while ticket 36 waits outside it. They stay in view, uncounted.
+    try:
+        _led = json.load(open(os.path.join(state_dir, "linear-worker-attempts.json")))
+    except Exception:
+        _led = {}
+    try:
+        _max = int(os.environ.get("KIPI_MAX_ATTEMPTS") or 3)
+    except ValueError:
+        _max = 3
+    _held = set((os.environ.get("KIPI_PICK_EXCLUDE") or "").split())
+    for _k, _v in (_led.items() if isinstance(_led, dict) else []):
+        if isinstance(_v, dict) and (int(_v.get("count") or 0) >= _max or _v.get("ladder_hold") is True):
+            _held.add(_k)
+    _plan = ls.icebox_plan(pool, _cap, TODAY_LOCAL, pick_order_key, _held)
     _cold = len([1 for i in pool if "icebox" in {l["name"] for l in i["labels"]["nodes"]}])
     pool = _plan["view"]
     icebox = {k: [i["identifier"] for i in _plan[k]] for k in ("park", "refill", "expire", "stamp")}
@@ -2107,6 +2129,12 @@ n = {k: len(b.get(k) or []) for k in ("park", "refill", "expire")}
 if any(n.values()):
     print("ready cap: %d to icebox, %d back from icebox, %d past 30 days handed to the park close (%d iceboxed and waiting); writes: %s" % (n["park"], n["refill"], n["expire"], b.get("waiting", 0), b.get("applied") or "none (dry run)"))' 2>/dev/null)"
 [ -n "$ICEBOX_LINE" ] && say "worker: $ICEBOX_LINE"
+# THE CAP LABELS ARE WRITTEN HERE AND NOWHERE IN THE ISSUE LOOP (ASK-3950). Stops
+# before any claim, branch or agent run, like --release-only above.
+if [ "$ICEBOX_ONLY" = "1" ]; then
+  say "icebox-only: the labels are moved; no issue is started"
+  exit 0
+fi
 # SAID ONLY WHEN THE OPEN-PR RAIL WAS ASKED (PR #649 round 1, minor). The heads
 # come from the WIP list, which is empty under --issue, with no GitHub slug, and
 # when gh failed. There the count would name tickets whose open PR keeps E2 off

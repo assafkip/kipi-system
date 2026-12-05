@@ -1151,8 +1151,13 @@ mutation($id: String!, $input: IssueUpdateInput!) {
 """
 
 
-def icebox_plan(pool: list, cap: int, today: str, key) -> dict:
-    """Decide the view and the label moves. Pure: no I/O, so a test can fail it."""
+def icebox_plan(pool: list, cap: int, today: str, key, held=frozenset()) -> dict:
+    """Decide the view and the label moves. Pure: no I/O, so a test can fail it.
+
+    `held` names tickets the issue loop will skip (capped, ladder-held, set aside).
+    They stay in view and take no slot, so a held ticket never starves a runnable
+    one outside the cap, and they are never parked.
+    """
     def names(i):
         return {l["name"] for l in i["labels"]["nodes"]}
 
@@ -1162,6 +1167,8 @@ def icebox_plan(pool: list, cap: int, today: str, key) -> dict:
     ranked = sorted(pool, key=key)
     cold = [i for i in ranked if ICEBOX_LABEL in names(i)]
     live = [i for i in ranked if ICEBOX_LABEL not in names(i)]
+    free = [i for i in live if i["identifier"] in held]
+    live = [i for i in live if i["identifier"] not in held]
     pinned = [i for i in live if i["state"]["type"] != "backlog"]
     backlog = [i for i in live if i["state"]["type"] == "backlog"]
     room = max(0, cap - len(pinned))
@@ -1171,7 +1178,7 @@ def icebox_plan(pool: list, cap: int, today: str, key) -> dict:
     stamp = [i for i in cold if not due(i)]
     waiting = [i for i in cold if i not in expire]
     refill = waiting[:max(0, room - len(keep))]
-    view = sorted(pinned + keep + refill, key=key)
+    view = sorted(free + pinned + keep + refill, key=key)
     return {"view": view, "park": park, "refill": refill, "expire": expire,
             "stamp": stamp, "cap": cap}
 
