@@ -1354,11 +1354,12 @@
         "what": "A ready ticket behind more than 2 weeks of merges (215 ready at about 2.4 merges a day).",
         "exits": [
           {
-            "kind": "debt",
-            "ticket": "ASK-3950",
-            "since": "2026-11-08",
-            "expires": "2026-12-08",
-            "what": "NEW-6 parks the overflow icebox, paired with ASK-3955's 30-day close (D13)."
+            "kind": "consumer",
+            "fires": "by-age",
+            "path": "q-system/.q-system/scripts/linear-sync.py",
+            "marker": "def icebox_plan",
+            "test": "q-system/.q-system/scripts/test/test-worker-ready-cap.sh",
+            "what": "Every worker tick: the picker sees at most 35, the overflow is parked icebox with a 30-day review date, and past it icebox hands to parked for chief E2's reversible close (ASK-3950, ASK-3955)."
           }
         ]
       },
