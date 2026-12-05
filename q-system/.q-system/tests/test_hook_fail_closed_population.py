@@ -107,6 +107,14 @@ NOT_SECURITY = {
     # a missing improve_ground.py prints "did not check" and lets the new file
     # land, because a gate that cannot run must not block every new file.
     "improve-ground-gate.py",
+    # Stat registry lint (ASK-339): PostToolUse on Edit|Write|MultiEdit, so the
+    # write has already landed when it runs and exit 2 only shows stderr to
+    # Claude. A crash costs one unverified number sitting in a draft that no
+    # human has published yet -- the "one bad file landing" cost NOT_SECURITY
+    # is for. It opens no secret, no credential and no destructive path, and it
+    # already degrades to a notice (not a refusal) wherever no registry exists,
+    # which is 23 of 24 instances.
+    "stat-verify.py",
 }
 
 
