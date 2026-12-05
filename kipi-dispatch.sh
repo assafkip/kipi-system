@@ -1055,9 +1055,10 @@ api_gate_page() {   # api_gate_page <marker> <text>: page one condition, clear t
 # pay, and 2026-12-04: "The fleet should work - it has credits". A bare
 # KIPI_FLEET_API_KEYS=0 has no expiry and launchd never had it, so the ruling
 # lives in a dated file instead. It is read in exactly two places: every key
-# exhausted (4:paused) and today's allowance spent (budget rc 3). A day with
-# allowance left is never overridden, so the API credit keeps its daily spread;
-# the key may still hold credit for later days, which is the point.
+# exhausted (4:paused) and today's allowance spent (budget rc 3). A tick whose
+# probe is green and whose day has allowance left is never overridden, so the
+# API credit keeps its daily spread; the key may still hold credit for later
+# days, which is the point. The paused branch never reads the budget at all.
 # Scar 2026-12-04: only the paused branch read the file, so a spent DAY
 # stopped every tick with $124.98 of credit and a plan with room, one run a day.
 # ONE reader for both branches, so the two can never disagree on what a valid
