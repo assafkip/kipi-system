@@ -1390,12 +1390,15 @@ PR_CONTEXT_DIR="$(mkdir -p "$SCRATCH_BASE" && mktemp -d "$SCRATCH_BASE/ctx.XXXXX
 # Residual, named in the prompt rather than hidden: the tree on disk still holds
 # those files; the engine is told, not sandboxed, away from them.
 CASE_DATA_PATHS="${KIPI_REVIEW_CASE_PATHS:-q-investigate/investigations/}"
+# A whitespace-only override yields zero words: no exclusion, and an empty array
+# that bash 3.2 (the system shell) treats as unbound under set -u (review round 2).
+[ -n "$(printf '%s' "$CASE_DATA_PATHS" | tr -d '[:space:]')" ] || CASE_DATA_PATHS="q-investigate/investigations/"
 LOCAL_DIFF_MODE=0; EXCLUDED_COUNT=0; REVIEW_EXCLUDED_LIST=""
 _case_excludes() { local p; for p in $CASE_DATA_PATHS; do printf ':(exclude)%s\n' "$p"; done; }
 local_pr_diff() {  # local_pr_diff <from> <to> [--name-only]; case-data paths excluded
   local from="$1" to="$2" mode="${3:-}" ex=()
   while IFS= read -r _l; do ex+=("$_l"); done < <(_case_excludes)
-  git -C "$REVIEW_ROOT" diff $mode "$from" "$to" -- . "${ex[@]}"
+  git -C "$REVIEW_ROOT" diff $mode "$from" "$to" -- . ${ex[@]+"${ex[@]}"}
 }
 note_excluded_case_paths() {  # note_excluded_case_paths <from> <to>: list + log
   local from="$1" to="$2" p
@@ -1416,6 +1419,7 @@ fetch_pr_diff() {
   if [ -n "$REVIEW_BASE" ]; then
     # Case data is excluded from a delta too: round 2 of a 2872-file PR is still
     # a read of that landing.
+    note_excluded_case_paths "$REVIEW_BASE" "$HEAD_SHA"
     local_pr_diff "$REVIEW_BASE" "$HEAD_SHA"
     return
   fi
@@ -1450,6 +1454,16 @@ if ! gh pr view "$PR" $KIPI_GH_REPO_ARGS > "$PR_CONTEXT_DIR/pr.txt" 2>"$PR_CONTE
   exit 9
 fi
 [ -s "$PR_CONTEXT_DIR/local-diff.log" ] && cat "$PR_CONTEXT_DIR/local-diff.log"
+# A round that reads nothing must not move the gate (PR #619 round 2, the same
+# 0-byte green). The "nothing to review" guard above compares UNFILTERED trees, so a
+# change that lives only under the excluded case paths passes it and then loses every
+# hunk here. Review round 2 of ASK-6292 repro'd it. Only the locally built diffs
+# can be emptied by the filter; a gh diff is left as GitHub gave it.
+if { [ "$LOCAL_DIFF_MODE" = 1 ] || [ -n "$REVIEW_BASE" ]; } && [ ! -s "$PR_CONTEXT_DIR/pr.diff" ]; then
+  echo "REFUSING: nothing to review: after leaving out $EXCLUDED_COUNT case-data paths the diff for PR #$PR is empty. No review ran; no verdict posted." >&2
+  command rm -rf -- "$PR_CONTEXT_DIR"
+  exit 1
+fi
 # THE REVIEWER'S MODEL, BY THE PR'S CLASS (ASK-4013). The WHOLE PR's file list,
 # not pr.diff: a delta round's diff holds only the new commits, and a test-only
 # delta on a dispatcher PR is still a dispatcher review. A failed list leaves the
@@ -1561,7 +1575,7 @@ fi
 DELTA_RULE=""
 PR_DIFF_LABEL="(gh ${GH_R_PROMPT}pr diff $PR)"
 if [ "$LOCAL_DIFF_MODE" = 1 ]; then
-  PR_DIFF_LABEL="(built locally, git diff merge-base..${HEAD_SHA:0:12}: GitHub refused the diff, over 300 files. $EXCLUDED_COUNT case-data paths under $CASE_DATA_PATHS are EXCLUDED from it; their names are in $REVIEW_EXCLUDED_LIST. Do NOT open, read, grep or cite any file under those paths, in the diff or in the tree: they are case data.)"
+  PR_DIFF_LABEL="(built locally, git diff merge-base..${HEAD_SHA:0:12}: GitHub refused the diff, over 300 files)"
 fi
 if [ -n "$REVIEW_BASE" ]; then
   PR_DIFF_LABEL="(git diff ${REVIEW_BASE:0:12} ${HEAD_SHA:0:12}: ONLY the commits since the last reviewed round)"
@@ -1571,7 +1585,7 @@ if [ -n "$REVIEW_BASE" ]; then
   # round 1 ($57/day); a 3-line delta (PR #921) ran 59 requests re-auditing CI,
   # plists and tests of code it never touched. The size is computed so the
   # reviewer sees how small the delta is instead of inferring it.
-  _DELTA_STAT="$(git -C "$REVIEW_REPO" diff --shortstat "$REVIEW_BASE" "$HEAD_SHA" 2>/dev/null | sed 's/^ *//')"
+  _DELTA_STAT="$(local_pr_diff "$REVIEW_BASE" "$HEAD_SHA" --shortstat 2>/dev/null | sed 's/^ *//')"
   DELTA_RULE="
 
 ## THIS IS A DELTA ROUND: REVIEW THE DELTA, NOT THE PR
@@ -1603,6 +1617,12 @@ reproducer; the scope is what shrinks, not the standard."
   # in the delta was still caught. Round 1 and --full keep the model default. The
   # model is unchanged; Part H showed a cheaper model drops breadth.
   REVIEW_LEAN_FLAGS="${REVIEW_LEAN_FLAGS:-} --effort medium"
+fi
+# Said to the engine on every round that left paths out, full or delta (review
+# round 2 of ASK-6292: the delta round dropped hunks and told nobody).
+if [ "$EXCLUDED_COUNT" -gt 0 ]; then
+  PR_DIFF_LABEL="$PR_DIFF_LABEL
+  NOTE: $EXCLUDED_COUNT case-data paths under $CASE_DATA_PATHS are EXCLUDED from pr.diff; their names are in $REVIEW_EXCLUDED_LIST. Do NOT open, read, grep or cite any file under those paths, in the diff or in the tree: they are case data."
 fi
 
 PROMPT="You are a SENIOR STAFF ENGINEER at Meta. You have NEVER seen this codebase before.
@@ -2585,9 +2605,10 @@ if [ "$POST" = "1" ]; then
     POST_FILE="$REVIEW"
     echo "  WARN: could not create a temp file; posting the RAW review, which GitHub may reject on size" >&2
   fi
-  if [ "$LOCAL_DIFF_MODE" = 1 ] && [ -n "$REVIEW_BODY" ] && [ "$POST_FILE" = "$REVIEW_BODY" ]; then
-    printf '\n\nNote: GitHub refused this PR diff (over 300 files), so it was built locally. %s case-data paths under %s were excluded from the review (names in the review log, not posted).\n' \
-      "$EXCLUDED_COUNT" "$CASE_DATA_PATHS" >> "$REVIEW_BODY"
+  # A count only: no path text goes onto a PR comment, public or private.
+  if [ "$EXCLUDED_COUNT" -gt 0 ] && [ -n "$REVIEW_BODY" ] && [ "$POST_FILE" = "$REVIEW_BODY" ]; then
+    printf '\n\nNote: %s case-data paths were left out of the diff this review read (names in the review log, not posted).\n' \
+      "$EXCLUDED_COUNT" >> "$REVIEW_BODY"
   fi
   # Keep the reason. A bare "could not comment" sent the maintainer to guess
   # between a size rejection, an auth failure and a closed PR -- the same

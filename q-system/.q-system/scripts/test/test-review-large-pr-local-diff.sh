@@ -49,6 +49,7 @@ mkdir -p "$WORK/skel/q-investigate/investigations/case-x"
 echo "CASE_SECRET_MARKER" > "$WORK/skel/q-investigate/investigations/case-x/notes.txt"
 G -C "$WORK/skel" add -A; G -C "$WORK/skel" commit -q -m "pr work"
 SHA="$(git -C "$WORK/skel" rev-parse HEAD)"
+echo "$SHA" > "$WORK/head"
 # main moves AFTER the fork: a tip-based diff would show this as a deletion.
 git -C "$WORK/skel" checkout -q main
 echo "BASE_ONLY_LINE" > "$WORK/skel/BASEONLY.txt"
@@ -59,7 +60,7 @@ GH_MODE_FILE="$WORK/gh-mode"
 cat > "$STUB/gh" <<EOF
 #!/usr/bin/env bash
 case "\$*" in
-  *"pr view"*"headRefOid"*) printf '%s\t%s\n' "$SHA" "a PR title" ;;
+  *"pr view"*"headRefOid"*) printf '%s\t%s\n' "\$(cat "$WORK/head")" "a PR title" ;;
   *"pr view"*"baseRefName"*) echo main ;;
   *"pr diff"*)
     case "\$(cat "$GH_MODE_FILE")" in
@@ -102,13 +103,13 @@ printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/codex"; chmod +x "$STUB/codex"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/notify"; chmod +x "$STUB/notify"
 export PATH="$STUB:$PATH"
 
-run_reviewer() {  # run_reviewer <mode> <out>
+run_reviewer() {  # run_reviewer <mode> <out> [pr-number]
   echo "$1" > "$GH_MODE_FILE"; : > "$CLAUDE_LOG"
   find "$SEEN" -mindepth 1 -delete
   ( cd "$WORK/skel" \
     && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
        KIPI_REVIEW_LOCAL_DIFF_NO_FETCH=1 KIPI_REVIEW_MAX_ROUNDS=20 \
-       bash "$AGENT" 1 --engine claude --post ) >"$2" 2>&1
+       bash "$AGENT" "${3:-1}" --engine claude --post ) >"$2" 2>&1
   echo $? > "$2.rc"
 }
 
@@ -140,5 +141,32 @@ ok "HTTP 500: exit 9, no engine"
 run_reviewer other406 "$WORK/c.out"
 [ "$(cat "$WORK/c.out.rc")" = 9 ] || fail "a 406 without the file-count text must exit 9, got $(cat "$WORK/c.out.rc")"
 ok "other 406: exit 9"
+
+# --- a whitespace-only override falls back to the default, not an unbound array --
+KIPI_REVIEW_CASE_PATHS="   " run_reviewer 406 "$WORK/w.out" 3
+[ "$(cat "$WORK/w.out.rc")" = 0 ] || fail "whitespace-only KIPI_REVIEW_CASE_PATHS must still review, got $(cat "$WORK/w.out.rc"): $(tail -3 "$WORK/w.out")"
+grep -q "CASE_SECRET_MARKER" "$SEEN/diff" && fail "default exclusion lost on a blank override"
+ok "blank KIPI_REVIEW_CASE_PATHS keeps the default exclusion"
+
+# --- a delta round leaves case data out, says so, and the engine is told --------
+echo "ROUND2_LINE" >> "$WORK/skel/FILE.txt"
+echo "CASE_SECRET_MARKER_2" > "$WORK/skel/q-investigate/investigations/case-x/more.txt"
+G -C "$WORK/skel" add -A; G -C "$WORK/skel" commit -q -m "round 2"
+git -C "$WORK/skel" rev-parse HEAD > "$WORK/head"
+run_reviewer 406 "$WORK/d.out"
+[ "$(cat "$WORK/d.out.rc")" = 0 ] || fail "delta round must exit 0, got $(cat "$WORK/d.out.rc"): $(tail -3 "$WORK/d.out")"
+grep -q "ROUND2_LINE" "$SEEN/diff" || fail "delta diff lacks the new commit's change"
+grep -q "CASE_SECRET_MARKER" "$SEEN/diff" && fail "case data reached a delta pr.diff"
+grep -q "excluded: q-investigate/investigations/case-x/more.txt" "$WORK/d.out" || fail "delta round did not log the excluded path"
+grep -q "Do NOT open, read" "$SEEN/prompt" || fail "delta prompt lacks the exclusion note"
+ok "delta round: case data out of the diff, path logged, prompt told"
+
+# --- a diff emptied by the exclusion must not move the gate -----------------------
+KIPI_REVIEW_CASE_PATHS="FILE.txt q-investigate/investigations/" run_reviewer 406 "$WORK/e.out" 2
+[ "$(cat "$WORK/e.out.rc")" = 1 ] || fail "an all-excluded diff must refuse (exit 1), got $(cat "$WORK/e.out.rc"): $(tail -3 "$WORK/e.out")"
+[ -s "$CLAUDE_LOG" ] && fail "engine ran on an empty diff"
+grep -q "commit status posted" "$WORK/e.out" && fail "a status was posted on an empty diff"
+grep -q "REFUSING: nothing to review" "$WORK/e.out" || fail "no named refusal"
+ok "empty post-exclusion diff: refused, no engine, no status"
 
 echo "PASS: $PASS checks"
