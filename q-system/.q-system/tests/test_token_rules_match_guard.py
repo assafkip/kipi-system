@@ -34,8 +34,9 @@ FOUNDER_ASK = re.compile(
 # token-guard constant, so a renamed or env-driven constant fails here instead
 # of leaving the rule citing a name the guard no longer reads (PR #1016 review).
 CITED_ENV_VARS = {"KIPI_TOKEN_GUARD_VOLUME_CEILING", "ALLOW_DESTRUCTIVE"}
-# The worker reads a refusal only from these files (linear-worker.sh, brief step 7).
-REFUSAL_FILES = (".sana-blocked-capability", ".sana-needs-scope")
+# The worker reads a refusal only from these files: the Sana brief's step 7 names
+# the first two; the second-runner brief names the third (PR #1016 round 2).
+REFUSAL_FILES = (".sana-blocked-capability", ".sana-needs-scope", ".codex-blocked-capability")
 
 
 def _read(path):

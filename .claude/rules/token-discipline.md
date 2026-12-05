@@ -13,7 +13,7 @@ below IS that script. When it blocks you (exit 2), follow it; do not work around
 Rule-ID: RULE-2026-12-05-TOKDISC
 Enforced by: q-system/.q-system/tests/test_token_rules_match_guard.py
 
-Common blocks and what to do. The numbers are token-guard.py's own constants; the test above fails when they drift. **When nothing gets past a block:** in a worker run, refuse in a file as the worker brief's step 7 says, `.sana-blocked-capability` when the runner lacks something or `.sana-needs-scope` when the spec is wrong; a refusal left only in prose or a final report is invisible to the loop. In a session, say it in your reply.
+Common blocks and what to do. The numbers are token-guard.py's own constants; the test above fails when they drift. **When nothing gets past a block:** in a worker run, refuse in the file your worker brief names (a Sana run: `.sana-blocked-capability` when the runner lacks something or `.sana-needs-scope` when the spec is wrong; the second-runner fallback: `.codex-blocked-capability`); a refusal left only in prose or a final report is invisible to the loop. In a session, say it in your reply.
 - Exact retry (`RETRY_LIMIT=3`): the same tool with the same input was let through twice, so the third is blocked. Change the input or the approach; if nothing gets past it, refuse as above.
 - "50 tool calls" (`VOLUME_CEILING=50`): OFF since 2026-11-21 (founder: "remove the 50 tool call block"); it fires only with `KIPI_TOKEN_GUARD_VOLUME_CEILING=1`, which only the tests that pin it set.
 - "30 subagents" (`AGENT_CEILING=30`) and "N agents no output" (`AGENT_NO_OUTPUT_LIMIT=3`): Agents are expensive and these aren't helping. Use Grep/Glob/Read directly.
