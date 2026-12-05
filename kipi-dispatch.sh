@@ -1050,6 +1050,30 @@ api_gate_page() {   # api_gate_page <marker> <text>: page one condition, clear t
   done
   page_once "$1" "$2"
 }
+# PLAN-BILLING OVERRIDE (ASK-4714, widened by ASK-6443). The founder ruled
+# 2026-11-12 that the worker runs on the Claude plan while the API credit cannot
+# pay, and 2026-12-04: "The fleet should work - it has credits". A bare
+# KIPI_FLEET_API_KEYS=0 has no expiry and launchd never had it, so the ruling
+# lives in a dated file instead. It is read in exactly two places: every key
+# exhausted (4:paused) and today's allowance spent (budget rc 3). A tick whose
+# probe is green and whose day has allowance left is never overridden, so the
+# API credit keeps its daily spread; the key may still hold credit for later
+# days, which is the point. The paused branch never reads the budget at all.
+# Scar 2026-12-04: only the paused branch read the file, so a spent DAY
+# stopped every tick with $124.98 of credit and a plan with room, one run a day.
+# ONE reader for both branches, so the two can never disagree on what a valid
+# file is. The plan's own weekly stop is usage-pacer.py cap_pct, which gates
+# whenever the deployed spend helper reads the day spent. Any bad or lapsed file
+# returns 1 and the caller stops the tick as before. The file's date is a UTC
+# date and holds until UTC midnight before it, not the 07:00 local budget day.
+plan_billing_active() {   # -> 0 and sets PB_FILE / PB_UNTIL when the file holds
+  PB_FILE="${KIPI_FLEET_PLAN_BILLING_FILE:-$HOME/.config/kipi/fleet-plan-billing-until}"
+  PB_UNTIL="$(head -n 1 "$PB_FILE" 2>/dev/null | tr -d '[:space:]')"
+  # Round-trip the date: a shape match alone lets 2026-13-45 through.
+  local ok
+  ok="$(date -u -d "$PB_UNTIL" +%Y-%m-%d 2>/dev/null || date -u -j -f %Y-%m-%d "$PB_UNTIL" +%Y-%m-%d 2>/dev/null)"
+  [ -n "$PB_UNTIL" ] && [ "$ok" = "$PB_UNTIL" ] && [[ "$(date -u +%Y-%m-%d)" < "$PB_UNTIL" ]]
+}
 if [ "${KIPI_FLEET_API_KEYS:-1}" != "0" ] && [ -f "$KEY_HELPER" ] && [ -f "$SPEND_HELPER" ]; then
   API_ERR="$(mktemp "${TMPDIR:-/tmp}/kipi-api-gate.XXXXXX" 2>/dev/null || echo /dev/null)"
   KEY_RC=0
@@ -1070,17 +1094,7 @@ if [ "${KIPI_FLEET_API_KEYS:-1}" != "0" ] && [ -f "$KEY_HELPER" ] && [ -f "$SPEN
       api_gate_page api-keys-missing "kipi dispatch: the fleet has no usable API key ($KEY_LINE), so no run starts. Every run would exit 4 with no spend row. Do: what the line names. A missing Keychain item: add service kipi-fleet-api-key-<slot>. An unknown credit or cycle: set monthly_credit_usd and current_cycle_expires_utc in ~/.config/kipi/fleet-api.json. Auto-reload not confirmed off: auto_reload_off_confirmed_at, set only once it is. The next tick starts on its own."
       exit 0 ;;
     "4:paused")
-      # PLAN-BILLING OVERRIDE (ASK-4714). The founder ruled 2026-11-12 that the
-      # worker runs on the Claude plan while both credits are spent. A bare
-      # KIPI_FLEET_API_KEYS=0 has no expiry and launchd never had it, so the ruling
-      # lives in a dated file instead. It applies ONLY here, so a key with credit
-      # is never overridden, and any bad or lapsed file falls through to the pause.
-      PB_FILE="${KIPI_FLEET_PLAN_BILLING_FILE:-$HOME/.config/kipi/fleet-plan-billing-until}"
-      PB_UNTIL="$(head -n 1 "$PB_FILE" 2>/dev/null | tr -d '[:space:]')"
-      # Round-trip the date: a shape match alone lets 2026-13-45 through.
-      PB_OK="$(date -u -d "$PB_UNTIL" +%Y-%m-%d 2>/dev/null || date -u -j -f %Y-%m-%d "$PB_UNTIL" +%Y-%m-%d 2>/dev/null)"
-      if [ "$PB_OK" = "$PB_UNTIL" ] \
-         && [[ "$(date -u +%Y-%m-%d)" < "$PB_UNTIL" ]]; then
+      if plan_billing_active; then
         say "API KEYS: PLAN BILLING OVERRIDE: every key reads exhausted, so runs bill the PLAN, not the API credit, until $PB_UNTIL (file $PB_FILE); KIPI_FLEET_API_KEYS=0 for this tick's worker runs"
         export KIPI_FLEET_API_KEYS=0
       else
@@ -1096,9 +1110,15 @@ if [ "${KIPI_FLEET_API_KEYS:-1}" != "0" ] && [ -f "$KEY_HELPER" ] && [ -f "$SPEN
   esac
   case "$BUDGET_RC" in
     3)
+      if plan_billing_active; then
+        say "API BUDGET: PLAN BILLING OVERRIDE: today's API allowance is spent for budget day $BUDGET_DAY, so runs bill the PLAN, not the API credit, until $PB_UNTIL (file $PB_FILE); KIPI_FLEET_API_KEYS=0 for this tick's worker runs"
+        export KIPI_FLEET_API_KEYS=0
+        for k in api-keys-missing api-keys-paused api-helper-broken api-budget; do page_clear "$k"; done
+      else
       say "API BUDGET: spent for budget day $BUDGET_DAY ($BUDGET_LINE), stopping until ${RESET_HOUR}:00 local"
       api_gate_page api-budget "kipi dispatch: today's API-credit allowance is spent, so no new run starts. Not an error: the loop resumes by itself at ${RESET_HOUR}am with a fresh daily share of what is left in each key's billing cycle. Reading: $BUDGET_LINE"
-      exit 0 ;;
+      exit 0
+      fi ;;
     0)
       for k in api-keys-missing api-keys-paused api-helper-broken api-budget; do page_clear "$k"; done ;;
     *)
