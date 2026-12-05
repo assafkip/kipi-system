@@ -111,7 +111,9 @@ run_gate() {
     # ~/.config/kipi/fleet-plan-billing-until (F3). Cases 13x set their own.
     export KIPI_FLEET_PLAN_BILLING_FILE="${KIPI_FLEET_PLAN_BILLING_FILE:-$WORK/none}"
     . "$GATE"
-    echo "through keys=${KIPI_FLEET_API_KEYS:-unset}" > "$WORK/$label.through" ) >"$WORK/$label.out" 2>&1
+    # Read from a CHILD process: the worker is a child, so only an exported value
+    # reaches it. A same-shell read passed with a bare assignment (PR #999 r1 minor 1).
+    bash -c 'echo "through keys=${KIPI_FLEET_API_KEYS:-unset}"' > "$WORK/$label.through" ) >"$WORK/$label.out" 2>&1
 }
 # The notifier records the page text and always succeeds: page_once writes its
 # marker ONLY when page_ok reports the page went out, so a notifier that failed

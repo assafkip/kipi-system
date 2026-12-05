@@ -1055,14 +1055,16 @@ api_gate_page() {   # api_gate_page <marker> <text>: page one condition, clear t
 # pay, and 2026-12-04: "The fleet should work - it has credits". A bare
 # KIPI_FLEET_API_KEYS=0 has no expiry and launchd never had it, so the ruling
 # lives in a dated file instead. It is read in exactly two places: every key
-# exhausted (4:paused) and today's allowance spent (budget rc 3). A key with
-# credit left today is never overridden, so the API credit keeps its daily
-# spread. Scar 2026-12-04: only the paused branch read the file, so a spent DAY
+# exhausted (4:paused) and today's allowance spent (budget rc 3). A day with
+# allowance left is never overridden, so the API credit keeps its daily spread;
+# the key may still hold credit for later days, which is the point.
+# Scar 2026-12-04: only the paused branch read the file, so a spent DAY
 # stopped every tick with $124.98 of credit and a plan with room, one run a day.
 # ONE reader for both branches, so the two can never disagree on what a valid
 # file is. The plan's own weekly stop is usage-pacer.py cap_pct, which gates
 # whenever the deployed spend helper reads the day spent. Any bad or lapsed file
-# returns 1 and the caller stops the tick as before.
+# returns 1 and the caller stops the tick as before. The file's date is a UTC
+# date and holds until UTC midnight before it, not the 07:00 local budget day.
 plan_billing_active() {   # -> 0 and sets PB_FILE / PB_UNTIL when the file holds
   PB_FILE="${KIPI_FLEET_PLAN_BILLING_FILE:-$HOME/.config/kipi/fleet-plan-billing-until}"
   PB_UNTIL="$(head -n 1 "$PB_FILE" 2>/dev/null | tr -d '[:space:]')"
