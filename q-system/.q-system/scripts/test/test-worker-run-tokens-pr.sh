@@ -83,8 +83,11 @@ fi
 # 52 runs that PR is opened for. So the flush must come after the LAST $PR_NUM
 # assignment, and before the next issue starts.
 FLUSH_AT="$(grep -n '^  flush_run_tokens "\$PR_NUM"$' "$WORKER" | cut -d: -f1)"
-LAST_ASSIGN="$(grep -n 'PR_NUM="\$(' "$WORKER" | tail -1 | cut -d: -f1)"
-LOOP_END="$(grep -n '^done$' "$WORKER" | tail -1 | cut -d: -f1)"
+# Any assignment form, quoted or not (PR #993 review round 2), and the `done`
+# that closes the issue loop itself, not the last one in the file.
+LAST_ASSIGN="$(grep -nE '^[[:space:]]*PR_NUM=' "$WORKER" | tail -1 | cut -d: -f1)"
+LOOP_START="$(grep -n '^while IFS= read -r ISSUE; do$' "$WORKER" | head -1 | cut -d: -f1)"
+LOOP_END="$(awk -v s="${LOOP_START:-0}" 'NR > s && /^done$/ {print NR; exit}' "$WORKER")"
 if [ -n "$FLUSH_AT" ] && [ -n "$LAST_ASSIGN" ] && [ "$FLUSH_AT" -gt "$LAST_ASSIGN" ] \
    && [ "$FLUSH_AT" -lt "$LOOP_END" ]; then
   ok "step 5 flushes the row with \$PR_NUM after the last PR_NUM assignment"
