@@ -81,7 +81,7 @@ def _env(tmp_path: Path, fixture: dict, local_review: "str | None" = LOCAL_REVIE
             "KIPI_PR_REVIEWS_DIR": str(reviews)}
 
 
-def _verdict(sha: str, state: str, body: str, *, desc="APPROVE WITH NITS") -> dict:
+def _verdict(sha: str, state: str, body: str, *, desc="APPROVE WITH NITS (prd_runner.py)") -> dict:
     url = f"https://github.com/{REPO}/pull/{PR}#issuecomment-555"
     return {"statuses": {sha: [{"context": "kipi/reviewer-approved", "state": state,
                                 "target_url": url, "description": desc,
@@ -138,7 +138,7 @@ def test_an_l_diff_with_one_imported_approve_gets_the_reviewed_receipt(tmp_path)
 def test_an_l_diff_with_nothing_imported_still_refuses_the_receipt(tmp_path):
     repo = _l_repo(tmp_path)
     sha = _head(repo)
-    fx = {"head": sha, **_verdict(sha, "failure", CHANGES_BODY, desc="REQUEST CHANGES")}
+    fx = {"head": sha, **_verdict(sha, "failure", CHANGES_BODY, desc="REQUEST CHANGES (prd_runner.py)")}
     assert _import(repo, _env(tmp_path, fx)).returncode == 2
     # And the old path alone, one standard completion, still leaves the receipt unset.
     assert _issue(repo, "record-review", "standard").returncode == 0
@@ -154,7 +154,7 @@ def test_an_l_diff_with_nothing_imported_still_refuses_the_receipt(tmp_path):
 def test_a_request_changes_verdict_refuses_and_claims_no_slot(tmp_path):
     repo = _s_repo(tmp_path)
     sha = _head(repo)
-    fx = {"head": sha, **_verdict(sha, "failure", CHANGES_BODY, desc="REQUEST CHANGES")}
+    fx = {"head": sha, **_verdict(sha, "failure", CHANGES_BODY, desc="REQUEST CHANGES (prd_runner.py)")}
     r = _import(repo, _env(tmp_path, fx))
     assert r.returncode == 2, r.stdout + r.stderr
     assert "Only an approve imports" in r.stderr
@@ -259,7 +259,7 @@ def test_the_status_description_is_sealed_with_the_import(tmp_path):
     # description; dropping it sealed a delta approve as a full review with no trace.
     repo = _l_repo(tmp_path)
     sha = _head(repo)
-    desc = "delta 5b2c1894..7d415788: APPROVE WITH NITS"
+    desc = "delta 5b2c1894..7d415788: APPROVE WITH NITS (prd_runner.py)"
     r = _import(repo, _env(tmp_path, {"head": sha,
                                       **_verdict(sha, "success", APPROVE_BODY, desc=desc)}))
     assert r.returncode == 0, r.stdout + r.stderr
