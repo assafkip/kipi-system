@@ -191,7 +191,7 @@ def archive_case(case, repo, cases_rel, dest_root, drive_dir, state_dir, apply, 
         raise SystemExit("--drive-dir is not an existing folder in a Google Drive mount: %s" % drive_dir)
     if not second_volume_ok(dest_root, repo):
         raise SystemExit("--dest must sit in an existing folder on another volume than the repo: %s" % dest_root)
-    src_m ={k: v for k, v in manifest(src).items() if k != STUB}
+    src_m = {k: v for k, v in manifest(src).items() if k != STUB}
     if not src_m:
         raise SystemExit("%s: no files to archive" % case)
     print("%s: %d files" % (case, len(src_m)))
@@ -300,11 +300,16 @@ def removal_plan(case, repo, cases_rel, state_dir, require_drive=True):
     rel_case = os.path.join(cases_rel, case)
     keep, problems = [], []
     for p in untracked(repo, rel_case):
-        rel = nfc(os.path.relpath(p, rel_case))
+        # NFC is the manifest KEY only; paths keep the bytes git gave us. ext4 does
+        # not match an NFC name to an NFD file the way APFS does, so joining the
+        # NFC key flagged a byte-identical archived file on Linux CI (PR #991,
+        # ASK-6421). copytree kept the source's bytes, so the raw name is right.
+        raw_rel = os.path.relpath(p, rel_case)
+        rel = nfc(raw_rel)
         if rel == STUB:
             continue
         full = os.path.join(repo, p)
-        dest_file = os.path.join(rec["dest"], rel)
+        dest_file = os.path.join(rec["dest"], raw_rel)
         if os.path.islink(full):
             ok = archived.get(rel) == "link:" + os.readlink(full)
         else:

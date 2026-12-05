@@ -243,6 +243,11 @@ class StorageMoveTest(unittest.TestCase):
 
     def test_dest_whose_parent_is_missing_refuses(self):
         far = os.path.join(self.tmp.name, "not-mounted", "storage")
+        # setUp's fake reported the missing parent as the repo's device, so the
+        # device term refused first and deleting the isdir term stayed green
+        # (PR #991 review minor). Report it as another volume: only isdir refuses.
+        missing = os.path.dirname(far)
+        sm._dev = lambda p: 2 if os.path.abspath(p) == missing else 1
         with self.assertRaises(SystemExit):
             sm.archive_case(MIXED, self.repo, REL, far, None, self.state, apply=True, make_dmg=False)
         self.assertFalse(os.path.exists(os.path.dirname(far)))
@@ -266,6 +271,14 @@ class StorageMoveTest(unittest.TestCase):
         subprocess.run(["git", "-C", self.repo, "config", "core.precomposeunicode", "true"], check=True)
         nfd = unicodedata.normalize("NFD", "café.md")
         self.write(os.path.join(self.mixed, "evidence", nfd), "x\n")
+        # State the premise per platform, so a runner where it does not hold fails
+        # here and not as a vague plan problem (PR #991 went red on ext4 for that).
+        # Darwin git precomposes to NFC; Linux git and ext4 keep the NFD bytes, and
+        # removal_plan must then build the archive path from those bytes.
+        listed = [p for p in sm.untracked(self.repo, os.path.join(REL, MIXED)) if "caf" in p]
+        want = "NFC" if sys.platform == "darwin" else "NFD"
+        self.assertEqual(len(listed), 1)
+        self.assertEqual([unicodedata.normalize(want, p) for p in listed], listed)
         self.archive()
         keep, problems = self.plan()
         self.assertEqual(problems, [])
