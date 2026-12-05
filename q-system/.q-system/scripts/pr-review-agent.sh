@@ -1384,7 +1384,8 @@ PR_CONTEXT_DIR="$(mkdir -p "$SCRATCH_BASE" && mktemp -d "$SCRATCH_BASE/ctx.XXXXX
 # silent whole-tree read.
 #
 # CASE DATA STAYS OUT OF THE ENGINE'S READ. A PR that large is a landing of a whole
-# investigation tree. The paths below are excluded from the diff by pathspec, their
+# investigation tree. The paths below are excluded from the diff on every route (by
+# pathspec on a local diff, by filter_case_blocks on a gh diff), their
 # list is written to $REVIEW_EXCLUDED_LIST and printed to the run log, and the
 # prompt tells the engine not to open them. Only PATHS are logged, never contents.
 # Residual, named in the prompt rather than hidden: the tree on disk still holds
@@ -1402,12 +1403,30 @@ local_pr_diff() {  # local_pr_diff <from> <to> [--name-only]; case-data paths ex
 }
 note_excluded_case_paths() {  # note_excluded_case_paths <from> <to>: list + log
   local from="$1" to="$2" p
-  REVIEW_EXCLUDED_LIST="$PR_CONTEXT_DIR/pr.excluded"
-  : > "$REVIEW_EXCLUDED_LIST"
   for p in $CASE_DATA_PATHS; do
     git -C "$REVIEW_ROOT" diff --name-only "$from" "$to" -- "$p" >> "$REVIEW_EXCLUDED_LIST" 2>/dev/null || true
   done
+  log_excluded_case_paths
+}
+# A gh-served diff is filtered here, from the diff's own headers, so the count is
+# exactly the blocks removed (review round 4, major: a count from one read and a diff
+# from another told the engine and a public PR that case data was left out of a diff
+# that held it). A header under a case path on EITHER side drops the block, so a
+# rename out of case data is dropped too: the filter fails toward leaving out more.
+filter_case_blocks() {  # stdin: a git diff; stdout: it without case-path blocks
+  awk -v prefixes="$CASE_DATA_PATHS" -v names="$REVIEW_EXCLUDED_LIST" '
+    BEGIN { n = split(prefixes, P, " ") }   # " " trims, so no empty prefix
+    /^diff --git / {
+      h = substr($0, 12); gsub(/"/, "", h); skip = 0
+      for (i = 1; i <= n; i++)
+        if (index(h, "a/" P[i]) == 1 || index(h, " b/" P[i]) > 0) skip = 1
+      if (skip) { nm = h; sub(/^a\/.* b\//, "", nm); print nm >> names }
+    }
+    !skip { print }'
+}
+log_excluded_case_paths() {
   EXCLUDED_COUNT="$(wc -l < "$REVIEW_EXCLUDED_LIST" | tr -d ' ')"
+  [ "$EXCLUDED_COUNT" -gt 0 ] || return 0
   # fetch_pr_diff's stderr is the caller's err file, so the log lines wait in a file
   # that the caller prints to the real log once the fetch is done.
   {
@@ -1425,7 +1444,7 @@ fetch_pr_diff() {
   fi
   local _gout="$PR_CONTEXT_DIR/gh-diff.out" _gerr="$PR_CONTEXT_DIR/gh-diff.err" _rc=0
   gh pr diff "$PR" $KIPI_GH_REPO_ARGS >"$_gout" 2>"$_gerr" || _rc=$?
-  if [ "$_rc" = 0 ]; then cat "$_gout"; return 0; fi
+  if [ "$_rc" = 0 ]; then filter_case_blocks < "$_gout"; log_excluded_case_paths; return 0; fi
   cat "$_gerr" >&2
   # Both phrases, so a different 406 or a different "maximum" message stays exit 9.
   if ! grep -q "406" "$_gerr" || ! grep -qi "maximum number of files" "$_gerr"; then return "$_rc"; fi
@@ -1447,13 +1466,30 @@ fetch_pr_diff() {
   local_pr_diff "$_mb" "$HEAD_SHA" --name-only > "$PR_CONTEXT_DIR/pr.files.local" || return 1
   cat "$PR_CONTEXT_DIR/pr.diff.local"
 }
-if ! gh pr view "$PR" $KIPI_GH_REPO_ARGS > "$PR_CONTEXT_DIR/pr.txt" 2>"$PR_CONTEXT_DIR/err" \
-   || ! fetch_pr_diff > "$PR_CONTEXT_DIR/pr.diff" 2>>"$PR_CONTEXT_DIR/err"; then
+# THE ONE PRODUCER OF pr.diff (ASK-6292 review round 4). Rounds 2, 3 and 4 each
+# found a defect in a route the previous fix did not list: a delta, a delta emptied
+# by the filter, and that fallback landing on gh with the delta's counters still
+# set. So every route goes through here, the counters start from zero on every
+# call, and the route table in rca-ask-6292-pr1020-three-rounds-2026-12-05.md is
+# the spec. A failed fetch is exit 9 on every route.
+produce_pr_diff() {
+  # The list IS the counter state: every route recounts EXCLUDED_COUNT from it, and
+  # LOCAL_DIFF_MODE is only ever set by a whole read, which a fallback never follows.
+  REVIEW_EXCLUDED_LIST="$PR_CONTEXT_DIR/pr.excluded"; : > "$REVIEW_EXCLUDED_LIST"
+  if ! fetch_pr_diff > "$PR_CONTEXT_DIR/pr.diff" 2>>"$PR_CONTEXT_DIR/err"; then
+    echo "$(TS) could not fetch PR #$PR from GitHub ($(head -c 200 "$PR_CONTEXT_DIR/err")); no review, no status. Exit 9." >&2
+    command rm -rf -- "$PR_CONTEXT_DIR"   # the EXIT trap is not installed yet
+    exit 9
+  fi
+  [ -s "$PR_CONTEXT_DIR/local-diff.log" ] && { cat "$PR_CONTEXT_DIR/local-diff.log"; : > "$PR_CONTEXT_DIR/local-diff.log"; }
+  return 0
+}
+if ! gh pr view "$PR" $KIPI_GH_REPO_ARGS > "$PR_CONTEXT_DIR/pr.txt" 2>"$PR_CONTEXT_DIR/err"; then
   echo "$(TS) could not fetch PR #$PR from GitHub ($(head -c 200 "$PR_CONTEXT_DIR/err")); no review, no status. Exit 9." >&2
-  command rm -rf -- "$PR_CONTEXT_DIR"   # the EXIT trap is not installed yet
+  command rm -rf -- "$PR_CONTEXT_DIR"
   exit 9
 fi
-[ -s "$PR_CONTEXT_DIR/local-diff.log" ] && { cat "$PR_CONTEXT_DIR/local-diff.log"; : > "$PR_CONTEXT_DIR/local-diff.log"; }
+produce_pr_diff
 # A DELTA that the case-path filter empties reads the whole PR instead of refusing
 # (ASK-6292 review round 3, major): an investigation landing is a push of case data
 # only, and a refusal there left the required status absent on the head for every
@@ -1461,23 +1497,16 @@ fi
 if [ -n "$REVIEW_BASE" ] && [ ! -s "$PR_CONTEXT_DIR/pr.diff" ]; then
   echo "  delta: the commits since ${REVIEW_BASE:0:12} change only excluded case-data paths; reading the whole PR." >&2
   REVIEW_BASE=""
-  if ! fetch_pr_diff > "$PR_CONTEXT_DIR/pr.diff" 2>>"$PR_CONTEXT_DIR/err"; then
-    echo "$(TS) could not fetch PR #$PR from GitHub ($(head -c 200 "$PR_CONTEXT_DIR/err")); no review, no status. Exit 9." >&2
-    command rm -rf -- "$PR_CONTEXT_DIR"
-    exit 9
-  fi
-  [ -s "$PR_CONTEXT_DIR/local-diff.log" ] && { cat "$PR_CONTEXT_DIR/local-diff.log"; : > "$PR_CONTEXT_DIR/local-diff.log"; }
+  produce_pr_diff
 fi
 # A round that reads nothing must not move the gate (PR #619 round 2, the same
-# 0-byte green). The "nothing to review" guard above compares UNFILTERED trees, so a
-# change that lives only under the excluded case paths passes it and then loses every
-# hunk here. Review round 2 of ASK-6292 repro'd it. Only the locally built diffs
-# can be emptied by the filter; a gh diff is left as GitHub gave it.
-if [ "$LOCAL_DIFF_MODE" = 1 ] && [ ! -s "$PR_CONTEXT_DIR/pr.diff" ]; then
+# 0-byte green). On EVERY route: round 3 narrowed this to the local routes and
+# round 4 posted green on an empty rc-0 gh diff after the delta fallback.
+if [ ! -s "$PR_CONTEXT_DIR/pr.diff" ]; then
   if [ "$EXCLUDED_COUNT" -gt 0 ]; then
     echo "REFUSING: nothing to review: after leaving out $EXCLUDED_COUNT case-data paths the diff for PR #$PR is empty. No review ran; no verdict posted." >&2
   else
-    echo "REFUSING: nothing to review: the head of PR #$PR is already contained in its base branch (merge base equals head, or a stale local base ref); no case-data path was involved. No review ran; no verdict posted." >&2
+    echo "REFUSING: nothing to review: the diff read for PR #$PR is empty and no case-data path was left out (head inside its base, a stale local base ref, or an empty gh diff). No review ran; no verdict posted." >&2
   fi
   command rm -rf -- "$PR_CONTEXT_DIR"
   exit 1

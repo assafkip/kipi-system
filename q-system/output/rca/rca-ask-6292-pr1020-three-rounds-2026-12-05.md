@@ -2,8 +2,8 @@
 
 **Date:** 2026-12-05
 **Trigger:** the round 3 delta review of PR #1020 returned REQUEST CHANGES (one major, one minor). The cap is 3 rounds, so no round 4 was started.
-**Surface-fix commit:** pending (pushed after round 3; not yet reviewed)
-**Structural-fix commit:** pending (same PR)
+**Surface-fix commit:** 3ec673f2 (round 3 fix; round 4 found two defects in it)
+**Structural-fix commit:** the round 4 commit on PR #1020 (one producer of pr.diff, route table below)
 
 ## What happened
 
@@ -39,6 +39,37 @@ The new test asserted the all-excluded full read refuses. It had no case where a
 - test-review-large-pr-local-diff.sh, 13 checks, green. New case: a case-data-only delta exits 0 and reads the whole PR. Mutant removing the base clear: KILLED (`FAIL: fallback did not read the whole PR`).
 - Neighbour test-review-delta-round.sh: green (24 checks) before the round 3 fix; re-run result in the PR thread.
 
+## Round 4 (head 3ec673f2): the same class, a fourth time
+
+Round 4 found two more defects inside the round 3 fix. MAJOR: the fallback re-fetch kept the delta's `EXCLUDED_COUNT` and `pr.excluded`. On the `gh pr diff` route the re-fetch never resets them, so the prompt and the public comment claimed case data was left out of a diff that still held it. MINOR: the 0-byte guard was narrowed to `LOCAL_DIFF_MODE=1`, so an empty rc-0 gh diff after the fallback posted green. Both come from root cause #1: the fallback added a route and nobody listed what it inherits.
+
+## Route table: every way pr.diff is produced (written before the round 4 fix)
+
+One producer, `produce_pr_diff`, makes every row true. At entry it resets `LOCAL_DIFF_MODE=0`, `EXCLUDED_COUNT=0` and empties `pr.excluded`. Every route then removes case-data paths and counts what it removed. After the last production, one unconditional check refuses a 0-byte `pr.diff`.
+
+| # | Route | How the diff is made | Case-data exclusion | Counter state after | 0-byte outcome |
+|---|---|---|---|---|---|
+| R1 | gh ok, no case paths in the PR | `gh pr diff` | filter runs, removes nothing | count 0, list empty, no NOTE, no comment note | refuse, exit 1, no engine, no status |
+| R2 | gh ok, case paths in the PR | `gh pr diff`, then the case-block filter | `diff --git` blocks under a case path removed | count = blocks removed, list = their names | refuse (names the count) |
+| R3 | gh 406, too many files | local `merge-base..head` with exclude pathspecs | pathspec | count from `git diff --name-only`; `LOCAL_DIFF_MODE=1` | refuse (names the count) |
+| R4 | gh fails any other way (500, other 406, auth) | none | n/a | n/a | exit 9, no status |
+| R5 | delta (record base or `--base`), non-case change | local `base..head` with exclude pathspecs | pathspec | count = case paths in the delta | not reached (diff non-empty) |
+| R6 | delta emptied by the exclusion | R5 gives 0 bytes, `REVIEW_BASE` cleared, producer runs again as R1, R2 or R3 | as the whole-read route | reset at entry; reflects ONLY the whole read | refuse if the whole read is also empty |
+| R6a | R6 landing on gh ok (round 4 major) | `gh pr diff` + filter | filter | delta counts gone; the whole read's own count | refuse if empty |
+| R6b | R6 with an empty rc-0 gh diff (round 4 minor) | `gh pr diff` returns nothing | filter, nothing to remove | count 0 | refuse, exit 1, no status |
+| R7 | delta base cleared before the fetch (merge of base crossed, base not an ancestor, nothing new, same head) | as R1, R2 or R3 | as that route | as that route | as that route |
+| R8 | same head, record reusable | as R1-R3 first; the reuse check runs after the refusal | as that route | as that route | refuse before reuse (a reused verdict on a head with nothing readable is not posted) |
+| R9 | explicit `--base` with an identical tree, or `--base` equal to the head | none: refused before the fetch | n/a | n/a | exit 1 (existing guard, unchanged) |
+
+Behaviour change, stated: before this fix a gh-served diff carried case data to the engine (R2) and an empty gh diff could post green (R1, R6b). Both now match the 406 route. A PR whose whole change is case data now refuses on every route, not only on 406. That leaves such a PR with no review path; captured as spillover, not fixed here.
+
+## Round 4 fix: verification
+
+- Structural: `produce_pr_diff` is the one producer of `pr.diff`. It empties `pr.excluded` at entry, `fetch_pr_diff` filters a gh-served diff with `filter_case_blocks` and recounts from the same list on every route, and one unconditional check after the last production refuses a 0-byte `pr.diff`.
+- test-review-large-pr-local-diff.sh: 23 checks, one per route-table row (R1 to R9, plus R1-empty, R2-crafted, R2-empty). The `gh` stub now has an `ok` mode that SERVES the diff.
+- Control: the same test against the round 4 script (3ec673f2) goes red at R1-empty: a 0-byte gh diff posts `kipi/reviewer-approved=success`.
+- Mutants (mutate.py, green baseline per experiment): list reset removed, gh route unfiltered, refusal narrowed to local mode, filter a-side, b-side, quote strip, name cut, count-0 log line, fallback re-produce. Results in the PR thread.
+
 ## Contributing factors
 
 - My own `timeout 580` spent round 1 before any engine verdict existed.
@@ -48,15 +79,17 @@ The new test asserted the all-excluded full read refuses. It had no case where a
 
 - ba628141: local diff on HTTP 406, case-data exclusion, logged list.
 - 872ad346: round 2 findings.
-- Round 3 fix: pushed to PR #1020, unreviewed.
+- 3ec673f2: round 3 findings.
+- Round 4 fix: one producer, gh route filtered, unconditional 0-byte refusal (this RCA's route table).
 
 ## Recurrence
 
-Not recurring; first time. A repeat would show as another refusal-on-a-valid-route finding in a later round.
+Recurred once inside this PR: round 4 found the same class (a route nobody listed) in the round 3 fix. The route table plus one test row per route is the structural answer. A further repeat would show as a review finding on a route missing from the table.
 
 ## Action items
 
-- [ ] review the round 3 fix on PR #1020 (one delta round, then merge) — owner: cap-ladder.py rung 1 via linear-worker.sh — type: process
+- [ ] delta-review the round 4 fix on PR #1020 (at most 2 rounds), then merge — owner: sana via pr-review-agent.sh, then pr-progress-watch.sh — type: process
+- [ ] a PR whose whole change is case data has no review path (spillover sp-7cdc0ca3) — owner: sana — type: code
 - [ ] after merge, run the fixed reviewer once against the oldest blocked consulting PR over 300 files and record the verdict on ASK-6292 — owner: linear-worker.sh (ASK-6292 stays In Progress) — type: process
 - [ ] a run killed by an outer timeout is not counted as a review round (already tracked by the ASK-5352 RCA) — owner: sana — type: code
 

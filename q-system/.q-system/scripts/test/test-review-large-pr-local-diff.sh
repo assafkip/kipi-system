@@ -57,19 +57,32 @@ G -C "$WORK/skel" add -A; G -C "$WORK/skel" commit -q -m "main moves"
 git -C "$WORK/skel" checkout -q pr-branch
 
 GH_MODE_FILE="$WORK/gh-mode"
+SEEN="$WORK/seen"; mkdir -p "$SEEN"
 cat > "$STUB/gh" <<EOF
 #!/usr/bin/env bash
 case "\$*" in
   *"pr view"*"headRefOid"*) printf '%s\t%s\n' "\$(cat "$WORK/head")" "a PR title" ;;
   *"pr view"*"baseRefName"*) echo main ;;
   *"pr diff"*)
-    case "\$(cat "$GH_MODE_FILE")" in
+    # ok: gh SERVES the diff (a PR under 300 files), the three-dot diff GitHub gives.
+    # empty: rc 0 and 0 bytes. crafted: a fixed diff with rename and quoted headers.
+    m="\$(cat "$GH_MODE_FILE")"; h="\$(cat "$WORK/head")"
+    if [ "\$m" = ok ]; then
+      mb="\$(git -C "$WORK/skel" merge-base main "\$h")"
+      case "\$*" in *--name-only*) git -C "$WORK/skel" diff --name-only "\$mb" "\$h" ;; *) git -C "$WORK/skel" diff "\$mb" "\$h" ;; esac
+      exit 0
+    fi
+    [ "\$m" = empty ] && exit 0
+    if [ "\$m" = crafted ]; then cat "$WORK/crafted.diff"; exit 0; fi
+    case "\$m" in
       406)      echo "could not find pull request diff: HTTP 406: Sorry, the diff exceeded the maximum number of files (300). Consider using 'List pull requests files' API" >&2 ;;
       other406) echo "HTTP 406: Not Acceptable" >&2 ;;
       500)      echo "HTTP 500: server error" >&2 ;;
     esac
     exit 1 ;;
-  *"pr comment"*)           echo "https://github.com/example-owner/example-repo/pull/1#issuecomment-1" ;;
+  *"pr comment"*)
+    prev=""; for a in "\$@"; do [ "\$prev" = --body-file ] && cp "\$a" "$SEEN/comment"; prev="\$a"; done
+    echo "https://github.com/example-owner/example-repo/pull/1#issuecomment-1" ;;
   *"commits/"*"/statuses"*) echo "" ;;
   *"api"*)                  echo '{}' ;;
 esac
@@ -77,7 +90,6 @@ exit 0
 EOF
 chmod +x "$STUB/gh"
 
-SEEN="$WORK/seen"; mkdir -p "$SEEN"
 CLAUDE_LOG="$WORK/claude-calls.txt"; : > "$CLAUDE_LOG"
 cat > "$STUB/claude" <<EOF
 #!/usr/bin/env bash
@@ -109,7 +121,7 @@ run_reviewer() {  # run_reviewer <mode> <out> [pr-number]
   ( cd "$WORK/skel" \
     && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
        KIPI_REVIEW_LOCAL_DIFF_NO_FETCH=1 KIPI_REVIEW_MAX_ROUNDS=20 \
-       bash "$AGENT" "${3:-1}" --engine claude --post ) >"$2" 2>&1
+       bash "$AGENT" "${3:-1}" --engine claude --post ${RUN_EXTRA:-} ) >"$2" 2>&1
   echo $? > "$2.rc"
 }
 
@@ -180,5 +192,119 @@ grep -q "commit status posted" "$WORK/e.out" && fail "a status was posted on an 
 grep -q "REFUSING: nothing to review" "$WORK/e.out" || fail "no named refusal"
 grep -q "after leaving out [1-9][0-9]* case-data paths the diff for PR #2 is empty" "$WORK/e.out" || fail "refusal does not name the exclusion count"
 ok "empty post-exclusion diff: refused, no engine, no status"
+
+# ============ ROUTE TABLE (rca-ask-6292-pr1020-three-rounds-2026-12-05.md) ============
+# One case per row. R3 (406), R4 (500, other 406), R5 (delta) and R6 on the 406
+# backend are covered above. The rows below are the gh-SERVES-the-diff backend, which
+# round 4 found untested, and the rows that had no case yet.
+case_count() { local h mb; h="$(cat "$WORK/head")"; mb="$(git -C "$WORK/skel" merge-base main "$h")"
+  git -C "$WORK/skel" diff --name-only "$mb" "$h" -- q-investigate/investigations/ | wc -l | tr -d ' '; }
+no_status() {
+  grep -q "commit status posted" "$1" && fail "$2: a status was posted"
+  [ -s "$CLAUDE_LOG" ] && fail "$2: engine ran"
+  return 0
+}
+
+# R1: gh ok, nothing under a case path. Count 0: no NOTE, no comment note, no log line.
+KIPI_REVIEW_CASE_PATHS="no-such-dir/" run_reviewer ok "$WORK/r1.out" 13
+[ "$(cat "$WORK/r1.out.rc")" = 0 ] || fail "R1 gh ok must exit 0, got $(cat "$WORK/r1.out.rc"): $(tail -3 "$WORK/r1.out")"
+grep -q "PR_CHANGE_LINE" "$SEEN/diff" || fail "R1: engine diff lacks the PR change"
+grep -q "EXCLUDED from pr.diff" "$SEEN/prompt" && fail "R1: prompt claims an exclusion at count 0"
+[ -f "$SEEN/comment" ] || fail "R1: no comment body captured"
+grep -q "case-data paths were left out" "$SEEN/comment" && fail "R1: comment claims an exclusion at count 0"
+grep -q "excluded from the engine's read" "$WORK/r1.out" && fail "R1: log names an exclusion at count 0"
+ok "R1 gh ok, no case path: reviewed, no exclusion claimed anywhere"
+
+# R1 empty: gh ok at rc 0 with 0 bytes. Refuse; never a 0-byte green.
+run_reviewer empty "$WORK/r1e.out" 14
+[ "$(cat "$WORK/r1e.out.rc")" = 1 ] || fail "R1 empty gh diff must refuse (exit 1), got $(cat "$WORK/r1e.out.rc"): $(tail -3 "$WORK/r1e.out")"
+no_status "$WORK/r1e.out" "R1 empty"
+grep -q "no case-data path was left out" "$WORK/r1e.out" || fail "R1 empty: refusal does not name its cause"
+ok "R1 empty gh diff: refused, no engine, no status"
+
+# R2: gh ok with case data. Blocks removed; the count is exactly what was removed.
+N="$(case_count)"
+run_reviewer ok "$WORK/r2.out" 15
+[ "$(cat "$WORK/r2.out.rc")" = 0 ] || fail "R2 must exit 0, got $(cat "$WORK/r2.out.rc"): $(tail -3 "$WORK/r2.out")"
+grep -q "PR_CHANGE_LINE" "$SEEN/diff" || fail "R2: engine diff lacks the PR change"
+grep -q "CASE_SECRET_MARKER\|q-investigate/investigations" "$SEEN/diff" && fail "R2: case data reached a gh-served pr.diff"
+grep -q "NOTE: $N case-data paths" "$SEEN/prompt" || fail "R2: prompt does not say $N paths were excluded"
+grep -q "Note: $N case-data paths were left out" "$SEEN/comment" || fail "R2: comment does not say $N paths"
+grep -q "excluded: q-investigate/investigations/case-x/notes.txt" "$WORK/r2.out" || fail "R2: log lacks the clean excluded path"
+ok "R2 gh ok with case data: $N blocks out, count $N in prompt, comment and log"
+
+# R2 crafted: rename INTO case data (b side only), rename OUT (a side only), quoted path.
+cat > "$WORK/crafted.diff" <<'DIFF'
+diff --git a/KEEP.txt b/KEEP.txt
++KEEP_LINE
+diff --git a/OUT.txt b/q-investigate/investigations/case-y/moved.txt
++CASE_SECRET_MARKER_B
+diff --git a/q-investigate/investigations/case-z/x.txt b/OUT2.txt
++CASE_SECRET_MARKER_A
+diff --git "a/q-investigate/investigations/case w/s p.txt" "b/q-investigate/investigations/case w/s p.txt"
++CASE_SECRET_MARKER_Q
+DIFF
+run_reviewer crafted "$WORK/r2c.out" 16
+[ "$(cat "$WORK/r2c.out.rc")" = 0 ] || fail "R2 crafted must exit 0, got $(cat "$WORK/r2c.out.rc"): $(tail -3 "$WORK/r2c.out")"
+grep -q "KEEP_LINE" "$SEEN/diff" || fail "R2 crafted: a non-case block was dropped"
+grep -q "CASE_SECRET_MARKER_B" "$SEEN/diff" && fail "R2 crafted: rename INTO case data kept (b side)"
+grep -q "CASE_SECRET_MARKER_A" "$SEEN/diff" && fail "R2 crafted: rename OUT of case data kept (a side)"
+grep -q "CASE_SECRET_MARKER_Q" "$SEEN/diff" && fail "R2 crafted: quoted case path kept"
+grep -q "NOTE: 3 case-data paths" "$SEEN/prompt" || fail "R2 crafted: count is not 3"
+ok "R2 crafted headers: b-side, a-side and quoted case blocks out, count 3"
+
+# R2 empty: gh ok, every block excluded. Refuse with the count.
+KIPI_REVIEW_CASE_PATHS="FILE.txt q-investigate/investigations/" run_reviewer ok "$WORK/r2e.out" 17
+[ "$(cat "$WORK/r2e.out.rc")" = 1 ] || fail "R2 empty must refuse (exit 1), got $(cat "$WORK/r2e.out.rc"): $(tail -3 "$WORK/r2e.out")"
+no_status "$WORK/r2e.out" "R2 empty"
+grep -q "after leaving out [1-9][0-9]* case-data paths the diff for PR #17 is empty" "$WORK/r2e.out" || fail "R2 empty: refusal lacks the count"
+ok "R2 all excluded on gh: refused with the count"
+
+# R6a: delta of case data only, fallback lands on gh ok (round 4 MAJOR). The counters
+# must describe the whole read only; carrying the delta's list over adds to it.
+run_reviewer ok "$WORK/r6a1.out" 18
+[ "$(cat "$WORK/r6a1.out.rc")" = 0 ] || fail "R6a round 1 must exit 0: $(tail -3 "$WORK/r6a1.out")"
+echo "CASE_SECRET_MARKER_4" > "$WORK/skel/q-investigate/investigations/case-x/day4.txt"
+G -C "$WORK/skel" add -A; G -C "$WORK/skel" commit -q -m "case data only, gh backend"
+git -C "$WORK/skel" rev-parse HEAD > "$WORK/head"
+N="$(case_count)"
+run_reviewer ok "$WORK/r6a.out" 18
+[ "$(cat "$WORK/r6a.out.rc")" = 0 ] || fail "R6a must exit 0, got $(cat "$WORK/r6a.out.rc"): $(tail -3 "$WORK/r6a.out")"
+grep -q "change only excluded case-data paths; reading the whole PR" "$WORK/r6a.out" || fail "R6a: fallback not taken"
+grep -q "PR_CHANGE_LINE" "$SEEN/diff" || fail "R6a: fallback did not read the whole PR"
+grep -q "CASE_SECRET_MARKER" "$SEEN/diff" && fail "R6a: case data in the gh fallback diff"
+grep -q "NOTE: $N case-data paths" "$SEEN/prompt" || fail "R6a: prompt count is not the whole read's $N: $(grep -o 'NOTE: [0-9]* case' "$SEEN/prompt")"
+grep -q "Note: $N case-data paths were left out" "$SEEN/comment" || fail "R6a: comment count is not $N"
+ok "R6a case-only delta on gh: whole read, case data out, count $N (not stale)"
+
+# R6b: delta of case data only, fallback gets an empty rc-0 gh diff (round 4 MINOR).
+echo "CASE_SECRET_MARKER_5" > "$WORK/skel/q-investigate/investigations/case-x/day5.txt"
+G -C "$WORK/skel" add -A; G -C "$WORK/skel" commit -q -m "case data only, gh empty"
+git -C "$WORK/skel" rev-parse HEAD > "$WORK/head"
+run_reviewer empty "$WORK/r6b.out" 18
+[ "$(cat "$WORK/r6b.out.rc")" = 1 ] || fail "R6b must refuse (exit 1), got $(cat "$WORK/r6b.out.rc"): $(tail -3 "$WORK/r6b.out")"
+grep -q "change only excluded case-data paths; reading the whole PR" "$WORK/r6b.out" || fail "R6b: fallback not taken"
+no_status "$WORK/r6b.out" "R6b"
+ok "R6b case-only delta, empty gh fallback: refused, no status"
+
+# R7: base cleared before the fetch (--full); the gh route, with the filter.
+RUN_EXTRA="--full" run_reviewer ok "$WORK/r7.out" 18
+[ "$(cat "$WORK/r7.out.rc")" = 0 ] || fail "R7 --full must exit 0, got $(cat "$WORK/r7.out.rc"): $(tail -3 "$WORK/r7.out")"
+grep -q "CASE_SECRET_MARKER" "$SEEN/diff" && fail "R7: case data in a --full gh diff"
+grep -q "NOTE: $(case_count) case-data paths" "$SEEN/prompt" || fail "R7: count is not the whole read's"
+ok "R7 --full: gh route, filtered, count of the whole read"
+
+# R8: same head, reusable record, nothing readable: refuse BEFORE the reuse posts.
+KIPI_REVIEW_CASE_PATHS="FILE.txt q-investigate/investigations/" run_reviewer ok "$WORK/r8.out" 18
+[ "$(cat "$WORK/r8.out.rc")" = 1 ] || fail "R8 must refuse (exit 1), got $(cat "$WORK/r8.out.rc"): $(tail -3 "$WORK/r8.out")"
+no_status "$WORK/r8.out" "R8"
+ok "R8 same head, nothing readable: refused before the reuse"
+
+# R9: --base equal to the head is refused before any fetch (existing guard).
+RUN_EXTRA="--base $(cat "$WORK/head")" run_reviewer ok "$WORK/r9.out" 18
+[ "$(cat "$WORK/r9.out.rc")" = 1 ] || fail "R9 must refuse (exit 1), got $(cat "$WORK/r9.out.rc")"
+grep -q "nothing to review since" "$WORK/r9.out" || fail "R9: refusal not named"
+no_status "$WORK/r9.out" "R9"
+ok "R9 --base = head: refused before the fetch"
 
 echo "PASS: $PASS checks"
