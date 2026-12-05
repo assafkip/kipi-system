@@ -16,7 +16,7 @@
 
 ## Surface symptom
 
-Six review rounds for two small worker changes. After round 1 there were 7 findings. 4 were a check that passed on a broken copy, or a sentence true on one branch only. 3 were the other way round: a check that would go red on correct code (#993 round 2 minor 2, the last `done` in the file; #993 round 3, a future `PR_NUM=""` reset; #994 round 3, prose checked against text and not behaviour).
+Six review rounds for two small worker changes. After round 1 there were 7 findings. 4 were a check that passed on a broken copy, or a sentence true on one branch only. 3 were the other way round: a check that would go red on correct code (#993 round 2 minor 2, the last `done` in the file; #993 round 3, a future `PR_NUM=""` reset; #993 round 3 also, the loop start found only by an exact `while` header). #994 round 3 (prose checked against text, not behaviour) is the first kind, not this one.
 
 ## Surface root cause
 
@@ -36,7 +36,7 @@ My negative self-test was one mutant per change: the one I thought of (revert `-
 ## Contributing factors
 
 - The worker's step 5 has five kill outcomes spread across two `if` blocks about 650 lines from the prompt. I read one.
-- A piped `while` loop runs in a subshell; a statement after `done` cannot see its variables. Nothing in the file says so next to the loop.
+- A piped `while` loop runs in a subshell; a statement after `done` cannot see its variables. The file says so at lines 226 to 229, about 2850 lines above the loop's `done`, and nothing says it at the `done` itself.
 
 ## Fixes shipped
 
@@ -47,8 +47,8 @@ My negative self-test was one mutant per change: the one I thought of (revert `-
 
 - [ ] Before opening a PR whose test pins code shape, list three regressions (move, delete, rename or unquote) and run each against a copy with `KIPI_WORKER_UNDER_TEST`. Owner: Sana, next worker change. Check: the PR body names the three copies and their red output.
 - [ ] Before writing prose that states what code does, grep every branch of the `if` or `case` it describes and list them in the PR body. Owner: Sana. Check: the PR body lists the branches.
-- [ ] Each shape check also runs against one correct but reshaped copy (an extra top-level loop, an extra `PR_NUM=` line before the flush) that must stay green, so a check that is red on correct code shows before review. Owner: Sana, next worker change. Check: the PR body names the reshaped copy and its green output.
-- [ ] The piped issue loop in `linear-worker.sh` gets a why-comment on the line above the issue loop's `done` saying statements after it cannot see the loop's variables. Owner: Sana, with ASK-6423 (same file). Check: `grep -c "statements after this done" q-system/.q-system/scripts/linear-worker.sh` returns 1 (it returns 0 today; the existing comment at line 539 uses other words).
+- [ ] Each shape check also runs against one correct but reshaped copy (an extra top-level loop, an extra `PR_NUM=` line before the flush, a reformatted `while` header) that must stay green, so a check that is red on correct code shows before review. Owner: Sana, next worker change. Check: the PR body names the reshaped copy and its green output.
+- [ ] The piped issue loop in `linear-worker.sh` gets a why-comment on the line above the issue loop's `done` saying statements after it cannot see the loop's variables. Owner: Sana, with ASK-6423 (same file). Check: `grep -c "statements after this done" q-system/.q-system/scripts/linear-worker.sh` returns 1 (it returns 0 today; the existing comments at lines 226 to 229 and 539 use other words and sit far from `done`).
 - [ ] Make the mutant list executable, because the 2026-11-25 lesson was prose and recurred: spillover sp-12237976. Owner: Sana. Check: the spillover is promoted to a ticket with a DoR.
 
 ## Recurrence
