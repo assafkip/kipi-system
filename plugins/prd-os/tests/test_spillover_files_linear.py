@@ -70,7 +70,7 @@ def _captured(capture: Path) -> list:
 
 def _add(repo: Path, capture: Path, *extra: str, severity: str = "major") -> subprocess.CompletedProcess:
     return _run(PRD_RUNNER, repo, capture, "spillover", "add", "--source", "ASK-1552",
-                "--desc", "ledger rows never reach Linear", "--id", "sp-cap00001",
+                "--desc", "ledger rows never reach Linear (prd_runner.py)", "--id", "sp-cap00001",
                 "--severity", severity, *extra)
 
 
@@ -89,7 +89,7 @@ def test_add_with_no_severity_is_a_refused_minor(repo, tmp_path):
     """The CLI default is `minor`, so a bare add is the minor case."""
     cap = tmp_path / "capture.txt"
     res = _run(PRD_RUNNER, repo, cap, "spillover", "add", "--source", "ASK-1552",
-               "--desc", "bare add", "--id", "sp-bare0001")
+               "--desc", "bare add (prd_runner.py)", "--id", "sp-bare0001")
     assert res.returncode == 2 and REFUSAL in res.stderr
     assert _ledger(repo) == {}
 
@@ -131,7 +131,8 @@ def test_filer_failure_keeps_the_row_and_marks_it_for_retry(repo, tmp_path):
     res = _add(repo, cap)
     assert res.returncode == 0, res.stderr   # capture never fails on the filer
     rec = _ledger(repo)["sp-cap00001"]
-    assert rec["status"] == "open" and rec["description"] == "ledger rows never reach Linear"
+    assert (rec["status"] == "open"
+            and rec["description"] == "ledger rows never reach Linear (prd_runner.py)")
     assert rec["linear"]["state"] == "failed" and rec["linear"]["exit"] == 1
 
 
@@ -203,6 +204,12 @@ def test_the_two_plugin_copies_of_the_minor_rule_agree():
     spec.loader.exec_module(dsse)
     assert dsse.REFUSED_DEFER_SEVERITIES == prd_runner.SPILLOVER_REFUSED_SEVERITIES
     assert dsse.MINOR_REFUSAL == prd_runner.MINOR_REFUSAL == REFUSAL
+    # Same posture, same pin (ASK-465). kipi-dsse cannot import prd-os's
+    # provenance constant without re-adding the cross-plugin runtime import that
+    # `_sync_spillover`'s docstring says was removed on purpose, so the copy is
+    # held equal here instead. Without this line the two writers fan into ONE
+    # ledger with no mechanism keeping their vocabulary the same.
+    assert dsse.SEVERITY_SOURCE_EXPLICIT == prd_runner.SEVERITY_SOURCE_EXPLICIT
 
 
 def test_refusal_points_a_real_finding_at_severity(repo, tmp_path):

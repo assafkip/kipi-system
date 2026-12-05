@@ -24,7 +24,7 @@ from pathlib import Path
 RUNNER = Path(__file__).resolve().parents[1] / "scripts" / "prd_runner.py"
 
 
-def _add(repo, *extra, severity="minor", desc="a finding", source="t-1"):
+def _add(repo, *extra, severity="minor", desc="a finding (prd_runner.py)", source="t-1"):
     return subprocess.run(
         [sys.executable, str(RUNNER), "--repo-root", str(repo), "spillover", "add",
          "--severity", severity, "--source", source, "--desc", desc, *extra],
@@ -90,7 +90,7 @@ def test_promotion_failure_keeps_the_item_and_owns_the_next_step(tmp_path):
     import prd_runner as P
 
     class Args:
-        desc = "something"
+        desc = "something (prd_runner.py)"
         title = None
     class Cfg:
         repo_root = "/nonexistent-repo"
@@ -102,8 +102,8 @@ def test_promotion_failure_keeps_the_item_and_owns_the_next_step(tmp_path):
 
 def test_needs_dor_lists_the_queue(tmp_path):
     repo = _init(tmp_path)
-    _add(repo, severity="blocker", source="t-queue", desc="needs a dor")
-    _add(repo, severity="minor", source="t-quiet", desc="just a note")
+    _add(repo, severity="blocker", source="t-queue", desc="needs a dor (prd_runner.py)")
+    _add(repo, severity="minor", source="t-quiet", desc="just a note (prd_runner.py)")
     res = subprocess.run(
         [sys.executable, str(RUNNER), "--repo-root", str(repo), "spillover", "needs-dor"],
         capture_output=True, text=True)
