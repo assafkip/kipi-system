@@ -147,6 +147,63 @@ CONTENT_KEY_SUBSTRINGS = (
     "x_",
 )
 
+# JSON keys whose value is THIRD-PARTY content the pipeline ingested verbatim:
+# a prospect's own DM, their own post, their own LinkedIn headline. Never
+# linted, in any file.
+#
+# Scar (sp-21328c95, ASK-339, PR #940 review). The ingestion exclusion was
+# FILE-level -- BUS_METADATA_BASENAMES, whose own comment says ingested
+# third-party content "must not be gated on canonical stats". Bus files are not
+# homogeneous, so a file-level list cannot express that, and it failed in both
+# directions at once:
+#
+#   * FALSE POSITIVE. `linkedin-dms.json` is not on the list, and every content
+#     field it declares is inbound: `last_message_text` and `thread_summary`
+#     are what the prospect wrote, `connection_request_context` is the note
+#     they sent. Those names match "message", "text" and "thread", so the hook
+#     refused the pipeline's own ingestion write over a stat a prospect
+#     claimed. Same for `post_full_text` in `hitlist.json`.
+#   * FALSE NEGATIVE, the costly direction. Adding those files to the list to
+#     fix it would have silenced the gate on the founder-authored fields in the
+#     SAME file: `actions[].copy` in hitlist.json, `linkedin_draft` / `x_draft`
+#     / `reddit_draft.comment` in signals.json, `matches[].draft_dm` in
+#     connection-mining.json. The 2026-05-21 scar was a published tweet, so
+#     that would have removed the gate from the surface it exists for.
+#
+# So the exclusion is keyed, not filed. Each key below was read off the bus
+# schema that declares it (`agent-pipeline/schemas/`), not guessed:
+# `headline` appears in exactly one schema, connection-mining `matches[]`,
+# where it is the prospect's own LinkedIn headline -- measured 2026-12-05
+# across all 30 schemas, so it is unambiguous today. A FOUNDER-authored
+# `headline` key added to a bus file later would be ungated and nothing here
+# would say so; that is the cost of the exact form, recorded rather than
+# hidden.
+INGESTED_KEY_EXACT = {
+    "last_message_text",
+    "thread_summary",
+    "connection_request_context",
+    "full_post_text",
+    "post_full_text",
+    "headline",
+}
+
+# JSON keys that ARE founder-authored content but match no substring above.
+# Exact, never substring: `copy` is the founder's outbound comment in
+# `hitlist.actions[]` and must be gated, while `copyBlocks` in
+# schedule-data.schema.json is the day's schedule layout and must not be. A
+# substring entry would have caught both (measured 2026-12-05: those are the
+# only two keys containing "copy" in any bus schema).
+#
+# Found by the control test for the scar above: the fix for the false positive
+# asserted that `actions[].copy` in the same file still refuses, and it did
+# not. "copy" matches none of CONTENT_KEY_SUBSTRINGS, so the single most
+# published field in the engagement pipeline was never linted, while the
+# prospect's post next to it was -- the classification was inverted on both
+# keys of one record.
+CONTENT_KEY_ALLOW_EXACT = {
+    "copy",
+}
+
 # JSON keys to NEVER lint even if they match CONTENT_KEY_SUBSTRINGS — these
 # are template / config / pointer fields, not user-facing content.
 CONTENT_KEY_DENY_EXACT = {
@@ -387,44 +444,72 @@ def normalize_numeric_token(token: str) -> set[str]:
 # Content extraction
 # ---------------------------------------------------------------------------
 
-def collect_content_strings_from_json(obj, deny_path: tuple = ()) -> list[str]:
-    """Recursively collect strings under content keys."""
+def collect_content_strings_from_json(obj) -> list[str]:
+    """Recursively collect strings under content keys.
+
+    `deny_path` used to be a parameter here. It was accumulated on every
+    descent and never read by anything, and the single caller never passed it,
+    so it was dead API surface that read as a path-aware guard the walk did not
+    have. Dropped with the keyed descent below (sp-21328c95).
+    """
     out: list[str] = []
 
     def is_content_key(key: str) -> bool:
+        # Order is the classification, not a style choice (sp-21328c95).
+        # Ingested third-party content first: it is the strongest signal and
+        # outranks a substring match, which is how `last_message_text` used to
+        # be linted via "message". Then the template/config deny. Then the
+        # exact allow, which exists for keys the substrings miss (`copy`).
+        if key in INGESTED_KEY_EXACT:
+            return False
         if key in CONTENT_KEY_DENY_EXACT:
             return False
+        if key in CONTENT_KEY_ALLOW_EXACT:
+            return True
         kl = key.lower()
         return any(sub in kl for sub in CONTENT_KEY_SUBSTRINGS)
 
-    if isinstance(obj, dict):
-        for k, v in obj.items():
-            if isinstance(v, str):
-                if is_content_key(str(k)):
-                    out.append(v)
-            elif isinstance(v, (list, dict)):
-                out.extend(
-                    collect_content_strings_from_json(v, deny_path + (k,))
-                    if not is_content_key(str(k))
-                    else _collect_strings(v)
-                )
-    elif isinstance(obj, list):
-        for item in obj:
-            out.extend(collect_content_strings_from_json(item, deny_path))
-    return out
+    # `under_content` carries "an ancestor key was a content key" down the walk.
+    # It replaces an unconditional collect-everything descent (sp-21328c95).
+    #
+    # Scar: a CONTAINER key that matched a substring collapsed its whole subtree
+    # into unkeyed strings, so no key-level rule below it could apply.
+    # `linkedin-dms.json` is the measured case -- its top-level key is `dms`,
+    # and "dm" is a substring of "dms", so the entire DM array was collected
+    # verbatim and every ingestion key inside it (`last_message_text`,
+    # `thread_summary`) was classified by its ancestor instead of by itself.
+    # Excluding those keys fixed nothing while this descent existed: the keyed
+    # pass never ran on them. "linkedin" is a substring too, so any future
+    # `linkedin_*` container has the same shape.
+    #
+    # So the descent stays keyed all the way down. A dict under a content key
+    # re-classifies each of its own keys, and an ingestion or template key
+    # there still wins. Bare strings in a list under a content key are still
+    # collected -- that is the `x_thread: ["...", "..."]` form, which has no
+    # key of its own to classify and is the reason the old branch existed.
+    def walk(node, under_content: bool) -> None:
+        if isinstance(node, dict):
+            for raw_key, value in node.items():
+                key = str(raw_key)
+                # A deny or ingestion key prunes its subtree even when an
+                # ancestor was a content key: the nearest key wins.
+                if key in INGESTED_KEY_EXACT or key in CONTENT_KEY_DENY_EXACT:
+                    continue
+                keyed = is_content_key(key)
+                if isinstance(value, str):
+                    if keyed or under_content:
+                        out.append(value)
+                else:
+                    walk(value, under_content or keyed)
+        elif isinstance(node, list):
+            for item in node:
+                if isinstance(item, str):
+                    if under_content:
+                        out.append(item)
+                else:
+                    walk(item, under_content)
 
-
-def _collect_strings(obj) -> list[str]:
-    """Collect all strings from a structure (used when we're inside a content key)."""
-    out: list[str] = []
-    if isinstance(obj, str):
-        out.append(obj)
-    elif isinstance(obj, dict):
-        for v in obj.values():
-            out.extend(_collect_strings(v))
-    elif isinstance(obj, list):
-        for item in obj:
-            out.extend(_collect_strings(item))
+    walk(obj, False)
     return out
 
 

@@ -585,6 +585,150 @@ def test_marketing_templates_are_out_of_scope(tmp_path: Path) -> None:
         assert sv.is_in_scope(path), f"{path} must stay in scope"
 
 
+def test_ingested_inbound_dm_is_not_refused(tmp_path: Path) -> None:
+    """A prospect's own numbers, in their own inbound DM, are not ours to verify.
+
+    sp-21328c95. `linkedin-dms.json` is not in BUS_METADATA_BASENAMES, and every
+    content field it declares is INBOUND: `last_message_text` and
+    `thread_summary` are what the prospect wrote, `connection_request_context`
+    is the note they sent. Those key names match "message", "text" and
+    "thread" in CONTENT_KEY_SUBSTRINGS, so the hook refused the pipeline's own
+    ingestion write over a stat the prospect claimed -- the exact case the
+    denylist's own comment says must not be gated.
+    """
+    bus = make_instance(tmp_path)
+    target = bus / "linkedin-dms.json"
+    target.write_text(json.dumps({
+        "dms": [{
+            "contact_name": "A Prospect",
+            "last_message_text": "we cut alert triage 76% last quarter",
+            "thread_summary": "claims a 76% reduction",
+        }],
+        "connection_accepts": [{
+            "contact_name": "A Prospect",
+            "connection_request_context": "saw your 999% post",
+        }],
+    }))
+    rc, _, err = run_hook({
+        "tool_name": "Write",
+        "tool_input": {"file_path": str(target)},
+    })
+    assert rc == 0, f"ingested inbound DM must not be refused; rc={rc} stderr={err}"
+
+
+def test_ingested_prospect_post_is_not_refused(tmp_path: Path) -> None:
+    """The prospect's own post text, ingested verbatim, is not ours to verify.
+
+    sp-21328c95, the mixed-file half. `hitlist.json` carries BOTH kinds in one
+    file: `actions[].post_full_text` is the prospect's post, scraped, while
+    `actions[].copy` is the founder's drafted reply. A file-level denylist
+    cannot express that, which is why the fix is key-level.
+    """
+    bus = make_instance(tmp_path)
+    target = bus / "hitlist.json"
+    target.write_text(json.dumps({
+        "actions": [{
+            "contact_name": "A Prospect",
+            "post_full_text": "our SOC cut noise 76% with one rule change",
+            "copy": "Worth comparing against the 21% coverage figure.",
+        }],
+    }))
+    rc, _, err = run_hook({
+        "tool_name": "Write",
+        "tool_input": {"file_path": str(target)},
+    })
+    assert rc == 0, f"ingested prospect post must not be refused; rc={rc} stderr={err}"
+
+
+def test_founder_draft_in_a_mixed_bus_file_still_refuses(tmp_path: Path) -> None:
+    """The control a too-wide fix breaks.
+
+    Denylisting `hitlist.json` wholesale would silence the gate on
+    `actions[].copy`, the founder's outbound comment -- published content, the
+    2026-05-21 defect class exactly. This test fails if the ingestion exclusion
+    is widened from keys to files.
+    """
+    bus = make_instance(tmp_path)
+    target = bus / "hitlist.json"
+    target.write_text(json.dumps({
+        "actions": [{
+            "post_full_text": "their own post, no numbers here",
+            "copy": "SIEMs are missing 76% of ATT&CK coverage.",
+        }],
+    }))
+    rc, _, err = run_hook({
+        "tool_name": "Write",
+        "tool_input": {"file_path": str(target)},
+    })
+    assert rc == 2, f"founder draft in a mixed file must still refuse; rc={rc}"
+    assert "76%" in err, f"expected '76%' in stderr; got {err!r}"
+
+
+def test_founder_drafts_in_signals_still_refuse(tmp_path: Path) -> None:
+    """signals.json is mixed too, and its drafts are the published surfaces.
+
+    `signals_found[]` is ingested third-party article content, while
+    `linkedin_draft`, `x_draft` and `reddit_draft.comment` are what goes out
+    under the founder's name. The 2026-05-21 scar was a tweet. A file-level
+    denylist here would remove the gate from the scar's own surface.
+    """
+    bus = make_instance(tmp_path)
+    target = bus / "signals.json"
+    target.write_text(json.dumps({
+        "signals_found": [{"title": "A vendor report", "summary": "claims 76%"}],
+        "linkedin_draft": "SIEMs are missing 76% of ATT&CK coverage.",
+    }))
+    rc, _, err = run_hook({
+        "tool_name": "Write",
+        "tool_input": {"file_path": str(target)},
+    })
+    assert rc == 2, f"signals.json founder draft must still refuse; rc={rc}"
+    assert "76%" in err, f"expected '76%' in stderr; got {err!r}"
+
+
+def test_both_key_classes_in_one_nested_record(tmp_path: Path) -> None:
+    """One real file, both directions, nested two levels deep.
+
+    sp-21328c95. `connection-mining.json` carries the prospect's own
+    `matches[].headline` next to the founder's `matches[].draft_dm` in the same
+    record. The draft must still refuse (it goes out under his name) and the
+    headline must not (it is theirs). Nesting under the non-content container
+    `matches` is deliberate: it pins that the keyed descent still reaches a
+    founder draft, which a too-aggressive prune would silently stop finding.
+    """
+    bus = make_instance(tmp_path)
+    target = bus / "connection-mining.json"
+
+    # The prospect's own headline alone: nothing for us to verify.
+    target.write_text(json.dumps({
+        "matches": [{
+            "name": "A Prospect",
+            "headline": "cut SOC noise 76% | security leader",
+            "draft_dm": "Saw your work. Worth a conversation?",
+        }],
+    }))
+    rc, _, err = run_hook({
+        "tool_name": "Write",
+        "tool_input": {"file_path": str(target)},
+    })
+    assert rc == 0, f"prospect headline must not be refused; rc={rc} stderr={err}"
+
+    # The founder's drafted DM, same key depth: still gated.
+    target.write_text(json.dumps({
+        "matches": [{
+            "name": "A Prospect",
+            "headline": "security leader",
+            "draft_dm": "SIEMs are missing 76% of ATT&CK coverage.",
+        }],
+    }))
+    rc, _, err = run_hook({
+        "tool_name": "Write",
+        "tool_input": {"file_path": str(target)},
+    })
+    assert rc == 2, f"nested founder draft must still refuse; rc={rc}"
+    assert "76%" in err, f"expected '76%' in stderr; got {err!r}"
+
+
 def test_self_test_passes(tmp_path: Path) -> None:
     proc = subprocess.run(
         ["python3", str(SCRIPT), "--self-test"],
@@ -619,6 +763,11 @@ TESTS = [
     test_unreadable_file_fails_closed,
     test_malformed_json_fails_closed,
     test_dollar_range_extracted_as_one_token,
+    test_ingested_inbound_dm_is_not_refused,
+    test_ingested_prospect_post_is_not_refused,
+    test_founder_draft_in_a_mixed_bus_file_still_refuses,
+    test_founder_drafts_in_signals_still_refuse,
+    test_both_key_classes_in_one_nested_record,
     test_self_test_passes,
 ]
 
