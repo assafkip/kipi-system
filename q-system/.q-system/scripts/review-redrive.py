@@ -148,6 +148,26 @@ def _load_ci_redrive():
 
 CI = _load_ci_redrive()
 
+#: THE PARK LABELS (ASK-872). The system's only park mechanism: each one means a
+#: human or a gate decided this issue must not be worked right now.
+#:
+#:     owner:assaf          founder decision, hands off
+#:     needs-scope          the agent refused it as unexecutable; the DoR drafter owns it
+#:     blocked:capability   the runner is missing a credential or a binary
+#:
+#: linear-worker.sh holds the same three strings in BOTH its selectors (`ready`
+#: :1086/:1098/:1102 and `ready_ignoring_project` :1125) and refuses to pick an
+#: issue carrying any of them. This script is the THIRD consumer dispatching the
+#: same agents at the same issues, and until ASK-872 it read none of them -- so
+#: all three stopped the fresh pick and none stopped the redrive.
+#:
+#: DUPLICATED ON PURPOSE, not an oversight, and the DoR made that call rather
+#: than leaving it to the agent: that file is bash and this one is python, and a
+#: shared third file is a surface two consumers have to find before they can read
+#: their own rule. The cost is named instead of hidden -- CHANGING ONE LIST MEANS
+#: CHANGING THE OTHER IN THE SAME COMMIT.
+PARK_LABELS = ("owner:assaf", "needs-scope", "blocked:capability")
+
 # Verdicts that mean a human-equivalent reviewer objected and left a spec behind.
 # Kept as a literal set rather than "not an approval": an EMPTY verdict is not an
 # objection, it is an unstated one, and routing empty to rework is precisely the
@@ -555,6 +575,120 @@ def classify(record, head_sha):
 head_provenance = CI.head_provenance
 
 
+def _load_linear_sync():
+    """Import linear-sync.py for its Linear transport (ASK-872).
+
+    IMPORTED, NOT REIMPLEMENTED, the same posture as `_load_ci_redrive` above.
+    `graphql` is the one place in this fleet that knows Linear answers HTTP 200
+    with an `errors` array, and `linear_api_key` is the one place that knows the
+    key lives in the env OR in ~/.config/kipi/linear-api-key. A second copy of
+    either drifts toward reading a failed call as a clean empty answer, which
+    here would mean reading an unknown park as permission to dispatch.
+
+    Loaded lazily, inside the call: every instance in the fleet runs this script
+    and most redrive cycles offer nothing, so a module-level import would make a
+    Linear-less instance pay for a lookup it never makes.
+    """
+    path = os.path.join(HERE, "linear-sync.py")
+    spec = importlib.util.spec_from_file_location("linear_sync", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+#: Linear caps a GraphQL document's complexity, so the aliased lookup is chunked.
+#: 50 matches ci-redrive's `gh pr list --limit 50`: the candidate list cannot be
+#: longer than the PR list it is built from, so this is one call in practice.
+PARK_CHUNK = 50
+
+
+def park_labels(issues):
+    """{issue id -> the park labels it carries}, in ONE batched Linear call.
+
+    ONE CALL FOR THE WHOLE CANDIDATE LIST, never one per PR (ASK-872 DoR). The
+    redrive runs on a dispatch cycle against up to 50 open PRs; a per-PR lookup
+    would be 50 round trips every cycle to answer a question that is almost
+    always "none of them are parked".
+
+    KEYED BY THE ALIAS IT ASKED UNDER, never by position and never by iterating
+    `data.values()`. Linear returns `null` for an id it does not resolve and can
+    omit an alias outright, so a positional read would slide one issue's labels
+    onto the next issue in the list. An id with no answer is simply absent from
+    the result; `_drop_parked` below decides what absence costs.
+    """
+    ls = _load_linear_sync()
+    out = {}
+    for start in range(0, len(issues), PARK_CHUNK):
+        chunk = issues[start:start + PARK_CHUNK]
+        aliases = {"v%d" % n: ident for n, ident in enumerate(chunk)}
+        decl = ", ".join("$%s: String!" % a for a in aliases)
+        body = " ".join(
+            "i%s: issue(id: $%s) { identifier labels { nodes { name } } }"
+            % (a[1:], a) for a in aliases)
+        data = ls.graphql("query(%s) { %s }" % (decl, body), aliases)
+        for alias, ident in aliases.items():
+            node = (data or {}).get("i" + alias[1:])
+            if not node:
+                continue
+            # AN ALIAS THAT ANSWERS ABOUT A DIFFERENT ISSUE IS NOT AN ANSWER.
+            # Cheap to check, and the failure it prevents is parking the wrong
+            # issue, which is indistinguishable from this script being broken.
+            if (node.get("identifier") or "").upper() != ident.upper():
+                continue
+            names = {n.get("name") for n in
+                     (node.get("labels") or {}).get("nodes") or []}
+            out[ident] = tuple(l for l in PARK_LABELS if l in names)
+    return out
+
+
+def _drop_parked(cands):
+    """The candidates whose issue is not parked, each skip named on stderr.
+
+    FAILS OPEN, DELIBERATELY, AND SAYS SO EVERY TIME. The dangerous failure of
+    this filter is OVER-skipping: a PR held back that should have re-entered is
+    the 29-hour park this whole file exists to end, and this script ships to
+    every instance via kipi-update.sh -- including instances with no Linear key
+    at all, which must keep behaving exactly as they did before ASK-872. So an
+    unreachable Linear, and an id Linear does not resolve, both leave the PR in
+    the queue with a line on stderr naming what could not be read.
+
+    That is the opposite direction from `candidates`' fork check, and for the
+    same reason that one goes the other way: a skip here switches the redrive
+    lane off, and nothing else would turn it back on.
+    """
+    if not cands:
+        # A QUIET BOARD SPENDS NOTHING. Asked before the import, so a cycle with
+        # no candidates makes no Linear call and loads no transport.
+        return cands
+    issues = sorted({c["issue"] for c in cands})
+    try:
+        parked = park_labels(issues)
+    except Exception as exc:
+        sys.stderr.write(
+            "review-redrive: could not read the park labels for %s (%s) -- "
+            "offering them anyway rather than silently stalling the redrive. "
+            "A parked issue may be dispatched this cycle.\n"
+            % (", ".join(issues), exc))
+        return cands
+    kept = []
+    for cand in cands:
+        if cand["issue"] not in parked:
+            sys.stderr.write(
+                "review-redrive: Linear answered nothing about %s (PR #%s) -- "
+                "its park state is unknown and it is offered anyway.\n"
+                % (cand["issue"], cand["pr"]))
+            kept.append(cand)
+            continue
+        hits = parked[cand["issue"]]
+        if not hits:
+            kept.append(cand)
+            continue
+        sys.stderr.write(
+            "review-redrive: PR #%s is parked -- %s carries `%s`. Left alone.\n"
+            % (cand["pr"], cand["issue"], "`, `".join(hits)))
+    return kept
+
+
 def candidates(repo_dir, records_dir):
     slug = slug_for_repo(repo_dir)
     out = []
@@ -727,7 +861,11 @@ def candidates(repo_dir, records_dir):
             "branch": head_branch, "head_sha": head_sha,
             "slots": slots,
         })
-    return out
+    # THE PARK IS APPLIED LAST, OVER THE WHOLE LIST (ASK-872). Filtering inside
+    # the loop would need the issue's labels before the PR is known to be a
+    # candidate at all, which is one Linear call per open PR; here it is one call
+    # for the candidates that survived every cheaper check.
+    return _drop_parked(out)
 
 
 def branch_for(repo_dir, issue):
