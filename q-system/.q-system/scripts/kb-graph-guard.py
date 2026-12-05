@@ -23,6 +23,7 @@ Scar-guarded decisions:
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import subprocess
 import sys
@@ -31,6 +32,7 @@ from pathlib import Path
 STATE_DIRNAME = Path(".claude/state")
 STATE_FILENAME = "kb-graph-guard.json"
 WATCH_SUBDIRS = ("targets", "findings")
+TEMPLATE_BASENAME = "_TEMPLATE.md"
 
 
 def fail_open(msg: str) -> int:
@@ -61,6 +63,61 @@ def find_kb(root: Path) -> Path | None:
     return root_kb if root_kb.is_file() else None
 
 
+def file_digest(path: Path) -> str | None:
+    """sha256 of the file's bytes, or None when it cannot be read.
+
+    None is deliberately NOT a template match: an unreadable file is counted as
+    an entity change, so a read failure can never quiet the guard.
+    """
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except Exception:
+        return None
+
+
+def template_digests(root: Path, inv_trees: list[Path]) -> set[str]:
+    """Bytes of every _TEMPLATE.md reachable from the watched case trees and
+    the shipped templates/ tree.
+
+    WHY a byte-compare and not a placeholder-token denylist (ASK-1225):
+    /q-new-case copies investigation/{targets,findings}/_TEMPLATE.md with fresh
+    mtimes, so every new case read as "entity files changed" and the guard fired
+    exit 2 with nothing extractable; the second Stop that day then filed a bogus
+    "KB stale" issue (Alice, case-004-youtube-commerce, 2026-09-03). A token list
+    would be worse than this bug: it would also swallow a real target file that
+    happens to keep one unfilled placeholder line. Identical bytes is the only
+    test that cannot hide an edit, because the first real character typed into a
+    scaffold moves its digest and the guard counts the file again.
+    """
+    candidates: list[Path] = []
+    for tree in inv_trees:
+        for sub in WATCH_SUBDIRS:
+            for dirpath in tree.rglob(f"investigation/{sub}"):
+                candidates.append(dirpath / TEMPLATE_BASENAME)
+    for pattern in (
+        f"templates/*/investigation/*/{TEMPLATE_BASENAME}",
+        f"*/templates/*/investigation/*/{TEMPLATE_BASENAME}",
+    ):
+        candidates.extend(root.glob(pattern))
+
+    digests = set()
+    for path in candidates:
+        if not path.is_file():
+            continue
+        digest = file_digest(path)
+        if digest:
+            digests.add(digest)
+    return digests
+
+
+def is_placeholder(path: Path, templates: set[str]) -> bool:
+    """A file that carries nothing extractable: the template itself, or a copy
+    whose bytes are still byte-for-byte the template."""
+    if path.name == TEMPLATE_BASENAME:
+        return True
+    return bool(templates) and file_digest(path) in templates
+
+
 def newest_entity_mtime(root: Path) -> float | None:
     """Watch BOTH instance shapes (fleet is mixed -- RCA 2026-08-24 follow-up):
 
@@ -88,14 +145,18 @@ def newest_entity_mtime(root: Path) -> float | None:
         nonlocal newest
         newest = m if newest is None or m > newest else newest
 
+    templates = template_digests(root, inv_trees)
     for tree in inv_trees:
         for sub in WATCH_SUBDIRS:
             for dirpath in tree.rglob(f"investigation/{sub}"):
                 if not dirpath.is_dir():
                     continue
                 for f in dirpath.rglob("*"):
-                    if f.is_file() and not f.name.startswith("."):
-                        note(f.stat().st_mtime)
+                    if not f.is_file() or f.name.startswith("."):
+                        continue
+                    if is_placeholder(f, templates):
+                        continue
+                    note(f.stat().st_mtime)
     for f in entity_files:
         note(f.stat().st_mtime)
     return newest

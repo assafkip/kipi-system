@@ -162,6 +162,104 @@ def test_second_same_day_miss_escalates_once_then_releases(monkeypatch=None) -> 
                 os.environ["CLAUDE_PROJECT_DIR"] = old_env
 
 
+TEMPLATE_BODY = (
+    "# Target: [NAME]\n\n"
+    "> Created: YYYY-MM-DD | Last updated: YYYY-MM-DD\n\n"
+    "## Identity\n\n- **Full name:**\n- **Aliases/handles:**\n"
+)
+
+
+def seed_shipped_template(root: Path, sub: str = "targets") -> Path:
+    """The template /q-new-case copies from, at its real fleet location."""
+    shipped = root / "q-investigate" / "templates" / "new-investigation" / \
+        "investigation" / sub / "_TEMPLATE.md"
+    shipped.parent.mkdir(parents=True, exist_ok=True)
+    shipped.write_text(TEMPLATE_BODY)
+    return shipped
+
+
+def test_template_only_scaffold_passes() -> None:
+    """ASK-1225 reproducer: /q-new-case copies investigation/{targets,findings}/
+    _TEMPLATE.md with fresh mtimes. Nothing is extractable from a placeholder,
+    so a template-only case must NOT trip the guard."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root, _ = make_instance(Path(tmp))
+        seed_shipped_template(root, "targets")
+        seed_shipped_template(root, "findings")
+        case = root / "q-investigate" / "investigations" / "case-001-x" / "investigation"
+        for sub in ("targets", "findings"):
+            copied = case / sub / "_TEMPLATE.md"
+            copied.write_text(TEMPLATE_BODY)
+            touch_later(copied)
+        result = run_guard(root)
+        assert result.returncode == 0, (
+            f"template-only scaffold must pass, got {result.returncode}: {result.stderr}"
+        )
+
+
+def test_unfilled_placeholder_copy_passes() -> None:
+    """A scaffold copied under a real name but never filled in is still a
+    placeholder. Byte-identical to the shipped template -> skipped."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root, _ = make_instance(Path(tmp))
+        seed_shipped_template(root, "targets")
+        copied = root / "q-investigate" / "investigations" / "case-001-x" / \
+            "investigation" / "targets" / "t-jane-doe.md"
+        copied.write_text(TEMPLATE_BODY)
+        touch_later(copied)
+        result = run_guard(root)
+        assert result.returncode == 0, (
+            f"unfilled copy must pass, got {result.returncode}: {result.stderr}"
+        )
+
+
+def test_filled_entity_file_still_blocks() -> None:
+    """Negative self-test: the skip must not blind the check. One real edit to
+    the same copied file moves its bytes, so the guard counts it again."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root, _ = make_instance(Path(tmp))
+        seed_shipped_template(root, "targets")
+        copied = root / "q-investigate" / "investigations" / "case-001-x" / \
+            "investigation" / "targets" / "t-jane-doe.md"
+        copied.write_text(TEMPLATE_BODY + "\n- **Full name:** Jane Doe\n")
+        touch_later(copied)
+        result = run_guard(root)
+        assert result.returncode == 2, (
+            f"filled entity file must still block, got {result.returncode}"
+        )
+        assert "graph.jsonl" in result.stderr
+
+
+def test_template_scaffold_files_no_stale_issue_on_second_stop() -> None:
+    """Acceptance criterion 4: a second Stop the same day after a fresh
+    scaffold must queue nothing. It never reaches the escalation branch
+    because the first Stop never warned."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root, _ = make_instance(Path(tmp))
+        seed_shipped_template(root, "targets")
+        copied = root / "q-investigate" / "investigations" / "case-001-x" / \
+            "investigation" / "targets" / "_TEMPLATE.md"
+        copied.write_text(TEMPLATE_BODY)
+        touch_later(copied)
+        calls = []
+        orig_queue = guard.queue_escalation
+        old_env = os.environ.get("CLAUDE_PROJECT_DIR")
+        os.environ["CLAUDE_PROJECT_DIR"] = str(root)
+        try:
+            guard.queue_escalation = lambda *a, **k: calls.append(a) or True
+            assert guard.main() == 0, "first Stop must pass on a template scaffold"
+            assert guard.main() == 0, "second Stop must pass too"
+            assert calls == [], f"no KB-stale issue may be queued, got {calls}"
+            state_file = root / ".claude" / "state" / "kb-graph-guard.json"
+            assert not state_file.exists(), "no warn state should be written"
+        finally:
+            guard.queue_escalation = orig_queue
+            if old_env is None:
+                os.environ.pop("CLAUDE_PROJECT_DIR", None)
+            else:
+                os.environ["CLAUDE_PROJECT_DIR"] = old_env
+
+
 def test_find_kb_prefers_qdir_over_root() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
