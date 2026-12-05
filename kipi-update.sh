@@ -1006,12 +1006,13 @@ model_can_clone() {
   [ -n "$(df -T apfs "$2" 2>/dev/null | tail -n +2)" ]
 }
 
-# ASK-5863: every awk below reads rsync's file list under LC_ALL=C. macOS awk in a
-# UTF-8 locale dies with "multibyte conversion failure" on a valid 4-byte name
-# (a venv's U+1D70B "pi-thon" alias), model_plan_copy returned 1, and three of 13
-# instances printed "could not list the
-# tree" and got no MODELED_FINAL_TREE at all in the 2026-12-05 fleet dry run. The
-# lists only split on the first space and test a trailing slash: bytes are enough.
+# ASK-5863: the three awks that read rsync's file list run under LC_ALL=C (the df awk
+# in model_space_preflight reads no names and is left alone). In a UTF-8 locale macOS
+# awk dies with "multibyte conversion failure" on rsync's partly escaped rendering of
+# a valid 4-byte name (a venv's U+1D70B "pi-thon" alias), model_plan_copy returned 1,
+# and three of 13 instances printed "could not list the tree" and got no
+# MODELED_FINAL_TREE in the 2026-12-05 fleet dry run. The lists only split on the first
+# space and test a trailing slash, so bytes are enough.
 # One listing pass over what the model rsync would copy, with the same
 # MODEL_EXCLUDES, so the estimate and the copy cannot disagree about the tree.
 # Sets MODEL_SMALL_KB (byte-copied by rsync), MODEL_LARGE_KB and
