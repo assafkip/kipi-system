@@ -114,33 +114,38 @@ check "no open PRs leaves every issue triageable" '2' \
 
 echo "== apply_one: a verdict comment written by another user =="
 
-apply_case() {  # apply_case <error text raised by commentUpdate>
-python3 - "$TRIAGE" "$1" <<'PY'
+apply_case() {  # apply_case <comment authors, comma list: me|other> <update success: 1|0>
+python3 - "$TRIAGE" "$1" "$2" <<'PY'
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location("t", sys.argv[1])
 t = importlib.util.module_from_spec(spec); spec.loader.exec_module(t)
-t.existing_verdict_comment = lambda issue: "c1"
 t.comment_body = lambda v: "body"
+authors = [a for a in sys.argv[2].split(",") if a]
+issue = {"id": "i1", "comments": {"nodes": [
+    {"id": f"c-{a}", "body": t.MARKER, "user": {"id": a}} for a in authors]}}
 class LS:
     COMMENT_CREATE = "create"; ISSUE_UPDATE = "update"
     def __init__(self): self.calls = []
     def graphql(self, q, v):
-        self.calls.append(q)
-        if q == t.COMMENT_UPDATE: raise RuntimeError(sys.argv[2])
+        self.calls.append(q if q != t.COMMENT_UPDATE else "edit:" + v["id"])
+        if q == t.COMMENT_UPDATE:
+            return {"commentUpdate": {"success": sys.argv[3] == "1"}}
+        return {}
 ls = LS()
 try:
-    out = t.apply_one(ls, {"id": "i1"}, {"category": "batch"}, None)
-    print(out + ("+created" if "create" in ls.calls else ""))
+    print(t.apply_one(ls, issue, {"category": "batch"}, None, "me") + " " + "|".join(ls.calls))
 except RuntimeError:
     print("raised")
 PY
 }
 
 # 2026-12-04: one foreign comment aborted the whole kipi-system --apply pass.
-check "foreign comment -> fresh comment, pass continues" 'comment-added+created' \
-  "$(apply_case 'Cannot modify Comment')"
-# Any other API error must still stop the run, or real failures go silent.
-check "other API errors still raise" 'raised' "$(apply_case 'rate limited')"
+check "foreign marker only: posts this key's own verdict, never edits theirs" \
+  'comment-added create' "$(apply_case other 1)"
+# Review of #1013: the next pass must update that own comment, not append again.
+check "foreign + own marker: edits only its own" \
+  'comment-updated edit:c-me' "$(apply_case other,me 1)"
+check "a refused update raises instead of reading as written" 'raised' "$(apply_case me 0)"
 
 echo "== no founder bucket (founder 2026-12-04: everything is Sana's) =="
 

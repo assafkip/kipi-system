@@ -112,7 +112,7 @@ DRAFTER = HERE / "linear-dor-drafter.py"
 ISSUES_Q = """query($t:ID!,$a:String){issues(filter:{team:{id:{eq:$t}}},first:250,after:$a){
   nodes{id identifier title description createdAt
         state{name type} project{name} labels{nodes{name}}
-        comments{nodes{id body}}}
+        comments{nodes{id body user{id}}}}
   pageInfo{hasNextPage endCursor}}}"""
 
 COMMENT_UPDATE = """mutation($id:String!,$input:CommentUpdateInput!){
@@ -456,9 +456,20 @@ def comment_body(v: dict) -> str:
             f"reads existing comments.</sub>")
 
 
-def existing_verdict_comment(issue: dict) -> str | None:
+def existing_verdict_comment(issue: dict, viewer_id: str | None = None) -> str | None:
+    """The verdict comment THIS key may edit, or None.
+
+    2026-12-04: the kipi-system --apply pass died after 4 writes on "Cannot modify
+    Comment": a marker comment written by another Linear user, and Linear lets
+    only the author edit. So a foreign marker is skipped here, by author, before
+    any write: the first pass posts this key's own verdict once, and every later
+    pass finds and updates that one, never appending a second.
+    """
     for c in issue["comments"]["nodes"]:
-        if MARKER in (c.get("body") or ""):
+        if MARKER not in (c.get("body") or ""):
+            continue
+        author = (c.get("user") or {}).get("id")
+        if viewer_id is None or author == viewer_id:
             return c["id"]
     return None
 
@@ -477,24 +488,18 @@ def closed_state_id(ls, team_id: str) -> str | None:
     return None
 
 
-def apply_one(ls, issue: dict, v: dict, close_id: str | None) -> str:
+def apply_one(ls, issue: dict, v: dict, close_id: str | None,
+              viewer_id: str | None = None) -> str:
     """Write the verdict. Returns a short outcome string for the report."""
     body = comment_body(v)
-    existing = existing_verdict_comment(issue)
-    wrote = ""
+    existing = existing_verdict_comment(issue, viewer_id)
     if existing:
-        # 2026-12-04: the kipi-system --apply run died after 4 writes with
-        # "Cannot modify Comment": an earlier verdict comment was written by a
-        # different Linear user than this key, and Linear lets only the author
-        # edit. One foreign comment must not abort the whole pass; post a fresh
-        # verdict instead. Any other API error still raises.
-        try:
-            ls.graphql(COMMENT_UPDATE, {"id": existing, "input": {"body": body}})
-            wrote = "comment-updated"
-        except Exception as e:  # ls.LinearAPIError lives in a loaded module
-            if "Cannot modify Comment" not in str(e):
-                raise
-    if not wrote:
+        res = ls.graphql(COMMENT_UPDATE, {"id": existing, "input": {"body": body}}) or {}
+        if not (res.get("commentUpdate") or {}).get("success"):
+            # A refused update must not read as written (review of #1013).
+            raise RuntimeError(f"commentUpdate on {existing} did not succeed: {res}")
+        wrote = "comment-updated"
+    else:
         ls.graphql(ls.COMMENT_CREATE, {"input": {"issueId": issue["id"], "body": body}})
         wrote = "comment-added"
     if v["category"] == "not-planned":
@@ -571,6 +576,7 @@ def main() -> int:
 
     by_id = {i["identifier"]: i for i in issues}
     close_id = closed_state_id(ls, team_id) if args.apply else None
+    viewer_id = ((ls.graphql("{viewer{id}}") or {}).get("viewer") or {}).get("id") if args.apply else None
 
     counts = {}
     print(f"{'ISSUE':<10} {'CATEGORY':<17} WHY")
@@ -579,7 +585,7 @@ def main() -> int:
         counts[v["category"]] = counts.get(v["category"], 0) + 1
         line = f"{v['id']:<10} {v['category']:<17} {v['why'][:70]}"
         if args.apply:
-            line += "  [" + apply_one(ls, by_id[v["id"]], v, close_id) + "]"
+            line += "  [" + apply_one(ls, by_id[v["id"]], v, close_id, viewer_id) + "]"
         print(line)
 
     print("\nSUMMARY")
