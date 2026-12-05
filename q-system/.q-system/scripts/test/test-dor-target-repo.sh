@@ -614,5 +614,35 @@ else
   bad "R6-8 the DoR check is asked after the state exit" "state=$S_LN dor=$D_LN"
 fi
 
+# R6-9. A colliding spelling must not make the result depend on row order.
+# Zero collisions exist in the real registry today (measured: 15 groups, 21
+# distinct spellings), so this is pinned on a synthetic registry -- the one
+# fixture here that is NOT the measured shape, and deliberately so, because the
+# condition it covers cannot be expressed by the real file.
+cat > "$WORK/registry-collision.json" <<'JSON'
+{
+  "instances": [
+    {"name": "alpha", "path": "/Users/x/projects/alpha/projects/shared"},
+    {"name": "beta",  "path": "/Users/x/projects/beta/projects/shared"}
+  ]
+}
+JSON
+
+COLL="$(python3 - "$WORK/registry-collision.json" "$REPO_SCRIPTS" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[2])
+import dor_target_repo as d
+groups = d.alias_groups(sys.argv[1], "")
+fwd = d.aliases_for("shared", groups)
+rev = d.aliases_for("shared", list(reversed(groups)))
+print("SAME" if fwd == rev else "ORDER-DEPENDENT", len(fwd))
+PY
+)"
+if [ "$COLL" = "SAME 3" ]; then
+  ok "R6-9 a colliding spelling unions claimants, so row order does not decide"
+else
+  bad "R6-9 a colliding spelling unions claimants, so row order does not decide" "got: $COLL"
+fi
+
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = "0" ]

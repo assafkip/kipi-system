@@ -269,18 +269,38 @@ def alias_groups(path, skeleton_project):
 
 
 def aliases_for(launch_repo, groups):
-    """Every spelling of the ONE repo that launch_repo names.
+    """Every spelling of the repo that launch_repo names.
 
     Falls back to {launch_repo} when no group claims it, which is today's
     behaviour and the fail-open direction: an unknown launch repo compares
     against itself only, exactly as before.
+
+    A COLLIDING SPELLING UNIONS RATHER THAN PICKING THE FIRST CLAIMANT. Two
+    different repos could share one spelling -- two instances whose path
+    basenames match, say. First-match would then hand the launch repo another
+    repo aliases, and WHICH repo it got would depend on registry row order,
+    which is not a contract anyone maintains. Unioning every claimant makes the
+    result order-independent, and it errs toward proceeding, which is the
+    direction boundary 1 commits this module to: too strict is a silent full
+    stop on throughput, too loose is only the behaviour of today.
+
+    MEASURED against the real instance-registry.json (15 groups, 21 distinct
+    spellings): ZERO collisions today, so this branch is currently unreachable
+    and is here for the order-dependence, not for a live bug. What IS live is
+    how common multiple names are -- 5 of the 15 groups have more than one:
+    ktlyst/product, ASK_AI_consultant/ASK Consulting/consulting,
+    ktlyst_lawyer/lawyer, investigations/kipi-investigations, brag/brag-fork.
+    That is a third of the fleet whose issues the pre-round-6 comparison could
+    hold while correctly scoped, which is why finding 1 was a major and not a
+    tidy-up.
     """
     if not launch_repo:
         return set()
+    found = {launch_repo}
     for group in groups:
         if launch_repo in group:
-            return set(group)
-    return {launch_repo}
+            found |= set(group)
+    return found
 
 
 def _known_from_registry(path, skeleton_project):

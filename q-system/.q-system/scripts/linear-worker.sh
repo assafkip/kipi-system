@@ -1002,14 +1002,22 @@ KNOWN_REPOS = set()
 for _grp in ALIAS_GROUPS:
     KNOWN_REPOS |= _grp
 
-# Every spelling of the ONE repo this worker runs in. Falls back to the single
-# name when no group claims it, which is the behaviour before this change and
-# the fail-open direction: an unregistered launch repo compares against itself.
+# Every spelling of the repo this worker runs in. Falls back to the single name
+# when no group claims it, which is the behaviour before this change and the
+# fail-open direction: an unregistered launch repo compares against itself.
+#
+# UNIONS EVERY CLAIMANT RATHER THAN TAKING THE FIRST. If two repos ever shared a
+# spelling, a first-match break would make the answer depend on registry row
+# order, which nobody maintains as a contract. This matches
+# dor_target_repo.aliases_for exactly, and it has to: the picker and the module
+# derive the same set from two different inputs (LOCAL_REPOS here, the registry
+# file there), so a disagreement between them would show up only on the repo
+# where it matters. Measured in the real registry: zero collisions today, and 5
+# of 15 groups carry more than one name.
 LAUNCH_ALIASES = {LAUNCH_REPO} if LAUNCH_REPO else set()
 for _grp in ALIAS_GROUPS:
     if LAUNCH_REPO and LAUNCH_REPO in _grp:
-        LAUNCH_ALIASES = set(_grp)
-        break
+        LAUNCH_ALIASES |= set(_grp)
 
 # EVERY HELD TICKET IS RECORDED WITH ITS REASON (claude-reviewer finding 3,
 # round 4). The refusal used to be structurally silent: ready() discarded the
