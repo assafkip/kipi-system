@@ -342,11 +342,19 @@ def _sync_spillover(repo_root, issue_id: str, finding: dict) -> None:
             "id": sid,
             "source": issue_id,
             "finding_id": finding.get("id"),
+            # WHOLE body and WHOLE rationale, never a prefix (sp-9f11cf69,
+            # ASK-429). A 120/160-char cap shipped here and made every
+            # defer-* row end mid-sentence: the tail is where the affected
+            # file and the ordering constraint live, so the triager lost the
+            # part that says what to do. Truncating the capture is the same
+            # silent drop no-orphan-findings.md forbids, one layer in.
             "description": (
                 f"deferred finding {finding.get('id')}: "
-                f"{str(finding.get('body', ''))[:120]} | rationale: "
-                f"{str(finding.get('rationale', ''))[:160]}"
+                f"{finding.get('body', '')} | rationale: "
+                f"{finding.get('rationale', '')}"
             ),
+            # Severity carries over, or a major defect silently lands in the
+            # standing gate's non-blocking bucket.
             "severity": finding.get("severity", "minor"),
             "status": "open",
             "created_at": _now_iso(),
