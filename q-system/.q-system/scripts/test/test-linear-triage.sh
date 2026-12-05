@@ -74,10 +74,10 @@ check "machine-filed issues carry their producer" 'true' \
 echo "== idempotency: a second pass must not stack comments =="
 
 check "finds its own marker in existing comments" '"c9"' \
-  "$(run '' 't.existing_verdict_comment({"comments":{"nodes":[{"id":"c1","body":"unrelated"},{"id":"c9","body":t.MARKER+"\nold verdict"}]}})')"
+  "$(run '' 't.existing_verdict_comment({"comments":{"nodes":[{"id":"c1","body":"unrelated"},{"id":"c9","body":t.MARKER+"\nold verdict","user":{"id":"me"}}]}},"me")')"
 
 check "returns None when it has never commented" 'null' \
-  "$(run '' 't.existing_verdict_comment({"comments":{"nodes":[{"id":"c1","body":"unrelated"}]}})')"
+  "$(run '' 't.existing_verdict_comment({"comments":{"nodes":[{"id":"c1","body":"unrelated"}]}},"me")')"
 
 check "an override is visible in the comment body" 'true' \
   "$(run '' '"Downgraded from" in t.comment_body({"id":"A","category":"needs-scope","why":"w","action":"a","overridden_from":"do-now"})')"
@@ -146,6 +146,11 @@ check "foreign marker only: posts this key's own verdict, never edits theirs" \
 check "foreign + own marker: edits only its own" \
   'comment-updated edit:c-me' "$(apply_case other,me 1)"
 check "a refused update raises instead of reading as written" 'raised' "$(apply_case me 0)"
+
+check "viewer id is read through the real two-argument graphql" '"u1"' \
+  "$(run '' '(lambda L: t.viewer_id_of(L))(type("L",(),{"graphql":staticmethod(lambda q, v: {"viewer":{"id":"u1"}})})())')"
+check "no viewer means no marker is ours (never edit a foreign one)" 'null' \
+  "$(run '' 't.existing_verdict_comment({"comments":{"nodes":[{"id":"c9","body":t.MARKER,"user":{"id":"x"}}]}},None)')"
 
 echo "== no founder bucket (founder 2026-12-04: everything is Sana's) =="
 

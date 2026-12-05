@@ -469,7 +469,7 @@ def existing_verdict_comment(issue: dict, viewer_id: str | None = None) -> str |
         if MARKER not in (c.get("body") or ""):
             continue
         author = (c.get("user") or {}).get("id")
-        if viewer_id is None or author == viewer_id:
+        if viewer_id and author == viewer_id:
             return c["id"]
     return None
 
@@ -486,6 +486,12 @@ def closed_state_id(ls, team_id: str) -> str | None:
         if s.get("type") == "canceled":
             return s["id"]
     return None
+
+
+def viewer_id_of(ls) -> str | None:
+    """This key's Linear user id. linear-sync.graphql takes (query, variables);
+    round 2 of #1013 caught a one-argument call that tracebacked every --apply."""
+    return ((ls.graphql("query{viewer{id}}", {}) or {}).get("viewer") or {}).get("id")
 
 
 def apply_one(ls, issue: dict, v: dict, close_id: str | None,
@@ -576,7 +582,13 @@ def main() -> int:
 
     by_id = {i["identifier"]: i for i in issues}
     close_id = closed_state_id(ls, team_id) if args.apply else None
-    viewer_id = ((ls.graphql("{viewer{id}}") or {}).get("viewer") or {}).get("id") if args.apply else None
+    viewer_id = None
+    if args.apply:
+        viewer_id = viewer_id_of(ls)
+        if not viewer_id:
+            # Without it no marker can be proven ours, so every pass would append.
+            print("cannot read the Linear viewer id; refusing --apply", file=sys.stderr)
+            return 1
 
     counts = {}
     print(f"{'ISSUE':<10} {'CATEGORY':<17} WHY")
