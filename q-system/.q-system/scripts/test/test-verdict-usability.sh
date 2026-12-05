@@ -163,14 +163,43 @@ minor|the docstring still names the old flag|walker.py:12
 END FINDINGS
 EOS
 
+# TRUNCATED, CLAUDE-PRIMARY: the stream that greens the REQUIRED gate (ASK-357).
+# Not the phantom above. The phantom states nothing and derives nothing, so it
+# falls out UNSTATED even with the usability guard removed -- which is why cases
+# 1-3 stayed green against a mutant that deleted it (measured 2026-12-05: 5 of 6
+# cases passed, and the one FAIL named the environmental-outage branch instead).
+#
+# This shape is the one the guard actually holds: harness noise, prose
+# "VERDICT: APPROVE", a `FINDINGS:` block that is never closed, exit 0. An
+# unclosed block parses as an EMPTY findings list and an empty list DERIVES
+# APPROVE, so the record carries APPROVE and post_reviewer_status maps it to
+# state=success on kipi/reviewer-approved over a review nobody read.
+cat > "$WORK/truncated.md" <<'EOS'
+hook: SessionStart
+Reading the diff for pull request #4803.
+
+VERDICT: APPROVE
+
+The change is small and the exclusion filter looks correct to me.
+
+FINDINGS:
+minor|the docstring still names the old flag|walk
+EOS
+
 run_agent() {   # run_agent <fixture> <pr-number>
   local fixture="$1" pr="$2" home="$WORK/home-$2"
   mkdir -p "$home"
+  # --engine claude IS PASSED EXPLICITLY, never inherited (ASK-357). It is also
+  # the default (pr-review-agent.sh:223), so this changes no behaviour -- it
+  # removes an AMBIENT dependency. With KIPI_REVIEW_ENGINE=codex exported in the
+  # caller's environment every case here silently moved to the codex dispatch
+  # site, so the suite's branch coverage depended on the shell that ran it and
+  # the claude-primary site could be covered or not without a line changing.
   env HOME="$home" \
       PATH="$BIN:$PATH" \
       REVIEW_FIXTURE="$fixture" \
       KIPI_NOTIFY="/usr/bin/true" \
-      bash "$AGENT" "$pr" --issue "ASK-TEST" >"$WORK/out-$pr.log" 2>&1
+      bash "$AGENT" "$pr" --issue "ASK-TEST" --engine claude >"$WORK/out-$pr.log" 2>&1
   echo "$home/.config/kipi/pr-reviews/pr-$pr.verdict.json"
 }
 
@@ -253,6 +282,45 @@ approving "$V2" \
 [ "$U1" != "$U2" ] \
   && ok "the two are separated ONLY by usable ($U1 vs $U2), never by the verdict" \
   || bad "usable1=$U1 usable2=$U2 -- the key does not discriminate, so nothing does"
+
+# --- case 4: the CLAUDE-PRIMARY dispatch site applies the usability bar -------
+# ASK-357. pr-review-agent.sh has three dispatch sites: claude-primary (the
+# `ENGINE != codex` branch, line ~2100), codex (~2146), and the Opus fallback
+# (~2173). Every one must ask review_is_usable before its verdict is computed,
+# because since the 2026-09-06 flip the claude-primary site is the one that fills
+# the REQUIRED kipi/reviewer-approved context.
+#
+# WHY THIS CASE EXISTS WHEN THE GUARD ALREADY SHIPS. The guard landed through the
+# PR #319 review; nothing ever executed it. Measured 2026-12-05 by deleting the
+# line (`if review_is_usable "$REVIEW"` -> `if true`) and re-running this suite:
+# 5 of 6 cases still passed, so the fleet's whole defence against an unread
+# review greening a required gate rested on an unpinned line. The one case that
+# did fail named the environmental-outage branch, which is an `elif` of the same
+# `if` -- a maintainer reading that FAIL is sent to the env-classification code,
+# not here.
+#
+# Three separate facts, not one conjunction, so a partial regression names itself.
+REC4="$(run_agent "$WORK/truncated.md" 4803)"
+U4="$(field "$REC4" usable)"
+V4="$(field "$REC4" verdict)"
+
+approving "$V4" \
+  && bad "a TRUNCATED claude-primary review recorded $V4 -- an unclosed FINDINGS block derives APPROVE and would set the REQUIRED kipi/reviewer-approved context to success over a review nobody read" \
+  || ok "a truncated claude-primary review's verdict ($V4) does not release the PR"
+
+[ "$U4" = "false" ] \
+  && ok "the truncated claude-primary review records usable=false" \
+  || bad "the truncated claude-primary review recorded usable=$U4 (want false)"
+
+# THE BRANCH WITNESS. Without it this case passes whenever the verdict happens to
+# come out unstated, including from the codex site or the fallback, and the thing
+# it claims to cover -- that the CLAUDE-PRIMARY site is the one that refused --
+# goes unasserted. The string is that site's own refusal line (line ~2133); the
+# codex site says "codex answered..." and the fallback says "the Opus fallback
+# answered...", so this cannot be satisfied by either of the other two.
+grep -q "the claude reviewer answered with no complete FINDINGS block" "$WORK/out-4803.log" \
+  && ok "the refusal came from the claude-primary dispatch site, not from codex or the fallback" \
+  || bad "no claude-primary refusal in the run log -- the verdict may be unstated for some other reason, so this case does not cover the site it names ($WORK/out-4803.log)"
 
 echo "  $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
