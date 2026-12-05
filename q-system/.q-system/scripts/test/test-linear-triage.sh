@@ -142,6 +142,25 @@ check "foreign comment -> fresh comment, pass continues" 'comment-added+created'
 # Any other API error must still stop the run, or real failures go silent.
 check "other API errors still raise" 'raised' "$(apply_case 'rate limited')"
 
+echo "== no founder bucket (founder 2026-12-04: everything is Sana's) =="
+
+judge_case() {  # judge_case <category the model returns>
+python3 - "$TRIAGE" "$1" <<'PY'
+import importlib.util, json, sys, types
+spec = importlib.util.spec_from_file_location("t", sys.argv[1])
+t = importlib.util.module_from_spec(spec); spec.loader.exec_module(t)
+t.claude_binary = lambda: "claude"; t.disk_evidence = lambda i: []; t.structural_flags = lambda i, ev: []; t.render_issue = lambda i, ev, fl: "x"
+out = json.dumps({"id": "ASK-1", "category": sys.argv[2], "why": "w", "action": "a"})
+t.lean_call.run = lambda *a, **k: types.SimpleNamespace(returncode=0, stdout=out)
+vs, _ = t.judge_batch([{"identifier": "ASK-1", "title": "x", "description": "", "comments": {"nodes": []}}], 5)
+print(vs[0]["category"] if vs else "dropped")
+PY
+}
+
+check "model's founder-decision lands as sana-decision" 'sana-decision' "$(judge_case founder-decision)"
+check "no category offered to the model names the founder" 'false' \
+  "$(run '' 'any("founder" in k for k in t.CATEGORIES)')"
+
 echo
 echo "passed $PASS, failed $FAIL"
 [ "$FAIL" -eq 0 ]

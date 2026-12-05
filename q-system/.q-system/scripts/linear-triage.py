@@ -88,8 +88,14 @@ CATEGORIES = {
     "needs-scope":      "real, but not actionable as written (no files, no check, or unclear outcome)",
     "batch":            "one of N near-identical siblings; work them as one change, not N",
     "not-planned":      "superseded, duplicate, already done, or not worth doing -- close it",
-    "founder-decision": "cannot be decided by an engineer: needs a call on priority, money, or risk",
+    "sana-decision":    "needs a call on priority, money, or risk; Sana decides it and records why",
 }
+
+# Founder, 2026-12-04, verbatim: "nohting is my call. they are all sana's - she
+# is the engineer". The pass of that day put 120 tickets in a founder bucket
+# that nobody works. No verdict names the founder; an old or model-invented
+# "founder-decision" is rewritten here, before the category check drops it.
+RETIRED_CATEGORIES = {"founder-decision": "sana-decision"}
 
 # Written into every comment this script posts. Re-running finds it and UPDATES
 # that comment instead of appending a second one. Without this, a nightly triage
@@ -298,9 +304,9 @@ RULES
   change would be one script plus N config lines, that is `batch`.
 - `not-planned` needs a concrete reason: superseded by X, duplicate of Y,
   already true on disk, or the target no longer exists. "Low value" alone is
-  not a reason -- that is `needs-scope` or `founder-decision`.
-- `founder-decision` is for priority, money, and risk calls ONLY. Scoping and
-  sequencing are engineering calls and belong to you.
+  not a reason -- that is `needs-scope` or `sana-decision`.
+- `sana-decision` is for priority, money, and risk calls. There is no founder
+  bucket: every call on this board belongs to Sana.
 - The STRUCTURAL FLAGS are facts computed from disk, and `enforce_flags()` in
   this script REWRITES your answer if it contradicts them: an issue flagged
   `no-Files-line` or `all-paths-outside-repo` cannot produce a diff, so a
@@ -417,6 +423,7 @@ def judge_batch(batch: list, timeout: int) -> tuple:
             v = json.loads(line)
         except json.JSONDecodeError:
             continue
+        v["category"] = RETIRED_CATEGORIES.get(v.get("category"), v.get("category"))
         # A verdict for an issue we did not ask about is a hallucinated id, not a
         # bonus. Drop it -- writing it would put a comment on the wrong permanent
         # object, and there is no delete.
