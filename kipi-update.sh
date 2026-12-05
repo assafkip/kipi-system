@@ -1006,6 +1006,12 @@ model_can_clone() {
   [ -n "$(df -T apfs "$2" 2>/dev/null | tail -n +2)" ]
 }
 
+# ASK-5863: every awk below reads rsync's file list under LC_ALL=C. macOS awk in a
+# UTF-8 locale dies with "multibyte conversion failure" on a valid 4-byte name
+# (a venv's U+1D70B "pi-thon" alias), model_plan_copy returned 1, and three of 13
+# instances printed "could not list the
+# tree" and got no MODELED_FINAL_TREE at all in the 2026-12-05 fleet dry run. The
+# lists only split on the first space and test a trailing slash: bytes are enough.
 # One listing pass over what the model rsync would copy, with the same
 # MODEL_EXCLUDES, so the estimate and the copy cannot disagree about the tree.
 # Sets MODEL_SMALL_KB (byte-copied by rsync), MODEL_LARGE_KB and
@@ -1016,7 +1022,7 @@ model_plan_copy() {
   rsync -a -n --out-format='%l %n' "${MODEL_EXCLUDES[@]}" "$src/" \
     "$scratch/plan-empty/" > "$scratch/plan-list" || return 1
   : > "$scratch/large-files" || return 1
-  plan="$(awk -v t="$MODEL_CLONE_MIN_BYTES" -v out="$scratch/large-files" '
+  plan="$(LC_ALL=C awk -v t="$MODEL_CLONE_MIN_BYTES" -v out="$scratch/large-files" '
     { size = $1 + 0; name = substr($0, index($0, " ") + 1)
       if (name ~ /\/$/) next
       # Small files count by the 4 KB block they occupy, not apparent size:
@@ -1034,7 +1040,7 @@ model_copy_tree() {
   local src="$1" dst="$2" large="$3" rel copied cloned=0
   rsync -a --delete --max-size="$MODEL_CLONE_MIN_BYTES" --out-format='%l %n' \
     "${MODEL_EXCLUDES[@]}" "$src/" "$dst/" > "$dst.copied" || return 1
-  copied="$(awk '{ n = substr($0, index($0, " ") + 1); if (n !~ /\/$/) s += $1 }
+  copied="$(LC_ALL=C awk '{ n = substr($0, index($0, " ") + 1); if (n !~ /\/$/) s += $1 }
     END { printf "%d", (s + 1023) / 1024 }' "$dst.copied")"
   while IFS= read -r rel; do
     [ -n "$rel" ] || continue
@@ -1054,7 +1060,7 @@ model_copy_tree() {
   # already in place (clones keep size and mtime), so this copies only those.
   rsync -a --delete --out-format='%l %n' "${MODEL_EXCLUDES[@]}" "$src/" "$dst/" \
     > "$dst.copied2" || return 1
-  copied=$((copied + $(awk '{ n = substr($0, index($0, " ") + 1); if (n !~ /\/$/) s += $1 }
+  copied=$((copied + $(LC_ALL=C awk '{ n = substr($0, index($0, " ") + 1); if (n !~ /\/$/) s += $1 }
     END { printf "%d", (s + 1023) / 1024 }' "$dst.copied2")))
   # A name the line-based list could not carry (a newline in it) would be left
   # out of the model silently and read as a deletion. Fail loudly instead.
