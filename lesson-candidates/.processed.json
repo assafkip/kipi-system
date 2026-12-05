@@ -1229,5 +1229,731 @@
     "status": "published",
     "date": "2026-11-10",
     "lesson_id": "guard-the-invariant-once-not-each-branch-that-a-review-names"
+  },
+  "7db62c622f3d0757": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "untracked-data-stores-make-fresh-checkouts-lie-about-capabil"
+  },
+  "e5d4eb72f25abe6e": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "declare-caller-dependent-properties-before-adding-a-check-at"
+  },
+  "72b47058a6299a2b": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "stabilizing-multi-pass-text-transformations-that-keep-failin"
+  },
+  "d7f66cda7add211b": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "define-the-preservation-contract-and-test-against-real-outpu"
+  },
+  "165bf2fe0ef3d66b": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "make-intent-explicit-instead-of-re-inferring-it-and-evaluate"
+  },
+  "2e7f3db53fb89483": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "measure-the-gap-before-engineering-the-fix"
+  },
+  "c58a9e531091c75c": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "add-admission-control-to-shared-pre-commit-test-gates"
+  },
+  "120fb1e11c0aa7c7": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "validate-at-production-shape-and-never-let-one-failed-sub-ru"
+  },
+  "d36351628e264688": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "test-the-claim-not-the-instrument-s-view-of-it"
+  },
+  "efefc280ad30d405": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "in-llm-prompts-examples-outweigh-instructions-fix-both-or-fi"
+  },
+  "67e2fff6c7c11285": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "verification-gates-that-report-checked-must-prove-what-actua"
+  },
+  "1f5ed9fe439a9bed": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "fix-gaps-at-the-point-of-issuance-and-bind-approvals-to-thei"
+  },
+  "55e7a8c6556962a4": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "tokenize-once-give-each-token-one-owner-for-its-boundaries-a"
+  },
+  "7711588f5de282b7": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "guarding-a-statistical-threshold-measure-the-target-check-sa"
+  },
+  "dc1f1d861a333411": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "verify-fixes-by-blast-radius-not-by-the-file-you-touched"
+  },
+  "4c8e604d2610b2e5": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "census-every-touch-point-and-every-reader-before-re-enabling"
+  },
+  "d8ebe3c645aaa1dc": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "enumerate-the-full-exit-code-matrix-and-test-it-behaviourall"
+  },
+  "abb093496a76b6e9": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "every-computed-health-signal-needs-a-consumer-that-can-fail-"
+  },
+  "afb2d6eafc60fbd5": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "when-patches-keep-missing-fix-the-scan-not-the-predicate"
+  },
+  "9cd836b2546c23a0": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "verify-computed-values-directly-and-classify-failures-by-str"
+  },
+  "ad678d4ef26c0963": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "gate-review-rounds-on-ci-status-and-don-t-trust-grep-to-find"
+  },
+  "677d5c03b0325523": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "enforce-single-use-invariants-in-the-ledger-owner-not-the-ca"
+  },
+  "a4696103815661a0": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "measure-fixes-in-the-real-unit-on-the-real-population-agains"
+  },
+  "2ba06c47bac9add7": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "fix-the-mechanism-not-the-review-comment-avoiding-repeat-rev"
+  },
+  "8452aee3333ed10e": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "re-derive-merge-sensitive-references-at-merge-time-and-test-"
+  },
+  "b2d1146e7610ace9": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "verify-review-fixes-against-the-code-not-the-reviewer-s-summ"
+  },
+  "16db53eebc060e02": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "pinning-code-must-not-silently-repin-its-data"
+  },
+  "7f766139322650c7": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "verify-red-runs-per-parametrized-case-not-per-test"
+  },
+  "242fccaa96290723": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "don-t-route-new-content-types-through-a-gate-calibrated-for-"
+  },
+  "2af2a398e72f65d8": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "separate-scope-additions-from-critical-fixes-and-specify-rul"
+  },
+  "a97a61adf599aa73": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "when-a-brief-s-fact-and-its-moral-disagree-the-moral-wins"
+  },
+  "038cea43225371b7": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "execute-every-layer-you-ship-avoiding-repeated-review-failur"
+  },
+  "a89742f23b0edc9e": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "run-the-ship-gate-on-the-real-artifacts-before-sizing-the-wo"
+  },
+  "09bb0678f6ac93ce": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "audit-a-reused-pipeline-stage-by-stage-against-the-new-targe"
+  },
+  "36ebfc16e023acac": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "declare-implicit-facts-instead-of-inferring-them-from-scatte"
+  },
+  "df2e3ca591f21622": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "stop-review-churn-remove-fragile-paths-allowlist-from-schema"
+  },
+  "9f37ed84a852f6b0": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "feed-validator-rejections-back-to-the-generator-instead-of-o"
+  },
+  "becd5daff0caeaf7": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "provenance-gates-verify-who-wrote-it-not-just-that-it-passed"
+  },
+  "ecdd58c2915f4b5e": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "make-sub-agent-reports-an-explicit-verified-hand-off-artifac"
+  },
+  "48300b7907b8596e": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "check-blocking-preconditions-before-spending-a-run-and-give-"
+  },
+  "944514085b6b48f3": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "gates-fail-closed-bound-exemptions-test-families-read-the-sp"
+  },
+  "9f8aec69c3128685": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "shape-test-fixtures-from-captured-real-responses-not-from-th"
+  },
+  "172e37af3424bf04": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "scope-egress-gates-by-the-policy-s-boundary-not-by-the-most-"
+  },
+  "85442969a761de0b": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "don-t-fix-a-text-classifier-by-growing-it-into-a-parser-diff"
+  },
+  "2fce1b9222d99285": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "enforce-policy-at-the-execution-chokepoint-not-by-parsing-co"
+  },
+  "959285979e930577": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "validate-the-measurement-channel-before-trusting-cross-marke"
+  },
+  "61446b460941a0bc": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "make-verification-gates-unavoidable-for-high-stakes-document"
+  },
+  "794208511c9f0d93": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "preserve-the-failure-reason-when-wrapping-external-tools"
+  },
+  "fa7a9c19cd11b2da": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "guard-the-outcome-not-the-spelling-of-the-command"
+  },
+  "5fb7cbe116b3980a": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "test-each-fix-against-the-whole-contract-not-just-the-bug-it"
+  },
+  "f2a32fce11256c61": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "anchor-gate-exemptions-to-state-the-judged-writer-cannot-ste"
+  },
+  "1f2ea2b16845b85b": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "census-the-live-data-before-building-the-test-matrix-and-des"
+  },
+  "01bf51608f403d35": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "fix-the-single-source-of-truth-and-reconcile-conflicting-aut"
+  },
+  "0a1a67c6f9078de5": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "gate-external-facing-claims-on-truth-handling-and-credit-not"
+  },
+  "8ab77ef4d0a27ede": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "enforce-how-output-was-produced-not-just-what-it-looks-like"
+  },
+  "b75147df612687ea": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "define-a-quality-gate-by-its-full-required-checklist-not-by-"
+  },
+  "de048193d7aa8818": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "don-t-use-surface-patterns-to-judge-meaning-tuning-the-thres"
+  },
+  "02de6675fc9ecb44": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "keep-failure-recovery-paths-consistent-across-parallel-pipel"
+  },
+  "03eae70c45c162a5": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "align-cheap-pre-checks-with-downstream-gates-and-keep-reject"
+  },
+  "1d975b0a9d5f69fd": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "handle-truncated-structured-records-with-a-grammar-aware-par"
+  },
+  "4fca9490022d0949": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "verifying-novelty-claims-before-reporting-nobody-has-covered"
+  },
+  "0fc4bb78e113b6cb": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "pin-the-ask-and-guard-the-scope-before-running-a-pipeline"
+  },
+  "33d1e15d21ee58b8": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "gate-exemptions-must-key-on-recorded-provenance-not-proxies"
+  },
+  "3ab083e46aa03b06": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "treat-human-edited-inputs-as-live-state-not-one-time-events"
+  },
+  "5c4cd90111c6c279": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "stop-review-churn-delta-reviews-full-suite-evidence-and-sour"
+  },
+  "28694dfe57a078ba": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "declare-the-exits-of-any-new-intermediate-state-before-shipp"
+  },
+  "7c488bad44fd2a77": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "bounded-automated-review-loops-kill-the-whole-process-tree-c"
+  },
+  "066b37316dd42539": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "make-unattended-actions-reversible-before-tuning-the-classif"
+  },
+  "0a251f533da4eed5": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "extend-the-guarded-path-instead-of-copying-the-action"
+  },
+  "0ea2f7d5913b1294": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "fix-the-class-not-the-reproduced-site-centralize-exactly-onc"
+  },
+  "79dc53bded9dae18": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "enforce-single-ownership-of-destructive-operations-and-fix-c"
+  },
+  "e72bfc1ffd2ff695": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "derive-liveness-from-the-source-of-truth-not-from-every-exit"
+  },
+  "75f19ffdc7d115a5": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "separate-fast-recording-from-slow-external-sending-and-fix-t"
+  },
+  "54ab025bcb52adb6": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "preflight-multi-step-verification-runs-and-pin-down-ambiguou"
+  },
+  "9f48849fd4aa7925": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "keep-completion-criteria-status-records-and-review-approvals"
+  },
+  "657a90fd03c419a9": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "verify-safety-gates-against-inputs-the-underlying-tool-canno"
+  },
+  "980087dfaa3d1735": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "delete-open-ended-questions-instead-of-patching-their-enumer"
+  },
+  "54598b1e352402a5": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "derive-structural-facts-from-the-source-instead-of-restating"
+  },
+  "19f67691344814f5": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "size-the-test-budget-by-dependents-and-gate-approval-on-requ"
+  },
+  "0f59fe603d4d392b": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "when-a-return-value-gains-a-second-reader-re-examine-what-it"
+  },
+  "d5fdc4e5f83b7e91": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "classify-the-failure-before-choosing-its-retry-policy"
+  },
+  "ba0aa042cbf1d873": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "pin-pattern-based-guards-with-a-reference-table-of-shapes-be"
+  },
+  "8aa08be225eb4cda": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "make-publish-guards-check-the-exact-payload-not-shared-ambie"
+  },
+  "34761f410942a5ec": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "shift-gate-checks-left-test-against-the-real-corpus-and-gate"
+  },
+  "5acc0abf0ca667a7": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "separate-re-attestation-of-a-moved-head-from-code-review-whe"
+  },
+  "6c24d631c31bb7f1": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "declare-exemption-properties-on-the-producer-s-output-not-in"
+  },
+  "010676b4d3f860f0": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "re-verify-existing-negative-checks-after-editing-a-shared-fi"
+  },
+  "1ad53bb0cd004dfa": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "make-live-resources-unreachable-under-test-by-default-decide"
+  },
+  "9ad1f4c82ed383cc": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "don-t-gate-destructive-automation-on-keyword-matching-key-it"
+  },
+  "a8afa90846f5c09d": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "verify-environment-dependent-test-fixes-with-the-gate-s-own-"
+  },
+  "0acfe31bca2964b1": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "enumerate-the-mutant-set-before-trusting-a-negative-test"
+  },
+  "6f0d54e80a76a198": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "guard-checks-fail-to-unknown-never-to-refuse-and-verify-agai"
+  },
+  "1306456914589845": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "test-privileged-side-effects-under-the-real-invoking-context"
+  },
+  "592713929a788bd9": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "resource-reclaims-that-stay-fixed-recurring-producers-merge-"
+  },
+  "60da46f3143d0f97": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "loss-proof-accounting-for-lossy-output-transforms"
+  },
+  "9e6e51c72dbf55f8": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "enumerate-every-actor-before-asserting-that-work-has-a-consu"
+  },
+  "36b9d69936d4247e": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "don-t-encode-a-three-state-judgment-as-presence-absence"
+  },
+  "56550ed4abcd9f16": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "commit-state-before-effects-and-test-failure-paths-through-t"
+  },
+  "7b70ece44b5d4181": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "decide-each-policy-once-then-test-the-real-path"
+  },
+  "17015e976d8cdc8d": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "write-the-truth-table-before-patching-a-multi-condition-stat"
+  },
+  "4f1fc23fc2159879": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "enumerate-every-value-on-every-axis-of-a-decision-truth-tabl"
+  },
+  "16690567619799c8": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "pin-each-caller-s-semantics-before-merging-look-alike-decisi"
+  },
+  "1a234fa4129ccee6": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "attribute-mutant-kills-per-check-and-make-empty-producers-di"
+  },
+  "0adc1edd083a0e00": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "fold-review-findings-on-fail-closed-gates-in-the-safe-direct"
+  },
+  "61311de608a69d4e": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "build-guards-from-the-enforced-component-s-source-not-its-de"
+  },
+  "45fcaf511b5054ea": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "ask-the-filesystem-don-t-model-its-name-rules-test-guards-as"
+  },
+  "31a2b1b80e44d886": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "don-t-re-implement-an-interpreter-to-police-it-diff-a-probe-"
+  },
+  "9c9493c32b320d1d": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "non-atomic-paired-writes-need-a-written-invariant-and-an-orp"
+  },
+  "c457dbde4266b609": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "prove-seam-claims-in-specs-with-code-not-prose"
+  },
+  "051a28241052cfde": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "treat-review-fix-folds-as-new-design-recon-them-census-scope"
+  },
+  "2355f142e3335c06": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "derive-tests-for-decision-gates-from-the-full-decision-table"
+  },
+  "3dd37bad4fe1c9b8": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "scope-review-findings-on-pre-existing-behaviour-and-test-the"
+  },
+  "8a728dfe03a84eb1": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "run-mechanical-landing-steps-directly-instead-of-spawning-an"
+  },
+  "80ee071205bb448e": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "plan-for-cascading-rebases-when-parallel-prs-overlap"
+  },
+  "7407432ff352d721": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "short-headlines-detail-in-the-subtitle"
+  },
+  "7efe43784faeb01e": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "verify-tool-claims-in-source-code-not-documentation"
+  },
+  "1bd1ada7cbd415c7": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "group-related-small-fixes-into-a-single-change-request"
+  },
+  "9d4f310cd685dfcc": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "check-for-already-running-parallel-workers-before-launching-"
+  },
+  "74ef58f9db049d4d": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "prove-the-end-to-end-path-first-not-last"
+  },
+  "a0803a68bff7b9d7": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "resolve-entities-across-sources-via-hard-identifiers-before-"
+  },
+  "b621c371caff1a02": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-05",
+    "lesson_id": "use-a-normal-signed-out-browser-for-public-pages-when-automa"
   }
 }
