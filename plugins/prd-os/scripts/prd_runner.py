@@ -2476,6 +2476,26 @@ def cmd_spillover(cfg: Config, args) -> int:
                              "A real finding at medium or above: pass --severity "
                              "medium|high|major|blocker.\n")
             return 2
+        # THE INFLOW GATE (ASK-446), REFUSED BEFORE THE FILE IS TOUCHED. A gate
+        # that appends and then errors is the worst of both: the row is on disk
+        # AND the caller saw a failure. Same contract validate_for_append holds.
+        #
+        # The bypass is deliberate and it is NOT a switch: it needs a stated
+        # reason, and the reason is recorded on the row so `spillover rate` can
+        # count bypasses. A hatch whose use no report shows is an unaudited
+        # hatch with a paper trail nobody opens -- the lesson `reclassify`
+        # already paid for (ASK-402, PR #112).
+        raw_bypass = getattr(args, "unstructured", None)
+        bypass = (raw_bypass or "").strip()
+        if raw_bypass is not None and not bypass:
+            # A BARE --unstructured would be a silent opt-out. The reason is the
+            # only thing that makes this auditable instead of a switch somebody
+            # flips once and forgets.
+            sys.stderr.write(SPILLOVER_BYPASS_REFUSAL)
+            return 2
+        if raw_bypass is None and not spillover_actionable_signals(args.desc):
+            sys.stderr.write(SPILLOVER_INFLOW_REFUSAL)
+            return 2
         sid = args.id or f"sp-{_hashlib.sha256((args.source + args.desc).encode()).hexdigest()[:8]}"
         dor = _spillover_read_dor(args)
         blocking = args.severity in SPILLOVER_BLOCKING_SEVERITIES
@@ -2514,6 +2534,13 @@ def cmd_spillover(cfg: Config, args) -> int:
             # engineer is expressible without another schema change; it does not
             # exist so an agent can file work onto nobody.
             "owner": (getattr(args, "owner", None) or DEFAULT_SPILLOVER_OWNER),
+            # Recorded ONLY when bypassed, so its presence is the signal. A row
+            # that carries this is one somebody consciously chose to write
+            # unstructured, which is a different fact from an unassessed
+            # severity -- hence a separate field and NOT a severity value.
+            # Folding description-structure into severity would corrupt a field
+            # that answers a different question (my call, ASK-446).
+            **({"unstructured_reason": bypass} if bypass else {}),
         }
 
         # STORE THE DoR (Codex review of #147, major). The --no-promote path replied
@@ -2560,6 +2587,48 @@ def cmd_spillover(cfg: Config, args) -> int:
             if link is not None:
                 out["linear"] = link
         print(json.dumps(out))
+        return 0
+    if sub == "rate":
+        # RATE, NOT LEVEL. A gate on the total open count is permanently red,
+        # which teaches everyone to step over it -- the same failure the
+        # severity split was built to fix. The measurable property is
+        # added-minus-resolved over a trailing window, and this REPORTS rather
+        # than refuses: the moment it returns non-zero on a healthy repo it
+        # becomes another number people route around (ASK-446).
+        import datetime as _dt
+        days = getattr(args, "days", None) or 7
+        cutoff = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(days=days)
+
+        def _within(stamp) -> bool:
+            if not isinstance(stamp, str) or not stamp.strip():
+                return False
+            try:
+                parsed = _dt.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            except ValueError:
+                return False
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=_dt.timezone.utc)
+            return parsed >= cutoff
+
+        items = list(_read_spillover(cfg).values())
+        added = [r for r in items if _within(r.get("created_at"))]
+        resolved = [r for r in items if _within(r.get("resolved_at"))]
+        bypassed = [r for r in added if r.get("unstructured_reason")]
+        # UNDATED IS PRINTED, NOT DROPPED. A row whose created_at will not parse
+        # is invisible to both counts; saying so is the difference between a
+        # rate and a rate-shaped number.
+        undated = [r for r in items
+                   if not isinstance(r.get("created_at"), str)
+                   or not r.get("created_at", "").strip()]
+        net = len(added) - len(resolved)
+        print(f"spillover rate over {days}d: {len(added)} added, "
+              f"{len(resolved)} resolved, net {net:+d} "
+              f"({len(bypassed)} bypassed the inflow gate)")
+        if undated:
+            print(f"  {len(undated)} row(s) carry no parseable created_at and "
+                  f"are in neither count")
+        print(f"  {len(_spillover_open(cfg))} open in total (level, not rate: "
+              f"reported for context, never gated on)")
         return 0
     if sub == "needs-dor":
         # SANA'S QUEUE. Blocking items with no Linear issue: they turn the standing
@@ -2853,6 +2922,75 @@ SPILLOVER_KNOWN_SEVERITIES = (
 # number never goes quiet. A row still leaves only by resolve or void.
 SPILLOVER_CLOSED_TIER = tuple(
     s for s in SPILLOVER_REFUSED_SEVERITIES if s in SPILLOVER_KNOWN_SEVERITIES)
+
+# THE INFLOW GATE (ASK-446). The ledger grows without bound and no amount of
+# triage changes that: inflow is automated (every deferred finding fans out),
+# outflow is manual. Measured 2026-08-06: 574 -> 590 open during a single
+# session that was actively RESOLVING items.
+#
+# A slice of the ledger is not untriaged because nobody looked. It is
+# UNTRIAGEABLE because nothing actionable was written down at write time. So the
+# gate sits on the WRITE path, the same shape as evidence_ledger.py refusing a
+# row with no command and no result.
+#
+# CALIBRATED READ-ONLY AGAINST THE LIVE LEDGER before it was written, 603 open
+# non-blocking items:
+#   - names no FILE ARTIFACT (path or filename):  49 (8.1%)
+#   - names NOTHING by the rule below:             6 (1.0%)
+# ASK-446 quotes "77 of 571 (13.5%)". That is the FILE-ARTIFACT measure, not
+# this rule. Recorded so nobody reads this gate as reclaiming 13.5% of the
+# ledger -- it does not. Its value is the rows never written from here on.
+#
+# WHY HYPHENATED NAMES ARE NOT A SIGNAL, though `voice-lint` and
+# `test-severity-floor` are real script names in the refused set: a hyphenated
+# lowercase token is shape-identical to ordinary English ("read-only",
+# "fleet-wide", "per-entry"). Accepting that shape accepts essentially every
+# description and turns the gate into a filter with an opinion. The author's fix
+# is to write the extension or backtick it, which is the capture habit this gate
+# exists to teach -- and `--unstructured` is there for when it genuinely is not
+# about one artifact.
+SPILLOVER_ACTIONABLE_SIGNALS = (
+    ("path", re.compile(r"[\w.\-]+/[\w.\-/]+")),
+    ("filename", re.compile(
+        r"\b[\w\-]+\.(?:py|sh|js|ts|tsx|json|jsonl|md|ya?ml|toml|html|css|sql"
+        r"|txt|plist|cfg|ini)\b")),
+    ("call", re.compile(r"\b\w+\(\)|\b\w+\.\w+\(")),
+    ("code span", re.compile(r"`[^`]+`")),
+    # snake_case / SCREAMING_SNAKE / lowerCamel / UpperCamel. All four are
+    # shapes ordinary prose does not produce by accident.
+    ("symbol", re.compile(
+        r"\b[a-zA-Z][a-zA-Z0-9]*(?:_[a-zA-Z0-9]+)+\b"
+        r"|\b[a-z]+[A-Z]\w*\b"
+        r"|\b[A-Z][a-z]+[A-Z]\w*\b")),
+    ("command", re.compile(
+        r"\b(?:python3?|bash|sh|git|npm|npx|pytest|make|curl|rg|grep"
+        r"|launchctl|codex|claude)\s+\S")),
+    ("reference", re.compile(
+        r"\b(?:sp-[0-9a-f]{8}|[A-Z][A-Z0-9]{1,9}-\d+|PR #\d+)\b")),
+)
+
+SPILLOVER_INFLOW_REFUSAL = (
+    "refusing to add: the description names nothing a reader could act on.\n"
+    "Name at least one of: a path (plugins/prd-os/scripts/prd_runner.py), a "
+    "filename, a symbol or function (severity_source, _spillover_lock()), a "
+    "command (python3 -m pytest ...), a `code span`, or a reference "
+    "(sp-1234abcd, ASK-446).\n"
+    "This ledger's problem is that it grows: a row nobody can act on can never "
+    "leave it.\n"
+    "If the finding genuinely is not about one artifact, re-run with "
+    "--unstructured '<why>' and it is recorded and counted.\n")
+
+SPILLOVER_BYPASS_REFUSAL = (
+    "--unstructured requires a reason explaining why this finding is not about "
+    "one artifact. An unexplained bypass is the hand-clear this ledger refuses "
+    "everywhere else.\n")
+
+
+def spillover_actionable_signals(text: str) -> tuple:
+    """Which actionable signals a description carries. Empty tuple == refuse."""
+    body = text or ""
+    return tuple(name for name, rx in SPILLOVER_ACTIONABLE_SIGNALS
+                 if rx.search(body))
 
 
 def _in_closed_tier(record: dict) -> bool:
@@ -3305,6 +3443,16 @@ def main(argv: list[str] | None = None) -> int:
     sp_add.add_argument("--owner", default=None,
                         help=f"who owns it (default {DEFAULT_SPILLOVER_OWNER}); "
                              "never blank, see RULE-2026-08-24-B")
+    # The inflow gate's recorded bypass (ASK-446). Takes a REASON, never a bare
+    # flag: `default=None` distinguishes "not passed" from "passed empty", and
+    # the empty case is refused rather than treated as absent.
+    sp_add.add_argument("--unstructured", default=None,
+                        help="record why this finding names no concrete "
+                             "artifact; bypasses the inflow gate and is counted "
+                             "by `spillover rate`")
+    sp_rate = spill_sub.add_parser(
+        "rate", help="added minus resolved over a trailing window (rate, not level)")
+    sp_rate.add_argument("--days", type=int, default=7)
     sp_own = spill_sub.add_parser(
         "own", help="set the owner on one item or backfill every open item")
     sp_own.add_argument("id", nargs="?")

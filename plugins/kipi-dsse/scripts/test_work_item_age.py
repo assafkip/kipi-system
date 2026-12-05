@@ -111,7 +111,8 @@ def _spill(repo: Path, source: str, sid: str, severity: str = "major", days_ago:
     then append the full-copy row the ledger holds once time passes: backdated, plus any
     field a later writer adds (a promotion's `linear` string, a capture ticket dict)."""
     r = _run(repo, PRDOS / "prd_runner.py", "spillover", "add", "--source", source,
-             "--desc", f"probe {sid}", "--id", sid, "--severity", severity, "--no-promote")
+             "--desc", f"probe {sid} (prd_runner.py)", "--id", sid,
+             "--severity", severity, "--no-promote")
     assert r.returncode == 0, r.stderr
     ledger = repo / ".prd-os/spillover.jsonl"
     rows = [json.loads(x) for x in ledger.read_text().splitlines() if x.strip()]

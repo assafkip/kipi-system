@@ -115,7 +115,7 @@ def _seed_backlog(repo: Path, n: int) -> None:
     shape; the rest are appended in that shape and then read back through the
     runner's own reader, so the fixture is validated by production code."""
     assert run(repo, "spillover", "add", "--source", "old-work",
-               "--desc", "seed item 0", "--id", "sp-seed0",
+               "--desc", "seed item 0 (prd_runner.py)", "--id", "sp-seed0",
                "--severity", "major").returncode == 0
     ledger = repo / ".prd-os" / "spillover.jsonl"
     shape = json.loads(ledger.read_text().splitlines()[0])
@@ -235,7 +235,7 @@ def test_explicit_scope_without_a_live_spec_cannot_grant_amnesty(repo):
     unattended agent, and "somebody decided" is exactly what nobody can audit at
     3am. An unverifiable assertion is not a decision, it is a bypass."""
     _seed_backlog(repo, 600)
-    run(repo, "spillover", "add", "--source", "ASK-9", "--desc", "mine", "--id", "sp-mine",
+    run(repo, "spillover", "add", "--source", "ASK-9", "--desc", "mine (prd_runner.py)", "--id", "sp-mine",
         "--severity", "major")
     g = run(repo, "gates", "run", "--scope", "ASK-9")
     out = g.stdout + g.stderr
@@ -252,7 +252,7 @@ def test_explicit_scope_with_a_live_spec_still_scopes(repo):
     the ask and would make the flag a lie."""
     _seed_backlog(repo, 600)
     _write_spec(repo, "ASK-9", "in-progress", tracked=True, kind="issues")
-    run(repo, "spillover", "add", "--source", "ASK-9", "--desc", "mine", "--id", "sp-mine",
+    run(repo, "spillover", "add", "--source", "ASK-9", "--desc", "mine (prd_runner.py)", "--id", "sp-mine",
         "--severity", "major")
     g = run(repo, "gates", "run", "--scope", "ASK-9")
     out = g.stdout + g.stderr
@@ -330,7 +330,7 @@ def test_scope_is_frozen_before_gates_run_so_a_concurrent_switch_cannot_excuse(r
     d.mkdir(parents=True, exist_ok=True)
     (d / "active-issue.json").write_text(json.dumps({"issue_id": "ASK-A"}))
     # A major left behind by ASK-A: it must block ASK-A's own run.
-    run(repo, "spillover", "add", "--source", "ASK-A", "--desc", "mine", "--id",
+    run(repo, "spillover", "add", "--source", "ASK-A", "--desc", "mine (prd_runner.py)", "--id",
         "sp-A", "--severity", "major")
     # A passing gate whose side effect flips the active scope to ASK-B mid-run.
     state = (d / "active-issue.json").as_posix()
