@@ -52,6 +52,14 @@ import sys
 import time
 
 
+# How a blocked agent gets out (ASK-6423, PR #1016 review): the worker reads a
+# refusal only from these sentinel files (linear-worker.sh brief, step 7); a
+# reason left in prose or a final report never reaches the loop.
+REFUSE_HOW = ("If nothing gets past it: in a worker run, write the reason to "
+              "`.sana-blocked-capability` (the runner lacks something) or `.sana-needs-scope` "
+              "(the spec is wrong), since a refusal only in prose is invisible to the loop; "
+              "in a session, say it in your reply.")
+
 # --- Thresholds ---
 RETRY_LIMIT = 3            # Same tool+input N times = block
 VOLUME_CEILING = 50         # Tool calls since last user message = block (OFF, see check_volume)
@@ -427,7 +435,7 @@ def check_exact_retry(tool_name, tool_input, cache):
         # whether the call failed (165 denials over 29 timed-out runs, ASK-6415).
         return (f"This exact call was already let through {count - 1} times, so this identical "
                 "attempt is blocked. Change the input or the approach before calling "
-                "again. If nothing gets past it, say what is blocking you in your final report.")
+                "again. " + REFUSE_HOW)
     return None
 
 
@@ -555,7 +563,7 @@ def check_edit_spiral(tool_name, tool_input, cache):
         # No founder: an unattended worker has none to tell.
         return (f"{count - 1} earlier edit attempts on {short} were not recorded as applied, so this "
                 "Edit is blocked. Read the file again and match its exact current text. "
-                "If it still will not apply, say what is wrong in your final report.")
+                + REFUSE_HOW)
     return None
 
 

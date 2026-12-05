@@ -408,8 +408,11 @@ def _plain_block(actor, extra_env=None):
 # died against this one.
 PLAIN_EDIT_SPIRAL = (
     "2 earlier edit attempts on spiral-target.py were not recorded as applied, so "
-    "this Edit is blocked. Read the file again and match its exact current text. If it still "
-    "will not apply, say what is wrong in your final report.")
+    "this Edit is blocked. Read the file again and match its exact current text. "
+    "If nothing gets past it: in a worker run, write the reason to "
+    "`.sana-blocked-capability` (the runner lacks something) or `.sana-needs-scope` "
+    "(the spec is wrong), since a refusal only in prose is invisible to the loop; "
+    "in a session, say it in your reply.")
 
 
 def test_disabled_escalation_is_todays_behavior(actor):

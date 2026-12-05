@@ -435,6 +435,10 @@ def test_exact_retry_block_states_the_calls_that_ran(session_id):
     assert "let through 2 times" in msg, msg
     assert "3 times" not in msg, msg
     assert "founder" not in msg.lower(), msg
+    # The worker reads a refusal only from its sentinel files (PR #1016 review):
+    # a "final report" reaches nothing, so the block must name the real exit.
+    assert ".sana-blocked-capability" in msg and ".sana-needs-scope" in msg, msg
+    assert "final report" not in msg, msg
 
 
 def test_edit_spiral_block_states_the_edits_that_ran(session_id):
@@ -445,6 +449,7 @@ def test_edit_spiral_block_states_the_edits_that_ran(session_id):
     assert r.returncode == 2, r.stderr
     assert "2 earlier edit attempts on ask6423-spiral.py" in r.stderr, r.stderr
     assert "founder" not in r.stderr.lower(), r.stderr
+    assert ".sana-blocked-capability" in r.stderr and "final report" not in r.stderr, r.stderr
 
 
 def test_reread_warning_counts_reads_and_drops_the_claim(session_id):
