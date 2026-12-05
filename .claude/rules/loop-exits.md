@@ -52,13 +52,16 @@ judgment call.
 
 ## The 8 exits and this fleet's enforcer
 
+Rule-ID: RULE-2026-12-05-LOOPEXIT
+Enforced by: q-system/.q-system/tests/test_token_rules_match_guard.py
+
 | # | Exit | What triggers it | Enforcer (verified 2026-07-21) |
 |---|------|-----------------|-------------------------------|
 | 1 | goal met | an evaluator scores output against a rubric, stops on pass | `prd_runner.py gates run` exit 0/nonzero (`plugins/prd-os/scripts/prd_runner.py` `cmd_gates`); verification-loops bounded contract (default 3, stop on first green) |
-| 2 | turn cap | hard ceiling on iterations, harness-counted not prompt-counted | `token-guard.py` `VOLUME_CEILING=50` PreToolUse block (`q-system/.q-system/token-guard.py`); fires in autonomous runs too (`CLAUDECODE=1` gate) |
-| 3 | budget cap | tokens/dollars/spend limit | Interactive: call-count + `AGENT_CEILING=30` + `MCP_RATE_LIMIT=30/60s` proxies (token-guard.py, those constants). `Workflow` harness: real `budget.total`/`budget.spent()`. No dollar meter is exposed to the hook layer, so proxies are the ceiling |
+| 2 | turn cap | hard ceiling on iterations, harness-counted not prompt-counted | NONE live since 2026-11-21 (founder: "remove the 50 tool call block"): the `token-guard.py` `VOLUME_CEILING=50` PreToolUse block (`q-system/.q-system/token-guard.py`) fires only when `KIPI_TOKEN_GUARD_VOLUME_CEILING=1` is set, which only the tests that pin it do. Autonomous runs are bounded by exit 4 (the wall clock) instead |
+| 3 | budget cap | tokens/dollars/spend limit | Interactive: `AGENT_CEILING=30` + `MCP_RATE_LIMIT=30/60s` proxies (token-guard.py, those constants); the call-count proxy is off with `VOLUME_CEILING` (row 2). `Workflow` harness: real `budget.total`/`budget.spent()`. No dollar meter is exposed to the hook layer, so proxies are the ceiling |
 | 4 | wall clock | elapsed-time deadline, independent of progress | Autonomous: `timeout 1800` around `claude -p` (`open-loops-heartbeat.sh`, the `TO=` wrapper) + `launchd-health-check.py` silent-death watchdog. Interactive: the founder is the wall clock |
-| 5 | no progress | state unchanged N turns in a row | token-guard 6 coded detectors: exact-retry hash `RETRY_LIMIT=3`, edit-spiral, read-spiral, grep-drift, time-stall (`STALL_TIME_SECONDS=120`), commit-gated volume. Volume ceiling resets on a real commit, so it gates lack-of-progress not raw volume |
+| 5 | no progress | state unchanged N turns in a row | token-guard 6 coded detectors: exact-retry hash `RETRY_LIMIT=3`, edit-spiral, read-spiral, grep-drift, time-stall (`STALL_TIME_SECONDS=120`), commit-gated volume. The volume detector is off since 2026-11-21 (row 2); with `KIPI_TOKEN_GUARD_VOLUME_CEILING=1` it resets on a real commit, so it gates lack-of-progress not raw volume |
 | 6 | human interrupt | approval gate + kill switch outside the loop | `~/.claude/hooks/destructive-op-deny.sh` (agent cannot self-grant `ALLOW_DESTRUCTIVE=1`); prd-os approval gates; capability-token grants |
 | 7 | error threshold | consecutive failures, resets on success | `self-healing-retry.md` 3-attempts-max; environmental-trigger class stops on attempt 1 (auth error, server crash, hard-down); `rca-notify` hook opens a postmortem on failure |
 | 8 | external event | webhook/poll on the actual task | `open-loops-heartbeat.sh` pings only on a meaningful change (maintainer replied, PR merged, loop closed); `status:"merged"`/`"closed"` tracking in `open-loops.json` |
