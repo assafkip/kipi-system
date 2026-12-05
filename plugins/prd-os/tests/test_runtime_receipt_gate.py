@@ -171,7 +171,7 @@ def _receipt(tmp_path: Path, command: str, output: str = "row written: 1",
 
 
 def test_REPRODUCER_a_cap_item_does_not_resolve_on_a_ref_alone(repo):
-    _add(repo, "sp-cap", "cap the reviewer at two rounds")
+    _add(repo, "sp-cap", "cap the reviewer at two rounds (prd_runner.py)")
     r = _cli(repo, "spillover", "resolve", "sp-cap", "--resolution-ref", "iss-1")
     assert r.returncode == 2, f"resolved on source-only evidence: {r.stdout}{r.stderr}"
     assert "--runtime-receipt" in r.stderr and "capture" in r.stderr, r.stderr
@@ -183,7 +183,7 @@ def test_REPRODUCER_a_cap_item_does_not_resolve_on_a_ref_alone(repo):
     ("--resolution-proof", "true", "--broken-at", "deadbeef"),
 ])
 def test_every_fix_exit_is_gated_not_only_the_ref(repo, exit_args):
-    _add(repo, "sp-cap", "cap the reviewer at two rounds")
+    _add(repo, "sp-cap", "cap the reviewer at two rounds (prd_runner.py)")
     r = _cli(repo, "spillover", "resolve", "sp-cap", *exit_args)
     assert r.returncode == 2
     assert "--runtime-receipt" in r.stderr, r.stderr
@@ -191,7 +191,7 @@ def test_every_fix_exit_is_gated_not_only_the_ref(repo, exit_args):
 
 
 def test_a_source_only_receipt_is_refused(repo, tmp_path):
-    _add(repo, "sp-cap", "cap the reviewer at two rounds")
+    _add(repo, "sp-cap", "cap the reviewer at two rounds (prd_runner.py)")
     rec = _receipt(tmp_path, "grep -n MAX_ROUNDS scripts/reviewer.py", "12:MAX_ROUNDS = 2")
     r = _cli(repo, "spillover", "resolve", "sp-cap", "--resolution-ref", "iss-1",
              "--runtime-receipt", str(rec))
@@ -209,7 +209,7 @@ def test_a_source_only_receipt_is_refused(repo, tmp_path):
      "ran_at": (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()},
 ])
 def test_an_incomplete_receipt_is_refused(repo, tmp_path, bad):
-    _add(repo, "sp-cap", "cap the reviewer at two rounds")
+    _add(repo, "sp-cap", "cap the reviewer at two rounds (prd_runner.py)")
     p = tmp_path / "bad.json"
     p.write_text(json.dumps(bad))
     r = _cli(repo, "spillover", "resolve", "sp-cap", "--resolution-ref", "iss-1",
@@ -220,7 +220,7 @@ def test_an_incomplete_receipt_is_refused(repo, tmp_path, bad):
 
 def test_a_real_receipt_resolves_and_is_stored_on_the_row(repo, tmp_path):
     """Negative-fire: without this, refusing everything passes every test above."""
-    _add(repo, "sp-cap", "cap the reviewer at two rounds")
+    _add(repo, "sp-cap", "cap the reviewer at two rounds (prd_runner.py)")
     out = tmp_path / "real.json"
     cap = subprocess.run([sys.executable, str(RECEIPT_MOD), "capture", "--out", str(out),
                           "--", sys.executable, str(_job(repo))],
@@ -238,7 +238,7 @@ def test_a_real_receipt_resolves_and_is_stored_on_the_row(repo, tmp_path):
 
 
 def test_an_ordinary_item_still_resolves_on_a_ref_alone(repo):
-    _add(repo, "sp-plain", "obsidian export skips archived notes")
+    _add(repo, "sp-plain", "obsidian export skips archived notes (prd_runner.py)")
     r = _cli(repo, "spillover", "resolve", "sp-plain", "--resolution-ref", "iss-1")
     assert r.returncode == 0, r.stderr
     assert "runtime_receipt" not in _row(repo, "sp-plain")
@@ -246,7 +246,7 @@ def test_an_ordinary_item_still_resolves_on_a_ref_alone(repo):
 
 def test_void_needs_no_receipt(repo):
     """A void claims no fix, so it has nothing to prove at runtime."""
-    _add(repo, "sp-cap", "cap the reviewer at two rounds")
+    _add(repo, "sp-cap", "cap the reviewer at two rounds (prd_runner.py)")
     r = _cli(repo, "spillover", "resolve", "sp-cap", "--void", "duplicate")
     assert r.returncode == 0, r.stderr
 
@@ -283,7 +283,7 @@ def test_promoted_audit_leaves_a_runtime_claim_promoted(tmp_path, monkeypatch, c
 
 def test_a_crashed_caller_is_not_runtime_proof(repo, tmp_path):
     """PR #529 review, major 1: an import error never reached the cap."""
-    _add(repo, "sp-cap", "cap the reviewer at two rounds")
+    _add(repo, "sp-cap", "cap the reviewer at two rounds (prd_runner.py)")
     out = tmp_path / "crash.json"
     subprocess.run([sys.executable, str(RECEIPT_MOD), "capture", "--out", str(out), "--",
                     sys.executable, "-c", "import nonexistent_dependency_xyz"],
@@ -296,7 +296,7 @@ def test_a_crashed_caller_is_not_runtime_proof(repo, tmp_path):
 
 def test_a_gate_that_refuses_with_nonzero_is_still_proof(repo, tmp_path):
     """Negative-fire for the crash check: a refusal is the control acting."""
-    _add(repo, "sp-cap", "cap the reviewer at two rounds")
+    _add(repo, "sp-cap", "cap the reviewer at two rounds (prd_runner.py)")
     out = tmp_path / "refused.json"
     job = _job(repo, "gate.py", "import sys; print('refused: cap reached'); sys.exit(2)")
     subprocess.run([sys.executable, str(RECEIPT_MOD), "capture", "--out", str(out), "--",
@@ -330,7 +330,7 @@ def test_capture_of_a_missing_command_writes_a_refusable_receipt(tmp_path):
 
 def test_a_receipt_that_runs_no_repo_file_is_refused(repo, tmp_path):
     """It really ran, but nothing it ran is this repo's code."""
-    _add(repo, "sp-cap", "cap the reviewer at two rounds")
+    _add(repo, "sp-cap", "cap the reviewer at two rounds (prd_runner.py)")
     out = _capture(tmp_path, "oneliner.json", sys.executable, "-c", "print('rounds used: 2 of 2')")
     r = _resolve(repo, "sp-cap", out)
     assert r.returncode == 2 and "names no file in this repo" in r.stderr, r.stderr
@@ -338,7 +338,7 @@ def test_a_receipt_that_runs_no_repo_file_is_refused(repo, tmp_path):
 
 
 def test_a_receipt_older_than_the_item_is_refused(repo, tmp_path):
-    _add(repo, "sp-cap", "cap the reviewer at two rounds")
+    _add(repo, "sp-cap", "cap the reviewer at two rounds (prd_runner.py)")
     rec = _receipt(tmp_path, f"{sys.executable} {_job(repo)}",
                    ran_at="2020-01-01T00:00:00+00:00")
     r = _resolve(repo, "sp-cap", rec)
@@ -347,8 +347,8 @@ def test_a_receipt_older_than_the_item_is_refused(repo, tmp_path):
 
 
 def test_one_receipt_cannot_resolve_two_items(repo, tmp_path):
-    _add(repo, "sp-cap", "cap the reviewer at two rounds")
-    _add(repo, "sp-quota", "per-call token quota is never read")
+    _add(repo, "sp-cap", "cap the reviewer at two rounds (prd_runner.py)")
+    _add(repo, "sp-quota", "per-call token quota is never read (prd_runner.py)")
     out = _capture(tmp_path, "one.json", sys.executable, str(_job(repo)))
     assert _resolve(repo, "sp-cap", out).returncode == 0
     r = _resolve(repo, "sp-quota", out)

@@ -338,7 +338,7 @@ def test_a_red_spillover_verdict_outranks_nothing_executed(repo):
     """
     write_gates(repo, [{"gate_id": "receipt", "command": "true",
                         "lifecycle": "historical-receipt"}])
-    add = run(repo, "spillover", "add", "--source", "s", "--desc", "leak",
+    add = run(repo, "spillover", "add", "--source", "s", "--desc", "leak (prd_runner.py)",
               "--id", "sp1", "--severity", "major")
     assert add.returncode == 0, add.stderr
     result = run(repo, "gates", "run")

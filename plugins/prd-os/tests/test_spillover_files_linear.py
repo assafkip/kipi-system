@@ -70,7 +70,7 @@ def _captured(capture: Path) -> list:
 
 def _add(repo: Path, capture: Path, *extra: str, severity: str = "major") -> subprocess.CompletedProcess:
     return _run(PRD_RUNNER, repo, capture, "spillover", "add", "--source", "ASK-1552",
-                "--desc", "ledger rows never reach Linear", "--id", "sp-cap00001",
+                "--desc", "ledger rows never reach Linear (prd_runner.py)", "--id", "sp-cap00001",
                 "--severity", severity, *extra)
 
 
@@ -89,7 +89,7 @@ def test_add_with_no_severity_is_a_refused_minor(repo, tmp_path):
     """The CLI default is `minor`, so a bare add is the minor case."""
     cap = tmp_path / "capture.txt"
     res = _run(PRD_RUNNER, repo, cap, "spillover", "add", "--source", "ASK-1552",
-               "--desc", "bare add", "--id", "sp-bare0001")
+               "--desc", "bare add (prd_runner.py)", "--id", "sp-bare0001")
     assert res.returncode == 2 and REFUSAL in res.stderr
     assert _ledger(repo) == {}
 
@@ -131,7 +131,8 @@ def test_filer_failure_keeps_the_row_and_marks_it_for_retry(repo, tmp_path):
     res = _add(repo, cap)
     assert res.returncode == 0, res.stderr   # capture never fails on the filer
     rec = _ledger(repo)["sp-cap00001"]
-    assert rec["status"] == "open" and rec["description"] == "ledger rows never reach Linear"
+    assert (rec["status"] == "open"
+            and rec["description"] == "ledger rows never reach Linear (prd_runner.py)")
     assert rec["linear"]["state"] == "failed" and rec["linear"]["exit"] == 1
 
 

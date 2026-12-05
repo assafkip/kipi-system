@@ -108,7 +108,7 @@ def _add(repo: Path, sid: str, source: str, severity: str = "minor") -> None:
     """One item THROUGH THE REAL CLI, so the row shape is the producer's."""
     r = run(repo, "spillover", "add", "--source", source, "--id", sid,
             "--severity", severity,
-            "--desc", f"a real finding recorded by {source}")
+            "--desc", f"a real finding recorded by {source} (prd_runner.py)")
     assert r.returncode == 0, f"seeding {sid} failed: {r.stdout}{r.stderr}"
 
 
