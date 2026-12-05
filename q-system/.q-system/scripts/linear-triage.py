@@ -474,10 +474,20 @@ def apply_one(ls, issue: dict, v: dict, close_id: str | None) -> str:
     """Write the verdict. Returns a short outcome string for the report."""
     body = comment_body(v)
     existing = existing_verdict_comment(issue)
+    wrote = ""
     if existing:
-        ls.graphql(COMMENT_UPDATE, {"id": existing, "input": {"body": body}})
-        wrote = "comment-updated"
-    else:
+        # 2026-12-04: the kipi-system --apply run died after 4 writes with
+        # "Cannot modify Comment": an earlier verdict comment was written by a
+        # different Linear user than this key, and Linear lets only the author
+        # edit. One foreign comment must not abort the whole pass; post a fresh
+        # verdict instead. Any other API error still raises.
+        try:
+            ls.graphql(COMMENT_UPDATE, {"id": existing, "input": {"body": body}})
+            wrote = "comment-updated"
+        except Exception as e:  # ls.LinearAPIError lives in a loaded module
+            if "Cannot modify Comment" not in str(e):
+                raise
+    if not wrote:
         ls.graphql(ls.COMMENT_CREATE, {"input": {"issueId": issue["id"], "body": body}})
         wrote = "comment-added"
     if v["category"] == "not-planned":
