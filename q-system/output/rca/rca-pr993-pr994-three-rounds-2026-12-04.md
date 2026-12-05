@@ -16,7 +16,7 @@
 
 ## Surface symptom
 
-Six review rounds for two small worker changes. Every finding after round 1 was about a check that passed on a broken copy, or a sentence true on one branch only.
+Six review rounds for two small worker changes. After round 1 there were 7 findings. 4 were a check that passed on a broken copy, or a sentence true on one branch only. 3 were the other way round: a check that would go red on correct code (#993 round 2 minor 2, the last `done` in the file; #993 round 3, a future `PR_NUM=""` reset; #994 round 3, prose checked against text and not behaviour).
 
 ## Surface root cause
 
@@ -47,7 +47,13 @@ My negative self-test was one mutant per change: the one I thought of (revert `-
 
 - [ ] Before opening a PR whose test pins code shape, list three regressions (move, delete, rename or unquote) and run each against a copy with `KIPI_WORKER_UNDER_TEST`. Owner: Sana, next worker change. Check: the PR body names the three copies and their red output.
 - [ ] Before writing prose that states what code does, grep every branch of the `if` or `case` it describes and list them in the PR body. Owner: Sana. Check: the PR body lists the branches.
-- [ ] The piped issue loop in `linear-worker.sh` gets a why-comment at `done` saying statements after it cannot see the loop's variables. Owner: Sana, with ASK-6423 (same file). Check: `grep -n "right side of a pipe" q-system/.q-system/scripts/linear-worker.sh` matches near the loop end.
+- [ ] Each shape check also runs against one correct but reshaped copy (an extra top-level loop, an extra `PR_NUM=` line before the flush) that must stay green, so a check that is red on correct code shows before review. Owner: Sana, next worker change. Check: the PR body names the reshaped copy and its green output.
+- [ ] The piped issue loop in `linear-worker.sh` gets a why-comment on the line above the issue loop's `done` saying statements after it cannot see the loop's variables. Owner: Sana, with ASK-6423 (same file). Check: `grep -c "statements after this done" q-system/.q-system/scripts/linear-worker.sh` returns 1 (it returns 0 today; the existing comment at line 539 uses other words).
+- [ ] Make the mutant list executable, because the 2026-11-25 lesson was prose and recurred: spillover sp-12237976. Owner: Sana. Check: the spillover is promoted to a ticket with a DoR.
+
+## Recurrence
+
+Same structural cause as `rca-pr881-round3-fixture-order-2026-11-25.md` root cause #1: "The round 2 fix proved only its own mutant". Its lesson ("re-run every existing mutant of that file") was a written habit. Nine days later it did not hold, on a different file and a different author session. A habit that failed twice is not a fix. The executable version is sp-12237976.
 
 ## Lessons
 
