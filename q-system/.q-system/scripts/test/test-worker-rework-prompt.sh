@@ -137,6 +137,7 @@ render() {
     SYNC=/tmp/sync.py SKEL=/tmp/skel PR_VERDICT=REQUEST_CHANGES MERGE_STATE=DIRTY
     EXISTING_PR= CONFLICT_ROUND= DRIFT_ROUND= MAX_CONFLICT_ROUNDS=3 MAX_DRIFT_ROUNDS=3
     REVIEWED_SHA=aaaaaaa CURRENT_SHA=bbbbbbb SCOPE_WHY="stub reason" REWORK=""
+    TIMEOUT_SECONDS=1800
     local kv
     for kv in "$@"; do eval "$kv"; done
     eval "$src"
@@ -276,6 +277,40 @@ if grep -qF "review rounds of this PR" "$WORK/rework.prompt"; then
       "found: review rounds of this PR"
 else
   ok "rework prompt does not attribute ASK-113's review rounds to the current PR"
+fi
+
+# 8. THE WORKER SEES ITS WALL CLOCK (ASK-6416). 29 of 52 runs to 2026-12-04 were
+# killed at 1800s and 20 of those 29 were still producing at the kill, never told
+# the limit existed. The limit is set from KIPI_WORKER_TIMEOUT by the worker's
+# own block, lifted here, so a prompt that hard-codes 1800 fails at 900.
+TIMEOUT_SRC="$(awk '/^TIMEOUT_SECONDS=1800$/{on=1} on{print} on && /^esac$/{exit}' "$WORKER")"
+TIMEOUT_GOT="$(KIPI_WORKER_TIMEOUT=900; eval "$TIMEOUT_SRC" 2>/dev/null; printf '%s' "${TIMEOUT_SECONDS:-}")"
+if [ "$TIMEOUT_GOT" = "900" ]; then
+  render limit900 "$SANA_SRC" TIMEOUT_SECONDS=900
+  if grep -qF "after 900 seconds" "$WORK/limit900.prompt" \
+     && ! grep -qF "1800" "$WORK/limit900.prompt"; then
+    ok "the prompt states the wall clock KIPI_WORKER_TIMEOUT set (900)"
+  else
+    bad "the prompt does not state the wall clock KIPI_WORKER_TIMEOUT set" \
+        "no 'after 900 seconds' in the rendered prompt, or a hard-coded 1800"
+  fi
+  # Each factual sentence is pinned, one per kill outcome in the code (PR #994
+  # review round 2: inverting the unpinned ones kept this file green). Prompt
+  # lines wrap, so the rendered text is joined to one line before matching.
+  JOINED="$(tr '\n' ' ' < "$WORK/limit900.prompt")"
+  for fact in "makes a WIP commit only when there are uncommitted edits" \
+              "With no PR open it opens none for that WIP" \
+              "With a PR already open, the WIP lands on it and is reviewed as it stands" \
+              "If a commit hook refuses the WIP commit, the edits stay uncommitted" \
+              "With nothing uncommitted, nothing is saved"; do
+    if grep -qF "$fact" <<< "$JOINED"; then
+      ok "the time-limit text states: $fact"
+    else
+      bad "the time-limit text lost a fact the code holds" "missing: $fact"
+    fi
+  done
+else
+  bad "could not lift the TIMEOUT_SECONDS block from the worker" "got '$TIMEOUT_GOT'"
 fi
 
 echo
