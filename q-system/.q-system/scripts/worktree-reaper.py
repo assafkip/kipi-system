@@ -51,6 +51,7 @@ import argparse
 import fcntl
 import fnmatch
 import glob
+import hashlib
 import json
 import os
 import re
@@ -519,6 +520,9 @@ def salvage_verdict(wt: str, why: str, repos: dict, held: list[str], cfg: dict,
         return False, LOOKUP_FAILED
     if any(p.get("state") == "OPEN" for p in mine):
         return False, f"{why}; a PR for it is open"
+    dest, cannot = _preflight(wt, cfg)
+    if dest is None:
+        return False, f"{why}; not salvageable: {cannot}"
     return True, f"{why}; salvage, idle {idle:.0f}h"
 
 
@@ -549,7 +553,8 @@ def _salvage_target(cfg: dict, wt: str) -> tuple[str | None, str]:
     if "pure-spectrum" in dest.lower():   # founder rule: that archive is never written
         return None, "salvage_dir is inside the Pure Spectrum archive"
     if not os.path.isdir(dest):
-        return None, f"salvage_dir {dest} is not mounted"
+        return None, (f"salvage_dir {dest} does not exist (volume not mounted, or the "
+                      f"folder is missing; it is never created here)")
     if _device(dest) == _device(wt):
         return None, f"salvage_dir {dest} is on the same disk as the tree"
     return dest, ""
@@ -565,16 +570,52 @@ def _changed_mb(wt: str) -> float:
     return total / 1e6
 
 
-def salvage(wt: str, cfg: dict, stamp: str) -> tuple[dict | None, str]:
-    """Save the tree's work to a ref and a verified bundle. (record, "") or (None, why)."""
+def _nested_repo(wt: str) -> str | None:
+    """A changed path that is a directory: an untracked nested repo or a modified
+    submodule. `git add -A` saves it as a bare gitlink, which restores nothing,
+    and lstat sizes and mtimes of the directory say nothing about its contents
+    (PR #992 review, blocker 2). Such a tree is kept, never salvaged."""
+    for p in _changed_paths(wt) or []:
+        full = os.path.join(wt, p.rstrip("/"))
+        if p.endswith("/") or (os.path.isdir(full) and not os.path.islink(full)):
+            return p
+    return None
+
+
+def _preflight(wt: str, cfg: dict) -> tuple[str | None, str]:
+    """Read-only checks before any write: (bundle dir, "") or (None, why)."""
     dest, why = _salvage_target(cfg, wt)
     if dest is None:
         return None, why
+    nested = _nested_repo(wt)
+    if nested:
+        return None, f"{nested} is a nested git repo or submodule; its work cannot be bundled"
     # The commit's new blobs land in the repo's object store on THIS disk first.
     # A 2 GB untracked file at 4 GB free is the 2026-10-23 ENOSPC again.
     mb, cap = _changed_mb(wt), cfg.get("salvage_max_mb", 500)
     if mb > cap:
         return None, f"changed files are {mb:.0f} MB, over salvage_max_mb {cap}"
+    return dest, ""
+
+
+def _drop(wt: str, ref: str, commit: str, bundle: str | None) -> None:
+    """Undo THIS run's own half-made copy: its bundle file and the ref it just
+    created (only while the ref still names that commit). The work is still in
+    the tree, which is kept (PR #992 review, major 1: orphans piled up per run)."""
+    if bundle:
+        try:
+            os.unlink(bundle)
+        except OSError:
+            pass
+    _git(wt, "update-ref", "-d", ref, commit)
+
+
+def salvage(wt: str, cfg: dict, stamp: str) -> tuple[dict | None, str]:
+    """Save the tree's work to a ref and a verified bundle. (record, "") or (None, why)."""
+    dest, why = _preflight(wt, cfg)
+    if dest is None:
+        return None, why
+    cap = cfg.get("salvage_max_mb", 500)
     r = _git(wt, "rev-parse", "--absolute-git-dir", "--git-common-dir", "HEAD", "HEAD^{tree}",
              "--abbrev-ref", "HEAD")
     gitdir, common, head, head_tree, branch = r.stdout.splitlines()[:5]
@@ -589,18 +630,33 @@ def salvage(wt: str, cfg: dict, stamp: str) -> tuple[dict | None, str]:
         if c.returncode != 0:
             return None, "commit-tree failed"
         commit = c.stdout.strip()
-    name = f"{os.path.basename(wt)}-{stamp}"
+    # The path hash is in the name because two trees of one repo can share a
+    # basename (~/.local/state/kipi/wt/ask-6038 and ~/.config/kipi/worktrees/ask-6038)
+    # and be salvaged in the same second (PR #992 review, blocker 1). The empty
+    # old-value makes update-ref refuse a ref that exists, so nothing is overwritten.
+    tag = hashlib.sha1(wt.encode()).hexdigest()[:8]
+    name = f"{os.path.basename(wt)}-{tag}-{stamp}"
     ref = SALVAGE_REF + name
-    if _git(wt, "update-ref", ref, commit).returncode != 0:
-        return None, f"could not write {ref}"
+    bundle = os.path.join(dest, f"{repo_name}__{name}.bundle")
+    if os.path.exists(bundle):
+        return None, f"{bundle} exists already"
+    if _git(wt, "update-ref", ref, commit, "").returncode != 0:
+        return None, f"could not write {ref} (exists already, or git refused)"
     rec = {"tree": wt, "branch": branch, "head": head, "snapshot": tree, "commit": commit,
            "ref": ref, "bundle": None, "ts": stamp}
     if not _git(wt, "rev-list", "-n", "1", commit, "--not", "--remotes").stdout.strip():
         return rec, ""   # every commit is on a remote already; nothing to bundle
-    bundle = os.path.join(dest, f"{repo_name}__{name}.bundle")
     made = _git(wt, "bundle", "create", bundle, ref, "--not", "--remotes", timeout=600)
-    if made.returncode != 0 or _git(wt, "bundle", "verify", bundle).returncode != 0:
-        return None, f"bundle not verified ({(made.stderr or '').strip()[:120]})"
+    checked = made if made.returncode != 0 else _git(wt, "bundle", "verify", bundle)
+    if checked.returncode != 0:
+        _drop(wt, ref, commit, bundle)
+        err = (checked.stderr or checked.stdout or "").strip().splitlines()
+        return None, f"bundle not verified ({err[-1][:160] if err else 'git said nothing'})"
+    # A repo with no remote refs bundles its whole history; the cap bounds what
+    # lands on Storage too (PR #992 review, major 2).
+    if os.path.getsize(bundle) > cap * 1e6:
+        _drop(wt, ref, commit, bundle)
+        return None, f"bundle over salvage_max_mb {cap} (repo has little or nothing on a remote)"
     rec["bundle"] = bundle
     return rec, ""
 
@@ -615,15 +671,16 @@ def salvage_and_remove(wt: str, cfg: dict) -> tuple[str, str]:
         return "kept", f"not salvaged: {why}"
     gitdir = _git(wt, "rev-parse", "--absolute-git-dir").stdout.strip()
     now_head = _git(wt, "rev-parse", "HEAD").stdout.strip()
-    if now_head != rec["head"] or _snapshot(wt, gitdir, now_head) != rec["snapshot"]:
-        return "kept", f"the tree changed during salvage (saved on {rec['ref']})"
-    done, err = remove(wt, force=True)
+    changed = now_head != rec["head"] or _snapshot(wt, gitdir, now_head) != rec["snapshot"]
+    done, err = (False, "") if changed else remove(wt, force=True)
     rec["removed"] = done
     try:
         with open(os.path.join(os.path.expanduser(cfg["salvage_dir"]), SALVAGE_LOG), "a") as fh:
             fh.write(json.dumps(rec) + "\n")
     except OSError as exc:
         print(f"worktree-reaper: salvage log not written ({exc})", file=sys.stderr)
+    if changed:
+        return "kept", f"the tree changed during salvage (saved on {rec['ref']})"
     where = rec["bundle"] or "already on a remote"
     return ("removed", f"salvaged to {rec['ref']}, {where}") if done else ("failed", err)
 
@@ -692,7 +749,10 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
                     kept.append((wt, "a process is working in it"))
                     continue
                 if salvaging:
-                    status, msg = salvage_and_remove(wt, cfg)
+                    try:
+                        status, msg = salvage_and_remove(wt, cfg)
+                    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                        status, msg = "failed", f"salvage raised {type(exc).__name__}: {exc}"
                     {"removed": removed, "kept": kept, "failed": failed}[status].append((wt, msg))
                     continue
                 done, err = remove(wt)

@@ -668,3 +668,105 @@ def test_a_bundle_that_fails_verify_keeps_the_tree(salv, monkeypatch):
     monkeypatch.setattr(mod, "_git", bad_verify)
     out = mod.run(salv.cfg, apply=True, now=LATER)
     assert "bundle not verified" in out["kept"][os.path.realpath(wt)] and wt.exists()
+
+
+# ---- Salvage, PR #992 review round 1 findings ------------------------------------
+
+def _salvage_refs(env):
+    return git(env.primary, "for-each-ref", "--format=%(refname)", "refs/kipi-salvage/")
+
+
+def test_same_basename_in_two_roots_gets_two_copies(salv):
+    # blocker 1: one name for both trees overwrote the first tree's only copies.
+    other = salv.tmp / "wt2"
+    other.mkdir()
+    salv.cfg["roots"].append(str(other / "*"))
+    a = _dirty(salv, "dirty")
+    b = other / "dirty"
+    git(salv.primary, "worktree", "add", "-q", "-b", "dirty2", str(b), "origin/main")
+    (b / "notes.md").write_text("second tree's work\n")
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert sorted(out["removed"]) == sorted([os.path.realpath(a), os.path.realpath(b)])
+    rows = [json.loads(x) for x in (salv.dest / mod.SALVAGE_LOG).read_text().splitlines()]
+    assert len({r["ref"] for r in rows}) == 2 and len({r["bundle"] for r in rows}) == 2
+    got = {git(salv.primary, "show", f"{r['ref']}:notes.md") for r in rows}
+    assert got == {"unsaved work", "second tree's work"}
+
+
+def test_an_existing_salvage_ref_is_never_overwritten(salv, monkeypatch):
+    wt = _dirty(salv, "dirty")
+    monkeypatch.setattr(mod.time, "strftime", lambda *a: "20261204T000000")
+    tag = mod.hashlib.sha1(os.path.realpath(wt).encode()).hexdigest()[:8]
+    ref = f"refs/kipi-salvage/dirty-{tag}-20261204T000000"
+    git(salv.primary, "update-ref", ref, git(salv.primary, "rev-parse", "origin/main"))
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert "exists already" in out["kept"][os.path.realpath(wt)] and wt.exists()
+    assert git(salv.primary, "rev-parse", ref) == git(salv.primary, "rev-parse", "origin/main")
+
+
+def test_an_existing_bundle_file_is_never_overwritten(salv, monkeypatch):
+    wt = _dirty(salv, "dirty")
+    monkeypatch.setattr(mod.time, "strftime", lambda *a: "20261204T000000")
+    tag = mod.hashlib.sha1(os.path.realpath(wt).encode()).hexdigest()[:8]
+    old = salv.dest / f"primary__dirty-{tag}-20261204T000000.bundle"
+    old.write_text("an earlier copy")
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert "exists already" in out["kept"][os.path.realpath(wt)]
+    assert old.read_text() == "an earlier copy"
+
+
+def test_nested_git_repo_keeps_the_tree(salv):
+    # blocker 2: a nested repo is saved as a gitlink that restores nothing.
+    wt = _dirty(salv, "dirty")
+    subprocess.run(["git", "init", "-q", str(wt / "inner")], check=True)
+    (wt / "inner" / "work.txt").write_text("inner work\n")
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert "nested git repo" in out["kept"][os.path.realpath(wt)] and wt.exists()
+
+
+def test_failed_verify_leaves_no_orphan_bundle_or_ref(salv, monkeypatch):
+    # major 1: a failed verify used to leave both behind on every run.
+    wt = _dirty(salv, "dirty")
+    real = mod._git
+
+    def bad_verify(cwd, *args, **kw):
+        if args[:2] == ("bundle", "verify"):
+            return subprocess.CompletedProcess(args, 1, "", "error: bad bundle\n")
+        return real(cwd, *args, **kw)
+
+    monkeypatch.setattr(mod, "_git", bad_verify)
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert "bad bundle" in out["kept"][os.path.realpath(wt)]
+    assert not list(salv.dest.glob("*.bundle")) and not _salvage_refs(salv)
+
+
+def test_bundle_over_the_cap_is_dropped_and_the_tree_kept(salv):
+    # major 2: changed files are small, but the unpushed history is not.
+    wt = salv.make("heavy")
+    (wt / "blob.bin").write_bytes(os.urandom(2_000_000))
+    git(wt, "add", "blob.bin")
+    git(wt, "commit", "-qm", "big")
+    salv.cfg["salvage_max_mb"] = 1
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert "bundle over salvage_max_mb" in out["kept"][os.path.realpath(wt)] and wt.exists()
+    assert not list(salv.dest.glob("*.bundle")) and not _salvage_refs(salv)
+
+
+def test_an_exception_in_one_salvage_does_not_end_the_pass(salv, monkeypatch):
+    # major 3: it escaped, and the summary line and the disk alarm never ran.
+    wt = _dirty(salv, "dirty")
+
+    def boom(tree, cfg):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(mod, "salvage_and_remove", boom)
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert out["failed"] == [os.path.realpath(wt)] and "free_gb" in out
+
+
+def test_dry_run_does_not_promise_a_salvage_apply_would_refuse(salv):
+    # minor 1: the dry run said "removed" for a tree whose target was missing.
+    wt = _dirty(salv, "dirty")
+    salv.cfg["salvage_dir"] = str(salv.tmp / "gone")
+    out = mod.run(salv.cfg, apply=False, now=LATER)
+    assert out["removed"] == [] and "does not exist" in out["kept"][os.path.realpath(wt)]
