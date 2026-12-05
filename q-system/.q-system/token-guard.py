@@ -425,7 +425,7 @@ def check_exact_retry(tool_name, tool_input, cache):
         # text said "{count} times", told an unattended worker to tell an absent
         # founder, and said "diagnose the failure" though this check never sees
         # whether the call failed (165 denials over 29 timed-out runs, ASK-6415).
-        return (f"This exact call already ran {count - 1} times, so this identical "
+        return (f"This exact call was already let through {count - 1} times, so this identical "
                 "attempt is blocked. Change the input or the approach before calling "
                 "again. If nothing gets past it, say what is blocking you in your final report.")
     return None
@@ -525,7 +525,7 @@ def check_file_reread(tool_name, tool_input, cache):
         # ASK-6423: the counter is keyed on path, not line range, so "you already
         # have this information" was false for reads of different ranges (measured
         # in the 2026-12-03 harness audit). State the count; claim nothing else.
-        return (f"This is read number {count} of {short} since the last user message "
+        return (f"This is Read call number {count} on {short} since the last user message "
                 "(counted per path, not per line range). If you are re-reading the same "
                 "lines, use what you already read.")
     return None
@@ -550,9 +550,10 @@ def check_edit_spiral(tool_name, tool_input, cache):
     if count >= EDIT_FAIL_LIMIT:
         short = os.path.basename(file_path)
         # ASK-6423: the count includes this blocked Edit; successful edits are
-        # cleared in PostToolUse, so count - 1 earlier attempts did not apply.
+        # cleared in PostToolUse, so count - 1 earlier attempts were never seen to
+        # apply. A PreToolUse hook cannot see the outcome itself, so say only that.
         # No founder: an unattended worker has none to tell.
-        return (f"{count - 1} earlier edit attempts on {short} did not apply, so this "
+        return (f"{count - 1} earlier edit attempts on {short} were not recorded as applied, so this "
                 "Edit is blocked. Read the file again and match its exact current text. "
                 "If it still will not apply, say what is wrong in your final report.")
     return None
@@ -564,8 +565,9 @@ def check_agent_no_output(tool_name, cache):
         return None
     count = cache.get("agents_without_write", 0)
     if count >= AGENT_NO_OUTPUT_LIMIT:
-        # ASK-6423: a warning, so this Agent runs and the count is real. No founder.
-        return (f"{count} agents spawned since the last Edit or Write, including this one. "
+        # ASK-6423: counts Agent CALLS, including ones another check blocked, so it
+        # says calls, not spawns (PR #1015 review). No founder.
+        return (f"{count} Agent calls since the last Edit or Write, including this one. "
                 "For a lookup a single Grep, Glob or Read can answer, use those directly.")
     return None
 
@@ -1022,18 +1024,16 @@ def request_escalation(cache, hook_input, trigger, reason, actor):
                 "receipt.]" % starved_reason)
 
     if capped:
-        # Asserts NOTHING about the founder having been reached. The page is
-        # best-effort and its real outcome lands in the ledger; the reliable
-        # route to a human is the agent's own reply, so that is what is asked
-        # for. Scar (PR #75 round 1, Codex major): the previous text claimed
-        # "the founder has been paged" off a notifier exit code, and
-        # slack-notify.sh exits 0 having sent nothing when no webhook resolves.
+        # Asserts NOTHING about anyone having been reached. Scar (PR #75 round 1,
+        # Codex major): the text once claimed "the founder has been paged" off a
+        # notifier exit code. ASK-504 then removed the cap page entirely, and
+        # ASK-6423 dropped the founder from this note: the agent reading it is
+        # often an unattended worker, and its final report is the route out.
         cache["fable_capped_notified"] = True
         return ("[Fable escalation cap spent for this actor. Cross-model triage "
-                "did not unstick this. Whether a page actually reached the "
-                "founder is recorded per-row in the ledger; the script "
-                "`fable-escalate.py --report` is what answers that, and nothing "
-                "here should be read as a claim that anyone was reached.]")
+                "did not unstick this. Say what is blocking you in your final "
+                "report; `fable-escalate.py --report` lists the triage ledger. "
+                "Nothing here claims anyone was reached.]")
 
     cache["fable_escalations"] = count + 1
     return ("[Cross-model triage requested (trigger: %s). It arrives on a later "

@@ -407,8 +407,8 @@ def _plain_block(actor, extra_env=None):
 # cap notice unconditionally) survived the same-as-baseline assertion alone and
 # died against this one.
 PLAIN_EDIT_SPIRAL = (
-    "2 earlier edit attempts on spiral-target.py did not apply, so this Edit is "
-    "blocked. Read the file again and match its exact current text. If it still "
+    "2 earlier edit attempts on spiral-target.py were not recorded as applied, so "
+    "this Edit is blocked. Read the file again and match its exact current text. If it still "
     "will not apply, say what is wrong in your final report.")
 
 

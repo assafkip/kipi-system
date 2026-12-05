@@ -394,12 +394,15 @@ import ast
 
 
 def _guard_message_strings():
-    """Every string literal a check_* function returns: the guard's messages."""
+    """Every string literal a check_* function or request_escalation returns:
+    the text the guard prints to the agent (request_escalation's note rides on
+    block(); PR #1015 review found the founder in it)."""
     with open(GUARD) as fh:
         tree = ast.parse(fh.read())
     found = []
     for fn in ast.walk(tree):
-        if isinstance(fn, ast.FunctionDef) and fn.name.startswith("check_"):
+        if isinstance(fn, ast.FunctionDef) and (
+                fn.name.startswith("check_") or fn.name == "request_escalation"):
             # Return values only: a docstring citing a founder ruling is not a message.
             for ret in ast.walk(fn):
                 if not isinstance(ret, ast.Return) or ret.value is None:
@@ -429,7 +432,7 @@ def test_exact_retry_block_states_the_calls_that_ran(session_id):
     results = [run_guard(call) for _ in range(3)]
     assert [r.returncode for r in results] == [0, 0, 2]
     msg = results[2].stderr
-    assert "ran 2 times" in msg, msg
+    assert "let through 2 times" in msg, msg
     assert "3 times" not in msg, msg
     assert "founder" not in msg.lower(), msg
 
@@ -450,5 +453,5 @@ def test_reread_warning_counts_reads_and_drops_the_claim(session_id):
     r = run_guard(pre_tool_use(session_id, tool="Read", tool_input={"file_path": target}))
     assert r.returncode == 0, r.stderr
     out = r.stdout + r.stderr
-    assert "read number 3 of ask6423-reread.py" in out, out
+    assert "Read call number 3 on ask6423-reread.py" in out, out
     assert "already have this information" not in out, out
