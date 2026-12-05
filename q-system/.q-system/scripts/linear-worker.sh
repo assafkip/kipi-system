@@ -1380,7 +1380,10 @@ pool.sort(key=pick_order_key)
 # read-only report never writes (--apply is what writes). An explicit --issue is
 # a driver override and bypasses the cap entirely, like the set-aside filter.
 icebox = {"park": [], "refill": [], "expire": [], "stamp": [], "waiting": 0, "applied": {}}
-if not only:
+# THE READ-ONLY REPORT SEES THE WHOLE QUEUE (PR #1018 round 2, major). The daily
+# tickets-left count reads this list through --ready-json, and a capped view would
+# report 35 where 215 are still to be done.
+if not only and os.environ.get("KIPI_ICEBOX_READ_ONLY") != "1":
     try:
         _cap = int(os.environ.get("KIPI_READY_CAP") or ls.READY_CAP)
     except ValueError:
@@ -2125,9 +2128,9 @@ EXPIRED_PARKS="$(printf '%s' "$PICKED" | python3 -c 'import json,sys;print(json.
 EXPIRED_IDS="$(printf '%s' "$PICKED" | python3 -c 'import json,sys;print(" ".join(json.load(sys.stdin).get("expired_park_ids",[])))' 2>/dev/null)"
 ICEBOX_LINE="$(printf '%s' "$PICKED" | python3 -c 'import json,sys
 b = json.load(sys.stdin).get("icebox") or {}
-n = {k: len(b.get(k) or []) for k in ("park", "refill", "expire")}
+n = {k: len(b.get(k) or []) for k in ("park", "refill", "expire", "stamp")}
 if any(n.values()):
-    print("ready cap: %d to icebox, %d back from icebox, %d past 30 days handed to the park close (%d iceboxed and waiting); writes: %s" % (n["park"], n["refill"], n["expire"], b.get("waiting", 0), b.get("applied") or "none (dry run)"))' 2>/dev/null)"
+    print("ready cap: %d to icebox, %d back from icebox, %d past 30 days handed to the park close, %d stamped (%d were already iceboxed and waiting); writes: %s" % (n["park"], n["refill"], n["expire"], n["stamp"], b.get("waiting", 0), b.get("applied") or "none (dry run)"))' 2>/dev/null)"
 [ -n "$ICEBOX_LINE" ] && say "worker: $ICEBOX_LINE"
 # THE CAP LABELS ARE WRITTEN HERE AND NOWHERE IN THE ISSUE LOOP (ASK-3950). Stops
 # before any claim, branch or agent run, like --release-only above.

@@ -350,6 +350,36 @@ else
   bad "capped tickets take no slot" "fewer than 35 workable picks"
 fi
 
+# --- 8b. the report sees the whole queue; a due date is never overwritten ------
+# PR #1018 review round 2: --ready-json feeds the daily tickets-left count, and a
+# ticket with its own due date is a deadline the morning brief reads.
+board full
+JSON7="$(env KIPI_SKEL="$ROOT" KIPI_STATE_DIR="$WORK/state" KIPI_LINEAR_API_URL="$URL" \
+    KIPI_LINEAR_API_KEY="fixture-key-not-a-secret" KIPI_NOTIFY="/usr/bin/true" \
+    bash "$WORKER" --ready-json 2>/dev/null)"
+NREADY="$(printf '%s' "$JSON7" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["ready"]))' 2>/dev/null)"
+[ "$NREADY" = "215" ] \
+  && ok "--ready-json (the daily report) still counts all 215 tickets left" \
+  || bad "--ready-json counts the whole queue" "ready=$NREADY"
+RES8="$(python3 - "$REPO_SCRIPTS" "$WORK" <<'PY'
+import importlib.util, json, sys, datetime
+scripts, work = sys.argv[1], sys.argv[2]
+sys.path.insert(0, work)
+from boards import rank
+spec = importlib.util.spec_from_file_location("ls", scripts + "/linear-sync.py")
+ls = importlib.util.module_from_spec(spec); spec.loader.exec_module(ls)
+nodes = json.load(open(work + "/board.json"))
+worst = max(nodes, key=rank)     # the last in order: the first to be parked
+worst["dueDate"] = (datetime.date.today() + datetime.timedelta(days=3)).isoformat()
+plan = ls.icebox_plan(nodes, 35, datetime.date.today().isoformat(), rank)
+print(json.dumps({"id": worst["identifier"], "parked": [i["identifier"] for i in plan["park"]],
+                  "view": [i["identifier"] for i in plan["view"]], "n": len(plan["park"])}))
+PY
+)"
+python3 -c 'import json,sys; r=json.loads(sys.argv[1]); assert r["id"] in r["view"] and r["id"] not in r["parked"] and r["n"]==180, r' "$RES8" \
+  && ok "a ticket with its own due date stays in view and is never parked" \
+  || bad "a due-dated ticket is never parked" "$RES8"
+
 # --- 9. NEGATIVE SELF-TEST: each mutant must turn its own check red ----------
 MUT="$WORK/mutant-scripts"
 mkdir -p "$MUT"

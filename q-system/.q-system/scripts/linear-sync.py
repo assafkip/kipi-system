@@ -1125,7 +1125,8 @@ LABEL_CREATE = """mutation($input: IssueLabelCreateInput!){
 # review date, so a stale one would close the ticket early.
 #
 # ONLY BACKLOG TICKETS ARE CAPPED. E2 closes Backlog only, so a Todo or started
-# ticket given `icebox` would sit there for ever. Those always stay in view and
+# ticket given `icebox` would sit there for ever. A ticket with its own due date
+# is never parked either (see icebox_plan). Those always stay in view and
 # take their slots first; the cap trims Backlog around them.
 #
 # NEVER RE-PARKED: a ticket already labelled `parked` (E2's countdown, including
@@ -1134,9 +1135,10 @@ ICEBOX_LABEL = "icebox"
 PARKED_LABEL = "parked"
 READY_CAP = 35
 ICEBOX_DAYS = 30
-# One tick's writes. 180 tickets are parked on the first run; the VIEW is cut at
-# the cap whether or not the labels have landed, so a bounded write loop only
-# slows the labelling, never the cap.
+# One tick's writes, counted in TICKETS: each is up to two mutations (a label and
+# a date), so a tick is at most 200 calls. 180 tickets are parked on the first
+# run; the VIEW is cut at the cap whether or not the labels have landed, so a
+# bounded write loop only slows the labelling, never the cap.
 ICEBOX_WRITES_PER_TICK = 100
 
 ISSUE_ADD_LABEL = """
@@ -1169,15 +1171,21 @@ def icebox_plan(pool: list, cap: int, today: str, key, held=frozenset()) -> dict
     live = [i for i in ranked if ICEBOX_LABEL not in names(i)]
     free = [i for i in live if i["identifier"] in held]
     live = [i for i in live if i["identifier"] not in held]
-    pinned = [i for i in live if i["state"]["type"] != "backlog"]
-    backlog = [i for i in live if i["state"]["type"] == "backlog"]
+    # A LIVE TICKET WITH A DUE DATE IS DELIBERATE, NOT OVERFLOW (PR #1018 review
+    # round 2, major). Our own stamp is cleared on refill, so a date on a live
+    # ticket is a real deadline, and the morning brief reads it as owed. Parking
+    # would overwrite it, so such a ticket stays in view and takes a slot. An
+    # expired park (already `parked`, E2's own countdown) is not a deadline.
+    pinned = [i for i in live if i["state"]["type"] != "backlog"
+              or (due(i) and PARKED_LABEL not in names(i))]
+    backlog = [i for i in live if i not in pinned]
     room = max(0, cap - len(pinned))
     keep, over = backlog[:room], backlog[room:]
     park = [i for i in over if PARKED_LABEL not in names(i)]
     expire = [i for i in cold if due(i) and due(i) < today]
-    stamp = [i for i in cold if not due(i)]
     waiting = [i for i in cold if i not in expire]
     refill = waiting[:max(0, room - len(keep))]
+    stamp = [i for i in cold if not due(i) and i not in refill]
     view = sorted(free + pinned + keep + refill, key=key)
     return {"view": view, "park": park, "refill": refill, "expire": expire,
             "stamp": stamp, "cap": cap}
