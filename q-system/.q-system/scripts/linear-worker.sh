@@ -962,21 +962,54 @@ LAUNCH_REPO = os.environ.get("REPO_PROJECT", "").strip()
 # comparing one against the other misses every repo whose two names differ. The
 # union carries all three keys plus the path basename, which is the same set of
 # spellings REPO_PROJECT itself can take.
-KNOWN_REPOS = set()
+#
+# KEPT AS GROUPS FIRST, FLATTENED SECOND (ASK-4899 round 5, claude-reviewer
+# finding 1 -- major). The union above is correct for the question
+# named_repos() asks, which is only "is this word a repo name at all". It is
+# WRONG for the question mismatch() asks, which is "is the repo the DoR names
+# the one I am running in" -- because the union has already thrown away which
+# spellings belong to the SAME repo. Measured against the real registry: the
+# row this worker runs in is name=ktlyst, path=.../projects/product, so ktlyst
+# and product are two names for one repo, and a DoR scoped to product with
+# REPO_PROJECT=ktlyst was HELD. A correctly-scoped same-repo issue, refused.
+# That is the silent full stop on throughput the DoR blast radius names, and
+# it is strictly worse than the burn this check prevents.
+#
+# ALIAS_GROUPS keeps one set per repo so LAUNCH_ALIASES can be the set of
+# spellings that mean HERE. dor_target_repo.alias_groups does the same derivation
+# from the registry file; this path derives it from LOCAL_REPOS, which is already
+# parsed, so there is one shape and two readers of it rather than two shapes.
+ALIAS_GROUPS = []
 for _row in (local_repos or []):
     if not isinstance(_row, dict):
         continue
-    for _k in ("project", "name", "slug"):
+    _grp = set()
+    for _k in ("project", "name", "slug", "linear_project"):
         _v = _row.get(_k)
         if _v:
-            KNOWN_REPOS.add(str(_v).strip())
+            _grp.add(str(_v).strip())
     _p = _row.get("path")
     if _p:
-        KNOWN_REPOS.add(os.path.basename(str(_p).rstrip("/")))
-KNOWN_REPOS = {n for n in KNOWN_REPOS if n}
+        _grp.add(os.path.basename(str(_p).rstrip("/")))
+    _grp = {n for n in _grp if n}
+    if _grp:
+        ALIAS_GROUPS.append(_grp)
 _SKEL_PROJ = os.environ.get("SKELETON_PROJECT", "").strip()
 if _SKEL_PROJ:
-    KNOWN_REPOS.add(_SKEL_PROJ)
+    ALIAS_GROUPS.append({_SKEL_PROJ})
+
+KNOWN_REPOS = set()
+for _grp in ALIAS_GROUPS:
+    KNOWN_REPOS |= _grp
+
+# Every spelling of the ONE repo this worker runs in. Falls back to the single
+# name when no group claims it, which is the behaviour before this change and
+# the fail-open direction: an unregistered launch repo compares against itself.
+LAUNCH_ALIASES = {LAUNCH_REPO} if LAUNCH_REPO else set()
+for _grp in ALIAS_GROUPS:
+    if LAUNCH_REPO and LAUNCH_REPO in _grp:
+        LAUNCH_ALIASES = set(_grp)
+        break
 
 # EVERY HELD TICKET IS RECORDED WITH ITS REASON (claude-reviewer finding 3,
 # round 4). The refusal used to be structurally silent: ready() discarded the
@@ -1004,7 +1037,9 @@ def dor_targets_another_repo(d, ident=""):
         if here and here not in sys.path:
             sys.path.insert(0, here)
         import dor_target_repo
-        reason = dor_target_repo.mismatch(d, LAUNCH_REPO, KNOWN_REPOS) or ""
+        reason = dor_target_repo.mismatch(
+            d, LAUNCH_REPO, KNOWN_REPOS, launch_aliases=LAUNCH_ALIASES
+        ) or ""
     except Exception:
         return ""
     if reason and ident:
@@ -1034,10 +1069,6 @@ def ready(i):
     if is_fleet_alert(i):            return False   # ASK-839, see ALERT_MARKER
     if not in_this_repo(i):          return False
     d = i.get("description") or ""
-    # ASK-4899. Asked after the free label checks and BEFORE the state exit, so a
-    # cross-repo issue never reaches a worktree or a claim. Absence of a repo name
-    # in the Files section of the DoR is not a mismatch; see dor_target_repo.py.
-    if dor_targets_another_repo(d, i.get("identifier") or ""):  return False
     # ONE state exit, carrying its own marker, because terminal-states.json row
     # state-not-open counts exactly one site here. A started ticket passes only
     # when started_open releases it, asked after the free checks above. The
@@ -1046,6 +1077,21 @@ def ready(i):
     # module name here broke it (validate on PR #611, NameError). started_open
     # is reached only for a ticket outside the two queue states.
     if i["state"]["type"] not in ("backlog", "unstarted") and not started_open(i, d): return False
+    # ASK-4899. Asked AFTER the state exit, not before it (round 5,
+    # claude-reviewer finding 2). Before the state exit this held ALREADY-STARTED
+    # tickets too -- a ticket mid-rework, with a claim and an open PR, whose tree
+    # was cut rounds ago. Holding that one saves no dispatch, because the dispatch
+    # it would have saved is already spent; it only strands the rework, and the
+    # rework is the one thing that gets the PR green. ASK-4899 ITSELF is that
+    # shape: started, branch sana/ask-4899, three closed PRs, and the head never
+    # reworked. A guard built to stop the loop eating itself was holding the issue
+    # that proves the loop eats itself.
+    #
+    # Still before the worktree and before the claim, which is the DoR
+    # requirement: ready() is the picker, and nothing in it cuts a tree. The
+    # order inside ready() only decides WHICH tickets the check speaks about,
+    # and it should speak about the ones a dispatch has not yet been spent on.
+    if dor_targets_another_repo(d, i.get("identifier") or ""):  return False
     return "## Definition of Ready" in d or "Definition of Ready" in d
 
 # Everything the project filter is ABOUT to drop, counted before it drops it, so

@@ -59,6 +59,7 @@ HONEST BOUNDARY
 
 import argparse
 import json
+import os
 import re
 import sys
 
@@ -81,11 +82,31 @@ import sys
 # the Files section would run to end-of-body, boundary 2 would collapse, and a
 # sibling repo named in any later section would read as a scope declaration.
 # A dead check refuses nothing; a half-fixed one FALSE-refuses.
+# CASE-INSENSITIVE, BECAUSE THE SIBLING READERS OF THE SAME FIELD ARE
+# (ASK-4899 round 5, claude-reviewer finding 5). linear-route.py and
+# prd_split.py both read `**Files:**` case-insensitively, so a DoR written
+# `**files:**` is a field they honour and this module used to miss -- and a
+# missed heading returns "" from files_section(), which is indistinguishable
+# from "no Files section" and silently disables the check for that issue.
+# Silently, because fail-open is the contract (boundary 1): a disabled check
+# refuses nothing and logs nothing, so the burn comes back with no signal that
+# the guard was the thing that let it through.
+#
+# IGNORECASE DELIBERATELY APPLIES TO _SECTION_END TOO, not just the heading.
+# The `[A-Z]` there is what recognises a closing heading, so leaving that one
+# case-sensitive would let a lowercase `- **not doing:**` fail to close the
+# block: the Files section would run to end-of-body, boundary 2 would collapse,
+# and a sibling repo named in any later section would read as a scope
+# declaration. The two regexes have to agree on case for the same reason round
+# 4 found they had to agree on the bullet prefix -- half-fixing this pair
+# FALSE-refuses, which is worse than the dead check it replaces.
 _BULLET = r"(?:[-*+][ \t]+)?"
-_FILES_HEADING = re.compile(r"^[ \t]*" + _BULLET + r"\*\*Files:?\*\*", re.MULTILINE)
+_FILES_HEADING = re.compile(
+    r"^[ \t]*" + _BULLET + r"\*\*Files:?\*\*", re.MULTILINE | re.IGNORECASE
+)
 _SECTION_END = re.compile(
     r"^[ \t]*" + _BULLET + r"(?:\*\*[A-Z][^*]*:?\*\*|---[ \t]*$|##[ \t])",
-    re.MULTILINE,
+    re.MULTILINE | re.IGNORECASE,
 )
 
 
@@ -124,21 +145,44 @@ def named_repos(body, known_repos):
     return found
 
 
-def mismatch(body, launch_repo, known_repos):
+def mismatch(body, launch_repo, known_repos, launch_aliases=None):
     """None when the worker may proceed; a one-line reason when it must not.
 
     Proceeds (returns None) when the Files section names no known repo, or when
-    it names the repo the worker is running in. Refuses only when every repo it
-    names is a known repo and none of them is the launch repo.
+    it names the repo the worker is running in BY ANY OF THAT REPO'S SPELLINGS.
+    Refuses only when every repo it names is a known repo and none of them is
+    the launch repo.
 
-    The reason claims ONLY what was read: which repo names the Files section
-    carries. It does not claim anything about files on disk (boundary 4).
+    ONE REPO HAS SEVERAL REAL NAMES, AND THAT IS WHAT launch_aliases IS FOR
+    (ASK-4899 round 5, claude-reviewer finding 1 -- major). known_repos is a
+    FLAT union of every spelling of every repo: linear-worker.sh:965-979 adds
+    each row's `project`, `name` and `slug` AND the basename of its `path`.
+    launch_repo is only ONE of those spellings, whichever $REPO_PROJECT
+    happens to carry. So comparing `launch_repo in found` asks "did the DoR
+    pick the same spelling I did", not "is this my repo".
+
+    Measured against the real instance-registry.json: the row this worker runs
+    in has name `ktlyst` and path `.../projects/product`, so `ktlyst` and
+    `product` are two names for ONE repo. A DoR scoped to `product` with
+    $REPO_PROJECT=ktlyst was HELD -- a correctly-scoped, same-repo issue
+    refused before it could be claimed. That is the exact direction the DoR
+    calls unacceptable ("too strict and the fleet stops picking up ordinary
+    issues, which is a silent full stop on autonomous throughput"), and it is
+    worse than the burn this module exists to stop: the burn is one dispatch
+    on one issue, this is every issue whose DoR spells the repo the other way.
+
+    launch_aliases defaults to {launch_repo}, which is exactly today's
+    behaviour, so a caller that cannot compute the group is not broken by this
+    -- it is merely no better off. Callers that can should pass the group;
+    `aliases_for()` below is the one place that derives it.
     """
     if not launch_repo:
         # Nothing to compare against. Fail open (boundary 1).
         return None
+    here = {a for a in (launch_aliases or {launch_repo}) if a}
+    here.add(launch_repo)
     found = named_repos(body, known_repos)
-    if not found or launch_repo in found:
+    if not found or (found & here):
         return None
     targets = ", ".join(sorted(found))
     return (
@@ -149,31 +193,105 @@ def mismatch(body, launch_repo, known_repos):
     )
 
 
-def _known_from_registry(path, skeleton_project):
-    """Repo names from instance-registry.json plus the skeleton's own name.
+def _row_spellings(row):
+    """Every name one registry row answers to, as a set.
+
+    MEASURED, NOT ASSUMED (ASK-4899 round 5, claude-reviewer findings 4 and 6).
+    The real instance-registry.json rows carry exactly these keys:
+    dispatch, has_git, instance_q_dir, linear_project, name, note, path,
+    subtree_prefix, type. There is no `project` key and no `slug` key anywhere
+    in the file, so the previous reader's three-key loop landed `name` and
+    nothing else, and it never looked at `path` -- which is where the OTHER
+    real spelling lives. The ktlyst row is `{"name": "ktlyst", "path":
+    ".../projects/product"}`: the repo is called `product` on disk and
+    `ktlyst` in the registry, and only the basename of `path` knows that.
+
+    `project` and `slug` are still read, and are still dead against today's
+    file. They stay because the keys this reader accepts must be a SUPERSET of
+    the keys linear-worker.sh:965-979 accepts -- the picker's union and this
+    module's union have to describe the same fleet, or `--registry` and the
+    live path disagree about which repos exist (finding 4). Dropping them here
+    would re-open that split the moment a producer starts emitting one.
+    """
+    spellings = set()
+    if not isinstance(row, dict):
+        return spellings
+    for key in ("project", "name", "slug", "linear_project"):
+        if row.get(key):
+            spellings.add(str(row[key]).strip())
+    if row.get("path"):
+        spellings.add(os.path.basename(str(row["path"]).rstrip("/")))
+    return {s for s in spellings if s}
+
+
+def alias_groups(path, skeleton_project):
+    """One set of spellings per repo the registry knows. Groups, not a union.
+
+    The GROUPING is the part that matters and the part the flat union threw
+    away. `mismatch()` cannot tell `ktlyst` and `product` apart from
+    `ktlyst` and `kipi-system` unless something keeps the per-repo boundary,
+    and a flat set of 20 names does not.
+
+    THE SKELETON IS A SIBLING KEY, NOT AN INSTANCE ROW (finding 4). It lives
+    at top-level `skeleton`, so iterating `instances` alone misses the one repo
+    most cross-repo DoRs actually name. Measured: `{"path":
+    ".../kipi-system", "remote": "...", "linear_project": "kipi-system"}`.
 
     Tolerant by design: an unreadable or malformed registry yields whatever is
-    known (possibly just the skeleton), and the caller then sees "no signal" and
+    known (possibly just the skeleton), the caller then sees "no signal" and
     proceeds. A registry outage must not become a fleet-wide refusal.
     """
-    known = set()
+    groups = []
     if skeleton_project:
-        known.add(skeleton_project)
+        groups.append({skeleton_project})
     if not path:
-        return known
+        return groups
     try:
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
     except (OSError, ValueError):
-        return known
-    rows = data.get("instances") if isinstance(data, dict) else data
-    if not isinstance(rows, list):
-        return known
-    for row in rows:
-        if isinstance(row, dict):
-            for key in ("project", "name", "slug"):
-                if row.get(key):
-                    known.add(str(row[key]))
+        return groups
+    if isinstance(data, dict):
+        skeleton = _row_spellings(data.get("skeleton"))
+        if skeleton:
+            if groups and (groups[0] & skeleton):
+                groups[0] |= skeleton
+            else:
+                groups.append(skeleton)
+        rows = data.get("instances")
+    else:
+        rows = data
+    for row in rows if isinstance(rows, list) else []:
+        spellings = _row_spellings(row)
+        if spellings:
+            groups.append(spellings)
+    return groups
+
+
+def aliases_for(launch_repo, groups):
+    """Every spelling of the ONE repo that launch_repo names.
+
+    Falls back to {launch_repo} when no group claims it, which is today's
+    behaviour and the fail-open direction: an unknown launch repo compares
+    against itself only, exactly as before.
+    """
+    if not launch_repo:
+        return set()
+    for group in groups:
+        if launch_repo in group:
+            return set(group)
+    return {launch_repo}
+
+
+def _known_from_registry(path, skeleton_project):
+    """The flat union of every spelling of every known repo.
+
+    Kept as the shape `named_repos()` wants (it only asks "is this word a repo
+    name at all"). The grouped view is `alias_groups()`.
+    """
+    known = set()
+    for group in alias_groups(path, skeleton_project):
+        known |= group
     return known
 
 
@@ -200,9 +318,17 @@ def main(argv=None):
         return 0
 
     known = {n.strip() for n in args.known.split(",") if n.strip()}
-    known |= _known_from_registry(args.registry, args.skeleton_project)
+    groups = alias_groups(args.registry, args.skeleton_project)
+    for group in groups:
+        known |= group
 
-    reason = mismatch(body, args.launch_repo, known)
+    # The CLI resolves the launch repo's OWN group too, so `--registry` answers
+    # the same way the picker does. Before this, the CLI compared a single
+    # spelling against a flat union and so disagreed with its only caller on
+    # every repo whose registry name and directory name differ (finding 1).
+    reason = mismatch(
+        body, args.launch_repo, known, launch_aliases=aliases_for(args.launch_repo, groups)
+    )
     if reason:
         print(reason)
         return 1

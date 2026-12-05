@@ -411,11 +411,34 @@ fi
 # is the registry `name` or the checkout basename. Comparing one namespace with
 # the other misses a repo whose two names differ, so the union has to carry all
 # three keys.
-if grep -q 'for _k in ("project", "name", "slug")' "$WORKER"; then
+#
+# THE PATTERN IS A PREFIX, AND THE RECEIVING SET IS NOT NAMED (round 6). This
+# assertion used to grep the closed tuple `("project", "name", "slug")` and the
+# literal `KNOWN_REPOS.add`. Both are implementation shape, not behaviour, and
+# round 6 reds this test by changing the shape while strengthening the
+# behaviour: the keys are now unioned into a per-repo ALIAS_GROUPS entry and
+# KNOWN_REPOS is the flatten of those groups, because the grouping is what
+# `mismatch()` needs and the flat union had destroyed it. A test that pins a
+# literal blocks the fix it was written to protect, so it pins the tuple
+# MEMBERSHIP (open paren, no closer) and leaves the destination free. R6-5
+# proves the same union from the other side, through the engine, so the
+# behaviour has a non-grep witness too.
+if grep -q 'for _k in ("project", "name", "slug"' "$WORKER"; then
   ok "F2 KNOWN_REPOS unions project + name + slug (one namespace)"
 else
   bad "F2 KNOWN_REPOS unions project + name + slug (one namespace)" \
       "no union over the registry row keys"
+fi
+
+# The other half of the same namespace fix, which had no assertion at all: the
+# checkout basename. REPO_PROJECT can be the directory name, and for the ktlyst
+# row (name=ktlyst, path=.../projects/product) the basename is the ONLY place
+# the spelling `product` appears. Without this the union misses it.
+if grep -q 'os.path.basename(str(_p).rstrip("/"))' "$WORKER"; then
+  ok "F2 the union also carries the checkout basename of path"
+else
+  bad "F2 the union also carries the checkout basename of path" \
+      "basename(path) is not unioned, so one real spelling is unknown"
 fi
 
 # F3 -- the refusal discarded its reason: no count, no log line, no label. A held
@@ -482,6 +505,113 @@ if bash -n "$WORKER" 2>/dev/null; then
   ok "the worker still parses (bash -n)"
 else
   bad "the worker still parses (bash -n)" "bash -n failed"
+fi
+
+# --- round 6: one repo has several real names -------------------------------
+# claude-reviewer round 5, finding 1 (major), findings 4, 5 and 6 (minor).
+#
+# THE FIXTURE CARRIES THE MEASURED REGISTRY SHAPE, NOT AN INVENTED ONE. Round 5
+# finding 6 called out the previous fixture for inventing a `name` key "to prove
+# that half load-bearing". So this one was read off the real file first. The real
+# instance-registry.json rows carry: dispatch, has_git, instance_q_dir,
+# linear_project, name, note, path, subtree_prefix, type. No `project`, no
+# `slug`. The skeleton is a SIBLING top-level key, not a row in `instances`.
+cat > "$WORK/registry.json" <<'JSON'
+{
+  "skeleton": {
+    "path": "/Users/x/projects/kipi-system",
+    "remote": "https://github.com/assafkip/kipi-system.git",
+    "linear_project": "kipi-system"
+  },
+  "instances": [
+    {"name": "ktlyst", "path": "/Users/x/projects/ktlyst-saas/projects/product",
+     "linear_project": "product", "has_git": true},
+    {"name": "ASK_AI_consultant", "path": "/Users/x/projects/consulting",
+     "linear_project": "consulting", "has_git": true}
+  ]
+}
+JSON
+
+# A DoR scoped to the launch repo, spelled the OTHER real way. `same-repo.md`
+# names `product`, which is the basename of the ktlyst row path. A worker whose
+# REPO_PROJECT is `ktlyst` is running in THAT SAME REPO.
+reg_engine() {  # reg_engine <body-file> <launch-repo>
+  python3 "$ENGINE" --body-file "$1" --launch-repo "$2" \
+    --registry "$WORK/registry.json" --skeleton-project kipi-system 2>&1
+  return $?
+}
+
+if out="$(reg_engine "$WORK/same-repo.md" ktlyst)"; then
+  ok "R6-1 same repo named by its other real spelling is NOT held"
+else
+  bad "R6-1 same repo named by its other real spelling is NOT held" "$out"
+fi
+
+# NEGATIVE SELF-TEST, non-negotiable per the DoR. The alias group must not make
+# the check vacuous: a genuine cross-repo DoR is still held, in the same run.
+if reg_engine "$WORK/cross-repo.md" ktlyst >/dev/null; then
+  bad "R6-2 a genuine cross-repo DoR is STILL held" "it proceeded; the check is dead"
+else
+  ok "R6-2 a genuine cross-repo DoR is STILL held"
+fi
+
+# NEGATIVE SELF-TEST. Absence of a signal is not a mismatch (boundary 1).
+if reg_engine "$WORK/no-signal.md" ktlyst >/dev/null; then
+  ok "R6-3 a DoR with no Files section still proceeds"
+else
+  bad "R6-3 a DoR with no Files section still proceeds" "it was held"
+fi
+
+# NEGATIVE SELF-TEST. A sibling named in prose only is not a scope declaration.
+if reg_engine "$WORK/prose-mention.md" ktlyst >/dev/null; then
+  ok "R6-4 a repo named in prose only still proceeds"
+else
+  bad "R6-4 a repo named in prose only still proceeds" "it was held"
+fi
+
+# Finding 4: the module registry reader must know the repos the REAL registry
+# carries -- the skeleton row, and the path basenames. `product` is reachable
+# only through basename(path); `kipi-system` only through the skeleton sibling.
+READER="$(python3 - "$WORK/registry.json" "$REPO_SCRIPTS" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[2])
+import dor_target_repo as d
+known = d._known_from_registry(sys.argv[1], "")
+print("product" in known, "kipi-system" in known, "ktlyst" in known)
+PY
+)"
+if [ "$READER" = "True True True" ]; then
+  ok "R6-5 registry reader knows the skeleton row and the path basenames"
+else
+  bad "R6-5 registry reader knows the skeleton row and the path basenames" "got: $READER"
+fi
+
+# Finding 5: linear-route.py and prd_split.py read **Files:** case-insensitively.
+# A lowercase heading must not silently disable the check.
+sed 's/\*\*Files:\*\*/**files:**/' "$WORK/cross-repo.md" > "$WORK/lower-heading.md"
+if reg_engine "$WORK/lower-heading.md" ktlyst >/dev/null; then
+  bad "R6-6 a lowercase **files:** heading is still read" "it proceeded; heading missed"
+else
+  ok "R6-6 a lowercase **files:** heading is still read"
+fi
+
+# Finding 1, at the CALLER. The picker must hand the engine the alias group; a
+# worker that computes LAUNCH_ALIASES but never passes it is still broken.
+if grep -q 'launch_aliases=LAUNCH_ALIASES' "$WORKER"; then
+  ok "R6-7 the picker passes LAUNCH_ALIASES to mismatch()"
+else
+  bad "R6-7 the picker passes LAUNCH_ALIASES to mismatch()" "the call drops the group"
+fi
+
+# Finding 2. The DoR check is asked AFTER the state exit, so an already-started
+# ticket mid-rework is not held: its dispatch is already spent, and holding it
+# strands the rework that would turn the PR green.
+S_LN="$(grep -n 'not in ("backlog", "unstarted") and not started_open' "$WORKER" | head -1 | cut -d: -f1)"
+D_LN="$(grep -n 'if dor_targets_another_repo(d, i.get' "$WORKER" | head -1 | cut -d: -f1)"
+if [ -n "$S_LN" ] && [ -n "$D_LN" ] && [ "$D_LN" -gt "$S_LN" ]; then
+  ok "R6-8 the DoR check is asked after the state exit"
+else
+  bad "R6-8 the DoR check is asked after the state exit" "state=$S_LN dor=$D_LN"
 fi
 
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
