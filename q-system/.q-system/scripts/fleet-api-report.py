@@ -210,7 +210,8 @@ def founder_text(budget, credit, closed, closed_err, ready_total, per_project,
     field and the file to fix are in the log and in Sana's ticket.
     """
     lines = ["Fleet API credit, %s" % budget["day"]]
-    lines.append("spent today: $%.2f of $%.2f" % (budget["spent_usd"], budget["allowance_usd"]))
+    # No daily allowance since ASK-4761: the per-key credit lines below are the cap.
+    lines.append("spent today: $%.2f" % budget["spent_usd"])
     for slot in spend.SLOTS:
         if credit["per_key_usd"].get(slot) is None or slot in (credit.get("unconfirmed_keys") or []):
             lines.append("key %d: not in use yet. Sana is finishing its setup." % slot)
@@ -247,9 +248,8 @@ def build():
                      if e.get("kind") in STATE_CHANGE_KINDS]
 
     lines = ["FLEET API CREDIT, budget day %s" % budget["day"]]
-    lines.append("spent today: $%.2f of $%.2f (remaining $%.2f)"
-                 % (budget["spent_usd"], budget["allowance_usd"],
-                    budget["remaining_usd"]))
+    lines.append("spent today: $%.2f (no daily allowance, ASK-4761; credit left $%.2f)"
+                 % (budget["spent_usd"], budget.get("total_credit_left_usd") or 0.0))
     # One line per key, worded by the same function `credit` prints with. An
     # unknown credit says NOT USED and names the file to fix: the founder reads
     # this message, and a key the fleet silently skips is a key he thinks is

@@ -439,6 +439,18 @@ else
       "$(cat "$WORK/apifirst.through" 2>&1) $(cat "$WORK/apifirst-pages/dispatch.log" 2>/dev/null)"
 fi
 
+# --- 15: a green tick clears a budget page left from the allowance era -------
+# Review of #1014: with the budget branch gone, the 0:* arm is the only place a
+# stale api-budget marker clears; mutating that clear to a no-op went unseen.
+STALE="$WORK/stale-pages"; mkdir -p "$STALE"; : > "$STALE/paged-api-budget"
+GATE_PAGEDIR="$STALE" KIPI_FLEET_FAKE_KEY_1=k1 KIPI_FLEET_FAKE_KEY_2=k2 \
+  KIPI_FLEET_NOW="$NOW12" run_gate stale
+if through stale && ! marker "$STALE" api-budget; then
+  ok "case 15: a green probe clears a stale api-budget marker"
+else
+  bad "case 15: stale api-budget marker survived a green tick" "$(ls "$STALE")"
+fi
+
 echo
 echo "-------- $PASS passed, $FAIL failed --------"
 [ "$FAIL" = "0" ]
