@@ -88,8 +88,14 @@ CATEGORIES = {
     "needs-scope":      "real, but not actionable as written (no files, no check, or unclear outcome)",
     "batch":            "one of N near-identical siblings; work them as one change, not N",
     "not-planned":      "superseded, duplicate, already done, or not worth doing -- close it",
-    "founder-decision": "cannot be decided by an engineer: needs a call on priority, money, or risk",
+    "sana-decision":    "needs a call on priority, money, or risk; Sana decides it and records why",
 }
+
+# Founder, 2026-12-04, verbatim: "nohting is my call. they are all sana's - she
+# is the engineer". The pass of that day put 120 tickets in a founder bucket
+# that nobody works. No verdict names the founder; an old or model-invented
+# "founder-decision" is rewritten here, before the category check drops it.
+RETIRED_CATEGORIES = {"founder-decision": "sana-decision"}
 
 # Written into every comment this script posts. Re-running finds it and UPDATES
 # that comment instead of appending a second one. Without this, a nightly triage
@@ -106,7 +112,7 @@ DRAFTER = HERE / "linear-dor-drafter.py"
 ISSUES_Q = """query($t:ID!,$a:String){issues(filter:{team:{id:{eq:$t}}},first:250,after:$a){
   nodes{id identifier title description createdAt
         state{name type} project{name} labels{nodes{name}}
-        comments{nodes{id body}}}
+        comments{nodes{id body user{id}}}}
   pageInfo{hasNextPage endCursor}}}"""
 
 COMMENT_UPDATE = """mutation($id:String!,$input:CommentUpdateInput!){
@@ -298,9 +304,9 @@ RULES
   change would be one script plus N config lines, that is `batch`.
 - `not-planned` needs a concrete reason: superseded by X, duplicate of Y,
   already true on disk, or the target no longer exists. "Low value" alone is
-  not a reason -- that is `needs-scope` or `founder-decision`.
-- `founder-decision` is for priority, money, and risk calls ONLY. Scoping and
-  sequencing are engineering calls and belong to you.
+  not a reason -- that is `needs-scope` or `sana-decision`.
+- `sana-decision` is for priority, money, and risk calls. There is no founder
+  bucket: every call on this board belongs to Sana.
 - The STRUCTURAL FLAGS are facts computed from disk, and `enforce_flags()` in
   this script REWRITES your answer if it contradicts them: an issue flagged
   `no-Files-line` or `all-paths-outside-repo` cannot produce a diff, so a
@@ -417,6 +423,7 @@ def judge_batch(batch: list, timeout: int) -> tuple:
             v = json.loads(line)
         except json.JSONDecodeError:
             continue
+        v["category"] = RETIRED_CATEGORIES.get(v.get("category"), v.get("category"))
         # A verdict for an issue we did not ask about is a hallucinated id, not a
         # bonus. Drop it -- writing it would put a comment on the wrong permanent
         # object, and there is no delete.
@@ -449,9 +456,20 @@ def comment_body(v: dict) -> str:
             f"reads existing comments.</sub>")
 
 
-def existing_verdict_comment(issue: dict) -> str | None:
+def existing_verdict_comment(issue: dict, viewer_id: str | None = None) -> str | None:
+    """The verdict comment THIS key may edit, or None.
+
+    2026-12-04: the kipi-system --apply pass died after 4 writes on "Cannot modify
+    Comment": a marker comment written by another Linear user, and Linear lets
+    only the author edit. So a foreign marker is skipped here, by author, before
+    any write: the first pass posts this key's own verdict once, and every later
+    pass finds and updates that one, never appending a second.
+    """
     for c in issue["comments"]["nodes"]:
-        if MARKER in (c.get("body") or ""):
+        if MARKER not in (c.get("body") or ""):
+            continue
+        author = (c.get("user") or {}).get("id")
+        if viewer_id and author == viewer_id:
             return c["id"]
     return None
 
@@ -470,12 +488,22 @@ def closed_state_id(ls, team_id: str) -> str | None:
     return None
 
 
-def apply_one(ls, issue: dict, v: dict, close_id: str | None) -> str:
+def viewer_id_of(ls) -> str | None:
+    """This key's Linear user id. linear-sync.graphql takes (query, variables);
+    round 2 of #1013 caught a one-argument call that tracebacked every --apply."""
+    return ((ls.graphql("query{viewer{id}}", {}) or {}).get("viewer") or {}).get("id")
+
+
+def apply_one(ls, issue: dict, v: dict, close_id: str | None,
+              viewer_id: str | None = None) -> str:
     """Write the verdict. Returns a short outcome string for the report."""
     body = comment_body(v)
-    existing = existing_verdict_comment(issue)
+    existing = existing_verdict_comment(issue, viewer_id)
     if existing:
-        ls.graphql(COMMENT_UPDATE, {"id": existing, "input": {"body": body}})
+        res = ls.graphql(COMMENT_UPDATE, {"id": existing, "input": {"body": body}}) or {}
+        if not (res.get("commentUpdate") or {}).get("success"):
+            # A refused update must not read as written (review of #1013).
+            raise RuntimeError(f"commentUpdate on {existing} did not succeed: {res}")
         wrote = "comment-updated"
     else:
         ls.graphql(ls.COMMENT_CREATE, {"input": {"issueId": issue["id"], "body": body}})
@@ -554,6 +582,13 @@ def main() -> int:
 
     by_id = {i["identifier"]: i for i in issues}
     close_id = closed_state_id(ls, team_id) if args.apply else None
+    viewer_id = None
+    if args.apply:
+        viewer_id = viewer_id_of(ls)
+        if not viewer_id:
+            # Without it no marker can be proven ours, so every pass would append.
+            print("cannot read the Linear viewer id; refusing --apply", file=sys.stderr)
+            return 1
 
     counts = {}
     print(f"{'ISSUE':<10} {'CATEGORY':<17} WHY")
@@ -562,7 +597,7 @@ def main() -> int:
         counts[v["category"]] = counts.get(v["category"], 0) + 1
         line = f"{v['id']:<10} {v['category']:<17} {v['why'][:70]}"
         if args.apply:
-            line += "  [" + apply_one(ls, by_id[v["id"]], v, close_id) + "]"
+            line += "  [" + apply_one(ls, by_id[v["id"]], v, close_id, viewer_id) + "]"
         print(line)
 
     print("\nSUMMARY")
