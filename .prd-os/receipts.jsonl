@@ -294,3 +294,4 @@
 {"commit_sha": "6596dbf0284fcbdfd758aedf459b067c4debdf5f", "issue_id": "ASK-4386", "receipts": {"reviewed": "2026-11-14T14:13:01Z"}, "reviewed_at": "2026-11-14T14:13:01Z"}
 {"commit_sha": "29035d961906f52d84dd3803d39264ca46aea9f1", "issue_id": "ASK-4386", "receipts": {"reviewed": "2026-11-14T14:33:44Z"}, "reviewed_at": "2026-11-14T14:33:44Z"}
 {"commit_sha": "d11132c2ba7cc4d3df484fd42ae781b2afd8d973", "issue_id": "ASK-4616", "receipts": {"reviewed": "2026-11-27T10:38:30Z"}, "reviewed_at": "2026-11-27T10:38:30Z"}
+{"commit_sha": "ca3048c3989baba6b9462ca5ec74b186a8923903", "issue_id": "ASK-445", "receipts": {"reviewed": "2026-12-05T13:35:03Z"}, "reviewed_at": "2026-12-05T13:35:03Z"}
