@@ -1111,7 +1111,7 @@ if [ "${KIPI_FLEET_API_KEYS:-1}" != "0" ] && [ -f "$KEY_HELPER" ] && [ -f "$SPEN
   case "$BUDGET_RC" in
     3)
       if plan_billing_active; then
-        say "API BUDGET: PLAN BILLING OVERRIDE: today's allowance is spent for budget day $BUDGET_DAY ($BUDGET_LINE), so runs bill the PLAN, not the API credit, until $PB_UNTIL (file $PB_FILE); KIPI_FLEET_API_KEYS=0 for this tick's worker runs"
+        say "API BUDGET: PLAN BILLING OVERRIDE: today's API allowance is spent for budget day $BUDGET_DAY, so runs bill the PLAN, not the API credit, until $PB_UNTIL (file $PB_FILE); KIPI_FLEET_API_KEYS=0 for this tick's worker runs"
         export KIPI_FLEET_API_KEYS=0
         for k in api-keys-missing api-keys-paused api-helper-broken api-budget; do page_clear "$k"; done
       else
