@@ -894,3 +894,14 @@ def test_an_estimate_over_the_cap_but_under_the_slack_still_salvages(salv, monke
     monkeypatch.setattr(mod, "_git", loose)
     out = mod.run(salv.cfg, apply=True, now=LATER)
     assert out["removed"] == [os.path.realpath(wt)]
+
+
+def test_the_next_run_goes_back_to_storage_once_the_write_works(blocked):
+    # A TCC grant needs no config edit: every run probes again.
+    _dirty(blocked, "dirty")
+    mod.run(blocked.cfg, apply=True, now=LATER)
+    (blocked.dest / mod.PROBE_NAME).unlink()   # the grant: writes go through now
+    _dirty(blocked, "later")
+    mod.run(blocked.cfg, apply=True, now=LATER)
+    row = json.loads((blocked.dest / mod.SALVAGE_LOG).read_text())
+    assert row["target"] == "storage" and row["bundle"].startswith(str(blocked.dest))
