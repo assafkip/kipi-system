@@ -1109,6 +1109,141 @@ LABEL_CREATE = """mutation($input: IssueLabelCreateInput!){
   issueLabelCreate(input: $input) { success issueLabel { id name } }
 }"""
 
+# THE READY CAP (ASK-3950, NEW-6). 215 tickets were ready while the worker merges
+# about 2.4 a day: a queue that deep hides months of wait. The picker sees at most
+# READY_CAP (2.4 * 14 = 35, two weeks of merges); the overflow carries `icebox`
+# and the picker ignores it, and the top of the icebox returns as the ready set
+# drains. Order is the picker's own pick_order_key, handed in by the caller:
+# a second ordering here would drift from the one the worker works by.
+#
+# THE 30-DAY EXIT IS NOT BUILT HERE. chief E2 (ASK-3955, bots/triage) already
+# closes, reversibly, a Backlog ticket labelled `parked` whose review date
+# (dueDate) is past. An icebox ticket is stamped dueDate = today + 30; when that
+# date passes this pass swaps `icebox` for `parked` and E2 does the close. One
+# closer, one rule, no second set of exemptions to keep in step. The stamp
+# overwrites an earlier dueDate on purpose: E2 reads the same field as the park's
+# review date, so a stale one would close the ticket early.
+#
+# ONLY BACKLOG TICKETS ARE CAPPED. E2 closes Backlog only, so a Todo or started
+# ticket given `icebox` would sit there for ever. A ticket with its own due date
+# is never parked either (see icebox_plan). Those always stay in view and
+# take their slots first; the cap trims Backlog around them.
+#
+# NEVER RE-PARKED: a ticket already labelled `parked` (E2's countdown, including
+# an expired icebox) is left alone, so the handoff cannot loop back to icebox.
+ICEBOX_LABEL = "icebox"
+PARKED_LABEL = "parked"
+READY_CAP = 35
+ICEBOX_DAYS = 30
+# One tick's writes, counted in TICKETS: each is up to two mutations (a label and
+# a date), so a tick is at most 200 calls. 180 tickets are parked on the first
+# run; the VIEW is cut at the cap whether or not the labels have landed, so a
+# bounded write loop only slows the labelling, never the cap.
+ICEBOX_WRITES_PER_TICK = 100
+
+ISSUE_ADD_LABEL = """
+mutation($id: String!, $labelId: String!) {
+  issueAddLabel(id: $id, labelId: $labelId) { success }
+}
+"""
+ISSUE_SET_DUE = """
+mutation($id: String!, $input: IssueUpdateInput!) {
+  issueUpdate(id: $id, input: $input) { success }
+}
+"""
+
+
+def icebox_plan(pool: list, cap: int, today: str, key, held=frozenset()) -> dict:
+    """Decide the view and the label moves. Pure: no I/O, so a test can fail it.
+
+    `held` names tickets the issue loop will skip (capped, ladder-held, set aside).
+    They stay in view and take no slot, so a held ticket never starves a runnable
+    one outside the cap, and they are never parked.
+    """
+    def names(i):
+        return {l["name"] for l in i["labels"]["nodes"]}
+
+    def due(i):
+        return (i.get("dueDate") or "")[:10]
+
+    ranked = sorted(pool, key=key)
+    cold = [i for i in ranked if ICEBOX_LABEL in names(i)]
+    live = [i for i in ranked if ICEBOX_LABEL not in names(i)]
+    free = [i for i in live if i["identifier"] in held]
+    live = [i for i in live if i["identifier"] not in held]
+    # A LIVE TICKET WITH A DUE DATE IS DELIBERATE, NOT OVERFLOW (PR #1018 review
+    # round 2, major). Our own stamp is cleared on refill, so a date on a live
+    # ticket is a real deadline, and the morning brief reads it as owed. Parking
+    # would overwrite it, so such a ticket stays in view and takes a slot. An
+    # expired park (already `parked`, E2's own countdown) is not a deadline.
+    pinned = [i for i in live if i["state"]["type"] != "backlog"
+              or (due(i) and PARKED_LABEL not in names(i))]
+    backlog = [i for i in live if i not in pinned]
+    room = max(0, cap - len(pinned))
+    keep, over = backlog[:room], backlog[room:]
+    park = [i for i in over if PARKED_LABEL not in names(i)]
+    expire = [i for i in cold if due(i) and due(i) < today]
+    waiting = [i for i in cold if i not in expire]
+    refill = waiting[:max(0, room - len(keep))]
+    stamp = [i for i in cold if not due(i) and i not in refill]
+    view = sorted(free + pinned + keep + refill, key=key)
+    return {"view": view, "park": park, "refill": refill, "expire": expire,
+            "stamp": stamp, "cap": cap}
+
+
+def icebox_apply(plan: dict, today: str, team_id: str, limit: int = ICEBOX_WRITES_PER_TICK) -> dict:
+    """The single writer of `icebox`. Server-side add/remove, never a full-set
+    labelIds write: that overwrite drops a label another actor added between the
+    read and the write (see cmd_unblock). Failures are counted, never raised: a
+    refused write must not stop the picker."""
+    from datetime import date, timedelta
+    known = {n["name"]: n["id"] for n in
+             ((graphql(TEAM_LABELS, {"t": team_id}).get("team") or {})
+              .get("labels") or {}).get("nodes", [])}
+
+    def label_id(name):
+        if name not in known:
+            made = ((graphql(LABEL_CREATE, {"input": {"name": name, "teamId": team_id}}) or {})
+                    .get("issueLabelCreate") or {})
+            if not made.get("success"):
+                raise LinearAPIError(f"could not create label {name}")
+            known[name] = made["issueLabel"]["id"]
+        return known[name]
+
+    exit_date = (date.fromisoformat(today) + timedelta(days=ICEBOX_DAYS)).isoformat()
+    done = {"parked": 0, "refilled": 0, "expired": 0, "stamped": 0, "failed": 0}
+    budget = [limit]
+
+    def run(kind, issues, steps):
+        for i in issues:
+            if budget[0] <= 0:
+                return
+            budget[0] -= 1
+            try:
+                for query, variables in steps(i):
+                    r = graphql(query, variables) or {}
+                    if not next(iter(r.values()), {}).get("success"):
+                        raise LinearAPIError(f"{i['identifier']}: write refused: {r}")
+                done[kind] += 1
+            except Exception:
+                done["failed"] += 1
+
+    def add(i, name):
+        return (ISSUE_ADD_LABEL, {"id": i["id"], "labelId": label_id(name)})
+
+    def rem(i, name):
+        return (ISSUE_REMOVE_LABEL, {"id": i["id"], "labelId": label_id(name)})
+
+    def due(i, value):
+        return (ISSUE_SET_DUE, {"id": i["id"], "input": {"dueDate": value}})
+
+    # Expiry first: the ticket must leave icebox for E2 before anything else.
+    run("expired", plan["expire"], lambda i: [add(i, PARKED_LABEL), rem(i, ICEBOX_LABEL)])
+    run("refilled", plan["refill"], lambda i: [rem(i, ICEBOX_LABEL), due(i, None)])
+    run("parked", plan["park"], lambda i: [due(i, exit_date), add(i, ICEBOX_LABEL)])
+    run("stamped", plan["stamp"], lambda i: [due(i, exit_date)])
+    return done
+
 
 def cmd_label(args) -> int:
     """Add a label to an issue, without disturbing the labels already on it.

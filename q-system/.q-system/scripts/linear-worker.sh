@@ -318,6 +318,7 @@ APPLY=0
 ONLY_ISSUE=""
 TARGET_REPO_ARG=""
 RELEASE_ONLY=0
+ICEBOX_ONLY=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -326,6 +327,10 @@ while [ $# -gt 0 ]; do
     --issue) shift; ONLY_ISSUE="${1:-}" ;;
     --repo) shift; TARGET_REPO_ARG="${1:-}" ;;
     --release-only) RELEASE_ONLY=1 ;;
+    # Move the ready-cap labels and stop before any issue loop (ASK-3950). The
+    # dispatcher picks with a dry run and works through converge --issue, and
+    # neither writes the labels; this is the pass that does, spending no model call.
+    --icebox-only) ICEBOX_ONLY=1 ;;
     # Print the pick list and exit, before anything with a side effect. The
     # daily API-credit report's only source for "tickets left" (ASK-4311).
     --ready-json) READY_JSON=1 ;;
@@ -914,7 +919,8 @@ fi
 export WIP_OWN_RC WIP_OWN_PRS
 
 # --- pick ready issues ------------------------------------------------------
-PICKED="$(python3 - "$ONLY_ISSUE" "$STATE_DIR" <<'PY'
+_ICEBOX_WRITES=0; { [ "$APPLY" = "1" ] || [ "$ICEBOX_ONLY" = "1" ]; } && _ICEBOX_WRITES=1
+PICKED="$(KIPI_ICEBOX_APPLY="$_ICEBOX_WRITES" KIPI_MAX_ATTEMPTS="$MAX_ATTEMPTS" KIPI_ICEBOX_READ_ONLY="${READY_JSON:-0}" python3 - "$ONLY_ISSUE" "$STATE_DIR" <<'PY'
 import importlib.util, json, os, sys, pathlib
 from datetime import datetime, timezone
 here = pathlib.Path(os.environ["SCRIPT_DIR"])
@@ -1367,6 +1373,54 @@ def pick_order_key(i):
             i.get("createdAt") or "9999", i["identifier"])
 
 pool.sort(key=pick_order_key)
+# THE READY CAP (ASK-3950, NEW-6). The picker sees at most READY_CAP tickets, so a
+# queue of 215 is two weeks of work and not months. linear-sync.py owns the plan
+# and the label writes; this side only hands it the pick order and takes the view
+# back. The view is cut whether or not the labels land, and a dry run or the
+# read-only report never writes (--apply is what writes). An explicit --issue is
+# a driver override and bypasses the cap entirely, like the set-aside filter.
+icebox = {"park": [], "refill": [], "expire": [], "stamp": [], "waiting": 0, "applied": {}}
+# THE READ-ONLY REPORT SEES THE WHOLE QUEUE (PR #1018 round 2, major). The daily
+# tickets-left count reads this list through --ready-json, and a capped view would
+# report 35 where 215 are still to be done.
+if not only and os.environ.get("KIPI_ICEBOX_READ_ONLY") != "1" and not hasattr(ls, "icebox_plan"):
+    # A linear-sync.py without the plan is a stale copy or a test stub. The pick
+    # goes on uncapped and SAYS so (PR #1018 CI: two dispatch-reachability suites
+    # stub this module); a missing cap is never a silent success.
+    icebox["error"] = "linear-sync.py has no icebox_plan: the ready cap is not applied"
+elif not only and os.environ.get("KIPI_ICEBOX_READ_ONLY") != "1":
+    try:
+        _cap = int(os.environ.get("KIPI_READY_CAP") or ls.READY_CAP)
+    except ValueError:
+        _cap = ls.READY_CAP
+    # TICKETS THE LOOP WILL SKIP DO NOT TAKE A SLOT (PR #1018 codex P2). Capped at
+    # MAX_ATTEMPTS, held by cap-ladder.py, or set aside by the dispatcher: the issue
+    # loop passes over each, so counting them would leave a view of 35 that the run
+    # cannot work while ticket 36 waits outside it. They stay in view, uncounted.
+    try:
+        _led = json.load(open(os.path.join(state_dir, "linear-worker-attempts.json")))
+    except Exception:
+        _led = {}
+    try:
+        _max = int(os.environ.get("KIPI_MAX_ATTEMPTS") or 3)
+    except ValueError:
+        _max = 3
+    _held = set((os.environ.get("KIPI_PICK_EXCLUDE") or "").split())
+    for _k, _v in (_led.items() if isinstance(_led, dict) else []):
+        if isinstance(_v, dict) and (int(_v.get("count") or 0) >= _max or _v.get("ladder_hold") is True):
+            _held.add(_k)
+    _plan = ls.icebox_plan(pool, _cap, TODAY_LOCAL, pick_order_key, _held)
+    _cold = len([1 for i in pool if "icebox" in {l["name"] for l in i["labels"]["nodes"]}])
+    pool = _plan["view"]
+    icebox = {k: [i["identifier"] for i in _plan[k]] for k in ("park", "refill", "expire", "stamp")}
+    icebox["waiting"] = _cold
+    icebox["applied"] = {}
+    if (os.environ.get("KIPI_ICEBOX_APPLY") == "1" and os.environ.get("KIPI_ICEBOX_READ_ONLY") != "1"
+            and any(_plan[k] for k in ("park", "refill", "expire", "stamp"))):
+        try:
+            icebox["applied"] = ls.icebox_apply(_plan, TODAY_LOCAL, tid)
+        except Exception as exc:
+            icebox["applied"] = {"error": str(exc)[:200]}
 # SET ASIDE BY THE DISPATCHER FOR A DAY AFTER A BRANCH REFUSAL (ASK-3993). Its
 # branch_guard refused these because an open PR sits on a branch converge would
 # not commit into, and picking one again only repeats the refusal: on 2026-11-08
@@ -1700,6 +1754,7 @@ print(json.dumps({
     "blocked_capability_ids": [i["identifier"] for i in blocked_cap],
     "step0_already_built": len(step0_held),
     "step0_already_built_ids": [i["identifier"] for i in step0_held],
+    "icebox": icebox,
     "expired_parks": len(expired_parks),
     "expired_park_ids": [i["identifier"] for i in expired_parks][:10],
     # Does the derived repo identity name a project that EXISTS on the board?
@@ -2076,6 +2131,20 @@ if [ "${BLOCKED_CAP:-0}" != "0" ]; then
 fi
 EXPIRED_PARKS="$(printf '%s' "$PICKED" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("expired_parks",0))' 2>/dev/null)"
 EXPIRED_IDS="$(printf '%s' "$PICKED" | python3 -c 'import json,sys;print(" ".join(json.load(sys.stdin).get("expired_park_ids",[])))' 2>/dev/null)"
+ICEBOX_LINE="$(printf '%s' "$PICKED" | python3 -c 'import json,sys
+b = json.load(sys.stdin).get("icebox") or {}
+n = {k: len(b.get(k) or []) for k in ("park", "refill", "expire", "stamp")}
+if any(n.values()):
+    print("ready cap: %d to icebox, %d back from icebox, %d past 30 days handed to the park close, %d stamped (%d were already iceboxed and waiting); writes: %s" % (n["park"], n["refill"], n["expire"], n["stamp"], b.get("waiting", 0), b.get("applied") or "none (dry run)"))' 2>/dev/null)"
+[ -n "$ICEBOX_LINE" ] && say "worker: $ICEBOX_LINE"
+ICEBOX_ERR="$(printf '%s' "$PICKED" | python3 -c 'import json,sys;print((json.load(sys.stdin).get("icebox") or {}).get("error",""))' 2>/dev/null)"
+[ -n "$ICEBOX_ERR" ] && say "worker: WARNING $ICEBOX_ERR"
+# THE CAP LABELS ARE WRITTEN HERE AND NOWHERE IN THE ISSUE LOOP (ASK-3950). Stops
+# before any claim, branch or agent run, like --release-only above.
+if [ "$ICEBOX_ONLY" = "1" ]; then
+  say "icebox-only: the labels are moved; no issue is started"
+  exit 0
+fi
 # SAID ONLY WHEN THE OPEN-PR RAIL WAS ASKED (PR #649 round 1, minor). The heads
 # come from the WIP list, which is empty under --issue, with no GitHub slug, and
 # when gh failed. There the count would name tickets whose open PR keeps E2 off

@@ -1613,6 +1613,18 @@ PASS_REPOS="$(printf '%s\n' "$PICKS" | grep -c .)"
 WORK_OUT="$(KIPI_PICK_EXCLUDE="$BRANCH_EXCLUDE" bash ./kipi work $WORK_ARGS 2>&1)"
 WORK_RC=$?
 
+# THE READY CAP'S LABELS (ASK-3950, PR #1018 codex P1). The dry pick above names a
+# move ("worker: ready cap: ...") but writes nothing, and the work itself goes
+# through converge --issue, which bypasses the picker, so without this pass the
+# overflow is never labelled icebox and its 30-day review date never starts. It
+# starts no agent and spends no model call. A failure is logged and the cycle goes
+# on: the view is already cut, and the next tick retries.
+if printf '%s' "$WORK_OUT" | grep -q 'worker: ready cap: '; then
+  # shellcheck disable=SC2086  # $WORK_ARGS is spliced unquoted, as above
+  CAP_OUT="$(KIPI_PICK_EXCLUDE="$BRANCH_EXCLUDE" bash ./kipi work $WORK_ARGS --icebox-only 2>&1)"; CAP_RC=$?
+  say "ready-cap label pass (rc=$CAP_RC): $(printf '%s\n' "$CAP_OUT" | grep -E 'ready cap:|WARN' | tail -2 | tr '\n' ' ')"
+fi
+
 # An infra error (Linear down, auth expired) is environmental: it will not
 # self-heal on the next heartbeat, so say so once rather than fail silently
 # every 15 minutes forever. self-healing-retry.md rule 5.
