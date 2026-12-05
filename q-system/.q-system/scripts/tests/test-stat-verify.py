@@ -11,6 +11,7 @@ pytest dependency, no network.
 
 from __future__ import annotations
 
+import datetime as _dt
 import json
 import os
 import subprocess
@@ -252,24 +253,178 @@ def test_missing_registry_degrades_in_hook_mode(tmp_path: Path) -> None:
     )
 
 
-def test_bootstrap_escape_allows_missing_registry(tmp_path: Path) -> None:
-    """STAT_VERIFY_BOOTSTRAP=1 allows in-scope content to pass with no registry."""
+def test_bootstrap_variable_no_longer_changes_the_verdict(tmp_path: Path) -> None:
+    """STAT_VERIFY_BOOTSTRAP is dead and nothing may claim it is a hatch.
+
+    This replaces test_bootstrap_escape_allows_missing_registry, which could
+    not fail (PR #940 review, minor): that test set the variable to "1" and
+    asserted exit 0, but hook mode degrades unconditionally now, so it passed
+    with the variable unset, "0", or anything else, while decisions.md counted
+    it in the pin. The falsifiable claim is that the variable is INERT -- same
+    rc, same stderr, set or unset -- and that no message names it.
+    """
     bus = tmp_path / ".q-system" / "agent-pipeline" / "bus" / "2026-05-21"
     bus.mkdir(parents=True)
     target = bus / "tl-content.json"
     target.write_text(json.dumps({"x_thread": ["42 handoffs"]}))
-    payload = {
-        "tool_name": "Write",
-        "tool_input": {"file_path": str(target)},
-    }
-    rc, _, err = run_hook(
-        payload,
-        extra_env={
-            "STAT_VERIFY_BOOTSTRAP": "1",
-            "STAT_REGISTRY_PATH": str(tmp_path / "nope-registry.json"),
-        },
+    payload = {"tool_name": "Write", "tool_input": {"file_path": str(target)}}
+    nope = str(tmp_path / "nope-registry.json")
+
+    on = run_hook(payload, extra_env={"STAT_VERIFY_BOOTSTRAP": "1",
+                                      "STAT_REGISTRY_PATH": nope})
+    off = run_hook(payload, extra_env={"STAT_VERIFY_BOOTSTRAP": "",
+                                       "STAT_REGISTRY_PATH": nope})
+    assert on == off, (
+        "STAT_VERIFY_BOOTSTRAP still changes the verdict, so either the hatch "
+        f"is back or the degrade is conditional. on={on!r} off={off!r}")
+    assert on[0] == 0, f"expected the unconditional degrade; got {on[0]}"
+
+    # CLI mode too: it exits 2, and must not tell the reader to set a dead var.
+    proc = subprocess.run(
+        ["python3", str(SCRIPT), str(target)], capture_output=True, text=True,
+        env={**os.environ, "STAT_REGISTRY_PATH": nope},
     )
-    assert rc == 0, f"bootstrap mode should pass; got {rc}; stderr={err}"
+    assert proc.returncode == 2, proc.returncode
+    assert "STAT_VERIFY_BOOTSTRAP" not in proc.stderr, (
+        "the CLI still instructs a variable whose implementation is gone: "
+        f"{proc.stderr!r}")
+
+
+# --- a registry that exists but cannot verify (PR #940 review, both majors) ---
+# Each of these used to reach the lint with an empty approved set and refuse
+# EVERY numeric in every in-scope write, which is strictly worse than the
+# missing-registry case that degrades. The malformed one was not even a
+# refusal: it was an unhandled JSONDecodeError at exit 1.
+
+UNUSABLE_REGISTRIES = {
+    "empty-stub": "{}",
+    "empty-stats": '{"version": 1, "stats": []}',
+    "stats-not-a-list": '{"version": 1, "stats": {"siem": {}}}',
+    "entries-without-numerics": '{"version": 1, "stats": [{"id": "siem"}]}',
+    "malformed-json": '{"version": 1, "stats": [',
+}
+
+
+def _unusable_case(tmp_path: Path, name: str) -> tuple[Path, str]:
+    bus = tmp_path / ".q-system" / "agent-pipeline" / "bus" / "2026-05-21"
+    bus.mkdir(parents=True)
+    target = bus / "tl-content.json"
+    # A numeric that no registry approves: the refusal this would have been.
+    target.write_text(json.dumps({"x_thread": ["76% of ATT&CK coverage"]}))
+    registry = tmp_path / "canonical-reg.json"
+    registry.write_text(UNUSABLE_REGISTRIES[name])
+    return target, str(registry)
+
+
+def test_unusable_registry_degrades_in_hook_mode(tmp_path: Path) -> None:
+    for name in UNUSABLE_REGISTRIES:
+        case_dir = tmp_path / name
+        case_dir.mkdir()
+        target, registry = _unusable_case(case_dir, name)
+        payload = {"tool_name": "Write", "tool_input": {"file_path": str(target)}}
+        rc, _, err = run_hook(payload, extra_env={"STAT_REGISTRY_PATH": registry})
+        assert rc == 0, (
+            f"{name}: a registry that cannot verify must degrade like absence, "
+            f"not refuse (or traceback); got rc={rc} stderr={err!r}")
+        assert "not verified" in err.lower(), (
+            f"{name}: the degrade must SAY it did not verify, or silence reads "
+            f"as a pass; got {err!r}")
+        assert "Traceback" not in err, f"{name}: crashed instead of degrading: {err!r}"
+
+
+def test_unusable_registry_names_which_fault_in_cli_mode(tmp_path: Path) -> None:
+    """Negative control for the test above: a degrade that said nothing, or
+    said the same thing for every fault, would pass it. CLI mode is a
+    deliberate request to verify, so it exits 2 and the reason distinguishes
+    "no approved numerics" from "not valid JSON" -- different curator fixes.
+    """
+    reasons = {}
+    for name in UNUSABLE_REGISTRIES:
+        case_dir = tmp_path / name
+        case_dir.mkdir()
+        target, registry = _unusable_case(case_dir, name)
+        proc = subprocess.run(
+            ["python3", str(SCRIPT), str(target)], capture_output=True, text=True,
+            env={**os.environ, "STAT_REGISTRY_PATH": registry},
+        )
+        assert proc.returncode == 2, (
+            f"{name}: CLI must exit 2 on an unusable registry; got "
+            f"{proc.returncode}; stderr={proc.stderr!r}")
+        assert "Traceback" not in proc.stderr, f"{name}: {proc.stderr!r}"
+        reasons[name] = proc.stderr
+    assert "not valid JSON" in reasons["malformed-json"], reasons["malformed-json"]
+    assert "no approved numerics" in reasons["entries-without-numerics"], \
+        reasons["entries-without-numerics"]
+    assert "no `stats` list" in reasons["empty-stub"], reasons["empty-stub"]
+
+
+def test_a_usable_registry_still_refuses(tmp_path: Path) -> None:
+    """The control for the whole degrade family: if the guard above were too
+    wide, every registry would read as unusable and the gate would verify
+    nothing while reporting success. One real registry, one bad numeric, rc=2.
+    """
+    bus = make_instance(tmp_path)
+    target = bus / "tl-content.json"
+    target.write_text(json.dumps({"x_thread": ["76% of ATT&CK coverage"]}))
+    rc, _, err = run_hook({"tool_name": "Write",
+                           "tool_input": {"file_path": str(target)}})
+    assert rc == 2, f"a usable registry must still refuse a bad stat; got {rc} {err!r}"
+
+
+def test_marketing_assets_are_in_scope(tmp_path: Path) -> None:
+    """marketing/assets/ holds published-outward numbers (stats-sheet,
+    proof-points, written by /q-market-assets), so it is gated -- while
+    marketing/templates/ stays out. PR #940 dropped all of marketing/, which
+    over-corrected past the measured false positives (all four were under
+    templates/).
+    """
+    make_instance(tmp_path)
+    assets = tmp_path / "marketing" / "assets"
+    assets.mkdir(parents=True)
+    sheet = assets / "stats-sheet.md"
+    sheet.write_text("SIEMs are missing 76% of ATT&CK coverage.\n")
+    rc, _, err = run_hook({"tool_name": "Write",
+                           "tool_input": {"file_path": str(sheet)}})
+    assert rc == 2, (
+        f"marketing/assets must be gated; got rc={rc} stderr={err!r}")
+
+
+def test_concurrent_refusals_all_reach_the_audit_log(tmp_path: Path) -> None:
+    """6 parallel refusals in one bus dir recorded 3 before the flock (PR #940
+    review, minor): each process read the list before any of them wrote it.
+    """
+    make_instance(tmp_path)
+    # append_block_log writes into bus/<TODAY>/ and returns early if that dir
+    # does not exist, so the fixture has to be today's, not the 2026-05-21 one
+    # the other cases use.
+    bus = (tmp_path / ".q-system" / "agent-pipeline" / "bus"
+           / _dt.date.today().isoformat())
+    bus.mkdir(parents=True)
+    targets = []
+    for i in range(6):
+        t = bus / f"tl-content-post-{i}.json"
+        t.write_text(json.dumps({"x_thread": [f"{70 + i}% of ATT&CK coverage"]}))
+        targets.append(t)
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    procs = [
+        subprocess.Popen(
+            ["python3", str(SCRIPT)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True, env=env,
+        )
+        for _ in targets
+    ]
+    for proc, target in zip(procs, targets):
+        proc.stdin.write(json.dumps(
+            {"tool_name": "Write", "tool_input": {"file_path": str(target)}}))
+        proc.stdin.close()
+    rcs = [p.wait(timeout=60) for p in procs]
+    assert rcs == [2] * 6, f"expected 6 refusals, got {rcs}"
+    log = bus / "stat-verify-blocks.json"
+    entries = json.loads(log.read_text())
+    logged = {e["file_path"] for e in entries}
+    assert logged == {str(t) for t in targets}, (
+        f"audit entries lost under concurrency: {len(logged)} of 6 recorded; "
+        f"missing {sorted({str(t) for t in targets} - logged)}")
 
 
 def test_cli_missing_registry_exits_two_not_one(tmp_path: Path) -> None:
@@ -443,7 +598,12 @@ TESTS = [
     test_in_scope_bus_content_with_bad_stat_blocks,
     test_missing_registry_degrades_in_hook_mode,
     test_marketing_templates_are_out_of_scope,
-    test_bootstrap_escape_allows_missing_registry,
+    test_marketing_assets_are_in_scope,
+    test_bootstrap_variable_no_longer_changes_the_verdict,
+    test_unusable_registry_degrades_in_hook_mode,
+    test_unusable_registry_names_which_fault_in_cli_mode,
+    test_a_usable_registry_still_refuses,
+    test_concurrent_refusals_all_reach_the_audit_log,
     test_in_scope_bus_content_with_canonical_stat_passes,
     test_unvalidated_tag_allows_unknown_stat,
     test_skip_marker_bypasses_entire_file,

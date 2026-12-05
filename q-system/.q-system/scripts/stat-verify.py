@@ -43,6 +43,7 @@ Opt-outs:
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
@@ -61,18 +62,25 @@ IN_SCOPE_PATTERNS = [
     re.compile(r"output/.*-post-.*\.md$"),
     re.compile(r"output/.*-draft-.*\.md$"),
     re.compile(r"output/(linkedin|medium|substack)-.*\.md$"),
+    re.compile(r"marketing/assets/.*\.md$"),
 ]
 
-# Why marketing/ is NOT in that list (ASK-339, measured 2026-11-29):
-# `marketing/.*\.md$` used to be. Run against this repo's own 27 in-scope
-# markdown files it produced 4 of the 6 refusals, and all four were false
-# positives -- "7-10 days" (a follow-up cadence in templates/cold-outreach.md),
-# "2-3x" (a posting cadence), "2 weeks" (a PRD observation window), "7+ days"
-# (a loop age in a schema doc). marketing/ holds templates, guardrails and
-# themes: authoring INSTRUCTION, read by a writer, never published. The
-# 2026-05-21 scar was a published tweet, and the output/ patterns above already
-# cover every published surface. Gating the instructions instead of the output
-# is what made this engine unshippable for four months.
+# Why only marketing/ASSETS and not all of marketing/ (ASK-339, measured
+# 2026-11-29, narrowed again on PR #940 review):
+# `marketing/.*\.md$` used to be in that list. Run against this repo's own 27
+# in-scope markdown files it produced 4 of the 6 refusals, and all four were
+# false positives -- "7-10 days" (a follow-up cadence in
+# templates/cold-outreach.md), "2-3x" (a posting cadence), "2 weeks" (a PRD
+# observation window), "7+ days" (a loop age in a schema doc). Every one of
+# those four was under marketing/TEMPLATES, which holds authoring INSTRUCTION
+# read by a writer and never published.
+#
+# Dropping the whole subtree over-corrected. marketing/assets/ is the opposite
+# kind of file: ARCHITECTURE.md calls it reusable marketing content, and
+# /q-market-assets writes a stats-sheet and proof-points into it -- numbers
+# meant to be quoted outward, which is the 2026-05-21 defect class exactly.
+# None of the measured false positives came from it. So assets are in scope and
+# templates, guardrails and themes stay out.
 
 # Bus files that are either pipeline metadata OR ingestion (scraped third-party
 # content). Either way, they are NOT founder-authored content and must not be
@@ -274,6 +282,54 @@ def load_registry(path: Path) -> dict:
         return json.load(f)
 
 
+def load_usable_registry(path: Path) -> tuple[dict | None, str | None]:
+    """Load the registry and say whether it can actually verify anything.
+
+    Returns (registry, None) when usable, or (None, reason) when it is not.
+
+    Scar (ASK-339, PR #940 review, both majors): a MISSING registry degraded,
+    but a registry that was PRESENT and yielded nothing did not. Three states
+    reached the lint with an empty approved set and refused every numeric in
+    every in-scope write:
+
+      - a hand-written `{}` or `{"stats": []}` stub, the obvious first step for
+        a curator, and the only route in: `kipi update` excludes `canonical/`
+        and `stat-registry-extract.py --audit-all` reports drift rather than
+        drafting a file, so hand-editing is how a registry comes to exist;
+      - a shape mismatch (`stats` a dict, or entries without
+        `approved_numerics`), which the same hand-editing produces;
+      - malformed JSON, which was not even a refusal -- it was an unhandled
+        JSONDecodeError, exit 1, on every in-scope edit.
+
+    A registry that cannot verify is the same condition as no registry: there
+    is nothing for a claim to contradict. So all three degrade the way absence
+    does, and the reason names which one it was, because "no approved numerics"
+    and "not valid JSON" need different fixes from the curator.
+    """
+    try:
+        registry = load_registry(path)
+    except json.JSONDecodeError as e:
+        return None, f"{path} is not valid JSON ({e})"
+    except OSError as e:
+        return None, f"{path} could not be read ({e})"
+
+    if not isinstance(registry, dict):
+        return None, f"{path} is a {type(registry).__name__}, not a JSON object"
+
+    stats = registry.get("stats")
+    if not isinstance(stats, list) or not stats:
+        return None, f"{path} has no `stats` list"
+
+    approved, phrasings = build_lookup_indexes(registry)
+    if not approved and not phrasings:
+        return None, (
+            f"{path} yields no approved numerics and no canonical phrasings "
+            f"({len(stats)} stat entr{'y' if len(stats) == 1 else 'ies'}; each "
+            "needs `approved_numerics` and/or `canonical_phrasings`)"
+        )
+    return registry, None
+
+
 def build_lookup_indexes(registry: dict) -> tuple[set[str], list[tuple[str, str]]]:
     """
     Build two structures:
@@ -282,13 +338,29 @@ def build_lookup_indexes(registry: dict) -> tuple[set[str], list[tuple[str, str]
       - phrasings: a list of (lowercased phrase, stat id) tuples for
         substring-based phrasing checks.
     """
+    # Tolerant of a hand-edited registry, which is the only kind there is:
+    # `kipi update` excludes canonical/ and the extractor does not draft one,
+    # so every field here may be absent or the wrong type. A malformed entry
+    # contributes nothing instead of raising -- load_usable_registry() then
+    # sees an empty index and degrades, which is a readable note rather than a
+    # traceback on every in-scope edit (ASK-339, PR #940 review).
     approved: set[str] = set()
     phrasings: list[tuple[str, str]] = []
-    for stat in registry.get("stats", []):
-        for n in stat.get("approved_numerics", []):
-            approved.add(n.strip())
-        for p in stat.get("canonical_phrasings", []):
-            phrasings.append((p.lower().strip(), stat["id"]))
+    stats = registry.get("stats")
+    for stat in stats if isinstance(stats, list) else []:
+        if not isinstance(stat, dict):
+            continue
+        numerics = stat.get("approved_numerics")
+        for n in numerics if isinstance(numerics, list) else []:
+            if isinstance(n, str) and n.strip():
+                approved.add(n.strip())
+        stat_id = stat.get("id")
+        if not isinstance(stat_id, str):
+            continue
+        canonical = stat.get("canonical_phrasings")
+        for p in canonical if isinstance(canonical, list) else []:
+            if isinstance(p, str) and p.strip():
+                phrasings.append((p.lower().strip(), stat_id))
     return approved, phrasings
 
 
@@ -588,17 +660,37 @@ def append_block_log(file_path: str, violations: list[dict]) -> None:
         "file_path": file_path,
         "violations": violations,
     }
+    # The read-modify-write is held under an exclusive flock on the log file
+    # itself. Measured (ASK-339, PR #940 review): 6 parallel refusals in one
+    # bus dir recorded 3, because each process read the list before any of them
+    # wrote it and the last writer won. A hook on Edit|Write|MultiEdit is
+    # exactly the thing that runs several at once, so the lost entries were the
+    # audit trail of a real refusal burst.
+    #
+    # flock is advisory and per-open-file-description, so the SAME handle is
+    # used to read and to write, and the file is opened "a+" (create, keep
+    # bytes) rather than "w" -- "w" truncates before the lock is taken.
     try:
-        existing: list = []
-        if log_path.exists():
+        with log_path.open("a+") as fh:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
             try:
-                existing = json.loads(log_path.read_text())
-                if not isinstance(existing, list):
-                    existing = []
-            except json.JSONDecodeError:
-                existing = []
-        existing.append(entry)
-        log_path.write_text(json.dumps(existing, indent=2))
+                fh.seek(0)
+                raw = fh.read()
+                existing: list = []
+                if raw.strip():
+                    try:
+                        existing = json.loads(raw)
+                        if not isinstance(existing, list):
+                            existing = []
+                    except json.JSONDecodeError:
+                        existing = []
+                existing.append(entry)
+                fh.seek(0)
+                fh.truncate()
+                fh.write(json.dumps(existing, indent=2))
+                fh.flush()
+            finally:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
     except OSError as e:
         print(
             f"stat-verify: warning, audit log write failed ({e}); violation "
@@ -659,7 +751,18 @@ def hook_mode() -> None:
         )
         sys.exit(0)
 
-    registry = load_registry(registry_path)
+    registry, unusable = load_usable_registry(registry_path)
+    if unusable is not None:
+        # Same condition as absence: nothing to contradict. See
+        # load_usable_registry() for why a present-but-empty registry used to
+        # refuse every numeric instead of degrading.
+        print(
+            f"stat-verify: {unusable} — {file_path} not verified. Fix the "
+            "registry to turn verification on for this instance.",
+            file=sys.stderr,
+        )
+        sys.exit(0)
+
     violations = lint_file(fp, registry)
     if not violations:
         sys.exit(0)
@@ -680,15 +783,26 @@ def cli_mode(file_path: str) -> None:
         # Align with hook mode: missing registry is a fail-closed condition
         # (exit 2), not a generic error (exit 1). Acceptance criterion is
         # "verifier exits 2 when no canonical/stat-registry.json is found".
+        # No STAT_VERIFY_BOOTSTRAP hatch is named here any more: its only
+        # implementation was deleted when hook mode became an unconditional
+        # degrade, so the old message told the reader to set a variable that
+        # changed nothing (ASK-339, PR #940 review).
         print(
             "stat-verify: no canonical/stat-registry.json found for "
-            f"{file_path}. Create the registry or set STAT_VERIFY_BOOTSTRAP=1 "
-            "for one-time bootstrap.",
+            f"{file_path}. Create the registry to verify this file; the "
+            "PostToolUse hook degrades to a notice until one exists.",
             file=sys.stderr,
         )
         sys.exit(2)
 
-    registry = load_registry(registry_path)
+    registry, unusable = load_usable_registry(registry_path)
+    if unusable is not None:
+        # CLI mode is a deliberate request to verify, so an unusable registry
+        # is answered with 2 and the reason, never with silence.
+        print(f"stat-verify: {unusable}; cannot verify {file_path}",
+              file=sys.stderr)
+        sys.exit(2)
+
     violations = lint_file(fp, registry)
     if not violations:
         print(f"stat-verify: clean ({file_path})")
