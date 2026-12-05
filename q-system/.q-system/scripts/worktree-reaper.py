@@ -42,7 +42,9 @@ bundle is verified, the tree is re-read unchanged, and only then is it removed
 with --force. Anything that fails along the way keeps the tree. See salvage().
 When salvage_dir fails a 15s write probe (TCC under launchd, ASK-6433) or is not
 mounted, bundles go to `salvage_fallback_dir` on the internal disk, capped in
-total at `salvage_fallback_max_mb`; past the cap the tree is kept.
+total at `salvage_fallback_max_mb`; past the cap the tree is kept. The probe
+writes and removes one file even in a dry run, so the dry run reports the
+same target --apply would use.
 
 Dry run by default. `--apply` removes. The daily job (com.kipi.worktree-reaper)
 runs with --apply. After the pass, free space under `alarm_below_gb` files one
@@ -616,13 +618,17 @@ def _storage_target(cfg: dict, wt: str) -> tuple[str | None, str]:
 
 
 def _dir_mb(path: str) -> float:
+    """MB of files in path. A missing folder is 0. A folder that cannot be read
+    is infinite, so the fallback cap fails closed (PR #997 round 1)."""
     total = 0
     try:
         for e in os.scandir(path):
             if e.is_file(follow_symlinks=False):
                 total += e.stat(follow_symlinks=False).st_size
+    except FileNotFoundError:
+        return 0.0
     except OSError:
-        pass
+        return float("inf")
     return total / 1e6
 
 
@@ -743,19 +749,25 @@ def salvage(wt: str, cfg: dict, stamp: str) -> tuple[dict | None, str]:
     # same try for the same reason (sp-77fbccb9: its timeout left an orphan ref).
     try:
         est = _git(wt, "rev-list", "--objects", "--disk-usage", commit, "--not", "--remotes")
-        if (est.returncode == 0 and est.stdout.strip().isdigit()
-                and int(est.stdout) > cap * 1e6 * ESTIMATE_SLACK):
+        # The slack is for Storage only. The fallback is the disk this job
+        # protects, so there the estimate must fit the room left under its cap;
+        # an overstated estimate keeps a tree, never writes 5 GB (PR #997 round 1).
+        fb = dest == _fallback(cfg)
+        limit = (max(0.0, cfg.get("salvage_fallback_max_mb", 500) - _dir_mb(dest)) * 1e6
+                 if fb else cap * 1e6 * ESTIMATE_SLACK)
+        if est.returncode == 0 and est.stdout.strip().isdigit() and int(est.stdout) > limit:
             _drop(wt, ref, commit, None)
-            return None, (f"unpushed history is {int(est.stdout) / 1e6:.0f} MB, over "
-                          f"{ESTIMATE_SLACK}x salvage_max_mb {cap}")
-        if dest == _fallback(cfg):
+            return None, (f"unpushed history is {int(est.stdout) / 1e6:.0f} MB, over the "
+                          f"{limit / 1e6:.0f} MB this {'fallback' if fb else 'salvage'} allows")
+        if fb:
             os.makedirs(dest, exist_ok=True)
         made = _git(wt, "bundle", "create", bundle, ref, "--not", "--remotes", timeout=600)
         checked = made if made.returncode != 0 else _git(wt, "bundle", "verify", bundle,
                                                          timeout=600)
-    except subprocess.TimeoutExpired:
+    except (subprocess.TimeoutExpired, OSError) as exc:   # OSError: PR #997 round 1
         _drop(wt, ref, commit, bundle)
-        return None, "size estimate, bundle create or verify timed out"
+        what = "timed out" if isinstance(exc, subprocess.TimeoutExpired) else f"failed ({exc})"
+        return None, f"size estimate, bundle create or verify {what}"
     if checked.returncode != 0:
         _drop(wt, ref, commit, bundle)
         err = (checked.stderr or checked.stdout or "").strip().splitlines()
