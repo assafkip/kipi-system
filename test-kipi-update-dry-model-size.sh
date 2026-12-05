@@ -108,6 +108,28 @@ grow_run() {
   pass "a file that grew past 1 MB after the listing still reaches the model" ||
   fail "a file that grew past 1 MB after the listing was dropped from the model"
 
+# A non-ASCII name under a UTF-8 locale (live scar 2026-11-29: openrsync
+# half-escapes the bytes, awk died at record 111,617 and no model was built).
+# Prints "<cloned-line> | same" or a failure word.
+utf8_run() {
+  local script="$1" dir="$2"
+  mkdir -p "$dir/src/Aşi" "$dir/scratch/instance"
+  echo small > "$dir/src/Aşi/s.txt"
+  head -c 2000000 /dev/urandom > "$dir/src/Aşi/big.bin"
+  LC_ALL=en_US.UTF-8 /bin/bash -c '
+    eval "$(cat "$1")"
+    MODEL_EXCLUDES=(--exclude=.git)
+    model_plan_copy "$2/src" "$2/scratch" 2>/dev/null || { echo PLAN_FAILED; exit 0; }
+    line="$(model_copy_tree "$2/src" "$2/scratch/instance" "$2/scratch/large-files" 2>/dev/null)" || { echo COPY_FAILED; exit 0; }
+    cmp -s "$2/src/Aşi/big.bin" "$2/scratch/instance/Aşi/big.bin" && echo "$line | same" || echo "$line | dropped"
+  ' _ <(extract_helpers "$script") "$dir"
+}
+U="$(utf8_run "$REAL/kipi-update.sh" "$T/n0")"
+case "$U" in
+  *"cloned 1 of 1 file"*"| same") pass "a non-ASCII path under a UTF-8 locale is planned and cloned" ;;
+  *) fail "a non-ASCII path under a UTF-8 locale broke the model: $U" ;;
+esac
+
 echo ""
 echo "=== integration: full --dry-run on a fixture fleet ==="
 build_fleet() {
@@ -147,7 +169,7 @@ if ! grep -q -- "--- fake (subtree) ---" "$LOG"; then
 fi
 LINE="$(grep "dry-run model: byte-copied" "$LOG" | head -1)"
 RUN_COPIED="$(printf '%s' "$LINE" | sed -n 's/.*byte-copied \([0-9]*\) KB.*/\1/p')"
-if [ -n "$RUN_COPIED" ] && [ "$RUN_COPIED" -lt 1024 ] && printf '%s' "$LINE" | grep -q "cloned 1 file"; then
+if [ -n "$RUN_COPIED" ] && [ "$RUN_COPIED" -lt 1024 ] && printf '%s' "$LINE" | grep -q "cloned 1 of 1 file"; then
   pass "real run: $LINE"
 else
   fail "real run did not clone the large file: '${LINE}'"
@@ -216,6 +238,21 @@ if [ "$(uname -s)" = "Darwin" ]; then
     else fail "[mutant 2] a no-clone verdict was not caught ($M)"; fi
   else fail "[mutant 2] mutation did not apply; this test is stale"; fi
 fi
+
+# M5: the byte locale. Without LC_ALL=C on the plan awk, the plan dies.
+if mutate "$T/m5.sh" 'plan="$(LC_ALL=C awk' 'plan="$(awk'; then
+  [ "$(utf8_run "$T/m5.sh" "$T/n5")" = "PLAN_FAILED" ] &&
+    pass "[mutant 5] dropping the byte locale is caught" ||
+    fail "[mutant 5] dropping the byte locale was not caught"
+else fail "[mutant 5] mutation did not apply; this test is stale"; fi
+# M6: the unescape. Without it the clone loop finds 0 of 1 (the catch-up pass
+# still byte-copies the file, so only the count shows it).
+if mutate "$T/m6.sh" 'lambda m: bytes([int(m.group(1), 8)])' 'lambda m: m.group(0)'; then
+  case "$(utf8_run "$T/m6.sh" "$T/n6")" in
+    *"cloned 0 of 1 file"*) pass "[mutant 6] dropping the unescape is caught" ;;
+    *) fail "[mutant 6] dropping the unescape was not caught" ;;
+  esac
+else fail "[mutant 6] mutation did not apply; this test is stale"; fi
 
 # M4: the catch-up pass. Without it, the grown file is dropped.
 if mutate "$T/m4.sh" '  rsync -a --delete --out-format='"'"'%l %n'"'"' "${MODEL_EXCLUDES[@]}" "$src/" "$dst/" \

@@ -1015,8 +1015,13 @@ model_plan_copy() {
   mkdir -p "$scratch/plan-empty" || return 1
   rsync -a -n --out-format='%l %n' "${MODEL_EXCLUDES[@]}" "$src/" \
     "$scratch/plan-empty/" > "$scratch/plan-list" || return 1
-  : > "$scratch/large-files" || return 1
-  plan="$(awk -v t="$MODEL_CLONE_MIN_BYTES" -v out="$scratch/large-files" '
+  : > "$scratch/large-files.escaped" || return 1
+  # LC_ALL=C: bytes, not characters. Live scar 2026-11-29 on the 20 GB client
+  # instance: openrsync prints a non-ASCII name with its bytes \#ooo-escaped one
+  # by one, the half-escaped name is invalid UTF-8, and awk under en_US.UTF-8
+  # died ("towc: multibyte conversion failure") at record 111,617, so the model
+  # was never built.
+  plan="$(LC_ALL=C awk -v t="$MODEL_CLONE_MIN_BYTES" -v out="$scratch/large-files.escaped" '
     { size = $1 + 0; name = substr($0, index($0, " ") + 1)
       if (name ~ /\/$/) next
       # Small files count by the 4 KB block they occupy, not apparent size:
@@ -1025,6 +1030,16 @@ model_plan_copy() {
     END { printf "%d %d %d\n", (small + 1023) / 1024, (large + 1023) / 1024, n }
   ' "$scratch/plan-list")" || return 1
   read -r MODEL_SMALL_KB MODEL_LARGE_KB MODEL_LARGE_COUNT <<< "$plan"
+  # Undo openrsync's \#ooo escapes so each name is the real path, and write the
+  # list NUL-separated so no byte in a name can split it.
+  python3 -c '
+import re, sys
+raw = open(sys.argv[1], "rb").read().split(b"\n")
+with open(sys.argv[2], "wb") as out:
+    for line in raw:
+        if line:
+            out.write(re.sub(rb"\\#([0-7]{3})", lambda m: bytes([int(m.group(1), 8)]), line) + b"\0")
+' "$scratch/large-files.escaped" "$scratch/large-files" || return 1
 }
 
 # Copy $1 into $2 the way the model needs: rsync for small files, a clone for
@@ -1034,9 +1049,9 @@ model_copy_tree() {
   local src="$1" dst="$2" large="$3" rel copied cloned=0
   rsync -a --delete --max-size="$MODEL_CLONE_MIN_BYTES" --out-format='%l %n' \
     "${MODEL_EXCLUDES[@]}" "$src/" "$dst/" > "$dst.copied" || return 1
-  copied="$(awk '{ n = substr($0, index($0, " ") + 1); if (n !~ /\/$/) s += $1 }
+  copied="$(LC_ALL=C awk '{ n = substr($0, index($0, " ") + 1); if (n !~ /\/$/) s += $1 }
     END { printf "%d", (s + 1023) / 1024 }' "$dst.copied")"
-  while IFS= read -r rel; do
+  while IFS= read -r -d '' rel; do
     [ -n "$rel" ] || continue
     # Only regular files: rsync already carried links and anything else.
     [ -f "$src/$rel" ] && [ ! -L "$src/$rel" ] || continue
@@ -1054,15 +1069,13 @@ model_copy_tree() {
   # already in place (clones keep size and mtime), so this copies only those.
   rsync -a --delete --out-format='%l %n' "${MODEL_EXCLUDES[@]}" "$src/" "$dst/" \
     > "$dst.copied2" || return 1
-  copied=$((copied + $(awk '{ n = substr($0, index($0, " ") + 1); if (n !~ /\/$/) s += $1 }
+  copied=$((copied + $(LC_ALL=C awk '{ n = substr($0, index($0, " ") + 1); if (n !~ /\/$/) s += $1 }
     END { printf "%d", (s + 1023) / 1024 }' "$dst.copied2")))
-  # A name the line-based list could not carry (a newline in it) would be left
-  # out of the model silently and read as a deletion. Fail loudly instead.
-  if [ "$cloned" != "$MODEL_LARGE_COUNT" ]; then
-    echo "  dry-run model: cloned $cloned of $MODEL_LARGE_COUNT large file(s); a listed file vanished during the copy, or its name has a newline the list cannot carry" >&2
-    return 1
-  fi
-  echo "  dry-run model: byte-copied ${copied} KB, cloned $MODEL_LARGE_COUNT file(s) over 1 MB ($MODEL_LARGE_KB KB)"
+  # No clone-count refusal any more (PR #931 round 2, nonblocking major): the
+  # catch-up pass above already carried any listed file the clone loop missed,
+  # so the model is complete; failing the instance here filed a false
+  # "stopped receiving fleet updates". The line reports what really happened.
+  echo "  dry-run model: byte-copied ${copied} KB, cloned $cloned of $MODEL_LARGE_COUNT file(s) over 1 MB ($MODEL_LARGE_KB KB)"
 }
 
 # Refuse BEFORE copying when the model would push free space under the floor.
