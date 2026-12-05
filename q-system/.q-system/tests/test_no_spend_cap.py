@@ -59,9 +59,7 @@ REMOVAL = "ASK-4761"   # the ticket that removes both debt stops
 
 # (file, needle, kind, max sites). First declaration whose needle is in the line wins.
 DECLARED = (
-    ("kipi-dispatch.sh", "SPEND_HELPER", "debt", 4),        # daily API-credit allowance (ASK-4311)
-    ("kipi-dispatch.sh", "BUDGET_LINE", "debt", 2),
-    ("kipi-dispatch.sh", "KEY_", "environmental", 7),       # the key probe: credit gone or helper broken
+    ("kipi-dispatch.sh", "KEY_", "environmental", 8),       # the key probe: credit gone or helper broken (8: the helper-present check, was under SPEND_HELPER until ASK-4761)
     ("kipi-dispatch.sh", "fleet_api_key.py", "environmental", 1),
     (S + "linear-worker.sh", "BREAKER_", "debt", 5),        # plan usage breaker (ASK-2010)
     (S + "linear-worker.sh", 'run_tokens.py" --record', "record", 1),

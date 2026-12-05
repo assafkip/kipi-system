@@ -809,46 +809,6 @@
       }
     },
     {
-      "id": "dispatch-api-budget-spent",
-      "source": "kipi-dispatch",
-      "class": "exhausted-counter",
-      "marker": "API BUDGET: spent for budget day",
-      "sites": 1,
-      "what": "Today's API-credit allowance is spent: per key, the credit left when the day began over the budget days left in that key's billing cycle, summed (ASK-4311). The loop rests until the reset hour.",
-      "consumer": "com.kipi.dispatch -- the budget day rolls at RESET_HOUR, the ledger's spent-today for the new day is zero, and the next tick dispatches again",
-      "liveness_check": {
-        "kind": "launchd",
-        "label": "com.kipi.dispatch",
-        "run_evidence": "~/.config/kipi/dispatch-lastbeat",
-        "max_age_s": 3600
-      },
-      "reentry": {
-        "path": "kipi-dispatch.sh",
-        "marker": "BUDGET_LINE=\"$(python3 \"$SPEND_HELPER\" budget",
-        "why": "The allowance is keyed on a budget day that advances on its own, so the stop clears without anything acting."
-      }
-    },
-    {
-      "id": "dispatch-api-spend-helper-broken",
-      "source": "kipi-dispatch",
-      "class": "infra-failure",
-      "marker": "the spend helper crashed",
-      "sites": 1,
-      "what": "fleet_api_spend.py budget crashed, so the day's allowance cannot be read. The tick starts nothing and pages api-helper-broken (ASK-4311).",
-      "consumer": "com.kipi.dispatch -- every tick re-reads the budget; a transient crash clears on the next tick, and page_clear turns the recovery into silence",
-      "liveness_check": {
-        "kind": "launchd",
-        "label": "com.kipi.dispatch",
-        "run_evidence": "~/.config/kipi/dispatch-lastbeat",
-        "max_age_s": 3600
-      },
-      "reentry": {
-        "path": "kipi-dispatch.sh",
-        "marker": "BUDGET_LINE=\"$(python3 \"$SPEND_HELPER\" budget",
-        "why": "The budget is re-read on every tick, so a crash that was transient is gone on the next one without anything acting."
-      }
-    },
-    {
       "id": "dispatch-memory-gate",
       "source": "kipi-dispatch",
       "class": "transient",
@@ -1262,8 +1222,7 @@
     ],
     "not_a_state": {
       "dispatch-daily-cap": "A rate, not a state: no ticket is held by it, the next budget day takes the same picks.",
-      "dispatch-memory-gate": "A rate, not a state: no ticket is held by it, the next tick with room takes the same picks.",
-      "dispatch-api-budget-spent": "A rate, not a state: no ticket is held by it, the next budget day takes the same picks."
+      "dispatch-memory-gate": "A rate, not a state: no ticket is held by it, the next tick with room takes the same picks."
     },
     "rows": {
       "needs-triage-alert": {

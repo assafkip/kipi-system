@@ -314,15 +314,18 @@ else
       "$(cat "$WORK/broken-pages/dispatch.log" 2>/dev/null)"
 fi
 
-# --- 9: the day's allowance spent --------------------------------------------
+# --- 9: a day past its old daily share still runs (ASK-4761) ----------------
+# The daily allowance is gone (founder 2026-12-04: run "until you run out of API
+# credits"). $50 spent today on a $200 key used to stop the tick at the day's
+# share; now only the key probe's reserve floor stops it.
 printf '{"day": "2026-11-09", "slot": 1, "cost_usd": 50.0}\n' > "$WORK/spent-spend.jsonl"
 GATE_LEDGER="$WORK/spent-spend.jsonl" KIPI_FLEET_FAKE_KEY_1=k1 KIPI_FLEET_FAKE_KEY_2=k2 \
   KIPI_FLEET_NOW="$NOW12" run_gate spent
-if ! through spent && marker "$WORK/spent-pages" api-budget \
+if through spent && ! marker "$WORK/spent-pages" api-budget \
    && ! marker "$WORK/spent-pages" api-helper-broken; then
-  ok "case 9: a spent day stops the tick under the budget page"
+  ok "case 9: a day past its old daily share still runs (no daily allowance)"
 else
-  bad "case 9: a spent day pages api-budget" \
+  bad "case 9: a spent daily share must not stop the tick" \
       "through=$(through spent && echo yes || echo no) markers=$(ls "$WORK/spent-pages" 2>/dev/null | tr '\n' ' ')"
 fi
 
@@ -419,42 +422,34 @@ GATE_PAGEDIR="$FLP" pb_case pbflip2 "2999-01-01"
 ! marker "$FLP" api-keys-paused && ok "case 13e: an active override clears the stale pause marker" \
   || bad "case 13e: stale api-keys-paused marker survived the override"
 
-# --- 14: a spent DAY falls through to the plan too (ASK-6443) ----------------
-# Founder 2026-12-04: "The fleet should work - it has credits". Measured that
-# morning: every tick stopped on "API BUDGET: spent" with $124.98 of key 2
-# credit left and a plan with room, because only the paused branch (case 13)
-# read the plan-billing file. Same ledger as case 9, so the day reads spent.
-sp_case() {  # sp_case <label> <file content or NOFILE>
-  local f="$WORK/$1-pb"
-  if [ "$2" = "NOFILE" ]; then f="$WORK/$1-absent"; else printf '%s\n' "$2" > "$f"; fi
-  GATE_LEDGER="$WORK/spent-spend.jsonl" KIPI_FLEET_PLAN_BILLING_FILE="$f" \
-    KIPI_FLEET_FAKE_KEY_1=k1 KIPI_FLEET_FAKE_KEY_2=k2 KIPI_FLEET_NOW="$NOW12" run_gate "$1"
-}
-sp_case spfuture "2999-01-01"
-if through spfuture && grep -q 'keys=0' "$WORK/spfuture.through" \
-   && paged "$WORK/spfuture-pages" "PLAN BILLING OVERRIDE" && paged "$WORK/spfuture-pages" "allowance is spent" \
-   && ! marker "$WORK/spfuture-pages" api-budget; then
-  ok "case 14a: a spent day plus a future plan date runs with KIPI_FLEET_API_KEYS=0"
+# --- 14: with no daily allowance, the API credit runs before the plan ------
+# ASK-6443 (2026-12-04) sent a "spent day" to the plan; ASK-4761 removed the
+# daily allowance the same day (founder: run "until you run out of API
+# credits"; "when we have API credits we should use the API credits"). So a
+# day past its old share, with a valid plan file present, still bills the API
+# key. The plan file is read only once every key reads exhausted (case 13).
+printf '%s\n' "2999-01-01" > "$WORK/apifirst-pb"
+GATE_LEDGER="$WORK/spent-spend.jsonl" KIPI_FLEET_PLAN_BILLING_FILE="$WORK/apifirst-pb" \
+  KIPI_FLEET_FAKE_KEY_1=k1 KIPI_FLEET_FAKE_KEY_2=k2 KIPI_FLEET_NOW="$NOW12" run_gate apifirst
+if through apifirst && ! grep -q 'keys=0' "$WORK/apifirst.through" \
+   && ! paged "$WORK/apifirst-pages" "PLAN BILLING OVERRIDE"; then
+  ok "case 14: a day past its old share bills the API key even with a plan file"
 else
-  bad "case 14a: a spent day with a valid plan file must run on the plan" \
-      "$(cat "$WORK/spfuture.through" 2>&1) $(cat "$WORK/spfuture-pages/dispatch.log" 2>/dev/null)"
+  bad "case 14: API credit must run before the plan" \
+      "$(cat "$WORK/apifirst.through" 2>&1) $(cat "$WORK/apifirst-pages/dispatch.log" 2>/dev/null)"
 fi
-for c in "sppast:2000-01-01" "sptoday:$TODAY" "spbad:not-a-date" "spmonth:2999-13-45" "spempty:" "spnone:NOFILE"; do
-  sp_case "${c%%:*}" "${c#*:}"
-  if ! through "${c%%:*}" && marker "$WORK/${c%%:*}-pages" api-budget; then
-    ok "case 14b: spent day with plan file '${c#*:}' still stops under the budget page"
-  else
-    bad "case 14b: spent day with plan file '${c#*:}' must stop" "$(cat "$WORK/${c%%:*}.through" 2>&1)"
-  fi
-done
-# A budget page raised while the file was lapsed must clear once it holds, or
-# it re-pings stale the day the override lapses again.
-SFL="$WORK/spflip-pages"; mkdir -p "$SFL"
-GATE_PAGEDIR="$SFL" sp_case spflip1 "2000-01-01"
-marker "$SFL" api-budget || bad "case 14c: precondition, the budget marker was never raised" "$(ls "$SFL")"
-GATE_PAGEDIR="$SFL" sp_case spflip2 "2999-01-01"
-! marker "$SFL" api-budget && ok "case 14c: an active override clears the stale budget marker" \
-  || bad "case 14c: stale api-budget marker survived the override"
+
+# --- 15: a green tick clears a budget page left from the allowance era -------
+# Review of #1014: with the budget branch gone, the 0:* arm is the only place a
+# stale api-budget marker clears; mutating that clear to a no-op went unseen.
+STALE="$WORK/stale-pages"; mkdir -p "$STALE"; : > "$STALE/paged-api-budget"
+GATE_PAGEDIR="$STALE" KIPI_FLEET_FAKE_KEY_1=k1 KIPI_FLEET_FAKE_KEY_2=k2 \
+  KIPI_FLEET_NOW="$NOW12" run_gate stale
+if through stale && ! marker "$STALE" api-budget; then
+  ok "case 15: a green probe clears a stale api-budget marker"
+else
+  bad "case 15: stale api-budget marker survived a green tick" "$(ls "$STALE")"
+fi
 
 echo
 echo "-------- $PASS passed, $FAIL failed --------"
