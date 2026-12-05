@@ -45,6 +45,7 @@ Nothing here shells gh: CI.list_prs is replaced with a fixture list.
 Run: python3 test-review-redrive-absent.py   (exit 0 = pass, 1 = fail)
 """
 import importlib.util
+import os
 import re
 import sys
 import tempfile
@@ -52,6 +53,15 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SCRIPTS = HERE.parent
+
+# NOTHING HERE REACHES LINEAR (ASK-872). candidates() now reads the linked
+# issue's park labels, and the fixture ids in this file are REAL issue ids --
+# the sibling suite had two cases flip the day ASK-297 and ASK-302 picked up
+# `needs-scope` on the live board. Port 1 refuses instantly, so every case here
+# takes the park reader's fail-open arm and asserts the same thing it always
+# did. Set before the import: linear-sync.py reads the URL at import time.
+os.environ["KIPI_LINEAR_API_URL"] = "http://127.0.0.1:1/graphql"
+os.environ["KIPI_LINEAR_API_KEY"] = "offline-fixture"
 
 spec = importlib.util.spec_from_file_location("rr", SCRIPTS / "review-redrive.py")
 rr = importlib.util.module_from_spec(spec)

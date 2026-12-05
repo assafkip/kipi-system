@@ -21,6 +21,15 @@ WORK="$(mktemp -d)"
 # lanes dir, so no run reaches Linear or the real ~/.config/kipi/lanes.
 printf '{}' > "$WORK/lane-tickets.json"; mkdir -p "$WORK/lanes"
 export KIPI_LANE_TICKETS="$WORK/lane-tickets.json" KIPI_LANES_DIR="$WORK/lanes"
+# AND NEITHER DOES THE PARK LOOKUP (ASK-872). review-redrive.py now reads the
+# linked issue's labels from Linear, and the fixture ids in this file are REAL
+# issue ids: on the first run of that change ASK-297 and ASK-302 came back
+# carrying `needs-scope`, so two cases failed because the board had moved on,
+# not because the selector was wrong. An offline suite pins every external the
+# script touches -- `gh` is already stubbed below, this is Linear's turn.
+# Port 1 refuses instantly: no DNS wait, no 30s socket timeout, and the park
+# reader's fail-open arm is what every case here then exercises.
+export KIPI_LINEAR_API_URL="http://127.0.0.1:1/graphql" KIPI_LINEAR_API_KEY="offline-fixture"
 trap 'rm -rf "$WORK"' EXIT
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); echo "  ok   - $1"; }
