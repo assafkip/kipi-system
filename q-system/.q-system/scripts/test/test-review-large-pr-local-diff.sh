@@ -161,12 +161,24 @@ grep -q "excluded: q-investigate/investigations/case-x/more.txt" "$WORK/d.out" |
 grep -q "Do NOT open, read" "$SEEN/prompt" || fail "delta prompt lacks the exclusion note"
 ok "delta round: case data out of the diff, path logged, prompt told"
 
+# --- a delta that only touches case data reads the whole PR, it does not wedge ----
+echo "CASE_SECRET_MARKER_3" > "$WORK/skel/q-investigate/investigations/case-x/day3.txt"
+G -C "$WORK/skel" add -A; G -C "$WORK/skel" commit -q -m "round 3: case data only"
+git -C "$WORK/skel" rev-parse HEAD > "$WORK/head"
+run_reviewer 406 "$WORK/f.out"
+[ "$(cat "$WORK/f.out.rc")" = 0 ] || fail "a case-data-only delta must fall back to a whole read (exit 0), got $(cat "$WORK/f.out.rc"): $(tail -3 "$WORK/f.out")"
+grep -q "change only excluded case-data paths; reading the whole PR" "$WORK/f.out" || fail "fallback not named in the log"
+grep -q "PR_CHANGE_LINE" "$SEEN/diff" || fail "fallback did not read the whole PR"
+grep -q "CASE_SECRET_MARKER" "$SEEN/diff" && fail "case data reached the fallback diff"
+ok "case-data-only delta: whole PR read, case data still out"
+
 # --- a diff emptied by the exclusion must not move the gate -----------------------
 KIPI_REVIEW_CASE_PATHS="FILE.txt q-investigate/investigations/" run_reviewer 406 "$WORK/e.out" 2
 [ "$(cat "$WORK/e.out.rc")" = 1 ] || fail "an all-excluded diff must refuse (exit 1), got $(cat "$WORK/e.out.rc"): $(tail -3 "$WORK/e.out")"
 [ -s "$CLAUDE_LOG" ] && fail "engine ran on an empty diff"
 grep -q "commit status posted" "$WORK/e.out" && fail "a status was posted on an empty diff"
 grep -q "REFUSING: nothing to review" "$WORK/e.out" || fail "no named refusal"
+grep -q "after leaving out [1-9][0-9]* case-data paths the diff for PR #2 is empty" "$WORK/e.out" || fail "refusal does not name the exclusion count"
 ok "empty post-exclusion diff: refused, no engine, no status"
 
 echo "PASS: $PASS checks"

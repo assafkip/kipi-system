@@ -1453,14 +1453,32 @@ if ! gh pr view "$PR" $KIPI_GH_REPO_ARGS > "$PR_CONTEXT_DIR/pr.txt" 2>"$PR_CONTE
   command rm -rf -- "$PR_CONTEXT_DIR"   # the EXIT trap is not installed yet
   exit 9
 fi
-[ -s "$PR_CONTEXT_DIR/local-diff.log" ] && cat "$PR_CONTEXT_DIR/local-diff.log"
+[ -s "$PR_CONTEXT_DIR/local-diff.log" ] && { cat "$PR_CONTEXT_DIR/local-diff.log"; : > "$PR_CONTEXT_DIR/local-diff.log"; }
+# A DELTA that the case-path filter empties reads the whole PR instead of refusing
+# (ASK-6292 review round 3, major): an investigation landing is a push of case data
+# only, and a refusal there left the required status absent on the head for every
+# later unattended run. A full read of that head is a legitimate verdict.
+if [ -n "$REVIEW_BASE" ] && [ ! -s "$PR_CONTEXT_DIR/pr.diff" ]; then
+  echo "  delta: the commits since ${REVIEW_BASE:0:12} change only excluded case-data paths; reading the whole PR." >&2
+  REVIEW_BASE=""
+  if ! fetch_pr_diff > "$PR_CONTEXT_DIR/pr.diff" 2>>"$PR_CONTEXT_DIR/err"; then
+    echo "$(TS) could not fetch PR #$PR from GitHub ($(head -c 200 "$PR_CONTEXT_DIR/err")); no review, no status. Exit 9." >&2
+    command rm -rf -- "$PR_CONTEXT_DIR"
+    exit 9
+  fi
+  [ -s "$PR_CONTEXT_DIR/local-diff.log" ] && { cat "$PR_CONTEXT_DIR/local-diff.log"; : > "$PR_CONTEXT_DIR/local-diff.log"; }
+fi
 # A round that reads nothing must not move the gate (PR #619 round 2, the same
 # 0-byte green). The "nothing to review" guard above compares UNFILTERED trees, so a
 # change that lives only under the excluded case paths passes it and then loses every
 # hunk here. Review round 2 of ASK-6292 repro'd it. Only the locally built diffs
 # can be emptied by the filter; a gh diff is left as GitHub gave it.
-if { [ "$LOCAL_DIFF_MODE" = 1 ] || [ -n "$REVIEW_BASE" ]; } && [ ! -s "$PR_CONTEXT_DIR/pr.diff" ]; then
-  echo "REFUSING: nothing to review: after leaving out $EXCLUDED_COUNT case-data paths the diff for PR #$PR is empty. No review ran; no verdict posted." >&2
+if [ "$LOCAL_DIFF_MODE" = 1 ] && [ ! -s "$PR_CONTEXT_DIR/pr.diff" ]; then
+  if [ "$EXCLUDED_COUNT" -gt 0 ]; then
+    echo "REFUSING: nothing to review: after leaving out $EXCLUDED_COUNT case-data paths the diff for PR #$PR is empty. No review ran; no verdict posted." >&2
+  else
+    echo "REFUSING: nothing to review: the head of PR #$PR is already contained in its base branch (merge base equals head, or a stale local base ref); no case-data path was involved. No review ran; no verdict posted." >&2
+  fi
   command rm -rf -- "$PR_CONTEXT_DIR"
   exit 1
 fi
