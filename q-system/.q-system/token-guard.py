@@ -421,7 +421,13 @@ def check_exact_retry(tool_name, tool_input, cache):
     key = f"{tool_name}:{input_hash}"
     count = cache.get("repeat_map", {}).get(key, 0)
     if count >= RETRY_LIMIT:
-        return f"You've attempted this exact call {count} times. Stop. Diagnose the failure and tell the founder what's blocking you."
+        # ASK-6423: the count includes this blocked call, so count - 1 ran. The old
+        # text said "{count} times", told an unattended worker to tell an absent
+        # founder, and said "diagnose the failure" though this check never sees
+        # whether the call failed (165 denials over 29 timed-out runs, ASK-6415).
+        return (f"This exact call already ran {count - 1} times, so this identical "
+                "attempt is blocked. Change the input or the approach before calling "
+                "again. If nothing gets past it, say what is blocking you in your final report.")
     return None
 
 
@@ -516,7 +522,12 @@ def check_file_reread(tool_name, tool_input, cache):
     count = cache.get("file_read_counts", {}).get(file_path, 0)
     if count >= FILE_REREAD_LIMIT:
         short = os.path.basename(file_path)
-        return f"You've read {short} {count} times. You already have this information. Use it or move on."
+        # ASK-6423: the counter is keyed on path, not line range, so "you already
+        # have this information" was false for reads of different ranges (measured
+        # in the 2026-12-03 harness audit). State the count; claim nothing else.
+        return (f"This is read number {count} of {short} since the last user message "
+                "(counted per path, not per line range). If you are re-reading the same "
+                "lines, use what you already read.")
     return None
 
 
@@ -538,7 +549,12 @@ def check_edit_spiral(tool_name, tool_input, cache):
     count = cache.get("edit_targets", {}).get(file_path, 0)
     if count >= EDIT_FAIL_LIMIT:
         short = os.path.basename(file_path)
-        return f"{count} edit attempts on {short}. The approach isn't working. Read the file again, find the exact string, or tell the founder what's wrong."
+        # ASK-6423: the count includes this blocked Edit; successful edits are
+        # cleared in PostToolUse, so count - 1 earlier attempts did not apply.
+        # No founder: an unattended worker has none to tell.
+        return (f"{count - 1} earlier edit attempts on {short} did not apply, so this "
+                "Edit is blocked. Read the file again and match its exact current text. "
+                "If it still will not apply, say what is wrong in your final report.")
     return None
 
 
@@ -548,7 +564,9 @@ def check_agent_no_output(tool_name, cache):
         return None
     count = cache.get("agents_without_write", 0)
     if count >= AGENT_NO_OUTPUT_LIMIT:
-        return f"{count} agents spawned with no output written. Agents aren't helping. Use Grep/Glob/Read directly or tell the founder what you're looking for."
+        # ASK-6423: a warning, so this Agent runs and the count is real. No founder.
+        return (f"{count} agents spawned since the last Edit or Write, including this one. "
+                "For a lookup a single Grep, Glob or Read can answer, use those directly.")
     return None
 
 

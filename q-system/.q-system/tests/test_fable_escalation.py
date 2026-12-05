@@ -407,8 +407,9 @@ def _plain_block(actor, extra_env=None):
 # cap notice unconditionally) survived the same-as-baseline assertion alone and
 # died against this one.
 PLAIN_EDIT_SPIRAL = (
-    "3 edit attempts on spiral-target.py. The approach isn't working. "
-    "Read the file again, find the exact string, or tell the founder what's wrong.")
+    "2 earlier edit attempts on spiral-target.py did not apply, so this Edit is "
+    "blocked. Read the file again and match its exact current text. If it still "
+    "will not apply, say what is wrong in your final report.")
 
 
 def test_disabled_escalation_is_todays_behavior(actor):
