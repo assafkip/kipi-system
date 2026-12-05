@@ -71,6 +71,27 @@ REQUIRES_RATIONALE = ("rejected", "deferred")
 REFUSED_DEFER_SEVERITIES = ("minor", "low", "nit")
 MINOR_REFUSAL = ("a minor is fixed in this change or rejected with a reason; "
                  "it is never queued (founder 2026-09-12)")
+# A DEFERRED ROW'S SEVERITY CAME FROM A REVIEWER, so the row it writes is
+# `explicit`, never `unknown`. Unknown is the bucket meaning "predates the
+# field", and leaving the stamp off made the most-assessed rows in the ledger
+# count as the least-examined -- 598 of 600 the day the field shipped (ASK-465).
+#
+# A DUPLICATE OF prd_runner.SEVERITY_SOURCE_EXPLICIT, NOT AN IMPORT, and that is
+# a deliberate reversal of ASK-465's deliverable 3, decided here and recorded
+# rather than silently dropped. The DoR was written 2026-08-06, when
+# `_sync_spillover_for_finding` reached prd-os over sys.path. That coupling was
+# removed afterwards: `_sync_spillover`'s own docstring now states "the file is
+# written directly so this plugin stays independent of prd-os at import time".
+# Re-adding a cross-plugin runtime import to satisfy the clause literally would
+# regress a later, documented decision.
+#
+# The clause's INTENT -- no derivation split -- is met by the pattern this file
+# already uses one line up: REFUSED_DEFER_SEVERITIES duplicates
+# prd_runner.SPILLOVER_REFUSED_SEVERITIES and
+# plugins/prd-os/tests/test_spillover_files_linear.py pins the two equal. The
+# same test now pins this constant the same way, so a change to prd-os's
+# vocabulary turns a test red instead of drifting quietly.
+SEVERITY_SOURCE_EXPLICIT = "explicit"
 ID_RE = re.compile(r"^finding-([0-9]+)$")
 RECORD_FIELDS = (
     "id",
@@ -348,6 +369,9 @@ def _sync_spillover(repo_root, issue_id: str, finding: dict) -> None:
                 f"{str(finding.get('rationale', ''))[:160]}"
             ),
             "severity": finding.get("severity", "minor"),
+            # See SEVERITY_SOURCE_EXPLICIT's definition for why this is a pinned
+            # duplicate rather than an import from prd-os (ASK-465).
+            "severity_source": SEVERITY_SOURCE_EXPLICIT,
             "status": "open",
             "created_at": _now_iso(),
         }

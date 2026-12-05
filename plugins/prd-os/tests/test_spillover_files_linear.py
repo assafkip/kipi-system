@@ -204,6 +204,12 @@ def test_the_two_plugin_copies_of_the_minor_rule_agree():
     spec.loader.exec_module(dsse)
     assert dsse.REFUSED_DEFER_SEVERITIES == prd_runner.SPILLOVER_REFUSED_SEVERITIES
     assert dsse.MINOR_REFUSAL == prd_runner.MINOR_REFUSAL == REFUSAL
+    # Same posture, same pin (ASK-465). kipi-dsse cannot import prd-os's
+    # provenance constant without re-adding the cross-plugin runtime import that
+    # `_sync_spillover`'s docstring says was removed on purpose, so the copy is
+    # held equal here instead. Without this line the two writers fan into ONE
+    # ledger with no mechanism keeping their vocabulary the same.
+    assert dsse.SEVERITY_SOURCE_EXPLICIT == prd_runner.SEVERITY_SOURCE_EXPLICIT
 
 
 def test_refusal_points_a_real_finding_at_severity(repo, tmp_path):
