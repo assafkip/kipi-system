@@ -1418,9 +1418,14 @@ filter_case_blocks() {  # stdin: a git diff; stdout: it without case-path blocks
     BEGIN { n = split(prefixes, P, " ") }   # " " trims, so no empty prefix
     /^diff --git / {
       h = substr($0, 12); gsub(/"/, "", h); skip = 0
-      for (i = 1; i <= n; i++)
-        if (index(h, "a/" P[i]) == 1 || index(h, " b/" P[i]) > 0) skip = 1
-      if (skip) { nm = h; sub(/^a\/.* b\//, "", nm); print nm >> names }
+      for (i = 1; i <= n; i++) {
+        if (index(h, "a/" P[i]) == 1) skip = 1
+        else if (index(h, " b/" P[i]) > 0) skip = 2
+      }
+      # Name the side that is case data: a rename OUT of it named the non-case
+      # destination (PR #1021 review round 1, minor).
+      if (skip == 1) { nm = h; sub(/ b\/.*$/, "", nm); sub(/^a\//, "", nm); print nm >> names }
+      if (skip == 2) { nm = h; sub(/^a\/.* b\//, "", nm); print nm >> names }
     }
     !skip { print }'
 }
@@ -1446,15 +1451,21 @@ fetch_pr_diff() {
   gh pr diff "$PR" $KIPI_GH_REPO_ARGS >"$_gout" 2>"$_gerr" || _rc=$?
   if [ "$_rc" = 0 ]; then filter_case_blocks < "$_gout"; log_excluded_case_paths; return 0; fi
   cat "$_gerr" >&2
-  # Both phrases, so a different 406 or a different "maximum" message stays exit 9.
-  if ! grep -q "406" "$_gerr" || ! grep -qi "maximum number of files" "$_gerr"; then return "$_rc"; fi
+  # Both phrases, so a different 406 stays exit 9. "of files" and "of lines" are the
+  # same size refusal; a 2872-file PR may get either (PR #1021 review round 1, minor).
+  if ! grep -q "406" "$_gerr" || ! grep -qi "exceeded the maximum number of" "$_gerr"; then return "$_rc"; fi
   local _bn _br _mb
   _bn="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null || true)"
   [ -n "$_bn" ] || { echo "  local diff: PR #$PR has no readable base branch name" >&2; return "$_rc"; }
   # A stale origin/<base> makes the merge base older than the real fork point and
-  # pulls base-branch commits into the diff. Best effort, and skippable so a test
-  # never reaches the network.
-  [ "${KIPI_REVIEW_LOCAL_DIFF_NO_FETCH:-0}" = 1 ] || git -C "$REVIEW_ROOT" fetch -q origin "$_bn" 2>/dev/null || true
+  # pulls other, already-merged PRs' commits into the diff, which then got a green
+  # with no warning (PR #1021 review round 1, major: the fetch failure was swallowed).
+  # A failed refresh is the machine's failure: exit 9, like any other failed fetch.
+  # Skippable only so a test never reaches the network.
+  if [ "${KIPI_REVIEW_LOCAL_DIFF_NO_FETCH:-0}" != 1 ] && ! git -C "$REVIEW_ROOT" fetch -q origin "$_bn" 2>/dev/null; then
+    echo "  local diff: could not refresh origin/$_bn in $REVIEW_ROOT; a stale base would put other PRs' commits in the diff" >&2
+    return 1
+  fi
   _br="$(git -C "$REVIEW_ROOT" rev-parse --verify --quiet "refs/remotes/origin/${_bn}^{commit}" 2>/dev/null \
     || git -C "$REVIEW_ROOT" rev-parse --verify --quiet "refs/heads/${_bn}^{commit}" 2>/dev/null || true)"
   _mb=""; [ -n "$_br" ] && [ -n "$HEAD_SHA" ] && _mb="$(git -C "$REVIEW_ROOT" merge-base "$_br" "$HEAD_SHA" 2>/dev/null || true)"

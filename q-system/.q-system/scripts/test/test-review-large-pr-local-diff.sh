@@ -76,6 +76,7 @@ case "\$*" in
     if [ "\$m" = crafted ]; then cat "$WORK/crafted.diff"; exit 0; fi
     case "\$m" in
       406)      echo "could not find pull request diff: HTTP 406: Sorry, the diff exceeded the maximum number of files (300). Consider using 'List pull requests files' API" >&2 ;;
+      406lines) echo "could not find pull request diff: HTTP 406: Sorry, the diff exceeded the maximum number of lines (20000)." >&2 ;;
       other406) echo "HTTP 406: Not Acceptable" >&2 ;;
       500)      echo "HTTP 500: server error" >&2 ;;
     esac
@@ -120,7 +121,7 @@ run_reviewer() {  # run_reviewer <mode> <out> [pr-number]
   find "$SEEN" -mindepth 1 -delete
   ( cd "$WORK/skel" \
     && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
-       KIPI_REVIEW_LOCAL_DIFF_NO_FETCH=1 KIPI_REVIEW_MAX_ROUNDS=20 \
+       KIPI_REVIEW_LOCAL_DIFF_NO_FETCH="${NO_FETCH:-1}" KIPI_REVIEW_MAX_ROUNDS=20 \
        bash "$AGENT" "${3:-1}" --engine claude --post ${RUN_EXTRA:-} ) >"$2" 2>&1
   echo $? > "$2.rc"
 }
@@ -251,6 +252,9 @@ grep -q "CASE_SECRET_MARKER_B" "$SEEN/diff" && fail "R2 crafted: rename INTO cas
 grep -q "CASE_SECRET_MARKER_A" "$SEEN/diff" && fail "R2 crafted: rename OUT of case data kept (a side)"
 grep -q "CASE_SECRET_MARKER_Q" "$SEEN/diff" && fail "R2 crafted: quoted case path kept"
 grep -q "NOTE: 3 case-data paths" "$SEEN/prompt" || fail "R2 crafted: count is not 3"
+grep -q "excluded: q-investigate/investigations/case-z/x.txt" "$WORK/r2c.out" || fail "R2 crafted: rename OUT not named by its case path"
+grep -q "excluded: OUT2.txt" "$WORK/r2c.out" && fail "R2 crafted: rename OUT named by its non-case destination"
+grep -q "excluded: q-investigate/investigations/case-y/moved.txt" "$WORK/r2c.out" || fail "R2 crafted: rename INTO not named by its case path"
 ok "R2 crafted headers: b-side, a-side and quoted case blocks out, count 3"
 
 # R2 empty: gh ok, every block excluded. Refuse with the count.
@@ -306,5 +310,27 @@ RUN_EXTRA="--base $(cat "$WORK/head")" run_reviewer ok "$WORK/r9.out" 18
 grep -q "nothing to review since" "$WORK/r9.out" || fail "R9: refusal not named"
 no_status "$WORK/r9.out" "R9"
 ok "R9 --base = head: refused before the fetch"
+
+# R3 base refresh (PR #1021 review round 1, major): the 406 route fetches origin/<base>
+# for real here. A failed fetch is exit 9, never a diff on a stale base.
+_url="$(git -C "$WORK/skel" remote get-url origin)"
+git -C "$WORK/skel" remote set-url origin "file://$WORK/no-such-remote"
+NO_FETCH=0 run_reviewer 406 "$WORK/r3f.out" 19
+[ "$(cat "$WORK/r3f.out.rc")" = 9 ] || fail "R3 failed base fetch must exit 9, got $(cat "$WORK/r3f.out.rc"): $(tail -3 "$WORK/r3f.out")"
+grep -q "could not refresh origin/main" "$WORK/r3f.out" || fail "R3 failed fetch: cause not named"
+no_status "$WORK/r3f.out" "R3 failed fetch"
+ok "R3 failed base refresh: exit 9, no engine, no status"
+git -C "$WORK/skel" remote set-url origin "file://$WORK/skel"
+NO_FETCH=0 run_reviewer 406 "$WORK/r3g.out" 20
+git -C "$WORK/skel" remote set-url origin "$_url"
+[ "$(cat "$WORK/r3g.out.rc")" = 0 ] || fail "R3 good base fetch must review, got $(cat "$WORK/r3g.out.rc"): $(tail -3 "$WORK/r3g.out")"
+grep -q "PR_CHANGE_LINE" "$SEEN/diff" || fail "R3 good fetch: diff lacks the PR change"
+ok "R3 good base refresh: reviewed"
+
+# R3 line-count 406 (PR #1021 review round 1, minor): the same size refusal, other wording.
+run_reviewer 406lines "$WORK/r3l.out" 21
+[ "$(cat "$WORK/r3l.out.rc")" = 0 ] || fail "R3 lines-406 must build a local diff (exit 0), got $(cat "$WORK/r3l.out.rc"): $(tail -3 "$WORK/r3l.out")"
+grep -q "building it locally" "$WORK/r3l.out" || fail "R3 lines-406: local diff not built"
+ok "R3 line-count 406: local diff built"
 
 echo "PASS: $PASS checks"

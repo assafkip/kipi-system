@@ -52,6 +52,8 @@ One producer, `produce_pr_diff`, makes every row true. At entry it resets `LOCAL
 | R1 | gh ok, no case paths in the PR | `gh pr diff` | filter runs, removes nothing | count 0, list empty, no NOTE, no comment note | refuse, exit 1, no engine, no status |
 | R2 | gh ok, case paths in the PR | `gh pr diff`, then the case-block filter | `diff --git` blocks under a case path removed | count = blocks removed, list = their names | refuse (names the count) |
 | R3 | gh 406, too many files | local `merge-base..head` with exclude pathspecs | pathspec | count from `git diff --name-only`; `LOCAL_DIFF_MODE=1` | refuse (names the count) |
+| R3f | R3, but the refresh of `origin/<base>` fails (added after PR #1021 round 1) | none: a stale base would put other PRs' commits in the diff | n/a | n/a | exit 9, no status |
+| R3l | gh 406 "maximum number of lines" (added after PR #1021 round 1) | as R3 | as R3 | as R3 | as R3 |
 | R4 | gh fails any other way (500, other 406, auth) | none | n/a | n/a | exit 9, no status |
 | R5 | delta (record base or `--base`), non-case change | local `base..head` with exclude pathspecs | pathspec | count = case paths in the delta | not reached (diff non-empty) |
 | R6 | delta emptied by the exclusion | R5 gives 0 bytes, `REVIEW_BASE` cleared, producer runs again as R1, R2 or R3 | as the whole-read route | reset at entry; reflects ONLY the whole read | refuse if the whole read is also empty |
@@ -60,6 +62,12 @@ One producer, `produce_pr_diff`, makes every row true. At entry it resets `LOCAL
 | R7 | delta base cleared before the fetch (merge of base crossed, base not an ancestor, nothing new, same head) | as R1, R2 or R3 | as that route | as that route | as that route |
 | R8 | same head, record reusable | as R1-R3 first; the reuse check runs after the refusal | as that route | as that route | refuse before reuse (a reused verdict on a head with nothing readable is not posted) |
 | R9 | explicit `--base` with an identical tree, or `--base` equal to the head | none: refused before the fetch | n/a | n/a | exit 1 (existing guard, unchanged) |
+
+PR #1021 (cap-ladder.py closed #1020 on rung 2 and opened #1021 from the same branch) round 1 was a whole read. It confirmed the round 4 class is closed (stale counters, 0-byte green: attacked, not found) and raised four findings in a different class:
+- major, fixed: the 406 route swallowed a failed `origin/<base>` refresh (row R3f).
+- minor, fixed: the 406 match needed the file-count wording (row R3l).
+- minor, fixed: a rename out of case data was logged by its non-case name.
+- minor, rejected: on a delta round of a >300-file PR, `pr.files` is empty, so model routing picks Opus. Reason: the fallback is the stronger reviewer, so a verdict is never weaker; a real fix needs a merge base on the delta route, which is a new route with the R3f stale-base hazard. Quality before price.
 
 Behaviour change, stated: before this fix a gh-served diff carried case data to the engine (R2) and an empty gh diff could post green (R1, R6b). Both now match the 406 route. A PR whose whole change is case data now refuses on every route, not only on 406. That leaves such a PR with no review path; captured as spillover, not fixed here.
 
