@@ -294,11 +294,21 @@ if [ "$TIMEOUT_GOT" = "900" ]; then
     bad "the prompt does not state the wall clock KIPI_WORKER_TIMEOUT set" \
         "no 'after 900 seconds' in the rendered prompt, or a hard-coded 1800"
   fi
-  if grep -qF "only when there are uncommitted edits" "$WORK/limit900.prompt"; then
-    ok "the prompt says the WIP commit happens only when there are uncommitted edits"
-  else
-    bad "the prompt does not say when the WIP commit happens" "the kill saves nothing on a clean tree"
-  fi
+  # Each factual sentence is pinned, one per kill outcome in the code (PR #994
+  # review round 2: inverting the unpinned ones kept this file green). Prompt
+  # lines wrap, so the rendered text is joined to one line before matching.
+  JOINED="$(tr '\n' ' ' < "$WORK/limit900.prompt")"
+  for fact in "makes a WIP commit only when there are uncommitted edits" \
+              "With no PR open it opens none for that WIP" \
+              "With a PR already open, the WIP lands on it and is reviewed as it stands" \
+              "If a commit hook refuses the WIP commit, the edits stay uncommitted" \
+              "With nothing uncommitted, nothing is saved"; do
+    if grep -qF "$fact" <<< "$JOINED"; then
+      ok "the time-limit text states: $fact"
+    else
+      bad "the time-limit text lost a fact the code holds" "missing: $fact"
+    fi
+  done
 else
   bad "could not lift the TIMEOUT_SECONDS block from the worker" "got '$TIMEOUT_GOT'"
 fi

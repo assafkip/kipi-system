@@ -3757,7 +3757,9 @@ Work here. Never \`cd\` to $TARGET_REPO and never switch this branch -- the foun
 TIME LIMIT. This run is killed after $TIMEOUT_SECONDS seconds of wall clock, counted from launch.
 At the kill, the worker makes a WIP commit only when there are uncommitted edits, and pushes $BRANCH.
 With no PR open it opens none for that WIP; the next attempt resumes from $BRANCH. With a PR already
-open, the WIP lands on it and is reviewed as it stands. With nothing uncommitted, nothing is saved.
+open, the WIP lands on it and is reviewed as it stands. If a commit hook refuses the WIP commit, the
+edits stay uncommitted and your earlier commits get a PR as if no WIP was tried. With nothing
+uncommitted, nothing is saved.
 So: commit each finished step as you go, keep every commit one you would ship, open the PR (or push to
 the existing one) right after the first green commit, and do not start a command or a background task
 that will outlast the time left. Time spent waiting on background work after your turn ends still counts.
