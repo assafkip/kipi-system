@@ -23,5 +23,8 @@
   "salvage_dir": "/Volumes/Storage/ask-case-archive/worktree-salvage",
   "salvage_idle_hours": 72,
   "salvage_max_mb": 500,
-  "salvage_exclude": ["~/projects/chief*"]
+  "salvage_exclude": ["~/projects/chief*"],
+  "_salvage_fallback_why": "ASK-6433. Under launchd every bundle write to /Volumes/Storage blocked in open() for 600s (macOS TCC on an external volume). The job probes salvage_dir with a 15s write each run; a refused probe sends bundles here, on the internal disk, until the files here reach 500 MB, and then trees are kept. A TCC grant later switches it back to Storage with no edit.",
+  "salvage_fallback_dir": "~/.local/state/kipi/worktree-salvage",
+  "salvage_fallback_max_mb": 500
 }

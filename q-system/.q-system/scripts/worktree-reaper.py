@@ -40,6 +40,9 @@ matches no `salvage_exclude` glob: its whole state is committed to
 refs/kipi-salvage/<name>, bundled to `salvage_dir` on a second volume, the
 bundle is verified, the tree is re-read unchanged, and only then is it removed
 with --force. Anything that fails along the way keeps the tree. See salvage().
+When salvage_dir fails a 15s write probe (TCC under launchd, ASK-6433) or is not
+mounted, bundles go to `salvage_fallback_dir` on the internal disk, capped in
+total at `salvage_fallback_max_mb`; past the cap the tree is kept.
 
 Dry run by default. `--apply` removes. The daily job (com.kipi.worktree-reaper)
 runs with --apply. After the pass, free space under `alarm_below_gb` files one
@@ -459,6 +462,24 @@ def remove(wt: str, force: bool = False) -> tuple[bool, str]:
 # Ignored files are not saved, the same as the clean-tree removal above.
 SALVAGE_REF = "refs/kipi-salvage/"
 SALVAGE_LOG = "salvage.jsonl"
+# SCAR, 2026-12-04 (ASK-6433). Under launchd, every `git bundle create` into
+# /Volumes/Storage sat in open() at 0% CPU until the 600s timeout: macOS privacy
+# control (TCC) holds a launchd job's writes to an external volume, while the
+# same write from a shell takes under 1s. A TCC block waits, it never fails. So
+# one child process probes the folder with a short timeout, once per run, before
+# any bundle is written there, and a refused probe sends bundles to
+# salvage_fallback_dir on the internal disk. The probe runs every night, so a
+# later TCC grant moves the bundles back to Storage with no config change.
+PROBE_NAME = ".kipi-reaper-probe"
+PROBE_TIMEOUT_S = 15
+_PROBE_SRC = ("import os, sys\n"
+              "p = os.path.join(sys.argv[1], sys.argv[2])\n"
+              "fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)\n"
+              "os.write(fd, b'x'); os.fsync(fd); os.close(fd); os.unlink(p)\n")
+# The pre-write estimate counts loose objects and overstated a packed bundle ~11x
+# (PR #992 round 3, minor), so it refuses only far over the cap. The exact cap is
+# the size check after the write.
+ESTIMATE_SLACK = 10
 
 
 def _device(path: str) -> int:
@@ -545,10 +566,41 @@ def _snapshot(wt: str, gitdir: str, head: str) -> str | None:
             pass
 
 
-def _salvage_target(cfg: dict, wt: str) -> tuple[str | None, str]:
-    """The bundle directory, or None and why. It must already exist (an unmounted
-    volume is a missing path, never a folder we create on the internal disk) and
-    sit on a different device from the tree."""
+def _probe_writable(dest: str, timeout: float | None = None) -> tuple[bool, str]:
+    """Write and remove one file in dest from a CHILD process, so a write that
+    blocks (TCC) is killed at the timeout instead of hanging this job."""
+    timeout = PROBE_TIMEOUT_S if timeout is None else timeout
+    t0 = time.monotonic()
+    try:
+        r = subprocess.run([sys.executable, "-c", _PROBE_SRC, dest, PROBE_NAME],
+                           capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return False, (f"probe write timed out after {timeout}s (under launchd this is "
+                       f"macOS privacy control, TCC, on the external volume)")
+    except OSError as exc:
+        return False, f"probe could not start ({exc})"
+    if r.returncode != 0:
+        err = (r.stderr or "").strip().splitlines()
+        return False, f"probe write failed ({err[-1][:160] if err else r.returncode})"
+    return True, f"probe write ok in {time.monotonic() - t0:.1f}s"
+
+
+def _probed(cfg: dict, dest: str) -> tuple[bool, str]:
+    """The probe result for dest, measured once per run and logged once. run()
+    clears the memo, so each nightly run measures again."""
+    memo = cfg.setdefault("_probe", {})
+    if dest not in memo:
+        memo[dest] = _probe_writable(dest)
+        ok, how = memo[dest]
+        print(f"worktree-reaper: salvage_dir {dest} "
+              f"{'writable' if ok else 'NOT writable'}: {how}")
+    return memo[dest]
+
+
+def _storage_target(cfg: dict, wt: str) -> tuple[str | None, str]:
+    """salvage_dir, or None and why. It must already exist (an unmounted volume
+    is a missing path, never a folder we create on the internal disk), sit on a
+    different device from the tree, and pass the write probe."""
     dest = os.path.realpath(os.path.expanduser(cfg["salvage_dir"]))
     if "pure-spectrum" in dest.lower():   # founder rule: that archive is never written
         return None, "salvage_dir is inside the Pure Spectrum archive"
@@ -557,7 +609,43 @@ def _salvage_target(cfg: dict, wt: str) -> tuple[str | None, str]:
                       f"folder is missing; it is never created here)")
     if _device(dest) == _device(wt):
         return None, f"salvage_dir {dest} is on the same disk as the tree"
+    ok, how = _probed(cfg, dest)
+    if not ok:
+        return None, f"salvage_dir {dest}: {how}"
     return dest, ""
+
+
+def _dir_mb(path: str) -> float:
+    total = 0
+    try:
+        for e in os.scandir(path):
+            if e.is_file(follow_symlinks=False):
+                total += e.stat(follow_symlinks=False).st_size
+    except OSError:
+        pass
+    return total / 1e6
+
+
+def _fallback(cfg: dict) -> str | None:
+    fb = cfg.get("salvage_fallback_dir")
+    return os.path.realpath(os.path.expanduser(fb)) if fb else None
+
+
+def _salvage_target(cfg: dict, wt: str) -> tuple[str | None, str]:
+    """The bundle directory, or None and why: salvage_dir when it passes every
+    check, else salvage_fallback_dir while its files stay under
+    salvage_fallback_max_mb. The fallback is on the internal disk on purpose: a
+    small bundle there frees a tree many times its size (ASK-6433)."""
+    dest, why = _storage_target(cfg, wt)
+    fb = _fallback(cfg)
+    if dest is not None or fb is None:
+        return dest, why
+    if "pure-spectrum" in fb.lower():
+        return None, f"{why}; salvage_fallback_dir is inside the Pure Spectrum archive"
+    used, cap = _dir_mb(fb), cfg.get("salvage_fallback_max_mb", 500)
+    if used >= cap:
+        return None, f"{why}; fallback {fb} is full ({used:.0f} of {cap} MB)"
+    return fb, ""
 
 
 def _changed_mb(wt: str) -> float:
@@ -643,25 +731,31 @@ def salvage(wt: str, cfg: dict, stamp: str) -> tuple[dict | None, str]:
     if _git(wt, "update-ref", ref, commit, "").returncode != 0:
         return None, f"could not write {ref} (exists already, or git refused)"
     rec = {"tree": wt, "branch": branch, "head": head, "snapshot": tree, "commit": commit,
-           "ref": ref, "bundle": None, "ts": stamp}
+           "ref": ref, "bundle": None, "ts": stamp, "dir": dest,
+           "target": "fallback" if dest == _fallback(cfg) else "storage"}
     if not _git(wt, "rev-list", "-n", "1", commit, "--not", "--remotes").stdout.strip():
         return rec, ""   # every commit is on a remote already; nothing to bundle
     # Estimate first, so an over-cap history is never written to the archive
     # volume at all (PR #992 round 2, minor). A git too old for --disk-usage
     # gives no number, and the size check after the write still holds.
-    est = _git(wt, "rev-list", "--objects", "--disk-usage", commit, "--not", "--remotes")
-    if est.returncode == 0 and est.stdout.strip().isdigit() and int(est.stdout) > cap * 1e6:
-        _drop(wt, ref, commit, None)
-        return None, f"unpushed history is {int(est.stdout) / 1e6:.0f} MB, over salvage_max_mb {cap}"
     # A timeout here used to escape before _drop, leaving a bundle and a ref
-    # behind on every run (PR #992 round 2, major).
+    # behind on every run (PR #992 round 2, major). The estimate sits inside the
+    # same try for the same reason (sp-77fbccb9: its timeout left an orphan ref).
     try:
+        est = _git(wt, "rev-list", "--objects", "--disk-usage", commit, "--not", "--remotes")
+        if (est.returncode == 0 and est.stdout.strip().isdigit()
+                and int(est.stdout) > cap * 1e6 * ESTIMATE_SLACK):
+            _drop(wt, ref, commit, None)
+            return None, (f"unpushed history is {int(est.stdout) / 1e6:.0f} MB, over "
+                          f"{ESTIMATE_SLACK}x salvage_max_mb {cap}")
+        if dest == _fallback(cfg):
+            os.makedirs(dest, exist_ok=True)
         made = _git(wt, "bundle", "create", bundle, ref, "--not", "--remotes", timeout=600)
         checked = made if made.returncode != 0 else _git(wt, "bundle", "verify", bundle,
                                                          timeout=600)
     except subprocess.TimeoutExpired:
         _drop(wt, ref, commit, bundle)
-        return None, "bundle create or verify timed out after 600s"
+        return None, "size estimate, bundle create or verify timed out"
     if checked.returncode != 0:
         _drop(wt, ref, commit, bundle)
         err = (checked.stderr or checked.stdout or "").strip().splitlines()
@@ -671,6 +765,10 @@ def salvage(wt: str, cfg: dict, stamp: str) -> tuple[dict | None, str]:
     if os.path.getsize(bundle) > cap * 1e6:
         _drop(wt, ref, commit, bundle)
         return None, f"bundle over salvage_max_mb {cap} (repo has little or nothing on a remote)"
+    fcap = cfg.get("salvage_fallback_max_mb", 500)
+    if dest == _fallback(cfg) and _dir_mb(dest) > fcap:
+        _drop(wt, ref, commit, bundle)
+        return None, f"this bundle would take fallback {dest} over {fcap} MB"
     rec["bundle"] = bundle
     return rec, ""
 
@@ -689,7 +787,11 @@ def salvage_and_remove(wt: str, cfg: dict) -> tuple[str, str]:
     done, err = (False, "") if changed else remove(wt, force=True)
     rec["removed"] = done
     try:
-        with open(os.path.join(os.path.expanduser(cfg["salvage_dir"]), SALVAGE_LOG), "a") as fh:
+        # The folder the bundle went to (probed, or the fallback). Opening
+        # salvage_dir here blindly had no timeout under launchd (ASK-6433).
+        if rec["target"] == "fallback":   # never mkdir under /Volumes (unmount)
+            os.makedirs(rec["dir"], exist_ok=True)
+        with open(os.path.join(rec["dir"], SALVAGE_LOG), "a") as fh:
             fh.write(json.dumps(rec) + "\n")
     except OSError as exc:
         print(f"worktree-reaper: salvage log not written ({exc})", file=sys.stderr)
@@ -716,6 +818,7 @@ def alarm(cfg: dict, free: float) -> int:
 
 def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
     now = time.time() if now is None else now
+    cfg.pop("_probe", None)   # each run probes salvage_dir again (ASK-6433)
     held = held_dirs()
     if held is None:
         print("worktree-reaper: could not list open working directories; removing nothing")

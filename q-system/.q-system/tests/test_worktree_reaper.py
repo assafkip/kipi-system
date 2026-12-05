@@ -743,7 +743,7 @@ def test_failed_verify_leaves_no_orphan_bundle_or_ref(salv, monkeypatch):
 def test_bundle_over_the_cap_is_dropped_and_the_tree_kept(salv):
     # major 2: changed files are small, but the unpushed history is not.
     wt = salv.make("heavy")
-    (wt / "blob.bin").write_bytes(os.urandom(2_000_000))
+    (wt / "blob.bin").write_bytes(os.urandom(12_000_000))   # past ESTIMATE_SLACK x cap
     git(wt, "add", "blob.bin")
     git(wt, "commit", "-qm", "big")
     salv.cfg["salvage_max_mb"] = 1
@@ -814,3 +814,83 @@ def test_a_bundle_timeout_leaves_no_orphan_bundle_or_ref(salv, monkeypatch):
     out = mod.run(salv.cfg, apply=True, now=LATER)
     assert "timed out" in out["kept"][os.path.realpath(wt)] and wt.exists()
     assert not list(salv.dest.glob("*.bundle")) and not _salvage_refs(salv)
+
+
+# ---- Salvage under launchd: probe and internal fallback (ASK-6433) ---------------
+# 2026-12-04 every bundle write to /Volumes/Storage blocked in open() for 600s
+# under launchd (TCC). A FIFO at the probe path blocks open() for write the same
+# way: a real hang, killed by the real timeout, no stubbed probe.
+
+@pytest.fixture
+def blocked(salv, monkeypatch):
+    os.mkfifo(salv.dest / mod.PROBE_NAME)
+    monkeypatch.setattr(mod, "PROBE_TIMEOUT_S", 1)
+    salv.fb = salv.tmp / "fallback"
+    salv.cfg.update({"salvage_fallback_dir": str(salv.fb), "salvage_fallback_max_mb": 1})
+    return salv
+
+
+def test_a_hung_storage_write_falls_back_inside_the_probe_timeout(blocked):
+    wt = _dirty(blocked, "dirty")
+    t0 = time.monotonic()
+    out = mod.run(blocked.cfg, apply=True, now=LATER)
+    assert time.monotonic() - t0 < 30 and out["removed"] == [os.path.realpath(wt)]
+    row = json.loads((blocked.fb / mod.SALVAGE_LOG).read_text())
+    assert row["target"] == "fallback" and row["bundle"].startswith(str(blocked.fb))
+    assert not list(blocked.dest.glob("*.bundle"))
+    assert not (blocked.dest / mod.SALVAGE_LOG).exists()
+
+
+def test_a_hung_storage_write_without_a_fallback_keeps_the_tree(blocked):
+    wt = _dirty(blocked, "dirty")
+    del blocked.cfg["salvage_fallback_dir"]
+    out = mod.run(blocked.cfg, apply=True, now=LATER)
+    assert "probe write timed out" in out["kept"][os.path.realpath(wt)] and wt.exists()
+
+
+def test_a_full_fallback_keeps_the_tree(blocked):
+    wt = _dirty(blocked, "dirty")
+    blocked.fb.mkdir()
+    (blocked.fb / "old.bundle").write_bytes(b"x" * 1_000_000)   # cap is 1 MB
+    out = mod.run(blocked.cfg, apply=True, now=LATER)
+    assert "is full" in out["kept"][os.path.realpath(wt)] and wt.exists()
+
+
+def test_a_bundle_that_would_overfill_the_fallback_is_dropped(blocked):
+    wt = _dirty(blocked, "dirty")
+    blocked.fb.mkdir()
+    (blocked.fb / "old.bundle").write_bytes(b"x" * 999_900)   # under the cap by 100 bytes
+    out = mod.run(blocked.cfg, apply=True, now=LATER)
+    assert "would take fallback" in out["kept"][os.path.realpath(wt)] and wt.exists()
+    assert [p.name for p in blocked.fb.iterdir()] == ["old.bundle"] and not _salvage_refs(blocked)
+
+
+def test_an_estimate_timeout_leaves_no_orphan_ref(salv, monkeypatch):
+    # sp-77fbccb9: the estimate ran outside the try, so its timeout skipped _drop.
+    wt = _dirty(salv, "dirty")
+    real = mod._git
+
+    def slow(cwd, *args, **kw):
+        if "--disk-usage" in args:
+            raise subprocess.TimeoutExpired(["git", *args], 60)
+        return real(cwd, *args, **kw)
+
+    monkeypatch.setattr(mod, "_git", slow)
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert "timed out" in out["kept"][os.path.realpath(wt)] and wt.exists()
+    assert not _salvage_refs(salv)
+
+
+def test_an_estimate_over_the_cap_but_under_the_slack_still_salvages(salv, monkeypatch):
+    # PR #992 round 3 minor: --disk-usage overstated a packed bundle ~11x.
+    wt = _dirty(salv, "dirty")
+    real = mod._git
+
+    def loose(cwd, *args, **kw):
+        if "--disk-usage" in args:
+            return subprocess.CompletedProcess(args, 0, str(3 * 5_000_000), "")   # 3x cap
+        return real(cwd, *args, **kw)
+
+    monkeypatch.setattr(mod, "_git", loose)
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert out["removed"] == [os.path.realpath(wt)]
