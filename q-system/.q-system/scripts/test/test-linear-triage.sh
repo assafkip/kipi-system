@@ -112,6 +112,36 @@ check "an in-flight issue is reported, never dropped" '[["ASK-210", 23]]' \
 check "no open PRs leaves every issue triageable" '2' \
   "$(run '' 'len(t.partition_in_flight([{"identifier":"ASK-210"},{"identifier":"ASK-9"}],{})[0])')"
 
+echo "== apply_one: a verdict comment written by another user =="
+
+apply_case() {  # apply_case <error text raised by commentUpdate>
+python3 - "$TRIAGE" "$1" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("t", sys.argv[1])
+t = importlib.util.module_from_spec(spec); spec.loader.exec_module(t)
+t.existing_verdict_comment = lambda issue: "c1"
+t.comment_body = lambda v: "body"
+class LS:
+    COMMENT_CREATE = "create"; ISSUE_UPDATE = "update"
+    def __init__(self): self.calls = []
+    def graphql(self, q, v):
+        self.calls.append(q)
+        if q == t.COMMENT_UPDATE: raise RuntimeError(sys.argv[2])
+ls = LS()
+try:
+    out = t.apply_one(ls, {"id": "i1"}, {"category": "batch"}, None)
+    print(out + ("+created" if "create" in ls.calls else ""))
+except RuntimeError:
+    print("raised")
+PY
+}
+
+# 2026-12-04: one foreign comment aborted the whole kipi-system --apply pass.
+check "foreign comment -> fresh comment, pass continues" 'comment-added+created' \
+  "$(apply_case 'Cannot modify Comment')"
+# Any other API error must still stop the run, or real failures go silent.
+check "other API errors still raise" 'raised' "$(apply_case 'rate limited')"
+
 echo
 echo "passed $PASS, failed $FAIL"
 [ "$FAIL" -eq 0 ]
