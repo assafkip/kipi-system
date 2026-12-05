@@ -407,8 +407,12 @@ def _plain_block(actor, extra_env=None):
 # cap notice unconditionally) survived the same-as-baseline assertion alone and
 # died against this one.
 PLAIN_EDIT_SPIRAL = (
-    "3 edit attempts on spiral-target.py. The approach isn't working. "
-    "Read the file again, find the exact string, or tell the founder what's wrong.")
+    "2 earlier edit attempts on spiral-target.py were not recorded as applied, so "
+    "this Edit is blocked. Read the file again and match its exact current text. "
+    "If nothing gets past it: in a worker run, write the reason to "
+    "`.sana-blocked-capability` (the runner lacks something) or `.sana-needs-scope` "
+    "(the spec is wrong), since a refusal only in prose is invisible to the loop; "
+    "in a session, say it in your reply.")
 
 
 def test_disabled_escalation_is_todays_behavior(actor):

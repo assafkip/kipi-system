@@ -380,3 +380,83 @@ def test_ceiling_on_still_pays_for_the_commit_probe(session_id, tmp_path):
     env.update(path_env)
     run_guard(pre_tool_use(session_id), env_overrides=env)
     assert log.exists() and "log" in log.read_text()
+
+
+# --- ASK-6423: block and warning text states what ran and names no founder ---
+#
+# The scar (harness audit 2026-12-03, step 0 pass in ASK-6415): 165 guard
+# denials over 29 timed-out worker runs. The text told an unattended worker to
+# "tell the founder", who is not in the run, and reported the blocked call in
+# its own count ("attempted this exact call 3 times" when 2 had run). These
+# tests pin the corrected text against the live guard, not a copy of it.
+
+import ast
+
+
+def _guard_message_strings():
+    """Every string literal a check_* function or request_escalation returns:
+    the text the guard prints to the agent (request_escalation's note rides on
+    block(); PR #1015 review found the founder in it)."""
+    with open(GUARD) as fh:
+        tree = ast.parse(fh.read())
+    found = []
+    for fn in ast.walk(tree):
+        if isinstance(fn, ast.FunctionDef) and (
+                fn.name.startswith("check_") or fn.name == "request_escalation"):
+            # Return values only: a docstring citing a founder ruling is not a message.
+            for ret in ast.walk(fn):
+                if not isinstance(ret, ast.Return) or ret.value is None:
+                    continue
+                for node in ast.walk(ret.value):
+                    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                        found.append((fn.name, node.value))
+    return found
+
+
+def test_no_guard_message_names_the_founder():
+    hits = [(name, s) for name, s in _guard_message_strings()
+            if "founder" in s.lower()]
+    assert hits == [], f"guard messages still name the founder: {hits}"
+
+
+def test_no_guard_message_claims_a_failure_it_never_saw():
+    # check_exact_retry hashes the input; it never sees whether the call failed.
+    hits = [(name, s) for name, s in _guard_message_strings()
+            if "diagnose the failure" in s.lower()]
+    assert hits == [], f"guard messages claim a failure: {hits}"
+
+
+def test_exact_retry_block_states_the_calls_that_ran(session_id):
+    call = pre_tool_use(session_id, tool="Edit", tool_input={
+        "file_path": "/tmp/ask6423-target.py", "old_string": "a", "new_string": "b"})
+    results = [run_guard(call) for _ in range(3)]
+    assert [r.returncode for r in results] == [0, 0, 2]
+    msg = results[2].stderr
+    assert "let through 2 times" in msg, msg
+    assert "3 times" not in msg, msg
+    assert "founder" not in msg.lower(), msg
+    # The worker reads a refusal only from its sentinel files (PR #1016 review):
+    # a "final report" reaches nothing, so the block must name the real exit.
+    assert ".sana-blocked-capability" in msg and ".sana-needs-scope" in msg, msg
+    assert "final report" not in msg, msg
+
+
+def test_edit_spiral_block_states_the_edits_that_ran(session_id):
+    target = "/tmp/ask6423-spiral.py"
+    seed_cache(session_id, edit_targets={target: 2})
+    r = run_guard(pre_tool_use(session_id, tool="Edit", tool_input={
+        "file_path": target, "old_string": "x", "new_string": "y"}))
+    assert r.returncode == 2, r.stderr
+    assert "2 earlier edit attempts on ask6423-spiral.py" in r.stderr, r.stderr
+    assert "founder" not in r.stderr.lower(), r.stderr
+    assert ".sana-blocked-capability" in r.stderr and "final report" not in r.stderr, r.stderr
+
+
+def test_reread_warning_counts_reads_and_drops_the_claim(session_id):
+    target = "/tmp/ask6423-reread.py"
+    seed_cache(session_id, file_read_counts={target: 2})
+    r = run_guard(pre_tool_use(session_id, tool="Read", tool_input={"file_path": target}))
+    assert r.returncode == 0, r.stderr
+    out = r.stdout + r.stderr
+    assert "Read call number 3 on ask6423-reread.py" in out, out
+    assert "already have this information" not in out, out

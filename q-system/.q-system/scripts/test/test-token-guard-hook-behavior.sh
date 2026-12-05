@@ -134,7 +134,7 @@ for attempt in 1 2 3; do
   set -e
   [ "$CODE" -eq 2 ] || { echo "FAIL: ceiling attempt $attempt exited $CODE, want 2"; exit 1; }
   case "$ERR" in
-    *"attempted this exact call"*)
+    *"This exact call was already let through"*)
       echo "FAIL: attempt $attempt escalated to false exact-retry: $ERR"; exit 1;;
     *"tool calls"*) ;;
     *) echo "FAIL: attempt $attempt lost the volume message: $ERR"; exit 1;;
@@ -178,7 +178,7 @@ CODE=$?
 set -e
 [ "$CODE" -eq 2 ] || { echo "FAIL: 3rd executed identical call exited $CODE, want 2"; exit 1; }
 case "$ERR" in
-  *"attempted this exact call"*) echo "ok: exact-retry still fires for executed identical calls";;
+  *"This exact call was already let through"*) echo "ok: exact-retry still fires for executed identical calls";;
   *) echo "FAIL: 3rd executed identical call blocked with wrong reason: $ERR"; exit 1;;
 esac
 
