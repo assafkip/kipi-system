@@ -1383,7 +1383,12 @@ icebox = {"park": [], "refill": [], "expire": [], "stamp": [], "waiting": 0, "ap
 # THE READ-ONLY REPORT SEES THE WHOLE QUEUE (PR #1018 round 2, major). The daily
 # tickets-left count reads this list through --ready-json, and a capped view would
 # report 35 where 215 are still to be done.
-if not only and os.environ.get("KIPI_ICEBOX_READ_ONLY") != "1":
+if not only and os.environ.get("KIPI_ICEBOX_READ_ONLY") != "1" and not hasattr(ls, "icebox_plan"):
+    # A linear-sync.py without the plan is a stale copy or a test stub. The pick
+    # goes on uncapped and SAYS so (PR #1018 CI: two dispatch-reachability suites
+    # stub this module); a missing cap is never a silent success.
+    icebox["error"] = "linear-sync.py has no icebox_plan: the ready cap is not applied"
+elif not only and os.environ.get("KIPI_ICEBOX_READ_ONLY") != "1":
     try:
         _cap = int(os.environ.get("KIPI_READY_CAP") or ls.READY_CAP)
     except ValueError:
@@ -2132,6 +2137,8 @@ n = {k: len(b.get(k) or []) for k in ("park", "refill", "expire", "stamp")}
 if any(n.values()):
     print("ready cap: %d to icebox, %d back from icebox, %d past 30 days handed to the park close, %d stamped (%d were already iceboxed and waiting); writes: %s" % (n["park"], n["refill"], n["expire"], n["stamp"], b.get("waiting", 0), b.get("applied") or "none (dry run)"))' 2>/dev/null)"
 [ -n "$ICEBOX_LINE" ] && say "worker: $ICEBOX_LINE"
+ICEBOX_ERR="$(printf '%s' "$PICKED" | python3 -c 'import json,sys;print((json.load(sys.stdin).get("icebox") or {}).get("error",""))' 2>/dev/null)"
+[ -n "$ICEBOX_ERR" ] && say "worker: WARNING $ICEBOX_ERR"
 # THE CAP LABELS ARE WRITTEN HERE AND NOWHERE IN THE ISSUE LOOP (ASK-3950). Stops
 # before any claim, branch or agent run, like --release-only above.
 if [ "$ICEBOX_ONLY" = "1" ]; then
