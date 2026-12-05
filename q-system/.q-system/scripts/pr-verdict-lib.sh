@@ -420,6 +420,139 @@ resolve_verdict() {   # resolve_verdict <stated> <derived>
   if [ "$dr" -le "$sr" ]; then printf '%s' "$derived"; else printf '%s' "$stated"; fi
 }
 
+# --- the ONE reviewer resolver (ASK-3831) ------------------------------------
+#
+# WHY THIS IS A CHOKEPOINT AND NOT A HELPER. "Which engine actually reviewed
+# this PR" was preserved at four independent seams in pr-review-agent.sh: the
+# dispatch branch that chose the engine, the $DEGRADED flag, the $REVIEWED_BY
+# derivation, and the record's `engine` key. Three of those four have already
+# been wrong in production -- sp-8379cd52 measured `engine: codex` on PR #66 and
+# #67 while Opus wrote both reviews, during a codex out-of-credits outage. A
+# property maintained by N cooperating precautions is a property waiting for the
+# round that finds the N+1th seam (lesson:
+# a-safety-property-enforced-at-n-sites-is-not-a-chokepoint). So ONE function
+# runs the chain and publishes what ran; every downstream key reads that.
+#
+# FALLBACK FIRES ON A NON-ZERO EXIT ONLY, which is the pre-existing contract and
+# not a simplification of it. An engine that exits 0 with an unparseable stream
+# has ANSWERED, and filling the slot with a second engine's approval over it
+# invents a verdict for a review that said nothing. The caller keeps that
+# distinction: it asks review_is_usable about whatever came back.
+
+# reviewer_stamp <claude|codex> [review|adversarial]
+# The verdict record's provenance string. An allowlist, not interpolation: a
+# typo'd engine or role must not be able to mint a stamp a consumer then trusts.
+# These four values are exactly the ones findings_writer.py REVIEWER_SOURCES and
+# issue_findings.py SOURCES already accept, so no consumer has to change.
+reviewer_stamp() {   # reviewer_stamp <engine> [role]
+  local engine="${1:-}" role="${2:-review}"
+  case "$engine" in claude|codex) : ;; *) return 1 ;; esac
+  case "$role"   in review|adversarial) : ;; *) return 1 ;; esac
+  printf '%s-%s\n' "$engine" "$role"
+}
+
+# THE ONLY CODEX INVOCATION ON THE REVIEW PATH. It moved out of
+# pr-review-agent.sh so there is one place that knows the flags, and so the
+# DoR's `grep "codex exec" pr-review-agent.sh` is empty by construction rather
+# than by remembering.
+#
+# Every flag here was paid for and the reasons live beside the call, not in the
+# caller's comment block:
+#   --ignore-user-config  keeps THIS fleet's own agent config out of the
+#       reviewer (sp-cc9955db). Without it the 2026-08-03 artifact shows the
+#       reviewer announcing it is using the assaf-voice, audhd and
+#       fable-discipline skills, firing SessionStart/UserPromptSubmit hooks, and
+#       applying the founder's own "state your approach and wait for OK" rule to
+#       its own review: it answered with a plan in 12 seconds and reviewed
+#       nothing. Measured both ways against codex v0.146.0 from a neutral cwd:
+#       12 `hook: ` lines without the flag, 0 with it. NOT total isolation -- the
+#       skills-context warning appears in both runs, so it can still see the
+#       catalogue. The reviewer's whole value is that it is NOT us.
+#   NOT `--disable skills`: that flag does not exist on this codex build and
+#       errors with "Unknown feature flag: skills", which would send every
+#       review down the Opus fallback and mark the gate DEGRADED fleet-wide.
+#   $CODEX_SANDBOX (-s read-only)  the reviewer reads GitHub THROUGH the script,
+#       never itself: a reviewer with network and a logged-in gh, reading a PR
+#       author's diff, can be talked into posting its own approval or running
+#       gh pr merge (independent review 2026-10-13). fetch_pr_context is what
+#       feeds it instead.
+#   </dev/null  the runner READS STDIN and hangs without a redirect (observed:
+#       "Reading prompt from stdin...").
+reviewer_dispatch_codex() {   # reviewer_dispatch_codex <destination-file>
+  run_bounded "$TIMEOUT_SECONDS" bash -c \
+    "codex exec --ignore-user-config --skip-git-repo-check $CODEX_SANDBOX --model '$CODEX_MODEL' -C '$REVIEW_ROOT' \"\$1\" </dev/null > '$1' 2>&1" _ "$PROMPT"
+}
+
+# resolve_reviewer <destination-file> <engine>...
+#
+# Runs the chain in order and stops at the first engine that exits 0. Publishes
+# what ran through globals and returns that engine's rc, because a $( ) capture
+# runs in a SUBSHELL: an echoed engine name would come back while the stamp it
+# was paired with was lost, which is a second derivation of the same fact and
+# the defect class this function exists to remove.
+#
+#   REVIEWER_ENGINE   the engine that answered, empty when none did
+#   REVIEWER_STAMP    reviewer_stamp of that engine, empty when none answered
+#   REVIEWER_ASKED    the first engine in the chain (what the run was invoked for)
+#   REVIEWER_ASKED_RC rc of that first engine -- the outage code, kept separate
+#                     from REVIEWER_LAST_RC because on a successful fallback the
+#                     last rc is 0 and the number the operator needs is this one
+#   REVIEWER_FELL_BACK  1 when the answering engine is not the one asked for
+#   REVIEWER_FAILED   space-separated engines that exited non-zero, in order
+#   REVIEWER_LAST_RC  rc of the last engine tried
+#
+# A missing dispatcher REFUSES BY NAME (rc 78) instead of being counted as that
+# engine failing. An engine nobody can run is a wiring defect, and recording it
+# as an outage would page a wrong cause -- the same reason run_engine's
+# disk-full branch stops named rather than returning 1 into the outage path.
+resolve_reviewer() {   # resolve_reviewer <destination-file> <engine>...
+  local dest="${1:-}" engine rc=0 left
+  shift || true
+  REVIEWER_ENGINE=""; REVIEWER_STAMP=""; REVIEWER_FAILED=""
+  REVIEWER_FELL_BACK=0; REVIEWER_LAST_RC=0; REVIEWER_ASKED_RC=0
+  REVIEWER_ASKED="${1:-}"
+  [ -n "$dest" ] || { echo "resolve_reviewer: no destination file given" >&2; return 78; }
+  [ -n "$REVIEWER_ASKED" ] || { echo "resolve_reviewer: empty engine chain" >&2; return 78; }
+  left=$#
+  for engine in "$@"; do
+    left=$((left - 1))
+    if ! declare -F "reviewer_dispatch_$engine" >/dev/null 2>&1; then
+      echo "resolve_reviewer: no reviewer_dispatch_$engine is defined; '$engine' cannot be run and is NOT recorded as an outage" >&2
+      REVIEWER_LAST_RC=78
+      return 78
+    fi
+    "reviewer_dispatch_$engine" "$dest"
+    rc=$?
+    REVIEWER_LAST_RC="$rc"
+    [ "$engine" = "$REVIEWER_ASKED" ] && REVIEWER_ASKED_RC="$rc"
+    if [ "$rc" -eq 0 ]; then
+      REVIEWER_ENGINE="$engine"
+      REVIEWER_STAMP="$(reviewer_stamp "$engine" "${KIPI_REVIEWER_ROLE:-review}")" || {
+        echo "resolve_reviewer: '$engine' answered but mints no stamp; refusing to record a review with no provenance" >&2
+        REVIEWER_ENGINE=""
+        return 78
+      }
+      [ "$engine" = "$REVIEWER_ASKED" ] || REVIEWER_FELL_BACK=1
+      return 0
+    fi
+    REVIEWER_FAILED="${REVIEWER_FAILED:+$REVIEWER_FAILED }$engine"
+    # SET THE FAILED STREAM ASIDE ONLY WHEN ANOTHER ENGINE FOLLOWS, and that
+    # condition is load-bearing in both directions. A run that times out at
+    # 2400s leaves partial output that is the only evidence of what it was
+    # doing, and the next engine writes to the same path -- so it moves. But the
+    # LAST engine's output has to stay at $dest, because the caller's
+    # environmental classifier reads $dest to tell "the runner refused" from
+    # "the review is unusable", and an empty file reads as the wrong one.
+    # Named per engine so two failures in one chain cannot collide.
+    # if/fi, not `[ ] && mv`: an AND-list is the loop body's last status, which
+    # would exit the shell on the false side if a caller ever turns on `set -e`.
+    if [ "$left" -gt 0 ]; then
+      mv -f "$dest" "$dest.$engine-failed" 2>/dev/null || true
+    fi
+  done
+  return "$rc"
+}
+
 # pr_merge_state <pr-number>
 # GitHub's mergeStateStatus for a PR: CLEAN | DIRTY | BEHIND | BLOCKED |
 # UNSTABLE | DRAFT | HAS_HOOKS | UNKNOWN, or empty when gh cannot answer.

@@ -78,7 +78,15 @@ done
 block="$(sed -n '/^# codex-sandbox-begin/,/^# codex-sandbox-end/p' "$AGENT")"
 sb="$(HEAD_SHA_ISOLATED=1; eval "$block"; echo "$CODEX_SANDBOX")"
 [ "$sb" = "-s read-only" ] && ok "codex sandbox is read-only (no network) even in the isolated tree" || bad "codex sandbox is '$sb'"
-grep -qE '"codex exec [^"]*\$CODEX_SANDBOX' "$AGENT" && ok "codex exec uses CODEX_SANDBOX" || bad "codex exec ignores CODEX_SANDBOX"
+# RE-POINTED, PROPERTY UNCHANGED (ASK-3831). The codex invocation moved out of
+# pr-review-agent.sh into reviewer_dispatch_codex in pr-verdict-lib.sh, which is
+# now the only place in the review path that constructs it. $CODEX_SANDBOX is
+# still declared in the agent (the block eval'd just above) and still spliced
+# into the run; what changed is which file holds the splice. Pinning it where it
+# lives, rather than deleting the check, is the whole point: a sandbox flag
+# nobody asserts is a reviewer with a network one refactor later.
+grep -qE '"codex exec [^"]*\$CODEX_SANDBOX' "$LIB" && ok "the codex run uses CODEX_SANDBOX (in pr-verdict-lib.sh, the one construction site)" || bad "the codex run ignores CODEX_SANDBOX"
+grep -qE '"codex exec' "$AGENT" && bad "pr-review-agent.sh builds a second codex run of its own" || ok "pr-review-agent.sh builds no codex run of its own"
 grep -q 'network_access=true' "$AGENT" && bad "a network grant is still in pr-review-agent.sh" || ok "no network grant anywhere in the script"
 grep -qE '^if ! gh pr view "\$PR" \$KIPI_GH_REPO_ARGS > "\$PR_CONTEXT_DIR/pr.txt"' "$AGENT" && ok "the script fetches the PR before the review" || bad "no PR fetch before the review"
 grep -q 'PR_CONTEXT_DIR/pr.diff' "$AGENT" && ok "the prompt points at the fetched diff" || bad "the prompt does not point at the fetched diff"

@@ -53,7 +53,7 @@
 # WHY IT CHANGED, measured 2026-09-06 as three stacked failures each masking the next:
 # ~/.codex/config.toml asked for `gpt-6-astra` when the fleet is on Sol; codex-cli
 # 0.147.0 was too old for that model and returned HTTP 400; and underneath both, the
-# workspace is OUT OF CREDITS, which `gpt-5.6-sol` returns too. `codex exec` exits 0
+# workspace is OUT OF CREDITS, which `gpt-5.6-sol` returns too. The runner exits 0
 # on all three, so two sessions reviewed for a full evening on the Opus fallback and
 # nothing said so. An engine that fails silently cannot hold a required gate.
 #
@@ -1697,7 +1697,7 @@ END FINDINGS"
 # here is a runaway bill on every scheduled run against every open PR. Bounded
 # exactly as the existing reviewer already is: the same wall clock, no retries.
 #
-# `codex exec` READS STDIN and hangs without a redirect (observed: "Reading
+# The `codex` runner READS STDIN and hangs without a redirect (observed: "Reading
 # additional input from stdin..."), and outside a trusted directory it refuses
 # with "Not inside a trusted directory". Both are load-bearing, not decoration.
 #
@@ -1979,7 +1979,7 @@ reap_finished_review_trees
 # Follow-up ASK-2648: no gh token in the claude engine's environment, or no Bash.
 CODEX_SANDBOX="-s read-only"
 # codex-sandbox-end
-run_engine() {   # run_engine <claude|codex> <destination-file>
+ensure_review_scratch() {
   if [ -z "$REVIEW_SCRATCH" ]; then
     WT_BEFORE="$(_wt_rows | cut -d' ' -f1)"
     # A full disk is not "codex is down" (PR #495 review): stop here, named,
@@ -1989,7 +1989,22 @@ run_engine() {   # run_engine <claude|codex> <destination-file>
       exit 4; }
   fi
   export TMPDIR="$REVIEW_SCRATCH"
-  case "$1" in
+}
+
+# ONE DISPATCHER PER ENGINE, resolved by name by resolve_reviewer in
+# pr-verdict-lib.sh (ASK-3831). The codex dispatcher lives in the lib beside the
+# chain that calls it; this one stays HERE because the claude line carries
+# fleet-local splices -- $FLEET_CLAUDE, $REVIEW_LEAN_ENV, $REVIEW_LEAN_FLAGS --
+# and call_sites.py plus the ASK-4796 tests read this call out of THIS file by
+# name. Moving it would make those readers blind to the fleet's largest model
+# call site, which is a worse trade than one dispatcher living on each side.
+reviewer_dispatch_claude() {   # reviewer_dispatch_claude <destination-file>
+  ensure_review_scratch
+  # The arm is kept as a one-branch case, not flattened, so the `claude) ...`
+  # line below stays byte-identical to the shape call_sites.py and the ASK-4796
+  # tests match on. A reader that greps for the arm must not be broken by a
+  # refactor that only moved which function wraps it.
+  case claude in
     # KIPI_BLOCKED_CLAIM_LINT_MODE=advisory (ASK-459): the reviewer's FINAL text is
     # its verdict and the FINDINGS block this script parses. A Stop hook that exits 2
     # forces one more turn, and that turn's text replaces the verdict. Measured on a
@@ -2005,11 +2020,18 @@ run_engine() {   # run_engine <claude|codex> <destination-file>
     # text apart from those two splices, so call_sites.py and every test that reads this
     # file still see the call (ASK-4796).
     claude) KIPI_BLOCKED_CLAIM_LINT_MODE=advisory run_bounded "$TIMEOUT_SECONDS" bash -c \
-              "cd '$REVIEW_ROOT' && ${REVIEW_LEAN_ENV}KIPI_AGENT=pr-reviewer $FLEET_CLAUDE -p --model '$CLAUDE_MODEL' \"\$1\" --disallowedTools 'Bash(git clone:*)' 'Bash(gh:*)' 'Bash(curl:*)'${REVIEW_LEAN_FLAGS} </dev/null > '$2' 2>&1" _ "$PROMPT" ;;
-    codex)  run_bounded "$TIMEOUT_SECONDS" bash -c \
-              "codex exec --ignore-user-config --skip-git-repo-check $CODEX_SANDBOX --model '$CODEX_MODEL' -C '$REVIEW_ROOT' \"\$1\" </dev/null > '$2' 2>&1" _ "$PROMPT" ;;
+              "cd '$REVIEW_ROOT' && ${REVIEW_LEAN_ENV}KIPI_AGENT=pr-reviewer $FLEET_CLAUDE -p --model '$CLAUDE_MODEL' \"\$1\" --disallowedTools 'Bash(git clone:*)' 'Bash(gh:*)' 'Bash(curl:*)'${REVIEW_LEAN_FLAGS} </dev/null > '$1' 2>&1" _ "$PROMPT" ;;
   esac
 }
+
+# The codex dispatcher is reviewer_dispatch_codex in pr-verdict-lib.sh, sourced
+# above. It reads $TIMEOUT_SECONDS, $CODEX_SANDBOX, $CODEX_MODEL, $REVIEW_ROOT,
+# $PROMPT and run_bounded, every one of which this script sets before it calls
+# resolve_reviewer. It gets the per-run scratch dir because the caller calls
+# ensure_review_scratch ONCE before the chain rather than each dispatcher
+# calling it -- no wrapper, because a wrapper under a different name is a
+# dispatcher resolve_reviewer would never find, which is the dangling-helper
+# shape this whole change removes.
 
 # THE REVIEWER READS GITHUB THROUGH THE SCRIPT (founder-directed 2026-10-13:
 # "it should still read. That is the only way to stay updated"). With no -s flag
@@ -2018,38 +2040,12 @@ run_engine() {   # run_engine <claude|codex> <destination-file>
 # The fix is not to give the reviewer the network (see CODEX_SANDBOX above); it
 # is fetch_pr_context, which reads the PR from GitHub when the review starts.
 #
-# --ignore-user-config KEEPS OUR OWN AGENT CONFIG OUT OF THE REVIEWER (sp-cc9955db).
-# Without it, `codex exec` loads THIS FLEET'S config into the reviewer's session.
-# The 2026-08-03 artifact shows it announcing "I'm using the assaf-voice,
-# audhd-executive-function, and fable-discipline skills", firing SessionStart and
-# UserPromptSubmit hooks, and then applying the founder's own "state your planned
-# approach and wait for OK before executing" rule TO ITS OWN REVIEW. It answered
-# with a plan in 12 seconds and reviewed nothing. sp-df1a458f is what that did to
-# the gate downstream: the echoed prompt template became the findings block.
-#
-# THE REVIEWER'S WHOLE VALUE IS THAT IT IS NOT US. A reviewer wearing the author's
-# skills, voice rules and hooks is not the independent second opinion this engine
-# exists to buy -- it is the same mental model with a different model id, which is
-# the correlated-blind-spot problem the codex engine was chosen to escape.
-#
-# THE CWD ISOLATION DOES NOT COVER IT. `-C $REVIEW_ROOT` already runs the review in
-# a detached worktree and the round-1 artifact shows the same config loading anyway:
-# it resolves from the USER HOME, not from the project directory, so no amount of
-# cwd isolation reaches it.
-#
-# WHAT THIS FLAG ACTUALLY BUYS, MEASURED, NOT ASSUMED (2026-08-03, same prompt run
-# twice against codex v0.146.0 from a neutral cwd):
-#     without the flag:  12 `hook: ` lines   -- SessionStart/UserPromptSubmit/Stop
-#     with the flag:      0 `hook: ` lines
-# The hooks are the layer that injected the plan-and-await instruction, and they
-# are gone. It is NOT total isolation: the "Skill descriptions were shortened to
-# fit the 2% skills context budget" warning appears in BOTH runs, so codex can
-# still SEE the skill catalogue with the flag set. Claiming this severs skills
-# would be an overclaim; captured separately rather than asserted here.
-#
-# NOT `--disable skills`: that flag does not exist on this codex build and errors
-# with "Unknown feature flag: skills", which would send every review down the Opus
-# fallback and mark the gate DEGRADED fleet-wide.
+# THE FLAGS AND THE REASONS FOR THEM MOVED WITH THE CALL (ASK-3831). The codex
+# invocation is reviewer_dispatch_codex in pr-verdict-lib.sh, and the full
+# ledger -- what --ignore-user-config buys measured both ways, why
+# `--disable skills` is not an option on this build, why cwd isolation does not
+# cover it, and why the reviewer's whole value is that it is NOT us -- now sits
+# beside that call rather than two thousand lines from it.
 #
 # sp-df1a458f's guard is the backstop either way: if a future codex build finds a
 # new road to the same behaviour, review_is_usable refuses the stream instead of
@@ -2097,8 +2093,69 @@ note_degraded_transition() {   # note_degraded_transition <0|1> [reason]
 }
 
 echo "$(TS) running the $ENGINE reviewer (bounded at ${TIMEOUT_SECONDS}s)..."
-if [ "$ENGINE" != "codex" ]; then
-  if run_engine claude "$REVIEW"; then
+ensure_review_scratch
+
+# THE CHAIN, DECLARED ONCE (ASK-3831). Codex primary falls back to the Opus
+# reviewer so the required status cannot wedge; claude primary has no tier below
+# it because it IS that tier, and inventing one would mean two Claude reviews of
+# one PR and no second lab either time.
+if [ "$ENGINE" = "codex" ]; then REVIEWER_CHAIN="codex claude"; else REVIEWER_CHAIN="$ENGINE"; fi
+
+# ONE CALL. Everything below reads what resolve_reviewer PUBLISHED rather than
+# re-deriving "which engine ran" from the branch it is standing in. That
+# re-derivation is the defect this issue exists to remove: sp-8379cd52 measured
+# `engine: codex` on PR #66 and #67 while Opus wrote both reviews.
+# shellcheck disable=SC2086  # the chain is two known words, never a path
+resolve_reviewer "$REVIEW" $REVIEWER_CHAIN
+RESOLVE_RC=$?
+[ "$REVIEWER_FELL_BACK" = "1" ] && DEGRADED=1
+
+if [ "$RESOLVE_RC" -ne 0 ] && [ "$REVIEWER_ASKED" = "codex" ]; then
+  # NOTHING IN THE CHAIN ANSWERED. Codex went down, the Opus fallback was asked
+  # and also failed. No status is posted at all; absent is not approved.
+  note_degraded_transition 1 \
+    "it exited $REVIEWER_ASKED_RC, so the Opus fallback filled the slot and the status is marked DEGRADED"
+  echo "$(TS) codex failed or timed out (rc=$REVIEWER_ASKED_RC). Partial codex output: $REVIEW.codex-failed" >&2
+  echo "$(TS) the Opus fallback ALSO failed (rc=$REVIEWER_LAST_RC). No status is posted at all; absent is not approved." >&2
+  retire_unverdicted_review
+  exit "$RESOLVE_RC"
+elif [ "$RESOLVE_RC" -ne 0 ]; then
+  # The single-engine chain failed. $REVIEW still holds its partial output --
+  # resolve_reviewer only sets a stream aside when another engine follows -- so
+  # the environmental classifier below has the bytes it needs to tell a runner
+  # refusal from a review.
+  rc=$RESOLVE_RC
+  if is_environmental "$(cat "$REVIEW" 2>/dev/null)"; then
+    echo "$(TS) the $ENGINE reviewer's runner is unavailable ($(environmental_reason "$(cat "$REVIEW")")); no review, no status. Exit 9." >&2
+    retire_unverdicted_review
+    exit 9
+  fi
+  echo "$(TS) reviewer failed or timed out (rc=$rc). Partial output: $REVIEW" >&2
+  retire_unverdicted_review
+  exit "$rc"
+fi
+
+if [ "$DEGRADED" = "1" ]; then
+  # Codex is DOWN and the Opus reviewer filled the slot. If nothing filled
+  # $STATUS_CONTEXT and it were a required check, every PR in the repo would
+  # wedge forever. A SILENT fallback is the real hazard: both statuses would
+  # come from one model family and nobody would know the independence this
+  # engine exists to buy had been lost -- so the status says DEGRADED out loud.
+  echo "$(TS) codex failed or timed out (rc=$REVIEWER_ASKED_RC); running the Opus fallback so $STATUS_CONTEXT does not wedge. Partial codex output: $REVIEW.codex-failed" >&2
+  note_degraded_transition 1 \
+    "it exited $REVIEWER_ASKED_RC, so the Opus fallback filled the slot and the status is marked DEGRADED"
+  # THE FALLBACK GETS THE SAME PARSEABILITY BAR AS CODEX. Exiting 0 is not
+  # evidence it said anything: a truncated stream leaves an unclosed FINDINGS
+  # block, which derives APPROVE and would post state=success on the REQUIRED
+  # context. Filling the gate with an unread approval is worse than leaving it
+  # unstated, because unstated holds the PR and green releases it.
+  if review_is_usable "$REVIEW"; then
+    echo "$(TS) DEGRADED review written by the Opus fallback: $REVIEW"
+  else
+    REVIEW_UNUSABLE=1
+    echo "$(TS) the Opus fallback answered with no complete FINDINGS block (empty or truncated); verdict stays UNSTATED. Output kept at: $REVIEW" >&2
+  fi
+elif [ "$REVIEWER_ENGINE" != "codex" ]; then
     # THE CLAUDE PATH GETS THE SAME PARSEABILITY BAR AS THE OTHER TWO, and this
     # line is the whole reason it is here (review of PR #319). Until the
     # 2026-09-06 flip this branch was ADVISORY ONLY, so an unread review landed
@@ -2132,18 +2189,9 @@ if [ "$ENGINE" != "codex" ]; then
       REVIEW_UNUSABLE=1
       echo "$(TS) the $ENGINE reviewer answered with no complete FINDINGS block (empty or truncated); verdict stays UNSTATED. Output kept at: $REVIEW" >&2
     fi
-  else
-    rc=$?
-    if is_environmental "$(cat "$REVIEW" 2>/dev/null)"; then
-      echo "$(TS) the $ENGINE reviewer's runner is unavailable ($(environmental_reason "$(cat "$REVIEW")")); no review, no status. Exit 9." >&2
-      retire_unverdicted_review
-      exit 9
-    fi
-    echo "$(TS) reviewer failed or timed out (rc=$rc). Partial output: $REVIEW" >&2
-    retire_unverdicted_review
-    exit "$rc"
-  fi
-elif run_engine codex "$REVIEW"; then
+else
+  # Codex ANSWERED. Reached only on rc=0 with no fallback, so there is a stream
+  # to judge; the judging is identical to the other arms.
   if review_is_usable "$REVIEW"; then
     note_degraded_transition 0
     echo "$(TS) review written: $REVIEW"
@@ -2157,36 +2205,6 @@ elif run_engine codex "$REVIEW"; then
     note_degraded_transition 1 \
       "it answered with no complete FINDINGS block (empty or truncated), so the status is UNSTATED rather than a fabricated APPROVE"
     echo "$(TS) codex answered with no complete FINDINGS block (empty or truncated); verdict stays UNSTATED. Output kept at: $REVIEW" >&2
-  fi
-else
-  # Codex is DOWN. If nothing filled $STATUS_CONTEXT and it were a required
-  # check, every PR in the repo would wedge forever -- so the Opus reviewer fills
-  # the slot, and the status says DEGRADED out loud. A SILENT fallback is the
-  # real hazard: both statuses would come from one model family and nobody would
-  # know the independence this engine exists to buy had been lost.
-  rc=$?
-  DEGRADED=1
-  mv -f "$REVIEW" "$REVIEW.codex-failed" 2>/dev/null || true
-  echo "$(TS) codex failed or timed out (rc=$rc); running the Opus fallback so $STATUS_CONTEXT does not wedge. Partial codex output: $REVIEW.codex-failed" >&2
-  note_degraded_transition 1 \
-    "it exited $rc, so the Opus fallback filled the slot and the status is marked DEGRADED"
-  if run_engine claude "$REVIEW"; then
-    # THE FALLBACK GETS THE SAME PARSEABILITY BAR AS CODEX. Exiting 0 is not
-    # evidence it said anything: a truncated stream leaves an unclosed FINDINGS
-    # block, which derives APPROVE and would post state=success on the REQUIRED
-    # context. Filling the gate with an unread approval is worse than leaving it
-    # unstated, because unstated holds the PR and green releases it.
-    if review_is_usable "$REVIEW"; then
-      echo "$(TS) DEGRADED review written by the Opus fallback: $REVIEW"
-    else
-      REVIEW_UNUSABLE=1
-      echo "$(TS) the Opus fallback answered with no complete FINDINGS block (empty or truncated); verdict stays UNSTATED. Output kept at: $REVIEW" >&2
-    fi
-  else
-    rc=$?
-    echo "$(TS) the Opus fallback ALSO failed (rc=$rc). No status is posted at all; absent is not approved." >&2
-    retire_unverdicted_review
-    exit "$rc"
   fi
 fi
 
@@ -2290,6 +2308,16 @@ if review_is_usable "$REVIEW"; then REVIEW_USABLE=1; else REVIEW_USABLE=0; fi
 REVIEWED_BY="$CODEX_MODEL"
 [ "$ENGINE" = "claude" ] && REVIEWED_BY="$CLAUDE_MODEL"
 [ "$DEGRADED" = "1" ] && REVIEWED_BY="$CLAUDE_MODEL"
+# WHO ANSWERED, AND ITS STAMP, BOTH FROM THE ONE RESOLVER (ASK-3831). These two
+# are not a fourth and fifth derivation of the same fact: resolve_reviewer
+# PUBLISHED them, and reading them here is what stops the record from being able
+# to disagree with what ran. $ENGINE above stays the FLAG the run was invoked
+# with, which is a different and still-useful fact -- on a fallback the two
+# disagree, and that disagreement IS the record of the outage. A chain that
+# somehow produced no engine leaves both empty rather than guessing, because a
+# guessed provenance is the sp-8379cd52 defect wearing a new field name.
+RAN_ENGINE="${REVIEWER_ENGINE:-}"
+RAN_STAMP="${REVIEWER_STAMP:-}"
 # `set -e` IS OFF IN THIS SCRIPT (line 64 is `set -uo pipefail`) and these two
 # lines depend on that. Under `set -e` a false `[ ... ] && assign` is an AND-list
 # whose final status is 1, which exits the shell -- so turning on -e here would
@@ -2307,19 +2335,41 @@ REVIEWED_BY="$CODEX_MODEL"
 # The record path comes from the ONE resolver (repo-slug-lib.sh), passed in as
 # argv 16 rather than rebuilt in python -- a second place that knows the naming
 # rule is a second writer, which is the defect class this repo keeps finding.
-KIPI_USABLE_ROUND="$((PRIOR_ROUNDS + 1))" python3 - "$PR" "$ISSUE" "$VERDICT" "$REVIEW" "$(TS)" "$STATED_VERDICT" "$DERIVED_VERDICT" "$ROUND" "$HEAD_SHA" "$VERDICT_DIR" "$ENGINE" "$INVOKER" "$REVIEW_USABLE" "$REVIEWED_BY" "$DEGRADED" "$(verdict_record_write_path "$VERDICT_DIR" "$REVIEW_SLUG" "$PR")" "${REVIEW_BASE:-}" <<'PY'
+KIPI_USABLE_ROUND="$((PRIOR_ROUNDS + 1))" python3 - "$PR" "$ISSUE" "$VERDICT" "$REVIEW" "$(TS)" "$STATED_VERDICT" "$DERIVED_VERDICT" "$ROUND" "$HEAD_SHA" "$VERDICT_DIR" "$ENGINE" "$INVOKER" "$REVIEW_USABLE" "$REVIEWED_BY" "$DEGRADED" "$(verdict_record_write_path "$VERDICT_DIR" "$REVIEW_SLUG" "$PR")" "${REVIEW_BASE:-}" "$RAN_ENGINE" "$RAN_STAMP" <<'PY'
 import json, os, sys
 (pr, issue, verdict, review, ts, stated, derived, rnd, head_sha, verdict_dir,
  engine, invoker, usable, reviewed_by, degraded) = sys.argv[1:16]
 out = sys.argv[16]
 review_base = sys.argv[17] if len(sys.argv) > 17 else ""
+# WHO ANSWERED, from resolve_reviewer. Falls back to the flag only when the
+# resolver published nothing, which keeps a record from an older caller shaped
+# the way it always was instead of newly empty.
+ran_engine = (sys.argv[18] if len(sys.argv) > 18 else "") or engine
+ran_stamp = sys.argv[19] if len(sys.argv) > 19 else ""
 record = {"pr": int(pr), "issue": issue, "verdict": verdict,
            "stated": stated, "derived": derived,
            "source": "findings" if derived else "prose",
-           "engine": engine,
-           # reviewed_by is the model that produced the prose; engine is the flag
-           # the run was asked for. On the fallback those disagree, and that
-           # disagreement IS the record of the outage.
+           # `engine` NAMES WHO ANSWERED (ASK-3831, sp-8379cd52). It used to
+           # name the FLAG the run was invoked with, so on the fallback path
+           # codex never answered, Opus wrote the review, and the
+           # machine-readable record converge.sh and linear-worker.sh gate on
+           # claimed a second lab had reviewed code that second lab never saw.
+           # The flag is not lost -- it moves to engine_flag, below -- so a
+           # reader that wants "what was asked for" still has it, separately
+           # from "what ran". Measured 2026-08-02 on PR #66 and #67 during a
+           # codex out-of-credits outage: both records read engine: codex, both
+           # reviews were Opus.
+           "engine": ran_engine,
+           "engine_flag": engine,
+           # The provenance string reviewer_stamp minted for that engine, one of
+           # codex-review / claude-review / codex-adversarial /
+           # claude-adversarial -- the four findings_writer.py REVIEWER_SOURCES
+           # and issue_findings.py SOURCES already accept.
+           "stamp": ran_stamp,
+           # reviewed_by is the MODEL ID that produced the prose; engine above is
+           # that model's engine family. engine_flag is what was asked for, and
+           # on the fallback it disagrees with both -- that disagreement IS the
+           # record of the outage.
            "reviewed_by": reviewed_by,
            "degraded": degraded == "1",
            "invoker": invoker,
