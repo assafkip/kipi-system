@@ -748,7 +748,7 @@ def test_bundle_over_the_cap_is_dropped_and_the_tree_kept(salv):
     git(wt, "commit", "-qm", "big")
     salv.cfg["salvage_max_mb"] = 1
     out = mod.run(salv.cfg, apply=True, now=LATER)
-    assert "bundle over salvage_max_mb" in out["kept"][os.path.realpath(wt)] and wt.exists()
+    assert "unpushed history is" in out["kept"][os.path.realpath(wt)] and wt.exists()
     assert not list(salv.dest.glob("*.bundle")) and not _salvage_refs(salv)
 
 
@@ -770,3 +770,47 @@ def test_dry_run_does_not_promise_a_salvage_apply_would_refuse(salv):
     salv.cfg["salvage_dir"] = str(salv.tmp / "gone")
     out = mod.run(salv.cfg, apply=False, now=LATER)
     assert out["removed"] == [] and "does not exist" in out["kept"][os.path.realpath(wt)]
+
+
+# ---- Salvage, PR #992 review round 2 findings ------------------------------------
+
+def _heavy(env):
+    wt = env.make("heavy")
+    (wt / "blob.bin").write_bytes(os.urandom(2_000_000))
+    git(wt, "add", "blob.bin")
+    git(wt, "commit", "-qm", "big")
+    env.cfg["salvage_max_mb"] = 1
+    return wt
+
+
+def test_without_an_estimate_the_written_bundle_is_still_capped(salv, monkeypatch):
+    # The post-write check is the backstop for a git with no --disk-usage.
+    wt = _heavy(salv)
+    real = mod._git
+
+    def no_estimate(cwd, *args, **kw):
+        if "--disk-usage" in args:
+            return subprocess.CompletedProcess(args, 129, "", "unknown option")
+        return real(cwd, *args, **kw)
+
+    monkeypatch.setattr(mod, "_git", no_estimate)
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert "bundle over salvage_max_mb" in out["kept"][os.path.realpath(wt)] and wt.exists()
+    assert not list(salv.dest.glob("*.bundle")) and not _salvage_refs(salv)
+
+
+def test_a_bundle_timeout_leaves_no_orphan_bundle_or_ref(salv, monkeypatch):
+    # round 2 major: the timeout escaped before _drop ran.
+    wt = _dirty(salv, "dirty")
+    real = mod._git
+
+    def slow(cwd, *args, **kw):
+        if args[:2] == ("bundle", "create"):
+            real(cwd, *args, **kw)   # the file is on disk, as in a real timeout mid-verify
+            raise subprocess.TimeoutExpired(["git", *args], 600)
+        return real(cwd, *args, **kw)
+
+    monkeypatch.setattr(mod, "_git", slow)
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert "timed out" in out["kept"][os.path.realpath(wt)] and wt.exists()
+    assert not list(salv.dest.glob("*.bundle")) and not _salvage_refs(salv)

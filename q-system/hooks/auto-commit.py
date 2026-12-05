@@ -1468,8 +1468,10 @@ def agent_tree():
     2026-11-30, no ASK id, ahead of the agent's own commit, and its diff --stat then
     missed the file. The agent commits its own work with a real message; this net is
     not needed there. worktree-reaper.py removes a dirty tree only after its salvage arm
-    (ASK-6174) saved the whole state to refs/kipi-salvage/* and a verified bundle on a
-    second volume, so held work is never lost even when the tree goes.
+    (ASK-6174) saved every modified and untracked file to refs/kipi-salvage/* and, for
+    commits not on a remote, a verified bundle on a second volume. Ignored files are
+    not saved, the same as when the reaper removes a clean tree, so work kept only in
+    a gitignored path does not survive removal.
 
     THE PROPERTY IS "LINKED", NOT A PATH LIST (PR #957 review, sp-53a960ed). Round 1
     listed .wt/, round 2 added .claude/worktrees/, and the review then found live trees

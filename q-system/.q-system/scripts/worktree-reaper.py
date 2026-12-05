@@ -646,8 +646,22 @@ def salvage(wt: str, cfg: dict, stamp: str) -> tuple[dict | None, str]:
            "ref": ref, "bundle": None, "ts": stamp}
     if not _git(wt, "rev-list", "-n", "1", commit, "--not", "--remotes").stdout.strip():
         return rec, ""   # every commit is on a remote already; nothing to bundle
-    made = _git(wt, "bundle", "create", bundle, ref, "--not", "--remotes", timeout=600)
-    checked = made if made.returncode != 0 else _git(wt, "bundle", "verify", bundle)
+    # Estimate first, so an over-cap history is never written to the archive
+    # volume at all (PR #992 round 2, minor). A git too old for --disk-usage
+    # gives no number, and the size check after the write still holds.
+    est = _git(wt, "rev-list", "--objects", "--disk-usage", commit, "--not", "--remotes")
+    if est.returncode == 0 and est.stdout.strip().isdigit() and int(est.stdout) > cap * 1e6:
+        _drop(wt, ref, commit, None)
+        return None, f"unpushed history is {int(est.stdout) / 1e6:.0f} MB, over salvage_max_mb {cap}"
+    # A timeout here used to escape before _drop, leaving a bundle and a ref
+    # behind on every run (PR #992 round 2, major).
+    try:
+        made = _git(wt, "bundle", "create", bundle, ref, "--not", "--remotes", timeout=600)
+        checked = made if made.returncode != 0 else _git(wt, "bundle", "verify", bundle,
+                                                         timeout=600)
+    except subprocess.TimeoutExpired:
+        _drop(wt, ref, commit, bundle)
+        return None, "bundle create or verify timed out after 600s"
     if checked.returncode != 0:
         _drop(wt, ref, commit, bundle)
         err = (checked.stderr or checked.stdout or "").strip().splitlines()
