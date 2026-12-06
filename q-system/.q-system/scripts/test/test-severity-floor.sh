@@ -564,6 +564,9 @@ case "\$*" in
   "pr list"*)                                  echo $1 ;;
   "pr view $1 --json mergeStateStatus"*)       echo $2 ;;
   "pr view $1 --json headRefOid"*)             echo ${3:-} ;;
+  # The reviewer refuses a 0-byte pr.diff on every route since ASK-6292, so the
+  # review these rows count must read a non-empty one.
+  "pr diff"*)                                  printf 'diff --git a/x b/x\n' ;;
 esac
 exit 0
 EOF
@@ -1107,6 +1110,7 @@ EOF
 printf '%s\n' "\$*" >> "$d/gh-calls.log"
 case "\$1 \$2" in
   "pr view")    printf '$oid\tstatus emission under test\n' ;;
+  "pr diff")    printf 'diff --git a/x b/x\n' ;;   # a 0-byte diff is refused since ASK-6292
   "pr comment") [ "$mode" = "fail-comment" ] && exit 1
                 printf '$COMMENT_URL_FIXTURE\n' ;;
   "api -X")     [ "$mode" = "fail-status" ] && exit 1
@@ -2112,7 +2116,8 @@ EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$d/gh-calls.log"
 case "\$1 \$2" in
-  "pr diff")    [ "$mode" = "fail-diff" ] && exit 1 ;;   # the PR context fetch (2026-10-13)
+  "pr diff")    [ "$mode" = "fail-diff" ] && exit 1
+                printf 'diff --git a/x b/x\n' ;;   # the PR context fetch (2026-10-13); 0 bytes is refused since ASK-6292
   "pr view")    printf '$oid\tsecond opinion under test\n' ;;
   "pr comment") printf '$COMMENT_URL_FIXTURE\n' ;;
 esac
