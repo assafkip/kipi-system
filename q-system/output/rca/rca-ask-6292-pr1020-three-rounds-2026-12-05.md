@@ -96,7 +96,8 @@ Recurred once inside this PR: round 4 found the same class (a route nobody liste
 
 ## Action items
 
-- [ ] delta-review the round 4 fix on PR #1020 (at most 2 rounds), then merge — owner: sana via pr-review-agent.sh, then pr-progress-watch.sh — type: process
+- [x] delta-review the round 4 fix (moved to PR #1021 by cap-ladder.py rung 2): round 1 REQUEST CHANGES (fixed), round 2 APPROVE WITH NITS at 050ac9c7 — owner: sana — type: process
+- [ ] re-review the CI fixture fix pushed after that approval (test-severity-floor.sh stubs answered `pr diff` with 0 bytes, which the reviewer now refuses; 218/218 green after the fix, same as origin/main). The reviewer status is ABSENT on the new head, so auto-merge waits — owner: review-redrive.py, run by linear-worker.sh — type: process
 - [ ] a PR whose whole change is case data has no review path (spillover sp-7cdc0ca3) — owner: sana — type: code
 - [ ] after merge, run the fixed reviewer once against the oldest blocked consulting PR over 300 files and record the verdict on ASK-6292 — owner: linear-worker.sh (ASK-6292 stays In Progress) — type: process
 - [ ] a run killed by an outer timeout is not counted as a review round (already tracked by the ASK-5352 RCA) — owner: sana — type: code
