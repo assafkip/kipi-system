@@ -133,6 +133,15 @@ def actor_cache_key(hook_input):
     return session_id
 
 
+def is_subagent_actor(actor_key):
+    """True for a `{session_id}-agent-{agent_id}` key, False for a bare
+    session id. Scar (ASK-777): a subagent's reset paths are not the main
+    actor's, so both the fan-out below and the ceiling's advice have to know
+    which kind of actor they are talking to. Session ids are uuids and carry
+    no `-agent-` segment, so the suffix match is unambiguous."""
+    return bool(actor_key) and "-agent-" in actor_key
+
+
 def cache_path(actor_key):
     return f"/tmp/claude-guard-{actor_key}.json"
 
@@ -476,6 +485,7 @@ def check_volume(cache):
     if not _volume_ceiling_active():
         return None
     calls = cache.get("tool_calls_since_user", 0)
+    subagent = is_subagent_actor(cache.get("actor_key"))
     if calls >= VOLUME_CEILING:
         gate = cache.get("gate_grace_gate")
         remaining = cache.get("gate_grace_remaining", 0)
@@ -484,10 +494,19 @@ def check_volume(cache):
             return ("warn", f"{gate} refused your commit, so you have {remaining - 1} call(s) left to satisfy that gate and retry `git commit` (which is exempt from this ceiling). At zero this run hard-stops. Do nothing else with these calls.")
         if gate:
             return ("block", f"{gate} refused the checkpoint and the {GATE_GRACE}-call grace budget is spent. Stop. Report what {gate} is asking for, what you tried, and that the work is staged and uncommitted.")
+        # Scar (ASK-777, 2026-08-14): a read-only subagent -- a verification
+        # sweep, a triage pass, issue filing through MCP -- authors nothing, so
+        # "commit finished work now" is advice it cannot take. That night it
+        # sent the agent looking for a commit to MANUFACTURE. Its real exits are
+        # to stop, or for its coordinator to start a new turn; say only those.
+        if subagent:
+            return ("block", f"{VOLUME_CEILING} tool calls in this subagent's turn. Stop and summarize what you've accomplished and what's remaining, in your final report. Do not look for something to commit: your budget resets when your coordinator's session takes a new user message, not when you write a file.")
         return ("block", f"{VOLUME_CEILING} tool calls without user input or a commit. Commit finished work now (git commit is exempt from this ceiling and resets it), or stop and summarize what you've accomplished and what's remaining.")
     if calls >= VOLUME_WARNING and cache.get("warnings_issued", 0) == 0:
         remaining = VOLUME_CEILING - calls
         cache["warnings_issued"] = 1
+        if subagent:
+            return ("warn", f"You've made {calls} tool calls in this subagent's turn. You have {remaining} remaining before hard stop. A commit will not reset this; focus on producing your report.")
         return ("warn", f"You've made {calls} tool calls since the last user message. You have {remaining} remaining before hard stop. Committing finished work resets the counter; otherwise focus on producing output.")
     return None
 
@@ -1508,6 +1527,46 @@ def reset_per_message_counters(cache):
     return cache
 
 
+def reset_subagent_counters_for_session(session_id):
+    """Give this session's subagent actors the turn reset the main actor just
+    got. Returns the actor keys that were reset.
+
+    Scar (ASK-777, 2026-08-14): a subagent has exactly two reset paths on
+    paper, and only one of them exists for it. `UserPromptSubmit` is delivered
+    to the main actor alone, and a read-only subagent authors no commit, so its
+    counter only ever climbs. The cache outlives the run, so a RESUMED subagent
+    opened already at the ceiling and its first tool call was blocked; the run
+    was freed only by a human deleting /tmp/claude-guard-*.json by hand.
+
+    A new human message on the parent session is a new turn for every actor
+    under that session, so the parent's event fans out to its subagents. This
+    keeps the ceiling honest rather than loosening it:
+      - Scoped to ONE session id. A runaway background subagent of some other
+        session is not re-armed by this user's message (fails closed).
+      - The trigger is still a HUMAN message. Nothing an agent can mint itself
+        resets anything, so the ASK-4144 no-op class gains no new path here.
+      - The main actor's cache is skipped: its own reset already ran, under its
+        own lock, on the line above the call site.
+
+    Deliberately NOT a cache age-out (option 3 on the ticket): ageing the cache
+    would weaken the ceiling for the main actor too.
+    """
+    import glob
+    prefix = f"{session_id}-agent-"
+    pattern = cache_path(f"{glob.escape(prefix)}*")
+    reset = []
+    for path in sorted(glob.glob(pattern)):
+        name = os.path.basename(path)
+        actor_key = name[len("claude-guard-"):-len(".json")]
+        if not is_subagent_actor(actor_key):
+            continue
+        # Each subagent owns its own lock; the parent never holds two at once.
+        with locked_cache(actor_key) as cache:
+            reset_per_message_counters(cache)
+        reset.append(actor_key)
+    return reset
+
+
 AUTO_COMMIT_SUBJECT = "chore: update project files"  # the repo's 15-min auto-committer
 
 
@@ -1576,12 +1635,20 @@ def main():
     hook_event = hook_input.get("hook_event_name", "")
 
     # UserPromptSubmit: reset per-message counters, sweep stale caches, exit.
-    # Only the main actor receives this event; subagent caches age out via
-    # the TTL sweep.
+    # Only the main actor receives this event, so it fans the turn out to this
+    # session's subagent actors too (ASK-777) — otherwise a read-only subagent,
+    # which can never reach the commit reset either, is stuck at the ceiling
+    # forever and a resumed one opens already blocked.
     if hook_event == "UserPromptSubmit":
         with locked_cache(actor) as cache:
             reset_per_message_counters(cache)
+        # Sweep BEFORE the fan-out, never after: the fan-out rewrites each
+        # cache it resets, which refreshes its mtime, and a TTL-expired
+        # subagent cache swept afterwards would be resurrected instead of
+        # deleted (caught by test_stale_caches_swept_on_user_prompt_submit).
         sweep_stale_caches()
+        if not is_subagent_actor(actor):
+            reset_subagent_counters_for_session(hook_input.get("session_id", "unknown"))
         sys.exit(0)
 
     tool_name = hook_input.get("tool_name", "")
