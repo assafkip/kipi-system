@@ -36,15 +36,6 @@
       "note": "OSINT investigation system with custom q-investigate/ pipeline"
     },
     {
-      "name": "Pure_spectrum_Q",
-      "path": "/Users/assafkipnis/projects/consulting/projects/Pure_spectrum_Q",
-      "subtree_prefix": "q-system",
-      "instance_q_dir": "q-pure",
-      "type": "subtree",
-      "has_git": true,
-      "note": "Client advisory hub, instance content in q-pure/"
-    },
-    {
       "name": "ktlyst_lawyer",
       "path": "/Users/assafkipnis/projects/consulting/projects/lawyer",
       "subtree_prefix": "q-system",
@@ -233,6 +224,10 @@
       "type": "subtree",
       "has_git": true,
       "note": "directory gone from disk (ASK-4650, 2026-11-12; path no longer exists under consulting/projects); moved to eliminated so kipi-update stops counting it as Skipped"
+    },
+    {
+      "name": "retired-client-advisory-hub",
+      "status": "removed from the fleet 2026-12-07 by founder ruling; client name kept out of this public repo"
     }
   ],
   "learning_sources": [
