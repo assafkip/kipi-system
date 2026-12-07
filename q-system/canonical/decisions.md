@@ -643,3 +643,36 @@ Founder, 2026-11-13, verbatim: "remember - every decision needs to be anchored i
 - **A present registry that cannot verify degrades too** (ASK-339, PR #940 review, both majors). An empty `{}` or `{"stats": []}` stub, a shape mismatch, and malformed JSON all used to reach the lint with an empty approved set and refuse EVERY numeric in every in-scope write -- strictly worse than the absence case this decision fixed. Malformed JSON was not even a refusal: an unhandled `JSONDecodeError` at exit 1. All three now degrade the way absence does, with the fault named.
 - **Not yet:** no instance has a registry, so verification is off everywhere until one is curated. **There is no tool that drafts one, and the route named here before did not exist:** `stat-registry-extract.py --audit-all` walks `canonical/` and reports drift against stats already recorded; it does not emit a registry, and the script deliberately does not auto-write entries ("auto-extraction can't fully replace curation"). No registry schema or starter stub ships in this repo either. So the only route in today is hand-writing the file, which is exactly why the three unusable shapes above had to stop being refusals. Shipping a documented schema + stub is captured as `sp-09773393` (a new file, outside this issue's allowed set); the sibling extractor's own wire-or-retire decision is tracked as `sp-e8e5ed80`.
 - **Revisit:** When the first instance curates a `canonical/stat-registry.json`, re-measure the refusal rate on that instance's published surfaces before trusting the gate's silence.
+
+### RULE-2026-11-30-A: Token program follow-ups run in a session, not the fleet; apply E1, E2, E3, interactive injections and the Docs connector cut
+- **Origin:** [USER-DIRECTED] (founder, 2026-11-30, verbatim: "dont have the fleet take them. do the ticektrs all here. Give me a prompt to run that also to apply E1,2,3, interactive injections and the docs connectors from the fleet runs")
+- **Decision:** ASK-6024, 6025, 6026, 6027, 6033, 6034, 6052 and PRs #949 to #955 are worked in a session, lane-marked so review-redrive and the fleet worker skip them. Apply: E1 drop ~/.claude/CLAUDE.md from the fleet worker; E2 omitClaudeMd for sana subagents; E3 narrow over-wide `paths:` frontmatter by a route outside apply_claude_changes; cut voice, lessons and knowledge injections from interactive engineering prompts; remove the claude.ai Docs connector from fleet (headless) runs only.
+- **Reason:** Token reduction program, q-system/output/plans/token-reduction-program-2026-11-30.md, Step 4 report.
+- **Date:** 2026-11-30
+- **Enforcement:** PARTIAL
+- **Held by:** focus.json critical list and lane-mark.py now; each cut gets its own test in its PR.
+- **Revisit:** When the last of those PRs merges.
+
+### RULE-2026-12-04-A: Fleet runs bill the API credit while any key has credit; the plan only when the founder says so
+- **Origin:** [USER-DIRECTED] (founder, 2026-12-04, verbatim: "Ensure that you're using the API credits and not the account usage." and "when we have API credits we use them and when we don't, we either use some of the plan if I say we do, but when we have API credits we should use the API credits, that's the main thing.")
+- **Decision:** Key 2 (org 66a0d86c) cycle set to the Console's new grant, $200 expiring 2027-01-04T17:15:00Z, in ~/.config/kipi/fleet-api.json. The standing plan-billing override ~/.config/kipi/fleet-plan-billing-until (2027-11-26) is turned off (renamed .off-2026-12-04), so a fleet with no credit pauses instead of billing the plan. It comes back only when the founder says so, with a date.
+- **Reason:** The override had put every fleet run on the plan since key credits read exhausted on 2026-11-29; the new grant landed 2026-12-04.
+- **Date:** 2026-12-04
+- **Enforcement:** ENFORCED
+- **Held by:** kipi-dispatch.sh API KEYS gate (probe rc 0 bills the key; the plan override applies only on probe "paused" with a valid dated file), pinned by q-system/.q-system/scripts/test/test-dispatch-api-key-gate.sh.
+- **Open:** manual `kipi work --issue --apply` runs still bill the plan (linear-worker.sh manual_issue_run_bills_plan, from RULE-2026-11-24-FOCUS). Founder decision pending.
+
+### RULE-2026-12-04-B: The fleet spends the API credit down; no daily allowance
+- **Origin:** [USER-DIRECTED] (founder, 2026-12-04, verbatim: "We have over 500 tickets to get through. I want you to get through as many as you can and finish them completely until you run out of API credits.")
+- **Decision:** The dispatcher's daily API allowance (credit left / days left) is removed (ASK-4761, PR #988). The fleet stops only at the founder's reserve_usd floor ($20 per key).
+- **Date:** 2026-12-04
+- **Enforcement:** ENFORCED
+- **Held by:** q-system/.q-system/scripts/test/test-dispatch-api-key-gate.sh case 9; q-system/.q-system/tests/test_no_spend_cap.py.
+
+### RULE-2026-12-04-C: [client] and OpenWitness work is closed; consulting and chief tickets go first
+- **Origin:** [USER-DIRECTED] (founder, 2026-12-04, verbatim: "All tickets related to [client], OpenWitness can be closed. I'm not working on these things." and "Consulting and chief are the most critical's tickets to work on. Those should be first.")
+- **Decision:** 44 open tickets canceled with the ruling quoted (32 in the [client] project, 9 in openwitness, 3 titled for [client]: ASK-4849, ASK-2575, ASK-962). Consulting and chief preflight refusals are fixed first: consulting by its skeleton sync, chief via ASK-5212 (critical list).
+- **Date:** 2026-12-04
+- **Enforcement:** PARTIAL
+- **Held by:** Linear state (0 open in both projects, verified by query). Nothing yet refuses a NEW ticket filed into either project.
+- **Redaction:** the client name is replaced with [client] for the public repo (ASK-6603); the unredacted ruling is quoted on the 44 Linear tickets it closed.
