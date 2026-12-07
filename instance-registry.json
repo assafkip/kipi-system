@@ -120,6 +120,14 @@
         "enabled": true,
         "expected_remote": "https://github.com/assafkip/brag.git"
       }
+    },
+    {
+      "name": "infohawk",
+      "path": "/Users/assafkipnis/projects/consulting/projects/infohawk",
+      "subtree_prefix": "q-system",
+      "instance_q_dir": null,
+      "type": "subtree",
+      "has_git": true
     }
   ],
   "standalone": [
