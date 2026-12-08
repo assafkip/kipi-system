@@ -173,7 +173,19 @@
      "evidence": "No-go for Sonnet: class unreadable. Sonnet 5 4 rounds. Opus 5 42 rounds: approve 95%."
     }
    },
-   "note": "Across all classes Sonnet 5 reviewed 36 full rounds (37 PRs had a Sonnet round), approve 83% vs Opus 5 84% over 559, gating 0.14 vs 0.17 per round, but 0.75 findings per round vs 3.06. Zero PRs had a Sonnet approval later re-reviewed by Opus, so how many defects Sonnet misses cannot be read from history. The founder's stated risk is exactly that."
+   "note": "Across all classes Sonnet 5 reviewed 36 full rounds (37 PRs had a Sonnet round), approve 83% vs Opus 5 84% over 559, gating 0.14 vs 0.17 per round, but 0.75 findings per round vs 3.06. Zero PRs had a Sonnet approval later re-reviewed by Opus, so how many defects Sonnet misses cannot be read from history. The founder's stated risk is exactly that.",
+   "small_diff": {
+    "model": "claude-opus-5",
+    "classes": [
+     "single-code-file",
+     "multi-code-file",
+     "test-only",
+     "config-data",
+     "docs-text"
+    ],
+    "max_changed_lines": 30,
+    "evidence": "ASK-6627, founder lean ruling 2026-12-08: a small change gets one cheap reviewer. HELD AT OPUS: RULE-2026-11-13-B allows a non-Opus review only with a both-models receipt (model-quality-receipts/review__small-diff.json, 10 samples, no-worse) and none exists. Risky classes (guards-hooks, dispatcher-worker, concurrency-locks, client-repo, unknown) are not in the classes list, and a diff that adds a branch, loop, function or boolean join fails small_diff(); both are held by test_model_routing.py (SmallDiffRow). Flip = this model plus the receipt, nothing else."
+   }
   },
   "second-runner": {
    "model": "claude-opus-5",

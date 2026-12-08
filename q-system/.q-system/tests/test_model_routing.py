@@ -442,5 +442,49 @@ class EveryCallNamesAModel(unittest.TestCase):
         self.assertEqual(bare_calls("two.py", two), ["two.py:4"])
 
 
+class SmallDiffRow(unittest.TestCase):
+    """ASK-6627, founder lean ruling 2026-12-08: a small change gets the small-diff row.
+    The row is held to RULE-2026-11-13-B like every other: non-Opus only with a receipt."""
+
+    DOC = "--- a/x.md\n+++ b/x.md\n@@\n-old line\n+new line\n"
+    LOGIC = "--- a/x.sh\n+++ b/x.sh\n@@\n+if [ -z \"$a\" ]; then\n+  exit 1\n+fi\n"
+
+    def setUp(self):
+        self.t = json.loads(TABLE.read_text())
+
+    def test_small_diff_in_an_eligible_class_takes_the_row(self):
+        self.t["jobs"]["review"]["small_diff"]["model"] = "claude-sonnet-5-5"
+        self.assertEqual(model_route.size_route("review", "docs-text", self.DOC, self.t), "claude-sonnet-5-5")
+
+    def test_negative_self_test_each_way_out_of_the_row(self):
+        self.t["jobs"]["review"]["small_diff"]["model"] = "claude-sonnet-5-5"
+        big = "+++ b/x\n" + "".join("+line %d\n" % i for i in range(31))
+        for why, cls, diff in (("too many lines", "docs-text", big),
+                               ("adds logic", "single-code-file", self.LOGIC),
+                               ("risky class", "guards-hooks", self.DOC),
+                               ("unknown class", "unknown", self.DOC),
+                               ("empty diff", "docs-text", "")):
+            self.assertIsNone(model_route.size_route("review", cls, diff, self.t), why)
+
+    def test_the_row_is_opus_unless_a_receipt_holds(self):
+        row = self.t["jobs"]["review"]["small_diff"]
+        d = QS.parents[1] / self.t["quality_receipts"]["path"]
+        self.assertTrue("opus" in row["model"] or receipt_allows("review", "small-diff", row["model"], d))
+        self.assertFalse(set(row["classes"]) & {"guards-hooks", "dispatcher-worker", "concurrency-locks",
+                                                "client-repo", "unknown"})
+
+    def test_the_cli_reads_the_diff_and_names_the_class_row(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            files, diff = Path(tmp, "f"), Path(tmp, "d")
+            files.write_text("docs/x.md\n")
+            diff.write_text(self.DOC)
+            r = subprocess.run([sys.executable, str(QS / "scripts" / "model_route.py"), "pick", "--job", "review",
+                                "--files-from", str(files), "--diff-from", str(diff)],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("class=docs-text", r.stderr)
+            self.assertEqual(r.stdout.strip(), self.t["jobs"]["review"]["small_diff"]["model"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
