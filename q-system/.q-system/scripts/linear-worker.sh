@@ -3548,6 +3548,9 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
     # back to a plain checkout itself, and exits 1 only when `worktree add` failed,
     # the same condition this branch handled before. No fan-out here: one tree per
     # issue, sequential, so no batch helper.
+    # KIPI_WORKTREE_CLONE=0 switches cloning off (plain checkout); the fallback reason
+    # goes to stderr, which lands in $LOG. Once the add succeeded, exit 1 means the helper
+    # removed its own tree, so the collision test below stays truthful.
     if ! python3 "$SCRIPT_DIR/worktree-clone.py" --repo "$TARGET_REPO" --tree "$TREE" --base "$BASE" --branch "$BRANCH" >/dev/null 2>>"$LOG"; then
       # A concurrent worker on the SAME issue can create this tree between the
       # test above and this line. That is the collision the claim below exists to

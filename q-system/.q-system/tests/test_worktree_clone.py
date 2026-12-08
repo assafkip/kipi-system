@@ -3,10 +3,17 @@
 
 A cloned tree must equal <base> byte for byte, report a clean `git status`, and
 stay independent of its source on write. A dirty source file must not leak in.
-The fallback (clone disabled) must give the same tree. Real git repos under
-tmp_path only; nothing touches a live checkout.
+The fallback (clone disabled or failing) must give the same tree.
+
+The decision logic runs in-process with a copy stand-in for clonefile(2), so it
+is exercised on Linux CI too (PR #1043 review: a DARWIN-gated test lets the
+dirty-exclusion mutant live there). One subprocess test uses the real clonefile
+on macOS. Real git repos under tmp_path only; nothing touches a live checkout.
 """
+import importlib.util
 import os
+import shutil
+import stat
 import subprocess
 import sys
 
@@ -18,6 +25,19 @@ DARWIN = sys.platform == "darwin"
 
 def g(cwd, *a):
     return subprocess.run(["git", "-C", str(cwd), *a], capture_output=True, text=True, check=True).stdout
+
+
+def load():
+    spec = importlib.util.spec_from_file_location("worktree_clone", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def fake_clone(s, d, flags):
+    """Stand-in for clonefile(2): a plain copy that keeps source mode bits, as clonefile does."""
+    shutil.copy2(s, d, follow_symlinks=False)
+    return 0
 
 
 @pytest.fixture
@@ -38,13 +58,13 @@ def repo(tmp_path):
     return r
 
 
-def make(repo, tmp_path, name, env=None, base="HEAD"):
+def run(repo, tmp_path, name, base="HEAD", fn=fake_clone, mod=None):
+    """In-process run with clonefile replaced by `fn` (None = no clone available)."""
+    mod = mod or load()
+    mod._clonefile = lambda: fn
     tree = tmp_path / name
-    e = dict(os.environ, **(env or {}))
-    r = subprocess.run([sys.executable, SCRIPT, "--repo", str(repo), "--tree", str(tree),
-                        "--base", base, "--branch", "br-" + name], capture_output=True, text=True, env=e)
-    assert r.returncode == 0, r.stderr
-    return tree, r.stdout.strip()
+    rc = mod.main(["--repo", str(repo), "--tree", str(tree), "--base", base, "--branch", "br-" + name])
+    return tree, rc
 
 
 def snapshot(root):
@@ -61,24 +81,33 @@ def snapshot(root):
     return out
 
 
-def test_clone_equals_base_clean_and_independent(repo, tmp_path):
-    tree, mode = make(repo, tmp_path, "t1")
-    if DARWIN:
-        assert mode.startswith("clone "), mode
+def test_clone_equals_base_clean_and_independent(repo, tmp_path, capsys):
+    tree, rc = run(repo, tmp_path, "t1")
+    assert rc == 0
+    assert capsys.readouterr().out.strip() == "clone 4/4"
     assert g(tree, "status", "--porcelain") == ""
     assert snapshot(tree) == snapshot(repo)
     (tree / "a.txt").write_text("changed in clone\n")
     assert (repo / "a.txt").read_text() == "alpha\n"  # write in clone does not touch source
 
 
-def test_dirty_source_file_does_not_leak(repo, tmp_path):
+def test_dirty_source_file_does_not_leak(repo, tmp_path, capsys):
     (repo / "a.txt").write_text("DIRTY\n")
     (repo / "sub" / "b.bin").unlink()
-    tree, mode = make(repo, tmp_path, "t2")
-    if DARWIN:
-        assert mode == "clone 2/4", mode  # 4 tracked, the 2 dirty ones not offered
+    tree, _ = run(repo, tmp_path, "t2")
+    assert capsys.readouterr().out.strip() == "clone 2/4"  # the 2 dirty ones not offered
     assert (tree / "a.txt").read_text() == "alpha\n"
     assert (tree / "sub" / "b.bin").read_bytes() == bytes(range(256)) * 64
+    assert g(tree, "status", "--porcelain") == ""
+
+
+def test_staged_source_edit_does_not_leak(repo, tmp_path, capsys):
+    # Worktree-vs-index is clean after `git add`, so only a HEAD comparison sees it.
+    (repo / "a.txt").write_text("STAGED\n")
+    g(repo, "add", "a.txt")
+    tree, _ = run(repo, tmp_path, "t6")
+    assert capsys.readouterr().out.strip() == "clone 3/4"
+    assert (tree / "a.txt").read_text() == "alpha\n"
     assert g(tree, "status", "--porcelain") == ""
 
 
@@ -88,30 +117,81 @@ def test_base_differs_from_source_head(repo, tmp_path):
     (repo / "new.txt").write_text("new\n")
     g(repo, "add", "-A")
     g(repo, "commit", "-q", "-m", "two")
-    tree, _ = make(repo, tmp_path, "t3", base=base)
+    tree, _ = run(repo, tmp_path, "t3", base=base)
     assert (tree / "a.txt").read_text() == "alpha\n"
     assert not (tree / "new.txt").exists()
     assert g(tree, "status", "--porcelain") == ""
 
 
-def test_fallback_when_clone_disabled(repo, tmp_path):
-    tree, mode = make(repo, tmp_path, "t4", env={"KIPI_WORKTREE_CLONE": "0"})
-    assert mode == "plain"
+def test_fallback_when_clone_unavailable(repo, tmp_path, capsys):
+    tree, rc = run(repo, tmp_path, "t4", fn=None)
+    cap = capsys.readouterr()
+    assert rc == 0 and cap.out.strip() == "plain"
+    assert "worktree-clone:" in cap.err and "plain checkout" in cap.err  # the reason is not silent
     assert g(tree, "status", "--porcelain") == ""
     assert snapshot(tree) == snapshot(repo)
 
 
-def test_clone_failure_falls_back_to_plain(repo, tmp_path, monkeypatch, capsys):
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("worktree_clone", SCRIPT)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    monkeypatch.setattr(mod, "_clonefile", lambda: (lambda s, d, f: -1))  # a non-APFS volume
-    tree = tmp_path / "t5"
-    assert mod.main(["--repo", str(repo), "--tree", str(tree), "--base", "HEAD", "--branch", "br-t5"]) == 0
-    assert capsys.readouterr().out.strip() == "plain"
+def test_clone_failure_falls_back_to_plain(repo, tmp_path, capsys):
+    tree, rc = run(repo, tmp_path, "t5", fn=lambda s, d, f: -1)  # a non-APFS volume
+    cap = capsys.readouterr()
+    assert rc == 0 and cap.out.strip() == "plain"
+    assert "clonefile failed" in cap.err
     assert g(tree, "status", "--porcelain") == ""
     assert snapshot(tree) == snapshot(repo)
+
+
+def test_cloned_file_mode_matches_plain_checkout(repo, tmp_path):
+    os.chmod(repo / "a.txt", 0o400)  # a mode-only change: git tracks only the exec bit
+    tree, _ = run(repo, tmp_path, "t7")
+    plain, _ = run(repo, tmp_path, "t7p", fn=None)
+    for rel in ("a.txt", "sub/b.bin", "run.sh"):
+        assert stat.S_IMODE(os.stat(tree / rel).st_mode) == stat.S_IMODE(os.stat(plain / rel).st_mode), rel
+
+
+def test_fault_after_add_leaves_a_correct_plain_tree(repo, tmp_path, capsys):
+    mod = load()
+    real = mod.settle
+    calls = []
+
+    def flaky(tree):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("injected: no space")  # fault in the clone path only
+        return real(tree)
+
+    mod.settle = flaky
+    tree, rc = run(repo, tmp_path, "t8", mod=mod)
+    assert rc == 0
+    assert g(tree, "status", "--porcelain") == ""
+    assert snapshot(tree) == snapshot(repo)
+
+
+def test_unrecoverable_fault_removes_its_own_tree_and_exits_1(repo, tmp_path):
+    mod = load()
+
+    def boom(*a, **k):
+        raise RuntimeError("injected: disk full")
+
+    mod.settle = boom
+    mod.plain_checkout = boom
+    tree, rc = run(repo, tmp_path, "t9", mod=mod)
+    assert rc == 1
+    assert not tree.exists()  # the worker reads exit 1 as "no tree"; a half tree would read as a collision
+    assert str(tree) not in g(repo, "worktree", "list", "--porcelain")
+
+
+@pytest.mark.skipif(not DARWIN, reason="clonefile(2) is macOS only")
+def test_real_clonefile_end_to_end(repo, tmp_path):
+    tree = tmp_path / "real"
+    r = subprocess.run([sys.executable, SCRIPT, "--repo", str(repo), "--tree", str(tree),
+                        "--base", "HEAD", "--branch", "br-real"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip().startswith("clone ")
+    assert g(tree, "status", "--porcelain") == ""
+    assert snapshot(tree) == snapshot(repo)
+    (tree / "a.txt").write_text("changed in clone\n")
+    assert (repo / "a.txt").read_text() == "alpha\n"
 
 
 def test_a_submodule_entry_is_never_offered_for_cloning():
@@ -119,8 +199,4 @@ def test_a_submodule_entry_is_never_offered_for_cloning():
     out = (b"100644 blob aaaa\tsrc/a.py\0"
            b"160000 commit bbbb\tvendor/sub\0"
            b"120000 blob cccc\tlink\0")
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("worktree_clone_tb", SCRIPT)
-    wc = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(wc)
-    assert wc.tracked_blobs(out) == [b"src/a.py", b"link"]
+    assert load().tracked_blobs(out) == [b"src/a.py", b"link"]

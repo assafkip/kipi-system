@@ -13,13 +13,20 @@ is the judge (`reset` loads the index, `ls-files -m -d` finds every file whose
 content differs or is missing, `checkout` rewrites exactly those). So the result
 is <base> byte for byte and `git status` is clean, whatever the source held.
 
-Only files the source has UNMODIFIED are offered for cloning. The judge would
-catch a dirty one anyway, but a leaked edit is a correctness risk we do not
-rely on a later step to hide.
+Only files the source has UNMODIFIED against HEAD are offered for cloning
+(`git diff HEAD`, so a staged edit counts as modified). The judge would catch a
+dirty one anyway, but a leaked edit is a correctness risk we do not rely on a
+later step to hide.
 
-Fallback is always a plain checkout: not macOS, no source checkout, clonefile
-failing (not APFS, cross-volume), or any error mid-clone. A clone-path problem
-must never fail a tree creation.
+Fallback is always a plain checkout, with the reason on stderr: not macOS,
+KIPI_WORKTREE_CLONE=0 (set it to switch cloning off), no source checkout,
+clonefile failing (not APFS, cross-volume), or any error mid-clone.
+
+Contract once `worktree add` has succeeded: exit 0 with a correct tree, or, if
+even the plain checkout fails (disk full), remove the tree this run created and
+exit 1. Scar (PR #1043 review): an exit 1 that left a registered half-populated
+tree read to linear-worker.sh as a collision with another worker and the issue
+ran on a broken tree. Removing our own new tree makes exit 1 mean "no tree".
 
 Usage: worktree-clone.py --repo R --tree T --base REF [--branch B]
 Exit: 0 tree created (stdout: "clone N/M" or "plain"), 1 git worktree add failed.
@@ -31,6 +38,8 @@ import subprocess
 import sys
 
 CLONE_NOFOLLOW = 0x0001  # clonefile(2): clone a symlink itself, not its target
+CLONE_NOXATTR = 0x0004   # do not copy xattrs (quarantine, provenance): a checkout has none
+CLONE_FLAGS = CLONE_NOFOLLOW | CLONE_NOXATTR
 
 
 def git(cwd, *args, inp=None, check=True):
@@ -83,8 +92,8 @@ def source_checkout(repo, tree):
 
 
 def clone_files(fn, src_root, tree, base_files, dirty):
-    """Count of files cloned, or None when the first clone fails (not APFS)."""
-    n = 0
+    """Paths cloned, or None when the first clone fails (not APFS)."""
+    done = []
     for rel in base_files:
         if rel in dirty:
             continue  # dirty source file: never leaks into the new tree
@@ -92,10 +101,38 @@ def clone_files(fn, src_root, tree, base_files, dirty):
         if not os.path.lexists(s):
             continue
         os.makedirs(os.path.dirname(d), exist_ok=True)
-        if fn(s, d, CLONE_NOFOLLOW) != 0:
+        if fn(s, d, CLONE_FLAGS) != 0:
             return None  # not APFS or cross-volume: abandon, plain checkout takes over
-        n += 1
-    return n
+        done.append(rel)
+    return done
+
+
+def fix_modes(tree, cloned):
+    """Make cloned files carry the mode a plain checkout would write.
+
+    clonefile copies the SOURCE's mode bits, so a source file chmod 0400 would
+    stay 0400 in the new tree while git (which tracks only the exec bit) would
+    have written 0644. Git's own rule: 0777 or 0666 minus the umask.
+    """
+    um = os.umask(0)
+    os.umask(um)
+    ls = git(tree, "ls-files", "-s", "-z")
+    for entry in nul_list(ls):
+        meta, _, path = entry.partition(b"\t")
+        if path not in cloned:
+            continue
+        gm = meta.split()[0]
+        if gm == b"120000":
+            continue  # symlink: no mode of its own
+        want = (0o777 if gm == b"100755" else 0o666) & ~um
+        full = os.path.join(os.fsencode(tree), path)
+        if (os.stat(full).st_mode & 0o7777) != want:
+            os.chmod(full, want)
+
+
+def plain_checkout(tree):
+    git(tree, "reset", "-q")
+    git(tree, "checkout", "-q", "--", ".")
 
 
 def settle(tree):
@@ -114,6 +151,8 @@ def main(argv=None):
     ap.add_argument("--tree", required=True)
     ap.add_argument("--base", required=True)
     ap.add_argument("--branch")
+    ap.epilog = ("Clones unchanged files from the main checkout (APFS); falls back to a plain "
+                 "checkout, reason on stderr. KIPI_WORKTREE_CLONE=0 switches cloning off.")
     a = ap.parse_args(argv)
     add = ["worktree", "add", "-q", "--no-checkout"]
     if a.branch:
@@ -122,22 +161,35 @@ def main(argv=None):
     if r.returncode != 0:
         sys.stderr.write(r.stderr.decode(errors="replace"))
         return 1
-    mode = "plain"
+    mode, why = "plain", None
     try:
         fn = _clonefile()
         src = source_checkout(a.repo, a.tree) if fn else None
-        if src:
+        if not fn:
+            why = "clone unavailable (not macOS, or KIPI_WORKTREE_CLONE=0)"
+        elif not src:
+            why = "no separate source checkout"
+        else:
             base_files = tracked_blobs(git(a.tree, "ls-tree", "-r", "-z", "HEAD"))
-            dirty = set(nul_list(git(src, "ls-files", "-z", "-m", "-d")))
-            n = clone_files(fn, src, a.tree, base_files, dirty)
-            if n is not None:
-                mode = "clone %d/%d" % (n, len(base_files))
+            dirty = set(nul_list(git(src, "diff", "--name-only", "-z", "HEAD")))
+            done = clone_files(fn, src, a.tree, base_files, dirty)
+            if done is None:
+                why = "clonefile failed (not APFS or cross-volume)"
+            else:
+                mode = "clone %d/%d" % (len(done), len(base_files))
         settle(a.tree)
-    except Exception as e:  # any clone-path failure: plain checkout, never a failed tree
-        sys.stderr.write("worktree-clone: %s; plain checkout\n" % e)
-        mode = "plain"
-        git(a.tree, "reset", "-q")
-        git(a.tree, "checkout", "-q", "--", ".")
+        if mode != "plain":
+            fix_modes(a.tree, set(done))
+    except Exception as e:  # any clone-path failure: plain checkout, never a half tree
+        mode, why = "plain", str(e)
+        try:
+            plain_checkout(a.tree)
+        except Exception as e2:
+            sys.stderr.write("worktree-clone: plain checkout failed (%s); removing %s\n" % (e2, a.tree))
+            subprocess.run(["git", "-C", a.repo, "worktree", "remove", "--force", a.tree], capture_output=True)
+            return 1
+    if why:
+        sys.stderr.write("worktree-clone: %s; plain checkout\n" % why)
     print(mode)
     return 0
 
