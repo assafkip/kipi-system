@@ -156,7 +156,8 @@ promise("P33", "the floor description comes from reviewer-floor.sh, so never-rev
         "would close never-reviewed PRs as rejected")
 promise("P34", "commits and files are read per aged PR, never in the list",
         "Read per aged PR, never in the list", "traverses the authors connection")
-promise("P35", "a pending kipi/reviewer-approved means the round cap", "posts pending for one thing only: its round cap")
+promise("P35", "a pending kipi/reviewer-approved means the round cap, except an approval held on a red required check, which reads as unreviewed (ASK-2215)",
+        "Otherwise pr-review-agent.sh posts pending for its round cap", 'if "held: required check red" in desc:')
 promise("P36", "a lane branch is never reworked: the worker commits only onto sana/<id>",
         "the worker commits only onto sana/<id>")
 promise("P37", "a rework_gate that cannot answer holds the PR", "|| exit 99")
