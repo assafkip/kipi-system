@@ -190,11 +190,12 @@ fi
 # The other direction needs a caller with NO test above it, so the run is
 # detached: the ( ... & ) subshell exits and the child is reparented away from
 # this suite. `sleep 1` lets the subshell finish exiting before the walk runs.
-# $1 = argv0 to run as, $2 = tag. Echoes "<rc>|<stderr>".
+# $1 = argv0 to run as, $2 = tag, $3 = the -c flag spelling (default -c),
+# $4 = text put before the payload (default none). Echoes "<rc>|<stderr>".
 detached() {
   local rc="$WORK/rc-$2" err="$WORK/err-$2" i
-  rm -f "$rc"
-  ( "${SAFE[@]}" "$1" -c 'sleep 1; bash "$0" "detached probe"; echo $? > "$1"' \
+  : > "$rc"
+  ( "${SAFE[@]}" "$1" "${3:--c}" "${4:-}sleep 1; bash \"\$0\" \"detached probe\"; echo \$? > \"\$1\"" \
       "$NOTIFY" "$rc" -p "run q-system/.q-system/scripts/test/test-notify-fixture-guard.sh" \
       </dev/null >/dev/null 2>"$err" & )
   for i in $(seq 1 60); do [ -s "$rc" ] && break; sleep 1; done
@@ -215,6 +216,32 @@ case "$R" in
   "|"*) bad "a worker whose prompt names a test file is not refused" "the detached run never finished: $R" ;;
   4"|"*|*"runs a test"*) bad "a worker whose prompt names a test file is not refused" "refused: $R" ;;
   *) ok "a worker whose prompt names a test file is not refused" ;;
+esac
+# PR #1039 r1: on macOS a python ancestor's program slot is .../Python, so a
+# python test file above the call went undetected. Detached like the cases
+# above, because this suite is itself a test ancestor and would mask the miss:
+# the python test file must be the ONLY test above the notify.
+cat > "$WORK/test_ask743_probe.py" <<'PY'
+import subprocess, sys
+sys.exit(subprocess.run(sys.argv[1:]).returncode)
+PY
+: > "$WORK/rc-py"
+( "${SAFE[@]}" python3 "$WORK/test_ask743_probe.py" bash -c \
+    'sleep 1; bash "$0" "python ancestor probe"; echo $? > "$1"' "$NOTIFY" "$WORK/rc-py" \
+    </dev/null >/dev/null 2>"$WORK/err-py" & )
+for i in $(seq 1 60); do [ -s "$WORK/rc-py" ] && break; sleep 1; done
+if [ "$(cat "$WORK/rc-py")" = 4 ] && grep -q 'REFUSED.*runs a test' "$WORK/err-py"; then
+  ok "refuses when a python test file is the only test ancestor (macOS shows it as .../Python)"
+else
+  bad "refuses when a python test file is the only test ancestor" "rc=$(cat "$WORK/rc-py") stderr: $(head -c 300 "$WORK/err-py")"
+fi
+# PR #1039 r1: `bash -lc '<payload>'` (the launchd shape) must treat the payload
+# as free text too, even when its first word is a test file name.
+R="$(detached bash lc -lc 'test_ask743_absent.py 2>/dev/null; ')"
+case "$R" in
+  "|"*) bad "a bash -lc payload that starts with a test name is not refused" "the detached run never finished: $R" ;;
+  4"|"*|*"runs a test"*) bad "a bash -lc payload that starts with a test name is not refused" "refused: $R" ;;
+  *) ok "a bash -lc payload that starts with a test name is not refused" ;;
 esac
 
 # --- NEGATIVE SELF-TEST -----------------------------------------------------

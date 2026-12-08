@@ -193,32 +193,32 @@ fi
 # still files" cases run under a test ancestor by construction.
 # Fails OPEN when ps is missing or the walk breaks: a swallowed real alert is
 # worse than the bug this fixes (the same bar as the temp-path note above).
+# PR #1039 r1: macOS ps prints a python ancestor's program slot as
+# .../Python.app/Contents/MacOS/Python, and a pytest console script as
+# [Python, /opt/homebrew/bin/pytest, ...]. So `Python` is an interpreter, and
+# `pytest` is matched as the script after one. `env` never shows up: it execs.
 _kipi_test_file() {
   case "${1##*/}" in
-    test[-_]*.sh|test[-_]*.py|test[-_]*.bash) return 0 ;;
+    test[-_]*.sh|test[-_]*.py|test[-_]*.bash|pytest|py.test) return 0 ;;
   esac
   return 1
 }
 _kipi_test_cmd() {   # $1 = one ancestor's command line, as ps prints it
   local -a w
-  local i=0 n b
+  local i=0 n
   read -r -a w <<< "$1"
   n=${#w[@]}
-  while [ "$i" -lt "$n" ]; do          # env VAR=x prog ...
-    case "${w[$i]##*/}" in env|*=*) i=$((i+1)); continue ;; esac
-    break
-  done
-  [ "$i" -lt "$n" ] || return 1
-  b="${w[$i]##*/}"
-  case "$b" in
-    pytest|py.test) return 0 ;;
-    bash|sh|zsh|dash|-bash|-zsh|-sh|python|python3|python3.[0-9]*) ;;
-    *) _kipi_test_file "${w[$i]}"; return $? ;;
+  [ "$n" -gt 0 ] || return 1
+  case "${w[0]##*/}" in
+    bash|sh|zsh|dash|-bash|-zsh|-sh|python|python[0-9]*|Python|Python[0-9]*) ;;
+    *) _kipi_test_file "${w[0]}"; return $? ;;
   esac
-  i=$((i+1))
+  i=1
   while [ "$i" -lt "$n" ]; do
     case "${w[$i]}" in
-      -c) return 1 ;;
+      # Any short-option bundle with c (-c, -lc, -ec): what follows is a payload,
+      # free text. PR #1039 r1: -lc used to fall through and read its first word.
+      -[!-]*c*) return 1 ;;
       -m) case "${w[$((i+1))]:-}" in pytest|unittest) return 0 ;; esac; return 1 ;;
       -*) i=$((i+1)); continue ;;
     esac
