@@ -437,7 +437,9 @@ def protected_position(path):
     """
     parts = os.path.normpath(path).split(os.sep)
     for i, part in enumerate(parts):
-        if part != ".claude":
+        # Case-folded: the macOS default volume is case-insensitive, so `.CLAUDE`
+        # is the same directory (ASK-3569 review round 2).
+        if part.lower() != ".claude":
             continue
         tail = parts[i + 1:]
         if len(tail) >= 2 and tail[0] in EXCLUDED_DIRS:
@@ -1668,8 +1670,9 @@ def _crash_jurisdiction(payload):
     silent disarm of the layer that protects every other hook's wiring.
     """
     if payload.get("tool_name") in FILE_TOOLS:
-        return ".claude" in str((payload.get("tool_input") or {}).get("file_path")
-                                  or (payload.get("tool_input") or {}).get("notebook_path") or "")
+        ti = payload.get("tool_input") or {}
+        return (".claude" in str(ti.get("file_path") or ti.get("notebook_path") or "")
+                or "/.claude" in str(payload.get("cwd") or ""))
     if payload.get("tool_name") != "Bash":
         return False
     command = str((payload.get("tool_input") or {}).get("command") or "")
@@ -1710,7 +1713,11 @@ def _file_tool_verdict(payload):
     home_ok = [os.path.join(os.path.expanduser("~"), ".claude", d)
                for d in HOME_CLAUDE_FILE_TOOL_OK]
     for cand in {path, os.path.realpath(path)}:
-        if any(_under(cand, h) for h in home_ok):
+        # The carve-out ends at a nested .claude/: a checkout living under
+        # ~/.claude/jobs has its own settings.json that must stay guarded.
+        if any(_under(cand, h) and ".claude" not in
+               [x.lower() for x in os.path.relpath(cand, h).split(os.sep)]
+               for h in home_ok):
             continue
         if hits_claude(cand, cwd):
             path = cand

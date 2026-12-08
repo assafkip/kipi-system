@@ -180,7 +180,12 @@ def overlay_for_tree(tree, root=ROOT):
             mine = (json.load(fh) or {}).get("hooks") or {}
         # A hooks value of the wrong shape is a settings file Claude Code itself
         # would reject, so it gets the written refusal, not a traceback (round 1 nit).
-        wired = {name for groups in mine.values() for g in groups or [] for h in (g or {}).get("hooks") or []
+        # Keyed by EVENT and MATCHER as well as script name (ASK-3569 review round 2):
+        # every live instance names claude-path-write-guard.py in a PostToolUse
+        # presence-recovery loop and in its PreToolUse Bash row, so a name-only key
+        # read the new PreToolUse file-tool row as already run and never supplied it.
+        wired = {(event, (g or {}).get("matcher"), name) for event, groups in mine.items()
+                 for g in groups or [] for h in (g or {}).get("hooks") or []
                  for name in SCRIPT_NAME.findall((h or {}).get("command") or "")}
     except (OSError, ValueError, AttributeError, TypeError) as e:
         raise Unresolved("the tree's .claude/settings.json is unreadable: %s" % e)
@@ -192,7 +197,7 @@ def overlay_for_tree(tree, root=ROOT):
             kept = []
             for hook in group["hooks"]:
                 rels = path_rx.findall(hook["command"])
-                runs_here = [r for r in rels if os.path.basename(r) in wired
+                runs_here = [r for r in rels if (event, group.get("matcher"), os.path.basename(r)) in wired
                              and os.path.isfile(os.path.join(tree, r))]
                 if rels and not runs_here:
                     kept.append(hook)
@@ -204,7 +209,7 @@ def overlay_for_tree(tree, root=ROOT):
         tpl = json.load(fh)
     template_names = {n for groups in (tpl.get("hooks") or {}).values() for g in groups or []
                       for h in g.get("hooks") or [] for n in SCRIPT_NAME.findall(h.get("command") or "")}
-    unsuppliable = sorted((template_names & set(EXCLUDED)) - wired)
+    unsuppliable = sorted((template_names & set(EXCLUDED)) - {n for _, _, n in wired})
     return ({"hooks": hooks} if hooks else {}), unsuppliable
 
 
