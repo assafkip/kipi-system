@@ -76,8 +76,11 @@ LEDGER_ONLY = "ledger-only"
 #   rode      a comment on its own SOURCE ticket, because that PR capped or was
 #             released and the source is the requeued work. Closing it would
 #             close the work itself.
-LINKED_STATES = TICKET_STATES + ("appended", "rode", LEDGER_ONLY)
-# ledger-only (ASK-6627): no ticket by RULE-2026-12-08-A; the daily check never retries it.
+LINKED_STATES = TICKET_STATES + ("appended", "rode")
+# ledger-only (ASK-6627) is deliberately NOT linked: like `held`, the daily check re-decides
+# it every run, so a cell that leaves the table files its rows (PR #1031 review: a terminal
+# ledger-only state could never be recovered by dropping the cell). Re-deciding costs no
+# Linear call while the row stays ledger-only, and spends no retry budget.
 # `held` is the one state that is neither linked nor failed: the source's PR is
 # still in flight, so whether it merges (one ticket) or caps (no ticket) is not
 # known yet. The daily check re-decides it every run.
@@ -115,6 +118,21 @@ def filing_cell(rec: dict) -> str:
     return f"{sev}|pr={'yes' if named else 'no'}"
 
 
+# Held in CODE, not only in the generated table (PR #1031 review): a regeneration that drops
+# `always_file` or loosens a threshold must not be able to suppress a blocker, or a cell the
+# counts do not support. The table may be stricter than these, never looser.
+ALWAYS_FILE = ("blocker", "high")
+MIN_JUDGED = 30
+NEEDED_CEILING = 0.5
+
+
+def _wilson_hi(needed: int, judged: int, z: float = 1.96) -> float:
+    p = needed / judged
+    d = 1 + z * z / judged
+    return (p + z * z / (2 * judged)
+            + z * ((p * (1 - p) / judged + z * z / (4 * judged * judged)) ** 0.5)) / d
+
+
 def ledger_only_reason(rec: dict, table_path: Path | None = None) -> str | None:
     """Why this row files no Linear ticket, or None to file. Pure apart from the read."""
     # Tests hand a table in through KIPI_SPILLOVER_FILING_RULE, the KIPI_SPILLOVER_FATES
@@ -130,13 +148,21 @@ def ledger_only_reason(rec: dict, table_path: Path | None = None) -> str | None:
     except Exception:  # noqa: BLE001 - no table is the old rule: file
         return None
     sev = str(rec.get("severity") or "").strip().lower()
-    if sev in (table.get("always_file") or []):
+    if sev in ALWAYS_FILE or sev in (table.get("always_file") or []):
         return None
     cell = (table.get("ledger_only") or {}).get(filing_cell(rec))
     if not isinstance(cell, dict):
         return None
+    try:
+        judged, needed = int(cell.get("judged")), int(cell.get("needed"))
+        floor = max(MIN_JUDGED, int(table.get("min_judged") or 0))
+        ceiling = min(NEEDED_CEILING, float(table.get("needed_ceiling") or NEEDED_CEILING))
+    except (TypeError, ValueError):
+        return None
+    if judged < floor or needed < 0 or needed > judged or _wilson_hi(needed, judged) >= ceiling:
+        return None  # the listed counts do not support suppression: file
     return (f"ledger-only by RULE-2026-12-08-A: cell {filing_cell(rec)} was needed "
-            f"{cell.get('needed')}/{cell.get('judged')} in the ASK-6627 verdict review")
+            f"{needed}/{judged} in the ASK-6627 verdict review")
 
 
 _IDENT = re.compile(r"\b(?:filed|repeat #\d+ on) ([A-Z][A-Z0-9]*-\d+)\b")
@@ -406,10 +432,6 @@ def file_record(rec: dict, repo_root) -> dict:
     ticket, no new ticket. in flight: `held`, re-decided by the daily check.
     A failure becomes a `failed` link the daily check retries, never a lost row.
     """
-    why = ledger_only_reason(rec)
-    if why:
-        return {"state": LEDGER_ONLY, "exit": 0, "identifier": None, "at": _now_iso(),
-                "detail": why}
     try:
         fate_name = fate(fate_of(rec.get("source")))
         created = _instant(rec.get("created_at"))
@@ -423,6 +445,14 @@ def file_record(rec: dict, repo_root) -> dict:
         action, ident = "file", None
     if action == "hold":
         return {"state": HELD, "exit": 0, "identifier": None, "at": _now_iso()}
+    if action == "file":
+        # Only a NEW ticket is suppressed. An append or a ride is a comment on a ticket
+        # that already exists, so it stays (PR #1031 review: preempting route() turned a
+        # free bundle comment into a silent drop).
+        why = ledger_only_reason(rec)
+        if why:
+            return {"state": LEDGER_ONLY, "exit": 0, "identifier": None, "at": _now_iso(),
+                    "detail": why}
     if action in ("append", "ride"):
         why = ("Appended to this PR's bundle ticket instead of a new ticket."
                if action == "append" else
@@ -645,11 +675,18 @@ def main(argv: list | None = None) -> int:
         already = [r for r in new_rows if is_linked(r)]
         todo = sorted((r for r in new_rows if not is_linked(r)),
                       key=lambda r: _instant(r.get("created_at")))
-        filed_now = commented_now = failed_now = held_now = 0
+        filed_now = commented_now = failed_now = held_now = ledger_only_now = 0
         for rec in todo:
             if args.dry_run or budget <= 0:
                 break
             link = file_record(rec, root)
+            if link.get("state") == LEDGER_ONLY:
+                # No Linear call was made, so no budget is spent, and an unchanged
+                # ledger-only row is not re-appended (the held-row rule below).
+                if (rec.get("linear") or {}).get("state") != LEDGER_ONLY:
+                    runner._spillover_record_link(cfg, rec["id"], link)
+                ledger_only_now += 1
+                continue
             if link.get("state") == HELD:
                 # A hold writes nothing to Linear, so it spends no budget: a week
                 # of in-flight PRs must not starve the rows that can be filed.
@@ -667,7 +704,7 @@ def main(argv: list | None = None) -> int:
                 commented_now += 1
             else:
                 failed_now += 1
-        still = len(todo) - filed_now - commented_now - held_now
+        still = len(todo) - filed_now - commented_now - held_now - ledger_only_now
         closed_now = close_failed = 0
         # A bundle ticket closes with its LAST row: a row still open that
         # appended to it keeps it open (ASK-3949). Re-read AFTER the filing loop:
@@ -702,7 +739,7 @@ def main(argv: list | None = None) -> int:
         print(f"spillover-linear-check {name}: open={len(open_rows)} "
               f"pre_cutoff_unlinked={len(backlog)} new_open={len(new_rows)} "
               f"already_linked={len(already)} filed_now={filed_now} "
-              f"commented_now={commented_now} failed_now={failed_now} held_now={held_now} still_unlinked={still} "
+              f"commented_now={commented_now} failed_now={failed_now} held_now={held_now} ledger_only_now={ledger_only_now} still_unlinked={still} "
               f"new_minor_skipped={len(new_minor)} closed_now={closed_now} "
               f"close_failed={close_failed}")
 

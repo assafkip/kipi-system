@@ -622,8 +622,32 @@ def test_the_daily_check_still_files_a_high_in_a_ledger_only_cell(repo, tmp_path
     assert [l for l in _captured(cap) if "sp-led00003" in l], "a high must always file"
 
 
-def test_the_live_table_is_never_read_under_pytest(monkeypatch):
+def test_the_live_table_is_never_read_under_pytest(monkeypatch, tmp_path):
+    """The live table is pointed at a file that WOULD suppress the row, so this fails if
+    the PYTEST_CURRENT_TEST hatch goes (PR #1031 review: the first cut passed without it)."""
     mod = _load("slc_live_table", CHECK)
+    live = tmp_path / "live.json"
+    live.write_text(json.dumps({"ledger_only": {"major|pr=yes": {"needed": 1, "judged": 60}}}))
+    monkeypatch.setattr(mod, "FILING_RULE", live)
     monkeypatch.delenv("KIPI_SPILLOVER_FILING_RULE", raising=False)
     rec = {"severity": "major", "description": "PR #1 review, nonblocking major: x"}
     assert mod.ledger_only_reason(rec) is None
+    assert mod.ledger_only_reason(rec, table_path=live), "control: the same table suppresses when named"
+
+
+def test_dropping_a_cell_files_its_ledger_only_rows(repo, tmp_path, monkeypatch):
+    """PR #1031 review: ledger-only is re-decided each run, so taking a cell off the table
+    recovers the rows it had kept off Linear."""
+    table = tmp_path / "rule.json"
+    table.write_text(json.dumps({"ledger_only": {"major|pr=yes": {"needed": 2, "judged": 60}}}))
+    monkeypatch.setenv("KIPI_SPILLOVER_FILING_RULE", str(table))
+    _seed(repo, [_row("sp-led00004", _now(), severity="major",
+                      description="PR #9 review, nonblocking major: a copy drifts")])
+    cap = tmp_path / "capture.txt"
+    res = _check(repo, cap)
+    assert res.returncode == 0 and "ledger_only_now=1" in res.stdout, res.stdout
+    assert _ledger(repo)["sp-led00004"]["linear"]["state"] == "ledger-only"
+    table.write_text(json.dumps({"ledger_only": {}}))
+    assert _check(repo, cap).returncode == 0
+    assert [l for l in _captured(cap) if "sp-led00004" in l], "a dropped cell never re-filed its row"
+    assert _ledger(repo)["sp-led00004"]["linear"]["state"] == "captured"

@@ -1,61 +1,61 @@
 {
- "_": "ASK-6627 / RULE-2026-12-08-A. Which spillover findings stay ledger-only (no Linear ticket). Generated from the verdict review's log by its make_rule.py; never hand-edited. Read only by spillover-linear-check.py ledger_only_reason(). Cell = severity|pr=<finding text names a PR>. A cell is ledger-only when judged >= 30 and the Wilson 95% upper bound of needed/judged is below 0.5. needed = real when filed AND worth its own ticket, judged against the code the reviewer saw.",
- "generated_at": "2026-12-08T04:07:46Z",
+ "_": "ASK-6627 / RULE-2026-12-08-A. Which spillover findings stay ledger-only (no Linear ticket). Generated from the ASK-6627 verdict log (needed/judged counts only). Read only by spillover-linear-check.py ledger_only_reason(), which ENFORCES the thresholds itself: it ignores a listed cell unless judged >= 30 and the Wilson 95% upper bound of needed/judged is below 0.5, and blocker and high always file whatever this file says. So an edit here can only keep a cell the counts support. Cell = severity|pr=<finding text names a PR>. needed = real when filed AND worth its own ticket, judged against the code the reviewer saw.",
  "always_file": [
   "blocker",
   "high"
  ],
- "min_judged": 30,
- "needed_ceiling": 0.5,
  "cells": {
   "blocker|pr=no": {
+   "cannot_judge": 1,
    "judged": 8,
    "needed": 7,
-   "cannot_judge": 1,
    "needed_ci95_hi": 0.978
   },
   "blocker|pr=yes": {
+   "cannot_judge": 0,
    "judged": 1,
    "needed": 1,
-   "cannot_judge": 0,
    "needed_ci95_hi": 1.0
   },
   "high|pr=no": {
+   "cannot_judge": 19,
    "judged": 97,
    "needed": 83,
-   "cannot_judge": 19,
    "needed_ci95_hi": 0.912
   },
   "high|pr=yes": {
+   "cannot_judge": 1,
    "judged": 28,
    "needed": 22,
-   "cannot_judge": 1,
    "needed_ci95_hi": 0.898
   },
   "major|pr=no": {
+   "cannot_judge": 1,
    "judged": 29,
    "needed": 20,
-   "cannot_judge": 1,
    "needed_ci95_hi": 0.827
   },
   "major|pr=yes": {
+   "cannot_judge": 10,
    "judged": 41,
    "needed": 29,
-   "cannot_judge": 10,
    "needed_ci95_hi": 0.824
   },
   "medium|pr=no": {
+   "cannot_judge": 5,
    "judged": 49,
    "needed": 36,
-   "cannot_judge": 5,
    "needed_ci95_hi": 0.838
   },
   "medium|pr=yes": {
+   "cannot_judge": 2,
    "judged": 28,
    "needed": 25,
-   "cannot_judge": 2,
    "needed_ci95_hi": 0.963
   }
  },
- "ledger_only": {}
+ "generated_at": "2026-12-08T04:07:46Z",
+ "ledger_only": {},
+ "min_judged": 30,
+ "needed_ceiling": 0.5
 }

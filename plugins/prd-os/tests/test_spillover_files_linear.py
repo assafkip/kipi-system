@@ -282,3 +282,40 @@ def test_no_table_is_the_old_rule(repo, tmp_path):
     cap = tmp_path / "capture.txt"
     assert _add_pr(repo, cap).returncode == 0
     assert len(_captured(cap)) == 1, "a missing table must file, never drop"
+
+
+def test_counts_that_do_not_support_suppression_still_file(repo, tmp_path):
+    """PR #1031 review: the code enforces the threshold, not only the generator."""
+    _table(repo, {"major|pr=yes": {"needed": 40, "judged": 50}})   # 80% needed
+    cap = tmp_path / "capture.txt"
+    assert _add_pr(repo, cap).returncode == 0
+    assert len(_captured(cap)) == 1, "a cell the counts do not support suppressed a finding"
+
+
+def test_too_few_judged_still_files(repo, tmp_path):
+    _table(repo, {"major|pr=yes": {"needed": 0, "judged": 10}})
+    cap = tmp_path / "capture.txt"
+    assert _add_pr(repo, cap).returncode == 0
+    assert len(_captured(cap)) == 1
+
+
+def test_a_blocker_files_even_when_the_table_drops_always_file(repo, tmp_path):
+    """PR #1031 review: always-file is held in code; a regeneration cannot remove it."""
+    _table(repo, {"blocker|pr=yes": {"needed": 0, "judged": 60}}, always=())
+    cap = tmp_path / "capture.txt"
+    assert _add_pr(repo, cap, severity="blocker").returncode == 0
+    assert len(_captured(cap)) == 1
+
+
+def test_a_ledger_only_cell_still_appends_to_an_existing_bundle_ticket(repo, tmp_path):
+    """PR #1031 review: only a NEW ticket is suppressed; a comment on the PR's existing
+    bundle ticket is free and stays."""
+    _table(repo, {"major|pr=yes": {"needed": 1, "judged": 60}})
+    cap = tmp_path / "capture.txt"
+    first = _run(PRD_RUNNER, repo, cap, "spillover", "add", "--source", "ASK-6627",
+                 "--desc", "PR #12 review, nonblocking high: a gate never runs",
+                 "--id", "sp-led00010", "--severity", "high")
+    assert first.returncode == 0 and len(_captured(cap)) == 1
+    second = _add_pr(repo, cap)                                   # major, same PR #12
+    assert second.returncode == 0, second.stderr
+    assert _ledger(repo)["sp-led00001"]["linear"]["state"] == "appended"
