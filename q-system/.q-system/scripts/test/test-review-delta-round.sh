@@ -80,7 +80,7 @@ printf '%s\n' "\$*" >> "$GH_LOG"
 case "\$*" in *"--name-only"*) [ -f "$WORK/on-name-only" ] && { bash "$WORK/on-name-only"; mv "$WORK/on-name-only" "$WORK/on-name-only.done"; } ;; esac
 case "\$*" in
   *"pr view"*"headRefOid"*) printf '%s\t%s\n' "\$(cat "$WORK/head")" "a PR title" ;;
-  *"pr view"*"baseRefName"*) echo main ;;
+  *"pr view"*"baseRefName"*) [ -f "$WORK/no-base" ] || echo main ;;
   *"pr diff"*)              echo "WHOLE_PR_DIFF_MARKER"; echo "+ROUND1_LINE"; echo "+ROUND2_LINE" ;;
   *"pr comment"*)           echo "https://github.com/example-owner/example-repo/pull/1#issuecomment-1" ;;
   *"commits/"*"/statuses"*) echo "" ;;
@@ -378,6 +378,62 @@ $(grep statuses "$GH_LOG")"
 grep -q 'nothing to review' "$WORK/r4b.out" || fail "the empty-delta refusal does not say why:
 $(tail -10 "$WORK/r4b.out")"
 ok "an empty delta: refused, no model call, no status"
+
+# --- the SAME empty commit on the DEFAULT path: reuse, no model call (ASK-6652) ---
+# Replayed over 50 real rounds, kipi-system #1027's "Retrigger CI" commit was the
+# one round a cache could save: an identical tree that bought a whole Opus read.
+# The record is set explicitly so this case does not lean on the ones above.
+cp "$REC" "$WORK/rec.6652.bak"
+KEY="$( { printf 'base=main\n'; cat "$AGENT" "$(dirname "$AGENT")/review-lean-lib.sh" 2>/dev/null; } | shasum -a 256 | cut -d' ' -f1)"
+[ "$(rec_field review_key)" = "$KEY" ] || fail "a real review round did not write the review key on its record (got '$(rec_field review_key)')"
+set_rec_field head_sha "\"$SHA2\""; set_rec_field verdict '"APPROVE"'; set_rec_field usable true
+set_rec_field degraded false; set_rec_field review_key "\"$KEY\""
+before="$(calls)"; md_before="$(n_md)"; rec_before="$(cksum < "$REC")"; : > "$GH_LOG"
+run_reviewer "$WORK/r4t.out" --post
+[ "$(calls)" = "$before" ] || fail "THE DEFECT (ASK-6652): a same-tree commit still called the model:
+$(tail -10 "$WORK/r4t.out")"
+[ "$(cat "$WORK/r4t.out.rc")" = "0" ] || fail "the same-tree reuse exited $(cat "$WORK/r4t.out.rc"):
+$(tail -10 "$WORK/r4t.out")"
+grep "statuses/$EMPTY" "$GH_LOG" | grep -q 'state=success' || fail "the same-tree reuse did not post the recorded APPROVE on $EMPTY:
+$(cat "$GH_LOG")"
+grep "statuses/$EMPTY" "$GH_LOG" | grep -q "same tree as ${SHA2:0:8}" || fail "the reused status does not say whose review it is:
+$(grep statuses "$GH_LOG")"
+[ "$(n_md)" = "$md_before" ] || fail "the same-tree reuse wrote a review file, so it spent a round"
+[ "$(cksum < "$REC")" = "$rec_before" ] || fail "the same-tree reuse rewrote the verdict record"
+ok "same tree, new sha, default path: the recorded APPROVE reused and labelled, no model call, no round"
+
+# The negative half: a record made under another reviewer (a stale key) reads.
+set_rec_field review_key '"0000-a-different-reviewer"'
+before="$(calls)"
+run_reviewer "$WORK/r4u.out"
+[ "$(calls)" -gt "$before" ] || fail "a same-tree commit reused a verdict made under another review key:
+$(tail -10 "$WORK/r4u.out")"
+ok "same tree, stale review key: the whole PR is read"
+
+# An unknown base (gh could not say) yields no key, so nothing can match it.
+cp "$WORK/rec.6652.bak" "$REC"
+NOKEY="$( { printf 'base=\n'; cat "$AGENT" "$(dirname "$AGENT")/review-lean-lib.sh" 2>/dev/null; } | shasum -a 256 | cut -d' ' -f1)"
+set_rec_field head_sha "\"$SHA2\""; set_rec_field verdict '"APPROVE"'; set_rec_field usable true
+set_rec_field degraded false; set_rec_field review_key "\"$NOKEY\""
+: > "$WORK/no-base"; before="$(calls)"
+run_reviewer "$WORK/r4n.out"
+mv "$WORK/no-base" "$WORK/no-base.done"
+[ "$(calls)" -gt "$before" ] || fail "a same-tree commit was reused with no known base branch:
+$(tail -10 "$WORK/r4n.out")"
+ok "same tree, base branch unknown: the whole PR is read"
+
+# A record from before this rule has no key; with the base unknown too, ""
+# must not equal "" (an old record would be reused with nothing checked).
+cp "$WORK/rec.6652.bak" "$REC"
+set_rec_field head_sha "\"$SHA2\""; set_rec_field verdict '"APPROVE"'; set_rec_field usable true
+set_rec_field degraded false; set_rec_field review_key '""'
+mv "$WORK/no-base.done" "$WORK/no-base"; before="$(calls)"
+run_reviewer "$WORK/r4o.out"
+mv "$WORK/no-base" "$WORK/no-base.done"
+[ "$(calls)" -gt "$before" ] || fail "an unkeyed record was reused with no known base branch:
+$(tail -10 "$WORK/r4o.out")"
+ok "same tree, unkeyed record, base unknown: the whole PR is read"
+cp "$WORK/rec.6652.bak" "$REC"
 G -C "$WORK/skel" checkout -q "$SHA2"
 echo "$SHA2" > "$WORK/head"
 

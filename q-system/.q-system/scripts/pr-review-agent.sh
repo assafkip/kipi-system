@@ -554,6 +554,9 @@ post_reviewer_status() {
   # A delta approval covers the commits since the base, not the whole PR; the
   # required check says so rather than reading like a full read (ASK-3884).
   [ -n "${REVIEW_BASE:-}" ] && desc="delta ${REVIEW_BASE:0:8}..${sha:0:8}: $desc"
+  # ASK-6652: a reused verdict says whose review it is, so it never reads as a
+  # review of new code.
+  [ -n "${SAME_TREE_FROM:-}" ] && desc="same tree as ${SAME_TREE_FROM:0:8}: $desc"
   desc="$(printf '%.140s' "$desc")"
   # STATUS_REPO_PATH, not {owner}/{repo}: `gh api` resolves those placeholders
   # from the CWD repo and accepts no -R, so an unattended run posted
@@ -1252,6 +1255,32 @@ echo "  round: $ROUND (engine: $ENGINE)"
 # equal to the head (nothing new; the verdict on that sha already stands).
 REVIEW_BASE=""
 SAME_HEAD_REC=""
+SAME_TREE_FROM=""
+# ASK-6652. What a reused verdict must have been made under: the PR's base
+# branch NAME and the bytes of the reviewer itself. Written on every record,
+# checked only by the same-tree reuse below.
+_PR_BASE_NAME=""
+pr_base_name() {
+  [ -n "$_PR_BASE_NAME" ] || _PR_BASE_NAME="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null || true)"
+  printf '%s' "$_PR_BASE_NAME"
+}
+review_key() {  # review_key -> sha256 hex, or nothing when the base is unknown
+  local base; base="$(pr_base_name)"
+  [ -n "$base" ] || return 0
+  { printf 'base=%s\n' "$base"; cat "$SCRIPT_DIR/pr-review-agent.sh" "$SCRIPT_DIR/review-lean-lib.sh" 2>/dev/null; } \
+    | shasum -a 256 | cut -d' ' -f1
+}
+same_tree_reusable() {  # same_tree_reusable <record> <reviewed sha> <head sha>
+  local t0 t1 want have
+  t0="$(git -C "$REVIEW_REPO" rev-parse --verify --quiet "$2^{tree}" 2>/dev/null)" || return 1
+  t1="$(git -C "$REVIEW_REPO" rev-parse --verify --quiet "$3^{tree}" 2>/dev/null)" || return 1
+  [ -n "$t0" ] && [ "$t0" = "$t1" ] || return 1
+  want="$(review_key)"; [ -n "$want" ] || return 1
+  have="$(python3 -c 'import json,sys
+try: print(json.load(open(sys.argv[1])).get("review_key") or "")
+except Exception: print("")' "$1" 2>/dev/null)"
+  [ "$have" = "$want" ]
+}
 # --full and --base ask for opposite things; picking one silently hides the
 # caller's mistake behind a run that looks fine.
 if [ "$FULL" = "1" ] && [ "$BASE_FLAG" = "1" ]; then
@@ -1296,10 +1325,24 @@ except Exception: print("0")' "$_rec" 2>/dev/null || echo 0)"
   # mostly linear-worker.sh reviewing again after a build attempt that failed
   # without a push. The reuse check sits below the model route, because the
   # record is reused only when this run would use the model that wrote it.
-  # A same-tree commit with a NEW sha (a CI re-trigger) still reads the whole PR:
-  # the record names a different sha, and a status is a claim about one sha.
+  # A SAME-TREE COMMIT WITH A NEW SHA IS NOT RE-READ EITHER (ASK-6652). This
+  # used to read the whole PR, on the reasoning that "a status is a claim about
+  # one sha". Replayed over the last 50 review rounds (2026-12-06..08): the one
+  # round a cache could have saved was exactly this, kipi-system #1027, an empty
+  # "Retrigger CI" commit that bought a full Opus read of identical bytes. The
+  # claim the status makes is about CONTENT, and the tree id is the content. So
+  # the verdict is reused when the trees are identical AND the record's
+  # review_key matches this run (base branch name + the reviewer script + the
+  # lean lib): a changed reviewer, or a retargeted base, still reads. A record
+  # written before this rule has no key and never qualifies. Idea: google/abfs
+  # two-phase cache (Apache-2.0); no code from it. The status says "same tree
+  # as <sha>", so nobody reads it as a review of new code.
   if [ -n "$REVIEW_BASE" ] && [ "$REVIEW_BASE" = "$HEAD_SHA" ]; then
     SAME_HEAD_REC="$_rec"
+    REVIEW_BASE=""
+  elif [ -n "$REVIEW_BASE" ] && same_tree_reusable "$_rec" "$REVIEW_BASE" "$HEAD_SHA"; then
+    SAME_HEAD_REC="$_rec"
+    SAME_TREE_FROM="$REVIEW_BASE"
     REVIEW_BASE=""
   elif [ -n "$REVIEW_BASE" ] && git -C "$REVIEW_REPO" diff --quiet "$REVIEW_BASE" "$HEAD_SHA" 2>/dev/null; then
     echo "  delta: nothing new since the last reviewed sha ${REVIEW_BASE:0:12}; reading the whole PR."
@@ -1559,10 +1602,14 @@ except Exception: print("0")' "$SAME_HEAD_REC" 2>/dev/null || echo 0)"
   [ "${_same_by:--}" = "$_want_model" ] || _same_why="it was written by ${_same_by:-an unnamed model} and this run uses $_want_model"
   [ "${_same_degraded:-1}" = "0" ] || _same_why="it is a degraded (fallback-model) review"
   [ "${_same_verdict:--}" != "-" ] || _same_why="it names no verdict"
-  [ "${_same_head:--}" = "$HEAD_SHA" ] || _same_why="its head_sha is no longer ${HEAD_SHA:0:12}"
+  # The record names the sha it reviewed: the head itself, or (ASK-6652) the
+  # same-tree sha this run's head was matched against.
+  _same_want="$HEAD_SHA"; [ -z "$SAME_TREE_FROM" ] || _same_want="$SAME_TREE_FROM"
+  [ "${_same_head:--}" = "$_same_want" ] || _same_why="its head_sha is no longer ${_same_want:0:12}"
   [ "${_same_usable:-0}" = "1" ] || _same_why="it is no longer usable"
   if [ -z "$_same_why" ]; then
-    echo "  delta: nothing new since the last reviewed sha ${HEAD_SHA:0:12}; reusing the recorded $_same_verdict ($(basename "$SAME_HEAD_REC"), $_same_by). No model call made. --full forces a new whole read."
+    [ -z "$SAME_TREE_FROM" ] || echo "  delta: ${HEAD_SHA:0:12} has the same tree as the reviewed ${SAME_TREE_FROM:0:12} and the review key matches."
+    echo "  delta: nothing new since the last reviewed sha ${_same_want:0:12}; reusing the recorded $_same_verdict ($(basename "$SAME_HEAD_REC"), $_same_by). No model call made. --full forces a new whole read."
     command rm -rf -- "$PR_CONTEXT_DIR"   # the EXIT trap does not clean it yet
     if [ "$POST" = "1" ]; then
       DEGRADED=0; REVIEW_BASE=""; [ "$_same_base" = "-" ] || REVIEW_BASE="$_same_base"
@@ -2456,7 +2503,7 @@ REVIEWED_BY="$CODEX_MODEL"
 # The record path comes from the ONE resolver (repo-slug-lib.sh), passed in as
 # argv 16 rather than rebuilt in python -- a second place that knows the naming
 # rule is a second writer, which is the defect class this repo keeps finding.
-KIPI_USABLE_ROUND="$((PRIOR_ROUNDS + 1))" python3 - "$PR" "$ISSUE" "$VERDICT" "$REVIEW" "$(TS)" "$STATED_VERDICT" "$DERIVED_VERDICT" "$ROUND" "$HEAD_SHA" "$VERDICT_DIR" "$ENGINE" "$INVOKER" "$REVIEW_USABLE" "$REVIEWED_BY" "$DEGRADED" "$(verdict_record_write_path "$VERDICT_DIR" "$REVIEW_SLUG" "$PR")" "${REVIEW_BASE:-}" <<'PY'
+KIPI_REVIEW_KEY="$(review_key)" KIPI_USABLE_ROUND="$((PRIOR_ROUNDS + 1))" python3 - "$PR" "$ISSUE" "$VERDICT" "$REVIEW" "$(TS)" "$STATED_VERDICT" "$DERIVED_VERDICT" "$ROUND" "$HEAD_SHA" "$VERDICT_DIR" "$ENGINE" "$INVOKER" "$REVIEW_USABLE" "$REVIEWED_BY" "$DEGRADED" "$(verdict_record_write_path "$VERDICT_DIR" "$REVIEW_SLUG" "$PR")" "${REVIEW_BASE:-}" <<'PY'
 import json, os, sys
 (pr, issue, verdict, review, ts, stated, derived, rnd, head_sha, verdict_dir,
  engine, invoker, usable, reviewed_by, degraded) = sys.argv[1:16]
@@ -2491,6 +2538,9 @@ if review_base:
 # review_round(), every .md on disk + 1, blips included; the cap counts usable
 # rounds only (PRIOR_ROUNDS). cap-ladder.py reads this one, so two blips never
 # make a first real review "round 3".
+# ASK-6652: the key a same-tree reuse must match (base name + reviewer bytes).
+if os.environ.get("KIPI_REVIEW_KEY"):
+    record["review_key"] = os.environ["KIPI_REVIEW_KEY"]
 if usable == "1" and os.environ.get("KIPI_USABLE_ROUND", "").isdigit():
     record["usable_round"] = int(os.environ["KIPI_USABLE_ROUND"])
 json.dump(record, open(out, "w"), indent=2)
