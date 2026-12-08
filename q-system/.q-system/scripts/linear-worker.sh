@@ -4746,7 +4746,8 @@ print(int(d.get('$ISSUE',{}).get('rounds',0)))" 2>/dev/null || echo 0)"
     elif [ "$REVIEW_RC" != "0" ]; then
       say "WARN: the claude reviewer failed on PR #$PR_NUM (the PR stands, unreviewed)"
     fi
-    if [ -s "$ROUND_RECORD" ] && [ "$(cksum < "$ROUND_RECORD" 2>/dev/null)" != "$ROUND_RECORD_BEFORE" ]; then
+    # The decision lives in pr-verdict-lib.sh (a same-tree reuse is not a round, ASK-6652).
+    if review_round_written "$ROUND_RECORD" "$ROUND_RECORD_BEFORE"; then
       ROUNDS="$(python3 -c "
 import json
 try: d=json.load(open('$ATTEMPTS'))

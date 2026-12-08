@@ -1157,6 +1157,21 @@ try: print(json.load(open(sys.argv[1])).get("head_sha","") or "")
 except Exception: pass' "$f" 2>/dev/null || true
 }
 
+# review_round_written <verdict-json> <cksum before the review>
+# 0 when this run wrote a NEW verdict (a round), 1 otherwise. A changed record
+# was the whole test (ASK-5847), but a same-tree reuse (ASK-6652) advances the
+# record's head_sha with no model call and marks it same_tree_as; counting
+# that as a round charged a worker round per CI re-trigger (PR #1047 review,
+# round 2). A real review writes a fresh record, which never carries the mark.
+review_round_written() {
+  local f="$1" before="$2"
+  [ -s "$f" ] || return 1
+  [ "$(cksum < "$f" 2>/dev/null)" != "$before" ] || return 1
+  python3 -c 'import json,sys
+try: sys.exit(1 if json.load(open(sys.argv[1])).get("same_tree_as") else 0)
+except Exception: sys.exit(0)' "$f" 2>/dev/null
+}
+
 # degraded_from_record <verdict-json>
 # THREE-VALUED, and the third value is the whole point:
 #   1   the record says degraded -- codex was down and the Opus fallback wrote

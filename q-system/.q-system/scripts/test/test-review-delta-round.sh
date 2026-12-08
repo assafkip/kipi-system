@@ -410,6 +410,11 @@ $(grep statuses "$GH_LOG")"
 [ "$(rec_field same_tree_as)" = "$SHA2" ] || fail "the advanced record does not say which review it carries"
 [ "$(rec_field verdict)" = "APPROVE" ] && [ "$(rec_field review_key)" = "$KEY" ] || fail "advancing the record changed its verdict or key"
 ok "same tree, new sha, default path: the recorded APPROVE reused and labelled, no model call, no round, record advanced"
+# Round 2: linear-worker.sh counts a round off review_round_written. The
+# advanced record changed its checksum, and it must still not count.
+( . "$D/pr-verdict-lib.sh"; review_round_written "$REC" "$rec_before" ) \
+  && fail "linear-worker.sh would count the same-tree reuse as a review round"
+ok "the worker's round counter does not count a same-tree reuse"
 
 # Round-1 review: a merge commit can keep the tree and move the base (main's
 # side dropped), so the PR diff now reverts main. A merge must read.
@@ -422,10 +427,16 @@ G -C "$WORK/skel" checkout -q "$SHA2"
 G -C "$WORK/skel" merge -q -s ours --no-edit mainmove
 MERGED="$(git -C "$WORK/skel" rev-parse HEAD)"
 [ "$(git -C "$WORK/skel" rev-parse "$MERGED^{tree}")" = "$(git -C "$WORK/skel" rev-parse "$SHA2^{tree}")" ] || fail "fixture: the -s ours merge changed the tree"
-echo "$MERGED" > "$WORK/head"; before="$(calls)"
+echo "$MERGED" > "$WORK/head"; before="$(calls)"; ck_before="$(cksum < "$REC")"
 run_reviewer "$WORK/r4m.out"
 [ "$(calls)" -gt "$before" ] || fail "a same-tree MERGE commit reused the verdict (its base moved):
 $(tail -10 "$WORK/r4m.out")"
+# The other half of the round counter: a real review IS a round.
+( . "$D/pr-verdict-lib.sh"; review_round_written "$REC" "$ck_before" ) \
+  || fail "linear-worker.sh would not count a real review as a round"
+# And a run that left the record as it was is no round (ASK-5847's half).
+( . "$D/pr-verdict-lib.sh"; review_round_written "$REC" "$(cksum < "$REC")" ) \
+  && fail "linear-worker.sh would count an unchanged record as a round"
 ok "same tree via a merge commit: the whole PR is read"
 
 # A rebase: the same tree on a new parent chain, not a descendant of the
@@ -442,7 +453,6 @@ ok "same tree via a rebase: the whole PR is read"
 # Back to the empty descendant: the key cases below must fail ONLY on the key.
 # (Left on the rebase, they read for the ancestry reason and a key-compare
 # mutant survived; round-2 mutant run.)
-G -C "$WORK/skel" checkout -q "$EMPTY"; echo "$EMPTY" > "$WORK/head"
 G -C "$WORK/skel" checkout -q "$EMPTY"; echo "$EMPTY" > "$WORK/head"
 
 # The negative half: a record made under another reviewer (a stale key) reads.

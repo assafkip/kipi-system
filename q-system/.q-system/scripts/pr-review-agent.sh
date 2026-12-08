@@ -1265,9 +1265,12 @@ pr_base_name() {
   printf '%s' "$_PR_BASE_NAME"
 }
 # Every file this script sources: a change to the verdict floor or the findings
-# parser (pr-verdict-lib.sh) is a changed reviewer too (PR #1047 review, round 1).
-REVIEW_KEY_LIBS=("$SCRIPT_DIR/pr-verdict-lib.sh" "$SCRIPT_DIR/repo-slug-lib.sh"
-  "$SCRIPT_DIR/env-failure-lib.sh" "$SCRIPT_DIR/reviewer-token-lib.sh" "$SCRIPT_DIR/review-lean-lib.sh")
+# parser (pr-verdict-lib.sh) is a changed reviewer too (PR #1047 review, round
+# 1). Read off this script's own `. "$SCRIPT_DIR/x.sh"` lines, never a hand
+# copy: a newly sourced lib must join the key with no second edit (round 2).
+REVIEW_KEY_LIBS=()
+while IFS= read -r _lib; do REVIEW_KEY_LIBS+=("$SCRIPT_DIR/$_lib"); done \
+  < <(sed -n 's|^\. "\$SCRIPT_DIR/\([A-Za-z0-9_.-]*\.sh\)".*|\1|p' "$SCRIPT_DIR/pr-review-agent.sh")
 review_key() {  # review_key -> sha256 hex, or nothing when the base is unknown
   local base; base="$(pr_base_name)"
   [ -n "$base" ] || return 0
@@ -1595,9 +1598,10 @@ _ROUTED="$(python3 "$SCRIPT_DIR/model_route.py" pick --job review --files-from "
 # the delta block: another run may have rewritten it since. It is reused only if
 # it is still a usable, non-degraded verdict on THIS head by THIS run's model; a
 # degraded record is exactly what rearm-degraded-approvals.sh re-reviews, and a
-# re-route to another model is a request for that model's read. No new .md and
-# no record write, so no round is spent (the cap and linear-worker.sh's round
-# counter both key on those). --post re-posts through post_reviewer_status, the
+# re-route to another model is a request for that model's read. No new .md, so
+# the cap spends no round. A same-head reuse writes no record; a same-tree reuse
+# (ASK-6652) advances head_sha and marks same_tree_as, and linear-worker.sh's
+# round counter (review_round_written in pr-verdict-lib.sh) skips that mark. --post re-posts through post_reviewer_status, the
 # one writer of the gate, with the record's own provenance, as the cap block's
 # ASK-5605 reuse does.
 if [ -n "$SAME_HEAD_REC" ]; then
