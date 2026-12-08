@@ -64,16 +64,13 @@ if has_integ "$HOOK"; then
   exit 0
 fi
 
-# The template reads $INPUT and $TOOL_NAME. `bash -n` cannot see an unset
-# variable, so a hook that never assigns them would install "successfully" and
-# then hash every MCP call over an empty scope: the hole this installer closes.
+# The template reads $INPUT and $TOOL_NAME, so the hook must assign both. A hook
+# that does not is not a shape the fleet produces; patching it would install a
+# template whose variables are unset, so it is refused and left as it is.
 for _v in INPUT TOOL_NAME; do
   grep -qE "^[[:space:]]*$_v=" "$HOOK" \
     || die "hook never assigns \$$_v, which the integrated emit_deny reads; refusing to patch (hook left unchanged)"
 done
-# A rewrite of the enforcement hook keeps the previous bytes beside it.
-cp -p "$HOOK" "$HOOK.pre-capability.bak" || die "cannot back up the hook before rewriting it"
-
 tmp="$HOOK.capabilitytmp.$$"
 python3 - "$HOOK" "$tmp" <<'PY'
 import re, sys
@@ -132,5 +129,8 @@ has_integ "$tmp" || { echo "install: integration line missing after patch" >&2; 
 bash -n "$tmp" || { echo "install: patched hook failed syntax check, not installing" >&2; rm -f "$tmp"; exit 1; }
 # Explicit, umask-independent permissions on the enforcement hook.
 chmod 0755 "$tmp" || { echo "install: cannot set hook permissions" >&2; rm -f "$tmp"; exit 1; }
+# Backup only now, at the last step before the swap: a run that refuses or fails
+# earlier must not overwrite the one backup with bytes it did not rewrite.
+cp -p "$HOOK" "$HOOK.pre-capability.bak" || { echo "install: cannot back up the hook before rewriting it" >&2; rm -f "$tmp"; exit 1; }
 mv "$tmp" "$HOOK" || { echo "install: cannot replace hook" >&2; rm -f "$tmp"; exit 1; }
 echo "install: hook integrated"

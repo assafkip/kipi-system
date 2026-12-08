@@ -84,9 +84,11 @@ bash "$HOME/.claude/bin/kipi-approve" "$H" >/dev/null 2>&1
 
 # Refusal: a hook that never assigns INPUT is not patched, and not changed.
 grep -v '^INPUT=' "$SRC_HOOK" | sed -e 's/check "\$_scope"/check "$COMMAND"/' -e 's/hash "\$_scope"/hash "$COMMAND"/' > "$HOOK"
+printf 'older backup\n' > "$HOOK.pre-capability.bak"
 before="$(_sum "$HOOK")"
 if SRC_DIR="$SCRIPTS" bash "$SCRIPTS/install-capability-token.sh" >/dev/null 2>&1; then bad "hook without INPUT was patched"; else ok "hook without INPUT is refused"; fi
 [ "$before" = "$(_sum "$HOOK")" ] && ok "refused hook left unchanged" || bad "refusal still changed the hook"
+[ "$(cat "$HOOK.pre-capability.bak")" = "older backup" ] && ok "refusal did not overwrite the backup" || bad "refusal clobbered the backup"
 
 # Backup: an upgrade keeps the previous bytes.
 sed -e 's/check "\$_scope"/check "$COMMAND"/' -e 's/hash "\$_scope"/hash "$COMMAND"/' "$SRC_HOOK" > "$HOOK"
