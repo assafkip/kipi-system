@@ -57,13 +57,14 @@ SURVIVED = 1
 FAILED_EXPERIMENT = 2
 
 
-def run_harness(*args, cwd=None):
+def run_harness(*args, cwd=None, env=None):
     """Invoke the harness as a subprocess. Returns CompletedProcess."""
     return subprocess.run(
         [sys.executable, str(HARNESS), *args],
         capture_output=True,
         text=True,
         cwd=str(cwd) if cwd else None,
+        env=env,
     )
 
 
@@ -422,16 +423,21 @@ def test_the_lock_leaves_no_file_behind(tmp_path, subject):
     inode is the lock and no file is created at all.
     """
     src, check = subject
-    tmpdir = Path(tempfile.gettempdir())
-    before = set(os.listdir(tmpdir))
+    # THE HARNESS GETS ITS OWN TMPDIR (ASK-6627, sp-fdd8d1ba). This used to diff the
+    # whole shared tempfile.gettempdir() before and after, so any other process that
+    # wrote a temp file while it ran failed it (seen 2026-12-08 in pre-commit verify.sh
+    # beside 9 headless judge workers). A private dir holds only what the harness made.
+    own = tmp_path / "own-tmp"
+    own.mkdir()
     r = run_harness(
         "--file", str(src),
         "--anchor", "VALUE = 1",
         "--replacement", "VALUE = 2",
         "--", sys.executable, str(check),
+        env={**os.environ, "TMPDIR": str(own)},
     )
     assert r.returncode == KILLED, r.stdout + r.stderr
-    added = [n for n in set(os.listdir(tmpdir)) - before if "mutate" in n]
+    added = sorted(os.listdir(own))
     assert not added, f"the run left lock litter in the temp dir: {added}"
 
 

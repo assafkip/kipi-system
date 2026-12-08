@@ -206,7 +206,9 @@ def undone(issue: dict, landed: dict) -> set:
     a ticket a human reopened on purpose, every night, which is the round 3 major.
     """
     keys = set(landed.get(issue.get("identifier")) or ())
-    for n in ((issue.get("comments") or {}).get("nodes") or []):
+    seen = (((issue.get("comments") or {}).get("nodes") or [])
+            + ((issue.get("recentComments") or {}).get("nodes") or []))
+    for n in seen:
         for kind, arg in RECORD_RE.findall(n.get("body") or ""):
             keys.add(CLOSE_KEY if kind == "CLOSE" else project_key(arg))
     keys.discard(project_key(""))

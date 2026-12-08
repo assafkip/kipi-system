@@ -579,3 +579,19 @@ def test_the_ask_bills_a_fleet_key_through_the_door(monkeypatch, tmp_path):
 
 def test_the_model_comes_from_the_routing_table_not_a_literal():
     assert decide.MODEL == decide.model_route.pick("fleet-triage")
+
+
+def test_a_close_record_in_the_newest_comments_is_read_past_a_full_first_page():
+    """ASK-6627 (sp-eb7e722f). linear-sync.py's verdict close writes its record on the
+    board only, never into this pass's log, so past the first 50 comments undone() was
+    blind to it and the nightly pass re-canceled a reopened close. The board walk now
+    also reads the NEWEST 50 as `recentComments`; the record is the latest comment at
+    the time it is written, so it is there."""
+    record = "x\n<!-- kipi-route-decision: CLOSE -->"
+    issue = {"identifier": "ASK-9",
+             "comments": {"nodes": [{"body": "chatter"}] * 3, "pageInfo": {"hasNextPage": True}},
+             "recentComments": {"nodes": [{"body": record}]}}
+    assert decide.undone(issue, {}) == {decide.CLOSE_KEY}
+    # negative control: the same issue with no record anywhere is not undone
+    issue["recentComments"] = {"nodes": [{"body": "chatter"}]}
+    assert decide.undone(issue, {}) == set()

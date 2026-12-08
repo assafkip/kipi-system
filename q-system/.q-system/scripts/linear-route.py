@@ -130,11 +130,16 @@ JOB_INFLOW_PREFIXES = ("fleet-health/", "job-migration/")
 # review, major). 50 is a page, not a guarantee: `pageInfo.hasNextPage` rides
 # along so a truncated read can be named rather than mistaken for "unmarked".
 COMMENT_PAGE = 50
+# `recentComments` is the NEWEST page, read beside the oldest one (ASK-6627, sp-eb7e722f).
+# linear-sync.py's verdict close leaves its record on the board only, so on a ticket with
+# more than 50 comments the record sits past `first:50` and undone() could not see it: the
+# nightly pass re-canceled a reopened close. A record is the newest comment when written.
 BOARD_QUERY = """query($t:ID!,$a:String){issues(filter:{team:{id:{eq:$t}}},first:250,after:$a){
  nodes{id identifier title description state{name type} project{name}
        labels{nodes{id name}}
-       comments(first:%d){nodes{body} pageInfo{hasNextPage}}}
- pageInfo{hasNextPage endCursor}}}""" % COMMENT_PAGE
+       comments(first:%d){nodes{body} pageInfo{hasNextPage}}
+       recentComments: comments(last:%d){nodes{body}}}
+ pageInfo{hasNextPage endCursor}}}""" % (COMMENT_PAGE, COMMENT_PAGE)
 TEAM_QUERY = 'query($k:String!){teams(filter:{key:{eq:$k}}){nodes{id}}}'
 PROJECTS_QUERY = """query($t:String!){team(id:$t){projects(first:250){nodes{id name}}}}"""
 TEAM_LABELS_QUERY = """query($t:String!){team(id:$t){labels(first:250){nodes{id name}}}}"""
