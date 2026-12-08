@@ -162,6 +162,19 @@ print("-- every template renders, and only the named exceptions point at the sha
 check("every committed template renders", bad_renders, [])
 pinned_set = set(table.get("pinned") or [])
 check("no pinned job's render points at the shared checkout", sorted(set(hits) & pinned_set), [])
+# A __HOME__-spelled path to the shared checkout's CODE hides from the check above, because render()
+# swaps HOME for a scratch dir (PR #1046 review). Code lives under <checkout>/<something>; a bare
+# `<home>/projects/kipi-system` (no slash after) is a ledger root and stays legal.
+def _runs_shared_code(text):
+    return f"{home}/projects/kipi-system/" in text
+
+
+_code_in_shared = sorted(l for l in pinned_set if l in renders and _runs_shared_code(renders[l]))
+check("no pinned job's render runs code from the shared checkout by a HOME-spelled path", _code_in_shared, [])
+_probe = renders.get("com.kipi.spillover-linear-check", "")
+check("...the probe render is real (it names the shared ledger root)", f"{home}/projects/kipi-system " in _probe, True)
+check("...and the check can fail: that render with a code path in place of the ledger root is caught",
+      _runs_shared_code(_probe.replace(f"{home}/projects/kipi-system ", f"{home}/projects/kipi-system/q-system/x.py ")), True)
 check("every template that is not pinned still renders as before (opt-in, PR #632 major 1)",
       sorted(set(renders) - pinned_set - set(hits)), [])
 check("render-only creates nothing under HOME", home.exists(), False)

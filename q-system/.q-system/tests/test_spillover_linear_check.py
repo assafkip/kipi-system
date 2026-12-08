@@ -588,3 +588,18 @@ def test_a_worktree_capture_bundles_onto_the_main_checkouts_ledger(tmp_path, mon
                description="PR #812 review, nonblocking major: b (x.py:2)")
     link = check.file_record(new, wt)
     assert link["state"] == "appended" and link["identifier"] == "ASK-9120", link
+
+
+def test_a_missing_primary_ledger_fails_and_a_missing_sibling_is_skipped(repo, tmp_path):
+    """PR #1046 review: the job names its ledger roots by absolute path, so a layout without
+    them used to print 'no repo' and exit 0 forever. The FIRST root is the job's own ledger:
+    missing means it cannot do its job (exit 1). Later roots are siblings and stay optional."""
+    capture = tmp_path / "capture.txt"
+    env = dict(os.environ, KIPI_ALERT_CAPTURE=str(capture))
+    gone = tmp_path / "no-such-checkout"
+    res = subprocess.run([sys.executable, str(CHECK), str(gone), str(repo)],
+                         capture_output=True, text=True, env=env, timeout=120)
+    assert res.returncode == 1 and "primary ledger" in res.stderr
+    ok = subprocess.run([sys.executable, str(CHECK), str(repo), str(gone)],
+                        capture_output=True, text=True, env=env, timeout=120)
+    assert ok.returncode == 0 and "skipped" in ok.stdout

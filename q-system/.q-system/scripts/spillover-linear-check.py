@@ -579,7 +579,13 @@ def main(argv: list | None = None) -> int:
         root = _repo_root_of(target)
         name = root.name
         if not root.is_dir():
-            print(f"spillover-linear-check {name}: no repo at {root} (skipped)")
+            if target == args.targets[0]:
+                # The first root is this job's own ledger (PR #1046 review): absent, the daily
+                # check would report healthy forever on a layout it cannot read. Siblings stay optional.
+                print(f"spillover-linear-check {name}: no primary ledger at {root}", file=sys.stderr)
+                failed_read = True
+            else:
+                print(f"spillover-linear-check {name}: no repo at {root} (skipped)")
             continue
         cfg = types.SimpleNamespace(repo_root=root)
         try:
