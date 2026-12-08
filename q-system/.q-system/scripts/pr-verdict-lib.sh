@@ -837,6 +837,84 @@ extract_followup_findings() {
     /^major[|]/ { if (nb()) print }'
 }
 
+# fix_in_pr_rows <review-file> <pr-files-list> <this-round> <max-rounds>
+# The nonblocking majors that go back as REWORK instead of out to the ledger.
+#
+# WHY (ASK-6627, sp-5547e18c). A nonblocking major was released to a spillover
+# row + Linear ticket even when the file it names is IN THE PR'S OWN DIFF and
+# rounds remained. Measured 2026-12-08: four PRs filed such rows in one day,
+# each a ticket the founder then had to close ("not have more spillovers because
+# then we're wasting our time just creating more tickets"). The fix belongs in
+# the PR that owns the line, while the author still has the context.
+#
+# THE CAP STAYS THE CAP. Only a round that is NOT the last one reroutes: on the
+# final round (this-round >= max-rounds) nothing prints, so MAX_ROUNDS still
+# ends the loop and the old capture path runs unchanged. It reopens nothing: it
+# only changes the verdict of the round being posted.
+#
+# A row whose location names a file outside the diff, or has no readable path,
+# is NOT rerouted: the author cannot fix code the PR does not touch.
+fix_in_pr_rows() {
+  local f="$1" files="$2" round="$3" max="$4" row loc
+  case "$round" in ''|*[!0-9]*) return 0 ;; esac
+  case "$max" in ''|*[!0-9]*) return 0 ;; esac
+  [ "$round" -lt "$max" ] || return 0
+  [ -s "$f" ] && [ -s "$files" ] || return 0
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    case "$row" in major\|*) ;; *) continue ;; esac
+    loc="$(findings_row_parts "$row" | sed -n 3p)"
+    loc="${loc//\`/}"; loc="${loc# }"; loc="${loc%%:*}"; loc="${loc#./}"
+    [ -n "$loc" ] || continue
+    if grep -Fxq -- "$loc" "$files"; then printf '%s\n' "$row"; fi
+  done <<EOF
+$(extract_followup_findings "$f")
+EOF
+}
+
+# fix_in_pr_apply <review-file> <pr-files-list> <this-round> <max-rounds> <verdict>
+# Prints the verdict to use. On a reroute it ALSO rewrites the review file, so every reader
+# of it (the PR comment, the Linear findings block, the rework agent's spec) sees the same
+# thing the gate does (PR #1041 review, major 1): each rerouted row loses its trailing
+# `nonblocking` mark and the review gains a line saying why. Without that the rework agent
+# was told by the review prose that the finding does not block, while the gate said it does.
+# The verdict is only ever moved from APPROVE WITH NITS to REQUEST CHANGES, never the other way.
+fix_in_pr_apply() {
+  local f="$1" files="$2" round="$3" max="$4" verdict="$5" rows tmp
+  if [ "$verdict" != "APPROVE WITH NITS" ]; then printf '%s\n' "$verdict"; return 0; fi
+  rows="$(fix_in_pr_rows "$f" "$files" "$round" "$max")"
+  if [ -z "$rows" ]; then printf '%s\n' "$verdict"; return 0; fi
+  # A failed rewrite falls back to the OLD behaviour (the row files), so it says so (PR #1041 round 2).
+  tmp="$(mktemp "${f}.fip.XXXXXX")" || { echo "  WARN: fix-in-PR could not write beside $f; the reroute is skipped and the row will file" >&2; printf '%s\n' "$verdict"; return 0; }
+  printf '%s\n' "$rows" | awk -F'\n' '
+    NR == FNR { want[$0] = 1; next }
+    ($0 in want) { sub(/[|][^|]*$/, "") }   # a wanted row ends in the mark by construction (extract_followup_findings)
+    { print }' - "$f" > "$tmp" && mv "$tmp" "$f" || { rm -f "$tmp"; echo "  WARN: fix-in-PR could not rewrite $f; the reroute is skipped and the row will file" >&2; printf '%s\n' "$verdict"; return 0; }
+  {
+    printf '\nFIX-IN-PR (ASK-6627): %s finding(s) above name a file this PR changes and round %s of %s leaves a next round,\n' \
+      "$(printf '%s\n' "$rows" | grep -c .)" "$round" "$max"
+    printf 'so they are BLOCKING for this round: fix them in this PR. The verdict is REQUEST CHANGES and nothing is filed.\n'
+  } >> "$f"
+  printf '%s\n' "$rows" | sed 's/^/    rework: /' >&2
+  printf 'REQUEST CHANGES\n'
+}
+
+# reviewed_sha_args <skeleton-root> <head-sha>
+# The `spillover add` arguments that record the head a review read (ASK-6627, sp-81a728c5).
+# Printed one per line. Empty when there is no sha or when the runner that will take the call
+# does not know the flag yet ($SKEL is updated apart from this script, and an unknown flag would
+# fail the capture); that omission is SAID on stderr, so a row without a sha is never mistaken
+# for a full capture (PR #1051 review, minor 1).
+reviewed_sha_args() {
+  local skel="$1" sha="$2"
+  [ -n "$sha" ] || { echo "  NOTE: no head sha for this review; the spillover row carries none" >&2; return 0; }
+  if grep -q -- '--reviewed-sha' "$skel/plugins/prd-os/scripts/prd_runner.py" 2>/dev/null; then
+    printf '%s\n%s\n' "--reviewed-sha" "$sha"
+  else
+    echo "  NOTE: $skel/plugins/prd-os/scripts/prd_runner.py has no --reviewed-sha yet; the spillover row carries none" >&2
+  fi
+}
+
 # findings_row_parts <row>
 # Splits ONE findings row into severity, claim and location, on three lines in
 # that order, with the optional trailing mark removed.

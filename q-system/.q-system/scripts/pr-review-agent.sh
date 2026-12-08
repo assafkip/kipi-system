@@ -1531,7 +1531,7 @@ if [ "$LOCAL_DIFF_MODE" = 1 ]; then
 else
   gh pr diff "$PR" $KIPI_GH_REPO_ARGS --name-only > "$PR_CONTEXT_DIR/pr.files" 2>>"$PR_CONTEXT_DIR/err" || : > "$PR_CONTEXT_DIR/pr.files"
 fi
-_ROUTED="$(python3 "$SCRIPT_DIR/model_route.py" pick --job review --files-from "$PR_CONTEXT_DIR/pr.files" --repo "$REVIEW_SLUG" --tree "$REVIEW_REPO" 2>>"$PR_CONTEXT_DIR/err")"
+_ROUTED="$(python3 "$SCRIPT_DIR/model_route.py" pick --job review --files-from "$PR_CONTEXT_DIR/pr.files" --repo "$REVIEW_SLUG" --diff-from "$PR_CONTEXT_DIR/pr.diff" --tree "$REVIEW_REPO" 2>>"$PR_CONTEXT_DIR/err")"
 [ -n "$_ROUTED" ] && CLAUDE_MODEL="$_ROUTED"
 # REUSE THE VERDICT ON AN UNMOVED HEAD (ASK-6052). Set in the delta block above
 # only on the default path, so --full and --base never get here. A model call on
@@ -1556,6 +1556,12 @@ try:
 except Exception: print("0")' "$SAME_HEAD_REC" 2>/dev/null || echo 0)"
   IFS=$'\t' read -r _same_usable _same_degraded _same_verdict _same_head _same_by _same_base <<<"$_same_fields"
   _same_why=""
+  # A record is reused only when it was written by the model THIS run routed. On an unmoved head
+  # REVIEW_BASE is cleared above, so pr.diff is the WHOLE PR and the wanted model is the routing
+  # of the whole PR. A record from a cheaper delta round is re-read, never reused: the safe
+  # direction (PR #1055 rounds 1 and 2 asked for symmetric acceptance, which would reuse a cheap
+  # verdict where Opus is routed). The cost, one re-read, exists only once the small-diff row
+  # names a non-Opus model, and that needs a receipt that does not exist (RULE-2026-11-13-B).
   [ "${_same_by:--}" = "$_want_model" ] || _same_why="it was written by ${_same_by:-an unnamed model} and this run uses $_want_model"
   [ "${_same_degraded:-1}" = "0" ] || _same_why="it is a degraded (fallback-model) review"
   [ "${_same_verdict:--}" != "-" ] || _same_why="it names no verdict"
@@ -2373,6 +2379,17 @@ else
   VERDICT="$STATED_VERDICT"
   echo "  NOTE: no FINDINGS block; verdict read from prose (weaker)"
 fi
+# FIX IN THE PR, NOT IN A TICKET (ASK-6627, sp-5547e18c). A nonblocking major
+# naming a file this PR changes goes back as rework while rounds remain: the
+# verdict becomes REQUEST CHANGES for this round and nothing is filed. The last
+# round (MAX_ROUNDS) keeps the old capture path, so the cap is unchanged.
+# Placed BEFORE the record and status are written so they agree with the verdict.
+# Minors are untouched: a minor already rides along in a REQUEST CHANGES review.
+if [ -n "$ISSUE" ]; then
+  _V_BEFORE="$VERDICT"
+  VERDICT="$(fix_in_pr_apply "$REVIEW" "$PR_CONTEXT_DIR/pr.files" "$((PRIOR_ROUNDS + 1))" "$MAX_ROUNDS" "$VERDICT")"
+  [ "$VERDICT" = "$_V_BEFORE" ] || echo "  FIX-IN-PR: nonblocking major(s) name a file in this PR's diff and round $((PRIOR_ROUNDS + 1)) of $MAX_ROUNDS leaves a next round; verdict $_V_BEFORE -> $VERDICT, nothing filed." >&2
+fi
 echo "  verdict: ${VERDICT:-unstated}$DRY_NOTE"
 
 # Single writer for verdict state. The worker's rework gate reads THIS record,
@@ -2543,6 +2560,11 @@ if [ "$VERDICT" = "APPROVE WITH NITS" ] && [ -n "$ISSUE" ]; then
   MINOR_COUNT=0
   NB_MAJOR_COUNT=0
   NB_MAJOR_CAPTURED=0
+  # THE HEAD THE REVIEWER READ GOES ON THE ROW (ASK-6627, sp-81a728c5). Only when the runner that
+  # will run this call knows the flag: $SKEL is the shared checkout and is updated apart from this
+  # script, so an unknown flag would fail the capture and page. Absent flag = the old row.
+  _SHA_ARGS=()
+  while IFS= read -r _a; do [ -n "$_a" ] && _SHA_ARGS+=("$_a"); done < <(reviewed_sha_args "$SKEL" "$HEAD_SHA")
   # findings_row_parts, not `IFS='|' read`: a claim may contain a literal pipe,
   # and the positional read puts its tail in $loc (pr-verdict-lib.sh row shape).
   while IFS= read -r row; do
@@ -2573,7 +2595,7 @@ if [ "$VERDICT" = "APPROVE WITH NITS" ] && [ -n "$ISSUE" ]; then
       if [ "$POST" != "1" ]; then
         echo "    WOULD CAPTURE (dry run): spillover add --severity major -- $claim ($loc)" >&2
       elif CAP_OUT="$( (cd "$SKEL" && python3 "$SKEL/plugins/prd-os/scripts/prd_runner.py" \
-            spillover add --source "$ISSUE" --severity major \
+            spillover add --source "$ISSUE" --severity major ${_SHA_ARGS[@]+"${_SHA_ARGS[@]}"} \
             --desc "PR #$PR review, nonblocking major: $claim ($loc)") 2>&1 )"; then
         NB_MAJOR_CAPTURED=$((NB_MAJOR_CAPTURED+1))
         echo "    captured: $CAP_OUT" >&2

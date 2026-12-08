@@ -1,0 +1,4 @@
+{
+ "path": "q-system/.q-system/scripts/test/test-fix-in-pr-routing.sh",
+ "runner": "bash"
+}

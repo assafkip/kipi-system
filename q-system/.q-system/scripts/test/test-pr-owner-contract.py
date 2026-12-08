@@ -610,7 +610,9 @@ class Fake:
 mod._load_linear = lambda: Fake()
 sys.exit(mod.main(sys.argv))
 """)
-os.environ.update({"KIPI_NOTIFY": str(SINK_NOTIFY), "PR_OWNER_TEST_SINK_REAL": str(SCRIPTS / "alert-to-linear.py"),
+# KIPI_NOTIFY_TEST_ISOLATED: the sink fakes the transport and blocks urlopen, so
+# slack-notify's test-ancestor guard (ASK-743) stands down and the real path runs.
+os.environ.update({"KIPI_NOTIFY_TEST_ISOLATED": "1", "KIPI_NOTIFY": str(SINK_NOTIFY), "PR_OWNER_TEST_SINK_REAL": str(SCRIPTS / "alert-to-linear.py"),
                    "PR_OWNER_TEST_FAKE_LINEAR": str(FAKE_LINEAR), "PR_OWNER_TEST_ALERT_STATE": str(TMP / "alert-state")})
 
 

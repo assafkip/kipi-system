@@ -2537,6 +2537,8 @@ def cmd_spillover(cfg: Config, args) -> int:
             "severity_source": (SEVERITY_SOURCE_EXPLICIT if chosen
                                 else SEVERITY_SOURCE_DEFAULT),
             "status": "open", "created_at": _now_iso(),
+            **({"reviewed_sha": args.reviewed_sha.strip()}
+               if (getattr(args, "reviewed_sha", None) or "").strip() else {}),
             # RULE-2026-08-24-B [USER-DIRECTED]: "Everything should be owned by
             # Sana." Never blank, never the founder. Consistent with
             # founder-notifications.md, where engineering signals go to Sana's
@@ -2568,6 +2570,11 @@ def cmd_spillover(cfg: Config, args) -> int:
                           and prior_link.get("state") in ("filed", "captured"))
         if already_linked:
             record["linear"] = prior_link
+        # The FIRST head a finding was read at stays: a re-add (the dedupe path) with a later head,
+        # or with no flag, must not rewrite or erase it (PR #1051 review, minor 3). Only while the row is
+        # still open: a resolved row re-added later is a NEW occurrence at a new head (round 2).
+        if prior.get("reviewed_sha") and prior.get("status") == "open":
+            record["reviewed_sha"] = prior["reviewed_sha"]
         _spillover_append(cfg, record)
         out = {"id": sid, "status": "open"}
         if dor and not getattr(args, "no_promote", False):
@@ -3554,6 +3561,11 @@ def main(argv: list[str] | None = None) -> int:
     sp_add.add_argument("--title", help="issue title used when auto-promoting")
     sp_add.add_argument("--no-promote", dest="no_promote", action="store_true",
                         help="record only; skip the automatic Linear issue")
+    # ASK-6627 (sp-81a728c5): the PR head the reviewer READ when it raised this finding. A later
+    # judge of "was it real at filing" otherwise rebuilds the head at the finding's time from gh;
+    # the ASK-6627 verdict run took three rounds to get that right. Recorded only when given.
+    sp_add.add_argument("--reviewed-sha", dest="reviewed_sha", default=None,
+                        help="PR head sha the finding was reviewed at (a PR review finding)")
     sp_add.add_argument("--owner", default=None,
                         help=f"who owns it (default {DEFAULT_SPILLOVER_OWNER}); "
                              "never blank, see RULE-2026-08-24-B")
