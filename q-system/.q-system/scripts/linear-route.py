@@ -139,8 +139,8 @@ COMMENT_PAGE = 50
 BOARD_QUERY = """query($t:ID!,$a:String){issues(filter:{team:{id:{eq:$t}}},first:250,after:$a){
  nodes{id identifier title description state{name type} project{name}
        labels{nodes{id name}}
-       comments(first:%d){nodes{body} pageInfo{hasNextPage}}
-       recentComments: comments(last:%d){nodes{body}}}
+       comments(first:%d){nodes{id body} pageInfo{hasNextPage}}
+       recentComments: comments(last:%d){nodes{id body}}}
  pageInfo{hasNextPage endCursor}}}""" % (COMMENT_PAGE, COMMENT_PAGE)
 TEAM_QUERY = 'query($k:String!){teams(filter:{key:{eq:$k}}){nodes{id}}}'
 PROJECTS_QUERY = """query($t:String!){team(id:$t){projects(first:250){nodes{id name}}}}"""
@@ -255,13 +255,29 @@ def is_job_inflow(issue: dict) -> bool:
     return False
 
 
-def _comment_bodies(issue: dict) -> tuple:
+def merged_comments(issue: dict) -> tuple:
+    """(nodes oldest-first with no repeat, truncated): the first page and the newest page as one thread.
+
+    PR #1042 review round 2: the two pages OVERLAP on a ticket of 51 to 99 comments and are
+    the same list on one under 50, so concatenating them counted a record twice and called a
+    fully read thread truncated. Nodes carry their id, so a repeat is dropped by id. The
+    thread is whole when the first page says nothing follows, or when the newest page reaches
+    back into the first (an id on both). Adjacent pages (exactly 100) cannot be told from a
+    gap without a count, so they stay `truncated`, the conservative answer.
+    """
     node = issue.get("comments") or {}
-    # Both pages (PR #1042 review, minor 2): a mark this pass wrote is the newest comment at
-    # the time, so on a ticket past 50 comments it lives on `recentComments`, not the first page.
-    nodes = (node.get("nodes") or []) + ((issue.get("recentComments") or {}).get("nodes") or [])
-    return (tuple((n.get("body") or "") for n in nodes),
-            bool((node.get("pageInfo") or {}).get("hasNextPage")))
+    first = list(node.get("nodes") or [])
+    recent = list((issue.get("recentComments") or {}).get("nodes") or [])
+    more = bool((node.get("pageInfo") or {}).get("hasNextPage"))
+    seen = {n.get("id") for n in first if n.get("id")}
+    tail = [n for n in recent if not (n.get("id") and n.get("id") in seen)]
+    overlapped = len(tail) < len(recent)
+    return first + tail, more and not overlapped
+
+
+def _comment_bodies(issue: dict) -> tuple:
+    nodes, truncated = merged_comments(issue)
+    return tuple((n.get("body") or "") for n in nodes), truncated
 
 
 def is_marked_unroutable(issue: dict) -> bool:

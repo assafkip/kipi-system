@@ -610,3 +610,22 @@ def test_the_history_and_the_mark_read_the_newest_page_too():
               "recentComments": {"nodes": [{"body": "<!-- route-unknown -->"}]}, "description": ""}
     bodies, truncated = route._comment_bodies(marked)
     assert any("route-unknown" in b for b in bodies) and truncated
+
+
+def test_overlapping_pages_count_a_record_once_and_a_whole_thread_is_not_truncated():
+    """PR #1042 review round 2: on a ticket under 100 comments the first and newest pages
+    overlap. A record must appear once, and a thread whose pages meet is not truncated."""
+    rec = {"id": "c1", "body": "<!-- kipi-route-decision: CLOSE -->"}
+    issue = {"identifier": "ASK-9",
+             "comments": {"nodes": [rec, {"id": "c2", "body": "x"}], "pageInfo": {"hasNextPage": True}},
+             "recentComments": {"nodes": [rec, {"id": "c2", "body": "x"}, {"id": "c3", "body": "y"}]}}
+    nodes, truncated = decide.route.merged_comments(issue)
+    assert [n["id"] for n in nodes] == ["c1", "c2", "c3"] and truncated is False
+    assert decide.history(issue).count("kipi-route-decision") == 1
+    # negative control: pages that do not meet stay truncated
+    issue["recentComments"] = {"nodes": [{"id": "c9", "body": "z"}]}
+    assert decide.route.merged_comments(issue)[1] is True
+    # and a short ticket (first page says nothing follows) is the same list twice, once
+    short = {"comments": {"nodes": [rec], "pageInfo": {"hasNextPage": False}},
+             "recentComments": {"nodes": [rec]}}
+    assert [n["id"] for n in decide.route.merged_comments(short)[0]] == ["c1"]
