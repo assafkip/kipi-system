@@ -626,8 +626,9 @@ def plan(changed: list[tuple[str, int]], declared: dict[str, str], code_texts: d
     # above stays selected. No entry, an opaque entry, or a test file whose blob
     # moved: the scanner stays. Skeleton only, because an instance's scanners
     # read the instance's files and the map was recorded in the skeleton.
-    # A PR that edits the map itself takes nothing off: every mapped scanner
-    # runs, so the gate checks every entry against the map that PR brings.
+    # A PR that edits the map or any readset machinery file (readset_map.MACHINERY,
+    # the one definition) takes nothing off: every mapped scanner runs, so the
+    # gate checks every entry against what that PR brings.
     paths = [p for p, _ in changed]
     rs = _readset_map() if skeleton else None
     if rs is not None:
@@ -635,7 +636,7 @@ def plan(changed: list[tuple[str, int]], declared: dict[str, str], code_texts: d
             readmap = rs.load(_SELF_ROOT)
         if blob_of is None:
             blob_of = lambda t: rs.blob_of_path(_SELF_ROOT, t)  # noqa: E731
-        if readmap and rs.MAP_REL not in paths:
+        if readmap and not rs.invalidates(paths):
             always -= rs.off_the_floor(always, paths, readmap, blob_of)
 
     selected = {t for t in selected if t in declared} | always

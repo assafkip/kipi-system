@@ -134,7 +134,7 @@ def test_one_filter_keeps_only_what_a_pr_can_touch(rs, tmp_path):
     assert kept["files"] == {T, "absent.txt"}          # tracked, or absent and not ignored
     assert kept["missing"] == {"lib/new_mod.py"}
     assert kept["dirs"] == {"lib"}
-    assert kept["names"] == {"mod_a"}                  # stdlib/platform names never compared
+    assert kept["names"] == {"mod_a", "zstd", "_io_kqueue"}   # whole: touches() needs them all
     # Build and check share the filter: an entry built from this run is not
     # stale against the same run plus fresh cache reads.
     # Made by the run and renamed away before the filter ran: absent, untracked,
@@ -160,9 +160,54 @@ def test_change_size_plan_takes_only_floor_scanners_off(rs):
     # The map takes T off; `named` is selected by name, so its entry cannot.
     m = {T: ENTRY, named: dict(ENTRY, files=[named])}
     assert plan(m)["selected_tests"] == [named]
-    # A PR that edits the map itself takes nothing off.
-    edit = changed + [(rs.MAP_REL, 3)]
-    assert sorted(cs.plan(edit, declared, {}, readmap=m, blob_of=blobs)["selected_tests"]) == sorted([T, named])
+    # A PR that edits the map, or any readset machinery file, takes nothing off.
+    for machine in rs.MACHINERY:
+        edit = changed + [(machine, 3)]
+        got = cs.plan(edit, declared, {}, readmap=m, blob_of=blobs)
+        assert T in got["selected_tests"], machine
+
+
+def test_a_name_resolving_outside_the_repo_still_touches(rs):
+    # `json` resolves to the stdlib; a PR that adds json.py in an import dir
+    # shadows it for this test.
+    e = dict(ENTRY, files=[T], dirs=[], missing=[], imports=["lib"], names=["json"])
+    assert rs.off_the_floor({T}, ["lib/json.py"], {T: e}, blobs) == set()
+    assert rs.off_the_floor({T}, ["lib/other.py"], {T: e}, blobs) == {T}
+
+
+def test_freshness_compares_only_names_a_repo_module_satisfies(rs, tmp_path):
+    root = _tracked_repo(tmp_path, [T, "lib/mod_a.py", "lib/mod_b.py"])
+    entry = dict(ENTRY, files=[T], dirs=[], missing=[], imports=["lib"], names=["mod_a"])
+    rec = {"files": {T}, "missing": set(), "dirs": set(), "imports": {"lib"},
+           "names": {"mod_a", "zstd", "_io_kqueue"}, "why": set(), "created": set()}
+    assert rs.stale(entry, rec, T, "b1", root) == []           # platform noise is not a finding
+    rec["names"] = rec["names"] | {"mod_b"}
+    why = rs.stale(entry, rec, T, "b1", root)
+    assert why and "mod_b" in why[0]
+
+
+def test_a_git_failure_fails_the_check_closed(rs, tmp_path, monkeypatch):
+    _tracked_repo(tmp_path, [T, "data/a.txt", "data/b.txt"])
+    entry = dict(ENTRY, files=[T, "data/a.txt"], dirs=[], missing=[], imports=[], names=[])
+    rec = {"files": {T, "data/a.txt", "data/b.txt"}, "missing": set(), "dirs": set(),
+           "imports": set(), "names": set(), "why": set(), "created": set()}
+    real = subprocess.run
+
+    def broken(cmd, *a, **kw):
+        if cmd[:1] == ["git"]:
+            return subprocess.CompletedProcess(cmd, 128, "", "fatal: not a git repository")
+        return real(cmd, *a, **kw)
+    monkeypatch.setattr(rs.subprocess, "run", broken)
+    why = rs.stale(entry, rec, T, "b1", tmp_path / "tracked" / ".")   # a root lru_cache has not seen
+    assert why and "fails closed" in why[-1]
+
+
+def test_an_entry_that_lists_the_repo_root_is_built_opaque(rs, tmp_path):
+    root = _tracked_repo(tmp_path, [T])
+    rec = {"files": {T}, "missing": set(), "dirs": {"."}, "imports": set(), "names": set(),
+           "why": set(), "created": set()}
+    e = rs.entry_from(rec, T, "b", root)
+    assert e["opaque"] and "repo root" in e["why"][-1]
 
 
 # ------------------------------------------------------- the recorder, live
@@ -195,6 +240,7 @@ def test_the_recorder_sees_opens_listings_and_missing_stats(rs, tmp_path):
 def test_a_shell_child_in_the_repo_makes_the_test_opaque(rs, tmp_path):
     rec = _record(rs, tmp_path, "import subprocess\nsubprocess.run(['/bin/sh', '-c', 'cat data/a.txt'], capture_output=True)\n")
     assert rec["why"]
+    git(tmp_path / "repo", "init", "-q")         # entry_from needs git's tracked list
     assert rs.entry_from(rec, "t.py", "b", tmp_path / "repo")["opaque"]
 
 
@@ -274,11 +320,32 @@ def test_a_stale_entry_main_already_has_is_demoted_and_a_new_one_stays_red(rs, g
     assert errors == []
     assert any(n.startswith("ON THE BASE ALREADY (base)") and "readset-stale" in n for n in notes)
 
+    # The same, plus an UNCOMMITTED edit to a file the entry holds (a local
+    # pre-push run): this change may be the cause, so it stays red.
+    (root / "data" / "a.txt").write_text("a2")
+    errors, notes = [], []
+    gate.run_tests(root, manifest, "skeleton", errors, notes, {"t.py"})
+    gate.demote_inherited_stale(root, "base", errors, notes)
+    assert len(errors) == 1 and errors[0].startswith("readset-stale")
+    git(root, "checkout", "--", "data/a.txt")
+
     # Same stale run, but this change also edited the entry: not main's finding.
     m = json.loads((root / rs.MAP_REL).read_text())
     m["tests"]["t.py"]["files"].append("data/zzz.txt")
     (root / rs.MAP_REL).write_text(json.dumps(m))
     git(root, "commit", "-q", "-am", "edit the entry")
+    errors, notes = [], []
+    gate.run_tests(root, manifest, "skeleton", errors, notes, {"t.py"})
+    gate.demote_inherited_stale(root, "base", errors, notes)
+    assert len(errors) == 1 and errors[0].startswith("readset-stale")
+
+    # Inherited and untouched, but this change edits the recorder. The entries
+    # exclude it, so touches() cannot clear it: nothing may be demoted.
+    git(root, "branch", "-f", "base", "HEAD")
+    rec_path = root / "q-system/.q-system/scripts/readset/sitecustomize.py"
+    rec_path.write_text("# edited\n")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "edit the recorder")
     errors, notes = [], []
     gate.run_tests(root, manifest, "skeleton", errors, notes, {"t.py"})
     gate.demote_inherited_stale(root, "base", errors, notes)

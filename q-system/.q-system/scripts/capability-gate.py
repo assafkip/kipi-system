@@ -1357,11 +1357,14 @@ def demote_inherited_stale(root, base, errors, notes):
     of this file.
 
     WHY THIS IS "MAIN HAS IT", WITHOUT RUNNING MAIN. A test is deterministic over
-    what it reads (readset_map.py's induction). If the entry and the test file are
-    byte-identical on the base, and no path this change makes touches the entry,
-    then the base run read exactly what this run read, so the base was stale the
-    same way. When this change DOES touch the entry, the new read may be this
-    change's doing, and it stays RED. Any git failure keeps it RED: fail closed."""
+    what it reads (readset_map.py's induction). If nothing this change makes
+    (committed, uncommitted or untracked) touches the entry, and no readset
+    machinery file or the map changed, the base run read what this run read, so
+    the base was stale the same way. Two checks the first cut also made are
+    implied and were removed: an edited map is machinery, and an edited test
+    file touches its own entry (the entry always holds the test's own path).
+    When the change DOES touch the entry, the new read may be this change's
+    doing, and it stays RED. Any git failure keeps it RED: fail closed."""
     rs = load_readsets()
     stale_idx = [i for i, e in enumerate(errors) if e.startswith(READSET_STALE)]
     if rs is None or not stale_idx:
@@ -1371,35 +1374,29 @@ def demote_inherited_stale(root, base, errors, notes):
         r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=60)
         if r.returncode != 0:
             raise RuntimeError(r.stderr.strip()[:200])
-        return r.stdout
+        return [p for p in r.stdout.splitlines() if p]
 
     try:
-        changed = [p for p in git("diff", "--name-only", "--no-renames", f"{base}...HEAD").splitlines() if p]
-        base_map = json.loads(git("show", f"{base}:{rs.MAP_REL}")).get("tests") or {}
-    except (RuntimeError, ValueError, OSError, subprocess.SubprocessError, AttributeError):
+        changed = (git("diff", "--name-only", "--no-renames", f"{base}...HEAD")
+                   + git("diff", "--name-only", "--no-renames", "HEAD")
+                   + git("ls-files", "--others", "--exclude-standard"))
+    except (RuntimeError, OSError, subprocess.SubprocessError):
+        return
+    if rs.invalidates(changed):
+        # The entries exclude the machinery, so touches() cannot say whether a
+        # recorder or map change caused this finding (PR #1062 review round 2,
+        # major). Nothing is demoted.
         return
     head_map = rs.load(root)
     keep = []
     for i, e in enumerate(errors):
-        if i not in stale_idx:
-            keep.append(e)
-            continue
-        path = e[len(READSET_STALE):].split(":", 1)[0].strip()
-        entry = head_map.get(path)
-        try:
-            # rev-parse gives git's blob id, which is what rs.blob computes.
-            base_blob = git("rev-parse", f"{base}:{path}").strip()
-        except (RuntimeError, OSError, subprocess.SubprocessError):
-            base_blob = None
-        inherited = (isinstance(entry, dict) and base_map.get(path) == entry
-                     and base_blob is not None and base_blob == rs.blob_of_path(root, path)
-                     and not rs.touches(entry, changed))
-        if inherited:
+        path = e[len(READSET_STALE):].split(":", 1)[0].strip() if i in stale_idx else None
+        entry = head_map.get(path) if path else None
+        if isinstance(entry, dict) and not rs.touches(entry, changed):
             notes.append(f"ON THE BASE ALREADY ({base}), not this change's: {e.splitlines()[0]}")
         else:
             keep.append(e)
     errors[:] = keep
-
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])

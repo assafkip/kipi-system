@@ -61,6 +61,29 @@ HERE = Path(__file__).resolve().parent
 MAP_REL = "q-system/.q-system/scripts/readset/readsets.json"
 RECORDER_DIR = HERE / "readset"
 REFRESH_CMD = "python3 q-system/.q-system/scripts/readset_map.py refresh"
+# THE READSET MACHINERY, DEFINED ONCE (PR #1062 review round 2, major). Every
+# entry deliberately excludes these files (the recorder dir is not an input,
+# and the code that applies the map is read by no test as a read-set input),
+# so touches() can never say a change to one of them reached an entry. A PR
+# that edits any of them, or the map, therefore takes nothing off the floor
+# (change-size.plan) and gets no stale finding demoted (capability-gate's
+# demote_inherited_stale): only a run under the NEW machinery is evidence.
+MACHINERY = (
+    MAP_REL,
+    "q-system/.q-system/scripts/readset/sitecustomize.py",
+    "q-system/.q-system/scripts/readset_map.py",
+    "q-system/.q-system/scripts/change-size.py",
+    "q-system/.q-system/scripts/capability-gate.py",
+)
+
+
+def invalidates(changed) -> bool:
+    """Does this change touch the readset machinery or the map?"""
+    return any(p in MACHINERY for p in changed)
+
+
+class Unreadable(RuntimeError):
+    """git could not say what it tracks. The check must fail closed on this."""
 # What one log line's kind becomes in an entry. s (an existing path stat()ed)
 # folds into files: both touch on an exact match.
 _KINDS = {"f": "files", "s": "files", "m": "missing", "d": "dirs", "i": "imports", "n": "names",
@@ -193,14 +216,18 @@ _RECORDER_REL = "q-system/.q-system/scripts/readset"
 @functools.lru_cache(maxsize=4)
 def _tracked(root: str) -> tuple:
     """(tracked files, directories holding a tracked file), from git once per
-    process. An unreadable index gives two empty sets, so every existing path
-    is dropped and every entry stays as small as possible: the caller then sees
-    a stale finding, never a silent pass."""
+    process. Any git failure raises Unreadable, and lru_cache never caches a
+    raise. The first cut read an empty stdout as "nothing is tracked", which
+    dropped every read and turned a real stale finding into a silent pass
+    (PR #1062 review round 2: `git ls-files` rc 128, errors = 0)."""
     try:
-        out = subprocess.run(["git", "-C", root, "ls-files", "-z"], capture_output=True,
-                             text=True, timeout=60).stdout
-    except (OSError, subprocess.SubprocessError):
-        out = ""
+        r = subprocess.run(["git", "-C", root, "ls-files", "-z"], capture_output=True,
+                           text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise Unreadable(f"git ls-files: {type(exc).__name__}") from exc
+    if r.returncode != 0:
+        raise Unreadable(f"git ls-files rc={r.returncode}: {r.stderr.strip()[:120]}")
+    out = r.stdout
     files = frozenset(p for p in out.split("\0") if p)
     dirs = {"."}
     for f in files:
@@ -248,11 +275,10 @@ def inputs(rec: dict, root: Path) -> dict:
     entry could never hold it), and a PR that edits it takes nothing off the
     floor anyway (change-size's map-edit guard), so no touch can hide there.
 
-    names: kept only when some import dir in this record holds a tracked module
-    of that name. The rest are stdlib and installed modules, which differ by
-    Python version and platform (the macOS map held `_io_kqueue`, `zstd`), and
-    no PR can change them. Residual: a PR that adds a NEW repo module under an
-    import dir, with the name of one the test tried and failed to import."""
+    names pass through WHOLE: touches() needs every name the test imported,
+    because a PR that adds a repo module with that name under an import dir
+    shadows it (a stdlib or installed one included). Only the freshness
+    comparison narrows them, in stale()."""
     root_s = str(Path(root).resolve())
     files, dirs = _tracked(root_s)
 
@@ -284,10 +310,16 @@ def inputs(rec: dict, root: Path) -> dict:
     for k, p in absent:
         if p not in ignored:
             out[k].add(p)
-    importable = set()
-    for d in out["imports"]:
-        importable |= {_import_name(f, d) for f in files if f != d and _under(f, d)}
-    out["names"] = set(rec.get("names") or ()) & importable
+    out["names"] = set(rec.get("names") or ())
+    return out
+
+
+def _importable(imports, root: Path) -> set:
+    """The module names a tracked path under one of these import dirs gives."""
+    files, _dirs = _tracked(str(Path(root).resolve()))
+    out = set()
+    for d in imports:
+        out |= {_import_name(f, d) for f in files if f != d and _under(f, d)}
     return out
 
 
@@ -299,6 +331,11 @@ def entry_from(rec: dict, test: str, blob_now: str | None, root: Path) -> dict:
         # nothing", it is "unknown".
         why.append("the recorder never saw the test open its own file")
     kept = inputs(rec, root)
+    if "." in kept["dirs"]:
+        # A listing of the repo root touches on EVERY change, so this entry can
+        # never take its test off the floor. Recording it on every PR was cost
+        # with no selection (PR #1062 review round 2): opaque runs unrecorded.
+        why.append("it lists the repo root, so every change touches it")
     entry = {"blob": blob_now, "opaque": bool(why), "why": why}
     for k in _SETS:
         entry[k] = sorted(kept[k])
@@ -315,7 +352,16 @@ def stale(entry: dict, rec: dict, test: str, blob_now: str | None, root: Path) -
     out = []
     if entry.get("blob") != blob_now:
         out.append("the test file changed since its entry was recorded")
-    now = entry_from(rec, test, blob_now, root)
+    try:
+        now = entry_from(rec, test, blob_now, root)
+        # Names are compared only where a tracked repo module could satisfy
+        # them. The rest are stdlib and installed modules, which differ by
+        # Python version and platform (the macOS map held `_io_kqueue`, `zstd`)
+        # and which no PR can change.
+        now["names"] = sorted(set(now["names"]) & _importable(now["imports"], root))
+    except Unreadable as exc:
+        return out + [f"could not list git's tracked files ({exc}), so this run "
+                      "cannot be checked; it fails closed"]
     if now["opaque"]:
         out.append("this run is opaque: " + "; ".join(now["why"][:3]))
     for k in _SETS:
