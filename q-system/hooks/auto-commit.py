@@ -1503,11 +1503,59 @@ def hold_agent_tree(groups):
     return {}
 
 
+RECOVERY_REF = "refs/kipi/recovery/paused-merge"
+
+
+def preserve_paused_turn():
+    """Snapshot the working tree onto RECOVERY_REF without touching the merge.
+
+    SCAR (ASK-4361): a paused merge made main() return before anything ran, so a
+    session that died mid-merge lost the whole turn with nothing to recover from.
+    Committing is not an option (cole-gtm 9e563be swept conflict markers into a
+    commit), and `git stash` rewrites the working tree. This uses plumbing on a
+    THROWAWAY index: read-tree HEAD, add -A, write-tree, commit-tree with HEAD as
+    parent, update-ref. HEAD, the real index, MERGE_HEAD and the working tree are
+    never written. One ref, overwritten each turn: each snapshot is a full tree,
+    so the latest holds every earlier turn's work too. Non-fatal and bounded.
+    Returns the snapshot sha or None.
+    """
+    import tempfile
+    try:
+        head = run(["git", "rev-parse", "--verify", "HEAD"])
+        if head.returncode != 0:
+            return None
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, GIT_INDEX_FILE=os.path.join(tmp, "index"),
+                       GIT_AUTHOR_NAME="auto-commit", GIT_AUTHOR_EMAIL="auto-commit@localhost",
+                       GIT_COMMITTER_NAME="auto-commit", GIT_COMMITTER_EMAIL="auto-commit@localhost")
+            for cmd in (["git", "read-tree", "HEAD"], ["git", "add", "-A"]):
+                if run(cmd, env=env, timeout=60).returncode != 0:
+                    return None
+            tree = run(["git", "write-tree"], env=env, timeout=60)
+            if tree.returncode != 0:
+                return None
+            commit = run(["git", "commit-tree", tree.stdout.strip(), "-p", head.stdout.strip(),
+                          "-m", "auto-commit recovery snapshot taken during a paused git operation"],
+                         env=env, timeout=60)
+            if commit.returncode != 0:
+                return None
+            sha = commit.stdout.strip()
+            if run(["git", "update-ref", RECOVERY_REF, sha]).returncode != 0:
+                return None
+            return sha
+    except Exception:
+        return None
+
+
 def main():
     paused =git_operation_in_progress()
     if paused is not None:
+        snap = preserve_paused_turn()
+        saved = (f"this turn is saved on {RECOVERY_REF} ({snap[:8]}), a recovery snapshot "
+                 "that leaves the merge untouched" if snap else
+                 "the recovery snapshot could not be written")
         print(f"auto-commit: git merge in progress ({paused}); committing nothing, "
-              "notes not published. Finish or abort it first.")
+              f"notes not published; {saved}. Finish or abort it first.")
         return
     try:
         _commit_main()

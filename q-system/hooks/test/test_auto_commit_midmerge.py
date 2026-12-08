@@ -74,6 +74,35 @@ class PausedMerge(unittest.TestCase):
         self.assertNotIn("notes-publish", r.stdout + r.stderr)
         self.assertIn("notes not published", r.stdout)
 
+    def test_a_paused_merge_still_preserves_the_turn_in_a_recovery_ref(self):
+        """ASK-4361: the early return dropped the whole turn when the session died
+        mid-merge. The turn is now captured with plumbing on a throwaway index, so
+        the merge's HEAD, index, MERGE_HEAD and working tree are untouched."""
+        note = os.path.join(self.repo, "q-system", "memory", "turn-note.md")
+        with open(note, "w") as fh:
+            fh.write("this turn's work\n")
+        head = self._head()
+        status = git(self.repo, "status", "--porcelain").stdout
+        index = git(self.repo, "ls-files", "-s").stdout
+        r = run_hook(self.repo)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        ref = git(self.repo, "rev-parse", "--verify", "refs/kipi/recovery/paused-merge")
+        self.assertEqual(ref.returncode, 0, "no recovery ref was written")
+        snap = ref.stdout.strip()
+        self.assertIn("turn-note.md", git(self.repo, "ls-tree", "-r", "--name-only", snap).stdout)
+        self.assertEqual(git(self.repo, "rev-parse", snap + "^").stdout.strip(), head)
+        self.assertEqual(self._head(), head, "HEAD moved")
+        self.assertTrue(os.path.exists(os.path.join(self.repo, ".git", "MERGE_HEAD")))
+        self.assertEqual(git(self.repo, "status", "--porcelain").stdout, status)
+        self.assertEqual(git(self.repo, "ls-files", "-s").stdout, index, "the real index changed")
+        self.assertIn("recovery", r.stdout)
+
+    def test_control_without_a_merge_no_recovery_ref(self):
+        git(self.repo, "merge", "--abort")
+        self._write("edited\n")
+        run_hook(self.repo)
+        self.assertNotEqual(git(self.repo, "rev-parse", "--verify", "refs/kipi/recovery/paused-merge").returncode, 0)
+
     def test_control_without_a_merge_the_hook_still_commits(self):
         git(self.repo, "merge", "--abort")
         self._write("edited\n")
