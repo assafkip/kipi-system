@@ -200,3 +200,102 @@ def test_a_submodule_entry_is_never_offered_for_cloning():
            b"160000 commit bbbb\tvendor/sub\0"
            b"120000 blob cccc\tlink\0")
     assert load().tracked_blobs(out) == [b"src/a.py", b"link"]
+
+
+def test_existing_tree_is_never_touched_and_no_staging_left(repo, tmp_path, capsys):
+    # Round-2 race: a concurrent worker already owns <tree>; removal on failure
+    # used to delete THEIR tree. Build is private, publish is an atomic move.
+    tree = tmp_path / "t10"
+    g(repo, "worktree", "add", "-q", "-b", "other", str(tree), "HEAD")
+    (tree / "marker.txt").write_text("theirs\n")
+    mod = load()
+    mod._clonefile = lambda: fake_clone
+    rc = mod.main(["--repo", str(repo), "--tree", str(tree), "--base", "HEAD", "--branch", "br-t10"])
+    assert rc == 1
+    assert (tree / "marker.txt").read_text() == "theirs\n"
+    assert not [n for n in os.listdir(tmp_path) if ".cloning-" in n]
+    assert ".cloning-" not in g(repo, "worktree", "list", "--porcelain")
+
+
+def test_publish_keeps_the_branch(repo, tmp_path):
+    tree, rc = run(repo, tmp_path, "t11")
+    assert rc == 0
+    assert g(tree, "rev-parse", "--abbrev-ref", "HEAD").strip() == "br-t11"
+    assert ".cloning-" not in g(repo, "worktree", "list", "--porcelain")
+
+
+def _xattr_set(path, name, val):
+    if DARWIN:
+        subprocess.run(["xattr", "-w", name, val, str(path)], check=True)
+    else:
+        os.setxattr(path, name.encode(), val.encode())
+
+
+def _xattr_list(path):
+    if DARWIN:
+        return subprocess.run(["xattr", str(path)], capture_output=True, text=True).stdout.split()
+    return os.listxattr(path)
+
+
+def test_cloned_file_carries_no_xattr(repo, tmp_path):
+    try:
+        _xattr_set(repo / "a.txt", "user.test" if not DARWIN else "com.example.test", "v")
+    except OSError:
+        pytest.skip("filesystem without user xattrs")
+
+    def clone_with_xattr(s, d, flags):  # clonefile copies xattrs; so does this stand-in
+        fake_clone(s, d, flags)
+        for n in _xattr_list(os.fsdecode(s)):
+            if "test" in n:
+                _xattr_set(os.fsdecode(d), n, "v")
+        return 0
+
+    tree, _ = run(repo, tmp_path, "t12", fn=clone_with_xattr)
+    assert not [n for n in _xattr_list(tree / "a.txt") if "test" in n]  # OS-added provenance is not ours
+
+
+def test_partial_clone_still_gets_plain_modes(repo, tmp_path, capsys):
+    os.chmod(repo / "a.txt", 0o400)
+    calls = []
+
+    def fail_second(s, d, flags):
+        calls.append(1)
+        return fake_clone(s, d, flags) if len(calls) == 1 else -1
+
+    tree, _ = run(repo, tmp_path, "t13", fn=fail_second)
+    plain, _ = run(repo, tmp_path, "t13p", fn=None)
+    assert capsys.readouterr().out.strip().endswith("plain")
+    assert stat.S_IMODE(os.stat(tree / "a.txt").st_mode) == stat.S_IMODE(os.stat(plain / "a.txt").st_mode)
+
+
+def test_failed_removal_is_reported_on_stderr(repo, tmp_path, capsys, monkeypatch):
+    mod = load()
+    boom = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("injected"))
+    mod.settle = boom
+    mod.plain_checkout = boom
+    real_run = subprocess.run
+
+    def run_no_remove(cmd, *a, **k):
+        if "remove" in cmd:
+            return subprocess.CompletedProcess(cmd, 1, b"", b"cannot remove")
+        return real_run(cmd, *a, **k)
+
+    monkeypatch.setattr(mod.subprocess, "run", run_no_remove)
+    _, rc = run(repo, tmp_path, "t14", mod=mod)
+    assert rc == 1
+    assert "could not remove staging" in capsys.readouterr().err
+
+
+def test_tree_appearing_mid_run_survives_and_exit_is_1(repo, tmp_path):
+    tree = tmp_path / "t15"
+
+    def racer(s, d, flags):  # a concurrent worker creates <tree> while we clone
+        if not tree.exists():
+            tree.mkdir()  # EMPTY: os.rename would silently replace it, a no-replace rename must not
+        return fake_clone(s, d, flags)
+
+    _, rc = run(repo, tmp_path, "t15", fn=racer)
+    assert rc == 1
+    assert os.listdir(tree) == []
+    assert not [n for n in os.listdir(tmp_path) if ".cloning-" in n]
+    assert ".cloning-" not in g(repo, "worktree", "list", "--porcelain")

@@ -22,11 +22,16 @@ Fallback is always a plain checkout, with the reason on stderr: not macOS,
 KIPI_WORKTREE_CLONE=0 (set it to switch cloning off), no source checkout,
 clonefile failing (not APFS, cross-volume), or any error mid-clone.
 
-Contract once `worktree add` has succeeded: exit 0 with a correct tree, or, if
-even the plain checkout fails (disk full), remove the tree this run created and
-exit 1. Scar (PR #1043 review): an exit 1 that left a registered half-populated
-tree read to linear-worker.sh as a collision with another worker and the issue
-ran on a broken tree. Removing our own new tree makes exit 1 mean "no tree".
+Contract: the tree is built in a PRIVATE staging worktree beside <tree> (same
+filesystem) and published with an exclusive rename that refuses when <tree>
+exists (then `git worktree repair`). Exit 0 = a correct tree at <tree>. Exit 1 = nothing at <tree> from
+this run; only the staging path this process made is ever removed.
+Scars (PR #1043): round 1, an exit 1 that left a registered half-populated tree
+read to linear-worker.sh as a collision and the issue ran on a broken tree.
+Round 2, the fix removed <tree> on failure, which deleted a concurrent worker's
+claimed tree when it appeared between our add and our failure. Staging plus an
+atomic move means a concurrent worker never sees our half tree and we never
+remove theirs.
 
 Usage: worktree-clone.py --repo R --tree T --base REF [--branch B]
 Exit: 0 tree created (stdout: "clone N/M" or "plain"), 1 git worktree add failed.
@@ -34,12 +39,15 @@ Exit: 0 tree created (stdout: "clone N/M" or "plain"), 1 git worktree add failed
 import argparse
 import ctypes
 import os
+import secrets
 import subprocess
 import sys
 
 CLONE_NOFOLLOW = 0x0001  # clonefile(2): clone a symlink itself, not its target
-CLONE_NOXATTR = 0x0004   # do not copy xattrs (quarantine, provenance): a checkout has none
-CLONE_FLAGS = CLONE_NOFOLLOW | CLONE_NOXATTR
+XATTR_NOFOLLOW = 0x0001  # listxattr/removexattr on the symlink itself
+# clonefile(2) has no "skip xattrs" flag (0x0004 is CLONE_ACL), so it copies them;
+# strip_xattrs() removes them afterwards so the tree matches a plain checkout.
+CLONE_FLAGS = CLONE_NOFOLLOW
 
 
 def git(cwd, *args, inp=None, check=True):
@@ -92,7 +100,8 @@ def source_checkout(repo, tree):
 
 
 def clone_files(fn, src_root, tree, base_files, dirty):
-    """Paths cloned, or None when the first clone fails (not APFS)."""
+    """(paths cloned, ok). ok is False when a clone fails (not APFS): the caller
+    still owns fixing what DID get cloned before the failure."""
     done = []
     for rel in base_files:
         if rel in dirty:
@@ -102,9 +111,9 @@ def clone_files(fn, src_root, tree, base_files, dirty):
             continue
         os.makedirs(os.path.dirname(d), exist_ok=True)
         if fn(s, d, CLONE_FLAGS) != 0:
-            return None  # not APFS or cross-volume: abandon, plain checkout takes over
+            return done, False  # not APFS or cross-volume: abandon, settle() takes over
         done.append(rel)
-    return done
+    return done, True
 
 
 def fix_modes(tree, cloned):
@@ -128,6 +137,60 @@ def fix_modes(tree, cloned):
         full = os.path.join(os.fsencode(tree), path)
         if (os.stat(full).st_mode & 0o7777) != want:
             os.chmod(full, want)
+
+
+def _xattr_api():
+    if sys.platform == "darwin":
+        lib = ctypes.CDLL("libSystem.B.dylib", use_errno=True)
+        lib.listxattr.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_int]
+        lib.removexattr.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
+
+        def ls(path):
+            n = lib.listxattr(path, None, 0, XATTR_NOFOLLOW)
+            if n <= 0:
+                return []
+            buf = ctypes.create_string_buffer(n)
+            lib.listxattr(path, buf, n, XATTR_NOFOLLOW)
+            return [x for x in buf.raw[:n].split(b"\0") if x]
+
+        return ls, lambda path, name: lib.removexattr(path, name, XATTR_NOFOLLOW)
+    return ((lambda path: [n.encode() if isinstance(n, str) else n
+                           for n in os.listxattr(path, follow_symlinks=False)]),
+            lambda path, name: os.removexattr(path, name, follow_symlinks=False))
+
+
+def strip_xattrs(tree, cloned):
+    try:
+        ls, rm = _xattr_api()
+    except (OSError, AttributeError):
+        return  # no xattr API here: nothing was cloned with xattrs either
+    for rel in cloned:
+        full = os.path.join(os.fsencode(tree), rel)
+        for name in ls(full):
+            rm(full, name)
+
+
+def rename_noreplace(src, dst):
+    """Rename src to dst, refusing if dst exists AT ALL (empty dir included).
+
+    `git worktree move` is not that: measured, an existing destination directory
+    makes it move the tree INTO it (exit 0). os.rename replaces an empty dir. The
+    kernel call that refuses is renamex_np RENAME_EXCL (macOS) / renameat2
+    RENAME_NOREPLACE (Linux). Raises FileExistsError or OSError.
+    """
+    s_, d_ = os.fsencode(src), os.fsencode(dst)
+    try:
+        if sys.platform == "darwin":
+            rc = ctypes.CDLL("libSystem.B.dylib", use_errno=True).renamex_np(s_, d_, 0x4)
+        else:
+            rc = ctypes.CDLL(None, use_errno=True).renameat2(-100, s_, -100, d_, 1)
+    except AttributeError:  # no exclusive rename here: check, then a plain rename
+        if os.path.lexists(dst):
+            raise FileExistsError(dst)
+        return os.rename(src, dst)
+    if rc != 0:
+        e = ctypes.get_errno()
+        raise (FileExistsError(dst) if e == 17 else OSError(e, os.strerror(e), dst))
 
 
 def plain_checkout(tree):
@@ -154,40 +217,62 @@ def main(argv=None):
     ap.epilog = ("Clones unchanged files from the main checkout (APFS); falls back to a plain "
                  "checkout, reason on stderr. KIPI_WORKTREE_CLONE=0 switches cloning off.")
     a = ap.parse_args(argv)
+    tree = os.path.abspath(a.tree)
+    staging = os.path.join(os.path.dirname(tree), ".%s.cloning-%d-%s" % (
+        os.path.basename(tree), os.getpid(), secrets.token_hex(3)))
     add = ["worktree", "add", "-q", "--no-checkout"]
     if a.branch:
         add += ["-B", a.branch]
-    r = subprocess.run(["git", "-C", a.repo, *add, a.tree, a.base], capture_output=True)
+    r = subprocess.run(["git", "-C", a.repo, *add, staging, a.base], capture_output=True)
     if r.returncode != 0:
         sys.stderr.write(r.stderr.decode(errors="replace"))
         return 1
-    mode, why = "plain", None
+
+    def abort(msg, path=staging):
+        # Only ever the staging path THIS process created; never <tree>.
+        sys.stderr.write("worktree-clone: %s\n" % msg)
+        rm = subprocess.run(["git", "-C", a.repo, "worktree", "remove", "--force", path],
+                            capture_output=True)
+        if rm.returncode != 0:
+            sys.stderr.write("worktree-clone: could not remove staging %s: %s\n" % (
+                path, rm.stderr.decode(errors="replace").strip()))
+        return 1
+
+    mode, why, done = "plain", None, []
     try:
         fn = _clonefile()
-        src = source_checkout(a.repo, a.tree) if fn else None
+        src = source_checkout(a.repo, staging) if fn else None
         if not fn:
             why = "clone unavailable (not macOS, or KIPI_WORKTREE_CLONE=0)"
         elif not src:
             why = "no separate source checkout"
         else:
-            base_files = tracked_blobs(git(a.tree, "ls-tree", "-r", "-z", "HEAD"))
+            base_files = tracked_blobs(git(staging, "ls-tree", "-r", "-z", "HEAD"))
             dirty = set(nul_list(git(src, "diff", "--name-only", "-z", "HEAD")))
-            done = clone_files(fn, src, a.tree, base_files, dirty)
-            if done is None:
-                why = "clonefile failed (not APFS or cross-volume)"
-            else:
+            done, ok = clone_files(fn, src, staging, base_files, dirty)
+            if ok:
                 mode = "clone %d/%d" % (len(done), len(base_files))
-        settle(a.tree)
-        if mode != "plain":
-            fix_modes(a.tree, set(done))
+            else:
+                why = "clonefile failed (not APFS or cross-volume)"
+        settle(staging)
+        # Always, even after a partial clone: the files that DID clone carry the
+        # source's modes and xattrs whatever the final mode says.
+        fix_modes(staging, set(done))
+        strip_xattrs(staging, done)
     except Exception as e:  # any clone-path failure: plain checkout, never a half tree
         mode, why = "plain", str(e)
         try:
-            plain_checkout(a.tree)
+            plain_checkout(staging)
         except Exception as e2:
-            sys.stderr.write("worktree-clone: plain checkout failed (%s); removing %s\n" % (e2, a.tree))
-            subprocess.run(["git", "-C", a.repo, "worktree", "remove", "--force", a.tree], capture_output=True)
-            return 1
+            return abort("plain checkout failed (%s)" % e2)
+    try:
+        rename_noreplace(staging, tree)
+    except OSError as e:
+        return abort("publish refused: %s" % e)
+    # The rename moved the directory; git still records the old path. Repair it.
+    rp = subprocess.run(["git", "-C", a.repo, "worktree", "repair", tree], capture_output=True)
+    if rp.returncode != 0:  # the rename succeeded, so <tree> is ours to remove
+        return abort("worktree repair failed: %s" % rp.stderr.decode(errors="replace").strip(), tree)
     if why:
         sys.stderr.write("worktree-clone: %s; plain checkout\n" % why)
     print(mode)
