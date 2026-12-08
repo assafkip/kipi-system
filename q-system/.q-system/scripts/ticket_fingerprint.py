@@ -164,8 +164,6 @@ def stamp(text: str, repo_root, extra_paths=(), cited_only: bool = False) -> dic
         # exists in no tree the pass can compare against, and it would read
         # "gone" the next night (PR #1038 review round 2).
         tracked = set(tree_blobs(root, "HEAD"))
-        if not tracked:
-            return {}
         joined = " ".join([text or "", *map(str, extra_paths)])
         paths = (cited_paths(joined, tracked) if cited_only
                  else resolve_paths(joined, tracked))

@@ -168,6 +168,10 @@ def test_triage_line_follows_the_cited_file(world):
     rows = [{"name": "P", "path": str(world["repo"])}]
     line = triage.file_check(_issue(world, "defect at src/keep.py:9, see also src/edit.py"), rows)
     assert "byte-identical" in line and "src/keep.py" in line and "src/edit.py" not in line
+    # Review round 3: the line says it checked the cited file only.
+    assert "cites as file:line" in line and "only mentions were not checked" in line
+    named = triage.file_check(_issue(world, "bug in src/keep.py"), rows)
+    assert "this ticket names" in named and "not checked" not in named
 
 
 def test_triage_line_never_cuts_a_path(world):
@@ -177,3 +181,11 @@ def test_triage_line_never_cuts_a_path(world):
     assert "and 3 more" in line
     assert line.count("very-long-detector-name-number-") == 5
     assert "number-04.py and 3 more" in line
+
+
+def test_triage_line_at_exactly_five_paths_has_no_more(world):
+    # Review round 3: the "> 5" boundary survived a ">= 5" mutant.
+    rows = [{"name": "P", "path": str(world["repo"])}]
+    five = {f"gone/f{i}.py": "0" * 40 for i in range(5)}
+    line = triage.file_check(_issue(world, ts.tf.marker(five)), rows)
+    assert line.count("gone/f") == 5 and "more" not in line

@@ -888,12 +888,12 @@ def prompt_description(issue: dict) -> str:
 # filer wrote.
 _FILE_CHECK_TEXT = {
     "unchanged": ("File check (computed by the triage, $0): every file this ticket "
-                  "names is byte-identical to the day it was filed: {paths}. Nothing "
-                  "changed in those files, so they have not fixed it."),
-    "changed": ("File check (computed by the triage, $0): some files this ticket names "
-                "changed since it was filed: {paths}. The defect may be fixed or moved."),
-    "gone": ("File check (computed by the triage, $0): every file this ticket names is "
-             "gone from the repo now: {paths}. The code may have moved, not the defect."),
+                  "{scope} is byte-identical to the day it was filed: {paths}. Nothing "
+                  "changed in those files, so they have not fixed it.{rest}"),
+    "changed": ("File check (computed by the triage, $0): some files this ticket {scope} "
+                "changed since it was filed: {paths}. The defect may be fixed or moved.{rest}"),
+    "gone": ("File check (computed by the triage, $0): every file this ticket {scope} is "
+             "gone from the repo now: {paths}. The code may have moved, not the defect.{rest}"),
 }
 
 
@@ -926,16 +926,20 @@ def file_check(issue: dict, rows: list | None = None) -> str:
         # A ticket that cites a file as path:N is ABOUT that file; files it only
         # names beside it are context and must not decide the line (PR #1038
         # review round 2; measured: cited "unchanged" means work 21/25).
+        # The line must say which set it checked (review round 3): a fix in a
+        # file the ticket only mentions is not covered by "cited" unchanged.
         if got.get("cited"):
             bucket, paths = got.get("bucket_cited"), got["cited"]
+            scope, rest = "cites as file:line", " Files it only mentions were not checked."
         else:
             bucket, paths = got.get("bucket"), sorted(got["paths"])
+            scope, rest = "names", ""
         text = _FILE_CHECK_TEXT.get(bucket)
         if not text:
             return ""
         # Whole paths only: a cut path names a file that does not exist.
         shown = ", ".join(paths[:5]) + (f" and {len(paths) - 5} more" if len(paths) > 5 else "")
-        return "\n" + text.format(paths=shown) + "\n"
+        return "\n" + text.format(paths=shown, scope=scope, rest=rest) + "\n"
     except Exception:  # noqa: BLE001
         return ""
 
