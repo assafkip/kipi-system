@@ -328,6 +328,34 @@ def cmd_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def _ledger_root(repo_root) -> Path:
+    """The main checkout every worktree shares, so a deferral lands in ONE ledger.
+
+    why (ASK-1805, RECURRED sp-bc42f1d3): `*.jsonl` is gitignored, so a ledger under
+    the worktree's own root is never seen by `gates run` from the main checkout.
+    prd_runner fixed this in `_ledger_root` with `--git-common-dir`; this file kept
+    `Path(repo_root)`, and every DSSE deferral made in a worktree became an orphan.
+    Same derivation as prd_runner, copied rather than imported so this plugin stays
+    independent of prd-os at import time (the reason `_sync_spillover` gives).
+    Falls back to repo_root when git cannot answer: a degraded write beats a lost one.
+    """
+    import subprocess as _subprocess
+    try:
+        out = _subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=str(repo_root),
+                              capture_output=True, text=True, timeout=10)
+        if out.returncode == 0 and out.stdout.strip():
+            common = Path(out.stdout.strip())
+            if not common.is_absolute():
+                common = Path(repo_root) / common
+            parent = common.resolve().parent
+            # A bare repo's parent is an arbitrary directory; only a checkout root counts.
+            if (parent / ".git").exists():
+                return parent
+    except Exception:  # noqa: BLE001
+        pass
+    return Path(repo_root)
+
+
 def _sync_spillover(repo_root, issue_id: str, finding: dict) -> None:
     """A `deferred` finding must not be terminal. Mirror it as an OPEN
     spillover row so the standing gate keeps it visible; moving the finding
@@ -340,7 +368,7 @@ def _sync_spillover(repo_root, issue_id: str, finding: dict) -> None:
     append-only, last-write-wins shape; the file is written directly so
     this plugin stays independent of prd-os at import time.
     """
-    ledger = Path(repo_root) / ".prd-os" / "spillover.jsonl"
+    ledger = _ledger_root(repo_root) / ".prd-os" / "spillover.jsonl"
     sid = f"defer-{issue_id}-{finding.get('id')}"
     existing: dict = {}
     if ledger.is_file():
