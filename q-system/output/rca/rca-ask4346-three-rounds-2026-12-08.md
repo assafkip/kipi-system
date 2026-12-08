@@ -23,6 +23,7 @@
 - Ran `pr-review-agent.sh 1045 --post --base a953e406`: output "REFUSING: ... review cap reached (3); cap-ladder.py takes this PR".
 
 ## Contributing factors
+- CI miss: `validate` failed on `test_install_claude_hooks.py::test_this_prs_hook_is_accepted_over_mains_installed_copy`. The branch was cut before main changed the hook (#1044), and that test compares the branch hook with origin/main's reference, so the stale base read an env variable (`rest`) main no longer has. I changed no hook. I never looked at `validate` because I only watched the review status. Fixed by merging origin/main: that test passes (1 passed) and the new test is still 9 ok.
 - A `grep -v | grep -q` under `set -o pipefail` flaked about 1 run in 7 (SIGPIPE); the first green was luck.
 - Fleet load (53 claude processes) made each round take 8 to 14 minutes.
 
@@ -35,5 +36,6 @@
 - [ ] Program lead: add `--post` to the brief's review command for builders.
 
 ## Lessons
+- Check every required check on the PR head (`gh pr view --json statusCheckRollup`), not only the reviewer status, before reporting.
 - A dry-run verdict gates nothing. Pass `--post` on the review that is expected to approve.
 - Repeat a new shell check many times before trusting one green run.
