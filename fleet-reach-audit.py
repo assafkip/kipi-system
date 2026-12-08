@@ -375,7 +375,13 @@ def main():
 
     skeleton = pathlib.Path(args.skeleton).resolve()
     updater = skeleton / "kipi-update.sh"
-    registry = skeleton / "instance-registry.json"
+    sys.path.insert(0, str(pathlib.Path(skeleton) / "q-system" / ".q-system" / "scripts"))
+    try:
+        import kipi_registry
+        _resolved = kipi_registry.resolve(skeleton)
+    except ImportError:  # a synthetic skeleton without the resolver
+        _resolved = None
+    registry = pathlib.Path(_resolved) if _resolved else skeleton / "instance-registry.json"
     owned = instance_owned_subtrees(updater)
     skel_blobs = SkeletonBlobs(skeleton)
 

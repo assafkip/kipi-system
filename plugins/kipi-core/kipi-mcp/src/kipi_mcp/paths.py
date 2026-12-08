@@ -375,9 +375,9 @@ class KipiPaths:
              (CLAUDE_PLUGIN_ROOT -> .../marketplaces/kipi/plugins/kipi-core) and that
              clone is a checkout of this repo. Since ASK-2860 the live registry is NOT
              tracked there; the clone carries only instance-registry.example.json
-             (the skeleton marker), so this step finds a registry only in a
-             checkout that holds an untracked live copy or symlink. Step 5 covers
-             the clone.
+             (the skeleton marker). This step finds a registry only where a file
+             named instance-registry.json sits in repo_dir or one of its parents.
+             Step 5 covers the clone.
           4. $KIPI_FLEET_ROOT (default ~/projects), the convention
              verify-alert-wiring.sh:16 already uses.
         """

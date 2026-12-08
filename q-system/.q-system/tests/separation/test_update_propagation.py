@@ -394,6 +394,8 @@ def source_violations(validator, instance, prefix):
 
 def test_every_registered_layout_has_a_fixture():
     """A layout with no fixture is an untested propagation path."""
+    if not REGISTRY.is_file():
+        pytest.skip("no live fleet registry on this machine (CI): no layouts to compare")
     missing = registered_layouts() - set(FIXTURE_LAYOUTS)
     assert missing == set(), (
         f"registry uses layouts with no propagation fixture: {sorted(missing)}"

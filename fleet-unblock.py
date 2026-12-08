@@ -422,7 +422,14 @@ def main():
     audit.SKEL_BLOBS = audit.SkeletonBlobs(skeleton)
     rescued = RescuedBlobs(skeleton)
 
-    registry = json.loads((skeleton / "instance-registry.json").read_text())
+    sys.path.insert(0, str(pathlib.Path(skeleton) / "q-system" / ".q-system" / "scripts"))
+    try:
+        import kipi_registry
+        _resolved = kipi_registry.resolve(skeleton)
+    except ImportError:  # a synthetic skeleton without the resolver
+        _resolved = None
+    _reg_path = pathlib.Path(_resolved) if _resolved else skeleton / "instance-registry.json"
+    registry = json.loads(_reg_path.read_text())
     entries = [
         i for i in registry["instances"]
         if not str(i.get("status", "")).startswith("merged")

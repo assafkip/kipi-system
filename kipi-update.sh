@@ -2575,8 +2575,11 @@ reach_preflight() {
   # which is this gate going red on its own population -- the shape that gets a
   # gate switched off. A PRESENT-BUT-BROKEN audit still aborts below; that is
   # the "cannot run must not pass" case. Absent in a synthetic skeleton is not.
-  if [ ! -f "$SCRIPT_DIR/instance-registry.json" ]; then
-    echo "reach preflight: disarmed (no instance-registry.json at $SCRIPT_DIR)"
+  # $REGISTRY is the resolved path (ASK-2860). Testing the root path here
+  # disarmed the pre-write gate probe in any checkout whose registry lives
+  # at ~/.config/kipi, while the fan-out itself went on to write.
+  if [ ! -f "$REGISTRY" ]; then
+    echo "reach preflight: disarmed (no instance-registry.json for $SCRIPT_DIR)"
     return 0
   fi
   if [ ! -f "$audit" ]; then
