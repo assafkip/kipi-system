@@ -29,6 +29,10 @@ import hashlib
 import importlib.util
 import json
 import os
+import os as _kr_os, sys as _kr_sys
+# Tests load scripts by file path, where the scripts dir is not on sys.path.
+_kr_sys.path.insert(0, _kr_os.path.dirname(_kr_os.path.abspath(__file__)))
+import kipi_registry  # ASK-2860: one resolver for the live registry
 import sys
 from datetime import datetime, timezone
 
@@ -78,7 +82,7 @@ def _files(root, rel, pattern):
 def resolve(root):
     """(skeleton_ok, hubs) where hubs is [(name, path or None)]."""
     root = os.path.realpath(root)
-    registry_path = os.path.join(root, "instance-registry.json")
+    registry_path = kipi_registry.resolve(root) or os.path.join(root, "instance-registry.json")
     try:
         registry = json.loads(open(registry_path, encoding="utf-8").read())
     except (OSError, ValueError):

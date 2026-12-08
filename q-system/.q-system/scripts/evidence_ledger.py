@@ -32,6 +32,10 @@ stdlib only.
 """
 from __future__ import annotations
 
+import os as _kr_os, sys as _kr_sys
+# Tests load scripts by file path, where the scripts dir is not on sys.path.
+_kr_sys.path.insert(0, _kr_os.path.dirname(_kr_os.path.abspath(__file__)))
+import kipi_registry  # ASK-2860: one resolver for the live registry
 import argparse
 import hashlib
 import json
@@ -93,7 +97,7 @@ def _registry_path(repo: Path) -> Path:
     env = os.environ.get("KIPI_EVIDENCE_REGISTRY")
     if env:
         return Path(env)
-    local = repo / "instance-registry.json"
+    local = Path(kipi_registry.resolve(repo) or repo / "instance-registry.json")
     if local.is_file():
         return local
     fleet = Path(os.environ.get("KIPI_FLEET_ROOT") or (Path.home() / "projects"))

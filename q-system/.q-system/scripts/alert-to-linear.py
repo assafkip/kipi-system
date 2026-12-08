@@ -45,6 +45,10 @@ import hashlib
 import importlib.util
 import json
 import os
+import os as _kr_os, sys as _kr_sys
+# Tests load scripts by file path, where the scripts dir is not on sys.path.
+_kr_sys.path.insert(0, _kr_os.path.dirname(_kr_os.path.abspath(__file__)))
+import kipi_registry  # ASK-2860: one resolver for the live registry
 import re
 import shutil
 import sys
@@ -644,7 +648,9 @@ def _registry_path() -> str:
         return env
     here = os.path.dirname(os.path.abspath(__file__))
     in_place = os.path.join(here, "..", "..", "..", "instance-registry.json")
-    candidates = [in_place]
+    # The resolver goes first: a worktree or pinned checkout has no root file (ASK-2860).
+    live = kipi_registry.resolve(os.path.dirname(in_place))
+    candidates = ([live] if live else []) + [in_place]
     try:
         cli = shutil.which("kipi")
         if cli:

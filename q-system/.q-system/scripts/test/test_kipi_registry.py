@@ -1,0 +1,106 @@
+"""Resolver for the fleet registry (ASK-2860). Fixture trees only, never the live file."""
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SCRIPTS))
+import kipi_registry as kr  # noqa: E402
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.root = self.tmp / "root"
+        self.root.mkdir()
+        self.home = self.tmp / "home"
+        (self.home / ".config" / "kipi").mkdir(parents=True)
+        self.live = self.home / ".config" / "kipi" / kr.NAME
+        self._env = dict(os.environ)
+        os.environ["HOME"] = str(self.home)
+        os.environ.pop("KIPI_REGISTRY", None)
+
+    def tearDown(self):
+        os.environ.clear()
+        os.environ.update(self._env)
+
+
+class T(Base):
+    def test_env_wins_over_root_and_live(self):
+        (self.root / kr.NAME).write_text("{}")
+        self.live.write_text("{}")
+        os.environ["KIPI_REGISTRY"] = "/x/override.json"
+        self.assertEqual(kr.resolve(self.root), "/x/override.json")
+
+    def test_root_file_beats_live(self):
+        (self.root / kr.NAME).write_text("{}")
+        self.live.write_text("{}")
+        self.assertEqual(kr.resolve(self.root), str(self.root / kr.NAME))
+
+    def test_worktree_without_root_file_reaches_live_copy(self):
+        (self.root / kr.EXAMPLE).write_text("{}")
+        self.live.write_text("{}")
+        self.assertEqual(kr.resolve(self.root), str(self.live))
+
+    def test_dangling_root_symlink_falls_through_to_live(self):
+        os.symlink(self.tmp / "gone.json", self.root / kr.NAME)
+        (self.root / kr.EXAMPLE).write_text("{}")
+        self.live.write_text("{}")
+        self.assertEqual(kr.resolve(self.root), str(self.live))
+
+    def test_nothing_anywhere_is_none(self):
+        self.assertIsNone(kr.resolve(self.root))
+
+    def test_example_is_marker_not_data(self):
+        (self.root / kr.EXAMPLE).write_text("{}")
+        self.assertTrue(kr.is_skeleton(self.root))
+        self.assertIsNone(kr.resolve(self.root))
+
+    def test_instance_tree_never_reaches_the_fleet_registry(self):
+        # An instance (or a test fixture) has no marker. Falling through to the
+        # live file would hand it the whole fleet and make fixtures non-hermetic.
+        self.live.write_text("{}")
+        self.assertIsNone(kr.resolve(self.root))
+
+    def test_empty_tree_is_not_skeleton(self):
+        self.assertFalse(kr.is_skeleton(self.root))
+
+    def test_cli_exit_codes(self):
+        cmd = [sys.executable, str(SCRIPTS / "kipi_registry.py"), str(self.root)]
+        env = dict(os.environ)
+        r = subprocess.run(cmd, capture_output=True, text=True, env=env)
+        self.assertEqual(r.returncode, 1)
+        (self.root / kr.EXAMPLE).write_text("{}")
+        self.live.write_text("{}")
+        r = subprocess.run(cmd, capture_output=True, text=True, env=env)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, str(self.live)))
+
+
+class Wired(Base):
+    """The repointed reader and the marker site, against fixtures (ASK-2860)."""
+
+    def test_linear_registry_default_reaches_live_copy_from_a_worktree(self):
+        import linear_registry
+        os.environ.pop("KIPI_TEST", None)
+        self.live.write_text("{}")
+        # This checkout carries the tracked example and no root file, like any worktree.
+        self.assertFalse((SCRIPTS.parents[2] / kr.NAME).exists())
+        self.assertEqual(linear_registry.default_registry_path(), os.path.realpath(self.live))
+
+    def test_capability_gate_reads_example_as_skeleton_marker(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("cg", SCRIPTS / "capability-gate.py")
+        cg = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cg)
+        errors = []
+        self.assertEqual(cg.detect_mode(self.root, errors), "instance")
+        (self.root / kr.EXAMPLE).write_text("{}")
+        self.assertEqual(cg.detect_mode(self.root, errors), "skeleton")
+        self.assertEqual(errors, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

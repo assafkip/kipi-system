@@ -56,6 +56,9 @@ the network check. stdlib only.
 """
 from __future__ import annotations
 
+import os as _kr_os, sys as _kr_sys
+_kr_sys.path.insert(0, _kr_os.path.dirname(_kr_os.path.abspath(__file__)))
+import kipi_registry  # ASK-2860
 import argparse
 import json
 import os
@@ -158,12 +161,12 @@ def collect_skeleton_rcas(root: Path) -> dict:
 
 
 def is_skeleton(root: Path) -> bool:
-    return (root / "instance-registry.json").exists()
+    return (root / "instance-registry.json").exists() or (root / "instance-registry.example.json").exists()
 
 
 def consulting_checkout(root: Path):
     try:
-        reg = json.loads((root / "instance-registry.json").read_text())
+        reg = json.loads(Path(kipi_registry.resolve(root) or root / "instance-registry.json").read_text())
     except (OSError, ValueError) as e:
         return None, f"could not read instance-registry.json ({e})"
     for inst in reg.get("instances", []) if isinstance(reg, dict) else []:

@@ -27,6 +27,10 @@ import hashlib
 import importlib.util
 import json
 import os
+import os as _kr_os, sys as _kr_sys
+# Tests load scripts by file path, where the scripts dir is not on sys.path.
+_kr_sys.path.insert(0, _kr_os.path.dirname(_kr_os.path.abspath(__file__)))
+import kipi_registry  # ASK-2860: one resolver for the live registry
 import re
 import subprocess
 import sys
@@ -313,7 +317,7 @@ def flush_ledger(ledger_path, ledger):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--registry", default=str(REPO_ROOT / "instance-registry.json"))
+    ap.add_argument("--registry", default=str(kipi_registry.resolve(REPO_ROOT) or REPO_ROOT / "instance-registry.json"))
     ap.add_argument("--lessons-dir", default=str(REPO_ROOT / "q-system" / "lessons"))
     ap.add_argument("--held-dir", default=str(REPO_ROOT / "lesson-candidates"))
     ap.add_argument("--ledger", default=str(REPO_ROOT / "lesson-candidates" / ".processed.json"))

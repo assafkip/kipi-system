@@ -7,6 +7,10 @@ source coordinates, fact class, hashes, and a redacted identifier.
 
 from __future__ import annotations
 
+import os as _kr_os, sys as _kr_sys
+# Tests load scripts by file path, where the scripts dir is not on sys.path.
+_kr_sys.path.insert(0, _kr_os.path.dirname(_kr_os.path.abspath(__file__)))
+import kipi_registry  # ASK-2860: one resolver for the live registry
 import argparse
 import hashlib
 import json
@@ -238,7 +242,7 @@ def tracked_text_targets(repo_root: Path) -> set[str]:
 
 def known_instance_owners(repo_root: Path) -> set[str]:
     """Load owner identifiers from the repository's instance registry."""
-    registry_path = repo_root / "instance-registry.json"
+    registry_path = Path(kipi_registry.resolve(repo_root) or repo_root / "instance-registry.json")
     try:
         registry = json.loads(registry_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:

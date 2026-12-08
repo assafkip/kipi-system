@@ -60,6 +60,10 @@ import fcntl
 import hashlib
 import json
 import os
+import os as _kr_os, sys as _kr_sys
+# Tests load scripts by file path, where the scripts dir is not on sys.path.
+_kr_sys.path.insert(0, _kr_os.path.dirname(_kr_os.path.abspath(__file__)))
+import kipi_registry  # ASK-2860: one resolver for the live registry
 import re
 import shlex
 import subprocess
@@ -2524,7 +2528,7 @@ def stranded_commits(repo, now: float, grace_s: int = STRANDED_GRACE_S) -> list:
 
 def fleet_repos(registry=None) -> list:
     """The skeleton checkout plus every live, skeleton-managed registry instance."""
-    registry = Path(registry) if registry else REPO_ROOT / "instance-registry.json"
+    registry = Path(registry) if registry else Path(kipi_registry.resolve(REPO_ROOT) or REPO_ROOT / "instance-registry.json")
     repos = [REPO_ROOT]
     try:
         entries = json.loads(registry.read_text()).get("instances", [])

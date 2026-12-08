@@ -55,6 +55,10 @@ import argparse
 import fnmatch
 import json
 import os
+import os as _kr_os, sys as _kr_sys
+# Tests load scripts by file path, where the scripts dir is not on sys.path.
+_kr_sys.path.insert(0, _kr_os.path.dirname(_kr_os.path.abspath(__file__)))
+import kipi_registry  # ASK-2860: one resolver for the live registry
 import re
 import sys
 import tempfile
@@ -363,7 +367,7 @@ def write_settings(settings, data):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--registry", default=os.path.join(PROJECT_ROOT, "instance-registry.json"))
+    ap.add_argument("--registry", default=kipi_registry.resolve(PROJECT_ROOT) or os.path.join(PROJECT_ROOT, "instance-registry.json"))
     ap.add_argument("--user-dir", default=os.path.expanduser("~/.claude"))
     ap.add_argument("--limit", type=int, default=LIMIT)
     ap.add_argument("--apply", action="store_true", help="write the nested-duplicate excludes to user settings")

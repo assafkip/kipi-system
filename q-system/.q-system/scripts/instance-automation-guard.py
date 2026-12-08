@@ -57,7 +57,8 @@ def _under_owned_subtree(norm):
 
 def is_skeleton(project_dir):
     """The skeleton (kipi-system) has instance-registry.json at its root; instances do not."""
-    return os.path.exists(os.path.join(project_dir, "instance-registry.json"))
+    return (os.path.exists(os.path.join(project_dir, "instance-registry.json"))
+            or os.path.exists(os.path.join(project_dir, "instance-registry.example.json")))
 
 
 def owning_repo(path, fallback):
@@ -72,6 +73,7 @@ def owning_repo(path, fallback):
     d = os.path.dirname(os.path.abspath(path))
     while True:
         if os.path.exists(os.path.join(d, "instance-registry.json")) or \
+           os.path.exists(os.path.join(d, "instance-registry.example.json")) or \
            os.path.exists(os.path.join(d, ".git")):
             return d
         parent = os.path.dirname(d)

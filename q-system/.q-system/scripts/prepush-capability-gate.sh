@@ -29,7 +29,7 @@ root="$(git rev-parse --show-toplevel)"
 
 # Skeleton only. kipi update ships this script to every instance; an instance
 # has no instance-registry.json and its own capability posture.
-[ -f "$root/instance-registry.json" ] || exit 0
+[ -f "$root/instance-registry.json" ] || [ -f "$root/instance-registry.example.json" ] || exit 0
 
 zero="0000000000000000000000000000000000000000"
 shas=()

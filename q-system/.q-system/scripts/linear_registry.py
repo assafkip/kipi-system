@@ -38,6 +38,10 @@ from __future__ import annotations
 
 import json
 import os
+import os as _kr_os, sys as _kr_sys
+# Tests load scripts by file path, where the scripts dir is not on sys.path.
+_kr_sys.path.insert(0, _kr_os.path.dirname(_kr_os.path.abspath(__file__)))
+import kipi_registry  # ASK-2860: one resolver for the live registry
 
 
 def linear_project(entry: dict) -> str:
@@ -168,4 +172,5 @@ def default_registry_path() -> str:
     if env:
         return os.path.join(env, "instance-registry.json")
     here = os.path.dirname(os.path.realpath(__file__))
-    return os.path.realpath(os.path.join(here, "..", "..", "..", "instance-registry.json"))
+    root = os.path.join(here, "..", "..", "..")
+    return os.path.realpath(kipi_registry.resolve(root) or os.path.join(root, "instance-registry.json"))

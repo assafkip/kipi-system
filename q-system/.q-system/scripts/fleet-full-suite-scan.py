@@ -40,6 +40,10 @@ import base64
 import hashlib
 import json
 import os
+import os as _kr_os, sys as _kr_sys
+# Tests load scripts by file path, where the scripts dir is not on sys.path.
+_kr_sys.path.insert(0, _kr_os.path.dirname(_kr_os.path.abspath(__file__)))
+import kipi_registry  # ASK-2860: one resolver for the live registry
 import shlex
 import subprocess
 import sys
@@ -321,7 +325,7 @@ def main(argv=None) -> int:
     home = Path.home()
     state_dir = Path(a.state_dir) if a.state_dir else home / ".config" / "kipi" / "fleet-full-suite"
     projects_root = Path(a.projects_root) if a.projects_root else home / "projects"
-    registry = Path(a.registry) if a.registry else HERE.parents[2] / "instance-registry.json"
+    registry = Path(a.registry) if a.registry else Path(kipi_registry.resolve(HERE.parents[2]) or HERE.parents[2] / "instance-registry.json")
     try:
         owner = a.owner or gh_json("api", "user")["login"]
         doors, nrepos, slow, red, nwf = ([], 0, [], [], 0) if a.no_ci else scan_ci(owner)

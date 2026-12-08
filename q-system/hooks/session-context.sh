@@ -23,7 +23,7 @@ echo "Date: $(date '+%Y-%m-%d %A')"
 INSTANCE_NAME=""
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SKELETON_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-REGISTRY="$SKELETON_ROOT/instance-registry.json"
+REGISTRY="$(python3 "$SKELETON_ROOT/q-system/.q-system/scripts/kipi_registry.py" "$SKELETON_ROOT" 2>/dev/null || echo "$SKELETON_ROOT/instance-registry.json")"
 if [ -f "$REGISTRY" ] && command -v python3 >/dev/null 2>&1; then
   INSTANCE_NAME=$(python3 -c "
 import json, os

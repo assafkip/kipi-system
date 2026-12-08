@@ -131,6 +131,10 @@ Exit: 0 clean, 2 a repo could not be read or an action failed, 3 refused, 64 usa
 
 from __future__ import annotations
 
+import os as _kr_os, sys as _kr_sys
+# Tests load scripts by file path, where the scripts dir is not on sys.path.
+_kr_sys.path.insert(0, _kr_os.path.dirname(_kr_os.path.abspath(__file__)))
+import kipi_registry  # ASK-2860: one resolver for the live registry
 import argparse
 import base64
 import fcntl
@@ -399,7 +403,7 @@ def fleet_repos(root: Path = ROOT):
 
 
 def slug_for(root: Path, path: str, targets: str) -> str:
-    registry = os.environ.get("KIPI_DISPATCH_REGISTRY") or str(root / "instance-registry.json")
+    registry = os.environ.get("KIPI_DISPATCH_REGISTRY") or str(kipi_registry.resolve(root) or root / "instance-registry.json")
     rc, out, _ = run(["bash", "-c", _SLUG, "pr-owner-slug", str(root), registry, targets, path])
     return out.strip() if rc == 0 else ""
 

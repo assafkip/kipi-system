@@ -83,6 +83,10 @@ import fcntl
 import hashlib
 import json
 import os
+import os as _kr_os, sys as _kr_sys
+# Tests load scripts by file path, where the scripts dir is not on sys.path.
+_kr_sys.path.insert(0, _kr_os.path.dirname(_kr_os.path.abspath(__file__)))
+import kipi_registry  # ASK-2860: one resolver for the live registry
 import re
 import shlex
 import subprocess
@@ -190,7 +194,8 @@ def targets() -> list:
     if raw:
         return json.loads(raw)
     out, seen = [], set()
-    reg_path = HERE.parent.parent.parent / "instance-registry.json"
+    reg_path = Path(kipi_registry.resolve(HERE.parent.parent.parent)
+                    or HERE.parent.parent.parent / "instance-registry.json")
     rows = []
     try:
         reg = json.loads(reg_path.read_text())

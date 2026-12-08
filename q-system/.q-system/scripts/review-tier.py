@@ -34,6 +34,10 @@ PRECEDENCE: every escalate trigger is evaluated across all files FIRST. Only if
 none fire do we ask whether every changed file is self-safe. Anything matching
 neither list escalates. Unknown is not safe.
 """
+import os as _kr_os, sys as _kr_sys
+# Tests load scripts by file path, where the scripts dir is not on sys.path.
+_kr_sys.path.insert(0, _kr_os.path.dirname(_kr_os.path.abspath(__file__)))
+import kipi_registry  # ASK-2860: one resolver for the live registry
 import argparse
 import json
 import os
@@ -248,7 +252,7 @@ def wired_scripts(root):
 
 def registered_instances(root):
     """-> [(name, absolute path)] from instance-registry.json."""
-    p = root / "instance-registry.json"
+    p = pathlib.Path(kipi_registry.resolve(root) or root / "instance-registry.json")
     if not p.is_file():
         return []
     try:

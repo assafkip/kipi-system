@@ -283,7 +283,7 @@ DRY_NOTE=""
 REVIEW_REPO="${TARGET_REPO_ARG:-${KIPI_TARGET_REPO:-$SKEL}}"
 [ -d "$REVIEW_REPO" ] || { echo "--repo: no such directory: $REVIEW_REPO" >&2; exit 1; }
 REVIEW_REPO="$(cd "$REVIEW_REPO" && pwd)"
-REVIEW_SLUG="$(slug_for_repo "$REVIEW_REPO" "${KIPI_SLUG_REGISTRY:-$SKEL/instance-registry.json}")"
+REVIEW_SLUG="$(slug_for_repo "$REVIEW_REPO" "${KIPI_SLUG_REGISTRY:-$(python3 "$SCRIPT_DIR/kipi_registry.py" "$SKEL" 2>/dev/null || echo "$SKEL/instance-registry.json")}")"
 KIPI_GH_REPO_ARGS="$(gh_repo_args "$REVIEW_SLUG")"
 export KIPI_GH_REPO_ARGS
 # The prompt below tells the MODEL to run `gh pr view` / `gh pr diff` itself. An

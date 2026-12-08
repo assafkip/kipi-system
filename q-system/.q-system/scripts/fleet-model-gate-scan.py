@@ -55,6 +55,10 @@ import hashlib
 import importlib.util
 import json
 import os
+import os as _kr_os, sys as _kr_sys
+# Tests load scripts by file path, where the scripts dir is not on sys.path.
+_kr_sys.path.insert(0, _kr_os.path.dirname(_kr_os.path.abspath(__file__)))
+import kipi_registry  # ASK-2860: one resolver for the live registry
 import sys
 from pathlib import Path
 
@@ -150,7 +154,7 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     home = Path(os.path.expanduser("~"))
     state_dir = Path(a.state_dir) if a.state_dir else home / ".config" / "kipi" / "fleet-model-gate-scan"
-    registry = Path(a.registry) if a.registry else ROOT / "instance-registry.json"
+    registry = Path(a.registry) if a.registry else Path(kipi_registry.resolve(ROOT) or ROOT / "instance-registry.json")
     # Same default as the sibling scan, so the two read one population.
     projects = Path(a.projects_root) if a.projects_root else home / "projects"
     checkouts = [c for c in ffss.local_checkouts(registry, projects) if not is_linked_worktree(c)]

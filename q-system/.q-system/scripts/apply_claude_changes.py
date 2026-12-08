@@ -1319,7 +1319,8 @@ def is_templateless_instance(root):
     PR #615).
     """
     return (not os.path.lexists(os.path.join(root, "settings-template.json"))
-            and not os.path.lexists(os.path.join(root, "instance-registry.json")))
+            and not os.path.lexists(os.path.join(root, "instance-registry.json"))
+            and not os.path.lexists(os.path.join(root, "instance-registry.example.json")))
 
 
 def check_template_pairs(root, prop, staged, template_key, log):

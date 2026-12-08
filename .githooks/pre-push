@@ -11,7 +11,7 @@ export PYTHONUNBUFFERED=1
 SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 
 # Only run skeleton validation if this IS the skeleton repo
-if [ ! -f "$SCRIPT_DIR/instance-registry.json" ]; then
+if [ ! -f "$SCRIPT_DIR/instance-registry.json" ] && [ ! -f "$SCRIPT_DIR/instance-registry.example.json" ]; then
     exit 0
 fi
 

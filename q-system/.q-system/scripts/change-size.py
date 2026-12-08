@@ -702,7 +702,7 @@ def plan_for_repo(root: Path, base: str, head: str = "HEAD") -> dict:
     code_texts, stems = read_code(root)
     declared, fragments, covers = read_declared(root)
     # Same test as instance-automation-guard.py: the skeleton has the registry at its root.
-    skeleton = (root / "instance-registry.json").exists()
+    skeleton = (root / "instance-registry.json").exists() or (root / "instance-registry.example.json").exists()
     return plan(changed, declared, code_texts, diff_text, stems, fragments, covers, skeleton)
 
 

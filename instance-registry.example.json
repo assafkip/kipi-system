@@ -1,0 +1,12 @@
+{
+  "_doc": "Schema-only example. Tracked as the skeleton marker and seed. The live registry (client names, local paths) is NOT tracked: it lives at ~/.config/kipi/instance-registry.json. Resolve it with q-system/.q-system/scripts/kipi_registry.py (ASK-2860).",
+  "skeleton": {
+    "path": "/path/to/kipi-system",
+    "remote": "git@github.com:example/kipi-system.git",
+    "linear_project": "example-project"
+  },
+  "instances": [],
+  "standalone": [],
+  "eliminated": [],
+  "learning_sources": []
+}

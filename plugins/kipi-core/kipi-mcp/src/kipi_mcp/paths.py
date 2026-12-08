@@ -401,6 +401,13 @@ class KipiPaths:
         if cand.is_file():
             return cand
 
+        # ASK-2860: the live registry moved out of git to ~/.config/kipi. This is a
+        # packaged server and cannot import the scripts resolver, so it mirrors
+        # step 3 of q-system/.q-system/scripts/kipi_registry.py.
+        cand = Path.home() / ".config" / "kipi" / "instance-registry.json"
+        if cand.is_file():
+            return cand
+
         # Nothing found: return the documented default so the refusal names a
         # stable path rather than whichever candidate was checked last.
         return default

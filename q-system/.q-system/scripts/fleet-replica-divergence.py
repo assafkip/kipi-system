@@ -38,6 +38,10 @@ import argparse
 import hashlib
 import json
 import os
+import os as _kr_os, sys as _kr_sys
+# Tests load scripts by file path, where the scripts dir is not on sys.path.
+_kr_sys.path.insert(0, _kr_os.path.dirname(_kr_os.path.abspath(__file__)))
+import kipi_registry  # ASK-2860: one resolver for the live registry
 import sys
 from pathlib import Path
 
@@ -482,7 +486,7 @@ def main() -> int:
     # caller's cwd. A gate invoked from a worktree or a launchd job with a
     # different cwd must still measure the skeleton it belongs to.
     repo_root = here.parents[3]
-    registry = Path(args.registry) if args.registry else repo_root / "instance-registry.json"
+    registry = Path(args.registry) if args.registry else Path(kipi_registry.resolve(repo_root) or repo_root / "instance-registry.json")
     rel_paths = tuple(args.paths) if args.paths else DEFAULT_REPLICATED
 
     # Claims compare reach across the whole registry, so they keep every root. The

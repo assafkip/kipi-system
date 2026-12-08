@@ -16,7 +16,13 @@ import sys
 from datetime import datetime
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-REGISTRY = os.path.join(SCRIPT_DIR, "instance-registry.json")
+sys.path.insert(0, os.path.join(SCRIPT_DIR, "q-system", ".q-system", "scripts"))
+import kipi_registry  # noqa: E402  ASK-2860
+# The live registry is not tracked. A worktree or CI falls back to the tracked
+# example (empty instance list), so the per-instance checks are vacuous there and
+# the skeleton checks still run. The live data is only on the operator's machine.
+REGISTRY = (kipi_registry.resolve(SCRIPT_DIR)
+            or os.path.join(SCRIPT_DIR, kipi_registry.EXAMPLE))
 
 # ANSI colors
 RED = "\033[0;31m"

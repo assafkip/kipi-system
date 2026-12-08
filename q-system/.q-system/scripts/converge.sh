@@ -133,7 +133,7 @@ BRANCH="sana/$(echo "$ISSUE" | tr 'A-Z' 'a-z')"
 # own arguments to the worker, so the target crosses that boundary by
 # inheritance. Derived ONCE, through the shared lib, same as the worker.
 TARGET_REPO="${KIPI_TARGET_REPO:-$SKEL}"
-TARGET_SLUG="$(slug_for_repo "$TARGET_REPO" "${KIPI_SLUG_REGISTRY:-$SKEL/instance-registry.json}")"
+TARGET_SLUG="$(slug_for_repo "$TARGET_REPO" "${KIPI_SLUG_REGISTRY:-$(python3 "$SCRIPT_DIR/kipi_registry.py" "$SKEL" 2>/dev/null || echo "$SKEL/instance-registry.json")}")"
 KIPI_GH_REPO_ARGS="$(gh_repo_args "$TARGET_SLUG")"
 export KIPI_GH_REPO_ARGS
 # shellcheck disable=SC2086

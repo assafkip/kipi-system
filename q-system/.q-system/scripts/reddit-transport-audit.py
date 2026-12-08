@@ -205,7 +205,7 @@ def _is_the_skeleton(repo) -> bool:
     copy."""
     if repo is None:
         return False
-    return (repo / "instance-registry.json").exists() or repo.name == "kipi-system"
+    return (repo / "instance-registry.json").exists() or (repo / "instance-registry.example.json").exists() or repo.name == "kipi-system"
 
 
 def _is_vendored_copy(path: Path, root=None) -> bool:

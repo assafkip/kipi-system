@@ -147,7 +147,9 @@ def detect_mode(root, errors):
     unparseable registry is RED, never silently instance mode (finding-13)."""
     reg = root / "instance-registry.json"
     if not reg.is_file():
-        return "instance"
+        # The tracked example carries the skeleton marker into worktrees and CI,
+        # which have no live registry (ASK-2860). It is not data: nothing to parse.
+        return "skeleton" if (root / "instance-registry.example.json").is_file() else "instance"
     try:
         json.loads(reg.read_text())
     except (json.JSONDecodeError, OSError) as exc:

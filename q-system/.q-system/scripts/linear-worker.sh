@@ -471,7 +471,7 @@ TARGET_REPO="$(cd "$TARGET_REPO" && pwd)"
 export TARGET_REPO
 # The target's slug, resolved ONCE. Every gh scope and every artifact path in
 # this script reads it from here (ASK-738).
-TARGET_SLUG="$(slug_for_repo "$TARGET_REPO" "${KIPI_SLUG_REGISTRY:-$SKEL/instance-registry.json}")"
+TARGET_SLUG="$(slug_for_repo "$TARGET_REPO" "${KIPI_SLUG_REGISTRY:-$(python3 "$SCRIPT_DIR/kipi_registry.py" "$SKEL" 2>/dev/null || echo "$SKEL/instance-registry.json")}")"
 
 # --- WHICH REPO EVERY `gh` CALL ASKS ABOUT (ASK-738) ----------------------
 # `git -C "$TARGET_REPO"` redirects the git half of this script. It does NOT
@@ -859,7 +859,7 @@ dispatch_targets_default() {
 }
 KIPI_DISPATCH_TARGETS="$(dispatch_targets_default)"
 export KIPI_DISPATCH_TARGETS
-REGISTRY_FACTS="$(SKEL_PATH="$TARGET_REPO" REG="$SKEL/instance-registry.json" \
+REGISTRY_FACTS="$(SKEL_PATH="$TARGET_REPO" REG="$(python3 "$SCRIPT_DIR/kipi_registry.py" "$SKEL" 2>/dev/null || echo "$SKEL/instance-registry.json")" \
   OVERLAY="$KIPI_DISPATCH_TARGETS" MOD_DIR="$SCRIPT_DIR" python3 - <<'PY' 2>/dev/null
 import json, os, sys
 sys.path.insert(0, os.environ["MOD_DIR"])

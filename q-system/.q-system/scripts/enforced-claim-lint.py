@@ -958,7 +958,8 @@ def is_skeleton(root):
     marker apply_claude_changes.py and instance-automation-guard.py read. lexists
     for the reason apply_claude_changes.py gives: a dangling symlink by that name
     still means this is not an instance."""
-    return os.path.lexists(os.path.join(str(root), "instance-registry.json"))
+    return (os.path.lexists(os.path.join(str(root), "instance-registry.json"))
+            or os.path.lexists(os.path.join(str(root), "instance-registry.example.json")))
 
 
 def _skeleton_marker_refs(root):

@@ -1361,7 +1361,8 @@ SKELETON_MEMORY_PREFIXES = ("q-system/memory/", ".prd-os/")
 def on_skeleton_default_branch():
     """True in the skeleton (instance-registry.json at the root, the same
     self-detection notes-publish uses) with its default branch checked out."""
-    if not os.path.isfile(os.path.join(PROJ_DIR, "instance-registry.json")):
+    if not (os.path.isfile(os.path.join(PROJ_DIR, "instance-registry.json"))
+            or os.path.isfile(os.path.join(PROJ_DIR, "instance-registry.example.json"))):
         return False
     head = run(["git", "symbolic-ref", "--short", "-q", "HEAD"]).stdout.strip()
     if not head:
