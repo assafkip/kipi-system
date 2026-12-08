@@ -7,6 +7,10 @@ the list and typed the command got nothing, and PR #387, which tried to restore
 the file, sat unmerged until it closed for inactivity. A doc line that names a
 command is a claim, and nothing checked the claim.
 
+SKELETON ONLY: root CLAUDE.md and AGENTS.md are instance-authored and the fleet
+sync never ships them, so this test is declared in capability/skeleton_only
+(PR #1036 r1: 13 of 13 instances have no such section).
+
 The resolver looks only inside this repo (plugins/*/commands, plugins/*/skills,
 .claude/commands, .claude/skills), because CI has no ~/.claude. The commands
 in KNOWN_DEAD were already dead when this test landed. They are held, not
@@ -22,7 +26,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 DOCS = ("CLAUDE.md", "AGENTS.md")
-CMD_LINE = re.compile(r"^- `/([a-z][a-z0-9-]*\*?)`", re.M)
+# Any backticked /name in the section, not only a bullet's first token: CLAUDE.md
+# already names `/improve` mid-line, and a stale name there passed (PR #1036 r1).
+CMD_LINE = re.compile(r"`/([a-z][a-z0-9-]*\*?)`")
 
 # sp-73cb3caa: dead before ASK-1925. Remove an entry when its pointer is fixed.
 KNOWN_DEAD = frozenset({

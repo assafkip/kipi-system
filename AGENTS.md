@@ -23,7 +23,7 @@
 
 ## Commands
 - `/q-morning` - Full morning briefing (9-phase agent pipeline)
-- Debrief (post-conversation extraction): no `/q-debrief` ships here since 69bf969d; pasting a transcript runs the user-scope `founder-debrief` skill
+- Debrief: the q-debrief command was removed in 69bf969d. Saying "debrief" or describing a conversation just had triggers the user-scope `founder-debrief` skill
 - `/q-calibrate` - Update canonical files
 - `/q-create` - Generate specific output (talk tracks, emails, slides, decks)
 - `/q-plan` - Review and prioritize actions
