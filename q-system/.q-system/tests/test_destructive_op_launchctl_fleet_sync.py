@@ -216,4 +216,7 @@ def test_wrapper_verb_mutants_are_caught(world, mutation, why):
         decide(world, "launchctl asuser 501 launchctl kickstart gui/501/com.kipi.fleet-sync", hook=mutant)[0],
         decide(world, "launchctl start com.kipi.fleet-sync", hook=mutant)[0],
     ]
-    assert got != ["deny", "deny"], "mutant %r still denies both: the test cannot see this line" % why
+    # Exact pair: the wrapped start must open (the mutant misreads the verb) while
+    # the plain start still denies, so a mutant that disables the whole hook or
+    # leaves the wrapper read intact cannot pass for a caught one.
+    assert got == ["allow", "deny"], "mutant %r: the test cannot see this line, got %r" % (why, got)
