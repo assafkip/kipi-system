@@ -49,15 +49,18 @@ mutate "a ticket can be its own candidate" "$D" \
 mutate "the pair cap is gone" "$D" 'for _, c, why in out[:max_pairs]]' 'for _, c, why in out]'
 mutate "an empty Jev answer reads as no" "$D" 'if v is None:' 'if False:'
 mutate "the time budget is ignored" "$D" 'if time.monotonic() - started > budget:' 'if False:'
-mutate "a vendor failure is retried with backoff again" "$D" 'with urllib.request.urlopen(req, timeout=CALL_TIMEOUT_SECONDS) as resp:
+mutate "the per-call Jev timeout is no longer the bounded one" "$D" 'with urllib.request.urlopen(req, timeout=CALL_TIMEOUT_SECONDS) as resp:
             return json.loads(resp.read())' 'with urllib.request.urlopen(req, timeout=30) as resp:
             return json.loads(resp.read())'
 mutate "the source ticket counts as an id mention" "$D" 'ids_text = _FROM.sub("", text)' 'ids_text = text'
 mutate "the pool ignores the project" "$D" 'if project_id is not _DEFAULT and' 'if False and'
 mutate "a fold is recorded as an owned ticket" "$L" 'link.update(state="folded"' 'link.update(state="filed"'
-mutate "the fold match is unanchored" "$L" 'r"\A\s*folded into' 'r"folded into'
+mutate "the fold match is unanchored" "$L" 'r"\A\s*(?:alert-to-linear:' 'r"(?:alert-to-linear:'
 mutate "a fold row is retried as unlinked" "$L" '("appended", "rode", "folded")' '("appended", "rode")'
-mutate "the lock wait forgets the duplicate check" "$A" '_MAX_HTTP_CALLS_LOCKED = 6 + 5' '_MAX_HTTP_CALLS_LOCKED = 6'
+mutate "the duplicate check is not counted in the lock wait once on" "$D" 'return 5 * 30 + BUDGET_SECONDS + CALL_TIMEOUT_SECONDS' 'return 0'
+mutate "the duplicate check is charged to every alert while off" "$D" '    if THRESHOLD is None:
+        return 0
+    return 5' '    return 5'
 mutate "the model pin is jev-latest" "$D" 'MODEL = "jev-1.13.0"' 'MODEL = "jev-latest"'
 mutate "title overlap accepts any overlap" "$D" '>= TITLE_OVERLAP_MIN' '>= 0.0'
 mutate "two different PRs count as shared" "$D" 'if a["prs"] & b["prs"]:' 'if a["prs"] and b["prs"]:'

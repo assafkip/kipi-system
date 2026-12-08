@@ -500,15 +500,22 @@ def _write_state(fp: str, data: dict) -> None:
 # `timeout 20` and reports a failed send, which is the honest answer and still
 # not a duplicate. This value governs direct callers with no outer cap.
 _LINEAR_HTTP_TIMEOUT = 30      # linear-sync.py:374, urlopen(..., timeout=30)
-# The duplicate check (ASK-6627) adds up to 5 Linear calls under this lock (team,
-# project, two pool queries, the comment) and a Jev step bounded by
-# dup_at_filing.BUDGET_SECONDS + one call timeout. Counted here so LOCK_WAIT_SECONDS
-# still outlasts the longest holder; PR #1052 review caught it unchanged.
-_MAX_HTTP_CALLS_LOCKED = 6 + 5     # the queries _file_alert_serialized can make
-_DUP_JEV_SECONDS = 25 + 8          # dup_at_filing.BUDGET_SECONDS + CALL_TIMEOUT_SECONDS
+# The duplicate check (ASK-6627), once a threshold is set, adds up to 5 Linear calls
+# under this lock plus a bounded Jev step: dup_at_filing.extra_lock_seconds(), 0 while off.
+_MAX_HTTP_CALLS_LOCKED = 6     # the queries _file_alert_serialized can make
+
+
+def _dup_extra_seconds() -> int:
+    """0 while the check is off; its worst case once a threshold is set. Never raises."""
+    try:
+        return int(_load_dup().extra_lock_seconds())
+    except Exception:                      # noqa: BLE001
+        return 0
+
+
 LOCK_WAIT_SECONDS = float(os.environ.get(
     "KIPI_ALERT_LOCK_WAIT_SECONDS",
-    str(_LINEAR_HTTP_TIMEOUT * _MAX_HTTP_CALLS_LOCKED + _DUP_JEV_SECONDS)))
+    str(_LINEAR_HTTP_TIMEOUT * _MAX_HTTP_CALLS_LOCKED + _dup_extra_seconds())))
 
 
 @contextlib.contextmanager

@@ -63,9 +63,20 @@ CREATED_AT_CUTOFF = "2026-09-13T01:30:00Z"
 # un-synced instance cannot turn one run into a flood of tickets.
 DEFAULT_RETRY_LIMIT = 20
 
-# 120 s for the filer plus the duplicate check's own wall-clock budget (dup_at_filing),
-# so a slow Jev cannot be what kills a filing at the subprocess cap.
-FILER_TIMEOUT_SECONDS = 120 + 33
+# 120 s for the filer plus the duplicate check's worst case (5 Linear calls and its Jev
+# budget, dup_at_filing.extra_lock_seconds), which is 0 while the check is off.
+def _dup_extra() -> int:
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "kipi_dup_at_filing", Path(__file__).with_name("dup_at_filing.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return int(mod.extra_lock_seconds())
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+FILER_TIMEOUT_SECONDS = 120 + _dup_extra()
 
 # States that mean "this row OWNS a Linear issue", the only ones a close may act
 # on. `captured` is the KIPI_ALERT_CAPTURE hatch: the filer accepted the message
@@ -106,7 +117,7 @@ _IDENT = re.compile(r"\b(?:filed|repeat #\d+ on) ([A-Z][A-Z0-9]*-\d+)\b")
 # ASK-6627: a duplicate folded into an existing ticket. ANCHORED to the start of the
 # filer's stdout, because _IDENT is unanchored and an exit-0 line that merely echoes
 # alert text could carry the words (PR #1052 review, minor).
-_FOLDED = re.compile(r"\A\s*folded into ([A-Z][A-Z0-9]*-\d+)\b")
+_FOLDED = re.compile(r"\A\s*(?:alert-to-linear:\s*)?folded into ([A-Z][A-Z0-9]*-\d+)\b")
 
 
 def _now_iso() -> str:

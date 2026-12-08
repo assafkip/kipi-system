@@ -175,6 +175,18 @@ def judge_pair(new: dict, cand: dict, post=None) -> float:
 _DEFAULT = object()
 
 
+def extra_lock_seconds() -> int:
+    """Worst-case seconds the check can hold a lock or a filer subprocess: 0 while it is off.
+
+    Callers add this to their waits so a wait still outlasts the longest holder, without
+    charging every alert for a step that cannot run (PR #1052 review, round 2: the
+    constants were doubled for everyone while THRESHOLD is None).
+    """
+    if THRESHOLD is None:
+        return 0
+    return 5 * 30 + BUDGET_SECONDS + CALL_TIMEOUT_SECONDS   # 5 Linear calls at 30 s + the Jev step
+
+
 def find_duplicate(new: dict, pool: list, judge=None, threshold=_DEFAULT, budget=BUDGET_SECONDS):
     """The existing ticket this finding duplicates, or None. NEVER raises.
 

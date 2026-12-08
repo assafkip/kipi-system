@@ -183,10 +183,17 @@ def test_a_duplicate_comments_on_the_existing_ticket_and_files_nothing(on, monke
     assert len(fake.comment_bodies) == 1 and MSG in fake.comment_bodies[0]
 
 
-def test_the_spillover_row_links_to_the_existing_ticket_but_never_owns_it(on, monkeypatch):
+def test_the_spillover_row_links_to_the_existing_ticket_but_never_owns_it(on, monkeypatch, capsys):
     on.judge_pair = lambda n, c: 0.95
-    _, line = _run(PoolLinear(), monkeypatch)
-    link = slc.parse_filer_output(0, line, "")
+    monkeypatch.setattr(atl, "_load_linear", lambda: PoolLinear())
+    # The REAL producer: main() prints "alert-to-linear: <line>" (a prefix the first
+    # version of the anchored regex did not allow, PR #1052 round 2). pytest's own
+    # fixture guard is lifted for this one call; Linear and the dup module are stubs.
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")
+    assert atl.main(["alert-to-linear.py", MSG]) == atl.EXIT_OK
+    out = capsys.readouterr().out
+    assert out.startswith("alert-to-linear: folded into ASK-7"), out
+    link = slc.parse_filer_output(0, out, "")
     assert link["state"] == "folded" and link["identifier"] == "ASK-7"
     # The daily check closes only rows that OWN a ticket. A fold owns nothing.
     assert "folded" not in slc.TICKET_STATES and "folded" in slc.LINKED_STATES
@@ -213,9 +220,12 @@ def test_a_candidate_in_another_project_is_never_a_fold_target(on, monkeypatch):
     assert fake.created == 1 and fake.comment_bodies == []
 
 
-def test_the_lock_wait_outlasts_the_duplicate_check():
-    assert atl.LOCK_WAIT_SECONDS >= 30 * 11 + dup.BUDGET_SECONDS + dup.CALL_TIMEOUT_SECONDS
-    assert slc.FILER_TIMEOUT_SECONDS >= 120 + dup.BUDGET_SECONDS + dup.CALL_TIMEOUT_SECONDS
+def test_the_waits_charge_the_duplicate_check_only_once_it_can_run():
+    assert dup.extra_lock_seconds() == 0                 # shipped off: nobody pays for it
+    assert atl.LOCK_WAIT_SECONDS == 30 * 6 and slc.FILER_TIMEOUT_SECONDS == 120
+    d = _load("dup_extra", os.path.join(SCRIPTS, "dup_at_filing.py"))
+    d.THRESHOLD = 0.9
+    assert d.extra_lock_seconds() >= 5 * 30 + d.BUDGET_SECONDS + d.CALL_TIMEOUT_SECONDS
 
 
 def test_a_spent_time_budget_stops_asking_jev_and_files():
