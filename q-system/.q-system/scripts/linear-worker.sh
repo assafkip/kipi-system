@@ -3543,7 +3543,12 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
     fi
     [ "$FLOOR_RC" -eq 2 ] && say "disk floor: $FLOOR_LINE; proceeding (git worktree add below still fails loudly on a full disk)"
     mkdir -p "$(dirname "$TREE")"
-    if ! git -C "$TARGET_REPO" worktree add -q -B "$BRANCH" "$TREE" "$BASE" 2>>"$LOG"; then
+    # ASK-6653: worktree-clone.py clones unchanged tracked files from the main
+    # checkout (APFS copy-on-write) so a tree costs ~nothing until written; it falls
+    # back to a plain checkout itself, and exits 1 only when `worktree add` failed,
+    # the same condition this branch handled before. No fan-out here: one tree per
+    # issue, sequential, so no batch helper.
+    if ! python3 "$SCRIPT_DIR/worktree-clone.py" --repo "$TARGET_REPO" --tree "$TREE" --base "$BASE" --branch "$BRANCH" >/dev/null 2>>"$LOG"; then
       # A concurrent worker on the SAME issue can create this tree between the
       # test above and this line. That is the collision the claim below exists to
       # adjudicate, not an infra failure -- so fall through and let it, rather
