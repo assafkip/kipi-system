@@ -35,7 +35,8 @@ DEFANGED = [
     ("word form, [dot]", "Their notes wrote it as example[dot]com."),
     ("word form, [at]", "And the mailbox as ops[at]example[dot]org."),
     ("upper case word form", "One analyst typed EXAMPLE[DOT]COM in caps."),
-    # ASK-6621: one name under several TLDs, the TeamQuay report's own line
+    # ASK-6621: one name under several TLDs, the TeamQuay report's own line. Only this first
+    # case is new behaviour; the four after it already passed and pin the forms the fix must keep.
     ("tld shorthand, slash space", "ssbeatech[.]com, cloudmeetly[.]com / [.]org / [.]online, nixmeet[.]com"),
     ("tld shorthand, slash", "cloudmeetly[.]com /[.]org"),
     ("domain, two labels", "Seen on a.b[.]com first."),
@@ -71,6 +72,7 @@ BLANKS = [
     ("[.] after a space, no slash", "The site was see [.]com last week.", ["[.]"]),
     ("[.] after a slash, no label", "Split them a / [.] b like this.", ["[.]"]),
     ("[dot] after a slash is not shorthand", "Write it as x[.]com / [dot]org here.", ["[dot]"]),
+    ("[.] after a slash and a newline", "Write it as x[.]com /\n[.]org here.", ["[.]"]),
 ]
 
 

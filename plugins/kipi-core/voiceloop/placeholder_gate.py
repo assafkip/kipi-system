@@ -245,7 +245,8 @@ def _is_gmail_image(match):
 # "non-space on both sides" rule, so the TeamQuay report refused at the mint on 2 of its 28
 # defangs. Exempt ONLY `[.]` right after a slash (one optional space) and directly before a
 # domain label; `see [.]com`, `a / [.] b` and a free-standing `[.]` still block.
-_TLD_SHORTHAND_LEFT = re.compile(r"/[ \t]?$")
+# \Z, not $: `$` also matches before a newline, so `/\n[.]org` slipped through (PR #1030 review)
+_TLD_SHORTHAND_LEFT = re.compile(r"/[ \t]?\Z")
 _TLD_SHORTHAND_RIGHT = re.compile(r"[A-Za-z][A-Za-z0-9-]{1,23}\b")
 
 
