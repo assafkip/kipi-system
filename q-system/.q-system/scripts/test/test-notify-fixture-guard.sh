@@ -166,6 +166,57 @@ else
   bad "still alerts when KIPI_LINEAR_API_URL is unset entirely" "expected 1 captured alert, got ${R%%|*}"
 fi
 
+# --- ASK-743: a test ANCESTOR is a fixture run, whatever the test set ---------
+# SCAR: ASK-743 was filed live by a bash test that set no loopback URL and was not
+# pytest, so neither signal above fired. These cases unset KIPI_ALERT_CAPTURE on
+# purpose, because the leak was a test with no stubs at all. They stay safe even
+# on a copy WITHOUT the guard (the red-first run): HOME is a temp dir, no Linear
+# key is in the env, and the URL ends in .invalid (RFC 2606, never resolves), so
+# a send that gets through fails at DNS instead of filing.
+SAFE=(env -u KIPI_ALERT_CAPTURE -u KIPI_LINEAR_API_KEY -u LINEAR_API_KEY -u PYTEST_CURRENT_TEST
+      HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state"
+      KIPI_LINEAR_API_URL="http://ask743-guard-probe.invalid/graphql")
+mkdir -p "$WORK/home" "$WORK/state" "$WORK/bin"
+
+"${SAFE[@]}" bash "$NOTIFY" "worker: git fetch failed in $WORK/consulting/projects/zzz-supervised" \
+  > /dev/null 2> "$WORK/err743"
+RC=$?
+if [ "$RC" = 4 ] && grep -q 'REFUSED.*runs a test' "$WORK/err743"; then
+  ok "refuses with no stub at all when a test process is an ancestor (the ASK-743 shape)"
+else
+  bad "refuses with no stub at all when a test process is an ancestor" "rc=$RC stderr: $(head -c 300 "$WORK/err743")"
+fi
+
+# The other direction needs a caller with NO test above it, so the run is
+# detached: the ( ... & ) subshell exits and the child is reparented away from
+# this suite. `sleep 1` lets the subshell finish exiting before the walk runs.
+# $1 = argv0 to run as, $2 = tag. Echoes "<rc>|<stderr>".
+detached() {
+  local rc="$WORK/rc-$2" err="$WORK/err-$2" i
+  rm -f "$rc"
+  ( "${SAFE[@]}" "$1" -c 'sleep 1; bash "$0" "detached probe"; echo $? > "$1"' \
+      "$NOTIFY" "$rc" -p "run q-system/.q-system/scripts/test/test-notify-fixture-guard.sh" \
+      </dev/null >/dev/null 2>"$err" & )
+  for i in $(seq 1 60); do [ -s "$rc" ] && break; sleep 1; done
+  printf '%s|%s' "$(cat "$rc" 2>/dev/null)" "$(cat "$err" 2>/dev/null)"
+}
+R="$(detached bash plain)"
+case "$R" in
+  "|"*) bad "a real alert with no test ancestor is not refused" "the detached run never finished: $R" ;;
+  4"|"*) bad "a real alert with no test ancestor is not refused" "refused: $R" ;;
+  *"runs a test"*) bad "a real alert with no test ancestor is not refused" "refused: $R" ;;
+  *) ok "a real alert with no test ancestor is not refused (it went on to the writer)" ;;
+esac
+# The worker shape: `claude -p "<prompt>"` whose prompt quotes a test path. Only
+# the program slot is read, so this must not count as a test.
+ln -sf /bin/bash "$WORK/bin/claude"
+R="$(detached "$WORK/bin/claude" worker)"
+case "$R" in
+  "|"*) bad "a worker whose prompt names a test file is not refused" "the detached run never finished: $R" ;;
+  4"|"*|*"runs a test"*) bad "a worker whose prompt names a test file is not refused" "refused: $R" ;;
+  *) ok "a worker whose prompt names a test file is not refused" ;;
+esac
+
 # --- NEGATIVE SELF-TEST -----------------------------------------------------
 # Proves this suite can go red. Without it every assertion above is compatible
 # with a notify script that never sends anything, and with a capture file that

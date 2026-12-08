@@ -173,6 +173,75 @@ if [ -n "${KIPI_LINEAR_API_URL:-}" ]; then
   fi
 fi
 
+# --- fixture-run guard 2: a test process is an ancestor (ASK-743) ---------------
+# SCAR: ASK-743 was filed live by a bash test that built a mktemp fleet tree and
+# stopped at the worker's fetch guard. It set no loopback Linear URL and was not
+# pytest, so guard 1 above and the writer's PYTEST_CURRENT_TEST guard both
+# missed it. Any guard that waits for a test to set something fails the same way
+# for the next test that forgets.
+#
+# THE SIGNAL is positive and needs nothing from the test: a process above this
+# one is RUNNING a test file. Only the program slot of each ancestor is read
+# (argv0, the script after an interpreter, or `-m pytest|unittest`), never free
+# text. A worker runs `claude -p "<prompt>"`, and a prompt that quotes
+# test-notify-fixture-guard.sh must not swallow that worker's real alerts.
+# Every file in this repo named test[-_]*.{sh,py,bash} is a test (checked
+# 2026-12-08), so the basename is the signal, in or out of a tests/ directory.
+#
+# NOT CHECKED when KIPI_ALERT_CAPTURE is set: the writer captures before any
+# network call, so nothing can go live, and the guard suite's own "a real alert
+# still files" cases run under a test ancestor by construction.
+# Fails OPEN when ps is missing or the walk breaks: a swallowed real alert is
+# worse than the bug this fixes (the same bar as the temp-path note above).
+_kipi_test_file() {
+  case "${1##*/}" in
+    test[-_]*.sh|test[-_]*.py|test[-_]*.bash) return 0 ;;
+  esac
+  return 1
+}
+_kipi_test_cmd() {   # $1 = one ancestor's command line, as ps prints it
+  local -a w
+  local i=0 n b
+  read -r -a w <<< "$1"
+  n=${#w[@]}
+  while [ "$i" -lt "$n" ]; do          # env VAR=x prog ...
+    case "${w[$i]##*/}" in env|*=*) i=$((i+1)); continue ;; esac
+    break
+  done
+  [ "$i" -lt "$n" ] || return 1
+  b="${w[$i]##*/}"
+  case "$b" in
+    pytest|py.test) return 0 ;;
+    bash|sh|zsh|dash|-bash|-zsh|-sh|python|python3|python3.[0-9]*) ;;
+    *) _kipi_test_file "${w[$i]}"; return $? ;;
+  esac
+  i=$((i+1))
+  while [ "$i" -lt "$n" ]; do
+    case "${w[$i]}" in
+      -c) return 1 ;;
+      -m) case "${w[$((i+1))]:-}" in pytest|unittest) return 0 ;; esac; return 1 ;;
+      -*) i=$((i+1)); continue ;;
+    esac
+    _kipi_test_file "${w[$i]}"; return $?
+  done
+  return 1
+}
+if [ -z "${KIPI_ALERT_CAPTURE:-}" ]; then
+  _kpid="$PPID"; _kdepth=0
+  while [ -n "$_kpid" ] && [ "$_kpid" -gt 1 ] 2>/dev/null && [ "$_kdepth" -lt 40 ]; do
+    _kline="$(ps -o ppid= -o command= -p "$_kpid" 2>/dev/null)" || break
+    _kline="${_kline#"${_kline%%[![:space:]]*}"}"   # trim leading spaces
+    [ -n "$_kline" ] || break
+    _kcmd="${_kline#* }"
+    if _kipi_test_cmd "$_kcmd"; then
+      printf 'slack-notify: REFUSED to file a ticket -- fixture run (ancestor pid %s runs a test: %.160s). Message NOT filed: %s\n' \
+             "$_kpid" "$_kcmd" "$MSG" >&2
+      exit 4
+    fi
+    _kpid="${_kline%% *}"; _kdepth=$((_kdepth+1))
+  done
+fi
+
 WRITER="$(dirname "${BASH_SOURCE[0]}")/alert-to-linear.py"
 if [ ! -f "$WRITER" ]; then
   printf 'slack-notify: alert-to-linear.py missing at %s; message NOT filed: %s\n' \
