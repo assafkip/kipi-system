@@ -573,16 +573,28 @@ try:
     req = json.loads(os.environ.get("REQ_JSON") or "")
 except Exception:
     req = None
+SLOTS = {own, "kipi/reviewer-approved", "kipi/codex-approved"}
+if isinstance(req, dict) and "Branch not protected" in str(req.get("message") or ""):
+    print("  required-check read: the base branch is not protected; nothing is required, nothing to hold on", file=sys.stderr)
+    raise SystemExit(0)
 if not isinstance(req, dict) or not ("contexts" in req or "checks" in req):
-    print("  required-check read: branch protection unreadable (no access, not protected, or gh failed); approval not held on checks", file=sys.stderr)
-    raise SystemExit(0)
-required = set(c for c in (req.get("contexts") or []) if isinstance(c, str))
-required.update(c.get("context") for c in (req.get("checks") or [])
-                if isinstance(c, dict) and isinstance(c.get("context"), str))
-required -= {own, "kipi/reviewer-approved", "kipi/codex-approved"}
-if not required:
-    print("  required-check read: the base requires no check besides the reviewer slot; nothing to hold on", file=sys.stderr)
-    raise SystemExit(0)
+    # UNREADABLE PROTECTION HOLDS ON EVERY RED CHECK (PR #1037 round 1, major 2).
+    # The hosted reviewer's github.token has no administration scope, so this
+    # read is a 403 there, and failing open posted success on a red head on the
+    # one host that runs when the Mac is off. Every non-reviewer check counts as
+    # required. Still red only, never pending, so it cannot wedge a clean PR.
+    print("  required-check read: branch protection unreadable (no access or gh failed); holding on ANY red check", file=sys.stderr)
+    required = None
+else:
+    required = set(c for c in (req.get("contexts") or []) if isinstance(c, str))
+    required.update(c.get("context") for c in (req.get("checks") or [])
+                    if isinstance(c, dict) and isinstance(c.get("context"), str))
+    required -= SLOTS
+    if not required:
+        print("  required-check read: the base requires no check besides the reviewer slot; nothing to hold on", file=sys.stderr)
+        raise SystemExit(0)
+def counts(n):
+    return n not in SLOTS and (required is None or n in required)
 RED_RUN = {"failure", "timed_out", "cancelled", "action_required", "startup_failure"}
 red = set()
 latest = {}
@@ -590,7 +602,7 @@ for cr in lines("RUNS_JSON"):
     if cr.get("head_sha") not in (None, sha):
         continue
     n = cr.get("name")
-    if n in required and (n not in latest or (cr.get("id") or 0) > (latest[n].get("id") or 0)):
+    if counts(n) and (n not in latest or (cr.get("id") or 0) > (latest[n].get("id") or 0)):
         latest[n] = cr
 for n, cr in latest.items():
     if cr.get("status") == "completed" and cr.get("conclusion") in RED_RUN:
@@ -603,7 +615,7 @@ for s in lines("ST_JSON"):
     if c in seen:
         continue
     seen.add(c)
-    if c in required and s.get("state") in ("failure", "error"):
+    if counts(c) and s.get("state") in ("failure", "error"):
         red.add(c)
 print(",".join(sorted(red)))
 PY

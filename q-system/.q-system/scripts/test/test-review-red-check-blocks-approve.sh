@@ -18,7 +18,8 @@
 #     after the review, so blocking on pending would hold every PR.
 #   - a red check that is NOT required, and our OWN context red from an earlier
 #     round: success. Neither is a required check on this head.
-#   - branch protection unreadable: success with a WARN (unknown is not red).
+#   - branch protection unreadable (403): any red check holds, pending passes.
+#   - base not protected (404): success.
 #   - all green: success.
 #
 # Isolation: HOME, KIPI_STATE_DIR, the repo, gh and claude are fixtures in a
@@ -73,7 +74,7 @@ case "\$*" in
   *"pr diff"*)                echo "diff --git a/FILE.txt b/FILE.txt" ;;
   *"pr comment"*)             echo "https://github.com/example-owner/example-repo/pull/1#issuecomment-1" ;;
   *"protection/required_status_checks"*)
-    [ -s "$WORK/required.json" ] || { echo '{"message":"Not Found"}'; exit 1; }
+    [ -s "$WORK/required.json" ] || { cat "$WORK/prot-error.json" 2>/dev/null; exit 1; }
     cat "$WORK/required.json" ;;
   *"commits/$SHA/check-runs"*) cat "$WORK/runs.json" ;;
   *"commits/$SHA/statuses"*)   cat "$WORK/status.json" ;;
@@ -163,15 +164,29 @@ $(own_posts)
 $(tail -20 "$WORK/status-red.out")"
 ok "required commit status red: blocked and named"
 
-# NEGATIVE: protection unreadable. Unknown is not red; say so.
-rm -f "$WORK/required.json"; runs completed '"failure"'; echo "[]" > "$WORK/status.json"
+# PROTECTION UNREADABLE (403, the hosted reviewer's token): hold on ANY red
+# check (PR #1037 round 1, major 2), but still not on pending.
+rm -f "$WORK/required.json"; echo '{"message":"Resource not accessible by integration","status":"403"}' > "$WORK/prot-error.json"
+runs completed '"failure"'; echo "[]" > "$WORK/status.json"
 run_reviewer "$WORK/noprot.out"
-own_posts | grep -q 'state=success' || fail "an unreadable protection blocked the approval:
-$(own_posts)
-$(tail -20 "$WORK/noprot.out")"
-grep -q 'branch protection unreadable' "$WORK/noprot.out" || fail "an unreadable protection was not reported:
-$(tail -20 "$WORK/noprot.out")"
-ok "protection unreadable: success with a note"
+own_posts | grep -q 'state=success' && fail "an unreadable protection posted success on a red head:
+$(own_posts)"
+grep -q 'holding on ANY red check' "$WORK/noprot.out" || fail "the unreadable-protection hold was not reported:
+$(grep required-check "$WORK/noprot.out")"
+runs in_progress null
+run_reviewer "$WORK/noprot-pending.out"
+own_posts | grep -q 'state=success' || fail "an unreadable protection held on a PENDING check:
+$(own_posts)"
+ok "protection unreadable (403): red holds, pending passes"
+
+# NOT PROTECTED (404): nothing is required, nothing holds.
+echo '{"message":"Branch not protected","status":"404"}' > "$WORK/prot-error.json"
+runs completed '"failure"'
+run_reviewer "$WORK/unprot.out"
+own_posts | grep -q 'state=success' || fail "an unprotected base held the approval:
+$(own_posts)"
+grep -q 'not protected' "$WORK/unprot.out" || fail "the unprotected base was not named"
+ok "base not protected: success, named"
 
 # NEGATIVE: an old error on a required status, replaced by a newer success, is not red.
 echo "$REQ" | python3 -c 'import json,sys; d=json.load(sys.stdin); d["contexts"].append("ci/legacy"); print(json.dumps(d))' > "$WORK/required.json"
