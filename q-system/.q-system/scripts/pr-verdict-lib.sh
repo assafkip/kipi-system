@@ -1163,6 +1163,15 @@ except Exception: pass' "$f" 2>/dev/null || true
 # record's head_sha with no model call and marks it same_tree_as; counting
 # that as a round charged a worker round per CI re-trigger (PR #1047 review,
 # round 2). A real review writes a fresh record, which never carries the mark.
+# review_was_same_tree_reuse <verdict-json> <cksum before the review>
+# 0 when the run changed the record only to advance it for an identical tree.
+review_was_same_tree_reuse() {
+  local f="$1" before="$2"
+  [ -s "$f" ] || return 1
+  [ "$(cksum < "$f" 2>/dev/null)" != "$before" ] || return 1
+  ! review_round_written "$f" "$before"
+}
+
 review_round_written() {
   local f="$1" before="$2"
   [ -s "$f" ] || return 1

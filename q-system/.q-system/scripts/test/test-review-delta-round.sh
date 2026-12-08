@@ -414,6 +414,11 @@ ok "same tree, new sha, default path: the recorded APPROVE reused and labelled, 
 # advanced record changed its checksum, and it must still not count.
 ( . "$D/pr-verdict-lib.sh"; review_round_written "$REC" "$rec_before" ) \
   && fail "linear-worker.sh would count the same-tree reuse as a review round"
+# And it names it as a reuse, not as "wrote no verdict" (PR #1047 ladder review).
+( . "$D/pr-verdict-lib.sh"; review_was_same_tree_reuse "$REC" "$rec_before" ) \
+  || fail "linear-worker.sh would log a same-tree reuse as 'wrote no verdict'"
+( . "$D/pr-verdict-lib.sh"; review_was_same_tree_reuse "$REC" "$(cksum < "$REC")" ) \
+  && fail "an unchanged record was called a same-tree reuse"
 ok "the worker's round counter does not count a same-tree reuse"
 
 # Round-1 review: a merge commit can keep the tree and move the base (main's
@@ -434,6 +439,8 @@ $(tail -10 "$WORK/r4m.out")"
 # The other half of the round counter: a real review IS a round.
 ( . "$D/pr-verdict-lib.sh"; review_round_written "$REC" "$ck_before" ) \
   || fail "linear-worker.sh would not count a real review as a round"
+( . "$D/pr-verdict-lib.sh"; review_was_same_tree_reuse "$REC" "$ck_before" ) \
+  && fail "a real review was called a same-tree reuse"
 # And a run that left the record as it was is no round (ASK-5847's half).
 ( . "$D/pr-verdict-lib.sh"; review_round_written "$REC" "$(cksum < "$REC")" ) \
   && fail "linear-worker.sh would count an unchanged record as a round"

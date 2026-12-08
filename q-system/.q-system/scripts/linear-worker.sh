@@ -4755,10 +4755,10 @@ except Exception: d={}
 e=d.setdefault('$ISSUE',{}); e['rounds']=e.get('rounds',0)+1
 json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || echo "?")"
     else
-      if [ -s "$ROUND_RECORD" ] && [ "$(cksum < "$ROUND_RECORD" 2>/dev/null)" != "$ROUND_RECORD_BEFORE" ]; then
-        # The record changed but is no round: a same-tree reuse (ASK-6652).
-        # Say what happened; "wrote no verdict" was false here (PR #1047 r3).
-        ROUNDS="$ROUNDS_PREV (this run reused the verdict for an identical tree, so no round was counted)"
+      # The line names a same-tree reuse truthfully (PR #1047 r3); the text is
+      # chosen in pr-verdict-lib.sh so a test can pin both branches.
+      if review_was_same_tree_reuse "$ROUND_RECORD" "$ROUND_RECORD_BEFORE"; then
+        ROUNDS="$ROUNDS_PREV"   # a bare number: it is printed as "after N round(s)"
         say "$ISSUE: the reviewer reused its verdict on PR #$PR_NUM for an identical tree (no model call); review round not counted"
       else
         ROUNDS="$ROUNDS_PREV (this run wrote no verdict, rc=$REVIEW_RC, so no round was counted)"
