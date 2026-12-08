@@ -1668,14 +1668,20 @@ def _crash_jurisdiction(payload):
     silent disarm of the layer that protects every other hook's wiring.
     """
     if payload.get("tool_name") in FILE_TOOLS:
-        return ".claude" in str((payload.get("tool_input") or {}).get("file_path") or "")
+        return ".claude" in str((payload.get("tool_input") or {}).get("file_path")
+                                  or (payload.get("tool_input") or {}).get("notebook_path") or "")
     if payload.get("tool_name") != "Bash":
         return False
     command = str((payload.get("tool_input") or {}).get("command") or "")
     return ".claude" in command or "/.claude" in str(payload.get("cwd") or "")
 
 
-FILE_TOOLS = ("Write", "Edit", "MultiEdit")
+FILE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
+
+# Subtrees of $HOME/.claude that agents write with the file tools by design
+# (memory, per-project notes, job scratch). Everything else under $HOME/.claude
+# is guarded exactly as the Bash branch guards it (ASK-3569 review round 1).
+HOME_CLAUDE_FILE_TOOL_OK = ("agent-memory", "projects", "jobs")
 
 
 def _file_tool_verdict(payload):
@@ -1687,20 +1693,29 @@ def _file_tool_verdict(payload):
     was refused. A file tool names its target outright, so there is no parsing
     here: the same protected_position() test the Bash branch uses.
 
-    The $HOME root is NOT applied (it is for Bash). `~/.claude/agent-memory`,
-    `~/.claude/projects` and the like are written with Write on purpose, and
-    blocking them would stop every agent's memory. `~/.claude/hooks` stays
-    covered by the destructive-op/rule-gate layers, as before this change.
+    The $HOME root IS applied, minus HOME_CLAUDE_FILE_TOOL_OK: agent memory and
+    project notes under ~/.claude are written with Write on purpose, and blocking
+    them would stop every agent's memory. Round 1 found the first version dropped
+    the whole root, so Write into ~/.claude/settings.json passed while Bash was
+    refused.
     """
-    path = (payload.get("tool_input") or {}).get("file_path") or ""
+    ti = payload.get("tool_input") or {}
+    path = ti.get("file_path") or ti.get("notebook_path") or ""
     if not path:
         return 0
     cwd = payload.get("cwd") or os.getcwd()
     path = os.path.normpath(path if os.path.isabs(path) else os.path.join(cwd, path))
-    if not protected_position(path):
-        return 0
-    roots = [GUARD_REPO_ROOT, os.path.abspath(cwd)]
-    if not any(_under(path, r) for r in roots):
+    # A symlink under a scratch dir can land in a protected one; judge both the
+    # lexical and the resolved path, as the lexical test alone reads names only.
+    home_ok = [os.path.join(os.path.expanduser("~"), ".claude", d)
+               for d in HOME_CLAUDE_FILE_TOOL_OK]
+    for cand in {path, os.path.realpath(path)}:
+        if any(_under(cand, h) for h in home_ok):
+            continue
+        if hits_claude(cand, cwd):
+            path = cand
+            break
+    else:
         return 0
     sys.stderr.write(
         "BLOCKED by claude-path-write-guard (ASK-3569): %s writes %s, inside a "

@@ -123,3 +123,30 @@ def test_file_tools_still_allowed_elsewhere(tmp_path):
     # agent memory under $HOME/.claude is written with Write by design
     mem = os.path.expanduser("~/.claude/agent-memory/sana/x.md")
     assert run_file_tool("Write", mem, tree) == 0
+
+
+# ASK-3569 review round 1: HOME root, NotebookEdit, symlink into a protected dir.
+def test_file_tools_home_claude_guarded_except_memory(tmp_path):
+    tree = str(tmp_path)
+    home = os.path.expanduser("~")
+    assert run_file_tool("Write", home + "/.claude/settings.json", tree) == 2
+    assert run_file_tool("Edit", home + "/.claude/hooks/x.sh", tree) == 2
+    assert run_file_tool("Write", home + "/.claude/agent-memory/sana/x.md", tree) == 0
+    assert run_file_tool("Write", home + "/.claude/projects/p/memory/x.md", tree) == 0
+
+
+def test_notebook_edit_blocked(tmp_path):
+    payload = json.dumps({"tool_name": "NotebookEdit",
+                          "tool_input": {"notebook_path": str(tmp_path) + "/.claude/n.ipynb"},
+                          "cwd": str(tmp_path)})
+    p = subprocess.run([sys.executable, str(GUARD)], input=payload,
+                       capture_output=True, text=True)
+    assert p.returncode == 2
+
+
+def test_symlink_through_scratch_dir_into_hooks_blocked(tmp_path):
+    tree = tmp_path.resolve()
+    (tree / ".claude" / "hooks").mkdir(parents=True)
+    (tree / ".claude" / "state").mkdir()
+    os.symlink(str(tree / ".claude" / "hooks"), str(tree / ".claude" / "state" / "lnk"))
+    assert run_file_tool("Write", str(tree / ".claude/state/lnk/x.sh"), str(tree)) == 2
