@@ -1782,8 +1782,8 @@ def plist_drift_findings(template_dir=None, launch_agents=None, render=None) -> 
     agents = Path(launch_agents) if launch_agents else LAUNCH_AGENTS
     if render is None:
         # THE TWO KNOBS ARE NOT INDEPENDENT. `_render_committed` shells
-        # install-plist.sh, which resolves its templates from ITS OWN directory
-        # and cannot be pointed at another one. So a caller who moves
+        # install-plist.sh, which resolves a label to a template inside ITS OWN repo
+        # (scripts/ and automation/) and cannot be pointed at another directory. So a caller who moves
         # `template_dir` without supplying a matching `render` would compare
         # files from one tree against renders from a different tree and read the
         # difference as drift. Refuse rather than compare (PR #196 round 1).

@@ -603,3 +603,14 @@ def test_a_missing_primary_ledger_fails_and_a_missing_sibling_is_skipped(repo, t
     ok = subprocess.run([sys.executable, str(CHECK), str(repo), str(gone)],
                         capture_output=True, text=True, env=env, timeout=120)
     assert ok.returncode == 0 and "skipped" in ok.stdout
+
+
+def test_the_job_template_names_the_primary_ledger_first():
+    """PR #1046 review round 2: the exit-1 guard keys on the FIRST target, so the launchd template
+    must put the shared kipi-system checkout first. A reorder would retarget the guard."""
+    plist = (Path(__file__).resolve().parents[3] / "automation" / "com.kipi.spillover-linear-check.plist").read_text()
+    import re as _re
+    m = _re.search(r"spillover-linear-check\.py\s+(\S+)\s+(\S+)\s+(\S+)</string>", plist)
+    assert m, "the command line was not found"
+    assert m.group(1) == "__HOME__/projects/kipi-system", m.groups()
+    assert m.group(2).endswith("/consulting") and m.group(3).endswith("/chief")
