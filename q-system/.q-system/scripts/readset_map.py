@@ -265,6 +265,12 @@ def refresh(root: Path, tests: list | None) -> dict:
             # stays on the floor. Never keep an old entry for a test we just
             # could not record.
             current.pop(t, None)
+    for e in current.values():
+        if e.get("opaque"):
+            # An opaque entry claims nothing (usable() and stale() ignore its
+            # sets), and carrying them was 2.6 MB of the first 4 MB map.
+            for k in _SETS:
+                e[k] = []
     data = {"about": "ASK-6651 read sets. Written only by: " + REFRESH_CMD, "tests": current}
     out = root / MAP_REL
     tmp = out.with_suffix(".json.tmp")

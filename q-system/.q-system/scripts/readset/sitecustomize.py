@@ -127,7 +127,9 @@ if _DIR and _TEST and _ROOT:
                     if os.fsdecode(ek) == k:
                         return os.fsdecode(ev)
                 return None
-            if any(not get(k) for k in _RECORDER_VARS):
+            # Equal, not merely set: a child pointed at ANOTHER log or test
+            # records there, and this test never sees what it read.
+            if any(get(k) != os.environ.get(k) for k in _RECORDER_VARS):
                 return True
             if _HERE not in (get("PYTHONPATH") or "").split(os.pathsep):
                 return True

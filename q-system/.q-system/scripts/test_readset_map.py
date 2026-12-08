@@ -35,7 +35,7 @@ def rs():
 
 T = "q-system/.q-system/tests/test_scan.py"
 ENTRY = {"blob": "b1", "opaque": False, "why": [],
-         "files": [T, "q-system/lessons/a.md"],
+         "files": [T, "q-system/lessons/a.md", "q-system/canonical/rules.md"],
          "missing": ["q-system/lessons/new"],
          "dirs": ["q-system/lessons"],
          "imports": ["q-system/.q-system/scripts"],
@@ -53,7 +53,8 @@ def test_a_change_nothing_read_reaches_takes_the_scanner_off(rs):
 
 
 def test_a_changed_file_the_test_read_keeps_it(rs):
-    assert rs.off_the_floor({T}, ["q-system/lessons/a.md"], {T: ENTRY}, blobs) == set()
+    # Outside every listed dir, so only the exact file match can keep it.
+    assert rs.off_the_floor({T}, ["q-system/canonical/rules.md"], {T: ENTRY}, blobs) == set()
 
 
 def test_a_path_added_under_a_listed_dir_keeps_it_at_any_depth(rs):
