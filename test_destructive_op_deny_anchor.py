@@ -76,8 +76,8 @@ _OVERRIDE = os.environ.get("KIPI_DESTRUCTIVE_HOOK")
 # ASK-1144; this file only has to be the same bytes, and the drift check below
 # fails the moment it is not.
 #
-# The live hook is still the one that runs, and it is still what these cases
-# prefer. sp-66e74091 carries the coupling.
+# These cases used to prefer the live hook. They now prefer the reviewed source
+# (ASK-2131, see _UNDER_TEST below).
 REPO_COPY = (pathlib.Path(__file__).parent
              / "q-system/.q-system/tests/fixtures/destructive-op-deny.reference.sh")
 
@@ -87,8 +87,17 @@ REPO_COPY = (pathlib.Path(__file__).parent
 SOURCE = (pathlib.Path(__file__).parent
           / "q-system/.q-system/hooks/destructive-op-deny.sh")
 
+# THE REVIEWED SOURCE BEFORE THE INSTALLED COPY (ASK-2131, PR #1035 review r1).
+# Driving the installed copy meant a laptop with a stale install reported
+# "95 passed" about a hook weaker than the one under review, with no check in
+# this module comparing the two. Installed-vs-source drift belongs to
+# install-claude-hooks.py --check (verify.sh: installed-hooks-match-repo). It is
+# a WARN at commit on purpose: the install lands after merge, so a hard fail
+# would block every branch that edits the hook (ASK-1248).
 if _OVERRIDE:
     _UNDER_TEST = pathlib.Path(_OVERRIDE)
+elif SOURCE.is_file():
+    _UNDER_TEST = SOURCE
 elif HOOK.is_file():
     _UNDER_TEST = HOOK
 else:
@@ -467,8 +476,11 @@ class TestFlagPositionDoesNotMoveTheTarget:
         assert decide(hook_copy(tmp_path), command, tmp_path) == "deny", command
 
     def test_the_vendored_copy_has_not_drifted(self):
-        """The fixture is what CI actually executes. If it drifts from the
-        reviewed source, CI is green about a different program.
+        """The fixture must be byte-identical to the reviewed source.
+
+        Other readers use it as "the hook" (probe_hook.py, and
+        test_install_claude_hooks.py reads origin/main's copy as the reference),
+        so a stale fixture is a stale oracle for them.
 
         Compared to the REPO SOURCE, not the installed ~/.claude copy (ASK-2131).
         The old check compared it to the installed copy and skipped without one,
@@ -476,9 +488,11 @@ class TestFlagPositionDoesNotMoveTheTarget:
         whatever was installed. By 2026-09 the fixture was 501 lines against a
         1127-line source, and two cases here were red on origin/main.
         Installed-vs-source drift is install-claude-hooks.py --check, wired in
-        verify.sh (installed-hooks-match-repo). Regenerate the fixture with:
-          cat q-system/.q-system/hooks/destructive-op-deny.sh > %s
-        """ % REPO_COPY.name
+        verify.sh (installed-hooks-match-repo). Regenerate the fixture from the
+        repo root with:
+          cat q-system/.q-system/hooks/destructive-op-deny.sh \\
+            > q-system/.q-system/tests/fixtures/destructive-op-deny.reference.sh
+        """
         assert REPO_COPY.is_file(), (
             "the reference fixture is missing: %s. Without it this whole module "
             "skips on any machine but one laptop, and a suite that skips reads "
