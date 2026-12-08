@@ -32,6 +32,7 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 FIXTURE = HERE / "fixtures" / "destructive-op-deny.reference.sh"
+SOURCE = HERE.parent / "hooks" / "destructive-op-deny.sh"
 LIVE = pathlib.Path(os.environ.get("HOME", "")) / ".claude/hooks/destructive-op-deny.sh"
 
 TARGET = "/tmp/ask1247-probe-target"
@@ -71,6 +72,11 @@ def resolve_hook():
     override = os.environ.get("KIPI_DESTRUCTIVE_HOOK")
     if override:
         return pathlib.Path(override)
+    # The reviewed source before the installed copy (ASK-2131, PR #1035 r3):
+    # with the live hook first, a source that started denying an interpreter
+    # row stayed green here, so the header's "this goes red" was false.
+    if SOURCE.is_file():
+        return SOURCE
     if LIVE.is_file():
         return LIVE
     return FIXTURE
