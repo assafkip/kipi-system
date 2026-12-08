@@ -39,6 +39,7 @@ Exit: 0 tree created (stdout: "clone N/M" or "plain"), 1 git worktree add failed
 import argparse
 import ctypes
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -193,6 +194,40 @@ def rename_noreplace(src, dst):
         raise (FileExistsError(dst) if e == 17 else OSError(e, os.strerror(e), dst))
 
 
+def reap_orphan_staging(repo, tree):
+    """Remove registered staging worktrees of THIS tree name whose process is dead.
+
+    Scar (PR #1043 round 3): a killed run, or a failed removal, left a registered
+    `.name.cloning-*` worktree holding the branch. It is dot-hidden from
+    worktree-reaper, so every later `-B` run for the issue failed on the held
+    branch and exited 1. Only the exact pattern for this tree name, and only
+    when the pid in the name is gone (ProcessLookupError); a live pid is a
+    concurrent run in its build phase and is never touched.
+    """
+    parent, name = os.path.dirname(tree), os.path.basename(tree)
+    pat = re.compile(r"^\.%s\.cloning-(\d+)-[0-9a-f]+$" % re.escape(name))
+    out = git(repo, "worktree", "list", "--porcelain", check=False).decode(errors="replace")
+    reaped = False
+    for line in out.splitlines():
+        if not line.startswith("worktree "):
+            continue
+        path = line[9:]
+        m = pat.match(os.path.basename(path))
+        if not m or os.path.dirname(path) not in (parent, os.path.realpath(parent)):
+            continue
+        try:
+            os.kill(int(m.group(1)), 0)
+            continue  # alive (or not ours to signal): a live run owns it
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            continue
+        subprocess.run(["git", "-C", repo, "worktree", "remove", "--force", path], capture_output=True)
+        reaped = True
+    if reaped:
+        subprocess.run(["git", "-C", repo, "worktree", "prune"], capture_output=True)
+
+
 def plain_checkout(tree):
     git(tree, "reset", "-q")
     git(tree, "checkout", "-q", "--", ".")
@@ -220,6 +255,7 @@ def main(argv=None):
     tree = os.path.abspath(a.tree)
     staging = os.path.join(os.path.dirname(tree), ".%s.cloning-%d-%s" % (
         os.path.basename(tree), os.getpid(), secrets.token_hex(3)))
+    reap_orphan_staging(a.repo, tree)
     add = ["worktree", "add", "-q", "--no-checkout"]
     if a.branch:
         add += ["-B", a.branch]
@@ -271,8 +307,16 @@ def main(argv=None):
         return abort("publish refused: %s" % e)
     # The rename moved the directory; git still records the old path. Repair it.
     rp = subprocess.run(["git", "-C", a.repo, "worktree", "repair", tree], capture_output=True)
-    if rp.returncode != 0:  # the rename succeeded, so <tree> is ours to remove
-        return abort("worktree repair failed: %s" % rp.stderr.decode(errors="replace").strip(), tree)
+    if rp.returncode != 0:
+        # git still records the staging path, so `worktree remove <tree>` cannot
+        # work. <tree> is ours (the exclusive rename just proved it): rename it
+        # back, then remove by the path git knows.
+        msg = "worktree repair failed: %s" % rp.stderr.decode(errors="replace").strip()
+        try:
+            rename_noreplace(tree, staging)
+        except OSError as e:
+            sys.stderr.write("worktree-clone: could not rename %s back: %s\n" % (tree, e))
+        return abort(msg)
     if why:
         sys.stderr.write("worktree-clone: %s; plain checkout\n" % why)
     print(mode)

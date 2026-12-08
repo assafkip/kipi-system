@@ -299,3 +299,65 @@ def test_tree_appearing_mid_run_survives_and_exit_is_1(repo, tmp_path):
     assert os.listdir(tree) == []
     assert not [n for n in os.listdir(tmp_path) if ".cloning-" in n]
     assert ".cloning-" not in g(repo, "worktree", "list", "--porcelain")
+
+
+def _dead_pid():
+    p = subprocess.Popen(["true"])
+    p.wait()
+    return p.pid
+
+
+def _orphan(repo, tmp_path, name, pid, branch):
+    path = tmp_path / (".%s.cloning-%d-abc123" % (name, pid))
+    g(repo, "worktree", "add", "-q", "--no-checkout", "-B", branch, str(path), "HEAD")
+    return path
+
+
+def test_dead_pid_orphan_is_reaped_and_run_succeeds(repo, tmp_path):
+    orphan = _orphan(repo, tmp_path, "t16", _dead_pid(), "br-t16")  # holds the branch
+    tree, rc = run(repo, tmp_path, "t16")
+    assert rc == 0
+    assert not orphan.exists()
+    assert str(orphan) not in g(repo, "worktree", "list", "--porcelain")
+    assert g(tree, "status", "--porcelain") == ""
+
+
+def test_live_pid_staging_is_left_alone(repo, tmp_path):
+    child = subprocess.Popen(["sleep", "30"])
+    try:
+        orphan = _orphan(repo, tmp_path, "t17", child.pid, "other-branch")
+        _, rc = run(repo, tmp_path, "t17")
+        assert rc == 0
+        assert orphan.exists()
+    finally:
+        child.kill()
+        child.wait()
+
+
+def test_other_names_staging_is_left_alone(repo, tmp_path):
+    other = _orphan(repo, tmp_path, "t18x", _dead_pid(), "other-branch")  # a different tree's name
+    _, rc = run(repo, tmp_path, "t18")
+    assert rc == 0
+    assert other.exists()
+
+
+def test_repair_failure_leaves_nothing_at_tree(repo, tmp_path, capsys):
+    mod = load()
+    mod._clonefile = lambda: fake_clone
+    real_run = subprocess.run
+
+    def fail_repair(cmd, *a, **k):
+        if "repair" in cmd:
+            return subprocess.CompletedProcess(cmd, 1, b"", b"injected repair failure")
+        return real_run(cmd, *a, **k)
+
+    mod.subprocess.run = fail_repair
+    try:
+        tree = tmp_path / "t19"
+        rc = mod.main(["--repo", str(repo), "--tree", str(tree), "--base", "HEAD", "--branch", "br-t19"])
+    finally:
+        mod.subprocess.run = real_run
+    assert rc == 1
+    assert not tree.exists()
+    assert not [n for n in os.listdir(tmp_path) if ".cloning-" in n]
+    assert ".cloning-" not in g(repo, "worktree", "list", "--porcelain")
