@@ -1043,6 +1043,211 @@ def cmd_requeue(args) -> int:
     return EXIT_OK
 
 
+
+ISSUE_FOR_CLOSE_Q = """
+query($id: String!) {
+  issue(id: $id) { id identifier state { type name }
+                   team { id states { nodes { id type name position } } }
+                   labels { nodes { name } } }
+}
+"""
+
+# A verdict never closes these, whatever it says: chief ASK-3955's never-auto-close set, plus
+# `ready` (a ticket the picker may already hold).
+NEVER_CLOSE_LABELS = frozenset({"frozen", "security", "data-loss", "ready"})
+CLOSABLE_STATE_TYPES = ("backlog", "unstarted", "triage")
+VERDICT_CLOSE_MARKER = "kipi-verdict-close"
+# linear-route-decide.py's undone() reads this record off the board: a ticket that carries it
+# and is open again was reopened by someone, so that nightly pass never cancels it again
+# (PR #1032 review: without it, a reopened verdict close was re-canceled the same night).
+ROUTE_CLOSE_RECORD = "<!-- kipi-route-decision: CLOSE -->"
+
+
+def _state_id(issue: dict, state_type: str, prefer_name: str = "") -> str:
+    """The team's state of this type: the one named `prefer_name` first, else the first by position.
+
+    By name first because a team can carry two canceled-type states (Canceled, Duplicate); by
+    position alone a close landed in Duplicate (PR #1032 review).
+    """
+    states = ((issue.get("team") or {}).get("states") or {}).get("nodes") or []
+    matches = sorted((s for s in states if s.get("type") == state_type),
+                     key=lambda s: s.get("position") or 0)
+    named = [s for s in matches if (s.get("name") or "").lower() == prefer_name.lower()]
+    pick = named or matches
+    return pick[0]["id"] if pick else ""
+
+
+def _read_for_close(issue_ref: str):
+    """(issue, None) or (None, exit code) after printing why."""
+    try:
+        issue = (graphql(ISSUE_FOR_CLOSE_Q, {"id": issue_ref}) or {}).get("issue")
+    except LinearAPIError as exc:
+        print(f"BLOCK: {exc}", file=sys.stderr)
+        return None, EXIT_USAGE
+    if not issue:
+        print(f"BLOCK: no issue {issue_ref}", file=sys.stderr)
+        return None, EXIT_USAGE
+    return issue, None
+
+
+def _close_refusal(issue: dict) -> "tuple[int, str] | None":
+    """Why this issue must not be closed now, as (exit code, message), or None."""
+    ident = issue.get("identifier")
+    stype = (issue.get("state") or {}).get("type") or ""
+    if stype in CLOSED_STATE_TYPES:
+        return EXIT_NOOP, f"{ident}: already {stype}"
+    if stype not in CLOSABLE_STATE_TYPES:
+        return EXIT_REFUSED, f"REFUSED: {ident} is {stype or 'in an unknown state'}; a verdict never closes work in flight"
+    labels = {n.get("name") for n in ((issue.get("labels") or {}).get("nodes") or [])}
+    if labels & NEVER_CLOSE_LABELS:
+        return EXIT_REFUSED, f"REFUSED: {ident} carries {sorted(labels & NEVER_CLOSE_LABELS)}"
+    # An open PR is work in flight whatever the state says; pr-owner.py would then close the PR
+    # as orphaned (PR #1032 review). "Could not look" is not "there is none": that refuses too.
+    try:
+        prs = open_prs(issue["id"])
+    except LinearAPIError as exc:
+        return EXIT_USAGE, f"BLOCK: {ident}: could not read its PRs ({exc})"
+    if prs:
+        return EXIT_REFUSED, f"REFUSED: {ident} has {prs[0]}"
+    return None
+
+
+def _comment(issue_id: str, body: str) -> bool:
+    made = graphql(COMMENT_CREATE, {"input": {"issueId": issue_id, "body": body}}) or {}
+    return bool((made.get("commentCreate") or {}).get("success"))
+
+
+def cmd_close(args) -> int:
+    """Cancel one issue reversibly, with the decision and its undo in a comment.
+
+    WHY HERE (ASK-6627). The founder had every open owner:sana ticket judged against its
+    code (2026-12-07) and the unneeded ones closed. Spillover tickets close through
+    spillover-linear-check.py, which is bundle-aware. Every other ticket needed a writer:
+    chief's ASK-3955 close reaches only the Chief project. This file is already the fleet's
+    Linear client, so a close here is not a new writer.
+
+    REVERSIBLE AND AUDITABLE. Canceled, never deleted. Under this issue's write lock: read,
+    refuse work in flight (state, labels, open PRs), comment, RE-READ, cancel. The comment
+    lands first because a close with no reason on it is a silent close; the re-read and the
+    follow-up comments keep that comment true when the state moved or the cancel failed.
+    """
+    if not (args.reason or "").strip():
+        print("BLOCK: --reason is empty; a close without its reason is a silent close", file=sys.stderr)
+        return EXIT_USAGE
+    with _IssueLock(args.issue) as lock:
+        refusal = lock.refusal
+        if refusal:
+            print(f"BLOCK: {args.issue}: {refusal}", file=sys.stderr)
+            return EXIT_USAGE
+        return _close_locked(args)
+
+
+def _close_locked(args) -> int:
+    issue, code = _read_for_close(args.issue)
+    if issue is None:
+        return code
+    ident = issue.get("identifier") or args.issue
+    refused = _close_refusal(issue)
+    if refused:
+        print(refused[1], file=sys.stderr if refused[0] != EXIT_NOOP else sys.stdout)
+        return refused[0]
+    target = _state_id(issue, "canceled", "Canceled")
+    if not target:
+        print(f"BLOCK: the team of {ident} has no canceled state", file=sys.stderr)
+        return EXIT_USAGE
+    if not args.apply:
+        print(f"{ident}: would cancel ({args.source}): {args.reason.strip()}")
+        return EXIT_OK
+    body = (f"Closing, by {args.source}, reversibly.\n\n{args.reason.strip()}\n\n"
+            f"Undo: `python3 q-system/.q-system/scripts/linear-sync.py reopen {ident} --apply`, "
+            f"or move it back to Backlog.\n\n<!-- {VERDICT_CLOSE_MARKER} -->\n{ROUTE_CLOSE_RECORD}")
+    try:
+        if not _comment(issue["id"], body):
+            print(f"BLOCK: the comment did not land on {ident}; not closing", file=sys.stderr)
+            return EXIT_USAGE
+        return _cancel_after_comment(issue, ident, target)
+    except LinearAPIError as exc:
+        print(f"BLOCK: {ident}: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+
+
+def _cancel_after_comment(issue: dict, ident: str, target: str) -> int:
+    """Re-read, then cancel. Either refusal leaves a follow-up so the close comment stays true."""
+    fresh, code = _read_for_close(issue["id"])
+    moved = _close_refusal(fresh) if fresh else (code, "could not re-read")
+    if moved:
+        _comment(issue["id"], f"Not closed after all: {moved[1]}. The ticket stays as it is.")
+        print(moved[1], file=sys.stderr)
+        return moved[0] if moved[0] != EXIT_NOOP else EXIT_REFUSED
+    res = graphql(ISSUE_UPDATE, {"id": issue["id"], "input": {"stateId": target}}) or {}
+    if not (res.get("issueUpdate") or {}).get("success"):
+        _comment(issue["id"], "Not closed after all: Linear refused the state change. The ticket is still open.")
+        print(f"BLOCK: Linear did not cancel {ident}", file=sys.stderr)
+        return EXIT_USAGE
+    print(f"{ident}: canceled")
+    return EXIT_OK
+
+
+def cmd_reopen(args) -> int:
+    """Undo a verdict close: back to Backlog, where a verdict close found it.
+
+    Only a canceled ticket that carries this verb's close marker moves. Another writer's
+    deliberate cancel is never undone here (PR #1032 review). Backlog, not Todo, so a
+    reopened ticket never looks picked up. The state change and its comment are both checked:
+    an undo with no record on the ticket is not reported as done.
+    """
+    with _IssueLock(args.issue) as lock:
+        refusal = lock.refusal
+        if refusal:
+            print(f"BLOCK: {args.issue}: {refusal}", file=sys.stderr)
+            return EXIT_USAGE
+        return _reopen_locked(args)
+
+
+def _reopen_locked(args) -> int:
+    issue, code = _read_for_close(args.issue)
+    if issue is None:
+        return code
+    ident = issue.get("identifier") or args.issue
+    if ((issue.get("state") or {}).get("type") or "") != "canceled":
+        print(f"{ident}: not canceled; nothing to reopen")
+        return EXIT_NOOP
+    try:
+        bodies = [n.get("body") or "" for n in
+                  ((((graphql(ISSUE_COMMENTS, {"id": issue["id"]}) or {}).get("issue") or {})
+                    .get("comments") or {}).get("nodes") or [])]
+    except LinearAPIError as exc:
+        print(f"BLOCK: {ident}: could not read its comments ({exc})", file=sys.stderr)
+        return EXIT_USAGE
+    if not any(f"<!-- {VERDICT_CLOSE_MARKER} -->" in b for b in bodies):
+        print(f"{ident}: canceled by another writer, not by a verdict close; left alone")
+        return EXIT_NOOP
+    target = (_state_id(issue, "backlog") or _state_id(issue, "unstarted") or _state_id(issue, "triage"))
+    if not target:
+        print(f"BLOCK: no reopenable state for {ident}", file=sys.stderr)
+        return EXIT_USAGE
+    if not args.apply:
+        print(f"{ident}: would reopen to backlog")
+        return EXIT_OK
+    try:
+        res = graphql(ISSUE_UPDATE, {"id": issue["id"], "input": {"stateId": target}}) or {}
+    except LinearAPIError as exc:
+        print(f"BLOCK: {ident}: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    if not (res.get("issueUpdate") or {}).get("success"):
+        print(f"BLOCK: Linear did not reopen {ident}", file=sys.stderr)
+        return EXIT_USAGE
+    try:
+        noted = _comment(issue["id"], f"Reopened: {(args.reason or '').strip() or 'verdict close undone'}")
+    except LinearAPIError:
+        noted = False
+    if not noted:
+        print(f"WARN: {ident} reopened to backlog, but the reopen comment did not land", file=sys.stderr)
+        return EXIT_USAGE
+    print(f"{ident}: reopened to backlog")
+    return EXIT_OK
+
+
 def cmd_progress(args) -> int:
     """Post a progress note onto an issue, and optionally move its state.
 
@@ -1997,6 +2202,19 @@ def main() -> int:
     p.add_argument("--why", default="", help="one line of detail, e.g. rc=1, attempt 2 of 3")
     p.add_argument("--agent", help="who is reporting (default: $KIPI_AGENT or sana)")
     p.set_defaults(func=cmd_requeue)
+
+    p = sub.add_parser("close", help="cancel one issue reversibly, reason and undo in a comment (dry unless --apply)")
+    p.add_argument("issue")
+    p.add_argument("--reason", required=True, help="the decision and its evidence, posted as the comment")
+    p.add_argument("--source", required=True, help="who decided, e.g. 'the ASK-6627 verdict review'")
+    p.add_argument("--apply", action="store_true")
+    p.set_defaults(func=cmd_close)
+
+    p = sub.add_parser("reopen", help="undo a verdict close: canceled back to Backlog (dry unless --apply)")
+    p.add_argument("issue")
+    p.add_argument("--reason", default="")
+    p.add_argument("--apply", action="store_true")
+    p.set_defaults(func=cmd_reopen)
 
     p = sub.add_parser("unblock", help="remove one label from an issue, keeping the rest")
     p.add_argument("issue", help="issue identifier, e.g. ASK-288")
