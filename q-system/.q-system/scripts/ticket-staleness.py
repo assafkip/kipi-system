@@ -98,7 +98,7 @@ def map_for(row: dict, repo: str, branch: str, trees: Trees) -> tuple:
     return ("backfill" if paths else "none"), tf.backfill(paths, at_ref), ref
 
 
-def assess(row: dict, repos: dict, trees: Trees, head_override: str | None = None) -> dict:
+def assess(row: dict, repos: dict, trees: Trees) -> dict:
     name = row.get("repo")
     info = repos.get(name) or {}
     repo = info.get("path")
@@ -109,7 +109,7 @@ def assess(row: dict, repos: dict, trees: Trees, head_override: str | None = Non
         return out
     branch = info.get("branch") or "HEAD"
     source, fp, ref = map_for(row, repo, branch, trees)
-    head = trees.blobs(repo, head_override or row.get("head_ref") or branch)
+    head = trees.blobs(repo, row.get("head_ref") or branch)
     bucket = tf.classify(fp, head)
     cited = set(tf.cited_paths(ticket_text(row), fp.keys())) if fp else set()
     fp_cited = {p: s for p, s in fp.items() if p in cited}

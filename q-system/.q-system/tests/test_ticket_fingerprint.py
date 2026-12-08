@@ -6,6 +6,7 @@ a live Linear board, or a real checkout.
 from __future__ import annotations
 
 import importlib.util
+import os
 import subprocess
 from pathlib import Path
 
@@ -169,7 +170,7 @@ def alert(tmp_path, monkeypatch):
 def test_alert_description_carries_the_stamp(alert, repo, monkeypatch):
     mod, fake = alert
     monkeypatch.setenv("KIPI_ALERT_REPO_PATH", str(repo))
-    code, _ = mod.file_alert("[repo] crash in pkg/alpha.py line 3", now=1000.0)
+    code, _ = mod.file_alert("[repo] crash at pkg/alpha.py:3", now=1000.0)
     assert code == mod.EXIT_OK
     got = tf.parse_marker(fake.create_input["description"])
     assert got == {"pkg/alpha.py": _git(repo, "rev-parse", "HEAD:pkg/alpha.py").strip()}
@@ -179,5 +180,46 @@ def test_alert_prefers_the_capture_time_map_from_env(alert, repo, monkeypatch):
     mod, fake = alert
     monkeypatch.setenv("KIPI_ALERT_REPO_PATH", str(repo))
     monkeypatch.setenv(tf.ENV_KEY, '{"pkg/alpha.py": "' + "e" * 40 + '"}')
+    mod.take_handoff("[repo] crash in pkg/alpha.py line 3")
     mod.file_alert("[repo] crash in pkg/alpha.py line 3", now=1000.0)
     assert tf.parse_marker(fake.create_input["description"]) == {"pkg/alpha.py": "e" * 40}
+
+
+def test_handoff_map_never_reaches_a_drained_alert(alert, repo, monkeypatch):
+    # PR #1038 review round 1, major: the env map was re-read for every ticket
+    # the same process created while draining the offline queue.
+    mod, fake = alert
+    monkeypatch.setenv("KIPI_ALERT_REPO_PATH", str(repo))
+    monkeypatch.setenv(tf.ENV_KEY, '{"pkg/alpha.py": "' + "e" * 40 + '"}')
+    mod.take_handoff("spillover sp-1 (major) from X: pkg/alpha.py:1 is wrong")
+    assert tf.ENV_KEY not in os.environ          # consumed once
+    mod.file_alert("[repo] notion sync job dead, see pkg/alpha.py:9", now=1000.0)
+    assert tf.parse_marker(fake.create_input["description"]) is None
+
+
+def test_direct_alert_stamps_only_cited_files(alert, repo, monkeypatch):
+    # Review round 1, minor: a file list a detector's dedup strips is volatile.
+    mod, fake = alert
+    monkeypatch.setenv("KIPI_ALERT_REPO_PATH", str(repo))
+    mod.file_alert("[repo] auto-commit left pkg/alpha.py README.md uncommitted", now=1000.0)
+    assert tf.parse_marker(fake.create_input["description"]) is None
+
+
+def test_empty_head_is_unknown_not_gone(repo):
+    fp = tf.stamp("pkg/alpha.py", repo)
+    assert tf.classify(fp, {}) == "unknown"
+    assert tf.classify(fp, tf.tree_blobs(repo, "no-such-branch")) == "unknown"
+
+
+def test_stamp_caps_paths(repo):
+    for i in range(25):
+        (repo / "pkg" / f"m{i:02d}.py").write_text(f"{i}\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "many")
+    text = " ".join(f"pkg/m{i:02d}.py" for i in range(25))
+    assert len(tf.stamp(text, repo)) == tf.MAX_PATHS == 20
+
+
+def test_a_deleted_tracked_file_does_not_lose_the_rest(repo):
+    (repo / "pkg" / "alpha.py").unlink()            # tracked, gone from the worktree
+    assert list(tf.stamp("pkg/alpha.py README.md", repo)) == ["README.md"]

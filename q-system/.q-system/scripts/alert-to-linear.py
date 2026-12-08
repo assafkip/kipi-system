@@ -1607,30 +1607,64 @@ def _file_alert_serialized(message: str, fp: str, ln, now: float,
             _budget_refund(token)
 
 
+def _load_tf():
+    spec = importlib.util.spec_from_file_location(
+        "ticket_fingerprint",
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "ticket_fingerprint.py"))
+    tf = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tf)
+    return tf
+
+
+# The one message this process was invoked to file, and the capture-time map
+# its caller handed over with it. Set once by take_handoff() from main().
+# SCAR (PR #1038 review round 1, major): the map used to be read from
+# os.environ on every create, so each queued alert drained in the same process
+# was stamped with the first row's files, and the staleness pass ranks a marker
+# above a backfill, so that wrong map would have stood forever.
+_HANDOFF: dict | None = None
+
+
+def take_handoff(message: str) -> None:
+    """Consume KIPI_ALERT_FILE_FINGERPRINT once, bound to `message`."""
+    global _HANDOFF
+    raw = os.environ.pop("KIPI_ALERT_FILE_FINGERPRINT", None)
+    fpmap = None
+    if raw:
+        try:
+            got = json.loads(raw)
+            fpmap = got if isinstance(got, dict) else None
+        except ValueError:
+            fpmap = None
+    _HANDOFF = {"message": message, "map": fpmap}
+
+
 def _file_fingerprint_line(message: str) -> str:
     """The ticket's capture-time {path: blob_sha} as one HTML comment, or "".
 
     ASK-6650: this is the one place every filer's Linear ticket is created, so
-    the stamp lives here. A row filed through spillover-linear-check hands its
-    OWN capture-time map in the env (it may be a retry days later); a direct
-    alert is stamped now, against the repo it names or the cwd's repo.
-    Never raises: a missing stamp only means the staleness pass reads
-    "unknown" and sends the ticket to a model, which is today's behaviour.
+    the stamp lives here. Three cases:
+      - the message this process was invoked for, with a handed-over map
+        (a spillover row; it may be a retry days later): that map, as captured.
+      - any OTHER message in this process (a queued alert being drained): no
+        stamp. Its repo and its capture time are not known here; the staleness
+        pass backfills it from its filing time instead.
+      - a direct alert: only the files it cites as `path:N`. A detector whose
+        dedup strips paths lists volatile files that the condition is not about
+        (review round 1, minor); a traceback's `file:line` is what it is about.
+    Never raises: a missing stamp only means the pass reads "unknown".
     """
     try:
-        spec = importlib.util.spec_from_file_location(
-            "ticket_fingerprint",
-            os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                         "ticket_fingerprint.py"))
-        tf = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(tf)
-        fpmap = tf.stamp_from_env()
+        if _HANDOFF is not None and message != _HANDOFF["message"]:
+            return ""
+        tf = _load_tf()
+        fpmap = _HANDOFF.get("map") if _HANDOFF is not None else None
         if fpmap is None:
             root = (os.environ.get("KIPI_ALERT_REPO_PATH") or "").strip()
             if not root:
                 root = (tf._git(os.getcwd(), "rev-parse", "--show-toplevel")
                         or "").strip()
-            fpmap = tf.stamp(message, root) if root else {}
+            fpmap = tf.stamp(message, root, cited_only=True) if root else {}
         line = tf.marker(fpmap)
         return f"\n{line}" if line else ""
     except Exception:  # noqa: BLE001
@@ -1755,6 +1789,7 @@ def main(argv: list[str]) -> int:
               file=sys.stderr)
         return EXIT_REFUSED_FIXTURE
 
+    take_handoff(message)
     try:
         code, lines = file_and_drain(message)
     except Exception as exc:                       # never crash a Stop hook

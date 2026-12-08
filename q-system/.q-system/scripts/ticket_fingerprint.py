@@ -143,9 +143,11 @@ def cited_paths(text: str, tracked) -> list:
             if p in cited or any(p.endswith("/" + c) or p == c for c in cited)]
 
 
-def stamp(text: str, repo_root, extra_paths=()) -> dict:
+def stamp(text: str, repo_root, extra_paths=(), cited_only: bool = False) -> dict:
     """{path: blob_sha} of the files `text` names, hashed from the WORKING
     TREE now. Never raises; {} when nothing resolves or git is unavailable.
+    cited_only keeps only files cited as `path:N` (alert-to-linear's direct
+    alerts, whose file lists are often volatile, not the subject).
 
     The working tree, not HEAD: a finding describes the code the agent is
     looking at. When that file is uncommitted, its hash exists in no commit,
@@ -160,7 +162,11 @@ def stamp(text: str, repo_root, extra_paths=()) -> dict:
         if listing is None:
             return {}
         tracked = set(filter(None, listing.split("\0")))
-        paths = resolve_paths(" ".join([text or "", *map(str, extra_paths)]), tracked)
+        joined = " ".join([text or "", *map(str, extra_paths)])
+        paths = (cited_paths(joined, tracked) if cited_only
+                 else resolve_paths(joined, tracked))
+        # A tracked file deleted in the working tree makes `git hash-object`
+        # fail for the WHOLE call; drop it so the other paths are still stamped.
         paths = [p for p in paths if (root / p).is_file()]
         if not paths:
             return {}
@@ -173,18 +179,6 @@ def stamp(text: str, repo_root, extra_paths=()) -> dict:
         return dict(zip(paths, shas))
     except Exception:  # noqa: BLE001
         return {}
-
-
-def stamp_from_env() -> dict | None:
-    """The capture-time map handed over by spillover-linear-check, or None."""
-    raw = os.environ.get(ENV_KEY)
-    if not raw:
-        return None
-    try:
-        data = json.loads(raw)
-    except ValueError:
-        return None
-    return data if isinstance(data, dict) else None
 
 
 def marker(fp: dict) -> str:
@@ -218,6 +212,11 @@ def classify(fp: dict | None, head: dict) -> str:
     filing ref) makes the ticket "changed": we cannot vouch for it.
     """
     if not fp:
+        return "unknown"
+    # An EMPTY head is an unreadable tree (a wrong branch name, a path that is
+    # not a checkout), never a repo with no files. Without this, every ticket
+    # in that repo read "gone" (PR #1038 review round 1, major).
+    if not head:
         return "unknown"
     if all(p not in head for p in fp):
         return "gone"
