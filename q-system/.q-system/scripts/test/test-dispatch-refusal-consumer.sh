@@ -245,9 +245,12 @@ picks() {
 }
 printf '%s\n' "$(picks)" | cut -f2 | grep -qxF "$HOMEREPO" \
   || fail "control: the home repo is not in the rotation without the switch, so nothing below tests the pause"
-touch "$HOMEREPO/.kipi-no-dispatch"
+printf 'usage-pacer: weekly cap\n' > "$HOMEREPO/.kipi-no-dispatch"
+BEFORE="$(wc -l < "$DLOG" 2>/dev/null || echo 0)"
 printf '%s\n' "$(picks)" | cut -f2 | grep -qxF "$HOMEREPO" \
   && fail "the home repo stayed in the rotation with .kipi-no-dispatch present"
+tail -n +"$((BEFORE + 1))" "$DLOG" | grep -q "paused by .kipi-no-dispatch.*usage-pacer: weekly cap" \
+  || fail "the pause log line does not carry the reason written in the switch file"
 unlink "$HOMEREPO/.kipi-no-dispatch"
 printf '%s\n' "$(picks)" | cut -f2 | grep -qxF "$HOMEREPO" \
   || fail "removing the switch did not put the home repo back in the rotation"

@@ -840,7 +840,7 @@ pick_list() {
       # the file. Same file, same meaning as repo-preflight.sh check kill-switch;
       # no refusal_note, a switch is a decision and not a fault to page on.
       if [ -f "$path/.kipi-no-dispatch" ]; then
-        say "home repo $name ($path) is paused by .kipi-no-dispatch; not entering it"
+        say "home repo $name ($path) is paused by .kipi-no-dispatch; not entering it -- $(head -c 200 "$path/.kipi-no-dispatch" 2>/dev/null | tr '\n' ' ')"
         continue
       fi
       printf '%s\t%s\n' "$name" "$path"
