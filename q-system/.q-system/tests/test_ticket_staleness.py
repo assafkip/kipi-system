@@ -204,3 +204,21 @@ def test_triage_line_at_exactly_five_paths_has_no_more(world):
     five = {f"gone/f{i}.py": "0" * 40 for i in range(5)}
     line = triage.file_check(_issue(world, ts.tf.marker(five)), rows)
     assert line.count("gone/f") == 5 and "more" not in line
+
+
+def test_triage_changed_line_names_only_moved_files(world):
+    # PR #1053 review: 13 of 51 real "changed" tickets listed byte-identical
+    # files after "changed since it was filed".
+    rows = [{"name": "P", "path": str(world["repo"])}]
+    fp = {p: _git(world["repo"], "rev-parse", f"{world['filed_ref']}:{p}")
+          for p in ("src/keep.py", "src/edit.py")}
+    line = triage.file_check(_issue(world, "see src/keep.py and src/edit.py\n" + ts.tf.marker(fp)), rows)
+    assert "changed since" in line and "src/edit.py" in line and "src/keep.py" not in line
+
+
+def test_triage_reads_only_the_text_the_model_sees(world):
+    # PR #1053 review: a path past the prompt's 4000-char cut must not reach
+    # the fact line, or it names a file the model was never shown.
+    rows = [{"name": "P", "path": str(world["repo"])}]
+    assert triage.file_check(_issue(world, "x" * 4100 + " bug at src/keep.py:1"), rows) == ""
+    assert "src/keep.py" in triage.file_check(_issue(world, "bug at src/keep.py:1 " + "x" * 4100), rows)

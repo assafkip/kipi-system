@@ -10,7 +10,7 @@ Here the "result" is a ticket. A finding that names files carries
 {path: blob_sha} from the moment it was captured. Later, a $0 pass compares
 those hashes to HEAD:
 
-  gone       every named file is absent at HEAD   -> the finding is obsolete
+  gone       every named file is absent at HEAD   -> may be obsolete (3/5)
   unchanged  every named file has the same blob    -> still as filed, no judge
   changed    anything else                         -> only these go to a model
   unknown    the ticket names no file we can hash  -> a model, as today

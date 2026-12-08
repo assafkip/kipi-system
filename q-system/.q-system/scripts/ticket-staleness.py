@@ -26,8 +26,11 @@ bucket_cited, action, paths. A summary line goes to stdout.
 bucket x verdict table, so this instrument can be checked against a labelled
 set with the same trees the judge read (a verdict's head_ref is used as head).
 
-Consumer: the open-ticket triage reads --out and drops the "is it fixed?"
-check for action=not-fixed; everything else is judged as before.
+Consumer: linear-alert-triage.py calls assess() for each ticket it judges and
+puts the bucket into the model's prompt as one computed fact line. Nothing
+reads --out or the action field to block or close anything: --out is the
+measurement batch (the 3,158-ticket pass), and action is advice the batch
+reports. A bucket never closes or keeps a ticket on its own.
 """
 from __future__ import annotations
 
@@ -105,7 +108,7 @@ def assess(row: dict, repos: dict, trees: Trees) -> dict:
     out = {"id": row.get("id"), "repo": name}
     if not repo or not Path(repo).exists():
         out.update(source="none", bucket="unknown", bucket_cited="unknown",
-                   bucket_mentioned="unknown", action=tf.ACTIONS["unknown"], paths={}, note="repo not found")
+                   bucket_mentioned="unknown", moved=[], action=tf.ACTIONS["unknown"], paths={}, note="repo not found")
         return out
     branch = info.get("branch") or "HEAD"
     source, fp, ref = map_for(row, repo, branch, trees)
@@ -119,6 +122,10 @@ def assess(row: dict, repos: dict, trees: Trees) -> dict:
     out.update(source=source, bucket=bucket,
                bucket_cited=tf.classify(fp_cited, head),
                bucket_mentioned=tf.classify(fp_mentioned, head),
+               # The files whose blob differs at HEAD (or is gone): a "changed"
+               # line names only these (PR #1053 review: 13 of 51 real changed
+               # tickets listed byte-identical files after "changed").
+               moved=sorted(p for p, s in fp.items() if head.get(p) != s),
                action=tf.ACTIONS[bucket], paths=fp, cited=sorted(fp_cited),
                **({"filing_ref": ref} if ref else {}))
     return out

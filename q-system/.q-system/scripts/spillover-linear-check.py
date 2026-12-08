@@ -400,7 +400,10 @@ def _file_ticket(rec: dict, repo_root) -> dict:
     # ASK-6650: the row's CAPTURE-time file hashes, never a re-hash here. This
     # path also retries failed filings days later; stamping then would record
     # the later code, and a finding fixed in between would read "unchanged".
-    # A row with no map hands nothing over, so alert-to-linear stamps it now.
+    # A row with NO map (written before ASK-6650) hands nothing over, so
+    # alert-to-linear stamps it now. An EMPTY map {} is a capture that found no
+    # file; it is handed over as is, because a stamp now could name a file
+    # written after the finding (PR #1053 review: the comment said otherwise).
     if isinstance(rec.get("fingerprint"), dict):
         env["KIPI_ALERT_FILE_FINGERPRINT"] = json.dumps(rec["fingerprint"])
     else:

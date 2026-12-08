@@ -881,9 +881,9 @@ def prompt_description(issue: dict) -> str:
 
 # ASK-6650. The $0 file check: the git blob hash of each file the ticket names,
 # at filing, against the repo's HEAD now (idea from google/abfs ReadPatch
-# verification). Measured 2026-12-08 on 542 Opus-judged tickets: "unchanged"
-# meant "not fixed" 90/96 times but "worth doing" only 70/96, and "gone" meant
-# obsolete 3/5. So the check is a FACT for the model, never a close or a promote
+# verification). Measured 2026-12-08 on 597 Opus-labelled tickets
+# (~/.local/state/kipi/tmp/fingerprint-pass.md): "unchanged" meant "not fixed"
+# 89/95 times but "worth doing" only 69/95, and "gone" meant obsolete 3/5. So the check is a FACT for the model, never a close or a promote
 # on its own. It sits OUTSIDE the alert block: it is computed here, not text a
 # filer wrote.
 _FILE_CHECK_TEXT = {
@@ -927,7 +927,9 @@ def file_check(issue: dict, rows: list | None = None) -> str:
             return ""
         got = stale.assess({"id": issue.get("identifier"), "repo": "r",
                             "title": issue.get("title"),
-                            "description": issue.get("description"),
+                            # The text the model is shown, so the line never
+                            # names a file past its 4000-char cut (PR #1053).
+                            "description": prompt_description(issue),
                             "filed": issue.get("createdAt")},
                            {"r": {"path": path, "branch": "HEAD"}}, stale.Trees())
         # A ticket that cites a file as path:N is ABOUT that file; files it only
@@ -949,6 +951,9 @@ def file_check(issue: dict, rows: list | None = None) -> str:
         text = _FILE_CHECK_TEXT.get(bucket)
         if not text:
             return ""
+        if bucket == "changed":
+            moved = set(got.get("moved") or ())
+            paths = [p for p in paths if p in moved]
         # Whole paths only: a cut path names a file that does not exist.
         shown = ", ".join(paths[:5]) + (f" and {len(paths) - 5} more" if len(paths) > 5 else "")
         return "\n" + text.format(paths=shown, scope=scope, rest=rest) + "\n"
