@@ -68,6 +68,9 @@ Dry by default: says what it would clear and mutates nothing.
 """
 from __future__ import annotations
 
+import os as _kr_os, sys as _kr_sys
+_kr_sys.path.insert(0, _kr_os.path.dirname(_kr_os.path.abspath(__file__)))
+import kipi_registry  # ASK-2860
 import argparse
 import ast
 import fcntl
@@ -203,7 +206,7 @@ def dispatch_projects() -> list:
     home = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".."))
     rows, out = [], []
     try:
-        with open(os.path.join(home, "instance-registry.json"), encoding="utf-8") as fh:
+        with open(kipi_registry.resolve(home) or os.path.join(home, "instance-registry.json"), encoding="utf-8") as fh:
             reg = json.load(fh)
         out.append((reg.get("skeleton") or {}).get("linear_project") or "")
         rows += reg.get("instances") or []

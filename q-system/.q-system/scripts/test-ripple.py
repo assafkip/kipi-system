@@ -60,7 +60,8 @@ def test_graph_valid():
 # refs under instance-owned prefixes, LOUDLY.
 INSTANCE_OWNED_PREFIXES = ("canonical/", "my-project/", "memory/", "output/")
 REPO_ROOT = os.path.normpath(os.path.join(QROOT, ".."))
-IS_SKELETON = os.path.isfile(os.path.join(REPO_ROOT, "instance-registry.json"))
+IS_SKELETON = (os.path.isfile(os.path.join(REPO_ROOT, "instance-registry.json"))
+               or os.path.isfile(os.path.join(REPO_ROOT, "instance-registry.example.json")))
 
 
 def _kept_out_of_repo(ref):

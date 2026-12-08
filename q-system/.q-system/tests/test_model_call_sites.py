@@ -53,9 +53,19 @@ def spec() -> dict:
     return json.loads(SPEC_PATH.read_text())
 
 
+def _fleet_registry() -> dict:
+    """The live registry, or an empty fleet where none exists (CI, a worktree on
+    another machine). It is not tracked any more (ASK-2860), so a bare root read
+    raised at import and took the whole suite with it (0 of 3182 collected)."""
+    sys.path.insert(0, str(ROOT / "q-system" / ".q-system" / "scripts"))
+    import kipi_registry
+    p = kipi_registry.resolve(ROOT)
+    return json.loads(Path(p).read_text()) if p else {"instances": []}
+
+
 def registered() -> list[tuple[str, Path]]:
     """(name, path) for every registry instance that is checked out here."""
-    reg = json.loads((ROOT / "instance-registry.json").read_text())
+    reg = _fleet_registry()
     out = []
     for it in reg.get("instances", []):
         p = Path(it["path"])
@@ -115,7 +125,9 @@ def test_each_registered_instance_has_no_unlisted_model_call(name, path):
 
 
 def test_every_instance_section_keys_a_registered_instance():
-    reg_keys = {key(it["name"]) for it in json.loads((ROOT / "instance-registry.json").read_text())["instances"]}
+    reg_keys = {key(it["name"]) for it in _fleet_registry()["instances"]}
+    if not reg_keys:
+        pytest.skip("no live fleet registry on this machine (CI): nothing to compare")
     assert set(spec()["instances"]) <= reg_keys, "a section for an instance the registry does not know"
 
 

@@ -51,7 +51,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # both at one fixture with one variable.
 REPO="${KIPI_REPO:-$(cd "$SCRIPT_DIR/../../.." && pwd)}"
 DISPATCH="$REPO/kipi-dispatch.sh"
-REGISTRY="${KIPI_DISPATCH_REGISTRY:-$REPO/instance-registry.json}"
+REGISTRY="${KIPI_DISPATCH_REGISTRY:-$(python3 "$REPO/q-system/.q-system/scripts/kipi_registry.py" "$REPO" 2>/dev/null || echo "$REPO/instance-registry.json")}"
 STATE_DIR="${KIPI_STATE_DIR:-$HOME/.config/kipi}"
 REVIEWS_DIR="$STATE_DIR/pr-reviews"
 # HOME is the seam, not a KIPI_* knob: a variable here would be a documented

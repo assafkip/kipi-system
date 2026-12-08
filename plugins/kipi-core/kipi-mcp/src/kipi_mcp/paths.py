@@ -373,9 +373,11 @@ class KipiPaths:
           2. {base}/instance-registry.json when it really exists.
           3. walk UP from repo_dir. The plugin runs from the marketplace clone
              (CLAUDE_PLUGIN_ROOT -> .../marketplaces/kipi/plugins/kipi-core) and that
-             clone is a checkout of this repo, which TRACKS instance-registry.json at
-             its root. Verified present. This is also the dev-checkout answer, so one
-             rule covers both without hardcoding a path.
+             clone is a checkout of this repo. Since ASK-2860 the live registry is NOT
+             tracked there; the clone carries only instance-registry.example.json
+             (the skeleton marker), so this step finds a registry only in a
+             checkout that holds an untracked live copy or symlink. Step 5 covers
+             the clone.
           4. $KIPI_FLEET_ROOT (default ~/projects), the convention
              verify-alert-wiring.sh:16 already uses.
         """
@@ -404,8 +406,10 @@ class KipiPaths:
         # ASK-2860: the live registry moved out of git to ~/.config/kipi. This is a
         # packaged server and cannot import the scripts resolver, so it mirrors
         # step 3 of q-system/.q-system/scripts/kipi_registry.py.
+        # Gated like the resolver: only when a skeleton marker sits above repo_dir.
         cand = Path.home() / ".config" / "kipi" / "instance-registry.json"
-        if cand.is_file():
+        if cand.is_file() and any(
+                (d / "instance-registry.example.json").is_file() for d in (repo, *repo.parents)):
             return cand
 
         # Nothing found: return the documented default so the refusal names a

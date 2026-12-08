@@ -203,7 +203,13 @@ def test_plist_template_runs_it_monday_0645_with_the_trigger_marker():
 
 def test_hubs_file_names_registered_instances_only():
     hubs = json.loads(HUBS.read_text())["hubs"]
-    registry = json.loads((HERE.parent.parent.parent / "instance-registry.json").read_text())
+    sys.path.insert(0, str(HERE.parent / "scripts"))
+    import kipi_registry
+    reg_path = kipi_registry.resolve(HERE.parent.parent.parent)
+    if not reg_path:
+        import pytest
+        pytest.skip("no live fleet registry on this machine (CI)")
+    registry = json.loads(open(reg_path).read())
     names = {e.get("name") for e in registry.get("instances", [])}
     assert hubs and all(h in names for h in hubs), (hubs, sorted(names)[:5])
 

@@ -20,7 +20,9 @@ CONTRACT_PATH = (
     / "instance-ownership-contract.json"
 )
 UPDATER_PATH = REPO_ROOT / "kipi-update.sh"
-REGISTRY_PATH = REPO_ROOT / "instance-registry.json"
+sys.path.insert(0, str(REPO_ROOT / "q-system" / ".q-system" / "scripts"))
+import kipi_registry  # noqa: E402  ASK-2860: the live registry is not tracked
+REGISTRY_PATH = Path(kipi_registry.resolve(REPO_ROOT) or REPO_ROOT / "instance-registry.json")
 VALID_CLASSES = {"generic_managed", "preserved_state", "instance_automation"}
 VALID_KINDS = {"directory", "file", "repository", "selection"}
 VALID_PLACEHOLDERS = {"{managed_root}", "{state_root}"}
@@ -455,6 +457,8 @@ class OwnershipContractTests(unittest.TestCase):
         )
 
     def test_live_registry_variants_resolve_from_contract(self) -> None:
+        if not REGISTRY_PATH.is_file():
+            self.skipTest("no live fleet registry on this machine (CI)")
         registry = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
         known_types = {
             *self.contract["registry_contract"]["managed_types"],

@@ -20,7 +20,7 @@ set -euo pipefail
 # If a future kipi-update.sh drops one of those --exclude lines, revisit this safety.
 
 KIPI_HOME="$(cd "$(dirname "$(readlink -f "$0" 2>/dev/null || realpath "$0" 2>/dev/null || echo "$0")")" && pwd)"
-REGISTRY="${KIPI_REGISTRY:-$KIPI_HOME/instance-registry.json}"
+REGISTRY="${KIPI_REGISTRY:-$(python3 "$KIPI_HOME/q-system/.q-system/scripts/kipi_registry.py" "$KIPI_HOME" 2>/dev/null || echo "$KIPI_HOME/instance-registry.json")}"
 # A single `kipi update` writes TWO commits per instance: the q-system rsync
 # and then the .claude config + plugins sync. This matched only the first, so
 # a rollback reverted the q-system half and silently left config and plugins

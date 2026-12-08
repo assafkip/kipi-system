@@ -74,7 +74,7 @@ refuse() { echo "kipi promote: refused: $1" >&2; exit 2; }
 
 PROMOTE_HOME="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 KIPI_HOME_DIR="${KIPI_HOME:-$PROMOTE_HOME}"   # the same registry skeleton resolution used
-REGISTRY="${KIPI_PROMOTE_REGISTRY:-$KIPI_HOME_DIR/instance-registry.json}"
+REGISTRY="${KIPI_PROMOTE_REGISTRY:-$(python3 "$KIPI_HOME_DIR/q-system/.q-system/scripts/kipi_registry.py" "$KIPI_HOME_DIR" 2>/dev/null || echo "$KIPI_HOME_DIR/instance-registry.json")}"
 SCRUB_PY="$PROMOTE_HOME/q-system/.q-system/scripts/lessons_scrub.py"
 TRIPWIRE_FILE="$PROMOTE_HOME/q-system/.q-system/scripts/tripwire-terms.txt"
 RECEIPTS="$SKELETON/q-system/.q-system/promotions.receipts"
@@ -247,7 +247,7 @@ fi
 # registry beside this script.
 PROMOTE_HOME="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 KIPI_HOME_DIR="${KIPI_HOME:-$PROMOTE_HOME}"   # the same registry skeleton resolution used
-REGISTRY="${KIPI_PROMOTE_REGISTRY:-$KIPI_HOME_DIR/instance-registry.json}"
+REGISTRY="${KIPI_PROMOTE_REGISTRY:-$(python3 "$KIPI_HOME_DIR/q-system/.q-system/scripts/kipi_registry.py" "$KIPI_HOME_DIR" 2>/dev/null || echo "$KIPI_HOME_DIR/instance-registry.json")}"
 [ -f "$REGISTRY" ] || refuse "no instance registry at $REGISTRY; cannot build the scrub roster"
 SCRUB_OUT="$(python3 - "$INSTANCE_REAL/$REL" "$REGISTRY" "$INSTANCE_REAL" "$PROMOTE_HOME/q-system/.q-system/scripts/lessons_scrub.py" "$PROMOTE_HOME/q-system/.q-system/scripts/tripwire-terms.txt" <<'PYSCRUB'
 import importlib.util, os, sys

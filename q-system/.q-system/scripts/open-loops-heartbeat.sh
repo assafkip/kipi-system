@@ -15,7 +15,7 @@ set -uo pipefail
 # three levels up), so the skeleton carries no hardcoded home path. Override
 # with KIPI_REPO if the script is relocated.
 SKEL="${KIPI_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
-REGISTRY="$SKEL/instance-registry.json"
+REGISTRY="$(python3 "$SKEL/q-system/.q-system/scripts/kipi_registry.py" "$SKEL" 2>/dev/null || echo "$SKEL/instance-registry.json")"
 LOG="$SKEL/q-system/output/open-loops-heartbeat.log"
 RUNLOG="$SKEL/q-system/output/heartbeat-run-last.json"
 RUNLOG_TMP="$RUNLOG.steps.tmp"

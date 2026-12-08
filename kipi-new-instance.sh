@@ -5,7 +5,7 @@ set -euo pipefail
 # Usage: ./kipi-new-instance.sh <path> <name>
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-REGISTRY="$SCRIPT_DIR/instance-registry.json"
+REGISTRY="$(python3 "$SCRIPT_DIR/q-system/.q-system/scripts/kipi_registry.py" "$SCRIPT_DIR" 2>/dev/null || echo "$SCRIPT_DIR/instance-registry.json")"
 
 # Preflight: a fresh instance is the one nobody thinks to re-check, so a leak
 # that cannot ride `kipi update` can still ride `kipi new` and sit there.

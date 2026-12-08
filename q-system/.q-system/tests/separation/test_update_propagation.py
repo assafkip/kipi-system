@@ -18,6 +18,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -25,7 +26,9 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 VALIDATOR = REPO_ROOT / "validate-separation.py"
-REGISTRY = REPO_ROOT / "instance-registry.json"
+sys.path.insert(0, str(REPO_ROOT / "q-system" / ".q-system" / "scripts"))
+import kipi_registry  # noqa: E402  ASK-2860: the live registry is not tracked
+REGISTRY = Path(kipi_registry.resolve(REPO_ROOT) or REPO_ROOT / "instance-registry.json")
 UPDATER = REPO_ROOT / "kipi-update.sh"
 
 # Files the fixture's skeleton must carry because the updater invokes them from
@@ -193,6 +196,8 @@ def load_validator():
 
 
 def registered_layouts():
+    if not REGISTRY.is_file():
+        return set()  # no live registry here (CI): nothing to compare, ASK-2860
     registry = json.loads(REGISTRY.read_text(encoding="utf-8"))
     return {
         (instance.get("type", "subtree"), instance.get("subtree_prefix") or None)
@@ -294,6 +299,7 @@ def build_skeleton(root, env, body):
         # which is why adding it does not change what these cases assert.
         "q-system/.q-system/scripts/fleet-replica-divergence.py",
         "validate-separation.py",
+        "q-system/.q-system/scripts/kipi_registry.py",
     ):
         shutil.copy(REPO_ROOT / gate_file, skeleton / gate_file)
     # NOT the repo's committed baseline: that one is ARMED and its permits
@@ -396,6 +402,8 @@ def test_every_registered_layout_has_a_fixture():
 
 def test_no_production_instance_is_reachable_from_the_fixtures(tmp_path):
     """Containment by construction, asserted rather than assumed."""
+    if not REGISTRY.is_file():
+        pytest.skip("no live fleet registry on this machine (CI)")
     before = REGISTRY.read_bytes()
     skeleton, instances, env = build_fleet(tmp_path, INJECTED_BODY)
 

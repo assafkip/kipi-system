@@ -1,5 +1,7 @@
 """Resolver for the fleet registry (ASK-2860). Fixture trees only, never the live file."""
+import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -86,9 +88,17 @@ class Wired(Base):
         import linear_registry
         os.environ.pop("KIPI_TEST", None)
         self.live.write_text("{}")
-        # This checkout carries the tracked example and no root file, like any worktree.
-        self.assertFalse((SCRIPTS.parents[2] / kr.NAME).exists())
-        self.assertEqual(linear_registry.default_registry_path(), os.path.realpath(self.live))
+        # Fixture tree: marker only, no root file, like any worktree. Never the
+        # ambient checkout, which may legitimately hold the shared-checkout symlink.
+        fake_scripts = self.root / "q-system" / ".q-system" / "scripts"
+        fake_scripts.mkdir(parents=True)
+        (self.root / kr.EXAMPLE).write_text("{}")
+        for mod in ("linear_registry.py", "kipi_registry.py"):
+            shutil.copy(SCRIPTS / mod, fake_scripts / mod)
+        spec = importlib.util.spec_from_file_location("lr_fixture", fake_scripts / "linear_registry.py")
+        lr = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(lr)
+        self.assertEqual(lr.default_registry_path(), os.path.realpath(self.live))
 
     def test_capability_gate_reads_example_as_skeleton_marker(self):
         import importlib.util

@@ -192,7 +192,7 @@ def test_an_instance_is_not_judged(tmp_path):
     """kipi update ships this script to every instance. With no
     instance-registry.json at the top it exits 0 before reading stdin."""
     clone = _clone_of_head(tmp_path)
-    _git(clone, "rm", "-q", "instance-registry.json")
+    _git(clone, "rm", "-q", "instance-registry.example.json")
     _git(clone, "commit", "-q", "--no-verify", "-m", "be an instance")
     red = _commit(clone, PROBE, ENGINE, mode=0o755)
     run = _prepush(clone, _branch_line(red))

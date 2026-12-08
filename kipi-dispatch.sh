@@ -690,7 +690,7 @@ cursor_get() {
 # engagement repos are entered like any other repo since RULE-2026-10-30-A, which
 # superseded the 2026-08-13 refusal; they pass the same preflight checks or stay out.
 fleet_candidates() {
-  local registry="${KIPI_DISPATCH_REGISTRY:-$REPO/instance-registry.json}"
+  local registry="${KIPI_DISPATCH_REGISTRY:-$(python3 "$REPO/q-system/.q-system/scripts/kipi_registry.py" "$REPO" 2>/dev/null || echo "$REPO/instance-registry.json")}"
   printf '%s\t%s\t%s\n' "$(basename "$REPO")" "$REPO" ""
   [ -f "$registry" ] || { say "fleet: no registry at $registry, home repo only"; return 0; }
   python3 - "$registry" "$REPO" "${KIPI_DISPATCH_TARGETS:-}" <<'PY'
@@ -1319,7 +1319,7 @@ fi
 FLEET_TOTAL="$(python3 -c 'import json,sys
 try: d=json.load(open(sys.argv[1]))
 except Exception: sys.exit(0)
-print(len(d.get("instances",[])))' "${KIPI_DISPATCH_REGISTRY:-$REPO/instance-registry.json}" 2>/dev/null)"
+print(len(d.get("instances",[])))' "${KIPI_DISPATCH_REGISTRY:-$(python3 "$REPO/q-system/.q-system/scripts/kipi_registry.py" "$REPO" 2>/dev/null || echo "$REPO/instance-registry.json")}" 2>/dev/null)"
 FLEET_OPTED="$(fleet_candidates 2>/dev/null | awk -F'\t' -v h="$REPO" 'NF && $2 != h' | wc -l | tr -d ' ')"
 # NO "HELD" COUNT ANY MORE. This line was written while kipi-dispatch.sh:726 held
 # every non-home target on unfinished cross-repo gh scoping, and it counted each

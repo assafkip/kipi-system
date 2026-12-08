@@ -26,7 +26,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../../.." && pwd)"
-REGISTRY="${KIPI_REGISTRY_FILE:-$ROOT/instance-registry.json}"
+REGISTRY="${KIPI_REGISTRY_FILE:-$(python3 "$ROOT/q-system/.q-system/scripts/kipi_registry.py" "$ROOT" 2>/dev/null || echo "$ROOT/instance-registry.json")}"
 
 if [ ! -f "$REGISTRY" ]; then
   echo "install-lessons-daily: no instance-registry.json at $ROOT; this job is skeleton-only and this tree is not the skeleton" >&2

@@ -27,7 +27,7 @@ fi
 # are preserved. Everything else syncs from the skeleton.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-REGISTRY="$SCRIPT_DIR/instance-registry.json"
+REGISTRY="$(python3 "$SCRIPT_DIR/q-system/.q-system/scripts/kipi_registry.py" "$SCRIPT_DIR" 2>/dev/null || echo "$SCRIPT_DIR/instance-registry.json")"
 # KIPI_SKELETON_REMOTE lets a fork point at itself (GitHub issue #2); default is upstream
 SKELETON_REMOTE="${KIPI_SKELETON_REMOTE:-https://github.com/assafkip/kipi-system.git}"
 # With no override, the provenance proof compares this checkout with ITS OWN origin, which is
@@ -1316,7 +1316,7 @@ fi
 # fleet against a tree it was not going to copy from -- reproduced against a
 # 137-commit unmerged branch. One reader of "which tree is the source", and it is
 # the script doing the copying.
-if REPLICA_OUT="$(python3 "$REPLICA_GATE" --registry "$SCRIPT_DIR/instance-registry.json" --skeleton "$SCRIPT_DIR" "${REPLICA_SCOPE[@]+"${REPLICA_SCOPE[@]}"}" 2>&1)"; then
+if REPLICA_OUT="$(python3 "$REPLICA_GATE" --registry "$REGISTRY" --skeleton "$SCRIPT_DIR" "${REPLICA_SCOPE[@]+"${REPLICA_SCOPE[@]}"}" 2>&1)"; then
   REPLICA_RC=0
 else
   REPLICA_RC=$?

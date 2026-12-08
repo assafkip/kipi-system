@@ -752,7 +752,7 @@ def semantic_separation_violations(repo_root=SCRIPT_DIR):
 def phase_0():
     phase_header(0, "Pre-execution checks")
 
-    check("instance-registry.json exists", file_exists(REGISTRY))
+    check("fleet registry resolves (live copy, or the tracked example in a worktree/CI)", file_exists(REGISTRY))
     check("q-system/ directory exists in skeleton", dir_exists(os.path.join(SCRIPT_DIR, "q-system")))
 
     if os.getenv('CI') == 'true':
