@@ -94,7 +94,10 @@ PORT="$(tr -d '[:space:]' < "$TMP/port")"
 # the real machine. env -i also drops PYTEST_CURRENT_TEST, so the writer's
 # pytest refusal is not what is being measured here.
 mkdir -p "$TMP/home"
-run()    { env -i PATH="$PATH" HOME="$TMP/home" "$@" bash "$NOTIFY" "test message" 2>"$TMP/err"; }
+# KIPI_NOTIFY_TEST_ISOLATED: temp HOME, no inherited env, loopback or capture per case,
+# so the shim's test-ancestor guard (ASK-743) stands down and the exit codes under
+# test are the writer's.
+run()    { env -i PATH="$PATH" HOME="$TMP/home" KIPI_NOTIFY_TEST_ISOLATED=1 "$@" bash "$NOTIFY" "test message" 2>"$TMP/err"; }
 
 # write() drives alert-to-linear.py DIRECTLY, deliberately bypassing the shim's
 # loopback refusal so the filing path can be exercised at all. That bypass is
