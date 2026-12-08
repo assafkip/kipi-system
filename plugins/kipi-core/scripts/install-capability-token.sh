@@ -18,11 +18,10 @@ SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
 BIN_DIR="$HOME/.claude/bin"
 HOOK="$HOME/.claude/hooks/destructive-op-deny.sh"
 APPROVALS="$HOME/.claude/approvals"
-# Idempotency is keyed on the actual functional integration line, not a comment
-# marker (a stale/spoofed comment must not make us skip a real patch).
-# Keyed on the scope-aware line (ASK-4346): the old `check "$COMMAND"` form hashed
-# an empty string for every MCP call, so a hook still carrying it is upgraded.
-INTEG_SIG='"$_ct" check "$_scope"'
+# Idempotency is keyed on the whole scope-aware `if ...; then` code line (see
+# has_integ below), not a comment marker: a stale or spoofed comment must not make
+# us skip a real patch, and the old `check "$COMMAND"` form hashed an empty string
+# for every MCP call (ASK-4346), so a hook still carrying it is upgraded.
 
 die() { echo "install: $1" >&2; exit 1; }
 
@@ -64,6 +63,16 @@ if has_integ "$HOOK"; then
   echo "install: hook already integrated (idempotent no-op)"
   exit 0
 fi
+
+# The template reads $INPUT and $TOOL_NAME. `bash -n` cannot see an unset
+# variable, so a hook that never assigns them would install "successfully" and
+# then hash every MCP call over an empty scope: the hole this installer closes.
+for _v in INPUT TOOL_NAME; do
+  grep -qE "^[[:space:]]*$_v=" "$HOOK" \
+    || die "hook never assigns \$$_v, which the integrated emit_deny reads; refusing to patch (hook left unchanged)"
+done
+# A rewrite of the enforcement hook keeps the previous bytes beside it.
+cp -p "$HOOK" "$HOOK.pre-capability.bak" || die "cannot back up the hook before rewriting it"
 
 tmp="$HOOK.capabilitytmp.$$"
 python3 - "$HOOK" "$tmp" <<'PY'

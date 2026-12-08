@@ -30,10 +30,13 @@ bad() { printf 'FAIL - %s\n' "$1"; fail=1; }
 _sum() { shasum -a 256 < "$1" | awk '{print $1}'; }
 
 SRC_DIR="$SCRIPTS" bash "$SCRIPTS/install-capability-token.sh" >/dev/null 2>&1 || bad "install failed"
-h1="$(_sum "$HOOK")"
+# A marker INSIDE emit_deny: with the idempotency guard deleted the installer
+# rewrites emit_deny from its template and the marker is lost. Comparing the hook
+# only to itself stayed green with the guard gone.
+sed -i.orig 's/^  local reason="\$1"$/  local reason="$1"  # NOOP-MARKER/' "$HOOK"
+grep -q 'NOOP-MARKER' "$HOOK" || bad "control: marker not planted"
 SRC_DIR="$SCRIPTS" bash "$SCRIPTS/install-capability-token.sh" >/dev/null 2>&1
-h2="$(_sum "$HOOK")"
-[ "$h1" = "$h2" ] && ok "second install is a no-op" || bad "second install changed the hook"
+grep -q 'NOOP-MARKER' "$HOOK" && ok "second install is a no-op" || bad "second install rewrote the hook"
 
 grant_hash() {
   printf '{"tool_name":"mcp__supabase__%s","tool_input":{"id":"x"},"cwd":"/tmp/x"}' "$1" \
@@ -78,5 +81,17 @@ bash "$HOME/.claude/bin/kipi-approve" "$H" >/dev/null 2>&1
 [ "$(decide delete_project)" = '"permissionDecision":"deny"' ] && ok "grant for one MCP op does not allow another" || bad "grant leaked to a different MCP op"
 [ -z "$(decide delete_branch)" ] && ok "grant allows its own MCP op" || bad "grant not consumable for its own MCP op"
 [ "$(decide delete_branch)" = '"permissionDecision":"deny"' ] && ok "grant is single use" || bad "grant reusable"
+
+# Refusal: a hook that never assigns INPUT is not patched, and not changed.
+grep -v '^INPUT=' "$SRC_HOOK" | sed -e 's/check "\$_scope"/check "$COMMAND"/' -e 's/hash "\$_scope"/hash "$COMMAND"/' > "$HOOK"
+before="$(_sum "$HOOK")"
+if SRC_DIR="$SCRIPTS" bash "$SCRIPTS/install-capability-token.sh" >/dev/null 2>&1; then bad "hook without INPUT was patched"; else ok "hook without INPUT is refused"; fi
+[ "$before" = "$(_sum "$HOOK")" ] && ok "refused hook left unchanged" || bad "refusal still changed the hook"
+
+# Backup: an upgrade keeps the previous bytes.
+sed -e 's/check "\$_scope"/check "$COMMAND"/' -e 's/hash "\$_scope"/hash "$COMMAND"/' "$SRC_HOOK" > "$HOOK"
+before="$(_sum "$HOOK")"
+SRC_DIR="$SCRIPTS" bash "$SCRIPTS/install-capability-token.sh" >/dev/null 2>&1
+[ -f "$HOOK.pre-capability.bak" ] && [ "$before" = "$(_sum "$HOOK.pre-capability.bak")" ] && ok "upgrade kept a byte-exact backup" || bad "no backup of the pre-upgrade hook"
 
 exit "$fail"
