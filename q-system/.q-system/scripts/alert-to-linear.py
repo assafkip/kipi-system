@@ -713,7 +713,13 @@ def _linear_project_of(entry: dict) -> str:
     live board 2026-08-15: of the 81 unset alert tickets, only 33 carried a
     `[label]` prefix that is an exact project name.
     """
-    return (entry.get("linear_project") or entry.get("name") or "").strip()
+    # ASK-458: delegate, never retype. Loaded by path beside this file, lazily,
+    # so a load failure surfaces inside file_and_drain's handler as NOT filed.
+    spec = importlib.util.spec_from_file_location(
+        "linear_registry", os.path.join(os.path.dirname(os.path.abspath(__file__)), "linear_registry.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.linear_project(entry)
 
 
 def project_candidates(message: str) -> list[str]:

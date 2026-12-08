@@ -97,6 +97,11 @@ EXIT_PARTIAL = 2
 EXIT_INFRA = 9
 
 HERE = pathlib.Path(__file__).resolve().parent
+# ASK-458: the board name of a registry row has ONE derivation,
+# linear_registry.linear_project. A copy here read only `linear_project` for the
+# skeleton, whose live row carries `name` only, so the home project came out "".
+sys.path.insert(0, str(HERE))
+import linear_registry  # noqa: E402  (after sys.path, by design)
 BLOCK_LABEL = "blocked:capability"
 
 # The marker linear-worker.sh writes into the park comment. Non-greedy so a
@@ -205,7 +210,7 @@ def dispatch_projects() -> list:
     try:
         with open(os.path.join(home, "instance-registry.json"), encoding="utf-8") as fh:
             reg = json.load(fh)
-        out.append((reg.get("skeleton") or {}).get("linear_project") or "")
+        out.append(linear_registry.linear_project(reg.get("skeleton") or {}))
         rows += reg.get("instances") or []
     except (OSError, ValueError):
         pass
@@ -214,7 +219,7 @@ def dispatch_projects() -> list:
             rows += json.load(fh).get("instances") or []
     except (OSError, ValueError):
         pass
-    out += [r.get("linear_project") or r.get("name") or "" for r in rows
+    out += [linear_registry.linear_project(r) for r in rows
             if (r.get("dispatch") or {}).get("enabled") is True]
     seen = []
     for p in out:

@@ -93,6 +93,11 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 HOME = Path.home()
+# ASK-458: the board name of a registry row has ONE derivation,
+# linear_registry.linear_project. A copy here read only `linear_project` for the
+# skeleton, whose live row carries `name` only, so the home project came out "".
+sys.path.insert(0, str(HERE))
+import linear_registry  # noqa: E402  (after sys.path, by design)
 
 MAX_ATTEMPTS = 3                      # linear-worker.sh MAX_ATTEMPTS
 RUNG_NAMES = {1: "rca", 2: "runner", 3: "rescope"}
@@ -195,7 +200,7 @@ def targets() -> list:
     try:
         reg = json.loads(reg_path.read_text())
         sk = reg.get("skeleton") or {}
-        out.append({"slug": slug_of(sk.get("remote", "")), "project": sk.get("linear_project", ""),
+        out.append({"slug": slug_of(sk.get("remote", "")), "project": linear_registry.linear_project(sk),
                     "path": str(HERE.parent.parent.parent)})
         rows += reg.get("instances") or []
     except (OSError, ValueError):
@@ -208,7 +213,7 @@ def targets() -> list:
         d = r.get("dispatch") or {}
         if d.get("enabled") is True:
             out.append({"slug": slug_of(d.get("expected_remote", "")),
-                        "project": r.get("linear_project") or r.get("name", ""), "path": r.get("path", "")})
+                        "project": linear_registry.linear_project(r), "path": r.get("path", "")})
     final = []
     for t in out:
         if t["slug"] and t["slug"] not in seen:
