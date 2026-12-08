@@ -881,14 +881,23 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
       # `launchctl start "com.kipi.lessons-"daily` is the same word.
       _lclean="${_lstage//[\"\']/}"
       read -ra _lw <<<"$_lclean"
-      _lverb=""; _lseen=0; _largs=()
+      _lverb=""; _lseen=0; _largs=(); _lskip=0; _lwrapped=0
       for _lt in ${_lw[@]+"${_lw[@]}"}; do
         if [ "$_lseen" = "0" ]; then
           case "${_lt##*/}" in launchctl) _lseen=1 ;; esac
           continue
         fi
+        # ASK-3669: `launchctl asuser <uid> launchctl kickstart ...` (and bsexec <pid>)
+        # run the NEXT command, so the first word after launchctl is a wrapper, not
+        # the verb. Reading it as the verb let the wrapped start/kickstart walk past
+        # this gate. Skip the wrapper, its one id token, and an inner `launchctl`.
+        if [ "$_lskip" -gt 0 ]; then _lskip=$((_lskip-1)); continue; fi
         if [ -z "$_lverb" ]; then
           case "$_lt" in -*) continue ;; esac
+          if [ "$_lwrapped" = "1" ]; then
+            case "${_lt##*/}" in launchctl) continue ;; esac
+          fi
+          case "$_lt" in asuser|bsexec) _lskip=1; _lwrapped=1; continue ;; esac
           _lverb="$_lt"; continue
         fi
         _largs+=("$_lt")

@@ -91,6 +91,9 @@ def decide(world, command, hook=None):
     "/bin/launchctl start com.kipi.fleet-sync",
     "launchctl start com.kipi.py-fleet",
     "launchctl start com.kipi.inline",
+    "launchctl asuser 501 launchctl kickstart gui/501/com.kipi.fleet-sync",
+    "launchctl asuser 501 kickstart -k gui/501/com.kipi.fleet-sync",
+    "launchctl bsexec 1 /bin/launchctl start com.kipi.fleet-sync",
 ])
 def test_starting_a_fleet_sync_job_is_denied_with_the_approval_hash_flow(world, command):
     decision, reason = decide(world, command)
@@ -106,6 +109,9 @@ def test_starting_a_fleet_sync_job_is_denied_with_the_approval_hash_flow(world, 
     "launchctl stop com.kipi.fleet-sync",
     "launchctl unload ~/Library/LaunchAgents/com.kipi.fleet-sync.plist",
     "launchctl bootout gui/501/com.kipi.fleet-sync",
+    "launchctl asuser 501 launchctl bootout gui/501/com.kipi.fleet-sync",
+    "launchctl asuser 501 bootout gui/501/com.kipi.fleet-sync",
+    "launchctl asuser 501 launchctl start com.kipi.plain",
     "launchctl start com.kipi.plain",
     "launchctl start com.kipi.mention-only",
     "launchctl start com.apple.something",
@@ -192,3 +198,22 @@ def test_the_installer_accepts_this_hook_over_the_one_it_replaces(world):
                            "--home", str(home), "--dry-run"], capture_output=True, text=True)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "WOULD INSTALL" in proc.stdout
+
+
+@pytest.mark.parametrize("mutation,why", [
+    ("asuser|bsexec) _lskip=1; _lwrapped=1; continue ;; esac", "NOPE) _lskip=1; _lwrapped=1; continue ;; esac"),
+    ('asuser|bsexec) _lskip=1;', 'asuser|bsexec) _lskip=0;'),
+])
+def test_wrapper_verb_mutants_are_caught(world, mutation, why):
+    """ASK-3669 negative self-test: dropping the wrapper skip, or treating a bare
+    inner word as wrapped, must break a deny or an allow case."""
+    src = HOOK.read_text(encoding="utf-8")
+    assert src.count(mutation) == 1, mutation
+    mutant = world["tmp"] / "mutant2.sh"
+    mutant.write_text(src.replace(mutation, why), encoding="utf-8")
+    mutant.chmod(0o755)
+    got = [
+        decide(world, "launchctl asuser 501 launchctl kickstart gui/501/com.kipi.fleet-sync", hook=mutant)[0],
+        decide(world, "launchctl start com.kipi.fleet-sync", hook=mutant)[0],
+    ]
+    assert got != ["deny", "deny"], "mutant %r still denies both: the test cannot see this line" % why
