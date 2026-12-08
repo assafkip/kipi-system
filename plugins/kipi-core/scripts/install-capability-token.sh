@@ -20,7 +20,9 @@ HOOK="$HOME/.claude/hooks/destructive-op-deny.sh"
 APPROVALS="$HOME/.claude/approvals"
 # Idempotency is keyed on the actual functional integration line, not a comment
 # marker (a stale/spoofed comment must not make us skip a real patch).
-INTEG_SIG='"$_ct" check "$COMMAND"'
+# Keyed on the scope-aware line (ASK-4346): the old `check "$COMMAND"` form hashed
+# an empty string for every MCP call, so a hook still carrying it is upgraded.
+INTEG_SIG='"$_ct" check "$_scope"'
 
 die() { echo "install: $1" >&2; exit 1; }
 
@@ -75,12 +77,21 @@ new_func = r'''emit_deny() {
   # once. Fail closed: a missing or failing token script denies.
   local reason="$1"
   local _ct="$HOME/.claude/bin/capability-token.sh"
-  if [ -x "$_ct" ] && "$_ct" check "$COMMAND" "$CWD"; then
+  # Scope = whole invocation. MCP payloads carry no .tool_input.command, so
+  # $COMMAND alone is empty and one grant would cover every MCP denial
+  # (ASK-1144, ASK-4346). jq -cS sorts keys so the hash is order-stable.
+  local _scope
+  if [ "$TOOL_NAME" = "Bash" ]; then
+    _scope="$COMMAND"
+  else
+    _scope="$TOOL_NAME $(printf '%s' "$INPUT" | jq -cS '.tool_input // {}' 2>/dev/null || echo '{}')"
+  fi
+  if [ -x "$_ct" ] && "$_ct" check "$_scope" "$CWD"; then
     log_decision "allow" "capability token consumed"
     exit 0
   fi
   local _hash=""
-  [ -x "$_ct" ] && _hash="$("$_ct" hash "$COMMAND" "$CWD" 2>/dev/null || true)"
+  [ -x "$_ct" ] && _hash="$("$_ct" hash "$_scope" "$CWD" 2>/dev/null || true)"
   log_decision "deny" "$reason"
   jq -nc --arg reason "$reason" --arg hash "$_hash" '{
     hookSpecificOutput: {
