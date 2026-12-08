@@ -384,7 +384,12 @@ ok "an empty delta: refused, no model call, no status"
 # one round a cache could save: an identical tree that bought a whole Opus read.
 # The record is set explicitly so this case does not lean on the ones above.
 cp "$REC" "$WORK/rec.6652.bak"
-KEY="$( { printf 'base=main\n'; cat "$AGENT" "$(dirname "$AGENT")/review-lean-lib.sh" 2>/dev/null; } | shasum -a 256 | cut -d' ' -f1)"
+# The key covers the reviewer and every lib it sources (round-1 review: a
+# verdict-floor change in pr-verdict-lib.sh is a changed reviewer too).
+D="$(dirname "$AGENT")"
+key_for() { { printf 'base=%s\n' "$1"; cat "$AGENT" "$D/pr-verdict-lib.sh" "$D/repo-slug-lib.sh" \
+  "$D/env-failure-lib.sh" "$D/reviewer-token-lib.sh" "$D/review-lean-lib.sh" 2>/dev/null; } | shasum -a 256 | cut -d' ' -f1; }
+KEY="$(key_for main)"
 [ "$(rec_field review_key)" = "$KEY" ] || fail "a real review round did not write the review key on its record (got '$(rec_field review_key)')"
 set_rec_field head_sha "\"$SHA2\""; set_rec_field verdict '"APPROVE"'; set_rec_field usable true
 set_rec_field degraded false; set_rec_field review_key "\"$KEY\""
@@ -399,10 +404,54 @@ $(cat "$GH_LOG")"
 grep "statuses/$EMPTY" "$GH_LOG" | grep -q "same tree as ${SHA2:0:8}" || fail "the reused status does not say whose review it is:
 $(grep statuses "$GH_LOG")"
 [ "$(n_md)" = "$md_before" ] || fail "the same-tree reuse wrote a review file, so it spent a round"
-[ "$(cksum < "$REC")" = "$rec_before" ] || fail "the same-tree reuse rewrote the verdict record"
-ok "same tree, new sha, default path: the recorded APPROVE reused and labelled, no model call, no round"
+# Round-1 review: the record must now name the new head, or rework_gate reads
+# "unreviewed code at the head" on every reused head. Verdict and key stay.
+[ "$(rec_field head_sha)" = "$EMPTY" ] || fail "the same-tree reuse left the record on the old head ($(rec_field head_sha)); rework_gate returns 40"
+[ "$(rec_field same_tree_as)" = "$SHA2" ] || fail "the advanced record does not say which review it carries"
+[ "$(rec_field verdict)" = "APPROVE" ] && [ "$(rec_field review_key)" = "$KEY" ] || fail "advancing the record changed its verdict or key"
+ok "same tree, new sha, default path: the recorded APPROVE reused and labelled, no model call, no round, record advanced"
+
+# Round-1 review: a merge commit can keep the tree and move the base (main's
+# side dropped), so the PR diff now reverts main. A merge must read.
+cp "$WORK/rec.6652.bak" "$REC"
+set_rec_field head_sha "\"$SHA2\""; set_rec_field verdict '"APPROVE"'; set_rec_field usable true
+set_rec_field degraded false; set_rec_field review_key "\"$KEY\""
+G -C "$WORK/skel" checkout -q -b mainmove main
+G -C "$WORK/skel" commit -q --allow-empty -m "main moves"
+G -C "$WORK/skel" checkout -q "$SHA2"
+G -C "$WORK/skel" merge -q -s ours --no-edit mainmove
+MERGED="$(git -C "$WORK/skel" rev-parse HEAD)"
+[ "$(git -C "$WORK/skel" rev-parse "$MERGED^{tree}")" = "$(git -C "$WORK/skel" rev-parse "$SHA2^{tree}")" ] || fail "fixture: the -s ours merge changed the tree"
+echo "$MERGED" > "$WORK/head"; before="$(calls)"
+run_reviewer "$WORK/r4m.out"
+[ "$(calls)" -gt "$before" ] || fail "a same-tree MERGE commit reused the verdict (its base moved):
+$(tail -10 "$WORK/r4m.out")"
+ok "same tree via a merge commit: the whole PR is read"
+
+# A rebase: the same tree on a new parent chain, not a descendant of the
+# reviewed sha. Its base moved, so it must read too.
+cp "$WORK/rec.6652.bak" "$REC"
+set_rec_field head_sha "\"$SHA2\""; set_rec_field verdict '"APPROVE"'; set_rec_field usable true
+set_rec_field degraded false; set_rec_field review_key "\"$KEY\""
+REBASED="$(G -C "$WORK/skel" commit-tree "$SHA2^{tree}" -p mainmove -m "rebased onto moved main")"
+G -C "$WORK/skel" checkout -q "$REBASED"; echo "$REBASED" > "$WORK/head"; before="$(calls)"
+run_reviewer "$WORK/r4r.out"
+[ "$(calls)" -gt "$before" ] || fail "a same-tree REBASE (not a descendant) reused the verdict:
+$(tail -10 "$WORK/r4r.out")"
+ok "same tree via a rebase: the whole PR is read"
+# Back to the empty descendant: the key cases below must fail ONLY on the key.
+# (Left on the rebase, they read for the ancestry reason and a key-compare
+# mutant survived; round-2 mutant run.)
+G -C "$WORK/skel" checkout -q "$EMPTY"; echo "$EMPTY" > "$WORK/head"
+G -C "$WORK/skel" checkout -q "$EMPTY"; echo "$EMPTY" > "$WORK/head"
 
 # The negative half: a record made under another reviewer (a stale key) reads.
+# The whole record is set here: the rebase case above ran the model and wrote a
+# record on a non-descendant head, so changing only the key let this case read
+# for the ancestry reason and a key-compare mutant survived (twice).
+cp "$WORK/rec.6652.bak" "$REC"
+set_rec_field head_sha "\"$SHA2\""; set_rec_field verdict '"APPROVE"'; set_rec_field usable true
+set_rec_field degraded false
 set_rec_field review_key '"0000-a-different-reviewer"'
 before="$(calls)"
 run_reviewer "$WORK/r4u.out"
@@ -412,7 +461,7 @@ ok "same tree, stale review key: the whole PR is read"
 
 # An unknown base (gh could not say) yields no key, so nothing can match it.
 cp "$WORK/rec.6652.bak" "$REC"
-NOKEY="$( { printf 'base=\n'; cat "$AGENT" "$(dirname "$AGENT")/review-lean-lib.sh" 2>/dev/null; } | shasum -a 256 | cut -d' ' -f1)"
+NOKEY="$(key_for "")"
 set_rec_field head_sha "\"$SHA2\""; set_rec_field verdict '"APPROVE"'; set_rec_field usable true
 set_rec_field degraded false; set_rec_field review_key "\"$NOKEY\""
 : > "$WORK/no-base"; before="$(calls)"

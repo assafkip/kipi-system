@@ -1264,10 +1264,14 @@ pr_base_name() {
   [ -n "$_PR_BASE_NAME" ] || _PR_BASE_NAME="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null || true)"
   printf '%s' "$_PR_BASE_NAME"
 }
+# Every file this script sources: a change to the verdict floor or the findings
+# parser (pr-verdict-lib.sh) is a changed reviewer too (PR #1047 review, round 1).
+REVIEW_KEY_LIBS=("$SCRIPT_DIR/pr-verdict-lib.sh" "$SCRIPT_DIR/repo-slug-lib.sh"
+  "$SCRIPT_DIR/env-failure-lib.sh" "$SCRIPT_DIR/reviewer-token-lib.sh" "$SCRIPT_DIR/review-lean-lib.sh")
 review_key() {  # review_key -> sha256 hex, or nothing when the base is unknown
   local base; base="$(pr_base_name)"
   [ -n "$base" ] || return 0
-  { printf 'base=%s\n' "$base"; cat "$SCRIPT_DIR/pr-review-agent.sh" "$SCRIPT_DIR/review-lean-lib.sh" 2>/dev/null; } \
+  { printf 'base=%s\n' "$base"; cat "$SCRIPT_DIR/pr-review-agent.sh" "${REVIEW_KEY_LIBS[@]}" 2>/dev/null; } \
     | shasum -a 256 | cut -d' ' -f1
 }
 same_tree_reusable() {  # same_tree_reusable <record> <reviewed sha> <head sha>
@@ -1275,6 +1279,12 @@ same_tree_reusable() {  # same_tree_reusable <record> <reviewed sha> <head sha>
   t0="$(git -C "$REVIEW_REPO" rev-parse --verify --quiet "$2^{tree}" 2>/dev/null)" || return 1
   t1="$(git -C "$REVIEW_REPO" rev-parse --verify --quiet "$3^{tree}" 2>/dev/null)" || return 1
   [ -n "$t0" ] && [ "$t0" = "$t1" ] || return 1
+  # Same tree is not same PR diff (PR #1047 review, round 1): a rebase, or a
+  # merge of main resolved to the PR's side, keeps the tree and moves the base,
+  # so the diff against main now reverts main. Only a straight line of non-merge
+  # commits on top of the reviewed sha keeps the merge base, and so the diff.
+  git -C "$REVIEW_REPO" merge-base --is-ancestor "$2" "$3" 2>/dev/null || return 1
+  [ -z "$(git -C "$REVIEW_REPO" rev-list --merges "$2..$3" 2>/dev/null)" ] || return 1
   want="$(review_key)"; [ -n "$want" ] || return 1
   have="$(python3 -c 'import json,sys
 try: print(json.load(open(sys.argv[1])).get("review_key") or "")
@@ -1607,6 +1617,22 @@ except Exception: print("0")' "$SAME_HEAD_REC" 2>/dev/null || echo 0)"
   _same_want="$HEAD_SHA"; [ -z "$SAME_TREE_FROM" ] || _same_want="$SAME_TREE_FROM"
   [ "${_same_head:--}" = "$_same_want" ] || _same_why="its head_sha is no longer ${_same_want:0:12}"
   [ "${_same_usable:-0}" = "1" ] || _same_why="it is no longer usable"
+  # The record must name the head it now vouches for (PR #1047 review, round
+  # 1): rework_gate compares head_sha with the PR head, so a record left on the
+  # old sha read as "unreviewed code at the head" on every reused head. The
+  # verdict, the round count and the reviewer stay; same_tree_as says why.
+  if [ -z "$_same_why" ] && [ -n "$SAME_TREE_FROM" ]; then
+    python3 -c 'import json, os, sys, tempfile
+src, dst, head, frm = sys.argv[1:5]
+d = json.load(open(src))
+d["head_sha"] = head
+d["same_tree_as"] = frm
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dst) or ".", prefix=".verdict.")
+with os.fdopen(fd, "w") as f:
+    json.dump(d, f, indent=2)
+os.replace(tmp, dst)' "$SAME_HEAD_REC" "$(verdict_record_write_path "$VERDICT_DIR" "$REVIEW_SLUG" "$PR")" "$HEAD_SHA" "$SAME_TREE_FROM" \
+      || _same_why="the verdict record could not be advanced to ${HEAD_SHA:0:12}"
+  fi
   if [ -z "$_same_why" ]; then
     [ -z "$SAME_TREE_FROM" ] || echo "  delta: ${HEAD_SHA:0:12} has the same tree as the reviewed ${SAME_TREE_FROM:0:12} and the review key matches."
     echo "  delta: nothing new since the last reviewed sha ${_same_want:0:12}; reusing the recorded $_same_verdict ($(basename "$SAME_HEAD_REC"), $_same_by). No model call made. --full forces a new whole read."
