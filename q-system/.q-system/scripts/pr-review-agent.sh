@@ -2554,6 +2554,13 @@ if [ "$VERDICT" = "APPROVE WITH NITS" ] && [ -n "$ISSUE" ]; then
   MINOR_COUNT=0
   NB_MAJOR_COUNT=0
   NB_MAJOR_CAPTURED=0
+  # THE HEAD THE REVIEWER READ GOES ON THE ROW (ASK-6627, sp-81a728c5). Only when the runner that
+  # will run this call knows the flag: $SKEL is the shared checkout and is updated apart from this
+  # script, so an unknown flag would fail the capture and page. Absent flag = the old row.
+  _SHA_ARGS=()
+  if [ -n "$HEAD_SHA" ] && grep -q -- '--reviewed-sha' "$SKEL/plugins/prd-os/scripts/prd_runner.py" 2>/dev/null; then
+    _SHA_ARGS=(--reviewed-sha "$HEAD_SHA")
+  fi
   # findings_row_parts, not `IFS='|' read`: a claim may contain a literal pipe,
   # and the positional read puts its tail in $loc (pr-verdict-lib.sh row shape).
   while IFS= read -r row; do
@@ -2584,7 +2591,7 @@ if [ "$VERDICT" = "APPROVE WITH NITS" ] && [ -n "$ISSUE" ]; then
       if [ "$POST" != "1" ]; then
         echo "    WOULD CAPTURE (dry run): spillover add --severity major -- $claim ($loc)" >&2
       elif CAP_OUT="$( (cd "$SKEL" && python3 "$SKEL/plugins/prd-os/scripts/prd_runner.py" \
-            spillover add --source "$ISSUE" --severity major \
+            spillover add --source "$ISSUE" --severity major ${_SHA_ARGS[@]+"${_SHA_ARGS[@]}"} \
             --desc "PR #$PR review, nonblocking major: $claim ($loc)") 2>&1 )"; then
         NB_MAJOR_CAPTURED=$((NB_MAJOR_CAPTURED+1))
         echo "    captured: $CAP_OUT" >&2
