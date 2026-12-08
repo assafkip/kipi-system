@@ -58,6 +58,21 @@ def _clonefile():
     return fn
 
 
+def tracked_blobs(ls_tree_z):
+    """Paths of the blob and symlink entries of `ls-tree -r -z` output.
+
+    A submodule (gitlink, mode 160000) is a DIRECTORY in the source, and
+    clonefile(2) clones a directory recursively, nested .git and all. No fleet
+    repo has one today; skipping it keeps the clone bounded to tracked files.
+    """
+    out = []
+    for entry in nul_list(ls_tree_z):
+        meta, _, path = entry.partition(b"\t")
+        if meta.split()[:1] != [b"160000"]:
+            out.append(path)
+    return out
+
+
 def source_checkout(repo, tree):
     """The repo's main checkout: first entry of `git worktree list`."""
     out = git(repo, "worktree", "list", "--porcelain").decode()
@@ -112,7 +127,7 @@ def main(argv=None):
         fn = _clonefile()
         src = source_checkout(a.repo, a.tree) if fn else None
         if src:
-            base_files = nul_list(git(a.tree, "ls-tree", "-r", "-z", "--name-only", "HEAD"))
+            base_files = tracked_blobs(git(a.tree, "ls-tree", "-r", "-z", "HEAD"))
             dirty = set(nul_list(git(src, "ls-files", "-z", "-m", "-d")))
             n = clone_files(fn, src, a.tree, base_files, dirty)
             if n is not None:

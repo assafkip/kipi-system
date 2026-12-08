@@ -112,3 +112,15 @@ def test_clone_failure_falls_back_to_plain(repo, tmp_path, monkeypatch, capsys):
     assert capsys.readouterr().out.strip() == "plain"
     assert g(tree, "status", "--porcelain") == ""
     assert snapshot(tree) == snapshot(repo)
+
+
+def test_a_submodule_entry_is_never_offered_for_cloning():
+    # A gitlink is a directory in the source; clonefile would copy it whole.
+    out = (b"100644 blob aaaa\tsrc/a.py\0"
+           b"160000 commit bbbb\tvendor/sub\0"
+           b"120000 blob cccc\tlink\0")
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("worktree_clone_tb", SCRIPT)
+    wc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(wc)
+    assert wc.tracked_blobs(out) == [b"src/a.py", b"link"]
