@@ -530,6 +530,60 @@ kick_cap_ladder() {
   fi
 }
 
+# required_checks_red <sha>: print the comma-joined names of REQUIRED checks
+# that are red on exactly <sha>, or nothing. Red = a check-run concluded
+# failure/timed_out/cancelled/action_required/startup_failure, or a commit status
+# in failure/error. PENDING IS NOT RED (ASK-2215): validate often finishes after
+# the review, so holding on pending would wedge every PR. Our own context and
+# the advisory kipi/codex-approved are skipped: a failure there is a past verdict,
+# not a check on the code. Unknown is not red either: when protection or the
+# checks cannot be read this prints nothing and says why on stderr, because
+# GitHub's own required checks still hold the merge.
+required_checks_red() {
+  local sha="$1" base req runs st
+  base="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null || true)"
+  [ -n "$base" ] || base="main"
+  req="$(gh api "repos/$STATUS_REPO_PATH/branches/$base/protection/required_status_checks" 2>/dev/null || true)"
+  runs="$(gh api "repos/$STATUS_REPO_PATH/commits/$sha/check-runs?per_page=100" 2>/dev/null || true)"
+  st="$(gh api "repos/$STATUS_REPO_PATH/commits/$sha/status?per_page=100" 2>/dev/null || true)"
+  REQ_JSON="$req" RUNS_JSON="$runs" ST_JSON="$st" python3 - "$sha" "$STATUS_CONTEXT" <<'PY'
+import json, os, sys
+sha, own = sys.argv[1], sys.argv[2]
+def load(k):
+    try:
+        return json.loads(os.environ.get(k) or "")
+    except Exception:
+        return None
+req, runs, st = load("REQ_JSON"), load("RUNS_JSON"), load("ST_JSON")
+required = set()
+if isinstance(req, dict):
+    required.update(c for c in (req.get("contexts") or []) if isinstance(c, str))
+    required.update(c.get("context") for c in (req.get("checks") or [])
+                    if isinstance(c, dict) and isinstance(c.get("context"), str))
+required -= {own, "kipi/reviewer-approved", "kipi/codex-approved"}
+if not required:
+    print("  required-check read: no required checks readable for this base; approval not held on checks", file=sys.stderr)
+    raise SystemExit(0)
+RED_RUN = {"failure", "timed_out", "cancelled", "action_required", "startup_failure"}
+red = set()
+latest = {}
+for cr in (runs.get("check_runs") or []) if isinstance(runs, dict) else []:
+    if not isinstance(cr, dict) or cr.get("head_sha") not in (None, sha):
+        continue
+    n = cr.get("name")
+    if n in required and (n not in latest or (cr.get("id") or 0) > (latest[n].get("id") or 0)):
+        latest[n] = cr
+for n, cr in latest.items():
+    if cr.get("status") == "completed" and cr.get("conclusion") in RED_RUN:
+        red.add(n)
+if isinstance(st, dict) and st.get("sha") in (None, sha):
+    for s in st.get("statuses") or []:
+        if isinstance(s, dict) and s.get("context") in required and s.get("state") in ("failure", "error"):
+            red.add(s["context"])
+print(",".join(sorted(red)))
+PY
+}
+
 post_reviewer_status() {
   local sha="$1" verdict="$2" target="$3"
   # The context is the ENGINE's slot: kipi/reviewer-approved for claude,
@@ -546,6 +600,22 @@ post_reviewer_status() {
     "APPROVE"|"APPROVE WITH NITS") state="success" ;;
   esac
   desc="${verdict:-unstated: no verdict parsed from the review}"
+  # A RED REQUIRED CHECK HOLDS THE APPROVAL (ASK-2215, sp-c6f3fb5d). PR #446 and
+  # PR #468 (at a388afd6) posted success while validate was already red: the
+  # verdict came from the FINDINGS block alone and nothing read the head's checks.
+  # Here, at the one writer of the gate, so all three callers (fresh review, cap
+  # re-post, same-head re-post) are covered. The record keeps the reviewer's
+  # APPROVE: a same-head re-run after a green re-run of the check re-posts it
+  # through this function, which then finds nothing red and posts success.
+  if [ "$state" = "success" ]; then
+    local red
+    red="$(required_checks_red "$sha")"
+    if [ -n "$red" ]; then
+      state="failure"
+      desc="$verdict (blocked: $red red)"
+      echo "  approval HELD: required check(s) red on ${sha:0:12}: $red. Posting failure, not success." >&2
+    fi
+  fi
   # SAY IT IN THE SLOT ITSELF. The page fires once on the transition and is gone;
   # the status description is what a human reads on the PR weeks later. Without
   # this marker a green kipi/codex-approved is indistinguishable from a real
