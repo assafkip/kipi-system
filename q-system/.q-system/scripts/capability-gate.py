@@ -826,20 +826,21 @@ def capgate_workers():
             f"using {DEFAULT_CAPGATE_WORKERS}")
 
 
-def run_jobs(jobs, root, env, workers):
+def run_jobs(jobs, root, env, workers, envs=None):
     """Run (path, cmd, timeout, serial) jobs; return results in JOB order.
 
     run_contained is untouched: it already drains its own pipes on threads and
     owns its process group, so one call per worker is safe. A `serial: true`
     entry runs alone, after the pool has drained, for a test that cannot share
     the machine. workers == 1 takes the plain loop, so "1 means serial" is the
-    old code path and not a pool of one.
+    old code path and not a pool of one. `envs` = {job index: env} for a job
+    that runs with the read-set recorder on (ASK-6651); the rest get `env`.
     """
     results = [None] * len(jobs)
 
     def one(i):
         _path, cmd, timeout, _serial = jobs[i]
-        return run_contained(cmd, root, env, timeout)
+        return run_contained(cmd, root, (envs or {}).get(i, env), timeout)
 
     pooled = [i for i, j in enumerate(jobs) if not j[3]]
     alone = [i for i, j in enumerate(jobs) if j[3]]
@@ -860,11 +861,45 @@ def run_jobs(jobs, root, env, workers):
     return results
 
 
-def run_tests(root, manifest, mode, errors, notes, only=None):
+def load_readsets():
+    """readset_map.py (ASK-6651), or None. None records nothing and checks
+    nothing; change-size.py then cannot load the map either, so no scanner is
+    off the floor and there is nothing to check."""
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "kipi_readset_map", Path(__file__).resolve().parent / "readset_map.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def run_tests(root, manifest, mode, errors, notes, only=None, record_into=None):
+    """`record_into`: a dict, passed only by `readset_map.py refresh` (the map's
+    one writer). Every selected Python test then runs with the recorder on and
+    its new entry lands in the dict; nothing is compared."""
     skeleton_only = set(manifest.get("skeleton_only", []))
     # KIPI_TEST=1: the shell suites' "under a test" signal (pytest sets its own).
     # attempts-ledger.py refuses a live-ledger write while it is set (ASK-4052).
     env = dict(os.environ, QROOT=str(root / "q-system"), KIPI_TEST="1")
+    # THE READ-SET FRESHNESS CHECK (ASK-6651). change-size.py takes a scanner off
+    # the always-run floor when its entry in the read-set map says this PR cannot
+    # reach what it reads. That is only safe while the entry is true, so every
+    # test that HAS an entry and is selected runs with the recorder on, and a
+    # read its entry does not hold turns this gate RED with the refresh command.
+    # Why that is enough, and the growth hole it closes: readset_map.py's
+    # docstring. Skeleton only: change-size applies the map only there, and an
+    # instance's tests read the instance's own files. Never nested: a test that
+    # runs this gate inside a recorded run is already recorded by the outer one.
+    rs = None
+    readmap = {}
+    if (mode == "skeleton" or record_into is not None) and not os.environ.get("KIPI_READSET_DIR"):
+        rs = load_readsets()
+        if rs is not None and record_into is None:
+            readmap = rs.load(root)
+    rec_root = Path(tempfile.mkdtemp(prefix="kipi-readset-")) if rs is not None else None
+    envs, recorded, stale = {}, {}, {}
     ran = quarantined = skipped = not_selected = 0
     # PLAN FIRST, RUN SECOND (ASK-5808). Measured 2026-11-27: this loop was 2,562 s
     # of a 25 to 43 min `Skeleton Validation`, 266 tests one subprocess at a time
@@ -910,13 +945,48 @@ def run_tests(root, manifest, mode, errors, notes, only=None):
         else:
             cmd = ["bash", str(full)]
         timeout = entry.get("timeout_s", DEFAULT_TIMEOUT_S)
+        if rs is not None and (record_into is not None or path in readmap):
+            if runner == "bash":
+                # The recorder lives in Python; a bash runner reads unseen. An
+                # entry claiming otherwise did not come from the one writer.
+                if not (readmap.get(path) or {}).get("opaque", True):
+                    stale[path] = ["a bash-runner test cannot be recorded, so its "
+                                   "entry must be opaque or absent"]
+            else:
+                envs[len(jobs)] = rs.recorder_env(env, root, path, rec_root / str(len(jobs)))
         slots.append(("job", len(jobs)))
         jobs.append((path, cmd, timeout, entry.get("serial") is True))
 
     workers, workers_note = capgate_workers()
     if workers_note:
         notes.append(workers_note)
-    results = run_jobs(jobs, root, env, workers)
+    results = run_jobs(jobs, root, env, workers, envs)
+    for i, (path, _cmd, _timeout, _serial) in enumerate(jobs):
+        r = results[i]
+        # A failed or timed-out run read a partial set. It is red already;
+        # comparing it would only add noise to the finding that matters.
+        if i not in envs or r.timed_out or r.returncode != 0:
+            continue
+        rec = rs.read_logs(rec_root / str(i), path)
+        blob_now = rs.blob_of_path(root, path)
+        if record_into is not None:
+            record_into[path] = rs.entry_from(rec, path, blob_now)
+            continue
+        why = rs.stale(readmap.get(path), rec, path, blob_now)
+        if why:
+            stale[path] = why
+    if rec_root is not None:
+        shutil.rmtree(rec_root, ignore_errors=True)
+    if readmap:
+        notes.append(f"read sets: {len(envs)} test(s) ran with the recorder, "
+                     f"{len(stale)} entr{'y' if len(stale) == 1 else 'ies'} stale")
+    if stale:
+        detail = "\n".join(f"{p}: {'; '.join(w)}" for p, w in sorted(stale.items()))
+        errors.append(
+            f"readset-stale: {len(stale)} test(s) read something their read-set entry "
+            "does not hold, so change-size could take them off the floor on a PR that "
+            f"changes it. Refresh those entries and commit the map: {rs.refresh_command(stale)}"
+            f"\n{detail}")
 
     for kind, val in slots:
         if kind == "note":

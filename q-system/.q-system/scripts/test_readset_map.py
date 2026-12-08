@@ -1,0 +1,179 @@
+"""Read-set map: what takes a scanner off change-size's floor, and the gate
+check that keeps the map true (ASK-6651).
+
+Three layers, each against a throwaway tree under tmp_path (no live data):
+  * the decisions in readset_map.py, handed entries as data,
+  * the recorder (readset/sitecustomize.py) run for real in a child Python,
+  * capability-gate.py's run_tests recording a test and going RED when the
+    test reads something its committed entry does not hold.
+Each decision point has a named case that a one-line mutant of it fails.
+"""
+import importlib.util
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+HERE = Path(__file__).resolve().parent
+
+
+def _load(name, filename):
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))  # capability-gate imports capability_manifest
+    spec = importlib.util.spec_from_file_location(name, HERE / filename)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.fixture(scope="module")
+def rs():
+    return _load("readset_map_under_test", "readset_map.py")
+
+
+T = "q-system/.q-system/tests/test_scan.py"
+ENTRY = {"blob": "b1", "opaque": False, "why": [],
+         "files": [T, "q-system/lessons/a.md"],
+         "missing": ["q-system/lessons/new"],
+         "dirs": ["q-system/lessons"],
+         "imports": ["q-system/.q-system/scripts"],
+         "names": ["json", "lessons_index"]}
+
+
+def blobs(t):
+    return "b1"
+
+
+# ------------------------------------------------------------ the decisions
+def test_a_change_nothing_read_reaches_takes_the_scanner_off(rs):
+    off = rs.off_the_floor({T}, ["plugins/x/y.py", "q-system/.q-system/scripts/other.py"], {T: ENTRY}, blobs)
+    assert off == {T}
+
+
+def test_a_changed_file_the_test_read_keeps_it(rs):
+    assert rs.off_the_floor({T}, ["q-system/lessons/a.md"], {T: ENTRY}, blobs) == set()
+
+
+def test_a_path_added_under_a_listed_dir_keeps_it_at_any_depth(rs):
+    assert rs.off_the_floor({T}, ["q-system/lessons/b.md"], {T: ENTRY}, blobs) == set()
+    # The growth hole: a new SUBDIRECTORY's file is a new entry in the listing.
+    assert rs.off_the_floor({T}, ["q-system/lessons/deep/c.md"], {T: ENTRY}, blobs) == set()
+
+
+def test_a_path_added_at_or_under_a_missing_stat_keeps_it(rs):
+    e = dict(ENTRY, dirs=[])
+    assert rs.off_the_floor({T}, ["q-system/lessons/new/x.md"], {T: e}, blobs) == set()
+
+
+def test_an_import_dir_touches_only_on_a_name_the_test_imported(rs):
+    e = dict(ENTRY, dirs=[], missing=[])
+    keep = ["q-system/.q-system/scripts/lessons_index.py"]
+    leave = ["q-system/.q-system/scripts/unrelated_tool.py"]
+    assert rs.off_the_floor({T}, keep, {T: e}, blobs) == set()
+    assert rs.off_the_floor({T}, leave, {T: e}, blobs) == {T}
+
+
+def test_an_opaque_entry_stays_on_the_floor(rs):
+    assert rs.off_the_floor({T}, ["plugins/x/y.py"], {T: dict(ENTRY, opaque=True)}, blobs) == set()
+
+
+def test_a_test_file_whose_blob_moved_stays_on_the_floor(rs):
+    assert rs.off_the_floor({T}, ["plugins/x/y.py"], {T: ENTRY}, lambda t: "b2") == set()
+
+
+def test_a_test_with_no_entry_stays_on_the_floor(rs):
+    assert rs.off_the_floor({T}, ["plugins/x/y.py"], {"other": ENTRY}, blobs) == set()
+
+
+def test_a_run_that_read_more_than_its_entry_is_stale_and_less_is_not(rs):
+    rec = {k: set(ENTRY[k]) for k in rs._SETS}
+    rec["why"] = set()
+    assert rs.stale(ENTRY, rec, T, "b1") == []
+    rec["files"] = set(ENTRY["files"]) - {"q-system/lessons/a.md"}
+    assert rs.stale(ENTRY, rec, T, "b1") == []          # a smaller read set is safe
+    rec["files"] = set(ENTRY["files"]) | {"q-system/canonical/z.md"}
+    why = rs.stale(ENTRY, rec, T, "b1")
+    assert why and "q-system/canonical/z.md" in why[0]
+
+
+# --------------------------------------------- change-size applies the map
+def test_change_size_plan_takes_only_floor_scanners_off(rs):
+    cs = _load("change_size_under_test", "change-size.py")
+    named = "q-system/.q-system/tests/test_widget.py"
+    declared = {T: "for p in Path('q-system/lessons').glob('*.md'): pass",
+                named: "import widget  # glob the tree too\nfor p in x.glob('*'): pass"}
+    changed = [("q-system/.q-system/scripts/widget.py", 1)]
+    plan = lambda m: cs.plan(changed, declared, {}, readmap=m, blob_of=blobs)  # noqa: E731
+    assert plan({})["selected_tests"] == sorted([T, named])
+    # The map takes T off; `named` is selected by name, so its entry cannot.
+    m = {T: ENTRY, named: dict(ENTRY, files=[named])}
+    assert plan(m)["selected_tests"] == [named]
+    # A PR that edits the map itself takes nothing off.
+    edit = changed + [(rs.MAP_REL, 3)]
+    assert sorted(cs.plan(edit, declared, {}, readmap=m, blob_of=blobs)["selected_tests"]) == sorted([T, named])
+
+
+# ------------------------------------------------------- the recorder, live
+def _record(rs, tmp_path, body):
+    root = tmp_path / "repo"
+    (root / "data" / "sub").mkdir(parents=True, exist_ok=True)
+    (root / "data" / "a.txt").write_text("a")
+    (root / "t.py").write_text(body)
+    logs = tmp_path / "logs"
+    env = rs.recorder_env({"PATH": "/usr/bin:/bin"}, root, "t.py", logs)
+    subprocess.run([sys.executable, "t.py"], cwd=root, env=env, check=True, timeout=60)
+    return rs.read_logs(logs, "t.py")
+
+
+def test_the_recorder_sees_opens_listings_and_missing_stats(rs, tmp_path):
+    rec = _record(rs, tmp_path, "import os\nopen('data/a.txt').read()\n"
+                                "os.listdir('data')\nos.path.exists('data/nope')\n")
+    assert {"t.py", "data/a.txt"} <= rec["files"]
+    assert "data" in rec["dirs"]
+    assert "data/nope" in rec["missing"]
+    assert not rec["why"]
+
+
+def test_a_shell_child_in_the_repo_makes_the_test_opaque(rs, tmp_path):
+    rec = _record(rs, tmp_path, "import subprocess\nsubprocess.run(['/bin/sh', '-c', 'cat data/a.txt'], capture_output=True)\n")
+    assert rec["why"]
+    assert rs.entry_from(rec, "t.py", "b")["opaque"]
+
+
+def test_a_python_child_that_drops_the_recorder_makes_the_test_opaque(rs, tmp_path):
+    rec = _record(rs, tmp_path, "import subprocess, sys\n"
+                                "subprocess.run([sys.executable, '-I', '-c', 'pass'])\n")
+    assert rec["why"]
+
+
+# --------------------------------------------------- the gate's freshness
+def test_the_gate_goes_red_with_the_refresh_command_when_a_read_set_grows(rs, tmp_path):
+    gate = _load("capability_gate_under_test_rs", "capability-gate.py")
+    root = tmp_path / "repo"
+    (root / "data").mkdir(parents=True)
+    (root / "data" / "pick.txt").write_text("a.txt")
+    (root / "data" / "a.txt").write_text("a")
+    (root / "data" / "b.txt").write_text("b")
+    # Which file it reads comes from another file: the growth case.
+    (root / "t.py").write_text("name = open('data/pick.txt').read().strip()\n"
+                               "open('data/' + name).read()\n")
+    manifest = {"expected_tests": [{"path": "t.py", "runner": "python3"}]}
+
+    recorded = {}
+    gate.run_tests(root, manifest, "skeleton", [], [], {"t.py"}, record_into=recorded)
+    assert not recorded["t.py"]["opaque"], recorded["t.py"]["why"]
+    (root / rs.MAP_REL).parent.mkdir(parents=True)
+    (root / rs.MAP_REL).write_text(json.dumps({"tests": recorded}))
+
+    errors, notes = [], []
+    gate.run_tests(root, manifest, "skeleton", errors, notes, {"t.py"})
+    assert errors == [], errors
+
+    (root / "data" / "pick.txt").write_text("b.txt")
+    errors = []
+    gate.run_tests(root, manifest, "skeleton", errors, [], {"t.py"})
+    assert len(errors) == 1 and errors[0].startswith("readset-stale")
+    assert rs.REFRESH_CMD + " --test t.py" in errors[0]
+    assert "data/b.txt" in errors[0]

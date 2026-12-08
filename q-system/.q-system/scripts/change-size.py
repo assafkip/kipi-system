@@ -93,6 +93,10 @@ FULL_RUN_PATHS = (
     "q-system/.q-system/scripts/change-size.py",
     "q-system/.q-system/scripts/capability-gate.py",
     "q-system/.q-system/scripts/capability_manifest.py",
+    # The read-set map's reader and its recorder (ASK-6651): a change to
+    # either can make every map entry wrong at once.
+    "q-system/.q-system/scripts/readset_map.py",
+    "q-system/.q-system/scripts/readset/sitecustomize.py",
     # The verify door's selector. A change here can make every scoped verify
     # run wrong, so it does not get to grade itself narrowly either.
     "q-system/.q-system/verify_select.py",
@@ -479,14 +483,37 @@ def third_party_imports(diff_text: str, local_stems: set[str], own=lambda p: Tru
     return found
 
 
+_SELF_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _readset_map():
+    """readset_map.py beside this file, or None (then no scanner leaves the floor)."""
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "kipi_readset_map_cs", Path(__file__).resolve().parent / "readset_map.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def plan(changed: list[tuple[str, int]], declared: dict[str, str], code_texts: dict[str, str],
          diff_text: str = "", local_stems: set[str] | None = None,
          fragments: dict[str, str] | None = None,
-         covers: dict[str, list[str]] | None = None, skeleton: bool = True) -> dict:
-    """PURE. changed = [(path, changed_line_count)] (both sides of a rename listed);
-    declared = {declared test path: its text}; code_texts = {non-test code path:
-    its text}, used for the one-hop dependents; covers = {declared test path: the
-    path globs its fragment says it covers}. Returns the whole verdict.
+         covers: dict[str, list[str]] | None = None, skeleton: bool = True,
+         readmap: dict | None = None, blob_of=None) -> dict:
+    """PURE when given `readmap` and `blob_of`. changed = [(path, changed_line_count)]
+    (both sides of a rename listed); declared = {declared test path: its text};
+    code_texts = {non-test code path: its text}, used for the one-hop dependents;
+    covers = {declared test path: the path globs its fragment says it covers};
+    readmap = {test: read-set entry} and blob_of(test) -> its blob now (ASK-6651).
+    Returns the whole verdict.
+
+    readmap=None reads the map of the repo this file sits in. That default is for
+    a caller written before the map existed: it gets the map, not a silent
+    no-op. A copy of this file outside a repo finds no map, which is today's rule.
 
     skeleton=False means the repo is an INSTANCE: a path the sync owns is not the
     instance's change, so it is neither machinery nor app lines. A hand-edit of such
@@ -591,6 +618,25 @@ def plan(changed: list[tuple[str, int]], declared: dict[str, str], code_texts: d
         for dep in dependents(path, live):
             hop |= files_naming(dep, test_index)
         selected |= direct | hop
+
+    # A SCANNER LEAVES THE FLOOR ONLY ON ITS RECORDED READ SET (ASK-6651). The
+    # idea is google/abfs's "Tapping" (Apache-2.0; idea only, no code): record
+    # what a step read, rerun it only when one of those reads changed. The map
+    # may only REMOVE a scanner from `always`; a test the name rules selected
+    # above stays selected. No entry, an opaque entry, or a test file whose blob
+    # moved: the scanner stays. Skeleton only, because an instance's scanners
+    # read the instance's files and the map was recorded in the skeleton.
+    # A PR that edits the map itself takes nothing off: every mapped scanner
+    # runs, so the gate checks every entry against the map that PR brings.
+    paths = [p for p, _ in changed]
+    rs = _readset_map() if skeleton else None
+    if rs is not None:
+        if readmap is None:
+            readmap = rs.load(_SELF_ROOT)
+        if blob_of is None:
+            blob_of = lambda t: rs.blob_of_path(_SELF_ROOT, t)  # noqa: E731
+        if readmap and rs.MAP_REL not in paths:
+            always -= rs.off_the_floor(always, paths, readmap, blob_of)
 
     selected = {t for t in selected if t in declared} | always
     # NO WIDTH CAP (ASK-2388). A cap at 60 named tests escalated PR #362 to the
@@ -703,7 +749,11 @@ def plan_for_repo(root: Path, base: str, head: str = "HEAD") -> dict:
     declared, fragments, covers = read_declared(root)
     # Same test as instance-automation-guard.py: the skeleton has the registry at its root.
     skeleton = (root / "instance-registry.json").exists()
-    return plan(changed, declared, code_texts, diff_text, stems, fragments, covers, skeleton)
+    rs = _readset_map()
+    readmap = rs.load(root) if rs is not None and skeleton else {}
+    blob_of = (lambda t: rs.blob_of_path(root, t)) if rs is not None else (lambda t: None)
+    return plan(changed, declared, code_texts, diff_text, stems, fragments, covers, skeleton,
+                readmap, blob_of)
 
 
 def main(argv=None) -> int:
