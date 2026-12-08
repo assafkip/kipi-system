@@ -1002,6 +1002,17 @@ holds("P35", "every pending post in pr-review-agent.sh carries CAP_MSG, and that
        [po.reviewer_state([{"context": po.REVIEWER_CONTEXT, "state": "pending",
                             "description": m.replace("$MAX_ROUNDS", "3")}], FLOOR)[0] for m in msgs]),
       (True, [], True, ["cap"] * len(msgs)))
+# The second pending writer (ASK-2215): post_reviewer_status sets state="pending"
+# through a variable, so the literal grep above cannot see it (PR #1037 ladder
+# review, minor). Pin its description and that pr-owner reads it as unreviewed,
+# even when a check's own name contains "cap".
+held = re.findall(r'desc="(held: required check red \(\$red\); reviewer said \$verdict)"', agent)
+holds("P35", "... and the held-approval pending post carries the held marker, which reads as unreviewed",
+      (len(held), 'state="pending"' in agent,
+       po.reviewer_state([{"context": po.REVIEWER_CONTEXT, "state": "pending",
+                           "description": held[0].replace("$red", "capability-gate").replace("$verdict", "APPROVE") if held else ""}],
+                         FLOOR)[0]),
+      (1, True, "unreviewed"))
 
 bash_floor = subprocess.run(["bash", "-c", 'eval "$(grep -E "^FLOOR_DESC=" "$1")"; printf %s "$FLOOR_DESC"', "x",
                              str(SCRIPTS / "reviewer-floor.sh")], capture_output=True, text=True).stdout
