@@ -187,6 +187,18 @@ else
   bad "refuses with no stub at all when a test process is an ancestor" "rc=$RC stderr: $(head -c 300 "$WORK/err743")"
 fi
 
+# The two stand-downs (PR #1039 CI): under pytest the writer refuses on its own,
+# and a suite that declares it isolated the destination reaches the writer.
+# Neither may be refused by the ancestor walk.
+for seam in PYTEST_CURRENT_TEST=x KIPI_NOTIFY_TEST_ISOLATED=1; do
+  "${SAFE[@]}" "$seam" bash "$NOTIFY" "stand-down probe" > /dev/null 2> "$WORK/err-sd"
+  if grep -q 'runs a test' "$WORK/err-sd"; then
+    bad "the ancestor walk stands down for $seam" "$(head -c 300 "$WORK/err-sd")"
+  else
+    ok "the ancestor walk stands down for $seam"
+  fi
+done
+
 # The other direction needs a caller with NO test above it, so the run is
 # detached: the ( ... & ) subshell exits and the child is reparented away from
 # this suite. `sleep 1` lets the subshell finish exiting before the walk runs.

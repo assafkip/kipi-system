@@ -191,6 +191,12 @@ fi
 # NOT CHECKED when KIPI_ALERT_CAPTURE is set: the writer captures before any
 # network call, so nothing can go live, and the guard suite's own "a real alert
 # still files" cases run under a test ancestor by construction.
+# NOT CHECKED under PYTEST_CURRENT_TEST either: the writer refuses that itself,
+# and a stubbed downstream must still see the call. And NOT CHECKED when a suite
+# sets KIPI_NOTIFY_TEST_ISOLATED=1, meaning it isolated the destination by its
+# own means (temp HOME and no key, a loopback URL). Guard 1 and the writer's
+# guards still apply, so such a suite is no worse off than before ASK-743.
+# CI on PR #1039 found two such suites refused by this guard.
 # Fails OPEN when ps is missing or the walk breaks: a swallowed real alert is
 # worse than the bug this fixes (the same bar as the temp-path note above).
 # PR #1039 r1: macOS ps prints a python ancestor's program slot as
@@ -226,7 +232,8 @@ _kipi_test_cmd() {   # $1 = one ancestor's command line, as ps prints it
   done
   return 1
 }
-if [ -z "${KIPI_ALERT_CAPTURE:-}" ]; then
+if [ -z "${KIPI_ALERT_CAPTURE:-}" ] && [ -z "${PYTEST_CURRENT_TEST:-}" ] \
+   && [ "${KIPI_NOTIFY_TEST_ISOLATED:-}" != 1 ]; then
   _kpid="$PPID"; _kdepth=0
   while [ -n "$_kpid" ] && [ "$_kpid" -gt 1 ] 2>/dev/null && [ "$_kdepth" -lt 40 ]; do
     _kline="$(ps -o ppid= -o command= -p "$_kpid" 2>/dev/null)" || break
