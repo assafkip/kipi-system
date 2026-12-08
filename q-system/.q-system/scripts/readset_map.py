@@ -63,7 +63,8 @@ RECORDER_DIR = HERE / "readset"
 REFRESH_CMD = "python3 q-system/.q-system/scripts/readset_map.py refresh"
 # What one log line's kind becomes in an entry. s (an existing path stat()ed)
 # folds into files: both touch on an exact match.
-_KINDS = {"f": "files", "s": "files", "m": "missing", "d": "dirs", "i": "imports", "n": "names"}
+_KINDS = {"f": "files", "s": "files", "m": "missing", "d": "dirs", "i": "imports", "n": "names",
+          "c": "created"}
 _SETS = ("files", "missing", "dirs", "imports", "names")
 
 
@@ -170,6 +171,7 @@ def recorder_env(base_env: dict, root: Path, test: str, logdir: Path) -> dict:
 def read_logs(logdir: Path, test: str) -> dict:
     rec = {k: set() for k in _SETS}
     rec["why"] = set()
+    rec["created"] = set()
     for f in sorted(Path(logdir).glob("*.jsonl")):
         for raw in f.read_text(encoding="utf-8", errors="replace").splitlines():
             try:
@@ -231,7 +233,8 @@ def inputs(rec: dict, root: Path) -> dict:
       * tracked now, or a directory that holds a tracked file (a listing), or
       * ABSENT now and not git-ignored: a PR may add it (a failed open, a
         stat() of a missing file).
-    What that drops: a path that EXISTS but is untracked. In a checkout those
+    What that drops: a path the run CREATED (recorder kind c), and a path that
+    EXISTS but is untracked. In a checkout those
     are what the run itself made: `.pytest_cache`, the random
     `pytest-cache-files-*` a cold pytest.main() leaves in the root, outputs.
     Recording them made 3 of 13 usable entries stale on a fresh checkout (PR
@@ -258,6 +261,13 @@ def inputs(rec: dict, root: Path) -> dict:
 
     def known(p):
         return p in files or p in dirs
+
+    # What this run made, and is not tracked: never an input, nor anything
+    # under it, whether it still exists or was renamed away.
+    made = [c for c in rec.get("created") or () if not known(c)]
+
+    def own(p, _own=own):
+        return _own(p) or any(_under(p, c) for c in made)
 
     out = {k: set() for k in _SETS}
     out["why"] = set(rec.get("why") or ())

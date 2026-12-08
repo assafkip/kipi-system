@@ -137,6 +137,11 @@ def test_one_filter_keeps_only_what_a_pr_can_touch(rs, tmp_path):
     assert kept["names"] == {"mod_a"}                  # stdlib/platform names never compared
     # Build and check share the filter: an entry built from this run is not
     # stale against the same run plus fresh cache reads.
+    # Made by the run and renamed away before the filter ran: absent, untracked,
+    # not ignored, yet not an input (pytest's cold cache, PR #1062 major 2).
+    gone = {"pytest-cache-files-zz99/README.md", "pytest-cache-files-zz99"}
+    assert rs.inputs(dict(rec, files=rec["files"] | gone, created={"pytest-cache-files-zz99"}),
+                     root)["files"] == {T, "absent.txt"}
     entry = rs.entry_from(rec, T, "b", root)
     rec2 = dict(rec, files=rec["files"] | {"pytest-cache-files-ab12cd34/CACHEDIR.TAG"})
     (root / "pytest-cache-files-ab12cd34" / "CACHEDIR.TAG").write_text("x")
@@ -180,6 +185,8 @@ def test_the_recorder_sees_opens_listings_and_missing_stats(rs, tmp_path):
                                 f"open({rel!r}, 'w').write('{{}}')\nopen({rel!r}).read()\n")
     assert {"t.py", "data/a.txt"} <= rec["files"]
     assert not any(f.startswith("q-system/") for f in rec["files"])   # the map is not an input
+    rec = _record(rs, tmp_path, "open('data/made.txt', 'w').write('x')\nopen('data/made.txt').read()\n")
+    assert "data/made.txt" in rec["created"]
     assert "data" in rec["dirs"]
     assert "data/nope" in rec["missing"]
     assert not rec["why"]

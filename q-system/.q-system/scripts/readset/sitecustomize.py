@@ -15,6 +15,10 @@ What it appends, one JSON line per new item, to $KIPI_READSET_DIR/<pid>.jsonl:
   s <path>  an existing path stat()ed (exists, is_file, resolve)
   m <path>  a MISSING path stat()ed; anything a PR adds at or under it is new
   d <path>  a directory listed (glob, iterdir, listdir, scandir, walk)
+  c <path>  a path this run CREATED (an open with O_CREAT of a missing file,
+            a mkdir). What the run made is not an input; readset_map drops it
+            and everything under it. pytest's cold-cache dir is created, filled
+            and renamed away inside one run (PR #1062 review, major 2).
   x <why>   something this hook cannot see into. One x makes the test OPAQUE,
             and an opaque test keeps the always-run rule.
 
@@ -110,6 +114,13 @@ if _DIR and _TEST and _ROOT:
     _HERE_REL = None
     _MAP_DIR = os.path.join("q-system", ".q-system", "scripts", "readset")
     _HERE_REL = _rel(_HERE)
+
+    def _exists(p):
+        try:
+            _real_lstat(p)
+            return True
+        except Exception:  # noqa: BLE001
+            return False
 
     def _emit(kind, val):
         global _fh
@@ -242,7 +253,15 @@ if _DIR and _TEST and _ROOT:
             if event == "open":
                 rel = _rel(args[0])
                 if rel is not None:
-                    _emit("f", rel)
+                    flags = args[2] if len(args) > 2 and isinstance(args[2], int) else 0
+                    if flags & os.O_CREAT and not _exists(args[0]):
+                        _emit("c", rel)
+                    else:
+                        _emit("f", rel)
+            elif event == "os.mkdir":
+                rel = _rel(args[0])
+                if rel is not None and not _exists(args[0]):
+                    _emit("c", rel)
             elif event in ("os.listdir", "os.scandir"):
                 target = args[0] if args and args[0] is not None else "."
                 if isinstance(target, int):
