@@ -884,11 +884,12 @@ fix_in_pr_apply() {
   if [ "$verdict" != "APPROVE WITH NITS" ]; then printf '%s\n' "$verdict"; return 0; fi
   rows="$(fix_in_pr_rows "$f" "$files" "$round" "$max")"
   if [ -z "$rows" ]; then printf '%s\n' "$verdict"; return 0; fi
-  tmp="$(mktemp "${f}.fip.XXXXXX")" || { printf '%s\n' "$verdict"; return 0; }
+  # A failed rewrite falls back to the OLD behaviour (the row files), so it says so (PR #1041 round 2).
+  tmp="$(mktemp "${f}.fip.XXXXXX")" || { echo "  WARN: fix-in-PR could not write beside $f; the reroute is skipped and the row will file" >&2; printf '%s\n' "$verdict"; return 0; }
   printf '%s\n' "$rows" | awk -F'\n' '
     NR == FNR { want[$0] = 1; next }
-    ($0 in want) { sub(/[|][ \t]*nonblocking[ \t]*$/, "") }
-    { print }' - "$f" > "$tmp" && mv "$tmp" "$f" || { rm -f "$tmp"; printf '%s\n' "$verdict"; return 0; }
+    ($0 in want) { sub(/[|][^|]*$/, "") }   # a wanted row ends in the mark by construction (extract_followup_findings)
+    { print }' - "$f" > "$tmp" && mv "$tmp" "$f" || { rm -f "$tmp"; echo "  WARN: fix-in-PR could not rewrite $f; the reroute is skipped and the row will file" >&2; printf '%s\n' "$verdict"; return 0; }
   {
     printf '\nFIX-IN-PR (ASK-6627): %s finding(s) above name a file this PR changes and round %s of %s leaves a next round,\n' \
       "$(printf '%s\n' "$rows" | grep -c .)" "$round" "$max"
