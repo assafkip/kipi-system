@@ -47,6 +47,7 @@ import json
 import os
 import re
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
@@ -376,9 +377,10 @@ def _sync_spillover(repo_root, issue_id: str, finding: dict) -> None:
     this plugin stays independent of prd-os at import time.
     """
     ledger = _ledger_root(repo_root) / ".prd-os" / "spillover.jsonl"
-    # The lock spans the READ and the append and is released BEFORE the Linear
-    # link: the filer records its link through prd_runner, which takes this same
-    # lock on a new file description, so holding it there would deadlock.
+    # The lock spans the READ and the append. It is NOT held across the Linear
+    # call in _link_spillover (a network round trip under the fleet's ledger lock
+    # would stall every other writer); _link_spillover re-takes it for its own
+    # re-read and append.
     with _ledger_lock(ledger):
         record = _sync_spillover_locked(ledger, issue_id, finding)
     if record is not None and record.get("status") == "open":
@@ -437,6 +439,9 @@ def _sync_spillover_locked(ledger: Path, issue_id: str, finding: dict):
     return record
 
 
+LEDGER_LOCK_WAIT_S = float(os.environ.get("KIPI_SPILLOVER_LOCK_WAIT_S", "60"))
+
+
 @contextlib.contextmanager
 def _ledger_lock(ledger: Path):
     """Same lock file and protocol as prd_runner._spillover_lock (`<ledger>.lock`, flock EX).
@@ -453,7 +458,18 @@ def _ledger_lock(ledger: Path):
     try:
         ledger.parent.mkdir(parents=True, exist_ok=True)
         fh = lock_path.open("w")
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        # Bounded wait (PR #1034 review, round 2): spillover-promote holds this lock
+        # while it files a Linear ticket, and an unbounded block here sits after the
+        # findings file is already written, so a killed wait loses the row.
+        deadline = time.monotonic() + LEDGER_LOCK_WAIT_S
+        while True:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise OSError(f"held by another writer for {LEDGER_LOCK_WAIT_S}s")
+                time.sleep(0.2)
     except OSError as exc:
         if fh is not None:
             fh.close()
@@ -494,20 +510,23 @@ def _link_spillover(repo_root, ledger: Path, record: dict) -> None:
         spec.loader.exec_module(mod)
         link = mod.file_record(record, Path(repo_root))
         # Re-read the CURRENT row so the linked copy never resurrects a state
-        # change made while the filer ran.
-        current = record
-        for raw in ledger.read_text().splitlines():
-            try:
-                rec = json.loads(raw)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(rec, dict) and rec.get("id") == record["id"]:
-                current = rec
-        if current.get("status") != "open":
-            return
-        out = dict(current)
-        out["linear"] = link
-        _append_ledger(ledger, out)
+        # change made while the filer ran. Under the ledger lock (PR #1034 review,
+        # round 2): file_record does not take it, so an unlocked re-read here could
+        # form a stale copy of a row prd_runner resolved in between.
+        with _ledger_lock(ledger):
+            current = record
+            for raw in ledger.read_text().splitlines():
+                try:
+                    rec = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(rec, dict) and rec.get("id") == record["id"]:
+                    current = rec
+            if current.get("status") != "open":
+                return
+            out = dict(current)
+            out["linear"] = link
+            _append_ledger(ledger, out)
     except Exception as exc:  # noqa: BLE001
         sys.stderr.write(f"WARNING: spillover Linear filing failed ({exc!r}); the row "
                          "is recorded and spillover-linear-check.py retries it\n")

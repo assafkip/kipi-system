@@ -140,3 +140,81 @@ def test_a_bare_repo_worktree_falls_back_loudly(tmp_path):
         root = mod._ledger_root(wt)
     assert root == wt
     assert "could not resolve the shared ledger" in err.getvalue()
+
+
+def test_a_lock_held_past_the_bound_degrades_loudly_and_still_writes(main_and_worktree):
+    """PR #1034 review round 2: the wait is bounded. A lock held past the bound
+    must not lose the row (the findings file is already written by then); it
+    degrades to an unlocked write and says so, like prd_runner._spillover_lock."""
+    import fcntl
+    main, wt = main_and_worktree
+    (main / ".prd-os").mkdir()
+    lock = open(main / ".prd-os" / "spillover.jsonl.lock", "w")
+    fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+    try:
+        env = dict(os.environ, CLAUDE_PROJECT_DIR=str(wt), KIPI_SPILLOVER_LOCK_WAIT_S="1")
+        out = subprocess.run([sys.executable, str(ISSUE_FINDINGS), "set-disposition", ISSUE_ID,
+                              "finding-9", "deferred", "--rationale", "later"],
+                             capture_output=True, text=True, env=env, cwd=str(wt), timeout=60)
+    finally:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+        lock.close()
+    assert out.returncode == 0, out.stderr
+    assert "spillover lock unavailable" in out.stderr
+    assert _ids(main / ".prd-os" / "spillover.jsonl")[SID]["status"] == "open"
+
+
+HOLDER = r'''
+import fcntl, sys, time
+fh = open(sys.argv[1], "w")
+fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+open(sys.argv[2], "w").write("held")
+time.sleep(2.0)
+open(sys.argv[3], "w").write(repr(time.time()))
+fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+'''
+
+FAKE_FILER = r'''
+import os, subprocess, sys, time
+from pathlib import Path
+def file_record(record, repo_root):
+    led = Path(os.environ["T_LEDGER_LOCK"])
+    held, released = os.environ["T_HELD"], os.environ["T_RELEASED"]
+    # stdio detached: an inherited pipe would make the caller's subprocess.run wait for
+    # this holder no matter what, and the test could not tell locked from unlocked.
+    subprocess.Popen([sys.executable, os.environ["T_HOLDER"], str(led), held, released],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True)
+    for _ in range(100):
+        if os.path.exists(held):
+            break
+        time.sleep(0.05)
+    return {"state": "filed", "identifier": "ASK-0", "exit": 0}
+'''
+
+
+def test_the_link_append_waits_for_the_ledger_lock(main_and_worktree, tmp_path):
+    """PR #1034 review round 2: _link_spillover re-reads and appends the linked copy.
+    file_record does not take the ledger lock, so that re-read must, or a resolve
+    landing while the filer runs is overwritten by a stale open copy. The fake filer
+    starts a process that holds the lock for 2s; the link row must land after it lets go."""
+    import time
+    main, wt = main_and_worktree
+    filer = wt / "q-system" / ".q-system" / "scripts" / "spillover-linear-check.py"
+    filer.parent.mkdir(parents=True)
+    filer.write_text(FAKE_FILER)
+    holder = tmp_path / "holder.py"
+    holder.write_text(HOLDER)
+    (main / ".prd-os").mkdir()
+    released = tmp_path / "released"
+    env = dict(os.environ, CLAUDE_PROJECT_DIR=str(wt),
+               T_LEDGER_LOCK=str(main / ".prd-os" / "spillover.jsonl.lock"),
+               T_HELD=str(tmp_path / "held"), T_RELEASED=str(released), T_HOLDER=str(holder))
+    out = subprocess.run([sys.executable, str(ISSUE_FINDINGS), "set-disposition", ISSUE_ID,
+                          "finding-9", "deferred", "--rationale", "later"],
+                         capture_output=True, text=True, env=env, cwd=str(wt), timeout=60)
+    done_at = time.time()
+    assert out.returncode == 0, out.stderr
+    assert released.exists(), "the link append finished before the lock holder let go"
+    assert float(released.read_text()) <= done_at
+    assert _ids(main / ".prd-os" / "spillover.jsonl")[SID]["linear"]["identifier"] == "ASK-0"
