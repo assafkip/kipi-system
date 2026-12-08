@@ -18,31 +18,32 @@ Only files the source has UNMODIFIED against HEAD are offered for cloning
 dirty one anyway, but a leaked edit is a correctness risk we do not rely on a
 later step to hide.
 
-Fallback is always a plain checkout, with the reason on stderr: not macOS,
-KIPI_WORKTREE_CLONE=0 (set it to switch cloning off), no source checkout,
-clonefile failing (not APFS, cross-volume), or any error mid-clone.
+The helper NEVER runs a plain checkout itself. When the clone cannot be used it
+exits 3 and the caller (worktree-create-lib.sh) runs its own original plain
+`git worktree add`. Reasons for 3 go to stderr: not macOS, KIPI_WORKTREE_CLONE=0
+(set it to switch cloning off), no source checkout, clonefile failing (not APFS,
+cross-volume), own process start time unreadable, a publish refused because <tree>
+exists, or any error before publish.
 
 Contract: the tree is built in a PRIVATE staging worktree beside <tree> (same
-filesystem) and published with an exclusive rename that refuses when <tree>
-exists (then `git worktree repair`). Exit 0 = a correct tree at <tree>. Exit 1 = nothing at
-<tree> AND no git registration for <tree> remains (a staging `worktree add` may have
-run and been cleaned up, by removal or, if git cannot, rmtree plus prune). Only the
-staging path this process made is removed at exit; a dead owner's staging is reaped
-at start (see reap_orphan_staging).
-Scars (PR #1043): round 1, an exit 1 that left a registered half-populated tree
-read to linear-worker.sh as a collision and the issue ran on a broken tree.
-Round 2, the fix removed <tree> on failure, which deleted a concurrent worker's
-claimed tree when it appeared between our add and our failure. Staging plus an
-atomic move means a concurrent worker never sees our half tree and we never
-remove theirs.
+filesystem) and published with an exclusive rename that refuses when <tree> exists
+(then `git worktree repair`). Exit codes:
+  0  the cloned tree is published at <tree>. stdout: "clone SHARED/TOTAL", SHARED =
+     files still sharing blocks (cloned minus those git rewrote).
+  3  clone not used. Nothing is at <tree> and nothing is registered for it. Covers
+     EVERY failure before publish (staging cleaned), plus the reasons above.
+  1  INFRA, the one irreducible case: after publish the repair failed, the
+     back-rename failed and rmtree failed, so a directory we own is stuck at <tree>.
+Only the staging path this process made is removed at exit; a dead owner's staging
+is reaped at the start of EVERY run, the exit-3 paths included (reap_orphan_staging).
 
-Exit 2 = "<tree> left unusable, NOT a collision": a failed publish could neither be
-rolled back nor deleted, so a non-worktree directory sits at <tree>. The caller must
-treat it as an infrastructure failure and never claim inside it.
+Scars (PR #1043/#1050): an exit that left a registered half-populated tree read to
+the worker as a collision; removing <tree> on failure deleted a concurrent worker's
+tree; a plain-checkout fallback inside the helper multiplied exit states (each patch
+added a new one). Staging plus an exclusive rename means a concurrent worker never
+sees our half tree and we never remove theirs; one plain path, owned by the caller.
 
 Usage: worktree-clone.py --repo R --tree T --base REF [--branch B]
-Exit: 0 tree created (stdout: "clone SHARED/TOTAL" or "plain"; SHARED = files still
-sharing blocks, i.e. cloned minus those git rewrote), 1 nothing created (see Contract), 2 <tree> left unusable.
 """
 import argparse
 import ctypes
@@ -267,11 +268,6 @@ def reap_orphan_staging(repo, tree):
         subprocess.run(["git", "-C", repo, "worktree", "prune"], capture_output=True)
 
 
-def plain_checkout(tree):
-    git(tree, "reset", "-q")
-    git(tree, "checkout", "-q", "--", ".")
-
-
 def settle(tree):
     """Index from <base>, then rewrite every file that differs or is missing."""
     git(tree, "reset", "-q")
@@ -289,104 +285,92 @@ def main(argv=None):
     ap.add_argument("--tree", required=True)
     ap.add_argument("--base", required=True)
     ap.add_argument("--branch")
-    ap.epilog = ("Clones unchanged files from the main checkout (APFS); falls back to a plain "
-                 "checkout, reason on stderr. KIPI_WORKTREE_CLONE=0 switches cloning off.")
+    ap.epilog = ("Clones unchanged files from the main checkout (APFS). Exit 0 published, "
+                 "3 clone not used (caller does the plain checkout), 1 INFRA. "
+                 "KIPI_WORKTREE_CLONE=0 switches cloning off (exit 3).")
     a = ap.parse_args(argv)
     tree = os.path.abspath(a.tree)
+
+    def not_used(why):
+        sys.stderr.write("worktree-clone: %s; clone not used\n" % why)
+        return 3
+
+    # First on EVERY path: a dead run's staging holds the branch, and the caller's
+    # plain `-B` add would fail on it (#1050 round 3).
+    reap_orphan_staging(a.repo, tree)
     own_start = proc_start(os.getpid())
     if own_start is None:
-        # Staging names carry our start time so a reaper can tell a recycled pid from
-        # the owner. Without it a live run's staging would look dead (a made-up 0
-        # never matches), so skip staging and let git do a plain checkout.
-        sys.stderr.write("worktree-clone: cannot read own process start time; plain checkout\n")
-        add = ["worktree", "add", "-q"] + (["-B", a.branch] if a.branch else [])
-        r = subprocess.run(["git", "-C", a.repo, *add, tree, a.base], capture_output=True)
-        if r.returncode != 0:
-            sys.stderr.write(r.stderr.decode(errors="replace"))
-            return 1
-        print("plain")
-        return 0
+        return not_used("cannot read own process start time")
+    fn = _clonefile()
+    if not fn:
+        return not_used("clone unavailable (not macOS, or KIPI_WORKTREE_CLONE=0)")
+    try:
+        src = source_checkout(a.repo, tree)
+    except Exception as e:
+        return not_used(str(e))
+    if not src:
+        return not_used("no separate source checkout")
+
     staging = os.path.join(os.path.dirname(tree), ".%s.cloning-%d-%d-%s" % (
         os.path.basename(tree), os.getpid(), own_start, secrets.token_hex(3)))
-    reap_orphan_staging(a.repo, tree)
     add = ["worktree", "add", "-q", "--no-checkout"]
     if a.branch:
         add += ["-B", a.branch]
     r = subprocess.run(["git", "-C", a.repo, *add, staging, a.base], capture_output=True)
-    if r.returncode != 0:
-        sys.stderr.write(r.stderr.decode(errors="replace"))
-        # A failed add can leave a registration behind; exit 1 promises none.
-        shutil.rmtree(staging, ignore_errors=True)
-        subprocess.run(["git", "-C", a.repo, "worktree", "prune"], capture_output=True)
-        return 1
 
-    def abort(msg, path=staging):
+    def clean_staging():
         # Only ever the staging path THIS process created; never <tree>.
-        sys.stderr.write("worktree-clone: %s\n" % msg)
-        rm = subprocess.run(["git", "-C", a.repo, "worktree", "remove", "--force", path],
+        rm = subprocess.run(["git", "-C", a.repo, "worktree", "remove", "--force", staging],
                             capture_output=True)
         if rm.returncode != 0:
             sys.stderr.write("worktree-clone: could not remove staging %s: %s\n" % (
-                path, rm.stderr.decode(errors="replace").strip()))
-            # Exit 1 promises no registration: delete the directory ourselves (our own
-            # staging path) and let prune drop the record.
-            shutil.rmtree(path, ignore_errors=True)
-            subprocess.run(["git", "-C", a.repo, "worktree", "prune"], capture_output=True)
-        return 1
+                staging, rm.stderr.decode(errors="replace").strip()))
+        # Exit 3 promises no registration: delete the directory ourselves and let
+        # prune drop the record.
+        shutil.rmtree(staging, ignore_errors=True)
+        subprocess.run(["git", "-C", a.repo, "worktree", "prune"], capture_output=True)
 
-    mode, why, done, ok, rewritten = "plain", None, [], False, set()
+    if r.returncode != 0:
+        clean_staging()
+        return not_used("staging add failed: %s" % r.stderr.decode(errors="replace").strip())
+
     try:
-        fn = _clonefile()
-        src = source_checkout(a.repo, staging) if fn else None
-        if not fn:
-            why = "clone unavailable (not macOS, or KIPI_WORKTREE_CLONE=0)"
-        elif not src:
-            why = "no separate source checkout"
-        else:
-            base_files = tracked_blobs(git(staging, "ls-tree", "-r", "-z", "HEAD"))
-            dirty = set(nul_list(git(src, "diff", "--name-only", "-z", "HEAD")))
-            done, ok = clone_files(fn, src, staging, base_files, dirty)
-            if not ok:
-                why = "clonefile failed (not APFS or cross-volume)"
+        base_files = tracked_blobs(git(staging, "ls-tree", "-r", "-z", "HEAD"))
+        dirty = set(nul_list(git(src, "diff", "--name-only", "-z", "HEAD")))
+        done, ok = clone_files(fn, src, staging, base_files, dirty)
+        if not ok:
+            raise RuntimeError("clonefile failed (not APFS or cross-volume)")
         rewritten = settle(staging)
-        if ok:  # shared = cloned and left alone by git; a rewritten file shares nothing
-            mode = "clone %d/%d" % (len(set(done) - rewritten), len(base_files))
-        # Always, even after a partial clone: the files that DID clone carry the
-        # source's modes and xattrs whatever the final mode says.
         fix_modes(staging, set(done))
         strip_xattrs(staging, done)
-    except Exception as e:  # any clone-path failure: plain checkout, never a half tree
-        mode, why = "plain", str(e)
-        try:
-            plain_checkout(staging)
-        except Exception as e2:
-            return abort("plain checkout failed (%s)" % e2)
+    except Exception as e:  # any failure before publish: clean up, caller does the plain checkout
+        clean_staging()
+        return not_used(str(e))
+    shared = len(set(done) - rewritten)  # a rewritten file shares nothing
     try:
         rename_noreplace(staging, tree)
     except OSError as e:
-        return abort("publish refused: %s" % e)
+        clean_staging()
+        return not_used("publish refused: %s" % e)
     # The rename moved the directory; git still records the old path. Repair it.
     rp = subprocess.run(["git", "-C", a.repo, "worktree", "repair", tree], capture_output=True)
     if rp.returncode != 0:
         # git still records the staging path, so `worktree remove <tree>` cannot
         # work. <tree> is ours (the exclusive rename just proved it): rename it
-        # back, then remove by the path git knows.
+        # back; if that fails delete it ourselves.
         msg = "worktree repair failed: %s" % rp.stderr.decode(errors="replace").strip()
         try:
             rename_noreplace(tree, staging)
         except OSError as e:
             sys.stderr.write("worktree-clone: could not rename %s back: %s\n" % (tree, e))
-            # <tree> is a plain directory now and ours (our exclusive rename put it
-            # there): left alone it reads to the worker as a collision. Delete it.
             shutil.rmtree(tree, ignore_errors=True)
             subprocess.run(["git", "-C", a.repo, "worktree", "prune"], capture_output=True)
             if os.path.lexists(tree):
                 sys.stderr.write("worktree-clone: %s left unusable\n" % tree)
-                return 2
-        return abort(msg)
-    if why:
-        sys.stderr.write("worktree-clone: %s; plain checkout\n" % why)
-    print(mode)
+                return 1
+        clean_staging()
+        return not_used(msg)
+    print("clone %d/%d" % (shared, len(base_files)))
     return 0
 
 

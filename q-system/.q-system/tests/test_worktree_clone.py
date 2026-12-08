@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Pins worktree-clone.py (ASK-6653).
+"""Pins worktree-clone.py and worktree-create-lib.sh (ASK-6653).
 
-A cloned tree must equal <base> byte for byte, report a clean `git status`, and
-stay independent of its source on write. A dirty source file must not leak in.
-The fallback (clone disabled or failing) must give the same tree.
+Contract under test (the helper never runs a plain checkout itself):
+  0 = cloned tree published at <tree>
+  3 = clone not used: nothing at <tree>, nothing registered for it (every failure
+      before publish, unreadable own start time, clone disabled, no clonefile)
+  1 = INFRA: after publish the repair, the back-rename and the rmtree all failed
+The caller (worktree-create-lib.sh) runs the original plain `git worktree add` on 3.
 
 The decision logic runs in-process with a copy stand-in for clonefile(2), so it
-is exercised on Linux CI too (PR #1043 review: a DARWIN-gated test lets the
-dirty-exclusion mutant live there). One subprocess test uses the real clonefile
-on macOS. Real git repos under tmp_path only; nothing touches a live checkout.
+is exercised on Linux CI too. One subprocess test uses the real clonefile on
+macOS. Real git repos under tmp_path only; nothing touches a live checkout.
 """
 import importlib.util
 import os
@@ -19,7 +21,9 @@ import sys
 
 import pytest
 
-SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts", "worktree-clone.py")
+SCRIPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts")
+SCRIPT = os.path.join(SCRIPTS, "worktree-clone.py")
+LIB = os.path.join(SCRIPTS, "worktree-create-lib.sh")
 DARWIN = sys.platform == "darwin"
 
 
@@ -67,6 +71,11 @@ def run(repo, tmp_path, name, base="HEAD", fn=fake_clone, mod=None):
     return tree, rc
 
 
+def staging_left(tmp_path, repo):
+    return [n for n in os.listdir(tmp_path) if ".cloning-" in n] or (
+        ".cloning-" in g(repo, "worktree", "list", "--porcelain"))
+
+
 def snapshot(root):
     out = {}
     for d, _, fs in os.walk(root):
@@ -79,6 +88,12 @@ def snapshot(root):
             rel = os.path.relpath(p, root)
             out[rel] = (os.readlink(p) if os.path.islink(p) else open(p, "rb").read(), os.stat(p, follow_symlinks=False).st_mode & 0o111)
     return out
+
+
+def plain_tree(repo, tmp_path, name):
+    t = tmp_path / name
+    g(repo, "worktree", "add", "-q", "-b", "pl-" + name, str(t), "HEAD")
+    return t
 
 
 def test_clone_equals_base_clean_and_independent(repo, tmp_path, capsys):
@@ -111,110 +126,66 @@ def test_staged_source_edit_does_not_leak(repo, tmp_path, capsys):
     assert g(tree, "status", "--porcelain") == ""
 
 
-def test_base_differs_from_source_head(repo, tmp_path):
+def test_base_differs_from_source_head(repo, tmp_path, capsys):
     base = g(repo, "rev-parse", "HEAD").strip()
     (repo / "a.txt").write_text("two\n")
     (repo / "new.txt").write_text("new\n")
     g(repo, "add", "-A")
     g(repo, "commit", "-q", "-m", "two")
     tree, _ = run(repo, tmp_path, "t3", base=base)
+    assert capsys.readouterr().out.strip() == "clone 3/4"  # a.txt cloned, then rewritten by git
     assert (tree / "a.txt").read_text() == "alpha\n"
     assert not (tree / "new.txt").exists()
     assert g(tree, "status", "--porcelain") == ""
 
 
-def test_fallback_when_clone_unavailable(repo, tmp_path, capsys):
+def test_clone_unavailable_is_exit_3_with_nothing_left(repo, tmp_path, capsys):
     tree, rc = run(repo, tmp_path, "t4", fn=None)
     cap = capsys.readouterr()
-    assert rc == 0 and cap.out.strip() == "plain"
-    assert "worktree-clone:" in cap.err and "plain checkout" in cap.err  # the reason is not silent
-    assert g(tree, "status", "--porcelain") == ""
-    assert snapshot(tree) == snapshot(repo)
+    assert rc == 3 and cap.out.strip() == ""
+    assert "worktree-clone:" in cap.err  # the reason is not silent
+    assert not tree.exists() and not staging_left(tmp_path, repo)
 
 
-def test_clone_failure_falls_back_to_plain(repo, tmp_path, capsys):
+def test_clone_failure_is_exit_3_with_nothing_left(repo, tmp_path, capsys):
     tree, rc = run(repo, tmp_path, "t5", fn=lambda s, d, f: -1)  # a non-APFS volume
-    cap = capsys.readouterr()
-    assert rc == 0 and cap.out.strip() == "plain"
-    assert "clonefile failed" in cap.err
-    assert g(tree, "status", "--porcelain") == ""
-    assert snapshot(tree) == snapshot(repo)
+    assert rc == 3
+    assert "clonefile failed" in capsys.readouterr().err
+    assert not tree.exists() and not staging_left(tmp_path, repo)
 
 
 def test_cloned_file_mode_matches_plain_checkout(repo, tmp_path):
     os.chmod(repo / "a.txt", 0o400)  # a mode-only change: git tracks only the exec bit
     tree, _ = run(repo, tmp_path, "t7")
-    plain, _ = run(repo, tmp_path, "t7p", fn=None)
+    plain = plain_tree(repo, tmp_path, "t7p")
     for rel in ("a.txt", "sub/b.bin", "run.sh"):
         assert stat.S_IMODE(os.stat(tree / rel).st_mode) == stat.S_IMODE(os.stat(plain / rel).st_mode), rel
 
 
-def test_fault_after_add_leaves_a_correct_plain_tree(repo, tmp_path, capsys):
-    mod = load()
-    real = mod.settle
-    calls = []
-
-    def flaky(tree):
-        calls.append(1)
-        if len(calls) == 1:
-            raise RuntimeError("injected: no space")  # fault in the clone path only
-        return real(tree)
-
-    mod.settle = flaky
-    tree, rc = run(repo, tmp_path, "t8", mod=mod)
-    assert rc == 0
-    assert g(tree, "status", "--porcelain") == ""
-    assert snapshot(tree) == snapshot(repo)
-
-
-def test_unrecoverable_fault_removes_its_own_tree_and_exits_1(repo, tmp_path):
+def test_fault_after_add_is_exit_3_and_cleans_up(repo, tmp_path):
     mod = load()
 
     def boom(*a, **k):
-        raise RuntimeError("injected: disk full")
+        raise RuntimeError("injected: no space")
 
     mod.settle = boom
-    mod.plain_checkout = boom
-    tree, rc = run(repo, tmp_path, "t9", mod=mod)
-    assert rc == 1
-    assert not tree.exists()  # the worker reads exit 1 as "no tree"; a half tree would read as a collision
-    assert str(tree) not in g(repo, "worktree", "list", "--porcelain")
+    tree, rc = run(repo, tmp_path, "t8", mod=mod)
+    assert rc == 3
+    assert not tree.exists() and not staging_left(tmp_path, repo)
 
 
-@pytest.mark.skipif(not DARWIN, reason="clonefile(2) is macOS only")
-def test_real_clonefile_end_to_end(repo, tmp_path):
-    tree = tmp_path / "real"
-    r = subprocess.run([sys.executable, SCRIPT, "--repo", str(repo), "--tree", str(tree),
-                        "--base", "HEAD", "--branch", "br-real"], capture_output=True, text=True)
-    assert r.returncode == 0, r.stderr
-    assert r.stdout.strip().startswith("clone ")
-    assert g(tree, "status", "--porcelain") == ""
-    assert snapshot(tree) == snapshot(repo)
-    (tree / "a.txt").write_text("changed in clone\n")
-    assert (repo / "a.txt").read_text() == "alpha\n"
-
-
-def test_a_submodule_entry_is_never_offered_for_cloning():
-    # A gitlink is a directory in the source; clonefile would copy it whole.
-    out = (b"100644 blob aaaa\tsrc/a.py\0"
-           b"160000 commit bbbb\tvendor/sub\0"
-           b"120000 blob cccc\tlink\0")
-    assert load().tracked_blobs(out) == [b"src/a.py", b"link"]
-
-
-def test_existing_tree_is_never_touched_and_no_staging_left(repo, tmp_path, capsys):
-    # Round-2 race: a concurrent worker already owns <tree>; removal on failure
-    # used to delete THEIR tree. Build is private, publish is an atomic move.
+def test_existing_tree_is_never_touched_and_no_staging_left(repo, tmp_path):
+    # Round-2 race: a concurrent worker owns <tree>; removal on failure used to
+    # delete THEIR tree. Build is private, publish is an atomic exclusive rename.
     tree = tmp_path / "t10"
     g(repo, "worktree", "add", "-q", "-b", "other", str(tree), "HEAD")
     (tree / "marker.txt").write_text("theirs\n")
     mod = load()
     mod._clonefile = lambda: fake_clone
     rc = mod.main(["--repo", str(repo), "--tree", str(tree), "--base", "HEAD", "--branch", "br-t10"])
-    assert rc == 1
+    assert rc == 3
     assert (tree / "marker.txt").read_text() == "theirs\n"
-    assert not [n for n in os.listdir(tmp_path) if ".cloning-" in n]
-    assert ".cloning-" not in g(repo, "worktree", "list", "--porcelain")
+    assert not staging_left(tmp_path, repo)
 
 
 def test_publish_keeps_the_branch(repo, tmp_path):
@@ -254,25 +225,13 @@ def test_cloned_file_carries_no_xattr(repo, tmp_path):
     assert not [n for n in _xattr_list(tree / "a.txt") if "test" in n]  # OS-added provenance is not ours
 
 
-def test_partial_clone_still_gets_plain_modes(repo, tmp_path, capsys):
-    os.chmod(repo / "a.txt", 0o400)
-    calls = []
-
-    def fail_second(s, d, flags):
-        calls.append(1)
-        return fake_clone(s, d, flags) if len(calls) == 1 else -1
-
-    tree, _ = run(repo, tmp_path, "t13", fn=fail_second)
-    plain, _ = run(repo, tmp_path, "t13p", fn=None)
-    assert capsys.readouterr().out.strip().endswith("plain")
-    assert stat.S_IMODE(os.stat(tree / "a.txt").st_mode) == stat.S_IMODE(os.stat(plain / "a.txt").st_mode)
-
-
-def test_failed_removal_is_reported_on_stderr(repo, tmp_path, capsys, monkeypatch):
+def test_failed_removal_is_reported_and_leaves_no_registration(repo, tmp_path, capsys, monkeypatch):
     mod = load()
-    boom = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("injected"))
+
+    def boom(*a, **k):
+        raise RuntimeError("injected")
+
     mod.settle = boom
-    mod.plain_checkout = boom
     real_run = subprocess.run
 
     def run_no_remove(cmd, *a, **k):
@@ -282,13 +241,12 @@ def test_failed_removal_is_reported_on_stderr(repo, tmp_path, capsys, monkeypatc
 
     monkeypatch.setattr(mod.subprocess, "run", run_no_remove)
     _, rc = run(repo, tmp_path, "t14", mod=mod)
-    assert rc == 1
+    assert rc == 3
     assert "could not remove staging" in capsys.readouterr().err
-    assert ".cloning-" not in g(repo, "worktree", "list", "--porcelain")  # exit 1 leaves no registration
-    assert not [n for n in os.listdir(tmp_path) if ".cloning-" in n]
+    assert not staging_left(tmp_path, repo)  # rmtree + prune cleaned it
 
 
-def test_tree_appearing_mid_run_survives_and_exit_is_1(repo, tmp_path):
+def test_tree_appearing_mid_run_survives_and_exit_is_3(repo, tmp_path):
     tree = tmp_path / "t15"
 
     def racer(s, d, flags):  # a concurrent worker creates <tree> while we clone
@@ -297,10 +255,9 @@ def test_tree_appearing_mid_run_survives_and_exit_is_1(repo, tmp_path):
         return fake_clone(s, d, flags)
 
     _, rc = run(repo, tmp_path, "t15", fn=racer)
-    assert rc == 1
+    assert rc == 3
     assert os.listdir(tree) == []
-    assert not [n for n in os.listdir(tmp_path) if ".cloning-" in n]
-    assert ".cloning-" not in g(repo, "worktree", "list", "--porcelain")
+    assert not staging_left(tmp_path, repo)
 
 
 def _dead_pid():
@@ -324,8 +281,16 @@ def test_dead_pid_orphan_is_reaped_and_run_succeeds(repo, tmp_path):
     assert g(tree, "status", "--porcelain") == ""
 
 
+def test_dead_orphan_is_reaped_even_when_the_clone_is_not_used(repo, tmp_path):
+    # Reap runs first on EVERY path; otherwise an exit-3 run leaves the orphan holding
+    # the branch and the plain fallback then fails on it.
+    orphan = _orphan(repo, tmp_path, "t27", _dead_pid(), 1, "br-t27")
+    _, rc = run(repo, tmp_path, "t27", fn=None)
+    assert rc == 3
+    assert not orphan.exists()
+
+
 def test_dead_orphan_of_another_tree_name_is_reaped_too(repo, tmp_path):
-    # Dot-hidden staging is invisible to worktree-reaper, so any run collects any dead one.
     other = _orphan(repo, tmp_path, "t18x", _dead_pid(), 1, "other-branch")
     _, rc = run(repo, tmp_path, "t18")
     assert rc == 0
@@ -351,8 +316,8 @@ def test_live_owner_with_matching_start_time_is_left_alone(repo, tmp_path):
     child = subprocess.Popen(["sleep", "30"])
     try:
         orphan = _orphan(repo, tmp_path, "t20", child.pid, mod.proc_start(child.pid), "br-t20")
-        _, rc = run(repo, tmp_path, "t20", mod=mod)  # branch is held by a live run: refuse, not steal
-        assert rc == 1
+        _, rc = run(repo, tmp_path, "t20", mod=mod)  # branch is held by a live run: not stolen
+        assert rc == 3
         assert orphan.exists()
         assert not (tmp_path / "t20").exists()
     finally:
@@ -360,53 +325,27 @@ def test_live_owner_with_matching_start_time_is_left_alone(repo, tmp_path):
         child.wait()
 
 
-def test_shared_count_excludes_files_settle_rewrote(repo, tmp_path, capsys):
-    base = g(repo, "rev-parse", "HEAD").strip()
-    (repo / "a.txt").write_text("two\n")
-    g(repo, "add", "-A")
-    g(repo, "commit", "-q", "-m", "two")
-    run(repo, tmp_path, "t21", base=base)
-    assert capsys.readouterr().out.strip() == "clone 3/4"  # a.txt was cloned, then rewritten
-
-
-@pytest.mark.skipif(not DARWIN, reason="APFS block sharing is macOS only")
-def test_clone_really_shares_blocks(repo, tmp_path):
-    big = repo / "big.bin"
-    with open(big, "wb") as f:
-        for _ in range(256):
-            f.write(b"\xab" * (1 << 20))
-    g(repo, "add", "-A")
-    g(repo, "commit", "-q", "-m", "big")
-    before = shutil.disk_usage(tmp_path).free
-    tree = tmp_path / "t22"
-    r = subprocess.run([sys.executable, SCRIPT, "--repo", str(repo), "--tree", str(tree),
-                        "--base", "HEAD", "--branch", "br-t22"], capture_output=True, text=True)
-    assert r.returncode == 0, r.stderr
-    assert r.stdout.strip().startswith("clone ")
-    used = before - shutil.disk_usage(tmp_path).free
-    assert used < 64 * (1 << 20), "a byte copy of 256 MiB used %d MiB" % (used >> 20)
-
-
-def test_repair_failure_leaves_nothing_at_tree(repo, tmp_path, capsys):
+def test_unreadable_start_time_of_a_live_owner_means_alive(repo, tmp_path):
     mod = load()
-    mod._clonefile = lambda: fake_clone
-    real_run = subprocess.run
-
-    def fail_repair(cmd, *a, **k):
-        if "repair" in cmd:
-            return subprocess.CompletedProcess(cmd, 1, b"", b"injected repair failure")
-        return real_run(cmd, *a, **k)
-
-    mod.subprocess.run = fail_repair
+    child = subprocess.Popen(["sleep", "30"])
     try:
-        tree = tmp_path / "t19"
-        rc = mod.main(["--repo", str(repo), "--tree", str(tree), "--base", "HEAD", "--branch", "br-t19"])
+        orphan = _orphan(repo, tmp_path, "t25", child.pid, 12345, "br-t25")  # start differs, but...
+        mod.proc_start = lambda pid: None  # ...it cannot be read, so it is not provably dead
+        mod.reap_orphan_staging(str(repo), str(tmp_path / "t25"))
+        assert orphan.exists()
     finally:
-        mod.subprocess.run = real_run
-    assert rc == 1
-    assert not tree.exists()
-    assert not [n for n in os.listdir(tmp_path) if ".cloning-" in n]
-    assert ".cloning-" not in g(repo, "worktree", "list", "--porcelain")
+        child.kill()
+        child.wait()
+
+
+def test_own_start_time_unreadable_is_exit_3(repo, tmp_path, capsys):
+    mod = load()
+    mod.proc_start = lambda pid: None
+    tree, rc = run(repo, tmp_path, "t26", mod=mod)
+    cap = capsys.readouterr()
+    assert rc == 3 and cap.out.strip() == ""
+    assert "start time" in cap.err
+    assert not tree.exists() and not staging_left(tmp_path, repo)
 
 
 def _failing_repair(mod):
@@ -434,7 +373,20 @@ def _fail_back_rename(mod):
     mod.rename_noreplace = flaky
 
 
-def test_failed_back_rename_removes_our_dir_and_exits_1(repo, tmp_path):
+def test_repair_failure_rolls_back_to_exit_3(repo, tmp_path):
+    mod = load()
+    mod._clonefile = lambda: fake_clone
+    real_run = _failing_repair(mod)
+    try:
+        tree = tmp_path / "t19"
+        rc = mod.main(["--repo", str(repo), "--tree", str(tree), "--base", "HEAD", "--branch", "br-t19"])
+    finally:
+        mod.subprocess.run = real_run
+    assert rc == 3
+    assert not tree.exists() and not staging_left(tmp_path, repo)
+
+
+def test_failed_back_rename_removes_our_dir_and_exits_3(repo, tmp_path):
     mod = load()
     mod._clonefile = lambda: fake_clone
     _fail_back_rename(mod)
@@ -444,12 +396,12 @@ def test_failed_back_rename_removes_our_dir_and_exits_1(repo, tmp_path):
         rc = mod.main(["--repo", str(repo), "--tree", str(tree), "--base", "HEAD", "--branch", "br-t23"])
     finally:
         mod.subprocess.run = real_run
-    assert rc == 1
+    assert rc == 3
     assert not tree.exists()  # a non-worktree dir at <tree> would read as a collision
-    assert ".cloning-" not in g(repo, "worktree", "list", "--porcelain")
+    assert not staging_left(tmp_path, repo)
 
 
-def test_unremovable_tree_exits_2_not_1(repo, tmp_path):
+def test_unremovable_tree_is_the_only_exit_1(repo, tmp_path):
     mod = load()
     mod._clonefile = lambda: fake_clone
     _fail_back_rename(mod)
@@ -462,28 +414,99 @@ def test_unremovable_tree_exits_2_not_1(repo, tmp_path):
     finally:
         mod.subprocess.run = real_run
         mod.shutil.rmtree = real_rmtree
-    assert rc == 2  # "<tree> left unusable": the worker must not read it as a concurrent worker
+    assert rc == 1  # INFRA: a directory we own is stuck at <tree>
 
 
-def test_unreadable_start_time_of_a_live_owner_means_alive(repo, tmp_path):
-    mod = load()
-    child = subprocess.Popen(["sleep", "30"])
-    try:
-        orphan = _orphan(repo, tmp_path, "t25", child.pid, 12345, "br-t25")  # start differs, but...
-        mod.proc_start = lambda pid: None  # ...it cannot be read, so it is not provably dead
-        mod.reap_orphan_staging(str(repo), str(tmp_path / "t25"))
-        assert orphan.exists()
-    finally:
-        child.kill()
-        child.wait()
+def test_a_submodule_entry_is_never_offered_for_cloning():
+    # A gitlink is a directory in the source; clonefile would copy it whole.
+    out = (b"100644 blob aaaa\tsrc/a.py\0"
+           b"160000 commit bbbb\tvendor/sub\0"
+           b"120000 blob cccc\tlink\0")
+    assert load().tracked_blobs(out) == [b"src/a.py", b"link"]
 
 
-def test_own_start_time_unreadable_uses_plain_path(repo, tmp_path, capsys):
-    mod = load()
-    mod.proc_start = lambda pid: None
-    tree, rc = run(repo, tmp_path, "t26", mod=mod)
-    cap = capsys.readouterr()
-    assert rc == 0 and cap.out.strip() == "plain"
-    assert "start time" in cap.err
+@pytest.mark.skipif(not DARWIN, reason="clonefile(2) is macOS only")
+def test_real_clonefile_end_to_end(repo, tmp_path):
+    tree = tmp_path / "real"
+    r = subprocess.run([sys.executable, SCRIPT, "--repo", str(repo), "--tree", str(tree),
+                        "--base", "HEAD", "--branch", "br-real"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip().startswith("clone ")
     assert g(tree, "status", "--porcelain") == ""
-    assert not [n for n in os.listdir(tmp_path) if ".cloning-" in n]
+    assert snapshot(tree) == snapshot(repo)
+    (tree / "a.txt").write_text("changed in clone\n")
+    assert (repo / "a.txt").read_text() == "alpha\n"
+
+
+@pytest.mark.skipif(not DARWIN, reason="APFS block sharing is macOS only")
+def test_clone_really_shares_blocks(repo, tmp_path):
+    big = repo / "big.bin"
+    with open(big, "wb") as f:
+        for _ in range(256):
+            f.write(b"\xab" * (1 << 20))
+    g(repo, "add", "-A")
+    g(repo, "commit", "-q", "-m", "big")
+    before = shutil.disk_usage(tmp_path).free
+    tree = tmp_path / "t22"
+    r = subprocess.run([sys.executable, SCRIPT, "--repo", str(repo), "--tree", str(tree),
+                        "--base", "HEAD", "--branch", "br-t22"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip().startswith("clone ")
+    used = before - shutil.disk_usage(tmp_path).free
+    assert used < 64 * (1 << 20), "a byte copy of 256 MiB used %d MiB" % (used >> 20)
+
+
+# ---- the worker's call site: worktree-create-lib.sh -------------------------------
+
+def call_site(repo, tmp_path, helper_rc, name, plain_fails=False, pre=None):
+    """Source the lib, run create_worktree with a stub helper exiting helper_rc."""
+    stub = tmp_path / ("stub-%s.sh" % name)
+    stub.write_text("#!/bin/sh\nexit %d\n" % helper_rc)
+    stub.chmod(0o755)
+    tree = tmp_path / name
+    if pre:
+        pre(tree)
+    log = tmp_path / ("log-%s" % name)
+    base = "nonexistent-ref" if plain_fails else "HEAD"
+    script = (
+        'say(){ echo "SAY: $*" >>"%(log)s"; }\n'
+        '. "%(lib)s"\n'
+        'create_worktree; echo "RC=$?"\n'
+    ) % {"log": log, "lib": LIB}
+    env = dict(os.environ, TARGET_REPO=str(repo), TREE=str(tree), BASE=base, BRANCH="br-" + name,
+               LOG=str(log), ISSUE="ASK-1", WT_CLONE_HELPER=str(stub))
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env)
+    rc = int([l for l in r.stdout.splitlines() if l.startswith("RC=")][0][3:])
+    say = log.read_text() if log.exists() else ""
+    return tree, rc, say
+
+
+def test_worker_rc0_uses_the_tree_without_a_plain_add(repo, tmp_path):
+    tree, rc, _ = call_site(repo, tmp_path, 0, "w0")
+    assert rc == 0 and not tree.exists()  # the stub published nothing, and nothing else ran
+
+
+def test_worker_rc3_runs_the_original_plain_add(repo, tmp_path):
+    tree, rc, _ = call_site(repo, tmp_path, 3, "w3")
+    assert rc == 0
+    assert g(tree, "status", "--porcelain") == ""
+    assert (tree / "a.txt").read_text() == "alpha\n"
+
+
+def test_worker_rc1_is_infra_and_never_claims(repo, tmp_path):
+    tree, rc, say = call_site(repo, tmp_path, 1, "w1")
+    assert rc != 0 and "INFRA" in say
+    assert not tree.exists()  # no plain add was attempted
+
+
+def test_worker_unregistered_dir_at_tree_is_infra_every_time(repo, tmp_path):
+    tree, rc, say = call_site(repo, tmp_path, 3, "w4", pre=lambda t: (t.mkdir(), (t / "x").write_text("x")))
+    assert rc != 0 and "INFRA" in say  # a plain dir is not a registered worktree
+
+
+def test_worker_registered_tree_is_a_collision_not_infra(repo, tmp_path):
+    def pre(t):
+        g(repo, "worktree", "add", "-q", "-b", "mine", str(t), "HEAD")
+
+    tree, rc, say = call_site(repo, tmp_path, 3, "w5", pre=pre)
+    assert rc == 0 and "INFRA" not in say  # the claim step adjudicates it

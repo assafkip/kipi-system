@@ -79,6 +79,7 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$SCRIPT_DIR/worktree-create-lib.sh"
 # KIPI_SKEL / KIPI_STATE_DIR are TEST-ISOLATION SEAMS, same discipline as
 # KIPI_LINEAR_CLAIMS / KIPI_LINEAR_LEDGER / KIPI_LINEAR_QUEUE. Without them a
 # suite that drives this script end-to-end would create real worktrees and real
@@ -3543,34 +3544,15 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
     fi
     [ "$FLOOR_RC" -eq 2 ] && say "disk floor: $FLOOR_LINE; proceeding (git worktree add below still fails loudly on a full disk)"
     mkdir -p "$(dirname "$TREE")"
-    # ASK-6653: worktree-clone.py clones unchanged tracked files from the main
-    # checkout (APFS copy-on-write) so a tree costs ~nothing until written; it falls
-    # back to a plain checkout itself, and exits 1 only when `worktree add` failed,
-    # the same condition this branch handled before. No fan-out here: one tree per
-    # issue, sequential, so no batch helper.
-    # KIPI_WORKTREE_CLONE=0 switches cloning off (plain checkout); the fallback reason
-    # goes to stderr, which lands in $LOG. The tree is built in a private staging
-    # worktree and published by an exclusive rename, so exit 1 means nothing was
-    # published at $TREE AND no registration for $TREE remains, so the collision test
-    # below stays truthful. Its stdout (clone SHARED/TOTAL or plain) is appended to $LOG.
-    # rc captured directly: under `if ! cmd`, $? is the NEGATION and always reads 0.
-    python3 "$SCRIPT_DIR/worktree-clone.py" --repo "$TARGET_REPO" --tree "$TREE" --base "$BASE" --branch "$BRANCH" >>"$LOG" 2>&1; WT_RC=$?
-    if [ "$WT_RC" -ne 0 ]; then
-      # Exit 2 = $TREE exists but is unusable (a failed publish that could not be
-      # rolled back or deleted). It is NOT a concurrent worker: never claim inside it.
-      if [ "$WT_RC" -eq 2 ]; then
-        say "INFRA: worktree $TREE is unusable for $ISSUE (not counted against the issue)"
-        continue
-      fi
-      # A concurrent worker on the SAME issue can create this tree between the
-      # test above and this line. That is the collision the claim below exists to
-      # adjudicate, not an infra failure -- so fall through and let it, rather
-      # than reporting a phantom outage and burning nothing.
-      if [ ! -d "$TREE" ]; then
-        say "INFRA: could not create worktree for $ISSUE (not counted against the issue)"
-        continue
-      fi
-    fi
+    # ASK-6653: create_worktree (worktree-create-lib.sh) tries worktree-clone.py first
+    # (APFS-cloned tracked files, ~0 disk until written) and falls back to the
+    # original plain `git worktree add` itself. Helper exit 0 = cloned tree
+    # published, 3 = clone not used (plain add runs), 1 = INFRA (a dir the helper owns
+    # is stuck at $TREE: never claim inside it). A failed plain add counts as a
+    # collision only if $TREE is a REGISTERED worktree; a plain dir there is INFRA on
+    # every cycle. KIPI_WORKTREE_CLONE=0 switches cloning off. No fan-out: one tree
+    # per issue, sequential, so no batch helper.
+    create_worktree || continue
   fi
 
   # 2. CLAIM, from INSIDE $TREE. exit 3 = another session holds THIS tree; that
