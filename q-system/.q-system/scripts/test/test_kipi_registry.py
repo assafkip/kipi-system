@@ -113,14 +113,25 @@ class Wired(Base):
         self.assertEqual(cg.detect_mode(self.root, errors), "skeleton")
         self.assertEqual(errors, [])
 
-    def test_a_script_copied_alone_still_starts(self):
-        # The mutation fixtures copy scripts one at a time into a scratch dir. An
-        # unguarded import of the resolver killed three declared test files.
-        for name in ("cap-ladder.py", "capability_block_expiry.py"):
-            dst = self.root / name
-            shutil.copy(SCRIPTS / name, dst)
-            r = subprocess.run([sys.executable, str(dst), "--help"], capture_output=True, text=True)
-            self.assertNotIn("kipi_registry", r.stderr, name)
+    def test_every_resolver_import_is_guarded(self):
+        # The mutation fixtures copy scripts ALONE into a scratch dir. An unguarded
+        # `import kipi_registry` killed three declared test files at import time.
+        # Checked on the AST so the property is the guard itself, not a run that
+        # may fail for an unrelated missing sibling.
+        import ast
+        bad = []
+        for path in sorted(SCRIPTS.glob("*.py")):
+            if path.name == "kipi_registry.py":
+                continue
+            tree = ast.parse(path.read_text())
+            guarded = {id(n) for t in ast.walk(tree) if isinstance(t, ast.Try)
+                       and any(isinstance(h.type, ast.Name) and h.type.id == "ImportError" for h in t.handlers)
+                       for n in ast.walk(ast.Module(body=t.body, type_ignores=[]))}
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import) and any(a.name == "kipi_registry" for a in node.names) \
+                        and id(node) not in guarded:
+                    bad.append(path.name)
+        self.assertEqual(bad, [])
 
 
 if __name__ == "__main__":

@@ -12,6 +12,15 @@ import secrets
 import stat
 import subprocess
 import sys
+import os as _kr_os
+_kr_sys = sys
+_kr_sys.path.insert(0, _kr_os.path.dirname(_kr_os.path.abspath(__file__)))
+try:
+    import kipi_registry  # ASK-2860: one resolver for the live registry
+except ImportError:
+    # A script copied ALONE has no resolver beside it; the stub finds nothing.
+    class kipi_registry:  # noqa: N801
+        resolve = staticmethod(lambda root=None: None)
 from pathlib import Path
 from typing import Iterable
 
@@ -311,8 +320,9 @@ def _load_owner(repo_root: Path, instance_name: str) -> Path:
     try:
         registry_bytes = _git_blob(repo_root, "HEAD", "instance-registry.json")
     except ContainmentBlocked:
-        live = os.path.join(os.path.expanduser("~"), ".config", "kipi", "instance-registry.json")
-        if not os.path.isfile(live):
+        # Through the resolver, so KIPI_REGISTRY and the skeleton-marker gate apply.
+        live = kipi_registry.resolve(repo_root)
+        if not live or not os.path.isfile(live):
             raise
         with open(live, "rb") as fh:
             registry_bytes = fh.read()

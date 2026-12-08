@@ -2534,15 +2534,18 @@ def stranded_commits(repo, now: float, grace_s: int = STRANDED_GRACE_S) -> list:
 
 def fleet_repos(registry=None) -> list:
     """The skeleton checkout plus every live, skeleton-managed registry instance."""
+    explicit = registry is not None
     registry = Path(registry) if registry else Path(kipi_registry.resolve(REPO_ROOT) or REPO_ROOT / "instance-registry.json")
     repos = [REPO_ROOT]
     try:
         entries = json.loads(registry.read_text()).get("instances", [])
     except (OSError, ValueError):
         entries = []
-        # A one-repo fleet must not read as a clean fleet (ASK-2860: the live
-        # registry is no longer tracked, so a worktree can legitimately lack it).
-        print(f"  fleet_repos: no readable registry at {registry}; scanning the skeleton only", file=sys.stderr)
+        if not explicit:
+            # A one-repo fleet must not read as a clean fleet. The live registry is
+            # no longer tracked, so a worktree can lack it: raise, and the detector
+            # is reported as errored instead of green (ASK-2860 review).
+            raise RuntimeError(f"fleet_repos: no readable fleet registry at {registry}")
     for e in entries:
         if str(e.get("status", "")).startswith("merged") or e.get("skeleton_managed") is False:
             continue
