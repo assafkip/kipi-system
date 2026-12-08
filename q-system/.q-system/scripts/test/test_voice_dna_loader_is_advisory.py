@@ -95,10 +95,14 @@ def context_of(stdout):
 def lane_problems(context):
     """[] when the context names both lane commands and gives no order to draft."""
     out = []
-    for needle in ("python3 -m pipeline.social idea", "python3 -m pipeline.draft_email",
+    for needle in ("writer-lane.sh pipeline.social idea", "writer-lane.sh pipeline.draft_email",
                    "RULE-2026-11-18-WRITER-ENTRY", "HAND-WRITTEN"):
         if needle not in context:
             out.append(f"missing {needle}")
+    # ASK-6623: the shared checkout ran 137 lane commits behind origin/main. The hook must
+    # never send a session there to run the lane again.
+    if "projects/consulting/q-consult" in context:
+        out.append("names the shared checkout projects/consulting/q-consult")
     for order in ("before drafting any text", "You MUST apply"):
         if order in context:
             out.append(f"orders a draft: {order}")
@@ -108,9 +112,11 @@ def lane_problems(context):
 def test_the_lane_checker_can_fire():
     assert lane_problems("You MUST apply the voice before drafting any text") != []
     assert lane_problems(LANE_TEXT_FOR_CONTROL) == []
+    stale = "From ~/projects/consulting/q-consult: " + LANE_TEXT_FOR_CONTROL
+    assert lane_problems(stale) == ["names the shared checkout projects/consulting/q-consult"]
 
 
-LANE_TEXT_FOR_CONTROL = ("python3 -m pipeline.social idea / python3 -m pipeline.draft_email "
+LANE_TEXT_FOR_CONTROL = ("writer-lane.sh pipeline.social idea / writer-lane.sh pipeline.draft_email "
                          "RULE-2026-11-18-WRITER-ENTRY HAND-WRITTEN")
 
 

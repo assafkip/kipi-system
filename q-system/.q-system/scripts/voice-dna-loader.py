@@ -194,13 +194,23 @@ def resolve_path(relative_path):
 # text in his voice comes from the writer lane (consulting PR #656 round 1). One
 # constant, so the two branches cannot drift apart; pinned by
 # test_voice_dna_loader_is_advisory.py::lane_problems on both branches.
+#
+# THE PINNED RUNNER, NOT THE SHARED CHECKOUT (ASK-6622/ASK-6623, 2026-12-07). This line
+# used to say "From ~/projects/consulting/q-consult". That checkout was 137 lane commits
+# behind origin/main, so the case-061 article hit a card refusal fixed two weeks earlier.
+# writer-lane.sh moves its own worktree to origin/main before every run; the lane's
+# lane_freshness guard refuses any checkout that is behind.
+WRITER_LANE = "~/.config/kipi/writer-lane/consulting/automation/writer-lane.sh"
+LANE_BOOTSTRAP = ("git -C ~/projects/consulting worktree add --detach "
+                  "~/.config/kipi/writer-lane/consulting origin/main")
 LANE_LINE = (
     "[voice-dna-loader] Writing request detected. Text in his voice is written by the "
-    "writer lane, not by this session (RULE-2026-11-18-WRITER-ENTRY). From "
-    "~/projects/consulting/q-consult: a post, comment or reply is "
-    "`python3 -m pipeline.social idea --channel <channel> [--reply] \"<his idea>\"`, an "
-    "email is `python3 -m pipeline.draft_email --purpose \"<why>\" --client \"<to>\" "
-    "--context-file <notes>`. Show what the lane returns; do not rewrite it. Where no "
+    "writer lane, not by this session (RULE-2026-11-18-WRITER-ENTRY). Run it through the "
+    f"pinned runner, never from a shared checkout: a post, comment or reply is "
+    f"`{WRITER_LANE} pipeline.social idea --channel <channel> [--reply] \"<his idea>\"`, an "
+    f"email is `{WRITER_LANE} pipeline.draft_email --purpose \"<why>\" --client \"<to>\" "
+    f"--context-file <notes>`. If the runner does not exist yet: `{LANE_BOOTSTRAP}`. "
+    "Show what the lane returns; do not rewrite it. Where no "
     "lane exists, a working draft is labelled HAND-WRITTEN. The voice reference below "
     "is the lane's anchor and your check on what it returns, not an instruction to "
     "draft.\n\n"
