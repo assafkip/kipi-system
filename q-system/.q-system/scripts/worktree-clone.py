@@ -36,9 +36,13 @@ claimed tree when it appeared between our add and our failure. Staging plus an
 atomic move means a concurrent worker never sees our half tree and we never
 remove theirs.
 
+Exit 2 = "<tree> left unusable, NOT a collision": a failed publish could neither be
+rolled back nor deleted, so a non-worktree directory sits at <tree>. The caller must
+treat it as an infrastructure failure and never claim inside it.
+
 Usage: worktree-clone.py --repo R --tree T --base REF [--branch B]
 Exit: 0 tree created (stdout: "clone SHARED/TOTAL" or "plain"; SHARED = files still
-sharing blocks, i.e. cloned minus those git rewrote), 1 nothing created (see Contract).
+sharing blocks, i.e. cloned minus those git rewrote), 1 nothing created (see Contract), 2 <tree> left unusable.
 """
 import argparse
 import ctypes
@@ -289,8 +293,21 @@ def main(argv=None):
                  "checkout, reason on stderr. KIPI_WORKTREE_CLONE=0 switches cloning off.")
     a = ap.parse_args(argv)
     tree = os.path.abspath(a.tree)
+    own_start = proc_start(os.getpid())
+    if own_start is None:
+        # Staging names carry our start time so a reaper can tell a recycled pid from
+        # the owner. Without it a live run's staging would look dead (a made-up 0
+        # never matches), so skip staging and let git do a plain checkout.
+        sys.stderr.write("worktree-clone: cannot read own process start time; plain checkout\n")
+        add = ["worktree", "add", "-q"] + (["-B", a.branch] if a.branch else [])
+        r = subprocess.run(["git", "-C", a.repo, *add, tree, a.base], capture_output=True)
+        if r.returncode != 0:
+            sys.stderr.write(r.stderr.decode(errors="replace"))
+            return 1
+        print("plain")
+        return 0
     staging = os.path.join(os.path.dirname(tree), ".%s.cloning-%d-%d-%s" % (
-        os.path.basename(tree), os.getpid(), proc_start(os.getpid()) or 0, secrets.token_hex(3)))
+        os.path.basename(tree), os.getpid(), own_start, secrets.token_hex(3)))
     reap_orphan_staging(a.repo, tree)
     add = ["worktree", "add", "-q", "--no-checkout"]
     if a.branch:
@@ -359,6 +376,13 @@ def main(argv=None):
             rename_noreplace(tree, staging)
         except OSError as e:
             sys.stderr.write("worktree-clone: could not rename %s back: %s\n" % (tree, e))
+            # <tree> is a plain directory now and ours (our exclusive rename put it
+            # there): left alone it reads to the worker as a collision. Delete it.
+            shutil.rmtree(tree, ignore_errors=True)
+            subprocess.run(["git", "-C", a.repo, "worktree", "prune"], capture_output=True)
+            if os.path.lexists(tree):
+                sys.stderr.write("worktree-clone: %s left unusable\n" % tree)
+                return 2
         return abort(msg)
     if why:
         sys.stderr.write("worktree-clone: %s; plain checkout\n" % why)

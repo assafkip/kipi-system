@@ -3553,7 +3553,15 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
     # worktree and published by an exclusive rename, so exit 1 means nothing was
     # published at $TREE AND no registration for $TREE remains, so the collision test
     # below stays truthful. Its stdout (clone SHARED/TOTAL or plain) is appended to $LOG.
-    if ! python3 "$SCRIPT_DIR/worktree-clone.py" --repo "$TARGET_REPO" --tree "$TREE" --base "$BASE" --branch "$BRANCH" >>"$LOG" 2>&1; then
+    # rc captured directly: under `if ! cmd`, $? is the NEGATION and always reads 0.
+    python3 "$SCRIPT_DIR/worktree-clone.py" --repo "$TARGET_REPO" --tree "$TREE" --base "$BASE" --branch "$BRANCH" >>"$LOG" 2>&1; WT_RC=$?
+    if [ "$WT_RC" -ne 0 ]; then
+      # Exit 2 = $TREE exists but is unusable (a failed publish that could not be
+      # rolled back or deleted). It is NOT a concurrent worker: never claim inside it.
+      if [ "$WT_RC" -eq 2 ]; then
+        say "INFRA: worktree $TREE is unusable for $ISSUE (not counted against the issue)"
+        continue
+      fi
       # A concurrent worker on the SAME issue can create this tree between the
       # test above and this line. That is the collision the claim below exists to
       # adjudicate, not an infra failure -- so fall through and let it, rather

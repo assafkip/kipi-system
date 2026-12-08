@@ -407,3 +407,83 @@ def test_repair_failure_leaves_nothing_at_tree(repo, tmp_path, capsys):
     assert not tree.exists()
     assert not [n for n in os.listdir(tmp_path) if ".cloning-" in n]
     assert ".cloning-" not in g(repo, "worktree", "list", "--porcelain")
+
+
+def _failing_repair(mod):
+    real_run = subprocess.run
+
+    def fail_repair(cmd, *a, **k):
+        if "repair" in cmd:
+            return subprocess.CompletedProcess(cmd, 1, b"", b"injected repair failure")
+        return real_run(cmd, *a, **k)
+
+    mod.subprocess.run = fail_repair
+    return real_run
+
+
+def _fail_back_rename(mod):
+    real = mod.rename_noreplace
+    calls = []
+
+    def flaky(src, dst):
+        calls.append(1)
+        if len(calls) >= 2:
+            raise OSError(1, "injected: back-rename failed")
+        return real(src, dst)
+
+    mod.rename_noreplace = flaky
+
+
+def test_failed_back_rename_removes_our_dir_and_exits_1(repo, tmp_path):
+    mod = load()
+    mod._clonefile = lambda: fake_clone
+    _fail_back_rename(mod)
+    real_run = _failing_repair(mod)
+    try:
+        tree = tmp_path / "t23"
+        rc = mod.main(["--repo", str(repo), "--tree", str(tree), "--base", "HEAD", "--branch", "br-t23"])
+    finally:
+        mod.subprocess.run = real_run
+    assert rc == 1
+    assert not tree.exists()  # a non-worktree dir at <tree> would read as a collision
+    assert ".cloning-" not in g(repo, "worktree", "list", "--porcelain")
+
+
+def test_unremovable_tree_exits_2_not_1(repo, tmp_path):
+    mod = load()
+    mod._clonefile = lambda: fake_clone
+    _fail_back_rename(mod)
+    real_run = _failing_repair(mod)
+    real_rmtree = mod.shutil.rmtree
+    mod.shutil.rmtree = lambda *a, **k: None  # rmtree fails to remove anything
+    try:
+        tree = tmp_path / "t24"
+        rc = mod.main(["--repo", str(repo), "--tree", str(tree), "--base", "HEAD", "--branch", "br-t24"])
+    finally:
+        mod.subprocess.run = real_run
+        mod.shutil.rmtree = real_rmtree
+    assert rc == 2  # "<tree> left unusable": the worker must not read it as a concurrent worker
+
+
+def test_unreadable_start_time_of_a_live_owner_means_alive(repo, tmp_path):
+    mod = load()
+    child = subprocess.Popen(["sleep", "30"])
+    try:
+        orphan = _orphan(repo, tmp_path, "t25", child.pid, 12345, "br-t25")  # start differs, but...
+        mod.proc_start = lambda pid: None  # ...it cannot be read, so it is not provably dead
+        mod.reap_orphan_staging(str(repo), str(tmp_path / "t25"))
+        assert orphan.exists()
+    finally:
+        child.kill()
+        child.wait()
+
+
+def test_own_start_time_unreadable_uses_plain_path(repo, tmp_path, capsys):
+    mod = load()
+    mod.proc_start = lambda pid: None
+    tree, rc = run(repo, tmp_path, "t26", mod=mod)
+    cap = capsys.readouterr()
+    assert rc == 0 and cap.out.strip() == "plain"
+    assert "start time" in cap.err
+    assert g(tree, "status", "--porcelain") == ""
+    assert not [n for n in os.listdir(tmp_path) if ".cloning-" in n]
