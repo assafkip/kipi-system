@@ -96,3 +96,30 @@ if __name__ == "__main__":
     test_write_controls_still_block()
     test_round9_hidden_tail_plus_rebaseline_still_blocks()
     print("claude-path-write-guard tests: PASS")
+
+
+# ASK-3569: Write/Edit/MultiEdit to a dispatch target's own .claude/ was exempt
+# because main() returned 0 for every tool but Bash. Drives the real stdin contract.
+def run_file_tool(tool, file_path, cwd):
+    payload = json.dumps({"tool_name": tool, "tool_input": {"file_path": file_path},
+                          "cwd": cwd})
+    return subprocess.run([sys.executable, str(GUARD)], input=payload,
+                          capture_output=True, text=True).returncode
+
+
+def test_file_tools_blocked_in_dispatch_target_claude(tmp_path):
+    tree = str(tmp_path)
+    for tool in ("Write", "Edit", "MultiEdit"):
+        assert run_file_tool(tool, tree + "/.claude/settings.json", tree) == 2, tool
+    # relative path resolves against the session cwd
+    assert run_file_tool("Write", ".claude/settings.json", tree) == 2
+
+
+def test_file_tools_still_allowed_elsewhere(tmp_path):
+    tree = str(tmp_path)
+    assert run_file_tool("Write", tree + "/src/a.py", tree) == 0
+    assert run_file_tool("Write", tree + "/.claude-plugin/plugin.json", tree) == 0
+    assert run_file_tool("Write", tree + "/.claude/worktrees/w/x.txt", tree) == 0
+    # agent memory under $HOME/.claude is written with Write by design
+    mem = os.path.expanduser("~/.claude/agent-memory/sana/x.md")
+    assert run_file_tool("Write", mem, tree) == 0

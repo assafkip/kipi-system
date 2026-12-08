@@ -1667,10 +1667,47 @@ def _crash_jurisdiction(payload):
     command naming .claude/ costs one refused call, and an allow here is the
     silent disarm of the layer that protects every other hook's wiring.
     """
+    if payload.get("tool_name") in FILE_TOOLS:
+        return ".claude" in str((payload.get("tool_input") or {}).get("file_path") or "")
     if payload.get("tool_name") != "Bash":
         return False
     command = str((payload.get("tool_input") or {}).get("command") or "")
     return ".claude" in command or "/.claude" in str(payload.get("cwd") or "")
+
+
+FILE_TOOLS = ("Write", "Edit", "MultiEdit")
+
+
+def _file_tool_verdict(payload):
+    """Write/Edit/MultiEdit into a `.claude/` of the repo or the session tree.
+
+    SCAR (ASK-3569): main() returned 0 for every tool but Bash, so in a worker
+    session in a dispatch target with no project settings, a Write to
+    `<tree>/.claude/settings.json` passed while `echo x > .claude/settings.json`
+    was refused. A file tool names its target outright, so there is no parsing
+    here: the same protected_position() test the Bash branch uses.
+
+    The $HOME root is NOT applied (it is for Bash). `~/.claude/agent-memory`,
+    `~/.claude/projects` and the like are written with Write on purpose, and
+    blocking them would stop every agent's memory. `~/.claude/hooks` stays
+    covered by the destructive-op/rule-gate layers, as before this change.
+    """
+    path = (payload.get("tool_input") or {}).get("file_path") or ""
+    if not path:
+        return 0
+    cwd = payload.get("cwd") or os.getcwd()
+    path = os.path.normpath(path if os.path.isabs(path) else os.path.join(cwd, path))
+    if not protected_position(path):
+        return 0
+    roots = [GUARD_REPO_ROOT, os.path.abspath(cwd)]
+    if not any(_under(path, r) for r in roots):
+        return 0
+    sys.stderr.write(
+        "BLOCKED by claude-path-write-guard (ASK-3569): %s writes %s, inside a "
+        ".claude/ tree. .claude/ wires every hook, rule and agent. Use the "
+        "sanctioned path: a proposal applied by apply-claude-changes.sh.\n"
+        % (payload.get("tool_name"), path))
+    return 2
 
 
 def main():
@@ -1678,6 +1715,8 @@ def main():
         payload = json.load(sys.stdin)
     except Exception:
         return 0  # never break the session on a malformed hook payload
+    if payload.get("tool_name") in FILE_TOOLS:
+        return _file_tool_verdict(payload)
     if payload.get("tool_name") != "Bash":
         return 0
     command = (payload.get("tool_input") or {}).get("command") or ""
