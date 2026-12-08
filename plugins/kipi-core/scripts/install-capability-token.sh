@@ -55,7 +55,10 @@ if [ ! -f "$HOOK" ]; then
 fi
 
 # Code lines only: a comment carrying the signature must not skip a real patch.
-if grep -v '^[[:space:]]*#' "$HOOK" | grep -qF "$INTEG_SIG"; then
+# Captured, not piped: under pipefail `grep -q` closing early SIGPIPEs the left
+# side and the check flips at random (seen as a 1-in-7 flaky upgrade test).
+has_integ() { local code; code="$(grep -v '^[[:space:]]*#' "$1")"; grep -qF "$INTEG_SIG" <<<"$code"; }
+if has_integ "$HOOK"; then
   echo "install: hook already integrated (idempotent no-op)"
   exit 0
 fi
@@ -113,7 +116,7 @@ open(dst, "w").write(new)
 PY
 rc=$?
 if [ "$rc" -ne 0 ]; then echo "install: hook patch failed (rc=$rc)" >&2; rm -f "$tmp"; exit 1; fi
-grep -v '^[[:space:]]*#' "$tmp" | grep -qF "$INTEG_SIG" || { echo "install: integration line missing after patch" >&2; rm -f "$tmp"; exit 1; }
+has_integ "$tmp" || { echo "install: integration line missing after patch" >&2; rm -f "$tmp"; exit 1; }
 # Never install a syntactically broken hook (that would disable enforcement).
 bash -n "$tmp" || { echo "install: patched hook failed syntax check, not installing" >&2; rm -f "$tmp"; exit 1; }
 # Explicit, umask-independent permissions on the enforcement hook.
