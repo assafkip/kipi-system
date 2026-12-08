@@ -484,7 +484,7 @@ def _sync_spillover_for_finding(cfg: Config, prd_id: str, finding: dict) -> None
     Scar: `deferred` used to be a silent drop -- a rationale and then gone."""
     from prd_runner import (SEVERITY_SOURCE_EXPLICIT,  # sibling script
                             _read_spillover, _spillover_append,
-                            _spillover_file_and_link)
+                            _spillover_file_and_link, _spillover_fingerprint)
 
     sid = f"defer-{prd_id}-{finding['id']}"
     existing = _read_spillover(cfg).get(sid)
@@ -511,6 +511,11 @@ def _sync_spillover_for_finding(cfg: Config, prd_id: str, finding: dict) -> None
             # never reaches back into kipi-dsse for a severity vocabulary.
             "severity_source": SEVERITY_SOURCE_EXPLICIT,
             "status": "open", "created_at": _now_iso(),
+            # ASK-6650: hashed from the FULL body plus affected_path, not the
+            # 120-char description above, which can cut a path in half.
+            "fingerprint": _spillover_fingerprint(
+                cfg, str(finding.get("body", "")),
+                [finding.get("affected_path") or ""]),
         }
         _spillover_append(cfg, record)
         # ASK-1552: the row first, then its Linear issue. A filer failure is

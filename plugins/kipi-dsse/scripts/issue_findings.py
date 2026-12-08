@@ -328,6 +328,24 @@ def cmd_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def _fingerprint(repo_root, text: str, extra_paths) -> dict:
+    """{path: blob_sha} at capture (ASK-6650), from the repo's
+    q-system/.q-system/scripts/ticket_fingerprint.py loaded BY PATH, the same
+    way _link_spillover loads its filer, so this plugin imports no prd-os code.
+    Never raises; {} when the module or git is missing."""
+    import importlib.util
+    path = Path(repo_root) / "q-system" / ".q-system" / "scripts" / "ticket_fingerprint.py"
+    if not path.is_file():
+        return {}
+    try:
+        spec = importlib.util.spec_from_file_location("ticket_fingerprint", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.stamp(text, repo_root, extra_paths) or {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 def _sync_spillover(repo_root, issue_id: str, finding: dict) -> None:
     """A `deferred` finding must not be terminal. Mirror it as an OPEN
     spillover row so the standing gate keeps it visible; moving the finding
@@ -377,6 +395,13 @@ def _sync_spillover(repo_root, issue_id: str, finding: dict) -> None:
         }
         if finding.get("affected_path"):
             record["affected_path"] = finding["affected_path"]
+        # ASK-6650: capture-time blob hashes of the files the finding names,
+        # from the FULL body + rationale + affected_path (the description above
+        # is truncated and can cut a path in half).
+        record["fingerprint"] = _fingerprint(
+            repo_root,
+            f"{finding.get('body', '')} {finding.get('rationale', '')}",
+            [finding.get("affected_path") or ""])
     elif existing and existing.get("status") == "open":
         record = dict(existing)
         record.update(

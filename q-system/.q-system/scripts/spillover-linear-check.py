@@ -397,6 +397,14 @@ def _file_ticket(rec: dict, repo_root) -> dict:
     env = dict(os.environ)
     # Route the ticket to the ledger's own repo's Linear project.
     env.setdefault("KIPI_ALERT_REPO_PATH", str(repo_root))
+    # ASK-6650: the row's CAPTURE-time file hashes, never a re-hash here. This
+    # path also retries failed filings days later; stamping then would record
+    # the later code, and a finding fixed in between would read "unchanged".
+    # A row with no map hands nothing over, so alert-to-linear stamps it now.
+    if isinstance(rec.get("fingerprint"), dict):
+        env["KIPI_ALERT_FILE_FINGERPRINT"] = json.dumps(rec["fingerprint"])
+    else:
+        env.pop("KIPI_ALERT_FILE_FINGERPRINT", None)
     try:
         res = subprocess.run([sys.executable, str(FILER), message_for(rec)],
                              capture_output=True, text=True, env=env,

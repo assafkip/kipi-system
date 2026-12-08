@@ -1607,6 +1607,36 @@ def _file_alert_serialized(message: str, fp: str, ln, now: float,
             _budget_refund(token)
 
 
+def _file_fingerprint_line(message: str) -> str:
+    """The ticket's capture-time {path: blob_sha} as one HTML comment, or "".
+
+    ASK-6650: this is the one place every filer's Linear ticket is created, so
+    the stamp lives here. A row filed through spillover-linear-check hands its
+    OWN capture-time map in the env (it may be a retry days later); a direct
+    alert is stamped now, against the repo it names or the cwd's repo.
+    Never raises: a missing stamp only means the staleness pass reads
+    "unknown" and sends the ticket to a model, which is today's behaviour.
+    """
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "ticket_fingerprint",
+            os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                         "ticket_fingerprint.py"))
+        tf = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tf)
+        fpmap = tf.stamp_from_env()
+        if fpmap is None:
+            root = (os.environ.get("KIPI_ALERT_REPO_PATH") or "").strip()
+            if not root:
+                root = (tf._git(os.getcwd(), "rev-parse", "--show-toplevel")
+                        or "").strip()
+            fpmap = tf.stamp(message, root) if root else {}
+        line = tf.marker(fpmap)
+        return f"\n{line}" if line else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def _create_own_ticket(message: str, fp: str, ln, now: float) -> tuple[int, str]:
     """The create half of _file_alert_serialized, split out so the budget's
     refund wraps every exit of it. Same lock; called only from there."""
@@ -1633,6 +1663,7 @@ def _create_own_ticket(message: str, fp: str, ln, now: float) -> tuple[int, str]
                 f"than opening new ones. If it recurs after you close it, that is a "
                 f"fresh ticket and a real recurrence.\n\n"
                 f"<!-- kipi-alert-fingerprint: {fp} -->"
+                f"{_file_fingerprint_line(message)}"
             ),
         }
         # BOTH labels, and `needs-triage` only on a ticket being CREATED. A

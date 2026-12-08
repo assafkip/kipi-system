@@ -1502,6 +1502,27 @@ def _spillover_linear_filer(cfg: Config):
         return None
 
 
+def _spillover_fingerprint(cfg: Config, text: str, extra_paths=()) -> dict:
+    """{path: blob_sha} of the files a finding names, at capture (ASK-6650).
+
+    Loaded by path from the repo's q-system/.q-system/scripts/ticket_fingerprint.py,
+    the same way _spillover_linear_filer loads its filer, so prd-os imports no
+    other plugin. Never raises; {} when the module or git is unavailable, and
+    the staleness pass then reads "unknown", which is today's behaviour.
+    """
+    path = (Path(cfg.repo_root) / "q-system" / ".q-system" / "scripts"
+            / "ticket_fingerprint.py")
+    if not path.is_file():
+        return {}
+    try:
+        spec = importlib.util.spec_from_file_location("ticket_fingerprint", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.stamp(text, cfg.repo_root, extra_paths) or {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 def _spillover_record_link(cfg: Config, sid: str, link: dict) -> bool:
     """Append the row's Linear link through the ledger's one write path.
 
@@ -2568,6 +2589,13 @@ def cmd_spillover(cfg: Config, args) -> int:
                           and prior_link.get("state") in ("filed", "captured"))
         if already_linked:
             record["linear"] = prior_link
+        # ASK-6650: the hashes of the files the finding names, taken NOW. A
+        # re-add of a row still open keeps its FIRST map: re-hashing would move
+        # "at filing" to today and hide a fix that landed in between.
+        if prior.get("status") == "open" and isinstance(prior.get("fingerprint"), dict):
+            record["fingerprint"] = prior["fingerprint"]
+        else:
+            record["fingerprint"] = _spillover_fingerprint(cfg, args.desc)
         _spillover_append(cfg, record)
         out = {"id": sid, "status": "open"}
         if dor and not getattr(args, "no_promote", False):

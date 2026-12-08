@@ -125,3 +125,59 @@ def test_backfill_from_filing_ref(repo):
     fp = tf.backfill(["pkg/alpha.py", "pkg/new.py"], tf.tree_blobs(repo, first))
     assert fp["pkg/new.py"] is None
     assert tf.classify(fp, tf.tree_blobs(repo)) == "changed"
+
+
+# --- wiring: alert-to-linear.py stamps the Linear description (ASK-6650) ------
+
+def _load_alert():
+    spec = importlib.util.spec_from_file_location(
+        "alert_to_linear_fp", SCRIPTS / "alert-to-linear.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class _FakeLinear:
+    def __init__(self):
+        self.create_input = None
+
+    def linear_api_key(self):
+        return "fake"
+
+    def graphql(self, query, variables):
+        if "teams(" in query:
+            return {"teams": {"nodes": [{"id": "team-1"}]}}
+        if "issueCreate" in query:
+            self.create_input = variables["input"]
+            return {"issueCreate": {"success": True, "issue": {
+                "id": "iss-1", "identifier": "ASK-101", "url": "https://linear.app/x"}}}
+        return {}
+
+
+@pytest.fixture
+def alert(tmp_path, monkeypatch):
+    mod = _load_alert()
+    monkeypatch.setattr(mod, "_state_dir", lambda: str(tmp_path / "state"))
+    (tmp_path / "state").mkdir()
+    monkeypatch.setenv("KIPI_LINEAR_QUEUE", str(tmp_path / "queue.jsonl"))
+    monkeypatch.delenv(tf.ENV_KEY, raising=False)
+    fake = _FakeLinear()
+    monkeypatch.setattr(mod, "_load_linear", lambda: fake)
+    return mod, fake
+
+
+def test_alert_description_carries_the_stamp(alert, repo, monkeypatch):
+    mod, fake = alert
+    monkeypatch.setenv("KIPI_ALERT_REPO_PATH", str(repo))
+    code, _ = mod.file_alert("[repo] crash in pkg/alpha.py line 3", now=1000.0)
+    assert code == mod.EXIT_OK
+    got = tf.parse_marker(fake.create_input["description"])
+    assert got == {"pkg/alpha.py": _git(repo, "rev-parse", "HEAD:pkg/alpha.py").strip()}
+
+
+def test_alert_prefers_the_capture_time_map_from_env(alert, repo, monkeypatch):
+    mod, fake = alert
+    monkeypatch.setenv("KIPI_ALERT_REPO_PATH", str(repo))
+    monkeypatch.setenv(tf.ENV_KEY, '{"pkg/alpha.py": "' + "e" * 40 + '"}')
+    mod.file_alert("[repo] crash in pkg/alpha.py line 3", now=1000.0)
+    assert tf.parse_marker(fake.create_input["description"]) == {"pkg/alpha.py": "e" * 40}
