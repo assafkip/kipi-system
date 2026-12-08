@@ -382,6 +382,8 @@ def main():
     except ImportError:  # a synthetic skeleton without the resolver
         _resolved = None
     registry = pathlib.Path(_resolved) if _resolved else skeleton / "instance-registry.json"
+    if not registry.is_file():
+        sys.exit(f"{os.path.basename(__file__)}: no fleet registry at {registry} (set KIPI_REGISTRY or create ~/.config/kipi/instance-registry.json)")
     owned = instance_owned_subtrees(updater)
     skel_blobs = SkeletonBlobs(skeleton)
 

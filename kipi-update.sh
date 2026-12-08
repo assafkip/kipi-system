@@ -2569,19 +2569,14 @@ reach_preflight() {
     echo "  discovered one instance at a time, which is what this flag costs."
     return 0
   fi
-  # DISARMED, not aborted, when the skeleton carries no registry OR no audit.
+  # DISARMED, not aborted, when the skeleton carries no audit. A missing
+  # registry never reaches here: the check at the top of this script aborts on
+  # the same resolved $REGISTRY (ASK-2860).
   # Every kipi-update fixture builds a partial skeleton: a registry but no
   # fleet-*.py. Aborting there made three separation tests red (PR #396 review),
   # which is this gate going red on its own population -- the shape that gets a
   # gate switched off. A PRESENT-BUT-BROKEN audit still aborts below; that is
   # the "cannot run must not pass" case. Absent in a synthetic skeleton is not.
-  # $REGISTRY is the resolved path (ASK-2860). Testing the root path here
-  # disarmed the pre-write gate probe in any checkout whose registry lives
-  # at ~/.config/kipi, while the fan-out itself went on to write.
-  if [ ! -f "$REGISTRY" ]; then
-    echo "reach preflight: disarmed (no instance-registry.json for $SCRIPT_DIR)"
-    return 0
-  fi
   if [ ! -f "$audit" ]; then
     echo "reach preflight: disarmed (no fleet-reach-audit.py at $SCRIPT_DIR)"
     return 0
