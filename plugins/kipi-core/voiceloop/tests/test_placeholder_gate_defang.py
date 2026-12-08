@@ -35,6 +35,13 @@ DEFANGED = [
     ("word form, [dot]", "Their notes wrote it as example[dot]com."),
     ("word form, [at]", "And the mailbox as ops[at]example[dot]org."),
     ("upper case word form", "One analyst typed EXAMPLE[DOT]COM in caps."),
+    # ASK-6621: one name under several TLDs, the TeamQuay report's own line. Only this first
+    # case is new behaviour; the four after it already passed and pin the forms the fix must keep.
+    ("tld shorthand, slash space", "ssbeatech[.]com, cloudmeetly[.]com / [.]org / [.]online, nixmeet[.]com"),
+    ("tld shorthand, slash", "cloudmeetly[.]com /[.]org"),
+    ("domain, two labels", "Seen on a.b[.]com first."),
+    ("ip, four octets", "It answered on 1.2.3[.]4 too."),
+    ("file name", "The stager was file[.]ps1 in every build."),
 ]
 
 
@@ -60,6 +67,12 @@ BLANKS = [
     # A defang-shaped word with whitespace on a side is not inside an indicator.
     ("free-standing [at]", "Meet the client [at] the venue.", ["[at]"]),
     ("free-standing [dot]", "Then write [dot] between the labels.", ["[dot]"]),
+    # ASK-6621 controls: the TLD shorthand needs a slash on the left and a label on the right
+    ("bare [.]", "Fill in the [.] later.", ["[.]"]),
+    ("[.] after a space, no slash", "The site was see [.]com last week.", ["[.]"]),
+    ("[.] after a slash, no label", "Split them a / [.] b like this.", ["[.]"]),
+    ("[dot] after a slash is not shorthand", "Write it as x[.]com / [dot]org here.", ["[dot]"]),
+    ("[.] after a slash and a newline", "Write it as x[.]com /\n[.]org here.", ["[.]"]),
 ]
 
 
