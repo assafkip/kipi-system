@@ -166,12 +166,27 @@ def test_triage_prompt_carries_the_line_outside_the_alert_block():
 def test_triage_line_follows_the_cited_file(world):
     # Review round 2: only the context file moved; the cited one did not.
     rows = [{"name": "P", "path": str(world["repo"])}]
-    line = triage.file_check(_issue(world, "defect at src/keep.py:9, see also src/edit.py"), rows)
+    # An explicit capture-time marker: a backfill from createdAt lands on HEAD
+    # here (both commits share one second), which made "src/edit.py" read as
+    # unchanged and this test pass without checking anything.
+    at = lambda *ps: ts.tf.marker({p: _git(world["repo"], "rev-parse", f"{world['filed_ref']}:{p}")
+                                   for p in ps})
+    line = triage.file_check(_issue(world, "defect at src/keep.py:9, see also src/edit.py\n"
+                                    + at("src/keep.py", "src/edit.py")), rows)
     assert "byte-identical" in line and "src/keep.py" in line and "src/edit.py" not in line
-    # Review round 3: the line says it checked the cited file only.
-    assert "cites as file:line" in line and "only mentions were not checked" in line
+    # Review round 3: the line says which set it checked. Cap-ladder delta
+    # review: the mentioned file changed, so the line must say a fix may sit
+    # there, never only "they have not fixed it".
+    assert "cites as file:line" in line and "a fix may sit there" in line
+    calm = triage.file_check(_issue(world, "defect at src/keep.py:9, see also src/aside.md\n" + at("src/keep.py", "src/aside.md")), rows)
+    assert "have not changed either" in calm and "a fix may sit there" not in calm
+    gone = triage.file_check(_issue(world, "defect at src/keep.py:9, see also src/drop.py\n" + at("src/keep.py", "src/drop.py")), rows)
+    assert "mentions are gone" in gone
+    # Nit: a ticket that cites every file it names gets no tail at all.
+    only = triage.file_check(_issue(world, "defect at src/keep.py:9"), rows)
+    assert "mentions" not in only
     named = triage.file_check(_issue(world, "bug in src/keep.py"), rows)
-    assert "this ticket names" in named and "not checked" not in named
+    assert "this ticket names" in named and "mentions" not in named
 
 
 def test_triage_line_never_cuts_a_path(world):

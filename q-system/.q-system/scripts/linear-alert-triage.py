@@ -895,6 +895,13 @@ _FILE_CHECK_TEXT = {
     "gone": ("File check (computed by the triage, $0): every file this ticket {scope} is "
              "gone from the repo now: {paths}. The code may have moved, not the defect.{rest}"),
 }
+# The tail when a ticket cites some files and only mentions others: what the
+# mentioned set did, so "not fixed" never hides a fix sitting in a mentioned file.
+_MENTIONED_TEXT = {
+    "unchanged": " The other files it mentions have not changed either.",
+    "changed": " Other files it mentions changed since it was filed, so a fix may sit there.",
+    "gone": " The other files it mentions are gone from the repo now.",
+}
 
 
 def file_check(issue: dict, rows: list | None = None) -> str:
@@ -928,9 +935,14 @@ def file_check(issue: dict, rows: list | None = None) -> str:
         # review round 2; measured: cited "unchanged" means work 21/25).
         # The line must say which set it checked (review round 3): a fix in a
         # file the ticket only mentions is not covered by "cited" unchanged.
+        # The caveat about the other files must be TRUE (cap-ladder delta review
+        # of PR #1038): when a mentioned file changed, the line says so, since a
+        # fix can sit there; when every mentioned file is cited, it says nothing.
         if got.get("cited"):
             bucket, paths = got.get("bucket_cited"), got["cited"]
-            scope, rest = "cites as file:line", " Files it only mentions were not checked."
+            scope, rest = "cites as file:line", ""
+            # No mentioned files classify as "unknown", which has no tail.
+            rest = _MENTIONED_TEXT.get(got.get("bucket_mentioned"), "")
         else:
             bucket, paths = got.get("bucket"), sorted(got["paths"])
             scope, rest = "names", ""

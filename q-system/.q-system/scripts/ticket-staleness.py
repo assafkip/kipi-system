@@ -105,7 +105,7 @@ def assess(row: dict, repos: dict, trees: Trees) -> dict:
     out = {"id": row.get("id"), "repo": name}
     if not repo or not Path(repo).exists():
         out.update(source="none", bucket="unknown", bucket_cited="unknown",
-                   action=tf.ACTIONS["unknown"], paths={}, note="repo not found")
+                   bucket_mentioned="unknown", action=tf.ACTIONS["unknown"], paths={}, note="repo not found")
         return out
     branch = info.get("branch") or "HEAD"
     source, fp, ref = map_for(row, repo, branch, trees)
@@ -113,8 +113,12 @@ def assess(row: dict, repos: dict, trees: Trees) -> dict:
     bucket = tf.classify(fp, head)
     cited = set(tf.cited_paths(ticket_text(row), fp.keys())) if fp else set()
     fp_cited = {p: s for p, s in fp.items() if p in cited}
+    # bucket_mentioned: the files it names but does not cite, so the triage's
+    # fact line can say whether a fix may sit there (PR #1038 delta review).
+    fp_mentioned = {p: s for p, s in fp.items() if p not in cited}
     out.update(source=source, bucket=bucket,
                bucket_cited=tf.classify(fp_cited, head),
+               bucket_mentioned=tf.classify(fp_mentioned, head),
                action=tf.ACTIONS[bucket], paths=fp, cited=sorted(fp_cited),
                **({"filing_ref": ref} if ref else {}))
     return out
