@@ -9,7 +9,9 @@
 #
 # WHAT RED LOOKS LIKE. An approving review, --post, and a head whose required
 # validate check-run concluded failure: before the fix the run posts
-# state=success. After it, state=failure with "APPROVE (blocked: validate red)".
+# state=success. After it, state=pending with "held: required check red (validate)".
+# Pending, not failure: pr-owner.py read a failure as a reviewer refusal and
+# close-requeued the PR (PR #1037 round 1, major).
 #
 # THE NEGATIVES keep the gate from wedging clean PRs:
 #   - validate still PENDING (in_progress): success. validate often finishes
@@ -60,7 +62,7 @@ SHA="$(git -C "$WORK/skel" rev-parse HEAD)"
 # The fixture world for the head's checks. Each case writes these three files.
 #   required.json  -> branches/<base>/protection/required_status_checks
 #   runs.json      -> commits/<sha>/check-runs
-#   status.json    -> commits/<sha>/status (combined commit statuses)
+#   status.json    -> commits/<sha>/statuses (newest first)
 GH_LOG="$WORK/gh-calls.txt"; : > "$GH_LOG"
 cat > "$STUB/gh" <<EOF
 #!/usr/bin/env bash
@@ -74,7 +76,7 @@ case "\$*" in
     [ -s "$WORK/required.json" ] || { echo '{"message":"Not Found"}'; exit 1; }
     cat "$WORK/required.json" ;;
   *"commits/$SHA/check-runs"*) cat "$WORK/runs.json" ;;
-  *"commits/$SHA/status"*)     cat "$WORK/status.json" ;;
+  *"commits/$SHA/statuses"*)   cat "$WORK/status.json" ;;
   *"statuses/"*)               echo '{}' ;;
   *"api"*)                     echo '{}' ;;
 esac
@@ -115,20 +117,22 @@ runs() {  # runs <validate status> <validate conclusion|null> [extra run json]
     "$([ -n "${3:-}" ] && echo 3 || echo 2)" "$SHA" "$1" "$2" "$SHA" "${3:+,$3}" > "$WORK/runs.json"
 }
 REQ='{"contexts":["validate","verify","kipi/reviewer-approved"],"checks":[{"context":"validate","app_id":15368},{"context":"verify","app_id":15368},{"context":"kipi/reviewer-approved","app_id":null}]}'
-STATUS_OWN_RED="{\"sha\":\"$SHA\",\"total_count\":1,\"statuses\":[{\"context\":\"kipi/reviewer-approved\",\"state\":\"failure\"}]}"
+STATUS_OWN_RED='[{"context":"kipi/reviewer-approved","state":"failure"}]'
 
 # RED CASE: the #446 shape. Required validate concluded failure.
-echo "$REQ" > "$WORK/required.json"; runs completed '"failure"'; echo "{\"sha\":\"$SHA\",\"statuses\":[]}" > "$WORK/status.json"
+echo "$REQ" > "$WORK/required.json"; runs completed '"failure"'; echo "[]" > "$WORK/status.json"
 run_reviewer "$WORK/red.out"
 [ "$(cat "$WORK/red.out.rc")" = "0" ] || fail "the red-check run exited $(cat "$WORK/red.out.rc"): $(tail -20 "$WORK/red.out")"
 grep -q 'verdict: APPROVE' "$WORK/red.out" || fail "control broken: the stub review did not approve: $(tail -20 "$WORK/red.out")"
 own_posts | grep -q 'state=success' && fail "APPROVE posted kipi/reviewer-approved=success on a head whose required validate is red:
 $(own_posts)"
-own_posts | grep 'state=failure' | grep -q 'APPROVE WITH NITS (blocked: validate red)' \
-  || fail "the blocked approval was not posted as failure with 'APPROVE WITH NITS (blocked: validate red)':
+own_posts | grep 'state=pending' | grep -q 'held: required check red (validate); reviewer said APPROVE WITH NITS' \
+  || fail "the held approval was not posted as pending with the held marker:
 $(own_posts)
 $(tail -20 "$WORK/red.out")"
-ok "required validate red: no success, posted failure 'APPROVE WITH NITS (blocked: validate red)'"
+own_posts | grep -q 'state=failure' && fail "a held approval posted failure (pr-owner reads that as rejected)"
+grep -q -- '--paginate' "$GH_LOG" || fail "the check reads are not paginated"
+ok "required validate red: no success, no failure, posted pending 'held: required check red (validate)'"
 
 # NEGATIVE: validate still running. Pending is not red.
 runs in_progress null
@@ -150,27 +154,54 @@ ok "non-required red check and own context red: success"
 
 # NEGATIVE: a required commit STATUS (not a check-run) red does block.
 echo "$REQ" | python3 -c 'import json,sys; d=json.load(sys.stdin); d["contexts"].append("ci/legacy"); print(json.dumps(d))' > "$WORK/required.json"
-echo "{\"sha\":\"$SHA\",\"statuses\":[{\"context\":\"ci/legacy\",\"state\":\"error\"}]}" > "$WORK/status.json"
+echo '[{"context":"ci/legacy","state":"error"}]' > "$WORK/status.json"
 run_reviewer "$WORK/status-red.out"
 own_posts | grep -q 'state=success' && fail "a required commit status in error did not block:
 $(own_posts)"
-own_posts | grep -q 'blocked: ci/legacy red' || fail "a required red commit status was not named:
+own_posts | grep -q 'held: required check red (ci/legacy)' || fail "a required red commit status was not named:
 $(own_posts)
 $(tail -20 "$WORK/status-red.out")"
 ok "required commit status red: blocked and named"
 
 # NEGATIVE: protection unreadable. Unknown is not red; say so.
-rm -f "$WORK/required.json"; runs completed '"failure"'; echo "{\"sha\":\"$SHA\",\"statuses\":[]}" > "$WORK/status.json"
+rm -f "$WORK/required.json"; runs completed '"failure"'; echo "[]" > "$WORK/status.json"
 run_reviewer "$WORK/noprot.out"
 own_posts | grep -q 'state=success' || fail "an unreadable protection blocked the approval:
 $(own_posts)
 $(tail -20 "$WORK/noprot.out")"
-grep -q 'required checks' "$WORK/noprot.out" || fail "an unreadable protection was not reported:
+grep -q 'branch protection unreadable' "$WORK/noprot.out" || fail "an unreadable protection was not reported:
 $(tail -20 "$WORK/noprot.out")"
 ok "protection unreadable: success with a note"
 
+# NEGATIVE: an old error on a required status, replaced by a newer success, is not red.
+echo "$REQ" | python3 -c 'import json,sys; d=json.load(sys.stdin); d["contexts"].append("ci/legacy"); print(json.dumps(d))' > "$WORK/required.json"
+runs completed '"success"'
+echo '[{"context":"ci/legacy","state":"success"},{"context":"ci/legacy","state":"error"}]' > "$WORK/status.json"
+run_reviewer "$WORK/status-fixed.out"
+own_posts | grep -q 'state=success' || fail "an old error replaced by a newer success still held the approval:
+$(own_posts)
+$(tail -20 "$WORK/status-fixed.out")"
+ok "required status re-run green (newest first): success"
+
+# NEGATIVE: protection read fine but requires only the reviewer slot: says so.
+echo '{"contexts":["kipi/reviewer-approved"],"checks":[]}' > "$WORK/required.json"; runs completed '"failure"'; echo "[]" > "$WORK/status.json"
+run_reviewer "$WORK/onlyslot.out"
+own_posts | grep -q 'state=success' || fail "a base requiring only the reviewer slot held the approval"
+grep -q 'requires no check besides the reviewer slot' "$WORK/onlyslot.out" || fail "the only-reviewer-slot case was mislabelled:
+$(grep required-check "$WORK/onlyslot.out")"
+ok "base requires only the reviewer slot: success, named as such"
+
+# RED via a later page: the run is on page 2 (one object per line, as --paginate --jq prints).
+echo "$REQ" > "$WORK/required.json"; echo "[]" > "$WORK/status.json"
+{ for i in $(seq 1 100); do printf '{"id":%s,"name":"other-%s","head_sha":"%s","status":"completed","conclusion":"success"}\n' "$((i+10))" "$i" "$SHA"; done
+  printf '{"id":5,"name":"validate","head_sha":"%s","status":"completed","conclusion":"failure"}\n' "$SHA"; } > "$WORK/runs.json"
+run_reviewer "$WORK/page2.out"
+own_posts | grep -q 'state=success' && fail "a red required run on page 2 did not hold the approval:
+$(own_posts)"
+ok "red required run past the first 100: held"
+
 # POSITIVE: all green.
-echo "$REQ" > "$WORK/required.json"; runs completed '"success"'; echo "{\"sha\":\"$SHA\",\"statuses\":[]}" > "$WORK/status.json"
+echo "$REQ" > "$WORK/required.json"; runs completed '"success"'; echo "[]" > "$WORK/status.json"
 run_reviewer "$WORK/green.out"
 own_posts | grep -q 'state=success' || fail "an all-green head did not get success:
 $(own_posts)

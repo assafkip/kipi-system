@@ -550,7 +550,14 @@ def reviewer_state(statuses, floor: str) -> tuple[str, str]:
     if st == "success":
         return "approved", desc
     if st == "pending":
-        # pr-review-agent.sh posts pending for one thing only: its round cap.
+        # AN APPROVAL HELD ON A RED REQUIRED CHECK IS UNREVIEWED (ASK-2215). The
+        # reviewer approved but the head's CI was red. Checked before "cap"
+        # because a check's own name may contain "cap". Unreviewed means: CI red
+        # goes to the red table like any red head, and CI green gets the review
+        # action, whose same-head path re-posts the recorded approval as success.
+        if "held: required check red" in desc:
+            return "unreviewed", desc
+        # Otherwise pr-review-agent.sh posts pending for its round cap.
         return ("cap", desc) if "cap" in desc.lower() else ("pending", desc)
     if desc == floor:
         return "unreviewed", desc

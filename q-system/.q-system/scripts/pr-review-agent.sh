@@ -544,31 +544,50 @@ required_checks_red() {
   base="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null || true)"
   [ -n "$base" ] || base="main"
   req="$(gh api "repos/$STATUS_REPO_PATH/branches/$base/protection/required_status_checks" 2>/dev/null || true)"
-  runs="$(gh api "repos/$STATUS_REPO_PATH/commits/$sha/check-runs?per_page=100" 2>/dev/null || true)"
-  st="$(gh api "repos/$STATUS_REPO_PATH/commits/$sha/status?per_page=100" 2>/dev/null || true)"
+  # --paginate, one run per line (PR #1037 round 1, minor): a red required run
+  # past the first 100 was invisible and the approval posted green.
+  runs="$(gh api --paginate "repos/$STATUS_REPO_PATH/commits/$sha/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null || true)"
+  st="$(gh api --paginate "repos/$STATUS_REPO_PATH/commits/$sha/statuses?per_page=100" --jq '.[]' 2>/dev/null || true)"
   REQ_JSON="$req" RUNS_JSON="$runs" ST_JSON="$st" python3 - "$sha" "$STATUS_CONTEXT" <<'PY'
 import json, os, sys
 sha, own = sys.argv[1], sys.argv[2]
-def load(k):
-    try:
-        return json.loads(os.environ.get(k) or "")
-    except Exception:
-        return None
-req, runs, st = load("REQ_JSON"), load("RUNS_JSON"), load("ST_JSON")
-required = set()
-if isinstance(req, dict):
-    required.update(c for c in (req.get("contexts") or []) if isinstance(c, str))
-    required.update(c.get("context") for c in (req.get("checks") or [])
-                    if isinstance(c, dict) and isinstance(c.get("context"), str))
+def lines(k):
+    # --paginate --jq prints one object per line. A fixture may hand back the
+    # whole page object instead, so unwrap check_runs / statuses when present.
+    out = []
+    for ln in (os.environ.get(k) or "").splitlines():
+        try:
+            o = json.loads(ln)
+        except Exception:
+            continue
+        if isinstance(o, dict) and isinstance(o.get("check_runs"), list):
+            out += o["check_runs"]
+        elif isinstance(o, dict) and isinstance(o.get("statuses"), list):
+            out += o["statuses"]
+        elif isinstance(o, list):
+            out += o
+        else:
+            out.append(o)
+    return [o for o in out if isinstance(o, dict)]
+try:
+    req = json.loads(os.environ.get("REQ_JSON") or "")
+except Exception:
+    req = None
+if not isinstance(req, dict) or not ("contexts" in req or "checks" in req):
+    print("  required-check read: branch protection unreadable (no access, not protected, or gh failed); approval not held on checks", file=sys.stderr)
+    raise SystemExit(0)
+required = set(c for c in (req.get("contexts") or []) if isinstance(c, str))
+required.update(c.get("context") for c in (req.get("checks") or [])
+                if isinstance(c, dict) and isinstance(c.get("context"), str))
 required -= {own, "kipi/reviewer-approved", "kipi/codex-approved"}
 if not required:
-    print("  required-check read: no required checks readable for this base; approval not held on checks", file=sys.stderr)
+    print("  required-check read: the base requires no check besides the reviewer slot; nothing to hold on", file=sys.stderr)
     raise SystemExit(0)
 RED_RUN = {"failure", "timed_out", "cancelled", "action_required", "startup_failure"}
 red = set()
 latest = {}
-for cr in (runs.get("check_runs") or []) if isinstance(runs, dict) else []:
-    if not isinstance(cr, dict) or cr.get("head_sha") not in (None, sha):
+for cr in lines("RUNS_JSON"):
+    if cr.get("head_sha") not in (None, sha):
         continue
     n = cr.get("name")
     if n in required and (n not in latest or (cr.get("id") or 0) > (latest[n].get("id") or 0)):
@@ -576,10 +595,16 @@ for cr in (runs.get("check_runs") or []) if isinstance(runs, dict) else []:
 for n, cr in latest.items():
     if cr.get("status") == "completed" and cr.get("conclusion") in RED_RUN:
         red.add(n)
-if isinstance(st, dict) and st.get("sha") in (None, sha):
-    for s in st.get("statuses") or []:
-        if isinstance(s, dict) and s.get("context") in required and s.get("state") in ("failure", "error"):
-            red.add(s["context"])
+# The statuses list is newest first; only the newest per context counts, so an
+# old error replaced by a success is not red.
+seen = set()
+for s in lines("ST_JSON"):
+    c = s.get("context")
+    if c in seen:
+        continue
+    seen.add(c)
+    if c in required and s.get("state") in ("failure", "error"):
+        red.add(c)
 print(",".join(sorted(red)))
 PY
 }
@@ -604,16 +629,21 @@ post_reviewer_status() {
   # PR #468 (at a388afd6) posted success while validate was already red: the
   # verdict came from the FINDINGS block alone and nothing read the head's checks.
   # Here, at the one writer of the gate, so all three callers (fresh review, cap
-  # re-post, same-head re-post) are covered. The record keeps the reviewer's
-  # APPROVE: a same-head re-run after a green re-run of the check re-posts it
-  # through this function, which then finds nothing red and posts success.
+  # re-post, same-head re-post) are covered.
+  # PENDING, NOT FAILURE (PR #1037 round 1, major). A failure read as a reviewer
+  # refusal: pr-owner.py called it "rejected" and close-requeued a PR whose only
+  # defect was a flaky check re-run green. The record keeps the reviewer's
+  # APPROVE; pr-owner.py reads the "held: required check" marker as unreviewed,
+  # so once CI is green its review action re-runs this script, the same-head
+  # path re-posts the record through here, and success lands with no model call.
+  # The marker never says "cap": pr-owner reads "cap" in a pending as the round cap.
   if [ "$state" = "success" ]; then
     local red
     red="$(required_checks_red "$sha")"
     if [ -n "$red" ]; then
-      state="failure"
-      desc="$verdict (blocked: $red red)"
-      echo "  approval HELD: required check(s) red on ${sha:0:12}: $red. Posting failure, not success." >&2
+      state="pending"
+      desc="held: required check red ($red); reviewer said $verdict"
+      echo "  approval HELD: required check(s) red on ${sha:0:12}: $red. Posting pending, not success." >&2
     fi
   fi
   # SAY IT IN THE SLOT ITSELF. The page fires once on the transition and is gone;

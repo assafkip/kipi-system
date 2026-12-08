@@ -314,6 +314,8 @@ check("REQUEST CHANGES -> rejected", rs("failure", "delta a..b: REQUEST CHANGES"
 check("unstated -> rejected", rs("failure", "unstated: no verdict parsed from the review")[0], "rejected")
 check("APPROVE -> approved", rs("success", "APPROVE")[0], "approved")
 check("cap pending -> cap", rs("pending", "review cap reached (3); needs a human decision")[0], "cap")
+check("ASK-2215: approval held on a red required check -> unreviewed, even when the check name says cap",
+      rs("pending", "delta a..b: held: required check red (capability-gate); reviewer said APPROVE")[0], "unreviewed")
 check("CI: a running check run -> running",
       po.ci_state([{"__typename": "CheckRun", "name": "validate", "status": "IN_PROGRESS", "conclusion": ""}])[0], "running")
 check("CI: a failed check run -> red",
