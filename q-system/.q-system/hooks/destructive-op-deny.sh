@@ -326,8 +326,11 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
       case "$tok" in
         --) return 1 ;;
         --dry-run) return 0 ;;
-        --exclude) skip=1 ;;
-        --*) ;;
+        --*=*) ;;
+        # git takes any unambiguous prefix of a long option, so `--exc -n` is
+        # `--exclude -n` (PR #1044 review r1). Only the exact --dry-run counts as a
+        # preview: an abbreviated one is denied, the safe direction for this guard.
+        --?*) case "exclude" in "${tok#--}"*) skip=1 ;; esac ;;
         -?*)
           # Pattern ops, not a per-character loop: a char loop over one long
           # token is O(n^2) in bash and ran past the 5s hook timeout
@@ -897,7 +900,7 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
       for _la in ${_largs[@]+"${_largs[@]}"}; do
         case "$_la" in
           *'$'*|*'`'*)
-            emit_deny "launchctl $_lverb with a shell expansion in its arguments ($_la): the label it starts cannot be read here, and a job that runs the fleet sync is the same fleet-wide rsync this hook gates (ASK-3661). Write the literal label." ;;
+            emit_deny "launchctl $_lverb with a shell expansion in its arguments ($_la): the label it starts cannot be read here, and a job that runs the fleet sync is the same fleet-wide rsync this hook gates (ASK-3661). Write the literal label." ;;  # portability-lint-skip: deny message text that names launchctl, not a call
         esac
         # Parameter expansion, not [[ =~ ]]: the installer reads BASH_REMATCH as a
         # new environment variable and refuses the whole source.

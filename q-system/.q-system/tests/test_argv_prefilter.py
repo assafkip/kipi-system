@@ -328,10 +328,10 @@ class ArgvPrefilterCase(unittest.TestCase):
         exempted a real force clean, and every untracked file was deleted."""
         clean = "git " + "cle" + "an"
         for tail in (" -fdx -e -n", " -fdx --exclude -n", " -fdx -- -n .",
-                     " -fdx -en", " -fen"):
+                     " -fdx -en", " -fen", " -fdx --exc -n", " -fdx --e -n"):
             with self.subTest(tail=tail):
                 self.assertEqual(decision_for(clean + tail)[0], "deny")
-        for tail in (" -n -e -f", " -dn", " -d --dry-run -- x"):
+        for tail in (" -n -e -f", " -dn", " -d --dry-run -- x", " -fdx --exclude=x -n"):
             with self.subTest(tail=tail):
                 self.assertEqual(decision_for(clean + tail)[0], "allow")
 
