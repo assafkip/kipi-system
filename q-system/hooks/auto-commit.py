@@ -1503,7 +1503,8 @@ def hold_agent_tree(groups):
     return {}
 
 
-RECOVERY_REF = "refs/kipi/recovery/paused-merge"
+RECOVERY_REF_BASE = "refs/kipi/recovery/paused-merge"
+RECOVERY_KEEP = 5
 
 
 def preserve_paused_turn():
@@ -1515,9 +1516,15 @@ def preserve_paused_turn():
     commit), and `git stash` rewrites the working tree. This uses plumbing on a
     THROWAWAY index: read-tree HEAD, add -A, write-tree, commit-tree with HEAD as
     parent, update-ref. HEAD, the real index, MERGE_HEAD and the working tree are
-    never written. One ref, overwritten each turn: each snapshot is a full tree,
-    so the latest holds every earlier turn's work too. Non-fatal and bounded.
-    Returns the snapshot sha or None.
+    never written. Non-fatal and bounded. Returns (ref, sha) or None.
+
+    REVIEW round 1 (PR #1066): the first cut wrote ONE global ref, but refs/kipi/
+    is shared by every linked worktree and a later turn replaced an earlier
+    snapshot with no reflog, so gc pruned it after the session was told the turn
+    was saved. Each snapshot now gets its own ref, keyed by this worktree's git
+    dir and stamped with the UTC time, and only the newest RECOVERY_KEEP of this
+    worktree's are kept. The stamp is also what tells a stale snapshot from a live
+    one. Gitignored files are NOT in it (add -A honours .gitignore).
     """
     import tempfile
     try:
@@ -1540,9 +1547,16 @@ def preserve_paused_turn():
             if commit.returncode != 0:
                 return None
             sha = commit.stdout.strip()
-            if run(["git", "update-ref", RECOVERY_REF, sha]).returncode != 0:
+            gd = run(["git", "rev-parse", "--absolute-git-dir"])
+            wt = hashlib.sha1((gd.stdout.strip() or PROJ_DIR).encode()).hexdigest()[:10]
+            ref = f"{RECOVERY_REF_BASE}/{wt}/{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
+            if run(["git", "update-ref", ref, sha]).returncode != 0:
                 return None
-            return sha
+            mine = run(["git", "for-each-ref", "--sort=-refname", "--format=%(refname)",
+                        f"{RECOVERY_REF_BASE}/{wt}/"])
+            for old in mine.stdout.split()[RECOVERY_KEEP:]:
+                run(["git", "update-ref", "-d", old])
+            return ref, sha
     except Exception:
         return None
 
@@ -1550,10 +1564,17 @@ def preserve_paused_turn():
 def main():
     paused =git_operation_in_progress()
     if paused is not None:
-        snap = preserve_paused_turn()
-        saved = (f"this turn is saved on {RECOVERY_REF} ({snap[:8]}), a recovery snapshot "
-                 "that leaves the merge untouched" if snap else
-                 "the recovery snapshot could not be written")
+        # A cloud session commits nothing (is_remote_session scar), so it gets no
+        # snapshot object or ref either.
+        snap = None if is_remote_session() else preserve_paused_turn()
+        if snap:
+            saved = (f"this turn's tracked and untracked files (not gitignored ones) are "
+                     f"saved on {snap[0]} ({snap[1][:8]}) without touching the merge; "
+                     f"recover with `git checkout {snap[0]} -- <path>`")
+        elif is_remote_session():
+            saved = "cloud session: no recovery snapshot"
+        else:
+            saved = "the recovery snapshot could not be written"
         print(f"auto-commit: git merge in progress ({paused}); committing nothing, "
               f"notes not published; {saved}. Finish or abort it first.")
         return

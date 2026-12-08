@@ -26,8 +26,8 @@ def git(repo, *args):
     return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=False)
 
 
-def run_hook(repo):
-    env = dict(os.environ, CLAUDE_PROJECT_DIR=repo)
+def run_hook(repo, env_extra=None):
+    env = dict(os.environ, CLAUDE_PROJECT_DIR=repo, **(env_extra or {}))
     return subprocess.run([sys.executable, HOOK], cwd=repo, env=env,
                           capture_output=True, text=True, check=False)
 
@@ -86,22 +86,44 @@ class PausedMerge(unittest.TestCase):
         index = git(self.repo, "ls-files", "-s").stdout
         r = run_hook(self.repo)
         self.assertEqual(r.returncode, 0, r.stderr)
-        ref = git(self.repo, "rev-parse", "--verify", "refs/kipi/recovery/paused-merge")
-        self.assertEqual(ref.returncode, 0, "no recovery ref was written")
-        snap = ref.stdout.strip()
+        refs = git(self.repo, "for-each-ref", "--format=%(refname) %(objectname)",
+                   "refs/kipi/recovery/paused-merge/").stdout.split("\n")
+        refs = [x for x in refs if x]
+        self.assertEqual(len(refs), 1, "no recovery ref was written")
+        snap = refs[0].split()[1]
         self.assertIn("turn-note.md", git(self.repo, "ls-tree", "-r", "--name-only", snap).stdout)
         self.assertEqual(git(self.repo, "rev-parse", snap + "^").stdout.strip(), head)
         self.assertEqual(self._head(), head, "HEAD moved")
         self.assertTrue(os.path.exists(os.path.join(self.repo, ".git", "MERGE_HEAD")))
         self.assertEqual(git(self.repo, "status", "--porcelain").stdout, status)
         self.assertEqual(git(self.repo, "ls-files", "-s").stdout, index, "the real index changed")
-        self.assertIn("recovery", r.stdout)
+        self.assertIn("saved on refs/kipi/recovery/paused-merge/", r.stdout)
+        self.assertNotIn("could not be written", r.stdout)
+
+    def test_snapshots_are_kept_per_turn_and_pruned_to_five(self):
+        """Review round 1 major: a later turn must not replace an earlier snapshot."""
+        for i in range(7):
+            with open(os.path.join(self.repo, "q-system", "memory", "t%d.md" % i), "w") as fh:
+                fh.write("turn %d\n" % i)
+            run_hook(self.repo, env_extra={"TZ": "UTC"})
+            import time
+            time.sleep(1.1)  # the ref name is stamped to the second
+        refs = [x for x in git(self.repo, "for-each-ref", "--format=%(refname)",
+                               "refs/kipi/recovery/paused-merge/").stdout.split("\n") if x]
+        self.assertEqual(len(refs), 5)
+        newest = sorted(refs)[-1]
+        self.assertIn("t6.md", git(self.repo, "ls-tree", "-r", "--name-only", newest).stdout)
+
+    def test_a_cloud_session_writes_no_recovery_ref(self):
+        run_hook(self.repo, env_extra={"CLAUDE_CODE_REMOTE": "true"})
+        refs = git(self.repo, "for-each-ref", "refs/kipi/recovery/").stdout.strip()
+        self.assertEqual(refs, "")
 
     def test_control_without_a_merge_no_recovery_ref(self):
         git(self.repo, "merge", "--abort")
         self._write("edited\n")
         run_hook(self.repo)
-        self.assertNotEqual(git(self.repo, "rev-parse", "--verify", "refs/kipi/recovery/paused-merge").returncode, 0)
+        self.assertEqual(git(self.repo, "for-each-ref", "refs/kipi/recovery/").stdout.strip(), "")
 
     def test_control_without_a_merge_the_hook_still_commits(self):
         git(self.repo, "merge", "--abort")
