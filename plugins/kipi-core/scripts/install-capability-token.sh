@@ -54,7 +54,8 @@ if [ ! -f "$HOOK" ]; then
   exit 0
 fi
 
-if grep -qF "$INTEG_SIG" "$HOOK"; then
+# Code lines only: a comment carrying the signature must not skip a real patch.
+if grep -v '^[[:space:]]*#' "$HOOK" | grep -qF "$INTEG_SIG"; then
   echo "install: hook already integrated (idempotent no-op)"
   exit 0
 fi
@@ -97,7 +98,7 @@ new_func = r'''emit_deny() {
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
       permissionDecision: "deny",
-      permissionDecisionReason: ("destructive-op-deny: " + $reason + ". Approve THIS command out-of-band: kipi-approve " + $hash + "  (or set ALLOW_DESTRUCTIVE=1 to bypass all).")
+      permissionDecisionReason: ("destructive-op-deny: " + $reason + ". Approve THIS command out-of-band: kipi-approve " + $hash + "  (or set ALLOW_DESTRUCTIVE=1 to bypass all).  WRITING DOCS THAT QUOTE THIS COMMAND? Use the Write/Edit tool instead of a heredoc -- this hook cannot tell a quoted string from an invocation, and that is deliberate.")
     }
   }'
   exit 0
@@ -112,7 +113,7 @@ open(dst, "w").write(new)
 PY
 rc=$?
 if [ "$rc" -ne 0 ]; then echo "install: hook patch failed (rc=$rc)" >&2; rm -f "$tmp"; exit 1; fi
-grep -qF "$INTEG_SIG" "$tmp" || { echo "install: integration line missing after patch" >&2; rm -f "$tmp"; exit 1; }
+grep -v '^[[:space:]]*#' "$tmp" | grep -qF "$INTEG_SIG" || { echo "install: integration line missing after patch" >&2; rm -f "$tmp"; exit 1; }
 # Never install a syntactically broken hook (that would disable enforcement).
 bash -n "$tmp" || { echo "install: patched hook failed syntax check, not installing" >&2; rm -f "$tmp"; exit 1; }
 # Explicit, umask-independent permissions on the enforcement hook.

@@ -51,4 +51,29 @@ SRC_DIR="$SCRIPTS" bash "$SCRIPTS/install-capability-token.sh" >/dev/null 2>&1
 c="$(grant_hash delete_branch)"; d="$(grant_hash delete_project)"
 if [ -n "$c" ] && [ "$c" != "$d" ]; then ok "old-form hook upgraded: two MCP ops, two hashes"; else bad "upgrade left MCP hashes collapsed: [$c] [$d]"; fi
 
+# Comment-only signature must not make the installer skip a real patch.
+sed -e 's/check "\$_scope"/check "$COMMAND"/' -e 's/hash "\$_scope"/hash "$COMMAND"/' "$SRC_HOOK" > "$HOOK"
+printf '# check "$_scope"\n' >> "$HOOK"
+SRC_DIR="$SCRIPTS" bash "$SCRIPTS/install-capability-token.sh" >/dev/null 2>&1
+c="$(grant_hash delete_branch)"; d="$(grant_hash delete_project)"
+if [ -n "$c" ] && [ "$c" != "$d" ]; then ok "comment-only signature does not skip the patch"; else bad "comment spoof skipped the patch"; fi
+printf '{"tool_name":"mcp__supabase__delete_branch","tool_input":{"id":"x"},"cwd":"/tmp/x"}' | bash "$HOOK" 2>/dev/null | grep -q 'Write/Edit' \
+  && ok "upgraded deny message keeps the Write/Edit guidance" || bad "upgrade dropped the Write/Edit guidance"
+
+# Consumability: a grant minted for one MCP op allows that op once and not another.
+OSSL=/usr/bin/openssl
+"$OSSL" ecparam -name prime256v1 -genkey -noout -out "$TMP/priv.pem" 2>/dev/null
+"$OSSL" ec -in "$TMP/priv.pem" -pubout -out "$HOME/.claude/capability-token.pub" 2>/dev/null
+printf '#!/usr/bin/env bash\n%s dgst -sha256 -sign "%s" | %s base64 -A\n' "$OSSL" "$TMP/priv.pem" "$OSSL" > "$HOME/.claude/bin/capability-signer"
+chmod +x "$HOME/.claude/bin/capability-signer"
+decide() {
+  printf '{"tool_name":"mcp__supabase__%s","tool_input":{"id":"x"},"cwd":"/tmp/x"}' "$1" \
+    | bash "$HOOK" 2>/dev/null | grep -o '"permissionDecision":"[a-z]*"' | head -1
+}
+H="$(grant_hash delete_branch)"
+bash "$HOME/.claude/bin/kipi-approve" "$H" >/dev/null 2>&1
+[ "$(decide delete_project)" = '"permissionDecision":"deny"' ] && ok "grant for one MCP op does not allow another" || bad "grant leaked to a different MCP op"
+[ -z "$(decide delete_branch)" ] && ok "grant allows its own MCP op" || bad "grant not consumable for its own MCP op"
+[ "$(decide delete_branch)" = '"permissionDecision":"deny"' ] && ok "grant is single use" || bad "grant reusable"
+
 exit "$fail"
