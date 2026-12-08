@@ -24,8 +24,11 @@ clonefile failing (not APFS, cross-volume), or any error mid-clone.
 
 Contract: the tree is built in a PRIVATE staging worktree beside <tree> (same
 filesystem) and published with an exclusive rename that refuses when <tree>
-exists (then `git worktree repair`). Exit 0 = a correct tree at <tree>. Exit 1 = nothing at <tree> from
-this run; only the staging path this process made is ever removed.
+exists (then `git worktree repair`). Exit 0 = a correct tree at <tree>. Exit 1 = nothing at
+<tree> AND no git registration for <tree> remains (a staging `worktree add` may have
+run and been cleaned up, by removal or, if git cannot, rmtree plus prune). Only the
+staging path this process made is removed at exit; a dead owner's staging is reaped
+at start (see reap_orphan_staging).
 Scars (PR #1043): round 1, an exit 1 that left a registered half-populated tree
 read to linear-worker.sh as a collision and the issue ran on a broken tree.
 Round 2, the fix removed <tree> on failure, which deleted a concurrent worker's
@@ -34,15 +37,18 @@ atomic move means a concurrent worker never sees our half tree and we never
 remove theirs.
 
 Usage: worktree-clone.py --repo R --tree T --base REF [--branch B]
-Exit: 0 tree created (stdout: "clone N/M" or "plain"), 1 git worktree add failed.
+Exit: 0 tree created (stdout: "clone SHARED/TOTAL" or "plain"; SHARED = files still
+sharing blocks, i.e. cloned minus those git rewrote), 1 nothing created (see Contract).
 """
 import argparse
 import ctypes
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
+import time
 
 CLONE_NOFOLLOW = 0x0001  # clonefile(2): clone a symlink itself, not its target
 XATTR_NOFOLLOW = 0x0001  # listxattr/removexattr on the symlink itself
@@ -194,33 +200,62 @@ def rename_noreplace(src, dst):
         raise (FileExistsError(dst) if e == 17 else OSError(e, os.strerror(e), dst))
 
 
-def reap_orphan_staging(repo, tree):
-    """Remove registered staging worktrees of THIS tree name whose process is dead.
+def proc_start(pid):
+    """Integer epoch start time of a process, or None when `ps` cannot say."""
+    try:
+        r = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True,
+                           env=dict(os.environ, LC_ALL="C"), timeout=10)
+        txt = r.stdout.decode().split()
+        if r.returncode != 0 or len(txt) != 5:
+            return None
+        return int(time.mktime(time.strptime(" ".join(txt), "%a %b %d %H:%M:%S %Y")))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
 
-    Scar (PR #1043 round 3): a killed run, or a failed removal, left a registered
-    `.name.cloning-*` worktree holding the branch. It is dot-hidden from
-    worktree-reaper, so every later `-B` run for the issue failed on the held
-    branch and exited 1. Only the exact pattern for this tree name, and only
-    when the pid in the name is gone (ProcessLookupError); a live pid is a
-    concurrent run in its build phase and is never touched.
+
+def owner_alive(pid, start):
+    """True when the process that made a staging path may still be running.
+
+    A bare pid check is not enough: pids recycle, and a recycled pid would pin a
+    dead run's staging (and its branch) forever. The start time in the name must
+    also match. `ps` failing returns None, which counts as ALIVE: never reap on
+    a doubt.
     """
-    parent, name = os.path.dirname(tree), os.path.basename(tree)
-    pat = re.compile(r"^\.%s\.cloning-(\d+)-[0-9a-f]+$" % re.escape(name))
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    cur = proc_start(pid)
+    return cur is None or cur == start
+
+
+STAGING = re.compile(r"^\..+\.cloning-(\d+)-(\d+)-[0-9a-f]+$")
+
+
+def reap_orphan_staging(repo, tree):
+    """Remove registered staging worktrees in <tree>'s parent whose owner is dead.
+
+    Scars (PR #1043 round 3, #1050 round 1): a killed run, or a failed removal,
+    left a registered `.name.cloning-*` worktree holding the branch. It is
+    dot-hidden from worktree-reaper, so every later `-B` run for the issue failed
+    on the held branch and exited 1. Any name is reaped, not only this tree's: a
+    dead run for an issue that never returns would otherwise sit there for good.
+    A live owner (pid exists AND start time matches the name) is a concurrent run
+    in its build phase and is never touched.
+    """
+    parent = os.path.dirname(tree)
     out = git(repo, "worktree", "list", "--porcelain", check=False).decode(errors="replace")
     reaped = False
     for line in out.splitlines():
         if not line.startswith("worktree "):
             continue
         path = line[9:]
-        m = pat.match(os.path.basename(path))
+        m = STAGING.match(os.path.basename(path))
         if not m or os.path.dirname(path) not in (parent, os.path.realpath(parent)):
             continue
-        try:
-            os.kill(int(m.group(1)), 0)
-            continue  # alive (or not ours to signal): a live run owns it
-        except ProcessLookupError:
-            pass
-        except PermissionError:
+        if owner_alive(int(m.group(1)), int(m.group(2))):
             continue
         subprocess.run(["git", "-C", repo, "worktree", "remove", "--force", path], capture_output=True)
         reaped = True
@@ -241,6 +276,7 @@ def settle(tree):
         git(tree, "checkout", "-q", "--pathspec-from-file=-", "--pathspec-file-nul",
             inp=b"\0".join(bad) + b"\0")
     git(tree, "update-index", "-q", "--refresh", check=False)
+    return set(bad)
 
 
 def main(argv=None):
@@ -253,8 +289,8 @@ def main(argv=None):
                  "checkout, reason on stderr. KIPI_WORKTREE_CLONE=0 switches cloning off.")
     a = ap.parse_args(argv)
     tree = os.path.abspath(a.tree)
-    staging = os.path.join(os.path.dirname(tree), ".%s.cloning-%d-%s" % (
-        os.path.basename(tree), os.getpid(), secrets.token_hex(3)))
+    staging = os.path.join(os.path.dirname(tree), ".%s.cloning-%d-%d-%s" % (
+        os.path.basename(tree), os.getpid(), proc_start(os.getpid()) or 0, secrets.token_hex(3)))
     reap_orphan_staging(a.repo, tree)
     add = ["worktree", "add", "-q", "--no-checkout"]
     if a.branch:
@@ -262,6 +298,9 @@ def main(argv=None):
     r = subprocess.run(["git", "-C", a.repo, *add, staging, a.base], capture_output=True)
     if r.returncode != 0:
         sys.stderr.write(r.stderr.decode(errors="replace"))
+        # A failed add can leave a registration behind; exit 1 promises none.
+        shutil.rmtree(staging, ignore_errors=True)
+        subprocess.run(["git", "-C", a.repo, "worktree", "prune"], capture_output=True)
         return 1
 
     def abort(msg, path=staging):
@@ -272,9 +311,13 @@ def main(argv=None):
         if rm.returncode != 0:
             sys.stderr.write("worktree-clone: could not remove staging %s: %s\n" % (
                 path, rm.stderr.decode(errors="replace").strip()))
+            # Exit 1 promises no registration: delete the directory ourselves (our own
+            # staging path) and let prune drop the record.
+            shutil.rmtree(path, ignore_errors=True)
+            subprocess.run(["git", "-C", a.repo, "worktree", "prune"], capture_output=True)
         return 1
 
-    mode, why, done = "plain", None, []
+    mode, why, done, ok, rewritten = "plain", None, [], False, set()
     try:
         fn = _clonefile()
         src = source_checkout(a.repo, staging) if fn else None
@@ -286,11 +329,11 @@ def main(argv=None):
             base_files = tracked_blobs(git(staging, "ls-tree", "-r", "-z", "HEAD"))
             dirty = set(nul_list(git(src, "diff", "--name-only", "-z", "HEAD")))
             done, ok = clone_files(fn, src, staging, base_files, dirty)
-            if ok:
-                mode = "clone %d/%d" % (len(done), len(base_files))
-            else:
+            if not ok:
                 why = "clonefile failed (not APFS or cross-volume)"
-        settle(staging)
+        rewritten = settle(staging)
+        if ok:  # shared = cloned and left alone by git; a rewritten file shares nothing
+            mode = "clone %d/%d" % (len(set(done) - rewritten), len(base_files))
         # Always, even after a partial clone: the files that DID clone carry the
         # source's modes and xattrs whatever the final mode says.
         fix_modes(staging, set(done))

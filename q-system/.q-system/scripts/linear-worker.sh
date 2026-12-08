@@ -3551,8 +3551,9 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
     # KIPI_WORKTREE_CLONE=0 switches cloning off (plain checkout); the fallback reason
     # goes to stderr, which lands in $LOG. The tree is built in a private staging
     # worktree and published by an exclusive rename, so exit 1 means nothing was
-    # published at $TREE and the collision test below stays truthful.
-    if ! python3 "$SCRIPT_DIR/worktree-clone.py" --repo "$TARGET_REPO" --tree "$TREE" --base "$BASE" --branch "$BRANCH" >/dev/null 2>>"$LOG"; then
+    # published at $TREE AND no registration for $TREE remains, so the collision test
+    # below stays truthful. Its stdout (clone SHARED/TOTAL or plain) is appended to $LOG.
+    if ! python3 "$SCRIPT_DIR/worktree-clone.py" --repo "$TARGET_REPO" --tree "$TREE" --base "$BASE" --branch "$BRANCH" >>"$LOG" 2>&1; then
       # A concurrent worker on the SAME issue can create this tree between the
       # test above and this line. That is the collision the claim below exists to
       # adjudicate, not an infra failure -- so fall through and let it, rather

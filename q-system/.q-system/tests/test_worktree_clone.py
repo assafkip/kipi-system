@@ -284,6 +284,8 @@ def test_failed_removal_is_reported_on_stderr(repo, tmp_path, capsys, monkeypatc
     _, rc = run(repo, tmp_path, "t14", mod=mod)
     assert rc == 1
     assert "could not remove staging" in capsys.readouterr().err
+    assert ".cloning-" not in g(repo, "worktree", "list", "--porcelain")  # exit 1 leaves no registration
+    assert not [n for n in os.listdir(tmp_path) if ".cloning-" in n]
 
 
 def test_tree_appearing_mid_run_survives_and_exit_is_1(repo, tmp_path):
@@ -307,14 +309,14 @@ def _dead_pid():
     return p.pid
 
 
-def _orphan(repo, tmp_path, name, pid, branch):
-    path = tmp_path / (".%s.cloning-%d-abc123" % (name, pid))
+def _orphan(repo, tmp_path, name, pid, start, branch):
+    path = tmp_path / (".%s.cloning-%d-%d-abc123" % (name, pid, start))
     g(repo, "worktree", "add", "-q", "--no-checkout", "-B", branch, str(path), "HEAD")
     return path
 
 
 def test_dead_pid_orphan_is_reaped_and_run_succeeds(repo, tmp_path):
-    orphan = _orphan(repo, tmp_path, "t16", _dead_pid(), "br-t16")  # holds the branch
+    orphan = _orphan(repo, tmp_path, "t16", _dead_pid(), 1, "br-t16")  # holds the branch
     tree, rc = run(repo, tmp_path, "t16")
     assert rc == 0
     assert not orphan.exists()
@@ -322,23 +324,67 @@ def test_dead_pid_orphan_is_reaped_and_run_succeeds(repo, tmp_path):
     assert g(tree, "status", "--porcelain") == ""
 
 
-def test_live_pid_staging_is_left_alone(repo, tmp_path):
+def test_dead_orphan_of_another_tree_name_is_reaped_too(repo, tmp_path):
+    # Dot-hidden staging is invisible to worktree-reaper, so any run collects any dead one.
+    other = _orphan(repo, tmp_path, "t18x", _dead_pid(), 1, "other-branch")
+    _, rc = run(repo, tmp_path, "t18")
+    assert rc == 0
+    assert not other.exists()
+
+
+def test_recycled_pid_with_wrong_start_time_is_reaped(repo, tmp_path):
+    mod = load()
     child = subprocess.Popen(["sleep", "30"])
     try:
-        orphan = _orphan(repo, tmp_path, "t17", child.pid, "other-branch")
-        _, rc = run(repo, tmp_path, "t17")
-        assert rc == 0
-        assert orphan.exists()
+        real = mod.proc_start(child.pid)
+        assert real
+        orphan = _orphan(repo, tmp_path, "t17", child.pid, real - 100, "br-t17")  # same branch we need
+        tree, rc = run(repo, tmp_path, "t17", mod=mod)
+        assert rc == 0 and not orphan.exists()
     finally:
         child.kill()
         child.wait()
 
 
-def test_other_names_staging_is_left_alone(repo, tmp_path):
-    other = _orphan(repo, tmp_path, "t18x", _dead_pid(), "other-branch")  # a different tree's name
-    _, rc = run(repo, tmp_path, "t18")
-    assert rc == 0
-    assert other.exists()
+def test_live_owner_with_matching_start_time_is_left_alone(repo, tmp_path):
+    mod = load()
+    child = subprocess.Popen(["sleep", "30"])
+    try:
+        orphan = _orphan(repo, tmp_path, "t20", child.pid, mod.proc_start(child.pid), "br-t20")
+        _, rc = run(repo, tmp_path, "t20", mod=mod)  # branch is held by a live run: refuse, not steal
+        assert rc == 1
+        assert orphan.exists()
+        assert not (tmp_path / "t20").exists()
+    finally:
+        child.kill()
+        child.wait()
+
+
+def test_shared_count_excludes_files_settle_rewrote(repo, tmp_path, capsys):
+    base = g(repo, "rev-parse", "HEAD").strip()
+    (repo / "a.txt").write_text("two\n")
+    g(repo, "add", "-A")
+    g(repo, "commit", "-q", "-m", "two")
+    run(repo, tmp_path, "t21", base=base)
+    assert capsys.readouterr().out.strip() == "clone 3/4"  # a.txt was cloned, then rewritten
+
+
+@pytest.mark.skipif(not DARWIN, reason="APFS block sharing is macOS only")
+def test_clone_really_shares_blocks(repo, tmp_path):
+    big = repo / "big.bin"
+    with open(big, "wb") as f:
+        for _ in range(256):
+            f.write(b"\xab" * (1 << 20))
+    g(repo, "add", "-A")
+    g(repo, "commit", "-q", "-m", "big")
+    before = shutil.disk_usage(tmp_path).free
+    tree = tmp_path / "t22"
+    r = subprocess.run([sys.executable, SCRIPT, "--repo", str(repo), "--tree", str(tree),
+                        "--base", "HEAD", "--branch", "br-t22"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip().startswith("clone ")
+    used = before - shutil.disk_usage(tmp_path).free
+    assert used < 64 * (1 << 20), "a byte copy of 256 MiB used %d MiB" % (used >> 20)
 
 
 def test_repair_failure_leaves_nothing_at_tree(repo, tmp_path, capsys):
