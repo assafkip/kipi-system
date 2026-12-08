@@ -240,12 +240,25 @@ def _is_gmail_image(match):
     return bool(image) and not _slot_shaped(image.group("label"))
 
 
+# THE TLD SHORTHAND (ASK-6621, 2026-12-08). An intel report lists one name under several TLDs
+# as `cloudmeetly[.]com / [.]org / [.]online`. The space after the slash failed the
+# "non-space on both sides" rule, so the TeamQuay report refused at the mint on 2 of its 28
+# defangs. Exempt ONLY `[.]` right after a slash (one optional space) and directly before a
+# domain label; `see [.]com`, `a / [.] b` and a free-standing `[.]` still block.
+_TLD_SHORTHAND_LEFT = re.compile(r"/[ \t]?$")
+_TLD_SHORTHAND_RIGHT = re.compile(r"[A-Za-z][A-Za-z0-9-]{1,23}\b")
+
+
 def _is_defang(text, match):
     if match.group(0)[1:-1].lower() not in _DEFANG:
         return False
     start, end = match.start(), match.end()
     if start == 0 or end >= len(text):
         return False
+    if text[start - 1].isspace() and match.group(0) == "[.]" \
+            and _TLD_SHORTHAND_LEFT.search(text[max(0, start - 2):start]) \
+            and _TLD_SHORTHAND_RIGHT.match(text, end):
+        return True
     return not text[start - 1].isspace() and not text[end].isspace()
 
 
