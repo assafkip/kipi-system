@@ -391,14 +391,16 @@ def history(issue: dict) -> str:
     night's ask could split the same ticket again and file the children twice.
     """
     comments = issue.get("comments") or {}
-    bodies = [n.get("body") or "" for n in (comments.get("nodes") or [])]
+    # Newest page too (PR #1042 review, minor 1): the records this pass wrote are recent.
+    nodes = (comments.get("nodes") or []) + ((issue.get("recentComments") or {}).get("nodes") or [])
+    bodies = [n.get("body") or "" for n in nodes]
     mine = [b for b in bodies if f"<!-- {DECISION_MARKER}:" in b]
     out = "\n".join("- " + " ".join(b.split())[:300] for b in mine[-3:]) or "(none)"
     # A PAGE IS NOT THE THREAD (PR #690 review r1, minor). The board walk reads 50
     # comments; a record past them is unknown, not absent, and the prompt says so.
     # The repeat guard does not rest on this: undone() also reads the decisions log.
     if (comments.get("pageInfo") or {}).get("hasNextPage"):
-        out += "\n(this ticket has more comments than were read; older records were not read)"
+        out += "\n(this ticket has more comments than were read; records between the first 50 and the newest 50 were not read)"
     return out
 
 

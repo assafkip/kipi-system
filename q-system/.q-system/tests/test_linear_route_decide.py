@@ -595,3 +595,18 @@ def test_a_close_record_in_the_newest_comments_is_read_past_a_full_first_page():
     # negative control: the same issue with no record anywhere is not undone
     issue["recentComments"] = {"nodes": [{"body": "chatter"}]}
     assert decide.undone(issue, {}) == set()
+
+
+def test_the_history_and_the_mark_read_the_newest_page_too():
+    """PR #1042 review minors 1 and 2: history() and is_marked_unroutable() read only the first
+    page, so on a >50-comment ticket a recent record was reported unread / a mark missed."""
+    rec = "<!-- kipi-route-decision: CLOSE -->"
+    issue = {"identifier": "ASK-9",
+             "comments": {"nodes": [{"body": "chatter"}], "pageInfo": {"hasNextPage": True}},
+             "recentComments": {"nodes": [{"body": rec}]}}
+    assert rec in decide.history(issue)
+    route = decide.route
+    marked = {"comments": {"nodes": [{"body": "x"}], "pageInfo": {"hasNextPage": True}},
+              "recentComments": {"nodes": [{"body": "<!-- route-unknown -->"}]}, "description": ""}
+    bodies, truncated = route._comment_bodies(marked)
+    assert any("route-unknown" in b for b in bodies) and truncated

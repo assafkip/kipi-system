@@ -133,7 +133,9 @@ COMMENT_PAGE = 50
 # `recentComments` is the NEWEST page, read beside the oldest one (ASK-6627, sp-eb7e722f).
 # linear-sync.py's verdict close leaves its record on the board only, so on a ticket with
 # more than 50 comments the record sits past `first:50` and undone() could not see it: the
-# nightly pass re-canceled a reopened close. A record is the newest comment when written.
+# nightly pass re-canceled a reopened close. A record is the newest comment when written, so it
+# is normally on this page. One buried under 50 later comments is on neither page: that gap is
+# named (hasNextPage) and not closed here (PR #1042 review, minor 3).
 BOARD_QUERY = """query($t:ID!,$a:String){issues(filter:{team:{id:{eq:$t}}},first:250,after:$a){
  nodes{id identifier title description state{name type} project{name}
        labels{nodes{id name}}
@@ -255,7 +257,10 @@ def is_job_inflow(issue: dict) -> bool:
 
 def _comment_bodies(issue: dict) -> tuple:
     node = issue.get("comments") or {}
-    return (tuple((n.get("body") or "") for n in (node.get("nodes") or [])),
+    # Both pages (PR #1042 review, minor 2): a mark this pass wrote is the newest comment at
+    # the time, so on a ticket past 50 comments it lives on `recentComments`, not the first page.
+    nodes = (node.get("nodes") or []) + ((issue.get("recentComments") or {}).get("nodes") or [])
+    return (tuple((n.get("body") or "") for n in nodes),
             bool((node.get("pageInfo") or {}).get("hasNextPage")))
 
 
