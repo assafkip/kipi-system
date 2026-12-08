@@ -540,35 +540,33 @@ kick_cap_ladder() {
 # checks cannot be read this prints nothing and says why on stderr, because
 # GitHub's own required checks still hold the merge.
 required_checks_red() {
-  local sha="$1" base req runs st
+  local sha="$1" base req runs st runs_rc=0 st_rc=0
   base="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null || true)"
   [ -n "$base" ] || base="main"
   req="$(gh api "repos/$STATUS_REPO_PATH/branches/$base/protection/required_status_checks" 2>/dev/null || true)"
   # --paginate, one run per line (PR #1037 round 1, minor): a red required run
   # past the first 100 was invisible and the approval posted green.
-  runs="$(gh api --paginate "repos/$STATUS_REPO_PATH/commits/$sha/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null || true)"
-  st="$(gh api --paginate "repos/$STATUS_REPO_PATH/commits/$sha/statuses?per_page=100" --jq '.[]' 2>/dev/null || true)"
-  REQ_JSON="$req" RUNS_JSON="$runs" ST_JSON="$st" python3 - "$sha" "$STATUS_CONTEXT" <<'PY'
+  # The exit codes travel too (PR #1037 round 2, minor): --paginate can fail
+  # after printing good pages, and a partial list read as complete posted
+  # success on a red head with no log line.
+  runs="$(gh api --paginate "repos/$STATUS_REPO_PATH/commits/$sha/check-runs?per_page=100" --jq '.check_runs[]' 2>/dev/null)" || runs_rc=$?
+  st="$(gh api --paginate "repos/$STATUS_REPO_PATH/commits/$sha/statuses?per_page=100" --jq '.[]' 2>/dev/null)" || st_rc=$?
+  REQ_JSON="$req" RUNS_JSON="$runs" ST_JSON="$st" RUNS_RC="$runs_rc" ST_RC="$st_rc" \
+    python3 - "$sha" "$STATUS_CONTEXT" <<'PY'
 import json, os, sys
 sha, own = sys.argv[1], sys.argv[2]
 def lines(k):
-    # --paginate --jq prints one object per line. A fixture may hand back the
-    # whole page object instead, so unwrap check_runs / statuses when present.
+    # --paginate --jq prints one object per line, and only that shape is read:
+    # a page object here means the filter is wrong (PR #1037 round 2, minor).
     out = []
     for ln in (os.environ.get(k) or "").splitlines():
         try:
             o = json.loads(ln)
         except Exception:
             continue
-        if isinstance(o, dict) and isinstance(o.get("check_runs"), list):
-            out += o["check_runs"]
-        elif isinstance(o, dict) and isinstance(o.get("statuses"), list):
-            out += o["statuses"]
-        elif isinstance(o, list):
-            out += o
-        else:
+        if isinstance(o, dict) and "check_runs" not in o and "statuses" not in o:
             out.append(o)
-    return [o for o in out if isinstance(o, dict)]
+    return out
 try:
     req = json.loads(os.environ.get("REQ_JSON") or "")
 except Exception:
@@ -597,14 +595,24 @@ def counts(n):
     return n not in SLOTS and (required is None or n in required)
 RED_RUN = {"failure", "timed_out", "cancelled", "action_required", "startup_failure"}
 red = set()
+# A READ THAT FAILED IS NOT A GREEN READ. Name it as the red thing, so the
+# hold says what to look at and pr-owner.py re-asks next hour.
+for k, what in (("RUNS_RC", "check-runs"), ("ST_RC", "statuses")):
+    if (os.environ.get(k) or "0") != "0":
+        print(f"  required-check read: the {what} read failed (rc {os.environ.get(k)}); holding", file=sys.stderr)
+        red.add("unreadable:" + what)
+# Newest run per (name, app id), and every one of them must be green: keyed on
+# the name alone, a newer green run from another app hid a red required run
+# (PR #1037 round 2, minor; the same rule as merge-bypass-gate.py, PR #974 r1).
 latest = {}
 for cr in lines("RUNS_JSON"):
     if cr.get("head_sha") not in (None, sha):
         continue
     n = cr.get("name")
-    if counts(n) and (n not in latest or (cr.get("id") or 0) > (latest[n].get("id") or 0)):
-        latest[n] = cr
-for n, cr in latest.items():
+    key = (n, (cr.get("app") or {}).get("id"))
+    if counts(n) and (key not in latest or (cr.get("id") or 0) > (latest[key].get("id") or 0)):
+        latest[key] = cr
+for (n, _app), cr in latest.items():
     if cr.get("status") == "completed" and cr.get("conclusion") in RED_RUN:
         red.add(n)
 # The statuses list is newest first; only the newest per context counts, so an

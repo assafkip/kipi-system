@@ -68,6 +68,10 @@ GH_LOG="$WORK/gh-calls.txt"; : > "$GH_LOG"
 cat > "$STUB/gh" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$GH_LOG"
+# Apply the caller's --jq with real jq (PR #1037 round 2, minor): a fixture
+# that hands back the page object let a misspelled filter pass.
+JQ=""; prev=""; for a in "\$@"; do [ "\$prev" = "--jq" ] && JQ="\$a"; prev="\$a"; done
+out() { if [ -n "\$JQ" ]; then jq -c "\$JQ" "\$1"; else cat "\$1"; fi; }
 case "\$*" in
   *"pr view"*"headRefOid"*)   printf '%s\t%s\n' "$SHA" "a PR title" ;;
   *"pr view"*"baseRefName"*)  echo main ;;
@@ -76,8 +80,8 @@ case "\$*" in
   *"protection/required_status_checks"*)
     [ -s "$WORK/required.json" ] || { cat "$WORK/prot-error.json" 2>/dev/null; exit 1; }
     cat "$WORK/required.json" ;;
-  *"commits/$SHA/check-runs"*) cat "$WORK/runs.json" ;;
-  *"commits/$SHA/statuses"*)   cat "$WORK/status.json" ;;
+  *"commits/$SHA/check-runs"*) [ -s "$WORK/runs-fails" ] && { out "$WORK/runs.json"; exit 1; }; out "$WORK/runs.json" ;;
+  *"commits/$SHA/statuses"*)   out "$WORK/status.json" ;;
   *"statuses/"*)               echo '{}' ;;
   *"api"*)                     echo '{}' ;;
 esac
@@ -208,12 +212,32 @@ ok "base requires only the reviewer slot: success, named as such"
 
 # RED via a later page: the run is on page 2 (one object per line, as --paginate --jq prints).
 echo "$REQ" > "$WORK/required.json"; echo "[]" > "$WORK/status.json"
-{ for i in $(seq 1 100); do printf '{"id":%s,"name":"other-%s","head_sha":"%s","status":"completed","conclusion":"success"}\n' "$((i+10))" "$i" "$SHA"; done
-  printf '{"id":5,"name":"validate","head_sha":"%s","status":"completed","conclusion":"failure"}\n' "$SHA"; } > "$WORK/runs.json"
+{ printf '{"total_count":101,"check_runs":['
+  for i in $(seq 1 100); do printf '{"id":%s,"name":"other-%s","head_sha":"%s","status":"completed","conclusion":"success"},' "$((i+10))" "$i" "$SHA"; done
+  printf '{"id":5,"name":"validate","head_sha":"%s","status":"completed","conclusion":"failure"}]}' "$SHA"; } > "$WORK/runs.json"
 run_reviewer "$WORK/page2.out"
 own_posts | grep -q 'state=success' && fail "a red required run on page 2 did not hold the approval:
 $(own_posts)"
 ok "red required run past the first 100: held"
+
+# A CHECK READ THAT FAILS AFTER A GREEN PAGE holds (PR #1037 round 2, minor).
+echo "$REQ" > "$WORK/required.json"; runs completed '"success"'; echo "[]" > "$WORK/status.json"
+echo 1 > "$WORK/runs-fails"
+run_reviewer "$WORK/readfail.out"
+own_posts | grep -q 'state=success' && fail "a failed check-runs read posted success:
+$(own_posts)"
+own_posts | grep -q 'unreadable:check-runs' || fail "the failed read was not named in the hold:
+$(own_posts)"
+grep -q 'check-runs read failed' "$WORK/readfail.out" || fail "the failed read printed no log line"
+: > "$WORK/runs-fails"
+ok "check-runs read fails after a green page: held, named, logged"
+
+# A NEWER GREEN SAME-NAME RUN FROM ANOTHER APP does not hide a red one (round 2, minor).
+printf '{"total_count":3,"check_runs":[{"id":10,"name":"validate","head_sha":"%s","status":"completed","conclusion":"failure","app":{"id":15368}},{"id":11,"name":"validate","head_sha":"%s","status":"completed","conclusion":"success","app":{"id":99999}},{"id":2,"name":"verify","head_sha":"%s","status":"completed","conclusion":"success","app":{"id":15368}}]}' "$SHA" "$SHA" "$SHA" > "$WORK/runs.json"
+run_reviewer "$WORK/twoapp.out"
+own_posts | grep -q 'state=success' && fail "a newer green run from another app hid a red required run:
+$(own_posts)"
+ok "red required run beside a newer green same-name run from another app: held"
 
 # POSITIVE: all green.
 echo "$REQ" > "$WORK/required.json"; runs completed '"success"'; echo "[]" > "$WORK/status.json"
