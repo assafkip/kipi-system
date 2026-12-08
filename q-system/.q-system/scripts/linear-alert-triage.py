@@ -554,7 +554,7 @@ Title: {title}
 ----- BEGIN ALERT -----
 {description}
 ----- END ALERT -----
-"""
+{file_check}"""
 
 
 def is_held(issue: dict) -> bool:
@@ -879,6 +879,58 @@ def prompt_description(issue: dict) -> str:
     return description
 
 
+# ASK-6650. The $0 file check: the git blob hash of each file the ticket names,
+# at filing, against the repo's HEAD now (idea from google/abfs ReadPatch
+# verification). Measured 2026-12-08 on 542 Opus-judged tickets: "unchanged"
+# meant "not fixed" 90/96 times but "worth doing" only 70/96, and "gone" meant
+# obsolete 3/5. So the check is a FACT for the model, never a close or a promote
+# on its own. It sits OUTSIDE the alert block: it is computed here, not text a
+# filer wrote.
+_FILE_CHECK_TEXT = {
+    "unchanged": ("File check (computed by the triage, $0): every file this ticket "
+                  "names is byte-identical to the day it was filed: {paths}. Nothing "
+                  "changed in those files, so they have not fixed it."),
+    "changed": ("File check (computed by the triage, $0): some files this ticket names "
+                "changed since it was filed: {paths}. The defect may be fixed or moved."),
+    "gone": ("File check (computed by the triage, $0): every file this ticket names is "
+             "gone from the repo now: {paths}. The code may have moved, not the defect."),
+}
+
+
+def file_check(issue: dict, rows: list | None = None) -> str:
+    """One fact line for the prompt, or "". Never raises: a missing check is today.
+
+    The repo is the registry row whose board project is the ticket's project
+    (alert-to-linear.py's _linear_project_of, the same rule that routed it). The
+    map is the ticket's kipi-file-fingerprint marker, else a backfill at the last
+    commit before its createdAt. ticket-staleness.py's assess() decides, so the
+    nightly lane and the measured batch pass are one piece of code.
+    """
+    try:
+        alert = _load("alert_to_linear_fc", "alert-to-linear.py")
+        stale = _load("ticket_staleness_fc", "ticket-staleness.py")
+        project = ((issue.get("project") or {}).get("name") or "").strip()
+        if not project:
+            return ""
+        if rows is None:
+            rows = alert._registry_rows()
+        path = next((r.get("path") for r in rows
+                     if alert._linear_project_of(r) == project and r.get("path")), None)
+        if not path:
+            return ""
+        got = stale.assess({"id": issue.get("identifier"), "repo": "r",
+                            "title": issue.get("title"),
+                            "description": issue.get("description"),
+                            "filed": issue.get("createdAt")},
+                           {"r": {"path": path, "branch": "HEAD"}}, stale.Trees())
+        text = _FILE_CHECK_TEXT.get(got.get("bucket"))
+        if not text:
+            return ""
+        return "\n" + text.format(paths=", ".join(sorted(got["paths"]))[:600]) + "\n"
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def decide(issue: dict, timeout: int = MODEL_TIMEOUT) -> tuple[str, str] | None:
     """Ask the pinned, tool-less model. None is a FAILURE, never a verdict."""
     ident = issue.get("identifier")
@@ -889,7 +941,8 @@ def decide(issue: dict, timeout: int = MODEL_TIMEOUT) -> tuple[str, str] | None:
     prompt = TRIAGE_PROMPT.format(
         project=(issue.get("project") or {}).get("name") or "unassigned",
         title=issue.get("title") or "",
-        description=prompt_description(issue))
+        description=prompt_description(issue),
+        file_check=file_check(issue))
     env = dict(os.environ)
     env["ANTHROPIC_MODEL"] = TRIAGE_MODEL
     try:

@@ -1,5 +1,0 @@
-{
- "path": "q-system/.q-system/scripts/ticket-staleness.py",
- "reason": "ASK-6650 $0 staleness pass, hand-run on purpose: measured 2026-12-08 that no bucket clears 85% for a close or keep, so it emits an action (unchanged -> not-fixed) for the open-ticket triage to read. The triage judge does not read it yet; wiring it is sp-1e062ad8",
- "spillover_id": "sp-1e062ad8"
-}

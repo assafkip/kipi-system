@@ -115,3 +115,49 @@ def test_verdict_head_ref_is_used_for_scoring(world, capsys):
     row = json.loads(out.read_text())
     assert row["bucket"] == "unchanged"
     assert "bucket=unchanged: n=1 work=1" in capsys.readouterr().out
+
+
+# --- the consumer: linear-alert-triage.py puts the bucket in the prompt -------
+
+def _load_triage():
+    spec = importlib.util.spec_from_file_location("lat_fc", SCRIPTS / "linear-alert-triage.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+triage = _load_triage()
+
+
+def _issue(world, desc):
+    filed = _git(world["repo"], "log", "-1", "--format=%cI", world["filed_ref"])
+    return {"identifier": "ASK-1", "title": "t", "description": desc,
+            "createdAt": filed, "project": {"name": "P"}}
+
+
+def test_triage_file_check_states_the_bucket(world):
+    rows = [{"name": "P", "path": str(world["repo"])}]
+    keep = ts.tf.marker({"src/keep.py": _git(world["repo"], "rev-parse", "HEAD:src/keep.py")})
+    line = triage.file_check(_issue(world, f"bug src/keep.py:1\n{keep}"), rows)
+    assert "byte-identical" in line and "src/keep.py" in line
+    old = ts.tf.marker({"src/edit.py": _git(world["repo"], "rev-parse",
+                                            f"{world['filed_ref']}:src/edit.py")})
+    assert "changed since" in triage.file_check(_issue(world, f"src/edit.py:1\n{old}"), rows)
+
+
+def test_triage_file_check_is_empty_when_it_cannot_tell(world):
+    rows = [{"name": "P", "path": str(world["repo"])}]
+    assert triage.file_check(_issue(world, "names no file"), rows) == ""
+    assert triage.file_check(_issue(world, "src/keep.py:1"), []) == ""      # no repo row
+    other = {**_issue(world, "src/keep.py:1"), "project": {"name": "Q"}}
+    assert triage.file_check(other, rows) == ""                              # other project
+    # A nameless registry row reads as project "": a ticket with no project
+    # must not match it (the case that killed mutant T2).
+    bare = {**_issue(world, "src/keep.py:1"), "project": None}
+    assert triage.file_check(bare, [{"path": str(world["repo"])}]) == ""
+
+
+def test_triage_prompt_carries_the_line_outside_the_alert_block():
+    p = triage.TRIAGE_PROMPT.format(project="P", title="t", description="D",
+                                    file_check="\nFILECHECK\n")
+    assert p.index("FILECHECK") > p.index("----- END ALERT -----")
