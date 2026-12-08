@@ -26,16 +26,20 @@ def _is_test(p: Path) -> bool:
 
 
 def test_no_script_reads_linear_project_itself():
-    hits = [f"{p.relative_to(SCRIPTS)}:{n}"
-            for p in sorted(SCRIPTS.rglob("*")) if p.suffix in (".py", ".sh") and p.is_file()
-            and p.name != "linear_registry.py" and not _is_test(p)
-            for n, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1)
-            if READ.search(line)]
+    # Whole-file text, not per line: `\s` then spans a `.get(` wrapped onto the
+    # next line, a style this repo uses (PR #1040 r2).
+    hits = []
+    for p in sorted(SCRIPTS.rglob("*")):
+        if p.suffix not in (".py", ".sh") or not p.is_file() or p.name == "linear_registry.py" or _is_test(p):
+            continue
+        text = p.read_text(encoding="utf-8", errors="replace")
+        hits += [f"{p.relative_to(SCRIPTS)}:{text.count(chr(10), 0, m.start()) + 1}" for m in READ.finditer(text)]
     assert hits == [], "derive through linear_registry.linear_project instead"
 
 
 def test_scan_can_fail():
-    # Negative self-test: the pattern sees both spellings, so a green scan means
-    # absent, not unseen.
+    # Negative self-test: the pattern sees both spellings and a wrapped call, so a
+    # green scan means absent, not unseen.
     assert READ.search((SCRIPTS / "linear_registry.py").read_text(encoding="utf-8"))
     assert READ.search("""name = row["linear_project"]""")
+    assert READ.search("""name = (row.get(\n        "linear_project") or "")""")
