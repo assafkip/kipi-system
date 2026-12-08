@@ -49,10 +49,17 @@ def ticket(ident="ASK-9001", *, labels=(), project="kipi-system", state="backlog
             "comments": {"nodes": [], "pageInfo": {"hasNextPage": False}}}
 
 
+def _registry_path() -> str:
+    # The live registry is not tracked (ASK-2860); resolve it, else the old root path.
+    sys.path.insert(0, str(SCRIPTS))
+    import kipi_registry
+    return kipi_registry.resolve(SCRIPTS.parents[2]) or str(SCRIPTS.parents[2] / "instance-registry.json")
+
+
 def owners_after_every_consumer(issue: dict) -> list:
     """Which consumers would give this ticket an owner label. [] means nobody."""
     who = []
-    facts = route.RoutingFacts.load(str(SCRIPTS.parents[2] / "instance-registry.json"))
+    facts = route.RoutingFacts.load(_registry_path())
     for row in route.plan_actions([issue], facts):
         if row.get("add_label"):
             who.append("linear-route.py")

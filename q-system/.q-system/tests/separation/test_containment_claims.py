@@ -1,6 +1,7 @@
 import json
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -16,7 +17,9 @@ UPDATER_ISSUE = (
 )
 UPDATER = REPO_ROOT / "kipi-update.sh"
 RECEIPTS = REPO_ROOT / ".prd-os/receipts.jsonl"
-REGISTRY = REPO_ROOT / "instance-registry.json"
+sys.path.insert(0, str(REPO_ROOT / "q-system" / ".q-system" / "scripts"))
+import kipi_registry  # noqa: E402  ASK-2860: the live registry is not tracked
+REGISTRY = Path(kipi_registry.resolve(REPO_ROOT) or REPO_ROOT / kipi_registry.EXAMPLE)
 DEPENDENCY_ID = "fcu-dry-run-final-state"
 DEPENDENCY_PRD = "prd-fail-closed-fleet-updater-2026-07-24"
 

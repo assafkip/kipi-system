@@ -740,7 +740,8 @@ def case_instance_own_plugin_conftest_is_machinery(cs, tmp_path):
 def test_shipped_plugins_match_the_skeleton_plugins_dir(cs):
     # Skeleton only: this file syncs to instances, where an own plugin makes the dir listing
     # differ on purpose. The skeleton is the repo that holds instance-registry.json.
-    if not (HERE.parents[2] / "instance-registry.json").exists():
+    if not ((HERE.parents[2] / "instance-registry.json").exists()
+            or (HERE.parents[2] / "instance-registry.example.json").exists()):
         pytest.skip("instance: the skeleton's plugins/ is the source, not this tree")
     # Same enumeration as kipi-update.sh managed_plugin_names(): bash */ skips dot dirs, pathlib's glob does not.
     root = HERE.parents[2] / "plugins"

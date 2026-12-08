@@ -113,6 +113,37 @@ class Wired(Base):
         self.assertEqual(cg.detect_mode(self.root, errors), "skeleton")
         self.assertEqual(errors, [])
 
+    def _load(self, name):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(name.replace("-", "_"), SCRIPTS / name)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_fleet_repos_raises_when_the_registry_is_unresolved(self):
+        fh = self._load("fleet-health-daily.py")
+        fh.REPO_ROOT = self.root  # no marker, no registry: nothing resolves
+        with self.assertRaises(RuntimeError):
+            fh.fleet_repos()
+        # an explicit registry argument keeps the tolerant behaviour
+        self.assertEqual(fh.fleet_repos(self.root / "none.json"), [self.root])
+
+    def test_containment_owner_falls_back_to_the_resolved_registry(self):
+        vc = self._load("verify-containment-export.py")
+        import subprocess as sp
+        sp.run(["git", "init", "-q", str(self.root)], check=True)
+        sp.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
+                "--allow-empty", "-m", "x"], check=True)
+        with self.assertRaises(vc.ContainmentBlocked):
+            vc._load_owner(self.root, "inst-a")
+        owner = self.tmp / "owner"
+        owner.mkdir()
+        reg = self.tmp / "reg.json"
+        reg.write_text('{"instances": [{"name": "inst-a", "path": "%s"}]}' % owner)
+        os.environ["KIPI_REGISTRY"] = str(reg)
+        self.assertEqual(vc._load_owner(self.root, "inst-a"), owner.resolve())
+
     def test_every_resolver_import_is_guarded(self):
         # The mutation fixtures copy scripts ALONE into a scratch dir. An unguarded
         # `import kipi_registry` killed three declared test files at import time.
@@ -125,11 +156,14 @@ class Wired(Base):
                 continue
             tree = ast.parse(path.read_text())
             guarded = {id(n) for t in ast.walk(tree) if isinstance(t, ast.Try)
-                       and any(isinstance(h.type, ast.Name) and h.type.id == "ImportError" for h in t.handlers)
+                       and any(any(isinstance(x, ast.Name) and x.id in ("ImportError", "ModuleNotFoundError")
+                               for x in (h.type.elts if isinstance(h.type, ast.Tuple) else [h.type]))
+                           for h in t.handlers)
                        for n in ast.walk(ast.Module(body=t.body, type_ignores=[]))}
             for node in ast.walk(tree):
-                if isinstance(node, ast.Import) and any(a.name == "kipi_registry" for a in node.names) \
-                        and id(node) not in guarded:
+                hit = (isinstance(node, ast.Import) and any(a.name == "kipi_registry" for a in node.names)) \
+                    or (isinstance(node, ast.ImportFrom) and node.module == "kipi_registry")
+                if hit and id(node) not in guarded:
                     bad.append(path.name)
         self.assertEqual(bad, [])
 
