@@ -500,10 +500,15 @@ def _write_state(fp: str, data: dict) -> None:
 # `timeout 20` and reports a failed send, which is the honest answer and still
 # not a duplicate. This value governs direct callers with no outer cap.
 _LINEAR_HTTP_TIMEOUT = 30      # linear-sync.py:374, urlopen(..., timeout=30)
-_MAX_HTTP_CALLS_LOCKED = 6     # the queries _file_alert_serialized can make
+# The duplicate check (ASK-6627) adds up to 5 Linear calls under this lock (team,
+# project, two pool queries, the comment) and a Jev step bounded by
+# dup_at_filing.BUDGET_SECONDS + one call timeout. Counted here so LOCK_WAIT_SECONDS
+# still outlasts the longest holder; PR #1052 review caught it unchanged.
+_MAX_HTTP_CALLS_LOCKED = 6 + 5     # the queries _file_alert_serialized can make
+_DUP_JEV_SECONDS = 25 + 8          # dup_at_filing.BUDGET_SECONDS + CALL_TIMEOUT_SECONDS
 LOCK_WAIT_SECONDS = float(os.environ.get(
     "KIPI_ALERT_LOCK_WAIT_SECONDS",
-    str(_LINEAR_HTTP_TIMEOUT * _MAX_HTTP_CALLS_LOCKED)))
+    str(_LINEAR_HTTP_TIMEOUT * _MAX_HTTP_CALLS_LOCKED + _DUP_JEV_SECONDS)))
 
 
 @contextlib.contextmanager
@@ -1622,9 +1627,10 @@ def _load_dup():
 def _fold_duplicate(message: str, fp: str, ln, now: float) -> str | None:
     """The line to return when this finding duplicates an open ticket, else None.
 
-    ASK-6627. Every ticket the fleet files (alerts AND `spillover add`, which
-    reaches Linear through spillover-linear-check -> this file) passes here once,
-    so this is the only place a duplicate check needs to live.
+    ASK-6627. The alert path AND `spillover add` (which reaches Linear through
+    spillover-linear-check -> this file) create tickets here, so this is the one place
+    for both. Other scheduled producers (fleet-health-daily, stall-sweep,
+    spillover-promote, linear-dor-drafter) call issueCreate directly and are NOT covered.
 
     FAILS OPEN, on every path including the comment: a broken classifier or a
     Linear hiccup must file the ticket as before, never drop a real finding. The
@@ -1636,7 +1642,13 @@ def _fold_duplicate(message: str, fp: str, ln, now: float) -> str | None:
         if dup.THRESHOLD is None:
             return None                      # off: nothing fetched, nothing sent to Jev
         new = {"identifier": "", "title": title_for(message), "description": message}
-        hit = dup.find_duplicate(new, dup.fetch_pool(ln, new, TEAM_KEY))
+        team = (ln.graphql(TEAM_QUERY, {"key": TEAM_KEY}) or {}).get("teams", {}).get("nodes") or []
+        if not team:
+            return None
+        # Same project the create path below would route to, so a fold never lands in
+        # another repo's project.
+        project_id = _project_id_for(ln, team[0]["id"], project_candidates(message))
+        hit = dup.find_duplicate(new, dup.fetch_pool(ln, new, TEAM_KEY, project_id))
         if not hit or not hit.get("id"):
             return None
         ln.graphql(COMMENT_CREATE, {"input": {

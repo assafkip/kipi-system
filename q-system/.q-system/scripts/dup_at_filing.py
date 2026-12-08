@@ -43,6 +43,11 @@ API = "https://api.typesafe.ai/v1/systemone"
 MODEL = "jev-1.13.0"                     # pinned; jev-latest changes silently
 MAX_PAIRS = 5                            # Jev judges at most this many pairs per filing
 STATE_CHARS = 1500
+# Wall-clock budget for the whole Jev step of one filing. The check runs inside the
+# fingerprint lock, so a slow vendor must cost bounded seconds, not 15 attempts x 30 s
+# (PR #1052 review: 485 s against a 180 s lock wait and a 120 s filer cap).
+BUDGET_SECONDS = 25
+CALL_TIMEOUT_SECONDS = 8
 TITLE_OVERLAP_MIN = 0.5                  # Jaccard of title word sets
 TITLE_WORDS_MIN = 3                      # a shorter title cannot overlap by accident
 # OFF. None means find_duplicate asks Jev nothing and files as before. Measured 2026-12-08
@@ -61,6 +66,7 @@ _PATH = re.compile(r"(?<![\w/.-])((?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_-][A-Za-z0-9_.
                    r"(?:py|sh|md|json|ts|js|yml|yaml|jsonl|toml|html|plist|mjs|tsx))\b")
 _PR = re.compile(r"(?:#|\bPR ?|/pull/)(\d{2,5})\b")
 _ID = re.compile(r"\b(ASK-\d+|sp-[0-9a-f]{8})\b")
+_FROM = re.compile(r"\bfrom ASK-\d+")
 _WORD = re.compile(r"[a-z][a-z0-9_-]{3,}")
 _STOP = frozenset("this that with from have been were will when what which into than then them they does not "
                   "ticket issue alert failed error file files kipi system".split())
@@ -69,10 +75,13 @@ _STOP = frozenset("this that with from have been were will when what which into 
 def signals(title: str, desc: str = "") -> dict:
     """The deterministic fingerprint of a ticket: paths (basenames), PRs, ids, title words."""
     text = f"{title}\n{desc}"
+    # "from ASK-n" is a spillover row naming the ticket that PRODUCED it. It is not a
+    # claim of sameness, and without this the source ticket ranks first for every row.
+    ids_text = _FROM.sub("", text)
     return {
         "paths": {m.rsplit("/", 1)[-1].lower() for m in _PATH.findall(text)},
         "prs": set(_PR.findall(text)),
-        "ids": set(_ID.findall(text)),
+        "ids": set(_ID.findall(ids_text)),
         "words": {w for w in _WORD.findall((title or "").lower()) if w not in _STOP},
     }
 
@@ -136,22 +145,18 @@ def post_pair(new: dict, cand: dict, key: str) -> dict:
     """One Jev call. Returns the response or raises. A 401, 422 or empty answer RAISES (loud)."""
     body = json.dumps({"state": _state(new, cand), "model": MODEL,
                        "questions": {"dup": QUESTION}}).encode()
-    last = None
-    for attempt in range(3):
-        try:
-            req = urllib.request.Request(
-                API, data=body, headers={"Authorization": f"Bearer {key}",
-                                         "Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                return json.loads(resp.read())
-        except urllib.error.HTTPError as e:
-            last = f"HTTP {e.code} {e.read()[:300]!r}"
-            if e.code in (401, 422):
-                raise RuntimeError(last)           # never retry a rejected request into a quota hole
-        except Exception as e:                       # noqa: BLE001
-            last = str(e)
-        time.sleep(2 ** attempt)
-    raise RuntimeError(last or "no response")
+    # ONE attempt, no backoff: the whole step has a wall-clock budget, and a failed
+    # pair simply files as before. A retry loop here is what made the ceiling 485 s.
+    try:
+        req = urllib.request.Request(
+            API, data=body, headers={"Authorization": f"Bearer {key}",
+                                     "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=CALL_TIMEOUT_SECONDS) as resp:
+            return json.loads(resp.read())
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"HTTP {e.code} {e.read()[:300]!r}")   # 401/422 fail loud
+    except Exception as e:                           # noqa: BLE001
+        raise RuntimeError(str(e) or "no response")
 
 
 def p_duplicate(resp: dict) -> float:
@@ -170,7 +175,7 @@ def judge_pair(new: dict, cand: dict, post=None) -> float:
 _DEFAULT = object()
 
 
-def find_duplicate(new: dict, pool: list, judge=None, threshold=_DEFAULT):
+def find_duplicate(new: dict, pool: list, judge=None, threshold=_DEFAULT, budget=BUDGET_SECONDS):
     """The existing ticket this finding duplicates, or None. NEVER raises.
 
     Returns {"identifier", "p", "why"} for the best pair at or above threshold. A
@@ -186,7 +191,11 @@ def find_duplicate(new: dict, pool: list, judge=None, threshold=_DEFAULT):
     judge = judge or judge_pair
     try:
         best = None
+        started = time.monotonic()
         for cand, why in candidate_pairs(new, pool):
+            if time.monotonic() - started > budget:
+                sys.stderr.write("dup-at-filing: time budget spent; filing as usual\n")
+                break
             try:
                 p = judge(new, cand)
             except Exception as exc:               # noqa: BLE001
@@ -204,7 +213,7 @@ def find_duplicate(new: dict, pool: list, judge=None, threshold=_DEFAULT):
 # the candidate pool: open tickets that could be the same problem
 # --------------------------------------------------------------------------- #
 _OPEN = '{team:{key:{eq:"%s"}},state:{type:{nin:["completed","canceled"]}}%s}'
-_FIELDS = "nodes{id identifier title description}"
+_FIELDS = "nodes{id identifier title description project{id}}"
 
 
 def pool_queries(new: dict, team_key: str) -> list:
@@ -226,12 +235,20 @@ def pool_queries(new: dict, team_key: str) -> list:
     return qs
 
 
-def fetch_pool(ln, new: dict, team_key: str) -> list:
-    """The deduplicated candidate pool. Raises on a Linear failure; find's caller fails open."""
+def fetch_pool(ln, new: dict, team_key: str, project_id=_DEFAULT) -> list:
+    """The deduplicated candidate pool. Raises on a Linear failure; the caller fails open.
+
+    project_id: the project the create path would route the new ticket to. A fold must
+    not attach a finding to another repo's project, so candidates are kept only from the
+    same project (None means "no project", and matches only project-less tickets).
+    """
     seen, out = set(), []
     for q in pool_queries(new, team_key):
         for n in ((ln.graphql(q, {}) or {}).get("issues") or {}).get("nodes") or []:
-            if n["identifier"] not in seen:
-                seen.add(n["identifier"])
-                out.append(n)
+            if n["identifier"] in seen:
+                continue
+            if project_id is not _DEFAULT and ((n.get("project") or {}).get("id")) != project_id:
+                continue
+            seen.add(n["identifier"])
+            out.append(n)
     return out

@@ -33,7 +33,8 @@ base = _load("test_alert_to_linear_t", os.path.join(HERE, "test_alert_to_linear.
 MSG = "[kipi-system] read-first-gate.py:162 misses a subagent transcript, so the gate fires on a clean read"
 EXISTING = {"id": "uuid-7", "identifier": "ASK-7",
             "title": "read-first-gate.py blocks a subagent that did read the file",
-            "description": "q-system/.q-system/read-first-gate.py line 162 ignores the subagent transcript"}
+            "description": "q-system/.q-system/read-first-gate.py line 162 ignores the subagent transcript",
+            "project": {"id": "proj-kipi"}}
 UNRELATED = {"id": "uuid-8", "identifier": "ASK-8", "title": "daily digest posts twice",
              "description": "daily-linear-digest.py runs under two plists"}
 NEW = {"identifier": "", "title": MSG, "description": MSG}
@@ -182,11 +183,58 @@ def test_a_duplicate_comments_on_the_existing_ticket_and_files_nothing(on, monke
     assert len(fake.comment_bodies) == 1 and MSG in fake.comment_bodies[0]
 
 
-def test_the_spillover_row_links_to_the_existing_ticket_from_that_line(on, monkeypatch):
+def test_the_spillover_row_links_to_the_existing_ticket_but_never_owns_it(on, monkeypatch):
     on.judge_pair = lambda n, c: 0.95
     _, line = _run(PoolLinear(), monkeypatch)
     link = slc.parse_filer_output(0, line, "")
-    assert link["state"] == "filed" and link["identifier"] == "ASK-7"
+    assert link["state"] == "folded" and link["identifier"] == "ASK-7"
+    # The daily check closes only rows that OWN a ticket. A fold owns nothing.
+    assert "folded" not in slc.TICKET_STATES and "folded" in slc.LINKED_STATES
+    row = {"status": "resolved", "linear": {**link}}
+    assert not slc.needs_close(row)
+
+
+def test_only_a_line_that_starts_with_folded_into_is_a_fold():
+    echo = "alert text said folded into ASK-9 somewhere"
+    assert slc.parse_filer_output(0, echo, "")["state"] != "folded"
+
+
+def test_the_source_ticket_a_spillover_row_names_is_not_a_candidate():
+    row = {"identifier": "", "title": "spillover sp-1a2b3c4d (major) from ASK-1234: gate is wrong", "description": ""}
+    src = {"identifier": "ASK-1234", "title": "unrelated build ticket", "description": "from ASK-1234 work"}
+    assert dup.candidate_pairs(row, [src]) == []
+
+
+def test_a_candidate_in_another_project_is_never_a_fold_target(on, monkeypatch):
+    on.judge_pair = lambda n, c: 0.99
+    other = {**EXISTING, "project": {"id": "proj-other"}}
+    fake = PoolLinear(pool=[other])
+    code, line = _run(fake, monkeypatch)
+    assert fake.created == 1 and fake.comment_bodies == []
+
+
+def test_the_lock_wait_outlasts_the_duplicate_check():
+    assert atl.LOCK_WAIT_SECONDS >= 30 * 11 + dup.BUDGET_SECONDS + dup.CALL_TIMEOUT_SECONDS
+    assert slc.FILER_TIMEOUT_SECONDS >= 120 + dup.BUDGET_SECONDS + dup.CALL_TIMEOUT_SECONDS
+
+
+def test_a_spent_time_budget_stops_asking_jev_and_files():
+    called = []
+    assert dup.find_duplicate(NEW, [EXISTING], judge=lambda n, c: called.append(1) or 1.0,
+                              threshold=0.5, budget=-1) is None
+    assert called == []
+
+
+def test_a_transient_vendor_failure_is_one_attempt_not_a_backoff_loop(monkeypatch):
+    calls = []
+
+    def fake_open(req, timeout=0):
+        calls.append(timeout)
+        raise OSError("reset")
+    monkeypatch.setattr(dup.urllib.request, "urlopen", fake_open)
+    with pytest.raises(RuntimeError):
+        dup.post_pair(NEW, EXISTING, "k")
+    assert calls == [dup.CALL_TIMEOUT_SECONDS]
 
 
 def test_below_the_threshold_a_new_ticket_is_filed(on, monkeypatch):

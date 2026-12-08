@@ -63,7 +63,9 @@ CREATED_AT_CUTOFF = "2026-09-13T01:30:00Z"
 # un-synced instance cannot turn one run into a flood of tickets.
 DEFAULT_RETRY_LIMIT = 20
 
-FILER_TIMEOUT_SECONDS = 120
+# 120 s for the filer plus the duplicate check's own wall-clock budget (dup_at_filing),
+# so a slow Jev cannot be what kills a filing at the subprocess cap.
+FILER_TIMEOUT_SECONDS = 120 + 33
 
 # States that mean "this row OWNS a Linear issue", the only ones a close may act
 # on. `captured` is the KIPI_ALERT_CAPTURE hatch: the filer accepted the message
@@ -75,7 +77,12 @@ TICKET_STATES = ("filed", "captured")
 #   rode      a comment on its own SOURCE ticket, because that PR capped or was
 #             released and the source is the requeued work. Closing it would
 #             close the work itself.
-LINKED_STATES = TICKET_STATES + ("appended", "rode")
+#   folded    a comment on an EXISTING ticket this finding duplicates (ASK-6627).
+#             Not in TICKET_STATES on purpose: the row owns nothing, and the daily
+#             check would otherwise close someone else's ticket when the row
+#             resolves. For a spillover row the top candidate is its own source
+#             ticket, so "filed" here would have closed the work that produced it.
+LINKED_STATES = TICKET_STATES + ("appended", "rode", "folded")
 # `held` is the one state that is neither linked nor failed: the source's PR is
 # still in flight, so whether it merges (one ticket) or caps (no ticket) is not
 # known yet. The daily check re-decides it every run.
@@ -95,7 +102,11 @@ PR_PREFIX = re.compile(r"^\s*PR #(\d+)\b")
 # the refusal yet still write these; the check counts them and files nothing.
 MINOR_CLASS = ("minor", "low", "nit")
 
-_IDENT = re.compile(r"\b(?:filed|folded into|repeat #\d+ on) ([A-Z][A-Z0-9]*-\d+)\b")
+_IDENT = re.compile(r"\b(?:filed|repeat #\d+ on) ([A-Z][A-Z0-9]*-\d+)\b")
+# ASK-6627: a duplicate folded into an existing ticket. ANCHORED to the start of the
+# filer's stdout, because _IDENT is unanchored and an exit-0 line that merely echoes
+# alert text could carry the words (PR #1052 review, minor).
+_FOLDED = re.compile(r"\A\s*folded into ([A-Z][A-Z0-9]*-\d+)\b")
 
 
 def _now_iso() -> str:
@@ -166,6 +177,10 @@ def message_for(rec: dict) -> str:
 def parse_filer_output(code, stdout: str, stderr: str) -> dict:
     """Turn alert-to-linear's answer into the row's `linear` link."""
     link = {"exit": code, "at": _now_iso(), "identifier": None}
+    folded = _FOLDED.search(stdout or "")
+    if code == 0 and folded:
+        link.update(state="folded", identifier=folded.group(1))
+        return link
     match = _IDENT.search(stdout or "")
     if code == 0 and match:
         link.update(state="filed", identifier=match.group(1))
