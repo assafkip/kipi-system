@@ -1220,7 +1220,7 @@ def _reopen_locked(args) -> int:
         print(f"BLOCK: {ident}: could not read its comments ({exc})", file=sys.stderr)
         return EXIT_USAGE
     if not any(f"<!-- {VERDICT_CLOSE_MARKER} -->" in b for b in bodies):
-        print(f"{ident}: canceled by someone else, not by a verdict close; left alone")
+        print(f"{ident}: canceled by another writer, not by a verdict close; left alone")
         return EXIT_NOOP
     target = (_state_id(issue, "backlog") or _state_id(issue, "unstarted") or _state_id(issue, "triage"))
     if not target:
