@@ -458,8 +458,10 @@ def test_clone_really_shares_blocks(repo, tmp_path):
 
 # ---- the worker's call site: worktree-create-lib.sh -------------------------------
 
-def call_site(repo, tmp_path, helper_rc, name, plain_fails=False, pre=None):
-    """Source the lib, run create_worktree with a stub helper exiting helper_rc."""
+def call_site(repo, tmp_path, helper_rc, name, pre=None, calls=1, real_helper=False):
+    """Source the lib, run create_worktree `calls` times. With a stub helper exiting
+    helper_rc, or (real_helper) the production `python3 "$helper"` line with the real
+    helper and KIPI_WORKTREE_CLONE=0 (exit 3)."""
     stub = tmp_path / ("stub-%s.sh" % name)
     stub.write_text("#!/bin/sh\nexit %d\n" % helper_rc)
     stub.chmod(0o755)
@@ -467,18 +469,21 @@ def call_site(repo, tmp_path, helper_rc, name, plain_fails=False, pre=None):
     if pre:
         pre(tree)
     log = tmp_path / ("log-%s" % name)
-    base = "nonexistent-ref" if plain_fails else "HEAD"
     script = (
         'say(){ echo "SAY: $*" >>"%(log)s"; }\n'
         '. "%(lib)s"\n'
-        'create_worktree; echo "RC=$?"\n'
-    ) % {"log": log, "lib": LIB}
-    env = dict(os.environ, TARGET_REPO=str(repo), TREE=str(tree), BASE=base, BRANCH="br-" + name,
-               LOG=str(log), ISSUE="ASK-1", WT_CLONE_HELPER=str(stub))
+        'for i in $(seq %(n)d); do create_worktree; echo "RC=$?"; done\n'
+    ) % {"log": log, "lib": LIB, "n": calls}
+    env = dict(os.environ, TARGET_REPO=str(repo), TREE=str(tree), BASE="HEAD", BRANCH="br-" + name,
+               LOG=str(log), ISSUE="ASK-1")
+    if real_helper:
+        env.update(SCRIPT_DIR=SCRIPTS, KIPI_WORKTREE_CLONE="0")
+    else:
+        env["WT_CLONE_HELPER"] = str(stub)
     r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env)
-    rc = int([l for l in r.stdout.splitlines() if l.startswith("RC=")][0][3:])
+    rcs = [int(l[3:]) for l in r.stdout.splitlines() if l.startswith("RC=")]
     say = log.read_text() if log.exists() else ""
-    return tree, rc, say
+    return tree, (rcs[0] if calls == 1 else rcs), say
 
 
 def test_worker_rc0_uses_the_tree_without_a_plain_add(repo, tmp_path):
@@ -500,8 +505,31 @@ def test_worker_rc1_is_infra_and_never_claims(repo, tmp_path):
 
 
 def test_worker_unregistered_dir_at_tree_is_infra_every_time(repo, tmp_path):
-    tree, rc, say = call_site(repo, tmp_path, 3, "w4", pre=lambda t: (t.mkdir(), (t / "x").write_text("x")))
-    assert rc != 0 and "INFRA" in say  # a plain dir is not a registered worktree
+    tree, rcs, say = call_site(repo, tmp_path, 3, "w4", calls=2,
+                               pre=lambda t: (t.mkdir(), (t / "x").write_text("x")))
+    assert all(rc != 0 for rc in rcs) and say.count("INFRA") == 2  # never claimed, twice running
+
+
+def test_worker_gate_predicate_is_registration_not_directory(repo, tmp_path):
+    # The worker's `if ! tree_registered` gate: a plain dir must NOT count as a tree.
+    def probe(pre):
+        t = tmp_path / ("gate-%d" % len(os.listdir(tmp_path)))
+        pre(t)
+        script = '. "%s"\ntree_registered && echo YES || echo NO\n' % LIB
+        env = dict(os.environ, TARGET_REPO=str(repo), TREE=str(t))
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env).stdout.strip()
+
+    assert probe(lambda t: t.mkdir()) == "NO"
+    assert probe(lambda t: g(repo, "worktree", "add", "-q", "-b", "gb%d" % len(os.listdir(tmp_path)), str(t), "HEAD")) == "YES"
+
+
+def test_worker_production_line_runs_the_real_helper(repo, tmp_path):
+    # No WT_CLONE_HELPER: the `python3 "$helper"` line itself runs. KIPI_WORKTREE_CLONE=0
+    # makes the real helper exit 3, so the plain add follows.
+    tree, rc, _ = call_site(repo, tmp_path, 0, "w6", real_helper=True)
+    assert rc == 0
+    assert (tree / "a.txt").read_text() == "alpha\n"
+    assert "clone not used" in (tmp_path / "log-w6").read_text()  # the helper really ran
 
 
 def test_worker_registered_tree_is_a_collision_not_infra(repo, tmp_path):

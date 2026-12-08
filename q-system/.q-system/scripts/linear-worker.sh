@@ -3514,7 +3514,10 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
       say "$ISSUE: PR #$EXISTING_PR is recorded but origin/$BRANCH does not exist; cutting from origin/$DEFAULT_BRANCH (nothing on the remote to overwrite)"
     fi
   fi
-  if [ ! -d "$TREE" ]; then
+  if ! tree_registered; then
+    # Gate on "not a registered worktree", not "no directory" (#1050 round 4): a plain
+    # directory at $TREE must reach create_worktree, which says INFRA and skips the
+    # issue, instead of being claimed into every cycle.
     # DISK FLOOR (ASK-3648). This tree is cut from shell, so the PreToolUse floor
     # never sees it; on 2026-11-08 trees like it took the disk to 0 bytes free.
     # Under the floor no issue gets a tree, so stop the whole run, not just this
@@ -3547,7 +3550,8 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
     # ASK-6653: create_worktree (worktree-create-lib.sh) tries worktree-clone.py first
     # (APFS-cloned tracked files, ~0 disk until written) and falls back to the
     # original plain `git worktree add` itself. Helper exit 0 = cloned tree
-    # published, 3 = clone not used (plain add runs), 1 = INFRA (a dir the helper owns
+    # published, 3 = clone not used: this run left nothing of its own at $TREE, anything
+    # there belongs to another run (plain add runs), 1 = INFRA (a dir the helper owns
     # is stuck at $TREE: never claim inside it). A failed plain add counts as a
     # collision only if $TREE is a REGISTERED worktree; a plain dir there is INFRA on
     # every cycle. KIPI_WORKTREE_CLONE=0 switches cloning off. No fan-out: one tree

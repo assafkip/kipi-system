@@ -30,8 +30,10 @@ filesystem) and published with an exclusive rename that refuses when <tree> exis
 (then `git worktree repair`). Exit codes:
   0  the cloned tree is published at <tree>. stdout: "clone SHARED/TOTAL", SHARED =
      files still sharing blocks (cloned minus those git rewrote).
-  3  clone not used. Nothing is at <tree> and nothing is registered for it. Covers
-     EVERY failure before publish (staging cleaned), plus the reasons above.
+  3  clone not used: this run left nothing of its own at <tree> and nothing of its
+     own registered; anything at <tree> belongs to another run (a publish refused
+     because a worktree already sits there is exactly that). Covers EVERY failure
+     before publish (staging cleaned), plus the reasons above.
   1  INFRA, the one irreducible case: after publish the repair failed, the
      back-rename failed and rmtree failed, so a directory we own is stuck at <tree>.
 Only the staging path this process made is removed at exit; a dead owner's staging
