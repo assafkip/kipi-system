@@ -47,3 +47,11 @@ def test_a_reviewed_sha_is_recorded_on_the_row(repo):
 def test_a_row_without_one_carries_no_key(repo):
     # negative control: the field is present only when a review supplied it
     assert "reviewed_sha" not in _add(repo)
+
+
+def test_a_re_add_keeps_the_first_head(repo):
+    first = _add(repo, "--reviewed-sha", "aaaa111")
+    second = _add(repo, "--reviewed-sha", "bbbb222")
+    third = _add(repo)
+    assert first["id"] == second["id"] == third["id"]
+    assert second["reviewed_sha"] == "aaaa111" and third["reviewed_sha"] == "aaaa111"

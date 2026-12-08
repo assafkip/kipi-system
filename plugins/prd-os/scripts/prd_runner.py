@@ -2570,6 +2570,10 @@ def cmd_spillover(cfg: Config, args) -> int:
                           and prior_link.get("state") in ("filed", "captured"))
         if already_linked:
             record["linear"] = prior_link
+        # The FIRST head a finding was read at stays: a re-add (the dedupe path) with a later head,
+        # or with no flag, must not rewrite or erase it (PR #1051 review, minor 3).
+        if prior.get("reviewed_sha"):
+            record["reviewed_sha"] = prior["reviewed_sha"]
         _spillover_append(cfg, record)
         out = {"id": sid, "status": "open"}
         if dor and not getattr(args, "no_promote", False):

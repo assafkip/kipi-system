@@ -899,6 +899,22 @@ fix_in_pr_apply() {
   printf 'REQUEST CHANGES\n'
 }
 
+# reviewed_sha_args <skeleton-root> <head-sha>
+# The `spillover add` arguments that record the head a review read (ASK-6627, sp-81a728c5).
+# Printed one per line. Empty when there is no sha or when the runner that will take the call
+# does not know the flag yet ($SKEL is updated apart from this script, and an unknown flag would
+# fail the capture); that omission is SAID on stderr, so a row without a sha is never mistaken
+# for a full capture (PR #1051 review, minor 1).
+reviewed_sha_args() {
+  local skel="$1" sha="$2"
+  [ -n "$sha" ] || { echo "  NOTE: no head sha for this review; the spillover row carries none" >&2; return 0; }
+  if grep -q -- '--reviewed-sha' "$skel/plugins/prd-os/scripts/prd_runner.py" 2>/dev/null; then
+    printf '%s\n%s\n' "--reviewed-sha" "$sha"
+  else
+    echo "  NOTE: $skel/plugins/prd-os/scripts/prd_runner.py has no --reviewed-sha yet; the spillover row carries none" >&2
+  fi
+}
+
 # findings_row_parts <row>
 # Splits ONE findings row into severity, claim and location, on three lines in
 # that order, with the optional trailing mark removed.

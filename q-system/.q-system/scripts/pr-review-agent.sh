@@ -2558,9 +2558,7 @@ if [ "$VERDICT" = "APPROVE WITH NITS" ] && [ -n "$ISSUE" ]; then
   # will run this call knows the flag: $SKEL is the shared checkout and is updated apart from this
   # script, so an unknown flag would fail the capture and page. Absent flag = the old row.
   _SHA_ARGS=()
-  if [ -n "$HEAD_SHA" ] && grep -q -- '--reviewed-sha' "$SKEL/plugins/prd-os/scripts/prd_runner.py" 2>/dev/null; then
-    _SHA_ARGS=(--reviewed-sha "$HEAD_SHA")
-  fi
+  while IFS= read -r _a; do [ -n "$_a" ] && _SHA_ARGS+=("$_a"); done < <(reviewed_sha_args "$SKEL" "$HEAD_SHA")
   # findings_row_parts, not `IFS='|' read`: a claim may contain a literal pipe,
   # and the positional read puts its tail in $loc (pr-verdict-lib.sh row shape).
   while IFS= read -r row; do
