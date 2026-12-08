@@ -137,12 +137,14 @@ class Wired(Base):
         import ast
         bad = []
         repo = SCRIPTS.parents[2]
-        # Every non-test python file that can load outside its own tree: the scripts
-        # dir, the repo root and the hooks. A test file may import it plainly.
-        files = (sorted(SCRIPTS.glob("*.py")) + sorted(repo.glob("*.py"))
-                 + sorted((repo / "q-system" / "hooks").glob("*.py")))
+        # Every tracked non-test python file: it can be loaded outside its own tree.
+        tracked = subprocess.run(["git", "ls-files", "*.py"], cwd=repo, capture_output=True,
+                                 text=True, check=True).stdout.split()
+        files = [repo / f for f in tracked
+                 if not any(part in ("test", "tests") for part in Path(f).parts)]
         for path in files:
-            if path.name == "kipi_registry.py" or path.name.startswith("test"):
+            if path.name == "kipi_registry.py" or path.name.startswith("test") \
+                    or not path.is_file():
                 continue
             tree = ast.parse(path.read_text())
             guarded = {id(n) for t in ast.walk(tree) if isinstance(t, ast.Try)

@@ -360,15 +360,17 @@ def assert_updater_evidence():
     assert "-i" in dry_flags or "--itemize-changes" in dry_flags
     assert "/canonical" in rsync_excludes(dry_command)
 
-    if not kipi_registry.resolve(REPO_ROOT):
-        pytest.skip("no live fleet registry on this machine (CI): no direct clones to assert over")
-    registry = json.loads(REGISTRY.read_text(encoding="utf-8"))
-    managed_direct_clones = [
-        instance["name"]
-        for instance in registry["instances"]
-        if instance.get("type") == "direct-clone"
-    ]
-    assert managed_direct_clones == []
+    # Registry-dependent, so only when a live registry resolves. This stays inside
+    # the assertion and is NOT a skip: assert_updater_evidence() is shared with
+    # test_no_unproven_propagation_claim, whose later assertions must still run.
+    if kipi_registry.resolve(REPO_ROOT):
+        registry = json.loads(REGISTRY.read_text(encoding="utf-8"))
+        managed_direct_clones = [
+            instance["name"]
+            for instance in registry["instances"]
+            if instance.get("type") == "direct-clone"
+        ]
+        assert managed_direct_clones == []
 
 
 def test_no_unproven_propagation_claim():

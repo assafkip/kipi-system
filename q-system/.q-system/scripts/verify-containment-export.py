@@ -320,10 +320,14 @@ def _load_owner(repo_root: Path, instance_name: str) -> Path:
     # (ASK-2860), so this blocks unless a fixture commits one; the script is
     # declared inert. A fallback to the untracked live file would let an
     # unreviewed local file name the owner root (ASK-2860 review, rejected).
-    registry = _json_object_from_bytes(
-        _git_blob(repo_root, "HEAD", "instance-registry.json"),
-        "instance registry",
-    )
+    try:
+        registry_bytes = _git_blob(repo_root, "HEAD", "instance-registry.json")
+    except ContainmentBlocked as exc:
+        raise ContainmentBlocked(
+            f"{exc} (the registry is no longer tracked, ASK-2860: this check needs a "
+            "commit that carries one)"
+        ) from exc
+    registry = _json_object_from_bytes(registry_bytes, "instance registry")
     instances = registry.get("instances")
     if not isinstance(instances, list):
         raise ContainmentBlocked("instance registry is malformed")
