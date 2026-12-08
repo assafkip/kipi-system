@@ -131,6 +131,11 @@ the model and writes its own log). Strict scoring: cannot-judge counts as a miss
 | Cost per ticket (mean) | $0.577 | $0.122 | $0.013 |
 | Wall per ticket (mean) | about 80 s | 24 s | 44 s |
 
+A caveat on the known-answer bar: 49 of the 54 known answers are real defects, so a judge that always answers
+"real" also scores 49/54 = 90.7%. Only the 5 negatives tell a judge from that constant (Opus 3/5, Sonnet 1/5,
+Haiku 2/5). The cheap models fail the bar on the positives too, so the result here stands, but the bar itself
+needs more negatives (captured as spillover `sp-50e2972a`).
+
 Agreement with Opus on 50 labelled spillover tickets (stratified by Opus's action, so 30 of 50 are closable
 against 245 of 542 in the full set; right-repo subset in brackets, n = 37):
 
@@ -160,7 +165,8 @@ Sonnet. Both arms get the same diff and no tools. 80 of 80 parsed (2 unparsed on
 | Findings | 6.2 | 4.8 | 4.1 | 3.1 |
 | Majors (incl. blocker) | 1.75 | 1.6 | 0.5 | 0.15 |
 | Tickets filed today (nonblocking majors) | 0.95 | 0.65 | 0.30 | 0.10 |
-| Tickets after fix-in-PR routing (majors outside the diff) | 0 | 0 | 0.05 | 0.05 |
+| Tickets after fix-in-PR routing, if every rework lands (majors outside the diff) | 0 | 0 | 0.05 | 0.05 |
+| Same, at the measured 54% fix rate (a failed rework files at the last round) | 0.44 | 0.30 | 0.16 | 0.10 |
 | Minor and nit | 4.45 | 3.2 | 3.6 | 2.95 |
 | Cost, 20 reviews | $0.40 | $0.35 | $3.79 | $3.57 |
 | Mean wall per review | 126 s | 103 s | 60 s | 51 s |
@@ -263,9 +269,9 @@ agreement >= 80%, each with n >= 50.
 |---|---|---|---|
 | A. Act on the 542 Opus labels already paid for | 245 closable by label (fixed 112, gone 73, not-worth 54, duplicate 6); 185 of them on rows whose PR repo was read right (STATUS F3); 60 are blocker or high and close only on two-judge agreement | $0 | Blocked by the stop line's agreement half: codex pairs n = 6. Sonnet as the second judge agrees with Opus on closable 36/50 = 72%, below 80%, so it does not release them (section 3b) |
 | B. One fix PR per file instead of one ticket per finding | Open spillover: 176 files carry 597 tickets (2 or more each), so 176 fix PRs would answer 597 tickets. Other open: 173 files carry 971 | per fix PR, see C | Grouping only; a ticket closes when its fix merges, with the commit naming every id |
-| C. Batch-fix the in-file findings from merged PRs | 107 labelled tickets are needed, still open and in a file their PR touched (89 distinct files; kipi-system 42, chief 25, client repos 40). Projected on the 1,228 open spillover by the same rate: about 240 | Sonnet about $0.25 a fix attempt, so about $0.46 per verified fix at Sonnet's 54% | Each fix ships as a PR through the review gate; the ticket closes on merge via `--resolution-commit` |
+| C. Batch-fix the in-file findings from merged PRs | 107 labelled tickets are needed, still open and in a file their PR touched (tickets by repo: kipi-system 42, chief 25, client repos 40; they sit in 89 distinct files, 9 of which carry 2 or more). Projected on the 1,228 open spillover by the same rate: about 240 | Sonnet about $0.25 a fix attempt, so about $0.46 per verified fix at Sonnet's 54% | Each fix ships as a PR through the review gate; the ticket closes on merge via `--resolution-commit` |
 | D. A repeated detector shape becomes one rule plus one bulk close | alert-to-linear already dedups by `fingerprint()` (alert-to-linear.py:290). Using that same function on the 449 open alert tickets: 434 fingerprints, 15 extra tickets in 14 groups. A first count by truncated title said 123; that was the instrument (70-character titles merge different alerts) | $0, deterministic | Bulk close of the 15 as duplicates of the newest in each group, through the PR #1032 close verb after its round 2. Small: the alert producer is not where the repeats are |
-| E. Judge the 2,566 tickets with no label using a cheaper model | 2,566 (681 spillover, 1,885 other) | Haiku 2,566 x $0.013 = about $33; Sonnet 2,566 x $0.12 = about $310; Opus 2,566 x $0.577 = about $1,480 | Not run. Haiku 74.1% and Sonnet 83.3% on known answers, both under 90%. Opus is over the $50 cap: parked as P3 in STATUS |
+| E. Judge the 2,616 tickets with no label using a cheaper model | 2,616 (686 spillover, 1,930 other; 3,158 minus the 542 labelled) | Haiku 2,616 x $0.013 = about $34; Sonnet 2,616 x $0.124 = about $324; Opus 2,616 x $0.577 = about $1,509 | Not run. Haiku 74.1% and Sonnet 83.3% on known answers, both under 90%. Opus is over the $50 cap: parked as P3 in STATUS |
 
 **Picked:** C with B. Batch-fix the 107 labelled, needed, in-file findings, one PR per file (89 files), kipi-system
 first (42). Model cost about 107 x $0.25 = $27 for attempts, about 58 verified drafts at 54%. Each draft goes
