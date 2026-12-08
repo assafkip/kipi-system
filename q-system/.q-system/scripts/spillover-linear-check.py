@@ -95,7 +95,7 @@ PR_PREFIX = re.compile(r"^\s*PR #(\d+)\b")
 # the refusal yet still write these; the check counts them and files nothing.
 MINOR_CLASS = ("minor", "low", "nit")
 
-_IDENT = re.compile(r"\b(?:filed|repeat #\d+ on) ([A-Z][A-Z0-9]*-\d+)\b")
+_IDENT = re.compile(r"\b(?:filed|folded into|repeat #\d+ on) ([A-Z][A-Z0-9]*-\d+)\b")
 
 
 def _now_iso() -> str:

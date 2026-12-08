@@ -1607,9 +1607,58 @@ def _file_alert_serialized(message: str, fp: str, ln, now: float,
             _budget_refund(token)
 
 
+def _load_dup():
+    """dup_at_filing.py, loaded by path like linear-sync.py (hyphen-free, but the
+    scripts dir is not on sys.path for a launchd caller)."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dup_at_filing.py")
+    spec = importlib.util.spec_from_file_location("kipi_dup_at_filing", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _fold_duplicate(message: str, fp: str, ln, now: float) -> str | None:
+    """The line to return when this finding duplicates an open ticket, else None.
+
+    ASK-6627. Every ticket the fleet files (alerts AND `spillover add`, which
+    reaches Linear through spillover-linear-check -> this file) passes here once,
+    so this is the only place a duplicate check needs to live.
+
+    FAILS OPEN, on every path including the comment: a broken classifier or a
+    Linear hiccup must file the ticket as before, never drop a real finding. The
+    comment is posted BEFORE the answer is given, so "folded" is only ever said
+    about a finding that is already written onto the existing ticket.
+    """
+    try:
+        dup = _load_dup()
+        if dup.THRESHOLD is None:
+            return None                      # off: nothing fetched, nothing sent to Jev
+        new = {"identifier": "", "title": title_for(message), "description": message}
+        hit = dup.find_duplicate(new, dup.fetch_pool(ln, new, TEAM_KEY))
+        if not hit or not hit.get("id"):
+            return None
+        ln.graphql(COMMENT_CREATE, {"input": {
+            "issueId": hit["id"],
+            "body": (f"Same problem filed again (duplicate check, Jev P={hit['p']:.2f}, "
+                     f"shared: {', '.join(hit['why'])}). Folded here instead of a new ticket."
+                     f"\n\nNew finding:\n```\n{message}\n```"),
+        }})
+        _write_state(fp, {"issue_id": hit["id"], "identifier": hit["identifier"],
+                          "count": 1, "first_at": now, "last_at": now, "last_comment_at": now})
+        return f"folded into {hit['identifier']} (duplicate, P={hit['p']:.2f})"
+    except Exception as exc:                 # noqa: BLE001
+        sys.stderr.write(f"dup-at-filing: skipped ({exc!r}); filing as usual\n")
+        return None
+
+
 def _create_own_ticket(message: str, fp: str, ln, now: float) -> tuple[int, str]:
     """The create half of _file_alert_serialized, split out so the budget's
     refund wraps every exit of it. Same lock; called only from there."""
+    folded = _fold_duplicate(message, fp, ln, now)
+    if folded:
+        return EXIT_OK, folded
     # Bound BEFORE the try, never inside it. A name first assigned inside a
     # try/except is only bound on the paths that got that far, and the read of
     # it below sits outside the block -- the shape that turns one failure into a
