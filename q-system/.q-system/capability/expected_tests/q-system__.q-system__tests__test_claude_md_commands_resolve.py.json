@@ -1,0 +1,8 @@
+{
+ "path": "q-system/.q-system/tests/test_claude_md_commands_resolve.py",
+ "runner": "python3",
+ "covers": [
+  "CLAUDE.md",
+  "AGENTS.md"
+ ]
+}

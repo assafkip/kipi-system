@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Every slash command the project instructions list must resolve to a file (ASK-1925).
+
+WHY: CLAUDE.md listed `/q-debrief` as "highest priority" for eight months after
+69bf969d (2026-03-23) deleted .claude/commands/q-debrief.md. A session that read
+the list and typed the command got nothing, and PR #387, which tried to restore
+the file, sat unmerged until it closed for inactivity. A doc line that names a
+command is a claim, and nothing checked the claim.
+
+The resolver looks only inside this repo (plugins/*/commands, plugins/*/skills,
+.claude/commands, .claude/skills), because CI has no ~/.claude. The commands
+in KNOWN_DEAD were already dead when this test landed. They are held, not
+accepted: spillover sp-73cb3caa owns them, and test_known_dead_is_still_dead
+fails the day one of them resolves, so the list can only shrink.
+"""
+from __future__ import annotations
+
+import re
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+DOCS = ("CLAUDE.md", "AGENTS.md")
+CMD_LINE = re.compile(r"^- `/([a-z][a-z0-9-]*\*?)`", re.M)
+
+# sp-73cb3caa: dead before ASK-1925. Remove an entry when its pointer is fixed.
+KNOWN_DEAD = frozenset({
+    "q-morning", "q-calibrate", "q-create", "q-plan", "q-engage",
+    "q-market-*", "q-draft", "q-wrap", "q-handoff",
+})
+
+
+def commands_section(text: str) -> str:
+    m = re.search(r"^## Commands\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    return m.group(1) if m else ""
+
+
+def listed(doc: Path) -> list[str]:
+    return CMD_LINE.findall(commands_section(doc.read_text(encoding="utf-8")))
+
+
+def resolves(name: str, root: Path = ROOT) -> bool:
+    stem = name.rstrip("*")
+    wild = name.endswith("*")
+    pats = [f"plugins/*/commands/{stem}", f"plugins/*/skills/*/commands/{stem}",
+            f".claude/commands/{stem}"]
+    for p in pats:
+        for hit in root.glob(p + ("*.md" if wild else ".md")):
+            if hit.is_file():
+                return True
+    for p in (f"plugins/*/skills/{stem}", f".claude/skills/{stem}"):
+        for hit in root.glob(p + ("*" if wild else "")):
+            if (hit / "SKILL.md").is_file():
+                return True
+    return False
+
+
+class CommandsResolve(unittest.TestCase):
+    def test_resolver_can_fail(self):
+        # Negative self-test: a resolver that says yes to everything passes the
+        # real test for free. `say` is a known live command; the other is made up.
+        self.assertTrue(resolves("say"))
+        self.assertFalse(resolves("q-no-such-command-ask1925"))
+
+    def test_sections_are_found(self):
+        # An empty parse would make the main test pass vacuously.
+        for doc in DOCS:
+            self.assertGreater(len(listed(ROOT / doc)), 3, doc)
+
+    def test_every_listed_command_resolves(self):
+        bad = []
+        for doc in DOCS:
+            for name in listed(ROOT / doc):
+                if name in KNOWN_DEAD:
+                    continue
+                if not resolves(name):
+                    bad.append(f"{doc}: /{name}")
+        self.assertEqual(bad, [], "listed with no command or skill file in this repo")
+
+    def test_known_dead_is_still_dead(self):
+        alive = sorted(n for n in KNOWN_DEAD if resolves(n))
+        self.assertEqual(alive, [], "now resolves: drop it from KNOWN_DEAD")
+
+
+if __name__ == "__main__":
+    sys.exit(unittest.main())
