@@ -360,6 +360,8 @@ def assert_updater_evidence():
     assert "-i" in dry_flags or "--itemize-changes" in dry_flags
     assert "/canonical" in rsync_excludes(dry_command)
 
+    if not kipi_registry.resolve(REPO_ROOT):
+        pytest.skip("no live fleet registry on this machine (CI): no direct clones to assert over")
     registry = json.loads(REGISTRY.read_text(encoding="utf-8"))
     managed_direct_clones = [
         instance["name"]

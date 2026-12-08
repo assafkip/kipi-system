@@ -17,7 +17,14 @@ from datetime import datetime
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(SCRIPT_DIR, "q-system", ".q-system", "scripts"))
-import kipi_registry  # noqa: E402  ASK-2860
+try:
+    import kipi_registry  # noqa: E402  ASK-2860
+except ImportError:
+    # propagation-leak-gate.py loads this file inside a synthetic skeleton that may
+    # lack the resolver: a crash there is "the gate did not report a verdict".
+    class kipi_registry:  # noqa: N801
+        EXAMPLE = "instance-registry.example.json"
+        resolve = staticmethod(lambda root=None: None)
 # The live registry is not tracked. A worktree or CI falls back to the tracked
 # example (empty instance list), so the per-instance checks are vacuous there and
 # the skeleton checks still run. The live data is only on the operator's machine.
@@ -752,7 +759,7 @@ def semantic_separation_violations(repo_root=SCRIPT_DIR):
 def phase_0():
     phase_header(0, "Pre-execution checks")
 
-    if kipi_registry.resolve(SCRIPT_DIR):
+    if os.path.isfile(kipi_registry.resolve(SCRIPT_DIR) or ""):
         check("instance-registry.json resolves", True)
     else:
         # The example is a schema, not a fleet: say so rather than print a PASS

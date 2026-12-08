@@ -315,18 +315,15 @@ def _json_object_from_bytes(raw: bytes, label: str) -> dict:
 
 
 def _load_owner(repo_root: Path, instance_name: str) -> Path:
-    # The registry is no longer tracked (ASK-2860), so HEAD has no blob of it. The
-    # live copy is the fallback; a tracked blob still wins when a fixture commits one.
-    try:
-        registry_bytes = _git_blob(repo_root, "HEAD", "instance-registry.json")
-    except ContainmentBlocked:
-        # Through the resolver, so KIPI_REGISTRY and the skeleton-marker gate apply.
-        live = kipi_registry.resolve(repo_root)
-        if not live or not os.path.isfile(live):
-            raise
-        with open(live, "rb") as fh:
-            registry_bytes = fh.read()
-    registry = _json_object_from_bytes(registry_bytes, "instance registry")
+    # FAIL CLOSED BY DESIGN. The owner root must come from a COMMITTED blob, so an
+    # owner no commit ever named is refused. The registry is no longer tracked
+    # (ASK-2860), so this blocks unless a fixture commits one; the script is
+    # declared inert. A fallback to the untracked live file would let an
+    # unreviewed local file name the owner root (ASK-2860 review, rejected).
+    registry = _json_object_from_bytes(
+        _git_blob(repo_root, "HEAD", "instance-registry.json"),
+        "instance registry",
+    )
     instances = registry.get("instances")
     if not isinstance(instances, list):
         raise ContainmentBlocked("instance registry is malformed")

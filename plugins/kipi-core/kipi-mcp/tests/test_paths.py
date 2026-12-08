@@ -284,3 +284,21 @@ def test_ensure_dirs_never_creates_repo_owned_dirs(registry_with_domain_dir, mon
     assert not expected_canon.exists(), f"ensure_dirs created {expected_canon}"
     assert not expected_proj.exists(), f"ensure_dirs created {expected_proj}"
     assert paths.bus_dir.is_dir(), "ensure_dirs must still create tool-owned state"
+
+
+def test_registry_path_reaches_the_live_copy_from_a_marked_checkout(tmp_path, monkeypatch):
+    # ASK-2860: the live registry lives at ~/.config/kipi; a checkout that carries
+    # only the tracked example must still find it, and an unmarked one must not.
+    home = tmp_path / "home"
+    (home / ".config" / "kipi").mkdir(parents=True)
+    live = home / ".config" / "kipi" / "instance-registry.json"
+    live.write_text("{}")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("KIPI_REGISTRY", raising=False)
+    monkeypatch.setenv("KIPI_FLEET_ROOT", str(tmp_path / "no-fleet"))
+    monkeypatch.setenv("KIPI_PLUGIN_DATA", str(tmp_path / "no-base"))
+    assert KipiPaths(repo_dir=repo).registry_path != live
+    (repo / "instance-registry.example.json").write_text("{}")
+    assert KipiPaths(repo_dir=repo).registry_path == live

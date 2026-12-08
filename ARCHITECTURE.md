@@ -85,7 +85,7 @@ Skeleton (kipi-system)
 
 ## Instance Registry
 
-`instance-registry.json` is the single source of truth for all instances. It tracks:
+The live instance registry is the single source of truth for all instances. It is NOT tracked in git (it holds client names and local paths): it lives at `~/.config/kipi/instance-registry.json`, resolved by `q-system/.q-system/scripts/kipi_registry.py` (`$KIPI_REGISTRY`, then a root `instance-registry.json` if present, then that file). The tracked `instance-registry.example.json` is a schema-only example and the skeleton marker. Do not write a root copy: it outranks the live file. It tracks:
 - Instance name, path, subtree prefix
 - Instance type (subtree or direct-clone)
 - Instance-specific q-dir (where project content lives)

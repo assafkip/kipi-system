@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """The ONE resolver for the fleet registry (ASK-2860).
 
+NOTE: this stops tracking going forward only. The earlier commits of a public repo
+still hold the old file; scrubbing history is a separate founder decision.
+
 WHY THIS EXISTS. instance-registry.json holds client names and local paths and
 was tracked in a PUBLIC repo (48 commits). The live copy now lives outside git,
 and many readers each computed `<root>/instance-registry.json` themselves. A

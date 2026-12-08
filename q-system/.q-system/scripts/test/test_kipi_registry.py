@@ -129,21 +129,6 @@ class Wired(Base):
         # an explicit registry argument keeps the tolerant behaviour
         self.assertEqual(fh.fleet_repos(self.root / "none.json"), [self.root])
 
-    def test_containment_owner_falls_back_to_the_resolved_registry(self):
-        vc = self._load("verify-containment-export.py")
-        import subprocess as sp
-        sp.run(["git", "init", "-q", str(self.root)], check=True)
-        sp.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
-                "--allow-empty", "-m", "x"], check=True)
-        with self.assertRaises(vc.ContainmentBlocked):
-            vc._load_owner(self.root, "inst-a")
-        owner = self.tmp / "owner"
-        owner.mkdir()
-        reg = self.tmp / "reg.json"
-        reg.write_text('{"instances": [{"name": "inst-a", "path": "%s"}]}' % owner)
-        os.environ["KIPI_REGISTRY"] = str(reg)
-        self.assertEqual(vc._load_owner(self.root, "inst-a"), owner.resolve())
-
     def test_every_resolver_import_is_guarded(self):
         # The mutation fixtures copy scripts ALONE into a scratch dir. An unguarded
         # `import kipi_registry` killed three declared test files at import time.
@@ -151,8 +136,13 @@ class Wired(Base):
         # may fail for an unrelated missing sibling.
         import ast
         bad = []
-        for path in sorted(SCRIPTS.glob("*.py")):
-            if path.name == "kipi_registry.py":
+        repo = SCRIPTS.parents[2]
+        # Every non-test python file that can load outside its own tree: the scripts
+        # dir, the repo root and the hooks. A test file may import it plainly.
+        files = (sorted(SCRIPTS.glob("*.py")) + sorted(repo.glob("*.py"))
+                 + sorted((repo / "q-system" / "hooks").glob("*.py")))
+        for path in files:
+            if path.name == "kipi_registry.py" or path.name.startswith("test"):
                 continue
             tree = ast.parse(path.read_text())
             guarded = {id(n) for t in ast.walk(tree) if isinstance(t, ast.Try)

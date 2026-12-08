@@ -126,7 +126,7 @@ timing_mark() {
 timing_mark start
 
 if [ ! -f "$REGISTRY" ]; then
-  echo "ERROR: instance-registry.json not found at $REGISTRY"
+  echo "ERROR: instance-registry.json not found at $REGISTRY (looked at KIPI_REGISTRY, the root file, then ~/.config/kipi/instance-registry.json)"
   exit 1
 fi
 
