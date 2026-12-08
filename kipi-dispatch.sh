@@ -833,6 +833,16 @@ pick_list() {
   while IFS=$'\t' read -r name path remote; do
     [ -n "$name" ] || continue
     if [ "$path" = "$REPO" ]; then
+      # The home repo skips repo-preflight (it is the checkout this runs from), but
+      # NOT the kill switch. SCAR (ASK-5803): usage-pacer.py writes .kipi-no-dispatch
+      # into this pinned checkout first, its page said "paused in 7 repo(s)", and
+      # this branch kept picking kipi-system tickets because only preflight read
+      # the file. Same file, same meaning as repo-preflight.sh check kill-switch;
+      # no refusal_note, a switch is a decision and not a fault to page on.
+      if [ -f "$path/.kipi-no-dispatch" ]; then
+        say "home repo $name ($path) is paused by .kipi-no-dispatch; not entering it"
+        continue
+      fi
       printf '%s\t%s\n' "$name" "$path"
       continue
     fi
