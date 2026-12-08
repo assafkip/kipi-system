@@ -2379,13 +2379,10 @@ fi
 # round (MAX_ROUNDS) keeps the old capture path, so the cap is unchanged.
 # Placed BEFORE the record and status are written so they agree with the verdict.
 # Minors are untouched: a minor already rides along in a REQUEST CHANGES review.
-if [ "$VERDICT" = "APPROVE WITH NITS" ] && [ -n "$ISSUE" ]; then
-  _FIP="$(fix_in_pr_rows "$REVIEW" "$PR_CONTEXT_DIR/pr.files" "$((PRIOR_ROUNDS + 1))" "$MAX_ROUNDS")"
-  if [ -n "$_FIP" ]; then
-    echo "  FIX-IN-PR: $(printf '%s\n' "$_FIP" | grep -c .) nonblocking major(s) name a file in this PR's diff and round $((PRIOR_ROUNDS + 1)) of $MAX_ROUNDS leaves a next round; verdict APPROVE WITH NITS -> REQUEST CHANGES, nothing filed." >&2
-    printf '%s\n' "$_FIP" | sed 's/^/    rework: /' >&2
-    VERDICT="REQUEST CHANGES"
-  fi
+if [ -n "$ISSUE" ]; then
+  _V_BEFORE="$VERDICT"
+  VERDICT="$(fix_in_pr_apply "$REVIEW" "$PR_CONTEXT_DIR/pr.files" "$((PRIOR_ROUNDS + 1))" "$MAX_ROUNDS" "$VERDICT")"
+  [ "$VERDICT" = "$_V_BEFORE" ] || echo "  FIX-IN-PR: nonblocking major(s) name a file in this PR's diff and round $((PRIOR_ROUNDS + 1)) of $MAX_ROUNDS leaves a next round; verdict $_V_BEFORE -> $VERDICT, nothing filed." >&2
 fi
 echo "  verdict: ${VERDICT:-unstated}$DRY_NOTE"
 

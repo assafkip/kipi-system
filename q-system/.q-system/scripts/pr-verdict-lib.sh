@@ -856,7 +856,8 @@ extract_followup_findings() {
 # is NOT rerouted: the author cannot fix code the PR does not touch.
 fix_in_pr_rows() {
   local f="$1" files="$2" round="$3" max="$4" row loc
-  case "$round$max" in ''|*[!0-9]*) return 0 ;; esac
+  case "$round" in ''|*[!0-9]*) return 0 ;; esac
+  case "$max" in ''|*[!0-9]*) return 0 ;; esac
   [ "$round" -lt "$max" ] || return 0
   [ -s "$f" ] && [ -s "$files" ] || return 0
   while IFS= read -r row; do
@@ -869,6 +870,32 @@ fix_in_pr_rows() {
   done <<EOF
 $(extract_followup_findings "$f")
 EOF
+}
+
+# fix_in_pr_apply <review-file> <pr-files-list> <this-round> <max-rounds> <verdict>
+# Prints the verdict to use. On a reroute it ALSO rewrites the review file, so every reader
+# of it (the PR comment, the Linear findings block, the rework agent's spec) sees the same
+# thing the gate does (PR #1041 review, major 1): each rerouted row loses its trailing
+# `nonblocking` mark and the review gains a line saying why. Without that the rework agent
+# was told by the review prose that the finding does not block, while the gate said it does.
+# The verdict is only ever moved from APPROVE WITH NITS to REQUEST CHANGES, never the other way.
+fix_in_pr_apply() {
+  local f="$1" files="$2" round="$3" max="$4" verdict="$5" rows tmp
+  if [ "$verdict" != "APPROVE WITH NITS" ]; then printf '%s\n' "$verdict"; return 0; fi
+  rows="$(fix_in_pr_rows "$f" "$files" "$round" "$max")"
+  if [ -z "$rows" ]; then printf '%s\n' "$verdict"; return 0; fi
+  tmp="$(mktemp "${f}.fip.XXXXXX")" || { printf '%s\n' "$verdict"; return 0; }
+  printf '%s\n' "$rows" | awk -F'\n' '
+    NR == FNR { want[$0] = 1; next }
+    ($0 in want) { sub(/[|][ \t]*nonblocking[ \t]*$/, "") }
+    { print }' - "$f" > "$tmp" && mv "$tmp" "$f" || { rm -f "$tmp"; printf '%s\n' "$verdict"; return 0; }
+  {
+    printf '\nFIX-IN-PR (ASK-6627): %s finding(s) above name a file this PR changes and round %s of %s leaves a next round,\n' \
+      "$(printf '%s\n' "$rows" | grep -c .)" "$round" "$max"
+    printf 'so they are BLOCKING for this round: fix them in this PR. The verdict is REQUEST CHANGES and nothing is filed.\n'
+  } >> "$f"
+  printf '%s\n' "$rows" | sed 's/^/    rework: /' >&2
+  printf 'REQUEST CHANGES\n'
 }
 
 # findings_row_parts <row>

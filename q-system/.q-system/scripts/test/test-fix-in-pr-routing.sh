@@ -13,8 +13,10 @@ fail() { echo "FAIL: $1" >&2; exit 1; }
 W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
 if [ -n "$REF" ]; then
   git -C "$ROOT" show "$REF:q-system/.q-system/scripts/pr-verdict-lib.sh" > "$W/lib.sh" || fail "no lib at $REF"
+  cp "$SCRIPT_DIR/../repo-slug-lib.sh" "$W/repo-slug-lib.sh"
 else
   cp "$SCRIPT_DIR/../pr-verdict-lib.sh" "$W/lib.sh"
+  cp "$SCRIPT_DIR/../repo-slug-lib.sh" "$W/repo-slug-lib.sh"
 fi
 # shellcheck disable=SC1090
 . "$W/lib.sh"
@@ -62,9 +64,25 @@ printf 'q-system/a.sh.bak\n' > "$W/files2"
 [ -z "$(fix_in_pr_rows "$W/review.md" "$W/files" x 3)" ] || fail "non-numeric round must route nothing"
 echo "  ok: exact path match, empty list, bad round"
 
+# the verdict flip and the review rewrite (PR #1041 review: deleting the flip passed the suite)
+cp "$W/review.md" "$W/rw.md"
+[ "$(fix_in_pr_apply "$W/rw.md" "$W/files" 1 3 "APPROVE WITH NITS" 2>/dev/null)" = "REQUEST CHANGES" ] || fail "verdict not flipped on a reroute"
+grep -q '^major|the guard skips a symlink|q-system/a.sh:40$' "$W/rw.md" || fail "rerouted row still carries the nonblocking mark"
+grep -q '^major|a different file is wrong|q-system/elsewhere.sh:7|nonblocking$' "$W/rw.md" || fail "an off-diff row lost its mark"
+grep -q '^FIX-IN-PR' "$W/rw.md" || fail "the review does not say why it is blocking"
+cp "$W/review.md" "$W/rw2.md"
+[ "$(fix_in_pr_apply "$W/rw2.md" "$W/files" 3 3 "APPROVE WITH NITS" 2>/dev/null)" = "APPROVE WITH NITS" ] || fail "the last round flipped the verdict"
+cmp -s "$W/rw2.md" "$W/review.md" || fail "the last round rewrote the review"
+for v in "REQUEST CHANGES" "APPROVE"; do
+  cp "$W/review.md" "$W/rw3.md"
+  [ "$(fix_in_pr_apply "$W/rw3.md" "$W/files" 1 3 "$v" 2>/dev/null)" = "$v" ] || fail "verdict $v changed"
+  cmp -s "$W/rw3.md" "$W/review.md" || fail "verdict $v rewrote the review"
+done
+echo "  ok: verdict flips only from APPROVE WITH NITS, rows become blocking in the review, last round untouched"
+
 # wiring: the agent calls it before the verdict is recorded, and keeps the cap args
 AG="$SCRIPT_DIR/../pr-review-agent.sh"
-grep -q 'fix_in_pr_rows "\$REVIEW" "\$PR_CONTEXT_DIR/pr.files" "\$((PRIOR_ROUNDS + 1))" "\$MAX_ROUNDS"' "$AG" || fail "agent does not call it with the cap args"
-[ "$(grep -n 'fix_in_pr_rows "\$REVIEW"' "$AG" | cut -d: -f1)" -lt "$(grep -n 'echo "  verdict: ' "$AG" | cut -d: -f1)" ] || fail "routing runs after the verdict is echoed/recorded"
+grep -q 'fix_in_pr_apply "\$REVIEW" "\$PR_CONTEXT_DIR/pr.files" "\$((PRIOR_ROUNDS + 1))" "\$MAX_ROUNDS" "\$VERDICT"' "$AG" || fail "agent does not call it with the cap args"
+[ "$(grep -n 'fix_in_pr_apply "\$REVIEW"' "$AG" | cut -d: -f1)" -lt "$(grep -n 'echo "  verdict: ' "$AG" | cut -d: -f1)" ] || fail "routing runs after the verdict is echoed/recorded"
 echo "  ok: wired before the verdict is recorded"
 echo "PASS"
