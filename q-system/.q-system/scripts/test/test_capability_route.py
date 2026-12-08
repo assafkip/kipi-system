@@ -62,7 +62,7 @@ class FakeLinear:
 
 def load(td: Path, ladder: bool = True):
     """A temp copy of the module beside the real ledger and a fake cap-ladder.py."""
-    for f in ("capability_block_expiry.py", "attempts-ledger.py", "linear-sync.py"):
+    for f in ("capability_block_expiry.py", "attempts-ledger.py", "linear-sync.py", "linear_registry.py"):
         shutil.copy(HERE / f, td / f)
     if ladder:
         # The fake carries the REAL ladder's JOB, DEAD_TYPES and FOUNDER_RESOLVE_CTX

@@ -93,11 +93,20 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 HOME = Path.home()
-# ASK-458: the board name of a registry row has ONE derivation,
-# linear_registry.linear_project. A copy here read only `linear_project` for the
-# skeleton, whose live row carries `name` only, so the home project came out "".
-sys.path.insert(0, str(HERE))
-import linear_registry  # noqa: E402  (after sys.path, by design)
+# ASK-458: a registry row's board name has ONE derivation,
+# linear_registry.linear_project; a retyped copy agrees the day it is written
+# and then drifts (ASK-729, ASK-840). Loaded by explicit path beside this file,
+# at import, so a missing module fails loudly here and never inside a guarded
+# call (PR #1040 r1), and no sys.path entry can pick up another copy.
+def _load_linear_registry():
+    import importlib.util as _ilu
+    _spec = _ilu.spec_from_file_location("linear_registry", HERE / "linear_registry.py")
+    _mod = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_mod)
+    return _mod
+
+
+linear_registry = _load_linear_registry()
 
 MAX_ATTEMPTS = 3                      # linear-worker.sh MAX_ATTEMPTS
 RUNG_NAMES = {1: "rca", 2: "runner", 3: "rescope"}
