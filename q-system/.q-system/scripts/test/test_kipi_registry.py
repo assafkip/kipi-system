@@ -113,6 +113,15 @@ class Wired(Base):
         self.assertEqual(cg.detect_mode(self.root, errors), "skeleton")
         self.assertEqual(errors, [])
 
+    def test_a_script_copied_alone_still_starts(self):
+        # The mutation fixtures copy scripts one at a time into a scratch dir. An
+        # unguarded import of the resolver killed three declared test files.
+        for name in ("cap-ladder.py", "capability_block_expiry.py"):
+            dst = self.root / name
+            shutil.copy(SCRIPTS / name, dst)
+            r = subprocess.run([sys.executable, str(dst), "--help"], capture_output=True, text=True)
+            self.assertNotIn("kipi_registry", r.stderr, name)
+
 
 if __name__ == "__main__":
     unittest.main()
