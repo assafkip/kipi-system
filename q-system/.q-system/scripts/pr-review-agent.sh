@@ -1601,9 +1601,9 @@ _ROUTED="$(python3 "$SCRIPT_DIR/model_route.py" pick --job review --files-from "
 # re-route to another model is a request for that model's read. No new .md, so
 # the cap spends no round. A same-head reuse writes no record; a same-tree reuse
 # (ASK-6652) advances head_sha and marks same_tree_as, and linear-worker.sh's
-# round counter (review_round_written in pr-verdict-lib.sh) skips that mark. --post re-posts through post_reviewer_status, the
-# one writer of the gate, with the record's own provenance, as the cap block's
-# ASK-5605 reuse does.
+# round counter (review_round_written in pr-verdict-lib.sh) skips that mark.
+# --post re-posts through post_reviewer_status, the one writer of the gate,
+# with the record's own provenance, as the cap block's ASK-5605 reuse does.
 if [ -n "$SAME_HEAD_REC" ]; then
   _want_model="$CLAUDE_MODEL"; [ "$ENGINE" = "claude" ] || _want_model="$CODEX_MODEL"
   _same_fields="$(python3 -c 'import json,sys
