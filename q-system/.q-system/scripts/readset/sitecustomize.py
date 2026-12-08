@@ -95,10 +95,20 @@ if _DIR and _TEST and _ROOT:
             return None
         if rel == ".git" or rel.startswith(".git" + os.sep) or "__pycache__" in rel:
             return None
+        # The recorder's own directory, which holds the map, is never an input:
+        # the map is written AFTER the runs it records, so a tree walker's entry
+        # could never hold it and went stale on every gate run (PR #1062 review,
+        # major 1). readset_map.inputs() drops it too, for logs from elsewhere.
+        # By its repo path as well as by where this file sits, so a copy run
+        # against another tree still drops that tree's map.
+        if any(d and (rel == d or rel.startswith(d + os.sep)) for d in (_HERE_REL, _MAP_DIR)):
+            return None
         return rel or "."
 
     # The recorder's own directory is listed once because PYTHONPATH puts it
     # on sys.path. That is the caller's doing, not the test's.
+    _HERE_REL = None
+    _MAP_DIR = os.path.join("q-system", ".q-system", "scripts", "readset")
     _HERE_REL = _rel(_HERE)
 
     def _emit(kind, val):
@@ -239,7 +249,7 @@ if _DIR and _TEST and _ROOT:
                     _emit("x", "directory listed by file descriptor")
                     return
                 rel = _rel(target)
-                if rel is None or rel == _HERE_REL:
+                if rel is None:
                     return
                 if "importlib._bootstrap_external" in _lister():
                     # The import system lists a sys.path directory to find

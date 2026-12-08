@@ -88,15 +88,59 @@ def test_a_test_with_no_entry_stays_on_the_floor(rs):
     assert rs.off_the_floor({T}, ["plugins/x/y.py"], {"other": ENTRY}, blobs) == set()
 
 
-def test_a_run_that_read_more_than_its_entry_is_stale_and_less_is_not(rs):
+def git(root, *args):
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t.invalid", *args],
+                   check=True, capture_output=True)
+
+
+def _tracked_repo(tmp_path, paths):
+    root = tmp_path / "tracked"
+    for rel in paths:
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text("x")
+    git(root, "init", "-q", "-b", "main")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "base")
+    return root
+
+
+def test_a_run_that_read_more_than_its_entry_is_stale_and_less_is_not(rs, tmp_path):
+    root = _tracked_repo(tmp_path, [T, "q-system/lessons/a.md", "q-system/canonical/rules.md",
+                                    "q-system/canonical/z.md"])
     rec = {k: set(ENTRY[k]) for k in rs._SETS}
     rec["why"] = set()
-    assert rs.stale(ENTRY, rec, T, "b1") == []
+    assert rs.stale(ENTRY, rec, T, "b1", root) == []
     rec["files"] = set(ENTRY["files"]) - {"q-system/lessons/a.md"}
-    assert rs.stale(ENTRY, rec, T, "b1") == []          # a smaller read set is safe
+    assert rs.stale(ENTRY, rec, T, "b1", root) == []          # a smaller read set is safe
     rec["files"] = set(ENTRY["files"]) | {"q-system/canonical/z.md"}
-    why = rs.stale(ENTRY, rec, T, "b1")
+    why = rs.stale(ENTRY, rec, T, "b1", root)
     assert why and "q-system/canonical/z.md" in why[0]
+
+
+def test_one_filter_keeps_only_what_a_pr_can_touch(rs, tmp_path):
+    # The map is tracked in the real repo, so it is tracked here: only the
+    # map-dir rule can drop it.
+    root = _tracked_repo(tmp_path, [T, "lib/mod_a.py", ".gitignore", rs.MAP_REL])
+    (root / ".gitignore").write_text("*.log\n")
+    git(root, "commit", "-q", "-am", "ignore logs")
+    (root / ".pytest_cache").mkdir()
+    (root / ".pytest_cache" / "README.md").write_text("x")       # exists, untracked: the run made it
+    (root / "pytest-cache-files-ab12cd34").mkdir()
+    rec = {"files": {T, ".pytest_cache/README.md", "absent.txt", "gone.log", rs.MAP_REL},
+           "missing": {".pytest_cache", "lib/new_mod.py"},
+           "dirs": {"pytest-cache-files-ab12cd34", "lib"},
+           "imports": {"lib"}, "names": {"mod_a", "zstd", "_io_kqueue"}, "why": set()}
+    kept = rs.inputs(rec, root)
+    assert kept["files"] == {T, "absent.txt"}          # tracked, or absent and not ignored
+    assert kept["missing"] == {"lib/new_mod.py"}
+    assert kept["dirs"] == {"lib"}
+    assert kept["names"] == {"mod_a"}                  # stdlib/platform names never compared
+    # Build and check share the filter: an entry built from this run is not
+    # stale against the same run plus fresh cache reads.
+    entry = rs.entry_from(rec, T, "b", root)
+    rec2 = dict(rec, files=rec["files"] | {"pytest-cache-files-ab12cd34/CACHEDIR.TAG"})
+    (root / "pytest-cache-files-ab12cd34" / "CACHEDIR.TAG").write_text("x")
+    assert rs.stale(entry, rec2, T, "b", root) == []
 
 
 # --------------------------------------------- change-size applies the map
@@ -129,9 +173,13 @@ def _record(rs, tmp_path, body):
 
 
 def test_the_recorder_sees_opens_listings_and_missing_stats(rs, tmp_path):
+    rel = rs.MAP_REL
     rec = _record(rs, tmp_path, "import os\nopen('data/a.txt').read()\n"
-                                "os.listdir('data')\nos.path.exists('data/nope')\n")
+                                "os.listdir('data')\nos.path.exists('data/nope')\n"
+                                f"os.makedirs(os.path.dirname({rel!r}), exist_ok=True)\n"
+                                f"open({rel!r}, 'w').write('{{}}')\nopen({rel!r}).read()\n")
     assert {"t.py", "data/a.txt"} <= rec["files"]
+    assert not any(f.startswith("q-system/") for f in rec["files"])   # the map is not an input
     assert "data" in rec["dirs"]
     assert "data/nope" in rec["missing"]
     assert not rec["why"]
@@ -140,7 +188,7 @@ def test_the_recorder_sees_opens_listings_and_missing_stats(rs, tmp_path):
 def test_a_shell_child_in_the_repo_makes_the_test_opaque(rs, tmp_path):
     rec = _record(rs, tmp_path, "import subprocess\nsubprocess.run(['/bin/sh', '-c', 'cat data/a.txt'], capture_output=True)\n")
     assert rec["why"]
-    assert rs.entry_from(rec, "t.py", "b")["opaque"]
+    assert rs.entry_from(rec, "t.py", "b", tmp_path / "repo")["opaque"]
 
 
 def test_a_python_child_that_drops_the_recorder_makes_the_test_opaque(rs, tmp_path):
@@ -150,27 +198,44 @@ def test_a_python_child_that_drops_the_recorder_makes_the_test_opaque(rs, tmp_pa
 
 
 # --------------------------------------------------- the gate's freshness
-def test_the_gate_goes_red_with_the_refresh_command_when_a_read_set_grows(rs, tmp_path):
-    gate = _load("capability_gate_under_test_rs", "capability-gate.py")
+def _gate_repo(rs, gate, tmp_path):
+    """A git repo whose test reads a file named by another file (the growth
+    case) and also reads the map when there is one (PR #1062 major 1)."""
     root = tmp_path / "repo"
     (root / "data").mkdir(parents=True)
     (root / "data" / "pick.txt").write_text("a.txt")
     (root / "data" / "a.txt").write_text("a")
     (root / "data" / "b.txt").write_text("b")
-    # Which file it reads comes from another file: the growth case.
-    (root / "t.py").write_text("name = open('data/pick.txt').read().strip()\n"
-                               "open('data/' + name).read()\n")
+    (root / "data" / "other.txt").write_text("o")
+    (root / "t.py").write_text(
+        "import os\n"
+        "name = open('data/pick.txt').read().strip()\n"
+        "open('data/' + name).read()\n"
+        f"if os.path.exists({rs.MAP_REL!r}): open({rs.MAP_REL!r}).read()\n")
+    git(root, "init", "-q", "-b", "main")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "test")
     manifest = {"expected_tests": [{"path": "t.py", "runner": "python3"}]}
-
     recorded = {}
     gate.run_tests(root, manifest, "skeleton", [], [], {"t.py"}, record_into=recorded)
     assert not recorded["t.py"]["opaque"], recorded["t.py"]["why"]
     (root / rs.MAP_REL).parent.mkdir(parents=True)
     (root / rs.MAP_REL).write_text(json.dumps({"tests": recorded}))
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "map")
+    return root, manifest
 
+
+@pytest.fixture()
+def gate():
+    return _load("capability_gate_under_test_rs", "capability-gate.py")
+
+
+def test_the_gate_goes_red_with_the_refresh_command_when_a_read_set_grows(rs, gate, tmp_path):
+    root, manifest = _gate_repo(rs, gate, tmp_path)
     errors, notes = [], []
     gate.run_tests(root, manifest, "skeleton", errors, notes, {"t.py"})
-    assert errors == [], errors
+    assert errors == [], errors        # reading the map is not a stale read
 
     (root / "data" / "pick.txt").write_text("b.txt")
     errors = []
@@ -178,3 +243,46 @@ def test_the_gate_goes_red_with_the_refresh_command_when_a_read_set_grows(rs, tm
     assert len(errors) == 1 and errors[0].startswith("readset-stale")
     assert rs.REFRESH_CMD + " --test t.py" in errors[0]
     assert "data/b.txt" in errors[0]
+
+
+def test_a_stale_entry_main_already_has_is_demoted_and_a_new_one_stays_red(rs, gate, tmp_path):
+    root, manifest = _gate_repo(rs, gate, tmp_path)
+    # Stale only on head: this change edits a file the entry holds.
+    git(root, "branch", "base")
+    (root / "data" / "pick.txt").write_text("b.txt")
+    git(root, "commit", "-q", "-am", "head makes it stale")
+    errors, notes = [], []
+    gate.run_tests(root, manifest, "skeleton", errors, notes, {"t.py"})
+    gate.demote_inherited_stale(root, "base", errors, notes)
+    assert len(errors) == 1 and errors[0].startswith("readset-stale")
+
+    # The same stale entry on base and head, and a change that does not touch it.
+    git(root, "branch", "-f", "base", "HEAD")
+    (root / "data" / "other.txt").write_text("o2")
+    git(root, "commit", "-q", "-am", "unrelated")
+    errors, notes = [], []
+    gate.run_tests(root, manifest, "skeleton", errors, notes, {"t.py"})
+    assert len(errors) == 1
+    gate.demote_inherited_stale(root, "base", errors, notes)
+    assert errors == []
+    assert any(n.startswith("ON THE BASE ALREADY (base)") and "readset-stale" in n for n in notes)
+
+    # Same stale run, but this change also edited the entry: not main's finding.
+    m = json.loads((root / rs.MAP_REL).read_text())
+    m["tests"]["t.py"]["files"].append("data/zzz.txt")
+    (root / rs.MAP_REL).write_text(json.dumps(m))
+    git(root, "commit", "-q", "-am", "edit the entry")
+    errors, notes = [], []
+    gate.run_tests(root, manifest, "skeleton", errors, notes, {"t.py"})
+    gate.demote_inherited_stale(root, "base", errors, notes)
+    assert len(errors) == 1 and errors[0].startswith("readset-stale")
+
+
+def test_an_opaque_entry_runs_without_the_recorder(rs, gate, tmp_path):
+    root, manifest = _gate_repo(rs, gate, tmp_path)
+    m = json.loads((root / rs.MAP_REL).read_text())
+    m["tests"]["t.py"]["opaque"] = True
+    (root / rs.MAP_REL).write_text(json.dumps(m))
+    notes = []
+    gate.run_tests(root, manifest, "skeleton", [], notes, {"t.py"})
+    assert any(n.startswith("read sets: 0 test(s) ran with the recorder") for n in notes), notes

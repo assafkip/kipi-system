@@ -48,10 +48,12 @@ With no --test it records every scanner change-size puts on the floor.
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -183,20 +185,117 @@ def read_logs(logdir: Path, test: str) -> dict:
     return rec
 
 
-def entry_from(rec: dict, test: str, blob_now: str | None) -> dict:
+_RECORDER_REL = "q-system/.q-system/scripts/readset"
+
+
+@functools.lru_cache(maxsize=4)
+def _tracked(root: str) -> tuple:
+    """(tracked files, directories holding a tracked file), from git once per
+    process. An unreadable index gives two empty sets, so every existing path
+    is dropped and every entry stays as small as possible: the caller then sees
+    a stale finding, never a silent pass."""
+    try:
+        out = subprocess.run(["git", "-C", root, "ls-files", "-z"], capture_output=True,
+                             text=True, timeout=60).stdout
+    except (OSError, subprocess.SubprocessError):
+        out = ""
+    files = frozenset(p for p in out.split("\0") if p)
+    dirs = {"."}
+    for f in files:
+        d = os.path.dirname(f)
+        while d and d not in dirs:
+            dirs.add(d)
+            d = os.path.dirname(d)
+    return files, frozenset(dirs)
+
+
+def _ignored(root: str, paths) -> set:
+    paths = sorted(paths)
+    if not paths:
+        return set()
+    try:
+        r = subprocess.run(["git", "-C", root, "check-ignore", "--stdin", "-z"], input="\0".join(paths),
+                           capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    return {p for p in r.stdout.split("\0") if p}
+
+
+def inputs(rec: dict, root: Path) -> dict:
+    """THE ONE FILTER between a raw recording and an entry. Build (entry_from on
+    `refresh`) and check (stale, in the gate) both go through it, so a path one
+    side drops can never be a difference between them.
+
+    WHAT A PR CAN TOUCH. change-size's changed paths are paths git tracks on the
+    base or on the head. So a read can only ever be touched when it is
+      * tracked now, or a directory that holds a tracked file (a listing), or
+      * ABSENT now and not git-ignored: a PR may add it (a failed open, a
+        stat() of a missing file).
+    What that drops: a path that EXISTS but is untracked. In a checkout those
+    are what the run itself made: `.pytest_cache`, the random
+    `pytest-cache-files-*` a cold pytest.main() leaves in the root, outputs.
+    Recording them made 3 of 13 usable entries stale on a fresh checkout (PR
+    #1062 review, major 2), because which job made the cache first decides
+    who sees it. Residual, stated so nobody assumes it away: a PR that ADDS a
+    path the run also creates is not seen as touching it. The test then reads
+    content it wrote itself, not the PR's.
+
+    The recorder's own directory, which holds the map, is never an input: the
+    map is the OUTPUT of the runs it records (written after them, so a walker's
+    entry could never hold it), and a PR that edits it takes nothing off the
+    floor anyway (change-size's map-edit guard), so no touch can hide there.
+
+    names: kept only when some import dir in this record holds a tracked module
+    of that name. The rest are stdlib and installed modules, which differ by
+    Python version and platform (the macOS map held `_io_kqueue`, `zstd`), and
+    no PR can change them. Residual: a PR that adds a NEW repo module under an
+    import dir, with the name of one the test tried and failed to import."""
+    root_s = str(Path(root).resolve())
+    files, dirs = _tracked(root_s)
+
+    def own(p):
+        return p == _RECORDER_REL or p.startswith(_RECORDER_REL + "/")
+
+    def known(p):
+        return p in files or p in dirs
+
+    out = {k: set() for k in _SETS}
+    out["why"] = set(rec.get("why") or ())
+    absent = set()
+    for k in ("files", "missing", "dirs", "imports"):
+        for p in rec.get(k) or ():
+            if own(p):
+                continue
+            if known(p):
+                out[k].add(p)
+            elif not os.path.lexists(os.path.join(root_s, p)):
+                absent.add((k, p))
+    ignored = _ignored(root_s, {p for _k, p in absent})
+    for k, p in absent:
+        if p not in ignored:
+            out[k].add(p)
+    importable = set()
+    for d in out["imports"]:
+        importable |= {_import_name(f, d) for f in files if f != d and _under(f, d)}
+    out["names"] = set(rec.get("names") or ()) & importable
+    return out
+
+
+def entry_from(rec: dict, test: str, blob_now: str | None, root: Path) -> dict:
     why = sorted(rec.get("why") or ())
     if test not in rec.get("files", ()):
         # No record of the test opening its own file means the recorder was not
         # running in it. An empty read set from a blind recorder is not "reads
         # nothing", it is "unknown".
         why.append("the recorder never saw the test open its own file")
+    kept = inputs(rec, root)
     entry = {"blob": blob_now, "opaque": bool(why), "why": why}
     for k in _SETS:
-        entry[k] = sorted(rec.get(k) or ())
+        entry[k] = sorted(kept[k])
     return entry
 
 
-def stale(entry: dict, rec: dict, test: str, blob_now: str | None) -> list:
+def stale(entry: dict, rec: dict, test: str, blob_now: str | None, root: Path) -> list:
     """Why the committed entry no longer covers this run, or [] when it does.
     An opaque entry claims nothing, so it cannot be stale. An entry that holds
     MORE than this run read is safe (it only keeps the test selected more
@@ -206,7 +305,7 @@ def stale(entry: dict, rec: dict, test: str, blob_now: str | None) -> list:
     out = []
     if entry.get("blob") != blob_now:
         out.append("the test file changed since its entry was recorded")
-    now = entry_from(rec, test, blob_now)
+    now = entry_from(rec, test, blob_now, root)
     if now["opaque"]:
         out.append("this run is opaque: " + "; ".join(now["why"][:3]))
     for k in _SETS:

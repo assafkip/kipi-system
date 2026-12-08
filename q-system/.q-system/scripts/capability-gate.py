@@ -861,6 +861,9 @@ def run_jobs(jobs, root, env, workers, envs=None):
     return results
 
 
+READSET_STALE = "readset-stale:"
+
+
 def load_readsets():
     """readset_map.py (ASK-6651), or None. None records nothing and checks
     nothing; change-size.py then cannot load the map either, so no scanner is
@@ -952,6 +955,12 @@ def run_tests(root, manifest, mode, errors, notes, only=None, record_into=None):
                 if not (readmap.get(path) or {}).get("opaque", True):
                     stale[path] = ["a bash-runner test cannot be recorded, so its "
                                    "entry must be opaque or absent"]
+            elif (record_into is None and readmap[path].get("opaque")
+                  and readmap[path].get("blob") == rs.blob_of_path(root, path)):
+                # An opaque entry cannot be stale and never takes its test off
+                # the floor, so recording it buys nothing. It cost 1.5x to 4.5x
+                # per test, cold pyc cache included (PR #1062 review, minor).
+                pass
             else:
                 envs[len(jobs)] = rs.recorder_env(env, root, path, rec_root / str(len(jobs)))
         slots.append(("job", len(jobs)))
@@ -970,9 +979,9 @@ def run_tests(root, manifest, mode, errors, notes, only=None, record_into=None):
         rec = rs.read_logs(rec_root / str(i), path)
         blob_now = rs.blob_of_path(root, path)
         if record_into is not None:
-            record_into[path] = rs.entry_from(rec, path, blob_now)
+            record_into[path] = rs.entry_from(rec, path, blob_now, root)
             continue
-        why = rs.stale(readmap.get(path), rec, path, blob_now)
+        why = rs.stale(readmap.get(path), rec, path, blob_now, root)
         if why:
             stale[path] = why
     if rec_root is not None:
@@ -980,13 +989,13 @@ def run_tests(root, manifest, mode, errors, notes, only=None, record_into=None):
     if readmap:
         notes.append(f"read sets: {len(envs)} test(s) ran with the recorder, "
                      f"{len(stale)} entr{'y' if len(stale) == 1 else 'ies'} stale")
-    if stale:
-        detail = "\n".join(f"{p}: {'; '.join(w)}" for p, w in sorted(stale.items()))
+    # ONE FINDING PER TEST, each with its own command, so demote_inherited_stale
+    # can demote one that main already has and keep one this change made.
+    for p, w in sorted(stale.items()):
         errors.append(
-            f"readset-stale: {len(stale)} test(s) read something their read-set entry "
-            "does not hold, so change-size could take them off the floor on a PR that "
-            f"changes it. Refresh those entries and commit the map: {rs.refresh_command(stale)}"
-            f"\n{detail}")
+            f"{READSET_STALE} {p}: it read something its read-set entry does not hold, so "
+            "change-size could take it off the floor on a PR that changes that. Refresh "
+            f"the entry and commit the map: {rs.refresh_command([p])}\n" + "\n".join(w))
 
     for kind, val in slots:
         if kind == "note":
@@ -1338,6 +1347,60 @@ def demote_base_findings(root, errors, on_base, base, notes):
     errors[:] = keep
 
 
+def demote_inherited_stale(root, base, errors, notes):
+    """Move each readset-stale finding that main already has to `notes`.
+
+    WHY A SEPARATE PASS (PR #1062 review, major 3). demote_base_findings runs
+    before the tests, because the base pass runs none, so a readset-stale finding
+    could never meet it. A stale entry inherited from main then reddened every
+    open PR with a finding its author did not cause, which is the scar at the top
+    of this file.
+
+    WHY THIS IS "MAIN HAS IT", WITHOUT RUNNING MAIN. A test is deterministic over
+    what it reads (readset_map.py's induction). If the entry and the test file are
+    byte-identical on the base, and no path this change makes touches the entry,
+    then the base run read exactly what this run read, so the base was stale the
+    same way. When this change DOES touch the entry, the new read may be this
+    change's doing, and it stays RED. Any git failure keeps it RED: fail closed."""
+    rs = load_readsets()
+    stale_idx = [i for i, e in enumerate(errors) if e.startswith(READSET_STALE)]
+    if rs is None or not stale_idx:
+        return
+
+    def git(*args):
+        r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=60)
+        if r.returncode != 0:
+            raise RuntimeError(r.stderr.strip()[:200])
+        return r.stdout
+
+    try:
+        changed = [p for p in git("diff", "--name-only", "--no-renames", f"{base}...HEAD").splitlines() if p]
+        base_map = json.loads(git("show", f"{base}:{rs.MAP_REL}")).get("tests") or {}
+    except (RuntimeError, ValueError, OSError, subprocess.SubprocessError, AttributeError):
+        return
+    head_map = rs.load(root)
+    keep = []
+    for i, e in enumerate(errors):
+        if i not in stale_idx:
+            keep.append(e)
+            continue
+        path = e[len(READSET_STALE):].split(":", 1)[0].strip()
+        entry = head_map.get(path)
+        try:
+            # rev-parse gives git's blob id, which is what rs.blob computes.
+            base_blob = git("rev-parse", f"{base}:{path}").strip()
+        except (RuntimeError, OSError, subprocess.SubprocessError):
+            base_blob = None
+        inherited = (isinstance(entry, dict) and base_map.get(path) == entry
+                     and base_blob is not None and base_blob == rs.blob_of_path(root, path)
+                     and not rs.touches(entry, changed))
+        if inherited:
+            notes.append(f"ON THE BASE ALREADY ({base}), not this change's: {e.splitlines()[0]}")
+        else:
+            keep.append(e)
+    errors[:] = keep
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--repo-root", default=".", help="repo root (default: cwd)")
@@ -1416,6 +1479,8 @@ def main():
         else:
             only = select_for_diff(root, args.diff_base, notes) if args.diff_base else None
         run_tests(root, manifest, mode, errors, notes, only)
+        if args.diff_base:
+            demote_inherited_stale(root, args.diff_base, errors, notes)
     report(mode, errors, notes)
     sys.exit(1 if errors else 0)
 
