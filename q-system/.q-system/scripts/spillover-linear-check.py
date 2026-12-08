@@ -79,8 +79,9 @@ LEDGER_ONLY = "ledger-only"
 LINKED_STATES = TICKET_STATES + ("appended", "rode")
 # ledger-only (ASK-6627) is deliberately NOT linked: like `held`, the daily check re-decides
 # it every run, so a cell that leaves the table files its rows (PR #1031 review: a terminal
-# ledger-only state could never be recovered by dropping the cell). Re-deciding costs no
-# Linear call while the row stays ledger-only, and spends no retry budget.
+# ledger-only state could never be recovered by dropping the cell). Re-deciding writes
+# nothing to Linear and spends no retry budget; it does cost the one fate read route()
+# makes for every unlinked row, the same read a held row costs each run.
 # `held` is the one state that is neither linked nor failed: the source's PR is
 # still in flight, so whether it merges (one ticket) or caps (no ticket) is not
 # known yet. The daily check re-decides it every run.
@@ -152,6 +153,12 @@ def ledger_only_reason(rec: dict, table_path: Path | None = None) -> str | None:
         return None
     cell = (table.get("ledger_only") or {}).get(filing_cell(rec))
     if not isinstance(cell, dict):
+        return None
+    # A listed cell must carry the same counts as the measured `cells` block the generator
+    # writes beside it (PR #1031 review round 2): a cell typed into ledger_only alone, with
+    # no measurement behind it, files. Provenance beyond that is the PR diff's review.
+    measured = (table.get("cells") or {}).get(filing_cell(rec)) or {}
+    if (measured.get("judged"), measured.get("needed")) != (cell.get("judged"), cell.get("needed")):
         return None
     try:
         judged, needed = int(cell.get("judged")), int(cell.get("needed"))
@@ -681,7 +688,7 @@ def main(argv: list | None = None) -> int:
                 break
             link = file_record(rec, root)
             if link.get("state") == LEDGER_ONLY:
-                # No Linear call was made, so no budget is spent, and an unchanged
+                # Nothing was written to Linear, so no budget is spent, and an unchanged
                 # ledger-only row is not re-appended (the held-row rule below).
                 if (rec.get("linear") or {}).get("state") != LEDGER_ONLY:
                     runner._spillover_record_link(cfg, rec["id"], link)

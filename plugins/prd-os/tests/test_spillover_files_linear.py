@@ -233,9 +233,11 @@ def test_add_output_does_not_deny_the_capture_ticket(repo, tmp_path):
 # it produced is q-system/.q-system/spillover-filing-rule.json. These tests write their own
 # table into the tmp repo, so the live numbers can change without touching a test.
 
-def _table(repo: Path, cells: dict, always=("blocker", "high")) -> None:
+def _table(repo: Path, cells: dict, always=("blocker", "high"), measured=None) -> None:
     path = repo / "q-system" / ".q-system" / "spillover-filing-rule.json"
-    path.write_text(json.dumps({"always_file": list(always), "ledger_only": cells}))
+    measured = cells if measured is None else measured
+    path.write_text(json.dumps({"always_file": list(always), "ledger_only": cells,
+                                "cells": measured}))
     os.environ["KIPI_SPILLOVER_FILING_RULE"] = str(path)
 
 
@@ -319,3 +321,12 @@ def test_a_ledger_only_cell_still_appends_to_an_existing_bundle_ticket(repo, tmp
     second = _add_pr(repo, cap)                                   # major, same PR #12
     assert second.returncode == 0, second.stderr
     assert _ledger(repo)["sp-led00001"]["linear"]["state"] == "appended"
+
+
+def test_a_cell_with_no_measurement_behind_it_still_files(repo, tmp_path):
+    """PR #1031 review round 2: a cell typed into ledger_only, with no matching measured
+    `cells` entry, is not honoured."""
+    _table(repo, {"major|pr=yes": {"needed": 1, "judged": 60}}, measured={})
+    cap = tmp_path / "capture.txt"
+    assert _add_pr(repo, cap).returncode == 0
+    assert len(_captured(cap)) == 1, "an invented ledger_only cell suppressed a finding"

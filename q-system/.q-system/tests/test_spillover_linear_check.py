@@ -597,7 +597,7 @@ def test_the_daily_check_files_no_ticket_for_a_ledger_only_row(repo, tmp_path, m
     second run does not retry it (ledger-only is in LINKED_STATES)."""
     table = tmp_path / "rule.json"
     table.write_text(json.dumps({"always_file": ["blocker", "high"],
-                                 "ledger_only": {"major|pr=yes": {"needed": 2, "judged": 60}}}))
+                                 "ledger_only": {"major|pr=yes": {"needed": 2, "judged": 60}}, "cells": {"major|pr=yes": {"needed": 2, "judged": 60}}}))
     monkeypatch.setenv("KIPI_SPILLOVER_FILING_RULE", str(table))
     _seed(repo, [_row("sp-led00002", _now(), severity="major",
                       description="PR #9 review, nonblocking major: a copy drifts")])
@@ -613,7 +613,7 @@ def test_the_daily_check_files_no_ticket_for_a_ledger_only_row(repo, tmp_path, m
 def test_the_daily_check_still_files_a_high_in_a_ledger_only_cell(repo, tmp_path, monkeypatch):
     table = tmp_path / "rule.json"
     table.write_text(json.dumps({"always_file": ["blocker", "high"],
-                                 "ledger_only": {"high|pr=yes": {"needed": 0, "judged": 5}}}))
+                                 "ledger_only": {"high|pr=yes": {"needed": 0, "judged": 5}}, "cells": {"high|pr=yes": {"needed": 0, "judged": 5}}}))
     monkeypatch.setenv("KIPI_SPILLOVER_FILING_RULE", str(table))
     _seed(repo, [_row("sp-led00003", _now(), severity="high",
                       description="PR #9 review, nonblocking high: a gate never runs")])
@@ -627,7 +627,7 @@ def test_the_live_table_is_never_read_under_pytest(monkeypatch, tmp_path):
     the PYTEST_CURRENT_TEST hatch goes (PR #1031 review: the first cut passed without it)."""
     mod = _load("slc_live_table", CHECK)
     live = tmp_path / "live.json"
-    live.write_text(json.dumps({"ledger_only": {"major|pr=yes": {"needed": 1, "judged": 60}}}))
+    live.write_text(json.dumps({"ledger_only": {"major|pr=yes": {"needed": 1, "judged": 60}}, "cells": {"major|pr=yes": {"needed": 1, "judged": 60}}}))
     monkeypatch.setattr(mod, "FILING_RULE", live)
     monkeypatch.delenv("KIPI_SPILLOVER_FILING_RULE", raising=False)
     rec = {"severity": "major", "description": "PR #1 review, nonblocking major: x"}
@@ -639,7 +639,7 @@ def test_dropping_a_cell_files_its_ledger_only_rows(repo, tmp_path, monkeypatch)
     """PR #1031 review: ledger-only is re-decided each run, so taking a cell off the table
     recovers the rows it had kept off Linear."""
     table = tmp_path / "rule.json"
-    table.write_text(json.dumps({"ledger_only": {"major|pr=yes": {"needed": 2, "judged": 60}}}))
+    table.write_text(json.dumps({"ledger_only": {"major|pr=yes": {"needed": 2, "judged": 60}}, "cells": {"major|pr=yes": {"needed": 2, "judged": 60}}}))
     monkeypatch.setenv("KIPI_SPILLOVER_FILING_RULE", str(table))
     _seed(repo, [_row("sp-led00004", _now(), severity="major",
                       description="PR #9 review, nonblocking major: a copy drifts")])
