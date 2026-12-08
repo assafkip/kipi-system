@@ -161,3 +161,19 @@ def test_triage_prompt_carries_the_line_outside_the_alert_block():
     p = triage.TRIAGE_PROMPT.format(project="P", title="t", description="D",
                                     file_check="\nFILECHECK\n")
     assert p.index("FILECHECK") > p.index("----- END ALERT -----")
+
+
+def test_triage_line_follows_the_cited_file(world):
+    # Review round 2: only the context file moved; the cited one did not.
+    rows = [{"name": "P", "path": str(world["repo"])}]
+    line = triage.file_check(_issue(world, "defect at src/keep.py:9, see also src/edit.py"), rows)
+    assert "byte-identical" in line and "src/keep.py" in line and "src/edit.py" not in line
+
+
+def test_triage_line_never_cuts_a_path(world):
+    rows = [{"name": "P", "path": str(world["repo"])}]
+    many = {f"gone/very-long-detector-name-number-{i:02d}.py": "0" * 40 for i in range(8)}
+    line = triage.file_check(_issue(world, ts.tf.marker(many)), rows)
+    assert "and 3 more" in line
+    assert line.count("very-long-detector-name-number-") == 5
+    assert "number-04.py and 3 more" in line

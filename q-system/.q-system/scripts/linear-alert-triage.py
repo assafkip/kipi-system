@@ -923,10 +923,19 @@ def file_check(issue: dict, rows: list | None = None) -> str:
                             "description": issue.get("description"),
                             "filed": issue.get("createdAt")},
                            {"r": {"path": path, "branch": "HEAD"}}, stale.Trees())
-        text = _FILE_CHECK_TEXT.get(got.get("bucket"))
+        # A ticket that cites a file as path:N is ABOUT that file; files it only
+        # names beside it are context and must not decide the line (PR #1038
+        # review round 2; measured: cited "unchanged" means work 21/25).
+        if got.get("cited"):
+            bucket, paths = got.get("bucket_cited"), got["cited"]
+        else:
+            bucket, paths = got.get("bucket"), sorted(got["paths"])
+        text = _FILE_CHECK_TEXT.get(bucket)
         if not text:
             return ""
-        return "\n" + text.format(paths=", ".join(sorted(got["paths"]))[:600]) + "\n"
+        # Whole paths only: a cut path names a file that does not exist.
+        shown = ", ".join(paths[:5]) + (f" and {len(paths) - 5} more" if len(paths) > 5 else "")
+        return "\n" + text.format(paths=shown) + "\n"
     except Exception:  # noqa: BLE001
         return ""
 

@@ -150,18 +150,22 @@ def stamp(text: str, repo_root, extra_paths=(), cited_only: bool = False) -> dic
     alerts, whose file lists are often volatile, not the subject).
 
     The working tree, not HEAD: a finding describes the code the agent is
-    looking at. When that file is uncommitted, its hash exists in no commit,
-    so the pass reads "changed" and sends it to a model. That is the safe
-    direction; HEAD would have stamped code the finder never saw.
+    looking at. When a file in HEAD has uncommitted edits, its hash exists in
+    no commit, so the pass reads "changed" and sends it to a model. That is the
+    safe direction; HEAD would have stamped code the finder never saw. A file
+    not in HEAD at all (new, maybe staged) is not stamped: nothing could ever
+    be compared with it.
     """
     try:
         root = Path(repo_root)
         if not (root / ".git").exists():
             return {}
-        listing = _git(root, "ls-files", "-z")
-        if listing is None:
+        # Files in HEAD only, not the index: a file staged but never committed
+        # exists in no tree the pass can compare against, and it would read
+        # "gone" the next night (PR #1038 review round 2).
+        tracked = set(tree_blobs(root, "HEAD"))
+        if not tracked:
             return {}
-        tracked = set(filter(None, listing.split("\0")))
         joined = " ".join([text or "", *map(str, extra_paths)])
         paths = (cited_paths(joined, tracked) if cited_only
                  else resolve_paths(joined, tracked))

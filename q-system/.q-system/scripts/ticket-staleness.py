@@ -115,7 +115,7 @@ def assess(row: dict, repos: dict, trees: Trees) -> dict:
     fp_cited = {p: s for p, s in fp.items() if p in cited}
     out.update(source=source, bucket=bucket,
                bucket_cited=tf.classify(fp_cited, head),
-               action=tf.ACTIONS[bucket], paths=fp,
+               action=tf.ACTIONS[bucket], paths=fp, cited=sorted(fp_cited),
                **({"filing_ref": ref} if ref else {}))
     return out
 

@@ -223,3 +223,10 @@ def test_stamp_caps_paths(repo):
 def test_a_deleted_tracked_file_does_not_lose_the_rest(repo):
     (repo / "pkg" / "alpha.py").unlink()            # tracked, gone from the worktree
     assert list(tf.stamp("pkg/alpha.py README.md", repo)) == ["README.md"]
+
+
+def test_a_file_not_in_head_is_not_stamped(repo):
+    # Review round 2: a staged, never-committed file read "gone" the next night.
+    (repo / "pkg" / "new.py").write_text("N = 1\n")
+    _git(repo, "add", "pkg/new.py")
+    assert list(tf.stamp("pkg/new.py:1 and pkg/alpha.py:1", repo)) == ["pkg/alpha.py"]
