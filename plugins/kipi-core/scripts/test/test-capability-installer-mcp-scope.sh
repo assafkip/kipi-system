@@ -53,7 +53,7 @@ if [ -n "$c" ] && [ "$c" != "$d" ]; then ok "old-form hook upgraded: two MCP ops
 
 # Comment-only signature must not make the installer skip a real patch.
 sed -e 's/check "\$_scope"/check "$COMMAND"/' -e 's/hash "\$_scope"/hash "$COMMAND"/' "$SRC_HOOK" > "$HOOK"
-printf '# check "$_scope"\n' >> "$HOOK"
+printf '# "$_ct" check "$_scope" "$CWD"\n' >> "$HOOK"
 SRC_DIR="$SCRIPTS" bash "$SCRIPTS/install-capability-token.sh" >/dev/null 2>&1
 c="$(grant_hash delete_branch)"; d="$(grant_hash delete_project)"
 if [ -n "$c" ] && [ "$c" != "$d" ]; then ok "comment-only signature does not skip the patch"; else bad "comment spoof skipped the patch"; fi
@@ -62,6 +62,7 @@ printf '{"tool_name":"mcp__supabase__delete_branch","tool_input":{"id":"x"},"cwd
 
 # Consumability: a grant minted for one MCP op allows that op once and not another.
 OSSL=/usr/bin/openssl
+if [ ! -x "$OSSL" ]; then echo "SKIP - $OSSL missing, consumability block not run"; exit "$fail"; fi
 "$OSSL" ecparam -name prime256v1 -genkey -noout -out "$TMP/priv.pem" 2>/dev/null
 "$OSSL" ec -in "$TMP/priv.pem" -pubout -out "$HOME/.claude/capability-token.pub" 2>/dev/null
 printf '#!/usr/bin/env bash\n%s dgst -sha256 -sign "%s" | %s base64 -A\n' "$OSSL" "$TMP/priv.pem" "$OSSL" > "$HOME/.claude/bin/capability-signer"
