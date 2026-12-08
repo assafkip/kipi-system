@@ -69,13 +69,15 @@ FILER_TIMEOUT_SECONDS = 120
 # on. `captured` is the KIPI_ALERT_CAPTURE hatch: the filer accepted the message
 # into the capture file, which is the only delivery a test run is allowed to make.
 TICKET_STATES = ("filed", "captured")
+LEDGER_ONLY = "ledger-only"
 # States that mean "this row is in Linear", so the daily check never retries it.
 # ASK-3949 added two that own NO ticket, so neither is ever closed:
 #   appended  a comment on its PR's bundle ticket (another row owns the ticket)
 #   rode      a comment on its own SOURCE ticket, because that PR capped or was
 #             released and the source is the requeued work. Closing it would
 #             close the work itself.
-LINKED_STATES = TICKET_STATES + ("appended", "rode")
+LINKED_STATES = TICKET_STATES + ("appended", "rode", LEDGER_ONLY)
+# ledger-only (ASK-6627): no ticket by RULE-2026-12-08-A; the daily check never retries it.
 # `held` is the one state that is neither linked nor failed: the source's PR is
 # still in flight, so whether it merges (one ticket) or caps (no ticket) is not
 # known yet. The daily check re-decides it every run.
@@ -94,6 +96,48 @@ PR_PREFIX = re.compile(r"^\s*PR #(\d+)\b")
 # RULE-2026-09-12-A: a new minor is never queued. Instances that have not synced
 # the refusal yet still write these; the check counts them and files nothing.
 MINOR_CLASS = ("minor", "low", "nit")
+
+# ASK-6627: which findings stay ledger-only (no Linear ticket). RULE-2026-12-08-A amends
+# RULE-2026-09-12-A. Founder 2026-12-07: "log that determination so we can put that back
+# into the system to understand when a ticket actually needs to be opened". Every open
+# spillover ticket was judged against its code; a cell whose needed-rate is low files no
+# ticket and keeps its ledger row (gates and resolve still see it). The table is DATA next
+# to model-routing.json so the fleet sync ships it; the numbers are never edited here.
+# A missing or unreadable table files everything: the old rule, never a silent drop.
+FILING_RULE = HERE.parent / "spillover-filing-rule.json"
+
+
+def filing_cell(rec: dict) -> str:
+    """The cell a row is judged in: severity and whether its text names a PR. Both are
+    known at capture; the verdict review cut every feature that is not (ASK-6627 review)."""
+    sev = str(rec.get("severity") or "minor").strip().lower()
+    named = bool(re.search(r"PR #\d+|/pull/\d+", str(rec.get("description") or "")))
+    return f"{sev}|pr={'yes' if named else 'no'}"
+
+
+def ledger_only_reason(rec: dict, table_path: Path | None = None) -> str | None:
+    """Why this row files no Linear ticket, or None to file. Pure apart from the read."""
+    # Tests hand a table in through KIPI_SPILLOVER_FILING_RULE, the KIPI_SPILLOVER_FATES
+    # pattern: a test run never reads the live table, so the shipped numbers can change
+    # without turning every PR-named fixture in the suite into a ledger-only row.
+    path = table_path or os.environ.get("KIPI_SPILLOVER_FILING_RULE")
+    if not path:
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return None
+        path = FILING_RULE
+    try:
+        table = json.loads(Path(path).read_text())
+    except Exception:  # noqa: BLE001 - no table is the old rule: file
+        return None
+    sev = str(rec.get("severity") or "").strip().lower()
+    if sev in (table.get("always_file") or []):
+        return None
+    cell = (table.get("ledger_only") or {}).get(filing_cell(rec))
+    if not isinstance(cell, dict):
+        return None
+    return (f"ledger-only by RULE-2026-12-08-A: cell {filing_cell(rec)} was needed "
+            f"{cell.get('needed')}/{cell.get('judged')} in the ASK-6627 verdict review")
+
 
 _IDENT = re.compile(r"\b(?:filed|repeat #\d+ on) ([A-Z][A-Z0-9]*-\d+)\b")
 
@@ -362,6 +406,10 @@ def file_record(rec: dict, repo_root) -> dict:
     ticket, no new ticket. in flight: `held`, re-decided by the daily check.
     A failure becomes a `failed` link the daily check retries, never a lost row.
     """
+    why = ledger_only_reason(rec)
+    if why:
+        return {"state": LEDGER_ONLY, "exit": 0, "identifier": None, "at": _now_iso(),
+                "detail": why}
     try:
         fate_name = fate(fate_of(rec.get("source")))
         created = _instant(rec.get("created_at"))

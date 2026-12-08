@@ -16,7 +16,7 @@ python3 plugins/prd-os/scripts/prd_runner.py spillover add \
 ```
 
 Capture (medium and up) = a ledger row in `.prd-os/spillover.jsonl` AND one Linear issue for Sana
-(via `alert-to-linear.py`, id on the row). A NEW minor is never queued: fix it now or reject it with a reason. A promise about the future is an orphan too: `named-emitter.md`.
+(via `alert-to-linear.py`, id on the row). A NEW minor is never queued: fix it now or reject it with a reason. A promise about the future is an orphan too: `named-emitter.md`. Exception, RULE-2026-12-08-A (ASK-6627): a finding whose cell (severity x text names a PR) is `ledger_only` in `q-system/.q-system/spillover-filing-rule.json` (generated from the verdict review, never hand-edited) keeps its open ledger row and files no Linear issue (link `ledger-only`); `blocker` and `high` always file; no table files everything.
 
 ## How items leave the ledger (only two ways)
 

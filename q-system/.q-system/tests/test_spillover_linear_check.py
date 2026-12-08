@@ -588,3 +588,42 @@ def test_a_worktree_capture_bundles_onto_the_main_checkouts_ledger(tmp_path, mon
                description="PR #812 review, nonblocking major: b (x.py:2)")
     link = check.file_record(new, wt)
     assert link["state"] == "appended" and link["identifier"] == "ASK-9120", link
+
+
+# --- ASK-6627: RULE-2026-12-08-A ledger-only cells, seen by the daily check -----------
+
+def test_the_daily_check_files_no_ticket_for_a_ledger_only_row(repo, tmp_path, monkeypatch):
+    """An unlinked row in a ledger-only cell gets the ledger-only link, never a ticket, and a
+    second run does not retry it (ledger-only is in LINKED_STATES)."""
+    table = tmp_path / "rule.json"
+    table.write_text(json.dumps({"always_file": ["blocker", "high"],
+                                 "ledger_only": {"major|pr=yes": {"needed": 2, "judged": 60}}}))
+    monkeypatch.setenv("KIPI_SPILLOVER_FILING_RULE", str(table))
+    _seed(repo, [_row("sp-led00002", _now(), severity="major",
+                      description="PR #9 review, nonblocking major: a copy drifts")])
+    cap = tmp_path / "capture.txt"
+    assert _check(repo, cap).returncode == 0
+    assert _check(repo, cap).returncode == 0
+    # Nothing at all: no ticket for the row and no "rows stayed unlinked" summary alert.
+    assert _captured(cap) == [], _captured(cap)
+    rec = _ledger(repo)["sp-led00002"]
+    assert rec["status"] == "open" and rec["linear"]["state"] == "ledger-only"
+
+
+def test_the_daily_check_still_files_a_high_in_a_ledger_only_cell(repo, tmp_path, monkeypatch):
+    table = tmp_path / "rule.json"
+    table.write_text(json.dumps({"always_file": ["blocker", "high"],
+                                 "ledger_only": {"high|pr=yes": {"needed": 0, "judged": 5}}}))
+    monkeypatch.setenv("KIPI_SPILLOVER_FILING_RULE", str(table))
+    _seed(repo, [_row("sp-led00003", _now(), severity="high",
+                      description="PR #9 review, nonblocking high: a gate never runs")])
+    cap = tmp_path / "capture.txt"
+    assert _check(repo, cap).returncode == 0
+    assert [l for l in _captured(cap) if "sp-led00003" in l], "a high must always file"
+
+
+def test_the_live_table_is_never_read_under_pytest(monkeypatch):
+    mod = _load("slc_live_table", CHECK)
+    monkeypatch.delenv("KIPI_SPILLOVER_FILING_RULE", raising=False)
+    rec = {"severity": "major", "description": "PR #1 review, nonblocking major: x"}
+    assert mod.ledger_only_reason(rec) is None

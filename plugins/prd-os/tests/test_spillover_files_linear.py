@@ -226,3 +226,59 @@ def test_add_output_does_not_deny_the_capture_ticket(repo, tmp_path):
     out = json.loads(res.stdout.strip().splitlines()[-1])
     assert out["linear"]["state"] == "captured"
     assert "no Linear issue was created" not in res.stdout
+
+
+# --- ASK-6627: RULE-2026-12-08-A, low needed-rate cells stay ledger-only -------------
+# The verdict review judged every open spillover ticket against its code; the cell table
+# it produced is q-system/.q-system/spillover-filing-rule.json. These tests write their own
+# table into the tmp repo, so the live numbers can change without touching a test.
+
+def _table(repo: Path, cells: dict, always=("blocker", "high")) -> None:
+    path = repo / "q-system" / ".q-system" / "spillover-filing-rule.json"
+    path.write_text(json.dumps({"always_file": list(always), "ledger_only": cells}))
+    os.environ["KIPI_SPILLOVER_FILING_RULE"] = str(path)
+
+
+@pytest.fixture(autouse=True)
+def _no_table_leak():
+    os.environ.pop("KIPI_SPILLOVER_FILING_RULE", None)
+    yield
+    os.environ.pop("KIPI_SPILLOVER_FILING_RULE", None)
+
+
+def _add_pr(repo: Path, capture: Path, severity: str = "major") -> subprocess.CompletedProcess:
+    return _run(PRD_RUNNER, repo, capture, "spillover", "add", "--source", "ASK-6627",
+                "--desc", "PR #12 review, nonblocking major: a copy of the rule drifts",
+                "--id", "sp-led00001", "--severity", severity)
+
+
+def test_a_ledger_only_cell_files_no_ticket_and_keeps_its_row(repo, tmp_path):
+    _table(repo, {"major|pr=yes": {"needed": 3, "judged": 50}})
+    cap = tmp_path / "capture.txt"
+    res = _add_pr(repo, cap)
+    assert res.returncode == 0, res.stderr
+    assert _captured(cap) == [], "a ledger-only cell still reached Linear"
+    rec = _ledger(repo)["sp-led00001"]
+    assert rec["status"] == "open", "ledger-only must keep the row open for gates and resolve"
+    assert rec["linear"]["state"] == "ledger-only"
+    assert "RULE-2026-12-08-A" in rec["linear"]["detail"] and "3/50" in rec["linear"]["detail"]
+
+
+def test_always_file_beats_the_cell(repo, tmp_path):
+    _table(repo, {"blocker|pr=yes": {"needed": 0, "judged": 1}})
+    cap = tmp_path / "capture.txt"
+    assert _add_pr(repo, cap, severity="blocker").returncode == 0
+    assert len(_captured(cap)) == 1, "a blocker must always file"
+
+
+def test_a_cell_outside_the_table_still_files(repo, tmp_path):
+    _table(repo, {"medium|pr=no": {"needed": 1, "judged": 40}})
+    cap = tmp_path / "capture.txt"
+    assert _add_pr(repo, cap).returncode == 0          # major|pr=yes is not in the table
+    assert len(_captured(cap)) == 1
+
+
+def test_no_table_is_the_old_rule(repo, tmp_path):
+    cap = tmp_path / "capture.txt"
+    assert _add_pr(repo, cap).returncode == 0
+    assert len(_captured(cap)) == 1, "a missing table must file, never drop"
