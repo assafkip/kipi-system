@@ -452,6 +452,36 @@ class SmallDiffRow(unittest.TestCase):
     def setUp(self):
         self.t = json.loads(TABLE.read_text())
 
+    def test_a_diff_that_removes_enforcement_is_not_small(self):
+        for gone in ('-    assert x == 1\n', '-if [ -z "$a" ]; then\n', '-    if ok and fine:\n'):
+            diff = "--- a/x\n+++ b/x\n@@\n" + gone + "+    pass\n"
+            self.assertFalse(model_route.small_diff(diff, 30), gone)
+        self.assertTrue(model_route.small_diff(self.DOC, 30))  # control: prose in and out is small
+        self.assertNotIn("test-only", self.t["jobs"]["review"]["small_diff"]["classes"])
+
+    RISKY = {"guards-hooks", "dispatcher-worker", "concurrency-locks", "client-repo", "unknown"}
+
+    def row_violations(self, job, row):
+        d = QS.parents[1] / self.t["quality_receipts"]["path"]
+        out = []
+        if row.get("model") not in self.t["known_models"]:
+            out.append("unknown model")
+        if not (row.get("evidence") or "").strip():
+            out.append("no evidence")
+        if set(row.get("classes") or []) & self.RISKY:
+            out.append("risky class")
+        if "opus" not in str(row.get("model")) and not receipt_allows(job, "small-diff", row.get("model"), d):
+            out.append("off Opus without a receipt")
+        return out
+
+    def test_every_small_diff_row_in_any_job_is_held_like_a_class_row(self):
+        # PR #1055 review, major: the fleet guards iterate jobs[job].classes and never saw this row.
+        for job, spec in self.t["jobs"].items():
+            if spec.get("small_diff"):
+                self.assertEqual(self.row_violations(job, spec["small_diff"]), [], job)
+        bad = {"model": "claude-haiku-4-5", "classes": ["guards-hooks"], "evidence": "x"}
+        self.assertEqual(self.row_violations("worker", bad), ["unknown model", "risky class", "off Opus without a receipt"])
+
     def test_small_diff_in_an_eligible_class_takes_the_row(self):
         self.t["jobs"]["review"]["small_diff"]["model"] = "claude-sonnet-5-5"
         self.assertEqual(model_route.size_route("review", "docs-text", self.DOC, self.t), "claude-sonnet-5-5")

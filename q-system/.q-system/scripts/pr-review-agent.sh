@@ -1556,7 +1556,11 @@ try:
 except Exception: print("0")' "$SAME_HEAD_REC" 2>/dev/null || echo 0)"
   IFS=$'\t' read -r _same_usable _same_degraded _same_verdict _same_head _same_by _same_base <<<"$_same_fields"
   _same_why=""
-  [ "${_same_by:--}" = "$_want_model" ] || _same_why="it was written by ${_same_by:-an unnamed model} and this run uses $_want_model"
+  # The model is a function of the round's diff (small_diff row) as well as the PR's class, so a
+  # record written by the small-diff row's model is the same routing, not a re-route (PR #1055
+  # review, major): else one cheap delta round would void every later reuse on an unmoved head.
+  _small_model="$(python3 -c 'import sys;sys.path.insert(0,sys.argv[1]);import model_route as m;print(((m.load().get("jobs",{}).get("review") or {}).get("small_diff") or {}).get("model",""))' "$SCRIPT_DIR" 2>/dev/null || true)"
+  [ "${_same_by:--}" = "$_want_model" ] || { [ -n "$_small_model" ] && [ "${_same_by:--}" = "$_small_model" ]; } || _same_why="it was written by ${_same_by:-an unnamed model} and this run uses $_want_model"
   [ "${_same_degraded:-1}" = "0" ] || _same_why="it is a degraded (fallback-model) review"
   [ "${_same_verdict:--}" != "-" ] || _same_why="it names no verdict"
   [ "${_same_head:--}" = "$HEAD_SHA" ] || _same_why="its head_sha is no longer ${HEAD_SHA:0:12}"

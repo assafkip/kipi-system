@@ -141,17 +141,19 @@ def classify(repo: str = "", files=(), text: str = "", table: dict | None = None
 # A DIFF THAT ADDS DECISION LOGIC IS NOT SMALL, WHATEVER ITS LINE COUNT (ASK-6627, lean ruling
 # 2026-12-08). Line count alone sends a 6-line new guard to the cheap model. These tokens on an
 # ADDED line mean a new branch, loop, function or boolean join, so the class keeps its own row.
-_LOGIC = re.compile(r"^\+\s*(def |class |function |if\b|elif\b|else\b|case\b|while\b|for\b|try\b|except\b|"
+_LOGIC = re.compile(r"^[+-]\s*(def |class |function |if\b|elif\b|else\b|case\b|while\b|for\b|try\b|except\b|"
                     r"trap\b|\w+\(\)\s*\{)|&&|\|\||\bassert\b|\bthen\b")
 
 
 def small_diff(diff_text: str, max_lines: int) -> bool:
-    """True when the diff changes at most `max_lines` lines and ADDS no decision logic."""
+    """True when the diff changes at most `max_lines` lines and adds or removes no decision logic."""
     changed = [l for l in diff_text.splitlines()
                if l[:1] in "+-" and not l.startswith(("+++", "---"))]
     if not changed or len(changed) > max_lines:
         return False
-    return not any(_LOGIC.search(l) for l in changed if l.startswith("+"))
+    # REMOVED lines count too (PR #1055 review, major): a diff that deletes a guard or an assert
+    # adds no line, and the weakening of enforcement is the riskiest small change of all.
+    return not any(_LOGIC.search(l) for l in changed)
 
 
 def size_route(job: str, cls: str, diff_text: str, t: dict) -> str | None:
