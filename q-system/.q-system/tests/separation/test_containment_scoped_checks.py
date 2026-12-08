@@ -121,14 +121,17 @@ def test_every_completed_containment_check_is_independently_green():
     #
     # The checker already distinguishes the two cases in its own output, so the
     # test honours that distinction instead of flattening it.
-    ABSENT_FLEET = "instance owner path does not exist"
+    # The registry itself is absent too on a runner (ASK-2860: it is no longer
+    # tracked), which the checker reports as an unreadable registry blob.
+    ABSENT_FLEET = ("instance owner path does not exist",
+                    "cannot read committed file: instance-registry.json")
     failures = {}
     unrunnable = {}
     for command, result in results.items():
         if result.returncode == 0:
             continue
         output = result.stdout + result.stderr
-        if ABSENT_FLEET in output:
+        if any(marker in output for marker in ABSENT_FLEET):
             unrunnable[command] = output
         else:
             failures[command] = output
