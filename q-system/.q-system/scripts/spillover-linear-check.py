@@ -316,8 +316,10 @@ def post_comment(ident: str, body: str) -> bool:
 def _comment_body(rec: dict, why: str) -> str:
     sid = str(rec.get("id") or "?")
     desc = " ".join(str(rec.get("description") or "").split())[:600]
+    sha = str(rec.get("reviewed_sha") or "").strip()[:12]
+    seen = f" (reviewed at {sha})" if sha else ""  # PR #1051 review: a bundled or riding row shows its head too
     return (f"Spillover `{sid}` ({rec.get('severity') or 'minor'}) from "
-            f"{rec.get('source') or '?'}: {desc}\n\n{why} Resolve with "
+            f"{rec.get('source') or '?'}: {desc}{seen}\n\n{why} Resolve with "
             f"`prd_runner spillover resolve {sid}`. Posted by spillover-linear-check.py (ASK-3949).")
 
 

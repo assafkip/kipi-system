@@ -55,3 +55,11 @@ def test_a_re_add_keeps_the_first_head(repo):
     third = _add(repo)
     assert first["id"] == second["id"] == third["id"]
     assert second["reviewed_sha"] == "aaaa111" and third["reviewed_sha"] == "aaaa111"
+
+
+def test_a_resolved_row_re_added_takes_the_new_head(repo):
+    _add(repo, "--reviewed-sha", "aaaa111")
+    runner = [sys.executable, str(PRD_RUNNER), "--repo-root", str(repo), "spillover"]
+    sid = json.loads((repo / ".prd-os" / "spillover.jsonl").read_text().splitlines()[-1])["id"]
+    assert subprocess.run(runner + ["resolve", sid, "--void", "test: fixed"], capture_output=True).returncode == 0
+    assert _add(repo, "--reviewed-sha", "cccc333")["reviewed_sha"] == "cccc333"
