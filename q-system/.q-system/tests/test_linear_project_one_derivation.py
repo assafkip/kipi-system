@@ -26,15 +26,18 @@ def _is_test(p: Path) -> bool:
 
 
 def test_no_script_reads_linear_project_itself():
-    # Whole-file text, not per line: `\s` then spans a `.get(` wrapped onto the
-    # next line, a style this repo uses (PR #1040 r2).
     hits = []
     for p in sorted(SCRIPTS.rglob("*")):
         if p.suffix not in (".py", ".sh") or not p.is_file() or p.name == "linear_registry.py" or _is_test(p):
             continue
-        text = p.read_text(encoding="utf-8", errors="replace")
-        hits += [f"{p.relative_to(SCRIPTS)}:{text.count(chr(10), 0, m.start()) + 1}" for m in READ.finditer(text)]
+        hits += [f"{p.relative_to(SCRIPTS)}:{n}" for n in _hits(p.read_text(encoding="utf-8", errors="replace"))]
     assert hits == [], "derive through linear_registry.linear_project instead"
+
+
+def _hits(text: str) -> list[int]:
+    # Whole-file text, not per line: `\s` then spans a `.get(` wrapped onto the
+    # next line, a style this repo uses (PR #1040 r2). Line numbers of each match.
+    return [text.count("\n", 0, m.start()) + 1 for m in READ.finditer(text)]
 
 
 def test_scan_can_fail():
@@ -42,4 +45,6 @@ def test_scan_can_fail():
     # green scan means absent, not unseen.
     assert READ.search((SCRIPTS / "linear_registry.py").read_text(encoding="utf-8"))
     assert READ.search("""name = row["linear_project"]""")
-    assert READ.search("""name = (row.get(\n        "linear_project") or "")""")
+    # PR #1040 r3: through the scan's own function, so a return to per-line
+    # splitting goes red here, not only a weaker regex.
+    assert _hits("""x = 1\nname = (row.get(\n        "linear_project") or "")\n""") == [2]
