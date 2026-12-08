@@ -87,3 +87,56 @@ def test_re_disposition_from_the_worktree_resolves_the_shared_row(main_and_workt
                          cwd=str(wt))
     assert out.returncode == 0, out.stderr
     assert _ids(main / ".prd-os" / "spillover.jsonl")[SID]["status"] == "resolved"
+
+
+def test_the_deferral_waits_for_the_shared_ledger_lock(main_and_worktree):
+    """PR #1034 review round 1: the shared ledger is read-copy-appended under
+    `<ledger>.lock` by prd_runner; this writer must take the same lock, or its stale
+    read can resurrect a row prd_runner just resolved (the PR #112 race)."""
+    import fcntl
+    import time
+    main, wt = main_and_worktree
+    (main / ".prd-os").mkdir()
+    lock = open(main / ".prd-os" / "spillover.jsonl.lock", "w")
+    fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+    env = dict(os.environ, CLAUDE_PROJECT_DIR=str(wt))
+    proc = subprocess.Popen([sys.executable, str(ISSUE_FINDINGS), "set-disposition", ISSUE_ID,
+                             "finding-9", "deferred", "--rationale", "later"],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=str(wt))
+    try:
+        time.sleep(2.0)
+        assert proc.poll() is None, "the deferral wrote without waiting for the ledger lock"
+        assert SID not in _ids(main / ".prd-os" / "spillover.jsonl")
+    finally:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+        lock.close()
+    assert proc.wait(timeout=30) == 0
+    assert _ids(main / ".prd-os" / "spillover.jsonl")[SID]["status"] == "open"
+
+
+def test_a_bare_repo_worktree_falls_back_loudly(tmp_path):
+    """The bare-repo guard: a bare repo's common dir has no checkout root, so the
+    ledger stays local, and the fallback says so on stderr instead of passing quietly."""
+    sys.path.insert(0, str(PLUGIN_ROOT / "scripts"))
+    try:
+        import importlib
+        mod = importlib.import_module("issue_findings")
+    finally:
+        sys.path.pop(0)
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    _git(seed, "init", "-q", "-b", "main")
+    (seed / "README").write_text("x\n")
+    _git(seed, "add", "README")
+    _git(seed, "commit", "-q", "-m", "init")
+    bare = tmp_path / "bare.git"
+    _git(tmp_path, "clone", "-q", "--bare", str(seed), str(bare))
+    wt = tmp_path / "bwt"
+    _git(bare, "worktree", "add", "-q", "-b", "feature", str(wt))
+    import io
+    import contextlib as _cl
+    err = io.StringIO()
+    with _cl.redirect_stderr(err):
+        root = mod._ledger_root(wt)
+    assert root == wt
+    assert "could not resolve the shared ledger" in err.getvalue()

@@ -40,6 +40,8 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import fnmatch
 import json
 import os
@@ -353,6 +355,11 @@ def _ledger_root(repo_root) -> Path:
                 return parent
     except Exception:  # noqa: BLE001
         pass
+    # Said out loud (PR #1034 review minor): a worktree that lands here writes the
+    # local ledger the gate cannot see, so the operator must hear about it.
+    if (Path(repo_root) / ".git").is_file():
+        sys.stderr.write(f"issue_findings: could not resolve the shared ledger from {repo_root}; "
+                         "writing the worktree-local .prd-os/spillover.jsonl\n")
     return Path(repo_root)
 
 
@@ -369,6 +376,17 @@ def _sync_spillover(repo_root, issue_id: str, finding: dict) -> None:
     this plugin stays independent of prd-os at import time.
     """
     ledger = _ledger_root(repo_root) / ".prd-os" / "spillover.jsonl"
+    # The lock spans the READ and the append and is released BEFORE the Linear
+    # link: the filer records its link through prd_runner, which takes this same
+    # lock on a new file description, so holding it there would deadlock.
+    with _ledger_lock(ledger):
+        record = _sync_spillover_locked(ledger, issue_id, finding)
+    if record is not None and record.get("status") == "open":
+        _link_spillover(repo_root, ledger, record)
+
+
+def _sync_spillover_locked(ledger: Path, issue_id: str, finding: dict):
+    """Read-modify-append under the ledger lock. Returns the appended row or None."""
     sid = f"defer-{issue_id}-{finding.get('id')}"
     existing: dict = {}
     if ledger.is_file():
@@ -386,7 +404,7 @@ def _sync_spillover(repo_root, issue_id: str, finding: dict) -> None:
     disposition = finding.get("disposition")
     if disposition == "deferred":
         if existing and existing.get("status") == "open":
-            return  # idempotent: already tracked open
+            return None  # idempotent: already tracked open
         record = {
             "id": sid,
             "source": issue_id,
@@ -413,11 +431,40 @@ def _sync_spillover(repo_root, issue_id: str, finding: dict) -> None:
             resolved_at=_now_iso(),
         )
     else:
-        return
+        return None
 
     _append_ledger(ledger, record)
-    if record.get("status") == "open":
-        _link_spillover(repo_root, ledger, record)
+    return record
+
+
+@contextlib.contextmanager
+def _ledger_lock(ledger: Path):
+    """Same lock file and protocol as prd_runner._spillover_lock (`<ledger>.lock`, flock EX).
+
+    why (PR #1034 review, round 1): ASK-1805 moved this writer onto the SHARED
+    ledger, where prd_runner's resolve/reclassify read-copy-append under this lock.
+    An unlocked read here can form a stale copy that resurrects a resolved row
+    (the PR #112 race). Degrades like prd_runner's: a lock that cannot be taken
+    is said out loud and the write still lands, because a lost capture is worse
+    than a false-red gate.
+    """
+    lock_path = ledger.with_name(ledger.name + ".lock")
+    fh = None
+    try:
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        fh = lock_path.open("w")
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+    except OSError as exc:
+        if fh is not None:
+            fh.close()
+            fh = None
+        sys.stderr.write(f"issue_findings: spillover lock unavailable ({exc}); writing unlocked\n")
+    try:
+        yield
+    finally:
+        if fh is not None:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            fh.close()
 
 
 def _append_ledger(ledger: Path, record: dict) -> None:
