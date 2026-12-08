@@ -1,0 +1,117 @@
+"""ticket-staleness.py: the $0 pass over open tickets (ASK-6650).
+
+Each test builds a tmp git repo and tmp JSONL files. Nothing reads a live
+ledger, the spillover review's state, or Linear.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("ticket_staleness",
+                                                  SCRIPTS / "ticket-staleness.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+ts = _load()
+
+
+def _git(repo, *args, env=None):
+    return subprocess.run(["git", "-C", str(repo), *args], check=True,
+                          capture_output=True, text=True, env=env).stdout.strip()
+
+
+@pytest.fixture
+def world(tmp_path):
+    r = tmp_path / "repo"
+    (r / "src").mkdir(parents=True)
+    _git(tmp_path, "init", "-q", "-b", "main", str(r))
+    _git(r, "config", "user.email", "t@example.invalid")
+    _git(r, "config", "user.name", "t")
+    for name in ("keep.py", "edit.py", "drop.py", "aside.md"):
+        (r / "src" / name).write_text(f"{name}\n")
+    _git(r, "add", "-A")
+    _git(r, "commit", "-qm", "init")
+    filed_ref = _git(r, "rev-parse", "HEAD")
+    (r / "src" / "edit.py").write_text("changed\n")
+    _git(r, "rm", "-q", "src/drop.py")
+    _git(r, "commit", "-qam", "later")
+    repos = tmp_path / "repos.json"
+    repos.write_text(json.dumps({"r": {"path": str(r), "branch": "main"}}))
+    return {"repo": r, "filed_ref": filed_ref, "repos": json.loads(repos.read_text()),
+            "repos_path": repos, "tmp": tmp_path}
+
+
+def _assess(world, **row):
+    return ts.assess({"id": "T-1", "repo": "r", **row}, world["repos"], ts.Trees())
+
+
+def test_backfill_buckets_and_actions(world):
+    ref = world["filed_ref"]
+    keep = _assess(world, description="bug at src/keep.py:3", filing_ref=ref)
+    assert (keep["source"], keep["bucket"], keep["action"]) == ("backfill", "unchanged", "not-fixed")
+    edit = _assess(world, description="bug at src/edit.py:3", filing_ref=ref)
+    assert (edit["bucket"], edit["action"]) == ("changed", "model")
+    drop = _assess(world, description="bug at src/drop.py:3", filing_ref=ref)
+    # gone is measured 3/5 obsolete: it must NOT be a close action.
+    assert (drop["bucket"], drop["action"]) == ("gone", "model")
+    none = _assess(world, description="no file named", filing_ref=ref)
+    assert (none["source"], none["bucket"], none["action"]) == ("none", "unknown", "model")
+
+
+def test_row_map_wins_over_marker_and_backfill(world):
+    head_keep = _git(world["repo"], "rev-parse", "HEAD:src/keep.py")
+    marker = ts.tf.marker({"src/edit.py": "0" * 40})
+    got = _assess(world, fingerprint={"src/keep.py": head_keep},
+                  description=f"src/edit.py\n{marker}", filing_ref=world["filed_ref"])
+    assert (got["source"], got["bucket"]) == ("row", "unchanged")
+    got = _assess(world, description=f"src/keep.py\n{marker}", filing_ref=world["filed_ref"])
+    assert (got["source"], got["bucket"]) == ("marker", "changed")
+
+
+def test_filing_ref_derived_from_filed_time(world):
+    filed = _git(world["repo"], "log", "-1", "--format=%cI", world["filed_ref"])
+    # Same-second commits make "before" ambiguous; this only checks the
+    # derived ref is a real commit and the bucket is computed from it.
+    got = _assess(world, description="src/keep.py:1", filed=filed)
+    assert got["source"] == "backfill" and got["bucket"] == "unchanged"
+
+
+def test_cited_bucket_ignores_files_named_in_passing(world):
+    got = _assess(world, description="defect at src/keep.py:9, see also src/edit.py",
+                  filing_ref=world["filed_ref"])
+    assert got["bucket"] == "changed"          # edit.py moved
+    assert got["bucket_cited"] == "unchanged"  # but the cited file did not
+
+
+def test_unknown_repo_is_unknown_not_an_error(world):
+    got = ts.assess({"id": "T", "repo": "nope", "description": "src/keep.py"},
+                    world["repos"], ts.Trees())
+    assert got["bucket"] == "unknown" and got["action"] == "model"
+
+
+def test_verdict_head_ref_is_used_for_scoring(world, capsys):
+    pop = world["tmp"] / "pop.jsonl"
+    pop.write_text(json.dumps({"id": "T-1", "repo": "r",
+                               "description": "src/edit.py:1"}) + "\n")
+    ver = world["tmp"] / "ver.jsonl"
+    # The judge read the tree at filing time as its head: edit.py unchanged there.
+    ver.write_text(json.dumps({"id": "T-1", "action_now": "work",
+                               "filing_ref": world["filed_ref"],
+                               "head_ref": world["filed_ref"]}) + "\n")
+    out = world["tmp"] / "out.jsonl"
+    assert ts.main(["--population", str(pop), "--repos", str(world["repos_path"]),
+                    "--out", str(out), "--verdicts", str(ver)]) == 0
+    row = json.loads(out.read_text())
+    assert row["bucket"] == "unchanged"
+    assert "bucket=unchanged: n=1 work=1" in capsys.readouterr().out

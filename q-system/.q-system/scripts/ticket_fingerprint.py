@@ -55,6 +55,20 @@ MAX_PATHS = 20
 
 BUCKETS = ("gone", "unchanged", "changed", "unknown")
 
+# What a bucket lets a $0 pass DO. Measured 2026-12-08 on 597 Opus-labelled
+# tickets (~/.local/state/kipi/tmp/fingerprint-pass.md): unchanged -> Opus
+# "work" only 72.6%, but unchanged -> "not fixed" 93.7%; gone -> obsolete 3/5.
+# So no bucket closes or keeps a ticket alone. "unchanged" only says the
+# defect is not fixed, which drops the fixed-check from the judge and blocks
+# a close-as-fixed. Everything else goes to a model, as before.
+ACTIONS = {"unchanged": "not-fixed", "gone": "model", "changed": "model",
+           "unknown": "model"}
+
+# A file cited with a line number (`path:12`) is the one the finding is
+# ABOUT; one named in passing is often a test or config next to it. The same
+# pass measured the cited-only variant at 16/19 = 84.2% (coverage 3.7%).
+CITED_RE = re.compile(r"(?<![\w/.-])((?:[\w.-]+/)*[\w-][\w.-]*\.(?:" + _EXT + r")):\d")
+
 
 def _git(repo_root, *args: str, timeout: float = 20.0) -> str | None:
     """stdout of a read-only git command, or None. GIT_OPTIONAL_LOCKS=0
@@ -115,6 +129,18 @@ def resolve_paths(text: str, tracked) -> list:
             if len(found) >= MAX_PATHS:
                 break
     return found
+
+
+def cited_paths(text: str, tracked) -> list:
+    """The subset of resolve_paths that the text cites with `:<line>`."""
+    cited = set()
+    for m in CITED_RE.finditer(text or ""):
+        tok = m.group(1)
+        while tok.startswith("./"):   # a prefix, not lstrip: .github/ keeps its dot
+            tok = tok[2:]
+        cited.add(tok)
+    return [p for p in resolve_paths(text, tracked)
+            if p in cited or any(p.endswith("/" + c) or p == c for c in cited)]
 
 
 def stamp(text: str, repo_root, extra_paths=()) -> dict:
