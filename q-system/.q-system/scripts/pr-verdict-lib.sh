@@ -837,6 +837,40 @@ extract_followup_findings() {
     /^major[|]/ { if (nb()) print }'
 }
 
+# fix_in_pr_rows <review-file> <pr-files-list> <this-round> <max-rounds>
+# The nonblocking majors that go back as REWORK instead of out to the ledger.
+#
+# WHY (ASK-6627, sp-5547e18c). A nonblocking major was released to a spillover
+# row + Linear ticket even when the file it names is IN THE PR'S OWN DIFF and
+# rounds remained. Measured 2026-12-08: four PRs filed such rows in one day,
+# each a ticket the founder then had to close ("not have more spillovers because
+# then we're wasting our time just creating more tickets"). The fix belongs in
+# the PR that owns the line, while the author still has the context.
+#
+# THE CAP STAYS THE CAP. Only a round that is NOT the last one reroutes: on the
+# final round (this-round >= max-rounds) nothing prints, so MAX_ROUNDS still
+# ends the loop and the old capture path runs unchanged. It reopens nothing: it
+# only changes the verdict of the round being posted.
+#
+# A row whose location names a file outside the diff, or has no readable path,
+# is NOT rerouted: the author cannot fix code the PR does not touch.
+fix_in_pr_rows() {
+  local f="$1" files="$2" round="$3" max="$4" row loc
+  case "$round$max" in ''|*[!0-9]*) return 0 ;; esac
+  [ "$round" -lt "$max" ] || return 0
+  [ -s "$f" ] && [ -s "$files" ] || return 0
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    case "$row" in major\|*) ;; *) continue ;; esac
+    loc="$(findings_row_parts "$row" | sed -n 3p)"
+    loc="${loc//\`/}"; loc="${loc# }"; loc="${loc%%:*}"; loc="${loc#./}"
+    [ -n "$loc" ] || continue
+    if grep -Fxq -- "$loc" "$files"; then printf '%s\n' "$row"; fi
+  done <<EOF
+$(extract_followup_findings "$f")
+EOF
+}
+
 # findings_row_parts <row>
 # Splits ONE findings row into severity, claim and location, on three lines in
 # that order, with the optional trailing mark removed.

@@ -2373,6 +2373,20 @@ else
   VERDICT="$STATED_VERDICT"
   echo "  NOTE: no FINDINGS block; verdict read from prose (weaker)"
 fi
+# FIX IN THE PR, NOT IN A TICKET (ASK-6627, sp-5547e18c). A nonblocking major
+# naming a file this PR changes goes back as rework while rounds remain: the
+# verdict becomes REQUEST CHANGES for this round and nothing is filed. The last
+# round (MAX_ROUNDS) keeps the old capture path, so the cap is unchanged.
+# Placed BEFORE the record and status are written so they agree with the verdict.
+# Minors are untouched: a minor already rides along in a REQUEST CHANGES review.
+if [ "$VERDICT" = "APPROVE WITH NITS" ] && [ -n "$ISSUE" ]; then
+  _FIP="$(fix_in_pr_rows "$REVIEW" "$PR_CONTEXT_DIR/pr.files" "$((PRIOR_ROUNDS + 1))" "$MAX_ROUNDS")"
+  if [ -n "$_FIP" ]; then
+    echo "  FIX-IN-PR: $(printf '%s\n' "$_FIP" | grep -c .) nonblocking major(s) name a file in this PR's diff and round $((PRIOR_ROUNDS + 1)) of $MAX_ROUNDS leaves a next round; verdict APPROVE WITH NITS -> REQUEST CHANGES, nothing filed." >&2
+    printf '%s\n' "$_FIP" | sed 's/^/    rework: /' >&2
+    VERDICT="REQUEST CHANGES"
+  fi
+fi
 echo "  verdict: ${VERDICT:-unstated}$DRY_NOTE"
 
 # Single writer for verdict state. The worker's rework gate reads THIS record,
