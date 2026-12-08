@@ -143,7 +143,7 @@ def refuse_if_worktree(root):
 
 
 def detect_mode(root, errors):
-    """skeleton iff instance-registry.json exists at repo root. A present but
+    """skeleton iff instance-registry.json or instance-registry.example.json exists at repo root. A present but
     unparseable registry is RED, never silently instance mode (finding-13)."""
     reg = root / "instance-registry.json"
     if not reg.is_file():

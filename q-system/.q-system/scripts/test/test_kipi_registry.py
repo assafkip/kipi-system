@@ -15,7 +15,9 @@ import kipi_registry as kr  # noqa: E402
 
 class Base(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp())
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        self.tmp = Path(self._td.name)
         self.root = self.tmp / "root"
         self.root.mkdir()
         self.home = self.tmp / "home"
@@ -62,8 +64,8 @@ class T(Base):
         self.assertIsNone(kr.resolve(self.root))
 
     def test_instance_tree_never_reaches_the_fleet_registry(self):
-        # An instance (or a test fixture) has no marker. Falling through to the
-        # live file would hand it the whole fleet and make fixtures non-hermetic.
+        # An instance, or a fixture built without the example, has no marker.
+        # Falling through to the live file would hand it the whole fleet.
         self.live.write_text("{}")
         self.assertIsNone(kr.resolve(self.root))
 

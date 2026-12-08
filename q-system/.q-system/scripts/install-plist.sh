@@ -153,8 +153,9 @@ if [ "$MODE" = "--all" ] || [ "$MODE" = "--missing" ] || [ "$MODE" = "--pinned" 
   # registry's word, not the directory's: instance-registry.json at this root
   # naming this root as the skeleton.
   _skeleton=""
-  if [ -f "$KIPI_REPO/instance-registry.json" ]; then
-    _skeleton="$(python3 -c 'import json,sys,os; print(os.path.realpath(json.load(open(sys.argv[1]))["skeleton"]["path"]))' "$KIPI_REPO/instance-registry.json" 2>/dev/null || true)"
+  _reg="$(python3 "$KIPI_REPO/q-system/.q-system/scripts/kipi_registry.py" "$KIPI_REPO" 2>/dev/null || echo "$KIPI_REPO/instance-registry.json")"
+  if [ -f "$_reg" ]; then
+    _skeleton="$(python3 -c 'import json,sys,os; print(os.path.realpath(json.load(open(sys.argv[1]))["skeleton"]["path"]))' "$_reg" 2>/dev/null || true)"
   fi
   # --missing RUNS ONLY FROM THE REGISTRY SKELETON, and the check lives here rather
   # than only in kipi-update.sh's arm_new_jobs so that a SECOND caller cannot lose

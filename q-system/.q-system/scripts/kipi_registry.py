@@ -9,8 +9,8 @@ fail its own way. One order, one place:
 
   1. $KIPI_REGISTRY                     explicit override (tests, operators)
   2. <root>/instance-registry.json      when it opens (file or symlink): the
-                                        shared checkout keeps a gitignored
-                                        symlink here for unrepointed readers
+                                        operator MAY keep a gitignored symlink
+                                        here; nothing creates or requires it
   3. ~/.config/kipi/instance-registry.json   the live copy, only for a tree that
                                         is_skeleton() says is the skeleton
 
@@ -43,9 +43,10 @@ def resolve(root=None):
         # path that cannot be opened, so it falls through to the live copy.
         if os.path.exists(cand):
             return cand
-    # Only a skeleton-marked tree reaches the fleet registry. An instance or a
-    # test fixture has no marker, and handing it the live file would give it the
-    # whole fleet and make every fixture depend on this machine's state.
+    # Only a skeleton-marked tree reaches the fleet registry. An instance has no
+    # marker. A fixture that CLONES HEAD does carry the example, so it reaches the
+    # live file on a machine that has one: a fixture that must be hermetic sets
+    # KIPI_REGISTRY or HOME itself.
     if not (root and is_skeleton(root)):
         return None
     live = live_path()

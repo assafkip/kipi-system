@@ -752,7 +752,12 @@ def semantic_separation_violations(repo_root=SCRIPT_DIR):
 def phase_0():
     phase_header(0, "Pre-execution checks")
 
-    check("fleet registry resolves (live copy, or the tracked example in a worktree/CI)", file_exists(REGISTRY))
+    if kipi_registry.resolve(SCRIPT_DIR):
+        check("instance-registry.json resolves", True)
+    else:
+        # The example is a schema, not a fleet: say so rather than print a PASS
+        # for zero instances (ASK-2860 review).
+        warn("no live fleet registry here (CI or a fresh worktree): per-instance checks validate 0 instances")
     check("q-system/ directory exists in skeleton", dir_exists(os.path.join(SCRIPT_DIR, "q-system")))
 
     if os.getenv('CI') == 'true':

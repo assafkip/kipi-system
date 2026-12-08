@@ -870,7 +870,7 @@ def main(argv=None) -> int:
     # would edit the record of why the migration exists.
     if (os.path.isfile(os.path.join(args.repo, "instance-registry.json"))
             or os.path.isfile(os.path.join(args.repo, "instance-registry.example.json"))):
-        print("ERROR: that is the skeleton (instance-registry.json at its root). "
+        print("ERROR: that is the skeleton (instance-registry.json or instance-registry.example.json at its root). "
               "It already carries voiceloop; its remaining mentions are history. "
               "Point --repo at an instance.", file=sys.stderr)
         return 2

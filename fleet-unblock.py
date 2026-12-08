@@ -430,7 +430,7 @@ def main():
         _resolved = None
     _reg_path = pathlib.Path(_resolved) if _resolved else skeleton / "instance-registry.json"
     if not _reg_path.is_file():
-        sys.exit(f"fleet-unblock.py: no fleet registry at {_reg_path} (set KIPI_REGISTRY or create ~/.config/kipi/instance-registry.json)")
+        sys.exit(f"fleet-unblock.py: no fleet registry at {_reg_path} (set KIPI_REGISTRY, or run from a tree with instance-registry.example.json and a live copy at ~/.config/kipi/instance-registry.json)")
     registry = json.loads(_reg_path.read_text())
     entries = [
         i for i in registry["instances"]

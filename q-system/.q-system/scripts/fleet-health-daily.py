@@ -63,7 +63,13 @@ import os
 import os as _kr_os, sys as _kr_sys
 # Tests load scripts by file path, where the scripts dir is not on sys.path.
 _kr_sys.path.insert(0, _kr_os.path.dirname(_kr_os.path.abspath(__file__)))
-import kipi_registry  # ASK-2860: one resolver for the live registry
+try:
+    import kipi_registry  # ASK-2860: one resolver for the live registry
+except ImportError:
+    # A script copied ALONE (the mutation fixtures do this) has no resolver beside
+    # it. A stub that finds nothing keeps the old root-path default working there.
+    class kipi_registry:  # noqa: N801
+        resolve = staticmethod(lambda root=None: None)
 import re
 import shlex
 import subprocess
@@ -2534,6 +2540,9 @@ def fleet_repos(registry=None) -> list:
         entries = json.loads(registry.read_text()).get("instances", [])
     except (OSError, ValueError):
         entries = []
+        # A one-repo fleet must not read as a clean fleet (ASK-2860: the live
+        # registry is no longer tracked, so a worktree can legitimately lack it).
+        print(f"  fleet_repos: no readable registry at {registry}; scanning the skeleton only", file=sys.stderr)
     for e in entries:
         if str(e.get("status", "")).startswith("merged") or e.get("skeleton_managed") is False:
             continue

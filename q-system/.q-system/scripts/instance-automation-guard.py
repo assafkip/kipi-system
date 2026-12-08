@@ -56,7 +56,7 @@ def _under_owned_subtree(norm):
 
 
 def is_skeleton(project_dir):
-    """The skeleton (kipi-system) has instance-registry.json at its root; instances do not."""
+    """The skeleton (kipi-system) has instance-registry.json (or the tracked instance-registry.example.json) at its root; instances do not."""
     return (os.path.exists(os.path.join(project_dir, "instance-registry.json"))
             or os.path.exists(os.path.join(project_dir, "instance-registry.example.json")))
 
