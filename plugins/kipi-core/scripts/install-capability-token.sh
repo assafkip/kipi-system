@@ -55,9 +55,11 @@ if [ ! -f "$HOOK" ]; then
 fi
 
 # Code lines only: a comment carrying the signature must not skip a real patch.
-# Captured, not piped: under pipefail `grep -q` closing early SIGPIPEs the left
-# side and the check flips at random (seen as a 1-in-7 flaky upgrade test).
-has_integ() { local code; code="$(grep -v '^[[:space:]]*#' "$1")"; grep -qF "$INTEG_SIG" <<<"$code"; }
+# Anchored on the whole `if ...; then` line, so neither a comment line nor a
+# trailing comment on a different line can stand in for it. One grep on the file,
+# no pipe: under pipefail an early-closing `grep -q` SIGPIPEs its left side and
+# the check flipped at random (seen as a 1-in-7 flaky upgrade test).
+has_integ() { grep -qE '^[[:space:]]*if .*"\$_ct" check "\$_scope" "\$CWD"; then[[:space:]]*$' "$1"; }
 if has_integ "$HOOK"; then
   echo "install: hook already integrated (idempotent no-op)"
   exit 0
