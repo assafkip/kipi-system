@@ -220,3 +220,13 @@ def test_wrapper_verb_mutants_are_caught(world, mutation, why):
     # the plain start still denies, so a mutant that disables the whole hook or
     # leaves the wrapper read intact cannot pass for a caught one.
     assert got == ["allow", "deny"], "mutant %r: the test cannot see this line, got %r" % (why, got)
+
+
+@pytest.mark.parametrize("command", [
+    "launchctl asuser 501 sudo launchctl kickstart gui/501/com.kipi.fleet-sync",
+    "launchctl asuser 501 env X=1 launchctl start com.kipi.fleet-sync",
+])
+def test_named_wrapper_gap_is_allowed(world, command):
+    """ASK-3669 NAMED GAP, pinned as it is today: an interposed sudo/env hides the
+    verb. If the gap is closed, flip this case to deny."""
+    assert decide(world, command)[0] == "allow", command

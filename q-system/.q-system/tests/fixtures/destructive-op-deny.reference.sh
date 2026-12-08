@@ -893,7 +893,8 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
         # this gate. Skip the wrapper, its one id token, and an inner `launchctl`.
         # NAMED GAP: only an inner `launchctl` or the bare verb is read after the
         # wrapper. `asuser 501 sudo|env|nice|bash -c launchctl kickstart ...`
-        # still hides the verb here; this hook states it covers direct invocation.
+        # still hides the verb here, and the wrapped start is ALLOWED (pinned by
+        # test_named_wrapper_gap_is_allowed so a later fix has a case to flip).
         if [ "$_lskip" -gt 0 ]; then _lskip=$((_lskip-1)); continue; fi
         if [ -z "$_lverb" ]; then
           case "$_lt" in -*) continue ;; esac
