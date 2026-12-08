@@ -881,10 +881,10 @@ def prompt_description(issue: dict) -> str:
 
 # ASK-6650. The $0 file check: the git blob hash of each file the ticket names,
 # at filing, against the repo's HEAD now (idea from google/abfs ReadPatch
-# verification). Measured 2026-12-08 on 597 Opus-labelled tickets
-# (~/.local/state/kipi/tmp/fingerprint-pass.md): "unchanged" meant "not fixed"
-# 89/95 times but "worth doing" only 69/95, and "gone" meant obsolete 3/5. So the check is a FACT for the model, never a close or a promote
-# on its own. It sits OUTSIDE the alert block: it is computed here, not text a
+# verification). Measured 2026-12-08 on 597 Opus-labelled tickets (the
+# parallel pass in PR #1038's body): "unchanged" meant "not fixed" 89/95
+# times but "worth doing" only 69/95, and "gone" meant obsolete 3/5. So the
+# check is a FACT for the model, never a close or a promote on its own. It sits OUTSIDE the alert block: it is computed here, not text a
 # filer wrote.
 _FILE_CHECK_TEXT = {
     "unchanged": ("File check (computed by the triage, $0): every file this ticket "
@@ -902,6 +902,19 @@ _MENTIONED_TEXT = {
     "changed": " Other files it mentions changed since it was filed, so a fix may sit there.",
     "gone": " The other files it mentions are gone from the repo now.",
 }
+
+
+def _check_text(issue: dict, stale) -> str:
+    """The text the file check resolves paths from: what the model is shown
+    (PR #1053 round 1: never name a file past the 4000-char cut), plus the
+    capture-time marker from the FULL description. The marker sits at the end
+    and a long ticket loses it to the cut; without it the backfill could call
+    a ticket fixed before filing "not fixed" (PR #1053 round 2, major)."""
+    shown = prompt_description(issue)
+    m = stale.tf.MARKER_RE.search(issue.get("description") or "")
+    if m:  # a duplicate marker parses the same; no need to test for it
+        shown += "\n" + m.group(0)
+    return shown
 
 
 def file_check(issue: dict, rows: list | None = None) -> str:
@@ -927,9 +940,7 @@ def file_check(issue: dict, rows: list | None = None) -> str:
             return ""
         got = stale.assess({"id": issue.get("identifier"), "repo": "r",
                             "title": issue.get("title"),
-                            # The text the model is shown, so the line never
-                            # names a file past its 4000-char cut (PR #1053).
-                            "description": prompt_description(issue),
+                            "description": _check_text(issue, stale),
                             "filed": issue.get("createdAt")},
                            {"r": {"path": path, "branch": "HEAD"}}, stale.Trees())
         # A ticket that cites a file as path:N is ABOUT that file; files it only
@@ -954,6 +965,10 @@ def file_check(issue: dict, rows: list | None = None) -> str:
         if bucket == "changed":
             moved = set(got.get("moved") or ())
             paths = [p for p in paths if p in moved]
+            # A map with a null sha for a path absent at HEAD is "changed"
+            # with no file to name; say nothing rather than "changed: ."
+            if not paths:
+                return ""
         # Whole paths only: a cut path names a file that does not exist.
         shown = ", ".join(paths[:5]) + (f" and {len(paths) - 5} more" if len(paths) > 5 else "")
         return "\n" + text.format(paths=shown, scope=scope, rest=rest) + "\n"

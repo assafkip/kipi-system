@@ -55,12 +55,12 @@ MAX_PATHS = 20
 
 BUCKETS = ("gone", "unchanged", "changed", "unknown")
 
-# What a bucket lets a $0 pass DO. Measured 2026-12-08 on 597 Opus-labelled
-# tickets (~/.local/state/kipi/tmp/fingerprint-pass.md): unchanged -> Opus
-# "work" only 72.6%, but unchanged -> "not fixed" 93.7%; gone -> obsolete 3/5.
-# So no bucket closes or keeps a ticket alone. "unchanged" only says the
-# defect is not fixed, which drops the fixed-check from the judge and blocks
-# a close-as-fixed. Everything else goes to a model, as before.
+# What a bucket would let a $0 pass do. Measured 2026-12-08 on 597
+# Opus-labelled tickets (the parallel pass in PR #1038's body): unchanged ->
+# Opus "work" only 72.6%, but unchanged -> "not fixed" 93.7%; gone ->
+# obsolete 3/5. So no bucket closes or keeps a ticket alone. The action is
+# ADVICE written into ticket-staleness.py's batch output; nothing reads it to
+# block or skip anything. The triage gets the bucket as a fact line instead.
 ACTIONS = {"unchanged": "not-fixed", "gone": "model", "changed": "model",
            "unknown": "model"}
 

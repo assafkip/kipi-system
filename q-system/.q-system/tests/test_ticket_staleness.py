@@ -222,3 +222,22 @@ def test_triage_reads_only_the_text_the_model_sees(world):
     rows = [{"name": "P", "path": str(world["repo"])}]
     assert triage.file_check(_issue(world, "x" * 4100 + " bug at src/keep.py:1"), rows) == ""
     assert "src/keep.py" in triage.file_check(_issue(world, "bug at src/keep.py:1 " + "x" * 4100), rows)
+
+
+def test_triage_keeps_the_marker_of_a_long_ticket(world):
+    # PR #1053 round 2, major: the marker sits past the 4000-char cut; losing
+    # it fell back to a backfill. The capture map must still decide.
+    rows = [{"name": "P", "path": str(world["repo"])}]
+    fp = {"src/edit.py": _git(world["repo"], "rev-parse", f"{world['filed_ref']}:src/edit.py")}
+    line = triage.file_check(_issue(world, "x" * 4100 + "\n" + ts.tf.marker(fp)), rows)
+    assert "changed since" in line and "src/edit.py" in line
+
+
+def test_triage_says_nothing_when_no_changed_file_can_be_named(world):
+    # PR #1053 round 2: a null sha for a path absent at HEAD makes the ticket
+    # "changed" with no moved file; never print "changed since it was filed: ."
+    rows = [{"name": "P", "path": str(world["repo"])}]
+    keep = _git(world["repo"], "rev-parse", "HEAD:src/keep.py")
+    line = triage.file_check(_issue(world, "see src/keep.py\n" + ts.tf.marker(
+        {"src/keep.py": keep, "src/ghost.py": None})), rows)
+    assert line == ""
