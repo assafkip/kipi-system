@@ -192,7 +192,7 @@ def test_triage_line_follows_the_cited_file(world):
 def test_triage_line_never_cuts_a_path(world):
     rows = [{"name": "P", "path": str(world["repo"])}]
     many = {f"gone/very-long-detector-name-number-{i:02d}.py": "0" * 40 for i in range(8)}
-    line = triage.file_check(_issue(world, ts.tf.marker(many)), rows)
+    line = triage.file_check(_issue(world, " ".join(many) + "\n" + ts.tf.marker(many)), rows)
     assert "and 3 more" in line
     assert line.count("very-long-detector-name-number-") == 5
     assert "number-04.py and 3 more" in line
@@ -202,7 +202,7 @@ def test_triage_line_at_exactly_five_paths_has_no_more(world):
     # Review round 3: the "> 5" boundary survived a ">= 5" mutant.
     rows = [{"name": "P", "path": str(world["repo"])}]
     five = {f"gone/f{i}.py": "0" * 40 for i in range(5)}
-    line = triage.file_check(_issue(world, ts.tf.marker(five)), rows)
+    line = triage.file_check(_issue(world, " ".join(five) + "\n" + ts.tf.marker(five)), rows)
     assert line.count("gone/f") == 5 and "more" not in line
 
 
@@ -229,8 +229,26 @@ def test_triage_keeps_the_marker_of_a_long_ticket(world):
     # it fell back to a backfill. The capture map must still decide.
     rows = [{"name": "P", "path": str(world["repo"])}]
     fp = {"src/edit.py": _git(world["repo"], "rev-parse", f"{world['filed_ref']}:src/edit.py")}
-    line = triage.file_check(_issue(world, "x" * 4100 + "\n" + ts.tf.marker(fp)), rows)
+    line = triage.file_check(_issue(world, "bug in src/edit.py " + "x" * 4100 + "\n"
+                                    + ts.tf.marker(fp)), rows)
     assert "changed since" in line and "src/edit.py" in line
+    # Round 3, major: the cut lands INSIDE the marker. The map must still
+    # come from the full description, never a dangling prefix + backfill.
+    mk = ts.tf.marker(fp)
+    pad = 4000 - len("bug in src/edit.py ") - len(mk) // 2
+    inside = triage.file_check(_issue(world, "bug in src/edit.py " + "x" * pad + mk), rows)
+    assert "changed since" in inside and "src/edit.py" in inside
+    # Round 3, minor: a stamped file the model never sees is not named, and a
+    # ticket with a marker never falls back to a backfill.
+    hidden = triage.file_check(_issue(world, "x" * 4100 + " src/edit.py\n" + mk), rows)
+    assert hidden == ""
+    # The marker's own JSON is not ticket text: a cut just past its first key
+    # must not make that key a "visible" file (kills mutant R1).
+    cut_after_key = 4000 - (mk.index("src/edit.py") + len("src/edit.py") + 2)
+    assert triage.file_check(_issue(world, "x" * cut_after_key + mk), rows) == ""
+    # A ticket WITH a marker never backfills the files its text happens to
+    # name: src/keep.py is visible but was not stamped (kills mutant R2).
+    assert triage.file_check(_issue(world, "see src/keep.py " + "x" * 4100 + mk), rows) == ""
 
 
 def test_triage_says_nothing_when_no_changed_file_can_be_named(world):
@@ -238,6 +256,6 @@ def test_triage_says_nothing_when_no_changed_file_can_be_named(world):
     # "changed" with no moved file; never print "changed since it was filed: ."
     rows = [{"name": "P", "path": str(world["repo"])}]
     keep = _git(world["repo"], "rev-parse", "HEAD:src/keep.py")
-    line = triage.file_check(_issue(world, "see src/keep.py\n" + ts.tf.marker(
+    line = triage.file_check(_issue(world, "see src/keep.py and src/ghost.py\n" + ts.tf.marker(
         {"src/keep.py": keep, "src/ghost.py": None})), rows)
     assert line == ""

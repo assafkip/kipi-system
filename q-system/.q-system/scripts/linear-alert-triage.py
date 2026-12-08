@@ -884,8 +884,9 @@ def prompt_description(issue: dict) -> str:
 # verification). Measured 2026-12-08 on 597 Opus-labelled tickets (the
 # parallel pass in PR #1038's body): "unchanged" meant "not fixed" 89/95
 # times but "worth doing" only 69/95, and "gone" meant obsolete 3/5. So the
-# check is a FACT for the model, never a close or a promote on its own. It sits OUTSIDE the alert block: it is computed here, not text a
-# filer wrote.
+# check is a FACT for the model, never a close or a promote on its own.
+# It sits OUTSIDE the alert block: it is computed here, not text a filer
+# wrote.
 _FILE_CHECK_TEXT = {
     "unchanged": ("File check (computed by the triage, $0): every file this ticket "
                   "{scope} is byte-identical to the day it was filed: {paths}. Nothing "
@@ -904,17 +905,30 @@ _MENTIONED_TEXT = {
 }
 
 
-def _check_text(issue: dict, stale) -> str:
-    """The text the file check resolves paths from: what the model is shown
-    (PR #1053 round 1: never name a file past the 4000-char cut), plus the
-    capture-time marker from the FULL description. The marker sits at the end
-    and a long ticket loses it to the cut; without it the backfill could call
-    a ticket fixed before filing "not fixed" (PR #1053 round 2, major)."""
-    shown = prompt_description(issue)
-    m = stale.tf.MARKER_RE.search(issue.get("description") or "")
-    if m:  # a duplicate marker parses the same; no need to test for it
-        shown += "\n" + m.group(0)
-    return shown
+def _check_row(issue: dict, stale) -> dict | None:
+    """The row assess() reads, or None when there is nothing to check.
+
+    Two rules, three review rounds on PR #1053:
+      - Paths come only from what the model is shown (the 4000-char cut), so
+        the line never names a file the model cannot see.
+      - The capture map comes from the FULL description and is handed over as
+        the row's fingerprint, never through the text: a cut that lands inside
+        the marker left a dangling prefix that parsed as no map, and the
+        backfill then called a ticket fixed before filing "not fixed".
+    A ticket WITH a marker never falls back to a backfill: when none of its
+    stamped files is visible, there is nothing to say."""
+    shown = prompt_description(issue).split(stale.tf.MARKER_PREFIX)[0]
+    row = {"id": issue.get("identifier"), "repo": "r", "title": issue.get("title"),
+           "description": shown, "filed": issue.get("createdAt")}
+    full = issue.get("description") or ""
+    if stale.tf.MARKER_PREFIX not in full:
+        return row
+    fp = stale.tf.parse_marker(full) or {}
+    seen = {p: fp[p] for p in stale.tf.resolve_paths(shown, set(fp))}
+    if not seen:
+        return None
+    row["fingerprint"] = seen
+    return row
 
 
 def file_check(issue: dict, rows: list | None = None) -> str:
@@ -938,11 +952,10 @@ def file_check(issue: dict, rows: list | None = None) -> str:
                      if alert._linear_project_of(r) == project and r.get("path")), None)
         if not path:
             return ""
-        got = stale.assess({"id": issue.get("identifier"), "repo": "r",
-                            "title": issue.get("title"),
-                            "description": _check_text(issue, stale),
-                            "filed": issue.get("createdAt")},
-                           {"r": {"path": path, "branch": "HEAD"}}, stale.Trees())
+        row = _check_row(issue, stale)
+        if row is None:
+            return ""
+        got = stale.assess(row, {"r": {"path": path, "branch": "HEAD"}}, stale.Trees())
         # A ticket that cites a file as path:N is ABOUT that file; files it only
         # names beside it are context and must not decide the line (PR #1038
         # review round 2; measured: cited "unchanged" means work 21/25).
