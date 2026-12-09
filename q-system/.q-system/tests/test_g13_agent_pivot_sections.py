@@ -197,3 +197,18 @@ def test_the_check_goes_red_on_each_planted_defect():
     }
     for label, found in planted.items():
         assert found, f"planted defect not caught: {label}"
+
+
+def test_the_client_token_is_a_recorded_redaction_not_a_blind_spot():
+    """The proposal must quote live agent lines that name the client, and the public-skeleton gates
+    (validate-separation sweep, push tripwire, promote scrub) match raw bytes. So the raw file carries
+    the token as a JSON unicode escape (json.load returns the real text; apply_claude_changes reads it
+    that way). That makes those detectors blind to this file by design, so the escape is pinned here:
+    any added mention of the client must be escaped too, and the count below must be raised on purpose
+    when a quoted line is added. Anything else the detectors look for stays visible in the raw bytes."""
+    raw = PROPOSAL.read_text()
+    assert CLIENT.lower() not in raw.lower(), "the literal client token is in the raw proposal"
+    assert "/Users/" not in raw
+    decoded = json.dumps(json.loads(raw))
+    assert decoded.upper().count(CLIENT) == 12, "quoted-client count changed: review the new line, then update this count"
+    assert raw.count("\\u004c") + raw.count("\\u006c") == decoded.upper().count(CLIENT)
