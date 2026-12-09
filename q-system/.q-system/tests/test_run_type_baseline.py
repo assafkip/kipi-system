@@ -240,7 +240,7 @@ def test_claude_desktop_entrypoint_is_interactive(tmp_path):
 
 def test_no_tracked_fixture_ends_in_jsonl():
     """ASK-6192 round 2. Instances ignore *.jsonl and their pre-commit blocked-paths check refuses it, so a
-    tracked .jsonl fixture makes every fleet sync fail at the commit step (consulting, 4 Points, ktlyst and
+    tracked .jsonl fixture makes every fleet sync fail at the commit step (consulting, 4 Points, acme and
     the lawyer repo, 2026-12-02: 'BLOCK: these paths should not be committed'). Fixtures ship as
     .jsonl.fixture and the tests copy them to .jsonl in a temp folder."""
     import subprocess

@@ -42,7 +42,7 @@ REQUIRED = {
 SCOPED = {
     ".claude/agents/cole.md": "4 Points cases",
     ".claude/agents/amber.md": "social-voice",
-    ".claude/agents/josh.md": "KTLYST Labs entity",
+    ".claude/agents/josh.md": "ACME Labs entity",
     ".claude/agents/ryan.md": "Alice project",
 }
 # These three files already say "STRATEGY.md wins". Main's STRATEGY.md still sells the
@@ -164,24 +164,24 @@ def test_the_check_goes_red_on_each_planted_defect():
     amber = next(i for i, x in enumerate(e) if x["file"].endswith("amber.md"))
     josh = next(i for i, x in enumerate(e) if x["file"].endswith("josh.md"))
     cole = e[0]["insert"]
-    ktlyst_bullet = re.search(r"^- KTLYST ban lifted.*?(?=^- )", cole, re.M | re.S).group(0)
+    acme_bullet = re.search(r"^- ACME ban lifted.*?(?=^- )", cole, re.M | re.S).group(0)
     prop = _proposal()
     planted = {
         # Finding 4: deleting the ruling-G bullet must go red even though the Rule-ID
         # line still carries the prefix RULE-2026-11-30-G.
-        "ruling G bullet deleted": mutate(0, insert=cole.replace(ktlyst_bullet, "")),
+        "ruling G bullet deleted": mutate(0, insert=cole.replace(acme_bullet, "")),
         "defers to STRATEGY.md": mutate(0, insert=cole.replace(
             "this section wins.", "this section wins, and STRATEGY.md wins over both.")),
         "wins-until dropped": mutate(0, insert=cole.replace(WINS_UNTIL, "until later")),
         "offer list dropped": mutate(amber, insert=e[amber]["insert"].replace(
             "AI accuracy inside that work", "AI work")),
-        "josh unscoped": mutate(josh, insert=e[josh]["insert"].replace("KTLYST Labs entity", "other")),
+        "josh unscoped": mutate(josh, insert=e[josh]["insert"].replace("ACME Labs entity", "other")),
         "josh precondition": mutate(josh, insert=e[josh]["insert"].replace(
             "Earlier research", "Before answering, read the research")),
         "requires dropped": proposal_problems({k: v for k, v in prop.items() if k != "requires"}),
         "apply note dropped": proposal_problems({**prop, "reason": "ASK-5994"}),
         "replace op": mutate(0, op="replace"),
-        "mid-section anchor": mutate(0, anchor="Never reference KTLYST in ASK material."),
+        "mid-section anchor": mutate(0, anchor="Never reference ACME in ASK material."),
         "file dropped": problems(e[1:]),
         "file doubled": problems(e + [e[0]]),
         "wrong id": mutate(0, insert=e[0]["insert"].replace("G13-COLE", "G13-COLX")),
