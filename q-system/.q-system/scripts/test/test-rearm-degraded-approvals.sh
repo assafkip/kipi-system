@@ -288,6 +288,9 @@ for mode in crash garbage; do
   has "$WORK/gm-$mode.out" "EXCLUDED archive:" \
     && ok "guard $mode: the archived repo is EXCLUDED, not swept" \
     || bad "guard $mode: no EXCLUDED line for the archived repo"
+  [ "$(cat "$WORK/gm-$mode.out.rc")" = "2" ] && has "$WORK/gm-$mode.out" "GUARD BROKEN" \
+    && ok "guard $mode: the run exits 2 and says GUARD BROKEN, not a clean 0" \
+    || bad "guard $mode: exit $(cat "$WORK/gm-$mode.out.rc"), want 2 with GUARD BROKEN"
 done
 
 echo
@@ -307,7 +310,7 @@ else
     || bad "THE MUTANT SURVIVED: the archived repo stayed unread with no guard call, so case 3 proves nothing"
 fi
 M2D="$WORK/mut-env"; mkdir -p "$M2D"; cp "$SCRIPTS/pr-verdict-lib.sh" "$SCRIPTS/repo-slug-lib.sh" "$M2D/"
-sed -e 's/env -u ALLOW_PS_ARCHIVE bash "$ARCHIVE_GUARD"/bash "$ARCHIVE_GUARD"/' "$SWEEP" > "$M2D/rearm-degraded-approvals.sh"
+sed -e 's/env -u ALLOW_PS_ARCHIVE perl/perl/' "$SWEEP" > "$M2D/rearm-degraded-approvals.sh"
 if diff -q "$SWEEP" "$M2D/rearm-degraded-approvals.sh" >/dev/null; then
   bad "the bypass-strip mutation did not apply"
 else

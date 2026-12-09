@@ -673,7 +673,9 @@ def archived(path: str, label: str, run=subprocess.run) -> bool:
                 timeout=30, env=env)
     except (OSError, subprocess.TimeoutExpired):
         return True
-    return '"permissionDecision":"deny"' in (p.stdout or "").replace(" ", "")
+    # Fail closed (ASK-4213): allow is rc 0 with empty stdout. A crash, a non-zero
+    # exit or any other output reads as archived, never as clear.
+    return not (p.returncode == 0 and not (p.stdout or "").strip())
 
 
 def pr_owner_set():

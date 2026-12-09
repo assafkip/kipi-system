@@ -105,7 +105,9 @@ import json, sys
 print(json.dumps({"tool_name": "Bash", "tool_input": {"command": "ls %s %s" % (sys.argv[1], sys.argv[2])}}))
 PY
 )"
-  out="$(printf '%s' "$payload" | env -u ALLOW_PS_ARCHIVE bash "$ARCHIVE_GUARD" 2>/dev/null)"
+  # perl alarm bounds a hook that never answers (macOS has no timeout(1)); the
+  # SIGALRM exit is non-zero, so a hang reads as archived like a crash does.
+  out="$(printf '%s' "$payload" | env -u ALLOW_PS_ARCHIVE perl -e 'alarm 30; exec @ARGV' bash "$ARCHIVE_GUARD" 2>/dev/null)"
   rc=$?
   # FAIL CLOSED (ASK-4213). The guard's allow is rc 0 with EMPTY stdout, and
   # nothing else. Matching only "deny" read a crashed or garbled hook as "not
@@ -113,12 +115,15 @@ PY
   # PRs (found in the PR #483 review). A crash, a non-zero exit or any output we
   # cannot parse as an allow is treated as archived: reported EXCLUDED, not read.
   [ "$rc" -eq 0 ] && [ -z "$out" ] && return 1
+  # A broken guard is counted apart from a real archive hit, so the run can exit
+  # non-zero instead of reporting a clean sweep of nothing (PR #1067 review).
+  case "$out" in *'"permissionDecision":"deny"'*) ;; *) N_GUARD_BROKEN=$((N_GUARD_BROKEN+1)) ;; esac
   return 0
 }
 
 short() { printf '%s' "${1:0:7}"; }
 
-N_REPOS=0; N_EXCLUDED=0; N_UNREADABLE=0; N_PRS=0; N_DEGRADED=0
+N_GUARD_BROKEN=0; N_REPOS=0; N_EXCLUDED=0; N_UNREADABLE=0; N_PRS=0; N_DEGRADED=0
 N_SELECTED=0; N_ALREADY=0; N_ARM=0; N_FAILED=0; N_HELD=0
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 
@@ -222,6 +227,10 @@ echo "-- $MODE: $N_REPOS dispatch-enabled repo(s), $N_EXCLUDED excluded as archi
 if [ "$N_REPOS" -eq 0 ]; then
   echo "REFUSED: fleet_candidates returned no repo at all, not even home; nothing was swept" >&2
   exit 3
+fi
+if [ "$N_GUARD_BROKEN" -gt 0 ]; then
+  echo "GUARD BROKEN: the archive guard crashed, hung or answered garbage $N_GUARD_BROKEN time(s); those repos were excluded, not swept. Fix $ARCHIVE_GUARD." >&2
+  exit 2
 fi
 [ "$N_UNREADABLE" -eq 0 ] && [ "$N_FAILED" -eq 0 ] || exit 2
 exit 0
