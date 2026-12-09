@@ -1163,15 +1163,8 @@ except Exception: pass' "$f" 2>/dev/null || true
 # record's head_sha with no model call and marks it same_tree_as; counting
 # that as a round charged a worker round per CI re-trigger (PR #1047 review,
 # round 2). A real review writes a fresh record, which never carries the mark.
-# review_was_same_tree_reuse <verdict-json> <cksum before the review>
-# 0 when the run changed the record only to advance it for an identical tree.
-review_was_same_tree_reuse() {
-  local f="$1" before="$2"
-  [ -s "$f" ] || return 1
-  [ "$(cksum < "$f" 2>/dev/null)" != "$before" ] || return 1
-  ! review_round_written "$f" "$before"
-}
-
+# An unreadable record counts as a round: an extra round is safe, a missed one
+# lets the loop run past its cap.
 review_round_written() {
   local f="$1" before="$2"
   [ -s "$f" ] || return 1
@@ -1179,6 +1172,19 @@ review_round_written() {
   python3 -c 'import json,sys
 try: sys.exit(1 if json.load(open(sys.argv[1])).get("same_tree_as") else 0)
 except Exception: sys.exit(0)' "$f" 2>/dev/null
+}
+
+# review_was_same_tree_reuse <verdict-json> <cksum before the review>
+# 0 only when the record changed AND positively carries same_tree_as. It is
+# not the negation of review_round_written: a failed probe there meant "a
+# round", and here it must mean "not a reuse" (PR #1065 r1).
+review_was_same_tree_reuse() {
+  local f="$1" before="$2"
+  [ -s "$f" ] || return 1
+  [ "$(cksum < "$f" 2>/dev/null)" != "$before" ] || return 1
+  python3 -c 'import json,sys
+try: sys.exit(0 if json.load(open(sys.argv[1])).get("same_tree_as") else 1)
+except Exception: sys.exit(1)' "$f" 2>/dev/null
 }
 
 # degraded_from_record <verdict-json>

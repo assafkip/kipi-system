@@ -1637,6 +1637,9 @@ with os.fdopen(fd, "w") as f:
 os.replace(tmp, dst)' "$SAME_HEAD_REC" "$(verdict_record_write_path "$VERDICT_DIR" "$REVIEW_SLUG" "$PR")" "$HEAD_SHA" "$SAME_TREE_FROM" \
       || _same_why="the verdict record could not be advanced to ${HEAD_SHA:0:12}"
   fi
+  # A declined reuse falls through to a real review: it must not post the
+  # "same tree as" prefix, which claims no model call ran (PR #1065 r1).
+  [ -z "$_same_why" ] || SAME_TREE_FROM=""
   if [ -z "$_same_why" ]; then
     [ -z "$SAME_TREE_FROM" ] || echo "  delta: ${HEAD_SHA:0:12} has the same tree as the reviewed ${SAME_TREE_FROM:0:12} and the review key matches."
     echo "  delta: nothing new since the last reviewed sha ${_same_want:0:12}; reusing the recorded $_same_verdict ($(basename "$SAME_HEAD_REC"), $_same_by). No model call made. --full forces a new whole read."

@@ -420,6 +420,29 @@ ok "same tree, new sha, default path: the recorded APPROVE reused and labelled, 
 ( . "$D/pr-verdict-lib.sh"; review_was_same_tree_reuse "$REC" "$(cksum < "$REC")" ) \
   && fail "an unchanged record was called a same-tree reuse"
 ok "the worker's round counter does not count a same-tree reuse"
+# PR #1065 r1: an unreadable changed record is never a reuse (it counts as a
+# round), so the two predicates must not both be the negation of one probe.
+printf 'not json' > "$WORK/corrupt.json"
+( . "$D/pr-verdict-lib.sh"; review_was_same_tree_reuse "$WORK/corrupt.json" "0 0" ) \
+  && fail "a corrupt record was called a same-tree reuse"
+( . "$D/pr-verdict-lib.sh"; review_round_written "$WORK/corrupt.json" "0 0" ) \
+  || fail "a corrupt changed record was not counted as a round"
+ok "a corrupt record counts as a round and is not a reuse"
+
+# PR #1065 r1: a DECLINED same-tree reuse runs a real review, and its status
+# must not carry "same tree as" (that prefix claims no model call ran).
+cp "$WORK/rec.6652.bak" "$REC"
+set_rec_field head_sha "\"$SHA2\""; set_rec_field verdict '"APPROVE"'; set_rec_field usable true
+set_rec_field degraded true; set_rec_field review_key "\"$KEY\""
+echo "$EMPTY" > "$WORK/head"; before="$(calls)"; : > "$GH_LOG"
+run_reviewer "$WORK/r4d.out" --post
+[ "$(calls)" -gt "$before" ] || fail "fixture: the degraded same-tree record was reused:
+$(tail -10 "$WORK/r4d.out")"
+grep "statuses/$EMPTY" "$GH_LOG" | grep -q 'context=kipi/reviewer-approved' || fail "the declined reuse posted no status:
+$(cat "$GH_LOG")"
+grep "statuses/$EMPTY" "$GH_LOG" | grep -q "same tree as" && fail "a real review after a declined reuse was labelled 'same tree as':
+$(grep statuses "$GH_LOG")"
+ok "a declined same-tree reuse runs a real review with no reuse label"
 
 # Round-1 review: a merge commit can keep the tree and move the base (main's
 # side dropped), so the PR diff now reverts main. A merge must read.
