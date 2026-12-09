@@ -671,11 +671,17 @@ def archived(path: str, label: str, run=subprocess.run) -> bool:
     try:
         p = run(["bash", str(guard)], input=payload, capture_output=True, text=True,
                 timeout=30, env=env)
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ArchiveGuardMissing(f"{guard} did not answer ({type(exc).__name__})") from None
+    out = (p.stdout or "").replace(" ", "")
+    if p.returncode == 0 and not out.strip():
+        return False
+    if p.returncode == 0 and '"permissionDecision":"deny"' in out:
         return True
-    # Fail closed (ASK-4213): allow is rc 0 with empty stdout. A crash, a non-zero
-    # exit or any other output reads as archived, never as clear.
-    return not (p.returncode == 0 and not (p.stdout or "").strip())
+    # ASK-4213, fail closed AND loud: a crash, hang or garbage refuses the run
+    # (the caller at the ArchiveGuardMissing handler reports it), instead of
+    # dropping every repo as archived and exiting 0 on an empty sweep.
+    raise ArchiveGuardMissing(f"{guard} crashed or answered garbage (rc {p.returncode})")
 
 
 def pr_owner_set():

@@ -280,6 +280,11 @@ grep -q "fix/archived" "$WORK/gh-calls" \
 
 echo
 echo "== 7b. a crashing or garbled guard fails closed (ASK-4213) =="
+# NEGATIVE CONTROL: the healthy sweep (case 1's dry run) must not say GUARD BROKEN,
+# or a mutant that counts every real deny as broken would pass this block.
+has "$WORK/dry.out" "guard failed" \
+  && bad "a healthy sweep reported a failed guard" \
+  || ok "a healthy sweep (real deny, real allow) reports no guard failure"
 for mode in crash garbage; do
   run_sweep "$WORK/gm-$mode.out" GUARD_MODE=$mode -- --apply
   grep -q "pr merge\|pr list" "$WORK/gh-calls" \

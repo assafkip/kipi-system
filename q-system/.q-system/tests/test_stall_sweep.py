@@ -481,10 +481,11 @@ def test_the_hook_is_asked_and_its_deny_is_obeyed(tmp_path, monkeypatch):
 
 @needs_sweep
 @pytest.mark.parametrize("body", ["exit 1\n", "echo Traceback boom\n"])
-def test_a_crashing_or_garbled_hook_reads_as_archived(tmp_path, monkeypatch, body):
-    """ASK-4213: allow is rc 0 with empty stdout. Anything else fails closed."""
+def test_a_crashing_or_garbled_hook_refuses_the_run(tmp_path, monkeypatch, body):
+    """ASK-4213: allow is rc 0 with empty stdout. Anything else refuses the run."""
     _hook(tmp_path, monkeypatch, body)
-    assert sweep.archived("/p/brag", "brag") is True
+    with pytest.raises(sweep.ArchiveGuardMissing):
+        sweep.archived("/p/brag", "brag")
 
 
 @needs_sweep
