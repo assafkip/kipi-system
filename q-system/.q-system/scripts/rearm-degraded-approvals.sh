@@ -97,16 +97,23 @@ KIPI_DISPATCH_TARGETS="$(dispatch_targets_default)"
 export KIPI_DISPATCH_TARGETS
 
 # archived <path> <slug> -> 0 when ps-archive-deny.sh refuses a call naming it
+# OR fails to answer cleanly (fail closed); 1 only on a clean allow
 archived() {
-  local payload out
+  local payload out rc
   payload="$(python3 - "$1" "$2" <<'PY'
 import json, sys
 print(json.dumps({"tool_name": "Bash", "tool_input": {"command": "ls %s %s" % (sys.argv[1], sys.argv[2])}}))
 PY
 )"
   out="$(printf '%s' "$payload" | env -u ALLOW_PS_ARCHIVE bash "$ARCHIVE_GUARD" 2>/dev/null)"
-  case "$out" in *'"permissionDecision":"deny"'*) return 0 ;; esac
-  return 1
+  rc=$?
+  # FAIL CLOSED (ASK-4213). The guard's allow is rc 0 with EMPTY stdout, and
+  # nothing else. Matching only "deny" read a crashed or garbled hook as "not
+  # archived", so a hook failure could sweep the archived engagement and arm its
+  # PRs (found in the PR #483 review). A crash, a non-zero exit or any output we
+  # cannot parse as an allow is treated as archived: reported EXCLUDED, not read.
+  [ "$rc" -eq 0 ] && [ -z "$out" ] && return 1
+  return 0
 }
 
 short() { printf '%s' "${1:0:7}"; }

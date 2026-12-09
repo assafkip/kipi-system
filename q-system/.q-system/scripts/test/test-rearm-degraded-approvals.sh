@@ -67,6 +67,10 @@ cat > "$WORK/fakehome/.claude/hooks/ps-archive-deny.sh" <<'SH'
 #!/bin/bash
 INPUT="$(cat)"
 printf '%s\n' "$INPUT" >> "$GUARD_LOG"
+# GUARD_MODE simulates a broken hook (ASK-4213): crash = non-zero, no output;
+# garbage = exit 0 with output that is not a deny.
+[ "${GUARD_MODE:-}" = "crash" ] && exit 1
+[ "${GUARD_MODE:-}" = "garbage" ] && { echo "Traceback: boom"; exit 0; }
 case "$INPUT" in *ARCHIVED-FIXTURE*) : ;; *) exit 0 ;; esac
 [ "${ALLOW_PS_ARCHIVE:-0}" = "1" ] && exit 0
 printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"fixture"}}\n'
@@ -273,6 +277,18 @@ run_sweep "$WORK/bypass.out" ALLOW_PS_ARCHIVE=1 -- --dry
 grep -q "fix/archived" "$WORK/gh-calls" \
   && bad "THE DEFECT: with ALLOW_PS_ARCHIVE=1 exported, the sweep read the archived repo" \
   || ok "ALLOW_PS_ARCHIVE=1 in the caller's env is stripped before the guard runs"
+
+echo
+echo "== 7b. a crashing or garbled guard fails closed (ASK-4213) =="
+for mode in crash garbage; do
+  run_sweep "$WORK/gm-$mode.out" GUARD_MODE=$mode -- --apply
+  grep -q "pr merge\|pr list" "$WORK/gh-calls" \
+    && bad "THE DEFECT: guard mode $mode, and gh was still called: $(head -2 "$WORK/gh-calls")" \
+    || ok "guard $mode: gh was never called, no repo read and no PR armed"
+  has "$WORK/gm-$mode.out" "EXCLUDED archive:" \
+    && ok "guard $mode: the archived repo is EXCLUDED, not swept" \
+    || bad "guard $mode: no EXCLUDED line for the archived repo"
+done
 
 echo
 echo "== 8. MUTATIONS: each archive refusal has to be load-bearing =="
