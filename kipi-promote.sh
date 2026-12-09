@@ -62,7 +62,7 @@ esac
 INSTANCE="${KIPI_PROMOTE_INSTANCE:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
 if [ -z "${KIPI_PROMOTE_SKELETON:-}" ]; then
   KIPI_HOME_DIR="${KIPI_HOME:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
-  KIPI_PROMOTE_SKELETON="$(python3 -c 'import json,sys,os; print(os.path.realpath(json.load(open(sys.argv[1]))["skeleton"]["path"]))' "$KIPI_HOME_DIR/instance-registry.json" 2>/dev/null || true)"
+  KIPI_PROMOTE_SKELETON="$(python3 -c 'import json,sys,os; print(os.path.realpath(json.load(open(sys.argv[1]))["skeleton"]["path"]))' "${KIPI_PROMOTE_REGISTRY:-$(python3 "$KIPI_HOME_DIR/q-system/.q-system/scripts/kipi_registry.py" "$KIPI_HOME_DIR" 2>/dev/null || echo "$KIPI_HOME_DIR/instance-registry.json")}" 2>/dev/null || true)"
 fi
 SKELETON="${KIPI_PROMOTE_SKELETON:-}"
 if [ -z "$SKELETON" ] || [ ! -d "$SKELETON/q-system" ]; then

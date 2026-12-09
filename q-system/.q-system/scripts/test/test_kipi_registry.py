@@ -162,3 +162,27 @@ class Wired(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ShellReaders(Base):
+    # Codex P2 x2 on #1071: `kipi list|linear map` and kipi-promote.sh's skeleton
+    # lookup opened <root>/instance-registry.json directly, so with the file
+    # untracked they died on FileNotFoundError / "cannot resolve the skeleton".
+    # Runs the real entry points against a live-only registry in a temp HOME.
+    def _env_run(self, *argv):
+        repo = SCRIPTS.parents[2]
+        env = dict(os.environ, HOME=str(self.home), KIPI_HOME=str(repo))
+        env.pop("KIPI_PROMOTE_SKELETON", None)
+        return subprocess.run(argv, cwd=repo, env=env, capture_output=True, text=True)
+
+    def test_kipi_list_reads_the_live_registry(self):
+        repo = SCRIPTS.parents[2]
+        self.live.write_text('{"instances":[{"name":"zz-fixture","path":"/p"}]}')
+        r = self._env_run("bash", str(repo / "kipi"), "list")
+        self.assertIn("zz-fixture", r.stdout, r.stderr)
+
+    def test_promote_finds_the_skeleton_through_the_resolver(self):
+        repo = SCRIPTS.parents[2]
+        self.live.write_text('{"skeleton":{"path":"%s"},"instances":[]}' % repo)
+        r = self._env_run("bash", str(repo / "kipi-promote.sh"), "--candidates")
+        self.assertNotIn("cannot resolve the skeleton", r.stderr)

@@ -243,13 +243,14 @@ case "${1:-help}" in
       map)
         # Regenerate the capability map for every registered instance + the
         # skeleton. Cheap (~25s) and the only way drift gets noticed.
-        python3 - "$KIPI_HOME" <<'PY'
+        # ASK-2860: the live registry is untracked; one resolver finds it.
+        KIPI_REG="$(python3 "$KIPI_HOME/q-system/.q-system/scripts/kipi_registry.py" "$KIPI_HOME" 2>/dev/null || echo "$KIPI_HOME/instance-registry.json")" python3 - "$KIPI_HOME" <<'PY'
 import json, os, subprocess, sys
 home = sys.argv[1]
 gen = os.path.join(home, "q-system/.q-system/scripts/capability-map-gen.py")
 outdir = os.path.join(home, "q-system/output/capability-maps")
 os.makedirs(outdir, exist_ok=True)
-reg = json.load(open(os.path.join(home, "instance-registry.json")))["instances"]
+reg = json.load(open(os.environ["KIPI_REG"]))["instances"]
 targets = reg + [{"name": "kipi-system", "path": home}]
 for i in targets:
     out = os.path.join(outdir, i["name"].replace(" ", "_") + ".json")
@@ -384,9 +385,9 @@ PY
     esac
     ;;
   list)
-    python3 -c "
-import json
-d = json.load(open('$KIPI_HOME/instance-registry.json'))
+    KIPI_REG="$(python3 "$KIPI_HOME/q-system/.q-system/scripts/kipi_registry.py" "$KIPI_HOME" 2>/dev/null || echo "$KIPI_HOME/instance-registry.json")" python3 -c "
+import json, os
+d = json.load(open(os.environ['KIPI_REG']))
 print('Registered projects:')
 for i in d['instances']:
     t = i.get('type', 'subtree')
