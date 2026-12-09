@@ -160,9 +160,6 @@ class Wired(Base):
         self.assertEqual(bad, [])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class ShellReaders(Base):
     # Codex P2 x2 on #1071: `kipi list|linear map` and kipi-promote.sh's skeleton
@@ -186,3 +183,18 @@ class ShellReaders(Base):
         self.live.write_text('{"skeleton":{"path":"%s"},"instances":[]}' % repo)
         r = self._env_run("bash", str(repo / "kipi-promote.sh"), "--candidates")
         self.assertNotIn("cannot resolve the skeleton", r.stderr)
+
+
+class NoRootCopyTracked(unittest.TestCase):
+    # F9 (review r2): `git add -f` could re-publish the live registry and no checker
+    # watched for it. The tracked example is the only registry file allowed.
+    def test_live_registry_is_not_tracked(self):
+        repo = SCRIPTS.parents[2]
+        r = subprocess.run(["git", "ls-files", kr.NAME], cwd=repo, capture_output=True, text=True)
+        if r.returncode != 0:
+            self.skipTest("not a git checkout")
+        self.assertEqual(r.stdout.strip(), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -236,7 +236,16 @@ entry = {
 names = [i['name'] for i in reg['instances']]
 if '$INST_NAME' not in names:
     reg['instances'].append(entry)
-    json.dump(reg, open('$REGISTRY', 'w'), indent=2)
+    # The registry left git (ASK-2860), so a truncate-then-dump death left 0 bytes
+    # with nothing to restore from. Keep one backup, write a temp, then rename.
+    import os, shutil
+    reg_path = '$REGISTRY'
+    if os.path.exists(reg_path):
+        shutil.copy2(reg_path, reg_path + '.bak')
+    tmp = reg_path + '.tmp'
+    with open(tmp, 'w') as fh:
+        json.dump(reg, fh, indent=2)
+    os.replace(tmp, reg_path)
     print('  Registered')
 else:
     print('  Already registered')

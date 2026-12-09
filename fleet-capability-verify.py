@@ -177,7 +177,15 @@ def self_test():
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--registry", default=str(SCRIPT_DIR / "instance-registry.json"))
+    # ASK-2860: the live registry is untracked; the resolver finds it (root file,
+    # then ~/.config/kipi). Falls back to the old path so the error names a file.
+    sys.path.insert(0, str(SCRIPT_DIR / "q-system" / ".q-system" / "scripts"))
+    try:
+        import kipi_registry
+        _reg = kipi_registry.resolve(str(SCRIPT_DIR))
+    except ImportError:
+        _reg = None
+    ap.add_argument("--registry", default=_reg or str(SCRIPT_DIR / "instance-registry.json"))
     ap.add_argument("--full", action="store_true",
                     help="run each instance's full test suite (default: --check-only)")
     ap.add_argument("--self-test", action="store_true")

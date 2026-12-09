@@ -387,7 +387,10 @@ PY
   list)
     KIPI_REG="$(python3 "$KIPI_HOME/q-system/.q-system/scripts/kipi_registry.py" "$KIPI_HOME" 2>/dev/null || echo "$KIPI_HOME/instance-registry.json")" python3 -c "
 import json, os
-d = json.load(open(os.environ['KIPI_REG']))
+try:
+    d = json.load(open(os.environ['KIPI_REG']))
+except FileNotFoundError:
+    raise SystemExit('no fleet registry found: set KIPI_REGISTRY or put it at ~/.config/kipi/instance-registry.json')
 print('Registered projects:')
 for i in d['instances']:
     t = i.get('type', 'subtree')

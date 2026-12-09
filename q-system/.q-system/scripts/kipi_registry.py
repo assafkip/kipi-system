@@ -8,7 +8,8 @@ WHY THIS EXISTS. instance-registry.json holds client names and local paths and
 was tracked in a PUBLIC repo (48 commits). The live copy now lives outside git,
 and many readers each computed `<root>/instance-registry.json` themselves. A
 worktree, a pinned job checkout and CI have no such file, so each reader would
-fail its own way. One order, one place:
+fail its own way. One order; paths.py (kipi-mcp) mirrors step 3 with its own
+ancestor-walk gate, and a few scripts keep extra rungs. Use this module:
 
   1. $KIPI_REGISTRY                     explicit override (tests, operators)
   2. <root>/instance-registry.json      when it opens (file or symlink): the
