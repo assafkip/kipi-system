@@ -360,3 +360,17 @@ def test_an_opaque_entry_runs_without_the_recorder(rs, gate, tmp_path):
     notes = []
     gate.run_tests(root, manifest, "skeleton", [], notes, {"t.py"})
     assert any(n.startswith("read sets: 0 test(s) ran with the recorder") for n in notes), notes
+
+
+def test_an_opaque_entry_whose_test_moved_still_runs_without_the_recorder(rs, gate, tmp_path):
+    # PR #1062 round 3 and its ladder delta: the first cut also required the
+    # blob to match, so a moved test paid the recorder for a run whose result
+    # stale() discards. Only refresh rewrites an entry.
+    root, manifest = _gate_repo(rs, gate, tmp_path)
+    m = json.loads((root / rs.MAP_REL).read_text())
+    m["tests"]["t.py"]["opaque"] = True
+    m["tests"]["t.py"]["blob"] = "0" * 40
+    (root / rs.MAP_REL).write_text(json.dumps(m))
+    notes = []
+    gate.run_tests(root, manifest, "skeleton", [], notes, {"t.py"})
+    assert any(n.startswith("read sets: 0 test(s) ran with the recorder") for n in notes), notes
