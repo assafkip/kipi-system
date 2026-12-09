@@ -955,7 +955,8 @@ def run_tests(root, manifest, mode, errors, notes, only=None, record_into=None):
                 if not (readmap.get(path) or {}).get("opaque", True):
                     stale[path] = ["a bash-runner test cannot be recorded, so its "
                                    "entry must be opaque or absent"]
-            elif record_into is None and readmap[path].get("opaque"):
+            elif record_into is None and (not isinstance(readmap[path], dict)
+                                          or readmap[path].get("opaque")):
                 # An opaque entry cannot be stale and never takes its test off
                 # the floor, so recording it buys nothing, whether or not its
                 # test file moved: only refresh (record_into) rewrites it. It
@@ -1378,9 +1379,10 @@ def demote_inherited_stale(root, base, errors, notes):
         return [p for p in r.stdout.splitlines() if p]
 
     try:
+        untracked = git("ls-files", "--others", "--exclude-standard")
         changed = (git("diff", "--name-only", "--no-renames", f"{base}...HEAD")
                    + git("diff", "--name-only", "--no-renames", "HEAD")
-                   + git("ls-files", "--others", "--exclude-standard"))
+                   + untracked)
     except (RuntimeError, OSError, subprocess.SubprocessError):
         return
     if rs.invalidates(changed):
@@ -1394,7 +1396,15 @@ def demote_inherited_stale(root, base, errors, notes):
         path = e[len(READSET_STALE):].split(":", 1)[0].strip() if i in stale_idx else None
         entry = head_map.get(path) if path else None
         if isinstance(entry, dict) and not rs.touches(entry, changed):
-            notes.append(f"ON THE BASE ALREADY ({base}), not this change's: {e.splitlines()[0]}")
+            # An untracked file is in `changed` but not in the base, so with
+            # one present "the base has it" may be false; say what is known
+            # (PR #1070 review round 1, minor 3).
+            if untracked:
+                why = (f"NOT THIS CHANGE'S (base {base}, or {len(untracked)} untracked "
+                       f"working-tree file(s) that do not reach the entry)")
+            else:
+                why = f"ON THE BASE ALREADY ({base}), not this change's"
+            notes.append(f"{why}: {e.splitlines()[0]}")
         else:
             keep.append(e)
     errors[:] = keep

@@ -14,6 +14,10 @@ What it appends, one JSON line per new item, to $KIPI_READSET_DIR/<pid>.jsonl:
             that creates that file changes what the test sees)
   s <path>  an existing path stat()ed (exists, is_file, resolve)
   m <path>  a MISSING path stat()ed; anything a PR adds at or under it is new
+  i <dir>   a sys.path directory the import system listed for module names
+  n <name>  a module name this process imported (with i, what touches() uses
+            for the imports/names rule: only a new module of that name can
+            resolve differently)
   d <path>  a directory listed (glob, iterdir, listdir, scandir, walk)
   c <path>  a path this run CREATED (an open with O_CREAT of a missing file,
             a mkdir). What the run made is not an input; readset_map drops it
@@ -37,6 +41,7 @@ audits, so a recorder bug would fail the test it is watching.
 """
 import json
 import os
+import stat as _stat_mod
 import sys
 
 _DIR = os.environ.get("KIPI_READSET_DIR")
@@ -215,13 +220,19 @@ if _DIR and _TEST and _ROOT:
             os.sep + "genericpath.py", os.sep + "glob.py", os.sep + "fnmatch.py",
             os.sep + "shutil.py", os.sep + "pathlib.py")
 
+    # Python 3.11+ freezes these stdlib modules, so their frames carry a
+    # "<frozen ...>" name, not a path _LIB matches. Measured 2026-12-09:
+    # pytest's pyvenv.cfg probe reported lister "<frozen genericpath>".
+    _FROZEN_WALKERS = ("<frozen genericpath>", "<frozen posixpath>", "<frozen os>")
+
     def _lister():
         """The file of the first frame above the stdlib walkers that did the
         listing: the code that ASKED for it."""
         f = sys._getframe(1)
         while f is not None:
             fn = f.f_code.co_filename
-            if fn != __file__ and not fn.endswith(_LIB) and (os.sep + "pathlib" + os.sep) not in fn:
+            if (fn != __file__ and not fn.endswith(_LIB) and fn not in _FROZEN_WALKERS
+                    and (os.sep + "pathlib" + os.sep) not in fn):
                 return fn
             f = f.f_back
         return ""
@@ -294,6 +305,35 @@ if _DIR and _TEST and _ROOT:
         except Exception:  # noqa: BLE001
             pass
 
+    _SIBLING_PROBES = ("pyvenv.cfg", "conda-meta/history", "__init__.py")
+
+    def _pytest_sibling_probe(rel, is_dir):
+        """True for what pytest stat()s while it walks the test's ancestor
+        directories: each SIBLING directory itself, and its pyvenv.cfg,
+        conda-meta/history (_in_venv) and __init__.py (package check). Same non-input as the ancestor listing
+        that _listing_is_input drops. Recording these made 14 of 26 entries go
+        stale whenever ANY file was added beside the test, while touches() said
+        the addition did not reach the entry, so no PR run checked it and the
+        full-suite nightly went red (PR #1070 review round 1, major).
+        Only the top process and only frames inside _pytest: a test that
+        stats the same path itself is still recorded."""
+        if not _TOP:
+            return False
+        parts = rel.split("/")
+        shapes = []
+        if is_dir:
+            shapes.append(len(parts) - 1)            # the sibling dir itself
+        for tail in _SIBLING_PROBES:
+            t = tail.split("/")
+            if parts[-len(t):] == t and len(parts) > len(t):
+                shapes.append(len(parts) - len(t) - 1)  # index of the sibling
+        for i in shapes:
+            sib = "/".join(parts[:i + 1])
+            parent = "/".join(parts[:i]) or "."
+            if parent in _test_dirs and sib not in _test_dirs:
+                return (os.sep + "_pytest" + os.sep) in _lister()
+        return False
+
     def _wrap(real):
         def stat(path, *a, **kw):
             if getattr(_tl, "busy", False):
@@ -309,10 +349,11 @@ if _DIR and _TEST and _ROOT:
             try:
                 out = real(path, *a, **kw)
             except OSError:
-                if rel is not None:
+                if rel is not None and not _pytest_sibling_probe(rel, False):
                     _emit("m", rel)
                 raise
-            if rel is not None:
+            if rel is not None and not _pytest_sibling_probe(
+                    rel, _stat_mod.S_ISDIR(out.st_mode)):
                 _emit("s", rel)
             return out
         stat.__wrapped__ = real

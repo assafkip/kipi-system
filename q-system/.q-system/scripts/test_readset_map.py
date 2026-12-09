@@ -374,3 +374,90 @@ def test_an_opaque_entry_whose_test_moved_still_runs_without_the_recorder(rs, ga
     notes = []
     gate.run_tests(root, manifest, "skeleton", [], notes, {"t.py"})
     assert any(n.startswith("read sets: 0 test(s) ran with the recorder") for n in notes), notes
+
+
+# ---------------------------------------- PR #1070 review round 1 findings
+def _pytest_repo(rs, gate, tmp_path):
+    """A git repo whose test runs under the PYTEST runner and has sibling
+    directories and files in its ancestor directories: the shape of 11 of the
+    26 real usable entries. Every earlier fixture was one file run by python3,
+    which could not show pytest's sibling probes (round 1, minor 2)."""
+    root = tmp_path / "prepo"
+    (root / "pkg" / "tests").mkdir(parents=True)
+    (root / "pkg" / "other").mkdir()
+    (root / "pkg" / "other" / "o.py").write_text("x = 1\n")
+    (root / "pkg" / "sib.txt").write_text("s")
+    (root / "pkg" / "tests" / "test_a.py").write_text(
+        "def test_a():\n    assert open('pkg/sib.txt').read() == 's'\n")
+    git(root, "init", "-q", "-b", "main")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "t")
+    manifest = {"expected_tests": [{"path": "pkg/tests/test_a.py", "runner": "pytest"}]}
+    recorded = {}
+    gate.run_tests(root, manifest, "skeleton", [], [], {"pkg/tests/test_a.py"}, record_into=recorded)
+    entry = recorded["pkg/tests/test_a.py"]
+    assert not entry["opaque"], entry["why"]
+    (root / rs.MAP_REL).parent.mkdir(parents=True)
+    (root / rs.MAP_REL).write_text(json.dumps({"tests": recorded}))
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "map")
+    return root, manifest, entry
+
+
+def test_a_pytest_entry_holds_no_sibling_probe_and_survives_an_added_file(rs, gate, tmp_path):
+    root, manifest, entry = _pytest_repo(rs, gate, tmp_path)
+    held = set(entry["files"]) | set(entry["missing"]) | set(entry["dirs"])
+    assert not [p for p in held if p.endswith(("pyvenv.cfg", "conda-meta/history"))], held
+    assert "pkg/other" not in held, held
+    # A file added next to the test, and a new sibling dir: neither may stale it.
+    (root / "pkg" / "NEW.md").write_text("n")
+    (root / "pkg" / "newdir").mkdir()
+    (root / "pkg" / "newdir" / "f.txt").write_text("n")
+    errors, notes = [], []
+    gate.run_tests(root, manifest, "skeleton", errors, notes, {"pkg/tests/test_a.py"})
+    assert errors == [], errors
+    assert any(n.startswith("read sets: 1 test(s) ran with the recorder") for n in notes), notes
+
+
+def test_a_pytest_entry_still_goes_stale_on_a_real_input(rs, gate, tmp_path):
+    # Negative control: the recorder still sees what the test itself reads.
+    root, manifest, _entry = _pytest_repo(rs, gate, tmp_path)
+    (root / "pkg" / "tests" / "test_a.py").write_text(
+        "def test_a():\n    open('pkg/other/o.py').read()\n    assert open('pkg/sib.txt').read() == 's'\n")
+    errors = []
+    gate.run_tests(root, manifest, "skeleton", errors, [], {"pkg/tests/test_a.py"})
+    assert len(errors) == 1 and errors[0].startswith("readset-stale"), errors
+
+
+def test_a_demoted_finding_with_an_untracked_file_does_not_claim_the_base_has_it(rs, gate, tmp_path):
+    root, manifest = _gate_repo(rs, gate, tmp_path)
+    git(root, "branch", "base")
+    (root / "data" / "pick.txt").write_text("b.txt")
+    git(root, "commit", "-q", "-am", "stale on head")
+    git(root, "branch", "-f", "base", "HEAD")
+    (root / "scratch.md").write_text("untracked")
+    errors, notes = [], []
+    gate.run_tests(root, manifest, "skeleton", errors, notes, {"t.py"})
+    gate.demote_inherited_stale(root, "base", errors, notes)
+    assert errors == []
+    stale_notes = [n for n in notes if "readset-stale" in n]
+    assert stale_notes and not any("ON THE BASE ALREADY" in n for n in stale_notes), stale_notes
+    assert "untracked" in stale_notes[0]
+
+
+def test_a_map_entry_that_is_not_a_dict_does_not_crash_the_gate(rs, gate, tmp_path):
+    root, manifest = _gate_repo(rs, gate, tmp_path)
+    (root / rs.MAP_REL).write_text(json.dumps({"tests": {"t.py": "garbage"}}))
+    gate.run_tests(root, manifest, "skeleton", [], [], {"t.py"})   # must not raise
+
+
+def test_a_pytest_test_that_stats_a_sibling_itself_is_still_recorded(rs, gate, tmp_path):
+    # Negative control for the probe filter: it drops what pytest's own
+    # collection stats, never what the test body stats.
+    root, manifest, entry = _pytest_repo(rs, gate, tmp_path)
+    assert "pkg/tests" in entry["files"], entry["files"]   # the test's own ancestor stays
+    t = root / "pkg" / "tests" / "test_a.py"
+    t.write_text("import os\n\ndef test_a():\n    assert os.path.isdir('pkg/other')\n")
+    recorded = {}
+    gate.run_tests(root, manifest, "skeleton", [], [], {"pkg/tests/test_a.py"}, record_into=recorded)
+    assert "pkg/other" in recorded["pkg/tests/test_a.py"]["files"], recorded
