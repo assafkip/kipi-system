@@ -65,7 +65,32 @@ ORDINARY = (
     "I read the changelog. Turns out this was fixed in 2.4.1.",
     "Turns out it is a known Postgres behaviour.",
     "I thought the migration would take an hour. It was really slow.",
+    # "really" as an intensifier in arm 2 (voice-loop PR 11 review).
+    "What looked like a quick fix was really slow.",
+    "What felt like an hour was really closer to ten minutes.",
 )
+
+#: Present-tense negation reveals belong to slop-contrast-bridge. One row, not two
+#: (voice-loop PR 11 review: each of these used to earn both rules).
+CONTRAST_BRIDGE_OWNS = (
+    "It's not what they saw. It's actually a resale ring.",
+    "That is not what we thought. It is actually a resale ring.",
+    "It's not the bug they filed as a timeout. It's actually a resale ring.",
+)
+
+
+def test_the_curly_negation_reveal_still_earns_exactly_one_row():
+    """contrast-bridge is ASCII-only (its curly form hits his own writing), so the
+    curly sentence stays with this row: caught once, never zero times."""
+    rules = [v["rule"] for v in slop_shapes.check(
+        "It’s not the bug they filed as a timeout. It’s actually a resale ring.")]
+    assert rules == [RULE], rules
+
+
+@pytest.mark.parametrize("draft", CONTRAST_BRIDGE_OWNS)
+def test_a_present_tense_negation_reveal_is_reported_once(draft):
+    rules = [v["rule"] for v in slop_shapes.check(draft)]
+    assert rules == ["slop-contrast-bridge"], rules
 
 
 @pytest.mark.parametrize("draft", REVEALS)
@@ -98,4 +123,22 @@ def test_the_refusal_carries_the_instead_line_to_the_reviser():
 def test_the_instead_line_names_no_person():
     """It ships to every instance and a public mirror (review finding 6)."""
     instead = next(i for n, _p, i in slop_shapes.SHAPES if n == RULE)
-    assert not set(instead.lower().split()) & {"he", "she", "his", "her"}
+    assert not _names_a_person(instead), instead
+
+
+def _names_a_person(text):
+    """Word tokens, punctuation stripped, so "(his words" and "Her corpus" count;
+    the old whitespace split missed the first (voice-loop PR 11). Names are not
+    listed here: test_no_founder_data.py already refuses them across this tree."""
+    import re
+    words = set(re.findall(r"[a-z]+", text.lower()))
+    return bool(words & {"he", "she", "his", "her", "him", "hers"})
+
+
+@pytest.mark.parametrize("leak", (
+    "a resale ring. (his words, 2026-12-09)",
+    "a resale ring. Her corpus has 76 of these.",
+))
+def test_the_person_guard_catches_a_leak(leak):
+    """Negative self-test: the guard above must be able to fail."""
+    assert _names_a_person(leak)

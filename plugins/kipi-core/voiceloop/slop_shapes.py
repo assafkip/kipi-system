@@ -181,13 +181,23 @@ SHAPES = (
         # was B." (3 rows), and "actually" appears in 76 rows. So a bare "Turned out
         # it was X." passes on purpose (PR 1075 review round 1: "Turns out they were
         # right" is not a reveal); the twist needs its setup. "really" counts only
-        # before a noun phrase, so "it was really slow" stays legal. Re-measured on
+        # before a noun phrase in every arm, so "it was really slow" and "what
+        # looked like a fix was really slow" stay legal. Accepted cost: a setup verb
+        # plus "actually" on a plain fact ("we expected rain, it was actually warm")
+        # is refused; that is the same rhetorical move and costs one revise. Re-measured on
         # every run by the instance-side pipeline/tests/test_slop_shapes.py
         # (TestTheRevealTwist), which sweeps the corpus this public package lacks.
         "slop-reveal-twist",
         re.compile(
             r"(?i)"
             # Arm 1: a setup verb, then within the sentence or the next one, a twist.
+            # Anchored at the sentence start, and the sentence must not open the way
+            # slop-contrast-bridge does ("It's not what they saw. It's actually Y."),
+            # so one sentence earns one row (voice-loop PR 11 review). The excluded
+            # opener is that row's own, ASCII apostrophe only: widening contrast-bridge
+            # to the curly one was measured and hits 1 of his 170 exemplars, so the
+            # curly form stays with this row instead.
+            r"(?:^|(?<=[.!?]))(?:(?!\b(?:that|this|it)\s*(?:is|'s)\s+not\b)[^.!?\n]){0,160}?"
             r"\b(?:saw|thought|assumed|figured|believed|expected|blamed|"
             r"look(?:s|ed)\s+like|seem(?:s|ed)\s+(?:like|to\s+be)|appear(?:s|ed)\s+to\s+be|"
             r"(?:read|flagged|filed|logged|tagged|treated)\s+(?:it\s+)?as)\b"
@@ -201,11 +211,13 @@ SHAPES = (
             r"(?:\s+(?:was|were|is)|['\u2019](?:s|re))))\b"
             # Arm 2: "what looked like X turned out to be Y / was actually Y".
             r"|\bwhat\s+(?:looked|seemed|appeared|felt)\s+(?:like|to\s+be)\b[^.!?\n]{0,100}?"
-            r"\b(?:turn(?:ed|s)\s+out\s+to\s+be|(?:was|is)\s+(?:actually|really))\b"
+            r"\b(?:turn(?:ed|s)\s+out\s+to\s+be|(?:was|is)\s+"
+            r"(?:actually|really\s+(?:a|an|the|one|just)\b))\b"
             # Arm 3: past-tense negation then the real cause.
             r"|\b(?:it|this|that)\s+(?:wasn['\u2019]?t|was\s+not)\s+[^.!?\n,;]{1,60}"
             r"(?:[,;\u2014]\s*(?:it|this|that)\s+was\b|"
-            r"[.!?]\s+(?:it|this|that)\s+was\s+(?:actually|really)\b)",
+            r"[.!?]\s+(?:it|this|that)\s+was\s+"
+            r"(?:actually|really\s+(?:a|an|the|one|just))\b)",
             re.M),
         "what was found, stated plainly. Drop the setup and the twist: no 'they saw "
         "X, it was actually Y'. Name the cause and the evidence for it, for example "
