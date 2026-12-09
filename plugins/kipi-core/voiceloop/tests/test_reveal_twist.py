@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""The reveal shape, "they saw X, it was actually Y", refused in final text (ASK-6730).
+
+Why this file: the founder ruled the setup-then-twist about the real cause an AI
+trope on 2026-12-09. The pattern is narrow on purpose, because his own published
+posts use the bare halves ("turns out", "it wasn't. It was", and "actually" in 76
+rows). The corpus sweep lives on the instance side (`test_slop_shapes.py`), since
+this package ships to a public mirror without his corpus. This file holds the
+synthetic half: the reveal fires, the bare halves pass, and one sentence is reported
+once, not twice by neighbouring shapes.
+"""
+import os
+import sys
+
+PKG_PARENT = os.path.dirname(os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__))))
+if PKG_PARENT not in sys.path:
+    sys.path.insert(0, PKG_PARENT)
+
+import pytest  # noqa: E402
+
+from voiceloop import slop_shapes  # noqa: E402
+
+RULE = "slop-reveal-twist"
+
+REVEALS = (
+    "They saw X. It was actually Y.",
+    "They saw X, it was actually Y.",
+    "It looked like a billing bug. It was actually a resale ring.",
+    "It looked like a billing bug. Turned out it was a resale ring.",
+    "Everyone blamed a bug. Turns out it was the cron job.",
+    "I thought it was the index. Turned out to be the lock.",
+    "What looked like churn turns out to be a resale ring.",
+    # Contracted copula, both apostrophes (PR 1075 review round 1, finding 2).
+    "It looked like a billing bug. It's actually a resale ring.",
+    "They saw a churn problem. It’s actually a resale ring.",
+    "They saw bots. They're actually one reseller.",
+    "The team thought it was a config issue. It's really a fraud ring.",
+    "What looked like a billing bug turned out to be a resale ring.",
+    "What looked like churn was actually a resale ring.",
+    "It wasn't a billing bug, it was a resale ring.",
+    "It wasn’t a billing bug, it was a resale ring.",
+    "It wasn't a billing bug. It was actually a resale ring.",
+    "The team thought it was a config issue. It was really a fraud ring.",
+    "Everyone assumed it was bots, but it was actually one reseller.",
+    "It looked like a billing bug. It turned out to be a resale ring.",
+    "They saw X — it was actually Y.",
+)
+
+#: Ordinary "actually" and the bare halves his own posts use. Reworded, never
+#: verbatim: this file ships public.
+ORDINARY = (
+    "The job actually ran.",
+    "Did the fix actually land?",
+    "What you actually get is a tool that does what you described.",
+    "It was actually fine, the queue drained by noon.",
+    "I saw the alert at 9. The queue was empty by noon.",
+    "It wasn't. It was a backlog I had labeled as a plan.",
+    "Turns out it wasn't reading the case. It was reading where the case sat.",
+    "The flag turned out wrong more than half the time.",
+    "Figuring out what was actually happening took a week.",
+    # No setup, so no reveal (PR 1075 review round 1, findings 1 and 3).
+    "Turned out it was a resale ring.",
+    "Turns out they were right about the index.",
+    "I read the changelog. Turns out this was fixed in 2.4.1.",
+    "Turns out it is a known Postgres behaviour.",
+    "I thought the migration would take an hour. It was really slow.",
+)
+
+
+@pytest.mark.parametrize("draft", REVEALS)
+def test_the_reveal_is_refused(draft):
+    rules = [v["rule"] for v in slop_shapes.check(draft)]
+    assert RULE in rules, f"reveal passed: {draft!r}"
+
+
+@pytest.mark.parametrize("draft", REVEALS)
+def test_one_sentence_is_reported_once(draft):
+    """The neighbours (contrast-bridge, redefinition-close) are present tense; this
+    shape is past tense, so a reveal never earns two rows for one sentence."""
+    rules = [v["rule"] for v in slop_shapes.check(draft)]
+    assert rules == [RULE], rules
+
+
+@pytest.mark.parametrize("text", ORDINARY)
+def test_ordinary_actually_and_bare_halves_pass(text):
+    assert slop_shapes.check(text) == [], text
+
+
+def test_the_refusal_carries_the_instead_line_to_the_reviser():
+    """Through check(), not the SHAPES literal: a test that reads only the literal
+    stays green with the detector deleted (PR 1075 review round 1, finding 7)."""
+    rows = slop_shapes.check("They saw X. It was actually Y.")
+    detail = next(r["detail"] for r in rows if r["rule"] == RULE)
+    assert "stated plainly" in detail and "Drop the setup and the twist" in detail
+
+
+def test_the_instead_line_names_no_person():
+    """It ships to every instance and a public mirror (review finding 6)."""
+    instead = next(i for n, _p, i in slop_shapes.SHAPES if n == RULE)
+    assert not set(instead.lower().split()) & {"he", "she", "his", "her"}

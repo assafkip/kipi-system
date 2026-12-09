@@ -163,6 +163,54 @@ SHAPES = (
         "the plain claim. Name what it determines and how, for example 'the open "
         "question is whether Redis failover holds'.",
     ),
+    (
+        # ASK-6730, 2026-12-09, founder ruling: the "they saw X, it was actually Y"
+        # reveal is an AI trope and is not allowed in his voice. Banked as correction
+        # 2026-12-09-no-reveal-shape-implied-symptom; this is its code half. (Paraphrased
+        # on purpose: this file ships to the public voice-loop mirror.)
+        # Three arms, one rule, so a sentence is reported once. Arm 1: a setup verb,
+        # then a twist ("was actually", "it's actually", "turned out to be", "Turned
+        # out it was") in the same or next sentence. Arm 2: "what looked like X turned
+        # out to be Y". Arm 3: past-tense "it wasn't X, it was Y" (comma join, or a
+        # period plus actually/really). Present-tense "is not X. It is Y" stays with
+        # slop-contrast-bridge, "isn't X. It's a Y" with slop-redefinition-close.
+        # Measured before shipping on every row of voice/exemplars.jsonl (170),
+        # output/published-text.jsonl (322), organic posts (23) and writing examples
+        # (8): 0 hits. Why it is this narrow: his published text has the BARE forms,
+        # a sentence-initial "Turns out it wasn't A. It was B." and "It wasn't. It
+        # was B." (3 rows), and "actually" appears in 76 rows. So a bare "Turned out
+        # it was X." passes on purpose (PR 1075 review round 1: "Turns out they were
+        # right" is not a reveal); the twist needs its setup. "really" counts only
+        # before a noun phrase, so "it was really slow" stays legal. Re-measured on
+        # every run by the instance-side pipeline/tests/test_slop_shapes.py
+        # (TestTheRevealTwist), which sweeps the corpus this public package lacks.
+        "slop-reveal-twist",
+        re.compile(
+            r"(?i)"
+            # Arm 1: a setup verb, then within the sentence or the next one, a twist.
+            r"\b(?:saw|thought|assumed|figured|believed|expected|blamed|"
+            r"look(?:s|ed)\s+like|seem(?:s|ed)\s+(?:like|to\s+be)|appear(?:s|ed)\s+to\s+be|"
+            r"(?:read|flagged|filed|logged|tagged|treated)\s+(?:it\s+)?as)\b"
+            r"[^.!?\n]{0,120}(?:[.!?;,:\u2014\u2013-]\s*|\s+but\s+)(?:but\s+)?"
+            r"(?:(?:it|this|that|they|the\s+(?:real\s+)?\w+)"
+            r"(?:\s+(?:was|were|is)|['\u2019](?:s|re))\s+"
+            r"(?:actually|in\s+fact|really\s+(?:a|an|the|one|just)\b)"
+            r"|(?:it|this|that|they|the\s+(?:real\s+)?\w+)\s+"
+            r"(?:actually\s+(?:was|were)|turn(?:ed|s)\s+out\s+to\s+be)"
+            r"|turn(?:ed|s)\s+out\s+(?:to\s+be|(?:that\s+)?(?:it|this|that|they)"
+            r"(?:\s+(?:was|were|is)|['\u2019](?:s|re))))\b"
+            # Arm 2: "what looked like X turned out to be Y / was actually Y".
+            r"|\bwhat\s+(?:looked|seemed|appeared|felt)\s+(?:like|to\s+be)\b[^.!?\n]{0,100}?"
+            r"\b(?:turn(?:ed|s)\s+out\s+to\s+be|(?:was|is)\s+(?:actually|really))\b"
+            # Arm 3: past-tense negation then the real cause.
+            r"|\b(?:it|this|that)\s+(?:wasn['\u2019]?t|was\s+not)\s+[^.!?\n,;]{1,60}"
+            r"(?:[,;\u2014]\s*(?:it|this|that)\s+was\b|"
+            r"[.!?]\s+(?:it|this|that)\s+was\s+(?:actually|really)\b)",
+            re.M),
+        "what was found, stated plainly. Drop the setup and the twist: no 'they saw "
+        "X, it was actually Y'. Name the cause and the evidence for it, for example "
+        "'a resale ring was buying with stolen cards, 40 accounts, one device'.",
+    ),
 )
 
 
