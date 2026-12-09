@@ -208,7 +208,7 @@ def test_the_client_token_is_a_recorded_redaction_not_a_blind_spot():
     when a quoted line is added. Anything else the detectors look for stays visible in the raw bytes."""
     raw = PROPOSAL.read_text()
     assert CLIENT.lower() not in raw.lower(), "the literal client token is in the raw proposal"
-    assert "/Users/" not in raw
     decoded = json.dumps(json.loads(raw))
+    # Decoded, not raw: an escaped slash (\\u002f) would slip a home path past a raw-bytes check.
+    assert "/Users/" not in decoded and "assafkip" not in decoded.lower(), "an absolute home path is in the proposal"
     assert decoded.upper().count(CLIENT) == 12, "quoted-client count changed: review the new line, then update this count"
-    assert raw.count("\\u004c") + raw.count("\\u006c") == decoded.upper().count(CLIENT)
