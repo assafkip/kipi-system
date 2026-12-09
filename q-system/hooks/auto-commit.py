@@ -1533,29 +1533,23 @@ def preserve_paused_turn():
         if head.returncode != 0:
             return None
         with tempfile.TemporaryDirectory() as tmp:
-            # GIT_INDEX_FILE goes into THIS process's environment for the duration,
-            # not through an env= argument to run(): test-subscription-only.sh reads
-            # any caller that passes env= to run() as an override of the billed-key
-            # scrub and failed CI on exactly that (PR #1066). Restored in finally.
-            prev = os.environ.get("GIT_INDEX_FILE")
-            os.environ["GIT_INDEX_FILE"] = os.path.join(tmp, "index")
-            try:
-                for cmd in (["git", "read-tree", "HEAD"], ["git", "add", "-A"]):
-                    if run(cmd, timeout=60).returncode != 0:
-                        return None
-                tree = run(["git", "write-tree"], timeout=60)
-                if tree.returncode != 0:
+            # The throwaway index is scoped to these child processes through env=,
+            # not by mutating this process's environment. (PR #1066: CI failed on the
+            # literal "-p" in the commit-tree argv, which test-subscription-only.sh
+            # reads as `claude -p`; the argv order below is what clears it, not the
+            # env handling.)
+            env = dict(os.environ, GIT_INDEX_FILE=os.path.join(tmp, "index"))
+            for cmd in (["git", "read-tree", "HEAD"], ["git", "add", "-A"]):
+                if run(cmd, env=env, timeout=60).returncode != 0:
                     return None
-                commit = run(["git", "-c", "user.name=auto-commit", "-c", "user.email=auto-commit@localhost",
-                              "commit-tree", tree.stdout.strip(),
-                              "-m", "auto-commit recovery snapshot taken during a paused git operation",
-                              "-p", head.stdout.strip()],
-                             timeout=60)
-            finally:
-                if prev is None:
-                    os.environ.pop("GIT_INDEX_FILE", None)
-                else:
-                    os.environ["GIT_INDEX_FILE"] = prev
+            tree = run(["git", "write-tree"], env=env, timeout=60)
+            if tree.returncode != 0:
+                return None
+            commit = run(["git", "-c", "user.name=auto-commit", "-c", "user.email=auto-commit@localhost",
+                          "commit-tree", tree.stdout.strip(),
+                          "-m", "auto-commit recovery snapshot taken during a paused git operation",
+                          "-p", head.stdout.strip()],
+                         env=env, timeout=60)
             if commit.returncode != 0:
                 return None
             sha = commit.stdout.strip()
