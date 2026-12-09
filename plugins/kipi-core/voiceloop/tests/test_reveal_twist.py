@@ -68,6 +68,9 @@ ORDINARY = (
     # "really" as an intensifier in arm 2 (voice-loop PR 11 review).
     "What looked like a quick fix was really slow.",
     "What felt like an hour was really closer to ten minutes.",
+    # "just" is an adverb, not a noun phrase (kipi-system PR 1076 review).
+    "I thought the migration would take an hour. It was really just slow.",
+    "What looked like a quick fix was really just slow.",
 )
 
 #: Present-tense negation reveals belong to slop-contrast-bridge. One row, not two
@@ -77,6 +80,25 @@ CONTRAST_BRIDGE_OWNS = (
     "That is not what we thought. It is actually a resale ring.",
     "It's not the bug they filed as a timeout. It's actually a resale ring.",
 )
+
+
+#: A negation that contrast-bridge does NOT report must not switch this rule off
+#: (kipi-system PR 1076 review: each of these went to zero rows).
+NEGATION_THEN_PAST_TWIST = (
+    "It's not what they saw. It was actually a resale ring.",
+    "It's not a mystery: they saw a timeout, it was actually a resale ring.",
+    "That's not what the team thought. It was actually a resale ring.",
+    "It's not the bug they filed as a timeout, it was actually a resale ring.",
+    # A long lead-in before the setup verb (review finding 2).
+    "After " + "a long and winding week of chasing every alert across three regions, "
+    * 3 + "they saw a timeout. It was actually a resale ring.",
+)
+
+
+@pytest.mark.parametrize("draft", NEGATION_THEN_PAST_TWIST)
+def test_a_negation_nobody_else_reports_never_silences_the_reveal(draft):
+    rules = [v["rule"] for v in slop_shapes.check(draft)]
+    assert rules == [RULE], rules
 
 
 def test_the_curly_negation_reveal_still_earns_exactly_one_row():
