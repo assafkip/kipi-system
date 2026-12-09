@@ -95,6 +95,28 @@ NEGATION_THEN_PAST_TWIST = (
 )
 
 
+#: The yield is scoped to the negation rows. A bare-word row on the same sentence
+#: must not swallow the reveal (PR 1076 review round 2); both rows are reported.
+@pytest.mark.parametrize("draft,other", (
+    ("They thought the migration failed cleanly, but it was actually a resale ring.",
+     "slop-cleanly"),
+    ("They thought the retry was load-bearing, but it was actually a resale ring.",
+     "slop-load-bearing"),
+))
+def test_a_bare_word_row_does_not_swallow_the_reveal(draft, other):
+    rules = {v["rule"] for v in slop_shapes.check(draft)}
+    assert rules == {other, RULE}, rules
+
+
+@pytest.mark.parametrize("draft", (
+    "They saw a timeout. It was really just a resale ring.",
+    "What looked like a quick fix was really just a resale ring.",
+    "It wasn't a capacity problem. It was really just a resale ring.",
+))
+def test_really_just_before_a_noun_phrase_is_still_the_reveal(draft):
+    assert RULE in {v["rule"] for v in slop_shapes.check(draft)}, draft
+
+
 @pytest.mark.parametrize("draft", NEGATION_THEN_PAST_TWIST)
 def test_a_negation_nobody_else_reports_never_silences_the_reveal(draft):
     rules = [v["rule"] for v in slop_shapes.check(draft)]
@@ -150,8 +172,10 @@ def test_the_instead_line_names_no_person():
 
 def _names_a_person(text):
     """Word tokens, punctuation stripped, so "(his words" and "Her corpus" count;
-    the old whitespace split missed the first (voice-loop PR 11). Names are not
-    listed here: test_no_founder_data.py already refuses them across this tree."""
+    the old whitespace split missed the first (voice-loop PR 11). Pronouns only:
+    in the skeleton, test_no_founder_data.py refuses literal names across the
+    plugin tree. The public voice-loop mirror does not carry that file, so there
+    names are guarded at the source, before a copy is made."""
     import re
     words = set(re.findall(r"[a-z]+", text.lower()))
     return bool(words & {"he", "she", "his", "her", "him", "hers"})

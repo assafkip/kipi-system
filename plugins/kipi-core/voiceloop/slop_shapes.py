@@ -199,7 +199,7 @@ SHAPES = (
             r"[^.!?\n]{0,120}(?:[.!?;,:\u2014\u2013-]\s*|\s+but\s+)(?:but\s+)?"
             r"(?:(?:it|this|that|they|the\s+(?:real\s+)?\w+)"
             r"(?:\s+(?:was|were|is)|['\u2019](?:s|re))\s+"
-            r"(?:actually|in\s+fact|really\s+(?:a|an|the|one)\b)"
+            r"(?:actually|in\s+fact|really\s+(?:just\s+)?(?:a|an|the|one)\b)"
             r"|(?:it|this|that|they|the\s+(?:real\s+)?\w+)\s+"
             r"(?:actually\s+(?:was|were)|turn(?:ed|s)\s+out\s+to\s+be)"
             r"|turn(?:ed|s)\s+out\s+(?:to\s+be|(?:that\s+)?(?:it|this|that|they)"
@@ -207,12 +207,12 @@ SHAPES = (
             # Arm 2: "what looked like X turned out to be Y / was actually Y".
             r"|\bwhat\s+(?:looked|seemed|appeared|felt)\s+(?:like|to\s+be)\b[^.!?\n]{0,100}?"
             r"\b(?:turn(?:ed|s)\s+out\s+to\s+be|(?:was|is)\s+"
-            r"(?:actually|really\s+(?:a|an|the|one)\b))\b"
+            r"(?:actually|really\s+(?:just\s+)?(?:a|an|the|one)\b))\b"
             # Arm 3: past-tense negation then the real cause.
             r"|\b(?:it|this|that)\s+(?:wasn['\u2019]?t|was\s+not)\s+[^.!?\n,;]{1,60}"
             r"(?:[,;\u2014]\s*(?:it|this|that)\s+was\b|"
             r"[.!?]\s+(?:it|this|that)\s+was\s+"
-            r"(?:actually|really\s+(?:a|an|the|one))\b)",
+            r"(?:actually|really\s+(?:just\s+)?(?:a|an|the|one))\b)",
             re.M),
         "what was found, stated plainly. Drop the setup and the twist: no 'they saw "
         "X, it was actually Y'. Name the cause and the evidence for it, for example "
@@ -225,8 +225,12 @@ SHAPES = (
 #: slop-reveal-twist (voice-loop PR 11 review). A pattern-side exclusion was tried
 #: first and silenced the past-tense twist entirely (kipi-system PR 1076 review,
 #: "It's not what they saw. It was actually Y." went to zero rows), so the yield
-#: is by overlapping span here, where both matches are known.
-_YIELDS = frozenset({"slop-reveal-twist"})
+#: is by overlapping span here, where both matches are known. Scoped to the two
+#: negation rows it was written for: yielding to ANY earlier span let a bare-word
+#: rule ("cleanly", "load-bearing") swallow the reveal row and hand the reviser the
+#: wrong instead line (PR 1076 review round 2).
+_YIELDS = {"slop-reveal-twist": frozenset({"slop-contrast-bridge",
+                                           "slop-redefinition-close"})}
 
 
 def check(text):
@@ -237,16 +241,17 @@ def check(text):
     X trips the same human skip. A channel-scoped version would let the identical
     sentence through on the channel nobody measured.
     """
-    out, spans = [], []
+    out, spans = [], {}
     for name, pattern, instead in SHAPES:
         if name in _YIELDS:
+            owned = [spans[r] for r in _YIELDS[name] if r in spans]
             found = next((m for m in pattern.finditer(text or "")
-                          if not any(m.start() < e and s < m.end() for s, e in spans)),
+                          if not any(m.start() < e and s < m.end() for s, e in owned)),
                          None)
         else:
             found = pattern.search(text or "")
         if found:
-            spans.append(found.span())
+            spans[name] = found.span()
             out.append({
                 "rule": name,
                 "line": (text or "")[:found.start()].count("\n") + 1,
