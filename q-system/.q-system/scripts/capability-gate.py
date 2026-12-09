@@ -955,11 +955,12 @@ def run_tests(root, manifest, mode, errors, notes, only=None, record_into=None):
                 if not (readmap.get(path) or {}).get("opaque", True):
                     stale[path] = ["a bash-runner test cannot be recorded, so its "
                                    "entry must be opaque or absent"]
-            elif (record_into is None and readmap[path].get("opaque")
-                  and readmap[path].get("blob") == rs.blob_of_path(root, path)):
+            elif record_into is None and readmap[path].get("opaque"):
                 # An opaque entry cannot be stale and never takes its test off
-                # the floor, so recording it buys nothing. It cost 1.5x to 4.5x
-                # per test, cold pyc cache included (PR #1062 review, minor).
+                # the floor, so recording it buys nothing, whether or not its
+                # test file moved: only refresh (record_into) rewrites it. It
+                # cost 1.5x to 4.5x per test, cold pyc cache included (PR #1062
+                # review rounds 1 and 3).
                 pass
             else:
                 envs[len(jobs)] = rs.recorder_env(env, root, path, rec_root / str(len(jobs)))
@@ -1397,6 +1398,7 @@ def demote_inherited_stale(root, base, errors, notes):
         else:
             keep.append(e)
     errors[:] = keep
+
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])

@@ -61,10 +61,11 @@ HERE = Path(__file__).resolve().parent
 MAP_REL = "q-system/.q-system/scripts/readset/readsets.json"
 RECORDER_DIR = HERE / "readset"
 REFRESH_CMD = "python3 q-system/.q-system/scripts/readset_map.py refresh"
-# THE READSET MACHINERY, DEFINED ONCE (PR #1062 review round 2, major). Every
-# entry deliberately excludes these files (the recorder dir is not an input,
-# and the code that applies the map is read by no test as a read-set input),
-# so touches() can never say a change to one of them reached an entry. A PR
+# THE READSET MACHINERY, DEFINED ONCE (PR #1062 review round 2, major). A
+# change here alters how EVERY entry is built or applied, so touches() is the
+# wrong question: it only sees entries that happen to list the file (the
+# recorder dir is never listed; 4 entries list a script below because their
+# tests import it, PR #1062 review round 3). invalidates() runs first. A PR
 # that edits any of them, or the map, therefore takes nothing off the floor
 # (change-size.plan) and gets no stale finding demoted (capability-gate's
 # demote_inherited_stale): only a run under the NEW machinery is evidence.
