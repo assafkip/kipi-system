@@ -163,6 +163,49 @@ SHAPES = (
         "the plain claim. Name what it determines and how, for example 'the open "
         "question is whether Redis failover holds'.",
     ),
+    (
+        # ASK-6730, 2026-12-09, founder ruling: the "they saw X, it was actually Y"
+        # reveal is an AI trope and is not allowed in his voice. Banked as correction
+        # 2026-12-09-no-reveal-shape-implied-symptom; this is its code half. (Paraphrased
+        # on purpose: this file ships to the public voice-loop mirror.)
+        # Four arms, one rule, so a sentence is reported once: setup verb then an
+        # "actually/really/turned out" twist; sentence-initial "Turned out it was";
+        # "what looked like X ... turned out/was actually"; past-tense "it wasn't X,
+        # it was Y" (comma join, or a period plus actually/really). Present-tense
+        # "is not X. It is Y" stays with slop-contrast-bridge, "isn't X. It's a Y" with
+        # slop-redefinition-close, so there is no double report.
+        # Measured before shipping on every row of voice/exemplars.jsonl (170) and
+        # output/published-text.jsonl (322): 0 hits. Why it is this narrow: his
+        # published text has the BARE forms, a sentence-initial "Turns out it wasn't
+        # A. It was B." and a "It wasn't. It was B." (3 rows), and "actually" appears
+        # in 76 rows. Blocking bare "turns out", "it wasn't. It was"
+        # or "actually" would block him (word-list scar). The twist needs its setup.
+        "slop-reveal-twist",
+        re.compile(
+            r"(?i)"
+            # Arm 1: a setup verb, then within the sentence or the next one, a twist.
+            r"\b(?:saw|thought|assumed|figured|believed|expected|blamed|"
+            r"look(?:s|ed)\s+like|seem(?:s|ed)\s+(?:like|to\s+be)|appear(?:s|ed)\s+to\s+be|"
+            r"(?:read|flagged|filed|logged|tagged|treated)\s+(?:it\s+)?as)\b"
+            r"[^.!?\n]{0,120}(?:[.!?;,:—–-]\s*|\s+but\s+)"
+            r"(?:but\s+)?(?:it|this|that|they|the\s+(?:real\s+)?\w+)\s+"
+            r"(?:(?:was|were|is)\s+(?:actually|really|in\s+fact)|"
+            r"turned\s+out\s+to\s+be|actually\s+(?:was|were))\b"
+            # Arm 2: "Turned out it was ..." opening a sentence.
+            r"|(?:^|[.!?]\s+)turn(?:ed|s)\s+out\s+(?:that\s+)?(?:it|this|that|they)\s+"
+            r"(?:was|were|is)\b"
+            # Arm 3: "what looked like X turned out to be Y / was actually Y".
+            r"|\bwhat\s+(?:looked|seemed|appeared|felt)\s+(?:like|to\s+be)\b[^.!?\n]{0,100}?"
+            r"\b(?:turned\s+out\s+to\s+be|(?:was|is)\s+(?:actually|really))\b"
+            # Arm 4: past-tense negation then the real cause.
+            r"|\b(?:it|this|that)\s+(?:wasn['’]?t|was\s+not)\s+[^.!?\n,;]{1,60}"
+            r"(?:[,;—]\s*(?:it|this|that)\s+was\b|"
+            r"[.!?]\s+(?:it|this|that)\s+was\s+(?:actually|really)\b)",
+            re.M),
+        "what he found, stated plainly. Drop the setup and the twist: no 'they saw X, "
+        "it was actually Y'. Name the cause and the evidence for it, for example "
+        "'a resale ring was buying with stolen cards, 40 accounts, one device'.",
+    ),
 )
 
 
