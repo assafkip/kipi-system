@@ -27,8 +27,15 @@ REVEALS = (
     "They saw X. It was actually Y.",
     "They saw X, it was actually Y.",
     "It looked like a billing bug. It was actually a resale ring.",
-    "Turned out it was a resale ring.",
-    "The refunds spiked. Turns out it was the cron job.",
+    "It looked like a billing bug. Turned out it was a resale ring.",
+    "Everyone blamed a bug. Turns out it was the cron job.",
+    "I thought it was the index. Turned out to be the lock.",
+    "What looked like churn turns out to be a resale ring.",
+    # Contracted copula, both apostrophes (PR 1075 review round 1, finding 2).
+    "It looked like a billing bug. It's actually a resale ring.",
+    "They saw a churn problem. It’s actually a resale ring.",
+    "They saw bots. They're actually one reseller.",
+    "The team thought it was a config issue. It's really a fraud ring.",
     "What looked like a billing bug turned out to be a resale ring.",
     "What looked like churn was actually a resale ring.",
     "It wasn't a billing bug, it was a resale ring.",
@@ -52,6 +59,12 @@ ORDINARY = (
     "Turns out it wasn't reading the case. It was reading where the case sat.",
     "The flag turned out wrong more than half the time.",
     "Figuring out what was actually happening took a week.",
+    # No setup, so no reveal (PR 1075 review round 1, findings 1 and 3).
+    "Turned out it was a resale ring.",
+    "Turns out they were right about the index.",
+    "I read the changelog. Turns out this was fixed in 2.4.1.",
+    "Turns out it is a known Postgres behaviour.",
+    "I thought the migration would take an hour. It was really slow.",
 )
 
 
@@ -74,6 +87,15 @@ def test_ordinary_actually_and_bare_halves_pass(text):
     assert slop_shapes.check(text) == [], text
 
 
-def test_the_instead_line_tells_the_reviser_what_to_write():
+def test_the_refusal_carries_the_instead_line_to_the_reviser():
+    """Through check(), not the SHAPES literal: a test that reads only the literal
+    stays green with the detector deleted (PR 1075 review round 1, finding 7)."""
+    rows = slop_shapes.check("They saw X. It was actually Y.")
+    detail = next(r["detail"] for r in rows if r["rule"] == RULE)
+    assert "stated plainly" in detail and "Drop the setup and the twist" in detail
+
+
+def test_the_instead_line_names_no_person():
+    """It ships to every instance and a public mirror (review finding 6)."""
     instead = next(i for n, _p, i in slop_shapes.SHAPES if n == RULE)
-    assert "plainly" in instead and len(instead.split()) >= 10
+    assert not set(instead.lower().split()) & {"he", "she", "his", "her"}
