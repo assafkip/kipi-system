@@ -1533,18 +1533,29 @@ def preserve_paused_turn():
         if head.returncode != 0:
             return None
         with tempfile.TemporaryDirectory() as tmp:
-            env = dict(os.environ, GIT_INDEX_FILE=os.path.join(tmp, "index"),
-                       GIT_AUTHOR_NAME="auto-commit", GIT_AUTHOR_EMAIL="auto-commit@localhost",
-                       GIT_COMMITTER_NAME="auto-commit", GIT_COMMITTER_EMAIL="auto-commit@localhost")
-            for cmd in (["git", "read-tree", "HEAD"], ["git", "add", "-A"]):
-                if run(cmd, env=env, timeout=60).returncode != 0:
+            # GIT_INDEX_FILE goes into THIS process's environment for the duration,
+            # not through an env= argument to run(): test-subscription-only.sh reads
+            # any caller that passes env= to run() as an override of the billed-key
+            # scrub and failed CI on exactly that (PR #1066). Restored in finally.
+            prev = os.environ.get("GIT_INDEX_FILE")
+            os.environ["GIT_INDEX_FILE"] = os.path.join(tmp, "index")
+            try:
+                for cmd in (["git", "read-tree", "HEAD"], ["git", "add", "-A"]):
+                    if run(cmd, timeout=60).returncode != 0:
+                        return None
+                tree = run(["git", "write-tree"], timeout=60)
+                if tree.returncode != 0:
                     return None
-            tree = run(["git", "write-tree"], env=env, timeout=60)
-            if tree.returncode != 0:
-                return None
-            commit = run(["git", "commit-tree", tree.stdout.strip(), "-p", head.stdout.strip(),
-                          "-m", "auto-commit recovery snapshot taken during a paused git operation"],
-                         env=env, timeout=60)
+                commit = run(["git", "-c", "user.name=auto-commit", "-c", "user.email=auto-commit@localhost",
+                              "commit-tree", tree.stdout.strip(),
+                              "-m", "auto-commit recovery snapshot taken during a paused git operation",
+                              "-p", head.stdout.strip()],
+                             timeout=60)
+            finally:
+                if prev is None:
+                    os.environ.pop("GIT_INDEX_FILE", None)
+                else:
+                    os.environ["GIT_INDEX_FILE"] = prev
             if commit.returncode != 0:
                 return None
             sha = commit.stdout.strip()
