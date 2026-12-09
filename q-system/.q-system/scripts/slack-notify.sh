@@ -173,6 +173,82 @@ if [ -n "${KIPI_LINEAR_API_URL:-}" ]; then
   fi
 fi
 
+# --- fixture-run guard 2: a test process is an ancestor (ASK-743) ---------------
+# SCAR: ASK-743 was filed live by a bash test that built a mktemp fleet tree and
+# stopped at the worker's fetch guard. It set no loopback Linear URL and was not
+# pytest, so guard 1 above and the writer's PYTEST_CURRENT_TEST guard both
+# missed it. Any guard that waits for a test to set something fails the same way
+# for the next test that forgets.
+#
+# THE SIGNAL is positive and needs nothing from the test: a process above this
+# one is RUNNING a test file. Only the program slot of each ancestor is read
+# (argv0, the script after an interpreter, or `-m pytest|unittest`), never free
+# text. A worker runs `claude -p "<prompt>"`, and a prompt that quotes
+# test-notify-fixture-guard.sh must not swallow that worker's real alerts.
+# Every file in this repo named test[-_]*.{sh,py,bash} is a test (checked
+# 2026-12-08), so the basename is the signal, in or out of a tests/ directory.
+#
+# NOT CHECKED when KIPI_ALERT_CAPTURE is set: the writer captures before any
+# network call, so nothing can go live, and the guard suite's own "a real alert
+# still files" cases run under a test ancestor by construction.
+# NOT CHECKED under PYTEST_CURRENT_TEST either: the writer refuses that itself,
+# and a stubbed downstream must still see the call. And NOT CHECKED when a suite
+# sets KIPI_NOTIFY_TEST_ISOLATED=1, meaning it isolated the destination by its
+# own means (temp HOME and no key, a loopback URL). Guard 1 and the writer's
+# guards still apply, so such a suite is no worse off than before ASK-743.
+# CI on PR #1039 found two such suites refused by this guard.
+# Fails OPEN when ps is missing or the walk breaks: a swallowed real alert is
+# worse than the bug this fixes (the same bar as the temp-path note above).
+# PR #1039 r1: macOS ps prints a python ancestor's program slot as
+# .../Python.app/Contents/MacOS/Python, and a pytest console script as
+# [Python, /opt/homebrew/bin/pytest, ...]. So `Python` is an interpreter, and
+# `pytest` is matched as the script after one. `env` never shows up: it execs.
+_kipi_test_file() {
+  case "${1##*/}" in
+    test[-_]*.sh|test[-_]*.py|test[-_]*.bash|pytest|py.test) return 0 ;;
+  esac
+  return 1
+}
+_kipi_test_cmd() {   # $1 = one ancestor's command line, as ps prints it
+  local -a w
+  local i=0 n
+  read -r -a w <<< "$1"
+  n=${#w[@]}
+  [ "$n" -gt 0 ] || return 1
+  case "${w[0]##*/}" in
+    bash|sh|zsh|dash|-bash|-zsh|-sh|python|python[0-9]*|Python|Python[0-9]*) ;;
+    *) _kipi_test_file "${w[0]}"; return $? ;;
+  esac
+  i=1
+  while [ "$i" -lt "$n" ]; do
+    case "${w[$i]}" in
+      # Any short-option bundle with c (-c, -lc, -ec): what follows is a payload,
+      # free text. PR #1039 r1: -lc used to fall through and read its first word.
+      -[!-]*c*) return 1 ;;
+      -m) case "${w[$((i+1))]:-}" in pytest|unittest) return 0 ;; esac; return 1 ;;
+      -*) i=$((i+1)); continue ;;
+    esac
+    _kipi_test_file "${w[$i]}"; return $?
+  done
+  return 1
+}
+if [ -z "${KIPI_ALERT_CAPTURE:-}" ] && [ -z "${PYTEST_CURRENT_TEST:-}" ] \
+   && [ "${KIPI_NOTIFY_TEST_ISOLATED:-}" != 1 ]; then
+  _kpid="$PPID"; _kdepth=0
+  while [ -n "$_kpid" ] && [ "$_kpid" -gt 1 ] 2>/dev/null && [ "$_kdepth" -lt 40 ]; do
+    _kline="$(ps -o ppid= -o command= -p "$_kpid" 2>/dev/null)" || break
+    _kline="${_kline#"${_kline%%[![:space:]]*}"}"   # trim leading spaces
+    [ -n "$_kline" ] || break
+    _kcmd="${_kline#* }"
+    if _kipi_test_cmd "$_kcmd"; then
+      printf 'slack-notify: REFUSED to file a ticket -- fixture run (ancestor pid %s runs a test: %.160s). Message NOT filed: %s\n' \
+             "$_kpid" "$_kcmd" "$MSG" >&2
+      exit 4
+    fi
+    _kpid="${_kline%% *}"; _kdepth=$((_kdepth+1))
+  done
+fi
+
 WRITER="$(dirname "${BASH_SOURCE[0]}")/alert-to-linear.py"
 if [ ! -f "$WRITER" ]; then
   printf 'slack-notify: alert-to-linear.py missing at %s; message NOT filed: %s\n' \

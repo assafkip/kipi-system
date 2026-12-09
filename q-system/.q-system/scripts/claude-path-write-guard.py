@@ -437,7 +437,9 @@ def protected_position(path):
     """
     parts = os.path.normpath(path).split(os.sep)
     for i, part in enumerate(parts):
-        if part != ".claude":
+        # Case-folded: the macOS default volume is case-insensitive, so `.CLAUDE`
+        # is the same directory (ASK-3569 review round 2).
+        if part.lower() != ".claude":
             continue
         tail = parts[i + 1:]
         if len(tail) >= 2 and tail[0] in EXCLUDED_DIRS:
@@ -1667,10 +1669,67 @@ def _crash_jurisdiction(payload):
     command naming .claude/ costs one refused call, and an allow here is the
     silent disarm of the layer that protects every other hook's wiring.
     """
+    if payload.get("tool_name") in FILE_TOOLS:
+        ti = payload.get("tool_input") or {}
+        return (".claude" in str(ti.get("file_path") or ti.get("notebook_path") or "")
+                or "/.claude" in str(payload.get("cwd") or ""))
     if payload.get("tool_name") != "Bash":
         return False
     command = str((payload.get("tool_input") or {}).get("command") or "")
     return ".claude" in command or "/.claude" in str(payload.get("cwd") or "")
+
+
+FILE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
+
+# Subtrees of $HOME/.claude that agents write with the file tools by design
+# (memory, per-project notes, job scratch). Everything else under $HOME/.claude
+# is guarded exactly as the Bash branch guards it (ASK-3569 review round 1).
+HOME_CLAUDE_FILE_TOOL_OK = ("agent-memory", "projects", "jobs")
+
+
+def _file_tool_verdict(payload):
+    """Write/Edit/MultiEdit into a `.claude/` of the repo or the session tree.
+
+    SCAR (ASK-3569): main() returned 0 for every tool but Bash, so in a worker
+    session in a dispatch target with no project settings, a Write to
+    `<tree>/.claude/settings.json` passed while `echo x > .claude/settings.json`
+    was refused. A file tool names its target outright, so there is no parsing
+    here: the same protected_position() test the Bash branch uses.
+
+    The $HOME root IS applied, minus HOME_CLAUDE_FILE_TOOL_OK: agent memory and
+    project notes under ~/.claude are written with Write on purpose, and blocking
+    them would stop every agent's memory. Round 1 found the first version dropped
+    the whole root, so Write into ~/.claude/settings.json passed while Bash was
+    refused.
+    """
+    ti = payload.get("tool_input") or {}
+    path = ti.get("file_path") or ti.get("notebook_path") or ""
+    if not path:
+        return 0
+    cwd = payload.get("cwd") or os.getcwd()
+    path = os.path.normpath(path if os.path.isabs(path) else os.path.join(cwd, path))
+    # A symlink under a scratch dir can land in a protected one; judge both the
+    # lexical and the resolved path, as the lexical test alone reads names only.
+    home_ok = [os.path.join(os.path.expanduser("~"), ".claude", d)
+               for d in HOME_CLAUDE_FILE_TOOL_OK]
+    for cand in {path, os.path.realpath(path)}:
+        # The carve-out ends at a nested .claude/: a checkout living under
+        # ~/.claude/jobs has its own settings.json that must stay guarded.
+        if any(_under(cand, h) and ".claude" not in
+               [x.lower() for x in os.path.relpath(cand, h).split(os.sep)]
+               for h in home_ok):
+            continue
+        if hits_claude(cand, cwd):
+            path = cand
+            break
+    else:
+        return 0
+    sys.stderr.write(
+        "BLOCKED by claude-path-write-guard (ASK-3569): %s writes %s, inside a "
+        ".claude/ tree. .claude/ wires every hook, rule and agent. Use the "
+        "sanctioned path: a proposal applied by apply-claude-changes.sh.\n"
+        % (payload.get("tool_name"), path))
+    return 2
 
 
 def main():
@@ -1678,6 +1737,8 @@ def main():
         payload = json.load(sys.stdin)
     except Exception:
         return 0  # never break the session on a malformed hook payload
+    if payload.get("tool_name") in FILE_TOOLS:
+        return _file_tool_verdict(payload)
     if payload.get("tool_name") != "Bash":
         return 0
     command = (payload.get("tool_input") or {}).get("command") or ""

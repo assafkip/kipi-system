@@ -13,6 +13,7 @@ to the sentence in its header, so neither can drift away from the other:
     the fixture carries, so the fixture shows what the live guard will say.
 """
 import json
+import os
 import pathlib
 
 import pytest
@@ -33,6 +34,16 @@ def header(path):
             break
         lines.append(line)
     return "\n".join(lines)
+
+
+def test_the_suite_measures_the_repo_source_hook():
+    """PR #1044 review r3 minor. resolve_hook() falls back to the fixture when the
+    source is missing, so a renamed hook would leave every row below green while
+    measuring a frozen copy. In a checkout, with no override, it must be the source."""
+    if os.environ.get("KIPI_DESTRUCTIVE_HOOK"):
+        pytest.skip("KIPI_DESTRUCTIVE_HOOK names the hook on purpose")
+    assert probe_hook.SOURCE.is_file(), "hook source missing: %s" % probe_hook.SOURCE
+    assert HOOK == probe_hook.SOURCE, "suite measured %s, not the source" % HOOK
 
 
 def test_the_probe_has_rows_to_check():
