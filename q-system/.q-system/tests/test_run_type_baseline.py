@@ -46,7 +46,7 @@ def _materialize(src):
 
 
 FIX = _materialize(_FIX_SRC)
-INTERACTIVE = os.path.join(FIX, "-Users-assafkipnis-projects-kipi-system", "c211af47-188f-44d5-a312-8c975b99ab6e.jsonl")
+INTERACTIVE = os.path.join(FIX, "-Users-example-projects-kipi-system", "c211af47-188f-44d5-a312-8c975b99ab6e.jsonl")
 SYNTHETIC = os.path.join(FIX, "-Users-assafkipnis-synthetic-only", "aaaa0000-synthetic-only.jsonl")
 
 
@@ -57,7 +57,7 @@ def test_fixtures_are_tracked_under_the_fixture_suffix():
     here makes this file the owner, and also pins the rename: a `.jsonl` copy would be refused at
     commit in an instance."""
     for rel in (
-        "-Users-assafkipnis-projects-kipi-system/c211af47-188f-44d5-a312-8c975b99ab6e.jsonl.fixture",
+        "-Users-example-projects-kipi-system/c211af47-188f-44d5-a312-8c975b99ab6e.jsonl.fixture",
         "-Users-assafkipnis-synthetic-only/aaaa0000-synthetic-only.jsonl.fixture",
     ):
         assert os.path.isfile(os.path.join(_FIX_SRC, rel)), rel
