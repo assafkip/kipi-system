@@ -65,7 +65,76 @@ ORDINARY = (
     "I read the changelog. Turns out this was fixed in 2.4.1.",
     "Turns out it is a known Postgres behaviour.",
     "I thought the migration would take an hour. It was really slow.",
+    # "really" as an intensifier in arm 2 (voice-loop PR 11 review).
+    "What looked like a quick fix was really slow.",
+    "What felt like an hour was really closer to ten minutes.",
+    # "just" is an adverb, not a noun phrase (kipi-system PR 1076 review).
+    "I thought the migration would take an hour. It was really just slow.",
+    "What looked like a quick fix was really just slow.",
 )
+
+#: Present-tense negation reveals belong to slop-contrast-bridge. One row, not two
+#: (voice-loop PR 11 review: each of these used to earn both rules).
+CONTRAST_BRIDGE_OWNS = (
+    "It's not what they saw. It's actually a resale ring.",
+    "That is not what we thought. It is actually a resale ring.",
+    "It's not the bug they filed as a timeout. It's actually a resale ring.",
+)
+
+
+#: A negation that contrast-bridge does NOT report must not switch this rule off
+#: (kipi-system PR 1076 review: each of these went to zero rows).
+NEGATION_THEN_PAST_TWIST = (
+    "It's not what they saw. It was actually a resale ring.",
+    "It's not a mystery: they saw a timeout, it was actually a resale ring.",
+    "That's not what the team thought. It was actually a resale ring.",
+    "It's not the bug they filed as a timeout, it was actually a resale ring.",
+    # A long lead-in before the setup verb (review finding 2).
+    "After " + "a long and winding week of chasing every alert across three regions, "
+    * 3 + "they saw a timeout. It was actually a resale ring.",
+)
+
+
+#: The yield is scoped to the negation rows. A bare-word row on the same sentence
+#: must not swallow the reveal (PR 1076 review round 2); both rows are reported.
+@pytest.mark.parametrize("draft,other", (
+    ("They thought the migration failed cleanly, but it was actually a resale ring.",
+     "slop-cleanly"),
+    ("They thought the retry was load-bearing, but it was actually a resale ring.",
+     "slop-load-bearing"),
+))
+def test_a_bare_word_row_does_not_swallow_the_reveal(draft, other):
+    rules = {v["rule"] for v in slop_shapes.check(draft)}
+    assert rules == {other, RULE}, rules
+
+
+@pytest.mark.parametrize("draft", (
+    "They saw a timeout. It was really just a resale ring.",
+    "What looked like a quick fix was really just a resale ring.",
+    "It wasn't a capacity problem. It was really just a resale ring.",
+))
+def test_really_just_before_a_noun_phrase_is_still_the_reveal(draft):
+    assert RULE in {v["rule"] for v in slop_shapes.check(draft)}, draft
+
+
+@pytest.mark.parametrize("draft", NEGATION_THEN_PAST_TWIST)
+def test_a_negation_nobody_else_reports_never_silences_the_reveal(draft):
+    rules = [v["rule"] for v in slop_shapes.check(draft)]
+    assert rules == [RULE], rules
+
+
+def test_the_curly_negation_reveal_still_earns_exactly_one_row():
+    """contrast-bridge is ASCII-only (its curly form hits his own writing), so the
+    curly sentence stays with this row: caught once, never zero times."""
+    rules = [v["rule"] for v in slop_shapes.check(
+        "It’s not the bug they filed as a timeout. It’s actually a resale ring.")]
+    assert rules == [RULE], rules
+
+
+@pytest.mark.parametrize("draft", CONTRAST_BRIDGE_OWNS)
+def test_a_present_tense_negation_reveal_is_reported_once(draft):
+    rules = [v["rule"] for v in slop_shapes.check(draft)]
+    assert rules == ["slop-contrast-bridge"], rules
 
 
 @pytest.mark.parametrize("draft", REVEALS)
@@ -98,4 +167,24 @@ def test_the_refusal_carries_the_instead_line_to_the_reviser():
 def test_the_instead_line_names_no_person():
     """It ships to every instance and a public mirror (review finding 6)."""
     instead = next(i for n, _p, i in slop_shapes.SHAPES if n == RULE)
-    assert not set(instead.lower().split()) & {"he", "she", "his", "her"}
+    assert not _names_a_person(instead), instead
+
+
+def _names_a_person(text):
+    """Word tokens, punctuation stripped, so "(his words" and "Her corpus" count;
+    the old whitespace split missed the first (voice-loop PR 11). Pronouns only:
+    in the skeleton, test_no_founder_data.py refuses literal names across the
+    plugin tree. The public voice-loop mirror does not carry that file, so there
+    names are guarded at the source, before a copy is made."""
+    import re
+    words = set(re.findall(r"[a-z]+", text.lower()))
+    return bool(words & {"he", "she", "his", "her", "him", "hers"})
+
+
+@pytest.mark.parametrize("leak", (
+    "a resale ring. (his words, 2026-12-09)",
+    "a resale ring. Her corpus has 76 of these.",
+))
+def test_the_person_guard_catches_a_leak(leak):
+    """Negative self-test: the guard above must be able to fail."""
+    assert _names_a_person(leak)
