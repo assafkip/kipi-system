@@ -1503,11 +1503,117 @@ def hold_agent_tree(groups):
     return {}
 
 
+RECOVERY_REF_BASE = "refs/kipi/recovery/paused-merge"
+RECOVERY_KEEP = 20
+RECOVERY_MAX_AGE_DAYS = 30
+
+
+def preserve_paused_turn():
+    """Snapshot the working tree onto a per-worktree recovery ref without touching the merge.
+
+    SCAR (ASK-4361): a paused merge made main() return before anything ran, so a
+    session that died mid-merge lost the whole turn with nothing to recover from.
+    Committing is not an option (cole-gtm 9e563be swept conflict markers into a
+    commit), and `git stash` rewrites the working tree. This uses plumbing on a
+    THROWAWAY index: read-tree HEAD, add -A, write-tree, commit-tree with NO parent,
+    update-ref. HEAD, the real index, MERGE_HEAD and the working tree are
+    never written. Non-fatal and bounded. Returns (ref, sha), or (None, reason).
+
+    REVIEW round 2 (PR #1069): the snapshot has NO parent. With HEAD as parent,
+    `for-each-ref --contains HEAD` named this ref for the worktree after the merge
+    was aborted, which flipped disk_janitor's "detached HEAD on no ref, may be the
+    only copy of a commit" keep-gate to delete. The snapshot needs the tree, not the
+    ancestry; restore and `diff HEAD` both work on a parentless commit. The ring is
+    also keyed to content: a turn whose tree equals the newest snapshot's reuses
+    that ref, so no-op turns cannot evict the snapshot that held the work.
+
+    REVIEW round 1 (PR #1066): the first cut wrote ONE global ref, but refs/kipi/
+    is shared by every linked worktree and a later turn replaced an earlier
+    snapshot with no reflog, so gc pruned it after the session was told the turn
+    was saved. Each snapshot now gets its own ref, keyed by this worktree's git
+    dir and stamped with the UTC time, and only the newest RECOVERY_KEEP of this
+    worktree's are kept. The stamp is the time the snapshot was FIRST
+    written (a reused same-tree snapshot keeps its original stamp), and it is what
+    the 30-day prune reads. Gitignored files are NOT in it (add -A honours .gitignore).
+    """
+    import tempfile
+    try:
+        head = run(["git", "rev-parse", "--verify", "HEAD"])
+        if head.returncode != 0:
+            return None, "no HEAD"
+        with tempfile.TemporaryDirectory() as tmp:
+            # The throwaway index is scoped to these child processes through env=,
+            # not by mutating this process's environment. (PR #1066: CI failed on the
+            # literal "-p" in the commit-tree argv, which test-subscription-only.sh
+            # reads as `claude -p`. The argv now has no parent flag at all, so the
+            # literal is gone; a test pins that.)
+            env = dict(os.environ, GIT_INDEX_FILE=os.path.join(tmp, "index"))
+            for cmd in (["git", "read-tree", "HEAD"], ["git", "add", "-A"]):
+                step = run(cmd, env=env, timeout=60)
+                if step.returncode != 0:
+                    return None, f"git {cmd[1]} failed: {(step.stderr or '').strip()[:200]}"
+            tree = run(["git", "write-tree"], env=env, timeout=60)
+            if tree.returncode != 0:
+                return None, f"git write-tree failed: {(tree.stderr or '').strip()[:200]}"
+            gd = run(["git", "rev-parse", "--absolute-git-dir"])
+            wt = hashlib.sha1((gd.stdout.strip() or PROJ_DIR).encode()).hexdigest()[:10]
+            # Same tree as this worktree's newest snapshot: reuse it, write nothing.
+            newest = run(["git", "for-each-ref", "--sort=-refname", "--count=1",
+                          "--format=%(refname) %(objectname) %(tree)", f"{RECOVERY_REF_BASE}/{wt}/"])
+            parts = newest.stdout.split()
+            if len(parts) == 3 and parts[2] == tree.stdout.strip():
+                return parts[0], parts[1]
+            commit = run(["git", "-c", "user.name=auto-commit", "-c", "user.email=auto-commit@localhost",
+                          "commit-tree", tree.stdout.strip(),
+                          "-m", "auto-commit recovery snapshot taken during a paused git operation"],
+                         env=env, timeout=60)
+            if commit.returncode != 0:
+                return None, f"git commit-tree failed: {(commit.stderr or '').strip()[:200]}"
+            sha = commit.stdout.strip()
+            # Nanosecond tail (review round 2): two turns inside one second must not
+            # share a name, and the all-zero old value makes update-ref CREATE-ONLY,
+            # so a collision fails loudly instead of replacing the earlier snapshot.
+            now_ns = time.time_ns()
+            ref = (f"{RECOVERY_REF_BASE}/{wt}/"
+                   f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime(now_ns // 10**9))}{now_ns % 10**9:09d}")
+            upd = run(["git", "update-ref", ref, sha, "0" * 40])
+            if upd.returncode != 0:
+                return None, f"git update-ref failed: {(upd.stderr or '').strip()[:200]}"
+            mine = run(["git", "for-each-ref", "--sort=-refname", "--format=%(refname)",
+                        f"{RECOVERY_REF_BASE}/{wt}/"])
+            for old in mine.stdout.split()[RECOVERY_KEEP:]:
+                run(["git", "update-ref", "-d", old])
+            # Refs of a deleted worktree have no "mine" to prune them, so anything in
+            # the shared store older than RECOVERY_MAX_AGE_DAYS goes too (review round 2).
+            cutoff = time.strftime("%Y%m%dT%H%M%SZ",
+                                   time.gmtime(time.time() - RECOVERY_MAX_AGE_DAYS * 86400))
+            allr = run(["git", "for-each-ref", "--format=%(refname)", f"{RECOVERY_REF_BASE}/"])
+            for old in allr.stdout.split():
+                if old.rsplit("/", 1)[-1][:16] < cutoff:
+                    run(["git", "update-ref", "-d", old])
+            return ref, sha
+    except Exception as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+
+
 def main():
     paused =git_operation_in_progress()
     if paused is not None:
+        # A cloud session commits nothing (is_remote_session scar), so it gets no
+        # snapshot object or ref either.
+        snap = None if is_remote_session() else preserve_paused_turn()
+        if snap and snap[0]:
+            saved = (f"this turn's tracked and untracked files (not gitignored ones) are "
+                     f"saved on {snap[0]} ({snap[1][:8]}) without touching the merge (kept: the "
+                     f"newest {RECOVERY_KEEP} per worktree, none older than {RECOVERY_MAX_AGE_DAYS} days); "
+                     f"recover a file with `git restore --source={snap[0]} --worktree -- <path>` "
+                     "(--worktree leaves the merge's index alone)")
+        elif is_remote_session():
+            saved = "cloud session: no recovery snapshot"
+        else:
+            saved = f"the recovery snapshot could not be written ({snap[1]})"
         print(f"auto-commit: git merge in progress ({paused}); committing nothing, "
-              "notes not published. Finish or abort it first.")
+              f"notes not published; {saved}. Finish or abort it first.")
         return
     try:
         _commit_main()
