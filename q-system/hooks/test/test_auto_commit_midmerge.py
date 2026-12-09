@@ -92,7 +92,11 @@ class PausedMerge(unittest.TestCase):
         self.assertEqual(len(refs), 1, "no recovery ref was written")
         snap = refs[0].split()[1]
         self.assertIn("turn-note.md", git(self.repo, "ls-tree", "-r", "--name-only", snap).stdout)
-        self.assertEqual(git(self.repo, "rev-parse", snap + "^").stdout.strip(), head)
+        # No parent: a snapshot parented on HEAD makes `--contains HEAD` name the
+        # worktree as referenced and flips disk_janitor's keep-gate (review round 2).
+        self.assertNotEqual(git(self.repo, "rev-parse", "--verify", snap + "^").returncode, 0)
+        self.assertEqual(git(self.repo, "for-each-ref", "--contains", head,
+                             "refs/kipi/").stdout.strip(), "")
         self.assertEqual(self._head(), head, "HEAD moved")
         self.assertTrue(os.path.exists(os.path.join(self.repo, ".git", "MERGE_HEAD")))
         self.assertEqual(git(self.repo, "status", "--porcelain").stdout, status)
@@ -111,6 +115,43 @@ class PausedMerge(unittest.TestCase):
         self.assertEqual(len(refs), 5)
         newest = sorted(refs)[-1]
         self.assertIn("t6.md", git(self.repo, "ls-tree", "-r", "--name-only", newest).stdout)
+
+    def test_no_op_turns_reuse_the_snapshot_and_cannot_evict_the_work(self):
+        """Review round 2 major: the ring is keyed to content, not turn ends."""
+        note = os.path.join(self.repo, "q-system", "memory", "turn-note.md")
+        with open(note, "w") as fh:
+            fh.write("the work\n")
+        run_hook(self.repo, env_extra={"TZ": "UTC"})
+        first = git(self.repo, "for-each-ref", "--format=%(refname)",
+                    "refs/kipi/recovery/paused-merge/").stdout.split()
+        os.remove(note)
+        for _ in range(7):
+            run_hook(self.repo, env_extra={"TZ": "UTC"})
+        refs = git(self.repo, "for-each-ref", "--format=%(refname)",
+                   "refs/kipi/recovery/paused-merge/").stdout.split()
+        self.assertIn(first[0], refs, "no-op turns evicted the snapshot holding the work")
+        self.assertIn("turn-note.md", git(self.repo, "ls-tree", "-r", "--name-only", first[0]).stdout)
+
+    def test_a_failed_snapshot_names_its_cause(self):
+        """Review round 2 minor: git's stderr was discarded."""
+        bad = os.path.join(self.repo, "q-system", "memory", "locked.md")
+        with open(bad, "w") as fh:
+            fh.write("x\n")
+        os.chmod(bad, 0)
+        try:
+            r = run_hook(self.repo)
+        finally:
+            os.chmod(bad, 0o600)
+        self.assertIn("could not be written (git add failed:", r.stdout)
+        self.assertIn("locked.md", r.stdout)
+
+    def test_the_commit_tree_argv_has_no_dash_p_literal(self):
+        """Review round 2 minor: test-subscription-only.sh reads a literal "-p" in an
+        argv as `claude -p`; the snapshot has no parent, so none may come back."""
+        src = open(HOOK).read()
+        body = src.split("def preserve_paused_turn", 1)[1].split("\ndef main", 1)[0]
+        code = "\n".join(l for l in body.splitlines() if not l.lstrip().startswith("#"))
+        self.assertNotIn('"-p"', code)
 
     def test_snapshots_older_than_30_days_are_pruned_even_from_other_worktrees(self):
         head = self._head()
