@@ -579,3 +579,53 @@ def test_the_ask_bills_a_fleet_key_through_the_door(monkeypatch, tmp_path):
 
 def test_the_model_comes_from_the_routing_table_not_a_literal():
     assert decide.MODEL == decide.model_route.pick("fleet-triage")
+
+
+def test_a_close_record_in_the_newest_comments_is_read_past_a_full_first_page():
+    """ASK-6627 (sp-eb7e722f). linear-sync.py's verdict close writes its record on the
+    board only, never into this pass's log, so past the first 50 comments undone() was
+    blind to it and the nightly pass re-canceled a reopened close. The board walk now
+    also reads the NEWEST 50 as `recentComments`; the record is the latest comment at
+    the time it is written, so it is there."""
+    record = "x\n<!-- kipi-route-decision: CLOSE -->"
+    issue = {"identifier": "ASK-9",
+             "comments": {"nodes": [{"body": "chatter"}] * 3, "pageInfo": {"hasNextPage": True}},
+             "recentComments": {"nodes": [{"body": record}]}}
+    assert decide.undone(issue, {}) == {decide.CLOSE_KEY}
+    # negative control: the same issue with no record anywhere is not undone
+    issue["recentComments"] = {"nodes": [{"body": "chatter"}]}
+    assert decide.undone(issue, {}) == set()
+
+
+def test_the_history_and_the_mark_read_the_newest_page_too():
+    """PR #1042 review minors 1 and 2: history() and is_marked_unroutable() read only the first
+    page, so on a >50-comment ticket a recent record was reported unread / a mark missed."""
+    rec = "<!-- kipi-route-decision: CLOSE -->"
+    issue = {"identifier": "ASK-9",
+             "comments": {"nodes": [{"body": "chatter"}], "pageInfo": {"hasNextPage": True}},
+             "recentComments": {"nodes": [{"body": rec}]}}
+    assert rec in decide.history(issue)
+    route = decide.route
+    marked = {"comments": {"nodes": [{"body": "x"}], "pageInfo": {"hasNextPage": True}},
+              "recentComments": {"nodes": [{"body": "<!-- route-unknown -->"}]}, "description": ""}
+    bodies, truncated = route._comment_bodies(marked)
+    assert any("route-unknown" in b for b in bodies) and truncated
+
+
+def test_overlapping_pages_count_a_record_once_and_a_whole_thread_is_not_truncated():
+    """PR #1042 review round 2: on a ticket under 100 comments the first and newest pages
+    overlap. A record must appear once, and a thread whose pages meet is not truncated."""
+    rec = {"id": "c1", "body": "<!-- kipi-route-decision: CLOSE -->"}
+    issue = {"identifier": "ASK-9",
+             "comments": {"nodes": [rec, {"id": "c2", "body": "x"}], "pageInfo": {"hasNextPage": True}},
+             "recentComments": {"nodes": [rec, {"id": "c2", "body": "x"}, {"id": "c3", "body": "y"}]}}
+    nodes, truncated = decide.route.merged_comments(issue)
+    assert [n["id"] for n in nodes] == ["c1", "c2", "c3"] and truncated is False
+    assert decide.history(issue).count("kipi-route-decision") == 1
+    # negative control: pages that do not meet stay truncated
+    issue["recentComments"] = {"nodes": [{"id": "c9", "body": "z"}]}
+    assert decide.route.merged_comments(issue)[1] is True
+    # and a short ticket (first page says nothing follows) is the same list twice, once
+    short = {"comments": {"nodes": [rec], "pageInfo": {"hasNextPage": False}},
+             "recentComments": {"nodes": [rec]}}
+    assert [n["id"] for n in decide.route.merged_comments(short)[0]] == ["c1"]

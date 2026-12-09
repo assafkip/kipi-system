@@ -442,5 +442,79 @@ class EveryCallNamesAModel(unittest.TestCase):
         self.assertEqual(bare_calls("two.py", two), ["two.py:4"])
 
 
+class SmallDiffRow(unittest.TestCase):
+    """ASK-6627, founder lean ruling 2026-12-08: a small change gets the small-diff row.
+    The row is held to RULE-2026-11-13-B like every other: non-Opus only with a receipt."""
+
+    DOC = "--- a/x.md\n+++ b/x.md\n@@\n-old line\n+new line\n"
+    LOGIC = "--- a/x.sh\n+++ b/x.sh\n@@\n+if [ -z \"$a\" ]; then\n+  exit 1\n+fi\n"
+
+    def setUp(self):
+        self.t = json.loads(TABLE.read_text())
+
+    def test_a_diff_that_removes_enforcement_is_not_small(self):
+        for gone in ('-    assert x == 1\n', '-if [ -z "$a" ]; then\n', '-    if ok and fine:\n'):
+            diff = "--- a/x\n+++ b/x\n@@\n" + gone + "+    pass\n"
+            self.assertFalse(model_route.small_diff(diff, 30), gone)
+        self.assertTrue(model_route.small_diff(self.DOC, 30))  # control: prose in and out is small
+        self.assertNotIn("test-only", self.t["jobs"]["review"]["small_diff"]["classes"])
+
+    RISKY = {"guards-hooks", "dispatcher-worker", "concurrency-locks", "client-repo", "unknown"}
+
+    def row_violations(self, job, row):
+        d = QS.parents[1] / self.t["quality_receipts"]["path"]
+        out = []
+        if row.get("model") not in self.t["known_models"]:
+            out.append("unknown model")
+        if not (row.get("evidence") or "").strip():
+            out.append("no evidence")
+        if set(row.get("classes") or []) & self.RISKY:
+            out.append("risky class")
+        if "opus" not in str(row.get("model")) and not receipt_allows(job, "small-diff", row.get("model"), d):
+            out.append("off Opus without a receipt")
+        return out
+
+    def test_every_small_diff_row_in_any_job_is_held_like_a_class_row(self):
+        # PR #1055 review, major: the fleet guards iterate jobs[job].classes and never saw this row.
+        for job, spec in self.t["jobs"].items():
+            if spec.get("small_diff"):
+                self.assertEqual(self.row_violations(job, spec["small_diff"]), [], job)
+        bad = {"model": "claude-haiku-4-5", "classes": ["guards-hooks"], "evidence": "x"}
+        self.assertEqual(self.row_violations("worker", bad), ["unknown model", "risky class", "off Opus without a receipt"])
+
+    def test_small_diff_in_an_eligible_class_takes_the_row(self):
+        self.t["jobs"]["review"]["small_diff"]["model"] = "claude-sonnet-5-5"
+        self.assertEqual(model_route.size_route("review", "docs-text", self.DOC, self.t), "claude-sonnet-5-5")
+
+    def test_negative_self_test_each_way_out_of_the_row(self):
+        self.t["jobs"]["review"]["small_diff"]["model"] = "claude-sonnet-5-5"
+        big = "+++ b/x\n" + "".join("+line %d\n" % i for i in range(31))
+        for why, cls, diff in (("too many lines", "docs-text", big),
+                               ("adds logic", "single-code-file", self.LOGIC),
+                               ("risky class", "guards-hooks", self.DOC),
+                               ("unknown class", "unknown", self.DOC),
+                               ("empty diff", "docs-text", "")):
+            self.assertIsNone(model_route.size_route("review", cls, diff, self.t), why)
+
+    def test_the_row_is_opus_unless_a_receipt_holds(self):
+        row = self.t["jobs"]["review"]["small_diff"]
+        d = QS.parents[1] / self.t["quality_receipts"]["path"]
+        self.assertTrue("opus" in row["model"] or receipt_allows("review", "small-diff", row["model"], d))
+        self.assertFalse(set(row["classes"]) & {"guards-hooks", "dispatcher-worker", "concurrency-locks",
+                                                "client-repo", "unknown"})
+
+    def test_the_cli_reads_the_diff_and_names_the_class_row(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            files, diff = Path(tmp, "f"), Path(tmp, "d")
+            files.write_text("docs/x.md\n")
+            diff.write_text(self.DOC)
+            r = subprocess.run([sys.executable, str(QS / "scripts" / "model_route.py"), "pick", "--job", "review",
+                                "--files-from", str(files), "--diff-from", str(diff)],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("class=docs-text", r.stderr)
+            self.assertEqual(r.stdout.strip(), self.t["jobs"]["review"]["small_diff"]["model"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -219,6 +219,20 @@ os.remove(os.path.join(t, gone))
 rc, d, _ = run(t)
 if not any("agent-brief-one-job-guard.py" in c for c in cmds(d)):
     bad.append("wired but absent: a guard the tree names but does not have was not supplied")
+# ASK-3569 review round 2: a tree that names the path guard only in a PostToolUse
+# loop still lacks the PreToolUse file-tool row, so that row must be supplied.
+post = json.loads(json.dumps(full["hooks"]))
+for g in post["PreToolUse"]:
+    if "NotebookEdit" in g.get("matcher", ""):
+        g["hooks"] = []
+post.setdefault("PostToolUse", []).append({"matcher": "Bash", "hooks": [dict(
+    full["hooks"]["PreToolUse"][0]["hooks"][0], command=next(
+        h["command"] for g in full["hooks"]["PreToolUse"] if "NotebookEdit" in g.get("matcher", "")
+        for h in g["hooks"]))]})
+rc, d, _ = run(tree("post-only", post))
+got = [h["command"] for g in d.get("hooks", {}).get("PreToolUse", []) for h in g["hooks"]]
+if not any("claude-path-write-guard.py" in c for c in got):
+    bad.append("post-only: a guard named only under PostToolUse hides its PreToolUse file-tool row")
 # A hooks value of the wrong shape gets the written refusal, never a traceback.
 t = os.path.join(ft, "list-hooks"); os.makedirs(t + "/.claude", exist_ok=True)
 open(t + "/.claude/settings.json", "w").write(json.dumps({"hooks": [{"hooks": []}]}))

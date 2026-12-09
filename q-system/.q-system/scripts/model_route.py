@@ -138,6 +138,38 @@ def classify(repo: str = "", files=(), text: str = "", table: dict | None = None
     return "unknown"
 
 
+# A DIFF THAT ADDS DECISION LOGIC IS NOT SMALL, WHATEVER ITS LINE COUNT (ASK-6627, lean ruling
+# 2026-12-08). Line count alone sends a 6-line new guard to the cheap model. These tokens on an
+# ADDED line mean a new branch, loop, function or boolean join, so the class keeps its own row.
+_LOGIC = re.compile(r"^[+-]\s*(def |class |function |if\b|elif\b|else\b|case\b|while\b|for\b|try\b|except\b|"
+                    r"trap\b|\w+\(\)\s*\{)|&&|\|\||\bassert\b|\bthen\b")
+
+
+def small_diff(diff_text: str, max_lines: int) -> bool:
+    """True when the diff changes at most `max_lines` lines and adds or removes no decision logic."""
+    changed = [l for l in diff_text.splitlines()
+               if l[:1] in "+-" and not l.startswith(("+++", "---"))]
+    if not changed or len(changed) > max_lines:
+        return False
+    # REMOVED lines count too (PR #1055 review, major): a diff that deletes a guard or an assert
+    # adds no line, and the weakening of enforcement is the riskiest small change of all.
+    return not any(_LOGIC.search(l) for l in changed)
+
+
+def size_route(job: str, cls: str, diff_text: str, t: dict) -> str | None:
+    """The job's small-diff model, or None when this class or diff does not qualify.
+
+    The row is an ORDINARY table row, so RULE-2026-11-13-B holds it: it may name a non-Opus
+    model only with a quality receipt for it (test_model_routing.py). Today it names Opus, so
+    this path routes nothing off Opus until a both-models receipt exists."""
+    spec = (t.get("jobs", {}).get(job) or {}).get("small_diff")
+    if not spec or cls not in (spec.get("classes") or []):
+        return None
+    if not small_diff(diff_text or "", int(spec.get("max_changed_lines", 30))):
+        return None
+    return spec["model"]
+
+
 def pick(job: str, cls: str = "*", table_path: Path | None = None) -> str:
     try:
         t = load(table_path)
@@ -184,6 +216,7 @@ def main(argv=None) -> int:
     p.add_argument("--repo", default="")
     p.add_argument("--tree", help="the worker's tree, for the client-repo path rule")
     p.add_argument("--files-from")
+    p.add_argument("--diff-from", help="unified diff of what this round reads, for the small-diff row")
     c = sub.add_parser("classify")
     c.add_argument("--files", nargs="*", default=[])
     c.add_argument("--repo", default="")
@@ -218,6 +251,14 @@ def main(argv=None) -> int:
     hooks = wired_hooks(a.tree) if a.tree and Path(a.tree).is_dir() else None
     cls = classify(repo, files, text, t, hooks)
     model = pick(a.job, cls)
+    if a.diff_from:
+        try:
+            small = size_route(a.job, cls, Path(a.diff_from).read_text(errors="replace"), t)
+        except OSError:
+            small = None  # an unreadable diff is not small: the class row stands
+        if small:
+            _say(f"small diff in class {cls}: {model} -> {small}")
+            model = small
     _say(f"job={a.job} class={cls} files={len(files)} -> {model}")
     print(model)
     return 0

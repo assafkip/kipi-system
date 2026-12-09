@@ -90,9 +90,85 @@ def test_round9_hidden_tail_plus_rebaseline_still_blocks():
         "blocker shape; the component-boundary matcher must not eat it")
 
 
+# ASK-3569: Write/Edit/MultiEdit to a dispatch target's own .claude/ was exempt
+# because main() returned 0 for every tool but Bash. Drives the real stdin contract.
+def run_file_tool(tool, file_path, cwd):
+    payload = json.dumps({"tool_name": tool, "tool_input": {"file_path": file_path},
+                          "cwd": cwd})
+    return subprocess.run([sys.executable, str(GUARD)], input=payload,
+                          capture_output=True, text=True).returncode
+
+
+def test_file_tools_blocked_in_dispatch_target_claude(tmp_path):
+    tree = str(tmp_path)
+    for tool in ("Write", "Edit", "MultiEdit"):
+        assert run_file_tool(tool, tree + "/.claude/settings.json", tree) == 2, tool
+    # relative path resolves against the session cwd
+    assert run_file_tool("Write", ".claude/settings.json", tree) == 2
+
+
+def test_file_tools_still_allowed_elsewhere(tmp_path):
+    tree = str(tmp_path)
+    assert run_file_tool("Write", tree + "/src/a.py", tree) == 0
+    assert run_file_tool("Write", tree + "/.claude-plugin/plugin.json", tree) == 0
+    assert run_file_tool("Write", tree + "/.claude/worktrees/w/x.txt", tree) == 0
+    # agent memory under $HOME/.claude is written with Write by design
+    mem = os.path.expanduser("~/.claude/agent-memory/sana/x.md")
+    assert run_file_tool("Write", mem, tree) == 0
+
+
+# ASK-3569 review round 1: HOME root, NotebookEdit, symlink into a protected dir.
+def test_file_tools_home_claude_guarded_except_memory(tmp_path):
+    tree = str(tmp_path)
+    home = os.path.expanduser("~")
+    assert run_file_tool("Write", home + "/.claude/settings.json", tree) == 2
+    assert run_file_tool("Edit", home + "/.claude/hooks/x.sh", tree) == 2
+    assert run_file_tool("Write", home + "/.claude/agent-memory/sana/x.md", tree) == 0
+    assert run_file_tool("Write", home + "/.claude/projects/p/memory/x.md", tree) == 0
+
+
+def test_notebook_edit_blocked(tmp_path):
+    payload = json.dumps({"tool_name": "NotebookEdit",
+                          "tool_input": {"notebook_path": str(tmp_path) + "/.claude/n.ipynb"},
+                          "cwd": str(tmp_path)})
+    p = subprocess.run([sys.executable, str(GUARD)], input=payload,
+                       capture_output=True, text=True)
+    assert p.returncode == 2
+
+
+def test_symlink_through_scratch_dir_into_hooks_blocked(tmp_path):
+    tree = tmp_path.resolve()
+    (tree / ".claude" / "hooks").mkdir(parents=True)
+    (tree / ".claude" / "state").mkdir()
+    os.symlink(str(tree / ".claude" / "hooks"), str(tree / ".claude" / "state" / "lnk"))
+    assert run_file_tool("Write", str(tree / ".claude/state/lnk/x.sh"), str(tree)) == 2
+
+
+def test_home_carveout_ends_at_nested_claude(tmp_path):
+    home = os.path.expanduser("~")
+    nested = home + "/.claude/jobs/j1/tmp/wt/.claude/settings.json"
+    assert run_file_tool("Write", nested, str(tmp_path)) == 2
+    assert run_file_tool("Write", home + "/.claude/jobs/j1/tmp/notes.md", str(tmp_path)) == 0
+
+
+def test_uppercase_claude_blocked(tmp_path):
+    tree = str(tmp_path)
+    assert run_file_tool("Write", tree + "/.CLAUDE/settings.json", tree) == 2
+
+
 if __name__ == "__main__":
     test_reader_find_enumerations_pass()
     test_claude_plugin_edit_passes()
     test_write_controls_still_block()
     test_round9_hidden_tail_plus_rebaseline_still_blocks()
+    import tempfile
+    for _t in (test_file_tools_blocked_in_dispatch_target_claude,
+               test_file_tools_still_allowed_elsewhere,
+               test_file_tools_home_claude_guarded_except_memory,
+               test_notebook_edit_blocked,
+               test_symlink_through_scratch_dir_into_hooks_blocked,
+               test_home_carveout_ends_at_nested_claude,
+               test_uppercase_claude_blocked):
+        with tempfile.TemporaryDirectory() as _d:
+            _t(Path(_d).resolve())
     print("claude-path-write-guard tests: PASS")

@@ -322,6 +322,19 @@ class ArgvPrefilterCase(unittest.TestCase):
                          "the real clean stopped being denied when the coarse "
                          "pattern was removed")
 
+    def test_a_dash_n_that_is_not_the_dry_run_flag_does_not_exempt(self):
+        """ASK-2131, PR #1035 review r1 major. The preview check took ANY `-n`
+        token, so an -n that git reads as an exclude pattern or a pathspec
+        exempted a real force clean, and every untracked file was deleted."""
+        clean = "git " + "cle" + "an"
+        for tail in (" -fdx -e -n", " -fdx --exclude -n", " -fdx -- -n .",
+                     " -fdx -en", " -fen", " -fdx --exc -n", " -fdx --e -n"):
+            with self.subTest(tail=tail):
+                self.assertEqual(decision_for(clean + tail)[0], "deny")
+        for tail in (" -n -e -f", " -dn", " -d --dry-run -- x", " -fdx --exclude=x -n"):
+            with self.subTest(tail=tail):
+                self.assertEqual(decision_for(clean + tail)[0], "allow")
+
     def test_a_quoted_destructive_behind_admitted_padding_denies_in_time(self):
         """The axes CROSSED, which is why this bypass survived four rounds.
 

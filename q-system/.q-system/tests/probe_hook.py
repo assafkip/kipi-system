@@ -17,9 +17,11 @@ test_destructive_guard_interpreter_bound.py, which CI runs, so the rows are a
 measurement on every run instead of a recollection.
 
 Which copy of the guard it drives, in order: $KIPI_DESTRUCTIVE_HOOK, then the
-live ~/.claude/hooks file, then the repo reference fixture. Same order as
-test_destructive_op_deny_anchor.py, so the two suites agree about what "the
-guard" is on any given machine.
+repo source hooks/destructive-op-deny.sh, then the reference fixture. The
+installed ~/.claude/hooks copy is NOT a fallback: while it was checked before
+the source, a source change that broke a row stayed green here (PR #1035 r3).
+Whether the installed copy matches the source is install-claude-hooks.py
+--check's job, not this probe's. To probe the installed copy, pass --hook.
 """
 import argparse
 import json
@@ -32,7 +34,7 @@ import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 FIXTURE = HERE / "fixtures" / "destructive-op-deny.reference.sh"
-LIVE = pathlib.Path(os.environ.get("HOME", "")) / ".claude/hooks/destructive-op-deny.sh"
+SOURCE = HERE.parent / "hooks" / "destructive-op-deny.sh"
 
 TARGET = "/tmp/ask1247-probe-target"
 
@@ -71,8 +73,11 @@ def resolve_hook():
     override = os.environ.get("KIPI_DESTRUCTIVE_HOOK")
     if override:
         return pathlib.Path(override)
-    if LIVE.is_file():
-        return LIVE
+    # The reviewed source, never the installed copy (ASK-2131, PR #1035 r3):
+    # with the live hook first, a source that started denying an interpreter
+    # row stayed green here, so the header's "this goes red" was false.
+    if SOURCE.is_file():
+        return SOURCE
     return FIXTURE
 
 
