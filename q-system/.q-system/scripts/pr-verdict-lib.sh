@@ -1157,34 +1157,41 @@ try: print(json.load(open(sys.argv[1])).get("head_sha","") or "")
 except Exception: pass' "$f" 2>/dev/null || true
 }
 
+# _same_tree_mark <verdict-json>: exit 10 ONLY when the record is read and
+# carries same_tree_as. Every other outcome (no mark, corrupt JSON, python3
+# missing or killed) is some other exit, so both predicates below read one
+# probe and a probe failure is a round, never a reuse (PR #1065 r1 and r2:
+# the old probe's failure exit charged no round and read as a reuse).
+_same_tree_mark() {
+  python3 -c 'import json,sys
+try: sys.exit(10 if json.load(open(sys.argv[1])).get("same_tree_as") else 0)
+except Exception: sys.exit(0)' "$1" 2>/dev/null
+}
+
 # review_round_written <verdict-json> <cksum before the review>
 # 0 when this run wrote a NEW verdict (a round), 1 otherwise. A changed record
 # was the whole test (ASK-5847), but a same-tree reuse (ASK-6652) advances the
 # record's head_sha with no model call and marks it same_tree_as; counting
 # that as a round charged a worker round per CI re-trigger (PR #1047 review,
 # round 2). A real review writes a fresh record, which never carries the mark.
-# An unreadable record counts as a round: an extra round is safe, a missed one
-# lets the loop run past its cap.
+# A changed record that cannot be read counts as a round: an extra round is
+# safe, a missed one lets the loop run past its cap.
 review_round_written() {
-  local f="$1" before="$2"
+  local f="$1" before="$2" rc
   [ -s "$f" ] || return 1
   [ "$(cksum < "$f" 2>/dev/null)" != "$before" ] || return 1
-  python3 -c 'import json,sys
-try: sys.exit(1 if json.load(open(sys.argv[1])).get("same_tree_as") else 0)
-except Exception: sys.exit(0)' "$f" 2>/dev/null
+  _same_tree_mark "$f"; rc=$?
+  [ "$rc" != "10" ]
 }
 
 # review_was_same_tree_reuse <verdict-json> <cksum before the review>
-# 0 only when the record changed AND positively carries same_tree_as. It is
-# not the negation of review_round_written: a failed probe there meant "a
-# round", and here it must mean "not a reuse" (PR #1065 r1).
+# 0 only when the record changed AND the probe positively read the mark.
 review_was_same_tree_reuse() {
-  local f="$1" before="$2"
+  local f="$1" before="$2" rc
   [ -s "$f" ] || return 1
   [ "$(cksum < "$f" 2>/dev/null)" != "$before" ] || return 1
-  python3 -c 'import json,sys
-try: sys.exit(0 if json.load(open(sys.argv[1])).get("same_tree_as") else 1)
-except Exception: sys.exit(1)' "$f" 2>/dev/null
+  _same_tree_mark "$f"; rc=$?
+  [ "$rc" = "10" ]
 }
 
 # degraded_from_record <verdict-json>

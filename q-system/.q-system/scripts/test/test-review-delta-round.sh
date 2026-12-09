@@ -427,7 +427,18 @@ printf 'not json' > "$WORK/corrupt.json"
   && fail "a corrupt record was called a same-tree reuse"
 ( . "$D/pr-verdict-lib.sh"; review_round_written "$WORK/corrupt.json" "0 0" ) \
   || fail "a corrupt changed record was not counted as a round"
-ok "a corrupt record counts as a round and is not a reuse"
+# PR #1065 r2: the probe itself failing (python3 dies) on a record that DOES
+# carry the mark. The old probe's failure exit charged no round and, negated,
+# read as a reuse; the corrupt-JSON case above could not see that.
+mkdir -p "$WORK/deadpy"; printf '#!/bin/sh\nexit 127\n' > "$WORK/deadpy/python3"; chmod +x "$WORK/deadpy/python3"
+printf '{"same_tree_as": "abc"}' > "$WORK/marked.json"
+( . "$D/pr-verdict-lib.sh"; PATH="$WORK/deadpy:$PATH"; review_round_written "$WORK/marked.json" "0 0" ) \
+  || fail "a failed probe charged no round"
+( . "$D/pr-verdict-lib.sh"; PATH="$WORK/deadpy:$PATH"; review_was_same_tree_reuse "$WORK/marked.json" "0 0" ) \
+  && fail "a failed probe was called a same-tree reuse"
+( . "$D/pr-verdict-lib.sh"; review_was_same_tree_reuse "$WORK/marked.json" "0 0" ) \
+  || fail "fixture: the marked record is not read as a reuse with a working python3"
+ok "a corrupt record or a failed probe counts as a round and is not a reuse"
 
 # PR #1065 r1: a DECLINED same-tree reuse runs a real review, and its status
 # must not carry "same tree as" (that prefix claims no model call ran).
