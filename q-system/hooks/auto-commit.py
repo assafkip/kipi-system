@@ -1504,7 +1504,7 @@ def hold_agent_tree(groups):
 
 
 RECOVERY_REF_BASE = "refs/kipi/recovery/paused-merge"
-RECOVERY_KEEP = 5
+RECOVERY_KEEP = 20
 RECOVERY_MAX_AGE_DAYS = 30
 
 
@@ -1532,8 +1532,9 @@ def preserve_paused_turn():
     snapshot with no reflog, so gc pruned it after the session was told the turn
     was saved. Each snapshot now gets its own ref, keyed by this worktree's git
     dir and stamped with the UTC time, and only the newest RECOVERY_KEEP of this
-    worktree's are kept. The stamp is also what tells a stale snapshot from a live
-    one. Gitignored files are NOT in it (add -A honours .gitignore).
+    worktree's are kept. The stamp is the time the snapshot was FIRST
+    written (a reused same-tree snapshot keeps its original stamp), and it is what
+    the 30-day prune reads. Gitignored files are NOT in it (add -A honours .gitignore).
     """
     import tempfile
     try:
@@ -1603,7 +1604,8 @@ def main():
         snap = None if is_remote_session() else preserve_paused_turn()
         if snap and snap[0]:
             saved = (f"this turn's tracked and untracked files (not gitignored ones) are "
-                     f"saved on {snap[0]} ({snap[1][:8]}) without touching the merge; "
+                     f"saved on {snap[0]} ({snap[1][:8]}) without touching the merge (kept: the "
+                     f"newest {RECOVERY_KEEP} per worktree, none older than {RECOVERY_MAX_AGE_DAYS} days); "
                      f"recover a file with `git restore --source={snap[0]} --worktree -- <path>` "
                      "(--worktree leaves the merge's index alone)")
         elif is_remote_session():

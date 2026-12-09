@@ -10,16 +10,22 @@ noticed. With notes-publish (ASK-2190) called from the same hook, a paused merge
 would also push conflict-marked notes to origin's kipi/notes.
 
 Pinned here: with MERGE_HEAD present the hook exits 0, prints one STDOUT line
-(the channel the fleet wiring keeps), makes no commit, leaves the merge paused,
+(on the foreground path; under the production --detach wiring that line lands in
+<git-dir>/kipi-auto-commit.log, pinned below), makes no commit, leaves the merge paused,
 and skips the notes publish. Throwaway repos only.
 """
 import os
+import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HOOK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "auto-commit.py")
+
+
+KEEP = 20  # RECOVERY_KEEP in auto-commit.py; a mismatch fails the count test below
 
 
 def git(repo, *args):
@@ -104,17 +110,17 @@ class PausedMerge(unittest.TestCase):
         self.assertIn("saved on refs/kipi/recovery/paused-merge/", r.stdout)
         self.assertNotIn("could not be written", r.stdout)
 
-    def test_snapshots_are_kept_per_turn_and_pruned_to_five(self):
+    def test_snapshots_are_kept_per_turn_and_pruned_to_the_keep_count(self):
         """Review round 1 major: a later turn must not replace an earlier snapshot."""
-        for i in range(7):
+        for i in range(KEEP + 2):
             with open(os.path.join(self.repo, "q-system", "memory", "t%d.md" % i), "w") as fh:
                 fh.write("turn %d\n" % i)
             run_hook(self.repo, env_extra={"TZ": "UTC"})  # no sleep: same-second turns must not collide
         refs = [x for x in git(self.repo, "for-each-ref", "--format=%(refname)",
                                "refs/kipi/recovery/paused-merge/").stdout.split("\n") if x]
-        self.assertEqual(len(refs), 5)
+        self.assertEqual(len(refs), KEEP)
         newest = sorted(refs)[-1]
-        self.assertIn("t6.md", git(self.repo, "ls-tree", "-r", "--name-only", newest).stdout)
+        self.assertIn("t%d.md" % (KEEP + 1), git(self.repo, "ls-tree", "-r", "--name-only", newest).stdout)
 
     def test_no_op_turns_reuse_the_snapshot_and_cannot_evict_the_work(self):
         """Review round 2 major: the ring is keyed to content, not turn ends."""
@@ -145,13 +151,42 @@ class PausedMerge(unittest.TestCase):
         self.assertIn("could not be written (git add failed:", r.stdout)
         self.assertIn("locked.md", r.stdout)
 
-    def test_the_commit_tree_argv_has_no_dash_p_literal(self):
-        """Review round 2 minor: test-subscription-only.sh reads a literal "-p" in an
-        argv as `claude -p`; the snapshot has no parent, so none may come back."""
-        src = open(HOOK).read()
-        body = src.split("def preserve_paused_turn", 1)[1].split("\ndef main", 1)[0]
-        code = "\n".join(l for l in body.splitlines() if not l.lstrip().startswith("#"))
-        self.assertNotIn('"-p"', code)
+    def test_no_argv_in_the_hook_file_carries_a_dash_p_constant(self):
+        """Review round 2 minor: test-subscription-only.sh walks the AST of the WHOLE file
+        and reads a "-p"/"--print" constant in an argv as `claude -p` (PR #1066 CI red).
+        A text match on one function misses a single-quoted '-p' elsewhere. This walks
+        the same way, conservatively: any such constant in any list or tuple fails."""
+        import ast
+        def offenders(src):
+            # The scanner's shape (PR #1066): a -p constant after an argv element it
+            # cannot resolve (a variable, a call). All-constant argv such as
+            # ["git", "cat-file", "-p", ...] resolve to git and pass.
+            bad = []
+            for n in ast.walk(ast.parse(src)):
+                if not isinstance(n, (ast.List, ast.Tuple)):
+                    continue
+                for i, e in enumerate(n.elts):
+                    if isinstance(e, ast.Constant) and e.value in ("-p", "--print") and (
+                            i == 0 or any(not isinstance(x, ast.Constant) for x in n.elts[:i])):
+                        bad.append(n.lineno)
+            return bad
+        self.assertEqual(offenders(open(HOOK).read()), [])
+        self.assertTrue(offenders("x = ['git', v, '-p']"), "negative control: must flag a single-quoted -p")
+
+    def test_the_detached_production_shape_logs_the_recovery_line(self):
+        """Review round 2 minor: the fleet runs `--detach`; the message goes to the log."""
+        r = subprocess.run([sys.executable, HOOK, "--detach"], cwd=self.repo,
+                           env=dict(os.environ, CLAUDE_PROJECT_DIR=self.repo),
+                           capture_output=True, text=True, check=False)
+        self.assertIn("running detached", r.stdout)
+        log = os.path.join(self.repo, ".git", "kipi-auto-commit.log")
+        deadline = time.time() + 30
+        text = ""
+        while time.time() < deadline and "saved on" not in text:
+            time.sleep(0.2)
+            text = open(log).read() if os.path.exists(log) else ""
+        self.assertIn("saved on refs/kipi/recovery/paused-merge/", text)
+        self.assertEqual(len(git(self.repo, "for-each-ref", "refs/kipi/recovery/").stdout.splitlines()), 1)
 
     def test_snapshots_older_than_30_days_are_pruned_even_from_other_worktrees(self):
         head = self._head()
@@ -162,9 +197,20 @@ class PausedMerge(unittest.TestCase):
                             "a 2020 snapshot of a vanished worktree is still there")
 
     def test_the_printed_recovery_command_leaves_the_merge_index_alone(self):
+        """Review round 2 nit: run the printed command, do not just read its text."""
         r = run_hook(self.repo)
-        self.assertIn("git restore --source=refs/kipi/recovery/paused-merge/", r.stdout)
-        self.assertIn("--worktree", r.stdout)
+        m = re.search(r"`(git restore --source=\S+ --worktree -- )<path>`", r.stdout)
+        self.assertIsNotNone(m, r.stdout)
+        index = git(self.repo, "ls-files", "-s").stdout
+        with open(self.handoff, "w") as fh:
+            fh.write("clobbered after the snapshot\n")
+        run_hook(self.repo)  # snapshot the clobbered tree; restore from the first ref
+        argv = m.group(1).split() + ["q-system/memory/last-handoff.md"]
+        res = subprocess.run(argv, cwd=self.repo, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertNotIn("clobbered", open(self.handoff).read())
+        self.assertEqual(git(self.repo, "ls-files", "-s").stdout, index, "the merge index changed")
+        self.assertTrue(os.path.exists(os.path.join(self.repo, ".git", "MERGE_HEAD")))
 
     def test_a_cloud_session_writes_no_recovery_ref(self):
         run_hook(self.repo, env_extra={"CLAUDE_CODE_REMOTE": "true"})
