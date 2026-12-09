@@ -1964,19 +1964,19 @@ branch_guard() {
     # No `re-review` carve-out here: every red-CI hand-back becomes a converge,
     # so converge's naming rule always applies to it.
     if [ -n "$REDRIVE_BRANCH" ] && [ "$REDRIVE_BRANCH" != "$expect" ]; then
-      msg="skip $NEXT: its open PR #$REDRIVE_PR is on $REDRIVE_BRANCH, but converge would commit onto $expect -- work there reaches no PR and no reviewer. Rename the branch to $expect, or reopen the PR on it."
+      msg="skip $NEXT: its open PR #$REDRIVE_PR is on $REDRIVE_BRANCH, but converge would commit onto $expect -- work there reaches no PR and no reviewer. Renaming its head branch closes the PR on GitHub, so open a new PR from a branch named $expect, or push the work to $expect and keep this PR."
     fi
   elif [ -n "$REVIEW_ACTION" ] && [ "$NEXT" = "$REVIEW_NEXT" ]; then
     if [ "$REVIEW_ACTION" != "re-review" ] && [ -n "$REVIEW_BRANCH" ] \
        && [ "$REVIEW_BRANCH" != "$expect" ]; then
-      msg="skip $NEXT: its open PR #$REVIEW_PR is on $REVIEW_BRANCH, but converge would commit onto $expect -- work there reaches no PR and no reviewer. Rename the branch to $expect, or reopen the PR on it."
+      msg="skip $NEXT: its open PR #$REVIEW_PR is on $REVIEW_BRANCH, but converge would commit onto $expect -- work there reaches no PR and no reviewer. Renaming its head branch closes the PR on GitHub, so open a new PR from a branch named $expect, or push the work to $expect and keep this PR."
     fi
   elif [ -f "$REVIEW_REDRIVE" ]; then
     actual="$(python3 "$REVIEW_REDRIVE" --repo-dir "$TARGET_PATH" \
               branch-for --issue "$NEXT" 2>>"$LOG")"
     rc=$?
     case "$rc" in
-      0) [ "$actual" = "$expect" ] || msg="skip $NEXT: its open PR is on $actual, but converge would commit onto $expect -- work there reaches no PR and no reviewer. Rename the branch to $expect, or reopen the PR on it." ;;
+      0) [ "$actual" = "$expect" ] || msg="skip $NEXT: its open PR is on $actual, but converge would commit onto $expect -- work there reaches no PR and no reviewer. Renaming its head branch closes the PR on GitHub, so open a new PR from a branch named $expect, or push the work to $expect and keep this PR." ;;
       3) msg="skip $NEXT: it maps to more than one live branch, so which one the work belongs on is a guess (see $LOG). Close the stale PR, or say which branch is current." ;;
       *) ;;
     esac

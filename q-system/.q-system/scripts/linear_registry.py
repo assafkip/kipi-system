@@ -89,7 +89,8 @@ def registry_facts(registry_path: str, target_repo: str | None = None,
       "" when no row matches. The caller decides the fallback; deriving one here
       would hide "no row claims this checkout" behind a basename guess.
     * ``local_repos`` -- one row per board project whose directory exists here,
-      sorted, carrying the path and the pinned dispatch remote. The remote
+      sorted, carrying the path and the pinned dispatch remote (``dispatch.expected_remote``;
+      for the skeleton row only, its top-level ``remote``). The remote
       travels WITH the row because repo-preflight needs it and re-reading the
       registry to find it is the second reader ASK-729 refused to add.
     * ``ok`` -- False when the registry could not be read or parsed. Callers MUST
@@ -115,8 +116,16 @@ def registry_facts(registry_path: str, target_repo: str | None = None,
             name = proj
         if proj and os.path.isdir(path):
             dispatch = e.get("dispatch") if isinstance(e.get("dispatch"), dict) else {}
+            # SKELETON ONLY: its row pins the remote under a top-level `remote`
+            # (ASK-6627). Reading just dispatch.expected_remote sent the home repo to
+            # repo-preflight with no remote: 297 issues reported REFUSED on
+            # remote,credentials,branch-protection while the dispatcher enters it.
+            # An instance row's top-level remote is not a dispatch consent, so no
+            # other row gets this fallback.
+            is_skel = isinstance(reg, dict) and e is reg.get("skeleton")
             local.append({"project": proj, "path": path,
-                          "remote": dispatch.get("expected_remote") or ""})
+                          "remote": dispatch.get("expected_remote")
+                          or (e.get("remote") if is_skel else "") or ""})
     # THE PRIVATE OVERLAY (ASK-3526, KIPI_DISPATCH_TARGETS in kipi-dispatch.sh)
     # pins the remotes of client repos outside this public repo. An opted-in
     # overlay row supplies the remote for a checkout the registry already lists,

@@ -233,8 +233,9 @@ def test_the_refusal_state_reads_back_and_a_corrupt_file_is_empty(tmp_path):
 
 @needs_sweep
 def test_the_home_project_is_never_preflighted():
-    """The skeleton row pins no remote, so preflight would refuse it and mark all 87
-    kipi-system Todo tickets unreachable. The worker never preflights its own repo."""
+    """Preflight is a decision about entering ANOTHER repo; the home repo is the checkout
+    the sweep runs from, and the dispatcher exempts it too. Even now that its remote is
+    pinned (ASK-6627), classify_ticket must not ask preflight about it."""
     assert sweep.classify_ticket(ticket(), ctx(refusal={}))[0] == "consumer"
 
 
@@ -477,6 +478,15 @@ def test_the_hook_is_asked_and_its_deny_is_obeyed(tmp_path, monkeypatch):
           'read -r x; case "$x" in *archived-x*) echo \'{"permissionDecision": "deny"}\';; esac\n')
     assert sweep.archived("/p/archived-x", "archived-x") is True
     assert sweep.archived("/p/brag", "brag") is False
+
+
+@needs_sweep
+@pytest.mark.parametrize("body", ["exit 1\n", "echo Traceback boom\n"])
+def test_a_crashing_or_garbled_hook_refuses_the_run(tmp_path, monkeypatch, body):
+    """ASK-4213: allow is rc 0 with empty stdout. Anything else refuses the run."""
+    _hook(tmp_path, monkeypatch, body)
+    with pytest.raises(sweep.ArchiveGuardMissing):
+        sweep.archived("/p/brag", "brag")
 
 
 @needs_sweep
