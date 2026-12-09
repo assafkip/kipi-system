@@ -740,7 +740,7 @@ REL_CTRL="$(grep -nE '(python3|bash)[[:space:]]+["'"'"']?(\./)?(q-system/|plugin
   && ok "no agent-prompt command runs a control script relative to the target worktree" \
   || bad "the prompt runs a control script from the target worktree, not the skeleton: $REL_CTRL"
 # The registry itself lives in the skeleton; only the path being looked UP is the target.
-grep -qE 'REG="\$SKEL/instance-registry.json"' "$WORKER" \
+grep -qE 'REG="\$\(python3 "\$SCRIPT_DIR/kipi_registry.py" "\$SKEL".*\$SKEL/instance-registry.json' "$WORKER" \
   && ok "identity is resolved from the SKELETON's registry, keyed on the target path" \
   || bad "the registry is read from the target repo, which does not carry one"
 

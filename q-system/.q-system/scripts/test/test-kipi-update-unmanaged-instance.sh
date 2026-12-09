@@ -141,7 +141,11 @@ assert_missing_path_is_not_the_same_flag() {
 # The live registry. A fixture proves the mechanism; this proves the fleet is
 # actually clean under it, which is what ASK-117 asked the registry to state.
 assert_real_registry_declares_every_non_propagating_instance() {
-  python3 - "$ROOT/instance-registry.json" <<'PY' || fail "the real registry has an undeclared non-propagating instance (above)"
+  # The live registry is not tracked (ASK-2860): resolve it, and skip on a runner without one.
+  local live
+  live="$(python3 "$ROOT/q-system/.q-system/scripts/kipi_registry.py" "$ROOT" 2>/dev/null)" || {
+    echo "SKIP: no live fleet registry on this machine (CI)"; return 0; }
+  python3 - "$live" <<'PY' || fail "the real registry has an undeclared non-propagating instance (above)"
 import json, sys
 
 registry = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -166,7 +170,10 @@ PY
 # reddit-build-radar by name, because the generic invariant above would also be
 # satisfied by deleting the entry, and deleting it is not the recorded decision.
 assert_reddit_build_radar_is_recorded() {
-  python3 - "$ROOT/instance-registry.json" <<'PY' || fail "reddit-build-radar is not recorded as deliberately unmanaged (above)"
+  local live
+  live="$(python3 "$ROOT/q-system/.q-system/scripts/kipi_registry.py" "$ROOT" 2>/dev/null)" || {
+    echo "SKIP: no live fleet registry on this machine (CI)"; return 0; }
+  python3 - "$live" <<'PY' || fail "reddit-build-radar is not recorded as deliberately unmanaged (above)"
 import json, sys
 
 registry = json.load(open(sys.argv[1], encoding="utf-8"))

@@ -432,7 +432,10 @@ def _key(s):
 def instance_roots():
     """(name, path or None) per registry instance. KIPI_INSTANCE_PATHS is a JSON
     {name: path} override for a clone that lives elsewhere (tests, a cloud session)."""
-    reg = json.loads((ROOT / "instance-registry.json").read_text())
+    sys.path.insert(0, str(ROOT / "q-system" / ".q-system" / "scripts"))
+    import kipi_registry  # ASK-2860: the live registry is not tracked
+    _p = kipi_registry.resolve(ROOT)
+    reg = json.loads(Path(_p).read_text()) if _p else {"instances": []}
     moved = json.loads(os.environ.get("KIPI_INSTANCE_PATHS") or "{}")
     for it in reg.get("instances", []):
         p = Path(os.path.expanduser(str(moved.get(it["name"], it.get("path", "")))))

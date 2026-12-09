@@ -19,6 +19,16 @@ import sys
 from pathlib import Path
 
 HEALTH = Path(__file__).resolve().parents[1] / "fleet-health-daily.py"
+# The live registry is not tracked (ASK-2860): a runner has none, and fleet_repos()
+# now raises on an unresolved one. Point the detectors at an empty fixture fleet so
+# this test never depends on, or reads, the real registry.
+import json as _json
+import os as _os
+import tempfile as _tempfile
+_FIXTURE_REGISTRY = _os.path.join(_tempfile.mkdtemp(), "instance-registry.json")
+Path(_FIXTURE_REGISTRY).write_text(_json.dumps({"instances": []}))
+_os.environ["KIPI_REGISTRY"] = _FIXTURE_REGISTRY
+
 _spec = importlib.util.spec_from_file_location("fh", HEALTH)
 fh = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(fh)

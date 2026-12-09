@@ -39,7 +39,9 @@ REPO="$(cd "$HERE" && git rev-parse --show-toplevel)"
 # suite against a deliberately mutated copy and watch it go red, because a guard
 # nobody has seen fail is decoration. The mutation that matters is flipping either
 # decided row to `enabled: true` -- see the header. Default is the real registry.
-REGISTRY="${1:-${KIPI_ASK842_REGISTRY:-$REPO/instance-registry.json}}"
+REGISTRY="${1:-${KIPI_ASK842_REGISTRY:-$(python3 "$REPO/q-system/.q-system/scripts/kipi_registry.py" "$REPO" 2>/dev/null || echo "$REPO/instance-registry.json")}}"
+# The live registry is not tracked (ASK-2860): a runner without one has no rows to check.
+[ -f "$REGISTRY" ] || { echo "SKIP: no live fleet registry at $REGISTRY (CI)"; exit 0; }
 PREFLIGHT="$REPO/q-system/.q-system/scripts/repo-preflight.sh"
 
 PASS=0; FAIL=0
