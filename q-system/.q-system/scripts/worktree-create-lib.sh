@@ -4,7 +4,8 @@
 #
 # Needs: TARGET_REPO TREE BASE BRANCH LOG SCRIPT_DIR, and the worker's `say`.
 # WT_CLONE_HELPER overrides the helper path (tests only).
-# Returns 0 = proceed to the claim step, 1 = skip this issue (INFRA, never claim).
+# Returns 0 = proceed to the claim step, 1 = skip this issue (INFRA, never claim). It
+# never says INFRA itself: the worker's call site does (terminal-states.json row identity).
 #
 # Helper exit codes (see worktree-clone.py):
 #   0  cloned tree published at $TREE: use it.
@@ -25,7 +26,14 @@ declare -F say >/dev/null 2>&1 || say() { echo "$*" >&2; }
 tree_registered() {
   local phys
   phys="$(cd "$(dirname "$TREE")" 2>/dev/null && pwd -P)/$(basename "$TREE")"
-  git -C "$TARGET_REPO" worktree list --porcelain 2>/dev/null | grep -qxF -e "worktree $TREE" -e "worktree $phys"
+  # A `prunable` record (directory gone, git still lists it) is NOT a tree (#1063 review
+  # finding 3): counted as one, the worker skipped the create path and the disk floor and
+  # reported "claim failed rc=1" on a cd into nothing. Paragraph mode = one record each.
+  git -C "$TARGET_REPO" worktree list --porcelain 2>/dev/null | awk -v a="worktree $TREE" -v b="worktree $phys" '
+    BEGIN { RS = ""; FS = "\n" }
+    { p = 0; for (i = 2; i <= NF; i++) if ($i ~ /^prunable/) p = 1
+      if (!p && ($1 == a || $1 == b)) found = 1 }
+    END { exit !found }'
 }
 
 create_worktree() {
@@ -37,7 +45,11 @@ create_worktree() {
   fi
   [ "$rc" -eq 0 ] && return 0
   if [ "$rc" -eq 1 ]; then
-    say "INFRA: worktree $TREE is unusable for $ISSUE (not counted against the issue)"
+    # Detail to the log only: the worker's call site owns the one INFRA line (could not
+    # create worktree) the terminal-states registry reads as an exit (#1063 review
+    # finding 1). A `say` here moved that exit out of its declared source and turned the
+    # exit-registry gate red.
+    echo "worktree-create: $TREE is unusable for $ISSUE (not counted against the issue)" >>"$LOG"
     return 1
   fi
   if ! git -C "$TARGET_REPO" worktree add -q -B "$BRANCH" "$TREE" "$BASE" 2>>"$LOG"; then
@@ -48,7 +60,6 @@ create_worktree() {
     if tree_registered; then
       return 0
     fi
-    say "INFRA: could not create worktree for $ISSUE (not counted against the issue)"
     return 1
   fi
   return 0

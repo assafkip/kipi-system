@@ -233,7 +233,10 @@ def owner_alive(pid, start):
     except ProcessLookupError:
         return False
     except PermissionError:
-        return True
+        # Exists but is not ours to signal. Still compare start times: returning True
+        # here pinned a dead run's staging and its branch for good once its pid was
+        # recycled onto another user's process (#1063 review finding 2).
+        pass
     cur = proc_start(pid)
     return cur is None or cur == start
 
@@ -322,9 +325,12 @@ def main(argv=None):
 
     def clean_staging():
         # Only ever the staging path THIS process created; never <tree>.
-        rm = subprocess.run(["git", "-C", a.repo, "worktree", "remove", "--force", staging],
-                            capture_output=True)
-        if rm.returncode != 0:
+        # No directory = the add failed before creating one (branch contention): there is
+        # nothing to remove, and reporting "could not remove" told operators a tree leaked
+        # when none did (#1063 review finding 4). Prune below still drops a bare record.
+        rm = (subprocess.run(["git", "-C", a.repo, "worktree", "remove", "--force", staging],
+                             capture_output=True) if os.path.exists(staging) else None)
+        if rm is not None and rm.returncode != 0:
             sys.stderr.write("worktree-clone: could not remove staging %s: %s\n" % (
                 staging, rm.stderr.decode(errors="replace").strip()))
         # Exit 3 promises no registration: delete the directory ourselves and let

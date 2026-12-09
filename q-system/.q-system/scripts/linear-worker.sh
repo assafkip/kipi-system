@@ -3556,7 +3556,10 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
     # collision only if $TREE is a REGISTERED worktree; a plain dir there is INFRA on
     # every cycle. KIPI_WORKTREE_CLONE=0 switches cloning off. No fan-out: one tree
     # per issue, sequential, so no batch helper.
-    create_worktree || continue
+    if ! create_worktree; then
+      say "INFRA: could not create worktree for $ISSUE (not counted against the issue)"
+      continue
+    fi
   fi
 
   # 2. CLAIM, from INSIDE $TREE. exit 3 = another session holds THIS tree; that

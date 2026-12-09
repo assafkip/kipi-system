@@ -500,14 +500,15 @@ def test_worker_rc3_runs_the_original_plain_add(repo, tmp_path):
 
 def test_worker_rc1_is_infra_and_never_claims(repo, tmp_path):
     tree, rc, say = call_site(repo, tmp_path, 1, "w1")
-    assert rc != 0 and "INFRA" in say
+    assert rc != 0 and "is unusable" in say and "INFRA" not in say
     assert not tree.exists()  # no plain add was attempted
 
 
 def test_worker_unregistered_dir_at_tree_is_infra_every_time(repo, tmp_path):
     tree, rcs, say = call_site(repo, tmp_path, 3, "w4", calls=2,
                                pre=lambda t: (t.mkdir(), (t / "x").write_text("x")))
-    assert all(rc != 0 for rc in rcs) and say.count("INFRA") == 2  # never claimed, twice running
+    assert all(rc != 0 for rc in rcs) and len(rcs) == 2  # never claimed, twice running
+    assert "INFRA" not in say  # the worker's call site says it, not the lib
 
 
 def test_worker_gate_predicate_is_registration_not_directory(repo, tmp_path):
@@ -538,3 +539,49 @@ def test_worker_registered_tree_is_a_collision_not_infra(repo, tmp_path):
 
     tree, rc, say = call_site(repo, tmp_path, 3, "w5", pre=pre)
     assert rc == 0 and "INFRA" not in say  # the claim step adjudicates it
+
+
+def test_lib_never_says_infra_and_worker_call_site_owns_the_line():
+    # #1063 review finding 1: terminal-states.json keys the worktree-create-failed row on
+    # "could not create worktree" inside linear-worker.sh. The lib saying it moved the exit.
+    lib = open(LIB).read()
+    assert 'say "INFRA' not in lib
+    worker = open(os.path.join(SCRIPTS, "linear-worker.sh")).read()
+    i = worker.index("if ! create_worktree; then")
+    assert 'say "INFRA: could not create worktree' in worker[i:i + 200]
+    assert "continue" in worker[i:i + 300]
+
+
+def test_owner_alive_compares_start_time_when_pid_is_not_signalable():
+    # #1063 review finding 2: PermissionError returned True without the start-time check.
+    mod = load()
+
+    def deny(pid, sig):
+        raise PermissionError
+
+    mod.os.kill = deny
+    mod.proc_start = lambda pid: 200
+    assert mod.owner_alive(1, 100) is False  # recycled pid: the name's start time is wrong
+    assert mod.owner_alive(1, 200) is True
+    mod.proc_start = lambda pid: None
+    assert mod.owner_alive(1, 100) is True  # unreadable = never reap on a doubt
+
+
+def test_branch_contention_does_not_report_a_leaked_staging(repo, tmp_path, capsys):
+    # #1063 review finding 4: the add failed, so no staging existed to "fail to remove".
+    g(repo, "worktree", "add", "-q", "-b", "br-t30", str(tmp_path / "holder"), "HEAD")
+    _, rc = run(repo, tmp_path, "t30")
+    err = capsys.readouterr().err
+    assert rc == 3 and "staging add failed" in err
+    assert "could not remove staging" not in err
+
+
+def test_prunable_tree_is_not_registered(repo, tmp_path):
+    # #1063 review finding 3: a worktree whose directory is gone must not skip the create path.
+    t = tmp_path / "gone"
+    g(repo, "worktree", "add", "-q", "-b", "gone-b", str(t), "HEAD")
+    shutil.rmtree(t)
+    script = '. "%s"\ntree_registered && echo YES || echo NO\n' % LIB
+    env = dict(os.environ, TARGET_REPO=str(repo), TREE=str(t))
+    out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env).stdout.strip()
+    assert out == "NO"
