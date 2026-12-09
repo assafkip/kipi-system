@@ -952,11 +952,15 @@ def run_tests(root, manifest, mode, errors, notes, only=None, record_into=None):
             if runner == "bash":
                 # The recorder lives in Python; a bash runner reads unseen. An
                 # entry claiming otherwise did not come from the one writer.
-                if not (readmap.get(path) or {}).get("opaque", True):
+                bash_entry = readmap.get(path)
+                if isinstance(bash_entry, dict) and not bash_entry.get("opaque", True):
                     stale[path] = ["a bash-runner test cannot be recorded, so its "
                                    "entry must be opaque or absent"]
             elif record_into is None and (not isinstance(readmap[path], dict)
-                                          or readmap[path].get("opaque")):
+                                          or readmap[path].get("opaque")
+                                          or readmap[path].get("py") != rs.PY_TAG):
+                # An entry recorded under another Python is not comparable
+                # (readset_map.PY_TAG), so it is skipped the same way.
                 # An opaque entry cannot be stale and never takes its test off
                 # the floor, so recording it buys nothing, whether or not its
                 # test file moved: only refresh (record_into) rewrites it. It

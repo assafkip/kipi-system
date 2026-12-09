@@ -83,6 +83,15 @@ def invalidates(changed) -> bool:
     return any(p in MACHINERY for p in changed)
 
 
+# The interpreter an entry was recorded under. A recording is only evidence
+# about the interpreter that made it: Path.glob was rewritten in 3.13, and the
+# same test recorded 7 directories on 3.14 and 28 (opaque) on 3.12, which CI
+# pins (PR #1070 review round 2, major). An entry from another major.minor is
+# not usable and is not compared, so it can neither take a test off the floor
+# nor turn the un-demoted nightly red.
+PY_TAG = "%d.%d" % sys.version_info[:2]
+
+
 class Unreadable(RuntimeError):
     """git could not say what it tracks. The check must fail closed on this."""
 # What one log line's kind becomes in an entry. s (an existing path stat()ed)
@@ -159,6 +168,7 @@ def touches(entry: dict, changed: list) -> bool:
 
 def usable(entry, blob_now: str | None) -> bool:
     return (isinstance(entry, dict) and not entry.get("opaque")
+            and entry.get("py") == PY_TAG
             and entry.get("blob") is not None and entry.get("blob") == blob_now)
 
 
@@ -337,7 +347,7 @@ def entry_from(rec: dict, test: str, blob_now: str | None, root: Path) -> dict:
         # never take its test off the floor. Recording it on every PR was cost
         # with no selection (PR #1062 review round 2): opaque runs unrecorded.
         why.append("it lists the repo root, so every change touches it")
-    entry = {"blob": blob_now, "opaque": bool(why), "why": why}
+    entry = {"blob": blob_now, "py": PY_TAG, "opaque": bool(why), "why": why}
     for k in _SETS:
         entry[k] = sorted(kept[k])
     return entry

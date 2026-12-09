@@ -619,6 +619,7 @@
 "zstd"
 ],
 "opaque": false,
+"py": "3.14",
 "why": []
 },
 "plugins/prd-os/tests/test_virgin_repo_lifecycle.py": {
@@ -750,6 +751,7 @@
 "zstd"
 ],
 "opaque": false,
+"py": "3.14",
 "why": []
 },
 "q-system/.q-system/scripts/test/test-capability-map-wiring.py": {
@@ -846,6 +848,7 @@
 "zstd"
 ],
 "opaque": false,
+"py": "3.14",
 "why": []
 },
 "q-system/.q-system/scripts/test/test-consumer-parity-check.py": {
@@ -1110,6 +1113,7 @@
 "zstd"
 ],
 "opaque": false,
+"py": "3.14",
 "why": []
 },
 "q-system/.q-system/scripts/test/test_dc_bash_enroll_attribution.py": {
@@ -1250,6 +1254,7 @@
 "zstd"
 ],
 "opaque": false,
+"py": "3.14",
 "why": []
 },
 "q-system/.q-system/scripts/test/test_dc_engine_records.py": {
@@ -1414,6 +1419,7 @@
 "zstd"
 ],
 "opaque": false,
+"py": "3.14",
 "why": []
 },
 "q-system/.q-system/scripts/test/test_dc_producers_stay_in_the_round.py": {
@@ -1745,6 +1751,7 @@
 "zstd"
 ],
 "opaque": false,
+"py": "3.14",
 "why": []
 },
 "q-system/.q-system/scripts/test_fleet_load.py": {
@@ -2663,6 +2670,7 @@
 "zstd"
 ],
 "opaque": false,
+"py": "3.14",
 "why": []
 },
 "q-system/.q-system/scripts/test_kb_graph_guard.py": {
@@ -2725,6 +2733,7 @@
 "zstd"
 ],
 "opaque": false,
+"py": "3.14",
 "why": []
 },
 "q-system/.q-system/scripts/test_knowledge_supply.py": {
@@ -2819,6 +2828,7 @@
 "zstd"
 ],
 "opaque": false,
+"py": "3.14",
 "why": []
 },
 "q-system/.q-system/scripts/test_lessons_index.py": {
@@ -3304,7 +3314,6 @@
 "q-system/CLAUDE.md",
 "q-system/CRM-Dashboard.md",
 "q-system/hooks/lessons-index.py",
-"q-system/lessons",
 "q-system/lessons/a-belief-about-what-a-guard-blocks-is-not-evidence-until-the.md",
 "q-system/lessons/a-check-must-be-able-to-fail-for-the-reason-you-care-abou.md",
 "q-system/lessons/a-check-that-runs-only-in-the-local-environment-cannot-see-p.md",
@@ -4022,6 +4031,7 @@
 "zstd"
 ],
 "opaque": false,
+"py": "3.14",
 "why": []
 },
 "q-system/.q-system/scripts/test_lessons_inject.py": {
@@ -4995,6 +5005,7 @@
 "zstd"
 ],
 "opaque": false,
+"py": "3.14",
 "why": []
 },
 "q-system/.q-system/scripts/test_run_type.py": {
@@ -5144,6 +5155,7 @@
 "zstd"
 ],
 "opaque": false,
+"py": "3.14",
 "why": []
 },
 "q-system/.q-system/scripts/tests/test-stat-verify.py": {
@@ -5212,6 +5224,7 @@
 "zstd"
 ],
 "opaque": false,
+"py": "3.14",
 "why": []
 },
 "q-system/.q-system/tests/test_argv_prefilter.py": {
@@ -5919,6 +5932,7 @@
 "zstd"
 ],
 "opaque": false,
+"py": "3.14",
 "why": []
 },
 "q-system/.q-system/tests/test_capmap_scratch_and_mention.py": {
@@ -6008,6 +6022,7 @@
 "zstd"
 ],
 "opaque": false,
+"py": "3.14",
 "why": []
 },
 "q-system/.q-system/tests/test_ci_workflows.py": {
@@ -6163,6 +6178,7 @@
 "zstd"
 ],
 "opaque": false,
+"py": "3.14",
 "why": []
 },
 "q-system/.q-system/tests/test_fleet_replica_divergence.py": {
@@ -7172,6 +7188,7 @@
 "zstd"
 ],
 "opaque": false,
+"py": "3.14",
 "why": []
 },
 "q-system/.q-system/tests/test_gates_workflow.py": {
@@ -7848,6 +7865,7 @@
 "zstd"
 ],
 "opaque": false,
+"py": "3.14",
 "why": []
 },
 "q-system/.q-system/tests/test_hold_label_consumers.py": {
@@ -8568,6 +8586,7 @@
 "zstd"
 ],
 "opaque": false,
+"py": "3.14",
 "why": []
 },
 "q-system/.q-system/tests/test_linear_owner_sweep.py": {
@@ -9251,11 +9270,14 @@
 "zstd"
 ],
 "opaque": false,
+"py": "3.14",
 "why": []
 },
 "q-system/.q-system/tests/test_linear_route.py": {
 "blob": "685289667846cde863fdf5cdd2b2742b14cb6283",
-"dirs": [],
+"dirs": [
+"q-system/.q-system/scripts"
+],
 "files": [
 ".",
 ".gitattributes",
@@ -9931,6 +9953,7 @@
 "zstd"
 ],
 "opaque": false,
+"py": "3.14",
 "why": []
 },
 "q-system/.q-system/tests/test_linear_route_decide.py": {
@@ -10627,6 +10650,7 @@
 "zstd"
 ],
 "opaque": false,
+"py": "3.14",
 "why": []
 },
 "q-system/.q-system/tests/test_morning_brief.py": {
@@ -11316,6 +11340,7 @@
 "zstd"
 ],
 "opaque": false,
+"py": "3.14",
 "why": []
 },
 "q-system/.q-system/tests/test_no_handoff_to_nobody.py": {
@@ -11346,7 +11371,9 @@
 },
 "q-system/.q-system/tests/test_reddit_read.py": {
 "blob": "67f7d92edecabbbfa07079e6a4adeb667ddd291e",
-"dirs": [],
+"dirs": [
+"plugins/kipi-core/reddit_arctic"
+],
 "files": [
 ".",
 ".gitattributes",
@@ -11395,7 +11422,6 @@
 "lefthook.yml",
 "lefthook.yml.remediation.bak",
 "llms.txt",
-"plugins/kipi-core/reddit_arctic",
 "plugins/kipi-core/reddit_arctic/__init__.py",
 "plugins/kipi-core/reddit_arctic/transport.py",
 "pytest.ini",
@@ -12052,6 +12078,7 @@
 "zstd"
 ],
 "opaque": false,
+"py": "3.14",
 "why": []
 },
 "q-system/.q-system/tests/test_run_type_baseline.py": {
@@ -12117,7 +12144,9 @@
 },
 "q-system/.q-system/tests/test_web_read_tools.py": {
 "blob": "d21f5473bc7d9f70ee8c485d735cbeb8bab4fe38",
-"dirs": [],
+"dirs": [
+"q-system/.q-system/scripts"
+],
 "files": [
 ".",
 ".gitattributes",
@@ -12803,6 +12832,7 @@
 "zstd"
 ],
 "opaque": false,
+"py": "3.14",
 "why": []
 },
 "q-system/hooks/test/test_auto_commit_claude_deletions.py": {

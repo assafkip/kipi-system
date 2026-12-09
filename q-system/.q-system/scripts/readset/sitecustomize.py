@@ -12,7 +12,8 @@ when one of them changed. Only the idea is used; no abfs code is copied.
 What it appends, one JSON line per new item, to $KIPI_READSET_DIR/<pid>.jsonl:
   f <path>  a file opened under the repo root (a failed open counts: a PR
             that creates that file changes what the test sees)
-  s <path>  an existing path stat()ed (exists, is_file, resolve)
+  s <path>  an existing path stat()ed (exists, is_file, resolve); an existing
+            DIRECTORY that is not an ancestor of the test is recorded as d
   m <path>  a MISSING path stat()ed; anything a PR adds at or under it is new
   i <dir>   a sys.path directory the import system listed for module names
   n <name>  a module name this process imported (with i, what touches() uses
@@ -334,6 +335,21 @@ if _DIR and _TEST and _ROOT:
                 return (os.sep + "_pytest" + os.sep) in _lister()
         return False
 
+    _RESOLVERS = ("_joinrealpath", "realpath", "resolve", "_resolve")
+
+    def _resolving():
+        """True when a path-resolution routine is on the stack: the stat is
+        the resolver walking a path's components, not a question asked of the
+        directory."""
+        f = sys._getframe(2)
+        for _ in range(8):
+            if f is None:
+                break
+            if f.f_code.co_name in _RESOLVERS:
+                return True
+            f = f.f_back
+        return False
+
     def _wrap(real):
         def stat(path, *a, **kw):
             if getattr(_tl, "busy", False):
@@ -352,9 +368,26 @@ if _DIR and _TEST and _ROOT:
                 if rel is not None and not _pytest_sibling_probe(rel, False):
                     _emit("m", rel)
                 raise
-            if rel is not None and not _pytest_sibling_probe(
-                    rel, _stat_mod.S_ISDIR(out.st_mode)):
-                _emit("s", rel)
+            if rel is not None:
+                is_dir = _stat_mod.S_ISDIR(out.st_mode)
+                if _pytest_sibling_probe(rel, is_dir):
+                    pass
+                elif is_dir and rel not in _test_dirs and not _resolving():
+                    # (Path.resolve and os.path.realpath lstat every component
+                    # of a path the test opens. That is not an existence
+                    # check, and recording it as a listing kept 8 of 24
+                    # scanners on every edit under scripts/, because
+                    # `Path(__file__).resolve()` stats scripts/. Measured
+                    # 2026-12-09.)
+                    # An existing directory's existence changes when its last
+                    # tracked file is added or removed, a change `s` (exact
+                    # match) never sees. Record it as a listing: any path at or
+                    # under it touches. The test's own ancestors cannot vanish
+                    # while the test file exists, so they stay `s` (PR #1070
+                    # review round 2, minor).
+                    _emit("d", rel)
+                else:
+                    _emit("s", rel)
             return out
         stat.__wrapped__ = real
         return stat

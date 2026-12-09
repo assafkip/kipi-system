@@ -34,7 +34,7 @@ def rs():
 
 
 T = "q-system/.q-system/tests/test_scan.py"
-ENTRY = {"blob": "b1", "opaque": False, "why": [],
+ENTRY = {"blob": "b1", "opaque": False, "why": [], "py": "%d.%d" % sys.version_info[:2],
          "files": [T, "q-system/lessons/a.md", "q-system/canonical/rules.md"],
          "missing": ["q-system/lessons/new"],
          "dirs": ["q-system/lessons"],
@@ -460,4 +460,69 @@ def test_a_pytest_test_that_stats_a_sibling_itself_is_still_recorded(rs, gate, t
     t.write_text("import os\n\ndef test_a():\n    assert os.path.isdir('pkg/other')\n")
     recorded = {}
     gate.run_tests(root, manifest, "skeleton", [], [], {"pkg/tests/test_a.py"}, record_into=recorded)
-    assert "pkg/other" in recorded["pkg/tests/test_a.py"]["files"], recorded
+    e = recorded["pkg/tests/test_a.py"]
+    assert "pkg/other" in e["files"] + e["dirs"], recorded
+
+
+# ---------------------------------------- PR #1070 review round 2 findings
+def test_an_entry_from_another_python_is_not_usable_and_is_not_compared(rs, gate, tmp_path):
+    other = dict(ENTRY, py="2.7")
+    assert rs.usable(ENTRY, "b1") and not rs.usable(other, "b1")
+    assert rs.off_the_floor({T}, ["plugins/x/y.py"], {T: other}, blobs) == set()
+    assert "py" in rs.entry_from({"files": {T}}, T, "b1", Path("."))
+    # At the gate: an entry stamped with another Python is not recorded, so it
+    # cannot go stale (CI pins 3.12; the map was recorded on 3.14).
+    root, manifest = _gate_repo(rs, gate, tmp_path)
+    m = json.loads((root / rs.MAP_REL).read_text())
+    m["tests"]["t.py"]["py"] = "2.7"
+    (root / rs.MAP_REL).write_text(json.dumps(m))
+    (root / "data" / "pick.txt").write_text("b.txt")        # would be stale if compared
+    errors, notes = [], []
+    gate.run_tests(root, manifest, "skeleton", errors, notes, {"t.py"})
+    assert errors == [], errors
+    assert any(n.startswith("read sets: 0 test(s) ran with the recorder") for n in notes), notes
+
+
+def test_deleting_the_last_file_in_a_statted_directory_touches_the_entry(rs, gate, tmp_path):
+    root = tmp_path / "drepo"
+    (root / "data" / "sub").mkdir(parents=True)
+    (root / "data" / "sub" / "x.txt").write_text("x")
+    (root / "t.py").write_text("import os\nassert os.path.isdir('data/sub')\n")
+    git(root, "init", "-q", "-b", "main")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "t")
+    manifest = {"expected_tests": [{"path": "t.py", "runner": "python3"}]}
+    recorded = {}
+    gate.run_tests(root, manifest, "skeleton", [], [], {"t.py"}, record_into=recorded)
+    e = recorded["t.py"]
+    assert not e["opaque"] and "data/sub" in e["dirs"], e
+    assert rs.touches(e, ["data/sub/x.txt"])        # the delete reaches it
+
+
+def test_a_bash_runner_test_with_a_non_dict_entry_does_not_crash_the_gate(rs, gate, tmp_path):
+    root, _manifest = _gate_repo(rs, gate, tmp_path)
+    (root / "b.sh").write_text("exit 0\n")
+    (root / rs.MAP_REL).write_text(json.dumps({"tests": {"b.sh": "garbage"}}))
+    man = {"expected_tests": [{"path": "b.sh", "runner": "bash"}]}
+    gate.run_tests(root, man, "skeleton", [], [], {"b.sh"})   # must not raise
+
+
+def test_path_resolution_stats_are_not_directory_reads_but_isdir_is(rs, gate, tmp_path):
+    # Negative control for the directory-stat rule: resolve() lstat()s every
+    # component of a path, which is not a question asked of that directory.
+    root = tmp_path / "irepo"
+    (root / "lib").mkdir(parents=True)
+    (root / "lib" / "mod_x.py").write_text("V = 1\n")
+    (root / "chk").mkdir()
+    (root / "chk" / "c.txt").write_text("c")
+    (root / "t.py").write_text(
+        "import os\nfrom pathlib import Path\n"
+        "Path('lib/mod_x.py').resolve()\nassert os.path.isdir('chk')\n")
+    git(root, "init", "-q", "-b", "main")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "t")
+    recorded = {}
+    gate.run_tests(root, {"expected_tests": [{"path": "t.py", "runner": "python3"}]},
+                   "skeleton", [], [], {"t.py"}, record_into=recorded)
+    e = recorded["t.py"]
+    assert not e["opaque"] and "lib" not in e["dirs"] and "chk" in e["dirs"], e
