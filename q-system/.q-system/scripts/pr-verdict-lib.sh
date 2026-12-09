@@ -1174,8 +1174,10 @@ except Exception: sys.exit(0)' "$1" 2>/dev/null
 # record's head_sha with no model call and marks it same_tree_as; counting
 # that as a round charged a worker round per CI re-trigger (PR #1047 review,
 # round 2). A real review writes a fresh record, which never carries the mark.
-# A changed record that cannot be read counts as a round: an extra round is
-# safe, a missed one lets the loop run past its cap.
+# A changed record that cannot be read selects the round branch, so a probe
+# failure never reads as a free reuse. It does not by itself advance the cap:
+# the worker's ledger write needs the same python3, and when that is down the
+# worker logs "after ? round(s)" (PR #1065 review round 3).
 review_round_written() {
   local f="$1" before="$2" rc
   [ -s "$f" ] || return 1
