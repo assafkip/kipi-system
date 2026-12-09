@@ -552,18 +552,18 @@ def test_lib_never_says_infra_and_worker_call_site_owns_the_line():
     assert "continue" in worker[i:i + 300]
 
 
-def test_owner_alive_compares_start_time_when_pid_is_not_signalable():
+def test_owner_alive_compares_start_time_when_pid_is_not_signalable(monkeypatch):
     # #1063 review finding 2: PermissionError returned True without the start-time check.
     mod = load()
 
     def deny(pid, sig):
         raise PermissionError
 
-    mod.os.kill = deny
-    mod.proc_start = lambda pid: 200
+    monkeypatch.setattr(mod.os, "kill", deny)  # os is shared: a bare assignment leaked into later tests
+    monkeypatch.setattr(mod, "proc_start", lambda pid: 200)
     assert mod.owner_alive(1, 100) is False  # recycled pid: the name's start time is wrong
     assert mod.owner_alive(1, 200) is True
-    mod.proc_start = lambda pid: None
+    monkeypatch.setattr(mod, "proc_start", lambda pid: None)
     assert mod.owner_alive(1, 100) is True  # unreadable = never reap on a doubt
 
 
@@ -585,3 +585,41 @@ def test_prunable_tree_is_not_registered(repo, tmp_path):
     env = dict(os.environ, TARGET_REPO=str(repo), TREE=str(t))
     out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env).stdout.strip()
     assert out == "NO"
+
+
+def test_clone_files_never_clones_a_dirty_path():
+    # #1063 round 2: the guard was unpinned; settle() hid its deletion. Assert on `done`.
+    mod = load()
+    seen = []
+
+    def fn(s, d, flags):
+        seen.append(d)
+        return 0
+
+    import tempfile
+    with tempfile.TemporaryDirectory() as src, tempfile.TemporaryDirectory() as dst:
+        for n in ("a.txt", "b.txt"):
+            open(os.path.join(src, n), "w").write("x")
+        done, ok = mod.clone_files(fn, src, dst, [b"a.txt", b"b.txt"], {b"a.txt"})
+    assert ok and done == [b"b.txt"] and len(seen) == 1
+
+
+def test_locked_orphan_staging_is_reaped(repo, tmp_path):
+    # #1063 round 2: a kill inside `worktree add` leaves git's `locked` marker; one --force
+    # refuses it and prune honours it, so the branch stayed held for good.
+    orphan = _orphan(repo, tmp_path, "t40", _dead_pid(), 1, "br-t40")
+    g(repo, "worktree", "lock", "--reason", "initializing", str(orphan))
+    tree, rc = run(repo, tmp_path, "t40")
+    assert rc == 0 and not orphan.exists()
+    assert g(tree, "status", "--porcelain") == ""
+
+
+def test_unexpected_crash_exits_3_not_1(repo, tmp_path, capsys):
+    mod = load()
+
+    def boom(*a, **k):
+        raise OverflowError("injected")
+
+    mod.reap_orphan_staging = boom
+    _, rc = run(repo, tmp_path, "t41", mod=mod)
+    assert rc == 3 and "unexpected OverflowError" in capsys.readouterr().err

@@ -114,8 +114,8 @@ def source_checkout(repo, tree):
 
 
 def clone_files(fn, src_root, tree, base_files, dirty):
-    """(paths cloned, ok). ok is False when a clone fails (not APFS): the caller
-    still owns fixing what DID get cloned before the failure."""
+    """(paths cloned, ok). ok is False when a clone fails (not APFS): main() then
+    discards the whole staging, so nothing cloned before the failure is kept."""
     done = []
     for rel in base_files:
         if rel in dirty:
@@ -267,7 +267,8 @@ def reap_orphan_staging(repo, tree):
             continue
         if owner_alive(int(m.group(1)), int(m.group(2))):
             continue
-        subprocess.run(["git", "-C", repo, "worktree", "remove", "--force", path], capture_output=True)
+        subprocess.run(["git", "-C", repo, "worktree", "remove", "--force", "--force", path],
+                       capture_output=True)  # twice: git's `locked` marker from a kill inside `worktree add` survives one (#1063 round 2)
         reaped = True
     if reaped:
         subprocess.run(["git", "-C", repo, "worktree", "prune"], capture_output=True)
@@ -285,6 +286,16 @@ def settle(tree):
 
 
 def main(argv=None):
+    """Any crash is exit 3, never python's default 1: 1 means "a directory we own is stuck
+    at <tree>" and makes the caller skip the issue without the plain fallback (#1063 round 2)."""
+    try:
+        return _main(argv)
+    except Exception as e:  # SystemExit (argparse) is not an Exception and passes through
+        sys.stderr.write("worktree-clone: unexpected %s: %s; clone not used\n" % (type(e).__name__, e))
+        return 3
+
+
+def _main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", required=True)
     ap.add_argument("--tree", required=True)
