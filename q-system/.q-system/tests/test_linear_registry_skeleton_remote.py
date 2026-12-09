@@ -48,3 +48,9 @@ def test_instance_without_a_pin_stays_unpinned(tmp_path):
     rows = _facts(tmp_path, {"linear_project": "home"},
                   [{"linear_project": "inst", "remote": "https://example.test/o/inst.git"}])
     assert [r["remote"] for r in rows if r["project"] == "inst"] == [""]
+
+
+def test_unpinned_skeleton_remote_is_empty_string_not_none(tmp_path):
+    # None would be join()ed into the worker's reach rows and erase its report lines.
+    rows = _facts(tmp_path, {"linear_project": "home"})
+    assert rows[0]["remote"] == ""

@@ -79,7 +79,8 @@ def registry_facts(registry_path: str, target_repo: str | None = None,
       "" when no row matches. The caller decides the fallback; deriving one here
       would hide "no row claims this checkout" behind a basename guess.
     * ``local_repos`` -- one row per board project whose directory exists here,
-      sorted, carrying the path and the pinned dispatch remote. The remote
+      sorted, carrying the path and the pinned dispatch remote (``dispatch.expected_remote``;
+      for the skeleton row only, its top-level ``remote``). The remote
       travels WITH the row because repo-preflight needs it and re-reading the
       registry to find it is the second reader ASK-729 refused to add.
     * ``ok`` -- False when the registry could not be read or parsed. Callers MUST
