@@ -1173,7 +1173,7 @@ All existing rules in decisions.md are retroactively tagged `[USER-DIRECTED]` si
 
 ### By-hand and out-of-tree tools (the wiring record for scripts with no hook)
 
-> Why this list exists: the capability gate counts a script as wired when any wiring surface (hook, plist, script or doc under `q-system/.q-system/`) names it. A script that only a person or an `automation/` job runs has no hook, so its line here is its record. This is the gate's own definition of wired, the same for every doc; nothing here is checked beyond that name match. (ASK-6627)
+> Why this list exists: the capability gate counts a script as wired when any wiring surface (a hook or settings entry, plist, lefthook step, workflow, script, or doc under `q-system/.q-system/`, `.claude/` or `plugins/`) names it. A script that only a person or an `automation/` job runs has no hook, so its line here is its record. This is the gate's own definition of wired, the same for every doc; nothing here is checked beyond that name match. (ASK-6627)
 
 | Script | Who runs it | Command |
 |--------|-------------|---------|
