@@ -250,6 +250,9 @@ home = sys.argv[1]
 gen = os.path.join(home, "q-system/.q-system/scripts/capability-map-gen.py")
 outdir = os.path.join(home, "q-system/output/capability-maps")
 os.makedirs(outdir, exist_ok=True)
+if not os.path.isfile(os.environ["KIPI_REG"]):
+    # No live registry on this machine: say where it is looked for, not a traceback.
+    sys.exit("kipi linear map: no fleet registry at %s. Set KIPI_REGISTRY, or put it at ~/.config/kipi/instance-registry.json" % os.environ["KIPI_REG"])
 reg = json.load(open(os.environ["KIPI_REG"]))["instances"]
 targets = reg + [{"name": "kipi-system", "path": home}]
 for i in targets:

@@ -41,7 +41,7 @@ REPO="$(cd "$HERE" && git rev-parse --show-toplevel)"
 # decided row to `enabled: true` -- see the header. Default is the real registry.
 REGISTRY="${1:-${KIPI_ASK842_REGISTRY:-$(python3 "$REPO/q-system/.q-system/scripts/kipi_registry.py" "$REPO" 2>/dev/null || echo "$REPO/instance-registry.json")}}"
 # The live registry is not tracked (ASK-2860): a runner without one has no rows to check.
-[ -f "$REGISTRY" ] || { echo "SKIP: no live fleet registry (looked at $KIPI_ASK842_REGISTRY, $KIPI_REGISTRY, $REPO/instance-registry.json, ~/.config/kipi/instance-registry.json)"; exit 0; }
+[ -f "$REGISTRY" ] || { echo "SKIP: no live fleet registry (looked at ${KIPI_ASK842_REGISTRY:-unset}, ${KIPI_REGISTRY:-unset}, $REPO/instance-registry.json, ~/.config/kipi/instance-registry.json)"; exit 0; }
 PREFLIGHT="$REPO/q-system/.q-system/scripts/repo-preflight.sh"
 
 PASS=0; FAIL=0

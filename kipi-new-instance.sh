@@ -239,7 +239,11 @@ if '$INST_NAME' not in names:
     # The registry left git (ASK-2860), so a truncate-then-dump death left 0 bytes
     # with nothing to restore from. Keep one backup, write a temp, then rename.
     import os, shutil
-    reg_path = '$REGISTRY'
+    # realpath first: os.replace on a root symlink swaps the LINK for a regular
+    # file and the live copy never sees the entry. Write through to the target.
+    # The backup sits beside the real file (under ~/.config/kipi for the live
+    # copy), never in the repo root where a .bak is an untracked stray.
+    reg_path = os.path.realpath('$REGISTRY')
     if os.path.exists(reg_path):
         shutil.copy2(reg_path, reg_path + '.bak')
     tmp = reg_path + '.tmp'

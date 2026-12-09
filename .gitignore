@@ -231,6 +231,7 @@ q-system/output/.update-check-*
 /scripts/persona-reorg-manifest-consulting.json
 /instance-registry.json
 /instance-registry.json.persona-reorg.bak
+/instance-registry.json.bak
 
 # ASK-3405/3483: per-machine voice-refresh state (lookback stamp, delta markers). A tracked copy would ship one machine's bound to the fleet.
 automation/.voice-refresh-last
