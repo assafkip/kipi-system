@@ -105,14 +105,25 @@ class PausedMerge(unittest.TestCase):
         for i in range(7):
             with open(os.path.join(self.repo, "q-system", "memory", "t%d.md" % i), "w") as fh:
                 fh.write("turn %d\n" % i)
-            run_hook(self.repo, env_extra={"TZ": "UTC"})
-            import time
-            time.sleep(1.1)  # the ref name is stamped to the second
+            run_hook(self.repo, env_extra={"TZ": "UTC"})  # no sleep: same-second turns must not collide
         refs = [x for x in git(self.repo, "for-each-ref", "--format=%(refname)",
                                "refs/kipi/recovery/paused-merge/").stdout.split("\n") if x]
         self.assertEqual(len(refs), 5)
         newest = sorted(refs)[-1]
         self.assertIn("t6.md", git(self.repo, "ls-tree", "-r", "--name-only", newest).stdout)
+
+    def test_snapshots_older_than_30_days_are_pruned_even_from_other_worktrees(self):
+        head = self._head()
+        old = "refs/kipi/recovery/paused-merge/deadworktree/20200101T000000Z000000000"
+        git(self.repo, "update-ref", old, head)
+        run_hook(self.repo)
+        self.assertNotEqual(git(self.repo, "rev-parse", "--verify", old).returncode, 0,
+                            "a 2020 snapshot of a vanished worktree is still there")
+
+    def test_the_printed_recovery_command_leaves_the_merge_index_alone(self):
+        r = run_hook(self.repo)
+        self.assertIn("git restore --source=refs/kipi/recovery/paused-merge/", r.stdout)
+        self.assertIn("--worktree", r.stdout)
 
     def test_a_cloud_session_writes_no_recovery_ref(self):
         run_hook(self.repo, env_extra={"CLAUDE_CODE_REMOTE": "true"})

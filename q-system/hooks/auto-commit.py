@@ -1505,6 +1505,7 @@ def hold_agent_tree(groups):
 
 RECOVERY_REF_BASE = "refs/kipi/recovery/paused-merge"
 RECOVERY_KEEP = 5
+RECOVERY_MAX_AGE_DAYS = 30
 
 
 def preserve_paused_turn():
@@ -1549,13 +1550,26 @@ def preserve_paused_turn():
             sha = commit.stdout.strip()
             gd = run(["git", "rev-parse", "--absolute-git-dir"])
             wt = hashlib.sha1((gd.stdout.strip() or PROJ_DIR).encode()).hexdigest()[:10]
-            ref = f"{RECOVERY_REF_BASE}/{wt}/{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
-            if run(["git", "update-ref", ref, sha]).returncode != 0:
+            # Nanosecond tail (review round 2): two turns inside one second must not
+            # share a name, and the all-zero old value makes update-ref CREATE-ONLY,
+            # so a collision fails loudly instead of replacing the earlier snapshot.
+            now_ns = time.time_ns()
+            ref = (f"{RECOVERY_REF_BASE}/{wt}/"
+                   f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime(now_ns // 10**9))}{now_ns % 10**9:09d}")
+            if run(["git", "update-ref", ref, sha, "0" * 40]).returncode != 0:
                 return None
             mine = run(["git", "for-each-ref", "--sort=-refname", "--format=%(refname)",
                         f"{RECOVERY_REF_BASE}/{wt}/"])
             for old in mine.stdout.split()[RECOVERY_KEEP:]:
                 run(["git", "update-ref", "-d", old])
+            # Refs of a deleted worktree have no "mine" to prune them, so anything in
+            # the shared store older than RECOVERY_MAX_AGE_DAYS goes too (review round 2).
+            cutoff = time.strftime("%Y%m%dT%H%M%SZ",
+                                   time.gmtime(time.time() - RECOVERY_MAX_AGE_DAYS * 86400))
+            allr = run(["git", "for-each-ref", "--format=%(refname)", f"{RECOVERY_REF_BASE}/"])
+            for old in allr.stdout.split():
+                if old.rsplit("/", 1)[-1][:16] < cutoff:
+                    run(["git", "update-ref", "-d", old])
             return ref, sha
     except Exception:
         return None
@@ -1570,7 +1584,8 @@ def main():
         if snap:
             saved = (f"this turn's tracked and untracked files (not gitignored ones) are "
                      f"saved on {snap[0]} ({snap[1][:8]}) without touching the merge; "
-                     f"recover with `git checkout {snap[0]} -- <path>`")
+                     f"recover a file with `git restore --source={snap[0]} --worktree -- <path>` "
+                     "(--worktree leaves the merge's index alone)")
         elif is_remote_session():
             saved = "cloud session: no recovery snapshot"
         else:
