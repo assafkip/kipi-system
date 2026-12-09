@@ -67,6 +67,10 @@ cat > "$WORK/fakehome/.claude/hooks/ps-archive-deny.sh" <<'SH'
 #!/bin/bash
 INPUT="$(cat)"
 printf '%s\n' "$INPUT" >> "$GUARD_LOG"
+# GUARD_MODE simulates a broken hook (ASK-4213): crash = non-zero, no output;
+# garbage = exit 0 with output that is not a deny.
+[ "${GUARD_MODE:-}" = "crash" ] && exit 1
+[ "${GUARD_MODE:-}" = "garbage" ] && { echo "Traceback: boom"; exit 0; }
 case "$INPUT" in *ARCHIVED-FIXTURE*) : ;; *) exit 0 ;; esac
 [ "${ALLOW_PS_ARCHIVE:-0}" = "1" ] && exit 0
 printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"fixture"}}\n'
@@ -275,6 +279,26 @@ grep -q "fix/archived" "$WORK/gh-calls" \
   || ok "ALLOW_PS_ARCHIVE=1 in the caller's env is stripped before the guard runs"
 
 echo
+echo "== 7b. a crashing or garbled guard fails closed (ASK-4213) =="
+# NEGATIVE CONTROL: the healthy sweep (case 1's dry run) must not say GUARD BROKEN,
+# or a mutant that counts every real deny as broken would pass this block.
+has "$WORK/dry.out" "guard failed" \
+  && bad "a healthy sweep reported a failed guard" \
+  || ok "a healthy sweep (real deny, real allow) reports no guard failure"
+for mode in crash garbage; do
+  run_sweep "$WORK/gm-$mode.out" GUARD_MODE=$mode -- --apply
+  grep -q "pr merge\|pr list" "$WORK/gh-calls" \
+    && bad "THE DEFECT: guard mode $mode, and gh was still called: $(head -2 "$WORK/gh-calls")" \
+    || ok "guard $mode: gh was never called, no repo read and no PR armed"
+  has "$WORK/gm-$mode.out" "EXCLUDED archive:" \
+    && ok "guard $mode: the archived repo is EXCLUDED, not swept" \
+    || bad "guard $mode: no EXCLUDED line for the archived repo"
+  [ "$(cat "$WORK/gm-$mode.out.rc")" = "2" ] && has "$WORK/gm-$mode.out" "GUARD BROKEN" \
+    && ok "guard $mode: the run exits 2 and says GUARD BROKEN, not a clean 0" \
+    || bad "guard $mode: exit $(cat "$WORK/gm-$mode.out.rc"), want 2 with GUARD BROKEN"
+done
+
+echo
 echo "== 8. MUTATIONS: each archive refusal has to be load-bearing =="
 # Each mutant is the shipped sweep with ONE refusal removed, run beside copies
 # of the two libs it sources. A refusal whose removal changes nothing is
@@ -291,7 +315,7 @@ else
     || bad "THE MUTANT SURVIVED: the archived repo stayed unread with no guard call, so case 3 proves nothing"
 fi
 M2D="$WORK/mut-env"; mkdir -p "$M2D"; cp "$SCRIPTS/pr-verdict-lib.sh" "$SCRIPTS/repo-slug-lib.sh" "$M2D/"
-sed -e 's/env -u ALLOW_PS_ARCHIVE bash "$ARCHIVE_GUARD"/bash "$ARCHIVE_GUARD"/' "$SWEEP" > "$M2D/rearm-degraded-approvals.sh"
+sed -e 's/env -u ALLOW_PS_ARCHIVE perl/perl/' "$SWEEP" > "$M2D/rearm-degraded-approvals.sh"
 if diff -q "$SWEEP" "$M2D/rearm-degraded-approvals.sh" >/dev/null; then
   bad "the bypass-strip mutation did not apply"
 else
