@@ -233,8 +233,9 @@ def test_the_refusal_state_reads_back_and_a_corrupt_file_is_empty(tmp_path):
 
 @needs_sweep
 def test_the_home_project_is_never_preflighted():
-    """The skeleton row pins no remote, so preflight would refuse it and mark all 87
-    kipi-system Todo tickets unreachable. The worker never preflights its own repo."""
+    """Preflight is a decision about entering ANOTHER repo; the home repo is the checkout
+    the sweep runs from, and the dispatcher exempts it too. Even now that its remote is
+    pinned (ASK-6627), classify_ticket must not ask preflight about it."""
     assert sweep.classify_ticket(ticket(), ctx(refusal={}))[0] == "consumer"
 
 
