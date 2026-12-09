@@ -105,10 +105,11 @@ import json, sys
 print(json.dumps({"tool_name": "Bash", "tool_input": {"command": "ls %s %s" % (sys.argv[1], sys.argv[2])}}))
 PY
 )"
-  # perl alarm kills a hook process that never answers (macOS has no timeout(1));
-  # SIGALRM exits non-zero, so that hang reads as archived like a crash does. It
-  # does NOT bound a grandchild the hook leaves holding stdout: the substitution
-  # waits for that. The shipped hook starts none (ps-archive-deny.sh).
+  # perl alarm kills the hook's own bash process on a hang (macOS has no
+  # timeout(1)); SIGALRM exits non-zero, so that reads as archived like a crash.
+  # It does NOT bound the substitution: $(...) waits for any child of the hook
+  # still holding stdout, foreground or background, so a hook whose child hangs
+  # can still stall the sweep until that child ends.
   out="$(printf '%s' "$payload" | env -u ALLOW_PS_ARCHIVE perl -e 'alarm 30; exec @ARGV' bash "$ARCHIVE_GUARD" 2>/dev/null)"
   rc=$?
   # FAIL CLOSED (ASK-4213). The guard's allow is rc 0 with EMPTY stdout, and
