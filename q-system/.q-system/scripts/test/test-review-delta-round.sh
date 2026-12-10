@@ -145,7 +145,7 @@ $(tail -20 "$WORK/r1.out")"
 grep -q WHOLE_PR_DIFF_MARKER "$SEEN/call-1.diff" \
   || fail "round 1 (no receipt) was not handed the whole PR diff:
 $(cat "$SEEN/call-1.diff")"
-grep -q 'THIS IS A DELTA ROUND' "$SEEN/call-1.prompt" && fail "round 1 was told it is a delta round"
+grep -q 'This is a delta round' "$SEEN/call-1.prompt" && fail "round 1 was told it is a delta round"
 [ "$(rec_field head_sha)" = "$SHA1" ] || fail "round 1 receipt head_sha is '$(rec_field head_sha)', expected $SHA1"
 grep -q "no usable earlier review" "$WORK/r1.out" || fail "round 1 did not log why it read the whole PR:
 $(tail -10 "$WORK/r1.out")"
@@ -170,7 +170,7 @@ grep -q WHOLE_PR_DIFF_MARKER "$D2" && fail "THE DEFECT: round 2 was handed the w
 $(cat "$D2")"
 grep -q '^+ROUND1_LINE' "$D2" && fail "round 2 diff re-includes the round-1 change; it must be the delta only:
 $(cat "$D2")"
-grep -q 'THIS IS A DELTA ROUND' "$SEEN/call-2.prompt" || fail "round 2 prompt does not say it is a delta round"
+grep -q 'This is a delta round' "$SEEN/call-2.prompt" || fail "round 2 prompt does not say it is a delta round"
 grep -q "${SHA1:0:12}" "$SEEN/call-2.prompt" || fail "round 2 prompt does not name the base it diffs from"
 grep -q "delta: reviewing only ${SHA1:0:12}" "$WORK/r2.out" || fail "round 2 did not log the delta line:
 $(tail -10 "$WORK/r2.out")"
@@ -198,11 +198,11 @@ ok "round 2 receipt records head $SHA2 and review_base $SHA1"
 P2="$SEEN/call-2.prompt"
 _stat="$(git -C "$WORK/skel" diff --shortstat "$SHA1" "$SHA2" | sed 's/^ *//')"
 grep -qF "$_stat" "$P2" || fail "round 2 prompt does not state the delta's size ('$_stat')"
-grep -q 'This round has exactly two jobs' "$P2" || fail "round 2 prompt does not name the delta round's two jobs"
-grep -q 'Out of scope in a delta round' "$P2" || fail "round 2 prompt does not say what is out of scope"
+grep -q 'Two jobs, in this order' "$P2" || fail "round 2 prompt does not name the delta round's two jobs"
+grep -q 'is out of scope' "$P2" || fail "round 2 prompt does not say what is out of scope"
 grep -q 'AFTER you have formed your own read' "$P2" \
   && fail "round 2 prompt still says to read earlier findings AFTER an own read; in a delta round they are the checklist"
-grep -q 'Read comments.txt FIRST' "$P2" || fail "round 2 prompt does not make the earlier findings the first read"
+grep -q 'the checklist for job 1' "$P2" || fail "round 2 prompt does not make the earlier findings the first read"
 ok "round 2 prompt states the delta size, its two jobs, its out-of-scope list, and reads earlier findings first"
 # DELTA ROUNDS RUN AT MEDIUM EFFORT (ASK-6021); round 1 keeps the model default.
 # Replays 2026-11-30: the scoped prompt alone moved #906 -17% and #908 +33%;
@@ -331,7 +331,7 @@ before="$(calls)"
 run_reviewer "$WORK/r3.out" --full
 [ "$(calls)" = "$((before + 1))" ] || fail "the --full run did not reach the stub"
 grep -q WHOLE_PR_DIFF_MARKER "$SEEN/call-$(calls).diff" || fail "--full did not read the whole PR"
-grep -q 'THIS IS A DELTA ROUND' "$SEEN/call-$(calls).prompt" && fail "the --full run's prompt says delta"
+grep -q 'This is a delta round' "$SEEN/call-$(calls).prompt" && fail "the --full run's prompt says delta"
 # A full later round keeps the fresh-eyes order (ASK-6021 changes it for deltas only).
 grep -q 'AFTER you have formed your own read' "$SEEN/call-$(calls).prompt" \
   || fail "the --full later round lost the read-earlier-findings-AFTER rule"

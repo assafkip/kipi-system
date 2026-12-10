@@ -34,15 +34,35 @@ later="$(awk '/^NOTIFY=/{on=1} on && /(^|[^A-Za-z_])TIMEOUT_SECONDS=/{print NR":
 check "no TIMEOUT_SECONDS assignment after the cap block" '[ -z "$later" ]'
 
 # --- 2. the prompt ---
-awk '/^PROMPT="You are a SENIOR STAFF/{on=1} on{print} on && /^END FINDINGS"$/{exit}' "$AGENT" > "$T/prompt.sh"
+awk '/^PROMPT="You are reviewing pull request/{on=1} on{print} on && /^END FINDINGS"$/{exit}' "$AGENT" > "$T/prompt.sh"
 check "the prompt block was found" '[ -s "$T/prompt.sh" ]'
 PROMPT="$(env -i PATH="$PATH" bash -c 'source "$1"; printf "%s" "$PROMPT"' _ "$T/prompt.sh")"
-check "prompt forbids running the whole suite" \
-  'printf "%s" "$PROMPT" | grep -qi "never run the whole test suite"'
+check "prompt keeps the whole suite out of the review" \
+  'printf "%s" "$PROMPT" | grep -qi "whole suite runs in" && printf "%s" "$PROMPT" | grep -qi "not here"'
 check "prompt limits a command to one run and says to read the saved output" \
-  'printf "%s" "$PROMPT" | grep -qi "at most once" && printf "%s" "$PROMPT" | grep -q "TMPDIR"'
+  'printf "%s" "$PROMPT" | grep -qi "run each command once" && printf "%s" "$PROMPT" | grep -q "TMPDIR"'
 check "prompt says a missing venv is not a reason to hunt for one" \
   'printf "%s" "$PROMPT" | grep -qi "no virtualenv"'
+
+# --- 3. the review bar (ASK-6627, rca-ask6627-prs-never-converge-2026-12-09.md) ---
+# 0 of 101 reviews returned zero findings while the prompt said "A bar this high
+# ALWAYS finds something". These pin the replacement contract.
+check "prompt says zero findings is a normal result and approves it" \
+  'printf "%s" "$PROMPT" | grep -qi "no findings is a normal, expected result"'
+check "prompt drops nits" 'printf "%s" "$PROMPT" | grep -q "Nits are not reported"'
+check "prompt drops issues that existed before the PR" \
+  'printf "%s" "$PROMPT" | grep -qi "existed before this PR"'
+check "prompt reports a repeated mistake once, as a pattern" \
+  'printf "%s" "$PROMPT" | grep -qi "report it once as a pattern"'
+check "prompt carries no booster words" \
+  '! printf "%s" "$PROMPT" | grep -qE "ALWAYS|MUST|CRITICAL|NEVER|IMPORTANT|bar this high|non-negotiable"'
+# The round and delta rules are spliced into the prompt; hold them to the same bar.
+RULES="$(awk '/^ROUND_RULE=""$/{on=1} on{print} /^# Said to the engine on every round/{exit}' "$AGENT")"
+check "the round and delta rule block was found" '[ -n "$RULES" ]'
+check "later rounds never reopen a closed finding" \
+  'printf "%s" "$RULES" | grep -qi "rejected with a reason, is closed"'
+check "round and delta rules carry no booster words" \
+  '! printf "%s" "$RULES" | grep -v "^ *#" | grep -qE "ALWAYS|MUST|CRITICAL|binding|non-negotiable"'
 
 find "$T" -mindepth 1 -delete 2>/dev/null; rmdir "$T" 2>/dev/null
 exit "$fail"
