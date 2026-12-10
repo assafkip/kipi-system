@@ -1782,8 +1782,8 @@ def plist_drift_findings(template_dir=None, launch_agents=None, render=None) -> 
     agents = Path(launch_agents) if launch_agents else LAUNCH_AGENTS
     if render is None:
         # THE TWO KNOBS ARE NOT INDEPENDENT. `_render_committed` shells
-        # install-plist.sh, which resolves its templates from ITS OWN directory
-        # and cannot be pointed at another one. So a caller who moves
+        # install-plist.sh, which resolves a label to a template inside ITS OWN repo
+        # (scripts/ and automation/) and cannot be pointed at another directory. So a caller who moves
         # `template_dir` without supplying a matching `render` would compare
         # files from one tree against renders from a different tree and read the
         # difference as drift. Refuse rather than compare (PR #196 round 1).
@@ -1794,7 +1794,14 @@ def plist_drift_findings(template_dir=None, launch_agents=None, render=None) -> 
         render = _render_committed
 
     out = []
-    for template in sorted(templates.glob("com.kipi.*.plist")):
+    # THE DEFAULT WALK IS GIT'S SET, NOT scripts/ ALONE (ASK-6627, PR #1046 review). A glob of
+    # PLIST_TEMPLATE_DIR never saw the templates under automation/, so a job committed there
+    # (com.kipi.spillover-linear-check) could drift from its install with nothing red: the same
+    # blind spot ASK-2277 closed for the never-installed detector below. An injected
+    # template_dir (the tests') keeps the glob, which is the dir it names.
+    candidates = (committed_plist_templates() if template_dir is None
+                  else sorted(templates.glob("com.kipi.*.plist")))
+    for template in candidates:
         label = template.stem
         live_path = agents / f"{label}.plist"
         # NOT INSTALLED IS NOT DRIFT, and it is not dark either. This comment used

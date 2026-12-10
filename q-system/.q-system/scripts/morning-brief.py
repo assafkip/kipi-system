@@ -67,10 +67,24 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import claude_failover  # noqa: E402  (ASK-6053: a limit on one login runs on the other)
-
 HERE = Path(__file__).resolve().parent
+
+
+def _load_failover():
+    """claude_failover.py by path (ASK-6053: a limit on one login runs on the other).
+
+    Never by editing the import path: this file keeps the consulting ledger a
+    subprocess, and test_the_brief_holds_no_ledger_import forbids that edit here. #963
+    added a path insert for this import, and main sat red on that test from 2026-11-30
+    because selective CI never picked it (ASK-6798)."""
+    spec = importlib.util.spec_from_file_location("claude_failover", HERE / "claude_failover.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault("claude_failover", mod)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+claude_failover = _load_failover()
 # scripts/ -> .q-system/ -> q-system/   (the folder-structure QROOT rule)
 QROOT = HERE.parent.parent / "q-system" if (HERE.parent.parent / "q-system").is_dir() \
     else HERE.parent.parent

@@ -466,6 +466,24 @@ fh.REPO_ROOT, fh.plist_drift_findings, fh.heal_plist_drift, fh.HEAL_APPLY = _sav
 check("without --apply the detector reports drift and reloads nothing; with it, it heals",
       (_dry, len(_heal_calls), _live), ([_drift], 1, []))
 
+# === THE DEFAULT WALK SEES automation/ TEMPLATES (ASK-6627, PR #1046 review) ===
+# A template that lives outside scripts/ was invisible to the drift compare. Point the git-set
+# helper at a template in a different directory and leave template_dir at its default.
+_auto = Path(tempfile.mkdtemp(prefix="ask6627-auto-", dir=WORK))
+_t = _auto / "com.kipi.ask6627-auto.plist"
+shutil.copy(RENDERED, _t)
+_agents = _auto / "LaunchAgents"
+_agents.mkdir()
+(_agents / "com.kipi.ask6627-auto.plist").write_bytes(plistlib.dumps(_mutated(KIPI_DISPATCH_DAILY_MAX="40")))
+_real = fh.committed_plist_templates
+fh.committed_plist_templates = lambda repo_root=None: [_t]
+try:
+    _auto_found = fh.plist_drift_findings(launch_agents=_agents, render=lambda path: path.read_text())
+finally:
+    fh.committed_plist_templates = _real
+check("a template outside scripts/ is compared by the default walk",
+      [f for f in _auto_found if "ask6627-auto" in str(f)] != [], True)
+
 # === REGISTRY WIRING =======================================================
 # A detector not in DETECTORS is a function nobody calls.
 _ids = [d["id"] for d in fh.DETECTORS]

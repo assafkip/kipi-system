@@ -97,6 +97,20 @@ EXIT_PARTIAL = 2
 EXIT_INFRA = 9
 
 HERE = pathlib.Path(__file__).resolve().parent
+# ASK-458: a registry row's board name has ONE derivation,
+# linear_registry.linear_project; a retyped copy agrees the day it is written
+# and then drifts (ASK-729, ASK-840). Loaded by explicit path beside this file,
+# at import, so a missing module fails loudly here and never inside a guarded
+# call (PR #1040 r1), and no sys.path entry can pick up another copy.
+def _load_linear_registry():
+    import importlib.util as _ilu
+    _spec = _ilu.spec_from_file_location("linear_registry", HERE / "linear_registry.py")
+    _mod = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_mod)
+    return _mod
+
+
+linear_registry = _load_linear_registry()
 BLOCK_LABEL = "blocked:capability"
 
 # The marker linear-worker.sh writes into the park comment. Non-greedy so a
@@ -205,7 +219,7 @@ def dispatch_projects() -> list:
     try:
         with open(os.path.join(home, "instance-registry.json"), encoding="utf-8") as fh:
             reg = json.load(fh)
-        out.append((reg.get("skeleton") or {}).get("linear_project") or "")
+        out.append(linear_registry.linear_project(reg.get("skeleton") or {}))
         rows += reg.get("instances") or []
     except (OSError, ValueError):
         pass
@@ -214,7 +228,7 @@ def dispatch_projects() -> list:
             rows += json.load(fh).get("instances") or []
     except (OSError, ValueError):
         pass
-    out += [r.get("linear_project") or r.get("name") or "" for r in rows
+    out += [linear_registry.linear_project(r) for r in rows
             if (r.get("dispatch") or {}).get("enabled") is True]
     seen = []
     for p in out:
