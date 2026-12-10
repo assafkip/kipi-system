@@ -136,6 +136,15 @@ SYNC = cmd("CAP_LADDER_SYNC", [sys.executable, str(HERE / "linear-sync.py")])
 FABLE = cmd("CAP_LADDER_FABLE", [sys.executable, str(HERE / "fable-escalate.py")])
 DRAFTER = cmd("CAP_LADDER_DRAFTER", [sys.executable, str(HERE / "linear-dor-drafter.py")])
 REVIEWER = cmd("CAP_LADDER_REVIEWER", ["bash", str(HERE / "pr-review-agent.sh")])
+# THE ONE ARMER (ASK-6802). automerge_arm in pr-verdict-lib.sh is what converge.sh,
+# linear-worker.sh and rearm-degraded-approvals.sh call; it runs spec-merge-gate.py
+# first (ASK-4947), so an inline `gh pr merge --auto` here would skip that gate.
+# Prints "<state>|<new>|<err>". Args: <pr> <checkout dir> <errlog>.
+ARMER = cmd("CAP_LADDER_ARM", [
+    "bash", "-c",
+    'source "$0" && automerge_arm "$1" "$2" "$3"; '
+    'printf "%s|%s|%s\\n" "$AUTOMERGE_ARM_STATE" "$AUTOMERGE_ARM_NEW" "$AUTOMERGE_ARM_ERR"',
+    str(HERE / "pr-verdict-lib.sh")])
 PS = cmd("CAP_LADDER_PS", ["ps", "-Ao", "pid=,args="])
 
 # Every path this script writes, every outside writer it calls, and the live
@@ -1476,8 +1485,42 @@ def delta_review(issue: str, sigs: list, pr: dict, slug: str, row: dict, state: 
     if rc != 0:
         report.append({"issue": issue, "rung": row.get("rung", 0), "decision": "DELTA", "red": True,
                        "note": f"delta review exited {rc}; log {log}"})
+    armed = ""
+    if rc == 0:
+        armed = arm_if_approved(issue, pr, slug, path, log, row["delta_reviewed"][key], report)
+        write_state(state)
     return (f"{issue}: PR #{pr['number']} approved at the cap, then moved; one delta review ran "
-            f"(rc {rc}, log {log}); the rung count is unchanged")
+            f"(rc {rc}, log {log}){armed}; the rung count is unchanged")
+
+
+def arm_if_approved(issue: str, pr: dict, slug: str, path: str, log: Path, rec: dict, report: list) -> str:
+    """Arm auto-merge when the delta review approved the CURRENT head (ASK-6802).
+
+    The scar: consulting #822 and #823 sat CLEAN and approved from 2026-12-08 23:28Z
+    to 2026-12-10, because this rung posted kipi/reviewer-approved and stopped.
+    pr-owner.py, the armer of last resort, skips PRs under 48h, and #823 went
+    CONFLICTING when #822 landed: a second move and a new cap. The verdict record
+    is read back, not the reviewer's rc: pr-review-agent.sh exits 0 on REQUEST
+    CHANGES too, and an approval of an older head must not arm the new one.
+    """
+    got = review_record(REVIEWS, slug, pr["number"])
+    head = pr.get("headRefOid", "")
+    if got.get("verdict") not in APPROVES or not head or got.get("head_sha") != head:
+        rec["arm"] = "not approved on this head"
+        return "; not approved on the current head, so not armed"
+    if os.environ.get("CAP_LADDER_GH") and not os.environ.get("CAP_LADDER_ARM"):
+        # A world with a fake gh and the real armer would arm a real PR from a test.
+        rec["arm"] = "refused: CAP_LADDER_ARM not redirected"
+        return "; REFUSED to arm: CAP_LADDER_GH is redirected but CAP_LADDER_ARM is not"
+    rc, out = run(ARMER + [str(pr["number"]), path, str(log)], timeout=180)
+    fields = ((out.splitlines() or [""])[-1].split("|", 2) + ["", ""])[:3]
+    state, err = fields[0], fields[2]
+    rec["arm"] = state or f"armer exited {rc}"
+    if state == "armed":
+        return "; approved on the current head, auto-merge armed"
+    report.append({"issue": issue, "rung": 0, "decision": "ARM", "red": True,
+                   "note": f"PR #{pr['number']} approved but not armed: {rec['arm']} {err}".strip()})
+    return f"; approved but NOT armed ({rec['arm']}{': ' + err if err else ''})"
 
 
 def review_successor(issue: str, slug: str, new_pr: str, tgts: list, report: list, r: int) -> str:
