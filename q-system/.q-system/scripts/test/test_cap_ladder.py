@@ -34,6 +34,14 @@ SCRIPTS = Path(os.environ.get("CAP_LADDER_TEST_ROOT") or Path(__file__).resolve(
 LADDER = SCRIPTS / "cap-ladder.py"
 LEDGER = SCRIPTS / "attempts-ledger.py"
 STEP0_GROUND = SCRIPTS.parent.parent.parent / "plugins/kipi-core/skills/improve/scripts/improve_ground.py"
+
+
+def write_ladder_copy(path: Path, text: str) -> None:
+    # cap-ladder.py loads linear_registry.py from beside itself at import (ASK-458).
+    # A mutant written alone into a temp dir died on that import, so every
+    # mutant read red for the wrong reason and CI failed on #1040.
+    path.write_text(text)
+    shutil.copy(SCRIPTS / "linear_registry.py", path.parent / "linear_registry.py")
 FAILS: list = []
 
 
@@ -1088,7 +1096,7 @@ def case_lane_marker() -> None:
         mut = Path(td) / "cap-ladder.py"
         src = LADDER.read_text()
         anchor = "return _sync().lane_marker(issue, now=now())"
-        mut.write_text(src.replace(anchor, 'return "lane marker file" if (Path(os.environ["KIPI_LANES_DIR"]) '
+        write_ladder_copy(mut, src.replace(anchor, 'return "lane marker file" if (Path(os.environ["KIPI_LANES_DIR"]) '
                                            '/ (issue + ".json")).exists() else ""', 1))
         check("lane mutant: the file-exists copy really differs from the ladder", anchor in src and mut.read_text() != src)
         check("lane mutant: a ladder that ignores the marker's until turns the expired case red",
@@ -1227,7 +1235,7 @@ def case_retry_stamp() -> None:
         with tempfile.TemporaryDirectory() as td:
             d = Path(td) / "q-system/.q-system/scripts"
             d.mkdir(parents=True)
-            (d / "cap-ladder.py").write_text(text)
+            write_ladder_copy(d / "cap-ladder.py", text)
             for f in ("attempts-ledger.py", "linear-sync.py", "ticket_step0.py"):
                 shutil.copy(SCRIPTS / f, d / f)
             (Path(td) / "plugins").symlink_to(SCRIPTS.parent.parent.parent / "plugins")
@@ -1248,7 +1256,7 @@ def case_mutant() -> None:
     with tempfile.TemporaryDirectory() as td:
         mut = Path(td) / "cap-ladder.py"
         src = LADDER.read_text()
-        mut.write_text(src.replace('(["clear-capout", issue], ', '(', 1))
+        write_ladder_copy(mut, src.replace('(["clear-capout", issue], ', '(', 1))
         check("mutant: the copy really differs from the ladder", mut.read_text() != src)
         shutil.copy(LEDGER, Path(td) / "attempts-ledger.py")
         shutil.copy(SCRIPTS / "linear-sync.py", Path(td) / "linear-sync.py")   # the lane rule, ASK-4395
@@ -1257,7 +1265,7 @@ def case_mutant() -> None:
         mut = Path(td) / "cap-ladder.py"
         src = LADDER.read_text()
         anchor = '        return "(d) the worker\'s model config changed"\n    return ""'
-        mut.write_text(src.replace(anchor, anchor[:-len('return ""')] + 'return "(t) seven days passed"', 1))
+        write_ladder_copy(mut, src.replace(anchor, anchor[:-len('return ""')] + 'return "(t) seven days passed"', 1))
         check("mutant 2: the time-based copy really differs", mut.read_text() != src)
         check("mutant 2: a ladder that re-enters by age turns the no-timed-retry case red",
               held_stays_quiet(LADDER) is True and held_stays_quiet(mut) is False)
