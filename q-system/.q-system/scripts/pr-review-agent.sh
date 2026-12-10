@@ -222,6 +222,7 @@ review_lean_args "$SCRIPT_DIR"
 # gates every PR in the repo.
 PR=""; ISSUE=""; POST=0; ENGINE="${KIPI_REVIEW_ENGINE:-claude}"; TARGET_REPO_ARG=""
 REVIEW_BASE_ARG=""; DELTA=1; FULL=0; BASE_FLAG=0
+REPLAY=0; REPLAY_HEAD=""; REPLAY_ROUND=""; REPLAY_OUT=""; REPLAY_BEFORE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --issue)  shift; ISSUE="${1:-}" ;;
@@ -243,6 +244,15 @@ while [ $# -gt 0 ]; do
     # reviewed and got the verdict and the commit status.
     --repo)   shift; TARGET_REPO_ARG="${1:-}" ;;
     --post)   POST=1 ;;
+    # REPLAY (ASK-6627 job 1): re-run the reviewer on a FROZEN past commit to
+    # compare two prompts. Writes only --replay-out and <out>.json. No status, no
+    # comment, no verdict record, no round-counted file, no cap, no spillover.
+    --replay)        shift; REPLAY=1; REPLAY_HEAD="${1:-}" ;;
+    --replay-round)  shift; REPLAY_ROUND="${1:-}" ;;
+    --replay-out)    shift; REPLAY_OUT="${1:-}" ;;
+    # Earlier rounds shown to the reviewer are only the review files named before
+    # this stamp (YYYYmmdd-HHMMSS), so a replay never sees a later round.
+    --replay-before) shift; REPLAY_BEFORE="${1:-}" ;;
     -*) echo "unknown arg: $1" >&2; exit 1 ;;
     *) PR="$1" ;;
   esac
@@ -277,6 +287,17 @@ done
 # approve-vs-rework. Telling a reader no gate moved is the same silent-dry-run
 # defect aimed at the reader who did read the label, and worse, because they
 # trusted it. So the note names both halves: what was withheld, and what landed.
+if [ "$REPLAY" = "1" ]; then
+  [ "$POST" = "0" ] || { echo "--replay never posts: drop --post" >&2; exit 1; }
+  printf '%s' "$REPLAY_HEAD" | grep -qE '^[0-9a-f]{40}$' || { echo "--replay needs a full 40-hex commit sha" >&2; exit 1; }
+  case "$REPLAY_ROUND" in ''|*[!0-9]*|0) echo "--replay needs --replay-round <n>, n >= 1" >&2; exit 1 ;; esac
+  [ -n "$REPLAY_OUT" ] || { echo "--replay needs --replay-out <file>" >&2; exit 1; }
+  # A replay reviews with the claude engine only: the codex path writes the shared
+  # degraded state and can notify.
+  ENGINE=claude
+  # No --base means the whole PR at that commit, never a base read from the live record.
+  [ "$BASE_FLAG" = "1" ] || { FULL=1; DELTA=0; }
+fi
 DRY_NOTE=""
 [ "$POST" = "1" ] || DRY_NOTE=" (DRY RUN -- nothing posted to GitHub or Linear; the verdict record WAS written and the loop still gates on it; re-run with --post)"
 
@@ -383,6 +404,8 @@ TS() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 # round counter reads these files back with review_md_name_glob, and the last
 # time this line spelled the shape itself the two drifted for good (ASK-1957).
 REVIEW="$(review_md_path "$ENGINE_DIR" "$REVIEW_SLUG" "$PR" "$(date +%Y%m%d-%H%M%S)")"
+# A replay writes outside the round-counted directory, so it never spends a round.
+if [ "$REPLAY" = "1" ]; then mkdir -p "$(dirname "$REPLAY_OUT")"; REVIEW="$REPLAY_OUT"; fi
 # A RUN THAT WRITES NO VERDICT IS NOT A ROUND (ASK-5847). review_round counts
 # every .md beside this one, and every exit below that leaves no verdict record
 # (exit 9 for a runner refusal, a failed engine) used to leave its partial .md
@@ -462,6 +485,9 @@ if [ -n "${KIPI_REVIEW_EXPECT_HEAD:-}" ] && [ "$HEAD_SHA" != "$KIPI_REVIEW_EXPEC
   echo "  The checkout holds the caller's head, not this one. No review was dispatched and NO status was posted." >&2
   exit 1
 fi
+# A replay reviews the frozen commit, never the live head (set after the two head
+# checks above, which compare live reads with each other).
+[ "$REPLAY" = "1" ] && HEAD_SHA="$REPLAY_HEAD"
 [ -n "$ISSUE" ] || ISSUE="$(printf '%s' "$PR_TITLE" | grep -oE 'ASK-[0-9]+' | head -1)"
 # >>> critical-ticket routing (TestTheReviewerProducesTheFlags extracts and runs this block)
 # A focus-gate critical ticket bills the plan (founder 2026-11-24: "for the critical jobs we
@@ -515,6 +541,7 @@ echo "  head sha under review: ${HEAD_SHA:-unknown}"
 # the real ladder. KIPI_CAP_LADDER_KICK overrides the command (a test points it
 # at a stub). Best effort: a failed kick leaves the 2h run to take the cap.
 kick_cap_ladder() {
+  [ "$REPLAY" = "1" ] && return 0   # a replay moves nothing
   local acct_home
   acct_home="$(python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)' 2>/dev/null)"
   if [ -n "${KIPI_CAP_LADDER_KICK:-}" ]; then
@@ -531,6 +558,7 @@ kick_cap_ladder() {
 }
 
 post_reviewer_status() {
+  [ "$REPLAY" = "1" ] && return 0   # a replay never writes the gate
   local sha="$1" verdict="$2" target="$3"
   # The context is the ENGINE's slot: kipi/reviewer-approved for claude,
   # kipi/codex-approved for the independent second opinion. Two contexts, one
@@ -616,7 +644,9 @@ done
 # names it as new_pr), because that PR is the ladder doing the routing.
 # Version-only and merge-only rounds are not reopens: they take the re-attest path.
 REOPEN_OF=""
-if [ "$PRIOR_ROUNDS" -lt "$MAX_ROUNDS" ]; then
+# A replay states its own round and skips the cap and the reopen check.
+[ "$REPLAY" = "1" ] && PRIOR_ROUNDS=$((REPLAY_ROUND - 1))
+if [ "$REPLAY" != "1" ] && [ "$PRIOR_ROUNDS" -lt "$MAX_ROUNDS" ]; then
   _meta="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json headRefName,state,title -q '.headRefName + "\t" + .state + "\t" + .title' 2>/dev/null || true)"
   _head="${_meta%%$'\t'*}"
   _mrest="${_meta#*$'\t'}"; _mtitle="${_mrest#*$'\t'}"
@@ -667,7 +697,7 @@ fi
 # exists for. The record is NOT rewritten, so the next real review's delta still starts at
 # the head a model read. --full, --base and a reopen never carry: each asks for a read.
 CARRY_FROM=""
-if [ "$FULL" = "0" ] && [ -z "$REVIEW_BASE_ARG" ] && [ -z "$REOPEN_OF" ] && [ -n "$HEAD_SHA" ]; then
+if [ "$REPLAY" != "1" ] && [ "$FULL" = "0" ] && [ -z "$REVIEW_BASE_ARG" ] && [ -z "$REOPEN_OF" ] && [ -n "$HEAD_SHA" ]; then
   _cr_rec="$(verdict_record_path "$VERDICT_DIR" "$REVIEW_SLUG" "$PR")"
   _cr_fields="$(python3 -c 'import json,sys
 try:
@@ -706,7 +736,7 @@ except Exception: print("0")' "$_cr_rec" 2>/dev/null || echo 0)"
     echo "  approval not carried from ${_cr_head:0:12} to ${HEAD_SHA:0:12}: ${_cr_why#no: }"
   fi
 fi
-if [ "$PRIOR_ROUNDS" -ge "$MAX_ROUNDS" ] || [ -n "$REOPEN_OF" ]; then
+if [ "$REPLAY" != "1" ] && { [ "$PRIOR_ROUNDS" -ge "$MAX_ROUNDS" ] || [ -n "$REOPEN_OF" ]; }; then
   CAP_MSG="review cap reached ($MAX_ROUNDS); cap-ladder.py takes this PR (woken when the cap is first hit, else its 2h run)"
   CAP_NOTE="$CAP_MSG"
   [ -z "$REOPEN_OF" ] || CAP_MSG="PR #$PR reopens capped #$REOPEN_OF; use cap-ladder.py. Override: delete $(basename "$_m")"
@@ -1283,6 +1313,7 @@ fi
 # none of the repo-keyed files written since ASK-738, and reports round 1 on
 # every run -- which is how ROUND_RULE below sat unarmed (ASK-1957).
 ROUND="$(review_round "$ENGINE_DIR" "$PR" "$REVIEW_SLUG")"
+[ "$REPLAY" = "1" ] && ROUND="$REPLAY_ROUND"
 echo "  round: $ROUND (engine: $ENGINE)"
 
 # DELTA ROUNDS (ASK-3884, sp-ff374488). Founder rule 11, 2026-11-06: "option 1.
@@ -1500,12 +1531,16 @@ fetch_pr_diff() {
     return
   fi
   local _gout="$PR_CONTEXT_DIR/gh-diff.out" _gerr="$PR_CONTEXT_DIR/gh-diff.err" _rc=0
+  # A replay's whole read is the frozen commit against its merge base, built
+  # locally: gh only serves the live head's diff.
+  if [ "$REPLAY" != "1" ]; then
   gh pr diff "$PR" $KIPI_GH_REPO_ARGS >"$_gout" 2>"$_gerr" || _rc=$?
   if [ "$_rc" = 0 ]; then filter_case_blocks < "$_gout"; log_excluded_case_paths; return 0; fi
   cat "$_gerr" >&2
   # Both phrases, so a different 406 stays exit 9. "of files" and "of lines" are the
   # same size refusal; a 2872-file PR may get either (PR #1021 review round 1, minor).
   if ! grep -q "406" "$_gerr" || ! grep -qi "exceeded the maximum number of" "$_gerr"; then return "$_rc"; fi
+  fi
   local _bn _br _mb
   _bn="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null || true)"
   [ -n "$_bn" ] || { echo "  local diff: PR #$PR has no readable base branch name" >&2; return "$_rc"; }
@@ -1580,6 +1615,8 @@ fi
 # class unknown, which the table routes to Opus.
 if [ "$LOCAL_DIFF_MODE" = 1 ]; then
   cp "$PR_CONTEXT_DIR/pr.files.local" "$PR_CONTEXT_DIR/pr.files"   # gh refuses --name-only too
+elif [ "$REPLAY" = "1" ]; then
+  local_pr_diff "$REVIEW_BASE" "$HEAD_SHA" --name-only > "$PR_CONTEXT_DIR/pr.files" 2>>"$PR_CONTEXT_DIR/err" || : > "$PR_CONTEXT_DIR/pr.files"
 else
   gh pr diff "$PR" $KIPI_GH_REPO_ARGS --name-only > "$PR_CONTEXT_DIR/pr.files" 2>>"$PR_CONTEXT_DIR/err" || : > "$PR_CONTEXT_DIR/pr.files"
 fi
@@ -1599,7 +1636,7 @@ _ROUTED="$(python3 "$SCRIPT_DIR/model_route.py" pick --job review --files-from "
 # counter both key on those). --post re-posts through post_reviewer_status, the
 # one writer of the gate, with the record's own provenance, as the cap block's
 # ASK-5605 reuse does.
-if [ -n "$SAME_HEAD_REC" ]; then
+if [ -n "$SAME_HEAD_REC" ] && [ "$REPLAY" != "1" ]; then
   _want_model="$CLAUDE_MODEL"; [ "$ENGINE" = "claude" ] || _want_model="$CODEX_MODEL"
   _same_fields="$(python3 -c 'import json,sys
 try:
@@ -1633,7 +1670,11 @@ except Exception: print("0")' "$SAME_HEAD_REC" 2>/dev/null || echo 0)"
   echo "  delta: nothing new since the last reviewed sha ${HEAD_SHA:0:12}, but the record is not reused ($_same_why); reading the whole PR."
 fi
 if [ "$ROUND" -gt 1 ]; then
+  if [ "$REPLAY" = "1" ]; then
+    : > "$PR_CONTEXT_DIR/comments.txt"   # live comments hold later rounds
+  else
   gh pr view "$PR" $KIPI_GH_REPO_ARGS --comments > "$PR_CONTEXT_DIR/comments.txt" 2>/dev/null || true
+  fi
   # A PUBLIC PR CARRIES ONLY COUNTS (ASK-2893, the post block below), so the
   # earlier rounds' findings are not in its comments any more. Without this the
   # round rule below points the reviewer at a file with no findings in it, and
@@ -1642,10 +1683,14 @@ if [ "$ROUND" -gt 1 ]; then
   # The header goes down only over at least one usable round (PR #557 round 1,
   # minor): a header with nothing under it says earlier findings exist and then
   # shows none.
-  if [ "$(repo_visibility "$REVIEW_SLUG")" != "PRIVATE" ]; then
+  if [ "$REPLAY" = "1" ] || [ "$(repo_visibility "$REVIEW_SLUG")" != "PRIVATE" ]; then
     _EARLIER=""
     for _f in $(review_md_glob "$ENGINE_DIR" "$REVIEW_SLUG" "$PR"); do
       [ -f "$_f" ] && review_is_usable "$_f" || continue
+      if [ "$REPLAY" = "1" ]; then
+        _stamp="$(basename "$_f" .md)"; _stamp="${_stamp##*-pr-$PR-}"
+        [ -n "$REPLAY_BEFORE" ] && [[ "$_stamp" < "$REPLAY_BEFORE" ]] || continue
+      fi
       _EARLIER="$_EARLIER
 $(basename "$_f")
 $(findings_block "$_f")
@@ -1692,6 +1737,7 @@ DELTA_RULE=""
 PR_DIFF_LABEL="(gh ${GH_R_PROMPT}pr diff $PR)"
 if [ "$LOCAL_DIFF_MODE" = 1 ]; then
   PR_DIFF_LABEL="(built locally, git diff merge-base..${HEAD_SHA:0:12}: GitHub refused the diff, over 300 files)"
+  [ "$REPLAY" = "1" ] && PR_DIFF_LABEL="(git diff merge-base..${HEAD_SHA:0:12}: the whole PR at that commit)"
 fi
 if [ -n "$REVIEW_BASE" ]; then
   PR_DIFF_LABEL="(git diff ${REVIEW_BASE:0:12} ${HEAD_SHA:0:12}: ONLY the commits since the last reviewed round)"
@@ -2534,6 +2580,25 @@ if review_is_usable "$REVIEW"; then REVIEW_USABLE=1; else REVIEW_USABLE=0; fi
 # script where a wrong edit posts an unearned green, so the provenance fix is not
 # allowed to touch it. $DEGRADED is set at exactly one place (the outage branch),
 # so deriving from it cannot disagree with what actually ran.
+# REPLAY ENDS HERE: one result record beside the review, nothing else written.
+if [ "$REPLAY" = "1" ]; then
+  python3 - "$REVIEW" "$REPLAY_OUT.json" "$PR" "$HEAD_SHA" "${REVIEW_BASE:-}" "$ROUND" "${VERDICT:-}" "$CLAUDE_MODEL" <<'PYREPLAY'
+import json, re, sys
+review, out, pr, head, base, rnd, verdict, model = sys.argv[1:9]
+text = open(review, encoding="utf-8", errors="replace").read()
+m = re.search(r"^FINDINGS:\s*$(.*?)^END FINDINGS\s*$", text, re.M | re.S)
+rows = [l.strip() for l in (m.group(1) if m else "").splitlines() if l.strip() and "|" in l]
+counts = {}
+for r in rows:
+    sev = r.split("|", 1)[0].strip().lower()
+    counts[sev] = counts.get(sev, 0) + 1
+json.dump({"pr": int(pr), "head_sha": head, "review_base": base or None, "round": int(rnd),
+           "verdict": verdict or None, "model": model, "counts": counts, "findings": rows,
+           "findings_block_found": bool(m)}, open(out, "w"), indent=2)
+PYREPLAY
+  echo "  replay: wrote $REVIEW and $REPLAY_OUT.json; no status, no record, no round spent"
+  exit 0
+fi
 REVIEWED_BY="$CODEX_MODEL"
 [ "$ENGINE" = "claude" ] && REVIEWED_BY="$CLAUDE_MODEL"
 [ "$DEGRADED" = "1" ] && REVIEWED_BY="$CLAUDE_MODEL"
