@@ -582,8 +582,15 @@ def main(argv: list | None = None) -> int:
     for target in args.targets:
         root = _repo_root_of(target)
         name = root.name
+        is_primary = target == args.targets[0]
+        # A primary checkout with no ledger file is the sp-32d50642 shape (a detached
+        # kipi-scheduled tree): is_dir() alone passed it and the check printed open=0.
+        if is_primary and root.is_dir() and not (root / ".prd-os" / "spillover.jsonl").is_file():
+            print(f"spillover-linear-check {name}: no primary ledger at {root}", file=sys.stderr)
+            failed_read = True
+            continue
         if not root.is_dir():
-            if target == args.targets[0]:
+            if is_primary:
                 # The first root is this job's own ledger (PR #1046 review): absent, the daily
                 # check would report healthy forever on a layout it cannot read. Siblings stay optional.
                 print(f"spillover-linear-check {name}: no primary ledger at {root}", file=sys.stderr)

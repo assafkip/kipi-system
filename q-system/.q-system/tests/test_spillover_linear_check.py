@@ -600,9 +600,22 @@ def test_a_missing_primary_ledger_fails_and_a_missing_sibling_is_skipped(repo, t
     res = subprocess.run([sys.executable, str(CHECK), str(gone), str(repo)],
                          capture_output=True, text=True, env=env, timeout=120)
     assert res.returncode == 1 and "primary ledger" in res.stderr
+    _seed(repo, [])  # a real primary has its ledger file (round 5: no file now fails)
     ok = subprocess.run([sys.executable, str(CHECK), str(repo), str(gone)],
                         capture_output=True, text=True, env=env, timeout=120)
     assert ok.returncode == 0 and "skipped" in ok.stdout
+
+
+def test_a_primary_checkout_without_a_ledger_file_fails(repo, tmp_path):
+    """PR #1046 review round 5: the guard keyed on is_dir(), so a checkout that exists but
+    holds no .prd-os/spillover.jsonl (the sp-32d50642 shape) printed open=0 and exited 0."""
+    capture = tmp_path / "capture.txt"
+    env = dict(os.environ, KIPI_ALERT_CAPTURE=str(capture))
+    bare = tmp_path / "checkout-without-ledger"
+    bare.mkdir()
+    res = subprocess.run([sys.executable, str(CHECK), str(bare), str(repo)],
+                         capture_output=True, text=True, env=env, timeout=120)
+    assert res.returncode == 1 and "primary ledger" in res.stderr, (res.returncode, res.stderr)
 
 
 def test_the_job_template_names_the_primary_ledger_first():
