@@ -172,11 +172,11 @@ def case_production_armer() -> None:
     with tempfile.TemporaryDirectory() as td:
         out, merges = run_real_armer(td, "https://github.com/x/fork/pull/10 " + "a" * 40)
         T.check("real armer: a checkout that reads another repo is never armed",
-                out.startswith("unarmed|0|") and not merges, (out, merges))
+                out.startswith("unknown|0|") and not merges, (out, merges))
     with tempfile.TemporaryDirectory() as td:
         out, merges = run_real_armer(td, "https://github.com/o/r/pull/10 " + "b" * 40)
         T.check("real armer: a head other than the approved one is never armed",
-                out.startswith("unarmed|0|") and not merges, (out, merges))
+                out.startswith("unknown|0|") and not merges, (out, merges))
 
 
 def main() -> int:

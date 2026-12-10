@@ -150,7 +150,7 @@ seen="$(cd "$dir" && gh pr view "$pr" --json url,headRefOid -q '.url+" "+.headRe
   printf 'unknown|0|the pre-arm read from %s failed\n' "$dir"; exit 0; }
 case "$seen" in
   */"$slug"/pull/"$pr"" $head") ;;
-  *) printf 'unarmed|0|%s reads PR #%s as %s, not %s at %s\n' "$dir" "$pr" "$seen" "$slug" "${head:0:8}"; exit 0 ;;
+  *) printf 'unknown|0|%s reads PR #%s as %s, not %s at %s\n' "$dir" "$pr" "$seen" "$slug" "${head:0:8}"; exit 0 ;;
 esac
 source "$lib" && automerge_arm "$pr" "$dir" "$log"
 printf '%s|%s|%s\n' "$AUTOMERGE_ARM_STATE" "$AUTOMERGE_ARM_NEW" "$AUTOMERGE_ARM_ERR"
