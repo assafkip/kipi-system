@@ -4,8 +4,8 @@
 **Purpose:** track how the work (kipi-system core + every instance) responds to,
 alleviates, or differs from the concerns in Stanford HAI's *AI Index Report 2026*
 (425 pages, hai.stanford.edu/assets/files/ai_index_report_2026.pdf).
-**Extraction:** corpus built via `q-system/.q-system/scripts/pdf-extract.py`
-(per-chapter markdown + `figures.jsonl`), so we can re-mine any chapter cheaply.
+**Extraction:** corpus was built once with a since-retired ad hoc extractor (ASK-6627)
+(per-chapter markdown + `figures.jsonl`); to re-mine, re-extract the PDF with the `miyo-parse` skill.
 
 ---
 

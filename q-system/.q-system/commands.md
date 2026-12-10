@@ -1170,3 +1170,15 @@ Fix the issue and re-run /q-morning.
 - Log audit to `memory/monthly/decision-audit-YYYY-MM.md`
 
 All existing rules in decisions.md are retroactively tagged `[USER-DIRECTED]` since they came from founder directives.
+
+### By-hand and out-of-tree tools (the wiring record for scripts with no hook)
+
+> Why this list exists: the capability gate counts a script as wired when any wiring surface (a hook or settings entry, plist, lefthook step, workflow, script, or doc under `q-system/.q-system/`, `.claude/` or `plugins/`) names it. A script that only a person or an `automation/` job runs has no hook, so its line here is its record. This is the gate's own definition of wired, the same for every doc; nothing here is checked beyond that name match. (ASK-6627)
+
+| Script | Who runs it | Command |
+|--------|-------------|---------|
+| `granola-voice-synthesize.py` | `automation/voice_refresh.py` `refresh()` step, run by hand (the voice-refresh plist only runs `--stale-check`, which never reaches it) | `python3 q-system/.q-system/scripts/granola-voice-synthesize.py <corpus_dir>` |
+| `founder-judge-calibration.py` | by hand, when a calibration question is asked | `python3 q-system/.q-system/scripts/founder-judge-calibration.py --help` |
+| `run_type_baseline.py` | by hand, before and after each part under ASK-6014 | `python3 q-system/.q-system/scripts/run_type_baseline.py --table` |
+| `instance-fact-inventory.py` | by hand, in the skeleton data-containment flow (tests in `q-system/.q-system/tests/separation/`) | `python3 q-system/.q-system/scripts/instance-fact-inventory.py --help` |
+| `verify-containment-export.py` | by hand, in the skeleton data-containment flow (tests in `q-system/.q-system/tests/separation/`) | `python3 q-system/.q-system/scripts/verify-containment-export.py --help` |
