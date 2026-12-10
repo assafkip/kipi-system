@@ -90,7 +90,7 @@ def test_the_q_system_tests_step_files_one_finding_per_failing_file():
     assert [f["key"] for f in F.findings_for(QTESTS, "Traceback: no summary")] == ["step failed"]
 
 
-def test_a_q_system_tests_probe_runs_only_the_failing_file():
+def test_a_q_system_tests_probe_runs_only_the_failing_file(tmp_path):
     class P(F.Prober):
         def __init__(self, rc):
             self.calls, self.rc = [], rc
@@ -99,13 +99,25 @@ def test_a_q_system_tests_probe_runs_only_the_failing_file():
             self.calls.append(argv)
             return self.rc, ""
 
+        def tree(self, sha):
+            return tmp_path / sha
+
     path = "q-system/.q-system/tests/test_morning_brief_mail.py"
     find = {"step": QTESTS, "kind": "test-failed", "path": path, "key": f"test-failed: {path}"}
     p = P(1)
     assert p.red(find, "c1") is True and p.calls == [["pytest", path, "-q"]]
     assert P(4).red(find, "c0") is False, "a file that did not exist yet is green at that commit"
+    (tmp_path / "c2" / path).parent.mkdir(parents=True)
+    (tmp_path / "c2" / path).write_text("")
+    with pytest.raises(F.ProbeError):
+        P(4).red(find, "c2")      # r2 minor 3: rc 4 with the file present is a conftest error, not green
     with pytest.raises(F.ProbeError):
         P(3).red(find, "c0")
+    nofile = dict(find, path=None, kind="step", key="step failed")
+    p = P(0)
+    with pytest.raises(F.ProbeError):
+        p.red(nofile, "c0")       # r2 minor 1: no file named, no whole-directory probe
+    assert p.calls == []
 
 
 # ---------------------------------------------------------------- bisect

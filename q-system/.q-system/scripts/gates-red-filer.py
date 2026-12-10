@@ -247,13 +247,20 @@ class Prober:
                 if kind in TEST_KINDS and k2 in TEST_KINDS and p2 == finding["path"]:
                     return True
             return False
-        if step in PYTEST_FILE_STEPS and finding["path"]:
+        if step in PYTEST_FILE_STEPS:
+            # No FAILED line names a file (a broken conftest, a crash): filed at
+            # head, unbisected, never a 790s whole-directory probe (PR #1088 r2, minor 1).
+            if not finding["path"]:
+                raise ProbeError("pytest named no failing file, so there is nothing per-file to probe")
             rc, out = self.run(sha, ["pytest", finding["path"], "-q"], STEP_PROBES[step][1])
-            # pytest: 1 failed, 2 collection error = red; 0 passed, 4 no such file,
-            # 5 nothing collected = green (the file did not exist or hold a test yet).
+            # pytest: 1 failed, 2 collection error = red; 0 passed, 5 nothing
+            # collected = green. 4 is green ONLY when the file is absent at this
+            # commit: a conftest ImportError is also 4 (PR #1088 r2, minor 3).
             if rc in (1, 2):
                 return True
-            if rc in (0, 4, 5):
+            if rc in (0, 5):
+                return False
+            if rc == 4 and not (self.tree(sha) / finding["path"]).exists():
                 return False
             raise ProbeError(f"pytest exited {rc} at {sha[:7]}: {out.strip()[-200:]}")
         if step in STEP_PROBES:
