@@ -680,8 +680,9 @@ except Exception: print("0")' "$_cr_rec" 2>/dev/null || echo 0)"
     _cr_base_name="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null || true)"
     _cr_base_ref=""
     # FRESH REFS FIRST (PR #1082 review, major 1 and minor 4): a stale origin/<base> hides an
-    # update-branch merge, and an unfetched head reads as a rebase. The same fetch the diff
-    # path makes; a failed one is said, and the paths check then refuses on what is missing.
+    # update-branch merge, and an unfetched head reads as a rebase. It honours the same
+    # no-fetch switch as the diff path's base fetch; a failed fetch is said, and the paths
+    # check then refuses on whatever is missing.
     if [ -n "$_cr_base_name" ] && [ "${KIPI_REVIEW_LOCAL_DIFF_NO_FETCH:-0}" != 1 ]; then
       git -C "$REVIEW_REPO" fetch -q origin "$_cr_base_name" "refs/pull/$PR/head" 2>/dev/null \
         || echo "  WARN: carry: could not refresh origin/$_cr_base_name and PR #$PR's head; deciding on the refs on disk" >&2

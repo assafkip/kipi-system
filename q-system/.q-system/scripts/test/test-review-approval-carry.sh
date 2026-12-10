@@ -23,6 +23,8 @@ else
   cp "$SCRIPT_DIR/../pr-verdict-lib.sh" "$W/lib.sh"
 fi
 cp "$SCRIPT_DIR/../repo-slug-lib.sh" "$W/repo-slug-lib.sh"
+# The derived gate-file list reads the agent beside the lib, so mirror the real layout.
+cp "$SCRIPT_DIR/../pr-review-agent.sh" "$W/pr-review-agent.sh"
 if [ "${KIPI_TEST_MUTANT:-}" = "anypush" ]; then
   python3 - "$W/lib.sh" <<'PY'
 import sys
@@ -69,7 +71,8 @@ echo "  ok: a push outside the approved files is not carried"
 
 # Protected paths never carry, even when the approved review covered them.
 for p in .github/workflows/ci.yml .claude/settings.json q-system/hooks/x.sh automation/com.kipi.x.plist lefthook.yml \
-         q-system/.q-system/scripts/pr-review-agent.sh q-system/.q-system/scripts/pr-verdict-lib.sh q-system/.q-system/scripts/reviewer-floor.sh; do
+         q-system/.q-system/scripts/pr-review-agent.sh q-system/.q-system/scripts/pr-verdict-lib.sh q-system/.q-system/scripts/reviewer-floor.sh \
+         q-system/.q-system/scripts/review-lean-lib.sh q-system/.q-system/scripts/env-failure-lib.sh q-system/.q-system/scripts/model_route.py; do
   approval_carry_protected_path "$p" || fail "$p is not protected"
 done
 approval_carry_protected_path q-system/a.sh && fail "an ordinary path read as protected"
@@ -139,6 +142,9 @@ case "$(live)" in "no: HHH already has"*) : ;; *) fail "an already-judged head w
 # PR #1082 review, major 2: a reviewer verdict buried under a later floor post.
 clean; history "$(st "$C" failure "$FLOOR")" "$(st "$C" failure "REQUEST CHANGES")"
 case "$(live)" in "no: HHH already has"*) : ;; *) fail "a reviewer verdict buried under the floor was overwritten: $(live)" ;; esac
+# PR #1082 round 2, minor: a status with an EMPTY description is still a verdict.
+clean; history "$(st "$C" failure "$FLOOR")" "$(st "$C" success "")"
+case "$(live)" in "no: HHH already has"*) : ;; *) fail "an empty-description verdict was overwritten: $(live)" ;; esac
 clean; combined HHH "$(st "$C" failure "$FLOOR")" "$(st validate failure "")"
 case "$(live)" in "no: a status on HHH is red") : ;; *) fail "a red status carried: $(live)" ;; esac
 clean; runs '{"name":"verify","conclusion":"failure"}'

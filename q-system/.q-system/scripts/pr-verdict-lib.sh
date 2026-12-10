@@ -1139,9 +1139,24 @@ approval_carry_protected_path() {
     */.github/*|*/.claude/*|*/hooks/*|*/.githooks/*|*/.husky/*|*/lefthook.yml|*/lefthook-local.yml|*.plist) return 0 ;;
     # The review gate's own code (PR #1082 review, major 3): a post-approval edit to the
     # thing that decides approvals must be read, never carried.
-    */pr-review-agent.sh|*/pr-verdict-lib.sh|*/reviewer-floor.sh|*/receipt-carry-approval.sh|*/reviewer-token-lib.sh|*/repo-slug-lib.sh) return 0 ;;
+    */pr-review-agent.sh|*/pr-verdict-lib.sh|*/reviewer-floor.sh|*/receipt-carry-approval.sh) return 0 ;;
   esac
-  return 1
+  # Plus every file the reviewer sources or runs, DERIVED, not listed (PR #1082 review round 2:
+  # a hand list missed review-lean-lib.sh and env-failure-lib.sh one round after it missed the
+  # gate itself). A new helper the reviewer calls is protected the day it is wired in.
+  # Captured, then matched: `producer | grep -q` under a caller's pipefail reports the
+  # producer's SIGPIPE as a miss (measured in this file's own test).
+  local gate_files; gate_files="$(approval_carry_gate_files)"
+  printf '%s\n' "$gate_files" | grep -qxF -- "${1##*/}"
+}
+
+# approval_carry_gate_files: the basenames pr-review-agent.sh and this lib reach through
+# $SCRIPT_DIR or $_PV_LIB_DIR, one per line. Empty if neither file can be read, which only
+# loosens the derived half; the explicit cases above still hold.
+approval_carry_gate_files() {
+  grep -ohE '(\$SCRIPT_DIR|\$\{SCRIPT_DIR\}|\$_PV_LIB_DIR)/[A-Za-z0-9_.-]+' \
+    "$_PV_LIB_DIR/pr-review-agent.sh" "$_PV_LIB_DIR/pr-verdict-lib.sh" 2>/dev/null \
+    | sed 's#.*/##' | grep -vx '\.\.' | sort -u
 }
 
 # approval_carry_live <status-repo> <context> <approved-sha> <head-sha>
@@ -1163,9 +1178,11 @@ approval_carry_live() {
   # EVERY status ever posted in the context, not the combined newest-per-context view
   # (PR #1082 review, major 2): a reviewer verdict that a racing floor post buried is still
   # a verdict, and the combined view would hide it under the floor's red.
-  h_all="$(gh api "repos/$repo/commits/$head/statuses?per_page=100" --jq ".[] | select(.context==\"$ctx\") | .description // \"\"" 2>/dev/null)" \
+  h_all="$(gh api "repos/$repo/commits/$head/statuses?per_page=100" --jq ".[] | select(.context==\"$ctx\") | \"d:\" + (.description // \"\")" 2>/dev/null)" \
     || { echo "no: cannot read the status history of ${head:0:12}"; return 0; }
-  if printf '%s\n' "$h_all" | awk -v fd="$APPROVAL_CARRY_FLOOR_DESC" 'NF && $0 != fd { f = 1 } END { exit !f }'; then
+  # One `d:<description>` line per status, so an EMPTY description is still a status and still
+  # a verdict, as in reviewer-floor.sh and receipt-carry-approval.sh (PR #1082 round 2, minor).
+  if printf '%s\n' "$h_all" | awk -v fd="d:$APPROVAL_CARRY_FLOOR_DESC" '/^d:/ && $0 != fd { f = 1 } END { exit !f }'; then
     echo "no: ${head:0:12} already has a $ctx verdict"; return 0
   fi
   h_states="$(gh api "repos/$repo/commits/$head/status" --jq '.statuses[] | .context + "\t" + .state' 2>/dev/null)" \
