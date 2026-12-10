@@ -134,6 +134,7 @@ def make_world(tmp: Path) -> dict:
     (tmp / "bin/fable").write_text(FAKE_FABLE)
     (tmp / "bin/sync").write_text(FAKE_LOG % "sync")
     (tmp / "bin/drafter").write_text(FAKE_LOG % "drafter")
+    (tmp / "bin/armer").write_text(FAKE_LOG % "armer")   # never gh: ASK-6802 seam
     (tmp / "bin/ps").write_text("#!/bin/sh\ncat \"$W/ps.txt\" 2>/dev/null\nexit 0\n")
     # The stand-in for chief's phone gate: records the message, answers like chief's verdict JSON.
     # Mode file "fail" = not delivered, "boom" = exits with no verdict, "nodetail" = delivered but the
@@ -181,6 +182,7 @@ def make_world(tmp: Path) -> dict:
         "CAP_LADDER_ALERT": f"{py} {tmp}/bin/alert",
         "CAP_LADDER_FABLE": f"{py} {tmp}/bin/fable",
         "CAP_LADDER_DRAFTER": f"{py} {tmp}/bin/drafter",
+        "CAP_LADDER_ARM": f"{py} {tmp}/bin/armer",
         "CAP_LADDER_PS": f"{tmp}/bin/ps",
         "CAP_LADDER_LINEAR_FIXTURE": str(tmp / "linear.json"),
         "KIPI_LANES_DIR": str(tmp / "lanes"),
@@ -791,7 +793,8 @@ def _founder_asks():
 # from the script's own list, so a script that drops one from its guard goes red.
 LIVE_VARS = ("CAP_LADDER_STATE", "CAP_LADDER_STATUS", "CAP_LADDER_REPORT", "CAP_LADDER_BLOCKERS",
              "CAP_LADDER_ATTEMPTS", "CAP_LADDER_LINEAR_LOG", "CAP_LADDER_GH", "CAP_LADDER_SYNC",
-             "KIPI_FOUNDER_NOTIFY_CMD", "CAP_LADDER_ALERT", "CAP_LADDER_FABLE", "CAP_LADDER_DRAFTER", "KIPI_LANES_DIR")
+             "KIPI_FOUNDER_NOTIFY_CMD", "CAP_LADDER_ALERT", "CAP_LADDER_FABLE", "CAP_LADDER_DRAFTER", "KIPI_LANES_DIR",
+             "CAP_LADDER_ARM")
 
 
 def case_review_687() -> None:
