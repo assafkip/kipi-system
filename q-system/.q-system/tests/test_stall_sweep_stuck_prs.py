@@ -124,6 +124,50 @@ def test_outside_the_close_scope_is_reported_never_closed():
     assert d["close"] == [] and keys(d["keep"]) == ["assafkip/claudemy#13"]
 
 
+def test_a_fork_pr_is_never_closed_even_in_scope():
+    # PR #1085 review, major 2. claudemy #13 is a real fork PR (isCrossRepository
+    # true); put its repo in the close scope and it still only keeps its line.
+    now = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    d = sweep.plan_pr_lines([PR_C13], {"assafkip/claudemy#13": entry(90, PR_C13, now)},
+                            ctx(closable={"assafkip/claudemy"}), now)
+    assert d["close"] == [] and keys(d["keep"]) == ["assafkip/claudemy#13"]
+    assert "not a branch of this repo" in sweep.stuck_why(PR_C13, 30, ctx(closable={"assafkip/claudemy"}))
+
+
+def test_a_close_refused_three_times_stops_retrying():
+    # PR #1085 review, major 3: a permanent refusal must not exit red every hour.
+    now = LAST_1073 + timedelta(hours=100)
+    e = dict(entry(80, now=now), close_failures=3)
+    d = sweep.plan_pr_lines([PR_1073], {"assafkip/kipi-system#1073": e}, ctx(), now)
+    assert d["close"] == [] and keys(d["keep"]) == ["assafkip/kipi-system#1073"]
+
+
+def test_a_failed_review_redrive_read_is_not_written_as_none():
+    why = sweep.stuck_why(PR_1073, 30, ctx(fixers_unread={"assafkip/kipi-system"}))
+    assert "could not be read" in why and "neither" not in why
+
+
+def test_a_torn_lane_marker_owns_the_pr(tmp_path, monkeypatch):
+    # PR #1085 review, major 1, with the REAL reader: lane_marker fails closed on a
+    # marker it cannot parse, and that answer must hold the PR, not close it.
+    lanes = tmp_path / "lanes"
+    lanes.mkdir()
+    (lanes / "ASK-6627.json").write_text('{"agent": "lane", "until": "2099-')
+    monkeypatch.setenv("KIPI_LANES_DIR", str(lanes))
+    real = _load("linear_sync_for_stuck_test", SCRIPTS / "linear-sync.py")
+
+    class Sync(FakeSync):
+        def lane_marker(self, ident):
+            return real.lane_marker(ident)
+
+    owners = sweep.pr_owners(Sync(), ["ASK-6627"], str(tmp_path))
+    assert "ASK-6627" in owners
+    now = LAST_1073 + timedelta(hours=100)
+    d = sweep.plan_pr_lines([PR_1073], {"assafkip/kipi-system#1073": entry(80, now=now)},
+                            ctx(owners=owners), now)
+    assert d["close"] == [] and keys(d["clear"]) == ["assafkip/kipi-system#1073"]
+
+
 class FakeSync:
     def __init__(self):
         self.calls = []

@@ -223,7 +223,7 @@ COMMENT_CREATE = """mutation($input:CommentCreateInput!){commentCreate(input:$in
 COMMENT_UPDATE = """mutation($id:String!,$input:CommentUpdateInput!){commentUpdate(id:$id,input:$input){success}}"""
 
 GITHUB_SLUG = re.compile(r"github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/?$")
-PR_FIELDS = "number,url,title,headRefName,createdAt,commits,reviews,statusCheckRollup"
+PR_FIELDS = "number,url,title,headRefName,isCrossRepository,createdAt,commits,reviews,statusCheckRollup"
 PR_LIMIT = 30
 
 # STUCK PRs (ASK-6798). Founder, 2026-12-10: "You are not allowed to let PRs just
@@ -236,6 +236,7 @@ PR_LIMIT = 30
 CLOSE_AFTER_LINE_HOURS = 72
 MAX_PR_LINES = 30   # per run; the rest file next hour, the sink digests past its budget
 MAX_PR_CLOSES = 10
+MAX_CLOSE_TRIES = 3  # refused closes per PR before the line is left to stand
 NO_DISPATCH_FILE = ".kipi-no-dispatch"
 # One writer: this script under --apply. Never a tracked file (separate-worktrees.md).
 # Resolved per call from HOME, so a suite that sandboxes HOME never reads the live one.
@@ -511,12 +512,25 @@ def stuck_why(pr: dict, hours: float, ctx: dict) -> str:
     fixer = (ctx.get("fixers") or {}).get(pr_key(pr))
     if fixer:
         why += f"; {fixer}, yet nothing ran it"
+    elif pr.get("repo") in (ctx.get("fixers_unread") or ()):
+        # PR #1085 review, minor 4: a failed probe is not "nothing selects it", and
+        # the Linear line is permanent.
+        why += "; review-redrive.py could not be read for its repo this run"
     else:
         why += "; neither review-redrive.py nor cap-ladder.py selects it"
     if pr.get("repo") not in (ctx.get("closable") or ()):
         why += ("; its repo has no instance-registry.json row and no sana/ PR, so the sweep "
                 "reports it and never closes it")
+    elif pr.get("isCrossRepository") is not False:
+        why += "; its head is not a branch of this repo, so the sweep reports it and never closes it"
     return why
+
+
+def may_close(pr: dict, ctx: dict) -> bool:
+    """Per PR, never per repo (PR #1085 review, major 2): the repo is in the close scope
+    AND GitHub says the head is a branch of this repo. An outside contributor's PR, or
+    one whose provenance was not read, is lined and never closed."""
+    return pr.get("repo") in (ctx.get("closable") or ()) and pr.get("isCrossRepository") is False
 
 
 def _entry_verdict(pr: dict, entry: dict, owner: str, now: datetime, closable: bool) -> tuple:
@@ -532,7 +546,11 @@ def _entry_verdict(pr: dict, entry: dict, owner: str, now: datetime, closable: b
     if (now - line_at).total_seconds() / 3600.0 < CLOSE_AFTER_LINE_HOURS:
         return "keep", "line filed, under the close age"
     if not closable:
-        return "keep", "past the close age, but its repo is outside the close scope"
+        return "keep", "past the close age, but it is outside the close scope (repo or head)"
+    if int(entry.get("close_failures") or 0) >= MAX_CLOSE_TRIES:
+        # PR #1085 review, major 3: a close the API keeps refusing (archived repo, lost
+        # scope) retried hourly and exited red forever, masking the job's next real failure.
+        return "keep", f"close refused {MAX_CLOSE_TRIES} times; its line {entry.get('linear')} stands"
     return "close", f"idle {CLOSE_AFTER_LINE_HOURS}h after its line {entry.get('linear') or '?'}"
 
 
@@ -546,16 +564,20 @@ def plan_pr_lines(prs: list, state: dict, ctx: dict, now: datetime) -> dict:
     out = {"file": [], "close": [], "clear": [], "keep": [], "owned": [], "fresh": 0}
     owners = ctx.get("owners") or {}
     listed = {pr_key(p) for p in prs}
+    excluded = ctx.get("excluded") or {}
     for key in sorted(state):
         repo = (state[key] or {}).get("repo")
-        if key not in listed and repo in (ctx.get("repos_read") or ()):
+        if key in listed:
+            continue
+        if repo in excluded:
+            out["clear"].append((key, f"its repo is excluded: {excluded[repo]}"))
+        elif repo in (ctx.get("repos_read") or ()):
             out["clear"].append((key, "no longer open"))
     for pr in prs:
         key = pr_key(pr)
         owner = owners.get(pr_issue(pr) or "", "")
         if key in state:
-            verdict, why = _entry_verdict(pr, state[key], owner, now,
-                                          pr.get("repo") in (ctx.get("closable") or ()))
+            verdict, why = _entry_verdict(pr, state[key], owner, now, may_close(pr, ctx))
             out[verdict].append((key, why) if verdict != "close" else (pr, why))
             continue
         hours = idle_hours(pr_last_activity(pr), now)
@@ -997,10 +1019,15 @@ def redrive_picks(path: str, run=subprocess.run) -> dict:
     return out
 
 
-def pr_fixers(prs: list, paths: dict, state_dir: str, incomplete: list, run=subprocess.run) -> dict:
+def pr_fixers(prs: list, paths: dict, state_dir: str, incomplete: list, run=subprocess.run,
+              unread=None) -> dict:
     """{key: text} naming the fixer that selects each PR. Selection is not a run, so a
-    named fixer never stops the line; it only says which consumer failed to take it."""
+    named fixer never stops the line; it only says which consumer failed to take it.
+    Measured 2026-12-10: review-redrive selected #1059 and #1073 for two days while its
+    only caller, kipi-dispatch.sh, exited on the api-keys pause every tick. `unread`
+    gets each slug whose review-redrive probe failed, so its line does not say "none"."""
     out = {}
+    unread = unread if unread is not None else set()
     try:
         ladder = importlib.util.spec_from_file_location("cap_ladder_for_stall_sweep", HERE / "cap-ladder.py")
         cap = importlib.util.module_from_spec(ladder)
@@ -1013,6 +1040,7 @@ def pr_fixers(prs: list, paths: dict, state_dir: str, incomplete: list, run=subp
             picks = redrive_picks(paths[slug], run=run)
         except Exception as exc:
             incomplete.append(f"review-redrive {slug}: {str(exc)[:160]}")
+            unread.add(slug)
             continue
         for pr in prs:
             if pr["repo"] == slug and pr.get("number") in picks:
@@ -1020,17 +1048,23 @@ def pr_fixers(prs: list, paths: dict, state_dir: str, incomplete: list, run=subp
     for pr in prs:
         if cap is None or pr_key(pr) in out:
             continue
-        why = cap.ladder_owns(pr["repo"], pr["number"], pr.get("headRefName") or "", state_dir,
-                              title=pr.get("title") or "")
+        try:
+            why = cap.ladder_owns(pr["repo"], pr["number"], pr.get("headRefName") or "", state_dir,
+                                  title=pr.get("title") or "")
+        except Exception as exc:  # PR #1085 review, minor 6: one bad ledger row is one PR, not the run
+            incomplete.append(f"cap-ladder {pr_key(pr)}: {str(exc)[:160]}")
+            continue
         if why:
             out[pr_key(pr)] = f"cap-ladder.py owns it ({why[:120]})"
     return out
 
 
 def pr_owners(sync, issues, state_dir: str) -> dict:
-    """{ASK-N: text} for a live lane marker or a live worker claim: the only owners."""
-    out = {ident: f"lane: {text}" for ident, (cls, text) in lane_classes(sync, issues).items()
-           if cls == "live"}
+    """{ASK-N: text} for a lane marker or a live worker claim: the only owners.
+
+    An unreadable lane marker owns too (PR #1085 review, major 1): lane_marker fails
+    closed on it, and read as "no owner" one torn marker file closed a held PR."""
+    out = {ident: f"lane: {text}" for ident, (_cls, text) in lane_classes(sync, issues).items()}
     for ident in issues:
         if ident not in out:
             claim = sync.live_claim(os.path.join(state_dir, "worktrees"), ident)
@@ -1095,6 +1129,9 @@ def apply_pr_lines(sync, d: dict, state: dict, now: datetime, run=subprocess.run
         if ok:
             state.pop(pr_key(pr), None)
         else:
+            entry = dict(state[pr_key(pr)])
+            entry["close_failures"] = int(entry.get("close_failures") or 0) + 1
+            state[pr_key(pr)] = entry
             failed.append(pr_key(pr))
     return state, report, failed
 
@@ -1167,8 +1204,10 @@ def stuck_prs(sync, seen: dict, state_dir: str, now: datetime, apply: bool, inco
         incomplete.append(f"stuck PRs: owners unread ({str(exc)[:140]})")
         return {"file": [], "close": [], "clear": [], "report": [], "failed": [],
                 "excluded": excluded, "state": str(state_path)}
+    unread = set()
     ctx = {"owners": owners, "closable": closable, "repos_read": seen["read"],
-           "fixers": pr_fixers(idle, seen["paths"], state_dir, incomplete)}
+           "excluded": excluded, "fixers_unread": unread,
+           "fixers": pr_fixers(idle, seen["paths"], state_dir, incomplete, unread=unread)}
     d = plan_pr_lines(population, state, ctx, now)
     report, failed = [], []
     if apply:
@@ -1292,8 +1331,13 @@ def main(argv: list) -> int:
            "refusal": refusal, "refused_hours": refused_hours, "started": started,
            "lanes": lanes, "alert_refusal": alert_refusal, "archived": arch, "pr_owned": owned}
     p = plan(tickets, prs, ctx, now)
-    stuck = stuck_prs(sync, {"prs": prs, "extra": extra, "excluded": excluded, "paths": paths,
-                                "read": read}, state_dir, now, args.apply, incomplete)
+    try:
+        stuck = stuck_prs(sync, {"prs": prs, "extra": extra, "excluded": excluded, "paths": paths,
+                                 "read": read}, state_dir, now, args.apply, incomplete)
+    except Exception as exc:  # PR #1085 review, minor 6: the ticket half still runs
+        incomplete.append(f"stuck PRs: {type(exc).__name__}: {str(exc)[:140]}")
+        stuck = {"file": [], "close": [], "clear": [], "report": [], "failed": [],
+                 "excluded": excluded, "state": "unread"}
 
     handed, unhanded = {}, {}
     if args.apply and p["gaps"]:
