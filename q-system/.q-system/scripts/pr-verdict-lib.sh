@@ -1023,17 +1023,34 @@ if diff:
 def in_delta(loc):
     for p, a, b in locs(loc):
         if a is None:
+            # A bare file the delta changes counts (PR #1079 review, minor): the row
+            # names no line, so it cannot be shown to sit outside the hunks.
+            if hunks.get(p):
+                return True
             continue
         for s, e in hunks.get(p, []):
             if a <= e and b >= s:
                 return True
     return False
 
+# THE DROP FAILS TOWARD KEEPING (PR #1079 review, round 1). Wording match is weak: on
+# real later rounds it missed 34 of 51 major re-raises. A wrong keep costs one more round;
+# a wrong drop deletes a live finding from the gate. So:
+#   - a blocker is never dropped, by either rule;
+#   - a row on a file the last earlier round still had a finding on is never dropped:
+#     it may be that finding re-raised as STILL LIVE in new words.
+open_files = set()
+for o in last:
+    open_files |= files(o[2])
+
 for r in rows(os.environ.get("KIPI_LRD_CUR", "")):
-    is_open = any(same(r, o) for o in last)
-    if not is_open and any(same(r, c) for c in closed):
+    if r[0].startswith("blocker|"):
+        continue
+    if files(r[2]) & open_files or any(same(r, o) for o in last):
+        continue
+    if any(same(r, c) for c in closed):
         print(r[0] + "\treopens a finding an earlier round closed")
-    elif diff and not is_open and not in_delta(r[2]):
+    elif diff and not in_delta(r[2]):
         print(r[0] + "\tcites no line of the delta")
 PY
 }
@@ -1051,7 +1068,7 @@ later_round_drop_apply() {
   printf '%s\n' "$drops" | awk -F'\t' '
     NR == FNR { drop[$1] = 1; next }
     ($0 in drop) { next }
-    { print }' - "$f" > "$tmp" && mv "$tmp" "$f" || { rm -f "$tmp"; echo "  WARN: later-round scope could not rewrite $f; nothing dropped" >&2; printf '0\n'; return 0; }
+    { print }' - "$f" > "$tmp" && cat "$tmp" > "$f" && rm -f "$tmp" || { rm -f "$tmp"; echo "  WARN: later-round scope could not rewrite $f; nothing dropped" >&2; printf '0\n'; return 0; }
   n="$(printf '%s\n' "$drops" | grep -c .)"
   {
     printf '\nDROPPED BY THE PARSER (ASK-6756): %s finding(s) removed before the verdict.\n' "$n"
@@ -1062,16 +1079,20 @@ later_round_drop_apply() {
   printf '%s\n' "$n"
 }
 
-# verdict_after_drops <stated> <derived> <dropped-count>
+# verdict_after_drops <stated> <derived-after> <dropped-count> <derived-before>
 # With no drop this is resolve_verdict, the harsher of the two (ASK-312). After a drop the
-# stated verdict was written over rows the parser has removed, so taking the harsher would
-# hand the dropped rows their veto back and the drop would change nothing (ASK-6756). The
-# derived verdict is computed from the block as it now stands, so it wins. An empty derived
-# verdict (no complete block) never gets here: the caller only calls this when it has one.
+# stated verdict may rest on rows the parser removed; taking the harsher would hand those rows
+# their veto back and the drop would change nothing (ASK-6756). So the stated verdict yields
+# to the block ONLY when the pre-drop rows explain it: stated no harsher than <derived-before>.
+# A stated verdict harsher than its own rows had a reason outside them, and it still wins
+# (PR #1079 review: an out-of-delta nit drop turned a stated REQUEST CHANGES into an approval).
 verdict_after_drops() {
-  local stated="${1:-}" derived="${2:-}" dropped="${3:-0}"
+  local stated="${1:-}" derived="${2:-}" dropped="${3:-0}" before="${4:-}"
   case "$dropped" in ''|*[!0-9]*) dropped=0 ;; esac
-  if [ "$dropped" -gt 0 ] && [ -n "$derived" ]; then printf '%s\n' "$derived"; return 0; fi
+  if [ "$dropped" -gt 0 ] && [ -n "$derived" ] && [ -n "$before" ] \
+     && [ "$(resolve_verdict "$stated" "$before")" = "$before" ]; then
+    printf '%s\n' "$derived"; return 0
+  fi
   resolve_verdict "$stated" "$derived"
 }
 

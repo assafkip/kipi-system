@@ -122,12 +122,35 @@ major|an old function far from the delta has an off-by-one|q-system/z.sh:900
 minor|a new defect on a delta line logs the wrong name|q-system/a.sh:11
 END FINDINGS
 EOF
+b4="$(verdict_from_findings "$W/r4.md")"
 n4="$(later_round_drop_apply "$W/r4.md" "$W/delta.diff" "$W/r1.md" "$W/r2.md" 2>/dev/null)"
 d4="$(verdict_from_findings "$W/r4.md")"
 [ "$d4" = "APPROVE WITH NITS" ] || fail "after dropping the only major the derived verdict is '$d4'"
-[ "$(verdict_after_drops "REQUEST CHANGES" "$d4" "$n4")" = "APPROVE WITH NITS" ] || fail "the stated verdict vetoed the drop"
-[ "$(verdict_after_drops "REQUEST CHANGES" "APPROVE" "0")" = "REQUEST CHANGES" ] || fail "with no drop the harsher verdict must still win (ASK-312)"
-echo "  ok: the verdict follows the block after a drop; with no drop the harsher still wins"
+[ "$(verdict_after_drops "REQUEST CHANGES" "$d4" "$n4" "$b4")" = "APPROVE WITH NITS" ] || fail "the stated verdict vetoed the drop"
+[ "$(verdict_after_drops "REQUEST CHANGES" "APPROVE" "0" "APPROVE")" = "REQUEST CHANGES" ] || fail "with no drop the harsher verdict must still win (ASK-312)"
+# PR #1079 review, major 2: a stated verdict HARSHER than its own pre-drop rows had a reason
+# outside them, so dropping an unrelated nit must not turn it into an approval.
+[ "$(verdict_after_drops "REQUEST CHANGES" "APPROVE" "1" "APPROVE WITH NITS")" = "REQUEST CHANGES" ] \
+  || fail "dropping a nit turned a stated REQUEST CHANGES the rows did not explain into an approval"
+echo "  ok: the verdict follows the block only when the rows explained the stated verdict"
+
+# PR #1079 review, major 1 and 3, minor 4: the drop fails toward keeping.
+cat > "$W/r5.md" <<'EOF'
+FINDINGS:
+blocker|an old path far from the delta deletes user data|q-system/z.sh:5
+major|completely different words about the same open file|q-system/a.sh:300
+minor|the new file has no header|q-system/c.sh
+END FINDINGS
+EOF
+chmod 644 "$W/r5.md"; cp "$W/r5.md" "$W/r5.orig"
+echo "major|an old function far from the delta has an off-by-one|q-system/z.sh:900" > "$W/extra"
+awk 'NR==FNR{x=$0;next} /^END FINDINGS/{print x} {print}' "$W/extra" "$W/r5.orig" > "$W/r5.md"
+[ "$(later_round_drop_apply "$W/r5.md" "$W/delta.diff" "$W/r1.md" "$W/r2.md" 2>/dev/null)" = "1" ] || fail "expected exactly the z.sh major dropped from r5"
+grep -q '^blocker|an old path far from the delta' "$W/r5.md" || fail "a blocker was dropped"
+grep -q '^major|completely different words about the same open file' "$W/r5.md" || fail "a row on a file with an open finding was dropped"
+grep -q '^minor|the new file has no header|q-system/c.sh$' "$W/r5.md" || fail "a bare-file row on a delta file was dropped"
+[ "$(ls -l "$W/r5.md" | cut -c1-10)" = "-rw-r--r--" ] || fail "the rewrite changed the review file's mode"
+echo "  ok: blockers, rows on a still-open file and bare delta files are kept; the mode is kept"
 
 # Round 1 and a full later round: no earlier file drops nothing; no diff skips rule 2.
 cp "$W/r3.md" "$W/w1.md"
@@ -147,7 +170,7 @@ if [ -z "$REF" ]; then
   la="$(grep -n 'later_round_drop_apply "\$REVIEW"' "$A" | head -1 | cut -d: -f1)"
   lv="$(grep -n '^DERIVED_VERDICT="\$(verdict_from_findings' "$A" | head -1 | cut -d: -f1)"
   [ -n "$la" ] && [ -n "$lv" ] && [ "$la" -lt "$lv" ] || fail "pr-review-agent.sh does not apply the drop before deriving the verdict"
-  grep -q 'verdict_after_drops "\$STATED_VERDICT" "\$DERIVED_VERDICT" "\$SCOPE_DROPS"' "$A" || fail "pr-review-agent.sh does not pass the drop count to the verdict"
+  grep -q 'verdict_after_drops "\$STATED_VERDICT" "\$DERIVED_VERDICT" "\$SCOPE_DROPS" "\$DERIVED_BEFORE_DROPS"' "$A" || fail "pr-review-agent.sh does not pass the drop count to the verdict"
   echo "  ok: the agent drops before the verdict and passes the count"
 fi
 echo "PASS: test-review-later-round-scope"

@@ -2355,6 +2355,8 @@ fi
 # closure rule only. The drop is written into the review file, so it is printed in the
 # review a human reads.
 SCOPE_DROPS=0
+# The pre-drop verdict decides whether the stated verdict may yield (verdict_after_drops).
+DERIVED_BEFORE_DROPS="$(verdict_from_findings "$REVIEW")"
 if [ "$REVIEW_UNUSABLE" != "1" ] && [ "$PRIOR_ROUNDS" -gt 0 ]; then
   _EARLIER_FILES=()
   for _f in $(review_md_glob "$ENGINE_DIR" "$REVIEW_SLUG" "$PR"); do
@@ -2396,7 +2398,7 @@ elif [ -n "$DERIVED_VERDICT" ]; then
   # reviewer that said stop.
   # After a scope drop the stated verdict was written over removed rows; see
   # verdict_after_drops. With no drop this is resolve_verdict exactly.
-  VERDICT="$(verdict_after_drops "$STATED_VERDICT" "$DERIVED_VERDICT" "$SCOPE_DROPS")"
+  VERDICT="$(verdict_after_drops "$STATED_VERDICT" "$DERIVED_VERDICT" "$SCOPE_DROPS" "$DERIVED_BEFORE_DROPS")"
   if [ "$STATED_VERDICT" != "$DERIVED_VERDICT" ]; then
     echo "  NOTE: reviewer stated '${STATED_VERDICT:-none}' but its own findings imply '$DERIVED_VERDICT'; taking the harsher: '$VERDICT'"
   fi
