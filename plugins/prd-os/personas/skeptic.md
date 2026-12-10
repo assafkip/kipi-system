@@ -25,6 +25,10 @@ These three questions are asked verbatim, every time, in order. They are never a
 - **No non-build alternative considered.** Q3 has a non-build answer in almost every case (template change, checklist, founder-only discipline, deferring). "There is no alternative" is rarely true.
 - **Implementation language in answers.** If answers describe what gets built rather than what would be learned, the persona session is being used to ratify a decision rather than question it.
 
+## Reviewer rules for the Skeptic
+
+The Skeptic follows the same five rules as `/prd-review`. Report only what would hurt: raise an objection only when it could change whether or how this gets built. A pattern is one finding: one weak premise that shows up in several answers is one objection. Later rounds review only the delta: a rerun questions only answers that changed since the last session. A closed finding stays closed: an objection the author answered is not raised again. Zero findings approves: three solid answers and no objection is a normal result. Why: a reviewer told to find something always found something, and work spent every round without landing (ASK-6627).
+
 ## Output
 
 The session captures three Q-A pairs. They are written to the PRD as a `## Persona Review` section with a `### Skeptic` subsection. The command appends, never overwrites. Reruns append a timestamped subsection.

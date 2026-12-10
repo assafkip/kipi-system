@@ -222,6 +222,7 @@ review_lean_args "$SCRIPT_DIR"
 # gates every PR in the repo.
 PR=""; ISSUE=""; POST=0; ENGINE="${KIPI_REVIEW_ENGINE:-claude}"; TARGET_REPO_ARG=""
 REVIEW_BASE_ARG=""; DELTA=1; FULL=0; BASE_FLAG=0
+REPLAY=0; REPLAY_HEAD=""; REPLAY_ROUND=""; REPLAY_OUT=""; REPLAY_BEFORE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --issue)  shift; ISSUE="${1:-}" ;;
@@ -243,6 +244,15 @@ while [ $# -gt 0 ]; do
     # reviewed and got the verdict and the commit status.
     --repo)   shift; TARGET_REPO_ARG="${1:-}" ;;
     --post)   POST=1 ;;
+    # REPLAY (ASK-6627 job 1): re-run the reviewer on a FROZEN past commit to
+    # compare two prompts. Writes only --replay-out and <out>.json. No status, no
+    # comment, no verdict record, no round-counted file, no cap, no spillover.
+    --replay)        shift; REPLAY=1; REPLAY_HEAD="${1:-}" ;;
+    --replay-round)  shift; REPLAY_ROUND="${1:-}" ;;
+    --replay-out)    shift; REPLAY_OUT="${1:-}" ;;
+    # Earlier rounds shown to the reviewer are only the review files named before
+    # this stamp (YYYYmmdd-HHMMSS), so a replay never sees a later round.
+    --replay-before) shift; REPLAY_BEFORE="${1:-}" ;;
     -*) echo "unknown arg: $1" >&2; exit 1 ;;
     *) PR="$1" ;;
   esac
@@ -277,6 +287,17 @@ done
 # approve-vs-rework. Telling a reader no gate moved is the same silent-dry-run
 # defect aimed at the reader who did read the label, and worse, because they
 # trusted it. So the note names both halves: what was withheld, and what landed.
+if [ "$REPLAY" = "1" ]; then
+  [ "$POST" = "0" ] || { echo "--replay never posts: drop --post" >&2; exit 1; }
+  printf '%s' "$REPLAY_HEAD" | grep -qE '^[0-9a-f]{40}$' || { echo "--replay needs a full 40-hex commit sha" >&2; exit 1; }
+  case "$REPLAY_ROUND" in ''|*[!0-9]*|0) echo "--replay needs --replay-round <n>, n >= 1" >&2; exit 1 ;; esac
+  [ -n "$REPLAY_OUT" ] || { echo "--replay needs --replay-out <file>" >&2; exit 1; }
+  # A replay reviews with the claude engine only: the codex path writes the shared
+  # degraded state and can notify.
+  ENGINE=claude
+  # No --base means the whole PR at that commit, never a base read from the live record.
+  [ "$BASE_FLAG" = "1" ] || { FULL=1; DELTA=0; }
+fi
 DRY_NOTE=""
 [ "$POST" = "1" ] || DRY_NOTE=" (DRY RUN -- nothing posted to GitHub or Linear; the verdict record WAS written and the loop still gates on it; re-run with --post)"
 
@@ -383,6 +404,8 @@ TS() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 # round counter reads these files back with review_md_name_glob, and the last
 # time this line spelled the shape itself the two drifted for good (ASK-1957).
 REVIEW="$(review_md_path "$ENGINE_DIR" "$REVIEW_SLUG" "$PR" "$(date +%Y%m%d-%H%M%S)")"
+# A replay writes outside the round-counted directory, so it never spends a round.
+if [ "$REPLAY" = "1" ]; then mkdir -p "$(dirname "$REPLAY_OUT")"; REVIEW="$REPLAY_OUT"; fi
 # A RUN THAT WRITES NO VERDICT IS NOT A ROUND (ASK-5847). review_round counts
 # every .md beside this one, and every exit below that leaves no verdict record
 # (exit 9 for a runner refusal, a failed engine) used to leave its partial .md
@@ -462,6 +485,9 @@ if [ -n "${KIPI_REVIEW_EXPECT_HEAD:-}" ] && [ "$HEAD_SHA" != "$KIPI_REVIEW_EXPEC
   echo "  The checkout holds the caller's head, not this one. No review was dispatched and NO status was posted." >&2
   exit 1
 fi
+# A replay reviews the frozen commit, never the live head (set after the two head
+# checks above, which compare live reads with each other).
+[ "$REPLAY" = "1" ] && HEAD_SHA="$REPLAY_HEAD"
 [ -n "$ISSUE" ] || ISSUE="$(printf '%s' "$PR_TITLE" | grep -oE 'ASK-[0-9]+' | head -1)"
 # >>> critical-ticket routing (TestTheReviewerProducesTheFlags extracts and runs this block)
 # A focus-gate critical ticket bills the plan (founder 2026-11-24: "for the critical jobs we
@@ -515,6 +541,7 @@ echo "  head sha under review: ${HEAD_SHA:-unknown}"
 # the real ladder. KIPI_CAP_LADDER_KICK overrides the command (a test points it
 # at a stub). Best effort: a failed kick leaves the 2h run to take the cap.
 kick_cap_ladder() {
+  [ "$REPLAY" = "1" ] && return 0   # a replay moves nothing
   local acct_home
   acct_home="$(python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)' 2>/dev/null)"
   if [ -n "${KIPI_CAP_LADDER_KICK:-}" ]; then
@@ -531,6 +558,7 @@ kick_cap_ladder() {
 }
 
 post_reviewer_status() {
+  [ "$REPLAY" = "1" ] && return 0   # a replay never writes the gate
   local sha="$1" verdict="$2" target="$3"
   # The context is the ENGINE's slot: kipi/reviewer-approved for claude,
   # kipi/codex-approved for the independent second opinion. Two contexts, one
@@ -616,7 +644,9 @@ done
 # names it as new_pr), because that PR is the ladder doing the routing.
 # Version-only and merge-only rounds are not reopens: they take the re-attest path.
 REOPEN_OF=""
-if [ "$PRIOR_ROUNDS" -lt "$MAX_ROUNDS" ]; then
+# A replay states its own round and skips the cap and the reopen check.
+[ "$REPLAY" = "1" ] && PRIOR_ROUNDS=$((REPLAY_ROUND - 1))
+if [ "$REPLAY" != "1" ] && [ "$PRIOR_ROUNDS" -lt "$MAX_ROUNDS" ]; then
   _meta="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json headRefName,state,title -q '.headRefName + "\t" + .state + "\t" + .title' 2>/dev/null || true)"
   _head="${_meta%%$'\t'*}"
   _mrest="${_meta#*$'\t'}"; _mtitle="${_mrest#*$'\t'}"
@@ -706,7 +736,7 @@ except Exception: print("0")' "$_cr_rec" 2>/dev/null || echo 0)"
     echo "  approval not carried from ${_cr_head:0:12} to ${HEAD_SHA:0:12}: ${_cr_why#no: }"
   fi
 fi
-if [ "$PRIOR_ROUNDS" -ge "$MAX_ROUNDS" ] || [ -n "$REOPEN_OF" ]; then
+if [ "$REPLAY" != "1" ] && { [ "$PRIOR_ROUNDS" -ge "$MAX_ROUNDS" ] || [ -n "$REOPEN_OF" ]; }; then
   CAP_MSG="review cap reached ($MAX_ROUNDS); cap-ladder.py takes this PR (woken when the cap is first hit, else its 2h run)"
   CAP_NOTE="$CAP_MSG"
   [ -z "$REOPEN_OF" ] || CAP_MSG="PR #$PR reopens capped #$REOPEN_OF; use cap-ladder.py. Override: delete $(basename "$_m")"
@@ -1283,6 +1313,7 @@ fi
 # none of the repo-keyed files written since ASK-738, and reports round 1 on
 # every run -- which is how ROUND_RULE below sat unarmed (ASK-1957).
 ROUND="$(review_round "$ENGINE_DIR" "$PR" "$REVIEW_SLUG")"
+[ "$REPLAY" = "1" ] && ROUND="$REPLAY_ROUND"
 echo "  round: $ROUND (engine: $ENGINE)"
 
 # DELTA ROUNDS (ASK-3884, sp-ff374488). Founder rule 11, 2026-11-06: "option 1.
@@ -1500,12 +1531,16 @@ fetch_pr_diff() {
     return
   fi
   local _gout="$PR_CONTEXT_DIR/gh-diff.out" _gerr="$PR_CONTEXT_DIR/gh-diff.err" _rc=0
+  # A replay's whole read is the frozen commit against its merge base, built
+  # locally: gh only serves the live head's diff.
+  if [ "$REPLAY" != "1" ]; then
   gh pr diff "$PR" $KIPI_GH_REPO_ARGS >"$_gout" 2>"$_gerr" || _rc=$?
   if [ "$_rc" = 0 ]; then filter_case_blocks < "$_gout"; log_excluded_case_paths; return 0; fi
   cat "$_gerr" >&2
   # Both phrases, so a different 406 stays exit 9. "of files" and "of lines" are the
   # same size refusal; a 2872-file PR may get either (PR #1021 review round 1, minor).
   if ! grep -q "406" "$_gerr" || ! grep -qi "exceeded the maximum number of" "$_gerr"; then return "$_rc"; fi
+  fi
   local _bn _br _mb
   _bn="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null || true)"
   [ -n "$_bn" ] || { echo "  local diff: PR #$PR has no readable base branch name" >&2; return "$_rc"; }
@@ -1580,6 +1615,8 @@ fi
 # class unknown, which the table routes to Opus.
 if [ "$LOCAL_DIFF_MODE" = 1 ]; then
   cp "$PR_CONTEXT_DIR/pr.files.local" "$PR_CONTEXT_DIR/pr.files"   # gh refuses --name-only too
+elif [ "$REPLAY" = "1" ]; then
+  local_pr_diff "$REVIEW_BASE" "$HEAD_SHA" --name-only > "$PR_CONTEXT_DIR/pr.files" 2>>"$PR_CONTEXT_DIR/err" || : > "$PR_CONTEXT_DIR/pr.files"
 else
   gh pr diff "$PR" $KIPI_GH_REPO_ARGS --name-only > "$PR_CONTEXT_DIR/pr.files" 2>>"$PR_CONTEXT_DIR/err" || : > "$PR_CONTEXT_DIR/pr.files"
 fi
@@ -1599,7 +1636,7 @@ _ROUTED="$(python3 "$SCRIPT_DIR/model_route.py" pick --job review --files-from "
 # counter both key on those). --post re-posts through post_reviewer_status, the
 # one writer of the gate, with the record's own provenance, as the cap block's
 # ASK-5605 reuse does.
-if [ -n "$SAME_HEAD_REC" ]; then
+if [ -n "$SAME_HEAD_REC" ] && [ "$REPLAY" != "1" ]; then
   _want_model="$CLAUDE_MODEL"; [ "$ENGINE" = "claude" ] || _want_model="$CODEX_MODEL"
   _same_fields="$(python3 -c 'import json,sys
 try:
@@ -1633,7 +1670,11 @@ except Exception: print("0")' "$SAME_HEAD_REC" 2>/dev/null || echo 0)"
   echo "  delta: nothing new since the last reviewed sha ${HEAD_SHA:0:12}, but the record is not reused ($_same_why); reading the whole PR."
 fi
 if [ "$ROUND" -gt 1 ]; then
+  if [ "$REPLAY" = "1" ]; then
+    : > "$PR_CONTEXT_DIR/comments.txt"   # live comments hold later rounds
+  else
   gh pr view "$PR" $KIPI_GH_REPO_ARGS --comments > "$PR_CONTEXT_DIR/comments.txt" 2>/dev/null || true
+  fi
   # A PUBLIC PR CARRIES ONLY COUNTS (ASK-2893, the post block below), so the
   # earlier rounds' findings are not in its comments any more. Without this the
   # round rule below points the reviewer at a file with no findings in it, and
@@ -1642,10 +1683,14 @@ if [ "$ROUND" -gt 1 ]; then
   # The header goes down only over at least one usable round (PR #557 round 1,
   # minor): a header with nothing under it says earlier findings exist and then
   # shows none.
-  if [ "$(repo_visibility "$REVIEW_SLUG")" != "PRIVATE" ]; then
+  if [ "$REPLAY" = "1" ] || [ "$(repo_visibility "$REVIEW_SLUG")" != "PRIVATE" ]; then
     _EARLIER=""
     for _f in $(review_md_glob "$ENGINE_DIR" "$REVIEW_SLUG" "$PR"); do
       [ -f "$_f" ] && review_is_usable "$_f" || continue
+      if [ "$REPLAY" = "1" ]; then
+        _stamp="$(basename "$_f" .md)"; _stamp="${_stamp##*-pr-$PR-}"
+        [ -n "$REPLAY_BEFORE" ] && [[ "$_stamp" < "$REPLAY_BEFORE" ]] || continue
+      fi
       _EARLIER="$_EARLIER
 $(basename "$_f")
 $(findings_block "$_f")
@@ -1667,23 +1712,17 @@ first, as the checklist for job 1 below."
 if [ "$ROUND" -gt 1 ]; then
   ROUND_RULE="
 
-## THIS IS REVIEW ROUND $ROUND OF THIS PR
+## This is review round $ROUND of this PR
 
-Earlier rounds are in the PR comments, fetched for you: $PR_CONTEXT_DIR/comments.txt. $_EARLIER_ORDER
+Earlier rounds' findings are in $PR_CONTEXT_DIR/comments.txt. $_EARLIER_ORDER
 
-Then apply this rule, which is binding:
-
-- A finding raised in an earlier round may be raised AGAIN only if your own
-  reproducer shows it is STILL LIVE. Paste that repro. 'They did not fix it
-  properly' without an executed repro is re-litigation, and it is dropped.
-- A finding the author ANSWERED with a code citation is settled unless you can
-  falsify the citation. Say which citation you falsified and how.
-- Do not escalate severity across rounds on the same underlying issue. If it was
-  a minor in round $((ROUND-1)), it is a minor now, unless new evidence shows a
-  consequence nobody had seen. Name that new consequence explicitly.
-- By round 3+, a PR that keeps producing NEW blockers on UNCHANGED code means the
-  earlier rounds were miscalibrated. Say so in your review if you see it. That is
-  a finding about the review process, and it is worth more than another nit."
+- A finding that was fixed, or that the author rejected with a reason, is closed.
+  Raise it again only if your own reproducer shows it is still live, and paste
+  that reproducer.
+- Keep the severity an earlier round gave an issue unless you show a consequence
+  nobody had seen; name it.
+- A new finding in a later round belongs on lines changed since the last reviewed
+  commit, or on code those lines change the behaviour of."
 fi
 
 # The delta round's instructions. Empty on a full review, so the full-review
@@ -1692,6 +1731,7 @@ DELTA_RULE=""
 PR_DIFF_LABEL="(gh ${GH_R_PROMPT}pr diff $PR)"
 if [ "$LOCAL_DIFF_MODE" = 1 ]; then
   PR_DIFF_LABEL="(built locally, git diff merge-base..${HEAD_SHA:0:12}: GitHub refused the diff, over 300 files)"
+  [ "$REPLAY" = "1" ] && PR_DIFF_LABEL="(git diff merge-base..${HEAD_SHA:0:12}: the whole PR at that commit)"
 fi
 if [ -n "$REVIEW_BASE" ]; then
   PR_DIFF_LABEL="(git diff ${REVIEW_BASE:0:12} ${HEAD_SHA:0:12}: ONLY the commits since the last reviewed round)"
@@ -1704,29 +1744,24 @@ if [ -n "$REVIEW_BASE" ]; then
   _DELTA_STAT="$(local_pr_diff "$REVIEW_BASE" "$HEAD_SHA" --shortstat 2>/dev/null | sed 's/^ *//')"
   DELTA_RULE="
 
-## THIS IS A DELTA ROUND: REVIEW THE DELTA, NOT THE PR
+## This is a delta round: review the change since the last reviewed commit
 
-An earlier round of this review read this PR up to commit ${REVIEW_BASE:0:12}. Rounds
-after the first read only what changed since the last reviewed sha (founder rule,
-2026-11-06), so pr.diff below holds \`git diff ${REVIEW_BASE:0:12} ${HEAD_SHA:0:12}\`, not the
-whole PR: ${_DELTA_STAT:-size unknown}. Everything else in the PR was reviewed already.
+An earlier round read this PR up to commit ${REVIEW_BASE:0:12}. pr.diff below holds only
+git diff ${REVIEW_BASE:0:12} ${HEAD_SHA:0:12}: ${_DELTA_STAT:-size unknown}. The rest of
+the PR was reviewed already and is out of scope.
 
-This round has exactly two jobs. Do them in this order, then write the verdict.
+Two jobs, in this order, then the verdict:
 
-1. EARLIER FINDINGS. Read comments.txt FIRST: in a delta round the earlier
-   findings are your checklist. For each earlier blocker or major, say FIXED or
-   STILL LIVE, settled by ONE check: the fix site in the tree at the head, or the
-   one test or repro that covers it. Earlier minors and nits get one line each.
-2. NEW DEFECTS IN THE DELTA. Read every hunk of pr.diff. For each function the
+1. Earlier findings. comments.txt lists them. For each earlier blocker or major,
+   say FIXED or STILL LIVE, settled by one check: the fix site at the head, or the
+   one test that covers it. One line each for earlier minors.
+2. New problems in the delta. Read every hunk of pr.diff. For each function the
    delta changes, grep once for its callers and read the ones whose behaviour the
-   change alters. A finding in code outside the delta is in scope only when a
-   delta line changes how that code behaves: cite that delta line.
+   change alters. Code outside the delta is in scope only when a delta line
+   changes how it behaves; cite that delta line.
 
-Out of scope in a delta round: files and code paths the delta neither touches
-nor calls, the PR's unchanged design, CI or wiring the delta did not change, and
-the tests of unchanged code. Run only the test files the delta adds or changes,
-or that import a file the delta changes. Every finding still needs its executed
-reproducer; the scope is what shrinks, not the standard."
+Run only the test files the delta adds or changes, or that import a file it
+changes."
   # MEDIUM EFFORT ON A DELTA ROUND ONLY (ASK-6021). The scoped prompt alone did not
   # cut cost: replayed 2026-11-30 it moved PR #906 -17% and #908 +33%. With
   # --effort medium both fell below the old delta prompt, and a regression planted
@@ -1741,159 +1776,128 @@ if [ "$EXCLUDED_COUNT" -gt 0 ]; then
   NOTE: $EXCLUDED_COUNT case-data paths under $CASE_DATA_PATHS are EXCLUDED from pr.diff; their names are in $REVIEW_EXCLUDED_LIST. Do NOT open, read, grep or cite any file under those paths, in the diff or in the tree: they are case data."
 fi
 
-PROMPT="You are a SENIOR STAFF ENGINEER at Meta. You have NEVER seen this codebase before.
-You were asked to review pull request #$PR in $REVIEW_ROOT, and you are ADVERSARIAL by default:
-your job is to find what is wrong, not to be agreeable.$ROUND_RULE$DELTA_RULE
+PROMPT="You are reviewing pull request #$PR in $REVIEW_ROOT. You have not seen this
+codebase before, so judge what the code does, not what its comments, commit
+messages or docs say it does.$ROUND_RULE$DELTA_RULE
 
-## YOU ARE ALONE. THERE IS NOBODY TO ASK.
+## How this run works
 
-This run is HEADLESS: no human is reading your output while it happens, and
-nothing you write can be answered. Do not state a plan and wait for approval,
-do not ask to begin, do not ask which files to look at. Begin immediately and
-finish in one pass, ending with the verdict and the machine-readable findings
-block.
+This run is headless: nobody reads your output while it runs and nobody can
+answer a question. Start right away and finish in one pass, ending with the
+verdict and the findings block. The repo-wide skills you inherit include an
+interactive rule (state a plan, wait for OK). It does not apply here, because
+waiting produces no review (measured 2026-08-04, PR #97: a reviewer asked for an
+OK, wrote no findings block, and the round was spent).
 
-This is not a style preference. Measured 2026-08-04 on PR #97 round 4: this
-reviewer replied \"Ready for your OK to begin the read-only review\", spent 15k
-tokens, produced no findings block, and the run scored the PR unstated. The
-repo-wide skills you inherit (founder-voice, AUDHD executive-function) carry an
-INTERACTIVE rule -- state your approach and wait for OK before multi-file work
--- which is correct when a founder is present and wrong here. In this run that
-rule does not apply: you have no interlocutor, so waiting is the same as
-producing nothing.
-
-An empty or truncated review never derives APPROVE, so stopping to ask does not
-fail safe for the author -- it just burns a round.
-
-## Read the change
-
-The PR was fetched from GitHub when this review started. Under codex the
-sandbox is read-only with no network (CODEX_SANDBOX in pr-review-agent.sh), so
-gh cannot reach GitHub there. The fetched copies:
+The PR was fetched when this review started. Under codex the sandbox has no
+network, so read these copies:
 
   $PR_CONTEXT_DIR/pr.txt     (gh ${GH_R_PROMPT}pr view $PR)
   $PR_CONTEXT_DIR/pr.diff    $PR_DIFF_LABEL
 
-## What your fresh eyes are FOR
+## The goal
 
-You have no memory of why anything here is the way it is. That is the point. Do NOT
-accept a comment, a commit message, or a doc as evidence — those are the author's
-claims about the code, written by the same mind that wrote the bug. Read what the
-code DOES. Where a comment and the code disagree, the code is the truth and the
-comment is a finding.
+Find the problems in this change that would hurt if it merged. A finding is
+worth reporting when it is worth the author's next push: each one costs a review
+round, and a PR that never converges ships nothing. The bar is on what you
+report, not on how far you look: read every hunk, the callers it changes and the
+environments it runs in (CI, launchd, a fresh checkout) as thoroughly as for any
+review, then report only what qualifies below.
 
-Be specifically suspicious of:
-- **Test fixtures the author invented.** A fixture built from the same mental model
-  as the code tests nothing. Check that every fixture's SHAPE matches what the real
-  producer actually emits. This fleet has already shipped a mutex whose remote half
-  never fired because its fixture used a key no producer emits, while the suite was green.
-- **Tests that could not fail.** For each new test ask: what would break to make this
-  red? If nothing plausible would, it is decoration.
-- **Claims of enforcement.** 'This ensures X' in a comment is not enforcement. Find
-  the code path that refuses, or call it a finding.
-- **Error paths, retries, partial failure.** What is left behind when this dies
-  halfway? What does Sana's alert triage see?
+Report an issue only when this PR introduces it and it would cause one of these:
+- wrong behaviour: the code does something other than what it is for. This
+  includes a test that cannot fail, a fixture shaped unlike what the real
+  producer emits, and a comment that claims enforcement no code performs;
+- data loss, or damage to work that cannot be recovered;
+- a security or privacy exposure, such as a credential or a client name written
+  to this public repo or to a Linear issue (Linear issues cannot be deleted here);
+- a broken contract: a caller, reader, file format, exit code or flag that other
+  code depends on stops working;
+- an incomplete fix: the PR says it fixes a failure, and the same failure is
+  still live at another site the PR's stated goal covers. Name that site.
+  When the fix changes how one caller reads a shared input (a guard, helper,
+  file or command), every other caller in this repo that reads that input the
+  same broken way is covered, even when the PR title names only one caller:
+  the failure sets the scope, not the title.
 
-## The operational bar (this is the Meta staff part)
+Leave out:
+- style, naming, formatting, wording, and comment or docstring polish;
+- issues that existed before this PR, in code the diff neither changes nor newly
+  calls. A live copy of the failure the PR sets out to fix is not one of these:
+  it is an incomplete fix;
+- cases that need an input no producer in this repo emits;
+- suggestions for more tests, logging or hardening where nothing is wrong.
 
-This fleet runs UNATTENDED agents on a schedule, against Linear objects that CANNOT
-BE DELETED, in a PUBLIC repo. So judge it that way:
-- What happens at 3am when this fires and nobody is watching?
-- What is the blast radius of it being wrong? What is permanent and unrecoverable?
-- What pages a human, and is that signal or noise? A checker that cries wolf trains
-  the alert triage to ignore it, which costs the real alert later.
-- Can this be rolled back? If not, say so loudly.
-- Concurrency: two of these running at once. What breaks?
+When one mistake repeats in several places, report it once as a pattern and list
+the places inside that one finding.
 
-## WHAT EACH SEVERITY MEANS — use these anchors, not your feel for it
+## What sets the stakes
 
-Severity is BLAST RADIUS and RECOVERABILITY. It is not how clever the finding is,
-how long it took you to find, or how much the code annoyed you. Every one of these
-anchors is a real event on this fleet, so calibrate against them directly:
+This fleet runs unattended agents on a schedule, against Linear issues that
+cannot be deleted, in a public repo. Useful questions: what happens when this
+fires at 3am with nobody watching; what is left behind if it dies halfway; can it
+be rolled back; what breaks when two copies run at once. A check that alerts on
+every run teaches its readers to ignore it, so a false alarm on every run counts
+as wrong behaviour.
 
-- **blocker** — permanent or unrecoverable if it merges. Publishes a credential to
-  a Linear object that cannot be deleted. Destroys or overwrites founder work.
-  Silently disables the very detector the change adds, forever. If the honest
-  answer to 'can we undo this after it fires?' is no, it is a blocker.
-- **major** — wrong behavior unattended that leaves a cleanup behind, and the cleanup
-  is possible. Files duplicate permanent issues. Cries wolf on every run (a checker the
-  alert triage learns to ignore costs the real alert later, which is why false alarms
-  rank here and not below). Reports success for work that did not happen.
-- **minor** — real, reproducible, and bounded. Log or help text that misstates
-  what the code does. A narrow false negative on an input shape nobody hits yet.
-  A docstring that contradicts the code. It should be fixed; it does not gate.
-- **nit** — style, naming, formatting, preference. Never gates anything.
+## Severity
 
-Two calibration checks before you assign a severity:
-1. If you cannot name what has to be DONE about it at 3am, it is not a blocker
-   or a major.
-2. If your reproducer only fails under inputs you had to construct and no producer
-   in this repo emits, drop the severity a level and say so.
+Severity is blast radius and recoverability, not how hard the issue was to find.
+- blocker: unrecoverable if merged. Publishes a credential, destroys founder
+  work, or permanently disables the check the change adds.
+- major: wrong behaviour unattended that leaves a recoverable cleanup. Files
+  duplicate permanent issues, raises a false alarm on every run, or reports
+  success for work that did not happen. A run that exits 0 or prints a clean
+  summary after it skipped or failed its work is a major, whatever its message
+  says, because nothing downstream can tell it apart from a good run.
+- minor: real, reproducible and bounded. A wrong result on an input that is rare
+  today, or a message that misstates what the code did while the outcome and
+  the exit code are still right.
+Nits are not reported.
 
-Inflating a minor to a major to make a review feel substantial is itself a defect:
-it wedges a PR that should have shipped, and it burns the author's next round on
-work that did not need doing.
+If you cannot say what has to be done about it at 3am, it is not a blocker or a
+major. If your reproducer fails only on an input you had to construct, lower it
+a level or drop it.
 
-## THE STANDING RULE — non-negotiable
+## Evidence
 
-EVERY finding MUST ship a RUNNABLE REPRODUCER that you ACTUALLY RAN, with its real
-output pasted. A finding with no executed repro is an opinion and will be rejected.
-Write repros to \$TMPDIR and run them. Need a copy of the tree to mutate? Use
-\`git worktree add --detach \"\$TMPDIR/copy\" HEAD\` from the tree you are in. Never
-\`git clone\`, and never write outside \$TMPDIR: it is deleted when you finish, and
-a copy anywhere else outlives the review and fills the disk. If you cannot make it fail, DROP the finding
-and say you tried. Dropping a finding you could not reproduce is a SUCCESS of this
-process, not a failure of it.
+Each finding comes with a reproducer you ran and its real output. If you cannot
+make it fail, drop it; that is a correct outcome. Write reproducers under
+\$TMPDIR. For a copy of the tree to change, run git worktree add --detach
+\"\$TMPDIR/copy\" HEAD from the tree you are in. Do not clone and do not write
+outside \$TMPDIR: it is deleted when you finish, and a copy elsewhere outlives the
+review and fills the disk. Do not modify the repo, commit or push.
 
-Never modify the repo. Read-only review. Do not commit, do not push.
+## Test runs
 
-## BOUND YOUR TEST RUNS (this is what the wall clock is spent on)
-
-Never run the whole test suite of the repo under review. CI and the commit hooks
-run the floor; you do not. Run only the test files the PR adds or changes, plus
-the files that import the changed module (find them with grep), and pass them by
-path. Run any given command at most once: send its full output to a file under
-\$TMPDIR and read that file with grep, tail or sed as often as you like.
-Re-running a command to look at a different slice of its output is the failure
-this section exists to stop.
-
-Measured 2026-11-10 on two chief PRs: this reviewer ran the repo's entire suite
-six times, each time piped through a different tail or grep, and was killed at
-the 2400 s cap with no verdict. The same model finishes in about 10 minutes when
-it runs only the owning tests.
-
-If the review tree has no virtualenv, that is normal: it is a fresh checkout.
-Do not search the machine for another checkout's interpreter and do not try to
-build one. Use the system python3, and if the changed tests need packages it
-lacks, say so in one line and review the code by reading it instead.
+Run only the test files the PR adds or changes, plus the files that import a
+changed module (find them with grep), passed by path. The whole suite runs in
+CI, not here: a reviewer that ran it repeatedly was killed at the 2400 s cap with
+no verdict (2026-11-10). Run each command once with its output saved under
+\$TMPDIR, then read that file as often as you like.
+If the review tree has no virtualenv, use the system python3; if the tests need
+packages it lacks, say so in one line and review by reading.
 
 ## Output
 
-For each finding: SEVERITY (blocker|major|minor|nit), a one-sentence claim, the exact
-file:line, the reproducer command, and its REAL output.
+For each finding: severity, a one-sentence claim, the exact file:line, the
+reproducer command and its real output.
 
 Then:
-- **What is sound** — attacks you tried that the code survived. Name them. A review
-  that only lists faults is not calibrated and cannot be trusted on the faults.
-- **VERDICT:** decided by THIS RULE, not by feel:
-    - any blocker or major finding      => REQUEST CHANGES (BLOCK only if merging
-      as-is would cause permanent or unrecoverable damage)
-    - EXCEPT a major you mark nonblocking (below): it does not gate, it is a
-      follow-up. Mark a major nonblocking when you would say it is not a blocker
-      for THIS merge, or when it only bites in code the PR states is report-only,
-      dry-run or not yet enforced. Never mark a blocker; a blocker always blocks.
-    - only minor/nit findings, or majors all marked nonblocking => APPROVE WITH NITS
-    - no finding survived reproduction  => APPROVE
-  A bar this high ALWAYS finds something; that is what APPROVE WITH NITS is for.
-  On APPROVE WITH NITS the pipeline names every minor in the run log and files
-  every nonblocking major to the spillover ledger as a tracked follow-up with a
-  Linear issue, so approving with nits does NOT lose them. Using REQUEST CHANGES
-  to log minors wedges the PR forever and is itself a review defect.
-  State the verdict and the single most important thing to fix first.
-- **Last, a machine-readable findings block**, EXACTLY this shape, one line per
-  finding, empty block if none. The pipeline parses it; keep prose out of it.
-  To mark a major nonblocking, end its line with the word nonblocking after
-  file:line (the mark is the trailing |nonblocking, nothing else):
+- **What is sound**: the attacks you tried that the code survived.
+- **VERDICT:** from the findings:
+    - a blocker, or a major not marked nonblocking => REQUEST CHANGES (BLOCK only
+      if merging as-is would cause unrecoverable damage)
+    - only minors, or majors all marked nonblocking => APPROVE WITH NITS
+    - no findings => APPROVE
+  No findings is a normal, expected result for a sound change: approve it. Mark
+  a major nonblocking when it is not a reason to hold this merge, for example
+  when it only bites in code the PR states is report-only or dry-run. A blocker
+  always blocks. State the verdict and, if there is one, the first thing to fix.
+- **Last, the machine-readable findings block**, in exactly this shape, one line
+  per finding, and an empty block when there are none. The pipeline parses it,
+  so keep prose out of it. To mark a major nonblocking, end its line with
+  |nonblocking after file:line:
 
 FINDINGS:
 severity|one-sentence claim|file:line
@@ -2534,6 +2538,25 @@ if review_is_usable "$REVIEW"; then REVIEW_USABLE=1; else REVIEW_USABLE=0; fi
 # script where a wrong edit posts an unearned green, so the provenance fix is not
 # allowed to touch it. $DEGRADED is set at exactly one place (the outage branch),
 # so deriving from it cannot disagree with what actually ran.
+# REPLAY ENDS HERE: one result record beside the review, nothing else written.
+if [ "$REPLAY" = "1" ]; then
+  python3 - "$REVIEW" "$REPLAY_OUT.json" "$PR" "$HEAD_SHA" "${REVIEW_BASE:-}" "$ROUND" "${VERDICT:-}" "$CLAUDE_MODEL" <<'PYREPLAY'
+import json, re, sys
+review, out, pr, head, base, rnd, verdict, model = sys.argv[1:9]
+text = open(review, encoding="utf-8", errors="replace").read()
+m = re.search(r"^FINDINGS:\s*$(.*?)^END FINDINGS\s*$", text, re.M | re.S)
+rows = [l.strip() for l in (m.group(1) if m else "").splitlines() if l.strip() and "|" in l]
+counts = {}
+for r in rows:
+    sev = r.split("|", 1)[0].strip().lower()
+    counts[sev] = counts.get(sev, 0) + 1
+json.dump({"pr": int(pr), "head_sha": head, "review_base": base or None, "round": int(rnd),
+           "verdict": verdict or None, "model": model, "counts": counts, "findings": rows,
+           "findings_block_found": bool(m)}, open(out, "w"), indent=2)
+PYREPLAY
+  echo "  replay: wrote $REVIEW and $REPLAY_OUT.json; no status, no record, no round spent"
+  exit 0
+fi
 REVIEWED_BY="$CODEX_MODEL"
 [ "$ENGINE" = "claude" ] && REVIEWED_BY="$CLAUDE_MODEL"
 [ "$DEGRADED" = "1" ] && REVIEWED_BY="$CLAUDE_MODEL"

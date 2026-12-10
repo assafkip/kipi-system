@@ -1,0 +1,5 @@
+{
+ "path": "q-system/.q-system/scripts/test/test_review_outcome_watch.py",
+ "runner": "python3",
+ "timeout_s": 120
+}

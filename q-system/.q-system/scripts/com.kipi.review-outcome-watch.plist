@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- 7-day outcome watch for the pass 3 reviewer prompt (ASK-6627, Job 2 step 5).
+
+     Founder ruling 2026-12-10, option 1: roll the prompt out with no more replays;
+     the safety net is outcomes on main. Daily, it compares reverts, fix-forward PRs
+     and CI red on main in the days since the rollout PR merged with the 7 days
+     before, writes ~/.local/state/kipi/review-outcome-watch.json(l), and on worse
+     numbers files ONE line for Sana through alert-to-linear.py naming the revert.
+     A healthy day files nothing. After the 7-day window it prints "window closed"
+     and exits 0; unload it then (launchd-intent.json carries the end date).
+
+     It exits 1 when GitHub cannot be read or the alert cannot be filed, so
+     com.kipi.launchd-health sees a broken watch instead of a quiet one.
+
+     TEMPLATE: __KIPI_REPO__ and __HOME__ are materialized by install-plist.sh. The
+     code runs from the pinned job worktree (job-checkouts.json).
+
+     Install: bash q-system/.q-system/scripts/install-plist.sh com.kipi.review-outcome-watch -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.kipi.review-outcome-watch</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string><string>-lc</string>
+    <!-- Login shell so gh auth, the Linear API key and a modern python3 resolve the
+         way they do for a human (ASK-718: a job running blind for 19 days). -->
+    <string>python3 __KIPI_REPO__/q-system/.q-system/scripts/review-outcome-watch.py --repo assafkip/kipi-system --head sana/ask-6627-rollout</string>
+  </array>
+  <!-- Local 09:05: before the 09:30 launchd-health sweep reads this job's exit status. -->
+  <key>StartCalendarInterval</key><dict><key>Hour</key><integer>9</integer><key>Minute</key><integer>5</integer></dict>
+  <key>RunAtLoad</key><false/>
+  <key>StandardOutPath</key><string>__HOME__/.config/kipi/logs/review-outcome-watch.out.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/.config/kipi/logs/review-outcome-watch.err.log</string>
+</dict>
+</plist>

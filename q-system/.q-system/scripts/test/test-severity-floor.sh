@@ -393,14 +393,16 @@ ok "reviewer writes through review_md_path and counts with its own slug"
 # Interpretive rules cannot be hook-enforced (the model decides how it grades),
 # so the deterministic slice is: the anchors are present, and the round rule is
 # conditional on round > 1. A prompt that silently loses them is the failure.
-for anchor in 'blocker' 'major' 'minor' 'nit' 'BLAST RADIUS and RECOVERABILITY'; do
-  grep -q -- "$anchor" "$REVIEWER" || fail "severity anchor '$anchor' missing from reviewer prompt"
+# Case-insensitive since the ASK-6627 rollout: the pass 3 prompt says the same anchors
+# in sentence case, because shouted words were the booster style it removed.
+for anchor in 'blocker' 'major' 'minor' 'nit' 'blast radius and recoverability'; do
+  grep -qi -- "$anchor" "$REVIEWER" || fail "severity anchor '$anchor' missing from reviewer prompt"
 done
 ok "severity anchors present (blast-radius definitions for all 4 levels)"
 
 grep -q 'ROUND_RULE' "$REVIEWER"      || fail "reviewer has no round-scoped rule block"
-grep -q 'still LIVE\|STILL LIVE' "$REVIEWER" || fail "re-raise rule (repro-or-drop on repeat findings) missing"
-grep -q 'Do not escalate severity across rounds' "$REVIEWER" \
+grep -qi 'still live' "$REVIEWER" || fail "re-raise rule (repro-or-drop on repeat findings) missing"
+grep -q 'Keep the severity an earlier round gave' "$REVIEWER" \
   || fail "severity-escalation guard missing: a minor could be re-filed as a major next round"
 ROUND_IF="$(grep -n 'if \[ "\$ROUND" -gt 1 \]' "$REVIEWER" | head -1)"
 [ -n "$ROUND_IF" ] || fail "round rule must be gated on ROUND > 1 (round 1 has nothing to re-litigate)"

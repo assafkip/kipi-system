@@ -158,7 +158,8 @@ echo "  ok: GitHub must show success on the approved head; a judged (even buried
 A="$SCRIPT_DIR/../pr-review-agent.sh"
 if [ -z "$REF" ]; then
   lc="$(grep -n '_cr_why="\$(approval_carry_paths ' "$A" | head -1 | cut -d: -f1)"
-  lk="$(grep -n '^if \[ "\$PRIOR_ROUNDS" -ge "\$MAX_ROUNDS" \]' "$A" | head -1 | cut -d: -f1)"
+  # The cap line carries a --replay gate in front since ASK-6627's rollout, so match the clause, not the line start.
+  lk="$(grep -n '^if .*\[ "\$PRIOR_ROUNDS" -ge "\$MAX_ROUNDS" \]' "$A" | head -1 | cut -d: -f1)"
   [ -n "$lc" ] && [ -n "$lk" ] && [ "$lc" -lt "$lk" ] || fail "pr-review-agent.sh does not try the carry before the cap check"
   grep -q 'approval_carry_live "\$STATUS_REPO_PATH" "\$STATUS_CONTEXT"' "$A" || fail "pr-review-agent.sh skips the live check"
   grep -q 'post_reviewer_status "\$HEAD_SHA" "\$_cr_verdict"' "$A" || fail "the carry does not post through post_reviewer_status"
