@@ -1815,6 +1815,10 @@ Report an issue only when this PR introduces it and it would cause one of these:
   code depends on stops working;
 - an incomplete fix: the PR says it fixes a failure, and the same failure is
   still live at another site the PR's stated goal covers. Name that site.
+  When the fix changes how one caller reads a shared input (a guard, helper,
+  file or command), every other caller in this repo that reads that input the
+  same broken way is covered, even when the PR title names only one caller:
+  the failure sets the scope, not the title.
 
 Leave out:
 - style, naming, formatting, wording, and comment or docstring polish;
