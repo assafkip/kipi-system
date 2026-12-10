@@ -61,6 +61,7 @@ STEP_PROBES = {
     "Skeleton separation, phase 1": (
         ["python3", "validate-separation.py", "1", "--verbose"],
         {"CI": "true", "CAPABILITY_GATE_SKIP": "1"}),
+    "q-system tests, full directory": (["pytest", "q-system/.q-system/tests/", "-q"], {"CI": "true"}),
     "prd-os tests": (["pytest", "plugins/prd-os/tests/", "-q"], {}),
 }
 STRUCTURE_KINDS = {"present-but-undeclared", "declared-but-missing",
@@ -110,7 +111,32 @@ def finding_id(step: str, key: str) -> str:
     return hashlib.sha1(f"{step}\n{key}".encode()).hexdigest()[:16]
 
 
+# A WHOLE-DIRECTORY PROBE SPENDS THE BUDGET (PR #1088 round 1, minor 1). The
+# q-system tests step takes ~790s, so head plus base used the 35-minute budget
+# and every red filed "breaking commit not found". Its findings are per file,
+# read from pytest's FAILED/ERROR lines, and each probe runs that one file.
+PYTEST_FILE_STEPS = {"q-system tests, full directory": "q-system/.q-system/tests/"}
+PYTEST_FAIL_RE = re.compile(r"^(?:FAILED|ERROR) (\S+?\.py)(?:::|\s|$)")
+
+
+def pytest_failed_files(step: str, log_text: str) -> list[str]:
+    root = PYTEST_FILE_STEPS[step]
+    files = []
+    for line in log_text.splitlines():
+        m = PYTEST_FAIL_RE.match(TS_PREFIX.sub("", line).strip())
+        if not m:
+            continue
+        path = m.group(1) if m.group(1).startswith(root) else root + m.group(1)
+        if path not in files:
+            files.append(path)
+    return files
+
+
 def findings_for(step: str, log_text: str) -> list[dict]:
+    if step in PYTEST_FILE_STEPS:
+        files = pytest_failed_files(step, log_text)
+        if files:
+            return [{"step": step, "kind": "test-failed", "path": p, "key": f"test-failed: {p}"} for p in files]
     if step == CAPABILITY_STEP:
         out = []
         for red in gate_red_lines(log_text):
@@ -221,6 +247,22 @@ class Prober:
                 if kind in TEST_KINDS and k2 in TEST_KINDS and p2 == finding["path"]:
                     return True
             return False
+        if step in PYTEST_FILE_STEPS:
+            # No FAILED line names a file (a broken conftest, a crash): filed at
+            # head, unbisected, never a 790s whole-directory probe (PR #1088 r2, minor 1).
+            if not finding["path"]:
+                raise ProbeError("pytest named no failing file, so there is nothing per-file to probe")
+            rc, out = self.run(sha, ["pytest", finding["path"], "-q"], STEP_PROBES[step][1])
+            # pytest: 1 failed, 2 collection error = red; 0 passed, 5 nothing
+            # collected = green. 4 is green ONLY when the file is absent at this
+            # commit: a conftest ImportError is also 4 (PR #1088 r2, minor 3).
+            if rc in (1, 2):
+                return True
+            if rc in (0, 5):
+                return False
+            if rc == 4 and not (self.tree(sha) / finding["path"]).exists():
+                return False
+            raise ProbeError(f"pytest exited {rc} at {sha[:7]}: {out.strip()[-200:]}")
         if step in STEP_PROBES:
             argv, env = STEP_PROBES[step]
             rc, _ = self.run(sha, argv, env)

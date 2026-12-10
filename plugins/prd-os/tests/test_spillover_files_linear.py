@@ -42,7 +42,10 @@ def repo(tmp_path: Path) -> Path:
     }))
     dest = r / "q-system" / ".q-system" / "scripts"
     dest.mkdir(parents=True)
-    for name in ("alert-to-linear.py", "spillover-linear-check.py"):
+    # linear_registry.py since #1040 (ASK-458): alert-to-linear.py loads it from its
+    # own dir, and without it every filing here read "failed". Hidden a month
+    # because the nightly's prd-os step sat behind a red sweep (ASK-6811).
+    for name in ("alert-to-linear.py", "spillover-linear-check.py", "linear_registry.py"):
         shutil.copy2(SKEL_SCRIPTS / name, dest / name)
     return r
 

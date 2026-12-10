@@ -72,6 +72,54 @@ def test_a_red_gate_with_no_red_line_is_still_one_finding():
     assert [f["key"] for f in F.findings_for("prd-os tests", "")] == ["step failed"]
 
 
+QTESTS = "q-system tests, full directory"
+
+
+def test_the_q_system_tests_step_files_one_finding_per_failing_file():
+    """PR #1088 round 1, minor 1: a whole-directory probe (~790s) spent the
+    bisect budget on head and base, so each failing file is its own finding."""
+    log = "\n".join([
+        "2026-12-10T10:00:00.0Z FAILED q-system/.q-system/tests/test_morning_brief_mail.py::test_x - AssertionError",
+        "2026-12-10T10:00:00.1Z FAILED q-system/.q-system/tests/test_morning_brief_mail.py::test_y - boom",
+        "2026-12-10T10:00:00.2Z ERROR q-system/.q-system/tests/separation/test_s.py - ImportError",
+        "2026-12-10T10:00:00.3Z 2 failed, 1 error in 790.1s",
+    ])
+    got = [(f["kind"], f["path"]) for f in F.findings_for(QTESTS, log)]
+    assert got == [("test-failed", "q-system/.q-system/tests/test_morning_brief_mail.py"),
+                   ("test-failed", "q-system/.q-system/tests/separation/test_s.py")]
+    assert [f["key"] for f in F.findings_for(QTESTS, "Traceback: no summary")] == ["step failed"]
+
+
+def test_a_q_system_tests_probe_runs_only_the_failing_file(tmp_path):
+    class P(F.Prober):
+        def __init__(self, rc):
+            self.calls, self.rc = [], rc
+
+        def run(self, sha, argv, env):
+            self.calls.append(argv)
+            return self.rc, ""
+
+        def tree(self, sha):
+            return tmp_path / sha
+
+    path = "q-system/.q-system/tests/test_morning_brief_mail.py"
+    find = {"step": QTESTS, "kind": "test-failed", "path": path, "key": f"test-failed: {path}"}
+    p = P(1)
+    assert p.red(find, "c1") is True and p.calls == [["pytest", path, "-q"]]
+    assert P(4).red(find, "c0") is False, "a file that did not exist yet is green at that commit"
+    (tmp_path / "c2" / path).parent.mkdir(parents=True)
+    (tmp_path / "c2" / path).write_text("")
+    with pytest.raises(F.ProbeError):
+        P(4).red(find, "c2")      # r2 minor 3: rc 4 with the file present is a conftest error, not green
+    with pytest.raises(F.ProbeError):
+        P(3).red(find, "c0")
+    nofile = dict(find, path=None, kind="step", key="step failed")
+    p = P(0)
+    with pytest.raises(F.ProbeError):
+        p.red(nofile, "c0")       # r2 minor 1: no file named, no whole-directory probe
+    assert p.calls == []
+
+
 # ---------------------------------------------------------------- bisect
 class FakeProber:
     def __init__(self, red, broken=()):
