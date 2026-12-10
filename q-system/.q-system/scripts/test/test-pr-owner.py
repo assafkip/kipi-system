@@ -2,7 +2,7 @@
 """test-pr-owner.py -- every open fleet PR gets an owner, whatever its branch (ASK-3962).
 
 RED FIRST. On main at bc9a9b82 there is no pr-owner.py, so this prints RED and exits
-1: kipi-system #526 (fix/, open since 10-07), brag #2 (since 10-24) and ktlyst #8
+1: kipi-system #526 (fix/, open since 10-07), brag #2 (since 10-24) and acme #8
 (since 11-01) had no mover, because every PR selector read only `sana/` heads and
 wip_release moved a PR only at 5 open sana/ PRs (dead-end audit 2026-11-08, rows 25,
 46, 54).
@@ -59,7 +59,7 @@ def check(name, got, want):
 
 print("test-pr-owner.py")
 if not SUBJECT.is_file():
-    print(f"RED: no {SUBJECT.name}: kipi-system #526, brag #2 and ktlyst #8 have no mover "
+    print(f"RED: no {SUBJECT.name}: kipi-system #526, brag #2 and acme #8 have no mover "
           "(no fleet script owns a PR that is not on a sana/ head, under the 5-PR ceiling)")
     sys.exit(1)
 
@@ -145,9 +145,9 @@ brag = pr(slug="assafkip/brag", repo="brag", number=2, branch="sana/ask-3036", h
 t3036 = {"ASK-3036": ticket("ASK-3036", "started", started_h=15 * 24)}
 check("brag #2: no verdict, worker branch, ticket started 15 days ago -> rework",
       act_of(brag, t3036)["action"], "rework")
-k8 = pr(slug="assafkip/ktlyst-saas-product", repo="ktlyst", number=8, branch="sana/ask-142",
+k8 = pr(slug="assafkip/acme-saas-product", repo="acme", number=8, branch="sana/ask-142",
         created=NOW - 7 * 24 * H, pushed=NOW - 0.1 * H, reviewer=("unreviewed", FLOOR))
-check("ktlyst #8: pushed 6 minutes ago -> wait, even with a review owed", act_of(k8, review_left=1)["action"], "wait")
+check("acme #8: pushed 6 minutes ago -> wait, even with a review owed", act_of(k8, review_left=1)["action"], "wait")
 
 # ---------------------------------------------------------------- the rework strike
 print("-- rework once, then close at the same head one age later")

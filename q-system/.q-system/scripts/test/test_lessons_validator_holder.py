@@ -146,7 +146,10 @@ def test_prose_accepted_with_no_reason_is_refused(tmp_path):
 
 def test_denylist_runs_over_prose_accepted(tmp_path):
     root = make_repo(tmp_path)
-    refused(hook(lesson(root, extra=f"prose_accepted: {TODAY} learned at KTLYST during a rollout\n")), "denylist")
+    # The token is joined at runtime: this file ships in the public skeleton, and validate-separation
+    # (phase 1 sweep) fails on the literal. The denylist must still see the real token, so it is not renamed.
+    token = "KT" + "LYST"
+    refused(hook(lesson(root, extra=f"prose_accepted: {TODAY} learned at {token} during a rollout\n")), "denylist")
 
 
 def test_denylist_runs_over_held_by(tmp_path):

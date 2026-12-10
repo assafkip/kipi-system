@@ -15,7 +15,7 @@ WHY IT EXISTS. The dead-end audit of 2026-11-08 (~/.config/kipi/handoffs/
     or human-shaped PR was never selected. kipi-system #526 (fix/) sat open from
     2026-10-07.
   * wip_release moves a PR only when a repo holds 5 open sana/ PRs. No target repo
-    held more than 3, so brag #2 (since 10-24) and ktlyst #8 (since 11-01) sat
+    held more than 3, so brag #2 (since 10-24) and acme #8 (since 11-01) sat
     under the ceiling with no mover in either system (audit C3).
 This job is their consumer: terminal-states.json ticket_states `open-pr` names it
 as the by-age exit, and test-fleet-liveness.py holds the row to this file.
@@ -36,7 +36,7 @@ run. Client repos are in (RULE-2026-10-30-A).
 WHAT IT DOES TO ONE PR, decide() below. A PR younger than 48 hours belongs to
 whatever opened it, and a PR pushed in the last 12 hours belongs to whoever pushed.
 The design on ASK-3962 put the 12 hours in front of closes only; the second live
-dry run (2026-11-08 20:4xZ) would then have run a review on ktlyst #8 minutes after
+dry run (2026-11-08 20:4xZ) would then have run a review on acme #8 minutes after
 an agent pushed it and held its review on purpose. So it gates every write. Then:
   * a lessons PR whose every ledger entry is already on its base: close as
     superseded. Decided by content, the way the 4 weekly batches (#515, #518, #536,
