@@ -3788,6 +3788,11 @@ re-litigate the design. For EACH finding, either:
   - fix it, and add a test that FAILS without the fix (observed red, then green), or
   - answer it with the file:line that already handles it.
 
+A minor is fixed only when a review round remains. With no round left, reject it on
+the PR with the reason; it is never queued, never a ticket, never a spillover row.
+The next review reads only your delta, and zero findings is its normal outcome:
+do not add work to give it something to read (ASK-6627, founder 2026-12-10).
+
 ## REPLY ON THE LINEAR ISSUE, NOT ONLY THE PR
 
 The review conversation lives on $ISSUE, because that is the one surface both you
