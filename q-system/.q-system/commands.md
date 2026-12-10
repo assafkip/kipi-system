@@ -1177,7 +1177,7 @@ All existing rules in decisions.md are retroactively tagged `[USER-DIRECTED]` si
 
 | Script | Who runs it | Command |
 |--------|-------------|---------|
-| `granola-voice-synthesize.py` | `automation/voice_refresh.py` step, scheduled by `automation/com.kipi.voice-refresh.plist` | `python3 q-system/.q-system/scripts/granola-voice-synthesize.py <corpus_dir>` |
+| `granola-voice-synthesize.py` | `automation/voice_refresh.py` `refresh()` step, run by hand (the voice-refresh plist only runs `--stale-check`, which never reaches it) | `python3 q-system/.q-system/scripts/granola-voice-synthesize.py <corpus_dir>` |
 | `founder-judge-calibration.py` | by hand, when a calibration question is asked | `python3 q-system/.q-system/scripts/founder-judge-calibration.py --help` |
 | `run_type_baseline.py` | by hand, before and after each part under ASK-6014 | `python3 q-system/.q-system/scripts/run_type_baseline.py --table` |
 | `instance-fact-inventory.py` | by hand, in the skeleton data-containment flow (tests in `q-system/.q-system/tests/separation/`) | `python3 q-system/.q-system/scripts/instance-fact-inventory.py --help` |
