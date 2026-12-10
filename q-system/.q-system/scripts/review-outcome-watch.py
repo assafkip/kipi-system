@@ -12,10 +12,10 @@ Run daily by com.kipi.review-outcome-watch. Each run:
   but say so until it is merged;
 - counts, in the 7 days before the merge and in the days since (up to 7):
   reverts (a merged PR titled "Revert ..."), fix-forward PRs (a merged PR titled
-  "main red", "red main", "fix-forward" or "hotfix"), and failed workflow runs
-  on main;
-- compares per-day rates; the post side's elapsed time is floored at 1 day so a
-  run minutes after the merge cannot divide by almost nothing;
+  "main red", "red main", "fix-forward" or "hotfix"), and failed push-triggered
+  workflow runs on main;
+- compares the count since the merge with the whole 7 days before; CI red counts
+  push runs only;
 - writes the result to <state>/review-outcome-watch.json and appends one line to
   <state>/review-outcome-watch.jsonl (this script is the only writer of both);
 - on a worse rate, files ONE line for Sana through alert-to-linear.py naming the
@@ -85,15 +85,25 @@ def count_window(prs: list, runs: list, start: datetime, end: datetime, skip_pr:
     return {
         "reverts": sum(1 for p in merged if REVERT_RE.search(p.get("title", ""))),
         "fix_forwards": sum(1 for p in merged if FIX_FORWARD_RE.search(p.get("title", ""))),
+        # Push runs only (PR #1089 review, minor): 15 of 20 failures on main in the
+        # captured fortnight were the scheduled Nightly gates run, which fails most
+        # days whatever merged, and read a regression-free week as worse.
         "ci_red": sum(1 for r in runs if r.get("conclusion") == "failure"
+                      and r.get("event") == "push"
                       and in_window(r.get("createdAt", ""), start, end)),
     }
 
 
-def worse_metrics(before: dict, after: dict, after_days: float) -> list[str]:
-    """Metrics whose per-day rate after the merge is above the 7 days before."""
-    days = max(after_days, 1.0)
-    return [m for m in METRICS if after[m] / days > before[m] / WINDOW.days]
+def worse_metrics(before: dict, after: dict) -> list[str]:
+    """Metrics whose count since the merge already exceeds the WHOLE 7 days before.
+
+    Counts, not per-day rates (PR #1089 review, minor): two failures in the first
+    day read as a higher rate than ten in the week before, and the alert's own
+    numbers then contradicted its headline. A count comparison can only say worse
+    when the post side has more events than the full pre-week; one revert or
+    fix-forward against a zero week still says it.
+    """
+    return [m for m in METRICS if after[m] > before[m]]
 
 
 def state_dir() -> Path:
@@ -110,12 +120,15 @@ def write_state(result: dict) -> None:
         fh.write(json.dumps(result) + "\n")
 
 
-def already_alerted(merge_sha: str) -> bool:
+def already_alerted(merge_sha: str) -> str | None:
+    """When this window's alert was filed, from the last state; None if never."""
     try:
         prev = json.loads((state_dir() / "review-outcome-watch.json").read_text())
     except (OSError, ValueError):
-        return False
-    return bool(prev.get("alerted_at")) and prev.get("merge_sha") == merge_sha
+        return None
+    if prev.get("merge_sha") != merge_sha:
+        return None
+    return prev.get("alerted_at") or None
 
 
 def file_alert(line: str) -> bool:
@@ -125,7 +138,7 @@ def file_alert(line: str) -> bool:
 
 
 def alert_line(pr: int, sha: str, before: dict, after: dict, worse: list[str]) -> str:
-    nums = ", ".join(f"{m} {before[m]} before vs {after[m]} after" for m in METRICS)
+    nums = ", ".join(f"{m} {before[m]} in the 7 days before vs {after[m]} since" for m in METRICS)
     return (f"review-outcome-watch: main got worse after the pass 3 reviewer prompt (PR #{pr}): "
             f"{', '.join(worse)} up ({nums}). Revert it: git revert {sha[:12]} (ASK-6627)")
 
@@ -150,7 +163,7 @@ def evaluate(repo: str, pr: int, now: datetime) -> tuple[dict, str | None]:
     before = count_window(prs, runs, start, merged_at, pr)
     after = count_window(prs, runs, merged_at, post_end, pr)
     after_days = (post_end - merged_at).total_seconds() / 86400
-    worse = worse_metrics(before, after, after_days)
+    worse = worse_metrics(before, after)
     result = {**base, "status": "worse" if worse else "healthy", "before": before,
               "after": after, "after_days": round(after_days, 2), "worse": worse}
     line = alert_line(pr, sha, before, after, worse) if worse else None
@@ -179,8 +192,12 @@ def main(argv: list[str]) -> int:
     if result["status"] == "closed":
         print(f"review-outcome-watch: window closed {result['window_ends'][:10]}; nothing to do")
         return 0
-    if line and already_alerted(result["merge_sha"]):
-        result["alerted_at"] = "earlier run"
+    # The alert marker survives every later run of the window, healthy ones included
+    # (PR #1089 review, major: a healthy day rewrote the state without it, and the
+    # next worse day filed a second ticket with a different fingerprint).
+    earlier = already_alerted(result["merge_sha"]) if result.get("merge_sha") else None
+    if earlier:
+        result["alerted_at"] = earlier
         line = None
     if line:
         if not file_alert(line):

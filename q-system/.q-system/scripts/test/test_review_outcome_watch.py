@@ -8,11 +8,14 @@ KIPI_STATE_DIR keeps state off ~/.local/state/kipi. The real script runs.
 
 Cases, picked from the real data:
 - healthy: rollout merged 2026-12-03, read 2026-12-10. Before: 2 reverts, 0
-  fix-forwards, 10 CI red. After: 0, 0, 9. Nothing filed.
+  fix-forwards, 3 CI red on push. After: 0, 0, 2. Nothing filed.
 - worse: merged 2026-12-04, read 2026-12-10T22. After carries the real
   "main red: ..." fix-forward (#1086), before has none. ONE line filed, naming
   the revert; a second run the same window files nothing more.
-Mutant: invert the comparison in worse_metrics and the healthy case files (red).
+- one alert per window: worse (files), then a healthy run, then worse again files
+  nothing more (PR #1089 review, major: a healthy run used to drop the marker).
+Mutants: invert the comparison in worse_metrics (healthy case files); stop carrying
+alerted_at into a healthy run (the third run files a second line).
 """
 from __future__ import annotations
 
@@ -72,7 +75,7 @@ def case_healthy(root: Path) -> None:
     check(out.returncode == 0, f"healthy run exits 0 (got {out.returncode}: {out.stderr[-300:]})")
     s = state(root)
     check(s["status"] == "healthy", f"healthy window reads healthy (got {s['status']}, {s.get('worse')})")
-    check(s["before"] == {"reverts": 2, "fix_forwards": 0, "ci_red": 10}, f"before counts {s['before']}")
+    check(s["before"] == {"reverts": 2, "fix_forwards": 0, "ci_red": 3}, f"before counts {s['before']}")
     check(alerts(root) == [], "a healthy day files nothing")
 
 
@@ -90,6 +93,15 @@ def case_worse(root: Path) -> None:
     check(len(hist) == 2, f"each run appends one history line (got {len(hist)})")
 
 
+def case_one_alert_across_a_healthy_run(root: Path) -> None:
+    run(root, "2026-12-04T00:00:00Z", "2026-12-10T22:00:00Z")   # worse: files
+    run(root, "2026-12-04T00:00:00Z", "2026-12-06T00:00:00Z")   # healthy in between
+    check(state(root)["status"] == "healthy" and bool(state(root).get("alerted_at")),
+          "a healthy run keeps the window's alert marker")
+    run(root, "2026-12-04T00:00:00Z", "2026-12-10T23:00:00Z")   # worse again
+    check(len(alerts(root)) == 1, f"one alert across worse, healthy, worse (got {len(alerts(root))})")
+
+
 def case_pending_and_closed(root: Path) -> None:
     out = run(root, "", "2026-12-10T00:00:00Z")
     check(out.returncode == 0 and state(root)["status"] == "pending", "an unmerged PR reads pending")
@@ -100,7 +112,7 @@ def case_pending_and_closed(root: Path) -> None:
 
 def main() -> int:
     print("test_review_outcome_watch.py")
-    for case in (case_healthy, case_worse, case_pending_and_closed):
+    for case in (case_healthy, case_worse, case_one_alert_across_a_healthy_run, case_pending_and_closed):
         with tempfile.TemporaryDirectory() as tmp:
             case(Path(tmp))
     print(f"\n{'FAIL' if FAILS else 'PASS'}: {len(FAILS)} failed")
