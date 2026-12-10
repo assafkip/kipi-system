@@ -120,13 +120,16 @@ def write_state(result: dict) -> None:
         fh.write(json.dumps(result) + "\n")
 
 
-def already_alerted(merge_sha: str) -> str | None:
-    """When this window's alert was filed, from the last state; None if never."""
+def already_alerted(merged_at: str) -> str | None:
+    """When this window's alert was filed, from the last state; None if never.
+
+    Keyed on merged_at, not the merge sha (PR #1089 round 2, minor): gh can report
+    mergeCommit null, and an empty key skipped the dedup and filed every day."""
     try:
         prev = json.loads((state_dir() / "review-outcome-watch.json").read_text())
     except (OSError, ValueError):
         return None
-    if prev.get("merge_sha") != merge_sha:
+    if prev.get("merged_at") != merged_at:
         return None
     return prev.get("alerted_at") or None
 
@@ -138,9 +141,10 @@ def file_alert(line: str) -> bool:
 
 
 def alert_line(pr: int, sha: str, before: dict, after: dict, worse: list[str]) -> str:
+    how = ("git" " revert " + sha[:12]) if sha else f"revert the merge commit of PR #{pr}"
     nums = ", ".join(f"{m} {before[m]} in the 7 days before vs {after[m]} since" for m in METRICS)
     return (f"review-outcome-watch: main got worse after the pass 3 reviewer prompt (PR #{pr}): "
-            f"{', '.join(worse)} up ({nums}). Revert it: git revert {sha[:12]} (ASK-6627)")
+            f"{', '.join(worse)} up ({nums}). Revert it: {how} (ASK-6627)")
 
 
 def evaluate(repo: str, pr: int, now: datetime) -> tuple[dict, str | None]:
@@ -195,7 +199,7 @@ def main(argv: list[str]) -> int:
     # The alert marker survives every later run of the window, healthy ones included
     # (PR #1089 review, major: a healthy day rewrote the state without it, and the
     # next worse day filed a second ticket with a different fingerprint).
-    earlier = already_alerted(result["merge_sha"]) if result.get("merge_sha") else None
+    earlier = already_alerted(result["merged_at"]) if result.get("merged_at") else None
     if earlier:
         result["alerted_at"] = earlier
         line = None

@@ -39,13 +39,14 @@ def check(cond: bool, msg: str) -> None:
         FAILS.append(msg)
 
 
-def make_gh(bin_dir: Path, merged_at: str) -> None:
+def make_gh(bin_dir: Path, merged_at: str, sha: str = MERGE_SHA) -> None:
     bin_dir.mkdir(parents=True, exist_ok=True)
     gh = bin_dir / "gh"
+    merge_commit = '{"oid":"%s"}' % sha if sha else "null"
     gh.write_text(f"""#!/usr/bin/env bash
 case "$1 $2" in
   "pr list") case "$*" in *--head*) printf '[{{"number":9999,"state":"MERGED"}}]\\n' ;; *) cat "{FX}/prs-merged.json" ;; esac ;;
-  "pr view") printf '{{"mergedAt":"{merged_at}","mergeCommit":{{"oid":"{MERGE_SHA}"}}}}\\n' ;;
+  "pr view") printf '{{"mergedAt":"{merged_at}","mergeCommit":{merge_commit}}}\\n' ;;
   "run list") cat "{FX}/runs-main.json" ;;
   *) echo "stub gh: unexpected $*" >&2; exit 9 ;;
 esac
@@ -53,8 +54,8 @@ esac
     gh.chmod(0o755)
 
 
-def run(root: Path, merged_at: str, now: str) -> subprocess.CompletedProcess:
-    make_gh(root / "bin", merged_at)
+def run(root: Path, merged_at: str, now: str, sha: str = MERGE_SHA) -> subprocess.CompletedProcess:
+    make_gh(root / "bin", merged_at, sha)
     env = dict(os.environ, PATH=f"{root / 'bin'}:{os.environ['PATH']}",
                KIPI_STATE_DIR=str(root / "state"), KIPI_ALERT_CAPTURE=str(root / "alerts.txt"))
     return subprocess.run([sys.executable, str(SCRIPT), "--repo", "assafkip/kipi-system",
@@ -102,6 +103,15 @@ def case_one_alert_across_a_healthy_run(root: Path) -> None:
     check(len(alerts(root)) == 1, f"one alert across worse, healthy, worse (got {len(alerts(root))})")
 
 
+def case_null_merge_commit_still_dedups(root: Path) -> None:
+    # gh can answer mergeCommit null (PR #1089 round 2, minor): the window is still one alert.
+    for now in ("2026-12-10T21:00:00Z", "2026-12-10T22:00:00Z", "2026-12-10T23:00:00Z"):
+        run(root, "2026-12-04T00:00:00Z", now, sha="")
+    lines = alerts(root)
+    check(len(lines) == 1, f"null mergeCommit: one alert across three worse runs (got {len(lines)})")
+    check(bool(lines) and "merge commit of PR #9999" in lines[0], "with no sha the alert names the PR to revert")
+
+
 def case_pending_and_closed(root: Path) -> None:
     out = run(root, "", "2026-12-10T00:00:00Z")
     check(out.returncode == 0 and state(root)["status"] == "pending", "an unmerged PR reads pending")
@@ -112,7 +122,8 @@ def case_pending_and_closed(root: Path) -> None:
 
 def main() -> int:
     print("test_review_outcome_watch.py")
-    for case in (case_healthy, case_worse, case_one_alert_across_a_healthy_run, case_pending_and_closed):
+    for case in (case_healthy, case_worse, case_one_alert_across_a_healthy_run,
+                 case_null_merge_commit_still_dedups, case_pending_and_closed):
         with tempfile.TemporaryDirectory() as tmp:
             case(Path(tmp))
     print(f"\n{'FAIL' if FAILS else 'PASS'}: {len(FAILS)} failed")
