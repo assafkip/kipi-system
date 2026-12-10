@@ -184,7 +184,10 @@ SHAPES = (
         # before a noun phrase in every arm, so "it was really slow" and "what
         # looked like a fix was really slow" stay legal. Accepted cost: a setup verb
         # plus "actually" on a plain fact ("we expected rain, it was actually warm")
-        # is refused; that is the same rhetorical move and costs one revise. Re-measured on
+        # is refused; that is the same rhetorical move and costs one revise. Arm 4
+        # (1.13.102): 12 of 12 ordinary reveals ("The real cause was", "In reality
+        # it was", "The truth was") passed the first three arms, one of them in a
+        # draft the lane itself banked. Same corpus re-swept after: 0 hits. Re-measured on
         # every run by the instance-side pipeline/tests/test_slop_shapes.py
         # (TestTheRevealTwist), which sweeps the corpus this public package lacks.
         "slop-reveal-twist",
@@ -199,15 +202,25 @@ SHAPES = (
             r"[^.!?\n]{0,120}(?:[.!?;,:\u2014\u2013-]\s*|\s+but\s+)(?:but\s+)?"
             r"(?:(?:it|this|that|they|the\s+(?:real\s+)?\w+)"
             r"(?:\s+(?:was|were|is)|['\u2019](?:s|re))\s+"
-            r"(?:actually|in\s+fact|really\s+(?:just\s+)?(?:a|an|the|one)\b)"
+            r"(?:actually|in\s+(?:fact|reality)|really\s+(?:just\s+)?(?:a|an|the|one)\b)"
             r"|(?:it|this|that|they|the\s+(?:real\s+)?\w+)\s+"
             r"(?:actually\s+(?:was|were)|turn(?:ed|s)\s+out\s+to\s+be)"
             r"|turn(?:ed|s)\s+out\s+(?:to\s+be|(?:that\s+)?(?:it|this|that|they)"
             r"(?:\s+(?:was|were|is)|['\u2019](?:s|re))))\b"
             # Arm 2: "what looked like X turned out to be Y / was actually Y".
-            r"|\bwhat\s+(?:looked|seemed|appeared|felt)\s+(?:like|to\s+be)\b[^.!?\n]{0,100}?"
+            r"|\bwhat\s+(?:(?:looked|seemed|appeared|felt)\s+(?:like|to\s+be)|"
+            r"(?:they|we|i|you|everyone|everybody|the\s+\w+)\s+"
+            r"(?:saw|thought|assumed|believed|expected|blamed|called|flagged))\b"
+            r"[^.!?\n]{0,100}?"
             r"\b(?:turn(?:ed|s)\s+out\s+to\s+be|(?:was|is)\s+"
-            r"(?:actually|really\s+(?:just\s+)?(?:a|an|the|one)\b))\b"
+            r"(?:actually|in\s+(?:fact|reality)|really\s+(?:just\s+)?(?:a|an|the|one)\b))\b"
+            # Arm 4 (PR 843 review round 1): the reveal with the symptom implied, so it
+            # needs no setup verb. Past tense only: his published text has "The truth
+            # is someone probably saw..." and "Here is the real problem:", both legal.
+            r"|\bthe\s+(?:real|actual|true|underlying)\s+(?:cause|problem|issue|story|"
+            r"reason|culprit|source|driver|bug)\s+(?:was|were)\b"
+            r"|\bthe\s+truth\s+was\b"
+            r"|(?:^|[.!?]\s+)in\s+(?:fact|reality),?\s+(?:it|this|that|they)\s+(?:was|were)\b"
             # Arm 3: past-tense negation then the real cause.
             r"|\b(?:it|this|that)\s+(?:wasn['\u2019]?t|was\s+not)\s+[^.!?\n,;]{1,60}"
             r"(?:[,;\u2014]\s*(?:it|this|that)\s+was\b|"

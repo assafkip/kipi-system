@@ -188,3 +188,48 @@ def _names_a_person(text):
 def test_the_person_guard_catches_a_leak(leak):
     """Negative self-test: the guard above must be able to fail."""
     assert _names_a_person(leak)
+
+
+#: The ordinary English forms of the same reveal (consulting PR 843 review round 1,
+#: finding 3): 12 of 12 passed 1.13.101. The ruling's own instruction says "any
+#: setup-then-twist about what the cause really was", so the rule is graded on that.
+ORDINARY_REVEALS = (
+    "They saw a billing bug. The real cause was a resale ring.",
+    "They thought it was a billing bug. In reality it was a resale ring.",
+    "They thought it was a billing bug. In fact it was a resale ring.",
+    "The team blamed the index. The real problem was a resale ring.",
+    "Everyone assumed it was churn. The truth was a pricing bug.",
+    "It looked like a billing bug. The real story was a resale ring.",
+    "What looked like a billing bug was in reality a resale ring.",
+    "They flagged it as fraud. The actual cause was a bad join.",
+    "What they thought was a billing bug was really a resale ring.",
+    "The real problem was not the index, it was a resale ring.",
+    "They thought it was a billing bug. In fact, it was a resale ring.",
+    "The real cause was not the index. It was a resale ring.",
+    # A draft the lane itself generated and banked, before this rule existed. The
+    # reviewer found it, so it is a real producer, not a sentence written to fit.
+    "The thing that finally broke the cycle for a bookkeeper I worked with was "
+    "realizing the REAL problem was not which tool -- it was that their data lived "
+    "in too many places.",
+)
+
+#: Present tense and plain use of the same nouns, from the shapes in his published
+#: text (reworded). The widened arm is past tense only because of these.
+ORDINARY_REAL_NOUNS = (
+    "The truth is someone probably saw the same pattern weeks earlier.",
+    "Here is the real problem: nobody owns the queue.",
+    "I rewrote the filter three times before I saw the real problem.",
+    "That's the real question.",
+    "The person with the actual problem describes the chore.",
+    "In fact the queue drained by noon.",
+)
+
+
+@pytest.mark.parametrize("draft", ORDINARY_REVEALS)
+def test_the_ordinary_reveal_is_refused(draft):
+    assert RULE in {v["rule"] for v in slop_shapes.check(draft)}, draft
+
+
+@pytest.mark.parametrize("text", ORDINARY_REAL_NOUNS)
+def test_present_tense_real_nouns_pass(text):
+    assert RULE not in {v["rule"] for v in slop_shapes.check(text)}, text

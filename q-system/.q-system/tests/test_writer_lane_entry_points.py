@@ -164,11 +164,13 @@ def test_assaf_voice_section_sits_before_its_load_section():
 
 def test_every_derived_roster_file_carries_the_section_or_a_disposition():
     found = []
-    # A .claude/ file is edited only through a proposal, so a proposal that targets it counts
-    # (test_every_proposed_section_equals_the_canonical_one checks that proposal's text).
-    proposed = {e["file"] for p in (PROP_HOME, PROP_REPO) for e in _inserts(p)}
+    # No exemption for a file a proposal targets. One used to exist ("a proposal counts"),
+    # and it hid a skeleton sync deleting this section from the hitlist agent: the proposal
+    # was applied in consulting only, the skeleton copy never had it, and the next sync
+    # overwrote it while this test stayed green (consulting PR 843 review round 1). The
+    # proposal is now applied in the skeleton too, so the file itself is what is checked.
     for rel in roster():
-        if rel in DISPOSED or rel in proposed:
+        if rel in DISPOSED:
             continue
         probs = problems((REPO / rel).read_text())
         if probs:
