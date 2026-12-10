@@ -590,6 +590,45 @@ def test_a_worktree_capture_bundles_onto_the_main_checkouts_ledger(tmp_path, mon
     assert link["state"] == "appended" and link["identifier"] == "ASK-9120", link
 
 
+def test_a_missing_primary_ledger_fails_and_a_missing_sibling_is_skipped(repo, tmp_path):
+    """PR #1046 review: the job names its ledger roots by absolute path, so a layout without
+    them used to print 'no repo' and exit 0 forever. The FIRST root is the job's own ledger:
+    missing means it cannot do its job (exit 1). Later roots are siblings and stay optional."""
+    capture = tmp_path / "capture.txt"
+    env = dict(os.environ, KIPI_ALERT_CAPTURE=str(capture))
+    gone = tmp_path / "no-such-checkout"
+    res = subprocess.run([sys.executable, str(CHECK), str(gone), str(repo)],
+                         capture_output=True, text=True, env=env, timeout=120)
+    assert res.returncode == 1 and "primary ledger" in res.stderr
+    _seed(repo, [])  # a real primary has its ledger file (round 5: no file now fails)
+    ok = subprocess.run([sys.executable, str(CHECK), str(repo), str(gone)],
+                        capture_output=True, text=True, env=env, timeout=120)
+    assert ok.returncode == 0 and "skipped" in ok.stdout
+
+
+def test_a_primary_checkout_without_a_ledger_file_fails(repo, tmp_path):
+    """PR #1046 review round 5: the guard keyed on is_dir(), so a checkout that exists but
+    holds no .prd-os/spillover.jsonl (the sp-32d50642 shape) printed open=0 and exited 0."""
+    capture = tmp_path / "capture.txt"
+    env = dict(os.environ, KIPI_ALERT_CAPTURE=str(capture))
+    bare = tmp_path / "checkout-without-ledger"
+    bare.mkdir()
+    res = subprocess.run([sys.executable, str(CHECK), str(bare), str(repo)],
+                         capture_output=True, text=True, env=env, timeout=120)
+    assert res.returncode == 1 and "primary ledger" in res.stderr, (res.returncode, res.stderr)
+
+
+def test_the_job_template_names_the_primary_ledger_first():
+    """PR #1046 review round 2: the exit-1 guard keys on the FIRST target, so the launchd template
+    must put the shared kipi-system checkout first. A reorder would retarget the guard."""
+    plist = (Path(__file__).resolve().parents[3] / "automation" / "com.kipi.spillover-linear-check.plist").read_text()
+    import re as _re
+    m = _re.search(r"spillover-linear-check\.py\s+(\S+)\s+(\S+)\s+(\S+)</string>", plist)
+    assert m, "the command line was not found"
+    assert m.group(1) == "__HOME__/projects/kipi-system", m.groups()
+    assert m.group(2).endswith("/consulting") and m.group(3).endswith("/chief")
+
+
 def test_the_ticket_text_names_the_reviewed_head_when_the_row_has_one():
     import importlib.util
     spec = importlib.util.spec_from_file_location("slc_sha", CHECK)

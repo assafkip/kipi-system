@@ -13,7 +13,11 @@
      cannot send its summary alert, and com.kipi.launchd-health reads every
      com.kipi.* job's LastExitStatus, so a broken check becomes a ticket too.
 
-     Ledgers: this checkout plus its sibling consulting and chief checkouts. A
+     Ledgers: the shared kipi-system checkout plus its sibling consulting and chief
+     checkouts, by ABSOLUTE path (ASK-6627, sp-32d50642). The CODE runs from the pinned
+     worktree (__KIPI_REPO__, job-checkouts.json) so every merged filer fix reaches the
+     daily check; the LEDGERS are untracked data that only the shared checkouts hold, and
+     a pinned tree cannot climb to its siblings with /.. (PR #632). A
      missing sibling prints "no repo" and is skipped, so the template stays
      usable on a machine that has only kipi-system.
 
@@ -29,7 +33,7 @@
     <string>/bin/bash</string><string>-lc</string>
     <!-- Login shell so the Linear API key and a modern python3 resolve the same
          way they do for a human (ASK-718: a job running blind for 19 days). -->
-    <string>python3 __KIPI_REPO__/q-system/.q-system/scripts/spillover-linear-check.py __KIPI_REPO__ __KIPI_REPO__/../consulting __KIPI_REPO__/../chief</string>
+    <string>python3 __KIPI_REPO__/q-system/.q-system/scripts/spillover-linear-check.py __HOME__/projects/kipi-system __HOME__/projects/consulting __HOME__/projects/chief</string>
   </array>
   <!-- Local 08:10: after the overnight review runs have captured their rows,
        before the 09:30 launchd-health sweep reads this job's exit status. -->

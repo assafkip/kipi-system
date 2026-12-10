@@ -29,6 +29,7 @@
     "com.kipi.linear-route-decide",
     "com.kipi.owner-assaf-route",
     "com.kipi.pr-owner",
+    "com.kipi.spillover-linear-check",
     "com.kipi.stall-sweep",
     "com.kipi.worktree-reaper"
   ],
@@ -86,12 +87,6 @@
       "ticket": "ASK-3967",
       "since": "2026-11-08",
       "expires": "2026-11-15"
-    },
-    "com.kipi.spillover-linear-check": {
-      "reason": "Names its sibling repos relative to the checkout (__KIPI_REPO__/../consulting, ../chief); pinned, those paths do not exist and the checker skips them and exits 0 (PR #632 review, major 2). Needs absolute sibling paths first.",
-      "ticket": "ASK-3967",
-      "since": "2026-11-08",
-      "expires": "2026-12-08"
     },
     "com.kipi.fleet-full-suite-scan": {
       "reason": "Installed on this machine, and its reads and writes in the checkout were not measured in ASK-3966.",

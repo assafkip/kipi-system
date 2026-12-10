@@ -263,7 +263,13 @@ the Opus agentic reviewer. The live engine's cost per review is not logged anywh
 
 Binding: closes go only through `spillover-linear-check.py` (spillover) and the linear-sync close verb of PR #1032
 (other tickets, round 2 owed). The plan's stop line stays binding: known-answer >= 90% strict and judge
-agreement >= 80%, each with n >= 50.
+agreement >= 80%, each with n >= 50, and at least 20 known NOT-real cases judged. Measured: with 49 real of 54 an
+always-real judge scores 90.7%, above the 90% floor, so accuracy alone releases nothing true (sp-50e2972a). The
+verdict run's own instrument (`analyze.py`, kept in the run's state dir `~/.local/state/kipi/spillover-review/bin`, not in
+this repo) refuses a pass below 20 judged negatives: its `analysis.json` reports `stop_line.ka_neg_n` and `ka_neg_min`,
+and `pass` is false while `ka_neg_n` < 20. Today `ka_neg_n` is 5. Whoever releases a label-based close reads that field;
+this repo holds the rule, the instrument holds the check. Independent negatives are scarce on purpose: the only other
+voided not-real rows are the Opus verdicts this run wrote, which cannot grade the judge that wrote them.
 
 | Path | Tickets it reaches | Cost | Status |
 |---|---|---|---|
