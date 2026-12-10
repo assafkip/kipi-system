@@ -121,4 +121,26 @@ run_agent "$WORK/run2.out" --replay "$FROZEN" --replay-round 1 --replay-out "$RE
 [ -s "$CLAUDE_LOG" ] && fail "--replay with --post still called the model"
 ok "--replay with --post is refused before the model runs"
 
+# --- 3. every earlier-round reader in a replay stops at --replay-before ------
+# The ASK-6756 scope drop read every review file of the PR, so a replay of R2 saw the
+# historical R3 as "the last earlier round" (ASK-6627 fresh replay). Line 643's loop is
+# the round count, which a replay overrides from --replay-round, so it is exempt.
+A="$SRC_DIR/pr-review-agent.sh"
+FN="$(sed -n '/^replay_sees_review() {/,/^}/p' "$A")"
+[ -n "$FN" ] || fail "replay_sees_review() is missing from pr-review-agent.sh"
+(
+  eval "$FN"; PR=1067; REPLAY=1; REPLAY_BEFORE=20261208-162658
+  replay_sees_review /x/owner-repo-pr-1067-20261208-161714.md || fail "an earlier round was hidden from the replay"
+  replay_sees_review /x/owner-repo-pr-1067-20261208-162658.md && fail "the replayed round's own file was shown to the replay"
+  replay_sees_review /x/owner-repo-pr-1067-20261208-170000.md && fail "a LATER round was shown to the replay"
+  REPLAY_BEFORE=""; replay_sees_review /x/owner-repo-pr-1067-20261208-161714.md && fail "a replay with no --replay-before saw a review file"
+  REPLAY=0; replay_sees_review /x/owner-repo-pr-1067-20261208-170000.md || fail "a normal run lost a review file"
+  exit 0
+) || exit 1
+for ln in $(grep -n 'for _f in $(review_md_glob' "$A" | cut -d: -f1 | tail -n +2); do
+  sed -n "$ln,$((ln + 3))p" "$A" | grep -q 'replay_sees_review' \
+    || fail "the review-file loop at pr-review-agent.sh:$ln reads earlier rounds without replay_sees_review"
+done
+ok "a replay reads only rounds stamped before --replay-before, in the context and in the scope drop"
+
 echo "PASS ($PASS checks)"

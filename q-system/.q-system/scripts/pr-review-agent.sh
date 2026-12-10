@@ -223,6 +223,15 @@ review_lean_args "$SCRIPT_DIR"
 PR=""; ISSUE=""; POST=0; ENGINE="${KIPI_REVIEW_ENGINE:-claude}"; TARGET_REPO_ARG=""
 REVIEW_BASE_ARG=""; DELTA=1; FULL=0; BASE_FLAG=0
 REPLAY=0; REPLAY_HEAD=""; REPLAY_ROUND=""; REPLAY_OUT=""; REPLAY_BEFORE=""
+# A replay sees only the review files stamped before the replayed round. Two readers need
+# this cutoff (the earlier-rounds context and the ASK-6756 scope drop); the second one had
+# none after the rebase, so a replay of #1067 R2 read the historical R3 as "the last
+# earlier round" and could drop a finding R3 marked FIXED (ASK-6627 fresh replay).
+replay_sees_review() {
+  [ "$REPLAY" = "1" ] || return 0
+  local _stamp; _stamp="$(basename "$1" .md)"; _stamp="${_stamp##*-pr-$PR-}"
+  [ -n "$REPLAY_BEFORE" ] && [[ "$_stamp" < "$REPLAY_BEFORE" ]]
+}
 while [ $# -gt 0 ]; do
   case "$1" in
     --issue)  shift; ISSUE="${1:-}" ;;
@@ -1687,10 +1696,7 @@ if [ "$ROUND" -gt 1 ]; then
     _EARLIER=""
     for _f in $(review_md_glob "$ENGINE_DIR" "$REVIEW_SLUG" "$PR"); do
       [ -f "$_f" ] && review_is_usable "$_f" || continue
-      if [ "$REPLAY" = "1" ]; then
-        _stamp="$(basename "$_f" .md)"; _stamp="${_stamp##*-pr-$PR-}"
-        [ -n "$REPLAY_BEFORE" ] && [[ "$_stamp" < "$REPLAY_BEFORE" ]] || continue
-      fi
+      replay_sees_review "$_f" || continue
       _EARLIER="$_EARLIER
 $(basename "$_f")
 $(findings_block "$_f")
@@ -2416,7 +2422,7 @@ DERIVED_BEFORE_DROPS="$(verdict_from_findings "$REVIEW")"
 if [ "$REVIEW_UNUSABLE" != "1" ] && [ "$PRIOR_ROUNDS" -gt 0 ]; then
   _EARLIER_FILES=()
   for _f in $(review_md_glob "$ENGINE_DIR" "$REVIEW_SLUG" "$PR"); do
-    [ -f "$_f" ] && [ "$_f" != "$REVIEW" ] && review_is_usable "$_f" && _EARLIER_FILES+=("$_f")
+    [ -f "$_f" ] && [ "$_f" != "$REVIEW" ] && review_is_usable "$_f" && replay_sees_review "$_f" && _EARLIER_FILES+=("$_f")
   done
   _DELTA_DIFF=""
   [ -n "${REVIEW_BASE:-}" ] && _DELTA_DIFF="$PR_CONTEXT_DIR/pr.diff"
