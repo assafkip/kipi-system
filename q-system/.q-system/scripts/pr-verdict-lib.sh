@@ -899,6 +899,182 @@ fix_in_pr_apply() {
   printf 'REQUEST CHANGES\n'
 }
 
+# later_round_drop_rows <review-file> <delta-diff-or-empty> [<earlier-review-file>...]
+# The later-round rows the CODE drops, one per line as `row<TAB>reason`. Empty on round 1.
+#
+# WHY IN CODE (ASK-6756). The ASK-6627 replay (rca-ask6627-prs-never-converge-2026-12-09.md,
+# addendum 2026-12-10) failed its 3-pass cap: each prompt edit that restored a missed major
+# widened the scope again, and 43 of 197 later-round findings (22%) sat on lines outside the
+# delta although the delta prompt said not to. Scope and closure have a fixed answer, so the
+# parser applies them and the prompt keeps only the judgment.
+#
+# Two rules, applied to the current FINDINGS block (findings_block, the one reader):
+#   1. CLOSED. An earlier round's row that the LAST earlier round did not raise again was
+#      closed by that round's reviewer: it is told to mark each earlier finding FIXED or
+#      STILL LIVE and to treat an answered citation as settled, and a STILL LIVE finding is
+#      re-raised in its block. A current row that matches a closed row reopens it: dropped.
+#      Hole, said here so nobody leans on it: an author's written rejection is not read; it
+#      counts only once a reviewer stopped raising the finding.
+#   2. NO DELTA LINE (delta rounds only, i.e. a diff is given). A row none of whose
+#      file:line locations falls inside a hunk of the delta diff is dropped, UNLESS it matches
+#      a row of the last earlier round: that is the STILL LIVE re-raise the delta prompt asks
+#      for, and its line is in code the delta did not touch by definition.
+# A match is the same file and the claims' word sets overlapping by at least half (Jaccard,
+# words of 3+ letters, a few fillers removed). Measured on PR #1067: one nit reworded across
+# 4 rounds scored 0.83; two different minors on the same file scored under 0.3.
+later_round_drop_rows() {
+  local f="$1" diff="${2:-}"; shift 2 2>/dev/null || shift $#
+  [ -s "$f" ] || return 0
+  [ "$#" -gt 0 ] || return 0
+  local cur prior="" p
+  cur="$(findings_block "$f")"
+  [ -n "$cur" ] || return 0
+  for p in "$@"; do
+    [ "$p" = "$f" ] && continue
+    prior="$prior$(findings_block "$p")"$'\n\x1e\n'
+  done
+  KIPI_LRD_CUR="$cur" KIPI_LRD_PRIOR="$prior" python3 -I - "$diff" <<'PY'
+import os, re, sys
+diff = sys.argv[1] if len(sys.argv) > 1 else ""
+STOP = {"the", "and", "for", "but", "only", "still", "with", "that", "this", "from",
+        "into", "not", "are", "was", "has", "its", "when", "which", "than", "then"}
+
+def rows(block):
+    out = []
+    for line in block.splitlines():
+        if not re.match(r"^(blocker|major|minor|nit)\|", line):
+            continue
+        parts = line.split("|")
+        if len(parts) >= 4 and parts[-1].strip() == "nonblocking":
+            parts = parts[:-1]
+        loc = parts[-1] if len(parts) >= 3 else ""
+        claim = "|".join(parts[1:-1]) if len(parts) >= 3 else (parts[1] if len(parts) > 1 else "")
+        out.append((line, claim, loc))
+    return out
+
+def norm_path(p):
+    p = p.strip().strip("`'\"")
+    for pre in ("./", "a/", "b/"):
+        if p.startswith(pre):
+            p = p[len(pre):]
+    return p
+
+def locs(loc):
+    # file:line, file:line-line2, several separated by commas or spaces; a bare file has line None
+    found = []
+    for tok in re.split(r"[,\s;]+", loc.strip()):
+        tok = tok.strip("`'\"()")
+        if not tok:
+            continue
+        m = re.match(r"^(.+?):(\d+)(?:[-:](\d+))?", tok)
+        if m:
+            found.append((norm_path(m.group(1)), int(m.group(2)), int(m.group(3) or m.group(2))))
+        else:
+            found.append((norm_path(tok), None, None))
+    return found
+
+def files(loc):
+    return {p for p, _, _ in locs(loc)}
+
+def words(claim):
+    return {w for w in re.findall(r"[a-z0-9]+", claim.lower()) if len(w) >= 3 and w not in STOP}
+
+def same(a, b):
+    if not (files(a[2]) & files(b[2])):
+        return False
+    wa, wb = words(a[1]), words(b[1])
+    if not wa or not wb:
+        return a[1].strip().lower() == b[1].strip().lower()
+    return len(wa & wb) / len(wa | wb) >= 0.5
+
+raw_blocks = os.environ.get("KIPI_LRD_PRIOR", "").split("\n\x1e\n")
+# Keep the round order even for an earlier round with an EMPTY block: it raised nothing,
+# so every row before it was closed by it.
+blocks = [rows(b) for b in raw_blocks if b.strip()]
+if not blocks:
+    sys.exit(0)
+last = blocks[-1]
+closed = [r for b in blocks[:-1] for r in b if not any(same(r, o) for o in last)]
+
+hunks = {}
+if diff:
+    path = None
+    try:
+        text = open(diff, encoding="utf-8", errors="replace").read()
+    except OSError:
+        text = None
+    if text is None:
+        # A delta round whose diff cannot be read applies NO scope drop: dropping on a
+        # missing input would empty every block and approve.
+        diff = ""
+        print("  WARN: later-round scope: the delta diff is unreadable, so no row is dropped for scope", file=sys.stderr)
+    else:
+        for line in text.splitlines():
+            if line.startswith("+++ "):
+                t = line[4:].split("\t")[0]
+                path = None if t == "/dev/null" else norm_path(t)
+            elif line.startswith("@@") and path:
+                m = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", line)
+                if m:
+                    start, n = int(m.group(1)), int(m.group(2) if m.group(2) is not None else 1)
+                    if n > 0:
+                        hunks.setdefault(path, []).append((start, start + n - 1))
+
+def in_delta(loc):
+    for p, a, b in locs(loc):
+        if a is None:
+            continue
+        for s, e in hunks.get(p, []):
+            if a <= e and b >= s:
+                return True
+    return False
+
+for r in rows(os.environ.get("KIPI_LRD_CUR", "")):
+    is_open = any(same(r, o) for o in last)
+    if not is_open and any(same(r, c) for c in closed):
+        print(r[0] + "\treopens a finding an earlier round closed")
+    elif diff and not is_open and not in_delta(r[2]):
+        print(r[0] + "\tcites no line of the delta")
+PY
+}
+
+# later_round_drop_apply <review-file> <delta-diff-or-empty> [<earlier-review-file>...]
+# Removes the rows later_round_drop_rows names from the review and appends a section that
+# names each one and why, so the drop is printed IN the review a human reads (ASK-6756).
+# Prints the number dropped (0 when nothing is). A failed rewrite drops nothing and says so:
+# the rows stay and gate as before, which is the old behaviour, never a silent approval.
+later_round_drop_apply() {
+  local f="$1" drops tmp n
+  drops="$(later_round_drop_rows "$@")"
+  if [ -z "$drops" ]; then printf '0\n'; return 0; fi
+  tmp="$(mktemp "${f}.lrd.XXXXXX")" || { echo "  WARN: later-round scope could not write beside $f; nothing dropped" >&2; printf '0\n'; return 0; }
+  printf '%s\n' "$drops" | awk -F'\t' '
+    NR == FNR { drop[$1] = 1; next }
+    ($0 in drop) { next }
+    { print }' - "$f" > "$tmp" && mv "$tmp" "$f" || { rm -f "$tmp"; echo "  WARN: later-round scope could not rewrite $f; nothing dropped" >&2; printf '0\n'; return 0; }
+  n="$(printf '%s\n' "$drops" | grep -c .)"
+  {
+    printf '\nDROPPED BY THE PARSER (ASK-6756): %s finding(s) removed before the verdict.\n' "$n"
+    printf 'A later round reviews only the delta and never reopens a finding an earlier round closed.\n'
+    printf '%s\n' "$drops" | awk -F'\t' '{ print "    dropped (" $2 "): " $1 }'
+  } >> "$f"
+  printf '%s\n' "$drops" | awk -F'\t' '{ print "    scope drop (" $2 "): " $1 }' >&2
+  printf '%s\n' "$n"
+}
+
+# verdict_after_drops <stated> <derived> <dropped-count>
+# With no drop this is resolve_verdict, the harsher of the two (ASK-312). After a drop the
+# stated verdict was written over rows the parser has removed, so taking the harsher would
+# hand the dropped rows their veto back and the drop would change nothing (ASK-6756). The
+# derived verdict is computed from the block as it now stands, so it wins. An empty derived
+# verdict (no complete block) never gets here: the caller only calls this when it has one.
+verdict_after_drops() {
+  local stated="${1:-}" derived="${2:-}" dropped="${3:-0}"
+  case "$dropped" in ''|*[!0-9]*) dropped=0 ;; esac
+  if [ "$dropped" -gt 0 ] && [ -n "$derived" ]; then printf '%s\n' "$derived"; return 0; fi
+  resolve_verdict "$stated" "$derived"
+}
+
 # reviewed_sha_args <skeleton-root> <head-sha>
 # The `spillover add` arguments that record the head a review read (ASK-6627, sp-81a728c5).
 # Printed one per line. Empty when there is no sha or when the runner that will take the call

@@ -2345,6 +2345,29 @@ else
   fi
 fi
 
+# LATER-ROUND SCOPE AND CLOSURE, IN CODE (ASK-6756). The prompt says "delta only" and
+# "never reopen a closed finding", and the ASK-6627 replay showed a prompt cannot hold
+# either steady (22% of later-round findings sat outside the delta). So before the verdict
+# is derived, the parser drops a row that cites no delta line, or that reopens a finding the
+# last earlier round stopped raising. Placed HERE, after the usability decision and before
+# verdict_from_findings, so the derived verdict, the record and the status all read the
+# same block. Round 1 has no earlier round and is untouched; a full later round applies the
+# closure rule only. The drop is written into the review file, so it is printed in the
+# review a human reads.
+SCOPE_DROPS=0
+if [ "$REVIEW_UNUSABLE" != "1" ] && [ "$PRIOR_ROUNDS" -gt 0 ]; then
+  _EARLIER_FILES=()
+  for _f in $(review_md_glob "$ENGINE_DIR" "$REVIEW_SLUG" "$PR"); do
+    [ -f "$_f" ] && [ "$_f" != "$REVIEW" ] && review_is_usable "$_f" && _EARLIER_FILES+=("$_f")
+  done
+  _DELTA_DIFF=""
+  [ -n "${REVIEW_BASE:-}" ] && _DELTA_DIFF="$PR_CONTEXT_DIR/pr.diff"
+  if [ "${#_EARLIER_FILES[@]}" -gt 0 ]; then
+    SCOPE_DROPS="$(later_round_drop_apply "$REVIEW" "$_DELTA_DIFF" "${_EARLIER_FILES[@]}")"
+    [ "$SCOPE_DROPS" = "0" ] || echo "  SCOPE: dropped $SCOPE_DROPS later-round finding(s) before the verdict (ASK-6756); each is listed at the end of $REVIEW" >&2
+  fi
+fi
+
 # The verdict is COMPUTED from the labelled severities when the reviewer emitted
 # a findings block, and only read from prose when it did not. The prompt's
 # grading rule is guidance; this is the enforcement. Both are recorded so a
@@ -2371,7 +2394,9 @@ elif [ -n "$DERIVED_VERDICT" ]; then
   # the harsher of the two, so the severity floor still overrides a reviewer that
   # logged a blocker and then said APPROVE, while silence can no longer overrule a
   # reviewer that said stop.
-  VERDICT="$(resolve_verdict "$STATED_VERDICT" "$DERIVED_VERDICT")"
+  # After a scope drop the stated verdict was written over removed rows; see
+  # verdict_after_drops. With no drop this is resolve_verdict exactly.
+  VERDICT="$(verdict_after_drops "$STATED_VERDICT" "$DERIVED_VERDICT" "$SCOPE_DROPS")"
   if [ "$STATED_VERDICT" != "$DERIVED_VERDICT" ]; then
     echo "  NOTE: reviewer stated '${STATED_VERDICT:-none}' but its own findings imply '$DERIVED_VERDICT'; taking the harsher: '$VERDICT'"
   fi
