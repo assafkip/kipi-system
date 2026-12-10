@@ -38,8 +38,8 @@ STEP0_GROUND = SCRIPTS.parent.parent.parent / "plugins/kipi-core/skills/improve/
 
 def write_ladder_copy(path: Path, text: str) -> None:
     # cap-ladder.py loads linear_registry.py from beside itself at import (ASK-458).
-    # A mutant written alone into a temp dir died on that import, so every
-    # mutant read red for the wrong reason and CI failed on #1040.
+    # A copy written alone into a temp dir died on that import, so the mutant
+    # and control cases judged a crash, not the mutation, and CI failed on #1040.
     path.write_text(text)
     shutil.copy(SCRIPTS / "linear_registry.py", path.parent / "linear_registry.py")
 FAILS: list = []
