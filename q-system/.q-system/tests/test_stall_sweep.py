@@ -326,7 +326,7 @@ def _main(tmp_path, monkeypatch, *, hold="no worker history: x", lane="", projec
         monkeypatch.setattr(sweep, "archived", lambda path, label, run=None: False)
     monkeypatch.setattr(sweep, "reachability", lambda facts, projects, run=None: {})
     if stub_guard:
-        monkeypatch.setattr(sweep, "fleet_repos", lambda facts, run=None, is_archived=None: ([], []))
+        monkeypatch.setattr(sweep, "fleet_repos", lambda facts, run=None, is_archived=None, paths=None: ([], []))
     monkeypatch.setattr(sweep, "pr_owner_set", lambda: None)
     return sweep.main(["--json", "--registry", str(reg)])
 

@@ -10,6 +10,15 @@ next one. This job does not move anything. It lists what has not moved in 24 hou
 and asks one question of each item: which code moves it next? An item with no
 answer is a gap, and a gap gets exactly one owner:sana ticket.
 
+STUCK PRs, THE ONE THING IT MOVES (ASK-6798). A PR in a registry repo, or in any
+repo under the fleet's GitHub owners, idle 24h with no live lane marker or worker
+claim on its ticket, gets ONE Linear line through slack-notify.sh, naming the PR and
+the fixer that selected it but did not run it. The line time is kept in
+~/.local/state/kipi/stall-sweep/pr-lines.json; a push, review, check run or lane
+clears it. Still idle 72h after its line, the PR closes (branch kept) with a reason
+comment and a comment on its ticket. A repo outside the registry with no sana/ PR is
+lined, never closed. Excluded: a no-dispatch registry repo and the archived engagement.
+
 THE POPULATION
   * tickets: team ASK, state Todo or In Progress (state types unstarted, started),
     updatedAt 24h or more ago. Chief is skipped: the chief rebuild owns it (audit C6).
@@ -214,8 +223,26 @@ COMMENT_CREATE = """mutation($input:CommentCreateInput!){commentCreate(input:$in
 COMMENT_UPDATE = """mutation($id:String!,$input:CommentUpdateInput!){commentUpdate(id:$id,input:$input){success}}"""
 
 GITHUB_SLUG = re.compile(r"github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/?$")
-PR_FIELDS = "number,url,headRefName,createdAt,commits,reviews,statusCheckRollup"
+PR_FIELDS = "number,url,title,headRefName,createdAt,commits,reviews,statusCheckRollup"
 PR_LIMIT = 30
+
+# STUCK PRs (ASK-6798). Founder, 2026-12-10: "You are not allowed to let PRs just
+# sit stuck. They need to be fixed, or at the very least, you need to report them."
+# Measured that day: 26 PRs idle over 24h, and this sweep named "pr-owner.py" as
+# the consumer of each one in pr-owner's set, while pr-owner called every PR under
+# 48h "young" and review-redrive's only caller (kipi-dispatch.sh) exited on the
+# api-keys pause every tick. A claimed owner that has not moved the PR in 24h is
+# not an owner. Only a live lane marker or a live worker claim on its ticket is.
+CLOSE_AFTER_LINE_HOURS = 72
+MAX_PR_LINES = 30   # per run; the rest file next hour, the sink digests past its budget
+MAX_PR_CLOSES = 10
+NO_DISPATCH_FILE = ".kipi-no-dispatch"
+# One writer: this script under --apply. Never a tracked file (separate-worktrees.md).
+# Resolved per call from HOME, so a suite that sandboxes HOME never reads the live one.
+PR_LINES_PATH = None
+SANA_HEAD = re.compile(r"^sana/(ask-\d+)", re.I)
+ASK_ID = re.compile(r"\b(ASK-\d+)\b", re.I)
+SEARCH_LIMIT = 200
 
 
 # ---------------------------------------------------------------------------
@@ -458,6 +485,108 @@ def plan(tickets: list, prs: list, ctx: dict, now: datetime) -> dict:
     return out
 
 
+def pr_key(pr: dict) -> str:
+    return f"{pr.get('repo')}#{pr.get('number')}"
+
+
+def pr_issue(pr: dict):
+    """The PR's ticket: its sana/ask-N head first, else an ASK-N in its title."""
+    m = SANA_HEAD.match(pr.get("headRefName") or "")
+    if m:
+        return m.group(1).upper()
+    m = ASK_ID.search(pr.get("title") or "")
+    return m.group(1).upper() if m else None
+
+
+def last_activity(pr: dict):
+    seen = [t for t in (_ts(s) for s in pr_last_activity(pr)) if t is not None]
+    return max(seen) if seen else None
+
+
+def stuck_why(pr: dict, hours: float, ctx: dict) -> str:
+    """Why no consumer took this PR, in words Sana can act on without opening the sweep."""
+    issue = pr_issue(pr) or "its ticket"
+    why = (f"no commit, review or check run in {int(hours)}h, and no lane marker or live "
+           f"worker run on {issue}")
+    fixer = (ctx.get("fixers") or {}).get(pr_key(pr))
+    if fixer:
+        why += f"; {fixer}, yet nothing ran it"
+    else:
+        why += "; neither review-redrive.py nor cap-ladder.py selects it"
+    if pr.get("repo") not in (ctx.get("closable") or ()):
+        why += ("; its repo has no instance-registry.json row and no sana/ PR, so the sweep "
+                "reports it and never closes it")
+    return why
+
+
+def _entry_verdict(pr: dict, entry: dict, owner: str, now: datetime, closable: bool) -> tuple:
+    """("clear" | "close" | "keep", why) for a PR that already has its line."""
+    line_at = _ts(entry.get("line_at"))
+    if line_at is None:
+        return "clear", "unreadable line time; the next idle run files it again"
+    if owner:
+        return "clear", f"owned since its line ({owner})"
+    act = last_activity(pr)
+    if act is not None and act > line_at:
+        return "clear", "a commit, review or check run since its line"
+    if (now - line_at).total_seconds() / 3600.0 < CLOSE_AFTER_LINE_HOURS:
+        return "keep", "line filed, under the close age"
+    if not closable:
+        return "keep", "past the close age, but its repo is outside the close scope"
+    return "close", f"idle {CLOSE_AFTER_LINE_HOURS}h after its line {entry.get('linear') or '?'}"
+
+
+def plan_pr_lines(prs: list, state: dict, ctx: dict, now: datetime) -> dict:
+    """The stuck-PR decision for one run. Pure.
+
+    ctx keys: owners {ASK-N: text} (live lanes and claims), fixers {key: text},
+    closable (slugs a close may touch), repos_read (slugs whose PRs were read).
+    An entry is cleared only when its repo was read: an unread repo is not "closed".
+    """
+    out = {"file": [], "close": [], "clear": [], "keep": [], "owned": [], "fresh": 0}
+    owners = ctx.get("owners") or {}
+    listed = {pr_key(p) for p in prs}
+    for key in sorted(state):
+        repo = (state[key] or {}).get("repo")
+        if key not in listed and repo in (ctx.get("repos_read") or ()):
+            out["clear"].append((key, "no longer open"))
+    for pr in prs:
+        key = pr_key(pr)
+        owner = owners.get(pr_issue(pr) or "", "")
+        if key in state:
+            verdict, why = _entry_verdict(pr, state[key], owner, now,
+                                          pr.get("repo") in (ctx.get("closable") or ()))
+            out[verdict].append((key, why) if verdict != "close" else (pr, why))
+            continue
+        hours = idle_hours(pr_last_activity(pr), now)
+        if hours is None or hours < IDLE_HOURS:
+            out["fresh"] += 1
+        elif owner:
+            out["owned"].append((key, owner))
+        else:
+            out["file"].append((pr, stuck_why(pr, hours, ctx)))
+    return out
+
+
+def pr_line_text(pr: dict, why: str, ref: str) -> str:
+    """THE stuck-PR line. `ref` is pr-owner.py alert_ref: the sink's fingerprint drops
+    slugs and digits, so without it every PR line dedups into the first one's ticket."""
+    issue = pr_issue(pr) or "its ticket"
+    return (f"stall-sweep: {pr.get('repo')} PR #{pr.get('number')} ({pr.get('url')}) is stuck: "
+            f"{why}. Fix it, merge it or close it, and record why on the PR. Push to it, or run "
+            f"lane-mark.py start {issue} --pr {pr.get('repo')}#{pr.get('number')}, to keep it. "
+            f"Otherwise stall-sweep.py (com.kipi.stall-sweep) closes it {CLOSE_AFTER_LINE_HOURS}h "
+            f"after this line, branch kept (ASK-6798). Dedup key {ref}.")
+
+
+def pr_close_text(pr: dict, entry: dict) -> str:
+    return (f"Closed by stall-sweep.py (com.kipi.stall-sweep, ASK-6798). Its stuck-PR line "
+            f"{entry.get('linear') or '?'} was filed at {entry.get('line_at')}, and in the "
+            f"{CLOSE_AFTER_LINE_HOURS}h since it got no commit, review or check run, and no lane "
+            f"marker or live worker run took it. The founder's rule (2026-12-10) is that no PR "
+            f"stays stuck. The branch is kept: reopen this PR or push the work again to resume.")
+
+
 def set_digest(refs: list) -> str:
     # Over the item REFS, never the lines: a line carries "idle Nh", which ticks every
     # run, and a digest over it would rewrite the comment hourly for an unchanged set.
@@ -688,9 +817,7 @@ def pr_owner_set():
     """The slugs pr-owner.py moves, or None while it (and its job) are not on this tree."""
     if not ((HERE / "pr-owner.py").is_file() and (HERE / "com.kipi.pr-owner.plist").is_file()):
         return None
-    spec = importlib.util.spec_from_file_location("pr_owner_for_stall_sweep", HERE / "pr-owner.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    mod = _load_pr_owner()
     try:
         rows, targets = mod.fleet_repos(mod.ROOT)
     except SystemExit as exc:  # pr-owner refuses with SystemExit; here that is a failed read
@@ -720,9 +847,23 @@ def reachability(facts: dict, projects: set, run=subprocess.run) -> dict:
     return out
 
 
-def fleet_repos(facts: dict, run=subprocess.run, is_archived=None) -> tuple:
+_PR_OWNER = None
+
+
+def _load_pr_owner():
+    """pr-owner.py, once: its alert_ref and filed_ticket are the sink contract (PR #659)."""
+    global _PR_OWNER
+    if _PR_OWNER is None:
+        spec = importlib.util.spec_from_file_location("pr_owner_for_stall_sweep", HERE / "pr-owner.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _PR_OWNER = mod
+    return _PR_OWNER
+
+
+def fleet_repos(facts: dict, run=subprocess.run, is_archived=None, paths=None) -> tuple:
     """(github slugs to list PRs in, rows with no readable remote). chief excluded,
-    and the archived engagement is never read."""
+    and the archived engagement is never read. `paths`, when given, gets {slug: path}."""
     slugs, unread = set(), []
     for row in facts.get("local_repos") or []:
         if is_archived is not None and is_archived(row["path"], row.get("project") or ""):
@@ -737,6 +878,8 @@ def fleet_repos(facts: dict, run=subprocess.run, is_archived=None) -> tuple:
             unread.append(row.get("project") or row.get("path"))
         elif slug.lower() != CHIEF_REPO:
             slugs.add(slug)
+            if paths is not None:
+                paths[slug] = row["path"]
     return sorted(slugs), unread
 
 
@@ -815,6 +958,146 @@ def upsert_comment(sync, ticket: str, reason: str, g: dict, budget: dict) -> str
     return "comment written" if ok else "comment refused"
 
 
+def owner_repos(owners: set, known: set, run=subprocess.run) -> list:
+    """Slugs under the fleet's GitHub owners with an open PR that no registry row names.
+
+    claudemy #13 sat open from 2026-11-09 because no registry row names claudemy,
+    so fleet_repos never listed it (ASK-6798 recon). A failed search raises: the run
+    is then incomplete, never "no such repo"."""
+    out = set()
+    for owner in sorted(owners):
+        p = run(["gh", "search", "prs", "--owner", owner, "--state", "open", "--limit",
+                 str(SEARCH_LIMIT), "--json", "repository"], capture_output=True, text=True)
+        if p.returncode != 0:
+            raise RuntimeError((p.stderr or "gh search failed").strip()[:200])
+        rows = json.loads(p.stdout or "[]")
+        if len(rows) >= SEARCH_LIMIT:
+            raise RuntimeError(f"{owner}: {SEARCH_LIMIT}+ open PRs, the search may be truncated")
+        out |= {(r.get("repository") or {}).get("nameWithOwner") or "" for r in rows}
+    known_l = {k.lower() for k in known}
+    return sorted(s for s in out - {""} if s.lower() not in known_l and s.lower() != CHIEF_REPO)
+
+
+def redrive_picks(path: str, run=subprocess.run) -> dict:
+    """{pr number: "action: reason"} from review-redrive.py select --all, asked, never copied."""
+    p = run([sys.executable, str(HERE / "review-redrive.py"), "--repo-dir", path, "select", "--all"],
+            capture_output=True, text=True, timeout=300)
+    # cmd_select --all: rc 0 with one "action issue pr head reason" line per pick,
+    # rc 1 for no candidate, rc 2 for gh unreadable.
+    if p.returncode == 1:
+        return {}
+    if p.returncode != 0:
+        raise RuntimeError(f"review-redrive.py rc {p.returncode}")
+    out = {}
+    for line in (p.stdout or "").splitlines():
+        f = line.split("\t")
+        if len(f) == 5 and f[2].isdigit():
+            out[int(f[2])] = f"{f[0]}: {f[4]}"
+    return out
+
+
+def pr_fixers(prs: list, paths: dict, state_dir: str, incomplete: list, run=subprocess.run) -> dict:
+    """{key: text} naming the fixer that selects each PR. Selection is not a run, so a
+    named fixer never stops the line; it only says which consumer failed to take it."""
+    out = {}
+    try:
+        ladder = importlib.util.spec_from_file_location("cap_ladder_for_stall_sweep", HERE / "cap-ladder.py")
+        cap = importlib.util.module_from_spec(ladder)
+        ladder.loader.exec_module(cap)
+    except Exception as exc:
+        incomplete.append(f"cap-ladder.py: {str(exc)[:160]}")
+        cap = None
+    for slug in sorted({p["repo"] for p in prs if p["repo"] in paths}):
+        try:
+            picks = redrive_picks(paths[slug], run=run)
+        except Exception as exc:
+            incomplete.append(f"review-redrive {slug}: {str(exc)[:160]}")
+            continue
+        for pr in prs:
+            if pr["repo"] == slug and pr.get("number") in picks:
+                out[pr_key(pr)] = f"review-redrive.py selects it ({picks[pr['number']][:120]})"
+    for pr in prs:
+        if cap is None or pr_key(pr) in out:
+            continue
+        why = cap.ladder_owns(pr["repo"], pr["number"], pr.get("headRefName") or "", state_dir,
+                              title=pr.get("title") or "")
+        if why:
+            out[pr_key(pr)] = f"cap-ladder.py owns it ({why[:120]})"
+    return out
+
+
+def pr_owners(sync, issues, state_dir: str) -> dict:
+    """{ASK-N: text} for a live lane marker or a live worker claim: the only owners."""
+    out = {ident: f"lane: {text}" for ident, (cls, text) in lane_classes(sync, issues).items()
+           if cls == "live"}
+    for ident in issues:
+        if ident not in out:
+            claim = sync.live_claim(os.path.join(state_dir, "worktrees"), ident)
+            if claim:
+                out[ident] = f"live run: {claim}"
+    return out
+
+
+def file_pr_line(pr: dict, why: str, run=subprocess.run) -> tuple:
+    """(Linear id or "", what happened). Through slack-notify.sh, the one alert path,
+    which hands it to alert-to-linear.py. Exit 0 is not a record: only a line that
+    names a ticket is (pr-owner.py filed_ticket)."""
+    po = _load_pr_owner()
+    notify = os.environ.get("KIPI_NOTIFY") or str(HERE / "slack-notify.sh")
+    p = run(["bash", notify, pr_line_text(pr, why, po.alert_ref(pr_key(pr)))],
+            capture_output=True, text=True, timeout=120)
+    ident = po.filed_ticket(p.stdout or "") if p.returncode == 0 else ""
+    if not ident:
+        return "", f"line not filed ({' '.join((p.stderr or p.stdout or '').split())[-160:]})"
+    return ident, f"line {ident}"
+
+
+def close_pr(sync, pr: dict, entry: dict, run=subprocess.run) -> tuple:
+    """(closed, what happened). gh pr close keeps the branch; then a comment on its ticket."""
+    p = run(["gh", "pr", "close", str(pr["number"]), "-R", pr["repo"], "--comment",
+             pr_close_text(pr, entry)], capture_output=True, text=True, timeout=120)
+    if p.returncode != 0:
+        return False, f"close failed: {' '.join((p.stderr or '').split())[:160]}"
+    issue = pr_issue(pr)
+    if not issue:
+        return True, "closed; no ticket named on the PR, so no ticket comment"
+    try:
+        node = ((sync.graphql(BUILDER_QUERY, {"id": issue}) or {}).get("issue")) or {}
+        body = (f"stall-sweep.py closed {pr['repo']} PR #{pr['number']} ({pr.get('url')}): "
+                f"{CLOSE_AFTER_LINE_HOURS}h after its stuck-PR line {entry.get('linear') or '?'} it "
+                f"had no commit, review or check run. The branch is kept (ASK-6798).")
+        res = sync.graphql(COMMENT_CREATE, {"input": {"issueId": node["id"], "body": body}}) or {}
+        ok = (res.get("commentCreate") or {}).get("success")
+    except Exception as exc:
+        return True, f"closed; ticket comment on {issue} failed ({str(exc)[:120]})"
+    return True, f"closed; {issue} commented" if ok else f"closed; {issue} comment refused"
+
+
+def apply_pr_lines(sync, d: dict, state: dict, now: datetime, run=subprocess.run) -> tuple:
+    """(new state, report lines, failures). The only writer of PR_LINES_PATH's content."""
+    state = dict(state)
+    report, failed = [], []
+    for key, why in d["clear"]:
+        state.pop(key, None)
+        report.append(f"clear {key}: {why}")
+    for pr, why in d["file"][:MAX_PR_LINES]:
+        ident, what = file_pr_line(pr, why, run=run)
+        report.append(f"line {pr_key(pr)}: {what}")
+        if not ident:
+            failed.append(pr_key(pr))
+            continue
+        state[pr_key(pr)] = {"repo": pr["repo"], "pr": pr["number"], "issue": pr_issue(pr),
+                             "line_at": now.isoformat(timespec="seconds"), "linear": ident}
+    for pr, why in d["close"][:MAX_PR_CLOSES]:
+        ok, what = close_pr(sync, pr, state[pr_key(pr)], run=run)
+        report.append(f"close {pr_key(pr)} ({why}): {what}")
+        if ok:
+            state.pop(pr_key(pr), None)
+        else:
+            failed.append(pr_key(pr))
+    return state, report, failed
+
+
 def write_json(path: pathlib.Path, payload: dict) -> None:
     """One writer (this script under --apply), atomic rename. last-run.json is audit
     only, no job reads it; refusals.json is read back by the next run of this script."""
@@ -832,6 +1115,82 @@ def load_json(path: pathlib.Path) -> dict:
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def outside_repos(slugs: list, paths: dict, incomplete: list) -> tuple:
+    """({slug: open PRs} for owner repos no registry row names, {slug: why excluded}).
+
+    Excluded, and only these (ASK-6798): a registry repo behind its no-dispatch kill
+    switch (pr-owner.py honours the same file), and a repo the founder's archive hook
+    denies. A failed read is listed as incomplete, never read as an empty repo."""
+    excluded = {s: f"registry repo marked no-dispatch ({NO_DISPATCH_FILE})"
+                for s in slugs if (pathlib.Path(paths.get(s, "/nonexistent")) / NO_DISPATCH_FILE).exists()}
+    extra = {}
+    try:
+        others = owner_repos({s.split("/")[0] for s in slugs}, set(slugs))
+    except Exception as exc:
+        incomplete.append(f"owner repo search: {str(exc)[:160]}")
+        return extra, excluded
+    for slug in others:
+        if archived(slug, slug.split("/")[-1]):
+            excluded[slug] = "the archived engagement (ps-archive-deny.sh)"
+            continue
+        try:
+            extra[slug] = fetch_prs(slug)
+        except Exception as exc:
+            incomplete.append(f"PRs {slug}: {str(exc)[:160]}")
+    return extra, excluded
+
+
+def stuck_prs(sync, seen: dict, state_dir: str, now: datetime, apply: bool, incomplete: list) -> dict:
+    """Read the stuck-PR state, decide, and under --apply act and write it back.
+
+    seen: prs (registry repos), extra {slug: prs}, excluded {slug: why}, paths
+    {slug: local path}, read (slugs whose PR list was read this run)."""
+    excluded = seen["excluded"]
+    population = [p for p in seen["prs"] if p["repo"] not in excluded]
+    population += [p for prs in seen["extra"].values() for p in prs]
+    closable = {s for s in seen["paths"] if s not in excluded}
+    closable |= {s for s, prs in seen["extra"].items()
+                 if any(SANA_HEAD.match(p.get("headRefName") or "") for p in prs)}
+    state_path = PR_LINES_PATH or (pathlib.Path.home() / ".local" / "state" / "kipi" /
+                                   "stall-sweep" / "pr-lines.json")
+    state = load_json(state_path)
+    idle =[p for p in population if pr_key(p) not in state
+            and (idle_hours(pr_last_activity(p), now) or 0) >= IDLE_HOURS]
+    issues = sorted({pr_issue(p) for p in population if pr_key(p) in state or p in idle} - {None})
+    try:
+        owners = pr_owners(sync, issues, state_dir)
+    except Exception as exc:
+        # Unread owners are not "no owner": nothing is filed or closed on a guess.
+        incomplete.append(f"stuck PRs: owners unread ({str(exc)[:140]})")
+        return {"file": [], "close": [], "clear": [], "report": [], "failed": [],
+                "excluded": excluded, "state": str(state_path)}
+    ctx = {"owners": owners, "closable": closable, "repos_read": seen["read"],
+           "fixers": pr_fixers(idle, seen["paths"], state_dir, incomplete)}
+    d = plan_pr_lines(population, state, ctx, now)
+    report, failed = [], []
+    if apply:
+        new_state, report, failed = apply_pr_lines(sync, d, state, now)
+        write_json(state_path, new_state)
+    return {"file": [f"{pr_key(pr)}: {why}" for pr, why in d["file"]],
+            "close": [f"{pr_key(pr)}: {why}" for pr, why in d["close"]],
+            "clear": [f"{k}: {why}" for k, why in d["clear"]],
+            "keep": [f"{k}: {why}" for k, why in d["keep"]],
+            "owned": [f"{k}: {why}" for k, why in d["owned"]],
+            "report": report, "failed": failed, "excluded": excluded, "state": str(state_path)}
+
+
+def print_stuck(stuck: dict) -> None:
+    print(f"  STUCK PRs: {len(stuck['file'])} to line, {len(stuck['close'])} to close, "
+          f"{len(stuck['clear'])} cleared, {len(stuck.get('keep') or [])} waiting; state {stuck['state']}")
+    for kind in ("file", "close", "clear", "keep", "owned"):
+        for line in stuck.get(kind) or []:
+            print(f"    {kind.upper()} {line[:300]}")
+    for slug, why in sorted(stuck["excluded"].items()):
+        print(f"    EXCLUDED {slug}: {why}")
+    for line in stuck["report"]:
+        print(f"    DID {line[:300]}")
 
 
 def main(argv: list) -> int:
@@ -904,7 +1263,9 @@ def main(argv: list) -> int:
     try:
         arch = {p for p in {project_of(t) for t in idle} - {None}
                 if archived((local.get(p) or {}).get("path") or p, p)}
-        slugs, unlisted = fleet_repos(facts, is_archived=archived)
+        paths = {}
+        slugs, unlisted = fleet_repos(facts, is_archived=archived, paths=paths)
+        extra, excluded = outside_repos(slugs, paths, incomplete)
     except ArchiveGuardMissing as exc:
         print(f"stall-sweep: REFUSED, {exc}; the archived engagement cannot be told apart, "
               f"so nothing is read. Exit 9.", file=sys.stderr)
@@ -918,10 +1279,11 @@ def main(argv: list) -> int:
     except Exception as exc:
         incomplete.append(f"pr-owner.py set: {str(exc)[:160]}")
         owned = None
-    prs = []
+    prs, read = [], set(extra)
     for slug in slugs:
         try:
             prs += fetch_prs(slug)
+            read.add(slug)
         except Exception as exc:
             incomplete.append(f"PRs {slug}: {str(exc)[:160]}")
 
@@ -929,6 +1291,8 @@ def main(argv: list) -> int:
            "refusal": refusal, "refused_hours": refused_hours, "started": started,
            "lanes": lanes, "alert_refusal": alert_refusal, "archived": arch, "pr_owned": owned}
     p = plan(tickets, prs, ctx, now)
+    stuck = stuck_prs(sync, {"prs": prs, "extra": extra, "excluded": excluded, "paths": paths,
+                                "read": read}, state_dir, now, args.apply, incomplete)
 
     handed, unhanded = {}, {}
     if args.apply and p["gaps"]:
@@ -949,7 +1313,8 @@ def main(argv: list) -> int:
               "status": p["status"], "tickets_read": len(tickets), "prs_read": len(prs),
               "fresh": p["fresh"], "skipped": p["skipped"], "named": p["named"],
               "gaps": p["gaps"], "handed": handed, "unhanded": unhanded,
-              "repos_unlisted": unlisted, "refusals": refusal_state, "incomplete": incomplete}
+              "repos_unlisted": unlisted, "refusals": refusal_state, "incomplete": incomplete,
+              "stuck_prs": stuck}
     if args.apply:
         for path, payload in ((REFUSALS_PATH, refusal_state), (EVIDENCE_PATH, result)):
             try:
@@ -966,11 +1331,12 @@ def main(argv: list) -> int:
             where = handed.get(reason) or unhanded.get(reason) or (
                 f"builder {g['builder']}" if g["builder"] else "no ticket yet (report only)")
             print(f"  GAP {reason}: {len(g['items'])} -> {where}")
+        print_stuck(stuck)
         for line in incomplete:
             print(f"  INCOMPLETE {line}")
     if incomplete:
         return EXIT_INCOMPLETE
-    if args.apply and unhanded:
+    if args.apply and (unhanded or stuck["failed"]):
         return EXIT_RED
     if not args.apply and any(not g["builder"] for g in p["gaps"].values()):
         return EXIT_RED
