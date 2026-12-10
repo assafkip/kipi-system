@@ -290,3 +290,24 @@ def test_contracted_and_present_reveals_are_refused(draft):
 @pytest.mark.parametrize("text", PRESENT_PLAIN + ORDINARY_REAL_NOUNS)
 def test_present_plain_english_passes(text):
     assert RULE not in {v["rule"] for v in slop_shapes.check(text)}, text
+
+
+#: PR 1083 review round 1: present person+verb in arm 2, a real plural, and a
+#: semicolon that ends arm 2's gap.
+@pytest.mark.parametrize("draft", (
+    "What they think is a billing bug is actually a resale ring.",
+    "What everyone assumes is churn is really a resale ring.",
+    "The real stories aren't the demos, they're the outages.",
+))
+def test_round_two_reveals_are_refused(draft):
+    assert RULE in {v["rule"] for v in slop_shapes.check(draft)}, draft
+
+
+@pytest.mark.parametrize("text", (
+    "Daemons survive what looks like an application restart; confirm the old "
+    "process is actually gone.",
+    "I checked what looks like a flake; the second run is actually green.",
+))
+def test_a_semicolon_ends_the_what_looks_like_gap(text):
+    """The reviewer's two false positives; the first is this repo's own lesson file."""
+    assert RULE not in {v["rule"] for v in slop_shapes.check(text)}, text

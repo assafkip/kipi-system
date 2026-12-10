@@ -36,7 +36,8 @@ from __future__ import annotations
 import re
 
 #: The nouns a reveal names as the "real" thing (slop-reveal-twist arms 1 and 4).
-_REVEAL_NOUN = r"(?:cause|problem|issue|story|reason|culprit|source|driver|bug)s?"
+_REVEAL_NOUN = (r"(?:causes?|problems?|issues?|stor(?:y|ies)|reasons?|culprits?|"
+                r"sources?|drivers?|bugs?)")
 
 #: Each entry: rule name, compiled pattern, and what to write instead. The `instead`
 #: text reaches the reviser, so a refusal here is actionable rather than a wall.
@@ -228,15 +229,19 @@ SHAPES = (
             r"|\bwhat\s+(?:(?:look(?:s|ed)|seem(?:s|ed)|appear(?:s|ed)|feels|felt)"
             r"\s+(?:like|to\s+be)|"
             r"(?:they|we|i|you|everyone|everybody|the\s+\w+)\s+"
-            r"(?:saw|thought|assumed|believed|expected|blamed|called|flagged))\b"
-            r"[^.!?\n]{0,100}?"
+            r"(?:saw|sees?|thought|thinks?|assumed|assumes?|believed|believes?|"
+            r"expected|expects?|blamed|blames?|called|calls?|flagged|flags?))\b"
+            # No semicolon in the gap: "what looks like X; the fix is actually Y" is
+            # two clauses, not a reveal (PR 1083 review round 1).
+            r"[^.!?;\n]{0,100}?"
             r"\b(?:turn(?:ed|s)\s+out\s+to\s+be|(?:was|is|were|are)\s+"
             r"(?:actually|in\s+(?:fact|reality)|really\s+(?:just\s+)?(?:a|an|the|one)\b))\b"
             # Arm 4 (PR 843 review round 1): no setup verb, the denied cause is the
             # setup: "the real problem was not X, it was Y". A bare "the real problem
             # was" refused reported questions and plain narration (PR 1081 review
-            # round 1), so the denial plus the second clause are required. Past tense
-            # only: his published text has "Here is the real problem:".
+            # round 1), so the denial plus the second clause are required. Present
+            # tense too since 1.13.104; "Here is the real problem:" in his published
+            # text has no denial, so it stays legal.
             r"|(?<!what\s)\bthe\s+(?:real|actual|true|underlying)\s+" + _REVEAL_NOUN +
             r"\s+(?:(?:was|were|is|are)\s+not|(?:wasn|weren|isn|aren)['’]?t)\s+"
             r"[^.!?\n,;]{1,60}(?:[,;—–.!?]|\s-{1,2})\s*(?:it|this|that|they)"
