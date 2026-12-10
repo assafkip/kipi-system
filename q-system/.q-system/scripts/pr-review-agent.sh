@@ -679,6 +679,13 @@ except Exception: print("0")' "$_cr_rec" 2>/dev/null || echo 0)"
   if [ "${_cr_usable:-0}" = "1" ] && [ "$_cr_approves" = "1" ] && [ "${_cr_head:--}" != "-" ] && [ "$_cr_head" != "$HEAD_SHA" ]; then
     _cr_base_name="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null || true)"
     _cr_base_ref=""
+    # FRESH REFS FIRST (PR #1082 review, major 1 and minor 4): a stale origin/<base> hides an
+    # update-branch merge, and an unfetched head reads as a rebase. The same fetch the diff
+    # path makes; a failed one is said, and the paths check then refuses on what is missing.
+    if [ -n "$_cr_base_name" ] && [ "${KIPI_REVIEW_LOCAL_DIFF_NO_FETCH:-0}" != 1 ]; then
+      git -C "$REVIEW_REPO" fetch -q origin "$_cr_base_name" "refs/pull/$PR/head" 2>/dev/null \
+        || echo "  WARN: carry: could not refresh origin/$_cr_base_name and PR #$PR's head; deciding on the refs on disk" >&2
+    fi
     if [ -n "$_cr_base_name" ]; then
       _cr_base_ref="$(git -C "$REVIEW_REPO" rev-parse --verify --quiet "refs/remotes/origin/${_cr_base_name}^{commit}" 2>/dev/null \
         || git -C "$REVIEW_REPO" rev-parse --verify --quiet "refs/heads/${_cr_base_name}^{commit}" 2>/dev/null || true)"

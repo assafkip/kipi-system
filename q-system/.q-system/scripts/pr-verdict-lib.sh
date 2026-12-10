@@ -1107,7 +1107,14 @@ later_round_drop_apply() {
 approval_carry_paths() {
   local repo="$1" base="$2" approved="$3" head="$4" mb_a mb_h approved_files delta st p
   [ -n "$repo" ] && [ -n "$base" ] && [ -n "$approved" ] && [ -n "$head" ] || { echo "no: missing input"; return 0; }
+  # A missing object is said as missing, not as a rebase (PR #1082 review, minor).
+  git -C "$repo" cat-file -e "${head}^{commit}" 2>/dev/null || { echo "no: ${head:0:12} is not in $repo"; return 0; }
+  git -C "$repo" cat-file -e "${approved}^{commit}" 2>/dev/null || { echo "no: ${approved:0:12} is not in $repo"; return 0; }
   git -C "$repo" merge-base --is-ancestor "$approved" "$head" 2>/dev/null || { echo "no: ${approved:0:12} is not an ancestor of ${head:0:12}"; return 0; }
+  # ANY merge commit in the range refuses, whatever the base ref says (PR #1082 review,
+  # major 1): a stale origin/<base> keeps both merge bases equal across an update-branch
+  # merge, and the merge-base check below alone then carries main's commits unread.
+  [ -z "$(git -C "$repo" rev-list --merges "$approved..$head" 2>/dev/null | head -1)" ] || { echo "no: the range contains a merge commit"; return 0; }
   mb_a="$(git -C "$repo" merge-base "$base" "$approved" 2>/dev/null)" || mb_a=""
   mb_h="$(git -C "$repo" merge-base "$base" "$head" 2>/dev/null)" || mb_h=""
   [ -n "$mb_a" ] && [ "$mb_a" = "$mb_h" ] || { echo "no: the range crosses a merge of the base branch (or its merge base is unknown)"; return 0; }
@@ -1130,6 +1137,9 @@ approval_carry_paths() {
 approval_carry_protected_path() {
   case "/$1" in
     */.github/*|*/.claude/*|*/hooks/*|*/.githooks/*|*/.husky/*|*/lefthook.yml|*/lefthook-local.yml|*.plist) return 0 ;;
+    # The review gate's own code (PR #1082 review, major 3): a post-approval edit to the
+    # thing that decides approvals must be read, never carried.
+    */pr-review-agent.sh|*/pr-verdict-lib.sh|*/reviewer-floor.sh|*/receipt-carry-approval.sh|*/reviewer-token-lib.sh|*/repo-slug-lib.sh) return 0 ;;
   esac
   return 1
 }
@@ -1146,15 +1156,20 @@ approval_carry_protected_path() {
 #     out). Every check counts, not only required ones: stricter is the safe side here.
 APPROVAL_CARRY_FLOOR_DESC="no reviewer verdict at this head (floor: absent is not approved)"
 approval_carry_live() {
-  local repo="$1" ctx="$2" approved="$3" head="$4" a_state h_states h_runs
+  local repo="$1" ctx="$2" approved="$3" head="$4" a_state h_all h_states h_runs
   a_state="$(gh api "repos/$repo/commits/$approved/status" --jq ".statuses[] | select(.context==\"$ctx\") | .state" 2>/dev/null)" \
     || { echo "no: cannot read the status of ${approved:0:12}"; return 0; }
   [ "$(printf '%s\n' "$a_state" | head -1)" = "success" ] || { echo "no: $ctx on ${approved:0:12} is '${a_state:-absent}', not success"; return 0; }
-  h_states="$(gh api "repos/$repo/commits/$head/status" --jq '.statuses[] | .context + "\t" + .state + "\t" + (.description // "")' 2>/dev/null)" \
-    || { echo "no: cannot read the statuses of ${head:0:12}"; return 0; }
-  if printf '%s\n' "$h_states" | awk -F'\t' -v c="$ctx" -v fd="$APPROVAL_CARRY_FLOOR_DESC" '$1 == c && $3 != fd { f = 1 } END { exit !f }'; then
+  # EVERY status ever posted in the context, not the combined newest-per-context view
+  # (PR #1082 review, major 2): a reviewer verdict that a racing floor post buried is still
+  # a verdict, and the combined view would hide it under the floor's red.
+  h_all="$(gh api "repos/$repo/commits/$head/statuses?per_page=100" --jq ".[] | select(.context==\"$ctx\") | .description // \"\"" 2>/dev/null)" \
+    || { echo "no: cannot read the status history of ${head:0:12}"; return 0; }
+  if printf '%s\n' "$h_all" | awk -v fd="$APPROVAL_CARRY_FLOOR_DESC" 'NF && $0 != fd { f = 1 } END { exit !f }'; then
     echo "no: ${head:0:12} already has a $ctx verdict"; return 0
   fi
+  h_states="$(gh api "repos/$repo/commits/$head/status" --jq '.statuses[] | .context + "\t" + .state' 2>/dev/null)" \
+    || { echo "no: cannot read the statuses of ${head:0:12}"; return 0; }
   if printf '%s\n' "$h_states" | awk -F'\t' -v c="$ctx" '$1 != c && ($2 == "failure" || $2 == "error") { f = 1 } END { exit !f }'; then
     echo "no: a status on ${head:0:12} is red"; return 0
   fi

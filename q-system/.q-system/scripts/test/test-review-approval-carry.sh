@@ -68,7 +68,8 @@ case "$out" in "no: the push touches base.txt"*) : ;; *) fail "a push outside th
 echo "  ok: a push outside the approved files is not carried"
 
 # Protected paths never carry, even when the approved review covered them.
-for p in .github/workflows/ci.yml .claude/settings.json q-system/hooks/x.sh automation/com.kipi.x.plist lefthook.yml; do
+for p in .github/workflows/ci.yml .claude/settings.json q-system/hooks/x.sh automation/com.kipi.x.plist lefthook.yml \
+         q-system/.q-system/scripts/pr-review-agent.sh q-system/.q-system/scripts/pr-verdict-lib.sh q-system/.q-system/scripts/reviewer-floor.sh; do
   approval_carry_protected_path "$p" || fail "$p is not protected"
 done
 approval_carry_protected_path q-system/a.sh && fail "an ordinary path read as protected"
@@ -79,57 +80,73 @@ case "$out" in "no: the push touches protected path .github/ci.yml") : ;; *) fai
 echo "  ok: .github/.claude/hooks/plists never carry"
 
 # A merge of the base branch inside the range is not carried.
+STALE_BASE="$(git -C "$R" rev-parse main)"
 g checkout -q main; echo m2 >> "$R/base.txt"; g commit -qam main2
 branch_from_approved merged; printf 'a3\n' >> "$R/a.sh"; g commit -qam a3; g merge -q --no-edit main
 out="$(approval_carry_paths "$R" main "$APPROVED" "$(git -C "$R" rev-parse HEAD)")"
-case "$out" in "no: the range crosses a merge"*) : ;; *) fail "a range across a base merge carried, got: $out" ;; esac
+case "$out" in "no: the range crosses a merge"*|"no: the range contains a merge commit") : ;; *) fail "a range across a base merge carried, got: $out" ;; esac
+# PR #1082 review, major 1: the same merge judged against a STALE base ref (before main2)
+# keeps both merge bases equal; the merge commit in the range must still refuse.
+out="$(approval_carry_paths "$R" "$STALE_BASE" "$APPROVED" "$(git -C "$R" rev-parse HEAD)")"
+case "$out" in "no: the range contains a merge commit") : ;; *) fail "a base merge judged on a stale base ref carried, got: $out" ;; esac
+# PR #1082 review, minor: an object the repo lacks is said as missing, not as a rebase.
+out="$(approval_carry_paths "$R" main "$APPROVED" 1234567890123456789012345678901234567890)"
+case "$out" in "no: 123456789012 is not in "*) : ;; *) fail "a missing head object read as something else, got: $out" ;; esac
 # A non-ancestor (rebase) is not carried.
 g checkout -q main; g checkout -qB rebased; printf 'a1\nzz\n' > "$R/a.sh"; printf 'b1\n' > "$R/b.sh"; g add -A; g commit -qm rebased
 out="$(approval_carry_paths "$R" main "$APPROVED" "$(git -C "$R" rev-parse HEAD)")"
 case "$out" in "no: "*"is not an ancestor"*) : ;; *) fail "a non-ancestor head carried, got: $out" ;; esac
 echo "  ok: a base merge in the range and a rebase are not carried"
 
-# The GitHub half, with a stub gh answering from files.
+# The GitHub half. The stub gh runs the CALLER'S --jq expression with real jq over a JSON
+# payload shaped like the API's (PR #1082 review, minor: a stub serving pre-rendered rows
+# covered no jq expression, so a misspelt field stayed green).
 mkdir -p "$W/bin"
 cat > "$W/bin/gh" <<'EOF'
 #!/usr/bin/env bash
-# gh api repos/<r>/commits/<sha>/<status|check-runs> --jq <expr>: answer from $GH_FIX/<sha>.<kind>
+# gh api repos/<r>/commits/<sha>/<status|statuses?..|check-runs> --jq <expr>
 [ "$1" = "api" ] || exit 1
-path="$2"; sha="$(printf '%s' "$path" | awk -F/ '{print $5}')"; kind="${path##*/}"
-f="$GH_FIX/$sha.$kind"; [ -f "$f" ] || exit 1
-cat "$f"
+path="${2%%\?*}"; sha="$(printf '%s' "$path" | awk -F/ '{print $5}')"; kind="${path##*/}"
+f="$GH_FIX/$sha.$kind.json"; [ -f "$f" ] || exit 1
+[ "$3" = "--jq" ] || exit 1
+jq -r "$4" "$f"
 EOF
 chmod +x "$W/bin/gh"
 export GH_FIX="$W/fix"; mkdir -p "$GH_FIX"
 OLDPATH="$PATH"; export PATH="$W/bin:$PATH"
 C="kipi/reviewer-approved"
+FLOOR="no reviewer verdict at this head (floor: absent is not approved)"
 live() { approval_carry_live o/r "$C" AAA HHH; }
-printf 'success\n' > "$GH_FIX/AAA.status"
-printf 'validate\tpending\n' > "$GH_FIX/HHH.status"
-printf 'verify\t\n' > "$GH_FIX/HHH.check-runs"
-[ "$(live)" = "carry" ] || fail "a clean live state did not carry: $(live)"
-printf 'failure\n' > "$GH_FIX/AAA.status"
-case "$(live)" in "no: $C on AAA is 'failure'"*) : ;; *) fail "a non-success approved head carried: $(live)" ;; esac
-printf 'success\n' > "$GH_FIX/AAA.status"
-printf '%s\tsuccess\tAPPROVE\n' "$C" > "$GH_FIX/HHH.status"
-case "$(live)" in "no: HHH already has"*) : ;; *) fail "an already-judged head was overwritten: $(live)" ;; esac
-printf '%s\tfailure\tREQUEST CHANGES\n' "$C" > "$GH_FIX/HHH.status"
-case "$(live)" in "no: HHH already has"*) : ;; *) fail "a reviewer's red on the head was overwritten: $(live)" ;; esac
-# The floor's red is what CI's reviewer-floor.sh posts on EVERY new head seconds after a
-# push (its literal description, copied from that script). It is not a verdict; a carry that
-# refused it would never fire in production.
-printf '%s\tfailure\tno reviewer verdict at this head (floor: absent is not approved)\nvalidate\tpending\t\n' "$C" > "$GH_FIX/HHH.status"
-[ "$(live)" = "carry" ] || fail "the reviewer floor's red blocked the carry: $(live)"
+st() { printf '{"context":"%s","state":"%s","description":"%s"}' "$1" "$2" "$3"; }
+combined() { local sha="$1"; shift; printf '{"statuses":[%s]}' "$(IFS=,; echo "$*")" > "$GH_FIX/$sha.status.json"; }
+history() { printf '[%s]' "$(IFS=,; echo "$*")" > "$GH_FIX/HHH.statuses.json"; }
+runs() { printf '{"check_runs":[%s]}' "$(IFS=,; echo "$*")" > "$GH_FIX/HHH.check-runs.json"; }
+clean() {
+  combined AAA "$(st "$C" success "APPROVE WITH NITS")"
+  combined HHH "$(st "$C" failure "$FLOOR")" "$(st validate pending "")"
+  history "$(st "$C" failure "$FLOOR")" "$(st validate pending "")"
+  runs '{"name":"verify","conclusion":null}' '{"name":"py39-load","conclusion":"success"}'
+}
+# Negative self-test first: the production shape after a push (floor red, CI pending) carries.
+# The floor's red is what CI's reviewer-floor.sh posts on EVERY new head seconds after a push;
+# a carry that refused it would never fire.
+clean; [ "$(live)" = "carry" ] || fail "a clean live state (floor red, CI pending) did not carry: $(live)"
 grep -qF "$APPROVAL_CARRY_FLOOR_DESC" "$SCRIPT_DIR/../reviewer-floor.sh" || fail "the floor description drifted from reviewer-floor.sh"
-printf 'validate\tfailure\n' > "$GH_FIX/HHH.status"
+clean; combined AAA "$(st "$C" failure "REQUEST CHANGES")"
+case "$(live)" in "no: $C on AAA is 'failure'"*) : ;; *) fail "a non-success approved head carried: $(live)" ;; esac
+clean; history "$(st "$C" success "APPROVE")"
+case "$(live)" in "no: HHH already has"*) : ;; *) fail "an already-judged head was overwritten: $(live)" ;; esac
+# PR #1082 review, major 2: a reviewer verdict buried under a later floor post.
+clean; history "$(st "$C" failure "$FLOOR")" "$(st "$C" failure "REQUEST CHANGES")"
+case "$(live)" in "no: HHH already has"*) : ;; *) fail "a reviewer verdict buried under the floor was overwritten: $(live)" ;; esac
+clean; combined HHH "$(st "$C" failure "$FLOOR")" "$(st validate failure "")"
 case "$(live)" in "no: a status on HHH is red") : ;; *) fail "a red status carried: $(live)" ;; esac
-printf 'validate\tpending\n' > "$GH_FIX/HHH.status"
-printf 'verify\tfailure\n' > "$GH_FIX/HHH.check-runs"
+clean; runs '{"name":"verify","conclusion":"failure"}'
 case "$(live)" in "no: a check run on HHH is red") : ;; *) fail "a red check run carried: $(live)" ;; esac
-rm -f "$GH_FIX/HHH.check-runs"
+clean; mv "$GH_FIX/HHH.check-runs.json" "$GH_FIX/gone.json"
 case "$(live)" in "no: cannot read the check runs"*) : ;; *) fail "an unreadable check list carried: $(live)" ;; esac
 export PATH="$OLDPATH"
-echo "  ok: GitHub must show success on the approved head; a judged, red or unreadable head never carries"
+echo "  ok: GitHub must show success on the approved head; a judged (even buried), red or unreadable head never carries"
 
 # Wiring: the agent tries the carry BEFORE the cap check and posts through the one writer.
 A="$SCRIPT_DIR/../pr-review-agent.sh"
