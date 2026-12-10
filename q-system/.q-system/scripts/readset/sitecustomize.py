@@ -337,15 +337,22 @@ if _DIR and _TEST and _ROOT:
 
     _RESOLVERS = ("_joinrealpath", "realpath", "resolve", "_resolve")
 
+    def _stdlib_frame(fn):
+        return (fn.endswith(_LIB) or fn in _FROZEN_WALKERS
+                or (os.sep + "pathlib" + os.sep) in fn)
+
     def _resolving():
-        """True when a path-resolution routine is on the stack: the stat is
-        the resolver walking a path's components, not a question asked of the
-        directory."""
+        """True when a STDLIB path-resolution routine is on the stack: the stat
+        is the resolver walking a path's components, not a question asked of
+        the directory. The frame's FILE must be the stdlib's, not only its name:
+        a repo helper called `resolve` or `realpath` that runs isdir() is a real
+        listing, and matching by name alone turned it into an exact-match file
+        (PR #1070 round 3, minor)."""
         f = sys._getframe(2)
         for _ in range(8):
             if f is None:
                 break
-            if f.f_code.co_name in _RESOLVERS:
+            if f.f_code.co_name in _RESOLVERS and _stdlib_frame(f.f_code.co_filename):
                 return True
             f = f.f_back
         return False

@@ -53,6 +53,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -410,8 +411,39 @@ def floor_scanners(root: Path) -> list:
                   if cs.scans_the_tree(text) and t not in covers and runners.get(t) != "bash")
 
 
+# THE MAP IS USED ONLY UNDER THE PYTHON THE VALIDATE JOB PINS. PR #1070 round 3:
+# the map was refreshed under 3.14, CI pins 3.12, usable() was 0 there and no
+# scanner left the floor, silently. So the writer refuses any other interpreter,
+# and refuses to write a map with zero usable entries (RCA
+# rca-ask6651-pr1070-three-rounds-2026-12-09, action items 1 and 2).
+CI_WORKFLOW_REL = ".github/workflows/validate.yml"
+_PIN_RE = re.compile(r"^\s*python-version:\s*['\"]?(\d+\.\d+)['\"]?\s*$", re.M)
+
+
+def ci_python(root: Path) -> str | None:
+    """The one major.minor the validate job pins, or None when it is not exactly one."""
+    try:
+        pins = set(_PIN_RE.findall((Path(root) / CI_WORKFLOW_REL).read_text()))
+    except OSError:
+        return None
+    return pins.pop() if len(pins) == 1 else None
+
+
+def usable_count(readmap: dict, py: str) -> int:
+    """Entries a run under `py` could use, ignoring the test-blob check."""
+    return sum(1 for e in readmap.values()
+               if isinstance(e, dict) and not e.get("opaque") and e.get("py") == py)
+
+
 def refresh(root: Path, tests: list | None) -> dict:
     root = Path(root).resolve()
+    pin = ci_python(root)
+    if pin is None:
+        raise SystemExit(f"refresh: no single python-version pin in {CI_WORKFLOW_REL}; "
+                         "the map would not be tied to the interpreter that reads it")
+    if PY_TAG != pin:
+        raise SystemExit(f"refresh: running under python {PY_TAG}, the validate job pins {pin}. "
+                         f"Run: python{pin} q-system/.q-system/scripts/readset_map.py refresh")
     gate = _load_script("kipi_capability_gate_rs", "capability-gate.py")
     errors, notes = [], []
     mode = gate.detect_mode(root, errors)
@@ -437,6 +469,9 @@ def refresh(root: Path, tests: list | None) -> dict:
             # sets), and carrying them was 2.6 MB of the first 4 MB map.
             for k in _SETS:
                 e[k] = []
+    if current and usable_count(current, PY_TAG) == 0:
+        raise SystemExit(f"refresh: 0 of {len(current)} entries are usable under python {PY_TAG}; "
+                         "not writing a map that takes no scanner off the floor")
     data = {"about": "ASK-6651 read sets. Written only by: " + REFRESH_CMD, "tests": current}
     out = root / MAP_REL
     tmp = out.with_suffix(".json.tmp")

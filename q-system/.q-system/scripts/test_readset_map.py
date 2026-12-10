@@ -526,3 +526,72 @@ def test_path_resolution_stats_are_not_directory_reads_but_isdir_is(rs, gate, tm
                    "skeleton", [], [], {"t.py"}, record_into=recorded)
     e = recorded["t.py"]
     assert not e["opaque"] and "lib" not in e["dirs"] and "chk" in e["dirs"], e
+
+
+def test_a_repo_helper_named_resolve_that_runs_isdir_is_a_directory_read(rs, gate, tmp_path):
+    # PR #1070 round 3, minor: _resolving() matched a frame by NAME, so this
+    # helper's real isdir() was dropped from `dirs` and adding a file under
+    # chk/ could not reach the entry. The frame's file must be the stdlib's.
+    root = tmp_path / "hrepo"
+    (root / "chk").mkdir(parents=True)
+    (root / "chk" / "c.txt").write_text("c")
+    (root / "t.py").write_text(
+        "import os\n"
+        "def resolve(p):\n    return os.path.isdir(p)\n"
+        "assert resolve('chk')\n")
+    git(root, "init", "-q", "-b", "main")
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "t")
+    recorded = {}
+    gate.run_tests(root, {"expected_tests": [{"path": "t.py", "runner": "python3"}]},
+                   "skeleton", [], [], {"t.py"}, record_into=recorded)
+    e = recorded["t.py"]
+    assert not e["opaque"] and "chk" in e["dirs"], e
+    assert rs.touches(e, ["chk/new.txt"])
+
+
+# ---------------------------- RCA rca-ask6651-pr1070-three-rounds, items 1-2
+def _pinned_repo(tmp_path, pin):
+    root = tmp_path / "pinrepo"
+    (root / ".github" / "workflows").mkdir(parents=True)
+    (root / ".github" / "workflows" / "validate.yml").write_text(
+        f"jobs:\n  validate:\n    steps:\n      - with:\n          python-version: '{pin}'\n")
+    return root
+
+
+def test_ci_python_reads_the_single_pin_and_refuses_two(rs, tmp_path):
+    root = _pinned_repo(tmp_path, "3.12")
+    assert rs.ci_python(root) == "3.12"
+    wf = root / ".github" / "workflows" / "validate.yml"
+    wf.write_text(wf.read_text() + "          python-version: '3.13'\n")
+    assert rs.ci_python(root) is None
+
+
+def test_refresh_refuses_an_interpreter_the_validate_job_does_not_pin(rs, tmp_path):
+    other = "2.7" if rs.PY_TAG != "2.7" else "2.6"
+    with pytest.raises(SystemExit, match="pins " + other):
+        rs.refresh(_pinned_repo(tmp_path, other), None)
+
+
+def test_refresh_refuses_to_write_a_map_with_zero_usable_entries(rs, gate, tmp_path, monkeypatch):
+    root = _pinned_repo(tmp_path, rs.PY_TAG)
+    monkeypatch.setattr(rs, "_load_script", lambda name, fn: gate)
+    monkeypatch.setattr(gate, "detect_mode", lambda r, e: "skeleton")
+    monkeypatch.setattr(gate, "load_manifest", lambda r, e: {"expected_tests": []})
+    monkeypatch.setattr(gate, "load_overlay", lambda r, m, e: None)
+    monkeypatch.setattr(gate, "run_tests", lambda *a, record_into, **k: record_into.update(
+        {"t.py": {"py": rs.PY_TAG, "opaque": True, "blob": "x"}}))
+    with pytest.raises(SystemExit, match="0 of 1 entries are usable"):
+        rs.refresh(root, ["t.py"])
+    assert not (root / rs.MAP_REL).exists()
+
+
+def test_the_shipped_map_has_usable_entries_under_the_ci_pin(rs):
+    # The #1070 round-3 major as a check: a map refreshed on another
+    # interpreter takes nothing off the floor in CI, and nothing said so.
+    root = HERE.parents[2]
+    pin = rs.ci_python(root)
+    assert pin, "validate.yml must pin exactly one python-version"
+    readmap = rs.load(root)
+    assert readmap, "the shipped read-set map is empty or missing"
+    assert rs.usable_count(readmap, pin) > 0, f"0 entries usable under python {pin}"

@@ -9,6 +9,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "bash runs with its cwd in the repo",
 "it lists the repo root, so every change touches it"
@@ -22,6 +23,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "git runs with its cwd in the repo"
 ]
@@ -34,6 +36,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "sh runs with its cwd in the repo"
 ]
@@ -46,6 +49,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "bash runs with its cwd in the repo"
 ]
@@ -58,6 +62,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "git inherits a repo path in $PWD",
 "python3.14 child that does not load the recorder"
@@ -71,6 +76,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "git inherits a repo path in $PWD",
 "git runs with its cwd in the repo",
@@ -619,7 +625,7 @@
 "zstd"
 ],
 "opaque": false,
-"py": "3.14",
+"py": "3.12",
 "why": []
 },
 "plugins/prd-os/tests/test_virgin_repo_lifecycle.py": {
@@ -630,6 +636,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "git inherits a repo path in $PWD"
 ]
@@ -642,6 +649,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "git runs with its cwd in the repo"
 ]
@@ -654,6 +662,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "notify-fixes-then-b-writes.sh runs with its cwd in the repo",
 "notify-stub.sh runs with its cwd in the repo",
@@ -751,7 +760,7 @@
 "zstd"
 ],
 "opaque": false,
-"py": "3.14",
+"py": "3.12",
 "why": []
 },
 "q-system/.q-system/scripts/test/test-capability-map-wiring.py": {
@@ -848,7 +857,7 @@
 "zstd"
 ],
 "opaque": false,
-"py": "3.14",
+"py": "3.12",
 "why": []
 },
 "q-system/.q-system/scripts/test/test-consumer-parity-check.py": {
@@ -859,6 +868,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "git runs with its cwd in the repo"
 ]
@@ -871,6 +881,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "bash runs with its cwd in the repo",
 "git inherits a repo path in $PWD",
@@ -887,6 +898,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "bash runs with its cwd in the repo",
 "git inherits a repo path in $PWD",
@@ -901,6 +913,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "bash runs with its cwd in the repo",
 "ps runs with its cwd in the repo",
@@ -915,6 +928,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "bash runs with its cwd in the repo"
 ]
@@ -927,6 +941,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "it lists the repo root, so every change touches it"
 ]
@@ -939,6 +954,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "git inherits a repo path in $PWD"
 ]
@@ -951,6 +967,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "bash inherits a repo path in $PWD",
 "git inherits a repo path in $PWD",
@@ -968,6 +985,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "bash runs with its cwd in the repo",
 "python3.14 child that does not load the recorder"
@@ -1113,21 +1131,8 @@
 "zstd"
 ],
 "opaque": false,
-"py": "3.14",
+"py": "3.12",
 "why": []
-},
-"q-system/.q-system/scripts/test/test_dc_bash_enroll_attribution.py": {
-"blob": "b9c2dfc02f0ad2db44de1c978e5471fb1e34dc7c",
-"dirs": [],
-"files": [],
-"imports": [],
-"missing": [],
-"names": [],
-"opaque": true,
-"why": [
-"git runs with its cwd in the repo",
-"rm runs with its cwd in the repo"
-]
 },
 "q-system/.q-system/scripts/test/test_dc_chain_reads_snapshot.py": {
 "blob": "0e50eb2dd2c873fd563bf57f5d4ae33c1719087b",
@@ -1137,22 +1142,9 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "git runs with its cwd in the repo",
-"python3.14 child that does not load the recorder"
-]
-},
-"q-system/.q-system/scripts/test/test_dc_check_registry.py": {
-"blob": "265a5e218f86e591ad4860ed7e4908bd63078723",
-"dirs": [],
-"files": [],
-"imports": [],
-"missing": [],
-"names": [],
-"opaque": true,
-"why": [
-"git runs with its cwd in the repo",
-"node runs with its cwd in the repo",
 "python3.14 child that does not load the recorder"
 ]
 },
@@ -1254,7 +1246,7 @@
 "zstd"
 ],
 "opaque": false,
-"py": "3.14",
+"py": "3.12",
 "why": []
 },
 "q-system/.q-system/scripts/test/test_dc_engine_records.py": {
@@ -1265,6 +1257,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "git runs with its cwd in the repo",
 "python3.14 child that does not load the recorder"
@@ -1278,6 +1271,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "git runs with its cwd in the repo",
 "python3.14 child that does not load the recorder"
@@ -1291,6 +1285,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "node inherits a repo path in $PWD"
 ]
@@ -1303,6 +1298,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "git runs with its cwd in the repo",
 "node runs with its cwd in the repo",
@@ -1419,7 +1415,7 @@
 "zstd"
 ],
 "opaque": false,
-"py": "3.14",
+"py": "3.12",
 "why": []
 },
 "q-system/.q-system/scripts/test/test_dc_producers_stay_in_the_round.py": {
@@ -1430,23 +1426,11 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "git runs with its cwd in the repo",
 "node runs with its cwd in the repo",
 "python3.14 child that does not load the recorder"
-]
-},
-"q-system/.q-system/scripts/test/test_dc_reader_gate.py": {
-"blob": "9637c3115c056267aedce2c5bcf692d387481219",
-"dirs": [],
-"files": [],
-"imports": [],
-"missing": [],
-"names": [],
-"opaque": true,
-"why": [
-"claude inherits a repo path in $PWD",
-"node runs with its cwd in the repo"
 ]
 },
 "q-system/.q-system/scripts/test/test_dc_reader_gate_serves_itself.py": {
@@ -1457,6 +1441,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "node runs with its cwd in the repo"
 ]
@@ -1469,6 +1454,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "git runs with its cwd in the repo"
 ]
@@ -1481,6 +1467,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "git runs with its cwd in the repo",
 "python3.14 child that does not load the recorder"
@@ -1494,19 +1481,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
-"why": [
-"git runs with its cwd in the repo",
-"python3.14 child that does not load the recorder"
-]
-},
-"q-system/.q-system/scripts/test/test_dc_seal_holds_outside_inputs.py": {
-"blob": "c30766b2f783a01f33cd1906de71588c017fbdbb",
-"dirs": [],
-"files": [],
-"imports": [],
-"missing": [],
-"names": [],
-"opaque": true,
+"py": "3.12",
 "why": [
 "git runs with its cwd in the repo",
 "python3.14 child that does not load the recorder"
@@ -1520,22 +1495,9 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "git runs with its cwd in the repo",
-"python3.14 child that does not load the recorder"
-]
-},
-"q-system/.q-system/scripts/test/test_dc_seal_snapshot.py": {
-"blob": "27d531bbc11a3bb365d20d24307552fde92eca50",
-"dirs": [],
-"files": [],
-"imports": [],
-"missing": [],
-"names": [],
-"opaque": true,
-"why": [
-"git runs with its cwd in the repo",
-"lsof runs with its cwd in the repo",
 "python3.14 child that does not load the recorder"
 ]
 },
@@ -1547,6 +1509,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "git runs with its cwd in the repo",
 "node runs with its cwd in the repo",
@@ -1561,6 +1524,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "bash runs with its cwd in the repo",
 "git runs with its cwd in the repo"
@@ -1574,6 +1538,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "claude runs with its cwd in the repo"
 ]
@@ -1586,6 +1551,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "git inherits a repo path in $PWD"
 ]
@@ -1598,6 +1564,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "git runs with its cwd in the repo"
 ]
@@ -1610,6 +1577,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "python3.14 child that does not load the recorder"
 ]
@@ -1622,6 +1590,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "bash inherits a repo path in $PWD",
 "git inherits a repo path in $PWD"
@@ -1635,6 +1604,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "bash inherits a repo path in $PWD",
 "git runs with its cwd in the repo"
@@ -1648,21 +1618,9 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "git runs with its cwd in the repo"
-]
-},
-"q-system/.q-system/scripts/test_design_chain_gate.py": {
-"blob": "d3e7e45a90b7c8dcc15fab3fb1ac8eb21440af46",
-"dirs": [],
-"files": [],
-"imports": [],
-"missing": [],
-"names": [],
-"opaque": true,
-"why": [
-"git runs with its cwd in the repo",
-"python3.14 child that does not load the recorder"
 ]
 },
 "q-system/.q-system/scripts/test_enforced_claim_lint.py": {
@@ -1673,6 +1631,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "git runs with its cwd in the repo"
 ]
@@ -1685,6 +1644,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "git runs with its cwd in the repo",
 "it lists the repo root, so every change touches it"
@@ -1751,7 +1711,7 @@
 "zstd"
 ],
 "opaque": false,
-"py": "3.14",
+"py": "3.12",
 "why": []
 },
 "q-system/.q-system/scripts/test_fleet_load.py": {
@@ -2670,7 +2630,7 @@
 "zstd"
 ],
 "opaque": false,
-"py": "3.14",
+"py": "3.12",
 "why": []
 },
 "q-system/.q-system/scripts/test_kb_graph_guard.py": {
@@ -2733,7 +2693,7 @@
 "zstd"
 ],
 "opaque": false,
-"py": "3.14",
+"py": "3.12",
 "why": []
 },
 "q-system/.q-system/scripts/test_knowledge_supply.py": {
@@ -2744,6 +2704,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "grep runs with its cwd in the repo"
 ]
@@ -2828,7 +2789,7 @@
 "zstd"
 ],
 "opaque": false,
-"py": "3.14",
+"py": "3.12",
 "why": []
 },
 "q-system/.q-system/scripts/test_lessons_index.py": {
@@ -4031,7 +3992,7 @@
 "zstd"
 ],
 "opaque": false,
-"py": "3.14",
+"py": "3.12",
 "why": []
 },
 "q-system/.q-system/scripts/test_lessons_inject.py": {
@@ -4042,6 +4003,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "python3.14 child that does not load the recorder"
 ]
@@ -4054,6 +4016,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "git runs with its cwd in the repo"
 ]
@@ -4066,6 +4029,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "bash inherits a repo path in $PWD",
 "gh inherits a repo path in $PWD",
@@ -4080,6 +4044,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "git runs with its cwd in the repo",
 "python3.14 child that does not load the recorder"
@@ -5005,7 +4970,7 @@
 "zstd"
 ],
 "opaque": false,
-"py": "3.14",
+"py": "3.12",
 "why": []
 },
 "q-system/.q-system/scripts/test_run_type.py": {
@@ -5016,6 +4981,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "bash runs with its cwd in the repo",
 "git inherits a repo path in $PWD",
@@ -5034,6 +5000,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "git inherits a repo path in $PWD",
 "git runs with its cwd in the repo"
@@ -5047,6 +5014,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "git runs with its cwd in the repo"
 ]
@@ -5059,6 +5027,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "git runs with its cwd in the repo"
 ]
@@ -5071,6 +5040,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "bash runs with its cwd in the repo",
 "git inherits a repo path in $PWD",
@@ -5087,6 +5057,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "python3.14 child that does not load the recorder"
 ]
@@ -5155,7 +5126,7 @@
 "zstd"
 ],
 "opaque": false,
-"py": "3.14",
+"py": "3.12",
 "why": []
 },
 "q-system/.q-system/scripts/tests/test-stat-verify.py": {
@@ -5224,20 +5195,8 @@
 "zstd"
 ],
 "opaque": false,
-"py": "3.14",
+"py": "3.12",
 "why": []
-},
-"q-system/.q-system/tests/test_argv_prefilter.py": {
-"blob": "bc0fd6d6fbe1470c92b787779969fb6aedcde1b9",
-"dirs": [],
-"files": [],
-"imports": [],
-"missing": [],
-"names": [],
-"opaque": true,
-"why": [
-"bash runs with its cwd in the repo"
-]
 },
 "q-system/.q-system/tests/test_browser_session.py": {
 "blob": "2459816e0f18472b5335650110195b004cbcf9d4",
@@ -5932,7 +5891,7 @@
 "zstd"
 ],
 "opaque": false,
-"py": "3.14",
+"py": "3.12",
 "why": []
 },
 "q-system/.q-system/tests/test_capmap_scratch_and_mention.py": {
@@ -6022,7 +5981,7 @@
 "zstd"
 ],
 "opaque": false,
-"py": "3.14",
+"py": "3.12",
 "why": []
 },
 "q-system/.q-system/tests/test_ci_workflows.py": {
@@ -6033,6 +5992,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "git inherits a repo path in $PWD"
 ]
@@ -6045,6 +6005,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "bash runs with its cwd in the repo",
 "git runs with its cwd in the repo"
@@ -6058,6 +6019,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "bash runs with its cwd in the repo"
 ]
@@ -6070,6 +6032,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "notify-stub.sh runs with its cwd in the repo"
 ]
@@ -6082,6 +6045,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "git runs with its cwd in the repo",
 "it lists the repo root, so every change touches it"
@@ -6178,7 +6142,7 @@
 "zstd"
 ],
 "opaque": false,
-"py": "3.14",
+"py": "3.12",
 "why": []
 },
 "q-system/.q-system/tests/test_fleet_replica_divergence.py": {
@@ -6189,6 +6153,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "git runs with its cwd in the repo"
 ]
@@ -7188,7 +7153,7 @@
 "zstd"
 ],
 "opaque": false,
-"py": "3.14",
+"py": "3.12",
 "why": []
 },
 "q-system/.q-system/tests/test_gates_workflow.py": {
@@ -7865,7 +7830,7 @@
 "zstd"
 ],
 "opaque": false,
-"py": "3.14",
+"py": "3.12",
 "why": []
 },
 "q-system/.q-system/tests/test_hold_label_consumers.py": {
@@ -7876,6 +7841,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "git runs with its cwd in the repo"
 ]
@@ -7888,6 +7854,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "git runs with its cwd in the repo",
 "sh runs with its cwd in the repo"
@@ -7901,6 +7868,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "bash runs with its cwd in the repo",
 "it lists the repo root, so every change touches it"
@@ -8586,7 +8554,7 @@
 "zstd"
 ],
 "opaque": false,
-"py": "3.14",
+"py": "3.12",
 "why": []
 },
 "q-system/.q-system/tests/test_linear_owner_sweep.py": {
@@ -9270,7 +9238,7 @@
 "zstd"
 ],
 "opaque": false,
-"py": "3.14",
+"py": "3.12",
 "why": []
 },
 "q-system/.q-system/tests/test_linear_route.py": {
@@ -9953,7 +9921,7 @@
 "zstd"
 ],
 "opaque": false,
-"py": "3.14",
+"py": "3.12",
 "why": []
 },
 "q-system/.q-system/tests/test_linear_route_decide.py": {
@@ -10650,7 +10618,7 @@
 "zstd"
 ],
 "opaque": false,
-"py": "3.14",
+"py": "3.12",
 "why": []
 },
 "q-system/.q-system/tests/test_morning_brief.py": {
@@ -11340,7 +11308,7 @@
 "zstd"
 ],
 "opaque": false,
-"py": "3.14",
+"py": "3.12",
 "why": []
 },
 "q-system/.q-system/tests/test_no_handoff_to_nobody.py": {
@@ -11351,6 +11319,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "git runs with its cwd in the repo"
 ]
@@ -11363,6 +11332,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "bash is given a repo path",
 "python3.14 child that does not load the recorder",
@@ -12078,7 +12048,7 @@
 "zstd"
 ],
 "opaque": false,
-"py": "3.14",
+"py": "3.12",
 "why": []
 },
 "q-system/.q-system/tests/test_run_type_baseline.py": {
@@ -12089,6 +12059,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "git runs with its cwd in the repo"
 ]
@@ -12101,6 +12072,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "git runs with its cwd in the repo",
 "it lists the repo root, so every change touches it"
@@ -12114,6 +12086,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "git runs with its cwd in the repo"
 ]
@@ -12126,6 +12099,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "git runs with its cwd in the repo"
 ]
@@ -12138,6 +12112,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "it lists the repo root, so every change touches it"
 ]
@@ -12832,7 +12807,7 @@
 "zstd"
 ],
 "opaque": false,
-"py": "3.14",
+"py": "3.12",
 "why": []
 },
 "q-system/hooks/test/test_auto_commit_claude_deletions.py": {
@@ -12843,6 +12818,7 @@
 "missing": [],
 "names": [],
 "opaque": true,
+"py": "3.12",
 "why": [
 "bash inherits a repo path in $PWD",
 "git inherits a repo path in $PWD"
