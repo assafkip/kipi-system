@@ -697,7 +697,7 @@ fi
 # exists for. The record is NOT rewritten, so the next real review's delta still starts at
 # the head a model read. --full, --base and a reopen never carry: each asks for a read.
 CARRY_FROM=""
-if [ "$REPLAY" != "1" ] && [ "$FULL" = "0" ] && [ -z "$REVIEW_BASE_ARG" ] && [ -z "$REOPEN_OF" ] && [ -n "$HEAD_SHA" ]; then
+if [ "$FULL" = "0" ] && [ -z "$REVIEW_BASE_ARG" ] && [ -z "$REOPEN_OF" ] && [ -n "$HEAD_SHA" ]; then
   _cr_rec="$(verdict_record_path "$VERDICT_DIR" "$REVIEW_SLUG" "$PR")"
   _cr_fields="$(python3 -c 'import json,sys
 try:

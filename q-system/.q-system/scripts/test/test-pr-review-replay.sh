@@ -121,4 +121,17 @@ run_agent "$WORK/run2.out" --replay "$FROZEN" --replay-round 1 --replay-out "$RE
 [ -s "$CLAUDE_LOG" ] && fail "--replay with --post still called the model"
 ok "--replay with --post is refused before the model runs"
 
+# --- 3. a recorded approval on another head never short-circuits a replay ----
+# The ASK-6785 carry path runs before the cap check and exits 0 on a carry. A replay
+# that entered it would skip the model and score nothing. What keeps a replay out is the
+# replay's FULL=1 default (no --base); dropping that default turns this check red.
+mkdir -p "$REVIEWS"
+printf '{"usable": true, "verdict": "APPROVE", "head_sha": "%s", "degraded": false}\n' \
+  "1111111111111111111111111111111111111111" > "$REVIEWS/pr-42.verdict.json"
+run_agent "$WORK/run3.out" --replay "$FROZEN" --replay-round 1 --replay-out "$REPLAY_OUT.3"
+grep -q "approval carried\|approval not carried" "$WORK/run3.out" && fail "a replay entered the approval-carry path:
+$(grep "approval" "$WORK/run3.out")"
+[ -s "$CLAUDE_LOG" ] || fail "a replay with a recorded approval never called the model"
+ok "a recorded approval on another head does not enter the carry path in a replay"
+
 echo "PASS ($PASS checks)"
