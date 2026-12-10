@@ -79,6 +79,19 @@ def test_failing_suites_are_the_full_push_suites():
     assert "continue-on-error" not in prd
 
 
+def test_the_whole_q_system_test_tree_runs_before_the_sweep():
+    """ASK-6811: two tests sat red on main for days under a green nightly,
+    because the full suite runs only DECLARED tests and this directory is
+    scope-exempt. The whole directory runs, unfiltered, before the separation
+    sweep, whose red otherwise stops the job ahead of it."""
+    text = _text()
+    tree = _step(text, "pytest q-system/.q-system/tests/")
+    assert re.search(r"pytest q-system/\.q-system/tests/ -q\s*$", tree, re.M), \
+        "the whole directory, no -k, no --deselect, no file list"
+    order = [b.split("\n", 1)[0].strip() for b in _steps(_jobs(_code_lines(text))["gates"])]
+    assert order.index("q-system tests, full directory") < order.index("Skeleton separation, phase 1")
+
+
 def test_no_step_reads_an_untracked_ledger():
     code = _code_lines(_text())
     assert "gates run" not in code, "the census ledgers are untracked: it would report an empty population"

@@ -74,6 +74,18 @@ jobs:
           CI: true
           DC_REQUIRE_REAL_PRODUCERS: "1"
 
+      # THE WHOLE pytest TREE, DECLARED OR NOT (ASK-6811). The step above runs
+      # only the declared tests, and q-system/.q-system/tests/ is scope-exempt
+      # from that discovery, so 51 of its 132 files ran only when a PR's diff
+      # pulled them in. test_morning_brief_mail.py and test_model_call_sites.py
+      # sat red on main for days (fixed by #1086) under a green nightly.
+      # It runs right after the full suite, before the separation sweep: a step
+      # failure stops the job, and the sweep's red hid prd-os for a month (#696).
+      - name: q-system tests, full directory
+        run: pytest q-system/.q-system/tests/ -q
+        env:
+          CI: true
+
       - name: Skeleton separation, phase 1
         run: python3 validate-separation.py 1 --verbose
         env:

@@ -61,6 +61,7 @@ STEP_PROBES = {
     "Skeleton separation, phase 1": (
         ["python3", "validate-separation.py", "1", "--verbose"],
         {"CI": "true", "CAPABILITY_GATE_SKIP": "1"}),
+    "q-system tests, full directory": (["pytest", "q-system/.q-system/tests/", "-q"], {"CI": "true"}),
     "prd-os tests": (["pytest", "plugins/prd-os/tests/", "-q"], {}),
 }
 STRUCTURE_KINDS = {"present-but-undeclared", "declared-but-missing",
