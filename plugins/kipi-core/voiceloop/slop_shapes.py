@@ -35,6 +35,9 @@ from __future__ import annotations
 
 import re
 
+#: The nouns a reveal names as the "real" thing (slop-reveal-twist arms 1 and 4).
+_REVEAL_NOUN = r"(?:cause|problem|issue|story|reason|culprit|source|driver|bug)"
+
 #: Each entry: rule name, compiled pattern, and what to write instead. The `instead`
 #: text reaches the reviser, so a refusal here is actionable rather than a wall.
 SHAPES = (
@@ -184,10 +187,11 @@ SHAPES = (
         # before a noun phrase in every arm, so "it was really slow" and "what
         # looked like a fix was really slow" stay legal. Accepted cost: a setup verb
         # plus "actually" on a plain fact ("we expected rain, it was actually warm")
-        # is refused; that is the same rhetorical move and costs one revise. Arm 4
-        # (1.13.102): 12 of 12 ordinary reveals ("The real cause was", "In reality
-        # it was", "The truth was") passed the first three arms, one of them in a
-        # draft the lane itself banked. Same corpus re-swept after: 0 hits. Re-measured on
+        # is refused; that is the same rhetorical move and costs one revise.
+        # 1.13.102: 12 of 12 ordinary reveals ("The real cause was", "In reality
+        # it was", "The truth was") passed, one of them in a draft the lane itself
+        # banked. Those twist words joined arm 1 (setup still required) and arm 4
+        # takes "the real X was not A, it was B". Same corpus re-swept: 0 hits. Re-measured on
         # every run by the instance-side pipeline/tests/test_slop_shapes.py
         # (TestTheRevealTwist), which sweeps the corpus this public package lacks.
         "slop-reveal-twist",
@@ -206,7 +210,13 @@ SHAPES = (
             r"|(?:it|this|that|they|the\s+(?:real\s+)?\w+)\s+"
             r"(?:actually\s+(?:was|were)|turn(?:ed|s)\s+out\s+to\s+be)"
             r"|turn(?:ed|s)\s+out\s+(?:to\s+be|(?:that\s+)?(?:it|this|that|they)"
-            r"(?:\s+(?:was|were|is)|['\u2019](?:s|re))))\b"
+            r"(?:\s+(?:was|were|is)|['\u2019](?:s|re)))"
+            # The ordinary twist words (PR 843 review round 1), still only after a
+            # setup: alone, "The real problem was fixed on Tuesday" and "In fact, they
+            # were right" are plain English (kipi-system PR 1081 review round 1).
+            r"|(?<!what\s)the\s+(?:real|actual|true|underlying)\s+" + _REVEAL_NOUN +
+            r"\s+(?:was|were)|(?<!what\s)the\s+truth\s+was"
+            r"|in\s+(?:fact|reality),?\s+(?:it|this|that|they)\s+(?:was|were))\b"
             # Arm 2: "what looked like X turned out to be Y / was actually Y".
             r"|\bwhat\s+(?:(?:looked|seemed|appeared|felt)\s+(?:like|to\s+be)|"
             r"(?:they|we|i|you|everyone|everybody|the\s+\w+)\s+"
@@ -214,13 +224,14 @@ SHAPES = (
             r"[^.!?\n]{0,100}?"
             r"\b(?:turn(?:ed|s)\s+out\s+to\s+be|(?:was|is)\s+"
             r"(?:actually|in\s+(?:fact|reality)|really\s+(?:just\s+)?(?:a|an|the|one)\b))\b"
-            # Arm 4 (PR 843 review round 1): the reveal with the symptom implied, so it
-            # needs no setup verb. Past tense only: his published text has "The truth
-            # is someone probably saw..." and "Here is the real problem:", both legal.
-            r"|\bthe\s+(?:real|actual|true|underlying)\s+(?:cause|problem|issue|story|"
-            r"reason|culprit|source|driver|bug)\s+(?:was|were)\b"
-            r"|\bthe\s+truth\s+was\b"
-            r"|(?:^|[.!?]\s+)in\s+(?:fact|reality),?\s+(?:it|this|that|they)\s+(?:was|were)\b"
+            # Arm 4 (PR 843 review round 1): no setup verb, the denied cause is the
+            # setup: "the real problem was not X, it was Y". A bare "the real problem
+            # was" refused reported questions and plain narration (PR 1081 review
+            # round 1), so the denial plus the second clause are required. Past tense
+            # only: his published text has "Here is the real problem:".
+            r"|(?<!what\s)\bthe\s+(?:real|actual|true|underlying)\s+" + _REVEAL_NOUN +
+            r"\s+(?:was|were)\s+not\s+[^.!?\n,;]{1,60}"
+            r"(?:[,;—–.!?]|\s-{1,2})\s*(?:it|this|that|they)\s+(?:was|were)\b"
             # Arm 3: past-tense negation then the real cause.
             r"|\b(?:it|this|that)\s+(?:wasn['\u2019]?t|was\s+not)\s+[^.!?\n,;]{1,60}"
             r"(?:[,;\u2014]\s*(?:it|this|that)\s+was\b|"

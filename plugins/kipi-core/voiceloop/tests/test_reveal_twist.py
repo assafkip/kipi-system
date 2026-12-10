@@ -213,15 +213,24 @@ ORDINARY_REVEALS = (
     "in too many places.",
 )
 
-#: Present tense and plain use of the same nouns, from the shapes in his published
-#: text (reworded). The widened arm is past tense only because of these.
+#: The same twist words with no setup, a reported question, or plain narration.
+#: The last ten were refused by the round-1 shape of this change (kipi-system PR
+#: 1081 review round 1), so they can fail; that is why the twist words need a setup
+#: and arm 4 needs the denial plus a second clause. The first two hold the past-tense
+#: limit, from his published text (reworded).
 ORDINARY_REAL_NOUNS = (
     "The truth is someone probably saw the same pattern weeks earlier.",
-    "Here is the real problem: nobody owns the queue.",
-    "I rewrote the filter three times before I saw the real problem.",
-    "That's the real question.",
-    "The person with the actual problem describes the chore.",
     "In fact the queue drained by noon.",
+    "I asked him what the real problem was.",
+    "Nobody could tell me what the real cause was.",
+    "We spent two days arguing about what the real problem was.",
+    "The real problem was fixed on Tuesday.",
+    "The underlying cause was logged in the ticket.",
+    "The real problem was never hidden from anyone.",
+    "The truth was in the logs the whole time.",
+    "In fact, they were right.",
+    "In reality they were understaffed.",
+    "The call was at noon. In fact it was the third one that week.",
 )
 
 
