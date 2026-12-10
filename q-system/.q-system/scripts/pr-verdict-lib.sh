@@ -1138,21 +1138,24 @@ approval_carry_protected_path() {
 # The GitHub half of the carry (ASK-6785): prints `carry` or `no: <reason>`. Any read that
 # fails is a `no`: an unknown state never carries an approval.
 #   - <context> on <approved-sha> is `success` LIVE on GitHub, not only in the local record
-#   - <head-sha> has no <context> status yet: a head a reviewer already judged is never
-#     overwritten, in either direction
-#   - no status or check run on <head-sha> is red (failure, error, cancelled, timed out).
-#     Every check counts, not only required ones: stricter is the safe side here.
+#   - <head-sha> has no REVIEWER verdict in <context> yet: a head a reviewer already judged
+#     is never overwritten, in either direction. The floor's red is not a verdict: CI's
+#     reviewer-floor.sh posts it on every new head within seconds of the push, so treating
+#     it as one would refuse every carry (the same exception receipt-carry-approval.sh makes).
+#   - no other status or any check run on <head-sha> is red (failure, error, cancelled, timed
+#     out). Every check counts, not only required ones: stricter is the safe side here.
+APPROVAL_CARRY_FLOOR_DESC="no reviewer verdict at this head (floor: absent is not approved)"
 approval_carry_live() {
   local repo="$1" ctx="$2" approved="$3" head="$4" a_state h_states h_runs
   a_state="$(gh api "repos/$repo/commits/$approved/status" --jq ".statuses[] | select(.context==\"$ctx\") | .state" 2>/dev/null)" \
     || { echo "no: cannot read the status of ${approved:0:12}"; return 0; }
   [ "$(printf '%s\n' "$a_state" | head -1)" = "success" ] || { echo "no: $ctx on ${approved:0:12} is '${a_state:-absent}', not success"; return 0; }
-  h_states="$(gh api "repos/$repo/commits/$head/status" --jq '.statuses[] | .context + "\t" + .state' 2>/dev/null)" \
+  h_states="$(gh api "repos/$repo/commits/$head/status" --jq '.statuses[] | .context + "\t" + .state + "\t" + (.description // "")' 2>/dev/null)" \
     || { echo "no: cannot read the statuses of ${head:0:12}"; return 0; }
-  if printf '%s\n' "$h_states" | awk -F'\t' -v c="$ctx" '$1 == c { f = 1 } END { exit !f }'; then
-    echo "no: ${head:0:12} already has a $ctx status"; return 0
+  if printf '%s\n' "$h_states" | awk -F'\t' -v c="$ctx" -v fd="$APPROVAL_CARRY_FLOOR_DESC" '$1 == c && $3 != fd { f = 1 } END { exit !f }'; then
+    echo "no: ${head:0:12} already has a $ctx verdict"; return 0
   fi
-  if printf '%s\n' "$h_states" | awk -F'\t' '$2 == "failure" || $2 == "error" { f = 1 } END { exit !f }'; then
+  if printf '%s\n' "$h_states" | awk -F'\t' -v c="$ctx" '$1 != c && ($2 == "failure" || $2 == "error") { f = 1 } END { exit !f }'; then
     echo "no: a status on ${head:0:12} is red"; return 0
   fi
   h_runs="$(gh api "repos/$repo/commits/$head/check-runs" --jq '.check_runs[] | .name + "\t" + (.conclusion // "")' 2>/dev/null)" \

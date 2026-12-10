@@ -111,8 +111,16 @@ printf 'verify\t\n' > "$GH_FIX/HHH.check-runs"
 printf 'failure\n' > "$GH_FIX/AAA.status"
 case "$(live)" in "no: $C on AAA is 'failure'"*) : ;; *) fail "a non-success approved head carried: $(live)" ;; esac
 printf 'success\n' > "$GH_FIX/AAA.status"
-printf '%s\tsuccess\n' "$C" > "$GH_FIX/HHH.status"
+printf '%s\tsuccess\tAPPROVE\n' "$C" > "$GH_FIX/HHH.status"
 case "$(live)" in "no: HHH already has"*) : ;; *) fail "an already-judged head was overwritten: $(live)" ;; esac
+printf '%s\tfailure\tREQUEST CHANGES\n' "$C" > "$GH_FIX/HHH.status"
+case "$(live)" in "no: HHH already has"*) : ;; *) fail "a reviewer's red on the head was overwritten: $(live)" ;; esac
+# The floor's red is what CI's reviewer-floor.sh posts on EVERY new head seconds after a
+# push (its literal description, copied from that script). It is not a verdict; a carry that
+# refused it would never fire in production.
+printf '%s\tfailure\tno reviewer verdict at this head (floor: absent is not approved)\nvalidate\tpending\t\n' "$C" > "$GH_FIX/HHH.status"
+[ "$(live)" = "carry" ] || fail "the reviewer floor's red blocked the carry: $(live)"
+grep -qF "$APPROVAL_CARRY_FLOOR_DESC" "$SCRIPT_DIR/../reviewer-floor.sh" || fail "the floor description drifted from reviewer-floor.sh"
 printf 'validate\tfailure\n' > "$GH_FIX/HHH.status"
 case "$(live)" in "no: a status on HHH is red") : ;; *) fail "a red status carried: $(live)" ;; esac
 printf 'validate\tpending\n' > "$GH_FIX/HHH.status"

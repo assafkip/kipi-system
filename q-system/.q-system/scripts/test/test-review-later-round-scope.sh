@@ -190,8 +190,10 @@ if [ -z "$REF" ]; then
   la="$(grep -n 'later_round_drop_apply "\$REVIEW"' "$A" | head -1 | cut -d: -f1)"
   lv="$(grep -n '^DERIVED_VERDICT="\$(verdict_from_findings' "$A" | head -1 | cut -d: -f1)"
   [ -n "$la" ] && [ -n "$lv" ] && [ "$la" -lt "$lv" ] || fail "pr-review-agent.sh does not apply the drop before deriving the verdict"
-  grep -q 'verdict_after_drops "\$STATED_VERDICT" "\$DERIVED_VERDICT" "\$SCOPE_DROPS" "\$DERIVED_BEFORE_DROPS"' "$A" \
-    || fail "pr-review-agent.sh does not pass the drop count and the pre-drop verdict to verdict_after_drops"
+  # The WHOLE guarded line (PR #1079 round 3 minor): a grep for the call alone stayed green
+  # with the guard inverted to `&&`, which makes the drop never move the verdict.
+  grep -qxF '  [ "$SCOPE_DROPS" = "0" ] || VERDICT="$(verdict_after_drops "$STATED_VERDICT" "$DERIVED_VERDICT" "$SCOPE_DROPS" "$DERIVED_BEFORE_DROPS")"' "$A" \
+    || fail "pr-review-agent.sh does not run verdict_after_drops, guarded by a nonzero drop count, with the pre-drop verdict"
   # PR #1079 round 2, minor 2: the pre-drop verdict must be read BEFORE the drop rewrites the block.
   lb="$(grep -n '^DERIVED_BEFORE_DROPS="\$(verdict_from_findings' "$A" | head -1 | cut -d: -f1)"
   [ -n "$lb" ] && [ "$lb" -lt "$la" ] || fail "pr-review-agent.sh reads the pre-drop verdict after the drop"
