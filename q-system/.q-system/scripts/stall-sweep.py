@@ -967,7 +967,8 @@ def owner_repos(owners: set, known: set, run=subprocess.run) -> list:
     out = set()
     for owner in sorted(owners):
         p = run(["gh", "search", "prs", "--owner", owner, "--state", "open", "--limit",
-                 str(SEARCH_LIMIT), "--json", "repository"], capture_output=True, text=True)
+                 str(SEARCH_LIMIT), "--json", "repository"], capture_output=True, text=True,
+                timeout=120)  # a hung run never exits, and launchd-health sees only exits (sp-ed77623e)
         if p.returncode != 0:
             raise RuntimeError((p.stderr or "gh search failed").strip()[:200])
         rows = json.loads(p.stdout or "[]")
