@@ -714,6 +714,7 @@ def _instance_checkout(tmp_path, name):
     _shutil.copy2(os.path.join(SCRIPTS, "alert-to-linear.py"),
                   scripts / "alert-to-linear.py")
     _shutil.copy2(os.path.join(SCRIPTS, "linear-sync.py"), scripts / "linear-sync.py")
+    _shutil.copy2(os.path.join(SCRIPTS, "linear_registry.py"), scripts / "linear_registry.py")
     return tmp_path / name, scripts / "alert-to-linear.py"
 
 
@@ -810,6 +811,7 @@ def test_a_skeleton_checkout_still_reads_the_registry_beside_it(
     _shutil.copy2(os.path.join(SCRIPTS, "alert-to-linear.py"),
                   scripts / "alert-to-linear.py")
     _shutil.copy2(os.path.join(SCRIPTS, "linear-sync.py"), scripts / "linear-sync.py")
+    _shutil.copy2(os.path.join(SCRIPTS, "linear_registry.py"), scripts / "linear_registry.py")
     (root / "instance-registry.json").write_text(json.dumps({
         "skeleton": {"path": str(root), "linear_project": "in-place"}}),
         encoding="utf-8")

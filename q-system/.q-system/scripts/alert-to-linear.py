@@ -703,6 +703,22 @@ def _registry_rows() -> list:
     return rows
 
 
+# ASK-458: a registry row's board name has ONE derivation,
+# linear_registry.linear_project; a retyped copy agrees the day it is written
+# and then drifts (ASK-729, ASK-840). Loaded by explicit path beside this file,
+# at import, so a missing module fails loudly here and never inside a guarded
+# call (PR #1040 r1), and no sys.path entry can pick up another copy.
+def _load_linear_registry():
+    import importlib.util as _ilu
+    _spec = _ilu.spec_from_file_location("linear_registry", os.path.join(os.path.dirname(os.path.abspath(__file__)), "linear_registry.py"))
+    _mod = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_mod)
+    return _mod
+
+
+linear_registry = _load_linear_registry()
+
+
 def _linear_project_of(entry: dict) -> str:
     """The name this row carries ON THE BOARD.
 
@@ -713,7 +729,7 @@ def _linear_project_of(entry: dict) -> str:
     live board 2026-08-15: of the 81 unset alert tickets, only 33 carried a
     `[label]` prefix that is an exact project name.
     """
-    return (entry.get("linear_project") or entry.get("name") or "").strip()
+    return linear_registry.linear_project(entry)  # ASK-458: delegate, never retype
 
 
 def project_candidates(message: str) -> list[str]:
