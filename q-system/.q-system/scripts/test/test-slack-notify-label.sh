@@ -87,7 +87,7 @@ echo "=== one source: auto-commit's body name equals the prefix it asks for ==="
 PROJECT_NAME="$(python3 - <<'PY'
 import os, sys
 sys.path.insert(0, "q-system/hooks")
-os.environ.setdefault("CLAUDE_PROJECT_DIR", "/Users/assafkipnis/projects/consulting")
+os.environ.setdefault("CLAUDE_PROJECT_DIR", "/Users/example/projects/consulting")
 proj = os.environ["CLAUDE_PROJECT_DIR"]
 print(os.path.basename(os.path.abspath(proj)) or "unknown-project")
 PY

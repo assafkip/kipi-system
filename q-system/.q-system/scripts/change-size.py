@@ -133,7 +133,7 @@ def is_code(path: str) -> bool:
 
 # WHAT kipi-update.sh COPIES INTO AN INSTANCE. Inside an instance a file under these
 # prefixes arrived by sync: the skeleton wrote it, the next sync rewrites it, and
-# counting it as the instance's change made ktlyst product an L over a synced
+# counting it as the instance's change made acme product an L over a synced
 # conftest.py and brag an L over a synced capability fragment (ASK-4648, 2026-11-12).
 # `.claude/` is absent on purpose: the sync copies its *.md and settings.json, and
 # neither is code this classifier sizes.

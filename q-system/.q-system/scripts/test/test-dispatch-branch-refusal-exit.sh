@@ -113,6 +113,38 @@ N7="$(ledger | grep -c '^ASK-7	')"
   && ok "U4: the writer keeps a live entry, drops one older than a day, and never duplicates an issue" \
   || bad "U4: the writer keeps, drops and refreshes" "ledger ids: [$L], ASK-7 rows: $N7"
 
+# --- M. the skip message must not advise a rename (ASK-2794) -----------------
+# Renaming a PR's head branch closes the PR on GitHub (it happened to PR #507), so
+# advice to "rename the branch" is advice to destroy the PR. branch_guard is cut
+# from the shipped script and run down each of its three message paths.
+BG="$WORK/branch_guard.sh"
+awk '/^branch_guard\(\) \{$/ { on = 1 } on { print } on && $0 == "}" { exit }' "$DISPATCH" > "$BG"
+grep -q 'converge would commit onto' "$BG" || { bad "M0: branch_guard cut from the shipped script"; }
+printf '#!/usr/bin/env python3\nprint("sana/some-other-branch")\n' > "$WORK/branch-for.py"
+guard_msg() {  # guard_msg <redrive|review|branchfor>
+  : > "$WORK/m.say"
+  ( LOG="$WORK/m.log"; NEXT="ASK-7"; REDRIVE_NEXT=""; REDRIVE_BRANCH=""; REDRIVE_PR=""
+    REVIEW_ACTION=""; REVIEW_NEXT=""; REVIEW_BRANCH=""; REVIEW_PR=""; REVIEW_REDRIVE="/nonexistent"
+    TARGET_PATH="$WORK"
+    say() { printf '%s' "$*" > "$WORK/m.say"; }; page_once() { :; }; page_clear() { :; }
+    case "$1" in
+      redrive) REDRIVE_NEXT="ASK-7"; REDRIVE_BRANCH="sana/other"; REDRIVE_PR=9 ;;
+      review)  REVIEW_ACTION="rework"; REVIEW_NEXT="ASK-7"; REVIEW_BRANCH="sana/other"; REVIEW_PR=9 ;;
+      branchfor) REVIEW_REDRIVE="$WORK/branch-for.py" ;;
+    esac
+    # shellcheck disable=SC1090
+    . "$BG"; branch_guard ) >/dev/null 2>&1
+  cat "$WORK/m.say" 2>/dev/null
+}
+for p in redrive review branchfor; do
+  MSG="$(guard_msg "$p")"
+  case "$MSG" in
+    *"Rename the branch"*|*"reopen the PR"*) bad "M-$p: the skip message advises a rename" "$MSG" ;;
+    *"open a new PR from a branch named sana/ask-7"*) ok "M-$p: the skip message advises a new PR on the expected branch, not a rename" ;;
+    *) bad "M-$p: no usable skip message" "$MSG" ;;
+  esac
+done
+
 # --- F. through the real dispatcher -----------------------------------------
 # The client-refusal fixture, reduced to the home repo: the fixture `kipi` records
 # the set-aside list it was handed and answers "no ready issues", so no tick
