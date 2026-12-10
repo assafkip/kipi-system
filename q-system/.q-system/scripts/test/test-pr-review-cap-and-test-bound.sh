@@ -61,6 +61,11 @@ check "prompt makes success reported for skipped work a major" \
   'printf "%s" "$PROMPT" | grep -q "exits 0 or prints a clean" && printf "%s" "$PROMPT" | grep -q "summary after it skipped or failed its work is a major"'
 check "prompt counts a live copy of the fixed failure as an incomplete fix" \
   'printf "%s" "$PROMPT" | grep -q "an incomplete fix: the PR says it fixes a failure"'
+# Pass 2 of the ASK-6627 replay: the reviewer saw stall-sweep.py read the same
+# crashed guard as "not archived" and left it out because the PR title named only
+# the rearm sweep. The merged PR fixed that site one round later.
+check "prompt scopes an incomplete fix by the failure, not the title" \
+  'printf "%s" "$PROMPT" | grep -q "the failure sets the scope, not the title"'
 check "prompt keeps the search wide and narrows only the report" \
   'printf "%s" "$PROMPT" | grep -q "report, not on how far you look"'
 check "prompt carries no booster words" \
