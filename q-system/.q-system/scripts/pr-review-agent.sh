@@ -554,6 +554,8 @@ post_reviewer_status() {
   # A delta approval covers the commits since the base, not the whole PR; the
   # required check says so rather than reading like a full read (ASK-3884).
   [ -n "${REVIEW_BASE:-}" ] && desc="delta ${REVIEW_BASE:0:8}..${sha:0:8}: $desc"
+  # A carried approval says where it came from, so it never reads as a review of this sha (ASK-6785).
+  [ -n "${CARRY_FROM:-}" ] && desc="carried ${CARRY_FROM:0:8}->${sha:0:8}, no new review: $desc"
   desc="$(printf '%.140s' "$desc")"
   # STATUS_REPO_PATH, not {owner}/{repo}: `gh api` resolves those placeholders
   # from the CWD repo and accepts no -R, so an unattended run posted
@@ -653,6 +655,56 @@ if [ "$PRIOR_ROUNDS" -lt "$MAX_ROUNDS" ]; then
       REOPEN_OF="$_n"; break
     fi
   done
+fi
+# CARRY AN APPROVAL ACROSS A PUSH THAT STAYS INSIDE ITS FILES (ASK-6785). Any push after an
+# approval voided the required status, so a done PR went back for a review round, and at the
+# cap nothing could approve it again (#1065, #1073, #1074, 2026-12-09). When this engine's
+# record is a usable approval of an EARLIER head, and the push from that head only edits files
+# the approved head's PR already had (approval_carry_paths), and GitHub agrees on both heads
+# (approval_carry_live), the recorded verdict is posted on the new head through
+# post_reviewer_status, the one writer. No model call, no review file, so no round is spent.
+# Placed BEFORE the cap check on purpose: a push after the round-3 approval is the case this
+# exists for. The record is NOT rewritten, so the next real review's delta still starts at
+# the head a model read. --full, --base and a reopen never carry: each asks for a read.
+CARRY_FROM=""
+if [ "$FULL" = "0" ] && [ -z "$REVIEW_BASE_ARG" ] && [ -z "$REOPEN_OF" ] && [ -n "$HEAD_SHA" ]; then
+  _cr_rec="$(verdict_record_path "$VERDICT_DIR" "$REVIEW_SLUG" "$PR")"
+  _cr_fields="$(python3 -c 'import json,sys
+try:
+    d=json.load(open(sys.argv[1]))
+    print("\t".join(["1" if d.get("usable") is True else "0", d.get("verdict","") or "-", d.get("head_sha","") or "-", "1" if d.get("degraded") is True else "0"]))
+except Exception: print("0")' "$_cr_rec" 2>/dev/null || echo 0)"
+  IFS=$'\t' read -r _cr_usable _cr_verdict _cr_head _cr_degraded <<<"$_cr_fields"
+  case "${_cr_verdict:-}" in "APPROVE"|"APPROVE WITH NITS") _cr_approves=1 ;; *) _cr_approves=0 ;; esac
+  if [ "${_cr_usable:-0}" = "1" ] && [ "$_cr_approves" = "1" ] && [ "${_cr_head:--}" != "-" ] && [ "$_cr_head" != "$HEAD_SHA" ]; then
+    _cr_base_name="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null || true)"
+    _cr_base_ref=""
+    # FRESH REFS FIRST (PR #1082 review, major 1 and minor 4): a stale origin/<base> hides an
+    # update-branch merge, and an unfetched head reads as a rebase. It honours the same
+    # no-fetch switch as the diff path's base fetch; a failed fetch is said, and the paths
+    # check then refuses on whatever is missing.
+    if [ -n "$_cr_base_name" ] && [ "${KIPI_REVIEW_LOCAL_DIFF_NO_FETCH:-0}" != 1 ]; then
+      git -C "$REVIEW_REPO" fetch -q origin "$_cr_base_name" "refs/pull/$PR/head" 2>/dev/null \
+        || echo "  WARN: carry: could not refresh origin/$_cr_base_name and PR #$PR's head; deciding on the refs on disk" >&2
+    fi
+    if [ -n "$_cr_base_name" ]; then
+      _cr_base_ref="$(git -C "$REVIEW_REPO" rev-parse --verify --quiet "refs/remotes/origin/${_cr_base_name}^{commit}" 2>/dev/null \
+        || git -C "$REVIEW_REPO" rev-parse --verify --quiet "refs/heads/${_cr_base_name}^{commit}" 2>/dev/null || true)"
+    fi
+    _cr_why="$(approval_carry_paths "$REVIEW_REPO" "$_cr_base_ref" "$_cr_head" "$HEAD_SHA")"
+    [ "$_cr_why" != "carry" ] || _cr_why="$(approval_carry_live "$STATUS_REPO_PATH" "$STATUS_CONTEXT" "$_cr_head" "$HEAD_SHA")"
+    if [ "$_cr_why" = "carry" ]; then
+      echo "  approval carried: ${_cr_head} -> ${HEAD_SHA} ($_cr_verdict); the push edits only files the approved review covered. No model call, no round spent."
+      if [ "$POST" = "1" ]; then
+        DEGRADED="${_cr_degraded:-0}"; REVIEW_BASE=""; CARRY_FROM="$_cr_head"
+        post_reviewer_status "$HEAD_SHA" "$_cr_verdict" ""
+      else
+        echo "  dry run: --post would post the carried verdict ($_cr_verdict) as $STATUS_CONTEXT on ${HEAD_SHA:0:12}"
+      fi
+      exit 0
+    fi
+    echo "  approval not carried from ${_cr_head:0:12} to ${HEAD_SHA:0:12}: ${_cr_why#no: }"
+  fi
 fi
 if [ "$PRIOR_ROUNDS" -ge "$MAX_ROUNDS" ] || [ -n "$REOPEN_OF" ]; then
   CAP_MSG="review cap reached ($MAX_ROUNDS); cap-ladder.py takes this PR (woken when the cap is first hit, else its 2h run)"
