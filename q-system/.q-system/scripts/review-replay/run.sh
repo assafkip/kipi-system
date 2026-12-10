@@ -52,18 +52,28 @@ one_pr() {
 }
 export -f one_pr; export OUT OLD NEW REPLAY_DIR SAMPLES
 cut -f1 "$REPLAY_DIR/set.tsv" | sort -u | xargs -P 4 -I{} bash -c 'one_pr {}'
-expected=$(( $(wc -l < "$REPLAY_DIR/set.tsv") * 2 * SAMPLES ))
-got=$(python3 - "$OUT" <<'PY'
-import glob, json, sys
-n = 0
-for p in glob.glob(sys.argv[1] + "/pr*-s*.md.json"):
-    try:
-        json.load(open(p)); n += 1
-    except ValueError:
-        pass
-print(n)
+# Completeness is checked per record the set names, never as a pass-wide total: a
+# total let stale extra records mask a whole missing round (PR #1080 review round 2).
+missing=$(python3 - "$OUT" "$REPLAY_DIR/set.tsv" "$SAMPLES" <<'PY'
+import json, sys
+out, set_tsv, samples = sys.argv[1], sys.argv[2], int(sys.argv[3])
+for line in open(set_tsv):
+    if not line.strip():
+        continue
+    pr, r = line.split("\t")[:2]
+    for arm in ("old", "new"):
+        for k in range(1, samples + 1):
+            p = f"{out}/pr{pr}-r{r}-{arm}-s{k}.md.json"
+            try:
+                json.load(open(p))
+            except (OSError, ValueError):
+                print(f"pr{pr}-r{r}-{arm}-s{k}")
 PY
 )
-echo "$(date -u +%FT%TZ) ALL DONE: $got of $expected sample records" >> "$OUT/progress.log"
-# A pass with missing samples is not done: exit 1 so the caller re-runs it (resume skips the good ones).
-[ "$got" -ge "$expected" ] || { echo "run.sh: $got of $expected sample records; re-run to resume" >&2; exit 1; }
+# A pass with any missing record is not done: exit 1 so the caller re-runs it (resume skips the good ones).
+if [ -n "$missing" ]; then
+  echo "$(date -u +%FT%TZ) INCOMPLETE: $(echo "$missing" | wc -l | tr -d ' ') records missing" >> "$OUT/progress.log"
+  echo "run.sh: missing sample records, re-run to resume: $(echo $missing)" >&2
+  exit 1
+fi
+echo "$(date -u +%FT%TZ) ALL DONE" >> "$OUT/progress.log"

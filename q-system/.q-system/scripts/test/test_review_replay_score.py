@@ -103,6 +103,20 @@ def case_partial_round(root: Path) -> None:
           f"rc={p.returncode} err={p.stderr[-300:]} out={p.stdout}")
 
 
+def case_killed_after_first_loop(root: Path) -> None:
+    # PR #1080 review round 2: a pass killed after sample 1 holds s1 everywhere. Inferring
+    # the sample count from that read it as a complete 1-sample pass, and zero scored
+    # rounds still printed "(c) ... drop 100% -> PASS".
+    d = write_pass(root / "k")
+    for f in list(d.glob("*-s2.md.json")) + list(d.glob("*-s3.md.json")):
+        f.unlink()
+    label_all(d)
+    p = run(str(d))
+    check("s1-only pass -> exit 3 REFUSED, every round MISSING, no criterion line",
+          p.returncode == 3 and "REFUSED: no round has 3 samples" in p.stderr and "PASS" not in p.stdout,
+          f"rc={p.returncode} err={p.stderr} out={p.stdout}")
+
+
 def main() -> int:
     print("test_review_replay_score.py")
     with tempfile.TemporaryDirectory() as tmp:
@@ -110,6 +124,7 @@ def main() -> int:
         case_unlabelled_refusal(root)
         case_majority(root)
         case_partial_round(root)
+        case_killed_after_first_loop(root)
     print(f"\n{'FAIL' if FAILS else 'PASS'}: {len(FAILS)} failed")
     return 1 if FAILS else 0
 

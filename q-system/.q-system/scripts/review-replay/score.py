@@ -8,7 +8,8 @@ Usage:
   python3 score.py out/pass3                    score; refuses with unlabelled findings
   python3 score.py out/pass3 --template > t.tsv one row per finding, label column empty
   options: --labels FILE (default <pass>/labels.tsv)  --set FILE (default <pass>/../../set.tsv)
-           --samples N (default: the most samples any arm holds; a round short of N is MISSING)
+           --samples N (default 3 for -s<K> files, 1 for pass 1-3 files; a round short of N is MISSING)
+  exit 2 = unlabelled findings, exit 3 = no round has its full samples
 
 Labels file: TSV `key<TAB>label<TAB>finding`, label is `style` or `substance`, written
 by a second reader. The key carries a hash of the finding text, so an edited or
@@ -24,6 +25,7 @@ from collections import Counter
 
 GATING = ("blocker", "major")
 LABELS = ("style", "substance")
+RUN_SAMPLES = 3  # run.sh SAMPLES default; pass --samples N for a pass run with another
 CONFIRMED_ROUNDS = {("1067", "1"), ("1067", "2"), ("1071", "2"), ("1070", "2")}
 
 
@@ -105,9 +107,11 @@ def collect(d, rows, expected):
     return rounds, missing
 
 
-def expected_samples(d, rows):
-    # The pass's own sample count: the most any arm of any round holds.
-    return max((len(sample_paths(d, pr, r, arm)) for pr, r, *_ in rows for arm in ("old", "new")), default=1)
+def expected_samples(d):
+    # Fixed by the file format, never inferred from what survived: a pass killed after
+    # its first sample loop holds s1 everywhere, and a max-of-observed count read that
+    # as a complete 1-sample pass (PR #1080 review round 2, major). run.sh's default is 3.
+    return RUN_SAMPLES if glob.glob(os.path.join(d, "pr*-s*.md.json")) else 1
 
 
 def unlabelled(rounds, labels):
@@ -178,7 +182,7 @@ def main(argv):
     d = argv[0]
     set_path = arg(argv, "--set", os.path.join(d, "..", "..", "set.tsv"))
     rows = [l.rstrip("\n").split("\t") for l in open(set_path) if l.strip()]
-    expected = int(arg(argv, "--samples", expected_samples(d, rows)))
+    expected = int(arg(argv, "--samples", expected_samples(d)))
     rounds, missing = collect(d, rows, expected)
     if "--template" in argv:
         print_template(rounds)
@@ -192,6 +196,10 @@ def main(argv):
         for k, x in bad[:20]:
             print(f"  {k}\t{x[:120]}", file=sys.stderr)
         return 2
+    if not rounds:
+        # Zero scored rounds printed "drop 100% -> PASS" for (c) (PR #1080 review round 2).
+        print(f"REFUSED: no round has {expected} samples per arm; MISSING: {', '.join(missing)}", file=sys.stderr)
+        return 3
     score(d, rounds, missing, labels)
     return 0
 
