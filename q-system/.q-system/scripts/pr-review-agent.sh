@@ -2396,9 +2396,11 @@ elif [ -n "$DERIVED_VERDICT" ]; then
   # the harsher of the two, so the severity floor still overrides a reviewer that
   # logged a blocker and then said APPROVE, while silence can no longer overrule a
   # reviewer that said stop.
-  # After a scope drop the stated verdict was written over removed rows; see
-  # verdict_after_drops. With no drop this is resolve_verdict exactly.
-  VERDICT="$(verdict_after_drops "$STATED_VERDICT" "$DERIVED_VERDICT" "$SCOPE_DROPS" "$DERIVED_BEFORE_DROPS")"
+  VERDICT="$(resolve_verdict "$STATED_VERDICT" "$DERIVED_VERDICT")"
+  # After a scope drop (ASK-6756) the stated verdict may rest on removed rows; see
+  # verdict_after_drops. Only a drop reaches it, so the line above stays the rule
+  # (test-review-gate-no-fake-green.sh pins that call site).
+  [ "$SCOPE_DROPS" = "0" ] || VERDICT="$(verdict_after_drops "$STATED_VERDICT" "$DERIVED_VERDICT" "$SCOPE_DROPS" "$DERIVED_BEFORE_DROPS")"
   if [ "$STATED_VERDICT" != "$DERIVED_VERDICT" ]; then
     echo "  NOTE: reviewer stated '${STATED_VERDICT:-none}' but its own findings imply '$DERIVED_VERDICT'; taking the harsher: '$VERDICT'"
   fi
