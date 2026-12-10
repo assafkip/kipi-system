@@ -8,6 +8,7 @@ Usage:
   python3 score.py out/pass3                    score; refuses with unlabelled findings
   python3 score.py out/pass3 --template > t.tsv one row per finding, label column empty
   options: --labels FILE (default <pass>/labels.tsv)  --set FILE (default <pass>/../../set.tsv)
+           --samples N (default: the most samples any arm holds; a round short of N is MISSING)
 
 Labels file: TSV `key<TAB>label<TAB>finding`, label is `style` or `substance`, written
 by a second reader. The key carries a hash of the finding text, so an edited or
@@ -41,7 +42,11 @@ def finding_key(path, idx, text):
 def load_samples(d, pr, r, arm):
     out = []
     for p in sample_paths(d, pr, r, arm):
-        j = json.load(open(p))
+        try:
+            j = json.load(open(p))
+        except ValueError:
+            # A run killed mid-write leaves a truncated record: a missing sample, not a crash.
+            continue
         j["keys"] = [finding_key(p, i, x) for i, x in enumerate(j["findings"])]
         out.append(j)
     return out
@@ -87,15 +92,22 @@ def majority_verdict(samples):
     return top[0][0] if len(top) == 1 or top[0][1] > top[1][1] else "SPLIT"
 
 
-def collect(d, rows):
+def collect(d, rows, expected):
     rounds, missing = [], []
     for pr, r, *_ in rows:
         o, n = load_samples(d, pr, r, "old"), load_samples(d, pr, r, "new")
-        if not o or not n:
-            missing.append(f"#{pr} R{r} ({'old ' if not o else ''}{'new' if not n else ''})")
+        if len(o) < expected or len(n) < expected:
+            # A round with crashed samples is not scored: 1 surviving approval of 3 would
+            # read as a 1-of-1 majority and flip (a) (PR #1080 review round 1, major).
+            missing.append(f"#{pr} R{r} (old {len(o)}/{expected}, new {len(n)}/{expected})")
             continue
         rounds.append((pr, r, o, n))
     return rounds, missing
+
+
+def expected_samples(d, rows):
+    # The pass's own sample count: the most any arm of any round holds.
+    return max((len(sample_paths(d, pr, r, arm)) for pr, r, *_ in rows for arm in ("old", "new")), default=1)
 
 
 def unlabelled(rounds, labels):
@@ -126,7 +138,7 @@ def print_rounds(rounds, labels):
 
 
 def print_confirmed(d):
-    print("\n(b) gating-severity lines on the rounds holding C1..C6, for the reader:")
+    print("\n(b) rounds holding C1..C6 (ASK-6627 set), for the reader: old arm gating lines, new arm every line:")
     for pr, r in sorted(CONFIRMED_ROUNDS):
         for arm in ("old", "new"):
             for s, j in enumerate(load_samples(d, pr, r, arm), 1):
@@ -166,7 +178,8 @@ def main(argv):
     d = argv[0]
     set_path = arg(argv, "--set", os.path.join(d, "..", "..", "set.tsv"))
     rows = [l.rstrip("\n").split("\t") for l in open(set_path) if l.strip()]
-    rounds, missing = collect(d, rows)
+    expected = int(arg(argv, "--samples", expected_samples(d, rows)))
+    rounds, missing = collect(d, rows, expected)
     if "--template" in argv:
         print_template(rounds)
         return 0

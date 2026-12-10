@@ -20,6 +20,15 @@ OLD="${OLD:-$HOME/projects/kipi-wt-ask6627-replay-old}"
 NEW="${NEW:-$HOME/projects/kipi-wt-ask6627-reviewer-prompt}"
 export KIPI_FLEET_API_KEYS=0
 
+# The --replay flags live only on the ASK-6627 arm branches, never on main. Check
+# both arm trees before a pass, so a wrong tree fails here and not 96 runs later.
+for tree in "$OLD" "$NEW"; do
+  if ! grep -q -- '--replay-out' "$tree/q-system/.q-system/scripts/pr-review-agent.sh" 2>/dev/null; then
+    echo "run.sh: $tree has no pr-review-agent.sh with --replay-out; set OLD/NEW to the replay arm trees" >&2
+    exit 2
+  fi
+done
+
 one_pr() {
   local pr="$1" p rc r head base before arm dir out args k
   while IFS=$'\t' read -r p r head base before; do
@@ -28,7 +37,8 @@ one_pr() {
       for arm in old new; do
         dir="$OLD"; [ "$arm" = new ] && dir="$NEW"
         out="$OUT/pr$pr-r$r-$arm-s$k.md"
-        [ -s "$out.json" ] && continue
+        # Resume skips only a record that parses: a truncated one is re-run, not kept forever.
+        python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$out.json" 2>/dev/null && continue
         args=(--replay "$head" --replay-round "$r" --replay-out "$out")
         [ "$base" != - ] && args+=(--base "$base")
         [ "$before" != - ] && args+=(--replay-before "$before")
@@ -42,4 +52,18 @@ one_pr() {
 }
 export -f one_pr; export OUT OLD NEW REPLAY_DIR SAMPLES
 cut -f1 "$REPLAY_DIR/set.tsv" | sort -u | xargs -P 4 -I{} bash -c 'one_pr {}'
-echo "$(date -u +%FT%TZ) ALL DONE" >> "$OUT/progress.log"
+expected=$(( $(wc -l < "$REPLAY_DIR/set.tsv") * 2 * SAMPLES ))
+got=$(python3 - "$OUT" <<'PY'
+import glob, json, sys
+n = 0
+for p in glob.glob(sys.argv[1] + "/pr*-s*.md.json"):
+    try:
+        json.load(open(p)); n += 1
+    except ValueError:
+        pass
+print(n)
+PY
+)
+echo "$(date -u +%FT%TZ) ALL DONE: $got of $expected sample records" >> "$OUT/progress.log"
+# A pass with missing samples is not done: exit 1 so the caller re-runs it (resume skips the good ones).
+[ "$got" -ge "$expected" ] || { echo "run.sh: $got of $expected sample records; re-run to resume" >&2; exit 1; }

@@ -6,6 +6,7 @@ majors as style, scored on one sample per round. These cases pin the two decisio
 that replaced it, each on a fixture pass dir in a temp dir (never the live replay dir):
   1. a finding with no style|substance label makes score.py refuse (exit 2)
   2. a round is scored on the majority of its samples (approval 2 of 3, low-median style)
+  3. a round short of its samples (crashed or truncated) is MISSING, never scored
 
 Run: python3 q-system/.q-system/scripts/test/test_review_replay_score.py
 """
@@ -88,12 +89,27 @@ def case_majority(root: Path) -> None:
           and "style=2 n=3" in lines.get("#2 R1", ""), p.stdout)
 
 
+def case_partial_round(root: Path) -> None:
+    # PR #1080 review round 1 major: 2 of 3 new samples crashed (one gone, one truncated)
+    # and the survivor approved; scored as 1-of-1 it flipped the round to "yes".
+    d = write_pass(root / "p")
+    (d / "pr2-r1-new-s2.md.json").unlink()
+    (d / "pr2-r1-new-s3.md.json").write_text('{"verdict": "REQ')
+    (d / "pr2-r1-new-s1.md.json").write_text(json.dumps({"verdict": "APPROVE", "counts": {}, "findings": []}))
+    label_all(d)
+    p = run(str(d))
+    check("a round short of its samples is MISSING, not scored, no traceback",
+          p.returncode == 0 and "#2 R1 (old 3/3, new 1/3)" in p.stdout and "\n#2 R1 |" not in p.stdout,
+          f"rc={p.returncode} err={p.stderr[-300:]} out={p.stdout}")
+
+
 def main() -> int:
     print("test_review_replay_score.py")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         case_unlabelled_refusal(root)
         case_majority(root)
+        case_partial_round(root)
     print(f"\n{'FAIL' if FAILS else 'PASS'}: {len(FAILS)} failed")
     return 1 if FAILS else 0
 
