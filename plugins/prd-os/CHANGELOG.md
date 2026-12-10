@@ -2,6 +2,16 @@
 
 All notable changes to the `prd-os` plugin are recorded here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow semantic versioning; see `README.md` for the bump policy and the distinction between plugin version and config schema version.
 
+## [0.33.0] - 2026-12-10
+
+### Changed - reviewers get five rules (ASK-6627)
+
+`/prd-review`, `/issue-review` (kipi-dsse 0.18.0), the prd-os skill, the gap-classes
+catalog and the Skeptic persona carry the same five reviewer rules as kipi-system's
+`pr-review-agent.sh`: report only what would hurt, a pattern is one finding, later
+rounds review only the delta, a closed finding stays closed, zero findings approves.
+No booster words. Pinned by `tests/test_reviewer_five_rules.py`.
+
 ## [0.32.4] - 2026-11-30
 
 ### Fixed - the judge loads no MCP schema and no skill listing (ASK-6022)

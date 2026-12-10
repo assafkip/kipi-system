@@ -25,11 +25,16 @@ Run the required reviews for the active DSSE issue. Execute in order:
    - The cap comes from the diff's size class (the ASK-1749 tier of the committed diff against `origin/main`, read by `check_budget.size_class`): S 1 standard and 0 adversarial, M 1 and 1, L 2 and 1. No classifier, an unreadable diff or uncommitted code counts as L. `record-review standard --dry` prints the class and both caps and claims nothing.
    - Exit 2: cap reached. The runner names the cap and the override env. Stop and ask the founder if they want to opt in via `ISSUE_ALLOW_REVIEW_REPEAT=1` for a single retry, OR triage and close with the existing review.
 
-4. Invoke `codex:review` (Codex native review) against `origin/main`. Build the focus text with the scope filter inline so Codex stays inside the contracted surface:
+4. Invoke `codex:review` (Codex native review) against `origin/main`. Build the focus text with the scope filter and the five reviewer rules inline. Why the rules: a reviewer told to find something always found something; 0 of 101 kipi-system reviews returned zero findings, and PRs spent every round without landing (ASK-6627, 2026-12-09). Same five rules as `/prd-review`:
 
    ```
    Scope filter: $ALLOWED
    Limit findings to changes inside these paths. Code outside these paths is out of contract for this issue. If a finding requires touching files outside this list, mark it out-of-scope explicitly and do not propose a patch.
+   Report only what would hurt: a defect that breaks behaviour, loses or leaks data, lets a gate pass when it should refuse, or makes the change unshippable. Style, wording and naming are not findings.
+   A pattern is one finding: when one defect shape repeats, report it once and list every place it appears.
+   Later rounds review only the delta: after the first round, review only what changed since the last reviewed commit, plus code that change alters.
+   A closed finding stays closed: a finding an earlier round marked fixed, rejected or deferred is not raised again.
+   Zero findings approves: no findings is the normal outcome. Return approve with an empty list.
    ```
 
    Use `--base origin/main --background` unless the diff is trivially small (1-2 files). When the command returns, wait for completion via `codex:result` / `codex:status`. Paste the full verdict block to the founder verbatim.
@@ -66,6 +71,11 @@ Run the required reviews for the active DSSE issue. Execute in order:
    ```
    Scope filter: $ALLOWED
    Contract slice: this issue ships ONLY the change visible in the diff above. Limit findings to defects inside these paths. Do not raise edge cases that would require new follow-up issues. Do not flag pre-existing patterns in unchanged code. Do not propose architectural rewrites. If you have no defect inside the contract slice, return approve.
+   Report only what would hurt: a defect that breaks behaviour, loses or leaks data, lets a gate pass when it should refuse, or makes the change unshippable. Style, wording and naming are not findings.
+   A pattern is one finding: when one defect shape repeats, report it once and list every place it appears.
+   Later rounds review only the delta: after the first round, review only what changed since the last reviewed commit, plus code that change alters.
+   A closed finding stays closed: a finding an earlier round marked fixed, rejected or deferred is not raised again.
+   Zero findings approves: no findings is the normal outcome. Return approve with an empty list.
    Recurring gap classes: within the scope filter above, also check the diff for these shapes that repeatedly ship past review (report only those the diff actually introduces): an append-only store without compaction + a bounded read in the same change; per-item enrichment before the filter; a breaking response-shape change instead of additive params/header; a persistence path not on a durable mount; a view/UI hide treated as access control (state not enforced at the action endpoint on every reachable path); one helper used for both a gate (must fail closed) and a filter (may fail open); redaction at a boundary that later code augments past; persisting the raw object instead of a redacted projection; masking by appearance instead of by recipient+necessity, or a fix that breaks the core workflow; hiding a thing that buries an open obligation; a new flag/field that does not reach every reader of the store; an overloaded field that changes meaning for existing consumers; check-then-mutate on shared state without one lock (compaction must use a separate stable lock file; guard shared counters); a health endpoint that can 500 on one bad row; a version/identity hardcoded in more than one place; a test that mutates process-global state (env, module globals) without symmetric teardown; a cross-cutting invariant with no written scope or a guard test that enumerates targets from a hand list instead of the system's routes/registries.
    ```
 

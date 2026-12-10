@@ -37,7 +37,9 @@ def repo(tmp_path: Path) -> Path:
         "created_at": "2026-09-12T00:00:00Z"}) + "\n")
     dest = r / "q-system" / ".q-system" / "scripts"
     dest.mkdir(parents=True)
-    for name in ("alert-to-linear.py", "spillover-linear-check.py"):
+    # alert-to-linear.py loads linear_registry.py from its own directory (ASK-458, #1040);
+    # without the copy every filing here failed with FileNotFoundError and nothing was captured.
+    for name in ("alert-to-linear.py", "spillover-linear-check.py", "linear_registry.py"):
         shutil.copy2(SKEL_SCRIPTS / name, dest / name)
     return r
 
