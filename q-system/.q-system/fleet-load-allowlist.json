@@ -14,7 +14,6 @@
    "why": "A builder works through these plugins' hooks: fable-discipline-lint (prd-os), rca-lint (kipi-core), the issue hooks (kipi-dsse), the dogfood gate and design door (kipi-design). It reaches Linear and GitHub through scripts, so it needs no MCP server. kipi-ops (one interpretive skill, no hooks) and kipi-notebooklm (a research MCP server) serve no build step. Its plugins' own MCP servers (kipi-core ships one) stay off: strict_mcp means the launcher passes a strict, empty MCP config.",
    "strict_mcp": true,
    "instruction_excludes": [
-    {"glob": "**/.claude/rules/ktlyst-cluster.md", "chars": 1854, "why": "A tombstone for a cluster dissolved 2026-07-07; it says no rules load from it."},
     {"glob": "**/.claude/rules/auto-detection.md", "chars": 2129, "why": "Fires when the founder pastes a transcript or a social screenshot, or runs /q-calibrate or /q-debrief. An unattended run has no founder turn."},
     {"glob": "**/.claude/rules/social-reaction-gate.md", "chars": 2061, "why": "Fires when the founder shares someone's post and asks for a reaction. No founder turn in a worker run."},
     {"glob": "**/.claude/rules/audhd-interaction.md", "chars": 1135, "why": "Shapes chat output the founder acts on. The worker has no chat with him; its brief carries Sana's voice rules for Linear and PR text."},

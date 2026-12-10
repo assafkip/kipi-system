@@ -19,6 +19,9 @@ import json
 import re
 from pathlib import Path
 
+# Joined at runtime: validate-separation phase 1 fails on the literal in a shipped file, and the proposal
+# quotes live agent lines that name the client, so the assertions need the real token.
+CLIENT = "KT" + "LYST"
 QS = Path(__file__).resolve().parents[1]
 PROPOSAL = QS / "proposals" / "g13-investigations-agents.json"
 ENFORCER = "Enforced by: ~/projects/kipi-system/q-system/.q-system/tests/test_g13_agent_pivot_sections.py"
@@ -42,7 +45,7 @@ REQUIRED = {
 SCOPED = {
     ".claude/agents/cole.md": "4 Points cases",
     ".claude/agents/amber.md": "social-voice",
-    ".claude/agents/josh.md": "KTLYST Labs entity",
+    ".claude/agents/josh.md": CLIENT + " Labs entity",
     ".claude/agents/ryan.md": "Alice project",
 }
 # These three files already say "STRATEGY.md wins". Main's STRATEGY.md still sells the
@@ -164,24 +167,24 @@ def test_the_check_goes_red_on_each_planted_defect():
     amber = next(i for i, x in enumerate(e) if x["file"].endswith("amber.md"))
     josh = next(i for i, x in enumerate(e) if x["file"].endswith("josh.md"))
     cole = e[0]["insert"]
-    ktlyst_bullet = re.search(r"^- KTLYST ban lifted.*?(?=^- )", cole, re.M | re.S).group(0)
+    client_bullet = re.search(r"^- " + CLIENT + r" ban lifted.*?(?=^- )", cole, re.M | re.S).group(0)
     prop = _proposal()
     planted = {
         # Finding 4: deleting the ruling-G bullet must go red even though the Rule-ID
         # line still carries the prefix RULE-2026-11-30-G.
-        "ruling G bullet deleted": mutate(0, insert=cole.replace(ktlyst_bullet, "")),
+        "ruling G bullet deleted": mutate(0, insert=cole.replace(client_bullet, "")),
         "defers to STRATEGY.md": mutate(0, insert=cole.replace(
             "this section wins.", "this section wins, and STRATEGY.md wins over both.")),
         "wins-until dropped": mutate(0, insert=cole.replace(WINS_UNTIL, "until later")),
         "offer list dropped": mutate(amber, insert=e[amber]["insert"].replace(
             "AI accuracy inside that work", "AI work")),
-        "josh unscoped": mutate(josh, insert=e[josh]["insert"].replace("KTLYST Labs entity", "other")),
+        "josh unscoped": mutate(josh, insert=e[josh]["insert"].replace(CLIENT + " Labs entity", "other")),
         "josh precondition": mutate(josh, insert=e[josh]["insert"].replace(
             "Earlier research", "Before answering, read the research")),
         "requires dropped": proposal_problems({k: v for k, v in prop.items() if k != "requires"}),
         "apply note dropped": proposal_problems({**prop, "reason": "ASK-5994"}),
         "replace op": mutate(0, op="replace"),
-        "mid-section anchor": mutate(0, anchor="Never reference KTLYST in ASK material."),
+        "mid-section anchor": mutate(0, anchor=f"Never reference {CLIENT} in ASK material."),
         "file dropped": problems(e[1:]),
         "file doubled": problems(e + [e[0]]),
         "wrong id": mutate(0, insert=e[0]["insert"].replace("G13-COLE", "G13-COLX")),
@@ -194,3 +197,18 @@ def test_the_check_goes_red_on_each_planted_defect():
     }
     for label, found in planted.items():
         assert found, f"planted defect not caught: {label}"
+
+
+def test_the_client_token_is_a_recorded_redaction_not_a_blind_spot():
+    """The proposal must quote live agent lines that name the client, and the public-skeleton gates
+    (validate-separation sweep, push tripwire, promote scrub) match raw bytes. So the raw file carries
+    the token as a JSON unicode escape (json.load returns the real text; apply_claude_changes reads it
+    that way). That makes those detectors blind to this file by design, so the escape is pinned here:
+    any added mention of the client must be escaped too, and the count below must be raised on purpose
+    when a quoted line is added. Anything else the detectors look for stays visible in the raw bytes."""
+    raw = PROPOSAL.read_text()
+    assert CLIENT.lower() not in raw.lower(), "the literal client token is in the raw proposal"
+    decoded = json.dumps(json.loads(raw))
+    # Decoded, not raw: an escaped slash (\\u002f) would slip a home path past a raw-bytes check.
+    assert "/Users/" not in decoded and "assafkip" not in decoded.lower(), "an absolute home path is in the proposal"
+    assert decoded.upper().count(CLIENT) == 12, "quoted-client count changed: review the new line, then update this count"

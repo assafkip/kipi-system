@@ -61,9 +61,9 @@ def ticket(ident="ASK-9001", *, hours=25, labels=("owner:sana",), project="kipi-
 
 
 def ctx(**over):
-    base = {"rows": HOLD, "fleet": {"kipi-system", "brag", "ktlyst"}, "home": "kipi-system",
-            "refusal": {"brag": "", "ktlyst": "preflight refuses: remote"},
-            "refused_hours": {"ktlyst": 30}, "started": {},
+    base = {"rows": HOLD, "fleet": {"kipi-system", "brag", "acme"}, "home": "kipi-system",
+            "refusal": {"brag": "", "acme": "preflight refuses: remote"},
+            "refused_hours": {"acme": 30}, "started": {},
             "alert_refusal": ALERT_TRIAGE.promotion_refusal}
     base.update(over)
     return base
@@ -109,7 +109,7 @@ def test_a_23_hour_ticket_is_not_listed():
     (ticket(labels=("owner:cole",)), ("gap", "other-owner")),
     (ticket(project=None, desc="plain"), ("gap", "no-project")),
     (ticket(project=None), ("consumer", "linear-route.py")),
-    (ticket(project="ktlyst"), ("gap", "unreachable-project")),
+    (ticket(project="acme"), ("gap", "unreachable-project")),
     (ticket(project="brag"), ("consumer", "linear-worker.sh ready()")),
     (ticket(desc="<!-- kipi-alert-fingerprint: ab -->"), ("consumer", "linear-alert-triage.py")),
     (ticket(desc="<!-- kipi-alert-fingerprint: ab -->", labels=("owner:sana", "triage:held")),
@@ -170,24 +170,24 @@ def test_a_refusal_younger_than_24h_is_a_blip_not_a_gap():
     or one GitHub 5xx refuses. Filed at once, that is a permanent ticket for a project
     that was never unreachable. A refusal is a gap only once it has held 24h, the
     same bar the sweep sets for an idle item."""
-    kind, why = sweep.classify_ticket(ticket(project="ktlyst"), ctx(refused_hours={"ktlyst": 2}))
+    kind, why = sweep.classify_ticket(ticket(project="acme"), ctx(refused_hours={"acme": 2}))
     assert kind == "skip" and "24h" in why
-    kind, val = sweep.classify_ticket(ticket(project="ktlyst"), ctx(refused_hours={"ktlyst": 25}))
+    kind, val = sweep.classify_ticket(ticket(project="acme"), ctx(refused_hours={"acme": 25}))
     assert kind == "gap" and val["reason"] == "unreachable-project"
-    assert sweep.classify_ticket(ticket(project="ktlyst"), ctx(refused_hours={}))[0] == "skip"
+    assert sweep.classify_ticket(ticket(project="acme"), ctx(refused_hours={}))[0] == "skip"
 
 
 @needs_sweep
 def test_a_refusal_clock_runs_while_refused_and_resets_on_recovery():
     t0 = (NOW - timedelta(hours=30)).isoformat()
     seen = (NOW - timedelta(hours=1)).isoformat()
-    prev = {"ktlyst": {"since": t0, "last_seen": seen, "why": "preflight refuses: credentials"},
+    prev = {"acme": {"since": t0, "last_seen": seen, "why": "preflight refuses: credentials"},
             "brag": {"since": t0, "last_seen": seen, "why": "preflight refuses: hooks"},
             "alice": "not a row",
             "zeta": {"since": t0, "last_seen": seen, "why": "preflight refuses: remote"}}
     state, hours = sweep.track_refusals(
-        prev, {"ktlyst": "preflight refuses: hooks", "brag": "", "alice": "x", "new": "y"}, NOW)
-    assert state["ktlyst"]["since"] == t0 and hours["ktlyst"] == 30  # continuous, any reason
+        prev, {"acme": "preflight refuses: hooks", "brag": "", "alice": "x", "new": "y"}, NOW)
+    assert state["acme"]["since"] == t0 and hours["acme"] == 30  # continuous, any reason
     assert "brag" not in state and "brag" not in hours                # recovered: clock gone
     assert hours["alice"] == 0 and hours["new"] == 0                  # corrupt or new: starts now
     assert state["zeta"]["since"] == t0                               # not checked is not recovered
@@ -201,12 +201,12 @@ def test_a_refusal_not_seen_for_24h_is_forgotten_not_carried():
     and filed at once. A row must be re-seen refused within 24h to keep its clock."""
     t0 = (NOW - timedelta(hours=121)).isoformat()
     stale = (NOW - timedelta(hours=116)).isoformat()
-    prev = {"ktlyst": {"since": t0, "last_seen": stale, "why": "preflight refuses: remote"},
+    prev = {"acme": {"since": t0, "last_seen": stale, "why": "preflight refuses: remote"},
             "quiet": {"since": t0, "last_seen": stale, "why": "preflight refuses: remote"},
             "legacy": {"since": t0, "why": "no last_seen"}}
-    state, hours = sweep.track_refusals(prev, {"ktlyst": "preflight refuses: remote"}, NOW)
-    assert hours["ktlyst"] == 0 and state["ktlyst"]["since"] == NOW.isoformat(timespec="seconds")
-    assert state["ktlyst"]["last_seen"] == NOW.isoformat(timespec="seconds")
+    state, hours = sweep.track_refusals(prev, {"acme": "preflight refuses: remote"}, NOW)
+    assert hours["acme"] == 0 and state["acme"]["since"] == NOW.isoformat(timespec="seconds")
+    assert state["acme"]["last_seen"] == NOW.isoformat(timespec="seconds")
     assert "quiet" not in state and "legacy" not in state
 
 
@@ -216,17 +216,17 @@ def test_a_naive_stamp_in_the_state_file_does_not_kill_the_run():
     unguarded call and the hourly run wrote nothing. A naive stamp reads as UTC."""
     naive = (NOW - timedelta(hours=30)).replace(tzinfo=None).isoformat()
     seen = (NOW - timedelta(hours=1)).replace(tzinfo=None).isoformat()
-    prev = {"ktlyst": {"since": naive, "last_seen": seen, "why": "preflight refuses: remote"}}
-    _, hours = sweep.track_refusals(prev, {"ktlyst": "preflight refuses: remote"}, NOW)
-    assert hours["ktlyst"] == 30
+    prev = {"acme": {"since": naive, "last_seen": seen, "why": "preflight refuses: remote"}}
+    _, hours = sweep.track_refusals(prev, {"acme": "preflight refuses: remote"}, NOW)
+    assert hours["acme"] == 30
 
 
 @needs_sweep
 def test_the_refusal_state_reads_back_and_a_corrupt_file_is_empty(tmp_path):
     p = tmp_path / "stall-sweep" / "refusals.json"
     assert sweep.load_json(p) == {}
-    sweep.write_json(p, {"ktlyst": {"since": "s", "why": "w"}})
-    assert sweep.load_json(p) == {"ktlyst": {"since": "s", "why": "w"}}
+    sweep.write_json(p, {"acme": {"since": "s", "why": "w"}})
+    assert sweep.load_json(p) == {"acme": {"since": "s", "why": "w"}}
     p.write_text("{torn")
     assert sweep.load_json(p) == {}
 

@@ -3,7 +3,7 @@
 # (ASK-3996, D25 of the stuck-work synthesis 2026-11-07).
 #
 # WHY THIS EXISTS. On 2026-11-08 the rotation (home plus 7 opted-in repos, one per
-# tick) spent all 3 daily dispatches on ktlyst, consulting and Alice while the
+# tick) spent all 3 daily dispatches on acme, consulting and Alice while the
 # Urgent ASK-3824 waited in kipi-system, about 2 days from its turn. Priority
 # ordered the pool inside a repo and counted for nothing across repos.
 #
