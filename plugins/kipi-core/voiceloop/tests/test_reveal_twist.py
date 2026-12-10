@@ -242,3 +242,72 @@ def test_the_ordinary_reveal_is_refused(draft):
 @pytest.mark.parametrize("text", ORDINARY_REAL_NOUNS)
 def test_present_tense_real_nouns_pass(text):
     assert RULE not in {v["rule"] for v in slop_shapes.check(text)}, text
+
+
+#: Contracted and present-tense reveals (founder 2026-12-10, ASK-6793 and ASK-6795):
+#: 1.13.103 caught 1 of these 17. Each is refused by one row; the yield may hand a
+#: sentence to slop-redefinition-close or slop-contrast-bridge, and that row is the
+#: refusal (one sentence, one row).
+CONTRACTED_AND_PRESENT = (
+    "The real problem wasn't the index, it was a resale ring.",
+    "The real problem wasn’t the index, it was a resale ring.",
+    "The real problem was not the index. It was a resale ring.",
+    "The real cause wasn't the index. It was a resale ring.",
+    "The real issue weren't the bots, they were one reseller.",
+    "The real problem isn't the index, it's a resale ring.",
+    "The real problem is not the index, it is a resale ring.",
+    "The actual cause isn't the index. It's a resale ring.",
+    "The real problems aren't the bots, they're one reseller.",
+    "What looks like a billing bug is actually a resale ring.",
+    "What seems like churn is actually a resale ring.",
+    "What appears to be churn is really a resale ring.",
+    "What feels like a bug is in fact a resale ring.",
+    "They think it's a billing bug. In reality it's a resale ring.",
+    "Everyone assumes it's churn. In fact it's a resale ring.",
+    "They thought it was churn. In reality they're one reseller.",
+    "It looks like a billing bug. The real cause is a resale ring.",
+)
+
+#: Present-tense plain English with the same words: no setup, no denial, or a
+#: reported question. Must stay legal.
+PRESENT_PLAIN = (
+    "Here is the real problem: nobody owns the queue.",
+    "In fact, it's fine.",
+    "In reality it's a small team.",
+    "The real problem isn't hard to see.",
+    "What looks like a fix is really slow.",
+    "I asked what the real problem is.",
+)
+
+_REFUSING = {RULE, "slop-redefinition-close", "slop-contrast-bridge"}
+
+
+@pytest.mark.parametrize("draft", CONTRACTED_AND_PRESENT)
+def test_contracted_and_present_reveals_are_refused(draft):
+    assert _REFUSING & {v["rule"] for v in slop_shapes.check(draft)}, draft
+
+
+@pytest.mark.parametrize("text", PRESENT_PLAIN + ORDINARY_REAL_NOUNS)
+def test_present_plain_english_passes(text):
+    assert RULE not in {v["rule"] for v in slop_shapes.check(text)}, text
+
+
+#: PR 1083 review round 1: present person+verb in arm 2, a real plural, and a
+#: semicolon that ends arm 2's gap.
+@pytest.mark.parametrize("draft", (
+    "What they think is a billing bug is actually a resale ring.",
+    "What everyone assumes is churn is really a resale ring.",
+    "The real stories aren't the demos, they're the outages.",
+))
+def test_round_two_reveals_are_refused(draft):
+    assert RULE in {v["rule"] for v in slop_shapes.check(draft)}, draft
+
+
+@pytest.mark.parametrize("text", (
+    "Daemons survive what looks like an application restart; confirm the old "
+    "process is actually gone.",
+    "I checked what looks like a flake; the second run is actually green.",
+))
+def test_a_semicolon_ends_the_what_looks_like_gap(text):
+    """The reviewer's two false positives; the first is this repo's own lesson file."""
+    assert RULE not in {v["rule"] for v in slop_shapes.check(text)}, text

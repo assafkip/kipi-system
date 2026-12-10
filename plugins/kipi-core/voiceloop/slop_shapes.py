@@ -36,7 +36,8 @@ from __future__ import annotations
 import re
 
 #: The nouns a reveal names as the "real" thing (slop-reveal-twist arms 1 and 4).
-_REVEAL_NOUN = r"(?:cause|problem|issue|story|reason|culprit|source|driver|bug)"
+_REVEAL_NOUN = (r"(?:causes?|problems?|issues?|stor(?:y|ies)|reasons?|culprits?|"
+                r"sources?|drivers?|bugs?)")
 
 #: Each entry: rule name, compiled pattern, and what to write instead. The `instead`
 #: text reaches the reviser, so a refusal here is actionable rather than a wall.
@@ -191,7 +192,12 @@ SHAPES = (
         # 1.13.102: 12 of 12 ordinary reveals ("The real cause was", "In reality
         # it was", "The truth was") passed, one of them in a draft the lane itself
         # banked. Those twist words joined arm 1 (setup still required) and arm 4
-        # takes "the real X was not A, it was B". Same corpus re-swept: 0 hits. Re-measured on
+        # takes "the real X was not A, it was B". Same corpus re-swept: 0 hits.
+        # 1.13.104 (founder 2026-12-10): contracted and present-tense forms ("The
+        # real problem wasn't/isn't X, it's Y", "What looks like X is actually Y",
+        # "They think X. In reality it's Y"); 1.13.103 caught 1 of 17. Still needs
+        # a setup or a denial, so "In fact, it's fine" and "I asked what the real
+        # problem is" pass. Same corpus re-swept: 0 hits. Re-measured on
         # every run by the instance-side pipeline/tests/test_slop_shapes.py
         # (TestTheRevealTwist), which sweeps the corpus this public package lacks.
         "slop-reveal-twist",
@@ -200,7 +206,8 @@ SHAPES = (
             # Arm 1: a setup verb, then within the sentence or the next one, a twist.
             # One sentence, one row: when an earlier shape's match overlaps this
             # one, check() keeps the earlier row only (see _YIELDS below).
-            r"\b(?:saw|thought|assumed|figured|believed|expected|blamed|"
+            r"\b(?:saw|see|sees|thought|thinks?|assumed?|assumes|figured|believed?|"
+            r"believes|expected|expects?|blamed?|blames|"
             r"look(?:s|ed)\s+like|seem(?:s|ed)\s+(?:like|to\s+be)|appear(?:s|ed)\s+to\s+be|"
             r"(?:read|flagged|filed|logged|tagged|treated)\s+(?:it\s+)?as)\b"
             r"[^.!?\n]{0,120}(?:[.!?;,:\u2014\u2013-]\s*|\s+but\s+)(?:but\s+)?"
@@ -215,23 +222,30 @@ SHAPES = (
             # setup: alone, "The real problem was fixed on Tuesday" and "In fact, they
             # were right" are plain English (kipi-system PR 1081 review round 1).
             r"|(?<!what\s)the\s+(?:real|actual|true|underlying)\s+" + _REVEAL_NOUN +
-            r"\s+(?:was|were)|(?<!what\s)the\s+truth\s+was"
-            r"|in\s+(?:fact|reality),?\s+(?:it|this|that|they)\s+(?:was|were))\b"
+            r"\s+(?:was|were|is|are)|(?<!what\s)the\s+truth\s+was"
+            r"|in\s+(?:fact|reality),?\s+(?:it|this|that|they)"
+            r"(?:\s+(?:was|were|is|are)|['’](?:s|re)))\b"
             # Arm 2: "what looked like X turned out to be Y / was actually Y".
-            r"|\bwhat\s+(?:(?:looked|seemed|appeared|felt)\s+(?:like|to\s+be)|"
+            r"|\bwhat\s+(?:(?:look(?:s|ed)|seem(?:s|ed)|appear(?:s|ed)|feels|felt)"
+            r"\s+(?:like|to\s+be)|"
             r"(?:they|we|i|you|everyone|everybody|the\s+\w+)\s+"
-            r"(?:saw|thought|assumed|believed|expected|blamed|called|flagged))\b"
-            r"[^.!?\n]{0,100}?"
-            r"\b(?:turn(?:ed|s)\s+out\s+to\s+be|(?:was|is)\s+"
+            r"(?:saw|sees?|thought|thinks?|assumed|assumes?|believed|believes?|"
+            r"expected|expects?|blamed|blames?|called|calls?|flagged|flags?))\b"
+            # No semicolon in the gap: "what looks like X; the fix is actually Y" is
+            # two clauses, not a reveal (PR 1083 review round 1).
+            r"[^.!?;\n]{0,100}?"
+            r"\b(?:turn(?:ed|s)\s+out\s+to\s+be|(?:was|is|were|are)\s+"
             r"(?:actually|in\s+(?:fact|reality)|really\s+(?:just\s+)?(?:a|an|the|one)\b))\b"
             # Arm 4 (PR 843 review round 1): no setup verb, the denied cause is the
             # setup: "the real problem was not X, it was Y". A bare "the real problem
             # was" refused reported questions and plain narration (PR 1081 review
-            # round 1), so the denial plus the second clause are required. Past tense
-            # only: his published text has "Here is the real problem:".
+            # round 1), so the denial plus the second clause are required. Present
+            # tense too since 1.13.104; "Here is the real problem:" in his published
+            # text has no denial, so it stays legal.
             r"|(?<!what\s)\bthe\s+(?:real|actual|true|underlying)\s+" + _REVEAL_NOUN +
-            r"\s+(?:was|were)\s+not\s+[^.!?\n,;]{1,60}"
-            r"(?:[,;—–.!?]|\s-{1,2})\s*(?:it|this|that|they)\s+(?:was|were)\b"
+            r"\s+(?:(?:was|were|is|are)\s+not|(?:wasn|weren|isn|aren)['’]?t)\s+"
+            r"[^.!?\n,;]{1,60}(?:[,;—–.!?]|\s-{1,2})\s*(?:it|this|that|they)"
+            r"(?:\s+(?:was|were|is|are)|['’](?:s|re))\b"
             # Arm 3: past-tense negation then the real cause.
             r"|\b(?:it|this|that)\s+(?:wasn['\u2019]?t|was\s+not)\s+[^.!?\n,;]{1,60}"
             r"(?:[,;\u2014]\s*(?:it|this|that)\s+was\b|"
