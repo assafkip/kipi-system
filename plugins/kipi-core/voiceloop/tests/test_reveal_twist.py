@@ -188,3 +188,57 @@ def _names_a_person(text):
 def test_the_person_guard_catches_a_leak(leak):
     """Negative self-test: the guard above must be able to fail."""
     assert _names_a_person(leak)
+
+
+#: The ordinary English forms of the same reveal (consulting PR 843 review round 1,
+#: finding 3): 12 of 12 passed 1.13.101. The ruling's own instruction says "any
+#: setup-then-twist about what the cause really was", so the rule is graded on that.
+ORDINARY_REVEALS = (
+    "They saw a billing bug. The real cause was a resale ring.",
+    "They thought it was a billing bug. In reality it was a resale ring.",
+    "They thought it was a billing bug. In fact it was a resale ring.",
+    "The team blamed the index. The real problem was a resale ring.",
+    "Everyone assumed it was churn. The truth was a pricing bug.",
+    "It looked like a billing bug. The real story was a resale ring.",
+    "What looked like a billing bug was in reality a resale ring.",
+    "They flagged it as fraud. The actual cause was a bad join.",
+    "What they thought was a billing bug was really a resale ring.",
+    "The real problem was not the index, it was a resale ring.",
+    "They thought it was a billing bug. In fact, it was a resale ring.",
+    "The real cause was not the index. It was a resale ring.",
+    # A draft the lane itself generated and banked, before this rule existed. The
+    # reviewer found it, so it is a real producer, not a sentence written to fit.
+    "The thing that finally broke the cycle for a bookkeeper I worked with was "
+    "realizing the REAL problem was not which tool -- it was that their data lived "
+    "in too many places.",
+)
+
+#: The same twist words with no setup, a reported question, or plain narration.
+#: The last ten were refused by the round-1 shape of this change (kipi-system PR
+#: 1081 review round 1), so they can fail; that is why the twist words need a setup
+#: and arm 4 needs the denial plus a second clause. The first two hold the past-tense
+#: limit, from his published text (reworded).
+ORDINARY_REAL_NOUNS = (
+    "The truth is someone probably saw the same pattern weeks earlier.",
+    "In fact the queue drained by noon.",
+    "I asked him what the real problem was.",
+    "Nobody could tell me what the real cause was.",
+    "We spent two days arguing about what the real problem was.",
+    "The real problem was fixed on Tuesday.",
+    "The underlying cause was logged in the ticket.",
+    "The real problem was never hidden from anyone.",
+    "The truth was in the logs the whole time.",
+    "In fact, they were right.",
+    "In reality they were understaffed.",
+    "The call was at noon. In fact it was the third one that week.",
+)
+
+
+@pytest.mark.parametrize("draft", ORDINARY_REVEALS)
+def test_the_ordinary_reveal_is_refused(draft):
+    assert RULE in {v["rule"] for v in slop_shapes.check(draft)}, draft
+
+
+@pytest.mark.parametrize("text", ORDINARY_REAL_NOUNS)
+def test_present_tense_real_nouns_pass(text):
+    assert RULE not in {v["rule"] for v in slop_shapes.check(text)}, text
