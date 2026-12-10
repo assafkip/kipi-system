@@ -1799,8 +1799,10 @@ network, so read these copies:
 
 Find the problems in this change that would hurt if it merged. A finding is
 worth reporting when it is worth the author's next push: each one costs a review
-round, and a PR that never converges ships nothing. A short, accurate review
-beats a long one.
+round, and a PR that never converges ships nothing. The bar is on what you
+report, not on how far you look: read every hunk, the callers it changes and the
+environments it runs in (CI, launchd, a fresh checkout) as thoroughly as for any
+review, then report only what qualifies below.
 
 Report an issue only when this PR introduces it and it would cause one of these:
 - wrong behaviour: the code does something other than what it is for. This
@@ -1810,11 +1812,15 @@ Report an issue only when this PR introduces it and it would cause one of these:
 - a security or privacy exposure, such as a credential or a client name written
   to this public repo or to a Linear issue (Linear issues cannot be deleted here);
 - a broken contract: a caller, reader, file format, exit code or flag that other
-  code depends on stops working.
+  code depends on stops working;
+- an incomplete fix: the PR says it fixes a failure, and the same failure is
+  still live at another site the PR's stated goal covers. Name that site.
 
 Leave out:
 - style, naming, formatting, wording, and comment or docstring polish;
-- issues that existed before this PR, in code the diff neither changes nor newly calls;
+- issues that existed before this PR, in code the diff neither changes nor newly
+  calls. A live copy of the failure the PR sets out to fix is not one of these:
+  it is an incomplete fix;
 - cases that need an input no producer in this repo emits;
 - suggestions for more tests, logging or hardening where nothing is wrong.
 
@@ -1837,9 +1843,12 @@ Severity is blast radius and recoverability, not how hard the issue was to find.
   work, or permanently disables the check the change adds.
 - major: wrong behaviour unattended that leaves a recoverable cleanup. Files
   duplicate permanent issues, raises a false alarm on every run, or reports
-  success for work that did not happen.
+  success for work that did not happen. A run that exits 0 or prints a clean
+  summary after it skipped or failed its work is a major, whatever its message
+  says, because nothing downstream can tell it apart from a good run.
 - minor: real, reproducible and bounded. A wrong result on an input that is rare
-  today, or a message that misstates what the code did.
+  today, or a message that misstates what the code did while the outcome and
+  the exit code are still right.
 Nits are not reported.
 
 If you cannot say what has to be done about it at 3am, it is not a blocker or a

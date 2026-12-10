@@ -54,6 +54,15 @@ check "prompt drops issues that existed before the PR" \
   'printf "%s" "$PROMPT" | grep -qi "existed before this PR"'
 check "prompt reports a repeated mistake once, as a pattern" \
   'printf "%s" "$PROMPT" | grep -qi "report it once as a pattern"'
+# Replay pass 1 (2026-12-09) on #1067: the reviewer filed "exits 0 after doing
+# nothing" as a minor, and dropped a second live copy of the failure the PR fixes
+# as pre-existing. Both were real and merged as fixes.
+check "prompt makes success reported for skipped work a major" \
+  'printf "%s" "$PROMPT" | grep -q "exits 0 or prints a clean" && printf "%s" "$PROMPT" | grep -q "summary after it skipped or failed its work is a major"'
+check "prompt counts a live copy of the fixed failure as an incomplete fix" \
+  'printf "%s" "$PROMPT" | grep -q "an incomplete fix: the PR says it fixes a failure"'
+check "prompt keeps the search wide and narrows only the report" \
+  'printf "%s" "$PROMPT" | grep -q "report, not on how far you look"'
 check "prompt carries no booster words" \
   '! printf "%s" "$PROMPT" | grep -qE "ALWAYS|MUST|CRITICAL|NEVER|IMPORTANT|bar this high|non-negotiable"'
 # The round and delta rules are spliced into the prompt; hold them to the same bar.
