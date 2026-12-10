@@ -139,12 +139,23 @@ REVIEWER = cmd("CAP_LADDER_REVIEWER", ["bash", str(HERE / "pr-review-agent.sh")]
 # THE ONE ARMER (ASK-6802). automerge_arm in pr-verdict-lib.sh is what converge.sh,
 # linear-worker.sh and rearm-degraded-approvals.sh call; it runs spec-merge-gate.py
 # first (ASK-4947), so an inline `gh pr merge --auto` here would skip that gate.
-# Prints "<state>|<new>|<err>". Args: <pr> <checkout dir> <errlog>.
-ARMER = cmd("CAP_LADDER_ARM", [
-    "bash", "-c",
-    'source "$0" && automerge_arm "$1" "$2" "$3"; '
-    'printf "%s|%s|%s\\n" "$AUTOMERGE_ARM_STATE" "$AUTOMERGE_ARM_NEW" "$AUTOMERGE_ARM_ERR"',
-    str(HERE / "pr-verdict-lib.sh")])
+# Prints "<state>|<new>|<err>". Args: <pr> <checkout dir> <errlog> <slug> <approved head>.
+# THE CHECKOUT MUST BE THE PR (PR #1087 round 1, minor 4): automerge_arm resolves
+# the repo from its cwd, so a checkout whose gh resolves elsewhere would arm the
+# wrong PR. Read the PR from that cwd first, as pr-owner.py and
+# rearm-degraded-approvals.sh do, and arm only on the same url and head.
+ARM_SCRIPT = r'''
+lib="$0"; pr="$1"; dir="$2"; log="$3"; slug="$4"; head="$5"
+seen="$(cd "$dir" && gh pr view "$pr" --json url,headRefOid -q '.url+" "+.headRefOid' 2>>"$log")" || {
+  printf 'unknown|0|the pre-arm read from %s failed\n' "$dir"; exit 0; }
+case "$seen" in
+  */"$slug"/pull/"$pr"" $head") ;;
+  *) printf 'unarmed|0|%s reads PR #%s as %s, not %s at %s\n' "$dir" "$pr" "$seen" "$slug" "${head:0:8}"; exit 0 ;;
+esac
+source "$lib" && automerge_arm "$pr" "$dir" "$log"
+printf '%s|%s|%s\n' "$AUTOMERGE_ARM_STATE" "$AUTOMERGE_ARM_NEW" "$AUTOMERGE_ARM_ERR"
+'''
+ARMER = cmd("CAP_LADDER_ARM", ["bash", "-c", ARM_SCRIPT, str(HERE / "pr-verdict-lib.sh")])
 PS = cmd("CAP_LADDER_PS", ["ps", "-Ao", "pid=,args="])
 
 # Every path this script writes, every outside writer it calls, and the live
@@ -153,7 +164,8 @@ PS = cmd("CAP_LADDER_PS", ["ps", "-Ao", "pid=,args="])
 # are redirected (PR #687 review, minor 4).
 LIVE_VARS = ("CAP_LADDER_STATE", "CAP_LADDER_STATUS", "CAP_LADDER_REPORT", "CAP_LADDER_BLOCKERS",
              "CAP_LADDER_ATTEMPTS", "CAP_LADDER_LINEAR_LOG", "CAP_LADDER_GH", "CAP_LADDER_SYNC",
-             "CAP_LADDER_FABLE", "CAP_LADDER_DRAFTER", "KIPI_LANES_DIR", "KIPI_FOUNDER_NOTIFY_CMD", "CAP_LADDER_ALERT")
+             "CAP_LADDER_FABLE", "CAP_LADDER_DRAFTER", "KIPI_LANES_DIR", "KIPI_FOUNDER_NOTIFY_CMD", "CAP_LADDER_ALERT",
+             "CAP_LADDER_ARM")
 
 
 def now() -> datetime:
@@ -1512,15 +1524,53 @@ def arm_if_approved(issue: str, pr: dict, slug: str, path: str, log: Path, rec: 
         # A world with a fake gh and the real armer would arm a real PR from a test.
         rec["arm"] = "refused: CAP_LADDER_ARM not redirected"
         return "; REFUSED to arm: CAP_LADDER_GH is redirected but CAP_LADDER_ARM is not"
-    rc, out = run(ARMER + [str(pr["number"]), path, str(log)], timeout=180)
+    rc, out = run(ARMER + [str(pr["number"]), path, str(log), slug, head], timeout=180)
     fields = ((out.splitlines() or [""])[-1].split("|", 2) + ["", ""])[:3]
     state, err = fields[0], fields[2]
     rec["arm"] = state or f"armer exited {rc}"
+    rec["arm_tries"] = int(rec.get("arm_tries", 0)) + 1
+    ARMED_THIS_RUN.add(f"{slug}#{pr['number']}")
     if state == "armed":
         return "; approved on the current head, auto-merge armed"
+    left = DELTA_TRIES - rec["arm_tries"]
+    after = (f"arm_retry_sweep() retries it at the next run ({left} left)" if left > 0
+             else "no retry left; pr-owner.py arms it once the PR is 48h old")
     report.append({"issue": issue, "rung": 0, "decision": "ARM", "red": True,
-                   "note": f"PR #{pr['number']} approved but not armed: {rec['arm']} {err}".strip()})
-    return f"; approved but NOT armed ({rec['arm']}{': ' + err if err else ''})"
+                   "note": f"PR #{pr['number']} approved but not armed: {rec['arm']} {err}; {after}".strip()})
+    return f"; approved but NOT armed ({rec['arm']}{': ' + err if err else ''}); {after}"
+
+
+ARM_FINAL = ("armed", "not approved on this head")
+ARMED_THIS_RUN: set = set()   # one arm attempt per PR per run: the sweep never re-asks what delta_review just asked
+
+
+def arm_retry_sweep(state: dict, listed: list, tgts: list, apply: bool, report: list) -> list:
+    """Retry an arm that did not take (PR #1087 round 1, major 1).
+
+    An approval of the current head is no cap (review_sigs), so climb() never sees
+    that PR again: without this sweep one gh refusal (#823 went CONFLICTING, a 502,
+    a spec hold) left it approved and unarmed until pr-owner.py's 48h pass, which
+    is the ASK-6802 scar again. Bounded by DELTA_TRIES arms per PR, and only while
+    the PR is open on the head the delta review saw.
+    """
+    open_by_key = {f"{slug}#{pr['number']}": (slug, pr) for slug, pr in listed}
+    lines = []
+    for issue, row in sorted(state.items()):
+        for key, rec in (row.get("delta_reviewed") or {}).items():
+            if "arm" not in rec or rec["arm"] in ARM_FINAL or rec["arm"].startswith("refused"):
+                continue
+            if int(rec.get("arm_tries", 0)) >= DELTA_TRIES or key not in open_by_key or key in ARMED_THIS_RUN:
+                continue
+            slug, pr = open_by_key[key]
+            if pr.get("headRefOid") != rec.get("head"):
+                continue      # a new head is a new review's question, not this arm's
+            if not apply:
+                lines.append(f"[dry] {issue}: would retry the auto-merge arm on {key}")
+                continue
+            path = next((t.get("path") for t in tgts if t.get("slug") == slug and t.get("path")), "")
+            log = STATE.parent / "reviews" / f"{slug.replace('/', '_')}-pr-{pr['number']}-delta.log"
+            lines.append(f"{issue}: arm retry on {key}" + arm_if_approved(issue, pr, slug, path, log, rec, report))
+    return lines
 
 
 def review_successor(issue: str, slug: str, new_pr: str, tgts: list, report: list, r: int) -> str:
@@ -1869,6 +1919,8 @@ def main(argv=None) -> int:
             for line in step0().sweep(labelled, LEDGER + [str(ATTEMPTS)], SYNC, args.apply):
                 say(line)
             say(f"step 0 sweep: {len(labelled)} ticket(s) labelled {STEP0_LABEL}")
+        for line in arm_retry_sweep(state, listed, tgts, args.apply, report):
+            say(line)
         # THE HELD TICKETS: no event, no run, one line naming what it waits on.
         for issue, row in sorted(state.items()):
             # A release keeps its ask open on purpose: the question is still real
