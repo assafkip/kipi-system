@@ -837,6 +837,400 @@ extract_followup_findings() {
     /^major[|]/ { if (nb()) print }'
 }
 
+# fix_in_pr_rows <review-file> <pr-files-list> <this-round> <max-rounds>
+# The nonblocking majors that go back as REWORK instead of out to the ledger.
+#
+# WHY (ASK-6627, sp-5547e18c). A nonblocking major was released to a spillover
+# row + Linear ticket even when the file it names is IN THE PR'S OWN DIFF and
+# rounds remained. Measured 2026-12-08: four PRs filed such rows in one day,
+# each a ticket the founder then had to close ("not have more spillovers because
+# then we're wasting our time just creating more tickets"). The fix belongs in
+# the PR that owns the line, while the author still has the context.
+#
+# THE CAP STAYS THE CAP. Only a round that is NOT the last one reroutes: on the
+# final round (this-round >= max-rounds) nothing prints, so MAX_ROUNDS still
+# ends the loop and the old capture path runs unchanged. It reopens nothing: it
+# only changes the verdict of the round being posted.
+#
+# A row whose location names a file outside the diff, or has no readable path,
+# is NOT rerouted: the author cannot fix code the PR does not touch.
+fix_in_pr_rows() {
+  local f="$1" files="$2" round="$3" max="$4" row loc
+  case "$round" in ''|*[!0-9]*) return 0 ;; esac
+  case "$max" in ''|*[!0-9]*) return 0 ;; esac
+  [ "$round" -lt "$max" ] || return 0
+  [ -s "$f" ] && [ -s "$files" ] || return 0
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    case "$row" in major\|*) ;; *) continue ;; esac
+    loc="$(findings_row_parts "$row" | sed -n 3p)"
+    loc="${loc//\`/}"; loc="${loc# }"; loc="${loc%%:*}"; loc="${loc#./}"
+    [ -n "$loc" ] || continue
+    if grep -Fxq -- "$loc" "$files"; then printf '%s\n' "$row"; fi
+  done <<EOF
+$(extract_followup_findings "$f")
+EOF
+}
+
+# fix_in_pr_apply <review-file> <pr-files-list> <this-round> <max-rounds> <verdict>
+# Prints the verdict to use. On a reroute it ALSO rewrites the review file, so every reader
+# of it (the PR comment, the Linear findings block, the rework agent's spec) sees the same
+# thing the gate does (PR #1041 review, major 1): each rerouted row loses its trailing
+# `nonblocking` mark and the review gains a line saying why. Without that the rework agent
+# was told by the review prose that the finding does not block, while the gate said it does.
+# The verdict is only ever moved from APPROVE WITH NITS to REQUEST CHANGES, never the other way.
+fix_in_pr_apply() {
+  local f="$1" files="$2" round="$3" max="$4" verdict="$5" rows tmp
+  if [ "$verdict" != "APPROVE WITH NITS" ]; then printf '%s\n' "$verdict"; return 0; fi
+  rows="$(fix_in_pr_rows "$f" "$files" "$round" "$max")"
+  if [ -z "$rows" ]; then printf '%s\n' "$verdict"; return 0; fi
+  # A failed rewrite falls back to the OLD behaviour (the row files), so it says so (PR #1041 round 2).
+  tmp="$(mktemp "${f}.fip.XXXXXX")" || { echo "  WARN: fix-in-PR could not write beside $f; the reroute is skipped and the row will file" >&2; printf '%s\n' "$verdict"; return 0; }
+  printf '%s\n' "$rows" | awk -F'\n' '
+    NR == FNR { want[$0] = 1; next }
+    ($0 in want) { sub(/[|][^|]*$/, "") }   # a wanted row ends in the mark by construction (extract_followup_findings)
+    { print }' - "$f" > "$tmp" && mv "$tmp" "$f" || { rm -f "$tmp"; echo "  WARN: fix-in-PR could not rewrite $f; the reroute is skipped and the row will file" >&2; printf '%s\n' "$verdict"; return 0; }
+  {
+    printf '\nFIX-IN-PR (ASK-6627): %s finding(s) above name a file this PR changes and round %s of %s leaves a next round,\n' \
+      "$(printf '%s\n' "$rows" | grep -c .)" "$round" "$max"
+    printf 'so they are BLOCKING for this round: fix them in this PR. The verdict is REQUEST CHANGES and nothing is filed.\n'
+  } >> "$f"
+  printf '%s\n' "$rows" | sed 's/^/    rework: /' >&2
+  printf 'REQUEST CHANGES\n'
+}
+
+# later_round_drop_rows <review-file> <delta-diff-or-empty> [<earlier-review-file>...]
+# The later-round rows the CODE drops, one per line as `row<TAB>reason`. Empty on round 1.
+#
+# WHY IN CODE (ASK-6756). The ASK-6627 replay (rca-ask6627-prs-never-converge-2026-12-09.md,
+# addendum 2026-12-10) failed its 3-pass cap: each prompt edit that restored a missed major
+# widened the scope again, and 43 of 197 later-round findings (22%) sat on lines outside the
+# delta although the delta prompt said not to. Scope and closure have a fixed answer, so the
+# parser applies them and the prompt keeps only the judgment.
+#
+# Two rules, applied to the current FINDINGS block (findings_block, the one reader):
+#   1. CLOSED. An earlier round's row that the LAST earlier round did not raise again was
+#      closed by that round's reviewer: it is told to mark each earlier finding FIXED or
+#      STILL LIVE and to treat an answered citation as settled, and a STILL LIVE finding is
+#      re-raised in its block. A current row that matches a closed row reopens it: dropped.
+#      Hole, said here so nobody leans on it: an author's written rejection is not read; it
+#      counts only once a reviewer stopped raising the finding.
+#   2. NO DELTA LINE (delta rounds only, i.e. a diff is given). A row none of whose
+#      file:line locations falls inside a hunk of the delta diff is dropped, UNLESS it matches
+#      a row of the last earlier round: that is the STILL LIVE re-raise the delta prompt asks
+#      for, and its line is in code the delta did not touch by definition.
+# A match is the same file and the claims' word sets overlapping by at least half (Jaccard,
+# words of 3+ letters, a few fillers removed). Measured on PR #1067: one nit reworded across
+# 4 rounds scored 0.83; two different minors on the same file scored under 0.3.
+later_round_drop_rows() {
+  local f="$1" diff="${2:-}"; shift 2 2>/dev/null || shift $#
+  [ -s "$f" ] || return 0
+  [ "$#" -gt 0 ] || return 0
+  local cur prior="" p
+  cur="$(findings_block "$f")"
+  [ -n "$cur" ] || return 0
+  for p in "$@"; do
+    [ "$p" = "$f" ] && continue
+    prior="$prior$(findings_block "$p")"$'\n\x1e\n'
+  done
+  KIPI_LRD_CUR="$cur" KIPI_LRD_PRIOR="$prior" python3 -I - "$diff" <<'PY'
+import os, re, sys
+diff = sys.argv[1] if len(sys.argv) > 1 else ""
+STOP = {"the", "and", "for", "but", "only", "still", "with", "that", "this", "from",
+        "into", "not", "are", "was", "has", "its", "when", "which", "than", "then"}
+
+def rows(block):
+    out = []
+    for line in block.splitlines():
+        if not re.match(r"^(blocker|major|minor|nit)\|", line):
+            continue
+        parts = line.split("|")
+        if len(parts) >= 4 and parts[-1].strip() == "nonblocking":
+            parts = parts[:-1]
+        loc = parts[-1] if len(parts) >= 3 else ""
+        claim = "|".join(parts[1:-1]) if len(parts) >= 3 else (parts[1] if len(parts) > 1 else "")
+        out.append((line, claim, loc))
+    return out
+
+def norm_path(p):
+    p = p.strip().strip("`'\"")
+    for pre in ("./", "a/", "b/"):
+        if p.startswith(pre):
+            p = p[len(pre):]
+    return p
+
+def locs(loc):
+    # file:line, file:line-line2, several separated by commas or spaces; a bare file has line None
+    found = []
+    for tok in re.split(r"[,\s;]+", loc.strip()):
+        tok = tok.strip("`'\"()")
+        if not tok:
+            continue
+        m = re.match(r"^(.+?):(\d+)(?:[-:](\d+))?", tok)
+        if m:
+            found.append((norm_path(m.group(1)), int(m.group(2)), int(m.group(3) or m.group(2))))
+        else:
+            found.append((norm_path(tok), None, None))
+    return found
+
+def files(loc):
+    return {p for p, _, _ in locs(loc)}
+
+def words(claim):
+    return {w for w in re.findall(r"[a-z0-9]+", claim.lower()) if len(w) >= 3 and w not in STOP}
+
+def same(a, b):
+    if not (files(a[2]) & files(b[2])):
+        return False
+    wa, wb = words(a[1]), words(b[1])
+    if not wa or not wb:
+        return a[1].strip().lower() == b[1].strip().lower()
+    return len(wa & wb) / len(wa | wb) >= 0.5
+
+raw_blocks = os.environ.get("KIPI_LRD_PRIOR", "").split("\n\x1e\n")
+# Keep the round order even for an earlier round with an EMPTY block: it raised nothing,
+# so every row before it was closed by it.
+blocks = [rows(b) for b in raw_blocks if b.strip()]
+if not blocks:
+    sys.exit(0)
+last = blocks[-1]
+closed = [r for b in blocks[:-1] for r in b if not any(same(r, o) for o in last)]
+
+hunks = {}
+delta_files = set()
+if diff:
+    path = None
+    try:
+        text = open(diff, encoding="utf-8", errors="replace").read()
+    except OSError:
+        text = None
+    if text is None:
+        # A delta round whose diff cannot be read applies NO scope drop: dropping on a
+        # missing input would empty every block and approve.
+        diff = ""
+        print("  WARN: later-round scope: the delta diff is unreadable, so no row is dropped for scope", file=sys.stderr)
+    else:
+        for line in text.splitlines():
+            if line.startswith("--- ") and line[4:].split("\t")[0] != "/dev/null":
+                # Every file the delta names counts for a bare-file row, including one it
+                # deletes or only deletes from (PR #1079 review round 2, minor 3).
+                delta_files.add(norm_path(line[4:].split("\t")[0]))
+            if line.startswith("+++ "):
+                t = line[4:].split("\t")[0]
+                path = None if t == "/dev/null" else norm_path(t)
+                if path:
+                    delta_files.add(path)
+            elif line.startswith("@@") and path:
+                m = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", line)
+                if m:
+                    start, n = int(m.group(1)), int(m.group(2) if m.group(2) is not None else 1)
+                    if n > 0:
+                        hunks.setdefault(path, []).append((start, start + n - 1))
+
+def in_delta(loc):
+    for p, a, b in locs(loc):
+        if a is None:
+            # A bare file the delta changes counts (PR #1079 review, minor): the row
+            # names no line, so it cannot be shown to sit outside the hunks.
+            if p in delta_files:
+                return True
+            continue
+        for s, e in hunks.get(p, []):
+            if a <= e and b >= s:
+                return True
+    return False
+
+# THE DROP FAILS TOWARD KEEPING (PR #1079 review, round 1). Wording match is weak: on
+# real later rounds it missed 34 of 51 major re-raises. A wrong keep costs one more round;
+# a wrong drop deletes a live finding from the gate. So:
+#   - a blocker is never dropped, by either rule;
+#   - a row on a file the last earlier round still had a finding on is never dropped:
+#     it may be that finding re-raised as STILL LIVE in new words.
+open_files = set()
+for o in last:
+    open_files |= files(o[2])
+
+for r in rows(os.environ.get("KIPI_LRD_CUR", "")):
+    if r[0].startswith("blocker|"):
+        continue
+    if files(r[2]) & open_files or any(same(r, o) for o in last):
+        continue
+    if any(same(r, c) for c in closed):
+        print(r[0] + "\treopens a finding an earlier round closed")
+    elif diff and not in_delta(r[2]):
+        print(r[0] + "\tcites no line of the delta")
+PY
+}
+
+# later_round_drop_apply <review-file> <delta-diff-or-empty> [<earlier-review-file>...]
+# Removes the rows later_round_drop_rows names from the review and appends a section that
+# names each one and why, so the drop is printed IN the review a human reads (ASK-6756).
+# Prints the number dropped (0 when nothing is). A failed rewrite drops nothing and says so:
+# the rows stay and gate as before, which is the old behaviour, never a silent approval.
+later_round_drop_apply() {
+  local f="$1" drops tmp n
+  drops="$(later_round_drop_rows "$@")"
+  if [ -z "$drops" ]; then printf '0\n'; return 0; fi
+  tmp="$(mktemp "${f}.lrd.XXXXXX")" || { echo "  WARN: later-round scope could not write beside $f; nothing dropped" >&2; printf '0\n'; return 0; }
+  printf '%s\n' "$drops" | awk -F'\t' '
+    NR == FNR { drop[$1] = 1; next }
+    ($0 in drop) { next }
+    { print }' - "$f" > "$tmp" && cat "$tmp" > "$f" && rm -f "$tmp" || { rm -f "$tmp"; echo "  WARN: later-round scope could not rewrite $f; nothing dropped" >&2; printf '0\n'; return 0; }
+  n="$(printf '%s\n' "$drops" | grep -c .)"
+  {
+    printf '\nDROPPED BY THE PARSER (ASK-6756): %s finding(s) removed before the verdict.\n' "$n"
+    printf 'A later round reviews only the delta and never reopens a finding an earlier round closed.\n'
+    printf '%s\n' "$drops" | awk -F'\t' '{ print "    dropped (" $2 "): " $1 }'
+  } >> "$f"
+  printf '%s\n' "$drops" | awk -F'\t' '{ print "    scope drop (" $2 "): " $1 }' >&2
+  printf '%s\n' "$n"
+}
+
+# approval_carry_paths <repo> <base-ref> <approved-sha> <head-sha>
+# Prints `carry` when the push from an approved head stays inside the files that approval
+# covered, else `no: <reason>`. Pure git, no network (ASK-6785).
+#
+# WHY. Any push after an approval voided kipi/reviewer-approved, so a done PR stayed
+# unmergeable after one more commit (#1065, #1073, #1074 on 2026-12-09), and at the round cap
+# nothing could re-approve it. A push that only edits files the approved review already read
+# is carried; anything else gets a delta review as before.
+#
+# "The approved review's files" = the PR's files at the approved head: git diff of the merge
+# base with <base-ref> to <approved-sha>. A delta round's approval covers the whole PR at that
+# head too, because every earlier round read the rest. Refused, each with its reason:
+#   - <approved-sha> is not an ancestor of <head-sha> (rebase, force-push)
+#   - the range crosses a merge of the base branch (the merge base moved): main's files would
+#     ride in unread
+#   - the delta adds, copies or renames a file, or touches a file outside the approved set
+#   - the delta touches a protected path (approval_carry_protected_path), whatever the set
+#   - the delta is empty (the same-tree reuse in pr-review-agent.sh owns that case)
+approval_carry_paths() {
+  local repo="$1" base="$2" approved="$3" head="$4" mb_a mb_h approved_files delta st p
+  [ -n "$repo" ] && [ -n "$base" ] && [ -n "$approved" ] && [ -n "$head" ] || { echo "no: missing input"; return 0; }
+  # A missing object is said as missing, not as a rebase (PR #1082 review, minor).
+  git -C "$repo" cat-file -e "${head}^{commit}" 2>/dev/null || { echo "no: ${head:0:12} is not in $repo"; return 0; }
+  git -C "$repo" cat-file -e "${approved}^{commit}" 2>/dev/null || { echo "no: ${approved:0:12} is not in $repo"; return 0; }
+  git -C "$repo" merge-base --is-ancestor "$approved" "$head" 2>/dev/null || { echo "no: ${approved:0:12} is not an ancestor of ${head:0:12}"; return 0; }
+  # ANY merge commit in the range refuses, whatever the base ref says (PR #1082 review,
+  # major 1): a stale origin/<base> keeps both merge bases equal across an update-branch
+  # merge, and the merge-base check below alone then carries main's commits unread.
+  [ -z "$(git -C "$repo" rev-list --merges "$approved..$head" 2>/dev/null | head -1)" ] || { echo "no: the range contains a merge commit"; return 0; }
+  mb_a="$(git -C "$repo" merge-base "$base" "$approved" 2>/dev/null)" || mb_a=""
+  mb_h="$(git -C "$repo" merge-base "$base" "$head" 2>/dev/null)" || mb_h=""
+  [ -n "$mb_a" ] && [ "$mb_a" = "$mb_h" ] || { echo "no: the range crosses a merge of the base branch (or its merge base is unknown)"; return 0; }
+  approved_files="$(git -C "$repo" diff --name-only "$mb_a" "$approved" 2>/dev/null)" || { echo "no: cannot list the approved files"; return 0; }
+  delta="$(git -C "$repo" diff --name-status --no-renames "$approved" "$head" 2>/dev/null)" || { echo "no: cannot read the delta"; return 0; }
+  [ -n "$delta" ] || { echo "no: empty delta"; return 0; }
+  while IFS=$'\t' read -r st p; do
+    [ -n "$st" ] || continue
+    case "$st" in M) : ;; A) echo "no: the push adds $p"; return 0 ;; *) echo "no: the push changes $p with status $st"; return 0 ;; esac
+    if approval_carry_protected_path "$p"; then echo "no: the push touches protected path $p"; return 0; fi
+    printf '%s\n' "$approved_files" | grep -qxF -- "$p" || { echo "no: the push touches $p, which the approved review did not cover"; return 0; }
+  done <<<"$delta"
+  echo "carry"
+}
+
+# approval_carry_protected_path <path>
+# True for a path an approval never carries over, whatever the review covered: CI
+# (.github/), agent config (.claude/), git hooks, and launchd plists. A change there alters
+# what runs, or what gates, without a reviewer reading it.
+approval_carry_protected_path() {
+  case "/$1" in
+    */.github/*|*/.claude/*|*/hooks/*|*/.githooks/*|*/.husky/*|*/lefthook.yml|*/lefthook-local.yml|*.plist) return 0 ;;
+    # The review gate's own code (PR #1082 review, major 3): a post-approval edit to the
+    # thing that decides approvals must be read, never carried.
+    */pr-review-agent.sh|*/pr-verdict-lib.sh|*/reviewer-floor.sh|*/receipt-carry-approval.sh) return 0 ;;
+  esac
+  # Plus every file the reviewer sources or runs, DERIVED, not listed (PR #1082 review round 2:
+  # a hand list missed review-lean-lib.sh and env-failure-lib.sh one round after it missed the
+  # gate itself). A new helper the reviewer calls is protected the day it is wired in.
+  # Captured, then matched: `producer | grep -q` under a caller's pipefail reports the
+  # producer's SIGPIPE as a miss (measured in this file's own test).
+  local gate_files; gate_files="$(approval_carry_gate_files)"
+  printf '%s\n' "$gate_files" | grep -qxF -- "${1##*/}"
+}
+
+# approval_carry_gate_files: the basenames pr-review-agent.sh and this lib reach through
+# $SCRIPT_DIR or $_PV_LIB_DIR, one per line. Empty if neither file can be read, which only
+# loosens the derived half; the explicit cases above still hold.
+approval_carry_gate_files() {
+  grep -ohE '(\$SCRIPT_DIR|\$\{SCRIPT_DIR\}|\$_PV_LIB_DIR)/[A-Za-z0-9_.-]+' \
+    "$_PV_LIB_DIR/pr-review-agent.sh" "$_PV_LIB_DIR/pr-verdict-lib.sh" 2>/dev/null \
+    | sed 's#.*/##' | grep -vx '\.\.' | sort -u
+}
+
+# approval_carry_live <status-repo> <context> <approved-sha> <head-sha>
+# The GitHub half of the carry (ASK-6785): prints `carry` or `no: <reason>`. Any read that
+# fails is a `no`: an unknown state never carries an approval.
+#   - <context> on <approved-sha> is `success` LIVE on GitHub, not only in the local record
+#   - <head-sha> has no REVIEWER verdict in <context> yet: a head a reviewer already judged
+#     is never overwritten, in either direction. The floor's red is not a verdict: CI's
+#     reviewer-floor.sh posts it on every new head within seconds of the push, so treating
+#     it as one would refuse every carry (the same exception receipt-carry-approval.sh makes).
+#   - no other status or any check run on <head-sha> is red (failure, error, cancelled, timed
+#     out). Every check counts, not only required ones: stricter is the safe side here.
+APPROVAL_CARRY_FLOOR_DESC="no reviewer verdict at this head (floor: absent is not approved)"
+approval_carry_live() {
+  local repo="$1" ctx="$2" approved="$3" head="$4" a_state h_all h_states h_runs
+  a_state="$(gh api "repos/$repo/commits/$approved/status" --jq ".statuses[] | select(.context==\"$ctx\") | .state" 2>/dev/null)" \
+    || { echo "no: cannot read the status of ${approved:0:12}"; return 0; }
+  [ "$(printf '%s\n' "$a_state" | head -1)" = "success" ] || { echo "no: $ctx on ${approved:0:12} is '${a_state:-absent}', not success"; return 0; }
+  # EVERY status ever posted in the context, not the combined newest-per-context view
+  # (PR #1082 review, major 2): a reviewer verdict that a racing floor post buried is still
+  # a verdict, and the combined view would hide it under the floor's red.
+  h_all="$(gh api "repos/$repo/commits/$head/statuses?per_page=100" --jq ".[] | select(.context==\"$ctx\") | \"d:\" + (.description // \"\")" 2>/dev/null)" \
+    || { echo "no: cannot read the status history of ${head:0:12}"; return 0; }
+  # One `d:<description>` line per status, so an EMPTY description is still a status and still
+  # a verdict, as in reviewer-floor.sh and receipt-carry-approval.sh (PR #1082 round 2, minor).
+  if printf '%s\n' "$h_all" | awk -v fd="d:$APPROVAL_CARRY_FLOOR_DESC" '/^d:/ && $0 != fd { f = 1 } END { exit !f }'; then
+    echo "no: ${head:0:12} already has a $ctx verdict"; return 0
+  fi
+  h_states="$(gh api "repos/$repo/commits/$head/status" --jq '.statuses[] | .context + "\t" + .state' 2>/dev/null)" \
+    || { echo "no: cannot read the statuses of ${head:0:12}"; return 0; }
+  if printf '%s\n' "$h_states" | awk -F'\t' -v c="$ctx" '$1 != c && ($2 == "failure" || $2 == "error") { f = 1 } END { exit !f }'; then
+    echo "no: a status on ${head:0:12} is red"; return 0
+  fi
+  h_runs="$(gh api "repos/$repo/commits/$head/check-runs" --jq '.check_runs[] | .name + "\t" + (.conclusion // "")' 2>/dev/null)" \
+    || { echo "no: cannot read the check runs of ${head:0:12}"; return 0; }
+  if printf '%s\n' "$h_runs" | awk -F'\t' '$2 ~ /^(failure|cancelled|timed_out|action_required|startup_failure)$/ { f = 1 } END { exit !f }'; then
+    echo "no: a check run on ${head:0:12} is red"; return 0
+  fi
+  echo "carry"
+}
+
+# verdict_after_drops <stated> <derived-after> <dropped-count> <derived-before>
+# With no drop this is resolve_verdict, the harsher of the two (ASK-312). After a drop the
+# stated verdict may rest on rows the parser removed; taking the harsher would hand those rows
+# their veto back and the drop would change nothing (ASK-6756). So the stated verdict yields
+# to the block ONLY when the pre-drop rows explain it: stated no harsher than <derived-before>.
+# A stated verdict harsher than its own rows had a reason outside them, and it still wins
+# (PR #1079 review: an out-of-delta nit drop turned a stated REQUEST CHANGES into an approval).
+verdict_after_drops() {
+  local stated="${1:-}" derived="${2:-}" dropped="${3:-0}" before="${4:-}"
+  case "$dropped" in ''|*[!0-9]*) dropped=0 ;; esac
+  if [ "$dropped" -gt 0 ] && [ -n "$derived" ] && [ -n "$before" ] \
+     && [ "$(resolve_verdict "$stated" "$before")" = "$before" ]; then
+    printf '%s\n' "$derived"; return 0
+  fi
+  resolve_verdict "$stated" "$derived"
+}
+
+# reviewed_sha_args <skeleton-root> <head-sha>
+# The `spillover add` arguments that record the head a review read (ASK-6627, sp-81a728c5).
+# Printed one per line. Empty when there is no sha or when the runner that will take the call
+# does not know the flag yet ($SKEL is updated apart from this script, and an unknown flag would
+# fail the capture); that omission is SAID on stderr, so a row without a sha is never mistaken
+# for a full capture (PR #1051 review, minor 1).
+reviewed_sha_args() {
+  local skel="$1" sha="$2"
+  [ -n "$sha" ] || { echo "  NOTE: no head sha for this review; the spillover row carries none" >&2; return 0; }
+  if grep -q -- '--reviewed-sha' "$skel/plugins/prd-os/scripts/prd_runner.py" 2>/dev/null; then
+    printf '%s\n%s\n' "--reviewed-sha" "$sha"
+  else
+    echo "  NOTE: $skel/plugins/prd-os/scripts/prd_runner.py has no --reviewed-sha yet; the spillover row carries none" >&2
+  fi
+}
+
 # findings_row_parts <row>
 # Splits ONE findings row into severity, claim and location, on three lines in
 # that order, with the optional trailing mark removed.

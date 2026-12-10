@@ -229,4 +229,31 @@ grep -q "kill-switch" "$STATE" 2>/dev/null && { ctx; fail "a kill-switch refusal
 ok "a kill-switched repo refused for 38h files nothing and starts no clock"
 rm -f "$PLAIN/.kipi-no-dispatch"
 
+# --- 8. the pacer pause stops the repo the dispatcher runs from (ASK-5803) ---
+# usage-pacer.py writes .kipi-no-dispatch into the pinned dispatch checkout, which
+# IS $REPO. pick_list used to hand $REPO back before any switch check, so the pause
+# stopped every repo but this one. KIPI_DISPATCH_PICK_DRY prints pick_list's result
+# and exits, so this reads the rotation itself, not a log line.
+picks() {
+  ( cd "$HOMEREPO" \
+    && HOME="$WORK/home" KIPI_REPO="$HOMEREPO" KIPI_DISPATCH_PICK_DRY=1 \
+       KIPI_DISPATCH_REGISTRY="$REG" KIPI_DISPATCH_TARGETS="" \
+       KIPI_DISPATCH_CURSOR="$WORK/cursor8" KIPI_DISPATCH_TURNLOCK="$WORK/turn8.lock" \
+       KIPI_NOTIFY="$WORK/notify" KIPI_DISPATCH_NOW="$((T0 + 70 * 3600))" \
+       KIPI_DISPATCH_LIVE_PATTERN="no-such-process-refusal-consumer-$$" \
+       bash "$DISPATCH" 2>/dev/null )
+}
+printf '%s\n' "$(picks)" | cut -f2 | grep -qxF "$HOMEREPO" \
+  || fail "control: the home repo is not in the rotation without the switch, so nothing below tests the pause"
+printf 'usage-pacer: weekly cap\n' > "$HOMEREPO/.kipi-no-dispatch"
+BEFORE="$(wc -l < "$DLOG" 2>/dev/null || echo 0)"
+printf '%s\n' "$(picks)" | cut -f2 | grep -qxF "$HOMEREPO" \
+  && fail "the home repo stayed in the rotation with .kipi-no-dispatch present"
+tail -n +"$((BEFORE + 1))" "$DLOG" | grep -q "paused by .kipi-no-dispatch.*usage-pacer: weekly cap" \
+  || fail "the pause log line does not carry the reason written in the switch file"
+unlink "$HOMEREPO/.kipi-no-dispatch"
+printf '%s\n' "$(picks)" | cut -f2 | grep -qxF "$HOMEREPO" \
+  || fail "removing the switch did not put the home repo back in the rotation"
+ok "a .kipi-no-dispatch in the home repo takes it out of the rotation, and removing it puts it back"
+
 echo "PASS ($PASS checks) test-dispatch-refusal-consumer.sh"

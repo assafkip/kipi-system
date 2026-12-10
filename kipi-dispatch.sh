@@ -833,6 +833,16 @@ pick_list() {
   while IFS=$'\t' read -r name path remote; do
     [ -n "$name" ] || continue
     if [ "$path" = "$REPO" ]; then
+      # The home repo skips repo-preflight (it is the checkout this runs from), but
+      # NOT the kill switch. SCAR (ASK-5803): usage-pacer.py writes .kipi-no-dispatch
+      # into this pinned checkout first, its page said "paused in 7 repo(s)", and
+      # this branch kept picking kipi-system tickets because only preflight read
+      # the file. Same file, same meaning as repo-preflight.sh check kill-switch;
+      # no refusal_note, a switch is a decision and not a fault to page on.
+      if [ -f "$path/.kipi-no-dispatch" ]; then
+        say "home repo $name ($path) is paused by .kipi-no-dispatch; not entering it -- $(head -c 200 "$path/.kipi-no-dispatch" 2>/dev/null | tr '\n' ' ')"
+        continue
+      fi
       printf '%s\t%s\n' "$name" "$path"
       continue
     fi
@@ -1954,19 +1964,19 @@ branch_guard() {
     # No `re-review` carve-out here: every red-CI hand-back becomes a converge,
     # so converge's naming rule always applies to it.
     if [ -n "$REDRIVE_BRANCH" ] && [ "$REDRIVE_BRANCH" != "$expect" ]; then
-      msg="skip $NEXT: its open PR #$REDRIVE_PR is on $REDRIVE_BRANCH, but converge would commit onto $expect -- work there reaches no PR and no reviewer. Rename the branch to $expect, or reopen the PR on it."
+      msg="skip $NEXT: its open PR #$REDRIVE_PR is on $REDRIVE_BRANCH, but converge would commit onto $expect -- work there reaches no PR and no reviewer. Renaming its head branch closes the PR on GitHub, so open a new PR from a branch named $expect, or push the work to $expect and keep this PR."
     fi
   elif [ -n "$REVIEW_ACTION" ] && [ "$NEXT" = "$REVIEW_NEXT" ]; then
     if [ "$REVIEW_ACTION" != "re-review" ] && [ -n "$REVIEW_BRANCH" ] \
        && [ "$REVIEW_BRANCH" != "$expect" ]; then
-      msg="skip $NEXT: its open PR #$REVIEW_PR is on $REVIEW_BRANCH, but converge would commit onto $expect -- work there reaches no PR and no reviewer. Rename the branch to $expect, or reopen the PR on it."
+      msg="skip $NEXT: its open PR #$REVIEW_PR is on $REVIEW_BRANCH, but converge would commit onto $expect -- work there reaches no PR and no reviewer. Renaming its head branch closes the PR on GitHub, so open a new PR from a branch named $expect, or push the work to $expect and keep this PR."
     fi
   elif [ -f "$REVIEW_REDRIVE" ]; then
     actual="$(python3 "$REVIEW_REDRIVE" --repo-dir "$TARGET_PATH" \
               branch-for --issue "$NEXT" 2>>"$LOG")"
     rc=$?
     case "$rc" in
-      0) [ "$actual" = "$expect" ] || msg="skip $NEXT: its open PR is on $actual, but converge would commit onto $expect -- work there reaches no PR and no reviewer. Rename the branch to $expect, or reopen the PR on it." ;;
+      0) [ "$actual" = "$expect" ] || msg="skip $NEXT: its open PR is on $actual, but converge would commit onto $expect -- work there reaches no PR and no reviewer. Renaming its head branch closes the PR on GitHub, so open a new PR from a branch named $expect, or push the work to $expect and keep this PR." ;;
       3) msg="skip $NEXT: it maps to more than one live branch, so which one the work belongs on is a guess (see $LOG). Close the stale PR, or say which branch is current." ;;
       *) ;;
     esac

@@ -314,6 +314,35 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
     return 1
   }
 
+  # IS THIS `git clean` A PREVIEW, READ THE WAY GIT READS IT (ASK-2131).
+  # _argv_has_short n took ANY -n token, so `-fdx -e -n` (an exclude pattern)
+  # and `-fdx -- -n .` (a pathspec) exempted a real force clean and every
+  # untracked file went. Stop at `--`; skip the value of -e / --exclude,
+  # including the attached form `-en` and the cluster tail `-fen`.
+  _git_clean_is_preview() {  # _git_clean_is_preview <token after clean>...
+    local tok rest skip=0
+    for tok in "$@"; do
+      if [ "$skip" = 1 ]; then skip=0; continue; fi
+      case "$tok" in
+        --) return 1 ;;
+        --dry-run) return 0 ;;
+        --*=*) ;;
+        # git takes any unambiguous prefix of a long option, so `--exc -n` is
+        # `--exclude -n` (PR #1044 review r1). Only the exact --dry-run counts as a
+        # preview: an abbreviated one is denied, the safe direction for this guard.
+        --?*) case "exclude" in "${tok#--}"*) skip=1 ;; esac ;;
+        -?*)
+          # Pattern ops, not a per-character loop: a char loop over one long
+          # token is O(n^2) in bash and ran past the 5s hook timeout
+          # (test_one_long_word_cannot_push_the_deny_past_the_timeout).
+          rest="${tok#-}"
+          case "${rest%%e*}" in *n*) return 0 ;; esac
+          case "$rest" in *e) [ "${rest%%e*}e" = "$rest" ] && skip=1 ;; esac ;;
+      esac
+    done
+    return 1
+  }
+
   _argv_has_long() {  # _argv_has_long <name> <token>...
     local name="$1"; shift
     local tok
@@ -615,7 +644,7 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
             # gate gets switched off: the fleet rule above already records that
             # previewing is how you EARN the run, and the FLEET_DENY list carves
             # out --dry-run for exactly this reason. This arm did not.
-            if _argv_has_short n "${ga[@]}" || _argv_has_long dry-run "${ga[@]}"; then
+            if _git_clean_is_preview "${ga[@]:1}"; then
               return 1
             fi
             if _argv_has_short f "${ga[@]}" || _argv_has_short d "${ga[@]}" \
@@ -852,14 +881,27 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
       # `launchctl start "com.kipi.lessons-"daily` is the same word.
       _lclean="${_lstage//[\"\']/}"
       read -ra _lw <<<"$_lclean"
-      _lverb=""; _lseen=0; _largs=()
+      _lverb=""; _lseen=0; _largs=(); _lskip=0; _lwrapped=0
       for _lt in ${_lw[@]+"${_lw[@]}"}; do
         if [ "$_lseen" = "0" ]; then
           case "${_lt##*/}" in launchctl) _lseen=1 ;; esac
           continue
         fi
+        # ASK-3669: `launchctl asuser <uid> launchctl kickstart ...` (and bsexec <pid>)
+        # run the NEXT command, so the first word after launchctl is a wrapper, not
+        # the verb. Reading it as the verb let the wrapped start/kickstart walk past
+        # this gate. Skip the wrapper, its one id token, and an inner `launchctl`.
+        # NAMED GAP: only an inner `launchctl` or the bare verb is read after the
+        # wrapper. `asuser 501 sudo|env|nice|bash -c launchctl kickstart ...`
+        # still hides the verb here, and the wrapped start is ALLOWED (pinned by
+        # test_named_wrapper_gap_is_allowed so a later fix has a case to flip).
+        if [ "$_lskip" -gt 0 ]; then _lskip=$((_lskip-1)); continue; fi
         if [ -z "$_lverb" ]; then
           case "$_lt" in -*) continue ;; esac
+          if [ "$_lwrapped" = "1" ]; then
+            case "${_lt##*/}" in launchctl) continue ;; esac
+          fi
+          case "$_lt" in asuser|bsexec) _lskip=1; _lwrapped=1; continue ;; esac
           _lverb="$_lt"; continue
         fi
         _largs+=("$_lt")
@@ -871,7 +913,7 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
       for _la in ${_largs[@]+"${_largs[@]}"}; do
         case "$_la" in
           *'$'*|*'`'*)
-            emit_deny "launchctl $_lverb with a shell expansion in its arguments ($_la): the label it starts cannot be read here, and a job that runs the fleet sync is the same fleet-wide rsync this hook gates (ASK-3661). Write the literal label." ;;
+            emit_deny "launchctl $_lverb with a shell expansion in its arguments ($_la): the label it starts cannot be read here, and a job that runs the fleet sync is the same fleet-wide rsync this hook gates (ASK-3661). Write the literal label." ;;  # portability-lint-skip: deny message text that names launchctl, not a call
         esac
         # Parameter expansion, not [[ =~ ]]: the installer reads BASH_REMATCH as a
         # new environment variable and refuses the whole source.

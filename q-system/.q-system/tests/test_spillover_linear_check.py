@@ -614,3 +614,23 @@ def test_the_job_template_names_the_primary_ledger_first():
     assert m, "the command line was not found"
     assert m.group(1) == "__HOME__/projects/kipi-system", m.groups()
     assert m.group(2).endswith("/consulting") and m.group(3).endswith("/chief")
+
+
+def test_the_ticket_text_names_the_reviewed_head_when_the_row_has_one():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("slc_sha", CHECK)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    row = {"id": "sp-1", "severity": "major", "source": "ASK-1", "description": "d", "owner": "sana"}
+    assert "reviewed at" not in mod.message_for(row)
+    assert "reviewed at 8df829cbd88e" in mod.message_for(dict(row, reviewed_sha="8df829cbd88e6df00b2811784ed09910b6c31cc4"))
+
+
+def test_the_comment_on_a_bundle_names_the_reviewed_head_too():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("slc_sha2", CHECK)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    row = {"id": "sp-1", "severity": "major", "source": "ASK-1", "description": "d"}
+    assert "reviewed at" not in mod._comment_body(row, "why.")
+    assert "(reviewed at 8df829cbd88e)" in mod._comment_body(dict(row, reviewed_sha="8df829cbd88e6df0"), "why.")

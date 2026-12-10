@@ -35,6 +35,10 @@ from __future__ import annotations
 
 import re
 
+#: The nouns a reveal names as the "real" thing (slop-reveal-twist arms 1 and 4).
+_REVEAL_NOUN = (r"(?:causes?|problems?|issues?|stor(?:y|ies)|reasons?|culprits?|"
+                r"sources?|drivers?|bugs?)")
+
 #: Each entry: rule name, compiled pattern, and what to write instead. The `instead`
 #: text reaches the reviser, so a refusal here is actionable rather than a wall.
 SHAPES = (
@@ -163,7 +167,108 @@ SHAPES = (
         "the plain claim. Name what it determines and how, for example 'the open "
         "question is whether Redis failover holds'.",
     ),
+    (
+        # ASK-6730, 2026-12-09, founder ruling: the "they saw X, it was actually Y"
+        # reveal is an AI trope and is not allowed in his voice. Banked as correction
+        # 2026-12-09-no-reveal-shape-implied-symptom; this is its code half. (Paraphrased
+        # on purpose: this file ships to the public voice-loop mirror.)
+        # Three arms, one rule, so a sentence is reported once. Arm 1: a setup verb,
+        # then a twist ("was actually", "it's actually", "turned out to be", "Turned
+        # out it was") in the same or next sentence. Arm 2: "what looked like X turned
+        # out to be Y". Arm 3: past-tense "it wasn't X, it was Y" (comma join, or a
+        # period plus actually/really). Present-tense "is not X. It is Y" stays with
+        # slop-contrast-bridge, "isn't X. It's a Y" with slop-redefinition-close.
+        # Measured before shipping on every row of voice/exemplars.jsonl (170),
+        # output/published-text.jsonl (322), organic posts (23) and writing examples
+        # (8): 0 hits. Why it is this narrow: his published text has the BARE forms,
+        # a sentence-initial "Turns out it wasn't A. It was B." and "It wasn't. It
+        # was B." (3 rows), and "actually" appears in 76 rows. So a bare "Turned out
+        # it was X." passes on purpose (PR 1075 review round 1: "Turns out they were
+        # right" is not a reveal); the twist needs its setup. "really" counts only
+        # before a noun phrase in every arm, so "it was really slow" and "what
+        # looked like a fix was really slow" stay legal. Accepted cost: a setup verb
+        # plus "actually" on a plain fact ("we expected rain, it was actually warm")
+        # is refused; that is the same rhetorical move and costs one revise.
+        # 1.13.102: 12 of 12 ordinary reveals ("The real cause was", "In reality
+        # it was", "The truth was") passed, one of them in a draft the lane itself
+        # banked. Those twist words joined arm 1 (setup still required) and arm 4
+        # takes "the real X was not A, it was B". Same corpus re-swept: 0 hits.
+        # 1.13.104 (founder 2026-12-10): contracted and present-tense forms ("The
+        # real problem wasn't/isn't X, it's Y", "What looks like X is actually Y",
+        # "They think X. In reality it's Y"); 1.13.103 caught 1 of 17. Still needs
+        # a setup or a denial, so "In fact, it's fine" and "I asked what the real
+        # problem is" pass. Same corpus re-swept: 0 hits. Re-measured on
+        # every run by the instance-side pipeline/tests/test_slop_shapes.py
+        # (TestTheRevealTwist), which sweeps the corpus this public package lacks.
+        "slop-reveal-twist",
+        re.compile(
+            r"(?i)"
+            # Arm 1: a setup verb, then within the sentence or the next one, a twist.
+            # One sentence, one row: when an earlier shape's match overlaps this
+            # one, check() keeps the earlier row only (see _YIELDS below).
+            r"\b(?:saw|see|sees|thought|thinks?|assumed?|assumes|figured|believed?|"
+            r"believes|expected|expects?|blamed?|blames|"
+            r"look(?:s|ed)\s+like|seem(?:s|ed)\s+(?:like|to\s+be)|appear(?:s|ed)\s+to\s+be|"
+            r"(?:read|flagged|filed|logged|tagged|treated)\s+(?:it\s+)?as)\b"
+            r"[^.!?\n]{0,120}(?:[.!?;,:\u2014\u2013-]\s*|\s+but\s+)(?:but\s+)?"
+            r"(?:(?:it|this|that|they|the\s+(?:real\s+)?\w+)"
+            r"(?:\s+(?:was|were|is)|['\u2019](?:s|re))\s+"
+            r"(?:actually|in\s+(?:fact|reality)|really\s+(?:just\s+)?(?:a|an|the|one)\b)"
+            r"|(?:it|this|that|they|the\s+(?:real\s+)?\w+)\s+"
+            r"(?:actually\s+(?:was|were)|turn(?:ed|s)\s+out\s+to\s+be)"
+            r"|turn(?:ed|s)\s+out\s+(?:to\s+be|(?:that\s+)?(?:it|this|that|they)"
+            r"(?:\s+(?:was|were|is)|['\u2019](?:s|re)))"
+            # The ordinary twist words (PR 843 review round 1), still only after a
+            # setup: alone, "The real problem was fixed on Tuesday" and "In fact, they
+            # were right" are plain English (kipi-system PR 1081 review round 1).
+            r"|(?<!what\s)the\s+(?:real|actual|true|underlying)\s+" + _REVEAL_NOUN +
+            r"\s+(?:was|were|is|are)|(?<!what\s)the\s+truth\s+was"
+            r"|in\s+(?:fact|reality),?\s+(?:it|this|that|they)"
+            r"(?:\s+(?:was|were|is|are)|['’](?:s|re)))\b"
+            # Arm 2: "what looked like X turned out to be Y / was actually Y".
+            r"|\bwhat\s+(?:(?:look(?:s|ed)|seem(?:s|ed)|appear(?:s|ed)|feels|felt)"
+            r"\s+(?:like|to\s+be)|"
+            r"(?:they|we|i|you|everyone|everybody|the\s+\w+)\s+"
+            r"(?:saw|sees?|thought|thinks?|assumed|assumes?|believed|believes?|"
+            r"expected|expects?|blamed|blames?|called|calls?|flagged|flags?))\b"
+            # No semicolon in the gap: "what looks like X; the fix is actually Y" is
+            # two clauses, not a reveal (PR 1083 review round 1).
+            r"[^.!?;\n]{0,100}?"
+            r"\b(?:turn(?:ed|s)\s+out\s+to\s+be|(?:was|is|were|are)\s+"
+            r"(?:actually|in\s+(?:fact|reality)|really\s+(?:just\s+)?(?:a|an|the|one)\b))\b"
+            # Arm 4 (PR 843 review round 1): no setup verb, the denied cause is the
+            # setup: "the real problem was not X, it was Y". A bare "the real problem
+            # was" refused reported questions and plain narration (PR 1081 review
+            # round 1), so the denial plus the second clause are required. Present
+            # tense too since 1.13.104; "Here is the real problem:" in his published
+            # text has no denial, so it stays legal.
+            r"|(?<!what\s)\bthe\s+(?:real|actual|true|underlying)\s+" + _REVEAL_NOUN +
+            r"\s+(?:(?:was|were|is|are)\s+not|(?:wasn|weren|isn|aren)['’]?t)\s+"
+            r"[^.!?\n,;]{1,60}(?:[,;—–.!?]|\s-{1,2})\s*(?:it|this|that|they)"
+            r"(?:\s+(?:was|were|is|are)|['’](?:s|re))\b"
+            # Arm 3: past-tense negation then the real cause.
+            r"|\b(?:it|this|that)\s+(?:wasn['\u2019]?t|was\s+not)\s+[^.!?\n,;]{1,60}"
+            r"(?:[,;\u2014]\s*(?:it|this|that)\s+was\b|"
+            r"[.!?]\s+(?:it|this|that)\s+was\s+"
+            r"(?:actually|really\s+(?:just\s+)?(?:a|an|the|one))\b)",
+            re.M),
+        "what was found, stated plainly. Drop the setup and the twist: no 'they saw "
+        "X, it was actually Y'. Name the cause and the evidence for it, for example "
+        "'a resale ring was buying with stolen cards, 40 accounts, one device'.",
+    ),
 )
+
+#: Rules that yield a span an earlier row already reported. ASK-6730: "It's not what
+#: they saw. It's actually Y." matched both slop-contrast-bridge and
+#: slop-reveal-twist (voice-loop PR 11 review). A pattern-side exclusion was tried
+#: first and silenced the past-tense twist entirely (kipi-system PR 1076 review,
+#: "It's not what they saw. It was actually Y." went to zero rows), so the yield
+#: is by overlapping span here, where both matches are known. Scoped to the two
+#: negation rows it was written for: yielding to ANY earlier span let a bare-word
+#: rule ("cleanly", "load-bearing") swallow the reveal row and hand the reviser the
+#: wrong instead line (PR 1076 review round 2).
+_YIELDS = {"slop-reveal-twist": frozenset({"slop-contrast-bridge",
+                                           "slop-redefinition-close"})}
 
 
 def check(text):
@@ -174,10 +279,17 @@ def check(text):
     X trips the same human skip. A channel-scoped version would let the identical
     sentence through on the channel nobody measured.
     """
-    out = []
+    out, spans = [], {}
     for name, pattern, instead in SHAPES:
-        found = pattern.search(text or "")
+        if name in _YIELDS:
+            owned = [spans[r] for r in _YIELDS[name] if r in spans]
+            found = next((m for m in pattern.finditer(text or "")
+                          if not any(m.start() < e and s < m.end() for s, e in owned)),
+                         None)
+        else:
+            found = pattern.search(text or "")
         if found:
+            spans[name] = found.span()
             out.append({
                 "rule": name,
                 "line": (text or "")[:found.start()].count("\n") + 1,

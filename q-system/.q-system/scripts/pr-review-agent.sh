@@ -554,6 +554,8 @@ post_reviewer_status() {
   # A delta approval covers the commits since the base, not the whole PR; the
   # required check says so rather than reading like a full read (ASK-3884).
   [ -n "${REVIEW_BASE:-}" ] && desc="delta ${REVIEW_BASE:0:8}..${sha:0:8}: $desc"
+  # A carried approval says where it came from, so it never reads as a review of this sha (ASK-6785).
+  [ -n "${CARRY_FROM:-}" ] && desc="carried ${CARRY_FROM:0:8}->${sha:0:8}, no new review: $desc"
   desc="$(printf '%.140s' "$desc")"
   # STATUS_REPO_PATH, not {owner}/{repo}: `gh api` resolves those placeholders
   # from the CWD repo and accepts no -R, so an unattended run posted
@@ -653,6 +655,56 @@ if [ "$PRIOR_ROUNDS" -lt "$MAX_ROUNDS" ]; then
       REOPEN_OF="$_n"; break
     fi
   done
+fi
+# CARRY AN APPROVAL ACROSS A PUSH THAT STAYS INSIDE ITS FILES (ASK-6785). Any push after an
+# approval voided the required status, so a done PR went back for a review round, and at the
+# cap nothing could approve it again (#1065, #1073, #1074, 2026-12-09). When this engine's
+# record is a usable approval of an EARLIER head, and the push from that head only edits files
+# the approved head's PR already had (approval_carry_paths), and GitHub agrees on both heads
+# (approval_carry_live), the recorded verdict is posted on the new head through
+# post_reviewer_status, the one writer. No model call, no review file, so no round is spent.
+# Placed BEFORE the cap check on purpose: a push after the round-3 approval is the case this
+# exists for. The record is NOT rewritten, so the next real review's delta still starts at
+# the head a model read. --full, --base and a reopen never carry: each asks for a read.
+CARRY_FROM=""
+if [ "$FULL" = "0" ] && [ -z "$REVIEW_BASE_ARG" ] && [ -z "$REOPEN_OF" ] && [ -n "$HEAD_SHA" ]; then
+  _cr_rec="$(verdict_record_path "$VERDICT_DIR" "$REVIEW_SLUG" "$PR")"
+  _cr_fields="$(python3 -c 'import json,sys
+try:
+    d=json.load(open(sys.argv[1]))
+    print("\t".join(["1" if d.get("usable") is True else "0", d.get("verdict","") or "-", d.get("head_sha","") or "-", "1" if d.get("degraded") is True else "0"]))
+except Exception: print("0")' "$_cr_rec" 2>/dev/null || echo 0)"
+  IFS=$'\t' read -r _cr_usable _cr_verdict _cr_head _cr_degraded <<<"$_cr_fields"
+  case "${_cr_verdict:-}" in "APPROVE"|"APPROVE WITH NITS") _cr_approves=1 ;; *) _cr_approves=0 ;; esac
+  if [ "${_cr_usable:-0}" = "1" ] && [ "$_cr_approves" = "1" ] && [ "${_cr_head:--}" != "-" ] && [ "$_cr_head" != "$HEAD_SHA" ]; then
+    _cr_base_name="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null || true)"
+    _cr_base_ref=""
+    # FRESH REFS FIRST (PR #1082 review, major 1 and minor 4): a stale origin/<base> hides an
+    # update-branch merge, and an unfetched head reads as a rebase. It honours the same
+    # no-fetch switch as the diff path's base fetch; a failed fetch is said, and the paths
+    # check then refuses on whatever is missing.
+    if [ -n "$_cr_base_name" ] && [ "${KIPI_REVIEW_LOCAL_DIFF_NO_FETCH:-0}" != 1 ]; then
+      git -C "$REVIEW_REPO" fetch -q origin "$_cr_base_name" "refs/pull/$PR/head" 2>/dev/null \
+        || echo "  WARN: carry: could not refresh origin/$_cr_base_name and PR #$PR's head; deciding on the refs on disk" >&2
+    fi
+    if [ -n "$_cr_base_name" ]; then
+      _cr_base_ref="$(git -C "$REVIEW_REPO" rev-parse --verify --quiet "refs/remotes/origin/${_cr_base_name}^{commit}" 2>/dev/null \
+        || git -C "$REVIEW_REPO" rev-parse --verify --quiet "refs/heads/${_cr_base_name}^{commit}" 2>/dev/null || true)"
+    fi
+    _cr_why="$(approval_carry_paths "$REVIEW_REPO" "$_cr_base_ref" "$_cr_head" "$HEAD_SHA")"
+    [ "$_cr_why" != "carry" ] || _cr_why="$(approval_carry_live "$STATUS_REPO_PATH" "$STATUS_CONTEXT" "$_cr_head" "$HEAD_SHA")"
+    if [ "$_cr_why" = "carry" ]; then
+      echo "  approval carried: ${_cr_head} -> ${HEAD_SHA} ($_cr_verdict); the push edits only files the approved review covered. No model call, no round spent."
+      if [ "$POST" = "1" ]; then
+        DEGRADED="${_cr_degraded:-0}"; REVIEW_BASE=""; CARRY_FROM="$_cr_head"
+        post_reviewer_status "$HEAD_SHA" "$_cr_verdict" ""
+      else
+        echo "  dry run: --post would post the carried verdict ($_cr_verdict) as $STATUS_CONTEXT on ${HEAD_SHA:0:12}"
+      fi
+      exit 0
+    fi
+    echo "  approval not carried from ${_cr_head:0:12} to ${HEAD_SHA:0:12}: ${_cr_why#no: }"
+  fi
 fi
 if [ "$PRIOR_ROUNDS" -ge "$MAX_ROUNDS" ] || [ -n "$REOPEN_OF" ]; then
   CAP_MSG="review cap reached ($MAX_ROUNDS); cap-ladder.py takes this PR (woken when the cap is first hit, else its 2h run)"
@@ -1531,7 +1583,7 @@ if [ "$LOCAL_DIFF_MODE" = 1 ]; then
 else
   gh pr diff "$PR" $KIPI_GH_REPO_ARGS --name-only > "$PR_CONTEXT_DIR/pr.files" 2>>"$PR_CONTEXT_DIR/err" || : > "$PR_CONTEXT_DIR/pr.files"
 fi
-_ROUTED="$(python3 "$SCRIPT_DIR/model_route.py" pick --job review --files-from "$PR_CONTEXT_DIR/pr.files" --repo "$REVIEW_SLUG" --tree "$REVIEW_REPO" 2>>"$PR_CONTEXT_DIR/err")"
+_ROUTED="$(python3 "$SCRIPT_DIR/model_route.py" pick --job review --files-from "$PR_CONTEXT_DIR/pr.files" --repo "$REVIEW_SLUG" --diff-from "$PR_CONTEXT_DIR/pr.diff" --tree "$REVIEW_REPO" 2>>"$PR_CONTEXT_DIR/err")"
 [ -n "$_ROUTED" ] && CLAUDE_MODEL="$_ROUTED"
 # REUSE THE VERDICT ON AN UNMOVED HEAD (ASK-6052). Set in the delta block above
 # only on the default path, so --full and --base never get here. A model call on
@@ -1556,6 +1608,12 @@ try:
 except Exception: print("0")' "$SAME_HEAD_REC" 2>/dev/null || echo 0)"
   IFS=$'\t' read -r _same_usable _same_degraded _same_verdict _same_head _same_by _same_base <<<"$_same_fields"
   _same_why=""
+  # A record is reused only when it was written by the model THIS run routed. On an unmoved head
+  # REVIEW_BASE is cleared above, so pr.diff is the WHOLE PR and the wanted model is the routing
+  # of the whole PR. A record from a cheaper delta round is re-read, never reused: the safe
+  # direction (PR #1055 rounds 1 and 2 asked for symmetric acceptance, which would reuse a cheap
+  # verdict where Opus is routed). The cost, one re-read, exists only once the small-diff row
+  # names a non-Opus model, and that needs a receipt that does not exist (RULE-2026-11-13-B).
   [ "${_same_by:--}" = "$_want_model" ] || _same_why="it was written by ${_same_by:-an unnamed model} and this run uses $_want_model"
   [ "${_same_degraded:-1}" = "0" ] || _same_why="it is a degraded (fallback-model) review"
   [ "${_same_verdict:--}" != "-" ] || _same_why="it names no verdict"
@@ -2339,6 +2397,31 @@ else
   fi
 fi
 
+# LATER-ROUND SCOPE AND CLOSURE, IN CODE (ASK-6756). The prompt says "delta only" and
+# "never reopen a closed finding", and the ASK-6627 replay showed a prompt cannot hold
+# either steady (22% of later-round findings sat outside the delta). So before the verdict
+# is derived, the parser drops a row that cites no delta line, or that reopens a finding the
+# last earlier round stopped raising. Placed HERE, after the usability decision and before
+# verdict_from_findings, so the derived verdict, the record and the status all read the
+# same block. Round 1 has no earlier round and is untouched; a full later round applies the
+# closure rule only. The drop is written into the review file, so it is printed in the
+# review a human reads.
+SCOPE_DROPS=0
+# The pre-drop verdict decides whether the stated verdict may yield (verdict_after_drops).
+DERIVED_BEFORE_DROPS="$(verdict_from_findings "$REVIEW")"
+if [ "$REVIEW_UNUSABLE" != "1" ] && [ "$PRIOR_ROUNDS" -gt 0 ]; then
+  _EARLIER_FILES=()
+  for _f in $(review_md_glob "$ENGINE_DIR" "$REVIEW_SLUG" "$PR"); do
+    [ -f "$_f" ] && [ "$_f" != "$REVIEW" ] && review_is_usable "$_f" && _EARLIER_FILES+=("$_f")
+  done
+  _DELTA_DIFF=""
+  [ -n "${REVIEW_BASE:-}" ] && _DELTA_DIFF="$PR_CONTEXT_DIR/pr.diff"
+  if [ "${#_EARLIER_FILES[@]}" -gt 0 ]; then
+    SCOPE_DROPS="$(later_round_drop_apply "$REVIEW" "$_DELTA_DIFF" "${_EARLIER_FILES[@]}")"
+    [ "$SCOPE_DROPS" = "0" ] || echo "  SCOPE: dropped $SCOPE_DROPS later-round finding(s) before the verdict (ASK-6756); each is listed at the end of $REVIEW" >&2
+  fi
+fi
+
 # The verdict is COMPUTED from the labelled severities when the reviewer emitted
 # a findings block, and only read from prose when it did not. The prompt's
 # grading rule is guidance; this is the enforcement. Both are recorded so a
@@ -2366,12 +2449,27 @@ elif [ -n "$DERIVED_VERDICT" ]; then
   # logged a blocker and then said APPROVE, while silence can no longer overrule a
   # reviewer that said stop.
   VERDICT="$(resolve_verdict "$STATED_VERDICT" "$DERIVED_VERDICT")"
+  # After a scope drop (ASK-6756) the stated verdict may rest on removed rows; see
+  # verdict_after_drops. Only a drop reaches it, so the line above stays the rule
+  # (test-review-gate-no-fake-green.sh pins that call site).
+  [ "$SCOPE_DROPS" = "0" ] || VERDICT="$(verdict_after_drops "$STATED_VERDICT" "$DERIVED_VERDICT" "$SCOPE_DROPS" "$DERIVED_BEFORE_DROPS")"
   if [ "$STATED_VERDICT" != "$DERIVED_VERDICT" ]; then
     echo "  NOTE: reviewer stated '${STATED_VERDICT:-none}' but its own findings imply '$DERIVED_VERDICT'; taking the harsher: '$VERDICT'"
   fi
 else
   VERDICT="$STATED_VERDICT"
   echo "  NOTE: no FINDINGS block; verdict read from prose (weaker)"
+fi
+# FIX IN THE PR, NOT IN A TICKET (ASK-6627, sp-5547e18c). A nonblocking major
+# naming a file this PR changes goes back as rework while rounds remain: the
+# verdict becomes REQUEST CHANGES for this round and nothing is filed. The last
+# round (MAX_ROUNDS) keeps the old capture path, so the cap is unchanged.
+# Placed BEFORE the record and status are written so they agree with the verdict.
+# Minors are untouched: a minor already rides along in a REQUEST CHANGES review.
+if [ -n "$ISSUE" ]; then
+  _V_BEFORE="$VERDICT"
+  VERDICT="$(fix_in_pr_apply "$REVIEW" "$PR_CONTEXT_DIR/pr.files" "$((PRIOR_ROUNDS + 1))" "$MAX_ROUNDS" "$VERDICT")"
+  [ "$VERDICT" = "$_V_BEFORE" ] || echo "  FIX-IN-PR: nonblocking major(s) name a file in this PR's diff and round $((PRIOR_ROUNDS + 1)) of $MAX_ROUNDS leaves a next round; verdict $_V_BEFORE -> $VERDICT, nothing filed." >&2
 fi
 echo "  verdict: ${VERDICT:-unstated}$DRY_NOTE"
 
@@ -2543,6 +2641,11 @@ if [ "$VERDICT" = "APPROVE WITH NITS" ] && [ -n "$ISSUE" ]; then
   MINOR_COUNT=0
   NB_MAJOR_COUNT=0
   NB_MAJOR_CAPTURED=0
+  # THE HEAD THE REVIEWER READ GOES ON THE ROW (ASK-6627, sp-81a728c5). Only when the runner that
+  # will run this call knows the flag: $SKEL is the shared checkout and is updated apart from this
+  # script, so an unknown flag would fail the capture and page. Absent flag = the old row.
+  _SHA_ARGS=()
+  while IFS= read -r _a; do [ -n "$_a" ] && _SHA_ARGS+=("$_a"); done < <(reviewed_sha_args "$SKEL" "$HEAD_SHA")
   # findings_row_parts, not `IFS='|' read`: a claim may contain a literal pipe,
   # and the positional read puts its tail in $loc (pr-verdict-lib.sh row shape).
   while IFS= read -r row; do
@@ -2573,7 +2676,7 @@ if [ "$VERDICT" = "APPROVE WITH NITS" ] && [ -n "$ISSUE" ]; then
       if [ "$POST" != "1" ]; then
         echo "    WOULD CAPTURE (dry run): spillover add --severity major -- $claim ($loc)" >&2
       elif CAP_OUT="$( (cd "$SKEL" && python3 "$SKEL/plugins/prd-os/scripts/prd_runner.py" \
-            spillover add --source "$ISSUE" --severity major \
+            spillover add --source "$ISSUE" --severity major ${_SHA_ARGS[@]+"${_SHA_ARGS[@]}"} \
             --desc "PR #$PR review, nonblocking major: $claim ($loc)") 2>&1 )"; then
         NB_MAJOR_CAPTURED=$((NB_MAJOR_CAPTURED+1))
         echo "    captured: $CAP_OUT" >&2
