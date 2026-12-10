@@ -152,6 +152,26 @@ grep -q '^minor|the new file has no header|q-system/c.sh$' "$W/r5.md" || fail "a
 [ "$(ls -l "$W/r5.md" | cut -c1-10)" = "-rw-r--r--" ] || fail "the rewrite changed the review file's mode"
 echo "  ok: blockers, rows on a still-open file and bare delta files are kept; the mode is kept"
 
+# PR #1079 round 2, minor 3: a bare-file row on a file the delta only deletes from, or
+# deletes, cites the delta too.
+cat > "$W/del.diff" <<'EOF'
+diff --git a/q-system/d.sh b/q-system/d.sh
+--- a/q-system/d.sh
++++ b/q-system/d.sh
+@@ -5,2 +4,0 @@ fn() {
+-gone
+-gone2
+diff --git a/q-system/e.sh b/q-system/e.sh
+deleted file mode 100644
+--- a/q-system/e.sh
++++ /dev/null
+@@ -1,1 +0,0 @@
+-x
+EOF
+printf 'FINDINGS:\nminor|removing the guard leaves the caller unchecked|q-system/d.sh\nminor|deleting the helper strands its one caller|q-system/e.sh\nEND FINDINGS\n' > "$W/r6.md"
+[ "$(later_round_drop_apply "$W/r6.md" "$W/del.diff" "$W/r1.md" "$W/r2.md" 2>/dev/null)" = "0" ] || fail "a bare-file row on a delete-only or deleted file was dropped"
+echo "  ok: bare-file rows on delete-only and deleted files are kept"
+
 # Round 1 and a full later round: no earlier file drops nothing; no diff skips rule 2.
 cp "$W/r3.md" "$W/w1.md"
 [ "$(later_round_drop_apply "$W/w1.md" "" 2>/dev/null)" = "0" ] || fail "round 1 dropped a row"
@@ -170,7 +190,11 @@ if [ -z "$REF" ]; then
   la="$(grep -n 'later_round_drop_apply "\$REVIEW"' "$A" | head -1 | cut -d: -f1)"
   lv="$(grep -n '^DERIVED_VERDICT="\$(verdict_from_findings' "$A" | head -1 | cut -d: -f1)"
   [ -n "$la" ] && [ -n "$lv" ] && [ "$la" -lt "$lv" ] || fail "pr-review-agent.sh does not apply the drop before deriving the verdict"
-  grep -q 'verdict_after_drops "\$STATED_VERDICT" "\$DERIVED_VERDICT" "\$SCOPE_DROPS" "\$DERIVED_BEFORE_DROPS"' "$A" || fail "pr-review-agent.sh does not pass the drop count to the verdict"
-  echo "  ok: the agent drops before the verdict and passes the count"
+  grep -q 'verdict_after_drops "\$STATED_VERDICT" "\$DERIVED_VERDICT" "\$SCOPE_DROPS" "\$DERIVED_BEFORE_DROPS"' "$A" \
+    || fail "pr-review-agent.sh does not pass the drop count and the pre-drop verdict to verdict_after_drops"
+  # PR #1079 round 2, minor 2: the pre-drop verdict must be read BEFORE the drop rewrites the block.
+  lb="$(grep -n '^DERIVED_BEFORE_DROPS="\$(verdict_from_findings' "$A" | head -1 | cut -d: -f1)"
+  [ -n "$lb" ] && [ "$lb" -lt "$la" ] || fail "pr-review-agent.sh reads the pre-drop verdict after the drop"
+  echo "  ok: the agent reads the pre-drop verdict, drops, then derives, and passes both"
 fi
 echo "PASS: test-review-later-round-scope"

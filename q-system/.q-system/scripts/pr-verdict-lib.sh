@@ -997,6 +997,7 @@ last = blocks[-1]
 closed = [r for b in blocks[:-1] for r in b if not any(same(r, o) for o in last)]
 
 hunks = {}
+delta_files = set()
 if diff:
     path = None
     try:
@@ -1010,9 +1011,15 @@ if diff:
         print("  WARN: later-round scope: the delta diff is unreadable, so no row is dropped for scope", file=sys.stderr)
     else:
         for line in text.splitlines():
+            if line.startswith("--- ") and line[4:].split("\t")[0] != "/dev/null":
+                # Every file the delta names counts for a bare-file row, including one it
+                # deletes or only deletes from (PR #1079 review round 2, minor 3).
+                delta_files.add(norm_path(line[4:].split("\t")[0]))
             if line.startswith("+++ "):
                 t = line[4:].split("\t")[0]
                 path = None if t == "/dev/null" else norm_path(t)
+                if path:
+                    delta_files.add(path)
             elif line.startswith("@@") and path:
                 m = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", line)
                 if m:
@@ -1025,7 +1032,7 @@ def in_delta(loc):
         if a is None:
             # A bare file the delta changes counts (PR #1079 review, minor): the row
             # names no line, so it cannot be shown to sit outside the hunks.
-            if hunks.get(p):
+            if p in delta_files:
                 return True
             continue
         for s, e in hunks.get(p, []):
@@ -1077,6 +1084,83 @@ later_round_drop_apply() {
   } >> "$f"
   printf '%s\n' "$drops" | awk -F'\t' '{ print "    scope drop (" $2 "): " $1 }' >&2
   printf '%s\n' "$n"
+}
+
+# approval_carry_paths <repo> <base-ref> <approved-sha> <head-sha>
+# Prints `carry` when the push from an approved head stays inside the files that approval
+# covered, else `no: <reason>`. Pure git, no network (ASK-6785).
+#
+# WHY. Any push after an approval voided kipi/reviewer-approved, so a done PR stayed
+# unmergeable after one more commit (#1065, #1073, #1074 on 2026-12-09), and at the round cap
+# nothing could re-approve it. A push that only edits files the approved review already read
+# is carried; anything else gets a delta review as before.
+#
+# "The approved review's files" = the PR's files at the approved head: git diff of the merge
+# base with <base-ref> to <approved-sha>. A delta round's approval covers the whole PR at that
+# head too, because every earlier round read the rest. Refused, each with its reason:
+#   - <approved-sha> is not an ancestor of <head-sha> (rebase, force-push)
+#   - the range crosses a merge of the base branch (the merge base moved): main's files would
+#     ride in unread
+#   - the delta adds, copies or renames a file, or touches a file outside the approved set
+#   - the delta touches a protected path (approval_carry_protected_path), whatever the set
+#   - the delta is empty (the same-tree reuse in pr-review-agent.sh owns that case)
+approval_carry_paths() {
+  local repo="$1" base="$2" approved="$3" head="$4" mb_a mb_h approved_files delta st p
+  [ -n "$repo" ] && [ -n "$base" ] && [ -n "$approved" ] && [ -n "$head" ] || { echo "no: missing input"; return 0; }
+  git -C "$repo" merge-base --is-ancestor "$approved" "$head" 2>/dev/null || { echo "no: ${approved:0:12} is not an ancestor of ${head:0:12}"; return 0; }
+  mb_a="$(git -C "$repo" merge-base "$base" "$approved" 2>/dev/null)" || mb_a=""
+  mb_h="$(git -C "$repo" merge-base "$base" "$head" 2>/dev/null)" || mb_h=""
+  [ -n "$mb_a" ] && [ "$mb_a" = "$mb_h" ] || { echo "no: the range crosses a merge of the base branch (or its merge base is unknown)"; return 0; }
+  approved_files="$(git -C "$repo" diff --name-only "$mb_a" "$approved" 2>/dev/null)" || { echo "no: cannot list the approved files"; return 0; }
+  delta="$(git -C "$repo" diff --name-status --no-renames "$approved" "$head" 2>/dev/null)" || { echo "no: cannot read the delta"; return 0; }
+  [ -n "$delta" ] || { echo "no: empty delta"; return 0; }
+  while IFS=$'\t' read -r st p; do
+    [ -n "$st" ] || continue
+    case "$st" in M) : ;; A) echo "no: the push adds $p"; return 0 ;; *) echo "no: the push changes $p with status $st"; return 0 ;; esac
+    if approval_carry_protected_path "$p"; then echo "no: the push touches protected path $p"; return 0; fi
+    printf '%s\n' "$approved_files" | grep -qxF -- "$p" || { echo "no: the push touches $p, which the approved review did not cover"; return 0; }
+  done <<<"$delta"
+  echo "carry"
+}
+
+# approval_carry_protected_path <path>
+# True for a path an approval never carries over, whatever the review covered: CI
+# (.github/), agent config (.claude/), git hooks, and launchd plists. A change there alters
+# what runs, or what gates, without a reviewer reading it.
+approval_carry_protected_path() {
+  case "/$1" in
+    */.github/*|*/.claude/*|*/hooks/*|*/.githooks/*|*/.husky/*|*/lefthook.yml|*/lefthook-local.yml|*.plist) return 0 ;;
+  esac
+  return 1
+}
+
+# approval_carry_live <status-repo> <context> <approved-sha> <head-sha>
+# The GitHub half of the carry (ASK-6785): prints `carry` or `no: <reason>`. Any read that
+# fails is a `no`: an unknown state never carries an approval.
+#   - <context> on <approved-sha> is `success` LIVE on GitHub, not only in the local record
+#   - <head-sha> has no <context> status yet: a head a reviewer already judged is never
+#     overwritten, in either direction
+#   - no status or check run on <head-sha> is red (failure, error, cancelled, timed out).
+#     Every check counts, not only required ones: stricter is the safe side here.
+approval_carry_live() {
+  local repo="$1" ctx="$2" approved="$3" head="$4" a_state h_states h_runs
+  a_state="$(gh api "repos/$repo/commits/$approved/status" --jq ".statuses[] | select(.context==\"$ctx\") | .state" 2>/dev/null)" \
+    || { echo "no: cannot read the status of ${approved:0:12}"; return 0; }
+  [ "$(printf '%s\n' "$a_state" | head -1)" = "success" ] || { echo "no: $ctx on ${approved:0:12} is '${a_state:-absent}', not success"; return 0; }
+  h_states="$(gh api "repos/$repo/commits/$head/status" --jq '.statuses[] | .context + "\t" + .state' 2>/dev/null)" \
+    || { echo "no: cannot read the statuses of ${head:0:12}"; return 0; }
+  if printf '%s\n' "$h_states" | awk -F'\t' -v c="$ctx" '$1 == c { f = 1 } END { exit !f }'; then
+    echo "no: ${head:0:12} already has a $ctx status"; return 0
+  fi
+  if printf '%s\n' "$h_states" | awk -F'\t' '$2 == "failure" || $2 == "error" { f = 1 } END { exit !f }'; then
+    echo "no: a status on ${head:0:12} is red"; return 0
+  fi
+  h_runs="$(gh api "repos/$repo/commits/$head/check-runs" --jq '.check_runs[] | .name + "\t" + (.conclusion // "")' 2>/dev/null)" \
+    || { echo "no: cannot read the check runs of ${head:0:12}"; return 0; }
+  if printf '%s\n' "$h_runs" | awk -F'\t' '$2 ~ /^(failure|cancelled|timed_out|action_required|startup_failure)$/ { f = 1 } END { exit !f }'; then
+    echo "no: a check run on ${head:0:12} is red"; return 0
+  fi
+  echo "carry"
 }
 
 # verdict_after_drops <stated> <derived-after> <dropped-count> <derived-before>
