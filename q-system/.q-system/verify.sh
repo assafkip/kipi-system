@@ -42,6 +42,14 @@ if [ "$MODE" = "--changed" ]; then
 fi
 REPO="$(git rev-parse --show-toplevel)"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# NO COMMIT ON THE OLD SETUP (ASK-6893). A repo that fails new-setup-check.py
+# refuses here, before any check runs; the gate prints the FAILing pieces and
+# the founder's one-run bypass. Absent gate file (a fixture copy) = not checked.
+# The commit door only: --full and --changed also run in CI, where there is no
+# Claude install to check (PR #1098 review); the gate also skips CI itself.
+if [ "$MODE" = "--staged" ] && [ -f "$SCRIPT_DIR/scripts/new-setup-gate.sh" ]; then
+  bash "$SCRIPT_DIR/scripts/new-setup-gate.sh" verify "$REPO" || exit 2
+fi
 # Where pytest's ordering cache lives. Git's COMMON dir, never the working tree:
 # see the long note at the `-o cache_dir` call below. --path-format=absolute so a
 # `cd` inside the pytest subshell cannot re-root a relative `.git`; the fallback

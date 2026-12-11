@@ -126,6 +126,12 @@
       "ticket": "ASK-3967",
       "since": "2026-11-08",
       "expires": "2026-12-08"
+    },
+    "com.kipi.new-setup-check": {
+      "reason": "It must grade ~/projects/kipi-system, the copy sessions load. new-setup-check.py finds the skeleton from its own path, so a pinned run graded its own origin/main job tree and the kipi-system row always passed (PR #1098 round 3).",
+      "ticket": "ASK-6893",
+      "since": "2026-12-11",
+      "expires": "2027-01-10"
     }
   }
 }

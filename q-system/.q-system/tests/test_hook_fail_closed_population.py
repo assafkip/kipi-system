@@ -92,6 +92,10 @@ NOT_SECURITY = {
     # closed; no secret or destructive path opens, and the sweep and the nightly
     # linear-not-done-reopen job catch what slips through.
     "exec_ticket_gate.py",
+    # ASK-6893: a setup-policy refusal on Agent spawns. A crash lets one ticket spawn
+    # start in an old-setup repo; no secret or destructive path opens, and verify.sh,
+    # the reviewer and the worker pick each run the same gate again.
+    "new-setup-agent-hook.py",
     "design-engine-door.py", "enforced-claim-lint.py", "voice-lint.py",
     "voice-substance-lint.py", "voiceloop-band-lint.py", "memory-confidence-validator.py",
     "consumer-parity-check.py", "audhd-lint.py", "batch-uniformity-lint.py",

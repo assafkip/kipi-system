@@ -175,6 +175,16 @@
     ],
     "PreToolUse": [
       {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/new-setup-agent-hook.py\" && python3 -I \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/new-setup-agent-hook.py\"",
+            "timeout": 120
+          }
+        ]
+      },
+      {
         "matcher": "mcp__linear__save_issue",
         "hooks": [
           {

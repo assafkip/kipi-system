@@ -317,6 +317,10 @@ GH_R_PROMPT=""
 STATUS_REPO_PATH="{owner}/{repo}"
 [ -n "$REVIEW_SLUG" ] && STATUS_REPO_PATH="$REVIEW_SLUG"
 [ -n "$PR" ] || { echo "usage: pr-review-agent.sh <pr-number> [--issue ASK-nnn] [--post] [--engine claude|codex] [--full | --base <sha>]" >&2; exit 1; }
+# NO REVIEW ON THE OLD SETUP (ASK-6893). Gated on $REVIEW_REPO, the repo resolved
+# above, not $PWD: the dispatcher runs this from its own checkout (PR #1098 review).
+_NSG="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/new-setup-gate.sh"
+if [ -f "$_NSG" ]; then bash "$_NSG" reviewer "$REVIEW_REPO" || exit 2; fi
 
 # WHAT THE ENGINE CHANGES. Everything else below this block is shared, which is
 # the whole reason this is a flag and not a second script.
