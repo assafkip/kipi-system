@@ -303,7 +303,11 @@ def _usable(slot, state, at=None, facts=None):
         return False
     if _mark_current(slot, state.get("exhausted", {}).get(str(slot)), at, facts):
         return False
-    left = spend.credit_left(slot, at, facts)
+    # THE ESTIMATE, NOT credit_left (ASK-6870). credit_left reads $0 for a key the
+    # API refused; gating on that would stop a topped-up key from ever being
+    # re-tried, because only a run can learn the refusal is over. Refusals gate
+    # through the exhausted mark, which the daily re-probe clears.
+    left = spend.credit_estimate(slot, at, facts)
     # Above the founder's reserve, not above $0 (spend.reserve_usd, 2026-11-19).
     return left is not None and left > spend.reserve_usd()
 
@@ -316,8 +320,14 @@ def mark_exhausted(slot, at=None):
             or spend.budget_day(at)
         nxt = next_slot(slot, state, at, facts)
         if nxt is None:
+            # WHEN THE PAUSE BEGAN, not when it was last confirmed. Re-stamping on
+            # every daily re-refusal made a pause from 2026-12-06 read as starting
+            # 2026-12-11 07:16, so no "paused over 24h" check could ever fire
+            # (ASK-6870).
+            if not (state.get("paused") and state.get("paused_since")):
+                state["paused_since"] = (at or spend.now()).isoformat(
+                    timespec="seconds")
             state["paused"] = True
-            state["paused_since"] = (at or spend.now()).isoformat(timespec="seconds")
             state["active_slot"] = slot
             # THE PAUSE CONSUMES TODAY'S PROBE. Without this line usable_slot()
             # sees `paused` with a last_probe_day that is not today, treats the
@@ -428,6 +438,126 @@ def clear_pause(at=None):
 
 
 # --- the key ----------------------------------------------------------------
+def refusal_class(text, envelope=None):
+    """(http_status, matched pattern) for a refusal: the CLASS, never the body.
+
+    The body can echo request text, so it is not stored. The class is enough to
+    tell "credit balance is too low" from an auth error or a 402 (ASK-6870)."""
+    status = None
+    if isinstance(envelope, dict):
+        try:
+            status = int(envelope.get("api_error_status"))
+        except (TypeError, ValueError):
+            status = None
+    low = (text or "").lower()
+    pattern = next((p for p in exhausted_patterns() if p in low), None)
+    return status, pattern
+
+
+def record_refusal(slot, text, envelope=None):
+    """One `refused` event row per refusal, which spend.credit_left reads as $0.
+
+    Before this the ledger kept `api_error_status=400` and nothing else, and for
+    five days nobody could say whether the $40.77 estimate or the API was right
+    (ASK-6870). A direct call settled it: the API was."""
+    status, pattern = refusal_class(text, envelope)
+    return spend.event(
+        "refused", "key %d refused by the API (HTTP %s, %s)"
+        % (slot, status if status is not None else "?", pattern or "no pattern"),
+        slot=int(slot), http_status=status, pattern=pattern)
+
+
+#: Hours a pause may last before it files a line for Sana. One budget day plus
+#: slack: the first re-probe the next morning has had its chance.
+PAUSE_ALERT_HOURS = 24
+
+
+def alert_command():
+    """The alert path: slack-notify.sh (a Linear ticket for Sana, pages nobody).
+    KIPI_FLEET_ALERT_CMD overrides it; under KIPI_TEST with no override there is
+    NO command, so a test can never file a real ticket."""
+    # KIPI_NOTIFY is the fleet-wide stub every other notifier honors
+    # (pr-review-agent.sh:159), so a suite that already stubs it is covered here.
+    override = (os.environ.get("KIPI_FLEET_ALERT_CMD", "").strip()
+                or os.environ.get("KIPI_NOTIFY", "").strip())
+    if override:
+        return override
+    if in_test_mode():
+        return None
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "slack-notify.sh")
+
+
+def _reconciled_line(credit, floor):
+    bits = []
+    for slot in SLOTS:
+        left = credit["per_key_usd"].get(slot)
+        ref = (credit.get("per_key_refused") or {}).get(slot)
+        if left is None:
+            bits.append("key %d unknown" % slot)
+        elif ref:
+            bits.append("key %d $0.00 (refused by the API on %s, HTTP %s, %r; "
+                        "ledger estimate $%.2f)"
+                        % (slot, ref.get("day"), ref.get("http_status") or "?",
+                           ref.get("pattern") or "unmatched",
+                           credit["per_key_estimate_usd"].get(slot) or 0.0))
+        elif left <= floor:
+            # THE OTHER HALF OF THE 2026-12-11 PAUSE. Key 2 answered a direct call
+            # 200, yet the fleet never tried it: $11.21 sat under the $20 reserve.
+            # Printing it as a bare estimate hid that the founder's floor, not the
+            # API, was holding it (ASK-6870).
+            bits.append("key %d $%.2f (ledger estimate, under the $%.2f reserve, "
+                        "so not used)" % (slot, left, floor))
+        else:
+            bits.append("key %d $%.2f (ledger estimate)" % (slot, left))
+    return "; ".join(bits)
+
+
+def alert_long_pause(at=None):
+    """File ONE line when the fleet has been paused longer than PAUSE_ALERT_HOURS.
+
+    THE ALERT THAT EXISTED SAID "Do: nothing" (ASK-6695), so the 2026-12-06
+    pause sat five days with no consumer: alert triage 0 decisions on 6 nights,
+    the worker idle. This line names the reconciled balance per key and the one
+    decision left, which is money and so the founder's: a credit top-up. Deduped
+    on the events ledger per pause (a `pause-alert` row after paused_since), so
+    the dispatcher's 15-minute probe cannot repeat it.
+    """
+    state = read_state()
+    since = state.get("paused_since")
+    if not (state.get("paused") and since):
+        return None
+    at = at or spend.now()
+    try:
+        began = at.__class__.fromisoformat(since)
+    except (TypeError, ValueError):
+        return None
+    if (at - began).total_seconds() < PAUSE_ALERT_HOURS * 3600:
+        return None
+    if any(r.get("kind") == "pause-alert" and str(r.get("ts", "")) >= since
+           for r in spend._read_rows(spend.events_path())):
+        return None
+    credit = spend.credit(at)
+    floor = spend.reserve_usd()
+    msg = ("fleet API paused since %s (%dh): %s. Reserve floor $%.2f per key. "
+           "Nothing in code can lift it: the one decision left is a credit "
+           "top-up in the Anthropic Console (Plans & Billing) for a refused key, "
+           "which is money and the founder's. ASK-6870."
+           % (since, (at - began).total_seconds() // 3600,
+              _reconciled_line(credit, floor), floor))
+    # The row FIRST: a crash between send and record must not re-send every
+    # 15 minutes. A lost line is cheaper than a flood (slack-notify.sh header).
+    spend.event("pause-alert", msg, at=at)
+    cmd = alert_command()
+    if cmd:
+        try:
+            subprocess.run([cmd, msg], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=60, check=False)
+        except (OSError, subprocess.SubprocessError) as exc:
+            sys.stderr.write("fleet_api_key: pause alert not filed (%s)\n" % exc)
+    return msg
+
+
 def read_key(slot):
     """The key for `slot`, or None. Never logged, never printed, never returned
     to a caller outside this process."""
@@ -801,7 +931,10 @@ def cmd_exec(argv, actor=None, ticket=None, focus_gate=None):
     # credit_left, and counting it let a spent fleet through this check to
     # refuse later with a "paused" message that named the wrong cause.
     floor = spend.reserve_usd()
-    if all((spend.credit_left(s, None, facts) or 0.0) <= floor
+    # The ESTIMATE here too (ASK-6870): a refused key reads $0 in credit_left,
+    # and gating on that turns a one-day refusal into a permanent stop with no
+    # re-probe, even after the founder tops up.
+    if all((spend.credit_estimate(s, None, facts) or 0.0) <= floor
            for s in spend.billable_slots(facts)):
         sys.stderr.write("fleet_api_key: every known key's cycle credit is spent; "
                          "no run. Nothing here buys credit.\n")
@@ -814,6 +947,7 @@ def cmd_exec(argv, actor=None, ticket=None, focus_gate=None):
     if slot is None:
         sys.stderr.write("fleet_api_key: paused (both credits read as exhausted); "
                          "the next budget day re-probes\n")
+        alert_long_pause()
         return EXIT_NO_KEY
 
     rc, text, _cost, raw, env1 = _run_once(slot, argv, actor)
@@ -831,19 +965,23 @@ def cmd_exec(argv, actor=None, ticket=None, focus_gate=None):
     # alone let an `is_error: true` envelope with exit 0 skip the detector
     # entirely (PR #717 round 1, finding 3).
     if (rc != 0 or declared_error(env1)) and reads_as_exhausted(raw, env1):
+        record_refusal(slot, raw, env1)
         nxt = mark_exhausted(slot)
         if nxt is None:
             sys.stderr.write("fleet_api_key: both credits read as exhausted; "
                              "dispatch pauses until the next budget day\n")
+            alert_long_pause()
             return EXIT_NO_KEY
         rc2, text2, _c2, raw2, env2 = _run_once(nxt, argv, actor)
         if rc2 is None:
             sys.stderr.write("fleet_api_key: no key for slot %d\n" % nxt)
             return EXIT_NO_KEY
         if (rc2 != 0 or declared_error(env2)) and reads_as_exhausted(raw2, env2):
+            record_refusal(nxt, raw2, env2)
             mark_exhausted(nxt)
             sys.stderr.write("fleet_api_key: both credits read as exhausted; "
                              "dispatch pauses until the next budget day\n")
+            alert_long_pause()
             return EXIT_NO_KEY
         # A PAUSE IS LIFTED BY A TURN THAT WORKED, not by one that merely exited
         # 0 while reporting its own failure.
@@ -946,6 +1084,7 @@ def _main(argv):
         slot = usable_slot()
         if slot is None:
             print("paused")
+            alert_long_pause()
             return EXIT_NO_KEY
         print("key %d" % slot)
         return 0
