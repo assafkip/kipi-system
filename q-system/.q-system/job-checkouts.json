@@ -27,6 +27,7 @@
     "com.kipi.linear-dor",
     "com.kipi.linear-not-done-reopen",
     "com.kipi.linear-route-decide",
+    "com.kipi.new-setup-check",
     "com.kipi.owner-assaf-route",
     "com.kipi.pr-owner",
     "com.kipi.review-outcome-watch",
