@@ -63,11 +63,18 @@ usage() {
 case "${1:-help}" in
   update)
     shift || true
-    if [ "${1:-}" = "--dry" ]; then
-      bash "$KIPI_HOME/kipi-update.sh" --dry-run
-    else
-      bash "$KIPI_HOME/kipi-update.sh"
-    fi
+    # ASK-6894: this used to honour only a FIRST arg of exactly --dry and drop
+    # everything else, so `kipi update --dry-run` (the spelling the destructive-op
+    # hook exempts) ran a real, unapproved fleet sync on 2026-12-11. Every arg now
+    # reaches kipi-update.sh, which refuses any flag it does not know.
+    args=()
+    for a in "$@"; do
+      case "$a" in
+        --dry|--dry-run) args+=(--dry-run) ;;
+        *) args+=("$a") ;;
+      esac
+    done
+    bash "$KIPI_HOME/kipi-update.sh" ${args[@]+"${args[@]}"}
     ;;
   rollback)
     shift || true

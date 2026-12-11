@@ -969,10 +969,16 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
   # an agent has into ~/.claude is apply-claude-changes.sh, which is
   # additive-only and cannot change an existing predicate. That limitation is
   # reported alongside this fix, not worked around.
+  # ASK-6894: an exact --dry or --dry-run TOKEN, never a `--dry` substring. The
+  # substring exempted `--dryrun`, `x--dry` and any value that merely contained it,
+  # and `kipi update --dry-run` ran a real fleet sync on 2026-12-11 because the
+  # kipi CLI then honoured only --dry. Every program FLEET_DENY names now honours
+  # both spellings or refuses the arg, so an exempted token is a preview.
+  has_dry_token() {
+    echo "$1" | grep -Eq '(^|[[:space:]])--dry(-run)?([[:space:]]|$)'
+  }
   fleet_stage_is_preview() {
-    case "$1" in
-      *--dry*) return 0 ;;
-    esac
+    has_dry_token "$1" && return 0
     # rsync's short dry-run flag, in any cluster (-n, -ain, -avn). Gated on the
     # stage naming rsync, because `-n` means something else to nearly every
     # other program: `rsync -a --delete a/ b/ | head -n 20` is an APPLY, and its
@@ -1011,12 +1017,10 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
     exit 0
   fi
 
-  # A preview is how you EARN the run, so it is never blocked. Checked as a plain
-  # substring rather than folded into each regex: `--dry` and `--dry-run` are the
-  # only two spellings kipi-update.sh accepts, and an exemption that is easy to
-  # read is worth more here than one that is clever.
-  case "$COMMAND" in
-    *--dry*) : ;;
+  # A preview is how you EARN the run, so it is never blocked. Same exact-token
+  # test as the stage split above (ASK-6894: a `--dry` substring is not a flag).
+  case "$(has_dry_token "$COMMAND" && echo dry)" in
+    dry) : ;;
     *)
       for pat in "${FLEET_DENY[@]}"; do
         if echo "$COMMAND" | grep -Eq "$pat"; then

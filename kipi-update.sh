@@ -92,7 +92,9 @@ while [ $# -gt 0 ]; do
     --skip-reach-preflight) SKIP_REACH_PREFLIGHT=1; shift ;;
     --only)
       ONLY="${2:-}"
-      if [ -z "$ONLY" ]; then
+      # A dash value is a flag eaten as a name (ASK-6894): `--only --dry-run` made
+      # the hook see a preview while this ran a real sync.
+      if [ -z "$ONLY" ] || [ "${ONLY#-}" != "$ONLY" ]; then
         echo "ERROR: --only needs an instance name" >&2
         exit 1
       fi
