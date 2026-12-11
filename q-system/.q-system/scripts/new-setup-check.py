@@ -66,12 +66,20 @@ def _ver(s: str) -> tuple:
         return ()
 
 
+def declared_skeleton(skel: Path) -> Path:
+    """The registry's declared skeleton, not this copy's tree: a job or worktree copy
+    graded itself, so its rows always passed (PR #1098 round 3, #1099 review)."""
+    try:
+        s = json.loads((skel / "instance-registry.json").read_text()).get("skeleton")
+    except (OSError, ValueError, AttributeError):
+        return skel
+    p = s.get("path") if isinstance(s, dict) else None
+    return Path(p) if p else skel
+
+
 def registry_repos(skel: Path) -> list[tuple[str, Path]]:
     d = json.loads((skel / "instance-registry.json").read_text())
-    # The registry's declared skeleton, not this copy's tree: a job or worktree copy
-    # graded itself and that row always passed (PR #1098 round 3, #1099 review).
-    declared = (d.get("skeleton") or {}).get("path") if isinstance(d.get("skeleton"), dict) else None
-    out = [("kipi-system", Path(declared) if declared else skel)]
+    out = [("kipi-system", declared_skeleton(skel))]
     for row in d.get("instances") or []:
         if isinstance(row, dict) and row.get("path"):
             out.append((row.get("name") or Path(row["path"]).name, Path(row["path"])))
@@ -130,7 +138,7 @@ def repo_pieces(repo: Path, home: Path) -> dict[str, tuple[bool, str]]:
     if not repo.is_dir():
         return {"exists": (False, f"{repo} is not a directory")}
     # A repo with no reviewer copy (chief) is reviewed by the skeleton's.
-    rev = repo / REVIEWER_FILE if (repo / REVIEWER_FILE).is_file() else SKEL / REVIEWER_FILE
+    rev = repo / REVIEWER_FILE if (repo / REVIEWER_FILE).is_file() else declared_skeleton(SKEL) / REVIEWER_FILE
     sel = repo / SELECTOR_FILE if (repo / SELECTOR_FILE).is_file() else repo / CHIEF_SELECTOR_FILE
     gate = GATE_MARKER in _read(home / ".claude/settings.json") or GATE_MARKER in _read(repo / ".claude/settings.json")
     return {

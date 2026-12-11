@@ -252,6 +252,21 @@ def test_the_kipi_system_row_is_the_registrys_declared_skeleton(tmp_path):
     assert r.returncode == 1 and f"FAIL kipi-system ({skel})" in r.stdout, r.stdout
 
 
+def test_a_repo_without_a_reviewer_is_graded_on_the_declared_skeletons(tmp_path):
+    # PR #1099 round 2: chief has no reviewer copy; its fallback graded the running copy.
+    home, skel, inst = _fleet(tmp_path, new=True)
+    (inst / NS["reviewer"][0]).unlink()                      # chief-shaped: no reviewer
+    _w(skel / NS["reviewer"][0], "# old\n")                  # declared skeleton is old
+    other = tmp_path / "copy"
+    for rel, marker in NS.values():
+        _w(other / rel, marker)                              # the running copy is new
+    reg = json.loads((skel / "instance-registry.json").read_text())
+    reg["skeleton"] = {"path": str(skel)}
+    _w(other / "instance-registry.json", json.dumps(reg))
+    r = _run(home, other, "--repo", str(inst))
+    assert r.returncode == 1 and str(skel / NS["reviewer"][0]) in r.stdout, r.stdout
+
+
 def test_the_gate_names_a_check_that_could_not_run(tmp_path):
     # PR #1099 review: exit 2 (no registry) was reported as "not on the new setup",
     # with a one-run bypass that could not apply.
