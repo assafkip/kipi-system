@@ -421,6 +421,34 @@ sync_skel_to_main() {
     || echo "$(TS) fast-forward of skeleton main refused (see above)" >> "$LOG"
 }
 
+# SKIP A FAN-OUT THAT WOULD CHANGE NOTHING (ASK-6862). Measured 2026-12-11: a
+# rerun at 08:24 PT, after the 08:00 run synced all 14 instances to one SHA,
+# printed "OK (already up to date)" for each and still took about 60 minutes.
+# fleet_sweep_current.py reads the updater's own sweep ledger (no new tracker)
+# and exits 0 only when the newest full real sweep shipped origin/main's SHA with
+# no failure, skip or red gate, inside 20h. Anything unknown runs the fan-out.
+# A stubbed KIPI_PROPAGATE_CMD with no KIPI_FLEET_SWEEP_HISTORY never reads the
+# live ledger: those suites keep the old always-fan-out behaviour.
+fleet_already_current() {
+  local hist="${KIPI_FLEET_SWEEP_HISTORY:-}"
+  if [ -z "$hist" ]; then
+    if [ -n "${KIPI_PROPAGATE_CMD:-}" ] || [ -n "${PYTEST_CURRENT_TEST:-}" ]; then return 1; fi
+    # Same fixture rule as the ledger's writer (kipi-update.sh record_sweep_history):
+    # a skeleton in a temp dir is a test copy and never reads the live ledger.
+    case "$SKEL/" in /tmp/*|/private/tmp/*|/var/folders/*|/private/var/folders/*) return 1 ;; esac
+    case "$SKEL/" in "${TMPDIR:-/nonexistent-tmpdir}"*) return 1 ;; esac
+    hist="$HOME/.config/kipi/fleet-sweep-history.jsonl"
+  fi
+  local why rc
+  why="$(python3 "$SKEL/q-system/.q-system/scripts/fleet_sweep_current.py" \
+    --repo "${KIPI_FANOUT_REPO:-$SKEL}" --history "$hist" \
+    --max-age-hours "${KIPI_FANOUT_SKIP_MAX_AGE_HOURS:-20}" 2>>"$LOG")"; rc=$?
+  # One line either way, so a rerun's log says why it did or did not fan out.
+  if [ "$rc" -eq 0 ]; then echo "$(TS) fan-out skipped: $why" >> "$LOG"; return 0; fi
+  echo "$(TS) fan-out runs: ${why:-fleet_sweep_current.py rc=$rc, no reason printed}" >> "$LOG"
+  return 1
+}
+
 # --- streak bookkeeping: lessons_streak.py is the ONLY writer of the streak file
 # and the escalations ledger (atomic replace under one lock; Codex finding-9).
 STREAK_PY="$SKEL/q-system/.q-system/scripts/lessons_streak.py"
@@ -434,7 +462,8 @@ if [ "${PERSIST:-}" = "FAILED" ] && [ "$PUBLISH_MODE" != pr ]; then
   PROP="no propagation (lessons commit did not land)"
 elif [ "$PUB" -gt 0 ] || [ "$PUBLISH_MODE" = pr ]; then  # PR mode fans out main every run (ASK-2736)
   [ "$PUBLISH_MODE" = pr ] && sync_skel_to_main
-  if [ -n "${KIPI_PROPAGATE_CMD:-}" ]; then
+  if fleet_already_current; then PROP="fleet already current"
+  elif [ -n "${KIPI_PROPAGATE_CMD:-}" ]; then
     if bash -c "$KIPI_PROPAGATE_CMD" >> "$LOG" 2>&1; then PROP="propagated to fleet"; else PROP="propagate FAILED"; fi
   else
     if ( cd "$SKEL" && bash kipi-update.sh >> "$LOG" 2>&1 ); then PROP="propagated to fleet"; else PROP="propagate FAILED"; fi
@@ -467,7 +496,8 @@ if [ "$PROP" = "propagate FAILED" ]; then
       fi
       ;;
   esac
-elif [ "$PROP" = "propagated to fleet" ]; then
+# A skipped fan-out is a success: the ledger row it trusted is a green full sweep.
+elif [ "$PROP" = "propagated to fleet" ] || [ "$PROP" = "fleet already current" ]; then
   IFS=$'\t' read -r _NEW PREV_STREAK <<< "$(streak bump --outcome ok 2>>"$LOG")"
   case "$PREV_STREAK" in
     ''|*[!0-9]*) echo "$(TS) STREAK BUMP FAILED on the ok path (output: '${_NEW:-}'); the streak file needs a look" >> "$LOG" ;;
@@ -499,8 +529,8 @@ esac
 [ -n "$LESSONS_FAIL" ] && MSG="$MSG · lessons FAILED: $LESSONS_FAIL"
 # Silent when nothing new and the weekly update went out: the header contract.
 # A held run is never silent: nothing was distilled and someone has to act.
-if [ "${QUIET:-0}" = 1 ] && [ "$PROP" = "propagated to fleet" ] && [ -z "${HOLD:-}" ]; then
-  echo "$(TS) quiet week: fleet updated from main, nothing new, not slacked" >> "$LOG"
+if [ "${QUIET:-0}" = 1 ] && { [ "$PROP" = "propagated to fleet" ] || [ "$PROP" = "fleet already current" ]; } && [ -z "${HOLD:-}" ]; then
+  echo "$(TS) quiet week: ${PROP_TXT}, nothing new, not slacked" >> "$LOG"
 else
   notify "$MSG"
   echo "$(TS) slacked: $MSG" >> "$LOG"
