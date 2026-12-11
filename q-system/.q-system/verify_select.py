@@ -45,6 +45,20 @@ Known limit, stated so nobody reads more into a green: ownership is by NAME, one
 hop. A test that reaches a staged module only through another module is not
 selected. --changed at pre-push, and the full suite nightly, are what catch that.
 
+DECLARED READERS, the one declared second hop (ASK-6876, 2026-12-11). A suite may
+list `<suite>/.verify-readers`, one line per data path: `<glob> <module> [...]`,
+paths relative to the suite, `#` comments. A changed path matching the glob also
+selects every test that IMPORTS one of those modules (the staged door's import
+test, at both doors). Why declared and not automatic: on consulting,
+voice/exemplars.jsonl is named by 33 modules, and following all of them selected
+345 test files instead of 64, which is the slow commit door this file exists to
+stop. Why at all: PR #857 changed exemplars.jsonl, its selection of 150 files
+missed test_email_voice_loop.py (it reaches the corpus through
+email_voice_loop.email_rows() and pins the eligible-email count), and the break
+would have shown first in the nightly full run. A listed module that does not
+exist selects the full suite: a stale map costs time, never coverage. fnmatch
+globs, so `*` also crosses `/`.
+
 Protocol (read by verify.sh):
   stdin   the staged paths, repo-relative, one per line (deletions included:
           a deleted module still selects the tests that name it)
@@ -58,6 +72,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import fnmatch
 import os
 import re
 import subprocess
@@ -65,6 +80,7 @@ import sys
 
 CONFIG_NAMES = {"conftest.py", "pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini"}
 FALLBACK_FILE = ".verify-fallback"
+READERS_FILE = ".verify-readers"
 
 
 def is_test_file(path: str) -> bool:
@@ -176,6 +192,29 @@ def read_fallback(target: str, suite: str, tests: list[str]) -> list[str] | None
     return present or None
 
 
+def read_readers(target: str, suite: str) -> list[tuple[str, list[str]]]:
+    """The suite's declared data readers: [(glob, [module, ...])]. Empty if none."""
+    path = os.path.join(target, suite, READERS_FILE)
+    if not os.path.isfile(path):
+        return []
+    out = []
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            fields = line.split("#", 1)[0].split()
+            if len(fields) >= 2:
+                out.append((fields[0], fields[1:]))
+    return out
+
+
+def declared_readers_for(rel: str, readers: list[tuple[str, list[str]]]) -> list[str]:
+    """Every reader module declared for a changed path, in file order, no repeats."""
+    mods: list[str] = []
+    for glob, listed in readers:
+        if fnmatch.fnmatch(rel, glob):
+            mods += [m for m in listed if m not in mods]
+    return mods
+
+
 def select(target: str, suite: str, staged: list[str], door: str = "changed") -> tuple[str, list[str], list[str]]:
     prefix = suite.rstrip("/") + "/"
     in_suite = [p[len(prefix):] for p in staged if p.startswith(prefix)]
@@ -202,6 +241,7 @@ def select(target: str, suite: str, staged: list[str], door: str = "changed") ->
 
     chosen: set[str] = set()
     unowned: list[str] = []
+    readers = read_readers(target, suite)
     for rel in in_suite:
         if is_test_file(rel):
             if rel in test_set:
@@ -219,6 +259,13 @@ def select(target: str, suite: str, staged: list[str], door: str = "changed") ->
             owners = [t for t in tests if t != rel and imports_or_names(rel, t, text_of(t), suite)]
         else:
             owners = [t for t in tests if t != rel and pat.search(text_of(t))]
+        for mod in declared_readers_for(rel, readers):
+            if not os.path.isfile(os.path.join(target, suite, mod)):
+                why.append(f"{rel}: declared reader {mod} is missing -> full suite")
+                return "full", [], why
+            via = [t for t in tests if imports_or_names(mod, t, text_of(t), suite)]
+            owners += [t for t in via if t not in owners]
+            why.append(f"{rel}: declared reader {mod} -> {len(via)} test file(s)")
         if owners:
             chosen.update(owners)
             how = "imported or named" if narrow else "named"
