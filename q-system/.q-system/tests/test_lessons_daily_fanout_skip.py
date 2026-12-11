@@ -139,6 +139,12 @@ def test_fanout_runs_when_skeleton_head_is_behind_origin(tmp_path, skel):
     _git("push", "-q", "origin", "HEAD:main", cwd=other)
     _, ran, log = _run(tmp_path, skel, _write_history(tmp_path, [_row(old)]))
     assert ran, "origin/main moved past the synced SHA\n" + log
+    # The ledger names origin's new SHA, but this checkout never fast-forwarded:
+    # the updater would refuse, and that refusal is the alert, so it must run.
+    new = _git("rev-parse", "HEAD", cwd=other)
+    _, ran, log = _run(tmp_path, skel, _write_history(tmp_path, [_row(new)]))
+    assert ran, "skeleton HEAD is not origin/main\n" + log
+    assert "is not origin/main" in log
 
 
 def test_fanout_runs_with_no_ledger_or_no_origin(tmp_path, skel):

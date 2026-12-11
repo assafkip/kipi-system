@@ -73,6 +73,9 @@ assert row["mode"] == "real", row
 assert row["failed"] == 1 and row["updated"] == 0, row
 assert row["failed_names"] == ["testinst"], row
 assert row["only"] == "" and len(row["skeleton_sha"]) == 40, row
+# ASK-6862: lessons-daily trusts a row only when gate_failed is present and
+# empty, because a red capability gate exits 1 with failed=0.
+assert isinstance(row["gate_failed"], list), row
 PY
 echo "PASS: a real sweep appends one row naming the failed instance"
 
