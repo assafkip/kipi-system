@@ -74,6 +74,18 @@ def test_without_the_map_the_reader_test_is_missed(tmp_path):
     assert "pipeline/tests/test_email_voice_loop.py" not in chosen
 
 
+def test_readers_never_replace_the_fallback_for_an_unowned_path(tmp_path):
+    # PR #1094 review round 1: a mapped path that no test names must still reach
+    # the fallback (here the full suite), not shrink to the readers' importers.
+    root = _repo(tmp_path, DECL)
+    p = tmp_path / SUITE / "voice" / "drafts.jsonl"
+    p.write_text("{}\n")
+    subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+    for door in ("staged", "changed"):
+        mode, chosen, why = vs.select(str(root), SUITE, [f"{SUITE}/voice/drafts.jsonl"], door=door)
+        assert mode == "full", (door, why)
+
+
 def test_a_stale_reader_runs_the_full_suite(tmp_path):
     root = _repo(tmp_path, "voice/*.jsonl pipeline/gone.py\n")
     mode, chosen, why = _select(root, "staged")

@@ -250,6 +250,7 @@ def select(target: str, suite: str, staged: list[str], door: str = "changed") ->
     chosen: set[str] = set()
     unowned: list[str] = []
     readers = read_readers(target, suite)
+    reader_tests: dict[str, list[str]] = {}  # per module, not per path (review minor)
     for rel in in_suite:
         if is_test_file(rel):
             if rel in test_set:
@@ -267,13 +268,17 @@ def select(target: str, suite: str, staged: list[str], door: str = "changed") ->
             owners = [t for t in tests if t != rel and imports_or_names(rel, t, text_of(t), suite)]
         else:
             owners = [t for t in tests if t != rel and pat.search(text_of(t))]
+        # Readers are ADDED, never a substitute for ownership: a path no test
+        # names still goes to the fallback below. Review round 1 of PR #1094
+        # caught them in `owners`, which turned a full-suite path into one file.
         for mod in declared_readers_for(rel, readers):
             if not os.path.isfile(os.path.join(target, suite, mod)):
                 why.append(f"{rel}: declared reader {mod} is missing -> full suite")
                 return "full", [], why
-            via = [t for t in tests if imports_or_names(mod, t, text_of(t), suite)]
-            owners += [t for t in via if t not in owners]
-            why.append(f"{rel}: declared reader {mod} -> {len(via)} test file(s)")
+            if mod not in reader_tests:
+                reader_tests[mod] = [t for t in tests if imports_or_names(mod, t, text_of(t), suite)]
+            chosen.update(reader_tests[mod])
+            why.append(f"{rel}: declared reader {mod} -> {len(reader_tests[mod])} test file(s)")
         if owners:
             chosen.update(owners)
             how = "imported or named" if narrow else "named"
