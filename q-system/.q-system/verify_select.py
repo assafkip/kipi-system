@@ -225,6 +225,14 @@ def select(target: str, suite: str, staged: list[str], door: str = "changed") ->
     for rel in in_suite:
         if os.path.basename(rel) in CONFIG_NAMES:
             return "full", [], [f"{rel}: pytest config changes every test -> full suite"]
+    # A config ABOVE the suite is inherited by it: kipi-system's repo-root
+    # pytest.ini governs plugins/prd-os. Checked only on in_suite before, so a
+    # root config plus one module ran that module's owners (sp-ae9c1e74, PR #371).
+    for p in staged:
+        parent = os.path.dirname(p)
+        if (os.path.basename(p) in CONFIG_NAMES and not p.startswith(prefix)
+                and (parent == "" or prefix.startswith(parent.rstrip("/") + "/"))):
+            return "full", [], [f"{p}: pytest config above the suite -> full suite"]
 
     tests = tracked_tests(target, suite)
     test_set = set(tests)

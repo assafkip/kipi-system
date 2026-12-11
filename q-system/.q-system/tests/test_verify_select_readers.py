@@ -88,6 +88,16 @@ def test_a_path_the_glob_does_not_match_is_unaffected(tmp_path):
     assert chosen == ["pipeline/tests/test_unrelated.py"], why
 
 
+def test_a_config_above_the_suite_runs_it_in_full(tmp_path):
+    # sp-ae9c1e74: the suite inherits a repo-root pytest.ini.
+    root = _repo(tmp_path, DECL)
+    staged = ["pytest.ini", f"{SUITE}/pipeline/unrelated.py"]
+    assert vs.select(str(root), SUITE, staged, door="staged")[0] == "full"
+    # A config in a sibling tree does not govern this suite.
+    sibling = ["other/pytest.ini", f"{SUITE}/pipeline/unrelated.py"]
+    assert vs.select(str(root), SUITE, sibling, door="staged")[0] == "select"
+
+
 def test_reader_file_parsing_skips_comments_and_bad_lines(tmp_path):
     (tmp_path / SUITE).mkdir()
     (tmp_path / SUITE / ".verify-readers").write_text(
