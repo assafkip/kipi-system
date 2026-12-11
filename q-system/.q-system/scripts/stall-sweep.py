@@ -648,6 +648,9 @@ def gap_issue_payload(reason: str, g: dict, team_id: str, label_ids: list, proje
             f"Definition of Ready, then the fleet worker (com.kipi.dispatch) can pick it.")
     payload = {"title": f"Stall sweep: {len(g['items'])} item(s) idle 24h with no consumer ({reason})"[:250],
                "description": body, "teamId": team_id, "labelIds": label_ids}
+    payload["description"] = _exec_ticket_gate().ensure(
+        payload["title"], payload["description"], defect=True,
+        check_hint="stall-sweep.py runs hourly and stops listing this class of item.")
     if project_id:
         payload["projectId"] = project_id
     return payload
@@ -948,8 +951,12 @@ def gap_ticket(sync, team_id: str, reason: str, g: dict, budget: dict, ids: dict
         ids["project"] = ((proj.get("nodes") or [{}])[0] or {}).get("id")
     if len(ids["labels"]) != 2:
         return "", f"not filed: team lacks {OWNER_LABEL} or {TRIAGE_LABEL}"
-    res = sync.graphql(sync.ISSUE_CREATE, {"input": gap_issue_payload(
-        reason, g, team_id, ids["labels"], ids["project"])}) or {}
+    try:
+        payload = gap_issue_payload(reason, g, team_id, ids["labels"], ids["project"])
+    except ValueError as exc:  # PlanTicketRefused: this function's own not-filed answer
+        # PR #1093 round 1: uncaught, a refusal escaped the sweep's not-filed path.
+        return "", f"not filed: {str(exc)[:200]}"
+    res = sync.graphql(sync.ISSUE_CREATE, {"input": payload}) or {}
     node = (res.get("issueCreate") or {}).get("issue") or {}
     if not node.get("identifier"):
         return "", "not filed: issueCreate returned no issue"
@@ -1386,6 +1393,21 @@ def main(argv: list) -> int:
     if not args.apply and any(not g["builder"] for g in p["gaps"].values()):
         return EXIT_RED
     return EXIT_OK
+
+
+
+def _exec_ticket_gate():
+    """exec_ticket_gate.py beside this file: the one owner of RULE-2026-12-11-EXECTICKET
+    (ASK-6861). Every Linear create path runs it; test_exec_ticket_gate.py fails CI
+    on a create path that does not."""
+    import importlib.util as _ilu
+    import os as _os
+    spec = _ilu.spec_from_file_location(
+        "exec_ticket_gate", _os.path.join(_os.path.dirname(_os.path.abspath(__file__)),
+                                          "exec_ticket_gate.py"))
+    mod = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 if __name__ == "__main__":

@@ -547,6 +547,15 @@ def create_issue(ls, args, root: Path, body: str, adopt=None):
             "set KIPI_LINEAR_PROJECT.\n")
         return 2
 
+    # A promoted row is worker-ready work, so the code path is demanded strictly
+    # (ASK-6861). The check is the DoR's acceptance criteria, which validate_dor
+    # has already refused to go without, so it is passed as the caller's check.
+    try:
+        body = _exec_ticket_gate().ensure(
+            args.title, body, check_hint="the acceptance criteria in the Definition of Ready pass.")
+    except ValueError as exc:
+        sys.stderr.write(f"{exc}\n")
+        return 2
     if adopt:
         res = ls.graphql(ISSUE_ADOPT, {"id": adopt, "input": {
             "title": args.title, "description": body, "priority": args.priority,
@@ -569,6 +578,21 @@ def create_issue(ls, args, root: Path, body: str, adopt=None):
         sys.stderr.write(f"Linear create failed: {json.dumps(res)[:300]}\n")
         return 1
     return ident
+
+
+
+def _exec_ticket_gate():
+    """exec_ticket_gate.py beside this file: the one owner of RULE-2026-12-11-EXECTICKET
+    (ASK-6861). Every Linear create path runs it; test_exec_ticket_gate.py fails CI
+    on a create path that does not."""
+    import importlib.util as _ilu
+    import os as _os
+    spec = _ilu.spec_from_file_location(
+        "exec_ticket_gate", _os.path.join(_os.path.dirname(_os.path.abspath(__file__)),
+                                          "exec_ticket_gate.py"))
+    mod = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 if __name__ == "__main__":

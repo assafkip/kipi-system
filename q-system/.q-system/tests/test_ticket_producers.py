@@ -256,6 +256,8 @@ class Gate(unittest.TestCase):
         scripts.mkdir(parents=True, exist_ok=True)
         (scripts / "ticket_producers.py").write_text(src.replace(anchor, "    return None\n" + anchor))
         shutil.copy(SYNC, scripts / "linear-sync.py")
+        # linear-sync.py loads the exec-ticket check from beside itself (ASK-6861).
+        shutil.copy(SYNC.parent / "exec_ticket_gate.py", scripts / "exec_ticket_gate.py")
         r = self.run_create(plan_for(self.tmp, "mutant", "made-up-producer"), "--apply",
                             sync=scripts / "linear-sync.py")
         self.assertEqual(r.returncode, 0, f"the mutant should let the bad create through: {r.stderr}")

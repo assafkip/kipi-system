@@ -1502,6 +1502,29 @@ def _spillover_linear_filer(cfg: Config):
         return None
 
 
+def _spillover_plan_refusal(cfg: Config, desc: str) -> str:
+    """'' to allow; else the refusal text (ASK-6861).
+
+    Loaded from the repo's q-system/.q-system/scripts/exec_ticket_gate.py, the
+    same place _spillover_linear_filer finds its filer. prd-os also ships into
+    repos with no q-system tree; there no row is ever filed to Linear by this
+    runner, so there is nothing for the rule to guard and it allows.
+    """
+    path = Path(cfg.repo_root) / "q-system" / ".q-system" / "scripts" / "exec_ticket_gate.py"
+    if not path.is_file():
+        return ""
+    spec = importlib.util.spec_from_file_location("exec_ticket_gate", path)
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    first = (desc or "").strip().splitlines()[0] if (desc or "").strip() else ""
+    try:
+        gate.ensure(first, desc, check_hint="a regression test for this finding passes",
+                    defect=True)
+    except gate.PlanTicketRefused as exc:
+        return str(exc)
+    return ""
+
+
 def _spillover_record_link(cfg: Config, sid: str, link: dict) -> bool:
     """Append the row's Linear link through the ledger's one write path.
 
@@ -2495,6 +2518,14 @@ def cmd_spillover(cfg: Config, args) -> int:
             return 2
         if raw_bypass is None and not spillover_actionable_signals(args.desc):
             sys.stderr.write(SPILLOVER_INFLOW_REFUSAL)
+            return 2
+        # RULE-2026-12-11-EXECTICKET (ASK-6861): a spillover row becomes a Linear
+        # ticket, so a plan-shaped finding is refused here, before the ledger is
+        # touched, by the same rule the save_issue hook runs. A defect finding
+        # stays valid: only the plan shape refuses (defect=True).
+        plan_refusal = _spillover_plan_refusal(cfg, args.desc)
+        if plan_refusal:
+            sys.stderr.write(plan_refusal + "\n")
             return 2
         sid = args.id or f"sp-{_hashlib.sha256((args.source + args.desc).encode()).hexdigest()[:8]}"
         dor = _spillover_read_dor(args)

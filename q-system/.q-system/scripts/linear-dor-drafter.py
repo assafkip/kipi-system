@@ -914,6 +914,34 @@ def draft_one(issue: dict, timeout: int, prompt: str | None = None) -> tuple:
     return out, ""
 
 
+def _exec_gate():
+    """exec_ticket_gate.py beside this file: the one owner of RULE-2026-12-11-EXECTICKET."""
+    import importlib.util as _ilu
+    spec = _ilu.spec_from_file_location(
+        "exec_ticket_gate", os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                         "exec_ticket_gate.py"))
+    mod = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def exec_shape_reason(title: str, dor: str) -> str:
+    """'' unless the ticket is a plan ticket; then why its DoR is not written.
+
+    ASK-6861: a DoR is what turns a ticket worker-ready, so it is the last place
+    a plan ticket can be stopped before the worker spends a run on it. Only the
+    PLAN shape refuses here. A DoR that says "Files: unknown, needs recon" (real:
+    ASK-5432's) would be refused every night and re-queued, one model call per
+    run for nothing; its missing code path is the worker's recon, and the sweep
+    (exec-ticket-sweep.py) counts it.
+    """
+    v = _exec_gate().check(title, dor)
+    if not v["plan"]:
+        return ""
+    return "draft not written, a plan ticket: " + "; ".join(r for r in v["reasons"]
+                                                             if r.startswith("plan"))
+
+
 def fetch_draftable(ls, team_id: str) -> list:
     """Every issue on the team this job has something to do to."""
     issues, after = [], None
@@ -1324,6 +1352,9 @@ def report_failures(ls, failures: list, carried: int = 0) -> str:
             ),
             "teamId": team_id,
         }
+        payload["description"] = _exec_gate().ensure(
+            payload["title"], payload["description"], defect=True,
+            check_hint="the next com.kipi.linear-dor run (linear-dor-drafter.py) reports 0 failed.")
         if project:
             payload["projectId"] = project["id"]
         node = (ls.graphql(ls.ISSUE_CREATE, {"input": payload})
@@ -1466,6 +1497,15 @@ def main() -> int:
         # TWO-argument lambda; passing a third positional on the first-draft path
         # breaks that suite with a TypeError. The first-draft call stays exactly
         # the arity it has always been.
+        # ASK-6861: the plan verdict reads the title only, so it is judged BEFORE
+        # the model call. PR #1093 round 1: judged after, every plan ticket cost a
+        # discarded run and landed in `failed`, a failure report nothing clears.
+        shape = exec_shape_reason(issue.get("title") or "", "")
+        if shape:
+            print(f"  not drafted {issue['identifier']}: {shape}; "
+                  f"exec-ticket-sweep.py lists it for rewrite")
+            continue
+
         if mode == "redraft":
             attempt = redraft_state(desc)[0] + 1
             body, reason = draft_one(issue, args.timeout, REDRAFT_PROMPT.format(

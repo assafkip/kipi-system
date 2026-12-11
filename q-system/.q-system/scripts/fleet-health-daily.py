@@ -3090,6 +3090,10 @@ def _create_one(ls, finding: dict, apply: bool, team_id: str, project,
         "description": issue_description(finding["key"], finding, filer=filer),
         "teamId": team_id,
     }
+    payload["description"] = _exec_ticket_gate().ensure(
+        payload["title"], payload["description"], defect=True,
+        check_hint="fleet-health-daily.py re-runs this finding's check and closes the ticket "
+                   "when it no longer fires.")
     if project:
         payload["projectId"] = project["id"]
     data = ls.graphql(ls.ISSUE_CREATE, {"input": payload})
@@ -3369,6 +3373,21 @@ def main() -> int:
         subprocess.run(["bash", str(NOTIFY), notify_text(outcome, per_detector)],
                        timeout=20, check=False)
     return 0
+
+
+
+def _exec_ticket_gate():
+    """exec_ticket_gate.py beside this file: the one owner of RULE-2026-12-11-EXECTICKET
+    (ASK-6861). Every Linear create path runs it; test_exec_ticket_gate.py fails CI
+    on a create path that does not."""
+    import importlib.util as _ilu
+    import os as _os
+    spec = _ilu.spec_from_file_location(
+        "exec_ticket_gate", _os.path.join(_os.path.dirname(_os.path.abspath(__file__)),
+                                          "exec_ticket_gate.py"))
+    mod = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 if __name__ == "__main__":

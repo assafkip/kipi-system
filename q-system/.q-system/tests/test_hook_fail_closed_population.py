@@ -88,6 +88,10 @@ NOT_SECURITY = {
     # ASK-5842: a wait-loop nudge. A crash lets one hand-rolled sleep loop run, no secret or
     # destructive path opens, and malformed input already allows by design.
     "pr-progress-watch-guard.py",
+    # ASK-6861: a ticket-shape gate. A crash lets one plan-shaped ticket be created or
+    # closed; no secret or destructive path opens, and the sweep and the nightly
+    # linear-not-done-reopen job catch what slips through.
+    "exec_ticket_gate.py",
     "design-engine-door.py", "enforced-claim-lint.py", "voice-lint.py",
     "voice-substance-lint.py", "voiceloop-band-lint.py", "memory-confidence-validator.py",
     "consumer-parity-check.py", "audhd-lint.py", "batch-uniformity-lint.py",
