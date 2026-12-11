@@ -1181,6 +1181,27 @@ def _queue_for_retry(message: str, fp: str, reason: str) -> tuple[str | None, st
     return (key, "queued") if ok else (None, "queue write failed")
 
 
+def _exec_shape(title: str, description: str, check_hint: str) -> str:
+    """The execution-ticket check every filer runs before a create (ASK-6861).
+
+    One rule, owned by exec_ticket_gate.py and loaded by path, so this filer and
+    the PreToolUse hook on mcp__linear__save_issue cannot drift. An alert is a
+    defect report, so it is filed even when it names no code path (marked for
+    triage instead); a plan-shaped title raises PlanTicketRefused and the
+    caller records the create as failed, never silently dropped.
+    """
+    spec = importlib.util.spec_from_file_location(
+        "exec_ticket_gate", os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                         "exec_ticket_gate.py"))
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    return gate.ensure(title, description, check_hint=check_hint, defect=True)
+
+
+ALERT_CHECK_HINT = ("after the fix merges, this alert's fingerprint does not fire again; "
+                    "alert-to-linear.py counts every repeat as a comment on this ticket.")
+
+
 def _create_failed(message: str, fp: str, reason: str) -> tuple[int, str]:
     """EXIT_FAILED with the message intact, and the alert queued for retry.
 
@@ -1432,6 +1453,8 @@ def _digest(message: str, fp: str, ln, now: float, reason: str) -> tuple[int, st
                         f"First, {day}:\n{line}\n\n```\n{message}\n```\n\n"
                         f"<!-- kipi-alert-fingerprint: {DIGEST_KEY} -->"),
                 }
+                payload["description"] = _exec_shape(payload["title"], payload["description"],
+                                                     ALERT_CHECK_HINT)
                 label_ids = _label_ids(ln, nodes[0]["id"], [OWNER_LABEL, TRIAGE_LABEL],
                                        unresolved_labels)
                 if label_ids:
@@ -1651,6 +1674,8 @@ def _create_own_ticket(message: str, fp: str, ln, now: float) -> tuple[int, str]
                 f"<!-- kipi-alert-fingerprint: {fp} -->"
             ),
         }
+        payload["description"] = _exec_shape(payload["title"], payload["description"],
+                                             ALERT_CHECK_HINT)
         # BOTH labels, and `needs-triage` only on a ticket being CREATED. A
         # repeat lands in the branch above and never reaches here, so re-marking
         # an issue a human already routed is structurally impossible rather than

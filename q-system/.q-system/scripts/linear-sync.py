@@ -1979,6 +1979,9 @@ def cmd_create(args) -> int:
             "description": issue["description"],
             "teamId": team_id,
         }
+        payload["description"] = _exec_ticket_gate().ensure(
+            payload["title"], payload["description"], defect=True,
+            check_hint="the capability check that filed it passes on its next linear-sync.py run.")
         if project:
             payload["projectId"] = project["id"]
         try:
@@ -2252,6 +2255,21 @@ def main() -> int:
 
     args = ap.parse_args()
     return args.func(args)
+
+
+
+def _exec_ticket_gate():
+    """exec_ticket_gate.py beside this file: the one owner of RULE-2026-12-11-EXECTICKET
+    (ASK-6861). Every Linear create path runs it; test_exec_ticket_gate.py fails CI
+    on a create path that does not."""
+    import importlib.util as _ilu
+    import os as _os
+    spec = _ilu.spec_from_file_location(
+        "exec_ticket_gate", _os.path.join(_os.path.dirname(_os.path.abspath(__file__)),
+                                          "exec_ticket_gate.py"))
+    mod = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 if __name__ == "__main__":

@@ -648,6 +648,9 @@ def gap_issue_payload(reason: str, g: dict, team_id: str, label_ids: list, proje
             f"Definition of Ready, then the fleet worker (com.kipi.dispatch) can pick it.")
     payload = {"title": f"Stall sweep: {len(g['items'])} item(s) idle 24h with no consumer ({reason})"[:250],
                "description": body, "teamId": team_id, "labelIds": label_ids}
+    payload["description"] = _exec_ticket_gate().ensure(
+        payload["title"], payload["description"], defect=True,
+        check_hint="stall-sweep.py runs hourly and stops listing this class of item.")
     if project_id:
         payload["projectId"] = project_id
     return payload
@@ -1386,6 +1389,21 @@ def main(argv: list) -> int:
     if not args.apply and any(not g["builder"] for g in p["gaps"].values()):
         return EXIT_RED
     return EXIT_OK
+
+
+
+def _exec_ticket_gate():
+    """exec_ticket_gate.py beside this file: the one owner of RULE-2026-12-11-EXECTICKET
+    (ASK-6861). Every Linear create path runs it; test_exec_ticket_gate.py fails CI
+    on a create path that does not."""
+    import importlib.util as _ilu
+    import os as _os
+    spec = _ilu.spec_from_file_location(
+        "exec_ticket_gate", _os.path.join(_os.path.dirname(_os.path.abspath(__file__)),
+                                          "exec_ticket_gate.py"))
+    mod = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 if __name__ == "__main__":

@@ -1,0 +1,36 @@
+{
+  "identifier": "ASK-3280",
+  "title": "Decision: should the CRM let him change a deal's stage (monday drag, inline edit, Won/Lost)?",
+  "description": "In monday, you change a deal's stage by dragging its card to another lane, editing the stage cell in place, or marking it Won or Lost. The redesigned CRM (DEC-99, live since 2026-10-28) has these turned off.\n\nWhy: the Mac is the only writer of Deals (DEC-95). The app's taps write only `action_request`, with the values done, skip, snooze_3d, snooze_7d, not_relevant and current_customer. None of those sets a stage.\n\nOptions:\n\n* **Keep it off.** Stages keep changing only through the Mac and the knowledge base.\n* **Add a stage tap.** A new tap kind (for example `stage:proposal`) that the Mac applies in `base44_board.py` process_taps and checks against the knowledge base. Then the board's drag and the stage cell write that tap, like the other buttons do.\n\nThis is his call. Nothing is built until he picks.\n\nAlso parked: G24, monday's home greeting and recently visited row on Today. Laura called it a taste call of low value.",
+  "updatedAt": "2026-10-28T21:40:13.184Z",
+  "url": "https://linear.app/ask-consulting/issue/ASK-3280/decision-should-the-crm-let-him-change-a-deals-stage-monday-drag",
+  "state": {
+    "type": "completed"
+  },
+  "captured_from": "linear-graphql",
+  "merged_pr_files": {
+    "https://github.com/assafkip/ASK_AI_consultant/pull/388": [
+      "q-consult/pipeline/base44_board.py",
+      "q-consult/pipeline/tests/test_board_phase3.py",
+      "q-consult/pipeline/tests/test_why_line.py"
+    ],
+    "https://github.com/assafkip/ASK_AI_consultant/pull/386": [
+      "q-consult/pipeline/automations.py",
+      "q-consult/pipeline/base44_board.py",
+      "q-consult/pipeline/connection_strength.py",
+      "q-consult/pipeline/deal_health.py",
+      "q-consult/pipeline/gmail_draft.py",
+      "q-consult/pipeline/tests/test_board_stage_create_notes.py",
+      "q-consult/pipeline/tests/test_founder_notes_not_contact.py",
+      "q-consult/pipeline/tests/test_gmail_draft_button_words.py",
+      "q-consult/pipeline/timeline.py"
+    ],
+    "https://github.com/assafkip/ASK_AI_consultant/pull/385": [
+      "q-consult/config/kb-field-truth.json",
+      "q-consult/pipeline/base44_board.py",
+      "q-consult/pipeline/tests/test_base44_board.py",
+      "q-consult/pipeline/tests/test_board_stage_create_notes.py",
+      "q-consult/pipeline/timeline.py"
+    ]
+  }
+}

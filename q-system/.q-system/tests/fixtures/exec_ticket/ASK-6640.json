@@ -1,0 +1,12 @@
+{
+  "identifier": "ASK-6640",
+  "title": "spillover sp-3bc879e3 (major) from ASK-6609: An instance whose HEAD branch has no upstream hides its unpushed ...",
+  "description": "Filed automatically by the fleet alert path. The founder is not paged for these.\n\n```\nspillover sp-3bc879e3 (major) from ASK-6609: An instance whose HEAD branch has no upstream hides its unpushed fleet-updater commits: unlanded_sync_scan and the stranded-commits detector both report 0 for infohawk while its branch holds 44 updater commits that cannot be pushed (PR #1028 review, finding 1, 2026-12-07). | owner sana | resolve with prd_runner spillover resolve sp-3bc879e3 | key qnqupmngrors\n```\n\nRepeats of this same alert will be counted on THIS ticket rather than opening new ones. If it recurs after you close it, that is a fresh ticket and a real recurrence.\n\n<!-- kipi-alert-fingerprint: 2242e7385df5089c -->",
+  "updatedAt": "2026-12-08T16:10:13.068Z",
+  "url": "https://linear.app/ask-consulting/issue/ASK-6640/spillover-sp-3bc879e3-major-from-ask-6609-an-instance-whose-head",
+  "state": {
+    "type": "backlog"
+  },
+  "captured_from": "linear-graphql",
+  "merged_pr_files": {}
+}

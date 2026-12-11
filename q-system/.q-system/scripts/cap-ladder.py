@@ -840,6 +840,9 @@ def lin(op: str, **kw):
         for name in kw.get("labels") or []:
             lab = g('query($n:String!){issueLabels(filter:{name:{eq:$n}}){nodes{id}}}', {"n": name})
             ids += [n["id"] for n in lab["issueLabels"]["nodes"]][:1]
+        kw["description"] = _exec_ticket_gate().ensure(
+            kw["title"], kw["description"], defect=True,
+            check_hint="the capped PR merges or closes, and cap-ladder.py stops listing it.")
         inp = {"teamId": p.get("team_id"), "title": kw["title"], "description": kw["description"],
                "parentId": p.get("uuid"), "labelIds": ids}
         if p.get("project_id"):
@@ -1979,6 +1982,21 @@ def main(argv=None) -> int:
         f"{sum(1 for r in state.values() if r.get('held'))} held, "
         f"{moot} ask{'' if moot == 1 else 's'} resolved as moot{'' if args.apply else ' (dry)'}")
     return 0
+
+
+
+def _exec_ticket_gate():
+    """exec_ticket_gate.py beside this file: the one owner of RULE-2026-12-11-EXECTICKET
+    (ASK-6861). Every Linear create path runs it; test_exec_ticket_gate.py fails CI
+    on a create path that does not."""
+    import importlib.util as _ilu
+    import os as _os
+    spec = _ilu.spec_from_file_location(
+        "exec_ticket_gate", _os.path.join(_os.path.dirname(_os.path.abspath(__file__)),
+                                          "exec_ticket_gate.py"))
+    mod = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 if __name__ == "__main__":

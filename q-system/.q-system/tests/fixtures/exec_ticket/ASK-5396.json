@@ -1,0 +1,34 @@
+{
+  "identifier": "ASK-5396",
+  "title": "Plan for in-flight receipts when the voice-check.json sha change (ASK-5358) starts refusing them",
+  "description": "Closed by plan step A5 of `q-system/output/plans/voice-loop-finish-2026-11-18.md`. Related: [ASK-5358](https://linear.app/ask-consulting/issue/ASK-5358/voice-loop-checker-notes-that-name-an-unapplied-repair-refuse).\n\nThe [ASK-5358](https://linear.app/ask-consulting/issue/ASK-5358/voice-loop-checker-notes-that-name-an-unapplied-repair-refuse) change records the `voice-check.json` sha in the receipt. Receipts minted before the change, and still in flight, will be refused. Nothing says what happens to them.\n\n## Definition of Ready\n\n* **Outcome:** A written, tested rule for receipts minted before the sha change: either they are re-minted by a named script, or they are refused with a message that names the cause and the one command that fixes it.\n* **Files:** `q-consult/pipeline/writer_provenance.py` and the receipt verify path in `gate_draft.py` (read both first), plus one test.\n* **Check (can fail):** A receipt fixture without the sha field is fed to verify. It must be refused with the named-cause message, never accepted and never a bare exception. Delete the handling and the test goes red.\n* **Blast radius:** consulting exits that consume receipts.\n* **Not doing:** weakening the sha check.\n\n**Energy:** Deep Focus \u00b7 **Time Est:** 2 h",
+  "updatedAt": "2026-11-23T01:32:03.996Z",
+  "url": "https://linear.app/ask-consulting/issue/ASK-5396/plan-for-in-flight-receipts-when-the-voice-checkjson-sha-change-ask",
+  "state": {
+    "type": "completed"
+  },
+  "captured_from": "linear-graphql",
+  "merged_pr_files": {
+    "https://github.com/assafkip/ASK_AI_consultant/pull/611": [
+      "plugins/kipi-core/voiceloop/luar_env_backend.py",
+      "plugins/kipi-core/voiceloop/luar_scorer.py",
+      "plugins/kipi-core/voiceloop/tests/test_luar_windowed_many.py",
+      "q-consult/config/voice-check-cutovers.json",
+      "q-consult/config/voice-check.json",
+      "q-consult/pipeline/gate_draft.py",
+      "q-consult/pipeline/manifest_cutover.py",
+      "q-consult/pipeline/route_contract.py",
+      "q-consult/pipeline/session_mint.py",
+      "q-consult/pipeline/tests/test_authorship_scores_windowed.py",
+      "q-consult/pipeline/tests/test_chrome_exit_gate.py",
+      "q-consult/pipeline/tests/test_lane_rows.py",
+      "q-consult/pipeline/tests/test_luar_scorer_contract.py",
+      "q-consult/pipeline/tests/test_manifest_cutover.py",
+      "q-consult/pipeline/tests/test_report_reference.py",
+      "q-consult/pipeline/tests/test_voice_receipt.py",
+      "q-consult/pipeline/voice_check.py",
+      "q-consult/pipeline/voice_match.py",
+      "q-system/output/rca/rca-pr611-rounds-2026-11-22.md"
+    ]
+  }
+}

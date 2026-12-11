@@ -110,6 +110,9 @@ WORKER_LOG = "linear-worker.log"
 EVIDENCE_PATH = pathlib.Path.home() / ".local" / "state" / "kipi" / "linear-not-done-reopen" / "last-run.json"
 PENDING_PATH = EVIDENCE_PATH.with_name("pending-comments.json")
 ACTED_PATH = EVIDENCE_PATH.with_name("acted.json")
+# Merged PRs never change their file list, so one read per PR is kept (ASK-6861).
+PR_FILES_PATH = EVIDENCE_PATH.with_name("pr-files.json")
+PLAN_MERGE = "plan-merge"
 
 # "is NOT done: held at <label>." names the hold; "is NOT done and is NOT held" does not.
 NOT_DONE = re.compile(r"^(\S+Z) (ASK-\d+) is NOT done(?:: held at ([a-z:-]+))?")
@@ -120,6 +123,9 @@ NEXT = {
                    "of Ready and drops the label, then the fleet worker can pick it.",
     "blocked:capability": "stall-sweep.py (com.kipi.stall-sweep, hourly) lists it on ASK-3960, "
                           "which builds the consumer that re-tests a capability block.",
+    PLAN_MERGE: "the fleet worker (linear-worker.sh) takes it from Backlog; its unchecked "
+                "Done-when items are the work, and the code they name is what closes it "
+                "(RULE-2026-12-11-EXECTICKET).",
 }
 
 TEAM_QUERY = 'query($k:String!){teams(filter:{key:{eq:$k}}){nodes{id}}}'
@@ -127,7 +133,12 @@ LABELLED_QUERY = """query($t:ID!,$s:DateTimeOrDuration!,$a:String){issues(filter
  state:{type:{eq:"completed"}},completedAt:{gt:$s},
  labels:{name:{in:["needs-scope","blocked:capability"]}}},first:100,after:$a){
  nodes{identifier} pageInfo{hasNextPage endCursor}}}"""
-ISSUE_QUERY = """query($id:String!){issue(id:$id){id identifier state{type} completedAt
+# ASK-6861: completed tickets that still carry an unchecked box. The plan-merge
+# reopen reads only these, so the gh file reads stay bounded per run.
+UNCHECKED_QUERY = """query($t:ID!,$s:DateTimeOrDuration!,$a:String){issues(filter:{team:{id:{eq:$t}},
+ state:{type:{eq:"completed"}},completedAt:{gt:$s},description:{contains:"[ ]"}},first:100,after:$a){
+ nodes{identifier} pageInfo{hasNextPage endCursor}}}"""
+ISSUE_QUERY = """query($id:String!){issue(id:$id){id identifier state{type} completedAt description
  labels{nodes{id name}}
  attachments(first:50){nodes{url createdAt metadata}}
  history(first:100){nodes{createdAt addedLabelIds} pageInfo{hasNextPage}}
@@ -181,8 +192,28 @@ def last_merge(issue: dict):
     return max(merged, key=lambda r: r["merged_at"]) if merged else None
 
 
-def decide(issue: dict, log: dict, acted=None) -> dict:
-    """{"reopen": bool, "why": str, "label": str|None, "merge": {...}|None}. Pure."""
+_GATE = None
+
+
+def exec_gate():
+    """exec_ticket_gate.py, the one owner of the plan-merge rule (loaded by path)."""
+    global _GATE
+    if _GATE is None:
+        spec = importlib.util.spec_from_file_location("exec_ticket_gate", HERE / "exec_ticket_gate.py")
+        _GATE = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_GATE)
+    return _GATE
+
+
+def merged_urls(issue: dict) -> list:
+    return exec_gate().merged_pr_urls(((issue.get("attachments") or {}).get("nodes") or []))
+
+
+def decide(issue: dict, log: dict, acted=None, pr_files=None) -> dict:
+    """{"reopen": bool, "why": str, "label": str|None, "merge": {...}|None}. Pure.
+
+    pr_files: {merged PR url: [files] | None}. None skips the plan-merge check
+    (the pre-ASK-6861 behaviour, which the older tests pin)."""
     out = {"identifier": issue.get("identifier"), "reopen": False, "why": "", "label": None,
            "merge": None}
     if ((issue.get("state") or {}).get("type")) != "completed":
@@ -206,6 +237,16 @@ def decide(issue: dict, log: dict, acted=None) -> dict:
     if (comments.get("pageInfo") or {}).get("hasNextPage"):
         out["why"] = "over 100 comments and no marker on page one; the marker may be later, so no action"
         return out
+    # PLAN MERGE (ASK-6861). The hold-label rule below exists so a reopen never
+    # puts merged WORK back in the pool. When every merged PR changed only plan
+    # or doc files, no work merged: what is left is the code its own Done-when
+    # names. ASK-6013 and ASK-1195 closed exactly this way.
+    if pr_files is not None:
+        lists = [pr_files.get(u) for u in merged_urls(issue)]
+        why = exec_gate().plan_merge_close(issue.get("description") or "", lists)
+        if why:
+            out.update(reopen=True, label=PLAN_MERGE, why=why)
+            return out
     present = {(n.get("name") or ""): n.get("id") for n in ((issue.get("labels") or {}).get("nodes") or [])}
     held = [h for h in HOLD_LABELS if h in present]
     if not held:
@@ -273,9 +314,45 @@ def candidates(sync, team_id: str, log: dict, now: datetime) -> list:
         if not page["pageInfo"]["hasNextPage"]:
             break
         after = page["pageInfo"]["endCursor"]
+    after = None
+    while True:
+        page = sync.graphql(UNCHECKED_QUERY, {"t": team_id, "s": since, "a": after})["issues"]
+        names |= {n["identifier"] for n in page["nodes"]}
+        if not page["pageInfo"]["hasNextPage"]:
+            break
+        after = page["pageInfo"]["endCursor"]
     cutoff = now - timedelta(days=LOOKBACK_DAYS)
     names |= {i for i, ev in log.items() if any(t >= cutoff for t, _ in ev["not_done"])}
     return sorted(names)
+
+
+def read_pr_files(issues: list, path: pathlib.Path, fetch=None) -> dict:
+    """{merged PR url: [files] | None} for every merged PR on these issues.
+
+    Cached by URL: a merged PR's file list is fixed. An unreadable PR (None) is
+    not cached, so the next run asks again; it is never read as doc-only."""
+    fetch = fetch or exec_gate().pr_files
+    try:
+        cache = json.loads(path.read_text())
+        cache = cache if isinstance(cache, dict) else {}
+    except (OSError, ValueError):
+        cache = {}
+    out = {}
+    for issue in issues:
+        if not exec_gate().unchecked_items(issue.get("description") or ""):
+            continue  # plan_merge_close needs an unchecked item; skip the reads
+        for url in merged_urls(issue):
+            if url not in cache:
+                files = fetch(url)
+                if files is not None:
+                    cache[url] = files
+            out[url] = cache.get(url)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".pr-files.", suffix=".json")
+    with os.fdopen(fd, "w") as fh:
+        json.dump(cache, fh)
+    os.replace(tmp, path)
+    return out
 
 
 class ActedCorrupt(RuntimeError):
@@ -499,7 +576,14 @@ def main(argv: list) -> int:
     except RuntimeError as exc:
         print(f"linear-not-done-reopen: {exc}; nothing written. Exit 9.", file=sys.stderr)
         return EXIT_INCOMPLETE
-    decisions = [decide(i, log, acted) for i in issues]
+    try:
+        files = read_pr_files(issues, PR_FILES_PATH)
+    except OSError as exc:
+        # The cache is an optimisation; without it the plan-merge check is skipped
+        # this run and the hold-label rule still runs.
+        print(f"linear-not-done-reopen: PR file read skipped ({exc})", file=sys.stderr)
+        files = None
+    decisions = [decide(i, log, acted, files) for i in issues]
     plan, capped = plan_for_run(issues, decisions, recovered)
     done, failed = [], []
     retried, still_pending, dropped = [], [], []

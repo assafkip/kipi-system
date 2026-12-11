@@ -911,7 +911,39 @@ def draft_one(issue: dict, timeout: int, prompt: str | None = None) -> tuple:
         reason = f"draft had no Energy/Time line ({len(out)} chars), not written{missing}"
         print(f"  {issue['identifier']}: {reason}", file=sys.stderr)
         return None, reason
+    shape = exec_shape_reason(issue.get("title") or "", out)
+    if shape:
+        print(f"  {issue['identifier']}: {shape}", file=sys.stderr)
+        return None, shape
     return out, ""
+
+
+def _exec_gate():
+    """exec_ticket_gate.py beside this file: the one owner of RULE-2026-12-11-EXECTICKET."""
+    import importlib.util as _ilu
+    spec = _ilu.spec_from_file_location(
+        "exec_ticket_gate", os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                         "exec_ticket_gate.py"))
+    mod = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def exec_shape_reason(title: str, dor: str) -> str:
+    """'' unless the ticket is a plan ticket; then why its DoR is not written.
+
+    ASK-6861: a DoR is what turns a ticket worker-ready, so it is the last place
+    a plan ticket can be stopped before the worker spends a run on it. Only the
+    PLAN shape refuses here. A DoR that says "Files: unknown, needs recon" (real:
+    ASK-5432's) would be refused every night and re-queued, one model call per
+    run for nothing; its missing code path is the worker's recon, and the sweep
+    (exec-ticket-sweep.py) counts it.
+    """
+    v = _exec_gate().check(title, dor)
+    if not v["plan"]:
+        return ""
+    return "draft not written, a plan ticket: " + "; ".join(r for r in v["reasons"]
+                                                             if r.startswith("plan"))
 
 
 def fetch_draftable(ls, team_id: str) -> list:
@@ -1324,6 +1356,9 @@ def report_failures(ls, failures: list, carried: int = 0) -> str:
             ),
             "teamId": team_id,
         }
+        payload["description"] = _exec_gate().ensure(
+            payload["title"], payload["description"], defect=True,
+            check_hint="the next com.kipi.linear-dor run (linear-dor-drafter.py) reports 0 failed.")
         if project:
             payload["projectId"] = project["id"]
         node = (ls.graphql(ls.ISSUE_CREATE, {"input": payload})

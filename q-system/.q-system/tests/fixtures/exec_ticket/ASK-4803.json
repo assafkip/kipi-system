@@ -1,0 +1,12 @@
+{
+  "identifier": "ASK-4803",
+  "title": "read-first-gate.py cannot see a subagent's own Reads, so a subagent can never write an RCA or plan",
+  "description": "Measured 2026-11-13 in a Sana subagent working [ASK-4796](https://linear.app/ask-consulting/issue/ASK-4796/pr-786-validate-is-red-on-9-review-tests-it-blocks-the-lean-reviewer). The subagent opened `q-system/methodology/anti-hallucination.md` and one lessons file with the Read tool, in the shared checkout and again in the target worktree. A Write to `q-system/output/rca/` was still refused twice with \"the required reading has not happened\".\n\nThe gate's own docstring ([read-first-gate.py](<http://read-first-gate.py>), GATED_TARGETS comment) says which transcript a subagent hook receives \"could not be settled on this machine\". This answers it: the transcript handed to a subagent's PreToolUse hook does not contain the subagent's own tool calls. The background-task paths in that session lived under a different session id than the subagent's scratchpad, which fits a parent transcript.\n\nEffect: a subagent cannot write to any gated target (rca, plans, canonical, handoff, outreach), even after doing the reading. iteration-speed.md rule 6 requires a fresh agent, often a subagent, to write an RCA. The RCA for [ASK-4796](https://linear.app/ask-consulting/issue/ASK-4796/pr-786-validate-is-red-on-9-review-tests-it-blocks-the-lean-reviewer) was written to scratch, linted with [rca-lint.py](<http://rca-lint.py>) by hand (clean; a malformed control exits 2), and copied in.\n\n## Definition of Ready\n\nAllowed files:\n\n* q-system/.q-system/scripts/read-first-gate.py\n* its test file\n\nAcceptance:\n\n- [ ] Reproducer: a hook payload whose transcript is a parent session's, plus a subagent transcript holding both Reads. Today it exits 2.\n- [ ] The gate finds the subagent's own records (for example the sidechain file next to transcript_path, or agent_transcript_path if the payload carries one) and allows the write.\n- [ ] A subagent that did NOT read still exits 2 (negative control).",
+  "updatedAt": "2026-12-07T04:47:57.071Z",
+  "url": "https://linear.app/ask-consulting/issue/ASK-4803/read-first-gatepy-cannot-see-a-subagents-own-reads-so-a-subagent-can",
+  "state": {
+    "type": "backlog"
+  },
+  "captured_from": "linear-graphql",
+  "merged_pr_files": {}
+}

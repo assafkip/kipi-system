@@ -167,6 +167,16 @@
     ],
     "PreToolUse": [
       {
+        "matcher": "mcp__linear__save_issue",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/exec_ticket_gate.py\" && python3 -I \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/exec_ticket_gate.py\" --hook",
+            "timeout": 60
+          }
+        ]
+      },
+      {
         "matcher": "mcp__claude_ai_Gmail__(send_message|reply|forward)",
         "hooks": [
           {
