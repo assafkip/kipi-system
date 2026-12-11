@@ -2,7 +2,7 @@
 """SessionStart consumer for the cross-instance lessons corpus.
 
 Reads q-system/lessons/*.md frontmatter titles and injects them (titles only,
-capped, bodies on demand) via hookSpecificOutput.additionalContext so every
+every title, no cap, bodies on demand) via hookSpecificOutput.additionalContext so every
 instance sees the available lessons. Part of PRD prd-cross-instance-learning-2026-06-19.
 
 Fail-closed and never-blocks: any error -> emit nothing, exit 0. The QROOT
@@ -36,7 +36,17 @@ from pathlib import Path
 # drops content; the ceiling never drops anything, it FAILS A TEST so the growth
 # becomes a decision someone makes on purpose. Unbounded growth and a silent cap
 # are the same defect pointed in opposite directions.
-PAYLOAD_CEILING_CHARS = 20000
+#
+# RAISED 20000 -> 40000 on 2026-12-11 (ASK-6878), deliberately, by measurement.
+# The 2026-12-05 lessons batch (121 lessons, PR #1011) took the payload from
+# 17,723 to 26,950 chars (~6,700 tokens) and turned this test red. Nobody owned
+# the decision, so pr-owner closed the PR and the unmerged-branch guard held
+# lessons-daily for 6 days with 0 distilled. A ceiling whose only exit is a
+# person making a call is a cap with extra steps. Measured: about 67 chars per
+# title, 402 lessons. 40000 is about 600 lessons (~10,000 tokens at SessionStart),
+# roughly 2 to 4 months of growth at the 2026-09..12 rate. The structural fix
+# (an exit that is not a red PR) is tracked as a spillover on ASK-6878.
+PAYLOAD_CEILING_CHARS = 40000
 
 
 def get_qroot(project_dir):
