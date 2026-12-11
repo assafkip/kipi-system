@@ -974,8 +974,11 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
   # and `kipi update --dry-run` ran a real fleet sync on 2026-12-11 because the
   # kipi CLI then honoured only --dry. Every program FLEET_DENY names now honours
   # both spellings or refuses the arg, so an exempted token is a preview.
+  # A bash regex, not `echo | grep`: one fork per stage moved the 3s budget wall
+  # about 15% earlier on long commands (PR #1100 review, minor).
+  _DRY_TOKEN_RE='(^|[[:space:]])--dry(-run)?([[:space:]]|$)'
   has_dry_token() {
-    echo "$1" | grep -Eq '(^|[[:space:]])--dry(-run)?([[:space:]]|$)'
+    [[ $1 =~ $_DRY_TOKEN_RE ]]
   }
   fleet_stage_is_preview() {
     has_dry_token "$1" && return 0
