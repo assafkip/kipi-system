@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- Stall check: an item older than its repo's p85 cycle time needs a consumer ACTION (ASK-3816).
      TEMPLATE, not a loadable plist: install-plist.sh renders __KIPI_REPO__ and __HOME__.
-     Install: install-plist.sh com.kipi.stall-check --pinned
+     Install: install-plist.sh com.kipi.stall-check (pinned by job-checkouts.json)
 
      WHY A JOB. On 2026-12-11 PRs #845 and #834 sat CONFLICTING for 1 to 2 days while
      stall-sweep named a consumer for them. A name is not an action; this job asks for

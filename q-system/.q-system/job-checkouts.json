@@ -17,7 +17,6 @@
   "applies_to_ident": "kipi-system",
   "pinned_root": ".local/state/kipi/jobs",
   "pinned": [
-    "com.kipi.alert-triage-liveness",
     "com.kipi.browser-session-deadman",
     "com.kipi.browser-session-health",
     "com.kipi.cap-ladder",
@@ -34,6 +33,7 @@
     "com.kipi.spillover-linear-check",
     "com.kipi.stall-check",
     "com.kipi.stall-sweep",
+    "com.kipi.triage-liveness",
     "com.kipi.worktree-reaper"
   ],
   "shared_exceptions": {

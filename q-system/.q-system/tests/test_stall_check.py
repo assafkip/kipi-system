@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""stall-check.py and alert-triage-liveness.py, red/green on real captured output (ASK-3816).
+"""stall-check.py and triage-liveness.py, red/green on real captured output (ASK-3816).
 
 RED FIRST. On main neither script exists, so every case here fails on behaviour.
 
@@ -35,7 +35,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 SCRIPTS = HERE.parent / "scripts"
 FIX = HERE / "fixtures" / "stall-check"
 CHECK = SCRIPTS / "stall-check.py"
-LIVE = SCRIPTS / "alert-triage-liveness.py"
+LIVE = SCRIPTS / "triage-liveness.py"
 CAPTURED_AT = json.loads((FIX / "CAPTURE.json").read_text())["captured_at"]
 PR845 = "assafkip/ASK_AI_consultant#845"
 
@@ -273,6 +273,14 @@ def test_recorded_action_survives_the_next_scheduled_run(tmp_path):
     assert "ASK-6171" not in before.stdout
     much_later = "2026-12-12T03:00:00Z"   # past two intervals: stale again
     assert "ASK-6171" in _check(tmp_path, KIPI_STALL_CHECK_NOW=much_later).stdout
+
+
+@pytest.mark.parametrize("label", ["com.kipi.stall-check", "com.kipi.triage-liveness"])
+def test_template_is_well_formed_xml(label):
+    """validate went red on #1091: "--pinned" inside an XML comment is not well
+    formed, and test_linear_alert_triage.py globs every alert-triage plist."""
+    import plistlib
+    plistlib.loads((SCRIPTS / f"{label}.plist").read_bytes())
 
 
 def test_run_interval_matches_the_plist():

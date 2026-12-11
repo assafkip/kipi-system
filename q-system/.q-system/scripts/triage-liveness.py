@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""alert-triage-liveness.py -- fail when the alert-triage pass wrote 0 decisions on a non-empty queue (ASK-3816).
+"""triage-liveness.py -- fail when the alert-triage pass wrote 0 decisions on a non-empty queue (ASK-3816).
 
 WHY A SECOND READER OF THE SAME ROW. heartbeat.py check (GitHub Actions, ASK-3947)
 already reads this job's row and opens a `heartbeat-red` issue after 2 starved runs.
@@ -82,19 +82,19 @@ def main(argv=None) -> int:
     ap.add_argument("--apply", action="store_true", help="file through slack-notify.sh")
     args = ap.parse_args(argv)
     if args.apply and os.environ.get("PYTEST_CURRENT_TEST"):
-        print("alert-triage-liveness: --apply refused under pytest", file=sys.stderr)
+        print("triage-liveness: --apply refused under pytest", file=sys.stderr)
         return 2
     hb = _heartbeat()
     ledger = hb.default_state_dir() / f"{JOB}.jsonl"
     kind, row = verdict(hb, ledger, _now())
-    print(f"alert-triage-liveness: {kind} ({ledger}) row={row}")
+    print(f"triage-liveness: {kind} ({ledger}) row={row}")
     if kind == "alive":
         return 0
     if args.apply:
-        msg = (f"alert-triage-liveness (ASK-3816): {JOB} is {kind}. Consumer: {CONSUMER}. "
+        msg = (f"triage-liveness (ASK-3816): {JOB} is {kind}. Consumer: {CONSUMER}. "
                f"Last row: {row}. A pass that writes 0 decisions on a non-empty queue is "
                f"an outage, not a quiet night.")
-        env = dict(os.environ, KIPI_NOTIFY_LABEL="alert-triage-liveness")
+        env = dict(os.environ, KIPI_NOTIFY_LABEL="triage-liveness")
         rc = subprocess.run(["bash", str(HERE / "slack-notify.sh"), msg], env=env).returncode
         # Filed is handed: exit 0, as stall-check and stall-sweep do, so the launchd
         # watchdogs do not file "job failing" for a job that worked (PR #1091 r1,
