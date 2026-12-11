@@ -49,7 +49,8 @@ def branch(tmp_path: Path) -> Path:
              "severity": "major", "disposition": "pending", "body": "a real bug",
              "affected_path": path, "out_of_scope": False,
              "created_at": "2026-12-11T00:00:00Z"}
-            for i, path in ((1, "automation/writer_lane.py:88"), (2, "automation/other.py:3"))]
+            for i, path in ((1, "automation/writer_lane.py:88"), (2, "automation/other.py:3"),
+                            (3, "writer_lane.py:12"))]
     (r / "issues" / "findings").mkdir(parents=True)
     (r / "issues" / "findings" / f"{ISSUE_ID}-findings.jsonl").write_text(
         "".join(json.dumps(x) + "\n" for x in rows))
@@ -80,3 +81,10 @@ def test_a_finding_outside_the_diff_still_defers(branch):
     out = _defer(branch, "finding-2")
     assert out.returncode == 0, out.stdout + out.stderr
     assert _disposition(branch, "finding-2") == "deferred"
+
+
+def test_a_bare_filename_in_the_diff_is_refused_too(branch):
+    # PR #1097 review minor: 657 of 12877 real rows carry a bare filename.
+    out = _defer(branch, "finding-3")
+    assert out.returncode == 2, out.stdout + out.stderr
+    assert _disposition(branch, "finding-3") == "pending"

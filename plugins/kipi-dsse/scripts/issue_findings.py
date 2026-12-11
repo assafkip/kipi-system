@@ -593,8 +593,11 @@ def cmd_set_disposition(args: argparse.Namespace) -> int:
             # that is the follow-up PR the rule forbids (consulting PR #864).
             ap_path = str(rec.get("affected_path") or "").split(":", 1)[0].strip()
             ap_path = ap_path[2:] if ap_path.startswith("./") else ap_path
+            # A bare filename counts too (657 of 12877 real rows carry one; PR
+            # #1097 review minor): same rule as prd_runner, equal or a /-suffix.
             if (args.disposition == "deferred" and ap_path
-                    and ap_path in _branch_diff_paths(repo_root)):
+                    and any(p == ap_path or p.endswith("/" + ap_path)
+                            for p in _branch_diff_paths(repo_root))):
                 sys.stderr.write(f"refused: fix it in this PR. {ap_path} is in this "
                                  "branch's diff, so the finding is accepted and fixed "
                                  "here, or rejected with --rationale.\n")
