@@ -513,6 +513,25 @@ def _reconciled_line(credit, floor):
     return "; ".join(bits)
 
 
+def _floor_stop_since(at):
+    """When a stop with NO refusal began, or None if a key may run.
+
+    THE OTHER WAY THE FLEET GOES DARK (PR #1101 review r1, minor 1). When every
+    key's estimate sits at or under the reserve, `probe` prints "paused" but
+    nothing sets state["paused"], so a 10-day stop filed no line. Its start is
+    read, not written: the last run that worked is the last moment any key could
+    run. That keeps the state file to its existing writers (state_lock).
+    """
+    facts = spend.key_facts()
+    if not spend.billable_slots(facts, at) or usable_slot(at) is not None:
+        return None
+    last = None
+    for row in spend._read_rows(spend.ledger_path()):
+        if row.get("ok") is True and isinstance(row.get("ts"), str):
+            last = row["ts"] if last is None or row["ts"] > last else last
+    return last
+
+
 def alert_long_pause(at=None):
     """File ONE line when the fleet has been paused longer than PAUSE_ALERT_HOURS.
 
@@ -523,11 +542,13 @@ def alert_long_pause(at=None):
     on the events ledger per pause (a `pause-alert` row after paused_since), so
     the dispatcher's 15-minute probe cannot repeat it.
     """
-    state = read_state()
-    since = state.get("paused_since")
-    if not (state.get("paused") and since):
-        return None
     at = at or spend.now()
+    state = read_state()
+    since = state.get("paused_since") if state.get("paused") else None
+    if not since:
+        since = _floor_stop_since(at)
+    if not since:
+        return None
     try:
         began = at.__class__.fromisoformat(since)
     except (TypeError, ValueError):
@@ -541,7 +562,8 @@ def alert_long_pause(at=None):
     floor = spend.reserve_usd()
     msg = ("fleet API paused since %s (%dh): %s. Reserve floor $%.2f per key. "
            "Nothing in code can lift it: the one decision left is a credit "
-           "top-up in the Anthropic Console (Plans & Billing) for a refused key, "
+           "top-up in the Anthropic Console (Plans & Billing) for a refused or "
+           "under-reserve key, "
            "which is money and the founder's. ASK-6870."
            % (since, (at - began).total_seconds() // 3600,
               _reconciled_line(credit, floor), floor))
@@ -939,6 +961,7 @@ def cmd_exec(argv, actor=None, ticket=None, focus_gate=None):
         sys.stderr.write("fleet_api_key: every known key's cycle credit is spent; "
                          "no run. Nothing here buys credit.\n")
         spend.event_once("pause", "every known key's cycle credit is spent")
+        alert_long_pause()
         return EXIT_CREDIT_GONE
 
     # The only consuming caller: this is the path that actually runs something,

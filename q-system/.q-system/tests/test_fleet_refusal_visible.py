@@ -143,6 +143,23 @@ class RefusalVisible(Base):
         self.assertIn("key 2 $11.00 (ledger estimate, under the $20.00 reserve", msg)
         self.assertIn("top-up", msg)
 
+    def test_a_reserve_floor_stop_older_than_24h_files_one_line(self):
+        """PR #1101 review r1 minor 1: no refusal, every key under the reserve.
+        `probe` says paused, state["paused"] is False; the line must still go."""
+        spend.record(1, 85.0, actor="seed", ok=True)    # key 1 $15 of $100, under $20
+        self.assertEqual(keymod._main(["probe"]), keymod.EXIT_NO_KEY)
+        self.assertFalse(keymod.read_state().get("paused"))
+        self.assertEqual(self.sent(), [], "a fresh floor stop is not an alert")
+        os.environ["KIPI_FLEET_NOW"] = DAY_2
+        self.assertEqual(self.run_exec(), keymod.EXIT_CREDIT_GONE)
+        keymod._main(["probe"])
+        os.environ["KIPI_FLEET_NOW"] = DAY_3
+        keymod._main(["probe"])
+        sent = self.sent()
+        self.assertEqual(len(sent), 1, "ONE line per stop, got %r" % sent)
+        self.assertIn("key 1 $15.00 (ledger estimate, under the $20.00 reserve",
+                      sent[0])
+
     def test_no_alert_command_in_test_mode_runs_nothing(self):
         """A test without the override must never reach the real alert path."""
         os.environ.pop("KIPI_FLEET_ALERT_CMD")
