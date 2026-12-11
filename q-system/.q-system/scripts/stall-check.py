@@ -81,6 +81,7 @@ CONSUMER_PR_YOUNG = f"its opener; {CONSUMER_PR} takes it at {PR_OWNER_AGE_H}h"
 CONSUMER_STARTED = "linear-worker.sh via kipi-dispatch.sh (com.kipi.dispatch)"
 CONSUMER_ALERT = "linear-alert-triage.py (com.kipi.linear-alert-triage)"
 CONSUMER_ICEBOX = "the icebox review at its due date (linear-sync.py icebox_plan)"
+CONSUMER_UNRESOLVED = "unresolved: hold-label-consumers.json unreadable"
 ICEBOX_LABEL = "icebox"
 ICEBOX_DAYS = 30            # linear-sync.py ICEBOX_DAYS, the floor when no due date
 # A consumer cannot act faster than launchd runs it. Without a floor every alert
@@ -322,8 +323,12 @@ def ticket_consumer(issue: dict, table: dict, since: datetime) -> tuple:
         return CONSUMER_ICEBOX, max(0.0, (until - since).total_seconds() / 3600)
     if is_alert(issue):
         return CONSUMER_ALERT, JOB_CADENCE_H["com.kipi.linear-alert-triage"]
+    if table is None:
+        # Unreadable table: say so on the line, never fall through to the worker
+        # (PR #1091 review r2, minor). cmd_run also reports the run incomplete.
+        return CONSUMER_UNRESOLVED, 0
     owners = {l for l in labels if l.lower().startswith("owner:")}
-    for label, row in (table or {}).items():
+    for label, row in table.items():
         if label.startswith("_") or not isinstance(row, dict):
             continue
         present = label in labels

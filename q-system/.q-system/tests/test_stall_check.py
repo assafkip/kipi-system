@@ -172,7 +172,7 @@ def test_decide_commit_floor_and_branch_rules():
         {"identifier": "ASK-81", "createdAt": "2026-12-09T00:00:00Z", "description": alert,
          "state": {"type": "backlog"}, "labels": {"nodes": [{"name": "needs-triage"}]}},
     ]
-    stalled, bars = sc.decide(repos, issues, {}, now)
+    stalled, bars = sc.decide(repos, issues, {}, now, {})
     got = {r["item"]: r for r in stalled}
     assert bars["o/r"] == 2.0
     assert "o/r#1" not in got            # commit 30m ago is an action
@@ -311,6 +311,17 @@ def test_consumers_resolve_through_the_hold_table_in_reader_order():
     # Icebox: parked until its due date, so the floor runs to that date.
     name, floor = who(_issue("F", ["owner:sana", "icebox"], alert=True, due="2026-12-31"))
     assert name == sc.CONSUMER_ICEBOX and floor > 24 * 30
+
+
+def test_unreadable_table_never_guesses_the_worker(tmp_path):
+    """Review r2 minor: no table means "unresolved" on the line, and exit 9."""
+    sc = _load("stall_check_no_table", CHECK)
+    since = sc._ts("2026-12-01T00:00:00Z")
+    assert sc.ticket_consumer(_issue("X", ["owner:sana"]), None, since)[0] == \
+        sc.CONSUMER_UNRESOLVED
+    assert sc.load_hold_table(tmp_path / "absent.json") is None
+    (tmp_path / "torn.json").write_text("{")
+    assert sc.load_hold_table(tmp_path / "torn.json") is None
 
 
 def test_icebox_is_not_stalled_before_its_due_date():
