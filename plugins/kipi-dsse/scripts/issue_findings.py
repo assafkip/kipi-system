@@ -331,6 +331,35 @@ def cmd_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def _branch_diff_paths(repo_root) -> list:
+    """The open branch's own changed paths (merge-base with origin's default branch
+    to HEAD); empty on the default branch or when git cannot answer. Copied from
+    prd_runner._branch_diff_paths, not imported, for the reason _ledger_root gives."""
+    import subprocess as _subprocess
+
+    def git(*a):
+        return _subprocess.run(["git", "-C", str(repo_root), *a],
+                               capture_output=True, text=True, timeout=30)
+    try:
+        head = git("rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+        ref = git("symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD").stdout.strip()
+        for cand in ([ref] if ref else []) + ["origin/main", "origin/master"]:
+            if git("rev-parse", "--verify", "-q", cand + "^{commit}").returncode == 0:
+                ref = cand
+                break
+        else:
+            return []
+        if not head or head == "HEAD" or head == ref.split("/", 1)[-1]:
+            return []
+        mb = git("merge-base", ref, "HEAD").stdout.strip()
+        if not mb:
+            return []
+        out = git("diff", "--name-only", "--no-renames", mb, "HEAD").stdout
+    except (OSError, _subprocess.SubprocessError):
+        return []
+    return [p for p in out.splitlines() if p.strip()]
+
+
 def _ledger_root(repo_root) -> Path:
     """The main checkout every worktree shares, so a deferral lands in ONE ledger.
 
@@ -558,6 +587,17 @@ def cmd_set_disposition(args: argparse.Namespace) -> int:
                     in REFUSED_DEFER_SEVERITIES):
                 sys.stderr.write(f"refused: {MINOR_REFUSAL}. Accept and fix it, or "
                                  "reject it with --rationale.\n")
+                return 2
+            # FIX IT IN THIS PR (ASK-6892, founder 2026-12-11). A deferral becomes a
+            # spillover row and a ticket; on a file this branch already changes,
+            # that is the follow-up PR the rule forbids (consulting PR #864).
+            ap_path = str(rec.get("affected_path") or "").split(":", 1)[0].strip()
+            ap_path = ap_path[2:] if ap_path.startswith("./") else ap_path
+            if (args.disposition == "deferred" and ap_path
+                    and ap_path in _branch_diff_paths(repo_root)):
+                sys.stderr.write(f"refused: fix it in this PR. {ap_path} is in this "
+                                 "branch's diff, so the finding is accepted and fixed "
+                                 "here, or rejected with --rationale.\n")
                 return 2
             target = rec
             found = True
