@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# new-setup-gate.sh <surface> <path> -- refuse ticket work in a repo on the old setup (ASK-6893).
+#
+# WHY ONE FILE. Founder 2026-12-11: "Putting it in a memory note is a waste of
+# time. Find a way to make sure this actually happens." Four surfaces refuse:
+# the Agent hook, the worker pick, pr-review-agent.sh and verify.sh. Each calls
+# this, so the decision and its single bypass live in one place.
+#
+# Exit 0 = go. Exit 2 = refused: the FAILing pieces are printed, and the one
+# bypass, the founder's kipi-approve for THIS surface and repo, is named.
+# A path in no fleet repo is not checked (new-setup-check.py says so, exit 0).
+# A missing check script refuses: a gate that silently opens is not a gate.
+set -uo pipefail
+surface="${1:?usage: new-setup-gate.sh <surface> <path>}"
+path="${2:?usage: new-setup-gate.sh <surface> <path>}"
+here="$(cd "$(dirname "$0")" && pwd)"
+check="$here/new-setup-check.py"
+[ -f "$check" ] || { echo "new-setup-gate: $check missing; refusing $surface" >&2; exit 2; }
+out="$(python3 "$check" --repo "$path" 2>&1)"; rc=$?
+[ "$rc" = 0 ] && exit 0
+# The one bypass: a signed, single-use, command-scoped token the founder mints.
+bypass="new-setup-bypass $surface"
+tok="${KIPI_CAPABILITY_TOKEN:-$HOME/.claude/bin/capability-token.sh}"
+repo="$(printf '%s\n' "$out" | sed -n 's/^FAIL [^(]*(\(.*\))$/\1/p' | head -1)"
+if [ -x "$tok" ] && [ -n "$repo" ] && "$tok" check "$bypass" "$repo" >/dev/null 2>&1; then
+  echo "new-setup-gate: $surface allowed once by kipi-approve in $repo" >&2
+  exit 0
+fi
+{
+  echo "REFUSED ($surface): this repo is not on the new setup (ASK-6893). No ticket work on the old setup."
+  printf '%s\n' "$out" | grep -E '^(FAIL|  FAIL)'
+  echo "Fix: bring the repo onto the new setup (kipi update; claude plugin update prd-os@kipi kipi-dsse@kipi)."
+  if [ -x "$tok" ] && [ -n "$repo" ]; then
+    echo "Founder-only bypass for one run: kipi-approve $("$tok" hash "$bypass" "$repo")"
+  fi
+} >&2
+exit 2

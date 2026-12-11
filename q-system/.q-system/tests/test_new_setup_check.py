@@ -1,0 +1,105 @@
+"""ASK-6893: new-setup-check.py says FAIL for a repo on the old setup and PASS for
+one on the new, per piece, and exits 1 on any FAIL. Fixture HOME and skeleton
+only: the live ~/.claude and registry are never read here.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "new-setup-check.py"
+NS = {"selector": ("q-system/.q-system/verify.sh",
+                   "# A MERGE OF THE DEFAULT BRANCH COUNTS ONLY THE BRANCH'S OWN DIFF (ASK-6892).\n"),
+      "reviewer": ("q-system/.q-system/scripts/pr-verdict-lib.sh",
+                   "# THE LAST ROUND REROUTES TOO (ASK-6892, founder\n")}
+
+
+def _w(p: Path, text: str) -> None:
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text)
+
+
+def _fleet(tmp: Path, new: bool) -> tuple[Path, Path, Path]:
+    home, skel, inst = tmp / "home", tmp / "skel", tmp / "inst"
+    for repo in (skel, inst):
+        for rel, marker in NS.values():
+            _w(repo / rel, marker if new else "# old\n")
+    _w(skel / "instance-registry.json", json.dumps({"instances": [{"name": "inst", "path": str(inst)}]}))
+    for name, ver in (("prd-os", "0.33.2"), ("kipi-dsse", "0.18.1")):
+        _w(skel / "plugins" / name / ".claude-plugin/plugin.json", json.dumps({"version": ver}))
+    cache = home / ".claude/plugins/cache/kipi"
+    _w(cache / "prd-os/x/scripts/prd_runner.py", "def _spillover_in_diff(\n" if new else "")
+    _w(cache / "kipi-dsse/x/scripts/issue_findings.py", "# FIX IT IN THIS PR (ASK-6892\n" if new else "")
+    loaded = ("0.33.2", "0.18.1") if new else ("0.32.2", "0.17.1")
+    _w(home / ".claude/plugins/installed_plugins.json", json.dumps({"plugins": {
+        "prd-os@kipi": [{"scope": "user", "version": loaded[0], "installPath": str(cache / "prd-os/x")}],
+        "kipi-dsse@kipi": [{"scope": "user", "version": loaded[1], "installPath": str(cache / "kipi-dsse/x")}]}}))
+    _w(home / ".claude/settings.json", '{"hooks": {"PreToolUse": [{"command": "exec_ticket_gate.py"}]}}'
+       if new else "{}")
+    return home, skel, inst
+
+
+def _run(home: Path, skel: Path, *args: str) -> subprocess.CompletedProcess:
+    env = dict(os.environ, KIPI_NEW_SETUP_HOME=str(home), KIPI_SKELETON=str(skel))
+    return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, env=env)
+
+
+def test_old_setup_fails_every_piece(tmp_path):
+    home, skel, inst = _fleet(tmp_path, new=False)
+    r = _run(home, skel)
+    assert r.returncode == 1, r.stdout + r.stderr
+    for piece in ("exec-ticket-gate", "reviewer", "selector", "fix-now", "plugin-versions"):
+        assert f"FAIL {piece}" in r.stdout, piece
+
+
+def test_new_setup_passes(tmp_path):
+    home, skel, inst = _fleet(tmp_path, new=True)
+    r = _run(home, skel)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout.count("PASS ") == 2 and "FAIL" not in r.stdout
+
+
+def test_one_old_piece_is_enough_to_fail(tmp_path):
+    home, skel, inst = _fleet(tmp_path, new=True)
+    _w(inst / NS["selector"][0], "# old\n")
+    r = _run(home, skel, "--repo", str(inst / "q-system"))
+    assert r.returncode == 1
+    assert "FAIL inst" in r.stdout and "FAIL selector" in r.stdout
+    assert "kipi-system" not in r.stdout  # --repo checks only the repo that holds the path
+
+
+def test_a_path_outside_the_fleet_is_not_checked(tmp_path):
+    home, skel, inst = _fleet(tmp_path, new=False)
+    r = _run(home, skel, "--repo", str(tmp_path / "elsewhere"))
+    assert r.returncode == 0 and "not a fleet repo" in r.stdout
+
+
+HOOK = SCRIPT.parent / "new-setup-agent-hook.py"
+
+
+def _spawn(home: Path, skel: Path, cwd: Path, prompt: str) -> subprocess.CompletedProcess:
+    env = dict(os.environ, KIPI_NEW_SETUP_HOME=str(home), KIPI_SKELETON=str(skel),
+               KIPI_CAPABILITY_TOKEN=str(home / "no-token-tool"))
+    payload = json.dumps({"tool_name": "Agent", "cwd": str(cwd), "tool_input": {"prompt": prompt}})
+    return subprocess.run([sys.executable, str(HOOK)], input=payload, capture_output=True,
+                          text=True, env=env)
+
+
+def test_agent_spawn_for_a_ticket_in_an_old_repo_is_refused(tmp_path):
+    home, skel, inst = _fleet(tmp_path, new=False)
+    r = _spawn(home, skel, inst, "Work ASK-6892 in this repo")
+    assert r.returncode == 2, r.stderr
+    assert "REFUSED (agent)" in r.stderr and "FAIL selector" in r.stderr
+
+
+def test_agent_spawn_for_a_ticket_in_a_new_repo_is_allowed(tmp_path):
+    home, skel, inst = _fleet(tmp_path, new=True)
+    assert _spawn(home, skel, inst, "Review PR #1097").returncode == 0
+
+
+def test_agent_spawn_without_a_ticket_is_not_checked(tmp_path):
+    home, skel, inst = _fleet(tmp_path, new=False)
+    assert _spawn(home, skel, inst, "summarise this file").returncode == 0
