@@ -220,3 +220,20 @@ def test_the_daily_alert_text_is_constant():
     plist = (SCRIPT.parent / "com.kipi.new-setup-check.plist").read_text()
     msg = plist.split('slack-notify.sh" "', 1)[1].split('"', 1)[0]
     assert "$(" not in msg and "ASK-6893" in msg
+
+
+def test_the_daily_job_grades_the_real_skeleton_and_fails_on_a_real_fail(tmp_path):
+    # PR #1098 round 3: pinned, the job ran its own origin/main copy, which derives the
+    # skeleton from its own path, so the kipi-system row always passed. Unpinned, the job
+    # runs the script inside the skeleton checkout; prove that copy grades that checkout.
+    table = json.loads((SCRIPT.parents[1] / "job-checkouts.json").read_text())
+    assert "com.kipi.new-setup-check" not in table["pinned"]
+    assert table["shared_exceptions"]["com.kipi.new-setup-check"]["ticket"] == "ASK-6893"
+    home, skel, _inst = _fleet(tmp_path, new=False)
+    copy = skel / "q-system/.q-system/scripts/new-setup-check.py"
+    copy.write_text(SCRIPT.read_text())
+    env = _env(KIPI_NEW_SETUP_HOME=str(home))
+    env.pop("KIPI_SKELETON", None)
+    r = subprocess.run([sys.executable, str(copy)], capture_output=True, text=True, env=env)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert f"FAIL kipi-system ({skel.resolve()})" in r.stdout, r.stdout
