@@ -35,9 +35,10 @@
 #   KIPI_GATE_PYTHON. sudo's env_reset drops them, so the founder's run uses the defaults.
 set -uo pipefail
 
-# BASE is the ASK-4681 gate live since 2026-11-13; PATCHED is the ASK-5448 source beside this file.
-BASE_SHA256="${KIPI_GATE_BASE_SHA256:-c1daf50d640757731c42d3351bb41b282071a3ce35114b90523178e6bc172654}"
-PATCHED_SHA256="ff679473923ee2d55282927530d6bacc6391594db021161d6eb07584819b168b"
+# BASE is the ASK-5448 gate live since 2026-12 (pinned in the live manifest on 2026-12-11);
+# PATCHED is the ASK-6896 source beside this file (TAMPER names the founder repin command).
+BASE_SHA256="${KIPI_GATE_BASE_SHA256:-ff679473923ee2d55282927530d6bacc6391594db021161d6eb07584819b168b}"
+PATCHED_SHA256="942f86790c14c00695dd5e596cc9b1b4549ea3fee7f5ddc02a935a99f714deef"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC="$HERE/rule_gate.py"
 # Three reproducers run: the ASK-4283 one (tracked worktree rules survive), the ASK-4681 one
