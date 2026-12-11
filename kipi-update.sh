@@ -4313,14 +4313,15 @@ record_sweep_history() {
   fi
   [ "$DRY_RUN" = "--dry-run" ] && mode="dry"
   sha="$(git -C "$SCRIPT_DIR" rev-parse HEAD 2>/dev/null || echo unknown)"
-  python3 - "$hist" "$mode" "$sha" "$PASS" "$FAIL" "$SKIP" "${ONLY:-}" "$FAILED_IDS" <<'PYEOF' ||
+  python3 - "$hist" "$mode" "$sha" "$PASS" "$FAIL" "$SKIP" "${ONLY:-}" "$FAILED_IDS" "${GATE_FAIL:-}" <<'PYEOF' ||
 import json, os, sys
 from datetime import datetime, timezone
-hist, mode, sha, updated, failed, skipped, only, ids = sys.argv[1:9]
+hist, mode, sha, updated, failed, skipped, only, ids, gates = sys.argv[1:10]
 row = {"ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "mode": mode,
        "skeleton_sha": sha, "updated": int(updated), "failed": int(failed),
        "skipped": int(skipped), "only": only,
-       "failed_names": [n for n in ids.splitlines() if n]}
+       "failed_names": [n for n in ids.splitlines() if n],
+       "gate_failed": gates.split()}
 os.makedirs(os.path.dirname(hist) or ".", exist_ok=True)
 with open(hist, "a", encoding="utf-8") as handle:
     handle.write(json.dumps(row) + "\n")
