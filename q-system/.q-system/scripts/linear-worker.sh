@@ -469,6 +469,14 @@ if [ ! -d "$TARGET_REPO" ]; then
 fi
 TARGET_REPO="$(cd "$TARGET_REPO" && pwd)"
 export TARGET_REPO
+# NO PICK ON THE OLD SETUP (ASK-6893). A repo failing new-setup-check.py is skipped,
+# before any pick, and one line goes to Sana naming it. Exit 0: a skip is not a crash.
+if [ -f "$SCRIPT_DIR/new-setup-gate.sh" ] && ! _nsg_err="$(bash "$SCRIPT_DIR/new-setup-gate.sh" worker "$TARGET_REPO" 2>&1)"; then
+  echo "$_nsg_err" >&2
+  echo "linear-worker: SKIP $TARGET_REPO, not on the new setup" >&2
+  bash "$NOTIFY" "worker skipped $TARGET_REPO: not on the new setup (ASK-6893). Run new-setup-check.py --repo $TARGET_REPO for the FAILing pieces." 2>/dev/null || true
+  exit 0
+fi
 # The target's slug, resolved ONCE. Every gh scope and every artifact path in
 # this script reads it from here (ASK-738).
 TARGET_SLUG="$(slug_for_repo "$TARGET_REPO" "${KIPI_SLUG_REGISTRY:-$SKEL/instance-registry.json}")"

@@ -103,3 +103,65 @@ def test_agent_spawn_for_a_ticket_in_a_new_repo_is_allowed(tmp_path):
 def test_agent_spawn_without_a_ticket_is_not_checked(tmp_path):
     home, skel, inst = _fleet(tmp_path, new=False)
     assert _spawn(home, skel, inst, "summarise this file").returncode == 0
+
+
+QS = SCRIPT.parents[1]
+
+
+def _with_surfaces(inst: Path) -> None:
+    """Real verify.sh, reviewer, gate and check copied into the fixture repo."""
+    import shutil
+    (inst / "q-system/.q-system/scripts").mkdir(parents=True, exist_ok=True)
+    shutil.copy(QS / "verify.sh", inst / "q-system/.q-system/verify.sh")
+    for f in ("new-setup-gate.sh", "new-setup-check.py", "pr-review-agent.sh"):
+        shutil.copy(QS / "scripts" / f, inst / "q-system/.q-system/scripts" / f)
+    subprocess.run(["git", "init", "-q", str(inst)], check=True)
+
+
+def _surface(home, skel, inst, *cmd):
+    env = dict(os.environ, KIPI_NEW_SETUP_HOME=str(home), KIPI_SKELETON=str(skel),
+               KIPI_CAPABILITY_TOKEN=str(home / "no-token-tool"))
+    return subprocess.run(["bash", *cmd], cwd=str(inst), capture_output=True, text=True,
+                          env=env, timeout=120)
+
+
+def test_verify_refuses_in_an_old_repo(tmp_path):
+    home, skel, inst = _fleet(tmp_path, new=False)
+    _with_surfaces(inst)
+    r = _surface(home, skel, inst, "q-system/.q-system/verify.sh", "--full")
+    assert r.returncode == 2 and "REFUSED (verify)" in r.stderr, r.stdout + r.stderr
+
+
+def test_verify_is_not_refused_in_a_new_repo(tmp_path):
+    home, skel, inst = _fleet(tmp_path, new=True)
+    _with_surfaces(inst)
+    # The fixture's markers live in the copied files, so restore them after the copy.
+    for rel, marker in NS.values():
+        p = inst / rel
+        p.write_text(p.read_text() + "\n" + marker)
+    r = _surface(home, skel, inst, "q-system/.q-system/verify.sh", "--full")
+    assert "REFUSED" not in r.stderr, r.stderr
+
+
+def test_reviewer_refuses_in_an_old_repo(tmp_path):
+    home, skel, inst = _fleet(tmp_path, new=False)
+    _with_surfaces(inst)
+    r = _surface(home, skel, inst, "q-system/.q-system/scripts/pr-review-agent.sh", "1")
+    assert r.returncode == 2 and "REFUSED (reviewer)" in r.stderr, r.stdout + r.stderr
+
+
+def test_worker_skips_an_old_repo_and_tells_sana(tmp_path):
+    import shutil
+    home, skel, inst = _fleet(tmp_path, new=False)
+    _with_surfaces(inst)
+    shutil.copy(QS / "scripts" / "linear-worker.sh", inst / "q-system/.q-system/scripts/linear-worker.sh")
+    sent = tmp_path / "sent.txt"
+    stub = tmp_path / "notify.sh"
+    stub.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{sent}"\n')
+    stub.chmod(0o755)
+    env = dict(os.environ, KIPI_NEW_SETUP_HOME=str(home), KIPI_SKELETON=str(skel),
+               KIPI_CAPABILITY_TOKEN=str(home / "no-token-tool"), KIPI_NOTIFY=str(stub))
+    r = subprocess.run(["bash", str(QS / "scripts" / "linear-worker.sh"), "--repo", str(inst)],
+                       capture_output=True, text=True, env=env, timeout=120)
+    assert r.returncode == 0 and "SKIP" in r.stderr, r.stdout + r.stderr
+    assert "not on the new setup" in sent.read_text()

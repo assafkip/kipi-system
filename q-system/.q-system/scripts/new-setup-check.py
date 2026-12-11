@@ -35,12 +35,17 @@ import sys
 from pathlib import Path
 
 HOME = Path(os.environ.get("KIPI_NEW_SETUP_HOME") or Path.home())
-SKEL = Path(os.environ.get("KIPI_SKELETON") or Path(__file__).resolve().parents[3])
+_HERE_ROOT = Path(__file__).resolve().parents[3]
+# An instance's copy of this script has no registry above it; the skeleton does.
+SKEL = Path(os.environ.get("KIPI_SKELETON") or (
+    _HERE_ROOT if (_HERE_ROOT / "instance-registry.json").is_file()
+    else Path.home() / "projects" / "kipi-system"))
 
 GATE_MARKER = "exec_ticket_gate"
 REVIEWER_FILE = "q-system/.q-system/scripts/pr-verdict-lib.sh"
 REVIEWER_MARKER = "THE LAST ROUND REROUTES TOO (ASK-6892"
 SELECTOR_FILE = "q-system/.q-system/verify.sh"
+CHIEF_SELECTOR_FILE = "scripts/precommit-tests.sh"   # chief vendors the selector here
 SELECTOR_MARKER = "A MERGE OF THE DEFAULT BRANCH COUNTS ONLY THE BRANCH'S OWN DIFF (ASK-6892)"
 FIX_NOW = {"prd-os": ("scripts/prd_runner.py", "def _spillover_in_diff("),
            "kipi-dsse": ("scripts/issue_findings.py", "FIX IT IN THIS PR (ASK-6892")}
@@ -105,11 +110,14 @@ def plugin_pieces(home: Path, skel: Path, repo: Path) -> dict[str, tuple[bool, s
 def repo_pieces(repo: Path, home: Path) -> dict[str, tuple[bool, str]]:
     if not repo.is_dir():
         return {"exists": (False, f"{repo} is not a directory")}
+    # A repo with no reviewer copy (chief) is reviewed by the skeleton's.
+    rev = repo / REVIEWER_FILE if (repo / REVIEWER_FILE).is_file() else SKEL / REVIEWER_FILE
+    sel = repo / SELECTOR_FILE if (repo / SELECTOR_FILE).is_file() else repo / CHIEF_SELECTOR_FILE
     gate = GATE_MARKER in _read(home / ".claude/settings.json") or GATE_MARKER in _read(repo / ".claude/settings.json")
     return {
         "exec-ticket-gate": (gate, "wired" if gate else "not in ~/.claude/settings.json nor the repo's"),
-        "reviewer": (REVIEWER_MARKER in _read(repo / REVIEWER_FILE), REVIEWER_FILE),
-        "selector": (SELECTOR_MARKER in _read(repo / SELECTOR_FILE), SELECTOR_FILE),
+        "reviewer": (REVIEWER_MARKER in _read(rev), str(rev)),
+        "selector": (SELECTOR_MARKER in _read(sel), str(sel)),
     }
 
 
