@@ -17,6 +17,13 @@ NS = {"selector": ("q-system/.q-system/verify.sh",
                    "# THE LAST ROUND REROUTES TOO (ASK-6892, founder\n")}
 
 
+def _env(**kw) -> dict:
+    """os.environ minus CI markers: the gate skips CI by design (PR #1098 review)."""
+    e = {k: v for k, v in os.environ.items() if k not in ("CI", "GITHUB_ACTIONS")}
+    e.update(kw)
+    return e
+
+
 def _w(p: Path, text: str) -> None:
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(text)
@@ -43,7 +50,7 @@ def _fleet(tmp: Path, new: bool) -> tuple[Path, Path, Path]:
 
 
 def _run(home: Path, skel: Path, *args: str) -> subprocess.CompletedProcess:
-    env = dict(os.environ, KIPI_NEW_SETUP_HOME=str(home), KIPI_SKELETON=str(skel))
+    env = _env(KIPI_NEW_SETUP_HOME=str(home), KIPI_SKELETON=str(skel))
     return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, env=env)
 
 
@@ -81,7 +88,7 @@ HOOK = SCRIPT.parent / "new-setup-agent-hook.py"
 
 
 def _spawn(home: Path, skel: Path, cwd: Path, prompt: str) -> subprocess.CompletedProcess:
-    env = dict(os.environ, KIPI_NEW_SETUP_HOME=str(home), KIPI_SKELETON=str(skel),
+    env = _env(KIPI_NEW_SETUP_HOME=str(home), KIPI_SKELETON=str(skel),
                KIPI_CAPABILITY_TOKEN=str(home / "no-token-tool"))
     payload = json.dumps({"tool_name": "Agent", "cwd": str(cwd), "tool_input": {"prompt": prompt}})
     return subprocess.run([sys.executable, str(HOOK)], input=payload, capture_output=True,
@@ -119,7 +126,7 @@ def _with_surfaces(inst: Path) -> None:
 
 
 def _surface(home, skel, inst, *cmd):
-    env = dict(os.environ, KIPI_NEW_SETUP_HOME=str(home), KIPI_SKELETON=str(skel),
+    env = _env(KIPI_NEW_SETUP_HOME=str(home), KIPI_SKELETON=str(skel),
                KIPI_CAPABILITY_TOKEN=str(home / "no-token-tool"))
     return subprocess.run(["bash", *cmd], cwd=str(inst), capture_output=True, text=True,
                           env=env, timeout=120)
@@ -128,7 +135,7 @@ def _surface(home, skel, inst, *cmd):
 def test_verify_refuses_in_an_old_repo(tmp_path):
     home, skel, inst = _fleet(tmp_path, new=False)
     _with_surfaces(inst)
-    r = _surface(home, skel, inst, "q-system/.q-system/verify.sh", "--full")
+    r = _surface(home, skel, inst, "q-system/.q-system/verify.sh", "--staged")
     assert r.returncode == 2 and "REFUSED (verify)" in r.stderr, r.stdout + r.stderr
 
 
@@ -139,7 +146,7 @@ def test_verify_is_not_refused_in_a_new_repo(tmp_path):
     for rel, marker in NS.values():
         p = inst / rel
         p.write_text(p.read_text() + "\n" + marker)
-    r = _surface(home, skel, inst, "q-system/.q-system/verify.sh", "--full")
+    r = _surface(home, skel, inst, "q-system/.q-system/verify.sh", "--staged")
     assert "REFUSED" not in r.stderr, r.stderr
 
 
@@ -159,9 +166,57 @@ def test_worker_skips_an_old_repo_and_tells_sana(tmp_path):
     stub = tmp_path / "notify.sh"
     stub.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{sent}"\n')
     stub.chmod(0o755)
-    env = dict(os.environ, KIPI_NEW_SETUP_HOME=str(home), KIPI_SKELETON=str(skel),
+    env = _env(KIPI_NEW_SETUP_HOME=str(home), KIPI_SKELETON=str(skel),
                KIPI_CAPABILITY_TOKEN=str(home / "no-token-tool"), KIPI_NOTIFY=str(stub))
     r = subprocess.run(["bash", str(QS / "scripts" / "linear-worker.sh"), "--repo", str(inst)],
                        capture_output=True, text=True, env=env, timeout=120)
     assert r.returncode == 0 and "SKIP" in r.stderr, r.stdout + r.stderr
     assert "not on the new setup" in sent.read_text()
+
+
+
+def test_verify_full_and_ci_are_not_gated(tmp_path):
+    # PR #1098 review major 1: CI has no Claude install; only the commit door gates.
+    home, skel, inst = _fleet(tmp_path, new=False)
+    _with_surfaces(inst)
+    assert "REFUSED" not in _surface(home, skel, inst, "q-system/.q-system/verify.sh", "--full").stderr
+    env = _env(KIPI_NEW_SETUP_HOME=str(home), KIPI_SKELETON=str(skel), CI="true")
+    r = subprocess.run(["bash", str(SCRIPT.parent / "new-setup-gate.sh"), "verify", str(inst)],
+                       capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stderr
+
+
+def test_reviewer_gates_the_review_repo_not_its_cwd(tmp_path):
+    # PR #1098 review major 3: the dispatcher runs the reviewer from its own checkout.
+    home, skel, inst = _fleet(tmp_path, new=False)
+    _with_surfaces(inst)
+    elsewhere = tmp_path / "dispatch-checkout"
+    elsewhere.mkdir()
+    env = _env(KIPI_NEW_SETUP_HOME=str(home), KIPI_SKELETON=str(skel),
+               KIPI_CAPABILITY_TOKEN=str(home / "no-token-tool"))
+    r = subprocess.run(["bash", str(inst / "q-system/.q-system/scripts/pr-review-agent.sh"), "1",
+                        "--repo", str(inst)], cwd=str(elsewhere), capture_output=True,
+                       text=True, env=env, timeout=120)
+    assert r.returncode == 2 and "REFUSED (reviewer)" in r.stderr, r.stdout + r.stderr
+
+
+def test_a_version_bump_on_the_branch_is_not_refused(tmp_path):
+    # PR #1098 review major 2: compare with the merged version, not the working tree.
+    home, skel, inst = _fleet(tmp_path, new=True)
+    g = ["-c", "user.email=t@t", "-c", "user.name=t"]
+    subprocess.run(["git", "init", "-q", "-b", "main", str(skel)], check=True)
+    subprocess.run(["git", "-C", str(skel), *g, "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(skel), *g, "commit", "-q", "-m", "s"], check=True)
+    subprocess.run(["git", "clone", "-q", "--bare", str(skel), str(tmp_path / "o.git")], check=True)
+    subprocess.run(["git", "-C", str(skel), "remote", "add", "origin", str(tmp_path / "o.git")], check=True)
+    subprocess.run(["git", "-C", str(skel), "fetch", "-q", "origin"], check=True)
+    _w(skel / "plugins/prd-os/.claude-plugin/plugin.json", json.dumps({"version": "0.33.3"}))
+    r = _run(home, skel)
+    assert r.returncode == 0, r.stdout
+
+
+def test_the_daily_alert_text_is_constant():
+    # PR #1098 review: a per-repo text files a new ticket each time the set changes.
+    plist = (SCRIPT.parent / "com.kipi.new-setup-check.plist").read_text()
+    msg = plist.split('slack-notify.sh" "', 1)[1].split('"', 1)[0]
+    assert "$(" not in msg and "ASK-6893" in msg

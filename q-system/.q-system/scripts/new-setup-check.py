@@ -78,6 +78,22 @@ def registry_repos(skel: Path) -> list[tuple[str, Path]]:
     return out
 
 
+def _merged_version(skel: Path, name: str) -> str:
+    """The version on origin/main, not the working tree: a commit that bumps a
+    plugin cannot be refused by its own pre-commit for a version no install can
+    have until it merges (PR #1098 review, major 2). Falls back to the file when
+    git cannot answer (a fixture skeleton with no git)."""
+    import subprocess
+    rel = f"plugins/{name}/.claude-plugin/plugin.json"
+    r = subprocess.run(["git", "-C", str(skel), "show", f"origin/main:{rel}"],
+                       capture_output=True, text=True)
+    text = r.stdout if r.returncode == 0 else _read(skel / rel)
+    try:
+        return json.loads(text or "{}").get("version", "")
+    except ValueError:
+        return ""
+
+
 def plugin_pieces(home: Path, skel: Path, repo: Path) -> dict[str, tuple[bool, str]]:
     """fix-now and plugin-versions: what Claude loads IN THIS REPO."""
     try:
@@ -96,7 +112,7 @@ def plugin_pieces(home: Path, skel: Path, repo: Path) -> dict[str, tuple[bool, s
             fix_bad.append(f"{name} not installed")
             ver_bad.append(f"{name} not installed")
             continue
-        want = json.loads(_read(skel / "plugins" / name / ".claude-plugin/plugin.json") or "{}").get("version", "")
+        want = _merged_version(skel, name)
         for r in rows:
             path = Path(r.get("installPath", ""))
             if marker not in _read(path / rel):

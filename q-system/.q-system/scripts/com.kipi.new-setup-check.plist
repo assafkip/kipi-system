@@ -2,8 +2,9 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- com.kipi.new-setup-check (ASK-6893). Once a day, every fleet repo is checked
      for the new DSSE/PRD setup by new-setup-check.py. On any FAIL, one line
-     naming the failing repos goes through slack-notify.sh, which files it in
-     Sana's Linear queue and pages nobody. Founder 2026-12-11: "we cannot have
+     goes through slack-notify.sh, which files it in
+     Sana's Linear queue and pages nobody. The text is constant so a repeat counts on the open
+     ticket instead of filing a new one; the repo list is in the log. Founder 2026-12-11: "we cannot have
      the old setup running anymore."
 
      Skeleton-only: it reads instance-registry.json, which only the skeleton has.
@@ -16,7 +17,7 @@
   <key>ProgramArguments</key>
   <array>
     <string>/bin/bash</string><string>-lc</string>
-    <string>S=__KIPI_REPO__/q-system/.q-system/scripts; out="$(python3 "$S/new-setup-check.py")"; rc=$?; printf '%s\n' "$out"; [ "$rc" = 0 ] || bash "$S/slack-notify.sh" "new-setup-check: repos on the old setup: $(printf '%s\n' "$out" | sed -n 's/^FAIL \([^ ]*\).*/\1/p' | tr '\n' ' ')(ASK-6893)"; exit 0</string>
+    <string>S=__KIPI_REPO__/q-system/.q-system/scripts; out="$(python3 "$S/new-setup-check.py")"; rc=$?; printf '%s\n' "$out"; [ "$rc" = 0 ] || bash "$S/slack-notify.sh" "new-setup-check: one or more fleet repos are on the old setup (ASK-6893). The list is in new-setup-check.out.log."; exit 0</string>
   </array>
   <key>StartCalendarInterval</key><dict><key>Hour</key><integer>7</integer><key>Minute</key><integer>40</integer></dict>
   <key>RunAtLoad</key><false/>

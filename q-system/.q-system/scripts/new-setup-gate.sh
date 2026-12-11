@@ -13,6 +13,9 @@
 set -uo pipefail
 surface="${1:?usage: new-setup-gate.sh <surface> <path>}"
 path="${2:?usage: new-setup-gate.sh <surface> <path>}"
+# CI runners have no Claude install and no skeleton checkout; the setup is a
+# property of a dev box that starts ticket work (PR #1098 review, major 1).
+if [ -n "${CI:-}${GITHUB_ACTIONS:-}" ]; then exit 0; fi
 here="$(cd "$(dirname "$0")" && pwd)"
 check="$here/new-setup-check.py"
 [ -f "$check" ] || { echo "new-setup-gate: $check missing; refusing $surface" >&2; exit 2; }
