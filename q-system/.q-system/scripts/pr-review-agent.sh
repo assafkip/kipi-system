@@ -2466,14 +2466,14 @@ else
 fi
 # FIX IN THE PR, NOT IN A TICKET (ASK-6627, sp-5547e18c). A nonblocking major
 # naming a file this PR changes goes back as rework while rounds remain: the
-# verdict becomes REQUEST CHANGES for this round and nothing is filed. The last
-# round (MAX_ROUNDS) keeps the old capture path, so the cap is unchanged.
+# verdict becomes REQUEST CHANGES for this round and nothing is filed. Since
+# ASK-6892 the last round (MAX_ROUNDS) blocks too: the cap ends in an RCA, not a ticket.
 # Placed BEFORE the record and status are written so they agree with the verdict.
 # Minors are untouched: a minor already rides along in a REQUEST CHANGES review.
 if [ -n "$ISSUE" ]; then
   _V_BEFORE="$VERDICT"
   VERDICT="$(fix_in_pr_apply "$REVIEW" "$PR_CONTEXT_DIR/pr.files" "$((PRIOR_ROUNDS + 1))" "$MAX_ROUNDS" "$VERDICT")"
-  [ "$VERDICT" = "$_V_BEFORE" ] || echo "  FIX-IN-PR: nonblocking major(s) name a file in this PR's diff and round $((PRIOR_ROUNDS + 1)) of $MAX_ROUNDS leaves a next round; verdict $_V_BEFORE -> $VERDICT, nothing filed." >&2
+  [ "$VERDICT" = "$_V_BEFORE" ] || echo "  FIX-IN-PR: nonblocking major(s) name a file in this PR's diff (round $((PRIOR_ROUNDS + 1)) of $MAX_ROUNDS); verdict $_V_BEFORE -> $VERDICT, nothing filed." >&2
 fi
 echo "  verdict: ${VERDICT:-unstated}$DRY_NOTE"
 

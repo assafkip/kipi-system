@@ -177,6 +177,28 @@ if [ "$MODE" = "--staged" ]; then
   # with `-c diff.renames=false`, both names appear and test_helper.py is picked.
   ANY_STAGED="$(git -C "$REPO" diff -z --cached --no-renames --name-only | tr '\0' '\n')"
   STAGED="$(git -C "$REPO" diff -z --cached --name-only --diff-filter=ACMR | tr '\0' '\n')"
+  # A MERGE OF THE DEFAULT BRANCH COUNTS ONLY THE BRANCH'S OWN DIFF (ASK-6892).
+  # Against HEAD, the merge commit's index holds every file main changed since
+  # the branch last synced: consulting PR #845's main merge selected 343 test
+  # files, 171 of them main's, and the commit took 25 to 41 minutes. Main's
+  # files were graded on main. So when MERGE_HEAD is one commit already on
+  # origin's default branch, diff the index against MERGE_HEAD instead: what
+  # is left is exactly what the PR changes. Any other merge keeps the HEAD diff.
+  _mh_file="$(git -C "$REPO" rev-parse --git-path MERGE_HEAD)"
+  case "$_mh_file" in /*) ;; *) _mh_file="$REPO/$_mh_file" ;; esac
+  if [ -f "$_mh_file" ] && [ "$(grep -c . "$_mh_file")" = 1 ]; then
+    _mh="$(head -1 "$_mh_file")"
+    _dref="$(git -C "$REPO" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null || true)"
+    for _cand in "$_dref" origin/main origin/master; do
+      if [ -n "$_cand" ] && git -C "$REPO" rev-parse --verify -q "$_cand^{commit}" >/dev/null \
+         && git -C "$REPO" merge-base --is-ancestor "$_mh" "$_cand" 2>/dev/null; then
+        ANY_STAGED="$(git -C "$REPO" diff -z --cached --no-renames --name-only "$_mh" | tr '\0' '\n')"
+        STAGED="$(git -C "$REPO" diff -z --cached --name-only --diff-filter=ACMR "$_mh" | tr '\0' '\n')"
+        echo "verify.sh --staged: merge of $_cand, checking only the branch's own diff ($(printf '%s' "$ANY_STAGED" | grep -c .) paths)"
+        break
+      fi
+    done
+  fi
   if [ -z "$ANY_STAGED" ]; then
     echo "verify.sh --staged: nothing staged, nothing to verify."
     exit 0

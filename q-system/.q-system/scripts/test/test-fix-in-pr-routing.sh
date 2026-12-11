@@ -40,10 +40,10 @@ out="$(fix_in_pr_rows "$W/review.md" "$W/files" 1 3)"
   || fail "round 1 of 3 should route only the in-diff nonblocking major, got: $out"
 echo "  ok: in-diff nonblocking major routes; off-diff, blocking and minor rows do not"
 
-# the cap: the last round routes nothing, so MAX_ROUNDS still ends the loop
-[ -z "$(fix_in_pr_rows "$W/review.md" "$W/files" 3 3)" ] || fail "last round must route nothing (cap)"
-[ -z "$(fix_in_pr_rows "$W/review.md" "$W/files" 4 3)" ] || fail "past the cap must route nothing"
-echo "  ok: the last round and past it route nothing"
+# the last round routes too (ASK-6892): an in-diff major is fixed in this PR,
+# never filed. Consulting PR #864 was the follow-up PR this used to produce.
+[ "$(fix_in_pr_rows "$W/review.md" "$W/files" 3 3)" = "$out" ] || fail "last round must still route the in-diff major"
+echo "  ok: the last round routes the in-diff major too"
 
 # location shapes: backticks, ./ prefix, a line range; a pipe in the claim
 cat > "$W/r2.md" <<'EOF'
@@ -71,8 +71,7 @@ grep -q '^major|the guard skips a symlink|q-system/a.sh:40$' "$W/rw.md" || fail 
 grep -q '^major|a different file is wrong|q-system/elsewhere.sh:7|nonblocking$' "$W/rw.md" || fail "an off-diff row lost its mark"
 grep -q '^FIX-IN-PR' "$W/rw.md" || fail "the review does not say why it is blocking"
 cp "$W/review.md" "$W/rw2.md"
-[ "$(fix_in_pr_apply "$W/rw2.md" "$W/files" 3 3 "APPROVE WITH NITS" 2>/dev/null)" = "APPROVE WITH NITS" ] || fail "the last round flipped the verdict"
-cmp -s "$W/rw2.md" "$W/review.md" || fail "the last round rewrote the review"
+[ "$(fix_in_pr_apply "$W/rw2.md" "$W/files" 3 3 "APPROVE WITH NITS" 2>/dev/null)" = "REQUEST CHANGES" ] || fail "the last round did not block the in-diff major"
 for v in "REQUEST CHANGES" "APPROVE"; do
   cp "$W/review.md" "$W/rw3.md"
   [ "$(fix_in_pr_apply "$W/rw3.md" "$W/files" 1 3 "$v" 2>/dev/null)" = "$v" ] || fail "verdict $v changed"
@@ -87,7 +86,7 @@ mkdir "$W/ro" && cp "$W/review.md" "$W/ro/r.md" && chmod 555 "$W/ro"
 out="$(fix_in_pr_apply "$W/ro/r.md" "$W/files" 1 3 "APPROVE WITH NITS" 2>"$W/err")"
 chmod 755 "$W/ro"
 [ "$out" = "APPROVE WITH NITS" ] && grep -q "WARN: fix-in-PR" "$W/err" || fail "a failed rewrite was silent or flipped the verdict (out=$out)"
-echo "  ok: verdict flips only from APPROVE WITH NITS, rows become blocking in the review, last round untouched"
+echo "  ok: verdict flips only from APPROVE WITH NITS, rows become blocking in the review, last round included"
 
 # wiring: the agent calls it before the verdict is recorded, and keeps the cap args
 AG="$SCRIPT_DIR/../pr-review-agent.sh"

@@ -1502,6 +1502,50 @@ def _spillover_linear_filer(cfg: Config):
         return None
 
 
+def _branch_diff_paths(repo_root) -> list:
+    """The open branch's own changed paths: merge-base with origin's default branch
+    to HEAD. Empty on the default branch itself (a shared checkout's unpushed or
+    dirty files are not a PR) and when git cannot answer."""
+    try:
+        head = _git(repo_root, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+        ref = _git(repo_root, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD").stdout.strip()
+        for cand in ([ref] if ref else []) + ["origin/main", "origin/master"]:
+            if _git(repo_root, "rev-parse", "--verify", "-q", cand + "^{commit}").returncode == 0:
+                ref = cand
+                break
+        else:
+            return []
+        if not head or head == "HEAD" or head == ref.split("/", 1)[-1]:
+            return []
+        mb = _git(repo_root, "merge-base", ref, "HEAD").stdout.strip()
+        if not mb:
+            return []
+        out = _git(repo_root, "diff", "--name-only", "--no-renames", mb, "HEAD").stdout
+    except CommitRefError:
+        return []
+    return [p for p in out.splitlines() if p.strip()]
+
+
+def _spillover_in_diff(repo_root, desc: str, files) -> list:
+    """The PR's own files a finding names (ASK-6892). A path token in --desc, or a
+    --file, that equals a changed path or ends one at a `/`, counts.
+
+    Why: founder 2026-12-11, "no new PR for something that can be fixed now".
+    Consulting PR #845 filed in-PR findings as spillover and PR #864 was opened
+    for a review minor on its own files. A finding on a file the branch already
+    changes is fixed in that branch, never queued."""
+    changed = _branch_diff_paths(repo_root)
+    if not changed:
+        return []
+    tokens = set(re.findall(r"[\w./-]+\.\w+", desc or "")) | {f for f in (files or []) if f}
+    tokens = {t[2:] if t.startswith("./") else t for t in tokens}
+    hit = []
+    for p in changed:
+        if any(t and (p == t or p.endswith("/" + t)) for t in tokens):
+            hit.append(p)
+    return hit
+
+
 def _spillover_plan_refusal(cfg: Config, desc: str) -> str:
     """'' to allow; else the refusal text (ASK-6861).
 
@@ -2526,6 +2570,14 @@ def cmd_spillover(cfg: Config, args) -> int:
         plan_refusal = _spillover_plan_refusal(cfg, args.desc)
         if plan_refusal:
             sys.stderr.write(plan_refusal + "\n")
+            return 2
+        in_diff = _spillover_in_diff(cfg.repo_root, args.desc, getattr(args, "file", None))
+        if in_diff:
+            sys.stderr.write(
+                "refused: fix it in this PR (ASK-6892). The finding names "
+                + ", ".join(in_diff) + ", which this branch already changes. "
+                "A finding on the PR's own files is fixed in the PR, never "
+                "queued as spillover or a follow-up PR.\n")
             return 2
         sid = args.id or f"sp-{_hashlib.sha256((args.source + args.desc).encode()).hexdigest()[:8]}"
         dor = _spillover_read_dor(args)
@@ -3575,6 +3627,8 @@ def main(argv: list[str] | None = None) -> int:
     sp_add = spill_sub.add_parser("add")
     sp_add.add_argument("--source", required=True, help="originating prd-id or issue-id")
     sp_add.add_argument("--desc", required=True, help="what the out-of-scope finding is")
+    sp_add.add_argument("--file", action="append", default=None,
+                        help="a file the finding is in; one inside this branch's diff is refused (ASK-6892)")
     sp_add.add_argument("--id", help="stable id (default: derived from source+desc)")
     # choices, so the CLI refuses an unrecognized severity at the door rather
     # than storing it and letting the gate mis-bucket it (Codex, PR #110 r2).
