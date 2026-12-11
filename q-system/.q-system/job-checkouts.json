@@ -31,7 +31,9 @@
     "com.kipi.pr-owner",
     "com.kipi.review-outcome-watch",
     "com.kipi.spillover-linear-check",
+    "com.kipi.stall-check",
     "com.kipi.stall-sweep",
+    "com.kipi.triage-liveness",
     "com.kipi.worktree-reaper"
   ],
   "shared_exceptions": {
