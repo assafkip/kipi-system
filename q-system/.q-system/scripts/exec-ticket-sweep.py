@@ -48,7 +48,6 @@ query($team: String!, $after: String) {
 }"""
 ONE_QUERY = ("query($id: String!) { issue(id: $id) { identifier title description updatedAt url"
              " state { type } attachments(first: 30) { nodes { url metadata } } } }")
-MACHINE_MARKERS = ("kipi-alert-fingerprint", "kipi-spillover", "Filed automatically", "spillover sp-")
 
 
 def _key() -> str:
@@ -83,13 +82,46 @@ def is_machine(issue: dict) -> bool:
     needs-triage label every automated filer sets (automated-filer-marking.md)."""
     d = issue.get("description") or ""
     labels = {n.get("name") for n in ((issue.get("labels") or {}).get("nodes") or [])}
-    return (any(m in d for m in MACHINE_MARKERS)
+    return (any(m in d for m in gate.MACHINE_MARKERS)
             or (issue.get("title") or "").startswith("chief-bot:")
             or "needs-triage" in labels)
 
 
+_CAP_WORD = re.compile(r"\b[A-Z][a-z]{2,}\b")
+
+
+def tree_vocabulary(root: Path, outdir: Path) -> set:
+    """Capitalized words the tracked tree already carries, fixtures and data CSVs out."""
+    import subprocess
+    out = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], capture_output=True)
+    words = set()
+    for rel in out.stdout.decode().split("\0"):
+        p = root / rel
+        if not rel or rel.endswith(".csv") or p.parent.resolve() == outdir.resolve():
+            continue
+        try:
+            words |= set(_CAP_WORD.findall(p.read_text(encoding="utf-8", errors="ignore")))
+        except OSError:
+            continue
+    return words
+
+
+def unknown_names(text: str, vocabulary: set) -> list:
+    """Capitalized words no tracked file carries: a person's name, until shown otherwise."""
+    return sorted({w for w in _CAP_WORD.findall(text) if w not in vocabulary})
+
+
 def capture(outdir: str, ids: list) -> int:
+    """Write Linear tickets as test fixtures. This repo is PUBLIC.
+
+    PR #1093 round 1 blocker: a captured ticket carried a third party's given
+    name, which client-name-guard.py cannot see (it matches a fixed token list).
+    A ticket whose text has a capitalized word no tracked file carries is not
+    written; the word is printed masked. Pick an engineering-only ticket instead.
+    """
     Path(outdir).mkdir(parents=True, exist_ok=True)
+    vocab = tree_vocabulary(Path(__file__).resolve().parents[3], Path(outdir))
+    rc = 0
     for i in ids:
         issue = gql(ONE_QUERY, {"id": i})["issue"]
         issue["captured_from"] = "linear-graphql"
@@ -97,9 +129,15 @@ def capture(outdir: str, ids: list) -> int:
         # the file lists GitHub returned at capture time.
         urls = gate.merged_pr_urls((issue.pop("attachments") or {}).get("nodes") or [])
         issue["merged_pr_files"] = {u: gate.pr_files(u) for u in urls}
+        names = unknown_names(f"{issue.get('title') or ''}\n{issue.get('description') or ''}", vocab)
+        if names:
+            print(f"NOT captured {issue['identifier']}: {len(names)} word(s) no tracked file carries "
+                  f"(masked: {', '.join(w[0] + '*' * (len(w) - 1) for w in names)})")
+            rc = 1
+            continue
         (Path(outdir) / f"{issue['identifier']}.json").write_text(json.dumps(issue, indent=2) + "\n")
         print(f"captured {issue['identifier']} (updatedAt {issue['updatedAt']})")
-    return 0
+    return rc
 
 
 CLOSED_QUERY = """

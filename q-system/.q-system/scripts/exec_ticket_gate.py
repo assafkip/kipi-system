@@ -142,6 +142,19 @@ class PlanTicketRefused(ValueError):
 
 MISSING_CODE_MARK = "<!-- exec-ticket-gate: defect report names no code path -->"
 
+# Markers a machine filer leaves on a defect report (automated-filer-marking.md).
+# Owned here so the hook and exec-ticket-sweep.py read one list. PR #1093 round 1
+# major: the hook judged a drained alert strictly while ensure(defect=True) had
+# filed the same bytes, so /linear-drain could never re-file a queued alert.
+MACHINE_MARKERS = ("kipi-alert-fingerprint", "kipi-spillover", "Filed automatically",
+                   "spillover sp-", MISSING_CODE_MARK)
+
+
+def is_machine_report(title: str, description: str) -> bool:
+    """A defect report filed by a detector, not a person."""
+    d = description or ""
+    return any(m in d for m in MACHINE_MARKERS) or (title or "").startswith("chief-bot:")
+
 
 def ensure(title: str, description: str, check_hint: str = "", defect: bool = False) -> str:
     """For scripts. Returns the description to file, or raises PlanTicketRefused.
@@ -333,10 +346,16 @@ def hook(stdin) -> int:
         if why:
             _deny(f"exec-ticket-gate: {tin.get('id')} cannot move to Done: {why} ({RULE_ID})")
         return 0
-    v = check(tin.get("title") or "", tin.get("description") or "")
-    _log({"ts": time.time(), "verdict": "allow" if v["ok"] else "deny",
-          "title": (tin.get("title") or "")[:80], "reasons": v["reasons"]})
-    if v["ok"]:
+    title, desc = tin.get("title") or "", tin.get("description") or ""
+    v = check(title, desc)
+    # A machine-marked defect report gets ensure(defect=True)'s answer: only a
+    # plan shape is refused, a thin report is filed and the sweep counts it.
+    lenient = is_machine_report(title, desc) and not v["plan"]
+    allowed = v["ok"] or lenient
+    _log({"ts": time.time(), "verdict": ("allow-defect" if lenient and not v["ok"] else
+                                         "allow" if allowed else "deny"),
+          "title": title[:80], "reasons": v["reasons"]})
+    if allowed:
         return 0
     _deny(refusal_text(v))
     return 0

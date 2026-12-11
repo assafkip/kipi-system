@@ -911,10 +911,6 @@ def draft_one(issue: dict, timeout: int, prompt: str | None = None) -> tuple:
         reason = f"draft had no Energy/Time line ({len(out)} chars), not written{missing}"
         print(f"  {issue['identifier']}: {reason}", file=sys.stderr)
         return None, reason
-    shape = exec_shape_reason(issue.get("title") or "", out)
-    if shape:
-        print(f"  {issue['identifier']}: {shape}", file=sys.stderr)
-        return None, shape
     return out, ""
 
 
@@ -1501,6 +1497,15 @@ def main() -> int:
         # TWO-argument lambda; passing a third positional on the first-draft path
         # breaks that suite with a TypeError. The first-draft call stays exactly
         # the arity it has always been.
+        # ASK-6861: the plan verdict reads the title only, so it is judged BEFORE
+        # the model call. PR #1093 round 1: judged after, every plan ticket cost a
+        # discarded run and landed in `failed`, a failure report nothing clears.
+        shape = exec_shape_reason(issue.get("title") or "", "")
+        if shape:
+            print(f"  not drafted {issue['identifier']}: {shape}; "
+                  f"exec-ticket-sweep.py lists it for rewrite")
+            continue
+
         if mode == "redraft":
             attempt = redraft_state(desc)[0] + 1
             body, reason = draft_one(issue, args.timeout, REDRAFT_PROMPT.format(

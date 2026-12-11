@@ -1979,9 +1979,14 @@ def cmd_create(args) -> int:
             "description": issue["description"],
             "teamId": team_id,
         }
-        payload["description"] = _exec_ticket_gate().ensure(
-            payload["title"], payload["description"], defect=True,
-            check_hint="the capability check that filed it passes on its next linear-sync.py run.")
+        try:
+            payload["description"] = _exec_ticket_gate().ensure(
+                payload["title"], payload["description"], defect=True,
+                check_hint="the capability check that filed it passes on its next linear-sync.py run.")
+        except ValueError as exc:  # PlanTicketRefused: skip this one, file the rest
+        # PR #1093 round 1: an uncaught refusal skipped this loop's own failure path.
+            print(f"  not filed {issue['title'][:60]!r}: {exc}", file=sys.stderr)
+            continue
         if project:
             payload["projectId"] = project["id"]
         try:

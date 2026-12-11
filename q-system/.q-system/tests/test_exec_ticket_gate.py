@@ -54,9 +54,10 @@ gate = _load("exec_ticket_gate", GATE_PATH)
 # Named file by file so verify_select.py ties each captured fixture to this test.
 # Loaded by id alone, a staged fixture had no owner and pulled the whole suite
 # into the commit door (ASK-6861 first commit).
+# ASK-3280.json was dropped in PR #1093 round 1: it carried a third party's given
+# name. exec-ticket-sweep.py --capture now refuses that class (test below).
 FIXTURE_FILES = (
     "ASK-3067.json",
-    "ASK-3280.json",
     "ASK-3359.json",
     "ASK-4210.json",
     "ASK-4546.json",
@@ -93,7 +94,7 @@ def test_fixtures_are_captured_not_typed():
         assert d["identifier"] == p.stem, p.name
 
 
-@pytest.mark.parametrize("ident", ["ASK-6025", "ASK-5396", "ASK-3280"])
+@pytest.mark.parametrize("ident", ["ASK-6025", "ASK-5396"])
 def test_red_plan_titles_refuse(ident):
     d = fx(ident)
     v = gate.check(d["title"], d["description"])
@@ -132,7 +133,7 @@ def test_defect_reports_are_filed_never_refused(ident):
     assert "Done when: a regression test passes" in out
 
 
-@pytest.mark.parametrize("ident", ["ASK-6025", "ASK-3280"])
+@pytest.mark.parametrize("ident", ["ASK-6025", "ASK-5396"])
 def test_a_hint_never_launders_a_plan(ident):
     d = fx(ident)
     with pytest.raises(gate.PlanTicketRefused):
@@ -298,3 +299,40 @@ def test_unguarded_detects_a_filer_without_the_check(tmp_path, monkeypatch):
     bad.write_text('ISSUE_CREATE = "mutation { issueCreate(input: $i) { success } }"\n')
     monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
     assert unguarded(["bad-filer.py"]) == ["bad-filer.py"]
+
+
+# --- PR #1093 round 1 ------------------------------------------------------------
+
+@pytest.mark.parametrize("ident", ["ASK-5961", "ASK-6640"])
+def test_hook_files_a_machine_defect_report_that_ensure_files(ident, tmp_path):
+    """Major: the hook denied a drained alert that ensure(defect=True) had filed."""
+    d = fx(ident)
+    assert gate.check(d["title"], d["description"])["ok"] is False  # strict check refuses
+    assert gate.is_machine_report(d["title"], d["description"])
+    assert run_hook(create_input(d), tmp_path) == ""
+    row = json.loads((tmp_path / "hook.jsonl").read_text().splitlines()[-1])
+    assert row["verdict"] == "allow-defect"
+
+
+def test_a_machine_marker_never_launders_a_plan(tmp_path):
+    d = fx("ASK-6025")
+    tin = {**create_input(d), "description": d["description"] + "\n<!-- kipi-alert-fingerprint: x -->"}
+    assert json.loads(run_hook(tin, tmp_path))["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_drafter_plan_verdict_needs_no_draft():
+    """Minor: the plan verdict reads the title only, so the drafter judges it
+    before the model call. A draft must never be needed to reach it."""
+    drafter = _load("linear_dor_drafter_x", SCRIPTS / "linear-dor-drafter.py")
+    assert drafter.exec_shape_reason(fx("ASK-5396")["title"], "").startswith("draft not written")
+    assert drafter.exec_shape_reason(fx("ASK-6861")["title"], "") == ""
+    src = (SCRIPTS / "linear-dor-drafter.py").read_text()
+    loop = src[src.index("def main"):]
+    assert loop.index("exec_shape_reason(") < loop.index("draft_one(issue, args.timeout")
+
+
+def test_capture_refuses_a_word_no_tracked_file_carries():
+    """Blocker: a captured ticket carried a person's given name into this public repo."""
+    sweep = _load("exec_ticket_sweep_x", SCRIPTS / "exec-ticket-sweep.py")
+    assert sweep.unknown_names("Zorvath approved the plan in Linear", {"Linear"}) == ["Zorvath"]
+    assert sweep.unknown_names("Linear ticket", {"Linear"}) == []

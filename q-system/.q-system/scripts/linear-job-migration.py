@@ -219,9 +219,14 @@ def main() -> int:
             continue
         payload = {"title": issue["title"][:250], "description": issue["body"],
                    "teamId": team_id}
-        payload["description"] = _exec_ticket_gate().ensure(
-            payload["title"], payload["description"], defect=True,
-            check_hint="the migrated job runs from its new checkout and exits 0.")
+        try:
+            payload["description"] = _exec_ticket_gate().ensure(
+                payload["title"], payload["description"], defect=True,
+                check_hint="the migrated job runs from its new checkout and exits 0.")
+        except ValueError as exc:  # PlanTicketRefused: skip this job, file the rest
+        # PR #1093 round 1: an uncaught refusal skipped this loop's own failure path.
+            print(f"  not filed {issue['title'][:60]!r}: {exc}", file=sys.stderr)
+            continue
         if project:
             payload["projectId"] = project["id"]
         data = ls.graphql(ls.ISSUE_CREATE, {"input": payload})

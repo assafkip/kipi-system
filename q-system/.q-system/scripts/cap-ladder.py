@@ -840,9 +840,15 @@ def lin(op: str, **kw):
         for name in kw.get("labels") or []:
             lab = g('query($n:String!){issueLabels(filter:{name:{eq:$n}}){nodes{id}}}', {"n": name})
             ids += [n["id"] for n in lab["issueLabels"]["nodes"]][:1]
-        kw["description"] = _exec_ticket_gate().ensure(
-            kw["title"], kw["description"], defect=True,
-            check_hint="the capped PR merges or closes, and cap-ladder.py stops listing it.")
+        try:
+            kw["description"] = _exec_ticket_gate().ensure(
+                kw["title"], kw["description"], defect=True,
+                check_hint="the capped PR merges or closes, and cap-ladder.py stops listing it.")
+        except ValueError as exc:  # PlanTicketRefused: the create-failed path below
+            # PR #1093 round 1: uncaught, a plan-shaped split title (the parent's
+            # title + "(split after cap)") escaped this job's failure handling.
+            print(f"cap-ladder: not filed: {exc}", file=sys.stderr)
+            return ""
         inp = {"teamId": p.get("team_id"), "title": kw["title"], "description": kw["description"],
                "parentId": p.get("uuid"), "labelIds": ids}
         if p.get("project_id"):

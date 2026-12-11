@@ -951,8 +951,12 @@ def gap_ticket(sync, team_id: str, reason: str, g: dict, budget: dict, ids: dict
         ids["project"] = ((proj.get("nodes") or [{}])[0] or {}).get("id")
     if len(ids["labels"]) != 2:
         return "", f"not filed: team lacks {OWNER_LABEL} or {TRIAGE_LABEL}"
-    res = sync.graphql(sync.ISSUE_CREATE, {"input": gap_issue_payload(
-        reason, g, team_id, ids["labels"], ids["project"])}) or {}
+    try:
+        payload = gap_issue_payload(reason, g, team_id, ids["labels"], ids["project"])
+    except ValueError as exc:  # PlanTicketRefused: this function's own not-filed answer
+        # PR #1093 round 1: uncaught, a refusal escaped the sweep's not-filed path.
+        return "", f"not filed: {str(exc)[:200]}"
+    res = sync.graphql(sync.ISSUE_CREATE, {"input": payload}) or {}
     node = (res.get("issueCreate") or {}).get("issue") or {}
     if not node.get("identifier"):
         return "", "not filed: issueCreate returned no issue"
