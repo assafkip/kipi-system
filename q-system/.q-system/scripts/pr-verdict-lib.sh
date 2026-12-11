@@ -847,10 +847,10 @@ extract_followup_findings() {
 # then we're wasting our time just creating more tickets"). The fix belongs in
 # the PR that owns the line, while the author still has the context.
 #
-# THE CAP STAYS THE CAP. Only a round that is NOT the last one reroutes: on the
-# final round (this-round >= max-rounds) nothing prints, so MAX_ROUNDS still
-# ends the loop and the old capture path runs unchanged. It reopens nothing: it
-# only changes the verdict of the round being posted.
+# THE LAST ROUND REROUTES TOO (ASK-6892, founder 2026-12-11: "no new PR for
+# something that can be fixed now"). It used to file on the final round, and that
+# row was the follow-up ticket the rule forbids. Now an in-diff major on the last
+# round blocks; the round cap then ends the loop with an RCA, never a ticket.
 #
 # A row whose location names a file outside the diff, or has no readable path,
 # is NOT rerouted: the author cannot fix code the PR does not touch.
@@ -858,7 +858,6 @@ fix_in_pr_rows() {
   local f="$1" files="$2" round="$3" max="$4" row loc
   case "$round" in ''|*[!0-9]*) return 0 ;; esac
   case "$max" in ''|*[!0-9]*) return 0 ;; esac
-  [ "$round" -lt "$max" ] || return 0
   [ -s "$f" ] && [ -s "$files" ] || return 0
   while IFS= read -r row; do
     [ -n "$row" ] || continue
@@ -891,7 +890,7 @@ fix_in_pr_apply() {
     ($0 in want) { sub(/[|][^|]*$/, "") }   # a wanted row ends in the mark by construction (extract_followup_findings)
     { print }' - "$f" > "$tmp" && mv "$tmp" "$f" || { rm -f "$tmp"; echo "  WARN: fix-in-PR could not rewrite $f; the reroute is skipped and the row will file" >&2; printf '%s\n' "$verdict"; return 0; }
   {
-    printf '\nFIX-IN-PR (ASK-6627): %s finding(s) above name a file this PR changes and round %s of %s leaves a next round,\n' \
+    printf '\nFIX-IN-PR (ASK-6627): %s finding(s) above name a file this PR changes (round %s of %s),\n' \
       "$(printf '%s\n' "$rows" | grep -c .)" "$round" "$max"
     printf 'so they are BLOCKING for this round: fix them in this PR. The verdict is REQUEST CHANGES and nothing is filed.\n'
   } >> "$f"

@@ -208,6 +208,40 @@ git -C "$R" add -A; git -C "$R" commit -qm tests; BAD="$(git -C "$R" rev-parse H
 git -C "$R" checkout -q main
 run "$R" --changed --rev "$BAD"; check "no manifest: --rev runs the commit's new tests" 1 $?
 
+# A MERGE OF MAIN AT THE COMMIT DOOR checks only the branch's own diff (ASK-6892).
+# Consulting PR #845's main merge selected 343 test files, 171 of them main's.
+# Witness: main brings a RED test that owns a main-only module. Grading the
+# merge against HEAD runs it (exit 1); against MERGE_HEAD it is not the branch's.
+merge_fixture() {
+  local r; r=$(fixture main)
+  git -C "$r" checkout -q main
+  if [ "$1" != main ]; then git -C "$r" checkout -q -b "$1"; fi
+  printf 'X = 1\n' > "$r/suite/main_only.py"
+  printf 'import main_only\ndef test_main_only():\n    assert False\n' > "$r/suite/test_main_only.py"
+  git -C "$r" add -A; git -C "$r" commit -qm main-side
+  printf '%s' "$r"
+}
+R=$(merge_fixture main); git -C "$R" push -q origin main; git -C "$R" fetch -q origin
+git -C "$R" checkout -q feature
+printf 'VALUE = 1\n# touched\n' > "$R/suite/mod_a.py"; git -C "$R" commit -qam touch
+git -C "$R" merge -q --no-commit --no-ff origin/main >/dev/null 2>&1
+OUT="$( cd "$R" && bash q-system/.q-system/verify.sh --staged 2>&1 )"; rc=$?
+check "main merge at --staged: only the branch's own tests" 0 $rc
+# The count alone cannot tell them apart: the old door also printed "(1
+# selected)", but its one file was main's test, not the branch's.
+case "$OUT" in
+  *test_main_only*) echo "$OUT" | tail -8 | sed 's/^/    /'; check "main merge does not select main's test" 0 1 ;;
+  *"mod_a.py:"*"(1 selected)"*) check "main merge does not select main's test" 0 0 ;;
+  *) echo "$OUT" | tail -8 | sed 's/^/    /'; check "main merge does not select main's test" 0 1 ;;
+esac
+# Negative control: the same red test merged from a branch NOT on origin's
+# default branch is the branch's own work, so it is still graded and blocks.
+R=$(merge_fixture side)
+git -C "$R" checkout -q feature
+printf 'VALUE = 1\n# touched\n' > "$R/suite/mod_a.py"; git -C "$R" commit -qam touch
+git -C "$R" merge -q --no-commit --no-ff side >/dev/null 2>&1
+run "$R" --staged; check "merge of a non-default branch still grades its tests" 1 $?
+
 for r in "${ROOTS[@]}"; do rm -rf "$r"; done
 echo
 echo "changed: $pass passed, $fail failed"
