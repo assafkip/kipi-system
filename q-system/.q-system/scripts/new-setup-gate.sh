@@ -21,6 +21,13 @@ check="$here/new-setup-check.py"
 [ -f "$check" ] || { echo "new-setup-gate: $check missing; refusing $surface" >&2; exit 2; }
 out="$(python3 "$check" --repo "$path" 2>&1)"; rc=$?
 [ "$rc" = 0 ] && exit 0
+# Exit 2 is the check failing to run (no registry, bad JSON), not a repo on the old
+# setup: say the real cause, and offer no bypass that cannot apply (PR #1099 review).
+if [ "$rc" != 1 ]; then
+  { echo "REFUSED ($surface): new-setup-check.py could not run (exit $rc), so the setup is unknown (ASK-6893)."
+    printf '%s\n' "$out" | tail -5; } >&2
+  exit 2
+fi
 # The one bypass: a signed, single-use, command-scoped token the founder mints.
 bypass="new-setup-bypass $surface"
 tok="${KIPI_CAPABILITY_TOKEN:-$HOME/.claude/bin/capability-token.sh}"

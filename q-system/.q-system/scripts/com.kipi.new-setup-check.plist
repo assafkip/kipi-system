@@ -7,7 +7,7 @@
      ticket instead of filing a new one; the repo list is in the log. Founder 2026-12-11: "we cannot have
      the old setup running anymore."
 
-     Skeleton-only: it reads instance-registry.json, which only the skeleton has.
+     kipi-scope: skeleton-only. It reads instance-registry.json, which only the skeleton has.
 
      TEMPLATE: __KIPI_REPO__ and __HOME__ are materialized by install-plist.sh.
      Install: bash q-system/.q-system/scripts/install-plist.sh com.kipi.new-setup-check -->

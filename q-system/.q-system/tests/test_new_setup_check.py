@@ -237,3 +237,28 @@ def test_the_daily_job_grades_the_real_skeleton_and_fails_on_a_real_fail(tmp_pat
     r = subprocess.run([sys.executable, str(copy)], capture_output=True, text=True, env=env)
     assert r.returncode == 1, r.stdout + r.stderr
     assert f"FAIL kipi-system ({skel.resolve()})" in r.stdout, r.stdout
+
+
+def test_the_kipi_system_row_is_the_registrys_declared_skeleton(tmp_path):
+    # PR #1099 review: a copy in another tree graded itself, not the declared skeleton.
+    home, skel, _inst = _fleet(tmp_path, new=False)
+    reg = json.loads((skel / "instance-registry.json").read_text())
+    other = tmp_path / "copy"
+    for rel, marker in NS.values():
+        _w(other / rel, marker)                      # the copy itself is on the new setup
+    reg["skeleton"] = {"path": str(skel)}            # the declared skeleton is not
+    _w(other / "instance-registry.json", json.dumps(reg))
+    r = _run(home, other)
+    assert r.returncode == 1 and f"FAIL kipi-system ({skel})" in r.stdout, r.stdout
+
+
+def test_the_gate_names_a_check_that_could_not_run(tmp_path):
+    # PR #1099 review: exit 2 (no registry) was reported as "not on the new setup",
+    # with a one-run bypass that could not apply.
+    home, skel, _inst = _fleet(tmp_path, new=True)
+    (skel / "instance-registry.json").unlink()
+    gate = SCRIPT.parent / "new-setup-gate.sh"
+    env = _env(KIPI_NEW_SETUP_HOME=str(home), KIPI_SKELETON=str(skel))
+    r = subprocess.run(["bash", str(gate), "verify", str(skel)], capture_output=True, text=True, env=env)
+    assert r.returncode == 2 and "could not run" in r.stderr, r.stderr
+    assert "not on the new setup" not in r.stderr and "bypass" not in r.stderr, r.stderr

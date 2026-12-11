@@ -68,7 +68,10 @@ def _ver(s: str) -> tuple:
 
 def registry_repos(skel: Path) -> list[tuple[str, Path]]:
     d = json.loads((skel / "instance-registry.json").read_text())
-    out = [("kipi-system", skel)]
+    # The registry's declared skeleton, not this copy's tree: a job or worktree copy
+    # graded itself and that row always passed (PR #1098 round 3, #1099 review).
+    declared = (d.get("skeleton") or {}).get("path") if isinstance(d.get("skeleton"), dict) else None
+    out = [("kipi-system", Path(declared) if declared else skel)]
     for row in d.get("instances") or []:
         if isinstance(row, dict) and row.get("path"):
             out.append((row.get("name") or Path(row["path"]).name, Path(row["path"])))
