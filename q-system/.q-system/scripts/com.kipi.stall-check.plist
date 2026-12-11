@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Stall check: an item older than its repo's p85 cycle time needs a consumer ACTION (ASK-3816).
+     TEMPLATE, not a loadable plist: install-plist.sh renders __KIPI_REPO__ and __HOME__.
+     Install: install-plist.sh com.kipi.stall-check --pinned
+
+     WHY A JOB. On 2026-12-11 PRs #845 and #834 sat CONFLICTING for 1 to 2 days while
+     stall-sweep named a consumer for them. A name is not an action; this job asks for
+     the action and files one line per consumer through slack-notify.sh to Sana.
+
+     PINNED (job-checkouts.json), never the shared checkout. It writes nothing in any
+     checkout: its action ledger is ~/.local/state/kipi/stall-check/.
+
+     EVERY 4 HOURS. The measured p85 is 1 to 3 hours (2026-12-11), so a daily run would
+     see a stall a day late. Hourly would refile a list that only moves at the
+     consumers' own pace; alert-to-linear.py dedupes repeats either way. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.kipi.stall-check</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string><string>-lc</string>
+    <string>python3 __KIPI_REPO__/q-system/.q-system/scripts/stall-check.py run --apply</string>
+  </array>
+  <key>StartInterval</key><integer>14400</integer>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key><string>__HOME__</string>
+    <key>PATH</key><string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>RunAtLoad</key><false/>
+  <key>StandardOutPath</key><string>__HOME__/.config/kipi/logs/stall-check.out.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/.config/kipi/logs/stall-check.err.log</string>
+</dict>
+</plist>

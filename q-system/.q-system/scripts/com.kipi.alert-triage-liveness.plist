@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Alert-triage liveness: red when the nightly pass wrote 0 decisions on a non-empty queue (ASK-3816).
+     TEMPLATE, not a loadable plist: install-plist.sh renders __KIPI_REPO__ and __HOME__.
+     Install: install-plist.sh com.kipi.alert-triage-liveness --pinned
+
+     WHY A JOB. The heartbeat's GitHub reader opened heartbeat-red #1025 on 2026-12-07
+     and nobody acted on it for 4 days (starved_streak 6, queue 587). This reads the same
+     row on the Mac and files through slack-notify.sh to Sana, the path that is read.
+
+     03:30 DAILY: one hour after com.kipi.linear-alert-triage (02:30), so it reads the
+     row that night's pass wrote. PINNED, never the shared checkout. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.kipi.alert-triage-liveness</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string><string>-lc</string>
+    <string>python3 __KIPI_REPO__/q-system/.q-system/scripts/alert-triage-liveness.py --apply</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key><integer>3</integer>
+    <key>Minute</key><integer>30</integer>
+  </dict>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key><string>__HOME__</string>
+    <key>PATH</key><string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>RunAtLoad</key><false/>
+  <key>StandardOutPath</key><string>__HOME__/.config/kipi/logs/alert-triage-liveness.out.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/.config/kipi/logs/alert-triage-liveness.err.log</string>
+</dict>
+</plist>
