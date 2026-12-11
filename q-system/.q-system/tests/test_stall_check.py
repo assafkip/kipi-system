@@ -24,6 +24,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -96,7 +97,7 @@ def test_real_capture_flags_the_conflicting_pr_with_its_opener(tmp_path):
     assert "p85 assafkip/ASK_AI_consultant: 1.0h" in proc.stdout
     line = next(l for l in proc.stdout.splitlines() if PR845 in l)
     assert line.startswith("STALLED pr ")
-    assert "[CONFLICTING]" in line
+    assert "[CONFLICTING branch sana/ask-6351]" in line
     # Under 48h pr-owner leaves it to the opener; the line must say so.
     assert "its opener" in line and "pr-owner.py" in line
 
@@ -110,9 +111,9 @@ def test_fresh_recorded_action_clears_the_item(tmp_path):
 
 
 def test_stale_recorded_action_does_not_clear(tmp_path):
-    # Recorded 5h before capture; the consulting bar is 1.0h, so it is stale.
+    # Recorded 9h before capture: past the bar (1.0h) and past two runs (8h).
     rec = _run(CHECK, ["record", "--item", PR845, "--consumer", "sana", "--action", "x"],
-               _env(tmp_path, KIPI_STALL_CHECK_NOW="2026-12-11T12:00:00Z"))
+               _env(tmp_path, KIPI_STALL_CHECK_NOW="2026-12-11T08:00:00Z"))
     assert rec.returncode == 0
     assert PR845 in _check(tmp_path).stdout
 
@@ -197,8 +198,130 @@ def test_notify_one_line_per_consumer_with_ids(monkeypatch):
     assert sc.notify(rows) == 0
     assert len(sent) == 2
     alert = next(m for m, _ in sent if sc.CONSUMER_ALERT in m)
-    assert "ASK-14" in alert and "ASK-15" not in alert and "(+5 more)" in alert
+    assert "ASK-14/" in alert and "ASK-15" not in alert and "(+5 more)" in alert
     assert all(env["KIPI_NOTIFY_LABEL"] == "stall-check" for _, env in sent)
+
+
+def test_notify_counts_no_key_as_not_filed(monkeypatch):
+    sc = _load("stall_check_notify_rc3", CHECK)
+
+    class NoKey:
+        returncode = 3
+
+    monkeypatch.setattr(sc.subprocess, "run", lambda argv, env=None: NoKey())
+    assert sc.notify([{"item": "ASK-1", "consumer": sc.CONSUMER_ALERT}]) == 1
+
+
+def test_one_consumer_is_one_ticket_at_any_size(monkeypatch):
+    """Review r1 major 3, pinned against alert-to-linear's REAL fingerprint()."""
+    sc = _load("stall_check_fp", CHECK)
+    a2l = _load("alert_to_linear_fp", SCRIPTS / "alert-to-linear.py")
+    sent = []
+
+    class Done:
+        returncode = 0
+
+    monkeypatch.setattr(sc.subprocess, "run",
+                        lambda argv, env=None: sent.append(argv[-1]) or Done())
+    for n in (1, 6, 7, 15, 16, 640):
+        sc.notify([{"item": f"ASK-{i}", "consumer": sc.CONSUMER_STARTED} for i in range(n)])
+    # Two young PRs in two repos with two branches: one consumer, one line.
+    sc.notify([{"item": "o/a#1", "consumer": sc.CONSUMER_PR_YOUNG},
+               {"item": "o/b#2", "consumer": sc.CONSUMER_PR_YOUNG}])
+    sc.notify([{"item": "o/a#9", "consumer": sc.CONSUMER_PR_YOUNG}])
+    work = {a2l.fingerprint(m) for m in sent if sc.CONSUMER_STARTED in m}
+    young = {a2l.fingerprint(m) for m in sent if sc.CONSUMER_PR_YOUNG in m}
+    assert len(work) == 1, sent
+    assert len(young) == 1, sent
+    assert work != young
+
+
+def _apply_run(monkeypatch, tmp_path, notify_failures):
+    sc = _load(f"stall_check_apply_{notify_failures}", CHECK)
+    monkeypatch.setenv("KIPI_STALL_CHECK_STATE", str(tmp_path / "state"))
+    monkeypatch.setenv("KIPI_STALL_CHECK_NOW", CAPTURED_AT)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(sc, "read_repo", lambda repo, fx: _fixture_repo(repo))
+    monkeypatch.setattr(sc, "read_issues", lambda fx: json.loads(
+        (FIX / "linear.issues.json").read_text()))
+    monkeypatch.setattr(sc, "notify", lambda rows: notify_failures)
+    return sc.main(["run", "--apply"])
+
+
+def _fixture_repo(repo):
+    slug = repo.replace("/", "__")
+    return (json.loads((FIX / f"{slug}.merged.json").read_text()),
+            json.loads((FIX / f"{slug}.open.json").read_text()))
+
+
+def test_apply_exits_0_when_every_line_is_filed(monkeypatch, tmp_path):
+    """Review r1 major 1: a filed run is a working run, or two watchdogs page on it."""
+    assert _apply_run(monkeypatch, tmp_path, notify_failures=0) == 0
+
+
+def test_apply_exits_9_when_a_line_could_not_be_filed(monkeypatch, tmp_path):
+    assert _apply_run(monkeypatch, tmp_path, notify_failures=1) == 9
+
+
+def test_recorded_action_survives_the_next_scheduled_run(tmp_path):
+    """Review r1 minor 5: the remedy the filed line names must clear the next run."""
+    rec = _run(CHECK, ["record", "--item", "ASK-6171", "--consumer", "sana",
+                       "--action", "x"], _env(tmp_path, KIPI_STALL_CHECK_NOW=CAPTURED_AT))
+    assert rec.returncode == 0
+    later = "2026-12-11T21:21:04Z"   # one StartInterval (4h) after the record
+    before = _check(tmp_path, KIPI_STALL_CHECK_NOW=later)
+    assert "ASK-6171" not in before.stdout
+    much_later = "2026-12-12T03:00:00Z"   # past two intervals: stale again
+    assert "ASK-6171" in _check(tmp_path, KIPI_STALL_CHECK_NOW=much_later).stdout
+
+
+def test_run_interval_matches_the_plist():
+    sc = _load("stall_check_interval", CHECK)
+    plist = (SCRIPTS / "com.kipi.stall-check.plist").read_text()
+    m = re.search(r"<key>StartInterval</key><integer>(\d+)</integer>", plist)
+    assert m and int(m.group(1)) == sc.RUN_INTERVAL_H * 3600
+
+
+def _issue(ident, labels=(), alert=False, state="backlog", created="2026-12-01T00:00:00Z",
+           due=None):
+    return {"identifier": ident, "createdAt": created, "startedAt": created,
+            "dueDate": due, "state": {"type": state},
+            "description": "<!-- kipi-alert-fingerprint: z -->" if alert else "",
+            "labels": {"nodes": [{"name": l} for l in labels]}}
+
+
+def test_consumers_resolve_through_the_hold_table_in_reader_order():
+    """Review r1 major 2, on the real hold-label-consumers.json."""
+    sc = _load("stall_check_consumers", CHECK)
+    table = sc.load_hold_table()
+    assert table, "hold-label-consumers.json unreadable"
+    since = sc._ts("2026-12-01T00:00:00Z")
+
+    def who(issue):
+        return sc.ticket_consumer(issue, table, since)
+
+    # An In Progress alert is the alert lane's, with its 24h floor.
+    assert who(_issue("A", ["owner:sana"], alert=True, state="started")) == \
+        (sc.CONSUMER_ALERT, 24)
+    assert who(_issue("B", ["owner:sana", "needs-scope"]))[0] == \
+        "linear-dor-drafter.py (com.kipi.linear-dor)"
+    assert who(_issue("C", ["owner:assaf"]))[0].startswith("none: owner:assaf")
+    assert who(_issue("D", []))[0] == "linear-owner-sweep.py (com.kipi.linear-owner-sweep)"
+    assert who(_issue("E", ["owner:sana"])) == (sc.CONSUMER_STARTED, 0.25)
+    # Icebox: parked until its due date, so the floor runs to that date.
+    name, floor = who(_issue("F", ["owner:sana", "icebox"], alert=True, due="2026-12-31"))
+    assert name == sc.CONSUMER_ICEBOX and floor > 24 * 30
+
+
+def test_icebox_is_not_stalled_before_its_due_date():
+    sc = _load("stall_check_icebox", CHECK)
+    now = sc._ts("2026-12-11T12:00:00Z")
+    repos = {"o/r": (_merged([1, 1, 2]), [])}
+    parked = _issue("ASK-1", ["owner:sana", "icebox"], due="2027-01-05")
+    expired = _issue("ASK-2", ["owner:sana", "icebox"], due="2026-12-05")
+    stalled, _ = sc.decide(repos, [parked, expired], {}, now, sc.load_hold_table())
+    got = {r["item"] for r in stalled}
+    assert "ASK-1" not in got and "ASK-2" in got
 
 
 # --------------------------------------------------------------------------- liveness
@@ -240,6 +363,35 @@ def test_liveness_stale_row_is_red(tmp_path):
                         "job": "linear-alert-triage", "queue": 500, "starved_streak": 0}])
     proc = _live(tmp_path)
     assert proc.returncode == 1 and "stale" in proc.stdout
+
+
+def test_liveness_skipped_night_is_stale_at_the_next_check(tmp_path):
+    """Review r1 major 4: last night's pass never ran, so the row is 25h old at 03:30."""
+    _ledger(tmp_path, [{"at": "2026-12-10T10:30:20Z", "done": 60, "in": 60,
+                        "job": "linear-alert-triage", "queue": 500, "starved_streak": 0}])
+    proc = _live(tmp_path, now="2026-12-11T11:30:00Z")
+    assert proc.returncode == 1 and "stale" in proc.stdout, proc.stdout
+
+
+def _live_copy(tmp_path, notify_rc):
+    """The script and heartbeat.py beside a fake slack-notify.sh. Never the live one."""
+    d = tmp_path / "scripts"
+    d.mkdir()
+    shutil.copy(LIVE, d / LIVE.name)
+    shutil.copy(SCRIPTS / "heartbeat.py", d / "heartbeat.py")
+    (d / "slack-notify.sh").write_text(
+        f'#!/bin/bash\necho "$1" >> "{tmp_path}/notified.txt"\nexit {notify_rc}\n')
+    return d / LIVE.name
+
+
+@pytest.mark.parametrize("notify_rc, want", [(0, 0), (1, 1), (3, 1)])
+def test_liveness_apply_exits_0_only_when_filed(tmp_path, notify_rc, want):
+    _ledger(tmp_path)
+    script = _live_copy(tmp_path, notify_rc)
+    proc = _run(script, ["--apply"], _env(tmp_path, KIPI_LIVENESS_NOW="2026-12-11T11:30:00Z"))
+    assert proc.returncode == want, proc.stdout + proc.stderr
+    sent = (tmp_path / "notified.txt").read_text()
+    assert "starved" in sent and "com.kipi.linear-alert-triage" in sent
 
 
 def test_liveness_missing_ledger_is_red(tmp_path):

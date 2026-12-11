@@ -20,8 +20,9 @@ RED WHEN
     row, and "no new row" must not read as "the last row was fine".
   * missing: no ledger, or no readable row.
 
-EXIT 0 alive, 1 red, 2 usage (--apply under pytest). --apply files one line per
-red run through slack-notify.sh naming the job, its consumer and the row.
+EXIT 0 alive, or red and filed under --apply; 1 red and not filed (or no --apply);
+2 usage (--apply under pytest). --apply files one line per red run through
+slack-notify.sh naming the job, its consumer and the row.
 """
 
 from __future__ import annotations
@@ -37,9 +38,11 @@ from datetime import datetime, timezone
 HERE = pathlib.Path(__file__).resolve().parent
 JOB = "linear-alert-triage"
 CONSUMER = "linear-alert-triage.py (com.kipi.linear-alert-triage)"
-# The pass runs daily at 02:30 local. 26h gives one late run its slack and still
-# catches a skipped night on the next check.
-STALE_H = 26
+# The pass runs 02:30 local and this check 03:30, so last night's row is about 1h
+# old here (24 live rows: written 10:30 to 10:51Z). 26h, the first cut, let a
+# skipped night's 25h-old row read alive: the exact case the stale arm exists for
+# (PR #1091 review r1, major 4). 12h still allows a late, slept-through run.
+STALE_H = 12
 
 
 def _heartbeat():
@@ -93,8 +96,12 @@ def main(argv=None) -> int:
                f"an outage, not a quiet night.")
         env = dict(os.environ, KIPI_NOTIFY_LABEL="alert-triage-liveness")
         rc = subprocess.run(["bash", str(HERE / "slack-notify.sh"), msg], env=env).returncode
-        if rc not in (0, 3):
-            print(f"  notify FAILED rc {rc}", file=sys.stderr)
+        # Filed is handed: exit 0, as stall-check and stall-sweep do, so the launchd
+        # watchdogs do not file "job failing" for a job that worked (PR #1091 r1,
+        # major 1). Not filed (any rc but 0, 3 = no key included) stays non-zero.
+        if rc == 0:
+            return 0
+        print(f"  notify FAILED rc {rc}", file=sys.stderr)
     return 1
 
 

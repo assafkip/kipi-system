@@ -32,8 +32,8 @@ WHAT COUNTS AS A CONSUMER ACTION (fresh = inside the last p85 window)
   * a ticket: the newest commit on an open PR whose branch names the ticket.
 
 EXIT
-  0  nothing stalled
-  1  at least one stalled item (each printed with its consumer)
+  0  nothing stalled, or (--apply) every stalled item was filed
+  1  at least one stalled item, without --apply (each printed with its consumer)
   2  usage
   9  incomplete: a read failed or a repo has fewer than 3 merged PRs. What was
      read is still printed and still filed, never "could not look" read as clean.
@@ -71,19 +71,31 @@ OPEN_TYPES = ("backlog", "unstarted", "started", "triage")
 # One line per consumer. Each names the code and the launchd job that moves the
 # item, so a filed line tells Sana where to look, not just that something is old.
 CONSUMER_PR = "pr-owner.py (com.kipi.pr-owner)"
-CONSUMER_STARTED = "linear-worker.sh via kipi-dispatch.sh (com.kipi.dispatch)"
-CONSUMER_ALERT = "linear-alert-triage.py (com.kipi.linear-alert-triage)"
-CONSUMER_UNOWNED = "linear-owner-sweep.py (com.kipi.linear-owner-sweep)"
-# hold-label-consumers.json row owner:assaf: nothing moves it (ASK-3961).
-CONSUMER_FOUNDER = "none: owner:assaf has no consumer (ASK-3961)"
 # pr-owner.py AGE_S: a PR younger than 48h "belongs to whatever opened it". That
 # window is where #845 sat CONFLICTING on 2026-12-11, so a PR in it names its opener.
+# ONE string for every young PR, the branch goes to the row's note: with the branch
+# in the consumer key every PR was its own filed line and its own Linear ticket
+# (PR #1091 review r1, major 3).
 PR_OWNER_AGE_H = 48
-# A consumer cannot act faster than launchd runs it. Without this floor every alert
-# reads stalled 2.2h after filing on a healthy night, and a check that is red by
-# construction is ignored (measured 2026-12-11: 638 of 667 items were alerts).
-# Hours, from each job's plist: alert triage 02:30 daily, owner sweep 02:00 daily.
-CADENCE_H = {CONSUMER_ALERT: 24, CONSUMER_UNOWNED: 24}
+CONSUMER_PR_YOUNG = f"its opener; {CONSUMER_PR} takes it at {PR_OWNER_AGE_H}h"
+CONSUMER_STARTED = "linear-worker.sh via kipi-dispatch.sh (com.kipi.dispatch)"
+CONSUMER_ALERT = "linear-alert-triage.py (com.kipi.linear-alert-triage)"
+CONSUMER_ICEBOX = "the icebox review at its due date (linear-sync.py icebox_plan)"
+ICEBOX_LABEL = "icebox"
+ICEBOX_DAYS = 30            # linear-sync.py ICEBOX_DAYS, the floor when no due date
+# A consumer cannot act faster than launchd runs it. Without a floor every alert
+# read stalled 2.2h after filing on a healthy night (638 of 667 items, 2026-12-11).
+# Hours, from each job's plist. Keyed by job so a hold-label row's consumer gets
+# its own cadence from the same table.
+JOB_CADENCE_H = {"com.kipi.linear-alert-triage": 24, "com.kipi.linear-owner-sweep": 24,
+                 "com.kipi.linear-dor": 24, "com.kipi.cap-ladder": 2,
+                 "com.kipi.dispatch": 0.25}
+# com.kipi.stall-check StartInterval in hours; the test pins it to the plist. A
+# recorded action must outlive the next run, or `record` (the remedy the filed line
+# names) could never clear an item whose bar is the 2.2h pooled p85 (PR #1091 r1,
+# minor 5). Two intervals, so one late run does not undo it.
+RUN_INTERVAL_H = 4
+HOLD_TABLE = HERE.parent / "hold-label-consumers.json"
 
 OPEN_PRS_QUERY = """
 query($o: String!, $n: String!) {
@@ -106,7 +118,7 @@ query($t: String!, $a: String) {
              {state: {type: {in: ["backlog", "unstarted", "started", "triage"]}}}]}
     ]
   }) {
-    nodes { identifier createdAt startedAt description
+    nodes { identifier createdAt startedAt dueDate description
             state { name type } labels { nodes { name } } }
     pageInfo { hasNextPage endCursor }
   }
@@ -249,7 +261,7 @@ def slim_issue(i: dict) -> dict:
     """A fixture keeps the alert marker, never the description text (client names)."""
     alert = is_alert(i)
     return {"identifier": i["identifier"], "createdAt": i["createdAt"],
-            "startedAt": i.get("startedAt"),
+            "startedAt": i.get("startedAt"), "dueDate": i.get("dueDate"),
             "description": f"<!-- {ALERT_MARKER}: x -->" if alert else "",
             "state": i.get("state") or {}, "labels": i.get("labels") or {"nodes": []}}
 
@@ -270,17 +282,60 @@ def labels_of(issue: dict) -> set:
     return {(n.get("name") or "") for n in ((issue.get("labels") or {}).get("nodes") or [])}
 
 
-def ticket_consumer(issue: dict) -> str:
+def load_hold_table(path: pathlib.Path = HOLD_TABLE):
+    """hold-label-consumers.json "labels", the fleet's one table (ASK-4011). None
+    when unreadable: the caller reports incomplete, never guesses a consumer."""
+    try:
+        rows = json.loads(path.read_text()).get("labels")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return rows if isinstance(rows, dict) else None
+
+
+def _row_consumer(label: str, row: dict) -> tuple:
+    cons, missing = row.get("consumer") or {}, row.get("missing") or {}
+    if cons.get("path"):
+        job = cons.get("job") or ""
+        return (f"{pathlib.Path(cons['path']).name} ({job})" if job
+                else pathlib.Path(cons["path"]).name), JOB_CADENCE_H.get(job, 0)
+    # A row with no consumer is a known gap with its own ticket: no floor, it is
+    # stalled from the bar on, and the line names the ticket that builds the mover.
+    return f"none: {label} has no consumer ({missing.get('ticket') or 'no ticket'})", 0
+
+
+def ticket_consumer(issue: dict, table: dict, since: datetime) -> tuple:
+    """(consumer, floor hours) in the order the fleet's readers apply.
+
+    ORDER (PR #1091 review r1, major 2): the first cut asked the state first, so an
+    In Progress alert named the dispatch worker, whose ready() refuses every alert,
+    and lost the alert lane's 24h floor. Same mistake stall-sweep fixed in PR #689.
+      1. icebox: parked on purpose until its due date. Not stalled before it.
+      2. alert: ready() refuses it before reading a label; only the alert lane moves it.
+      3. hold-label-consumers.json, in file order: the label ready() refuses and the
+         code that clears it, or the ticket that builds that code.
+      4. otherwise the dispatch worker.
+    """
     labels = labels_of(issue)
-    if (issue.get("state") or {}).get("type") == "started":
-        return CONSUMER_STARTED
+    if ICEBOX_LABEL in labels:
+        due = issue.get("dueDate")
+        until = (_ts(f"{due}T23:59:59Z") if due else since + timedelta(days=ICEBOX_DAYS))
+        return CONSUMER_ICEBOX, max(0.0, (until - since).total_seconds() / 3600)
     if is_alert(issue):
-        return CONSUMER_ALERT
-    if "owner:assaf" in labels:
-        return CONSUMER_FOUNDER
-    if "owner:sana" in labels:
-        return CONSUMER_STARTED
-    return CONSUMER_UNOWNED
+        return CONSUMER_ALERT, JOB_CADENCE_H["com.kipi.linear-alert-triage"]
+    owners = {l for l in labels if l.lower().startswith("owner:")}
+    for label, row in (table or {}).items():
+        if label.startswith("_") or not isinstance(row, dict):
+            continue
+        present = label in labels
+        if row.get("refused_when") == "absent":
+            # The owner sweep labels only a ticket with NO owner; another owner's
+            # ticket is that owner's row, further down.
+            if present or owners:
+                continue
+        elif not present:
+            continue
+        return _row_consumer(label, row)
+    return CONSUMER_STARTED, JOB_CADENCE_H["com.kipi.dispatch"]
 
 
 def newest_commit(pr: dict):
@@ -288,7 +343,8 @@ def newest_commit(pr: dict):
     return max(dates) if dates else None
 
 
-def decide(repos: dict, issues: list, actions: dict, now: datetime) -> tuple:
+def decide(repos: dict, issues: list, actions: dict, now: datetime,
+           table: dict | None = None) -> tuple:
     """(stalled rows, bars). repos: {repo: (merged, open)}. Pure: no I/O."""
     bars, pooled = {}, []
     for repo, (merged, _) in repos.items():
@@ -300,7 +356,7 @@ def decide(repos: dict, issues: list, actions: dict, now: datetime) -> tuple:
 
     def fresh_action(item: str, bar: float):
         row = actions.get(item)
-        if row and now - _ts(row["at"]) <= timedelta(hours=bar):
+        if row and now - _ts(row["at"]) <= timedelta(hours=max(bar, 2 * RUN_INTERVAL_H)):
             return row
         return None
 
@@ -325,12 +381,11 @@ def decide(repos: dict, issues: list, actions: dict, now: datetime) -> tuple:
                 continue
             if fresh_action(item, bar):
                 continue
-            consumer = CONSUMER_PR if age >= PR_OWNER_AGE_H else (
-                f"its opener (branch {pr.get('headRefName') or '?'}); "
-                f"{CONSUMER_PR} only takes it at {PR_OWNER_AGE_H}h")
+            consumer = CONSUMER_PR if age >= PR_OWNER_AGE_H else CONSUMER_PR_YOUNG
             stalled.append({"item": item, "kind": "pr", "age_h": round(age, 1),
                             "bar_h": round(bar, 1), "consumer": consumer,
-                            "note": pr.get("mergeable", "")})
+                            "note": f"{pr.get('mergeable', '')} branch "
+                                    f"{pr.get('headRefName') or '?'}"})
     pooled_bar = bars["pooled"]
     if pooled_bar is not None:
         for issue in issues:
@@ -339,8 +394,8 @@ def decide(repos: dict, issues: list, actions: dict, now: datetime) -> tuple:
             since = issue.get("startedAt") if started and issue.get("startedAt") \
                 else issue["createdAt"]
             age = (now - _ts(since)).total_seconds() / 3600
-            consumer = ticket_consumer(issue)
-            bar = max(pooled_bar, CADENCE_H.get(consumer, 0))
+            consumer, floor = ticket_consumer(issue, table, _ts(since))
+            bar = max(pooled_bar, floor)
             if age <= bar:
                 continue
             c = branch_commit.get(ident)
@@ -366,10 +421,13 @@ def notify(stalled: list) -> int:
     failed = 0
     env = dict(os.environ, KIPI_NOTIFY_LABEL="stall-check")
     for consumer, rows in sorted(by.items()):
-        # 15 ids then "(+N more)": alert-to-linear.fingerprint drops digits and that
-        # suffix, so a list that grows from 600 to 640 stays the same ticket. The
-        # full list is on the job's stdout log; the line names where.
-        ids = ", ".join(r["item"] for r in rows[:15])
+        # ONE LINE PER CONSUMER MUST BE ONE TICKET. alert-to-linear.fingerprint keeps
+        # word tokens and drops digits, "(+N more)" and every path-shaped token. Ids
+        # joined with ", " left one "ask" word per id, so a group of 6 and of 7 were
+        # two tickets (PR #1091 review r1, major 3). Joined with "/" and ended with
+        # "/", the whole list is one path-shaped token at any size. The test pins
+        # this against the real fingerprint(), so a rule change there fails here.
+        ids = "/".join(r["item"] for r in rows[:15]) + "/"
         if len(rows) > 15:
             ids += f" (+{len(rows) - 15} more)"
         msg = (f"stall-check (ASK-3816): {len(rows)} item(s) older than p85 with no consumer "
@@ -377,7 +435,9 @@ def notify(stalled: list) -> int:
                f"Record an action with "
                f"stall-check.py record, or file the missing consumer.")
         rc = subprocess.run(["bash", str(HERE / "slack-notify.sh"), msg], env=env).returncode
-        if rc not in (0, 3):
+        # Only 0 is filed. 3 (no Linear key) files nothing, and with --apply exiting
+        # 0 on "filed", reading 3 as success would drop the list silently.
+        if rc != 0:
             failed += 1
             print(f"  notify FAILED rc {rc} for {consumer}", file=sys.stderr)
     return failed
@@ -408,8 +468,11 @@ def cmd_run(args) -> int:
             (out / f"{_slug(repo)}.merged.json").write_text(json.dumps(merged, indent=1))
             (out / f"{_slug(repo)}.open.json").write_text(json.dumps(opened, indent=1))
         (out / "linear.issues.json").write_text(json.dumps(issues, indent=1))
+    table = load_hold_table()
+    if table is None:
+        incomplete.append(f"{HOLD_TABLE.name}: unreadable, ticket consumers not resolved")
     now = _now()
-    stalled, bars = decide(repos, issues, read_actions(), now)
+    stalled, bars = decide(repos, issues, read_actions(), now, table)
     for repo, bar in bars.items():
         if bar is None:
             incomplete.append(f"{repo}: fewer than {MIN_SAMPLE} merged PRs, no p85")
@@ -426,7 +489,14 @@ def cmd_run(args) -> int:
         incomplete.append("notify")
     if incomplete:
         return EXIT_INCOMPLETE
-    return EXIT_RED if stalled else EXIT_OK
+    # Filed is handed. launchd-health-check and fleet-health-daily read a non-zero
+    # LastExitStatus as a failing job and file their own ticket every run; stalled
+    # items are this job's steady state, so exit 1 under --apply made a working job
+    # look broken and hid a real crash in the noise (PR #1091 review r1, major 1).
+    # stall-sweep.py exits the same way.
+    if stalled and not args.apply:
+        return EXIT_RED
+    return EXIT_OK
 
 
 def main(argv=None) -> int:
