@@ -1409,20 +1409,147 @@ if [ "${TOOL_NAME:0:5}" = "mcp__" ]; then
       case "$MCP_OP_LOWER" in
         execute_sql|apply_migration|run_sql)
           _sql="$(printf '%s' "$TOOL_INPUT" | jq -r '.query // .sql // empty' 2>/dev/null)"
-          # Order matters, and each order was a bypass once (PR #1111 review):
-          # literals, then BLOCK comments across lines (a `--` inside one must
-          # not eat the code after `*/`, r2), then `--` per LINE (folding first
-          # let a one-line header swallow every statement after it, r1), then fold.
-          _sql="$(printf '%s\n' "$_sql" | sed -e "s/'[^']*'//g" | perl -0pe 's{/\*.*?\*/}{ }gs' | sed -e 's/--.*$//' | tr '\n' ' ')"
-          while IFS= read -r _stmt; do
-            if printf '%s' "$_stmt" | grep -Eiq '(^|[^a-z0-9_])(drop|truncate)([^a-z0-9_]|$)'; then
-              emit_deny "MCP tool $TOOL_NAME sends a DROP or TRUNCATE statement"
-            fi
-            if printf '%s' "$_stmt" | grep -Eiq '(^|[^a-z0-9_])delete[[:space:]]+from([^a-z0-9_]|$)|(^[[:space:]]*|\)[[:space:]]*)update[[:space:]].*[[:space:]]set([^a-z0-9_]|$)' \
-              && ! printf '%s' "$_stmt" | grep -Eiq '(^|[^a-z0-9_])where([^a-z0-9_]|$)'; then
-              emit_deny "MCP tool $TOOL_NAME sends a DELETE or UPDATE with no WHERE clause, which touches every row"
-            fi
-          done < <(printf '%s\n' "$_sql" | tr ';' '\n')
+          # ONE PASS, NOT A CHAIN OF STRIPS (ASK-6986, sp-da2ae808). The sed chain
+          # stripped literals, then block comments, then line comments, and every
+          # order was a bypass once: a `/*` inside a `--` comment hid the DROP
+          # after it, and a WHERE inside a CTE scoped the UPDATE after it
+          # (PR #1111 r1-r3, three rounds, one new edge per fix). A lexer reads
+          # each character once, so a comment and a literal cannot hide each other.
+          # IT LEXES AS POSTGRES, the engine behind these tools. Round 1 lexed four
+          # dialects and denied on any; the MySQL and backslash readings then hid
+          # a WHERE Postgres executes (`#-` is an operator, `--x` is a comment,
+          # `'c:\'` is closed), so scoped writes were denied as unscoped
+          # (PR #1121 r1, major). "Any dialect's WHERE scopes it" would let
+          # `/*! WHERE */`, a Postgres comment, scope a real unscoped DELETE. So:
+          # E-strings escape, plain strings do not, block comments nest, and a
+          # dollar body is lexed again as SQL because DO and function bodies run.
+          # The backslash reading runs only when the batch sets
+          # standard_conforming_strings itself. A WHERE scopes a DELETE or UPDATE
+          # only at the same paren depth, before its group or statement ends.
+          # Pending writes sit on a depth stack, so each `)` is O(1): a rescan per
+          # `)` made 144 KB of nesting outrun the 5s timeout, and a killed hook is
+          # an allow (r1, minor). A byte budget turns pathological dollar nesting
+          # into LEXFAIL. Any lexer failure denies.
+          _sqlv="$(printf '%s' "$_sql" | python3 -I -c '
+import re, sys
+s = sys.stdin.read()
+HEAD = r"--[^\n]*|/\*|[Ee]\x27(?:[^\x27\\]|\\.)*\x27?|"
+TAIL = (r"|\x22[^\x22]*\x22?|(?P<w>[A-Za-z_][A-Za-z0-9_\x24]*)|(?P<p>[();])"
+        r"|\x24(?P<tag>(?:[A-Za-z_]\w*)?)\x24|.")
+STD = re.compile(HEAD + r"\x27[^\x27]*\x27?" + TAIL, re.S)
+BSL = re.compile(HEAD + r"\x27(?:[^\x27\\]|\\.)*\x27?" + TAIL, re.S)
+
+
+def skip_comment(i):
+    lvl, j, n = 1, i + 2, len(t)
+    a = b = -2
+    while lvl and j < n:
+        if a < j and a != -1:
+            a = t.find("/*", j)
+        if b < j:
+            b = t.find("*/", j)
+        if b == -1:
+            return n
+        if a != -1 and a < b:
+            lvl += 1
+            j = a + 2
+        else:
+            lvl -= 1
+            j = b + 2
+    return j
+
+
+def lex(pat):
+    toks, bodies, depth, i, n = [], [], 0, 0, len(t)
+    while i < n:
+        m = pat.match(t, i)
+        g = m.group(0)
+        if g == "/*":
+            i = skip_comment(i)
+            continue
+        if m.group("tag") is not None:
+            j = t.find(g, m.end())
+            bodies.append(t[m.end():n if j < 0 else j])
+            i = n if j < 0 else j + len(g)
+            continue
+        i = m.end()
+        if m.group("w"):
+            toks.append((m.group("w").lower(), depth))
+        elif m.group("p") == "(":
+            toks.append(("(", depth))
+            depth += 1
+        elif m.group("p") == ")":
+            depth -= 1
+            toks.append((")", depth))
+        elif m.group("p") == ";":
+            toks.append((";", depth))
+    return toks, bodies
+
+
+def check(toks):
+    out, upd, dml, conflict = set(), [], [], False
+    words = [w for w, _ in toks] + ["", ""]
+    for k, (w, d) in enumerate(toks):
+        prv = words[k - 1] if k else ""
+        if w == ";":
+            if dml:
+                out.add("NOWHERE")
+            upd, dml, conflict = [], [], False
+        elif w == ")":
+            while dml and dml[-1] > d:
+                dml.pop()
+                out.add("NOWHERE")
+            while upd and upd[-1] > d:
+                upd.pop()
+        elif w in ("drop", "truncate"):
+            out.add("DROP")
+        elif w == "conflict":
+            conflict = True
+        elif w == "delete" and words[k + 1] == "from":
+            if not dml or dml[-1] != d:
+                dml.append(d)
+        elif w == "update":
+            fk = prv == "on" and (words[k + 1] != "set" or words[k + 2] in ("null", "default"))
+            if not fk and not (prv == "do" and conflict) and (not upd or upd[-1] != d):
+                upd.append(d)
+        elif w == "set" and upd and upd[-1] == d:
+            upd.pop()
+            if not dml or dml[-1] != d:
+                dml.append(d)
+        elif w == "where" and dml and dml[-1] == d:
+            dml.pop()
+    if dml:
+        out.add("NOWHERE")
+    return out
+
+
+found, budget = set(), 8 * len(s) + 4096
+pats = [STD, BSL] if "standard_conforming_strings" in s.lower() else [STD]
+work, seen = [s], set()
+while work:
+    t = work.pop()
+    if t in seen:
+        continue
+    seen.add(t)
+    budget -= len(t) * len(pats)
+    if budget < 0:
+        found.add("LEXFAIL")
+        break
+    for pat in pats:
+        toks, bodies = lex(pat)
+        found |= check(toks)
+        work.extend(bodies)
+print(" ".join(sorted(found)))
+' 2>/dev/null)" || _sqlv="LEXFAIL"
+          case "$_sqlv" in
+            *LEXFAIL*) emit_deny "MCP tool $TOOL_NAME sends SQL this guard could not lex, so it refuses rather than guess (ASK-6986)" ;;
+          esac
+          case "$_sqlv" in
+            *DROP*) emit_deny "MCP tool $TOOL_NAME sends a DROP or TRUNCATE statement" ;;
+          esac
+          case "$_sqlv" in
+            *NOWHERE*) emit_deny "MCP tool $TOOL_NAME sends a DELETE or UPDATE with no WHERE clause, which touches every row" ;;
+          esac
           ;;
       esac
       ;;
