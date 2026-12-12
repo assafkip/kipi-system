@@ -171,9 +171,14 @@ def test_every_over_budget_alert_lands_on_the_one_digest(stub):
     # before the budget is asked, so it is neither a ticket nor a digest line.
     held = [line for _, line in results if line.startswith("deferred")]
     assert len(held) == 1
+    # The two launchd-watchdog lines differ only in their job list, so since
+    # ASK-6972 they are one alert: the second counts on the first's ticket.
+    repeats = [line for _, line in results if line.startswith("repeat #")]
+    assert len(repeats) == 1, repeats
     # Every other alert is exactly one of: own ticket, the digest's opening
-    # line, or a comment on the digest. None is dropped.
-    assert (len(own_tickets(stub)) + 1 + len(stub.comments)
+    # line, a comment on the digest, or a repeat on its own open ticket. None
+    # is dropped.
+    assert (len(own_tickets(stub)) + 1 + len(stub.comments) + len(repeats)
             == len(FLOOD_DAY) - len(held))
 
 
