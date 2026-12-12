@@ -1414,6 +1414,26 @@ def _runner_owned(paths: Paths, rel: str) -> bool:
     return False
 
 
+def _upstream_paths(repo_root: Path, base: str) -> set[str]:
+    """Paths main changed between the scope base and where HEAD now meets origin/main.
+
+    A `git merge origin/main` mid-issue brings those into HEAD, and they are main's work,
+    not the issue's (PR #1122 round 1). Empty when there is no origin/main or the base is
+    not behind the meeting point. Limit: an issue path main also changed is not seen."""
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=str(repo_root), capture_output=True, text=True)
+    if git("rev-parse", "--verify", "-q", "refs/remotes/origin/main").returncode != 0:
+        return set()
+    mb = git("merge-base", "HEAD", "refs/remotes/origin/main").stdout.strip()
+    if not mb or mb == base or git("merge-base", "--is-ancestor", base, mb).returncode != 0:
+        return set()
+    r = git("diff", "--name-only", "--no-renames", "-z", base, mb)
+    return {p for p in r.stdout.split("\0") if p} if r.returncode == 0 else set()
+
+
+_PLUGIN_MANIFEST = re.compile(r"^(plugins/[^/]+/)\.claude-plugin/plugin\.json$")
+
+
 def _scope_base(paths: Paths) -> dict | None:
     """HEAD and every path already changed at approve. Taken once, at approve."""
     sha = _git_head_sha(paths.repo_root)
@@ -1443,13 +1463,24 @@ def _out_of_scope(paths: Paths, state: dict) -> list[str] | None:
         return ["(git could not list the changed paths)"]
     allowed = list(state.get("allowed_files_snapshot") or [])
     disallowed = list(state.get("disallowed_files_snapshot") or [])
-    skip = set(base.get("preexisting") or []) | _workflow_control_plane_paths(state)
+    skip = (set(base.get("preexisting") or []) | _workflow_control_plane_paths(state)
+            | _upstream_paths(paths.repo_root, base["sha"]))
+
+    def in_scope(rel):
+        return (not any(_match(pat, rel) for pat in disallowed)
+                and any(_match(pat, rel) for pat in allowed))
+
+    mine = [rel for rel in sorted(changed - skip) if not _runner_owned(paths, rel)]
     bad = []
-    for rel in sorted(changed - skip):
-        if _runner_owned(paths, rel):
+    for rel in mine:
+        if in_scope(rel):
             continue
-        if any(_match(pat, rel) for pat in disallowed) or not any(_match(pat, rel) for pat in allowed):
-            bad.append(rel)
+        # The pre-commit hook bumps a plugin's version whenever the plugin changes (PR #1122
+        # round 1). That bump rides along with an in-scope change in the same plugin.
+        m = _PLUGIN_MANIFEST.match(rel)
+        if m and any(o != rel and o.startswith(m.group(1)) and in_scope(o) for o in mine):
+            continue
+        bad.append(rel)
     return bad
 
 
@@ -1468,8 +1499,9 @@ def cmd_verify(paths: Paths, args: argparse.Namespace) -> int:
     # Scope first, before any check runs, so a check's own output files cannot count.
     stray = _out_of_scope(paths, state)
     if stray is None:
-        sys.stderr.write("note: no scope base recorded at approve (approved before ASK-2130); "
-                         "the diff was not compared to allowed_files.\n")
+        sys.stderr.write("note: no scope base in the issue state (approved before ASK-2130, or git "
+                         "could not read HEAD at approve); the diff was not compared to "
+                         "allowed_files. Run `issue_runner.py approve` again to record one.\n")
     elif stray:
         sys.stderr.write(
             f"DSSE scope block at verify: {len(stray)} changed path(s) not in allowed_files for "
@@ -1594,6 +1626,12 @@ def cmd_approve(paths: Paths, args: argparse.Namespace) -> int:
     path, fm, text = _load_spec(paths, issue_id)
     current = (fm.get("status") or "").strip()
     if current == "in-progress":
+        # A reload (/issue-start then /issue-approve) builds fresh state with no scope base,
+        # and verify then skipped the diff check (PR #1122 round 1). Take it now: what was
+        # already changed before the reload counts as preexisting, the stated limit.
+        if not state.get("scope_base"):
+            state["scope_base"] = _scope_base(paths)
+            _write_state(paths, state)
         print(json.dumps({"approved": issue_id, "status": "in-progress", "note": "already"}))
         return 0
     if current != "open":

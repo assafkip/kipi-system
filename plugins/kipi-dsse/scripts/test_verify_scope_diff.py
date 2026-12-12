@@ -51,3 +51,52 @@ def test_a_committed_out_of_scope_change_is_refused(tmp_path):
     subprocess.run(["git", "commit", "-qam", "x"], cwd=repo, capture_output=True)
     r = _issue(repo, "verify")
     assert r.returncode == 2 and "README.md" in r.stderr, r.stdout + r.stderr
+
+
+def _git(repo, *args):
+    r = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip()
+
+
+def test_a_mid_issue_merge_of_main_is_not_the_issues_change(tmp_path):
+    """PR #1122 round 1: main's work merged into the branch is main's, not the issue's."""
+    repo = _tool_repo(tmp_path, REAL_TEST)
+    start = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "-b", "upstream")
+    (repo / "README.md").write_text("# changed on main\n")
+    _git(repo, "commit", "-qam", "main moved")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(repo, "checkout", "-q", "-")
+    _git(repo, "merge", "-q", "--no-edit", "refs/remotes/origin/main")
+    assert _git(repo, "rev-parse", "HEAD") != start
+    r = _issue(repo, "verify")
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_a_plugin_version_bump_rides_with_an_in_scope_plugin_change(tmp_path):
+    """PR #1122 round 1: the pre-commit hook bumps plugin.json when a plugin changes."""
+    from test_issue_runner_verifiable_green import _repo
+    tool = "plugins/p/scripts/tool.py"
+    repo = _repo(tmp_path, {tool: "x = 1\n", "plugins/p/.claude-plugin/plugin.json": "{}\n",
+                            "plugins/q/.claude-plugin/plugin.json": "{}\n"},
+                 [tool], f"python3 {tool}")
+    (repo / tool).write_text("x = 2\n")
+    (repo / "plugins/p/.claude-plugin/plugin.json").write_text('{"version": "2"}\n')
+    assert _issue(repo, "verify").returncode == 0
+    # ...and only for that plugin: another plugin's manifest is still out of scope.
+    (repo / "plugins/q/.claude-plugin/plugin.json").write_text('{"version": "2"}\n')
+    r = _issue(repo, "verify")
+    assert r.returncode == 2 and "plugins/q/.claude-plugin/plugin.json" in r.stderr, r.stderr
+
+
+def test_a_reloaded_issue_records_a_scope_base_and_still_refuses_a_stray(tmp_path):
+    """PR #1122 round 1: load + approve on an in-progress issue left no base."""
+    repo = _tool_repo(tmp_path, REAL_TEST)
+    assert _issue(repo, "load", "probe-1").returncode == 0
+    assert _issue(repo, "approve").returncode == 0
+    assert _state(repo).get("scope_base"), _state(repo)
+    (repo / "notes.txt").write_text("stray\n")
+    r = _issue(repo, "verify")
+    assert r.returncode == 2 and "notes.txt" in r.stderr, r.stdout + r.stderr
+
