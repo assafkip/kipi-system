@@ -43,6 +43,14 @@ DENY = [
     "TRUNCATE users",
     "UPDATE users SET email = null",
     "ALTER TABLE users DROP COLUMN email",
+    # PR #1111 review r1, major 2: a leading line comment must not hide the rest
+    "-- cleanup\nDROP TABLE users",
+    "-- note\nDELETE FROM users",
+    "SELECT 1 -- x\n; TRUNCATE users",
+    "DELETE FROM users /* WHERE id = 1 */",
+    # minor 3: alias and ONLY
+    "UPDATE users AS u SET email = null",
+    "UPDATE ONLY users SET email = null",
 ]
 
 ALLOW = [
@@ -51,6 +59,8 @@ ALLOW = [
     "UPDATE users SET email = 'a' WHERE id = 1",
     "SELECT * FROM logs WHERE msg = 'drop table users'",
     "SELECT dropped_at, updated_by FROM audit",
+    "UPDATE users SET email = 'a' -- note\nWHERE id = 1",
+    "INSERT INTO t (id, v) VALUES (1, 2) ON CONFLICT (id) DO UPDATE SET v = 2",
 ]
 
 
