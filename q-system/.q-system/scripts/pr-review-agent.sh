@@ -587,7 +587,7 @@ post_reviewer_status() {
   # required check says so rather than reading like a full read (ASK-3884).
   [ -n "${REVIEW_BASE:-}" ] && desc="delta ${REVIEW_BASE:0:8}..${sha:0:8}: $desc"
   # A carried approval says where it came from, so it never reads as a review of this sha (ASK-6785).
-  [ -n "${CARRY_FROM:-}" ] && desc="carried ${CARRY_FROM:0:8}->${sha:0:8}, no new review: $desc"
+  [ -n "${CARRY_FROM:-}" ] && desc="carried ${CARRY_FROM:0:8}->${sha:0:8}, PR diff unchanged, no new review: $desc"
   desc="$(printf '%.140s' "$desc")"
   # STATUS_REPO_PATH, not {owner}/{repo}: `gh api` resolves those placeholders
   # from the CWD repo and accepts no -R, so an unattended run posted
@@ -690,16 +690,19 @@ if [ "$REPLAY" != "1" ] && [ "$PRIOR_ROUNDS" -lt "$MAX_ROUNDS" ]; then
     fi
   done
 fi
-# CARRY AN APPROVAL ACROSS A PUSH THAT STAYS INSIDE ITS FILES (ASK-6785). Any push after an
-# approval voided the required status, so a done PR went back for a review round, and at the
-# cap nothing could approve it again (#1065, #1073, #1074, 2026-12-09). When this engine's
-# record is a usable approval of an EARLIER head, and the push from that head only edits files
-# the approved head's PR already had (approval_carry_paths), and GitHub agrees on both heads
-# (approval_carry_live), the recorded verdict is posted on the new head through
-# post_reviewer_status, the one writer. No model call, no review file, so no round is spent.
-# Placed BEFORE the cap check on purpose: a push after the round-3 approval is the case this
-# exists for. The record is NOT rewritten, so the next real review's delta still starts at
-# the head a model read. --full, --base and a reopen never carry: each asks for a read.
+# CARRY AN APPROVAL ONLY ACROSS A PUSH THAT LEAVES THE PR'S OWN DIFF UNCHANGED (ASK-6785,
+# narrowed by ASK-6902). Any push after an approval voided the required status, so an
+# update-branch merge sent a done PR back for a round, and at the cap nothing could approve it
+# (#1065, #1073, #1074, 2026-12-09). ASK-6785 first carried any push that stayed inside the
+# PR's files; that posted success on fix commits no model read (#1101, #1102, #1103,
+# 2026-12-11). Now approval_carry_paths carries only when the PR's diff at the new head is
+# byte-identical to the approved one (a pure merge of the base, an empty commit), and GitHub
+# agrees on both heads (approval_carry_live). The verdict goes through post_reviewer_status,
+# the one writer. No model call, no review file, so no round is spent. Any edit to a PR line
+# falls through to the delta review below, which starts at the head a model read because the
+# record is NOT rewritten here. Placed BEFORE the cap check on purpose: an update-branch merge
+# after the round-3 approval is the case this exists for. --full, --base and a reopen never
+# carry: each asks for a read.
 CARRY_FROM=""
 if [ "$FULL" = "0" ] && [ -z "$REVIEW_BASE_ARG" ] && [ -z "$REOPEN_OF" ] && [ -n "$HEAD_SHA" ]; then
   _cr_rec="$(verdict_record_path "$VERDICT_DIR" "$REVIEW_SLUG" "$PR")"
@@ -728,7 +731,7 @@ except Exception: print("0")' "$_cr_rec" 2>/dev/null || echo 0)"
     _cr_why="$(approval_carry_paths "$REVIEW_REPO" "$_cr_base_ref" "$_cr_head" "$HEAD_SHA")"
     [ "$_cr_why" != "carry" ] || _cr_why="$(approval_carry_live "$STATUS_REPO_PATH" "$STATUS_CONTEXT" "$_cr_head" "$HEAD_SHA")"
     if [ "$_cr_why" = "carry" ]; then
-      echo "  approval carried: ${_cr_head} -> ${HEAD_SHA} ($_cr_verdict); the push edits only files the approved review covered. No model call, no round spent."
+      echo "  approval carried: ${_cr_head} -> ${HEAD_SHA} ($_cr_verdict); the PR's own diff is unchanged (base merge or empty commit). No model call, no round spent."
       if [ "$POST" = "1" ]; then
         DEGRADED="${_cr_degraded:-0}"; REVIEW_BASE=""; CARRY_FROM="$_cr_head"
         post_reviewer_status "$HEAD_SHA" "$_cr_verdict" ""

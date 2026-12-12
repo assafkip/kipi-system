@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# ASK-6785: an approval carries to a new head when the push stays inside the approved
-# review's files. Pairs with approval_carry_paths / approval_carry_protected_path /
+# ASK-6785, narrowed by ASK-6902: an approval carries to a new head only when the PR's own
+# diff is unchanged (a pure base merge, an empty commit). Pairs with approval_carry_paths /
 # approval_carry_live in pr-verdict-lib.sh and the CARRY block in pr-review-agent.sh.
 #
-# WHY. Any push after an approval voided kipi/reviewer-approved, so done PRs stayed
-# unmergeable after one more commit (#1065, #1073, #1074 on 2026-12-09).
+# WHY. Any push after an approval voided kipi/reviewer-approved (#1065, #1073, #1074 on
+# 2026-12-09), so ASK-6785 carried any push inside the PR's files. That posted success on
+# fix commits no model read (#1101, #1102, #1103 on 2026-12-11). Covered files are not
+# reviewed lines.
 #
 # Red first: point at the lib before the change.
 #   KIPI_TEST_LIB_REF=origin/main bash test-review-approval-carry.sh
@@ -50,56 +52,55 @@ printf 'a1\n' > "$R/a.sh"; printf 'b1\n' > "$R/b.sh"; g add -A; g commit -qm pr
 APPROVED="$(git -C "$R" rev-parse HEAD)"
 branch_from_approved() { g checkout -q "$APPROVED"; g checkout -qB "$1"; }
 
-# Negative self-test first: a push that only edits a.sh carries. A lib that refuses
-# everything would pass every refusal below, so this must be green before they count.
+carry_of() { approval_carry_paths "$R" "${2:-main}" "$APPROVED" "$1"; }
+head_of() { git -C "$R" rev-parse HEAD; }
+
+# ASK-6902 RED/GREEN. A post-APPROVE fix commit that edits a file the PR already had must NOT
+# carry: no model read those lines. The ASK-6785 lib printed `carry` here (#1101, #1102, #1103).
 branch_from_approved edit; printf 'a2\n' >> "$R/a.sh"; g commit -qam edit
-[ "$(approval_carry_paths "$R" main "$APPROVED" "$(git -C "$R" rev-parse HEAD)")" = "carry" ] \
-  || fail "a push editing only an approved file was not carried"
-echo "  ok: a push editing only approved files carries"
+out="$(carry_of "$(head_of)")"
+case "$out" in "no: the push changes the PR's own diff"*) : ;; *) fail "a fix commit editing a PR file carried the approval, got: $out" ;; esac
+echo "  ok: a push editing a PR file is not carried (delta review instead)"
 
-# A push adding a new file is not carried.
-branch_from_approved add; printf 'c\n' > "$R/c.sh"; g add -A; g commit -qm add
-out="$(approval_carry_paths "$R" main "$APPROVED" "$(git -C "$R" rev-parse HEAD)")"
-case "$out" in "no: the push adds c.sh") : ;; *) fail "a push adding a file was not refused, got: $out" ;; esac
-echo "  ok: a push adding a file is not carried"
-
-# A push editing a file outside the approved set (base.txt is main's, not the PR's).
-branch_from_approved outside; echo more >> "$R/base.txt"; g commit -qam outside
-out="$(approval_carry_paths "$R" main "$APPROVED" "$(git -C "$R" rev-parse HEAD)")"
-case "$out" in "no: the push touches base.txt"*) : ;; *) fail "a push outside the approved files was carried, got: $out" ;; esac
-echo "  ok: a push outside the approved files is not carried"
-
-# Protected paths never carry, even when the approved review covered them.
-for p in .github/workflows/ci.yml .claude/settings.json q-system/hooks/x.sh automation/com.kipi.x.plist lefthook.yml \
-         q-system/.q-system/scripts/pr-review-agent.sh q-system/.q-system/scripts/pr-verdict-lib.sh q-system/.q-system/scripts/reviewer-floor.sh \
-         q-system/.q-system/scripts/review-lean-lib.sh q-system/.q-system/scripts/env-failure-lib.sh q-system/.q-system/scripts/model_route.py; do
-  approval_carry_protected_path "$p" || fail "$p is not protected"
-done
-approval_carry_protected_path q-system/a.sh && fail "an ordinary path read as protected"
-g checkout -q main; g checkout -qB pr2; mkdir -p "$R/.github"; echo w1 > "$R/.github/ci.yml"; g add -A; g commit -qm pr2
-A2="$(git -C "$R" rev-parse HEAD)"; echo w2 >> "$R/.github/ci.yml"; g commit -qam w2
-out="$(approval_carry_paths "$R" main "$A2" "$(git -C "$R" rev-parse HEAD)")"
-case "$out" in "no: the push touches protected path .github/ci.yml") : ;; *) fail "a protected path carried, got: $out" ;; esac
-echo "  ok: .github/.claude/hooks/plists never carry"
-
-# A merge of the base branch inside the range is not carried.
-STALE_BASE="$(git -C "$R" rev-parse main)"
+# Negative control: a pure merge of the base that leaves the PR's diff byte-identical carries.
+# A lib that refuses everything would pass every refusal in this file, so this must be green.
 g checkout -q main; echo m2 >> "$R/base.txt"; g commit -qam main2
-branch_from_approved merged; printf 'a3\n' >> "$R/a.sh"; g commit -qam a3; g merge -q --no-edit main
-out="$(approval_carry_paths "$R" main "$APPROVED" "$(git -C "$R" rev-parse HEAD)")"
-case "$out" in "no: the range crosses a merge"*|"no: the range contains a merge commit") : ;; *) fail "a range across a base merge carried, got: $out" ;; esac
-# PR #1082 review, major 1: the same merge judged against a STALE base ref (before main2)
-# keeps both merge bases equal; the merge commit in the range must still refuse.
-out="$(approval_carry_paths "$R" "$STALE_BASE" "$APPROVED" "$(git -C "$R" rev-parse HEAD)")"
-case "$out" in "no: the range contains a merge commit") : ;; *) fail "a base merge judged on a stale base ref carried, got: $out" ;; esac
+branch_from_approved merged; g merge -q --no-edit main
+[ -n "$(git -C "$R" rev-list --merges "$APPROVED..HEAD")" ] || fail "fixture: no merge commit was made"
+out="$(carry_of "$(head_of)")"
+[ "$out" = "carry" ] || fail "a pure base merge with an unchanged PR diff was not carried, got: $out"
+# An empty commit leaves the PR diff unchanged too.
+branch_from_approved empty; g commit -q --allow-empty -m empty
+out="$(carry_of "$(head_of)")"
+[ "$out" = "carry" ] || fail "an empty commit was not carried, got: $out"
+echo "  ok: a pure base merge and an empty commit carry"
+
+# The same merge plus a PR-file edit is not carried.
+g checkout -q merged; g checkout -qB merged_edit; printf 'a3\n' >> "$R/a.sh"; g commit -qam a3
+case "$(carry_of "$(head_of)")" in "no: the push changes the PR's own diff"*) : ;; *) fail "a merge plus a PR-file edit carried" ;; esac
+# PR #1082 review, major 1: the pure merge judged against a STALE base ref (before main2)
+# leaves main's commit inside the head's diff, so it must refuse.
+out="$(carry_of "$(git -C "$R" rev-parse merged)" "$(git -C "$R" rev-parse main~1)")"
+case "$out" in "no: the push changes the PR's own diff"*) : ;; *) fail "a base merge judged on a stale base ref carried, got: $out" ;; esac
+# A merge of a base commit that edits a PR file changes the PR diff's pre-image: refuse.
+g checkout -q main; printf 'main-a\n' > "$R/a.sh"; g add -A; g commit -qm main-touches-a
+branch_from_approved merged_conflict; g merge -q --no-edit -X ours main
+out="$(carry_of "$(head_of)")"
+case "$out" in "no: the push changes the PR's own diff"*) : ;; *) fail "a base merge that touched a PR file carried, got: $out" ;; esac
+echo "  ok: a merge with a PR edit, a stale base ref, or main touching a PR file is not carried"
+
+# Adding a file, or editing a file outside the PR, changes the PR diff.
+branch_from_approved add; printf 'c\n' > "$R/c.sh"; g add -A; g commit -qm add
+case "$(carry_of "$(head_of)")" in "no: the push changes the PR's own diff"*) : ;; *) fail "a push adding a file carried" ;; esac
+branch_from_approved outside; echo more >> "$R/base.txt"; g commit -qam outside
+case "$(carry_of "$(head_of)")" in "no: the push changes the PR's own diff"*) : ;; *) fail "a push outside the PR files carried" ;; esac
 # PR #1082 review, minor: an object the repo lacks is said as missing, not as a rebase.
-out="$(approval_carry_paths "$R" main "$APPROVED" 1234567890123456789012345678901234567890)"
+out="$(carry_of 1234567890123456789012345678901234567890)"
 case "$out" in "no: 123456789012 is not in "*) : ;; *) fail "a missing head object read as something else, got: $out" ;; esac
 # A non-ancestor (rebase) is not carried.
 g checkout -q main; g checkout -qB rebased; printf 'a1\nzz\n' > "$R/a.sh"; printf 'b1\n' > "$R/b.sh"; g add -A; g commit -qm rebased
-out="$(approval_carry_paths "$R" main "$APPROVED" "$(git -C "$R" rev-parse HEAD)")"
-case "$out" in "no: "*"is not an ancestor"*) : ;; *) fail "a non-ancestor head carried, got: $out" ;; esac
-echo "  ok: a base merge in the range and a rebase are not carried"
+case "$(carry_of "$(head_of)")" in "no: "*"is not an ancestor"*) : ;; *) fail "a non-ancestor head carried" ;; esac
+echo "  ok: an added file, an outside edit, a missing object and a rebase are not carried"
 
 # The GitHub half. The stub gh runs the CALLER'S --jq expression with real jq over a JSON
 # payload shaped like the API's (PR #1082 review, minor: a stub serving pre-rendered rows
