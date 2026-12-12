@@ -1385,6 +1385,74 @@ def _green_shape_problems(green, sized: dict) -> list[str]:
     return probs
 
 
+def _changed_paths(repo_root: Path, base: str) -> set[str] | None:
+    """Tracked paths that differ from `base` (committed, staged or not) plus untracked ones.
+    None when git cannot answer, so the caller can refuse rather than read it as "nothing"."""
+    out: set[str] = set()
+    for cmd in (["git", "diff", "--name-only", "--no-renames", "-z", base],
+                ["git", "ls-files", "--others", "--exclude-standard", "-z"]):
+        r = subprocess.run(cmd, cwd=str(repo_root), capture_output=True, text=True)
+        if r.returncode != 0:
+            return None
+        out.update(p for p in r.stdout.split("\0") if p)
+    return out
+
+
+def _runner_owned(paths: Paths, rel: str) -> bool:
+    """The runner's own workspace (state, specs, findings, receipts) and bytecode: written by
+    Python and the test run, never the issue's deliverable."""
+    if rel.startswith(".prd-os/") or "__pycache__/" in rel or rel.endswith(".pyc"):
+        return True
+    for d in (paths.state_path.parent, paths.issues_dir, paths.findings_dir,
+              paths.receipts_path.parent):
+        try:
+            rel_d = str(d.resolve().relative_to(paths.repo_root.resolve()))
+        except ValueError:
+            continue
+        if rel_d not in ("", ".") and (rel == rel_d or rel.startswith(rel_d + "/")):
+            return True
+    return False
+
+
+def _scope_base(paths: Paths) -> dict | None:
+    """HEAD and every path already changed at approve. Taken once, at approve."""
+    sha = _git_head_sha(paths.repo_root)
+    if not sha:
+        return None
+    changed = _changed_paths(paths.repo_root, sha)
+    if changed is None:
+        return None
+    return {"sha": sha, "preexisting": sorted(changed)}
+
+
+def _out_of_scope(paths: Paths, state: dict) -> list[str] | None:
+    """Every path this issue changed that its allowed_files snapshot does not cover.
+
+    why (ASK-2130): the scope hook fires only on Edit, Write and NotebookEdit, so a write made
+    through Bash (`python3 -c`, a shell redirect) was never checked. Measured 2026-09-26: the
+    Edit of an out-of-scope file was refused and the same write through `python3 -c` went
+    through. A hook that reads command text cannot see a computed path, so the check moved to
+    the one place every write shows up: the diff at verify.
+    Limit, stated: a path already changed at approve is not attributed to the issue, so a
+    second write to it is not seen. None means no base was recorded (approved before this)."""
+    base = state.get("scope_base")
+    if not isinstance(base, dict) or not base.get("sha"):
+        return None
+    changed = _changed_paths(paths.repo_root, base["sha"])
+    if changed is None:
+        return ["(git could not list the changed paths)"]
+    allowed = list(state.get("allowed_files_snapshot") or [])
+    disallowed = list(state.get("disallowed_files_snapshot") or [])
+    skip = set(base.get("preexisting") or []) | _workflow_control_plane_paths(state)
+    bad = []
+    for rel in sorted(changed - skip):
+        if _runner_owned(paths, rel):
+            continue
+        if any(_match(pat, rel) for pat in disallowed) or not any(_match(pat, rel) for pat in allowed):
+            bad.append(rel)
+    return bad
+
+
 def cmd_verify(paths: Paths, args: argparse.Namespace) -> int:
     """Run every required_check, record rc + output hash, write the receipt.
 
@@ -1396,6 +1464,18 @@ def cmd_verify(paths: Paths, args: argparse.Namespace) -> int:
     state = _read_state(paths)
     if not state.get("issue_id"):
         sys.stderr.write("no active issue\n")
+        return 2
+    # Scope first, before any check runs, so a check's own output files cannot count.
+    stray = _out_of_scope(paths, state)
+    if stray is None:
+        sys.stderr.write("note: no scope base recorded at approve (approved before ASK-2130); "
+                         "the diff was not compared to allowed_files.\n")
+    elif stray:
+        sys.stderr.write(
+            f"DSSE scope block at verify: {len(stray)} changed path(s) not in allowed_files for "
+            f"{state['issue_id']}:\n" + "".join(f"  {p}\n" for p in stray[:20]) +
+            "Revert them, or widen allowed_files in the spec and run `issue_runner.py amend`. "
+            "No verified receipt written.\n")
         return 2
     checks = state.get("required_checks_snapshot") or []
     if state.get("verify_contract") == VERIFY_CONTRACT:
@@ -1536,6 +1616,7 @@ def cmd_approve(paths: Paths, args: argparse.Namespace) -> int:
     state["required_checks_snapshot"] = list(fm.get("required_checks", []) or [])
     state["disallowed_files_snapshot"] = list(fm.get("disallowed_files", []) or [])
     state["deliverables_count_snapshot"] = approved_count
+    state["scope_base"] = _scope_base(paths)
     state.setdefault("amendments", [])
     _write_state(paths, state)
     print(json.dumps({"approved": issue_id, "status": "in-progress"}))

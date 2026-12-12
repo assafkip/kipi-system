@@ -36,8 +36,12 @@ def _issue(repo: Path, *args, **kw):
     return _run(repo, DSSE / "issue_runner.py", *args, **kw)
 
 
-def _repo(tmp_path: Path, files: dict, allowed: list, check: str) -> Path:
-    """A virgin repo holding `files`, with one approved PRD split into one loaded issue."""
+def _repo(tmp_path: Path, files: dict, allowed: list, check: str, setup=None) -> Path:
+    """A virgin repo holding `files`, with one approved PRD split into one loaded issue.
+
+    `setup(repo)` runs before the first commit, for fixture tooling that is not a plain text
+    file (a symlink). Tooling added after approve would count as the issue's own change at
+    verify (ASK-2130)."""
     repo = tmp_path / "repo"
     repo.mkdir()
     for cmd in (["init", "-q"], ["config", "user.email", "t@t.co"], ["config", "user.name", "t"]):
@@ -45,6 +49,8 @@ def _repo(tmp_path: Path, files: dict, allowed: list, check: str) -> Path:
     for rel, text in {"README.md": "# t\n", **files}.items():
         (repo / rel).parent.mkdir(parents=True, exist_ok=True)
         (repo / rel).write_text(text)
+    if setup:
+        setup(repo)
     subprocess.run(["git", "add", "-A"], cwd=repo, capture_output=True)
     subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, capture_output=True)
     assert _run(repo, PRDOS / "prd_os_init.py").returncode == 0
