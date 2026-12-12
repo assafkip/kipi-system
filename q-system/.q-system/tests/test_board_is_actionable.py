@@ -438,6 +438,7 @@ class TestTheSchemaGuardIsActuallyWiredIntoTheRun:
         # suite and the 07:40 job could each block the other. Tests get their own.
         monkeypatch.setattr(br, "LOCK_FILE", tmp_path / "board-rows.lock")
         monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+        monkeypatch.setenv("KIPI_BOARD_LIVE", "1")  # ASK-6957: the brief's live opt-in
         monkeypatch.delenv("KIPI_BRIEF_DRY_RUN", raising=False)
         tf = tmp_path / "notion-token"; tf.write_text("t", encoding="utf-8")
         dbf = tmp_path / "notion-board-db"; dbf.write_text("d", encoding="utf-8")
@@ -550,6 +551,7 @@ class TestTheIdentityRefusalFiresBeforeTheFirstQuery:
         # suite and the 07:40 job could each block the other. Tests get their own.
         monkeypatch.setattr(br, "LOCK_FILE", tmp_path / "board-rows.lock")
         monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+        monkeypatch.setenv("KIPI_BOARD_LIVE", "1")  # ASK-6957: the brief's live opt-in
         monkeypatch.delenv("KIPI_BRIEF_DRY_RUN", raising=False)
         tf = tmp_path / "notion-token"; tf.write_text("t", encoding="utf-8")
         dbf = tmp_path / "notion-board-db"; dbf.write_text("d", encoding="utf-8")
@@ -588,6 +590,7 @@ class TestTheMorningLineSaysWhatHappened:
         monkeypatch.setattr(br, "existing_rows",
                             lambda *a, **k: {f"cb:{i}": {} for i in range(seen)})
         monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+        monkeypatch.setenv("KIPI_BOARD_LIVE", "1")  # ASK-6957: the brief's live opt-in
         monkeypatch.delenv("KIPI_BRIEF_DRY_RUN", raising=False)
         tf = tmp_path / "notion-token"; tf.write_text("t", encoding="utf-8")
         dbf = tmp_path / "notion-board-db"; dbf.write_text("d", encoding="utf-8")
@@ -802,6 +805,7 @@ class TestTheBoardHealsItsOwnOptionalColumns:
             "deferred": 0, "deferred_new": 0, "dropped_columns": ()})
         monkeypatch.setattr(br, "existing_rows", lambda *a, **k: {})
         monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+        monkeypatch.setenv("KIPI_BOARD_LIVE", "1")  # ASK-6957: the brief's live opt-in
         monkeypatch.delenv("KIPI_BRIEF_DRY_RUN", raising=False)
         tf = tmp_path / "notion-token"; tf.write_text("t", encoding="utf-8")
         dbf = tmp_path / "notion-board-db"; dbf.write_text("d", encoding="utf-8")
@@ -842,6 +846,7 @@ class TestAFailedColumnCreationReachesTheLine:
         monkeypatch.setattr(br, "_request", no_network)
         monkeypatch.setattr(br, "LOCK_FILE", tmp_path / "board-rows.lock")
         monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+        monkeypatch.setenv("KIPI_BOARD_LIVE", "1")  # ASK-6957: the brief's live opt-in
         monkeypatch.delenv("KIPI_BRIEF_DRY_RUN", raising=False)
         tf = tmp_path / "notion-token"; tf.write_text("t", encoding="utf-8")
         dbf = tmp_path / "notion-board-db"; dbf.write_text("d", encoding="utf-8")
@@ -904,6 +909,7 @@ class TestNoTestCanWriteTheLiveColumnRecord:
         chokepoint, so the guard was bypassed by the exact idiom that caused the problem
         (round 9, minor). With no ambient default there is no environment to defeat."""
         monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+        monkeypatch.setenv("KIPI_BOARD_LIVE", "1")  # ASK-6957: the brief's live opt-in
         with pytest.raises(AssertionError) as e:
             br._remember_columns("db", ["Link"])
         assert "no default" in str(e.value)
@@ -938,6 +944,7 @@ class TestNoTestCanWriteTheLiveColumnRecord:
         monkeypatch.setattr(br, "_request", no_network)
         monkeypatch.setattr(br, "LOCK_FILE", tmp_path / "board-rows.lock")
         monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+        monkeypatch.setenv("KIPI_BOARD_LIVE", "1")  # ASK-6957: the brief's live opt-in
         monkeypatch.delenv("KIPI_BRIEF_DRY_RUN", raising=False)
         tf = tmp_path / "notion-token"; tf.write_text("t", encoding="utf-8")
         dbf = tmp_path / "notion-board-db"; dbf.write_text("d", encoding="utf-8")
@@ -961,6 +968,7 @@ class TestNoTestCanWriteTheLiveColumnRecord:
         exercises identical logic and a regression writes tmp instead of home."""
         monkeypatch.setattr(br, "_LIVE_RECORD", tmp_path / "live.json")
         monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+        monkeypatch.setenv("KIPI_BOARD_LIVE", "1")  # ASK-6957: the brief's live opt-in
         with pytest.raises(AssertionError) as e:
             br._remember_columns("db", ["Link"], br._LIVE_RECORD)
         assert "live column record" in str(e.value)
@@ -988,6 +996,7 @@ class TestNoTestCanWriteTheLiveColumnRecord:
         monkeypatch.setattr(br, "_request", no_network)
         monkeypatch.setattr(br, "LOCK_FILE", tmp_path / "board-rows.lock")
         monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+        monkeypatch.setenv("KIPI_BOARD_LIVE", "1")  # ASK-6957: the brief's live opt-in
         monkeypatch.delenv("KIPI_BRIEF_DRY_RUN", raising=False)
         tf = tmp_path / "notion-token"; tf.write_text("t", encoding="utf-8")
         dbf = tmp_path / "notion-board-db"; dbf.write_text("d", encoding="utf-8")
@@ -1020,6 +1029,7 @@ class TestNoTestCanWriteTheLiveColumnRecord:
         the live file (PR #334 reviewer, minor). Half a chokepoint described as a
         whole one."""
         monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+        monkeypatch.setenv("KIPI_BOARD_LIVE", "1")  # ASK-6957: the brief's live opt-in
         with pytest.raises(AssertionError) as e:
             br._columns_made("db")
         assert "no default" in str(e.value)

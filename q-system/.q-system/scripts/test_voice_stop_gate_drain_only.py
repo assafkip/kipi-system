@@ -36,10 +36,14 @@ STOP_GATE = Path(__file__).resolve().parent / "voice-stop-gate.py"
 
 
 def _run(argv, payload="", env=None):
+    # KIPI_STATE_HOME defaults to a fresh tmp dir (ASK-6957). The gate runs from
+    # the repo, so in an instance whose reporter resolves, full os.environ meant
+    # `--drain` read and consumed the founder's live spool.
+    base = dict(os.environ, KIPI_STATE_HOME=tempfile.mkdtemp(prefix="vsg-state-"))
     return subprocess.run(
         [sys.executable, str(STOP_GATE)] + argv,
         input=payload, capture_output=True, text=True, timeout=60,
-        env=dict(os.environ, **(env or {})))
+        env=dict(base, **(env or {})))
 
 
 def test_drain_only_exits_zero_with_nothing_pending():

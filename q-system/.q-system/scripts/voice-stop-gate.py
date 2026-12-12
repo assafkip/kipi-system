@@ -600,6 +600,13 @@ def authorship_page():
         # returns, and an instance without the alert script was eating the
         # page permanently (fallback-review sub-finding, round 7).
         return
+    # ASK-6957: the same reasoning one step on. Under pytest slack-notify.sh
+    # REFUSES to file, so draining the page there deleted a live alert and
+    # delivered nothing (PR #219 review minor: a capability-gate run of the drain
+    # test ate a pending page in any instance whose reporter resolves). The
+    # predicate is slack-notify's own first refusal, so the two cannot disagree.
+    if os.environ.get("PYTEST_CURRENT_TEST") and not os.environ.get("KIPI_ALERT_CAPTURE"):
+        return
     argv = _reporter_argv("--drain-page")
     if argv is None:
         return
