@@ -914,7 +914,9 @@ def verify(root, args):
             modified = [r for r in modified if r not in set(absorbed)]
             added = [r for r in added if r not in set(absorbed)]
         # A file deleted in HEAD is a sanctioned removal, not a tamper.
-        still_removed = [r for r in removed if git_head_blob(root, r)]
+        # Only if HEAD's (reviewed) history once carried it: "HEAD lacks it"
+        # alone also matches an untracked watched file (PR #1105 review r2, G1f).
+        still_removed = [r for r in removed if not ref_removed(root, "HEAD", r)]
         if len(still_removed) != len(removed):
             entries = dict(baseline.get("entries", {}))
             for rel in [r for r in removed if r not in set(still_removed)]:

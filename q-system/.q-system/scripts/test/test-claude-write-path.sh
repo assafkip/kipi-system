@@ -524,6 +524,28 @@ tw --root "$FIX" --check >/dev/null 2>&1
 [ "$?" = "1" ] && pass "delete of an untracked watched path is still reported" \
                 || fail "delete of an untracked watched path is still reported"
 
+# G1f (PR #1105 review r2, major): the same removal rule on the OTHER arm, where
+# HEAD is on origin/main. A reviewed deletion (pushed to main) is absorbed; the
+# delete of an untracked watched file HEAD never carried still reports.
+FIX="$(new_fixture)"; : > "$PAGES"
+gitq() { git -C "$FIX" -c user.email=t@t -c user.name=t "$@" >/dev/null 2>&1; }
+ORIGIN="$FIX-origin.git"; git init --bare -q -b main "$ORIGIN"
+gitq remote add origin "$ORIGIN"
+gitq push -u origin HEAD:main
+gitq remote set-head origin main
+printf 'untracked watched rule\n' > "$FIX/.claude/rules/untracked.md"
+tw --root "$FIX" --baseline --quiet
+gitq rm -q .claude/output-styles/gamma.md
+gitq commit -qm "reviewed removal"
+gitq push origin HEAD:main
+tw --root "$FIX" --check --quiet >/dev/null 2>&1
+[ "$?" = "0" ] && pass "reviewed-arm: a removal on origin/main is absorbed" \
+                || fail "reviewed-arm: a removal on origin/main is absorbed"
+/bin/rm "$FIX/.claude/rules/untracked.md"
+tw --root "$FIX" --check --quiet >/dev/null 2>&1
+[ "$?" = "1" ] && pass "reviewed-arm: delete of an untracked watched path still reports" \
+                || fail "reviewed-arm: delete of an untracked watched path still reports"
+
 # G2: unattributed drift still alarms -- but ONCE, not every session forever.
 FIX="$(new_fixture)"; : > "$PAGES"
 tw --root "$FIX" --baseline --quiet
