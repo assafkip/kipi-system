@@ -1130,7 +1130,33 @@ def _archive_coverage_gate(cfg: Config, state: dict) -> tuple[int, str]:
 
 
 def _gates_path(cfg: Config):
-    return cfg.repo_root / ".prd-os" / "gates.jsonl"
+    """The gate registry, in the shared ledger root unless git tracks it here.
+
+    ASK-6961 (sp-c666b774). Resolved from the worktree root, a gate registered
+    by an issue closed in a worktree landed in that worktree's untracked
+    `.prd-os/gates.jsonl` and died with it: `gates run` from main never saw it
+    (measured 2026-09-12: worktree 17 rows, main 125). The spillover ledger had
+    the same bug and resolves through --git-common-dir; see _ledger_root.
+
+    A TRACKED registry stays in the worktree. chief commits its gates (68 files
+    under .prd-os), so the PR carries a worktree's gate to main; writing main's
+    checkout instead would dirty it and drop the gate from the PR.
+    """
+    key = ("gates", str(cfg.repo_root))
+    if key not in _SPILLOVER_ROOT_CACHE:
+        import subprocess as _subprocess
+        tracked = False
+        try:
+            out = _subprocess.run(
+                ["git", "-C", str(cfg.repo_root), "ls-files", "--",
+                 ".prd-os/gates.jsonl", ".prd-os/gates.d"],
+                capture_output=True, text=True, timeout=10)
+            tracked = out.returncode == 0 and bool(out.stdout.strip())
+        except Exception:
+            pass
+        _SPILLOVER_ROOT_CACHE[key] = (cfg.repo_root if tracked
+                                      else _ledger_root(cfg.repo_root))
+    return Path(_SPILLOVER_ROOT_CACHE[key]) / ".prd-os" / "gates.jsonl"
 
 
 GATE_LIFECYCLES = (
