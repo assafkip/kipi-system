@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# test-history-rewrite-plan.sh (ASK-6264): history-rewrite-plan.sh on a synthetic repo.
+# Every repo, mirror and token file lives in a temp dir; no live checkout is read.
+# Red: --verify fails on an unrewritten mirror. Green: --rewrite verifies, the remote is
+# untouched until the generated push script runs, and a moved ref makes the lease refuse.
+set -uo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT="$HERE/../history-rewrite-plan.sh"
+T="$(mktemp -d)"; trap 'rm -r -f "$T"' EXIT
+export KIPI_HISTORY_REWRITE_ROOT="$T/root"
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+pass=0; failn=0
+ok() { echo "PASS $1"; pass=$((pass + 1)); }
+bad() { echo "FAIL $1"; failn=$((failn + 1)); }
+TOK=Zorblaxco
+
+# Synthetic origin: the token in a blob, in a message, on a side branch and under a tag;
+# "zorblaxcoish" is a longer word that must survive (word boundary).
+git init -q -b main "$T/src"
+cd "$T/src"
+echo "keep zorblaxcoish and Zorblaxcoish" > keep.txt; git add .; git commit -q -m "base"
+# The base is SIGNED (a gpgsig header, as on GitHub's merges). filter-repo strips signatures,
+# so a rewrite over --all moved this token-free commit and every descendant (real run,
+# 2026-12-12: 794 refs). It, and the token-free branch "other" off it, must keep their shas.
+signed="$(printf 'tree %s\nauthor t <t@t> 1700000000 +0000\ncommitter t <t@t> 1700000000 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n fake\n -----END PGP SIGNATURE-----\n\nbase\n' \
+  "$(git rev-parse HEAD^{tree})" | git hash-object -t commit -w --stdin)"
+git reset -q --soft "$signed"
+git branch other; git checkout -q other; echo o > o.txt; git add .; git commit -q -m "other"; git checkout -q main
+echo "case for $TOK here" > a.txt; git add .; git commit -q -m "add case for $TOK"
+git tag v1
+git commit -q --allow-empty -m "empty, must not be pruned"
+git checkout -q -b side; echo "side $TOK" > b.txt; git add .; git commit -q -m "side"
+git checkout -q main; echo "case for client here" > a.txt; git add .; git commit -q -m "scrub"
+other_sha="$(git rev-parse other)"
+git clone -q --bare "$T/src" "$T/remote.git"
+printf '# comment line\n%s\n' "$TOK" > "$T/tokens"
+chmod 600 "$T/tokens"
+remote_before="$(git -C "$T/remote.git" for-each-ref --format='%(objectname) %(refname)')"
+
+# 1. refusals: a mirror outside the root, and a non-bare repo
+mkdir -p "$T/root"
+"$SCRIPT" --mirror "$T/remote.git" --tokens "$T/tokens" >/dev/null 2>&1
+[ $? -eq 2 ] && ok "refuses a mirror outside the root" || bad "mirror outside root not refused"
+git clone -q "$T/src" "$T/root/live"
+"$SCRIPT" --mirror "$T/root/live" --tokens "$T/tokens" >/dev/null 2>&1
+[ $? -eq 2 ] && ok "refuses a non-bare checkout" || bad "non-bare checkout not refused"
+
+# 2. red: scan sees it, --verify fails on the unrewritten mirror
+out="$("$SCRIPT" --clone "file://$T/remote.git" --tokens "$T/tokens" 2>&1)"
+M="$(ls -d "$T"/root/remote-*.git | head -1)"
+echo "$out" | grep -q "token#1 commits_with_blob=[1-9]" && ok "scan counts the token commits" || bad "scan missed: $out"
+echo "$out" | grep -q -F "$TOK" && bad "scan output printed the token" || ok "scan output never prints the token"
+"$SCRIPT" --mirror "$M" --tokens "$T/tokens" --verify >/dev/null 2>&1
+[ $? -eq 1 ] && ok "red: --verify fails before the rewrite" || bad "--verify passed on an unrewritten mirror"
+
+# 3. green: rewrite verifies, prints no token, pushes nothing
+out="$("$SCRIPT" --mirror "$M" --tokens "$T/tokens" --rewrite 2>&1)"; rc=$?
+[ $rc -eq 0 ] && echo "$out" | grep -q "REWRITE VERIFIED" && ok "rewrite verified" || bad "rewrite rc=$rc: $out"
+echo "$out" | grep -q -F "$TOK" && bad "rewrite output printed the token" || ok "rewrite output never prints the token"
+"$SCRIPT" --mirror "$M" --tokens "$T/tokens" --verify >/dev/null 2>&1
+[ $? -eq 0 ] && ok "green: --verify passes after the rewrite" || bad "--verify fails after rewrite"
+[ "$(git -C "$M" log --all -p | grep -c -w -F "$TOK")" = 0 ] && ok "log --all -p has 0 token lines" || bad "token left in log -p"
+[ "$(git -C "$M" show main:keep.txt)" = "keep zorblaxcoish and Zorblaxcoish" ] && ok "longer word untouched" || bad "rewrite overreached"
+git -C "$M" cat-file -e "$signed" 2>/dev/null && [ "$(git -C "$M" rev-parse other)" = "$other_sha" ] \
+  && ok "signed token-free base and branch keep their shas" || bad "rewrite moved token-free history"
+[ "$(git -C "$M" rev-list --all | wc -l)" = "$(git -C "$T/remote.git" rev-list --all | wc -l)" ] \
+  && ok "commit count unchanged (nothing pruned)" || bad "rewrite pruned commits"
+[ "$(git -C "$T/remote.git" for-each-ref --format='%(objectname) %(refname)')" = "$remote_before" ] \
+  && ok "remote untouched: the script never pushes" || bad "remote changed before the push script ran"
+
+# 4. lease: a ref that moved after the clone is refused, not overwritten
+P="$M.push.sh"
+[ "$(grep -c -- '--force-with-lease=refs/' "$P")" = 3 ] && ok "push script leases main, side and v1" || bad "push script: $(cat "$P")"
+moved="$T/mover"; git clone -q "$T/remote.git" "$moved"
+git -C "$moved" checkout -q side; echo x > "$moved/c.txt"; git -C "$moved" add .; git -C "$moved" commit -q -m late
+git -C "$moved" push -q origin side
+bash "$P" >/dev/null 2>&1
+[ $? -ne 0 ] && ok "lease refuses a ref that moved after the clone" || bad "moved ref was overwritten"
+
+# 5. the push script lands the rewrite when nothing moved
+git -C "$T/remote.git" update-ref refs/heads/side "$(grep '^refs/heads/side ' "$M.refs-before.txt" | cut -d' ' -f2)"
+bash "$P" >/dev/null 2>&1 && ok "push script lands the rewrite" || bad "push script failed on an unmoved remote"
+[ "$(git -C "$T/remote.git" log --all -p | grep -c -w -F "$TOK")" = 0 ] && ok "remote has 0 token lines after push" || bad "remote still carries the token"
+
+echo "passed=$pass failed=$failn"
+[ "$failn" -eq 0 ]

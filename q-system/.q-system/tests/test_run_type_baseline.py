@@ -257,7 +257,10 @@ def test_no_fixture_names_a_client_case_or_the_consulting_checkout():
     fixtures cannot name the machine or a client. Scrubbed fields are replaced with placeholders; the tests
     use only model, request counts and usage from the record."""
     import json
-    banned = ("/projects/consulting", "Duco", "encyclopedia.ushmm.org", "q-investigate")
+    # No client name in this list (ASK-6264): the first version listed the case's client here,
+    # so the guard against the leak published the name on main. The checkout path marker catches
+    # the leak class; the name itself is caught by client-name-guard.py from the private token list.
+    banned = ("/projects/consulting", "encyclopedia.ushmm.org", "q-investigate")
     seen = 0
     for dirpath, _dirs, files in os.walk(_FIX_SRC):
         for name in files:
@@ -267,4 +270,4 @@ def test_no_fixture_names_a_client_case_or_the_consulting_checkout():
                 assert needle not in text, "%s names %r" % (name, needle)
     assert seen >= 2, "control: the walk must see both fixtures or this proves nothing"
     # control: the detector fires on a planted string
-    assert any(n in "cd /projects/consulting/projects/x Duco" for n in banned)
+    assert any(n in "cd /projects/consulting/projects/x" for n in banned)
