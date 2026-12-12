@@ -952,6 +952,14 @@ def _push_verdict(seg: list[str], cwd: str) -> str | None:
             resolved = _resolve_dir(raw, cwd)
             if resolved is None:
                 return None
+            # A `.git` dir is not a work tree: `rev-parse --show-toplevel` fails
+            # in it, so the fleet-marker check in _protected_repo read
+            # <repo>/.git/q-system and fell through to the remote set. That
+            # turned the deny OFF on every instance (PR #1112 review r1, major).
+            # Its parent is the work tree. A bare repo has none, and the remote
+            # set still applies to it.
+            if Path(resolved).name == ".git":
+                resolved = str(Path(resolved).parent)
             repo_dir = resolved
             i += step
             continue

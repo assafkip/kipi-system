@@ -352,6 +352,21 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
     return 1
   }
 
+  # A long option given as any prefix git accepts: `--del` for `--delete`.
+  _argv_has_long_prefix() {  # _argv_has_long_prefix <name> <token>...
+    local name="$1"; shift
+    local tok
+    local body
+    for tok in "$@"; do
+      case "$tok" in
+        --?*)
+          body="${tok#--}"; body="${body%%=*}"
+          case "$name" in "$body"*) return 0 ;; esac ;;
+      esac
+    done
+    return 1
+  }
+
   # Every array below is seeded with one empty token on purpose: bash 3.2 (the
   # /bin/bash this runs under) treats "${arr[@]}" on an EMPTY array as an unbound
   # variable under `set -u`, which would abort the hook and, since a hook that
@@ -637,7 +652,17 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
               esac
             done ;;
           branch)
-            _argv_has_short D "${ga[@]}" && { _ARGV_REASON="git branch -D deletes a branch unmerged"; return 0; } ;;
+            _argv_has_short D "${ga[@]}" && { _ARGV_REASON="git branch -D deletes a branch unmerged"; return 0; }
+            # ASK-6952: -D is only one spelling of delete+force. `-d -f`, `-df`
+            # and `--delete --force` delete an unmerged branch too, and passed.
+            # A bare -d (merged-only delete) stays allowed.
+            # git takes any prefix of a long option: `--del --for` deleted an
+            # unmerged branch for real (PR #1112 review r1, minor). An ambiguous
+            # prefix git would refuse is denied too, which costs nothing.
+            if { _argv_has_short d "${ga[@]}" || _argv_has_long_prefix delete "${ga[@]}"; } \
+               && { _argv_has_short f "${ga[@]}" || _argv_has_long_prefix force "${ga[@]}"; }; then
+              _ARGV_REASON="git branch delete with force deletes a branch unmerged"; return 0
+            fi ;;
           clean)
             # A PREVIEW REMOVES NOTHING (PR #279 minor). `git clean -nd` and
             # `--dry-run` only LIST what would go, and denying a preview is how a

@@ -62,6 +62,39 @@ def test_git_dir_push_to_main_is_denied(gh_repo, form):
     assert got == "deny", reason
 
 
+@pytest.fixture
+def instance_repo(tmp_path, monkeypatch):
+    """A fleet instance: q-system/ at its root, a remote NOT in the allowlist.
+    No MERGE_GATE_PROTECTED_REPOS pin, so only the fleet marker protects it
+    (PR #1112 review r1, major: the pinned fixture never reached that path)."""
+    monkeypatch.delenv("MERGE_GATE_PROTECTED_REPOS", raising=False)
+    repo = tmp_path / "inst"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "feature")
+    _git(repo, "config", "user.email", "t@t.test")
+    _git(repo, "config", "user.name", "t")
+    (repo / "q-system").mkdir()
+    (repo / "q-system" / "f.txt").write_text("x\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "seed")
+    _git(repo, "remote", "add", "origin", "https://github.com/other/kipi-instance.git")
+    outside = tmp_path / "outside2"
+    outside.mkdir()
+    return repo, outside
+
+
+@pytest.mark.parametrize("cmd,where", [
+    ("git push origin main", "repo"),
+    ("git --git-dir=.git push origin main", "repo"),
+    ("git --git-dir={g} push origin main", "outside"),
+])
+def test_git_dir_push_on_a_fleet_instance_is_denied(instance_repo, cmd, where):
+    repo, outside = instance_repo
+    cwd = repo if where == "repo" else outside
+    got, reason = _load_gate().classify(cmd.format(g=repo / ".git"), str(cwd))
+    assert got == "deny", reason
+
+
 def test_git_dir_push_to_feature_is_allowed(gh_repo):
     repo, outside = gh_repo
     cmd = f"git --git-dir={repo / '.git'} push origin feature"
@@ -89,6 +122,8 @@ def decide(command):
     "git branch -df foo",
     "git branch --delete -f foo",
     "git -C /tmp/r branch -d --force foo",
+    "git branch --del --for foo",
+    "git branch --dele --forc foo",
 ])
 def test_branch_delete_with_force_is_denied(command):
     assert decide(command) == "deny", command
@@ -99,6 +134,7 @@ def test_branch_delete_with_force_is_denied(command):
     "git branch --delete foo",
     "git branch -f foo HEAD",
     "git branch --list",
+    "git branch --del foo",
 ])
 def test_merged_delete_and_plain_branch_ops_pass(command):
     assert decide(command) == "allow", command
