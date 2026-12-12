@@ -224,11 +224,15 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
   # name anywhere in the line and blocked `sed -n '1,20p' kipi-update.sh`, but
   # reading a file is not running it. A gate that blocks reads is a gate someone
   # switches off.
+  # ASK-6956: rsync takes `--del` (delete-during) and any unambiguous prefix
+  # of --delete, so a literal `--delete` missed `rsync -a --del`. The rsync
+  # entry's trailing class keeps `--delay-updates` allowed; `-` after the
+  # prefix keeps --delete-after. (Kept out of the array: a test parses it.)
   declare -a FLEET_DENY=(
     'kipi[[:space:]]+update'
     '(^|[;&|][[:space:]]*)(bash|sh|zsh|source)[[:space:]]+[^[:space:]]*kipi-update\.sh'
     '(^|[;&|][[:space:]]*)[./~][^[:space:]]*kipi-update\.sh'
-    '(^|[;&|][[:space:]]*)rsync[[:space:]]+[^|;]*--delete'
+    '(^|[;&|][[:space:]]*)rsync[[:space:]]+[^|;]*--del(e|et|ete)?([^[:alnum:]]|$)'
   )
   # THE COARSE PUSH PATTERN IS GONE TOO, FOR THE SAME REASON (round six).
   #
@@ -367,6 +371,21 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
       case "$tok" in
         --) return 1 ;;
         \$*|\`*|\"\$*|\"\`*) return 0 ;;
+      esac
+    done
+    return 1
+  }
+
+  # A long option given as any prefix git accepts: `--del` for `--delete`.
+  _argv_has_long_prefix() {  # _argv_has_long_prefix <name> <token>...
+    local name="$1"; shift
+    local tok
+    local body
+    for tok in "$@"; do
+      case "$tok" in
+        --?*)
+          body="${tok#--}"; body="${body%%=*}"
+          case "$name" in "$body"*) return 0 ;; esac ;;
       esac
     done
     return 1
@@ -664,7 +683,17 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
               esac
             done ;;
           branch)
-            _argv_has_short D "${ga[@]}" && { _ARGV_REASON="git branch -D deletes a branch unmerged"; return 0; } ;;
+            _argv_has_short D "${ga[@]}" && { _ARGV_REASON="git branch -D deletes a branch unmerged"; return 0; }
+            # ASK-6952: -D is only one spelling of delete+force. `-d -f`, `-df`
+            # and `--delete --force` delete an unmerged branch too, and passed.
+            # A bare -d (merged-only delete) stays allowed.
+            # git takes any prefix of a long option: `--del --for` deleted an
+            # unmerged branch for real (PR #1112 review r1, minor). An ambiguous
+            # prefix git would refuse is denied too, which costs nothing.
+            if { _argv_has_short d "${ga[@]}" || _argv_has_long_prefix delete "${ga[@]}"; } \
+               && { _argv_has_short f "${ga[@]}" || _argv_has_long_prefix force "${ga[@]}"; }; then
+              _ARGV_REASON="git branch delete with force deletes a branch unmerged"; return 0
+            fi ;;
           clean)
             # A PREVIEW REMOVES NOTHING (PR #279 minor). `git clean -nd` and
             # `--dry-run` only LIST what would go, and denying a preview is how a
@@ -1023,12 +1052,117 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
   # Process substitution, never a pipe: a pipe runs the loop in a SUBSHELL, so
   # emit_deny's exit would end only that subshell and the parent would carry on
   # and log an allow after the deny JSON was already emitted.
+  # ASK-6956: TRANSPARENT PREFIXES HID THE INVOCATION. The FLEET_DENY anchors
+  # want the program at command position, and on 2026-08-14 eighteen real fleet
+  # updates ran as `OUT=$(X=1 bash .../kipi-update.sh ...)`: an assignment and a
+  # command substitution sat in front, so no anchor matched. Un-anchoring is not
+  # the fix (it blocked a plain READ of the file, see FLEET_DENY's note). So each
+  # stage also yields CANDIDATES the way the shell reads it:
+  #   - every `$(`, `(`, `)` or backtick starts a segment, so `--dry-run)` is
+  #     still the --dry-run token and a substitution's preview never shares a
+  #     candidate with the apply after it (r2: `)` as a space merged them);
+  #   - leading NAME=value assignments and shell keywords (if then do else
+  #     elif while until ! {) are skipped: `do rsync --delete` in a loop is at
+  #     command position (PR #1110 review r2, major);
+  #   - after a wrapper that runs its argument (sudo, env, timeout...), EVERY
+  #     following position is a candidate until an ordinary word that is not an
+  #     option value. No per-wrapper arity table: round 1 assumed every option
+  #     takes a value, so `sudo -E rsync --delete` ate the program and passed
+  #     (PR #1110 review, major). Offering each position needs no arity at all.
+  # `sudo cat ./kipi-update.sh` stays a read: `cat` is an ordinary word with no
+  # option before it, so scanning stops there. Bash builtins only, and only for
+  # a stage that names a fleet program, inside the 3s budget.
+  _FLEET_WRAPPERS=' sudo doas env nice nohup timeout time command exec xargs caffeinate stdbuf ionice export '
+  _FLEET_INLINE_BYPASS=0
+  _FLEET_HIT=""
+  _FLEET_CANDS=()
+  fleet_peel() {  # fleet_peel <text>: appends to _FLEET_CANDS, sets _FLEET_INLINE_BYPASS
+    local -a w
+    read -ra w <<< "$1"
+    # One name per `local`: install-claude-hooks.py reads only the first name of
+    # a multi-assign `local` as assigned, and refuses the rest as env reads.
+    local i=0
+    local _fp_n=${#w[@]}
+    local wrapped=0
+    local optarg=0
+    local tok
+    while [ "$i" -lt "$_fp_n" ]; do
+      tok=${w[$i]}
+      [ "$wrapped" = 1 ] && _FLEET_CANDS+=("${w[*]:$i}")
+      if [[ $tok =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+        case "$tok" in ALLOW_DESTRUCTIVE=*) _FLEET_INLINE_BYPASS=1 ;; esac
+        optarg=0
+      elif [[ $wrapped = 0 && " if then do else elif while until ! { " == *" $tok "* ]]; then
+        optarg=0
+      elif [[ "$_FLEET_WRAPPERS" == *" ${tok##*/} "* ]]; then
+        wrapped=1; optarg=0
+      elif [[ $wrapped = 1 && $tok == -* ]]; then
+        optarg=1
+      elif [[ $wrapped = 1 && ( $optarg = 1 || $tok =~ ^[0-9.]+[smhd]?$ ) ]]; then
+        optarg=0
+      else
+        break
+      fi
+      i=$((i + 1))
+    done
+    if [ "$wrapped" = 0 ] && [ "$i" -lt "$_fp_n" ]; then
+      _FLEET_CANDS+=("${w[*]:$i}")
+    fi
+  }
+  fleet_candidates() {  # fleet_candidates <stage>: fills _FLEET_CANDS
+    _FLEET_CANDS=()
+    local s="$1" seg
+    case "$s" in
+      *kipi-update*|*rsync*|*ALLOW_DESTRUCTIVE=*) ;;
+      *) return 0 ;;
+    esac
+    s="${s//\$(/(}"
+    s="${s//\`/(}"
+    s="${s//)/(}"
+    local -a segs
+    IFS='(' read -ra segs <<< "$s"
+    for seg in "${segs[@]}"; do
+      fleet_peel "$seg"
+    done
+  }
+  # A candidate that is itself a preview never denies (round 1 denied
+  # `OUT=$(bash ./kipi-update.sh --dry-run)`, the deny message's own advice).
+  # It exempts ONLY itself: it never sets the command-wide _fleet_preview, which
+  # let `if OUT=$(<preview>); then <apply>; fi` log an apply as a preview
+  # (PR #1110 review r2, major). A preview needs no flag to pass: nothing denies it.
+  fleet_cands_match() {  # true when a NON-preview candidate matches FLEET_DENY
+    local c p
+    for c in ${_FLEET_CANDS[@]+"${_FLEET_CANDS[@]}"}; do
+      fleet_stage_is_preview "$c" && continue
+      for p in "${FLEET_DENY[@]}"; do
+        if [[ ";$c" =~ $p ]]; then
+          _FLEET_HIT="$p"; return 0
+        fi
+      done
+    done
+    return 1
+  }
+
   _fleet_preview=0
   while IFS= read -r _stage; do
     [ -n "$_stage" ] || continue
+    _FLEET_INLINE_BYPASS=0
+    fleet_candidates "$_stage"
+    # ASK-6956: the founder bypass is read from the hook's OWN environment, so an
+    # inline `ALLOW_DESTRUCTIVE=1 <script>` passed this hook with nothing to deny
+    # and then satisfied the script's own check. Only the founder's shell sets it.
+    if [ "$_FLEET_INLINE_BYPASS" = 1 ]; then
+      emit_deny "ALLOW_DESTRUCTIVE set inline in the command. The founder bypass is set in his shell before Claude starts, never by an agent in a command line (ASK-6956)"
+    fi
     # ";" is prepended so each pattern's own `[;&|][[:space:]]*` alternative
     # absorbs the stage's leading whitespace. Without it a stage starting with a
     # space matches neither `^` nor a boundary and the deny silently vanishes.
+    # Candidates first, each judged as its own preview or not. Judging them
+    # under the RAW stage's preview test let `sudo -n rsync --delete` pass: sudo's
+    # -n read as rsync's dry-run flag (PR #1110 review r2 fix).
+    if fleet_cands_match; then
+      emit_deny "fleet-wide delete behind a prefix (assignment, sudo, env, timeout or a command substitution): this rsyncs the skeleton into EVERY registered instance with a delete flag (2026-08-07: voicekit deleted from 19 instances). Preview it first with --dry-run IN ITS OWN TOOL CALL (ASK-6956). Pattern: $_FLEET_HIT"
+    fi
     if fleet_stage_is_preview "$_stage"; then
       for pat in "${FLEET_DENY[@]}"; do
         if echo ";$_stage" | grep -Eq "$pat"; then _fleet_preview=1; break; fi
@@ -1213,6 +1347,33 @@ if [ "${TOOL_NAME:0:5}" = "mcp__" ]; then
       case "$TOOL_NAME" in
         mcp__plugin_vercel_vercel__*)
           emit_deny "MCP tool $TOOL_NAME is a Vercel mutating op"
+          ;;
+      esac
+
+      # ASK-6960: THE NAME IS BENIGN, THE PAYLOAD IS NOT. Every rule above reads
+      # the tool NAME, so `execute_sql` carrying DROP TABLE passed: no name rule
+      # can see SQL. Keyed on the operation, like the rest of this block, so the
+      # local and the claude.ai Supabase servers are both covered. Quoted string
+      # literals are dropped first so a SELECT of the word 'drop' still reads.
+      # Each `;` statement is judged alone: a WHERE in a later SELECT does not
+      # make an earlier bare DELETE safe.
+      case "$MCP_OP_LOWER" in
+        execute_sql|apply_migration|run_sql)
+          _sql="$(printf '%s' "$TOOL_INPUT" | jq -r '.query // .sql // empty' 2>/dev/null)"
+          # Order matters, and each order was a bypass once (PR #1111 review):
+          # literals, then BLOCK comments across lines (a `--` inside one must
+          # not eat the code after `*/`, r2), then `--` per LINE (folding first
+          # let a one-line header swallow every statement after it, r1), then fold.
+          _sql="$(printf '%s\n' "$_sql" | sed -e "s/'[^']*'//g" | perl -0pe 's{/\*.*?\*/}{ }gs' | sed -e 's/--.*$//' | tr '\n' ' ')"
+          while IFS= read -r _stmt; do
+            if printf '%s' "$_stmt" | grep -Eiq '(^|[^a-z0-9_])(drop|truncate)([^a-z0-9_]|$)'; then
+              emit_deny "MCP tool $TOOL_NAME sends a DROP or TRUNCATE statement"
+            fi
+            if printf '%s' "$_stmt" | grep -Eiq '(^|[^a-z0-9_])delete[[:space:]]+from([^a-z0-9_]|$)|(^[[:space:]]*|\)[[:space:]]*)update[[:space:]].*[[:space:]]set([^a-z0-9_]|$)' \
+              && ! printf '%s' "$_stmt" | grep -Eiq '(^|[^a-z0-9_])where([^a-z0-9_]|$)'; then
+              emit_deny "MCP tool $TOOL_NAME sends a DELETE or UPDATE with no WHERE clause, which touches every row"
+            fi
+          done < <(printf '%s\n' "$_sql" | tr ';' '\n')
           ;;
       esac
       ;;

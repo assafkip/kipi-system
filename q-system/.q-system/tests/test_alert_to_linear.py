@@ -86,6 +86,53 @@ def test_security_alerts_naming_different_files_stay_one_ticket():
     assert mod.fingerprint(a) == mod.fingerprint(b)
 
 
+# --- ASK-6972: a rollup alert's job list is a value, not its identity ---------
+#
+# Verbatim from the Linear tickets each one opened (home prefix and client name replaced with
+# placeholders, see CARVEOUT above). Job names are WORDS, so the number/path/sha
+# scrub left them in and every run with a different job set hashed new: 50 watchdog
+# and 15 fleet tickets in 30 days, one per run, each closed by hand.
+WATCHDOG_6932 = "[kipi-system] launchd watchdog: 23 job issue(s) -- com.alice.account-procurement-sweep (installed but NOT running), com.alice.aistudio-malware-pass (installed but NOT running), com.alice.cua-leads-sweep (installed but NOT running), com.ask.client-a-delivery-check (installed but NOT running), com.ask.client-a-header-contract (installed but NOT running), com.ask.client-a-parser-watchdog (installed but NOT running), com.ask.client-a-report-sync-bluepeak (exit 1), com.ask.client-a-unknown-values (installed but NOT running), com.chief.respond (exit 3), com.kipi.d35-resume (installed but NOT running), com.kipi.fractional-cxo.bolt-on-discovery (installed but NOT running), com.kipi.fractional-cxo.opp-scan (installed but NOT running), com.kipi.linear-alert-triage (exit 1), com.kipi.linear-route-decide (exit 9), com.kipi.sent-mail-audit (exit 2), com.kipi.stall-sweep (exit 1), com.kipi.ticket-watch (exit 1), io.askconsulting.ask-crm-morning-refresh (exit 1), io.askconsulting.ask-reddit-hourly (exit 2), io.askconsulting.podcast-delivery-watch (exit 1), io.askconsulting.podcast-social-deadman (exit 3), com.learned. (2 installed job(s) in a family neither watched nor denylisted), homebrew.mxcl. (1 installed job(s) in a family neither watched nor denylisted)"
+WATCHDOG_6946 = "[kipi-system] launchd watchdog: 22 job issue(s) -- com.alice.account-procurement-sweep (installed but NOT running), com.alice.aistudio-malware-pass (installed but NOT running), com.alice.cua-leads-sweep (installed but NOT running), com.ask.client-a-delivery-check (installed but NOT running), com.ask.client-a-header-contract (installed but NOT running), com.ask.client-a-parser-watchdog (installed but NOT running), com.ask.client-a-report-sync-bluepeak (exit 1), com.ask.client-a-unknown-values (installed but NOT running), com.chief.respond (exit 3), com.kipi.d35-resume (installed but NOT running), com.kipi.fractional-cxo.bolt-on-discovery (installed but NOT running), com.kipi.fractional-cxo.opp-scan (installed but NOT running), com.kipi.linear-alert-triage (exit 1), com.kipi.linear-route-decide (exit 9), com.kipi.sent-mail-audit (exit 2), com.kipi.stall-sweep (exit 1), com.kipi.ticket-watch (exit 1), io.askconsulting.ask-crm-morning-refresh (exit 1), io.askconsulting.ask-problem-bank (exit 2), io.askconsulting.podcast-daily (exit 1), com.learned. (2 installed job(s) in a family neither watched nor denylisted), homebrew.mxcl. (1 installed job(s) in a family neither watched nor denylisted)"
+FLEET_6839 = "[consulting] launchd fleet: 7 job(s) reporting a nonzero last exit: com.ask.client-a-report-sync-bluepeak (exit 1) report-sync-bluepeak.out: OK: newest exec 268024, 3 min old, no errors in last 20; com.kipi.lessons-daily (exit 1) (plist unreadable); com.kipi.linear-alert-triage (exit 1) linear-alert-triage.log: heartbeat: in 60, done 0, published; com.kipi.linear-route-decide (exit 9) linear-route-decide.out: heartbeat: in 1, done 0, published; com.kipi.sent-mail-audit (exit 2) launchd.err: sent-mail audit: pinned checkout /Users/founder/.local/state/kipi/checkouts/consulting-sent-audit has local edits; refusing to run them; com.kipi.ticket-watch (exit 1) err.log: FileNotFoundError: [Errno 2] No such file or directory: '/Users/founder/projects/kipi-system/q-system/.q-system/scripts/slack_founder.py'; io.askconsulting.ask-crm-morning-refresh (exit 1) ask-crm-morning-refresh.out: 4 of our launchd job(s) reporting a nonzero last exit"
+FLEET_6938 = "[consulting] launchd fleet: 11 job(s) reporting a nonzero last exit: com.ask.client-a-report-sync-bluepeak (exit 1) report-sync-bluepeak.out: OK: newest exec 268954, 3 min old, no errors in last 20; com.kipi.linear-alert-triage (exit 1) linear-alert-triage.log: heartbeat: in 60, done 0, published; com.kipi.linear-route-decide (exit 9) linear-route-decide.out: heartbeat: in 1, done 0, published; com.kipi.sent-mail-audit (exit 2) launchd.err: sent-mail audit: pinned checkout /Users/founder/.local/state/kipi/checkouts/consulting-sent-audit has local edits; refusing to run them; com.kipi.stall-sweep (exit 1) stall-sweep.out.log: EXCLUDED assafkip/client-a-gold: registry repo marked no-dispatch (.kipi-no-dispatch); com.kipi.ticket-watch (exit 1) err.log: FileNotFoundError: [Errno 2] No such file or directory: '/Users/founder/projects/kipi-system/q-system/.q-system/scripts/slack_founder.py'; io.askconsulting.ask-crm-morning-refresh (exit 1) ask-crm-morning-refresh.out: 7 of our launchd job(s) reporting a nonzero last exit; io.askconsulting.ask-problem-bank (exit 2) ask-problem-bank.out: alert-to-linear: repeat #2 on ASK-6762 (commented); io.askconsulting.ask-reddit-hourly (exit 2) ask-reddit-hourly.out: alert-to-linear: repeat #4 on ASK-6788 (counted); io.askconsulting.podcast-daily (exit 1) launchd.out.log: [06:00:58] FAIL: curation produced no valid candidates JSON; io.askconsulting.podcast-daily-catchup (exit 1) daily-podcast-catchup.launchd.out.log: [06:44:57] rendering video of the day (before email)"
+
+
+def test_watchdog_rollups_with_different_job_lists_share_one_fingerprint():
+    assert mod.fingerprint(WATCHDOG_6932) == mod.fingerprint(WATCHDOG_6946)
+
+
+def test_fleet_rollups_with_different_job_lists_share_one_fingerprint():
+    assert mod.fingerprint(FLEET_6839) == mod.fingerprint(FLEET_6938)
+
+
+def test_rollup_classes_stay_apart_from_each_other_and_from_siblings():
+    """The negative control. Collapsing the list must not collapse the class:
+    the watchdog's own 'no channel took them' line, the same rollup from another
+    instance, and the 'NOT filed to Linear' variant are each a different alert."""
+    distinct = [
+        WATCHDOG_6946,
+        FLEET_6938,
+        WATCHDOG_6946.replace("[kipi-system]", "[consulting]", 1),
+        WATCHDOG_6946 + " [NOT filed to Linear: 3]",
+        "launchd watchdog: 4 alert(s) were due and no channel took them -- "
+        "ping times NOT recorded, the next run re-alerts.",
+        AUTOCOMMIT[0],
+    ]
+    prints = {mod.fingerprint(m) for m in distinct}
+    assert len(prints) == len(distinct), "distinct alert classes collapsed"
+
+
+def test_a_changed_job_list_counts_on_the_open_ticket(isolated_state, monkeypatch):
+    """The board-level failure: a second ticket filed for the same alert class."""
+    fake = FakeLinear()
+    monkeypatch.setattr(mod, "_load_linear", lambda: fake)
+    for msg in (WATCHDOG_6932, WATCHDOG_6946, FLEET_6839, FLEET_6938):
+        code, _ = mod.file_alert(msg, now=1000.0)
+        assert code == mod.EXIT_OK
+    assert fake.created == 2, f"{fake.created} tickets for 2 alert classes"
+
+
 # --- the guard that matters most ---------------------------------------------
 
 def test_pytest_can_never_file_a_real_ticket():
