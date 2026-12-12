@@ -915,9 +915,14 @@ def _work_tree_of(path: str) -> str:
     through to the remote set. That turned the deny OFF on every instance, for
     `--git-dir` (PR #1112 review r1, major) and for `-C <repo>/.git` (r2, minor).
     A bare repo has no work tree, and the remote set still applies to it.
+    Cut at the `.git` component, not only a path ending in it: a cwd or -C of
+    `<repo>/.git/hooks` had the same hole (sp-81f9f3a1).
     """
-    p = Path(path)
-    return str(p.parent) if p.name == ".git" else path
+    parts = Path(path).parts
+    if ".git" in parts:
+        cut = len(parts) - 1 - parts[::-1].index(".git")
+        return str(Path(*parts[:cut])) if cut else path
+    return path
 
 
 def _push_verdict(seg: list[str], cwd: str) -> str | None:
@@ -935,7 +940,8 @@ def _push_verdict(seg: list[str], cwd: str) -> str | None:
                 "this gate cannot see which branch it targets.\n  "
                 "Run the push as the command itself, without a wrapper.")
 
-    repo_dir = cwd
+    # The session cwd can itself be inside a .git dir (sp-81f9f3a1, PR #1112 r3).
+    repo_dir = _work_tree_of(cwd)
     args: list[str] = []
     i = 1
     saw_push = False
