@@ -348,18 +348,28 @@ def newest_commit(pr: dict):
     return max(dates) if dates else None
 
 
+#: lane_marker's live answer starts with this; stall-sweep.py splits on the same.
+LANE_LIVE_PREFIX = "lane marker: "
+
+
 def lane_holder():
     """linear-sync.lane_marker as a one-argument callable, or None if it cannot load.
 
     THE ONE LIVENESS RULE for an interactive lane, reused, not re-implemented:
     the worker's WIP release already reads it, and a second copy is how the two
-    would disagree. Fail closed there means an unreadable marker holds.
+    would disagree. ONLY A LIVE ANSWER COUNTS HERE (PR #1103 review r1, minor 1):
+    lane_marker also returns a reason for a torn or expiry-less marker, which the
+    worker reads as "hold" but stall-sweep.lane_classes reads as a gap. Counting
+    it as a consumer action would silence this check for that ticket for good.
     """
     try:
         sync = _load_sync()
     except Exception:  # noqa: BLE001 - no lane reader is no hold, never a crash
         return None
-    return lambda ident, now=None: sync.lane_marker(ident, now)
+    def live(ident, now=None):
+        why = sync.lane_marker(ident, now)
+        return why if why.startswith(LANE_LIVE_PREFIX) else ""
+    return live
 
 
 def decide(repos: dict, issues: list, actions: dict, now: datetime,
