@@ -54,6 +54,29 @@ DENY = [
     # PR #1111 review r2 minors
     "/* note\n-- x */ DROP TABLE users",
     "WITH x AS (SELECT 1) UPDATE users SET email = null",
+    # PR #1111 review r3 minors (ASK-6986, sp-da2ae808): a /* inside a line
+    # comment, and a WHERE inside a CTE scoping the write after it
+    "-- a /* x\nDROP TABLE users\n-- */",
+    "WITH x AS (SELECT 1 WHERE true) UPDATE users SET email = null",
+    "WITH x AS (SELECT id FROM t WHERE id > 0) DELETE FROM users",
+    # a WHERE in a subquery does not scope the outer write, nor the reverse
+    "UPDATE users SET email = (SELECT e FROM t WHERE t.id = 1)",
+    "WITH d AS (DELETE FROM users RETURNING id) SELECT * FROM d WHERE id > 0",
+    "DELETE/**/FROM users",
+    "SELECT ';'; DROP TABLE t",
+    # lexed as Postgres: E-strings escape, $$ quotes, block comments nest
+    "SELECT E'a\\''; DROP TABLE t; SELECT 'x'",
+    "SELECT $$'$$; DROP TABLE t; SELECT $$'$$",
+    "/* a /* b */ x */ DROP TABLE t",
+    "SELECT 1 --x\nDROP TABLE t",
+    # a dollar body is SQL again: DO and function bodies run
+    "DO $$ BEGIN DELETE FROM users; END $$",
+    "CREATE FUNCTION f() RETURNS void AS $f$ DELETE FROM users $f$ LANGUAGE sql",
+    # PR #1121 r1: a WHERE inside a dollar string does not scope the write
+    "DELETE FROM t RETURNING $$ WHERE $$",
+    # the batch can turn backslash escapes on for itself
+    "SET standard_conforming_strings = off; SELECT 'a\\''; DROP TABLE t; SELECT 'x'",
+    "CREATE RULE r AS ON UPDATE TO t DO ALSO UPDATE users SET email = null",
 ]
 
 ALLOW = [
@@ -64,6 +87,27 @@ ALLOW = [
     "SELECT dropped_at, updated_by FROM audit",
     "UPDATE users SET email = 'a' -- note\nWHERE id = 1",
     "INSERT INTO t (id, v) VALUES (1, 2) ON CONFLICT (id) DO UPDATE SET v = 2",
+    'SELECT "drop" FROM t',
+    "SELECT * FROM t FOR UPDATE",
+    "ALTER TABLE a ADD CONSTRAINT f FOREIGN KEY (b) REFERENCES c(id) ON UPDATE SET NULL ON DELETE CASCADE",
+    "UPDATE t SET a = 1 FROM (SELECT id FROM u) s WHERE t.id = s.id",
+    "SELECT 1 /* drop table */",
+    "-- delete from users\nSELECT 1",
+    "GRANT UPDATE, DELETE ON t TO r",
+    "CREATE TRIGGER g BEFORE UPDATE ON t FOR EACH ROW EXECUTE FUNCTION f()",
+    "SELECT 'it''s; drop table x'",
+    # Postgres nests block comments, so nothing here runs
+    "/* a /* b */ DROP TABLE t */",
+    # PR #1121 review r1, major: scoped writes a MySQL or backslash reading
+    # called unscoped. `#-` and `#` are operators, `--x` is a comment to the
+    # end of the line, and 'c:\' is closed under standard strings.
+    "UPDATE profiles SET meta = meta #- '{old}' WHERE id = 1",
+    "UPDATE t SET flags = flags # 2 WHERE id = 1",
+    "UPDATE t SET a = 1 --Bob's fix\nWHERE id = 1",
+    "UPDATE t SET p = 'c:\\' WHERE id = 1",
+    'UPDATE t SET a=1 --fix "x\nWHERE id=1',
+    "UPDATE t SET a=1 --ASK-123 (urgent\nWHERE id=1",
+    "DELETE FROM t --Bob's rows\nWHERE id=1",
 ]
 
 
@@ -81,3 +125,13 @@ def test_read_and_scoped_sql_still_pass(tool, sql):
 
 def test_apply_migration_drop_is_denied():
     assert decide("mcp__supabase__apply_migration", "DROP TABLE users") == "deny"
+
+
+def test_deep_nesting_decides_inside_the_hook_timeout():
+    # PR #1121 review r1, minor: a rescan per `)` made 144 KB of nesting take
+    # 6s, past the wired 5s timeout, and a killed hook is an allow.
+    import time
+    sql = "(delete from a " * 9000 + ")" * 9000
+    t0 = time.monotonic()
+    assert decide(TOOLS[0], sql) == "deny"
+    assert time.monotonic() - t0 < 4.0

@@ -230,6 +230,30 @@ def test_a_deleted_canonical_file_is_refused(tmp_path, pager):
     assert "pricing-framework.md" in out.stdout
 
 
+def test_deleting_three_rcas_is_refused_with_the_paths_named(tmp_path, pager):
+    """ASK-4883: rca-lint and the RCA index read these, and the guard covered
+    canonical/ and my-project/ only, so a turn that deleted 300 RCA lines
+    committed green."""
+    rcas = [(f"q-system/output/rca/2026-12-0{i}-rca.md", 100, 0, 100) for i in (1, 2, 3)]
+    root, run = _repo(tmp_path, append_only=False, files=rcas)
+    head = _head(run)
+    for path, *_ in rcas:
+        (root / path).unlink()
+    out = _fire(root)
+    assert _head(run) == head, "three deleted RCAs were committed"
+    for path, *_ in rcas:
+        assert path.rsplit("/", 1)[1] in out.stdout, out.stdout
+
+
+def test_control_a_small_rca_edit_still_commits(tmp_path, pager):
+    one = [("q-system/output/rca/2026-12-01-rca.md", 100, 2, 3)]
+    root, run = _repo(tmp_path, append_only=False, files=one)
+    head = _head(run)
+    _apply(root, one)
+    _fire(root)
+    assert _head(run) != head
+
+
 def test_the_skeleton_canonical_dir_is_guarded_too(tmp_path, pager):
     one = [("q-system/canonical/objections.md", 123, 0, 54)]
     root, run = _repo(tmp_path, append_only=False, files=one)
