@@ -1188,6 +1188,33 @@ if [ "${TOOL_NAME:0:5}" = "mcp__" ]; then
           emit_deny "MCP tool $TOOL_NAME is a Vercel mutating op"
           ;;
       esac
+
+      # ASK-6960: THE NAME IS BENIGN, THE PAYLOAD IS NOT. Every rule above reads
+      # the tool NAME, so `execute_sql` carrying DROP TABLE passed: no name rule
+      # can see SQL. Keyed on the operation, like the rest of this block, so the
+      # local and the claude.ai Supabase servers are both covered. Quoted string
+      # literals are dropped first so a SELECT of the word 'drop' still reads.
+      # Each `;` statement is judged alone: a WHERE in a later SELECT does not
+      # make an earlier bare DELETE safe.
+      case "$MCP_OP_LOWER" in
+        execute_sql|apply_migration|run_sql)
+          _sql="$(printf '%s' "$TOOL_INPUT" | jq -r '.query // .sql // empty' 2>/dev/null)"
+          # Order matters, and each order was a bypass once (PR #1111 review):
+          # literals, then BLOCK comments across lines (a `--` inside one must
+          # not eat the code after `*/`, r2), then `--` per LINE (folding first
+          # let a one-line header swallow every statement after it, r1), then fold.
+          _sql="$(printf '%s\n' "$_sql" | sed -e "s/'[^']*'//g" | perl -0pe 's{/\*.*?\*/}{ }gs' | sed -e 's/--.*$//' | tr '\n' ' ')"
+          while IFS= read -r _stmt; do
+            if printf '%s' "$_stmt" | grep -Eiq '(^|[^a-z0-9_])(drop|truncate)([^a-z0-9_]|$)'; then
+              emit_deny "MCP tool $TOOL_NAME sends a DROP or TRUNCATE statement"
+            fi
+            if printf '%s' "$_stmt" | grep -Eiq '(^|[^a-z0-9_])delete[[:space:]]+from([^a-z0-9_]|$)|(^[[:space:]]*|\)[[:space:]]*)update[[:space:]].*[[:space:]]set([^a-z0-9_]|$)' \
+              && ! printf '%s' "$_stmt" | grep -Eiq '(^|[^a-z0-9_])where([^a-z0-9_]|$)'; then
+              emit_deny "MCP tool $TOOL_NAME sends a DELETE or UPDATE with no WHERE clause, which touches every row"
+            fi
+          done < <(printf '%s\n' "$_sql" | tr ';' '\n')
+          ;;
+      esac
       ;;
   esac
 fi
