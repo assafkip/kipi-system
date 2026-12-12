@@ -151,9 +151,15 @@ assert_a_dry_run_is_not_refused_by_a_lock_in_its_copy() {
   local work inst; work="$(mktemp -d)"; inst="$work/inst"
   build "$work"
   : > "$inst/.git/index.lock"
+  # The disk floor is zeroed in THIS temp copy of the updater only: under 5 GB
+  # free the dry run SKIPs before the lock code, and `Failed: 0` held for the
+  # wrong reason (PR #1117 review r2, minor). The floor has no env knob, and one
+  # that switches off a disk floor is not worth adding for a test.
+  perl -pi -e 's/^MODEL_FREE_FLOOR_KB=.*/MODEL_FREE_FLOOR_KB=0/' "$work/skel/kipi-update.sh"
+  grep -q '^MODEL_FREE_FLOOR_KB=0$' "$work/skel/kipi-update.sh" || fail "could not zero the model disk floor in the temp copy"
   KIPI_UPDATE_LOCK_WAIT_S=2 bash "$work/skel/kipi-update.sh" --dry-run >"$work/out" 2>&1 || true
   grep -q "live git lock" "$work/out" && fail "the dry run refused over its copy's lock: $(tail -n 15 "$work/out")"
-  grep -q "Failed:  0" "$work/out" || fail "the dry run recorded a failure: $(tail -n 15 "$work/out")"
+  grep -q "Updated: 1" "$work/out" || fail "the dry run did not build and land the model: $(tail -n 15 "$work/out")"
   [ -e "$inst/.git/index.lock" ] || fail "the dry run touched the real instance's lock"
   rm -f -- "$inst/.git/index.lock"
   echo "PASS: a dry run removes debris only in its copy and is not refused"
