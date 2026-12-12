@@ -938,6 +938,23 @@ def _push_verdict(seg: list[str], cwd: str) -> str | None:
             repo_dir = resolved
             i += 2
             continue
+        if not saw_push and (tok == "--git-dir" or tok.startswith("--git-dir=")):
+            # ASK-6952: `git --git-dir=<p> push` targets <p>'s repo, same as -C.
+            # Reading origin in the session cwd instead missed the protected
+            # remote whenever the push was run from outside the repository.
+            # git -C into a .git dir answers remote get-url and rev-parse.
+            if tok == "--git-dir":
+                if i + 1 >= len(seg):
+                    return None
+                raw, step = seg[i + 1], 2
+            else:
+                raw, step = tok.split("=", 1)[1], 1
+            resolved = _resolve_dir(raw, cwd)
+            if resolved is None:
+                return None
+            repo_dir = resolved
+            i += step
+            continue
         if not saw_push:
             if tok == "push":
                 saw_push = True

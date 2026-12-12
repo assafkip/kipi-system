@@ -637,7 +637,14 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
               esac
             done ;;
           branch)
-            _argv_has_short D "${ga[@]}" && { _ARGV_REASON="git branch -D deletes a branch unmerged"; return 0; } ;;
+            _argv_has_short D "${ga[@]}" && { _ARGV_REASON="git branch -D deletes a branch unmerged"; return 0; }
+            # ASK-6952: -D is only one spelling of delete+force. `-d -f`, `-df`
+            # and `--delete --force` delete an unmerged branch too, and passed.
+            # A bare -d (merged-only delete) stays allowed.
+            if { _argv_has_short d "${ga[@]}" || _argv_has_long delete "${ga[@]}"; } \
+               && { _argv_has_short f "${ga[@]}" || _argv_has_long force "${ga[@]}"; }; then
+              _ARGV_REASON="git branch delete with force deletes a branch unmerged"; return 0
+            fi ;;
           clean)
             # A PREVIEW REMOVES NOTHING (PR #279 minor). `git clean -nd` and
             # `--dry-run` only LIST what would go, and denying a preview is how a
