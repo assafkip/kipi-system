@@ -87,6 +87,7 @@ def instance_repo(tmp_path, monkeypatch):
     ("git push origin main", "repo"),
     ("git --git-dir=.git push origin main", "repo"),
     ("git --git-dir={g} push origin main", "outside"),
+    ("git -C {g} push origin main", "outside"),
 ])
 def test_git_dir_push_on_a_fleet_instance_is_denied(instance_repo, cmd, where):
     repo, outside = instance_repo

@@ -907,6 +907,19 @@ def _receipt_missing(rest: list[str], cwd: str) -> str | None:
     return None
 
 
+def _work_tree_of(path: str) -> str:
+    """The work tree for a `.git` dir, else the path itself.
+
+    A `.git` dir is not a work tree: `rev-parse --show-toplevel` fails in it, so
+    the fleet-marker check in _protected_repo read <repo>/.git/q-system and fell
+    through to the remote set. That turned the deny OFF on every instance, for
+    `--git-dir` (PR #1112 review r1, major) and for `-C <repo>/.git` (r2, minor).
+    A bare repo has no work tree, and the remote set still applies to it.
+    """
+    p = Path(path)
+    return str(p.parent) if p.name == ".git" else path
+
+
 def _push_verdict(seg: list[str], cwd: str) -> str | None:
     """`git push` landing on a protected branch of a GitHub remote -> reason."""
     if not seg:
@@ -935,7 +948,7 @@ def _push_verdict(seg: list[str], cwd: str) -> str | None:
             resolved = _resolve_dir(seg[i + 1], cwd)
             if resolved is None:
                 return None
-            repo_dir = resolved
+            repo_dir = _work_tree_of(resolved)
             i += 2
             continue
         if not saw_push and (tok == "--git-dir" or tok.startswith("--git-dir=")):
@@ -952,15 +965,7 @@ def _push_verdict(seg: list[str], cwd: str) -> str | None:
             resolved = _resolve_dir(raw, cwd)
             if resolved is None:
                 return None
-            # A `.git` dir is not a work tree: `rev-parse --show-toplevel` fails
-            # in it, so the fleet-marker check in _protected_repo read
-            # <repo>/.git/q-system and fell through to the remote set. That
-            # turned the deny OFF on every instance (PR #1112 review r1, major).
-            # Its parent is the work tree. A bare repo has none, and the remote
-            # set still applies to it.
-            if Path(resolved).name == ".git":
-                resolved = str(Path(resolved).parent)
-            repo_dir = resolved
+            repo_dir = _work_tree_of(resolved)
             i += step
             continue
         if not saw_push:
