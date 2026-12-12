@@ -352,6 +352,27 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
     return 1
   }
 
+  # ASK-6962: A FLAG BUILT AT RUNTIME. This scan tokenises on whitespace and
+  # expands nothing, so `F=-rf; rm $F DIR` and `git push $(echo --force) ...`
+  # carried a flag it never saw. It cannot know the value, so an UNQUOTED
+  # expansion in option position is refused: before `--`, a token starting with
+  # `$` or a backtick. A quoted "$FILE" is a single operand by intent and stays
+  # allowed; `rm -- $FILE` is safe because `--` ends the options. The
+  # quote-stripped rescan below turns "$FILE" into $FILE, so it switches this
+  # off (_ARGV_VARCHECK=0) to keep that intent.
+  _ARGV_VARCHECK=1
+  _argv_has_unexpanded() {  # _argv_has_unexpanded <token>...
+    [ "$_ARGV_VARCHECK" = 1 ] || return 1
+    local tok
+    for tok in "$@"; do
+      case "$tok" in
+        --) return 1 ;;
+        \$*|\`*) return 0 ;;
+      esac
+    done
+    return 1
+  }
+
   # Every array below is seeded with one empty token on purpose: bash 3.2 (the
   # /bin/bash this runs under) treats "${arr[@]}" on an EMPTY array as an unbound
   # variable under `set -u`, which would abort the hook and, since a hook that
@@ -535,6 +556,10 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
           _ARGV_REASON="rm carries a recursive or force flag (argv-inspected: a leading flag cannot hide it)"
           return 0
         fi
+        if _argv_has_unexpanded "${rest[@]}"; then
+          _ARGV_REASON="rm has an unquoted \$ or backtick operand before --, which can expand to -rf; quote it or put -- first (ASK-6962)"
+          return 0
+        fi
         ;;
       git)
         # Walk git's GLOBAL flags to find the subcommand: `git -C DIR reset
@@ -596,6 +621,9 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
             # ref, forced or not. Same reasoning, so the same answer.
             if _argv_has_long dry-run "${ga[@]}"; then
               return 1
+            fi
+            if _argv_has_unexpanded "${ga[@]}"; then
+              _ARGV_REASON="git push has an unquoted \$ or backtick operand, which can expand to --force or +branch; write it literally (ASK-6962)"; return 0
             fi
             if _argv_has_long force "${ga[@]}" || _argv_has_long force-with-lease "${ga[@]}" \
                || _argv_has_short f "${ga[@]}"; then
@@ -766,6 +794,10 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
   # It does mean `echo "rm -rf x"` reaches the rm rule. That string is already
   # denied by the substring list above, deliberately, since 2026-08-07: this hook
   # does not try to tell prose from invocation, and nothing here changes that.
+  #
+  # ASK-6962: quotes are gone here, so "$FILE" reads as $FILE. The raw scans
+  # above already judged every unquoted expansion; this loop runs after them.
+  _ARGV_VARCHECK=0
   while IFS= read -r _stage; do
     [ -n "$_stage" ] || continue
     # ONE FORK, NOT A QUADRATIC (PR #279 round five -- THE fix).
