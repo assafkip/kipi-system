@@ -76,6 +76,8 @@ git -C "$moved" checkout -q side; echo x > "$moved/c.txt"; git -C "$moved" add .
 git -C "$moved" push -q origin side
 bash "$P" >/dev/null 2>&1
 [ $? -ne 0 ] && ok "lease refuses a ref that moved after the clone" || bad "moved ref was overwritten"
+[ "$(git -C "$T/remote.git" rev-parse main)" = "$(grep '^refs/heads/main ' "$M.refs-before.txt" | cut -d' ' -f2)" ] \
+  && ok "atomic: one refused lease leaves every other ref unpushed" || bad "partial push: main moved while side was refused"
 
 # 5. the push script lands the rewrite when nothing moved
 git -C "$T/remote.git" update-ref refs/heads/side "$(grep '^refs/heads/side ' "$M.refs-before.txt" | cut -d' ' -f2)"
