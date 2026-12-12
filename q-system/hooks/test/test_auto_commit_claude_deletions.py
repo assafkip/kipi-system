@@ -303,6 +303,16 @@ class StopHookRestoresWhatHoldsNoWork(Scratch):
             self.assertEqual(fh.read(), "a\n", "the Stop hook reverted a live edit")
         self.assertEqual(self.at_head(".claude/rules/other.md"), "a\nb\nc\n")
 
+    def test_a_reverted_staged_deletion_names_the_path_and_the_route(self):
+        # ASK-4883 (PR #809 review major): the reset undid an agent's staged
+        # .claude/ removal silently, and the next commit claimed a retirement
+        # that never happened. One line names the path and the sanctioned route.
+        git(self.repo, "rm", "-q", ".claude/rules/keep.md")
+        err = self.run_hook().stderr
+        lines = [ln for ln in err.splitlines() if ".claude/rules/keep.md" in ln]
+        self.assertEqual(len(lines), 1, err)
+        self.assertIn("apply-claude-changes.sh", lines[0])
+
     def test_staged_deletion_is_restored_and_unstaged(self):
         git(self.repo, "rm", "-q", ".claude/rules/keep.md")
         self.run_hook()

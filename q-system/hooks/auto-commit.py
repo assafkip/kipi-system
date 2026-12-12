@@ -474,8 +474,13 @@ def restore_held_claude(held, cwd, only_absent=False):
             fh.write(json.dumps(row) + "\n")
     except OSError as e:
         print(f"auto-commit: restored, but the ledger row failed ({e})", file=sys.stderr)
+    # A STAGED DELETION IS UNDONE HERE TOO, so say so and name the route (ASK-4883,
+    # PR #809 review major): the reset reverted an agent's staged .claude/ removal
+    # and the next commit claimed a retirement that never happened.
     print(f"auto-commit: restored {len(in_head)} held .claude/ path(s) from HEAD "
-          f"(ASK-4386): {', '.join(in_head)}", file=sys.stderr)
+          f"(ASK-4386): {', '.join(in_head)}. A .claude/ deletion is not taken "
+          "unattended; apply it with q-system/.q-system/scripts/apply-claude-changes.sh",
+          file=sys.stderr)
     # NAME THE CONSUMER. This print is the only notice the old cut had, and BOTH
     # --system-state call sites redirect it away: kipi-update.sh:2940 and :3133
     # pipe this script with `2>/dev/null`. restored.jsonl is read by nothing. So a
@@ -989,9 +994,15 @@ GUARDED_AREAS = ("canonical/", "my-project/")
 
 
 def is_guarded_area(path):
-    """Same reach as classify(): skeleton q-system/<area>/ and <instance>/<area>/."""
+    """Same reach as classify(): skeleton q-system/<area>/ and <instance>/<area>/.
+
+    RCAs too (ASK-4883, sp-c6a6c2f6): rca-lint and the RCA index read them, and
+    an unattended turn that deleted three of them committed green, because the
+    shrink guard covered canonical/ and my-project/ only.
+    """
     tail = path.split("/", 1)[1] if "/" in path else ""
-    return path.startswith(GUARDED_AREAS) or tail.startswith(GUARDED_AREAS)
+    return (path.startswith(GUARDED_AREAS) or tail.startswith(GUARDED_AREAS)
+            or path.startswith(RCA_PREFIX))
 
 
 def _head_lines(path):
