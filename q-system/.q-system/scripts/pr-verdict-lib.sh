@@ -582,15 +582,27 @@ automerge_arm() {
                    -q '.autoMergeRequest != null' 2>>"$errlog" )"; then
     probe="unknown"
   fi
-  if [ "$probe" = "true" ]; then
-    AUTOMERGE_ARM_STATE="armed"; return 0
-  fi
   # A MERGE PARENT OUTSIDE THE BASE IS KEPT (ASK-1846). PR #372 (the ASK-537 ours-merge)
   # was squash-armed: the squash dropped the second parent and the branch's 27 commits read
   # unmerged again. Such a PR arms --merge; every other PR arms --squash as before.
   local method="--squash"
   if _pv_outside_merge_parent "$pr" "$dir" >/dev/null; then
     method="--merge"; AUTOMERGE_ARM_METHOD="merge"
+  fi
+  # An arm that is already set stays, unless it would squash away a merge parent pushed
+  # after it was set (PR #1123 round 1): that arm is taken off and set again as --merge.
+  # gh's autoMergeRequest carries the method, so a --merge arm is left alone.
+  if [ "$probe" = "true" ]; then
+    if [ "$method" = "--merge" ] && [ "$( cd "$dir" && gh pr view "$pr" --json autoMergeRequest \
+         -q '.autoMergeRequest.mergeMethod // ""' 2>>"$errlog" )" != "MERGE" ]; then
+      automerge_disarm "$pr" "$dir" "$errlog"
+      [ "$AUTOMERGE_DISARM_STATE" = "disarmed" ] || {
+        AUTOMERGE_ARM_STATE="armed"; AUTOMERGE_ARM_METHOD="squash"
+        AUTOMERGE_ARM_ERR="armed as squash over a merge parent outside the base, and the disarm did not take (${AUTOMERGE_DISARM_ERR:-gh printed no reason})"
+        return 0; }
+    else
+      AUTOMERGE_ARM_STATE="armed"; return 0
+    fi
   fi
   if err="$( cd "$dir" && gh pr merge --auto "$method" "$pr" 2>&1 >/dev/null )"; then
     AUTOMERGE_ARM_STATE="armed"; AUTOMERGE_ARM_NEW=1; return 0

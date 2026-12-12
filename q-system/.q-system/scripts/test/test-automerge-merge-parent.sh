@@ -30,19 +30,23 @@ cat > "$WORK/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >> "$FAKE_GHLOG"
 case "$*" in
-  "pr view "*"autoMergeRequest"*) echo false ;;
+  "pr view "*"mergeMethod"*) tr a-z A-Z < "$FAKE_ARMED" ;;
+  "pr view "*"autoMergeRequest"*) [ -s "$FAKE_ARMED" ] && echo true || echo false ;;
   "pr view "*"baseRefName"*) echo main ;;
   "api repos/{owner}/{repo}/pulls/"*"/commits"*)
     [ "${FAKE_COMMITS_RC:-0}" = "0" ] || exit "$FAKE_COMMITS_RC"
     cat "$FAKE_MERGES" ;;
   "api repos/{owner}/{repo}/compare/main..."*)
     sha="${2##*...}"; cat "$FAKE_STATUS_DIR/$sha" 2>/dev/null || exit 1 ;;
-  "pr merge "*) exit 0 ;;
+  "pr merge --disable-auto"*) : > "$FAKE_ARMED" ;;
+  "pr merge --auto --"*) m="${4#--}"; printf '%s' "$m" > "$FAKE_ARMED" ;;
 esac
 exit 0
 EOF
 chmod +x "$WORK/bin/gh"
 export FAKE_GHLOG="$WORK/gh.log" FAKE_MERGES="$WORK/merges" FAKE_STATUS_DIR="$WORK/status"
+export FAKE_ARMED="$WORK/armed"   # empty = not armed; else the armed method (squash|merge)
+: > "$FAKE_ARMED"
 mkdir -p "$FAKE_STATUS_DIR"
 
 arm() {  # arm -> "STATE|METHOD"; the pr merge call lands in FAKE_GHLOG
@@ -53,7 +57,7 @@ arm() {  # arm -> "STATE|METHOD"; the pr merge call lands in FAKE_GHLOG
 merge_call() { grep '^pr merge' "$FAKE_GHLOG" | tail -1; }
 
 # 1. CONTROL: no merge commit on the PR -> --squash, exactly as before.
-: > "$FAKE_GHLOG"; : > "$FAKE_MERGES"
+: > "$FAKE_GHLOG"; : > "$FAKE_MERGES"; : > "$FAKE_ARMED"
 GOT="$(arm)"
 [ "${GOT%%|*}" = "armed" ] || fail "an ordinary PR was not armed: $GOT"
 [ "$(merge_call)" = "pr merge --auto --squash 9" ] || fail "an ordinary PR armed '$(merge_call)', want --squash"
@@ -61,13 +65,13 @@ ok "an ordinary PR arms --auto --squash"
 
 # 2. A merge of main into the branch (parent IS in main) -> still --squash. This is the
 # common case (a branch catching up), and a squash loses nothing there.
-: > "$FAKE_GHLOG"; echo "m1 p-in-main" > "$FAKE_MERGES"; echo behind > "$FAKE_STATUS_DIR/p-in-main"
+: > "$FAKE_GHLOG"; : > "$FAKE_ARMED"; echo "m1 p-in-main" > "$FAKE_MERGES"; echo behind > "$FAKE_STATUS_DIR/p-in-main"
 GOT="$(arm)"
 [ "$(merge_call)" = "pr merge --auto --squash 9" ] || fail "a merge-from-main PR armed '$(merge_call)', want --squash"
 ok "a merge commit whose parent is already in main still arms --squash"
 
 # 3. THE CASE: a merge commit whose parent is outside main -> --merge, so the parent survives.
-: > "$FAKE_GHLOG"; printf 'm1 p-in-main\nm2 p-outside\n' > "$FAKE_MERGES"
+: > "$FAKE_GHLOG"; : > "$FAKE_ARMED"; printf 'm1 p-in-main\nm2 p-outside\n' > "$FAKE_MERGES"
 echo diverged > "$FAKE_STATUS_DIR/p-outside"
 GOT="$(arm)"
 [ "$(merge_call)" = "pr merge --auto --merge 9" ] || fail "a PR carrying an outside merge parent armed '$(merge_call)', want --merge"
@@ -75,10 +79,26 @@ GOT="$(arm)"
 ok "a merge commit whose parent is outside main arms --merge"
 
 # 4. Could not tell (the commits call fails) -> today's --squash, not a stalled PR.
-: > "$FAKE_GHLOG"; export FAKE_COMMITS_RC=1
+: > "$FAKE_GHLOG"; : > "$FAKE_ARMED"; export FAKE_COMMITS_RC=1
 GOT="$(arm)"
 unset FAKE_COMMITS_RC
 [ "$(merge_call)" = "pr merge --auto --squash 9" ] || fail "an unreadable commit list armed '$(merge_call)', want --squash"
 ok "an unreadable commit list falls back to --squash"
+
+# 5. PR #1123 round 1: armed as squash BEFORE the outside merge parent was pushed -> the
+# squash arm is taken off and set again as --merge.
+: > "$FAKE_GHLOG"; printf squash > "$FAKE_ARMED"; printf 'm2 p-outside\n' > "$FAKE_MERGES"
+GOT="$(arm)"
+grep -q '^pr merge --disable-auto' "$FAKE_GHLOG" || fail "a squash arm over an outside merge parent was not taken off: $(cat "$FAKE_GHLOG")"
+[ "$(merge_call)" = "pr merge --auto --merge 9" ] || fail "re-arm after disarm was '$(merge_call)', want --merge"
+[ "$(cat "$FAKE_ARMED")" = "merge" ] || fail "the PR ends armed as '$(cat "$FAKE_ARMED")', want merge"
+ok "an existing squash arm over an outside merge parent is re-set as --merge"
+
+# 6. Armed as squash with NO outside parent -> left alone, no disarm, no new arm.
+: > "$FAKE_GHLOG"; printf squash > "$FAKE_ARMED"; : > "$FAKE_MERGES"
+GOT="$(arm)"
+[ "${GOT%%|*}" = "armed" ] || fail "an armed ordinary PR read as '$GOT'"
+grep -q '^pr merge' "$FAKE_GHLOG" && fail "an armed ordinary PR got a merge write: $(cat "$FAKE_GHLOG")"
+ok "an armed ordinary PR is left alone"
 
 echo "test-automerge-merge-parent: $PASS passed"

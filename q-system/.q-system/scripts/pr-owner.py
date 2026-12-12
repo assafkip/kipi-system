@@ -1187,6 +1187,21 @@ def note_write(requeued, noted) -> str:
     return "" if noted else "note"
 
 
+PV_LIB = SCRIPTS / "pr-verdict-lib.sh"
+
+
+def merge_method(n: str, cwd, env) -> str:
+    """"--merge" when the PR carries a merge parent outside its base, else "--squash".
+
+    ASK-1846 (PR #1123 round 1, major): automerge_arm learned this and pr-owner's own
+    merge did not, so a PR like #372 was still squashed here and lost its second parent.
+    Asked of the lib's _pv_outside_merge_parent, not re-derived, so the two callers
+    cannot disagree. Could not tell is "--squash", the lib's own rule."""
+    rc, out, _ = run(["bash", "-c", '. "$1" && _pv_outside_merge_parent "$2" "$3"', "_",
+                      str(PV_LIB), str(n), str(cwd)], env=env, cwd=cwd)
+    return "--merge" if rc == 0 and out.strip() else "--squash"
+
+
 def merge(pr: dict) -> tuple[bool, str]:
     """`gh pr merge --auto --squash <n>` from the repo's checkout. (ok, what happened).
 
@@ -1218,7 +1233,7 @@ def merge(pr: dict) -> tuple[bool, str]:
     if seen.get("headRefOid") != pr["head"]:
         return False, (f"the head moved from {pr['head'][:8]} to {(seen.get('headRefOid') or '?')[:8]} since the read; "
                        f"not merged, and the new head is decided on its own")
-    rc, out, err = gh_write(["pr", "merge", "--auto", "--squash", n], cwd=cwd, env=env)
+    rc, out, err = gh_write(["pr", "merge", "--auto", merge_method(n, cwd, env), n], cwd=cwd, env=env)
     if rc != 0:
         return False, f"merge failed: {' '.join((err or out).split())[:200]}"
     try:
