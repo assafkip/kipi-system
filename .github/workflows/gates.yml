@@ -56,7 +56,8 @@ jobs:
           python-version: '3.12'
 
       - name: Install test dependencies
-        run: pip install pytest
+        # git-filter-repo: test-history-rewrite-plan.sh drives it (ASK-6264).
+        run: pip install pytest git-filter-repo
 
       # Without a browser every design-chain test skips and the gate reads green
       # over tests that never ran (dc-25). DC_REQUIRE_REAL_PRODUCERS below makes
@@ -134,7 +135,8 @@ jobs:
           python-version: '3.12'
 
       - name: Install probe dependencies
-        run: pip install pytest playwright pillow && python -m playwright install --with-deps chromium
+        # git-filter-repo: test-history-rewrite-plan.sh drives it (ASK-6264).
+        run: pip install pytest git-filter-repo playwright pillow && python -m playwright install --with-deps chromium
 
       - name: File one issue per red check, against the commit that broke it
         env:
