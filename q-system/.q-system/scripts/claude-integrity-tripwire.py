@@ -527,6 +527,67 @@ def head_is_reviewed(root):
                                  "--format=%(refname)"] + refs))
 
 
+def ref_blob(root, ref, rel):
+    """The blob id `ref` records for `rel`, or "" if `ref` lacks it."""
+    return _git_line(root, ["rev-parse", "--verify", "--quiet",
+                            "%s:%s" % (ref, rel)])
+
+
+def file_is_reviewed(root, rel, refs):
+    """True when `rel` agrees with BOTH HEAD and some remote default branch tip.
+
+    SCAR (ASK-6923, sp-ebd5b599): head_is_reviewed() asks whether HEAD itself is
+    on a remote default branch. The running checkout ~/projects/consulting never
+    passes that: automation/follow_main_dirty.py lands main there as a LOCAL
+    merge commit (4ddff269, 2b2fc2e9) that no remote contains, so every .claude/
+    change a reviewed PR landed was held and paged SECURITY on every tool call.
+    Measured 2026-12-11: 6 held files, each one byte-identical to origin/main.
+
+    So reviewed-ness is judged per file, by blob id. Worktree == HEAD keeps the
+    --enforce invariant (never absorb what HEAD does not record). HEAD == the
+    remote default tip is the reviewed half: the content is exactly what a PR
+    landed. A local edit, committed or not, has a blob no remote default tip
+    has, so it is still held or reverted -- test G1d is the negative control.
+
+    For a removed path the same rule reads as: HEAD lacks it AND some remote
+    default tip lacks it too.
+
+    HONEST BOUND, unchanged from head_is_reviewed(): a remote-tracking ref is
+    local state. An actor who can rewrite refs/remotes/* or add a remote can
+    forge either check.
+    """
+    full = os.path.join(root, rel)
+    if not os.path.lexists(full):
+        return not git_head_blob(root, rel) and any(
+            not ref_blob(root, ref, rel) for ref in refs)
+    if not attributable(root, rel):
+        return False
+    head = git_head_blob(root, rel)
+    return any(ref_blob(root, ref, rel) == head for ref in refs)
+
+
+def absorb_reviewed_files(root, baseline, modified, added, removed):
+    """Move every file_is_reviewed() path into the baseline; return them.
+
+    The per-file fallback for when head_is_reviewed() is False. Single writer:
+    it goes through save_and_reload under the lock verify() already holds."""
+    refs = remote_default_refs(root)
+    if not refs:
+        return []
+    absorbed = [r for r in list(modified) + list(added) + list(removed)
+                if file_is_reviewed(root, r, refs)]
+    if not absorbed:
+        return []
+    entries = dict(baseline.get("entries", {}))
+    present = [r for r in absorbed if os.path.lexists(os.path.join(root, r))]
+    entries.update(measure(root, present))
+    for rel in absorbed:
+        if rel not in present:
+            entries.pop(rel, None)
+    save_and_reload(root, entries, baseline)
+    return absorbed
+
+
 def matches_head(root, rel):
     """True when the worktree agrees with HEAD about `rel` -- including agreeing
     that it is GONE. The invariant --enforce must never break is leaving the tree
@@ -849,6 +910,16 @@ def verify(root, args):
                 absorbed.append(rel)
             baseline = save_and_reload(root, entries, baseline)
             removed = still_removed
+    else:
+        # HEAD is off every remote default (the follow_main local merge in the
+        # running checkout, ASK-6923), so judge each drifted path by blob.
+        absorbed = absorb_reviewed_files(root, baseline, modified, added, removed)
+        if absorbed:
+            baseline = load_baseline(root)
+            gone = set(absorbed)
+            modified = [r for r in modified if r not in gone]
+            added = [r for r in added if r not in gone]
+            removed = [r for r in removed if r not in gone]
 
     if not (modified or added or removed):
         if not args.quiet:
