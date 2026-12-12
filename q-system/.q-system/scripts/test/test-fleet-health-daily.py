@@ -222,6 +222,7 @@ check("ASK-4311: keyed_cron_lines returns numbers", fh.keyed_cron_lines(_KEYED_C
 _DOOR_CRON = (
     "0 3 * * * /x/q-system/.q-system/scripts/fleet-claude.sh -p sweep\n"
     "0 4 * * * ANTHROPIC_API_KEY=sk-ant-fake /x/q-system/.q-system/scripts/fleet-claude.sh -p y\n"
+    # fable-discipline-lint-skip: cron TEXT for the detector, never executed
     "0 5 * * * python3 /x/q-system/.q-system/scripts/fleet_api_key.py exec -- claude -p z\n"
     "0 6 * * * bash -lc 'KIPI_AGENT=x /x/fleet-claude.sh -p w'\n"
 )

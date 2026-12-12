@@ -511,9 +511,10 @@ def unmetered_today(at=None):
                if row.get("day") == day and row.get("unmetered") is True)
 
 
-def credit_left(slot, at=None, facts=None):
-    """What this key has left of its cycle's credit, never below zero. None when
-    the credit is unknown: an unknown is not a zero and not a number."""
+def credit_estimate(slot, at=None, facts=None):
+    """The LEDGER's view: cycle credit minus what this ledger metered, never below
+    zero. None when the credit is unknown: an unknown is not a zero and not a
+    number. Spend outside the fleet in the same org is invisible to it."""
     facts = facts or key_facts()
     if not configured(slot, facts, at):
         return None
@@ -521,12 +522,56 @@ def credit_left(slot, at=None, facts=None):
     return round(max(0.0, left), 6)
 
 
+def refused(slot, at=None, facts=None):
+    """The latest `refused` event for this key in its current cycle that no
+    successful run has answered since, or None.
+
+    WHY THIS EXISTS (ASK-6870). 2026-12-06 to 12-11 the API refused key 1 every
+    morning with "credit balance is too low" while this ledger said $40.77 left,
+    and `status` printed the $40.77. The provider is the truth; the estimate
+    only knows what the fleet metered. A run that succeeds after the refusal
+    (a top-up, a new cycle) answers it, so the zero lifts on its own.
+    """
+    bounds = cycle(slot, at, facts or key_facts())
+    if not bounds:
+        return None
+    start, end = bounds
+    last = None
+    for row in _read_rows(events_path()):
+        if (row.get("kind") == "refused" and row.get("slot") == int(slot)
+                and isinstance(row.get("day"), str) and start <= row["day"] < end):
+            last = row
+    if last is None:
+        return None
+    for row in _read_rows(ledger_path()):
+        if (row.get("slot") == int(slot) and row.get("ok") is True
+                and str(row.get("ts", "")) > str(last.get("ts", ""))):
+            return None
+    return last
+
+
+def credit_left(slot, at=None, facts=None):
+    """What this key has left: $0 when the API refused it this cycle and nothing
+    has run on it since, else the ledger estimate. None when unknown."""
+    facts = facts or key_facts()
+    left = credit_estimate(slot, at, facts)
+    if left is not None and refused(slot, at, facts):
+        return 0.0
+    return left
+
+
 def credit(at=None):
     """Per-key credit, cycle and what is left. Unknown keys are listed, not zeroed."""
     facts = key_facts()
     per_key, per_credit, per_cycle = {}, {}, {}
+    per_est, per_refused = {}, {}
     for slot in SLOTS:
         per_key[slot] = credit_left(slot, at, facts)
+        per_est[slot] = credit_estimate(slot, at, facts)
+        ref = refused(slot, at, facts)
+        per_refused[slot] = None if not ref else {
+            "day": ref.get("day"), "http_status": ref.get("http_status"),
+            "pattern": ref.get("pattern")}
         per_credit[slot] = facts[slot]["credit_usd"]
         bounds = cycle(slot, at, facts)
         per_cycle[slot] = None if not bounds else {
@@ -535,6 +580,8 @@ def credit(at=None):
     return {
         "facts_path": facts_path(),
         "per_key_usd": per_key,
+        "per_key_estimate_usd": per_est,
+        "per_key_refused": per_refused,
         "per_key_credit_usd": per_credit,
         "per_key_cycle": per_cycle,
         "unknown_keys": [s for s in SLOTS if not configured(s, facts, at)],
@@ -596,8 +643,10 @@ def budget(at=None):
     }
 
 
-def event(kind, text, at=None):
-    """Record a pause, resume or failover for the daily chief report."""
+def event(kind, text, at=None, **fields):
+    """Record a pause, resume, failover or refusal for the daily chief report.
+    `fields` adds structured columns (a refusal's slot, http_status, pattern)
+    so a reader never parses them back out of the prose."""
     at = at or now()
     row = {
         "schema": SCHEMA,
@@ -607,6 +656,8 @@ def event(kind, text, at=None):
         "kind": str(kind),
         "text": str(text),
     }
+    for k, v in fields.items():
+        row.setdefault(k, v)
     row["written"] = _append(events_path(), row)
     return row
 
@@ -663,6 +714,17 @@ def describe_key(state, slot):
         return ("key %d: NOT USED, billing cycle unknown. Set "
                 "current_cycle_expires_utc for key %d in %s (the Console Billing "
                 "page shows it)" % (slot, slot, where))
+    ref = (state.get("per_key_refused") or {}).get(slot)
+    if ref:
+        # Before the "$X left" line on purpose: that line read "$40.77 left" for
+        # five days while the API refused the key (ASK-6870).
+        est = (state.get("per_key_estimate_usd") or {}).get(slot)
+        return ("key %d: $0.00, REFUSED by the API on %s (HTTP %s, %r); the "
+                "ledger estimate was $%.2f. Only a credit top-up or the next cycle "
+                "(ends %s) brings it back"
+                % (slot, ref.get("day"), ref.get("http_status") or "?",
+                   ref.get("pattern") or "unmatched", est or 0.0,
+                   state["per_key_expires_utc"][slot]))
     cyc = state["per_key_cycle"][slot]
     return ("key %d: $%.2f left of $%.2f this cycle (ends %s, %d budget day%s left)"
             % (slot, left, state["per_key_credit_usd"][slot],
