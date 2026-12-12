@@ -31,3 +31,11 @@ def test_the_section_is_found_where_it_lives():
     """CONTROL: the slicer reads the real heading, so a pass is not an empty slice."""
     assert _section().startswith("### Morning briefing")
     assert len(_section()) > 50
+
+
+def test_the_command_table_row_describes_the_brief():
+    """PR #1124 round 1: the summary row still described the pipeline's parallel checks."""
+    row = next(l for l in COMMANDS.read_text(encoding="utf-8").splitlines()
+               if l.startswith("| `/q-morning` |"))
+    assert "morning-brief.py" in row and "in parallel" not in row
+

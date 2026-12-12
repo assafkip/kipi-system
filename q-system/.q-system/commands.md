@@ -17,7 +17,7 @@
 | `/q-checkpoint` | Save current canonical state. Verify all files are consistent. Log to `my-project/progress.md`. Update `memory/morning-state.md` checkpoint timestamp. | — |
 | `/q-end` | End session. Auto-runs `/q-checkpoint` first, then summarizes all changes. | — |
 | `/q-sync-notion` | Sync local files ↔ Notion CRM. Push new contacts/interactions/pipeline changes to Notion. Pull follow-up date changes and status updates from Notion back to local files. | CALIBRATE |
-| `/q-morning` | Morning briefing. Runs calendar + email + Notion checks in parallel, surfaces unlogged interactions, checks decision rule compliance, flags stale positioning. See workflow below. | — |
+| `/q-morning` | The one-message day brief (`morning-brief.py`): today's calendar, mail needing an answer, and the registered optional sections. See below. | — |
 | `/q-engage` | LinkedIn engagement mode. Proactive: generate daily hitlist from Notion targets. Reactive: user shares post screenshot → comment suggestions + auto-log to Notion. See workflow below. | CREATE |
 | `/q-content-intel` | Content intelligence. Scrape own content across all platforms (Chrome for LinkedIn, canonical Reddit tooling (reddit-build-radar) for Reddit, RSS for Medium/Substack, Apify for X only). Analyze what works vs. doesn't. Update `canonical/content-intelligence.md`. Cross-reference themes against `canonical/market-intelligence.md` to check if our content topics align with what the market is discussing. Score drafts before publishing. | CALIBRATE |
 | `/q-investor-update` | Draft a milestone-triggered investor update email for the full VC list. Pulls pipeline, recent wins, metrics. Batch send-ready. | CREATE |
@@ -34,8 +34,8 @@
 
 ## Usage Notes
 
-- **`/q-morning` is the only command you need to start a day.** It auto-checkpoints the previous session, catches missed debriefs, and loads canonical state. No need to run `/q-begin` or `/q-end` separately.
-- **Debriefs happen automatically.** Paste a conversation transcript and Claude auto-runs `/q-debrief`. No command needed. If you forget, `/q-morning` catches missed debriefs the next day.
+- **`/q-morning` starts the day with one brief message.** It does not checkpoint the previous session or catch missed debriefs; those steps belonged to the retired pipeline (RULE-2026-08-30-A).
+- **Debriefs happen automatically.** Paste a conversation transcript and Claude auto-runs `/q-debrief`. No command needed.
 - `/q-begin`, `/q-end`, and `/q-checkpoint` still work if you want to use them manually, but they're no longer required.
 - **`/q-draft` vs `/q-create`:** Use `/q-create` for structured deliverables (talk tracks, workflow packs). Use `/q-draft` for one-off outputs (specific email, DM, talking points for a meeting).
 - **`/q-ingest-feedback [file]`** expects a file in `q-system/output/`. Place the file there first.
