@@ -476,10 +476,13 @@ def restore_held_claude(held, cwd, only_absent=False):
         print(f"auto-commit: restored, but the ledger row failed ({e})", file=sys.stderr)
     # A STAGED DELETION IS UNDONE HERE TOO, so say so and name the route (ASK-4883,
     # PR #809 review major): the reset reverted an agent's staged .claude/ removal
-    # and the next commit claimed a retirement that never happened.
+    # and the next commit claimed a retirement that never happened. Not
+    # apply-claude-changes.sh: it has no delete op and refuses one by design
+    # (PR #1126 review r1, minor), so naming it sent the reader to a dead end.
     print(f"auto-commit: restored {len(in_head)} held .claude/ path(s) from HEAD "
           f"(ASK-4386): {', '.join(in_head)}. A .claude/ deletion is not taken "
-          "unattended; apply it with q-system/.q-system/scripts/apply-claude-changes.sh",
+          "unattended: commit it on a branch and open a PR, which "
+          "q-system/.q-system/scripts/pr-review-agent.sh reviews",
           file=sys.stderr)
     # NAME THE CONSUMER. This print is the only notice the old cut had, and BOTH
     # --system-state call sites redirect it away: kipi-update.sh:2940 and :3133

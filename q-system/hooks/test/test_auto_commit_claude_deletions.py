@@ -311,7 +311,9 @@ class StopHookRestoresWhatHoldsNoWork(Scratch):
         err = self.run_hook().stderr
         lines = [ln for ln in err.splitlines() if ".claude/rules/keep.md" in ln]
         self.assertEqual(len(lines), 1, err)
-        self.assertIn("apply-claude-changes.sh", lines[0])
+        self.assertIn("open a PR", lines[0])
+        # apply-claude-changes.sh has no delete op (PR #1126 review r1, minor).
+        self.assertNotIn("apply-claude-changes.sh", lines[0])
 
     def test_staged_deletion_is_restored_and_unstaged(self):
         git(self.repo, "rm", "-q", ".claude/rules/keep.md")
