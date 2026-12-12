@@ -65,6 +65,14 @@ SEND_TOOLS = {
 # names the three known ones exactly; the pattern widens it to renamed or second-connector ones.
 SENDER_MATCHER = r"mcp__[A-Za-z0-9_]*[Gg]mail[A-Za-z0-9_]*__(.*_)?(send|reply|forward)(_.*)?"
 _SENDER_RE = re.compile(SENDER_MATCHER)
+# Draft writers (ASK-323). why a draft is checked although nothing leaves yet: the 2026-08-02
+# incident was create_draft. An unlinted client email sat in his Gmail drafts and he sends a
+# draft by hand from Gmail, where no hook runs, so the draft write is the LAST seam the copy
+# crosses. That reverses the ASK-4969 test that listed create_draft as a non-sender. A second
+# entry, not a wider SENDER_MATCHER: the settings merge adds an entry without touching the
+# sender one already in every instance. list_drafts, get_draft and delete_draft are reads.
+DRAFT_MATCHER = r"mcp__[A-Za-z0-9_]*[Gg]mail[A-Za-z0-9_]*__(create|update)_draft"
+_DRAFT_RE = re.compile(DRAFT_MATCHER)
 # why report is the default (ASK-5466, RULE-2026-11-19-A): the full path refused 2 of 5 realistic
 # client emails (post-shaped rows such as assistant-deliberation fire on a plain request), so
 # until the false-refusal rate on real sent mail is near zero the check logs each would-refuse
@@ -90,8 +98,11 @@ def text_that_leaves(tool_name: str, tool_input: dict) -> str | None:
     """The text the sender will transmit, or None when the hook cannot read it.
 
     None for a send of an existing Gmail draft (`draftId`): those bytes live in Gmail and the
-    tool input does not carry them, so no check here could be about what leaves."""
-    if not isinstance(tool_input, dict) or tool_input.get("draftId"):
+    tool input does not carry them, so no check here could be about what leaves. A draft
+    writer's draftId is the draft it edits, not the text, so its own fields are still read."""
+    if not isinstance(tool_input, dict):
+        return None
+    if tool_input.get("draftId") and not _DRAFT_RE.fullmatch(tool_name or ""):
         return None
     parts = []
     for key in ("subject", "body"):
@@ -168,10 +179,16 @@ def _hook(payload_text: str) -> int:
     except (ValueError, KeyError, TypeError):
         print("voice_send_check: hook payload unreadable: the send gate cannot run", file=sys.stderr)
         return voice_full_gate.EXIT_REFUSE
-    surface = SEND_TOOLS.get(tool) or ("client-email" if _SENDER_RE.fullmatch(tool) else None)
+    surface = SEND_TOOLS.get(tool) or ("client-email" if _SENDER_RE.fullmatch(tool)
+                                       or _DRAFT_RE.fullmatch(tool) else None)
     if surface is None:
         return voice_full_gate.EXIT_PASS  # not a sender: nothing leaves
     text = text_that_leaves(tool, payload.get("tool_input") or {})
+    if text is None and _DRAFT_RE.fullmatch(tool):
+        # An update_draft that changes only recipients writes no new words. The words it keeps
+        # came from an earlier draft call, which this hook saw, or from him typing in Gmail.
+        _log({"tool": tool, "decision": "pass", "surface": surface, "note": "draft write with no text"})
+        return voice_full_gate.EXIT_PASS
     if text is None:
         print("voice_send_check: REFUSE: %s carries no text this hook can read (a draftId send "
               "transmits bytes held in Gmail). Send the text itself so the bytes that leave are "
