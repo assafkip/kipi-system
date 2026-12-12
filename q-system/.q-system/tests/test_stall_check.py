@@ -423,3 +423,32 @@ def test_liveness_apply_refused_under_pytest(tmp_path):
     env = _env(tmp_path, PYTEST_CURRENT_TEST="x", KIPI_LIVENESS_NOW="2026-12-11T17:00:00Z")
     proc = _run(LIVE, ["--apply"], env)
     assert proc.returncode == 2 and "refused" in proc.stderr
+
+
+def _write_marker(lanes, ident, until):
+    lanes.mkdir(parents=True, exist_ok=True)
+    (lanes / f"{ident}.json").write_text(json.dumps(
+        {"issue": ident, "agent": "sana", "since": "2026-12-11T08:00:00Z",
+         "until": until}))
+
+
+def test_a_live_lane_marker_is_a_consumer_action(tmp_path, monkeypatch):
+    """ASK-6889 (sp-12faa257). 2026-12-11: three interactive lanes read stalled
+    after the 1.6h p85 because decide() counted only a PR commit or a recorded
+    row. A live lane marker is the lane saying "mine"; an expired one is not."""
+    sc = _load("stall_check_lane", CHECK)
+    lanes = tmp_path / "lanes"
+    monkeypatch.setenv("KIPI_LANES_DIR", str(lanes))
+    now = sc._ts("2026-12-11T12:00:00Z")
+    _write_marker(lanes, "ASK-1", "2026-12-11T20:00:00Z")   # live
+    _write_marker(lanes, "ASK-2", "2026-12-11T09:00:00Z")   # expired
+    repos = {"o/r": (_merged([1, 1, 2]), [])}
+    issues = [_issue(i, ["owner:sana"], state="started") for i in ("ASK-1", "ASK-2", "ASK-3")]
+    stalled, _ = sc.decide(repos, issues, {}, now, sc.load_hold_table(),
+                           lane=sc.lane_holder())
+    got = {r["item"] for r in stalled}
+    assert "ASK-1" not in got, "a live lane marker must clear the ticket"
+    assert {"ASK-2", "ASK-3"} <= got, "an expired or absent marker must not"
+    # Without the lane reader the live one is listed: the check can fail.
+    stalled, _ = sc.decide(repos, issues, {}, now, sc.load_hold_table())
+    assert "ASK-1" in {r["item"] for r in stalled}

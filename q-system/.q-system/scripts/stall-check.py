@@ -348,9 +348,25 @@ def newest_commit(pr: dict):
     return max(dates) if dates else None
 
 
+def lane_holder():
+    """linear-sync.lane_marker as a one-argument callable, or None if it cannot load.
+
+    THE ONE LIVENESS RULE for an interactive lane, reused, not re-implemented:
+    the worker's WIP release already reads it, and a second copy is how the two
+    would disagree. Fail closed there means an unreadable marker holds.
+    """
+    try:
+        sync = _load_sync()
+    except Exception:  # noqa: BLE001 - no lane reader is no hold, never a crash
+        return None
+    return lambda ident, now=None: sync.lane_marker(ident, now)
+
+
 def decide(repos: dict, issues: list, actions: dict, now: datetime,
-           table: dict | None = None) -> tuple:
-    """(stalled rows, bars). repos: {repo: (merged, open)}. Pure: no I/O."""
+           table: dict | None = None, lane=None) -> tuple:
+    """(stalled rows, bars). repos: {repo: (merged, open)}. Pure apart from
+    `lane`, an optional ident -> reason callable (lane_holder()); "" means no
+    live lane."""
     bars, pooled = {}, []
     for repo, (merged, _) in repos.items():
         hrs = cycle_hours(merged)
@@ -407,6 +423,12 @@ def decide(repos: dict, issues: list, actions: dict, now: datetime,
             if c and (now - c).total_seconds() / 3600 <= bar:
                 continue
             if fresh_action(ident, bar):
+                continue
+            # A LIVE LANE MARKER IS A CONSUMER ACTION (ASK-6889). 2026-12-11 three
+            # interactive runs (ASK-6867, ASK-6828, ASK-6013) read stalled past
+            # the 1.6h p85: an interactive session makes no PR commit and records
+            # no row until it pushes, and the marker is the only sign it is there.
+            if lane and lane(ident, now):
                 continue
             kind = "in-progress" if started else TRIAGE_LABEL
             stalled.append({"item": ident, "kind": kind, "age_h": round(age, 1),
@@ -477,7 +499,8 @@ def cmd_run(args) -> int:
     if table is None:
         incomplete.append(f"{HOLD_TABLE.name}: unreadable, ticket consumers not resolved")
     now = _now()
-    stalled, bars = decide(repos, issues, read_actions(), now, table)
+    stalled, bars = decide(repos, issues, read_actions(), now, table,
+                           lane=lane_holder())
     for repo, bar in bars.items():
         if bar is None:
             incomplete.append(f"{repo}: fewer than {MIN_SAMPLE} merged PRs, no p85")
