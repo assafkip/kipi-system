@@ -1366,34 +1366,64 @@ if [ "${TOOL_NAME:0:5}" = "mcp__" ]; then
           # after it, and a WHERE inside a CTE scoped the UPDATE after it
           # (PR #1111 r1-r3, three rounds, one new edge per fix). A lexer reads
           # each character once, so a comment and a literal cannot hide each other.
-          # It lexes four dialects and denies if ANY finds a write: a string one
-          # dialect closes early (E-strings, MySQL backslashes, $$ bodies,
-          # backticks, /*! */) is code in another, so the union fails toward deny.
-          # Block comments never nest, so a comment ends where the earliest
-          # database ends it. A WHERE scopes a DELETE or UPDATE only at the same
-          # paren depth, before its group or statement ends. One linear pass per
-          # dialect: a scan per write keyword was quadratic, and a hook killed at
-          # its 5s timeout is an allow. Any lexer failure denies.
+          # IT LEXES AS POSTGRES, the engine behind these tools. Round 1 lexed four
+          # dialects and denied on any; the MySQL and backslash readings then hid
+          # a WHERE Postgres executes (`#-` is an operator, `--x` is a comment,
+          # `'c:\'` is closed), so scoped writes were denied as unscoped
+          # (PR #1121 r1, major). "Any dialect's WHERE scopes it" would let
+          # `/*! WHERE */`, a Postgres comment, scope a real unscoped DELETE. So:
+          # E-strings escape, plain strings do not, block comments nest, and a
+          # dollar body is lexed again as SQL because DO and function bodies run.
+          # The backslash reading runs only when the batch sets
+          # standard_conforming_strings itself. A WHERE scopes a DELETE or UPDATE
+          # only at the same paren depth, before its group or statement ends.
+          # Pending writes sit on a depth stack, so each `)` is O(1): a rescan per
+          # `)` made 144 KB of nesting outrun the 5s timeout, and a killed hook is
+          # an allow (r1, minor). A byte budget turns pathological dollar nesting
+          # into LEXFAIL. Any lexer failure denies.
           _sqlv="$(printf '%s' "$_sql" | python3 -I -c '
 import re, sys
 s = sys.stdin.read()
-BLK = r"/\*(?:.*?\*/|.*)"
-LC = r"--[^\n]*"
-SQ = r"\x27[^\x27]*\x27?"
-SQE = r"\x27(?:[^\x27\\]|\\.)*\x27?"
-DQ = r"\x22[^\x22]*\x22?"
-DQE = r"\x22(?:[^\x22\\]|\\.)*\x22?"
-DOL = r"\x24(?P<tag>(?:[A-Za-z_]\w*)?)\x24(?:.*?\x24(?P=tag)\x24|.*)"
-MODES = [[LC, BLK, "[Ee]" + SQE, SQ, DQ],
-         [LC, BLK, "[Ee]" + SQE, SQ, DQ, DOL],
-         [LC, BLK, SQE, DQE],
-         [r"--(?=\s|\Z)[^\n]*", r"#[^\n]*", r"/\*(?!!)(?:.*?\*/|.*)", SQE, DQE, r"`[^`]*`?"]]
-found = set()
-for mode in MODES:
-    pat = re.compile("|".join(["(?:%s)" % p for p in mode]
-                              + [r"(?P<w>[A-Za-z_][A-Za-z0-9_\x24]*)", r"(?P<p>[();])", r"."]), re.S)
-    toks, depth = [], 0
-    for m in pat.finditer(s):
+HEAD = r"--[^\n]*|/\*|[Ee]\x27(?:[^\x27\\]|\\.)*\x27?|"
+TAIL = (r"|\x22[^\x22]*\x22?|(?P<w>[A-Za-z_][A-Za-z0-9_\x24]*)|(?P<p>[();])"
+        r"|\x24(?P<tag>(?:[A-Za-z_]\w*)?)\x24|.")
+STD = re.compile(HEAD + r"\x27[^\x27]*\x27?" + TAIL, re.S)
+BSL = re.compile(HEAD + r"\x27(?:[^\x27\\]|\\.)*\x27?" + TAIL, re.S)
+
+
+def skip_comment(i):
+    lvl, j, n = 1, i + 2, len(t)
+    a = b = -2
+    while lvl and j < n:
+        if a < j and a != -1:
+            a = t.find("/*", j)
+        if b < j:
+            b = t.find("*/", j)
+        if b == -1:
+            return n
+        if a != -1 and a < b:
+            lvl += 1
+            j = a + 2
+        else:
+            lvl -= 1
+            j = b + 2
+    return j
+
+
+def lex(pat):
+    toks, bodies, depth, i, n = [], [], 0, 0, len(t)
+    while i < n:
+        m = pat.match(t, i)
+        g = m.group(0)
+        if g == "/*":
+            i = skip_comment(i)
+            continue
+        if m.group("tag") is not None:
+            j = t.find(g, m.end())
+            bodies.append(t[m.end():n if j < 0 else j])
+            i = n if j < 0 else j + len(g)
+            continue
+        i = m.end()
         if m.group("w"):
             toks.append((m.group("w").lower(), depth))
         elif m.group("p") == "(":
@@ -1404,36 +1434,62 @@ for mode in MODES:
             toks.append((")", depth))
         elif m.group("p") == ";":
             toks.append((";", depth))
-    words = [t for t, _ in toks] + ["", ""]
-    upd, dml, conflict = {}, {}, False
+    return toks, bodies
+
+
+def check(toks):
+    out, upd, dml, conflict = set(), [], [], False
+    words = [w for w, _ in toks] + ["", ""]
     for k, (w, d) in enumerate(toks):
         prv = words[k - 1] if k else ""
         if w == ";":
             if dml:
-                found.add("NOWHERE")
-            upd, dml, conflict = {}, {}, False
+                out.add("NOWHERE")
+            upd, dml, conflict = [], [], False
         elif w == ")":
-            if any(x > d for x in dml):
-                found.add("NOWHERE")
-            dml = {x: 1 for x in dml if x <= d}
-            upd = {x: 1 for x in upd if x <= d}
+            while dml and dml[-1] > d:
+                dml.pop()
+                out.add("NOWHERE")
+            while upd and upd[-1] > d:
+                upd.pop()
         elif w in ("drop", "truncate"):
-            found.add("DROP")
+            out.add("DROP")
         elif w == "conflict":
             conflict = True
         elif w == "delete" and words[k + 1] == "from":
-            dml[d] = 1
+            if not dml or dml[-1] != d:
+                dml.append(d)
         elif w == "update":
             fk = prv == "on" and (words[k + 1] != "set" or words[k + 2] in ("null", "default"))
-            if not fk and not (prv == "do" and conflict):
-                upd[d] = 1
-        elif w == "set" and d in upd:
-            del upd[d]
-            dml[d] = 1
-        elif w == "where":
-            dml.pop(d, None)
+            if not fk and not (prv == "do" and conflict) and (not upd or upd[-1] != d):
+                upd.append(d)
+        elif w == "set" and upd and upd[-1] == d:
+            upd.pop()
+            if not dml or dml[-1] != d:
+                dml.append(d)
+        elif w == "where" and dml and dml[-1] == d:
+            dml.pop()
     if dml:
-        found.add("NOWHERE")
+        out.add("NOWHERE")
+    return out
+
+
+found, budget = set(), 8 * len(s) + 4096
+pats = [STD, BSL] if "standard_conforming_strings" in s.lower() else [STD]
+work, seen = [s], set()
+while work:
+    t = work.pop()
+    if t in seen:
+        continue
+    seen.add(t)
+    budget -= len(t) * len(pats)
+    if budget < 0:
+        found.add("LEXFAIL")
+        break
+    for pat in pats:
+        toks, bodies = lex(pat)
+        found |= check(toks)
+        work.extend(bodies)
 print(" ".join(sorted(found)))
 ' 2>/dev/null)" || _sqlv="LEXFAIL"
           case "$_sqlv" in

@@ -64,15 +64,18 @@ DENY = [
     "WITH d AS (DELETE FROM users RETURNING id) SELECT * FROM d WHERE id > 0",
     "DELETE/**/FROM users",
     "SELECT ';'; DROP TABLE t",
-    # a string one dialect closes early is code in another
+    # lexed as Postgres: E-strings escape, $$ quotes, block comments nest
     "SELECT E'a\\''; DROP TABLE t; SELECT 'x'",
-    "SELECT 'a\\''; DROP TABLE t; SELECT 'x'",
     "SELECT $$'$$; DROP TABLE t; SELECT $$'$$",
-    "SELECT `a'b`; DROP TABLE t; SELECT `c'd`",
-    "DO $$ BEGIN DELETE FROM users; END $$",
-    "/*!50000 DROP TABLE t */",
-    "/* a /* b */ DROP TABLE t */",
+    "/* a /* b */ x */ DROP TABLE t",
     "SELECT 1 --x\nDROP TABLE t",
+    # a dollar body is SQL again: DO and function bodies run
+    "DO $$ BEGIN DELETE FROM users; END $$",
+    "CREATE FUNCTION f() RETURNS void AS $f$ DELETE FROM users $f$ LANGUAGE sql",
+    # PR #1121 r1: a WHERE inside a dollar string does not scope the write
+    "DELETE FROM t RETURNING $$ WHERE $$",
+    # the batch can turn backslash escapes on for itself
+    "SET standard_conforming_strings = off; SELECT 'a\\''; DROP TABLE t; SELECT 'x'",
     "CREATE RULE r AS ON UPDATE TO t DO ALSO UPDATE users SET email = null",
 ]
 
@@ -93,6 +96,18 @@ ALLOW = [
     "GRANT UPDATE, DELETE ON t TO r",
     "CREATE TRIGGER g BEFORE UPDATE ON t FOR EACH ROW EXECUTE FUNCTION f()",
     "SELECT 'it''s; drop table x'",
+    # Postgres nests block comments, so nothing here runs
+    "/* a /* b */ DROP TABLE t */",
+    # PR #1121 review r1, major: scoped writes a MySQL or backslash reading
+    # called unscoped. `#-` and `#` are operators, `--x` is a comment to the
+    # end of the line, and 'c:\' is closed under standard strings.
+    "UPDATE profiles SET meta = meta #- '{old}' WHERE id = 1",
+    "UPDATE t SET flags = flags # 2 WHERE id = 1",
+    "UPDATE t SET a = 1 --Bob's fix\nWHERE id = 1",
+    "UPDATE t SET p = 'c:\\' WHERE id = 1",
+    'UPDATE t SET a=1 --fix "x\nWHERE id=1',
+    "UPDATE t SET a=1 --ASK-123 (urgent\nWHERE id=1",
+    "DELETE FROM t --Bob's rows\nWHERE id=1",
 ]
 
 
@@ -110,3 +125,13 @@ def test_read_and_scoped_sql_still_pass(tool, sql):
 
 def test_apply_migration_drop_is_denied():
     assert decide("mcp__supabase__apply_migration", "DROP TABLE users") == "deny"
+
+
+def test_deep_nesting_decides_inside_the_hook_timeout():
+    # PR #1121 review r1, minor: a rescan per `)` made 144 KB of nesting take
+    # 6s, past the wired 5s timeout, and a killed hook is an allow.
+    import time
+    sql = "(delete from a " * 9000 + ")" * 9000
+    t0 = time.monotonic()
+    assert decide(TOOLS[0], sql) == "deny"
+    assert time.monotonic() - t0 < 4.0
