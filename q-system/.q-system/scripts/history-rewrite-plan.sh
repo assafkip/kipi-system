@@ -92,28 +92,55 @@ import os, re, subprocess, sys
 pat = re.compile(rb"(?<![A-Za-z0-9])" + re.escape(os.environ["TOK"].encode()) + rb"(?![A-Za-z0-9])", re.I)
 for c in sys.stdin.read().split():
     args = ["git", "-C", os.environ["MIRROR"], "show", "--no-ext-diff", "--format=%B"]
-    args += ["--no-patch"] if os.environ["FMT"] == "msg" else ["--format=", "-p", "-m"]
+    args += ["--no-patch"] if os.environ["FMT"] == "msg" else ["--format=", "-p", "-m", "--text"]
     if pat.search(subprocess.run(args + [c], capture_output=True, check=True).stdout):
         print(c)'
 }
 
+# The verdict: every reachable object (blob, tree, commit, tag), raw bytes, under the rewrite's
+# own regex. Scar (Codex on PR #1115): the first verifier grepped `log -p` with grep -w, so a
+# token added only inside a merge (no merge diff by default), only in a binary blob ("Binary
+# files differ") or only between underscores (grep -w calls _ a word char) read as 0, and the
+# rewrite said "nothing to rewrite" while the token stayed readable at the tip. filter-repo
+# skips blobs holding a NUL byte, so a binary-only token is caught here and the run refuses.
+object_hits() {  # stdout: one count per token, in TOK_LIST order
+  g rev-list --all --objects | cut -d' ' -f1 | g cat-file --batch | python3 -c '
+import re, sys
+toks = open(sys.argv[1], encoding="utf-8").read().splitlines()
+pats = [re.compile(rb"(?<![A-Za-z0-9])" + re.escape(t.encode()) + rb"(?![A-Za-z0-9])", re.I) for t in toks]
+n = [0] * len(pats)
+inp = sys.stdin.buffer
+while True:
+    head = inp.readline()
+    if not head:
+        break
+    body = inp.read(int(head.split()[2])); inp.read(1)
+    for i, r in enumerate(pats):
+        if r.search(body):
+            n[i] += 1
+print("\n".join(map(str, n)))' "$TOK_LIST"
+}
+
 scan() {
-  local out="$1" i=0 tok blobs msgs refs total=0
+  local out="$1" i=0 tok blobs msgs refs objs total=0
   : > "$out"
+  object_hits > "$WORK/objs"
   while IFS= read -r tok; do
     i=$((i + 1))
-    blobs=$(g log --all --format=%H -i -S"$tok" | sort -u | word_filter "$tok" patch | tee "$WORK/c$i" | wc -l | tr -d ' ')
+    # -m: a merge's own changes are invisible to -S without it.
+    blobs=$(g log --all -m --format=%H -i -S"$tok" | sort -u | word_filter "$tok" patch | tee "$WORK/c$i" | wc -l | tr -d ' ')
     msgs=$(g log --all --format=%H -i -F --grep="$tok" | sort -u | word_filter "$tok" msg | tee "$WORK/m$i" | wc -l | tr -d ' ')
     refs=$(g for-each-ref --format='%(refname)' | grep -c -i -F -e "$tok" || true)
-    echo "token#$i commits_with_blob=$blobs commits_with_message=$msgs ref_names=$refs" | tee -a "$out"
-    total=$((total + msgs + refs + $(g log --all -p --format=%B | grep -c -i -w -F -e "$tok" || true)))
+    objs=$(sed -n "${i}p" "$WORK/objs")
+    echo "token#$i commits_with_blob=$blobs commits_with_message=$msgs ref_names=$refs objects=$objs" | tee -a "$out"
+    total=$((total + refs + objs))
   done < "$TOK_LIST"
   echo "$total"
 }
 
 if [ "$MODE" = verify ]; then
   left=$(scan "$WORK/verify.txt" | tail -1)
-  [ "$left" = 0 ] && { echo "VERIFY OK: 0 token lines in log --all -p, messages and ref names"; exit 0; }
+  [ "$left" = 0 ] && { echo "VERIFY OK: 0 reachable objects and 0 ref names hold a token"; exit 0; }
   echo "VERIFY FAILED: $left token hits remain" >&2; exit 1
 fi
 

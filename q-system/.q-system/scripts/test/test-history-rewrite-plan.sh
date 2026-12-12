@@ -98,5 +98,37 @@ M2="$(ls -d "$T"/root/remote2-*.git | head -1)"
 [ $rc -eq 1 ] && [ ! -e "$M2.push.sh" ] && [ -e "$M2.push.UNVERIFIED.txt" ] && [ ! -x "$M2.push.UNVERIFIED.txt" ] \
   && ok "unverified rewrite leaves no runnable push script" || bad "unverified rewrite rc=$rc left a push script"
 
+# 7. a token the patch text hides (Codex on PR #1115): added only inside a merge, only between
+# underscores, or only in a binary blob. Each repo holds that one occurrence, so a blind
+# verifier says "0" and the rewrite says "nothing to rewrite" while the token stays readable.
+hidden() {  # $1 name; the caller's commands build $T/$1 after this
+  git init -q -b main "$T/$1"; echo x > "$T/$1/x.txt"; git -C "$T/$1" add .; git -C "$T/$1" commit -q -m x
+}
+hidden merge
+git -C "$T/merge" checkout -q -b b; echo b > "$T/merge/b.txt"; git -C "$T/merge" add .; git -C "$T/merge" commit -q -m b
+git -C "$T/merge" checkout -q main; echo m > "$T/merge/m.txt"; git -C "$T/merge" add .; git -C "$T/merge" commit -q -m m
+git -C "$T/merge" merge -q --no-ff --no-commit b; echo "$TOK" > "$T/merge/e.txt"; git -C "$T/merge" add .
+git -C "$T/merge" commit -q -m merge
+hidden under; echo "_${TOK}_" > "$T/under/u.md"; git -C "$T/under" add .; git -C "$T/under" commit -q -m u
+hidden binary; printf '\000%s\000' "$TOK" > "$T/binary/b.dat"; git -C "$T/binary" add .; git -C "$T/binary" commit -q -m b
+for r in merge under binary; do
+  git clone -q --bare "$T/$r" "$T/$r-o.git"
+  "$SCRIPT" --clone "file://$T/$r-o.git" --tokens "$T/tokens" >/dev/null 2>&1
+  Mh="$(ls -d "$T"/root/$r-o-*.git | head -1)"
+  "$SCRIPT" --mirror "$Mh" --tokens "$T/tokens" --verify >/dev/null 2>&1
+  [ $? -eq 1 ] && ok "$r: --verify sees the hidden token" || bad "$r: --verify passed with the token present"
+  out="$("$SCRIPT" --mirror "$Mh" --tokens "$T/tokens" --rewrite 2>&1)"; rc=$?
+  if [ "$r" = binary ]; then
+    # filter-repo's --replace-text skips any blob with a NUL byte, so this one cannot be
+    # rewritten: the run must refuse and leave no runnable push.
+    [ $rc -eq 1 ] && [ ! -e "$Mh.push.sh" ] && ok "binary: unrewritable token refuses, no push script" \
+      || bad "binary: rc=$rc with the token left in a binary blob"
+    continue
+  fi
+  [ $rc -eq 0 ] && echo "$out" | grep -q "REWRITE VERIFIED" && ok "$r: rewrite verified" || bad "$r: rewrite rc=$rc: $(echo "$out" | tail -3)"
+  [ -z "$(git -C "$Mh" rev-list --all --objects | cut -d' ' -f1 | git -C "$Mh" cat-file --batch | grep -a -i -F "$TOK")" ] \
+    && ok "$r: no reachable object holds the token" || bad "$r: token still in a reachable object"
+done
+
 echo "passed=$pass failed=$failn"
 [ "$failn" -eq 0 ]
