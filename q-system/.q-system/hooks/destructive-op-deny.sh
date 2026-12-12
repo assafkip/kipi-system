@@ -376,6 +376,19 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
     return 1
   }
 
+  # The same test with no `--` stop, for git push only. After `--` a push
+  # operand is still a refspec, and a refspec held in a variable can be +main
+  # or :topic, a force push or a delete (PR #1113 review r3, minor).
+  _argv_has_expansion() {  # _argv_has_expansion <token>...
+    local tok
+    for tok in "$@"; do
+      case "$tok" in
+        \$*|\`*|\"\$*|\"\`*) return 0 ;;
+      esac
+    done
+    return 1
+  }
+
   # A long option given as any prefix git accepts: `--del` for `--delete`.
   _argv_has_long_prefix() {  # _argv_has_long_prefix <name> <token>...
     local name="$1"; shift
@@ -623,8 +636,20 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
         done
         [ -n "$sub" ] || return 1
         local -a ga=( "" "${g[@]:$((i+1))}" )
+        # ASK-6962 part 2: the same runtime-flag hole sat in every arm below
+        # (PR #1113 review r3, minor): `F=--hard; git reset $F` discarded work
+        # unseen. Each destructive arm now refuses an expansion before `--`,
+        # and a subcommand that is itself an expansion (`git $S --hard`) is
+        # refused, because no arm can be chosen for it.
+        case "$sub" in
+          \$*|\`*|\"\$*|\"\`*)
+            _ARGV_REASON="git subcommand is a \$ or backtick expansion, so this guard cannot tell which git command runs; write the subcommand literally (ASK-6962)"; return 0 ;;
+        esac
         case "$sub" in
           reset)
+            if _argv_has_unexpanded "${ga[@]}"; then
+              _ARGV_REASON="git reset has a \$ or backtick operand before --, which can expand to --hard even when quoted; write it literally, or put paths after -- (ASK-6962)"; return 0
+            fi
             _argv_has_long hard "${ga[@]}" && { _ARGV_REASON="git reset --hard discards the working tree"; return 0; } ;;
           push)
             # A PREVIEW PUSHES NOTHING (codex minor, PR #279 round six).
@@ -637,11 +662,14 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
             #
             # `--dry-run` on a push reports what WOULD be sent and updates no
             # ref, forced or not. Same reasoning, so the same answer.
+            # The expansion check runs BEFORE the preview exemption: a variable
+            # holding --no-dry-run cancels a literal --dry-run, and git takes it.
+            # No `--` stop either: a refspec after `--` can still be +main.
+            if _argv_has_expansion "${ga[@]}"; then
+              _ARGV_REASON="git push has a \$ or backtick operand, which can expand to --force, +branch or :branch even when quoted or after --; write it literally (ASK-6962)"; return 0
+            fi
             if _argv_has_long dry-run "${ga[@]}"; then
               return 1
-            fi
-            if _argv_has_unexpanded "${ga[@]}"; then
-              _ARGV_REASON="git push has a \$ or backtick operand, which can expand to --force or +branch even when quoted; write it literally (ASK-6962)"; return 0
             fi
             if _argv_has_long force "${ga[@]}" || _argv_has_long force-with-lease "${ga[@]}" \
                || _argv_has_short f "${ga[@]}"; then
@@ -683,6 +711,9 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
               esac
             done ;;
           branch)
+            if _argv_has_unexpanded "${ga[@]}"; then
+              _ARGV_REASON="git branch has a \$ or backtick operand before --, which can expand to -D even when quoted; write it literally, or put names after -- (ASK-6962)"; return 0
+            fi
             _argv_has_short D "${ga[@]}" && { _ARGV_REASON="git branch -D deletes a branch unmerged"; return 0; }
             # ASK-6952: -D is only one spelling of delete+force. `-d -f`, `-df`
             # and `--delete --force` delete an unmerged branch too, and passed.
@@ -700,6 +731,11 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
             # gate gets switched off: the fleet rule above already records that
             # previewing is how you EARN the run, and the FLEET_DENY list carves
             # out --dry-run for exactly this reason. This arm did not.
+            # The expansion check runs first: a variable holding --no-dry-run
+            # turns the preview into a real clean (ASK-6962).
+            if _argv_has_unexpanded "${ga[@]}"; then
+              _ARGV_REASON="git clean has a \$ or backtick operand before --, which can expand to -fdx even when quoted; write it literally, or put paths after -- (ASK-6962)"; return 0
+            fi
             if _git_clean_is_preview "${ga[@]:1}"; then
               return 1
             fi
@@ -710,6 +746,9 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
           filter-branch|filter-repo)
             _ARGV_REASON="git $sub rewrites every commit in the repository"; return 0 ;;
           update-ref)
+            if _argv_has_unexpanded "${ga[@]}"; then
+              _ARGV_REASON="git update-ref has a \$ or backtick operand before --, which can expand to -d even when quoted; write it literally (ASK-6962)"; return 0
+            fi
             _argv_has_short d "${ga[@]}" && { _ARGV_REASON="git update-ref -d deletes a ref"; return 0; } ;;
         esac
         ;;

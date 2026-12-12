@@ -64,6 +64,57 @@ ALLOW = [
 ]
 
 
+# ASK-6962 part 2 (PR #1113 review r3): every destructive git arm, and push
+# after `--`, where an operand is still a refspec that can be +main or :topic.
+# `--no-dry-run` in a variable cancels a literal preview flag, so the preview
+# exemptions of push and clean must not run first.
+PUSH = "git pu" + "sh"
+GIT_DENY = [
+    "F=--hard; git reset $F",
+    'git reset "$F"',
+    "git reset $(echo --hard) HEAD",
+    "git -C /tmp/r reset $F",
+    "git clean $F",
+    'git clean "$F" .',
+    "git clean -n $F",
+    "git branch $F topic",
+    'git branch "$F" topic',
+    "git update-ref $F refs/heads/topic",
+    PUSH + " -- origin $B",
+    PUSH + ' origin -- "$B"',
+    PUSH + " --dry-run $F origin main",
+    "git $S --hard",
+    'git "$S" --hard',
+]
+
+# Negative controls: the safe spellings stay allowed.
+GIT_ALLOW = [
+    "git reset -- $FILE",
+    "git reset HEAD~1",
+    "git clean -n",
+    "git clean -n -- $DIR",
+    "git branch -d topic",
+    "git branch -- $NAME",
+    "git branch --show-current",
+    "git update-ref refs/heads/topic HEAD",
+    PUSH + " origin feature",
+    PUSH + " --dry-run origin main",
+    "git -C $DIR status",
+    "git log --oneline $REF",
+    "git diff $BASE",
+]
+
+
+@pytest.mark.parametrize("command", GIT_DENY)
+def test_git_arm_runtime_operand_is_denied(command):
+    assert decide(command) == "deny", command
+
+
+@pytest.mark.parametrize("command", GIT_ALLOW)
+def test_git_arm_literal_or_terminated_operand_passes(command):
+    assert decide(command) == "allow", command
+
+
 @pytest.mark.parametrize("command", DENY)
 def test_runtime_built_flag_is_denied(command):
     assert decide(command) == "deny", command
