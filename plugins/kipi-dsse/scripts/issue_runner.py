@@ -1415,16 +1415,21 @@ def _runner_owned(paths: Paths, rel: str) -> bool:
 
 
 def _upstream_paths(repo_root: Path, base: str) -> set[str]:
-    """Paths main changed between the scope base and where HEAD now meets origin/main.
+    """Paths main changed between the scope base and where HEAD now meets the remote default.
 
     A `git merge origin/main` mid-issue brings those into HEAD, and they are main's work,
     not the issue's (PR #1122 round 1). Empty when there is no origin/main or the base is
     not behind the meeting point. Limit: an issue path main also changed is not seen."""
     def git(*args):
         return subprocess.run(["git", *args], cwd=str(repo_root), capture_output=True, text=True)
-    if git("rev-parse", "--verify", "-q", "refs/remotes/origin/main").returncode != 0:
+    # The remote's default branch, not a hardcoded main: 8 fleet repos use another name
+    # (PR #1122 round 2). origin/HEAD first, then main, then master.
+    head = git("symbolic-ref", "-q", "refs/remotes/origin/HEAD").stdout.strip()
+    upstream = next((ref for ref in (head, "refs/remotes/origin/main", "refs/remotes/origin/master")
+                     if ref and git("rev-parse", "--verify", "-q", ref).returncode == 0), None)
+    if not upstream:
         return set()
-    mb = git("merge-base", "HEAD", "refs/remotes/origin/main").stdout.strip()
+    mb = git("merge-base", "HEAD", upstream).stdout.strip()
     if not mb or mb == base or git("merge-base", "--is-ancestor", base, mb).returncode != 0:
         return set()
     r = git("diff", "--name-only", "--no-renames", "-z", base, mb)
@@ -1730,6 +1735,15 @@ def cmd_close(paths: Paths, args: argparse.Namespace) -> int:
     issue_id = state.get("issue_id")
     if not issue_id:
         sys.stderr.write("no active issue\n")
+        return 2
+    # The scope check again at close (PR #1122 round 2): a write made after verify would
+    # otherwise close with a permanent receipt.
+    stray = _out_of_scope(paths, state)
+    if stray:
+        sys.stderr.write(
+            f"cannot close {issue_id}: {len(stray)} changed path(s) not in allowed_files:\n"
+            + "".join(f"  {p}\n" for p in stray[:20])
+            + "Revert them, or widen allowed_files in the spec and run `issue_runner.py amend`.\n")
         return 2
     # ASK-3827: the class of the change being CLOSED. A receipt earned while the change was
     # S does not cover it after it grew, so both the repeats and the review kinds read this.

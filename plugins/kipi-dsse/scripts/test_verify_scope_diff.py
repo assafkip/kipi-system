@@ -100,3 +100,26 @@ def test_a_reloaded_issue_records_a_scope_base_and_still_refuses_a_stray(tmp_pat
     r = _issue(repo, "verify")
     assert r.returncode == 2 and "notes.txt" in r.stderr, r.stdout + r.stderr
 
+
+def test_the_remote_default_branch_is_read_not_assumed_main(tmp_path):
+    """PR #1122 round 2: 8 fleet repos have a default branch other than main."""
+    repo = _tool_repo(tmp_path, REAL_TEST)
+    _git(repo, "checkout", "-q", "-b", "upstream")
+    (repo / "README.md").write_text("# changed on trunk\n")
+    _git(repo, "commit", "-qam", "trunk moved")
+    _git(repo, "update-ref", "refs/remotes/origin/trunk", "HEAD")
+    _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+    _git(repo, "checkout", "-q", "-")
+    _git(repo, "merge", "-q", "--no-edit", "refs/remotes/origin/trunk")
+    r = _issue(repo, "verify")
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_close_refuses_a_stray_written_after_verify(tmp_path):
+    """PR #1122 round 2: close re-runs the scope check."""
+    repo = _tool_repo(tmp_path, REAL_TEST)
+    assert _issue(repo, "verify").returncode == 0
+    (repo / "notes.txt").write_text("stray after verify\n")
+    r = _issue(repo, "close")
+    assert r.returncode == 2 and "notes.txt" in r.stderr, r.stdout + r.stderr
+
