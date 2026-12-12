@@ -88,12 +88,25 @@ def instance_repo(tmp_path, monkeypatch):
     ("git --git-dir=.git push origin main", "repo"),
     ("git --git-dir={g} push origin main", "outside"),
     ("git -C {g} push origin main", "outside"),
+    # sp-81f9f3a1 (PR #1112 r3, minor): a session cwd inside the .git dir
+    # resolved to that dir, _repo_root failed there, and the deny fell to the
+    # remote allowlist, which names only kipi-system.
+    ("git push origin main", "gitdir"),
+    ("git push origin main", "githooks"),
+    ("git -C {g}/hooks push origin main", "outside"),
 ])
 def test_git_dir_push_on_a_fleet_instance_is_denied(instance_repo, cmd, where):
     repo, outside = instance_repo
-    cwd = repo if where == "repo" else outside
+    cwd = {"repo": repo, "outside": outside, "gitdir": repo / ".git",
+           "githooks": repo / ".git" / "hooks"}[where]
     got, reason = _load_gate().classify(cmd.format(g=repo / ".git"), str(cwd))
     assert got == "deny", reason
+
+
+def test_push_to_feature_from_inside_git_dir_is_allowed(instance_repo):
+    repo, _ = instance_repo
+    got, reason = _load_gate().classify("git push origin feature", str(repo / ".git"))
+    assert got == "allow", reason
 
 
 def test_git_dir_push_to_feature_is_allowed(gh_repo):
