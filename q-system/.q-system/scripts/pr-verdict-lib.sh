@@ -501,9 +501,37 @@ automerge_from_record() {
 # "unarmed" (PR #33 review round 1, finding 3). gh's refusal is KEPT, because a
 # page that says "refused" without gh's words sends a human to re-run it to read
 # them (the worker's copy used to throw it away with >/dev/null 2>&1).
+# _pv_outside_merge_parent <pr> <dir>: exit 0 and print "<merge> <parent>" for the first
+# merge commit on the PR with a parent that is not already in the PR's base branch.
+# Exit 1 when there is none OR when gh could not tell. why "could not tell" means squash:
+# the harm is rare and history-only, and a gh blip must not stall every arm in the fleet.
+# Read through the API, not the checkout: a local fetch would race FETCH_HEAD with the
+# other runs in the same tree.
+_pv_outside_merge_parent() {
+  local pr="$1" dir="$2" base pairs m p st
+  base="$( cd "$dir" && gh pr view "$pr" --json baseRefName -q .baseRefName 2>/dev/null )" || return 1
+  [ -n "$base" ] || return 1
+  pairs="$( cd "$dir" && gh api "repos/{owner}/{repo}/pulls/$pr/commits" --paginate \
+      --jq '.[] | select((.parents | length) > 1) | .sha as $m | .parents[1:][] | "\($m) \(.sha)"' \
+      2>/dev/null )" || return 1
+  while read -r m p; do
+    [ -n "$p" ] || continue
+    # base...parent: "behind" or "identical" means the parent is already in the base.
+    st="$( cd "$dir" && gh api "repos/{owner}/{repo}/compare/$base...$p" --jq .status 2>/dev/null )" \
+      || return 1
+    case "$st" in
+      identical|behind) ;;
+      ahead|diverged) printf '%s %s\n' "$m" "$p"; return 0 ;;
+      *) return 1 ;;
+    esac
+  done <<< "$pairs"
+  return 1
+}
+
 automerge_arm() {
   local pr="${1:-}" dir="${2:-.}" errlog="${3:-/dev/null}" probe err
   AUTOMERGE_ARM_STATE="unknown"; AUTOMERGE_ARM_NEW=0; AUTOMERGE_ARM_ERR=""; AUTOMERGE_ARM_HELD=""
+  AUTOMERGE_ARM_METHOD="squash"
   # `gh pr merge --auto --squash ''` acts on whatever branch the cwd is on.
   [ -n "$pr" ] || { AUTOMERGE_ARM_STATE=""; return 0; }
   # Every gh call below runs after `cd "$dir"`. A missing dir failed them all on
@@ -557,7 +585,14 @@ automerge_arm() {
   if [ "$probe" = "true" ]; then
     AUTOMERGE_ARM_STATE="armed"; return 0
   fi
-  if err="$( cd "$dir" && gh pr merge --auto --squash "$pr" 2>&1 >/dev/null )"; then
+  # A MERGE PARENT OUTSIDE THE BASE IS KEPT (ASK-1846). PR #372 (the ASK-537 ours-merge)
+  # was squash-armed: the squash dropped the second parent and the branch's 27 commits read
+  # unmerged again. Such a PR arms --merge; every other PR arms --squash as before.
+  local method="--squash"
+  if _pv_outside_merge_parent "$pr" "$dir" >/dev/null; then
+    method="--merge"; AUTOMERGE_ARM_METHOD="merge"
+  fi
+  if err="$( cd "$dir" && gh pr merge --auto "$method" "$pr" 2>&1 >/dev/null )"; then
     AUTOMERGE_ARM_STATE="armed"; AUTOMERGE_ARM_NEW=1; return 0
   fi
   AUTOMERGE_ARM_ERR="$(printf '%s' "$err" | tr '\n' ' ' | sed 's/  */ /g; s/ $//' | cut -c1-300)"

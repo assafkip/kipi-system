@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# ASK-1846: automerge_arm keeps a PR's merge parent. A PR whose head holds a merge commit
+# with a parent outside the base branch (PR #372, the ASK-537 ours-merge) was squash-armed,
+# the second parent was dropped, and the branch's 27 commits read unmerged again.
+#
+# Driven against the REAL pr-verdict-lib.sh, copied beside a stub spec-merge-gate.py (exit 0)
+# so only the arm path runs, with a logging fake gh. Nothing calls GitHub.
+# CONTROL FIRST: an ordinary PR still arms --squash, so a --merge cannot come from an arm
+# that always says --merge.
+set -uo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+LIB="$ROOT/q-system/.q-system/scripts/pr-verdict-lib.sh"
+
+PASS=0
+fail() { echo "FAIL: $1" >&2; exit 1; }
+ok()   { PASS=$((PASS + 1)); echo "  ok: $1"; }
+
+[ -f "$LIB" ] || fail "pr-verdict-lib.sh does not exist at $LIB"
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+mkdir -p "$WORK/bin" "$WORK/lib" "$WORK/repo"
+cp "$LIB" "$WORK/lib/pr-verdict-lib.sh"
+cp "$(dirname "$LIB")/repo-slug-lib.sh" "$WORK/lib/"
+printf 'import sys\nsys.exit(0)\n' > "$WORK/lib/spec-merge-gate.py"
+
+# FAKE_MERGES: what the commits call prints after gh's --jq, one "<merge> <parent>" per line.
+# FAKE_STATUS_DIR/<sha>: the compare status of base...<sha>. FAKE_COMMITS_RC: the commits call's rc.
+cat > "$WORK/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >> "$FAKE_GHLOG"
+case "$*" in
+  "pr view "*"autoMergeRequest"*) echo false ;;
+  "pr view "*"baseRefName"*) echo main ;;
+  "api repos/{owner}/{repo}/pulls/"*"/commits"*)
+    [ "${FAKE_COMMITS_RC:-0}" = "0" ] || exit "$FAKE_COMMITS_RC"
+    cat "$FAKE_MERGES" ;;
+  "api repos/{owner}/{repo}/compare/main..."*)
+    sha="${2##*...}"; cat "$FAKE_STATUS_DIR/$sha" 2>/dev/null || exit 1 ;;
+  "pr merge "*) exit 0 ;;
+esac
+exit 0
+EOF
+chmod +x "$WORK/bin/gh"
+export FAKE_GHLOG="$WORK/gh.log" FAKE_MERGES="$WORK/merges" FAKE_STATUS_DIR="$WORK/status"
+mkdir -p "$FAKE_STATUS_DIR"
+
+arm() {  # arm -> "STATE|METHOD"; the pr merge call lands in FAKE_GHLOG
+  ( PATH="$WORK/bin:$PATH"; . "$WORK/lib/pr-verdict-lib.sh"
+    automerge_arm 9 "$WORK/repo" /dev/null
+    printf '%s|%s' "$AUTOMERGE_ARM_STATE" "${AUTOMERGE_ARM_METHOD:-}" )
+}
+merge_call() { grep '^pr merge' "$FAKE_GHLOG" | tail -1; }
+
+# 1. CONTROL: no merge commit on the PR -> --squash, exactly as before.
+: > "$FAKE_GHLOG"; : > "$FAKE_MERGES"
+GOT="$(arm)"
+[ "${GOT%%|*}" = "armed" ] || fail "an ordinary PR was not armed: $GOT"
+[ "$(merge_call)" = "pr merge --auto --squash 9" ] || fail "an ordinary PR armed '$(merge_call)', want --squash"
+ok "an ordinary PR arms --auto --squash"
+
+# 2. A merge of main into the branch (parent IS in main) -> still --squash. This is the
+# common case (a branch catching up), and a squash loses nothing there.
+: > "$FAKE_GHLOG"; echo "m1 p-in-main" > "$FAKE_MERGES"; echo behind > "$FAKE_STATUS_DIR/p-in-main"
+GOT="$(arm)"
+[ "$(merge_call)" = "pr merge --auto --squash 9" ] || fail "a merge-from-main PR armed '$(merge_call)', want --squash"
+ok "a merge commit whose parent is already in main still arms --squash"
+
+# 3. THE CASE: a merge commit whose parent is outside main -> --merge, so the parent survives.
+: > "$FAKE_GHLOG"; printf 'm1 p-in-main\nm2 p-outside\n' > "$FAKE_MERGES"
+echo diverged > "$FAKE_STATUS_DIR/p-outside"
+GOT="$(arm)"
+[ "$(merge_call)" = "pr merge --auto --merge 9" ] || fail "a PR carrying an outside merge parent armed '$(merge_call)', want --merge"
+[ "$GOT" = "armed|merge" ] || fail "state/method after a merge arm: '$GOT', want armed|merge"
+ok "a merge commit whose parent is outside main arms --merge"
+
+# 4. Could not tell (the commits call fails) -> today's --squash, not a stalled PR.
+: > "$FAKE_GHLOG"; export FAKE_COMMITS_RC=1
+GOT="$(arm)"
+unset FAKE_COMMITS_RC
+[ "$(merge_call)" = "pr merge --auto --squash 9" ] || fail "an unreadable commit list armed '$(merge_call)', want --squash"
+ok "an unreadable commit list falls back to --squash"
+
+echo "test-automerge-merge-parent: $PASS passed"
