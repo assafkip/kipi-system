@@ -147,12 +147,16 @@ def _instance(tmp_path):
     return inst
 
 
-def _send_hook_command():
+def _send_hook_command(matcher=None):
+    """The template's voice-send-check entry for one matcher (the sender one by default)."""
+    want = matcher or vsc.SENDER_MATCHER
     data = json.loads(TEMPLATE.read_text())
     cmds = [(g.get("matcher", ""), h) for g in data["hooks"].get("PreToolUse", [])
             for h in g["hooks"] if "voice-send-check" in h.get("command", "")]
-    assert len(cmds) == 1, cmds
-    return cmds[0]
+    assert sorted(m for m, _ in cmds) == sorted([vsc.SENDER_MATCHER, vsc.DRAFT_MATCHER, vsc.SLACK_MATCHER]), cmds
+    hit = [c for c in cmds if c[0] == want]
+    assert len(hit) == 1, cmds
+    return hit[0]
 
 
 def _fire(tmp_path, engine_root, tool_input, tool="mcp__claude_ai_Gmail__send_message", mode="block"):
@@ -236,10 +240,56 @@ def test_reads_are_never_touched_including_the_one_preflight_calls(tmp_path):
     root = _stub_engine(tmp_path / "e", _result(hard=["x"]))
     reads = ["mcp__claude_ai_Gmail__gmail_search_messages", "mcp__claude_ai_Gmail__search_threads",
              "mcp__claude_ai_Gmail__get_thread", "mcp__claude_ai_Gmail__list_forwarding_addresses",
-             "mcp__claude_ai_Gmail__create_draft", "mcp__claude_ai_Gmail__label_thread"]
+             "mcp__claude_ai_Gmail__list_drafts", "mcp__claude_ai_Gmail__get_draft",
+             "mcp__claude_ai_Gmail__delete_draft", "mcp__claude_ai_Gmail__label_thread"]
     for i, tool in enumerate(reads):
         assert _fire(tmp_path / str(i), root, {"q": "x"}, tool=tool).returncode == 0, tool
         assert not re.fullmatch(vsc.SENDER_MATCHER, tool), tool
+        assert not re.fullmatch(vsc.DRAFT_MATCHER, tool), tool
+        assert not re.fullmatch(vsc.SLACK_MATCHER, tool), tool
+
+
+# ---- ASK-323: a Gmail draft is the last seam before he sends it by hand ------------------
+
+DRAFTS = ("mcp__claude_ai_Gmail__create_draft", "mcp__claude_ai_Gmail__update_draft")
+
+
+def test_the_template_draft_entry_is_the_modules_draft_matcher():
+    matcher, hook = _send_hook_command(vsc.DRAFT_MATCHER)
+    _, sender_hook = _send_hook_command()
+    assert hook == sender_hook  # same command and timeout: one gate, two matchers
+    for tool in DRAFTS:
+        assert re.fullmatch(matcher, tool), tool
+        assert not re.fullmatch(vsc.SENDER_MATCHER, tool), tool
+
+
+def test_a_clean_draft_passes(tmp_path):
+    """CONTROL FIRST: the draft refusal below cannot come from a hook that refuses every draft."""
+    root = _stub_engine(tmp_path / "e", _result())
+    r = _fire(tmp_path, root, {"to": ["a@b.c"], "subject": "Hi", "body": "A short note."},
+              tool=DRAFTS[0])
+    assert r.returncode == 0, r.stderr
+
+
+def test_a_draft_naming_a_client_is_refused(tmp_path):
+    root = _stub_engine(tmp_path / "e", _result(hard=["third-party-name: 'Acme Corp'"]))
+    r = _fire(tmp_path, root, {"to": ["a@b.c"], "subject": "Hi",
+                               "body": "Acme Corp asked me to look at this."}, tool=DRAFTS[0])
+    assert r.returncode == 2 and "third-party-name" in r.stderr, (r.returncode, r.stderr)
+
+
+def test_an_update_draft_is_checked_on_its_new_text_not_refused_for_its_draft_id(tmp_path):
+    root = _stub_engine(tmp_path / "e", _result(hard=["third-party-name: 'Acme Corp'"]))
+    body = {"draftId": "r-1", "body": "Acme Corp asked me to look at this."}
+    assert vsc.text_that_leaves(DRAFTS[1], body) == body["body"]
+    r = _fire(tmp_path, root, body, tool=DRAFTS[1])
+    assert r.returncode == 2 and "third-party-name" in r.stderr, (r.returncode, r.stderr)
+
+
+def test_an_update_draft_with_no_new_words_passes(tmp_path):
+    root = _stub_engine(tmp_path / "e", _result(hard=["x"]))
+    r = _fire(tmp_path, root, {"draftId": "r-1", "to": ["a@b.c"]}, tool=DRAFTS[1])
+    assert r.returncode == 0, r.stderr
 
 
 def test_the_template_matcher_is_the_modules_matcher_and_reaches_the_senders():
@@ -317,3 +367,41 @@ def test_live_ai_shaped_send_refused_and_forced_authorship_outage_refused(tmp_pa
     verdict = json.loads(r2.stderr[r2.stderr.index("{"):])
     assert r2.returncode == 2 and verdict["parts"]["authorship"]["ran"] == 0, r2.stderr[-600:]
     assert any(o[1] == "authorship" for o in verdict["outages"]), verdict["outages"]
+
+
+SLACK = ("mcp__claude_ai_Slack__slack_send_message", "mcp__claude_ai_Slack__slack_send_message_draft",
+         "mcp__claude_ai_Slack__slack_schedule_message")
+
+
+def test_the_writer_entry_reaches_slack_sends_and_not_slack_reads_or_notion_or_linear():
+    matcher, hook = _send_hook_command(vsc.SLACK_MATCHER)
+    assert hook == _send_hook_command()[1]
+    for tool in SLACK:
+        assert re.fullmatch(matcher, tool), tool
+    for tool in ("mcp__claude_ai_Slack__slack_read_channel", "mcp__claude_ai_Slack__slack_search_public",
+                 "mcp__claude_ai_Notion__notion-create-pages", "mcp__linear__save_comment"):
+        assert not re.fullmatch(matcher, tool), tool
+
+
+def test_a_clean_slack_message_passes(tmp_path):
+    """CONTROL FIRST for the Slack refusal below."""
+    root = _stub_engine(tmp_path / "e", _result())
+    r = _fire(tmp_path, root, {"channel_id": "C1", "message": "A short note."}, tool=SLACK[0])
+    assert r.returncode == 0, r.stderr
+
+
+def test_a_slack_message_naming_a_client_is_refused(tmp_path):
+    root = _stub_engine(tmp_path / "e", _result(hard=["third-party-name: 'Acme Corp'"]))
+    msg = {"channel_id": "C1", "message": "Acme Corp asked me to look at this."}
+    assert vsc.text_that_leaves(SLACK[0], msg) == msg["message"]
+    r = _fire(tmp_path, root, msg, tool=SLACK[0])
+    assert r.returncode == 2 and "third-party-name" in r.stderr, (r.returncode, r.stderr)
+
+
+def test_a_slack_call_with_no_message_passes_it_carries_no_words(tmp_path):
+    """PR #1120 round 1: "schedule" also matches a list of scheduled messages, a read."""
+    root = _stub_engine(tmp_path / "e", _result(hard=["x"]))
+    tool = "mcp__claude_ai_Slack__slack_list_scheduled_messages"
+    assert re.fullmatch(vsc.SLACK_MATCHER, tool)
+    r = _fire(tmp_path, root, {"channel_id": "C1"}, tool=tool)
+    assert r.returncode == 0, r.stderr

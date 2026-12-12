@@ -946,6 +946,10 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
 
     now = dt.datetime.now().astimezone()
+    # The explicit live opt-in board_rows.collect requires before it writes the
+    # real Notion board (ASK-6957). Only this entry point sets it, so a test or a
+    # stray subprocess that imports board_rows cannot write the board.
+    os.environ["KIPI_BOARD_LIVE"] = "1"
 
     if args.inbox_only:
         # Founder-directed 2026-09-03: *"the email and groupme should be once an
