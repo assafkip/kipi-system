@@ -21,6 +21,9 @@ import pytest
 
 HOOK = pathlib.Path(__file__).resolve().parents[1] / "hooks" / "destructive-op-deny.sh"
 UPD = "kipi-" + "update.sh"
+# The production interpreter is the shebang's /bin/bash (3.2 on macOS), not a
+# newer bash on PATH. KIPI_TEST_BASH lets a run pin either one.
+BASH = os.environ.get("KIPI_TEST_BASH", "/bin/bash")
 
 
 def decide(command):
@@ -29,7 +32,7 @@ def decide(command):
     env = dict(os.environ, HOME=home)
     env.pop("ALLOW_DESTRUCTIVE", None)
     payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": "/tmp"}
-    proc = subprocess.run(["bash", str(HOOK)], input=json.dumps(payload),
+    proc = subprocess.run([BASH, str(HOOK)], input=json.dumps(payload),
                           capture_output=True, text=True, env=env, timeout=30)
     out = proc.stdout.strip()
     if proc.returncode == 2:
@@ -60,6 +63,18 @@ DENY = [
     "ionice -c3 rsync -a --delete src/ dst/",
     "sudo -H ./" + UPD,
     "timeout -k 5 600 rsync -a --delete src/ dst/",
+    # PR #1110 review r2: a preview must not exempt an apply in the same command
+    "if OUT=$(bash ./" + UPD + " --dry-run); then bash ./" + UPD + "; fi",
+    "OUT=$(bash ./" + UPD + " --dry-run) bash ./" + UPD,
+    # r2: shell keywords at command position
+    'for d in */; do rsync -a --delete "$d" dst/; done',
+    'while read -r i; do rsync -a --delete skel/ "$i"/; done < list',
+    "{ bash ./" + UPD + "; }",
+    "! bash ./" + UPD,
+    "if true; then bash ./" + UPD + "; fi",
+    "TS=$(date +%s) rsync -a --delete a/ b/",
+    "rsync -a --delete a/ b/ 2>/dev/null | head -n 5",
+    "OUT=$(bash ./" + UPD + " --dry-run) && bash ./" + UPD,
 ]
 
 ALLOW = [
@@ -81,6 +96,9 @@ ALLOW = [
     "OUT=$(bash ./" + UPD + " --dry)",
     "OUT=$(sudo rsync -a --delete a/ b/ --dry-run)",
     "OUT=$(rsync -ain --delete a/ b/)",
+    "rsync -ain --delete a/ b/ | python3 guard.py",
+    "X=$(command -v rsync)",
+    "if grep -q x " + UPD + "; then echo hit; fi",
 ]
 
 

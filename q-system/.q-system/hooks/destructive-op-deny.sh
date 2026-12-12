@@ -224,13 +224,14 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
   # name anywhere in the line and blocked `sed -n '1,20p' kipi-update.sh`, but
   # reading a file is not running it. A gate that blocks reads is a gate someone
   # switches off.
+  # ASK-6956: rsync takes `--del` (delete-during) and any unambiguous prefix
+  # of --delete, so a literal `--delete` missed `rsync -a --del`. The rsync
+  # entry's trailing class keeps `--delay-updates` allowed; `-` after the
+  # prefix keeps --delete-after. (Kept out of the array: a test parses it.)
   declare -a FLEET_DENY=(
     'kipi[[:space:]]+update'
     '(^|[;&|][[:space:]]*)(bash|sh|zsh|source)[[:space:]]+[^[:space:]]*kipi-update\.sh'
     '(^|[;&|][[:space:]]*)[./~][^[:space:]]*kipi-update\.sh'
-    # ASK-6956: rsync takes `--del` (delete-during) and any unambiguous prefix
-    # of --delete, so a literal `--delete` missed `rsync -a --del`. The trailing
-    # class keeps `--delay-updates` allowed; `-` after it keeps --delete-after.
     '(^|[;&|][[:space:]]*)rsync[[:space:]]+[^|;]*--del(e|et|ete)?([^[:alnum:]]|$)'
   )
   # THE COARSE PUSH PATTERN IS GONE TOO, FOR THE SAME REASON (round six).
@@ -1005,9 +1006,12 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
   # command substitution sat in front, so no anchor matched. Un-anchoring is not
   # the fix (it blocked a plain READ of the file, see FLEET_DENY's note). So each
   # stage also yields CANDIDATES the way the shell reads it:
-  #   - every `$(`, `(` or backtick starts a segment, and `)` is a space, so
-  #     `--dry-run)` is still the --dry-run token;
-  #   - leading NAME=value assignments are skipped;
+  #   - every `$(`, `(`, `)` or backtick starts a segment, so `--dry-run)` is
+  #     still the --dry-run token and a substitution's preview never shares a
+  #     candidate with the apply after it (r2: `)` as a space merged them);
+  #   - leading NAME=value assignments and shell keywords (if then do else
+  #     elif while until ! {) are skipped: `do rsync --delete` in a loop is at
+  #     command position (PR #1110 review r2, major);
   #   - after a wrapper that runs its argument (sudo, env, timeout...), EVERY
   #     following position is a candidate until an ordinary word that is not an
   #     option value. No per-wrapper arity table: round 1 assumed every option
@@ -1036,6 +1040,8 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
       if [[ $tok =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
         case "$tok" in ALLOW_DESTRUCTIVE=*) _FLEET_INLINE_BYPASS=1 ;; esac
         optarg=0
+      elif [[ $wrapped = 0 && " if then do else elif while until ! { " == *" $tok "* ]]; then
+        optarg=0
       elif [[ "$_FLEET_WRAPPERS" == *" ${tok##*/} "* ]]; then
         wrapped=1; optarg=0
       elif [[ $wrapped = 1 && $tok == -* ]]; then
@@ -1060,29 +1066,25 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
     esac
     s="${s//\$(/(}"
     s="${s//\`/(}"
-    s="${s//)/ }"
+    s="${s//)/(}"
     local -a segs
     IFS='(' read -ra segs <<< "$s"
     for seg in "${segs[@]}"; do
       fleet_peel "$seg"
     done
   }
-  # A candidate that is itself a preview never denies; it only counts as a
-  # preview (round 1 denied `OUT=$(bash ./kipi-update.sh --dry-run)`, PR #1110
-  # review major: the deny message's own advice, refused).
-  _FLEET_CAND_PREVIEW=0
+  # A candidate that is itself a preview never denies (round 1 denied
+  # `OUT=$(bash ./kipi-update.sh --dry-run)`, the deny message's own advice).
+  # It exempts ONLY itself: it never sets the command-wide _fleet_preview, which
+  # let `if OUT=$(<preview>); then <apply>; fi` log an apply as a preview
+  # (PR #1110 review r2, major). A preview needs no flag to pass: nothing denies it.
   fleet_cands_match() {  # true when a NON-preview candidate matches FLEET_DENY
     local c p
-    _FLEET_CAND_PREVIEW=0
     for c in ${_FLEET_CANDS[@]+"${_FLEET_CANDS[@]}"}; do
+      fleet_stage_is_preview "$c" && continue
       for p in "${FLEET_DENY[@]}"; do
         if [[ ";$c" =~ $p ]]; then
-          if fleet_stage_is_preview "$c"; then
-            _FLEET_CAND_PREVIEW=1
-          else
-            _FLEET_HIT="$p"; return 0
-          fi
-          break
+          _FLEET_HIT="$p"; return 0
         fi
       done
     done
@@ -1109,7 +1111,6 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
     if fleet_cands_match; then
       emit_deny "fleet-wide delete behind a prefix (assignment, sudo, env, timeout or a command substitution): this rsyncs the skeleton into EVERY registered instance with a delete flag (2026-08-07: voicekit deleted from 19 instances). Preview it first with --dry-run IN ITS OWN TOOL CALL (ASK-6956). Pattern: $_FLEET_HIT"
     fi
-    [ "$_FLEET_CAND_PREVIEW" = 1 ] && _fleet_preview=1
     if fleet_stage_is_preview "$_stage"; then
       for pat in "${FLEET_DENY[@]}"; do
         if echo ";$_stage" | grep -Eq "$pat"; then _fleet_preview=1; break; fi
