@@ -53,6 +53,7 @@ DENY = [
     f'"{RM}" $F /tmp/x',
     "\\" + RM + " $F /tmp/x",
     'git push "$FLAGS" origin main',
+    f"F=rf; {RM} -$F /tmp/x",
 ]
 
 ALLOW = [
@@ -85,6 +86,17 @@ GIT_DENY = [
     PUSH + " --dry-run $F origin main",
     "git $S --hard",
     'git "$S" --hard',
+    # PR #1116 review r1, minor: a literal dash before the expansion is the
+    # same runtime flag one character later; so is a subcommand built in parts.
+    "V=hard; git reset --$V",
+    "V=fdx; git clean -$V",
+    'git clean "-$V"',
+    "V=D; git branch -$V topic",
+    "git update-ref -$V refs/heads/topic",
+    PUSH + " --$V origin main",
+    PUSH + " origin x$B",
+    "S=set; git re$S --hard",
+    "S=lean; git c$S -fdx",
 ]
 
 # Negative controls: the safe spellings stay allowed.
@@ -102,6 +114,10 @@ GIT_ALLOW = [
     "git -C $DIR status",
     "git log --oneline $REF",
     "git diff $BASE",
+    # A literal non-dash first character can never become an option.
+    "git reset HEAD~$N",
+    "git branch -d topic-$N",
+    "git clean -n -- build-$N",
 ]
 
 

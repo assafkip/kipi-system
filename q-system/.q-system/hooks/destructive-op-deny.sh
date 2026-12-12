@@ -365,12 +365,17 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
   # review showed `rm "$F"`, `"rm" $F` and `\rm $F` all deleting (PR #1113 r1,
   # major). Only `--` ends the options, so `rm -- "$FILE"` is the safe spelling
   # and the deny message names it. Every pass runs this, quote-stripped too.
+  # A token that only STARTS with a literal dash still carries a runtime flag:
+  # `V=fdx; git c$S -$V` and `git reset --$V` ran unseen, because the test
+  # matched only a leading expansion (PR #1116 review r1, minor). A dash-led
+  # token holding an expansion is refused too. `/tmp/x_$ID` stays allowed: a
+  # literal non-dash first character can never become an option.
   _argv_has_unexpanded() {  # _argv_has_unexpanded <token>...
     local tok
     for tok in "$@"; do
       case "$tok" in
         --) return 1 ;;
-        \$*|\`*|\"\$*|\"\`*) return 0 ;;
+        \$*|\`*|\"\$*|\"\`*|-*\$*|-*\`*|\"-*\$*|\"-*\`*) return 0 ;;
       esac
     done
     return 1
@@ -379,11 +384,13 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
   # The same test with no `--` stop, for git push only. After `--` a push
   # operand is still a refspec, and a refspec held in a variable can be +main
   # or :topic, a force push or a delete (PR #1113 review r3, minor).
+  # Anywhere in the token, not only at its start: `--$V` is a force and
+  # `x$V` unquoted can split into a second word `+main` (PR #1116 review r1).
   _argv_has_expansion() {  # _argv_has_expansion <token>...
     local tok
     for tok in "$@"; do
       case "$tok" in
-        \$*|\`*|\"\$*|\"\`*) return 0 ;;
+        *\$*|*\`*) return 0 ;;
       esac
     done
     return 1
@@ -641,8 +648,9 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
         # unseen. Each destructive arm now refuses an expansion before `--`,
         # and a subcommand that is itself an expansion (`git $S --hard`) is
         # refused, because no arm can be chosen for it.
+        # Anywhere in the word: `git re$S --hard` is `reset` (PR #1116 r1).
         case "$sub" in
-          \$*|\`*|\"\$*|\"\`*)
+          *\$*|*\`*)
             _ARGV_REASON="git subcommand is a \$ or backtick expansion, so this guard cannot tell which git command runs; write the subcommand literally (ASK-6962)"; return 0 ;;
         esac
         case "$sub" in
@@ -747,7 +755,7 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
             _ARGV_REASON="git $sub rewrites every commit in the repository"; return 0 ;;
           update-ref)
             if _argv_has_unexpanded "${ga[@]}"; then
-              _ARGV_REASON="git update-ref has a \$ or backtick operand before --, which can expand to -d even when quoted; write it literally (ASK-6962)"; return 0
+              _ARGV_REASON="git update-ref has a \$ or backtick operand before --, which can expand to -d even when quoted; write it literally, or put the ref and value after -- (ASK-6962)"; return 0
             fi
             _argv_has_short d "${ga[@]}" && { _ARGV_REASON="git update-ref -d deletes a ref"; return 0; } ;;
         esac
