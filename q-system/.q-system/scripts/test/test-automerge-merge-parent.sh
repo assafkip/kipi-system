@@ -30,7 +30,7 @@ cat > "$WORK/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >> "$FAKE_GHLOG"
 case "$*" in
-  "pr view "*"mergeMethod"*) tr a-z A-Z < "$FAKE_ARMED" ;;
+  "pr view "*"mergeMethod"*) [ "${FAKE_MM_RC:-0}" = "0" ] || exit "$FAKE_MM_RC"; tr a-z A-Z < "$FAKE_ARMED" ;;
   "pr view "*"autoMergeRequest"*) [ -s "$FAKE_ARMED" ] && echo true || echo false ;;
   "pr view "*"baseRefName"*) echo main ;;
   "api repos/{owner}/{repo}/pulls/"*"/commits"*)
@@ -100,5 +100,14 @@ GOT="$(arm)"
 [ "${GOT%%|*}" = "armed" ] || fail "an armed ordinary PR read as '$GOT'"
 grep -q '^pr merge' "$FAKE_GHLOG" && fail "an armed ordinary PR got a merge write: $(cat "$FAKE_GHLOG")"
 ok "an armed ordinary PR is left alone"
+
+# 7. PR #1123 round 2: the merge method cannot be read -> could not tell, the arm stays.
+: > "$FAKE_GHLOG"; printf merge > "$FAKE_ARMED"; printf 'm2 p-outside\n' > "$FAKE_MERGES"
+export FAKE_MM_RC=1
+GOT="$(arm)"
+unset FAKE_MM_RC
+grep -q '^pr merge' "$FAKE_GHLOG" && fail "an unreadable merge method took the arm off or re-armed: $(cat "$FAKE_GHLOG")"
+[ "${GOT%%|*}" = "armed" ] || fail "an unreadable merge method read as '$GOT', want armed (left alone)"
+ok "an unreadable merge method leaves the existing arm alone"
 
 echo "test-automerge-merge-parent: $PASS passed"

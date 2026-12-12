@@ -593,13 +593,20 @@ automerge_arm() {
   # after it was set (PR #1123 round 1): that arm is taken off and set again as --merge.
   # gh's autoMergeRequest carries the method, so a --merge arm is left alone.
   if [ "$probe" = "true" ]; then
-    if [ "$method" = "--merge" ] && [ "$( cd "$dir" && gh pr view "$pr" --json autoMergeRequest \
-         -q '.autoMergeRequest.mergeMethod // ""' 2>>"$errlog" )" != "MERGE" ]; then
+    local mm=""
+    [ "$method" = "--merge" ] && { mm="$( cd "$dir" && gh pr view "$pr" --json autoMergeRequest \
+         -q '.autoMergeRequest.mergeMethod // ""' 2>>"$errlog" )" || mm=""; }
+    # Only a READ method other than MERGE is taken off. An unreadable one is "could not
+    # tell" and the arm stays (PR #1123 round 2; the PR #816 lesson: a failed read must not
+    # take a correct arm off).
+    if [ "$method" = "--merge" ] && [ -n "$mm" ] && [ "$mm" != "MERGE" ]; then
       automerge_disarm "$pr" "$dir" "$errlog"
-      [ "$AUTOMERGE_DISARM_STATE" = "disarmed" ] || {
-        AUTOMERGE_ARM_STATE="armed"; AUTOMERGE_ARM_METHOD="squash"
-        AUTOMERGE_ARM_ERR="armed as squash over a merge parent outside the base, and the disarm did not take (${AUTOMERGE_DISARM_ERR:-gh printed no reason})"
-        return 0; }
+      if [ "$AUTOMERGE_DISARM_STATE" != "disarmed" ]; then
+        # Not "armed": that state reads as fine and no caller prints the error beside it.
+        AUTOMERGE_ARM_STATE="unknown"; AUTOMERGE_ARM_METHOD="squash"
+        AUTOMERGE_ARM_ERR="armed as $mm over a merge parent outside the base, and the disarm did not take (${AUTOMERGE_DISARM_ERR:-gh printed no reason})"
+        return 0
+      fi
     else
       AUTOMERGE_ARM_STATE="armed"; return 0
     fi
