@@ -153,7 +153,7 @@ def _send_hook_command(matcher=None):
     data = json.loads(TEMPLATE.read_text())
     cmds = [(g.get("matcher", ""), h) for g in data["hooks"].get("PreToolUse", [])
             for h in g["hooks"] if "voice-send-check" in h.get("command", "")]
-    assert sorted(m for m, _ in cmds) == sorted([vsc.SENDER_MATCHER, vsc.DRAFT_MATCHER]), cmds
+    assert sorted(m for m, _ in cmds) == sorted([vsc.SENDER_MATCHER, vsc.DRAFT_MATCHER, vsc.SLACK_MATCHER]), cmds
     hit = [c for c in cmds if c[0] == want]
     assert len(hit) == 1, cmds
     return hit[0]
@@ -246,6 +246,7 @@ def test_reads_are_never_touched_including_the_one_preflight_calls(tmp_path):
         assert _fire(tmp_path / str(i), root, {"q": "x"}, tool=tool).returncode == 0, tool
         assert not re.fullmatch(vsc.SENDER_MATCHER, tool), tool
         assert not re.fullmatch(vsc.DRAFT_MATCHER, tool), tool
+        assert not re.fullmatch(vsc.SLACK_MATCHER, tool), tool
 
 
 # ---- ASK-323: a Gmail draft is the last seam before he sends it by hand ------------------
@@ -366,3 +367,32 @@ def test_live_ai_shaped_send_refused_and_forced_authorship_outage_refused(tmp_pa
     verdict = json.loads(r2.stderr[r2.stderr.index("{"):])
     assert r2.returncode == 2 and verdict["parts"]["authorship"]["ran"] == 0, r2.stderr[-600:]
     assert any(o[1] == "authorship" for o in verdict["outages"]), verdict["outages"]
+
+
+SLACK = ("mcp__claude_ai_Slack__slack_send_message", "mcp__claude_ai_Slack__slack_send_message_draft",
+         "mcp__claude_ai_Slack__slack_schedule_message")
+
+
+def test_the_writer_entry_reaches_slack_sends_and_not_slack_reads_or_notion_or_linear():
+    matcher, hook = _send_hook_command(vsc.SLACK_MATCHER)
+    assert hook == _send_hook_command()[1]
+    for tool in SLACK:
+        assert re.fullmatch(matcher, tool), tool
+    for tool in ("mcp__claude_ai_Slack__slack_read_channel", "mcp__claude_ai_Slack__slack_search_public",
+                 "mcp__claude_ai_Notion__notion-create-pages", "mcp__linear__save_comment"):
+        assert not re.fullmatch(matcher, tool), tool
+
+
+def test_a_clean_slack_message_passes(tmp_path):
+    """CONTROL FIRST for the Slack refusal below."""
+    root = _stub_engine(tmp_path / "e", _result())
+    r = _fire(tmp_path, root, {"channel_id": "C1", "message": "A short note."}, tool=SLACK[0])
+    assert r.returncode == 0, r.stderr
+
+
+def test_a_slack_message_naming_a_client_is_refused(tmp_path):
+    root = _stub_engine(tmp_path / "e", _result(hard=["third-party-name: 'Acme Corp'"]))
+    msg = {"channel_id": "C1", "message": "Acme Corp asked me to look at this."}
+    assert vsc.text_that_leaves(SLACK[0], msg) == msg["message"]
+    r = _fire(tmp_path, root, msg, tool=SLACK[0])
+    assert r.returncode == 2 and "third-party-name" in r.stderr, (r.returncode, r.stderr)
