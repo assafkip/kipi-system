@@ -1104,6 +1104,13 @@ def collect(now, sources: dict, opener=None, token_file=None, db_file=None,
         # had before this module. An optional section can write, so the flag has to
         # reach the sections.
         return [], "dry-run: board not written"
+    # ASK-6957: PYTEST_CURRENT_TEST is absent in a subprocess a test starts with a
+    # scrubbed env, and in every bash suite. Those reached the real token file and
+    # DEFAULT_DB and wrote his live board. So the live write is now opt-in: the one
+    # production caller, morning-brief.py main(), sets KIPI_BOARD_LIVE=1. A test
+    # passes an `opener` stub and never needs it.
+    if opener is None and os.environ.get("KIPI_BOARD_LIVE") != "1":
+        return [], "refused: no explicit live flag (KIPI_BOARD_LIVE=1, set by morning-brief.py); the live board is written only by the brief"
 
     buckets = consulting_board.buckets(now, sources)
     if buckets.get("error"):
