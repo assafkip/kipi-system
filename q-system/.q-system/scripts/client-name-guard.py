@@ -194,13 +194,20 @@ def load_tokens():
 
 def hits(text, tokens):
     low = text.lower()
+    # A SECOND COPY WITH SEPARATORS AS SPACES, matched beside the raw text. Scar
+    # (PR #1114 review): a two-word root reaches this repo as a slug, folder name
+    # or launchd label (`a-b/`, `a_b.json`, `com.a-b.agent`), and a literal match
+    # on "a b" missed all three. Raw text is still searched, so a token listed
+    # with its separator keeps matching as before; this can only add hits.
+    flat = re.sub(r"[_\-./]+", " ", low)
     found = []
     for t in tokens:
         # word-ish boundary so a token never fires inside a longer ordinary word.
         # The founder's own vocabulary getting blocked is how a gate gets turned
         # off (scar: word-lists-catch-the-founder, 12 of 58 real posts on the
         # first naive version of a list like this).
-        if re.search(rf"(?<![a-z0-9]){re.escape(t)}(?![a-z0-9])", low):
+        pat = rf"(?<![a-z0-9]){re.escape(t)}(?![a-z0-9])"
+        if re.search(pat, low) or re.search(pat, flat):
             found.append(t)
     return sorted(set(found))
 

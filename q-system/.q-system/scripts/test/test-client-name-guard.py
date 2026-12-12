@@ -247,6 +247,17 @@ def main(guard):
         rc, out = commit(repo, home, f"follow up for {ROOT}", {"a.md": "x\n"})
         record("REGRESSION: a root missing from client-tokens BLOCKS in the message",
                rc != 0 and head_count(repo) == 0, f"rc={rc}")
+    # PR #1114 review round 1: a two-word root reaches a public repo as a slug,
+    # a folder name or a launchd label far more often than as prose.
+    slug = ROOT.lower().replace(" ", "-")
+    for label, text in (("hyphen", f"see {slug}/instance.json\n"),
+                        ("underscore", f"fixture {slug.replace('-', '_')}_alert.json\n"),
+                        ("dotted label", f"com.{slug}.agent\n")):
+        with tempfile.TemporaryDirectory() as tmp:
+            home, repo = armed_with_roots(tmp, f"{ROOT.lower()}\n")
+            rc, out = commit(repo, home, "ordinary", {"a.md": text})
+            record(f"REGRESSION: a two-word root in its {label} spelling BLOCKS",
+                   rc != 0 and head_count(repo) == 0, f"rc={rc}")
     with tempfile.TemporaryDirectory() as tmp:
         home, repo = armed_with_roots(tmp, f"{ROOT.lower()}\n", tokens=False)
         rc, out = commit(repo, home, "ordinary", {"a.md": f"{ROOT} notes\n"})
