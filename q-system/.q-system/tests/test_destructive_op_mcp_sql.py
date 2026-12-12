@@ -51,6 +51,9 @@ DENY = [
     # minor 3: alias and ONLY
     "UPDATE users AS u SET email = null",
     "UPDATE ONLY users SET email = null",
+    # PR #1111 review r2 minors
+    "/* note\n-- x */ DROP TABLE users",
+    "WITH x AS (SELECT 1) UPDATE users SET email = null",
 ]
 
 ALLOW = [

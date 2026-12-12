@@ -1199,15 +1199,16 @@ if [ "${TOOL_NAME:0:5}" = "mcp__" ]; then
       case "$MCP_OP_LOWER" in
         execute_sql|apply_migration|run_sql)
           _sql="$(printf '%s' "$TOOL_INPUT" | jq -r '.query // .sql // empty' 2>/dev/null)"
-          # Per LINE first: a `--` comment ends at its newline. Folding newlines
-          # before stripping let a one-line `-- header` swallow every statement
-          # after it (PR #1111 review r1, major). Block comments go after the fold.
-          _sql="$(printf '%s\n' "$_sql" | sed -e "s/'[^']*'//g" -e 's/--.*$//' | tr '\n' ' ' | sed -e 's:/\*[^*]*\*/: :g')"
+          # Order matters, and each order was a bypass once (PR #1111 review):
+          # literals, then BLOCK comments across lines (a `--` inside one must
+          # not eat the code after `*/`, r2), then `--` per LINE (folding first
+          # let a one-line header swallow every statement after it, r1), then fold.
+          _sql="$(printf '%s\n' "$_sql" | sed -e "s/'[^']*'//g" | perl -0pe 's{/\*.*?\*/}{ }gs' | sed -e 's/--.*$//' | tr '\n' ' ')"
           while IFS= read -r _stmt; do
             if printf '%s' "$_stmt" | grep -Eiq '(^|[^a-z0-9_])(drop|truncate)([^a-z0-9_]|$)'; then
               emit_deny "MCP tool $TOOL_NAME sends a DROP or TRUNCATE statement"
             fi
-            if printf '%s' "$_stmt" | grep -Eiq '(^|[^a-z0-9_])delete[[:space:]]+from([^a-z0-9_]|$)|^[[:space:]]*update[[:space:]].*[[:space:]]set([^a-z0-9_]|$)' \
+            if printf '%s' "$_stmt" | grep -Eiq '(^|[^a-z0-9_])delete[[:space:]]+from([^a-z0-9_]|$)|(^[[:space:]]*|\)[[:space:]]*)update[[:space:]].*[[:space:]]set([^a-z0-9_]|$)' \
               && ! printf '%s' "$_stmt" | grep -Eiq '(^|[^a-z0-9_])where([^a-z0-9_]|$)'; then
               emit_deny "MCP tool $TOOL_NAME sends a DELETE or UPDATE with no WHERE clause, which touches every row"
             fi
