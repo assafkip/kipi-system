@@ -354,20 +354,19 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
 
   # ASK-6962: A FLAG BUILT AT RUNTIME. This scan tokenises on whitespace and
   # expands nothing, so `F=-rf; rm $F DIR` and `git push $(echo --force) ...`
-  # carried a flag it never saw. It cannot know the value, so an UNQUOTED
-  # expansion in option position is refused: before `--`, a token starting with
-  # `$` or a backtick. A quoted "$FILE" is a single operand by intent and stays
-  # allowed; `rm -- $FILE` is safe because `--` ends the options. The
-  # quote-stripped rescan below turns "$FILE" into $FILE, so it switches this
-  # off (_ARGV_VARCHECK=0) to keep that intent.
-  _ARGV_VARCHECK=1
+  # carried a flag it never saw. It cannot know the value, so an expansion in
+  # option position is refused: before `--`, a token starting with `$` or a
+  # backtick. QUOTING DOES NOT HELP: `rm "$F" x` with F=-rf passes `-rf` as one
+  # word and rm reads it as an option. Round 1 exempted quoted forms and the
+  # review showed `rm "$F"`, `"rm" $F` and `\rm $F` all deleting (PR #1113 r1,
+  # major). Only `--` ends the options, so `rm -- "$FILE"` is the safe spelling
+  # and the deny message names it. Every pass runs this, quote-stripped too.
   _argv_has_unexpanded() {  # _argv_has_unexpanded <token>...
-    [ "$_ARGV_VARCHECK" = 1 ] || return 1
     local tok
     for tok in "$@"; do
       case "$tok" in
         --) return 1 ;;
-        \$*|\`*) return 0 ;;
+        \$*|\`*|\"\$*|\"\`*) return 0 ;;
       esac
     done
     return 1
@@ -557,7 +556,7 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
           return 0
         fi
         if _argv_has_unexpanded "${rest[@]}"; then
-          _ARGV_REASON="rm has an unquoted \$ or backtick operand before --, which can expand to -rf; quote it or put -- first (ASK-6962)"
+          _ARGV_REASON="rm has a \$ or backtick operand before --, which can expand to -rf even when quoted; put -- before it: rm -- <operand> (ASK-6962)"
           return 0
         fi
         ;;
@@ -623,7 +622,7 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
               return 1
             fi
             if _argv_has_unexpanded "${ga[@]}"; then
-              _ARGV_REASON="git push has an unquoted \$ or backtick operand, which can expand to --force or +branch; write it literally (ASK-6962)"; return 0
+              _ARGV_REASON="git push has a \$ or backtick operand, which can expand to --force or +branch even when quoted; write it literally (ASK-6962)"; return 0
             fi
             if _argv_has_long force "${ga[@]}" || _argv_has_long force-with-lease "${ga[@]}" \
                || _argv_has_short f "${ga[@]}"; then
@@ -794,10 +793,6 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
   # It does mean `echo "rm -rf x"` reaches the rm rule. That string is already
   # denied by the substring list above, deliberately, since 2026-08-07: this hook
   # does not try to tell prose from invocation, and nothing here changes that.
-  #
-  # ASK-6962: quotes are gone here, so "$FILE" reads as $FILE. The raw scans
-  # above already judged every unquoted expansion; this loop runs after them.
-  _ARGV_VARCHECK=0
   while IFS= read -r _stage; do
     [ -n "$_stage" ] || continue
     # ONE FORK, NOT A QUADRATIC (PR #279 round five -- THE fix).

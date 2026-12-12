@@ -2,12 +2,14 @@
 
 THE DEFECT, measured on main 40945d01: the argv scan tokenises on whitespace and
 expands nothing, so `F=-rf; rm $F DIR` and `git push $(echo --force) origin main`
-were allowed. The rule now: before `--`, an unquoted operand starting with `$`
-or a backtick denies rm and git push, because its value can be a flag.
+were allowed. The rule now: before `--`, an operand starting with `$` or a
+backtick denies rm and git push, quoted or not, because its value can be a flag.
+`rm "$F"` with F=-rf passes -rf as one word and rm reads it as an option
+(PR #1113 review r1, major). Only `--` ends the options.
 
 Drives the repo hook under a fake HOME; nothing is executed. The allow cases are
-the negative controls: a quoted "$FILE", `--` before the variable, and a plain
-literal push.
+the negative controls: `--` before the variable, a path that only contains a
+variable, and a plain literal push.
 """
 import json
 import os
@@ -20,6 +22,8 @@ import pytest
 HOOK = pathlib.Path(__file__).resolve().parents[1] / "hooks" / "destructive-op-deny.sh"
 RM = "r" + "m"
 RF = "-" + "rf"
+# The production interpreter is the shebang's /bin/bash (3.2 on macOS).
+BASH = os.environ.get("KIPI_TEST_BASH", "/bin/bash")
 
 
 def decide(command):
@@ -28,7 +32,7 @@ def decide(command):
     env = dict(os.environ, HOME=home)
     env.pop("ALLOW_DESTRUCTIVE", None)
     payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": "/tmp"}
-    proc = subprocess.run(["bash", str(HOOK)], input=json.dumps(payload),
+    proc = subprocess.run([BASH, str(HOOK)], input=json.dumps(payload),
                           capture_output=True, text=True, env=env, timeout=30)
     out = proc.stdout.strip()
     if not out:
@@ -42,12 +46,16 @@ DENY = [
     f"{RM} $(echo {RF}) /tmp/x",
     "git push $(echo --" + "force) origin main",
     "git push $FLAGS origin main",
-    # the rescan switch must not leak into a later stage
     f'{RM} "$A"; {RM} $F /tmp/x',
+    # PR #1113 review r1, major: quoting the operand or the program is no defence
+    f'{RM} "$F" /tmp/x',
+    f'{RM} "$FILE"',
+    f'"{RM}" $F /tmp/x',
+    "\\" + RM + " $F /tmp/x",
+    'git push "$FLAGS" origin main',
 ]
 
 ALLOW = [
-    f'{RM} "$FILE"',
     f'{RM} -- "$FILE"',
     f"{RM} -- $FILE",
     f"{RM} /tmp/$NAME.txt",
@@ -62,5 +70,5 @@ def test_runtime_built_flag_is_denied(command):
 
 
 @pytest.mark.parametrize("command", ALLOW)
-def test_quoted_or_terminated_operand_still_passes(command):
+def test_terminated_or_literal_operand_still_passes(command):
     assert decide(command) == "allow", command
