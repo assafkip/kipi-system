@@ -1004,18 +1004,23 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
   # updates ran as `OUT=$(X=1 bash .../kipi-update.sh ...)`: an assignment and a
   # command substitution sat in front, so no anchor matched. Un-anchoring is not
   # the fix (it blocked a plain READ of the file, see FLEET_DENY's note). So each
-  # stage is also offered with its prefix peeled off, the way the shell reads it:
-  # NAME=value assignments, then wrappers that run their argument (sudo, env,
-  # timeout...) with their options, option values and numbers. Peeling stops at
-  # the first word that is none of those, so `sudo cat ./kipi-update.sh` stays a
-  # read. Every `$(`, `(` or backtick also starts a candidate, because what
-  # follows it is at command position again. Bash builtins only: this runs per
-  # stage inside the 3s budget, and only when the stage names a fleet program.
+  # stage also yields CANDIDATES the way the shell reads it:
+  #   - every `$(`, `(` or backtick starts a segment, and `)` is a space, so
+  #     `--dry-run)` is still the --dry-run token;
+  #   - leading NAME=value assignments are skipped;
+  #   - after a wrapper that runs its argument (sudo, env, timeout...), EVERY
+  #     following position is a candidate until an ordinary word that is not an
+  #     option value. No per-wrapper arity table: round 1 assumed every option
+  #     takes a value, so `sudo -E rsync --delete` ate the program and passed
+  #     (PR #1110 review, major). Offering each position needs no arity at all.
+  # `sudo cat ./kipi-update.sh` stays a read: `cat` is an ordinary word with no
+  # option before it, so scanning stops there. Bash builtins only, and only for
+  # a stage that names a fleet program, inside the 3s budget.
   _FLEET_WRAPPERS=' sudo doas env nice nohup timeout time command exec xargs caffeinate stdbuf ionice export '
   _FLEET_INLINE_BYPASS=0
-  _FLEET_PEELED=""
   _FLEET_HIT=""
-  fleet_peel() {  # fleet_peel <text>: sets _FLEET_PEELED and _FLEET_INLINE_BYPASS
+  _FLEET_CANDS=()
+  fleet_peel() {  # fleet_peel <text>: appends to _FLEET_CANDS, sets _FLEET_INLINE_BYPASS
     local -a w
     read -ra w <<< "$1"
     # One name per `local`: install-claude-hooks.py reads only the first name of
@@ -1027,13 +1032,14 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
     local tok
     while [ "$i" -lt "$_fp_n" ]; do
       tok=${w[$i]}
+      [ "$wrapped" = 1 ] && _FLEET_CANDS+=("${w[*]:$i}")
       if [[ $tok =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
         case "$tok" in ALLOW_DESTRUCTIVE=*) _FLEET_INLINE_BYPASS=1 ;; esac
         optarg=0
-      elif [[ $wrapped = 1 && $tok == -* ]]; then
-        optarg=1
       elif [[ "$_FLEET_WRAPPERS" == *" ${tok##*/} "* ]]; then
         wrapped=1; optarg=0
+      elif [[ $wrapped = 1 && $tok == -* ]]; then
+        optarg=1
       elif [[ $wrapped = 1 && ( $optarg = 1 || $tok =~ ^[0-9.]+[smhd]?$ ) ]]; then
         optarg=0
       else
@@ -1041,9 +1047,10 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
       fi
       i=$((i + 1))
     done
-    _FLEET_PEELED="${w[*]:$i}"
+    if [ "$wrapped" = 0 ] && [ "$i" -lt "$_fp_n" ]; then
+      _FLEET_CANDS+=("${w[*]:$i}")
+    fi
   }
-  _FLEET_CANDS=()
   fleet_candidates() {  # fleet_candidates <stage>: fills _FLEET_CANDS
     _FLEET_CANDS=()
     local s="$1" seg
@@ -1053,18 +1060,30 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
     esac
     s="${s//\$(/(}"
     s="${s//\`/(}"
+    s="${s//)/ }"
     local -a segs
     IFS='(' read -ra segs <<< "$s"
     for seg in "${segs[@]}"; do
       fleet_peel "$seg"
-      [ -n "$_FLEET_PEELED" ] && _FLEET_CANDS+=("$_FLEET_PEELED")
     done
   }
-  fleet_cands_match() {  # true when a peeled candidate matches any FLEET_DENY pattern
+  # A candidate that is itself a preview never denies; it only counts as a
+  # preview (round 1 denied `OUT=$(bash ./kipi-update.sh --dry-run)`, PR #1110
+  # review major: the deny message's own advice, refused).
+  _FLEET_CAND_PREVIEW=0
+  fleet_cands_match() {  # true when a NON-preview candidate matches FLEET_DENY
     local c p
+    _FLEET_CAND_PREVIEW=0
     for c in ${_FLEET_CANDS[@]+"${_FLEET_CANDS[@]}"}; do
       for p in "${FLEET_DENY[@]}"; do
-        [[ ";$c" =~ $p ]] && { _FLEET_HIT="$p"; return 0; }
+        if [[ ";$c" =~ $p ]]; then
+          if fleet_stage_is_preview "$c"; then
+            _FLEET_CAND_PREVIEW=1
+          else
+            _FLEET_HIT="$p"; return 0
+          fi
+          break
+        fi
       done
     done
     return 1
@@ -1084,11 +1103,17 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
     # ";" is prepended so each pattern's own `[;&|][[:space:]]*` alternative
     # absorbs the stage's leading whitespace. Without it a stage starting with a
     # space matches neither `^` nor a boundary and the deny silently vanishes.
+    # Candidates first, each judged as its own preview or not. Judging them
+    # under the RAW stage's preview test let `sudo -n rsync --delete` pass: sudo's
+    # -n read as rsync's dry-run flag (PR #1110 review r2 fix).
+    if fleet_cands_match; then
+      emit_deny "fleet-wide delete behind a prefix (assignment, sudo, env, timeout or a command substitution): this rsyncs the skeleton into EVERY registered instance with a delete flag (2026-08-07: voicekit deleted from 19 instances). Preview it first with --dry-run IN ITS OWN TOOL CALL (ASK-6956). Pattern: $_FLEET_HIT"
+    fi
+    [ "$_FLEET_CAND_PREVIEW" = 1 ] && _fleet_preview=1
     if fleet_stage_is_preview "$_stage"; then
       for pat in "${FLEET_DENY[@]}"; do
         if echo ";$_stage" | grep -Eq "$pat"; then _fleet_preview=1; break; fi
       done
-      fleet_cands_match && _fleet_preview=1
       continue
     fi
     for pat in "${FLEET_DENY[@]}"; do
@@ -1096,9 +1121,6 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
         emit_deny "fleet-wide delete: this rsyncs the skeleton into EVERY registered instance with a delete flag, and a source tree missing a package removes it from all of them at once (2026-08-07: voicekit deleted from 19 instances). Preview it first with --dry-run IN ITS OWN TOOL CALL and read what will be REMOVED, not only what changes -- a preview sharing a command block with the apply does not exempt the apply (ASK-1118). Pattern: $pat"
       fi
     done
-    if fleet_cands_match; then
-      emit_deny "fleet-wide delete behind a prefix (assignment, sudo, env, timeout or a command substitution): this rsyncs the skeleton into EVERY registered instance with a delete flag (2026-08-07: voicekit deleted from 19 instances). Preview it first with --dry-run IN ITS OWN TOOL CALL (ASK-6956). Pattern: $_FLEET_HIT"
-    fi
   done < <(printf '%s\n' "$COMMAND" | tr ';|&' '\n\n\n')
 
   if [ "$_fleet_preview" = "1" ]; then

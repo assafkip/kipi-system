@@ -50,6 +50,16 @@ DENY = [
     "rsync -a --delete-after a/ b/",
     "ALLOW_DESTRUCTIVE=1 bash ~/.config/kipi/consulting-sync-run.sh",
     "export ALLOW_DESTRUCTIVE=1",
+    # PR #1110 review r1, major 2: a no-arg wrapper flag must not eat the program
+    "sudo -E rsync -a --delete src/ dst/",
+    "sudo -E ./" + UPD + " --only foo",
+    "sudo -n rsync -a --delete src/ dst/",
+    "env -i rsync -a --delete src/ dst/",
+    "nice -n10 rsync -a --delete src/ dst/",
+    "stdbuf -oL rsync -a --delete src/ dst/",
+    "ionice -c3 rsync -a --delete src/ dst/",
+    "sudo -H ./" + UPD,
+    "timeout -k 5 600 rsync -a --delete src/ dst/",
 ]
 
 ALLOW = [
@@ -62,6 +72,15 @@ ALLOW = [
     "sudo cat ./" + UPD,
     "grep -n ALLOW_DESTRUCTIVE= hook.sh",
     "ls -la /tmp",
+    # PR #1110 review r1, major 1: a preview inside a substitution is a preview
+    "OUT=$(bash ./" + UPD + " --dry-run)",
+    "RES=$(rsync -a --delete a/ b/ --dry-run)",
+    'OUT="$(bash ./' + UPD + ' --dry-run)"',
+    "OUT=$(X=1 bash ~/projects/kipi-system/" + UPD + " --only foo --dry-run)",
+    "OUT=$(timeout 600 bash ./" + UPD + " --dry-run)",
+    "OUT=$(bash ./" + UPD + " --dry)",
+    "OUT=$(sudo rsync -a --delete a/ b/ --dry-run)",
+    "OUT=$(rsync -ain --delete a/ b/)",
 ]
 
 
