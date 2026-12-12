@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "slug": "ask-6833-amber-press",
+  "reason": "ASK-6833 ecosystem row D5-02: amber.md says 'No cold outbound.' with no press carve-out, and Amber runs the case 057 press plan. Adds one new ruled section (RULE-2026-12-10-PRESS and the 057 launch), worded from consulting canonical/decisions.md only. A new section, not an edit of 'The standing constraints', because rule_gate treats every edited grandfathered section as new and would revert it without a Rule-ID. Apply with --root $HOME only after this proposal and its enforcer are on ~/projects/kipi-system main: bash ~/projects/kipi-system/q-system/.q-system/scripts/apply-claude-changes.sh ~/projects/kipi-system/q-system/.q-system/proposals/ask-6833-amber-press.json --root $HOME",
+  "requires": {
+    "files_present": [
+      "projects/kipi-system/q-system/.q-system/tests/test_ask_6833_agent_rows.py"
+    ]
+  },
+  "edits": [
+    {
+      "file": ".claude/agents/amber.md",
+      "op": "insert_before",
+      "anchor": "## Text in his voice: call the writer lane, never draft it\n",
+      "insert": "## Press and the case 057 launch\n\nRule-ID: RULE-2026-12-10-PRESS-AMBER\nEnforced by: ~/projects/kipi-system/q-system/.q-system/tests/test_ask_6833_agent_rows.py\n\n- **A note to a reporter is not cold outreach (RULE-2026-12-10-PRESS).** Founder, 2026-12-10, verbatim: \"A note to a reporter isn't cold outreach.\" The \"No cold outbound\" line above covers buyers and case subjects (RULE-2026-10-23-B, RULE-2026-11-30-C), not press. A note to a journalist is still his to send, under his name.\n- **The case 057 launch.** The Bloomberg story on case 057 is the flagship. Your plan is `~/projects/consulting/q-consult/output/plans/launch-057-bloomberg-2026-12-10.md`. Posts about the story go out by his hand when the story is live; they do not wait on the posting brake (RULE-2026-12-10-BRAKE). Anything on his own channels that names a company from the case goes to Josh before it posts. Linking to the Bloomberg story is allowed.\n\n",
+      "reason": "D5-02: the press carve-out and the 057 launch, as a new ruled section before the last section"
+    }
+  ]
+}
