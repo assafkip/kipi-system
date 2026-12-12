@@ -792,8 +792,15 @@ def main(argv=None):
         if needs_repin(args.home, dst, after):
             repin.append(dst)
     if repin:
-        print("\nprotected-manifest.json pins %s; rule_gate reports TAMPER after every tool "
-              "call until the founder runs:" % ", ".join(repin))
+        # TENSE IS PART OF THE CLAIM (PR #1102 review minor): a dry run has written nothing,
+        # so no TAMPER is firing yet and the command is a no-op until the install lands.
+        if args.dry_run:
+            print("\nprotected-manifest.json pins %s; after the real install rule_gate will "
+                  "report TAMPER after every tool call until the founder runs, AFTER installing:"
+                  % ", ".join(repin))
+        else:
+            print("\nprotected-manifest.json pins %s; rule_gate reports TAMPER after every tool "
+                  "call until the founder runs:" % ", ".join(repin))
         print(repin_command(args.home, repin))
     return 1 if failed else 0
 

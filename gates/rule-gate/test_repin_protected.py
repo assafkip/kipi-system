@@ -79,6 +79,7 @@ def test_install_of_a_pinned_file_prints_the_exact_repin_line(home):
     r = install(home)
     assert r.returncode == 0, r.stdout + r.stderr
     assert repin_lines(r.stdout) == [expected_line(home, dst)], r.stdout
+    assert "rule_gate reports TAMPER" in r.stdout, r.stdout
 
 
 def test_dry_run_prints_the_same_line_and_writes_nothing(home):
@@ -89,6 +90,9 @@ def test_dry_run_prints_the_same_line_and_writes_nothing(home):
     assert r.returncode == 0, r.stdout + r.stderr
     assert repin_lines(r.stdout) == [expected_line(home, str(dst))], r.stdout
     assert not dst.exists() and man.read_text() == before
+    # Nothing is installed yet, so no TAMPER fires now (PR #1102 review minor).
+    assert "after the real install" in r.stdout and "AFTER installing" in r.stdout, r.stdout
+    assert "rule_gate reports TAMPER" not in r.stdout, r.stdout
 
 
 def test_already_installed_but_never_repinned_still_prints_the_line(home):
