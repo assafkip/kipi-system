@@ -499,6 +499,31 @@ tw --root "$FIX" --enforce >/dev/null 2>&1
   && pass "uncommitted edit off the default branch is still reverted (rc 2)" \
   || fail "uncommitted edit off the default branch is still reverted (rc 2)"
 
+# G1e (PR #1105 review r1, major): a removal is reviewed only when the remote
+# default once carried the path. A path origin/main NEVER had (a rule the
+# updater committed locally, or an untracked watched file) must still page when
+# deleted, or Layer 2 drops it from the baseline silently and for good.
+local_merge_fixture
+tw --root "$FIX" --enforce --quiet >/dev/null 2>&1
+printf 'locally shipped rule\n' > "$FIX/.claude/rules/shipped.md"
+gitq add .claude/rules/shipped.md
+gitq commit -qm "updater commits a rule locally, never pushed"
+printf 'untracked watched rule\n' > "$FIX/.claude/rules/untracked.md"
+tw --root "$FIX" --baseline --quiet
+: > "$PAGES"
+gitq rm -q .claude/rules/shipped.md
+gitq commit -qm "agent deletes the locally shipped rule"
+tw --root "$FIX" --enforce >/dev/null 2>&1
+[ "$?" = "1" ] && pass "committed delete of a path origin/main never had is HELD (rc 1)" \
+                || fail "committed delete of a path origin/main never had is HELD (rc 1)"
+[ "$(pagecount)" = "1" ] && pass "that delete pages SECURITY" \
+                         || fail "that delete pages SECURITY (got $(pagecount))"
+tw --root "$FIX" --baseline --quiet  # isolate: only the untracked delete drifts now
+/bin/rm "$FIX/.claude/rules/untracked.md"
+tw --root "$FIX" --check >/dev/null 2>&1
+[ "$?" = "1" ] && pass "delete of an untracked watched path is still reported" \
+                || fail "delete of an untracked watched path is still reported"
+
 # G2: unattributed drift still alarms -- but ONCE, not every session forever.
 FIX="$(new_fixture)"; : > "$PAGES"
 tw --root "$FIX" --baseline --quiet

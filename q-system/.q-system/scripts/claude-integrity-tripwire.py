@@ -533,6 +533,13 @@ def ref_blob(root, ref, rel):
                             "%s:%s" % (ref, rel)])
 
 
+def ref_removed(root, ref, rel):
+    """True when `ref`'s history carried `rel` and its tip no longer does."""
+    if ref_blob(root, ref, rel):
+        return False
+    return bool(_git_line(root, ["rev-list", "-1", ref, "--", rel]))
+
+
 def file_is_reviewed(root, rel, refs):
     """True when `rel` agrees with BOTH HEAD and some remote default branch tip.
 
@@ -550,7 +557,12 @@ def file_is_reviewed(root, rel, refs):
     has, so it is still held or reverted -- test G1d is the negative control.
 
     For a removed path the same rule reads as: HEAD lacks it AND some remote
-    default tip lacks it too.
+    default branch once carried it and its tip no longer does -- a reviewed
+    deletion. SCAR (PR #1105 review, round 1, major): the first version took
+    "the tip lacks it" alone, which is also true of every path the remote never
+    had: a locally committed rule the updater shipped, or an untracked watched
+    file. Deleting one (or a guard script) then absorbed at rc 0 with no page
+    and dropped it from the baseline for good. Test G1e pins it.
 
     HONEST BOUND, unchanged from head_is_reviewed(): a remote-tracking ref is
     local state. An actor who can rewrite refs/remotes/* or add a remote can
@@ -559,7 +571,7 @@ def file_is_reviewed(root, rel, refs):
     full = os.path.join(root, rel)
     if not os.path.lexists(full):
         return not git_head_blob(root, rel) and any(
-            not ref_blob(root, ref, rel) for ref in refs)
+            ref_removed(root, ref, rel) for ref in refs)
     if not attributable(root, rel):
         return False
     head = git_head_blob(root, rel)
