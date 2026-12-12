@@ -78,6 +78,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -677,6 +678,48 @@ def install_one(name, dest_dir, dry_run, home):
             % (name, backup_note)), True
 
 
+# THE PROTECTED MANIFEST IS ROOT-OWNED, SO A PINNED INSTALL NEEDS A FOUNDER REPIN (ASK-6896).
+# rule_gate pins destructive-op-deny.sh's sha256 in gate-locked/protected-manifest.json and
+# reports TAMPER after every tool call when the file stops matching. PR 1100's reviewed
+# install did exactly that for 14 minutes, because this script wrote the file and said
+# nothing. It must not write the manifest (root-owned, and an agent that can repin can bless
+# its own tampering), so it prints the one founder command instead. The command is built
+# the same way rule_gate's repin_command() builds it, so the TAMPER message and this line
+# name the same script.
+def _manifest_pins(home):
+    try:
+        with open(os.path.join(home, ".config", "kipi", "gate-locked",
+                               "protected-manifest.json")) as fh:
+            man = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    return man if isinstance(man, dict) else {}
+
+
+def _sha256_file(path):
+    try:
+        with open(path, "rb") as fh:
+            return hashlib.sha256(fh.read()).hexdigest()
+    except OSError:
+        return None
+
+
+def repin_command(home, paths):
+    script = os.path.join(home, "projects", "kipi-system", "gates", "rule-gate",
+                          "repin-protected.py")
+    return "sudo python3 %s %s" % (shlex.quote(script), " ".join(shlex.quote(p) for p in paths))
+
+
+def needs_repin(home, dst, after_bytes_of):
+    """True when the manifest pins `dst` and the bytes it will hold (after_bytes_of) do
+    not match the pin. Covers a fresh install AND a rerun after an install nobody repinned."""
+    pins = _manifest_pins(home)
+    key = dst if dst in pins else os.path.realpath(dst)
+    if key not in pins:
+        return False
+    return _sha256_file(after_bytes_of) != pins[key]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--home", default=os.path.expanduser("~"),
@@ -737,11 +780,28 @@ def main(argv=None):
         return 0
 
     failed = False
+    repin = []
     for name in names:
-        line, _ = install_one(name, dest_dir, args.dry_run, args.home)
+        line, changed = install_one(name, dest_dir, args.dry_run, args.home)
         print("  " + line)
         if line.startswith("REFUSED") or "FAILED" in line:
             failed = True
+        dst = os.path.join(dest_dir, name)
+        # A dry run has not written yet, so judge the bytes it WOULD write.
+        after = os.path.join(SOURCE_DIR, name) if (args.dry_run and changed) else dst
+        if needs_repin(args.home, dst, after):
+            repin.append(dst)
+    if repin:
+        # TENSE IS PART OF THE CLAIM (PR #1102 review minor): a dry run has written nothing,
+        # so no TAMPER is firing yet and the command is a no-op until the install lands.
+        if args.dry_run:
+            print("\nprotected-manifest.json pins %s; after the real install rule_gate will "
+                  "report TAMPER after every tool call until the founder runs, AFTER installing:"
+                  % ", ".join(repin))
+        else:
+            print("\nprotected-manifest.json pins %s; rule_gate reports TAMPER after every tool "
+                  "call until the founder runs:" % ", ".join(repin))
+        print(repin_command(args.home, repin))
     return 1 if failed else 0
 
 

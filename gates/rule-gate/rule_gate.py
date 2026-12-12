@@ -63,6 +63,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -869,8 +870,28 @@ def tamper_report():
             changed.append(path)
     if not changed:
         return None
-    return ("TAMPER: protected file(s) changed since install with no founder approval: "
-            + ", ".join(changed))
+    msg = ("TAMPER: protected file(s) changed since install with no founder approval: "
+           + ", ".join(changed))
+    # NAME THE WAY OUT (ASK-6896). PR 1100's reviewed hook install left this message firing
+    # after every tool call for 14 minutes with nothing saying how to clear it. The command
+    # is the same line install-claude-hooks.py prints (repin_command there), so the two can
+    # be checked against each other. A missing file is left out: repinning a removal would
+    # bless it, and repin-protected.py refuses one.
+    present = [p for p in changed if os.path.isfile(p)]
+    if present:
+        msg += ". If this change was reviewed, the founder repins it with: " + repin_command(present)
+    return msg
+
+
+# The founder's repin path (ASK-6896). One definition, mirrored in install-claude-hooks.py.
+REPIN_SCRIPT = os.path.join(HOME, "projects", "kipi-system", "gates", "rule-gate", "repin-protected.py")
+
+
+def repin_command(paths):
+    lock_arg = ""
+    if os.path.realpath(LOCK) != os.path.realpath(os.path.join(HOME, ".config", "kipi", "gate-locked")):
+        lock_arg = " --lock " + shlex.quote(LOCK)
+    return "sudo python3 %s %s%s" % (shlex.quote(REPIN_SCRIPT), " ".join(shlex.quote(p) for p in paths), lock_arg)
 
 
 def post_tool(data):
