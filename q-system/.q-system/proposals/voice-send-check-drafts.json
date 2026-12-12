@@ -1,7 +1,7 @@
 {
  "schema_version": 1,
  "slug": "voice-send-check-drafts",
- "reason": "ASK-323: wire the send-time voice check on Gmail draft writes (create_draft, update_draft) in the skeleton's own settings, paired with the new settings-template.json entry. Apply with: bash q-system/.q-system/scripts/apply-claude-changes.sh q-system/.q-system/proposals/voice-send-check-drafts.json --root <tree>",
+ "reason": "ASK-323: wire the send-time voice check on Gmail draft writes (create_draft, update_draft) in the skeleton's own settings, paired with the new settings-template.json entry. Apply with: bash q-system/.q-system/scripts/apply-claude-changes.sh q-system/.q-system/proposals/voice-send-check-drafts.json --root <tree> Anchored on the entry after it (insert_before), not on \"PreToolUse\": [ which the Slack proposal also uses, so a re-run reports already-applied (PR #1120 round 1).",
  "requires": {
   "template_pairs": [
    "voice-send-check.py"
@@ -10,8 +10,8 @@
  "edits": [
   {
    "file": ".claude/settings.json",
-   "op": "insert_after",
-   "anchor": "\"PreToolUse\": [\n",
+   "op": "insert_before",
+   "anchor": "      {\n        \"matcher\": \"Agent|Task\",\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"test -f \\\"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/new-setup-agent-hook.py\\\"",
    "insert": "      {\n        \"matcher\": \"mcp__[A-Za-z0-9_]*[Gg]mail[A-Za-z0-9_]*__(create|update)_draft\",\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"X=sh; L=\\\"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/voice-hook-run.$X\\\"; test -f \\\"$L\\\" || { echo \\\"$L missing: the voice gate cannot run. Restore it: kipi update\\\" >&2; exit 2; }; exec bash \\\"$L\\\" --timeout 640 \\\"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/voice-send-check.py\\\"\",\n            \"timeout\": 660\n          }\n        ]\n      },\n",
    "reason": "A draft he sends by hand from Gmail never crosses a send hook, so the draft write is the last seam the copy crosses (the 2026-08-02 incident)."
   }

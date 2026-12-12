@@ -194,10 +194,12 @@ def _hook(payload_text: str) -> int:
     if surface is None:
         return voice_full_gate.EXIT_PASS  # not a sender: nothing leaves
     text = text_that_leaves(tool, payload.get("tool_input") or {})
-    if text is None and _DRAFT_RE.fullmatch(tool):
+    if text is None and (_DRAFT_RE.fullmatch(tool) or _SLACK_RE.fullmatch(tool)):
         # An update_draft that changes only recipients writes no new words. The words it keeps
         # came from an earlier draft call, which this hook saw, or from him typing in Gmail.
-        _log({"tool": tool, "decision": "pass", "surface": surface, "note": "draft write with no text"})
+        # A Slack call with no message is not carrying words either: SLACK_MATCHER's
+        # "schedule" also matches a list of scheduled messages (PR #1120 round 1).
+        _log({"tool": tool, "decision": "pass", "surface": surface, "note": "write with no text"})
         return voice_full_gate.EXIT_PASS
     if text is None:
         print("voice_send_check: REFUSE: %s carries no text this hook can read (a draftId send "

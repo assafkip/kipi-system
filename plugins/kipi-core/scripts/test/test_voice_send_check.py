@@ -396,3 +396,12 @@ def test_a_slack_message_naming_a_client_is_refused(tmp_path):
     assert vsc.text_that_leaves(SLACK[0], msg) == msg["message"]
     r = _fire(tmp_path, root, msg, tool=SLACK[0])
     assert r.returncode == 2 and "third-party-name" in r.stderr, (r.returncode, r.stderr)
+
+
+def test_a_slack_call_with_no_message_passes_it_carries_no_words(tmp_path):
+    """PR #1120 round 1: "schedule" also matches a list of scheduled messages, a read."""
+    root = _stub_engine(tmp_path / "e", _result(hard=["x"]))
+    tool = "mcp__claude_ai_Slack__slack_list_scheduled_messages"
+    assert re.fullmatch(vsc.SLACK_MATCHER, tool)
+    r = _fire(tmp_path, root, {"channel_id": "C1"}, tool=tool)
+    assert r.returncode == 0, r.stderr
