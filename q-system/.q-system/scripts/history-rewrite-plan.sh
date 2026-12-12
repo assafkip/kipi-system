@@ -56,17 +56,32 @@ MIRROR="$(cd "$MIRROR" && pwd -P)"
 case "$MIRROR/" in "$ROOT_REAL"/*) ;; *) die "mirror is not under $ROOT_REAL" ;; esac
 [ "$(git -C "$MIRROR" rev-parse --is-bare-repository)" = true ] || die "mirror is not a bare repo"
 
-# Token list: same parse as client-name-guard.py load_tokens (comment and blank lines skipped).
+# Token list: client-name-guard.py load_tokens' parse (comments, blanks and tokens of 3
+# chars or less dropped; the private-terms.json `exclude` spellings dropped, since those
+# are recorded as public). Matching below is case-insensitive, as the guard's is. Scar
+# (PR #1115 review): a case-sensitive first version left the lowercase spelling of a
+# ruled name in 54 history lines and still printed VERIFIED.
+TERMS="${KIPI_PRIVATE_TERMS:-$HOME/.config/kipi/private-terms.json}"
 TOK_LIST="$(mktemp)"; WORK="$(mktemp -d)"; chmod 600 "$TOK_LIST"
 trap 'rm -f "$TOK_LIST"; rm -r -f "$WORK"' EXIT
-sed -e 's/#.*//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$TOKENS" | awk 'length($0) > 3' > "$TOK_LIST"
-[ -s "$TOK_LIST" ] || die "no token longer than 3 characters in the token file"
+python3 - "$TOKENS" "$TERMS" > "$TOK_LIST" <<'PY'
+import json, sys
+try:
+    items = json.load(open(sys.argv[2], encoding="utf-8")).get("exclude") or []
+except (OSError, ValueError, AttributeError):
+    items = []
+excluded = {" ".join(x.lower().split()) for x in items if isinstance(x, str)}
+for line in open(sys.argv[1], encoding="utf-8").read().splitlines():
+    t = line.split("#", 1)[0].strip()
+    if len(t) > 3 and " ".join(t.lower().split()) not in excluded:
+        print(t)
+PY
+[ -s "$TOK_LIST" ] || die "no token longer than 3 characters (after exclusions) in the token file"
 
 g() { git -C "$MIRROR" "$@"; }
 ref_counts() { g for-each-ref --format='%(refname)' | awk -F/ '{print $2}' | sort | uniq -c | tr -s ' '; }
 
-# Count per token. Word-bounded and case-sensitive, matching the rewrite's regex, so a
-# token that is also a lowercase English word does not report a false residue.
+# Count per token. Word-bounded and case-insensitive, matching the rewrite's regex.
 # -S and --grep match substrings; a commit only counts when its diff or message holds the
 # token word-bounded, exactly as the rewrite regex sees it. Scar (this script's own test):
 # a signed base holding a longer word that contains the token was counted, so the rewrite
@@ -74,7 +89,7 @@ ref_counts() { g for-each-ref --format='%(refname)' | awk -F/ '{print $2}' | sor
 word_filter() {  # stdin: shas; $1: token; $2: git show format (%B message, or patch)
   TOK="$1" FMT="$2" MIRROR="$MIRROR" python3 -c '
 import os, re, subprocess, sys
-pat = re.compile(rb"(?<![A-Za-z0-9])" + re.escape(os.environ["TOK"].encode()) + rb"(?![A-Za-z0-9])")
+pat = re.compile(rb"(?<![A-Za-z0-9])" + re.escape(os.environ["TOK"].encode()) + rb"(?![A-Za-z0-9])", re.I)
 for c in sys.stdin.read().split():
     args = ["git", "-C", os.environ["MIRROR"], "show", "--no-ext-diff", "--format=%B"]
     args += ["--no-patch"] if os.environ["FMT"] == "msg" else ["--format=", "-p", "-m"]
@@ -87,11 +102,11 @@ scan() {
   : > "$out"
   while IFS= read -r tok; do
     i=$((i + 1))
-    blobs=$(g log --all --format=%H -S"$tok" | sort -u | word_filter "$tok" patch | tee "$WORK/c$i" | wc -l | tr -d ' ')
-    msgs=$(g log --all --format=%H -F --grep="$tok" | sort -u | word_filter "$tok" msg | tee "$WORK/m$i" | wc -l | tr -d ' ')
-    refs=$(g for-each-ref --format='%(refname)' | grep -c -F -e "$tok" || true)
+    blobs=$(g log --all --format=%H -i -S"$tok" | sort -u | word_filter "$tok" patch | tee "$WORK/c$i" | wc -l | tr -d ' ')
+    msgs=$(g log --all --format=%H -i -F --grep="$tok" | sort -u | word_filter "$tok" msg | tee "$WORK/m$i" | wc -l | tr -d ' ')
+    refs=$(g for-each-ref --format='%(refname)' | grep -c -i -F -e "$tok" || true)
     echo "token#$i commits_with_blob=$blobs commits_with_message=$msgs ref_names=$refs" | tee -a "$out"
-    total=$((total + msgs + refs + $(g log --all -p --format=%B | grep -c -w -F -e "$tok" || true)))
+    total=$((total + msgs + refs + $(g log --all -p --format=%B | grep -c -i -w -F -e "$tok" || true)))
   done < "$TOK_LIST"
   echo "$total"
 }
@@ -126,7 +141,7 @@ g archive "$HEAD_REF" | tar -x -C "$WORK/old"
 python3 - "$TOK_LIST" "$REPLACEMENT" > "$WORK/replace.txt" <<'PY'
 import re, sys
 for t in open(sys.argv[1]).read().splitlines():
-    print("regex:(?<![A-Za-z0-9])%s(?![A-Za-z0-9])==>%s" % (re.escape(t), sys.argv[2]))
+    print("regex:(?i)(?<![A-Za-z0-9])%s(?![A-Za-z0-9])==>%s" % (re.escape(t), sys.argv[2]))
 PY
 chmod 600 "$WORK/replace.txt"
 
@@ -186,7 +201,7 @@ g archive "$HEAD_REF" | tar -x -C "$WORK/new"
 python3 - "$WORK/old" "$TOK_LIST" "$REPLACEMENT" <<'PY'
 import os, re, sys
 root, toks, rep = sys.argv[1], open(sys.argv[2]).read().splitlines(), sys.argv[3].encode()
-pats = [re.compile(rb"(?<![A-Za-z0-9])" + re.escape(t.encode()) + rb"(?![A-Za-z0-9])") for t in toks]
+pats = [re.compile(rb"(?<![A-Za-z0-9])" + re.escape(t.encode()) + rb"(?![A-Za-z0-9])", re.I) for t in toks]
 for d, _s, fs in os.walk(root):
     for f in fs:
         p = os.path.join(d, f)
@@ -223,8 +238,15 @@ fi
 chmod 700 "$MIRROR.push.sh"
 grep -E '^refs/pull/' "$MIRROR.refs-carrying.txt" | awk -F/ '{print $3}' | sort -un > "$MIRROR.pull-numbers.txt" || true
 
+# An unverified rewrite leaves no runnable push behind (PR #1115 review): the file is
+# renamed, not executable, and stdout never calls it the founder's.
+if [ "$fail" != 0 ]; then
+  mv "$MIRROR.push.sh" "$MIRROR.push.UNVERIFIED.txt"; chmod 600 "$MIRROR.push.UNVERIFIED.txt"
+  echo "REWRITE NOT VERIFIED: do not push (push commands kept for diagnosis only: $MIRROR.push.UNVERIFIED.txt)" >&2
+  exit 1
+fi
 echo "== outputs"
 echo "push script (founder runs it): $MIRROR.push.sh ($(grep -c -- '--force-with-lease' "$MIRROR.push.sh") refs)"
 echo "old commit shas for GitHub Support: $MIRROR.old-commits.txt"
 echo "PR numbers whose refs/pull carry them: $MIRROR.pull-numbers.txt ($(wc -l < "$MIRROR.pull-numbers.txt" | tr -d ' '))"
-[ "$fail" = 0 ] && echo "REWRITE VERIFIED" || { echo "REWRITE NOT VERIFIED: do not push" >&2; exit 1; }
+echo "REWRITE VERIFIED"
