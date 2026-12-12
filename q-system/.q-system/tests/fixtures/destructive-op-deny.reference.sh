@@ -1360,20 +1360,91 @@ if [ "${TOOL_NAME:0:5}" = "mcp__" ]; then
       case "$MCP_OP_LOWER" in
         execute_sql|apply_migration|run_sql)
           _sql="$(printf '%s' "$TOOL_INPUT" | jq -r '.query // .sql // empty' 2>/dev/null)"
-          # Order matters, and each order was a bypass once (PR #1111 review):
-          # literals, then BLOCK comments across lines (a `--` inside one must
-          # not eat the code after `*/`, r2), then `--` per LINE (folding first
-          # let a one-line header swallow every statement after it, r1), then fold.
-          _sql="$(printf '%s\n' "$_sql" | sed -e "s/'[^']*'//g" | perl -0pe 's{/\*.*?\*/}{ }gs' | sed -e 's/--.*$//' | tr '\n' ' ')"
-          while IFS= read -r _stmt; do
-            if printf '%s' "$_stmt" | grep -Eiq '(^|[^a-z0-9_])(drop|truncate)([^a-z0-9_]|$)'; then
-              emit_deny "MCP tool $TOOL_NAME sends a DROP or TRUNCATE statement"
-            fi
-            if printf '%s' "$_stmt" | grep -Eiq '(^|[^a-z0-9_])delete[[:space:]]+from([^a-z0-9_]|$)|(^[[:space:]]*|\)[[:space:]]*)update[[:space:]].*[[:space:]]set([^a-z0-9_]|$)' \
-              && ! printf '%s' "$_stmt" | grep -Eiq '(^|[^a-z0-9_])where([^a-z0-9_]|$)'; then
-              emit_deny "MCP tool $TOOL_NAME sends a DELETE or UPDATE with no WHERE clause, which touches every row"
-            fi
-          done < <(printf '%s\n' "$_sql" | tr ';' '\n')
+          # ONE PASS, NOT A CHAIN OF STRIPS (ASK-6986, sp-da2ae808). The sed chain
+          # stripped literals, then block comments, then line comments, and every
+          # order was a bypass once: a `/*` inside a `--` comment hid the DROP
+          # after it, and a WHERE inside a CTE scoped the UPDATE after it
+          # (PR #1111 r1-r3, three rounds, one new edge per fix). A lexer reads
+          # each character once, so a comment and a literal cannot hide each other.
+          # It lexes four dialects and denies if ANY finds a write: a string one
+          # dialect closes early (E-strings, MySQL backslashes, $$ bodies,
+          # backticks, /*! */) is code in another, so the union fails toward deny.
+          # Block comments never nest, so a comment ends where the earliest
+          # database ends it. A WHERE scopes a DELETE or UPDATE only at the same
+          # paren depth, before its group or statement ends. One linear pass per
+          # dialect: a scan per write keyword was quadratic, and a hook killed at
+          # its 5s timeout is an allow. Any lexer failure denies.
+          _sqlv="$(printf '%s' "$_sql" | python3 -I -c '
+import re, sys
+s = sys.stdin.read()
+BLK = r"/\*(?:.*?\*/|.*)"
+LC = r"--[^\n]*"
+SQ = r"\x27[^\x27]*\x27?"
+SQE = r"\x27(?:[^\x27\\]|\\.)*\x27?"
+DQ = r"\x22[^\x22]*\x22?"
+DQE = r"\x22(?:[^\x22\\]|\\.)*\x22?"
+DOL = r"\x24(?P<tag>(?:[A-Za-z_]\w*)?)\x24(?:.*?\x24(?P=tag)\x24|.*)"
+MODES = [[LC, BLK, "[Ee]" + SQE, SQ, DQ],
+         [LC, BLK, "[Ee]" + SQE, SQ, DQ, DOL],
+         [LC, BLK, SQE, DQE],
+         [r"--(?=\s|\Z)[^\n]*", r"#[^\n]*", r"/\*(?!!)(?:.*?\*/|.*)", SQE, DQE, r"`[^`]*`?"]]
+found = set()
+for mode in MODES:
+    pat = re.compile("|".join(["(?:%s)" % p for p in mode]
+                              + [r"(?P<w>[A-Za-z_][A-Za-z0-9_\x24]*)", r"(?P<p>[();])", r"."]), re.S)
+    toks, depth = [], 0
+    for m in pat.finditer(s):
+        if m.group("w"):
+            toks.append((m.group("w").lower(), depth))
+        elif m.group("p") == "(":
+            toks.append(("(", depth))
+            depth += 1
+        elif m.group("p") == ")":
+            depth -= 1
+            toks.append((")", depth))
+        elif m.group("p") == ";":
+            toks.append((";", depth))
+    words = [t for t, _ in toks] + ["", ""]
+    upd, dml, conflict = {}, {}, False
+    for k, (w, d) in enumerate(toks):
+        prv = words[k - 1] if k else ""
+        if w == ";":
+            if dml:
+                found.add("NOWHERE")
+            upd, dml, conflict = {}, {}, False
+        elif w == ")":
+            if any(x > d for x in dml):
+                found.add("NOWHERE")
+            dml = {x: 1 for x in dml if x <= d}
+            upd = {x: 1 for x in upd if x <= d}
+        elif w in ("drop", "truncate"):
+            found.add("DROP")
+        elif w == "conflict":
+            conflict = True
+        elif w == "delete" and words[k + 1] == "from":
+            dml[d] = 1
+        elif w == "update":
+            fk = prv == "on" and (words[k + 1] != "set" or words[k + 2] in ("null", "default"))
+            if not fk and not (prv == "do" and conflict):
+                upd[d] = 1
+        elif w == "set" and d in upd:
+            del upd[d]
+            dml[d] = 1
+        elif w == "where":
+            dml.pop(d, None)
+    if dml:
+        found.add("NOWHERE")
+print(" ".join(sorted(found)))
+' 2>/dev/null)" || _sqlv="LEXFAIL"
+          case "$_sqlv" in
+            *LEXFAIL*) emit_deny "MCP tool $TOOL_NAME sends SQL this guard could not lex, so it refuses rather than guess (ASK-6986)" ;;
+          esac
+          case "$_sqlv" in
+            *DROP*) emit_deny "MCP tool $TOOL_NAME sends a DROP or TRUNCATE statement" ;;
+          esac
+          case "$_sqlv" in
+            *NOWHERE*) emit_deny "MCP tool $TOOL_NAME sends a DELETE or UPDATE with no WHERE clause, which touches every row" ;;
+          esac
           ;;
       esac
       ;;

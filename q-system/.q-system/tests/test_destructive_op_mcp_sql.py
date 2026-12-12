@@ -54,6 +54,26 @@ DENY = [
     # PR #1111 review r2 minors
     "/* note\n-- x */ DROP TABLE users",
     "WITH x AS (SELECT 1) UPDATE users SET email = null",
+    # PR #1111 review r3 minors (ASK-6986, sp-da2ae808): a /* inside a line
+    # comment, and a WHERE inside a CTE scoping the write after it
+    "-- a /* x\nDROP TABLE users\n-- */",
+    "WITH x AS (SELECT 1 WHERE true) UPDATE users SET email = null",
+    "WITH x AS (SELECT id FROM t WHERE id > 0) DELETE FROM users",
+    # a WHERE in a subquery does not scope the outer write, nor the reverse
+    "UPDATE users SET email = (SELECT e FROM t WHERE t.id = 1)",
+    "WITH d AS (DELETE FROM users RETURNING id) SELECT * FROM d WHERE id > 0",
+    "DELETE/**/FROM users",
+    "SELECT ';'; DROP TABLE t",
+    # a string one dialect closes early is code in another
+    "SELECT E'a\\''; DROP TABLE t; SELECT 'x'",
+    "SELECT 'a\\''; DROP TABLE t; SELECT 'x'",
+    "SELECT $$'$$; DROP TABLE t; SELECT $$'$$",
+    "SELECT `a'b`; DROP TABLE t; SELECT `c'd`",
+    "DO $$ BEGIN DELETE FROM users; END $$",
+    "/*!50000 DROP TABLE t */",
+    "/* a /* b */ DROP TABLE t */",
+    "SELECT 1 --x\nDROP TABLE t",
+    "CREATE RULE r AS ON UPDATE TO t DO ALSO UPDATE users SET email = null",
 ]
 
 ALLOW = [
@@ -64,6 +84,15 @@ ALLOW = [
     "SELECT dropped_at, updated_by FROM audit",
     "UPDATE users SET email = 'a' -- note\nWHERE id = 1",
     "INSERT INTO t (id, v) VALUES (1, 2) ON CONFLICT (id) DO UPDATE SET v = 2",
+    'SELECT "drop" FROM t',
+    "SELECT * FROM t FOR UPDATE",
+    "ALTER TABLE a ADD CONSTRAINT f FOREIGN KEY (b) REFERENCES c(id) ON UPDATE SET NULL ON DELETE CASCADE",
+    "UPDATE t SET a = 1 FROM (SELECT id FROM u) s WHERE t.id = s.id",
+    "SELECT 1 /* drop table */",
+    "-- delete from users\nSELECT 1",
+    "GRANT UPDATE, DELETE ON t TO r",
+    "CREATE TRIGGER g BEFORE UPDATE ON t FOR EACH ROW EXECUTE FUNCTION f()",
+    "SELECT 'it''s; drop table x'",
 ]
 
 
