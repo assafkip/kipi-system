@@ -359,23 +359,25 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
   # ASK-6962: A FLAG BUILT AT RUNTIME. This scan tokenises on whitespace and
   # expands nothing, so `F=-rf; rm $F DIR` and `git push $(echo --force) ...`
   # carried a flag it never saw. It cannot know the value, so an expansion in
-  # option position is refused: before `--`, a token starting with `$` or a
+  # option position is refused: before `--`, a token holding `$` or a
   # backtick. QUOTING DOES NOT HELP: `rm "$F" x` with F=-rf passes `-rf` as one
   # word and rm reads it as an option. Round 1 exempted quoted forms and the
   # review showed `rm "$F"`, `"rm" $F` and `\rm $F` all deleting (PR #1113 r1,
   # major). Only `--` ends the options, so `rm -- "$FILE"` is the safe spelling
   # and the deny message names it. Every pass runs this, quote-stripped too.
-  # A token that only STARTS with a literal dash still carries a runtime flag:
-  # `V=fdx; git c$S -$V` and `git reset --$V` ran unseen, because the test
-  # matched only a leading expansion (PR #1116 review r1, minor). A dash-led
-  # token holding an expansion is refused too. `/tmp/x_$ID` stays allowed: a
-  # literal non-dash first character can never become an option.
+  # ANYWHERE IN THE TOKEN, not only at its start. Matching a leading expansion
+  # let `git reset --$V` through (PR #1116 r1); exempting a literal prefix let
+  # `N="1 --hard"; git reset HEAD~$N` run a hard reset, because an unquoted
+  # expansion splits into a second word that is the flag (r2, major). Telling
+  # quoted from unquoted is not possible here: the quote-strip pass below
+  # removes every quote and re-runs these arms. So any expansion before `--`
+  # is refused, and `--` stays the one safe spelling.
   _argv_has_unexpanded() {  # _argv_has_unexpanded <token>...
     local tok
     for tok in "$@"; do
       case "$tok" in
         --) return 1 ;;
-        \$*|\`*|\"\$*|\"\`*|-*\$*|-*\`*|\"-*\$*|\"-*\`*) return 0 ;;
+        *\$*|*\`*) return 0 ;;
       esac
     done
     return 1

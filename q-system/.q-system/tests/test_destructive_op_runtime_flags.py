@@ -8,8 +8,9 @@ backtick denies rm and git push, quoted or not, because its value can be a flag.
 (PR #1113 review r1, major). Only `--` ends the options.
 
 Drives the repo hook under a fake HOME; nothing is executed. The allow cases are
-the negative controls: `--` before the variable, a path that only contains a
-variable, and a plain literal push.
+the negative controls: `--` before the variable and a plain literal push. A
+path that contains a variable is denied before `--`: unquoted, it can split
+into a second word that is a flag (PR #1116 review r2, major).
 """
 import json
 import os
@@ -54,12 +55,14 @@ DENY = [
     "\\" + RM + " $F /tmp/x",
     'git push "$FLAGS" origin main',
     f"F=rf; {RM} -$F /tmp/x",
+    # r2 major: `rm /tmp/x$N` with N="y -rf /" splits into -rf.
+    f"{RM} /tmp/x$N",
 ]
 
 ALLOW = [
     f'{RM} -- "$FILE"',
     f"{RM} -- $FILE",
-    f"{RM} /tmp/$NAME.txt",
+    f"{RM} -- /tmp/$NAME.txt",
     "git push origin feature",
     "echo $HOME",
 ]
@@ -97,6 +100,12 @@ GIT_DENY = [
     PUSH + " origin x$B",
     "S=set; git re$S --hard",
     "S=lean; git c$S -fdx",
+    # PR #1116 review r2, major: an unquoted mid-word expansion splits into a
+    # second word, so N="1 --hard" turns HEAD~$N into HEAD~1 --hard.
+    "git reset HEAD~$N",
+    "git clean .$V",
+    "git branch topic$N",
+    "git update-ref refs/heads/t$N HEAD",
 ]
 
 # Negative controls: the safe spellings stay allowed.
@@ -114,10 +123,8 @@ GIT_ALLOW = [
     "git -C $DIR status",
     "git log --oneline $REF",
     "git diff $BASE",
-    # A literal non-dash first character can never become an option.
-    "git reset HEAD~$N",
-    "git branch -d topic-$N",
     "git clean -n -- build-$N",
+    "git update-ref -- refs/heads/topic HEAD",
 ]
 
 
