@@ -2234,7 +2234,15 @@ git_process_in_instance() {
 }
 
 # $1 = instance, $2 = a lock file or rebase dir. 0 = provably stale.
+# A dry run works on a `cp -a` copy in a fresh mktemp dir: no git process can
+# sit there, and the copied lock keeps the live writer's young mtime. Judging
+# it waited LOCK_WAIT_S, refused the preview and filed a false "stopped
+# receiving fleet updates" (PR #1117 review r1, major). Debris in the copy is
+# always removable; the real instance is never touched by a dry run.
 git_debris_is_stale() {
+  if [ "${MODEL_RUN:-0}" = "1" ] && [ -n "${DRY_MODEL_ROOT:-}" ]; then
+    case "$1" in "$DRY_MODEL_ROOT"/*) return 0 ;; esac
+  fi
   [ "$(path_age_s "$2")" -ge "$STALE_LOCK_S" ] && ! git_process_in_instance "$1"
 }
 

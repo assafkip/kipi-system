@@ -143,6 +143,22 @@ assert_a_stale_rebase_is_still_aborted() {
   echo "PASS: an old rebase with no git process is still aborted"
 }
 
+# ------------------------------------------------------------------ RED 4
+# PR #1117 review r1, major: a dry run judged the lock in its own cp -a copy,
+# where no git process can sit and the copied mtime is young. It waited, then
+# refused the preview. The copy's debris is removable; the real lock is kept.
+assert_a_dry_run_is_not_refused_by_a_lock_in_its_copy() {
+  local work inst; work="$(mktemp -d)"; inst="$work/inst"
+  build "$work"
+  : > "$inst/.git/index.lock"
+  KIPI_UPDATE_LOCK_WAIT_S=2 bash "$work/skel/kipi-update.sh" --dry-run >"$work/out" 2>&1 || true
+  grep -q "live git lock" "$work/out" && fail "the dry run refused over its copy's lock: $(tail -n 15 "$work/out")"
+  grep -q "Failed:  0" "$work/out" || fail "the dry run recorded a failure: $(tail -n 15 "$work/out")"
+  [ -e "$inst/.git/index.lock" ] || fail "the dry run touched the real instance's lock"
+  rm -f -- "$inst/.git/index.lock"
+  echo "PASS: a dry run removes debris only in its copy and is not refused"
+}
+
 # One case by name (used to count red per case), else all of them.
 if [ $# -gt 0 ]; then "$1"; exit 0; fi
 assert_a_lock_held_by_a_live_git_commit_is_left_and_the_instance_refused
@@ -150,4 +166,5 @@ assert_a_young_lock_with_no_holder_is_left
 assert_a_young_rebase_is_not_aborted
 assert_a_stale_lock_is_removed_and_logged
 assert_a_stale_rebase_is_still_aborted
+assert_a_dry_run_is_not_refused_by_a_lock_in_its_copy
 echo "ALL PASS"
