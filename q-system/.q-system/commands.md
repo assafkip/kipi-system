@@ -325,13 +325,10 @@ When founder reports an action, the system immediately:
 
 ### Morning briefing (`/q-morning`):
 
-> **The morning routine is now fully handled by the agent pipeline.**
-> Read `.q-system/agent-pipeline/agents/step-orchestrator.md` for the phase plan.
-> Read `.q-system/preflight.md` before every run.
-> Individual agent prompts are in `.q-system/agent-pipeline/agents/`.
-> Bus files land in `.q-system/agent-pipeline/bus/{date}/`.
+> **`/q-morning` is the one-message day brief:** `python3 q-system/.q-system/scripts/morning-brief.py`.
+> Its sections are `SECTIONS` and `OPTIONAL_SECTIONS` in that file. A section it could not read says COULD NOT READ, never "nothing".
 
-(Legacy step-by-step instructions removed. The agent pipeline is the source of truth.)
+The 9-phase agent pipeline it replaced (the orchestrator, its agent prompts and bus files) is RETIRED by `canonical/decisions.md` RULE-2026-08-30-A. Do not run it. Root `CLAUDE.md` describes the brief's sections and its retired launchd jobs.
 
 
 ### Content intelligence (`/q-content-intel`):
