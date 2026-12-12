@@ -80,6 +80,11 @@ from pathlib import Path
 
 TOKENS_FILE = Path.home() / ".config" / "kipi" / "client-tokens"
 SOURCES_FILE = Path.home() / ".config" / "kipi" / "private-terms.json"
+# The Jev vendor path's client roots (jev_backlog_rank.py ROOTS_FILE), unioned in
+# (ASK-2177). Scar, 2026-09-28: 3 of its 7 roots had no client-tokens entry, so a
+# name the vendor path refused went into this PUBLIC repo unchecked. Optional
+# here: a missing or unreadable file adds nothing and never crashes.
+ROOTS_FILE = Path.home() / ".config" / "kipi" / "jev-client-roots"
 SKIP = "client-name-guard-skip"
 
 # A BYPASS IS AN ACT, NOT A WORD (ASK-747).
@@ -161,14 +166,28 @@ def load_exclusions():
     return {" ".join(x.lower().split()) for x in items if isinstance(x, str)}
 
 
+def _root_lines():
+    """Lines of ROOTS_FILE, or [] when it is absent or unreadable.
+
+    Same spelling rule as jev_backlog_rank._norm (_ - / become spaces), so a root
+    written as a folder name matches the name in prose.
+    """
+    try:
+        text = ROOTS_FILE.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return []
+    return [re.sub(r"[_\-/]+", " ", l) for l in text.splitlines()]
+
+
 def load_tokens():
-    if not TOKENS_FILE.exists():
+    if not TOKENS_FILE.exists() and not ROOTS_FILE.exists():
         return None
     excluded = load_exclusions()
     out = []
-    for line in TOKENS_FILE.read_text().splitlines():
-        line = line.split("#", 1)[0].strip()
-        if len(line) > 3 and " ".join(line.lower().split()) not in excluded:
+    lines = TOKENS_FILE.read_text().splitlines() if TOKENS_FILE.exists() else []
+    for line in lines + _root_lines():
+        line = " ".join(line.split("#", 1)[0].split())
+        if len(line) > 3 and line.lower() not in excluded and line.lower() not in out:
             out.append(line.lower())
     return out
 

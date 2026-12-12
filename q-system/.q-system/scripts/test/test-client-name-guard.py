@@ -222,7 +222,62 @@ def main(guard):
         record("an unreadable config excludes nothing (stricter, never quieter)",
                rc != 0 and head_count(repo) == 0, f"rc={rc}")
 
-    failed = [n for n, ok in results if not ok]
+    # --- 11. REGRESSION: every Jev client root is a token too (ASK-2177) -------
+    # 2026-09-28: 3 of the 7 roots in jev-client-roots had no client-tokens entry,
+    # so the vendor path refused a project this public-repo guard let through.
+    def armed_with_roots(tmp, roots_text, exclude=None, tokens=True):
+        home, repo = make_repo(tmp, guard, armed=tokens)
+        kipi = home / ".config" / "kipi"
+        if roots_text is not None:
+            (kipi / "jev-client-roots").write_text(roots_text)
+        if exclude:
+            (kipi / "private-terms.json").write_text(
+                '{"exclude": ["%s"], "json_sources": []}' % exclude)
+        return home, repo
+
+    ROOT = "Vexmoor Labs"   # synthetic; absent from the fixture tokens file
+    with tempfile.TemporaryDirectory() as tmp:
+        home, repo = armed_with_roots(tmp, f"# roots\n{ROOT.lower()}\n")
+        rc, out = commit(repo, home, "ordinary",
+                         {"a.md": f"notes from the {ROOT} engagement\n"})
+        record("REGRESSION: a root missing from client-tokens BLOCKS in content",
+               rc != 0 and head_count(repo) == 0, f"rc={rc}")
+    with tempfile.TemporaryDirectory() as tmp:
+        home, repo = armed_with_roots(tmp, f"{ROOT.lower()}\n")
+        rc, out = commit(repo, home, f"follow up for {ROOT}", {"a.md": "x\n"})
+        record("REGRESSION: a root missing from client-tokens BLOCKS in the message",
+               rc != 0 and head_count(repo) == 0, f"rc={rc}")
+    with tempfile.TemporaryDirectory() as tmp:
+        home, repo = armed_with_roots(tmp, f"{ROOT.lower()}\n", tokens=False)
+        rc, out = commit(repo, home, "ordinary", {"a.md": f"{ROOT} notes\n"})
+        record("roots alone (no client-tokens) still arm the guard",
+               rc != 0 and head_count(repo) == 0, f"rc={rc}")
+    with tempfile.TemporaryDirectory() as tmp:
+        home, repo = armed_with_roots(tmp, f"{ROOT.lower()}\n")
+        rc, out = commit(repo, home, "ordinary",
+                         {"a.md": f"the {ROOT}mith tool is ordinary\n"})
+        record("a root inside a longer ordinary word passes (word boundary)",
+               rc == 0 and head_count(repo) == 1, f"rc={rc}")
+    with tempfile.TemporaryDirectory() as tmp:
+        home, repo = armed_with_roots(tmp, f"{ROOT.lower()}\n", exclude=ROOT.lower())
+        rc, out = commit(repo, home, "ordinary", {"a.md": f"{ROOT} notes\n"})
+        record("a root recorded as excluded in private-terms.json passes",
+               rc == 0 and head_count(repo) == 1, f"rc={rc}")
+    with tempfile.TemporaryDirectory() as tmp:
+        home, repo = armed_with_roots(tmp, None)
+        rc1, _ = commit(repo, home, "ordinary", {"a.md": f"{ROOT} notes\n"})
+        rc2, _ = commit(repo, home, "ordinary", {"b.md": f"about {CLIENT}\n"})
+        record("no roots file keeps today's behaviour: tokens only, no crash",
+               rc1 == 0 and rc2 != 0 and head_count(repo) == 1, f"rc={rc1},{rc2}")
+    with tempfile.TemporaryDirectory() as tmp:
+        home, repo = armed_with_roots(tmp, None)
+        (home / ".config" / "kipi" / "jev-client-roots").mkdir()   # unreadable as a file
+        rc, out = commit(repo, home, "ordinary", {"b.md": f"about {CLIENT}\n"})
+        record("an unreadable roots file is never a crash; tokens still BLOCK",
+               rc == 1 and "Traceback" not in out and head_count(repo) == 0,
+               f"rc={rc}")
+
+    failed =[n for n, ok in results if not ok]
     print()
     if failed:
         print(f"client-name-guard self-test: {len(failed)} FAILED")
