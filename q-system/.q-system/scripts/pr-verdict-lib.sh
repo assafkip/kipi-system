@@ -1086,76 +1086,42 @@ later_round_drop_apply() {
 }
 
 # approval_carry_paths <repo> <base-ref> <approved-sha> <head-sha>
-# Prints `carry` when the push from an approved head stays inside the files that approval
-# covered, else `no: <reason>`. Pure git, no network (ASK-6785).
+# Prints `carry` when the PR's own diff at <head-sha> is byte-identical to its diff at
+# <approved-sha>, else `no: <reason>`. Pure git, no network.
 #
-# WHY. Any push after an approval voided kipi/reviewer-approved, so a done PR stayed
-# unmergeable after one more commit (#1065, #1073, #1074 on 2026-12-09), and at the round cap
-# nothing could re-approve it. A push that only edits files the approved review already read
-# is carried; anything else gets a delta review as before.
+# WHY THIS SHAPE (ASK-6902). ASK-6785 carried an approval over any push that only edited
+# files the approved PR already had. Covered files are not reviewed lines: on #1101, #1102
+# and #1103 (2026-12-11) a post-APPROVE fix commit got kipi/reviewer-approved=success with
+# no model call, against iteration-speed rule 11 (every later round reads the delta). So the
+# only push that carries now is one that leaves the PR's own change untouched: an
+# update-branch merge of the base, or an empty commit. Anything that edits, adds or removes
+# a line of the PR falls through to the delta review (--base <last reviewed sha>), and at
+# the cap to cap-ladder.py.
 #
-# "The approved review's files" = the PR's files at the approved head: git diff of the merge
-# base with <base-ref> to <approved-sha>. A delta round's approval covers the whole PR at that
-# head too, because every earlier round read the rest. Refused, each with its reason:
+# "The PR's own diff" = git diff --full-index of merge-base(<base-ref>, sha) to sha. Full
+# index lines mean a merge of main that touched a PR file (new pre-image blob) also refuses,
+# so main's edits never ride into a PR file unread. A stale <base-ref> after an update-branch
+# merge leaves main's commits inside the head's diff, so it refuses too: the safe side.
+# Refused, each with its reason:
 #   - <approved-sha> is not an ancestor of <head-sha> (rebase, force-push)
-#   - the range crosses a merge of the base branch (the merge base moved): main's files would
-#     ride in unread
-#   - the delta adds, copies or renames a file, or touches a file outside the approved set
-#   - the delta touches a protected path (approval_carry_protected_path), whatever the set
-#   - the delta is empty (the same-tree reuse in pr-review-agent.sh owns that case)
+#   - a merge base is unknown, or a diff cannot be read
+#   - the approved head's PR diff is empty (nothing was approved to carry)
+#   - the PR's own diff changed between the two heads
 approval_carry_paths() {
-  local repo="$1" base="$2" approved="$3" head="$4" mb_a mb_h approved_files delta st p
+  local repo="$1" base="$2" approved="$3" head="$4" mb_a mb_h d_a d_h
   [ -n "$repo" ] && [ -n "$base" ] && [ -n "$approved" ] && [ -n "$head" ] || { echo "no: missing input"; return 0; }
   # A missing object is said as missing, not as a rebase (PR #1082 review, minor).
   git -C "$repo" cat-file -e "${head}^{commit}" 2>/dev/null || { echo "no: ${head:0:12} is not in $repo"; return 0; }
   git -C "$repo" cat-file -e "${approved}^{commit}" 2>/dev/null || { echo "no: ${approved:0:12} is not in $repo"; return 0; }
   git -C "$repo" merge-base --is-ancestor "$approved" "$head" 2>/dev/null || { echo "no: ${approved:0:12} is not an ancestor of ${head:0:12}"; return 0; }
-  # ANY merge commit in the range refuses, whatever the base ref says (PR #1082 review,
-  # major 1): a stale origin/<base> keeps both merge bases equal across an update-branch
-  # merge, and the merge-base check below alone then carries main's commits unread.
-  [ -z "$(git -C "$repo" rev-list --merges "$approved..$head" 2>/dev/null | head -1)" ] || { echo "no: the range contains a merge commit"; return 0; }
   mb_a="$(git -C "$repo" merge-base "$base" "$approved" 2>/dev/null)" || mb_a=""
   mb_h="$(git -C "$repo" merge-base "$base" "$head" 2>/dev/null)" || mb_h=""
-  [ -n "$mb_a" ] && [ "$mb_a" = "$mb_h" ] || { echo "no: the range crosses a merge of the base branch (or its merge base is unknown)"; return 0; }
-  approved_files="$(git -C "$repo" diff --name-only "$mb_a" "$approved" 2>/dev/null)" || { echo "no: cannot list the approved files"; return 0; }
-  delta="$(git -C "$repo" diff --name-status --no-renames "$approved" "$head" 2>/dev/null)" || { echo "no: cannot read the delta"; return 0; }
-  [ -n "$delta" ] || { echo "no: empty delta"; return 0; }
-  while IFS=$'\t' read -r st p; do
-    [ -n "$st" ] || continue
-    case "$st" in M) : ;; A) echo "no: the push adds $p"; return 0 ;; *) echo "no: the push changes $p with status $st"; return 0 ;; esac
-    if approval_carry_protected_path "$p"; then echo "no: the push touches protected path $p"; return 0; fi
-    printf '%s\n' "$approved_files" | grep -qxF -- "$p" || { echo "no: the push touches $p, which the approved review did not cover"; return 0; }
-  done <<<"$delta"
+  [ -n "$mb_a" ] && [ -n "$mb_h" ] || { echo "no: a merge base with $base is unknown"; return 0; }
+  d_a="$(git -C "$repo" diff --full-index --binary --no-renames "$mb_a" "$approved" 2>/dev/null)" || { echo "no: cannot read the approved PR diff"; return 0; }
+  d_h="$(git -C "$repo" diff --full-index --binary --no-renames "$mb_h" "$head" 2>/dev/null)" || { echo "no: cannot read the PR diff at ${head:0:12}"; return 0; }
+  [ -n "$d_a" ] || { echo "no: the approved head has an empty PR diff"; return 0; }
+  [ "$d_a" = "$d_h" ] || { echo "no: the push changes the PR's own diff, so a delta review reads it"; return 0; }
   echo "carry"
-}
-
-# approval_carry_protected_path <path>
-# True for a path an approval never carries over, whatever the review covered: CI
-# (.github/), agent config (.claude/), git hooks, and launchd plists. A change there alters
-# what runs, or what gates, without a reviewer reading it.
-approval_carry_protected_path() {
-  case "/$1" in
-    */.github/*|*/.claude/*|*/hooks/*|*/.githooks/*|*/.husky/*|*/lefthook.yml|*/lefthook-local.yml|*.plist) return 0 ;;
-    # The review gate's own code (PR #1082 review, major 3): a post-approval edit to the
-    # thing that decides approvals must be read, never carried.
-    */pr-review-agent.sh|*/pr-verdict-lib.sh|*/reviewer-floor.sh|*/receipt-carry-approval.sh) return 0 ;;
-  esac
-  # Plus every file the reviewer sources or runs, DERIVED, not listed (PR #1082 review round 2:
-  # a hand list missed review-lean-lib.sh and env-failure-lib.sh one round after it missed the
-  # gate itself). A new helper the reviewer calls is protected the day it is wired in.
-  # Captured, then matched: `producer | grep -q` under a caller's pipefail reports the
-  # producer's SIGPIPE as a miss (measured in this file's own test).
-  local gate_files; gate_files="$(approval_carry_gate_files)"
-  printf '%s\n' "$gate_files" | grep -qxF -- "${1##*/}"
-}
-
-# approval_carry_gate_files: the basenames pr-review-agent.sh and this lib reach through
-# $SCRIPT_DIR or $_PV_LIB_DIR, one per line. Empty if neither file can be read, which only
-# loosens the derived half; the explicit cases above still hold.
-approval_carry_gate_files() {
-  grep -ohE '(\$SCRIPT_DIR|\$\{SCRIPT_DIR\}|\$_PV_LIB_DIR)/[A-Za-z0-9_.-]+' \
-    "$_PV_LIB_DIR/pr-review-agent.sh" "$_PV_LIB_DIR/pr-verdict-lib.sh" 2>/dev/null \
-    | sed 's#.*/##' | grep -vx '\.\.' | sort -u
 }
 
 # approval_carry_live <status-repo> <context> <approved-sha> <head-sha>
