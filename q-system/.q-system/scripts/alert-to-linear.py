@@ -287,6 +287,27 @@ _VOLATILE = [
 ]
 
 
+# ROLLUP ALERTS WHOSE TAIL IS A LIST OF JOB NAMES (ASK-6972). Job names are
+# words, so _VOLATILE keeps them, and a rollup whose job set changed between runs
+# hashed new every run: 50 launchd-watchdog and 15 launchd-fleet tickets in 30
+# days, one per firing, each closed as Duplicate by hand. The list is cut here,
+# per KNOWN shape, rather than by a generic "drop words after a colon" rule,
+# because that rule would also merge two genuinely different alerts from one
+# detector. A new rollup emitter gets its own line here and a test with its real
+# text. Group 1 is kept; the list between group 1 and group 2 is dropped; group 2
+# keeps a suffix that is its own condition ("[NOT filed to Linear: N]" means the
+# watchdog's per-job filing failed, which must not count on the plain ticket).
+_ROLLUP_LISTS = [
+    # launchd-health-check.py: "launchd watchdog: N job issue(s) -- a (x), b (y)"
+    re.compile(r"(launchd watchdog: \d+ job issue\(s\)) -- .*?((?: \[not filed to linear: \d+\])?)$",
+               re.DOTALL),
+    # consulting pipeline/launchd_watch.py:
+    # "launchd fleet: N job(s) reporting a nonzero last exit: a (exit 1) ...; b ..."
+    re.compile(r"(launchd fleet: \d+ job\(s\) reporting a nonzero last exit): .*()$",
+               re.DOTALL),
+]
+
+
 def fingerprint(message: str) -> str:
     """Stable id for 'the same alert, said again'.
 
@@ -296,6 +317,8 @@ def fingerprint(message: str) -> str:
     real 2026-08-10 #general strings as same-fingerprint pairs.
     """
     norm = message.strip().lower()
+    for pattern in _ROLLUP_LISTS:
+        norm = pattern.sub(r"\1\2", norm)
     for pattern, repl in _VOLATILE:
         norm = pattern.sub(repl, norm)
     return hashlib.sha256(norm.strip().encode("utf-8")).hexdigest()[:16]
