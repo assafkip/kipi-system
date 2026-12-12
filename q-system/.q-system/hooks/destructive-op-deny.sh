@@ -356,6 +356,26 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
     return 1
   }
 
+  # ASK-6962: A FLAG BUILT AT RUNTIME. This scan tokenises on whitespace and
+  # expands nothing, so `F=-rf; rm $F DIR` and `git push $(echo --force) ...`
+  # carried a flag it never saw. It cannot know the value, so an expansion in
+  # option position is refused: before `--`, a token starting with `$` or a
+  # backtick. QUOTING DOES NOT HELP: `rm "$F" x` with F=-rf passes `-rf` as one
+  # word and rm reads it as an option. Round 1 exempted quoted forms and the
+  # review showed `rm "$F"`, `"rm" $F` and `\rm $F` all deleting (PR #1113 r1,
+  # major). Only `--` ends the options, so `rm -- "$FILE"` is the safe spelling
+  # and the deny message names it. Every pass runs this, quote-stripped too.
+  _argv_has_unexpanded() {  # _argv_has_unexpanded <token>...
+    local tok
+    for tok in "$@"; do
+      case "$tok" in
+        --) return 1 ;;
+        \$*|\`*|\"\$*|\"\`*) return 0 ;;
+      esac
+    done
+    return 1
+  }
+
   # A long option given as any prefix git accepts: `--del` for `--delete`.
   _argv_has_long_prefix() {  # _argv_has_long_prefix <name> <token>...
     local name="$1"; shift
@@ -554,6 +574,10 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
           _ARGV_REASON="rm carries a recursive or force flag (argv-inspected: a leading flag cannot hide it)"
           return 0
         fi
+        if _argv_has_unexpanded "${rest[@]}"; then
+          _ARGV_REASON="rm has a \$ or backtick operand before --, which can expand to -rf even when quoted; put -- before it: rm -- <operand> (ASK-6962)"
+          return 0
+        fi
         ;;
       git)
         # Walk git's GLOBAL flags to find the subcommand: `git -C DIR reset
@@ -615,6 +639,9 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
             # ref, forced or not. Same reasoning, so the same answer.
             if _argv_has_long dry-run "${ga[@]}"; then
               return 1
+            fi
+            if _argv_has_unexpanded "${ga[@]}"; then
+              _ARGV_REASON="git push has a \$ or backtick operand, which can expand to --force or +branch even when quoted; write it literally (ASK-6962)"; return 0
             fi
             if _argv_has_long force "${ga[@]}" || _argv_has_long force-with-lease "${ga[@]}" \
                || _argv_has_short f "${ga[@]}"; then
