@@ -10,7 +10,7 @@
 
      SHARED, NOT PINNED (job-checkouts.json shared_exceptions, ASK-3967). It reads
      instance-registry.json relative to its own tree. Pinned at origin/main, that copy
-     lacked infohawk on 2026-11-08 while the shared checkout had it, so infohawk tickets
+     lacked project-x on 2026-11-08 while the shared checkout had it, so project-x tickets
      were classed outside the fleet and never owned, exit 0 (PR #654 review, major).
 
      02:00, ahead of com.kipi.linear-alert-triage (02:30) and com.kipi.linear-dor

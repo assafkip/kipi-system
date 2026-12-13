@@ -27,7 +27,7 @@ WHAT IT DOES. One pass over the open board:
     linear_registry.skeleton_project), so it is the fleet's;
   * a ticket in a project no row of the registry copy it read names is counted and
     listed by id, never labelled. "Outside" is a fact about that copy, not the
-    project: on 2026-11-08 origin's copy lacked infohawk, a fleet project (PR #654
+    project: on 2026-11-08 origin's copy lacked project-x, a fleet project (PR #654
     review). So the job runs from the shared checkout, whose copy is current
     (job-checkouts.json, ASK-3967), and the drift itself is ASK-4024.
 

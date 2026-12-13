@@ -79,6 +79,7 @@ def make_repo(tmp, guard, armed=True):
 def commit(repo, home, message, files=None):
     """Run a REAL `git commit -m`. Returns (rc, output). No --no-verify, ever."""
     for name, body in (files or {}).items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
         (repo / name).write_text(body)
         subprocess.run(["git", "add", name], cwd=repo, check=True, capture_output=True)
     env = dict(os.environ, HOME=str(home))
@@ -306,6 +307,41 @@ def main(guard):
         record("--redact never prints a term on stderr",
                "velnik" not in p.stderr.lower() and CLIENT.lower() not in p.stderr.lower()
                and "3" in p.stderr, p.stderr.strip())
+
+    # --- 13. ASK-7012: one separator class, excluded paths, the tracked scan ---
+    # A two-word slug sat in a public test's function name in snake_case and
+    # passed: the guard matched only the hyphen and space spellings.
+    with tempfile.TemporaryDirectory() as tmp:
+        home, repo = armed_with_registry(tmp, ROWS)
+        rc, _ = commit(repo, home, "ordinary",
+                       {"t.py": "def test_dara_velnik_case():\n    pass\n"})
+        record("REGRESSION: a deal slug in snake_case BLOCKS",
+               rc != 0 and head_count(repo) == 0, f"rc={rc}")
+    FONTS = "plugins/kipi-design/skills/ui-ux-pro-max/data/google-fonts.csv"
+    with tempfile.TemporaryDirectory() as tmp:
+        home, repo = make_repo(tmp, guard)
+        rc1, _ = commit(repo, home, "vendored list", {FONTS: f"{CLIENT},Sans Serif\n"})
+        rc2, _ = commit(repo, home, "ordinary", {"other.csv": f"{CLIENT},Sans Serif\n"})
+        record("REGRESSION: the vendored font list is not read; the same line elsewhere BLOCKS",
+               rc1 == 0 and rc2 != 0 and head_count(repo) == 1, f"rc={rc1},{rc2}")
+    with tempfile.TemporaryDirectory() as tmp:
+        home, repo = make_repo(tmp, guard)
+        (repo / "a.md").write_text(f"line one\nabout {CLIENT} here\n")
+        (repo / Path(FONTS)).parent.mkdir(parents=True)
+        (repo / FONTS).write_text(f"{CLIENT},Sans Serif\n")
+        subprocess.run(["git", "add", "-A"], cwd=repo, check=True, capture_output=True)
+        env = dict(os.environ, HOME=str(home))
+        red = subprocess.run([sys.executable, str(guard), "--scan-tracked"], cwd=repo,
+                             capture_output=True, text=True, env=env)
+        (repo / "a.md").write_text("line one\nabout a client here\n")
+        green = subprocess.run([sys.executable, str(guard), "--scan-tracked"], cwd=repo,
+                               capture_output=True, text=True, env=env)
+        allout = (red.stdout + red.stderr + green.stdout + green.stderr).lower()
+        record("REGRESSION: --scan-tracked counts 1 then 0, path:line only, no term printed",
+               red.returncode == 1 and "a.md:2" in red.stdout and "1 tracked line" in red.stdout
+               and FONTS not in red.stdout and green.returncode == 0
+               and "0 tracked line" in green.stdout and CLIENT.lower() not in allout,
+               f"rc={red.returncode},{green.returncode}")
 
     failed = [n for n, ok in results if not ok]
     print()

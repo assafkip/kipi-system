@@ -76,7 +76,9 @@ def _sections(text):
 
 def test_fixture_is_the_snapshot_the_proposal_was_built_on():
     import hashlib
-    assert hashlib.md5(FIXTURE.read_bytes()).hexdigest() == "db00c15fd8b0bca34785cdb14020a10e"
+    # Re-pinned by ASK-7012: one client name in the snapshot became a placeholder,
+    # in the fixture and the proposal alike, because this repo is public.
+    assert hashlib.md5(FIXTURE.read_bytes()).hexdigest() == "5447be1fcbd4de15e4803bced658d256"
 
 
 def test_detector_catches_the_stale_file():
@@ -119,12 +121,12 @@ def test_apply_is_idempotent():
 
 def test_the_floor_paragraph_and_the_recorded_rate_line_carry_the_rule():
     # PR #981 review, minors: the booked-floor paragraph argued against the $500 floor,
-    # and the Prodigy Gold edit was pinned by nothing.
+    # and the Example Client edit was pinned by nothing.
     sections = _sections(_apply(FIXTURE.read_text()))
     think = " ".join(_unstruck(sections["## How you actually think"]).split())
     assert "One floor holds anyway: an hour is never quoted under $500" in think
     assert "over `pipeline.sizer` output" in think
-    assert "Prodigy Gold stays on its recorded rate too" in sections["## What you are for"]
+    assert "Example Client stays on its recorded rate too" in sections["## What you are for"]
 
 
 # Retired prices and sentences a proposal must never put back into sal.md.

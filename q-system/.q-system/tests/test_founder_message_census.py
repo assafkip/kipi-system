@@ -171,7 +171,7 @@ def _morning_brief(tmp_path, monkeypatch, phone_text):
     now = dt.datetime(2026, 11, 11, 7, 0, tzinfo=dt.timezone.utc).astimezone()
     empty = {k: ([], None) for k in ("calendar", "mail", "owed", "overnight")}
     full = dict(empty, calendar=(["09:30 Call with Lee (Zoom)"], None),
-                mail=(["Lee at Portant: SOW questions"], None))
+                mail=(["Lee at Example Co: SOW questions"], None))
     broken = dict(full, mail=([], "HTTPError: 401"))
     # Clean data only: the brief's OWN wording must pass as is. Other people's words
     # (a subject naming a ticket) are test_a_brief_naming_a_ticket_reaches_him_through_the_fallback.
@@ -319,7 +319,7 @@ def test_a_brief_naming_a_ticket_reaches_him_through_the_fallback(chief):
     assert not verdict(chief, message)[0], "the fixture must be one chief refuses, or this proves nothing"
     # Control: the same brief with a clean subject passes as is, so the refusal comes
     # from the third-party subject and not from the brief's own wording.
-    clean = mod.build(now, dict(sources, mail=(["Lee at Portant: SOW questions"], None)))[0]
+    clean = mod.build(now, dict(sources, mail=(["Lee at Example Co: SOW questions"], None)))[0]
     assert verdict(chief, clean)[0], "the brief's own wording is refused; that is claim (a), not a fallback"
     saved = []
     p = FN.plan(chief[0], chief[1], message, "Morning brief", save=lambda t: saved.append(t) or "row1")

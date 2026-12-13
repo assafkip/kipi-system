@@ -138,7 +138,7 @@ ORDINARY_PROBES = (
     "I was told to repot every spring and it turns out that was wrong",
     "The number of people who overwater a monstera is genuinely remarkable",
     "It took me three seasons to see why the bees were leaving that hive",
-    "My whole approach to the garden changed after one very dry summer",
+    "My whole approach to my vegetable patch changed after one very dry summer",
     "There is no way to learn this except by ruining a few of them first",
     "The difference between a good loaf and a bad one is almost never the oven",
     "I check the tyre pressure now because one winter taught me to",
