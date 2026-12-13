@@ -563,6 +563,9 @@ gh_says() {
   cat > "$STUB/gh" <<EOF
 #!/usr/bin/env bash
 case "\$*" in
+  # The reviewer refuses an --issue its PR does not name (ASK-6916); the branch
+  # read names it. CI caught this as rc=1 on the ASK-5847 check.
+  *"headRefName,body"*)                        printf 'sana/ask-aaa\n\n' ;;
   "pr list"*)                                  echo $1 ;;
   "pr view $1 --json mergeStateStatus"*)       echo $2 ;;
   "pr view $1 --json headRefOid"*)             echo ${3:-} ;;
@@ -2643,6 +2646,9 @@ gh_arm() {
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$ARMLOG"
 case "\$*" in
+  # The reviewer refuses an --issue its PR does not name (ASK-6916); the branch
+  # read names it. CI caught this as rc=1 on the ASK-5847 check.
+  *"headRefName,body"*)                        printf 'sana/ask-aaa\n\n' ;;
   "pr list"*)                                  echo $1 ;;
   "pr view $1 --json mergeStateStatus"*)       echo $2 ;;
   "pr view $1 --json headRefOid"*)             echo $3 ;;
@@ -2928,6 +2934,9 @@ gh_arm_probe() {
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$ARMLOG"
 case "\$*" in
+  # The reviewer refuses an --issue its PR does not name (ASK-6916); the branch
+  # read names it. CI caught this as rc=1 on the ASK-5847 check.
+  *"headRefName,body"*)                        printf 'sana/ask-aaa\n\n' ;;
   "pr list"*)                                  echo $1 ;;
   "pr view $1 --json mergeStateStatus"*)       echo $2 ;;
   "pr view $1 --json headRefOid"*)             echo $3 ;;
