@@ -73,7 +73,16 @@ ALLOWED_KEYS = {
     # ASK-1968: what KIND of problem the closed finding was. Allowed only with a
     # value from FINDING_CLASSES below, never free text.
     "finding_class",
+    # ASK-7020: prd_runner writes this nested object on a runtime-control close (ASK-3827,
+    # 2026-11-06). Main held one from 2026-11-09 while this list lacked it, so merging
+    # origin/main into any older branch was refused (PR #345). check_runtime_receipt
+    # holds every field to its own shape; it never takes the slug-only rule, because
+    # the command has spaces.
+    "runtime_receipt",
 }
+# runtime_receipt.load_receipt's return dict. Restated, not imported, as above.
+RUNTIME_RECEIPT_KEYS = {"path", "sha256", "command", "ran_at", "exit_code", "claim_terms"}
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 # Same list as findings_writer.py FINDING_CLASSES. Restated, not imported: this
 # gate runs at commit time and must not crash when a plugin is absent.
 # test_receipt_finding_class.py fails when the two drift.
@@ -216,24 +225,75 @@ def check_gate_record(record, source: str) -> list[str]:
         problems.append(f"{where}: `lifecycle`={record['lifecycle']!r} is not one of "
                         f"{sorted(GATE_LIFECYCLES)}")
     for key in GATE_TEXT_KEYS:
-        if key not in record:
-            continue
-        text = record[key]
-        if not isinstance(text, str) or not text.strip():
-            problems.append(f"{where}: `{key}` must be a non-empty string")
-            continue
-        if len(text) > GATE_MAX_COMMAND_LEN:
-            problems.append(f"{where}: `{key}` is {len(text)} chars "
-                            f"(max {GATE_MAX_COMMAND_LEN})")
-        if "\n" in text or "\r" in text:
-            problems.append(f"{where}: `{key}` spans lines")
-        if key not in GATE_LEAK_KEYS:
-            continue
-        if ABS_PATH_RE.search(text):
-            problems.append(f"{where}: `{key}` names an absolute or home path; a "
-                            "committed gate carries repo-relative paths only")
-        if "@" in text:
-            problems.append(f"{where}: `{key}` holds an @ (an address or a handle)")
+        if key in record:
+            problems.extend(check_text(where, key, record[key],
+                                       leak=key in GATE_LEAK_KEYS))
+    return problems
+
+
+def check_text(where: str, key: str, text, *, leak: bool) -> list[str]:
+    """A one-line text field: a gate's command or protects, a runtime receipt's command.
+    One copy, because a second copy of the leak rules is the one that drifts (ASK-7020)."""
+    if not isinstance(text, str) or not text.strip():
+        return [f"{where}: `{key}` must be a non-empty string"]
+    problems: list[str] = []
+    if len(text) > GATE_MAX_COMMAND_LEN:
+        problems.append(f"{where}: `{key}` is {len(text)} chars "
+                        f"(max {GATE_MAX_COMMAND_LEN})")
+    if "\n" in text or "\r" in text:
+        problems.append(f"{where}: `{key}` spans lines")
+    if not leak:
+        return problems
+    if ABS_PATH_RE.search(text):
+        problems.append(f"{where}: `{key}` names an absolute or home path; a "
+                        "committed row carries repo-relative paths only")
+    if "@" in text:
+        problems.append(f"{where}: `{key}` holds an @ (an address or a handle)")
+    return problems
+
+
+def check_runtime_receipt(where: str, rec) -> list[str]:
+    """Shape rules for the nested runtime_receipt object (ASK-7020).
+
+    `command` holds a shell command, so it gets the gate-command leak rules (one line,
+    bounded, no absolute or home path, no @), not slug-only. The receipt's `output`
+    is NOT on the list: that is free text from a real run, and it stays in the
+    receipt file, out of the public ledger."""
+    if not isinstance(rec, dict):
+        return [f"{where}: `runtime_receipt` is not an object"]
+    problems: list[str] = []
+    unknown = set(rec) - RUNTIME_RECEIPT_KEYS
+    if unknown:
+        problems.append(f"{where}: unknown runtime_receipt key(s) {sorted(unknown)}")
+    if "command" in rec:
+        problems.extend(check_text(where, "runtime_receipt.command", rec["command"],
+                                   leak=True))
+    if "path" in rec:
+        path = rec["path"]
+        if (not isinstance(path, str) or not path or len(path) > MAX_VALUE_LEN
+                or any(ch.isspace() for ch in path) or "@" in path
+                or ABS_PATH_RE.search(path)):
+            problems.append(f"{where}: `runtime_receipt.path`={path!r} is not a short "
+                            "repo-relative path")
+    if "sha256" in rec and not (isinstance(rec["sha256"], str)
+                                and SHA256_RE.match(rec["sha256"])):
+        problems.append(f"{where}: `runtime_receipt.sha256` is not a 64-char hex digest")
+    if "ran_at" in rec:
+        problems.extend(check_value(where, "runtime_receipt.ran_at", rec["ran_at"]))
+    if "exit_code" in rec:
+        code = rec["exit_code"]
+        if code is not None and (isinstance(code, bool) or not isinstance(code, int)):
+            problems.append(f"{where}: `runtime_receipt.exit_code` is not an integer")
+    if "claim_terms" in rec:
+        terms = rec["claim_terms"]
+        if not isinstance(terms, list):
+            problems.append(f"{where}: `runtime_receipt.claim_terms` is not a list")
+        else:
+            for term in terms:
+                if not (isinstance(term, str) and SLUG_RE.match(term)
+                        and len(term) <= MAX_VALUE_LEN):
+                    problems.append(f"{where}: `runtime_receipt.claim_terms` holds "
+                                    f"{term!r}, not a plain word")
     return problems
 
 
@@ -287,6 +347,8 @@ def check_record(number: int, record, source: str = LEDGER) -> list[str]:
                 problems.append(f"{where}: unknown receipts key(s) {sorted(nested_unknown)}")
             for nested_key, nested_value in value.items():
                 problems.extend(check_value(where, f"receipts.{nested_key}", nested_value))
+        elif key == "runtime_receipt":
+            problems.extend(check_runtime_receipt(where, value))
         elif key in ALLOWED_KEYS:
             problems.extend(check_value(where, key, value))
     return problems
