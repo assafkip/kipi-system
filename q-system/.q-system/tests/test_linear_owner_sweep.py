@@ -254,7 +254,8 @@ def test_the_job_runs_the_sweep_with_apply_from_the_shared_checkout():
     origin/main, whose registry lacked project-x on 2026-11-08 while the shared
     checkout had it, so project-x tickets were classed "outside" and never owned,
     exit 0. Its three registry-reading siblings are shared exceptions for the same
-    reason; ASK-3967 moves all four once the registry stops drifting.
+    reason; ASK-3967 was to move all four once the registry stopped drifting. It was
+    canceled 2026-12-11, and ASK-6707 re-dated the exceptions (job-checkouts.json).
     """
     plist = (SCRIPTS / "com.kipi.linear-owner-sweep.plist").read_text()
     assert "q-system/.q-system/scripts/linear-owner-sweep.py --apply" in plist
@@ -264,4 +265,4 @@ def test_the_job_runs_the_sweep_with_apply_from_the_shared_checkout():
     table = json.loads((HERE.parent / "job-checkouts.json").read_text())
     assert "com.kipi.linear-owner-sweep" not in table["pinned"]
     exc = table["shared_exceptions"]["com.kipi.linear-owner-sweep"]
-    assert "instance-registry.json" in exc["reason"] and exc["ticket"] == "ASK-3967"
+    assert "instance-registry.json" in exc["reason"] and exc["ticket"] == "ASK-6707"
