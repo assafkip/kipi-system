@@ -101,6 +101,22 @@ def main(hook):
         rc, _ = run(h, home, bash(f"gh pr create --body-file {body}"))
         record("a mention of the trailer is not a bypass", rc == 2, f"rc={rc}")
 
+        # PR #1138 round 1.
+        rc, _ = run(h, home, bash(f'grep -F needle /nonexistent && gh pr create --body "ok"'))
+        record("an unrelated -F in the same compound is not a body file", rc == 0, f"rc={rc}")
+        rc, _ = run(h, home, bash('gh pr create --body-file "$BODY"'))
+        record("a shell-variable body path is skipped, not blocked", rc == 0, f"rc={rc}")
+        sub = Path(tmp) / "sub"
+        sub.mkdir()
+        (sub / "b.md").write_text(f"about {CLIENT}\n")
+        (Path(tmp) / "b.md").write_text("clean\n")
+        rc, _ = run(h, home, bash("cd sub && gh pr create --body-file b.md", cwd=tmp))
+        record("REGRESSION: a relative body file resolves after cd and BLOCKS", rc == 2, f"rc={rc}")
+        rc, _ = run(h, home, bash(f"gh pr create --body-file - < {sub / 'b.md'}"))
+        record("REGRESSION: -F - with a < redirect BLOCKS", rc == 2, f"rc={rc}")
+        rc, _ = run(h, home, bash(f"cat {sub / 'b.md'} | gh pr comment 3 -F -"))
+        record("REGRESSION: cat file | gh pr comment -F - BLOCKS", rc == 2, f"rc={rc}")
+
         rc, _ = run(h, home, {"tool_name": "Read", "tool_input": {"file_path": "/x"}})
         record("another tool is ignored", rc == 0, f"rc={rc}")
         env_rc = subprocess.run([sys.executable, "-I", str(h)], input="not json",

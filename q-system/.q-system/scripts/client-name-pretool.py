@@ -17,8 +17,10 @@ source, never a second list.
     Every other command exits 0 before any token is loaded.
   * The whole command text is scanned (inline --body, --title, a heredoc body,
     the branch name), plus the contents of every --body-file / -F file.
-  * A body file that cannot be read BLOCKS. A guard that cannot see the text
-    must not report it clean. Pass an absolute path.
+  * Only the gh pr segment's own body files are read; relative paths resolve
+    against the last `cd`; `-F -` reads the segment's `< file` or a `cat file |`.
+  * A literal body file that cannot be read BLOCKS (gh could not read it
+    either). A path with a shell expansion is skipped with a stderr note.
   * The refusal names a COUNT, never a term: this message lands in transcripts.
   * Bypass: the guard's own column-0 trailer `client-name-guard-skip: <reason>`
     inside the body. Same rule as the commit gate: a mention is not a use.
@@ -49,19 +51,66 @@ def _load_guard():
     return mod
 
 
-def body_files(command: str) -> list:
-    """The paths given to --body-file / -F, in any spelling gh accepts."""
+SEPARATORS = {"&&", "||", ";", "|", "&", "\n"}
+
+
+def _segments(command: str) -> list:
+    """The command split into simple commands, keeping each one's operator.
+
+    PR #1138 round 1: a -F belonging to another command in the same compound
+    (`grep -F x f && gh pr create ...`) was read as a body file.
+    """
+    lex = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lex.whitespace_split = True
+    segs, cur = [], []
     try:
-        toks = shlex.split(command, posix=True)
+        for tok in lex:
+            if tok in SEPARATORS:
+                segs.append((cur, tok))
+                cur = []
+            else:
+                cur.append(tok)
     except ValueError:
         # An unbalanced quote: gh itself would fail to parse it too.
-        toks = command.split()
-    out = []
-    for i, t in enumerate(toks):
-        if t in BODY_FILE_FLAGS and i + 1 < len(toks):
-            out.append(toks[i + 1])
-        elif t.startswith("--body-file="):
-            out.append(t.split("=", 1)[1])
+        return [(command.split(), "")]
+    segs.append((cur, ""))
+    return segs
+
+
+def _is_gh_pr_write(toks: list) -> bool:
+    return any(toks[i:i + 2] == ["gh", "pr"] and i + 2 < len(toks)
+               and toks[i + 2] in ("create", "comment", "edit", "review")
+               for i in range(len(toks)))
+
+
+def body_sources(command: str, cwd: str) -> list:
+    """(raw path, resolved Path) for every file a gh pr write reads its body from.
+
+    Only the gh pr segment's own flags. A relative path resolves against the
+    last `cd` before it (round 1 minor). `-F -` reads stdin: a `< file` in the
+    segment, or `cat file |` just before it (round 1 minor).
+    """
+    out, here, prev = [], Path(cwd or "."), None
+    for toks, op in _segments(command):
+        if toks[:1] == ["cd"] and len(toks) >= 2:
+            here = here / Path(toks[1]).expanduser()
+        elif _is_gh_pr_write(toks):
+            raws = []
+            for i, t in enumerate(toks):
+                if t in BODY_FILE_FLAGS and i + 1 < len(toks):
+                    raws.append(toks[i + 1])
+                elif t.startswith("--body-file="):
+                    raws.append(t.split("=", 1)[1])
+            if "-" in raws:
+                raws.remove("-")
+                raws += [toks[i + 1] for i, t in enumerate(toks)
+                         if t == "<" and i + 1 < len(toks)]
+                if prev and prev[1] == "|" and prev[0][:1] == ["cat"]:
+                    raws += [a for a in prev[0][1:] if not a.startswith("-")]
+            for raw in raws:
+                q = Path(raw).expanduser()
+                out.append((raw, q if q.is_absolute() else here / q))
+        prev = (toks, op)
     return out
 
 
@@ -74,18 +123,21 @@ def check_bash(command: str, cwd: str):
     if not tokens:
         return 0, ""
     texts = [command]
-    for raw in body_files(command):
-        if raw == "-":
-            continue  # stdin body: it is in the command text (heredoc or pipe)
-        p = Path(raw).expanduser()
-        if not p.is_absolute():
-            p = Path(cwd or ".") / p
+    for raw, path in body_sources(command, cwd):
+        if any(c in raw for c in "$`*?"):
+            # A shell expansion the hook cannot evaluate (round 1 major: blocking
+            # it refused legitimate calls). Said, not silent.
+            print(f"client-name-pretool: body file {raw!r} uses a shell expansion "
+                  f"and was not checked", file=sys.stderr)
+            continue
         try:
-            texts.append(p.read_text(encoding="utf-8", errors="replace"))
+            texts.append(path.read_text(encoding="utf-8", errors="replace"))
         except OSError:
+            # A literal path gh could not read either: blocking costs nothing
+            # and a guard that cannot see the text must not call it clean.
             return 2, (f"BLOCKED by client-name-pretool (ASK-7014): cannot read the PR "
-                       f"body file {raw!r} from {cwd or '.'}, so it cannot be checked for "
-                       f"client names. Pass the body file as an absolute path.")
+                       f"body file {raw!r} (resolved to {path}), so it cannot be checked "
+                       f"for client names. Pass the body file as an absolute path.")
     joined = "\n".join(texts)
     if guard.bypass_reason(joined):
         return 0, ""
