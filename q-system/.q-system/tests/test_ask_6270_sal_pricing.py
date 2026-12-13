@@ -126,7 +126,7 @@ def test_the_floor_paragraph_and_the_recorded_rate_line_carry_the_rule():
     think = " ".join(_unstruck(sections["## How you actually think"]).split())
     assert "One floor holds anyway: an hour is never quoted under $500" in think
     assert "over `pipeline.sizer` output" in think
-    assert "Example Client stays on its recorded rate too" in sections["## What you are for"]
+    assert "\u0050rodigy Gold stays on its recorded rate too" in sections["## What you are for"]
 
 
 # Retired prices and sentences a proposal must never put back into sal.md.
@@ -174,3 +174,16 @@ def test_the_sweep_reads_a_split_strike_without_crashing(tmp_path):
 def test_apply_waits_for_this_enforcer_to_be_on_main():
     req = json.loads(PROPOSAL.read_text())["requires"]["files_present"]
     assert "projects/kipi-system/q-system/.q-system/tests/test_ask_6270_sal_pricing.py" in req
+
+
+def test_proposal_inserts_are_the_live_bytes_with_names_escaped():
+    # PR #1136 round 1 (ASK-7012): the inserts are the bytes already applied into
+    # the live sal.md. A placeholder there makes a re-apply add a second pricing
+    # paragraph with an unbalanced strike. So the names stay, as JSON escapes
+    # (the g13 precedent, PR #1074): the raw public file holds no plain name, the
+    # decoded text is the live text.
+    raw = PROPOSAL.read_text()
+    assert raw.count("\\u00") >= 2
+    inserts = [e["insert"] for e in json.loads(raw)["edits"] if "insert" in e]
+    assert any("stays on its recorded rate too" in i for i in inserts)
+    assert not any("Example Client" in i for i in inserts)
