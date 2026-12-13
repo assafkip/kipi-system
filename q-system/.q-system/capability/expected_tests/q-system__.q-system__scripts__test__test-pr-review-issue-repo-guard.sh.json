@@ -1,0 +1,4 @@
+{
+ "path": "q-system/.q-system/scripts/test/test-pr-review-issue-repo-guard.sh",
+ "runner": "bash"
+}

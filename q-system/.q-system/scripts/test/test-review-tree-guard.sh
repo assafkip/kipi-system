@@ -142,7 +142,8 @@ run_case() {
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$d/gh-calls.log"
 case "\$1 \$2" in
-  "pr view") printf '$oid\ttree guard case $name\n' ;;
+  # ASK-6916: --issue must be named in the PR; the branch read answers it.
+  "pr view") case "\$*" in *headRefName,body*) printf 'sana/ask-901\n\n' ;; *) printf '$oid\ttree guard case $name\n' ;; esac ;;
   "pr diff") printf 'diff --git a/marker.txt b/marker.txt\n' ;;
 esac
 exit 0
