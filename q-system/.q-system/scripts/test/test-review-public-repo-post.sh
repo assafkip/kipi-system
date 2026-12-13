@@ -254,16 +254,21 @@ case "$(body_of)" in *"Verdict: APPROVE"*"Findings: 0"*) ok "case 4: summary say
   *) bad "case 4: summary does not say APPROVE / Findings: 0" ;; esac
 
 # ===========================================================================
-echo "== 5. private repo: today's behaviour, byte for byte =="
+echo "== 5. private repo: the full review, with client terms masked (ASK-7002) =="
 run_post priv PRIVATE "$REVIEW_TERM"
 REV5="$(ls -t "$WORK/home-priv/.config/kipi/pr-reviews/"*.md 2>/dev/null | head -1)"
 [ -n "$REV5" ] || fail "case 5: no review file was written:
 $(tail -20 "$WORK/run-priv.out")"
-EXPECT5="$( . "$SRC_DIR/pr-verdict-lib.sh"; review_comment_body "$REV5" "REQUEST CHANGES" claude 0 )"
+# The rendered body, then the same guard mask the agent applies, under the same HOME.
+EXPECT5="$( . "$SRC_DIR/pr-verdict-lib.sh"; review_comment_body "$REV5" "REQUEST CHANGES" claude 0 \
+  | HOME="$WORK/home-priv" python3 -I "$SRC_DIR/client-name-guard.py" --redact )"
 [ "$(n_posted)" = 1 ] && ok "case 5: one comment posted" || bad "case 5: $(n_posted) comments posted"
 [ "$(body_of)" = "$EXPECT5" ] \
-  && ok "case 5: the posted body is byte-identical to review_comment_body (unchanged)" \
-  || bad "case 5: the private-repo body differs from review_comment_body"
+  && ok "case 5: the posted body is review_comment_body with terms masked" \
+  || bad "case 5: the private-repo body differs from the masked review_comment_body"
+case "$(body_of)" in *"$TERM_X"*) bad "case 5: the private comment still names the term" ;;
+  *"[client]"*) ok "case 5: the mask fired on the private comment" ;;
+  *) bad "case 5: no mask in the private comment" ;; esac
 case "$(body_of)" in *"diff --git"*) ok "case 5: the private comment still carries the full review" ;;
   *) bad "case 5: the private comment lost the review narrative" ;; esac
 case "$(status_line)" in *"context=kipi/reviewer-approved"*) ok "case 5: commit status set" ;;
