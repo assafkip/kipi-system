@@ -239,6 +239,9 @@ WRITE_CONTROLS_6124 = [
     "case x in (a|b) touch .claude/x;; esac",
     "case x in a) cat y;& b) touch .claude/x;; esac",
     "bash -c 'case x in a) touch .claude/x;; esac'",
+    # PR #1150 round 1: the `PAT )` spelling and the multi-line `(PAT)` form.
+    "case x in a) cat z;; b ) sh -c 'touch .claude/x';; esac",
+    "case x in\n  (b) sh -c 'touch .claude/x';;\nesac",
 ]
 
 # `case` with no .claude in the command is not the guard's business.
