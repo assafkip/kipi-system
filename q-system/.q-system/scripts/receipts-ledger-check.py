@@ -112,9 +112,18 @@ GATE_NAME_RE = re.compile(
 # prd_runner.gate_register's row. Restated, not imported, for the same reason as
 # FINDING_CLASSES: this runs at commit time without the plugin on sys.path.
 GATE_REQUIRED_KEYS = {"gate_id", "prd_id", "issue_id", "command", "registered_at"}
-GATE_ALLOWED_KEYS = GATE_REQUIRED_KEYS | {"lifecycle"}
+# `protects` is the owning issue spec's title (prd_runner._gate_protects, ASK-1969),
+# written on every close that has a spec. The specs themselves are committed under
+# .prd-os/issues, so the title adds no new surface. It gets the shape rules only
+# (string, one line, bounded): the path and @ rules refused 15 of 516 real titles
+# (`/design-chain`, `@cos`), each a close whose gate could not commit, to guard text
+# the spec already published. Round 1 of PR #1131: this key was missing and every
+# real gate was refused.
+GATE_ALLOWED_KEYS = GATE_REQUIRED_KEYS | {"lifecycle", "protects"}
+GATE_TEXT_KEYS = ("command", "protects")
+GATE_LEAK_KEYS = ("command",)
 GATE_LIFECYCLES = {"regression", "historical-receipt", "retired"}
-GATE_MAX_COMMAND_LEN = 600
+GATE_MAX_COMMAND_LEN = 4000  # chief has real 750-char pytest node lists; a bound, not a leak rule
 # A token that starts at / or ~ is an absolute or home path. Repo-relative paths
 # (plugins/x.py) are how a gate names the code it runs, and they are fine.
 ABS_PATH_RE = re.compile(r"(^|[\s='\"(:])[/~]")
@@ -206,21 +215,25 @@ def check_gate_record(record, source: str) -> list[str]:
     if "lifecycle" in record and record["lifecycle"] not in GATE_LIFECYCLES:
         problems.append(f"{where}: `lifecycle`={record['lifecycle']!r} is not one of "
                         f"{sorted(GATE_LIFECYCLES)}")
-    cmd = record.get("command")
-    if "command" in record:
-        if not isinstance(cmd, str) or not cmd.strip():
-            problems.append(f"{where}: `command` must be a non-empty string")
-        else:
-            if len(cmd) > GATE_MAX_COMMAND_LEN:
-                problems.append(f"{where}: `command` is {len(cmd)} chars "
-                                f"(max {GATE_MAX_COMMAND_LEN})")
-            if "\n" in cmd or "\r" in cmd:
-                problems.append(f"{where}: `command` spans lines")
-            if ABS_PATH_RE.search(cmd):
-                problems.append(f"{where}: `command` names an absolute or home path; a "
-                                "committed gate runs repo-relative paths only")
-            if "@" in cmd:
-                problems.append(f"{where}: `command` holds an @ (an address or a handle)")
+    for key in GATE_TEXT_KEYS:
+        if key not in record:
+            continue
+        text = record[key]
+        if not isinstance(text, str) or not text.strip():
+            problems.append(f"{where}: `{key}` must be a non-empty string")
+            continue
+        if len(text) > GATE_MAX_COMMAND_LEN:
+            problems.append(f"{where}: `{key}` is {len(text)} chars "
+                            f"(max {GATE_MAX_COMMAND_LEN})")
+        if "\n" in text or "\r" in text:
+            problems.append(f"{where}: `{key}` spans lines")
+        if key not in GATE_LEAK_KEYS:
+            continue
+        if ABS_PATH_RE.search(text):
+            problems.append(f"{where}: `{key}` names an absolute or home path; a "
+                            "committed gate carries repo-relative paths only")
+        if "@" in text:
+            problems.append(f"{where}: `{key}` holds an @ (an address or a handle)")
     return problems
 
 
@@ -303,7 +316,7 @@ def main() -> int:
 
     if problems:
         sys.stderr.write(
-            "BLOCK: .prd-os/receipts.jsonl and its .prd-os/receipts.d/ fragments are "
+            "BLOCK: .prd-os/receipts.jsonl and the receipts.d/ and gates.d/ fragments are "
             "the .jsonl paths allowed past blocked-paths, and they are committed to a "
             "PUBLIC repo. This commit failed their content check:\n\n"
         )

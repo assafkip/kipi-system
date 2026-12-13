@@ -191,7 +191,7 @@ ok "a committed fragment cannot be renamed to another valid name"
 # to: the writer's exact name, write-once, one record, the producer's keys, and a
 # command with no absolute or home path and no address (the repo is PUBLIC).
 GFRAGS=".prd-os/gates.d"
-GVALID='{"gate_id":"ASK-6961-0a1b2c3d","prd_id":"linear:ASK-6961","issue_id":"ASK-6961","command":"python3 -m pytest -q plugins/prd-os/tests/test_gates_ledger_worktree.py","registered_at":"2026-12-13T00:00:00Z","lifecycle":"regression"}'
+GVALID='{"gate_id":"ASK-6961-0a1b2c3d","prd_id":"linear:ASK-6961","issue_id":"ASK-6961","command":"python3 -m pytest -q plugins/prd-os/tests/test_gates_ledger_worktree.py","registered_at":"2026-12-13T00:00:00Z","lifecycle":"regression","protects":"A worktree gate reaches main only at merge"}'
 gfrag_write() {
   python3 - "$ROOT/plugins/prd-os/scripts" "$1" <<'PY'
 import sys
@@ -215,6 +215,14 @@ F="$(gfrag_write '{"gate_id":"g1","prd_id":"plan:skillsui-gap-fill-2026-07-02","
 allows || fail "a gate row with prd_id plan:<slug> (4 live rows) was refused"
 unstage_gfrags
 ok "a gate row with prd_id plan:<slug> passes"
+F="$(gfrag_write '{"gate_id":"g1","prd_id":"p","issue_id":"i","command":"true","registered_at":"2026-08-01T00:00:00Z","protects":"/design-chain takes a lane; @cos reads ~/.config"}')"; git add "$F"
+allows || fail "a real-shaped issue title in protects was refused (the spec already publishes it)"
+unstage_gfrags
+ok "protects carries an issue title as written"
+F="$(gfrag_write '{"gate_id":"g1","prd_id":"p","issue_id":"i","command":"true","registered_at":"2026-08-01T00:00:00Z","protects":"line one\nline two"}')"; git add "$F"
+allows && fail "a multi-line protects passed"
+unstage_gfrags
+ok "a multi-line protects is refused"
 F="$(gfrag_write '{"gate_id":"g1","prd_id":"plan:call acme","issue_id":"i","command":"true","registered_at":"2026-08-01T00:00:00Z"}')"; git add "$F"
 allows && fail "plan: with free text after it passed"
 unstage_gfrags

@@ -25,6 +25,7 @@ from pathlib import Path
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = PLUGIN_ROOT.parents[1]
 PRD_RUNNER = PLUGIN_ROOT / "scripts" / "prd_runner.py"
+CONTENT_CHECK = REPO_ROOT / "q-system" / ".q-system" / "scripts" / "receipts-ledger-check.py"
 CONFIG = {"config_schema_version": 1, "prds_dir": ".prd-os/prds",
           "issues_dir": ".prd-os/issues", "findings_dir": ".prd-os/findings",
           "state_dir": ".claude/state"}
@@ -70,6 +71,12 @@ def test_a_worktree_gate_reaches_main_only_through_its_merged_branch(tmp_path):
     # The gate checks a file the branch adds: on main before merge it would FAIL,
     # which is exactly the RED the PR #1125 review reproduced.
     (wt / "feature.py").write_text("x = 1\n")
+    # A spec with a title, so the row carries `protects` as every real close does.
+    # PR #1131 round 1: the content check refused that key, and this test never
+    # ran the check, so the real producer's row was never put through it.
+    (wt / ".prd-os" / "issues").mkdir(parents=True)
+    (wt / ".prd-os" / "issues" / "issue-wt.md").write_text(
+        "---\nid: issue-wt\ntitle: A worktree gate reaches main at merge\n---\n")
     gate = module.gate_register(module.load_config(wt), prd_id="prd-x", issue_id="issue-wt",
                                 command="test -f feature.py", lifecycle="regression")
     gate_id = gate["gate_id"]
@@ -80,6 +87,12 @@ def test_a_worktree_gate_reaches_main_only_through_its_merged_branch(tmp_path):
     staged = _git(wt, "diff", "--cached", "--name-only").split()
     frags = [p for p in staged if p.startswith(".prd-os/gates.d/")]
     assert frags, f"the gate fragment is not committable; staged only {staged}"
+    # The public-repo content gate runs at commit; the real row must pass it.
+    row = json.loads((wt / frags[0]).read_text())
+    assert row.get("protects") == "A worktree gate reaches main at merge", row
+    check = subprocess.run([sys.executable, str(CONTENT_CHECK)], cwd=wt,
+                           capture_output=True, text=True)
+    assert check.returncode == 0, check.stderr
     _git(wt, "commit", "-qm", "feature with its gate")
 
     # Unmerged: main cannot see the gate, and main's gates run stays green.
