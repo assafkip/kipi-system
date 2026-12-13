@@ -20,6 +20,9 @@ NS = {"selector": ("q-system/.q-system/verify.sh",
 def _env(**kw) -> dict:
     """os.environ minus CI markers: the gate skips CI by design (PR #1098 review)."""
     e = {k: v for k, v in os.environ.items() if k not in ("CI", "GITHUB_ACTIONS")}
+    # The gate may run `claude plugin update` (ASK-7010). A test must never reach the
+    # live CLI, which writes the real ~/.claude: a missing binary unless a test stubs one.
+    e["KIPI_CLAUDE_BIN"] = "/nonexistent/claude"
     e.update(kw)
     return e
 
@@ -277,3 +280,75 @@ def test_the_gate_names_a_check_that_could_not_run(tmp_path):
     r = subprocess.run(["bash", str(gate), "verify", str(skel)], capture_output=True, text=True, env=env)
     assert r.returncode == 2 and "could not run" in r.stderr, r.stderr
     assert "not on the new setup" not in r.stderr and "bypass" not in r.stderr, r.stderr
+
+
+# ASK-7010: a merged patch bump refused every agent and reviewer fleet-wide until a
+# manual `claude plugin update` (PR #1130, 2026-12-13). The gate now refreshes a
+# patch-only lag once, under a lock, and re-checks with the same strict comparison.
+STUB = """#!/usr/bin/env python3
+import json, os, sys
+log = os.environ["STUB_LOG"]
+open(log, "a").write(" ".join(sys.argv[1:]) + " cwd=" + os.getcwd() + "\\n")
+if os.environ.get("STUB_FAIL"):
+    sys.exit(1)
+if sys.argv[1:3] == ["plugin", "update"]:
+    name = sys.argv[3].split("@")[0]
+    p = os.environ["STUB_INSTALLED"]
+    d = json.load(open(p))
+    for r in d["plugins"][sys.argv[3]]:
+        r["version"] = os.environ["STUB_TO_" + name.replace("-", "_").upper()]
+    json.dump(d, open(p, "w"))
+"""
+
+
+def _lagging(tmp_path, prd: str, dsse: str):
+    """New setup, then the skeleton is bumped past the loaded copies."""
+    home, skel, inst = _fleet(tmp_path, new=True)
+    _w(skel / "plugins/prd-os/.claude-plugin/plugin.json", json.dumps({"version": prd}))
+    _w(skel / "plugins/kipi-dsse/.claude-plugin/plugin.json", json.dumps({"version": dsse}))
+    stub = tmp_path / "claude"
+    _w(stub, STUB)
+    stub.chmod(0o755)
+    _with_surfaces(inst)
+    env = dict(KIPI_CLAUDE_BIN=str(stub), STUB_LOG=str(tmp_path / "calls.log"),
+               STUB_INSTALLED=str(home / ".claude/plugins/installed_plugins.json"),
+               STUB_TO_PRD_OS=prd, STUB_TO_KIPI_DSSE=dsse)
+    return home, skel, inst, env
+
+
+def _gate(home, skel, inst, env):
+    e = _env(KIPI_NEW_SETUP_HOME=str(home), KIPI_SKELETON=str(skel),
+             KIPI_CAPABILITY_TOKEN=str(home / "no-token-tool"), **env)
+    return subprocess.run(["bash", str(inst / "q-system/.q-system/scripts/new-setup-gate.sh"),
+                           "agent", str(inst)], capture_output=True, text=True, env=e, timeout=120)
+
+
+def test_a_patch_bump_is_refreshed_once_and_not_refused(tmp_path):
+    home, skel, inst, env = _lagging(tmp_path, "0.33.4", "0.18.6")
+    r = _gate(home, skel, inst, env)
+    assert r.returncode == 0, r.stderr
+    calls = (tmp_path / "calls.log").read_text()
+    assert "plugin marketplace update kipi" in calls
+    assert "plugin update prd-os@kipi --scope user" in calls
+    assert "plugin update kipi-dsse@kipi --scope user" in calls
+    # Once: a second spawn finds nothing lagging and runs no CLI at all.
+    assert _gate(home, skel, inst, env).returncode == 0
+    assert (tmp_path / "calls.log").read_text() == calls
+
+
+def test_a_minor_gap_still_refuses_and_is_not_refreshed(tmp_path):
+    # Negative control, the gate's purpose: a different minor is an old setup that
+    # needs the instance sync too, so the gate refuses it and never runs the CLI.
+    home, skel, inst, env = _lagging(tmp_path, "0.34.0", "0.18.1")
+    r = _gate(home, skel, inst, env)
+    assert r.returncode == 2, r.stderr
+    assert "prd-os loaded 0.33.2 < skeleton 0.34.0" in r.stderr
+    assert not (tmp_path / "calls.log").exists()
+
+
+def test_a_failed_refresh_still_refuses(tmp_path):
+    home, skel, inst, env = _lagging(tmp_path, "0.33.4", "0.18.1")
+    r = _gate(home, skel, inst, {**env, "STUB_FAIL": "1"})
+    assert r.returncode == 2, r.stderr
+    assert "prd-os loaded 0.33.2 < skeleton 0.33.4" in r.stderr
+    assert "refresh failed" in r.stderr
