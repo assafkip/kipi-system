@@ -62,25 +62,25 @@
       "expires": "2026-12-08"
     },
     "com.kipi.fleet-health": {
-      "reason": "Reads instance-registry.json; the shared checkout's copy is ahead of origin (infohawk, 2026-11-08), so a pinned copy would silently skip an instance.",
+      "reason": "Reads instance-registry.json; the shared checkout's copy is ahead of origin (project-x, 2026-11-08), so a pinned copy would silently skip an instance.",
       "ticket": "ASK-3967",
       "since": "2026-11-08",
       "expires": "2026-12-08"
     },
     "com.kipi.lessons-drift": {
-      "reason": "Reads instance-registry.json, which is ahead of origin in the shared checkout (infohawk).",
+      "reason": "Reads instance-registry.json, which is ahead of origin in the shared checkout (project-x).",
       "ticket": "ASK-3967",
       "since": "2026-11-08",
       "expires": "2026-12-08"
     },
     "com.kipi.linear-triage-health": {
-      "reason": "Reads instance-registry.json, which is ahead of origin in the shared checkout (infohawk).",
+      "reason": "Reads instance-registry.json, which is ahead of origin in the shared checkout (project-x).",
       "ticket": "ASK-3967",
       "since": "2026-11-08",
       "expires": "2026-12-08"
     },
     "com.kipi.linear-owner-sweep": {
-      "reason": "Reads instance-registry.json to tell fleet projects from outside ones; pinned, it read origin's copy, which lacks infohawk, and left infohawk tickets unowned with exit 0 (PR #654 review, major).",
+      "reason": "Reads instance-registry.json to tell fleet projects from outside ones; pinned, it read origin's copy, which lacks project-x, and left project-x tickets unowned with exit 0 (PR #654 review, major).",
       "ticket": "ASK-3967",
       "since": "2026-11-08",
       "expires": "2026-12-08"

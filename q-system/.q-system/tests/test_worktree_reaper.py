@@ -5,6 +5,7 @@ The property that matters: a finished worktree goes, and a worktree holding
 anything that is not already safe elsewhere stays. Every case builds real git
 repos under tmp_path; `gh` is a stub on PATH; nothing touches a live checkout.
 """
+import hashlib
 import importlib.util
 import json
 import os
@@ -649,11 +650,19 @@ def test_a_write_during_salvage_keeps_the_tree(salv, monkeypatch):
     assert (wt / "late.md").exists()
 
 
-def test_shipped_salvage_dir_is_never_the_pure_spectrum_archive():
+def test_shipped_salvage_dir_is_never_the_protected_archive(monkeypatch):
+    # The real name is a client name and this repo is public (ASK-7012), so the
+    # refusal is proven on a fixture digest, and the shipped config is checked
+    # through the same predicate the reaper uses.
     cfg = mod.load_config()
-    assert cfg["salvage_dir"] and "pure-spectrum" not in cfg["salvage_dir"].lower()
-    dest, why = mod._salvage_target({"salvage_dir": "/Volumes/Storage/pure-spectrum/x"}, "/")
-    assert dest is None and "Pure Spectrum" in why
+    assert cfg["salvage_dir"] and not mod._in_protected_archive(cfg["salvage_dir"])
+    fixture = "fixture-arch1"
+    monkeypatch.setattr(mod, "PROTECTED_ARCHIVE_SHA256",
+                        hashlib.sha256(fixture.encode()).hexdigest())
+    monkeypatch.setattr(mod, "PROTECTED_ARCHIVE_LEN", len(fixture))
+    dest, why = mod._salvage_target({"salvage_dir": "/Volumes/Storage/Fixture-Arch1/x"}, "/")
+    assert dest is None and "protected archive" in why
+    assert not mod._in_protected_archive("/Volumes/Storage/other/x")
 
 
 def test_a_bundle_that_fails_verify_keeps_the_tree(salv, monkeypatch):

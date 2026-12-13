@@ -599,13 +599,29 @@ def _probed(cfg: dict, dest: str) -> tuple[bool, str]:
     return memo[dest]
 
 
+# THE ARCHIVE'S NAME IS A CLIENT NAME, SO IT IS HELD AS A HASH (ASK-7012).
+# This file is in a PUBLIC repo; the literal sat here as a substring check and was
+# one of the tracked lines client-name-guard counted. The check is unchanged: a
+# path is refused when any PROTECTED_ARCHIVE_LEN-char window of it, lowercased,
+# hashes to the recorded digest. Same substring semantics as `name in path`.
+PROTECTED_ARCHIVE_SHA256 = "eb04bcc1b8b816d9d2ce4ecf38520176d101e593b0a7085356424de007194064"
+PROTECTED_ARCHIVE_LEN = 13
+
+
+def _in_protected_archive(path: str) -> bool:
+    low = (path or "").lower()
+    n = PROTECTED_ARCHIVE_LEN
+    return any(hashlib.sha256(low[i:i + n].encode()).hexdigest() == PROTECTED_ARCHIVE_SHA256
+               for i in range(len(low) - n + 1))
+
+
 def _storage_target(cfg: dict, wt: str) -> tuple[str | None, str]:
     """salvage_dir, or None and why. It must already exist (an unmounted volume
     is a missing path, never a folder we create on the internal disk), sit on a
     different device from the tree, and pass the write probe."""
     dest = os.path.realpath(os.path.expanduser(cfg["salvage_dir"]))
-    if "pure-spectrum" in dest.lower():   # founder rule: that archive is never written
-        return None, "salvage_dir is inside the Pure Spectrum archive"
+    if _in_protected_archive(dest):   # founder rule: that archive is never written
+        return None, "salvage_dir is inside the protected archive"
     if not os.path.isdir(dest):
         return None, (f"salvage_dir {dest} does not exist (volume not mounted, or the "
                       f"folder is missing; it is never created here)")
@@ -646,8 +662,8 @@ def _salvage_target(cfg: dict, wt: str) -> tuple[str | None, str]:
     fb = _fallback(cfg)
     if dest is not None or fb is None:
         return dest, why
-    if "pure-spectrum" in fb.lower():
-        return None, f"{why}; salvage_fallback_dir is inside the Pure Spectrum archive"
+    if _in_protected_archive(fb):
+        return None, f"{why}; salvage_fallback_dir is inside the protected archive"
     used, cap = _dir_mb(fb), cfg.get("salvage_fallback_max_mb", 500)
     if used >= cap:
         return None, f"{why}; fallback {fb} is full ({used:.0f} of {cap} MB)"

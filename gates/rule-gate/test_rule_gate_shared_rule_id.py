@@ -2,7 +2,7 @@
 """ASK-5448: one rule synced into two nested repos is one rule, not a duplicate owner.
 
 THE SCAR. 2026-11-18 15:23, a consulting session moved its cwd into
-~/projects/consulting/projects/4_points_consulting, a separate repo nested inside the
+~/projects/consulting/projects/client-instance, a separate repo nested inside the
 consulting tree. hot_set() walks up from the cwd, so it held both repos' .claude/rules/.
 The skeleton syncs the same 5 rule files (RULE-2026-11-17-SCOPE-*) into both, byte for
 byte. check_section() refused each copy because the other copy "already" owned its

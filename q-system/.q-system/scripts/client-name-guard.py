@@ -74,9 +74,11 @@ contact, read from the registry that private-terms.json names. See deal_slugs().
 Usage:
     client-name-guard.py --message <file>    # commit-msg: the one authoritative scan
     client-name-guard.py --redact < in > out # mask terms in text bound for a private surface
+    client-name-guard.py --scan-tracked      # path:line of every tracked line naming a term
 """
 
 import argparse
+import functools
 import json
 import os
 import re
@@ -107,6 +109,17 @@ SKIP = "client-name-guard-skip"
 # NOT strip them for `git commit -m`, so a rule that relied on that would be
 # wrong).
 _BYPASS_LINE = re.compile(rf"^{re.escape(SKIP)}(?::[ \t]*\S.*?)?[ \t]*$")
+
+
+# PATHS THE GUARD DOES NOT READ, each with the evidence (ASK-7012). A path here is
+# never a client reference by what it IS, not by what it happens to say today.
+#   * google-fonts.csv (two vendored copies): the upstream Google Fonts catalogue.
+#     One family name in it equals a deal slug. A font name in a font list names
+#     a typeface, not a client, and editing a vendored catalogue would fork it.
+EXCLUDED_PATHS = (
+    "plugins/kipi-design/skills/ui-ux-pro-max/data/google-fonts.csv",
+    "plugins/kipi-design/skills/ui-ux-pro-max/src/data/google-fonts.csv",
+)
 
 
 def bypass_reason(message):
@@ -161,7 +174,8 @@ def staged_added_lines():
     # trade for THIS check: the tokens are ASCII, so a run of undecodable bytes
     # can only ever have hidden an ASCII name that was already unreadable as
     # text, while strict decoding hid the whole rest of the diff behind one byte.
-    r = subprocess.run(["git", "diff", "--cached", "-U0", *_public_merge_base()],
+    r = subprocess.run(["git", "diff", "--cached", "-U0", *_public_merge_base(), "--", "."]
+                       + [f":(top,exclude){x}" for x in EXCLUDED_PATHS],
                        capture_output=True, text=True,
                        encoding="utf-8", errors="replace")
     if r.returncode != 0:
@@ -189,7 +203,15 @@ def load_exclusions():
     items = cfg.get("exclude") if isinstance(cfg, dict) else None
     if not isinstance(items, list):
         return set()
-    return {" ".join(x.lower().split()) for x in items if isinstance(x, str)}
+    # SEPARATOR-INSENSITIVE, because matching is (ASK-7012): once `-`, `_` and
+    # space are one class, `a-b` and `a b` are the same token, and an exclusion
+    # of one spelling that left the other armed could never take effect.
+    return {_norm(x) for x in items if isinstance(x, str)}
+
+
+def _norm(x):
+    """One spelling per token: lowercased, every run of `-`, `_`, space as one space."""
+    return " ".join(re.split(r"[-_\s]+", x.lower().strip())).strip()
 
 
 def _root_lines():
@@ -290,44 +312,37 @@ def deal_slugs():
 def load_tokens():
     if not TOKENS_FILE.exists() and not ROOTS_FILE.exists():
         return None
-    # AN EXCLUSION IS COMPARED IN THE SPELLING hits() MATCHES IN. Scar (ASK-2177
-    # merged with ASK-7002): hits() treats `a-b` and `a b` as one name, so an
-    # exclusion of `a-b` that left the `a b` token armed still blocked `a-b`.
-    excluded = {_flat(x) for x in load_exclusions()}
+    excluded = load_exclusions()
     out = []
     lines = TOKENS_FILE.read_text().splitlines() if TOKENS_FILE.exists() else []
     for line in lines + _root_lines():
         line = " ".join(line.split("#", 1)[0].split())
-        if len(line) > 3 and _flat(line) not in excluded and line.lower() not in out:
+        if len(line) > 3 and _norm(line) not in excluded and line.lower() not in out:
             out.append(line.lower())
     out.extend(s for s in deal_slugs()
-               if len(s) > 3 and _flat(s) not in excluded and s not in out)
+               if len(s) > 3 and _norm(s) not in excluded and s not in out)
     return out
 
 
-def _flat(s):
-    """`s` lowercased with _ - . / runs as one space: the spelling hits() matches."""
-    return " ".join(re.sub(r"[_\-./]+", " ", s.lower()).split())
+@functools.lru_cache(maxsize=None)
+def _pattern(t):
+    """A token as a regex: `-`, `_` and space are one separator class.
+
+    Scar, ASK-7012 (2026-12-12): a two-word deal slug sat in a public test's
+    FUNCTION NAME in snake_case, and the guard passed it, because it matched only
+    the hyphen and space spellings. A slug is one name however it is joined.
+    """
+    parts = [re.escape(x) for x in re.split(r"[-_ ]+", t) if x]
+    # word-ish boundary so a token never fires inside a longer ordinary word.
+    # The founder's own vocabulary getting blocked is how a gate gets turned
+    # off (scar: word-lists-catch-the-founder, 12 of 58 real posts on the
+    # first naive version of a list like this).
+    return rf"(?<![a-z0-9]){'[-_ ]+'.join(parts)}(?![a-z0-9])"
 
 
 def hits(text, tokens):
     low = text.lower()
-    # A SECOND COPY WITH SEPARATORS AS SPACES, matched beside the raw text. Scar
-    # (PR #1114 review): a two-word root reaches this repo as a slug, folder name
-    # or launchd label (`a-b/`, `a_b.json`, `com.a-b.agent`), and a literal match
-    # on "a b" missed all three. Raw text is still searched, so a token listed
-    # with its separator keeps matching as before; this can only add hits.
-    flat = re.sub(r"[_\-./]+", " ", low)
-    found = []
-    for t in tokens:
-        # word-ish boundary so a token never fires inside a longer ordinary word.
-        # The founder's own vocabulary getting blocked is how a gate gets turned
-        # off (scar: word-lists-catch-the-founder, 12 of 58 real posts on the
-        # first naive version of a list like this).
-        pat = rf"(?<![a-z0-9]){re.escape(t)}(?![a-z0-9])"
-        if re.search(pat, low) or re.search(pat, flat):
-            found.append(t)
-    return sorted(set(found))
+    return sorted({t for t in tokens if re.search(_pattern(t), low)})
 
 
 REDACTED = "[client]"
@@ -339,13 +354,8 @@ def redact(text, tokens):
     Longest first, so a two-word token is replaced whole before a shorter token
     inside it can split it.
     """
-    # A SPACE IN A TOKEN MATCHES ANY SEPARATOR RUN. Scar (ASK-2177 merged with
-    # ASK-7002): hits() also searches a copy with _ - . / as spaces, so a root in
-    # slug spelling was a hit but a raw-text redact left it in the review post.
     for t in sorted(tokens, key=len, reverse=True):
-        body = r"[\s_\-./]+".join(re.escape(w) for w in t.split())
-        text = re.sub(rf"(?<![a-z0-9]){body}(?![a-z0-9])", REDACTED,
-                      text, flags=re.IGNORECASE)
+        text = re.sub(_pattern(t.lower()), REDACTED, text, flags=re.IGNORECASE)
     return text
 
 
@@ -368,6 +378,42 @@ def redact_stdin() -> int:
     return 0
 
 
+def scan_tracked() -> int:
+    """--scan-tracked: every tracked line naming a term, as path:line, and a count.
+
+    The public tree's standing exposure, which the commit-msg scan cannot see: it
+    reads only lines being ADDED. Never prints a term. Exit 1 when any line hits,
+    0 when none, 0 with a note when there is no token list (nothing to protect).
+    """
+    tokens = load_tokens()
+    if not tokens:
+        print("client-name-guard: no token list, nothing scanned")
+        return 0
+    r = subprocess.run(["git", "ls-files", "-z"], capture_output=True, text=True)
+    if r.returncode != 0:
+        print(f"BLOCK: git ls-files failed ({r.stderr.strip()})")
+        return 1
+    # One alternation over every token screens a whole file first, so the
+    # per-line, per-token pass runs only on files with a hit (110s -> seconds).
+    anyterm = re.compile("|".join(_pattern(t) for t in tokens))
+    n = 0
+    for rel in filter(None, r.stdout.split("\0")):
+        if rel in EXCLUDED_PATHS:
+            continue
+        try:
+            text = Path(rel).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if not anyterm.search(text.lower()):
+            continue
+        for i, line in enumerate(text.splitlines(), 1):
+            if hits(line, tokens):
+                n += 1
+                print(f"{rel}:{i}")
+    print(f"client-name-guard: {n} tracked line(s) name a client/deal term")
+    return 1 if n else 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     # --staged is GONE. It was a second scan at a stage that cannot see the
@@ -379,9 +425,13 @@ def main() -> int:
                       help="the commit message file (lefthook commit-msg passes {1})")
     mode.add_argument("--redact", action="store_true",
                       help="filter stdin to stdout, replacing every token")
+    mode.add_argument("--scan-tracked", action="store_true",
+                      help="count tracked lines naming a term (path:line only)")
     args = ap.parse_args()
     if args.redact:
         return redact_stdin()
+    if args.scan_tracked:
+        return scan_tracked()
 
     tokens = load_tokens()
     if tokens is None:

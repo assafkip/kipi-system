@@ -162,10 +162,53 @@ def _row_key(sid: str) -> str:
     return "".join(chr(ord("g") + int(c, 16)) for c in digest)
 
 
+# CLIENT-NAME MASK (ASK-7013). Every row's description reaches Linear through
+# message_for() or _comment_body(), and spillover-promote.py's issue body comes
+# through mask() too. Before this, `spillover add` sent the description as
+# written, and a deal slug landed in an issue title (ASK-7002). The guard is
+# the one source of tokens; this only applies it.
+#
+# Guard file ABSENT => warn and pass, the guard's own rule for an absent list: a
+# clone with no guard has no client to protect and must not lose findings.
+# Guard PRESENT but broken => raise. file_record() turns that into a `failed`
+# link the daily check retries, so unmasked text is never sent by accident.
+GUARD = HERE / "client-name-guard.py"
+_GUARD: list = []
+
+
+def _guard():
+    if not _GUARD:
+        if not GUARD.is_file():
+            sys.stderr.write(f"spillover-linear-check: no guard at {GUARD}; "
+                             "client names are NOT masked\n")
+            _GUARD.append((None, []))
+        else:
+            spec = importlib.util.spec_from_file_location("client_name_guard_slc", GUARD)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            _GUARD.append((mod, mod.load_tokens() or []))
+    return _GUARD[0]
+
+
+def mask(text: str) -> str:
+    """`text` with every client/deal term replaced by the guard's placeholder."""
+    mod, tokens = _guard()
+    if mod is None or not tokens or not text:
+        return text
+    if hasattr(mod, "redact"):
+        return mod.redact(text, tokens)
+    # An instance whose guard predates --redact (#1129) still has hits(): mask
+    # each hit with the same word boundary the guard uses.
+    for t in sorted(mod.hits(text, tokens), key=len, reverse=True):
+        text = re.sub(rf"(?<![a-z0-9]){re.escape(t)}(?![a-z0-9])", "[client]",
+                      text, flags=re.IGNORECASE)
+    return text
+
+
 def message_for(rec: dict) -> str:
     """The alert text. Title is its first 110 chars, so the id leads."""
     sid = str(rec.get("id") or "?")
-    desc = " ".join(str(rec.get("description") or "").split())[:600]
+    desc = mask(" ".join(str(rec.get("description") or "").split()))[:600]
     sha = str(rec.get("reviewed_sha") or "").strip()[:12]
     seen = f" | reviewed at {sha}" if sha else ""  # the ledger is git-ignored; the ticket is what a reader sees
     return (f"spillover {sid} ({rec.get('severity') or 'minor'}) from "
@@ -300,6 +343,7 @@ def fate_of(source) -> dict | None:
 
 def post_comment(ident: str, body: str) -> bool:
     """One comment on an existing issue. Same test contract as close_record."""
+    body = mask(body)  # the chokepoint for every comment this file posts (ASK-7013)
     capture = os.environ.get("KIPI_ALERT_CAPTURE")
     if capture:
         try:
@@ -323,7 +367,7 @@ def post_comment(ident: str, body: str) -> bool:
 
 def _comment_body(rec: dict, why: str) -> str:
     sid = str(rec.get("id") or "?")
-    desc = " ".join(str(rec.get("description") or "").split())[:600]
+    desc = mask(" ".join(str(rec.get("description") or "").split()))[:600]
     sha = str(rec.get("reviewed_sha") or "").strip()[:12]
     seen = f" (reviewed at {sha})" if sha else ""  # PR #1051 review: a bundled or riding row shows its head too
     return (f"Spillover `{sid}` ({rec.get('severity') or 'minor'}) from "
@@ -448,8 +492,11 @@ def close_record(rec: dict, repo_root, ln=None) -> dict:
     link = rec.get("linear") or {}
     ident = link.get("identifier")
     target = "canceled" if rec.get("void_reason") else "completed"
-    reason = (rec.get("void_reason") or rec.get("resolution_ref")
-              or "resolved in the spillover ledger")
+    # Masked here, before the capture line and the Linear comment (PR #1137
+    # review round 1): a void reason is free text an agent wrote, same as a
+    # description, and reached Linear unmasked through this close path.
+    reason = mask(str(rec.get("void_reason") or rec.get("resolution_ref")
+                      or "resolved in the spillover ledger"))
     capture = os.environ.get("KIPI_ALERT_CAPTURE")
     if ln is None and capture:
         try:

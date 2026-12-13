@@ -229,3 +229,26 @@ def test_add_output_does_not_deny_the_capture_ticket(repo, tmp_path):
     out = json.loads(res.stdout.strip().splitlines()[-1])
     assert out["linear"]["state"] == "captured"
     assert "no Linear issue was created" not in res.stdout
+
+
+def test_add_masks_a_client_name_before_it_reaches_linear(repo, tmp_path):
+    """ASK-7013: `spillover add` sent --desc to Linear as written, so a deal slug
+    landed in an issue title (ASK-7002). Synthetic token, tmp HOME, the real guard
+    copied beside the filer as production lays it out. Red on origin/main."""
+    shutil.copy2(SKEL_SCRIPTS / "client-name-guard.py",
+                 repo / "q-system" / ".q-system" / "scripts" / "client-name-guard.py")
+    home = tmp_path / "home"
+    (home / ".config" / "kipi").mkdir(parents=True)
+    (home / ".config" / "kipi" / "client-tokens").write_text("Zorptech\n")
+    cap = tmp_path / "capture.txt"
+    env = dict(os.environ, KIPI_ALERT_CAPTURE=str(cap), HOME=str(home))
+    res = subprocess.run([sys.executable, str(PRD_RUNNER), "--repo-root", str(repo),
+                          "spillover", "add", "--source", "ASK-7013", "--id", "sp-mask0001",
+                          "--severity", "major",
+                          "--desc", "Zorptech rows never reach Linear (prd_runner.py)"],
+                         capture_output=True, text=True, env=env, timeout=120)
+    assert res.returncode == 0, res.stderr
+    lines = _captured(cap)
+    assert len(lines) == 1, lines
+    assert "zorptech" not in lines[0].lower()
+    assert "[client] rows never reach Linear" in lines[0]

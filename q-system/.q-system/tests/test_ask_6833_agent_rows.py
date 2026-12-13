@@ -37,7 +37,7 @@ AMBER = {"proposal": QS / "proposals" / "ask-6833-amber-press.json",
          "sections": {"## Press and the case 057 launch": "RULE-2026-12-10-PRESS-AMBER"}}
 SAL = {"proposal": QS / "proposals" / "ask-6833-sal-target.json",
        "fixture": FIX / "sal-agent-2026-12-11.md",
-       "md5": "b6be887b2a0f67a3eb8261d16408ebd6",
+       "md5": "765b6519e0558e2b4e3c9abf7a1a51df",  # re-pinned ASK-7012: a client name became a placeholder
        "rel": ".claude/agents/sal.md",
        "sections": {"## Who you are advising": "RULE-2026-10-16-D-SAL-TARGET"}}
 
