@@ -3,8 +3,8 @@
 Local verify runs as the same OS user as the agent, so three forgeries reached a green
 (ASK-1810 findings 1, 2 and 7b): downgrade `verify_contract` in the untracked state file, append
 "the real script ran" to the observer log, or exec() a copy under the real file name.
-ci_reverify.py never reads the state file. It takes the contract from the spec's generated-by
-`at=` and the clock, and runs the checks from the committed bytes. A forgery then has to sit
+ci_reverify.py never reads the state file. It holds every closed issue to contract 2, refuses a
+generated-by `at=` in the future of the CI clock, and runs the checks from the committed bytes. A forgery then has to sit
 in the PR diff.
 
 Fixtures come from producers: the spec is rendered by the real prd_split.py and loaded and
@@ -131,7 +131,7 @@ def test_the_same_fixture_on_the_tracked_path_goes_green(tmp_path):
     assert re.search(r"ci_reverify: probe-1 contract 2 ok .*scripts/tool\.py", r.stdout), r.stdout
 
 
-def test_a_backdated_marker_on_a_spec_this_pr_adds_is_still_contract_2(tmp_path):
+def test_a_backdated_marker_on_a_spec_this_pr_adds_is_contract_2(tmp_path):
     repo = _tool_repo(tmp_path, COPY_TEST)
     _set_marker_at(repo, "probe-1", "2026-01-01T00:00:00Z")
     r = _reverify(repo, _pr(repo))
@@ -139,15 +139,23 @@ def test_a_backdated_marker_on_a_spec_this_pr_adds_is_still_contract_2(tmp_path)
     assert "scripts/tool.py" in r.stderr
 
 
-def test_a_spec_older_than_contract_2_on_the_base_is_grandfathered(tmp_path):
+def test_an_old_spec_on_the_base_is_not_grandfathered(tmp_path):
+    # PR #1141 round 1, major: load sets contract 2 whatever the spec's date, so a spec dated
+    # before contract 2 shipped is no exemption. The reviewer's reproducer: a real open spec's
+    # date, the spec on the base, the state downgraded, a check that runs only a copy.
     repo = _tool_repo(tmp_path, COPY_TEST)
-    _set_marker_at(repo, "probe-1", "2026-09-01T00:00:00Z")
+    _set_marker_at(repo, "probe-1", "2026-07-24T21:08:00Z")
+    state_path = repo / ".claude/state/active-issue.json"
+    state = json.loads(state_path.read_text())
+    state["verify_contract"] = 1
+    state_path.write_text(json.dumps(state))
+    assert _issue(repo, "verify").returncode == 0, "the forgery no longer passes locally"
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "spec on base")
     base = _git(repo, "rev-parse", "HEAD")
     r = _reverify(repo, _pr(repo, base=base))
-    assert r.returncode == 0, r.stdout + r.stderr
-    assert "probe-1 contract 1" in r.stdout and "grandfathered" in r.stdout
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "scripts/tool.py" in r.stderr and "tracked path" in r.stderr
 
 
 def test_a_future_dated_marker_is_refused(tmp_path):

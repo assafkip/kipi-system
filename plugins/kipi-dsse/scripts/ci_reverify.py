@@ -7,8 +7,9 @@ reached a green there (ASK-1810 findings 1, 2 and 7b):
      verify, so a check that only runs a temp-dir copy closes;
   2. append "the real script ran" to the observer log, whose path the check inherited;
   7b. exec(compile(src, <real path>, 'exec')) labels any source as the real file.
-This file never reads the state file. The contract comes from the spec's generated-by `at=`
-and the CI clock, and the checks run from the committed bytes. What is left of 2 and 7b is code
+This file never reads the state file. Every closed issue is held to contract 2 (no
+grandfathering: see below), the spec's generated-by `at=` must not be in the future of the CI
+clock, and the checks run from the committed bytes. What is left of 2 and 7b is code
 that has to sit in the PR diff, where the reviewer reads it. That is the bar, not impossibility:
 code inside the observed process can always lie about itself.
 
@@ -35,11 +36,13 @@ import issue_runner as ir  # noqa: E402
 import ledger_fragments  # noqa: E402
 from check_budget import full_suite_checks  # noqa: E402
 
-# The commit that made contract 2 the load default: 9c6f4e6e (#374, ASK-1796), committed
-# 2026-09-19 20:35:47 -0700. A spec generated before it was loaded under contract 1 and keeps
-# it. Local verify grandfathers by LOAD time, which only the state file knows, so CI uses the
-# spec's own date: an issue whose spec is newer than this cannot have been loaded before it.
-CONTRACT_2_SINCE = datetime(2026, 9, 20, 3, 35, 47, tzinfo=timezone.utc)
+# NO GRANDFATHERING (PR #1141 round 1, major). The first version held a spec generated before
+# contract 2 shipped (9c6f4e6e, 2026-09-20) to contract 1. But cmd_load sets verify_contract=2
+# at EVERY load, whatever the spec's date, and amend only raises it; the one issue loaded
+# under contract 1 closed 2026-09-19. So that branch exempted 63 of 78 open specs, and the
+# only way to reach contract 1 today is the state-file downgrade this file exists to catch.
+# Every closed issue is held to contract 2. The spec's at= and the clock only refuse a marker
+# that is malformed or dated in the future.
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
@@ -75,23 +78,17 @@ def closed_issue_ids(root: Path, paths: ir.Paths, base: str) -> list[str]:
     return ids
 
 
-def contract_for(marker_at: str, spec_is_new: bool, now: datetime) -> tuple[int | None, str]:
-    """(contract, reason). None is a refusal."""
+def marker_refusal(marker_at: str, now: datetime) -> str | None:
+    """Why the spec's generated-by at= cannot be trusted, or None."""
     try:
         at = datetime.fromisoformat(marker_at.replace("Z", "+00:00"))
         if at.tzinfo is None:
             raise ValueError
     except ValueError:
-        return None, f"generated-by at={marker_at!r} is not an ISO time with a zone"
+        return f"generated-by at={marker_at!r} is not an ISO time with a zone"
     if at > now:
-        return None, f"generated-by at={marker_at} is in the future of the CI clock ({now:%Y-%m-%dT%H:%M:%SZ})"
-    # A spec this PR adds was loaded after contract 2 shipped, whatever date it carries. A
-    # backdated at= on a new spec is a downgrade written into the diff; it is refused here.
-    if spec_is_new:
-        return 2, "spec is added by this PR"
-    if at < CONTRACT_2_SINCE:
-        return 1, f"spec generated {marker_at}, before contract 2 ({CONTRACT_2_SINCE:%Y-%m-%d}); grandfathered"
-    return 2, f"spec generated {marker_at}"
+        return f"generated-by at={marker_at} is in the future of the CI clock ({now:%Y-%m-%dT%H:%M:%SZ})"
+    return None
 
 
 def recompute(paths: ir.Paths, checks: list[str], allowed: list[str]) -> tuple[list[str], dict]:
@@ -134,7 +131,6 @@ def reverify(root: Path, base: str, now: datetime | None = None) -> int:
     if not ids:
         print(f"ci_reverify: this PR closes no issue (no closeout row added since {base[:12]}); nothing to re-verify")
         return 0
-    mb = _git(root, "merge-base", base, "HEAD").stdout.strip() or base
     failed = 0
     for issue_id in ids:
         problems: list[str] = []
@@ -148,20 +144,16 @@ def reverify(root: Path, base: str, now: datetime | None = None) -> int:
             if marker is None:
                 problems.append("its spec has no generated-by marker, so its contract cannot be read")
             else:
-                rel = spec.relative_to(root).as_posix()
-                is_new = _git(root, "cat-file", "-e", f"{mb}:{rel}").returncode != 0
-                contract, why = contract_for(marker["marker_at"], is_new, now)
-                if contract is None:
-                    problems.append(why)
-                elif contract == 1:
-                    print(f"ci_reverify: {issue_id} contract 1 ({why}); not recomputed")
-                    continue
+                refused = marker_refusal(marker["marker_at"], now)
+                if refused:
+                    problems.append(refused)
                 else:
                     refusals, summary = recompute(paths, list(fm.get("required_checks") or []),
                                                   list(fm.get("allowed_files") or []))
                     problems.extend(refusals)
                     if not refusals:
-                        print(f"ci_reverify: {issue_id} contract 2 ok ({why}); real path "
+                        print(f"ci_reverify: {issue_id} contract 2 ok (spec generated "
+                              f"{marker['marker_at']}); real path "
                               f"{summary['driven'] or 'none required'}; defined/ran "
                               f"{', '.join(summary['defined_vs_ran'])}")
         if problems:
