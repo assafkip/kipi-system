@@ -1062,41 +1062,65 @@ def detect_cron_shells_claude(ctx, cron_text=None) -> list:
 
 
 def detect_open_spillover(_ctx) -> list:
-    """Open spillover items — real findings someone decided not to fix yet."""
+    """Open `blocker` spillover rows: the only rows that wedge an inherited closeout.
+
+    NARROWED, NOT RETIRED (ASK-148). This filed "Open spillover backlog is
+    blocking the closeout gates" whenever ANY row was open, and reopened ASK-148
+    six times; on 2026-12-13 it fired over 24 open rows, none a blocker. The claim
+    was false since ASK-526: `_spillover_blocks` in prd_runner.py makes an
+    inherited row block a scoped `gates run` only at `blocker`, and every
+    medium-and-up row already gets its own Linear issue at capture, so an
+    aggregate of all open rows duplicated those issues as noise. Retiring the
+    check outright was rejected: one inherited blocker wedges EVERY scope in the
+    repo, which is exactly the fleet-wide fact a daily health check should name.
+    """
     runner = REPO_ROOT / "plugins/prd-os/scripts/prd_runner.py"
     if not runner.is_file():
         return []
     try:
-        # `--open` is load-bearing. Without it the command lists RESOLVED items too,
-        # and the ledger is append-only so an id appears once per state change --
-        # scraping the unfiltered output reported 115 when the truth was 81. A
-        # health check that files a wrong number into a permanent issue is worse
-        # than one that files nothing.
-        res = subprocess.run(["python3", str(runner), "spillover", "list", "--open"],
+        # `--open` is load-bearing: the ledger is append-only, and the unfiltered
+        # list once reported 115 where the truth was 81. `--json` because the
+        # text form carries no severity, and severity is the whole question now.
+        res = subprocess.run(["python3", str(runner), "spillover", "list", "--open", "--json"],
                              capture_output=True, text=True, timeout=60, cwd=REPO_ROOT)
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"spillover list could not run: {type(exc).__name__}") from exc
+    if res.returncode != 0:
+        raise RuntimeError(f"spillover list exited {res.returncode}")
+    try:
+        rows = json.loads(res.stdout or "")
+    except ValueError as exc:
+        # Blind, not clean. The regex reader this replaced turned any output
+        # change into "0 open" silently, which is how a detector lies forever.
+        raise RuntimeError("spillover list produced no parseable JSON") from exc
+    # Same test as the inherited branch of `_spillover_blocks`: exact `blocker`.
+    blockers = sorted({r["id"] for r in rows
+                       if r.get("status") == "open" and r.get("id")
+                       and (r.get("severity") or "").strip().lower() == "blocker"})
+    if not blockers:
         return []
-    open_ids = sorted(set(re.findall(r"\[open\]\s+(sp-[0-9a-f]{8})", res.stdout or "")))
-    if not open_ids:
-        return []
-    shown = open_ids[:25]
-    more = len(open_ids) - len(shown)
+    shown = blockers[:25]
+    more = len(blockers) - len(shown)
     return [{
-        # Stable subject: ONE standing issue, re-read each day, never a new issue
-        # per morning. The count lives in the body, which is updatable; putting it
-        # in the dedup key would fork a permanent issue every time it changed.
-        "subject": "open-spillover",
-        "title": "Open spillover backlog is blocking the closeout gates",
+        # NEW subject on purpose. "open-spillover" keyed ASK-148, which the
+        # founder closed as not needed; reusing the key would reopen it. One
+        # standing issue under this key, count in the updatable body only.
+        "subject": "open-blocker-spillover",
+        "title": "Open blocker spillover rows are blocking every scoped closeout",
         "body": (
-            f"**{len(open_ids)} open spillover item(s).** `prd_runner.py gates run` stays "
-            "RED while any is open, so these block every closeout in the repo.\n\n"
+            f"**{len(blockers)} open `blocker` spillover row(s).** `prd_runner.py "
+            "gates run` fails on an inherited open item only when it is a "
+            "`blocker` (`_spillover_blocks`, ASK-526), so each row below turns "
+            "every scoped run in the repo RED until it is resolved, voided or "
+            "reclassified. Rows at medium/high/major are not listed: they block "
+            "only the run whose scope opened them, and each has its own issue.\n\n"
             + "\n".join(f"- `{i}`" for i in shown)
-            + (f"\n- ...and {more} more (`prd_runner.py spillover list --open`)" if more else "")
-            + "\n\n## Action\nEach leaves the ledger through a recorded resolution: "
-              "`spillover resolve <id>` with `--resolution-ref <closed-issue>`, "
-              "`--resolution-commit <merged-sha>`, `--resolution-proof '<cmd with {tree}>' "
-              "--broken-at <sha>`, or `--void \"<reason>\"`. Hand-clearing the gate "
-              "is not possible."
+            + (f"\n- ...and {more} more (`prd_runner.py spillover list --open --json`)"
+               if more else "")
+            + "\n\n## Action\nEach leaves through a recorded decision: "
+              "`spillover resolve <id>` with `--resolution-ref <closed-issue>` or "
+              "`--resolution-commit <merged-sha>`, `--void \"<reason>\"`, or "
+              "`spillover reclassify <id> --severity X --reason ...`."
         ),
     }]
 
@@ -2784,7 +2808,7 @@ DETECTORS = [
     },
     {
         "id": "open-spillover",
-        "description": "open spillover items blocking the closeout gates",
+        "description": "open `blocker` spillover rows, which block every scoped closeout (ASK-148)",
         "detect": detect_open_spillover,
         "action": "file_issue",
         "lesson_waived": (
@@ -2978,7 +3002,7 @@ def file_findings(findings: list, apply: bool, filer: str = "fleet-health-daily.
     detector keys, so a finding both jobs see stays one issue instead of two.
 
     A known key is not the end of the story. Findings here roll up under stable
-    subjects on purpose (`cron-shells-claude`, `open-spillover`), so their CONTENT
+    subjects on purpose (`cron-shells-claude`, `open-blocker-spillover`), so their CONTENT
     changes while their identity does not. `continue`-on-known — the shipped v1 —
     meant the second offending crontab line, and every one after it, was never
     surfaced to anyone: the detector reported 1 finding forever and the count in
