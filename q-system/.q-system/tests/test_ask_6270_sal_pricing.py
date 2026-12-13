@@ -129,46 +129,66 @@ def test_the_floor_paragraph_and_the_recorded_rate_line_carry_the_rule():
     assert "\u0050rodigy Gold stays on its recorded rate too" in sections["## What you are for"]
 
 
-# Retired prices and sentences a proposal must never put back into sal.md.
-RETIRED = STALE + [re.compile(p) for p in (r"\$7,500", r"\$9,000", r"standard build", r"RULE-2026-11-30-O")]
+# Retired prices and sentences a proposal must never put back into ANY agent file.
+# ASK-6304: G13's josh edit said "never hourly (RULE-2026-11-30-D, RULE-2026-11-30-O)",
+# which the sal-only sweep never read and STALE's "never hourly for new work" missed.
+RETIRED = STALE + [re.compile(p, re.I) for p in (
+    r"\$7,500", r"\$9,000", r"standard build", r"RULE-2026-11-30-[DO]\b", r"never hourly")]
+AGENTS = ".claude/agents/"
 
 
-def sal_proposal_problems(proposals_dir):
-    """Every OTHER proposal editing sal.md must not reinstall the reversed rule. The G13
-    proposal did exactly that while sitting unapplied (PR #981 review, major)."""
+def agent_proposal_problems(proposals_dir):
+    """Every OTHER proposal editing any agent file must not reinstall the reversed rule.
+    The G13 proposal did exactly that while sitting unapplied (PR #981 review, major;
+    widened from sal.md to every agent file by ASK-6304)."""
     out = []
     for p in sorted(proposals_dir.glob("*.json")):
         if p.name == PROPOSAL.name:
             continue
-        # One proposal's inserts are read together: this PR's own shape opens a strike in
-        # one edit and closes it in the next, so a per-edit balance check crashed on it
-        # (PR #981 review round 2). An odd total is reported, never raised.
-        joined = "\n".join(e.get("insert", "") for e in json.loads(p.read_text()).get("edits", [])
-                           if e.get("file") == REL)
-        if joined.count("~~") % 2:
-            out.append(f"{p.name}: unbalanced strike markers")
-            continue
-        body = re.sub(r"~~.*?~~", "", joined, flags=re.S)
-        out += [f"{p.name}: {rx.pattern}" for rx in RETIRED if rx.search(body)]
+        edits = json.loads(p.read_text()).get("edits", [])
+        for agent in sorted({e.get("file", "") for e in edits if e.get("file", "").startswith(AGENTS)}):
+            out += _retired_in(p.name, agent, [e for e in edits if e.get("file") == agent])
     return out
 
 
+def _retired_in(name, agent, edits):
+    # One proposal's inserts for one file are read together: this PR's own shape opens a
+    # strike in one edit and closes it in the next, so a per-edit balance check crashed
+    # on it (PR #981 review round 2). An odd total is reported, never raised.
+    joined = "\n".join(e.get("insert", "") for e in edits)
+    if joined.count("~~") % 2:
+        return [f"{name} {agent}: unbalanced strike markers"]
+    body = re.sub(r"~~.*?~~", "", joined, flags=re.S)
+    return [f"{name} {agent}: {rx.pattern}" for rx in RETIRED if rx.search(body)]
+
+
 def test_no_other_proposal_reinstalls_the_reversed_rule():
-    assert sal_proposal_problems(PROPOSAL.parent) == []
+    assert agent_proposal_problems(PROPOSAL.parent) == []
 
 
 def test_the_sweep_catches_a_proposal_like_the_old_g13(tmp_path):
-    # Negative control, built from the G13 sal edit as it stood before this PR.
+    # Negative control, built from the G13 sal edit as it stood before PR #981.
     (tmp_path / "old-g13.json").write_text(json.dumps({"edits": [{
         "file": REL, "op": "insert_before", "anchor": "## What you are not for\n",
         "insert": "- Prices (RULE-2026-11-30-O): per case from $7,500.\n- Never hourly for new work.\n"}]}))
-    assert len(sal_proposal_problems(tmp_path)) >= 3
+    assert len(agent_proposal_problems(tmp_path)) >= 3
+
+
+def test_the_sweep_reads_every_agent_file_not_only_sal(tmp_path):
+    # Negative control, ASK-6304: G13's josh edit as it stood on 2026-12-13.
+    (tmp_path / "old-g13-josh.json").write_text(json.dumps({"edits": [{
+        "file": ".claude/agents/josh.md", "op": "insert_before", "anchor": "## X\n",
+        "insert": "- Price shapes are per case, per build and a monthly fractional seat, "
+                  "never hourly (RULE-2026-11-30-D,\n  RULE-2026-11-30-O). The amounts are Sal's.\n"}]}))
+    problems = agent_proposal_problems(tmp_path)
+    assert any("josh.md" in p and "never hourly" in p for p in problems), problems
+    assert any("RULE-2026-11-30-[DO]" in p for p in problems), problems
 
 
 def test_the_sweep_reads_a_split_strike_without_crashing(tmp_path):
     # A future proposal in this PR's own shape must be judged, not crash the sweep.
     (tmp_path / "next.json").write_text(PROPOSAL.read_text())
-    assert sal_proposal_problems(tmp_path) == []
+    assert agent_proposal_problems(tmp_path) == []
 
 
 def test_apply_waits_for_this_enforcer_to_be_on_main():
