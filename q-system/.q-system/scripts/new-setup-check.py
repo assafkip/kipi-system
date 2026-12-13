@@ -33,6 +33,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import shlex
+import subprocess
 import sys
 from pathlib import Path
 
@@ -300,6 +303,161 @@ def repo_pieces(repo: Path, home: Path) -> dict[str, tuple[bool, str]]:
     }
 
 
+# A WIRED PreToolUse HOOK THAT IS MISSING OR NOT EXECUTABLE FAILS THE DAILY RUN (ASK-1250).
+# Scar: destructive-op-deny.sh is run by settings.json as a BARE PATH, so `chmod -x`
+# disarms the guard and Claude Code reports nothing. The only watcher was a sentence
+# in the file's header asking a person to notice a file mode. ASK-1118 found it once,
+# by luck, after a canary file was deleted.
+# Judged: the program a hook command runs, when it is a path. A bare path must be
+# executable; a path handed to an interpreter (python3, bash) must exist. Not judged
+# and not printed: a `test -f X && ...` or `if` guard (optional by design), inline
+# code (-c, -m), and shell that is not one plain command. settings.local.json is
+# not read. Only the full daily run judges hooks; --repo (the Agent hook, worker
+# pick, reviewer) does not, so a stale hook path cannot refuse every spawn.
+INTERPRETERS = {"python", "python3", "bash", "sh", "zsh", "node", "ruby", "perl", "uv"}
+# Judging only what is wired misses a guard whose settings entry was DROPPED: one
+# fewer line, still green. So these must be wired in ~/.claude/settings.json and
+# judged there (idea from the unpushed sana/ask-1250-v2 build, fde296b4).
+REQUIRED_HOOKS = ("destructive-op-deny.sh",)
+HOOK_STATE = ".local/state/kipi/new-setup-check-hooks.json"
+
+
+def _expand(tok: str, home: Path, project: Path | None) -> str | None:
+    if "CLAUDE_PROJECT_DIR" in tok:
+        if project is None:
+            return None
+        tok = tok.replace("${CLAUDE_PROJECT_DIR}", str(project)).replace("$CLAUDE_PROJECT_DIR", str(project))
+    tok = tok.replace("${HOME}", str(home)).replace("$HOME", str(home))
+    if tok.startswith("~/"):
+        tok = str(home) + tok[1:]
+    return None if "$" in tok else tok
+
+
+def hook_target(cmd: str, home: Path, project: Path | None) -> tuple[Path | None, str]:
+    """(path, runner) for the program a hook command runs; runner is "" for a bare
+    path, else the interpreter's name. (None, reason) when it is not judged."""
+    first = re.split(r"&&|\|\||;|\|", cmd, maxsplit=1)[0].strip()
+    if re.match(r"(test|if|\[)\b", first):
+        return None, "conditional"
+    try:
+        toks = shlex.split(first)
+    except ValueError:
+        return None, "unparsed shell"
+    # Prefixes hid a 0644 guard from the PR #346 parser (review minor, twice).
+    while toks:
+        if re.match(r"[A-Za-z_][A-Za-z0-9_]*=", toks[0]):
+            toks.pop(0)
+        elif toks[0] in ("exec", "nohup", "command", "env"):
+            toks.pop(0)
+        elif toks[0] == "timeout" and len(toks) > 1:
+            del toks[:2]
+        else:
+            break
+    if not toks:
+        return None, "no program"
+    prog = _expand(toks[0], home, project)
+    runner = ""
+    if prog and Path(prog).name in INTERPRETERS:
+        runner = Path(prog).name
+        rest = toks[1:]
+        if runner == "uv" and rest[:1] == ["run"]:
+            rest = rest[1:]
+        while rest and rest[0].startswith("-"):
+            if rest[0] in ("-c", "-m"):
+                return None, "inline code"
+            # Flags that take a value: the value is not the script (review minor, PR #346).
+            if rest[0] in ("-W", "-X", "-O", "--with", "--python") and len(rest) > 1:
+                rest = rest[2:]
+            else:
+                rest = rest[1:]
+        if not rest:
+            return None, "no script"
+        prog = _expand(rest[0], home, project)
+    if not prog or not prog.startswith("/"):
+        return None, "not a path"
+    return Path(prog), runner
+
+
+def hook_findings(home: Path, repos: list) -> tuple[list[tuple[bool, str]], list[str], int, int]:
+    """Lines (ok, text) for every judged hook path once, the broken paths, and how
+    many wired commands were not judged, and how many distinct paths were judged."""
+    sources = [(home / ".claude/settings.json", None)] + [(p / ".claude/settings.json", p) for _, p in repos]
+    lines, broken, seen, user_names, skipped = [], [], set(), set(), 0
+    for sp, project in sources:
+        if not sp.is_file():
+            continue
+        try:
+            groups = json.loads(sp.read_text()).get("hooks", {}).get("PreToolUse", []) or []
+        except (OSError, ValueError, AttributeError) as exc:
+            # A bad JSON file is not a hook to chmod (PR #346 review minor).
+            lines.append((False, f"{sp}: cannot read settings ({exc.__class__.__name__})"))
+            broken.append(str(sp))
+            continue
+        for g in groups if isinstance(groups, list) else []:
+            for h in (g.get("hooks") or []) if isinstance(g, dict) else []:
+                cmd = h.get("command") if isinstance(h, dict) else None
+                if not isinstance(cmd, str):
+                    continue
+                path, runner = hook_target(cmd, home, project)
+                if path is None:
+                    skipped += 1
+                    continue
+                if project is None:
+                    user_names.add(path.name)
+                if str(path) in seen:
+                    continue
+                seen.add(str(path))
+                if not path.is_file():
+                    ok, why = False, "missing"
+                elif runner:
+                    ok, why = True, f"present (run by {runner})"
+                elif os.access(path, os.X_OK):
+                    ok, why = True, "executable"
+                else:
+                    ok, why = False, f"not executable (mode {path.stat().st_mode & 0o777:04o})"
+                lines.append((ok, f"{path}: {why}"))
+                if not ok:
+                    broken.append(str(path))
+    user_settings = home / ".claude/settings.json"
+    if str(user_settings) not in broken:      # unreadable is already its own FAIL
+        for name in REQUIRED_HOOKS:
+            if name not in user_names:
+                lines.append((False, f"{name}: not wired as a PreToolUse hook in {user_settings}"))
+                broken.append(f"unwired:{name}")
+    return lines, broken, skipped, len(seen)
+
+
+def alert_hooks_on_change(home: Path, broken: list[str]) -> str:
+    """One slack-notify.sh line per change of the broken set, not one per run.
+    Recovery is recorded, not filed: a ticket that says "fine now" is noise for Sana.
+    A failed send leaves the old state, so the next run sends again."""
+    state = home / HOOK_STATE
+    try:
+        prev = sorted(json.loads(state.read_text()).get("broken") or [])
+    except (OSError, ValueError, AttributeError):
+        prev = []
+    now = sorted(set(broken))
+    if now == prev:
+        return ""
+    if now:
+        notify = os.environ.get("KIPI_NEW_SETUP_NOTIFY") or str(Path(__file__).resolve().with_name("slack-notify.sh"))
+        # FILE NAMES ONLY, NEVER PATHS (PR #1143 review blocker): a fleet repo path can
+        # carry a client's name, and the Linear ticket slack-notify.sh files cannot be
+        # deleted. The full paths stay local, in the state file and the run's log.
+        names = sorted({Path(b).name for b in now})
+        msg = ("new-setup-check: a PreToolUse hook is missing, not executable or not wired, so "
+               f"the guard is OFF (ASK-1250): {', '.join(names)}. Paths in new-setup-check.out.log.")
+        try:
+            rc = subprocess.run(["bash", notify, msg], capture_output=True, text=True, timeout=60).returncode
+        except (OSError, subprocess.TimeoutExpired):
+            rc = -1
+        if rc != 0:
+            return f"hook alert not sent (notifier exit {rc}); retried next run"
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text(json.dumps({"broken": now}))
+    return "hook alert sent" if now else "hooks recovered; state recorded"
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--repo")
@@ -343,6 +501,18 @@ def main(argv=None) -> int:
             print(f"  {'ok  ' if ok else 'FAIL'} {k}: {why}")
         for f in fixes:
             print(f"  fix: {f}")
+    if not args.repo:
+        # "HOOKS", not "FAIL ...": the plist's old-setup alert greps '^FAIL ' for a
+        # repo row, and this block alerts on its own, once per change.
+        lines, broken, skipped, judged = hook_findings(HOME, repos)
+        failed += bool(broken)
+        print(f"HOOKS {'FAIL' if broken else 'PASS'} ({judged} PreToolUse hook path(s) judged; "
+              f"{skipped} wired command(s) not judged: test -f guard, inline code or not one plain command)")
+        for ok, text in lines:
+            print(f"  {'ok  ' if ok else 'FAIL'} {text}")
+        note = alert_hooks_on_change(HOME, broken)
+        if note:
+            print(f"  {note}")
     return 1 if failed else 0
 
 
