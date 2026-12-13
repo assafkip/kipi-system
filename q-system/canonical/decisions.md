@@ -378,26 +378,6 @@ The rows live in `q-system/.q-system/secret-reach-registry.json`.
 `q-system/.q-system/scripts/secret-reach-inventory.py` fails when a reachable
 secret has no row, or an authority row has no tagged decision here that names it.
 
-### RULE-2026-09-13-A: The CRM local-proof file stays a presence gate, and it is not a control against a local agent
-- **Origin:** [SYSTEM-INFERRED]
-- **Decision:** `ask-crm-local-proof` stays a presence check. Its job is to
-  keep a cloud clone or CI checkout from sending real Gmail, and it does that
-  job: those environments do not have the file. It is NOT a control against an
-  agent on this machine, and no doc should cite it as one. On this machine the
-  file already exists, and a session running as the founder's uid can read it
-  and could create it with `touch`. So it adds no authority a local agent lacks.
-  The authority to send sits in the Gmail credential the CRM uses.
-- **Why presence is kept and not replaced with a capability token:** the
-  destructive-op token needs Touch ID for every use. That fits an action a person
-  is present for. CRM sending is delegated to unattended bots (founder-directed
-  2026-09-11: each bot can send mail and DMs). A biometric on every send would
-  make the founder the next actor on every message, which is the design failing.
-- **Date:** 2026-09-13
-- **Revisit:** If the CRM starts sending from an environment other than this
-  machine, or the agent moves to a separate uid. The Gmail credential is
-  `ask-crm-gmail-token`, bound in RULE-2026-09-13-C. The consulting doc wording
-  is captured as spillover from ASK-1251.
-
 ### RULE-2026-09-13-B: Every other reachable authority secret stays where it is, recorded rather than moved
 - **Origin:** [SYSTEM-INFERRED]
 - **Decision:** These stay as they are today: `kipi-linear-api-key`,
@@ -455,3 +435,25 @@ secret has no row, or an authority row has no tagged decision here that names it
 - **Revisit:** When either retired Slack webhook is confirmed dead (the row can
   go), or when `client-tokens`, `posthog-api-key` or `voice-gate-key` has a
   known reader and a known grant.
+
+### RULE-2026-09-13-D: The CRM local-proof file is an OPEN RISK, recorded and not decided
+- **Origin:** [SYSTEM-INFERRED]
+- **Decision:** none yet. `ask-crm-local-proof` is recorded as an open risk.
+  What is known: its job is to keep a cloud clone or CI checkout from sending
+  real Gmail, and those environments do not have the file. On this machine the
+  file exists, and a session running as the founder's uid can read it and could
+  create it with `touch`, so it is NOT a control against a local agent and no
+  doc should cite it as one. The authority to send sits in the Gmail credential
+  the CRM uses (`ask-crm-gmail-token`, bound in RULE-2026-09-13-C).
+- **Why it stays open:** the 2026-12-13 triage on ASK-1251 ruled that a `touch`
+  enabling real Gmail sending is a risk call, so the agent records it and does
+  not settle it. The one option weighed and not taken: a per-use capability
+  token. The destructive-op token needs Touch ID per use, and CRM sending is
+  delegated to unattended bots (founder-directed 2026-09-11), so a biometric
+  per send would make the founder the next actor on every message.
+- **Date:** 2026-09-13, reworded to an open risk 2026-12-13. Renumbered from
+  RULE-2026-09-13-A, which ASK-1247 holds on main.
+- **Revisit:** If the CRM starts sending from an environment other than this
+  machine, or the agent moves to a separate uid. The consulting doc wording
+  is captured as spillover from ASK-1251.
+

@@ -57,6 +57,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import posixpath
 import re
 import shlex
 import stat
@@ -148,9 +149,14 @@ def glob_prefix(row, scan_dirs):
     if not prefix or any(c in prefix for c in "*?["):
         raise RegistryError(f"file row {row['id']!r}: glob {glob!r} must be "
                             "<literal dir>/* with no other wildcard")
-    if prefix.rstrip("/") in {d.rstrip("/") for d in scan_dirs}:
-        raise RegistryError(f"file row {row['id']!r}: glob {glob!r} blankets the "
-                            "whole scan dir, which would classify every secret in it")
+    # Round 5: string equality let `~/.config/*` or `~/*` through, and an
+    # ancestor of a scan dir blankets it just as surely. normpath folds `..`.
+    norm = posixpath.normpath(prefix)
+    for d in scan_dirs:
+        d = posixpath.normpath(d)
+        if d == norm or d.startswith(norm.rstrip("/") + "/"):
+            raise RegistryError(f"file row {row['id']!r}: glob {glob!r} blankets the "
+                                f"scan dir {d!r}, which would classify every secret in it")
     return prefix
 
 
@@ -190,11 +196,39 @@ def env_names(name_re):
     return sorted(k for k in os.environ if name_re.search(k))
 
 
+def strip_comment(line):
+    """The line up to its first shell comment.
+
+    Round 5: shlex commenters="#" opened a comment at ANY `#`, so `${#arr}` or a
+    URL fragment hid every later export on the line and the scan read GREEN. The
+    shell opens a comment only at the start of an unquoted word, so track quotes
+    and word starts here and hand shlex no commenters at all.
+    """
+    quote, escaped, word_start = "", False, True
+    for i, ch in enumerate(line):
+        if escaped:
+            escaped, word_start = False, False
+        elif quote:
+            if ch == quote:
+                quote = ""
+            elif ch == "\\" and quote == '"':
+                escaped = True
+        elif ch == "\\":
+            escaped, word_start = True, False
+        elif ch in "'\"":
+            quote, word_start = ch, False
+        elif ch == "#" and word_start:
+            return line[:i]
+        else:
+            word_start = ch.isspace() or ch in SHELL_PUNCTUATION
+    return line
+
+
 def shell_commands(line):
     """Split one profile line into commands (lists of words), quotes respected."""
-    lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+    lexer = shlex.shlex(strip_comment(line), posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
-    lexer.commenters = "#"
+    lexer.commenters = ""
     try:
         words = list(lexer)
     except ValueError:

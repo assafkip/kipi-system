@@ -367,3 +367,35 @@ def test_an_instance_checkout_refuses_without_an_explicit_decisions_file(tmp_pat
     (tmp_path / "inst" / "instance-registry.json").write_text("{}")
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
     assert proc.returncode != 2 or "instance-registry.json" not in proc.stderr
+
+
+def test_a_glob_on_an_ancestor_of_a_scan_dir_refuses(tmp_path):
+    """PR #345 review round 5, minor: the guard compared the glob to a scan dir by
+    string equality, so `~/.config/*` or `~/*` classified every scanned file and
+    the file scan read GREEN with no decision made."""
+    for bad in ("~/.config/*", "~/*", "~/.config/kipi/../kipi/*"):
+        reg = base_registry()
+        reg["rows"].append({"id": "wide", "kind": "file", "glob": bad,
+                            "class": "knowledge", "grants": "x"})
+        proc, _ = run(tmp_path, reg)
+        assert proc.returncode == 2, (bad, proc.stdout, proc.stderr)
+        assert "glob" in proc.stderr and "Traceback" not in proc.stderr, proc.stderr
+
+
+def test_a_mid_word_hash_does_not_hide_a_later_export(tmp_path):
+    """PR #345 review round 5, minor: shlex commenters="#" opened a comment at any
+    `#`, so `${#arr}` or a URL fragment hid every later export on the line. In
+    the shell a `#` opens a comment only at the start of an unquoted word."""
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".zshrc").write_text(
+        "n=${#arr}; export LEN_TOKEN=v\n"
+        "u=https://x.test/p#frag; export URL_TOKEN=v\n"
+        "export Q=\"a #b\"; export QUOTED_TOKEN=v\n"
+        "export PLAIN=1 # export COMMENT_TOKEN=v\n"
+        "true;# export SEMI_COMMENT_TOKEN=v\n")
+    proc, _ = run(tmp_path, base_registry(), sources=["shell"])
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    for name in ("LEN_TOKEN", "URL_TOKEN", "QUOTED_TOKEN"):
+        assert f"[UNCLASSIFIED] {name}" in proc.stdout, (name, proc.stdout)
+    assert "COMMENT_TOKEN" not in proc.stdout, proc.stdout
