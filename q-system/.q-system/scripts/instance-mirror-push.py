@@ -22,8 +22,10 @@ instance repo every run, and a branch shows up as work in progress. refs/kipi-mi
 is a backup, not a branch. The local tracking copy sits under the pseudo-remote
 `kipi-mirror`, not `origin`, so `git fetch --prune origin` never deletes it.
 
-WHAT IT NEVER DOES. It never moves a local branch, never merges, never forces. A
-rejected push (the local branch was rewound) is reported and left alone. A public or
+WHAT IT NEVER DOES. It never moves a local branch and never merges. It never loses a
+mirrored commit: when a branch was amended or rebased past its mirror, the old mirror
+tip is first kept under refs/kipi-mirror-archive/<branch>/<sha12>, and only then is
+the mirror moved, with a lease on that exact old tip. A public or
 unknown remote gets no push: instance exhaust (session memory, client state) must not
 leave the machine for a public repo. An unknown visibility pushes nothing and
 exits 1.
@@ -37,13 +39,19 @@ import json
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parents[2]
 MIRROR_REF = "refs/kipi-mirror/"
 LOCAL_REF = "refs/remotes/kipi-mirror/"
+ARCHIVE_REF = "refs/kipi-mirror-archive/"
 GITHUB_SLUG = re.compile(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?/?$")
+
+
+class RegistryError(Exception):
+    """The instance registry could not be read; the run must not look healthy."""
 
 
 def git(repo, *args, timeout=120) -> subprocess.CompletedProcess:
@@ -53,10 +61,12 @@ def git(repo, *args, timeout=120) -> subprocess.CompletedProcess:
 
 def fleet_repos(registry: Path) -> list:
     """Live, skeleton-managed registry instances. Same filter as fleet-health-daily."""
+    # why raise (PR #1157 review, minor): returning [] made a missing or broken
+    # registry print nothing and exit 0, the same as a healthy run with no work.
     try:
-        entries = json.loads(registry.read_text()).get("instances", [])
-    except (OSError, ValueError):
-        return []
+        entries = json.loads(registry.read_text())["instances"]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise RegistryError(f"cannot read {registry}: {exc}") from exc
     repos = []
     for entry in entries:
         if str(entry.get("status", "")).startswith("merged"):
@@ -77,15 +87,27 @@ def origin_slug(repo) -> str | None:
     return match.group(1) if match else None
 
 
-def gh_visibility(slug: str) -> str:
-    """'private', 'public', or 'unknown'. Any failure is 'unknown': nothing is pushed."""
+def gh_visibility(slug: str, attempts: int = 2, pause_s: float = 5.0) -> str:
+    """'private', 'public', or 'unknown'. Any failure is 'unknown': nothing is pushed.
+
+    why a retry (PR #1157 review, minor): one transient 502 or rate limit failed the
+    whole run, and launchd-health files every failing run as a ticket."""
+    for attempt in range(attempts):
+        value = _gh_visibility_once(slug)
+        if value in ("private", "public"):
+            return value
+        if attempt + 1 < attempts:
+            time.sleep(pause_s)
+    return "unknown"
+
+
+def _gh_visibility_once(slug: str) -> str:
     try:
         out = subprocess.run(["gh", "api", f"repos/{slug}", "--jq", ".visibility"],
                              capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired):
         return "unknown"
-    value = out.stdout.strip().lower()
-    return value if out.returncode == 0 and value in ("private", "public") else "unknown"
+    return out.stdout.strip().lower() if out.returncode == 0 else "unknown"
 
 
 def unpushed_branches(repo) -> list:
@@ -104,16 +126,38 @@ def unpushed_branches(repo) -> list:
 
 
 def mirror_branch(repo, branch: str) -> str:
-    """Push one branch to its mirror ref. Returns 'pushed' or 'rejected: <why>'."""
+    """Copy one branch to its mirror ref. Returns 'pushed', 'pushed, previous tip
+    archived at <ref>', or 'rejected: <why>'."""
     sha = git(repo, "rev-parse", f"refs/heads/{branch}").stdout.strip()
-    push = git(repo, "push", "--porcelain", "origin",
+    sent = git(repo, "push", "--porcelain", "origin",
                f"{sha}:{MIRROR_REF}{branch}", timeout=600)
-    if push.returncode != 0:
-        # why never --force: a rejection means the local branch was rewound past what
-        # the mirror holds. Forcing would drop the only off-machine copy of those commits.
-        return "rejected: " + (push.stderr.strip() or push.stdout.strip())[-200:]
+    result = "pushed" if sent.returncode == 0 else replace_rewound_mirror(repo, branch, sha)
+    if result.startswith("rejected"):
+        return result
     git(repo, "update-ref", f"{LOCAL_REF}{branch}", sha)
-    return "pushed"
+    return result
+
+
+def replace_rewound_mirror(repo, branch: str, sha: str) -> str:
+    """The branch was amended, rebased or reset past its mirror. Keep the old tip under
+    a new archive ref first, then move the mirror with a lease on that exact old tip.
+
+    why not reject forever (PR #1157 review, major): a plain `commit --amend` on an
+    already-mirrored branch made every later run fail, and its new commits were never
+    copied. why not a bare force: the old tip may be the only copy of its commits."""
+    fetched = git(repo, "fetch", "-q", "origin", f"{MIRROR_REF}{branch}", timeout=600)
+    if fetched.returncode != 0:
+        return "rejected: cannot read the old mirror tip: " + fetched.stderr.strip()[-160:]
+    old = git(repo, "rev-parse", "FETCH_HEAD").stdout.strip()
+    archive = f"{ARCHIVE_REF}{branch}/{old[:12]}"
+    kept = git(repo, "push", "--porcelain", "origin", f"{old}:{archive}", timeout=600)
+    if kept.returncode != 0:
+        return "rejected: could not archive the old tip: " + kept.stderr.strip()[-160:]
+    moved = git(repo, "push", "--porcelain", f"--force-with-lease={MIRROR_REF}{branch}:{old}",
+                "origin", f"{sha}:{MIRROR_REF}{branch}", timeout=600)
+    if moved.returncode != 0:
+        return "rejected: " + (moved.stderr.strip() or moved.stdout.strip())[-200:]
+    return f"pushed, previous tip archived at {archive}"
 
 
 def mirror_repo(repo, visibility_of, dry_run: bool) -> dict:
@@ -161,8 +205,12 @@ def main(argv=None) -> int:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--registry", default=str(REPO_ROOT / "instance-registry.json"))
     args = parser.parse_args(argv)
-    rows = run(fleet_repos(Path(args.registry)), visibility_of=gh_visibility,
-               dry_run=args.dry_run)
+    try:
+        repos = fleet_repos(Path(args.registry))
+    except RegistryError as exc:
+        print(f"instance-mirror-push: {exc}", file=sys.stderr)
+        return 1
+    rows = run(repos, visibility_of=gh_visibility, dry_run=args.dry_run)
     print_rows(rows)
     return 1 if any(r["status"].startswith("failed") for r in rows) else 0
 

@@ -47,9 +47,8 @@ def instance(tmp_path, monkeypatch):
     sh(repo, "push", "-q", "origin", "main")
     commit(repo, "local-1")
     tip = commit(repo, "local-2")
-    # The real origin URL is GitHub; point the slug parser at a fake one, push at the bare.
-    sh(repo, "remote", "set-url", "origin", "https://github.com/acme/inst.git")
-    sh(repo, "remote", "set-url", "--push", "origin", str(bare))
+    # origin stays the bare repo for fetch and push; only the slug lookup is stubbed.
+    monkeypatch.setattr(mirror, "origin_slug", lambda r: "acme/inst")
     monkeypatch.setattr(mirror, "git", _git_with_env)
     return repo, bare, tip
 
@@ -111,16 +110,56 @@ def test_dry_run_pushes_nothing(instance):
     assert stranded(repo) == "2"
 
 
-def test_a_rewound_branch_is_rejected_never_forced(instance):
-    repo, bare, tip = instance
+def test_an_amended_branch_keeps_the_old_tip_and_moves_the_mirror(instance):
+    """PR #1157 review, major: an amend on a mirrored branch used to fail every run."""
+    repo, bare, old_tip = instance
     mirror.run([repo], visibility_of=lambda slug: "private")
-    sh(repo, "reset", "-q", "--hard", "HEAD~2")       # throwaway clone only
-    sh(repo, "update-ref", "-d", "refs/remotes/kipi-mirror/main")
-    commit(repo, "divergent")
+    sh(repo, "commit", "-q", "--amend", "-m", "local-2 amended")      # throwaway clone
+    new_tip = sh(repo, "rev-parse", "HEAD")
+    rows = mirror.run([repo], visibility_of=lambda slug: "private")
+    assert rows[0]["status"] == "ok", rows[0]
+    archive = f"refs/kipi-mirror-archive/main/{old_tip[:12]}"
+    assert rows[0]["branches"]["main"] == f"pushed, previous tip archived at {archive}"
+    assert sh(bare, "rev-parse", archive) == old_tip                  # nothing lost
+    assert sh(bare, "rev-parse", "refs/kipi-mirror/main") == new_tip
+    assert stranded(repo) == "0"
+    assert mirror.run([repo], visibility_of=lambda slug: "private")[0]["branches"] == {}
+
+
+def test_a_failed_archive_never_moves_the_mirror(instance, monkeypatch):
+    """Negative self-test: if the old tip cannot be kept, the mirror must not move."""
+    repo, bare, old_tip = instance
+    mirror.run([repo], visibility_of=lambda slug: "private")
+    sh(repo, "commit", "-q", "--amend", "-m", "local-2 amended")
+    real_git = mirror.git
+
+    def git_refusing_archive(r, *args, timeout=120):
+        if args and args[0] == "push" and any("kipi-mirror-archive" in a for a in args):
+            return subprocess.CompletedProcess(args, 1, "", "archive refused")
+        return real_git(r, *args, timeout=timeout)
+
+    monkeypatch.setattr(mirror, "git", git_refusing_archive)
     rows = mirror.run([repo], visibility_of=lambda slug: "private")
     assert rows[0]["status"] == "failed"
-    assert rows[0]["branches"]["main"].startswith("rejected")
-    assert sh(bare, "rev-parse", "refs/kipi-mirror/main") == tip
+    assert sh(bare, "rev-parse", "refs/kipi-mirror/main") == old_tip
+
+
+def test_a_broken_registry_exits_1(tmp_path):
+    """PR #1157 review, minor: a missing registry used to exit 0 with no output."""
+    assert mirror.main(["--registry", str(tmp_path / "missing.json")]) == 1
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json")
+    assert mirror.main(["--registry", str(bad)]) == 1
+
+
+def test_one_transient_gh_failure_is_retried(monkeypatch):
+    """PR #1157 review, minor: one 502 used to fail the whole run."""
+    answers = iter(["unknown", "private"])
+    monkeypatch.setattr(mirror, "_gh_visibility_once", lambda slug: next(answers))
+    monkeypatch.setattr(mirror.time, "sleep", lambda s: None)
+    assert mirror.gh_visibility("acme/inst") == "private"
+    monkeypatch.setattr(mirror, "_gh_visibility_once", lambda slug: "unknown")
+    assert mirror.gh_visibility("acme/inst") == "unknown"
 
 
 def test_second_run_is_a_no_op(instance):
@@ -128,6 +167,12 @@ def test_second_run_is_a_no_op(instance):
     mirror.run([repo], visibility_of=lambda slug: "private")
     rows = mirror.run([repo], visibility_of=lambda slug: "private")
     assert rows[0]["branches"] == {}
+
+
+def test_origin_slug_reads_github_urls():
+    assert mirror.GITHUB_SLUG.search("https://github.com/acme/inst.git").group(1) == "acme/inst"
+    assert mirror.GITHUB_SLUG.search("git@github.com:acme/inst").group(1) == "acme/inst"
+    assert mirror.GITHUB_SLUG.search("https://gitlab.com/acme/inst.git") is None
 
 
 def test_registry_filter_skips_merged_and_unmanaged(tmp_path, instance):
