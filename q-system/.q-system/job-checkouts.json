@@ -38,94 +38,94 @@
   ],
   "shared_exceptions": {
     "com.kipi.lessons-daily": {
-      "reason": "Writes tracked files in the checkout (q-system/output/lessons-daily.out, q-system/memory/.sycophancy-monthly-stamp) and untracked logs that readers expect there.",
-      "ticket": "ASK-3967",
-      "since": "2026-11-08",
-      "expires": "2026-12-08"
+      "reason": "Writes tracked files in the checkout (q-system/output/lessons-daily.out, q-system/memory/.sycophancy-monthly-stamp) and untracked logs that readers expect there. Re-dated 2026-12-13 under ASK-6707: the migration ticket ASK-3967 was canceled in the 2026-12-11 backlog cut, so no move is scheduled; this expiry re-asks whether one is.",
+      "ticket": "ASK-6707",
+      "since": "2026-12-13",
+      "expires": "2027-01-12"
     },
     "com.kipi.openloops-heartbeat": {
-      "reason": "Writes tracked q-system/memory/open-loops.json and q-system/output/heartbeat-run-last.json in the checkout; sessions read them there.",
-      "ticket": "ASK-3967",
-      "since": "2026-11-08",
-      "expires": "2026-12-08"
+      "reason": "Writes tracked q-system/memory/open-loops.json and q-system/output/heartbeat-run-last.json in the checkout; sessions read them there. Re-dated 2026-12-13 under ASK-6707: the migration ticket ASK-3967 was canceled in the 2026-12-11 backlog cut, so no move is scheduled; this expiry re-asks whether one is.",
+      "ticket": "ASK-6707",
+      "since": "2026-12-13",
+      "expires": "2027-01-12"
     },
     "com.kipi.weekly-improve": {
-      "reason": "Writes q-system/output/weekly-improve.log in the checkout and reads untracked inputs there.",
-      "ticket": "ASK-3967",
-      "since": "2026-11-08",
-      "expires": "2026-12-08"
+      "reason": "Writes q-system/output/weekly-improve.log in the checkout and reads untracked inputs there. Re-dated 2026-12-13 under ASK-6707: the migration ticket ASK-3967 was canceled in the 2026-12-11 backlog cut, so no move is scheduled; this expiry re-asks whether one is.",
+      "ticket": "ASK-6707",
+      "since": "2026-12-13",
+      "expires": "2027-01-12"
     },
     "com.kipi.voice-refresh": {
-      "reason": "Its stdout and stderr go to q-system/output/voice-refresh-nudge.out and .err in the checkout, and it reads q-system/output/voice-corpus/, which is untracked.",
-      "ticket": "ASK-3967",
-      "since": "2026-11-08",
-      "expires": "2026-12-08"
+      "reason": "Its stdout and stderr go to q-system/output/voice-refresh-nudge.out and .err in the checkout, and it reads q-system/output/voice-corpus/, which is untracked. Re-dated 2026-12-13 under ASK-6707: the migration ticket ASK-3967 was canceled in the 2026-12-11 backlog cut, so no move is scheduled; this expiry re-asks whether one is.",
+      "ticket": "ASK-6707",
+      "since": "2026-12-13",
+      "expires": "2027-01-12"
     },
     "com.kipi.fleet-health": {
-      "reason": "Reads instance-registry.json; the shared checkout's copy is ahead of origin (project-x, 2026-11-08), so a pinned copy would silently skip an instance.",
-      "ticket": "ASK-3967",
-      "since": "2026-11-08",
-      "expires": "2026-12-08"
+      "reason": "Reads instance-registry.json; the shared checkout's copy is ahead of origin (project-x, 2026-11-08), so a pinned copy would silently skip an instance. Re-dated 2026-12-13 under ASK-6707: the migration ticket ASK-3967 was canceled in the 2026-12-11 backlog cut, so no move is scheduled; this expiry re-asks whether one is.",
+      "ticket": "ASK-6707",
+      "since": "2026-12-13",
+      "expires": "2027-01-12"
     },
     "com.kipi.lessons-drift": {
-      "reason": "Reads instance-registry.json, which is ahead of origin in the shared checkout (project-x).",
-      "ticket": "ASK-3967",
-      "since": "2026-11-08",
-      "expires": "2026-12-08"
+      "reason": "Reads instance-registry.json, which is ahead of origin in the shared checkout (project-x). Re-dated 2026-12-13 under ASK-6707: the migration ticket ASK-3967 was canceled in the 2026-12-11 backlog cut, so no move is scheduled; this expiry re-asks whether one is.",
+      "ticket": "ASK-6707",
+      "since": "2026-12-13",
+      "expires": "2027-01-12"
     },
     "com.kipi.linear-triage-health": {
-      "reason": "Reads instance-registry.json, which is ahead of origin in the shared checkout (project-x).",
-      "ticket": "ASK-3967",
-      "since": "2026-11-08",
-      "expires": "2026-12-08"
+      "reason": "Reads instance-registry.json, which is ahead of origin in the shared checkout (project-x). Re-dated 2026-12-13 under ASK-6707: the migration ticket ASK-3967 was canceled in the 2026-12-11 backlog cut, so no move is scheduled; this expiry re-asks whether one is.",
+      "ticket": "ASK-6707",
+      "since": "2026-12-13",
+      "expires": "2027-01-12"
     },
     "com.kipi.linear-owner-sweep": {
-      "reason": "Reads instance-registry.json to tell fleet projects from outside ones; pinned, it read origin's copy, which lacks project-x, and left project-x tickets unowned with exit 0 (PR #654 review, major).",
-      "ticket": "ASK-3967",
-      "since": "2026-11-08",
-      "expires": "2026-12-08"
+      "reason": "Reads instance-registry.json to tell fleet projects from outside ones; pinned, it read origin's copy, which lacks project-x, and left project-x tickets unowned with exit 0 (PR #654 review, major). Re-dated 2026-12-13 under ASK-6707: the migration ticket ASK-3967 was canceled in the 2026-12-11 backlog cut, so no move is scheduled; this expiry re-asks whether one is.",
+      "ticket": "ASK-6707",
+      "since": "2026-12-13",
+      "expires": "2027-01-12"
     },
     "com.kipi.dispatch": {
-      "reason": "Already does its work from its own pinned checkout (kipi-dispatch-pinned.sh, ASK-812); only that wrapper is read from the shared checkout. It is the critical job, so it moves after kipi-job-pinned.sh has run one night on the others.",
-      "ticket": "ASK-3967",
-      "since": "2026-11-08",
-      "expires": "2026-11-15"
+      "reason": "Already does its work from its own pinned checkout (kipi-dispatch-pinned.sh, ASK-812); only that wrapper is read from the shared checkout. It is the critical job, so it moves after kipi-job-pinned.sh has run one night on the others. Re-dated 2026-12-13 under ASK-6707: the migration ticket ASK-3967 was canceled in the 2026-12-11 backlog cut, so no move is scheduled; this expiry re-asks whether one is.",
+      "ticket": "ASK-6707",
+      "since": "2026-12-13",
+      "expires": "2027-01-12"
     },
     "com.kipi.fleet-full-suite-scan": {
-      "reason": "Installed on this machine, and its reads and writes in the checkout were not measured in ASK-3966.",
-      "ticket": "ASK-3967",
-      "since": "2026-11-08",
-      "expires": "2026-12-08"
+      "reason": "Installed on this machine, and its reads and writes in the checkout were not measured in ASK-3966. Re-dated 2026-12-13 under ASK-6707: the migration ticket ASK-3967 was canceled in the 2026-12-11 backlog cut, so no move is scheduled; this expiry re-asks whether one is.",
+      "ticket": "ASK-6707",
+      "since": "2026-12-13",
+      "expires": "2027-01-12"
     },
     "com.kipi.fleet-model-gate-scan": {
-      "reason": "Installed on this machine, and its reads and writes in the checkout were not measured in ASK-3966.",
-      "ticket": "ASK-3967",
-      "since": "2026-11-08",
-      "expires": "2026-12-08"
+      "reason": "Installed on this machine, and its reads and writes in the checkout were not measured in ASK-3966. Re-dated 2026-12-13 under ASK-6707: the migration ticket ASK-3967 was canceled in the 2026-12-11 backlog cut, so no move is scheduled; this expiry re-asks whether one is.",
+      "ticket": "ASK-6707",
+      "since": "2026-12-13",
+      "expires": "2027-01-12"
     },
     "com.kipi.linear-daily-digest": {
-      "reason": "Not installed on this machine (2026-11-08), so it was not measured; it moves when it is next installed.",
-      "ticket": "ASK-3967",
-      "since": "2026-11-08",
-      "expires": "2026-12-08"
+      "reason": "Not installed on this machine (2026-11-08), so it was not measured; it moves when it is next installed. Re-dated 2026-12-13 under ASK-6707: the migration ticket ASK-3967 was canceled in the 2026-12-11 backlog cut, so no move is scheduled; this expiry re-asks whether one is.",
+      "ticket": "ASK-6707",
+      "since": "2026-12-13",
+      "expires": "2027-01-12"
     },
     "com.kipi.morning-brief-deadman": {
-      "reason": "Not installed on this machine (2026-11-08), so it was not measured; it moves when it is next installed.",
-      "ticket": "ASK-3967",
-      "since": "2026-11-08",
-      "expires": "2026-12-08"
+      "reason": "Not installed on this machine (2026-11-08), so it was not measured; it moves when it is next installed. Re-dated 2026-12-13 under ASK-6707: the migration ticket ASK-3967 was canceled in the 2026-12-11 backlog cut, so no move is scheduled; this expiry re-asks whether one is.",
+      "ticket": "ASK-6707",
+      "since": "2026-12-13",
+      "expires": "2027-01-12"
     },
     "com.kipi.morning-brief": {
-      "reason": "Not installed on this machine (2026-11-08), so it was not measured; it moves when it is next installed.",
-      "ticket": "ASK-3967",
-      "since": "2026-11-08",
-      "expires": "2026-12-08"
+      "reason": "Not installed on this machine (2026-11-08), so it was not measured; it moves when it is next installed. Re-dated 2026-12-13 under ASK-6707: the migration ticket ASK-3967 was canceled in the 2026-12-11 backlog cut, so no move is scheduled; this expiry re-asks whether one is.",
+      "ticket": "ASK-6707",
+      "since": "2026-12-13",
+      "expires": "2027-01-12"
     },
     "com.kipi.morning-inbox": {
-      "reason": "Not installed on this machine (2026-11-08), so it was not measured; it moves when it is next installed.",
-      "ticket": "ASK-3967",
-      "since": "2026-11-08",
-      "expires": "2026-12-08"
+      "reason": "Not installed on this machine (2026-11-08), so it was not measured; it moves when it is next installed. Re-dated 2026-12-13 under ASK-6707: the migration ticket ASK-3967 was canceled in the 2026-12-11 backlog cut, so no move is scheduled; this expiry re-asks whether one is.",
+      "ticket": "ASK-6707",
+      "since": "2026-12-13",
+      "expires": "2027-01-12"
     },
     "com.kipi.new-setup-check": {
       "reason": "It must grade ~/projects/kipi-system, the copy sessions load. new-setup-check.py finds the skeleton from its own path, so a pinned run graded its own origin/main job tree and the kipi-system row always passed (PR #1098 round 3).",
