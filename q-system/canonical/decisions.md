@@ -761,3 +761,32 @@ secret has no row, or an authority row has no tagged decision here that names it
 - **Revisit:** If the CRM starts sending from an environment other than this
   machine, or the agent moves to a separate uid. The consulting doc wording
   is captured as spillover from ASK-1251.
+
+### RULE-2026-12-13-SECRETS: The second live scan's authority rows stay where they are, recorded
+- **Origin:** [SYSTEM-INFERRED]
+- **Decision:** These stay as they are today, now recorded: `ABUSECH_AUTH_KEY`,
+  `APIFY_API_TOKEN`, `BASE44_API_KEY`, `CENSYS_API_SECRET`, `EXA_API_KEY`,
+  `JINA_API_KEY`, `KIPI_LINEAR_API_KEY`, `SHODAN_API_KEY`, `TAVILY_API_KEY`,
+  `TYPESAFE_API_KEY`, `URLSCAN_API_KEY`, `base44-token`, `linear-sana-token`,
+  `linear-sana-token-meta`, `paged-api-keys-paused`, `personal-tokens`,
+  `typesafe-key`, `fleet-api-enroll-key`, and the archived Slack credentials
+  `slack-archive-2026-11-11` (a glob over one directory). Five rows are
+  knowledge, not authority: two read-only API keys, a token-cost report, saved
+  worktree patches, and the rule-gate quarantine of rule-text copies.
+- **Why:** same reason as RULE-2026-09-13-B. Each is how a delegated job or an
+  investigation tool does its work, and a session running as the founder's uid
+  reaches all of them. Five files were classed without being opened, because
+  reading a secret to classify it would be the leak. Where no reader was found
+  and the name says credential, the row is authority, the same rule as
+  `client-tokens` in RULE-2026-09-13-C.
+- **Measured 2026-12-13:** the live run at the branch head found 74
+  unclassified lines: 14 env names, each also assigned in a shell profile (28
+  lines), 32 quarantined rule-text copies, and 14 other files. After these rows,
+  2 lines stay unclassified: one env name and its shell assignment, whose name
+  carries a client name. A row for it in this public repo would publish that
+  name, so it waits on a private registry overlay.
+- **Date:** 2026-12-13
+- **Revisit:** When the archived Slack credentials are confirmed revoked (the
+  row can go), or when `paged-api-keys-paused`, `personal-tokens`,
+  `linear-sana-token-meta` or `fleet-api-enroll-key` has a known reader and a
+  known grant.
