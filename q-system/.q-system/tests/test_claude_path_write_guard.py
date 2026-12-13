@@ -233,7 +233,16 @@ WRITE_CONTROLS_6124 = [
     "case x in a) python3 -c \"open('.claude/x','w')\";; esac",
     "case x in a) sh -c 'touch .claude/x';; esac",
     "case x in\n  a) sh -c 'touch .claude/x';;\nesac",
+    # PR #1149 round 3: bash's `(PAT)` arm spelling leaked at fd4569ba. The
+    # guard now refuses `case` + .claude whole; three more spellings pinned.
+    "case x in a) cat z;; (b) sh -c 'touch .claude/x';; esac",
+    "case x in (a|b) touch .claude/x;; esac",
+    "case x in a) cat y;& b) touch .claude/x;; esac",
+    "bash -c 'case x in a) touch .claude/x;; esac'",
 ]
+
+# `case` with no .claude in the command is not the guard's business.
+CASE_NO_CLAUDE = "case $x in a) echo hi;; (b) grep -c x /tmp/y;; esac"
 
 READER_SCRIPT = (
     "import json, sys, glob\n"
@@ -251,6 +260,10 @@ WRITER_SCRIPT = (
 def test_ask6124_read_shapes_pass():
     bad = [c for c in READ_SHAPES_6124 if run_guard(c) != 0]
     assert not bad, "read-only shapes still refused: %r" % bad
+
+
+def test_ask6124_case_without_claude_passes():
+    assert run_guard(CASE_NO_CLAUDE) == 0
 
 
 def test_ask6124_write_controls_still_block():
@@ -277,6 +290,7 @@ if __name__ == "__main__":
     test_round9_hidden_tail_plus_rebaseline_still_blocks()
     test_ask6124_read_shapes_pass()
     test_ask6124_write_controls_still_block()
+    test_ask6124_case_without_claude_passes()
     import tempfile
     for _t in (test_file_tools_blocked_in_dispatch_target_claude,
                test_file_tools_still_allowed_elsewhere,

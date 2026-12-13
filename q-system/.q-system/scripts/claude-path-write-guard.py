@@ -101,6 +101,9 @@ SCRIPT_ARG_INTERPRETERS = {"awk", "gawk", "mawk", "nawk", "sed", "ed"}
 # un-blocks names where `.claude` is merely a PREFIX of a longer component
 # (.claude-plugin, .claude.json), which are different files outside the tree.
 _CLAUDE_PATH_TEXT = re.compile(r"\.claude(?![\w.-])")
+# `case` as a shell word: at the start or after whitespace or a shell
+# delimiter, and followed by whitespace. Matched anywhere in the raw command.
+_CASE_WORD = re.compile(r"(?:^|(?<=[\s;&|(){}`'\"]))case(?=\s)")
 
 # find's primaries that write (POSIX + GNU + BSD; stable for decades). A find
 # whose argv uses NONE of these is an enumeration and cannot mutate anything,
@@ -1063,6 +1066,17 @@ def analyse(command, cwd):
     # Computed ONCE over the whole command, never per body: a substitution body
     # names no sanctioned program of its own, so a per-body flag would read False
     # for `<tripwire> --register x <(touch $UNSET/.claude/rules/pwn.md)`.
+    # SCAR (PR #1148 and #1149, 6 review rounds, two RCAs): every attempt to
+    # read case arms here, and every per-stage spelling match on an arm
+    # (`PAT)`, then `(PAT)`), left one more legal spelling that hid a write
+    # into .claude. So the construct is refused whole, on the raw text, before
+    # any split: quoted and heredoc text included, since `bash -c "case ..."`
+    # and `eval` run it too. Cost: a read through `case`, or a commit message
+    # with the word "case" that names .claude, is refused; both are rare.
+    if _CASE_WORD.search(command) and _CLAUDE_PATH_TEXT.search(command):
+        return ("the command uses `case` and names .claude/; this guard does not "
+                "parse case statements. Use if/elif, or put the text in a file "
+                "(e.g. git commit -F)")
     blind = _voids_layer2(command, cwd)
     for body in extract_substitutions(command):
         reason = _analyse_statements(body, cwd, blind)
@@ -1079,9 +1093,8 @@ def analyse(command, cwd):
 # resolves to the .claude word it iterates.
 SHELL_KEYWORDS = {"if", "then", "else", "elif", "while", "until", "do", "!",
                   "{", "}", "time", "done", "fi"}
-# No `case`/`esac` on purpose (PR #1148 round 3 RCA): a case arm acts on the
-# matched word, which this parser cannot bind, so each arm shape was a new
-# bypass. `_stage` refuses any case header or arm that names .claude.
+# No `case`/`esac` on purpose: analyse() refuses any command that has the
+# `case` word and names .claude, before any parsing. See _CASE_WORD.
 # An INPUT redirect only. After a keyword is stripped, `done < .claude/x` is
 # left as `< .claude/x`: the read-a-file loop idiom (PR #1148 review round 1).
 # Output forms stay in place on purpose: round 2 showed `done >& .claude/x`
@@ -1762,13 +1775,6 @@ def _stage(seg, assigns, cwd_box, session_cwd=None, layer2_blind=False):
     tokens = _strip_keywords(tokens)
     if not tokens:
         return ok
-    # A `case` header or arm (`PAT)`) that names .claude anywhere is refused,
-    # unparsed. SCAR (PR #1148, 3 rounds): parsing arms opened a new bypass
-    # each round, and with no parsing `case x in a) sh -c 'touch .claude/x'`
-    # passed, as it does on origin/main (PR #1149 round 2). Fail closed.
-    if (tokens[0] == "case" or re.match(r"^[^()]*\)", tokens[0])) and any(
-            _CLAUDE_PATH_TEXT.search(t) for t in tokens):
-        return "a case statement names .claude/; this parser does not read case arms"
     if tokens[0] == "for":
         # `for V in W1 W2 ...`: the words are values, not commands. Bind V to
         # the word that names .claude (else the first) so `echo x > "$f"` in the
