@@ -93,6 +93,26 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
           PUSH_BEFORE: ${{ github.event.before }}
+      # BLOCKED PATHS IN CI (ASK-6259). The same script lefthook runs at commit, here on
+      # the PR's own diff from its merge base. The hook was a 0-byte file for two months
+      # and two .jsonl fixtures landed; a clone with an empty or missing hook now still
+      # meets this check, because verify is a required status. Same base rule as above.
+      - name: blocked paths (no .env, key or .jsonl lands, ASK-6259)
+        run: |
+          if [ "$EVENT" = "pull_request" ]; then
+            base="origin/$BASE_REF"
+          else
+            base="$PUSH_BEFORE"
+            if ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+              echo "push base '${base}' is not a commit in this clone; diffing against HEAD^"
+              base="HEAD^"
+            fi
+          fi
+          bash q-system/.q-system/scripts/blocked-paths-check.sh --range "$base"
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          PUSH_BEFORE: ${{ github.event.before }}
       # THE HARNESS THAT GUARDS THE GATE NEEDS A CALLER TOO.
       #
       # codex, PR #259 round 5, minor: 15 adversarial cases asserting verify.sh's
