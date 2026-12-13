@@ -88,6 +88,11 @@ from pathlib import Path
 
 TOKENS_FILE = Path.home() / ".config" / "kipi" / "client-tokens"
 SOURCES_FILE = Path.home() / ".config" / "kipi" / "private-terms.json"
+# The Jev vendor path's client roots (jev_backlog_rank.py ROOTS_FILE), unioned in
+# (ASK-2177). Scar, 2026-09-28: 3 of its 7 roots had no client-tokens entry, so a
+# name the vendor path refused went into this PUBLIC repo unchecked. Optional
+# here: a missing or unreadable file adds nothing and never crashes.
+ROOTS_FILE = Path.home() / ".config" / "kipi" / "jev-client-roots"
 SKIP = "client-name-guard-skip"
 
 # A BYPASS IS AN ACT, NOT A WORD (ASK-747).
@@ -131,6 +136,26 @@ def bypass_reason(message):
     return None
 
 
+def _public_merge_base():
+    """[MERGE_HEAD] when this commit merges a ref already on origin/main, else [].
+
+    A MERGE OF PUBLIC MAIN PUBLISHES ONLY WHAT MAIN LACKS. Scar, 2026-12-13 (PR
+    #1114, ASK-2177): merging origin/main into a branch diffed the index against
+    HEAD, so every line main gained since the branch point was scanned as new.
+    Main already held listed terms in 43 files (most predate their token), and the
+    merge was refused for text this commit does not make public. Diffing against
+    MERGE_HEAD still scans the branch's own lines and every conflict resolution.
+    Only a MERGE_HEAD that is an ancestor of origin/main qualifies: merging a
+    local, never-pushed branch keeps the strict HEAD diff.
+    """
+    def ok(*args):
+        return subprocess.run(["git", *args], capture_output=True).returncode == 0
+    if ok("rev-parse", "-q", "--verify", "MERGE_HEAD") and \
+            ok("merge-base", "--is-ancestor", "MERGE_HEAD", "origin/main"):
+        return ["MERGE_HEAD"]
+    return []
+
+
 def staged_added_lines():
     """Added lines of the staged diff, still readable at commit-msg time.
 
@@ -149,7 +174,7 @@ def staged_added_lines():
     # trade for THIS check: the tokens are ASCII, so a run of undecodable bytes
     # can only ever have hidden an ASCII name that was already unreadable as
     # text, while strict decoding hid the whole rest of the diff behind one byte.
-    r = subprocess.run(["git", "diff", "--cached", "-U0", "--", "."]
+    r = subprocess.run(["git", "diff", "--cached", "-U0", *_public_merge_base(), "--", "."]
                        + [f":(top,exclude){x}" for x in EXCLUDED_PATHS],
                        capture_output=True, text=True,
                        encoding="utf-8", errors="replace")
@@ -189,6 +214,19 @@ def _norm(x):
     return " ".join(re.split(r"[-_\s]+", x.lower().strip())).strip()
 
 
+def _root_lines():
+    """Lines of ROOTS_FILE, or [] when it is absent or unreadable.
+
+    Same spelling rule as jev_backlog_rank._norm (_ - / become spaces), so a root
+    written as a folder name matches the name in prose.
+    """
+    try:
+        text = ROOTS_FILE.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return []
+    return [re.sub(r"[_\-/]+", " ", l) for l in text.splitlines()]
+
+
 def _registry_paths():
     """The client registries private-terms.json already names (records == "clients").
 
@@ -225,15 +263,29 @@ def _recorded_contact(row):
 WORDS_FILE = Path("/usr/share/dict/words")
 
 
+@functools.lru_cache(maxsize=None)   # read once; roots and slugs both ask
 def _dictionary():
     """Every word in the system word list, lowercased; empty when there is none.
 
     No word list => no slug is skipped, so a host without one is stricter.
     """
     try:
-        return {w.strip().lower() for w in WORDS_FILE.read_text(errors="replace").splitlines()}
+        return frozenset(w.strip().lower()
+                         for w in WORDS_FILE.read_text(errors="replace").splitlines())
     except OSError:
-        return set()
+        return frozenset()
+
+
+def _bare_dictionary_word(spelling, words):
+    """True for a one-word spelling that is a dictionary word, in any case.
+
+    The ONE rule for derived lists (registry slugs, Jev roots). A hand-kept
+    client-tokens line is never passed through it: that list is curated, and a
+    dictionary-word line in it is a deliberate call. A word-boundary match cannot
+    tell a bare dictionary word from ordinary text, so arming one refuses commits
+    that only re-add this repo's own words (PR #1129, PR #1145).
+    """
+    return " " not in spelling and spelling in words
 
 
 def deal_slugs():
@@ -263,7 +315,7 @@ def deal_slugs():
                     and _recorded_contact(row)):
                 continue
             slug = " ".join(row["slug"].lower().split())
-            if slug in words:
+            if _bare_dictionary_word(slug, words):
                 continue
             for spelling in (slug, re.sub(r"[-_]+", " ", slug)):
                 if spelling not in out:
@@ -272,13 +324,22 @@ def deal_slugs():
 
 
 def load_tokens():
-    if not TOKENS_FILE.exists():
+    if not TOKENS_FILE.exists() and not ROOTS_FILE.exists():
         return None
     excluded = load_exclusions()
     out = []
-    for line in TOKENS_FILE.read_text().splitlines():
-        line = line.split("#", 1)[0].strip()
-        if len(line) > 3 and _norm(line) not in excluded:
+    lines = TOKENS_FILE.read_text().splitlines() if TOKENS_FILE.exists() else []
+    # A ROOT GETS THE deal_slugs() DICTIONARY SKIP; a client-tokens line does not.
+    # PR #1145 review (2026-12-12): one live root was a 5-letter dictionary word
+    # that is also a fleet instance and launchd label, in 25 tracked lines of
+    # this repo, so unattended commits were refused and --redact wrote [client]
+    # over ordinary findings on Linear issues that cannot be deleted.
+    words = _dictionary()
+    roots = [r for r in _root_lines()
+             if not _bare_dictionary_word(" ".join(r.split("#", 1)[0].split()).lower(), words)]
+    for line in lines + roots:
+        line = " ".join(line.split("#", 1)[0].split())
+        if len(line) > 3 and _norm(line) not in excluded and line.lower() not in out:
             out.append(line.lower())
     out.extend(s for s in deal_slugs()
                if len(s) > 3 and _norm(s) not in excluded and s not in out)
