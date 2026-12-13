@@ -2531,6 +2531,64 @@ def _spillover_promoted_audit(cfg: Config, args) -> int:
     return 0
 
 
+def _spillover_move(cfg: Config, args) -> int:
+    """Re-home a row into the ledger of the repo that holds its fix (ASK-6996).
+
+    WHY A MOVE AND NOT CROSS-REPO PROOF. A runtime receipt binds to a file in the
+    ledger's own repo, so a kipi-system row fixed in chief could not close
+    without naming a dummy kipi-system file. Accepting "a file in some other
+    repo" would let any directory on disk count as proof. A move leaves the gate
+    alone: the row lands with its status unchanged in the fix repo and closes
+    there through that repo's normal resolve. ASK-148 did this by hand 4 times.
+
+    Write order: target first, then the source void. A crash between the two
+    leaves the row open in BOTH ledgers (a false red, recoverable); the other
+    order could leave it nowhere.
+    """
+    sid = args.id
+    try:
+        target = load_config(Path(args.to_repo).expanduser(), strict=True)
+    except ConfigError as exc:
+        sys.stderr.write(f"cannot move {sid}: {args.to_repo} is not a prd-os repo ({exc})\n")
+        return 2
+    src_path, dst_path = _spillover_path(cfg).resolve(), _spillover_path(target).resolve()
+    if src_path == dst_path:
+        sys.stderr.write(f"cannot move {sid}: {args.to_repo} shares this repo's ledger\n")
+        return 2
+    # Locks in path order, so two opposite moves cannot deadlock each other.
+    pair = sorted([(str(src_path), cfg), (str(dst_path), target)], key=lambda t: t[0])
+    with contextlib.ExitStack() as stack:
+        for _, c in pair:
+            stack.enter_context(_spillover_lock(c))
+        rec = _read_spillover(cfg).get(sid)
+        if not rec:
+            sys.stderr.write(f"cannot move {sid}: unknown spillover id\n")
+            return 2
+        if rec.get("status") not in ("open", "promoted"):
+            sys.stderr.write(
+                f"cannot move {sid}: status is {rec.get('status')!r}, not open or promoted\n")
+            return 2
+        if sid in _read_spillover(target):
+            sys.stderr.write(
+                f"cannot move {sid}: {target.repo_root} already holds a row with this id\n")
+            return 2
+        src_root = str(_ledger_root(cfg.repo_root))
+        dst_root = str(_ledger_root(target.repo_root))
+        now = _now_iso()
+        moved = dict(rec)
+        moved.update(moved_from={"repo": src_root, "id": sid, "reason": args.reason},
+                     moved_at=now)
+        _spillover_append(target, moved)
+        closed = dict(rec)
+        closed.update(status="resolved", resolved_at=now,
+                      void_reason=f"MOVED to {dst_root} as {sid}: {args.reason}",
+                      moved_to={"repo": dst_root, "id": sid})
+        _spillover_append(cfg, closed)
+    print(f"moved {sid}: {src_root} -> {dst_root} (status {rec.get('status')}). "
+          f"Resolve it there: prd_runner.py --repo-root {dst_root} spillover resolve {sid} ...")
+    return 0
+
+
 def cmd_spillover(cfg: Config, args) -> int:
     """add | list | check | resolve | ack | triage — the out-of-scope finding ledger."""
     import hashlib as _hashlib
@@ -2883,6 +2941,8 @@ def cmd_spillover(cfg: Config, args) -> int:
         return 0
     if sub == "promoted-audit":
         return _spillover_promoted_audit(cfg, args)
+    if sub == "move":
+        return _spillover_move(cfg, args)
     if sub == "resolve":
         # Same chokepoint as reclassify. This read-modify-append was
         # ALREADY unlocked before PR #112; reclassify only added a third
@@ -3712,6 +3772,14 @@ def main(argv: list[str] | None = None) -> int:
              "whose issue actually closed (sp-0d76a138)")
     sp_audit.add_argument("--dry-run", dest="dry_run", action="store_true",
                           help="report only; write nothing")
+    sp_move = spill_sub.add_parser(
+        "move", help="re-home a row into the ledger of the repo that holds its fix; "
+                     "it closes there through that repo's own resolve (ASK-6996)")
+    sp_move.add_argument("id")
+    sp_move.add_argument("--to-repo", dest="to_repo", required=True,
+                         help="root of the prd-os repo whose ledger takes the row")
+    sp_move.add_argument("--reason", required=True,
+                         help="why the fix lives there (e.g. 'chief PR #512')")
     sp_res = spill_sub.add_parser("resolve")
     sp_res.add_argument("id")
     sp_res.add_argument("--resolution-ref", dest="resolution_ref",
