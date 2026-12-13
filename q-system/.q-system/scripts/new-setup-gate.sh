@@ -44,9 +44,9 @@ if [ -x "$tok" ] && [ -n "$repo" ] && "$tok" check "$bypass" "$repo" >/dev/null 
 fi
 {
   echo "REFUSED ($surface): this repo is not on the new setup (ASK-6893). No ticket work on the old setup."
-  printf '%s\n' "$out" | grep -E '^(FAIL|  FAIL)'
+  printf '%s\n' "$out" | grep -E '^(FAIL|  FAIL|  fix: )'
   [ -n "$note" ] && echo "$note"
-  echo "Fix: bring the repo onto the new setup (kipi update; claude plugin update prd-os@kipi kipi-dsse@kipi)."
+  echo "Fix: bring the repo onto the new setup (kipi update for the repo files; each 'fix:' line above for a plugin, in the scope that loads)."
   if [ -x "$tok" ] && [ -n "$repo" ]; then
     echo "Founder-only bypass for one run: kipi-approve $("$tok" hash "$bypass" "$repo")"
   fi
