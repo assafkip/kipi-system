@@ -130,3 +130,17 @@ jobs:
           gh api "repos/$REPO/pulls/$PR/commits" --paginate --jq '.[].commit.message' > pr-commits.tmp
           python3 q-system/.q-system/scripts/pr-closing-keyword-check.py --repo "$REPO" --pr "$PR" \
             --body-file pr-body.tmp --commits-file pr-commits.tmp
+      # CONTRACT 2, RECOMPUTED FROM THE COMMITTED BYTES (ASK-1819). Local verify runs as the
+      # agent's own OS user, and three forgeries reached a green there (ASK-1810 findings 1,
+      # 2 and 7b): a downgraded verify_contract in the untracked state file, a check that
+      # appends its own "the real script ran" line, an exec() under the real file name. This
+      # step never reads the state file: for every closeout row the PR adds it takes the
+      # contract from the spec's generated-by at= and re-runs the checks here, so what is
+      # left of a forgery sits in the diff. Inside the required `verify` job on purpose, so
+      # a PR that closes no issue still posts the context (a required context that is
+      # never posted blocks forever). !cancelled(): it reports even under a red step above.
+      - name: re-verify contract 2 for every issue this PR closes (ASK-1819)
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 plugins/kipi-dsse/scripts/ci_reverify.py --base "$BASE"

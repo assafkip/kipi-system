@@ -1192,26 +1192,37 @@ def _count_env(env: dict) -> dict:
 
 
 def _run_observed(paths: Paths, command: str) -> tuple[subprocess.CompletedProcess, float, set[str]]:
+    import shutil
     import tempfile
     import time
-    fd, log = tempfile.mkstemp(prefix="kipi-real-path-", suffix=".jsonl")
-    os.close(fd)
+    # ASK-1810 finding-2 (ASK-1819): the log path rode in KIPI_REAL_PATH_LOG, so a check could
+    # append "the real script ran" itself in one line. The environment now names no log. Each
+    # check gets a private copy of the observer with the path in a file beside it, and the log
+    # sits in a second private dir under a random name. Reaching it means reading the observer's
+    # own file on purpose, which is code in the PR diff; ci_reverify re-runs it from there.
+    obs = Path(tempfile.mkdtemp(prefix="kipi-observer-"))
+    logdir = Path(tempfile.mkdtemp(prefix="kipi-real-path-"))
+    log = str(logdir / f"{os.urandom(8).hex()}.jsonl")
+    shutil.copy2(OBSERVER_DIR / "sitecustomize.py", obs / "sitecustomize.py")
+    (obs / "log_path").write_text(log, encoding="utf-8")
     env = _count_env(dict(os.environ))
-    env["KIPI_REAL_PATH_LOG"] = log
-    env["PYTHONPATH"] = os.pathsep.join([str(OBSERVER_DIR)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
+    env.pop("KIPI_REAL_PATH_LOG", None)
+    env["PYTHONPATH"] = os.pathsep.join([str(obs)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
     t0 = time.monotonic()
     try:
         result = subprocess.run(command, shell=True, cwd=paths.repo_root,
                                 capture_output=True, text=True, env=env)
         took = time.monotonic() - t0
         seen: set[str] = set()
-        for line in Path(log).read_text(errors="replace").splitlines():
+        text = Path(log).read_text(errors="replace") if Path(log).is_file() else ""
+        for line in text.splitlines():
             try:
                 seen.update(json.loads(line).get("paths", []))
             except ValueError:
                 continue
     finally:
-        Path(log).unlink(missing_ok=True)
+        shutil.rmtree(obs, ignore_errors=True)
+        shutil.rmtree(logdir, ignore_errors=True)
     return result, took, seen
 
 

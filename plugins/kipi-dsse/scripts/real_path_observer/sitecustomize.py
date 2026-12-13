@@ -1,5 +1,5 @@
 """Real-path observer for `issue_runner.py verify` (ASK-1810). Put FIRST on PYTHONPATH by verify
-for one pass of the required checks; inert unless KIPI_REAL_PATH_LOG names a file.
+for one pass of the required checks; inert unless a `log_path` file sits beside it.
 
 WHY: on ASK-1796, 66 tests ran a COPY of the gate beside stand-in producers, every one green,
 while a reviewer sealed a failing page with the real gate. A test that copies a script has to
@@ -35,8 +35,24 @@ import os
 import re
 import sys
 
-_LOG = os.environ.get("KIPI_REAL_PATH_LOG")
 _HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _log_path():
+    """The log path, from `log_path` beside this file, never from the environment.
+
+    ASK-1810 finding-2 (ASK-1819): the path used to ride in KIPI_REAL_PATH_LOG, so a check
+    could append "the real script ran" with one line, os.environ[...]. verify now runs a
+    private copy of this directory per check with the path written next to it. A check can
+    still read that file through PYTHONPATH, but only on purpose, in code the diff shows."""
+    try:
+        with open(os.path.join(_HERE, "log_path"), encoding="utf-8") as fh:
+            return fh.read().strip() or None
+    except OSError:
+        return None
+
+
+_LOG = _log_path()
 
 
 def _write(kind, paths):

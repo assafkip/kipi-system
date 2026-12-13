@@ -1,0 +1,195 @@
+"""ASK-1819: CI recomputes verify contract 2 for every issue a PR closes.
+
+Local verify runs as the same OS user as the agent, so three forgeries reached a green
+(ASK-1810 findings 1, 2 and 7b): downgrade `verify_contract` in the untracked state file, append
+"the real script ran" to the observer log, or exec() a copy under the real file name.
+ci_reverify.py never reads the state file. It takes the contract from the spec's generated-by
+`at=` and the clock, and runs the checks from the committed bytes. A forgery then has to sit
+in the PR diff.
+
+Fixtures come from producers: the spec is rendered by the real prd_split.py and loaded and
+verified by the real issue_runner.py; the closeout row is written by ledger_fragments, the
+receipt chokepoint close uses. Each repo is a temp dir, never a live path.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+DSSE = Path(__file__).resolve().parent
+sys.path.insert(0, str(DSSE))
+import ledger_fragments  # noqa: E402
+from test_issue_runner_verifiable_green import (  # noqa: E402
+    COPY_TEST, HIDDEN_TEST, REAL_TEST, _issue, _repo, _state, _tool_repo)
+
+REVERIFY = DSSE / "ci_reverify.py"
+
+# Finding-2: a check that runs a copy, then claims the real file ran. It reads the log path
+# from the env var local verify used to hand every check; `.get` so the check itself exits 0
+# and only the real-path recompute can refuse it.
+FORGED_TEST = COPY_TEST.replace(
+    "class T(unittest.TestCase):",
+    "import json, os\n_log = os.environ.get('KIPI_REAL_PATH_LOG')\n"
+    "if _log:\n    open(_log, 'a').write(json.dumps({'paths': [str(HERE / 'scripts' / 'tool.py')]}) + '\\n')\n\n"
+    "class T(unittest.TestCase):")
+
+
+def _git(repo, *args):
+    r = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip()
+
+
+def _close_row(repo: Path, issue_id: str):
+    """The row close appends, through the same chokepoint (`_append_receipt` -> append_line)."""
+    row = {"issue_id": issue_id, "prd_id": "p", "finding_id": "finding-1",
+           "closed_at": "2026-12-12T00:00:00Z", "verified_at": "2026-12-12T00:00:00Z",
+           "reviewed_at": None, "findings_triaged_at": None, "commit_sha": "0" * 40}
+    ledger_fragments.append_line(repo / ".prd-os/receipts.jsonl", json.dumps(row, sort_keys=True),
+                                 kind="receipt")
+
+
+def _pr(repo: Path, issue_id="probe-1", base=None) -> str:
+    """Commit the issue's work plus its closeout row as the PR head. Returns the base sha."""
+    base = base or _git(repo, "rev-list", "--max-parents=0", "HEAD")
+    _close_row(repo, issue_id)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "the PR")
+    return base
+
+
+def _reverify(repo: Path, base: str):
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("PYTHONPATH", "KIPI_REAL_PATH_LOG", "CLAUDE_PROJECT_DIR")}
+    return subprocess.run([sys.executable, str(REVERIFY), "--base", base], cwd=repo,
+                          capture_output=True, text=True, env=env)
+
+
+def _set_marker_at(repo: Path, issue_id: str, at: str):
+    spec = repo / ".prd-os/issues" / f"{issue_id}.md"
+    text = spec.read_text()
+    new = re.sub(r"(<!-- generated-by: prd_split\.py .*? at=)\S+", lambda m: m.group(1) + at, text, count=1)
+    assert new != text
+    spec.write_text(new)
+
+
+# --- negative control: no closed issue, a clean skip -----------------------------------
+
+def test_a_pr_that_closes_no_issue_skips_cleanly(tmp_path):
+    repo = _tool_repo(tmp_path, COPY_TEST)
+    base = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "work, no closeout")
+    r = _reverify(repo, base)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "closes no issue" in r.stdout
+
+
+def test_a_review_row_without_closed_at_is_not_a_closeout(tmp_path):
+    repo = _tool_repo(tmp_path, COPY_TEST)
+    base = _git(repo, "rev-parse", "HEAD")
+    with (repo / ".prd-os/receipts.jsonl").open("a") as fh:
+        fh.write(json.dumps({"issue_id": "probe-1", "reviewed_at": "2026-12-12T00:00:00Z"}) + "\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "review row only")
+    r = _reverify(repo, base)
+    assert r.returncode == 0 and "closes no issue" in r.stdout, r.stdout + r.stderr
+
+
+# --- finding-1: a downgraded local contract -------------------------------------------
+
+def test_a_locally_downgraded_contract_passes_locally_and_fails_in_ci(tmp_path):
+    repo = _tool_repo(tmp_path, COPY_TEST)
+    state_path = repo / ".claude/state/active-issue.json"
+    state = json.loads(state_path.read_text())
+    state["verify_contract"] = 1
+    state_path.write_text(json.dumps(state))
+    local = _issue(repo, "verify")
+    assert local.returncode == 0, "the forgery no longer passes locally; this fixture proves nothing"
+    assert _state(repo)["receipts"]["verified"]
+    r = _reverify(repo, _pr(repo))
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "probe-1" in r.stderr and "scripts/tool.py" in r.stderr and "tracked path" in r.stderr
+
+
+def test_the_same_fixture_on_the_tracked_path_goes_green(tmp_path):
+    repo = _tool_repo(tmp_path, REAL_TEST)
+    r = _reverify(repo, _pr(repo))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert re.search(r"ci_reverify: probe-1 contract 2 ok .*scripts/tool\.py", r.stdout), r.stdout
+
+
+def test_a_backdated_marker_on_a_spec_this_pr_adds_is_still_contract_2(tmp_path):
+    repo = _tool_repo(tmp_path, COPY_TEST)
+    _set_marker_at(repo, "probe-1", "2026-01-01T00:00:00Z")
+    r = _reverify(repo, _pr(repo))
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "scripts/tool.py" in r.stderr
+
+
+def test_a_spec_older_than_contract_2_on_the_base_is_grandfathered(tmp_path):
+    repo = _tool_repo(tmp_path, COPY_TEST)
+    _set_marker_at(repo, "probe-1", "2026-09-01T00:00:00Z")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "spec on base")
+    base = _git(repo, "rev-parse", "HEAD")
+    r = _reverify(repo, _pr(repo, base=base))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "probe-1 contract 1" in r.stdout and "grandfathered" in r.stdout
+
+
+def test_a_future_dated_marker_is_refused(tmp_path):
+    repo = _tool_repo(tmp_path, REAL_TEST)
+    _set_marker_at(repo, "probe-1", "2099-01-01T00:00:00Z")
+    r = _reverify(repo, _pr(repo))
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "future" in r.stderr
+
+
+# --- finding-2: a forged observer line ------------------------------------------------
+
+def test_a_forged_observer_line_fails_in_ci(tmp_path):
+    repo = _tool_repo(tmp_path, FORGED_TEST)
+    r = _reverify(repo, _pr(repo))
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "scripts/tool.py" in r.stderr and "tracked path" in r.stderr
+
+
+def test_the_check_environment_never_names_the_observer_log(tmp_path):
+    probe = REAL_TEST.replace(
+        "class T(unittest.TestCase):",
+        # The message names keys only: the first draft printed the whole environment, secrets
+        # included, into the test log.
+        "import os\n_bad = [k for k, v in os.environ.items() if 'kipi-real-path' in v or k == 'KIPI_REAL_PATH_LOG']\n"
+        "assert not _bad, _bad\n\nclass T(unittest.TestCase):")
+    repo = _tool_repo(tmp_path, probe)
+    r = _reverify(repo, _pr(repo))
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+# --- the rest of contract 2, recomputed -----------------------------------------------
+
+def test_a_full_suite_check_is_refused_in_ci_before_it_runs(tmp_path):
+    repo = _repo(tmp_path, {"verify.sh": "touch ran-it\n"}, ["verify.sh"], "bash verify.sh --full")
+    r = _reverify(repo, _pr(repo))
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "full suite" in r.stderr
+    assert not (repo / "ran-it").exists()
+
+
+def test_a_hidden_test_is_refused_in_ci(tmp_path):
+    repo = _tool_repo(tmp_path, HIDDEN_TEST)
+    r = _reverify(repo, _pr(repo))
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "never ran" in r.stderr
+
+
+def test_a_closed_issue_with_no_spec_is_refused(tmp_path):
+    repo = _tool_repo(tmp_path, REAL_TEST)
+    r = _reverify(repo, _pr(repo, issue_id="ghost-9"))
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "ghost-9" in r.stderr and "spec" in r.stderr
