@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from . import selector
 
-BUDGET_CHARS = 24000     # asserted by validate.feasible + the consumer's suite,
+BUDGET_CHARS = 28000     # asserted by validate.feasible + the consumer's suite,
                          # NEVER enforced by a runtime raise or slice (ASK-461:
                          # a cap you cannot see is the same bug; a cap that kills
                          # the daily job is a worse one).
@@ -38,6 +38,14 @@ BUDGET_CHARS = 24000     # asserted by validate.feasible + the consumer's suite,
                          # both numbers, by rendering 12 counters each way). Dropping
                          # a measured correction to stay under a round number would be
                          # the redundancy dismissal the brief bans.
+                         #
+                         # RAISED FROM 24000 ON 2026-12-13 (ASK-2854), same reason
+                         # again. A founder ruling (all 51 of his shortlisted LinkedIn
+                         # posts are banked, "They are all how I write and represent
+                         # me.") took one instance's linkedin worst assembly to 24995,
+                         # measured by `voice validate` after banking all 63 rows
+                         # through bank_exemplar. Dropping posts he ruled in to stay
+                         # under a round number is not an option; 28000 leaves ~12%.
                          #
                          # THE REAL SIGNAL IS STILL REAL and is captured as spillover:
                          # every correction renders into every in-scope prompt, so the
