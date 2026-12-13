@@ -31,15 +31,21 @@ ENFORCER = "Enforced by: ~/projects/kipi-system/q-system/.q-system/tests/test_g1
 # produces or reviews public sentences.
 REQUIRED = {
     ".claude/agents/cole.md": ("RULE-2026-11-30-G13-COLE",
-                               ["A", "B", "C", "E", "F", "G", "O", "P", "Q", "R"]),
+                               ["A", "B", "C", "E", "F", "G", "P", "Q", "R"]),
     ".claude/agents/amber.md": ("RULE-2026-11-30-G13-AMBER",
-                                ["A", "B", "C", "E", "F", "G", "J", "O", "P", "Q", "R"]),
-    ".claude/agents/josh.md": ("RULE-2026-11-30-G13-JOSH", ["A", "B", "C", "D", "G", "O", "P", "Q"]),
+                                ["A", "B", "C", "E", "F", "G", "J", "P", "Q", "R"]),
+    ".claude/agents/josh.md": ("RULE-2026-11-30-G13-JOSH", ["A", "B", "C", "G", "P", "Q"]),
     # sal.md left G13 on 2026-12-03 (ASK-6270, PR #981 review): its whole section was the
     # RULE-2026-11-30-O prices and "Never hourly for new work", both retired by
     # RULE-2026-12-03-A. Applying it would have undone ask-6270-sal-pricing.json.
     ".claude/agents/ryan.md": ("RULE-2026-11-30-G13-RYAN", ["E", "P", "Q"]),
 }
+# Pricing (ASK-6304): RULE-2026-12-03-A superseded RULE-2026-11-30-D (price shapes, "never
+# hourly") and -O (the prices). Requiring D and O made josh's section cite the reversed
+# rule, so these three cite 12-03-A instead, and test_ask_6270_sal_pricing's sweep refuses
+# "never hourly" in any agent file a proposal edits.
+PRICING_RULE = "RULE-2026-12-03-A"
+PRICING_FILES = {".claude/agents/cole.md", ".claude/agents/amber.md", ".claude/agents/josh.md"}
 # Every section is scoped (PR #961 review round 1, finding 6): each names the place it
 # applies and the neighbour it must not reach.
 SCOPED = {
@@ -122,6 +128,8 @@ def problems(edits):
         for r in rulings:
             if not cites(ins, r):
                 out.append(f"{f}: does not cite RULE-2026-11-30-{r}")
+        if f in PRICING_FILES and PRICING_RULE not in ins:
+            out.append(f"{f}: does not cite {PRICING_RULE} for pricing")
         if "Q" in rulings and Q_VERBATIM not in ins:
             out.append(f"{f}: ruling Q is not quoted verbatim")
         scope = [l for l in ins.splitlines() if l.startswith("Scope:")]
@@ -194,6 +202,8 @@ def test_the_check_goes_red_on_each_planted_defect():
         "amber unscoped": mutate(amber, insert=e[amber]["insert"].replace("social-voice", "elsewhere")),
         "second heading": mutate(0, insert=e[0]["insert"] + "## Extra\n\n"),
         "emdash": mutate(0, insert=e[0]["insert"].replace("Prices are", "Prices — are")),
+        "josh pricing rule dropped": mutate(josh, insert=e[josh]["insert"].replace(
+            PRICING_RULE, "RULE-2026-11-30-O")),
     }
     for label, found in planted.items():
         assert found, f"planted defect not caught: {label}"
