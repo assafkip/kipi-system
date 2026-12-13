@@ -429,14 +429,17 @@ def test_pr_rows_still_bundle_per_pr_not_per_source():
     assert got["by_group"]["ASK-9100/pr901"]["tickets"] == 1
 
 
-def test_a_done_source_is_never_the_bundle_its_findings_get_a_new_one():
-    """ASK-6627 acceptance: a row whose source is already Done does not bundle onto the
-    source; a new ticket is filed. Its burst still bundles into that one new ticket
-    (PR #1163 review, minor: un-bundling it lost most of the gain)."""
+def test_a_done_source_findings_bundle_into_a_new_ticket_never_onto_the_source():
+    """ASK-6627 acceptance: a row whose source is already Done does not land on the source
+    ticket. The contrast is a capped source, whose findings DO ride onto it: same rows,
+    same bundle head, and only the fate differs (PR #1163 review round 2, minor)."""
     check = _load("slc_6627_done", CHECK)
-    rows = _same_source_rows("ASK-9101", 3, "c")
-    assert check.route(rows[0], rows, "merged") == ("file", None)
-    got = check.replay(rows, lambda src: {"state": "completed"})
+    head, late = _same_source_rows("ASK-9101", 2, "c")
+    head["linear"] = {"state": "filed", "identifier": "ASK-9150"}
+    assert check.route(late, [head, late], "merged") == ("append", "ASK-9150")
+    assert check.route(late, [head, late], "capped") == ("ride", "ASK-9101")
+    # Its burst files one new ticket, not one per finding, and nothing rides.
+    got = check.replay(_same_source_rows("ASK-9101", 3, "f"), lambda src: {"state": "completed"})
     assert got["tickets"] == 1 and got["rode"] == 0, got
 
 
@@ -448,6 +451,19 @@ def test_a_promoted_head_never_collects_more_findings():
     assert check.route(late, [head, late], "file") == ("file", None)
     head["status"] = "open"
     assert check.route(late, [head, late], "file") == ("append", "ASK-9103")
+
+
+def test_a_sibling_appended_to_a_promoted_ticket_is_never_a_bundle_owner():
+    """PR #1163 review round 2, major: the appended siblings carry the adopted ticket's id."""
+    check = _load("slc_6627_sibling", CHECK)
+    head, sibling, late = _same_source_rows("factory-z", 3, "g")
+    head.update(status="promoted", linear_ref="ASK-9104",
+                linear={"state": "filed", "identifier": "ASK-9104"})
+    sibling["linear"] = {"state": "appended", "identifier": "ASK-9104"}
+    assert check.route(late, [head, sibling, late], "file") == ("file", None)
+    # Control: with nothing promoted, the same sibling is a valid bundle owner.
+    head["status"] = "open"
+    assert check.route(late, [head, sibling, late], "file") == ("append", "ASK-9104")
 
 
 def test_a_closed_source_bundle_is_never_appended_to():

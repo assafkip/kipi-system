@@ -294,22 +294,38 @@ def fate(entry) -> str:
 def _bundle_ticket(rec: dict, rows) -> str | None:
     """The open bundle ticket of rec's PR (or source), if another row already owns one.
 
-    A promoted head is skipped (PR #1163 review, major): spillover-promote.py adopts
-    the capture ticket into real work, so appending later findings there buries them
-    in unrelated work and marks them linked, and nothing retries them."""
+    A ticket that spillover-promote.py adopted collects nothing more (PR #1163 review,
+    majors in rounds 1 and 2): promotion turns the capture ticket into real work, so a
+    later finding appended there is buried in unrelated work and marked linked, and
+    nothing retries it. Every row naming that ticket is refused, the promoted head AND
+    the siblings already appended to it, because each carries the same identifier."""
     key = bundle_key(rec)
     if key is None:
         return None
+    adopted = _promoted_tickets(rows)
     for other in rows:
         if other.get("id") == rec.get("id") or bundle_key(other) != key:
             continue
-        if other.get("status") == "promoted":
-            continue
         link = other.get("linear")
-        if (isinstance(link, dict) and link.get("state") in ("filed", "captured", "appended")
+        if not (isinstance(link, dict) and link.get("state") in ("filed", "captured", "appended")
                 and not link.get("closed_at")):
-            return link.get("identifier") or f"captured:{other.get('id')}"
+            continue
+        ident = link.get("identifier") or f"captured:{other.get('id')}"
+        if other.get("status") != "promoted" and ident not in adopted:
+            return ident
     return None
+
+
+def _promoted_tickets(rows) -> set:
+    """Every ticket identifier a promoted row owns: its capture ticket and linear_ref."""
+    out = set()
+    for row in rows:
+        if row.get("status") != "promoted":
+            continue
+        link = row.get("linear") if isinstance(row.get("linear"), dict) else {}
+        out.update(v for v in (link.get("identifier"), row.get("linear_ref"),
+                               f"captured:{row.get('id')}") if v)
+    return out
 
 
 def route(rec: dict, rows, fate_name: str) -> tuple:
