@@ -72,6 +72,12 @@ q-system/output/marketing/linkedin/*
 # Tracked for the same reason the ledger is. lefthook admits these names only,
 # and receipts-ledger-check.py checks each one's content.
 !.prd-os/receipts.d/*.jsonl
+# ASK-6961: the gate registry, same fragment shape. Ignored, a gate registered in a
+# worktree died with it. Writing it into main's registry instead turned main's
+# nightly `gates run` RED before the branch merged (PR #1125 review). Tracked, the
+# PR carries the gate and main sees it only at merge. chief tracks it the same way.
+# lefthook admits the writer's exact name; receipts-ledger-check.py checks content.
+!.prd-os/gates.d/*.jsonl
 # A fragment is written under a hidden temp name and linked into place; a crash
 # between the two leaves the temp file, which is never a receipt.
 .prd-os/*.d/.tmp-*

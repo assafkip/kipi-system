@@ -186,6 +186,74 @@ allows && fail "a renamed (re-timestamped) fragment passed the gate"
 git mv "$MOVED" "$F"
 ok "a committed fragment cannot be renamed to another valid name"
 
+# --- ASK-6961: gate fragments, committed so the PR carries a worktree's gate ---
+# A gate row holds a shell command, so it cannot be held to "slugs only". It is held
+# to: the writer's exact name, write-once, one record, the producer's keys, and a
+# command with no absolute or home path and no address (the repo is PUBLIC).
+GFRAGS=".prd-os/gates.d"
+GVALID='{"gate_id":"ASK-6961-0a1b2c3d","prd_id":"linear:ASK-6961","issue_id":"ASK-6961","command":"python3 -m pytest -q plugins/prd-os/tests/test_gates_ledger_worktree.py","registered_at":"2026-12-13T00:00:00Z","lifecycle":"regression"}'
+gfrag_write() {
+  python3 - "$ROOT/plugins/prd-os/scripts" "$1" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import ledger_fragments
+print(ledger_fragments.append_line(".prd-os/gates.jsonl", sys.argv[2], kind="gate"))
+PY
+}
+unstage_gfrags() { git rm -r -q --cached "$GFRAGS" >/dev/null 2>&1 || true; rm -rf "$GFRAGS"; }
+F="$(gfrag_write "$GVALID")"; git add "$F"
+allows || fail "a well-formed gate fragment from the real writer was refused"
+blocked_by_lefthook && fail "lefthook blocked-paths refused the writer's gate fragment name: $F"
+ok "a well-formed gate fragment passes the gate and lefthook"
+unstage_gfrags
+LEGACY_GATE='{"gate_id":"g1","prd_id":"p","issue_id":"i","command":"true","registered_at":"2026-08-01T00:00:00Z"}'
+F="$(gfrag_write "$LEGACY_GATE")"; git add "$F"
+allows || fail "a gate row without lifecycle (93 of 112 live rows) was refused"
+unstage_gfrags
+ok "a gate row without lifecycle passes"
+F="$(gfrag_write '{"gate_id":"g1","prd_id":"plan:skillsui-gap-fill-2026-07-02","issue_id":"i","command":"true","registered_at":"2026-08-01T00:00:00Z"}')"; git add "$F"
+allows || fail "a gate row with prd_id plan:<slug> (4 live rows) was refused"
+unstage_gfrags
+ok "a gate row with prd_id plan:<slug> passes"
+F="$(gfrag_write '{"gate_id":"g1","prd_id":"plan:call acme","issue_id":"i","command":"true","registered_at":"2026-08-01T00:00:00Z"}')"; git add "$F"
+allows && fail "plan: with free text after it passed"
+unstage_gfrags
+ok "plan: with free text after it is refused"
+
+mkdir -p "$GFRAGS"; printf '%s\n' "$GVALID" > "$GFRAGS/notes.jsonl"; git add "$GFRAGS/notes.jsonl"
+blocked_by_lefthook || fail "lefthook blocked-paths admitted a hand-named .jsonl under gates.d"
+allows && fail "the gate admitted a hand-named gate fragment"
+unstage_gfrags
+ok "a hand-named gate fragment is refused by both"
+
+i=0
+while IFS='|' read -r label payload; do
+  [ -n "$label" ] || continue
+  F="$(gfrag_write "$payload")"; git add -f "$F"
+  if allows; then fail "GATE FRAGMENT LEAKED THROUGH: $label -- $payload"; fi
+  unstage_gfrags
+  i=$((i + 1))
+done <<'CASES'
+a home path in the command|{"gate_id":"g","prd_id":"p","issue_id":"i","command":"python3 /Users/someone/projects/consulting/x.py","registered_at":"2026-12-13T00:00:00Z"}
+a tilde path in the command|{"gate_id":"g","prd_id":"p","issue_id":"i","command":"bash ~/projects/x.sh","registered_at":"2026-12-13T00:00:00Z"}
+a tmp path in the command|{"gate_id":"g","prd_id":"p","issue_id":"i","command":"test -f /private/tmp/x","registered_at":"2026-12-13T00:00:00Z"}
+an address in the command|{"gate_id":"g","prd_id":"p","issue_id":"i","command":"mail someone@example.com","registered_at":"2026-12-13T00:00:00Z"}
+an unknown key|{"gate_id":"g","prd_id":"p","issue_id":"i","command":"true","registered_at":"2026-12-13T00:00:00Z","client":"acme"}
+a non-ISO registered_at|{"gate_id":"g","prd_id":"p","issue_id":"i","command":"true","registered_at":"yesterday"}
+a lifecycle off the list|{"gate_id":"g","prd_id":"p","issue_id":"i","command":"true","registered_at":"2026-12-13T00:00:00Z","lifecycle":"forever"}
+whitespace in an id|{"gate_id":"Acme deal","prd_id":"p","issue_id":"i","command":"true","registered_at":"2026-12-13T00:00:00Z"}
+a missing command|{"gate_id":"g","prd_id":"p","issue_id":"i","registered_at":"2026-12-13T00:00:00Z"}
+a receipt row filed under gates.d|{"issue_id":"x","prd_id":"p","finding_id":"finding-1","closed_at":"2026-07-26T00:00:00Z"}
+CASES
+ok "$i gate fragment leak shapes all blocked"
+
+F="$(gfrag_write "$GVALID")"; git add "$F"; git commit -q -m "one gate" >/dev/null
+printf '%s\n' "$LEGACY_GATE" > "$F"; git add "$F"
+allows && fail "an edited (already committed) gate fragment passed the gate"
+git reset -q HEAD -- "$F"
+git checkout -q -- "$F"
+ok "a committed gate fragment cannot be edited in a later commit"
+
 # --- the gate is a no-op when the ledger is not in the commit --------------
 git rm -q --cached "$LEDGER" >/dev/null 2>&1 || true
 printf 'unrelated\n' > other.txt
