@@ -67,6 +67,12 @@
       "since": "2026-11-08",
       "expires": "2026-12-08"
     },
+    "com.kipi.instance-mirror-push": {
+      "reason": "Reads instance-registry.json to find every instance to mirror, and the shared checkout's registry is ahead of origin (it lists one instance origin/main lacks, measured 2026-12-13), so a pinned copy would skip an instance.",
+      "ticket": "ASK-2928",
+      "since": "2026-12-13",
+      "expires": "2027-01-12"
+    },
     "com.kipi.lessons-drift": {
       "reason": "Reads instance-registry.json, which is ahead of origin in the shared checkout (project-x).",
       "ticket": "ASK-3967",
