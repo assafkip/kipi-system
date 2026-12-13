@@ -251,8 +251,8 @@ def test_evidence_is_written_atomically(tmp_path):
 def test_the_job_runs_the_sweep_with_apply_from_the_shared_checkout():
     """PR #654 review, major. The sweep reads instance-registry.json relative to its
     own tree (linear_registry.default_registry_path). Pinned, that tree is
-    origin/main, whose registry lacked infohawk on 2026-11-08 while the shared
-    checkout had it, so infohawk tickets were classed "outside" and never owned,
+    origin/main, whose registry lacked project-x on 2026-11-08 while the shared
+    checkout had it, so project-x tickets were classed "outside" and never owned,
     exit 0. Its three registry-reading siblings are shared exceptions for the same
     reason; ASK-3967 moves all four once the registry stops drifting.
     """
