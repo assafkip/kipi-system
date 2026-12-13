@@ -12,8 +12,8 @@ about 1,100 in all, Alice 173 and accountant 222, some two months old. Those com
 existed on one disk only, and fleet-health-daily.py filed them as stranded every day.
 
 WHAT IT DOES. For every live registry instance whose origin is a PRIVATE GitHub repo,
-every local branch with commits on no remote is pushed to refs/kipi-mirror/<branch>,
-never forced. After a push it writes refs/remotes/kipi-mirror/<branch> locally, so
+every local branch with commits on no remote is pushed to refs/kipi-mirror/<branch>.
+The mirror only moves backward with a lease, after its old tip is archived (below). After a push it writes refs/remotes/kipi-mirror/<branch> locally, so
 `git log --not --remotes` (and the stranded detector, which reads exactly that) sees
 the commits as backed up.
 
@@ -47,6 +47,7 @@ REPO_ROOT = SCRIPT_DIR.parents[2]
 MIRROR_REF = "refs/kipi-mirror/"
 LOCAL_REF = "refs/remotes/kipi-mirror/"
 ARCHIVE_REF = "refs/kipi-mirror-archive/"
+FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 GITHUB_SLUG = re.compile(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?/?$")
 
 
@@ -128,7 +129,9 @@ def unpushed_branches(repo) -> list:
 def mirror_branch(repo, branch: str) -> str:
     """Copy one branch to its mirror ref. Returns 'pushed', 'pushed, previous tip
     archived at <ref>', or 'rejected: <why>'."""
-    sha = git(repo, "rev-parse", f"refs/heads/{branch}").stdout.strip()
+    sha = resolve_sha(repo, f"refs/heads/{branch}")
+    if not sha:
+        return f"rejected: cannot resolve refs/heads/{branch}"
     sent = git(repo, "push", "--porcelain", "origin",
                f"{sha}:{MIRROR_REF}{branch}", timeout=600)
     result = "pushed" if sent.returncode == 0 else replace_rewound_mirror(repo, branch, sha)
@@ -136,6 +139,17 @@ def mirror_branch(repo, branch: str) -> str:
         return result
     git(repo, "update-ref", f"{LOCAL_REF}{branch}", sha)
     return result
+
+
+def resolve_sha(repo, rev: str) -> str:
+    """A full sha, or "" when rev-parse fails.
+
+    why checked (PR #1157 review round 2, data-loss): an empty sha turns the refspec
+    "<sha>:refs/kipi-mirror/<branch>" into ":refs/kipi-mirror/<branch>", which DELETES
+    the mirror on origin while the row reads "pushed"."""
+    out = git(repo, "rev-parse", "--verify", "-q", f"{rev}^{{commit}}")
+    sha = out.stdout.strip()
+    return sha if out.returncode == 0 and FULL_SHA.match(sha) else ""
 
 
 def replace_rewound_mirror(repo, branch: str, sha: str) -> str:
@@ -148,7 +162,9 @@ def replace_rewound_mirror(repo, branch: str, sha: str) -> str:
     fetched = git(repo, "fetch", "-q", "origin", f"{MIRROR_REF}{branch}", timeout=600)
     if fetched.returncode != 0:
         return "rejected: cannot read the old mirror tip: " + fetched.stderr.strip()[-160:]
-    old = git(repo, "rev-parse", "FETCH_HEAD").stdout.strip()
+    old = resolve_sha(repo, "FETCH_HEAD")
+    if not old:
+        return "rejected: cannot resolve the fetched mirror tip"
     archive = f"{ARCHIVE_REF}{branch}/{old[:12]}"
     kept = git(repo, "push", "--porcelain", "origin", f"{old}:{archive}", timeout=600)
     if kept.returncode != 0:

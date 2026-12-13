@@ -144,6 +144,25 @@ def test_a_failed_archive_never_moves_the_mirror(instance, monkeypatch):
     assert sh(bare, "rev-parse", "refs/kipi-mirror/main") == old_tip
 
 
+def test_an_unresolvable_branch_never_deletes_the_mirror(instance, monkeypatch):
+    """PR #1157 review round 2: an empty sha made the refspec a delete."""
+    repo, bare, tip = instance
+    mirror.run([repo], visibility_of=lambda slug: "private")
+    commit(repo, "local-3")
+    real_git = mirror.git
+
+    def git_failing_rev_parse(r, *args, timeout=120):
+        if args and args[0] == "rev-parse":
+            return subprocess.CompletedProcess(args, 128, "", "fatal: bad revision")
+        return real_git(r, *args, timeout=timeout)
+
+    monkeypatch.setattr(mirror, "git", git_failing_rev_parse)
+    rows = mirror.run([repo], visibility_of=lambda slug: "private")
+    assert rows[0]["status"] == "failed"
+    assert rows[0]["branches"]["main"].startswith("rejected: cannot resolve")
+    assert sh(bare, "rev-parse", "refs/kipi-mirror/main") == tip     # still there
+
+
 def test_a_broken_registry_exits_1(tmp_path):
     """PR #1157 review, minor: a missing registry used to exit 0 with no output."""
     assert mirror.main(["--registry", str(tmp_path / "missing.json")]) == 1
