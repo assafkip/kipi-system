@@ -473,7 +473,9 @@ if python3 -c "import xdist" 2>/dev/null; then
   printf 'VALUE = 1\n# touched again\n' > "$R/suite/mod_a.py"; git -C "$R" add suite/mod_a.py
   run "$R" --staged; check "a red .verify-serial file BLOCKS" 1 $?
 else
-  OUT="$( cd "$R" && bash q-system/.q-system/verify.sh --staged 2>&1 )"
+  # Pinned: verify now picks another interpreter when one has xdist (ASK-6630),
+  # and this case is about the one probed above.
+  OUT="$( cd "$R" && KIPI_VERIFY_PYTHON="$(command -v python3)" bash q-system/.q-system/verify.sh --staged 2>&1 )"
   case "$OUT" in *"pytest-xdist not installed -> serial"*) check "no xdist: says serial" 0 0 ;;
     *) check "no xdist: says serial" 0 1 ;; esac
 fi
@@ -561,6 +563,10 @@ if "$_real_py" -c "import xdist" 2>/dev/null; then
   ( cd "$R" && PATH="$R/.venv/bin:$PATH" VIRTUAL_ENV="$R/.venv" \
       KIPI_VERIFY_PYTHON_CANDIDATES="$_real_py" bash q-system/.q-system/verify.sh --staged >/dev/null 2>&1 )
   check "a venv inside the repo is kept (witness FAILS serially)" 1 $?
+  # PR #1155 minor: the repo venv is active but ANOTHER python is first on PATH.
+  ( cd "$R" && PATH="$_NX/bin:$R/.venv/bin:$PATH" VIRTUAL_ENV="$R/.venv" \
+      KIPI_VERIFY_PYTHON_CANDIDATES="$_real_py" bash q-system/.q-system/verify.sh --staged >/dev/null 2>&1 )
+  check "repo venv active, other python first: pick moves to xdist" 0 $?
   rm -rf "$R"
 
   R=$(_par_repo)

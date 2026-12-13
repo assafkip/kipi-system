@@ -735,8 +735,14 @@ _verify_pick_python() {
   if [ -n "$_path_py" ] && [ -n "${VIRTUAL_ENV:-}" ]; then
     # Physical path: REPO comes from git, which resolves /tmp and /var to
     # /private/..., while VIRTUAL_ENV keeps the path the venv was activated by.
-    local _venv; _venv="$(cd "$VIRTUAL_ENV" 2>/dev/null && pwd -P)"
-    case "$_venv" in "$REPO"/*) printf '%s\n' "$_path_py"; return 0 ;; esac
+    # Kept only when PATH's python3 IS that venv's: an activated repo venv with
+    # another python prepended later would otherwise keep the wrong one (PR #1155).
+    local _venv _pydir
+    _venv="$(cd "$VIRTUAL_ENV" 2>/dev/null && pwd -P)"
+    _pydir="$(cd "$(dirname "$_path_py")" 2>/dev/null && pwd -P)"
+    case "$_venv" in
+      "$REPO"/*) [ "$_pydir" = "$_venv/bin" ] && { printf '%s\n' "$_path_py"; return 0; } ;;
+    esac
   fi
   # KIPI_VERIFY_PYTHON_CANDIDATES replaces the fixed list (test seam: CI's
   # python is not under /opt/homebrew, so the test names its own).
