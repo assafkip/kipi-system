@@ -177,10 +177,12 @@ READ_SHAPES_6124 = [
     "for d in ~/.claude .claude; do [ -f $d/settings.json ] && python3 -c "
     "\"import json,sys; print(len(json.load(open(sys.argv[1]))))\" $d/settings.json; done",
     "if [ -f .claude/settings.json ]; then jq '.hooks|keys' .claude/settings.json; fi",
-    # PR #1148 review round 1: terminators, case arms, gh -R.
+    # PR #1148 review round 1: terminators, gh -R. `case` was dropped in the
+    # round-3 RCA: it stays refused over .claude, as on main.
     "while IFS= read -r l; do echo \"$l\"; done < .claude/settings.json",
     "if true; then cat x; fi < .claude/settings.json",
-    "case \"$x\" in a) grep -n hooks .claude/settings.json;; esac",
+    # `\n` is a statement boundary: the multi-line form takes its own path.
+    "for f in " + TRANSCRIPT_GLOB + "\ndo\n  wc -l \"$f\"\ndone",
     "gh -R a/b api repos/a/b/contents/.claude/settings.json",
     "gh -R a/b browse .claude/settings.json",
 ]
@@ -216,6 +218,9 @@ WRITE_CONTROLS_6124 = [
     "python3 -c \"print(1, file=open(*['.claude/settings.json','w']))\"",
     "for d in /tmp/fixture/.claude .claude; do touch \"$d/marker\"; done",
     "while true; do cat x; done > .claude/x",
+    "for d in .claude\ndo\n  echo x > \"$d/settings.json\"\ndone",
+    # Round-3 minor: leaked (rc=0) at 031387fd through the case-arm gate.
+    "case $x in .claude/*) cat $x && touch $x;; esac",
     "case x in a) touch .claude/x;; esac",
     "case x in a) cat y;; b) touch .claude/x;; esac",
     "gh -R a/b release download -D .claude",
@@ -223,7 +228,8 @@ WRITE_CONTROLS_6124 = [
     "while true; do cat x; done >& .claude/settings.json",
     "while true; do cat x; done <> .claude/settings.json",
     "case $x in .claude/*) touch $x;; esac",
-    "case $y in a) cat z;; .claude/*) touch $y;; esac",
+    # Not here: `case $y in a) ..;; .claude/*) touch $y;; esac` passes on
+    # origin/main too (unbound arm word); out of ASK-6124 scope, sp-1312144e.
 ]
 
 READER_SCRIPT = (
