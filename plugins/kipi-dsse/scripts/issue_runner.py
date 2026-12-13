@@ -1385,6 +1385,123 @@ def _green_shape_problems(green, sized: dict) -> list[str]:
     return probs
 
 
+def _changed_paths(repo_root: Path, base: str) -> set[str] | None:
+    """Tracked paths that differ from `base` (committed, staged or not) plus untracked ones.
+    None when git cannot answer, so the caller can refuse rather than read it as "nothing"."""
+    out: set[str] = set()
+    for cmd in (["git", "diff", "--name-only", "--no-renames", "-z", base],
+                ["git", "ls-files", "--others", "--exclude-standard", "-z"]):
+        r = subprocess.run(cmd, cwd=str(repo_root), capture_output=True, text=True)
+        if r.returncode != 0:
+            return None
+        out.update(p for p in r.stdout.split("\0") if p)
+    return out
+
+
+def _runner_owned(paths: Paths, rel: str) -> bool:
+    """The runner's own workspace (state, specs, findings, receipts) and bytecode: written by
+    Python and the test run, never the issue's deliverable."""
+    if rel.startswith(".prd-os/") or "__pycache__/" in rel or rel.endswith(".pyc"):
+        return True
+    for d in (paths.state_path.parent, paths.issues_dir, paths.findings_dir,
+              paths.receipts_path.parent):
+        try:
+            rel_d = str(d.resolve().relative_to(paths.repo_root.resolve()))
+        except ValueError:
+            continue
+        if rel_d not in ("", ".") and (rel == rel_d or rel.startswith(rel_d + "/")):
+            return True
+    return False
+
+
+def _upstream_paths(repo_root: Path, base: str) -> set[str]:
+    """Paths whose current change is main's, not the issue's. One rule for every branch shape:
+
+    a path is main's when main changed it between merge-base(base, U) and merge-base(HEAD, U),
+    and it still holds exactly main's content at merge-base(HEAD, U). U is the remote default.
+
+    why (PR #1122, three rounds, one patch each): "changed since approve" is not "authored by
+    this issue". Main moves the diff through a merge. Round 1 skipped main's paths only on a
+    hardcoded origin/main, round 2 only when the base was an ancestor of the meeting point,
+    and round 3 found that a branch carrying a commit at approve breaks that premise. Both
+    merge-bases exist for any shape, so there is no ancestry condition. The content condition
+    keeps a Bash write on top of a file main changed attributed to the issue, and an evil
+    merge commit cannot hide a stray, because merge commits are never skipped as a whole."""
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=str(repo_root), capture_output=True, text=True)
+    # The remote's default branch, not a hardcoded main: 8 fleet repos use another name
+    # (PR #1122 round 2). origin/HEAD first, then main, then master.
+    head = git("symbolic-ref", "-q", "refs/remotes/origin/HEAD").stdout.strip()
+    upstream = next((ref for ref in (head, "refs/remotes/origin/main", "refs/remotes/origin/master")
+                     if ref and git("rev-parse", "--verify", "-q", ref).returncode == 0), None)
+    if not upstream:
+        return set()
+    then = git("merge-base", base, upstream).stdout.strip()
+    now = git("merge-base", "HEAD", upstream).stdout.strip()
+    if not then or not now or then == now:
+        return set()
+    r = git("diff", "--name-only", "--no-renames", "-z", then, now)
+    if r.returncode != 0:
+        return set()
+    moved = {p for p in r.stdout.split("\0") if p}
+    # Not main's content any more (edited after the merge, or in the merge itself): the issue's.
+    differs = _changed_paths(repo_root, now)
+    return moved - differs if differs is not None else set()
+
+
+_PLUGIN_MANIFEST = re.compile(r"^(plugins/[^/]+/)\.claude-plugin/plugin\.json$")
+
+
+def _scope_base(paths: Paths) -> dict | None:
+    """HEAD and every path already changed at approve. Taken once, at approve."""
+    sha = _git_head_sha(paths.repo_root)
+    if not sha:
+        return None
+    changed = _changed_paths(paths.repo_root, sha)
+    if changed is None:
+        return None
+    return {"sha": sha, "preexisting": sorted(changed)}
+
+
+def _out_of_scope(paths: Paths, state: dict) -> list[str] | None:
+    """Every path this issue changed that its allowed_files snapshot does not cover.
+
+    why (ASK-2130): the scope hook fires only on Edit, Write and NotebookEdit, so a write made
+    through Bash (`python3 -c`, a shell redirect) was never checked. Measured 2026-09-26: the
+    Edit of an out-of-scope file was refused and the same write through `python3 -c` went
+    through. A hook that reads command text cannot see a computed path, so the check moved to
+    the one place every write shows up: the diff at verify.
+    Limit, stated: a path already changed at approve is not attributed to the issue, so a
+    second write to it is not seen. None means no base was recorded (approved before this)."""
+    base = state.get("scope_base")
+    if not isinstance(base, dict) or not base.get("sha"):
+        return None
+    changed = _changed_paths(paths.repo_root, base["sha"])
+    if changed is None:
+        return ["(git could not list the changed paths)"]
+    allowed = list(state.get("allowed_files_snapshot") or [])
+    disallowed = list(state.get("disallowed_files_snapshot") or [])
+    skip = (set(base.get("preexisting") or []) | _workflow_control_plane_paths(state)
+            | _upstream_paths(paths.repo_root, base["sha"]))
+
+    def in_scope(rel):
+        return (not any(_match(pat, rel) for pat in disallowed)
+                and any(_match(pat, rel) for pat in allowed))
+
+    mine = [rel for rel in sorted(changed - skip) if not _runner_owned(paths, rel)]
+    bad = []
+    for rel in mine:
+        if in_scope(rel):
+            continue
+        # The pre-commit hook bumps a plugin's version whenever the plugin changes (PR #1122
+        # round 1). That bump rides along with an in-scope change in the same plugin.
+        m = _PLUGIN_MANIFEST.match(rel)
+        if m and any(o != rel and o.startswith(m.group(1)) and in_scope(o) for o in mine):
+            continue
+        bad.append(rel)
+    return bad
+
+
 def cmd_verify(paths: Paths, args: argparse.Namespace) -> int:
     """Run every required_check, record rc + output hash, write the receipt.
 
@@ -1396,6 +1513,19 @@ def cmd_verify(paths: Paths, args: argparse.Namespace) -> int:
     state = _read_state(paths)
     if not state.get("issue_id"):
         sys.stderr.write("no active issue\n")
+        return 2
+    # Scope first, before any check runs, so a check's own output files cannot count.
+    stray = _out_of_scope(paths, state)
+    if stray is None:
+        sys.stderr.write("note: no scope base in the issue state (approved before ASK-2130, or git "
+                         "could not read HEAD at approve); the diff was not compared to "
+                         "allowed_files. Run `issue_runner.py approve` again to record one.\n")
+    elif stray:
+        sys.stderr.write(
+            f"DSSE scope block at verify: {len(stray)} changed path(s) not in allowed_files for "
+            f"{state['issue_id']}:\n" + "".join(f"  {p}\n" for p in stray[:20]) +
+            "Revert them, or widen allowed_files in the spec and run `issue_runner.py amend`. "
+            "No verified receipt written.\n")
         return 2
     checks = state.get("required_checks_snapshot") or []
     if state.get("verify_contract") == VERIFY_CONTRACT:
@@ -1514,6 +1644,12 @@ def cmd_approve(paths: Paths, args: argparse.Namespace) -> int:
     path, fm, text = _load_spec(paths, issue_id)
     current = (fm.get("status") or "").strip()
     if current == "in-progress":
+        # A reload (/issue-start then /issue-approve) builds fresh state with no scope base,
+        # and verify then skipped the diff check (PR #1122 round 1). Take it now: what was
+        # already changed before the reload counts as preexisting, the stated limit.
+        if not state.get("scope_base"):
+            state["scope_base"] = _scope_base(paths)
+            _write_state(paths, state)
         print(json.dumps({"approved": issue_id, "status": "in-progress", "note": "already"}))
         return 0
     if current != "open":
@@ -1536,6 +1672,7 @@ def cmd_approve(paths: Paths, args: argparse.Namespace) -> int:
     state["required_checks_snapshot"] = list(fm.get("required_checks", []) or [])
     state["disallowed_files_snapshot"] = list(fm.get("disallowed_files", []) or [])
     state["deliverables_count_snapshot"] = approved_count
+    state["scope_base"] = _scope_base(paths)
     state.setdefault("amendments", [])
     _write_state(paths, state)
     print(json.dumps({"approved": issue_id, "status": "in-progress"}))
@@ -1611,6 +1748,15 @@ def cmd_close(paths: Paths, args: argparse.Namespace) -> int:
     issue_id = state.get("issue_id")
     if not issue_id:
         sys.stderr.write("no active issue\n")
+        return 2
+    # The scope check again at close (PR #1122 round 2): a write made after verify would
+    # otherwise close with a permanent receipt.
+    stray = _out_of_scope(paths, state)
+    if stray:
+        sys.stderr.write(
+            f"cannot close {issue_id}: {len(stray)} changed path(s) not in allowed_files:\n"
+            + "".join(f"  {p}\n" for p in stray[:20])
+            + "Revert them, or widen allowed_files in the spec and run `issue_runner.py amend`.\n")
         return 2
     # ASK-3827: the class of the change being CLOSED. A receipt earned while the change was
     # S does not cover it after it grew, so both the repeats and the review kinds read this.
