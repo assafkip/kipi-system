@@ -352,3 +352,64 @@ def test_a_failed_refresh_still_refuses(tmp_path):
     assert r.returncode == 2, r.stderr
     assert "prd-os loaded 0.33.2 < skeleton 0.33.4" in r.stderr
     assert "refresh failed" in r.stderr
+
+
+# ASK-7011: plugin-versions read the shared checkout's LOCAL origin/main ref, which
+# nothing fetched. On 2026-12-13 it printed PASS while user-scope prd-os was 0.33.4
+# and main was 0.33.6. The check now fetches origin main before it reads.
+def _skel_with_origin(tmp_path, skel):
+    g = ["-c", "user.email=t@t", "-c", "user.name=t"]
+    subprocess.run(["git", "init", "-q", "-b", "main", str(skel)], check=True)
+    subprocess.run(["git", "-C", str(skel), *g, "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(skel), *g, "commit", "-q", "-m", "s"], check=True)
+    subprocess.run(["git", "clone", "-q", "--bare", str(skel), str(tmp_path / "o.git")], check=True)
+    subprocess.run(["git", "-C", str(skel), "remote", "add", "origin", str(tmp_path / "o.git")], check=True)
+    subprocess.run(["git", "-C", str(skel), "fetch", "-q", "origin"], check=True)
+    # main moves on the remote; the shared checkout never fetches it
+    other = tmp_path / "other"
+    subprocess.run(["git", "clone", "-q", str(tmp_path / "o.git"), str(other)], check=True)
+    _w(other / "plugins/prd-os/.claude-plugin/plugin.json", json.dumps({"version": "0.33.6"}))
+    subprocess.run(["git", "-C", str(other), *g, "commit", "-qam", "bump"], check=True)
+    subprocess.run(["git", "-C", str(other), "push", "-q", "origin", "main"], check=True)
+
+
+def test_plugin_versions_reads_the_remote_main_not_a_stale_ref(tmp_path):
+    home, skel, inst = _fleet(tmp_path, new=True)
+    _skel_with_origin(tmp_path, skel)
+    r = _run(home, skel, "--repo", str(inst))
+    assert r.returncode == 1, r.stdout
+    assert "prd-os loaded 0.33.2 < skeleton 0.33.6" in r.stdout
+
+
+def test_an_unreachable_remote_falls_back_to_the_local_ref(tmp_path):
+    # Negative control: offline is not a refusal by itself; the last known main grades.
+    home, skel, inst = _fleet(tmp_path, new=True)
+    _skel_with_origin(tmp_path, skel)
+    subprocess.run(["git", "-C", str(skel), "remote", "set-url", "origin", str(tmp_path / "gone.git")],
+                   check=True)
+    r = _run(home, skel, "--repo", str(inst))
+    assert r.returncode == 0, r.stdout
+
+
+def test_the_fix_hint_names_the_scope_that_loads(tmp_path):
+    # ASK-7011: the hint said nothing about scope and builders reached for
+    # --scope project, which does not touch the user-scope copy consulting loads.
+    home, skel, inst = _fleet(tmp_path, new=False)
+    r = _run(home, skel, "--repo", str(inst))
+    assert "fix: claude plugin update prd-os@kipi --scope user" in r.stdout
+    ip = home / ".claude/plugins/installed_plugins.json"
+    d = json.loads(ip.read_text())
+    d["plugins"]["prd-os@kipi"].append({**d["plugins"]["prd-os@kipi"][0], "scope": "project",
+                                        "projectPath": str(inst)})
+    ip.write_text(json.dumps(d))
+    r = _run(home, skel, "--repo", str(inst))
+    assert f"fix: cd {inst} && claude plugin update prd-os@kipi --scope project" in r.stdout
+    assert "fix: claude plugin update prd-os@kipi --scope user" not in r.stdout
+
+
+def test_the_gate_refusal_carries_the_scoped_fix(tmp_path):
+    home, skel, inst = _fleet(tmp_path, new=False)
+    _with_surfaces(inst)
+    r = _gate(home, skel, inst, {})
+    assert r.returncode == 2
+    assert "fix: claude plugin update kipi-dsse@kipi --scope user" in r.stderr

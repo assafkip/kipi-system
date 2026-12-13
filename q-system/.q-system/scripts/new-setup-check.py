@@ -91,12 +91,37 @@ def registry_repos(skel: Path) -> list[tuple[str, Path]]:
     return out
 
 
+_FETCHED: set = set()
+FETCH_TIMEOUT_S = 15
+
+
+def _fetch_main(skel: Path) -> None:
+    """Move the skeleton's origin/main ref to the remote's, once per run (ASK-7011).
+
+    Scar 2026-12-13: the shared checkout's origin/main ref lagged at prd-os 0.33.4
+    while main was 0.33.6, so every repo loading 0.33.4 printed PASS. A local
+    ref is only as new as the last fetch, and nothing in the gate fetched. Offline
+    or a ref-lock race with a concurrent fetch leaves the last known ref: the
+    check then grades against that, which is no worse than before."""
+    import subprocess
+    if skel in _FETCHED:
+        return
+    _FETCHED.add(skel)
+    try:
+        subprocess.run(["git", "-C", str(skel), "fetch", "-q", "origin",
+                        "+refs/heads/main:refs/remotes/origin/main"],
+                       capture_output=True, text=True, timeout=FETCH_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
 def _merged_version(skel: Path, name: str) -> str:
     """The version on origin/main, not the working tree: a commit that bumps a
     plugin cannot be refused by its own pre-commit for a version no install can
     have until it merges (PR #1098 review, major 2). Falls back to the file when
     git cannot answer (a fixture skeleton with no git)."""
     import subprocess
+    _fetch_main(skel)
     rel = f"plugins/{name}/.claude-plugin/plugin.json"
     r = subprocess.run(["git", "-C", str(skel), "show", f"origin/main:{rel}"],
                        capture_output=True, text=True)
@@ -221,6 +246,15 @@ def refresh_patch_lag(home: Path, skel: Path, repo: Path) -> str:
             + " (installed; a running session loads it on restart)")
 
 
+def _fix_command(name: str, row: dict) -> str:
+    """The update that moves THE ROW THAT LOADS (ASK-7011). A bare hint sent builders
+    to --scope project, which never touches the user-scope copy consulting and
+    kipi-system load. A project or local row updates only from its own directory."""
+    scope = row.get("scope") or "user"
+    cmd = f"claude plugin update {name}@{MARKETPLACE} --scope {scope}"
+    return f"cd {row.get('projectPath')} && {cmd}" if scope in ("project", "local") else cmd
+
+
 def plugin_pieces(home: Path, skel: Path, repo: Path) -> dict[str, tuple[bool, str]]:
     """fix-now and plugin-versions: what Claude loads IN THIS REPO."""
     try:
@@ -229,7 +263,7 @@ def plugin_pieces(home: Path, skel: Path, repo: Path) -> dict[str, tuple[bool, s
         msg = f"cannot read installed_plugins.json ({exc.__class__.__name__})"
         return {"fix-now": (False, msg), "plugin-versions": (False, msg)}
     plugins = inst.get("plugins", inst)
-    fix_bad, ver_bad = [], []
+    fix_bad, ver_bad, fixes = [], [], []
     for name, (rel, marker) in FIX_NOW.items():
         rows = _loaded_rows(plugins, name, repo)
         if not rows:
@@ -243,8 +277,10 @@ def plugin_pieces(home: Path, skel: Path, repo: Path) -> dict[str, tuple[bool, s
                 fix_bad.append(f"{name} {r.get('version')} at {path} lacks the refusal")
             if _ver(r.get("version", "")) < _ver(want):
                 ver_bad.append(f"{name} loaded {r.get('version')} < skeleton {want}")
+                fixes.append(_fix_command(name, r))
     return {"fix-now": (not fix_bad, "; ".join(fix_bad) or "loaded copies refuse in-diff findings"),
-            "plugin-versions": (not ver_bad, "; ".join(ver_bad) or "loaded >= skeleton")}
+            "plugin-versions": (not ver_bad, "; ".join(ver_bad) or "loaded >= skeleton"),
+            "_fixes": fixes}
 
 
 def repo_pieces(repo: Path, home: Path) -> dict[str, tuple[bool, str]]:
@@ -296,11 +332,14 @@ def main(argv=None) -> int:
             print(note)
     for name, path in repos:
         pieces = {**repo_pieces(path, HOME), **plugin_pieces(HOME, SKEL, path)}
+        fixes = pieces.pop("_fixes", [])
         bad = [k for k, (ok, _) in pieces.items() if not ok]
         failed += bool(bad)
         print(f"{'FAIL' if bad else 'PASS'} {name} ({path})")
         for k, (ok, why) in pieces.items():
             print(f"  {'ok  ' if ok else 'FAIL'} {k}: {why}")
+        for f in fixes:
+            print(f"  fix: {f}")
     return 1 if failed else 0
 
 
