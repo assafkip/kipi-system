@@ -1,5 +1,5 @@
 """Real-path observer for `issue_runner.py verify` (ASK-1810). Put FIRST on PYTHONPATH by verify
-for one pass of the required checks; inert unless KIPI_REAL_PATH_LOG names a file.
+for one pass of the required checks; inert unless a `log_path` file sits beside it.
 
 WHY: on ASK-1796, 66 tests ran a COPY of the gate beside stand-in producers, every one green,
 while a reviewer sealed a failing page with the real gate. A test that copies a script has to
@@ -35,15 +35,34 @@ import os
 import re
 import sys
 
-_LOG = os.environ.get("KIPI_REAL_PATH_LOG")
 _HERE = os.path.dirname(os.path.abspath(__file__))
 
 
-def _write(kind, paths):
-    if not paths:
-        return
+def _log_path():
+    """The log path, from `log_path` beside this file, never from the environment.
+
+    ASK-1810 finding-2 (ASK-1819): the path used to ride in KIPI_REAL_PATH_LOG, so a check
+    could append "the real script ran" with one line, os.environ[...]. verify now runs a
+    private copy of this directory per check with the path written next to it. A check can
+    still read that file through PYTHONPATH, but only on purpose, in code the diff shows."""
     try:
-        line = json.dumps({"pid": os.getpid(), "kind": kind, "paths": sorted(set(paths))}) + "\n"
+        with open(os.path.join(_HERE, "log_path"), encoding="utf-8") as fh:
+            return fh.read().strip() or None
+    except OSError:
+        return None
+
+
+_LOG = _log_path()
+
+
+def _write(kind, paths):
+    if paths:
+        _write_raw({"pid": os.getpid(), "kind": kind, "paths": sorted(set(paths))})
+
+
+def _write_raw(row):
+    try:
+        line = json.dumps(row) + "\n"
         fd = os.open(_LOG, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
         try:
             os.write(fd, line.encode())
@@ -104,7 +123,10 @@ def _hook(event, args):
             # every import runs its module through exec(), so this is buffered, not written
             fn = getattr(args[0], "co_filename", None)
             if fn and fn.endswith(".py"):
-                _SEEN.add(fn)
+                if _is_its_own_code(fn, args[0]):
+                    _SEEN.add(fn)
+                else:
+                    _MISMATCH.add(os.path.abspath(fn))
         elif event == "subprocess.Popen":
             argv = args[1]
             argv = [argv] if isinstance(argv, (str, bytes, os.PathLike)) else argv
@@ -118,12 +140,75 @@ def _hook(event, args):
 
 
 _SEEN = set()
+_MISMATCH = set()
+
+
+def _read_targets():
+    try:
+        with open(os.path.join(_HERE, "targets"), encoding="utf-8") as fh:
+            return {line.strip() for line in fh if line.strip()}
+    except OSError:
+        return set()
+
+
+# ASK-1810 finding-7b (ASK-1819): exec(compile(src, <real path>, 'exec')) put the real path in
+# co_filename for any source, so a stand-in counted as the real file. For the issue's own files
+# (`targets`, written by verify beside this file) an exec counts only when the code object is
+# what the file on disk compiles to. The reference is compiled HERE, in the observed
+# interpreter: compiling in verify's interpreter failed every check run by another Python.
+_TARGETS = _read_targets()
+_REFERENCE = {}
+
+
+def _const(c):
+    if hasattr(c, "co_code"):
+        return _shape(c)
+    # PR #1141 round 2, major: repr() of a frozenset follows iteration order, which differs
+    # between a marshal-loaded .pyc and a fresh compile, so an honest import was called a
+    # stand-in on 7 of 30 warm-pyc runs. Unordered constants compare as sets, never by repr.
+    if isinstance(c, (frozenset, set)):
+        return (type(c).__name__, frozenset(_const(x) for x in c))
+    if isinstance(c, tuple):
+        return ("tuple", tuple(_const(x) for x in c))
+    return (type(c).__name__, repr(c))
+
+
+def _shape(code):
+    return ("code", code.co_code, code.co_names, tuple(_const(c) for c in code.co_consts))
+
+
+def _is_its_own_code(fn, code):
+    path = os.path.realpath(fn)
+    if path not in _TARGETS:
+        return True
+    if path not in _REFERENCE:
+        try:
+            with open(path, "rb") as fh:
+                _REFERENCE[path] = _shape(compile(fh.read(), fn, "exec", dont_inherit=True))
+        except Exception:
+            _REFERENCE[path] = None
+    want = _REFERENCE[path]
+    if want is None:
+        return False
+    got = _shape(code)
+    # a function or class body of the file is its own code too (exec of a nested code object)
+    stack = [want]
+    while stack:
+        cur = stack.pop()
+        if cur == got:
+            return True
+        stack.extend(c for c in cur[3] if isinstance(c, tuple) and c and c[0] == "code")
+    return False
 
 
 def _flush():
     seen = [os.path.abspath(f) for f in _SEEN if os.path.isfile(f)]
     _SEEN.clear()
     _write("exec", seen)
+    if _MISMATCH:
+        # no "paths" key on purpose: verify reads only "paths", so a mismatch never counts
+        _write_raw({"pid": os.getpid(), "kind": "exec-mismatch", "mismatch": sorted(_MISMATCH)})
+        _MISMATCH.clear()
 
 
 def _at_exit():
