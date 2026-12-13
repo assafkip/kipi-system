@@ -263,7 +263,7 @@ def _git_write_option(sub_args, cwd, assigns, session_cwd):
 # is a writer. Unknown is never a reader.
 PY_READER_MODULES = {
     "json", "sys", "os", "re", "glob", "fnmatch", "pathlib", "collections",
-    "itertools", "functools", "operator", "statistics", "math", "datetime",
+    "itertools", "functools", "statistics", "math", "datetime",
     "time", "csv", "textwrap", "pprint", "hashlib", "base64", "string",
     "typing", "difflib", "io", "gzip", "unicodedata", "html", "dataclasses",
     "enum", "heapq", "bisect", "decimal", "fractions", "shlex", "argparse",
