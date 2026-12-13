@@ -78,6 +78,8 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -105,6 +107,13 @@ DEFAULT_MAX_ITEMS = 15
 # Arctic's own ceiling. Asking for more is not an error and not more data; it is
 # a silently truncated answer, which is the exact shape this module refuses.
 MAX_LIMIT = 100
+
+# Transient mirror refusals, retried by _get_json (ASK-6537). 3 attempts with a
+# 1s then 2s pause adds at most 3s to a read that was going to fail anyway.
+RETRY_CODES = frozenset({422, 429, 502, 503, 504})
+MAX_ATTEMPTS = 3
+RETRY_BACKOFF_S = 1.0
+_sleep = time.sleep
 
 # RETIRED, kept as a name rather than deleted so a session that greps for the
 # actor finds this note instead of finding nothing and re-adding it. Nothing in
@@ -151,12 +160,30 @@ def _get_json(url: str, timeout: int, _opener=None, _get=None):
     collectors move onto this transport without rewriting their test doubles;
     the alternative was a second copy of the transport, which is the defect this
     module exists to end."""
-    if _get is not None:
-        return _get(url)
     opener = _opener or urllib.request.urlopen
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with opener(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8", "replace"))
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        try:
+            # BOTH SEAMS RETRY. PR 1152 review: `_get` returned before the loop,
+            # so kipi-mcp's competitive-intel harvest (its default fetch_json is a
+            # raw urlopen) still dropped Arctic on the first 422 and fell back to a
+            # PullPush URL with no lookback window. Two seams with two failure
+            # semantics is the defect this module exists to end.
+            if _get is not None:
+                return _get(url)
+            with opener(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8", "replace"))
+        except urllib.error.HTTPError as exc:
+            # ARCTIC THROTTLES, IT DOES NOT REFUSE. 422 "Timeout. Maybe slow down
+            # a bit" came back on ~1 in 6 calls (2026-12-04) and ~3 in 10
+            # (2026-12-13), for any query shape, and the next call answered 200.
+            # With no retry every caller failed on weather, and ASK-6727 misread
+            # it as `sort=asc` being rejected. Bounded, so a mirror that is
+            # really down still raises within a few seconds; a 400 is a wrong
+            # query and is never retried.
+            if exc.code not in RETRY_CODES or attempt == MAX_ATTEMPTS:
+                raise
+            _sleep(RETRY_BACKOFF_S * attempt)
 
 
 def _items(payload) -> list:
