@@ -1,0 +1,5 @@
+{
+ "path": "q-system/.q-system/scripts/client-name-pretool.py",
+ "reason": "ASK-7014 PreToolUse hook. Wired at USER scope only (~/.claude/settings.json) by proposals/client-name-pretool-user.json through apply-claude-changes.sh --root $HOME, so it covers repos with no kipi settings (chief). No repo wiring surface can see user-scope settings, so the gate reads it as inert. The cited row stays open until that wiring is gate-visible.",
+ "spillover_id": "sp-21633f8d"
+}
