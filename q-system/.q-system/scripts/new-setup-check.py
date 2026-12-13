@@ -141,7 +141,10 @@ def lagging_rows(home: Path, skel: Path, repo: Path) -> list[dict]:
 # manual step. A different minor or major can need the instance sync too, so it
 # stays refused with the manual fix named: that is the gate's purpose.
 REFRESH_RETRY_S = 600       # a failed refresh (offline) is not retried on every spawn
-CLI_TIMEOUT_S = 50          # the Agent hook has 120s; marketplace + two updates fit
+# ONE DEADLINE FOR THE WHOLE REFRESH, lock wait included (PR #1133 review, minor 1):
+# 50s per command times three commands was 150s against the Agent hook's 120s, and
+# a waiter blocked on the lock for the holder's whole run. Measured live: 3.2s.
+REFRESH_BUDGET_S = 90
 
 
 def _patch_only(lags: list[dict]) -> bool:
@@ -160,6 +163,7 @@ def refresh_patch_lag(home: Path, skel: Path, repo: Path) -> str:
     lags = lagging_rows(home, skel, repo)
     if not lags:
         return ""
+    deadline = time.monotonic() + REFRESH_BUDGET_S
     if not _patch_only(lags):
         return "plugin refresh skipped: a minor or major gap needs the manual update"
     claude = os.environ.get("KIPI_CLAUDE_BIN") or shutil.which("claude") or ""
@@ -170,7 +174,14 @@ def refresh_patch_lag(home: Path, skel: Path, repo: Path) -> str:
     # One writer for installed_plugins.json: concurrent spawns wait here, then the
     # re-read below finds the first run's result and runs no CLI at all.
     with open(state / "new-setup-refresh.lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > deadline:
+                    return "plugin refresh failed: another refresh held the lock past the budget"
+                time.sleep(0.5)
         lags = lagging_rows(home, skel, repo)
         if not lags:
             return "plugin refresh: done by a concurrent run"
@@ -192,7 +203,10 @@ def refresh_patch_lag(home: Path, skel: Path, repo: Path) -> str:
                          cwd or str(repo)))
         for cmd, cwd in cmds:
             try:
-                r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=CLI_TIMEOUT_S)
+                left_s = deadline - time.monotonic()
+                if left_s <= 1:
+                    return f"plugin refresh failed: out of the {REFRESH_BUDGET_S}s budget"
+                r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=left_s)
             except (OSError, subprocess.TimeoutExpired) as exc:
                 return f"plugin refresh failed: {' '.join(cmd[1:])}: {exc.__class__.__name__}"
             if r.returncode != 0:
@@ -201,7 +215,10 @@ def refresh_patch_lag(home: Path, skel: Path, repo: Path) -> str:
     left = lagging_rows(home, skel, repo)
     if left:
         return "plugin refresh failed: still lagging after update"
-    return "plugin refresh: " + ", ".join(f"{l['name']} {l.get('version')} -> {l['want']}" for l in lags)
+    # The install is new; a session that is already running keeps its loaded copy
+    # until it restarts, the same as after the manual update (PR #1133 review, minor 2).
+    return ("plugin refresh: " + ", ".join(f"{l['name']} {l.get('version')} -> {l['want']}" for l in lags)
+            + " (installed; a running session loads it on restart)")
 
 
 def plugin_pieces(home: Path, skel: Path, repo: Path) -> dict[str, tuple[bool, str]]:
