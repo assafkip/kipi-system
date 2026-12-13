@@ -60,14 +60,21 @@ def _segments(command: str) -> list:
     PR #1138 round 1: a -F belonging to another command in the same compound
     (`grep -F x f && gh pr create ...`) was read as a body file.
     """
-    lex = shlex.shlex(command, posix=True, punctuation_chars=True)
+    # A NEWLINE ENDS A COMMAND (PR #1138 round 2): shlex counts it as
+    # whitespace, so `cd sub` on one line and `gh pr create` on the next merged
+    # into one segment. Here it is a punctuation char, and any token made only of
+    # separator chars (`;`, `&&`, `\n\n`, `;\n`) ends the segment.
+    lex = shlex.shlex(command, posix=True, punctuation_chars="();<>|&\n")
+    lex.whitespace = " \t\r"
     lex.whitespace_split = True
     segs, cur = [], []
     try:
         for tok in lex:
-            if tok in SEPARATORS:
+            if tok and set(tok) <= set("&|;\n"):
                 segs.append((cur, tok))
                 cur = []
+            elif tok and set(tok) <= set("()"):
+                continue  # a subshell paren: `(cd x && gh ...)` still cds
             else:
                 cur.append(tok)
     except ValueError:
@@ -93,7 +100,10 @@ def body_sources(command: str, cwd: str) -> list:
     out, here, prev = [], Path(cwd or "."), None
     for toks, op in _segments(command):
         if toks[:1] == ["cd"] and len(toks) >= 2:
-            here = here / Path(toks[1]).expanduser()
+            # A cd through a shell expansion leaves the directory unknown (round 2
+            # minor): a relative body file after it is skipped, not mis-resolved.
+            here = (None if here is None or any(c in toks[1] for c in "$`*?")
+                    else here / Path(toks[1]).expanduser())
         elif _is_gh_pr_write(toks):
             raws = []
             for i, t in enumerate(toks):
@@ -109,7 +119,7 @@ def body_sources(command: str, cwd: str) -> list:
                     raws += [a for a in prev[0][1:] if not a.startswith("-")]
             for raw in raws:
                 q = Path(raw).expanduser()
-                out.append((raw, q if q.is_absolute() else here / q))
+                out.append((raw, q if q.is_absolute() else (None if here is None else here / q)))
         prev = (toks, op)
     return out
 
@@ -124,7 +134,7 @@ def check_bash(command: str, cwd: str):
         return 0, ""
     texts = [command]
     for raw, path in body_sources(command, cwd):
-        if any(c in raw for c in "$`*?"):
+        if path is None or any(c in raw for c in "$`*?"):
             # A shell expansion the hook cannot evaluate (round 1 major: blocking
             # it refused legitimate calls). Said, not silent.
             print(f"client-name-pretool: body file {raw!r} uses a shell expansion "

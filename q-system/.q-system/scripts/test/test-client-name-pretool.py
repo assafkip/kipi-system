@@ -117,6 +117,16 @@ def main(hook):
         rc, _ = run(h, home, bash(f"cat {sub / 'b.md'} | gh pr comment 3 -F -"))
         record("REGRESSION: cat file | gh pr comment -F - BLOCKS", rc == 2, f"rc={rc}")
 
+        # PR #1138 round 2.
+        rc, _ = run(h, home, bash("cd sub\ngh pr create --body-file b.md", cwd=tmp))
+        record("REGRESSION: a cd on its own line is honoured and the body BLOCKS", rc == 2, f"rc={rc}")
+        rc, _ = run(h, home, bash('grep -F x /nonexistent\ngh pr create --body "ok"'))
+        record("an unrelated -F on another line is not a body file", rc == 0, f"rc={rc}")
+        rc, _ = run(h, home, bash('cd "$REPO" && gh pr create --body-file b.md', cwd=tmp))
+        record("a relative body after cd through a variable is skipped, not blocked", rc == 0, f"rc={rc}")
+
+        rc, _ = run(h, home, bash("(cd sub && gh pr create --body-file b.md)", cwd=tmp))
+        record("REGRESSION: a cd inside a subshell is honoured and the body BLOCKS", rc == 2, f"rc={rc}")
         rc, _ = run(h, home, {"tool_name": "Read", "tool_input": {"file_path": "/x"}})
         record("another tool is ignored", rc == 0, f"rc={rc}")
         env_rc = subprocess.run([sys.executable, "-I", str(h)], input="not json",
