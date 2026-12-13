@@ -309,12 +309,16 @@ def repo_pieces(repo: Path, home: Path) -> dict[str, tuple[bool, str]]:
 # in the file's header asking a person to notice a file mode. ASK-1118 found it once,
 # by luck, after a canary file was deleted.
 # Judged: the program a hook command runs, when it is a path. A bare path must be
-# executable; a path handed to an interpreter (python3, bash) must exist. Not judged,
-# listed as skip: a `test -f X && ...` or `if` guard (optional by design), inline
+# executable; a path handed to an interpreter (python3, bash) must exist. Not judged
+# and not printed: a `test -f X && ...` or `if` guard (optional by design), inline
 # code (-c, -m), and shell that is not one plain command. settings.local.json is
 # not read. Only the full daily run judges hooks; --repo (the Agent hook, worker
 # pick, reviewer) does not, so a stale hook path cannot refuse every spawn.
 INTERPRETERS = {"python", "python3", "bash", "sh", "zsh", "node", "ruby", "perl", "uv"}
+# Judging only what is wired misses a guard whose settings entry was DROPPED: one
+# fewer line, still green. So these must be wired in ~/.claude/settings.json and
+# judged there (idea from the unpushed sana/ask-1250-v2 build, fde296b4).
+REQUIRED_HOOKS = ("destructive-op-deny.sh",)
 HOOK_STATE = ".local/state/kipi/new-setup-check-hooks.json"
 
 
@@ -374,10 +378,11 @@ def hook_target(cmd: str, home: Path, project: Path | None) -> tuple[Path | None
     return Path(prog), runner
 
 
-def hook_findings(home: Path, repos: list) -> tuple[list[tuple[bool, str]], list[str]]:
-    """Lines (ok, text) for every judged hook path once, and the broken paths."""
+def hook_findings(home: Path, repos: list) -> tuple[list[tuple[bool, str]], list[str], int]:
+    """Lines (ok, text) for every judged hook path once, the broken paths, and how
+    many wired commands were not judged (printed, so "22 judged" is not read as all)."""
     sources = [(home / ".claude/settings.json", None)] + [(p / ".claude/settings.json", p) for _, p in repos]
-    lines, broken, seen = [], [], set()
+    lines, broken, seen, user_names, skipped = [], [], set(), set(), 0
     for sp, project in sources:
         if not sp.is_file():
             continue
@@ -394,7 +399,12 @@ def hook_findings(home: Path, repos: list) -> tuple[list[tuple[bool, str]], list
                 if not isinstance(cmd, str):
                     continue
                 path, runner = hook_target(cmd, home, project)
-                if path is None or str(path) in seen:
+                if path is None:
+                    skipped += 1
+                    continue
+                if project is None:
+                    user_names.add(path.name)
+                if str(path) in seen:
                     continue
                 seen.add(str(path))
                 if not path.is_file():
@@ -408,7 +418,13 @@ def hook_findings(home: Path, repos: list) -> tuple[list[tuple[bool, str]], list
                 lines.append((ok, f"{path}: {why}"))
                 if not ok:
                     broken.append(str(path))
-    return lines, broken
+    user_settings = home / ".claude/settings.json"
+    if str(user_settings) not in broken:      # unreadable is already its own FAIL
+        for name in REQUIRED_HOOKS:
+            if name not in user_names:
+                lines.append((False, f"{name}: not wired as a PreToolUse hook in {user_settings}"))
+                broken.append(f"unwired:{name}")
+    return lines, broken, skipped
 
 
 def alert_hooks_on_change(home: Path, broken: list[str]) -> str:
@@ -425,8 +441,12 @@ def alert_hooks_on_change(home: Path, broken: list[str]) -> str:
         return ""
     if now:
         notify = os.environ.get("KIPI_NEW_SETUP_NOTIFY") or str(Path(__file__).resolve().with_name("slack-notify.sh"))
-        msg = ("new-setup-check: a wired PreToolUse hook is missing or not executable, so the guard "
-               f"is OFF (ASK-1250): {', '.join(now)}. Details in new-setup-check.out.log.")
+        # FILE NAMES ONLY, NEVER PATHS (PR #1143 review blocker): a fleet repo path can
+        # carry a client's name, and the Linear ticket slack-notify.sh files cannot be
+        # deleted. The full paths stay local, in the state file and the run's log.
+        names = sorted({Path(b).name for b in now})
+        msg = ("new-setup-check: a PreToolUse hook is missing, not executable or not wired, so "
+               f"the guard is OFF (ASK-1250): {', '.join(names)}. Paths in new-setup-check.out.log.")
         try:
             rc = subprocess.run(["bash", notify, msg], capture_output=True, text=True, timeout=60).returncode
         except (OSError, subprocess.TimeoutExpired):
@@ -484,9 +504,10 @@ def main(argv=None) -> int:
     if not args.repo:
         # "HOOKS", not "FAIL ...": the plist's old-setup alert greps '^FAIL ' for a
         # repo row, and this block alerts on its own, once per change.
-        lines, broken = hook_findings(HOME, repos)
+        lines, broken, skipped = hook_findings(HOME, repos)
         failed += bool(broken)
-        print(f"HOOKS {'FAIL' if broken else 'PASS'} ({len(lines)} PreToolUse hook path(s) judged)")
+        print(f"HOOKS {'FAIL' if broken else 'PASS'} ({len(lines)} PreToolUse hook path(s) judged; "
+              f"{skipped} wired command(s) not judged: test -f guard, inline code or not one plain command)")
         for ok, text in lines:
             print(f"  {'ok  ' if ok else 'FAIL'} {text}")
         note = alert_hooks_on_change(HOME, broken)

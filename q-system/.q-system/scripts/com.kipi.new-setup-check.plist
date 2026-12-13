@@ -9,7 +9,8 @@
 
      The same run judges every wired PreToolUse hook (ASK-1250). That block prints
      "HOOKS FAIL" and sends its own slack-notify.sh line once per change, so the
-     old-setup line below fires only on a "FAIL <repo>" row, not on rc alone.
+     old-setup line below is skipped only for exit 1 with no "FAIL <repo>" row; exit 2
+     or a crash prints no row and still alerts (PR #1143 review major).
 
      kipi-scope: skeleton-only. It reads instance-registry.json, which only the skeleton has.
 
@@ -21,7 +22,7 @@
   <key>ProgramArguments</key>
   <array>
     <string>/bin/bash</string><string>-lc</string>
-    <string>S=__KIPI_REPO__/q-system/.q-system/scripts; out="$(python3 "$S/new-setup-check.py")"; rc=$?; printf '%s\n' "$out"; [ "$rc" = 0 ] || ! printf '%s\n' "$out" | grep -q '^FAIL ' || bash "$S/slack-notify.sh" "new-setup-check: one or more fleet repos are on the old setup (ASK-6893). The list is in new-setup-check.out.log."; exit 0</string>
+    <string>S=__KIPI_REPO__/q-system/.q-system/scripts; out="$(python3 "$S/new-setup-check.py")"; rc=$?; printf '%s\n' "$out"; [ "$rc" = 0 ] || { [ "$rc" = 1 ] &amp;&amp; ! printf '%s\n' "$out" | grep -q '^FAIL '; } || bash "$S/slack-notify.sh" "new-setup-check: one or more fleet repos are on the old setup (ASK-6893). The list is in new-setup-check.out.log."; exit 0</string>
   </array>
   <key>StartCalendarInterval</key><dict><key>Hour</key><integer>7</integer><key>Minute</key><integer>40</integer></dict>
   <key>RunAtLoad</key><false/>

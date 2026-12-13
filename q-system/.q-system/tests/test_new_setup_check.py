@@ -50,8 +50,10 @@ def _fleet(tmp: Path, new: bool) -> tuple[Path, Path, Path]:
     _w(home / ".claude/plugins/installed_plugins.json", json.dumps({"plugins": {
         "prd-os@kipi": [{"scope": "user", "version": loaded[0], "installPath": str(cache / "prd-os/x")}],
         "kipi-dsse@kipi": [{"scope": "user", "version": loaded[1], "installPath": str(cache / "kipi-dsse/x")}]}}))
-    _w(home / ".claude/settings.json", '{"hooks": {"PreToolUse": [{"command": "exec_ticket_gate.py"}]}}'
-       if new else "{}")
+    if new:
+        _wire(home)     # the new setup has the destructive-op guard wired at 0755 (ASK-1250)
+    else:
+        _w(home / ".claude/settings.json", "{}")
     return home, skel, inst
 
 
@@ -438,7 +440,11 @@ def test_a_missing_or_markerless_plugin_still_gets_a_fix_line(tmp_path):
 # disarms the guard and Claude Code reports nothing. Its own header asked a human
 # to notice the file mode. These tests prove the daily check notices instead.
 
-def _wire(home: Path, *commands: str) -> None:
+def _wire(home: Path, *commands: str, guard: bool = True) -> None:
+    """Wire COMMANDS; also the required destructive-op guard at 0755 unless a command
+    already runs it or guard=False."""
+    if guard and not any("destructive-op-deny.sh" in c for c in commands):
+        commands = (*commands, str(_hook(home, "destructive-op-deny.sh", 0o755)))
     _w(home / ".claude/settings.json", json.dumps({"hooks": {"PreToolUse": [
         {"matcher": "*", "hooks": [{"type": "command", "command": c} for c in commands]},
         {"matcher": "Bash", "hooks": [{"type": "command", "command": "exec_ticket_gate.py"}]}]}}))
@@ -552,6 +558,60 @@ def test_a_failed_alert_is_retried_next_run(tmp_path):
     stub, log = _stub(tmp_path)
     _run_with(home, skel, stub)
     assert log.is_file() and len(log.read_text().splitlines()) == 1
+
+
+def test_a_dropped_guard_entry_fails(tmp_path):
+    # Judging only what is wired reads a deleted settings entry as one fewer green line.
+    home, skel, inst = _fleet(tmp_path, new=True)
+    _hook(home, "destructive-op-deny.sh", 0o755)
+    _wire(home, guard=False)
+    r = _run(home, skel)
+    assert r.returncode == 1, r.stdout
+    assert "FAIL destructive-op-deny.sh: not wired as a PreToolUse hook" in r.stdout, r.stdout
+
+
+def test_the_alert_names_files_never_paths(tmp_path):
+    # PR #1143 review blocker: a repo path can carry a client's name, and the Linear
+    # ticket the alert files cannot be deleted.
+    home, skel, inst = _fleet(tmp_path, new=True)
+    _w(inst / ".claude/settings.json", json.dumps({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [
+        {"type": "command", "command": 'python3 "$CLAUDE_PROJECT_DIR/gone_gate.py"'}]}]}}))
+    stub, log = _stub(tmp_path)
+    _run_with(home, skel, stub)
+    sent = log.read_text()
+    assert "gone_gate.py" in sent and str(tmp_path) not in sent and "/inst" not in sent, sent
+
+
+def test_the_hooks_row_counts_what_it_did_not_judge(tmp_path):
+    home, skel, inst = _fleet(tmp_path, new=True)
+    _wire(home, "python3 -c 'print(1)'", 'test -f /x && python3 /x')
+    r = _run(home, skel)
+    # -c, test -f, and the fixture's bare "exec_ticket_gate.py" (not a path).
+    assert "3 wired command(s) not judged" in r.stdout, r.stdout
+
+
+def _plist_job(tmp: Path, check_body: str) -> str:
+    """Run the plist's real shell line against a stub check and notifier; return
+    what the notifier received."""
+    import plistlib
+    plist = SCRIPT.with_name("com.kipi.new-setup-check.plist")
+    line = plistlib.loads(plist.read_bytes())["ProgramArguments"][2]
+    s = tmp / "scripts"
+    log = tmp / "plist-notify.log"
+    _w(s / "new-setup-check.py", check_body)
+    _w(s / "slack-notify.sh", f'printf "%s\\n" "$1" >> "{log}"\n')
+    line = line.replace("__KIPI_REPO__/q-system/.q-system/scripts", str(s))
+    subprocess.run(["/bin/bash", "-c", line], capture_output=True, text=True, env=_env())
+    return log.read_text() if log.is_file() else ""
+
+
+def test_plist_old_setup_line_fires_on_a_repo_fail_or_a_crash_not_on_hooks_only(tmp_path):
+    hooks_only = 'print("PASS a (/a)"); print("HOOKS FAIL (1)"); raise SystemExit(1)\n'
+    repo_fail = 'print("FAIL a (/a)"); raise SystemExit(1)\n'
+    crash = 'raise SystemExit(2)\n'
+    assert _plist_job(tmp_path / "h", hooks_only) == ""
+    assert "old setup" in _plist_job(tmp_path / "r", repo_fail)
+    assert "old setup" in _plist_job(tmp_path / "c", crash), "exit 2 must still alert"
 
 
 def test_repo_mode_does_not_judge_hooks(tmp_path):
