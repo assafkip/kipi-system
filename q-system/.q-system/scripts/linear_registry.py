@@ -216,7 +216,11 @@ def repo_line(description) -> str:
             continue
         words = s[5:].strip().strip(_TOKEN_TRIM).split()
         token = words[0].strip(_TOKEN_TRIM) if words else ""
-        return token
+        # A URL, an owner/repo slug or a git@host:owner/repo remote all name the
+        # repo by their last segment. Kept verbatim, the home repo spelled as a URL
+        # fell into UNREACHABLE in every checkout (PR #1161 review, minor 3).
+        token = token.rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+        return token[:-4] if token.lower().endswith(".git") else token
     return ""
 
 

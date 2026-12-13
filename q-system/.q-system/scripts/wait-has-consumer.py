@@ -154,13 +154,17 @@ def worker_rule(worker_text=None):
     return module
 
 
+def _routes() -> tuple:
+    """(linear_registry, alias map) for route_of (ASK-5296). An unreadable registry
+    gives no aliases, which routes only by the raw Repo: name."""
+    lr = _load("lr", "linear_registry.py", "linear_registry_for_wait")
+    return lr, lr.registry_facts(lr.default_registry_path()).get("repo_routes") or {}
+
+
 def _worker_ready(issue: dict, project: str) -> tuple:
     """(ready, ns): linear-worker.sh's own ready() run on this ticket."""
     ls = linear_sync()
-    # route_of (ASK-5296) needs the shared registry reader and its alias map; an
-    # unreadable registry gives no aliases, which routes only by the raw Repo: name.
-    lr = _load("lr", "linear_registry.py", "linear_registry_for_wait")
-    routes = lr.registry_facts(lr.default_registry_path()).get("repo_routes") or {}
+    lr, routes = _routes()
     ns = {"ls": ls, "now": datetime.now(timezone.utc), "state_dir": state_dir(), "repo_project": project,
           "lr": lr, "REPO_ROUTES": routes}
     exec(compile(worker_rule(), "linear-worker.sh:ready", "exec"), ns)
@@ -309,7 +313,11 @@ def _consumer_for_ticket(ident: str, waiter: str = "") -> tuple:
         if claim:
             return True, f"{ident} is {state['name']} with {claim}"
     projects = local_projects()
-    proj = (issue.get("project") or {}).get("name") or ""
+    # The ROUTED project, not the board one (ASK-5296, PR #1161 review minor 2):
+    # a ticket whose DoR Repo: line names another repo is picked by THAT worker,
+    # and asking only the board project's worker reported "nothing picks this up".
+    lr, routes = _routes()
+    proj = lr.route_project(issue.get("description"), (issue.get("project") or {}).get("name"), routes) or ""
     ready, ns = _worker_ready(issue, proj if proj in projects else "\0no-checkout")
     if ready:
         return True, f"linear-worker.sh would pick {ident} (owner:sana, a Definition of Ready, project {proj})"

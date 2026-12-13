@@ -102,6 +102,30 @@ def test_repo_line_by_remote_name_resolves_to_the_board_project(world):
     assert worker_ns(lr, facts, "ktlyst")["in_this_repo"](i) is True
 
 
+@pytest.mark.parametrize("line", [
+    "**Repo:** https://github.com/o/kipi-system",
+    "Repo: o/kipi-system",
+    "Repo: git@github.com:o/kipi-system.git",
+])
+def test_url_and_slug_spellings_route_home(world, line):
+    """PR #1161 review minor 3: a URL or slug became a pseudo-project, UNREACHABLE."""
+    lr, facts = world
+    i = issue("ASK-4", "ktlyst", line + "\n")
+    ns = worker_ns(lr, facts, "kipi-system")
+    assert ns["route_of"](i) == "kipi-system"
+    assert ns["in_this_repo"](i) is True
+
+
+def test_wait_has_consumer_asks_the_routed_worker(world, monkeypatch):
+    """PR #1161 review minor 2: the board project worker refuses a routed ticket,
+    so the wait check must ask the worker the Repo: line names."""
+    wc = load("wait-has-consumer.py", "wait_has_consumer_t5296b")
+    monkeypatch.setattr(wc, "local_projects", lambda: {"kipi-system", "ktlyst"})
+    monkeypatch.setattr(wc, "_ticket", lambda ident: ASK_4943)
+    ok, why = wc._consumer_for_ticket("ASK-4943")
+    assert ok is True, why
+
+
 def test_unknown_repo_is_unreachable_and_named(world):
     lr, facts = world
     i = issue("ASK-2", "kipi-system", "Repo: some-repo-nobody-cloned\n")
