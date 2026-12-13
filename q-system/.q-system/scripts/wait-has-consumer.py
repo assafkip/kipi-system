@@ -58,7 +58,7 @@ ISSUE_Q = """query($id: String!) { issue(id: $id) {
 
 # What ready() needs from the worker's heredoc besides itself. Named, so a rename
 # in the worker fails the cut rather than leaving ready() with a missing global.
-_WORKER_FUNCS = ("project_of", "is_fleet_alert", "in_this_repo", "started_hold", "started_open", "ready")
+_WORKER_FUNCS = ("project_of", "route_of", "is_fleet_alert", "in_this_repo", "started_hold", "started_open", "ready")
 _WORKER_ASSIGNS = ("ALERT_MARKER", "QUEUE_STATES", "STARTED_WHY", "_started_memo")
 
 
@@ -157,7 +157,12 @@ def worker_rule(worker_text=None):
 def _worker_ready(issue: dict, project: str) -> tuple:
     """(ready, ns): linear-worker.sh's own ready() run on this ticket."""
     ls = linear_sync()
-    ns = {"ls": ls, "now": datetime.now(timezone.utc), "state_dir": state_dir(), "repo_project": project}
+    # route_of (ASK-5296) needs the shared registry reader and its alias map; an
+    # unreadable registry gives no aliases, which routes only by the raw Repo: name.
+    lr = _load("lr", "linear_registry.py", "linear_registry_for_wait")
+    routes = lr.registry_facts(lr.default_registry_path()).get("repo_routes") or {}
+    ns = {"ls": ls, "now": datetime.now(timezone.utc), "state_dir": state_dir(), "repo_project": project,
+          "lr": lr, "REPO_ROUTES": routes}
     exec(compile(worker_rule(), "linear-worker.sh:ready", "exec"), ns)
     try:
         return bool(ns["ready"](issue)), ns

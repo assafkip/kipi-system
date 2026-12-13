@@ -892,7 +892,8 @@ REGISTRY_OK="$(_facts_get ok)"
 # The picker treats empty as "nobody declared an owner", which narrows the scope
 # rather than widening it -- see founder_scope.
 SKELETON_PROJECT="$(_facts_get skeleton_project)"
-export LOCAL_REPOS REGISTRY_OK SKELETON_PROJECT
+REPO_ROUTES="$(_facts_json repo_routes)"
+export LOCAL_REPOS REGISTRY_OK SKELETON_PROJECT REPO_ROUTES
 
 # --- the open PRs, for the WIP ceiling (ASK-3826) ---------------------------
 # Counted BEFORE the pick because the picker below holds the board, and the
@@ -967,6 +968,23 @@ registry_ok = os.environ.get("REGISTRY_OK", "") == "True"
 def project_of(i):
     return (i.get("project") or {}).get("name")
 
+# ROUTE, NOT BOARD PROJECT (ASK-5296). ASK-4943, ASK-5041 and ASK-5085 each sat on
+# a project mapped to one repo while their DoR named another, and each spent a
+# dispatch in the wrong worktree before the agent noticed. route_of reads the DoR
+# Repo: line through the shared registry reader (no fourth inline reader, see
+# ASK-1951 above): absent means the board project as before, a known repo means
+# its board project, an unknown one means that name, which lands in the EXISTING
+# unreachable bucket naming the repo needed. project_of stays the board fact.
+lr_spec = importlib.util.spec_from_file_location("linear_registry", here / "linear_registry.py")
+lr = importlib.util.module_from_spec(lr_spec); lr_spec.loader.exec_module(lr)
+try:
+    REPO_ROUTES = json.loads(os.environ.get("REPO_ROUTES") or "{}") or {}
+except Exception:
+    REPO_ROUTES = {}
+
+def route_of(i):
+    return lr.route_project(i.get("description"), project_of(i), REPO_ROUTES)
+
 # A FLEET ALERT IS A NOTIFICATION, NOT DISPATCH WORK (ASK-839).
 #
 # alert-to-linear.py files these and stamps this marker into every one. Their
@@ -1038,7 +1056,7 @@ def in_this_repo(i):
     # Unset project is NOT this repo. "Target unknown" and "target is here" are
     # different claims, and treating the first as the second is how 18 foreign
     # issues got into this queue in the first place.
-    return project_of(i) == repo_project
+    return route_of(i) == repo_project
 
 # A STARTED TICKET NOBODY IS WORKING IS WORK AGAIN (ASK-3825, RULE-2026-11-06-B).
 # This picker read backlog and unstarted only, so a ticket that went In Progress
@@ -1177,7 +1195,7 @@ dropped = [i for i in issues if ready_ignoring_project(i) and not in_this_repo(i
 # only "is there a checkout", and the preflight verdict (taken from the REAL
 # script, in the shell, never re-implemented here) splits what is left.
 def has_local_checkout(i):
-    name = project_of(i)
+    name = route_of(i)
     return bool(name) and name in local_by_project
 
 # An unreadable registry means reachability is UNKNOWN. Calling every project
@@ -1200,7 +1218,7 @@ else:
 def reachable_rows():
     rows = {}
     for i in reachable:
-        proj = project_of(i) or "(unset)"
+        proj = route_of(i) or "(unset)"
         row = local_by_project.get(proj) or {}
         r = rows.setdefault(proj, {"project": proj, "path": row.get("path", ""),
                                    "remote": row.get("remote", ""), "count": 0})
@@ -1268,7 +1286,7 @@ owns_unset = bool(unset_owner) and unset_owner == repo_project
 
 
 def founder_scope(i):
-    return in_this_repo(i) or (owns_unset and project_of(i) is None)
+    return in_this_repo(i) or (owns_unset and route_of(i) is None)
 
 deferred = held_with("needs-scope")
 # owner:assaf IS AN ERROR PATH NOW, NOT A QUEUE (ASK-353, founder directive
@@ -1609,7 +1627,7 @@ def refusal(i):
     if is_fleet_alert(i):
         return hold("alert", "ticket is a fleet alert, not dispatch work (ASK-839)")
     if not in_this_repo(i):
-        return hold("off-repo", "ticket is on project " + str(project_of(i)) + ", not this repo")
+        return hold("off-repo", "ticket routes to " + str(route_of(i)) + " (board project " + str(project_of(i)) + "), not this repo")
     if "Definition of Ready" not in (i.get("description") or ""):
         return hold("no-dor", "ticket has no Definition of Ready")
     if i["state"]["type"] == "started":
@@ -1744,14 +1762,14 @@ print(json.dumps({
     "started_held": started_held,
     "total_open": len(issues),
     "dropped_out_of_repo": len(dropped),
-    "dropped_projects": sorted({project_of(i) or "(unset)" for i in dropped}),
+    "dropped_projects": sorted({route_of(i) or "(unset)" for i in dropped}),
     # ASK-729: the same population, split by whether anyone here can act on it.
     # ASK-840: the reachable half is emitted as rows, not a count, because the
     # shell has to ask repo-preflight about each one before it can say which of
     # them a later rotation turn actually reaches.
     "reachable_rows": reachable_rows(),
     "unreachable": len(unreachable),
-    "unreachable_projects": sorted({project_of(i) or "(unset)" for i in unreachable}),
+    "unreachable_projects": sorted({route_of(i) or "(unset)" for i in unreachable}),
     "unreachable_ids": [i["identifier"] for i in unreachable],
     "registry_ok": registry_ok,
     "deferred_needs_scope": len(deferred),
