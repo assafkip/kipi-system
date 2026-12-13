@@ -343,6 +343,7 @@ def fate_of(source) -> dict | None:
 
 def post_comment(ident: str, body: str) -> bool:
     """One comment on an existing issue. Same test contract as close_record."""
+    body = mask(body)  # the chokepoint for every comment this file posts (ASK-7013)
     capture = os.environ.get("KIPI_ALERT_CAPTURE")
     if capture:
         try:
@@ -491,8 +492,11 @@ def close_record(rec: dict, repo_root, ln=None) -> dict:
     link = rec.get("linear") or {}
     ident = link.get("identifier")
     target = "canceled" if rec.get("void_reason") else "completed"
-    reason = (rec.get("void_reason") or rec.get("resolution_ref")
-              or "resolved in the spillover ledger")
+    # Masked here, before the capture line and the Linear comment (PR #1137
+    # review round 1): a void reason is free text an agent wrote, same as a
+    # description, and reached Linear unmasked through this close path.
+    reason = mask(str(rec.get("void_reason") or rec.get("resolution_ref")
+                      or "resolved in the spillover ledger"))
     capture = os.environ.get("KIPI_ALERT_CAPTURE")
     if ln is None and capture:
         try:
