@@ -94,6 +94,46 @@ an over-long value|{"issue_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 CASES
 ok "$i leak shapes all blocked"
 
+# --- ASK-7020: runtime_receipt, which prd_runner writes on a runtime-control close ---
+# Since ASK-3827 (2026-11-06) a close can carry a nested runtime_receipt. Main has held
+# one since 2026-11-09, yet this gate refused the key, so merging origin/main into any
+# older branch was refused (PR #345). This is that live record, byte for byte.
+RT='{"closed_at": "2026-11-09T20:38:24Z", "commit_sha": "6d6a158cf81f98ae9f83443690397b5d6c4c337d", "finding_id": "finding-5", "findings_triaged_at": "2026-11-09T20:38:22Z", "issue_id": "vg-k1a-guard-contract", "prd_id": "prd-voicegate-skeleton-2026-11-09", "reviewed_at": "2026-11-09T20:38:04Z", "runtime_receipt": {"claim_terms": ["guard"], "command": "bash q-system/.q-system/scripts/test/test-settings-merge.sh", "exit_code": 0, "path": ".prd-os/reviews/vg-k1a-runtime-receipt.json", "ran_at": "2026-11-09T20:38:16+00:00", "sha256": "00cc771efb68918c3f9a18ad0b00e7a0a555f742b5bc2b761159943d026c20c7"}, "verified_at": "2026-11-09T20:36:19Z"}'
+stage "$RT"
+allows || fail "main's live runtime_receipt record was refused (ASK-7020)"
+ok "a receipt carrying runtime_receipt passes"
+RT_NULL_EXIT="${RT/\"exit_code\": 0/\"exit_code\": null}"
+stage "$RT_NULL_EXIT"
+allows || fail "a runtime_receipt with exit_code null (the producer allows it) was refused"
+ok "a runtime_receipt with exit_code null passes"
+
+# The receipt holds a shell command and a path, so slug-only cannot apply to it. It is
+# held to the gate-command rules instead, and each of these must still be refused.
+RTP='"claim_terms":["guard"],"exit_code":0,"ran_at":"2026-11-09T20:38:16+00:00","sha256":"00cc771efb68918c3f9a18ad0b00e7a0a555f742b5bc2b761159943d026c20c7"'
+i=0
+while IFS='|' read -r label payload; do
+  [ -n "$label" ] || continue
+  stage "$payload"
+  if allows; then fail "RUNTIME RECEIPT LEAKED THROUGH: $label -- $payload"; fi
+  i=$((i + 1))
+done <<CASES
+an unknown runtime_receipt key|{"issue_id":"x","runtime_receipt":{$RTP,"command":"bash t.sh","path":"r.json","client":"acme"}}
+the receipt's output pasted in|{"issue_id":"x","runtime_receipt":{$RTP,"command":"bash t.sh","path":"r.json","output":"Acme Corp invoice sent"}}
+a home path in the command|{"issue_id":"x","runtime_receipt":{$RTP,"command":"python3 /Users/someone/projects/consulting/x.py","path":"r.json"}}
+a tilde path in the command|{"issue_id":"x","runtime_receipt":{$RTP,"command":"bash ~/projects/x.sh","path":"r.json"}}
+an address in the command|{"issue_id":"x","runtime_receipt":{$RTP,"command":"mail someone@example.com","path":"r.json"}}
+a multi-line command|{"issue_id":"x","runtime_receipt":{$RTP,"command":"bash t.sh\\ncall acme","path":"r.json"}}
+an absolute receipt path|{"issue_id":"x","runtime_receipt":{$RTP,"command":"bash t.sh","path":"/Users/someone/r.json"}}
+a receipt path with whitespace|{"issue_id":"x","runtime_receipt":{$RTP,"command":"bash t.sh","path":"Acme deal/r.json"}}
+free text in claim_terms|{"issue_id":"x","runtime_receipt":{"claim_terms":["call acme"],"exit_code":0,"ran_at":"2026-11-09T20:38:16+00:00","sha256":"00cc771efb68918c3f9a18ad0b00e7a0a555f742b5bc2b761159943d026c20c7","command":"bash t.sh","path":"r.json"}}
+claim_terms not a list|{"issue_id":"x","runtime_receipt":{"claim_terms":"guard","exit_code":0,"ran_at":"2026-11-09T20:38:16+00:00","sha256":"00cc771efb68918c3f9a18ad0b00e7a0a555f742b5bc2b761159943d026c20c7","command":"bash t.sh","path":"r.json"}}
+a string exit_code|{"issue_id":"x","runtime_receipt":{"claim_terms":["guard"],"exit_code":"acme","ran_at":"2026-11-09T20:38:16+00:00","sha256":"00cc771efb68918c3f9a18ad0b00e7a0a555f742b5bc2b761159943d026c20c7","command":"bash t.sh","path":"r.json"}}
+a non-hex sha256|{"issue_id":"x","runtime_receipt":{"claim_terms":["guard"],"exit_code":0,"ran_at":"2026-11-09T20:38:16+00:00","sha256":"call-acme","command":"bash t.sh","path":"r.json"}}
+a non-ISO ran_at|{"issue_id":"x","runtime_receipt":{"claim_terms":["guard"],"exit_code":0,"ran_at":"last Tuesday","sha256":"00cc771efb68918c3f9a18ad0b00e7a0a555f742b5bc2b761159943d026c20c7","command":"bash t.sh","path":"r.json"}}
+runtime_receipt as free text|{"issue_id":"x","runtime_receipt":"ran it, call acme"}
+CASES
+ok "$i runtime_receipt leak shapes all blocked"
+
 # --- ASK-3829: receipt fragments, one new file per close ----------------------
 # Every close now writes its receipt as a fragment (GitHub ignores merge=union, so
 # parallel closes conflicted on the one ledger). Same public repo, same content rule,
