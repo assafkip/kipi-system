@@ -263,15 +263,29 @@ def _recorded_contact(row):
 WORDS_FILE = Path("/usr/share/dict/words")
 
 
+@functools.lru_cache(maxsize=None)   # read once; roots and slugs both ask
 def _dictionary():
     """Every word in the system word list, lowercased; empty when there is none.
 
     No word list => no slug is skipped, so a host without one is stricter.
     """
     try:
-        return {w.strip().lower() for w in WORDS_FILE.read_text(errors="replace").splitlines()}
+        return frozenset(w.strip().lower()
+                         for w in WORDS_FILE.read_text(errors="replace").splitlines())
     except OSError:
-        return set()
+        return frozenset()
+
+
+def _bare_dictionary_word(spelling, words):
+    """True for a one-word spelling that is a dictionary word, in any case.
+
+    The ONE rule for derived lists (registry slugs, Jev roots). A hand-kept
+    client-tokens line is never passed through it: that list is curated, and a
+    dictionary-word line in it is a deliberate call. A word-boundary match cannot
+    tell a bare dictionary word from ordinary text, so arming one refuses commits
+    that only re-add this repo's own words (PR #1129, PR #1145).
+    """
+    return " " not in spelling and spelling in words
 
 
 def deal_slugs():
@@ -301,7 +315,7 @@ def deal_slugs():
                     and _recorded_contact(row)):
                 continue
             slug = " ".join(row["slug"].lower().split())
-            if slug in words:
+            if _bare_dictionary_word(slug, words):
                 continue
             for spelling in (slug, re.sub(r"[-_]+", " ", slug)):
                 if spelling not in out:
@@ -315,7 +329,15 @@ def load_tokens():
     excluded = load_exclusions()
     out = []
     lines = TOKENS_FILE.read_text().splitlines() if TOKENS_FILE.exists() else []
-    for line in lines + _root_lines():
+    # A ROOT GETS THE deal_slugs() DICTIONARY SKIP; a client-tokens line does not.
+    # PR #1145 review (2026-12-12): one live root was a 5-letter dictionary word
+    # that is also a fleet instance and launchd label, in 25 tracked lines of
+    # this repo, so unattended commits were refused and --redact wrote [client]
+    # over ordinary findings on Linear issues that cannot be deleted.
+    words = _dictionary()
+    roots = [r for r in _root_lines()
+             if not _bare_dictionary_word(" ".join(r.split("#", 1)[0].split()).lower(), words)]
+    for line in lines + roots:
         line = " ".join(line.split("#", 1)[0].split())
         if len(line) > 3 and _norm(line) not in excluded and line.lower() not in out:
             out.append(line.lower())

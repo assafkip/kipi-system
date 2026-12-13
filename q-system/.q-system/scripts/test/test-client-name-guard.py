@@ -395,6 +395,28 @@ def main(guard):
         rc, out = commit(repo, home, "ordinary", {"a.md": f"{ROOT} notes\n"})
         record("a root recorded as excluded in private-terms.json passes",
                rc == 0 and head_count(repo) == 1, f"rc={rc}")
+    # PR #1145 review: a live root that is a bare dictionary word was armed and
+    # refused commits re-adding this repo's own words. Roots now get the same
+    # skip deal_slugs() uses; a non-dictionary one-word root still arms.
+    WORD_ROOT, ODD_ROOT = "harbor", "vexmoor"   # synthetic
+    if words.is_file() and WORD_ROOT in words.read_text(errors="replace").lower().split():
+        roots_text = f"# roots\n{WORD_ROOT}\n{ODD_ROOT}\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            home, repo = armed_with_roots(tmp, roots_text)
+            rc, out = commit(repo, home, f"the {WORD_ROOT} launchd label",
+                             {"a.md": f"com.{WORD_ROOT}.sweep and the {WORD_ROOT} gate\n"})
+            record("REGRESSION: a root that is a bare dictionary word passes",
+                   rc == 0 and head_count(repo) == 1, f"rc={rc}")
+        for label, msg, files in (
+                ("content", "ordinary", {"a.md": f"{ODD_ROOT} notes\n"}),
+                ("message", f"follow up {ODD_ROOT}", {"a.md": "x\n"})):
+            with tempfile.TemporaryDirectory() as tmp:
+                home, repo = armed_with_roots(tmp, roots_text, tokens=False)
+                rc, out = commit(repo, home, msg, files)
+                record(f"a non-dictionary one-word root still BLOCKS ({label})",
+                       rc != 0 and head_count(repo) == 0, f"rc={rc}")
+    else:
+        print("  [SKIP] dictionary-word root: no system word list on this host")
     with tempfile.TemporaryDirectory() as tmp:
         home, repo = armed_with_roots(tmp, None)
         rc1, _ = commit(repo, home, "ordinary", {"a.md": f"{ROOT} notes\n"})
