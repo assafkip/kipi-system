@@ -1230,6 +1230,58 @@ _res3 = _file_result(_live, dict(_remediable))
 check("a remediable finding still reopens when closed without a fix",
       _res3.get("reopened", 0), 1)
 
+# --- open-spillover: only an open `blocker` wedges an inherited closeout (ASK-148) ---
+# The detector reopened ASK-148 six times claiming ANY open row "blocks every
+# closeout". `_spillover_blocks` says an inherited row blocks only at `blocker`,
+# and every medium-and-up row already gets its own issue at capture. Stub the
+# `spillover list --open --json` call the detector makes.
+def _with_spillover(rows):
+    # Answer BOTH formats `spillover list` prints. A JSON-only stub made the
+    # medium-only case pass vacuously on the old regex reader, which saw no
+    # `[open] sp-` lines and returned [] for the wrong reason.
+    def _run(argv, *_a, **_k):
+        if "--json" in argv:
+            return _StubSweep(payload=rows)
+        return _StubSweep(stdout="".join(
+            f"[{r['status']}] {r['id']}: d (src {r['source']})\n" for r in rows))
+    real_run = fh.subprocess.run
+    fh.subprocess.run = _run
+    try:
+        return fh.detect_open_spillover(None)
+    finally:
+        fh.subprocess.run = real_run
+
+
+_sp_rows = [
+    {"id": "sp-0000000a", "status": "open", "severity": "medium", "source": "x"},
+    {"id": "sp-0000000b", "status": "open", "severity": "high", "source": "x"},
+    {"id": "sp-0000000c", "status": "open", "severity": "major", "source": "x"},
+    {"id": "sp-0000000d", "status": "open", "severity": "minor", "source": "x"},
+]
+check("open-spillover: medium/high/major rows only -> no finding (ASK-148)",
+      _with_spillover(_sp_rows), [])
+_sp_blk = _with_spillover(_sp_rows + [
+    {"id": "sp-000000ff", "status": "open", "severity": "Blocker", "source": "y"}])
+check("open-spillover: an open blocker row fires once", len(_sp_blk), 1)
+if _sp_blk:
+    _f = _sp_blk[0]
+    check("open-spillover: body names the blocker row only",
+          ("sp-000000ff" in _f["body"], "sp-0000000c" in _f["body"]), (True, False))
+    check("open-spillover: wording no longer claims every open row blocks",
+          ("every closeout" in _f["body"] or "backlog" in _f["title"].lower()), False)
+    check("open-spillover: title says blocker", "blocker" in _f["title"].lower(), True)
+    check("open-spillover: subject is not the retired ASK-148 key",
+          _f["subject"] != "open-spillover", True)
+try:
+    fh.subprocess.run, _real = (lambda *_a, **_k: _StubSweep(stdout="not json")), fh.subprocess.run
+    try:
+        fh.detect_open_spillover(None)
+        failures.append("open-spillover: unparseable output read as clean")
+    except RuntimeError:
+        print("  ok: open-spillover: unparseable output goes blind, not clean")
+finally:
+    fh.subprocess.run = _real
+
 if failures:
     print("FAIL:")
     for line in failures:
