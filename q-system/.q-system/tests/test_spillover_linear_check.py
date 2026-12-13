@@ -647,3 +647,25 @@ def test_the_comment_on_a_bundle_names_the_reviewed_head_too():
     row = {"id": "sp-1", "severity": "major", "source": "ASK-1", "description": "d"}
     assert "reviewed at" not in mod._comment_body(row, "why.")
     assert "(reviewed at 8df829cbd88e)" in mod._comment_body(dict(row, reviewed_sha="8df829cbd88e6df0"), "why.")
+
+
+def test_close_and_comment_bodies_are_masked(monkeypatch, tmp_path):
+    """PR #1137 round 1: close_record posted void_reason unmasked. Synthetic
+    token in a tmp HOME, the real guard beside the check."""
+    monkeypatch.delenv("KIPI_ALERT_CAPTURE", raising=False)
+    home = tmp_path / "home"
+    (home / ".config" / "kipi").mkdir(parents=True)
+    (home / ".config" / "kipi" / "client-tokens").write_text("Zorptech\n")
+    monkeypatch.setenv("HOME", str(home))
+    check = _load("slc_mask", CHECK)
+    base = {"state": "filed", "identifier": "ASK-7", "exit": 0}
+    voided = _row("sp-v", _now(), status="resolved",
+                  void_reason="dup of the Zorptech ticket", linear=base)
+    fake = _CloseLinear()
+    assert check.close_record(voided, Path("."), ln=fake)["close"] == "canceled"
+    body = fake.comments[-1]["input"]["body"]
+    assert "zorptech" not in body.lower() and "dup of the [client] ticket" in body
+    cap = tmp_path / "cap.txt"
+    monkeypatch.setenv("KIPI_ALERT_CAPTURE", str(cap))
+    assert check.post_comment("ASK-7", "note on Zorptech")
+    assert "zorptech" not in cap.read_text().lower() and "[client]" in cap.read_text()
