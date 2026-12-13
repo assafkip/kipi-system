@@ -165,13 +165,50 @@ artifact_key() {
 # every open PR look unreviewed and trigger a re-review round on each. The
 # fallback is read-only and lives HERE, in the single resolver, so there is still
 # exactly one writer and one reader of this path shape.
+#
+# THE FALLBACK IS THE HOME REPO'S ONLY (ASK-5298). The premise above ("all belong
+# to the home repo") was stated and never checked: on 2026-11-15 ktlyst-saas-product
+# PR #31 had no keyed record, fell through to the legacy pr-31.verdict.json
+# (kipi-system's PR #31, ASK-189), and the worker reported that verdict against
+# ASK-4901. Only the head-sha guard, built for a different failure, kept it from
+# counting. No writer creates legacy files any more, so their owner is a fixed
+# fact: KIPI_LEGACY_VERDICT_SLUG, default assafkip/kipi-system. Scope it too tight
+# and the home repo's ~90 records vanish, every open PR reads unreviewed and
+# reviewer-floor turns them red at once; test-verdict-legacy-scope.sh pins both.
+# legacy_owner_is <slug> -> 0 when the unkeyed legacy files (records AND review
+# prose) are this repo's. The one test for it, so the record resolver and the
+# prose readers cannot disagree (PR #1158 round 1: scoping only the record made
+# the worker's unscoped pr-<N>-*.md fallback fire for foreign repos instead).
+# Compared with '/' and '_' folded: callers pass owner/repo, keys hold owner_repo.
+legacy_owner_is() {
+  local slug="${1:-}" home="${KIPI_LEGACY_VERDICT_SLUG:-assafkip/kipi-system}"
+  [ -n "$slug" ] && [ "${slug//\//_}" = "${home//\//_}" ]
+}
+
 verdict_record_path() {
   local dir="${1:-}" slug="${2:-}" pr="${3:-}" keyed=""
   keyed="$dir/$(artifact_key "$slug" "$pr").verdict.json"
   if [ -f "$keyed" ]; then printf '%s' "$keyed"; return 0; fi
-  local legacy="$dir/pr-$pr.verdict.json"
-  if [ -f "$legacy" ]; then printf '%s' "$legacy"; return 0; fi
+  if legacy_owner_is "$slug"; then
+    local legacy="$dir/pr-$pr.verdict.json"
+    if [ -f "$legacy" ]; then printf '%s' "$legacy"; return 0; fi
+  fi
   printf '%s' "$keyed"
+}
+
+# review_mds_newest_first <dir> <slug> <pr> -> review prose paths, newest first,
+# one per line: the repo-keyed `<key>-*.md`, plus the legacy `pr-<N>-*.md` only
+# when legacy_owner_is the slug. The worker's three "newest review .md" readers
+# each spelled both globs for any slug; a foreign PR #31 then read kipi-system's
+# #31 review and gated off it (PR #1158 round 1, major).
+review_mds_newest_first() {
+  local dir="${1:-}" slug="${2:-}" pr="${3:-}"
+  if legacy_owner_is "$slug"; then
+    ls -t "$dir/$(artifact_key "$slug" "$pr")-"*.md "$dir/pr-$pr-"*.md 2>/dev/null
+  else
+    ls -t "$dir/$(artifact_key "$slug" "$pr")-"*.md 2>/dev/null
+  fi
+  return 0
 }
 
 verdict_record_write_path() {
