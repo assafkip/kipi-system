@@ -69,7 +69,12 @@ def _judge(gate, folder, text):
     with open(path, "w") as fh:
         fh.write(text)
     assert gate.tree_root(path) is None, "sandbox sits inside a git tree; the verdict would be wrong"
-    return gate.failing(path, gate.read_text(path), gate.load_baseline(), {})
+    # ONLY THE MISSING-RULE-ID VERDICT IS TRUSTED HERE (PR #1156 review, minor 1). Out of
+    # tree, a relative 'Enforced by:' path resolves against the sandbox, so a correctly
+    # wired section would read red here while an instance passes it. Enforcer wiring is
+    # judged by the gate in the real tree; this test pins the class that broke the fleet.
+    return [(h, w) for h, w in gate.failing(path, gate.read_text(path), gate.load_baseline(), {})
+            if w == "no 'Rule-ID:' line"]
 
 
 def test_skeleton_q_system_claude_md_passes(gate, sandbox):
