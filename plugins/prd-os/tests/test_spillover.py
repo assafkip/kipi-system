@@ -1043,6 +1043,13 @@ def test_promoted_row_still_resolves(repo):
 
 def test_readd_reopens_a_resolved_row(repo):
     run(repo, "spillover", "add", "--source", "s", "--desc", "x (prd_runner.py)", "--id", "sp1")
-    assert run(repo, "spillover", "resolve", "sp1", "--void", "not real").returncode == 0
-    run(repo, "spillover", "add", "--source", "s", "--desc", "x (prd_runner.py)", "--id", "sp1")
+    first = run(repo, "spillover", "resolve", "sp1", "--void", "not real")
+    assert first.returncode == 0, first.stderr
+    again = run(repo, "spillover", "resolve", "sp1", "--void", "x")
+    assert "--severity <medium|high|major|blocker>" in again.stderr
+    # Through the real CLI door (an explicit severity skips the legacy seeder),
+    # the way the refusal message tells the operator to reopen.
+    readd = _run_cli(repo, "spillover", "add", "--source", "s", "--severity", "medium",
+                     "--desc", "x (prd_runner.py)", "--id", "sp1")
+    assert readd.returncode == 0, readd.stderr
     assert run(repo, "spillover", "resolve", "sp1", "--void", "again").returncode == 0

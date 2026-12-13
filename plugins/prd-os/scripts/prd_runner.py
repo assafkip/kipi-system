@@ -2905,7 +2905,8 @@ def cmd_spillover(cfg: Config, args) -> int:
                     f"cannot resolve {args.id}: already resolved at "
                     f"{rec.get('resolved_at', '?')}; a second exit would replace "
                     f"the first. To reopen it as a new occurrence, run "
-                    f"`prd_runner.py spillover add --id {args.id} ...` first.\n")
+                    f"`prd_runner.py spillover add --id {args.id} --source <src> "
+                    f"--severity <medium|high|major|blocker> --desc <text>` first.\n")
                 return 2
             # EXACTLY ONE exit, not "at least one" (sp-8c0b2d87 added the third).
             # `--resolution-ref X --void "not real"` would otherwise take the ref
