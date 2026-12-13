@@ -94,6 +94,7 @@ case "\$R" in
   *) exit 1 ;;
 esac
 case "\$*" in
+  *"pr view"*"headRefName,body"*) printf 'sana/ask-aaa\n\n' ;;  # ASK-6916 --issue guard
   *"pr view"*"headRefOid"*) printf '%s\t%s\n' "\$SHA" "\$T" ;;
   *"pr diff"*)              echo "diff --git a/WHOSE_CODE.txt b/WHOSE_CODE.txt" ;;
   *"api"*)                  echo '{}' ;;

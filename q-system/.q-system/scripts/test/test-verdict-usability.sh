@@ -97,6 +97,8 @@ cat > "$BIN/gh" <<'EOS'
 #!/usr/bin/env bash
 # Only ever asked for the head sha here; --post is never passed by this test, so
 # no status is ever posted and nothing reaches GitHub.
+# ASK-6916: the --issue guard reads the head branch; it names the issue.
+case "$*" in *headRefName,body*) printf 'sana/ask-test\n\n'; exit 0 ;; esac
 echo "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
 EOS
 cat > "$BIN/codex" <<'EOS'

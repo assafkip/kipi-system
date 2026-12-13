@@ -79,6 +79,7 @@ printf '%s\n' "\$*" >> "$GH_LOG"
 # --name-only read, which sits between the delta block and the reuse check.
 case "\$*" in *"--name-only"*) [ -f "$WORK/on-name-only" ] && { bash "$WORK/on-name-only"; mv "$WORK/on-name-only" "$WORK/on-name-only.done"; } ;; esac
 case "\$*" in
+  *"pr view"*"headRefName,body"*) printf 'sana/ask-1\n\n' ;;  # ASK-6916 --issue guard
   *"pr view"*"headRefOid"*) printf '%s\t%s\n' "\$(cat "$WORK/head")" "a PR title" ;;
   *"pr view"*"baseRefName"*) echo main ;;
   *"pr diff"*)              echo "WHOLE_PR_DIFF_MARKER"; echo "+ROUND1_LINE"; echo "+ROUND2_LINE" ;;

@@ -302,6 +302,34 @@ DRY_NOTE=""
 [ "$POST" = "1" ] || DRY_NOTE=" (DRY RUN -- nothing posted to GitHub or Linear; the verdict record WAS written and the loop still gates on it; re-run with --post)"
 
 REVIEW_REPO="${TARGET_REPO_ARG:-${KIPI_TARGET_REPO:-$SKEL}}"
+# NO REPO NAMED: THE CWD'S REPO, NOT THE SCRIPT'S (ASK-6916). On 2026-12-11
+# `pr-review-agent.sh 132 --issue ASK-6875 --post`, run from a client
+# worktree, reviewed kipi-system PR #132 (a merged ASK-533 PR), set
+# kipi/reviewer-approved=success on it and posted that review to ASK-6875: the
+# default was $SKEL whatever the caller's folder. Now a cwd inside a repo whose
+# origin slug differs from $SKEL's is the repo under review. Same slug (any
+# kipi-system worktree, the dispatcher's own checkout) keeps $SKEL, so those
+# callers are byte-for-byte unchanged.
+if [ -z "$TARGET_REPO_ARG" ] && [ -z "${KIPI_TARGET_REPO:-}" ]; then
+  _cwd_top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  _slug_reg="${KIPI_SLUG_REGISTRY:-$SKEL/instance-registry.json}"
+  if [ -z "$_cwd_top" ]; then
+    echo "  note: no --repo and the cwd is not in a git repo; reviewing $SKEL (the script's own checkout)" >&2
+  else
+    _cwd_slug="$(slug_for_repo "$_cwd_top" "$_slug_reg")"
+    _skel_slug="$(slug_for_repo "$SKEL" "$_slug_reg")"
+    # Both slugs must resolve. A $SKEL with no origin is a fixture copy run from
+    # inside the real tree (test-verdict-usability, test-review-tree-guard): an
+    # empty slug "differing" from the cwd's switched those tests onto the live
+    # kipi-system repo in the first cut of this change.
+    if [ -n "$_cwd_slug" ] && [ -n "$_skel_slug" ] && [ "$_cwd_slug" != "$_skel_slug" ]; then
+      REVIEW_REPO="$_cwd_top"
+      echo "  note: no --repo; reviewing the cwd's repo $_cwd_slug ($_cwd_top), not the script's own ${_skel_slug:-checkout}" >&2
+    elif [ -z "$_cwd_slug" ]; then
+      echo "  note: no --repo and the cwd's repo has no resolvable origin; reviewing $SKEL (the script's own checkout)" >&2
+    fi
+  fi
+fi
 [ -d "$REVIEW_REPO" ] || { echo "--repo: no such directory: $REVIEW_REPO" >&2; exit 1; }
 REVIEW_REPO="$(cd "$REVIEW_REPO" && pwd)"
 REVIEW_SLUG="$(slug_for_repo "$REVIEW_REPO" "${KIPI_SLUG_REGISTRY:-$SKEL/instance-registry.json}")"
@@ -447,6 +475,29 @@ PR_META="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json headRefOid,title -q '.head
   || { echo "no PR #$PR" >&2; exit 1; }
 HEAD_SHA="${PR_META%%$'\t'*}"
 PR_TITLE="${PR_META#*$'\t'}"
+# --issue MUST BE THIS PR'S ISSUE (ASK-6916). The 2026-12-11 run above posted a
+# review of an ASK-533 PR to ASK-6875 because nothing compared the two. Checked
+# here, before any model call or post. Title first (already read); body and head
+# branch only when the title misses. A failed read refuses too: the cost is one
+# re-run, the alternative is an approval stamped on the wrong ticket's PR.
+_issue_named_in() {
+  printf '%s' "$2" | grep -qiE "(^|[^A-Za-z0-9])$1([^0-9]|\$)"
+}
+if [ -n "$ISSUE" ] && ! printf '%s' "$ISSUE" | grep -qE '^[A-Za-z0-9]+-[A-Za-z0-9]+$'; then
+  echo "REFUSING: --issue '$ISSUE' is not an issue id like ASK-123. No review ran; nothing posted." >&2
+  exit 1
+fi
+if [ -n "$ISSUE" ] && ! _issue_named_in "$ISSUE" "$PR_TITLE"; then
+  if ! _pr_more="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json headRefName,body -q '.headRefName + "\n" + .body' 2>/dev/null)"; then
+    echo "REFUSING: --issue $ISSUE is not in PR #$PR's title, and its branch and body could not be read to check further. No review ran; nothing posted." >&2
+    exit 1
+  fi
+  if ! _issue_named_in "$ISSUE" "$_pr_more"; then
+    _pr_ids="$(printf '%s\n%s' "$PR_TITLE" "$_pr_more" | grep -oiE 'ASK-[0-9]+' | tr '[:lower:]' '[:upper:]' | sort -u | tr '\n' ' ')"
+    echo "REFUSING: --issue $ISSUE is not named in PR #$PR (${REVIEW_SLUG:-$REVIEW_REPO}) title, body or head branch; the PR names: ${_pr_ids:-no ASK id}. Wrong PR number, wrong repo (pass --repo), or wrong --issue. No review ran; nothing posted." >&2
+    exit 1
+  fi
+fi
 
 # CONFIRM THE HEAD HAS SETTLED (sp-f8edcdeb). The comment above reasons that
 # pinning an OLDER sha is the safe direction because it reads as drift and routes
