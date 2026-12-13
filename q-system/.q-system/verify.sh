@@ -418,7 +418,7 @@ _VERIFY_RUN='
   cache="$3"; plug="$4"; list="$5"; serial="$6"; shift 6
   export PYTHONPATH="$plug${PYTHONPATH:+:$PYTHONPATH}"
   one() {
-    local base=(python3 -m pytest -q --no-header --ff -x -o cache_dir="$cache" -p _kipi_verify_select)
+    local base=("$VERIFY_PY" -m pytest -q --no-header --ff -x -o cache_dir="$cache" -p _kipi_verify_select)
     if [ -z "$serial" ]; then "${base[@]}" "$@"; return $?; fi
     export KIPI_VERIFY_SERIAL="$serial"
     KIPI_VERIFY_PHASE=parallel "${base[@]}" "$@"; local r1=$?
@@ -717,9 +717,49 @@ else
   say "installed-hooks-match-repo" "SKIP (no ~/.claude/hooks on this machine)"
 fi
 
+# THE PYTEST INTERPRETER IS PICKED, NOT INHERITED (ASK-6630). A git hook runs
+# under the committing shell's PATH, and that PATH is not always the machine's
+# python. Measured 2026-12-07 in consulting: a ~/.zshrc chpwd hook had put the
+# ~/.venvs/osint venv (pytest and torch, no xdist) first, so a 7-file commit
+# selected 700 test files, logged "pytest-xdist not installed -> serial" and
+# took 1890s. Homebrew python on the same box had xdist since 2026-10-05.
+# Order: KIPI_VERIFY_PYTHON when set; the PATH python3 when it has pytest AND
+# xdist, or when it is a venv INSIDE this repo (the project's own deps beat
+# speed); else the first fixed candidate with both; else the first with pytest,
+# which keeps today's serial fallback. Only pytest moves: every other python3
+# call here is stdlib and stays on PATH.
+_verify_pick_python() {
+  if [ -n "${KIPI_VERIFY_PYTHON:-}" ]; then printf '%s\n' "$KIPI_VERIFY_PYTHON"; return 0; fi
+  local _c _first="" _path_py
+  _path_py="$(command -v python3 2>/dev/null || true)"
+  if [ -n "$_path_py" ] && [ -n "${VIRTUAL_ENV:-}" ]; then
+    # Physical path: REPO comes from git, which resolves /tmp and /var to
+    # /private/..., while VIRTUAL_ENV keeps the path the venv was activated by.
+    # Kept only when PATH's python3 IS that venv's: an activated repo venv with
+    # another python prepended later would otherwise keep the wrong one (PR #1155).
+    local _venv _pydir
+    _venv="$(cd "$VIRTUAL_ENV" 2>/dev/null && pwd -P)"
+    _pydir="$(cd "$(dirname "$_path_py")" 2>/dev/null && pwd -P)"
+    case "$_venv" in
+      "$REPO"/*) [ "$_pydir" = "$_venv/bin" ] && { printf '%s\n' "$_path_py"; return 0; } ;;
+    esac
+  fi
+  # KIPI_VERIFY_PYTHON_CANDIDATES replaces the fixed list (test seam: CI's
+  # python is not under /opt/homebrew, so the test names its own).
+  for _c in "$_path_py" ${KIPI_VERIFY_PYTHON_CANDIDATES-/opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3}; do
+    [ -n "$_c" ] && [ -x "$_c" ] || continue
+    if "$_c" -c "import pytest, xdist" 2>/dev/null; then printf '%s\n' "$_c"; return 0; fi
+    if [ -z "$_first" ] && "$_c" -c "import pytest" 2>/dev/null; then _first="$_c"; fi
+  done
+  printf '%s\n' "${_first:-python3}"
+}
+VERIFY_PY="$(_verify_pick_python)"
+export VERIFY_PY
+
 MANIFEST="$TARGET/.verify-suites"
 if [ -f "$MANIFEST" ]; then
-  if command -v pytest >/dev/null 2>&1 || python3 -c "import pytest" 2>/dev/null; then
+  if command -v pytest >/dev/null 2>&1 || "$VERIFY_PY" -c "import pytest" 2>/dev/null; then
+    echo "pytest interpreter: $VERIFY_PY"
     while IFS= read -r suite; do
       case "$suite" in ''|'#'*) continue ;; esac
       # A MANIFEST ENTRY MAY BE A FILE, not only a directory.
@@ -742,7 +782,7 @@ if [ -f "$MANIFEST" ]; then
             continue
           fi
         fi
-        run_check "pytest:$suite" bash -c 'cd "$1" && python3 -m pytest "$2" -q --no-header' \
+        run_check "pytest:$suite" bash -c 'cd "$1" && "$VERIFY_PY" -m pytest "$2" -q --no-header' \
                   _ "$TARGET" "$suite"
         continue
       fi
@@ -857,8 +897,8 @@ if [ -f "$MANIFEST" ]; then
         # is not coverage. --changed and --full are untouched.
         _xd=()
         if [ "$MODE" = "--staged" ] && [ -z "${KIPI_VERIFY_NO_XDIST:-}" ]; then
-          if python3 -c "import xdist" 2>/dev/null; then
-            _ncpu="$(python3 -c 'import os; print(os.cpu_count() or 1)')"
+          if "$VERIFY_PY" -c "import xdist" 2>/dev/null; then
+            _ncpu="$("$VERIFY_PY" -c 'import os; print(os.cpu_count() or 1)')"
             _xd=(-n "$_ncpu" --dist worksteal)
           else
             echo "      pytest-xdist not installed -> serial (pip install -r q-system/.q-system/requirements-verify.txt)"
@@ -912,11 +952,11 @@ if [ -f "$MANIFEST" ]; then
           # no phases, so the whole suite runs single-process.
           if [ -n "$_serial" ]; then _xd=(); fi
           run_check "pytest:$suite" bash -c \
-            'cache="$3"; cd "$1/$2" && shift 3 && python3 -m pytest -q --no-header --ff -x -o cache_dir="$cache" "$@"' \
+            'cache="$3"; cd "$1/$2" && shift 3 && "$VERIFY_PY" -m pytest -q --no-header --ff -x -o cache_dir="$cache" "$@"' \
             _ "$TARGET" "$suite" "$_cache" "${_xd[@]+"${_xd[@]}"}"
         fi
       else
-        run_check "pytest:$suite" bash -c 'cd "$1/$2" && python3 -m pytest -q --no-header' \
+        run_check "pytest:$suite" bash -c 'cd "$1/$2" && "$VERIFY_PY" -m pytest -q --no-header' \
                   _ "$TARGET" "$suite"
       fi
     done < "$MANIFEST"
@@ -927,8 +967,8 @@ if [ -f "$MANIFEST" ]; then
   fi
 elif [ -f "$TARGET/pytest.ini" ] || [ -f "$TARGET/pyproject.toml" ] || \
      [ -d "$TARGET/tests" ] || [ -n "$TESTFILES" ]; then
-  if command -v pytest >/dev/null 2>&1 || python3 -c "import pytest" 2>/dev/null; then
-    run_check "pytest" bash -c 'cd "$1" && python3 -m pytest -q --no-header' _ "$TARGET"
+  if command -v pytest >/dev/null 2>&1 || "$VERIFY_PY" -c "import pytest" 2>/dev/null; then
+    run_check "pytest" bash -c 'cd "$1" && "$VERIFY_PY" -m pytest -q --no-header' _ "$TARGET"
   else
     # Tests exist and the runner does not. That is a broken floor, not a pass.
     RAN+=("pytest")
