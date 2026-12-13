@@ -104,7 +104,9 @@ def test_a_tool_finding_from_an_unrelated_source_still_files(repo):
 def test_a_non_spillover_prd_runner_change_does_not_count(repo):
     # prd_runner.py also owns issues and gates; a change there is not the spillover tool.
     f = repo / "plugins" / "prd-os" / "scripts" / "prd_runner.py"
-    f.write_text(f.read_text().replace("def cmd_issue():\n    pass", "def cmd_issue():\n    return 1"))
+    # The changed line even says "spillover": the enclosing function decides (PR #1134 r1 minor 2).
+    f.write_text(f.read_text().replace("def cmd_issue():\n    pass",
+                                       "def cmd_issue():\n    return 'not the spillover tool'"))
     _git(repo, "commit", "-qam", "issue tweak (ASK-7101)")
     p = _add(repo, "ASK-7101", TOOL_FINDING)
     assert p.returncode == 0, p.stdout + p.stderr
@@ -115,3 +117,15 @@ def test_a_ticket_id_prefix_does_not_match(repo):
     _commit_spillover_change(repo, "ASK-70050")
     p = _add(repo, "ASK-7005", TOOL_FINDING)
     assert p.returncode == 0, p.stdout + p.stderr
+
+
+def test_a_spillover_change_deep_in_the_function_counts(repo):
+    # Far from the def, so only the hunk header's function context names it.
+    f = repo / "plugins" / "prd-os" / "scripts" / "prd_runner.py"
+    body = "".join(f"    x{i} = {i}\n" for i in range(20))
+    f.write_text("def cmd_spillover():\n" + body + "    return None\n\ndef cmd_issue():\n    pass\n")
+    _git(repo, "commit", "-qam", "grow")
+    f.write_text(f.read_text().replace("    return None\n", "    return 'resolved'\n"))
+    _git(repo, "commit", "-qam", "resolve path (ASK-7102)")
+    p = _add(repo, "ASK-7102", TOOL_FINDING)
+    assert p.returncode == 2, p.stdout + p.stderr

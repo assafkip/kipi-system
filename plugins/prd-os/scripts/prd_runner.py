@@ -1595,15 +1595,26 @@ def _source_changes_spillover_tool(cfg: Config, source: str) -> str:
                      f":(glob)**/{SPILLOVER_TOOL_PROMOTE}").stdout
     except CommitRefError:
         return ""
-    current = ""
+    # THE ENCLOSING FUNCTION decides, not the changed line's words (PR #1134 round 1,
+    # minor 2): a gates-only edit whose line merely says "spillover" is not the tool.
+    # The function is the hunk header's context, updated by any top-level `def` the
+    # hunk walks past (a small file's hunk starts above its first def, empty header).
+    current, enclosing = "", ""
     for line in patch.splitlines():
         if line.startswith("diff --git "):
-            current = line.rsplit("/", 1)[-1]
+            current, enclosing = line.rsplit("/", 1)[-1], ""
             if current == SPILLOVER_TOOL_PROMOTE:
                 return f"a commit naming {src} changes {SPILLOVER_TOOL_PROMOTE}"
             continue
-        if (current == SPILLOVER_TOOL_RUNNER and line[:1] in "+-"
-                and not line.startswith(("+++", "---")) and re.search(r"spillover", line, re.I)):
+        if current != SPILLOVER_TOOL_RUNNER or line.startswith(("+++", "---")):
+            continue
+        if line.startswith("@@"):
+            enclosing = line.split("@@", 2)[-1]
+            continue
+        body = line[1:]
+        if line[:1] in " +-" and body.startswith("def "):
+            enclosing = body
+        if line[:1] in "+-" and re.search(r"spillover", enclosing, re.I):
             return f"a commit naming {src} changes spillover code in {SPILLOVER_TOOL_RUNNER}"
     return ""
 

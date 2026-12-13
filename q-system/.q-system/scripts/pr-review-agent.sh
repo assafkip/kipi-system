@@ -2757,6 +2757,13 @@ EOF
   # The rejection and its reason go INTO the review file, after END FINDINGS, so the
   # PR comment (review_comment_body renders the tail) carries them. Same place
   # fix_in_pr_apply writes its note. A log line alone reaches nobody.
+  # NB_NOT_FILED_LINE is a FIXED sentence with only a count in it, so it can go on a
+  # public PR (review_public_body posts counts only, ASK-2893) and on the Linear post,
+  # which carries just the findings block. Without it a public repo kept the reason
+  # only in the local review file (PR #1134 round 1, minor 1).
+  if [ "$NB_MAJOR_REJECTED" -gt 0 ]; then
+    NB_NOT_FILED_LINE="Not filed (ASK-6966): $NB_MAJOR_REJECTED nonblocking major(s) rejected as reasons to hold this merge. The reviewer approved past each one, so no ticket is filed."
+  fi
   if [ "$NB_MAJOR_REJECTED" -gt 0 ] && [ -f "$REVIEW" ]; then
     printf '\nNOT FILED (ASK-6966): %s nonblocking major(s), rejected as reasons to hold this merge.\nReason: the reviewer approved past each one; a major it believed in would have blocked\n(REQUEST CHANGES). No ticket is filed. This PR comment is the record.\n%s' \
       "$NB_MAJOR_REJECTED" "$NB_REJECT_LINES" >> "$REVIEW" \
@@ -2817,6 +2824,7 @@ if [ "$POST" = "1" ]; then
     if [ -n "$REVIEW_BODY" ]; then
       review_public_body "$REVIEW" "$VERDICT" "$ENGINE" "$DEGRADED" \
         "$SCRIPT_DIR/client-name-guard.py" >"$REVIEW_BODY"
+      [ -z "${NB_NOT_FILED_LINE:-}" ] || printf '\n%s\n' "$NB_NOT_FILED_LINE" >>"$REVIEW_BODY"
       POST_FILE="$REVIEW_BODY"
       echo "  public repo (${REVIEW_SLUG:-slug unresolved}): posting the verdict and finding counts only; the review stays at $REVIEW"
     else
@@ -2890,6 +2898,7 @@ if [ "$POST" = "1" ]; then
     # that never set the gate, on a review whose gate came from findings she never saw.
     REVIEW_FINDINGS="$(findings_block "$REVIEW")"
     [ -n "$REVIEW_FINDINGS" ] || REVIEW_FINDINGS="(no findings block parsed from this review)"
+    [ -z "${NB_NOT_FILED_LINE:-}" ] || REVIEW_FINDINGS="$REVIEW_FINDINGS"$'\n\n'"$NB_NOT_FILED_LINE"
     # Same mask as the private PR comment (ASK-7002): the findings quote the diff.
     if _redacted="$(printf '%s' "$REVIEW_FINDINGS" | python3 -I "$SCRIPT_DIR/client-name-guard.py" --redact)"; then
       REVIEW_FINDINGS="$_redacted"

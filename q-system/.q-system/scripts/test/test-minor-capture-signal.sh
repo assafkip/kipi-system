@@ -118,6 +118,7 @@ RUNNER
     echo 'python3() { "$1" "${@:2}"; }'   # route the block's python3 at the stub runner
     echo "extract_followup_findings() { printf '%s' \"\$ROWS_FIXTURE\"; }"
     cat "$block"
+    echo 'echo "NBLINE=${NB_NOT_FILED_LINE:-}"'   # what the PR comment and Linear post append
   } > "$sandbox/harness.sh"
 
   # The page and the runner calls both land in FILES, never in shell variables:
@@ -228,6 +229,12 @@ if grep -q "NOT FILED (ASK-6966): 1 nonblocking major" "$WORK/review.md" \
 else
   fail "the review file carries no NOT FILED note with the reason: $(cat "$WORK/review.md")"
 fi
+
+case "$OUT" in
+  *"NBLINE=Not filed (ASK-6966): 1 nonblocking major(s) rejected"*)
+    ok "the fixed not-filed sentence is set for the public PR body and the Linear post" ;;
+  *) fail "no not-filed sentence for the public/Linear surfaces. Output was: $OUT" ;;
+esac
 
 # --- a [security] out-of-PR major is still filed, at its real severity ----------
 OUT="$(run_block "$SEC_MAJOR")"
