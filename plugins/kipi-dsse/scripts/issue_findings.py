@@ -211,6 +211,11 @@ def _next_id(existing: list[dict]) -> int:
     return max_n + 1
 
 
+# A trailing `:<line>` or `:<line>-<line>` (ASK-3417). Digits only, so a path whose
+# own name holds a colon keeps it.
+_LINE_SUFFIX_RE = re.compile(r":\d+(?:-\d+)?$")
+
+
 def _path_in_allowed(target: str, allowed: list[str]) -> bool:
     if not allowed:
         return False
@@ -287,7 +292,13 @@ def cmd_add(args: argparse.Namespace) -> int:
         if not isinstance(affected, str) or not affected.strip():
             sys.stderr.write(f"input #{i}: affected_path must be non-empty string\n")
             return 2
-        out_of_scope = bool(allowed) and not _path_in_allowed(affected.strip(), allowed)
+        # MATCH THE PATH, NOT THE REVIEWER'S LINE REFERENCE (ASK-3417). Reviewers write
+        # `tests/chief_isolation.py:185`; matched whole, fnmatch missed, the row was
+        # stamped out of scope, and `count --in-scope-pending` skipped it, so an
+        # in-scope finding could not block close (ASK-3415, three rows). The stored
+        # affected_path keeps the line; only the scope match drops it.
+        match_path = _LINE_SUFFIX_RE.sub("", affected.strip())
+        out_of_scope = bool(allowed) and not _path_in_allowed(match_path, allowed)
         rec = {
             "id": f"finding-{next_num}",
             "issue_id": args.issue_id,
