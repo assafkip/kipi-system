@@ -2,6 +2,16 @@
 
 All notable changes to the `prd-os` plugin are recorded here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow semantic versioning; see `README.md` for the bump policy and the distinction between plugin version and config schema version.
 
+## [0.33.5] - 2026-12-13
+
+### Fixed - spillover add refuses a self-chain (ASK-6966)
+
+`spillover add` refuses a finding that targets the spillover tool (spillover-promote.py,
+or prd_runner.py with the word spillover) when the source ticket's own change is to that
+tool: a commit naming the ticket touches it, or the ticket's own ledger row is about it.
+Fix it in the same PR, or void it with a reason. Scar: ASK-6998 -> 7005 -> 7009.
+Pinned by `tests/test_spillover_self_chain.py`.
+
 ## [0.33.0] - 2026-12-10
 
 ### Changed - reviewers get five rules (ASK-6627)

@@ -138,6 +138,8 @@ minor|the comment misstates the code|b.yml:72'
 # A pipe inside the claim is the round-1 defect of ASK-2422 in its other half:
 # a positional read would log the location as ` rc=3 and reports green`.
 NB_MAJOR='major|the fallback swallows rc=2 | rc=3 and reports green|a.sh:40|nonblocking'
+SEC_MAJOR='major|[security] the token is echoed into the public run log|deploy.sh:9|nonblocking'
+DL_MAJOR='major| [Data-Loss] the reaper deletes an unpushed worktree|reaper.py:30|nonblocking'
 
 # --- the minors door is still not knocked on ----------------------------------
 # Structural, read off the SHIPPED source. The assertion is NARROWER than the
@@ -189,7 +191,11 @@ esac
   && ok "a policy refusal pages nobody (no 100%-rate alert)" \
   || fail "an ordinary APPROVE WITH NITS with minors paged the alert path: $(notified)"
 
-# --- a nonblocking major: captured at its real severity (ASK-2422) -------------
+# --- an approved-past nonblocking major files NOTHING (ASK-6966) --------------
+# RED ON THE OLD CODE: the block filed every one (468 ledger rows in the ASK-148
+# census, 377 voided). Now it is rejected with a reason on the PR, and the reason
+# lands in the review file so the PR comment carries it.
+: > "$WORK/review.md"
 OUT="$(run_block "$NB_MAJOR")"
 case "$OUT" in
   *"nonblocking major 1:"*) ok "a nonblocking major is labelled a major, not a minor" ;;
@@ -205,28 +211,61 @@ case "$OUT" in
   *) fail "the major was counted as a minor. Output was: $OUT" ;;
 esac
 case "$OUT" in
-  *"nonblocking majors on a terminal verdict: 1 (captured: 1)"*)
-    ok "the major is counted and reported captured" ;;
-  *) fail "no captured count for the nonblocking major. Output was: $OUT" ;;
+  *"nonblocking majors on a terminal verdict: 1 (captured: 0, rejected: 1)"*)
+    ok "the approved-past major is counted as rejected, not captured" ;;
+  *) fail "no rejected count for the approved-past major. Output was: $OUT" ;;
+esac
+[ -z "$(runner_calls)" ] \
+  && ok "an approved PR with a nonblocking major files nothing (ASK-6966)" \
+  || fail "an approved-past nonblocking major was filed: [$(runner_calls)]"
+[ -z "$(notified)" ] \
+  && ok "a rejected major pages nobody" \
+  || fail "a rejected major paged the alert path: $(notified)"
+if grep -q "NOT FILED (ASK-6966): 1 nonblocking major" "$WORK/review.md" \
+   && grep -q "the reviewer approved past each one" "$WORK/review.md" \
+   && grep -qF "the fallback swallows rc=2 | rc=3 and reports green (a.sh:40)" "$WORK/review.md"; then
+  ok "the rejection, its reason and the finding are written into the review the PR comment renders"
+else
+  fail "the review file carries no NOT FILED note with the reason: $(cat "$WORK/review.md")"
+fi
+
+# --- a [security] out-of-PR major is still filed, at its real severity ----------
+OUT="$(run_block "$SEC_MAJOR")"
+case "$OUT" in
+  *"nonblocking majors on a terminal verdict: 1 (captured: 1, rejected: 0)"*)
+    ok "the security major is counted and reported captured" ;;
+  *) fail "no captured count for the security major. Output was: $OUT" ;;
 esac
 case "$(runner_calls)" in
-  *"spillover add"*"--severity major"*) ok "the capture reached prd_runner with --severity major" ;;
-  *) fail "the nonblocking major was never filed: [$(runner_calls)]" ;;
+  *"spillover add"*"--severity major"*"[security]"*) ok "the security capture reached prd_runner with --severity major" ;;
+  *) fail "the security out-of-PR major was never filed: [$(runner_calls)]" ;;
+esac
+OUT="$(run_block "$DL_MAJOR")"
+case "$(runner_calls)" in
+  *"spillover add"*"[Data-Loss]"*) ok "a [data-loss] out-of-PR major is filed too" ;;
+  *) fail "the data-loss major was never filed: [$(runner_calls)]" ;;
 esac
 [ -z "$(notified)" ] \
   && ok "a SUCCESSFUL capture pages nobody" \
   || fail "a successful capture paged the alert path: $(notified)"
 
+# --- a blocking major still produces REQUEST CHANGES (verdict_from_findings) -----
+printf 'review\nFINDINGS:\nmajor|the cap counts aborted rounds|cap.sh:12\nEND FINDINGS\n' > "$WORK/blocking.md"
+V="$(. "$LIB"; verdict_from_findings "$WORK/blocking.md")"
+[ "$V" = "REQUEST CHANGES" ] \
+  && ok "a blocking major still derives REQUEST CHANGES" \
+  || fail "a blocking major derived '$V', not REQUEST CHANGES"
+
 # --- the capture fails: loud, and paged ----------------------------------------
 # The real producer can fail here (no .prd-os in the repo, a broken runner), and a
 # released major that reached no ledger and no issue is the orphan the rule forbids.
-OUT="$(RUNNER_FORCE_RC=2 run_block "$NB_MAJOR")"
+OUT="$(RUNNER_FORCE_RC=2 run_block "$SEC_MAJOR")"
 case "$OUT" in
   *"UNCAPTURED major"*) ok "a failed capture says UNCAPTURED out loud" ;;
   *) fail "a failed capture was silent. Output was: $OUT" ;;
 esac
 case "$OUT" in
-  *"(captured: 0)"*) ok "a failed capture is not counted as captured" ;;
+  *"(captured: 0, rejected: 0)"*) ok "a failed capture is not counted as captured" ;;
   *) fail "a failed capture was still counted. Output was: $OUT" ;;
 esac
 case "$(notified)" in
@@ -237,7 +276,7 @@ esac
 # --- a dry run files nothing (sp-8424aa32) -------------------------------------
 # Everything else in this block only writes to the log, so it was safe above the
 # POST guard. A capture call is not: it files a real Linear issue.
-OUT="$(POST_MODE=0 run_block "$NB_MAJOR")"
+OUT="$(POST_MODE=0 run_block "$SEC_MAJOR")"
 case "$OUT" in
   *"WOULD CAPTURE"*) ok "a dry run says what it would file" ;;
   *) fail "a dry run gave no sign of the capture it skipped. Output was: $OUT" ;;
@@ -289,7 +328,7 @@ sed 's#^      if \[ "\$POST" != "1" \]; then#      if false; then#' \
   "$WORK/block.sh" > "$WORK/mutant2.sh"
 if ! cmp -s "$WORK/block.sh" "$WORK/mutant2.sh"; then
   ok "mutant 2 built (POST guard disabled on a copy)"
-  POST_MODE=0 run_block "$NB_MAJOR" "$WORK/mutant2.sh" >/dev/null
+  POST_MODE=0 run_block "$SEC_MAJOR" "$WORK/mutant2.sh" >/dev/null
   [ -n "$(runner_calls)" ] \
     && ok "mutant 2 killed: the dry-run check sees a ledger write once the guard is gone" \
     || fail "mutant 2 SURVIVED: the POST guard was removed and the dry-run check noticed nothing"

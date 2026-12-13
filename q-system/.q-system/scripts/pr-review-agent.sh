@@ -1897,10 +1897,15 @@ Then:
       if merging as-is would cause unrecoverable damage)
     - only minors, or majors all marked nonblocking => APPROVE WITH NITS
     - no findings => APPROVE
-  No findings is a normal, expected result for a sound change: approve it. Mark
-  a major nonblocking when it is not a reason to hold this merge, for example
-  when it only bites in code the PR states is report-only or dry-run. A blocker
-  always blocks. State the verdict and, if there is one, the first thing to fix.
+  No findings is a normal, expected result for a sound change: approve it. A
+  major you believe must be fixed is not marked nonblocking: it blocks. Mark a
+  major nonblocking only when you reject it as a reason to hold this merge, for
+  example when it only bites in code the PR states is report-only or dry-run,
+  and say why in its claim. A nonblocking major is NOT filed as a ticket: it
+  stays on this PR as a rejected finding. One exception: a security or privacy
+  exposure, or a data-loss risk, in code outside this PR's diff. Start that
+  claim with [security] or [data-loss]; only those are filed. A blocker always
+  blocks. State the verdict and, if there is one, the first thing to fix.
 - **Last, the machine-readable findings block**, in exactly this shape, one line
   per finding, and an empty block when there are none. The pipeline parses it,
   so keep prose out of it. To mark a major nonblocking, end its line with
@@ -2666,11 +2671,15 @@ PY
 # captured -- medium and up -- was the one severity that reached nobody, under a
 # log line calling it a minor. The severity the reviewer chose decides the route:
 #   minor -> named here, not queued (policy: fixed in this change or rejected)
-#   major -> ledger row + Linear capture ticket for Sana, at its real severity
+#   major -> since ASK-6966: rejected on the PR with a reason, NOT filed, unless its
+#            claim starts [security] or [data-loss]; only those get a ledger row +
+#            Linear capture ticket for Sana, at their real severity
 if [ "$VERDICT" = "APPROVE WITH NITS" ] && [ -n "$ISSUE" ]; then
   MINOR_COUNT=0
   NB_MAJOR_COUNT=0
   NB_MAJOR_CAPTURED=0
+  NB_MAJOR_REJECTED=0
+  NB_REJECT_LINES=""
   # THE HEAD THE REVIEWER READ GOES ON THE ROW (ASK-6627, sp-81a728c5). Only when the runner that
   # will run this call knows the flag: $SKEL is the shared checkout and is updated apart from this
   # script, so an unknown flag would fail the capture and page. Absent flag = the old row.
@@ -2685,6 +2694,22 @@ if [ "$VERDICT" = "APPROVE WITH NITS" ] && [ -n "$ISSUE" ]; then
     if [ "$sev" = "major" ]; then
       NB_MAJOR_COUNT=$((NB_MAJOR_COUNT+1))
       echo "  nonblocking major $NB_MAJOR_COUNT: $claim ($loc)" >&2
+      # AN APPROVED-PAST MAJOR FILES NOTHING (ASK-6966, RULE-2026-12-13-SPILLCAP). This
+      # call used to file every one: 468 ledger rows in the ASK-148 census, 377 voided,
+      # about 60 tickets in one evening. A major the reviewer believes in blocks (it is
+      # not marked nonblocking, or fix_in_pr_apply already turned it into REQUEST
+      # CHANGES); one it approved past is REJECTED with that reason on the PR. The one
+      # route left: an out-of-PR security or data-loss risk, which the prompt has the
+      # reviewer tag by starting the claim with [security] or [data-loss].
+      _c="${claim#"${claim%%[![:space:]]*}"}"
+      case "$(printf '%s' "$_c" | tr '[:upper:]' '[:lower:]')" in
+        "[security]"*|"[data-loss]"*) : ;;
+        *)
+          NB_MAJOR_REJECTED=$((NB_MAJOR_REJECTED+1))
+          NB_REJECT_LINES="${NB_REJECT_LINES}- $claim ($loc)"$'\n'
+          echo "    rejected, not filed (ASK-6966): the reviewer approved past it, so it is not a reason to hold this merge; it stays on PR #$PR" >&2
+          continue ;;
+      esac
       # --severity major is the WHOLE POINT of this call and the lesson of
       # ASK-1921: the severity-less version defaulted to `minor`, which the
       # runner refuses by policy, so it returned 2 every time and the capture
@@ -2727,7 +2752,15 @@ $(extract_followup_findings "$REVIEW")
 EOF
   echo "  ${MINOR_TAG}review minors on a terminal verdict: $MINOR_COUNT"
   if [ "$NB_MAJOR_COUNT" -gt 0 ]; then
-    echo "  ${MINOR_TAG}nonblocking majors on a terminal verdict: $NB_MAJOR_COUNT (captured: $NB_MAJOR_CAPTURED)"
+    echo "  ${MINOR_TAG}nonblocking majors on a terminal verdict: $NB_MAJOR_COUNT (captured: $NB_MAJOR_CAPTURED, rejected: $NB_MAJOR_REJECTED)"
+  fi
+  # The rejection and its reason go INTO the review file, after END FINDINGS, so the
+  # PR comment (review_comment_body renders the tail) carries them. Same place
+  # fix_in_pr_apply writes its note. A log line alone reaches nobody.
+  if [ "$NB_MAJOR_REJECTED" -gt 0 ] && [ -f "$REVIEW" ]; then
+    printf '\nNOT FILED (ASK-6966): %s nonblocking major(s), rejected as reasons to hold this merge.\nReason: the reviewer approved past each one; a major it believed in would have blocked\n(REQUEST CHANGES). No ticket is filed. This PR comment is the record.\n%s' \
+      "$NB_MAJOR_REJECTED" "$NB_REJECT_LINES" >> "$REVIEW" \
+      || echo "  WARN: could not append the NOT FILED note to $REVIEW" >&2
   fi
   if [ "$MINOR_COUNT" -gt 0 ]; then
     echo "  UNROUTED: the $MINOR_COUNT minor(s) above got a terminal APPROVE WITH NITS, so the rework loop stops here. The spillover ledger refuses a minor by policy -- it is fixed in this change or rejected with a reason (no-orphan-findings.md) -- so nothing files them. They are on PR #$PR and in the FINDINGS block on $ISSUE. Owner for the fix-or-reject routing: ASK-1940." >&2
