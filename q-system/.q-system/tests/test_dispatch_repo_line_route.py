@@ -154,3 +154,21 @@ def test_wait_has_consumer_runs_the_new_route(world, monkeypatch):
     ready_here, _ = wc._worker_ready(ASK_4943, "kipi-system")
     ready_there, _ = wc._worker_ready(ASK_4943, "ktlyst")
     assert (ready_here, ready_there) == (True, False)
+
+
+def test_wait_has_consumer_routes_through_the_dispatch_overlay(world, tmp_path, monkeypatch):
+    """PR #1161 review round 2: an overlay-only client repo named on a Repo: line
+    must route to its worker in the wait check too, not to a pseudo-project."""
+    client = tmp_path / "client-checkout"
+    client.mkdir()
+    overlay = tmp_path / "targets.json"
+    overlay.write_text(json.dumps({"instances": [{
+        "name": "clientco", "linear_project": "ClientCo", "path": str(client),
+        "dispatch": {"enabled": True, "expected_remote": "https://github.com/o/clientco-app.git"}}]}))
+    monkeypatch.setenv("KIPI_DISPATCH_TARGETS", str(overlay))
+    i = issue("ASK-5", "kipi-system", "Repo: clientco-app\n")
+    wc = load("wait-has-consumer.py", "wait_has_consumer_t5296c")
+    monkeypatch.setattr(wc, "local_projects", lambda: {"kipi-system", "ClientCo"})
+    monkeypatch.setattr(wc, "_ticket", lambda ident: i)
+    ok, why = wc._consumer_for_ticket("ASK-5")
+    assert ok is True and "ClientCo" in why, why
