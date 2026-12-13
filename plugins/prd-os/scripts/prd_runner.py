@@ -1546,6 +1546,89 @@ def _spillover_in_diff(repo_root, desc: str, files) -> list:
     return hit
 
 
+SPILLOVER_TOOL_PROMOTE = "spillover-promote.py"
+SPILLOVER_TOOL_RUNNER = "prd_runner.py"
+SPILLOVER_CODE_TOKEN = re.compile(r"_spillover|spillover_|spill_sub|['\"]spillover['\"]", re.I)
+SELF_CHAIN_REFUSAL = (
+    "refused: self-chain (ASK-6966, RULE-2026-12-13-SPILLCAP). Source {source} is "
+    "itself a change to the spillover tool ({evidence}), and this finding targets "
+    "the same tool. Fix it in the same PR, or void it with a reason. A fix to the "
+    "spillover tool never files a spillover against the spillover tool.\n")
+
+
+def _targets_spillover_tool(text: str) -> bool:
+    """The text names spillover-promote.py, or prd_runner.py together with the word
+    spillover. prd_runner.py alone is not enough: it also owns PRDs, issues and gates,
+    and a finding there is not the spillover tool."""
+    text = text or ""
+    if SPILLOVER_TOOL_PROMOTE in text:
+        return True
+    return SPILLOVER_TOOL_RUNNER in text and re.search(r"\bspillover\b", text, re.I) is not None
+
+
+def _source_changes_spillover_tool(cfg: Config, source: str) -> str:
+    """'' or the evidence that ticket `source`'s own change is to the spillover tool.
+
+    Two signals, because the chain that made this (ASK-6998 -> ASK-7005 -> ASK-7009,
+    2026-12-13) crossed repos: ASK-7005's fix landed in chief, so this repo's git saw
+    nothing, while its ledger row said exactly what ASK-7005 was about.
+      1. ledger: a row filed as Linear issue `source` whose description targets the tool;
+      2. git: a commit naming `source` (HEAD or origin/main) whose patch touches
+         spillover-promote.py, or touches a prd_runner.py line that says spillover.
+    Only ticket-shaped sources (ABC-123) are checked; a prd id or codex-* source has
+    no change of its own to look at."""
+    src = (source or "").strip()
+    if not re.fullmatch(r"[A-Za-z]+-\d+", src):
+        return ""
+    for row in _read_spillover(cfg).values():
+        link = row.get("linear")
+        if (isinstance(link, dict) and str(link.get("identifier", "")).upper() == src.upper()
+                and _targets_spillover_tool(row.get("description", ""))):
+            return f"its own ledger row {row.get('id')} is about the spillover tool"
+    try:
+        refs = [r for r in ("HEAD", "origin/main")
+                if _git(cfg.repo_root, "rev-parse", "--verify", "-q", r + "^{commit}").returncode == 0]
+        if not refs:
+            return ""
+        patch = _git(cfg.repo_root, "log", *refs, "-E", f"--grep={re.escape(src)}([^0-9]|$)",
+                     "-i", "-p", "--format=", "--",
+                     f":(glob)**/{SPILLOVER_TOOL_RUNNER}",
+                     f":(glob)**/{SPILLOVER_TOOL_PROMOTE}").stdout
+    except CommitRefError:
+        return ""
+    # THE ENCLOSING FUNCTION decides, not the changed line's words (PR #1134 round 1,
+    # minor 2): a gates-only edit whose line merely says "spillover" is not the tool.
+    # The function is the hunk header's context, updated by any top-level `def` the
+    # hunk walks past (a small file's hunk starts above its first def, empty header).
+    current, enclosing = "", ""
+    for line in patch.splitlines():
+        if line.startswith("diff --git "):
+            current, enclosing = line.rsplit("/", 1)[-1], ""
+            if current == SPILLOVER_TOOL_PROMOTE:
+                return f"a commit naming {src} changes {SPILLOVER_TOOL_PROMOTE}"
+            continue
+        if current != SPILLOVER_TOOL_RUNNER or line.startswith(("+++", "---")):
+            continue
+        if line.startswith("@@"):
+            enclosing = line.split("@@", 2)[-1]
+            continue
+        body = line[1:]
+        if line[:1] in " +-" and body.startswith("def "):
+            enclosing = body
+        # ...OR the changed line itself uses a spillover IDENTIFIER (PR #1134 round 2,
+        # major): _is_blocking_severity, _in_closed_tier and main()'s subparser are tool
+        # code with no "spillover" in their name. An identifier, never the bare word,
+        # so a gates line that only mentions spillover in prose still does not count.
+        # KNOWN GAP, chosen: a token-free line inside such a function (severity_source)
+        # is missed. Counting every function whose body has a token swept in main,
+        # cmd_gates and gate_register (35 of 76), which re-opens the gates false refusal.
+        # The ledger signal above is the backstop for a ticket filed about the tool.
+        if line[:1] in "+-" and (re.search(r"spillover", enclosing, re.I)
+                                 or SPILLOVER_CODE_TOKEN.search(body)):
+            return f"a commit naming {src} changes spillover code in {SPILLOVER_TOOL_RUNNER}"
+    return ""
+
+
 def _spillover_plan_refusal(cfg: Config, desc: str) -> str:
     """'' to allow; else the refusal text (ASK-6861).
 
@@ -2641,6 +2724,13 @@ def cmd_spillover(cfg: Config, args) -> int:
                 "A finding on the PR's own files is fixed in the PR, never "
                 "queued as spillover or a follow-up PR.\n")
             return 2
+        # SELF-CHAIN STOP (ASK-6966). Checked only when the finding targets the tool,
+        # so every other capture pays nothing and is never refused here.
+        if _targets_spillover_tool(" ".join([args.desc or ""] + list(getattr(args, "file", None) or []))):
+            evidence = _source_changes_spillover_tool(cfg, args.source)
+            if evidence:
+                sys.stderr.write(SELF_CHAIN_REFUSAL.format(source=args.source, evidence=evidence))
+                return 2
         sid = args.id or f"sp-{_hashlib.sha256((args.source + args.desc).encode()).hexdigest()[:8]}"
         dor = _spillover_read_dor(args)
         blocking = args.severity in SPILLOVER_BLOCKING_SEVERITIES
