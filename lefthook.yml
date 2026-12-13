@@ -79,7 +79,10 @@ pre-commit:
         # GitHub ignores merge=union and parallel closes conflicted on the one file.
         # The anchored pattern admits no other name and no subdirectory, and the
         # receipts-ledger hook above checks each one's content and that it is new.
-        blocked=$(git diff --cached --name-only --diff-filter=ACMRT | grep -E '(^|/)(\.env$|\.envrc$|\.env\.local$|\.env\.(production|staging|development|test)($|\..+)|.*\.pem(\..*)?$|.*\.key(\..*)?$|.*\.jsonl$|\.claude/(plans|sessions|skills|MEMORY)/|__pycache__/)' | grep -vxF '.prd-os/receipts.jsonl' | grep -vE '^\.prd-os/receipts\.d/[0-9]{8}T[0-9]{12}Z-receipt-[0-9a-f]{16}\.jsonl$' || true)
+        # Gate fragments too (ASK-6961), by the name the same writer gives a gate:
+        # tracked so a worktree's gate reaches main only through its merged PR. The
+        # receipts-ledger hook checks their content as well.
+        blocked=$(git diff --cached --name-only --diff-filter=ACMRT | grep -E '(^|/)(\.env$|\.envrc$|\.env\.local$|\.env\.(production|staging|development|test)($|\..+)|.*\.pem(\..*)?$|.*\.key(\..*)?$|.*\.jsonl$|\.claude/(plans|sessions|skills|MEMORY)/|__pycache__/)' | grep -vxF '.prd-os/receipts.jsonl' | grep -vE '^\.prd-os/receipts\.d/[0-9]{8}T[0-9]{12}Z-receipt-[0-9a-f]{16}\.jsonl$' | grep -vE '^\.prd-os/gates\.d/[0-9]{8}T[0-9]{12}Z-gate-[0-9a-f]{16}\.jsonl$' || true)
         if [ -n "$blocked" ]; then
           echo "BLOCK: these paths should not be committed:"
           echo "$blocked"

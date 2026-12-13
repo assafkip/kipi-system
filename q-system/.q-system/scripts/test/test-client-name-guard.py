@@ -27,6 +27,7 @@ not measuring this fix.
 """
 
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -222,7 +223,91 @@ def main(guard):
         record("an unreadable config excludes nothing (stricter, never quieter)",
                rc != 0 and head_count(repo) == 0, f"rc={rc}")
 
-    # --- 11. REGRESSION: every Jev client root is a token too (ASK-2177) -------
+    # --- 11. REGRESSION: deal slugs from the registry are tokens (ASK-7002) ----
+    # 2026-12-12: a prospect's slug that is a person's name passed every list.
+    # Synthetic rows only. DEAL is the person-name slug; VENDOR is a hunt-list row
+    # with a contact NAME and no email or touch, which must NOT arm its slug.
+    DEAL, VENDOR = "dara-velnik", "pluvex"
+
+    def armed_with_registry(tmp, rows=None, raw=None, exclude=()):
+        home, repo = make_repo(tmp, guard)
+        kipi = home / ".config" / "kipi"
+        reg = home / "registry" / "clients.json"
+        reg.parent.mkdir()
+        reg.write_text(raw if raw is not None else json.dumps({"clients": rows}))
+        (kipi / "private-terms.json").write_text(json.dumps({
+            "exclude": list(exclude),
+            "json_sources": [{"path": "~/registry/clients.json", "records": "clients"},
+                             {"path": "~/registry/clients.json", "records": "clients"}]}))
+        return home, repo
+
+    ROWS = [{"slug": DEAL, "stage": "prospect", "last_touch": None,
+             "contacts": [{"name": "x", "email": "x@example.invalid"}]},
+            {"slug": VENDOR, "stage": "unknown", "last_touch": None,
+             "contacts": [{"name": "y", "email": ""}]}]
+    for label, msg, files in (
+            ("slug in content", "ordinary", {"a.md": f"see {DEAL}/notes.md\n"}),
+            ("slug in the message", f"follow up {DEAL}", {"a.md": "x\n"}),
+            ("prose spelling", "ordinary", {"a.md": "met Dara Velnik today\n"})):
+        with tempfile.TemporaryDirectory() as tmp:
+            home, repo = armed_with_registry(tmp, ROWS)
+            rc, out = commit(repo, home, msg, files)
+            record(f"REGRESSION: a deal slug BLOCKS ({label})",
+                   rc != 0 and head_count(repo) == 0, f"rc={rc}")
+    with tempfile.TemporaryDirectory() as tmp:
+        home, repo = armed_with_registry(tmp, ROWS)
+        rc, out = commit(repo, home, "ordinary",
+                         {"a.md": f"the {VENDOR} api and a daravelnik word\n"})
+        record("no recorded contact => slug not a token; ordinary words pass",
+               rc == 0 and head_count(repo) == 1, f"rc={rc}")
+    with tempfile.TemporaryDirectory() as tmp:
+        home, repo = armed_with_registry(tmp, ROWS)
+        rc, out = commit(repo, home, "ordinary", {"a.md": f"about {CLIENT}\n"})
+        record("with a registry, an already-listed client still BLOCKS",
+               rc != 0 and head_count(repo) == 0, f"rc={rc}")
+    with tempfile.TemporaryDirectory() as tmp:
+        home, repo = armed_with_registry(tmp, ROWS, exclude=[DEAL])
+        rc, out = commit(repo, home, "ordinary", {"a.md": f"see {DEAL}\n"})
+        record("a slug recorded as excluded passes",
+               rc == 0 and head_count(repo) == 1, f"rc={rc}")
+    with tempfile.TemporaryDirectory() as tmp:
+        home, repo = armed_with_registry(tmp, raw="{broken")
+        rc1, out1 = commit(repo, home, "ordinary", {"a.md": f"see {DEAL}\n"})
+        rc2, out2 = commit(repo, home, "ordinary", {"b.md": f"about {CLIENT}\n"})
+        record("an unreadable registry is no crash; listed tokens still BLOCK",
+               rc1 == 0 and rc2 != 0 and "Traceback" not in out1 + out2, f"rc={rc1},{rc2}")
+
+    # PR #1129 round 1: a one-word slug that is a dictionary word is ordinary text.
+    WORD = "harbor"   # synthetic slug that is also an English word
+    words = Path("/usr/share/dict/words")
+    if words.is_file() and WORD in words.read_text(errors="replace").lower().split():
+        with tempfile.TemporaryDirectory() as tmp:
+            home, repo = armed_with_registry(
+                tmp, ROWS + [{"slug": WORD, "last_touch": "2026-12-01", "contacts": []}])
+            rc, out = commit(repo, home, "ordinary", {"a.md": f"the {WORD} config\n"})
+            rc2, _ = commit(repo, home, "ordinary", {"b.md": f"see {DEAL}\n"})
+            record("a one-word slug that is a dictionary word passes; a two-word slug still BLOCKS",
+                   rc == 0 and rc2 != 0 and head_count(repo) == 1, f"rc={rc},{rc2}")
+    else:
+        print("  [SKIP] dictionary-word slug: no system word list on this host")
+
+    # --- 12. --redact masks terms and never prints one (ASK-7002) ------------
+    with tempfile.TemporaryDirectory() as tmp:
+        home, _ = armed_with_registry(tmp, ROWS)
+        p = subprocess.run([sys.executable, str(guard), "--redact"],
+                           input=f"{DEAL} and Dara Velnik and {CLIENT}; {VENDOR} stays\n",
+                           capture_output=True, text=True,
+                           env=dict(os.environ, HOME=str(home)))
+        o = p.stdout.lower()
+        record("--redact masks slug, prose spelling and listed client",
+               p.returncode == 0 and DEAL not in o and "velnik" not in o
+               and CLIENT.lower() not in o and o.count("[client]") == 3
+               and VENDOR in o, f"rc={p.returncode} out={p.stdout.strip()!r}")
+        record("--redact never prints a term on stderr",
+               "velnik" not in p.stderr.lower() and CLIENT.lower() not in p.stderr.lower()
+               and "3" in p.stderr, p.stderr.strip())
+
+    # --- 13. REGRESSION: every Jev client root is a token too (ASK-2177) -------
     # 2026-09-28: 3 of the 7 roots in jev-client-roots had no client-tokens entry,
     # so the vendor path refused a project this public-repo guard let through.
     def armed_with_roots(tmp, roots_text, exclude=None, tokens=True):
@@ -287,8 +372,55 @@ def main(guard):
         record("an unreadable roots file is never a crash; tokens still BLOCK",
                rc == 1 and "Traceback" not in out and head_count(repo) == 0,
                f"rc={rc}")
+    # Merge of ASK-2177 with ASK-7002: hits() flags a root in slug spelling, so
+    # --redact must mask that spelling too, or it leaves the review post.
+    with tempfile.TemporaryDirectory() as tmp:
+        home, _ = armed_with_roots(tmp, f"{ROOT.lower()}\n")
+        p = subprocess.run([sys.executable, str(guard), "--redact"],
+                           input=f"see {slug}/x and {slug.replace('-', '_')}.json\n",
+                           capture_output=True, text=True,
+                           env=dict(os.environ, HOME=str(home)))
+        record("REGRESSION: --redact masks a root in its slug spellings",
+               p.returncode == 0 and "vexmoor" not in p.stdout.lower()
+               and p.stdout.count("[client]") == 2, p.stdout.strip())
 
-    failed =[n for n, ok in results if not ok]
+    # --- 14. REGRESSION: merging public main re-scans only what main lacks ------
+    # 2026-12-13, PR #1114: main already held listed terms, so merging origin/main
+    # into a branch was refused for text the merge does not make public.
+    def merge_main(tmp, publish=True, extra=None):
+        home, repo = make_repo(tmp, guard)
+        g = lambda *a: subprocess.run(["git", *a], cwd=repo, check=True,
+                                      capture_output=True)
+        commit(repo, home, "base", {"base.md": "x\n"})
+        g("branch", "-M", "main")
+        g("checkout", "-q", "-b", "feature")
+        commit(repo, home, "feature work", {"f.md": "feature\n"})
+        g("checkout", "-q", "main")
+        # Fixture: main already carries the term (it predates the token). Set up
+        # with -n because the hook would refuse it; the merge below runs the hook.
+        (repo / "m.md").write_text(f"old text about {CLIENT}\n")
+        g("add", "m.md")
+        g("commit", "-q", "-n", "-m", "main gains a line")
+        if publish:
+            g("update-ref", "refs/remotes/origin/main", "main")
+        g("checkout", "-q", "feature")
+        g("merge", "-q", "--no-ff", "--no-commit", "main")
+        return commit(repo, home, "merge main", extra), repo, home
+    with tempfile.TemporaryDirectory() as tmp:
+        (rc, out), repo, _ = merge_main(tmp)
+        record("REGRESSION: merging origin/main that already holds a term passes",
+               rc == 0, f"rc={rc} {out.strip()[-120:]}")
+    with tempfile.TemporaryDirectory() as tmp:
+        (rc, out), repo, _ = merge_main(tmp, extra={"r.md": f"resolved for {CLIENT}\n"})
+        record("a merge of main that ADDS a term in its resolution still BLOCKS",
+               rc != 0, f"rc={rc}")
+    with tempfile.TemporaryDirectory() as tmp:
+        (rc, out), repo, _ = merge_main(tmp, publish=False)
+        record("merging a ref NOT on origin/main keeps the strict HEAD diff (BLOCKS)",
+               rc != 0, f"rc={rc}")
+
+    failed = [n for n, ok in results if not ok]
+
     print()
     if failed:
         print(f"client-name-guard self-test: {len(failed)} FAILED")

@@ -224,11 +224,15 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
   # name anywhere in the line and blocked `sed -n '1,20p' kipi-update.sh`, but
   # reading a file is not running it. A gate that blocks reads is a gate someone
   # switches off.
+  # ASK-6956: rsync takes `--del` (delete-during) and any unambiguous prefix
+  # of --delete, so a literal `--delete` missed `rsync -a --del`. The rsync
+  # entry's trailing class keeps `--delay-updates` allowed; `-` after the
+  # prefix keeps --delete-after. (Kept out of the array: a test parses it.)
   declare -a FLEET_DENY=(
     'kipi[[:space:]]+update'
     '(^|[;&|][[:space:]]*)(bash|sh|zsh|source)[[:space:]]+[^[:space:]]*kipi-update\.sh'
     '(^|[;&|][[:space:]]*)[./~][^[:space:]]*kipi-update\.sh'
-    '(^|[;&|][[:space:]]*)rsync[[:space:]]+[^|;]*--delete'
+    '(^|[;&|][[:space:]]*)rsync[[:space:]]+[^|;]*--del(e|et|ete)?([^[:alnum:]]|$)'
   )
   # THE COARSE PUSH PATTERN IS GONE TOO, FOR THE SAME REASON (round six).
   #
@@ -348,6 +352,63 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
     local tok
     for tok in "$@"; do
       case "$tok" in "--$name"|"--$name="*) return 0 ;; esac
+    done
+    return 1
+  }
+
+  # ASK-6962: A FLAG BUILT AT RUNTIME. This scan tokenises on whitespace and
+  # expands nothing, so `F=-rf; rm $F DIR` and `git push $(echo --force) ...`
+  # carried a flag it never saw. It cannot know the value, so an expansion in
+  # option position is refused: before `--`, a token holding `$` or a
+  # backtick. QUOTING DOES NOT HELP: `rm "$F" x` with F=-rf passes `-rf` as one
+  # word and rm reads it as an option. Round 1 exempted quoted forms and the
+  # review showed `rm "$F"`, `"rm" $F` and `\rm $F` all deleting (PR #1113 r1,
+  # major). Only `--` ends the options, so `rm -- "$FILE"` is the safe spelling
+  # and the deny message names it. Every pass runs this, quote-stripped too.
+  # ANYWHERE IN THE TOKEN, not only at its start. Matching a leading expansion
+  # let `git reset --$V` through (PR #1116 r1); exempting a literal prefix let
+  # `N="1 --hard"; git reset HEAD~$N` run a hard reset, because an unquoted
+  # expansion splits into a second word that is the flag (r2, major). Telling
+  # quoted from unquoted is not possible here: the quote-strip pass below
+  # removes every quote and re-runs these arms. So any expansion before `--`
+  # is refused, and `--` stays the one safe spelling.
+  _argv_has_unexpanded() {  # _argv_has_unexpanded <token>...
+    local tok
+    for tok in "$@"; do
+      case "$tok" in
+        --) return 1 ;;
+        *\$*|*\`*) return 0 ;;
+      esac
+    done
+    return 1
+  }
+
+  # The same test with no `--` stop, for git push only. After `--` a push
+  # operand is still a refspec, and a refspec held in a variable can be +main
+  # or :topic, a force push or a delete (PR #1113 review r3, minor).
+  # Anywhere in the token, not only at its start: `--$V` is a force and
+  # `x$V` unquoted can split into a second word `+main` (PR #1116 review r1).
+  _argv_has_expansion() {  # _argv_has_expansion <token>...
+    local tok
+    for tok in "$@"; do
+      case "$tok" in
+        *\$*|*\`*) return 0 ;;
+      esac
+    done
+    return 1
+  }
+
+  # A long option given as any prefix git accepts: `--del` for `--delete`.
+  _argv_has_long_prefix() {  # _argv_has_long_prefix <name> <token>...
+    local name="$1"; shift
+    local tok
+    local body
+    for tok in "$@"; do
+      case "$tok" in
+        --?*)
+          body="${tok#--}"; body="${body%%=*}"
+          case "$name" in "$body"*) return 0 ;; esac ;;
+      esac
     done
     return 1
   }
@@ -535,6 +596,10 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
           _ARGV_REASON="rm carries a recursive or force flag (argv-inspected: a leading flag cannot hide it)"
           return 0
         fi
+        if _argv_has_unexpanded "${rest[@]}"; then
+          _ARGV_REASON="rm has a \$ or backtick operand before --, which can expand to -rf even when quoted; put -- before it: rm -- <operand> (ASK-6962)"
+          return 0
+        fi
         ;;
       git)
         # Walk git's GLOBAL flags to find the subcommand: `git -C DIR reset
@@ -580,8 +645,21 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
         done
         [ -n "$sub" ] || return 1
         local -a ga=( "" "${g[@]:$((i+1))}" )
+        # ASK-6962 part 2: the same runtime-flag hole sat in every arm below
+        # (PR #1113 review r3, minor): `F=--hard; git reset $F` discarded work
+        # unseen. Each destructive arm now refuses an expansion before `--`,
+        # and a subcommand that is itself an expansion (`git $S --hard`) is
+        # refused, because no arm can be chosen for it.
+        # Anywhere in the word: `git re$S --hard` is `reset` (PR #1116 r1).
+        case "$sub" in
+          *\$*|*\`*)
+            _ARGV_REASON="git subcommand is a \$ or backtick expansion, so this guard cannot tell which git command runs; write the subcommand literally (ASK-6962)"; return 0 ;;
+        esac
         case "$sub" in
           reset)
+            if _argv_has_unexpanded "${ga[@]}"; then
+              _ARGV_REASON="git reset has a \$ or backtick operand before --, which can expand to --hard even when quoted; write it literally, or put paths after -- (ASK-6962)"; return 0
+            fi
             _argv_has_long hard "${ga[@]}" && { _ARGV_REASON="git reset --hard discards the working tree"; return 0; } ;;
           push)
             # A PREVIEW PUSHES NOTHING (codex minor, PR #279 round six).
@@ -594,6 +672,12 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
             #
             # `--dry-run` on a push reports what WOULD be sent and updates no
             # ref, forced or not. Same reasoning, so the same answer.
+            # The expansion check runs BEFORE the preview exemption: a variable
+            # holding --no-dry-run cancels a literal --dry-run, and git takes it.
+            # No `--` stop either: a refspec after `--` can still be +main.
+            if _argv_has_expansion "${ga[@]}"; then
+              _ARGV_REASON="git push has a \$ or backtick operand, which can expand to --force, +branch or :branch even when quoted or after --; write it literally (ASK-6962)"; return 0
+            fi
             if _argv_has_long dry-run "${ga[@]}"; then
               return 1
             fi
@@ -637,13 +721,31 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
               esac
             done ;;
           branch)
-            _argv_has_short D "${ga[@]}" && { _ARGV_REASON="git branch -D deletes a branch unmerged"; return 0; } ;;
+            if _argv_has_unexpanded "${ga[@]}"; then
+              _ARGV_REASON="git branch has a \$ or backtick operand before --, which can expand to -D even when quoted; write it literally, or put names after -- (ASK-6962)"; return 0
+            fi
+            _argv_has_short D "${ga[@]}" && { _ARGV_REASON="git branch -D deletes a branch unmerged"; return 0; }
+            # ASK-6952: -D is only one spelling of delete+force. `-d -f`, `-df`
+            # and `--delete --force` delete an unmerged branch too, and passed.
+            # A bare -d (merged-only delete) stays allowed.
+            # git takes any prefix of a long option: `--del --for` deleted an
+            # unmerged branch for real (PR #1112 review r1, minor). An ambiguous
+            # prefix git would refuse is denied too, which costs nothing.
+            if { _argv_has_short d "${ga[@]}" || _argv_has_long_prefix delete "${ga[@]}"; } \
+               && { _argv_has_short f "${ga[@]}" || _argv_has_long_prefix force "${ga[@]}"; }; then
+              _ARGV_REASON="git branch delete with force deletes a branch unmerged"; return 0
+            fi ;;
           clean)
             # A PREVIEW REMOVES NOTHING (PR #279 minor). `git clean -nd` and
             # `--dry-run` only LIST what would go, and denying a preview is how a
             # gate gets switched off: the fleet rule above already records that
             # previewing is how you EARN the run, and the FLEET_DENY list carves
             # out --dry-run for exactly this reason. This arm did not.
+            # The expansion check runs first: a variable holding --no-dry-run
+            # turns the preview into a real clean (ASK-6962).
+            if _argv_has_unexpanded "${ga[@]}"; then
+              _ARGV_REASON="git clean has a \$ or backtick operand before --, which can expand to -fdx even when quoted; write it literally, or put paths after -- (ASK-6962)"; return 0
+            fi
             if _git_clean_is_preview "${ga[@]:1}"; then
               return 1
             fi
@@ -654,6 +756,9 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
           filter-branch|filter-repo)
             _ARGV_REASON="git $sub rewrites every commit in the repository"; return 0 ;;
           update-ref)
+            if _argv_has_unexpanded "${ga[@]}"; then
+              _ARGV_REASON="git update-ref has a \$ or backtick operand before --, which can expand to -d even when quoted; write it literally, or put the ref and value after -- (ASK-6962)"; return 0
+            fi
             _argv_has_short d "${ga[@]}" && { _ARGV_REASON="git update-ref -d deletes a ref"; return 0; } ;;
         esac
         ;;
@@ -996,12 +1101,117 @@ if [ "$TOOL_NAME" = "Bash" ] && [ -n "$COMMAND" ]; then
   # Process substitution, never a pipe: a pipe runs the loop in a SUBSHELL, so
   # emit_deny's exit would end only that subshell and the parent would carry on
   # and log an allow after the deny JSON was already emitted.
+  # ASK-6956: TRANSPARENT PREFIXES HID THE INVOCATION. The FLEET_DENY anchors
+  # want the program at command position, and on 2026-08-14 eighteen real fleet
+  # updates ran as `OUT=$(X=1 bash .../kipi-update.sh ...)`: an assignment and a
+  # command substitution sat in front, so no anchor matched. Un-anchoring is not
+  # the fix (it blocked a plain READ of the file, see FLEET_DENY's note). So each
+  # stage also yields CANDIDATES the way the shell reads it:
+  #   - every `$(`, `(`, `)` or backtick starts a segment, so `--dry-run)` is
+  #     still the --dry-run token and a substitution's preview never shares a
+  #     candidate with the apply after it (r2: `)` as a space merged them);
+  #   - leading NAME=value assignments and shell keywords (if then do else
+  #     elif while until ! {) are skipped: `do rsync --delete` in a loop is at
+  #     command position (PR #1110 review r2, major);
+  #   - after a wrapper that runs its argument (sudo, env, timeout...), EVERY
+  #     following position is a candidate until an ordinary word that is not an
+  #     option value. No per-wrapper arity table: round 1 assumed every option
+  #     takes a value, so `sudo -E rsync --delete` ate the program and passed
+  #     (PR #1110 review, major). Offering each position needs no arity at all.
+  # `sudo cat ./kipi-update.sh` stays a read: `cat` is an ordinary word with no
+  # option before it, so scanning stops there. Bash builtins only, and only for
+  # a stage that names a fleet program, inside the 3s budget.
+  _FLEET_WRAPPERS=' sudo doas env nice nohup timeout time command exec xargs caffeinate stdbuf ionice export '
+  _FLEET_INLINE_BYPASS=0
+  _FLEET_HIT=""
+  _FLEET_CANDS=()
+  fleet_peel() {  # fleet_peel <text>: appends to _FLEET_CANDS, sets _FLEET_INLINE_BYPASS
+    local -a w
+    read -ra w <<< "$1"
+    # One name per `local`: install-claude-hooks.py reads only the first name of
+    # a multi-assign `local` as assigned, and refuses the rest as env reads.
+    local i=0
+    local _fp_n=${#w[@]}
+    local wrapped=0
+    local optarg=0
+    local tok
+    while [ "$i" -lt "$_fp_n" ]; do
+      tok=${w[$i]}
+      [ "$wrapped" = 1 ] && _FLEET_CANDS+=("${w[*]:$i}")
+      if [[ $tok =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+        case "$tok" in ALLOW_DESTRUCTIVE=*) _FLEET_INLINE_BYPASS=1 ;; esac
+        optarg=0
+      elif [[ $wrapped = 0 && " if then do else elif while until ! { " == *" $tok "* ]]; then
+        optarg=0
+      elif [[ "$_FLEET_WRAPPERS" == *" ${tok##*/} "* ]]; then
+        wrapped=1; optarg=0
+      elif [[ $wrapped = 1 && $tok == -* ]]; then
+        optarg=1
+      elif [[ $wrapped = 1 && ( $optarg = 1 || $tok =~ ^[0-9.]+[smhd]?$ ) ]]; then
+        optarg=0
+      else
+        break
+      fi
+      i=$((i + 1))
+    done
+    if [ "$wrapped" = 0 ] && [ "$i" -lt "$_fp_n" ]; then
+      _FLEET_CANDS+=("${w[*]:$i}")
+    fi
+  }
+  fleet_candidates() {  # fleet_candidates <stage>: fills _FLEET_CANDS
+    _FLEET_CANDS=()
+    local s="$1" seg
+    case "$s" in
+      *kipi-update*|*rsync*|*ALLOW_DESTRUCTIVE=*) ;;
+      *) return 0 ;;
+    esac
+    s="${s//\$(/(}"
+    s="${s//\`/(}"
+    s="${s//)/(}"
+    local -a segs
+    IFS='(' read -ra segs <<< "$s"
+    for seg in "${segs[@]}"; do
+      fleet_peel "$seg"
+    done
+  }
+  # A candidate that is itself a preview never denies (round 1 denied
+  # `OUT=$(bash ./kipi-update.sh --dry-run)`, the deny message's own advice).
+  # It exempts ONLY itself: it never sets the command-wide _fleet_preview, which
+  # let `if OUT=$(<preview>); then <apply>; fi` log an apply as a preview
+  # (PR #1110 review r2, major). A preview needs no flag to pass: nothing denies it.
+  fleet_cands_match() {  # true when a NON-preview candidate matches FLEET_DENY
+    local c p
+    for c in ${_FLEET_CANDS[@]+"${_FLEET_CANDS[@]}"}; do
+      fleet_stage_is_preview "$c" && continue
+      for p in "${FLEET_DENY[@]}"; do
+        if [[ ";$c" =~ $p ]]; then
+          _FLEET_HIT="$p"; return 0
+        fi
+      done
+    done
+    return 1
+  }
+
   _fleet_preview=0
   while IFS= read -r _stage; do
     [ -n "$_stage" ] || continue
+    _FLEET_INLINE_BYPASS=0
+    fleet_candidates "$_stage"
+    # ASK-6956: the founder bypass is read from the hook's OWN environment, so an
+    # inline `ALLOW_DESTRUCTIVE=1 <script>` passed this hook with nothing to deny
+    # and then satisfied the script's own check. Only the founder's shell sets it.
+    if [ "$_FLEET_INLINE_BYPASS" = 1 ]; then
+      emit_deny "ALLOW_DESTRUCTIVE set inline in the command. The founder bypass is set in his shell before Claude starts, never by an agent in a command line (ASK-6956)"
+    fi
     # ";" is prepended so each pattern's own `[;&|][[:space:]]*` alternative
     # absorbs the stage's leading whitespace. Without it a stage starting with a
     # space matches neither `^` nor a boundary and the deny silently vanishes.
+    # Candidates first, each judged as its own preview or not. Judging them
+    # under the RAW stage's preview test let `sudo -n rsync --delete` pass: sudo's
+    # -n read as rsync's dry-run flag (PR #1110 review r2 fix).
+    if fleet_cands_match; then
+      emit_deny "fleet-wide delete behind a prefix (assignment, sudo, env, timeout or a command substitution): this rsyncs the skeleton into EVERY registered instance with a delete flag (2026-08-07: voicekit deleted from 19 instances). Preview it first with --dry-run IN ITS OWN TOOL CALL (ASK-6956). Pattern: $_FLEET_HIT"
+    fi
     if fleet_stage_is_preview "$_stage"; then
       for pat in "${FLEET_DENY[@]}"; do
         if echo ";$_stage" | grep -Eq "$pat"; then _fleet_preview=1; break; fi
@@ -1186,6 +1396,160 @@ if [ "${TOOL_NAME:0:5}" = "mcp__" ]; then
       case "$TOOL_NAME" in
         mcp__plugin_vercel_vercel__*)
           emit_deny "MCP tool $TOOL_NAME is a Vercel mutating op"
+          ;;
+      esac
+
+      # ASK-6960: THE NAME IS BENIGN, THE PAYLOAD IS NOT. Every rule above reads
+      # the tool NAME, so `execute_sql` carrying DROP TABLE passed: no name rule
+      # can see SQL. Keyed on the operation, like the rest of this block, so the
+      # local and the claude.ai Supabase servers are both covered. Quoted string
+      # literals are dropped first so a SELECT of the word 'drop' still reads.
+      # Each `;` statement is judged alone: a WHERE in a later SELECT does not
+      # make an earlier bare DELETE safe.
+      case "$MCP_OP_LOWER" in
+        execute_sql|apply_migration|run_sql)
+          _sql="$(printf '%s' "$TOOL_INPUT" | jq -r '.query // .sql // empty' 2>/dev/null)"
+          # ONE PASS, NOT A CHAIN OF STRIPS (ASK-6986, sp-da2ae808). The sed chain
+          # stripped literals, then block comments, then line comments, and every
+          # order was a bypass once: a `/*` inside a `--` comment hid the DROP
+          # after it, and a WHERE inside a CTE scoped the UPDATE after it
+          # (PR #1111 r1-r3, three rounds, one new edge per fix). A lexer reads
+          # each character once, so a comment and a literal cannot hide each other.
+          # IT LEXES AS POSTGRES, the engine behind these tools. Round 1 lexed four
+          # dialects and denied on any; the MySQL and backslash readings then hid
+          # a WHERE Postgres executes (`#-` is an operator, `--x` is a comment,
+          # `'c:\'` is closed), so scoped writes were denied as unscoped
+          # (PR #1121 r1, major). "Any dialect's WHERE scopes it" would let
+          # `/*! WHERE */`, a Postgres comment, scope a real unscoped DELETE. So:
+          # E-strings escape, plain strings do not, block comments nest, and a
+          # dollar body is lexed again as SQL because DO and function bodies run.
+          # The backslash reading runs only when the batch sets
+          # standard_conforming_strings itself. A WHERE scopes a DELETE or UPDATE
+          # only at the same paren depth, before its group or statement ends.
+          # Pending writes sit on a depth stack, so each `)` is O(1): a rescan per
+          # `)` made 144 KB of nesting outrun the 5s timeout, and a killed hook is
+          # an allow (r1, minor). A byte budget turns pathological dollar nesting
+          # into LEXFAIL. Any lexer failure denies.
+          _sqlv="$(printf '%s' "$_sql" | python3 -I -c '
+import re, sys
+s = sys.stdin.read()
+HEAD = r"--[^\n]*|/\*|[Ee]\x27(?:[^\x27\\]|\\.)*\x27?|"
+TAIL = (r"|\x22[^\x22]*\x22?|(?P<w>[A-Za-z_][A-Za-z0-9_\x24]*)|(?P<p>[();])"
+        r"|\x24(?P<tag>(?:[A-Za-z_]\w*)?)\x24|.")
+STD = re.compile(HEAD + r"\x27[^\x27]*\x27?" + TAIL, re.S)
+BSL = re.compile(HEAD + r"\x27(?:[^\x27\\]|\\.)*\x27?" + TAIL, re.S)
+
+
+def skip_comment(i):
+    lvl, j, n = 1, i + 2, len(t)
+    a = b = -2
+    while lvl and j < n:
+        if a < j and a != -1:
+            a = t.find("/*", j)
+        if b < j:
+            b = t.find("*/", j)
+        if b == -1:
+            return n
+        if a != -1 and a < b:
+            lvl += 1
+            j = a + 2
+        else:
+            lvl -= 1
+            j = b + 2
+    return j
+
+
+def lex(pat):
+    toks, bodies, depth, i, n = [], [], 0, 0, len(t)
+    while i < n:
+        m = pat.match(t, i)
+        g = m.group(0)
+        if g == "/*":
+            i = skip_comment(i)
+            continue
+        if m.group("tag") is not None:
+            j = t.find(g, m.end())
+            bodies.append(t[m.end():n if j < 0 else j])
+            i = n if j < 0 else j + len(g)
+            continue
+        i = m.end()
+        if m.group("w"):
+            toks.append((m.group("w").lower(), depth))
+        elif m.group("p") == "(":
+            toks.append(("(", depth))
+            depth += 1
+        elif m.group("p") == ")":
+            depth -= 1
+            toks.append((")", depth))
+        elif m.group("p") == ";":
+            toks.append((";", depth))
+    return toks, bodies
+
+
+def check(toks):
+    out, upd, dml, conflict = set(), [], [], False
+    words = [w for w, _ in toks] + ["", ""]
+    for k, (w, d) in enumerate(toks):
+        prv = words[k - 1] if k else ""
+        if w == ";":
+            if dml:
+                out.add("NOWHERE")
+            upd, dml, conflict = [], [], False
+        elif w == ")":
+            while dml and dml[-1] > d:
+                dml.pop()
+                out.add("NOWHERE")
+            while upd and upd[-1] > d:
+                upd.pop()
+        elif w in ("drop", "truncate"):
+            out.add("DROP")
+        elif w == "conflict":
+            conflict = True
+        elif w == "delete" and words[k + 1] == "from":
+            if not dml or dml[-1] != d:
+                dml.append(d)
+        elif w == "update":
+            fk = prv == "on" and (words[k + 1] != "set" or words[k + 2] in ("null", "default"))
+            if not fk and not (prv == "do" and conflict) and (not upd or upd[-1] != d):
+                upd.append(d)
+        elif w == "set" and upd and upd[-1] == d:
+            upd.pop()
+            if not dml or dml[-1] != d:
+                dml.append(d)
+        elif w == "where" and dml and dml[-1] == d:
+            dml.pop()
+    if dml:
+        out.add("NOWHERE")
+    return out
+
+
+found, budget = set(), 8 * len(s) + 4096
+pats = [STD, BSL] if "standard_conforming_strings" in s.lower() else [STD]
+work, seen = [s], set()
+while work:
+    t = work.pop()
+    if t in seen:
+        continue
+    seen.add(t)
+    budget -= len(t) * len(pats)
+    if budget < 0:
+        found.add("LEXFAIL")
+        break
+    for pat in pats:
+        toks, bodies = lex(pat)
+        found |= check(toks)
+        work.extend(bodies)
+print(" ".join(sorted(found)))
+' 2>/dev/null)" || _sqlv="LEXFAIL"
+          case "$_sqlv" in
+            *LEXFAIL*) emit_deny "MCP tool $TOOL_NAME sends SQL this guard could not lex, so it refuses rather than guess (ASK-6986)" ;;
+          esac
+          case "$_sqlv" in
+            *DROP*) emit_deny "MCP tool $TOOL_NAME sends a DROP or TRUNCATE statement" ;;
+          esac
+          case "$_sqlv" in
+            *NOWHERE*) emit_deny "MCP tool $TOOL_NAME sends a DELETE or UPDATE with no WHERE clause, which touches every row" ;;
+          esac
           ;;
       esac
       ;;

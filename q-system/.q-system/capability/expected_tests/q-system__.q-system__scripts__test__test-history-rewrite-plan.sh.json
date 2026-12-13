@@ -1,0 +1,4 @@
+{
+ "path": "q-system/.q-system/scripts/test/test-history-rewrite-plan.sh",
+ "runner": "bash"
+}

@@ -1546,6 +1546,89 @@ def _spillover_in_diff(repo_root, desc: str, files) -> list:
     return hit
 
 
+SPILLOVER_TOOL_PROMOTE = "spillover-promote.py"
+SPILLOVER_TOOL_RUNNER = "prd_runner.py"
+SPILLOVER_CODE_TOKEN = re.compile(r"_spillover|spillover_|spill_sub|['\"]spillover['\"]", re.I)
+SELF_CHAIN_REFUSAL = (
+    "refused: self-chain (ASK-6966, RULE-2026-12-13-SPILLCAP). Source {source} is "
+    "itself a change to the spillover tool ({evidence}), and this finding targets "
+    "the same tool. Fix it in the same PR, or void it with a reason. A fix to the "
+    "spillover tool never files a spillover against the spillover tool.\n")
+
+
+def _targets_spillover_tool(text: str) -> bool:
+    """The text names spillover-promote.py, or prd_runner.py together with the word
+    spillover. prd_runner.py alone is not enough: it also owns PRDs, issues and gates,
+    and a finding there is not the spillover tool."""
+    text = text or ""
+    if SPILLOVER_TOOL_PROMOTE in text:
+        return True
+    return SPILLOVER_TOOL_RUNNER in text and re.search(r"\bspillover\b", text, re.I) is not None
+
+
+def _source_changes_spillover_tool(cfg: Config, source: str) -> str:
+    """'' or the evidence that ticket `source`'s own change is to the spillover tool.
+
+    Two signals, because the chain that made this (ASK-6998 -> ASK-7005 -> ASK-7009,
+    2026-12-13) crossed repos: ASK-7005's fix landed in chief, so this repo's git saw
+    nothing, while its ledger row said exactly what ASK-7005 was about.
+      1. ledger: a row filed as Linear issue `source` whose description targets the tool;
+      2. git: a commit naming `source` (HEAD or origin/main) whose patch touches
+         spillover-promote.py, or touches a prd_runner.py line that says spillover.
+    Only ticket-shaped sources (ABC-123) are checked; a prd id or codex-* source has
+    no change of its own to look at."""
+    src = (source or "").strip()
+    if not re.fullmatch(r"[A-Za-z]+-\d+", src):
+        return ""
+    for row in _read_spillover(cfg).values():
+        link = row.get("linear")
+        if (isinstance(link, dict) and str(link.get("identifier", "")).upper() == src.upper()
+                and _targets_spillover_tool(row.get("description", ""))):
+            return f"its own ledger row {row.get('id')} is about the spillover tool"
+    try:
+        refs = [r for r in ("HEAD", "origin/main")
+                if _git(cfg.repo_root, "rev-parse", "--verify", "-q", r + "^{commit}").returncode == 0]
+        if not refs:
+            return ""
+        patch = _git(cfg.repo_root, "log", *refs, "-E", f"--grep={re.escape(src)}([^0-9]|$)",
+                     "-i", "-p", "--format=", "--",
+                     f":(glob)**/{SPILLOVER_TOOL_RUNNER}",
+                     f":(glob)**/{SPILLOVER_TOOL_PROMOTE}").stdout
+    except CommitRefError:
+        return ""
+    # THE ENCLOSING FUNCTION decides, not the changed line's words (PR #1134 round 1,
+    # minor 2): a gates-only edit whose line merely says "spillover" is not the tool.
+    # The function is the hunk header's context, updated by any top-level `def` the
+    # hunk walks past (a small file's hunk starts above its first def, empty header).
+    current, enclosing = "", ""
+    for line in patch.splitlines():
+        if line.startswith("diff --git "):
+            current, enclosing = line.rsplit("/", 1)[-1], ""
+            if current == SPILLOVER_TOOL_PROMOTE:
+                return f"a commit naming {src} changes {SPILLOVER_TOOL_PROMOTE}"
+            continue
+        if current != SPILLOVER_TOOL_RUNNER or line.startswith(("+++", "---")):
+            continue
+        if line.startswith("@@"):
+            enclosing = line.split("@@", 2)[-1]
+            continue
+        body = line[1:]
+        if line[:1] in " +-" and body.startswith("def "):
+            enclosing = body
+        # ...OR the changed line itself uses a spillover IDENTIFIER (PR #1134 round 2,
+        # major): _is_blocking_severity, _in_closed_tier and main()'s subparser are tool
+        # code with no "spillover" in their name. An identifier, never the bare word,
+        # so a gates line that only mentions spillover in prose still does not count.
+        # KNOWN GAP, chosen: a token-free line inside such a function (severity_source)
+        # is missed. Counting every function whose body has a token swept in main,
+        # cmd_gates and gate_register (35 of 76), which re-opens the gates false refusal.
+        # The ledger signal above is the backstop for a ticket filed about the tool.
+        if line[:1] in "+-" and (re.search(r"spillover", enclosing, re.I)
+                                 or SPILLOVER_CODE_TOKEN.search(body)):
+            return f"a commit naming {src} changes spillover code in {SPILLOVER_TOOL_RUNNER}"
+    return ""
+
+
 def _spillover_plan_refusal(cfg: Config, desc: str) -> str:
     """'' to allow; else the refusal text (ASK-6861).
 
@@ -2531,6 +2614,68 @@ def _spillover_promoted_audit(cfg: Config, args) -> int:
     return 0
 
 
+def _spillover_move(cfg: Config, args) -> int:
+    """Re-home a row into the ledger of the repo that holds its fix (ASK-6996).
+
+    WHY A MOVE AND NOT CROSS-REPO PROOF. A runtime receipt binds to a file in the
+    ledger's own repo, so a kipi-system row fixed in chief could not close
+    without naming a dummy kipi-system file. Accepting "a file in some other
+    repo" would let any directory on disk count as proof. A move leaves the gate
+    alone: the row lands with its status unchanged in the fix repo and closes
+    there through that repo's normal resolve. ASK-148 did this by hand 4 times.
+
+    Write order: target first, then the source void. A crash between the two
+    leaves the row open in BOTH ledgers (a false red, recoverable); the other
+    order could leave it nowhere.
+    """
+    sid = args.id
+    try:
+        target = load_config(Path(args.to_repo).expanduser(), strict=True)
+    except ConfigError as exc:
+        sys.stderr.write(f"cannot move {sid}: {args.to_repo} is not a prd-os repo ({exc})\n")
+        return 2
+    src_path, dst_path = _spillover_path(cfg).resolve(), _spillover_path(target).resolve()
+    if src_path == dst_path:
+        sys.stderr.write(f"cannot move {sid}: {args.to_repo} shares this repo's ledger\n")
+        return 2
+    # Locks in path order, so two opposite moves cannot deadlock each other.
+    pair = sorted([(str(src_path), cfg), (str(dst_path), target)], key=lambda t: t[0])
+    with contextlib.ExitStack() as stack:
+        for _, c in pair:
+            stack.enter_context(_spillover_lock(c))
+        rec = _read_spillover(cfg).get(sid)
+        if not rec:
+            sys.stderr.write(f"cannot move {sid}: unknown spillover id\n")
+            return 2
+        if rec.get("status") not in ("open", "promoted"):
+            sys.stderr.write(
+                f"cannot move {sid}: status is {rec.get('status')!r}, not open or promoted\n")
+            return 2
+        if sid in _read_spillover(target):
+            sys.stderr.write(
+                f"cannot move {sid}: {target.repo_root} already holds a row with this id\n")
+            return 2
+        src_root = str(_ledger_root(cfg.repo_root))
+        dst_root = str(_ledger_root(target.repo_root))
+        now = _now_iso()
+        moved = dict(rec)
+        moved.update(moved_from={"repo": src_root, "id": sid, "reason": args.reason},
+                     moved_at=now)
+        _spillover_append(target, moved)
+        # The copy keeps the row's `linear` capture ticket: one ticket follows
+        # the work. spillover-linear-check skips a `moved_to` row, so the void
+        # below never cancels it (PR #1132 review round 1). The void names the
+        # repo by its directory name; the absolute path lives in moved_to only.
+        closed = dict(rec)
+        closed.update(status="resolved", resolved_at=now,
+                      void_reason=f"MOVED to {Path(dst_root).name} as {sid}: {args.reason}",
+                      moved_to={"repo": dst_root, "id": sid})
+        _spillover_append(cfg, closed)
+    print(f"moved {sid}: {src_root} -> {dst_root} (status {rec.get('status')}). "
+          f"Resolve it there: prd_runner.py --repo-root {dst_root} spillover resolve {sid} ...")
+    return 0
+
+
 def cmd_spillover(cfg: Config, args) -> int:
     """add | list | check | resolve | ack | triage — the out-of-scope finding ledger."""
     import hashlib as _hashlib
@@ -2579,6 +2724,13 @@ def cmd_spillover(cfg: Config, args) -> int:
                 "A finding on the PR's own files is fixed in the PR, never "
                 "queued as spillover or a follow-up PR.\n")
             return 2
+        # SELF-CHAIN STOP (ASK-6966). Checked only when the finding targets the tool,
+        # so every other capture pays nothing and is never refused here.
+        if _targets_spillover_tool(" ".join([args.desc or ""] + list(getattr(args, "file", None) or []))):
+            evidence = _source_changes_spillover_tool(cfg, args.source)
+            if evidence:
+                sys.stderr.write(SELF_CHAIN_REFUSAL.format(source=args.source, evidence=evidence))
+                return 2
         sid = args.id or f"sp-{_hashlib.sha256((args.source + args.desc).encode()).hexdigest()[:8]}"
         dor = _spillover_read_dor(args)
         blocking = args.severity in SPILLOVER_BLOCKING_SEVERITIES
@@ -2883,6 +3035,8 @@ def cmd_spillover(cfg: Config, args) -> int:
         return 0
     if sub == "promoted-audit":
         return _spillover_promoted_audit(cfg, args)
+    if sub == "move":
+        return _spillover_move(cfg, args)
     if sub == "resolve":
         # Same chokepoint as reclassify. This read-modify-append was
         # ALREADY unlocked before PR #112; reclassify only added a third
@@ -2895,6 +3049,18 @@ def cmd_spillover(cfg: Config, args) -> int:
             rec = ledger.get(args.id)
             if not rec:
                 sys.stderr.write(f"unknown spillover id: {args.id}\n")
+                return 2
+            # A closed row stays closed (ASK-6997). The ledger is last-record-wins,
+            # so a second resolve REPLACED the first: on 2026-12-12 a repeat void of
+            # chief sp-8ae09561 exited 0 and laid an asserted exit over a verified
+            # one. `promoted` is not closed; it still needs its real exit here.
+            if rec.get("status") == "resolved":
+                sys.stderr.write(
+                    f"cannot resolve {args.id}: already resolved at "
+                    f"{rec.get('resolved_at', '?')}; a second exit would replace "
+                    f"the first. To reopen it as a new occurrence, run "
+                    f"`prd_runner.py spillover add --id {args.id} --source <src> "
+                    f"--severity <medium|high|major|blocker> --desc <text>` first.\n")
                 return 2
             # EXACTLY ONE exit, not "at least one" (sp-8c0b2d87 added the third).
             # `--resolution-ref X --void "not real"` would otherwise take the ref
@@ -3700,6 +3866,14 @@ def main(argv: list[str] | None = None) -> int:
              "whose issue actually closed (sp-0d76a138)")
     sp_audit.add_argument("--dry-run", dest="dry_run", action="store_true",
                           help="report only; write nothing")
+    sp_move = spill_sub.add_parser(
+        "move", help="re-home a row into the ledger of the repo that holds its fix; "
+                     "it closes there through that repo's own resolve (ASK-6996)")
+    sp_move.add_argument("id")
+    sp_move.add_argument("--to-repo", dest="to_repo", required=True,
+                         help="root of the prd-os repo whose ledger takes the row")
+    sp_move.add_argument("--reason", required=True,
+                         help="why the fix lives there (e.g. 'chief PR #512')")
     sp_res = spill_sub.add_parser("resolve")
     sp_res.add_argument("id")
     sp_res.add_argument("--resolution-ref", dest="resolution_ref",

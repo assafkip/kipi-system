@@ -100,6 +100,34 @@ ISO_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\
 SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 MAX_VALUE_LEN = 120
 
+# ASK-6961: gate fragments are tracked too, so the PR carries a worktree's gate and
+# main sees it only at merge (writing main's registry at close turned the nightly
+# RED before merge, PR #1125 review). A gate row holds a SHELL COMMAND, so the
+# slug-only rule cannot apply to it. The command is held instead to: no absolute
+# or home path and no address, which is how a checkout path or a person leaks.
+# Client names in it are client-name-guard.py's job (it scans staged lines).
+GATE_PREFIX = ".prd-os/gates.d/"
+GATE_NAME_RE = re.compile(
+    r"^\.prd-os/gates\.d/\d{8}T\d{12}Z-gate-(?P<sha>[0-9a-f]{16})\.jsonl$")
+# prd_runner.gate_register's row. Restated, not imported, for the same reason as
+# FINDING_CLASSES: this runs at commit time without the plugin on sys.path.
+GATE_REQUIRED_KEYS = {"gate_id", "prd_id", "issue_id", "command", "registered_at"}
+# `protects` is the owning issue spec's title (prd_runner._gate_protects, ASK-1969),
+# written on every close that has a spec. The specs themselves are committed under
+# .prd-os/issues, so the title adds no new surface. It gets the shape rules only
+# (string, one line, bounded): the path and @ rules refused 15 of 516 real titles
+# (`/design-chain`, `@cos`), each a close whose gate could not commit, to guard text
+# the spec already published. Round 1 of PR #1131: this key was missing and every
+# real gate was refused.
+GATE_ALLOWED_KEYS = GATE_REQUIRED_KEYS | {"lifecycle", "protects"}
+GATE_TEXT_KEYS = ("command", "protects")
+GATE_LEAK_KEYS = ("command",)
+GATE_LIFECYCLES = {"regression", "historical-receipt", "retired"}
+GATE_MAX_COMMAND_LEN = 4000  # chief has real 750-char pytest node lists; a bound, not a leak rule
+# A token that starts at / or ~ is an absolute or home path. Repo-relative paths
+# (plugins/x.py) are how a gate names the code it runs, and they are fine.
+ABS_PATH_RE = re.compile(r"(^|[\s='\"(:])[/~]")
+
 
 def staged_ledger_lines() -> list[str] | None:
     """The staged content of the ledger, or None when it is not in this commit."""
@@ -150,8 +178,8 @@ def check_value(where: str, key: str, value) -> list[str]:
     return problems
 
 
-def staged_fragments() -> list[tuple[str, str]]:
-    """(status letter, path) for every staged change under the fragment directory."""
+def staged_fragments(prefix: str = FRAGMENT_PREFIX) -> list[tuple[str, str]]:
+    """(status letter, path) for every staged change under one fragment directory."""
     out = subprocess.run(
         ["git", "diff", "--cached", "--name-status", "--diff-filter=ACMRT"],
         capture_output=True, text=True, check=False,
@@ -159,19 +187,66 @@ def staged_fragments() -> list[tuple[str, str]]:
     rows = []
     for line in out.splitlines():
         parts = line.split("\t")
-        if len(parts) >= 2 and parts[-1].startswith(FRAGMENT_PREFIX):
+        if len(parts) >= 2 and parts[-1].startswith(prefix):
             rows.append((parts[0][:1], parts[-1]))
     return rows
 
 
+def check_gate_record(record, source: str) -> list[str]:
+    where = f"{source} line 1"
+    if not isinstance(record, dict):
+        return [f"{where}: expected a JSON object, got {type(record).__name__}"]
+    problems: list[str] = []
+    unknown = set(record) - GATE_ALLOWED_KEYS
+    if unknown:
+        problems.append(f"{where}: unknown gate key(s) {sorted(unknown)}; the gate row is a "
+                        "closed allowlist because it is committed to a PUBLIC repo")
+    missing = GATE_REQUIRED_KEYS - set(record)
+    if missing:
+        problems.append(f"{where}: missing gate key(s) {sorted(missing)}")
+    for key in ("gate_id", "prd_id", "issue_id", "registered_at"):
+        if key in record:
+            value = record[key]
+            # 4 of 112 live gate rows carry prd_id `plan:<slug>`: still a slug.
+            if (key == "prd_id" and isinstance(value, str)
+                    and value.startswith("plan:")):
+                value = value[len("plan:"):]
+            problems.extend(check_value(where, key, value))
+    if "lifecycle" in record and record["lifecycle"] not in GATE_LIFECYCLES:
+        problems.append(f"{where}: `lifecycle`={record['lifecycle']!r} is not one of "
+                        f"{sorted(GATE_LIFECYCLES)}")
+    for key in GATE_TEXT_KEYS:
+        if key not in record:
+            continue
+        text = record[key]
+        if not isinstance(text, str) or not text.strip():
+            problems.append(f"{where}: `{key}` must be a non-empty string")
+            continue
+        if len(text) > GATE_MAX_COMMAND_LEN:
+            problems.append(f"{where}: `{key}` is {len(text)} chars "
+                            f"(max {GATE_MAX_COMMAND_LEN})")
+        if "\n" in text or "\r" in text:
+            problems.append(f"{where}: `{key}` spans lines")
+        if key not in GATE_LEAK_KEYS:
+            continue
+        if ABS_PATH_RE.search(text):
+            problems.append(f"{where}: `{key}` names an absolute or home path; a "
+                            "committed gate carries repo-relative paths only")
+        if "@" in text:
+            problems.append(f"{where}: `{key}` holds an @ (an address or a handle)")
+    return problems
+
+
 def check_fragment(status: str, path: str) -> list[str]:
+    is_gate = path.startswith(GATE_PREFIX)
+    kind = "gate" if is_gate else "receipt"
     if status != "A":
-        return [f"{path}: a receipt fragment is written once and never edited, renamed or "
-                f"copied (git status {status}); write a new receipt instead"]
-    m = FRAGMENT_NAME_RE.match(path)
+        return [f"{path}: a {kind} fragment is written once and never edited, renamed or "
+                f"copied (git status {status}); write a new {kind} instead"]
+    m = (GATE_NAME_RE if is_gate else FRAGMENT_NAME_RE).match(path)
     if not m:
         return [f"{path}: not a name ledger_fragments writes "
-                "(.prd-os/receipts.d/<YYYYmmddTHHMMSSffffffZ>-receipt-<16 hex>.jsonl)"]
+                f"(.prd-os/{kind}s.d/<YYYYmmddTHHMMSSffffffZ>-{kind}-<16 hex>.jsonl)"]
     blob = subprocess.run(["git", "show", f":{path}"], capture_output=True, check=False)
     if blob.returncode != 0:
         return [f"{path}: staged but unreadable"]
@@ -185,6 +260,8 @@ def check_fragment(status: str, path: str) -> list[str]:
         record = json.loads(lines[0])
     except json.JSONDecodeError as exc:
         return [f"{path}: not valid JSON ({exc})"]
+    if is_gate:
+        return check_gate_record(record, source=path)
     return check_record(1, record, source=path)
 
 
@@ -217,7 +294,7 @@ def check_record(number: int, record, source: str = LEDGER) -> list[str]:
 
 def main() -> int:
     lines = staged_ledger_lines()
-    fragments = staged_fragments()
+    fragments = staged_fragments() + staged_fragments(GATE_PREFIX)
     if lines is None and not fragments:
         return 0  # ledger not part of this commit
     problems: list[str] = []
@@ -239,7 +316,7 @@ def main() -> int:
 
     if problems:
         sys.stderr.write(
-            "BLOCK: .prd-os/receipts.jsonl and its .prd-os/receipts.d/ fragments are "
+            "BLOCK: .prd-os/receipts.jsonl and the receipts.d/ and gates.d/ fragments are "
             "the .jsonl paths allowed past blocked-paths, and they are committed to a "
             "PUBLIC repo. This commit failed their content check:\n\n"
         )

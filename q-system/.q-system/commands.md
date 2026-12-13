@@ -14,10 +14,10 @@
 | `/q-plan` | Enter Plan mode. Review relationships, objections, and proof gaps. Propose prioritized next actions. | PLAN |
 | `/q-draft [type] [audience]` | Generate an ad-hoc output to `output/drafts/`. For one-off emails, DMs, talking points. Ephemeral. | CREATE |
 | `/q-ingest-feedback [file]` | Process a feedback file from `q-system/output/`. Extract objections, resonance phrases, competitive intel, market intelligence, and contact context into canonical files. Also evaluates for market intelligence (problem language, category signals, objection previews, competitive intel, buyer process, narrative validation) and routes to `canonical/market-intelligence.md`. | CALIBRATE |
-| `/q-checkpoint` | Save current canonical state. Verify all files are consistent. Log to `my-project/progress.md`. Update `memory/morning-state.md` checkpoint timestamp. | — |
+| `/q-checkpoint` | Save current canonical state. Verify all files are consistent. Log to `my-project/progress.md`. | — |
 | `/q-end` | End session. Auto-runs `/q-checkpoint` first, then summarizes all changes. | — |
 | `/q-sync-notion` | Sync local files ↔ Notion CRM. Push new contacts/interactions/pipeline changes to Notion. Pull follow-up date changes and status updates from Notion back to local files. | CALIBRATE |
-| `/q-morning` | Morning briefing. Runs calendar + email + Notion checks in parallel, surfaces unlogged interactions, checks decision rule compliance, flags stale positioning. See workflow below. | — |
+| `/q-morning` | The one-message day brief (`morning-brief.py`): today's calendar, mail needing an answer, and the registered optional sections. See below. | — |
 | `/q-engage` | LinkedIn engagement mode. Proactive: generate daily hitlist from Notion targets. Reactive: user shares post screenshot → comment suggestions + auto-log to Notion. See workflow below. | CREATE |
 | `/q-content-intel` | Content intelligence. Scrape own content across all platforms (Chrome for LinkedIn, canonical Reddit tooling (reddit-build-radar) for Reddit, RSS for Medium/Substack, Apify for X only). Analyze what works vs. doesn't. Update `canonical/content-intelligence.md`. Cross-reference themes against `canonical/market-intelligence.md` to check if our content topics align with what the market is discussing. Score drafts before publishing. | CALIBRATE |
 | `/q-investor-update` | Draft a milestone-triggered investor update email for the full VC list. Pulls pipeline, recent wins, metrics. Batch send-ready. | CREATE |
@@ -34,8 +34,8 @@
 
 ## Usage Notes
 
-- **`/q-morning` is the only command you need to start a day.** It auto-checkpoints the previous session, catches missed debriefs, and loads canonical state. No need to run `/q-begin` or `/q-end` separately.
-- **Debriefs happen automatically.** Paste a conversation transcript and Claude auto-runs `/q-debrief`. No command needed. If you forget, `/q-morning` catches missed debriefs the next day.
+- **`/q-morning` starts the day with one brief message.** It does not checkpoint the previous session or catch missed debriefs; those steps belonged to the retired pipeline (RULE-2026-08-30-A).
+- **Debriefs happen automatically.** Paste a conversation transcript and Claude auto-runs `/q-debrief`. No command needed.
 - `/q-begin`, `/q-end`, and `/q-checkpoint` still work if you want to use them manually, but they're no longer required.
 - **`/q-draft` vs `/q-create`:** Use `/q-create` for structured deliverables (talk tracks, workflow packs). Use `/q-draft` for one-off outputs (specific email, DM, talking points for a meeting).
 - **`/q-ingest-feedback [file]`** expects a file in `q-system/output/`. Place the file there first.
@@ -80,7 +80,7 @@ After every canonical file edit during calibrate or debrief:
 2. For each target: Use Chrome browser to navigate to each target's LinkedIn profile and read their recent posts (last 7 days). Process sequentially (one browser tab).
 3. Cross-reference with Notion LinkedIn Tracker (last comment date - enforce 1 comment/person/week rule)
 4. Filter to contacts who posted in last 48h AND haven't been engaged in 7+ days
-5. For each post: evaluate for **market intelligence** first (same lenses as Step 2.5 in lead sourcing - problem language, category signal, objection preview, competitive intel, buyer process, narrative check). If the post has canonical value, log to `canonical/market-intelligence.md` before generating engagement copy. This applies to ALL posts read, not just ones we comment on.
+5. For each post: evaluate for **market intelligence** first (six lenses: problem language, category signal, objection preview, competitive intel, buyer process, narrative check). If the post has canonical value, log to `canonical/market-intelligence.md` before generating engagement copy. This applies to ALL posts read, not just ones we comment on.
 6. Generate 1 copy-paste ready comment per target (2-3 sentences, pool-appropriate style)
 7. Output COPY-PASTE READY hitlist:
    ```
@@ -131,7 +131,7 @@ When founder shares a LinkedIn post screenshot at any time (no command needed):
 1. **Identify** — Extract person name, role, company from screenshot
 2. **Categorize** — Determine pool: VC | Design Partner | CISO | Angel | Advisor | Connector | Practitioner
 3. **Check Notion** — Search Contacts DB. If exists, pull history. If new, flag for creation.
-4. **Market intelligence check** — Before generating a comment, evaluate the POST CONTENT for canonical value using the same 6 lenses from Step 2.5 (problem language, category signal, objection preview, competitive intel, buyer process, narrative check). If the post has canonical value, log to `canonical/market-intelligence.md`. This happens regardless of whether we comment.
+4. **Market intelligence check** — Before generating a comment, evaluate the POST CONTENT for canonical value using the same 6 lenses (problem language, category signal, objection preview, competitive intel, buyer process, narrative check). If the post has canonical value, log to `canonical/market-intelligence.md`. This happens regardless of whether we comment.
 5. **Generate 1 best comment** — The system picks the best style (Insight / Connector / Question) based on pool, context, and post content. No options to choose from, no decision paralysis. If the founder wants alternatives, they can ask. Grounded in:
    - The post's actual content
    - {{YOUR_PRODUCT}}'s canonical positioning
@@ -186,13 +186,9 @@ X post (save to same file):
 
 **After drafting:** Add to Daily Posts page in Notion as a to-do item. Tag as "Process Improvement" in the draft file.
 
-### Relationship Progression Engine (AUTOMATED)
+### Relationship Progression Engine (no scheduled runner)
 
-The system fully manages prospect relationships. The founder only does two things:
-1. Copy-paste the engagement actions from the morning hitlist
-2. Report back what happened (e.g., "commented on Chris Long's post", "Paul accepted my request", "Aaron replied")
-
-**Everything else is automated:** logging, status updates, next-step generation, follow-up scheduling, escalation.
+The ladder below is the stage model. The morning pipeline that ran it on a schedule (the daily hitlist, auto-advance, timeout checks, value-drop generation) is retired by `canonical/decisions.md` RULE-2026-08-30-A, and no job replaced it. A stage moves only when the founder reports what happened (e.g., "commented on Chris Long's post", "Paul accepted my request", "Aaron replied") and a session applies the Notion updates below.
 
 **Relationship ladder (each stage auto-advances to the next):**
 
@@ -237,75 +233,22 @@ STAGE 5: DEMO/CALL (DP Status: Demo Done)
 **Founder reporting protocol (what to say after doing things):**
 
 The founder can report in natural language. The system parses and auto-updates everything.
-Most actions are AUTO-DETECTED by Step 3.8 - the founder only needs to report posting comments and sending messages.
+Nothing auto-detects these. The morning pipeline's calendar and LinkedIn scans that did are retired (RULE-2026-08-30-A), so every row below is reported.
 
 | What founder says | System does | Auto-detected? |
 |---|---|---|
-| ~~"commented on [name]'s post"~~ | ~~Log LinkedIn Tracker (Comment), update Last Contact~~ | **YES - auto-detected in Step 3.8 Part D** |
-| ~~"sent connection request to [name]"~~ | ~~Log LinkedIn Tracker (Connection Request)~~ | **YES - auto-detected in Step 3.8 Part D** |
-| ~~"sent DM to [name]"~~ | ~~Log LinkedIn Tracker (Outreach DM)~~ | **YES - auto-detected in Step 3.8 Part D** |
-| ~~"scheduled call with [name]"~~ | ~~Update Status to Active, create Meeting Prep~~ | **YES - auto-detected in Step 1 calendar check (see B4)** |
-| ~~"[name] accepted"~~ | ~~Update LinkedIn Tracker, generate Stage 3 DM~~ | **YES - auto-detected in Step 3.8 Part B** |
-| ~~"[name] replied"~~ | ~~Update LinkedIn Tracker, generate reply~~ | **YES - auto-detected in Step 3.8 Part A** |
+| "commented on [name]'s post" | Log LinkedIn Tracker (Comment), update Last Contact | NO - must report |
+| "sent connection request to [name]" | Log LinkedIn Tracker (Connection Request) | NO - must report |
+| "sent DM to [name]" | Log LinkedIn Tracker (Outreach DM) | NO - must report |
+| "scheduled call with [name]" | Update Status to Active, create Meeting Prep | NO - must report |
+| "[name] accepted" | Update LinkedIn Tracker, generate Stage 3 DM | NO - must report |
+| "[name] replied" | Update LinkedIn Tracker, generate reply | NO - must report |
 | "[name] went cold" or "skip [name]" | Move to Cooling/Cold/Passed, remove from hitlist | NO - must report |
 
 **What the founder NEVER needs to do:**
-- Report that they commented on someone's post (auto-detected in Step 3.8 Part D)
-- Report that they sent a DM (auto-detected in Step 3.8 Part D)
-- Report that they sent a connection request (auto-detected in Step 3.8 Part D)
-- Report that they scheduled a call (auto-detected via calendar in Step 1)
-- Check if connection requests were accepted (auto-detected in Step 3.8 Part B)
-- Check if DMs got replies (auto-detected in Step 3.8 Part A)
-- Remember to follow up on stale DMs (auto-generated value-drops)
-- Track relationship stages (auto-advanced by the engine)
-- Remember timeout rules (auto-enforced)
-- Decide what to say next (auto-generated, copy-paste ready)
 - Run /q-wrap then /q-handoff separately (auto-chained)
-- Remember which lead sourcing queries to run (auto-rotated)
 
-**Morning routine integration (Step 5.9b additions):**
-
-During the daily engagement hitlist generation, the system also:
-1. **Checks LinkedIn Tracker for pending follow-ups** (Follow-up Date = today or overdue)
-2. **Checks for connection request timeouts** (Sent 7+ days ago, no response - generate reminder or move to next)
-3. **Checks for DM timeouts** (Sent 7+ days ago, no reply - generate value-drop DM)
-4. **Checks for stage readiness** (2+ comments logged - ready for connection request)
-5. **Generates the NEXT action for each active prospect** based on their current stage
-
-**Daily hitlist now includes RELATIONSHIP ACTIONS section:**
-```
-💬 DAILY ENGAGEMENT HITLIST
-
-RELATIONSHIP ACTIONS (auto-generated from progression engine):
-
-  🔄 READY TO CONNECT (commented 2+ times, no connection request yet):
-  1. [Name] - you commented on 3 posts over 2 weeks. Time to connect.
-     🔗 [LinkedIn profile URL]
-     💬 Copy-paste connection request:
-     "[personalized request]"
-     ⏱️ 2 min | Quick Win
-
-  📩 FOLLOW-UP DMs DUE (connection accepted, DM not yet sent):
-  1. [Name] - accepted your request 2 days ago. Send first DM.
-     💬 Copy-paste DM:
-     "[value-first DM, genuine question about their work]"
-     ⏱️ 3 min | Quick Win
-
-  🔁 VALUE-DROP DMs (first DM sent 7+ days ago, no reply):
-  1. [Name] - no reply to first DM (sent Mar 2). Send value drop.
-     💬 Copy-paste DM:
-     "Saw [relevant signal]. Given your work on [their thing], thought worth flagging: [UTM link]"
-     ⏱️ 3 min | Quick Win
-
-  💬 REPLIES TO CONTINUE (they responded to your DM):
-  1. [Name] said: "[their reply summary]"
-     💬 Suggested reply:
-     "[continue conversation, aim toward call]"
-     ⏱️ 5 min | Quick Win
-
-  NEW COMMENTS (warming up new prospects):
-  [regular comment hitlist as before]
-```
+The daily RELATIONSHIP ACTIONS hitlist (follow-ups due, connection and DM timeouts, stage readiness) was generated by the morning pipeline's engagement step, retired by RULE-2026-08-30-A. Nothing generates it now.
 
 **Notion updates (all automatic, founder does nothing):**
 
@@ -325,13 +268,10 @@ When founder reports an action, the system immediately:
 
 ### Morning briefing (`/q-morning`):
 
-> **The morning routine is now fully handled by the agent pipeline.**
-> Read `.q-system/agent-pipeline/agents/step-orchestrator.md` for the phase plan.
-> Read `.q-system/preflight.md` before every run.
-> Individual agent prompts are in `.q-system/agent-pipeline/agents/`.
-> Bus files land in `.q-system/agent-pipeline/bus/{date}/`.
+> **`/q-morning` is the one-message day brief:** `python3 q-system/.q-system/scripts/morning-brief.py`.
+> Its sections are `SECTIONS` and `OPTIONAL_SECTIONS` in that file. A section it could not read says COULD NOT READ, never "nothing".
 
-(Legacy step-by-step instructions removed. The agent pipeline is the source of truth.)
+The 9-phase agent pipeline it replaced (the orchestrator, its agent prompts and bus files) is RETIRED by `canonical/decisions.md` RULE-2026-08-30-A. Do not run it. Root `CLAUDE.md` describes the brief's sections and its retired launchd jobs.
 
 
 ### Content intelligence (`/q-content-intel`):
@@ -422,7 +362,7 @@ Run `/q-content-intel score` with a draft post. Scores it 1-5 on hook strength, 
 
 > Milestone-triggered investor update email. Drafts a concise, high-signal update for the full VC list. Not a newsletter - a founder update that makes VCs feel like insiders.
 
-**When to run:** When `/q-morning` Step 9.5 flags an update is due, or on demand after a milestone.
+**When to run:** On demand after a milestone. (The morning pipeline flag that once prompted it is retired, RULE-2026-08-30-A.)
 
 **Workflow:**
 
@@ -712,18 +652,14 @@ Workflow for each type:
    - Compare against last checkpoint entry in `my-project/progress.md` to identify what changed
 
 2. **Verify consistency:**
-   - Run decision compliance check (same as `/q-morning` Step 6): grep all active RULEs from `canonical/decisions.md` across canonical files
+   - Run decision compliance check: grep all active RULEs from `canonical/decisions.md` across canonical files
    - Flag any violations (but do NOT block the checkpoint)
 
 3. **Log to `my-project/progress.md`:**
    - Add a new entry with today's date, mode summary, and all canonical changes made this session
    - List files changed, key insights, and next steps
 
-4. **Update `memory/morning-state.md`:**
-   - Set `Last checkpoint: YYYY-MM-DD HH:MM` in a new "Checkpoint Tracking" section
-   - This timestamp is what `/q-morning` Step 7.5 uses to detect drift
-
-5. **Output:**
+4. **Output:**
    ```
    CHECKPOINT SAVED
    Files changed this session: [list]
@@ -734,7 +670,7 @@ Workflow for each type:
 
 ### `/q-end` — End session (auto-checkpoints first):
 
-1. **Run `/q-checkpoint`** (Steps 1-4 above). This ensures state is always saved even if the founder forgets.
+1. **Run `/q-checkpoint`** (Steps 1-3 above). This ensures state is always saved even if the founder forgets.
 
 2. **Session summary:**
    - List all canonical files modified during this session
@@ -789,7 +725,7 @@ If today is the 1st:
 2. Log count of deleted files
 
 **After wrap (all automatic, founder does nothing):**
-- Auto-checkpoint (update morning-state.md)
+- Auto-checkpoint
 - Promote working memory to weekly if still relevant (`memory/working/` -> `memory/weekly/`)
 - Clean up stale working memory (>48h old files)
 - **Auto-run `/q-handoff`** to generate session handoff note. The founder NEVER needs to run /q-handoff separately after /q-wrap. It's always chained automatically.
@@ -820,7 +756,7 @@ Use the `/q-handoff` skill for the full spec.
 
 **Saves to:** `memory/last-handoff.md` (overwritten each time)
 
-**Next session reads this in Step 0c** to pick up where the last session left off.
+**The next session reads this through the SessionStart hook `q-system/hooks/session-start.py`** to pick up where the last session left off.
 
 ---
 
@@ -892,61 +828,9 @@ Use the `/q-handoff` skill for the full spec.
 
 ---
 
-### Prediction tracking (outreach):
+### Prediction tracking and outreach A/B testing: RETIRED
 
-> Log predictions about outreach outcomes. Track accuracy over time. Calibrate intuition.
-
-**How it works:**
-
-When generating outreach in Step 5.9 or `/q-engage`, the system logs a prediction for each Tier A/B prospect:
-
-```jsonl
-{"date":"2026-03-12","prospect":"Jane Doe","channel":"linkedin_dm","prediction":"will_reply","confidence":0.7,"style":"value_drop","outcome":null,"outcome_date":null}
-```
-
-**Predictions file:** `memory/working/predictions.jsonl`
-
-**Prediction options:** `will_reply`, `will_accept`, `will_ignore`, `will_engage_later`
-**Confidence:** 0.0-1.0
-
-**Outcome tracking:**
-- During `/q-morning` Step 3.8 (DM check) and Step 5.8 (scoring), auto-match outcomes to predictions
-- Update the `outcome` and `outcome_date` fields when we know what happened
-
-**Monthly calibration (1st of month):**
-- Read all predictions from last 30 days
-- Calculate accuracy: predictions with confidence >0.7 that came true / total high-confidence predictions
-- If accuracy <50%: "Your high-confidence predictions are wrong more than half the time. Consider what signals you're overweighting."
-- If accuracy >80%: "Your intuition is well-calibrated. Trust it."
-- Promote calibration summary to `memory/monthly/prediction-calibration-YYYY-MM.md`
-
----
-
-### Outreach A/B testing:
-
-> Tag outreach messages with style codes. Track reply rates per style. Learn what works.
-
-**Style codes (tag every outreach message):**
-
-| Code | Style | Example |
-|------|-------|---------|
-| `V1` | Value drop (signal share) | "Saw this advisory affecting your stack..." |
-| `Q1` | Genuine question | "How does your team handle X?" |
-| `P1` | Peer observation | "I built something similar at Meta, curious about your approach" |
-| `C1` | Content reference | "Your post about X resonated because..." |
-| `W1` | Warm intro follow-up | "Hey, [connector] suggested I reach out because..." |
-
-**Tracking:**
-- Every outreach message in Phase 3 (Step 5.9) gets tagged with a style code
-- Style code stored in Notion LinkedIn Tracker entry notes field
-- During prediction outcome matching, also log the style code
-
-**Monthly analysis (1st of month, after prediction calibration):**
-- Group outcomes by style code
-- Calculate reply rate per style
-- Output: "V1 (value drops): 35% reply rate. Q1 (questions): 20%. P1 (peer): 45%."
-- Recommendation: shift toward highest-performing styles
-- Save to `memory/monthly/outreach-ab-YYYY-MM.md`
+Both ran inside the morning pipeline: predictions and style codes were written at outreach generation and matched to outcomes during the DM check and scoring steps. That pipeline is retired by `canonical/decisions.md` RULE-2026-08-30-A, and `memory/working/predictions.jsonl` never held a row (0 bytes, measured 2026-12-12). No outreach prediction or style code is written or matched now. The predict-first debrief step below is the file's only remaining writer (`debrief_prediction` rows).
 
 ---
 
@@ -991,14 +875,8 @@ memory/
 ```
 
 **Lifecycle:**
-- `working/` files created during sessions. Cleaned during `/q-morning` Step 0a (>48h old) or promoted to `weekly/` during `/q-wrap`.
-- `weekly/` files reviewed during Monday `/q-morning`. Promoted to `monthly/` or canonical files if insightful. Archived if consumed.
-- `monthly/` files reviewed on 1st of month. Promoted to canonical if proven. Deleted if invalidated.
-
-**Integration with morning routine:**
-- Step 0a: Clean stale `working/` files, read `last-handoff.md`
-- Monday Step 3.7: Review `weekly/` files, promote or archive
-- 1st of month: Review `monthly/` files, promote or archive
+- `working/` files created during sessions. Cleaned (>48h old) or promoted to `weekly/` during `/q-wrap`.
+- The weekly review of `weekly/` and the 1st-of-month review of `monthly/` ran inside the morning pipeline, retired by RULE-2026-08-30-A. No job reviews or promotes these layers now.
 
 ---
 
@@ -1024,16 +902,9 @@ memory/
 - `objected_to`, `resonated_with` - conversation insights
 - `exploits`, `targets` - threat intelligence linkage
 
-**When to write:**
-- During `/q-debrief`: extract entities and relationships
-- During Step 5.9: when discovering new prospects
-- During Step 1.5: when mapping warm intro paths
-- During `/q-calibrate`: when updating positioning
+**Who writes it:** the Stop hook `q-system/.q-system/scripts/kb-graph-guard.py` keeps it fresh, and `/q-debrief` and `/q-calibrate` add triples.
 
-**When to query:**
-- Meeting prep (Step 2): "Who else at [company] have we talked to?"
-- Warm intro matching (Step 1.5): "Who knows [prospect]?"
-- Content creation (Step 4): "Which contacts care about [topic]?"
+**When to query:** meeting prep ("Who else at [company] have we talked to?"), warm intro matching ("Who knows [prospect]?"), and content work ("Which contacts care about [topic]?"). `knowledge-inject.py` is the read side.
 
 **Query via grep:** `grep '"s":"14 Peaks"' memory/graph.jsonl` to find all triples about 14 Peaks.
 
@@ -1043,7 +914,7 @@ memory/
 
 > Before outputting any claim, verify it against canonical files.
 
-**Rule (added to Step 0 of /q-morning and enforced globally):**
+**Rule (applies to every output, not a morning step):**
 
 Before ANY output that makes a factual claim about {{YOUR_PRODUCT}}, the system MUST:
 
@@ -1058,98 +929,19 @@ Before ANY output that makes a factual claim about {{YOUR_PRODUCT}}, the system 
    - BLOCK the output if it contradicts a canonical file (e.g., claiming a feature exists when current-state.md says it doesn't)
 
 3. **Applies to:**
-   - Outreach messages (Step 5.9 Phase 3)
+   - Outreach messages
    - Talk tracks generated by `/q-create`
-   - Meeting prep briefs (Step 2)
+   - Meeting prep briefs
    - Investor update drafts (`/q-investor-update`)
-   - Content drafts (Step 4, `/q-market-create`)
+   - Content drafts (`/q-market-create`)
 
 **This is a safety net, not a bottleneck.** Most claims will pass instantly because they come from canonical files. The gate catches hallucinated claims or outdated information.
 
 ---
 
-### Fail-fast mode (ENFORCED):
+### Fail-fast mode: RETIRED
 
-> If anything fails during `/q-morning`, STOP immediately. Do not continue with partial data. Do not silently skip steps.
-
-**Rule: Step 0f is the VERY FIRST thing that runs. Before checkpoint, before debrief detection, before loading canonical files. Nothing else happens until every connection passes.**
-
-**Step 0f - Connection check sequence (run ALL in parallel where possible):**
-
-| # | Server | Exact Test | Pass Criteria | Required for |
-|---|--------|-----------|--------------|-------------|
-| 1 | Google Calendar | `mcp__claude_ai_Google_Calendar__gcal_list_events` with today's date | Returns events array (even if empty) | Step 1 calendar, meeting prep |
-| 2 | Gmail | `mcp__claude_ai_Gmail__gmail_search_messages` with `q: "after:YYYY/M/D"` (yesterday) | Returns messages array | Step 1 email pull, reply detection |
-| 3 | Notion (API) | `mcp__claude_ai_Notion__notion-fetch` on Actions DB `0718ee69-d9d0-473d-8182-732d21c60491` with `page_size: 1` | Returns results array | Steps 1-10 (CRM, pipeline, tracker, actions) |
-| 4 | Chrome | `mcp__claude-in-chrome__tabs_context_mcp` | Returns tab list | Steps 2, 3, 3.8, 5, 5.5 (LinkedIn, DMs, GA) |
-| 5 | Apify (MCP, X only) | Any `mcp__apify__*` tool call | Returns response | Steps 2.5, 5.9 (X/Twitter scraping only) |
-| 5b | Apify (REST fallback) | `curl -s "https://api.apify.com/v2/acts?token=$APIFY_TOKEN&limit=1"` via Bash | Returns JSON with `data` array | Fallback if MCP Apify unavailable (X only) |
-| 5c | Reddit (canonical tooling) | No preflight ping — Reddit is a script/ingestion path (reddit-build-radar arctic-shift/pullpush), NOT an MCP | n/a (not a preflight MCP check) | Steps 3.7, 5.9 (Reddit content intel + lead sourcing) |
-| 5d | RSS feeds (Medium/Substack) | `WebFetch(url="https://medium.com/feed/tag/cybersecurity", prompt="How many articles?")` | Returns a count or description | Steps 3.7, 5.9 (Medium content intel + lead sourcing) |
-| 6 | VC Pipeline API | `curl -s http://localhost:5050/api/pipeline` via Bash | Returns JSON pipeline data | Steps 1, 1.5 (warm intro matching) |
-| 7 | NotebookLM | `mcp__notebooklm__list_notebooks` | Returns notebook list | Research grounding (Step 2) |
-
-**Output format (ALWAYS shown, even when all pass):**
-
-```
-CONNECTION CHECK (Step 0f)
-
-[PASS] Google Calendar - events loaded
-[PASS] Gmail - messages loaded
-[PASS] Notion API - Actions DB accessible
-[PASS] Chrome - browser connected
-[PASS] Apify MCP - X/Twitter tools loaded
-[PASS] Reddit - canonical tooling reachable (reddit-build-radar, not an MCP)
-[PASS] RSS feeds - Medium/Substack reachable
-[PASS] VC Pipeline API - pipeline data loaded
-[PASS] NotebookLM - notebooks accessible
-
-All 8 connections OK. Proceeding to Step 0a.
-```
-
-**If ANY fails:**
-
-```
-MORNING ROUTINE HALTED - CONNECTION CHECK FAILED
-
-[PASS] Google Calendar - events loaded
-[PASS] Gmail - messages loaded
-[FAIL] Notion API - Error: "Could not find property..."
-[SKIP] Chrome - not tested (halted)
-[SKIP] Apify (X only) - not tested (halted)
-[SKIP] Reddit - canonical tooling not tested (halted)
-[SKIP] RSS feeds - not tested (halted)
-[SKIP] VC Pipeline API - not tested (halted)
-[SKIP] NotebookLM - not tested (halted)
-
-Failed: Notion API
-Error: [exact error message]
-Steps blocked: 1 (actions pull), 3.5 (DP pipeline), 5.8 (temperature scoring), 5.9 (lead gen Phase 4), 9 (action push), 10 (daily checklists)
-
-Fix the issue and re-run /q-morning. Do NOT proceed with partial data.
-```
-
-**Degraded mode (optional, founder must explicitly approve):**
-
-If a non-critical server fails (NotebookLM, VC Pipeline API), Claude MAY ask:
-"[Server] is down. This blocks [steps]. The rest of the routine can run without it. Proceed without [server], or fix and re-run?"
-
-If the founder says proceed, note the skipped steps in the briefing output. Critical servers (Calendar, Gmail, Notion, Chrome) have NO degraded mode - they halt the routine. Apify failure only blocks X/Twitter scraping (Steps 2.5, 5.9 X portion) and has Chrome fallback. Reddit canonical-tooling failure (reddit-build-radar arctic-shift/pullpush — a script/ingestion path, not an MCP) only blocks Reddit in Steps 3.7 and 5.9 (no Chrome fallback - skip Reddit). RSS failure only blocks Medium/Substack in Steps 3.7 and 5.9 and has Chrome fallback.
-
-**This also applies to failures MID-ROUTINE.** If any step fails during execution (API error, timeout, unexpected response, tool call rejected), STOP at that point and report:
-```
-MORNING ROUTINE HALTED AT STEP [X]
-
-What failed: [description of what was attempted]
-Error: [exact error message]
-Steps completed: [list of steps that finished successfully]
-Steps not run: [list of remaining steps]
-Data collected so far: [summary of what was gathered before failure]
-
-Fix the issue and re-run /q-morning.
-```
-
-**No partial briefings.** No silent skipping. No substituting missing data. Either the full routine completes or it stops and reports. The founder should never act on incomplete data.
+The pre-run connection check and its HALTED protocol belonged to the retired pipeline. `canonical/decisions.md` RULE-2026-08-30-A names this exact probe table as a cause of death: two probed tools were renamed and Chrome was CRITICAL with no fallback, so a headless run could never pass. `morning-brief.py` replaces it per section: a source it cannot read prints COULD NOT READ, never "nothing", and the other sections still render.
 
 ---
 
@@ -1164,10 +956,7 @@ Fix the issue and re-run /q-morning.
 - `[CLAUDE-RECOMMENDED -> REJECTED]` - Claude suggested, founder rejected
 - `[SYSTEM-INFERRED]` - Claude made this autonomously based on existing rules
 
-**Monthly audit (1st of month, during morning routine):**
-- Count decisions by origin tag
-- If >60% are rubber-stamped (`APPROVED` with no modification), surface: "Most suggestions are being approved without changes. Either well-calibrated or not being reviewed closely."
-- Log audit to `memory/monthly/decision-audit-YYYY-MM.md`
+**Monthly audit:** the SessionStart hook `q-system/.q-system/scripts/sycophancy-monthly-check.py` runs `sycophancy-harness.py --standalone` on the first session of each month. It counts `[CLAUDE-RECOMMENDED -> APPROVED|MODIFIED|REJECTED]` tags in `canonical/decisions.md` and surfaces a high rubber-stamp ratio in the session.
 
 All existing rules in decisions.md are retroactively tagged `[USER-DIRECTED]` since they came from founder directives.
 

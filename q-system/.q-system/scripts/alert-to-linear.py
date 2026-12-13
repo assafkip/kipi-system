@@ -47,6 +47,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import time
 
@@ -1743,6 +1744,63 @@ def _create_own_ticket(message: str, fp: str, ln, now: float) -> tuple[int, str]
     return EXIT_OK, line
 
 
+def _is_test_file(word: str) -> bool:
+    base = word.rsplit("/", 1)[-1]
+    return (base in ("pytest", "py.test")
+            or any(base.startswith(p) and base.endswith(x)
+                   for p in ("test-", "test_") for x in (".sh", ".py", ".bash")))
+
+
+def _is_test_cmd(cmd: str) -> bool:
+    """slack-notify.sh `_kipi_test_cmd`, ported: the program, or the first
+    non-option word after an interpreter, is a test file; `-m pytest|unittest`
+    counts; a `-c` payload is free text and never does."""
+    w = cmd.split()
+    if not w:
+        return False
+    prog = w[0].rsplit("/", 1)[-1]
+    interp = (prog in ("bash", "sh", "zsh", "dash", "-bash", "-zsh", "-sh")
+              or prog.startswith(("python", "Python")))
+    if not interp:
+        return _is_test_file(w[0])
+    i = 1
+    while i < len(w):
+        tok = w[i]
+        if tok.startswith("-") and not tok.startswith("--") and "c" in tok[1:]:
+            return False
+        if tok == "-m":
+            return i + 1 < len(w) and w[i + 1] in ("pytest", "unittest")
+        if tok.startswith("-"):
+            i += 1
+            continue
+        return _is_test_file(tok)
+    return False
+
+
+def _ancestor_runs_a_test():
+    """(pid, command) of the first ancestor running a test, else None.
+    Fails OPEN when ps is missing, as slack-notify does: a swallowed real alert
+    is worse than the leak this closes."""
+    pid, depth = os.getppid(), 0
+    while pid > 1 and depth < 40:
+        try:
+            out = subprocess.run(["ps", "-o", "ppid=", "-o", "command=", "-p", str(pid)],
+                                 capture_output=True, text=True, timeout=5).stdout.strip()
+        except Exception:
+            return None
+        if not out:
+            return None
+        ppid, _, cmd = out.partition(" ")
+        if _is_test_cmd(cmd.strip()):
+            return pid, cmd.strip()
+        try:
+            pid = int(ppid)
+        except ValueError:
+            return None
+        depth += 1
+    return None
+
+
 def main(argv: list[str]) -> int:
     message = (argv[1] if len(argv) > 1 else "").strip()
     if not message:
@@ -1787,6 +1845,20 @@ def main(argv: list[str]) -> int:
         print(f"alert-to-linear: REFUSED under pytest. NOT filed: {message}",
               file=sys.stderr)
         return EXIT_REFUSED_FIXTURE
+    # ASK-6957 (sp-fc4ab068): a BASH suite that calls this file directly has no
+    # PYTEST_CURRENT_TEST, and without KIPI_LINEAR_API_URL it filed for real.
+    # slack-notify.sh closed that for its callers with an ancestor walk (ASK-743);
+    # this is the same walk, so a direct call is held to the same bar. A suite
+    # isolated by its own means (a loopback API URL, KIPI_NOTIFY_TEST_ISOLATED=1)
+    # is let through, exactly as slack-notify lets it through.
+    if (not os.environ.get("KIPI_LINEAR_API_URL")
+            and os.environ.get("KIPI_NOTIFY_TEST_ISOLATED") != "1"):
+        hit = _ancestor_runs_a_test()
+        if hit:
+            print(f"alert-to-linear: REFUSED -- fixture run (ancestor pid {hit[0]} "
+                  f"runs a test: {hit[1][:160]}). NOT filed: {message}",
+                  file=sys.stderr)
+            return EXIT_REFUSED_FIXTURE
 
     try:
         code, lines = file_and_drain(message)

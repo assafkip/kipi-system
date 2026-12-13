@@ -51,16 +51,22 @@ def _git(repo: Path, *args: str) -> None:
 
 
 def _sized_repo(tmp_path, change: dict, *, classifier=True, base_ref=True,
-                allowed=("scripts/tool.py", "tests/test_tool.py"), check=FAST_CHECK) -> Path:
-    """A loaded issue whose branch carries `change` as one commit on top of origin/main."""
+                allowed=("scripts/*.py", "tests/test_tool.py"), check=FAST_CHECK) -> Path:
+    """A loaded issue whose branch carries `change` as one commit on top of origin/main.
+
+    The classifier is fixture tooling, so it lands before approve; after approve it would be
+    the issue's own out-of-scope change at verify (ASK-2130). `scripts/*.py` because the sized
+    changes add scripts/mid.py and scripts/big.py."""
+    def _tooling(repo):
+        if classifier:
+            target = repo / "q-system/.q-system/scripts/change-size.py"
+            target.parent.mkdir(parents=True)
+            target.symlink_to(CLASSIFIER)
     repo = _fx._repo(tmp_path, {"scripts/tool.py": TOOL, "tests/test_tool.py": REAL_TEST,
-                                ".gitignore": ".claude/state/\n"}, list(allowed), check)
-    if classifier:
-        target = repo / "q-system/.q-system/scripts/change-size.py"
-        target.parent.mkdir(parents=True)
-        target.symlink_to(CLASSIFIER)
+                                ".gitignore": ".claude/state/\n"}, list(allowed), check,
+                     setup=_tooling)
     _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "base")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "base")
     if base_ref:
         _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
     _commit(repo, change)
@@ -125,7 +131,7 @@ def test_an_l_diff_keeps_ten_repeats_and_a_minimum_of_five(tmp_path):
 def test_the_repeat_minimum_follows_the_class(tmp_path, change, ok):
     # Budget 1s, a 0.2s check: 3 or 4 passes fit. S needs 2 and passes; L needs 5 and is
     # refused. One fixture shape, so only the class differs between the two runs.
-    repo = _sized_repo(tmp_path, change, allowed=("README.md",),
+    repo = _sized_repo(tmp_path, change, allowed=("README.md", "scripts/*.py"),
                        check="python3 -c \"import time; time.sleep(0.2)\"")
     r = _issue(repo, "verify", env_extra={"KIPI_VERIFY_BUDGET_S": "1"})
     assert (r.returncode == 0) is ok, r.stdout + r.stderr
@@ -168,7 +174,7 @@ def _review(repo: Path, kind: str) -> subprocess.CompletedProcess:
     claim = _issue(repo, "record-review", kind)
     if claim.returncode != 0:
         return claim
-    art = repo / f"{kind}-review.md"
+    art = repo.parent / f"{kind}-review.md"  # outside the tree: not the issue's change (ASK-2130)
     art.write_text(f"{kind} reviewer ran, found nothing\n")
     return _issue(repo, "complete-review", kind, "--verdict", "approve", "--evidence-file", str(art))
 

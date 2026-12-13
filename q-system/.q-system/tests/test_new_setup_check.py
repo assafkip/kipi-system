@@ -20,6 +20,9 @@ NS = {"selector": ("q-system/.q-system/verify.sh",
 def _env(**kw) -> dict:
     """os.environ minus CI markers: the gate skips CI by design (PR #1098 review)."""
     e = {k: v for k, v in os.environ.items() if k not in ("CI", "GITHUB_ACTIONS")}
+    # The gate may run `claude plugin update` (ASK-7010). A test must never reach the
+    # live CLI, which writes the real ~/.claude: a missing binary unless a test stubs one.
+    e["KIPI_CLAUDE_BIN"] = "/nonexistent/claude"
     e.update(kw)
     return e
 
@@ -277,3 +280,149 @@ def test_the_gate_names_a_check_that_could_not_run(tmp_path):
     r = subprocess.run(["bash", str(gate), "verify", str(skel)], capture_output=True, text=True, env=env)
     assert r.returncode == 2 and "could not run" in r.stderr, r.stderr
     assert "not on the new setup" not in r.stderr and "bypass" not in r.stderr, r.stderr
+
+
+# ASK-7010: a merged patch bump refused every agent and reviewer fleet-wide until a
+# manual `claude plugin update` (PR #1130, 2026-12-13). The gate now refreshes a
+# patch-only lag once, under a lock, and re-checks with the same strict comparison.
+STUB = """#!/usr/bin/env python3
+import json, os, sys
+log = os.environ["STUB_LOG"]
+open(log, "a").write(" ".join(sys.argv[1:]) + " cwd=" + os.getcwd() + "\\n")
+if os.environ.get("STUB_FAIL"):
+    sys.exit(1)
+if sys.argv[1:3] == ["plugin", "update"]:
+    name = sys.argv[3].split("@")[0]
+    p = os.environ["STUB_INSTALLED"]
+    d = json.load(open(p))
+    for r in d["plugins"][sys.argv[3]]:
+        r["version"] = os.environ["STUB_TO_" + name.replace("-", "_").upper()]
+    json.dump(d, open(p, "w"))
+"""
+
+
+def _lagging(tmp_path, prd: str, dsse: str):
+    """New setup, then the skeleton is bumped past the loaded copies."""
+    home, skel, inst = _fleet(tmp_path, new=True)
+    _w(skel / "plugins/prd-os/.claude-plugin/plugin.json", json.dumps({"version": prd}))
+    _w(skel / "plugins/kipi-dsse/.claude-plugin/plugin.json", json.dumps({"version": dsse}))
+    stub = tmp_path / "claude"
+    _w(stub, STUB)
+    stub.chmod(0o755)
+    _with_surfaces(inst)
+    env = dict(KIPI_CLAUDE_BIN=str(stub), STUB_LOG=str(tmp_path / "calls.log"),
+               STUB_INSTALLED=str(home / ".claude/plugins/installed_plugins.json"),
+               STUB_TO_PRD_OS=prd, STUB_TO_KIPI_DSSE=dsse)
+    return home, skel, inst, env
+
+
+def _gate(home, skel, inst, env):
+    e = _env(KIPI_NEW_SETUP_HOME=str(home), KIPI_SKELETON=str(skel),
+             KIPI_CAPABILITY_TOKEN=str(home / "no-token-tool"), **env)
+    return subprocess.run(["bash", str(inst / "q-system/.q-system/scripts/new-setup-gate.sh"),
+                           "agent", str(inst)], capture_output=True, text=True, env=e, timeout=120)
+
+
+def test_a_patch_bump_is_refreshed_once_and_not_refused(tmp_path):
+    home, skel, inst, env = _lagging(tmp_path, "0.33.4", "0.18.6")
+    r = _gate(home, skel, inst, env)
+    assert r.returncode == 0, r.stderr
+    calls = (tmp_path / "calls.log").read_text()
+    assert "plugin marketplace update kipi" in calls
+    assert "plugin update prd-os@kipi --scope user" in calls
+    assert "plugin update kipi-dsse@kipi --scope user" in calls
+    # Once: a second spawn finds nothing lagging and runs no CLI at all.
+    assert _gate(home, skel, inst, env).returncode == 0
+    assert (tmp_path / "calls.log").read_text() == calls
+
+
+def test_a_minor_gap_still_refuses_and_is_not_refreshed(tmp_path):
+    # Negative control, the gate's purpose: a different minor is an old setup that
+    # needs the instance sync too, so the gate refuses it and never runs the CLI.
+    home, skel, inst, env = _lagging(tmp_path, "0.34.0", "0.18.1")
+    r = _gate(home, skel, inst, env)
+    assert r.returncode == 2, r.stderr
+    assert "prd-os loaded 0.33.2 < skeleton 0.34.0" in r.stderr
+    assert not (tmp_path / "calls.log").exists()
+
+
+def test_a_failed_refresh_still_refuses(tmp_path):
+    home, skel, inst, env = _lagging(tmp_path, "0.33.4", "0.18.1")
+    r = _gate(home, skel, inst, {**env, "STUB_FAIL": "1"})
+    assert r.returncode == 2, r.stderr
+    assert "prd-os loaded 0.33.2 < skeleton 0.33.4" in r.stderr
+    assert "refresh failed" in r.stderr
+
+
+# ASK-7011: plugin-versions read the shared checkout's LOCAL origin/main ref, which
+# nothing fetched. On 2026-12-13 it printed PASS while user-scope prd-os was 0.33.4
+# and main was 0.33.6. The check now fetches origin main before it reads.
+def _skel_with_origin(tmp_path, skel):
+    g = ["-c", "user.email=t@t", "-c", "user.name=t"]
+    subprocess.run(["git", "init", "-q", "-b", "main", str(skel)], check=True)
+    subprocess.run(["git", "-C", str(skel), *g, "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(skel), *g, "commit", "-q", "-m", "s"], check=True)
+    subprocess.run(["git", "clone", "-q", "--bare", str(skel), str(tmp_path / "o.git")], check=True)
+    subprocess.run(["git", "-C", str(skel), "remote", "add", "origin", str(tmp_path / "o.git")], check=True)
+    subprocess.run(["git", "-C", str(skel), "fetch", "-q", "origin"], check=True)
+    # main moves on the remote; the shared checkout never fetches it
+    other = tmp_path / "other"
+    subprocess.run(["git", "clone", "-q", str(tmp_path / "o.git"), str(other)], check=True)
+    _w(other / "plugins/prd-os/.claude-plugin/plugin.json", json.dumps({"version": "0.33.6"}))
+    subprocess.run(["git", "-C", str(other), *g, "commit", "-qam", "bump"], check=True)
+    subprocess.run(["git", "-C", str(other), "push", "-q", "origin", "main"], check=True)
+
+
+def test_plugin_versions_reads_the_remote_main_not_a_stale_ref(tmp_path):
+    home, skel, inst = _fleet(tmp_path, new=True)
+    _skel_with_origin(tmp_path, skel)
+    r = _run(home, skel, "--repo", str(inst))
+    assert r.returncode == 1, r.stdout
+    assert "prd-os loaded 0.33.2 < skeleton 0.33.6" in r.stdout
+
+
+def test_an_unreachable_remote_falls_back_to_the_local_ref(tmp_path):
+    # Negative control: offline is not a refusal by itself; the last known main grades.
+    home, skel, inst = _fleet(tmp_path, new=True)
+    _skel_with_origin(tmp_path, skel)
+    subprocess.run(["git", "-C", str(skel), "remote", "set-url", "origin", str(tmp_path / "gone.git")],
+                   check=True)
+    r = _run(home, skel, "--repo", str(inst))
+    assert r.returncode == 0, r.stdout
+
+
+def test_the_fix_hint_names_the_scope_that_loads(tmp_path):
+    # ASK-7011: the hint said nothing about scope and builders reached for
+    # --scope project, which does not touch the user-scope copy consulting loads.
+    home, skel, inst = _fleet(tmp_path, new=False)
+    r = _run(home, skel, "--repo", str(inst))
+    assert "fix: claude plugin update prd-os@kipi --scope user" in r.stdout
+    ip = home / ".claude/plugins/installed_plugins.json"
+    d = json.loads(ip.read_text())
+    d["plugins"]["prd-os@kipi"].append({**d["plugins"]["prd-os@kipi"][0], "scope": "project",
+                                        "projectPath": str(inst)})
+    ip.write_text(json.dumps(d))
+    r = _run(home, skel, "--repo", str(inst))
+    assert f"fix: cd {inst} && claude plugin update prd-os@kipi --scope project" in r.stdout
+    assert "fix: claude plugin update prd-os@kipi --scope user" not in r.stdout
+
+
+def test_the_gate_refusal_carries_the_scoped_fix(tmp_path):
+    home, skel, inst = _fleet(tmp_path, new=False)
+    _with_surfaces(inst)
+    r = _gate(home, skel, inst, {})
+    assert r.returncode == 2
+    assert "fix: claude plugin update kipi-dsse@kipi --scope user" in r.stderr
+
+
+def test_a_missing_or_markerless_plugin_still_gets_a_fix_line(tmp_path):
+    # PR #1135 review minor 1: only a version lag printed a fix line.
+    home, skel, inst = _fleet(tmp_path, new=True)
+    _w(home / ".claude/plugins/cache/kipi/kipi-dsse/x/scripts/issue_findings.py", "")
+    ip = home / ".claude/plugins/installed_plugins.json"
+    d = json.loads(ip.read_text())
+    del d["plugins"]["prd-os@kipi"]
+    ip.write_text(json.dumps(d))
+    r = _run(home, skel, "--repo", str(inst))
+    assert "fix: claude plugin install prd-os@kipi --scope user" in r.stdout
+    assert r.stdout.count("fix: claude plugin update kipi-dsse@kipi --scope user") == 1

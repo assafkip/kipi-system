@@ -907,6 +907,24 @@ def _receipt_missing(rest: list[str], cwd: str) -> str | None:
     return None
 
 
+def _work_tree_of(path: str) -> str:
+    """The work tree for a `.git` dir, else the path itself.
+
+    A `.git` dir is not a work tree: `rev-parse --show-toplevel` fails in it, so
+    the fleet-marker check in _protected_repo read <repo>/.git/q-system and fell
+    through to the remote set. That turned the deny OFF on every instance, for
+    `--git-dir` (PR #1112 review r1, major) and for `-C <repo>/.git` (r2, minor).
+    A bare repo has no work tree, and the remote set still applies to it.
+    Cut at the `.git` component, not only a path ending in it: a cwd or -C of
+    `<repo>/.git/hooks` had the same hole (sp-81f9f3a1).
+    """
+    parts = Path(path).parts
+    if ".git" in parts:
+        cut = len(parts) - 1 - parts[::-1].index(".git")
+        return str(Path(*parts[:cut])) if cut else path
+    return path
+
+
 def _push_verdict(seg: list[str], cwd: str) -> str | None:
     """`git push` landing on a protected branch of a GitHub remote -> reason."""
     if not seg:
@@ -922,7 +940,8 @@ def _push_verdict(seg: list[str], cwd: str) -> str | None:
                 "this gate cannot see which branch it targets.\n  "
                 "Run the push as the command itself, without a wrapper.")
 
-    repo_dir = cwd
+    # The session cwd can itself be inside a .git dir (sp-81f9f3a1, PR #1112 r3).
+    repo_dir = _work_tree_of(cwd)
     args: list[str] = []
     i = 1
     saw_push = False
@@ -935,8 +954,25 @@ def _push_verdict(seg: list[str], cwd: str) -> str | None:
             resolved = _resolve_dir(seg[i + 1], cwd)
             if resolved is None:
                 return None
-            repo_dir = resolved
+            repo_dir = _work_tree_of(resolved)
             i += 2
+            continue
+        if not saw_push and (tok == "--git-dir" or tok.startswith("--git-dir=")):
+            # ASK-6952: `git --git-dir=<p> push` targets <p>'s repo, same as -C.
+            # Reading origin in the session cwd instead missed the protected
+            # remote whenever the push was run from outside the repository.
+            # git -C into a .git dir answers remote get-url and rev-parse.
+            if tok == "--git-dir":
+                if i + 1 >= len(seg):
+                    return None
+                raw, step = seg[i + 1], 2
+            else:
+                raw, step = tok.split("=", 1)[1], 1
+            resolved = _resolve_dir(raw, cwd)
+            if resolved is None:
+                return None
+            repo_dir = _work_tree_of(resolved)
+            i += step
             continue
         if not saw_push:
             if tok == "push":

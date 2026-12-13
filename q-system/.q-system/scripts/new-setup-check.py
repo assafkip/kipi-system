@@ -25,6 +25,8 @@ proves the bytes are there, not that a hook fires; the refusal tests prove that.
 Exit 0 all PASS, 1 any FAIL, 2 bad input.
   --repo PATH  check only the registry repo that contains PATH (longest match);
                a PATH in no registry repo exits 0 with "not a fleet repo".
+  --refresh    with --repo: a plugin lag of patch versions only is refreshed once
+               (marketplace update + claude plugin update), then graded (ASK-7010).
 """
 from __future__ import annotations
 
@@ -89,12 +91,37 @@ def registry_repos(skel: Path) -> list[tuple[str, Path]]:
     return out
 
 
+_FETCHED: set = set()
+FETCH_TIMEOUT_S = 15
+
+
+def _fetch_main(skel: Path) -> None:
+    """Move the skeleton's origin/main ref to the remote's, once per run (ASK-7011).
+
+    Scar 2026-12-13: the shared checkout's origin/main ref lagged at prd-os 0.33.4
+    while main was 0.33.6, so every repo loading 0.33.4 printed PASS. A local
+    ref is only as new as the last fetch, and nothing in the gate fetched. Offline
+    or a ref-lock race with a concurrent fetch leaves the last known ref: the
+    check then grades against that, which is no worse than before."""
+    import subprocess
+    if skel in _FETCHED:
+        return
+    _FETCHED.add(skel)
+    try:
+        subprocess.run(["git", "-C", str(skel), "fetch", "-q", "origin",
+                        "+refs/heads/main:refs/remotes/origin/main"],
+                       capture_output=True, text=True, timeout=FETCH_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
 def _merged_version(skel: Path, name: str) -> str:
     """The version on origin/main, not the working tree: a commit that bumps a
     plugin cannot be refused by its own pre-commit for a version no install can
     have until it merges (PR #1098 review, major 2). Falls back to the file when
     git cannot answer (a fixture skeleton with no git)."""
     import subprocess
+    _fetch_main(skel)
     rel = f"plugins/{name}/.claude-plugin/plugin.json"
     r = subprocess.run(["git", "-C", str(skel), "show", f"origin/main:{rel}"],
                        capture_output=True, text=True)
@@ -105,6 +132,129 @@ def _merged_version(skel: Path, name: str) -> str:
         return ""
 
 
+def _loaded_rows(plugins: dict, name: str, repo: Path) -> list[dict]:
+    """The installed_plugins.json rows Claude loads in REPO: its own project or
+    local row, else the user row."""
+    rows = plugins.get(f"{name}@{MARKETPLACE}") or []
+    rows = rows if isinstance(rows, list) else [rows]
+    own = [r for r in rows if r.get("scope") in ("project", "local") and r.get("projectPath") == str(repo)]
+    return own or [r for r in rows if r.get("scope") == "user"]
+
+
+def lagging_rows(home: Path, skel: Path, repo: Path) -> list[dict]:
+    """Loaded rows below the merged skeleton version, with name and want added."""
+    try:
+        inst = json.loads((home / ".claude/plugins/installed_plugins.json").read_text())
+    except (OSError, ValueError):
+        return []
+    plugins = inst.get("plugins", inst)
+    out = []
+    for name in FIX_NOW:
+        want = _merged_version(skel, name)
+        for r in _loaded_rows(plugins, name, repo):
+            if _ver(r.get("version", "")) < _ver(want):
+                out.append({**r, "name": name, "want": want})
+    return out
+
+
+# A PATCH LAG IS REFRESHED ONCE, A MINOR OR MAJOR GAP IS REFUSED (ASK-7010).
+# Scar: PR #1130 merged prd-os 0.33.4 on 2026-12-13 and every Agent spawn and
+# reviewer run in the fleet was refused until an agent ran `claude plugin update`
+# by hand. 26 of the 32 prd-os/kipi-dsse bumps since 2026-11-01 were patches. A patch is
+# compatible by semver, so the gate brings the install up itself and then re-runs
+# the SAME strict >= check: nothing old passes, the refresh only removes the
+# manual step. A different minor or major can need the instance sync too, so it
+# stays refused with the manual fix named: that is the gate's purpose.
+REFRESH_RETRY_S = 600       # a failed refresh (offline) is not retried on every spawn
+# ONE DEADLINE FOR THE WHOLE REFRESH, lock wait included (PR #1133 review, minor 1):
+# 50s per command times three commands was 150s against the Agent hook's 120s, and
+# a waiter blocked on the lock for the holder's whole run. Measured live: 3.2s.
+REFRESH_BUDGET_S = 90
+
+
+def _patch_only(lags: list[dict]) -> bool:
+    return bool(lags) and all(
+        len(_ver(l.get("version", ""))) == 3 and len(_ver(l["want"])) == 3
+        and _ver(l.get("version", ""))[:2] == _ver(l["want"])[:2] for l in lags)
+
+
+def refresh_patch_lag(home: Path, skel: Path, repo: Path) -> str:
+    """Run the marketplace update and one `claude plugin update` per lagging row,
+    once, under a lock. Returns a line for the gate's output; "" when nothing lags."""
+    import fcntl
+    import shutil
+    import subprocess
+    import time
+    lags = lagging_rows(home, skel, repo)
+    if not lags:
+        return ""
+    deadline = time.monotonic() + REFRESH_BUDGET_S
+    if not _patch_only(lags):
+        return "plugin refresh skipped: a minor or major gap needs the manual update"
+    claude = os.environ.get("KIPI_CLAUDE_BIN") or shutil.which("claude") or ""
+    if not os.access(claude, os.X_OK):
+        return "plugin refresh failed: no claude CLI on PATH"
+    state = home / ".local/state/kipi"
+    state.mkdir(parents=True, exist_ok=True)
+    # One writer for installed_plugins.json: concurrent spawns wait here, then the
+    # re-read below finds the first run's result and runs no CLI at all.
+    with open(state / "new-setup-refresh.lock", "w") as lock:
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > deadline:
+                    return "plugin refresh failed: another refresh held the lock past the budget"
+                time.sleep(0.5)
+        lags = lagging_rows(home, skel, repo)
+        if not lags:
+            return "plugin refresh: done by a concurrent run"
+        key = f"{repo}|" + ",".join(sorted(f"{l['name']}@{l['want']}" for l in lags))
+        stamp = state / "new-setup-refresh.json"
+        try:
+            seen = json.loads(stamp.read_text())
+        except (OSError, ValueError):
+            seen = {}
+        if time.time() - float(seen.get(key, 0)) < REFRESH_RETRY_S:
+            return f"plugin refresh failed under {REFRESH_RETRY_S}s ago; not retried yet"
+        seen[key] = time.time()
+        stamp.write_text(json.dumps(seen))
+        cmds = [([claude, "plugin", "marketplace", "update", MARKETPLACE], str(repo))]
+        for l in lags:
+            scope = l.get("scope") or "user"
+            cwd = l.get("projectPath") if scope in ("project", "local") else str(repo)
+            cmds.append(([claude, "plugin", "update", f"{l['name']}@{MARKETPLACE}", "--scope", scope],
+                         cwd or str(repo)))
+        for cmd, cwd in cmds:
+            try:
+                left_s = deadline - time.monotonic()
+                if left_s <= 1:
+                    return f"plugin refresh failed: out of the {REFRESH_BUDGET_S}s budget"
+                r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=left_s)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                return f"plugin refresh failed: {' '.join(cmd[1:])}: {exc.__class__.__name__}"
+            if r.returncode != 0:
+                tail = (r.stderr or r.stdout).strip().splitlines()[-1:] or [""]
+                return f"plugin refresh failed: {' '.join(cmd[1:])} exit {r.returncode} {tail[0]}"
+    left = lagging_rows(home, skel, repo)
+    if left:
+        return "plugin refresh failed: still lagging after update"
+    # The install is new; a session that is already running keeps its loaded copy
+    # until it restarts, the same as after the manual update (PR #1133 review, minor 2).
+    return ("plugin refresh: " + ", ".join(f"{l['name']} {l.get('version')} -> {l['want']}" for l in lags)
+            + " (installed; a running session loads it on restart)")
+
+
+def _fix_command(name: str, row: dict) -> str:
+    """The update that moves THE ROW THAT LOADS (ASK-7011). A bare hint sent builders
+    to --scope project, which never touches the user-scope copy consulting and
+    kipi-system load. A project or local row updates only from its own directory."""
+    scope = row.get("scope") or "user"
+    cmd = f"claude plugin update {name}@{MARKETPLACE} --scope {scope}"
+    return f"cd {row.get('projectPath')} && {cmd}" if scope in ("project", "local") else cmd
+
+
 def plugin_pieces(home: Path, skel: Path, repo: Path) -> dict[str, tuple[bool, str]]:
     """fix-now and plugin-versions: what Claude loads IN THIS REPO."""
     try:
@@ -113,25 +263,27 @@ def plugin_pieces(home: Path, skel: Path, repo: Path) -> dict[str, tuple[bool, s
         msg = f"cannot read installed_plugins.json ({exc.__class__.__name__})"
         return {"fix-now": (False, msg), "plugin-versions": (False, msg)}
     plugins = inst.get("plugins", inst)
-    fix_bad, ver_bad = [], []
+    fix_bad, ver_bad, fixes = [], [], []
     for name, (rel, marker) in FIX_NOW.items():
-        rows = plugins.get(f"{name}@{MARKETPLACE}") or []
-        rows = rows if isinstance(rows, list) else [rows]
-        own = [r for r in rows if r.get("scope") in ("project", "local") and r.get("projectPath") == str(repo)]
-        rows = own or [r for r in rows if r.get("scope") == "user"]
+        rows = _loaded_rows(plugins, name, repo)
         if not rows:
             fix_bad.append(f"{name} not installed")
             ver_bad.append(f"{name} not installed")
+            fixes.append(f"claude plugin install {name}@{MARKETPLACE} --scope user")
             continue
         want = _merged_version(skel, name)
         for r in rows:
             path = Path(r.get("installPath", ""))
             if marker not in _read(path / rel):
                 fix_bad.append(f"{name} {r.get('version')} at {path} lacks the refusal")
+                fixes.append(_fix_command(name, r))
             if _ver(r.get("version", "")) < _ver(want):
                 ver_bad.append(f"{name} loaded {r.get('version')} < skeleton {want}")
+                fixes.append(_fix_command(name, r))
     return {"fix-now": (not fix_bad, "; ".join(fix_bad) or "loaded copies refuse in-diff findings"),
-            "plugin-versions": (not ver_bad, "; ".join(ver_bad) or "loaded >= skeleton")}
+            "plugin-versions": (not ver_bad, "; ".join(ver_bad) or "loaded >= skeleton"),
+            # A row both old and markerless needs one command, not two (PR #1135 review).
+            "_fixes": list(dict.fromkeys(fixes))}
 
 
 def repo_pieces(repo: Path, home: Path) -> dict[str, tuple[bool, str]]:
@@ -151,6 +303,8 @@ def repo_pieces(repo: Path, home: Path) -> dict[str, tuple[bool, str]]:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--repo")
+    ap.add_argument("--refresh", action="store_true",
+                    help="with --repo: refresh a patch-only plugin lag once before grading (ASK-7010)")
     args = ap.parse_args(argv)
     try:
         repos = registry_repos(SKEL)
@@ -175,13 +329,20 @@ def main(argv=None) -> int:
             return 0
         repos = [max(hits, key=lambda h: len(str(h[1])))]
     failed = 0
+    if args.refresh and args.repo:
+        note = refresh_patch_lag(HOME, SKEL, repos[0][1])
+        if note:
+            print(note)
     for name, path in repos:
         pieces = {**repo_pieces(path, HOME), **plugin_pieces(HOME, SKEL, path)}
+        fixes = pieces.pop("_fixes", [])
         bad = [k for k, (ok, _) in pieces.items() if not ok]
         failed += bool(bad)
         print(f"{'FAIL' if bad else 'PASS'} {name} ({path})")
         for k, (ok, why) in pieces.items():
             print(f"  {'ok  ' if ok else 'FAIL'} {k}: {why}")
+        for f in fixes:
+            print(f"  fix: {f}")
     return 1 if failed else 0
 
 

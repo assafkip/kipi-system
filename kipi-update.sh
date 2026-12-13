@@ -2182,6 +2182,94 @@ SH
 # repair, which is the failure this whole change exists to remove. 600 s
 # clears 445 s with room. The tests set their own bound through the env var.
 LOCK_WAIT_S="${KIPI_UPDATE_LOCK_WAIT_S:-600}"
+
+
+# A LOCK OR A REBASE IS DEBRIS ONLY WHEN IT IS PROVABLY STALE (ASK-6951, ASK-6906).
+#
+# The instance loop used to delete HEAD.lock, index.lock and AUTO_MERGE.lock
+# whenever they existed, and abort any rebase or merge it found. In consulting
+# the lock is routinely LIVE: the Stop-hook auto-commit's `git commit` holds
+# index.lock for 5 to 19 minutes while its pre-commit verify runs (pid 59788,
+# 2026-12-04; the 2026-09-06 11:41 apply log shows the updater removing one).
+# Deleting a live lock lets two writers into one index. Existence proves
+# nothing; age alone proves nothing either, because a 19-minute hold is normal.
+#
+# Stale now means BOTH: no git process has its cwd inside the instance, AND the
+# lock (or rebase dir) is older than STALE_LOCK_S. Anything else is waited on
+# for LOCK_WAIT_S and then the instance is refused, which is what this script
+# already does for a dirty tree. A refused instance is retried next run; a
+# deleted live lock is a corrupted index.
+STALE_LOCK_S="${KIPI_UPDATE_STALE_LOCK_S:-1800}"
+
+# Seconds since $1 was modified. python3, not stat: BSD and GNU stat disagree
+# (-f vs -c). An unreadable path reads as 0, i.e. young, so it is never deleted.
+path_age_s() {
+  python3 -c 'import os,sys,time; print(max(0, int(time.time() - os.stat(sys.argv[1]).st_mtime)))' \
+    "$1" 2>/dev/null || echo 0
+}
+
+# 0 when a git process has its cwd inside instance $1. A commit blocked on its
+# pre-commit hook is still a `git` process sitting in the instance, and it is
+# the holder this exists to see. /proc on Linux, lsof on macOS. When neither
+# pgrep nor a cwd reader exists, it answers "live": unknown is not stale.
+git_process_in_instance() {
+  local target="$1"
+  local real
+  local pid
+  local cwd
+  real="$(cd "$target" 2>/dev/null && pwd -P)" || return 0
+  command -v pgrep >/dev/null 2>&1 || return 0
+  for pid in $(pgrep -x git 2>/dev/null); do
+    cwd=""
+    if [ -e "/proc/$pid/cwd" ]; then
+      cwd="$(readlink "/proc/$pid/cwd" 2>/dev/null || true)"
+    elif command -v lsof >/dev/null 2>&1; then
+      cwd="$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1)"
+    else
+      return 0
+    fi
+    case "$cwd" in "$real"|"$real"/*) return 0 ;; esac
+  done
+  return 1
+}
+
+# $1 = instance, $2 = a lock file or rebase dir. 0 = provably stale.
+# A dry run works on a `cp -a` copy in a fresh mktemp dir: no git process can
+# sit there, and the copied lock keeps the live writer's young mtime. Judging
+# it waited LOCK_WAIT_S, refused the preview and filed a false "stopped
+# receiving fleet updates" (PR #1117 review r1, major). Debris in the copy is
+# always removable; the real instance is never touched by a dry run.
+git_debris_is_stale() {
+  if [ "${MODEL_RUN:-0}" = "1" ] && [ -n "${DRY_MODEL_ROOT:-}" ]; then
+    case "$1" in "$DRY_MODEL_ROOT"/*) return 0 ;; esac
+  fi
+  [ "$(path_age_s "$2")" -ge "$STALE_LOCK_S" ] && ! git_process_in_instance "$1"
+}
+
+# $1 = instance, $2 = lock path. Removes the lock only when it is stale; waits
+# for a live or young one up to LOCK_WAIT_S. Returns 1 to refuse the instance.
+settle_git_lock() {
+  local target="$1"
+  local lock="$2"
+  local waited=0
+  while [ -e "$lock" ]; do
+    if git_debris_is_stale "$target" "$lock"; then
+      echo "  Removing stale lock: $(basename "$lock") ($(path_age_s "$lock")s old, no git process in the instance)"
+      rm -f -- "$lock"
+      return 0
+    fi
+    if [ "$waited" -ge "$LOCK_WAIT_S" ]; then
+      echo "  ERROR: live git lock: $(basename "$lock") is held by a git process in this instance or is younger than ${STALE_LOCK_S}s; refusing the instance instead of deleting another writer's lock" >&2
+      return 1
+    fi
+    if [ "$waited" -eq 0 ] || [ $((waited % 10)) -eq 0 ]; then
+      echo "  waiting for $(basename "$lock") (${waited}s of ${LOCK_WAIT_S}s)"
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  return 0
+}
 LOCK_RETRY_MAX=3
 
 index_lock_path() {
@@ -3168,18 +3256,35 @@ PY
     timing_mark "$name:model-built"
     cd "$path"
 
-    # Clean up stale git lock files from crashed processes
+    # Clean up git lock files a crashed process left, and only those
+    # (ASK-6951, ASK-6906): see settle_git_lock.
+    lock_refused=0
     for lockfile in "$path/.git/HEAD.lock" "$path/.git/index.lock" "$path/.git/AUTO_MERGE.lock"; do
-      if [ -f "$lockfile" ]; then
-        echo "  Removing stale lock: $(basename "$lockfile")"
-        rm -f "$lockfile"
+      if ! settle_git_lock "$path" "$lockfile"; then
+        lock_refused=1
+        break
       fi
     done
+    if [ "$lock_refused" = 1 ]; then
+      abandon_instance "  ERROR: refusing this instance: a live git lock is held (ASK-6951)" && continue
+    fi
     if ! write_run_marker "$path"; then
       abandon_instance "  ERROR: refusing to overlap another fleet update on this instance" && continue
     fi
 
-    # Abort any zombie rebase/merge/cherry-pick
+    # Abort a zombie rebase or merge, never a live one (ASK-6951). A rebase
+    # stopped on a conflict has no git process running while a session
+    # resolves it, so the age bound is what keeps that work from being reset.
+    git_state_refused=""
+    for state in "$path/.git/rebase-merge" "$path/.git/rebase-apply" "$path/.git/MERGE_HEAD"; do
+      if [ -e "$state" ] && ! git_debris_is_stale "$path" "$state"; then
+        git_state_refused="$(basename "$state")"
+        break
+      fi
+    done
+    if [ -n "$git_state_refused" ]; then
+      abandon_instance "  ERROR: refusing this instance: $git_state_refused is in progress and not provably stale (a git process is in the instance, or it is younger than ${STALE_LOCK_S}s) (ASK-6951)" && continue
+    fi
     if [ -d "$path/.git/rebase-merge" ] || [ -d "$path/.git/rebase-apply" ]; then
       echo "  Aborting zombie rebase..."
       git rebase --abort 2>/dev/null || true

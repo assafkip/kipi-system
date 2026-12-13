@@ -66,8 +66,14 @@ consequences were measured, not argued:
 
 Earlier feedback is not worth a gate that contradicts its own escape hatch.
 
+## Deal slugs (ASK-7002)
+
+The token set also holds the slug of every client-registry row with a recorded
+contact, read from the registry that private-terms.json names. See deal_slugs().
+
 Usage:
     client-name-guard.py --message <file>    # commit-msg: the one authoritative scan
+    client-name-guard.py --redact < in > out # mask terms in text bound for a private surface
 """
 
 import argparse
@@ -117,6 +123,26 @@ def bypass_reason(message):
     return None
 
 
+def _public_merge_base():
+    """[MERGE_HEAD] when this commit merges a ref already on origin/main, else [].
+
+    A MERGE OF PUBLIC MAIN PUBLISHES ONLY WHAT MAIN LACKS. Scar, 2026-12-13 (PR
+    #1114, ASK-2177): merging origin/main into a branch diffed the index against
+    HEAD, so every line main gained since the branch point was scanned as new.
+    Main already held listed terms in 43 files (most predate their token), and the
+    merge was refused for text this commit does not make public. Diffing against
+    MERGE_HEAD still scans the branch's own lines and every conflict resolution.
+    Only a MERGE_HEAD that is an ancestor of origin/main qualifies: merging a
+    local, never-pushed branch keeps the strict HEAD diff.
+    """
+    def ok(*args):
+        return subprocess.run(["git", *args], capture_output=True).returncode == 0
+    if ok("rev-parse", "-q", "--verify", "MERGE_HEAD") and \
+            ok("merge-base", "--is-ancestor", "MERGE_HEAD", "origin/main"):
+        return ["MERGE_HEAD"]
+    return []
+
+
 def staged_added_lines():
     """Added lines of the staged diff, still readable at commit-msg time.
 
@@ -135,7 +161,7 @@ def staged_added_lines():
     # trade for THIS check: the tokens are ASCII, so a run of undecodable bytes
     # can only ever have hidden an ASCII name that was already unreadable as
     # text, while strict decoding hid the whole rest of the diff behind one byte.
-    r = subprocess.run(["git", "diff", "--cached", "-U0"],
+    r = subprocess.run(["git", "diff", "--cached", "-U0", *_public_merge_base()],
                        capture_output=True, text=True,
                        encoding="utf-8", errors="replace")
     if r.returncode != 0:
@@ -179,17 +205,109 @@ def _root_lines():
     return [re.sub(r"[_\-/]+", " ", l) for l in text.splitlines()]
 
 
+def _registry_paths():
+    """The client registries private-terms.json already names (records == "clients").
+
+    The path lives in the private config, never in this public file. Unreadable
+    config => no registry => no slugs; the hand-kept token list still arms the gate.
+    """
+    try:
+        cfg = json.loads(SOURCES_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    out = []
+    for src in (cfg.get("json_sources") if isinstance(cfg, dict) else None) or []:
+        if (isinstance(src, dict) and src.get("records") == "clients"
+                and isinstance(src.get("path"), str)):
+            p = Path(os.path.expanduser(src["path"]))
+            if p not in out:
+                out.append(p)
+    return out
+
+
+def _recorded_contact(row):
+    """A real deal: a contact email, or a touch on record.
+
+    Not "has a contact name". Measured 2026-12-12 on the live registry: the rows
+    with only a contact NAME are hunt-list research on big public vendors, and
+    their one-word slugs are product names that fill ordinary engineering text.
+    """
+    if row.get("last_touch") or row.get("touch_history"):
+        return True
+    return any(isinstance(c, dict) and c.get("email")
+               for c in (row.get("contacts") or []))
+
+
+WORDS_FILE = Path("/usr/share/dict/words")
+
+
+def _dictionary():
+    """Every word in the system word list, lowercased; empty when there is none.
+
+    No word list => no slug is skipped, so a host without one is stricter.
+    """
+    try:
+        return {w.strip().lower() for w in WORDS_FILE.read_text(errors="replace").splitlines()}
+    except OSError:
+        return set()
+
+
+def deal_slugs():
+    """Slugs of registry rows with a recorded contact, in slug and prose spelling.
+
+    Scar, ASK-7002 (2026-12-12): the token lists held no deal slugs, so a
+    prospect's slug that is a person's name went into a commit, a ledger row, a
+    Linear comment and a PR comment, all unflagged. Read from the registry at
+    check time so nobody hand-maintains a second list.
+
+    A ONE-WORD SLUG THAT IS A DICTIONARY WORD IS SKIPPED, in any case. PR #1129
+    round 1: one armed slug was a common first name, a proper noun in the word
+    list, already in 37 tracked lines of this repo (a font name among them), so
+    the gate refused commits that only re-added existing text. A first name alone
+    is not a name a word-boundary match can tell from ordinary text; the
+    two-word form of a person's slug is still armed.
+    """
+    words = _dictionary()
+    out = []
+    for path in _registry_paths():
+        try:
+            rows = json.loads(path.read_text(encoding="utf-8")).get("clients")
+        except (OSError, ValueError, AttributeError):
+            continue
+        for row in rows if isinstance(rows, list) else []:
+            if not (isinstance(row, dict) and isinstance(row.get("slug"), str)
+                    and _recorded_contact(row)):
+                continue
+            slug = " ".join(row["slug"].lower().split())
+            if slug in words:
+                continue
+            for spelling in (slug, re.sub(r"[-_]+", " ", slug)):
+                if spelling not in out:
+                    out.append(spelling)
+    return out
+
+
 def load_tokens():
     if not TOKENS_FILE.exists() and not ROOTS_FILE.exists():
         return None
-    excluded = load_exclusions()
+    # AN EXCLUSION IS COMPARED IN THE SPELLING hits() MATCHES IN. Scar (ASK-2177
+    # merged with ASK-7002): hits() treats `a-b` and `a b` as one name, so an
+    # exclusion of `a-b` that left the `a b` token armed still blocked `a-b`.
+    excluded = {_flat(x) for x in load_exclusions()}
     out = []
     lines = TOKENS_FILE.read_text().splitlines() if TOKENS_FILE.exists() else []
     for line in lines + _root_lines():
         line = " ".join(line.split("#", 1)[0].split())
-        if len(line) > 3 and line.lower() not in excluded and line.lower() not in out:
+        if len(line) > 3 and _flat(line) not in excluded and line.lower() not in out:
             out.append(line.lower())
+    out.extend(s for s in deal_slugs()
+               if len(s) > 3 and _flat(s) not in excluded and s not in out)
     return out
+
+
+def _flat(s):
+    """`s` lowercased with _ - . / runs as one space: the spelling hits() matches."""
+    return " ".join(re.sub(r"[_\-./]+", " ", s.lower()).split())
 
 
 def hits(text, tokens):
@@ -212,15 +330,58 @@ def hits(text, tokens):
     return sorted(set(found))
 
 
+REDACTED = "[client]"
+
+
+def redact(text, tokens):
+    """`text` with every token hit replaced by REDACTED. Same boundary rule as hits().
+
+    Longest first, so a two-word token is replaced whole before a shorter token
+    inside it can split it.
+    """
+    # A SPACE IN A TOKEN MATCHES ANY SEPARATOR RUN. Scar (ASK-2177 merged with
+    # ASK-7002): hits() also searches a copy with _ - . / as spaces, so a root in
+    # slug spelling was a hit but a raw-text redact left it in the review post.
+    for t in sorted(tokens, key=len, reverse=True):
+        body = r"[\s_\-./]+".join(re.escape(w) for w in t.split())
+        text = re.sub(rf"(?<![a-z0-9]){body}(?![a-z0-9])", REDACTED,
+                      text, flags=re.IGNORECASE)
+    return text
+
+
+def redact_stdin() -> int:
+    """--redact: stdin to stdout with every token replaced (ASK-7002).
+
+    For text that leaves this machine where a refusal would lose real work: the
+    reviewer's comment on a PRIVATE repo and its findings on the Linear issue.
+    Both carried a deal slug on 2026-12-12. Never prints a term, only a count on
+    stderr, because this runs inside review logs. No token list => unchanged.
+    """
+    text = sys.stdin.read()
+    tokens = load_tokens() or []
+    out = redact(text, tokens)
+    sys.stdout.write(out)
+    n = out.count(REDACTED) - text.count(REDACTED)
+    if n:
+        print(f"client-name-guard: redacted {n} client/deal term occurrence(s)",
+              file=sys.stderr)
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     # --staged is GONE. It was a second scan at a stage that cannot see the
     # message, so it could neither honour a bypass nor be trusted to refuse one;
     # it tested the skip token against its own staged diff. One stage, one
     # verdict -- see the module docstring for the measurements behind that.
-    ap.add_argument("--message", type=Path, required=True,
-                    help="the commit message file (lefthook commit-msg passes {1})")
+    mode = ap.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--message", type=Path,
+                      help="the commit message file (lefthook commit-msg passes {1})")
+    mode.add_argument("--redact", action="store_true",
+                      help="filter stdin to stdout, replacing every token")
     args = ap.parse_args()
+    if args.redact:
+        return redact_stdin()
 
     tokens = load_tokens()
     if tokens is None:
