@@ -676,3 +676,117 @@ Founder, 2026-11-13, verbatim: "remember - every decision needs to be anchored i
 - **Enforcement:** PARTIAL
 - **Held by:** Linear state (0 open in both projects, verified by query). Nothing yet refuses a NEW ticket filed into either project.
 - **Redaction:** the client name is replaced with [client] for the public repo (ASK-6603); the unredacted ruling is quoted on the 44 Linear tickets it closed.
+
+## Reachable secrets get an inventory and a decision per authority row (ASK-1251, 2026-09-13)
+
+The rows live in `q-system/.q-system/secret-reach-registry.json`.
+`q-system/.q-system/scripts/secret-reach-inventory.py` fails when a reachable
+secret has no row, or an authority row has no tagged decision here that names it.
+
+### RULE-2026-09-13-B: Every other reachable authority secret stays where it is, recorded rather than moved
+- **Origin:** [SYSTEM-INFERRED]
+- **Decision:** These stay as they are today: `kipi-linear-api-key`,
+  `claude-credentials`, `gh-hosts`, `git-credentials`, `netrc`, `npmrc`,
+  `aws-credentials`, `docker-config`, `ssh-id-ed25519`, `ssh-id-rsa`,
+  `APIFY_TOKEN`, `CLAUDE_CODE_MESSAGING_TOKEN`, `ELEVENLABS_API_KEY`,
+  `NOTION_TOKEN`, `NOTION_TOKEN_ASK`, `PERPLEXITY_API_KEY`, `POSTHOG_API_KEY`,
+  `VIRUSTOTAL_API_KEY`, `WHOISXML_API_KEY`. A row for a file that does not
+  exist on a given machine costs nothing and is reported `absent`.
+- **Why:** each of these is how an unattended job already does its work: the
+  worker writes the board, `gh` opens PRs, scheduled jobs spend API credits. A
+  session running as the founder's uid can reach every one of them, so `0600`
+  does not stop this process. Moving them behind a per-use capability token would
+  stop the loops the founder delegated to. The ask on ASK-1251 was an inventory
+  and a decision per row, "not a scramble to lock things down". What changes is
+  that the reach is now written down and refreshed by a script, not remembered.
+- **Measured 2026-09-13:** this session's own environment held 9 secret-shaped
+  variable names, the 9 env rows above, with names read and values never
+  read. The 2026-09-04 probe on the issue found 3 exported in `~/.zshrc`.
+- **Date:** 2026-09-13
+- **Revisit:** If any row gains an irreversible or public effect beyond what is
+  written in its `grants` field, or the agent moves to a separate uid. Run
+  `python3 q-system/.q-system/scripts/secret-reach-inventory.py` from the
+  kipi-system root. A new secret-named variable in the environment or assigned
+  in a declared shell profile (or a file it sources by a literal path), or a
+  new secret-named file under a scan dir, shows up as UNCLASSIFIED and the run
+  exits 1. It does not see a name built at run time, a file sourced through a
+  variable path (printed NOT-SCANNED), or a secret stored under a name the
+  pattern does not match.
+
+### RULE-2026-09-13-C: The first live file and shell scan's authority rows stay where they are, recorded
+- **Origin:** [SYSTEM-INFERRED]
+- **Decision:** These stay as they are today, now recorded: `N8N_API_KEY`,
+  `GEMINI_API_KEY`, `ask-crm-gmail-token`, `ask-crm-slack-token`,
+  `bitbucket-token`, `client-tokens`, `cockpit-token`, `groupme-token`,
+  `linear-relay-token`, `n8n-api-key`, `notion-token`, `openai-key`,
+  `posthog-api-key`, `publer-api-key`, `slack-bot-token`,
+  `slack-webhook-old-workspace`, `slack-webhook-retired-2026-08-19`,
+  `voice-gate-key`, and the logged-in browser sessions `browser-profiles`,
+  `linkedin-profile`, `reddit-profile`, `substack-profile`. The four browser
+  rows are globs: each classifies everything under one named directory, so a
+  cookie file Chromium adds tomorrow is already covered. A new profile
+  directory is not, and shows up UNCLASSIFIED.
+- **Why:** same reason as RULE-2026-09-13-B. Each is how a delegated job does
+  its work (the CRM sends mail and DMs, the bots post), and a session running as
+  the founder's uid reaches all of them. The DoR asked for an inventory and a
+  decision per row, not a lockdown.
+- **Measured 2026-09-13:** the first live `--source file --source shell` run
+  (review round 3 of PR #345) found 63 unclassified names: these 22 rows plus
+  two empty spillover-ratchet ack files, classed knowledge by glob.
+  `ask-crm-gmail-token.json` is mode 0644, readable by every local user, not
+  only this uid. Its mode is captured as ASK-1667 (sp-0265abf0), not changed
+  here.
+- **Date:** 2026-09-13
+- **Revisit:** When either retired Slack webhook is confirmed dead (the row can
+  go), or when `client-tokens`, `posthog-api-key` or `voice-gate-key` has a
+  known reader and a known grant.
+
+### RULE-2026-09-13-D: The CRM local-proof file is an OPEN RISK, recorded and not decided
+- **Origin:** [SYSTEM-INFERRED]
+- **Decision:** none yet. `ask-crm-local-proof` is recorded as an open risk.
+  What is known: its job is to keep a cloud clone or CI checkout from sending
+  real Gmail, and those environments do not have the file. On this machine the
+  file exists, and a session running as the founder's uid can read it and could
+  create it with `touch`, so it is NOT a control against a local agent and no
+  doc should cite it as one. The authority to send sits in the Gmail credential
+  the CRM uses (`ask-crm-gmail-token`, bound in RULE-2026-09-13-C).
+- **Why it stays open:** the 2026-12-13 triage on ASK-1251 ruled that a `touch`
+  enabling real Gmail sending is a risk call, so the agent records it and does
+  not settle it. The one option weighed and not taken: a per-use capability
+  token. The destructive-op token needs Touch ID per use, and CRM sending is
+  delegated to unattended bots (founder-directed 2026-09-11), so a biometric
+  per send would make the founder the next actor on every message.
+- **Date:** 2026-09-13, reworded to an open risk 2026-12-13. Renumbered from
+  RULE-2026-09-13-A, which ASK-1247 holds on main.
+- **Revisit:** If the CRM starts sending from an environment other than this
+  machine, or the agent moves to a separate uid. The consulting doc wording
+  is captured as spillover from ASK-1251.
+
+### RULE-2026-12-13-SECRETS: The second live scan's authority rows stay where they are, recorded
+- **Origin:** [SYSTEM-INFERRED]
+- **Decision:** These stay as they are today, now recorded: `ABUSECH_AUTH_KEY`,
+  `APIFY_API_TOKEN`, `BASE44_API_KEY`, `CENSYS_API_SECRET`, `EXA_API_KEY`,
+  `JINA_API_KEY`, `KIPI_LINEAR_API_KEY`, `SHODAN_API_KEY`, `TAVILY_API_KEY`,
+  `TYPESAFE_API_KEY`, `URLSCAN_API_KEY`, `base44-token`, `linear-sana-token`,
+  `linear-sana-token-meta`, `paged-api-keys-paused`, `personal-tokens`,
+  `typesafe-key`, `fleet-api-enroll-key`, and the archived Slack credentials
+  `slack-archive-2026-11-11` (a glob over one directory). Five rows are
+  knowledge, not authority: two read-only API keys, a token-cost report, saved
+  worktree patches, and the rule-gate quarantine of rule-text copies.
+- **Why:** same reason as RULE-2026-09-13-B. Each is how a delegated job or an
+  investigation tool does its work, and a session running as the founder's uid
+  reaches all of them. Five files were classed without being opened, because
+  reading a secret to classify it would be the leak. Where no reader was found
+  and the name says credential, the row is authority, the same rule as
+  `client-tokens` in RULE-2026-09-13-C.
+- **Measured 2026-12-13:** the live run at the branch head found 74
+  unclassified lines: 14 env names, each also assigned in a shell profile (28
+  lines), 32 quarantined rule-text copies, and 14 other files. After these rows,
+  2 lines stay unclassified: one env name and its shell assignment, whose name
+  carries a client name. A row for it in this public repo would publish that
+  name, so it waits on a private registry overlay.
+- **Date:** 2026-12-13
+- **Revisit:** When the archived Slack credentials are confirmed revoked (the
+  row can go), or when `paged-api-keys-paused`, `personal-tokens`,
+  `linear-sana-token-meta` or `fleet-api-enroll-key` has a known reader and a
+  known grant.
