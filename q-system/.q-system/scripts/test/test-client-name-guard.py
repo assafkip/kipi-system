@@ -277,6 +277,20 @@ def main(guard):
         record("an unreadable registry is no crash; listed tokens still BLOCK",
                rc1 == 0 and rc2 != 0 and "Traceback" not in out1 + out2, f"rc={rc1},{rc2}")
 
+    # PR #1129 round 1: a one-word slug that is a dictionary word is ordinary text.
+    WORD = "harbor"   # synthetic slug that is also an English word
+    words = Path("/usr/share/dict/words")
+    if words.is_file() and WORD in words.read_text(errors="replace").lower().split():
+        with tempfile.TemporaryDirectory() as tmp:
+            home, repo = armed_with_registry(
+                tmp, ROWS + [{"slug": WORD, "last_touch": "2026-12-01", "contacts": []}])
+            rc, out = commit(repo, home, "ordinary", {"a.md": f"the {WORD} config\n"})
+            rc2, _ = commit(repo, home, "ordinary", {"b.md": f"see {DEAL}\n"})
+            record("a one-word slug that is a dictionary word passes; a two-word slug still BLOCKS",
+                   rc == 0 and rc2 != 0 and head_count(repo) == 1, f"rc={rc},{rc2}")
+    else:
+        print("  [SKIP] dictionary-word slug: no system word list on this host")
+
     # --- 12. --redact masks terms and never prints one (ASK-7002) ------------
     with tempfile.TemporaryDirectory() as tmp:
         home, _ = armed_with_registry(tmp, ROWS)

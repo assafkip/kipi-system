@@ -2858,8 +2858,11 @@ if [ "$POST" = "1" ]; then
     REVIEW_FINDINGS="$(findings_block "$REVIEW")"
     [ -n "$REVIEW_FINDINGS" ] || REVIEW_FINDINGS="(no findings block parsed from this review)"
     # Same mask as the private PR comment (ASK-7002): the findings quote the diff.
-    _redacted="$(printf '%s' "$REVIEW_FINDINGS" | python3 -I "$SCRIPT_DIR/client-name-guard.py" --redact)" \
-      && REVIEW_FINDINGS="$_redacted"
+    if _redacted="$(printf '%s' "$REVIEW_FINDINGS" | python3 -I "$SCRIPT_DIR/client-name-guard.py" --redact)"; then
+      REVIEW_FINDINGS="$_redacted"
+    else
+      echo "  WARN: client-name-guard --redact failed; the Linear findings are unmasked" >&2
+    fi
     # `|| true` HERE WAS A SILENT DROP (codex round 2 of PR #34, minor;
     # sp-583dc1a0). Every other failure on this path says so out loud -- the PR
     # comment warns, and a failed commit status warns that NO gate moved -- but a

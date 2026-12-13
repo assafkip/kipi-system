@@ -200,6 +200,20 @@ def _recorded_contact(row):
                for c in (row.get("contacts") or []))
 
 
+WORDS_FILE = Path("/usr/share/dict/words")
+
+
+def _dictionary():
+    """Every word in the system word list, lowercased; empty when there is none.
+
+    No word list => no slug is skipped, so a host without one is stricter.
+    """
+    try:
+        return {w.strip().lower() for w in WORDS_FILE.read_text(errors="replace").splitlines()}
+    except OSError:
+        return set()
+
+
 def deal_slugs():
     """Slugs of registry rows with a recorded contact, in slug and prose spelling.
 
@@ -207,7 +221,15 @@ def deal_slugs():
     prospect's slug that is a person's name went into a commit, a ledger row, a
     Linear comment and a PR comment, all unflagged. Read from the registry at
     check time so nobody hand-maintains a second list.
+
+    A ONE-WORD SLUG THAT IS A DICTIONARY WORD IS SKIPPED, in any case. PR #1129
+    round 1: one armed slug was a common first name, a proper noun in the word
+    list, already in 37 tracked lines of this repo (a font name among them), so
+    the gate refused commits that only re-added existing text. A first name alone
+    is not a name a word-boundary match can tell from ordinary text; the
+    two-word form of a person's slug is still armed.
     """
+    words = _dictionary()
     out = []
     for path in _registry_paths():
         try:
@@ -219,6 +241,8 @@ def deal_slugs():
                     and _recorded_contact(row)):
                 continue
             slug = " ".join(row["slug"].lower().split())
+            if slug in words:
+                continue
             for spelling in (slug, re.sub(r"[-_]+", " ", slug)):
                 if spelling not in out:
                     out.append(spelling)
