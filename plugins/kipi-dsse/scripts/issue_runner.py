@@ -1191,7 +1191,21 @@ def _count_env(env: dict) -> dict:
     return env
 
 
-def _run_observed(paths: Paths, command: str) -> tuple[subprocess.CompletedProcess, float, set[str]]:
+def _real_path_targets(paths: Paths, allowed: list[str]) -> tuple[list[str], list[str]]:
+    """(targets, not_observed): the issue's non-test .py files, and the scripts the observer
+    cannot see. One place, because the observer and _real_path must agree on the list."""
+    targets, not_observed = [], []
+    for a in allowed:
+        if "*" in a or _is_test_path(a) or not (paths.repo_root / a).is_file():
+            continue
+        if a.endswith(".py"):
+            targets.append(a)
+        elif Path(a).suffix in (".sh", ".js", ".mjs", ".ts"):
+            not_observed.append(a)
+    return targets, not_observed
+
+
+def _run_observed(paths: Paths, command: str, targets: list[str] = ()) -> tuple[subprocess.CompletedProcess, float, set[str]]:
     import shutil
     import tempfile
     import time
@@ -1205,6 +1219,9 @@ def _run_observed(paths: Paths, command: str) -> tuple[subprocess.CompletedProce
     log = str(logdir / f"{os.urandom(8).hex()}.jsonl")
     shutil.copy2(OBSERVER_DIR / "sitecustomize.py", obs / "sitecustomize.py")
     (obs / "log_path").write_text(log, encoding="utf-8")
+    # finding-7b: the observer counts an exec of these files only when the code is the file's own
+    (obs / "targets").write_text("".join(os.path.realpath(paths.repo_root / t) + "\n" for t in targets),
+                                 encoding="utf-8")
     env = _count_env(dict(os.environ))
     env.pop("KIPI_REAL_PATH_LOG", None)
     env["PYTHONPATH"] = os.pathsep.join([str(obs)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
@@ -1228,14 +1245,7 @@ def _run_observed(paths: Paths, command: str) -> tuple[subprocess.CompletedProce
 
 def _real_path(paths: Paths, allowed: list[str], seen_per_check: dict[str, set[str]]) -> dict:
     root = paths.repo_root.resolve()
-    targets, not_observed = [], []
-    for a in allowed:
-        if "*" in a or _is_test_path(a) or not (paths.repo_root / a).is_file():
-            continue
-        if a.endswith(".py"):
-            targets.append(a)
-        elif Path(a).suffix in (".sh", ".js", ".mjs", ".ts"):
-            not_observed.append(a)
+    targets, not_observed = _real_path_targets(paths, allowed)
     per_check = {}
     driven: set[str] = set()
     for command, seen in seen_per_check.items():
@@ -1287,8 +1297,9 @@ def _verify_v2(paths: Paths, state: dict, checks: list[str]) -> int:
     depth = check_budget.depth(sized["class"])
 
     evidence, seen, seconds, outputs = [], {}, {}, {}
+    targets, _ = _real_path_targets(paths, list(state.get("allowed_files_snapshot") or []))
     for command in checks:
-        result, took, observed = _run_observed(paths, command)
+        result, took, observed = _run_observed(paths, command, targets)
         blob = (result.stdout or "") + (result.stderr or "")
         evidence.append({"command": command, "returncode": result.returncode,
                          "output_sha256": hashlib.sha256(blob.encode("utf-8")).hexdigest(),

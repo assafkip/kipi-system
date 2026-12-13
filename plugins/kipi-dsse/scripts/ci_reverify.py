@@ -105,8 +105,9 @@ def recompute(paths: ir.Paths, checks: list[str], allowed: list[str]) -> tuple[l
     if not checks:
         return ["the spec has no required_checks, so there is nothing to recompute"], {}
     refusals, seen, outputs = [], {}, {}
+    targets, _ = ir._real_path_targets(paths, allowed)
     for command in checks:
-        result, _took, observed = ir._run_observed(paths, command)
+        result, _took, observed = ir._run_observed(paths, command, targets)
         seen[command] = observed
         outputs[command] = (result.stdout or "", result.stderr or "")
         if result.returncode != 0:

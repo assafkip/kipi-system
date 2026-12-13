@@ -38,6 +38,14 @@ FORGED_TEST = COPY_TEST.replace(
     "class T(unittest.TestCase):")
 
 
+# Finding-7b: exec() a stand-in under the real file's name. The stub's bytecode differs from
+# scripts/tool.py (a local, not a constant), so only a check that compares code can see it.
+SEVEN_B_TEST = REAL_TEST.replace(
+    "tool = importlib.util.module_from_spec(s); s.loader.exec_module(tool)\n",
+    "import types\ntool = types.SimpleNamespace()\n"
+    "exec(compile('def answer():\\n    x = 42\\n    return x\\n', str(HERE / 'scripts' / 'tool.py'), 'exec'), tool.__dict__)\n")
+
+
 def _git(repo, *args):
     r = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
@@ -157,6 +165,26 @@ def test_a_forged_observer_line_fails_in_ci(tmp_path):
     r = _reverify(repo, _pr(repo))
     assert r.returncode == 1, r.stdout + r.stderr
     assert "scripts/tool.py" in r.stderr and "tracked path" in r.stderr
+
+
+# --- finding-7b: a stand-in exec'd under the real file's name ---------------------------
+
+def test_a_stub_execd_under_the_real_name_fails_in_ci(tmp_path):
+    repo = _tool_repo(tmp_path, SEVEN_B_TEST)
+    r = _reverify(repo, _pr(repo))
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "scripts/tool.py" in r.stderr and "tracked path" in r.stderr
+
+
+def test_the_real_source_execd_under_its_own_name_still_counts(tmp_path):
+    # the twin: the tracked file's own bytes, compiled under its own name, are the real code
+    honest = SEVEN_B_TEST.replace(
+        "compile('def answer():\\n    x = 42\\n    return x\\n',",
+        "compile((HERE / 'scripts' / 'tool.py').read_bytes(),")
+    assert honest != SEVEN_B_TEST
+    repo = _tool_repo(tmp_path, honest)
+    r = _reverify(repo, _pr(repo))
+    assert r.returncode == 0, r.stdout + r.stderr
 
 
 def test_the_check_environment_never_names_the_observer_log(tmp_path):

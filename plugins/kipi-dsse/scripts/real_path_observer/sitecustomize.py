@@ -56,10 +56,13 @@ _LOG = _log_path()
 
 
 def _write(kind, paths):
-    if not paths:
-        return
+    if paths:
+        _write_raw({"pid": os.getpid(), "kind": kind, "paths": sorted(set(paths))})
+
+
+def _write_raw(row):
     try:
-        line = json.dumps({"pid": os.getpid(), "kind": kind, "paths": sorted(set(paths))}) + "\n"
+        line = json.dumps(row) + "\n"
         fd = os.open(_LOG, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
         try:
             os.write(fd, line.encode())
@@ -120,7 +123,10 @@ def _hook(event, args):
             # every import runs its module through exec(), so this is buffered, not written
             fn = getattr(args[0], "co_filename", None)
             if fn and fn.endswith(".py"):
-                _SEEN.add(fn)
+                if _is_its_own_code(fn, args[0]):
+                    _SEEN.add(fn)
+                else:
+                    _MISMATCH.add(os.path.abspath(fn))
         elif event == "subprocess.Popen":
             argv = args[1]
             argv = [argv] if isinstance(argv, (str, bytes, os.PathLike)) else argv
@@ -134,12 +140,64 @@ def _hook(event, args):
 
 
 _SEEN = set()
+_MISMATCH = set()
+
+
+def _read_targets():
+    try:
+        with open(os.path.join(_HERE, "targets"), encoding="utf-8") as fh:
+            return {line.strip() for line in fh if line.strip()}
+    except OSError:
+        return set()
+
+
+# ASK-1810 finding-7b (ASK-1819): exec(compile(src, <real path>, 'exec')) put the real path in
+# co_filename for any source, so a stand-in counted as the real file. For the issue's own files
+# (`targets`, written by verify beside this file) an exec counts only when the code object is
+# what the file on disk compiles to. The reference is compiled HERE, in the observed
+# interpreter: compiling in verify's interpreter failed every check run by another Python.
+_TARGETS = _read_targets()
+_REFERENCE = {}
+
+
+def _shape(code):
+    return (code.co_code, code.co_names,
+            tuple(_shape(c) if hasattr(c, "co_code") else (type(c).__name__, repr(c))
+                  for c in code.co_consts))
+
+
+def _is_its_own_code(fn, code):
+    path = os.path.realpath(fn)
+    if path not in _TARGETS:
+        return True
+    if path not in _REFERENCE:
+        try:
+            with open(path, "rb") as fh:
+                _REFERENCE[path] = _shape(compile(fh.read(), fn, "exec", dont_inherit=True))
+        except Exception:
+            _REFERENCE[path] = None
+    want = _REFERENCE[path]
+    if want is None:
+        return False
+    got = _shape(code)
+    # a function or class body of the file is its own code too (exec of a nested code object)
+    stack = [want]
+    while stack:
+        cur = stack.pop()
+        if cur == got:
+            return True
+        stack.extend(c for c in cur[2] if isinstance(c, tuple) and len(c) == 3)
+    return False
 
 
 def _flush():
     seen = [os.path.abspath(f) for f in _SEEN if os.path.isfile(f)]
     _SEEN.clear()
     _write("exec", seen)
+    if _MISMATCH:
+        # no "paths" key on purpose: verify reads only "paths", so a mismatch never counts
+        _write_raw({"pid": os.getpid(), "kind": "exec-mismatch", "mismatch": sorted(_MISMATCH)})
+        _MISMATCH.clear()
 
 
 def _at_exit():
