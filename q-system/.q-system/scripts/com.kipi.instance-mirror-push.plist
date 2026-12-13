@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Instance mirror push (ASK-2928, ASK-6508): copies every instance's unpushed local
+     commits to refs/kipi-mirror/<branch> on its PRIVATE origin, so the updater's and
+     auto-commit's local-only commits stop living on one disk.
+     Every 6 hours: fleet-health-daily.py files a commit as stranded after 12h, so two
+     runs fit inside that grace.
+     TEMPLATE, not a loadable plist: __KIPI_REPO__ and __HOME__ are materialized by
+     install-plist.sh.
+     Install: bash q-system/.q-system/scripts/install-plist.sh com.kipi.instance-mirror-push -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.kipi.instance-mirror-push</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>__KIPI_REPO__/q-system/.q-system/scripts/instance-mirror-push.py</string>
+  </array>
+
+  <!-- why PATH: launchd's default PATH has no /opt/homebrew/bin, so `gh` (visibility
+       check, and git's github.com credential helper) would be missing and every repo
+       would read "unknown". Same block as com.kipi.browser-session-health. -->
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key><string>__HOME__</string>
+    <key>USER</key><string>__USER__</string>
+    <key>LOGNAME</key><string>__USER__</string>
+    <key>PATH</key><string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+
+  <key>StartInterval</key>
+  <integer>21600</integer>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>StandardOutPath</key>
+  <string>__HOME__/.config/kipi/instance-mirror-push.out</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/.config/kipi/instance-mirror-push.err</string>
+
+  <key>WorkingDirectory</key>
+  <string>__KIPI_REPO__</string>
+</dict>
+</plist>

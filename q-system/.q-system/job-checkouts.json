@@ -67,6 +67,12 @@
       "since": "2026-12-13",
       "expires": "2027-01-12"
     },
+    "com.kipi.instance-mirror-push": {
+      "reason": "Reads instance-registry.json to find every instance to mirror, and the shared checkout's registry is ahead of origin (it lists one instance origin/main lacks, measured 2026-12-13), so a pinned copy would skip an instance.",
+      "ticket": "ASK-2928",
+      "since": "2026-12-13",
+      "expires": "2027-01-12"
+    },
     "com.kipi.lessons-drift": {
       "reason": "Reads instance-registry.json, which is ahead of origin in the shared checkout (project-x). Re-dated 2026-12-13 under ASK-6707: the migration ticket ASK-3967 was canceled in the 2026-12-11 backlog cut, so no move is scheduled; this expiry re-asks whether one is.",
       "ticket": "ASK-6707",
