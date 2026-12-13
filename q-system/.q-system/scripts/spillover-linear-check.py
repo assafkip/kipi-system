@@ -291,19 +291,19 @@ def fate(entry) -> str:
     return "file"  # canceled, unknown: keep the finding visible
 
 
-def _bundle_ticket(rec: dict, rows, fate_name: str = "file") -> str | None:
+def _bundle_ticket(rec: dict, rows) -> str | None:
     """The open bundle ticket of rec's PR (or source), if another row already owns one.
 
-    A source that is Done collects no source bundle (ASK-6627 acceptance): its
-    work is over, so a late finding gets its own ticket instead of riding an old
-    capture ticket nobody is reading for that source any more."""
+    A promoted head is skipped (PR #1163 review, major): spillover-promote.py adopts
+    the capture ticket into real work, so appending later findings there buries them
+    in unrelated work and marks them linked, and nothing retries them."""
     key = bundle_key(rec)
     if key is None:
         return None
-    if key.endswith(SOURCE_BUNDLE) and fate_name == "merged":
-        return None
     for other in rows:
         if other.get("id") == rec.get("id") or bundle_key(other) != key:
+            continue
+        if other.get("status") == "promoted":
             continue
         link = other.get("linear")
         if (isinstance(link, dict) and link.get("state") in ("filed", "captured", "appended")
@@ -318,7 +318,7 @@ def route(rec: dict, rows, fate_name: str) -> tuple:
         return "ride", rec.get("source")
     if fate_name == "pending":
         return "hold", None
-    ident = _bundle_ticket(rec, rows, fate_name)
+    ident = _bundle_ticket(rec, rows)
     return ("append", ident) if ident else ("file", None)
 
 

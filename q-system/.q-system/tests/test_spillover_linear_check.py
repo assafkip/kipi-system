@@ -429,13 +429,25 @@ def test_pr_rows_still_bundle_per_pr_not_per_source():
     assert got["by_group"]["ASK-9100/pr901"]["tickets"] == 1
 
 
-def test_a_done_source_does_not_bundle_rows_with_no_pr():
-    """ASK-6627 acceptance: a source ticket already Done does not collect a bundle; each
-    late finding gets its own ticket, as before."""
+def test_a_done_source_is_never_the_bundle_its_findings_get_a_new_one():
+    """ASK-6627 acceptance: a row whose source is already Done does not bundle onto the
+    source; a new ticket is filed. Its burst still bundles into that one new ticket
+    (PR #1163 review, minor: un-bundling it lost most of the gain)."""
     check = _load("slc_6627_done", CHECK)
     rows = _same_source_rows("ASK-9101", 3, "c")
+    assert check.route(rows[0], rows, "merged") == ("file", None)
     got = check.replay(rows, lambda src: {"state": "completed"})
-    assert got["tickets"] == 3, got
+    assert got["tickets"] == 1 and got["rode"] == 0, got
+
+
+def test_a_promoted_head_never_collects_more_findings():
+    """PR #1163 review, major: promotion adopts the capture ticket into real work."""
+    check = _load("slc_6627_promoted", CHECK)
+    head, late = _same_source_rows("factory-y", 2, "e")
+    head.update(status="promoted", linear={"state": "filed", "identifier": "ASK-9103"})
+    assert check.route(late, [head, late], "file") == ("file", None)
+    head["status"] = "open"
+    assert check.route(late, [head, late], "file") == ("append", "ASK-9103")
 
 
 def test_a_closed_source_bundle_is_never_appended_to():
