@@ -70,5 +70,29 @@ got="$(KIPI_LEGACY_VERDICT_SLUG="$FOREIGN" verdict_record_path "$D" "$FOREIGN" 3
 [ "$got" = "$D/pr-31.verdict.json" ] && ok "KIPI_LEGACY_VERDICT_SLUG moves the home repo" \
   || bad "KIPI_LEGACY_VERDICT_SLUG ignored (got $got)"
 
+# 6. REVIEW PROSE, same rule (PR #1158 round 1, major). The worker falls back to
+# the newest review .md when there is no record; that glob read the legacy
+# pr-<N>-*.md for any slug, so closing only the record fallback moved the leak.
+P="$(mktemp -d)"; trap 'rm -rf "$D" "$P"' EXIT
+printf 'verdict: APPROVE\n' > "$P/pr-31-20260728-000000.md"
+touch -t 202607280000 "$P/pr-31-20260728-000000.md"
+got="$(review_mds_newest_first "$P" "$FOREIGN" 31)"
+[ -z "$got" ] && ok "foreign slug lists no legacy review prose" \
+  || bad "foreign slug listed the home repo's legacy review: $got"
+got="$(review_mds_newest_first "$P" "$HOME_SLUG" 31)"
+[ "$got" = "$P/pr-31-20260728-000000.md" ] && ok "home repo still lists its legacy review prose" \
+  || bad "OVER-SCOPED: home repo lost its legacy review prose (got '$got')"
+printf 'verdict: REQUEST CHANGES\n' > "$P/assafkip_kipi-system__pr-31-20261201-000000.md"
+first="$(review_mds_newest_first "$P" "$HOME_SLUG" 31 | head -1)"
+[ "$first" = "$P/assafkip_kipi-system__pr-31-20261201-000000.md" ] && ok "home repo lists keyed and legacy, newest first" \
+  || bad "home repo newest review is '$first', want the keyed one"
+printf 'verdict: APPROVE\n' > "$P/assafkip_ktlyst-saas-product__pr-31-20261202-000000.md"
+got="$(review_mds_newest_first "$P" "$FOREIGN" 31)"
+[ "$got" = "$P/assafkip_ktlyst-saas-product__pr-31-20261202-000000.md" ] && ok "foreign slug lists only its own keyed review" \
+  || bad "foreign slug listed: $got"
+got="$(review_mds_newest_first "$P" "" 31)"
+[ "$got" = "$P/pr-31-20260728-000000.md" ] && ok "empty slug lists the legacy shape once" \
+  || bad "empty slug listed: '$got'"
+
 echo "PASS: $PASS  FAIL: $FAILS"
 [ "$FAILS" -eq 0 ]

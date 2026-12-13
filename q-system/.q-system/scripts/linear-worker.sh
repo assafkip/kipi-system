@@ -2805,7 +2805,7 @@ wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, 
   rec="$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$pr")"
   verdict="$(verdict_from_record "$rec")"
   if [ -z "$verdict" ]; then
-    latest="$(ls -t "$REVIEWS_DIR/$(artifact_key "$TARGET_SLUG" "$pr")-"*.md "$REVIEWS_DIR/pr-$pr-"*.md 2>/dev/null | head -1)"
+    latest="$(review_mds_newest_first "$REVIEWS_DIR" "$TARGET_SLUG" "$pr" | head -1)"
     [ -n "$latest" ] && verdict="$(extract_verdict "$latest")"
   fi
   merge="$(pr_merge_state "$pr")"
@@ -2937,7 +2937,7 @@ wip_release() {  # wip_release <pr> <ticket> <kind> <exit> <branch> <state> <why
     { [ -n "$f" ] && grep -q '^FINDINGS:' "$f" 2>/dev/null; } || continue
     findings="$(awk '/^FINDINGS:/{on=1} on{print} /^END FINDINGS/{if(on) exit}' "$f" | head -60)"
     break
-  done < <(ls -t "$REVIEWS_DIR/$(artifact_key "$TARGET_SLUG" "$pr")-"*.md "$REVIEWS_DIR/pr-$pr-"*.md 2>/dev/null)
+  done < <(review_mds_newest_first "$REVIEWS_DIR" "$TARGET_SLUG" "$pr")
   body="Closed by the fleet worker WIP release (ASK-3866, RULE-2026-11-07-A). $WIP_COUNT open own PRs hold the ceiling of $WIP_CEIL, and no worker round can move this one.
 
 Kind: $label. $why
@@ -3329,7 +3329,7 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
     if [ -z "$PR_VERDICT" ]; then
       # Fallback for PRs reviewed before the verdict record existed: extract
       # from the newest review .md with the SAME extractor the reviewer uses.
-      LATEST_REVIEW="$(ls -t "$REVIEWS_DIR/$(artifact_key "$TARGET_SLUG" "$EXISTING_PR")-"*.md "$REVIEWS_DIR/pr-$EXISTING_PR-"*.md 2>/dev/null | head -1)"
+      LATEST_REVIEW="$(review_mds_newest_first "$REVIEWS_DIR" "$TARGET_SLUG" "$EXISTING_PR" | head -1)"
       [ -n "$LATEST_REVIEW" ] && PR_VERDICT="$(extract_verdict "$LATEST_REVIEW")"
     fi
     # MERGEABILITY IS HALF THE GATE (ASK-212). Read once, through the shared lib,
