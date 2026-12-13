@@ -160,10 +160,21 @@ _TARGETS = _read_targets()
 _REFERENCE = {}
 
 
+def _const(c):
+    if hasattr(c, "co_code"):
+        return _shape(c)
+    # PR #1141 round 2, major: repr() of a frozenset follows iteration order, which differs
+    # between a marshal-loaded .pyc and a fresh compile, so an honest import was called a
+    # stand-in on 7 of 30 warm-pyc runs. Unordered constants compare as sets, never by repr.
+    if isinstance(c, (frozenset, set)):
+        return (type(c).__name__, frozenset(_const(x) for x in c))
+    if isinstance(c, tuple):
+        return ("tuple", tuple(_const(x) for x in c))
+    return (type(c).__name__, repr(c))
+
+
 def _shape(code):
-    return (code.co_code, code.co_names,
-            tuple(_shape(c) if hasattr(c, "co_code") else (type(c).__name__, repr(c))
-                  for c in code.co_consts))
+    return ("code", code.co_code, code.co_names, tuple(_const(c) for c in code.co_consts))
 
 
 def _is_its_own_code(fn, code):
@@ -186,7 +197,7 @@ def _is_its_own_code(fn, code):
         cur = stack.pop()
         if cur == got:
             return True
-        stack.extend(c for c in cur[2] if isinstance(c, tuple) and len(c) == 3)
+        stack.extend(c for c in cur[3] if isinstance(c, tuple) and c and c[0] == "code")
     return False
 
 

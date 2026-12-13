@@ -229,3 +229,23 @@ def test_a_closed_issue_with_no_spec_is_refused(tmp_path):
     r = _reverify(repo, _pr(repo, issue_id="ghost-9"))
     assert r.returncode == 1, r.stdout + r.stderr
     assert "ghost-9" in r.stderr and "spec" in r.stderr
+
+
+def test_a_set_constant_in_another_iteration_order_is_the_same_code():
+    # PR #1141 round 2, major: _shape compared constants by repr(), and a frozenset's repr
+    # follows its iteration order, which differs between a marshal-loaded .pyc and a fresh
+    # compile. An honest import was called a stand-in on 7 of 30 warm-pyc runs. 1 and 9 share
+    # a slot in an 8-slot table, so the two frozensets below iterate in different orders.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "kipi_observer_under_test", DSSE / "real_path_observer" / "sitecustomize.py")
+    obs = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(obs)
+    a, b = frozenset([1, 9]), frozenset([9, 1])
+    assert a == b and repr(a) != repr(b), "the fixture no longer shows two iteration orders"
+    code = compile("def f(x):\n    return x in {1, 9}\n", "/r/tool.py", "exec")
+    fn = next(c for c in code.co_consts if hasattr(c, "co_code"))
+    swap = lambda f, s: f.replace(co_consts=tuple(s if isinstance(k, frozenset) else k for k in f.co_consts))
+    one = code.replace(co_consts=tuple(swap(fn, a) if k is fn else k for k in code.co_consts))
+    two = code.replace(co_consts=tuple(swap(fn, b) if k is fn else k for k in code.co_consts))
+    assert obs._shape(one) == obs._shape(two)
