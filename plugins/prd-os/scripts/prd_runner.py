@@ -1548,6 +1548,7 @@ def _spillover_in_diff(repo_root, desc: str, files) -> list:
 
 SPILLOVER_TOOL_PROMOTE = "spillover-promote.py"
 SPILLOVER_TOOL_RUNNER = "prd_runner.py"
+SPILLOVER_CODE_TOKEN = re.compile(r"_spillover|spillover_|spill_sub|['\"]spillover['\"]", re.I)
 SELF_CHAIN_REFUSAL = (
     "refused: self-chain (ASK-6966, RULE-2026-12-13-SPILLCAP). Source {source} is "
     "itself a change to the spillover tool ({evidence}), and this finding targets "
@@ -1614,7 +1615,16 @@ def _source_changes_spillover_tool(cfg: Config, source: str) -> str:
         body = line[1:]
         if line[:1] in " +-" and body.startswith("def "):
             enclosing = body
-        if line[:1] in "+-" and re.search(r"spillover", enclosing, re.I):
+        # ...OR the changed line itself uses a spillover IDENTIFIER (PR #1134 round 2,
+        # major): _is_blocking_severity, _in_closed_tier and main()'s subparser are tool
+        # code with no "spillover" in their name. An identifier, never the bare word,
+        # so a gates line that only mentions spillover in prose still does not count.
+        # KNOWN GAP, chosen: a token-free line inside such a function (severity_source)
+        # is missed. Counting every function whose body has a token swept in main,
+        # cmd_gates and gate_register (35 of 76), which re-opens the gates false refusal.
+        # The ledger signal above is the backstop for a ticket filed about the tool.
+        if line[:1] in "+-" and (re.search(r"spillover", enclosing, re.I)
+                                 or SPILLOVER_CODE_TOKEN.search(body)):
             return f"a commit naming {src} changes spillover code in {SPILLOVER_TOOL_RUNNER}"
     return ""
 

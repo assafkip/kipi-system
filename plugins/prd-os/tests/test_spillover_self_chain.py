@@ -129,3 +129,29 @@ def test_a_spillover_change_deep_in_the_function_counts(repo):
     _git(repo, "commit", "-qam", "resolve path (ASK-7102)")
     p = _add(repo, "ASK-7102", TOOL_FINDING)
     assert p.returncode == 2, p.stdout + p.stderr
+
+
+def _grow_with(repo: Path, text: str) -> Path:
+    f = repo / "plugins" / "prd-os" / "scripts" / "prd_runner.py"
+    f.write_text(f.read_text() + text)
+    _git(repo, "commit", "-qam", "grow")
+    return f
+
+
+def test_spillover_code_in_a_non_spillover_named_function_counts(repo):
+    # PR #1134 round 2 major: _is_blocking_severity is tool code with no "spillover" in its name.
+    f = _grow_with(repo, "\n" + "".join(f"Z{i} = {i}\n" for i in range(10)) +
+                   "\ndef _is_blocking_severity(value):\n    return value in SPILLOVER_BLOCKING_SEVERITIES\n")
+    f.write_text(f.read_text().replace("return value in", "return str(value).lower() in"))
+    _git(repo, "commit", "-qam", "case-fold blocking (ASK-7200)")
+    p = _add(repo, "ASK-7200", TOOL_FINDING)
+    assert p.returncode == 2, p.stdout + p.stderr
+
+
+def test_a_module_level_spillover_constant_counts(repo):
+    f = _grow_with(repo, "\n" + "".join(f"Z{i} = {i}\n" for i in range(10)) +
+                   'SPILLOVER_REFUSED_SEVERITIES = ("minor", "low")\n')
+    f.write_text(f.read_text().replace('("minor", "low")', '("minor", "low", "nit")'))
+    _git(repo, "commit", "-qam", "refuse nit (ASK-7201)")
+    p = _add(repo, "ASK-7201", TOOL_FINDING)
+    assert p.returncode == 2, p.stdout + p.stderr
