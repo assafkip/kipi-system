@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse: refuse text bound for a PR that names a client or deal (ASK-7014).
+"""PreToolUse: refuse PR text or a Linear comment naming a client or deal (ASK-7014, ASK-7016).
 
 WHY. client-name-guard.py checks commit messages and staged content at
 commit-msg, and pr-review-agent.sh masks its own PR comments (ASK-7002). PR
@@ -222,6 +222,28 @@ def check_bash(command: str, cwd: str):
                f"'client-name-guard-skip: <reason>' on its own line in the body.")
 
 
+# An agent's Linear comment through any Linear MCP server (ASK-7016). A plugin
+# hook cannot do this: installed plugins are a cache subtree of the plugin only
+# and cannot reach client-name-guard.py (PR #1129 round 1). Same script, same
+# user-scope wiring, a second matcher.
+LINEAR_COMMENT = re.compile(r"^mcp__[A-Za-z0-9_-]*[Ll]inear[A-Za-z0-9_-]*__save_comment$")
+
+
+def check_linear_comment(body: str):
+    """(exit code, stderr message) for one Linear comment body."""
+    guard = _load_guard()
+    tokens = guard.load_tokens()
+    if not tokens or guard.bypass_reason(body):
+        return 0, ""
+    n = len(guard.hits(body, tokens))
+    if not n:
+        return 0, ""
+    return 2, (f"BLOCKED by client-name-pretool (ASK-7016): this Linear comment names "
+               f"{n} client/deal term(s). Terms are not printed. Replace each with a "
+               f"generic label (`python3 {GUARD} --redact` shows where). Intended: put "
+               f"'client-name-guard-skip: <reason>' on its own line in the comment.")
+
+
 def main() -> int:
     try:
         event = json.load(sys.stdin)
@@ -234,6 +256,8 @@ def main() -> int:
     try:
         if tool == "Bash":
             rc, msg = check_bash(str(tin.get("command") or ""), str(event.get("cwd") or ""))
+        elif LINEAR_COMMENT.search(tool):
+            rc, msg = check_linear_comment(str(tin.get("body") or ""))
         else:
             return 0
     except Exception as exc:  # noqa: BLE001 -- never wedge every Bash call

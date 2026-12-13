@@ -185,6 +185,21 @@ def main(hook):
         rc, err = run(h, home, bash(f"gh pr create --body-file {named / 'b.md'}"))
         record("a body path that names the client is withheld from the refusal",
                rc == 2 and CLIENT.lower() not in err.lower() and "withheld" in err, f"rc={rc}")
+        # ASK-7016: an agent's Linear comment through an MCP server.
+        def lin(body, tool="mcp__linear__save_comment"):
+            return {"tool_name": tool, "tool_input": {"issueId": "ASK-1", "body": body}}
+        rc, err = run(h, home, lin(f"Triage: the {CLIENT} deal is stale."))
+        record("REGRESSION: a Linear comment naming a client BLOCKS (exit 2)",
+               rc == 2 and "Linear comment names 1" in err, f"rc={rc}")
+        record("the Linear refusal never prints the term", CLIENT.lower() not in err.lower())
+        rc, _ = run(h, home, lin(f"about {CLIENT}", tool="mcp__claude_ai_Linear__save_comment"))
+        record("REGRESSION: another Linear MCP server's save_comment BLOCKS", rc == 2, f"rc={rc}")
+        rc, _ = run(h, home, lin("Triage: the deal is stale."))
+        record("a clean Linear comment passes", rc == 0, f"rc={rc}")
+        rc, _ = run(h, home, lin(f"case\nclient-name-guard-skip: permission recorded\n{CLIENT}"))
+        record("the trailer in a Linear comment allows", rc == 0, f"rc={rc}")
+        rc, _ = run(h, home, lin(f"about {CLIENT}", tool="mcp__linear__get_issue"))
+        record("a Linear read tool is not checked", rc == 0, f"rc={rc}")
 
         rc, _ = run(h, home, {"tool_name": "Read", "tool_input": {"file_path": "/x"}})
         record("another tool is ignored", rc == 0, f"rc={rc}")
