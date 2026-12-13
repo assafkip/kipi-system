@@ -2,7 +2,6 @@
  "schema_version": 1,
  "slug": "client-name-pretool-linear-user",
  "reason": "ASK-7016: refuse an agent's Linear comment (any Linear MCP server's save_comment) that names a client or deal term. A kipi-core plugin hook cannot reach client-name-guard.py from the plugin cache (PR #1129 round 1), so this is the same user-scope hook as client-name-pretool-user.json with a second matcher. Runs the dispatch checkout's copy behind test -f. Exit 2 blocks with a count, never a term. Apply with: bash q-system/.q-system/scripts/apply-claude-changes.sh q-system/.q-system/proposals/client-name-pretool-linear-user.json --root $HOME",
- "requires": null,
  "edits": [
   {
    "file": ".claude/settings.json",
