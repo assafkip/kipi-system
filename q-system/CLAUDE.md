@@ -19,7 +19,3 @@ Every output must be actionable. No dashboards without actions. No scores withou
 ## DEBRIEF Priority
 
 DEBRIEF is the highest-priority workflow. The debrief template in `methodology/debrief-template.md` must be used for every `/q-debrief` command.
-
-## Session Continuity
-
-Read `memory/last-handoff.md` for prior session context. Run `/q-wrap` at end of day. `/q-morning` is the one-message day brief and does not detect missed wraps. PostCompact hook re-injects mode, loops, and voice reminders.

@@ -758,6 +758,9 @@ Use the `/q-handoff` skill for the full spec.
 
 **The next session reads this through the SessionStart hook `q-system/hooks/session-start.py`** to pick up where the last session left off.
 
+After a context compaction, the PostCompact hook `q-system/hooks/post-compact.sh` re-injects mode, loops and voice reminders. `/q-morning` is the one-message day brief and does not detect missed wraps, so run `/q-wrap` at end of day.
+<!-- ASK-7042: this text was the 'Session Continuity' section of q-system/CLAUDE.md. Its every claim is done by a hook, so it is reference, not a rule; in a rule file any edit to it needs a Rule-ID and a wired enforcer (rule_gate.py, RULE-2026-11-08-CODE), and the ASK-1930 wording fix made every instance's Stop refuse. -->
+
 ---
 
 ### Reality check (`/q-reality-check`):
