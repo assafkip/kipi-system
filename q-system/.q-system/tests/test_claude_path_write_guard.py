@@ -219,6 +219,11 @@ WRITE_CONTROLS_6124 = [
     "case x in a) touch .claude/x;; esac",
     "case x in a) cat y;; b) touch .claude/x;; esac",
     "gh -R a/b release download -D .claude",
+    # PR #1148 review round 2.
+    "while true; do cat x; done >& .claude/settings.json",
+    "while true; do cat x; done <> .claude/settings.json",
+    "case $x in .claude/*) touch $x;; esac",
+    "case $y in a) cat z;; .claude/*) touch $y;; esac",
 ]
 
 READER_SCRIPT = (

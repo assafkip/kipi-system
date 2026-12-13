@@ -1079,11 +1079,12 @@ def analyse(command, cwd):
 # resolves to the .claude word it iterates.
 SHELL_KEYWORDS = {"if", "then", "else", "elif", "while", "until", "do", "!",
                   "{", "}", "time", "done", "fi", "esac"}
-# A redirect operator standing alone. After a keyword is stripped, `done <
-# .claude/x` is left as `< .claude/x`: an INPUT, the read-a-file loop idiom
-# (PR #1148 review round 1). Output redirects were already judged by the regex
-# at the top of _stage, so dropping them here hides nothing.
-_REDIR_TOKEN = re.compile(r"^\d*(<|<<<|>|>>|>\||&>|&>>|<&|>&)(.*)$")
+# An INPUT redirect only. After a keyword is stripped, `done < .claude/x` is
+# left as `< .claude/x`: the read-a-file loop idiom (PR #1148 review round 1).
+# Output forms stay in place on purpose: round 2 showed `done >& .claude/x`
+# slips past the top-of-_stage regex, so an output token must remain where the
+# touches check sees it. `<>` opens read-WRITE and is excluded by the lookahead.
+_REDIR_TOKEN = re.compile(r"^\d*(<<<|<)(?![<>&])(.*)$")
 
 
 def _strip_keywords(tokens):
@@ -1092,9 +1093,14 @@ def _strip_keywords(tokens):
             tokens = tokens[1:]
         elif tokens[0] == "case":
             # `case W in PAT) CMD`: the command starts after the first pattern.
+            # A header naming .claude is left whole, so it is judged as before:
+            # `case $x in .claude/*) touch $x` would otherwise hide the target.
             ends = [i for i, t in enumerate(tokens) if t.endswith(")")]
-            tokens = tokens[ends[0] + 1:] if ends else []
-        elif tokens[0].endswith(")") and not tokens[0].startswith("("):
+            if not ends or any(_CLAUDE_PATH_TEXT.search(t) for t in tokens[:ends[0] + 1]):
+                break
+            tokens = tokens[ends[0] + 1:]
+        elif tokens[0].endswith(")") and not tokens[0].startswith("(") \
+                and not _CLAUDE_PATH_TEXT.search(tokens[0]):
             tokens = tokens[1:]  # a later case arm, `b) CMD` after `;;`
         else:
             m = _REDIR_TOKEN.match(tokens[0])
@@ -1764,6 +1770,22 @@ def _stage(seg, assigns, cwd_box, session_cwd=None, layer2_blind=False):
     tokens = _strip_keywords(tokens)
     if not tokens:
         return ok
+    # A case arm whose PATTERN names .claude (_strip_keywords leaves it whole):
+    # the arm usually acts on the matched word, which this parser cannot bind,
+    # so only a reader may run there (PR #1148 review round 2).
+    pat_end = None
+    if tokens[0] == "case":
+        pat_end = next((i for i, t in enumerate(tokens) if t.endswith(")")), None)
+    elif tokens[0].endswith(")") and not tokens[0].startswith("("):
+        pat_end = 0
+    if pat_end is not None:
+        rest = tokens[pat_end + 1:]
+        if rest and not _stage_is_reader(os.path.basename(rest[0]), rest[1:]):
+            return ("a case arm matching .claude/ runs %r, whose target this "
+                    "parser cannot bind" % rest[0])
+        tokens = rest
+        if not tokens:
+            return ok
     if tokens[0] == "for":
         # `for V in W1 W2 ...`: the words are values, not commands. Bind V to
         # the word that names .claude (else the first) so `echo x > "$f"` in the
