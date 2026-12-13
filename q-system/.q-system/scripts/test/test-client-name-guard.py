@@ -27,6 +27,7 @@ not measuring this fix.
 """
 
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -221,6 +222,90 @@ def main(guard):
                          {"a.md": f"see the {OWN_PUBLIC} repo\n"})
         record("an unreadable config excludes nothing (stricter, never quieter)",
                rc != 0 and head_count(repo) == 0, f"rc={rc}")
+
+    # --- 11. REGRESSION: deal slugs from the registry are tokens (ASK-7002) ----
+    # 2026-12-12: a prospect's slug that is a person's name passed every list.
+    # Synthetic rows only. DEAL is the person-name slug; VENDOR is a hunt-list row
+    # with a contact NAME and no email or touch, which must NOT arm its slug.
+    DEAL, VENDOR = "dara-velnik", "pluvex"
+
+    def armed_with_registry(tmp, rows=None, raw=None, exclude=()):
+        home, repo = make_repo(tmp, guard)
+        kipi = home / ".config" / "kipi"
+        reg = home / "registry" / "clients.json"
+        reg.parent.mkdir()
+        reg.write_text(raw if raw is not None else json.dumps({"clients": rows}))
+        (kipi / "private-terms.json").write_text(json.dumps({
+            "exclude": list(exclude),
+            "json_sources": [{"path": "~/registry/clients.json", "records": "clients"},
+                             {"path": "~/registry/clients.json", "records": "clients"}]}))
+        return home, repo
+
+    ROWS = [{"slug": DEAL, "stage": "prospect", "last_touch": None,
+             "contacts": [{"name": "x", "email": "x@example.invalid"}]},
+            {"slug": VENDOR, "stage": "unknown", "last_touch": None,
+             "contacts": [{"name": "y", "email": ""}]}]
+    for label, msg, files in (
+            ("slug in content", "ordinary", {"a.md": f"see {DEAL}/notes.md\n"}),
+            ("slug in the message", f"follow up {DEAL}", {"a.md": "x\n"}),
+            ("prose spelling", "ordinary", {"a.md": "met Dara Velnik today\n"})):
+        with tempfile.TemporaryDirectory() as tmp:
+            home, repo = armed_with_registry(tmp, ROWS)
+            rc, out = commit(repo, home, msg, files)
+            record(f"REGRESSION: a deal slug BLOCKS ({label})",
+                   rc != 0 and head_count(repo) == 0, f"rc={rc}")
+    with tempfile.TemporaryDirectory() as tmp:
+        home, repo = armed_with_registry(tmp, ROWS)
+        rc, out = commit(repo, home, "ordinary",
+                         {"a.md": f"the {VENDOR} api and a daravelnik word\n"})
+        record("no recorded contact => slug not a token; ordinary words pass",
+               rc == 0 and head_count(repo) == 1, f"rc={rc}")
+    with tempfile.TemporaryDirectory() as tmp:
+        home, repo = armed_with_registry(tmp, ROWS)
+        rc, out = commit(repo, home, "ordinary", {"a.md": f"about {CLIENT}\n"})
+        record("with a registry, an already-listed client still BLOCKS",
+               rc != 0 and head_count(repo) == 0, f"rc={rc}")
+    with tempfile.TemporaryDirectory() as tmp:
+        home, repo = armed_with_registry(tmp, ROWS, exclude=[DEAL])
+        rc, out = commit(repo, home, "ordinary", {"a.md": f"see {DEAL}\n"})
+        record("a slug recorded as excluded passes",
+               rc == 0 and head_count(repo) == 1, f"rc={rc}")
+    with tempfile.TemporaryDirectory() as tmp:
+        home, repo = armed_with_registry(tmp, raw="{broken")
+        rc1, out1 = commit(repo, home, "ordinary", {"a.md": f"see {DEAL}\n"})
+        rc2, out2 = commit(repo, home, "ordinary", {"b.md": f"about {CLIENT}\n"})
+        record("an unreadable registry is no crash; listed tokens still BLOCK",
+               rc1 == 0 and rc2 != 0 and "Traceback" not in out1 + out2, f"rc={rc1},{rc2}")
+
+    # PR #1129 round 1: a one-word slug that is a dictionary word is ordinary text.
+    WORD = "harbor"   # synthetic slug that is also an English word
+    words = Path("/usr/share/dict/words")
+    if words.is_file() and WORD in words.read_text(errors="replace").lower().split():
+        with tempfile.TemporaryDirectory() as tmp:
+            home, repo = armed_with_registry(
+                tmp, ROWS + [{"slug": WORD, "last_touch": "2026-12-01", "contacts": []}])
+            rc, out = commit(repo, home, "ordinary", {"a.md": f"the {WORD} config\n"})
+            rc2, _ = commit(repo, home, "ordinary", {"b.md": f"see {DEAL}\n"})
+            record("a one-word slug that is a dictionary word passes; a two-word slug still BLOCKS",
+                   rc == 0 and rc2 != 0 and head_count(repo) == 1, f"rc={rc},{rc2}")
+    else:
+        print("  [SKIP] dictionary-word slug: no system word list on this host")
+
+    # --- 12. --redact masks terms and never prints one (ASK-7002) ------------
+    with tempfile.TemporaryDirectory() as tmp:
+        home, _ = armed_with_registry(tmp, ROWS)
+        p = subprocess.run([sys.executable, str(guard), "--redact"],
+                           input=f"{DEAL} and Dara Velnik and {CLIENT}; {VENDOR} stays\n",
+                           capture_output=True, text=True,
+                           env=dict(os.environ, HOME=str(home)))
+        o = p.stdout.lower()
+        record("--redact masks slug, prose spelling and listed client",
+               p.returncode == 0 and DEAL not in o and "velnik" not in o
+               and CLIENT.lower() not in o and o.count("[client]") == 3
+               and VENDOR in o, f"rc={p.returncode} out={p.stdout.strip()!r}")
+        record("--redact never prints a term on stderr",
+               "velnik" not in p.stderr.lower() and CLIENT.lower() not in p.stderr.lower()
+               and "3" in p.stderr, p.stderr.strip())
 
     failed = [n for n, ok in results if not ok]
     print()
