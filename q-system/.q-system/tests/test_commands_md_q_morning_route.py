@@ -39,3 +39,41 @@ def test_the_command_table_row_describes_the_brief():
                if l.startswith("| `/q-morning` |"))
     assert "morning-brief.py" in row and "in parallel" not in row
 
+
+
+# ASK-6993: the retired pipeline's numbered steps. Each id below was a phase of the
+# 9-phase run that RULE-2026-08-30-A retired; a duty that still cites one names a
+# runner that does not exist. The audit found every one either LIVE under another
+# runner (cited by that runner's name now) or retired with the pipeline (text removed).
+import re
+
+_RETIRED_STEP = re.compile(
+    r"q-morning`?\s+Step"                       # "/q-morning Step 6"
+    r"|\bStep (?:0[a-f]?|1\.5|2\.5|3\.[5-8]|5\.[89]b?|7\.5|9\.5)\b"  # pipeline step ids
+    r"|Monday (?:`/q-morning`|Step)"            # the Monday review hook
+    r"|during morning routine"                  # the 1st-of-month hook
+    r"|MORNING ROUTINE HALTED"                  # the Step 0f fail-fast protocol
+)
+
+
+def _retired_step_lines(text: str) -> list:
+    return [l for l in text.splitlines() if _RETIRED_STEP.search(l)]
+
+
+def test_no_duty_cites_a_retired_morning_step():
+    hits = _retired_step_lines(COMMANDS.read_text(encoding="utf-8"))
+    assert hits == [], "\n".join(hits)
+
+
+def test_the_retired_step_matcher_catches_each_shape():
+    """CONTROL: a matcher that can never fire would pass the test above on any text."""
+    for planted in ("Run the check (same as `/q-morning` Step 6)",
+                    "Next session reads this in Step 0c",
+                    "auto-detected in Step 3.8 Part D",
+                    "Step 0f is the VERY FIRST thing that runs",
+                    "Monday Step 3.7: Review weekly files",
+                    "Monthly audit (1st of month, during morning routine):",
+                    "MORNING ROUTINE HALTED AT STEP [X]"):
+        assert _retired_step_lines(planted), planted
+    # A debrief's own numbered steps are not pipeline steps.
+    assert not _retired_step_lines("After reading the history (Step 2) but before (Step 3)")
