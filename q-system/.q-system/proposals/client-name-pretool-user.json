@@ -1,0 +1,15 @@
+{
+ "schema_version": 1,
+ "slug": "client-name-pretool-user",
+ "reason": "ASK-7014: refuse a gh pr create|comment|edit|review whose title, body or body file names a client or deal term. Wired once at USER level (~/.claude/settings.json, apply with --root $HOME) so every repo is covered, chief included. Runs the copy in the pinned dispatch checkout, which tracks origin/main, beside client-name-guard.py, the one token source. Guarded with test -f: before the dispatch checkout has the script it is a no-op. Exit 2 blocks with a count, never a term. Apply with: bash q-system/.q-system/scripts/apply-claude-changes.sh q-system/.q-system/proposals/client-name-pretool-user.json --root $HOME",
+ "requires": null,
+ "edits": [
+  {
+   "file": ".claude/settings.json",
+   "op": "insert_after",
+   "anchor": "\"PreToolUse\": [",
+   "insert": "\n      {\n        \"matcher\": \"Bash\",\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"if test -f \\\"$HOME/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/client-name-pretool.py\\\"; then python3 -I \\\"$HOME/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/client-name-pretool.py\\\"; fi\",\n            \"timeout\": 10\n          }\n        ]\n      },",
+   "reason": "PR text is read by everyone with repo access; on a public repo, by everyone."
+  }
+ ]
+}

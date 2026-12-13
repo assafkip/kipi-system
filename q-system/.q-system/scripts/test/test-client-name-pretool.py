@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Paired test for client-name-pretool.py (ASK-7014).
+
+Driven the way Claude Code drives it: a PreToolUse event as JSON on stdin, exit
+code and stderr read back. A real HOME in a temp dir holds a SYNTHETIC token,
+because the guard reads its list from Path.home(). Nothing here names a real
+client: this repo is public.
+
+NEGATIVE SELF-TEST:
+    test-client-name-pretool.py --against /path/to/other/hook.py
+Against a hook that allows everything (or none at all), the REGRESSION cases
+must FAIL.
+"""
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+HOOK = HERE.parent / "client-name-pretool.py"
+GUARD = HERE.parent / "client-name-guard.py"
+CLIENT = "Zorptech"   # synthetic
+
+results = []
+
+
+def record(name, ok, detail=""):
+    results.append((name, ok))
+    print(f"  [{'PASS' if ok else 'FAIL'}] {name}" + (f" -- {detail}" if detail else ""))
+
+
+def setup(tmp, hook):
+    """A home with the token list, and the hook beside a copy of the guard,
+    the layout the dispatch checkout has."""
+    home = Path(tmp) / "home"
+    (home / ".config" / "kipi").mkdir(parents=True)
+    (home / ".config" / "kipi" / "client-tokens").write_text(f"{CLIENT}\n")
+    scripts = Path(tmp) / "scripts"
+    scripts.mkdir()
+    shutil.copy2(hook, scripts / "client-name-pretool.py")
+    shutil.copy2(GUARD, scripts / "client-name-guard.py")
+    return home, scripts / "client-name-pretool.py"
+
+
+def run(hook, home, event):
+    env = dict(os.environ, HOME=str(home))
+    p = subprocess.run([sys.executable, "-I", str(hook)], input=json.dumps(event),
+                       capture_output=True, text=True, env=env, timeout=60)
+    return p.returncode, p.stderr
+
+
+def bash(cmd, cwd="/"):
+    return {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": cwd}
+
+
+def main(hook):
+    print(f"client-name-pretool self-test against: {hook}\n")
+    with tempfile.TemporaryDirectory() as tmp:
+        home, h = setup(tmp, hook)
+        body = Path(tmp) / "body.md"
+
+        rc, err = run(h, home, bash(f'gh pr create --title "fix" --body "about {CLIENT} rollout"'))
+        record("REGRESSION: inline --body naming a client BLOCKS (exit 2)",
+               rc == 2 and "1 client/deal term" in err, f"rc={rc}")
+        record("the refusal never prints the term", CLIENT.lower() not in err.lower())
+
+        body.write_text(f"## Summary\nShips the {CLIENT} fix.\n")
+        rc, _ = run(h, home, bash(f"cd /x && gh pr create --body-file {body}"))
+        record("REGRESSION: --body-file naming a client BLOCKS", rc == 2, f"rc={rc}")
+        rc, _ = run(h, home, bash(f"gh pr comment 12 -F {body}"))
+        record("REGRESSION: -F on gh pr comment BLOCKS", rc == 2, f"rc={rc}")
+        rc, _ = run(h, home, bash("gh pr edit 12 --body-file=body.md", cwd=tmp))
+        record("REGRESSION: --body-file=relative resolves against cwd and BLOCKS",
+               rc == 2, f"rc={rc}")
+
+        heredoc = f"gh pr create --body \"$(cat <<'EOF'\nfixes {CLIENT}\nEOF\n)\""
+        rc, _ = run(h, home, bash(heredoc))
+        record("REGRESSION: heredoc body BLOCKS", rc == 2, f"rc={rc}")
+
+        body.write_text("## Summary\nShips the generic fix.\n")
+        rc, _ = run(h, home, bash(f"gh pr create --body-file {body}"))
+        record("a clean body file passes", rc == 0, f"rc={rc}")
+        rc, err = run(h, home, bash("gh pr create --body-file /nonexistent/b.md"))
+        record("an unreadable body file BLOCKS and says why",
+               rc == 2 and "absolute path" in err, f"rc={rc}")
+
+        rc, _ = run(h, home, bash(f"echo {CLIENT} > notes.txt"))
+        record("a command that writes no PR text is not read", rc == 0, f"rc={rc}")
+        rc, _ = run(h, home, bash(f"gh pr view 12 --json body | grep {CLIENT}"))
+        record("a read-only gh pr call is not read", rc == 0, f"rc={rc}")
+
+        body.write_text(f"Case study.\nclient-name-guard-skip: permission recorded\n{CLIENT}\n")
+        rc, _ = run(h, home, bash(f"gh pr create --body-file {body}"))
+        record("the column-0 bypass trailer in the body allows", rc == 0, f"rc={rc}")
+        body.write_text(f"Docs: use  client-name-guard-skip to bypass. {CLIENT}\n")
+        rc, _ = run(h, home, bash(f"gh pr create --body-file {body}"))
+        record("a mention of the trailer is not a bypass", rc == 2, f"rc={rc}")
+
+        rc, _ = run(h, home, {"tool_name": "Read", "tool_input": {"file_path": "/x"}})
+        record("another tool is ignored", rc == 0, f"rc={rc}")
+        env_rc = subprocess.run([sys.executable, "-I", str(h)], input="not json",
+                                capture_output=True, text=True,
+                                env=dict(os.environ, HOME=str(home))).returncode
+        record("bad JSON never wedges the tool (exit 0)", env_rc == 0, f"rc={env_rc}")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        # No token list: a clone that is not the founder's has nothing to protect.
+        home = Path(tmp) / "home"
+        home.mkdir()
+        scripts = Path(tmp) / "scripts"
+        scripts.mkdir()
+        shutil.copy2(hook, scripts / "client-name-pretool.py")
+        shutil.copy2(GUARD, scripts / "client-name-guard.py")
+        rc, _ = run(scripts / "client-name-pretool.py", home,
+                    bash(f'gh pr create --body "about {CLIENT}"'))
+        record("no token list: allowed", rc == 0, f"rc={rc}")
+
+    failed = [n for n, ok in results if not ok]
+    print()
+    if failed:
+        print(f"client-name-pretool self-test: {len(failed)} FAILED")
+        return 1
+    print(f"client-name-pretool self-test: all {len(results)} cases passed")
+    return 0
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--against", type=Path, default=HOOK)
+    sys.exit(main(ap.parse_args().against))
