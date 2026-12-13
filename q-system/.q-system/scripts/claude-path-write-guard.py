@@ -350,6 +350,10 @@ def python_is_reader(source):
                 continue
             path_first = isinstance(f, ast.Name) or (
                 isinstance(f.value, ast.Name) and f.value.id in _PY_PATH_FIRST_OPENERS)
+            # `open(*[p, "w"])` empties args[1:2] and hid the mode from this
+            # check (PR #1148 review round 1: it truncated settings.json).
+            if any(isinstance(a, ast.Starred) for a in node.args):
+                return False
             modes = node.args[1:2] if path_first else node.args[:1]
             if any(not _py_read_mode(m) for m in modes):
                 return False
@@ -1074,12 +1078,29 @@ def analyse(command, cwd):
 # the real command; `for V in WORDS` binds V so a write in the body still
 # resolves to the .claude word it iterates.
 SHELL_KEYWORDS = {"if", "then", "else", "elif", "while", "until", "do", "!",
-                  "{", "}", "time"}
+                  "{", "}", "time", "done", "fi", "esac"}
+# A redirect operator standing alone. After a keyword is stripped, `done <
+# .claude/x` is left as `< .claude/x`: an INPUT, the read-a-file loop idiom
+# (PR #1148 review round 1). Output redirects were already judged by the regex
+# at the top of _stage, so dropping them here hides nothing.
+_REDIR_TOKEN = re.compile(r"^\d*(<|<<<|>|>>|>\||&>|&>>|<&|>&)(.*)$")
 
 
 def _strip_keywords(tokens):
-    while tokens and tokens[0] in SHELL_KEYWORDS:
-        tokens = tokens[1:]
+    while tokens:
+        if tokens[0] in SHELL_KEYWORDS:
+            tokens = tokens[1:]
+        elif tokens[0] == "case":
+            # `case W in PAT) CMD`: the command starts after the first pattern.
+            ends = [i for i, t in enumerate(tokens) if t.endswith(")")]
+            tokens = tokens[ends[0] + 1:] if ends else []
+        elif tokens[0].endswith(")") and not tokens[0].startswith("("):
+            tokens = tokens[1:]  # a later case arm, `b) CMD` after `;;`
+        else:
+            m = _REDIR_TOKEN.match(tokens[0])
+            if not m:
+                break
+            tokens = tokens[1:] if m.group(2) else tokens[2:]
     return tokens
 
 
@@ -1749,7 +1770,14 @@ def _stage(seg, assigns, cwd_box, session_cwd=None, layer2_blind=False):
         # body resolves to it and is judged as the write it is.
         if len(tokens) >= 4 and tokens[2] == "in" and ASSIGN.match(tokens[1] + "="):
             words = tokens[3:]
-            pick = next((w for w in words if _CLAUDE_PATH_TEXT.search(w)), words[0])
+            # Bind to the word that resolves into a GUARDED .claude: binding
+            # to the first .claude MENTION let `for d in /tmp/x/.claude .claude`
+            # write the second (PR #1148 review round 1).
+            def _guarded(w):
+                r = resolve(w, effective_cwd, assigns)
+                return bool(r) and hits_claude(r, session_cwd)
+            pick = next((w for w in words if _guarded(w)),
+                        next((w for w in words if _CLAUDE_PATH_TEXT.search(w)), words[0]))
             assigns[tokens[1]] = pick
         return ok
 
@@ -1887,7 +1915,17 @@ def _stage(seg, assigns, cwd_box, session_cwd=None, layer2_blind=False):
         return "git %s targets .claude/: %s" % (git_sub or "?", touches[0])
 
     if prog == "gh":
-        words = tuple(a for a in args if not a.startswith("-"))[:2]
+        # `-R owner/repo` put its VALUE in the subcommand slot, the defect
+        # _git_split() fixes for git (PR #1148 review round 1).
+        plain, skip = [], False
+        for a in args:
+            if skip:
+                skip = False
+            elif a in ("-R", "--repo", "--hostname"):
+                skip = True
+            elif not a.startswith("-"):
+                plain.append(a)
+        words = tuple(plain)[:2]
         if words[:1] in GH_READ_ONLY or words in GH_READ_ONLY:
             return ok
         return "gh %s targets .claude/: %s" % (" ".join(words) or "?", touches[0])

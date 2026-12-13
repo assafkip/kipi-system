@@ -177,6 +177,12 @@ READ_SHAPES_6124 = [
     "for d in ~/.claude .claude; do [ -f $d/settings.json ] && python3 -c "
     "\"import json,sys; print(len(json.load(open(sys.argv[1]))))\" $d/settings.json; done",
     "if [ -f .claude/settings.json ]; then jq '.hooks|keys' .claude/settings.json; fi",
+    # PR #1148 review round 1: terminators, case arms, gh -R.
+    "while IFS= read -r l; do echo \"$l\"; done < .claude/settings.json",
+    "if true; then cat x; fi < .claude/settings.json",
+    "case \"$x\" in a) grep -n hooks .claude/settings.json;; esac",
+    "gh -R a/b api repos/a/b/contents/.claude/settings.json",
+    "gh -R a/b browse .claude/settings.json",
 ]
 
 WRITE_CONTROLS_6124 = [
@@ -205,6 +211,14 @@ WRITE_CONTROLS_6124 = [
     "python3 -c \"m='w'; open('.claude/x', m)\"",
     "cat .claude/x | python3 -c \"import sys; open('.claude/y','w').write(sys.stdin.read())\"",
     "python3 -m json.tool .claude/settings.json",
+    # PR #1148 review round 1.
+    "python3 -c \"import json; json.dump({}, open(*['.claude/settings.json','w']))\"",
+    "python3 -c \"print(1, file=open(*['.claude/settings.json','w']))\"",
+    "for d in /tmp/fixture/.claude .claude; do touch \"$d/marker\"; done",
+    "while true; do cat x; done > .claude/x",
+    "case x in a) touch .claude/x;; esac",
+    "case x in a) cat y;; b) touch .claude/x;; esac",
+    "gh -R a/b release download -D .claude",
 ]
 
 READER_SCRIPT = (
