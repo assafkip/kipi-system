@@ -160,12 +160,17 @@ def _get_json(url: str, timeout: int, _opener=None, _get=None):
     collectors move onto this transport without rewriting their test doubles;
     the alternative was a second copy of the transport, which is the defect this
     module exists to end."""
-    if _get is not None:
-        return _get(url)
     opener = _opener or urllib.request.urlopen
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
+            # BOTH SEAMS RETRY. PR 1152 review: `_get` returned before the loop,
+            # so kipi-mcp's competitive-intel harvest (its default fetch_json is a
+            # raw urlopen) still dropped Arctic on the first 422 and fell back to a
+            # PullPush URL with no lookback window. Two seams with two failure
+            # semantics is the defect this module exists to end.
+            if _get is not None:
+                return _get(url)
             with opener(req, timeout=timeout) as resp:
                 return json.loads(resp.read().decode("utf-8", "replace"))
         except urllib.error.HTTPError as exc:

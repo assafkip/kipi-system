@@ -102,3 +102,18 @@ def test_comments_still_raises_on_a_persistent_throttle():
     op = scripted(422, 422, 422)
     with pytest.raises(t.RedditFetchFailed):
         t.comments("abc", _opener=op)
+
+
+def test_the_get_seam_retries_too():
+    # PR 1152 review: competitive_intel passes `_get=fetch_json`, a raw urlopen
+    # that raises HTTPError on 422. That seam must retry like the opener seam.
+    calls = []
+
+    def get(url):
+        calls.append(url)
+        if len(calls) == 1:
+            raise _http(422)
+        return {"data": [{"id": "c1", "created_utc": 1}]}
+
+    assert t.comments("abc", _get=get) == [{"id": "c1", "created_utc": 1}]
+    assert len(calls) == 2
