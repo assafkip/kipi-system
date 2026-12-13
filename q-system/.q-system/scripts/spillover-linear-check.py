@@ -129,8 +129,16 @@ def is_minor(rec: dict) -> bool:
 
 
 def needs_close(rec: dict) -> bool:
-    """A row that left the ledger while its capture ticket is still open."""
+    """A row that left the ledger while its capture ticket is still open.
+
+    A row with `moved_to` did not leave: `spillover move` (ASK-6996) re-homed it
+    and its copy in the fix repo carries the same ticket, which closes there when
+    that repo resolves it. Canceling it here (PR #1132 review round 1) left the
+    work with no ticket, and a moved promoted row with no gate at all.
+    """
     link = rec.get("linear")
+    if rec.get("moved_to"):
+        return False
     return (rec.get("status") == "resolved" and isinstance(link, dict)
             and link.get("state") in TICKET_STATES and not link.get("closed_at"))
 

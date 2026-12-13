@@ -2579,9 +2579,13 @@ def _spillover_move(cfg: Config, args) -> int:
         moved.update(moved_from={"repo": src_root, "id": sid, "reason": args.reason},
                      moved_at=now)
         _spillover_append(target, moved)
+        # The copy keeps the row's `linear` capture ticket: one ticket follows
+        # the work. spillover-linear-check skips a `moved_to` row, so the void
+        # below never cancels it (PR #1132 review round 1). The void names the
+        # repo by its directory name; the absolute path lives in moved_to only.
         closed = dict(rec)
         closed.update(status="resolved", resolved_at=now,
-                      void_reason=f"MOVED to {dst_root} as {sid}: {args.reason}",
+                      void_reason=f"MOVED to {Path(dst_root).name} as {sid}: {args.reason}",
                       moved_to={"repo": dst_root, "id": sid})
         _spillover_append(cfg, closed)
     print(f"moved {sid}: {src_root} -> {dst_root} (status {rec.get('status')}). "

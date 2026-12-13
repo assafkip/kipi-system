@@ -151,3 +151,41 @@ def test_moved_row_still_needs_proof_in_the_target(repos):
     assert r.returncode == 2
     assert "names no file in this repo" in r.stderr
     assert _last(dst, "sp1")["status"] == "open"
+
+
+# PR #1132 review round 1 (major): the move voided the source row as
+# resolved + void_reason, which is exactly what the daily spillover-linear-check
+# reads as "left the ledger, cancel its ticket". The target copy kept the same
+# link, so it counted as already linked and nothing re-filed it. For a promoted
+# row no gate held it at all. These drive the REAL checker over both ledgers.
+CHECK = PRD_RUNNER.parents[3] / "q-system" / ".q-system" / "scripts" / "spillover-linear-check.py"
+
+
+def _daily_check(repo: Path, capture: Path) -> subprocess.CompletedProcess:
+    import os
+    env = dict(os.environ, KIPI_ALERT_CAPTURE=str(capture))
+    return subprocess.run([sys.executable, str(CHECK), str(repo)],
+                          capture_output=True, text=True, env=env, timeout=120)
+
+
+@pytest.mark.skipif(not CHECK.is_file(), reason="needs the kipi-system checker")
+@pytest.mark.parametrize("status", ["open", "promoted"])
+def test_daily_check_keeps_the_ticket_of_a_moved_row(tmp_path, status):
+    src, dst = _mkrepo(tmp_path / "src"), _mkrepo(tmp_path / "dst")
+    link = {"state": "filed", "identifier": "ASK-9999", "exit": 0,
+            "at": "2026-12-12T00:00:00Z"}
+    _seed(src, {"id": "sp9", "source": "ASK-1", "severity": "high",
+                "description": "ledger bug in bots/x.py", "status": status,
+                "created_at": "2026-12-12T00:00:00Z", "owner": "sana", "linear": link})
+    r = _cli(src, "spillover", "move", "sp9", "--to-repo", str(dst), "--reason", "fix in dst")
+    assert r.returncode == 0, r.stderr
+    cap = tmp_path / "capture.txt"
+    for repo in (src, dst):
+        res = _daily_check(repo, cap)
+        assert res.returncode == 0, res.stdout + res.stderr
+    lines = cap.read_text().splitlines() if cap.exists() else []
+    assert not [ln for ln in lines if ln.startswith("spillover-close ")], lines
+    # The one ticket follows the row: still linked in dst, so it closes there
+    # when dst resolves it, and no second ticket is filed.
+    assert _last(dst, "sp9")["linear"]["identifier"] == "ASK-9999"
+    assert "closed_at" not in _last(src, "sp9")["linear"]
