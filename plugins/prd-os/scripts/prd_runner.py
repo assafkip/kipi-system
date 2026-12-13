@@ -2896,6 +2896,17 @@ def cmd_spillover(cfg: Config, args) -> int:
             if not rec:
                 sys.stderr.write(f"unknown spillover id: {args.id}\n")
                 return 2
+            # A closed row stays closed (ASK-6997). The ledger is last-record-wins,
+            # so a second resolve REPLACED the first: on 2026-12-12 a repeat void of
+            # chief sp-8ae09561 exited 0 and laid an asserted exit over a verified
+            # one. `promoted` is not closed; it still needs its real exit here.
+            if rec.get("status") == "resolved":
+                sys.stderr.write(
+                    f"cannot resolve {args.id}: already resolved at "
+                    f"{rec.get('resolved_at', '?')}; a second exit would replace "
+                    f"the first. To reopen it as a new occurrence, run "
+                    f"`prd_runner.py spillover add --id {args.id} ...` first.\n")
+                return 2
             # EXACTLY ONE exit, not "at least one" (sp-8c0b2d87 added the third).
             # `--resolution-ref X --void "not real"` would otherwise take the ref
             # branch and silently drop the void reason, recording an item as
