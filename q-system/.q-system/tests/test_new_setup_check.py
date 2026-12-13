@@ -413,3 +413,16 @@ def test_the_gate_refusal_carries_the_scoped_fix(tmp_path):
     r = _gate(home, skel, inst, {})
     assert r.returncode == 2
     assert "fix: claude plugin update kipi-dsse@kipi --scope user" in r.stderr
+
+
+def test_a_missing_or_markerless_plugin_still_gets_a_fix_line(tmp_path):
+    # PR #1135 review minor 1: only a version lag printed a fix line.
+    home, skel, inst = _fleet(tmp_path, new=True)
+    _w(home / ".claude/plugins/cache/kipi/kipi-dsse/x/scripts/issue_findings.py", "")
+    ip = home / ".claude/plugins/installed_plugins.json"
+    d = json.loads(ip.read_text())
+    del d["plugins"]["prd-os@kipi"]
+    ip.write_text(json.dumps(d))
+    r = _run(home, skel, "--repo", str(inst))
+    assert "fix: claude plugin install prd-os@kipi --scope user" in r.stdout
+    assert r.stdout.count("fix: claude plugin update kipi-dsse@kipi --scope user") == 1

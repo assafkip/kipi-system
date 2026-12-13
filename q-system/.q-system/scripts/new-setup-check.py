@@ -269,18 +269,21 @@ def plugin_pieces(home: Path, skel: Path, repo: Path) -> dict[str, tuple[bool, s
         if not rows:
             fix_bad.append(f"{name} not installed")
             ver_bad.append(f"{name} not installed")
+            fixes.append(f"claude plugin install {name}@{MARKETPLACE} --scope user")
             continue
         want = _merged_version(skel, name)
         for r in rows:
             path = Path(r.get("installPath", ""))
             if marker not in _read(path / rel):
                 fix_bad.append(f"{name} {r.get('version')} at {path} lacks the refusal")
+                fixes.append(_fix_command(name, r))
             if _ver(r.get("version", "")) < _ver(want):
                 ver_bad.append(f"{name} loaded {r.get('version')} < skeleton {want}")
                 fixes.append(_fix_command(name, r))
     return {"fix-now": (not fix_bad, "; ".join(fix_bad) or "loaded copies refuse in-diff findings"),
             "plugin-versions": (not ver_bad, "; ".join(ver_bad) or "loaded >= skeleton"),
-            "_fixes": fixes}
+            # A row both old and markerless needs one command, not two (PR #1135 review).
+            "_fixes": list(dict.fromkeys(fixes))}
 
 
 def repo_pieces(repo: Path, home: Path) -> dict[str, tuple[bool, str]]:
