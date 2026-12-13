@@ -165,12 +165,26 @@ artifact_key() {
 # every open PR look unreviewed and trigger a re-review round on each. The
 # fallback is read-only and lives HERE, in the single resolver, so there is still
 # exactly one writer and one reader of this path shape.
+#
+# THE FALLBACK IS THE HOME REPO'S ONLY (ASK-5298). The premise above ("all belong
+# to the home repo") was stated and never checked: on 2026-11-15 ktlyst-saas-product
+# PR #31 had no keyed record, fell through to the legacy pr-31.verdict.json
+# (kipi-system's PR #31, ASK-189), and the worker reported that verdict against
+# ASK-4901. Only the head-sha guard, built for a different failure, kept it from
+# counting. No writer creates legacy files any more, so their owner is a fixed
+# fact: KIPI_LEGACY_VERDICT_SLUG, default assafkip/kipi-system. Scope it too tight
+# and the home repo's ~90 records vanish, every open PR reads unreviewed and
+# reviewer-floor turns them red at once; test-verdict-legacy-scope.sh pins both.
 verdict_record_path() {
   local dir="${1:-}" slug="${2:-}" pr="${3:-}" keyed=""
   keyed="$dir/$(artifact_key "$slug" "$pr").verdict.json"
   if [ -f "$keyed" ]; then printf '%s' "$keyed"; return 0; fi
-  local legacy="$dir/pr-$pr.verdict.json"
-  if [ -f "$legacy" ]; then printf '%s' "$legacy"; return 0; fi
+  local home="${KIPI_LEGACY_VERDICT_SLUG:-assafkip/kipi-system}"
+  # Compared with '/' and '_' folded: callers pass owner/repo, keys hold owner_repo.
+  if [ "${slug//\//_}" = "${home//\//_}" ]; then
+    local legacy="$dir/pr-$pr.verdict.json"
+    if [ -f "$legacy" ]; then printf '%s' "$legacy"; return 0; fi
+  fi
   printf '%s' "$keyed"
 }
 
