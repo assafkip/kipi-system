@@ -244,11 +244,23 @@ def parse_filer_output(code, stdout: str, stderr: str) -> dict:
 # is unchanged), and only the TICKET is decided here, in the one function every
 # capture path and the daily check call.
 
-def bundle_key(rec: dict) -> str | None:
+SOURCE_BUNDLE = "/src"
+
+
+def bundle_key(rec: dict, by_source: bool = True) -> str | None:
     """The PR a row came from, scoped by its source: `ASK-1/pr12`. One ledger
-    holds reviews of PRs in several repos, so a bare PR number collides."""
+    holds reviews of PRs in several repos, so a bare PR number collides.
+
+    A row that names no PR bundles by its source alone: `<source>/src`.
+    why (ASK-6627): only "PR #N" rows bundled, and 81 of 137 spillover tickets
+    filed 2026-12-01..07 named no PR, so a burst from one source (a test run, an
+    analysis) filed one ticket per finding and inflow rose from ~29 to ~37 a day.
+    `by_source=False` is the old PR-only key, kept for replay's report labels."""
     m = PR_PREFIX.match(str(rec.get("description") or ""))
-    return f"{rec.get('source') or '?'}/pr{m.group(1)}" if m else None
+    if m:
+        return f"{rec.get('source') or '?'}/pr{m.group(1)}"
+    source = rec.get("source")
+    return f"{source}{SOURCE_BUNDLE}" if (by_source and source) else None
 
 
 def fate(entry) -> str:
@@ -279,10 +291,16 @@ def fate(entry) -> str:
     return "file"  # canceled, unknown: keep the finding visible
 
 
-def _bundle_ticket(rec: dict, rows) -> str | None:
-    """The open bundle ticket of rec's PR, if another row already owns one."""
+def _bundle_ticket(rec: dict, rows, fate_name: str = "file") -> str | None:
+    """The open bundle ticket of rec's PR (or source), if another row already owns one.
+
+    A source that is Done collects no source bundle (ASK-6627 acceptance): its
+    work is over, so a late finding gets its own ticket instead of riding an old
+    capture ticket nobody is reading for that source any more."""
     key = bundle_key(rec)
     if key is None:
+        return None
+    if key.endswith(SOURCE_BUNDLE) and fate_name == "merged":
         return None
     for other in rows:
         if other.get("id") == rec.get("id") or bundle_key(other) != key:
@@ -300,7 +318,7 @@ def route(rec: dict, rows, fate_name: str) -> tuple:
         return "ride", rec.get("source")
     if fate_name == "pending":
         return "hold", None
-    ident = _bundle_ticket(rec, rows)
+    ident = _bundle_ticket(rec, rows, fate_name)
     return ("append", ident) if ident else ("file", None)
 
 
@@ -579,7 +597,7 @@ def replay(rows: list, fates, legacy: bool = False, now: datetime | None = None)
                 and (now - created).days >= HOLD_MAX_DAYS):
             fate_name = "file"
         action, ident = ("file", None) if legacy else route(rec, seen, fate_name)
-        label = bundle_key(rec) or str(rec.get("source") or "?")
+        label = bundle_key(rec, by_source=False) or str(rec.get("source") or "?")
         g = total["by_group"].setdefault(
             label, {"rows": 0, "tickets": 0, "appended": 0, "rode": 0, "held": 0})
         g["rows"] += 1

@@ -86,7 +86,9 @@ def test_check_files_new_unlinked_rows_and_skips_pre_cutoff(repo, tmp_path):
     _seed(repo, [
         _row("sp-old00001", "2026-01-01T00:00:00Z"),            # pre-existing backlog
         _row("sp-new00001", _now()),
-        _row("sp-new00002", _now()),
+        # A second source: two no-PR rows from ONE source bundle since ASK-6627, and
+        # this test is about the cutoff, not bundling.
+        _row("sp-new00002", _now(), source="ASK-1553"),
         _row("sp-done0001", _now(), status="resolved"),         # not open
     ])
     cap = tmp_path / "capture.txt"
@@ -398,6 +400,51 @@ def test_replay_files_at_most_one_per_merged_pr_and_none_for_a_capped_pr():
     # A non-PR row from a Done source keeps its own ticket (no PR to bundle on).
     assert per["ASK-9008"]["tickets"] == 1
     assert got["tickets"] == 4
+
+
+def _same_source_rows(source: str, count: int, tag: str) -> list:
+    return [_row(f"sp-6627{tag}{k:02d}", f"2026-12-0{k + 1}T01:00:00Z", source=source,
+                 severity="major", description=f"finding {k} with no PR named ({source})")
+            for k in range(count)]
+
+
+def test_rows_with_no_pr_bundle_by_source():
+    """ASK-6627: 81 of 137 spillover tickets since 12-01 named no PR, so each filed its own.
+    Three such rows from one source now file one ticket and append twice."""
+    check = _load("slc_6627_source", CHECK)
+    rows = _same_source_rows("factory-assumptions-test-2026-12-07", 3, "a")
+    got = check.replay(rows, lambda src: None)
+    assert got["tickets"] == 1, got
+    assert got["by_group"]["factory-assumptions-test-2026-12-07"]["appended"] == 2, got
+
+
+def test_pr_rows_still_bundle_per_pr_not_per_source():
+    check = _load("slc_6627_pr", CHECK)
+    rows = [_row(f"sp-6627b{k:02d}", f"2026-12-0{k + 1}T01:00:00Z", source="ASK-9100",
+                 severity="major", description=f"PR #{900 + k % 2} review, major: f{k} (x.py:{k})")
+            for k in range(4)]
+    got = check.replay(rows, lambda src: {"state": "completed"})
+    assert got["tickets"] == 2, got                       # one per PR, as before
+    assert got["by_group"]["ASK-9100/pr900"]["tickets"] == 1
+    assert got["by_group"]["ASK-9100/pr901"]["tickets"] == 1
+
+
+def test_a_done_source_does_not_bundle_rows_with_no_pr():
+    """ASK-6627 acceptance: a source ticket already Done does not collect a bundle; each
+    late finding gets its own ticket, as before."""
+    check = _load("slc_6627_done", CHECK)
+    rows = _same_source_rows("ASK-9101", 3, "c")
+    got = check.replay(rows, lambda src: {"state": "completed"})
+    assert got["tickets"] == 3, got
+
+
+def test_a_closed_source_bundle_is_never_appended_to():
+    check = _load("slc_6627_closed", CHECK)
+    first, second = _same_source_rows("factory-x", 2, "d")
+    first["linear"] = {"state": "filed", "identifier": "ASK-9102", "closed_at": _now()}
+    assert check.route(second, [first, second], "file") == ("file", None)
+    first["linear"].pop("closed_at")
+    assert check.route(second, [first, second], "file") == ("append", "ASK-9102")
 
 
 def test_unknown_fate_files_as_before():
