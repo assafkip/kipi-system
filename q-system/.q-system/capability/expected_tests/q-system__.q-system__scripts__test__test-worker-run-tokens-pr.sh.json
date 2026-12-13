@@ -1,0 +1,5 @@
+{
+ "path": "q-system/.q-system/scripts/test/test-worker-run-tokens-pr.sh",
+ "runner": "bash",
+ "timeout_s": 60
+}

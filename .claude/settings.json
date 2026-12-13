@@ -68,6 +68,16 @@
     "command": "bash \"$CLAUDE_PROJECT_DIR/q-system/hooks/statusline.sh\""
   },
   "hooks": {
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/design-chain-gate.py\"; then python3 -I \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/design-chain-gate.py\"; fi"
+          }
+        ]
+      }
+    ],
     "SessionStart": [
       {
         "matcher": "startup",
@@ -109,10 +119,6 @@
           },
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/memory-scores-surface.py\" 2>/dev/null || true"
-          },
-          {
-            "type": "command",
             "command": "python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/memory-freshness-check.py\" 2>/dev/null || true",
             "timeout": 5
           },
@@ -128,7 +134,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "if test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/voice-stop-gate.py\"; then python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/voice-stop-gate.py\" --drain-only; fi"
+            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/voice-stop-gate.py\" || { echo \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/voice-stop-gate.py missing: the gate cannot run. Restore it: kipi update\" >&2; exit 2; }; python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/voice-stop-gate.py\" --drain-only; rc=$?; [ \"$rc\" = 0 ] || [ \"$rc\" = 2 ] || { echo \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/voice-stop-gate.py crashed (exit $rc): the gate cannot run\" >&2; exit 2; }; exit \"$rc\""
           }
         ]
       }
@@ -161,6 +167,111 @@
     ],
     "PreToolUse": [
       {
+        "matcher": "mcp__[A-Za-z0-9_-]*[Ss]lack[A-Za-z0-9_-]*__[A-Za-z0-9_-]*(send|schedule)[A-Za-z0-9_-]*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "X=sh; L=\"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/voice-hook-run.$X\"; test -f \"$L\" || { echo \"$L missing: the voice gate cannot run. Restore it: kipi update\" >&2; exit 2; }; exec bash \"$L\" --timeout 640 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/voice-send-check.py\"",
+            "timeout": 660
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__[A-Za-z0-9_]*[Gg]mail[A-Za-z0-9_]*__(create|update)_draft",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "X=sh; L=\"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/voice-hook-run.$X\"; test -f \"$L\" || { echo \"$L missing: the voice gate cannot run. Restore it: kipi update\" >&2; exit 2; }; exec bash \"$L\" --timeout 640 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/voice-send-check.py\"",
+            "timeout": 660
+          }
+        ]
+      },
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/new-setup-agent-hook.py\" && python3 -I \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/new-setup-agent-hook.py\"",
+            "timeout": 120
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__linear__save_issue",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/exec_ticket_gate.py\" && python3 -I \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/exec_ticket_gate.py\" --hook",
+            "timeout": 60
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__claude_ai_Gmail__(send_message|reply|forward)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "X=sh; L=\"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/voice-hook-run.$X\"; test -f \"$L\" || { echo \"$L missing: the voice gate cannot run. Restore it: kipi update\" >&2; exit 2; }; exec bash \"$L\" --timeout 640 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/voice-send-check.py\"",
+            "timeout": 660
+          }
+        ]
+      },
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/agent-brief-one-job-guard.py\" && python3 -I \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/agent-brief-one-job-guard.py\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|SendUserFile|Artifact|mcp__playwright__.*|mcp__claude-in-chrome__.*|mcp__plugin_chrome-devtools.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/design-chain-gate.py\" && python3 -I \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/design-chain-gate.py\""
+          }
+        ]
+      },
+      {
+        "matcher": "Skill",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/design-engine-door.py\" && python3 -I \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/design-engine-door.py\""
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__plugin_chrome-devtools.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/design-chain-gate.py\" && python3 -I \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/design-chain-gate.py\""
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|SendUserFile|Artifact|mcp__playwright__.*|mcp__claude-in-chrome__.*|mcp__plugin_chrome-devtools-mcp_chrome-devtools__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/design-chain-gate.py\" && python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/design-chain-gate.py\""
+          }
+        ]
+      },
+      {
+        "matcher": "Skill",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/design-engine-door.py\" && python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/design-engine-door.py\""
+          }
+        ]
+      },
+      {
         "matcher": ".*",
         "hooks": [
           {
@@ -181,8 +292,33 @@
         ]
       },
       {
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/claude-path-write-guard.py\" && python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/claude-path-write-guard.py\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/improve-ground-gate.py\" && python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/improve-ground-gate.py\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
         "matcher": "Bash",
         "hooks": [
+          {
+            "type": "command",
+            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/pr-progress-watch-guard.py\" && python3 -I \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/pr-progress-watch-guard.py\"",
+            "timeout": 5
+          },
           {
             "type": "command",
             "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/claude-path-write-guard.py\" && python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/claude-path-write-guard.py\"",
@@ -192,11 +328,82 @@
             "type": "command",
             "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/merge-bypass-gate.py\" && python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/merge-bypass-gate.py\"",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/worktree-disk-floor.py\" && python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/worktree-disk-floor.py\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "EnterWorktree",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/worktree-disk-floor.py\" && python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/worktree-disk-floor.py\"",
+            "timeout": 5
           }
         ]
       }
     ],
     "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/stat-verify.py\"; then python3 -I \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/stat-verify.py\"; fi",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/tool-output-trim.py\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/design-chain-gate.py\" && python3 -I \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/design-chain-gate.py\""
+          }
+        ]
+      },
+      {
+        "matcher": "Skill",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/design-engine-door.py\" && python3 -I \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/design-engine-door.py\""
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/design-chain-gate.py\" && python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/design-chain-gate.py\""
+          }
+        ]
+      },
+      {
+        "matcher": "Skill",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/design-engine-door.py\" && python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/design-engine-door.py\""
+          }
+        ]
+      },
       {
         "matcher": "Edit|Write|MultiEdit|Bash",
         "hooks": [
@@ -247,7 +454,7 @@
           },
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/voice-lint.py\"",
+            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/voice-lint.py\" || { echo \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/voice-lint.py missing: the gate cannot run. Restore it: kipi update\" >&2; exit 2; }; python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/voice-lint.py\"; rc=$?; [ \"$rc\" = 0 ] || [ \"$rc\" = 2 ] || { echo \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/voice-lint.py crashed (exit $rc): the gate cannot run\" >&2; exit 2; }; exit \"$rc\"",
             "timeout": 5
           },
           {
@@ -287,12 +494,12 @@
           },
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/voice-substance-lint.py\"",
+            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/voice-substance-lint.py\" || { echo \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/voice-substance-lint.py missing: the gate cannot run. Restore it: kipi update\" >&2; exit 2; }; python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/voice-substance-lint.py\"; rc=$?; [ \"$rc\" = 0 ] || [ \"$rc\" = 2 ] || { echo \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/voice-substance-lint.py crashed (exit $rc): the gate cannot run\" >&2; exit 2; }; exit \"$rc\"",
             "timeout": 5
           },
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/voiceloop-band-lint.py\"",
+            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/voiceloop-band-lint.py\" || { echo \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/voiceloop-band-lint.py missing: the gate cannot run. Restore it: kipi update\" >&2; exit 2; }; python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/voiceloop-band-lint.py\"; rc=$?; [ \"$rc\" = 0 ] || [ \"$rc\" = 2 ] || { echo \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/voiceloop-band-lint.py crashed (exit $rc): the gate cannot run\" >&2; exit 2; }; exit \"$rc\"",
             "timeout": 35
           },
           {
@@ -321,6 +528,11 @@
           },
           {
             "type": "command",
+            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/hook-path-resolve-check.py\" && python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/hook-path-resolve-check.py\" --hook",
+            "timeout": 10
+          },
+          {
+            "type": "command",
             "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/consumer-parity-check.py\" && python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/consumer-parity-check.py\"",
             "timeout": 10
           }
@@ -332,6 +544,16 @@
           {
             "type": "command",
             "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/client-output-evidence-gate.py\" && python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/client-output-evidence-gate.py\"",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/capability-claim-lint.py\" && python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/capability-claim-lint.py\"",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/evidence-read-log-lint.py\" && python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/evidence-read-log-lint.py\"",
             "timeout": 10
           },
           {
@@ -377,6 +599,22 @@
         "hooks": [
           {
             "type": "command",
+            "command": "if test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/design-chain-gate.py\"; then python3 -I \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/design-chain-gate.py\"; fi"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/design-chain-gate.py\"; then python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/design-chain-gate.py\"; fi"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
             "command": "if test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/code_claim_grounding_guard.py\"; then python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/code_claim_grounding_guard.py\"; fi",
             "timeout": 15
           },
@@ -387,22 +625,17 @@
           },
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/voice-stop-gate.py\"",
+            "command": "hook_in=$(cat); case \"$hook_in\" in *'\"stop_hook_active\":true'*|*'\"stop_hook_active\": true'*) hold=0 ;; *) hold=2 ;; esac; test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/voice-stop-gate.py\" || { echo \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/voice-stop-gate.py missing: the gate cannot run. Restore it: kipi update\" >&2; exit \"$hold\"; }; printf '%s\\n' \"$hook_in\" | python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/voice-stop-gate.py\"; rc=$?; [ \"$rc\" = 0 ] || [ \"$rc\" = 2 ] || { echo \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/voice-stop-gate.py crashed (exit $rc): the gate cannot run\" >&2; exit \"$hold\"; }; exit \"$rc\"",
             "timeout": 30
           },
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/q-system/hooks/auto-commit.py\"",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/q-system/hooks/auto-commit.py\" --detach",
             "async": true
           },
           {
             "type": "command",
             "command": "bash \"$CLAUDE_PROJECT_DIR/q-system/hooks/stop-logger.sh\"",
-            "async": true
-          },
-          {
-            "type": "command",
-            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/memory_autocapture.py\" && python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/memory_autocapture.py\" 2>/dev/null || true",
             "async": true
           },
           {

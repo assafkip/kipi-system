@@ -125,9 +125,16 @@ STYLE = "style"
 PASS = "pass"
 FAIL = "fail"
 WARN = "warn"
+# The model gate refused the call, so the row was never judged. NOT a fail: before
+# PR #509 a refusal came back as None, scored like a dead call, and a quality row
+# failed the draft closed on a question nobody asked the model.
+NOT_JUDGED = "not-judged"
 
 ACCEPTED = "accepted"
 DISCARDED = "discarded"
+# Some row was never judged because the gate refused. Not accepted, so nothing banks
+# it, and not discarded on its merits, so nothing revises it.
+GATED = "gated"
 
 # Log stages, so a row says which part of the loop produced it without a reader
 # inferring it from the other fields.
@@ -136,6 +143,9 @@ STAGE_REGATE = "regate"          # the 15 deterministic gates re-judging a revis
 STAGE_CHECKLIST = "checklist"    # the checklist itself could not be read
 STAGE_FORMAT = "format"          # the answer did not follow the strict contract
 STAGE_COST = "cost"              # how many model calls this candidate cost, by tier
+# Prefix on a `counts` key for a call the model gate refused. Kept apart so the cost
+# row can name refusals without charging them as calls.
+REFUSED_KEY = "refused:"
 STAGE_CAPTURE = "capture"        # the caller's draft capture failed; the run continued
 
 
@@ -267,6 +277,11 @@ _BARE_HEAD = re.compile(r"^[\s*#]*(PASS|FAIL)\b", re.I)
 FORMAT_OK = "ok"
 FORMAT_LOOSE = "loose"
 FORMAT_UNPARSEABLE = "unparseable"
+FORMAT_GATED = "gated"            # no answer to parse: the gate refused the call
+
+#: What `run_model` hands back on a gate refusal, so it cannot be mistaken for a dead
+#: call (None) and scored by `parse_answer`.
+_GATE_REFUSED = object()
 
 
 def parse_answer(answer, tier):
@@ -345,14 +360,45 @@ def judge(text, row, runner=None, claude_bin=None, timeout=prompt_render.TIMEOUT
     raises instead of spending a real call.
     """
     tier = row.get("tier") or STYLE
-    if counts is not None:
-        counts[tier] = counts.get(tier, 0) + 1
     answer = prompt_render.run_model(build_prompt(text, row), claude_bin=claude_bin,
                                      timeout=timeout, runner=runner,
-                                     caller="critic.judge()", model=model_for(row))
+                                     caller="critic.judge()", model=model_for(row),
+                                     refused=_GATE_REFUSED, bare=True)
+    if answer is _GATE_REFUSED:
+        # COUNTED AFTER THE GATE ANSWERS, under its own key (PR #509 round 3). Counted
+        # before, a refusal was charged as a model call, so the cost row inflated
+        # exactly when the gate was suppressing spend. The refusal stays on the row,
+        # named, and out of the total.
+        if counts is not None:
+            key = REFUSED_KEY + tier
+            counts[key] = counts.get(key, 0) + 1
+        return NOT_JUDGED, "model gate refused the call; this row was not judged", FORMAT_GATED
+    if counts is not None:
+        counts[tier] = counts.get(tier, 0) + 1
     # A failed call (timeout, missing binary, non-zero exit) takes the same posture as an
     # unparseable answer: closed on quality, open on style.
     return parse_answer(answer or "", row.get("tier") or STYLE)
+
+
+ANNOTATE = "annotate"
+
+
+def _annotate_demote(result):
+    """A FAIL on a row marked `"mode": "annotate"` becomes a labelled WARN.
+
+    WHY IN THE ENGINE (ASK-4487, from consulting V7 sp-e877b091). A deployment adapter
+    that demoted FAIL around `review` bound only its own entry point: `run` calls this
+    module's `review`, so a FAIL on a lane with too few known-bad posts to calibrate
+    (no evidence the question is right) still drove a revision and rewrote the post.
+    Demoting here, below both `review` and `run`'s failure list, means no caller can
+    reach the reviser through an annotate row. Default is block: a row without the
+    flag behaves as before. Demoting before the quality-then-style cut also lets the
+    style wave run, since an annotated quality FAIL kills nothing.
+    """
+    row, verdict, detail, fmt = result
+    if verdict == FAIL and row.get("mode") == ANNOTATE:
+        return row, WARN, "annotate: %s" % (detail or ""), fmt
+    return result
 
 
 def review(text, channel, runner=None, path=None, order=None, workers=None,
@@ -365,9 +411,10 @@ def review(text, channel, runner=None, path=None, order=None, workers=None,
 
     CONCURRENT, bounded at `CRITIC_WORKERS` (2026-08-13). The rows are independent
     judgments by construction, so running them together changes no verdict; it only stops
-    13 serial model calls from being the wall clock. THE RETURNED ORDER IS ALWAYS ROW
-    ORDER, never completion order, because the log's readability and the failed-first
-    re-critique both depend on it -- `executor.map` preserves input order.
+    13 serial model calls from being the wall clock. THE RETURNED ORDER IS WAVE ORDER,
+    then row order inside a wave (every quality row, then every style row), never
+    completion order: the log's readability and the failed-first re-critique depend on
+    it, and `executor.map` preserves input order.
 
     NO EARLY EXIT on the first failure, deliberately. The full trail IS the product: the
     founder's review reads which rules a draft failed, and a short-circuited run would
@@ -381,6 +428,9 @@ def review(text, channel, runner=None, path=None, order=None, workers=None,
         return []
 
     def _wave(batch):
+        return [_annotate_demote(r) for r in _wave_raw(batch)]
+
+    def _wave_raw(batch):
         if not batch:
             return []
         limit = max(1, min(workers or CRITIC_WORKERS, len(batch)))
@@ -394,18 +444,22 @@ def review(text, channel, runner=None, path=None, order=None, workers=None,
         with _futures.ThreadPoolExecutor(max_workers=limit) as pool:
             return list(pool.map(_one, batch))
 
-    # QUALITY FIRST, THEN STYLE ONLY IF QUALITY HELD (2026-08-13). A candidate that fails
-    # a quality row is dead: the loop will revise or discard it, and the style verdicts
-    # are spend on a body nobody will read.
+    # QUALITY FIRST, THEN STYLE. A FAIL NO LONGER SKIPS THE STYLE WAVE (ASK-5411).
+    # The 2026-08-13 cut skipped style after a quality FAIL to save spend on a "dead"
+    # candidate. Measured 2026-11-18 it was not dead: a deployment that demotes FAIL on
+    # an uncalibrated lane shipped it, and its critic part read 8 of 15 rows while the
+    # receipt said complete. A partial critique is never a verdict, and the reviser
+    # needs the style failures too or the next pass fixes one rule and breaks another.
     #
-    # The cut is between WAVES, never inside one. Every quality row still runs, so the
-    # founder's review keeps the full quality trail and the reviser gets every failure at
-    # once instead of one per attempt. Short-circuiting inside the quality wave would
-    # report one failure and hide four, which is the thing the trail exists to prevent.
+    # Every row in a wave runs, so the trail reports every failure at once.
     quality = [r for r in rows if (r.get("tier") or STYLE) == QUALITY]
     style = [r for r in rows if (r.get("tier") or STYLE) != QUALITY]
     results = _wave(quality)
-    if any(verdict == FAIL for _row, verdict, _detail, _fmt in results):
+    # A REFUSED row still skips style: the gate is shut for this job today, the style
+    # wave would be refused too, and `run` already leaves the candidate as GATED, never
+    # accepted. A DIRECT `review()` caller gets a short list here and must compare rows
+    # returned to rows counted; that rule is ASK-4969's shared partial-run check.
+    if any(verdict == NOT_JUDGED for _row, verdict, _detail, _fmt in results):
         return results
     return results + _wave(style)
 
@@ -427,11 +481,20 @@ def _row(at, channel, text, constraint_id, verdict, detail, attempt, stage):
 
 
 def _cost_row(at, channel, text, counts, attempt):
-    """One row per candidate saying what judging it cost, by tier."""
-    total = sum(counts.values())
-    detail = ", ".join(f"{tier}={n}" for tier, n in sorted(counts.items())) or "none"
-    return _row(at, channel, text, "calls", str(total),
-                f"critic model calls for this candidate: {detail}", attempt, STAGE_COST)
+    """One row per candidate saying what judging it cost, by tier.
+
+    Refused calls are listed but never totalled: the gate answered, no model did.
+    """
+    spent = {t: n for t, n in counts.items() if not t.startswith(REFUSED_KEY)}
+    refused = {t[len(REFUSED_KEY):]: n for t, n in counts.items()
+               if t.startswith(REFUSED_KEY)}
+    detail = ", ".join(f"{tier}={n}" for tier, n in sorted(spent.items())) or "none"
+    detail = f"critic model calls for this candidate: {detail}"
+    if refused:
+        detail += ("; refused by the model gate, not called: "
+                   + ", ".join(f"{tier}={n}" for tier, n in sorted(refused.items())))
+    return _row(at, channel, text, "calls", str(sum(spent.values())),
+                detail, attempt, STAGE_COST)
 
 
 def append(rows, path=None):
@@ -522,6 +585,13 @@ def run(text, channel, at=None, runner=None, reviser=None, regate=None,
         path=None, log_path=None, attempts=CRITIC_MAX_ATTEMPTS, notify=None,
         capture=None, **kwargs):
     """Critique, revise, re-gate, re-critique. Returns an `Outcome`, never a hold.
+
+    NO "REFUSED" ALERT HERE, deliberately (ASK-5411, PR #840 review). This judges ONE
+    candidate, and a discard is routine: the slot refills from the next candidate. An
+    alert per refused candidate told the founder "refused" for a slot that shipped, and
+    re-alerted a shut model gate per candidate, which `model_gate` already alerts once
+    per job per day. "Lets me know" belongs to the layer that knows the POST failed
+    after every candidate and retry: the deployment's lane, which reads `reasons`.
 
     `regate(text) -> (repaired_text, blocking_violations)` is supplied by the caller and
     is `decide.assess` with the slot's own arguments. It is required for revision:
@@ -656,8 +726,13 @@ def run(text, channel, at=None, runner=None, reviser=None, regate=None,
                              f"{path}; nothing was judged",
                              1, STAGE_CHECKLIST))
         if notify:
-            notify(f"{channel}: critic checklist empty or unreadable; draft shipped "
-                   f"with no critique")
+            # Wrapped like the capture recovery: a Slack timeout in the sink must not
+            # cost the run (PR #840 review).
+            try:
+                notify(f"{channel}: critic checklist empty or unreadable; draft shipped "
+                       f"with no critique")
+            except Exception:                     # noqa: BLE001
+                pass
         _flush()
         return Outcome(ACCEPTED, text, log_rows)
     order = None
@@ -672,13 +747,33 @@ def run(text, channel, at=None, runner=None, reviser=None, regate=None,
             # THE CONTRACT-VIOLATION RATE IS A NUMBER, not a suspicion (sp-a55d1ffb).
             # A row lands whenever the answer did not follow the strict format, so the
             # rate is countable from the log instead of being inferred from vibes.
-            if fmt != FORMAT_OK:
+            if fmt not in (FORMAT_OK, FORMAT_GATED):
                 log_rows.append(_row(at, channel, text, row["id"], fmt,
                                      f"answer did not follow the VERDICT contract "
                                      f"({fmt}); verdict honoured as {verdict}",
                                      attempt, STAGE_FORMAT))
             if verdict == FAIL:
                 failures.append((row, detail))
+        # GATED BEFORE FAILED: a refused row is unknown, not bad. Revising would act on
+        # a judgment that never happened and accepting would bank an unjudged draft, so
+        # the candidate leaves as neither (PR #509 review).
+        # QUALITY rows only. A refused style row fails open like any unanswerable style
+        # row: a style row is not worth starving a slot for (`parse_verdict`).
+        gated = [row["id"] for row, verdict, _d, _f in results
+                 if verdict == NOT_JUDGED and (row.get("tier") or STYLE) == QUALITY]
+        # NOTHING JUDGED IS NOT ACCEPTED (PR #509 round 3). A checklist of style rows
+        # only, every one refused, left `gated` and `failures` both empty and banked a
+        # draft nobody read. Style fails open per ROW, when some other row was judged;
+        # it cannot fail the whole critique open. Same reasoning as the empty-checklist
+        # branch above: an absent critic must not look like one that approved.
+        if not gated and results and all(v == NOT_JUDGED for _r, v, _d, _f in results):
+            gated = [row["id"] for row, _v, _d, _f in results]
+        if gated:
+            log_rows.append(_cost_row(at, channel, text, counts, attempt))
+            _flush()
+            return Outcome(GATED, "", log_rows,
+                           [f"critic-{cid}: not judged, model gate refused" for cid in gated],
+                           attempts=attempt)
         if not failures:
             log_rows.append(_cost_row(at, channel, text, counts, attempt))
             _flush()
@@ -692,6 +787,11 @@ def run(text, channel, at=None, runner=None, reviser=None, regate=None,
         attempt += 1
         try:
             revised = reviser(text, violations_for(failures))
+        except prompt_render.GateRefused as exc:
+            # The revision was never attempted. Not a verdict on the draft or the reviser.
+            log_rows.append(_cost_row(at, channel, text, counts, attempt))
+            _flush()
+            return Outcome(GATED, "", log_rows, [f"revise not run: {exc}"], attempts=attempt)
         except Exception as exc:                  # a broken reviser is not a hold
             reasons = [f"reviser raised: {exc}"]
             log_rows.append(_cost_row(at, channel, text, counts, attempt))

@@ -39,54 +39,33 @@ SWEEP_FAILURES=0
 # skipped without waking an agent. Empty means the sweep is healthy.
 ENV_HALT=""
 
-# DERIVED FROM WHAT THE LOG ACTUALLY CARRIED, not from what an exhausted CLI
-# might plausibly print. The observed line, once per failing instance, was:
-#   You've hit your weekly limit - resets Aug 18 at 2pm (America/Los_Angeles)
-# The auth siblings are included because they are the same CLASS -- the runner
-# cannot run at all, and no instance can fix that for another -- but the match
-# stays narrow on purpose. A loose pattern here silently converts ordinary
-# per-instance failures into a fleet-wide halt, which is worse than the noise
-# this replaces: the sweep would stop on one instance's ordinary bad day.
-# ANCHORED AT THE START OF A LINE, NOT MATCHED ANYWHERE (PR #198 review, minor).
-# The runner emits this as a line of its own; an AGENT that merely writes about
-# limits emits it inside a sentence or a bullet. Matched as a bare substring, an
-# agent discussing this very issue and then exiting non-zero would halt the whole
-# fleet and report the runner as dead -- a false halt is worse than the noise this
-# replaces, because it stops work that could have run.
-#
-# This is the same shape as ASK-747, fixed the same way: content that MENTIONS a
-# marker is not the marker being raised. There the fix was a column-0 trailer;
-# here it is a line anchor. Leading whitespace is tolerated (up to 3) because the
-# CLI pads some of these, but an indented quote inside agent prose does not reach
-# that far left.
-ENV_MARKERS="(you've |you have )?hit your (weekly|usage|session|[0-9]+-hour) limit|usage limit reached|credit balance is too low|invalid api key|authentication_error|please run /login"
+# ONE CLASSIFIER, THE WORKER'S (PR #421 round 16, minor). This file kept its own
+# copy: line-anchored, fence-stripped, and missing the 529 marker the worker's lib
+# learned from the 2026-08-18 log, so a real overload filed one ticket per
+# instance here while the worker halted cleanly. env-failure-lib.sh's rule is
+# stricter than the copy's anchor and fence strip together (EVERY non-blank line
+# must be the machine's), so agent prose quoting a marker, fenced or not, still
+# cannot halt the sweep. Sourced from beside this script, never from $SKEL: a
+# KIPI_REPO override points $SKEL at another tree.
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/env-failure-lib.sh"
 
-# FENCED CONTENT IS QUOTATION, NOT SPEECH (PR #198 review round 2, minor).
-# The line anchor alone was not enough: an agent pasting the runner's line inside
-# a ``` block puts it at column 0, which anchors just as well as the real thing.
-# Measured against a fenced fixture, the anchor-only pattern matched. Everything
-# between fences is something the agent is SHOWING, never something the runner
-# said, so it is removed before the pattern is applied.
-#
-# Residual, stated rather than papered over: an agent that quotes the line bare at
-# column 0, outside any fence, still reads as the runner. Narrowing further would
-# need to know who wrote each line, which this stream does not carry. The cost is
-# bounded -- a halted sweep resumes next run and files one honest-looking alert --
-# and the guard cases below pin the shapes that actually occur.
-strip_fenced() {  # strip_fenced <text> -> text with ``` blocks removed
-  printf '%s\n' "${1:-}" | awk '
-    /^[[:space:]]*```/ { inblock = !inblock; next }
-    !inblock { print }'
-}
+# THE FLEET KEY DOOR (ASK-4311). This sweep is unattended fleet work, so each
+# agent run bills a fleet API key through fleet-claude.sh, the one metered door:
+# it reads the key from the Keychain (never a command line), records what the
+# run cost, fails over key 1 to key 2, and refuses (exit 4 or 5, a line starting
+# `fleet_api_key:`) rather than falling back to the founder's plan.
+# KIPI_FLEET_API_KEYS=0 is the deliberate, loud way back to the plan. Resolved
+# from beside this script, never from $SKEL, for the reason the lib above is.
+HB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+FLEET_CLAUDE="${KIPI_FLEET_CLAUDE:-$HB_DIR/fleet-claude.sh}"
+[ -x "$FLEET_CLAUDE" ] || FLEET_CLAUDE="bash $HB_DIR/fleet-claude.sh"
 
-is_environmental() {  # is_environmental <agent-output>
-  strip_fenced "${1:-}" | grep -qiE "^[[:space:]]{0,3}($ENV_MARKERS)"
-}
-
-environmental_reason() {  # environmental_reason <agent-output> -> one line
-  strip_fenced "${1:-}" \
-    | grep -iE "^[[:space:]]{0,3}($ENV_MARKERS)" \
-    | head -1 | tr -d '\n' | cut -c1-120
+# A REFUSED DOOR IS ONE MACHINE-WIDE FACT, like an exhausted account (ASK-869):
+# no key, a paused fleet or a spent month refuses every instance the same way,
+# so it halts the sweep once instead of filing one failure per instance.
+door_refused() {  # door_refused <rc> <output> -> 0 when the key door refused the run
+  case "$1" in 4|5) ;; *) return 1 ;; esac
+  printf '%s\n' "$2" | grep -q '^fleet_api_key: '
 }
 
 log_step() {  # log_step <instance-name> <completed|skipped|failed> [note]
@@ -204,7 +183,10 @@ work_instance() {
   }
   local agent_tmp="$AGENT_TMP"
   local agent_rc=0
-  ( cd "$path" && KIPI_INSTANCE_NAME="$name" $TO claude -p "$prompt" </dev/null 2>&1 | tee -a "$LOG" > "$agent_tmp" ) || agent_rc=$?
+  # $FLEET_CLAUDE at the call (ASK-4311): the metered key door, never a bare
+  # `claude -p` that inherits whatever key is in the environment
+  # (test-subscription-only.sh holds every call to one of the two shapes).
+  ( cd "$path" && KIPI_INSTANCE_NAME="$name" KIPI_AGENT=openloops-heartbeat $TO $FLEET_CLAUDE -p "$prompt" </dev/null 2>&1 | tee -a "$LOG" > "$agent_tmp" ) || agent_rc=$?
   # Read it out, then delete it, BEFORE either branch decides anything. The
   # classifier below reads $agent_out and never the file, so there is exactly one
   # place the file has to go away and no future branch can be added past it --
@@ -225,9 +207,18 @@ work_instance() {
     # `.claude/rules/self-healing-retry.md` step 5 already states the rule --
     # environmental failures stop on attempt 1 and surface immediately, because
     # retrying cannot fix an environment. The heartbeat simply never applied it.
+    if door_refused "$agent_rc" "$agent_out"; then
+      ENV_HALT="fleet key door refused (exit $agent_rc: no key, paused, or the month's credit spent)"
+      echo "$(TS) heartbeat[$name]: $ENV_HALT -- halting the sweep, no plan fallback" >> "$LOG"
+      log_step "$name" skipped "environmental: $ENV_HALT"
+      return 0
+    fi
     if is_environmental "$agent_out"; then
-      ENV_HALT="$(environmental_reason "$agent_out")"
-      echo "$(TS) heartbeat[$name]: environmental failure ($ENV_HALT) -- halting the sweep" >> "$LOG"
+      # The marker travels to the ticket and the page; this log keeps the whole
+      # line (ASK-3981): a run killed at its timeout exits non-zero with whatever
+      # the agent printed, so the tail is not proof of the CLI.
+      ENV_HALT="$(environmental_marker "$agent_out")"
+      echo "$(TS) heartbeat[$name]: environmental failure ($(environmental_reason "$agent_out")) -- halting the sweep" >> "$LOG"
       # skipped, NOT failed: the environment refused the run, the instance did
       # not fail at anything. Recording it as a failure is what put a step-audit
       # ticket on top of the pile.

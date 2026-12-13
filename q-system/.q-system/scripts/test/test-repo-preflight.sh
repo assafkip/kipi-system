@@ -11,7 +11,7 @@
 # checkout, so 18 ready owner:sana issues across 14 projects are skipped as
 # out-of-repo every cycle. The obvious fix -- let the dispatcher iterate the
 # registry -- points an unattended loop that RUNS AGENTS, PUSHES BRANCHES AND ARMS
-# AUTO-MERGE at Alice, Prodigy_Gold and Pure_spectrum_Q. Codex called opt-in plus a
+# AUTO-MERGE at client-d, client-c and client-b. Codex called opt-in plus a
 # project filter inadequate for that, and it was right: opt-in says which repos a
 # human MEANT to enter, it says nothing about whether entering one is SAFE right
 # now. The preflight is the part that answers "safe right now".
@@ -72,8 +72,8 @@ bad() { FAIL=$((FAIL+1)); echo "  FAIL: $1"; }
 # --- STAGE 0: the defect, stated as a check that can fail --------------------
 if [ ! -f "$PREFLIGHT" ]; then
   echo "  FAIL: THE DEFECT: no repo-preflight.sh exists, so a dispatcher that iterates"
-  echo "        the registry would enter Alice / Prodigy_Gold / Pure_spectrum_Q with no"
-  echo "        check on control-code version, hooks, remote, branch protection,"
+  echo "        the registry would enter client-d / client-c / client-b with no"
+  echo "        check on hooks, remote, branch protection,"
   echo "        credentials, dirty state or a kill switch."
   echo "-------- 0 passed, 1 failed --------"
   exit 1
@@ -133,7 +133,7 @@ chmod +x "$STUBBIN/gh"
 export PATH="$STUBBIN:$PATH"
 
 # --- fixture builder ---------------------------------------------------------
-# A repo that passes ALL SEVEN items. Every failing fixture below is this one with
+# A repo that passes EVERY item. Every failing fixture below is this one with
 # exactly one thing broken, so a failure names one cause and not a pile.
 SKEL_WORKER="$REPO/q-system/.q-system/scripts/linear-worker.sh"
 # THE FIXTURE MODELS AN INSTANCE, SO IT IS BUILT FROM settings-template.json
@@ -258,7 +258,7 @@ make_good_repo() {
 run_preflight() { bash "$PREFLIGHT" "$1" "${2:-https://github.com/assafkip/$(basename "$1").git}" 2>&1; }
 pf_rc() { bash "$PREFLIGHT" "$1" "${2:-https://github.com/assafkip/$(basename "$1").git}" >/dev/null 2>&1; echo $?; }
 
-echo "== 1. the control: a repo that passes all seven items is ACCEPTED =="
+echo "== 1. the control: a repo that passes every item is ACCEPTED =="
 # THIS CASE IS THE POINT OF THE WHOLE STUB DESIGN. If it fails, every "refused"
 # assertion below is green for the wrong reason and proves nothing.
 GOOD="$(make_good_repo good)"
@@ -270,7 +270,7 @@ else
 fi
 
 echo
-echo "== 2. each of the seven items refuses ON ITS OWN, and names itself =="
+echo "== 2. each item refuses ON ITS OWN, and names itself =="
 # One fixture per item. The assertion is not just "refused" but "refused NAMING
 # this check" -- a preflight that refuses everything with one generic message is
 # useless to whoever has to fix the repo.
@@ -281,17 +281,35 @@ OUT="$(run_preflight "$KS")"
 { [ "$(pf_rc "$KS")" != "0" ] && echo "$OUT" | grep -q 'kill-switch'; } \
   && ok "kill-switch: a .kipi-no-dispatch file refuses the repo by name" \
   || bad "kill-switch did not refuse or did not name itself: $OUT"
+# The kill switch is the ONLY FAIL line, even on a repo that would fail another
+# check. dispatch-refusals.py drops a whole kill-switch tick on that promise; if
+# the kill switch ever joined the other FAIL lines, a real fault sharing the tick
+# would lose its 12h clock there (PR #681 r2). A wrong pin makes `remote` fail.
+OUT="$(run_preflight "$KS" "https://github.com/assafkip/not-killswitch.git")"
+{ [ "$(printf '%s\n' "$OUT" | grep -c '^FAIL ')" = "1" ] && printf '%s\n' "$OUT" | grep -q '^FAIL kill-switch:'; } \
+  && ok "kill-switch: it short-circuits, so it is the only FAIL line even with a wrong pin" \
+  || bad "kill-switch is not the only FAIL line, so dispatch-refusals.py would drop a real fault: $OUT"
 
-# 2b. control-code version: the repo's worker copy has drifted from the skeleton's.
-# kipi update is manual, so an instance can be months behind -- running THAT copy
-# is running control code nobody reviewed, on a loop that merges its own PRs.
+# 2b. control-code is RETIRED (ASK-3526), so the target's worker copy is never a
+# reason to refuse. The dispatcher runs the pinned skeleton's worker against
+# --repo; the target's copy never executes. Hashing it refused both opted-in
+# repos from 2026-10-25 (one worker change, #544), a fleet gone dark for a file
+# nobody runs. Both shapes must be ACCEPTED: a copy that drifted, and a repo that
+# carries no copy at all. No repo names here: this file ships to every instance.
 CC="$(make_good_repo controlcode)"
 echo '# drifted' >> "$CC/q-system/.q-system/scripts/linear-worker.sh"
 fixture_git "$CC" commit -qam drift >/dev/null 2>&1
 OUT="$(run_preflight "$CC")"
-{ [ "$(pf_rc "$CC")" != "0" ] && echo "$OUT" | grep -q 'control-code'; } \
-  && ok "control-code: a worker copy that drifted from the skeleton refuses by name" \
-  || bad "control-code drift did not refuse or did not name itself: $OUT"
+{ [ "$(pf_rc "$CC")" = "0" ] && ! echo "$OUT" | grep -q 'control-code'; } \
+  && ok "control-code retired: a drifted worker copy in the target is ACCEPTED" \
+  || bad "a drifted worker copy, which never executes, still refuses the repo: $OUT"
+CN="$(make_good_repo noworker)"
+fixture_git "$CN" rm -q q-system/.q-system/scripts/linear-worker.sh >/dev/null 2>&1
+fixture_git "$CN" commit -qm noworker >/dev/null 2>&1
+OUT="$(run_preflight "$CN")"
+{ [ "$(pf_rc "$CN")" = "0" ] && ! echo "$OUT" | grep -q 'control-code'; } \
+  && ok "control-code retired: a target with NO worker copy is ACCEPTED" \
+  || bad "a target without a worker copy still refuses, on a file the dispatcher never runs: $OUT"
 
 # 2c. hook presence
 HK="$(make_good_repo hooks)"
@@ -334,13 +352,77 @@ RC=$(STUB_GH_AUTH=broken bash "$PREFLIGHT" "$GOOD" "https://github.com/assafkip/
   && ok "credentials: a broken gh auth refuses by name" \
   || bad "broken credentials were accepted: $OUT"
 
-# 2h. dirty working tree: uncommitted work in a CLIENT repo belongs to a human, and
-# an agent that branches and commits there captures it into its own PR.
-DT="$(make_good_repo dirty)"; echo "someones work in progress" > "$DT/notes.txt"
+# 2h. dirty working tree: RETIRED as a refusal (ASK-3526). Uncommitted work in the
+# main checkout belongs to a human, and it still cannot reach an agent: the worker
+# cuts every issue tree from origin with `git worktree add` and never checks out,
+# merges, resets, stashes or commits in the target's main checkout. The guarantee
+# moved from a refusal to the structural assertion below, which fails if any
+# mutating git verb is ever aimed at $TARGET_REPO. The founder's live repos always
+# carry uncommitted output, so the refusal kept them out permanently.
+DT="$(make_good_repo wipwork)"; echo "someones work in progress" > "$DT/notes.txt"
 OUT="$(run_preflight "$DT")"
-{ [ "$(pf_rc "$DT")" != "0" ] && echo "$OUT" | grep -q 'dirty'; } \
-  && ok "dirty: an uncommitted working tree refuses by name" \
-  || bad "a dirty tree was accepted, so a human's WIP can be swept into an agent PR: $OUT"
+{ [ "$(pf_rc "$DT")" = "0" ] && [ -f "$DT/notes.txt" ]; } \
+  && ok "an uncommitted working tree no longer refuses, and the human's file is untouched" \
+  || bad "a working tree with uncommitted work is still refused: $OUT"
+NG="$WORK/not-a-repo"; mkdir -p "$NG"
+OUT="$(run_preflight "$NG")"
+{ [ "$(pf_rc "$NG")" != "0" ] && echo "$OUT" | grep -q '^FAIL git:'; } \
+  && ok "a path that is not a git repository still refuses, by name" \
+  || bad "a non-repo path was not refused as git: $OUT"
+
+# THE GUARANTEE THAT REPLACED THE DIRTY REFUSAL. Every git command the worker and
+# converge aim at the target repo must be one that cannot touch its working tree.
+# Allowlist, not denylist: a verb nobody thought of is refused by default.
+# Comment lines are dropped first, so a comment naming a forbidden verb does not
+# fail the scan; quoted, unquoted and braced spellings all count (PR #579 review).
+target_git_verbs() {
+  grep -hvE '^[[:space:]]*#' "$@" \
+    | grep -oE 'git -C "?\$\{?TARGET_REPO\}?"? [a-z-]+' | awk '{print $NF}' | sort -u
+}
+# Spelled out, not $WORKER: that variable is set further down, in case 11.
+W2H="$REPO/q-system/.q-system/scripts/linear-worker.sh"
+BADVERBS="$(target_git_verbs "$W2H" "$REPO/q-system/.q-system/scripts/converge.sh" | grep -vxE 'fetch|worktree|rev-parse|ls-remote' || true)"
+[ -z "$BADVERBS" ] \
+  && ok "the worker and converge only fetch, add worktrees and read refs in the target repo (ls-remote reads the remote's HEAD, ASK-3550)" \
+  || bad "a mutating git verb is aimed at the target's main checkout: $BADVERBS"
+# POSITIVE CONTROL (PR #579 review): an empty scan also comes from a wrong path or
+# a missing file, which would read as "no mutating verb". The real files must show
+# the verbs they are known to use.
+KNOWN="$(target_git_verbs "$W2H" "$REPO/q-system/.q-system/scripts/converge.sh" | tr '\n' ' ')"
+case "$KNOWN" in
+  *fetch*worktree*) ok "positive control: the scan reads the real files (verbs seen: $KNOWN)" ;;
+  *) bad "the scan found no known verbs, so it is not reading the worker and converge: '$KNOWN'" ;;
+esac
+# receipt_tree (converge.sh) feeds add/commit/reset, so it must never return the
+# MAIN checkout, even when a human has the issue branch checked out there.
+RT="$WORK/rt-main"; git init -q -b sana/ASK-1 "$RT"
+( cd "$RT" && git -c user.email=t@e -c user.name=t commit -q --allow-empty -m init \
+  && git branch -q other && git worktree add -q "$WORK/rt-wt" other ) >/dev/null 2>&1
+RTH="$WORK/rt.sh"
+{ awk '/^receipt_tree\(\) \{/,/^\}/' "$REPO/q-system/.q-system/scripts/converge.sh"; } > "$RTH"
+R_MAIN="$(TARGET_REPO="$RT" bash -c '. "$1"; receipt_tree sana/ASK-1' _ "$RTH")"
+R_WT="$(TARGET_REPO="$RT" bash -c '. "$1"; receipt_tree other' _ "$RTH")"
+[ -z "$R_MAIN" ] \
+  && ok "receipt_tree never returns the main checkout, even on the issue branch" \
+  || bad "receipt_tree returned the main checkout ($R_MAIN), so converge could commit and reset in a human's tree"
+case "$R_WT" in
+  *rt-wt) ok "receipt_tree still finds a real issue worktree" ;;
+  *) bad "receipt_tree no longer finds the issue worktree (got '$R_WT')" ;;
+esac
+# Negative self-test: the same scan over a copy carrying one checkout line must fire.
+MUTW="$WORK/worker-mutant.sh"; cp "$W2H" "$MUTW"
+echo 'git -C "$TARGET_REPO" checkout -q main' >> "$MUTW"
+echo 'git -C "${TARGET_REPO}" stash' >> "$MUTW"
+echo '# git -C "$TARGET_REPO" reset is only a comment' >> "$MUTW"
+MV="$(target_git_verbs "$MUTW" | tr '\n' ' ')"
+case "$MV" in *checkout*stash*) true ;; *) false ;; esac && ! printf '%s' "$MV" | grep -qw reset \
+  && ok "negative self-test: the scan catches a planted checkout and a braced stash, and skips a comment" \
+  || bad "the scan missed a planted mutation or read a comment (saw: $MV), so the guarantee above proves nothing"
+# The one allowed form is the path canonicalizer, a subshell that only runs pwd.
+grep -nE '^[^#]*\bcd "?\$TARGET_REPO' "$W2H" "$REPO/q-system/.q-system/scripts/converge.sh" \
+    | grep -vF '$(cd "$TARGET_REPO" && pwd)' \
+  && bad "a cd into the target's main checkout exists" \
+  || ok "nothing cds into the target's main checkout"
 
 echo
 echo "== 3. the preflight FAILS CLOSED, which is the opposite of stale_check =="
@@ -644,6 +726,19 @@ grep -qE 'git -C "\$TARGET_REPO" (fetch|worktree|rev-parse)' "$WORKER" \
 grep -qE '\$SKEL/kipi|\$SKEL/plugins' "$WORKER" \
   && ok "control-code references still point at the skeleton" \
   || bad "the agent's kipi/prd-os references were repointed at a repo that has neither"
+# NO CWD-RELATIVE CONTROL SCRIPT IN THE AGENT PROMPT (ASK-3526). The agent runs
+# with cwd = the target worktree, so `python3 q-system/...` runs the TARGET's
+# copy: stale in an instance, absent in a repo with no q-system. That was the one
+# place a target copy of control code really executed, and it is what made
+# preflight's control-code hash look necessary.
+# Matched anywhere on a line, not only at its start, so a backticked or chained
+# form (`cd x && python3 q-system/...`) is caught too (review of PR #574).
+# Quoted and .claude-relative forms too (PR #574 round 3): a control script
+# reached as "q-system/..." or .claude/... runs from the target just the same.
+REL_CTRL="$(grep -nE '(python3|bash)[[:space:]]+["'"'"']?(\./)?(q-system/|plugins/|\.claude/|kipi[[:space:]])' "$WORKER")"
+[ -z "$REL_CTRL" ] \
+  && ok "no agent-prompt command runs a control script relative to the target worktree" \
+  || bad "the prompt runs a control script from the target worktree, not the skeleton: $REL_CTRL"
 # The registry itself lives in the skeleton; only the path being looked UP is the target.
 grep -qE 'REG="\$SKEL/instance-registry.json"' "$WORKER" \
   && ok "identity is resolved from the SKELETON's registry, keyed on the target path" \
@@ -730,6 +825,132 @@ rmdir "$TL" 2>/dev/null || true
 { [ "$A" = "GOT" ] && [ "$B" = "DENIED" ]; } \
   && ok "a second dispatcher is DENIED while the turn is held ($A then $B)" \
   || bad "the turn lock is not exclusive ($A then $B)"
+
+# THE SAME CASE UNDER uutils mkdir (ASK-3915, the ASK-3968 race). On Ubuntu 26.04
+# mkdir is uutils coreutils, which treats EEXIST as success inside its check-then-
+# create window. A shim mkdir that says yes to an existing directory is that window
+# made permanent, so the case is deterministic on any OS: a held turn (lock dir plus
+# its owner marker, which sits BESIDE the dir) must still DENY the second dispatcher.
+UUMKDIR="$WORK/uumkdir"; mkdir -p "$UUMKDIR"
+printf '#!/bin/sh\n/bin/mkdir "$@" 2>/dev/null\nexit 0\n' > "$UUMKDIR/mkdir"; chmod +x "$UUMKDIR/mkdir"
+mkdir -p "$TL"; printf 'pid=1\n' > "$TL.owner"
+C="$(PATH="$UUMKDIR:$PATH" KIPI_DISPATCH_TURNLOCK="$TL" bash "$LOCKH" 2>/dev/null)"
+[ "$C" = "DENIED" ] \
+  && ok "a mkdir that says yes to a held turn still DENIES the second dispatcher" \
+  || bad "under a uutils-style mkdir a held turn was taken again ($C): two dispatchers share one turn"
+# A stale lock that carries its owner marker is still reaped, or every later turn
+# is denied forever.
+touch -t 202601010000 "$TL" "$TL.owner"
+D="$(KIPI_DISPATCH_TURNLOCK="$TL" bash "$LOCKH" 2>/dev/null)"
+[ "$D" = "GOT" ] \
+  && ok "a stale turn lock with its owner marker is reaped and taken" \
+  || bad "a stale turn lock with an owner marker was never reaped ($D): the dispatcher wedges"
+{ [ -e "$TL" ] || [ -e "$TL.owner" ]; } && bad "the turn lock outlived the shell that held it" || ok "the turn lock is released, marker and all"
+
+# A ROLLBACK MUST NOT WEDGE THE FLEET (PR #635 round 1, major). Every copy before
+# ASK-3915 reaps with a bare rmdir, which refuses a directory that is not empty,
+# and pinned checkouts let an old and a new copy share this path. A holder killed
+# mid-turn runs no EXIT trap, so what it leaves is what an old reaper meets: the
+# lock directory has to be EMPTY, the marker beside it.
+LOCKK="$WORK/lockk.sh"
+{ echo 'set -uo pipefail'; echo 'say() { :; }'
+  awk '/^turn_lock\(\) \{/,/^\}/' "$DISPATCH"
+  echo 'turn_lock && { echo GOT; kill -9 $$; }'; } > "$LOCKK"
+K="$(KIPI_DISPATCH_TURNLOCK="$TL" bash "$LOCKK" 2>/dev/null)"
+{ [ "$K" = "GOT" ] && [ -d "$TL" ] && [ -z "$(ls -A "$TL")" ] && rmdir "$TL"; } \
+  && ok "a holder killed mid-turn leaves an empty lock dir, so an older copy's rmdir can still reap it" \
+  || bad "a killed holder left a lock an older reaper cannot clear ($K; contents: $(ls -A "$TL" 2>/dev/null | tr '\n' ' ')): a rollback wedges dispatch"
+# What that older reaper leaves behind is a marker with no directory. It ages out,
+# or this copy is the one that wedges.
+[ -e "$TL.owner" ] || printf 'pid=1\n' > "$TL.owner"
+S1="$(KIPI_DISPATCH_TURNLOCK="$TL" bash "$LOCKH" 2>/dev/null)"
+touch -t 202601010000 "$TL.owner"; rmdir "$TL" 2>/dev/null || true
+S2="$(KIPI_DISPATCH_TURNLOCK="$TL" bash "$LOCKH" 2>/dev/null)"
+{ [ "$S1" = "DENIED" ] && [ "$S2" = "GOT" ]; } \
+  && ok "a fresh marker alone still holds the turn, and a stale one alone is reaped ($S1 then $S2)" \
+  || bad "a marker with no lock dir is misjudged ($S1 then $S2; want DENIED then GOT)"
+{ [ -e "$TL" ] || [ -e "$TL.owner" ]; } && bad "the reaped-marker turn was not released" || true
+
+# RELEASED ONLY BY ITS OWNER (PR #635 round 1, minor). A turn can outlive the
+# 3600s reap window, because kipi work runs inside it. When a second dispatcher
+# reaps that holder and takes the turn, the first one exiting must not delete the
+# second one's lock, or a third walks in mid-turn.
+LOCKW="$WORK/lockw.sh"
+{ echo 'set -uo pipefail'; echo 'say() { :; }'
+  awk '/^turn_lock\(\) \{/,/^\}/' "$DISPATCH"
+  echo 'if turn_lock; then echo GOT; while [ ! -e "$REL" ]; do sleep 0.1; done; else echo DENIED; fi'; } > "$LOCKW"
+wait_got() { local i; for i in $(seq 1 50); do [ "$(cat "$1" 2>/dev/null)" = "GOT" ] && return 0; sleep 0.1; done; return 1; }
+TL3="$WORK/turnlock3.d"
+REL="$WORK/rel1" KIPI_DISPATCH_TURNLOCK="$TL3" bash "$LOCKW" > "$WORK/p1.out" 2>/dev/null & P1=$!
+wait_got "$WORK/p1.out"
+touch -t 202601010000 "$TL3" "$TL3.owner"
+REL="$WORK/rel2" KIPI_DISPATCH_TURNLOCK="$TL3" bash "$LOCKW" > "$WORK/p2.out" 2>/dev/null & P2=$!
+wait_got "$WORK/p2.out"
+: > "$WORK/rel1"; wait "$P1" 2>/dev/null
+P3="$(KIPI_DISPATCH_TURNLOCK="$TL3" bash "$LOCKH" 2>/dev/null)"
+: > "$WORK/rel2"; wait "$P2" 2>/dev/null
+{ [ "$(cat "$WORK/p2.out")" = "GOT" ] && [ "$P3" = "DENIED" ]; } \
+  && ok "a reaped holder exiting leaves the new holder's lock alone (third dispatcher $P3)" \
+  || bad "a reaped holder released a lock it no longer owned (second $(cat "$WORK/p2.out"), third $P3): two dispatchers share a turn"
+{ [ -e "$TL3" ] || [ -e "$TL3.owner" ]; } && bad "the new holder's lock outlived it" || ok "the new holder releases its own lock on exit"
+
+# A REAPER THAT LOST THE RACE MUST NOT UNLINK THE WINNER'S MARKER (ASK-3978, PR #635
+# round 2). The age is read, then the path is removed. A reaper paused between the
+# two (it used to log there) finds the path holding the winner's FRESH marker, and
+# unlinking it leaves a lock the winner's owner-only release will not remove: every
+# turn DENIED for an hour, nothing alive holding it. Modelled by a reaper whose log
+# write sleeps, so the winner reaps and takes the turn inside that window.
+LOCKS="$WORK/locks.sh"
+{ echo 'set -uo pipefail'; echo 'say() { sleep 2; }'
+  awk '/^turn_lock\(\) \{/,/^\}/' "$DISPATCH"
+  echo 'turn_lock && echo GOT || echo DENIED'; } > "$LOCKS"
+TL4="$WORK/turnlock4.d"
+mkdir -p "$TL4"; printf 'pid=1\n' > "$TL4.owner"; touch -t 202601010000 "$TL4" "$TL4.owner"
+KIPI_DISPATCH_TURNLOCK="$TL4" bash "$LOCKS" > "$WORK/slow.out" 2>/dev/null & SLOW=$!
+sleep 0.5
+REL="$WORK/rel4" KIPI_DISPATCH_TURNLOCK="$TL4" bash "$LOCKW" > "$WORK/w4.out" 2>/dev/null & W4=$!
+wait_got "$WORK/w4.out"
+wait "$SLOW" 2>/dev/null
+W4_MARK="$(cat "$TL4.owner" 2>/dev/null)"
+: > "$WORK/rel4"; wait "$W4" 2>/dev/null
+AFTER="$(KIPI_DISPATCH_TURNLOCK="$TL4" bash "$LOCKH" 2>/dev/null)"
+{ [ "$(cat "$WORK/w4.out")" = "GOT" ] && [ -n "$W4_MARK" ] && [ "$W4_MARK" != "pid=1" ] && [ "$AFTER" = "GOT" ]; } \
+  && ok "a reaper that lost the race leaves the winner's marker, and the turn frees on the winner's exit" \
+  || bad "a slow reaper unlinked the winner's fresh marker (winner $(cat "$WORK/w4.out"), marker '${W4_MARK}', next turn $AFTER): dispatch stalls an hour"
+rmdir "$TL4" 2>/dev/null; rm -f "$TL4.owner" 2>/dev/null; true
+# The same window opened at the READ, which only the re-check closes: a stat that
+# answers with what it saw, but late. The loser's age reading is the stale marker's;
+# by the time it acts, the winner has replaced it.
+SLOWSTAT="$WORK/slowstat"; mkdir -p "$SLOWSTAT"
+REALSTAT="$(command -v stat)"
+printf '#!/bin/sh\nout="$(%s "$@")" || exit $?\nsleep 2\nprintf "%%s\\n" "$out"\n' "$REALSTAT" > "$SLOWSTAT/stat"; chmod +x "$SLOWSTAT/stat"
+mkdir -p "$TL4"; printf 'pid=1\n' > "$TL4.owner"; touch -t 202601010000 "$TL4" "$TL4.owner"
+PATH="$SLOWSTAT:$PATH" KIPI_DISPATCH_TURNLOCK="$TL4" bash "$LOCKH" > "$WORK/slow2.out" 2>/dev/null & SLOW=$!
+sleep 0.5
+REL="$WORK/rel5" KIPI_DISPATCH_TURNLOCK="$TL4" bash "$LOCKW" > "$WORK/w5.out" 2>/dev/null & W5=$!
+wait_got "$WORK/w5.out"
+wait "$SLOW" 2>/dev/null
+W5_MARK="$(cat "$TL4.owner" 2>/dev/null)"
+: > "$WORK/rel5"; wait "$W5" 2>/dev/null
+AFTER2="$(KIPI_DISPATCH_TURNLOCK="$TL4" bash "$LOCKH" 2>/dev/null)"
+{ [ "$(cat "$WORK/w5.out")" = "GOT" ] && [ -n "$W5_MARK" ] && [ "$W5_MARK" != "pid=1" ] && [ "$AFTER2" = "GOT" ]; } \
+  && ok "a reaper whose age reading went stale re-checks, and leaves the winner's marker" \
+  || bad "a reaper acted on a stale age reading and unlinked the winner's marker (winner $(cat "$WORK/w5.out"), marker '${W5_MARK}', next turn $AFTER2)"
+rmdir "$TL4" 2>/dev/null; rm -f "$TL4.owner" 2>/dev/null; true
+# A REAP THAT FAILED SAYS SO (PR #639 round 1). A stale lock dir that is not empty
+# refuses rmdir; the log must not report a clean reap while every turn is denied.
+LOCKV="$WORK/lockv.sh"
+{ echo 'set -uo pipefail'; echo 'say() { echo "SAY: $*"; }'
+  awk '/^turn_lock\(\) \{/,/^\}/' "$DISPATCH"
+  echo 'turn_lock && echo GOT || echo DENIED'; } > "$LOCKV"
+mkdir -p "$TL4"; : > "$TL4/stray"; touch -t 202601010000 "$TL4"
+V="$(KIPI_DISPATCH_TURNLOCK="$TL4" bash "$LOCKV" 2>/dev/null)"
+case "$V" in
+  *"could NOT be removed"*DENIED) ok "a stale lock that cannot be removed is logged as such, and the turn is denied" ;;
+  *) bad "a failed reap was not reported as failed: $(printf '%s' "$V" | tr '\n' ' ')" ;;
+esac
+printf '%s' "$V" | grep -q 'reaped a stale' && bad "a failed reap was still logged as a clean reap" || true
+rm -f "$TL4/stray" "$TL4.owner" 2>/dev/null; rmdir "$TL4" 2>/dev/null; true
 
 # THE SAME CASE UNDER GNU stat. This is the CI failure, reproduced on purpose.
 # The BSD form `stat -f %m` is valid on macOS and means --file-system on GNU,
@@ -853,23 +1074,20 @@ WORKLINE="$(grep -n 'bash ./kipi work' "$DISPATCH" | head -1 | cut -d: -f1)"
   && ok "the preflight is reached BEFORE any worker is invoked" \
   || bad "the preflight does not precede the worker call, so an agent could start in an unvetted repo"
 
-echo "== 19. a CLIENT ENGAGEMENT repo is refused even when opted in (ASK-741) =="
-# Founder decision 2026-08-13: "no. unattended agents should not reach a client repo."
+echo "== 19. a CLIENT ENGAGEMENT repo is ENTERED like any repo (RULE-2026-10-30-A) =="
+# Founder, 2026-10-30, verbatim: "If consulting tickets and client project tickets
+# are not in the worker, they will never get done. I want to change the ruling that
+# they stay out. The unattended agent should and can reach client repos to work on
+# the tickets. That's the ruling from now on." It supersedes the 2026-08-13
+# decision ("no. unattended agents should not reach a client repo") that this case
+# used to assert, with the opposite expectation.
 #
-# The property under test is NOT "client repos are off by default" -- case 5 already
-# covers default-off, and a default is not a refusal. It is that an engagement repo
-# carrying dispatch.enabled: true, and passing all seven other items, is STILL
-# absent from the pick list. Opt-in is what this has to survive.
-#
-# EVERY NAME HERE IS INVENTED. This repo is public (102 stars, 23 forks) and
-# client-name-guard.py blocks client names reaching it; a fixture named after a real
-# engagement would be the leak the guard exists to stop. The test is about the PATH
-# SHAPE, so invented names test it exactly as well as real ones would -- which is
-# itself the evidence that the derivation is not a name list.
+# EVERY NAME HERE IS INVENTED. This repo is public and client-name-guard.py blocks
+# client names reaching it. The property is about PATH SHAPE: a repo under an
+# engagement root, and the root itself, get no refusal for being there.
 
 # make_good_repo builds at $WORK/$name and pins origin to that same name, so it
-# cannot build a NESTED path whose registry row name differs. Engagement-ness is a
-# property of the path and nothing else, so the two have to be separable here.
+# cannot build a NESTED path whose registry row name differs.
 make_good_repo_at() {
   local rowname="$1"
   local sub="$2"
@@ -879,150 +1097,57 @@ make_good_repo_at() {
   printf '%s' "$dir"
 }
 
-# A client that DOES NOT EXIST TODAY. If this is refused, the refusal cannot be
-# coming from a list of the twelve engagements currently in the registry -- which is
-# the only durable proof that onboarding client thirteen needs no code change.
 NEWCLIENT="$(make_good_repo_at newclient consulting/projects/zzz-new-client)"
-# The negative control, built by the SAME builder, differing ONLY in path shape.
-# Without this the section could pass by refusing everything.
-OWNPROJ="$(make_good_repo_at ownproj cole-gtm/projects/own-thing)"
 INTELCLIENT="$(make_good_repo_at intelclient intel/projects/zzz-other-client)"
-
-OUT="$(run_preflight "$NEWCLIENT" "https://github.com/assafkip/newclient.git")"
-{ [ "$(pf_rc "$NEWCLIENT" "https://github.com/assafkip/newclient.git")" != "0" ] \
-    && printf '%s' "$OUT" | grep -q 'client-repo'; } \
-  && ok "an engagement repo that does not exist today is refused, and names client-repo" \
-  || bad "THE DEFECT: a not-yet-existing client repo was accepted: $OUT"
-
-printf '%s' "$OUT" | grep -q 'even when dispatch.enabled is true' \
-  && ok "the refusal states WHY, naming opt-in explicitly" \
-  || bad "the refusal does not say why, so it reads like any other skip: $OUT"
-
-OUT="$(run_preflight "$INTELCLIENT" "https://github.com/assafkip/intelclient.git")"
-{ [ "$(pf_rc "$INTELCLIENT" "https://github.com/assafkip/intelclient.git")" != "0" ] \
-    && printf '%s' "$OUT" | grep -q 'client-repo'; } \
-  && ok "the second engagement root is refused too, not just the first" \
-  || bad "an engagement root was not covered: $OUT"
-
-# THE OTHER DIRECTION. A check that refuses everything is not a check, and the
-# founder's own projects/ dirs are the same SHAPE one level up -- so this is the
-# case that proves the derivation discriminates rather than pattern-matching
-# "/projects/".
-[ "$(pf_rc "$OWNPROJ" "https://github.com/assafkip/ownproj.git")" = "0" ] \
-  && ok "a NON-engagement repo under the founder's own root still passes" \
-  || bad "the guard over-matched and refused one of the founder's own repos: $(run_preflight "$OWNPROJ" "https://github.com/assafkip/ownproj.git")"
-
-# THE ENGAGEMENT ROOT ITSELF IS REFUSED (ASK-754). THIS ASSERTION IS INVERTED.
-#
-# It used to assert the opposite -- "the engagement ROOT itself is not treated as a
-# client engagement" -- on the reading that the founder meant only "the engagement
-# instances NESTED UNDER consulting/projects/*". Inverting it is part of the fix, not
-# collateral: while the suite pinned the old behaviour, the hole could not be closed
-# without a red test, and a green suite read as proof the root was safe on purpose.
-#
-# What changed is evidence, not taste. Measured 2026-08-14 on the one repo that
-# reading admits -- the ASK_AI_consultant row, whose path IS the consulting
-# engagement root: 12 TRACKED files under clients/, all 11 engagement repos nested
-# beneath it, and q-consult/ (998 files) is the live publishing engine.
-# (No absolute home path here on purpose: the skeleton sweep greps this tree for
-# an absolute home-directory prefix, and this test ships to every instance.)
-# The founder's condition for this call was "if it holds client material, it should
-# be refused" -- it holds client material in its own git history.
 ROOTREPO="$(make_good_repo_at rootrepo consulting)"
-OUT="$(run_preflight "$ROOTREPO" "https://github.com/assafkip/rootrepo.git")"
-{ [ "$(pf_rc "$ROOTREPO" "https://github.com/assafkip/rootrepo.git")" != "0" ] \
-    && printf '%s' "$OUT" | grep -q 'client-repo'; } \
-  && ok "the engagement ROOT itself is refused, and names client-repo" \
-  || bad "THE DEFECT: the engagement root -- which holds tracked client material and every nested engagement -- was accepted: $OUT"
+OWNPROJ="$(make_good_repo_at ownproj cole-gtm/projects/own-thing)"
 
-# THE DISCRIMINATION CASE FOR THE NEW GLOB, kept adjacent to it. */<root> must match
-# only when <root> is the LAST component. A founder root that merely CONTAINS an
-# engagement root name as a prefix or suffix is not an engagement root, and a rule
-# that refused those would be the over-match that gets a gate switched off.
-NEARMISS="$(make_good_repo_at nearmiss consulting-notes)"
-[ "$(pf_rc "$NEARMISS" "https://github.com/assafkip/nearmiss.git")" = "0" ] \
-  && ok "a path whose last component merely CONTAINS an engagement root name still passes" \
-  || bad "the new root glob over-matched on a substring: $(run_preflight "$NEARMISS" "https://github.com/assafkip/nearmiss.git")"
+for CASE in "newclient:$NEWCLIENT" "intelclient:$INTELCLIENT" "rootrepo:$ROOTREPO"; do
+  _n="${CASE%%:*}"; _p="${CASE#*:}"
+  OUT="$(run_preflight "$_p" "https://github.com/assafkip/$_n.git")"
+  { [ "$(pf_rc "$_p" "https://github.com/assafkip/$_n.git")" = "0" ] \
+      && ! printf '%s' "$OUT" | grep -q 'client-repo'; } \
+    && ok "client-shaped repo $_n passes preflight with no client-repo refusal" \
+    || bad "client-shaped repo $_n is still refused, against RULE-2026-10-30-A: $OUT"
+done
 
-# NO BYPASS SURFACE, same rule the dispatcher is held to by case 8.
-grep -qE '^ENGAGEMENT_ROOTS="[a-z ]+"$' "$PREFLIGHT" \
-  && ok "the engagement roots are a literal in the script, not an override" \
-  || bad "the engagement roots are not a plain literal, so they may be overridable"
-grep -nE 'ENGAGEMENT_ROOTS="?\$\{|KIPI_[A-Z_]*ENGAGEMENT|KIPI_[A-Z_]*CLIENT' "$PREFLIGHT" \
-  && bad "an env var can redefine what counts as a client repo" \
-  || ok "no env var can redefine what counts as a client repo"
+# THE REMAINING CHECKS STILL PROTECT CLIENT WORK. The reversal removed one refusal,
+# not the gate: a client repo with the kill switch dropped, or with a human's
+# uncommitted work in it, must still refuse. Without this the section would pass
+# on a preflight that waves every client repo through.
+CLIENTKS="$(make_good_repo_at clientks consulting/projects/zzz-ks-client)"
+: > "$CLIENTKS/.kipi-no-dispatch"
+OUT="$(run_preflight "$CLIENTKS" "https://github.com/assafkip/clientks.git")"
+{ [ "$(pf_rc "$CLIENTKS" "https://github.com/assafkip/clientks.git")" != "0" ] \
+    && printf '%s' "$OUT" | grep -q '^FAIL kill-switch:'; } \
+  && ok "a client repo with .kipi-no-dispatch still refuses, by name" \
+  || bad "the kill switch no longer protects a client repo: $OUT"
+# The fixture path must not contain the word the assertion greps for, or the
+# check passes on the path. The first cut named this dir zzz-dirty-client.
+CLIENTDIRTY="$(make_good_repo_at clientwip consulting/projects/zzz-wip-client)"
+echo "human work in progress" > "$CLIENTDIRTY/wip.txt"
+OUT="$(run_preflight "$CLIENTDIRTY" "https://github.com/assafkip/clientwip.git")"
+{ [ "$(pf_rc "$CLIENTDIRTY" "https://github.com/assafkip/clientwip.git")" = "0" ] \
+    && [ -f "$CLIENTDIRTY/wip.txt" ]; } \
+  && ok "a client repo with uncommitted human work is entered, and the work is untouched" \
+  || bad "a client repo with uncommitted work is still refused (check 5 retired, ASK-3526): $OUT"
 
 echo
-echo "== 20. the client-repo refusal is ABSENT from the pick list, and SAID (ASK-741) =="
-# End to end through the dispatcher's own selection, not the preflight in isolation.
-# Both rows are opted in; only the shape differs.
+echo "== 20. an opted-in client repo REACHES the pick list (RULE-2026-10-30-A) =="
+# End to end through the dispatcher's own selection, not the preflight alone.
 REG5="$WORK/reg5.json"
 mk_registry "$REG5" "newclient|$NEWCLIENT|true" "ownproj|$OWNPROJ|true"
-# stdout is the SELECTION; stderr carries say(). Merging them makes `grep newclient`
-# match the refusal REASON, which reports a correctly-refused repo as selected.
+# stdout is the SELECTION; stderr carries say().
 PICKS5="$(KIPI_DISPATCH_REGISTRY="$REG5" KIPI_DISPATCH_CURSOR="$WORK/cursor5" bash "$HARNESS" 2>"$WORK/say5.log")"
 printf '%s' "$PICKS5" | grep -q 'ownproj' \
-  && ok "the opted-in NON-client repo IS selected (so the absence below means something)" \
+  && ok "the opted-in non-client repo IS selected" \
   || bad "the non-client control never reached the pick list, so this section proves nothing"
 printf '%s' "$PICKS5" | grep -q 'newclient' \
-  && bad "THE DEFECT: an opted-in client engagement repo is SELECTED for unattended dispatch" \
-  || ok "an opted-in client engagement repo is ABSENT from the pick list"
-
-# A SILENT REFUSAL IS THE DEFECT, NOT THE FIX. The founder has to be able to tell a
-# refusal from an empty queue, so the reason is asserted, not just the absence.
-grep -q 'FAIL client-repo' "$WORK/say5.log" \
-  && ok "the run output states WHY the repo was refused" \
-  || bad "the refusal is silent in the run output: $(cat "$WORK/say5.log")"
-# The counted shape daily-linear-digest.py's third section scrapes.
-grep -qE '[0-9]+ repo\(s\) REFUSED as client engagement repos' "$WORK/say5.log" \
-  && ok "the run output carries the counted line the daily digest reads" \
-  || bad "no counted line, so the digest's third section cannot show this: $(cat "$WORK/say5.log")"
-
-echo
-echo "== 21. MUTATION: break the derivation and case 20 must go RED (ASK-741) =="
-# A guard whose test stays green with the guard removed is decoration.
-# THE MUTANT MUST SIT AT THE SAME DEPTH AS THE REAL SCRIPT. repo-preflight.sh
-# derives SKELETON from its own ${BASH_SOURCE[0]} as "../../.." -- deliberately, so
-# the control-code reference follows the code rather than $PWD. A mutant dropped at
-# $WORK/mutant-preflight.sh therefore resolves SKELETON to a directory three levels
-# above mktemp, finds no linear-worker.sh there, and refuses on CONTROL-CODE. It was
-# measured doing exactly that: the mutant "still refused the client repo" and the
-# case read SURVIVED, when in truth the derivation under test had never run. A false
-# SURVIVED is worse than a false KILL -- it reports a load-bearing guard as
-# decorative. So the mutant gets a skeleton of its own, at the right depth.
-MUTSKEL="$WORK/mutskel"
-mkdir -p "$MUTSKEL/q-system/.q-system/scripts" "$MUTSKEL/.claude"
-cp "$SKEL_WORKER" "$MUTSKEL/q-system/.q-system/scripts/linear-worker.sh"
-cp "$SKEL_SETTINGS" "$MUTSKEL/.claude/settings.json"
-copy_guards "$MUTSKEL"
-MUTPF="$MUTSKEL/q-system/.q-system/scripts/repo-preflight.sh"
-sed 's|^ENGAGEMENT_ROOTS=.*|ENGAGEMENT_ROOTS="zzzz-no-such-root"|' "$PREFLIGHT" > "$MUTPF"
-# VALIDATE THE MUTANT APPLIED. A sed that matched nothing produces a byte-identical
-# file and a "SURVIVED" that means the edit never happened, not that the guard is weak.
-if cmp -s "$MUTPF" "$PREFLIGHT"; then
-  bad "the mutation changed nothing -- the mutant is not a mutant, so this proves nothing"
-elif grep -q '^ENGAGEMENT_ROOTS="zzzz-no-such-root"$' "$MUTPF"; then
-  ok "the mutant applied (the engagement roots were replaced with a root nothing is under)"
-  MUTH2="$WORK/select-mutant-pf.sh"
-  {
-    echo 'set -uo pipefail'
-    echo 'say() { printf "SAY %s\n" "$*" >&2; }'
-    echo "REPO=\"$REPO\""
-    echo "PREFLIGHT=\"$MUTPF\""
-    awk '/^cursor_get\(\) \{/,/^\}/'       "$DISPATCH"
-    awk '/^cursor_set\(\) \{/,/^\}/'       "$DISPATCH"
-    awk '/^fleet_candidates\(\) \{/,/^\}/' "$DISPATCH"
-    awk '/^rotation\(\) \{/,/^\}/'         "$DISPATCH"
-    awk '/^pick_list\(\) \{/,/^\}/'        "$DISPATCH"
-    echo 'pick_list'
-  } > "$MUTH2"
-  MP="$(KIPI_DISPATCH_REGISTRY="$REG5" KIPI_DISPATCH_CURSOR="$WORK/cursorM2" bash "$MUTH2" 2>/dev/null)"
-  printf '%s' "$MP" | grep -q 'newclient' \
-    && ok "with the derivation broken the client repo REAPPEARS -- case 20 is load-bearing" \
-    || bad "the mutant still refused the client repo, so case 20 is not driven by the derivation"
-else
-  bad "the mutant was written but does not carry the expected replacement"
-fi
+  && ok "the opted-in client engagement repo IS selected" \
+  || bad "an opted-in client repo is still kept out of the pick list: $(cat "$WORK/say5.log")"
+grep -q 'REFUSED as client engagement repos' "$WORK/say5.log" \
+  && bad "the dispatcher still emits the retired client-refusal count: $(cat "$WORK/say5.log")" \
+  || ok "no client-refusal count is emitted"
 
 echo
 echo "== 22. an API REFUSAL and a TOOTHLESS branch are different refusals (ASK-755) =="
@@ -1067,6 +1192,178 @@ esac
   || bad "a genuinely gated branch is now refused -- $(run_preflight "$BP")"
 
 echo
+echo "== 23. the PRIVATE overlay opts a repo in without its remote in the public registry (ASK-3526) =="
+# Client repos are dispatchable under RULE-2026-10-30-A, but their pinned remotes
+# carry client names and client-name-guard.py keeps those out of this public repo.
+# The overlay (KIPI_DISPATCH_TARGETS) holds the rows instead. Four readers must
+# agree on it: fleet_candidates, slug_for_repo, registry_facts, and the absence
+# rule (unset reads nothing, so every other case in this file stays hermetic).
+OVR="$(make_good_repo ovrrepo)"
+OFFR="$(make_good_repo ovroff)"
+REG23="$WORK/reg23.json"
+# Both rows are in the public registry WITHOUT an opt-in, like the client rows;
+# ovroff carries an explicit recorded OFF.
+mk_registry "$REG23" "ovrrepo|$OVR|absent" "ovroff|$OFFR|false"
+OVL="$WORK/overlay23.json"
+python3 - "$OVL" "$OVR" "$OFFR" <<'PY'
+import json, sys
+out, ovr, offr = sys.argv[1:4]
+json.dump({"instances": [
+    {"name": "ovrrepo", "path": ovr,
+     "dispatch": {"enabled": True, "expected_remote": "https://github.com/assafkip/ovrrepo.git"}},
+    # A TRAILING SLASH, deliberately: the first cut compared path strings, so
+    # another spelling of the same directory undid a recorded OFF (PR #577 review).
+    {"name": "ovroff", "path": offr + "/",
+     "dispatch": {"enabled": True, "expected_remote": "https://github.com/assafkip/ovroff.git"}},
+]}, open(out, "w"))
+PY
+P23="$(KIPI_DISPATCH_REGISTRY="$REG23" KIPI_DISPATCH_TARGETS="$OVL" KIPI_DISPATCH_CURSOR="$WORK/cursor23" bash "$HARNESS" 2>"$WORK/say23.log")"
+printf '%s' "$P23" | grep -q 'ovrrepo' \
+  && ok "an overlay opt-in reaches the pick list" \
+  || bad "the overlay row never reached the pick list: $P23 / $(cat "$WORK/say23.log")"
+printf '%s' "$P23" | grep -q 'ovroff' \
+  && bad "the overlay switched on a repo the public registry records as explicitly OFF" \
+  || ok "an explicit OFF in the public registry is not overridden by the overlay"
+# THE DEFAULT IS WHAT KEEPS EVERY OTHER TEST HERMETIC, so it is driven, not read.
+# A fixture HOME holds a planted overlay; with the registry overridden it must not
+# be named, with the registry not overridden it must be, and an explicit value wins.
+DTD="$WORK/dtd.sh"
+{ awk '/^dispatch_targets_default\(\) \{/,/^\}/' "$DISPATCH"; echo 'dispatch_targets_default'; } > "$DTD"
+mkdir -p "$WORK/home23/.config/kipi"; : > "$WORK/home23/.config/kipi/dispatch-targets.json"
+D1="$(env -u KIPI_DISPATCH_TARGETS HOME="$WORK/home23" KIPI_DISPATCH_REGISTRY="$REG23" bash "$DTD")"
+D2="$(env -u KIPI_DISPATCH_TARGETS -u KIPI_DISPATCH_REGISTRY HOME="$WORK/home23" bash "$DTD")"
+D3="$(HOME="$WORK/home23" KIPI_DISPATCH_TARGETS="$OVL" KIPI_DISPATCH_REGISTRY="$REG23" bash "$DTD")"
+[ -z "$D1" ] \
+  && ok "with the registry overridden (a test), the live overlay is not read" \
+  || bad "a fixture-driven run names the founder's overlay ($D1), so tests are not hermetic"
+[ "$D2" = "$WORK/home23/.config/kipi/dispatch-targets.json" ] \
+  && ok "in production (registry not overridden) the overlay defaults under HOME" \
+  || bad "the production default is wrong (got '$D2')"
+[ "$D3" = "$OVL" ] \
+  && ok "an explicit KIPI_DISPATCH_TARGETS wins" \
+  || bad "an explicit overlay path was ignored (got '$D3')"
+P23B="$(KIPI_DISPATCH_REGISTRY="$REG23" KIPI_DISPATCH_CURSOR="$WORK/cursor23b" bash "$HARNESS" 2>/dev/null)"
+printf '%s' "$P23B" | grep -q 'ovrrepo' \
+  && bad "with no overlay set, the repo was still selected, so the overlay is not what opted it in" \
+  || ok "with KIPI_DISPATCH_TARGETS unset, no overlay row is read"
+# slug_for_repo takes the overlay PIN over the repo's own origin.
+fixture_git "$OVR" remote set-url origin "https://github.com/assafkip/not-the-pin.git" >/dev/null 2>&1
+SLUG23="$(KIPI_DISPATCH_TARGETS="$OVL" bash -c '. "$1"; slug_for_repo "$2" "$3"' _ \
+  "$REPO/q-system/.q-system/scripts/repo-slug-lib.sh" "$OVR" "$REG23")"
+[ "$SLUG23" = "assafkip/ovrrepo" ] \
+  && ok "slug_for_repo answers from the overlay pin, not the repo's origin" \
+  || bad "slug_for_repo ignored the overlay pin (got '$SLUG23')"
+# registry_facts carries the overlay remote, so the worker preflights with the pin.
+RF23="$(OVL="$OVL" REG="$REG23" MOD="$REPO/q-system/.q-system/scripts" python3 - <<'PY'
+import json, os, sys
+sys.path.insert(0, os.environ["MOD"])
+import linear_registry
+f = linear_registry.registry_facts(os.environ["REG"], None, os.environ["OVL"])
+print(json.dumps({r["project"]: r["remote"] for r in f["local_repos"]}))
+PY
+)"
+printf '%s' "$RF23" | grep -q '"ovrrepo": "https://github.com/assafkip/ovrrepo.git"' \
+  && ok "registry_facts carries the overlay pin for the worker's preflight" \
+  || bad "registry_facts dropped the overlay pin: $RF23"
+
+echo
+echo "== 24. a target with NO project settings passes check 3 only through the skeleton-supplied set (ASK-3529) =="
+# The worker supplies the skeleton's guard set with `claude -p --settings` when
+# the issue tree has no .claude/settings.json, so check 3 must judge THAT set
+# for such a target, not demand a file the target never carries. Measured
+# 2026-10-31: --settings ADDS to project settings, so the set is supplied only
+# when there are none; a target WITH settings keeps the parity branch (2c, 14, 17).
+NOSET="$(make_good_repo noset)"
+fixture_git "$NOSET" rm -q .claude/settings.json >/dev/null 2>&1
+fixture_git "$NOSET" commit -qm nosettings >/dev/null 2>&1
+OUT="$(run_preflight "$NOSET")"
+{ [ "$(pf_rc "$NOSET")" = "0" ] && echo "$OUT" | grep -q '^NOTE hooks:' && ! echo "$OUT" | grep -q '^FAIL hooks'; } \
+  && ok "no .claude/settings.json: accepted through the skeleton-supplied guard set, and says so" \
+  || bad "a target without project settings is still refused on hooks: $OUT"
+OUT="$(run_preflight "$GOOD")"
+echo "$OUT" | grep -q '^NOTE hooks:' \
+  && bad "a target WITH project settings took the supplied-set branch; it would double-fire every guard: $OUT" \
+  || ok "a target with project settings is still judged by parity, never by the supplied set"
+
+# The negative self-test runs against a COPY of the skeleton, because the
+# preflight derives its skeleton from its own location and no knob may aim it
+# elsewhere. Same layout, every guard copied, then exactly one removed.
+FAKESK="$WORK/fakeskel24"
+mkdir -p "$FAKESK/q-system/.q-system/scripts"
+cp "$PREFLIGHT" "$REPO/q-system/.q-system/scripts/skeleton-guard-settings.py" "$FAKESK/q-system/.q-system/scripts/"
+cp "$SKEL_SETTINGS" "$FAKESK/settings-template.json"
+copy_guards "$FAKESK"
+FAKEPF="$FAKESK/q-system/.q-system/scripts/repo-preflight.sh"
+OUT="$(bash "$FAKEPF" "$NOSET" "https://github.com/assafkip/noset.git" 2>&1)"
+[ $? = 0 ] \
+  && ok "control: the intact skeleton copy accepts the no-settings target (so the refusal below means something)" \
+  || bad "control: the intact skeleton copy refused, so the refusal below is unproven: $OUT"
+rm -f "$FAKESK/q-system/.q-system/scripts/merge-bypass-gate.py"
+OUT="$(bash "$FAKEPF" "$NOSET" "https://github.com/assafkip/noset.git" 2>&1)"; RC=$?
+{ [ "$RC" != "0" ] && echo "$OUT" | grep -q '^FAIL hooks:.*merge-bypass-gate.py'; } \
+  && ok "the supplied set does not resolve (a guard is missing from the skeleton): refused, naming the guard" \
+  || bad "an unresolvable supplied set did not refuse, or did not name the guard (rc=$RC): $OUT"
+rm -f "$FAKESK/q-system/.q-system/scripts/skeleton-guard-settings.py"
+OUT="$(bash "$FAKEPF" "$NOSET" "https://github.com/assafkip/noset.git" 2>&1)"; RC=$?
+{ [ "$RC" != "0" ] && echo "$OUT" | grep -q '^FAIL hooks:'; } \
+  && ok "no generator in the skeleton: refused (fail closed), never waved through" \
+  || bad "a skeleton with no generator let a no-settings target through (rc=$RC): $OUT"
+
+echo
+echo "== 25. a target WITH settings is judged on its own hooks plus the worker overlay (ASK-5212) =="
+# linear-worker.sh hands a tree with settings the guard hooks it lacks (ASK-3957,
+# skeleton-guard-settings.py --for-tree). Check 3 kept demanding every guard in
+# the tree itself, so a non-instance repo with a small settings file of its own
+# was refused every tick on guards its agent was given. Shape modelled on that
+# repo: no q-system/.q-system/, one hook command, no guard files.
+NONINST="$(make_good_repo noninst noguards)"
+fixture_git "$NONINST" rm -rq q-system >/dev/null 2>&1
+printf '%s\n' '{"hooks":{"PreToolUse":[{"matcher":".*","hooks":[{"type":"command","command":"true"}]}]}}' \
+  > "$NONINST/.claude/settings.json"
+fixture_git "$NONINST" add -A >/dev/null 2>&1
+fixture_git "$NONINST" commit -qm small-settings >/dev/null 2>&1
+OUT="$(run_preflight "$NONINST")"
+{ [ "$(pf_rc "$NONINST")" = "0" ] && ! echo "$OUT" | grep -q '^FAIL hooks'; } \
+  && ok "non-instance tree with its own settings: accepted through the overlay the worker supplies" \
+  || bad "a non-instance tree is refused on guards the worker overlay supplies: $OUT"
+
+# The exemption for hooks no overlay can carry is scoped to a tree WITHOUT the
+# instance layout. An instance that drops one still refuses, by name.
+INSTX="$(make_good_repo instexcl)"
+python3 - "$INSTX/.claude/settings.json" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p))
+for ev, groups in d.get("hooks", {}).items():
+    for g in groups:
+        g["hooks"] = [h for h in g.get("hooks", []) if "stop-logger.sh" not in (h.get("command") or "")]
+json.dump(d, open(p, "w"))
+PY
+fixture_git "$INSTX" commit -qam drop-stop-logger >/dev/null 2>&1
+OUT="$(run_preflight "$INSTX")"
+{ [ "$(pf_rc "$INSTX")" != "0" ] && echo "$OUT" | grep -q '^FAIL hooks:.*stop-logger.sh'; } \
+  && ok "an instance that drops a guard no overlay can carry still refuses, naming it" \
+  || bad "the non-instance exemption leaked to an instance tree: $OUT"
+
+# FAIL CLOSED: a skeleton copy with no renderer cannot supply or exempt anything,
+# so the same non-instance tree falls back to strict parity and refuses. Control
+# first, on the intact copy, so the refusal is caused by the missing renderer.
+FAKESK25="$WORK/fakeskel25"
+mkdir -p "$FAKESK25/q-system/.q-system/scripts"
+cp "$PREFLIGHT" "$REPO/q-system/.q-system/scripts/skeleton-guard-settings.py" "$FAKESK25/q-system/.q-system/scripts/"
+cp "$SKEL_SETTINGS" "$FAKESK25/settings-template.json"
+copy_guards "$FAKESK25"
+FAKEPF25="$FAKESK25/q-system/.q-system/scripts/repo-preflight.sh"
+OUT="$(bash "$FAKEPF25" "$NONINST" "https://github.com/assafkip/noninst.git" 2>&1)"
+[ $? = 0 ] \
+  && ok "control: the intact skeleton copy accepts the non-instance tree" \
+  || bad "control: the intact skeleton copy refused the non-instance tree: $OUT"
+rm -f "$FAKESK25/q-system/.q-system/scripts/skeleton-guard-settings.py"
+OUT="$(bash "$FAKEPF25" "$NONINST" "https://github.com/assafkip/noninst.git" 2>&1)"; RC=$?
+{ [ "$RC" != "0" ] && echo "$OUT" | grep -q '^FAIL hooks:'; } \
+  && ok "no renderer: the non-instance tree is refused on strict parity (fail closed)" \
+  || bad "no renderer let a non-instance tree through (rc=$RC): $OUT"
+
+echo
 echo "-------- $PASS passed, $FAIL failed --------"
 [ "$FAIL" -eq 0 ] || exit 1
-echo "PASS: no repo is entered until seven named preflight checks pass, and selection rotates"
+echo "PASS: no repo is entered until every named preflight check passes, and selection rotates"

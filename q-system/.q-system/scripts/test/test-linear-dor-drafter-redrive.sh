@@ -156,6 +156,21 @@ export KIPI_SLACK_WEBHOOK=""
 export HOME="$WORK/home"
 export CALLS_LOG="$WORK/calls.log"
 
+# THE DRAFTER BILLS A FLEET KEY THROUGH THE DOOR (ASK-4311). The door puts a stub
+# under the temp root in fixture mode by itself, so the real Keychain is never
+# asked; with no fixture key it would refuse every draft (exit 4). So: a fake key,
+# a facts file that makes key 1 billable, and every ledger inside $WORK.
+export KIPI_FLEET_FAKE_KEY_1="fixture-fleet-key"
+export KIPI_FLEET_SPEND_LEDGER="$WORK/fleet-spend.jsonl" KIPI_FLEET_EVENTS="$WORK/fleet-events.jsonl"
+export KIPI_FLEET_STATE="$WORK/fleet-state.json" KIPI_FLEET_API_FACTS="$WORK/fleet-api.json"
+python3 - "$KIPI_FLEET_API_FACTS" <<'PY'
+import datetime, json, sys
+end = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=20)
+row = {"monthly_credit_usd": 200, "auto_reload_off_confirmed_at": "2026-11-10T21:00:00Z",
+       "current_cycle_expires_utc": end.strftime("%Y-%m-%dT%H:%M:%SZ")}
+json.dump({"keys": {"1": row, "2": dict(row)}}, open(sys.argv[1], "w"))
+PY
+
 # --- harness ----------------------------------------------------------------
 reset() {
   : > "$WORK/requests.log"; : > "$WORK/updates.jsonl"; : > "$WORK/calls.log"
@@ -238,7 +253,7 @@ reset
 # written BELOW the DoR vanished on every redraft (codex-review finding-1).
 TRAILING_SECTION='## Notes
 
-Chris asked for this before the Friday call. Do not drop that.'
+Sam asked for this before the Friday call. Do not drop that.'
 python3 - "$WORK/board.json" "$FOUNDER_TEXT" "$BAD_DOR" "$TRAILING_SECTION" <<'PY'
 import json, sys
 path, founder, dor, trailing = sys.argv[1:5]
@@ -263,7 +278,7 @@ inp = ups[-1]["input"]
 desc = inp["description"]
 print("update")
 print("prefix-kept" if founder in desc else "prefix-LOST")
-print("trailing-kept" if "Chris asked for this" in desc else "trailing-DELETED")
+print("trailing-kept" if "Sam asked for this" in desc else "trailing-DELETED")
 print("one-dor" if desc.count("## Definition of Ready") == 1 else
       "dor-count-%d" % desc.count("## Definition of Ready"))
 print("rewritten" if "304 spillover" not in desc else "stale-dor-still-there")
@@ -622,7 +637,7 @@ reset
 # that predates it. Same class as case 3, except the edit lands mid-run.
 LATE_NOTE='## Notes
 
-Chris added this while the drafter was still thinking. Do not drop it.'
+Sam added this while the drafter was still thinking. Do not drop it.'
 python3 - "$WORK/board.json" "$WORK/live.json" "$FOUNDER_TEXT" "$BAD_DOR" "$LATE_NOTE" <<'PY'
 import json, sys
 board, live, founder, dor, note = sys.argv[1:6]
@@ -639,7 +654,7 @@ json.dump([dict(issue, description=issue["description"] + "\n\n" + note)],
 PY
 run_drafter --limit 5 --apply
 DESC12="$(written_desc)"
-if [ -n "$DESC12" ] && printf '%s' "$DESC12" | grep -q 'Chris added this while the drafter'; then
+if [ -n "$DESC12" ] && printf '%s' "$DESC12" | grep -q 'Sam added this while the drafter'; then
   ok "a note added mid-run survives the redraft that lands after it"
 else
   bad "a note added mid-run survives the redraft that lands after it" \
@@ -707,7 +722,7 @@ reset
 # and it requires a heading at line start.
 MENTION_TEXT='I have not had time to write the ## Definition of Ready for this yet.
 
-Some context that must survive: the Friday call with Chris is the deadline.'
+Some context that must survive: the Friday call with Sam is the deadline.'
 python3 - "$WORK/board.json" "$MENTION_TEXT" "$BAD_DOR" <<'PY'
 import json, sys
 path, mention, dor = sys.argv[1:4]

@@ -96,7 +96,7 @@ def _live_spec(repo: Path, sid: str, kind: str = "issues") -> None:
     subprocess.run(["git", "-C", str(repo), "add", "-f", rel], check=True)
     subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", f"add {sid}"], check=True)
 
-def _add(repo: Path, sid: str, source: str, desc: str = "a real finding",
+def _add(repo: Path, sid: str, source: str, desc: str = "a real finding (prd_runner.py)",
          severity: str = "major") -> None:
     """Seeded at MAJOR on purpose. This file tests ATTRIBUTION; severity is the
     other axis of the combined rule and must be held above the reporting bar, or

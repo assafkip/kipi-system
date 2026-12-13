@@ -47,6 +47,23 @@ def test_board_with_no_page_id_file_is_off_and_makes_no_request(tmp_path):
     assert calls == [], f"the off state reached the network: {calls}"
 
 
+def test_founder_asks_with_no_status_file_is_off_and_writes_nothing(tmp_path):
+    """ASK-4069: an instance where cap-ladder.py never ran has no status file.
+    The section is OFF (None, not an empty section), and reading it creates
+    nothing: the reader is read-only, cap-ladder.py is the file's one writer."""
+    fa = _load("founder_asks_off", SCRIPTS / "founder_asks.py")
+    status = tmp_path / "state" / "morning-status.jsonl"
+    out = fa.collect(NOW, {}, status=status)
+    assert out is None, "off must be None (no section), not an empty section"
+    assert not (tmp_path / "state").exists(), "the off state created the status file's directory"
+    # Every ask resolved is off too (PR #687 round 3): no permanent "nothing" section.
+    done = tmp_path / "done.jsonl"
+    done.write_text('{"id": "ASK-1:a", "issue": "ASK-1", "ask": "spend: x", "resolved": true}\n')
+    before = done.read_text()
+    assert fa.collect(NOW, {}, status=done) is None, "a file with no open ask must be off, not 'nothing'"
+    assert done.read_text() == before, "the reader wrote the status file"
+
+
 def test_weekly_runner_dry_run_writes_nothing(tmp_path):
     """Codex adversarial finding on this issue: watching tmp_path alone proves
     nothing about the host. HOME and cwd ARE tmp_path here, so the only
@@ -60,7 +77,7 @@ def test_weekly_runner_dry_run_writes_nothing(tmp_path):
     (tmp_path / "tmp").mkdir()
     r = subprocess.run(["/bin/bash", str(SCRIPTS / "weekly-improve.sh"), "--dry-run"], capture_output=True, text=True,
                        env=env, cwd=home)
-    assert r.returncode == 0 and r.stdout.count("would run: ") == 3, r.stderr[-300:]
+    assert r.returncode == 0 and r.stdout.count("would run: ") == 1, r.stderr[-300:]
     assert _tree(home) == set(), f"dry-run wrote into HOME (plist or log): {_tree(home)}"
     assert _tree(tmp_path / "tmp") == set(), "dry-run left a temp marker"
     after = _tree(output_dir) if output_dir.exists() else set()
@@ -71,32 +88,10 @@ def test_weekly_pass_with_no_friction_file_sends_nothing(tmp_path, capsys):
     weekly = _load("weekly_improve_off", SCRIPTS / "weekly-improve.py")
     rc = weekly.main(["--friction", str(tmp_path / "absent.jsonl"), "--inbox", str(tmp_path / "no-inbox")])
     out = capsys.readouterr().out
-    assert "nothing this week" in out
+    assert "input missing" in out
     assert '"refused": true' in out and '"delivered": false' in out, "under pytest a send must be refused, and refused is not delivered"
     assert rc == 1, "a refused send is not a success exit"
     assert not (tmp_path / "absent.jsonl").exists(), "the consumer must not create the ledger"
-
-
-def test_producer_import_creates_no_salt_and_no_ledger(tmp_path):
-    """Codex adversarial finding: redirecting SALT_FILE after import could not
-    see an import-time write. The import runs in a subprocess whose HOME and
-    KIPI_STATE_DIR are tmp_path, with the module's default paths left alone,
-    and both the temp home and the repo's output tree are snapshotted."""
-    home = tmp_path / "home"
-    home.mkdir()
-    output_dir = ROOT / "q-system" / "output"
-    before = _tree(output_dir) if output_dir.exists() else set()
-    code = ("import importlib.util, pathlib\n"
-            f"p = pathlib.Path({str(SCRIPTS / 'draft-vs-sent.py')!r})\n"
-            "s = importlib.util.spec_from_file_location('dvs', p); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)\n"
-            "print(len(m.read_ledger(pathlib.Path('absent.jsonl'))))\n")
-    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=home,
-                       env={"PATH": os.environ.get("PATH", ""), "HOME": str(home), "KIPI_STATE_DIR": str(home / "state"),
-                            "PYTEST_CURRENT_TEST": "1"})
-    assert r.returncode == 0 and r.stdout.strip() == "0", r.stderr[-300:]
-    assert _tree(home) == set(), f"import wrote into HOME/state: {_tree(home)}"
-    after = _tree(output_dir) if output_dir.exists() else set()
-    assert after == before, f"import wrote into q-system/output: {after ^ before}"
 
 
 def _tree(root: Path) -> set:
@@ -191,10 +186,10 @@ def test_every_new_script_declares_its_off_switch_in_its_docstring():
         "groupme_inbox.py": "OFF switch",
         "board_rows.py": "OFF switch",
         "unknown_terms.py": "never pulls anything",
+        # The founder-ask section, 2026-11-08 (ASK-4069): no status file, no section.
+        "founder_asks.py": "OFF switch",
         "weekly-improve.py": "trigger is weekly-improve.sh",
         "friction-note.sh": "instance-owned",
-        "draft-vs-sent.py": "runner is refused",
-        "route-overrides-to-learn.py": "learn-from-correction",
         "weekly-improve.sh": "--dry-run",
     }
     uncovered = {s for s in registered if (SCRIPTS / s).exists()} - set(expectations)

@@ -66,11 +66,20 @@ consequences were measured, not argued:
 
 Earlier feedback is not worth a gate that contradicts its own escape hatch.
 
+## Deal slugs (ASK-7002)
+
+The token set also holds the slug of every client-registry row with a recorded
+contact, read from the registry that private-terms.json names. See deal_slugs().
+
 Usage:
     client-name-guard.py --message <file>    # commit-msg: the one authoritative scan
+    client-name-guard.py --redact < in > out # mask terms in text bound for a private surface
+    client-name-guard.py --scan-tracked      # path:line of every tracked line naming a term
 """
 
 import argparse
+import functools
+import json
 import os
 import re
 import subprocess
@@ -78,6 +87,7 @@ import sys
 from pathlib import Path
 
 TOKENS_FILE = Path.home() / ".config" / "kipi" / "client-tokens"
+SOURCES_FILE = Path.home() / ".config" / "kipi" / "private-terms.json"
 SKIP = "client-name-guard-skip"
 
 # A BYPASS IS AN ACT, NOT A WORD (ASK-747).
@@ -94,6 +104,17 @@ SKIP = "client-name-guard-skip"
 # NOT strip them for `git commit -m`, so a rule that relied on that would be
 # wrong).
 _BYPASS_LINE = re.compile(rf"^{re.escape(SKIP)}(?::[ \t]*\S.*?)?[ \t]*$")
+
+
+# PATHS THE GUARD DOES NOT READ, each with the evidence (ASK-7012). A path here is
+# never a client reference by what it IS, not by what it happens to say today.
+#   * google-fonts.csv (two vendored copies): the upstream Google Fonts catalogue.
+#     One family name in it equals a deal slug. A font name in a font list names
+#     a typeface, not a client, and editing a vendored catalogue would fork it.
+EXCLUDED_PATHS = (
+    "plugins/kipi-design/skills/ui-ux-pro-max/data/google-fonts.csv",
+    "plugins/kipi-design/skills/ui-ux-pro-max/src/data/google-fonts.csv",
+)
 
 
 def bypass_reason(message):
@@ -128,7 +149,8 @@ def staged_added_lines():
     # trade for THIS check: the tokens are ASCII, so a run of undecodable bytes
     # can only ever have hidden an ASCII name that was already unreadable as
     # text, while strict decoding hid the whole rest of the diff behind one byte.
-    r = subprocess.run(["git", "diff", "--cached", "-U0"],
+    r = subprocess.run(["git", "diff", "--cached", "-U0", "--", "."]
+                       + [f":(top,exclude){x}" for x in EXCLUDED_PATHS],
                        capture_output=True, text=True,
                        encoding="utf-8", errors="replace")
     if r.returncode != 0:
@@ -137,28 +159,220 @@ def staged_added_lines():
                       if l.startswith("+") and not l.startswith("+++"))
 
 
+def load_exclusions():
+    """Exact spellings the private config records as NOT private (ASK-2058).
+
+    Scar, 2026-10-22: the scrub of this repo could not be committed. One token
+    in client-tokens is the founder's own PUBLIC repo name, left over from an
+    older layout, so any commit whose added lines mention that repo was refused.
+    The decision that it is not private was already recorded, with its reason,
+    in the `exclude` list of ~/.config/kipi/private-terms.json; this guard just
+    never read it. An exclusion drops EXACTLY the spelling listed, nothing
+    derived from it. A missing or unreadable config means no exclusions, so a
+    broken file can only make the gate stricter, never quieter.
+    """
+    try:
+        cfg = json.loads(SOURCES_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    items = cfg.get("exclude") if isinstance(cfg, dict) else None
+    if not isinstance(items, list):
+        return set()
+    # SEPARATOR-INSENSITIVE, because matching is (ASK-7012): once `-`, `_` and
+    # space are one class, `a-b` and `a b` are the same token, and an exclusion
+    # of one spelling that left the other armed could never take effect.
+    return {_norm(x) for x in items if isinstance(x, str)}
+
+
+def _norm(x):
+    """One spelling per token: lowercased, every run of `-`, `_`, space as one space."""
+    return " ".join(re.split(r"[-_\s]+", x.lower().strip())).strip()
+
+
+def _registry_paths():
+    """The client registries private-terms.json already names (records == "clients").
+
+    The path lives in the private config, never in this public file. Unreadable
+    config => no registry => no slugs; the hand-kept token list still arms the gate.
+    """
+    try:
+        cfg = json.loads(SOURCES_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    out = []
+    for src in (cfg.get("json_sources") if isinstance(cfg, dict) else None) or []:
+        if (isinstance(src, dict) and src.get("records") == "clients"
+                and isinstance(src.get("path"), str)):
+            p = Path(os.path.expanduser(src["path"]))
+            if p not in out:
+                out.append(p)
+    return out
+
+
+def _recorded_contact(row):
+    """A real deal: a contact email, or a touch on record.
+
+    Not "has a contact name". Measured 2026-12-12 on the live registry: the rows
+    with only a contact NAME are hunt-list research on big public vendors, and
+    their one-word slugs are product names that fill ordinary engineering text.
+    """
+    if row.get("last_touch") or row.get("touch_history"):
+        return True
+    return any(isinstance(c, dict) and c.get("email")
+               for c in (row.get("contacts") or []))
+
+
+WORDS_FILE = Path("/usr/share/dict/words")
+
+
+def _dictionary():
+    """Every word in the system word list, lowercased; empty when there is none.
+
+    No word list => no slug is skipped, so a host without one is stricter.
+    """
+    try:
+        return {w.strip().lower() for w in WORDS_FILE.read_text(errors="replace").splitlines()}
+    except OSError:
+        return set()
+
+
+def deal_slugs():
+    """Slugs of registry rows with a recorded contact, in slug and prose spelling.
+
+    Scar, ASK-7002 (2026-12-12): the token lists held no deal slugs, so a
+    prospect's slug that is a person's name went into a commit, a ledger row, a
+    Linear comment and a PR comment, all unflagged. Read from the registry at
+    check time so nobody hand-maintains a second list.
+
+    A ONE-WORD SLUG THAT IS A DICTIONARY WORD IS SKIPPED, in any case. PR #1129
+    round 1: one armed slug was a common first name, a proper noun in the word
+    list, already in 37 tracked lines of this repo (a font name among them), so
+    the gate refused commits that only re-added existing text. A first name alone
+    is not a name a word-boundary match can tell from ordinary text; the
+    two-word form of a person's slug is still armed.
+    """
+    words = _dictionary()
+    out = []
+    for path in _registry_paths():
+        try:
+            rows = json.loads(path.read_text(encoding="utf-8")).get("clients")
+        except (OSError, ValueError, AttributeError):
+            continue
+        for row in rows if isinstance(rows, list) else []:
+            if not (isinstance(row, dict) and isinstance(row.get("slug"), str)
+                    and _recorded_contact(row)):
+                continue
+            slug = " ".join(row["slug"].lower().split())
+            if slug in words:
+                continue
+            for spelling in (slug, re.sub(r"[-_]+", " ", slug)):
+                if spelling not in out:
+                    out.append(spelling)
+    return out
+
+
 def load_tokens():
     if not TOKENS_FILE.exists():
         return None
+    excluded = load_exclusions()
     out = []
     for line in TOKENS_FILE.read_text().splitlines():
         line = line.split("#", 1)[0].strip()
-        if len(line) > 3:
+        if len(line) > 3 and _norm(line) not in excluded:
             out.append(line.lower())
+    out.extend(s for s in deal_slugs()
+               if len(s) > 3 and _norm(s) not in excluded and s not in out)
     return out
+
+
+@functools.lru_cache(maxsize=None)
+def _pattern(t):
+    """A token as a regex: `-`, `_` and space are one separator class.
+
+    Scar, ASK-7012 (2026-12-12): a two-word deal slug sat in a public test's
+    FUNCTION NAME in snake_case, and the guard passed it, because it matched only
+    the hyphen and space spellings. A slug is one name however it is joined.
+    """
+    parts = [re.escape(x) for x in re.split(r"[-_ ]+", t) if x]
+    # word-ish boundary so a token never fires inside a longer ordinary word.
+    # The founder's own vocabulary getting blocked is how a gate gets turned
+    # off (scar: word-lists-catch-the-founder, 12 of 58 real posts on the
+    # first naive version of a list like this).
+    return rf"(?<![a-z0-9]){'[-_ ]+'.join(parts)}(?![a-z0-9])"
 
 
 def hits(text, tokens):
     low = text.lower()
-    found = []
-    for t in tokens:
-        # word-ish boundary so a token never fires inside a longer ordinary word.
-        # The founder's own vocabulary getting blocked is how a gate gets turned
-        # off (scar: word-lists-catch-the-founder, 12 of 58 real posts on the
-        # first naive version of a list like this).
-        if re.search(rf"(?<![a-z0-9]){re.escape(t)}(?![a-z0-9])", low):
-            found.append(t)
-    return sorted(set(found))
+    return sorted({t for t in tokens if re.search(_pattern(t), low)})
+
+
+REDACTED = "[client]"
+
+
+def redact(text, tokens):
+    """`text` with every token hit replaced by REDACTED. Same boundary rule as hits().
+
+    Longest first, so a two-word token is replaced whole before a shorter token
+    inside it can split it.
+    """
+    for t in sorted(tokens, key=len, reverse=True):
+        text = re.sub(_pattern(t.lower()), REDACTED, text, flags=re.IGNORECASE)
+    return text
+
+
+def redact_stdin() -> int:
+    """--redact: stdin to stdout with every token replaced (ASK-7002).
+
+    For text that leaves this machine where a refusal would lose real work: the
+    reviewer's comment on a PRIVATE repo and its findings on the Linear issue.
+    Both carried a deal slug on 2026-12-12. Never prints a term, only a count on
+    stderr, because this runs inside review logs. No token list => unchanged.
+    """
+    text = sys.stdin.read()
+    tokens = load_tokens() or []
+    out = redact(text, tokens)
+    sys.stdout.write(out)
+    n = out.count(REDACTED) - text.count(REDACTED)
+    if n:
+        print(f"client-name-guard: redacted {n} client/deal term occurrence(s)",
+              file=sys.stderr)
+    return 0
+
+
+def scan_tracked() -> int:
+    """--scan-tracked: every tracked line naming a term, as path:line, and a count.
+
+    The public tree's standing exposure, which the commit-msg scan cannot see: it
+    reads only lines being ADDED. Never prints a term. Exit 1 when any line hits,
+    0 when none, 0 with a note when there is no token list (nothing to protect).
+    """
+    tokens = load_tokens()
+    if not tokens:
+        print("client-name-guard: no token list, nothing scanned")
+        return 0
+    r = subprocess.run(["git", "ls-files", "-z"], capture_output=True, text=True)
+    if r.returncode != 0:
+        print(f"BLOCK: git ls-files failed ({r.stderr.strip()})")
+        return 1
+    # One alternation over every token screens a whole file first, so the
+    # per-line, per-token pass runs only on files with a hit (110s -> seconds).
+    anyterm = re.compile("|".join(_pattern(t) for t in tokens))
+    n = 0
+    for rel in filter(None, r.stdout.split("\0")):
+        if rel in EXCLUDED_PATHS:
+            continue
+        try:
+            text = Path(rel).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if not anyterm.search(text.lower()):
+            continue
+        for i, line in enumerate(text.splitlines(), 1):
+            if hits(line, tokens):
+                n += 1
+                print(f"{rel}:{i}")
+    print(f"client-name-guard: {n} tracked line(s) name a client/deal term")
+    return 1 if n else 0
 
 
 def main() -> int:
@@ -167,9 +381,18 @@ def main() -> int:
     # message, so it could neither honour a bypass nor be trusted to refuse one;
     # it tested the skip token against its own staged diff. One stage, one
     # verdict -- see the module docstring for the measurements behind that.
-    ap.add_argument("--message", type=Path, required=True,
-                    help="the commit message file (lefthook commit-msg passes {1})")
+    mode = ap.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--message", type=Path,
+                      help="the commit message file (lefthook commit-msg passes {1})")
+    mode.add_argument("--redact", action="store_true",
+                      help="filter stdin to stdout, replacing every token")
+    mode.add_argument("--scan-tracked", action="store_true",
+                      help="count tracked lines naming a term (path:line only)")
     args = ap.parse_args()
+    if args.redact:
+        return redact_stdin()
+    if args.scan_tracked:
+        return scan_tracked()
 
     tokens = load_tokens()
     if tokens is None:

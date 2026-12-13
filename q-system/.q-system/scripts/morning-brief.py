@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""One Slack message each morning: what the founder has going on today.
+"""One Telegram message each morning: what the founder has going on today.
 
-Founder-directed 2026-08-30: fully automated, no HTML, one Slack message telling
+Founder-directed 2026-08-30: fully automated, no HTML, one Telegram message telling
 him what he has on. Plan: `q-system/output/plans/morning-brief-overhaul-2026-08-30.md`.
 
 ## What this replaces, and why it is not a revival
@@ -31,8 +31,8 @@ returns `(rows, error)`. A section with an error prints COULD NOT READ. It never
 prints "nothing", because a silent zero reading as a quiet day is the exact
 defect that let this system die in April.
 
-**The send is verified, not assumed.** Delivery goes through `slack_founder.py`,
-which reads Slack's own answer out of the response body. Never `slack-notify.sh`:
+**The send is verified, not assumed.** Delivery goes through `founder_notify.py`,
+which reads Telegram's own answer out of the response body. Never `slack-notify.sh`:
 that is the fleet ALERT path, it files a Linear ticket for Sana, it sends nothing
 to Slack, and it exits 0 either way.
 
@@ -67,8 +67,24 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
-
 HERE = Path(__file__).resolve().parent
+
+
+def _load_failover():
+    """claude_failover.py by path (ASK-6053: a limit on one login runs on the other).
+
+    Never by editing the import path: this file keeps the consulting ledger a
+    subprocess, and test_the_brief_holds_no_ledger_import forbids that edit here. #963
+    added a path insert for this import, and main sat red on that test from 2026-11-30
+    because selective CI never picked it (ASK-6798)."""
+    spec = importlib.util.spec_from_file_location("claude_failover", HERE / "claude_failover.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault("claude_failover", mod)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+claude_failover = _load_failover()
 # scripts/ -> .q-system/ -> q-system/   (the folder-structure QROOT rule)
 QROOT = HERE.parent.parent / "q-system" if (HERE.parent.parent / "q-system").is_dir() \
     else HERE.parent.parent
@@ -96,10 +112,20 @@ def _load_sibling(stem: str, filename: str):
 # The model seam
 # ---------------------------------------------------------------------------
 
+def _subscription_env():
+    """os.environ without ANTHROPIC_API_KEY, for the headless `claude` call.
+
+    Subscription only, never the billed API (founder, 2026-09-28): claude
+    prefers the key over the subscription login, so an inherited key turns the
+    call into metered spend. Pinned by test-subscription-only.sh (ASK-2176).
+    """
+    return {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
+
+
 def run_claude(prompt: str, tools: list, timeout: int = CLAUDE_TIMEOUT):
     """(stdout, error). One bounded headless call.
 
-    REFUSES UNDER PYTEST. Same chokepoint posture as slack_founder.deliver: the
+    REFUSES UNDER PYTEST. Same chokepoint posture as founder_notify.deliver: the
     refusal lives at the destination, not in per-test stubs, because per-test
     stubbing only ever protects the tests somebody remembered to write.
 
@@ -109,13 +135,13 @@ def run_claude(prompt: str, tools: list, timeout: int = CLAUDE_TIMEOUT):
     """
     if os.environ.get("PYTEST_CURRENT_TEST"):
         return None, "refused: running under pytest, no live model call"
-    env = dict(os.environ)
+    env = _subscription_env()
     env["ANTHROPIC_MODEL"] = BRIEF_MODEL
     try:
-        proc = subprocess.run(
+        proc = claude_failover.run(
             ["claude", "-p", prompt, "--allowedTools", *tools],
             capture_output=True, text=True, timeout=timeout,
-            stdin=subprocess.DEVNULL, env=env)
+            stdin=subprocess.DEVNULL, env=env, caller="morning-brief")
     except FileNotFoundError:
         return None, "claude CLI not on PATH (a bare launchd PATH omits ~/.local/bin)"
     except subprocess.TimeoutExpired:
@@ -643,6 +669,9 @@ OPTIONAL_SECTIONS = (
     ("groupme_inbox.py", "groupme", "GroupMe waiting on you"),
     ("unknown_terms.py", "unknown_terms", "Terms I do not know"),
     ("board_rows.py", "board_rows", "Notion board"),
+    # Spend, access and outside-reach asks the fleet parked (cap-ladder.py writes
+    # them, ASK-3824). The one place these reach him, and never as a page.
+    ("founder_asks.py", "founder_asks", "Decisions only you can make"),
     # notion_board.py is UNREGISTERED here, and the comment this replaces was wrong.
     # It claimed the module would fall quiet because `owed` had left the founder's
     # sections. It did not: `owed` is still COLLECTED in collect_all's fixed tuple, so
@@ -657,7 +686,7 @@ OPTIONAL_SECTIONS = (
 ERROR_LOG = STATE_DIR / "logs" / "morning-brief-errors.log"
 COLLECT_BUDGET_S = 20.0
 # The fixed four are bounded too (PR #294 review, major: `fixed_budget_s=None`
-# meant one hung calendar or mail call held the 07:00 brief, its Slack send and
+# meant one hung calendar or mail call held the 07:00 brief, its Telegram send and
 # its receipt forever, and the 09:00 deadman was the first thing to notice).
 # Calendar shells `claude -p` under CLAUDE_TIMEOUT and mail shells the ledger under
 # LEDGER_TIMEOUT_S (clamped below it, ASK-1323), so the thread bound sits one minute
@@ -702,7 +731,7 @@ def _guarded(key: str, fn, budget_s: float, log_path) -> tuple:
       A mail/HTTP/parser error can carry a token, a URL or a payload fragment.
       The brief gets `<key> failed (<Type>)`; the message goes to the local log.
     - finding-4: a collector is bounded. The board writer runs here, before the
-      Slack send, so a hung Notion call must cost at most `budget_s`, never the
+      Telegram send, so a hung Notion call must cost at most `budget_s`, never the
       morning. The worker thread is abandoned on timeout; the brief moves on.
 
     THIS GUARD BOUNDS THE WAIT, NOT THE WORK. Codex round 4 on the consulting board
@@ -880,7 +909,7 @@ def write_receipt(result: dict, now: dt.datetime, receipt_path=None) -> Path:
     """Single writer of the freshness receipt.
 
     Written LAST and only after the send has answered, so the recorded state is
-    what Slack said rather than what this script intended. `delivered` is copied
+    what Telegram said rather than what this script intended. `delivered` is copied
     straight off the send result; there is no separate "I tried" flag that could
     drift from it.
     """
@@ -894,6 +923,12 @@ def write_receipt(result: dict, now: dt.datetime, receipt_path=None) -> Path:
         "reason": result.get("reason") or result.get("error"),
         "degraded": result.get("degraded"),
     }
+    if result.get("fallback"):
+        # Chief would have refused the brief itself, so he got one link line and the
+        # brief is in the app Chat (PR #749 review round 2, minor 2). Still delivered;
+        # this is how a reader of the receipt sees it degraded.
+        payload["fallback"] = True
+        payload["gate_reasons"] = [str(r) for r in (result.get("gate_reasons") or [])]
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     tmp.replace(path)  # atomic: the deadman may read while this writes
@@ -906,18 +941,22 @@ def main(argv=None) -> int:
                     help="build and print; send nothing, write no receipt")
     ap.add_argument("--inbox-only", action="store_true",
                     help="mail + GroupMe + the Notion board, nothing else. The hourly "
-                         "runner: no Slack message, no receipt, no calendar, no Linear, "
+                         "runner: no Telegram message, no receipt, no calendar, no Linear, "
                          "no launchd sweep.")
     args = ap.parse_args(argv)
 
     now = dt.datetime.now().astimezone()
+    # The explicit live opt-in board_rows.collect requires before it writes the
+    # real Notion board (ASK-6957). Only this entry point sets it, so a test or a
+    # stray subprocess that imports board_rows cannot write the board.
+    os.environ["KIPI_BOARD_LIVE"] = "1"
 
     if args.inbox_only:
         # Founder-directed 2026-09-03: *"the email and groupme should be once an
         # hour."* The board is where he looks; a once-a-day inbox means a client who
         # writes at 08:00 is invisible until tomorrow.
         #
-        # NO SLACK SEND, on purpose. Twelve messages a day is how a channel gets
+        # NO TELEGRAM SEND, on purpose. Twelve messages a day is how a channel gets
         # muted, and the 07:00 brief already carries the daily read. This run only
         # repaints the board.
         #
@@ -976,8 +1015,10 @@ def main(argv=None) -> int:
         print("\n[dry-run] nothing sent, no receipt written")
         return 0
 
-    sender = _load_sibling("slack_founder", "slack_founder.py")
-    result = sender.deliver(message)
+    sender = _load_sibling("founder_notify", "founder_notify.py")
+    # The kind names the fallback line when chief would refuse the brief itself: a
+    # mail subject or calendar title carrying a ticket id (PR #749 review, major 2).
+    result = sender.deliver(message, kind="Morning brief")
     result["degraded"] = degraded
     print(f"\n[send] {json.dumps(result)}")
     receipt = write_receipt(result, now)

@@ -101,7 +101,7 @@ def _scope(repo: Path, issue_id: str) -> None:
 
 def _add(repo: Path, sid: str, source: str, severity: str = "minor") -> None:
     r = run(repo, "spillover", "add", "--source", source, "--desc",
-            f"item {sid}", "--id", sid, "--severity", severity)
+            f"item {sid} (prd_runner.py)", "--id", sid, "--severity", severity)
     assert r.returncode == 0, r.stderr
 
 

@@ -14,17 +14,32 @@ Manifest: q-system/.q-system/capability/ (canonical, synced) -- one JSON
           fragment per declaration, assembled by capability_manifest.py.
 Overlay:  <repo-root>/capability-manifest.local.json (instance-local, ADD-only).
 
+--diff-base <ref> scopes BOTH halves to the change (ASK-3828). Tests: the set
+change-size.py says the diff earns. Structure: the same checks run on <ref> as
+exported by `git archive`, and a finding <ref> already has is printed as a note,
+never failed. A required PR check that went red for a file the PR did not touch
+could not be made green by its author (RCA 2026-11-06 root cause #6). The full,
+unscoped structure check runs nightly in gates.yml, whose red files an issue
+against the commit that broke it (gates-red-filer.py).
+
+--only <path> runs just that declared test: the nightly filer's bisect probe.
+
 Exit codes: 0 green, 1 red, 3 refused (worktree copy).
 """
 
 import argparse
 import datetime
+import importlib.util
+import io
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
+import tarfile
+import tempfile
 import threading
 from pathlib import Path
 
@@ -46,6 +61,16 @@ TEST_PATTERNS = ("test_*.py", "test-*.py", "test-*.sh")
 SCAN_ROOTS = ("q-system/.q-system/scripts", "q-system/.q-system")
 DEFAULT_TIMEOUT_S = 60
 TIMEOUT_MIN_S, TIMEOUT_MAX_S = 5, 600
+# A FAILING TEST'S FAIL LINE IS USUALLY NOT IN ITS LAST 20 LINES (ASK-3797).
+# test-dispatch-stale-checkout.sh went red on main's nightly and on PR #619
+# three times as "69 passed, 1 failed", and the 20-line tail held only the
+# PASS lines of its last section. Nobody could see which assertion failed, so
+# the flake sat for days as a guess. A bash test prints `  FAIL: ...`, unittest
+# prints `FAIL: test_x`, pytest prints `FAILED path::t`, TAP prints `not ok`.
+# Every such line above the tail is kept, capped so a test that fails 5000
+# times cannot flood the log.
+FAIL_LINE = re.compile(r"^\s*(FAIL|FAILED|not ok)\b")
+TAIL_LINES, FAIL_LINES_CAP = 20, 40
 
 # Wiring surfaces for the inert-engine check (F2 class). Textual-reference
 # heuristic, declared as such in the PRD: a false "inert" is resolved by a
@@ -82,6 +107,24 @@ WIRING_SURFACE_GLOBS = (
     "q-system/.q-system/**/*.md",
     "q-system/.q-system/**/*.py",
     "q-system/.q-system/*.py",
+    # verify.sh and its siblings live HERE, not under scripts/, and `*.sh` above
+    # is a Path.glob pattern that never crosses a directory separator. So the
+    # repo's floor -- the script lefthook runs at pre-commit and CI runs at
+    # --full -- was not a wiring surface at all. Measured 2026-09-18 (ASK-1795):
+    # verify_select.py, called from verify.sh and from nowhere else, was reported
+    # inert. A commit-blocking script is the strongest wiring there is, which is
+    # the same argument that put lefthook.yml on the list above.
+    # Two scars, one line. ASK-1170 first named `q-system/.q-system/verify.sh` in
+    # WIRING_SURFACES above, because .github/workflows/verify.yml runs
+    # `bash q-system/.q-system/verify.sh --full` on every push and PR #279 went RED
+    # on `inert-engine: mcp-denylist-namespace-check.py` while CI was running it.
+    # That by-path entry was removed when this glob landed: the glob subsumes it
+    # (measured 2026-09-22, --check-only output byte-identical with and without),
+    # and two declarations of one fact is the restated-value trap -- they agree
+    # until one moves. Only ONE level deep, so a .sh in a subdirectory under
+    # .q-system still wires nothing; that boundary is the negative control in
+    # test_capability_gate.py.
+    "q-system/.q-system/*.sh",
     # The MCP server's source tree is where an agent-facing tool gets wired
     # (wiring-check.md: "any new MCP tool is registered in the server"). Without
     # it reddit_read.py, called only from kipi-mcp's web_read.py, was reported
@@ -215,6 +258,12 @@ def validate_test_entry(entry, seen, errors, exempt_prefixes=()):
     if not (isinstance(t, int) and TIMEOUT_MIN_S <= t <= TIMEOUT_MAX_S):
         errors.append(f"timeout_s out of bounds [{TIMEOUT_MIN_S},{TIMEOUT_MAX_S}]: {p}")
     validate_quarantine(entry, errors)
+    # ASK-5808: `serial: true` takes a test out of the pool. It is the answer to
+    # "fails only when pooled", never a quiet skip, so it must carry its reason.
+    if "serial" in entry:
+        reason = entry.get("serial_reason")
+        if entry["serial"] is not True or not (isinstance(reason, str) and reason.strip()):
+            errors.append(f"serial must be true and come with a non-empty serial_reason: {p}")
 
 
 # A declared test's runner has to be the one that actually EXECUTES it.
@@ -676,30 +725,179 @@ def reap_group(proc, pgid):
         pass
 
 
-def run_tests(root, manifest, mode, errors, notes):
+def select_for_diff(root, base, notes):
+    """The set of declared test paths a diff against <base> earns, or None for
+    "run everything" (ASK-1749).
+
+    NONE IS THE ONLY SAFE FAILURE. Measured 2026-09-19 on CI run 35478270323: this
+    gate's test step took 17m41s of a 19m36s job, on every push of every PR,
+    because it always ran every declared artifact. change-size.py decides what a
+    diff earns; this function only ever turns its answer into FEWER tests when the
+    verdict says, by name, that it is safe. A missing classifier, a base ref git
+    cannot resolve, a crash, a verdict with no `selected_tests` list: every one of
+    them returns None and the full suite runs. The note says which, so a full run
+    is never mistaken for a decision.
+
+    validate.yml passes --diff-base on pushes to main too (2026-09-30), so the
+    only caller that runs the full suite is the nightly gates.yml, which passes
+    none. The note below once said that workflow was disabled (2026-09-30). It
+    is not: `gh workflow list` shows it active and it ran nightly through
+    2026-11-06 (measured for ASK-3828), so a selection that was too narrow is
+    caught there, within a day, and filed against the commit that caused it.
+    """
+    try:
+        path = Path(__file__).resolve().parent / "change-size.py"
+        spec = importlib.util.spec_from_file_location("kipi_change_size", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        verdict = mod.plan_for_repo(root, base)
+        selected = verdict["selected_tests"]
+        if verdict["full_suite"] or not isinstance(selected, list):
+            notes.append(f"change-size vs {base}: tier {verdict['tier']}, FULL suite -- "
+                         + "; ".join(verdict["reasons"][:3]))
+            return None
+        # AN EMPTY SELECTION IS NOT A DECISION (claude review of PR #377, nit 3).
+        # `select_for_diff` used to hand `set()` back, `run_tests` then skipped every
+        # artifact and the gate exited 0 having executed nothing -- green, with zero
+        # evidence behind it. No producer emits an empty list today, because the
+        # scanner floor guarantees at least 72, which is exactly why this would be
+        # invisible if it ever happened. ASK-1918 shrinks that floor on purpose as
+        # declarations accumulate, so "cannot happen" has an expiry date on it.
+        # None means the full suite, the same answer every other unvouchable case
+        # gets here.
+        if not selected:
+            notes.append(f"change-size vs {base}: tier {verdict['tier']}, selected ZERO of "
+                         f"{verdict['declared_tests']} declared tests -- a selection that "
+                         "runs nothing is not a verdict this gate will report green on, "
+                         "so the FULL suite runs")
+            return None
+    except Exception as exc:  # noqa: BLE001 -- any failure here must mean "run everything"
+        notes.append(f"change-size vs {base}: could not classify ({type(exc).__name__}: "
+                     f"{str(exc)[:160]}), so the FULL suite runs")
+        return None
+    notes.append(f"change-size vs {base}: tier {verdict['tier']}, {verdict['app_lines']} app-code "
+                 f"lines -- running {len(selected)} of {verdict['declared_tests']} declared tests; "
+                 "the full suite runs only in the nightly gates workflow")
+    return set(selected)
+
+
+def failure_tail(text):
+    """The last TAIL_LINES lines, preceded by every FAIL line printed above them.
+    See FAIL_LINE for why the tail alone hid a red test's cause."""
+    lines = text.splitlines()
+    tail = lines[-TAIL_LINES:]
+    early = [ln for ln in lines[:-TAIL_LINES] if FAIL_LINE.match(ln)]
+    if not early:
+        return "\n".join(tail)
+    if len(early) > FAIL_LINES_CAP:
+        early = early[:FAIL_LINES_CAP] + [
+            f"... {len(early) - FAIL_LINES_CAP} more FAIL lines not shown"]
+    return "\n".join(["FAIL lines above the tail:", *early,
+                      f"last {TAIL_LINES} lines:", *tail])
+
+
+CAPGATE_WORKERS_ENV = "KIPI_CAPGATE_WORKERS"
+DEFAULT_CAPGATE_WORKERS = 4
+# A typo like 4000 would launch that many test subprocesses at once and the first
+# failed Popen would exit 1, which is this gate's own RED code (PR #900 review,
+# minor 2). Clamped with a note, never silently.
+MAX_CAPGATE_WORKERS = 16
+
+
+def capgate_workers():
+    """(pool size, note-or-None). 1 means serial. A bad value falls back to the
+    default WITH a note: a typo in CI must not silently turn into a 40 minute
+    serial run, and must not crash the gate either."""
+    raw = os.environ.get(CAPGATE_WORKERS_ENV)
+    if raw is None or raw.strip() == "":
+        return DEFAULT_CAPGATE_WORKERS, None
+    try:
+        n = int(raw)
+        if n < 1:
+            raise ValueError(raw)
+        if n > MAX_CAPGATE_WORKERS:
+            return MAX_CAPGATE_WORKERS, (
+                f"{CAPGATE_WORKERS_ENV}={raw!r} is above the cap, "
+                f"using {MAX_CAPGATE_WORKERS}")
+        return n, None
+    except ValueError:
+        return DEFAULT_CAPGATE_WORKERS, (
+            f"{CAPGATE_WORKERS_ENV}={raw!r} is not a positive integer, "
+            f"using {DEFAULT_CAPGATE_WORKERS}")
+
+
+def run_jobs(jobs, root, env, workers):
+    """Run (path, cmd, timeout, serial) jobs; return results in JOB order.
+
+    run_contained is untouched: it already drains its own pipes on threads and
+    owns its process group, so one call per worker is safe. A `serial: true`
+    entry runs alone, after the pool has drained, for a test that cannot share
+    the machine. workers == 1 takes the plain loop, so "1 means serial" is the
+    old code path and not a pool of one.
+    """
+    results = [None] * len(jobs)
+
+    def one(i):
+        _path, cmd, timeout, _serial = jobs[i]
+        return run_contained(cmd, root, env, timeout)
+
+    pooled = [i for i, j in enumerate(jobs) if not j[3]]
+    alone = [i for i, j in enumerate(jobs) if j[3]]
+    if workers <= 1 or len(pooled) <= 1:
+        for i in pooled:
+            results[i] = one(i)
+    else:
+        from concurrent.futures import ThreadPoolExecutor
+        # Ctrl-C waits for in-flight tests (bounded by each timeout_s) on purpose
+        # (PR #900 review, minor 3, rejected): shutdown(wait=False) would leave
+        # their process groups running with nobody to reap them, which is the
+        # orphan leak run_contained exists to prevent. CI cancel kills the runner.
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for i, r in zip(pooled, pool.map(one, pooled)):
+                results[i] = r
+    for i in alone:
+        results[i] = one(i)
+    return results
+
+
+def run_tests(root, manifest, mode, errors, notes, only=None):
     skeleton_only = set(manifest.get("skeleton_only", []))
-    env = dict(os.environ, QROOT=str(root / "q-system"))
-    ran = quarantined = skipped = 0
+    # KIPI_TEST=1: the shell suites' "under a test" signal (pytest sets its own).
+    # attempts-ledger.py refuses a live-ledger write while it is set (ASK-4052).
+    env = dict(os.environ, QROOT=str(root / "q-system"), KIPI_TEST="1")
+    ran = quarantined = skipped = not_selected = 0
+    # PLAN FIRST, RUN SECOND (ASK-5808). Measured 2026-11-27: this loop was 2,562 s
+    # of a 25 to 43 min `Skeleton Validation`, 266 tests one subprocess at a time
+    # on a 4-core runner. The plan pass keeps every decision that reads the
+    # manifest (select, quarantine, zero-execution) in manifest order and records
+    # each as a slot; only the subprocess runs go to the pool. Results are folded
+    # back into errors/notes from THIS thread in slot order, so the output is the
+    # serial output apart from timing. Workers never touch errors/notes/ran.
+    slots = []   # ("note"|"error", text) or ("job", index into jobs)
+    jobs = []    # (path, cmd, timeout, serial)
     for entry in manifest.get("expected_tests", []):
         path = entry.get("path", "")
+        if only is not None and path not in only:
+            not_selected += 1
+            continue
         if mode == "instance" and path in skeleton_only:
             skipped += 1
             continue
         q = entry.get("quarantine")
         if q:
             quarantined += 1
-            notes.append(f"QUARANTINED (until {q['expires']}, {q['spillover_id']}): "
-                         f"{path} — {q['reason']}")
+            slots.append(("note", f"QUARANTINED (until {q['expires']}, {q['spillover_id']}): "
+                                  f"{path} — {q['reason']}"))
             continue
         full = root / path
         if not full.is_file():
             continue  # already reported by the diff
         if executes_nothing(entry, full):
-            errors.append(
+            slots.append(("error",
                 f"zero-execution test: {path} defines test functions but has "
                 f"no __main__ block, so `python3 {path}` binds them and exits "
                 f"0 without running one. Declare runner pytest, or add a "
-                f"__main__ entry point (ASK-1145).")
+                f"__main__ entry point (ASK-1145)."))
             continue
         runner = entry["runner"]
         if runner == "pytest":
@@ -712,20 +910,50 @@ def run_tests(root, manifest, mode, errors, notes):
         else:
             cmd = ["bash", str(full)]
         timeout = entry.get("timeout_s", DEFAULT_TIMEOUT_S)
-        r = run_contained(cmd, root, env, timeout)
-        if r.timed_out:
-            # the partial output often names the hang (a prompt, a URL being
-            # polled) — discarding it made timeouts undiagnosable (codex,
-            # sag-runner-contract)
-            tail = "\n".join((r.stdout + r.stderr).splitlines()[-20:])
-            errors.append(f"test-timeout ({timeout}s): {path}" + (f"\n{tail}" if tail else ""))
-            continue
-        ran += 1
-        if r.returncode != 0:
-            tail = "\n".join((r.stdout + r.stderr).splitlines()[-20:])
-            errors.append(f"test-failed rc={r.returncode}: {path}\n{tail}")
+        slots.append(("job", len(jobs)))
+        jobs.append((path, cmd, timeout, entry.get("serial") is True))
+
+    workers, workers_note = capgate_workers()
+    if workers_note:
+        notes.append(workers_note)
+    results = run_jobs(jobs, root, env, workers)
+
+    for kind, val in slots:
+        if kind == "note":
+            notes.append(val)
+        elif kind == "error":
+            errors.append(val)
+        else:
+            path, _cmd, timeout, _serial = jobs[val]
+            r = results[val]
+            if r.timed_out:
+                # the partial output often names the hang (a prompt, a URL being
+                # polled) — discarding it made timeouts undiagnosable (codex,
+                # sag-runner-contract)
+                tail = failure_tail(r.stdout + r.stderr)
+                errors.append(f"test-timeout ({timeout}s): {path}" + (f"\n{tail}" if tail else ""))
+                continue
+            ran += 1
+            if r.returncode != 0:
+                tail = failure_tail(r.stdout + r.stderr)
+                errors.append(f"test-failed rc={r.returncode}: {path}\n{tail}")
     notes.append(f"tests: ran={ran} quarantined={quarantined} "
-                 f"skipped-skeleton-only={skipped}")
+                 f"skipped-skeleton-only={skipped}"
+                 + (f" not-selected-for-this-diff={not_selected}" if only is not None else ""))
+    # ZERO EXECUTED IS NEVER GREEN (claude review of PR #377, nit 3). The selection
+    # guard in select_for_diff stops the empty-list case one layer up; this is the
+    # backstop for every other road to nothing -- a manifest whose entries all vanished
+    # from disk, a selection naming only paths this mode skips, a future caller passing
+    # a set the manifest does not contain. Quarantined and skeleton-only files are
+    # ACCOUNTED FOR, so they are not silence: a run that skipped everything on purpose
+    # says so in the note above and is allowed. A run that ran nothing and cannot say
+    # why is a gate reporting on evidence it never collected.
+    if ran == 0 and quarantined == 0 and skipped == 0:
+        errors.append(
+            "zero tests executed: this gate ran no test artifact at all and would "
+            "otherwise have exited 0. Nothing was quarantined and nothing was skipped, "
+            "so there is no account of where the suite went. Check the manifest and the "
+            "selection (ASK-1921).")
 
 
 def gather_wiring_text(root, exclude_names):
@@ -914,12 +1142,147 @@ def check_inert_engines(root, manifest, errors, notes):
                      "reference on any wiring surface")
 
 
+def run_inert_engines(root, manifest, errors, notes, mode):
+    """The ONE place the skeleton-vs-instance decision for F2 is made.
+
+    Inert-engine detection is a SKELETON-mode check. An instance's synced
+    scripts are wired by skeleton-root surfaces (validate.yml,
+    validate-separation.py, the kipi CLI) that do not exist inside the instance
+    repo, so re-judging with that subset flagged 3 false inerts in all 22
+    instances on first propagation (ASK-340, sp-62b744b5, 2026-07-23). A gate
+    that is RED in every instance for a reason no instance can fix trains people
+    to ignore the one signal that says a propagation went wrong.
+
+    The skip is STATED, never silent: a silent skip and a pass print the same
+    thing, which is the defect class of ASK-327.
+
+    Why a chokepoint rather than the `if` at each caller: check_inert_engines
+    takes no `mode`, so the decision belongs to whoever calls it, and two
+    callers want it -- main() and base_structure_findings() for --diff-base.
+    demote_base_findings matches the base's findings against this run's by exact
+    wording, so a condition changed in one copy alone would stop the base from
+    producing the twin finding and start refusing a push for a finding main
+    already carries (the PR #804 class, scarred inside demote_base_findings)."""
+    if mode == "skeleton":
+        check_inert_engines(root, manifest, errors, notes)
+    else:
+        notes.append("inert-engine check: skeleton-only (instance wiring is "
+                     "declared and gated in the skeleton)")
+
+
+def export_base(root, base, notes):
+    """<base> as a plain directory (no .git), or None when it cannot be trusted.
+
+    `git archive`, not a checkout: it touches neither the caller's working tree
+    nor its worktree list, and 2965 files export in under a second (measured
+    2026-11-06). It does honour export-ignore, which would drop files from the
+    copy and make the base look as if it had MORE declared-but-missing findings,
+    hiding the PR's own. So the copy is refused unless it holds every path
+    `git ls-tree` lists. The untracked inputs the structure pass reads (the
+    instance overlay, the spillover ledger) are copied across, so both sides are
+    judged against the same environment."""
+    try:
+        # -z: without it git C-quotes any path with a non-ASCII byte, and one
+        # accented filename on the base read as "missing" and turned every
+        # demotion off (#608 review).
+        listed = subprocess.run(["git", "ls-tree", "-r", "-z", "--name-only", base], cwd=str(root),
+                                capture_output=True, text=True, timeout=60)
+        arch = subprocess.run(["git", "archive", "--format=tar", base], cwd=str(root),
+                              capture_output=True, timeout=120)
+    except (OSError, subprocess.SubprocessError) as exc:
+        notes.append(f"base {base}: could not export ({type(exc).__name__}); every structure "
+                     "finding counts as this change's")
+        return None
+    if listed.returncode or arch.returncode:
+        notes.append(f"base {base}: git could not export it; every structure finding counts "
+                     "as this change's")
+        return None
+    dest = Path(tempfile.mkdtemp(prefix="capability-gate-base-"))
+    with tarfile.open(fileobj=io.BytesIO(arch.stdout)) as tf:
+        try:
+            tf.extractall(dest, filter="tar")
+        except TypeError:  # a Python without extraction filters
+            tf.extractall(dest)
+    want = {p for p in listed.stdout.split("\0") if p}
+    have = {str(p.relative_to(dest)) for p in dest.rglob("*") if p.is_file() or p.is_symlink()}
+    if want - have:
+        notes.append(f"base {base}: the export is missing {len(want - have)} tracked path(s) "
+                     "(export-ignore?); every structure finding counts as this change's")
+        shutil.rmtree(dest, ignore_errors=True)
+        return None
+    overlay = root / "capability-manifest.local.json"
+    if overlay.is_file():
+        shutil.copy2(overlay, dest / overlay.name)
+    ledger = spillover_ledger_path(root)
+    if ledger.is_file():
+        (dest / ".prd-os").mkdir(exist_ok=True)
+        shutil.copy2(ledger, dest / ".prd-os" / "spillover.jsonl")
+    return dest
+
+
+def base_structure_findings(root, base, mode, notes):
+    """Every structure finding <base> already has, root-normalised, or None.
+
+    The same checks main() runs before any test, in the same order, on the base
+    export. Equality is on the gate's own wording, so a finding counts as the
+    base's only when the base would have printed exactly that line."""
+    dest = export_base(root, base, notes)
+    if dest is None:
+        return None
+    try:
+        errors, scratch = [], []
+        detect_mode(dest, errors)
+        manifest = load_manifest(dest, errors)
+        if manifest is not None:
+            load_overlay(dest, manifest, errors)
+            check_inert_spillover_live(dest, manifest, errors, scratch, mode)
+            diff_declared_vs_actual(dest, manifest, errors, mode)
+            check_required_data(dest, manifest, mode, errors)
+            run_inert_engines(dest, manifest, errors, scratch, mode)
+        return {e.replace(str(dest), "<root>") for e in errors}
+    finally:
+        shutil.rmtree(dest, ignore_errors=True)
+
+
+def demote_base_findings(root, errors, on_base, base, notes):
+    """Move each error the base already has from `errors` to `notes`.
+
+    The note keeps it visible in every PR log; the nightly gates.yml runs this
+    check unscoped and files it against the commit that broke it. None means the
+    base could not be read, and then nothing is demoted: fail closed."""
+    if on_base is None:
+        return
+    # The ledger path is normalised too. Under the pre-push hook `root` is a
+    # temp worktree, but the ledger resolves through --git-common-dir to the
+    # MAIN checkout, so a finding that embeds the ledger path never matched the
+    # base's copy (export_base puts it at <root>/.prd-os/) and refused every
+    # push for a finding main already had (PR #804 review, major 1).
+    ledger = str(spillover_ledger_path(root))
+    keep = []
+    for e in errors:
+        norm = e.replace(ledger, "<root>/.prd-os/spillover.jsonl").replace(str(root), "<root>")
+        if norm in on_base:
+            notes.append(f"ON THE BASE ALREADY ({base}), not this change's: {e.splitlines()[0]}")
+        else:
+            keep.append(e)
+    errors[:] = keep
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--repo-root", default=".", help="repo root (default: cwd)")
     ap.add_argument("--check-only", action="store_true",
                     help="structure/diff/wiring/data checks only; skip test execution")
+    ap.add_argument("--diff-base", default="",
+                    help="run only the declared tests a diff against this ref earns "
+                         "(change-size.py decides; anything it cannot decide runs the full suite), "
+                         "and fail only the structure findings this ref does not already have")
+    ap.add_argument("--only", action="append", default=[], metavar="PATH",
+                    help="run only this declared test (repeatable). The nightly filer's "
+                         "bisect probe; the structure checks still run in full")
     args = ap.parse_args()
+    if args.only and args.diff_base:
+        ap.error("--only and --diff-base pick the tests two different ways; pass one")
     root = Path(args.repo_root).resolve()
     refuse_if_worktree(root)
 
@@ -954,6 +1317,11 @@ def main():
     notes.append(f"scan scope: {len(expected) - n_exempt} declared entries inside "
                  f"the scan roots (checked BOTH directions), {n_exempt} exempt "
                  "from undeclared-artifact detection (existence-checked only)")
+    # Measured before anything is failed, so a manifest-level finding main
+    # already carries is demoted too. Under --diff-base only.
+    on_base = (base_structure_findings(root, args.diff_base, mode, notes)
+               if args.diff_base else None)
+    demote_base_findings(root, errors, on_base, args.diff_base, notes)
     if errors:  # fail closed on structural problems before trusting the sets
         report(mode, errors, notes)
         sys.exit(1)
@@ -965,18 +1333,19 @@ def main():
                              f"{e['path']} — {q['reason']}")
     diff_declared_vs_actual(root, manifest, errors, mode)
     check_required_data(root, manifest, mode, errors)
-    # Inert-engine detection is a SKELETON-mode check. An instance's synced
-    # scripts are wired by skeleton-root surfaces (validate.yml,
-    # validate-separation.py, the kipi CLI) that do not exist inside the
-    # instance repo — re-judging with that subset flagged 3 false inerts in
-    # all 22 instances on first propagation (sp rollout finding, 2026-07-23).
-    if mode == "skeleton":
-        check_inert_engines(root, manifest, errors, notes)
-    else:
-        notes.append("inert-engine check: skeleton-only (instance wiring is "
-                     "declared and gated in the skeleton)")
+    # Skeleton-only, and the skip is stated. The decision and the scars behind
+    # it live in run_inert_engines' docstring; this is a call site, not a second
+    # copy of the rule (ASK-340 bypass check).
+    run_inert_engines(root, manifest, errors, notes, mode)
+    # Before run_tests, so a test failure is never compared with the base: the
+    # base pass runs no test, and a red test is always this run's to answer.
+    demote_base_findings(root, errors, on_base, args.diff_base, notes)
     if not args.check_only:
-        run_tests(root, manifest, mode, errors, notes)
+        if args.only:
+            only = set(args.only)
+        else:
+            only = select_for_diff(root, args.diff_base, notes) if args.diff_base else None
+        run_tests(root, manifest, mode, errors, notes, only)
     report(mode, errors, notes)
     sys.exit(1 if errors else 0)
 
@@ -985,8 +1354,15 @@ def report(mode, errors, notes):
     print(f"capability-gate mode={mode}")
     for n in notes:
         print(f"  {n}")
+    # A multi-line error (a failing test's tail) prints its tail behind a `|`
+    # gutter. A test that runs a gate of its own prints `  RED: ` lines in that
+    # tail, and gates-red-filer.py reads exactly two-space `  RED: ` lines as this
+    # run's findings; unguttered, a nested gate's line would be filed as ours.
     for e in errors:
-        print(f"  RED: {e}")
+        first, _, tail = e.partition("\n")
+        print(f"  RED: {first}")
+        for t in tail.splitlines():
+            print(f"      | {t}")
     print(f"capability-gate: {'RED (' + str(len(errors)) + ')' if errors else 'GREEN'}")
 
 

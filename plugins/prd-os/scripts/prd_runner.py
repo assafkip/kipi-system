@@ -55,6 +55,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from config import Config, ConfigError, load as load_config  # noqa: E402
 from concurrency import ConcurrencyError, assert_no_active_issue  # noqa: E402
+import runtime_receipt  # noqa: E402
+import ledger_fragments  # noqa: E402
 
 
 PRD_STATES = ("idea", "draft", "in-review", "approved", "archived")
@@ -205,9 +207,9 @@ def _depends_on_gate(cfg: Config, spec_path) -> tuple[int, str]:
         return 0, ""
     import subprocess as _subprocess
     gates = _gates_path(cfg)
-    if not gates.is_file():
+    if not ledger_fragments.has_rows(gates):
         return 0, ""  # no registry yet — nothing to gate on
-    for raw in gates.read_text().splitlines():
+    for _src, _n, raw in ledger_fragments.iter_lines(gates):
         line = raw.strip()
         if not line:
             continue
@@ -810,19 +812,16 @@ DEFERRED_WARN_DAYS = 30
 
 def _load_receipt_issue_ids(path: Path) -> set[str]:
     ids: set[str] = set()
-    if not path.is_file():
-        return ids
-    with path.open() as fh:
-        for raw in fh:
-            line = raw.strip()
-            if not line:
-                continue
-            try:
-                rec = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(rec, dict) and isinstance(rec.get("issue_id"), str):
-                ids.add(rec["issue_id"])
+    for _src, _n, raw in ledger_fragments.iter_lines(path):
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(rec, dict) and isinstance(rec.get("issue_id"), str):
+            ids.add(rec["issue_id"])
     return ids
 
 
@@ -834,38 +833,35 @@ def _load_receipts_for_prd(path: Path, prd_id: str) -> set[str]:
     must not satisfy coverage because its old close row still exists.
     """
     latest: dict[str, tuple[datetime, bool]] = {}
-    if not path.is_file():
-        return set()
-    with path.open() as fh:
-        for raw in fh:
-            line = raw.strip()
-            if not line:
-                continue
-            try:
-                rec = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(rec, dict):
-                continue
-            if rec.get("prd_id") != prd_id:
-                continue
-            fid = rec.get("finding_id")
-            if not (isinstance(fid, str) and fid):
-                continue
-            if rec.get("reopened_at"):
-                ts, is_close = _parse_iso_z(rec["reopened_at"]), False
-            elif rec.get("closed_at"):
-                ts, is_close = _parse_iso_z(rec["closed_at"]), True
-            else:
-                continue
-            if ts is None:
-                continue  # an unparseable timestamp proves nothing either way
-            prev = latest.get(fid)
-            # ASK-988 round 6: identical timestamps tie-break to REOPEN, never
-            # to physical ledger order (see accept-rate.py for the reasoning).
-            if (prev is None or ts > prev[0]
-                    or (ts == prev[0] and not is_close)):
-                latest[fid] = (ts, is_close)
+    for _src, _n, raw in ledger_fragments.iter_lines(path):
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        if rec.get("prd_id") != prd_id:
+            continue
+        fid = rec.get("finding_id")
+        if not (isinstance(fid, str) and fid):
+            continue
+        if rec.get("reopened_at"):
+            ts, is_close = _parse_iso_z(rec["reopened_at"]), False
+        elif rec.get("closed_at"):
+            ts, is_close = _parse_iso_z(rec["closed_at"]), True
+        else:
+            continue
+        if ts is None:
+            continue  # an unparseable timestamp proves nothing either way
+        prev = latest.get(fid)
+        # ASK-988 round 6: identical timestamps tie-break to REOPEN, never
+        # to physical ledger order (see accept-rate.py for the reasoning).
+        if (prev is None or ts > prev[0]
+                or (ts == prev[0] and not is_close)):
+            latest[fid] = (ts, is_close)
     return {fid for fid, (_ts, is_close) in latest.items() if is_close}
 
 
@@ -1093,7 +1089,8 @@ def _archive_coverage_gate(cfg: Config, state: dict) -> tuple[int, str]:
         for fid in missing:
             lines.append(f"  - {fid}")
         lines.append(
-            f"(receipts source: {_relpath(cfg, cfg.receipts_path)}; "
+            f"(receipts source: {_relpath(cfg, cfg.receipts_path)} plus "
+            f"{_relpath(cfg, ledger_fragments.fragment_dir(cfg.receipts_path))}/; "
             "close each issue with `/issue-closeout` to record a receipt.)"
         )
         return 2, "\n".join(lines) + "\n"
@@ -1249,6 +1246,22 @@ def _reject_unrunnable_gate(command: str) -> None:
             f"  command: {cmd[:160]}")
 
 
+def _gate_protects(cfg: Config, issue_id: str) -> str:
+    """The property a gate defends, read from its owning issue spec's `title`.
+
+    Scar 2026-09-20 (ASK-1969): a gate row carried a command and ids only. Given
+    the ids, a judge could not say what the gate defends on 50 of 100 rows; the
+    spec title already says it, so it travels with the row. Empty when the spec
+    is absent or unreadable: the gate still registers, and readers print
+    "(not recorded)" rather than guessing."""
+    path = cfg.issues_dir / f"{issue_id}.md"
+    try:
+        title = _parse_frontmatter(path.read_text()).get("title", "")
+    except (OSError, ValueError):
+        return ""
+    return title.strip().strip("\"'").strip()
+
+
 def gate_register(
     cfg: Config,
     *,
@@ -1256,10 +1269,13 @@ def gate_register(
     issue_id: str,
     command: str,
     lifecycle: str = LEGACY_GATE_LIFECYCLE,
+    protects: str | None = None,
 ) -> dict:
     """Idempotent append: gate_id = <issue_id>-<sha256(command)[:8]>; an
-    existing gate_id is a no-op. Single-line write + flush (atomic at line
-    granularity); raises on I/O failure so the CALLER (dsse close) aborts."""
+    existing gate_id (legacy file or fragment) is a no-op. One row, one fragment
+    file, through ledger_fragments (ASK-3829: 93 of chief's merged PRs touched
+    gates.jsonl, and parallel closes conflicted on it); raises on I/O failure so
+    the CALLER (dsse close) aborts."""
     import hashlib as _hashlib
     if lifecycle not in GATE_LIFECYCLES:
         raise ValueError(
@@ -1268,20 +1284,19 @@ def gate_register(
         )
     gate_id = f"{issue_id}-{_hashlib.sha256(command.encode()).hexdigest()[:8]}"
     path = _gates_path(cfg)
-    if path.is_file():
-        for raw in path.read_text().splitlines():
-            try:
-                existing = json.loads(raw)
-                if existing.get("gate_id") == gate_id:
-                    existing_lifecycle = _gate_lifecycle(existing)
-                    if existing_lifecycle != lifecycle:
-                        raise ValueError(
-                            f"gate {gate_id!r} already registered as "
-                            f"{existing_lifecycle!r}, not {lifecycle!r}"
-                        )
-                    return {"gate_id": gate_id, "registered": False}
-            except json.JSONDecodeError:
-                continue
+    for _src, _n, raw in ledger_fragments.iter_lines(path):
+        try:
+            existing = json.loads(raw)
+            if existing.get("gate_id") == gate_id:
+                existing_lifecycle = _gate_lifecycle(existing)
+                if existing_lifecycle != lifecycle:
+                    raise ValueError(
+                        f"gate {gate_id!r} already registered as "
+                        f"{existing_lifecycle!r}, not {lifecycle!r}"
+                    )
+                return {"gate_id": gate_id, "registered": False}
+        except json.JSONDecodeError:
+            continue
     # AFTER the idempotency lookup, never before: gate_id is issue_id+sha256(command),
     # so a RE-CLOSE resolves to an existing row and must be a no-op. Validating first
     # turned that into a raise, and issue_runner converts any raise into `cannot close`,
@@ -1291,10 +1306,12 @@ def gate_register(
               "command": command,
               "lifecycle": lifecycle,
               "registered_at": _now_iso()}
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a") as fh:
-        fh.write(json.dumps(record) + "\n")
-        fh.flush()
+    # Not part of gate_id: the id stays issue_id + sha256(command), so adding this
+    # field re-registers nothing. Old rows lack it and every reader tolerates that.
+    protects = (protects if protects is not None else _gate_protects(cfg, issue_id)).strip()
+    if protects:
+        record["protects"] = protects
+    ledger_fragments.append_line(path, json.dumps(record), kind="gate")
     return {"gate_id": gate_id, "registered": True}
 
 
@@ -1483,6 +1500,156 @@ def _spillover_linear_filer(cfg: Config):
         return mod
     except Exception:  # noqa: BLE001
         return None
+
+
+def _branch_diff_paths(repo_root) -> list:
+    """The open branch's own changed paths: merge-base with origin's default branch
+    to HEAD. Empty on the default branch itself (a shared checkout's unpushed or
+    dirty files are not a PR) and when git cannot answer."""
+    try:
+        head = _git(repo_root, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+        ref = _git(repo_root, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD").stdout.strip()
+        for cand in ([ref] if ref else []) + ["origin/main", "origin/master"]:
+            if _git(repo_root, "rev-parse", "--verify", "-q", cand + "^{commit}").returncode == 0:
+                ref = cand
+                break
+        else:
+            return []
+        if not head or head == "HEAD" or head == ref.split("/", 1)[-1]:
+            return []
+        mb = _git(repo_root, "merge-base", ref, "HEAD").stdout.strip()
+        if not mb:
+            return []
+        out = _git(repo_root, "diff", "--name-only", "--no-renames", mb, "HEAD").stdout
+    except CommitRefError:
+        return []
+    return [p for p in out.splitlines() if p.strip()]
+
+
+def _spillover_in_diff(repo_root, desc: str, files) -> list:
+    """The PR's own files a finding names (ASK-6892). A path token in --desc, or a
+    --file, that equals a changed path or ends one at a `/`, counts.
+
+    Why: founder 2026-12-11, "no new PR for something that can be fixed now".
+    Consulting PR #845 filed in-PR findings as spillover and PR #864 was opened
+    for a review minor on its own files. A finding on a file the branch already
+    changes is fixed in that branch, never queued."""
+    changed = _branch_diff_paths(repo_root)
+    if not changed:
+        return []
+    tokens = set(re.findall(r"[\w./-]+\.\w+", desc or "")) | {f for f in (files or []) if f}
+    tokens = {t[2:] if t.startswith("./") else t for t in tokens}
+    hit = []
+    for p in changed:
+        if any(t and (p == t or p.endswith("/" + t)) for t in tokens):
+            hit.append(p)
+    return hit
+
+
+SPILLOVER_TOOL_PROMOTE = "spillover-promote.py"
+SPILLOVER_TOOL_RUNNER = "prd_runner.py"
+SPILLOVER_CODE_TOKEN = re.compile(r"_spillover|spillover_|spill_sub|['\"]spillover['\"]", re.I)
+SELF_CHAIN_REFUSAL = (
+    "refused: self-chain (ASK-6966, RULE-2026-12-13-SPILLCAP). Source {source} is "
+    "itself a change to the spillover tool ({evidence}), and this finding targets "
+    "the same tool. Fix it in the same PR, or void it with a reason. A fix to the "
+    "spillover tool never files a spillover against the spillover tool.\n")
+
+
+def _targets_spillover_tool(text: str) -> bool:
+    """The text names spillover-promote.py, or prd_runner.py together with the word
+    spillover. prd_runner.py alone is not enough: it also owns PRDs, issues and gates,
+    and a finding there is not the spillover tool."""
+    text = text or ""
+    if SPILLOVER_TOOL_PROMOTE in text:
+        return True
+    return SPILLOVER_TOOL_RUNNER in text and re.search(r"\bspillover\b", text, re.I) is not None
+
+
+def _source_changes_spillover_tool(cfg: Config, source: str) -> str:
+    """'' or the evidence that ticket `source`'s own change is to the spillover tool.
+
+    Two signals, because the chain that made this (ASK-6998 -> ASK-7005 -> ASK-7009,
+    2026-12-13) crossed repos: ASK-7005's fix landed in chief, so this repo's git saw
+    nothing, while its ledger row said exactly what ASK-7005 was about.
+      1. ledger: a row filed as Linear issue `source` whose description targets the tool;
+      2. git: a commit naming `source` (HEAD or origin/main) whose patch touches
+         spillover-promote.py, or touches a prd_runner.py line that says spillover.
+    Only ticket-shaped sources (ABC-123) are checked; a prd id or codex-* source has
+    no change of its own to look at."""
+    src = (source or "").strip()
+    if not re.fullmatch(r"[A-Za-z]+-\d+", src):
+        return ""
+    for row in _read_spillover(cfg).values():
+        link = row.get("linear")
+        if (isinstance(link, dict) and str(link.get("identifier", "")).upper() == src.upper()
+                and _targets_spillover_tool(row.get("description", ""))):
+            return f"its own ledger row {row.get('id')} is about the spillover tool"
+    try:
+        refs = [r for r in ("HEAD", "origin/main")
+                if _git(cfg.repo_root, "rev-parse", "--verify", "-q", r + "^{commit}").returncode == 0]
+        if not refs:
+            return ""
+        patch = _git(cfg.repo_root, "log", *refs, "-E", f"--grep={re.escape(src)}([^0-9]|$)",
+                     "-i", "-p", "--format=", "--",
+                     f":(glob)**/{SPILLOVER_TOOL_RUNNER}",
+                     f":(glob)**/{SPILLOVER_TOOL_PROMOTE}").stdout
+    except CommitRefError:
+        return ""
+    # THE ENCLOSING FUNCTION decides, not the changed line's words (PR #1134 round 1,
+    # minor 2): a gates-only edit whose line merely says "spillover" is not the tool.
+    # The function is the hunk header's context, updated by any top-level `def` the
+    # hunk walks past (a small file's hunk starts above its first def, empty header).
+    current, enclosing = "", ""
+    for line in patch.splitlines():
+        if line.startswith("diff --git "):
+            current, enclosing = line.rsplit("/", 1)[-1], ""
+            if current == SPILLOVER_TOOL_PROMOTE:
+                return f"a commit naming {src} changes {SPILLOVER_TOOL_PROMOTE}"
+            continue
+        if current != SPILLOVER_TOOL_RUNNER or line.startswith(("+++", "---")):
+            continue
+        if line.startswith("@@"):
+            enclosing = line.split("@@", 2)[-1]
+            continue
+        body = line[1:]
+        if line[:1] in " +-" and body.startswith("def "):
+            enclosing = body
+        # ...OR the changed line itself uses a spillover IDENTIFIER (PR #1134 round 2,
+        # major): _is_blocking_severity, _in_closed_tier and main()'s subparser are tool
+        # code with no "spillover" in their name. An identifier, never the bare word,
+        # so a gates line that only mentions spillover in prose still does not count.
+        # KNOWN GAP, chosen: a token-free line inside such a function (severity_source)
+        # is missed. Counting every function whose body has a token swept in main,
+        # cmd_gates and gate_register (35 of 76), which re-opens the gates false refusal.
+        # The ledger signal above is the backstop for a ticket filed about the tool.
+        if line[:1] in "+-" and (re.search(r"spillover", enclosing, re.I)
+                                 or SPILLOVER_CODE_TOKEN.search(body)):
+            return f"a commit naming {src} changes spillover code in {SPILLOVER_TOOL_RUNNER}"
+    return ""
+
+
+def _spillover_plan_refusal(cfg: Config, desc: str) -> str:
+    """'' to allow; else the refusal text (ASK-6861).
+
+    Loaded from the repo's q-system/.q-system/scripts/exec_ticket_gate.py, the
+    same place _spillover_linear_filer finds its filer. prd-os also ships into
+    repos with no q-system tree; there no row is ever filed to Linear by this
+    runner, so there is nothing for the rule to guard and it allows.
+    """
+    path = Path(cfg.repo_root) / "q-system" / ".q-system" / "scripts" / "exec_ticket_gate.py"
+    if not path.is_file():
+        return ""
+    spec = importlib.util.spec_from_file_location("exec_ticket_gate", path)
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    first = (desc or "").strip().splitlines()[0] if (desc or "").strip() else ""
+    try:
+        gate.ensure(first, desc, check_hint="a regression test for this finding passes",
+                    defect=True)
+    except gate.PlanTicketRefused as exc:
+        return str(exc)
+    return ""
 
 
 def _spillover_record_link(cfg: Config, sid: str, link: dict) -> bool:
@@ -2371,8 +2538,16 @@ def _spillover_promoted_audit(cfg: Config, args) -> int:
     dry = getattr(args, "dry_run", False)
     closed, still_open, unreadable = [], [], []
     transport_failures = 0
+    needs_receipt = []
     for rec in sorted(rows, key=lambda r: r.get("id", "")):
         ref = rec.get("linear_ref")
+        # A tracker "Done" is the purest source-only closure there is. A row that
+        # claims a runtime control stays promoted until someone resolves it by
+        # hand with `--runtime-receipt` (RCA 2026-10-02).
+        terms = runtime_receipt.claims_runtime_control(rec.get("description"))
+        if terms:
+            needs_receipt.append((rec.get("id"), ref, "claims " + ",".join(terms)))
+            continue
         if not ref:
             unreadable.append((rec.get("id"), None, "no linear_ref recorded"))
             continue
@@ -2418,7 +2593,8 @@ def _spillover_promoted_audit(cfg: Config, args) -> int:
                        **evidence)
             _spillover_append(cfg, new)
     for label, items in (("RESOLVED" if not dry else "WOULD RESOLVE", closed),
-                         ("STILL OPEN", still_open), ("UNVERIFIABLE", unreadable)):
+                         ("STILL OPEN", still_open), ("UNVERIFIABLE", unreadable),
+                         ("NEEDS RUNTIME RECEIPT", needs_receipt)):
         print(f"{label}: {len(items)}")
         for row in items:
             print("  " + "  ".join(str(x) for x in row if x))
@@ -2438,6 +2614,68 @@ def _spillover_promoted_audit(cfg: Config, args) -> int:
     return 0
 
 
+def _spillover_move(cfg: Config, args) -> int:
+    """Re-home a row into the ledger of the repo that holds its fix (ASK-6996).
+
+    WHY A MOVE AND NOT CROSS-REPO PROOF. A runtime receipt binds to a file in the
+    ledger's own repo, so a kipi-system row fixed in chief could not close
+    without naming a dummy kipi-system file. Accepting "a file in some other
+    repo" would let any directory on disk count as proof. A move leaves the gate
+    alone: the row lands with its status unchanged in the fix repo and closes
+    there through that repo's normal resolve. ASK-148 did this by hand 4 times.
+
+    Write order: target first, then the source void. A crash between the two
+    leaves the row open in BOTH ledgers (a false red, recoverable); the other
+    order could leave it nowhere.
+    """
+    sid = args.id
+    try:
+        target = load_config(Path(args.to_repo).expanduser(), strict=True)
+    except ConfigError as exc:
+        sys.stderr.write(f"cannot move {sid}: {args.to_repo} is not a prd-os repo ({exc})\n")
+        return 2
+    src_path, dst_path = _spillover_path(cfg).resolve(), _spillover_path(target).resolve()
+    if src_path == dst_path:
+        sys.stderr.write(f"cannot move {sid}: {args.to_repo} shares this repo's ledger\n")
+        return 2
+    # Locks in path order, so two opposite moves cannot deadlock each other.
+    pair = sorted([(str(src_path), cfg), (str(dst_path), target)], key=lambda t: t[0])
+    with contextlib.ExitStack() as stack:
+        for _, c in pair:
+            stack.enter_context(_spillover_lock(c))
+        rec = _read_spillover(cfg).get(sid)
+        if not rec:
+            sys.stderr.write(f"cannot move {sid}: unknown spillover id\n")
+            return 2
+        if rec.get("status") not in ("open", "promoted"):
+            sys.stderr.write(
+                f"cannot move {sid}: status is {rec.get('status')!r}, not open or promoted\n")
+            return 2
+        if sid in _read_spillover(target):
+            sys.stderr.write(
+                f"cannot move {sid}: {target.repo_root} already holds a row with this id\n")
+            return 2
+        src_root = str(_ledger_root(cfg.repo_root))
+        dst_root = str(_ledger_root(target.repo_root))
+        now = _now_iso()
+        moved = dict(rec)
+        moved.update(moved_from={"repo": src_root, "id": sid, "reason": args.reason},
+                     moved_at=now)
+        _spillover_append(target, moved)
+        # The copy keeps the row's `linear` capture ticket: one ticket follows
+        # the work. spillover-linear-check skips a `moved_to` row, so the void
+        # below never cancels it (PR #1132 review round 1). The void names the
+        # repo by its directory name; the absolute path lives in moved_to only.
+        closed = dict(rec)
+        closed.update(status="resolved", resolved_at=now,
+                      void_reason=f"MOVED to {Path(dst_root).name} as {sid}: {args.reason}",
+                      moved_to={"repo": dst_root, "id": sid})
+        _spillover_append(cfg, closed)
+    print(f"moved {sid}: {src_root} -> {dst_root} (status {rec.get('status')}). "
+          f"Resolve it there: prd_runner.py --repo-root {dst_root} spillover resolve {sid} ...")
+    return 0
+
+
 def cmd_spillover(cfg: Config, args) -> int:
     """add | list | check | resolve | ack | triage — the out-of-scope finding ledger."""
     import hashlib as _hashlib
@@ -2450,6 +2688,49 @@ def cmd_spillover(cfg: Config, args) -> int:
                              "A real finding at medium or above: pass --severity "
                              "medium|high|major|blocker.\n")
             return 2
+        # THE INFLOW GATE (ASK-446), REFUSED BEFORE THE FILE IS TOUCHED. A gate
+        # that appends and then errors is the worst of both: the row is on disk
+        # AND the caller saw a failure. Same contract validate_for_append holds.
+        #
+        # The bypass is deliberate and it is NOT a switch: it needs a stated
+        # reason, and the reason is recorded on the row so `spillover rate` can
+        # count bypasses. A hatch whose use no report shows is an unaudited
+        # hatch with a paper trail nobody opens -- the lesson `reclassify`
+        # already paid for (ASK-402, PR #112).
+        raw_bypass = getattr(args, "unstructured", None)
+        bypass = (raw_bypass or "").strip()
+        if raw_bypass is not None and not bypass:
+            # A BARE --unstructured would be a silent opt-out. The reason is the
+            # only thing that makes this auditable instead of a switch somebody
+            # flips once and forgets.
+            sys.stderr.write(SPILLOVER_BYPASS_REFUSAL)
+            return 2
+        if raw_bypass is None and not spillover_actionable_signals(args.desc):
+            sys.stderr.write(SPILLOVER_INFLOW_REFUSAL)
+            return 2
+        # RULE-2026-12-11-EXECTICKET (ASK-6861): a spillover row becomes a Linear
+        # ticket, so a plan-shaped finding is refused here, before the ledger is
+        # touched, by the same rule the save_issue hook runs. A defect finding
+        # stays valid: only the plan shape refuses (defect=True).
+        plan_refusal = _spillover_plan_refusal(cfg, args.desc)
+        if plan_refusal:
+            sys.stderr.write(plan_refusal + "\n")
+            return 2
+        in_diff = _spillover_in_diff(cfg.repo_root, args.desc, getattr(args, "file", None))
+        if in_diff:
+            sys.stderr.write(
+                "refused: fix it in this PR (ASK-6892). The finding names "
+                + ", ".join(in_diff) + ", which this branch already changes. "
+                "A finding on the PR's own files is fixed in the PR, never "
+                "queued as spillover or a follow-up PR.\n")
+            return 2
+        # SELF-CHAIN STOP (ASK-6966). Checked only when the finding targets the tool,
+        # so every other capture pays nothing and is never refused here.
+        if _targets_spillover_tool(" ".join([args.desc or ""] + list(getattr(args, "file", None) or []))):
+            evidence = _source_changes_spillover_tool(cfg, args.source)
+            if evidence:
+                sys.stderr.write(SELF_CHAIN_REFUSAL.format(source=args.source, evidence=evidence))
+                return 2
         sid = args.id or f"sp-{_hashlib.sha256((args.source + args.desc).encode()).hexdigest()[:8]}"
         dor = _spillover_read_dor(args)
         blocking = args.severity in SPILLOVER_BLOCKING_SEVERITIES
@@ -2478,9 +2759,21 @@ def cmd_spillover(cfg: Config, args) -> int:
         # made, it can and should be made by Sana, not wait for me." Writing a DoR from
         # a confirmed finding is an engineering decision. `spillover needs-dor` lists
         # them so a Sana run can drain the queue.
+        # THE DEFAULT MOVED OUT OF ARGPARSE. It used to be
+        # `add_argument("--severity", default="minor")`, which is why nothing
+        # downstream could tell a chosen `minor` from an unchosen one: by the
+        # time this line ran, `args.severity` was the string "minor" either way
+        # and the distinction had already been erased one frame up. Resolving it
+        # here is what makes the provenance observable at all (ASK-430).
+        chosen = args.severity is not None
         record = {
             "id": sid, "source": args.source, "description": args.desc,
-            "severity": args.severity, "status": "open", "created_at": _now_iso(),
+            "severity": args.severity if chosen else SPILLOVER_DEFAULT_SEVERITY,
+            "severity_source": (SEVERITY_SOURCE_EXPLICIT if chosen
+                                else SEVERITY_SOURCE_DEFAULT),
+            "status": "open", "created_at": _now_iso(),
+            **({"reviewed_sha": args.reviewed_sha.strip()}
+               if (getattr(args, "reviewed_sha", None) or "").strip() else {}),
             # RULE-2026-08-24-B [USER-DIRECTED]: "Everything should be owned by
             # Sana." Never blank, never the founder. Consistent with
             # founder-notifications.md, where engineering signals go to Sana's
@@ -2488,6 +2781,13 @@ def cmd_spillover(cfg: Config, args) -> int:
             # engineer is expressible without another schema change; it does not
             # exist so an agent can file work onto nobody.
             "owner": (getattr(args, "owner", None) or DEFAULT_SPILLOVER_OWNER),
+            # Recorded ONLY when bypassed, so its presence is the signal. A row
+            # that carries this is one somebody consciously chose to write
+            # unstructured, which is a different fact from an unassessed
+            # severity -- hence a separate field and NOT a severity value.
+            # Folding description-structure into severity would corrupt a field
+            # that answers a different question (my call, ASK-446).
+            **({"unstructured_reason": bypass} if bypass else {}),
         }
 
         # STORE THE DoR (Codex review of #147, major). The --no-promote path replied
@@ -2505,6 +2805,11 @@ def cmd_spillover(cfg: Config, args) -> int:
                           and prior_link.get("state") in ("filed", "captured"))
         if already_linked:
             record["linear"] = prior_link
+        # The FIRST head a finding was read at stays: a re-add (the dedupe path) with a later head,
+        # or with no flag, must not rewrite or erase it (PR #1051 review, minor 3). Only while the row is
+        # still open: a resolved row re-added later is a NEW occurrence at a new head (round 2).
+        if prior.get("reviewed_sha") and prior.get("status") == "open":
+            record["reviewed_sha"] = prior["reviewed_sha"]
         _spillover_append(cfg, record)
         out = {"id": sid, "status": "open"}
         if dor and not getattr(args, "no_promote", False):
@@ -2534,6 +2839,48 @@ def cmd_spillover(cfg: Config, args) -> int:
             if link is not None:
                 out["linear"] = link
         print(json.dumps(out))
+        return 0
+    if sub == "rate":
+        # RATE, NOT LEVEL. A gate on the total open count is permanently red,
+        # which teaches everyone to step over it -- the same failure the
+        # severity split was built to fix. The measurable property is
+        # added-minus-resolved over a trailing window, and this REPORTS rather
+        # than refuses: the moment it returns non-zero on a healthy repo it
+        # becomes another number people route around (ASK-446).
+        import datetime as _dt
+        days = getattr(args, "days", None) or 7
+        cutoff = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(days=days)
+
+        def _within(stamp) -> bool:
+            if not isinstance(stamp, str) or not stamp.strip():
+                return False
+            try:
+                parsed = _dt.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            except ValueError:
+                return False
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=_dt.timezone.utc)
+            return parsed >= cutoff
+
+        items = list(_read_spillover(cfg).values())
+        added = [r for r in items if _within(r.get("created_at"))]
+        resolved = [r for r in items if _within(r.get("resolved_at"))]
+        bypassed = [r for r in added if r.get("unstructured_reason")]
+        # UNDATED IS PRINTED, NOT DROPPED. A row whose created_at will not parse
+        # is invisible to both counts; saying so is the difference between a
+        # rate and a rate-shaped number.
+        undated = [r for r in items
+                   if not isinstance(r.get("created_at"), str)
+                   or not r.get("created_at", "").strip()]
+        net = len(added) - len(resolved)
+        print(f"spillover rate over {days}d: {len(added)} added, "
+              f"{len(resolved)} resolved, net {net:+d} "
+              f"({len(bypassed)} bypassed the inflow gate)")
+        if undated:
+            print(f"  {len(undated)} row(s) carry no parseable created_at and "
+                  f"are in neither count")
+        print(f"  {len(_spillover_open(cfg))} open in total (level, not rate: "
+              f"reported for context, never gated on)")
         return 0
     if sub == "needs-dor":
         # SANA'S QUEUE. Blocking items with no Linear issue: they turn the standing
@@ -2622,6 +2969,14 @@ def cmd_spillover(cfg: Config, args) -> int:
             prior = current.get("severity")
             new_rec.update({
                 "severity": severity,
+                # ASSESSED BY CONSTRUCTION: this verb requires --severity AND a
+                # stated --reason, so reaching this line means somebody read the
+                # item and said why. It is also the ONLY way an existing row
+                # leaves `unknown` -- one item, one reason, one append-only
+                # event. There is deliberately no bulk path: a mechanical pass
+                # stamping a severity nobody read is the hand-clear in a
+                # different coat (ASK-430 explicit non-goal).
+                "severity_source": SEVERITY_SOURCE_EXPLICIT,
                 "reclassified_at": _now_iso(),
                 "reclassified_from": prior,
                 "reclassify_reason": args.reason,
@@ -2667,11 +3022,21 @@ def cmd_spillover(cfg: Config, args) -> int:
             return 0
         print(f"{len(openv)} open spillover item(s)")
         _print_spillover_groups(openv, "severity", "severity")
+        # PROVENANCE IS A GROUPING HERE TOO. `gates run` splits its report into
+        # assessed / untriaged / unknown and then tells the operator to "Triage
+        # with `prd_runner.py spillover triage`" -- and arriving here used to
+        # drop the distinction the report had just made, at the exact moment
+        # somebody acts on it. A legacy row has no key and renders as "(unset)"
+        # via _spillover_group_counts, which is the honest label: not assessed,
+        # and not a claim that nobody looked (ASK-465).
+        _print_spillover_groups(openv, "severity_source", "severity_source")
         _print_spillover_groups(openv, "source", "source")
         _print_reclassifications(openv)
         return 0
     if sub == "promoted-audit":
         return _spillover_promoted_audit(cfg, args)
+    if sub == "move":
+        return _spillover_move(cfg, args)
     if sub == "resolve":
         # Same chokepoint as reclassify. This read-modify-append was
         # ALREADY unlocked before PR #112; reclassify only added a third
@@ -2680,9 +3045,22 @@ def cmd_spillover(cfg: Config, args) -> int:
         with _spillover_lock(cfg):
             # Same chokepoint as reclassify: this read-modify-append was already
             # unlocked before PR #112: reclassify only added a third writer to it.
-            rec = _read_spillover(cfg).get(args.id)
+            ledger = _read_spillover(cfg)
+            rec = ledger.get(args.id)
             if not rec:
                 sys.stderr.write(f"unknown spillover id: {args.id}\n")
+                return 2
+            # A closed row stays closed (ASK-6997). The ledger is last-record-wins,
+            # so a second resolve REPLACED the first: on 2026-12-12 a repeat void of
+            # chief sp-8ae09561 exited 0 and laid an asserted exit over a verified
+            # one. `promoted` is not closed; it still needs its real exit here.
+            if rec.get("status") == "resolved":
+                sys.stderr.write(
+                    f"cannot resolve {args.id}: already resolved at "
+                    f"{rec.get('resolved_at', '?')}; a second exit would replace "
+                    f"the first. To reopen it as a new occurrence, run "
+                    f"`prd_runner.py spillover add --id {args.id} --source <src> "
+                    f"--severity <medium|high|major|blocker> --desc <text>` first.\n")
                 return 2
             # EXACTLY ONE exit, not "at least one" (sp-8c0b2d87 added the third).
             # `--resolution-ref X --void "not real"` would otherwise take the ref
@@ -2704,6 +3082,28 @@ def cmd_spillover(cfg: Config, args) -> int:
                     f"resolve takes exactly one exit, got {', '.join(chosen)}\n")
                 return 2
             new = dict(rec)
+            # RUNTIME RECEIPT (RCA 2026-10-02 / 2026-10-06). A gate, cap, meter or
+            # ledger item was closed because its source READ correctly; it had
+            # never fired on the real caller and the burn came back. So an item
+            # that claims a runtime control needs a receipt of a real call on
+            # every FIX exit. A void claims no fix and is exempt.
+            if not args.void:
+                terms = runtime_receipt.claims_runtime_control(rec.get("description"))
+                if terms:
+                    # Bound to THIS row: it names repo code, postdates the row,
+                    # and no other row holds it (PR #610 review, major 1).
+                    used = {o["runtime_receipt"]["sha256"]: oid
+                            for oid, o in ledger.items()
+                            if oid != args.id and isinstance(o.get("runtime_receipt"), dict)
+                            and o["runtime_receipt"].get("sha256")}
+                    try:
+                        new["runtime_receipt"] = runtime_receipt.load_receipt(
+                            getattr(args, "runtime_receipt", None), terms,
+                            repo_root=cfg.repo_root, not_before=rec.get("created_at"),
+                            used=used)
+                    except runtime_receipt.ReceiptError as exc:
+                        sys.stderr.write(f"cannot resolve {args.id}: {exc}\n")
+                        return 2
             if getattr(args, "resolution_proof", None):
                 if not getattr(args, "broken_at", None):
                     sys.stderr.write(
@@ -2795,6 +3195,90 @@ SPILLOVER_SEVERITY_ORDER = ("low", "minor", "medium", "high", "major", "blocker"
 SPILLOVER_SEVERITY_ORDER = ("low", "minor", "medium", "high", "major", "blocker")
 SPILLOVER_KNOWN_SEVERITIES = (
     SPILLOVER_BLOCKING_SEVERITIES + SPILLOVER_NONBLOCKING_SEVERITIES)
+# THE MINOR TIER IS NOT A QUEUE (ASK-1961, RULE-2026-09-12-A applied to the rows
+# written before it). Measured 2026-09-22: 618 open minor/low after last-row-wins, zero
+# inflow since the add door started refusing them, and no drain. `gates run`
+# listed them in its triage report anyway, so a 618-row "queue" nobody could
+# empty printed on every run. It is a closed tier: `gates run` counts it neither
+# in the verdict nor in the report, and states its size on one line so the
+# number never goes quiet. A row still leaves only by resolve or void.
+SPILLOVER_CLOSED_TIER = tuple(
+    s for s in SPILLOVER_REFUSED_SEVERITIES if s in SPILLOVER_KNOWN_SEVERITIES)
+
+# THE INFLOW GATE (ASK-446). The ledger grows without bound and no amount of
+# triage changes that: inflow is automated (every deferred finding fans out),
+# outflow is manual. Measured 2026-08-06: 574 -> 590 open during a single
+# session that was actively RESOLVING items.
+#
+# A slice of the ledger is not untriaged because nobody looked. It is
+# UNTRIAGEABLE because nothing actionable was written down at write time. So the
+# gate sits on the WRITE path, the same shape as evidence_ledger.py refusing a
+# row with no command and no result.
+#
+# CALIBRATED READ-ONLY AGAINST THE LIVE LEDGER before it was written, 603 open
+# non-blocking items:
+#   - names no FILE ARTIFACT (path or filename):  49 (8.1%)
+#   - names NOTHING by the rule below:             6 (1.0%)
+# ASK-446 quotes "77 of 571 (13.5%)". That is the FILE-ARTIFACT measure, not
+# this rule. Recorded so nobody reads this gate as reclaiming 13.5% of the
+# ledger -- it does not. Its value is the rows never written from here on.
+#
+# WHY HYPHENATED NAMES ARE NOT A SIGNAL, though `voice-lint` and
+# `test-severity-floor` are real script names in the refused set: a hyphenated
+# lowercase token is shape-identical to ordinary English ("read-only",
+# "fleet-wide", "per-entry"). Accepting that shape accepts essentially every
+# description and turns the gate into a filter with an opinion. The author's fix
+# is to write the extension or backtick it, which is the capture habit this gate
+# exists to teach -- and `--unstructured` is there for when it genuinely is not
+# about one artifact.
+SPILLOVER_ACTIONABLE_SIGNALS = (
+    ("path", re.compile(r"[\w.\-]+/[\w.\-/]+")),
+    ("filename", re.compile(
+        r"\b[\w\-]+\.(?:py|sh|js|ts|tsx|json|jsonl|md|ya?ml|toml|html|css|sql"
+        r"|txt|plist|cfg|ini)\b")),
+    ("call", re.compile(r"\b\w+\(\)|\b\w+\.\w+\(")),
+    ("code span", re.compile(r"`[^`]+`")),
+    # snake_case / SCREAMING_SNAKE / lowerCamel / UpperCamel. All four are
+    # shapes ordinary prose does not produce by accident.
+    ("symbol", re.compile(
+        r"\b[a-zA-Z][a-zA-Z0-9]*(?:_[a-zA-Z0-9]+)+\b"
+        r"|\b[a-z]+[A-Z]\w*\b"
+        r"|\b[A-Z][a-z]+[A-Z]\w*\b")),
+    ("command", re.compile(
+        r"\b(?:python3?|bash|sh|git|npm|npx|pytest|make|curl|rg|grep"
+        r"|launchctl|codex|claude)\s+\S")),
+    ("reference", re.compile(
+        r"\b(?:sp-[0-9a-f]{8}|[A-Z][A-Z0-9]{1,9}-\d+|PR #\d+)\b")),
+)
+
+SPILLOVER_INFLOW_REFUSAL = (
+    "refusing to add: the description names nothing a reader could act on.\n"
+    "Name at least one of: a path (plugins/prd-os/scripts/prd_runner.py), a "
+    "filename, a symbol or function (severity_source, _spillover_lock()), a "
+    "command (python3 -m pytest ...), a `code span`, or a reference "
+    "(sp-1234abcd, ASK-446).\n"
+    "This ledger's problem is that it grows: a row nobody can act on can never "
+    "leave it.\n"
+    "If the finding genuinely is not about one artifact, re-run with "
+    "--unstructured '<why>' and it is recorded and counted.\n")
+
+SPILLOVER_BYPASS_REFUSAL = (
+    "--unstructured requires a reason explaining why this finding is not about "
+    "one artifact. An unexplained bypass is the hand-clear this ledger refuses "
+    "everywhere else.\n")
+
+
+def spillover_actionable_signals(text: str) -> tuple:
+    """Which actionable signals a description carries. Empty tuple == refuse."""
+    body = text or ""
+    return tuple(name for name, rx in SPILLOVER_ACTIONABLE_SIGNALS
+                 if rx.search(body))
+
+
+def _in_closed_tier(record: dict) -> bool:
+    # Absent severity is the documented `minor` default (see _is_blocking_severity).
+    sev = (record.get("severity") or "minor").strip().lower()
+    return sev in SPILLOVER_CLOSED_TIER
 
 
 def _spillover_blocks(record: dict, scope: str | None) -> bool:
@@ -2945,6 +3429,70 @@ def _is_blocking_severity(value: str) -> bool:
     return sev not in SPILLOVER_NONBLOCKING_SEVERITIES
 
 
+# WHERE A SEVERITY CAME FROM, which is a different question from what it is.
+# `spillover add` defaults `--severity minor`, so a row nobody assessed and a row
+# someone judged small were byte-identical apart from id and timestamp. That was
+# survivable while `severity` was a hint for a human reading `gates run`. It is
+# not survivable now: any deferred item becomes an issue worked by a machine, and
+# `severity` is the ROUTING INPUT deciding whether an item ever reaches one. A
+# routing rule keyed on a field indistinguishable from its own default is keying
+# on nothing (ASK-430).
+SEVERITY_SOURCE_EXPLICIT = "explicit"   # a human or agent passed --severity
+SEVERITY_SOURCE_DEFAULT = "default"     # the flag was omitted; nobody chose
+SEVERITY_SOURCE_UNKNOWN = "unknown"     # written before the field existed
+SPILLOVER_DEFAULT_SEVERITY = "minor"
+SEVERITY_SOURCE_KNOWN = (SEVERITY_SOURCE_EXPLICIT, SEVERITY_SOURCE_DEFAULT)
+
+
+def severity_source(record: dict) -> str:
+    """Provenance of `record`'s severity: explicit | default | unknown.
+
+    MISSING MEANS UNKNOWN, NEVER ASSESSED, and that is the whole point of the
+    field. Measured on the live ledger 2026-08-06: 610 open items, 589 at
+    `minor`, zero carrying provenance. Defaulting a missing key to `explicit`
+    here would relabel every one of those rows as examined in a single deploy
+    without anyone having read one of them -- the same hand-clear this ledger
+    refuses everywhere else, wearing a provenance field as a coat.
+
+    Fails toward `unknown` on an unrecognised value, matching
+    `_is_blocking_severity`'s fail-closed direction: junk in this field is not
+    evidence that somebody looked.
+    """
+    value = record.get("severity_source")
+    if isinstance(value, str) and value.strip().lower() in SEVERITY_SOURCE_KNOWN:
+        return value.strip().lower()
+    return SEVERITY_SOURCE_UNKNOWN
+
+
+def spillover_provenance_split(items: list) -> dict:
+    """Partition items into assessed / never_triaged / unknown.
+
+    A FUNCTION rather than a formatted report line, because there are now two
+    consumers and only one of them reads prose. `gates run` prints it; the
+    edit-time ratchet routes on it, and that one decides whether an item ever
+    reaches a machine at all.
+
+    It lives HERE because prd-os owns this ledger and therefore owns its
+    vocabulary -- the same reason FINDING_TO_LEDGER_SEVERITY sits in this file
+    rather than in the two findings writers that feed it. The import direction is
+    load-bearing: a consumer imports from the owner. prd-os pulling a severity
+    vocabulary back out of kipi-dsse or q-system to avoid a drift would only
+    trade one derivation split for a worse one.
+
+    Every input lands in exactly one bucket. A consumer iterating the buckets
+    must not silently drop a row.
+    """
+    split = {"assessed": [], "never_triaged": [], "unknown": []}
+    bucket = {
+        SEVERITY_SOURCE_EXPLICIT: "assessed",
+        SEVERITY_SOURCE_DEFAULT: "never_triaged",
+        SEVERITY_SOURCE_UNKNOWN: "unknown",
+    }
+    for record in items:
+        split[bucket[severity_source(record)]].append(record)
+    return split
+
+
 def cmd_gates(cfg: Config, args) -> int:
     """gates list prints the registry; gates run executes regression gates from
     the repo root (operator-authored shell commands, the same trust boundary
@@ -2955,27 +3503,32 @@ def cmd_gates(cfg: Config, args) -> int:
     inherited from other work are printed in the census on every run but do not
     block, so the red light means "this work left something behind" instead of
     "a backlog exists". See the block above the census for the measurement that
-    forced the split and for the age-cutoff design that was rejected."""
+    forced the split and for the age-cutoff design that was rejected.
+
+    Exit contract of `run` (ASK-3822): 0 = every executed gate green and no
+    blocking spillover, or the registry is empty (a fresh repo promised
+    nothing); 1 = a gate or the spillover verdict is RED; 2 = gates are
+    registered but none executed, or the registry is unreadable. Red outranks
+    not-run: when both hold the exit is 1 and both lines print."""
     import subprocess as _subprocess
     import re as _re
     path = _gates_path(cfg)
     records = []
-    if path.is_file():
-        for lineno, raw in enumerate(path.read_text().splitlines(), start=1):
-            line = raw.strip()
-            if not line:
-                continue
-            try:
-                record = json.loads(line)
-            except json.JSONDecodeError:
-                sys.stderr.write(f"{path}:{lineno}: invalid JSONL; fix before running gates\n")
-                return 2
-            try:
-                record["lifecycle"] = _gate_lifecycle(record)
-            except ValueError as exc:
-                sys.stderr.write(f"{path}:{lineno}: {exc}\n")
-                return 2
-            records.append(record)
+    for source, lineno, raw in ledger_fragments.iter_lines(path):
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            sys.stderr.write(f"{source}:{lineno}: invalid JSONL; fix before running gates\n")
+            return 2
+        try:
+            record["lifecycle"] = _gate_lifecycle(record)
+        except ValueError as exc:
+            sys.stderr.write(f"{source}:{lineno}: {exc}\n")
+            return 2
+        records.append(record)
     if args.gates_cmd == "list":
         if args.lifecycle:
             records = [
@@ -2991,6 +3544,9 @@ def cmd_gates(cfg: Config, args) -> int:
         )
         return 2
     registered_total = len(records)
+    lifecycle_counts = {}
+    for record in records:
+        lifecycle_counts[record["lifecycle"]] = lifecycle_counts.get(record["lifecycle"], 0) + 1
     records = [
         record for record in records
         if record["lifecycle"] == "regression"
@@ -3044,7 +3600,7 @@ def cmd_gates(cfg: Config, args) -> int:
         # level re-runs the whole registry including itself, an exponential
         # process fork bomb (observed: 160+ prd_runner processes). Such a gate is
         # the anti-pattern created when an issue's bypass_check is `gates run`
-        # (the prior qep-wiring-sweep did exactly that). Skip it: a gate that runs
+        # (the prior client-b-wiring-sweep did exactly that). Skip it: a gate that runs
         # all gates can never be a meaningful member of the set it runs.
         if "prd_runner.py gates run" in command or _re.search(r"\bgates\s+run\b", command):
             skipped_self_ref += 1
@@ -3055,8 +3611,12 @@ def cmd_gates(cfg: Config, args) -> int:
         status = "green" if result.returncode == 0 else "RED"
         print(f"[{status}] {rec['gate_id']}: {command[:90]}")
         if result.returncode != 0:
+            # A red gate says what is at risk, not only which shell line failed
+            # (ASK-1969). Rows registered before the field existed print a marker.
+            at_risk = f"  protects: {rec.get('protects') or '(not recorded)'}"
+            print(at_risk)
             tail = (result.stdout + result.stderr).strip().splitlines()[-5:]
-            failures.append((rec["gate_id"], "\n".join(tail)))
+            failures.append((rec["gate_id"], "\n".join([at_risk, *tail])))
     # Spillover verdict, scoped by ATTRIBUTION and never by the clock (ASK-526).
     #
     # WHY ATTRIBUTION AND NOT SEVERITY ALONE. The severity filter that shipped
@@ -3087,7 +3647,8 @@ def cmd_gates(cfg: Config, args) -> int:
     # record-a-void.
     openv = _spillover_open(cfg)
     blocking = [r for r in openv if _spillover_blocks(r, scope)]
-    reported = [r for r in openv if r not in blocking]
+    closed_tier = [r for r in openv if r not in blocking and _in_closed_tier(r)]
+    reported = [r for r in openv if r not in blocking and r not in closed_tier]
     inherited = [r for r in openv if scope and r.get("source") != scope]
     if blocking:
         names = ", ".join(r["id"] for r in blocking)
@@ -3105,10 +3666,34 @@ def cmd_gates(cfg: Config, args) -> int:
         # small". This is how 533 of them accumulated unnoticed.
         ids = ", ".join(r["id"] for r in reported[:10])
         more = f" (+{len(reported) - 10} more)" if len(reported) > 10 else ""
-        print(f"[REPORT] spillover: {len(reported)} open minor-or-untriaged "
-              f"item(s), not blocking: {ids}{more}")
+        # SPLIT, because one number answered two different questions. This
+        # printed "N open minor-or-untriaged item(s)" -- the founder's standing
+        # complaint is "550 sit at minor, untriaged" and this line could neither
+        # prove it nor refute it, because a defaulted severity and an assessed
+        # one were the same bytes. Three buckets, and `unknown` is its own rather
+        # than folded into either: folding it into assessed launders ~610
+        # unexamined rows, and folding it into never-triaged asserts nobody
+        # looked, which is equally unobserved (ASK-430).
+        split = spillover_provenance_split(reported)
+        print(f"[REPORT] spillover: {len(reported)} open non-blocking "
+              f"item(s): {len(split['assessed'])} assessed, "
+              # "untriaged", not "never triaged": test_spillover.py's
+              # `test_the_report_does_not_call_untriaged_items_minor` holds this
+              # exact word, guarding the property that the report never presents
+              # a DEFAULT as a judgement. Same property this split sharpens, so
+              # the vocabulary matches rather than forking.
+              f"{len(split['never_triaged'])} untriaged (severity defaulted), "
+              f"{len(split['unknown'])} unknown provenance "
+              f"(pre-dates severity_source): {ids}{more}")
         print("  Triage with `prd_runner.py spillover triage`; raise one with "
-              "`spillover add --severity major|blocker`.")
+              "`spillover add --severity major|blocker`. An `unknown` row moves "
+              "to assessed only via `spillover reclassify <id> --severity X "
+              "--reason ...` -- one item, one reason, never a bulk pass.")
+    if closed_tier:
+        print(f"[closed-tier] spillover: {len(closed_tier)} open "
+              f"{'/'.join(SPILLOVER_CLOSED_TIER)}-or-untriaged row(s) written before "
+              f"2026-09-12: not a queue, not counted (ASK-1961). A row leaves by "
+              f"resolve or void; raise a real one with `spillover reclassify`.")
     # The census prints on EVERY run, red or green, passing or failing. An
     # inherited backlog that stops being PRINTED is functionally deleted for an
     # operator with ADHD, so the number leaving the blocking set must never mean
@@ -3125,20 +3710,45 @@ def cmd_gates(cfg: Config, args) -> int:
             census += (f", of which {len(sev)} at blocking severity still open "
                        f"and now non-blocking here")
     print(census)
+    # AN EMPTY EXECUTED SET OVER A NON-EMPTY REGISTRY IS EXIT 2, NOT A PASS.
+    # Scar 2026-08-24 (ASK-1038): this said "all 0 regression gates green"
+    # against a 47-gate registry. TRUE, vacuously: the closeout registrar wrote
+    # every gate as historical-receipt, the one lifecycle filtered out above, and
+    # exit 0 read as "the gates are green" for 29 days while nothing ran. The
+    # first fix added a WARN line and KEPT exit 0, and no caller reads a line:
+    # on 2026-11-06 kipi-system's registry held 112 rows, 0 regression, and
+    # `gates run` there still exited 0 (ASK-3822). Counted by what RAN, so a
+    # registry of only self-referential regression gates is caught too.
+    #
+    # ZERO REGISTERED stays exit 0. A fresh repo promised nothing, so nothing
+    # failed to run; the spillover verdict is the whole answer. It says so in
+    # words that cannot be read as "all green".
+    executed = len(records) - skipped_self_ref
+    nothing_ran = registered_total > 0 and executed == 0
+    if nothing_ran:
+        mix = ", ".join(f"{k}={v}" for k, v in sorted(lifecycle_counts.items()))
+        if skipped_self_ref:
+            mix += f", self-referential skipped={skipped_self_ref}"
+        migrate = Path(__file__).resolve().parent / "migrate_gate_lifecycle.py"
+        print(f"[NOT RUN] gates: {registered_total} registered, 0 executed. "
+              f"NONE executable ({mix}). No regression check ran, so this run "
+              f"cannot vouch for any gate. Mark the gates that still protect "
+              f"something: python3 {migrate} --registry {path} "
+              f"--regression <gate_id> [--regression <gate_id> ...] --apply")
     if failures:
         for gid, tail in failures:
             sys.stderr.write(f"GATE RED: {gid}\n{tail}\n")
         return 1
-    if not records and registered_total:
-        # AN EMPTY EXECUTED SET IS NOT A PASS. Scar 2026-08-24 (ASK-1038): this line
-        # said "all 0 regression gates green" against a 47-gate registry, and the
-        # sentence was TRUE -- vacuously, because the closeout registrar wrote every
-        # gate as historical-receipt, the one lifecycle filtered out just above.
-        # Exit 0 was read as "the gates are green" for 29 days while nothing ran.
-        print(f"[WARN] gates: {registered_total} gate(s) registered, NONE "
-              f"executable -- 0 have lifecycle 'regression', so no regression "
-              f"check ran. Exit 0 below covers the spillover verdict ONLY.")
-    print(f"all {len(records)} regression gates green "
+    if nothing_ran:
+        sys.stderr.write(f"GATES NOT RUN: {registered_total} registered, "
+                         f"0 executed; exit 2\n")
+        return 2
+    if not registered_total:
+        print(f"0 gates registered ({path} empty or absent): nothing to "
+              f"execute; exit 0 is the spillover verdict only; "
+              f"{len(blocking)} blocking spillover item(s)")
+        return 0
+    print(f"all {executed} executed regression gates green "
           f"({registered_total} registered); "
           f"{len(blocking)} blocking spillover item(s)")
     return 0
@@ -3183,10 +3793,17 @@ def main(argv: list[str] | None = None) -> int:
     sp_add = spill_sub.add_parser("add")
     sp_add.add_argument("--source", required=True, help="originating prd-id or issue-id")
     sp_add.add_argument("--desc", required=True, help="what the out-of-scope finding is")
+    sp_add.add_argument("--file", action="append", default=None,
+                        help="a file the finding is in; one inside this branch's diff is refused (ASK-6892)")
     sp_add.add_argument("--id", help="stable id (default: derived from source+desc)")
     # choices, so the CLI refuses an unrecognized severity at the door rather
     # than storing it and letting the gate mis-bucket it (Codex, PR #110 r2).
-    sp_add.add_argument("--severity", default="minor",
+    # default=None, NOT "minor". The value still defaults to minor -- but it is
+    # resolved in cmd_spillover so the code can see whether the operator chose
+    # it. argparse filling the default in here is what erased the distinction
+    # (ASK-430); `choices` still refuses an unknown value at the door, and
+    # argparse does not validate a default against `choices`, so None is safe.
+    sp_add.add_argument("--severity", default=None,
                         choices=SPILLOVER_KNOWN_SEVERITIES)
     # A DoR AT FILE TIME for anything the gate blocks on. See `_spillover_autopromote`.
     sp_add.add_argument("--dor", help="Definition of Ready, inline")
@@ -3195,9 +3812,24 @@ def main(argv: list[str] | None = None) -> int:
     sp_add.add_argument("--title", help="issue title used when auto-promoting")
     sp_add.add_argument("--no-promote", dest="no_promote", action="store_true",
                         help="record only; skip the automatic Linear issue")
+    # ASK-6627 (sp-81a728c5): the PR head the reviewer READ when it raised this finding. A later
+    # judge of "was it real at filing" otherwise rebuilds the head at the finding's time from gh;
+    # the ASK-6627 verdict run took three rounds to get that right. Recorded only when given.
+    sp_add.add_argument("--reviewed-sha", dest="reviewed_sha", default=None,
+                        help="PR head sha the finding was reviewed at (a PR review finding)")
     sp_add.add_argument("--owner", default=None,
                         help=f"who owns it (default {DEFAULT_SPILLOVER_OWNER}); "
                              "never blank, see RULE-2026-08-24-B")
+    # The inflow gate's recorded bypass (ASK-446). Takes a REASON, never a bare
+    # flag: `default=None` distinguishes "not passed" from "passed empty", and
+    # the empty case is refused rather than treated as absent.
+    sp_add.add_argument("--unstructured", default=None,
+                        help="record why this finding names no concrete "
+                             "artifact; bypasses the inflow gate and is counted "
+                             "by `spillover rate`")
+    sp_rate = spill_sub.add_parser(
+        "rate", help="added minus resolved over a trailing window (rate, not level)")
+    sp_rate.add_argument("--days", type=int, default=7)
     sp_own = spill_sub.add_parser(
         "own", help="set the owner on one item or backfill every open item")
     sp_own.add_argument("id", nargs="?")
@@ -3234,6 +3866,14 @@ def main(argv: list[str] | None = None) -> int:
              "whose issue actually closed (sp-0d76a138)")
     sp_audit.add_argument("--dry-run", dest="dry_run", action="store_true",
                           help="report only; write nothing")
+    sp_move = spill_sub.add_parser(
+        "move", help="re-home a row into the ledger of the repo that holds its fix; "
+                     "it closes there through that repo's own resolve (ASK-6996)")
+    sp_move.add_argument("id")
+    sp_move.add_argument("--to-repo", dest="to_repo", required=True,
+                         help="root of the prd-os repo whose ledger takes the row")
+    sp_move.add_argument("--reason", required=True,
+                         help="why the fix lives there (e.g. 'chief PR #512')")
     sp_res = spill_sub.add_parser("resolve")
     sp_res.add_argument("id")
     sp_res.add_argument("--resolution-ref", dest="resolution_ref",
@@ -3251,6 +3891,11 @@ def main(argv: list[str] | None = None) -> int:
     sp_res.add_argument("--broken-at", dest="broken_at",
                         help="pre-fix sha the proof command must FAIL at")
     sp_res.add_argument("--void", help="record a non-item (with reason) instead of fixing")
+    sp_res.add_argument("--runtime-receipt", dest="runtime_receipt",
+                        help="JSON receipt of a REAL call (command, output, ran_at); "
+                             "required when the item claims a gate/cap/meter/budget/"
+                             "ledger/guard/limit/rate/quota fix. Make one with "
+                             "runtime_receipt.py capture --out <file> -- <cmd>")
     p_spill.set_defaults(func=cmd_spillover)
 
     args = parser.parse_args(argv)

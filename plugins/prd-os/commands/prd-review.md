@@ -14,6 +14,22 @@ verbatim. The writer accepts ONLY `{severity, body}` objects; extra keys are
 rejected. This is the deterministic normalization layer — its whole purpose is
 to refuse drifted Codex output shape.
 
+## Reviewer rules
+
+Hand these five rules to the reviewer as part of its focus text, word for word,
+whichever reviewer runs (Codex or the Claude subagent). Why: a reviewer told to
+find something always found something. 0 of 101 kipi-system reviews returned zero
+findings, and most later-round findings sat in code the previous fix wrote, so
+work used every round and did not land (ASK-6627, 2026-12-09).
+
+```
+Report only what would hurt: a defect that breaks behaviour, loses or leaks data, lets a gate pass when it should refuse, or makes the plan unbuildable. Style, wording and naming are not findings.
+A pattern is one finding: when one defect shape repeats, report it once and list every place it appears.
+Later rounds review only the delta: after the first round, review only what changed since the last reviewed version, plus code that change alters.
+A closed finding stays closed: a finding an earlier round marked fixed, rejected or deferred is not raised again.
+Zero findings approves: no findings is the normal outcome. Return approve with an empty list.
+```
+
 Steps:
 
 1. Resolve the active PRD:
@@ -24,7 +40,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/prd_runner.py" status
 
 Capture the `prd_id` and `spec_path` from the JSON output. If no PRD is active, stop and tell the author to run `/prd-start` first.
 
-2. Read the PRD body, `templates/review-rubric.md`, and `templates/gap-classes.md`. Run Codex against all three (the gap-classes catalog is what dimension 6 evaluates against). Codex may return prose, markdown, or malformed JSON. That is expected.
+2. Read the PRD body, `templates/review-rubric.md`, and `templates/gap-classes.md`. Run Codex against all three (the gap-classes catalog is what dimension 6 evaluates against), with the five reviewer rules above in the focus text. Codex may return prose, markdown, or malformed JSON. That is expected.
 
 3. Translate Codex's findings into the writer's input shape: a JSON array where every element is EXACTLY `{"severity": "blocker|major|minor|nit", "body": "one concrete concern"}`. One concern per element. No extra keys, no nesting. If Codex flagged the same concern twice, deduplicate.
 

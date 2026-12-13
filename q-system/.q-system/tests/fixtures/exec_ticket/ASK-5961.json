@@ -1,0 +1,12 @@
+{
+  "identifier": "ASK-5961",
+  "title": "voice notice model: threads ended with no draft. Fix type model. Tried: the slot stopped on ModelUnavailable b...",
+  "description": "Filed automatically by the fleet alert path. The founder is not paged for these.\n\n```\nvoice notice model: threads ended with no draft. Fix type model. Tried: the slot stopped on ModelUnavailable before a draft. Runner: pipeline.failure_notice.\n```\n\nRepeats of this same alert will be counted on THIS ticket rather than opening new ones. If it recurs after you close it, that is a fresh ticket and a real recurrence.\n\n<!-- kipi-alert-fingerprint: 25b27bc3aa7eb276 -->",
+  "updatedAt": "2026-12-04T22:25:15.896Z",
+  "url": "https://linear.app/ask-consulting/issue/ASK-5961/voice-notice-model-threads-ended-with-no-draft-fix-type-model-tried",
+  "state": {
+    "type": "backlog"
+  },
+  "captured_from": "linear-graphql",
+  "merged_pr_files": {}
+}

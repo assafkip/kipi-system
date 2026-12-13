@@ -90,6 +90,18 @@ EXEMPT = {
     "and destination are both synthetic fixtures under mktemp -d",
     "test-kipi-update-preserve-scan.sh": "a test harness for the same scanner; "
     "its copies are inside a throwaway temp fixture, not a real instance",
+    # ASK-1965: the earlier reason said the SOURCE was a synthetic fixture too.
+    # It is not: build_fleet's cp -R reads the real repo tree ($REAL). Only the
+    # destination is synthetic, which is the half that makes this safe.
+    "test-kipi-update-target-gate-preflight.sh": "ASK-3621 harness: same shape as "
+    "the reach-preflight harness. Its cp -R in build() READS the real tree and "
+    "WRITES a throwaway skeleton under mktemp -d; no instance is a destination "
+    "and only --dry-run is ever invoked",
+    "test-kipi-update-reach-preflight.sh": "a test harness for the reach "
+    "preflight; the match first_match() returns is the `cp -R` in build_fleet, "
+    "which READS the real repo's q-system/ and WRITES it into a throwaway "
+    "skeleton under mktemp -d. No instance is ever a destination, and the "
+    "harness only ever invokes the updater with --dry-run",
     # --- ASK-1145 -------------------------------------------------------
     # These eleven were always undeclared. Nobody added them since: this test
     # was declared `runner: python3` on a pytest module, so the capability gate
@@ -118,6 +130,9 @@ EXEMPT = {
     "and destination are both synthetic fixtures under mktemp -d",
     "test-kipi-update-cache-exclusion.sh": "test harness; its cp -R source and "
     "destination are both synthetic fixtures under mktemp -d",
+    "test-kipi-update-dry-model-size.sh": "ASK-5898 harness: its cp -R in "
+    "build_fleet READS the real tree and WRITES a throwaway skeleton under "
+    "mktemp -d; no instance is a destination and only --dry-run is ever invoked",
     "test-kipi-update-config-commit-unwind.sh": "test harness; it copies the "
     "updater into a throwaway skeleton fixture, never into an instance",
     "test-kipi-update-dataloss-guards.sh": "test harness; its cp -R source and "
@@ -131,6 +146,13 @@ EXEMPT = {
     "exactly how it stays read-only on the real one",
     "test_fleet_unblock.py": "test harness; it copies one auditor into a "
     "synthetic skeleton fixture built under tmp_path",
+    # --- ASK-2058 -------------------------------------------------------
+    "remote-coverage-check.py": "the match first_match() returns is prose in "
+    "declare()'s docstring explaining the lock; the real call is "
+    "os.replace(tmp, private) in declare(), an atomic rewrite of the ONE "
+    "private allowlist file under ~/.config/kipi. It reads instances to audit "
+    "them and writes nothing into any of them. Same class as "
+    "kipi-update-gitignore-block.py",
 }
 
 

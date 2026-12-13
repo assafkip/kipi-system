@@ -6,6 +6,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 S="$ROOT/q-system/.q-system/scripts/open-loops.py"
 fail() { echo "FAIL: $1" >&2; exit 1; }
+# Hook mode reads the ambient run type (ASK-6020): inside a fleet job (headless +
+# KIPI_AGENT) section 2 saw 0 bytes and went red while CI stayed green (PR #953
+# review). The fleet cut itself is tested in test_run_type.py.
+unset KIPI_AGENT CLAUDE_CODE_ENTRYPOINT KIPI_INJECT_HOOKS
 
 # 1. report mode runs clean against the live registry (STRUCTURAL check only).
 # Was: grep for two hardcoded loop titles ("cc-spex closeout-gate PR", ...).

@@ -42,24 +42,50 @@ REPO="${KIPI_REPO:-/Users/assafkipnis/projects/kipi-system}"
 # log line still read normally. The tests drive the real script and stub `gh` by
 # prepending to PATH instead, which adds no knob to the shipped code.
 PREFLIGHT="$REPO/q-system/.q-system/scripts/repo-preflight.sh"
+# THE PRIVATE DISPATCH OVERLAY (ASK-3526). Client repos are dispatchable under
+# RULE-2026-10-30-A, and preflight check 4 enters no repo whose row does not pin
+# its remote. A client repo's remote carries the client's name, and this repo is
+# public: client-name-guard.py blocked the first cut, which put four such pins in
+# instance-registry.json. Same answer as that guard's own token list: the data
+# lives outside the repo, here, in rows with the registry's shape. Read by
+# fleet_candidates, slug_for_repo (repo-slug-lib.sh) and registry_facts
+# (linear_registry.py), all through this one exported variable.
+# DEFAULTED ONLY WHEN THE REGISTRY IS NOT OVERRIDDEN, so a test that points
+# KIPI_DISPATCH_REGISTRY at a fixture never reads the founder's live overlay.
+# A FUNCTION, SO THE SUITE CAN DRIVE IT (review of PR #577): inline, the
+# hermeticity rule had no test, and inverting it passed every case.
+dispatch_targets_default() {
+  if [ -n "${KIPI_DISPATCH_TARGETS+x}" ]; then
+    printf '%s' "$KIPI_DISPATCH_TARGETS"
+  elif [ -z "${KIPI_DISPATCH_REGISTRY:-}" ]; then
+    printf '%s' "$HOME/.config/kipi/dispatch-targets.json"
+  fi
+}
+KIPI_DISPATCH_TARGETS="$(dispatch_targets_default)"
+export KIPI_DISPATCH_TARGETS
 LOG="$HOME/.config/kipi/dispatch.log"
 # THE GLOBAL CAP IS NOW A SPEND CEILING, NOT THE CONFLICT GUARD (ASK-804).
 # One-run-per-repo is enforced structurally in the selection loop below, so this
 # number no longer decides whether two agents can collide on a file -- it decides
 # how many `claude -p` pairs may be in flight at once.
 #
-# 3 IS DERIVED, NOT PICKED. Measured from instance-registry.json 2026-08-14:
-# exactly two instances carry dispatch.enabled true, plus the home repo this
-# script runs out of, which the selection loop treats as its own dispatchable
-# target. Three repos, one run each, so a fourth slot could never be filled by a
-# conflict-free pick anyway. Raising it past the number of dispatchable repos
-# buys nothing and only loosens the spend bound.
-MAX_CONCURRENT="${KIPI_DISPATCH_MAX:-3}"
+# DERIVED EVERY TICK, NOT A HARDCODED 3 (ASK-4008, D29). The 3 was counted on
+# 2026-08-14 from two opted-in repos plus home, one run each. On 2026-11-08 the
+# rotation held home plus 6, so by its own derivation the number was stale, and
+# the founder asked whether it "actually stops us". One run per repo is the rule
+# that matters, and the selection loop enforces it (a repo with a live run is
+# skipped). So the default is the number of rotation candidates, computed below
+# once fleet_candidates is defined; KIPI_DISPATCH_MAX still overrides it.
+# Memory, not this number, bounds how many run at once: see MEMORY GATE.
+MAX_CONCURRENT="${KIPI_DISPATCH_MAX:-}"
 MAX_ROUNDS="${KIPI_DISPATCH_ROUNDS:-3}"
 NOTIFY="${KIPI_NOTIFY:-$REPO/q-system/.q-system/scripts/slack-notify.sh}"
 # Founder decision 2026-08-01: the converge/worker claude -p calls inherit this;
 # unpinned they rode the interactive default (Fable) and burned quota on 2026-08-01.
 export ANTHROPIC_MODEL="${KIPI_DISPATCH_MODEL:-claude-opus-5}"
+# linear-worker.sh bills the plan on a hand `--issue` run (ASK-5847); this mark is
+# how it tells a dispatched run, whose billing the API-key gate below decides.
+export KIPI_WORKER_INVOKER=dispatcher
 
 mkdir -p "$(dirname "$LOG")"
 say() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$LOG"; }
@@ -101,9 +127,20 @@ PAGE_REPING_SECONDS="${KIPI_PAGE_REPING_SECONDS:-86400}"
 # flagged. linear-worker.sh already does clear-on-recovery and is the reference.
 # Every page_once key below has a matching page_clear on its healthy path.
 # ONE LOCK PRIMITIVE, used by BOTH page_once and page_clear, so a clear cannot
-# interleave with a decision. mkdir is the atomic claim.
+# interleave with a decision.
 #
-# AN ORPHANED LOCK MUST AGE OUT. Treating any existing lock dir as a live holder
+# THE CLAIM IS BASH'S OWN O_EXCL REDIRECT, NOT THE mkdir BINARY (ASK-3797).
+# `( set -C; : > "$lock" )` is an open(O_CREAT|O_EXCL) done by bash itself, so
+# the kernel decides the winner and no utility sits in between. The old claim was
+# `mkdir "$lock"`, which is exclusive only if the mkdir program surfaces EEXIST.
+# GNU and BSD mkdir do. uutils coreutils 0.10.0 (Ubuntu 26.04's mkdir, and now
+# GitHub's ubuntu-latest) checks first, then creates and tolerates "already
+# exists": two concurrent mkdirs both exited 0 in 480 of 500 rounds, and
+# test-dispatch-stale-checkout.sh case 11 caught the duplicate page on 22 of 60
+# runner runs. A directory left by the old code still counts as held (the
+# redirect fails on it) and still ages out below (rmdir after rm fails).
+#
+# AN ORPHANED LOCK MUST AGE OUT. Treating any existing lock as a live holder
 # meant a notifier killed between the mkdir and its cleanup -- launchd reaping the
 # job, a reboot, a SIGKILL -- silenced that key PERMANENTLY. Reproduced: leave the
 # dir behind and the next three runs page 0, 0, 0 while the log cheerfully reports
@@ -114,7 +151,7 @@ PAGE_REPING_SECONDS="${KIPI_PAGE_REPING_SECONDS:-86400}"
 # an orphan always self-clears before the next beat rather than needing a human.
 page_lock() {
   local lock="$1" now lock_mtime lock_probe
-  mkdir "$lock" 2>/dev/null && return 0
+  ( set -C; : > "$lock" ) 2>/dev/null && return 0
   now="$(date -u +%s)"
   lock_probe="$(stat -c %Y "$lock" 2>/dev/null)"
   case "$lock_probe" in ''|*[!0-9]*) lock_probe="" ;; esac
@@ -124,8 +161,8 @@ page_lock() {
   # stealing a live lock and double-paging is the bug this exists to prevent.
   if [ -n "$lock_mtime" ] && [ "$(( now - lock_mtime ))" -gt 300 ]; then
     say "page lock: reaping an orphaned lock at $lock ($(( now - lock_mtime ))s old; a notifier was killed mid-decision)"
-    rmdir "$lock" 2>/dev/null || true
-    mkdir "$lock" 2>/dev/null && return 0
+    rm -f "$lock" 2>/dev/null || rmdir "$lock" 2>/dev/null || true
+    ( set -C; : > "$lock" ) 2>/dev/null && return 0
   fi
   return 1
 }
@@ -146,7 +183,7 @@ page_clear() {
   lock="$mark.lock"
   # Nothing to clear and nobody mid-decision: stay cheap on the healthy path, which
   # is every single beat.
-  [ -f "$mark" ] || [ -d "$lock" ] || return 0
+  [ -f "$mark" ] || [ -e "$lock" ] || return 0
   if ! page_lock "$lock"; then
     say "page state NOT cleared ($key): a notifier is mid-decision; the next healthy beat clears it"
     return 0
@@ -155,7 +192,7 @@ page_clear() {
     rm -f "$mark" 2>/dev/null || true
     say "page state cleared: $key recovered, so a recurrence pages again immediately"
   fi
-  rmdir "$lock" 2>/dev/null || true
+  rm -f "$lock" 2>/dev/null || true
 }
 
 page_once() {
@@ -170,10 +207,11 @@ page_once() {
   # comments included, for terms that would let a repo opt out of the preflight. A
   # few ordinary English words are therefore unusable in comments here. Reworded
   # rather than loosening a client-repo safety gate to suit my own prose. sp-cc67d834.)
-  # mkdir is the atomic primitive; a lock we cannot take means another process is
-  # already handling this exact key, so staying quiet is the correct answer.
-  # AN ORPHANED LOCK MUST AGE OUT. The first cut treated any existing lock dir as a
-  # live holder forever, so a notifier killed between the mkdir and its cleanup --
+  # page_lock's O_EXCL redirect is the atomic primitive (not mkdir: ASK-3797, see
+  # page_lock); a lock we cannot take means another process is already handling
+  # this exact key, so staying quiet is the correct answer.
+  # AN ORPHANED LOCK MUST AGE OUT. The first cut treated any existing lock as a
+  # live holder forever, so a notifier killed between the claim and its cleanup --
   # launchd reaping the job, a reboot, a SIGKILL -- silenced that key PERMANENTLY.
   # Reproduced: leave the dir behind and the next three runs page 0, 0, 0, while the
   # log cheerfully reports "another dispatcher is already deciding it" with nobody
@@ -191,17 +229,17 @@ page_once() {
   fi
   # RELEASED EXPLICITLY AT EVERY EXIT, NOT BY A `trap ... RETURN`.
   # The trap form looked tidier and was broken: bash tears down the function's
-  # locals before running the RETURN trap, so `rmdir "$lock"` hit an unset variable
+  # locals before running the RETURN trap, so the release hit an unset variable
   # and `set -u` killed the whole dispatcher mid-page. It surfaced as four unrelated
   # test failures at once (a missing verdict, two missing log lines) because the
-  # script simply stopped. Three exits, three rmdirs, no cleverness.
+  # script simply stopped. Every exit that took the lock removes it by hand.
   if [ -f "$mark" ]; then
     prev="$(sed -n 1p "$mark" 2>/dev/null)"
     stamp="$(sed -n 2p "$mark" 2>/dev/null)"
     case "$stamp" in ''|*[!0-9]*) stamp=0 ;; esac
     if [ "$prev" = "$hash" ] && [ "$(( now - stamp ))" -lt "$PAGE_REPING_SECONDS" ]; then
       say "page suppressed ($key unchanged for $(( (now - stamp) / 60 ))m; re-pings after $(( PAGE_REPING_SECONDS / 3600 ))h)"
-      rmdir "$lock" 2>/dev/null || true
+      rm -f "$lock" 2>/dev/null || true
       return 0
     fi
   fi
@@ -210,7 +248,7 @@ page_once() {
   else
     say "page: $key did NOT go out; leaving the marker unset so the next heartbeat retries it"
   fi
-  rmdir "$lock" 2>/dev/null || true
+  rm -f "$lock" 2>/dev/null || true
 }
 
 cd "$REPO" 2>/dev/null || {
@@ -478,8 +516,8 @@ compact_live_ledger() {
 # 18 ready owner:sana issues sit across 14 projects and no worker can pick them up,
 # because exactly one dispatch job exists fleet-wide and it is bound to this
 # checkout. Letting this script iterate the registry closes that gap and, done
-# naively, aims an unattended self-merging loop at Alice, Prodigy_Gold and
-# Pure_spectrum_Q -- CLIENT repos. So selection is two things that must both hold:
+# naively, aims an unattended self-merging loop at client_d, client_c and
+# client_b -- CLIENT repos. So selection is two things that must both hold:
 # a preflight every candidate has to pass, and a rotation so no repo starves.
 #
 # THE HOME REPO IS A STRUCTURAL CLASS, NOT A SETTING. Below, a candidate is
@@ -498,12 +536,45 @@ compact_live_ledger() {
 # STALE LOCKS ARE REAPED, not waited on. A dispatcher killed mid-turn (launchd
 # reaping the group, a reboot) would otherwise wedge the whole fleet forever,
 # which is a worse failure than the duplicate turn this prevents.
+# THE PASS VERDICT (ASK-4008). kipi-dispatch-pinned.sh runs this script up to once
+# per rotation repo per tick, so every free repo gets work instead of one repo a
+# tick. It needs to know, after each pass, whether the pass entered a repo. One
+# writer, this function, called from the turn lock EXIT trap; one reader, the
+# loop. Written only when the loop asks (KIPI_DISPATCH_PASS_FILE), so a run by
+# hand writes nothing. An exit BEFORE the turn is taken (daily cap, memory gate,
+# stale checkout, a busy turn) writes no verdict, and the loop reads that as stop.
+PASS_ENTERED=""; PASS_DISPATCHED=""; PASS_REPOS=0; PASS_PID=""
+pass_verdict_write() {
+  [ -n "${KIPI_DISPATCH_PASS_FILE:-}" ] || return 0
+  # pid: the converge this pass started, so the next pass of the tick can tell
+  # whether ps already sees its claude (MEMORY GATE, ASK-4042 item 1).
+  printf 'entered=%s repos=%s dispatched=%s pid=%s\n' "$PASS_ENTERED" "$PASS_REPOS" "$PASS_DISPATCHED" "$PASS_PID" \
+    > "$KIPI_DISPATCH_PASS_FILE" 2>/dev/null || true
+}
 turn_lock() {
   local LOCK="${KIPI_DISPATCH_TURNLOCK:-$HOME/.config/kipi/dispatch-turn.lock}"
+  # THE OWNER MARKER SITS BESIDE THE LOCK, NEVER INSIDE IT (ASK-3915, PR #635
+  # round 1). Every dispatcher copy older than this one reaps a stale lock with a
+  # bare rmdir, which refuses a directory that is not empty. A marker inside meant
+  # a holder killed mid-turn (a reboot, launchd reaping the group) left a lock the
+  # old reaper could never clear: measured on f3a0c0f3, a 298-day-old lock still
+  # DENIED every turn, silently. The dispatcher's pinned checkout advances to
+  # origin/main on every tick (kipi-dispatch-pinned.sh), so an old and a new copy
+  # share this path only across a merge or a rollback, which is exactly when a
+  # wedge would land. Beside the lock, the directory stays empty, and either copy
+  # can reap it. The cost, for that window only: an old copy's unconditional rmdir
+  # can now remove a new holder's empty directory. The marker still holds the turn
+  # against every new copy, so only another old copy can walk in (ASK-3978).
+  local OWNER="$LOCK.owner"
   mkdir -p "$(dirname "$LOCK")" 2>/dev/null || true
-  if [ -d "$LOCK" ]; then
-    local now mtime age probe
-    now="$(date -u +%s)"
+  local now p probe age reaped
+  now="$(date -u +%s)"
+  # STALE LOCKS ARE REAPED BY AGE, the marker first and then the directory, each by
+  # its own mtime. A marker with no directory is what an older copy leaves when it
+  # reaps the directory alone, and it must age out too, or this copy is the one
+  # that wedges.
+  _turn_lock_mtime() {  # digits, or nothing when the mtime cannot be read
+    local m
     # PORTABILITY, AND IT IS NOT COSMETIC. The first cut was
     #   mtime="$(stat -f %m "$LOCK" || stat -c %Y "$LOCK" || echo "$now")"
     # which is correct on BSD/macOS and CRASHES THE CALLER on GNU/Linux. GNU -f
@@ -520,33 +591,70 @@ turn_lock() {
     # GNU form FIRST, each candidate validated as digits before it is used, and
     # an unreadable mtime means DO NOT REAP -- keeping a lock we cannot age is
     # safe (one skipped turn), reaping one we guessed at is not.
-    mtime=""
-    probe="$(stat -c %Y "$LOCK" 2>/dev/null)"
-    case "$probe" in ''|*[!0-9]*) probe="" ;; esac
+    m="$(stat -c %Y "$1" 2>/dev/null)"
+    case "$m" in ''|*[!0-9]*) m="" ;; esac
     # The BSD arm OF the two-kernel branch described above, reached only after the GNU
     # form returned no digits. Deliberate, not an oversight, hence: portability-lint-skip
-    [ -n "$probe" ] || { probe="$(stat -f %m "$LOCK" 2>/dev/null)"; case "$probe" in ''|*[!0-9]*) probe="" ;; esac; } # portability-lint-skip
-    mtime="$probe"
-    if [ -n "$mtime" ]; then
-      age=$(( now - mtime ))
-      if [ "$age" -gt 3600 ]; then
-        say "turn-lock: reaping a stale lock (${age}s old)"
-        rmdir "$LOCK" 2>/dev/null || true
+    [ -n "$m" ] || { m="$(stat -f %m "$1" 2>/dev/null)"; case "$m" in ''|*[!0-9]*) m="" ;; esac; } # portability-lint-skip
+    printf '%s' "$m"
+  }
+  for p in "$OWNER" "$LOCK"; do
+    [ -e "$p" ] || continue
+    probe="$(_turn_lock_mtime "$p")"
+    [ -n "$probe" ] || continue
+    age=$(( now - probe ))
+    if [ "$age" -gt 3600 ]; then
+      # RE-STAT RIGHT BEFORE THE UNLINK, AND LOG AFTER IT (ASK-3978, PR #635 round 2).
+      # The age was read a moment ago. If another dispatcher reaped this path and
+      # won the turn in between, the path now holds ITS fresh marker, and unlinking
+      # that leaves the winner a lock it will not release, so every turn is DENIED
+      # for an hour with nothing alive holding it. Only the path whose mtime is
+      # still the one that was measured is removed, and nothing slow (the log
+      # write was) sits between that check and the unlink.
+      if [ "$(_turn_lock_mtime "$p")" = "$probe" ]; then
+        # The log says what happened, not what was tried (PR #639 round 1): a lock
+        # dir that is not empty refuses rmdir, and a dispatcher wedged behind it
+        # must not report a clean reap every tick.
+        reaped=""
+        if [ -d "$p" ]; then rmdir "$p" 2>/dev/null && reaped=1; else rm -f "$p" 2>/dev/null; [ -e "$p" ] || reaped=1; fi
+        if [ -n "$reaped" ]; then
+          say "turn-lock: reaped a stale ${p##*/} (${age}s old)"
+        else
+          say "turn-lock: a stale ${p##*/} (${age}s old) could NOT be removed; every turn is denied until it is"
+        fi
       fi
     fi
-  fi
+  done
   mkdir "$LOCK" 2>/dev/null || return 1
+  # THE TURN IS WON BY AN O_EXCL CREATE, NOT BY mkdir (ASK-3915, the ASK-3968 cure).
+  # uutils coreutils mkdir (Ubuntu 26.04, GitHub's ubuntu-latest since 2026-11-01)
+  # checks the path, then treats EEXIST as success, so two racers can both pass the
+  # mkdir above. Only one can create the owner marker under `set -C`; the other lost
+  # the turn and returns 1 without touching the lock it does not own. A marker that
+  # cannot be written at all also returns 1: a skipped turn is safe, a shared one is
+  # the defect. On this Mac mkdir is BSD /bin/mkdir, which is exclusive already.
+  if ! ( set -C; printf 'pid=%s\n' "$$" > "$OWNER" ) 2>/dev/null; then
+    return 1
+  fi
   TURN_LOCK_DIR="$LOCK"
-  trap 'rmdir "$TURN_LOCK_DIR" 2>/dev/null || true' EXIT
+  # RELEASED ONLY BY ITS OWNER (PR #635 round 1). A turn can outlive the reap
+  # window, because `kipi work` runs inside it. The holder reaped that way must not
+  # delete the lock the reaper now holds, or a third dispatcher walks in mid-turn.
+  # So the release reads the marker first and touches nothing that is not its own.
+  # The pass verdict rides the same trap (ASK-4008): bash keeps one EXIT trap,
+  # and every exit after the turn is taken is a repo-level outcome the fill loop
+  # in kipi-dispatch-pinned.sh must hear about.
+  trap 'pass_verdict_write; [ "$(cat "$TURN_LOCK_DIR.owner" 2>/dev/null)" = "pid=$$" ] && { rm -f "$TURN_LOCK_DIR.owner" 2>/dev/null; rmdir "$TURN_LOCK_DIR" 2>/dev/null; }; true' EXIT
   return 0
 }
 
 # The cursor's ONLY writer. Finding-12 rejected storing this in attempts-ledger.py
 # and the reason generalises: a plain read-then-write from two overlapping
 # heartbeats loses an update, which is the exact race attempts-ledger.py exists to
-# prevent. So the file gets one writer, an atomic mkdir lock (mkdir is the portable
-# test-and-set; macOS ships no flock(1)), and a rename rather than a truncating
-# write so no reader ever sees a half-written name.
+# prevent. So the file gets one writer, the holder of the turn lock (won by an
+# O_EXCL owner marker, because macOS ships no flock(1) and uutils mkdir is not
+# exclusive under a race, ASK-3915), and a rename rather than a truncating write
+# so no reader ever sees a half-written name.
 cursor_set() {
   local name="$1"
   local CURSOR_FILE="${KIPI_DISPATCH_CURSOR:-$HOME/.config/kipi/dispatch-cursor}"
@@ -578,27 +686,59 @@ cursor_get() {
 # the count here was a comment that had to be edited the first time anyone used the
 # feature it describes, so it names the opted-in rows instead -- and the authority is
 # the registry, not this line. Opt-in is still consent and never safety:
-# repo-preflight.sh is what decides whether entering one is safe NOW, and it refuses
-# a client engagement repo and the engagement root even when the row says true.
+# repo-preflight.sh is what decides whether entering one is safe NOW. Client
+# engagement repos are entered like any other repo since RULE-2026-10-30-A, which
+# superseded the 2026-08-13 refusal; they pass the same preflight checks or stay out.
 fleet_candidates() {
   local registry="${KIPI_DISPATCH_REGISTRY:-$REPO/instance-registry.json}"
   printf '%s\t%s\t%s\n' "$(basename "$REPO")" "$REPO" ""
   [ -f "$registry" ] || { say "fleet: no registry at $registry, home repo only"; return 0; }
-  python3 - "$registry" "$REPO" <<'PY'
+  python3 - "$registry" "$REPO" "${KIPI_DISPATCH_TARGETS:-}" <<'PY'
 import json, sys
-reg, home = sys.argv[1], sys.argv[2]
+reg, home, overlay = sys.argv[1], sys.argv[2], sys.argv[3]
 try:
     data = json.load(open(reg))
 except Exception:
     sys.exit(0)          # an unreadable registry means home only, never "everything"
-for e in data.get("instances", []):
+# The private overlay (KIPI_DISPATCH_TARGETS, see the top of this file) has the
+# registry's shape. An unreadable overlay adds nothing. A path the PUBLIC registry
+# records as explicitly off (enabled: false, a decision with a reason) is never
+# switched on from the overlay: a recorded decision is not overridden silently.
+# Paths compare by realpath, as slug_for_repo and registry_facts do: the first
+# cut compared strings, so a trailing slash in the overlay undid a recorded OFF.
+import os
+def real(p):
+    try:
+        return os.path.realpath(p)
+    except Exception:
+        return p
+def opted(e):
     d = e.get("dispatch")
-    if not isinstance(d, dict) or d.get("enabled") is not True:
+    return isinstance(d, dict) and d.get("enabled") is True and bool(e.get("path"))
+rows = list(data.get("instances", []))
+off = {real(e["path"]) for e in rows if e.get("path")
+       and isinstance(e.get("dispatch"), dict) and e["dispatch"].get("enabled") is False}
+extra = []
+if overlay:
+    try:
+        extra = [e for e in json.load(open(overlay)).get("instances", [])
+                 if isinstance(e, dict) and opted(e) and real(e["path"]) not in off]
+    except Exception:
+        extra = []
+# An opted-in registry row with no pin takes the overlay's pin for the same path,
+# so the three readers agree on the remote preflight is handed.
+pins = {real(e["path"]): e["dispatch"].get("expected_remote", "") for e in extra}
+seen = set()
+for e in rows + extra:
+    if not isinstance(e, dict) or not opted(e):
         continue
-    p = e.get("path", "")
-    if not p or p == home:
+    p = e["path"]
+    r = real(p)
+    if p == home or r in seen:
         continue
-    print("%s\t%s\t%s" % (e.get("name", ""), p, d.get("expected_remote", "")))
+    seen.add(r)
+    remote = e["dispatch"].get("expected_remote") or pins.get(r, "")
+    print("%s\t%s\t%s" % (e.get("name", ""), p, remote))
 PY
 }
 
@@ -631,16 +771,78 @@ rotation() {
   done
 }
 
+# THE CONSUMER OF A REFUSAL THAT DOES NOT HEAL (ASK-3958). Before this, a refused
+# repo got one log line per tick and nothing else: 469 identical lines for one repo
+# in one run, and no ticket. dispatch-refusals.py keeps each repo+check's
+# first-refused time (its only writer) and says DUE once the check has been refused
+# for 12h, above the 7.6h longest transient measured. page_once files ONE alert
+# ticket per repo+check through slack-notify.sh, which pages nobody. A pass clears
+# the key, so a recurrence files again. A `kill-switch` refusal is a decision, not
+# a fault, so dispatch-refusals.py records and files nothing for it (PR #681 r1).
+#
+# Called with the preflight output to record a refusal, or with an empty third
+# argument to record a pass. EVERY LINE GOES TO THE LOG OR NOWHERE, never stdout:
+# pick_list's stdout IS the rotation, so a stray line here would become a repo.
+REFUSALS_PY="$REPO/q-system/.q-system/scripts/dispatch-refusals.py"
+REFUSALS_FILE="${KIPI_DISPATCH_REFUSALS:-$HOME/.config/kipi/dispatch-refusals.tsv}"
+refusal_note() {  # refusal_note <name> <path> <preflight-output-or-empty>
+  local name="$1" path="$2" out="$3" key tag check detail
+  if [ ! -f "$REFUSALS_PY" ]; then
+    # Said on the refused path only. A silent return here is how the first test
+    # run of this consumer passed 11h and filed nothing at 13h: the helper was
+    # missing and nothing said so.
+    [ -z "$out" ] || say "refusal consumer MISSING at $REFUSALS_PY; $name's refusal is logged but nothing will file it"
+    return 0
+  fi
+  # page_once keys are file names: a registry name may hold a space.
+  key="$(printf '%s' "$name" | tr -c 'A-Za-z0-9_.-' '_')"
+  if [ -z "$out" ]; then
+    # The healthy path runs on every pass of every tick, so stay out of python
+    # unless this repo has a refusal on record.
+    [ -f "$REFUSALS_FILE" ] && grep -qF "$name	" "$REFUSALS_FILE" 2>/dev/null || return 0
+    while read -r tag check; do
+      [ "$tag" = CLEARED ] && page_clear "preflight-$key-$check"
+    done < <(KIPI_DISPATCH_REFUSALS="$REFUSALS_FILE" python3 "$REFUSALS_PY" passed "$name" 2>>"$LOG")
+    return 0
+  fi
+  local -a checks=()
+  while read -r check; do [ -n "$check" ] && checks+=("$check"); done \
+    < <(printf '%s\n' "$out" | sed -n 's/^FAIL \([A-Za-z0-9_-]*\):.*/\1/p' | sort -u)
+  [ "${#checks[@]}" -gt 0 ] || checks=("unnamed")
+  while read -r tag check; do
+    case "$tag" in
+      CLEARED) page_clear "preflight-$key-$check" ;;
+      DUE)
+        detail="$(printf '%s\n' "$out" | grep -m1 "^FAIL $check:" | cut -c1-300)"
+        # No hour count in the text: page_once keys its dedupe on a hash of the
+        # message, and a number that grows each tick would file a new ticket each tick.
+        page_once "preflight-$key-$check" "kipi dispatch: preflight has refused $name ($path) on check '$check' for ${KIPI_DISPATCH_REFUSAL_HOURS:-12}h or more, so no ticket in that repo can be picked until it passes. ${detail:-FAIL $check}. Do: fix that check in $path (the FAIL text says what is wrong), or turn the repo's dispatch row off with a reason. The first tick that passes clears this."
+        ;;
+    esac
+  done < <(KIPI_DISPATCH_REFUSALS="$REFUSALS_FILE" python3 "$REFUSALS_PY" refused "$name" "${checks[@]}" 2>>"$LOG")
+  return 0
+}
+
 # The rotation with every refused repo removed. Emits `name<TAB>path`.
 #
 # A REFUSED REPO IS SKIPPED, NOT A WALL. It drops out of the list and the rotation
 # carries on past it; a repo that is permanently unsafe must not stall the repos
 # behind it forever.
 pick_list() {
-  local name path remote out client_n=0 client_names=""
+  local name path remote out
   while IFS=$'\t' read -r name path remote; do
     [ -n "$name" ] || continue
     if [ "$path" = "$REPO" ]; then
+      # The home repo skips repo-preflight (it is the checkout this runs from), but
+      # NOT the kill switch. SCAR (ASK-5803): usage-pacer.py writes .kipi-no-dispatch
+      # into this pinned checkout first, its page said "paused in 7 repo(s)", and
+      # this branch kept picking kipi-system tickets because only preflight read
+      # the file. Same file, same meaning as repo-preflight.sh check kill-switch;
+      # no refusal_note, a switch is a decision and not a fault to page on.
+      if [ -f "$path/.kipi-no-dispatch" ]; then
+        say "home repo $name ($path) is paused by .kipi-no-dispatch; not entering it -- $(head -c 200 "$path/.kipi-no-dispatch" 2>/dev/null | tr '\n' ' ')"
+        continue
+      fi
       printf '%s\t%s\n' "$name" "$path"
       continue
     fi
@@ -653,22 +855,15 @@ pick_list() {
     # gives is the only thing that makes the gate legible.
     if out="$(bash "$PREFLIGHT" "$path" "$remote" 2>&1)"; then
       printf '%s\t%s\n' "$name" "$path"
+      refusal_note "$name" "$path" "" >/dev/null
     else
       say "preflight REFUSED $name ($path); not entering it -- $(printf '%s' "$out" | grep '^FAIL' | tr '\n' ';' | sed 's/;$//')"
-      case "$out" in
-        *"FAIL client-repo:"*)
-          client_n=$((client_n + 1))
-          client_names="${client_names:+$client_names, }$name" ;;
-      esac
+      refusal_note "$name" "$path" "${out:-FAIL unnamed: preflight exited non-zero with no output}" >/dev/null
     fi
   done < <(rotation)
-  # COUNTED, AND IN THE DIGEST'S OWN SHAPE. daily-linear-digest.py's third section
-  # ("tried, could not be worked") scrapes this log for `N thing(s) <what>` lines,
-  # so a refusal phrased any other way is invisible in the one surface the founder
-  # actually reads once a day. Emitted only when it happened: a client repo being
-  # refused is a real event, and a "0 refused" line every 15 minutes is the
-  # cry-wolf noise that gets a channel muted.
-  [ "$client_n" -gt 0 ] && say "$client_n repo(s) REFUSED as client engagement repos (unattended dispatch is not allowed there, even when opted in): $client_names"
+  # The counted "REFUSED as client engagement repos" line that used to follow is
+  # gone with the refusal it counted (RULE-2026-10-30-A). A client repo that fails
+  # a remaining check is named by the REFUSED line above, like any other repo.
   return 0
 }
 
@@ -696,7 +891,7 @@ case "$LAST_BEAT" in ''|*[!0-9]*) LAST_BEAT="" ;; esac
 
 if [ -z "$LAST_BEAT" ]; then
   say "heartbeat: first beat on record"
-  page "kipi heartbeat: STARTED. The Linear loop is live and will check for ready issues every 15 min (max ${KIPI_DISPATCH_DAILY_MAX:-4} issues/day). Nothing to do."
+  page "kipi heartbeat: STARTED. The Linear loop is live and will check for ready issues every 15 min (max ${KIPI_DISPATCH_DAILY_MAX:-96} issues/day). Nothing to do."
 else
   GAP=$(( (NOW_EPOCH - LAST_BEAT) / 60 ))
   if [ "$GAP" -ge "$GAP_MINUTES" ]; then
@@ -706,6 +901,10 @@ else
 fi
 printf '%s' "$NOW_EPOCH" > "$BEAT_FILE"
 
+if [ -z "$MAX_CONCURRENT" ]; then
+  MAX_CONCURRENT="$(fleet_candidates 2>/dev/null | grep -c .)"
+fi
+case "$MAX_CONCURRENT" in ''|*[!0-9]*|0) MAX_CONCURRENT=1 ;; esac
 LIVE="$(live_converges)"; LIVE="${LIVE:-0}"
 if [ "$LIVE" -ge "$MAX_CONCURRENT" ]; then
   say "skip: $LIVE converge run(s) live, cap $MAX_CONCURRENT"
@@ -732,22 +931,27 @@ fi
 # round is a real codex run, so an issue also spends up to MAX_ROUNDS of a
 # separate external quota that did not exist when this number was chosen.
 #
-# HELD AT 3 on 2026-07-30 (sana's call, the founder does not set this). Reasons,
-# in order of weight:
-#   1. Per-issue cost went UP since 3 was picked -- 4 rounds instead of 3, plus a
-#      codex run per round -- while the number stayed put. Raising it now would
-#      compound a cost increase that was never accounted for.
-#   2. The loop self-merges and has NO accepted-change instrumentation. That is
-#      loop-exits.md's own named blind spot. Raising throughput on a loop that
-#      cannot measure whether its output is good buys more blast radius blind.
-#   3. The loop is not clean on the first pass, and tonight is the evidence: codex
-#      found two majors in PR #46, which was itself the fix for a codex minor. The
-#      review rounds are load-bearing, so throughput is not the binding constraint.
-#   4. What actually blocked progress was evidence, not rate: the review never
-#      reached the PR (sp-48688b24) and the receipt was unreadable (sp-1d1ad606).
-#      Raising the cap before those landed would only have produced more
-#      invisible reviews. Revisit AFTER an accepted-change signal exists.
-DAILY_MAX="${KIPI_DISPATCH_DAILY_MAX:-4}"
+# LIFTED 2026-11-08 (D28, ASK-4003). Founder, verbatim: "We need to get the work
+# done so we need to consider taking the three cap off unless it's the
+# tremendmental. Unless there's a really good reason to keep the cap, we should
+# take it off so we can get this work done". The plist carries 96, one per tick,
+# so no daily cap is in effect. And no usage stop line either (D31): "This
+# account's usage resets 2:00 p.m. on Tuesday so there isn't a reason to stop at
+# all."
+#
+# THE 2026-07-30 REASONS FOR HOLDING AT 3, RE-CHECKED THAT DAY:
+#   1. Per-issue cost: what bounds it is the weekly limit itself. The worker
+#      halts on the limit line (env-failure-lib.sh reads "hit your weekly limit"
+#      as environmental) rather than burning attempts. NOT the usage breaker: it
+#      meters only bots that write usage-ledger rows, and the worker writes none
+#      (PR #653 round 1, ASK-3126).
+#   2. No accepted-change signal: a merge needs validate, verify and
+#      kipi/reviewer-approved, and the round cap holds per issue.
+#   3. Review rounds are load-bearing: unchanged, enforced per issue.
+#   4. The evidence gaps (sp-48688b24, sp-1d1ad606) were fixed long ago.
+# Still bounding the loop: live concurrency, one run per repo, the WIP ceiling of
+# 5 and the tick. Lower the cap only on measured evidence.
+DAILY_MAX="${KIPI_DISPATCH_DAILY_MAX:-96}"
 # The budget day starts at RESET_HOUR LOCAL, not at midnight and not at UTC.
 # Founder-set 2026-07-28, and the reasoning is safety, not tidiness:
 #
@@ -788,8 +992,8 @@ page_clear budget-day
 # Resetting the counter would have conflated a test run with a production run and
 # put the same wall back tomorrow. So verification gets its OWN budget: its own
 # counter file, its own cap, and a visible label in every line it writes. The
-# production budget is untouched and still 3 -- the reasoning above the DAILY_MAX
-# assignment is unchanged and still holds.
+# production budget keeps its own counter too; its cap was lifted to 96 on
+# 2026-11-08 (D28, see above DAILY_MAX), and the test lane keeps its own.
 #
 # A SEPARATE CAP, NOT NO CAP. "Never stop testing" is not "never bounded": an
 # unbounded test lane is the same runaway loop wearing a different label, and the
@@ -822,6 +1026,208 @@ if [ "$DISPATCHED_TODAY" -ge "$DAILY_MAX" ]; then
   exit 0
 fi
 
+# --- API-CREDIT BUDGET GATE (ASK-4311; no daily allowance since ASK-4761) ---
+# THE DOLLAR CEILING, beside the issue-count ceiling above. The fleet bills the
+# founder's Console API credits instead of his plan, and his constraint is "I
+# dont want to pay more myself". Each key's credit and billing cycle come from
+# ~/.config/kipi/fleet-api.json. There is no per-day share: the key probe below
+# is the only stop, and it reads a key unusable once its credit left reaches
+# the reserve_usd floor. The plan-billing file is read in one place, the
+# paused branch, so API credit is always spent before the plan.
+#
+# A READER, DELIBERATELY. `probe` only reads. Neither consumes the
+# paused fleet's one daily re-probe, which a 15-minute tick would otherwise burn
+# before any run could use it.
+#
+# THE GATE PASSES ONLY ON AN ANSWER IT UNDERSTANDS (PR #717 review round 3,
+# major). It used to promise "fail open" and then sent any nonzero probe, a
+# Python crash included, into the paused branch, which stopped the tick AND
+# paged "both credits read as exhausted ... Do: nothing". The promise was the
+# wrong half to keep: every fleet run goes through this same helper, so a crash
+# here is a crash in every run, and launching them burns each issue's attempts
+# for nothing. So a crash now stops the tick too, but under its OWN page that
+# names the exit code and the helper's last stderr line. Four answers, four
+# pages, and each branch clears the others' markers so a flip between
+# conditions cannot leave a stale marker that silences the next page.
+# A MISSING helper file is not a crash: it means this checkout predates the
+# fleet door, its worker still bills the plan, and there is nothing to gate.
+KEY_HELPER="$REPO/q-system/.q-system/scripts/fleet_api_key.py"
+api_gate_page() {   # api_gate_page <marker> <text>: page one condition, clear the rest
+  local k
+  for k in api-keys-missing api-keys-paused api-helper-broken api-budget; do
+    [ "$k" = "$1" ] || page_clear "$k"
+  done
+  page_once "$1" "$2"
+}
+# PLAN-BILLING OVERRIDE (ASK-4714). The founder ruled 2026-11-12 that the
+# worker may run on the Claude plan while the API credit cannot pay, and
+# 2026-12-04: "when we have API credits we should use the API credits", the
+# plan only "if I say we do". A bare KIPI_FLEET_API_KEYS=0 has no expiry and
+# launchd never had it, so the ruling lives in a dated file instead. It is read
+# in ONE place: every key exhausted (4:paused). ASK-6443 also read it on a spent
+# day; ASK-4761 removed the daily allowance, so a key with credit is never
+# overridden. The plan's own weekly stop is usage-pacer.py cap_pct, which gates
+# only while this file holds. Any bad or lapsed file returns 1 and the caller
+# stops the tick. The file's date is a UTC date and holds until UTC midnight
+# before it.
+plan_billing_active() {   # -> 0 and sets PB_FILE / PB_UNTIL when the file holds
+  PB_FILE="${KIPI_FLEET_PLAN_BILLING_FILE:-$HOME/.config/kipi/fleet-plan-billing-until}"
+  PB_UNTIL="$(head -n 1 "$PB_FILE" 2>/dev/null | tr -d '[:space:]')"
+  # Round-trip the date: a shape match alone lets 2026-13-45 through.
+  local ok
+  ok="$(date -u -d "$PB_UNTIL" +%Y-%m-%d 2>/dev/null || date -u -j -f %Y-%m-%d "$PB_UNTIL" +%Y-%m-%d 2>/dev/null)"
+  [ -n "$PB_UNTIL" ] && [ "$ok" = "$PB_UNTIL" ] && [[ "$(date -u +%Y-%m-%d)" < "$PB_UNTIL" ]]
+}
+if [ "${KIPI_FLEET_API_KEYS:-1}" != "0" ] && [ -f "$KEY_HELPER" ]; then
+  API_ERR="$(mktemp "${TMPDIR:-/tmp}/kipi-api-gate.XXXXXX" 2>/dev/null || echo /dev/null)"
+  KEY_RC=0
+  KEY_LINE="$(python3 "$KEY_HELPER" probe 2>"$API_ERR")" || KEY_RC=$?
+  KEY_ERR="$(tail -n 1 "$API_ERR" 2>/dev/null)"
+  # NO DAILY ALLOWANCE (ASK-4761, RULE-2026-12-04-B). The `budget` gate that
+  # stopped each tick at (credit left / days left in the cycle) is gone. Founder,
+  # 2026-12-04, verbatim: "get through as many as you can and finish them
+  # completely until you run out of API credits." What stops the fleet now is the
+  # key probe above: a key is usable only while its credit left is over the
+  # founder's reserve_usd floor (fleet_api_key._usable), so the prepaid credit
+  # is the ceiling and the purchased balance is never reached.
+  [ "$API_ERR" = "/dev/null" ] || rm -- "$API_ERR" 2>/dev/null || true
+  case "$KEY_RC:$KEY_LINE" in
+    "4:no key"*)
+      say "API KEYS: $KEY_LINE -- nothing can run until that is fixed"
+      api_gate_page api-keys-missing "kipi dispatch: the fleet has no usable API key ($KEY_LINE), so no run starts. Every run would exit 4 with no spend row. Do: what the line names. A missing Keychain item: add service kipi-fleet-api-key-<slot>. An unknown credit or cycle: set monthly_credit_usd and current_cycle_expires_utc in ~/.config/kipi/fleet-api.json. Auto-reload not confirmed off: auto_reload_off_confirmed_at, set only once it is. The next tick starts on its own."
+      exit 0 ;;
+    "4:paused")
+      if plan_billing_active; then
+        say "API KEYS: PLAN BILLING OVERRIDE: every key reads exhausted, so runs bill the PLAN, not the API credit, until $PB_UNTIL (file $PB_FILE); KIPI_FLEET_API_KEYS=0 for this tick's worker runs"
+        export KIPI_FLEET_API_KEYS=0
+        # The budget branch used to clear these; with it gone (ASK-4761) the
+        # override clears them itself, so a stale paused page cannot linger.
+        for k in api-keys-missing api-keys-paused api-helper-broken api-budget; do page_clear "$k"; done
+      else
+      say "API KEYS: every known key's credit read as exhausted; paused until the next budget day re-probes"
+      api_gate_page api-keys-paused "kipi dispatch: every known API key's credit read as exhausted, so the fleet is paused. It re-probes once at the start of the next budget day and the first success resumes it. Nothing buys credit. Do: nothing, or check \`fleet_api_key.py status\`."
+      exit 0
+      fi ;;
+    0:*)
+      for k in api-keys-missing api-keys-paused api-helper-broken api-budget; do page_clear "$k"; done ;;
+    *)
+      say "API KEYS: the key helper answered nothing the gate understands (probe rc=$KEY_RC, '${KEY_LINE}', stderr '${KEY_ERR}'); stopping the tick"
+      api_gate_page api-helper-broken "kipi dispatch: fleet_api_key.py is broken (probe rc=$KEY_RC, last stderr line: ${KEY_ERR:-none}), so no run starts. Every fleet run goes through the same helper and would fail the same way. This is NOT a spent credit. Do: run python3 $KEY_HELPER probe in $REPO and fix what it prints."
+      exit 0 ;;
+  esac
+fi
+
+# --- MEMORY GATE (ASK-4008) --------------------------------------------------
+# FILLING EVERY FREE REPO NEEDS A MEMORY BOUND. On 2026-11-08 about 16 parallel
+# claude processes (300 to 500 MB each) pushed swap to about 10 GB and the disk to
+# 0 bytes free, and every job on the Mac failed. A pass that would add one more
+# converge (a worker claude plus a reviewer claude) therefore starts only while
+# the machine has room: the system's own memory-free percentage is at or above a
+# floor, and the claude processes already running are under a ceiling. Past
+# either, the tick stops filling, says why, and pages once; the next tick reads
+# again, so it clears by itself. KIPI_DISPATCH_MEM_READING ("free=N procs=M")
+# replaces the reading in tests only.
+MEM_FREE_MIN="${KIPI_DISPATCH_MEM_FREE_MIN:-20}"
+CLAUDE_PROCS_MAX="${KIPI_DISPATCH_CLAUDE_PROCS_MAX:-14}"
+mem_reading() {
+  if [ -n "${KIPI_DISPATCH_MEM_READING:-}" ]; then printf '%s' "$KIPI_DISPATCH_MEM_READING"; return; fi
+  local free procs
+  free="$(memory_pressure -Q 2>/dev/null | sed -n 's/.*free percentage: *\([0-9][0-9]*\)%.*/\1/p' | head -1)"
+  procs="$(ps -ax -o comm= 2>/dev/null | grep -c -E '(^|/)claude$')"
+  printf 'free=%s procs=%s' "${free:-}" "${procs:-0}"
+}
+MEM_NOW="$(mem_reading)"
+MEM_FREE="$(printf '%s' "$MEM_NOW" | sed -n 's/.*free=\([0-9]*\).*/\1/p')"
+MEM_PROCS="$(printf '%s' "$MEM_NOW" | sed -n 's/.*procs=\([0-9]*\).*/\1/p')"
+# A RESERVATION FOR THE RUNS THIS TICK STARTED (PR #660 round 1, major). A converge
+# started by an earlier pass of the same tick is seconds old: its claude processes
+# may not exist yet and its memory is not spent yet, so the process table and the
+# free percentage both under-count it, and every free repo would be filled at once.
+# Each such run is counted as 2 claude processes (worker plus reviewer) and 5 points
+# of memory (about 800 MB of 16 GB).
+#
+# THE PROCESS RESERVATION ENDS WHEN ps SEES THE RUN (ASK-4042 item 1). Reserved on
+# top of the ps count, a run that ps already shows counted twice, and the gate held
+# at about half its ceiling. kipi-dispatch-pinned.sh passes the converge pids this
+# tick started; a pid with a claude anywhere under it is already in the process
+# count, a pid that is gone is in neither, and only the rest are reserved as
+# processes. Runs with no known pid (RESERVED_RUNS above the pid count) stay
+# reserved: the safe side.
+# THE MEMORY RESERVATION DOES NOT (PR #672 round 1, major). A claude that ps shows is
+# seconds old and has not spent its memory yet, so the free percentage still
+# under-counts it; releasing the 5 points on visibility let a fill burst pass the
+# floor. Every run this tick started keeps its memory reservation for the tick.
+# KIPI_DISPATCH_PS_TABLE is a PATH to a file of "pid ppid comm" lines that replaces
+# ps, in tests only.
+RESERVED_RUNS="${KIPI_DISPATCH_RESERVED_RUNS:-0}"
+case "$RESERVED_RUNS" in ''|*[!0-9]*) RESERVED_RUNS=0 ;; esac
+reserved_unseen() {
+  python3 - "$RESERVED_RUNS" "${KIPI_DISPATCH_RESERVED_PIDS:-}" "${KIPI_DISPATCH_PS_TABLE:-}" <<'PY' 2>/dev/null
+import subprocess, sys
+runs, pids, table = int(sys.argv[1] or 0), sys.argv[2].split(), sys.argv[3]
+if table:
+    text = open(table).read()
+else:
+    text = subprocess.run(["ps", "-ax", "-o", "pid=,ppid=,comm="], capture_output=True, text=True, timeout=10).stdout
+kids, comm = {}, {}
+for line in text.splitlines():
+    parts = line.split(None, 2)
+    if len(parts) < 3 or not parts[0].isdigit() or not parts[1].isdigit():
+        continue
+    pid, ppid = int(parts[0]), int(parts[1])
+    comm[pid] = parts[2].strip()
+    kids.setdefault(ppid, []).append(pid)
+
+
+def claude_under(root):
+    todo = list(kids.get(root, []))
+    while todo:
+        p = todo.pop()
+        if comm.get(p, "").rsplit("/", 1)[-1] == "claude":
+            return True
+        todo.extend(kids.get(p, []))
+    return False
+
+
+known = [int(p) for p in pids if p.isdigit()]
+unseen = sum(1 for p in known if p in comm and not claude_under(p))
+print(unseen + max(0, runs - len(known)), end="")
+PY
+}
+UNSEEN_RUNS=0
+if [ "$RESERVED_RUNS" != "0" ] || [ -n "${KIPI_DISPATCH_RESERVED_PIDS:-}" ]; then
+  UNSEEN_RUNS="$(reserved_unseen)" || UNSEEN_RUNS=""
+  case "$UNSEEN_RUNS" in
+    ''|*[!0-9]*)
+      # Said, not silent (PR #672 round 1, minor): the fallback is the old count.
+      say "memory gate: could not read the process table, so all $RESERVED_RUNS run(s) this tick started are reserved as processes"
+      UNSEEN_RUNS="$RESERVED_RUNS" ;;
+  esac
+fi
+if [ -n "$MEM_PROCS" ]; then MEM_PROCS=$((MEM_PROCS + 2 * UNSEEN_RUNS)); fi
+if [ -n "$MEM_FREE" ]; then MEM_FREE=$((MEM_FREE - 5 * RESERVED_RUNS)); fi
+if { [ -n "$MEM_FREE" ] && [ "$MEM_FREE" -lt "$MEM_FREE_MIN" ]; } \
+   || { [ -n "$MEM_PROCS" ] && [ "$MEM_PROCS" -ge "$CLAUDE_PROCS_MAX" ]; }; then
+  # The adjusted values are what decided (ASK-4042 item 2): the raw reading alone
+  # can sit under both floors and read as a gate that should have filled.
+  say "memory gate: not filling a slot this tick (reading $MEM_NOW; adjusted free=${MEM_FREE:-?} procs=${MEM_PROCS:-?} for $UNSEEN_RUNS unseen run(s) of the $RESERVED_RUNS this tick started (memory reserved for all $RESERVED_RUNS); floors: free >= ${MEM_FREE_MIN}%, claude processes < $CLAUDE_PROCS_MAX); the next tick reads again"
+  # The page text carries no reading (PR #660 round 1, minor): page_once dedupes on
+  # the text, and a reading that moves one point a tick would page every tick.
+  page_once memory-gate "kipi dispatch: holding new runs, the Mac is short of memory. It resumes on its own when memory frees up; the reading is in dispatch.log."
+  exit 0
+fi
+# Cleared only with headroom past the floor, so a reading that hovers at the line
+# does not re-arm the page every other tick (PR #660 round 1, minor). A tick in the
+# band between the floor and floor + 10 fills but keeps the episode open: the Mac
+# never got its headroom back, so a drop under the floor again is the same episode
+# and does not page again (ASK-4042 item 4, test-dispatch-fill-verdict.sh 8a). The
+# daily re-ping in page_once still bounds a long episode.
+if { [ -z "$MEM_FREE" ] || [ "$MEM_FREE" -ge $((MEM_FREE_MIN + 10)) ]; } \
+   && { [ -z "$MEM_PROCS" ] || [ "$MEM_PROCS" -le $((CLAUDE_PROCS_MAX - 3)) ]; }; then
+  page_clear memory-gate
+fi
+# --- END MEMORY GATE ---
+
 # gh is what every downstream step needs; failing here with a clear page beats
 # dispatching an agent that dies opening its PR.
 #
@@ -847,6 +1253,46 @@ if ! command -v gh >/dev/null 2>&1; then
   page_once gh-missing "kipi dispatch: gh CLI is not on PATH and I could not find it in the usual install dirs, so no PR can be opened and the Linear loop is stalled. Do: install gh, or add its directory to PATH in com.kipi.dispatch.plist."
   exit 1
 fi
+
+# --- DISK FLOOR (ASK-3648) ----------------------------------------------
+# A tick can cut up to three worktrees (worker tree, review tree, the reviewer's
+# own copy) and start sessions whose swap lands on the same disk. On 2026-11-08
+# the disk reached 0 bytes free: every write on the Mac failed, this log
+# included. The PreToolUse floor (worktree-disk-floor.py) never fired, because
+# no tree in that run was cut by a tool call. The worker and reviewer cut them
+# from shell, and this dispatcher is what starts both, so the floor is held here.
+#
+# Under the floor: run the worktree reaper once (it removes only clean, idle
+# trees, never with --force), measure again, and if still under, dispatch
+# nothing. No ticket is claimed, counted or set aside, because a full disk is not
+# the ticket's fault. The next heartbeat (15 min) measures again and resumes by
+# itself. The page goes out once per episode (page_once) and clears when space
+# is back. A full disk stops the whole fleet, which is a build-killing break.
+# On a broken measurement (exit 2) the tick proceeds: `git worktree add` fails
+# loudly on a full disk anyway, and refusing on a bad reading would hold every
+# tick with nothing that clears it.
+DISK_FLOOR_PY="$REPO/q-system/.q-system/scripts/worktree-disk-floor.py"
+WORKTREE_REAPER="${KIPI_WORKTREE_REAPER:-$REPO/q-system/.q-system/scripts/worktree-reaper.py}"
+disk_floor_check() {
+  [ -f "$DISK_FLOOR_PY" ] || { echo "disk-floor: $DISK_FLOOR_PY missing"; return 2; }
+  python3 "$DISK_FLOOR_PY" --check </dev/null 2>>"$LOG"
+}
+FLOOR_LINE="$(disk_floor_check)"; FLOOR_RC=$?
+if [ "$FLOOR_RC" -eq 1 ]; then
+  say "disk floor: $FLOOR_LINE; running the worktree reaper once before deciding"
+  python3 "$WORKTREE_REAPER" --apply </dev/null >>"$LOG" 2>&1 || true
+  FLOOR_LINE="$(disk_floor_check)"; FLOOR_RC=$?
+fi
+if [ "$FLOOR_RC" -eq 1 ]; then
+  say "DISK FLOOR: $FLOOR_LINE after the reaper ran. No dispatch this tick and no ticket touched; the next heartbeat measures again."
+  # The page text is fixed, so page_once's hash holds across ticks: a free-space
+  # number in it would change every tick and page again each time. The number is
+  # in the say line above.
+  page_once disk-floor "kipi dispatch: free disk is under the worktree floor even after the worktree reaper ran. Dispatch is holding: no ticket is touched, it measures again every 15 min, and it resumes by itself once space is back. Do: free disk space. The numbers are in ~/.config/kipi/dispatch.log, and what the reaper kept is in ~/.config/kipi/worktree-reaper.out."
+  exit 0
+fi
+[ "$FLOOR_RC" -eq 2 ] && say "disk floor: $FLOOR_LINE; proceeding (a full disk still fails git worktree add loudly)"
+page_clear disk-floor
 
 # --- WHICH REPO GETS THIS TURN -------------------------------------------
 # pick_list() has already refused every candidate that failed its preflight, so
@@ -897,6 +1343,140 @@ FLEET_OPTED="$(fleet_candidates 2>/dev/null | awk -F'\t' -v h="$REPO" 'NF && $2 
 # still the single most useful fact about why no other repo is being served, and a
 # line that only appears when something happens cannot say it.
 say "dispatch: ${FLEET_OPTED:-0} of ${FLEET_TOTAL:-0} registered repo(s) opted in for cross-repo dispatch"
+
+# --- BRANCH REFUSAL EXIT (ASK-3993, sp-c0c71ad1) ------------------------------
+# A BRANCH REFUSAL COSTS ONE TICK, NOT EVERY TICK. branch_guard (ASK-358) refuses
+# a dispatch whose issue has an open PR on a branch converge would not commit
+# into. Before this block the refusal was `branch_guard || exit 0`, nothing in the
+# loop changed its condition, and the next tick picked the same thing again. On
+# 2026-11-08 from 15:02:43Z a stopped lane PR (#647, on sana/ask-3985-self-cap)
+# was offered as reviewer rework every tick, and the whole queue waited behind it
+# until a person closed the PR.
+#
+# THE EXIT IS TWO HALVES, BOTH ON THE TICK THAT REFUSES. A redrive that picked the
+# PR spends that PR one attempt at this head through its own atomic ledger
+# (mark-dispatched), so the selector stops offering it until the PR moves. And
+# the issue is set aside here for a day, so the next fresh pick goes past it.
+# After the day the guard re-tests it: a closed or renamed PR now passes, and a
+# PR still on the wrong branch is set aside for another day. One refused tick a
+# day, never a jam.
+#
+# NOTHING HERE TOUCHES THE PR OR ITS BRANCH. The lane that owns a branch owns its
+# PR; the open-pr board state carries the PR own exits (wip_release, ASK-3962).
+#
+# Job state, never a tracked file (separate-worktrees.md). One writer:
+# branch_refused_record, which rewrites the file through a temp and a rename and
+# drops entries older than the day as it goes.
+BRANCH_REFUSED_FILE="$HOME/.config/kipi/dispatch-branch-refused.tsv"
+BRANCH_REFUSED_TTL_S=86400
+branch_refused_active() {  # the issues set aside within the day, space-separated
+  awk -F'\t' -v now="$(date +%s)" -v ttl="$BRANCH_REFUSED_TTL_S" \
+    'NF >= 2 && $2 ~ /^[0-9]+$/ && now - $2 < ttl { print $1 }' \
+    "$BRANCH_REFUSED_FILE" 2>/dev/null | sort -u | tr '\n' ' ' | sed 's/ *$//'
+}
+branch_refused_record() {  # branch_refused_record <issue>: the one writer
+  local now tmp
+  now="$(date +%s)"; tmp="$BRANCH_REFUSED_FILE.tmp.$$"
+  mkdir -p "$(dirname "$BRANCH_REFUSED_FILE")" 2>/dev/null || true
+  { awk -F'\t' -v now="$now" -v ttl="$BRANCH_REFUSED_TTL_S" -v id="$1" \
+      'NF >= 2 && $2 ~ /^[0-9]+$/ && now - $2 < ttl && $1 != id' \
+      "$BRANCH_REFUSED_FILE" 2>/dev/null
+    printf '%s\t%s\n' "$1" "$now"; } > "$tmp" 2>/dev/null \
+    && mv -f "$tmp" "$BRANCH_REFUSED_FILE"
+}
+BRANCH_EXCLUDE="$(branch_refused_active)"
+[ -z "$BRANCH_EXCLUDE" ] || say "set aside for a day after a branch refusal, left out of the fresh pick and the WIP rework pick: $BRANCH_EXCLUDE (a redrive is kept off by its spent attempt, per PR head)"
+# --- END BRANCH REFUSAL EXIT ---
+
+# --- URGENT SLOT (ASK-3996, D25) ----------------------------------------------
+# ONE DISPATCH A DAY GOES TO AN URGENT TICKET, AHEAD OF THE ROTATION. Measured
+# 2026-11-08: the rotation walks home plus 7 opted-in repos, one per tick, and the
+# daily budget is 3, so a repo waits up to 8 dispatches, about 2.7 days, whatever
+# its tickets say. That day the Urgent ASK-3824 waited while all 3 dispatches went
+# to ktlyst, consulting and Alice, 2 of them to expired parks. Priority already
+# orders the pool inside a repo (ASK-248); across repos it counted for nothing.
+#
+# WHY ONE SLOT AND NOT STRICT PRIORITY. kipi-system alone held 3 Urgent and 62
+# High tickets, so priority-first across repos would starve the client repos for
+# weeks, against RULE-2026-10-30-A. One slot bounds an Urgent wait at one budget
+# day. The numbers above are the day it was built, at a cap of 3; since D28 the
+# cap is 96 and ASK-4008 fills every free repo each tick, so the slot now mostly
+# decides which repo goes first on the day's first tick (PR #655 round 3, minor).
+#
+# WHY IT CANNOT JAM (the D23 scar: one refusal repeated every tick, all day). The
+# slot is decided ONCE per budget day, on a tick with no dispatch yet, and the
+# decision is written to its file BEFORE any repo is entered. A scan that finds
+# nothing, a repo that turns out to have nothing ready, a redrive that takes the
+# tick: each costs at most this one tick, and every later tick reads the file and
+# runs the plain rotation. A file that cannot be written means no slot, never a
+# slot that repeats.
+#
+# THE SCAN ASKS THE WORKER, IT DOES NOT COPY ITS RULES. Each cleared repo, in
+# rotation order, gets the same dry pick this script already runs, with
+# KIPI_PICK_PRIORITY=1 so the worker also names the priority of what it would
+# work. The first repo whose pick is Urgent takes the slot. A second copy of
+# ready() here would drift from the worker in silence.
+#
+# THE CURSOR IS NOT MOVED. The slot is extra to the rotation, so the repo whose
+# turn was next keeps it for the next tick (SLOT_TAKEN, at cursor_set below).
+#
+# WHAT IT COSTS, MEASURED. One worker dry pick per cleared repo until the first
+# Urgent hit, inside the turn lock, on one tick a day: 55s for 4 repos against
+# the live board on 2026-11-08, so about 110s on a day with no Urgent pick in any
+# of the 8 (PR #650 rounds 1 and 2 named it; accepted, since it is once a day and
+# well inside the 3600s stale-lock reap).
+#
+# KNOWN RESIDUAL. A reviewer or red-CI redrive in the slot repo still outranks a
+# fresh pick there, by design, so it can take the slot tick. Each redrive is one
+# attempt per PR per head, so it cannot take the slot two days running for the
+# same reason.
+URGENT_SLOT_FILE="$HOME/.config/kipi/dispatch-urgent-slot$COUNT_SUFFIX-$BUDGET_DAY"
+SLOT_NAME=""; SLOT_PATH=""; SLOT_ISSUE=""
+urgent_slot_scan() {  # fills SLOT_NAME, SLOT_PATH, SLOT_ISSUE, or leaves them empty
+  local name path args out issue pri live
+  live="$(live_repos 2>/dev/null)"
+  while IFS=$'\t' read -r name path; do
+    [ -n "$name" ] || continue
+    # The same refusals the entry path below applies, so the slot never names a
+    # repo that path would then refuse to enter.
+    case "$path" in *[[:space:]]*|*'*'*|*'?'*|*'['*|*']'*) continue ;; esac
+    if [ -n "$live" ] && printf '%s\n' "$live" | grep -qxF -- "$path"; then continue; fi
+    args=""
+    [ "$path" = "$REPO" ] || args="--repo $path"
+    # </dev/null (PR #650 round 1): the repo list is this loop stdin, so any
+    # descendant that read one line would eat a repo row, end the scan early and
+    # log a healthy "no Urgent" for the whole day.
+    # shellcheck disable=SC2086  # unquoted on purpose: empty must expand to nothing
+    out="$(if [ -n "$args" ]; then export KIPI_TARGET_REPO="$path"; fi
+           KIPI_PICK_EXCLUDE="$BRANCH_EXCLUDE" KIPI_PICK_PRIORITY=1 bash ./kipi work $args </dev/null 2>&1)"
+    issue="$(printf '%s' "$out" | grep -oE '\[dry\] would work ASK-[0-9]+' | grep -oE 'ASK-[0-9]+' | head -1)"
+    [ -n "$issue" ] || continue
+    pri="$(printf '%s\n' "$out" | grep -E "\[dry\] pick priority $issue [0-9]+\$" | head -1 | awk '{print $NF}')"
+    if [ "$pri" = "1" ]; then
+      SLOT_NAME="$name"; SLOT_PATH="$path"; SLOT_ISSUE="$issue"
+      return 0
+    fi
+  done <<SLOTEOF
+$PICKS
+SLOTEOF
+  return 0
+}
+if [ "$DISPATCHED_TODAY" = "0" ] && [ ! -e "$URGENT_SLOT_FILE" ] && [ -n "$PICKS" ]; then
+  urgent_slot_scan
+  SLOT_STAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  if [ -n "$SLOT_ISSUE" ]; then
+    if printf 'taken %s %s %s\n' "$SLOT_ISSUE" "$SLOT_NAME" "$SLOT_STAMP" > "$URGENT_SLOT_FILE" 2>/dev/null; then
+      say "urgent slot: $SLOT_ISSUE in $SLOT_NAME goes first today, ahead of the rotation (ASK-3996); the rotation cursor stays where it is"
+    else
+      say "urgent slot: could not record the slot in $URGENT_SLOT_FILE, so it is not taken; the rotation runs as usual"
+      SLOT_NAME=""; SLOT_PATH=""; SLOT_ISSUE=""
+    fi
+  else
+    printf 'none %s\n' "$SLOT_STAMP" > "$URGENT_SLOT_FILE" 2>/dev/null
+    say "urgent slot: no cleared repo would pick an Urgent ticket first today; the rotation runs as usual"
+  fi
+fi
+# --- END URGENT SLOT ---
 
 TARGET_NAME=""
 TARGET_PATH=""
@@ -964,6 +1544,13 @@ fi
 # missing behaviour as a failure of the code rather than of the cut. That is the
 # fourth incomplete-extract in this file's history; delimit explicitly.
 
+# THE URGENT SLOT TAKES THIS TICK (ASK-3996). Applied after the rotation chose,
+# so the selection loop above is untouched, and SLOT_TAKEN keeps cursor_set off.
+SLOT_TAKEN=0
+if [ -n "$SLOT_PATH" ]; then
+  TARGET_NAME="$SLOT_NAME"; TARGET_PATH="$SLOT_PATH"; SLOT_TAKEN=1
+fi
+
 if [ -z "$TARGET_NAME" ]; then
   say "no dispatchable repo this cycle"
   exit 0
@@ -989,15 +1576,15 @@ if [ "$TARGET_PATH" != "$REPO" ]; then
   # (repo-slug-lib.sh), and review artifacts are keyed by repo AND PR so two
   # repos' PR #42 cannot consume each other's records.
   #
-  # WHAT PROTECTS CLIENT REPOS IS NOT THIS LINE, AND NEVER WAS. Founder,
-  # 2026-08-13: "no. unattended agents should not reach a client repo." That is
-  # enforced by repo-preflight.sh check 0, which #144 landed and which pick_list
-  # above runs BEFORE any repo reaches this point -- a client-shaped path is
-  # refused there even when its registry row says dispatch.enabled: true. This
-  # HOLD was a blunt stand-in for a gate that did not exist yet. It exists now,
-  # upstream, and it fails closed. Removing a stand-in is only safe because the
-  # real thing landed first; if check 0 is ever weakened, that is the line that
-  # matters, not this one.
+  # WHAT PROTECTS CLIENT REPOS IS NOT THIS LINE, AND NEVER WAS. The HOLD was a
+  # stand-in for repo-preflight.sh, which pick_list above runs BEFORE any repo
+  # reaches this point. Its check 0 refused client engagement repos under the
+  # founder decision of 2026-08-13 ("no. unattended agents should not reach a
+  # client repo"). That decision is SUPERSEDED by RULE-2026-10-30-A: "The
+  # unattended agent should and can reach client repos to work on the tickets."
+  # Client repos now pass or fail the same remaining checks as every repo (kill
+  # switch, hooks, pinned remote, credentials, branch protection; the dirty-tree
+  # refusal was retired in ASK-3526 because the worker never uses the main checkout).
   #
   # TWO CARRIERS FOR ONE FACT, as the comment above says: --repo is the explicit
   # argument the worker parses, and KIPI_TARGET_REPO crosses the converge.sh
@@ -1028,10 +1615,25 @@ fi
 # Consume the turn HERE, not after a successful dispatch. A repo that took its turn
 # and had nothing ready must still hand the next turn on, or an idle home repo
 # pins the rotation and the fleet starves exactly as it does today.
-cursor_set "$TARGET_NAME"
+# The urgent slot is extra to the rotation, so it hands no turn on (ASK-3996).
+[ "$SLOT_TAKEN" = "1" ] || cursor_set "$TARGET_NAME"
+PASS_ENTERED="$TARGET_NAME"
+PASS_REPOS="$(printf '%s\n' "$PICKS" | grep -c .)"
 
-WORK_OUT="$(bash ./kipi work $WORK_ARGS 2>&1)"
+WORK_OUT="$(KIPI_PICK_EXCLUDE="$BRANCH_EXCLUDE" bash ./kipi work $WORK_ARGS 2>&1)"
 WORK_RC=$?
+
+# THE READY CAP'S LABELS (ASK-3950, PR #1018 codex P1). The dry pick above names a
+# move ("worker: ready cap: ...") but writes nothing, and the work itself goes
+# through converge --issue, which bypasses the picker, so without this pass the
+# overflow is never labelled icebox and its 30-day review date never starts. It
+# starts no agent and spends no model call. A failure is logged and the cycle goes
+# on: the view is already cut, and the next tick retries.
+if printf '%s' "$WORK_OUT" | grep -q 'worker: ready cap: '; then
+  # shellcheck disable=SC2086  # $WORK_ARGS is spliced unquoted, as above
+  CAP_OUT="$(KIPI_PICK_EXCLUDE="$BRANCH_EXCLUDE" bash ./kipi work $WORK_ARGS --icebox-only 2>&1)"; CAP_RC=$?
+  say "ready-cap label pass (rc=$CAP_RC): $(printf '%s\n' "$CAP_OUT" | grep -E 'ready cap:|WARN' | tail -2 | tr '\n' ' ')"
+fi
 
 # An infra error (Linear down, auth expired) is environmental: it will not
 # self-heal on the next heartbeat, so say so once rather than fail silently
@@ -1072,14 +1674,60 @@ fi
 # stale_check applies to a failed fetch. linear-worker.sh:251 exits BEFORE any
 # Linear call and already pages the founder itself, so this must not double-page;
 # it must only refrain from clearing.
-if printf '%s' "$WORK_OUT" | grep -qiE 'INFRA: git fetch failed'; then
+# The default-branch stop (ASK-3550) sits where the fetch halt does: after the
+# fetch, before Linear, self-paged by the worker. Same branch, same reason.
+if printf '%s' "$WORK_OUT" | grep -qiE 'INFRA: git fetch failed|INFRA: cannot determine the default branch'; then
   say "worker stopped on an environment failure before reaching Linear; leaving linear-down state untouched (the worker pages this one itself)"
   exit 1
+fi
+# THE USAGE BRAKE STOPS THE RUN IN THE SAME PLACE, AND MUST BE READ THE SAME WAY
+# (ASK-2010; claude review of PR #472, major 2). rc=3 is linear-worker.sh's usage
+# breaker holding the bot. It fires as the FIRST thing after the argument parse,
+# before the fetch, the claim and every Linear call, so a braked run is no more
+# evidence that Linear recovered than a failed fetch is -- and clearing on it
+# ERASES the state that would page a real outage. Silence dressed as health, the
+# exact defect the guard above this line exists to close.
+#
+# KEYED ON THE EXIT CODE, NOT ON THE PAUSE LINE. linear-worker.sh's own header
+# says a caller must never have to parse a message to tell a brake from a break,
+# and a code cannot be reworded out from under this guard the way the INFRA
+# strings above were. `${WORK_RC:-0}` because the test harness slices this block
+# out and drives it with WORK_OUT alone; unset means "no brake", the safe read.
+#
+# NO PAGE and exit 0: the breaker files its own single Linear ticket on the way
+# into the pause and stays quiet while it holds, and a deliberately idle loop is
+# healthy, not down. Paging here would be one ticket per 15-minute beat for a
+# condition already on the board.
+if [ "${WORK_RC:-0}" -eq 3 ]; then
+  say "worker is BRAKED by the usage breaker: it stopped before reaching Linear, so nothing was picked and this is not evidence of recovery. Leaving linear-down state untouched; the breaker files its own ticket."
+  exit 0
 fi
 page_clear linear-down
 # --- LINEAR-OUTAGE-GUARD:END ---
 
 NEXT="$(printf '%s' "$WORK_OUT" | grep -oE '\[dry\] would work ASK-[0-9]+' | grep -oE 'ASK-[0-9]+' | head -1)"
+
+# --- WIP-RELEASE-APPLY:BEGIN (ASK-3866, RULE-2026-11-07-A) -------------------
+# The pick above is a DRY run, and this loop never runs the worker with --apply
+# outside --issue: the round it launches is converge --issue, which never reaches
+# the WIP block. So a release the dry pick only NAMES would never happen, and
+# the 2026-11-07 deadlock (8 unmovable PRs over a ceiling of 5, "Starting
+# nothing" every tick) would come back with a better log line. When the dry pick
+# names one, this pass applies it: the worker counts and picks again from fresh
+# state, releases at most one PR, and stops before its issue loop
+# (--release-only), so it starts no agent and spends no model call. Before the
+# red-CI redrive and the empty-NEXT exit, because the release matters most on
+# exactly the ticks where nothing else can be picked. Its outcome is logged; a
+# failed pass is logged and the cycle goes on, and the next tick retries.
+if printf '%s' "$WORK_OUT" | grep -qE '\[dry\] would release PR #[0-9]+'; then
+  # shellcheck disable=SC2086  # $WORK_ARGS is spliced unquoted, as above
+  # The apply pass sees the same set-aside list as the dry pick that named the
+  # release, or it recomputes the hold kinds without it and closes a different
+  # PR than the log names (ASK-3993 follow-up, PR #651 round 2, major).
+  REL_OUT="$(KIPI_PICK_EXCLUDE="$BRANCH_EXCLUDE" bash ./kipi work $WORK_ARGS --release-only --apply 2>&1)"; REL_RC=$?
+  say "WIP release pass (rc=$REL_RC): $(printf '%s\n' "$REL_OUT" | grep -E 'release PR #|WARN' | tail -3 | tr '\n' ' ')"
+fi
+# --- WIP-RELEASE-APPLY:END ---------------------------------------------------
 
 # --- RED-CI REDRIVE (ASK-295) -----------------------------------------------
 # A PR this loop opened going red is a dead end: ready() only returns
@@ -1316,19 +1964,19 @@ branch_guard() {
     # No `re-review` carve-out here: every red-CI hand-back becomes a converge,
     # so converge's naming rule always applies to it.
     if [ -n "$REDRIVE_BRANCH" ] && [ "$REDRIVE_BRANCH" != "$expect" ]; then
-      msg="skip $NEXT: its open PR #$REDRIVE_PR is on $REDRIVE_BRANCH, but converge would commit onto $expect -- work there reaches no PR and no reviewer. Rename the branch to $expect, or reopen the PR on it."
+      msg="skip $NEXT: its open PR #$REDRIVE_PR is on $REDRIVE_BRANCH, but converge would commit onto $expect -- work there reaches no PR and no reviewer. Renaming its head branch closes the PR on GitHub, so open a new PR from a branch named $expect, or push the work to $expect and keep this PR."
     fi
   elif [ -n "$REVIEW_ACTION" ] && [ "$NEXT" = "$REVIEW_NEXT" ]; then
     if [ "$REVIEW_ACTION" != "re-review" ] && [ -n "$REVIEW_BRANCH" ] \
        && [ "$REVIEW_BRANCH" != "$expect" ]; then
-      msg="skip $NEXT: its open PR #$REVIEW_PR is on $REVIEW_BRANCH, but converge would commit onto $expect -- work there reaches no PR and no reviewer. Rename the branch to $expect, or reopen the PR on it."
+      msg="skip $NEXT: its open PR #$REVIEW_PR is on $REVIEW_BRANCH, but converge would commit onto $expect -- work there reaches no PR and no reviewer. Renaming its head branch closes the PR on GitHub, so open a new PR from a branch named $expect, or push the work to $expect and keep this PR."
     fi
   elif [ -f "$REVIEW_REDRIVE" ]; then
     actual="$(python3 "$REVIEW_REDRIVE" --repo-dir "$TARGET_PATH" \
               branch-for --issue "$NEXT" 2>>"$LOG")"
     rc=$?
     case "$rc" in
-      0) [ "$actual" = "$expect" ] || msg="skip $NEXT: its open PR is on $actual, but converge would commit onto $expect -- work there reaches no PR and no reviewer. Rename the branch to $expect, or reopen the PR on it." ;;
+      0) [ "$actual" = "$expect" ] || msg="skip $NEXT: its open PR is on $actual, but converge would commit onto $expect -- work there reaches no PR and no reviewer. Renaming its head branch closes the PR on GitHub, so open a new PR from a branch named $expect, or push the work to $expect and keep this PR." ;;
       3) msg="skip $NEXT: it maps to more than one live branch, so which one the work belongs on is a guess (see $LOG). Close the stale PR, or say which branch is current." ;;
       *) ;;
     esac
@@ -1341,7 +1989,22 @@ branch_guard() {
   page_once "$key" "kipi dispatch: $msg"
   return 1
 }
-branch_guard || exit 0
+# THE REFUSING TICK TAKES THE STATE OUT (ASK-3993): see BRANCH REFUSAL EXIT.
+if ! branch_guard; then
+  if [ -n "$REDRIVE_NEXT" ] && [ "$NEXT" = "$REDRIVE_NEXT" ] && [ -n "$REDRIVE_SIG" ]; then
+    python3 "$REDRIVE" mark-dispatched --issue "$NEXT" --signature "$REDRIVE_SIG" \
+      --head-sha "$REDRIVE_SHA" 2>>"$LOG" \
+      || say "branch refusal: could not spend the red-CI attempt for $NEXT; it may be offered again next tick"
+  elif [ -n "$REVIEW_ACTION" ] && [ "$NEXT" = "$REVIEW_NEXT" ]; then
+    python3 "$REVIEW_REDRIVE" mark-dispatched --issue "$NEXT" --action "$REVIEW_ACTION" \
+      --pr "$REVIEW_PR" --head-sha "$REVIEW_SHA" 2>>"$LOG" \
+      || say "branch refusal: could not spend the reviewer attempt for $NEXT PR #$REVIEW_PR; it may be offered again next tick"
+  fi
+  branch_refused_record "$NEXT" \
+    && say "branch refusal: $NEXT is set aside for a day, so the next tick picks other work; after that the guard re-tests it" \
+    || say "branch refusal: could not record $NEXT in $BRANCH_REFUSED_FILE; the next tick may pick it again"
+  exit 0
+fi
 
 # --- RED-CI REDRIVE: MARK-DISPATCHED (ASK-295) -------------------------------
 # Past every guard that can still abort, and immediately before the launch. This
@@ -1376,6 +2039,7 @@ fi
 # hand out a free dispatch every heartbeat -- the budget must fail closed.
 printf '%s' "$((DISPATCHED_TODAY + 1))" > "$COUNT_FILE"
 
+PASS_DISPATCHED="$NEXT"
 say "${LANE_TAG}dispatching $NEXT (live=$LIVE cap=$MAX_CONCURRENT rounds=$MAX_ROUNDS budget=$((DISPATCHED_TODAY + 1))/$DAILY_MAX lane=$DISPATCH_LANE)"
 
 # THE CHILD NEEDS ITS OWN SESSION, AND THIS IS NOT A STYLE CHOICE.
@@ -1453,7 +2117,7 @@ RC=$?
 # the pid is gone.
 case "$CHILD_PID" in
   ''|*[!0-9]*) : ;;
-  *) record_live_run "$CHILD_PID" "$NEXT" "${TARGET_PATH:-$REPO}" ;;
+  *) PASS_PID="$CHILD_PID"; record_live_run "$CHILD_PID" "$NEXT" "${TARGET_PATH:-$REPO}" ;;
 esac
 compact_live_ledger
 if [ "$RC" -ne 0 ]; then

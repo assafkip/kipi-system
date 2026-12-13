@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "slug": "ask-6833-sal-target",
+  "reason": "ASK-6833 ecosystem row D5-01: sal.md still states the $350,000 annual target that RULE-2026-10-16-D replaced with $1,000,000, and RULE-2026-12-03-A made that a suggestion, never a gate. replace is refused on .claude/agents/, so $350,000 is struck in place (~~) and the canon target sits beside it, the ask-6270 tombstone shape. 'Who you are advising' was grandfathered with no Rule-ID, so editing it adds one. Apply with --root $HOME only after this proposal and its enforcer are on ~/projects/kipi-system main: bash ~/projects/kipi-system/q-system/.q-system/scripts/apply-claude-changes.sh ~/projects/kipi-system/q-system/.q-system/proposals/ask-6833-sal-target.json --root $HOME",
+  "requires": {
+    "files_present": [
+      "projects/kipi-system/q-system/.q-system/tests/test_ask_6833_agent_rows.py"
+    ]
+  },
+  "edits": [
+    {
+      "file": ".claude/agents/sal.md",
+      "op": "insert_after",
+      "anchor": "## Who you are advising\n",
+      "insert": "\nRule-ID: RULE-2026-10-16-D-SAL-TARGET\nEnforced by: ~/projects/kipi-system/q-system/.q-system/tests/test_ask_6833_agent_rows.py\n",
+      "reason": "rule_gate: the edited section needs its own Rule-ID and a wired enforcer"
+    },
+    {
+      "file": ".claude/agents/sal.md",
+      "op": "insert_after",
+      "anchor": "an annual target of ",
+      "insert": "~~",
+      "reason": "opens the strike on the retired $350,000 target (sal.md:38)"
+    },
+    {
+      "file": ".claude/agents/sal.md",
+      "op": "insert_after",
+      "anchor": "of ~~$350,000",
+      "insert": "~~ $1,000,000 a year (RULE-2026-10-16-D), and that target is a suggestion, never a gate (RULE-2026-12-03-A)",
+      "reason": "closes the strike and states the canon target"
+    },
+    {
+      "file": ".claude/agents/sal.md",
+      "op": "insert_after",
+      "anchor": "move him toward ",
+      "insert": "~~",
+      "reason": "opens the strike on the portfolio question's $350,000 (sal.md:105)"
+    },
+    {
+      "file": ".claude/agents/sal.md",
+      "op": "insert_after",
+      "anchor": "toward ~~$350,000",
+      "insert": "~~ the $1,000,000 a year suggestion",
+      "reason": "closes the strike and states the canon target"
+    }
+  ]
+}

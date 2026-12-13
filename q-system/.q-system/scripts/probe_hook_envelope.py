@@ -27,6 +27,8 @@ import subprocess
 import sys
 import tempfile
 import uuid
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import claude_failover  # noqa: E402  (ASK-6053: a limit on one login runs on the other)
 
 ARMS = {
     "nested_with_name": '{"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "%s"}}',
@@ -63,12 +65,33 @@ def build(root: pathlib.Path, shape: str, marker: str) -> None:
     }, indent=2))
 
 
+def _subscription_env():
+    """os.environ without ANTHROPIC_API_KEY, for the headless `claude` call.
+
+    Subscription only, never the billed API (founder, 2026-09-28): claude
+    prefers the key over the subscription login, so an inherited key turns the
+    call into metered spend. Pinned by test-subscription-only.sh (ASK-2176).
+    """
+    return {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
+
+
+
+def _routed_model(job: str = "on-demand") -> str:
+    """The routing table's model for an on-demand run (ASK-4013): no fleet call
+    rides the CLI default."""
+    import importlib.util as _u
+    spec = _u.spec_from_file_location("model_route", pathlib.Path(__file__).resolve().parent / "model_route.py")
+    mod = _u.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.pick(job)
+
+
 def ask(root: pathlib.Path) -> str:
-    env = dict(os.environ)
+    env = _subscription_env()
     env["CLAUDE_PROJECT_DIR"] = str(root)
     try:
-        r = subprocess.run(["claude", "-p", PROMPT], cwd=str(root), env=env,
-                           capture_output=True, text=True, timeout=180)
+        r = claude_failover.run(["claude", "-p", PROMPT, "--model", _routed_model()], cwd=str(root), env=env,
+                                capture_output=True, text=True, timeout=180, caller="probe-hook-envelope")
     except (OSError, subprocess.TimeoutExpired) as exc:
         return "RUN-FAILED: %s" % exc
     return (r.stdout or r.stderr or "").strip()

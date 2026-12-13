@@ -56,6 +56,7 @@ goes to stdout and the ledger.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -63,6 +64,7 @@ import re
 import shlex
 import subprocess
 import sys
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
@@ -71,6 +73,24 @@ QROOT = HERE.parent.parent
 REPO_ROOT = QROOT.parent
 NOTIFY = HERE / "slack-notify.sh"
 LAUNCH_AGENTS = Path.home() / "Library" / "LaunchAgents"
+
+# The job families this scan owns. Client families are client names, and this
+# file ships in a public repo, so they are read from a private file outside it
+# (ASK-2058), one prefix per line, '#' comments allowed: the same shape as
+# launchd-health-check.py's EXTRA_PREFIXES_FILE. Missing file = base families.
+_BASE_JOB_PREFIXES = ("com.kipi.", "com.cole.", "com.ask.", "com.assaf.",
+                      "com.claudedaddy.", "com.personal.")
+PRIVATE_JOB_PREFIXES_FILE = Path.home() / ".config" / "kipi" / "fleet-job-prefixes.txt"
+
+
+def job_prefixes() -> tuple:
+    try:
+        lines = PRIVATE_JOB_PREFIXES_FILE.read_text().splitlines()
+    except OSError:
+        return _BASE_JOB_PREFIXES
+    extra = [e for e in (l.split("#", 1)[0].strip() for l in lines)
+             if e and e not in _BASE_JOB_PREFIXES]
+    return _BASE_JOB_PREFIXES + tuple(extra)
 STATE = Path.home() / ".config" / "kipi" / "fleet-health-state.json"
 
 # Where fleet-wide findings are filed. Per-repo findings could route to their own
@@ -108,6 +128,21 @@ def _paused_labels() -> set:
     wd = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(wd)
     return wd.load_paused_labels()
+
+
+def _declares_retirement(text: str) -> bool:
+    """Reuse launchd-intent-verify's reader so 'retired' has ONE definition.
+
+    Same shape as `_paused_labels` above and for the same reason: a second copy of
+    the marker string here would agree on the day it was written and silently stop
+    agreeing the day the marker changes.
+    """
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("iv", HERE / "launchd-intent-verify.py")
+    iv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(iv)
+    return iv.declares_retirement(text)
 
 
 def _is_loaded(label: str) -> bool:
@@ -191,13 +226,28 @@ def launchd_finding(detector_id: str, label: str, detail: str = "") -> dict:
     raise ValueError(f"no launchd rendering for detector id {detector_id!r}")
 
 
+def _stopped_labels() -> set:
+    """The labels the report-only detectors leave alone: the watchdog's
+    load_stopped_labels, the ledgers PLUS every job launchd-intent.json declares
+    disabled, so "deliberately stopped" has one definition for every reporter
+    (ASK-4055). Not `_disabled_labels`: that one resolves a ledger and manifest
+    disagreement in the manifest's favour, right for the heal deciding what to
+    re-arm, and it dropped a ledger-paused job the manifest calls enabled, which
+    these detectors then filed as dark (PR #676 round 1, major)."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("wd_stopped", HERE / "launchd-health-check.py")
+    wd = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(wd)
+    return wd.load_stopped_labels()
+
+
 def detect_dark_jobs(_ctx) -> list:
-    """A plist on disk, not loaded, and NOT in the paused ledger = silent death."""
-    paused = _paused_labels()
+    """A plist on disk, not loaded, and NOT declared stopped = silent death."""
+    paused = _stopped_labels()
     out = []
     for label in _launchd_labels():
-        if not label.startswith(("com.kipi.", "com.cole.", "com.ask.", "com.assaf.",
-                                 "com.claudedaddy.", "com.purespectrum.", "com.personal.")):
+        if not label.startswith(job_prefixes()):
             continue
         if label in paused or _is_loaded(label):
             continue
@@ -218,8 +268,7 @@ def detect_failing_jobs(_ctx) -> list:
         if len(parts) < 3:
             continue
         _pid, status, label = parts[0], parts[1], parts[2]
-        if not label.startswith(("com.kipi.", "com.cole.", "com.ask.", "com.assaf.",
-                                 "com.claudedaddy.", "com.purespectrum.", "com.personal.")):
+        if not label.startswith(job_prefixes()):
             continue
         if status in ("0", "-"):
             continue
@@ -362,7 +411,7 @@ def detect_duplicate_schedules(ctx, cron_text=None) -> list:
                         f"`{name}` is scheduled by launchd (`{label}`) **and** by a crontab "
                         "entry.\n\n"
                         "Two schedulers on one script means pausing or unloading one has no "
-                        "effect — the other keeps firing. That is how a job the operator "
+                        "effect — the other keeps firing. That is how a job the founder "
                         "believes is stopped keeps running, and how a run gets duplicated.\n\n"
                         "## Action\nPick ONE scheduler. launchd is the fleet convention "
                         "(`launchd-health-check.py` watches it; crontab is invisible to that "
@@ -907,6 +956,53 @@ def offending_cron_lines(cron: str) -> list:
             if _shells_claude(_cron_command(line))]
 
 
+# A line that sets the key ITSELF, at a word start: `ANTHROPIC_API_KEY=x claude`,
+# `env ANTHROPIC_API_KEY=x claude`, or the same inside a `bash -lc '...'` string.
+# `env -u ANTHROPIC_API_KEY` carries no `=` and is the plan, not a keyed run.
+_KEYED_RE = re.compile(r"""(^|[\s;&|(`'"])ANTHROPIC_API_KEY=""")
+
+
+def keyed_cron_lines(cron: str) -> list:
+    """1-based line NUMBERS of the crontab lines that run `claude` on a key they set.
+
+    WHY ITS OWN LIST (ASK-4311). Such a line is not "cannot authenticate": the key
+    is on the line, so it runs, and it bills an API key that no meter, daily budget
+    or failover sees. The fleet's one sanctioned keyed path is the key door
+    (fleet-claude.sh, fleet_door.py, fleet_api_key.py exec), and the door never
+    puts `claude` in command position, so `_shells_claude` never scores it and no
+    shape of the door lands here. A door line in a crontab would still refuse
+    every run, since cron cannot read the Keychain, but it says so itself: the
+    door writes a `no_key` event that the daily credit report carries.
+    """
+    return [number for number, line in enumerate(cron.splitlines(), start=1)
+            if _shells_claude(_cron_command(line))
+            and _KEYED_RE.search(_strip_comment(_cron_command(line)))]
+
+
+def _keyed_cron_finding(numbers: list) -> dict:
+    return {
+        "subject": "cron-keyed-claude",
+        "title": (f"{len(numbers)} crontab line(s) run `claude` on an API key outside "
+                  "the fleet key door"),
+        "body": (
+            f"**{len(numbers)} crontab line(s) set `ANTHROPIC_API_KEY` themselves "
+            "and run `claude`.** Run `crontab -l | cat -n` and read:\n\n"
+            + "\n".join(f"- line {n}" for n in numbers)
+            + "\n\nThe lines are deliberately NOT copied here: a line that carries a "
+              "key is the line most likely to leak one, and a Linear issue is "
+              "permanent (ASK-204).\n\n"
+              "A keyed run bills an Anthropic API key with no meter, no daily budget "
+              "and no failover. The fleet bills its keys through ONE door "
+              "(ASK-4311), which reads the key from the Keychain, never a command "
+              "line, and records what each run cost.\n\n"
+              "## Action\nMove the job to a LaunchAgent and call "
+              "`q-system/.q-system/scripts/fleet-claude.sh` (shell) or "
+              "`fleet_door.run` (Python) instead of setting the key on the line. "
+              "Then rotate the key that was written into the crontab."
+        ),
+    }
+
+
 def detect_cron_shells_claude(ctx, cron_text=None) -> list:
     """A crontab line that invokes `claude`. It cannot work: cron has no keychain.
 
@@ -930,10 +1026,12 @@ def detect_cron_shells_claude(ctx, cron_text=None) -> list:
     blind run is reported as an error rather than as a clean bill of health.
     """
     cron = _crontab_for(ctx, cron_text)
-    numbers = offending_cron_lines(cron)
+    keyed = keyed_cron_lines(cron)
+    numbers = [n for n in offending_cron_lines(cron) if n not in keyed]
+    findings = [_keyed_cron_finding(keyed)] if keyed else []
     if not numbers:
-        return []
-    return [{
+        return findings
+    return findings + [{
         "subject": "cron-shells-claude",
         "title": f"{len(numbers)} crontab line(s) shell `claude` — cron has no keychain access",
         "body": (
@@ -942,7 +1040,7 @@ def detect_cron_shells_claude(ctx, cron_text=None) -> list:
             "Run `crontab -l | cat -n` and read:\n\n"
             + "\n".join(f"- line {n}" for n in numbers)
             + "\n\nThe lines themselves are deliberately NOT copied here. A crontab "
-              "line is operator-authored shell, a Linear issue is permanent, and "
+              "line is shell written outside this repo, a Linear issue is permanent, and "
               "redacting arbitrary shell before publishing it was a denylist that "
               "leaked in nine consecutive review rounds (ASK-204). A line number "
               "carries nothing to leak.\n\n"
@@ -999,6 +1097,228 @@ def detect_open_spillover(_ctx) -> list:
               "`--resolution-commit <merged-sha>`, `--resolution-proof '<cmd with {tree}>' "
               "--broken-at <sha>`, or `--void \"<reason>\"`. Hand-clearing the gate "
               "is not possible."
+        ),
+    }]
+
+
+# How many shas one issue description carries. The rest are named by reference
+# to the sweep ledger, which holds every one of them.
+MAX_SHAS_IN_BODY = 200
+
+# THERE IS NO LOCAL RECORD OF WHAT LINEAR HAS BEEN TOLD, AND THAT IS THE DESIGN.
+#
+# Seven review rounds tried to keep one. The shape was always: the sweep finds a
+# sha, something local remembers "this one is handled", and the next run subtracts
+# what it remembers from what it found. Every round moved that memory (owed-set,
+# then reported-set), hardened its write (atomic, locked, post-filing only), and
+# narrowed which shas a filing was allowed to spend. Every round left a way for
+# the memory and the board to disagree, and each time the memory won and a real
+# bypass went silent.
+#
+# Round 8 found the two that outlived all of it, and both were the same shape.
+# `_refresh_one` REPLACES the managed region of the description, so a body built
+# by subtraction is a DELTA, and a delta overwrites the delta before it: batch
+# two of a 30-sha sweep deleted batch one from the issue while the record marked
+# all 30 reported, and an older overlapping run landing last subtracted the newer
+# run's sha the same way. Local bookkeeping correct, permanent artifact wrong.
+#
+# The subtraction was the defect, not any particular way of storing it. So the
+# body is now the WHOLE unaccounted set, straight out of git history. Every write
+# is the entire truth, which makes a late write, a duplicate write, and a
+# replayed write all harmless — there is nothing for them to subtract. A crash
+# anywhere costs a cycle, because nothing durable was riding on the run.
+#
+# What stops a daily ping is `_refresh_one`'s body-hash compare: an unchanged
+# body sends no mutation and lands in `existing`, which `should_notify` does not
+# count. That check is generic, already tested, and shared with all eight
+# detectors — one mechanism instead of a private one that could drift from it.
+
+
+def detect_unaccounted_commits(_ctx) -> list:
+    """Commits that reached origin with no Linear id and no [no-issue:] tag (ASK-284).
+
+    `git commit --no-verify` skips lefthook, so the commit-msg gate never runs and
+    the bypass ledger never learns. The ledger then reports a number LOWER than the
+    truth and reads as clean. `linear-bypass-sweep.py` is the verify path that reads
+    git directly; what it newly recorded is the finding.
+
+    The sweep writes its ledger row on a dry run too, deliberately. The dry-run
+    contract in this file is about not mutating the external Linear board; the
+    bypass ledger is a local, append-only, sha-deduped count, and making a count
+    true is never the wrong move. Gating it on `--apply` would mean a dry run
+    reports a number it is then unwilling to correct.
+
+    A finding carries the unaccounted shas Linear has NOT already been told about.
+    That keeps the detect-act-learn constraint (ASK-283: one summary line per new
+    occurrence, never one per cycle) while anchoring "new" to the board rather
+    than to the ledger's dedup. The ledger's job is the COUNT and it is written by
+    a child process; keying the alert on what that child happened to write this
+    run is what made a crash between the two processes a permanent silence.
+
+    The finding carries SHAS, never commit subjects. A Linear issue is permanent
+    and a commit message is operator-authored text (ASK-204): publish the
+    reference, not the input.
+    """
+    sweeper = HERE / "linear-bypass-sweep.py"
+    if not sweeper.is_file():
+        raise RuntimeError(f"the sweeper is missing at {sweeper}")
+    cmd = ["python3", str(sweeper), "--json"]
+    # Pin the swept ref to the REPO's default branch, never to whatever branch
+    # the running checkout happens to track. The finding below is one PERMANENT
+    # issue for the whole repo and its body is compared byte-for-byte, so a run
+    # from a feature worktree would rewrite that issue with a different range --
+    # and reopen it if the operator had triaged and closed it, because reopen is
+    # wired to body_stale. Same defect as the two ref SPELLINGS fixed in
+    # `short_ref`, reached by a different route (PR #720 round 12).
+    #
+    # Empty means origin/HEAD does not resolve (a --single-branch clone), and
+    # then the flag is OMITTED rather than guessed: the sweeper's own fallback
+    # chain still tries `@{u}` first, which is what shipped before this pin. A
+    # hardcoded `origin/main` would blind the detector on a repo whose default
+    # branch is named anything else.
+    pinned = _git(REPO_ROOT, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+    if pinned.returncode == 0 and pinned.stdout.strip():
+        cmd += ["--rev", pinned.stdout.strip()]
+    # Through `_git_env()`, like every other git read in this file. The sweeper
+    # is a git reader too, it just reaches git one process further down, and an
+    # inherited GIT_DIR beats both its `cwd` and the `--rev` pinned above.
+    #
+    # Measured 2026-11-10, with GIT_DIR pointing at a sibling checkout of this
+    # same project: the sweep answered `rev origin/sana/ask-284, scanned 884`
+    # instead of `origin/main, scanned 866`, and still reported a clean status.
+    # The detector publishes those shas into a PERMANENT Linear issue, so a
+    # hook-driven caller's environment would have put another checkout's history
+    # on the board under this repo's name. Two readers of one input disagreeing
+    # about which repo they read is the defect, even where each is defensible
+    # (PR #720 round 13).
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=120,
+                             cwd=REPO_ROOT, env=_git_env())
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"the sweeper could not run: {type(exc).__name__}") from exc
+    if res.returncode != 0:
+        # Carry the sweeper's own stderr through. Its non-zero exits are mostly
+        # REFUSALS whose fix is a flag (an underivable activation floor wants
+        # --all-history or --since), and "the sweeper exited 1" names the symptom
+        # while dropping the instruction — a 3am Slack line saying something is
+        # blind without saying what would unblind it.
+        detail = (res.stderr or "").strip().splitlines()
+        why = f": {detail[-1]}" if detail else ""
+        raise RuntimeError(f"the sweeper exited {res.returncode}{why}")
+    try:
+        result = json.loads(res.stdout or "{}")
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("the sweeper produced no parseable JSON") from exc
+    if result.get("status") not in ("ok", "dry"):
+        raise RuntimeError(f"the sweeper reported status {result.get('status')!r}")
+    # The blindness checks come first again, and can, because a raise here now
+    # costs nothing. Earlier rounds had to run the bookkeeping before them: the
+    # sweeper's ledger rows were already written, so any raise in between spent
+    # shas the ledger would suppress forever. Nothing is spent before a filing
+    # any more, so an aborted run is purely an aborted run.
+    if result.get("fetched") == "failed":
+        # A remote-tracking ref is a local cache. If the fetch failed, the range
+        # just scanned may be missing commits pushed from anywhere else, and
+        # "nothing unaccounted" over a stale ref is an unknown, not a zero.
+        raise RuntimeError("the sweeper could not fetch; the swept ref may be stale")
+    if result.get("truncated"):
+        # The scan hit its commit cap with history still in range, so every
+        # number it returned is about the WINDOW. "Nothing unaccounted in the
+        # newest N" is not "nothing unaccounted", and the difference is exactly
+        # the false zero this detector exists to stop.
+        raise RuntimeError(
+            "the sweeper's scan window was truncated; commits in range went unread")
+    findings = []
+    if result.get("locked") is False:
+        # The ledger's read-then-append is ONE critical section; the flock IS its
+        # single writer. `locked: false` means that lock could not be TAKEN at
+        # all (the sidecar would not open — a read-only dir), so two sweeps can
+        # both read a sha as absent and both append it. The one file whose whole
+        # job is a true count then over-counts, invisibly (PR #66 round 11).
+        #
+        # Deliberately NOT a RuntimeError. The history finding below is derived
+        # from git alone and is still exactly true, so going blind here would
+        # discard a correct finding in order to report a broken count. The
+        # hazard is the ledger write, not the read, so the guard rides on its
+        # own finding and the reader keeps working.
+        #
+        # `is False` and not `not ...`: the real sweep always emits the key, and
+        # reading an ABSENT one as a lost lock would make every caller that omits
+        # it report a defect it never claimed.
+        findings.append({
+            "subject": "linear-bypass-unserialized",
+            # Terminal action is an environment fix (make the lock dir writable),
+            # which turns the finding off by itself, so the generic
+            # reopen-while-true rule is correct here and no acknowledgement flag
+            # is declared.
+            "title": "The bypass ledger was appended without its single writer",
+            "body": (
+                "`linear-bypass-sweep.py` reported `locked: false`: it could not take "
+                "the exclusive lock on its ledger sidecar, so the read-then-append that "
+                "dedups `q-system/output/linear-bypass.jsonl` ran unserialized.\n\n"
+                "Two overlapping sweeps can both read a sha as absent and both append it, "
+                "so the count this ledger exists to keep true can be too HIGH. The sweep "
+                "still runs and its finding about git history is unaffected; only the "
+                "count is at risk.\n\n"
+                "## Action\nThe lock is a sidecar next to the ledger "
+                "(`linear-bypass.jsonl.lock`). It fails to open when its directory is not "
+                "writable by the running user. Fix the directory permissions, then "
+                "`python3 q-system/.q-system/scripts/linear-bypass-sweep.py --dry --json` "
+                "and confirm `locked: true`.\n\n"
+                "Duplicate rows already written are safe to leave: the ledger is "
+                "append-only and deduped on read, so a repeat row inflates the row count "
+                "and not the set of shas."
+            ),
+        })
+    # EVERY unaccounted sha in range, oldest first, and nothing subtracted.
+    # Purely a fact about git history: the same commits produce the same list on
+    # every run, on any machine, with no local record consulted.
+    unaccounted = [sha for sha in (result.get("unaccounted_commits") or [])
+                   if isinstance(sha, str) and sha]
+    if not unaccounted:
+        return findings
+
+    # The cap bounds one issue description, and the ledger below carries the rest.
+    # 200 rather than a tight number because dropping a sha off this list is the
+    # expensive direction and a sha line is ~14 bytes.
+    shown = unaccounted[:MAX_SHAS_IN_BODY]
+    more = len(unaccounted) - len(shown)
+    return findings + [{
+        # Stable subject: ONE standing issue for this class. The shas live in the
+        # body, which is updatable; putting them in the dedup key would fork a
+        # permanent issue per bypass.
+        "subject": "linear-bypass-unaccounted",
+        # Provenance triage is the terminal action and it leaves git history
+        # untouched, so this finding stays true forever and the generic
+        # reopen-while-true rule would reopen this issue every morning with an
+        # unchanged body. Closing it is how the operator records the triage; a
+        # new sha moves the body and brings it back. See `_refresh_one`.
+        "close_is_acknowledgement": True,
+        "title": "Commits reached origin outside the Linear gate and outside its ledger",
+        "body": (
+            f"**{len(unaccounted)} commit(s)** found by `linear-bypass-sweep.py` on "
+            f"`{result.get('rev')}`: they reached origin "
+            "with neither an issue id nor a "
+            "`[no-issue:]` tag, which means the commit-msg gate did not run for them "
+            "(`--no-verify`, or a repo without lefthook installed).\n\n"
+            + "\n".join(f"- `{sha[:9]}`" for sha in shown)
+            + (f"\n- ...and {more} more, in `q-system/output/linear-bypass.jsonl`"
+               if more else "")
+            # Deliberately NOT the count of commits scanned. `_refresh_one`
+            # rewrites the issue whenever this body's hash moves, so a number
+            # that grows on its own — and the scan window grows with every
+            # ordinary commit — would mutate the issue and earn a Slack line
+            # every single cycle, which is the one-ping-per-occurrence rule
+            # (ASK-283) broken from the inside.
+            + "\n\n## Action\nThe accounting is already done — the sweep wrote these rows to "
+              "`q-system/output/linear-bypass.jsonl`, so the count is true again. What is "
+              "left is provenance: for each sha, `git show --no-patch <sha>` and decide "
+              "whether it belongs to an existing issue.\n\n"
+              "Rewriting the commits is NOT the action. That needs a force-push, which is "
+              "a destructive op and the founder's call.\n\n"
+              "Prevention lives in the commit-msg gate, which works. Reach for "
+              "`--no-verify` only when a hook has actually fired and blocked you, and "
+              "never pre-emptively."
         ),
     }]
 
@@ -1247,7 +1567,10 @@ def detect_stale_runtime_plugins(_ctx) -> list:
 # structurally blind -- the same reasoning `detect_stale_runtime_plugins`
 # documents for the plugin registry.
 #
-# REPORT, NEVER REPAIR. A live value may have been set deliberately during an
+# REPORT, THEN REPAIR ONLY THROUGH heal_plist_drift (ASK-4022): on the daily --apply
+# run a drifted job is reinstalled from its template, never a paused, disabled or
+# running one, and never from a checkout behind origin/main. Before ASK-4022 this
+# read REPORT, NEVER REPAIR, for the reason that follows. A live value may have been set deliberately during an
 # incident. Overwriting it silently is how a deliberate change becomes an
 # unexplained regression, so the finding names the divergence and offers the
 # render command; the human chooses.
@@ -1459,8 +1782,8 @@ def plist_drift_findings(template_dir=None, launch_agents=None, render=None) -> 
     agents = Path(launch_agents) if launch_agents else LAUNCH_AGENTS
     if render is None:
         # THE TWO KNOBS ARE NOT INDEPENDENT. `_render_committed` shells
-        # install-plist.sh, which resolves its templates from ITS OWN directory
-        # and cannot be pointed at another one. So a caller who moves
+        # install-plist.sh, which resolves a label to a template inside ITS OWN repo
+        # (scripts/ and automation/) and cannot be pointed at another directory. So a caller who moves
         # `template_dir` without supplying a matching `render` would compare
         # files from one tree against renders from a different tree and read the
         # difference as drift. Refuse rather than compare (PR #196 round 1).
@@ -1471,7 +1794,14 @@ def plist_drift_findings(template_dir=None, launch_agents=None, render=None) -> 
         render = _render_committed
 
     out = []
-    for template in sorted(templates.glob("com.kipi.*.plist")):
+    # THE DEFAULT WALK IS GIT'S SET, NOT scripts/ ALONE (ASK-6627, PR #1046 review). A glob of
+    # PLIST_TEMPLATE_DIR never saw the templates under automation/, so a job committed there
+    # (com.kipi.spillover-linear-check) could drift from its install with nothing red: the same
+    # blind spot ASK-2277 closed for the never-installed detector below. An injected
+    # template_dir (the tests') keeps the glob, which is the dir it names.
+    candidates = (committed_plist_templates() if template_dir is None
+                  else sorted(templates.glob("com.kipi.*.plist")))
+    for template in candidates:
         label = template.stem
         live_path = agents / f"{label}.plist"
         # NOT INSTALLED IS NOT DRIFT, and it is not dark either. This comment used
@@ -1500,6 +1830,31 @@ def plist_drift_findings(template_dir=None, launch_agents=None, render=None) -> 
     return out
 
 
+def committed_plist_templates(repo_root=None) -> list:
+    """Every committed `com.kipi.*.plist` template, as paths, from `git ls-files`.
+
+    WHY GIT AND NOT A GLOB (ASK-2277). The never-installed detector globbed
+    PLIST_TEMPLATE_DIR alone, so the templates under `automation/` were invisible
+    to it: git tracked 17, the detector saw 15, and a template committed there
+    could stay uninstalled forever with nothing red. "Committed" is the promise,
+    and only git knows it. This is the same pathspec install-plist.sh --all walks,
+    so the detector and the installer name one set. A tree that is not a git
+    checkout falls back to the old directory glob.
+    """
+    root = Path(repo_root) if repo_root else REPO_ROOT
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "--",
+             "*/com.kipi.*.plist", "com.kipi.*.plist"],
+            capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        proc = None
+    if proc is None or proc.returncode != 0:
+        return sorted(PLIST_TEMPLATE_DIR.glob("com.kipi.*.plist"))
+    return sorted((root / rel for rel in proc.stdout.split()
+                   if (root / rel).is_file()), key=lambda p: p.stem)
+
+
 def never_installed_findings(template_dir=None, launch_agents=None,
                             paused_labels=None) -> list:
     """A committed launchd template with no installed job at all.
@@ -1515,21 +1870,35 @@ def never_installed_findings(template_dir=None, launch_agents=None,
     WHY A FINDING AND NOT AN AUTO-INSTALL. Installing every committed template on
     every machine that syncs the skeleton is a fleet-wide behaviour change with a
     blast radius of every instance, and some templates are deliberately not wanted
-    everywhere. The repo's standing posture for launchd is REPORT, NEVER REPAIR (see
+    everywhere. The repo's standing posture for launchd was REPORT, NEVER REPAIR until
+    ASK-4022 added the guarded heal for plist drift only (see
     the header above `plist_drift_findings`), and this holds it: the finding names the
     one command that installs the job, and a human decides.
     """
-    templates = Path(template_dir) if template_dir else PLIST_TEMPLATE_DIR
+    # A fixture dir is globbed; the default is the git-committed set (ASK-2277).
+    template_paths = (sorted(Path(template_dir).glob("com.kipi.*.plist"))
+                      if template_dir else committed_plist_templates())
     agents = Path(launch_agents) if launch_agents else LAUNCH_AGENTS
     # THE OPT-OUT IS THE SAME ONE `detect_dark_jobs` USES (round 13, major, against
     # this detector on the day it shipped). Without it a template deliberately not
     # wanted on a machine files a permanent issue that the next daily run reopens
     # forever, which trains the operator to ignore the whole channel.
-    paused = set(paused_labels or _paused_labels())
+    paused = set(paused_labels or _stopped_labels())
     out = []
-    for template in sorted(templates.glob("com.kipi.*.plist")):
+    for template in template_paths:
         label = template.stem
         if label in paused:
+            continue
+        # A DECLARED-RETIRED TEMPLATE IS NOT AN UNINSTALLED ONE (ASK-1130 round 4).
+        # This detector's remediation line is `install-plist.sh <label>` -- the
+        # SINGLE-label mode, which deliberately skips the retirement guard because
+        # bringing one job back is an explicit act. So for a job the founder
+        # retired (the four RULE-2026-09-11-A posters) the finding was a permanent
+        # issue, reopened by every daily run, whose only instruction was to undo
+        # the directive. The bulk installer already honours the same marker; a
+        # declaration that one consumer reads and the other ignores is how the
+        # retirement gets re-litigated by whoever reads the ticket.
+        if _declares_retirement(template.read_text(errors="replace")):
             continue
         if (agents / f"{label}.plist").is_file():
             continue
@@ -1555,6 +1924,186 @@ def never_installed_findings(template_dir=None, launch_agents=None,
 
 def detect_never_installed(_ctx) -> list:
     return never_installed_findings()
+
+
+# --- THE DRIFT HEALS ITSELF (ASK-4022) ----------------------------------------
+# A drift finding used to wait for an actor to reinstall the job. On 2026-11-08
+# two template changes in one day (the dispatch cap to 96, then KIPI_DISPATCH_MAX
+# dropped) each needed a hand bootout and bootstrap, and a finding that waits for
+# "someone" is the stall the founder ruled out. So a drifted job is re-rendered
+# from its committed template and reloaded through install-plist.sh, the one
+# installer (it does the bootout and bootstrap safely), and only a heal that
+# fails or leaves drift files the finding.
+#
+# FOUR GUARDS, each a scar or a near one:
+#   - the job is not reloaded while it runs (a live PID in launchctl list): a
+#     bootout mid-run kills a dispatch tick or a nightly pass; the next run retries;
+#   - a paused job (launchd-paused.txt) is never re-armed: that is the founder
+#     stop, not drift;
+#   - the primary checkout must sit at origin/main: its templates are what gets
+#     installed, and a stale checkout would install OLD values over new ones;
+#   - one install per job per run;
+#   - only under --apply, the daily job own mode for live writes: a test or a dry
+#     read that calls the detector reloads nothing (HEAL_APPLY, set by main).
+HEAL_APPLY = False
+
+
+def _job_running(label: str) -> bool:
+    try:
+        res = subprocess.run(["launchctl", "list", label], capture_output=True,
+                             text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return True  # unknown is not idle: never reload into it
+    return res.returncode == 0 and '"PID" =' in res.stdout
+
+
+def _disabled_labels() -> set:
+    """Every label declared disabled: launchd-intent.json plus the legacy pause
+    ledgers, through launchd-intent-verify load_intent, the reader install-plist.sh
+    --missing and --pinned already use (PR #667 round 1, major: the watchdog
+    ledger reader sees the two ledger files and not the manifest, so a job
+    declared intent disabled would have been re-armed). An unreadable intent is
+    every label disabled for this run: nothing is re-armed on a guess."""
+    import importlib.util
+
+    try:
+        spec = importlib.util.spec_from_file_location("iv", HERE / "launchd-intent-verify.py")
+        iv = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(iv)
+        texts = [t for t in (iv.read_text(q) for q in iv.LEGACY_PAUSED_FILES) if t]
+        intent, _conflicts = iv.load_intent(iv.read_text(iv.INTENT_MANIFEST), texts)
+    except Exception:  # noqa: BLE001 - unknown intent refuses every reload
+        return {"*"}
+    return {k for k, v in intent.items() if v == iv.DISABLED}
+
+
+def _checkout_at_origin_main() -> bool:
+    def rev(ref):
+        return subprocess.run(["git", "-C", str(REPO_ROOT), "rev-parse", ref],
+                              capture_output=True, text=True, timeout=30).stdout.strip()
+    try:
+        fetched = subprocess.run(["git", "-C", str(REPO_ROOT), "fetch", "--quiet", "origin", "main"],
+                                 capture_output=True, timeout=120)
+        # A failed fetch leaves origin/main stale, so HEAD == origin/main proves
+        # nothing (PR #667 round 1, minor): no fetch, no heal.
+        if fetched.returncode != 0:
+            return False
+        head, main = rev("HEAD"), rev("origin/main")
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return bool(head) and head == main
+
+
+def _install_job(label: str) -> tuple:
+    try:
+        res = subprocess.run(["bash", str(PLIST_INSTALLER), label], capture_output=True,
+                             text=True, timeout=180)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 1, str(exc)
+    return res.returncode, (res.stdout + res.stderr)[-400:]
+
+
+SELF_HEAL_DIR = Path.home() / ".config" / "kipi" / "fleet-health-selfheal"
+# THE DEFERRED REINSTALL REPORTS, OR NOTHING DOES (ASK-4055, PR #667 round 2, major).
+# It ran with its output sent nowhere, so a failed reinstall of the job running this
+# check left that job booted out, with no next run to notice and a Linear issue
+# saying the reinstall would run. It now writes rc and the output tail to
+# SELF_HEAL_DIR/<label>.result, and a non-zero rc pages through slack-notify, which
+# files a ticket for Sana: the job that would read the result may be the one gone.
+_SELF_HEAL_SH = (
+    'while kill -0 "$1" 2>/dev/null; do sleep 5; done; '
+    'out="$(bash "$2" "$3" 2>&1)"; rc=$?; '
+    'printf "rc=%s at=%s\\n%s\\n" "$rc" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+    '"$(printf "%s" "$out" | tail -c 400)" > "$4.tmp" && mv -f "$4.tmp" "$4"; '
+    '[ "$rc" = 0 ] || bash "$5" "fleet health: the deferred reinstall of $3 exited $rc, '
+    'so that job may be booted out and will not run again until it is reinstalled. '
+    'Do: bash $2 $3. Result: $4" >/dev/null 2>&1')
+
+
+def _self_heal_after_exit(label: str, wait_pid: int = None) -> bool:
+    result = SELF_HEAL_DIR / f"{label}.result"
+    try:
+        SELF_HEAL_DIR.mkdir(parents=True, exist_ok=True)
+        subprocess.Popen(
+            ["bash", "-c", _SELF_HEAL_SH, "self-heal", str(wait_pid or os.getpid()),
+             str(PLIST_INSTALLER), label, str(result), str(NOTIFY)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        return False
+    return True
+
+
+def _last_self_heal(label: str) -> str:
+    """The last deferred reinstall's result line for this label, or ""."""
+    try:
+        text = (SELF_HEAL_DIR / f"{label}.result").read_text(errors="replace")
+    except OSError:
+        return ""
+    head, _, tail = text.partition("\n")
+    return head if head.startswith("rc=0 ") else f"{head}: {tail.strip()[:300]}"
+
+
+def heal_plist_drift(findings: list, install=None, running=None, paused=None,
+                     current=None, recheck=None, self_heal=None) -> tuple:
+    """(findings still open, labels healed). Every effect is injectable for tests."""
+    self_heal = self_heal or _self_heal_after_exit
+    install = install or _install_job
+    running = running or _job_running
+    paused = _disabled_labels() if paused is None else set(paused)
+    current = current or _checkout_at_origin_main
+    recheck = recheck or plist_drift_findings
+    drifted = [f for f in findings
+               if str(f.get("title", "")).startswith("installed job drifted")]
+    if not drifted:
+        return findings, []
+    if not current():
+        note = ("\n\n## Not healed\nThe primary checkout is not at origin/main, so its "
+                "templates may be older than the committed ones; no job was reinstalled.")
+        return [dict(f, body=f.get("body", "") + note) if f in drifted else f
+                for f in findings], []
+    healed, notes = [], {}
+    for f in drifted:
+        label = f.get("subject")
+        if not label or label in paused or "*" in paused:
+            notes[label] = ("its launchd intent is disabled (or could not be read), "
+                            "so it was not re-armed") if label else ""
+            continue
+        if label == os.environ.get("XPC_SERVICE_NAME"):
+            # THE JOB RUNNING THIS CHECK (PR #667 round 1, minor). It always reads as
+            # running, so "the next run retries" would never come true. A detached
+            # reinstall waits for this process to exit, then runs install-plist.sh.
+            last = _last_self_heal(label)
+            if self_heal(label):
+                notes[label] = ("it is the job running this check; a detached reinstall "
+                                "runs once this run exits, writes its result to "
+                                f"{SELF_HEAL_DIR / (label + '.result')}, and pages if it fails"
+                                + (f". The previous one: {last}" if last else ""))
+            else:
+                notes[label] = "it is the job running this check, and the deferred reinstall could not start"
+            continue
+        if running(label):
+            notes[label] = "it was running, so it was not reloaded; the next run retries"
+            continue
+        rc, tail = install(label)
+        if rc != 0:
+            notes[label] = f"install-plist.sh exited {rc}: {tail}"
+            continue
+        healed.append(label)
+    still = {f.get("subject") for f in recheck()} if healed else set()
+    for l in healed:
+        if l in still:
+            notes[l] = ("install-plist.sh reinstalled and reloaded it (a bootout and a "
+                        "bootstrap ran), and the drift remains")
+    healed = [l for l in healed if l not in still]
+    out = []
+    for f in findings:
+        label = f.get("subject")
+        if f in drifted and label in healed:
+            continue
+        if f in drifted and notes.get(label):
+            f = dict(f, body=f.get("body", "") + f"\n\n## Not healed\n{notes[label]}")
+        out.append(f)
+    return out, healed
 
 
 def detect_plist_drift(_ctx) -> list:
@@ -1583,7 +2132,223 @@ def detect_plist_drift(_ctx) -> list:
                 "somewhere else."
             ),
         }]
-    return plist_drift_findings()
+    if not HEAL_APPLY:
+        return plist_drift_findings()
+    remaining, healed = heal_plist_drift(plist_drift_findings())
+    for label in healed:
+        print(f"plist-drift: {label} re-rendered from its template and reloaded (ASK-4022)", file=sys.stderr)
+    return remaining
+
+
+GATES_RED_LABEL = "gates-red"
+
+
+def _gates_red_blind(reason: str) -> list:
+    return [{
+        "subject": "gates-red-blind",
+        "title": "Could not read the nightly gates-red issues on GitHub",
+        "body": (f"`gh issue list --label {GATES_RED_LABEL}` did not answer: {reason}\n\n"
+                 "A red nightly gates.yml run opens a GitHub issue and this detector is "
+                 "its only reader, so today a red run could not reach triage.\n\n"
+                 "## Action\nIf the reason says gh is not installed, install it; "
+                 "otherwise check `gh auth status` for the account the fleet-health "
+                 "job runs as."),
+    }]
+
+
+# launchd hands a job PATH=/usr/bin:/bin:/usr/sbin:/sbin, and com.kipi.fleet-health
+# sets none of its own, while gh lives in Homebrew. The first cut shelled bare
+# `gh`, so under launchd every run was FileNotFoundError and a blind finding
+# sent the operator to `gh auth status` for a PATH problem (#484 review).
+GH_DIRS = ("/opt/homebrew/bin", "/usr/local/bin", str(Path.home() / ".local" / "bin"))
+
+
+def _find_gh(gh_dirs=None):
+    """gh on the job's own PATH first, then the install dirs launchd leaves out."""
+    import shutil
+    dirs = [os.environ.get("PATH", "")] + list(GH_DIRS if gh_dirs is None else gh_dirs)
+    return shutil.which("gh", path=os.pathsep.join(d for d in dirs if d))
+
+
+def gates_red_findings(repo_root=None, run=None, gh_dirs=None) -> list:
+    """Every OPEN `gates-red` GitHub issue, as one finding each (ASK-2262).
+
+    THE ROUTE THIS COMPLETES. A red nightly `gates.yml` run used to email only the
+    account that owns the cron. The repo holds no Linear secret, so the workflow's
+    `report-red` job opens (or comments on) one issue labelled `gates-red` with the
+    built-in token. An issue nobody reads is no route at all: this detector is the
+    reader, and fleet-health's filer turns each open issue into a Linear issue in
+    Sana's triage, keyed by the issue number so a week of red stays one ticket.
+
+    A gh that cannot answer is BLIND, never zero findings: an unreadable queue that
+    reports empty is the silent all-clear this whole route exists to remove.
+    `run` is injected so tests never shell the real gh.
+    """
+    root = Path(repo_root) if repo_root else REPO_ROOT
+    # Only the repo that carries the workflow has anything to read. An instance
+    # checkout without it is not asked, so it cannot file a blind finding daily.
+    if not (root / ".github" / "workflows" / "gates.yml").is_file():
+        return []
+    run = run or subprocess.run
+    gh = _find_gh(gh_dirs)
+    if not gh:
+        return _gates_red_blind("gh is not installed on this machine's PATH or in "
+                                + ", ".join(gh_dirs if gh_dirs is not None else GH_DIRS))
+    try:
+        proc = run([gh, "issue", "list", "--label", GATES_RED_LABEL, "--state", "open",
+                    "--limit", "50", "--json", "number,title,url,updatedAt"],
+                   capture_output=True, text=True, timeout=60, cwd=str(root))
+    except (OSError, subprocess.SubprocessError) as exc:
+        return _gates_red_blind(exc.__class__.__name__)
+    if proc.returncode != 0:
+        return _gates_red_blind((proc.stderr or proc.stdout or "").strip()[-300:]
+                                or f"exit {proc.returncode}")
+    try:
+        issues = json.loads(proc.stdout or "[]")
+    except ValueError:
+        return _gates_red_blind("unparseable gh output")
+    return [{
+        "subject": f"gates-red-{i['number']}",
+        "title": f"nightly gates.yml run is red: GitHub issue #{i['number']}",
+        "body": (f"{i.get('url', '')}\n\nOpened by the `report-red` job in "
+                 f"`.github/workflows/gates.yml` (last update {i.get('updatedAt', '?')}). "
+                 "Each further red run comments on that issue, and the next green run "
+                 "closes it (`report-green`), after which this finding stops.\n\n## Action\n"
+                 "Open the linked run and fix the failing step."),
+    } for i in issues]
+
+
+def detect_gates_red(_ctx) -> list:
+    return gates_red_findings()
+
+
+def liveness_debt_findings(table_path=None, today=None, jobs_table_path=None) -> list:
+    """Every ticket_states debt past its expiry, one finding each (RULE-2026-11-07-B, ASK-3953).
+
+    THE DATES HAVE TO HAVE A READER WITH A REAL CLOCK. test-fleet-liveness.py
+    checks the table in CI, but only that each debt is bounded (expires at most 30
+    days after since). It never compares to today, on purpose: a PR gate that
+    reads the wall clock turns every unrelated PR red the morning a debt expires,
+    which is the calendar bomb PR #465's round 2 named. So the date check lives
+    here, in the daily job, and an expired debt becomes one Linear issue naming the
+    state and the ticket that promised its exit (RULE-2026-11-06-A: a debt with an
+    expiry nothing reads is prose again).
+
+    An unreadable table is a finding, never zero findings.
+    """
+    path = Path(table_path) if table_path else REPO_ROOT / "q-system" / ".q-system" / "terminal-states.json"
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
+        return [{"subject": "liveness-debt-blind",
+                 "title": "Could not read the ticket_states exit table",
+                 "body": (f"`{path}` did not parse ({exc.__class__.__name__}), so no expired "
+                          "liveness debt can be seen today.\n\n## Action\nRun "
+                          "`python3 q-system/.q-system/scripts/test/test-fleet-liveness.py`.")}]
+    today = today or datetime.now(timezone.utc).date()
+    out = []
+    # The same dated promise in a second table: a launchd job still running from the
+    # shared checkout (job-checkouts.json shared_exceptions, ASK-3966). PR #632's
+    # review found that table's expiries read by nothing; one reader serves both.
+    jobs_path = Path(jobs_table_path) if jobs_table_path else REPO_ROOT / "q-system" / ".q-system" / "job-checkouts.json"
+    try:
+        jobs = json.loads(jobs_path.read_text()) if jobs_path.is_file() else {}
+    except (OSError, ValueError):
+        jobs = {}
+        out.append({"subject": "liveness-debt-jobs-blind",
+                    "title": "Could not read job-checkouts.json",
+                    "body": f"`{jobs_path}` did not parse, so no expired job exception can be seen today."})
+    for label, row in sorted((jobs.get("shared_exceptions") or {}).items()):
+        try:
+            expires = datetime.strptime(str(row.get("expires")), "%Y-%m-%d").date()
+        except ValueError:
+            continue
+        if expires < today:
+            out.append({
+                "subject": f"liveness-debt-job-{label}",
+                "title": (f"Job exception expired: {label} still runs from the shared checkout "
+                          f"({row.get('ticket')}, due {row.get('expires')})"),
+                "body": (f"`job-checkouts.json` lists `{label}` as a shared-checkout exception: "
+                         f"{row.get('reason', '')}\n\n## Action\nLand {row.get('ticket')} for this job, "
+                         "move it to `pinned` and run `install-plist.sh --pinned`, or re-plan the "
+                         "exception with a new bounded expiry and the reason.")})
+    rows = ((data.get("ticket_states") or {}).get("rows") or {})
+    for rid in sorted(rows):
+        for e in rows[rid].get("exits") or []:
+            if e.get("kind") != "debt":
+                continue
+            try:
+                expires = datetime.strptime(str(e.get("expires")), "%Y-%m-%d").date()
+            except ValueError:
+                continue  # format is test-fleet-liveness.py's to enforce, in CI
+            if expires < today:
+                out.append({
+                    "subject": f"liveness-debt-{rid}-{e.get('ticket')}",
+                    "title": (f"Liveness debt expired: board state {rid} still has no by-age exit "
+                              f"({e.get('ticket')}, due {e.get('expires')})"),
+                    "body": (f"`terminal-states.json` ticket_states row `{rid}` promised a by-age exit "
+                             f"through {e.get('ticket')} by {e.get('expires')}: {e.get('what', '')}\n\n"
+                             "## Action\nLand that ticket and change the row's exit to a by-age "
+                             "consumer, or re-plan it with a new bounded debt and the reason.")})
+    return out
+
+
+def detect_liveness_debt(_ctx) -> list:
+    return liveness_debt_findings()
+
+
+HEARTBEAT_RED_LABEL = "heartbeat-red"
+
+
+def heartbeat_red_findings(repo_root=None, run=None, gh_dirs=None) -> list:
+    """Every OPEN `heartbeat-red` GitHub issue, as one finding each (ASK-3947).
+
+    `.github/workflows/heartbeat.yml` reads the consumers' heartbeats off this Mac
+    and opens one issue per (job, kind). Without a reader here that issue is a
+    state with no machine consumer (RULE-2026-11-06-B), so this mirrors it into
+    Linear the way gates-red is mirrored. A separate function rather than a label
+    argument on gates_red_findings, so the gates-red route and its tests do not
+    move in a change about something else.
+
+    A gh that cannot answer is BLIND, never zero findings, for the same reason as
+    gates-red: an unreadable alarm queue that reports empty is a silent all-clear.
+    """
+    root = Path(repo_root) if repo_root else REPO_ROOT
+    if not (root / ".github" / "workflows" / "heartbeat.yml").is_file():
+        return []
+    blind = {"subject": "heartbeat-red-blind",
+             "title": "Could not read the heartbeat-red issues on GitHub",
+             "body": ("`gh issue list --label heartbeat-red` did not answer: {r}\n\n"
+                      "The outside heartbeat check opens these issues and this detector is "
+                      "their only reader on the Mac, so today a missing or starved consumer "
+                      "could not reach triage.\n\n## Action\nCheck `gh auth status` for the "
+                      "account the fleet-health job runs as.")}
+    run = run or subprocess.run
+    gh = _find_gh(gh_dirs)
+    if not gh:
+        return [dict(blind, body=blind["body"].format(r="gh is not installed"))]
+    try:
+        proc = run([gh, "issue", "list", "--label", HEARTBEAT_RED_LABEL, "--state", "open",
+                    "--limit", "50", "--json", "number,title,url,updatedAt"],
+                   capture_output=True, text=True, timeout=60, cwd=str(root))
+        if proc.returncode != 0:
+            return [dict(blind, body=blind["body"].format(r=f"exit {proc.returncode}"))]
+        issues = json.loads(proc.stdout or "[]")
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        return [dict(blind, body=blind["body"].format(r=exc.__class__.__name__))]
+    return [{
+        "subject": f"heartbeat-red-{i['number']}",
+        "title": f"{i.get('title', 'heartbeat-red')}: GitHub issue #{i['number']}",
+        "body": (f"{i.get('url', '')}\n\nOpened by `.github/workflows/heartbeat.yml` "
+                 f"(last update {i.get('updatedAt', '?')}). The next heartbeat run where "
+                 "the job is green closes it, after which this finding stops.\n\n"
+                 "## Action\nOpen the linked issue; its Action section names the job's "
+                 "launchd label and log."),
+    } for i in issues]
+
+
+def detect_heartbeat_red(_ctx) -> list:
+    return heartbeat_red_findings()
 
 
 def detect_promoted_audit(_ctx) -> list:
@@ -1626,7 +2391,325 @@ def detect_promoted_audit(_ctx) -> list:
     }]
 
 
+# ---------------------------------------------------------------------------
+# ASK-773: commits that exist only on this machine
+# ---------------------------------------------------------------------------
+#
+# The only prior signal was git-health-check.sh at SessionStart: it prints
+# "N unpushed commit(s)" into a transcript, exits 0, and fires only when a
+# session happens to open in that checkout. Work stranded in a worktree nobody
+# reopens is seen by nobody, and a disk loss takes it with no warning.
+#
+# One finding per REPO, keyed by its path, never one per commit: a checkout with
+# thirty stale branches is one problem to look at, and a per-commit key would
+# file thirty permanent Linear issues. The finding carries sha
+# and age only. Not the subject and not the BRANCH NAME: both are operator free
+# text, and ASK-204 is why a finding carries a reference, never the input.
+STRANDED_GRACE_S = 12 * 3600
+STRANDED_SHOWN = 15
+
+
+def _git_env() -> dict:
+    """The environment minus every GIT_* variable.
+
+    A launchd job does not export GIT_DIR, but a hook-driven caller does, and an
+    inherited GIT_DIR beats `-C` -- every repo would silently answer as the first
+    one (scar recorded on kipi-system tests that wrote the REAL repo).
+    """
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    # ls-remote under launchd must fail, never wait on a credential prompt.
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    return env
+
+
+def _git(repo, *args) -> subprocess.CompletedProcess:
+    # A hung remote is a FAILED READ of that repo, reported like any other git
+    # failure. Uncaught, TimeoutExpired escaped stranded_findings' per-repo catch
+    # and blinded every repo again (PR #444 review, minor).
+    try:
+        return subprocess.run(["git", "-C", str(repo), *args], capture_output=True,
+                              text=True, timeout=60, env=_git_env())
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(args, 124, "", "timed out after 60s")
+
+
+class StrandedCheckError(RuntimeError):
+    """A git step failed while checking one repo. `step` is a fixed name, safe to
+    publish; the message carries git's stderr and is for the local log only."""
+
+    def __init__(self, step: str, message: str):
+        super().__init__(message)
+        self.step = step
+
+
+def _remote_heads(repo, remote: str) -> dict:
+    """{refs/heads/X: sha} as the SERVER has them, via ls-remote.
+
+    Never the local refs/remotes copy. A checkout nobody reopens is a checkout
+    nobody fetches, so its remote-tracking refs are frozen, "behind" reads 0, and
+    stranded work there looked like a pending push: silent on the exact
+    population this exists for. Measured 2026-09-24: 9 of 24 live instances had
+    refs over a week old (PR #439 review, major 3). ls-remote over all 26 fleet
+    repos took 15s with 0 failures, so asking the server costs nothing that matters.
+    A failure raises: an unreachable remote is "error", never a clean zero.
+    """
+    res = _git(repo, "ls-remote", "--heads", remote)
+    if res.returncode != 0:
+        raise StrandedCheckError(f"ls-remote --heads {remote}", f"ls-remote {remote} failed in {repo}: {res.stderr.strip()[:200]}")
+    heads = {}
+    for line in res.stdout.splitlines():
+        sha, _, ref = line.partition("\t")
+        if sha and ref:
+            heads[ref] = sha
+    return heads
+
+
+def stranded_commits(repo, now: float, grace_s: int = STRANDED_GRACE_S) -> list:
+    """[(branch, sha, committer_ts)]: unpushed commits on a branch BEHIND its remote.
+
+    The class is sp-85446513, measured 2026-08-14: auto-commit wrote a 90-line
+    fix onto a local branch 15 commits behind origin, so the work existed only on
+    this machine; it was rescued by hand as PR #150. Diverged -- ahead AND behind
+    -- is the signature, and it is also the narrowing that makes this usable.
+
+    The first version flagged every local commit on no remote, and a read-only
+    probe of the live fleet on 2026-09-24 put 24 of 26 repos in it (663 commits
+    in one checkout). Two shapes made up the flood and neither is stranded work:
+      ahead-only     an ordinary pending push, and every instance's own local
+                     exhaust (session memory, skeleton syncs)
+      no counterpart the remote branch is gone, which after a squash merge with
+                     auto-delete is the normal end of a merged PR
+    Both are skipped. A repo with no remote is skipped too. "Behind" is measured
+    against the server (see _remote_heads). Raises on a git failure, so the
+    detector reads "error", never a clean zero.
+    """
+    remotes = _git(repo, "remote")
+    if remotes.returncode != 0:
+        raise StrandedCheckError("remote", f"git remote failed in {repo}: {remotes.stderr.strip()[:200]}")
+    known = remotes.stdout.split()
+    if not known:
+        return None                                    # remote-less: nothing to check
+    refs = _git(repo, "for-each-ref",
+                "--format=%(refname:short)\t%(upstream:remotename)\t%(upstream:remoteref)",
+                "refs/heads")
+    if refs.returncode != 0:
+        raise StrandedCheckError("for-each-ref refs/heads", f"for-each-ref failed in {repo}: {refs.stderr.strip()[:200]}")
+    heads_by_remote, seen, out = {}, set(), []
+    for line in refs.stdout.splitlines():
+        branch, remote, remote_ref = (line.split("\t") + ["", ""])[:3]
+        if not remote:
+            remote, remote_ref = "origin", f"refs/heads/{branch}"
+        if remote not in known:
+            continue
+        if remote not in heads_by_remote:
+            heads_by_remote[remote] = _remote_heads(repo, remote)
+        server = heads_by_remote[remote].get(remote_ref)
+        if not server:
+            continue                                   # no counterpart: not this class
+        exclude = ["--not", "--remotes"]
+        if _git(repo, "cat-file", "-e", f"{server}^{{commit}}").returncode == 0:
+            behind = _git(repo, "rev-list", "--count", f"{branch}..{server}")
+            if behind.returncode != 0:
+                raise StrandedCheckError("rev-list", f"rev-list {branch} failed in {repo}: {behind.stderr.strip()[:200]}")
+            if int(behind.stdout.strip() or 0) == 0:
+                continue                               # ahead-only: a pending push
+            exclude.append(server)
+        # else: the server tip is an object this checkout has never seen, so the
+        # branch cannot contain it -- behind by definition.
+        log = _git(repo, "log", "--format=%H %ct", branch, *exclude)
+        if log.returncode != 0:
+            raise StrandedCheckError("log", f"git log {branch} failed in {repo}: {log.stderr.strip()[:200]}")
+        for entry in log.stdout.splitlines():
+            sha, _, ct = entry.partition(" ")
+            if not sha or sha in seen or not ct.isdigit():
+                continue
+            seen.add(sha)
+            if now - int(ct) >= grace_s:
+                out.append((branch, sha, int(ct)))
+    return out
+
+
+def fleet_repos(registry=None) -> list:
+    """The skeleton checkout plus every live, skeleton-managed registry instance."""
+    registry = Path(registry) if registry else REPO_ROOT / "instance-registry.json"
+    repos = [REPO_ROOT]
+    try:
+        entries = json.loads(registry.read_text()).get("instances", [])
+    except (OSError, ValueError):
+        entries = []
+    for e in entries:
+        if str(e.get("status", "")).startswith("merged") or e.get("skeleton_managed") is False:
+            continue
+        p = Path(e.get("path", ""))
+        if p.is_dir() and (p / ".git").exists() and p not in repos:
+            repos.append(p)
+    return repos
+
+
+def stranded_findings(repos, now: float) -> list:
+    findings, failed, checked = [], [], 0
+    for repo in repos:
+        try:
+            rows = stranded_commits(repo, now)
+        except StrandedCheckError as exc:
+            # One dead remote is that repo's problem, filed as its own finding. It
+            # used to raise out, and run_detectors then marked the WHOLE detector
+            # "error": every other repo went unchecked (PR #439 round-2 review).
+            print(f"  stranded-commits: {exc}", file=sys.stderr)
+            failed.append((repo, exc.step))
+            checked += 1
+            continue
+        if rows is None:
+            # Remote-less is not CHECKED. Counting it made "every repo failed"
+            # unreachable whenever one such repo was in the fleet, and two live
+            # instances are (PR #444 review, major).
+            continue
+        checked += 1
+        if not rows:
+            continue
+        # A committed DATE, never an age: an age is recomputed from the clock, so
+        # an untouched repo rendered a new body and a new hash every morning, and
+        # file_findings re-filed and re-paged it forever (PR #439 review, major 1).
+        rows.sort(key=lambda r: r[2])
+        shown = "\n".join(
+            f"- `{sha[:10]}`, committed {datetime.fromtimestamp(ct, timezone.utc):%Y-%m-%d}"
+            for _branch, sha, ct in rows[:STRANDED_SHOWN])
+        more = len(rows) - STRANDED_SHOWN
+        findings.append({
+            "subject": f"stranded-{repo}",
+            "title": f"{len(rows)} unpushed commit(s) on a branch behind its remote in {Path(repo).name}",
+            "body": (
+                f"Commits on no remote, on a local branch that is BEHIND its remote, older than "
+                f"{STRANDED_GRACE_S // 3600}h, in `{repo}`:\n\n{shown}"
+                + (f"\n- ...and {more} more" if more > 0 else "")
+                + "\n\n## Action\n`git -C <repo> branch --contains <sha>` names the branch. "
+                "Merge its remote in and push, or open a PR from it; or delete the "
+                "branch deliberately. This detector only reports; it never pushes or moves a ref."
+            ),
+        })
+    # Every repo failing is not N repo problems, it is one blind detector (the
+    # network is down, or git is): raise, so it reads "error" once rather than
+    # filing a permanent issue per repo.
+    if failed and len(failed) == checked:
+        raise RuntimeError(f"stranded-commits could check none of {checked} repo(s)")
+    for repo, step in failed:
+        findings.append({
+            "subject": f"stranded-unreadable-{repo}",
+            "title": f"Could not check {Path(repo).name} for stranded commits",
+            "body": (f"`git {step}` failed in `{repo}`, so its branches went unchecked "
+                     "today. The error text is in the fleet-health job log, not here.\n\n"
+                     + (f"## Action\nRun `git -C {repo} {step}` by hand and fix the remote "
+                        "or its credentials."
+                        if step.startswith("ls-remote") else
+                        # Only ls-remote touches the network. The other steps are local
+                        # reads, and some print unrunnable without their branch argument
+                        # (PR #444 review, minor): point at the repo, not the remote.
+                        f"## Action\nA LOCAL git read failed. Run `git -C {repo} fsck` "
+                        "and read the job log for the failing branch.")),
+        })
+    return findings
+
+
+def detect_stranded_commits(_ctx) -> list:
+    return stranded_findings(fleet_repos(), datetime.now(timezone.utc).timestamp())
+
+
+# ---------------------------------------------------------------------------
+# ASK-776: a fleet sweep that degrades tells nobody
+# ---------------------------------------------------------------------------
+#
+# kipi-update.sh printed "Updated/Failed/Skipped" to stdout and exited 1, and
+# nothing read it: no history, no alert. On 2026-09-23 the read-only reach audit
+# showed 21 of 24 would sync and no alert had ever said so. kipi-update.sh now
+# appends one row per run to this file (its only writer); this is the reader.
+#
+# Two signals, both keyed so an unchanged history refiles nothing:
+#   ratio     -- failed / (updated + failed) at or past SWEEP_FAIL_RATIO
+#   regressed -- an instance failing now that did not fail on the previous row
+#                of the SAME mode (a dry row is never compared with a real one)
+# A standing refusal is not re-paged: on the next sweep it is no longer "new".
+SWEEP_HISTORY = Path(os.environ.get("KIPI_FLEET_SWEEP_HISTORY")
+                     or STATE.parent / "fleet-sweep-history.jsonl")
+SWEEP_FAIL_RATIO = 0.25
+
+
+def read_sweep_history(path=None) -> list:
+    """Rows in order. A torn or non-object line is skipped: the file is append-only
+    and a crash mid-write leaves exactly one such line."""
+    path = Path(path) if path else SWEEP_HISTORY
+    if not path.is_file():
+        return []
+    rows = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+    return rows
+
+
+def sweep_findings(rows) -> list:
+    # An --only run measures one instance; it says nothing about the fleet.
+    rows = [r for r in rows if not r.get("only")]
+    if not rows:
+        return []
+    latest = rows[-1]
+    updated, failed = int(latest.get("updated", 0)), int(latest.get("failed", 0))
+    names = sorted(set(latest.get("failed_names") or []))
+    stamp = f"run {latest.get('ts', '?')}, mode {latest.get('mode', '?')}, skeleton {str(latest.get('skeleton_sha', '?'))[:10]}"
+    findings = []
+    if updated + failed and failed / (updated + failed) >= SWEEP_FAIL_RATIO:
+        findings.append({
+            "subject": "sweep-ratio",
+            "title": f"Fleet sweep failed {failed} of {updated + failed} instances",
+            "body": (f"{stamp}.\n\nFailed: {', '.join(names) or '(unnamed)'}\n\n## Action\n"
+                     "Run `python3 fleet-reach-audit.py` in the skeleton for the per-instance "
+                     "reason, then clear what is fleet-written."),
+        })
+    prev = next((r for r in reversed(rows[:-1]) if r.get("mode") == latest.get("mode")), None)
+    if prev is not None:
+        before = set(prev.get("failed_names") or [])
+        for name in names:
+            if name in before:
+                continue
+            findings.append({
+                "subject": f"sweep-regressed-{name}",
+                "title": f"{name} stopped receiving fleet updates",
+                "body": (f"{stamp}.\n\n`{name}` failed this sweep and did not fail the "
+                         f"previous {latest.get('mode', '?')} sweep ({prev.get('ts', '?')}).\n\n"
+                         "## Action\nRun `python3 fleet-reach-audit.py` for the reason."),
+            })
+    return findings
+
+
+def detect_sweep_degraded(_ctx) -> list:
+    return sweep_findings(read_sweep_history())
+
+
 DETECTORS = [
+    {
+        "id": "gates-red",
+        "description": "an open gates-red GitHub issue: the nightly gates.yml run went red",
+        "detect": detect_gates_red,
+        "action": "file_issue",
+        "lesson": "an-output-nobody-reads-is-the-same-as-no-output",
+    },
+    {
+        "id": "liveness-debt-expired",
+        "description": "a ticket_states debt past its expiry: a board state still has no by-age exit",
+        "detect": detect_liveness_debt,
+        "action": "file_issue",
+        "lesson": "an-output-nobody-reads-is-the-same-as-no-output",
+    },
+    {
+        "id": "heartbeat-red",
+        "description": "an open heartbeat-red GitHub issue: a consumer is missing or starved, seen from off the Mac",
+        "detect": detect_heartbeat_red,
+        "action": "file_issue",
+        "lesson": "an-output-nobody-reads-is-the-same-as-no-output",
+    },
     {
         "id": "promoted-audit",
         "description": "daily re-check of promoted spillover rows against Linear; files only when the whole sweep was blind",
@@ -1708,6 +2791,30 @@ DETECTORS = [
             "Spillover is BY DESIGN a standing ledger of deferred work; its being "
             "non-empty is not a defect to prevent, only to keep visible."
         ),
+    },
+    {
+        "id": "stranded-commits",
+        "description": "unpushed commits on a branch behind its remote, past the grace window (ASK-773)",
+        "detect": detect_stranded_commits,
+        "action": "file_issue",
+        "lesson": "an-auto-commit-to-the-current-branch-strands-unmerged-work",
+    },
+    {
+        "id": "sweep-degraded",
+        "description": "the last fleet sweep failed too many instances, or newly failed one (ASK-776)",
+        "detect": detect_sweep_degraded,
+        "action": "file_issue",
+        "lesson": "an-output-nobody-reads-is-the-same-as-no-output",
+    },
+    {
+        "id": "linear-bypass-unaccounted",
+        "description": "a commit reached origin with no issue ref and no [no-issue:] tag",
+        "detect": detect_unaccounted_commits,
+        # file_issue, not "both": `fix()` is validated by validate_detectors and
+        # then never invoked by run_detectors, so declaring auto_fix would wire a
+        # dead engine. The ledger row is written by the sweep inside detect().
+        "action": "file_issue",
+        "lesson": "split-the-act-path-from-the-verify-path",
     },
 ]
 
@@ -1983,6 +3090,10 @@ def _create_one(ls, finding: dict, apply: bool, team_id: str, project,
         "description": issue_description(finding["key"], finding, filer=filer),
         "teamId": team_id,
     }
+    payload["description"] = _exec_ticket_gate().ensure(
+        payload["title"], payload["description"], defect=True,
+        check_hint="fleet-health-daily.py re-runs this finding's check and closes the ticket "
+                   "when it no longer fires.")
     if project:
         payload["projectId"] = project["id"]
     data = ls.graphql(ls.ISSUE_CREATE, {"input": payload})
@@ -2031,6 +3142,19 @@ def _refresh_one(ls, finding: dict, apply: bool, tracked: dict, team_id: str,
     # not the text moved. An OPEN issue's state is never touched, so an issue the
     # operator moved to In Progress is not dragged back to Todo daily.
     closed = tracked.get("state_type") in CLOSED_STATE_TYPES
+    if closed and not body_stale and finding.get("close_is_acknowledgement"):
+        # This finding's truth is a permanent historical fact, so the rule above
+        # never terminates for it. Reopen-while-true assumes the finding names a
+        # LIVE state that its fix turns off; a finding about immutable commit
+        # messages can never go false, and the action it asks for (provenance
+        # triage, never a history rewrite) does not try to. The operator closes
+        # it and the next unattended run reopens the same issue with an
+        # identical body, every day, with no state they can reach that ends it.
+        #
+        # For this class, closing IS the acknowledgement. Reopening stays wired
+        # to `body_stale`, which is exactly the new-occurrence signal: a new
+        # bypass adds a sha, the body moves, and the issue comes back.
+        closed = False
     if not body_stale and not closed:
         return "existing"
     if not apply:
@@ -2195,6 +3319,27 @@ def notify_text(outcome: dict, per_detector: dict) -> str:
     return f"fleet health: {counts}. Board has them; nothing to do now."
 
 
+def advisory_hook_line() -> str:
+    """The hook census count (ASK-3818, RCA 698). A hook entry that is `test -f
+    && ...` or ends `|| true` cannot block, whatever its rule says; the count
+    was measured once by hand (2026-11-06) and printed nowhere after."""
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "capability_claim_lint", str(HERE / "capability-claim-lint.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        hooks = Path.home() / ".claude" / "hooks"
+        settings = [Path.home() / ".claude" / "settings.json",
+                    REPO_ROOT / ".claude" / "settings.json"]
+        rep = mod.hook_census(hooks, [x for x in settings if x.is_file()])
+    except Exception as exc:  # a census that crashes must not stop the run
+        return f"  advisory-hooks: census failed ({exc})"
+    c = rep["counts"]
+    return (f"  advisory-hooks: {rep['advisory_entries']} of {rep['entries']} hook entries; "
+            f"~/.claude/hooks {c['deny']} deny, {c['advisory']} advisory, {c['retired']} retired")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--apply", action="store_true", help="actually file Linear issues")
@@ -2208,11 +3353,14 @@ def main() -> int:
             print(f"  - {p}", file=sys.stderr)
         return 1
 
+    global HEAL_APPLY
+    HEAL_APPLY = bool(args.apply)  # plist drift heals only on the live run (ASK-4022)
     all_findings, per_detector = run_detectors()
 
     print(f"fleet-health {_now()}")
     for did, n in per_detector.items():
         print(f"  {did}: {n}")
+    print(advisory_hook_line())
 
     outcome = file_findings(all_findings, args.apply)
     print(outcome_line(outcome))
@@ -2225,6 +3373,21 @@ def main() -> int:
         subprocess.run(["bash", str(NOTIFY), notify_text(outcome, per_detector)],
                        timeout=20, check=False)
     return 0
+
+
+
+def _exec_ticket_gate():
+    """exec_ticket_gate.py beside this file: the one owner of RULE-2026-12-11-EXECTICKET
+    (ASK-6861). Every Linear create path runs it; test_exec_ticket_gate.py fails CI
+    on a create path that does not."""
+    import importlib.util as _ilu
+    import os as _os
+    spec = _ilu.spec_from_file_location(
+        "exec_ticket_gate", _os.path.join(_os.path.dirname(_os.path.abspath(__file__)),
+                                          "exec_ticket_gate.py"))
+    mod = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 if __name__ == "__main__":

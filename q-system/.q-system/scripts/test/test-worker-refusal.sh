@@ -30,6 +30,12 @@
 # Sana DECIDES to refuse is a model judgment this suite cannot and should not
 # assert. What it asserts is that the worker does the right thing once she has.
 set -uo pipefail
+# NOT A BILLING TEST (ASK-4311). This suite stubs `claude` on PATH and tests its
+# own subject, so its runs take the plan path: KIPI_FLEET_API_KEYS=0 makes the
+# worker, the reviewer and the dispatcher call `env -u ANTHROPIC_API_KEY claude`
+# exactly as before the fleet door. The door has its own suites
+# (test_fleet_api_credit.py, test-dispatch-api-key-gate.sh, test-worker-usage-brake.sh).
+export KIPI_FLEET_API_KEYS=0
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_SCRIPTS="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -245,7 +251,7 @@ chmod +x "$STUB/claude" "$STUB/gh"
 
 # --- a real git repo for SKEL ------------------------------------------------
 SKEL="$WORK/kipi-system"
-git init --quiet --bare "$WORK/origin.git"
+git init --quiet --bare "$WORK/origin.git" && git -C "$WORK/origin.git" symbolic-ref HEAD refs/heads/main
 git init --quiet "$SKEL"
 git -C "$SKEL" config user.email t@t; git -C "$SKEL" config user.name t
 : > "$SKEL/seed"; git -C "$SKEL" add seed; git -C "$SKEL" commit --quiet -m seed
@@ -704,7 +710,7 @@ fi
 # assertion below goes vacuous. Same name, different parent.
 mkdir -p "$WORK/stale-run"
 SKEL2="$WORK/stale-run/kipi-system"
-git init --quiet --bare "$WORK/origin-stale.git"
+git init --quiet --bare "$WORK/origin-stale.git" && git -C "$WORK/origin-stale.git" symbolic-ref HEAD refs/heads/main
 git init --quiet "$SKEL2"
 git -C "$SKEL2" config user.email t@t; git -C "$SKEL2" config user.name t
 : > "$SKEL2/seed"; git -C "$SKEL2" add seed; git -C "$SKEL2" commit --quiet -m seed

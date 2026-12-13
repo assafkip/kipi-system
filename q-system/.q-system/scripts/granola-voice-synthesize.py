@@ -30,8 +30,31 @@ import re
 import subprocess
 import sys
 import os
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import claude_failover  # noqa: E402  (ASK-6053: a limit on one login runs on the other)
 
-MODEL = os.environ.get("VOICE_SYNTH_MODEL", "")  # empty = CLI default; set to pin
+def _routed_model(job="on-demand"):
+    """The routing table's model (ASK-4013). PR #664 round 4, minor: an empty
+    default here meant no --model, so the run rode the CLI default."""
+    import importlib.util as _u
+    spec = _u.spec_from_file_location("model_route", os.path.join(os.path.dirname(os.path.abspath(__file__)), "model_route.py"))
+    mod = _u.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.pick(job)
+
+
+# VOICE_SYNTH_MODEL still overrides for a hand run; unset, it is the table's on-demand row
+MODEL = os.environ.get("VOICE_SYNTH_MODEL") or _routed_model()
+
+
+def _subscription_env():
+    """os.environ without ANTHROPIC_API_KEY, for the headless `claude` call.
+
+    Subscription only, never the billed API (founder, 2026-09-28): claude
+    prefers the key over the subscription login, so an inherited key turns the
+    call into metered spend. Pinned by test-subscription-only.sh (ASK-2176).
+    """
+    return {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
 
 
 def run_claude(full_prompt):
@@ -41,7 +64,8 @@ def run_claude(full_prompt):
            "Output ONLY a raw JSON array. No markdown fences, no prose."]
     if MODEL:
         cmd += ["--model", MODEL]
-    r = subprocess.run(cmd, input=full_prompt, capture_output=True, text=True)
+    r = claude_failover.run(cmd, input=full_prompt, capture_output=True, text=True,
+                            env=_subscription_env(), caller="granola-voice-synthesize")
     if r.returncode != 0:
         sys.exit(f"claude -p failed (exit {r.returncode}):\n{r.stderr[:2000]}")
     out = r.stdout.strip()
@@ -83,8 +107,8 @@ CORPUS:
 
 CRITIC_INSTRUCTIONS = """\
 You are an ADVERSARIAL critic protecting a person's voice-DNA reference from
-generic slop. Below is a JSON array of claimed DURABLE voice patterns for a person
-named Assaf, each with evidence quotes.
+generic slop. Below is a JSON array of claimed DURABLE voice patterns for
+Assaf, each with evidence quotes.
 
 For EACH pattern decide: is it genuinely DISTINCTIVE to Assaf, or is it something
 any articulate tech founder would say or do (generic)? Default to "reject" when

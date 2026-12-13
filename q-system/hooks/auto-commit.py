@@ -2,11 +2,15 @@
 """Auto-commit hook - groups changed files by area and creates organized commits.
 
 Runs on Stop (async). Creates one commit per area with conventional commit messages.
-Never pushes. Skips if no uncommitted changes.
+Never pushes the checked-out branch. Skips if no uncommitted changes. At the end
+it hands session notes to notes-publish.py, which copies them onto origin's
+notes-only `kipi/notes` branch (ASK-2190; non-fatal, bounded by a timeout).
 """
 import calendar
 import hashlib
 import json
+import re
+import shutil
 import subprocess
 import sys
 import os
@@ -14,6 +18,8 @@ import time
 from collections import defaultdict
 
 PROJ_DIR = os.environ.get("CLAUDE_PROJECT_DIR", ".")
+
+RCA_PREFIX = "q-system/output/rca/"
 
 # Map file paths to commit areas
 AREA_MAP = [
@@ -31,6 +37,10 @@ AREA_MAP = [
     # did not list (*.md was not listed), and such a file is never committed,
     # never ignored and never even reported, so it blocks the fleet sync
     # invisibly. cole-gtm sat stuck on two of them.
+    # RCAs are the record, not exhaust, and .gitignore re-includes them. Without
+    # this row the prefix below dropped them before classify: un-ignored, never
+    # committed, never reported (PR #511 review). Must stay above the output row.
+    (RCA_PREFIX,                      "content",  "add RCAs"),
     ("q-system/output/",              None,       None),
     ("q-system/hooks/",               "chore",    "update hooks"),
     ("q-system/.q-system/agent-pipeline/", "feat", "update agent pipeline"),
@@ -102,14 +112,16 @@ def run(cmd, **kwargs):
 
 def get_changed_files():
     """Get all uncommitted files (staged + unstaged + untracked)."""
+    # -z, because without it git C-quotes a non-ASCII or spaced path and the quoted
+    # string matches no pathspec: such a file was never committable, only a silent
+    # `skipped:` line, which ASK-2824 turned into a page (PR #547 review, finding 3).
     # Staged and unstaged
-    r = run(["git", "diff", "--name-only", "HEAD"])
-    files = set(r.stdout.strip().splitlines()) if r.stdout.strip() else set()
+    r = run(["git", "diff", "--name-only", "-z", "HEAD"])
+    files = set(r.stdout.split("\0"))
 
     # Untracked
-    r = run(["git", "ls-files", "--others", "--exclude-standard"])
-    if r.stdout.strip():
-        files.update(r.stdout.strip().splitlines())
+    r = run(["git", "ls-files", "--others", "--exclude-standard", "-z"])
+    files.update(r.stdout.split("\0"))
 
     # THE `--cached` READ IS GONE AS REDUNDANCY, FOR THE SHAPE THAT MOTIVATED IT.
     #
@@ -142,7 +154,7 @@ def get_changed_files():
     # longer be committed for you) and is a deliberate design call, not a cleanup.
 
     # Filter out empty strings and gitignored patterns
-    return {f for f in files if f and not f.startswith("q-system/output/")}
+    return {f for f in files if f and (f.startswith(RCA_PREFIX) or not f.startswith("q-system/output/"))}
 
 
 # AREA_MAP's prefixes all start `q-system/`, which is the SKELETON. In an INSTANCE the
@@ -241,7 +253,7 @@ def classify(filepath):
 SYSTEM_STATE_TYPES = frozenset(("chore",))
 
 
-def system_state_paths(paths):
+def system_state_paths(paths, held=None):
     """Subset of paths safe for the FLEET SYNC to commit unattended.
 
     why (ASK-605): kipi-update.sh carried its own three-entry
@@ -256,9 +268,308 @@ def system_state_paths(paths):
     every instance at once is a different blast radius, and half-finished
     canonical edits are not the updater's to take.
     """
+    # The updater pipes `git status` from the instance it is in, so its losses are
+    # read there, not in CLAUDE_PROJECT_DIR (ASK-4386: "in any mode").
+    if held is None:
+        held = held_claude_paths(paths, os.getcwd())
     return [p for p in paths
             if isinstance(classify(p), tuple)
-            and classify(p)[0] in SYSTEM_STATE_TYPES]
+            and classify(p)[0] in SYSTEM_STATE_TYPES
+            and p not in held]
+
+
+# --- ASK-4386: an unattended committer never commits a .claude/ deletion --------
+#
+# THE SCAR (2026-11-10). rule_gate's baseline defect (ASK-4283) deleted tracked
+# rule files in two unattended worker trees. Both agents left the deletions
+# UNSTAGED on purpose. The `.claude/rules/` row above staged and committed them
+# anyway: 70163e63 on kipi-system sana/ask-4309 (13 files, -613) and f31929ab on
+# 4 Points sana/case-051-session (-533), after which a whole case session ran
+# without q-investigation.md and evidence-capture-protocol.md. Losing lines under
+# .claude/ removes enforcement, so no unattended committer decides it: the path
+# stays dirty, a path someone staged stays staged, and the agent commits it under
+# an issue id (apply-claude-changes.sh writes the tree, the agent commits). Pure
+# additions still commit. Prefer refusing to commit over committing a deletion.
+CLAUDE_DIR = ".claude/"
+
+
+def is_claude_path(path):
+    return path.startswith(CLAUDE_DIR) or ("/" + CLAUDE_DIR) in path
+
+
+def claude_losses(paths, cwd=None):
+    """The .claude/ paths among `paths` whose change against HEAD drops any line.
+
+    Read-only: one `git diff --numstat HEAD`, which sees staged and unstaged work.
+    A path gone from disk is a deletion even where numstat shows 0/0 (an empty
+    file). A binary diff ("-") cannot prove nothing was lost, so it is held. If
+    the diff itself fails, every .claude/ path is held: a loss cannot be ruled out.
+    """
+    cwd = cwd or PROJ_DIR
+    claude = [p for p in paths if is_claude_path(p)]
+    if not claude:
+        return set()
+    held = {p for p in claude if not os.path.lexists(os.path.join(cwd, p))}
+    if subprocess.run(["git", "rev-parse", "--verify", "-q", "HEAD"], cwd=cwd,
+                      capture_output=True, text=True).returncode != 0:
+        return held  # unborn branch: nothing committed can be lost
+    r = subprocess.run(["git", "diff", "--numstat", "-z", "--no-renames", "HEAD",
+                        "--"] + claude, cwd=cwd, capture_output=True, text=True)
+    if r.returncode != 0:
+        return set(claude)
+    for rec in r.stdout.split("\0"):
+        parts = rec.split("\t", 2)
+        if len(parts) == 3 and parts[1] != "0":
+            held.add(parts[2])
+    return held
+
+
+def held_claude_paths(paths, cwd=None):
+    """claude_losses, plus every .claude/ path absent from HEAD once any loss is held.
+
+    why (PR #738 round 1, major): numstat runs --no-renames, so a rename reads as a
+    delete plus an add. The delete was held, the add committed, and HEAD carried
+    both names, which kipi update then fans out. A move with edits, or a section
+    split into a new file, has the same two halves at any similarity, so "new
+    beside a held loss" is the test, not git's rename score. A pure addition with
+    no loss still commits.
+    """
+    cwd = cwd or PROJ_DIR
+    held = claude_losses(paths, cwd)
+    new = [p for p in paths if is_claude_path(p) and p not in held]
+    if not held or not new:
+        return held
+    r = subprocess.run(["git", "ls-tree", "-r", "-z", "--name-only", "HEAD", "--"]
+                       + new, cwd=cwd, capture_output=True, text=True)
+    if r.returncode != 0:
+        return held | set(new)  # cannot tell new from old: hold
+    in_head = set(r.stdout.split("\0"))
+    return held | {p for p in new if p not in in_head}
+
+
+def hold_claude_losses(groups):
+    """Drop every held .claude/ path (held_claude_paths) from the commit groups."""
+    paths = [p for ps in groups.values() for p in ps]
+    # get_changed_files reads `git diff HEAD` with rename detection, which lists a
+    # staged rename by its NEW name only, so the held delete half was invisible
+    # here and the add half committed alone (PR #738 round 2 reproducer).
+    r = run(["git", "diff", "--name-only", "-z", "--no-renames", "HEAD"])
+    paths += [p for p in r.stdout.split("\0")
+              if p and is_claude_path(p) and p not in paths]
+    held = held_claude_paths(paths)
+    if not held:
+        return groups
+    # THE STOP HOOK'S EXIT for a held loss (PR #738 round 2, major). Holding the
+    # commit used to be the whole fix, which left a deleted rule file MISSING from
+    # the worktree: the next session there ran without that rule and no named
+    # consumer put it back. only_absent=True restores exactly the paths that are
+    # gone from disk, which can hold no work. A path still on disk keeps whatever a
+    # live session put there and is only reported, never reverted.
+    restore_held_claude(held, PROJ_DIR, only_absent=True)
+    kept = {}
+    for key, paths in groups.items():
+        keep = [p for p in paths if p not in held]
+        if keep:
+            kept[key] = keep
+    print(f"auto-commit: held {len(held)} .claude/ path(s) that drop lines or are "
+          "new beside one that does, left uncommitted; a hook never commits a "
+          ".claude/ deletion (ASK-4386): " + ", ".join(sorted(held)))
+    return kept
+
+
+HELD_DIR_ENV = "KIPI_AUTOCOMMIT_HELD_DIR"
+
+
+def restore_held_claude(held, cwd, only_absent=False):
+    """Put held .claude/ paths back to HEAD. THE EXIT for a held loss, both modes.
+
+    THE CONTRACT, in one sentence, because the last two review rounds were spent
+    discovering it one caller at a time: an unattended committer never COMMITS a
+    .claude/ loss and never LEAVES one that holds no work; HEAD is the truth, an
+    overwritten working copy is kept, and a restore that could cost content is
+    filed for Sana.
+
+    The discriminator is whether the working copy holds anything, not which caller
+    is asking (q-system/lessons/scoping-guards-to-the-hazardous-operation.md: scope
+    the guard to the hazard, not to the context it was found in).
+
+      | mode            | absent from disk        | on disk, lines dropped          |
+      | Stop hook       | restore: nothing to lose | leave dirty + print; a session  |
+      | (only_absent)   |                          | is live in the tree to read it  |
+      | --system-state  | restore                  | restore, keep a copy, file one  |
+      |                 |                          | ticket for Sana                 |
+
+    why only_absent for the Stop hook (PR #738 round 2, major): holding the commit
+    left the deleted rule file MISSING from the worktree, so the next session there
+    ran without that rule and no named consumer put it back. A path absent from
+    disk cannot hold an agent's work in progress, so HEAD goes back over it losing
+    nothing. A path still on disk is someone's content and is never reverted while
+    a session is live, which is the negative self-test.
+
+    why the full restore under --system-state (PR #738 round 1, blocking major):
+    a held loss left dirty stays inside kipi-update.sh's own guard
+    (`git diff -- .claude/`), so the updater abandoned that instance on every run,
+    and nothing else may touch an instance's main checkout. A dry run reaches here
+    too, but it runs in the updater's disposable model, never the live instance.
+
+    Lossless: a working copy the checkout would overwrite is copied out first, and
+    if any copy fails nothing is restored. A held path new to HEAD is only
+    unstaged, never removed from disk; the guard reads tracked changes only.
+    Scope stays what this change withholds (`.claude/state/` exhaust is not system
+    state, so it is never reverted). Returns the restored paths.
+    """
+    held = sorted(p for p in held if isinstance(classify(p), tuple)
+                  and classify(p)[0] in SYSTEM_STATE_TYPES)
+    if only_absent:
+        held = [p for p in held if not os.path.lexists(os.path.join(cwd, p))]
+    if not held:
+        return []
+    r = subprocess.run(["git", "ls-tree", "-r", "-z", "--name-only", "HEAD", "--"]
+                       + held, cwd=cwd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print(f"auto-commit: cannot read HEAD; {len(held)} held .claude/ path(s) "
+              "left as they are", file=sys.stderr)
+        return []
+    in_head = [p for p in held if p in set(r.stdout.split("\0"))]
+    base = os.environ.get(HELD_DIR_ENV) or os.path.join(
+        os.path.expanduser("~"), ".local", "state", "kipi", "auto-commit-held-claude")
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + f"-{os.getpid()}"
+    copy_dir = os.path.join(base, stamp)
+    # copies_kept IS the "could this have cost content" test, and it is the same
+    # fact the copy loop already computes: a path on disk is content the checkout
+    # overwrites. page_claude_restore keys off it so the alert cannot drift from
+    # the backup.
+    copies_kept = []
+    try:
+        for p in in_head:
+            src = os.path.join(cwd, p)
+            if os.path.lexists(src):
+                dst = os.path.join(copy_dir, p)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.copy2(src, dst, follow_symlinks=False)
+                copies_kept.append(p)
+    except OSError as e:
+        print(f"auto-commit: could not keep a copy ({e}); nothing restored",
+              file=sys.stderr)
+        return []
+    # Index first, then the tree: a failed checkout leaves an unstaged change, which
+    # the guard still sees, never a staged one the updater's commit could take.
+    steps = [["git", "reset", "-q", "HEAD", "--"] + held]
+    if in_head:
+        steps.append(["git", "checkout", "HEAD", "--"] + in_head)
+    for cmd in steps:
+        rr = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+        if rr.returncode != 0:
+            print(f"auto-commit: restore step failed ({rr.stderr.strip()[:200]})",
+                  file=sys.stderr)
+            return []
+    row = {"ts": stamp, "repo": os.path.abspath(cwd), "restored": in_head,
+           "unstaged_new": [p for p in held if p not in in_head],
+           "copies": copy_dir if os.path.isdir(copy_dir) else None,
+           "why": "ASK-4386: an unattended .claude/ loss is restored from HEAD, "
+                  "never committed"}
+    try:
+        os.makedirs(base, exist_ok=True)
+        with open(os.path.join(base, "restored.jsonl"), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row) + "\n")
+    except OSError as e:
+        print(f"auto-commit: restored, but the ledger row failed ({e})", file=sys.stderr)
+    # A STAGED DELETION IS UNDONE HERE TOO, so say so and name the route (ASK-4883,
+    # PR #809 review major): the reset reverted an agent's staged .claude/ removal
+    # and the next commit claimed a retirement that never happened. Not
+    # apply-claude-changes.sh: it has no delete op and refuses one by design
+    # (PR #1126 review r1, minor), so naming it sent the reader to a dead end.
+    print(f"auto-commit: restored {len(in_head)} held .claude/ path(s) from HEAD "
+          f"(ASK-4386): {', '.join(in_head)}. A .claude/ deletion is not taken "
+          "unattended: commit it on a branch and open a PR, which "
+          "q-system/.q-system/scripts/pr-review-agent.sh reviews",
+          file=sys.stderr)
+    # NAME THE CONSUMER. This print is the only notice the old cut had, and BOTH
+    # --system-state call sites redirect it away: kipi-update.sh:2940 and :3133
+    # pipe this script with `2>/dev/null`. restored.jsonl is read by nothing. So a
+    # restore that reverted a live instance's content was silent at every exit
+    # (PR #738 round 2, major; ~/.claude/rules/no-idle-escalate-to-sana.md: "there
+    # is no someone"). kipi-update.sh is outside this issue's allowed files, so the
+    # notice leaves here by the fleet's own alert path instead.
+    if copies_kept:
+        page_claude_restore(len(copies_kept), cwd, base)
+    return in_head
+
+
+def run_pager(notify, msg, project_dir=None):
+    """Run the alert script with the project label and cwd stated, not inferred.
+
+    ONE source for the project name (ASK-604, re-landed ASK-6375). Every message
+    body here names basename(abspath(<dir>)); the "[label]" prefix slack-notify.sh
+    adds must name the same thing. Without KIPI_NOTIFY_LABEL the prefix fell to an
+    inherited KIPI_INSTANCE_NAME (a ticket read "[client_b]" about consulting's
+    files) or to the agent's ambient cwd, and PROJ_DIR defaults to "." so
+    basename gave "[/]": 22 live alert tickets carried that label.
+
+    cwd matters past the label: slack-notify.sh derives KIPI_ALERT_REPO_PATH, the
+    Linear routing rung, from `git rev-parse` in its cwd. A missing directory
+    drops cwd rather than raising, because two callers do not catch OSError and a
+    Stop hook must not crash on its own alert.
+    """
+    where = os.path.abspath(project_dir or PROJ_DIR)
+    env = dict(os.environ,
+               KIPI_NOTIFY_LABEL=os.path.basename(where) or "unknown-project")
+    cwd = where if os.path.isdir(where) else None
+    return subprocess.run(["bash", notify, msg], capture_output=True, text=True,
+                          timeout=60, cwd=cwd, env=env)
+
+
+def page_claude_restore(count, cwd, base):
+    """File ONE ticket for Sana per restore event that could have cost content.
+
+    Not one per path, and the path list is NOT in the message. alert-to-linear.py
+    dedupes by alert SHAPE, and the 2026-08-10 flood that moved this sink off Slack
+    was 51 auto-commit messages naming a file set that changed every turn. A stable
+    shape plus a count is what makes this one ticket with a counter rather than a
+    queue nobody can clear.
+
+    A restore of a path ABSENT from disk never reaches here: it overwrites nothing,
+    so there is no loss to report and no ticket to open.
+    """
+    notify = os.environ.get("KIPI_AUTOCOMMIT_NOTIFY") or os.path.join(
+        PROJ_DIR, "q-system", ".q-system", "scripts", "slack-notify.sh")
+    if not os.path.isfile(notify):
+        print(f"auto-commit: no pager at {notify}; this restore reached the log only",
+              file=sys.stderr)
+        return False
+    where = os.path.basename(os.path.abspath(cwd))
+    msg = (f"auto-commit restored {count} .claude/ path(s) from HEAD in {where} "
+           f"before the skeleton sync (ASK-4386): an unattended .claude/ loss is "
+           f"never committed and never left dirty in a tree the updater syncs. The "
+           f"overwritten working copies are kept; see restored.jsonl under {base}.")
+    try:
+        r = run_pager(notify, msg, cwd)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"auto-commit: restore pager failed ({e})", file=sys.stderr)
+        return False
+    if r.returncode != 0:
+        print(f"auto-commit: restore pager failed rc={r.returncode}", file=sys.stderr)
+        return False
+    return True
+
+
+# The commit-msg gate owns "which issue does this branch name" (ASK-4386). Asking
+# it, instead of a second regex here, keeps one parser; a tree without the gate
+# falls back to the declared bypass, which no gate there refuses either.
+GATE_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
+                           ".q-system", "scripts", "linear-issue-ref-check.py")
+_BRANCH_ISSUE = {}
+
+
+def branch_issue():
+    if "v" not in _BRANCH_ISSUE:
+        issue = None
+        if os.path.isfile(GATE_SCRIPT):
+            r = run([sys.executable, GATE_SCRIPT, "--branch-issue"])
+            if r.returncode == 0:
+                issue = r.stdout.strip() or None
+        _BRANCH_ISSUE["v"] = issue
+    return _BRANCH_ISSUE["v"]
 
 
 def group_files(files):
@@ -279,7 +590,9 @@ def group_files(files):
 def report_skipped(unclassified):
     """Say out loud what was left uncommitted, and why.
 
-    TRANSCRIPT ONLY. This hook does NOT alert. Founder-directed 2026-08-10 after
+    TRANSCRIPT ONLY. This function does NOT alert. (The one paging path in this
+    file is page_refusal, ASK-1515: a refused mass deletion is an EVENT that
+    pages once, not a continuously-true condition.) Founder-directed 2026-08-10 after
     reading #general: 51 of 100 messages in one 4.5-hour window were this
     notification, and the four security reverts and one dead job posted into the
     same window were unreadable underneath them.
@@ -379,9 +692,24 @@ def describe_change(path, per_path):
 
 
 def commit_group(commit_type, message, files):
-    """Stage files and create a commit."""
-    # Stage
-    run(["git", "add", "--"] + files)
+    """Stage files and create a commit. True if it committed.
+
+    A refusal puts the index back exactly as this run found it (ASK-2824). See
+    restore_index for the scar.
+    """
+    before = index_entries(files)
+    if before is None:
+        # Without the snapshot a refusal could not be undone, so do not stage.
+        report_commit_refusal(f"{commit_type}: {message}", files,
+                              "could not read the index before staging", "", True)
+        return False
+    r = run(["git", "add", "--"] + files)
+    if r.returncode != 0:
+        restored, err = restore_index(files, before)
+        report_commit_refusal(f"{commit_type}: {message}", files,
+                              refusal_reason(r.stderr + r.stdout),
+                              r.stderr + r.stdout + err, restored)
+        return False
 
     # Build commit message
     per_path, adds_total, dels_total = staged_linecounts(files)
@@ -400,10 +728,19 @@ def commit_group(commit_type, message, files):
     # session belonged to, so it declares itself as a bypass rather than being
     # silently blocked -- which would kill the safety net that makes work
     # survive a context loss or a parallel-session branch switch.
-    # Consequence on purpose: every auto-commit shows up in the bypass ledger,
-    # so "how much work never reached Linear" is a number, not a guess.
+    # Consequence on purpose: every auto-commit on a branch that names no issue
+    # shows up in the bypass ledger, so "how much work never reached Linear" is a
+    # number, not a guess. On an issue branch it names the issue instead (below),
+    # so it is linked work and writes no ledger row.
     body_lines.append("")
-    body_lines.append("[no-issue: auto-commit safety net, unattended Stop hook]")
+    # ASK-4386: on a branch cut for an issue the bypass is refused by the gate,
+    # because the issue IS known: three bypass commits on sana/ask-4309 carried a
+    # rule deletion no gate inspected. Name the branch's issue instead.
+    issue = branch_issue()
+    if issue:
+        body_lines.append(f"Refs: {issue} (auto-commit safety net, unattended Stop hook)")
+    else:
+        body_lines.append("[no-issue: auto-commit safety net, unattended Stop hook]")
 
     full_msg = header + "\n\n" + "\n".join(body_lines)
 
@@ -419,9 +756,402 @@ def commit_group(commit_type, message, files):
     r = run(["git", "commit", "-m", full_msg, "--"] + files)
     if r.returncode == 0:
         print(f"  committed: {header} ({len(files)} files)")
+        return True
+    restored, err = restore_index(files, before)
+    if restored and ("nothing to commit" in r.stdout + r.stderr
+                     or "no changes added to commit" in r.stdout + r.stderr):
+        # A writer moved the file back between the listing and the commit. Not a
+        # refusal: no gate spoke, and paging on it is noise.
+        print(f"  nothing to commit: {header}")
+        return True
+    report_commit_refusal(header, files, refusal_reason(r.stderr + r.stdout),
+                          r.stderr + r.stdout + err, restored)
+    return False
+
+
+# --- ASK-2824: a refused commit leaves the index as it found it -----------------
+#
+# THE SCAR (running consulting checkout, 2026-10-16 to 10-22). `git add` above stages
+# the group, then the pathspec commit is refused. Nothing undid the add, so every
+# refused turn end left the group STAGED: 10 state files sat in the index for days and
+# blocked follow_main.sh's merge. The refusal printed `r.stderr[:80]`, and the first 80
+# characters of a lefthook refusal are its banner box, measured: the reason was never
+# in it. The hook is wired async with `2>/dev/null`, so even that line reached nobody.
+#
+# So a refusal now (1) restores each path's index entry to what it was before this run
+# touched it, which also keeps another writer's staged blob intact, (2) writes git's
+# full output to a per-checkout log, and (3) pages the fleet alert path once per event.
+COMMIT_LOG_NAME = "kipi-auto-commit.log"
+COMMIT_LOG_MAX_BYTES = 1_000_000
+TRANSIENT_REFUSALS = ("index.lock", "verify.sh: COLLISION")
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_BOX = set("─━│┃╭╮╰╯ ")
+
+
+def index_entries(files):
+    """{path: `git ls-files -s` record} for the paths staged now, or None if unreadable."""
+    r = run(["git", "ls-files", "-s", "-z", "--"] + files)
+    if r.returncode != 0:
+        return None
+    return {rec.split("\t", 1)[1]: rec for rec in r.stdout.split("\0") if "\t" in rec}
+
+
+def restore_index(files, before):
+    """(ok, error). ok means the index NOW holds `before` for these paths, read back.
+
+    A path absent from `before` was not in the index, so it is removed again (mode 0).
+    update-index and not `git restore --staged`: restore resets to HEAD, which would
+    drop a blob another writer staged before this run (git cannot say who staged it).
+
+    Read back, never assumed (PR #547 review, finding 1): a `git add` refused on a
+    held index.lock stages nothing, and the first version still reported the files as
+    "still staged" and paged when its own restore then lost the same lock.
+    """
+    if index_entries(files) == before:
+        return True, ""
+    fmt = run(["git", "rev-parse", "--show-object-format"]).stdout.strip()
+    null_oid = "0" * (64 if fmt == "sha256" else 40)
+    payload = "".join((before.get(p) or f"0 {null_oid}\t{p}") + "\0" for p in files)
+    err = ""
+    for _ in range(10):
+        r = run(["git", "update-index", "-z", "--index-info"], input=payload)
+        if r.returncode == 0:
+            return True, ""
+        err = r.stderr.strip()
+        if "index.lock" not in err:
+            break
+        time.sleep(0.2)  # a peer's `git status` holds the lock for milliseconds
+    return index_entries(files) == before, err
+
+
+def refusal_reason(out):
+    """The lines that say WHY: lefthook's failed-command lines, BLOCK, fatal, error."""
+    lines = [_ANSI.sub("", ln).strip() for ln in out.splitlines()]
+    lines = [ln for ln in lines if ln and not set(ln) <= _BOX]
+    why = [ln for ln in lines if "lefthook v" not in ln and ln.startswith(
+        ("\U0001F94A", "BLOCK", "fatal:", "error:", "verify.sh: COLLISION"))]
+    return "; ".join(why or lines[-3:])[:300] or "(git printed nothing)"
+
+
+def commit_log_path():
+    """<git-dir>/kipi-auto-commit.log: one per checkout, never tracked, never in status."""
+    r = run(["git", "rev-parse", "--absolute-git-dir"])
+    if r.returncode != 0 or not r.stdout.strip():
+        return None
+    path = os.path.join(r.stdout.strip(), COMMIT_LOG_NAME)
+    try:
+        if os.path.getsize(path) > COMMIT_LOG_MAX_BYTES:
+            os.replace(path, path + ".1")
+    except OSError:
+        pass
+    return path
+
+
+def report_commit_refusal(header, files, reason, full_output, restored):
+    """Stdout line, full record in the log, one page per event. Never raises."""
+    log = commit_log_path()
+    state = ("unstaged again, nothing lost" if restored
+             else "COULD NOT be unstaged, they are still staged")
+    print(f"  REFUSED: {header} - {reason}")
+    print(f"  its {len(files)} file(s) are {state}. Full output: {log}")
+    if log:
+        try:
+            with open(log, "a", encoding="utf-8") as fh:
+                fh.write(f"=== {time.strftime('%Y-%m-%dT%H:%M:%S%z')} REFUSED {header}\n"
+                         f"files: {' '.join(files)}\nindex: {state}\n"
+                         f"{_ANSI.sub('', full_output).rstrip()}\n")
+        except OSError as e:
+            print(f"  could not write {log}: {e}")
+    if restored and any(t in full_output for t in TRANSIENT_REFUSALS):
+        # Two turn ends racing for index.lock, or verify.sh's EX_TEMPFAIL. Same
+        # contract as another_commit_in_flight: nothing is staged, the next turn
+        # end retries, and a page per race would be the report_skipped flood.
+        print("  a lock collision, not a gate: logged, not paged")
+        return
+    page_commit_refusal(header.split(" (")[0], reason, restored, log)
+
+
+def _commit_refusal_marker():
+    return os.path.join(_refusal_marker_dir("auto-commit-commit-refusals"),
+                        ACTIVE_REFUSAL_MARKER)
+
+
+def clear_commit_refusal_marker():
+    """A turn end that committed everything (or had nothing to commit) ends the event."""
+    try:
+        os.remove(_commit_refusal_marker())
+    except OSError:
+        pass
+
+
+def page_commit_refusal(subject, reason, restored, log):
+    """Page Sana's queue ONCE per refusal event, the shape page_refusal uses.
+
+    Its own marker directory: clear_refusal_markers empties the shrink guard's
+    directory on every turn with no shrink, which is nearly every turn, so a shared
+    marker would page on every refused turn end (the report_skipped scar).
+    """
+    marker = _commit_refusal_marker()
+    if os.path.exists(marker):
+        return False
+    notify = os.environ.get("KIPI_AUTOCOMMIT_NOTIFY") or os.path.join(
+        PROJ_DIR, "q-system", ".q-system", "scripts", "slack-notify.sh")
+    if not os.path.isfile(notify):
+        print(f"auto-commit: no pager at {notify}; this refusal reached the log only")
+        return False
+    where = os.path.basename(os.path.abspath(PROJ_DIR))
+    tail = ("Its files were unstaged; nothing is lost." if restored else
+            "Its files could NOT be unstaged and are still staged.")
+    msg = (f"auto-commit could not commit in {where}: '{subject}' was refused: "
+           f"{reason[:200]}. {tail} Full output: {log}")
+    try:
+        r = run_pager(notify, msg)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"auto-commit: pager failed ({e}); will retry next refused turn")
+        return False
+    if r.returncode != 0:
+        print(f"auto-commit: pager failed rc={r.returncode}; will retry next refused turn")
+        return False
+    os.makedirs(os.path.dirname(marker), exist_ok=True)
+    with open(marker, "w", encoding="utf-8") as fh:
+        fh.write(f"{subject}\n")
+    return True
+
+
+# --- ASK-1515: an unattended commit may never cement a mass deletion ----------
+#
+# THE SCAR (2026-09-10 14:44:00-02, running consulting checkout). Something wrote an
+# older snapshot of the tree over the working copy without moving HEAD (the HEAD
+# reflog shows no checkout, reset or merge between 14:24 and 14:44; every rolled-back
+# blob matches a commit from 2026-08-18 or earlier). The next turn end ran this hook,
+# and it did its job exactly: eleven commits in two seconds, including
+# `content: update canonical files (9 file(s), +4/-581)` and
+# `content: update project state (13 file(s), +441/-1701)`. The decision log lost 24
+# lines, the CRM working file 494, the ICP working file 177, and four canonical files
+# lost 24-52% of their lines. The stat in the subject (commit 80b82f84's fix) made the
+# damage READABLE; nothing made it REFUSABLE. The same hook, under its old
+# `update project files` fallback, deleted 26 canonical files outright on 2026-04-13.
+#
+# So: before anything is staged, a net line loss on an instance-declared append-only
+# file, or a canonical/ or my-project/ file shrinking past CANONICAL_SHRINK_FRACTION,
+# refuses the WHOLE run. The whole run and not the one file, because a tripwire firing means the
+# tree itself is suspect: in the 09-10 event a per-file refusal would still have
+# committed the three canonical files that lost 10-11% and all of clients.json's -649.
+#
+# Thresholds are measured, not picked. Over consulting's history (184 commits touching
+# canonical/ or the two working logs): net loss on the three append-only logs happened
+# in unattended commits exactly once each, the rollback; every deliberate canonical
+# shrink under 50% was zero, and the only unattended ones at or above 20% are the
+# rollback events. my-project/ was measured separately before joining (PR #426 review,
+# which reproduced a my-project-only rollback committing +0/-1029): its unattended
+# shrinks at or above 20% and 10 lines are exactly the 09-10 CRM log and a 40% cut of
+# current-state.md on 2026-08-08 18:58:23, the same second an unattended commit cut a
+# canonical file by 69%. Zero ordinary unattended commits cross it. Net loss, not any deletion: the ICP log's own START HERE count line is
+# a +1/-1 edit on every append, and any-deletion would refuse 6 ordinary commits.
+APPEND_ONLY_CONFIG = os.path.join(".kipi", "append-only.txt")
+ACTIVE_REFUSAL_MARKER = "active"
+DIFF_UNREADABLE = "(diff unreadable)"
+CANONICAL_SHRINK_FRACTION = 0.20
+CANONICAL_SHRINK_MIN_LINES = 10
+
+
+def load_append_only():
+    """The INSTANCE's append-only list, read at call time from its own checkout.
+
+    Instance config and not a skeleton constant: the skeleton is public and ships to
+    every instance, and which logs are append-only is each instance's own fact. The
+    file sits outside q-system/ and plugins/, the two trees the fleet sync rsyncs
+    with --delete, so a `kipi update` cannot erase it. Absent file = empty list, and
+    the canonical shrink check still runs.
+    """
+    try:
+        with open(os.path.join(PROJ_DIR, APPEND_ONLY_CONFIG), encoding="utf-8") as fh:
+            raw = [ln.strip() for ln in fh
+                   if ln.strip() and not ln.lstrip().startswith("#")]
+    except OSError:
+        return set()
+    # Match git's repo-root-relative spelling. A `./` or leading `/` entry used to
+    # compare unequal to every path and protect nothing, silently (PR #426 review).
+    entries = set()
+    for entry in raw:
+        while entry.startswith("./"):
+            entry = entry[2:]
+        entries.add(entry.lstrip("/"))
+    for entry in sorted(entries):
+        if os.path.exists(os.path.join(PROJ_DIR, entry)):
+            continue
+        # A log that exists at HEAD but not on disk was DELETED, and the numstat
+        # check refuses that loss in this same run. Calling it "NOT guarded" and
+        # telling the reader to fix the entry would advise disarming the one
+        # guard that is holding (PR #426 review round 3).
+        if run(["git", "cat-file", "-e", f"HEAD:{entry}"]).returncode == 0:
+            print(f"auto-commit: {entry} (append-only) was deleted from the working "
+                  "tree; restore it, the refusal below stands")
+        else:
+            print(f"auto-commit: {APPEND_ONLY_CONFIG} names {entry}, which matches "
+                  "no file here; that log is NOT guarded until the entry is fixed")
+    return entries
+
+
+GUARDED_AREAS = ("canonical/", "my-project/")
+
+
+def is_guarded_area(path):
+    """Same reach as classify(): skeleton q-system/<area>/ and <instance>/<area>/.
+
+    RCAs too (ASK-4883, sp-c6a6c2f6): rca-lint and the RCA index read them, and
+    an unattended turn that deleted three of them committed green, because the
+    shrink guard covered canonical/ and my-project/ only.
+    """
+    tail = path.split("/", 1)[1] if "/" in path else ""
+    return (path.startswith(GUARDED_AREAS) or tail.startswith(GUARDED_AREAS)
+            or path.startswith(RCA_PREFIX))
+
+
+def _head_lines(path):
+    r = run(["git", "cat-file", "-p", f"HEAD:{path}"])
+    return r.stdout.count("\n") if r.returncode == 0 else 0
+
+
+def shrink_refusals(paths):
+    """[(path, reason)] for every path this unattended commit must not take.
+
+    Read from the WORKTREE against HEAD, before anything is staged: staging and then
+    refusing would leave the shrunk file in the index, where the next bare commit by
+    any writer sweeps it in. --no-renames so a moved-away file reads as the deletion
+    it is on this path.
+    """
+    if not paths:
+        return []
+    # An unborn branch has no HEAD, so nothing committed can be lost. Refusing there
+    # reported "would lose lines" for a read failure (PR #426 review).
+    if run(["git", "rev-parse", "--verify", "-q", "HEAD"]).returncode != 0:
+        return []
+    append_only = load_append_only()
+    r = run(["git", "diff", "--numstat", "-z", "--no-renames", "HEAD", "--"]
+            + list(paths))
+    if r.returncode != 0:
+        # Fail CLOSED. An unreadable diff is not evidence the tree is safe.
+        return [(DIFF_UNREADABLE, "could not read the diff against HEAD: "
+                 + r.stderr.strip()[:120])]
+    refusals = []
+    for record in r.stdout.split("\0"):
+        parts = record.split("\t")
+        if len(parts) != 3 or "-" in (parts[0], parts[1]):
+            continue
+        try:
+            adds, dels = int(parts[0]), int(parts[1])
+        except ValueError:
+            continue
+        path, net = parts[2], int(parts[1]) - int(parts[0])
+        if net <= 0:
+            continue
+        if path in append_only:
+            refusals.append((path, f"append-only log lost {net} line(s) "
+                                   f"(+{adds}/-{dels})"))
+        elif is_guarded_area(path):
+            before = _head_lines(path)
+            if before and net >= CANONICAL_SHRINK_MIN_LINES \
+                    and net / before >= CANONICAL_SHRINK_FRACTION:
+                refusals.append((path, f"lost {net} of {before} "
+                                       f"lines ({net / before:.0%}, +{adds}/-{dels})"))
+    return refusals
+
+
+def _refusal_marker_dir(kind="auto-commit-refusals"):
+    """One directory per checkout, so clearing one checkout never touches another."""
+    cache = os.environ.get("KIPI_CACHE_HOME") or os.path.join(
+        os.path.expanduser("~"), ".cache", "kipi")
+    checkout = hashlib.sha256(os.path.abspath(PROJ_DIR).encode()).hexdigest()[:16]
+    return os.path.join(cache, kind, checkout)
+
+
+def clear_refusal_markers():
+    """The event is over: the next refusal in this checkout is a NEW event and pages.
+
+    PR #426 review, major: the first version never removed its marker, so "once per
+    event" was really "once ever per path set". A second, independent rollback of the
+    same files refused correctly and paged nobody, with this checkout's safety net
+    halted. Called on every turn end that finds no refusal, which is exactly the
+    moment the previous event ended.
+    """
+    d = _refusal_marker_dir()
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return
+    for name in names:
+        try:
+            os.remove(os.path.join(d, name))
+        except OSError:
+            pass
+
+
+def page_refusal(refusals):
+    """Page Sana's queue ONCE per refusal EVENT. True if a page went out.
+
+    Once, because the condition persists: the shrunk files stay on disk and every
+    turn end re-derives the same refusal. The report_skipped scar (51 of 100 #general
+    messages) is what a per-turn page becomes.
+
+    An EVENT runs from the first refused turn to the first turn with no refusal
+    (clear_refusal_markers), so the marker is keyed by the checkout ALONE. Round 2
+    keyed it by the refused path set, and the set shrinks as the operator restores
+    files one at a time: every restore produced a new key and a new Linear ticket,
+    up to 7 for the 09-10 event (PR #426 review round 2). Linear issues cannot be
+    deleted, so over-paging during cleanup is the worse failure.
+    """
+    key = json.dumps([os.path.abspath(PROJ_DIR), sorted(p for p, _ in refusals)])
+    marker = os.path.join(_refusal_marker_dir(), ACTIVE_REFUSAL_MARKER)
+    if os.path.exists(marker):
+        return False
+    notify = os.environ.get("KIPI_AUTOCOMMIT_NOTIFY") or os.path.join(
+        PROJ_DIR, "q-system", ".q-system", "scripts", "slack-notify.sh")
+    if not os.path.isfile(notify):
+        print(f"auto-commit: no pager at {notify}; this refusal reached the "
+              "transcript only")
+        return False
+    first_path, first_reason = refusals[0]
+    where = os.path.basename(os.path.abspath(PROJ_DIR))
+    if first_path == DIFF_UNREADABLE:
+        msg = (f"auto-commit REFUSED in {where}: {first_reason}. It could not "
+               "verify that no file loses lines, so it committed nothing.")
     else:
-        # Could be nothing to commit (already staged), not fatal
-        print(f"  skipped: {header} - {r.stderr.strip()[:80]}")
+        msg = (f"auto-commit REFUSED in {where}: {len(refusals)} file(s) would lose "
+               f"lines, e.g. {first_path}: {first_reason}. Nothing committed; check "
+               "for a rollback before committing by hand.")
+    r = run_pager(notify, msg)
+    if r.returncode != 0:
+        print(f"auto-commit: pager failed rc={r.returncode}; will retry next turn")
+        return False
+    os.makedirs(os.path.dirname(marker), exist_ok=True)
+    with open(marker, "w", encoding="utf-8") as fh:
+        fh.write(key + "\n")
+    return True
+
+
+def report_refusal(refusals):
+    """Stdout (the channel the fleet wiring keeps) AND stderr, then page once."""
+    if refusals[0][0] == DIFF_UNREADABLE:
+        head = ("auto-commit: REFUSED, committing nothing. It could not read the "
+                "diff, so it cannot rule out a loss (ASK-1515):")
+    else:
+        head = (f"auto-commit: REFUSED, committing nothing. {len(refusals)} file(s) "
+                "would lose lines in an unattended commit (ASK-1515):")
+    lines = [head]
+    lines += [f"  - {p}: {why}" for p, why in refusals]
+    if on_skeleton_default_branch():
+        # A hand commit here is the drift ASK-5583 removed (PR #879 review round 2, minor).
+        lines.append("  The files are untouched on disk and NOT staged. If the loss is "
+                     "intended, land it through a worktree branch cut from origin/main "
+                     "and a PR; never commit on the skeleton's main.")
+    else:
+        lines.append("  The files are untouched on disk and NOT staged. If the loss is "
+                     "intended, commit it yourself with a real message.")
+    text = "\n".join(lines)
+    print(text)
+    print(text, file=sys.stderr)
+    page_refusal(refusals)
 
 
 # One instance apply runs minutes, never hours; a marker older than this is a
@@ -566,7 +1296,346 @@ def another_commit_in_flight():
     return None
 
 
+NOTES_PUBLISH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                             os.pardir, ".q-system", "scripts", "notes-publish.py")
+NOTES_PUBLISH_TIMEOUT = 60
+
+
+def publish_notes():
+    """Copy session notes onto origin's `kipi/notes` branch (ASK-2190).
+
+    The one step of this hook that talks to a remote, and it does NOT push the
+    checked-out branch: notes-publish.py builds a notes-only commit with git
+    plumbing and never touches HEAD, the index or the working tree. It exists
+    because this hook commits notes on whatever branch is checked out and never
+    pushes, so a cloud session (GitHub only) read a months-old handoff.
+
+    Non-fatal and bounded: a missing script, a timeout or any error is one line,
+    never an exception, so session exit is never blocked. Its report goes to
+    STDOUT, the channel the fleet wiring keeps (see main()).
+    """
+    script = os.path.normpath(NOTES_PUBLISH)
+    if not os.path.isfile(script):
+        return
+    try:
+        r = subprocess.run([sys.executable, script, "--repo", PROJ_DIR],
+                           capture_output=True, text=True,
+                           timeout=NOTES_PUBLISH_TIMEOUT)
+        if r.stdout.strip():
+            print(r.stdout.strip())
+        if r.returncode != 0:
+            print(f"auto-commit: notes-publish exited {r.returncode}: "
+                  f"{r.stderr.strip()[-300:]}", file=sys.stderr)
+    except subprocess.TimeoutExpired:
+        print(f"auto-commit: notes-publish timed out after "
+              f"{NOTES_PUBLISH_TIMEOUT}s; notes not published this turn")
+    except Exception as e:
+        print(f"auto-commit: notes-publish error: {e}", file=sys.stderr)
+
+
+# A paused merge/rebase/cherry-pick/revert. git reports its conflicted files as
+# ordinary changes, so without this guard the autosave staged and committed
+# conflict markers (cole-gtm 9e563be, 2026-09-29) and notes-publish would push
+# them to kipi/notes. The operation belongs to whoever started it.
+GIT_OPERATION_MARKERS = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
+                         "rebase-merge", "rebase-apply")
+
+
+def is_remote_session(env=None):
+    """True in a Claude Code cloud session, which sets CLAUDE_CODE_REMOTE=true.
+
+    Same reading as notes-publish.py's is_remote_session; kept local because
+    this hook must run with nothing importable beside it.
+    """
+    env = os.environ if env is None else env
+    return env.get("CLAUDE_CODE_REMOTE", "").strip().lower() in ("1", "true", "yes")
+
+
+def git_operation_in_progress():
+    """The marker of a paused git operation in this checkout, or None."""
+    for marker in GIT_OPERATION_MARKERS:
+        r = run(["git", "rev-parse", "--git-path", marker])
+        if r.returncode != 0:
+            return None
+        path = r.stdout.strip()
+        if not os.path.isabs(path):
+            path = os.path.join(PROJ_DIR, path)
+        if os.path.exists(path):
+            return marker
+    return None
+
+
+# ASK-4647: .prd-os/ ledgers joined the held set. Measured 2026-11-12: 89e9b619
+# ("update prd-os ledgers", judgments-tip.json +4/-4) put local main 2 ahead of
+# origin/main, sync_skel_to_main left it alone, and lessons-daily's propagate
+# failed 3 nights running. Same drift as the memory case below, other prefix.
+SKELETON_MEMORY_PREFIXES = ("q-system/memory/", ".prd-os/")
+
+
+def on_skeleton_default_branch():
+    """True in the skeleton (instance-registry.json at the root, the same
+    self-detection notes-publish uses) with its default branch checked out."""
+    if not os.path.isfile(os.path.join(PROJ_DIR, "instance-registry.json")):
+        return False
+    head = run(["git", "symbolic-ref", "--short", "-q", "HEAD"]).stdout.strip()
+    if not head:
+        return False
+    r = run(["git", "symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"])
+    default = r.stdout.strip().split("/", 1)[-1] if r.returncode == 0 and r.stdout.strip() else "main"
+    return head == default
+
+
+HELD_CONTENT_MARKER = "held-content.json"
+
+
+def page_held_content(paths):
+    """Page Sana's queue ONCE per held content set. True if a page went out.
+
+    why: the held RCAs and canonical files are real work that must reach origin, and
+    the hook itself cannot land them (it never pushes, and a pre-commit here runs 8 to
+    30 min). Nothing else picks them up, so the fleet worker gets a ticket naming them
+    and lands them through a worktree branch and a PR. Once per held SET, because the
+    files stay on disk and every turn end re-derives the same hold (the report_skipped
+    scar is what a per-turn page becomes); a new file joining the set is a new event.
+    """
+    key = json.dumps([os.path.abspath(PROJ_DIR), sorted(paths)])
+    marker = os.path.join(_refusal_marker_dir("auto-commit-skeleton-held"), HELD_CONTENT_MARKER)
+    try:
+        with open(marker, encoding="utf-8") as fh:
+            if fh.read().strip() == key:
+                return False
+    except OSError:
+        pass
+    notify = os.environ.get("KIPI_AUTOCOMMIT_NOTIFY") or os.path.join(
+        PROJ_DIR, "q-system", ".q-system", "scripts", "slack-notify.sh")
+    if not os.path.isfile(notify):
+        print(f"auto-commit: no pager at {notify}; the held files reached the "
+              "transcript only")
+        return False
+    shown = ", ".join(sorted(paths)[:5]) + (" ..." if len(paths) > 5 else "")
+    msg = (f"auto-commit held {len(paths)} content file(s) on the skeleton's default "
+           f"branch in {os.path.abspath(PROJ_DIR)}: {shown}. Land them through a "
+           "worktree branch cut from origin/main and a PR (ASK-5583); local main "
+           "takes no unattended commit.")
+    r = run_pager(notify, msg)
+    if r.returncode != 0:
+        print(f"auto-commit: pager failed rc={r.returncode}; will retry next turn")
+        return False
+    os.makedirs(os.path.dirname(marker), exist_ok=True)
+    with open(marker, "w", encoding="utf-8") as fh:
+        fh.write(key + "\n")
+    return True
+
+
+def clear_held_content_marker():
+    try:
+        os.remove(os.path.join(_refusal_marker_dir("auto-commit-skeleton-held"),
+                               HELD_CONTENT_MARKER))
+    except OSError:
+        pass
+
+
+def hold_skeleton_default_branch(groups):
+    """Commit NOTHING on the skeleton's default branch (ASK-3525, ASK-4647, ASK-5583).
+
+    why: this hook commits on the checked-out branch and never pushes it. On the
+    skeleton that branch is main, so every Stop put local main further ahead of
+    origin/main, lessons-daily's sync_skel_to_main then left it alone and
+    kipi-update.sh's provenance check refused (`propagate FAILED` 2026-10-05, 10-12,
+    10-19). ASK-3525 held memory/, ASK-4647 added .prd-os/, and the drift moved to the
+    next prefix: ffc287ff, cb9c8846, 170d0ecd (RCAs, canonical) left local main 3
+    ahead on 2026-11-23 and `kipi update --dry` aborted. A path list loses to the
+    next path, so the property is the branch. The files stay on disk, uncommitted
+    (the sync's dirty guard reads only .claude/ and plugins/, so they do not block
+    it); content files page Sana's queue to land by PR. The skeleton is a public repo,
+    so its own handoff is published nowhere (notes-publish.py, founder choice b
+    2026-09-28).
+    """
+    if not on_skeleton_default_branch():
+        return groups
+    held = [p for paths in groups.values() for p in paths]
+    content = sorted(p for p in held if not p.startswith(SKELETON_MEMORY_PREFIXES))
+    # One line per file, with its kind (PR #879 review, minor): for a memory-only hold
+    # this stdout line is the only record of what was left uncommitted.
+    for p in sorted(held):
+        kind = "memory/ledger" if p.startswith(SKELETON_MEMORY_PREFIXES) else "content"
+        print(f"auto-commit: skeleton default branch: held {kind} {p} "
+              "(uncommitted, so local main stays at origin/main)")
+    if content:
+        page_held_content(content)
+    else:
+        clear_held_content_marker()
+    return {}
+
+
+# Every fleet issue branch is "sana/<issue>" (linear-worker.sh, converge.sh, pr-owner.py
+# OWN_PREFIX). Kept for a main checkout that has an agent branch checked out.
+AGENT_BRANCH_PREFIX = "sana/"
+
+
+def agent_tree():
+    """Why this checkout is an agent's tree, or None.
+
+    why (ASK-6026): this hook commits on whatever branch is checked out. In an agent's
+    tree that is the agent's PR branch, so a turn end swept its half-done work into a
+    generic commit: 3da0d9f6 "chore: update system infrastructure" on sana/ask-6019,
+    2026-11-30, no ASK id, ahead of the agent's own commit, and its diff --stat then
+    missed the file. The agent commits its own work with a real message; this net is
+    not needed there. worktree-reaper.py removes a dirty tree only after its salvage arm
+    (ASK-6174) saved every modified and untracked file to refs/kipi-salvage/* and, for
+    commits not on a remote, a verified bundle on a second volume. Ignored files are
+    not saved, the same as when the reaper removes a clean tree, so work kept only in
+    a gitignored path does not survive removal.
+
+    THE PROPERTY IS "LINKED", NOT A PATH LIST (PR #957 review, sp-53a960ed). Round 1
+    listed .wt/, round 2 added .claude/worktrees/, and the review then found live trees
+    under ~/.local/state/kipi/wt/, ~/projects/kipi-wt-* and session scratchpads. Every
+    one is a `git worktree add` tree, and so is every launchd job checkout (detached,
+    pinned to origin/main, where a commit is drift). Measured 2026-11-30: no caller of
+    this hook wants a commit in a linked tree; the only callers are the Stop hook in
+    settings.json / settings-template.json, and humans work in the main checkout.
+    """
+    head = run(["git", "symbolic-ref", "--short", "-q", "HEAD"]).stdout.strip()
+    if head.startswith(AGENT_BRANCH_PREFIX):
+        return f"branch {head}"
+    gd = run(["git", "rev-parse", "--absolute-git-dir"]).stdout.strip()
+    cd = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]).stdout.strip()
+    if gd and cd and os.path.realpath(gd) != os.path.realpath(cd):
+        top = run(["git", "rev-parse", "--show-toplevel"]).stdout.strip()
+        return f"linked worktree {top}"
+    return None
+
+
+def hold_agent_tree(groups):
+    """Commit NOTHING in an agent's issue tree (ASK-6026). Files stay on disk."""
+    why = agent_tree()
+    if why is None:
+        return groups
+    for p in sorted(p for paths in groups.values() for p in paths):
+        print(f"auto-commit: agent tree ({why}): held {p} (uncommitted; the agent "
+              "commits its own work with its issue id)")
+    return {}
+
+
+RECOVERY_REF_BASE = "refs/kipi/recovery/paused-merge"
+RECOVERY_KEEP = 20
+RECOVERY_MAX_AGE_DAYS = 30
+
+
+def preserve_paused_turn():
+    """Snapshot the working tree onto a per-worktree recovery ref without touching the merge.
+
+    SCAR (ASK-4361): a paused merge made main() return before anything ran, so a
+    session that died mid-merge lost the whole turn with nothing to recover from.
+    Committing is not an option (cole-gtm 9e563be swept conflict markers into a
+    commit), and `git stash` rewrites the working tree. This uses plumbing on a
+    THROWAWAY index: read-tree HEAD, add -A, write-tree, commit-tree with NO parent,
+    update-ref. HEAD, the real index, MERGE_HEAD and the working tree are
+    never written. Non-fatal and bounded. Returns (ref, sha), or (None, reason).
+
+    REVIEW round 2 (PR #1069): the snapshot has NO parent. With HEAD as parent,
+    `for-each-ref --contains HEAD` named this ref for the worktree after the merge
+    was aborted, which flipped disk_janitor's "detached HEAD on no ref, may be the
+    only copy of a commit" keep-gate to delete. The snapshot needs the tree, not the
+    ancestry; restore and `diff HEAD` both work on a parentless commit. The ring is
+    also keyed to content: a turn whose tree equals the newest snapshot's reuses
+    that ref, so no-op turns cannot evict the snapshot that held the work.
+
+    REVIEW round 1 (PR #1066): the first cut wrote ONE global ref, but refs/kipi/
+    is shared by every linked worktree and a later turn replaced an earlier
+    snapshot with no reflog, so gc pruned it after the session was told the turn
+    was saved. Each snapshot now gets its own ref, keyed by this worktree's git
+    dir and stamped with the UTC time, and only the newest RECOVERY_KEEP of this
+    worktree's are kept. The stamp is the time the snapshot was FIRST
+    written (a reused same-tree snapshot keeps its original stamp), and it is what
+    the 30-day prune reads. Gitignored files are NOT in it (add -A honours .gitignore).
+    """
+    import tempfile
+    try:
+        head = run(["git", "rev-parse", "--verify", "HEAD"])
+        if head.returncode != 0:
+            return None, "no HEAD"
+        with tempfile.TemporaryDirectory() as tmp:
+            # The throwaway index is scoped to these child processes through env=,
+            # not by mutating this process's environment. (PR #1066: CI failed on the
+            # literal "-p" in the commit-tree argv, which test-subscription-only.sh
+            # reads as `claude -p`. The argv now has no parent flag at all, so the
+            # literal is gone; a test pins that.)
+            env = dict(os.environ, GIT_INDEX_FILE=os.path.join(tmp, "index"))
+            for cmd in (["git", "read-tree", "HEAD"], ["git", "add", "-A"]):
+                step = run(cmd, env=env, timeout=60)
+                if step.returncode != 0:
+                    return None, f"git {cmd[1]} failed: {(step.stderr or '').strip()[:200]}"
+            tree = run(["git", "write-tree"], env=env, timeout=60)
+            if tree.returncode != 0:
+                return None, f"git write-tree failed: {(tree.stderr or '').strip()[:200]}"
+            gd = run(["git", "rev-parse", "--absolute-git-dir"])
+            wt = hashlib.sha1((gd.stdout.strip() or PROJ_DIR).encode()).hexdigest()[:10]
+            # Same tree as this worktree's newest snapshot: reuse it, write nothing.
+            newest = run(["git", "for-each-ref", "--sort=-refname", "--count=1",
+                          "--format=%(refname) %(objectname) %(tree)", f"{RECOVERY_REF_BASE}/{wt}/"])
+            parts = newest.stdout.split()
+            if len(parts) == 3 and parts[2] == tree.stdout.strip():
+                return parts[0], parts[1]
+            commit = run(["git", "-c", "user.name=auto-commit", "-c", "user.email=auto-commit@localhost",
+                          "commit-tree", tree.stdout.strip(),
+                          "-m", "auto-commit recovery snapshot taken during a paused git operation"],
+                         env=env, timeout=60)
+            if commit.returncode != 0:
+                return None, f"git commit-tree failed: {(commit.stderr or '').strip()[:200]}"
+            sha = commit.stdout.strip()
+            # Nanosecond tail (review round 2): two turns inside one second must not
+            # share a name, and the all-zero old value makes update-ref CREATE-ONLY,
+            # so a collision fails loudly instead of replacing the earlier snapshot.
+            now_ns = time.time_ns()
+            ref = (f"{RECOVERY_REF_BASE}/{wt}/"
+                   f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime(now_ns // 10**9))}{now_ns % 10**9:09d}")
+            upd = run(["git", "update-ref", ref, sha, "0" * 40])
+            if upd.returncode != 0:
+                return None, f"git update-ref failed: {(upd.stderr or '').strip()[:200]}"
+            mine = run(["git", "for-each-ref", "--sort=-refname", "--format=%(refname)",
+                        f"{RECOVERY_REF_BASE}/{wt}/"])
+            for old in mine.stdout.split()[RECOVERY_KEEP:]:
+                run(["git", "update-ref", "-d", old])
+            # Refs of a deleted worktree have no "mine" to prune them, so anything in
+            # the shared store older than RECOVERY_MAX_AGE_DAYS goes too (review round 2).
+            cutoff = time.strftime("%Y%m%dT%H%M%SZ",
+                                   time.gmtime(time.time() - RECOVERY_MAX_AGE_DAYS * 86400))
+            allr = run(["git", "for-each-ref", "--format=%(refname)", f"{RECOVERY_REF_BASE}/"])
+            for old in allr.stdout.split():
+                if old.rsplit("/", 1)[-1][:16] < cutoff:
+                    run(["git", "update-ref", "-d", old])
+            return ref, sha
+    except Exception as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+
+
 def main():
+    paused =git_operation_in_progress()
+    if paused is not None:
+        # A cloud session commits nothing (is_remote_session scar), so it gets no
+        # snapshot object or ref either.
+        snap = None if is_remote_session() else preserve_paused_turn()
+        if snap and snap[0]:
+            saved = (f"this turn's tracked and untracked files (not gitignored ones) are "
+                     f"saved on {snap[0]} ({snap[1][:8]}) without touching the merge (kept: the "
+                     f"newest {RECOVERY_KEEP} per worktree, none older than {RECOVERY_MAX_AGE_DAYS} days); "
+                     f"recover a file with `git restore --source={snap[0]} --worktree -- <path>` "
+                     "(--worktree leaves the merge's index alone)")
+        elif is_remote_session():
+            saved = "cloud session: no recovery snapshot"
+        else:
+            saved = f"the recovery snapshot could not be written ({snap[1]})"
+        print(f"auto-commit: git merge in progress ({paused}); committing nothing, "
+              f"notes not published; {saved}. Finish or abort it first.")
+        return
+    try:
+        _commit_main()
+    finally:
+        publish_notes()
+
+
+def _commit_main():
     # Check we're in a git repo
     r = run(["git", "rev-parse", "--is-inside-work-tree"])
     if r.returncode != 0:
@@ -590,6 +1659,25 @@ def main():
     # only thing that tells a human to go look, so it has to reach the channel
     # that survives. Pinned by
     # test_a_refusal_reaches_the_channel_the_fleet_wiring_keeps.
+    # UNDER --detach THAT CHANNEL IS THE LOG (ASK-2824). The wiring is async, and an
+    # async hook's stdout is shown nowhere either: 0 lines of this hook's output in
+    # the 40 newest consulting transcripts, measured 2026-10-22. The worker's stdout
+    # is <git-dir>/kipi-auto-commit.log, and the parent prints that path. Pinned by
+    # test_the_shipped_invocation_writes_its_refusals_to_the_log.
+    # A CLOUD SESSION COMMITS NOTHING (sp-8680be69). A cloud routine works in a
+    # fresh clone and commits exactly the paths its prompt allowlists. This hook
+    # fired at a turn end of the weekly lessons routine, committed
+    # q-system/memory/.sycophancy-monthly-stamp onto local main before the routine
+    # cut its branch, and the branch carried it to PR #515 on the PUBLIC repo. The
+    # routine's allowlist checked the index, not the branch, so it never saw it.
+    # A cloud clone is thrown away at session end: there is no work to save here,
+    # only stray writes to ship. publish_notes still runs; it has its own
+    # remote-session handling.
+    if is_remote_session():
+        print("auto-commit: cloud session (CLAUDE_CODE_REMOTE); committing "
+              "nothing. A routine commits its own allowlisted paths.")
+        return
+
     live_run = fleet_update_in_progress()
     if live_run is not None:
         print(f"auto-commit: fleet updater run in progress ({live_run}); "
@@ -604,32 +1692,102 @@ def main():
 
     files = get_changed_files()
     if not files:
+        clear_refusal_markers()
+        clear_commit_refusal_marker()
+        # The held set is gone (landed and held aside, or cleaned): the next hold of
+        # the same paths is a new event and pages again (PR #879 review round 2, major).
+        clear_held_content_marker()
         print("auto-commit: no changes")
         return
 
     groups, unclassified = group_files(files)
+    # SHRINK CHECK BEFORE THE HOLD (PR #879 review, major). The hold empties the groups
+    # on the skeleton's main, and the shrink detector reads the groups, so a 198-line
+    # deletion of decisions.md there went unpaged. A held file is still at risk: the
+    # rollback that ASK-1515 exists to catch can sit in the tree until someone lands it.
+    refusals = shrink_refusals([f for fl in groups.values() for f in fl])
+    if refusals:
+        report_refusal(refusals)
+        report_skipped(unclassified)
+        return
+    clear_refusal_markers()
+    # The claude-loss hold runs AFTER the shrink check, like the skeleton hold, so a held
+    # rule-file deletion is still seen by the shrink detector (ASK-4386).
+    groups = hold_skeleton_default_branch(groups)
+    # A HELD TREE GETS ZERO WRITES (PR #957 review round 2, minor). hold_claude_losses
+    # re-reads `git diff HEAD` on its own, so in an agent's tree it restored and
+    # unstaged the agent's own `git rm .claude/...`. The agent owns that tree.
+    if agent_tree() is not None:
+        groups = hold_agent_tree(groups)
+    else:
+        groups = hold_claude_losses(groups)
+
     if not groups:
+        clear_commit_refusal_marker()
         print("auto-commit: no committable changes")
         report_skipped(unclassified)
         return
 
     print(f"auto-commit: {len(files)} files in {len(groups)} groups")
-    for (commit_type, message), group_files_list in groups.items():
-        commit_group(commit_type, message, group_files_list)
+    committed = [commit_group(commit_type, message, group_files_list)
+                 for (commit_type, message), group_files_list in groups.items()]
+    if all(committed):
+        clear_commit_refusal_marker()
 
     report_skipped(unclassified)
     print("auto-commit: done")
+
+
+# --- ASK-2824: a session exit must not kill a commit halfway ---------------------
+#
+# MEASURED 2026-10-22 with a probe Stop hook under Claude Code 2.1.307: in a one-shot
+# `claude -p` session the async Stop hook got SIGTERM in the same second it started,
+# and a hook that ignored TERM was killed outright about 2s later, when the CLI
+# exited. A pre-commit here runs 35-150s, so every headless session in a checkout
+# (launchd jobs, fleet workers) killed this hook mid-commit, after `git add`. That is
+# the other way the group stayed staged, and no in-process handler can survive it.
+# A child in its OWN session was not signalled and ran to the end, measured the same
+# way. So the wiring passes --detach and the work runs there, its output in the log.
+DETACH_FLAG = "--detach"
+WORKER_ENV = "KIPI_AUTOCOMMIT_WORKER"
+
+
+def spawn_detached():
+    """Re-run this file in a new session; True if the worker started."""
+    log = commit_log_path()
+    try:
+        out = open(log, "a", encoding="utf-8") if log else subprocess.DEVNULL
+        p = subprocess.Popen([sys.executable, os.path.abspath(__file__)],
+                             cwd=PROJ_DIR, env=dict(os.environ, **{WORKER_ENV: "1"}),
+                             stdin=subprocess.DEVNULL, stdout=out,
+                             stderr=subprocess.STDOUT, start_new_session=True)
+    except OSError as e:
+        print(f"auto-commit: could not detach ({e}); running in the foreground")
+        return False
+    print(f"auto-commit: running detached as pid {p.pid}; output in {log}")
+    return True
 
 
 if __name__ == "__main__":
     # `--system-state`: read paths on stdin, print the subset the FLEET SYNC may
     # commit unattended. This is the shared-classifier chokepoint for ASK-605 --
     # kipi-update.sh shells this instead of keeping a second list that drifts.
-    # Pure and side-effect free: it touches no git state and commits nothing.
+    # It commits nothing. Its one write is restore_held_claude: a .claude/ loss
+    # the updater may not commit goes back to HEAD, or the instance never syncs
+    # again (PR #738 round 1). With nothing held it touches no git state.
     if "--system-state" in sys.argv:
-        for path in system_state_paths(
-                [ln.strip() for ln in sys.stdin if ln.strip()]):
+        lines = [ln.strip() for ln in sys.stdin if ln.strip()]
+        # The updater feeds porcelain v1, where a staged rename is one line,
+        # "old -> new". Both names count, or the rename's old half is invisible.
+        names = [n for ln in lines for n in ln.split(" -> ")]
+        held = held_claude_paths(names, os.getcwd())
+        restore_held_claude(held, os.getcwd())
+        held |= {ln for ln in lines if set(ln.split(" -> ")) & held}
+        for path in system_state_paths(lines, held=held):
             print(path)
+        sys.exit(0)
+    if DETACH_FLAG in sys.argv and os.environ.get(WORKER_ENV) != "1" \
+            and spawn_detached():
         sys.exit(0)
     try:
         main()

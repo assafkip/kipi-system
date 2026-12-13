@@ -4,6 +4,11 @@ voice-stop-gate.py - Final voice check on assistant chat output.
 
 Stop hook for Claude Code.
 
+NAMING (ASK-5398): the word lists this gate runs (voice-lint, voice-substance-lint) are
+advisory linters. No exit counts them as the voice check. The voice loop is the full path,
+`plugins/kipi-core/scripts/voice_full_gate.py` (`gate_draft --full`); a send is verified
+there (voice-send-check.py), not by a chat-turn lint.
+
 The voice-lint PostToolUse hook only fires on file writes. Most voice
 failures happen in chat output — drafts I produce for the founder to
 copy-paste into X, LinkedIn, email, DMs. None of those reach a file.
@@ -93,6 +98,141 @@ def _route_draft(text):
     return text.split(marker, 1)[1].strip()
 
 
+#: The producer prints this above the reason when a route REFUSED (ASK-1744,
+#: consulting's `pipeline.social.REFUSAL_MARKER`). Same role `=== DRAFT ===` plays for
+#: a draft, and hardcoded for the same reason: these three markers are the wire
+#: protocol between a lane and this gate, not a per-instance setting.
+_REFUSAL_MARKER = "=== WHY THERE IS NO DRAFT ==="
+
+
+def _refusal_text(text):
+    """The reason the producer refused with, or None when the turn carries none."""
+    if _REFUSAL_MARKER not in text:
+        return None
+    body = text.split(_REFUSAL_MARKER, 1)[1]
+    # Stop at the receipt block, which is printed after the reason and is not part of
+    # it. Without this the receipt JSON hashes into the reason and every refusal
+    # mismatches, which reads as a forged reason rather than as a parsing bug.
+    for marker in ("=== ROUTE RECEIPT ===", "=== DRAFT ==="):
+        if marker in body:
+            body = body.split(marker, 1)[0]
+    return body.strip()
+
+
+def _consume_refusal(contract, receipt, identity, assistant_text, result):
+    """Spend a REFUSED receipt for a turn that reports the refusal (ASK-1744).
+
+    A refused row can never authorize a turn that carries a draft, and that is
+    enforced HERE rather than in the store: the producer's refusal is the only text
+    this turn may deliver, so a `=== DRAFT ===` marker or any inline publishable body
+    refuses. Otherwise a lane could mint a refusal and ship a draft under it.
+
+    Why the gate needed this at all: the lane prints the reason and its refusal
+    receipt, but the gate only understood `complete`. So the turn saying "here is why
+    there is no draft" was held for having no receipt, and the session could not report
+    the refusal it had just produced (measured 2026-09-15, three linkedin reply runs in
+    one evening).
+    """
+    # BOTH HELPERS ARE NESTED, and that is a propagation requirement rather than a
+    # style choice. `automation/test_voice_stop_gate_propagation.py` compares the
+    # TOP-LEVEL function sets of the skeleton and instance copies, and a name in only
+    # one of them is the very defect this change exists to clear. Shipping these two
+    # at module level cleared the defect in one direction and re-created it in the
+    # other (caught in PR #375 round 2). The propagation check excludes nested
+    # helpers on purpose: the fan-out cannot delete one independently of its parent,
+    # and these two exist only for this function and travel with it.
+
+    def reason_candidates(region):
+        """The strings that may be the bound reason, WIDEST FIRST.
+
+        The producer's contract is that everything between the marker and the next
+        marker is the reason; that is tried first and is unchanged. But the producer
+        does not write the turn, the model does, and a closing line after the reason
+        joined the hash and held the turn with "does not match the stated reason",
+        which reads as tampering rather than as an extra sentence (round 1 minor).
+        The first paragraph is offered as a fallback. It cannot weaken the binding:
+        every candidate is checked against the receipt's own hash.
+        """
+        region = region.strip()
+        candidates = [region]
+        first = region.split("\n\n", 1)[0].strip()
+        if first and first != region:
+            candidates.append(first)
+        return candidates
+
+    def unbound_text(reason):
+        """The turn with the bound reason and the receipt cut out AS SPANS.
+
+        Everything else, above the refusal marker AND below the receipt, is text no
+        hash covers, so it is the only part that can smuggle a draft.
+
+        Two ways this has already been got wrong, both kept here because the shape
+        that is easy to write is the wrong one:
+
+        - Scanning the WHOLE turn reads the bound reason as its own draft. Refusal
+          reasons say things like "the reply ran long for LinkedIn", and a refusal
+          that quotes the text it rejected is an ordinary shape (round 1 major).
+        - TRUNCATING at the receipt marker drops everything below it, so a fence one
+          line under the receipt was never graded and spent the refusal anyway
+          (round 2 major). Trailing content after a block is what a model writes;
+          it is not a constructed case.
+        """
+        head, _, body = assistant_text.partition(_REFUSAL_MARKER)
+        cut = min((body.index(marker) for marker
+                   in ("=== ROUTE RECEIPT ===", "=== DRAFT ===") if marker in body),
+                  default=None)
+        after = ""
+        if cut is not None:
+            trailing = body[cut:]
+            body = body[:cut]
+            # Step over the receipt's own JSON so the text BELOW it is still graded.
+            # `_receipt_block` already refused a malformed block before this runs.
+            payload = trailing.split("\n", 1)[1] if "\n" in trailing else ""
+            try:
+                _value, end = json.JSONDecoder().raw_decode(payload.lstrip())
+                after = payload.lstrip()[end:]
+            except json.JSONDecodeError:
+                after = payload
+        rest = body.strip()
+        if rest.startswith(reason):
+            rest = rest[len(reason):]
+        return "\n".join((head, rest, after))
+
+    region = _refusal_text(assistant_text)
+    if not region:
+        raise RouteBoundaryError(
+            "a refusal receipt needs the refusal text the producer printed")
+    # The reason is settled FIRST, because it decides which part of the turn the
+    # receipt bound and therefore which part still has to be graded.
+    reason = next(
+        (candidate for candidate in reason_candidates(region)
+         if contract.output_hash(candidate, result.surface,
+                                 result.channel) == receipt["output_hash"]),
+        None)
+    if reason is None:
+        raise RouteBoundaryError("refusal receipt does not match the stated reason")
+    # THE DRAFT TEST IS THE ONE `main()` TRUSTS, not a second weaker one. `main()`
+    # asks `reply_carries_a_draft`, whose draft test is `=== DRAFT ===` or
+    # `extract_setoff_draft`; its third clause is the route receipt, which every
+    # refusal turn carries by construction, so reusing the function whole would hold
+    # every refusal. It deliberately does NOT use `extract_publishable`: that one
+    # falls back to the ENTIRE message once any publish framing appears, and a
+    # refusal reason naming a platform ("the reply ran long for LinkedIn") is framing,
+    # so 4 of 6 real refusal wordings were held as carrying a draft they did not
+    # carry (round 1 major). It runs over the UNBOUND text: everything except the
+    # bound reason and the receipt, ABOVE the refusal marker and BELOW the receipt
+    # alike. The earlier version said "above the refusal block is still caught" and
+    # truncated at the receipt, so a fence one line below it was not caught at all.
+    if "=== DRAFT ===" in assistant_text or extract_setoff_draft(
+            unbound_text(reason)):
+        raise RouteBoundaryError(
+            "a refused route may not deliver a draft; this turn carries one")
+    try:
+        return contract.verify_and_consume_refusal(identity)
+    except Exception as exc:
+        raise RouteBoundaryError(f"refusal receipt was not accepted: {exc}") from exc
+
+
 def _receipt_block(text):
     marker = "=== ROUTE RECEIPT ==="
     if marker not in text:
@@ -163,10 +303,16 @@ def _verify_route_receipt(context, request, assistant_text):
         raise RouteBoundaryError("route receipt does not match the requested surface")
     if contract.request_hash(request, result.surface, result.channel) != receipt["request_hash"]:
         raise RouteBoundaryError("route receipt does not match the user request")
+    identity = {key: receipt[key] for key in required}
+    # A REFUSED row takes the other door (ASK-1744). It is checked before the draft
+    # hash because a refusal turn has no draft by construction, so the hash below
+    # would compare the reason against an empty extraction and hold the turn. A lane
+    # that never mints a refusal never has this key and is unaffected.
+    if receipt.get("status") == "refused":
+        return _consume_refusal(contract, receipt, identity, assistant_text, result)
     draft = _route_draft(assistant_text)
     if contract.output_hash(draft, result.surface, result.channel) != receipt["output_hash"]:
         raise RouteBoundaryError("route receipt does not match the assistant output")
-    identity = {key: receipt[key] for key in required}
     try:
         # R9: the contract recomputes the receipt's loop evidence against THIS
         # draft and the corpus on disk before the row is consumed.
@@ -217,6 +363,54 @@ def extract_publishable(text):
     segments += _QUOTE_RE.findall(text)
     draft = "\n\n".join(s.strip() for s in segments if s.strip())
     return draft if draft else text
+
+
+# A "=== DRAFT ===" section, the way the reply lanes print a draft (RULE-2026-11-12-A): everything up
+# to the next "=== NAME ===" heading or the end of the message.
+_DRAFT_SECTION_RE = re.compile(r"(?ms)^=== DRAFT ===[ \t]*\n(.*?)(?=^=== [A-Z][A-Z ]+ ===|\Z)")
+
+
+VOICE_SCOPE_LINT_OPT_IN = ("q-system", ".q-system", "data", "voice-scope-lint.json")
+
+
+def voice_scope_active():
+    """True only where this instance carries q-system/.q-system/data/voice-scope-lint.json with
+    {"narrow": true}. Absent, unreadable, corrupt, non-UTF-8 or any other value: False, the old
+    whole-message lint (ASK-6173, RULE-2026-12-01-VSCOPE).
+    why: the narrowing is safe only where an exit gate stands behind this lint, so a SENT inline draft
+    still meets a voice check. Three probes tried to infer that from other components' config (the
+    registry path, a hardcoded checkout, settings.json text) and each misread a login or instance it
+    never saw: #976 round 3, the bot logins under CLAUDE_CONFIG_DIR. The instance now declares it.
+    The skeleton ships no such file. data/, not config/: the skeleton sync excludes data/ (an
+    instance-owned subtree), like authorship-reporter.path and voice-channels.json (PR #730 review). RCA: q-system/output/rca/rca-stop-gate-narrowing-predicate-2026-12-02.md
+    in consulting."""
+    try:
+        data = json.loads(INSTANCE_ROOT.joinpath(*VOICE_SCOPE_LINT_OPT_IN).read_bytes().decode("utf-8"))
+        return isinstance(data, dict) and data.get("narrow") is True
+    except Exception:  # noqa: BLE001 - any failure to read the declaration means not declared
+        return False
+
+
+def extract_lintable(text):
+    """The draft content the voice LINT reads, or '' when the message is a reply to the founder.
+
+    ASK-6173 step 4 (RULE-2026-12-01-VSCOPE): words need his voice when they leave this machine to
+    a person. A reply TO HIM is not that, so this has NO whole-message fallback. It lints only what is
+    set off as a draft: "=== DRAFT ===" sections (a section inside a fence is skipped: that is a reply
+    quoting lane output), and, when the message carries publish framing, prose fences and blockquotes.
+    A prose fence under publish framing IS linted, because a fenced draft is the standard shape; a fence
+    quoting lane output under publish framing is therefore linted too, and that is accepted.
+    Before, "email draft" or "for LinkedIn" in an analysis reply with no fence linted the whole message
+    (72 holds in 30 days; replay on ASK-6173).
+
+    `extract_publishable` above is NOT changed: the gtm chat gates (reddit, assaf) and the route path
+    import it, and the whole-message fallback is what lets their persona lint and semantic judge see an
+    inline draft (PR #724 review, majors 1 and 2). main() calls this one only where voice_scope_active() (an exit gate stands behind the lint)."""
+    unfenced = _FENCE_RE.sub("", text)
+    segments = [m.strip() for m in _DRAFT_SECTION_RE.findall(unfenced)]
+    if _PUBLISH_MARKER_RE.search(text):
+        segments.append(extract_setoff_draft(text))
+    return "\n\n".join(s.strip() for s in segments if s.strip())
 
 
 def extract_setoff_draft(text):
@@ -405,6 +599,13 @@ def authorship_page():
         # BEFORE the consuming read, not after: --drain-page deletes what it
         # returns, and an instance without the alert script was eating the
         # page permanently (fallback-review sub-finding, round 7).
+        return
+    # ASK-6957: the same reasoning one step on. Under pytest slack-notify.sh
+    # REFUSES to file, so draining the page there deleted a live alert and
+    # delivered nothing (PR #219 review minor: a capability-gate run of the drain
+    # test ate a pending page in any instance whose reporter resolves). The
+    # predicate is slack-notify's own first refusal, so the two cannot disagree.
+    if os.environ.get("PYTEST_CURRENT_TEST") and not os.environ.get("KIPI_ALERT_CAPTURE"):
         return
     argv = _reporter_argv("--drain-page")
     if argv is None:
@@ -1021,7 +1222,10 @@ def main():
     text = find_final_assistant_text(transcript_path)
     request = find_final_user_text(transcript_path)
     # Gate only real drafts; a conversational reply to the founder is not voice-checked.
-    draft = extract_publishable(text)
+    # ASK-6173 step 4: the LINT reads only set-off drafts. The route-receipt decision below keeps the
+    # loose reading, so a routed turn whose draft is inline is still held (PR #724 review, major 2).
+    loose = extract_publishable(text)
+    draft = extract_lintable(text) if voice_scope_active() else loose
     if len(draft.encode("utf-8")) < MIN_TEXT_BYTES:
         # NOT a bare `finish_ok()`, and the difference is the founder's actual
         # workflow. He types "write me a post"; the assistant answers with the
@@ -1038,7 +1242,8 @@ def main():
         # gate's own feedback would otherwise complete with no receipt). See
         # `request_is_current` and `reply_carries_a_draft`. The framed-draft
         # path below keeps its check whatever triggered it, for the same reason.
-        if request_is_current(transcript_path) or reply_carries_a_draft(text):
+        if (request_is_current(transcript_path) or reply_carries_a_draft(text)
+                or len(loose.encode("utf-8")) >= MIN_TEXT_BYTES):
             try:
                 enforce_route_receipt(request, text)
             except RouteBoundaryError as exc:
@@ -1063,8 +1268,17 @@ def main():
             f"{exc}\n")
         sys.exit(2)
 
+    # WHY UNDER THE INSTANCE ROOT (ASK-4277): voice_suppressions.check() leaves a draft
+    # OUTSIDE the root on the old marker behaviour. A system-temp draft is outside it,
+    # so a chat draft carrying the in-file skip marker cleared this gate, which the
+    # rule says honors no marker. Inside the root the K7 switch applies to it.
+    tmp_dir = INSTANCE_ROOT / ".voice-stop-gate-tmp"
+    try:
+        tmp_dir.mkdir(exist_ok=True)
+    except OSError:
+        tmp_dir = None  # read-only tree: fall back to system temp, as before
     with tempfile.NamedTemporaryFile(
-        mode="w", suffix=".md", delete=False, encoding="utf-8"
+        mode="w", suffix=".md", delete=False, encoding="utf-8", dir=tmp_dir
     ) as tmp:
         tmp.write(draft)
         tmp_path = tmp.name

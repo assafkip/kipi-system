@@ -4,11 +4,27 @@ paths:
   - "CLAUDE.md"
   - ".claude/**/*"
   - "plugins/**/*"
-  - "q-system/**/*"
+  - "q-system/*.md"
+  - "q-system/.obsidian-starter/**"
+  - "q-system/.q-system/**"
+  - "q-system/canonical/**"
+  - "q-system/hooks/**"
+  - "q-system/lessons/**"
+  - "q-system/lib/**"
+  - "q-system/marketing/**"
+  - "q-system/memory/**"
+  - "q-system/methodology/**"
+  - "q-system/my-project/**"
+  - "q-system/research/**"
+  - "q-system/sources/**"
+  - "q-system/output/prd-*"
   - "kipi"
   - "*.sh"
   - "*.py"
 ---
+
+Rule-ID: RULE-2026-11-30-SCOPE-FOLDER
+Enforced by: q-system/.q-system/tests/test_rule_path_scope.py
 
 # Folder Structure (ENFORCED)
 

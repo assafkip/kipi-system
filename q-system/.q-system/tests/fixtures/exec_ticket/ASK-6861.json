@@ -1,0 +1,12 @@
+{
+  "identifier": "ASK-6861",
+  "title": "Ticket gate: refuse a new Linear ticket whose deliverable is a plan, and convert open plan-only tickets",
+  "description": "Founder, 2026-12-11 (RULE-2026-12-11-EXECTICKET): \"Ensure that none of the tickets are just a ticket of a plan. A ticket of a plan makes no sense. It needs to be a ticket for execution of the code.\"\n\n**Done means**\n\n* A PreToolUse hook on `mcp__linear__save_issue` (create only) refuses a ticket that names no code path it changes and no check that proves it done (a test, a script run, a parity row). It also refuses one whose only deliverable is a plan, draft, write-up, review or decision. The refusal prints what to add.\n* The same check runs inside every script that files tickets: `alert-to-linear.py`, `prd_runner.py spillover add`, and the linear-dor drafter.\n* A red/green test with real plan-only and real execution ticket texts from Linear as fixtures. The fixtures are captured from Linear, not typed by hand.\n* A sweep of open ASK tickets. Each plan-only ticket is rewritten as an execution ticket, or closed with the reason. The sweep prints the count before and after.\n* The ruling's `Enforced by:` points at the hook and its test.\n\n+++ Agent notes\n\n* The existing project gate at `~/.config/kipi/gate-locked/hooks/linear_gate.py` is root-owned and cannot be edited. Build a separate hook, wired in `~/.claude/settings.json` or in the consulting `.claude/settings.json` plus `settings-template.json`. Record which one and why.\n* Keep spillover defect tickets valid: they name the code and the fix.\n\n+++",
+  "updatedAt": "2026-12-11T17:03:05.677Z",
+  "url": "https://linear.app/ask-consulting/issue/ASK-6861/ticket-gate-refuse-a-new-linear-ticket-whose-deliverable-is-a-plan-and",
+  "state": {
+    "type": "backlog"
+  },
+  "captured_from": "linear-graphql",
+  "merged_pr_files": {}
+}

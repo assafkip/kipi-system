@@ -28,6 +28,12 @@
 # Isolation: everything runs in a mktemp dir; never touches the live
 # ~/.config/kipi/pr-reviews or the spillover ledger.
 set -uo pipefail
+# NOT A BILLING TEST (ASK-4311). This suite stubs `claude` on PATH and tests its
+# own subject, so its runs take the plan path: KIPI_FLEET_API_KEYS=0 makes the
+# worker, the reviewer and the dispatcher call `env -u ANTHROPIC_API_KEY claude`
+# exactly as before the fleet door. The door has its own suites
+# (test_fleet_api_credit.py, test-dispatch-api-key-gate.sh, test-worker-usage-brake.sh).
+export KIPI_FLEET_API_KEYS=0
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 LIB="$ROOT/q-system/.q-system/scripts/pr-verdict-lib.sh"
 . "$ROOT/q-system/.q-system/scripts/repo-slug-lib.sh"
@@ -44,6 +50,10 @@ ok()   { PASS=$((PASS + 1)); echo "  ok: $1"; }
 . "$LIB"
 
 WORK="$(mktemp -d)"
+# THE LANE RULE READS NOTHING LIVE HERE (ASK-4095): an empty ticket table and
+# lanes dir, so no run reaches Linear or the real ~/.config/kipi/lanes.
+printf '{}' > "$WORK/lane-tickets.json"; mkdir -p "$WORK/lanes"
+export KIPI_LANE_TICKETS="$WORK/lane-tickets.json" KIPI_LANES_DIR="$WORK/lanes"
 trap 'rm -rf "$WORK"' EXIT
 
 # --- fixture: VERBATIM slice, real PR #11 round-2 review (2026-07-26) --------
@@ -229,6 +239,78 @@ EOF
   || fail "labels carry a major; derivation must override the prose APPROVE"
 ok "derive overrides prose: 'APPROVE' + a major label -> REQUEST CHANGES"
 
+# --- a major the reviewer marks nonblocking does not wedge the PR (ASK-2422) ---
+# Scar: a report-only gate PR took 4 review rounds, and round 4's only major was
+# one the reviewer itself called "not a blocker". The ladder read `^major|` and
+# nothing else, so the reviewer had no way to say it in the block. The fourth
+# field is that way; only the exact token releases, and never a blocker.
+nb_block() { printf '## VERDICT: APPROVE WITH NITS\n\nFINDINGS:\n%s\nEND FINDINGS\n' "$1" > "$WORK/$2"; }
+nb_block "major|a torn line in report-only code refuses nothing yet|gate.py:357|nonblocking
+minor|a stale comment|gate.py:170" nb1.md
+[ "$(verdict_from_findings "$WORK/nb1.md")" = "APPROVE WITH NITS" ] \
+  || fail "a nonblocking major + a minor must derive APPROVE WITH NITS, got '$(verdict_from_findings "$WORK/nb1.md")'"
+ok "derive: a major marked nonblocking -> APPROVE WITH NITS"
+nb_block "major|a torn line refuses every job|gate.py:357|nonblocking
+major|a real wedge|gate.py:12" nb2.md
+[ "$(verdict_from_findings "$WORK/nb2.md")" = "REQUEST CHANGES" ] \
+  || fail "one unmarked major beside a nonblocking one must still derive REQUEST CHANGES"
+ok "derive: an unmarked major still blocks beside a nonblocking one"
+nb_block "blocker|publishes a credential|x.sh:1|nonblocking" nb3.md
+[ "$(verdict_from_findings "$WORK/nb3.md")" = "BLOCK" ] \
+  || fail "a blocker marked nonblocking must still derive BLOCK"
+ok "derive: a blocker ignores the nonblocking mark"
+nb_block "major|a guess at the mark|gate.py:9|maybe
+major|the mark in the wrong field|nonblocking.py:3" nb4.md
+[ "$(verdict_from_findings "$WORK/nb4.md")" = "REQUEST CHANGES" ] \
+  || fail "only the exact trailing token may release a major"
+ok "derive: a near-miss mark or the word in the location still blocks"
+# A LITERAL PIPE IN THE CLAIM (ASK-2422 round 2, claude review of PR #540 major 1).
+# The claim is the only free-text field, so it is the only one that can hold a `|`,
+# and when it does every positional field shifts right. Reading the mark off field 4
+# then found the LOCATION there, called the row blocking, and wedged a PR the
+# reviewer had explicitly released -- silently, since the row still looked fine.
+# The mark is read off the END of the row, which does not shift.
+nb_block "major|the fallback swallows rc=2 | rc=3 and reports green|a.sh:40|nonblocking" nb5.md
+[ "$(verdict_from_findings "$WORK/nb5.md")" = "APPROVE WITH NITS" ] \
+  || fail "a pipe inside the claim shifted the mark off the row, got '$(verdict_from_findings "$WORK/nb5.md")'"
+ok "derive: a literal pipe in the claim does not re-block a released major"
+[ "$(extract_followup_findings "$WORK/nb5.md" | grep -c .)" = "1" ] \
+  || fail "the released major with a piped claim is not listed as a follow-up"
+ok "follow-ups: a piped claim is still listed"
+nb_block "major|a | b wedges every job|a.sh:1" nb6.md
+[ "$(verdict_from_findings "$WORK/nb6.md")" = "REQUEST CHANGES" ] \
+  || fail "a pipe in the claim must not release an UNMARKED major"
+ok "derive: a piped claim with no mark still blocks"
+# findings_row_parts: the split every log line and capture call reads. A positional
+# `IFS='|' read -r sev claim loc` puts the claim's tail in loc, so the run log and
+# the spillover description name a location the reviewer never wrote.
+PARTS="$(findings_row_parts 'major|the fallback swallows rc=2 | rc=3 and reports green|a.sh:40|nonblocking')"
+[ "$(printf '%s' "$PARTS" | sed -n 1p)" = "major" ] \
+  || fail "findings_row_parts lost the severity: '$PARTS'"
+[ "$(printf '%s' "$PARTS" | sed -n 2p)" = "the fallback swallows rc=2 | rc=3 and reports green" ] \
+  || fail "findings_row_parts truncated the claim at the internal pipe: '$PARTS'"
+[ "$(printf '%s' "$PARTS" | sed -n 3p)" = "a.sh:40" ] \
+  || fail "findings_row_parts read the wrong location: '$PARTS'"
+[ "$(findings_row_parts 'minor|plain claim|b.yml:72' | sed -n 3p)" = "b.yml:72" ] \
+  || fail "findings_row_parts broke the ordinary unmarked row"
+[ "$(findings_row_parts 'major|loc is the word itself|nonblocking' | sed -n 3p)" = "nonblocking" ] \
+  || fail "a 3-field row whose location is the word must keep it as the location"
+ok "findings_row_parts: severity, claim-with-pipes, location, mark stripped"
+grep -q 'findings_row_parts' "$REVIEWER" \
+  || fail "the reviewer still splits findings rows positionally (no findings_row_parts)"
+ok "reviewer wiring: the follow-up log reads rows through findings_row_parts"
+FOLLOW="$(extract_followup_findings "$WORK/nb2.md")"
+case "$FOLLOW" in *"torn line refuses"*) ;; *) fail "the nonblocking major is not listed as a follow-up: '$FOLLOW'";; esac
+case "$FOLLOW" in *"real wedge"*) fail "a blocking major was listed as a follow-up";; esac
+[ "$(extract_followup_findings "$WORK/nb1.md" | grep -c .)" = "2" ] \
+  || fail "nonblocking major + minor must list 2 follow-ups"
+ok "follow-ups: minors and nonblocking majors listed, blocking majors not"
+grep -q 'extract_followup_findings' "$REVIEWER" \
+  || fail "the reviewer does not list follow-ups through extract_followup_findings"
+grep -q '|nonblocking' "$REVIEWER" && grep -qi 'report-only' "$REVIEWER" \
+  || fail "the reviewer prompt does not teach the nonblocking mark and the report-only case"
+ok "reviewer wiring: prompt teaches the mark, capture lists the follow-ups"
+
 grep -q 'verdict_from_findings' "$REVIEWER" \
   || fail "reviewer does not derive the verdict from findings (prompt-only enforcement)"
 grep -q '"derived"\|derived' "$REVIEWER" || fail "verdict record must keep the derived value"
@@ -252,18 +334,75 @@ touch "$RD/pr-9-20260726-120000.md"
 [ "$(review_round "$RD" 9)"  = "2" ] || fail "per-PR counting broken"
 ok "review_round: 0/1/3 priors -> rounds 1/2/4, and PRs do not cross-count"
 
+# --- review_round counts what the REVIEWER ACTUALLY WRITES (ASK-1957) ---------
+# THE DEFECT: ASK-738 re-keyed every review artifact by repo, so the writer emits
+# `<owner>_<repo>__pr-<N>-<stamp>.md` -- while this counter went on globbing the
+# legacy `pr-<N>-*.md`. A slug resolves for EVERY repo (slug_for_repo falls back
+# to the target's own origin url), so the glob matched nothing on every run,
+# review_round returned 1 forever, and ROUND_RULE -- gated on ROUND > 1 -- never
+# armed once. A PR could reach round 5 with the reviewer told each time that it
+# was round 1, which is exactly the re-litigation grind that rule exists to stop.
+#
+# THE FILENAME IS NEVER RETYPED HERE. Both sides go through the one convention in
+# repo-slug-lib.sh: review_md_path builds what the writer writes, review_md_glob
+# builds what the counter globs, and both derive from artifact_key. Restating the
+# shape in the test would create a second source of truth that agrees on the day
+# it is written and silently stops describing the system afterwards.
+SLUGRD="$WORK/rounds-slugged"; mkdir -p "$SLUGRD"
+SL="assafkip/some-client"
+[ "$(review_round "$SLUGRD" 42 "$SL")" = "1" ] \
+  || fail "no prior reviews must be round 1 for a slugged repo"
+touch "$(review_md_path "$SLUGRD" "$SL" 42 20260922-101500)"
+[ "$(review_round "$SLUGRD" 42 "$SL")" = "2" ] \
+  || fail "the second report for a slugged repo must be round 2 -- review_round is not counting the files the reviewer writes"
+touch "$(review_md_path "$SLUGRD" "$SL" 42 20260922-111500)"
+[ "$(review_round "$SLUGRD" 42 "$SL")" = "3" ] \
+  || fail "two priors for a slugged repo must be round 3"
+ok "review_round: a slugged repo's second report is round 2 (ROUND_RULE can arm)"
+
+# Cross-repo counting is the defect ASK-738 closed; keying the counter must not
+# reopen it. Two repos' PR #42 live in one directory and must not see each other.
+touch "$(review_md_path "$SLUGRD" "assafkip/other-client" 42 20260922-121500)"
+[ "$(review_round "$SLUGRD" 42 "$SL")" = "3" ] \
+  || fail "another REPO's review of the same PR number must not count toward this repo"
+[ "$(review_round "$SLUGRD" 42 "assafkip/other-client")" = "2" ] \
+  || fail "per-repo counting broken"
+# The 2-argument form is what the block above exercises and what every legacy
+# caller passes; an empty slug is the legacy `pr-<N>` shape by construction.
+[ "$(review_round "$RD" 11)" = "4" ] \
+  || fail "the 2-argument (no-slug) form must keep counting the legacy shape"
+ok "review_round: repos do not cross-count, and the no-slug form is unchanged"
+
+# THE DIVERGENCE TEST the DoR asks for: the counter's glob must match the path
+# the writer builds. If either function stops deriving from artifact_key, or the
+# `-<stamp>.md` suffix moves on one side only, this case stops matching and the
+# test goes red instead of the round counter silently returning 1 in production.
+case "$(review_md_path "$SLUGRD" "$SL" 42 20260922-101500)" in
+  $(review_md_glob "$SLUGRD" "$SL" 42)) : ;;
+  *) fail "review_md_glob does not match review_md_path: writer and counter have diverged" ;;
+esac
+ok "review_md_glob matches review_md_path (one filename convention, two readers)"
+
+grep -q 'review_md_path' "$REVIEWER" \
+  || fail "reviewer does not build its review path through the shared convention (writer and counter would drift again)"
+grep -q 'review_round .*REVIEW_SLUG\|review_round.*\$REVIEW_SLUG' "$REVIEWER" \
+  || fail "reviewer computes its round without passing the repo slug -- the counter would glob the legacy shape"
+ok "reviewer writes through review_md_path and counts with its own slug"
+
 # --- severity anchors + anti-re-litigation are IN the reviewer prompt ---------
 # Interpretive rules cannot be hook-enforced (the model decides how it grades),
 # so the deterministic slice is: the anchors are present, and the round rule is
 # conditional on round > 1. A prompt that silently loses them is the failure.
-for anchor in 'blocker' 'major' 'minor' 'nit' 'BLAST RADIUS and RECOVERABILITY'; do
-  grep -q -- "$anchor" "$REVIEWER" || fail "severity anchor '$anchor' missing from reviewer prompt"
+# Case-insensitive since the ASK-6627 rollout: the pass 3 prompt says the same anchors
+# in sentence case, because shouted words were the booster style it removed.
+for anchor in 'blocker' 'major' 'minor' 'nit' 'blast radius and recoverability'; do
+  grep -qi -- "$anchor" "$REVIEWER" || fail "severity anchor '$anchor' missing from reviewer prompt"
 done
 ok "severity anchors present (blast-radius definitions for all 4 levels)"
 
 grep -q 'ROUND_RULE' "$REVIEWER"      || fail "reviewer has no round-scoped rule block"
-grep -q 'still LIVE\|STILL LIVE' "$REVIEWER" || fail "re-raise rule (repro-or-drop on repeat findings) missing"
-grep -q 'Do not escalate severity across rounds' "$REVIEWER" \
+grep -qi 'still live' "$REVIEWER" || fail "re-raise rule (repro-or-drop on repeat findings) missing"
+grep -q 'Keep the severity an earlier round gave' "$REVIEWER" \
   || fail "severity-escalation guard missing: a minor could be re-filed as a major next round"
 ROUND_IF="$(grep -n 'if \[ "\$ROUND" -gt 1 \]' "$REVIEWER" | head -1)"
 [ -n "$ROUND_IF" ] || fail "round rule must be gated on ROUND > 1 (round 1 has nothing to re-litigate)"
@@ -343,7 +482,7 @@ trap 'rm -rf "$WORK" "$W2"' EXIT
 unset KIPI_LINEAR_CLAIMS KIPI_SESSION_ID CLAUDE_SESSION_ID 2>/dev/null || true
 G() { git -c user.email=t@t.t -c user.name=t "$@"; }
 
-git init -q --bare "$W2/origin"
+git init -q --bare "$W2/origin" && git -C "$W2/origin" symbolic-ref HEAD refs/heads/main
 git init -q "$W2/skel"
 G -C "$W2/skel" commit -q --allow-empty -m c1
 git -C "$W2/skel" branch -M main
@@ -427,6 +566,9 @@ case "\$*" in
   "pr list"*)                                  echo $1 ;;
   "pr view $1 --json mergeStateStatus"*)       echo $2 ;;
   "pr view $1 --json headRefOid"*)             echo ${3:-} ;;
+  # The reviewer refuses a 0-byte pr.diff on every route since ASK-6292, so the
+  # review these rows count must read a non-empty one.
+  "pr diff"*)                                  printf 'diff --git a/x b/x\n' ;;
 esac
 exit 0
 EOF
@@ -492,16 +634,19 @@ ok "at the cap the worker refuses to dispatch another rebase round"
 # worker declines, so on its own it cannot tell "the cap held" from "the fixture
 # was broken and it skipped as unreviewed" -- the exact vacuous-test defect the
 # round-3 review found in the prior art (finding 2).
-grep -q "conflict round(s) -- a human resolves this one" "$W2/cap1.out" \
+grep -q "conflict round(s) -- cap-ladder.py takes this cap" "$W2/cap1.out" \
   || fail "the cap run skipped for the WRONG REASON. It must stop at the conflict cap,
       not at gate 20 (unreviewed). The worker said: $(grep -i skip "$W2/cap1.out" | head -1)"
 ok "it stopped at the conflict cap, not as unreviewed"
 
-PAGES="$({ grep -c . "$W2/pages.txt" 2>/dev/null || echo 0; } | head -1)"
-[ "$PAGES" = "1" ] \
-  || fail "expected EXACTLY 1 page across 2 runs at the cap, got $PAGES: $(cat "$W2/pages.txt")"
-grep -q "needs a human" "$W2/pages.txt" || fail "the page does not say a human is needed"
-ok "exactly one page across two runs at the cap (no per-cycle noise)"
+# THE CAP HANDS OFF, IT DOES NOT PAGE (ASK-3824). conflict_paged is what
+# cap-ladder.py reads, so it must be set; the page it used to gate went into the
+# alert lane and asked a person to act, so there must be none.
+[ ! -s "$W2/pages.txt" ] \
+  || fail "the conflict cap still paged; cap-ladder.py owns it now: $(cat "$W2/pages.txt")"
+[ "$("$REAL_PY" -c "import json;print(json.load(open('$S_CAP/linear-worker-attempts.json'))['ASK-AAA'].get('conflict_paged',False))")" = "True" ] \
+  || fail "conflict_paged is not set, so cap-ladder.py cannot see this cap"
+ok "at the cap: no page across two runs, and conflict_paged is set for cap-ladder.py"
 
 # --- G. approved + CLEAN must still be left alone ----------------------------
 # The other half: this fix must not turn every approved PR into a rework loop.
@@ -535,7 +680,7 @@ ok "approved + CLEAN is left alone at gate 10, and pages nobody"
 make_repo() {
   local d="$1"
   mkdir -p "$d"
-  git init -q --bare "$d/origin"
+  git init -q --bare "$d/origin" && git -C "$d/origin" symbolic-ref HEAD refs/heads/main
   git init -q "$d/skel"
   G -C "$d/skel" commit -q --allow-empty -m "base commit"
   git -C "$d/skel" branch -M main
@@ -597,10 +742,14 @@ ok "the worktree stands on the PR's branch"
 # Finding 4: a rebased diff DOES get re-reviewed (the diff changed, so the old
 # APPROVE no longer describes it). Pinned so a later "save the review budget"
 # change cannot silently ship an unreviewed force-push.
-LH="$S_HEAD/linear-worker-attempts.json"
-[ "$("$REAL_PY" -c "import json;print(json.load(open('$LH'))['ASK-AAA'].get('rounds',0))")" = "1" ] \
+# Read from the worker's "review PR #N ... (round K)" line, not the ledger's
+# `rounds`: since ASK-5847 a round is recorded only when the reviewer wrote a
+# verdict, and this fixture's reviewer stub writes none.
+grep -q 'review PR #781 for ASK-AAA (round 1)' "$W2/head.out" \
   || fail "the rebased diff was not re-reviewed; a force-push nobody looked at ships under the OLD verdict"
-ok "a rebase round's resulting diff is re-reviewed (round recorded)"
+grep -q 'the reviewer wrote no verdict for PR #781 (rc=0); review round not counted' "$W2/head.out" \
+  || fail "a review that wrote no verdict was counted as a round (ASK-5847)"
+ok "a rebase round's resulting diff is re-reviewed, and a no-verdict review is not counted"
 
 # --- I. a skipped run must not spend the conflict budget ---------------------
 # PR #25 review, finding 2 (major). The bump used to run at the gate, before the
@@ -868,6 +1017,7 @@ cat > "$SW/gh" <<EOF
 #!/usr/bin/env bash
 case "\$*" in
   "pr view 901"*) printf '$SHA_A\tpin the sha the review actually read\n' ;;
+  "pr diff 901"*) printf 'diff --git a/x b/x\n' ;;   # the PR context fetch (2026-10-13)
   *) exit 1 ;;
 esac
 exit 0
@@ -962,6 +1112,7 @@ EOF
 printf '%s\n' "\$*" >> "$d/gh-calls.log"
 case "\$1 \$2" in
   "pr view")    printf '$oid\tstatus emission under test\n' ;;
+  "pr diff")    printf 'diff --git a/x b/x\n' ;;   # a 0-byte diff is refused since ASK-6292
   "pr comment") [ "$mode" = "fail-comment" ] && exit 1
                 printf '$COMMENT_URL_FIXTURE\n' ;;
   "api -X")     [ "$mode" = "fail-status" ] && exit 1
@@ -1185,7 +1336,7 @@ run_converge() { run_converge_at "$W2/skel" "$1" "$2" "${3:-1}"; }
 receipt_world() {
   local dir="$1" n="$2"
   mkdir -p "$dir"
-  git init -q --bare "$dir/origin"
+  git init -q --bare "$dir/origin" && git -C "$dir/origin" symbolic-ref HEAD refs/heads/main
   git init -q "$dir/skel"
   G -C "$dir/skel" commit -q --allow-empty -m c1
   git -C "$dir/skel" branch -M main
@@ -1594,7 +1745,7 @@ done
 $(sed 's/^/        /' "$W2/p3-1.out")"
 ok "gate 40 stops after its round budget (2), not once per scheduled run forever"
 
-grep -q "drift round(s) -- a human resolves this one" "$W2/p3-5.out" \
+grep -q "drift round(s) -- review-redrive.py re-offers it for review" "$W2/p3-5.out" \
   || fail "the capped run skipped for the WRONG REASON: it must stop at the DRIFT cap, not at
       gate 10 or gate 20. It said: $(grep -i skip "$W2/p3-5.out" | head -1)"
 ok "it stopped at the drift cap, not as approved or unreviewed"
@@ -1967,6 +2118,8 @@ EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$d/gh-calls.log"
 case "\$1 \$2" in
+  "pr diff")    [ "$mode" = "fail-diff" ] && exit 1
+                printf 'diff --git a/x b/x\n' ;;   # the PR context fetch (2026-10-13); 0 bytes is refused since ASK-6292
   "pr view")    printf '$oid\tsecond opinion under test\n' ;;
   "pr comment") printf '$COMMENT_URL_FIXTURE\n' ;;
 esac
@@ -2021,6 +2174,20 @@ printf '%s' "$CALL" | grep -qi 'degraded' \
 [ "$(pages_in "$Q1")" = "0" ] \
   || fail "a healthy codex review paged the founder: $(cat "$Q1/pages.txt")"
 ok "a healthy codex run runs no fallback, marks nothing degraded, pages nobody"
+
+# --- Q1b. GitHub unreachable at review start -> exit 9, nothing posted -------
+# (2026-10-13) The script fetches the PR for the reviewer. A failed fetch is the
+# machine's failure, not a review: no model runs, no status, no context left.
+Q1B="$W2/eng-fetch-fails"
+mk_engine_stubs "$Q1B" "$SHA_A" fail-diff "$CODEX_NOISY_APPROVE"
+run_engine_reviewer "$Q1B" --post --engine codex
+[ "$RC" = "9" ] || fail "a failed PR fetch exited $RC, want 9 (the machine's code). err: $(cat "$Q1B/err.txt")"
+[ -z "$(status_call "$Q1B")" ] || fail "a failed PR fetch still posted a status: $(status_call "$Q1B")"
+[ ! -s "$Q1B/codex-calls.log" ] && [ ! -s "$Q1B/claude-calls.log" ] \
+  || fail "a failed PR fetch still ran a model reviewer"
+ls "$Q1B/home/.config/kipi/review-scratch"/ctx.* >/dev/null 2>&1 \
+  && fail "a failed PR fetch left its context dir behind: $(ls -d "$Q1B/home/.config/kipi/review-scratch"/ctx.*)"
+ok "GitHub unreachable at review start: exit 9, no model, no status, no context dir left"
 
 # --- Q2. a reviewer that can only approve is not a gate ----------------------
 Q2="$W2/eng-block"
@@ -2161,6 +2328,12 @@ cat "$Q3/codex-body.txt"
 EOF
 printf '%s' "$CODEX_NOISY_APPROVE" > "$Q3/codex-body.txt"
 chmod +x "$Q3/bin/codex"
+# THE ROUND CAP IS LIFTED FOR THE RECOVERY RUNS (ASK-3824). Q3 already holds 3
+# usable rounds, so with the default cap of 3 this 4th call refused at the cap
+# BEFORE codex was asked, and the cap's own ticket was the "second page" this
+# case counted. It passed without ever reaching the recovery path. The cap no
+# longer pages (cap-ladder.py reads its marker), which is what exposed it.
+export KIPI_REVIEW_MAX_ROUNDS=99
 run_engine_reviewer "$Q3" --post --engine codex
 [ "$(pages_in "$Q3")" = "2" ] \
   || fail "codex recovered and the founder was never told independence was restored (pages:
@@ -2171,6 +2344,10 @@ run_engine_reviewer "$Q3" --post --engine codex
 [ "$(pages_in "$Q3")" = "2" ] \
   || fail "a healthy run re-paged recovery: $(cat "$Q3/pages.txt")"
 ok "recovery pages once on the way out of degraded mode, then goes quiet"
+grep -q "independent" "$Q3/pages.txt" && ! grep -q "round cap" "$Q3/pages.txt" \
+  || fail "the second page is not the recovery page: $(cat "$Q3/pages.txt")"
+ok "the second page is the recovery page itself, not a cap ticket"
+unset KIPI_REVIEW_MAX_ROUNDS
 
 # --- Q7. the ADVISORY engine cannot answer for the gate -----------------------
 # The INVARIANT is direction-free and is the reason this case exists: whichever
@@ -2604,7 +2781,7 @@ ok "the closing line on an armed PR says GitHub merges it, not a human"
 # the arm has to fire on THAT number.
 R_ARM2="$W2/repo-arm2"
 mkdir -p "$R_ARM2"
-git init -q --bare "$R_ARM2/origin"
+git init -q --bare "$R_ARM2/origin" && git -C "$R_ARM2/origin" symbolic-ref HEAD refs/heads/main
 git init -q "$R_ARM2/skel"
 G -C "$R_ARM2/skel" commit -q --allow-empty -m "base commit"
 git -C "$R_ARM2/skel" branch -M main
@@ -2712,7 +2889,7 @@ ok "a re-run on an already-armed PR: no call, no warning, no error"
 # whatever branch the cwd happens to be on.
 R_ARM5="$W2/repo-arm5"
 mkdir -p "$R_ARM5"
-git init -q --bare "$R_ARM5/origin"
+git init -q --bare "$R_ARM5/origin" && git -C "$R_ARM5/origin" symbolic-ref HEAD refs/heads/main
 git init -q "$R_ARM5/skel"
 G -C "$R_ARM5/skel" commit -q --allow-empty -m "base commit"
 git -C "$R_ARM5/skel" branch -M main
@@ -2945,34 +3122,43 @@ ok "an armed PR whose receipt landed pages exactly what it did before"
 S_CV_UN="$W2/state-conv-unarmed"; mkdir -p "$S_CV_UN/pr-reviews"
 seed_record "$S_CV_UN" 903 "APPROVE" "$SHA_A"
 printf 'unarmed\n' > "$S_CV_UN/pr-reviews/pr-903.automerge"
-gh_says 903 CLEAN "$SHA_A"
-: > "$W2/converge-dispatch.txt"; : > "$W2/pages.txt"
+gh_arm 903 CLEAN "$SHA_A" 0 false
+: > "$ARMLOG"; : > "$W2/converge-dispatch.txt"; : > "$W2/pages.txt"
 run_converge "$S_CV_UN" "$W2/conv-unarmed.out" 1
 grep -qi "no human merge needed" "$W2/pages.txt" \
   && fail "THE DEFECT ON THE PHONE: the worker recorded PR #903 as NOT armed and converge Slacked
       that no human merge is needed. Nobody acts, the PR sits green, and the page said it was
       fine -- the silent stall relocated into the alert channel. It said:
 $(cat "$W2/pages.txt")"
+# ASK-310 INVERTED THIS. It used to assert the page CARRIED "gh pr merge --auto
+# --squash 903": the suite pinned the defect, a loop that knows the fix and hands
+# a human the command. converge now runs that command itself, through the same
+# automerge_arm the worker uses, and the page carries no merge command.
+[ "$(grep -c '^pr merge --auto --squash 903$' "$ARMLOG" 2>/dev/null || true)" = "1" ] \
+  || fail "converge knows PR #903 is approved and recorded unarmed, and did not arm it exactly once.
+      gh calls: $(cat "$ARMLOG")"
 grep -qi "gh pr merge --auto --squash 903" "$W2/pages.txt" \
-  || fail "converge knows PR #903 is unarmed and its page does not carry the command that fixes
-      it, so the operator is told there is a problem and not what to do: $(cat "$W2/pages.txt")"
-ok "converge does not claim auto-merge on a PR the worker recorded as unarmed"
+  && fail "converge armed PR #903 and still paged a human the merge command: $(cat "$W2/pages.txt")"
+ok "converge ARMS a PR the worker recorded as unarmed, and pages no merge command (ASK-310)"
 
 S_CV_NONE="$W2/state-conv-none"; mkdir -p "$S_CV_NONE/pr-reviews"
 seed_record "$S_CV_NONE" 904 "APPROVE" "$SHA_A"
-gh_says 904 CLEAN "$SHA_A"
-: > "$W2/converge-dispatch.txt"; : > "$W2/pages.txt"
+gh_arm 904 CLEAN "$SHA_A" 0 false
+: > "$ARMLOG"; : > "$W2/converge-dispatch.txt"; : > "$W2/pages.txt"
 run_converge "$S_CV_NONE" "$W2/conv-none.out" 1
 grep -qi "no human merge needed" "$W2/pages.txt" \
   && fail "NOTHING RECORDED THE ARM and converge asserted it anyway. This is the reviewer's own
       repro: the worker never reached the arm this round, so the claim is backed by a comment
       rather than by a read. It said:
 $(cat "$W2/pages.txt")"
-grep -qi "gh pr merge --auto --squash 904" "$W2/conv-none.out" \
-  || fail "converge could not read the arm state and did not leave the operator the fallback
-      command. It said:
+# ASK-310: the fallback command is RUN, not handed over. automerge_arm asks the
+# PR its state first, so this is a read, not an assertion.
+[ "$(grep -c '^pr merge --auto --squash 904$' "$ARMLOG" 2>/dev/null || true)" = "1" ] \
+  || fail "nothing recorded PR #904's arm state and converge did not arm it exactly once.
+      gh calls: $(cat "$ARMLOG")
+      It said:
 $(sed 's/^/        /' "$W2/conv-none.out")"
-ok "converge claims nothing about a PR whose arm state nobody recorded"
+ok "converge arms a PR whose arm state nobody recorded instead of handing over the command (ASK-310)"
 
 # --- R5. an unarmed PR pages ONCE, and the flag CLEARS -----------------------
 # PR #33 round 3, finding 3 (minor). The comment justified per-run paging as "the
@@ -3679,8 +3865,10 @@ $(cat "$W2/pages.txt")"
 grep -qi "receipt" "$W2/pages.txt" \
   || fail "the page does not name the receipt at all, so the operator is woken by a PR that
       silently never merges: $(cat "$W2/pages.txt")"
-grep -qi "needs a human" "$W2/pages.txt" \
-  || fail "the page reports the receipt miss without saying anyone has to act on it:
+# ASK-4012: the page names WHAT acts on it, never "needs a human" (founder, 2026-11-08,
+# "There is no someone"). Its alert ticket goes to linear-alert-triage.py.
+grep -q "linear-alert-triage.py" "$W2/pages.txt" \
+  || fail "the page reports the receipt miss without naming what acts on it:
 $(cat "$W2/pages.txt")"
 grep -q "sana/ask-905" "$W2/pages.txt" \
   || fail "the page names no branch, so the operator cannot act on it without reading the log --
@@ -3984,8 +4172,8 @@ grep -qi "head_sha" "$W2/pages.txt" \
   || fail "the page reports a receipt miss without naming WHY, so it reads identically to a
       broken worktree or a refused commit -- and the fix for those does not fix this one.
       The operator needs a re-review, not a git command: $(cat "$W2/pages.txt")"
-grep -qi "needs a human" "$W2/pages.txt" \
-  || fail "the page names the unpinned record without saying anyone has to act on it:
+grep -q "linear-alert-triage.py" "$W2/pages.txt" \
+  || fail "the page names the unpinned record without naming what acts on it:
 $(cat "$W2/pages.txt")"
 grep -qi "now carries it" "$W2/conv-nopin.out" \
   && fail "no receipt for ASK-920 was written and the log claims origin now carries one:

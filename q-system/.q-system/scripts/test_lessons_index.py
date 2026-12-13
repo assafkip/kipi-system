@@ -79,6 +79,11 @@ def test_payload_stays_under_the_measured_ceiling():
     ceiling is 20,000 chars, roughly double, which is about 300 lessons at the
     current 2.61 writes/day -- somewhere over a year of headroom.
 
+    That estimate was wrong by 3x: the corpus reached 402 lessons and 26,950
+    chars by 2026-12-05, and the red sat unowned for 6 days (ASK-6878). The
+    ceiling is now 40,000 chars (~600 lessons); the reasoning and the measured
+    numbers sit next to PAYLOAD_CEILING_CHARS in lessons-index.py.
+
     WHEN THIS GOES RED, DO NOT RAISE IT REFLEXIVELY. Red means the SessionStart
     cost has doubled and someone has to decide whether every title still earns its
     place. That decision is the whole point; a cap made it silently and badly.

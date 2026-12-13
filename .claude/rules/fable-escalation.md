@@ -10,6 +10,9 @@ paths:
 
 # Fable Escalation: when Opus is stuck, a different model triages (ASK-311)
 
+Rule-ID: RULE-2026-11-30-FABLEMODEL
+Enforced by: q-system/.q-system/tests/test_fable_escalation.py
+
 PATHS-SCOPED ON PURPOSE. Tier A needs no prompt budget at all: the PreToolUse
 hook `token-guard.py` staples the triage to its own refusal, so that half of
 the mechanism runs as a script whether or
@@ -21,7 +24,7 @@ pre-commit ratchet), and a rule that does not have to be always-on must not be.
 Opus keeps the work. Fable is the triage lens, in a fresh session, and it never
 implements. The executable is
 `q-system/.q-system/scripts/fable-escalate.py` — the only caller of
-`claude -p --model claude-fable-5` in this fleet and the only writer of the
+`claude -p --model claude-fable-5-2` in this fleet and the only writer of the
 escalation ledger. Its paired test is
 `q-system/.q-system/tests/test_fable_escalation.py` (19 cases, 7/7 mutants
 killed).
@@ -40,6 +43,9 @@ new gate: one call site tag, one subprocess, one test file.
 
 ## Tier A — automatic (no action required from you)
 
+Rule-ID: RULE-2026-11-25-TIERA
+Enforced by: q-system/.q-system/scripts/test_enforcement_claim_lint.py
+
 `token-guard.py` requests the triage on three stuck refusals. The refusal goes
 out immediately and unchanged, carrying a one-line note that a triage was
 requested; the answer arrives on a LATER tool call as a `FABLE TRIAGE` section
@@ -50,7 +56,7 @@ comes first). No action required from you either way.
 events in both `.claude/settings.json` and `settings-template.json`. Measured
 live 2026-08-03: a hook that overruns its configured timeout is killed and its
 exit 2 is **discarded**, so the tool call it meant to refuse simply proceeds
-(0s hook exits 2 -> blocked; 8s hook exits 2 -> ran). Waiting on a model inside
+(0s hook exits 2 -> blocked; 8s hook exits 2 -> ran; kind: observation). Waiting on a model inside
 the hook would therefore not delay the refusal, it would spend it. Hence the
 detached spawn: the block can never be traded for the triage.
 

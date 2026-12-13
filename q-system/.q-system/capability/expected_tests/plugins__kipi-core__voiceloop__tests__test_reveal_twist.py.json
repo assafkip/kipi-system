@@ -1,0 +1,4 @@
+{
+ "path": "plugins/kipi-core/voiceloop/tests/test_reveal_twist.py",
+ "runner": "pytest"
+}

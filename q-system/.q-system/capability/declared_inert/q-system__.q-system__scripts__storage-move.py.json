@@ -1,0 +1,5 @@
+{
+ "path": "q-system/.q-system/scripts/storage-move.py",
+ "reason": "On-demand founder tool (ASK-6171): archive approved cases to a second volume and Drive, then a founder-run removal. No scheduled caller by design. The scheduled half, worktree sweep by finished work, is ASK-6174, which the fleet worker picks from the owner:sana backlog",
+ "spillover_id": "sp-3a61f341"
+}

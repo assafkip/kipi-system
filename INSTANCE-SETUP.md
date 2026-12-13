@@ -86,6 +86,12 @@ git init
 
 # 3. Add kipi-system as a subtree
 git subtree add --prefix=q-system https://github.com/assafkip/kipi-system.git main --squash
+#    Running a fork? The three scripts that fetch or push the skeleton remote
+#    (kipi-update.sh, kipi-push-upstream.sh, q-system/hooks/auto-update.sh) read
+#    KIPI_SKELETON_REMOTE first, so export it once in your shell and no local patch is
+#    needed:  export KIPI_SKELETON_REMOTE=https://github.com/<you>/kipi-system.git
+#    (kipi-new-instance.sh and kipi-migrate.py seed from your local checkout, not a remote,
+#    so they need no override.)
 
 # 4. Create your CLAUDE.md (see template below)
 
@@ -137,7 +143,11 @@ Available plugins:
 
 Research mode (`/research <topic>`) is included in kipi-core. No extra install needed.
 
-The "Entrepreneur OS" output style is set by default in `settings-template.json` and enforces voice rules on all responses.
+The "AUDHD" output style is set by default in `settings-template.json` (`"outputStyle": "AUDHD"`).
+
+### Voice Stop gate scope (opt-in)
+
+By default the voice Stop gate lints a whole reply that has publish framing. An instance with an exit gate behind it (a voice check at the send) can narrow that to set-off drafts only, so replies to the founder are not held. Opt in with `q-system/.q-system/data/voice-scope-lint.json` containing `{"narrow": true}`. Any other content, or no file, keeps the default. `data/` is instance-owned, so the skeleton sync leaves it alone. The skeleton never ships this file (`test_voice_scope_skeleton.py::test_the_skeleton_itself_ships_no_opt_in_file`).
 
 ---
 

@@ -19,6 +19,12 @@ cp "$ROOT/kipi-update-deletion-guard.py" "$SK/kipi-update-deletion-guard.py"
 mkdir -p "$SK/q-system/.q-system/scripts" "$SK/q-system/.q-system/state"
 cp "$ROOT/q-system/.q-system/scripts/propagation-leak-gate.py" \
    "$SK/q-system/.q-system/scripts/propagation-leak-gate.py"
+# The updater is fail-closed on the replica-divergence gate too, exactly as
+# it is on the leak gate above: a skeleton without it aborts before any sync.
+# It DISARMS on this population (no instance here carries a replicated
+# plugins/ path) and says so, so provisioning it changes nothing asserted here.
+cp "$ROOT/q-system/.q-system/scripts/fleet-replica-divergence.py" \
+   "$SK/q-system/.q-system/scripts/fleet-replica-divergence.py"
 cp "$ROOT/q-system/.q-system/scripts/containment-targets.py" \
    "$SK/q-system/.q-system/scripts/containment-targets.py"
 cp "$ROOT/validate-separation.py" "$SK/validate-separation.py"
@@ -82,6 +88,12 @@ cp "$ROOT/kipi-update-deletion-guard.py" "$SK3/kipi-update-deletion-guard.py"
 mkdir -p "$SK3/q-system/.q-system/scripts" "$SK3/q-system/.q-system/state"
 cp "$ROOT/q-system/.q-system/scripts/propagation-leak-gate.py" \
    "$SK3/q-system/.q-system/scripts/propagation-leak-gate.py"
+# The updater is fail-closed on the replica-divergence gate too, exactly as
+# it is on the leak gate above: a skeleton without it aborts before any sync.
+# It DISARMS on this population (no instance here carries a replicated
+# plugins/ path) and says so, so provisioning it changes nothing asserted here.
+cp "$ROOT/q-system/.q-system/scripts/fleet-replica-divergence.py" \
+   "$SK3/q-system/.q-system/scripts/fleet-replica-divergence.py"
 cp "$ROOT/q-system/.q-system/scripts/containment-targets.py" \
    "$SK3/q-system/.q-system/scripts/containment-targets.py"
 cp "$ROOT/validate-separation.py" "$SK3/validate-separation.py"
@@ -120,6 +132,12 @@ cp "$ROOT/kipi-update-deletion-guard.py" "$SK4/kipi-update-deletion-guard.py"
 mkdir -p "$SK4/q-system/.q-system/scripts" "$SK4/q-system/.q-system/state"
 cp "$ROOT/q-system/.q-system/scripts/propagation-leak-gate.py" \
    "$SK4/q-system/.q-system/scripts/propagation-leak-gate.py"
+# The updater is fail-closed on the replica-divergence gate too, exactly as
+# it is on the leak gate above: a skeleton without it aborts before any sync.
+# It DISARMS on this population (no instance here carries a replicated
+# plugins/ path) and says so, so provisioning it changes nothing asserted here.
+cp "$ROOT/q-system/.q-system/scripts/fleet-replica-divergence.py" \
+   "$SK4/q-system/.q-system/scripts/fleet-replica-divergence.py"
 cp "$ROOT/q-system/.q-system/scripts/containment-targets.py" \
    "$SK4/q-system/.q-system/scripts/containment-targets.py"
 cp "$ROOT/validate-separation.py" "$SK4/validate-separation.py"
@@ -158,6 +176,12 @@ cp "$ROOT/kipi-update-preserve-scan.py" "$SK5/kipi-update-preserve-scan.py"
 cp "$ROOT/kipi-update-deletion-guard.py" "$SK5/kipi-update-deletion-guard.py"
 cp "$ROOT/q-system/.q-system/scripts/propagation-leak-gate.py" \
    "$SK5/q-system/.q-system/scripts/propagation-leak-gate.py"
+# The updater is fail-closed on the replica-divergence gate too, exactly as
+# it is on the leak gate above: a skeleton without it aborts before any sync.
+# It DISARMS on this population (no instance here carries a replicated
+# plugins/ path) and says so, so provisioning it changes nothing asserted here.
+cp "$ROOT/q-system/.q-system/scripts/fleet-replica-divergence.py" \
+   "$SK5/q-system/.q-system/scripts/fleet-replica-divergence.py"
 cp "$ROOT/q-system/.q-system/scripts/containment-targets.py" \
    "$SK5/q-system/.q-system/scripts/containment-targets.py"
 cp "$ROOT/validate-separation.py" "$SK5/validate-separation.py"
@@ -208,6 +232,12 @@ cp "$ROOT/kipi-update-preserve-scan.py" "$SK6/kipi-update-preserve-scan.py"
 cp "$ROOT/kipi-update-deletion-guard.py" "$SK6/kipi-update-deletion-guard.py"
 cp "$ROOT/q-system/.q-system/scripts/propagation-leak-gate.py" \
    "$SK6/q-system/.q-system/scripts/propagation-leak-gate.py"
+# The updater is fail-closed on the replica-divergence gate too, exactly as
+# it is on the leak gate above: a skeleton without it aborts before any sync.
+# It DISARMS on this population (no instance here carries a replicated
+# plugins/ path) and says so, so provisioning it changes nothing asserted here.
+cp "$ROOT/q-system/.q-system/scripts/fleet-replica-divergence.py" \
+   "$SK6/q-system/.q-system/scripts/fleet-replica-divergence.py"
 cp "$ROOT/q-system/.q-system/scripts/containment-targets.py" \
    "$SK6/q-system/.q-system/scripts/containment-targets.py"
 cp "$ROOT/validate-separation.py" "$SK6/validate-separation.py"
@@ -251,6 +281,99 @@ echo "$OUT6C" | grep -q "unsafe directory symlink" || \
   fail "an escaping DIRECTORY symlink was modeled instead of refused: $OUT6C"
 echo "PASS: a venv's file symlinks model fine; escaping dangling and directory symlinks refuse"
 
+# case D (ASK-3887): a GITIGNORED escaping directory symlink is left out of the
+# model instead of refusing the whole instance. Measured 2026-11-06 with --dry:
+# a client instance carries a link from one of its folders to another repo, a deliberate,
+# gitignored symlink (founder, 2026-11-03), and every skeleton sync preview of
+# that instance stopped on it. Leaving it out of the model is the safe answer: a
+# path the model does not contain cannot be written through. The target must be
+# byte-identical afterwards. An ignored link that is TRACKED anyway is part of
+# the repo and still refuses (case D2).
+rm "$I6/q-system/escapedir"
+mkdir -p "$OUT6DIR/clientrepo" "$I6/vendor"
+printf 'CLIENT FILE\n' > "$OUT6DIR/clientrepo/keep.md"
+printf 'vendor/original\nforced-link\n' > "$I6/.gitignore"
+( cd "$I6" && G add .gitignore && G commit -qm ignore )
+ln -s "$OUT6DIR/clientrepo" "$I6/vendor/original"
+snapshot_out6() {  # every directory and file under the outside targets, with file hashes
+  python3 - "$OUT6DIR" <<'PY'
+import hashlib, os, sys
+for d, ds, fs in sorted(os.walk(sys.argv[1])):
+    print("dir", os.path.relpath(d, sys.argv[1]))
+    for f in sorted(fs):
+        p = os.path.join(d, f)
+        print(os.path.relpath(p, sys.argv[1]), hashlib.sha256(open(p, "rb").read()).hexdigest())
+PY
+}
+BEFORE6D="$(snapshot_out6)"
+OUT6D="$(bash "$SK6/kipi-update.sh" --dry-run --only venvinst 2>&1 || true)"
+echo "$OUT6D" | grep -q "unsafe" && \
+  fail "a gitignored escaping directory symlink blocked dry-run modeling: $OUT6D"
+echo "$OUT6D" | grep -qE "Changes vs skeleton|Up to date|final state" || \
+  fail "--dry-run produced no model for an instance with a gitignored escaping symlink: $OUT6D"
+echo "$OUT6D" | grep -q "left out 1 gitignored symlink" || \
+  fail "the dry run did not say it left the ignored symlink out of the model: $OUT6D"
+[ "$BEFORE6D" = "$(snapshot_out6)" ] || \
+  fail "the dry run wrote into the target of a gitignored escaping symlink"
+[ -L "$I6/vendor/original" ] || fail "the dry run removed the instance's ignored symlink"
+
+# case D2 (ASK-4969): a TRACKED escaping directory symlink is repo content, so the
+# model cannot leave it out, and refusing it made the instance unmodelable for good.
+# Measured 2026-11-25: a client instance tracks a case folder's link into a cloud
+# drive, and every kipi update --dry stopped on it. The model now holds a stand-in:
+# the same path, pointing at an empty directory inside the disposable model, so a
+# write through it lands in the model. The outside target must stay byte-identical
+# and the production link must stay as it was.
+ln -s "$OUT6DIR/clientrepo" "$I6/forced-link"
+( cd "$I6" && G add -f forced-link && G commit -qm forced )
+OUT6D2="$(bash "$SK6/kipi-update.sh" --dry-run --only venvinst 2>&1 || true)"
+echo "$OUT6D2" | grep -q "unsafe" && \
+  fail "a TRACKED escaping directory symlink still blocked dry-run modeling: $OUT6D2"
+echo "$OUT6D2" | grep -q "stood in for 1 tracked symlink" || \
+  fail "the dry run did not say it modeled the tracked symlink with a stand-in: $OUT6D2"
+echo "$OUT6D2" | grep -qE "Changes vs skeleton|Up to date|final state" || \
+  fail "--dry-run produced no model for an instance with a tracked escaping symlink: $OUT6D2"
+[ "$BEFORE6D" = "$(snapshot_out6)" ] || fail "the dry run wrote into the tracked symlink's target"
+[ "$(readlink "$I6/forced-link")" = "$OUT6DIR/clientrepo" ] || \
+  fail "the dry run changed the production tracked symlink"
+
+# case D2b: the stand-in is what keeps the target safe, so prove it on a path the
+# model's sync DOES write. A TRACKED .claude -> outside directory: the config sync
+# mkdirs agents/, rules/ and output-styles/ under .claude. Through the real link
+# that is the outside directory; through the stand-in it is the model.
+( cd "$I6" && G rm -q --cached forced-link && G commit -qm unforce )
+rm "$I6/forced-link"
+mkdir -p "$OUT6DIR/trackedclaude"
+printf '{}\n' > "$OUT6DIR/trackedclaude/settings.json"
+ln -s "$OUT6DIR/trackedclaude" "$I6/.claude"
+( cd "$I6" && G add -f .claude && G commit -qm tracked-claude )
+BEFORE6D2B="$(snapshot_out6)"
+OUT6D2B="$(bash "$SK6/kipi-update.sh" --dry-run --only venvinst 2>&1 || true)"
+echo "$OUT6D2B" | grep -q "stood in for 1 tracked symlink" || \
+  fail "the dry run did not stand in for a tracked .claude symlink: $OUT6D2B"
+[ "$BEFORE6D2B" = "$(snapshot_out6)" ] || \
+  fail "the dry run wrote through a tracked .claude symlink into the directory outside the instance"
+( cd "$I6" && G rm -q --cached .claude && G commit -qm untrack-claude )
+rm "$I6/.claude"
+
+# case D3: the exclude is what keeps the target safe, so prove it on a path the
+# model's sync DOES write. An ignored .claude -> outside directory: copied into
+# the model, the config sync would mkdir agents/, rules/ and output-styles/
+# through it, into the outside directory. Left out, the model has no .claude.
+mkdir -p "$OUT6DIR/claudedir"
+printf '{}\n' > "$OUT6DIR/claudedir/settings.json"
+printf 'vendor/original\n.claude\n' > "$I6/.gitignore"
+( cd "$I6" && G add .gitignore && G commit -qm ignore-claude )
+ln -s "$OUT6DIR/claudedir" "$I6/.claude"
+BEFORE6D3="$(snapshot_out6)"
+OUT6D3="$(bash "$SK6/kipi-update.sh" --dry-run --only venvinst 2>&1 || true)"
+echo "$OUT6D3" | grep -q "left out 2 gitignored symlink" || \
+  fail "the dry run did not leave both ignored symlinks out of the model: $OUT6D3"
+[ "$BEFORE6D3" = "$(snapshot_out6)" ] || \
+  fail "the dry run wrote through an ignored .claude symlink into the directory outside the instance"
+rm "$I6/.claude"
+echo "PASS: a gitignored escaping symlink is left out of the model, a tracked one is modeled by a stand-in, and neither directory target is written (ASK-3887, ASK-4969)"
+
 # --- the dry-run model must not copy nested repositories --------------------
 # The model is built with `rsync -a --delete --exclude=.git` of the WHOLE
 # instance tree. Measured 2026-07-25: one registered instance's path is the
@@ -271,6 +394,12 @@ cp "$ROOT/kipi-update-preserve-scan.py" "$SK7/kipi-update-preserve-scan.py"
 cp "$ROOT/kipi-update-deletion-guard.py" "$SK7/kipi-update-deletion-guard.py"
 cp "$ROOT/q-system/.q-system/scripts/propagation-leak-gate.py" \
    "$SK7/q-system/.q-system/scripts/propagation-leak-gate.py"
+# The updater is fail-closed on the replica-divergence gate too, exactly as
+# it is on the leak gate above: a skeleton without it aborts before any sync.
+# It DISARMS on this population (no instance here carries a replicated
+# plugins/ path) and says so, so provisioning it changes nothing asserted here.
+cp "$ROOT/q-system/.q-system/scripts/fleet-replica-divergence.py" \
+   "$SK7/q-system/.q-system/scripts/fleet-replica-divergence.py"
 cp "$ROOT/q-system/.q-system/scripts/containment-targets.py" \
    "$SK7/q-system/.q-system/scripts/containment-targets.py"
 cp "$ROOT/validate-separation.py" "$SK7/validate-separation.py"
@@ -326,6 +455,12 @@ cp "$ROOT/kipi-update-preserve-scan.py" "$SK8/kipi-update-preserve-scan.py"
 cp "$ROOT/kipi-update-deletion-guard.py" "$SK8/kipi-update-deletion-guard.py"
 cp "$ROOT/q-system/.q-system/scripts/propagation-leak-gate.py" \
    "$SK8/q-system/.q-system/scripts/propagation-leak-gate.py"
+# The updater is fail-closed on the replica-divergence gate too, exactly as
+# it is on the leak gate above: a skeleton without it aborts before any sync.
+# It DISARMS on this population (no instance here carries a replicated
+# plugins/ path) and says so, so provisioning it changes nothing asserted here.
+cp "$ROOT/q-system/.q-system/scripts/fleet-replica-divergence.py" \
+   "$SK8/q-system/.q-system/scripts/fleet-replica-divergence.py"
 cp "$ROOT/q-system/.q-system/scripts/containment-targets.py" \
    "$SK8/q-system/.q-system/scripts/containment-targets.py"
 cp "$ROOT/validate-separation.py" "$SK8/validate-separation.py"
@@ -382,6 +517,12 @@ cp "$ROOT/kipi-update-preserve-scan.py" "$SK9/kipi-update-preserve-scan.py"
 cp "$ROOT/kipi-update-deletion-guard.py" "$SK9/kipi-update-deletion-guard.py"
 cp "$ROOT/q-system/.q-system/scripts/propagation-leak-gate.py" \
    "$SK9/q-system/.q-system/scripts/propagation-leak-gate.py"
+# The updater is fail-closed on the replica-divergence gate too, exactly as
+# it is on the leak gate above: a skeleton without it aborts before any sync.
+# It DISARMS on this population (no instance here carries a replicated
+# plugins/ path) and says so, so provisioning it changes nothing asserted here.
+cp "$ROOT/q-system/.q-system/scripts/fleet-replica-divergence.py" \
+   "$SK9/q-system/.q-system/scripts/fleet-replica-divergence.py"
 cp "$ROOT/q-system/.q-system/scripts/containment-targets.py" \
    "$SK9/q-system/.q-system/scripts/containment-targets.py"
 cp "$ROOT/validate-separation.py" "$SK9/validate-separation.py"
@@ -424,7 +565,7 @@ echo "PASS: an instance-ignored skeleton file is skipped, not fatal, and leaves 
 # it DELETED, the dirty-tree guard refuses, and the instance never updates.
 #
 # Scar 2026-07-25: introduced by the exclusion in commit cbd405a and caught on
-# Alice, which carries three submodules under q-investigate/tools/. cole-gtm's
+# client-d, which carries three submodules under q-investigate/tools/. cole-gtm's
 # nested instances are UNTRACKED, which is why the same exclusion is correct
 # there. Tracked-ness is the line, not nested-ness.
 WORK10="$(mktemp -d)"; SK10="$WORK10/skel"; I10="$WORK10/inst"
@@ -435,6 +576,12 @@ cp "$ROOT/kipi-update-preserve-scan.py" "$SK10/kipi-update-preserve-scan.py"
 cp "$ROOT/kipi-update-deletion-guard.py" "$SK10/kipi-update-deletion-guard.py"
 cp "$ROOT/q-system/.q-system/scripts/propagation-leak-gate.py" \
    "$SK10/q-system/.q-system/scripts/propagation-leak-gate.py"
+# The updater is fail-closed on the replica-divergence gate too, exactly as
+# it is on the leak gate above: a skeleton without it aborts before any sync.
+# It DISARMS on this population (no instance here carries a replicated
+# plugins/ path) and says so, so provisioning it changes nothing asserted here.
+cp "$ROOT/q-system/.q-system/scripts/fleet-replica-divergence.py" \
+   "$SK10/q-system/.q-system/scripts/fleet-replica-divergence.py"
 cp "$ROOT/q-system/.q-system/scripts/containment-targets.py" \
    "$SK10/q-system/.q-system/scripts/containment-targets.py"
 cp "$ROOT/validate-separation.py" "$SK10/validate-separation.py"
@@ -483,6 +630,12 @@ cp "$ROOT/kipi-update-preserve-scan.py" "$SK11/kipi-update-preserve-scan.py"
 cp "$ROOT/kipi-update-deletion-guard.py" "$SK11/kipi-update-deletion-guard.py"
 cp "$ROOT/q-system/.q-system/scripts/propagation-leak-gate.py" \
    "$SK11/q-system/.q-system/scripts/propagation-leak-gate.py"
+# The updater is fail-closed on the replica-divergence gate too, exactly as
+# it is on the leak gate above: a skeleton without it aborts before any sync.
+# It DISARMS on this population (no instance here carries a replicated
+# plugins/ path) and says so, so provisioning it changes nothing asserted here.
+cp "$ROOT/q-system/.q-system/scripts/fleet-replica-divergence.py" \
+   "$SK11/q-system/.q-system/scripts/fleet-replica-divergence.py"
 cp "$ROOT/q-system/.q-system/scripts/containment-targets.py" \
    "$SK11/q-system/.q-system/scripts/containment-targets.py"
 cp "$ROOT/validate-separation.py" "$SK11/validate-separation.py"
@@ -532,6 +685,12 @@ cp "$ROOT/kipi-update-preserve-scan.py" "$SK12/kipi-update-preserve-scan.py"
 cp "$ROOT/kipi-update-deletion-guard.py" "$SK12/kipi-update-deletion-guard.py"
 cp "$ROOT/q-system/.q-system/scripts/propagation-leak-gate.py" \
    "$SK12/q-system/.q-system/scripts/propagation-leak-gate.py"
+# The updater is fail-closed on the replica-divergence gate too, exactly as
+# it is on the leak gate above: a skeleton without it aborts before any sync.
+# It DISARMS on this population (no instance here carries a replicated
+# plugins/ path) and says so, so provisioning it changes nothing asserted here.
+cp "$ROOT/q-system/.q-system/scripts/fleet-replica-divergence.py" \
+   "$SK12/q-system/.q-system/scripts/fleet-replica-divergence.py"
 cp "$ROOT/q-system/.q-system/scripts/containment-targets.py" \
    "$SK12/q-system/.q-system/scripts/containment-targets.py"
 cp "$ROOT/validate-separation.py" "$SK12/validate-separation.py"
@@ -579,6 +738,12 @@ cp "$ROOT/kipi-update-preserve-scan.py" "$SK13/kipi-update-preserve-scan.py"
 cp "$ROOT/kipi-update-deletion-guard.py" "$SK13/kipi-update-deletion-guard.py"
 cp "$ROOT/q-system/.q-system/scripts/propagation-leak-gate.py" \
    "$SK13/q-system/.q-system/scripts/propagation-leak-gate.py"
+# The updater is fail-closed on the replica-divergence gate too, exactly as
+# it is on the leak gate above: a skeleton without it aborts before any sync.
+# It DISARMS on this population (no instance here carries a replicated
+# plugins/ path) and says so, so provisioning it changes nothing asserted here.
+cp "$ROOT/q-system/.q-system/scripts/fleet-replica-divergence.py" \
+   "$SK13/q-system/.q-system/scripts/fleet-replica-divergence.py"
 cp "$ROOT/q-system/.q-system/scripts/containment-targets.py" \
    "$SK13/q-system/.q-system/scripts/containment-targets.py"
 cp "$ROOT/validate-separation.py" "$SK13/validate-separation.py"
@@ -650,6 +815,12 @@ cp "$ROOT/kipi-update-preserve-scan.py" "$SK14/kipi-update-preserve-scan.py"
 cp "$ROOT/kipi-update-deletion-guard.py" "$SK14/kipi-update-deletion-guard.py"
 cp "$ROOT/q-system/.q-system/scripts/propagation-leak-gate.py" \
    "$SK14/q-system/.q-system/scripts/propagation-leak-gate.py"
+# The updater is fail-closed on the replica-divergence gate too, exactly as
+# it is on the leak gate above: a skeleton without it aborts before any sync.
+# It DISARMS on this population (no instance here carries a replicated
+# plugins/ path) and says so, so provisioning it changes nothing asserted here.
+cp "$ROOT/q-system/.q-system/scripts/fleet-replica-divergence.py" \
+   "$SK14/q-system/.q-system/scripts/fleet-replica-divergence.py"
 cp "$ROOT/q-system/.q-system/scripts/containment-targets.py" \
    "$SK14/q-system/.q-system/scripts/containment-targets.py"
 cp "$ROOT/validate-separation.py" "$SK14/validate-separation.py"
@@ -706,6 +877,12 @@ cp "$ROOT/kipi-update-preserve-scan.py" "$SK15/kipi-update-preserve-scan.py"
 cp "$ROOT/kipi-update-deletion-guard.py" "$SK15/kipi-update-deletion-guard.py"
 cp "$ROOT/q-system/.q-system/scripts/propagation-leak-gate.py" \
    "$SK15/q-system/.q-system/scripts/propagation-leak-gate.py"
+# The updater is fail-closed on the replica-divergence gate too, exactly as
+# it is on the leak gate above: a skeleton without it aborts before any sync.
+# It DISARMS on this population (no instance here carries a replicated
+# plugins/ path) and says so, so provisioning it changes nothing asserted here.
+cp "$ROOT/q-system/.q-system/scripts/fleet-replica-divergence.py" \
+   "$SK15/q-system/.q-system/scripts/fleet-replica-divergence.py"
 cp "$ROOT/q-system/.q-system/scripts/containment-targets.py" \
    "$SK15/q-system/.q-system/scripts/containment-targets.py"
 cp "$ROOT/validate-separation.py" "$SK15/validate-separation.py"

@@ -42,7 +42,10 @@ def repo(tmp_path: Path) -> Path:
     }))
     dest = r / "q-system" / ".q-system" / "scripts"
     dest.mkdir(parents=True)
-    for name in ("alert-to-linear.py", "spillover-linear-check.py"):
+    # linear_registry.py since #1040 (ASK-458): alert-to-linear.py loads it from its
+    # own dir, and without it every filing here read "failed". Hidden a month
+    # because the nightly's prd-os step sat behind a red sweep (ASK-6811).
+    for name in ("alert-to-linear.py", "spillover-linear-check.py", "linear_registry.py"):
         shutil.copy2(SKEL_SCRIPTS / name, dest / name)
     return r
 
@@ -70,7 +73,7 @@ def _captured(capture: Path) -> list:
 
 def _add(repo: Path, capture: Path, *extra: str, severity: str = "major") -> subprocess.CompletedProcess:
     return _run(PRD_RUNNER, repo, capture, "spillover", "add", "--source", "ASK-1552",
-                "--desc", "ledger rows never reach Linear", "--id", "sp-cap00001",
+                "--desc", "ledger rows never reach Linear (prd_runner.py)", "--id", "sp-cap00001",
                 "--severity", severity, *extra)
 
 
@@ -89,7 +92,7 @@ def test_add_with_no_severity_is_a_refused_minor(repo, tmp_path):
     """The CLI default is `minor`, so a bare add is the minor case."""
     cap = tmp_path / "capture.txt"
     res = _run(PRD_RUNNER, repo, cap, "spillover", "add", "--source", "ASK-1552",
-               "--desc", "bare add", "--id", "sp-bare0001")
+               "--desc", "bare add (prd_runner.py)", "--id", "sp-bare0001")
     assert res.returncode == 2 and REFUSAL in res.stderr
     assert _ledger(repo) == {}
 
@@ -131,7 +134,8 @@ def test_filer_failure_keeps_the_row_and_marks_it_for_retry(repo, tmp_path):
     res = _add(repo, cap)
     assert res.returncode == 0, res.stderr   # capture never fails on the filer
     rec = _ledger(repo)["sp-cap00001"]
-    assert rec["status"] == "open" and rec["description"] == "ledger rows never reach Linear"
+    assert (rec["status"] == "open"
+            and rec["description"] == "ledger rows never reach Linear (prd_runner.py)")
     assert rec["linear"]["state"] == "failed" and rec["linear"]["exit"] == 1
 
 
@@ -203,6 +207,12 @@ def test_the_two_plugin_copies_of_the_minor_rule_agree():
     spec.loader.exec_module(dsse)
     assert dsse.REFUSED_DEFER_SEVERITIES == prd_runner.SPILLOVER_REFUSED_SEVERITIES
     assert dsse.MINOR_REFUSAL == prd_runner.MINOR_REFUSAL == REFUSAL
+    # Same posture, same pin (ASK-465). kipi-dsse cannot import prd-os's
+    # provenance constant without re-adding the cross-plugin runtime import that
+    # `_sync_spillover`'s docstring says was removed on purpose, so the copy is
+    # held equal here instead. Without this line the two writers fan into ONE
+    # ledger with no mechanism keeping their vocabulary the same.
+    assert dsse.SEVERITY_SOURCE_EXPLICIT == prd_runner.SEVERITY_SOURCE_EXPLICIT
 
 
 def test_refusal_points_a_real_finding_at_severity(repo, tmp_path):
@@ -219,3 +229,26 @@ def test_add_output_does_not_deny_the_capture_ticket(repo, tmp_path):
     out = json.loads(res.stdout.strip().splitlines()[-1])
     assert out["linear"]["state"] == "captured"
     assert "no Linear issue was created" not in res.stdout
+
+
+def test_add_masks_a_client_name_before_it_reaches_linear(repo, tmp_path):
+    """ASK-7013: `spillover add` sent --desc to Linear as written, so a deal slug
+    landed in an issue title (ASK-7002). Synthetic token, tmp HOME, the real guard
+    copied beside the filer as production lays it out. Red on origin/main."""
+    shutil.copy2(SKEL_SCRIPTS / "client-name-guard.py",
+                 repo / "q-system" / ".q-system" / "scripts" / "client-name-guard.py")
+    home = tmp_path / "home"
+    (home / ".config" / "kipi").mkdir(parents=True)
+    (home / ".config" / "kipi" / "client-tokens").write_text("Zorptech\n")
+    cap = tmp_path / "capture.txt"
+    env = dict(os.environ, KIPI_ALERT_CAPTURE=str(cap), HOME=str(home))
+    res = subprocess.run([sys.executable, str(PRD_RUNNER), "--repo-root", str(repo),
+                          "spillover", "add", "--source", "ASK-7013", "--id", "sp-mask0001",
+                          "--severity", "major",
+                          "--desc", "Zorptech rows never reach Linear (prd_runner.py)"],
+                         capture_output=True, text=True, env=env, timeout=120)
+    assert res.returncode == 0, res.stderr
+    lines = _captured(cap)
+    assert len(lines) == 1, lines
+    assert "zorptech" not in lines[0].lower()
+    assert "[client] rows never reach Linear" in lines[0]

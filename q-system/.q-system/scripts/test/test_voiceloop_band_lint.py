@@ -283,6 +283,105 @@ def test_a_silent_nonzero_exit_still_says_something(tmp_path):
     assert "NOT CHECKED" in _ctx(r), r.stdout
 
 
+def _argv_stub(bin_dir, rc, stdout):
+    """A stub that also records the argv it was called with, one line."""
+    stub = bin_dir / "voiceloop"
+    log = bin_dir / "argv.log"
+    stub.write_text(
+        "#!/usr/bin/env bash\n"
+        f'echo "$*" > "{log}"\n'
+        f"cat <<'OUT'\n{stdout}\nOUT\n"
+        f"exit {rc}\n"
+    )
+    stub.chmod(0o755)
+    return log
+
+
+def _run_recording(tmp_path, rel_path, *, rc=0, stdout="0 finding(s) against 5 exemplar(s)"):
+    draft = tmp_path / rel_path
+    draft.parent.mkdir(parents=True, exist_ok=True)
+    draft.write_text("a draft\n")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    log = _argv_stub(bin_dir, rc, stdout)
+    corpus_dir = tmp_path / "corpus"
+    corpus_dir.mkdir(exist_ok=True)
+    env = dict(os.environ)
+    env["PATH"] = _sealed_path(bin_dir)
+    env["VOICE_LOOP_CORPUS"] = str(corpus_dir)
+    payload = {"tool_name": "Write", "tool_input": {"file_path": str(draft)}}
+    r = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(payload),
+                       capture_output=True, text=True, env=env, timeout=60)
+    argv = log.read_text().split() if log.exists() else []
+    return r, argv
+
+
+@pytest.mark.parametrize("rel_path, channel", [
+    ("outreach/linkedin-post-launch.md", "linkedin"),
+    ("drafts/x-thread-hooks.md", "x"),
+    ("posts/twitter/launch.md", "x"),
+    ("q-system/output/substack-issue-4.md", "substack"),
+    ("articles/medium-why-gates.md", "medium"),
+    ("outreach/email-followup-dana.md", "email"),
+    ("outreach/dm-chris.md", "dm"),
+    ("social/reply-to-thread.md", "comment"),
+    # PR #470 review nits, each reproduced by the reviewer as returning the wrong channel:
+    ("outreach/linkedin-comment-to-dana.md", "comment"),  # nit 1: was linkedin (20-word floor)
+    ("outreach/email.md", "email"),                       # nit 2: bare name was None
+    ("drafts/x.md", "x"),
+    ("outreach/dm.md", "dm"),
+    ("outreach/LinkedIn-post.md", "linkedin"),            # nit 3: capitalised was None
+    ("outreach/Email-to-dana.md", "email"),
+    # kipi-system#564 review round 2: the threads rows were unpinned.
+    ("drafts/threads-post-2026-10-29.md", "threads"),
+    ("drafts/threads-reply-to-dana.md", "comment"),
+])
+def test_a_draft_with_a_known_channel_gets_the_full_review(tmp_path, rel_path, channel):
+    """Founder 2026-09-29: the voice loop runs IN FULL on its own.
+
+    `review` is the full path (score plus the gate roster and channel rules), but
+    it defaults to channel x, so the channel has to come from the draft's path.
+    """
+    r, argv = _run_recording(tmp_path, rel_path)
+    assert r.returncode == 0
+    assert argv[:3] == ["review", "--channel", channel], argv
+
+
+def test_a_draft_with_no_known_channel_keeps_score(tmp_path):
+    """Control: an unmapped path must not be reviewed as X.
+
+    Measured 2026-09-29 on a doc run through `review` at the x default: markdown
+    and length were reported as X-timeline problems. No channel means no channel
+    rules, so the unmapped path keeps the score it had.
+    """
+    r, argv = _run_recording(tmp_path, IN_SCOPE)
+    assert r.returncode == 0
+    assert argv[:1] == ["score"], argv
+
+
+def test_a_linkedin_word_inside_another_name_is_not_a_channel(tmp_path):
+    """Control: `x` must match as a name segment, never as a letter in a word."""
+    r, argv = _run_recording(tmp_path, "outreach/fix-list-draft-plan.md")
+    assert argv[:1] == ["score"], argv
+
+
+def test_a_review_tally_counts_as_a_completed_run(tmp_path):
+    """`review` prints `N finding(s) on channel c against M exemplar(s)`.
+
+    The score-shaped tally regex does not match that line, so without this every
+    review finding would be reported as an ENGINE fault and lose its skip hint.
+    """
+    r, _ = _run_recording(
+        tmp_path, "outreach/linkedin-post-a.md", rc=1,
+        stdout=("substance-fragment: 12 words, under the 20-word floor for linkedin\n"
+                "1 finding(s) on channel linkedin against 161 exemplar(s)"))
+    ctx = _ctx(r)
+    assert "substance-fragment" in ctx, ctx
+    assert "ENGINE fault" not in ctx, ctx
+    assert SKIP_HINT in ctx, ctx
+    assert "linkedin" in ctx and "review" in ctx, ctx
+
+
 def test_a_real_finding_still_carries_the_skip_marker(tmp_path):
     """Control: the engine-fault branch must not swallow genuine findings."""
     r = _run(tmp_path, IN_SCOPE, "a draft\n", rc=1,
@@ -291,3 +390,182 @@ def test_a_real_finding_still_carries_the_skip_marker(tmp_path):
     ctx = _ctx(r)
     assert "sentence_mean" in ctx, ctx
     assert SKIP_HINT in ctx, ctx
+
+
+# --------------------------------------------------------------------------- K8
+# Instance voice-check.json (prd-voicegate-skeleton-2026-11-09, spec K8). The
+# manifest maps a surface to a LANE and a lane to an engine_channel. The engine
+# only knows the channels CHANNEL_BY_PATH emits (it defaults unknown ones to x
+# rules and applies length rules only to x and threads), so a lane name must
+# never reach argv: finding-6.
+import shutil
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "voice-check"
+TABLE_CHANNELS = {"comment", "linkedin", "x", "threads", "substack", "medium", "email", "dm"}
+
+
+def _instance(tmp_path, fixture=None, raw=None):
+    """A temp instance: <root>/q-consult/{canonical,config}. Never a live tree."""
+    root = tmp_path / "inst"
+    (root / "q-consult" / "canonical").mkdir(parents=True)
+    (root / "q-consult" / "config").mkdir()
+    target = root / "q-consult" / "config" / "voice-check.json"
+    if fixture:
+        shutil.copy(FIXTURES / fixture, target)
+    if raw is not None:
+        target.write_text(raw)
+    return root
+
+
+def _run_k8(tmp_path, root, rel_path="drafts/x-launch.md", *, rc=0,
+            stdout="0 finding(s) on channel x against 5 exemplar(s)"):
+    draft = root / rel_path
+    draft.parent.mkdir(parents=True, exist_ok=True)
+    draft.write_text("a draft\n")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    log = _argv_stub(bin_dir, rc, stdout)
+    corpus_dir = tmp_path / "corpus"
+    corpus_dir.mkdir(exist_ok=True)
+    env = dict(os.environ)
+    env["PATH"] = _sealed_path(bin_dir)
+    env["VOICE_LOOP_CORPUS"] = str(corpus_dir)
+    env["CLAUDE_PROJECT_DIR"] = str(root)
+    # Isolation: the resolver reads a registry; point it at nothing, never the live one.
+    env["KIPI_EVIDENCE_REGISTRY"] = str(tmp_path / "no-registry.json")
+    payload = {"tool_name": "Write", "tool_input": {"file_path": str(draft)}}
+    r = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(payload),
+                       capture_output=True, text=True, env=env, timeout=60)
+    argv = log.read_text().split() if log.exists() else []
+    return r, argv
+
+
+def test_manifest_lane_picks_the_engine_channel_for_an_x_draft(tmp_path):
+    """RED FIRST: today this runs channel x; the manifest says threads."""
+    root = _instance(tmp_path, "voice-check.json")
+    r, argv = _run_k8(tmp_path, root)
+    assert argv[:3] == ["review", "--channel", "threads"], argv
+
+
+def test_x_and_threads_each_read_their_own_surface_row(tmp_path):
+    """split.json gives the two surfaces different lanes, so a hook that read only
+    one row (or hard-coded a result) cannot satisfy both asserts."""
+    root = _instance(tmp_path, "split.json")
+    _, argv_x = _run_k8(tmp_path, root, "drafts/x-launch.md")
+    assert argv_x[:3] == ["review", "--channel", "medium"], argv_x
+    _, argv_t = _run_k8(tmp_path, root, "drafts/threads-post-1.md")
+    assert argv_t[:3] == ["review", "--channel", "threads"], argv_t
+
+
+def test_the_engine_never_receives_a_lane_name(tmp_path):
+    root = _instance(tmp_path, "voice-check.json")
+    r, argv = _run_k8(tmp_path, root)
+    assert argv[2] in TABLE_CHANNELS and argv[2] != "short", argv
+
+
+def test_no_manifest_leaves_the_table_result_unchanged(tmp_path):
+    root = _instance(tmp_path)
+    r, argv = _run_k8(tmp_path, root)
+    assert argv[:3] == ["review", "--channel", "x"], argv
+    assert r.stderr.strip() == "" and (r.stdout or "").strip() == ""
+
+
+@pytest.mark.parametrize("fixture, reason", [
+    # .txt, not .json: verify.sh json-parse fails the build on any invalid .json, and these two are invalid on purpose.
+    ("malformed.txt", "unreadable"),
+    ("bad-channel.json", "short"),
+    ("unknown-lane.json", "nowhere"),
+    ("list-channel.json", "not a channel"),
+    ("top-level-list.json", "top level"),
+    ("deep.txt", "unreadable"),
+    ("lane-list.json", "no lane"),
+])
+def test_a_bad_manifest_reports_one_line_then_uses_the_table(tmp_path, fixture, reason):
+    root = _instance(tmp_path, fixture)
+    r, argv = _run_k8(tmp_path, root)
+    assert r.returncode == 0
+    assert argv[:3] == ["review", "--channel", "x"], argv
+    notes = [l for l in _ctx(r).splitlines() if "voice-check.json" in l]
+    assert len(notes) == 1, _ctx(r)
+    assert reason in notes[0], notes[0]
+
+
+def test_a_draft_with_no_table_channel_ignores_the_manifest(tmp_path):
+    root = _instance(tmp_path, "voice-check.json")
+    r, argv = _run_k8(tmp_path, root, "outreach/some-note.md")
+    assert argv[0] == "score", argv
+
+
+def test_ambiguous_instance_dirs_are_reported_then_the_table_runs(tmp_path):
+    root = _instance(tmp_path, "voice-check.json")
+    (root / "q-other" / "canonical").mkdir(parents=True)
+    r, argv = _run_k8(tmp_path, root)
+    assert argv[:3] == ["review", "--channel", "x"], argv
+    assert "q-other" in _ctx(r) and "q-consult" in _ctx(r), _ctx(r)
+
+
+@pytest.mark.skipif(shutil.which("voiceloop") is None, reason="voiceloop not installed")
+def test_real_engine_an_overlength_x_draft_still_reports_its_length_row(tmp_path):
+    """With the real package: the manifest must not turn x into a lane the engine
+    does not know. Temp corpus only; the live corpus is never read."""
+    root = _instance(tmp_path, "voice-check.json")
+    draft = root / "drafts" / "x-long.md"
+    draft.parent.mkdir(parents=True)
+    draft.write_text("word " * 400)
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    env = dict(os.environ)
+    env["VOICE_LOOP_CORPUS"] = str(corpus)
+    env["CLAUDE_PROJECT_DIR"] = str(root)
+    env["KIPI_EVIDENCE_REGISTRY"] = str(tmp_path / "no-registry.json")
+    payload = {"tool_name": "Write", "tool_input": {"file_path": str(draft)}}
+    r = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(payload),
+                       capture_output=True, text=True, env=env, timeout=60)
+    assert "past-the-fold" in _ctx(r), r.stdout + r.stderr
+
+
+# --------------------------------------------------------------------------- K7
+# Instance voice-suppressions.json (spec vg-k7-suppression-file). The band lint asks
+# voice_suppressions.py and never parses the file; these pin that it asks.
+from datetime import datetime, timedelta, timezone
+
+_K7_TODAY = datetime.now(timezone.utc).date()
+
+
+def _k7_instance(tmp_path, rows):
+    root = _instance(tmp_path)
+    (root / "q-consult" / "config" / "voice-suppressions.json").write_text(
+        json.dumps({"suppressions": rows}))
+    return root
+
+
+def _k7_row(path="drafts/x-launch.md"):
+    return {"path": path, "reason": "fixture", "owner": "sana",
+            "created": (_K7_TODAY - timedelta(days=1)).isoformat(),
+            "expires": (_K7_TODAY + timedelta(days=5)).isoformat()}
+
+
+def test_a_suppressed_path_never_reaches_the_engine_and_says_who(tmp_path):
+    root = _k7_instance(tmp_path, [_k7_row()])
+    r, argv = _run_k8(tmp_path, root)
+    assert r.returncode == 0
+    assert argv == [], f"a suppressed draft must not be scored: {argv}"
+    assert "SUPPRESSED" in _ctx(r) and "sana" in _ctx(r), _ctx(r)
+
+
+def test_where_the_file_exists_the_band_marker_no_longer_skips(tmp_path):
+    root = _k7_instance(tmp_path, [_k7_row("drafts/other.md")])
+    draft = root / "drafts" / "x-launch.md"
+    draft.parent.mkdir(parents=True)
+    draft.write_text("a draft\n<!-- voiceloop-band-lint-skip -->\n")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = _argv_stub(bin_dir, 0, "0 finding(s) on channel x against 5 exemplar(s)")
+    (tmp_path / "corpus").mkdir()
+    env = dict(os.environ, PATH=_sealed_path(bin_dir), VOICE_LOOP_CORPUS=str(tmp_path / "corpus"),
+               CLAUDE_PROJECT_DIR=str(root),
+               KIPI_EVIDENCE_REGISTRY=str(tmp_path / "no-registry.json"))
+    payload = {"tool_name": "Write", "tool_input": {"file_path": str(draft)}}
+    r = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(payload),
+                       capture_output=True, text=True, env=env, timeout=60)
+    assert log.exists(), "the marker must not skip where the instance keeps the file"
+    assert "voiceloop-band-lint-skip" in _ctx(r) and "ignored" in _ctx(r), _ctx(r)

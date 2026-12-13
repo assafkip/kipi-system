@@ -22,4 +22,4 @@ DEBRIEF is the highest-priority workflow. The debrief template in `methodology/d
 
 ## Session Continuity
 
-Read `memory/last-handoff.md` for prior session context. Run `/q-wrap` at end of day. `/q-morning` auto-detects missed wraps. PostCompact hook re-injects mode, loops, and voice reminders.
+Read `memory/last-handoff.md` for prior session context. Run `/q-wrap` at end of day. `/q-morning` is the one-message day brief and does not detect missed wraps. PostCompact hook re-injects mode, loops, and voice reminders.

@@ -2,8 +2,11 @@
 description: Morning routine pipeline execution rules
 paths:
   - "q-system/.q-system/**"
-  - "q-system/output/**"
+  - "q-system/output/morning-log-*.json"
 ---
+
+Rule-ID: RULE-2026-11-30-SCOPE-MORNING
+Enforced by: q-system/.q-system/tests/test_rule_path_scope.py
 
 # Preflight, Fail-Fast, and Audit Harness (ENFORCED)
 

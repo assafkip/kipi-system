@@ -58,7 +58,7 @@ Monthly audit (1st of month): count decisions by origin tag. If >60% are rubber-
   that sees every system IS fleet coverage. The tracks-not-ancestor check exists because
   `personal/.gitignore` line 1 is `projects/`, so nested work looked covered and was invisible.
 - **Note:** Diverges from the literal instruction ("push this to all of the systems").
-  Probe: `kipi check` run from inside instance `thaena` fires the gate. Not yet founder-ratified.
+  Probe: `kipi check` run from inside instance `client_e` fires the gate. Not yet founder-ratified.
 - **Date:** 2026-07-29
 - **Revisit:** If an instance ever needs a coverage answer scoped to itself
 
@@ -67,17 +67,17 @@ Monthly audit (1st of month): count decisions by origin tag. If >60% are rubber-
 - **Decision:** An entry in `remote-coverage-allow.json` states the CLASS of sensitive
   content and the path carrying it. Never the content itself.
 - **Reason:** That file is committed to a PUBLIC repo. The first draft explained why the
-  family repos stay local by quoting a minor's diagnosis and school materials into
+  family repos stay local by quoting a family member's private records into
   kipi-system. gitleaks, blocked-paths, and large-files all passed it. Caught by re-reading,
   not by a gate. A reason that quotes the private data defeats the gate it documents.
 - **Date:** 2026-07-29
 - **Revisit:** Permanent
 
-### RULE-007: Family-Medical Repos Are Never Pushed, Private Included
+### RULE-007: Family Repos Are Never Pushed, Private Included
 - **Origin:** [SYSTEM-INFERRED]
-- **Decision:** `AUDHD_KIDS` and `travel-agent` stay local-only until their carrier files
+- **Decision:** `family_repo` and `travel-agent` stay local-only until their carrier files
   move to gitignored paths.
-- **Reason:** Health and education records about a specific minor, re-identifying against
+- **Reason:** Private records about a family member, re-identifying against
   the owner's public identity. Private on someone else's servers is still off-disk.
 - **Probe:** `git remote` returns 0 remotes for both, and `gh repo view` returns not-found,
   re-run after the private-by-default flip.
@@ -293,7 +293,7 @@ Monthly audit (1st of month): count decisions by origin tag. If >60% are rubber-
 ### RULE-2026-08-30-B: The morning brief lands in #general, not a DM or a new webhook
 - **Origin:** [SYSTEM-INFERRED]
 - **Decision:** The brief and the 4pm Linear digest both deliver to #general in
-  assafspace (C04Q71LA283) via the `colenotify` bot token, through
+  assafspace (<channel-id>) via the `colenotify` bot token, through
   `q-system/.q-system/scripts/slack_founder.py`. That module tries an incoming
   webhook FIRST and falls back to the bot token, so nothing changes the day a
   webhook exists again.
@@ -371,6 +371,311 @@ Monthly audit (1st of month): count decisions by origin tag. If >60% are rubber-
   skips rows created before its CREATED_AT_CUTOFF and prints their count). The
   review agent's APPROVE WITH NITS path still tries to capture minors as spillover
   and is now refused; that path is the follow-up.
+
+## The destructive-op guard covers direct invocation only, and says so (ASK-1247, 2026-09-13)
+
+### RULE-2026-09-13-A: Accept and state the interpreter bound; no interpreter patterns
+- **Origin:** [SYSTEM-INFERRED]
+- **Decision:** Of the three options in ASK-1247, option 3 ships: the guard
+  `~/.claude/hooks/destructive-op-deny.sh` states in its header that it covers
+  direct invocation only, and lists the interpreter forms that walk through it
+  (python3 -c, node -e, perl -e, bash <script>). No interpreter pattern is added
+  to the deny list. Option 1 (move the boundary to the filesystem or syscall
+  layer) and option 2 (a Bash allowlist inside autonomous runs) are not taken
+  here; each is a PRD with fleet-wide blast radius.
+- **Reason:** Measured by `q-system/.q-system/tests/probe_hook.py` against the
+  reference fixture: both controls DENY, all five interpreter forms ALLOW. A
+  pattern for `python3 -c` loses to a payload built at runtime, read from a file
+  or base64'd, and a parser that decides a string is harmless is a new bypass
+  surface in the one hook between an agent and a production volume; the hook's
+  own 2026-08-07 comment already rejects that class. Stating the bound costs
+  nothing and stops the header being read as coverage it does not have.
+  `test_destructive_guard_interpreter_bound.py` pins the ALLOW rows and the
+  header sentence to each other, so a change to either goes red.
+- **Date:** 2026-09-13
+- **Revisit:** When a PRD for option 1 or 2 is approved. The live hook carries
+  the header only after
+  `q-system/.q-system/proposals/destructive-guard-state-interpreter-bound.json`
+  is applied with `apply-claude-changes.sh --root $HOME`; until then the drift
+  test in `test_destructive_op_deny_anchor.py` is red on any machine with the
+  live hook, which is the signal that it has not been applied.
+
+## PRs and pushes run the owning tests; the full suite runs only nightly (ASK-2316, 2026-10-01)
+
+### RULE-2026-10-01-A: No whole-suite run on a PR or a push; one full run, nightly
+- **Origin:** [SYSTEM-INFERRED] (Sana, on the founder's bar "no 6000-test runs on small changes")
+- **Decision:** A PR and a push to main run only the tests their change owns, in
+  every workflow. validate.yml passes the capability gate a diff base on both
+  events; verify.yml runs `verify.sh --changed --base <PR base, or the push's
+  before sha, else HEAD^>`; the unscoped prd-os pytest step is gone (verify grades
+  that suite scoped). A CI workflow, lefthook.yml or verify.sh change runs the
+  tests that name it. Still a full run: the gate, change-size.py, the manifest
+  assembler, verify_select.py, any conftest or pytest config, a dependency
+  manifest, a capability declaration, a new third-party import, a selection over
+  60. The full declared suite runs only in the nightly gates.yml.
+- **Reason:** The full suite kept returning through doors nobody listed (the
+  validate push, verify --full at 12.5 min on run 36820282302, the prd-os step).
+  A workflow edit changes what runs, and the tests that pin each workflow
+  (test_ci_workflows.py, test_validate_workflow.py, the verify harnesses) grade
+  that; a full run adds no coverage of the edit. A selector or test-config change
+  is different: it can make every other selection wrong, and it is rare, so it
+  pays the full run. test_ci_workflows.py reads every workflow and fails on any
+  whole-suite door outside gates.yml.
+- **Date:** 2026-10-01
+- **Revisit:** When gates.yml is re-enabled after the freeze. Until then no job
+  runs the full declared suite and a too-narrow selection is caught by nothing.
+
+## The Linear worker runs on the Mac again (2026-10-20)
+
+### RULE-2026-10-20-A: com.kipi.dispatch is the Linear worker; the cloud routine stays disabled
+- **Origin:** [USER-DIRECTED] (founder, verbatim: "Move the worker back to the Mac.
+  I don't want it in the cloud.")
+- **Decision:** `com.kipi.dispatch` is loaded again, rendered from
+  `q-system/.q-system/scripts/com.kipi.dispatch.plist` the way `install-plist.sh`
+  renders it (KIPI_REPO = ~/projects/kipi-system): every 15 minutes, at most 3
+  tickets a day. The cloud routine `<trigger-id>` ("Linear worker
+  (weekdays x3)") is disabled, not deleted. This reverses the ASK-2176 Phase 5 move
+  of 2026-09-30.
+- **Reason:** The founder's call. Seen the same day: the cloud routine sat at its
+  cap of 5 open own PRs per repo and picked no new ticket.
+- **Date:** 2026-10-20
+- **Revisit:** Only on a founder order. Turning the routine back on while the Mac
+  job runs puts two workers on one queue.
+
+## The founder does not review PRs (2026-10-23)
+
+### RULE-2026-10-23-A: PR review is Sana's job, never the founder's
+- **Origin:** [USER-DIRECTED] (founder, verbatim: "I dont review prs. that is sanas job")
+- **Decision:** No PR is routed to the founder for review, and no plan step asks
+  him to run the reviewer. The independent review is done by the fleet reviewer
+  (`pr-review-agent.sh`) run by Sana, with an agent that did not write the PR.
+  When the review path is stuck (cap, queue, a missing verdict), the fix is
+  Sana's machinery, not a founder step. This extends "I do not want to be the
+  merge step - ever" (merge-bypass-gate.py).
+- **Reason:** On 2026-10-23 the main session handed PR #557 to the founder to
+  review after an author agent self-approved it. He corrected it.
+- **Date:** 2026-10-23
+- **Revisit:** permanent
+
+## Unattended agents work client repos (2026-10-30)
+
+### RULE-2026-10-30-A: The worker reaches client repos; the 2026-08-13 refusal is superseded
+- **Origin:** [USER-DIRECTED] (founder, verbatim: "If consulting tickets and client project tickets are not in the worker, they will never get done. I want to change the ruling that they stay out. The unattended agent should and can reach client repos to work on the tickets. That's the ruling from now on." Then: "I need this ruling to propagate and now be a rule that over supersedes the other one.")
+- **Decision:** Supersedes the 2026-08-13 decision (no unattended agents in client repos: "no. unattended agents should not reach a client repo"). repo-preflight.sh check 0 no longer refuses a repo under an engagement root or the root itself. Client repos are opted in per registry row and pass the same remaining checks as every repo: kill switch, hook parity, pinned remote, credentials, branch protection. (The dirty-tree refusal was retired later the same night, ASK-3526 PR #579: the worker cuts every issue tree from origin and never touches the main checkout, so human work is protected structurally.) The archived engagement under RULE-2026-10-23-B stays off limits; that rule lives in the founder's global rules outside this repo, is enforced by its own hook, and is unchanged.
+- **Reason:** With the refusal in place, owner:sana tickets in the consulting root and the engagement repos had no worker, so they never got done.
+- **Date:** 2026-10-30
+- **Revisit:** Only on a founder order. Restoring a refusal is a code change in the open (ASK-3526), never a flag.
+
+## The three structural defects to fix before any further build (2026-11-06)
+
+### RULE-2026-11-06-A: An enforcement claim with no wired executable is a defect, not a rule
+- **Origin:** [USER-DIRECTED] (founder, verbatim: "the most important thing I get here is that we say everyitng is bounded by code but nothing actually is.")
+- **Decision:** Any rule, memory note, canonical line, RCA action item or terminal-state row that says must, never, always, blocks, refuses or "bounded by code" names the executable that holds it and the settings entry that wires it, or carries a ticket id and an expiry. A claim with neither is lint-red. Hooks that `test -f && ... || true` are advisory and must say so. Every row in `q-system/.q-system/terminal-states.json` names a consumer that exists on main.
+- **Reason:** Measured 2026-11-06: 32 of 54 terminal-state rows name no consumer; 69 of consulting's 70 hook entries pass silently when their script is missing; the 3-attempt, 3-round and "Fable RCA at the cap" rulings exist only in memory notes; `no-orphan-findings.md` claims a gate the code does not run. Source: `q-system/output/rca/rca-prd-os-issues-end-half-done-2026-11-06.md`, root causes #1, #7; consulting `rca-enforce-in-code-ends-as-prose-2026-11-06.md`.
+- **Date:** 2026-11-06
+- **Held by:** not yet wired. Ticket: ASK-3815 (lint ASK-3818). Expires: 2026-12-06.
+- **Revisit:** Only on a founder order.
+
+### RULE-2026-11-06-B: No Linear ticket or PR may reach a state with no machine consumer
+- **Origin:** [USER-DIRECTED] (founder, verbatim: "we open linear tickets and prs tht just hang there and die.")
+- **Decision:** Every cap in the pipeline (worker attempts, converge rounds, reviewer rounds, rebase rounds, auto-merge not armed, review cap on a PR) ends in a coded next action: a Fable RCA of the whole packet, then one attempt by a different runner carrying that RCA, then and only then one page. A ticket the worker picks up returns to Backlog when its run fails, caps or parks. The `needs-triage` promoter is health-checked against its own queue size. Work-item age is measured and a new issue is refused while the oldest open item from the same PRD is past the merged-cycle-time tail. "Needs a human decision" is forbidden output at a cap (restates RULE-015).
+- **Reason:** Measured 2026-11-06: the `needs-triage` promoter wrote 0 decisions in 15 passes (queue 701 to 1225); 24 "review round cap" tickets, 9 "stuck after 3 attempts" tickets and 15 In Progress owner:sana tickets (oldest 43 days) with no consumer; 17 open kipi-system PRs including the three that fix this (#529, #530, #532, parked since 2026-10-07). Source: same RCA, root causes #2, #3, #4, #5, #6, #8.
+- **Date:** 2026-11-06
+- **Held by:** not yet wired. Ticket: ASK-3816. Expires: 2026-12-06.
+- **Revisit:** Only on a founder order.
+
+### RULE-2026-11-06-C: A reviewer outage never stalls the fleet and never fails silently
+- **Origin:** [USER-DIRECTED] (founder, verbatim: "When codex is out of credits it doenst try the other account or move to opus evertyehre and just dies silently.")
+- **Decision:** One reviewer resolver, used by every review call site (pr-review-agent, converge, issue-review, prd-review, the worker's second runner): Codex on the primary account, then Codex on the other account, then Opus stamped `claude-review` / `claude-adversarial`. A degraded (Opus) approval is an approval: `linear-worker.sh` gate 50 (ASK-2036), which disarms auto-merge on it, is removed. A reviewer outage files one health event per day, never one ticket per PR, and is visible in the morning brief. Restates the 2026-09-23 ruling ("you dont need codex credits, you can use opus as a fallback").
+- **Reason:** Measured 2026-11-06 over verdict records since 2026-09-16: 486 Claude (not degraded), 22 Codex clean, 39 Codex degraded (newest 2026-10-23). Gate 50 parked those 39 while the memory note said the fallback works; nothing compared the two. Separately, #319 (77cb3a7e, 2026-09-07) set both reviewer defaults to claude, and nothing tests whether Codex is back: on 2026-11-06 `codex exec --model gpt-5.6-sol` on the existing login returned OK, so the fleet still reviews Claude with Claude. Source: same RCA, root cause #9 (corrected 2026-11-06).
+- **Date:** 2026-11-06
+- **Held by:** not yet wired. Ticket: ASK-3817. Expires: 2026-12-06.
+- **Revisit:** Only on a founder order.
+
+## The fleet worker always has a way out (2026-11-07)
+
+### RULE-2026-11-07-A: The fleet worker never sits at zero progress with no automated way out
+- **Origin:** [USER-DIRECTED] (founder, verbatim: "We cant have things be totally stuck with no recourse")
+- **Decision:** Every worker tick at a repo does one of four things: works an issue, reworks a movable PR, releases one unmovable PR through a coded exit, or names an external outage that pages once and has an expiry. A stop, cap or ceiling that holds work without one of these exits is a defect. A release closes a PR or adopts it onto a worker branch. It never deletes a branch and never resets a review cap. A kind of hold with no exit row fails the coverage lint.
+- **Reason:** Measured 2026-11-07: 9 open own PRs in kipi-system, 1 movable. After it, 8 unmovable PRs against a ceiling of 5, and the worker starts nothing on every tick. No tracked code closes a PR. #613's review predicted this (sp-55e61d4b, filed as ASK-3866), and it shipped as nonblocking. Source: `q-system/output/rca/rca-worker-wip-deadlock-2026-11-07.md`.
+- **Date:** 2026-11-07
+- **Held by:** `wip_release` in `q-system/.q-system/scripts/linear-worker.sh`, called once from the WIP ceiling block where "Starting nothing" used to print, keyed on hold kinds through its exit table `wip_release.kinds` in `q-system/.q-system/terminal-states.json`, with the age backstop. Wired live by the `WIP-RELEASE-APPLY` block in `kipi-dispatch.sh` (launchd `com.kipi.dispatch`): when the dry pick names a release, it runs `kipi work --release-only --apply`. Test: `q-system/.q-system/scripts/test/test-worker-wip-liveness.sh` (red on d65ac5d5; coverage lint L11; mutants L12 and L13c). Lane adoption with the round count carried: ASK-3938.
+- **Revisit:** Only on a founder order.
+
+## The stuck-work program, decided by Sana (2026-11-07)
+
+### RULE-2026-11-07-C: Stuck-work program decisions, taken by Sana on the founder's delegation
+- **Origin:** [USER-DIRECTED] (founder, verbatim: "Iwant sana to read the call and decide on the option and decisions and start autonomously"). The decisions themselves are Sana's, with the measurements below. Full record: `q-system/output/analyses/stuck-work-synthesis-2026-11-07.md`, section "Decisions taken 2026-11-07".
+- **Decision:**
+  - F1, steady triage spend: 30 decisions a night once a healthy pass is measured (written above 0, failed at most 10 percent of attempted), else 8. Tonight's check stays at 100 (the founder's choice).
+  - F2, a paid GitHub plan for branch protection: no. F3, token access to client orgs: no. Neither unblocks a ticket today, so nothing goes to the founder.
+  - The drafter plist login fix (NEW-2) is not shipped. ASK-278 is re-scoped to name claude's output in its failure reason and to stop the run on a usage-limit message.
+  - The outside checker is `.github/workflows/heartbeat.yml` reading the repo variables `KIPI_HB_<JOB>`, one writer per variable, with `heartbeat-red` GitHub issues mirrored into Linear by `fleet-health-daily.py`. No Linear secret goes into GitHub.
+- **Reason:** Measured 2026-11-07. A real launchd probe job had HOME, USER and LOGNAME, and `claude -p` returned OK; the 63-char drafter failure was "You've hit your weekly limit" (15 claude session files, 02:00 to 07:00). In 24,499 dispatch log lines, branch-protection refusals stop on 2026-08-22, and "the current gh token cannot see" appears 0 times; today's 6 refused repos all fail hook parity. The repo holds no Actions secrets.
+- **Date:** 2026-11-07
+- **Held by:** the heartbeat: `q-system/.q-system/scripts/heartbeat.py` (emit, check), `.github/workflows/heartbeat.yml`, `q-system/.q-system/heartbeat-jobs.json`, the `heartbeat-red` detector in `fleet-health-daily.py`, and `--heartbeat` in `com.kipi.linear-dor.plist`. Test: `q-system/.q-system/scripts/test/test-heartbeat.py` (red on c6734f01, two mutants). F1: the `--limit` in `com.kipi.linear-alert-triage.plist`, changed by ticket after the 02:30 pass is read. F2 and F3 change no code. ASK-278 carries the drafter change.
+- **Revisit:** F2 when a check-7 refusal appears again (the NEW-13 class ticket names the repo). F3 after NEW-13 clones the no-checkout repos. F1 when NEW-3's heartbeat has two weeks of triage rows.
+
+### RULE-2026-11-07-B: Every board state has an exit by age, or a dated debt
+- **Origin:** [USER-DIRECTED] (founder, verbatim: "We cant have things be totally stuck with no recourse"; RULE-2026-11-07-A carried it for PRs, and this carries it for tickets and queues. Proposed in `q-system/output/analyses/stuck-work-synthesis-2026-11-07.md` section 5, decided by Sana on the founder's delegation, RULE-2026-11-07-C.)
+- **Decision:** Every open ticket and PR, in every state, is younger than its state's max age or has had its state's coded exit fire. Each state is one row of `q-system/.q-system/terminal-states.json` `ticket_states`, with a max age and its exits. An exit is a consumer that takes items out by age (a file, a literal marker, a declared test) or a debt (the ticket that builds that exit, expiring at most 30 days after it was written). Every ticket-holding row of the per-site `states` registry is covered by a state, or named in `not_a_state` with its reason, so a new stop in a driver cannot land without a dated exit. Every consumer also reports in and done each run, and a report that is missing or reads done = 0 while work waited is a defect (ASK-3947).
+- **Reason:** Measured 2026-11-07: of 11 board states, two have an exit by age (started tickets after 24 hours, ASK-3825; fleet PRs at the WIP ceiling, RULE-2026-11-07-A). The other nine had none, and the per-site registry let a written rationale stand in for a coded exit (31 of 53 rows name no consumer).
+- **Date:** 2026-11-08
+- **Held by:** `q-system/.q-system/scripts/test/test-fleet-liveness.py` (coverage and bounds, in CI; red on 5d281a28, 7 mutants), the `liveness-debt-expired` detector in `q-system/.q-system/scripts/fleet-health-daily.py` (the dates, daily, with a real clock; an expired debt files one Linear issue), and `heartbeat.py` with `.github/workflows/heartbeat.yml` (consumer reports, off the Mac). The 10 debts name ASK-3824, ASK-3950, ASK-3958, ASK-3959, ASK-3960, ASK-3961, ASK-3962 and ASK-3973, and expire 2026-12-08. (ASK-3957's E5 debt was removed on 2026-11-08: #636 shipped it, and it closes the guard gap in client sessions rather than giving the repo-refused state an exit by age, so E6 on ASK-3958 is that state's one debt.)
+- **Revisit:** Only on a founder order. A max age moves to a measured SLE once the heartbeat has two weeks of rows.
+
+### RULE-2026-11-12-A: Merged branches and finished trees leave by a script that re-checks live state; the repo stops creating the pile
+- **Origin:** [SYSTEM-INFERRED] (founder, verbatim, ASK-4650: "sana should decide". Decided by Sana from the 2026-11-12 census: 1,492 remote branches, 545 with a merged PR, 40 ancestors of main, 31 worktrees contained in main.)
+- **Decision:** (1) Remote branches in batches A and D are deleted by `cleanup-merged-refs.sh`, only when the live tip is an ancestor of main or is the head commit of a merged PR, no open PR names it, it is not a protected name, and its tip is older than 24 hours. A branch pushed to after its merge is kept and named. (2) `delete_branch_on_merge` is turned on so merged PRs stop leaving branches. (3) Trees: the 15 pinned machine checkouts the census listed are never removed; the clean merged trees were invisible to `worktree-reaper.py` because three layouts were in no root, so the roots are fixed and the reaper is the ONLY tree remover (`cleanup-merged-refs.sh` has no tree batch and refuses `--batch B`; PR #773 rounds 1 to 3 found a second remover re-learning the reaper's rules, see `q-system/output/rca/rca-cleanup-script-three-rounds-2026-11-12.md`); the 10 trees with uncommitted files are kept (they hold real work). (4) The 931 branches with no PR and the unmerged trees are never bulk-deleted; the reaper logs each tree's keep reason daily.
+- **Reason:** The destructive-op hook lets no agent delete a ref, so the delete is left executable for the founder's shell. A list goes stale between measuring and running, so the list only nominates and the script decides per item. 13 of 545 "merged" branches had commits pushed after the merge; a list-only delete would have lost them.
+- **Date:** 2026-11-12
+- **Held by:** `q-system/.q-system/scripts/cleanup-merged-refs.sh`; test `q-system/.q-system/tests/test_cleanup_merged_refs.py` (16 cases; the no-tree-batch and help-text cases go red under a mutant); roots in `q-system/.q-system/worktree-reaper.json`, test `test_worktree_reaper.py`.
+- **Revisit:** If a kept branch class turns out to be pure bookkeeping (post-merge receipt commits), allow it in the script by name.
+
+## 2026-11-12: Seven registry rows for deleted directories move to `eliminated` (ASK-4650)
+- **Decision:** `KTLYST_strategy`, `ktlyst-website`, `personal-brand`, `gtm-partner`, `reddit-build-radar`, `client-instance` and `client-instance` leave `instances` and join `eliminated`, rows intact with a note. Origin: [SYSTEM-INFERRED]
+- **Reason:** Their directories are gone (cole-gtm deleted 2026-10-16; two under consulting/projects). `kipi-update.sh` counted each as Skipped on every run. `eliminated` is the registry's existing home for removed projects (school-idf precedent), and the validator asserts those paths stay absent.
+- **Date:** 2026-11-12
+- **Held by:** `q-system/.q-system/scripts/test/test-ask842-dispatch-decision.sh` (reads the dispatch record from either collection).
+- **Revisit:** Only if a directory returns, then the row moves back.
+
+## Founder rulings and Sana decisions anchored in code (2026-11-13, ASK-4760)
+
+Founder, 2026-11-13, verbatim: "remember - every decision needs to be anchored in code." Each entry below names its holder, and `q-system/.q-system/tests/test_rulings_anchored.py` reads every one: a missing holder, a holder that does not name the rule id, or an ADVISORY with no reason is red.
+
+### RULE-2026-11-13-A: No cap, pause or budget gate on tokens or spend
+- **Origin:** [USER-DIRECTED] (founder, 2026-11-13, verbatim: "I don't want a cap. We never have a cap. It's more of a hindrance than anything else.")
+- **Decision:** The dispatcher, the worker, the key door and the libs they source never stop work on a token or spend reading. Every spend-source site in them is declared as a recorder, an environmental stop (no key has credit left) or dated debt. The review round cap, the live-run cap and the daily dispatch count are counts of runs, not spend, and stay.
+- **Reason:** PR #783 (ASK-4721) built a 25M-per-24h cap on 2026-11-12 and was closed unmerged the next morning. Measured on origin/main 5432f6cc: two older spend stops are still live, the worker's plan usage breaker (ASK-2010, runs while `KIPI_FLEET_API_KEYS=0`, which dispatch exports during the plan-billing override dated 2026-11-29) and dispatch's daily API-credit allowance (ASK-4311). Removing the allowance costs no extra money: credit is prepaid and auto-reload is off.
+- **Date:** 2026-11-13
+- **Enforcement:** PARTIAL
+- **Held by:** `q-system/.q-system/tests/test_no_spend_cap.py` (red on a new spend site, on a site past a declaration's pinned count, and on a stale declaration; red on PR #783's head).
+- **Not yet:** ASK-4761 removes both debt stops and their two declarations.
+- **Revisit:** Only on a founder order.
+
+### RULE-2026-11-13-B: A worker or review class never runs Sonnet unless a quality test says it is as good
+- **Origin:** [USER-DIRECTED] (founder, 2026-11-13, verbatim: "its critical that we dont use sonnet if the quality of the work is not as good." Reviewers are Opus, relayed 2026-11-12.)
+- **Decision:** Every worker and review class resolves through `model_route.pick` to Opus unless a receipt for that job and class exists at `quality_receipts.path` in the routing table (10+ samples, verdict no-worse, a method). None exists, so every class is Opus. Interactive build agents fall under the same rule.
+- **Reason:** `q-system/output/analyses/opus-vs-sonnet-fleet-history-2026-11-13.md` (1,927 PRs, 13 repos, 2026-10-24 to 11-13), agent builders: merged 88% (100 of 113) on Sonnet 5.5 vs 96% (452 of 473) on Opus 5.5; first-round approve on small PRs 71% (34 of 48) vs 88% (83 of 94), medium 54% (19 of 35) vs 72% (88 of 122). Every other job class: cannot tell. The unattended worker has never run Sonnet.
+- **Date:** 2026-11-13
+- **Enforcement:** PARTIAL
+- **Held by:** `q-system/.q-system/tests/test_model_routing.py` (QualityReceipt), `q-system/.q-system/model-routing.json` (the ruling in `founder`, the receipt path in `quality_receipts`).
+- **Not yet:** ASK-4765 refuses an interactive build agent launched on Sonnet or Haiku with no receipt. ASK-4038's both-models test writes the receipts.
+- **Revisit:** When a receipt lands for a class.
+
+### RULE-2026-11-13-C: Nothing waits on the founder, and what reaches him goes through chief
+- **Origin:** [USER-DIRECTED] (founder, 2026-11-12, verbatim: "nothing should be waiting for me" and "I dont use the q-morning - I use chief")
+- **Decision:** A founder ask is recorded once by `cap-ladder.py --founder-ask` and sent by one sender through chief's phone gate. No job writes to the morning brief as the way to reach him. Built in PR #782 (ASK-4728); nothing new here.
+- **Reason:** Before #782 the asks went to the brief, which he does not run, so they reached nobody.
+- **Date:** 2026-11-13
+- **Enforcement:** ENFORCED
+- **Held by:** `q-system/.q-system/scripts/test/test_cap_ladder.py`, `q-system/.q-system/scripts/cap-ladder.py`.
+- **Revisit:** Only on a founder order.
+
+### RULE-2026-11-13-D: Work with no reason to wait for a clock time runs now
+- **Origin:** [USER-DIRECTED] (founder, 2026-11-13, verbatim: "if there is no actual reason to run some processes at a specifci time, dont wait for htme. do them now")
+- **Decision:** A proof, a dry run or a job that can run now runs now (`launchctl kickstart`, `gh workflow run`, a dry path). A clock wait needs a stated reason, such as a spent daily budget of an outside service or a deploy that would move a checkout other jobs run from.
+- **Reason:** Restates the 2026-11-08 "prove now" ruling in `no-idle-escalate-to-sana.md`, which measured 4 idle hours on 2026-11-07.
+- **Date:** 2026-11-13
+- **Enforcement:** ADVISORY
+- **Held by:** nothing. No hook sees an agent decide to wait, and no file records why a job runs at its time.
+- **Advisory because:** Whether a time has "an actual reason" is judgment. The deterministic slice that exists, a hold must name a consumer (wait-has-consumer.py, RULE-2026-11-09-B), checks who acts, never when. A check that plists carry a reason string would pass on any reason, so it would read as enforcement and enforce nothing. ASK-4764 removes the commonest clock wait, an agent polling a PR.
+- **Revisit:** If waits get a recorded reason field that code can read.
+
+### RULE-2026-11-13-E: Headless jobs load only the fleet plugins their class names, and no account connectors
+- **Origin:** [SYSTEM-INFERRED] (Sana's decision D1, from the 2026-11-12/13 measurements in ASK-4756.)
+- **Decision:** The worker loads kipi-core, prd-os, kipi-dsse and kipi-design (their hooks are the guards it builds through) and no MCP server. The reviewer and background calls load no plugins and no MCP server. No headless job loads account connectors. Interactive: the fleet's plugins stay user scope; the four largest non-fleet plugins leave user scope and stay installed at project scope where a session used them in the last 30 days.
+- **Reason:** Every agent re-reads a skill listing of about 7.7k tokens and about 500 deferred MCP tool names (about 8.6k tokens) on every request; 309 skill entries across 24 user-scope plugins, 164 of them from one analytics plugin, 38 from the fleet's own (token-drain analysis section 3, ASK-4756).
+- **Date:** 2026-11-13
+- **Enforcement:** PARTIAL
+- **Held by:** `q-system/.q-system/tests/test_fleet_load_allowlist.py`, `q-system/.q-system/fleet-load-allowlist.json`.
+- **Not yet:** ASK-4756 wires the launchers to read the file and moves the interactive plugins. `pr-review-agent.sh` is left alone here while ASK-4743 edits it.
+- **Revisit:** When a job class needs a plugin or server it lacks; add it to the file with the reason.
+
+### RULE-2026-11-13-F: Six fixed procedures agents ran by hand become code
+- **Origin:** [SYSTEM-INFERRED] (Sana's decision D2, from the six observed on 2026-11-12/13 in ASK-4757.)
+- **Decision:** All six are code. What to wait for, and whether to merge, stays with the model; the procedure does not.
+
+| # | Procedure | Verdict | Ticket | Why |
+|---|---|---|---|---|
+| 1 | Restart a PR at the review cap | code | ASK-4762 | cap-ladder holds the rungs; it lacks a one-PR target and matches only sana/ask-NNNN branches |
+| 2 | Carry one skeleton file into an instance and publish its mirror | code | ASK-4763 (post-sync step: ASK-4726) | copy, byte-compare, mapped tests and export are fixed steps |
+| 3 | Full review of a commit that only merges main cleanly | code | ASK-4742 ask 3 | whether a merge is clean is a git question |
+| 4 | A review finishing on a head that moved | code | ASK-4742 ask 4 | one API read before and after |
+| 5 | Sleep-and-recheck poll turns | code | ASK-4764 | a background command exits on the event for nothing |
+| 6 | Merge order for sibling PRs | code | ASK-4742 ask 5 | file overlap is a diff computation |
+
+- **Reason:** Each was an agent or a full model run on 2026-11-12/13 doing a step with one right answer (ASK-4757). The census in ASK-4757 still covers the other model call sites.
+- **Date:** 2026-11-13
+- **Enforcement:** PARTIAL
+- **Held by:** `q-system/.q-system/tests/test_rulings_anchored.py` (six rows, each code row names its ticket).
+- **Not yet:** ASK-4762, ASK-4763, ASK-4764 and ASK-4742 asks 3 to 5 build them.
+- **Revisit:** When the census finds a row that is judgment after all.
+
+
+## Critical tickets run on the plan, never on spent API credit (2026-11-24)
+
+- **Decision:** A fleet `claude` call for a ticket on the active focus gate's critical list (`~/.config/kipi/focus-gate/focus.json`) runs on the signed-in plan account, with the API key stripped and a stderr line saying so. Every other call keeps the API-key path and its credit checks. Wired today for the PR reviewer call only.
+- **Founder, verbatim, 2026-11-24:** "for the critical jobs we use the normal account, not the api key. this is settled already"
+- **The earlier ruling he means:** the focus gate, 2026-11-23: "if new tickets get opened that are not critical to Voice Loop, you don't just start working them, but you put them in the fleet to wait for when the credits are back." Waiting on credit is for tickets off the critical list.
+- **Reason:** the review of PR #874 (ASK-5586, on the critical list) refused "every known key's cycle credit is spent".
+- **Date:** 2026-11-24
+- **Enforcement:** PARTIAL
+- **Held by:** `q-system/.q-system/scripts/fleet_door.py` `critical_ticket(ticket, gate_path)`, both explicit with no default, used by `fleet_api_key.py exec --ticket --focus-gate`. `pr-review-agent.sh` passes them as `fleet-claude.sh`'s own `--kipi-ticket` and `--kipi-focus-gate` flags on the reviewer call; nothing carries them in the env. Pinned by `q-system/.q-system/tests/test_fleet_door.py::TestACriticalTicketRunsOnThePlan`, `TestTheShimCarriesTheTicketAsFlags`, `TestTheReviewerProducesTheFlags` (runs pr-review-agent.sh's own routing block) and `TestNoTestCanReachTheLiveFocusGate`.
+- **Not yet:** ASK-5593 wires the worker's own work call (`linear-worker.sh`).
+
+### RULE-2026-11-19-A: At the review cap the next step is an RCA, never a new PR; loosen the rules that cost rework without adding safety
+- **Origin:** [CLAUDE-RECOMMENDED -> MODIFIED] (founder, 2026-11-19, verbatim: "Do option three, but also I need you to In force not being able to game the rule and instead of running a are RCA, you keep just opening a new PR, which is not what you're supposed to do. You're supposed to open an RCA. But again, you are doing way too much work for stuff that's already there and we're making minor changes")
+- **Decision:** A PR at the 3-round cap goes to cap-ladder.py (rung 1 is an RCA). Closing it and reopening from the same branch to reset the cap is refused in code. Option 3 also applies: the version bump moves to merge time (ASK-5470); a round where only main or the version moved does not count against the cap (ASK-5434); the token guard allows more calls mid-commit; the send-time voice check runs in report mode until its false-refusal rate on his real sent mail is near zero (ASK-5466); the #861 meaning-check follow-up is parked, and the merged meaning check stays. Changes stay minimal and reuse what already exists.
+- **Reason:** On 2026-11-18, five PRs were reopened to reset the cap (#610, #619, #839, #847, #856), and four caps came from version-bump collisions, not code.
+- **Date:** 2026-11-19
+- **Enforcement:** PARTIAL
+- **Held by:** nothing yet. ASK-5485 builds the reopen-refusal check in pr-review-agent.sh.
+- **Revisit:** When ASK-5485 merges.
+
+### RULE-2026-11-29-A: stat-verify.py is wired, and it degrades where no registry exists instead of refusing
+- **Origin:** [SYSTEM-INFERRED]
+- **Decision:** `stat-verify.py` is wired PostToolUse on Edit|Write|MultiEdit in BOTH `.claude/settings.json` and `settings-template.json` (ASK-339, closing the wire-or-delete fork; the 2026-08-03 triage picked wire). Two changes made the wiring shippable: hook mode DEGRADES (exit 0 plus a stderr note naming the absence) when no `canonical/stat-registry.json` is reachable, and `marketing/*.md` left the in-scope set. CLI mode still exits 2 on a missing registry.
+- **Reason:** Three measurements, none of them available when the fork was written. (1) `canonical/` is an `INSTANCE_OWNED_SUBTREES` entry that `kipi update` excludes, and `stat-registry-extract.py` deliberately does not auto-write entries, so neither the skeleton nor any script can put a registry into an instance; 1 of 24 had one on 2026-07-23. Refusing on absence would have made every in-scope content write in the other 23 an exit 2, which is a gate red on its own population, and a gate that gets switched off protects nothing. (2) Run against this repo's own 27 in-scope markdown files, `marketing/.*\.md$` produced 4 of the 6 refusals and all four were false positives: a follow-up cadence ("7-10 days"), a posting cadence ("2-3x"), a PRD observation window ("2 weeks"), a loop age ("7+ days"). marketing/ holds templates and guardrails, which are authoring instruction read by a writer, never published. (3) The 2026-05-21 scar was a published tweet, and the `output/` patterns already cover every published surface, so narrowing scope costs no coverage of the defect class.
+- **Date:** 2026-11-29
+- **Enforcement:** ENFORCED where a usable registry exists, inert where none does. **The degrade note reaches no reader, and that is a known limit, not a claim.** An earlier version of this line said it "says which on stderr every time". It writes the note to stderr and exits 0, and this repo's hook contract feeds a PostToolUse hook's stderr to Claude only on exit 2, so in hook mode the note is written to a stream nobody reads (ASK-339, PR #940 review). Read the hook's silence as "not verified" by default, never as a pass. CLI mode (`python3 stat-verify.py <file>`) is where the reason is actually visible: it exits 2 and prints it.
+- **Held by:** `q-system/.q-system/scripts/stat-verify.py`, wired in `.claude/settings.json` and `settings-template.json`, pinned by `q-system/.q-system/scripts/tests/test-stat-verify.py` (25 cases, including `test_missing_registry_degrades_in_hook_mode`, `test_unusable_registry_degrades_in_hook_mode`, `test_a_usable_registry_still_refuses`, `test_marketing_templates_are_out_of_scope` and `test_marketing_assets_are_in_scope`) and by `settings-template-sync-check.py` for the two-file wiring. `stat-verify.py` is classified `NOT_SECURITY` in `q-system/.q-system/tests/test_hook_fail_closed_population.py` (ASK-1180): a PostToolUse lint whose crash costs one unverified number in an unpublished draft.
+- **A present registry that cannot verify degrades too** (ASK-339, PR #940 review, both majors). An empty `{}` or `{"stats": []}` stub, a shape mismatch, and malformed JSON all used to reach the lint with an empty approved set and refuse EVERY numeric in every in-scope write -- strictly worse than the absence case this decision fixed. Malformed JSON was not even a refusal: an unhandled `JSONDecodeError` at exit 1. All three now degrade the way absence does, with the fault named.
+- **Not yet:** no instance has a registry, so verification is off everywhere until one is curated. **There is no tool that drafts one, and the route named here before did not exist:** `stat-registry-extract.py --audit-all` walks `canonical/` and reports drift against stats already recorded; it does not emit a registry, and the script deliberately does not auto-write entries ("auto-extraction can't fully replace curation"). No registry schema or starter stub ships in this repo either. So the only route in today is hand-writing the file, which is exactly why the three unusable shapes above had to stop being refusals. Shipping a documented schema + stub is captured as `sp-09773393` (a new file, outside this issue's allowed set); the sibling extractor's own wire-or-retire decision is tracked as `sp-e8e5ed80`.
+- **Revisit:** When the first instance curates a `canonical/stat-registry.json`, re-measure the refusal rate on that instance's published surfaces before trusting the gate's silence.
+
+### RULE-2026-11-30-A: Token program follow-ups run in a session, not the fleet; apply E1, E2, E3, interactive injections and the Docs connector cut
+- **Origin:** [USER-DIRECTED] (founder, 2026-11-30, verbatim: "dont have the fleet take them. do the ticektrs all here. Give me a prompt to run that also to apply E1,2,3, interactive injections and the docs connectors from the fleet runs")
+- **Decision:** ASK-6024, 6025, 6026, 6027, 6033, 6034, 6052 and PRs #949 to #955 are worked in a session, lane-marked so review-redrive and the fleet worker skip them. Apply: E1 drop ~/.claude/CLAUDE.md from the fleet worker; E2 omitClaudeMd for sana subagents; E3 narrow over-wide `paths:` frontmatter by a route outside apply_claude_changes; cut voice, lessons and knowledge injections from interactive engineering prompts; remove the claude.ai Docs connector from fleet (headless) runs only.
+- **Reason:** Token reduction program, q-system/output/plans/token-reduction-program-2026-11-30.md, Step 4 report.
+- **Date:** 2026-11-30
+- **Enforcement:** PARTIAL
+- **Held by:** focus.json critical list and lane-mark.py now; each cut gets its own test in its PR.
+- **Revisit:** When the last of those PRs merges.
+
+### RULE-2026-12-04-A: Fleet runs bill the API credit while any key has credit; the plan only when the founder says so
+- **Origin:** [USER-DIRECTED] (founder, 2026-12-04, verbatim: "Ensure that you're using the API credits and not the account usage." and "when we have API credits we use them and when we don't, we either use some of the plan if I say we do, but when we have API credits we should use the API credits, that's the main thing.")
+- **Decision:** Key 2 (org 66a0d86c) cycle set to the Console's new grant, $200 expiring 2027-01-04T17:15:00Z, in ~/.config/kipi/fleet-api.json. The standing plan-billing override ~/.config/kipi/fleet-plan-billing-until (2027-11-26) is turned off (renamed .off-2026-12-04), so a fleet with no credit pauses instead of billing the plan. It comes back only when the founder says so, with a date.
+- **Reason:** The override had put every fleet run on the plan since key credits read exhausted on 2026-11-29; the new grant landed 2026-12-04.
+- **Date:** 2026-12-04
+- **Enforcement:** ENFORCED
+- **Held by:** kipi-dispatch.sh API KEYS gate (probe rc 0 bills the key; the plan override applies only on probe "paused" with a valid dated file), pinned by q-system/.q-system/scripts/test/test-dispatch-api-key-gate.sh.
+- **Open:** manual `kipi work --issue --apply` runs still bill the plan (linear-worker.sh manual_issue_run_bills_plan, from RULE-2026-11-24-FOCUS). Founder decision pending.
+
+### RULE-2026-12-04-B: The fleet spends the API credit down; no daily allowance
+- **Origin:** [USER-DIRECTED] (founder, 2026-12-04, verbatim: "We have over 500 tickets to get through. I want you to get through as many as you can and finish them completely until you run out of API credits.")
+- **Decision:** The dispatcher's daily API allowance (credit left / days left) is removed (ASK-4761, PR #988). The fleet stops only at the founder's reserve_usd floor ($20 per key).
+- **Date:** 2026-12-04
+- **Enforcement:** ENFORCED
+- **Held by:** q-system/.q-system/scripts/test/test-dispatch-api-key-gate.sh case 9; q-system/.q-system/tests/test_no_spend_cap.py.
+
+### RULE-2026-12-04-C: [client] and OpenWitness work is closed; consulting and chief tickets go first
+- **Origin:** [USER-DIRECTED] (founder, 2026-12-04, verbatim: "All tickets related to [client], OpenWitness can be closed. I'm not working on these things." and "Consulting and chief are the most critical's tickets to work on. Those should be first.")
+- **Decision:** 44 open tickets canceled with the ruling quoted (32 in the [client] project, 9 in openwitness, 3 titled for [client]: ASK-4849, ASK-2575, ASK-962). Consulting and chief preflight refusals are fixed first: consulting by its skeleton sync, chief via ASK-5212 (critical list).
+- **Date:** 2026-12-04
+- **Enforcement:** PARTIAL
+- **Held by:** Linear state (0 open in both projects, verified by query). Nothing yet refuses a NEW ticket filed into either project.
+- **Redaction:** the client name is replaced with [client] for the public repo (ASK-6603); the unredacted ruling is quoted on the 44 Linear tickets it closed.
 
 ## Reachable secrets get an inventory and a decision per authority row (ASK-1251, 2026-09-13)
 
@@ -456,4 +761,3 @@ secret has no row, or an authority row has no tagged decision here that names it
 - **Revisit:** If the CRM starts sending from an environment other than this
   machine, or the agent moves to a separate uid. The consulting doc wording
   is captured as spillover from ASK-1251.
-

@@ -8,14 +8,20 @@ and state directories are read from `.prd-os/config.json` when present; when
 absent, defaults are used that work for any generic instance.
 
 Subcommands:
-  load <issue-id>          Load spec, write active-issue state, print JSON summary
+  load <issue-id> [--age-override REASON]
+                           Load spec, write active-issue state, print JSON summary.
+                           Refuses (exit 2, aging list on stderr) while the PRD's oldest
+                           work ages (ASK-3826, work_item_age.py). The override is logged.
   status                   Print active issue + receipt state
   scope <path>             Exit 0 if path is in allowed_files (or carve-out), exit 2 otherwise
   gate                     Exit 0 if stop is allowed, exit 2 if gate blocks
   mark <receipt>           REFUSES (exit 2). A receipt is written only by the code
                            that computed it; the error names the verb to run.
   verify                   Run every required_check from the snapshot, store the
-                           evidence, write the `verified` receipt if all pass
+                           evidence, write the `verified` receipt if all pass. An
+                           issue loaded under contract 2 (ASK-1810) also gets the
+                           real path, tests defined vs ran and k-of-N repeats
+                           computed and sealed, and a full-suite check refused
   triage                   Recompute in-scope pending/invalid findings, write the
                            `findings_triaged` receipt only when both are zero
   approve                  Flip spec status open -> in-progress; reset stale receipts
@@ -23,8 +29,11 @@ Subcommands:
   close                    Verify all receipts; flip status=closed; flush amendments to spec footer; clear state
   clear                    Clear active state (for abandoned work)
   allowed-files            Print snapshotted allowed_files as JSON array
-  record-review <kind>     CLAIM a review slot (standard|adversarial) under cap.
-                           Writes no receipt: the review has not run yet.
+  record-review <kind> [--dry]
+                           CLAIM a review slot (standard|adversarial) under the cap
+                           the diff's size class earns (check_budget.DEPTH).
+                           Writes no receipt: the review has not run yet. --dry
+                           prints the class and caps and claims nothing.
   complete-review <kind> --verdict STR --evidence-file PATH
                            Record a FINISHED review: hashes the reviewer's own
                            output, seals it to the issue, and writes `reviewed`
@@ -50,6 +59,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -57,11 +67,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from concurrency import ConcurrencyError, assert_no_active_prd  # noqa: E402
+import runtime_receipt  # noqa: E402
+import check_budget  # noqa: E402
+import ledger_fragments  # noqa: E402
+import work_item_age  # noqa: E402
 
 
 RECEIPT_FIELDS = ("verified", "reviewed", "findings_triaged")
 REVIEW_KINDS = ("standard", "adversarial")
-REVIEW_CAP_DEFAULTS = {"standard": 2, "adversarial": 1}
+# The per-kind caps live in check_budget.DEPTH, keyed by the diff's ASK-1749 size class
+# (ASK-3827). They were one fixed {"standard": 2, "adversarial": 1} for every issue.
 REVIEW_CAP_OVERRIDE_ENV = "ISSUE_ALLOW_REVIEW_REPEAT"
 
 CONFIG_RELPATH = ".prd-os/config.json"
@@ -364,10 +379,81 @@ def _extract_marker_fields(text: str) -> dict[str, str] | None:
     return None
 
 
-def _append_receipt(path: Path, entry: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a") as fh:
-        fh.write(json.dumps(entry, sort_keys=True) + "\n")
+def _version_key(name: str) -> tuple:
+    try:
+        return tuple(int(piece) for piece in name.split("."))
+    except ValueError:
+        return (-1,)
+
+
+def _prd_os_scripts_dir(repo_root: Path) -> Path | None:
+    """Where prd-os's scripts are, for the imports close makes. None when no layout has them.
+
+    Scar sp-93f41220 (chief, 2026-10-29): gate registration looked only in
+    <repo>/plugins/prd-os/scripts. chief has no plugins/ dir, so every close there died with
+    "No module named prd_runner" and two were finished by hand with a PYTHONPATH. The runner
+    knows where it is installed, and prd-os sits beside it in every layout:
+      source and marketplace clone   plugins/kipi-dsse/scripts -> plugins/prd-os/scripts
+      install cache                  cache/<mkt>/kipi-dsse/<ver>/scripts
+                                       -> cache/<mkt>/prd-os/<highest ver with prd_runner>/scripts
+    The repo's own copy is tried first, so kipi-system closes against the prd-os it is changing."""
+    here = Path(__file__).resolve()
+    candidates = [Path(repo_root) / "plugins" / "prd-os" / "scripts"]
+    if len(here.parents) > 2:
+        candidates.append(here.parents[2] / "prd-os" / "scripts")
+    if len(here.parents) > 3 and (here.parents[3] / "prd-os").is_dir():
+        versions = sorted((d for d in (here.parents[3] / "prd-os").iterdir() if d.is_dir()),
+                          key=lambda d: _version_key(d.name), reverse=True)
+        candidates.extend(d / "scripts" for d in versions)
+    for candidate in candidates:
+        if (candidate / "prd_runner.py").is_file():
+            return candidate
+    return None
+
+
+def _use_prd_os(repo_root: Path) -> None:
+    """Put prd-os's scripts first on sys.path. When no layout has them, sys.path is left alone,
+    so the import that follows still fails with Python's own "No module named" line."""
+    found = _prd_os_scripts_dir(repo_root)
+    if found is not None:
+        sys.path.insert(0, str(found))
+
+
+def _closed_finding_class(paths: "Paths", prd_id: str, finding_id: str) -> str | None:
+    """The `finding_class` of the PRD finding this close settles, or None.
+
+    ASK-1968: a receipt read alone could not say what kind of problem its work
+    fixed (81 of 100 abstained). Only a value on findings_writer's closed list
+    is returned, because the receipt lands in a public ledger and its gate
+    refuses anything else. The list is imported, not restated. A missing
+    findings file (Linear-split issues, a worktree without .prd-os/findings)
+    means no class, never a refused close: the field is optional.
+    """
+    try:
+        _use_prd_os(paths.repo_root)
+        from findings_writer import FINDING_CLASSES
+    except ImportError:
+        return None
+    cfg = Paths._load_config(paths.repo_root)
+    path = paths.repo_root / cfg.get("findings_dir", ".prd-os/findings") / f"{prd_id}-findings.jsonl"
+    if not path.is_file():
+        return None
+    for raw in path.read_text().splitlines():
+        try:
+            rec = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(rec, dict) and rec.get("id") == finding_id:
+            value = rec.get("finding_class")
+            return value if value in FINDING_CLASSES else None
+    return None
+
+
+def _append_receipt(path: Path, entry: dict) -> Path:
+    """One receipt, one fragment file (ASK-3829). Every close used to append to the one tracked
+    receipts.jsonl, so two parallel closes conflicted on GitHub every time. The bytes per row are
+    unchanged; ledger_fragments decides the file."""
+    return ledger_fragments.append_line(path, json.dumps(entry, sort_keys=True), kind="receipt")
 
 
 # ---------------------------------------------------------------------------
@@ -426,6 +512,44 @@ def _count_checked_deliverables(text: str) -> tuple[int, int]:
     return checked, listed
 
 
+def _depends_on(fm: dict) -> list[str]:
+    """Issue ids a spec lists in depends_on. prd_split writes `[a, b]` inline;
+    a hand-written block list parses to a list already. No key, or `[]`: none."""
+    raw = fm.get("depends_on") or []
+    if isinstance(raw, str):
+        raw = raw.strip()
+        if raw.startswith("[") and raw.endswith("]"):
+            raw = raw[1:-1].split(",")
+        else:
+            raw = [raw]
+    return [x.strip() for x in raw if x.strip()]
+
+
+def _dependency_refusal(paths: Paths, issue_id: str, fm: dict) -> str | None:
+    """ASK-4233: why this start must be refused, or None.
+
+    why: prd_split dropped depends_on, so an out-of-order spec started without
+    a word (sp-e37fa02c). A listed issue that has no spec is refused with its
+    own message, never read as closed: a typo must not open the gate.
+    """
+    not_closed, missing = [], []
+    for dep in _depends_on(fm):
+        try:
+            _, dep_fm, _ = _load_spec(paths, dep)
+        except FileNotFoundError:
+            missing.append(dep)
+            continue
+        if (dep_fm.get("status") or "").strip() != "closed":
+            not_closed.append(dep)
+    if missing:
+        return (f"cannot start {issue_id}: depends_on names {', '.join(missing)}, "
+                "which has no spec in the issues dir")
+    if not_closed:
+        return (f"cannot start {issue_id}: depends_on {', '.join(not_closed)} "
+                "is not closed yet")
+    return None
+
+
 def cmd_load(paths: Paths, args: argparse.Namespace) -> int:
     # Cross-runner concurrency: refuse to load an issue while a non-archived PRD
     # is active. Symmetric with prd-os's prd_runner, which refuses to start a
@@ -451,6 +575,12 @@ def cmd_load(paths: Paths, args: argparse.Namespace) -> int:
     except ValueError as exc:
         sys.stderr.write(f"cannot load {args.issue_id}: {exc}\n")
         return 2
+    dep_err = _dependency_refusal(paths, fm.get("id", args.issue_id), fm)
+    if dep_err is not None:
+        sys.stderr.write(dep_err + "\n")
+        return 2
+    if _age_gate_refuses(paths, fm.get("id", args.issue_id), getattr(args, "age_override", None)):
+        return 2
     state = {
         "issue_id": fm.get("id", args.issue_id),
         "loaded_at": _now_iso(),
@@ -462,6 +592,8 @@ def cmd_load(paths: Paths, args: argparse.Namespace) -> int:
         "disallowed_files_snapshot": list(disallowed),
         "deliverables_count_snapshot": deliverables_count,
         "amendments": [],
+        # ASK-1810: an issue is held to the contract in force when it was LOADED.
+        "verify_contract": VERIFY_CONTRACT,
     }
     _write_state(paths, state)
     print(json.dumps({
@@ -474,6 +606,54 @@ def cmd_load(paths: Paths, args: argparse.Namespace) -> int:
         "required_reviews": reviews,
     }, indent=2))
     return 0
+
+
+def _prd_items(paths: Paths) -> list:
+    """Every spec as {id, prd_id, at, status}, read with the runner's own parsers."""
+    items = []
+    for spec in sorted(paths.issues_dir.glob("*.md")) if paths.issues_dir.is_dir() else []:
+        try:
+            text = spec.read_text()
+            fm = _parse_frontmatter(text)
+        except (OSError, ValueError):
+            continue
+        marker = _extract_marker_fields(text) or {}
+        items.append({"id": fm.get("id") or spec.stem, "stem": spec.stem,
+                      "prd_id": marker.get("prd_id"),
+                      "at": work_item_age._ts(marker.get("marker_at")),
+                      "status": str(fm.get("status") or "").strip()})
+    return items
+
+
+def _age_gate_refuses(paths: Paths, issue_id: str, override: str | None) -> bool:
+    """ASK-3826: True (and the aging list on stderr) when this start must be refused."""
+    if override is not None and not override.strip():
+        sys.stderr.write(f"cannot load {issue_id}: {work_item_age.OVERRIDE_FLAG} needs a reason\n")
+        return True
+    blockers, notes = work_item_age.gate(paths.repo_root, paths.receipts_path,
+                                         _prd_items(paths), issue_id, paths.issues_dir)
+    for note in notes:
+        sys.stderr.write(note + "\n")
+    if not blockers:
+        return False
+    listing = "".join(f"  - {b}\n" for b in blockers)
+    if override is None:
+        sys.stderr.write(
+            f"cannot start {issue_id}: its PRD's oldest work comes first (ASK-3826). Aging list:\n"
+            f"{listing}Finish the started items first, and promote each named spillover row to "
+            f"a Linear issue (`spillover-promote.py <id>`). For an item that is obsolete, rerun "
+            f"with {work_item_age.OVERRIDE_FLAG} REASON; every use is logged.\n")
+        return True
+    try:
+        ledger = work_item_age.record_override(paths.repo_root, issue_id, override.strip(),
+                                               blockers, _now_iso())
+    except OSError as exc:
+        sys.stderr.write(f"cannot load {issue_id}: the override could not be logged ({exc}), "
+                         "and an unlogged override is a silent bypass\n")
+        return True
+    sys.stderr.write(f"age gate OVERRIDDEN for {issue_id} ({override.strip()}); logged to "
+                     f"{ledger}. Aging list:\n{listing}")
+    return False
 
 
 def cmd_status(paths: Paths, args: argparse.Namespace) -> int:
@@ -642,7 +822,7 @@ def cmd_mark(paths: Paths, args: argparse.Namespace) -> int:
     return 2
 
 
-def _evidence_seal(issue_id: str, evidence: list) -> str:
+def _evidence_seal(issue_id: str, evidence: list, green: dict | None = None) -> str:
     """A hash binding the `verified` receipt to the evidence that produced it.
 
     The write path was made honest first (`mark` refuses; verify/triage/
@@ -659,13 +839,17 @@ def _evidence_seal(issue_id: str, evidence: list) -> str:
     It raises forgery from "edit one field" to "recompute the seal too", and
     pairs with the append-only judgment ledger for the tamper-evident story.
     """
-    payload = json.dumps(
-        {"issue_id": issue_id,
-         "evidence": [{"command": e.get("command"),
-                       "returncode": e.get("returncode"),
-                       "output_sha256": e.get("output_sha256")}
-                      for e in evidence]},
-        sort_keys=True, separators=(",", ":"))
+    body = {"issue_id": issue_id,
+            "evidence": [{"command": e.get("command"),
+                          "returncode": e.get("returncode"),
+                          "output_sha256": e.get("output_sha256")}
+                         for e in evidence]}
+    if green is not None:
+        # ASK-1810: the computed green is sealed with the evidence, so an edited count,
+        # repeat or real-path list fails close. Absent (contract 1), the payload is
+        # byte-identical to before, so every existing seal still verifies.
+        body["green"] = green
+    payload = json.dumps(body, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
@@ -703,6 +887,621 @@ def _review_seal(issue_id: str, completions: dict) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+# ---------------------------------------------------------------------------
+# Verify contract 2 (ASK-1810): the green is computed, not typed
+# ---------------------------------------------------------------------------
+#
+# Founder, 2026-09-18: "If the test passes, that's not the answer. The answer is: did the
+# test pass, and could you then run it on production and it would pass again every time."
+# And: "Ensure that you're not running the 6000 tests that take over ten minutes for every
+# single thing." Until this, both were held by habit, and the numbers pasted at closeout
+# were typed by hand -- wrong three times in one session on ASK-1796: 66 tests ran a COPY
+# of the gate while a reviewer sealed a failing page with the real one; a mid-file
+# unittest.main() hid 38 tests, 3 of them failing, behind every "38 OK".
+#
+# An issue LOADED under contract 2 gets, from verify itself and sealed into the receipt:
+#   full suite  -- refused before anything runs (check_budget.full_suite_checks)
+#   real path   -- which allowed non-test .py files ran at their tracked path (observer)
+#   defined/ran -- AST count of test functions vs the runner's own count
+#   repeats     -- k of N, N sized from the first pass against a 20-minute budget
+# An issue loaded before contract 2 keeps the old verify (grandfathered by LOAD time, not
+# spec date: a date cutoff would have exempted the 25 dc-* specs that produced the scar).
+
+VERIFY_CONTRACT = 2
+# REPEAT_MIN and REPEAT_MAX were 5 and 10 for every issue. They come from the size class
+# now (check_budget.DEPTH: S 2 and 2, M and L 5 and 10, ASK-3827). The budget is one number.
+REPEAT_BUDGET_S = 1200.0
+# Lower-only test seam: min(REPEAT_BUDGET_S, this). Raising it cannot skip the minimum.
+REPEAT_BUDGET_ENV = "KIPI_VERIFY_BUDGET_S"
+OBSERVER_DIR = Path(__file__).resolve().parent / "real_path_observer"
+REAL_PATH_LIMITS = ("it sees Python processes only; a child started with PYTHON* variables "
+                    "scrubbed is invisible (its parent's spawn argv still counts); it proves a "
+                    "file ran at its production path, not that an assertion depended on it")
+GREEN_SHAPE_TEXT = ("presence and shape are checked; a recomputed seal proves verify wrote "
+                    "them, not that the runner's own count is true")
+
+
+def _is_test_path(rel: str) -> bool:
+    p = Path(rel)
+    return (p.name.startswith(("test_", "test-")) or p.name == "conftest.py"
+            or any(part in ("test", "tests") for part in p.parts[:-1]))
+
+
+def _check_tokens(command: str) -> list[str]:
+    try:
+        return shlex.split(command)
+    except ValueError:
+        return command.split()
+
+
+def _count_defined(path: Path) -> int:
+    """Test functions and methods a runner could collect: `def test*` at module level or in
+    any class body. The AST, so a mid-file unittest.main() cannot hide what comes after it."""
+    import ast
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+
+    # Class bodies at any depth and if/try/with blocks, never a function body: a nested
+    # TestCase and an if-guarded test were both missed, so a nested class that never ran
+    # passed (ASK-1810 review, finding-12). Counting too many refuses loudly and names both
+    # numbers; counting too few passes silently, so recursion is the safe direction.
+    def count(stmts) -> int:
+        n = 0
+        for node in stmts:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                n += node.name.startswith("test")
+            elif isinstance(node, ast.ClassDef):
+                n += count(node.body)
+            elif isinstance(node, ast.If) and "__main__" in ast.unparse(node.test):
+                continue  # nothing under the main guard is ever collected (final review of 64d4b38d)
+            elif isinstance(node, (ast.If, ast.Try, ast.With, ast.AsyncWith)) or type(node).__name__ == "TryStar":
+                for field in ("body", "orelse", "finalbody"):
+                    n += count(getattr(node, field, []) or [])
+                for h in getattr(node, "handlers", []) or []:
+                    n += count(h.body)
+        return n
+    return count(tree.body)
+
+
+_UNITTEST_RAN = re.compile(r"^Ran (\d+) tests? in ", re.M)
+_UNITTEST_SKIPPED = re.compile(r"skipped=(\d+)")
+_PYTEST_SUMMARY = re.compile(r"^(?:=+ )?((?:\d+ [a-z]+(?:, )?)+) in [\d.]+s", re.M)
+
+
+def _count_ran(stdout: str, stderr: str) -> tuple[int, int] | None:
+    """(ran, skipped) from the runner's own summary, or None when there is none to read.
+
+    unittest writes `Ran N tests in` to STDERR; a test's print() goes to stdout. Reading both
+    let a test print "Ran 5 tests in 0.001s" and cover two hidden failing tests (ASK-1810
+    review, finding-4). Lines are still summed, because one check can chain two unittest runs.
+    pytest writes its summary to stdout; the last one counts."""
+    runs = _UNITTEST_RAN.findall(stderr)
+    if runs:
+        skipped = sum(int(s) for s in _UNITTEST_SKIPPED.findall(stderr))
+        ran = sum(int(r) for r in runs)
+        return ran - skipped, skipped
+    m = _PYTEST_SUMMARY.findall(stdout)
+    if m:
+        parts = dict((w, int(n)) for n, w in re.findall(r"(\d+) ([a-z]+)", m[-1]))
+        ran = sum(parts.get(k, 0) for k in ("passed", "failed", "error", "errors", "xfailed", "xpassed"))
+        return ran, parts.get("skipped", 0)
+    return None
+
+
+def _runs_a_test_runner(toks: list[str]) -> bool:
+    names = [Path(t).name for t in toks]
+    if "pytest" in names or "py.test" in names:
+        return True
+    return any(a == "-m" and b in ("pytest", "unittest") for a, b in zip(toks, toks[1:]))
+
+
+def _test_files(paths: Paths, toks: list[str]) -> list[str]:
+    """The Python test files a check names, as repo-relative paths. A dotted unittest module
+    (`tests.test_tool`) counts as its file when that file resolves from the repo root."""
+    files = []
+    for t in toks:
+        base = t.split("::", 1)[0]
+        if not base.endswith(".py") and "." in base and "/" not in base and not base.startswith("-"):
+            dotted = base.replace(".", "/") + ".py"
+            if (paths.repo_root / dotted).is_file() and _is_test_path(dotted):
+                base = dotted
+        if base.endswith(".py") and _is_test_path(base) and (paths.repo_root / base).is_file() \
+                and base not in files:
+            files.append(base)
+    return files
+
+
+def _unnamed_test_runs(paths: Paths, checks: list[str]) -> list[str]:
+    """Checks that start pytest or unittest without naming a test file that resolves from the
+    repo root: a directory, `.`, `discover`, a path relative to a `cd`. Their count cannot be
+    read, and 'not counted' was the way past defined-vs-ran (ASK-1810 review, finding-5)."""
+    return [c for c in checks
+            if _runs_a_test_runner(_check_tokens(c)) and not _test_files(paths, _check_tokens(c))]
+
+
+def _defined_vs_ran(paths: Paths, command: str, stdout: str, stderr: str) -> dict:
+    toks = _check_tokens(command)
+    files = _test_files(paths, toks)
+    if not files:
+        return {"command": command, "status": "not counted", "reason": "names no Python test file"}
+    narrowed = "-k" in toks or any("::" in t for t in toks)
+    defined = 0
+    for f in files:
+        try:
+            defined += _count_defined(paths.repo_root / f)
+        except (SyntaxError, ValueError, UnicodeDecodeError, OSError) as e:
+            return {"command": command, "files": files, "status": "refused",
+                    "reason": f"{f} does not parse, so its tests cannot be counted: "
+                              f"{type(e).__name__}: {e}"}
+    counted = _count_ran(stdout, stderr)
+    row = {"command": command, "files": files, "defined": defined, "narrowed": narrowed}
+    if counted is None:
+        row.update(status="refused", reason="the runner printed no count this could read")
+        return row
+    ran, skipped = counted
+    row.update(ran=ran, skipped=skipped)
+    if narrowed:
+        row["status"] = "ok" if ran > 0 else "refused"
+        if ran == 0:
+            row["reason"] = "a narrowed check ran nothing"
+    elif ran + skipped < defined:
+        row.update(status="refused", reason=f"{defined} defined, {ran} ran, {skipped} skipped: "
+                                            f"{defined - ran - skipped} never ran")
+    else:
+        row["status"] = "ok"
+    return row
+
+
+# ---------------------------------------------------------------------------
+# Mutant runs (ASK-2768): a mutant counts only from its own runner output
+# ---------------------------------------------------------------------------
+#
+# Founder test budget, 2026-09-19: one mutant per new decision point. Nothing checked it, so
+# every closeout's "N of N mutants killed" was a typed number, the class ASK-1810 removed for
+# test counts. The idea, not the code, is ported from the canary check in Anthropic's
+# code-modernization plugin (proof_pack.py check_canary, commit c1785e2e).
+#
+# THE RULE: where mutant runs live and how verify finds them.
+#   `issue_runner.py mutant <name>` is the only writer. With the mutant applied to the tracked
+#   file, it runs every check in the spec snapshot and stores the raw runner output at
+#   <state_dir>/mutants/<issue_id>/<name>.json. verify reads every *.json in that directory
+#   and nothing else. The state dir is gitignored, and it is outside allowed_files, so the
+#   scope hook refuses an Edit or Write there while the issue is loaded.
+#
+# Each file becomes one row:
+#   caught     a run shows a test failing that verify's clean run of the SAME check did not
+#              fail. A test failing in both runs is not the mutant's doing and is not counted.
+#   silent     the runner printed a count this could read and no new failure: the tests were
+#              shown unable to fail. verify refuses, naming the mutant.
+#   not shown  not a run this verb wrote, or no run pairs with a current check that printed a
+#              readable count. A typed tally lands here: a claim, never evidence.
+# No caught row and no silent row is a GAP, recorded and sealed but not refused. Measured
+# 2026-10-21 before choosing: refusing would have turned 221 of 221 open specs red
+# (kipi-system 78, consulting 143), and a gate red on its own population gets switched off.
+#
+# Limits, said plainly: a file forged in this shape is a deliberate act, the same bar the
+# review seal clears. A runner that names no failing test (pytest -rN) reads as silent and is
+# refused loudly, which is the safe direction.
+
+MUTANT_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+_UNITTEST_FAIL = re.compile(r"^(?:FAIL|ERROR): (.+)$", re.M)
+_PYTEST_FAIL = re.compile(r"^(?:FAILED|ERROR) (\S+)", re.M)
+
+
+def _mutant_dir(paths: Paths, issue_id: str) -> Path:
+    return paths.state_path.parent / "mutants" / issue_id
+
+
+def _rel(paths: Paths, p: Path) -> str:
+    try:
+        return p.relative_to(paths.repo_root).as_posix()
+    except ValueError:
+        return str(p)
+
+
+def _failing_tests(stdout: str, stderr: str) -> set[str] | None:
+    """The tests a run shows failing, by name, or None when it printed no count to read.
+
+    Same stream split as `_count_ran`: unittest names a failure on STDERR, pytest on stdout,
+    so a test's own print() cannot plant a failure name in the stream that is read."""
+    if _count_ran(stdout, stderr) is None:
+        return None
+    if _UNITTEST_RAN.search(stderr):
+        return set(_UNITTEST_FAIL.findall(stderr))
+    return set(_PYTEST_FAIL.findall(stdout))
+
+
+def _mutant_rows(paths: Paths, issue_id: str, clean: dict) -> dict:
+    """One row per recorded mutant run, judged against verify's own clean outputs."""
+    d = _mutant_dir(paths, issue_id)
+    clean_fail = {c: _failing_tests(*o) for c, o in clean.items()}
+    rows = []
+    for f in sorted(d.glob("*.json")) if d.is_dir() else []:
+        raw = f.read_bytes()
+        row = {"name": f.stem, "file": _rel(paths, f),
+               "file_sha256": hashlib.sha256(raw).hexdigest()}
+        try:
+            runs = json.loads(raw)["runs"]
+            if not isinstance(runs, list):
+                raise TypeError
+        except (ValueError, KeyError, TypeError):
+            row.update(status="not shown", reason="not a run recorded by `issue_runner.py mutant`")
+            rows.append(row)
+            continue
+        new, readable = set(), False
+        for run in runs:
+            cmd = run.get("command") if isinstance(run, dict) else None
+            if clean_fail.get(cmd) is None:
+                continue
+            got = _failing_tests(str(run.get("stdout", "")), str(run.get("stderr", "")))
+            if got is None:
+                continue
+            readable = True
+            new |= got - clean_fail[cmd]
+        if new:
+            row.update(status="caught", new_failures=sorted(new))
+        elif readable:
+            row.update(status="silent", new_failures=[])
+        else:
+            row.update(status="not shown",
+                       reason="no recorded run pairs with a current check that printed a readable count")
+        rows.append(row)
+    caught = [r["name"] for r in rows if r["status"] == "caught"]
+    silent = [r["name"] for r in rows if r["status"] == "silent"]
+    if silent:
+        status, reason = "refused", f"no new failure from {', '.join(silent)}"
+    elif caught:
+        status, reason = "ok", f"{len(caught)} mutant run(s) caught: {', '.join(caught)}"
+    elif rows:
+        # PR #542 review, minor 1: a break that crashes the import stops the runner before it
+        # prints a count. Telling that engineer "no mutant run, record one" sent them to redo
+        # the step they had just done, so a recorded-but-unshown run is named instead.
+        status, reason = "gap", (f"{len(rows)} mutant record(s), none shown by its own runner "
+                                 f"output: {', '.join(r['name'] for r in rows)}. A run is shown only "
+                                 "when a current check printed a count this can read; a break that "
+                                 "stops the runner first (an import crash) shows no failing test. "
+                                 "Break a line the tests call, record it, put the code back, verify")
+    else:
+        status, reason = "gap", ("no mutant run recorded, so the tests were never shown able to "
+                                 "fail. Record one: apply a one-line break, run `issue_runner.py "
+                                 "mutant <name>`, put the code back, verify again")
+    return {"dir": _rel(paths, d), "status": status, "reason": reason, "rows": rows}
+
+
+# Core pytest option, no plugin and no import (PR #621 review, major 1).
+COUNT_FLOOR_OPT = "--verbosity=0"
+
+
+def _count_env(env: dict) -> dict:
+    """`env` that lets pytest print its summary line, for every run whose count is read.
+
+    Scar sp-dae00232: pytest prints its summary ("2 passed in 0.01s") only at verbosity -1 or
+    higher. chief's addopts carry -q and every split spec's check carries -q too, so those runs
+    sat at -2, printed no count even on a failure, and verify refused every chief issue. pytest
+    applies the repo's ini addopts, then PYTEST_ADDOPTS, then the command's own args, so
+    --verbosity=0 here resets only what the repo's addopts set, and the check's own -q still
+    counts from zero. An operator's PYTEST_ADDOPTS goes after it and still applies.
+
+    Scar PR #621 review: the first version loaded a plugin through PYTEST_PLUGINS plus a
+    PYTHONPATH entry. A check that assigns PYTHONPATH itself (six specs in .prd-os/issues do)
+    dropped the entry, kept the name, and pytest aborted on "Error importing plugin". A core
+    option needs no import. A check that sets PYTEST_ADDOPTS itself replaces this, which is
+    today's behaviour, never a crash. A command that runs no pytest ignores the variable."""
+    env["PYTEST_ADDOPTS"] = " ".join(
+        [COUNT_FLOOR_OPT] + ([env["PYTEST_ADDOPTS"]] if env.get("PYTEST_ADDOPTS") else []))
+    return env
+
+
+def _run_observed(paths: Paths, command: str) -> tuple[subprocess.CompletedProcess, float, set[str]]:
+    import tempfile
+    import time
+    fd, log = tempfile.mkstemp(prefix="kipi-real-path-", suffix=".jsonl")
+    os.close(fd)
+    env = _count_env(dict(os.environ))
+    env["KIPI_REAL_PATH_LOG"] = log
+    env["PYTHONPATH"] = os.pathsep.join([str(OBSERVER_DIR)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
+    t0 = time.monotonic()
+    try:
+        result = subprocess.run(command, shell=True, cwd=paths.repo_root,
+                                capture_output=True, text=True, env=env)
+        took = time.monotonic() - t0
+        seen: set[str] = set()
+        for line in Path(log).read_text(errors="replace").splitlines():
+            try:
+                seen.update(json.loads(line).get("paths", []))
+            except ValueError:
+                continue
+    finally:
+        Path(log).unlink(missing_ok=True)
+    return result, took, seen
+
+
+def _real_path(paths: Paths, allowed: list[str], seen_per_check: dict[str, set[str]]) -> dict:
+    root = paths.repo_root.resolve()
+    targets, not_observed = [], []
+    for a in allowed:
+        if "*" in a or _is_test_path(a) or not (paths.repo_root / a).is_file():
+            continue
+        if a.endswith(".py"):
+            targets.append(a)
+        elif Path(a).suffix in (".sh", ".js", ".mjs", ".ts"):
+            not_observed.append(a)
+    per_check = {}
+    driven: set[str] = set()
+    for command, seen in seen_per_check.items():
+        hits = set()
+        for s in seen:
+            try:
+                rel = Path(s).resolve().relative_to(root).as_posix()
+            except (ValueError, OSError):
+                continue          # outside the repo: a copy in a temp dir lands here
+            if rel in targets:
+                hits.add(rel)
+        per_check[command] = sorted(hits)
+        driven |= hits
+    status = "ok" if (driven or not targets) else "refused"
+    return {"targets": targets, "driven": sorted(driven), "per_check": per_check,
+            "not_observed": not_observed, "status": status}
+
+
+def _verify_v2(paths: Paths, state: dict, checks: list[str]) -> int:
+    from check_budget import full_suite_checks
+    issue_id = state["issue_id"]
+    full = full_suite_checks(checks)
+    if full:
+        sys.stderr.write(
+            f"verify refused before running anything: {full[0]!r} runs the full suite. CI runs it "
+            "once per PR for every issue; a spec that names it runs it twice and costs every "
+            "issue ten minutes. Name the tests for the files this issue changes (founder, "
+            "2026-09-18: not 6000 tests for every single thing).\n")
+        return 2
+
+    unnamed = _unnamed_test_runs(paths, checks)
+    if unnamed:
+        sys.stderr.write(
+            f"verify refused before running anything: {unnamed[0]!r} starts a test runner "
+            "without naming a test file, so the tests it ran cannot be counted against the tests "
+            "that exist. name the test files this issue changes.\n")
+        return 2
+    try:
+        raw = os.environ.get(REPEAT_BUDGET_ENV)
+        budget = REPEAT_BUDGET_S if raw is None else float(raw)
+        if not (0 < budget < float("inf")):
+            raise ValueError
+    except ValueError:
+        sys.stderr.write(f"verify refused before running anything: {REPEAT_BUDGET_ENV}={raw!r} is "
+                         "not a finite positive number of seconds.\n")
+        return 2
+    budget = min(REPEAT_BUDGET_S, budget)
+    sized = check_budget.size_class(paths.repo_root)
+    depth = check_budget.depth(sized["class"])
+
+    evidence, seen, seconds, outputs = [], {}, {}, {}
+    for command in checks:
+        result, took, observed = _run_observed(paths, command)
+        blob = (result.stdout or "") + (result.stderr or "")
+        evidence.append({"command": command, "returncode": result.returncode,
+                         "output_sha256": hashlib.sha256(blob.encode("utf-8")).hexdigest(),
+                         "ran_at": _now_iso()})
+        seen[command], seconds[command] = observed, took
+        outputs[command] = (result.stdout or "", result.stderr or "")
+    state["verified_evidence"] = evidence
+    failed = [e for e in evidence if e["returncode"] != 0]
+    if failed:
+        _write_state(paths, state)
+        for e in failed:
+            sys.stderr.write(f"check FAILED (rc={e['returncode']}): {e['command']}\n")
+        sys.stderr.write(f"{len(failed)} of {len(evidence)} required_check(s) failed; "
+                         "no verified receipt written.\n")
+        return 2
+
+    refusals = []
+    real = _real_path(paths, list(state.get("allowed_files_snapshot") or []), seen)
+    if real["status"] == "refused":
+        refusals.append(
+            f"no required check ran any of {real['targets']} at its tracked path. A test that "
+            f"runs a copy proves the copy. Limits of this check: {REAL_PATH_LIMITS}.")
+    counts = [_defined_vs_ran(paths, c, *outputs[c]) for c in checks]
+    for row in counts:
+        if row["status"] == "refused":
+            refusals.append(f"{row['command']}: {row['reason']} ({', '.join(row.get('files', []))})")
+    mutants = _mutant_rows(paths, issue_id, outputs)
+    for row in mutants["rows"]:
+        if row["status"] == "silent":
+            refusals.append(
+                f"mutant {row['name']!r} ({row['file']}): its run shows no test failing that the "
+                "clean run did not, so the tests were shown unable to fail. Strengthen the test "
+                "until this mutant fails it, then record the mutant again.")
+
+    first = sum(seconds.values())
+    n = min(depth["repeat_max"], int(budget // first)) if first > 0 else depth["repeat_max"]
+    if n < depth["repeat_min"]:
+        slowest = max(seconds, key=seconds.get)
+        refusals.append(
+            f"the required checks take {first:.0f}s a pass, so only {n} run(s) fit the "
+            f"{budget:.0f}s evidence budget and at least {depth['repeat_min']} are needed "
+            f"(size class {sized['class']}: {sized['reasons'][0]}). Slowest: "
+            f"{slowest!r} at {seconds[slowest]:.0f}s. Narrow it to the files this issue changes.")
+        green = 0
+    else:
+        green = 1
+        for _ in range(n - 1):
+            ok = all(subprocess.run(c, shell=True, cwd=paths.repo_root, capture_output=True,
+                                    text=True).returncode == 0 for c in checks)
+            green += ok
+        if green < n:
+            refusals.append(f"green {green} of {n} runs: a check that fails some of the time "
+                            "is not a green.")
+    result_green = {
+        "real_path": real,
+        "defined_vs_ran": counts,
+        "mutants": mutants,
+        # The class is sealed with the count, so close can say which minimum it held n to.
+        "repeats": {"green": green, "n": n, "first_pass_seconds": round(first, 2),
+                    "budget_seconds": budget, "size_class": sized["class"],
+                    "repeat_min": depth["repeat_min"]},
+    }
+    state["verified_green"] = result_green
+    if refusals:
+        _write_state(paths, state)
+        for r in refusals:
+            sys.stderr.write(f"verify refused: {r}\n")
+        return 2
+    state["verified_seal"] = _evidence_seal(issue_id, evidence, result_green)
+    stamp = _write_receipt(paths, state, "verified")
+    print(json.dumps({"verified": issue_id, "at": stamp, "checks_run": len(evidence),
+                      "checks": [e["command"] for e in evidence],
+                      "real_path": {c: f for c, f in real["per_check"].items()},
+                      "not_observed": real["not_observed"],
+                      "defined_vs_ran": [{k: r[k] for k in ("command", "defined", "ran", "skipped", "status")
+                                          if k in r} for r in counts],
+                      "mutants": {k: mutants[k] for k in ("status", "reason", "rows")},
+                      "repeats": f"{green} of {n}"}))
+    return 0
+
+
+def _green_shape_problems(green, sized: dict) -> list[str]:
+    """What close checks on a contract-2 issue: presence and shape, never truth.
+
+    The repeat minimum is the one the change earns at CLOSE, not the one sealed at verify:
+    an S verify (2 repeats) on a change that then grew to L must not close on 2."""
+    if not isinstance(green, dict):
+        return ["no computed green recorded"]
+    probs = []
+    real = green.get("real_path")
+    if not isinstance(real, dict) or real.get("status") != "ok":
+        probs.append("real_path missing or not ok")
+    counts = green.get("defined_vs_ran")
+    if not isinstance(counts, list) or any(not isinstance(r, dict) or r.get("status") not in ("ok", "not counted")
+                                           for r in counts):
+        probs.append("defined_vs_ran missing or refused")
+    rep = green.get("repeats")
+    floor = check_budget.depth(sized["class"])["repeat_min"]
+    if (not isinstance(rep, dict) or not isinstance(rep.get("n"), int) or rep.get("n", 0) < floor
+            or rep.get("green") != rep.get("n")):
+        # The class's reason rides along: "size class L" alone sent an agent with one
+        # uncommitted patch to re-verify instead of commit (PR #620 review, major 1).
+        probs.append(f"repeats missing, under the minimum of {floor} for size class "
+                     f"{sized['class']} ({sized['reasons'][0]}), or not all green")
+    return probs
+
+
+def _changed_paths(repo_root: Path, base: str) -> set[str] | None:
+    """Tracked paths that differ from `base` (committed, staged or not) plus untracked ones.
+    None when git cannot answer, so the caller can refuse rather than read it as "nothing"."""
+    out: set[str] = set()
+    for cmd in (["git", "diff", "--name-only", "--no-renames", "-z", base],
+                ["git", "ls-files", "--others", "--exclude-standard", "-z"]):
+        r = subprocess.run(cmd, cwd=str(repo_root), capture_output=True, text=True)
+        if r.returncode != 0:
+            return None
+        out.update(p for p in r.stdout.split("\0") if p)
+    return out
+
+
+def _runner_owned(paths: Paths, rel: str) -> bool:
+    """The runner's own workspace (state, specs, findings, receipts) and bytecode: written by
+    Python and the test run, never the issue's deliverable."""
+    if rel.startswith(".prd-os/") or "__pycache__/" in rel or rel.endswith(".pyc"):
+        return True
+    for d in (paths.state_path.parent, paths.issues_dir, paths.findings_dir,
+              paths.receipts_path.parent):
+        try:
+            rel_d = str(d.resolve().relative_to(paths.repo_root.resolve()))
+        except ValueError:
+            continue
+        if rel_d not in ("", ".") and (rel == rel_d or rel.startswith(rel_d + "/")):
+            return True
+    return False
+
+
+def _upstream_paths(repo_root: Path, base: str) -> set[str]:
+    """Paths whose current change is main's, not the issue's. One rule for every branch shape:
+
+    a path is main's when main changed it between merge-base(base, U) and merge-base(HEAD, U),
+    and it still holds exactly main's content at merge-base(HEAD, U). U is the remote default.
+
+    why (PR #1122, three rounds, one patch each): "changed since approve" is not "authored by
+    this issue". Main moves the diff through a merge. Round 1 skipped main's paths only on a
+    hardcoded origin/main, round 2 only when the base was an ancestor of the meeting point,
+    and round 3 found that a branch carrying a commit at approve breaks that premise. Both
+    merge-bases exist for any shape, so there is no ancestry condition. The content condition
+    keeps a Bash write on top of a file main changed attributed to the issue, and an evil
+    merge commit cannot hide a stray, because merge commits are never skipped as a whole."""
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=str(repo_root), capture_output=True, text=True)
+    # The remote's default branch, not a hardcoded main: 8 fleet repos use another name
+    # (PR #1122 round 2). origin/HEAD first, then main, then master.
+    head = git("symbolic-ref", "-q", "refs/remotes/origin/HEAD").stdout.strip()
+    upstream = next((ref for ref in (head, "refs/remotes/origin/main", "refs/remotes/origin/master")
+                     if ref and git("rev-parse", "--verify", "-q", ref).returncode == 0), None)
+    if not upstream:
+        return set()
+    then = git("merge-base", base, upstream).stdout.strip()
+    now = git("merge-base", "HEAD", upstream).stdout.strip()
+    if not then or not now or then == now:
+        return set()
+    r = git("diff", "--name-only", "--no-renames", "-z", then, now)
+    if r.returncode != 0:
+        return set()
+    moved = {p for p in r.stdout.split("\0") if p}
+    # Not main's content any more (edited after the merge, or in the merge itself): the issue's.
+    differs = _changed_paths(repo_root, now)
+    return moved - differs if differs is not None else set()
+
+
+_PLUGIN_MANIFEST = re.compile(r"^(plugins/[^/]+/)\.claude-plugin/plugin\.json$")
+
+
+def _scope_base(paths: Paths) -> dict | None:
+    """HEAD and every path already changed at approve. Taken once, at approve."""
+    sha = _git_head_sha(paths.repo_root)
+    if not sha:
+        return None
+    changed = _changed_paths(paths.repo_root, sha)
+    if changed is None:
+        return None
+    return {"sha": sha, "preexisting": sorted(changed)}
+
+
+def _out_of_scope(paths: Paths, state: dict) -> list[str] | None:
+    """Every path this issue changed that its allowed_files snapshot does not cover.
+
+    why (ASK-2130): the scope hook fires only on Edit, Write and NotebookEdit, so a write made
+    through Bash (`python3 -c`, a shell redirect) was never checked. Measured 2026-09-26: the
+    Edit of an out-of-scope file was refused and the same write through `python3 -c` went
+    through. A hook that reads command text cannot see a computed path, so the check moved to
+    the one place every write shows up: the diff at verify.
+    Limit, stated: a path already changed at approve is not attributed to the issue, so a
+    second write to it is not seen. None means no base was recorded (approved before this)."""
+    base = state.get("scope_base")
+    if not isinstance(base, dict) or not base.get("sha"):
+        return None
+    changed = _changed_paths(paths.repo_root, base["sha"])
+    if changed is None:
+        return ["(git could not list the changed paths)"]
+    allowed = list(state.get("allowed_files_snapshot") or [])
+    disallowed = list(state.get("disallowed_files_snapshot") or [])
+    skip = (set(base.get("preexisting") or []) | _workflow_control_plane_paths(state)
+            | _upstream_paths(paths.repo_root, base["sha"]))
+
+    def in_scope(rel):
+        return (not any(_match(pat, rel) for pat in disallowed)
+                and any(_match(pat, rel) for pat in allowed))
+
+    mine = [rel for rel in sorted(changed - skip) if not _runner_owned(paths, rel)]
+    bad = []
+    for rel in mine:
+        if in_scope(rel):
+            continue
+        # The pre-commit hook bumps a plugin's version whenever the plugin changes (PR #1122
+        # round 1). That bump rides along with an in-scope change in the same plugin.
+        m = _PLUGIN_MANIFEST.match(rel)
+        if m and any(o != rel and o.startswith(m.group(1)) and in_scope(o) for o in mine):
+            continue
+        bad.append(rel)
+    return bad
+
+
 def cmd_verify(paths: Paths, args: argparse.Namespace) -> int:
     """Run every required_check, record rc + output hash, write the receipt.
 
@@ -715,7 +1514,27 @@ def cmd_verify(paths: Paths, args: argparse.Namespace) -> int:
     if not state.get("issue_id"):
         sys.stderr.write("no active issue\n")
         return 2
+    # Scope first, before any check runs, so a check's own output files cannot count.
+    stray = _out_of_scope(paths, state)
+    if stray is None:
+        sys.stderr.write("note: no scope base in the issue state (approved before ASK-2130, or git "
+                         "could not read HEAD at approve); the diff was not compared to "
+                         "allowed_files. Run `issue_runner.py approve` again to record one.\n")
+    elif stray:
+        sys.stderr.write(
+            f"DSSE scope block at verify: {len(stray)} changed path(s) not in allowed_files for "
+            f"{state['issue_id']}:\n" + "".join(f"  {p}\n" for p in stray[:20]) +
+            "Revert them, or widen allowed_files in the spec and run `issue_runner.py amend`. "
+            "No verified receipt written.\n")
+        return 2
     checks = state.get("required_checks_snapshot") or []
+    if state.get("verify_contract") == VERIFY_CONTRACT:
+        if not checks:
+            sys.stderr.write(
+                "no required_checks in the spec snapshot; nothing to verify. "
+                "Add a check to the issue spec, or amend the spec if it is wrong.\n")
+            return 2
+        return _verify_v2(paths, state, list(checks))
     evidence = []
     for command in checks:
         result = subprocess.run(command, shell=True, cwd=paths.repo_root,
@@ -756,6 +1575,39 @@ def cmd_verify(paths: Paths, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_mutant(paths: Paths, args: argparse.Namespace) -> int:
+    """Record one mutant run. The ONLY writer of <state_dir>/mutants/<issue_id>/<name>.json.
+
+    Run it with the mutant applied to the tracked file; put the code back before verify,
+    which judges the record against its own clean run. This verb records, never judges, so
+    a count can only reach the receipt through verify (ASK-2768)."""
+    state = _read_state(paths)
+    issue_id = state.get("issue_id")
+    if not issue_id:
+        sys.stderr.write("no active issue\n")
+        return 2
+    d = _mutant_dir(paths, issue_id)
+    if not MUTANT_NAME.match(args.name):
+        sys.stderr.write(f"refusing mutant name {args.name!r}: lowercase letters, digits and "
+                         f"dashes only, so the record stays inside {_rel(paths, d)}.\n")
+        return 2
+    runs = []
+    for command in state.get("required_checks_snapshot") or []:
+        r = subprocess.run(command, shell=True, cwd=paths.repo_root, capture_output=True, text=True,
+                           env=_count_env(dict(os.environ)))
+        runs.append({"command": command, "returncode": r.returncode,
+                     "stdout": r.stdout or "", "stderr": r.stderr or ""})
+    d.mkdir(parents=True, exist_ok=True)
+    path = d / f"{args.name}.json"
+    path.write_text(json.dumps({"name": args.name, "issue_id": issue_id,
+                                "head_sha": _git_head_sha(paths.repo_root),
+                                "ran_at": _now_iso(), "runs": runs}, indent=2))
+    print(json.dumps({"mutant": args.name, "recorded": _rel(paths, path),
+                      "returncodes": [r["returncode"] for r in runs],
+                      "next": "put the code back, then run `issue_runner.py verify`"}))
+    return 0
+
+
 def cmd_triage(paths: Paths, args: argparse.Namespace) -> int:
     """Compute triage completeness from the findings ledger, then write.
 
@@ -792,6 +1644,12 @@ def cmd_approve(paths: Paths, args: argparse.Namespace) -> int:
     path, fm, text = _load_spec(paths, issue_id)
     current = (fm.get("status") or "").strip()
     if current == "in-progress":
+        # A reload (/issue-start then /issue-approve) builds fresh state with no scope base,
+        # and verify then skipped the diff check (PR #1122 round 1). Take it now: what was
+        # already changed before the reload counts as preexisting, the stated limit.
+        if not state.get("scope_base"):
+            state["scope_base"] = _scope_base(paths)
+            _write_state(paths, state)
         print(json.dumps({"approved": issue_id, "status": "in-progress", "note": "already"}))
         return 0
     if current != "open":
@@ -814,6 +1672,7 @@ def cmd_approve(paths: Paths, args: argparse.Namespace) -> int:
     state["required_checks_snapshot"] = list(fm.get("required_checks", []) or [])
     state["disallowed_files_snapshot"] = list(fm.get("disallowed_files", []) or [])
     state["deliverables_count_snapshot"] = approved_count
+    state["scope_base"] = _scope_base(paths)
     state.setdefault("amendments", [])
     _write_state(paths, state)
     print(json.dumps({"approved": issue_id, "status": "in-progress"}))
@@ -852,6 +1711,11 @@ def cmd_amend(paths: Paths, args: argparse.Namespace) -> int:
     state["required_checks_snapshot"] = new_snapshot["required_checks"]
     state["disallowed_files_snapshot"] = new_snapshot["disallowed_files"]
     state["deliverables_count_snapshot"] = amended_count
+    # ASK-1810: up only. An issue loaded before contract 2 existed reaches it through amend
+    # (a reload would reset its review cap); anything that is not the integer 2 counts as 1.
+    held = state.get("verify_contract")
+    state["verify_contract"] = max(held if isinstance(held, int) and not isinstance(held, bool) else 1,
+                                   VERIFY_CONTRACT)
     receipts = state.setdefault("receipts", {k: None for k in RECEIPT_FIELDS})
     receipts["verified"] = None
     receipts["reviewed"] = None
@@ -885,6 +1749,65 @@ def cmd_close(paths: Paths, args: argparse.Namespace) -> int:
     if not issue_id:
         sys.stderr.write("no active issue\n")
         return 2
+    # The scope check again at close (PR #1122 round 2): a write made after verify would
+    # otherwise close with a permanent receipt.
+    stray = _out_of_scope(paths, state)
+    if stray:
+        sys.stderr.write(
+            f"cannot close {issue_id}: {len(stray)} changed path(s) not in allowed_files:\n"
+            + "".join(f"  {p}\n" for p in stray[:20])
+            + "Revert them, or widen allowed_files in the spec and run `issue_runner.py amend`.\n")
+        return 2
+    # ASK-3827: the class of the change being CLOSED. A receipt earned while the change was
+    # S does not cover it after it grew, so both the repeats and the review kinds read this.
+    sized = check_budget.size_class(paths.repo_root)
+    if state.get("verify_contract") == VERIFY_CONTRACT and state["receipts"].get("verified"):
+        # ASK-1810. First, so an edited green is named for what it is rather than hidden
+        # behind a missing-receipt message.
+        green = state.get("verified_green")
+        probs = _green_shape_problems(green, sized)
+        if probs:
+            sys.stderr.write(f"cannot close {issue_id}: the verified receipt's computed evidence is not whole "
+                             f"({'; '.join(probs)}). {GREEN_SHAPE_TEXT}. Re-run "
+                             "`issue_runner.py verify`.\n")
+            return 2
+        if state.get("verified_seal") != _evidence_seal(issue_id, state.get("verified_evidence") or [], green):
+            sys.stderr.write(f"cannot close {issue_id}: the verified receipt does not match its "
+                             f"evidence. {GREEN_SHAPE_TEXT}. Re-run `issue_runner.py verify`.\n")
+            return 2
+    # After the ASK-1810 check on purpose: a tampered green is named first.
+    # RUNTIME RECEIPT (RCA 2026-10-02 / 2026-10-06): an issue whose title claims
+    # a gate, cap, meter, budget, ledger, guard, limit, rate or quota fix closed on
+    # source that read correctly and had never fired on the real caller. It needs a
+    # receipt of a real call; runtime_receipt.py is mirrored from prd-os.
+    runtime_ref = None
+    try:
+        _p, _fm, _t = _load_spec(paths, issue_id)
+        terms = runtime_receipt.claims_runtime_control(str(_fm.get("title") or ""))
+    except FileNotFoundError:
+        terms = []
+    if terms:
+        # Bound to THIS issue: it names one of the issue's allowed files, it ran
+        # after the issue was loaded, and no other issue's close row holds it
+        # (PR #610 review, major 1: one `date` capture closed any issue).
+        used: dict[str, str] = {}
+        for _src, _n, line in ledger_fragments.iter_lines(paths.receipts_path):
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            ref = row.get("runtime_receipt") if isinstance(row, dict) else None
+            if isinstance(ref, dict) and ref.get("sha256") and row.get("issue_id") != issue_id:
+                used[ref["sha256"]] = str(row.get("issue_id") or "another issue")
+        try:
+            runtime_ref = runtime_receipt.load_receipt(
+                getattr(args, "runtime_receipt", None), terms,
+                repo_root=paths.repo_root,
+                bind_to=list(state.get("allowed_files_snapshot") or _fm.get("allowed_files") or []),
+                not_before=state.get("loaded_at"), used=used)
+        except runtime_receipt.ReceiptError as exc:
+            sys.stderr.write(f"cannot close {issue_id}: {exc}\n")
+            return 2
     missing = [k for k in RECEIPT_FIELDS if not state["receipts"].get(k)]
     if missing:
         sys.stderr.write(
@@ -956,7 +1879,7 @@ def cmd_close(paths: Paths, args: argparse.Namespace) -> int:
 
     # The `verified` receipt must still match the evidence that produced it.
     # Without this, close trusts a field anyone with filesystem access can type.
-    if state["receipts"].get("verified"):
+    if state["receipts"].get("verified") and state.get("verify_contract") != VERIFY_CONTRACT:
         expected = _evidence_seal(issue_id, state.get("verified_evidence") or [])
         if state.get("verified_seal") != expected:
             sys.stderr.write(
@@ -972,11 +1895,13 @@ def cmd_close(paths: Paths, args: argparse.Namespace) -> int:
     # close trusts a field anyone with filesystem access can type.
     if state["receipts"].get("reviewed"):
         completions = state.get("review_completions") or {}
-        missing = [k for k in REVIEW_KINDS if k not in completions]
+        missing = [k for k in _required_review_kinds(sized) if k not in completions]
         if missing:
             sys.stderr.write(
                 f"cannot close {issue_id}: the reviewed receipt is set but "
-                f"{missing} never completed.\n")
+                f"{missing} never completed, and size class {sized['class']} "
+                f"({sized['reasons'][0]}) needs it. If the change grew after its "
+                "review, run /issue-review for the missing kind.\n")
             return 2
         # REREAD the artifacts. The seal proves the stored RECORD is
         # self-consistent; it says nothing about the file still being there.
@@ -1040,7 +1965,12 @@ def cmd_close(paths: Paths, args: argparse.Namespace) -> int:
         "findings_triaged_at": state["receipts"].get("findings_triaged"),
         "commit_sha": sha,
     }
-    _append_receipt(paths.receipts_path, receipt)
+    finding_class = _closed_finding_class(paths, marker["prd_id"], marker["finding_id"])
+    if finding_class is not None:
+        receipt["finding_class"] = finding_class
+    if runtime_ref is not None:
+        receipt["runtime_receipt"] = runtime_ref
+    landed = _append_receipt(paths.receipts_path, receipt)
     new_text = re.sub(
         r"(?m)^status:\s*.+$", "status: closed", text, count=1
     )
@@ -1054,7 +1984,7 @@ def cmd_close(paths: Paths, args: argparse.Namespace) -> int:
         "spec": str(path.relative_to(paths.repo_root)),
         "amendments_flushed": len(amendments),
         "commit_sha": sha,
-        "receipt": str(paths.receipts_path.relative_to(paths.repo_root)),
+        "receipt": str(landed.relative_to(paths.repo_root)),
     }))
     return 0
 
@@ -1160,7 +2090,7 @@ def _enforce_spine_contract(paths, fm: dict, marker: dict, issue_id: str) -> str
             return (f"cannot close {issue_id}: bypass_check exited "
                     f"{result.returncode}:\n{tail}\n")
         try:
-            sys.path.insert(0, str(paths.repo_root / "plugins" / "prd-os" / "scripts"))
+            _use_prd_os(paths.repo_root)
             import prd_runner as _prd_runner
             from config import load as _load_config
             cfg = _load_config(paths.repo_root)
@@ -1239,6 +2169,12 @@ def cmd_allowed_files(paths: Paths, args: argparse.Namespace) -> int:
     return 0
 
 
+def _required_review_kinds(sized: dict) -> list[str]:
+    """The kinds a `reviewed` receipt needs: every kind the class gives a slot."""
+    caps = check_budget.depth(sized["class"])["review_cap"]
+    return [k for k in REVIEW_KINDS if caps[k] > 0]
+
+
 def cmd_record_review(paths: Paths, args: argparse.Namespace) -> int:
     if args.kind not in REVIEW_KINDS:
         sys.stderr.write(f"kind must be one of {REVIEW_KINDS}; got {args.kind!r}\n")
@@ -1249,11 +2185,23 @@ def cmd_record_review(paths: Paths, args: argparse.Namespace) -> int:
         return 2
     rounds = state.setdefault("review_rounds", {k: 0 for k in REVIEW_KINDS})
     current = rounds.get(args.kind, 0)
-    cap = REVIEW_CAP_DEFAULTS[args.kind]
+    # ASK-3827: the cap is the one the diff's size class earns, read fresh on every claim,
+    # so a change that grows between rounds earns the bigger budget.
+    sized = check_budget.size_class(paths.repo_root)
+    caps = check_budget.depth(sized["class"])["review_cap"]
+    cap = caps[args.kind]
     override = os.environ.get(REVIEW_CAP_OVERRIDE_ENV) == "1"
+    if args.dry:
+        sys.stderr.write(f"size class {sized['class']}: cap: standard {caps['standard']}, "
+                         f"adversarial {caps['adversarial']} ({'; '.join(sized['reasons'])})\n")
+        print(json.dumps({"dry": True, "kind": args.kind, "size_class": sized["class"],
+                          "reasons": sized["reasons"], "caps": caps, "round": current,
+                          "would_claim": current < cap or override}))
+        return 0
     if current >= cap and not override:
         sys.stderr.write(
-            f"review cap reached for {args.kind}: {current}/{cap}. "
+            f"review cap reached for {args.kind}: {current}/{cap} "
+            f"(size class {sized['class']}: {sized['reasons'][0]}). "
             f"Findings beyond this round should auto-defer. "
             f"Override with {REVIEW_CAP_OVERRIDE_ENV}=1 if you really want another round.\n"
         )
@@ -1276,6 +2224,8 @@ def cmd_record_review(paths: Paths, args: argparse.Namespace) -> int:
         "round": rounds[args.kind],
         "cap": cap,
         "capped": rounds[args.kind] >= cap,
+        "size_class": sized["class"],
+        "caps": caps,
     }))
     return 0
 
@@ -1332,17 +2282,352 @@ def cmd_complete_review(paths: Paths, args: argparse.Namespace) -> int:
     # two kinds. Writing it after the first completion let `close` report
     # reviewed work while the adversarial pass had never run -- Codex caught
     # exactly that, twice (PR #110 rounds 2 and 3). One completion is not the
-    # review; it is half of it.
-    missing = [k for k in REVIEW_KINDS if k not in completions]
+    # review; it is half of it. Which kinds make it whole is the size class's call
+    # (ASK-3827): an S change earns no adversarial pass, so its standard pass is whole.
+    sized = check_budget.size_class(paths.repo_root)
+    missing = [k for k in _required_review_kinds(sized) if k not in completions]
     if missing:
         _write_state(paths, state)
         print(json.dumps({"recorded": args.kind, "verdict": args.verdict,
-                          "awaiting": missing, "reviewed": None}))
+                          "awaiting": missing, "reviewed": None,
+                          "size_class": sized["class"]}))
         return 0
     state["reviewed_seal"] = _review_seal(state["issue_id"], completions)
     stamp = _write_receipt(paths, state, "reviewed")
     print(json.dumps({"reviewed": state["issue_id"], "kind": args.kind,
                       "verdict": args.verdict, "at": stamp}))
+    return 0
+
+
+REVIEWER_CONTEXT = "kipi/reviewer-approved"
+IMPORT_RULING = ("one review per issue through pr-review-agent.sh, a second round only for a "
+                 "blocker or major, delta only")
+_VERDICT_LINE = re.compile(r"\A## Verdict: (APPROVE(?: WITH NITS)?)[ \t]*$", re.M)
+# The public-repo floor body (pr-verdict-lib.sh review_public_counts_line) has no heading:
+# "[DEGRADED (...). ]Verdict: APPROVE. Findings: N. ...". PR #815 round 1: a real approve
+# under a success status refused because only the heading form matched.
+_FLOOR_VERDICT = re.compile(
+    r"\A(?:DEGRADED \([^)]*\)\. )?Verdict: (APPROVE(?: WITH NITS)?)\. Findings: ")
+# Any verdict, approving or not: a REQUEST CHANGES round carries findings too (ASK-5005).
+_VERDICT_ANY = re.compile(r"\A## Verdict: [A-Z]", re.M)
+_FLOOR_ANY = re.compile(r"\A(?:DEGRADED \([^)]*\)\. )?Verdict: [A-Z][A-Z ]*\. Findings: ")
+
+
+def _approve_word(body: str) -> str | None:
+    m = _VERDICT_LINE.search(body) or _FLOOR_VERDICT.search(body)
+    return m.group(1) if m else None
+
+
+def _gh_json(*args: str):
+    # PR #815 round 1: no gh on PATH raised FileNotFoundError past the refusal path as a
+    # traceback and rc=1. A missing or hung gh is a refusal like any other.
+    try:
+        r = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"gh {' '.join(args[:2])}: {exc}") from exc
+    if r.returncode != 0:
+        raise RuntimeError(f"gh {' '.join(args[:2])}: {(r.stderr or r.stdout).strip()[:200]}")
+    return json.loads(r.stdout)
+
+
+def _read_pr_verdict(repo: str, pr: str, local: str | None) -> tuple[str, dict, dict]:
+    """(head, status, comment) for the approving verdict on the PR's current head.
+
+    Raises ValueError with the refusal reason. The binding is the status, not the comment:
+    pr-review-agent.sh posts kipi/reviewer-approved on the sha it reviewed with the comment
+    as target_url, and the comment body carries no sha.
+    """
+    head = _gh_json("pr", "view", pr, "--repo", repo, "--json", "headRefOid")["headRefOid"]
+    if local != head:
+        raise ValueError(f"{repo}#{pr} head is {head[:12]} but this tree is at "
+                         f"{(local or 'no commit')[:12]}. The verdict covers different code; push "
+                         "this tree and let pr-review-agent.sh review its head")
+    statuses = _gh_json("api", f"repos/{repo}/commits/{head}/statuses?per_page=100")
+    ours = [st for st in statuses if st.get("context") == REVIEWER_CONTEXT]
+    if not ours:
+        raise ValueError(f"no {REVIEWER_CONTEXT} verdict on {repo}#{pr} head {head[:12]}. Either "
+                         "the reviewer has not run on this head or the head moved since its review")
+    newest = ours[0]   # the statuses API lists newest first; the merge gate reads the same one
+    if newest.get("state") != "success":
+        raise ValueError(f"the newest {REVIEWER_CONTEXT} on {head[:12]} is {newest.get('state')} "
+                         f"({newest.get('description') or 'no description'}). Only an approve imports")
+    m = re.search(r"#issuecomment-(\d+)$", newest.get("target_url") or "")
+    if not m:
+        raise ValueError(f"the {REVIEWER_CONTEXT} status links no PR comment "
+                         f"({newest.get('target_url')!r}), so there is no verdict to copy")
+    comment = _gh_json("api", f"repos/{repo}/issues/comments/{m.group(1)}")
+    again = _gh_json("pr", "view", pr, "--repo", repo, "--json", "headRefOid")["headRefOid"]
+    if again != head:
+        raise ValueError(f"{repo}#{pr} head moved during the import ({head[:12]} then {again[:12]})")
+    author = (comment.get("user") or {}).get("login")
+    poster = (newest.get("creator") or {}).get("login")
+    if not author or author != poster:
+        raise ValueError(f"the linked comment is by {author!r} and the status by {poster!r}; the "
+                         "verdict must come from the reviewer that set the status")
+    if not str(comment.get("issue_url", "")).endswith(f"/issues/{pr}"):
+        raise ValueError(f"the linked comment is not on {repo}#{pr}")
+    if not _approve_word(comment.get("body") or ""):
+        raise ValueError("the linked comment does not open with an approving verdict line")
+    return head, newest, comment
+
+
+_SEVERITY_ROW = re.compile(r"\A(blocker|major|minor|nit)\|", re.I)
+_LINE_SUFFIX = re.compile(r":\d+(?:-\d+)?\Z")
+
+
+def _reviewer_rounds(repo: str, pr: str, reviewer: str, upto: int) -> list[dict]:
+    """Every verdict comment `reviewer` posted on the PR, up to the approving one.
+
+    WHY ALL ROUNDS (ASK-5005). Chief #432: rounds 1 and 2 held 9 findings, one major, in
+    comments before the approving one. Reading only the approving comment left the ledger
+    empty and triage passed with nothing to check. A later comment is not this import's.
+    """
+    try:
+        r = subprocess.run(["gh", "api", f"repos/{repo}/issues/{pr}/comments?per_page=100",
+                            "--paginate", "--jq", ".[]"],
+                           capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"gh api comments: {exc}") from exc
+    if r.returncode != 0:
+        raise RuntimeError(f"gh api comments: {(r.stderr or r.stdout).strip()[:200]}")
+    out = []
+    for line in r.stdout.splitlines():
+        if not line.strip():
+            continue
+        c = json.loads(line)
+        if ((c.get("user") or {}).get("login") == reviewer and int(c.get("id", 0)) <= upto
+                and (_VERDICT_ANY.search(c.get("body") or "")
+                     or _FLOOR_ANY.search(c.get("body") or ""))):
+            out.append(c)
+    return out
+
+
+def _comment_findings(body: str) -> list[dict]:
+    """Rows of the FIRST complete FINDINGS block in one verdict comment.
+
+    First, not last: pr-review-agent.sh posts its canonical block (already picked by
+    findings_block) at the top, and the raw reviewer output below it can echo a template
+    block. Row shape: severity|claim|path[:line][|nonblocking]; a claim may hold '|'.
+    """
+    m = re.search(r"^FINDINGS:[ \t]*\n(.*?)^END FINDINGS", body, re.M | re.S)
+    rows = []
+    for line in (m.group(1).splitlines() if m else []):
+        line = line.strip()
+        if not _SEVERITY_ROW.match(line):
+            continue
+        parts = line.split("|")
+        nonblocking = len(parts) > 3 and parts[-1].strip().lower() == "nonblocking"
+        if nonblocking:
+            parts = parts[:-1]
+        if len(parts) < 3:
+            continue
+        loc = parts[-1].strip()
+        claim = "|".join(parts[1:-1]).strip()
+        if not loc or not claim:
+            continue
+        path = _LINE_SUFFIX.sub("", loc)
+        text = claim + (f" ({loc})" if loc != path else "")
+        if nonblocking:
+            text += " [reviewer marked nonblocking]"
+        rows.append({"severity": parts[0].lower(), "body": text, "affected_path": path})
+    return rows
+
+
+_STATED_COUNT = re.compile(r"(?:^|\. )Findings: (\d+)", re.M)
+
+
+def _stated_count(body: str) -> int:
+    m = _STATED_COUNT.search(body)
+    return int(m.group(1)) if m else 0
+
+
+def _local_review_rows(repo: str, pr: str) -> list[dict]:
+    """Rows from pr-review-agent.sh's own review records of this PR on this machine.
+
+    WHY (PR #819 round 1, major). On a public repo the PR comment carries counts only, by
+    design (review_public_body), so the comment held no rows and the import sealed with an
+    empty ledger: the ASK-5005 failure on the repo this plugin ships in. The reviewer keeps
+    the full review at $HOME/.config/kipi/pr-reviews/<owner>_<name>__pr-<N>-<stamp>.md;
+    each file's LAST complete block is its verdict block, as findings_block reads it.
+    Every record of the PR is read: an extra round's rows are still this reviewer's
+    findings on this PR, and over-reading is the safe direction for triage.
+    """
+    d = Path(os.environ.get("KIPI_PR_REVIEWS_DIR") or Path.home() / ".config/kipi/pr-reviews")
+    rows = []
+    for f in sorted(d.glob(f"{repo.replace('/', '_')}__pr-{pr}-*.md")):
+        try:
+            text = f.read_text(errors="replace")
+        except OSError:
+            continue
+        blocks = re.findall(r"^FINDINGS:[ \t]*\n.*?^END FINDINGS", text, re.M | re.S)
+        if blocks:
+            rows.extend(_comment_findings(blocks[-1]))
+    return rows
+
+
+def _import_findings(paths: Paths, state: dict, rounds: list[dict],
+                     repo: str = "", pr: str = "") -> tuple[int, int]:
+    """Write every round's findings through issue_findings.py add. Returns (rc, added).
+
+    The same writer /issue-review uses, so the rows are byte-for-byte the standard shape
+    (one writer to the ledger). A row already in the ledger is not written again, so a
+    retried or repeated import, or a finding a later round repeats, stays one row.
+    """
+    issue_id = state["issue_id"]
+    source = "claude-adversarial"   # pr-review-agent.sh records itself as claude-adversarial
+    existing = set()
+    path = _findings_path(paths, issue_id)
+    if path.is_file():
+        for raw in path.read_text().splitlines():
+            if raw.strip():
+                rec = json.loads(raw)
+                existing.add((rec.get("severity"), rec.get("body"), rec.get("affected_path")))
+    found, blind = [], 0
+    for c in rounds:
+        got = _comment_findings(c.get("body") or "")
+        if not got and _stated_count(c.get("body") or "") > 0:
+            blind += 1   # a counts-only round: the rows live in the local review record
+        found.extend(got)
+    if blind:
+        local = _local_review_rows(repo, pr)
+        if not local:
+            # Stated findings with no rows anywhere is a refusal, never a silent pass:
+            # findings_added 0 would read as a clean review at 3am.
+            sys.stderr.write(
+                f"refusing import: {blind} reviewer round(s) on {repo}#{pr} state findings "
+                "but carry no FINDINGS block (public-repo counts-only comment), and no local "
+                "review record of this PR was found under ~/.config/kipi/pr-reviews. Nothing "
+                "was claimed. Run the import on the machine that ran pr-review-agent.sh.\n")
+            return 2, 0
+        found.extend(local)
+    new = []
+    for row in found:
+        key = (row["severity"], row["body"], row["affected_path"])
+        if key not in existing:
+            existing.add(key)
+            new.append(row)
+    if not new:
+        return 0, 0
+    r = subprocess.run(
+        [sys.executable, str(Path(__file__).resolve().parent / "issue_findings.py"), "add",
+         issue_id, "--source", source,
+         "--allowed-files-json", json.dumps(state.get("allowed_files_snapshot", []))],
+        input=json.dumps(new), capture_output=True, text=True,
+        env={**os.environ, "CLAUDE_PROJECT_DIR": str(paths.repo_root)})
+    if r.returncode != 0:
+        sys.stderr.write(f"refusing import: the findings ledger refused the rows: "
+                         f"{(r.stderr or r.stdout).strip()[:300]}\n")
+        return 2, 0
+    return 0, len(new)
+
+
+def cmd_import_review(paths: Paths, args: argparse.Namespace) -> int:
+    """Take pr-review-agent.sh's approving verdict on the PR as this issue's standard review.
+
+    WHY (ASK-4949). The fleet's one reviewer is pr-review-agent.sh: a verdict comment on
+    the PR and the kipi/reviewer-approved status on the head it read. `close` only took a
+    receipt from /issue-review, so an issue the fleet reviewer approved could not close.
+    On chief PR #433 the receipt was made by hand: the comment copied into
+    .prd-os/reviews/, then record-review and complete-review, claiming the slot after the
+    review had run. This verb does that from the evidence, and the verdict it seals says
+    "imported" and quotes the ruling that lets it fill every required kind.
+    """
+    import contextlib
+    import io
+    state = _read_state(paths)
+    if not state.get("issue_id"):
+        sys.stderr.write("no active issue\n")
+        return 2
+    repo, pr = args.repo, str(args.pr)
+    try:
+        head, status, comment = _read_pr_verdict(repo, pr, _git_head_sha(paths.repo_root))
+        # The approving comment's id is the one the status links; _read_pr_verdict checked it.
+        upto = int(re.search(r"#issuecomment-(\d+)$", status["target_url"]).group(1))
+        rounds_seen = _reviewer_rounds(repo, pr, comment["user"]["login"], upto)
+    except (RuntimeError, ValueError, KeyError, TypeError, IndexError) as exc:
+        sys.stderr.write(f"refusing import: {exc}\n")
+        return 2
+    required = _required_review_kinds(check_budget.size_class(paths.repo_root))
+    # A kind already COMPLETED is skipped, never re-claimed (ASK-4990). On class M the real
+    # /issue-review standard pass completed and Codex never ran adversarial: the precheck
+    # refused the whole import on standard's full slot, and the override it suggested
+    # re-claimed standard past its cap and overwrote the real review's verdict and artifact.
+    # Only an APPROVING completion is skipped (PR #819 round 1): a completed REQUEST
+    # CHANGES is not a review this import may stand beside, so its kind stays in the
+    # precheck and refuses at the cap, as before.
+    completed = (state.get("review_completions") or {})
+    kinds = [k for k in required
+             if not str((completed.get(k) or {}).get("verdict", "")).strip().upper()
+             .startswith("APPROVE")]
+    # Every kind's slot is checked before any is claimed, so a refused import burns nothing.
+    # PR #815 round 1 scar: the loop claimed and sealed standard, then refused on an
+    # adversarial slot /issue-review had claimed before codex failed (chief #432's state).
+    # Each retry ate another standard round until the issue needed an override to close.
+    for k in kinds:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            cmd_record_review(paths, argparse.Namespace(kind=k, dry=True))
+        dry = json.loads(out.getvalue())
+        if not dry["would_claim"]:
+            sys.stderr.write(
+                f"refusing import: review cap reached for {k}: {dry['round']}/{dry['caps'][k]} "
+                f"(size class {dry['size_class']}). Nothing was claimed. A slot claimed by a "
+                f"review that never completed needs {REVIEW_CAP_OVERRIDE_ENV}=1 to import.\n")
+            return 2
+    # The findings go in before any slot is claimed: a ledger refusal is still a refusal
+    # that burns nothing, and a crash after this point leaves true rows a retry dedupes.
+    rc, added = _import_findings(paths, state, rounds_seen, repo, pr)
+    if rc != 0:
+        return rc
+    # Every refusal is above this line, so a refused import never burns a review slot.
+    #
+    # ONE IMPORTED VERDICT IS THE WHOLE REVIEW, AT EVERY SIZE CLASS. Founder ruling
+    # 2026-11-14 (binding): "one review per issue through pr-review-agent.sh, a second
+    # round only for a blocker or major, delta only." pr-review-agent.sh is the adversarial
+    # reviewer by its own provenance: its header says reviews are recorded as
+    # `claude-adversarial`. So its approve fills every kind the size class requires. The
+    # scar: chief #432 was class L, Codex was out, and complete-review refused the receipt
+    # for want of an adversarial pass that the ruling says the fleet reviewer already is.
+    body = comment["body"]
+    word = _approve_word(body)
+    verdict = (f"{word} (imported from pr-review-agent.sh on {repo}#{pr} at {head[:12]}; "
+               f"counts as the {{kind}} review under the founder ruling 2026-11-14: "
+               f"{IMPORT_RULING!r})")
+    imported = {"source": "pr-review-agent.sh", "repo": repo, "pr": int(pr), "head": head,
+                "comment_url": status.get("target_url"), "reviewer": comment["user"]["login"],
+                # 'delta <base>..<sha>' and DEGRADED live only here (ASK-3884); keep them.
+                "status_description": status.get("description"),
+                "ruling": IMPORT_RULING}
+    rounds, done = {}, {}
+    for k in kinds:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cmd_record_review(paths, argparse.Namespace(kind=k, dry=False))
+        if rc != 0:
+            return rc
+        rounds[k] = json.loads(out.getvalue())["round"]
+        art = paths.repo_root / ".prd-os/reviews" / f"{state['issue_id']}-{k}-r{rounds[k]}.md"
+        art.parent.mkdir(parents=True, exist_ok=True)
+        art.write_bytes(body.encode("utf-8"))   # byte for byte what the reviewer posted
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = cmd_complete_review(paths, argparse.Namespace(
+                kind=k, verdict=verdict.format(kind=k), evidence_file=str(art)))
+        if rc != 0:
+            return rc
+        done = json.loads(out.getvalue())
+        # Provenance lands in the same pass that sealed this kind, so no early return can
+        # leave a sealed completion without it (PR #815 round 1).
+        state = _read_state(paths)
+        state["review_completions"][k]["imported"] = {**imported, "imported_at": _now_iso()}
+        _write_state(paths, state)
+    print(json.dumps({"imported": kinds, "skipped_completed": [k for k in required
+                                                                if k not in kinds],
+                      "rounds": rounds, "verdict": word,
+                      "findings_added": added, "rounds_read": len(rounds_seen),
+                      "reviewed": done.get("reviewed") or
+                      (state.get("receipts") or {}).get("reviewed") and state["issue_id"],
+                      "awaiting": done.get("awaiting", [])}))
     return 0
 
 
@@ -1393,6 +2678,9 @@ def main(argv: list[str] | None = None) -> int:
 
     p_load = sub.add_parser("load")
     p_load.add_argument("issue_id")
+    p_load.add_argument("--age-override", dest="age_override", metavar="REASON", default=None,
+                        help="start despite the aging list (ASK-3826); writes a row to "
+                             ".prd-os/gate-bypasses.jsonl naming the reason and each blocker")
     p_load.set_defaults(func=cmd_load)
 
     sub.add_parser("status").set_defaults(func=cmd_status)
@@ -1408,6 +2696,9 @@ def main(argv: list[str] | None = None) -> int:
     p_mark.set_defaults(func=cmd_mark)
 
     sub.add_parser("verify").set_defaults(func=cmd_verify)
+    p_mutant = sub.add_parser("mutant", help="record one mutant run for verify to judge")
+    p_mutant.add_argument("name")
+    p_mutant.set_defaults(func=cmd_mutant)
     sub.add_parser("triage").set_defaults(func=cmd_triage)
 
     sub.add_parser("approve").set_defaults(func=cmd_approve)
@@ -1416,7 +2707,12 @@ def main(argv: list[str] | None = None) -> int:
     p_amend.add_argument("--reason", required=True, help="why the spec is being amended")
     p_amend.set_defaults(func=cmd_amend)
 
-    sub.add_parser("close").set_defaults(func=cmd_close)
+    p_close = sub.add_parser("close")
+    p_close.add_argument("--runtime-receipt", dest="runtime_receipt",
+                         help="JSON receipt of a REAL call; required when the issue "
+                              "title claims a gate/cap/meter/budget/ledger/guard/limit/"
+                              "rate/quota fix (runtime_receipt.py capture)")
+    p_close.set_defaults(func=cmd_close)
     sub.add_parser("clear").set_defaults(func=cmd_clear)
     sub.add_parser("allowed-files").set_defaults(func=cmd_allowed_files)
 
@@ -1431,7 +2727,16 @@ def main(argv: list[str] | None = None) -> int:
 
     p_record = sub.add_parser("record-review")
     p_record.add_argument("kind", help="standard|adversarial")
+    p_record.add_argument("--dry", action="store_true",
+                          help="print the size class and its caps; claim nothing")
     p_record.set_defaults(func=cmd_record_review)
+
+    p_import = sub.add_parser("import-review",
+                              help="take pr-review-agent.sh's approving verdict on the PR's "
+                                   "current head as the standard review (ASK-4949)")
+    p_import.add_argument("--pr", required=True, type=int)
+    p_import.add_argument("--repo", required=True, help="owner/name")
+    p_import.set_defaults(func=cmd_import_review)
 
     args = parser.parse_args(argv)
     paths = Paths(_resolve_repo_root(args.repo_root))

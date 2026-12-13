@@ -16,13 +16,28 @@
 # linear-worker.sh because it drives that script rather than reimplementing it.
 #
 # EXITS (audited against .claude/rules/loop-exits.md)
+#   0 already landed  -> no open PR, but a PR THIS run opened on the branch has
+#                        merged (ASK-4112). Past goal met: nothing is left to
+#                        review, arm or receipt. Also --dry, which does nothing.
 #   1 goal met        -> verdict record reads APPROVE / APPROVE WITH NITS
 #   2 turn cap        -> MAX_ROUNDS (default 4), the ceiling on rounds
 #   5 no progress     -> same verdict AND no new commit on the branch two rounds
 #                        running: the rework is not moving, stop burning rounds
-#   7 error threshold -> no PR, or a review that produced no verdict
+#   7 error threshold -> no PR, a review that produced no verdict, or a verdict
+#                        only the DEGRADED Opus fallback produced (ASK-2036).
+#                        The third meaning is NAMED here rather than left to the
+#                        branch: sp-bb12f937 is the same file reusing exit 8 for
+#                        a new meaning and leaving this contract describing the
+#                        old one, and a contract that lags its code is how the
+#                        next reader picks the wrong code.
 #   4 wall clock      -> inherited: each round is bounded inside the worker
 #                        (1800s work) and the reviewer (2400s review)
+#   3 budget cap      -> the worker exited 3: the usage breaker is holding this
+#                        bot, so the round did NO work by design. Charges no
+#                        attempt and pages nobody. NAMED here rather than left
+#                        to the branch, for the reason the exit-7 line above
+#                        already gives: a contract that lags its code is how the
+#                        next reader picks the wrong code (ASK-2010).
 #
 # Usage: converge.sh --issue ASK-150 [--max-rounds 4] [--dry]
 #
@@ -123,6 +138,56 @@ KIPI_GH_REPO_ARGS="$(gh_repo_args "$TARGET_SLUG")"
 export KIPI_GH_REPO_ARGS
 # shellcheck disable=SC2086
 pr_for_branch() { gh pr list $KIPI_GH_REPO_ARGS --head "$BRANCH" --json number -q '.[0].number' 2>/dev/null; }
+# THE MERGED HALF OF THE SAME QUESTION, asked only when pr_for_branch finds no
+# open PR (ASK-4112). pr_for_branch uses gh's default state, which is OPEN, so a
+# PR that merged before converge looked read as "no PR": 7 of 29 exit-7 stops
+# from 2026-11-02 to 2026-11-09 were merged PRs (the ASK-796 PR opened
+# 15:29:40Z, merged 15:31:13Z, STOP exit-7 at 15:34:05Z). Each charged an
+# attempt and paged on a run whose work had landed. pr_for_branch is left
+# byte-identical so an open PR keeps today's path.
+#
+# ONLY A PR THIS RUN OPENED COUNTS. The branch name is reused (sana/<id>), so a
+# reopened ticket can carry an old merged PR. Counting that one would report a
+# run that produced nothing as landed. The worker spends minutes before any PR
+# exists, so a few seconds of skew between this clock and GitHub's cannot move a
+# real PR to the wrong side of the start.
+#
+# Prints "number<TAB>mergedAt" of the latest such merge, or nothing. Any gh or
+# parse failure prints nothing, which falls back to today's exit-7: an unknown
+# is not a merge.
+# shellcheck disable=SC2086
+merged_pr_for_branch_since() {
+  MERGED_JSON="$(gh pr list $KIPI_GH_REPO_ARGS --head "$BRANCH" --state merged \
+      --json number,createdAt,mergedAt 2>/dev/null)" python3 - "$1" <<'PY' 2>/dev/null
+import json, os, sys
+from datetime import datetime
+
+def stamp(value):
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+
+start = stamp(sys.argv[1])
+try:
+    rows = json.loads(os.environ.get("MERGED_JSON") or "[]")
+except ValueError:
+    rows = []
+if start is None or not isinstance(rows, list):
+    raise SystemExit(0)
+best = None
+for row in rows:
+    if not isinstance(row, dict) or not isinstance(row.get("number"), int):
+        continue
+    created, merged = stamp(row.get("createdAt")), stamp(row.get("mergedAt"))
+    if created is None or merged is None or created < start:
+        continue
+    if best is None or merged > best[1]:
+        best = (row["number"], merged, row.get("mergedAt"))
+if best:
+    print("%d\t%s" % (best[0], best[2]))
+PY
+}
 # The head sha comes from pr_head_sha in the shared lib, not a local copy of the
 # same `gh pr view`: this driver and linear-worker.sh now BOTH compare it against
 # the sha a review pinned, and two private readers of one input is how those two
@@ -257,10 +322,17 @@ trap 'on_interrupt HUP  129' HUP
 # TARGET_REPO is already derived at the top of this file from KIPI_TARGET_REPO,
 # the carrier kipi-dispatch.sh sets. The information was here; this line was
 # reading the wrong variable.
+# NEVER THE MAIN CHECKOUT (ASK-3526, PR #579 review). The callers add, commit
+# and reset in the tree this returns. `worktree list` puts the main checkout
+# first, so a human with this branch checked out there would have had a receipt
+# commit and a reset land in their working tree. preflight check 5 no longer
+# refuses a dirty main checkout, so this line is part of what keeps human work
+# out of reach. The main checkout is skipped by position, the one fact git
+# guarantees about it.
 receipt_tree() {
   git -C "$TARGET_REPO" worktree list --porcelain 2>/dev/null \
     | awk -v want="branch refs/heads/$1" \
-        '/^worktree /{p=substr($0,10)} $0==want{print p; exit}'
+        '/^worktree /{n++; p=substr($0,10)} n>1 && $0==want{print p; exit}'
 }
 
 # receipt_append <ledger> <issue> <sha> <verdict-record> <tree-head>
@@ -371,12 +443,23 @@ PY
 # has to be the ledger.
 #
 # Same shape as PR #23's own LEDGER_PREFIX allowance, deliberately: converge may
-# only ever add to a reviewed head the one file that gate lets past.
+# only ever add to a reviewed head the receipt paths that gate lets past.
+#
+# ONE RULE, ASKED, NOT COPIED (PR #621 round 2, finding 1). This was its own
+# string compare against .prd-os/receipts.jsonl, and receipt-carry-approval.sh
+# kept a second copy. When ASK-3829 moved close receipts into
+# .prd-os/receipts.d/ fragments, both copies read a fragment as unreviewed code:
+# "receipt: NOT pushing", RECEIPT_MISS, and the approval carry never reached.
+# What counts as a receipt path now lives in the carry script's delta_kind
+# alone, and this asks it. A carry script that cannot be run answers nothing,
+# which refuses the push: the safe side.
 receipt_only_ahead() {
-  local tree="$1" sha="$2" gained
+  local tree="$1" sha="$2" gained head
   git -C "$tree" merge-base --is-ancestor "$sha" HEAD 2>/dev/null || return 1
   gained="$(git -C "$tree" diff --name-only "$sha" HEAD 2>/dev/null)" || return 1
-  [ -z "$gained" ] || [ "$gained" = ".prd-os/receipts.jsonl" ]
+  [ -z "$gained" ] && return 0
+  head="$(git -C "$tree" rev-parse HEAD 2>/dev/null)" || return 1
+  [ "$(bash "$SCRIPT_DIR/receipt-carry-approval.sh" --delta-kind "$tree" "$sha" "$head" 2>>"$LOG")" = "receipt-only" ]
 }
 
 # WHY THE RECEIPT NEEDS A CHANNEL OUT OF THIS FUNCTION (PR #42 review, finding 1
@@ -534,7 +617,124 @@ receipt_lock_drop() {
   RECEIPT_LOCK_HELD=""
 }
 
-# receipt_confirm_origin <tree> <sha> <record>
+# approval_carry <tree> <reviewed-sha>   (called BEFORE the branch moves)
+#
+# THE RECEIPT COMMIT CANCELLED THE APPROVAL IT RECORDS (ASK-1888). A commit status
+# is per-sha, and the receipt is a commit, so every approved PR ended its run
+# with `kipi/reviewer-approved=success` on the reviewed sha and nothing on the
+# head GitHub merges. Measured 2026-09-19: 31 approved PRs red on their current
+# head, 25 of them behind this file's own receipt commit, while the terminal page
+# told the founder "GitHub lands it, no human merge needed" every time.
+#
+# THE ORDER IS THE SAFETY (codex, PR #376 rounds 1 and 2). GitHub's status API has
+# no compare-and-swap, so copying a green onto a commit that is already a PR head
+# can bury a REQUEST CHANGES that lands in the gap. Two rounds of patching that
+# gap each found another way to lose, so the gap is removed instead:
+#
+#   1. push the receipt commit to a STAGING ref named after its own sha. It
+#      exists on GitHub, no branch points at it, no PR shows it, and nobody can
+#      be reviewing it. A ref per sha is always new, so the push never rewrites
+#      anything and needs no force.
+#   2. carry the approval onto that sha.
+#   3. only then does the caller move the branch to it.
+#
+# Every reviewer verdict on that sha is therefore NEWER than the copy, and GitHub
+# shows the newest status per context. The copy always comes first, so it cannot
+# bury anything. Whatever happens here the caller still moves the branch: the
+# receipt has to land either way, and a head with no carried approval is exactly
+# where this PR was before this function existed.
+#
+# CARRY_MISS is this function's channel to the terminal page, same reason
+# RECEIPT_MISS exists: `say` reaches the log, the page reaches a human, and a page
+# that says "no human merge needed" over a red head is the lie this issue is about.
+CARRY_MISS=""; CARRY_FIX=""
+CARRY_STAGING_PREFIX="refs/kipi/receipt-staging"
+approval_carry() {
+  local tree="$1" reviewed="$2" head staging out rc
+  CARRY_MISS=""
+  if [ -z "$TARGET_SLUG" ]; then
+    # `gh api` takes no -R and resolves {owner}/{repo} from cwd, which is the
+    # dispatcher's home checkout (the ASK-738 scar). No slug, no post.
+    #
+    # NOT A MISS. No slug means converge has no GitHub repo it can name, so there
+    # is no status context it could read or write and nothing it can claim either
+    # way. The page says what it said before this function existed. A miss is for
+    # a carry that was POSSIBLE and did not happen.
+    say "carry: no owner/repo slug for $TARGET_REPO, so there is no status API to carry an approval through"
+    return 0
+  fi
+  head="$(git -C "$tree" rev-parse HEAD 2>/dev/null)" || head=""
+  if [ -z "$head" ]; then
+    CARRY_MISS="could not read the receipt commit in $tree, so the approval was not carried"
+    say "carry: $CARRY_MISS"
+    return 0
+  fi
+  staging="$CARRY_STAGING_PREFIX/$head"
+  if ! git -C "$tree" push -q origin "HEAD:$staging" 2>>"$LOG"; then
+    CARRY_MISS="could not push the receipt commit to $staging (see $LOG), so the approval was not carried"
+    say "carry: $CARRY_MISS"
+    return 0
+  fi
+  out="$(bash "$SCRIPT_DIR/receipt-carry-approval.sh" "$tree" "$reviewed" "$head" "$TARGET_SLUG" 2>&1)"; rc=$?
+  say "$(printf '%s' "$out" | tail -1)"
+  if [ "$rc" != "0" ]; then
+    CARRY_MISS="the approval was NOT carried onto the receipt commit (rc=$rc: $(printf '%s' "$out" | tail -1))"
+  fi
+  # Best-effort tidy. A leftover staging ref is clutter, never a gate input.
+  git -C "$tree" push -q origin ":$staging" 2>>"$LOG" || true
+  return 0
+}
+
+# approval_confirm <tree> <reviewed-sha> <pr>   (origin has the last word)
+#
+# A RETRY MUST NOT LAUNDER A RED HEAD (codex, PR #376 round 3). approval_carry runs
+# only on the path that pushes a receipt. On a retry the receipt is already on
+# origin, that path returns early, CARRY_MISS was reset to empty, and the page
+# went back to "no human merge needed" over a head the carry never reached. Same
+# mistake the receipt itself made once: success decided from what THIS run did,
+# instead of from what origin has (see receipt_confirm_origin below).
+#
+# So this asks GitHub, every run, after the receipt is confirmed: does the head
+# origin actually has carry a live reviewer approval? It never posts. Carrying
+# onto a head that is already live is the racy case approval_carry exists to
+# avoid, so the remedy it names is a real review of that head.
+approval_confirm() {
+  local tree="$1" reviewed="$2" pr="${3:-}" head state
+  [ -n "$TARGET_SLUG" ] || return 0          # no status API to ask; see approval_carry
+  head="$(git -C "$tree" rev-parse FETCH_HEAD 2>/dev/null)" || head=""
+  if [ -z "$head" ] || [ "$head" = "$reviewed" ]; then
+    return 0                                  # the reviewed sha IS the head: the reviewer's own status is on it
+  fi
+  state="$(bash "$SCRIPT_DIR/receipt-carry-approval.sh" --head-state "$TARGET_SLUG" "$head" 2>>"$LOG")" || state="unreadable"
+  if [ "$state" = "success" ]; then
+    CARRY_MISS=""
+    say "carry: CONFIRMED -- origin's head $(printf '%.12s' "$head") carries a live reviewer approval"
+    return 0
+  fi
+  # "COULD NOT ASK" IS NOT "THE ANSWER WAS NO" (ASK-1905 nit 2). head_state exits
+  # 1 rather than printing `none` precisely so the two stay distinguishable, and
+  # then this function collapsed them back into one sentence prescribing a full
+  # re-review. Re-reviewing a PR fixes nothing about an expired token or a dead
+  # network, so an unreadable GitHub gets its own claim and its own remedy.
+  if [ "$state" = "unreadable" ]; then
+    CARRY_MISS="converge could not read GitHub's verdict for origin's head $(printf '%.12s' "$head") (state: unreadable), so nothing here says whether it is approved or not"
+    CARRY_FIX="gh auth status, then check the network, then re-run: kipi converge --issue $ISSUE"
+    say "carry: $CARRY_MISS"
+    return 0
+  fi
+  CARRY_MISS="origin's head $(printf '%.12s' "$head") carries no live reviewer approval (state: $state), and converge will not copy one onto a head that is already live"
+  # THE REMEDY IS PASTEABLE OR IT IS NOT A REMEDY (ASK-1905 nit 1). This line
+  # carried a literal `<pr>` while the PR number was in scope two frames up, so
+  # the operator had to go find it before running the command the page handed
+  # them. The number is threaded down from receipt_ensure rather than read off
+  # the $PR global: a page that is right only because a caller happened to leave
+  # a global set is right by accident.
+  CARRY_FIX="bash $SCRIPT_DIR/pr-review-agent.sh ${pr:-<pr>} --issue $ISSUE --post"
+  say "carry: $CARRY_MISS"
+  return 0
+}
+
+# receipt_confirm_origin <tree> <sha> <record> <pr>
 #
 # A LOCAL COMMIT IS NOT DELIVERY (round 2, finding 1 -- major). Success used to
 # be decided from the working tree: a line in the ledger FILE set receipted=1,
@@ -554,7 +754,7 @@ receipt_lock_drop() {
 # The probe is a throwaway copy of ORIGIN's ledger, so an append lands in a
 # tempfile and changes nothing.
 receipt_confirm_origin() {
-  local tree="$1" sha="$2" record="$3" probe rc
+  local tree="$1" sha="$2" record="$3" pr="${4:-}" probe rc
   if ! git -C "$tree" fetch -q origin "$BRANCH" 2>>"$LOG"; then
     say "receipt: could not reach origin/$BRANCH to confirm the receipt landed (see $LOG), so this run claims nothing about it"
     RECEIPT_MISS="${RECEIPT_MISS:-converge could not reach origin/$BRANCH to confirm a receipt landed, so nothing here proves one did}"
@@ -568,6 +768,7 @@ receipt_confirm_origin() {
   if [ "$rc" = "3" ]; then
     RECEIPT_MISS=""; RECEIPT_FIX=""
     say "receipt: CONFIRMED on origin/$BRANCH -- validate reads a receipt for $ISSUE at $(printf '%.12s' "$sha")"
+    approval_confirm "$tree" "$sha" "$pr"
     return 0
   fi
   say "receipt: origin/$BRANCH carries NO receipt for $ISSUE at $(printf '%.12s' "$sha"). Whatever happened in the worktree, the head CI reads has nothing on it."
@@ -641,7 +842,7 @@ receipt_ensure() {
     RECEIPT_MISS="another converge run held the receipt lock for $BRANCH, so this run wrote none"
     RECEIPT_FIX="let the other run finish, then re-run: kipi converge --issue $ISSUE"
   fi
-  receipt_confirm_origin "$tree" "$sha" "$record"
+  receipt_confirm_origin "$tree" "$sha" "$record" "$pr"
   return 0
 }
 
@@ -776,6 +977,9 @@ receipt_transaction() {
     return 0
   fi
 
+  # BEFORE the branch moves, never after. See approval_carry.
+  approval_carry "$tree" "$sha"
+
   if git -C "$tree" push -q origin "HEAD:refs/heads/$BRANCH" 2>>"$LOG"; then
     say "receipt: pushed -- origin/$BRANCH now carries it, so validate reads it"
   else
@@ -786,6 +990,9 @@ receipt_transaction() {
   return 0
 }
 
+# Stamped once, before round 1, so "a PR this run opened" has one meaning in
+# every round (ASK-4112, merged_pr_for_branch_since).
+RUN_START="$(TS)"
 LAST_VERDICT=""; LAST_SHA=""; ROUND=0
 while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
   ROUND=$((ROUND + 1))
@@ -805,11 +1012,72 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
   # unwritable ledger is caught there with exit 8 rather than twice.
   python3 "$LEDGER" "$ATTEMPTS" clear-flag "$ISSUE" refused_no_pr >>"$LOG" 2>&1 \
     || say "note: could not clear the stale refusal marker for $ISSUE; see $LOG"
+  # SAME CLEAR FOR THE ENVIRONMENTAL HALT (ASK-873), and for the same reason: a
+  # marker left by an earlier round would suppress a REAL failure's attempt
+  # forever, which is the retry-forever bug this file closes, inverted.
+  python3 "$LEDGER" "$ATTEMPTS" clear-flag "$ISSUE" env_halt >>"$LOG" 2>&1 \
+    || say "note: could not clear the stale env-halt marker for $ISSUE; see $LOG"
   $WORKER_CMD --apply --limit 1 --issue "$ISSUE" >>"$LOG" 2>&1
   WRC=$?
 
+  # A BRAKED ROUND IS NOT A FAILED ONE (ASK-2010; claude review of PR #472,
+  # major 1). rc=3 is the usage breaker holding this bot: the worker exited
+  # before the fetch, the claim and the worktree, so the round did NO work and
+  # that is deliberate. WRC was read here and spent on two message strings, so a
+  # braked round fell through to the no-PR branch below -- it charged the issue
+  # an attempt and paged "Sana could not open a PR", blaming the agent for work
+  # the fleet's own budget refused. Three of those mark a healthy issue STUCK.
+  #
+  # Same reasoning as the env_halt branch just below, and deliberately a
+  # different code: an exhausted account is the machine being unavailable (9),
+  # an over-share is a budget the fleet chose to enforce (3). The worker,
+  # control.py and this driver all answer 3 for a pause, so no caller has to
+  # parse a message to tell a brake from a break.
+  #
+  # NO PAGE: the breaker files its own single Linear ticket on the way into the
+  # pause and stays quiet while it holds. A second page from here would be one
+  # ticket per round for a condition that is already on the board.
+  if [ "$WRC" -eq 3 ]; then
+    say "$ISSUE was NOT ATTEMPTED: the usage breaker is holding this bot, so the round did no work by design. No attempt is charged and nobody is paged (the breaker files its own ticket); the issue stays retryable and the brake grants a trial run 24h in."
+    exit 3
+  fi
+
+  # AN UNATTEMPTED ISSUE IS NOT A FAILED ONE (ASK-873). The worker halts and
+  # charges nothing when the RUNNER is unavailable -- an exhausted account is
+  # a property of the machine, identical for every issue. Without this read,
+  # the driver charges the attempt the worker deliberately withheld, and the
+  # fix that stopped 11 healthy issues going TERMINAL holds in the worker
+  # while leaking straight back in from here.
+  # READ BEFORE ANYTHING LOOKS AT THE PR (PR #421 round 15, major). It used to
+  # sit inside the no-PR branch only, so a halt on an issue that already had an
+  # open PR (a rework round) went on to the verdict logic and paged exit 7 or 5
+  # every tick, blaming the review or the agent. The mark is this round's alone:
+  # it was cleared just above, before the worker ran.
+  ENV_HALT_MARK="$(python3 "$LEDGER" "$ATTEMPTS" get "$ISSUE" env_halt "" 2>/dev/null || echo "")"
+  if [ -n "$ENV_HALT_MARK" ] && [ "$ENV_HALT_MARK" != "None" ]; then
+    say "$ISSUE was NOT ATTEMPTED: the runner itself was unavailable, which is a condition of the machine and not of this issue. No attempt is charged; it stays retryable and will be picked up once the runner is back."
+    # NO PAGE FOR A MACHINE OUTAGE (PR #421 round 1, major). The worker already
+    # paged once for the outage, under its shared claim; the exit-7 below filed
+    # one "Sana could not open a PR" ticket per issue per tick for the same dead
+    # account, blaming the agent. Exit 9, the worker's own infra code, with no
+    # notify: nothing is charged or ticketed.
+    exit 9
+  fi
+
   PR="$(pr_for_branch)"
   if [ -z "$PR" ]; then
+    # A MERGED PR IS THE WORK LANDING, NOT A MISSING PR (ASK-4112). Read before
+    # the attempt logic below, because that logic charges the ledger and pages.
+    # Charging here is what turned 7 landed runs into failures in one week.
+    # No page: nothing is left for anyone to do, and GitHub's merge already
+    # closed the ticket through Linear's integration.
+    MERGED_ROW="$(merged_pr_for_branch_since "$RUN_START")"
+    if [ -n "$MERGED_ROW" ]; then
+      MERGED_PR="$(printf '%s' "$MERGED_ROW" | cut -f1)"
+      MERGED_AT="$(printf '%s' "$MERGED_ROW" | cut -f2)"
+      say "DONE exit-0: PR #$MERGED_PR on $BRANCH already MERGED at $MERGED_AT, opened by this run (started $RUN_START). Round $ROUND, worker rc=$WRC. No attempt charged and no page: the work landed."
+      exit 0
+    fi
     # CHARGE THE ATTEMPT ONLY IF THE WORKER DID NOT (ASK-833). Comparing the
     # counter across the run is what makes this idempotent: the worker's own
     # "exited 0 but opened no PR" bump already moved it, and charging a second
@@ -838,11 +1106,17 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
       # success. An attempt that was not PERSISTED did not happen, so the run
       # says so and stops on its own exit code rather than blending into the
       # ordinary no-PR case that the dispatcher expects to see repeatedly.
-      if ! python3 "$LEDGER" "$ATTEMPTS" bump-attempt "$ISSUE" \
+      BUMP_RC=0
+      python3 "$LEDGER" "$ATTEMPTS" bump-attempt "$ISSUE" \
            "converge stopped at exit-7: no PR on $BRANCH after round $ROUND (worker rc=$WRC, recorded nothing itself)" \
-           >>"$LOG" 2>&1; then
-        say "STOP exit-8: could not record the attempt in $ATTEMPTS. The 3-attempt cap keys on that file, so it cannot trip while the write fails and this issue would retry forever. Fix the ledger before re-dispatching; see $LOG"
-        bash "$NOTIFY" "converge $ISSUE: attempts ledger unwritable -- the retry cap is not enforceable until it is fixed" 2>/dev/null || true
+           >>"$LOG" 2>&1 || BUMP_RC=$?
+      if [ "$BUMP_RC" -ne 0 ]; then
+        # Exit 5 is a test aiming at the live ledger (ASK-4052), not an unwritable
+        # file, so the page names that cause (PR #669 review round 2, same class).
+        if [ "$BUMP_RC" -eq 5 ]; then _why="refused: this run is under a test and $ATTEMPTS is the live ledger; set KIPI_STATE_DIR in the test"
+        else _why="attempts ledger unwritable"; fi
+        say "STOP exit-8: could not record the attempt in $ATTEMPTS ($_why). The 3-attempt cap keys on that file, so it cannot trip while the write fails and this issue would retry forever. Fix the ledger before re-dispatching; see $LOG"
+        bash "$NOTIFY" "converge $ISSUE: $_why -- the retry cap is not enforceable until it is fixed" 2>/dev/null || true
         exit 8
       fi
     fi
@@ -870,8 +1144,60 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
   #
   # The gate's NOTE goes through `say` so it lands in the run log with everything
   # else. Swallowing it would silently grandfather the blind spot it announces.
-  GATE_NOTE="$(rework_gate "$VERDICT" "" "$REVIEWED_SHA" "$SHA")"; GATE=$?
+  #
+  # ARGUMENT 5 ARMS ASK-2036, and it is read from the SAME record the verdict and
+  # the reviewed sha come from -- one record, one read per field, no second
+  # reader. Empty for every pre-ASK-445 record, which the gate treats exactly as
+  # it treats an absent head_sha: today's behaviour, unchanged.
+  REVIEW_DEGRADED="$(degraded_from_record "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$PR")")"
+  GATE_NOTE="$(rework_gate "$VERDICT" "" "$REVIEWED_SHA" "$SHA" "$REVIEW_DEGRADED")"; GATE=$?
   [ -n "$GATE_NOTE" ] && say "$GATE_NOTE"
+  # 50 = THE ONLY REVIEW ON RECORD IS THE DEGRADED FALLBACK (ASK-2036). Codex was
+  # down, Opus filled the required status so the repo would not wedge, and the
+  # record says so. The code may well be fine; nothing independent has read it.
+  #
+  # TERMINAL FOR THIS RUN, NOT ANOTHER ROUND. Falling through to the rework loop
+  # would dispatch Sana against an approved diff with no findings to act on, and
+  # the review at the end of that round hits the SAME outage and writes the same
+  # degraded record -- rounds spent to the cap with nothing learned. The one
+  # thing that clears this is codex answering, which is a condition of the
+  # machine and not something a round can change (`self-healing-retry.md` rule 5:
+  # environmental-trigger stops on attempt 1).
+  #
+  # NO RECEIPT AND NO ARM, both deliberate: the receipt writer below is reached
+  # only from gate 10, and arming here would hand the PR to GitHub to land on a
+  # green status that a degraded review posted. Exit 7 rather than a new code --
+  # it is the existing "the review did not produce something we can act on" stop,
+  # and the redrives already re-enter a PR parked there, which is exactly the
+  # behaviour wanted once codex is back.
+  #
+  # "NOT ARMED" WAS A CLAIM THIS BRANCH COULD NOT MAKE (PR #446 review, finding
+  # 1 -- major, filed against the worker's copy of the same hole). The worker runs
+  # FIRST inside every round of this loop and its step 5 arms unconditionally 42
+  # lines before its own review, so by the time this branch reads the record the
+  # PR can already be queued to land -- on a `kipi/reviewer-approved` the degraded
+  # fallback posted itself. Declining to arm does not unqueue it. So the arm comes
+  # off here, through the one shared disarm, and the record is rewritten so the
+  # next reader is not told GitHub still owns this merge.
+  if [ "$GATE" = "50" ]; then
+    DEG_AMREC="$REVIEWS_DIR/$(artifact_key "$TARGET_SLUG" "$PR").automerge"
+    automerge_disarm "$PR" "$TARGET_REPO" "$LOG"
+    case "$AUTOMERGE_DISARM_STATE" in
+      disarmed)
+        record_automerge "$DEG_AMREC" "unarmed"
+        [ "$AUTOMERGE_DISARM_WAS" = "1" ] && say "auto-merge DISARMED on PR #$PR by converge -- it was queued to land on a review only the degraded fallback ran"
+        DEG_ARM="not armed" ;;
+      armed)
+        record_automerge "$DEG_AMREC" "armed"
+        DEG_ARM="STILL ARMED and gh refused to turn it off (${AUTOMERGE_DISARM_ERR:-gh printed no reason}) -- it can land unreviewed, run: gh pr merge --disable-auto $PR" ;;
+      *)
+        record_automerge "$DEG_AMREC" "unknown"
+        DEG_ARM="of UNKNOWN arm state -- gh answered neither the disarm nor the state (${AUTOMERGE_DISARM_ERR:-gh printed no reason}), run: gh pr merge --disable-auto $PR" ;;
+    esac
+    say "STOP exit-7: PR #$PR reads '$VERDICT', but that verdict came from the DEGRADED Opus fallback -- codex never read this code, so it is not an independent review. Not merged, $DEG_ARM. Re-review once codex answers: kipi review $PR --issue $ISSUE --post"
+    bash "$NOTIFY" "converge $ISSUE: PR #$PR is '$VERDICT' but only the degraded Opus fallback reviewed it (codex was down) - held, $DEG_ARM. Needs a real review: kipi review $PR --issue $ISSUE --post" 2>/dev/null || true
+    exit 7
+  fi
   if [ "$GATE" = "10" ]; then
     # NOBODY IS WAITING (ASK-222; PR #33 review, finding 2, one layer out from
     # where it was filed). This line and the page under it are the SECOND reporter
@@ -907,25 +1233,58 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
     # receipt.
     receipt_ensure "$SHA" "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$PR")" "$REVIEWED_SHA" "$PR"
 
-    AUTOMERGE="$(automerge_from_record "$REVIEWS_DIR/$(artifact_key "$TARGET_SLUG" "$PR").automerge")"
+    AMREC="$REVIEWS_DIR/$(artifact_key "$TARGET_SLUG" "$PR").automerge"
+    AUTOMERGE="$(automerge_from_record "$AMREC")"
+    # APPROVED AND NOT RECORDED ARMED: ARM IT, DO NOT PAGE THE COMMAND (ASK-310).
+    # This branch used to page "Needs a human: gh pr merge --auto --squash N" --
+    # live on ASK-143 PR #2, 2026-08-15 -- while holding every fact that command
+    # needs. The loop is the actor on a merge, never the founder. Arming is safe
+    # because GitHub, not this script, merges: branch protection holds the PR
+    # until `validate` and `kipi/reviewer-approved` are both green, and
+    # enforce_admins=true means the arming token cannot skip them.
+    #
+    # Same call as the worker (automerge_arm in pr-verdict-lib.sh), so there is
+    # one arm with one semantics. An ARMED record is still trusted without a
+    # probe: re-reading a state the one reader published is the second-reader
+    # defect the record exists to close. Only a record that is NOT armed, or
+    # absent, reaches gh, and the result is written back through the same
+    # record_automerge so the next reader sees what this run did.
+    ARM_ERR=""
+    if [ "$AUTOMERGE" != "armed" ]; then
+      automerge_arm "$PR" "$TARGET_REPO" "$LOG"
+      AUTOMERGE="$AUTOMERGE_ARM_STATE"; ARM_ERR="$AUTOMERGE_ARM_ERR"
+      record_automerge "$AMREC" "$AUTOMERGE"
+      [ "$AUTOMERGE_ARM_NEW" = "1" ] && say "auto-merge armed on PR #$PR by converge (the worker's record did not say armed)"
+    fi
+    # A SPEC HOLD IS NOT A gh REFUSAL (PR #816 review, finding 5): gh never ran,
+    # spec-merge-gate.py did. Saying "refused by gh" sends a reader to gh.
+    if [ "$AUTOMERGE" = "unarmed" ] && [ "${AUTOMERGE_ARM_HELD:-}" = "1" ]; then
+      AUTOMERGE="held"
+    fi
     case "$AUTOMERGE" in
+      held)
+        MERGE_LOG="Held by the spec gate, not armed: $ARM_ERR pr-owner.py's hourly pass re-asks the gate once the PR is past its own young/wait windows, and arms it when the spec reads closed."
+        MERGE_PAGE="PR #$PR approved but held by the spec gate: $ARM_ERR pr-owner.py's hourly pass arms it once the spec reads closed and the PR is past its wait windows" ;;
       armed)
-        MERGE_LOG="Auto-merge is armed -- GitHub merges it once every required check is green. If it sits green: gh pr merge --auto --squash $PR"
+        MERGE_LOG="Auto-merge is armed -- GitHub merges it once every required check is green."
         MERGE_PAGE="PR #$PR approved and auto-merge armed -- GitHub lands it, no human merge needed" ;;
       unarmed)
-        MERGE_LOG="Auto-merge is NOT armed on it, so it goes green and sits: gh pr merge --auto --squash $PR"
-        MERGE_PAGE="PR #$PR approved but NOT armed -- it will sit green. Needs a human: gh pr merge --auto --squash $PR" ;;
+        # A REFUSAL is the page, in gh's own words. Never a human and a command:
+        # the command is what was just refused.
+        MERGE_LOG="converge tried to arm auto-merge and gh refused: ${ARM_ERR:-gh printed no reason}. It sits green until that refusal is cleared."
+        MERGE_PAGE="PR #$PR approved but arming auto-merge was refused by gh: ${ARM_ERR:-gh printed no reason}" ;;
       *)
-        MERGE_LOG="Nothing recorded whether auto-merge is armed on it this run, so check it landed: gh pr merge --auto --squash $PR"
-        MERGE_PAGE="PR #$PR approved -- its auto-merge state was never recorded, so check it landed: gh pr merge --auto --squash $PR" ;;
+        MERGE_LOG="converge tried to arm auto-merge and gh answered neither the arm nor the state: ${ARM_ERR:-gh printed no reason}"
+        MERGE_PAGE="PR #$PR approved but gh could neither arm auto-merge nor read its state: ${ARM_ERR:-gh printed no reason}" ;;
     esac
     # ARMED OR NOT, A HEAD NO RECEIPT COVERS DOES NOT LAND. pr-receipt-gate.py is
     # a blocking step in `validate`, the single required context on main, so it
     # fails the very check auto-merge waits on. The armed sentence is REPLACED
     # rather than extended: "no human merge needed" followed by "needs a human"
-    # is a page an operator learns to skim. The other two already say a human is
-    # needed and already carry the merge command, so those are extended -- both
-    # facts are true at once there and dropping either loses an action.
+    # is a page an operator learns to skim. The other two carry gh's own refusal
+    # (ASK-310: never a merge command, since that is what was refused), so those
+    # are extended -- both facts are true at once there and dropping either
+    # loses an action.
     #
     # AND IT REPORTS THE STATE, NOT A VERDICT IT NEVER READ (PR #42 review round
     # 2, finding 1, second half). This said "validate refuses it, so GitHub will
@@ -938,9 +1297,18 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
     if [ -n "$RECEIPT_MISS" ]; then
       MERGE_LOG="$MERGE_LOG -- BUT no prd-os receipt covers the head: $RECEIPT_MISS. Nothing proves it was reviewed. By hand: $RECEIPT_FIX"
       case "$AUTOMERGE" in
-        armed) MERGE_PAGE="PR #$PR approved and auto-merge armed, but NO prd-os receipt covers the head ($RECEIPT_MISS). Nothing proves it was reviewed: if the receipt gate in validate is live this sits red, and if it is not GitHub lands it anyway. Needs a human: $RECEIPT_FIX" ;;
+        armed) MERGE_PAGE="PR #$PR approved and auto-merge armed, but NO prd-os receipt covers the head ($RECEIPT_MISS). Nothing proves it was reviewed: if the receipt gate in validate is live this sits red, and if it is not GitHub lands it anyway. Fix: $RECEIPT_FIX (the page files an alert ticket that linear-alert-triage.py (com.kipi.linear-alert-triage, 02:30) promotes or holds)" ;;
         *)     MERGE_PAGE="$MERGE_PAGE. AND no prd-os receipt covers the head ($RECEIPT_MISS), so nothing proves it was reviewed: $RECEIPT_FIX" ;;
       esac
+    fi
+    # A RECEIPT WITH NO CARRIED APPROVAL IS A RED HEAD (codex, PR #376 round 2,
+    # finding 3). approval_carry never fails the run, so without this the armed
+    # sentence above still said "no human merge needed" over a head whose
+    # required context is absent. Only when the receipt itself landed: a receipt
+    # miss already replaced the sentence and names the bigger problem.
+    if [ -z "$RECEIPT_MISS" ] && [ -n "$CARRY_MISS" ]; then
+      MERGE_LOG="$MERGE_LOG -- BUT $CARRY_MISS. The head is red until the reviewer reads it."
+      MERGE_PAGE="PR #$PR approved and its receipt landed, but $CARRY_MISS. kipi/reviewer-approved is not green on the head, so it will NOT merge by itself. Needs a review of that head: ${CARRY_FIX:-bash $SCRIPT_DIR/pr-review-agent.sh $PR --issue $ISSUE --post}"
     fi
     say "DONE exit-1: PR #$PR verdict '$VERDICT' after $ROUND round(s). $MERGE_LOG"
     bash "$NOTIFY" "converge $ISSUE: $VERDICT after $ROUND round(s), $MERGE_PAGE" 2>/dev/null || true
@@ -982,7 +1350,7 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
     STALL_PAGE="converge $ISSUE: stalled at '$VERDICT', no code change in round $ROUND"
     if [ "$GATE" = "40" ]; then
       STALL_LOG="STOP exit-5: round $ROUND changed no code, and PR #$PR is STILL approved at $REVIEWED_SHA with an unreviewed head of $SHA. Re-reviewing it is not working; not burning another round."
-      STALL_PAGE="converge $ISSUE: PR #$PR is '$VERDICT' at $REVIEWED_SHA but its head $SHA was never reviewed, and round $ROUND changed nothing - unreviewed code is sitting at the head, needs a human"
+      STALL_PAGE="converge $ISSUE: PR #$PR is '$VERDICT' at $REVIEWED_SHA but its head $SHA was never reviewed, and round $ROUND changed nothing - unreviewed code is sitting at the head. wip_release (linear-worker.sh) closes this PR and requeues the ticket at the WIP ceiling; ASK-3962 builds the exit below it"
     fi
     say "$STALL_LOG"
     bash "$NOTIFY" "$STALL_PAGE" 2>/dev/null || true
@@ -1008,13 +1376,21 @@ say "STOP exit-2: $CAPOUT_WHY. A cap-out means the reviewer and Sana disagree pe
 # no page. If the ledger refuses (a lock timeout, a read-only disk) the run says
 # so and still pages, because a cap-out the founder never hears about is the
 # 29-hour park with the alarm removed.
-CAPOUT_NOTE=""
-if ! python3 "$LEDGER" "$ATTEMPTS" record-capout "$ISSUE" "$CAPOUT_WHY" 2>>"$LOG"; then
-  CAPOUT_NOTE=" WARNING: the cap-out could NOT be recorded in $ATTEMPTS, so the redrives may re-enter this issue -- check that file."
-  say "WARNING: record-capout failed for $ISSUE; the redrives cannot see this cap-out."
+#
+# THE RECORD IS NOW A HAND-OFF, NOT A PARK (ASK-3824). cap-ladder.py reads this
+# capout, writes a fresh RCA, closes the PR (branch kept), opens a new PR on the
+# same branch and clears the record, so the redrives re-enter it on purpose and
+# under the ladder's own count. The page that used to follow went into a
+# 1054-deep alert lane and asked a person to clear the record; nothing else read
+# it. Only a FAILED record still pages, because then the ladder cannot see this
+# cap and the alert lane is the one consumer left.
+if python3 "$LEDGER" "$ATTEMPTS" record-capout "$ISSUE" "$CAPOUT_WHY" 2>>"$LOG"; then
+  say "cap-out recorded for $ISSUE; cap-ladder.py (com.kipi.cap-ladder, every 2h) takes it next: a fresh RCA, then the work continues on a new PR from $BRANCH."
+else
+  say "WARNING: record-capout failed for $ISSUE; cap-ladder.py cannot see this cap-out."
+  bash "$NOTIFY" "converge $ISSUE: hit $MAX_ROUNDS-round cap, still $LAST_VERDICT, and the cap-out could NOT be recorded in $ATTEMPTS, so cap-ladder.py cannot see it. linear-alert-triage.py takes this ticket; the fix is the ledger write." 2>/dev/null || true
 fi
-bash "$NOTIFY" "converge $ISSUE: hit $MAX_ROUNDS-round cap, still $LAST_VERDICT. Parked -- no redrive will re-enter it until you clear it: python3 q-system/.q-system/scripts/attempts-ledger.py $ATTEMPTS clear-capout $ISSUE$CAPOUT_NOTE" 2>/dev/null || true
-# The `exit 2` on the line BELOW this comment -- not the `bash "$NOTIFY"` above it --
+# The `exit 2` on the line BELOW this comment -- not the record-capout block above it --
 # is the last statement INSIDE the ASK-351 brace, and it has to stay last and stay
 # unconditional: it is what stops bash from ever reading this file again. See the
 # header. Nothing may be added between it and the closing brace, and nothing may be

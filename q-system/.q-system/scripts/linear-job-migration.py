@@ -40,6 +40,24 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 LAUNCH_AGENTS = Path.home() / "Library" / "LaunchAgents"
+
+# The job families this scan owns. Client families are client names, and this
+# file ships in a public repo, so they are read from a private file outside it
+# (ASK-2058), one prefix per line, '#' comments allowed: the same shape as
+# launchd-health-check.py's EXTRA_PREFIXES_FILE. Missing file = base families.
+_BASE_JOB_PREFIXES = ("com.kipi.", "com.cole.", "com.ask.", "com.assaf.",
+                      "com.claudedaddy.", "com.personal.")
+PRIVATE_JOB_PREFIXES_FILE = Path.home() / ".config" / "kipi" / "fleet-job-prefixes.txt"
+
+
+def job_prefixes() -> tuple:
+    try:
+        lines = PRIVATE_JOB_PREFIXES_FILE.read_text().splitlines()
+    except OSError:
+        return _BASE_JOB_PREFIXES
+    extra = [e for e in (l.split("#", 1)[0].strip() for l in lines)
+             if e and e not in _BASE_JOB_PREFIXES]
+    return _BASE_JOB_PREFIXES + tuple(extra)
 TEAM_KEY = "ASK"
 PROJECT = "kipi-system"
 
@@ -88,8 +106,7 @@ def inventory() -> list:
     jobs = []
     for plist in sorted(LAUNCH_AGENTS.glob("*.plist")):
         label = plist.stem
-        if not label.startswith(("com.kipi.", "com.cole.", "com.ask.", "com.assaf.",
-                                 "com.claudedaddy.", "com.purespectrum.", "com.personal.")):
+        if not label.startswith(job_prefixes()):
             continue
         try:
             info = plistlib.loads(plist.read_bytes())
@@ -202,6 +219,14 @@ def main() -> int:
             continue
         payload = {"title": issue["title"][:250], "description": issue["body"],
                    "teamId": team_id}
+        try:
+            payload["description"] = _exec_ticket_gate().ensure(
+                payload["title"], payload["description"], defect=True,
+                check_hint="the migrated job runs from its new checkout and exits 0.")
+        except ValueError as exc:  # PlanTicketRefused: skip this job, file the rest
+        # PR #1093 round 1: an uncaught refusal skipped this loop's own failure path.
+            print(f"  not filed {issue['title'][:60]!r}: {exc}", file=sys.stderr)
+            continue
         if project:
             payload["projectId"] = project["id"]
         data = ls.graphql(ls.ISSUE_CREATE, {"input": payload})
@@ -223,6 +248,21 @@ def main() -> int:
     if not args.apply:
         print("dry run. --apply to write.")
     return 0
+
+
+
+def _exec_ticket_gate():
+    """exec_ticket_gate.py beside this file: the one owner of RULE-2026-12-11-EXECTICKET
+    (ASK-6861). Every Linear create path runs it; test_exec_ticket_gate.py fails CI
+    on a create path that does not."""
+    import importlib.util as _ilu
+    import os as _os
+    spec = _ilu.spec_from_file_location(
+        "exec_ticket_gate", _os.path.join(_os.path.dirname(_os.path.abspath(__file__)),
+                                          "exec_ticket_gate.py"))
+    mod = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 if __name__ == "__main__":

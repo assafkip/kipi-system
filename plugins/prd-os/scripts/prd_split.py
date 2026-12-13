@@ -61,6 +61,7 @@ from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from config import Config, ConfigError, load as load_config  # noqa: E402
+import one_job  # noqa: E402
 
 
 TEMPLATE_RELPATH = Path(__file__).resolve().parent.parent / "templates" / "issue.md"
@@ -215,6 +216,19 @@ def _validate_entry(entry: object, index: int, id_re: re.Pattern = ISSUE_ID_RE) 
                 raise ValueError(
                     f"entry #{index}: {key} must be a list of non-empty strings"
                 )
+    # why: depends_on was dropped here (ASK-4233, sp-e37fa02c), so issue-start
+    # could not refuse an out-of-order spec. It is written inline as
+    # `depends_on: [a, b]`, so an id may not hold a comma, bracket or space
+    # that would change how the reader splits it.
+    depends_on = entry.get("depends_on", [])
+    if (
+        not isinstance(depends_on, list)
+        or not all(isinstance(x, str) and re.fullmatch(r"[^\s,\[\]]+", x) for x in depends_on)
+    ):
+        raise ValueError(
+            f"entry #{index}: depends_on must be a list of issue ids "
+            "(no spaces, commas or brackets)"
+        )
     priority = entry.get("priority", DEFAULT_PRIORITY)
     if not isinstance(priority, str) or not priority:
         raise ValueError(f"entry #{index}: priority must be a non-empty string")
@@ -302,6 +316,7 @@ def _validate_entry(entry: object, index: int, id_re: re.Pattern = ISSUE_ID_RE) 
             f"entry #{index}: acceptance must not contain a '## Deliverables' "
             "heading; that section is generated and counted at close"
         )
+    _refuse_multi_pr(index, title, acceptance, resolved_deliverables)
 
     return {
         "id": issue_id,
@@ -321,7 +336,39 @@ def _validate_entry(entry: object, index: int, id_re: re.Pattern = ISSUE_ID_RE) 
         "gate_lifecycle": gate_lifecycle,
         "deletes": list(entry.get("deletes", [])),
         "bypass_exempt": entry.get("bypass_exempt", ""),
+        "depends_on": list(depends_on),
     }
+
+
+def _refuse_multi_pr(
+    index: int, title: str, acceptance: str, deliverables: list[str]
+) -> None:
+    """One spec = one deliverable PR (ASK-2541).
+
+    why: RCA token-burn-recurs-after-gate-2026-10-06 root cause #4. A job that
+    bundled three PRs, a dry run and a review loop kept one agent alive for 57
+    turns, and every waiting turn re-read its whole context. A spec is what an
+    agent gets briefed from, so the split has to happen here, before a spec
+    exists, not in the agent's head. Same detector as the Agent-brief guard
+    (one_job.py), so the two cannot drift. Measured before wiring: 0 of 741
+    real manifest entries across four repos trip it.
+    """
+    reasons = one_job.multi_pr_reasons(
+        "\n".join([title, acceptance, *deliverables])
+    )
+    named = one_job.multi_pr_deliverables(deliverables)
+    if named:
+        reasons.append(
+            f"{len(named)} deliverables each name a PR/branch: "
+            + "; ".join(repr(d) for d in named)
+        )
+    if reasons:
+        raise ValueError(
+            f"entry #{index}: names more than one deliverable PR ("
+            + "; ".join(reasons)
+            + "). "
+            + one_job.SPLIT_HOWTO
+        )
 
 
 def _validate_manifest(raw: str) -> list[dict]:
@@ -390,6 +437,8 @@ def _render_spec(
         extra.append("deletes:" + _yaml_list(entry["deletes"]))
     if entry.get("bypass_exempt"):
         extra.append(f"bypass_exempt: {json.dumps(entry['bypass_exempt'])}")
+    if entry.get("depends_on"):
+        extra.append("depends_on: [" + ", ".join(entry["depends_on"]) + "]")
     deliverables = entry.get("deliverables") or [entry["title"]]
     extra.append(f"deliverables_count: {len(deliverables)}")
     if extra:

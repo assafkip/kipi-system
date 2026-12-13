@@ -40,11 +40,14 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import fnmatch
 import json
 import os
 import re
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
@@ -71,6 +74,27 @@ REQUIRES_RATIONALE = ("rejected", "deferred")
 REFUSED_DEFER_SEVERITIES = ("minor", "low", "nit")
 MINOR_REFUSAL = ("a minor is fixed in this change or rejected with a reason; "
                  "it is never queued (founder 2026-09-12)")
+# A DEFERRED ROW'S SEVERITY CAME FROM A REVIEWER, so the row it writes is
+# `explicit`, never `unknown`. Unknown is the bucket meaning "predates the
+# field", and leaving the stamp off made the most-assessed rows in the ledger
+# count as the least-examined -- 598 of 600 the day the field shipped (ASK-465).
+#
+# A DUPLICATE OF prd_runner.SEVERITY_SOURCE_EXPLICIT, NOT AN IMPORT, and that is
+# a deliberate reversal of ASK-465's deliverable 3, decided here and recorded
+# rather than silently dropped. The DoR was written 2026-08-06, when
+# `_sync_spillover_for_finding` reached prd-os over sys.path. That coupling was
+# removed afterwards: `_sync_spillover`'s own docstring now states "the file is
+# written directly so this plugin stays independent of prd-os at import time".
+# Re-adding a cross-plugin runtime import to satisfy the clause literally would
+# regress a later, documented decision.
+#
+# The clause's INTENT -- no derivation split -- is met by the pattern this file
+# already uses one line up: REFUSED_DEFER_SEVERITIES duplicates
+# prd_runner.SPILLOVER_REFUSED_SEVERITIES and
+# plugins/prd-os/tests/test_spillover_files_linear.py pins the two equal. The
+# same test now pins this constant the same way, so a change to prd-os's
+# vocabulary turns a test red instead of drifting quietly.
+SEVERITY_SOURCE_EXPLICIT = "explicit"
 ID_RE = re.compile(r"^finding-([0-9]+)$")
 RECORD_FIELDS = (
     "id",
@@ -307,6 +331,68 @@ def cmd_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def _branch_diff_paths(repo_root) -> list:
+    """The open branch's own changed paths (merge-base with origin's default branch
+    to HEAD); empty on the default branch or when git cannot answer. Copied from
+    prd_runner._branch_diff_paths, not imported, for the reason _ledger_root gives."""
+    import subprocess as _subprocess
+
+    def git(*a):
+        return _subprocess.run(["git", "-C", str(repo_root), *a],
+                               capture_output=True, text=True, timeout=30)
+    try:
+        head = git("rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+        ref = git("symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD").stdout.strip()
+        for cand in ([ref] if ref else []) + ["origin/main", "origin/master"]:
+            if git("rev-parse", "--verify", "-q", cand + "^{commit}").returncode == 0:
+                ref = cand
+                break
+        else:
+            return []
+        if not head or head == "HEAD" or head == ref.split("/", 1)[-1]:
+            return []
+        mb = git("merge-base", ref, "HEAD").stdout.strip()
+        if not mb:
+            return []
+        out = git("diff", "--name-only", "--no-renames", mb, "HEAD").stdout
+    except (OSError, _subprocess.SubprocessError):
+        return []
+    return [p for p in out.splitlines() if p.strip()]
+
+
+def _ledger_root(repo_root) -> Path:
+    """The main checkout every worktree shares, so a deferral lands in ONE ledger.
+
+    why (ASK-1805, RECURRED sp-bc42f1d3): `*.jsonl` is gitignored, so a ledger under
+    the worktree's own root is never seen by `gates run` from the main checkout.
+    prd_runner fixed this in `_ledger_root` with `--git-common-dir`; this file kept
+    `Path(repo_root)`, and every DSSE deferral made in a worktree became an orphan.
+    Same derivation as prd_runner, copied rather than imported so this plugin stays
+    independent of prd-os at import time (the reason `_sync_spillover` gives).
+    Falls back to repo_root when git cannot answer: a degraded write beats a lost one.
+    """
+    import subprocess as _subprocess
+    try:
+        out = _subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=str(repo_root),
+                              capture_output=True, text=True, timeout=10)
+        if out.returncode == 0 and out.stdout.strip():
+            common = Path(out.stdout.strip())
+            if not common.is_absolute():
+                common = Path(repo_root) / common
+            parent = common.resolve().parent
+            # A bare repo's parent is an arbitrary directory; only a checkout root counts.
+            if (parent / ".git").exists():
+                return parent
+    except Exception:  # noqa: BLE001
+        pass
+    # Said out loud (PR #1034 review minor): a worktree that lands here writes the
+    # local ledger the gate cannot see, so the operator must hear about it.
+    if (Path(repo_root) / ".git").is_file():
+        sys.stderr.write(f"issue_findings: could not resolve the shared ledger from {repo_root}; "
+                         "writing the worktree-local .prd-os/spillover.jsonl\n")
+    return Path(repo_root)
+
+
 def _sync_spillover(repo_root, issue_id: str, finding: dict) -> None:
     """A `deferred` finding must not be terminal. Mirror it as an OPEN
     spillover row so the standing gate keeps it visible; moving the finding
@@ -319,7 +405,19 @@ def _sync_spillover(repo_root, issue_id: str, finding: dict) -> None:
     append-only, last-write-wins shape; the file is written directly so
     this plugin stays independent of prd-os at import time.
     """
-    ledger = Path(repo_root) / ".prd-os" / "spillover.jsonl"
+    ledger = _ledger_root(repo_root) / ".prd-os" / "spillover.jsonl"
+    # The lock spans the READ and the append. It is NOT held across the Linear
+    # call in _link_spillover (a network round trip under the fleet's ledger lock
+    # would stall every other writer); _link_spillover re-takes it for its own
+    # re-read and append.
+    with _ledger_lock(ledger):
+        record = _sync_spillover_locked(ledger, issue_id, finding)
+    if record is not None and record.get("status") == "open":
+        _link_spillover(repo_root, ledger, record)
+
+
+def _sync_spillover_locked(ledger: Path, issue_id: str, finding: dict):
+    """Read-modify-append under the ledger lock. Returns the appended row or None."""
     sid = f"defer-{issue_id}-{finding.get('id')}"
     existing: dict = {}
     if ledger.is_file():
@@ -337,7 +435,7 @@ def _sync_spillover(repo_root, issue_id: str, finding: dict) -> None:
     disposition = finding.get("disposition")
     if disposition == "deferred":
         if existing and existing.get("status") == "open":
-            return  # idempotent: already tracked open
+            return None  # idempotent: already tracked open
         record = {
             "id": sid,
             "source": issue_id,
@@ -348,6 +446,9 @@ def _sync_spillover(repo_root, issue_id: str, finding: dict) -> None:
                 f"{str(finding.get('rationale', ''))[:160]}"
             ),
             "severity": finding.get("severity", "minor"),
+            # See SEVERITY_SOURCE_EXPLICIT's definition for why this is a pinned
+            # duplicate rather than an import from prd-os (ASK-465).
+            "severity_source": SEVERITY_SOURCE_EXPLICIT,
             "status": "open",
             "created_at": _now_iso(),
         }
@@ -361,11 +462,54 @@ def _sync_spillover(repo_root, issue_id: str, finding: dict) -> None:
             resolved_at=_now_iso(),
         )
     else:
-        return
+        return None
 
     _append_ledger(ledger, record)
-    if record.get("status") == "open":
-        _link_spillover(repo_root, ledger, record)
+    return record
+
+
+LEDGER_LOCK_WAIT_S = float(os.environ.get("KIPI_SPILLOVER_LOCK_WAIT_S", "60"))
+
+
+@contextlib.contextmanager
+def _ledger_lock(ledger: Path):
+    """Same lock file and protocol as prd_runner._spillover_lock (`<ledger>.lock`, flock EX).
+
+    why (PR #1034 review, round 1): ASK-1805 moved this writer onto the SHARED
+    ledger, where prd_runner's resolve/reclassify read-copy-append under this lock.
+    An unlocked read here can form a stale copy that resurrects a resolved row
+    (the PR #112 race). Degrades like prd_runner's: a lock that cannot be taken
+    is said out loud and the write still lands, because a lost capture is worse
+    than a false-red gate.
+    """
+    lock_path = ledger.with_name(ledger.name + ".lock")
+    fh = None
+    try:
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        fh = lock_path.open("w")
+        # Bounded wait (PR #1034 review, round 2): spillover-promote holds this lock
+        # while it files a Linear ticket, and an unbounded block here sits after the
+        # findings file is already written, so a killed wait loses the row.
+        deadline = time.monotonic() + LEDGER_LOCK_WAIT_S
+        while True:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise OSError(f"held by another writer for {LEDGER_LOCK_WAIT_S}s")
+                time.sleep(0.2)
+    except OSError as exc:
+        if fh is not None:
+            fh.close()
+            fh = None
+        sys.stderr.write(f"issue_findings: spillover lock unavailable ({exc}); writing unlocked\n")
+    try:
+        yield
+    finally:
+        if fh is not None:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            fh.close()
 
 
 def _append_ledger(ledger: Path, record: dict) -> None:
@@ -395,20 +539,23 @@ def _link_spillover(repo_root, ledger: Path, record: dict) -> None:
         spec.loader.exec_module(mod)
         link = mod.file_record(record, Path(repo_root))
         # Re-read the CURRENT row so the linked copy never resurrects a state
-        # change made while the filer ran.
-        current = record
-        for raw in ledger.read_text().splitlines():
-            try:
-                rec = json.loads(raw)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(rec, dict) and rec.get("id") == record["id"]:
-                current = rec
-        if current.get("status") != "open":
-            return
-        out = dict(current)
-        out["linear"] = link
-        _append_ledger(ledger, out)
+        # change made while the filer ran. Under the ledger lock (PR #1034 review,
+        # round 2): file_record does not take it, so an unlocked re-read here could
+        # form a stale copy of a row prd_runner resolved in between.
+        with _ledger_lock(ledger):
+            current = record
+            for raw in ledger.read_text().splitlines():
+                try:
+                    rec = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(rec, dict) and rec.get("id") == record["id"]:
+                    current = rec
+            if current.get("status") != "open":
+                return
+            out = dict(current)
+            out["linear"] = link
+            _append_ledger(ledger, out)
     except Exception as exc:  # noqa: BLE001
         sys.stderr.write(f"WARNING: spillover Linear filing failed ({exc!r}); the row "
                          "is recorded and spillover-linear-check.py retries it\n")
@@ -440,6 +587,20 @@ def cmd_set_disposition(args: argparse.Namespace) -> int:
                     in REFUSED_DEFER_SEVERITIES):
                 sys.stderr.write(f"refused: {MINOR_REFUSAL}. Accept and fix it, or "
                                  "reject it with --rationale.\n")
+                return 2
+            # FIX IT IN THIS PR (ASK-6892, founder 2026-12-11). A deferral becomes a
+            # spillover row and a ticket; on a file this branch already changes,
+            # that is the follow-up PR the rule forbids (consulting PR #864).
+            ap_path = str(rec.get("affected_path") or "").split(":", 1)[0].strip()
+            ap_path = ap_path[2:] if ap_path.startswith("./") else ap_path
+            # A bare filename counts too (657 of 12877 real rows carry one; PR
+            # #1097 review minor): same rule as prd_runner, equal or a /-suffix.
+            if (args.disposition == "deferred" and ap_path
+                    and any(p == ap_path or p.endswith("/" + ap_path)
+                            for p in _branch_diff_paths(repo_root))):
+                sys.stderr.write(f"refused: fix it in this PR. {ap_path} is in this "
+                                 "branch's diff, so the finding is accepted and fixed "
+                                 "here, or rejected with --rationale.\n")
                 return 2
             target = rec
             found = True

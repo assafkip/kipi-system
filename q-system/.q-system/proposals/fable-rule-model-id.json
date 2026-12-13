@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "slug": "fable-rule-model-id",
+  "reason": "ASK-6025 follow-up: PR #958 changed the model named in the preamble section of fable-escalation.md (claude-fable-5 to claude-fable-5-2) without a Rule-ID, so the rule gate reverts that section and the integrity tripwire restores it on every tool call in the shared checkout. This gives the section an id and an enforcer (test_rule_names_the_model_the_door_calls). Apply with: bash q-system/.q-system/scripts/apply-claude-changes.sh q-system/.q-system/proposals/fable-rule-model-id.json",
+  "edits": [
+    {
+      "file": ".claude/rules/fable-escalation.md",
+      "op": "insert_after",
+      "anchor": "# Fable Escalation: when Opus is stuck, a different model triages (ASK-311)\n",
+      "insert": "\nRule-ID: RULE-2026-11-30-FABLEMODEL\nEnforced by: q-system/.q-system/tests/test_fable_escalation.py\n",
+      "reason": "Give the preamble section an id and an enforcer: the test checks the rule names the model FABLE_MODEL calls (ASK-6025)."
+    }
+  ]
+}

@@ -18,9 +18,10 @@ SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
 BIN_DIR="$HOME/.claude/bin"
 HOOK="$HOME/.claude/hooks/destructive-op-deny.sh"
 APPROVALS="$HOME/.claude/approvals"
-# Idempotency is keyed on the actual functional integration line, not a comment
-# marker (a stale/spoofed comment must not make us skip a real patch).
-INTEG_SIG='"$_ct" check "$COMMAND"'
+# Idempotency is keyed on the whole scope-aware `if ...; then` code line (see
+# has_integ below), not a comment marker: a stale or spoofed comment must not make
+# us skip a real patch, and the old `check "$COMMAND"` form hashed an empty string
+# for every MCP call (ASK-4346), so a hook still carrying it is upgraded.
 
 die() { echo "install: $1" >&2; exit 1; }
 
@@ -52,11 +53,24 @@ if [ ! -f "$HOOK" ]; then
   exit 0
 fi
 
-if grep -qF "$INTEG_SIG" "$HOOK"; then
+# Code lines only: a comment carrying the signature must not skip a real patch.
+# Anchored on the whole `if ...; then` line, so neither a comment line nor a
+# trailing comment on a different line can stand in for it. One grep on the file,
+# no pipe: under pipefail an early-closing `grep -q` SIGPIPEs its left side and
+# the check flipped at random (seen as a 1-in-7 flaky upgrade test).
+has_integ() { grep -qE '^[[:space:]]*if .*"\$_ct" check "\$_scope" "\$CWD"; then[[:space:]]*$' "$1"; }
+if has_integ "$HOOK"; then
   echo "install: hook already integrated (idempotent no-op)"
   exit 0
 fi
 
+# The template reads $INPUT and $TOOL_NAME, so the hook must assign both. A hook
+# that does not is not a shape the fleet produces; patching it would install a
+# template whose variables are unset, so it is refused and left as it is.
+for _v in INPUT TOOL_NAME; do
+  grep -qE "^[[:space:]]*$_v=" "$HOOK" \
+    || die "hook never assigns \$$_v, which the integrated emit_deny reads; refusing to patch (hook left unchanged)"
+done
 tmp="$HOOK.capabilitytmp.$$"
 python3 - "$HOOK" "$tmp" <<'PY'
 import re, sys
@@ -75,18 +89,27 @@ new_func = r'''emit_deny() {
   # once. Fail closed: a missing or failing token script denies.
   local reason="$1"
   local _ct="$HOME/.claude/bin/capability-token.sh"
-  if [ -x "$_ct" ] && "$_ct" check "$COMMAND" "$CWD"; then
+  # Scope = whole invocation. MCP payloads carry no .tool_input.command, so
+  # $COMMAND alone is empty and one grant would cover every MCP denial
+  # (ASK-1144, ASK-4346). jq -cS sorts keys so the hash is order-stable.
+  local _scope
+  if [ "$TOOL_NAME" = "Bash" ]; then
+    _scope="$COMMAND"
+  else
+    _scope="$TOOL_NAME $(printf '%s' "$INPUT" | jq -cS '.tool_input // {}' 2>/dev/null || echo '{}')"
+  fi
+  if [ -x "$_ct" ] && "$_ct" check "$_scope" "$CWD"; then
     log_decision "allow" "capability token consumed"
     exit 0
   fi
   local _hash=""
-  [ -x "$_ct" ] && _hash="$("$_ct" hash "$COMMAND" "$CWD" 2>/dev/null || true)"
+  [ -x "$_ct" ] && _hash="$("$_ct" hash "$_scope" "$CWD" 2>/dev/null || true)"
   log_decision "deny" "$reason"
   jq -nc --arg reason "$reason" --arg hash "$_hash" '{
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
       permissionDecision: "deny",
-      permissionDecisionReason: ("destructive-op-deny: " + $reason + ". Approve THIS command out-of-band: kipi-approve " + $hash + "  (or set ALLOW_DESTRUCTIVE=1 to bypass all).")
+      permissionDecisionReason: ("destructive-op-deny: " + $reason + ". Approve THIS command out-of-band: kipi-approve " + $hash + "  (or set ALLOW_DESTRUCTIVE=1 to bypass all).  WRITING DOCS THAT QUOTE THIS COMMAND? Use the Write/Edit tool instead of a heredoc -- this hook cannot tell a quoted string from an invocation, and that is deliberate.")
     }
   }'
   exit 0
@@ -101,10 +124,13 @@ open(dst, "w").write(new)
 PY
 rc=$?
 if [ "$rc" -ne 0 ]; then echo "install: hook patch failed (rc=$rc)" >&2; rm -f "$tmp"; exit 1; fi
-grep -qF "$INTEG_SIG" "$tmp" || { echo "install: integration line missing after patch" >&2; rm -f "$tmp"; exit 1; }
+has_integ "$tmp" || { echo "install: integration line missing after patch" >&2; rm -f "$tmp"; exit 1; }
 # Never install a syntactically broken hook (that would disable enforcement).
 bash -n "$tmp" || { echo "install: patched hook failed syntax check, not installing" >&2; rm -f "$tmp"; exit 1; }
 # Explicit, umask-independent permissions on the enforcement hook.
 chmod 0755 "$tmp" || { echo "install: cannot set hook permissions" >&2; rm -f "$tmp"; exit 1; }
+# Backup only now, at the last step before the swap: a run that refuses or fails
+# earlier must not overwrite the one backup with bytes it did not rewrite.
+cp -p "$HOOK" "$HOOK.pre-capability.bak" || { echo "install: cannot back up the hook before rewriting it" >&2; rm -f "$tmp"; exit 1; }
 mv "$tmp" "$HOOK" || { echo "install: cannot replace hook" >&2; rm -f "$tmp"; exit 1; }
 echo "install: hook integrated"

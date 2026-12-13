@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """weekly-improve.py -- the weekly pass over the friction ledger and the
-skill-proposals inbox. One Slack message to the founder, through
-slack_founder.deliver, never through the fleet alert path (the shell notifier
+skill-proposals inbox. One Telegram message to the founder, through
+founder_notify.deliver, never through the fleet alert path (the shell notifier
 that files a Linear ticket for Sana and sends nothing to Slack; Phase 1
 learned that, and test_weekly_improve.py greps this file for its name).
 
@@ -11,9 +11,12 @@ mbl-weekly-improve-runner); this file never schedules itself.
 
 Three rules, each with a failing input in test_weekly_improve.py:
 
-1. EMPTY IS NOT BROKEN. No friction file, or an empty one, renders
-   "nothing this week". An unreadable or malformed one renders COULD NOT READ.
-   The two strings differ (a-zero-result-must-prove-it-is-empty-not-broken).
+1. EMPTY IS NOT BROKEN, AND A MISSING INPUT IS NOT A QUIET WEEK (ASK-3402).
+   An unreadable or malformed file renders COULD NOT READ. A file that does
+   not exist renders "input missing, no <file> exists"; an empty one "input
+   empty"; rows all older than the window name the last row's date. "nothing
+   this week" is no longer printed for a starved input: on 2026-10-26 the only
+   run said it while both producers had no caller.
 2. THE ROADMAP BOUNDARY IS A GATE HERE TOO. Every line is re-classified at
    read time with roadmap_scope (Codex finding-1: a line that reached the file
    with a declared system target is not trusted). roadmap and unknown are
@@ -135,8 +138,31 @@ def read_inbox(inbox=None):
     return files, None
 
 
+def _day(raw) -> str:
+    return str(raw)[:10]
+
+
+def input_count(friction_path=None, inbox=None, now=None, days: int = WINDOW_DAYS) -> int:
+    """In-window friction rows plus inbox files: the number loop_starvation.py
+    records per run. An unreadable input counts 0 and is already degraded."""
+    now = now or dt.datetime.now().astimezone()
+    rows, _ = read_friction(friction_path)
+    files, _ = read_inbox(inbox)
+    return len([r for r in rows if in_window(r, now, days)]) + len(files)
+
+
 def build(friction_path=None, inbox=None, now=None, days: int = WINDOW_DAYS) -> tuple:
-    """(message, degraded)."""
+    """(message, degraded): the full report, which goes to his app Chat."""
+    message, degraded, _phone = report(friction_path, inbox, now=now, days=days)
+    return message, degraded
+
+
+def report(friction_path=None, inbox=None, now=None, days: int = WINDOW_DAYS) -> tuple:
+    """(message, degraded, phone). `phone` is what his phone shows: each input's state
+    in plain words and nothing chief's gate refuses (ASK-4479 S2). A proposal cites a
+    friction excerpt, and an excerpt can carry a path, an id or a dash; chief refused
+    the whole message for one and filed it to Sana, so he got nothing. The excerpts
+    stay in `message`, saved to the app Chat behind the link on the phone line."""
     now = now or dt.datetime.now().astimezone()
     all_rows, error = read_friction(friction_path)
     lines = ["*Weekly improve*", ""]
@@ -144,15 +170,27 @@ def build(friction_path=None, inbox=None, now=None, days: int = WINDOW_DAYS) -> 
     if error:
         lines += ["*Friction*", f"  COULD NOT READ: {error}"]
         degraded = True
+        fstate = "could not be read"
     else:
         rows = [r for r in all_rows if in_window(r, now, days)]
         older = len(all_rows) - len(rows)
         proposals, refused = propose(rows)
         lines.append("*Friction*")
-        if not rows:
-            lines.append("  nothing this week")
+        fpath = Path(friction_path) if friction_path else FRICTION_FILE
+        if not fpath.exists():
+            lines.append(f"  Friction: input missing, no {fpath.name} exists (nothing has ever written one)")
+            fstate = "input missing"
+        elif not all_rows:
+            lines.append(f"  Friction: input empty, {fpath.name} has no rows")
+            fstate = "input empty"
+        elif not rows:
+            last = max(_day(r.get("at", "")) for r in all_rows)
+            lines.append(f"  Friction: no new rows in {days} days, last row {last}")
+            fstate = f"no new rows in {days} days"
         else:
             lines += [f"  {p}" for p in proposals] or ["  nothing proposable this week"]
+            fstate = f"{len(proposals)} to propose" + (
+                f", {len(refused)} refused as outside system scope" if refused else "")
             if refused:
                 lines.append(f"  refused {len(refused)} line(s) outside system scope: {', '.join(refused)}")
         if older:
@@ -161,12 +199,24 @@ def build(friction_path=None, inbox=None, now=None, days: int = WINDOW_DAYS) -> 
     lines += ["", "*Skill proposals inbox*"]
     if ierr:
         lines.append(f"  COULD NOT READ: {ierr}")
+        istate = "could not be read"
         degraded = True
     elif not files:
-        lines.append("  nothing this week")
+        idir = Path(inbox) if inbox else INBOX_DIR
+        if not idir.is_dir():
+            lines.append("  Skill proposals inbox: input missing, no inbox directory exists")
+            istate = "input missing"
+        else:
+            istate = "input empty"
+            stamps = [p.stat().st_mtime for p in idir.iterdir() if p.is_file()]
+            last = dt.datetime.fromtimestamp(max(stamps), dt.timezone.utc).strftime("%Y-%m-%d") if stamps else None
+            lines.append(f"  Skill proposals inbox: input empty, last file {last}" if last
+                         else "  Skill proposals inbox: input empty, no file has ever landed")
     else:
         lines += [f"  {f}" for f in files]
-    return "\n".join(lines), degraded
+        istate = f"{len(files)} new"
+    phone = "\n".join(["Weekly improve", f"Friction: {fstate}.", f"Skill proposals inbox: {istate}."])
+    return "\n".join(lines), degraded, phone
 
 
 def main(argv=None) -> int:
@@ -174,14 +224,26 @@ def main(argv=None) -> int:
     ap.add_argument("--dry-run", action="store_true", help="print, send nothing")
     ap.add_argument("--friction", default=None, help="override the friction ledger path")
     ap.add_argument("--inbox", default=None, help="override the proposals inbox dir")
+    ap.add_argument("--count-inputs", action="store_true", help="print the run's input count, send nothing")
     args = ap.parse_args(argv)
-    message, degraded = build(args.friction, args.inbox)
+    if args.count_inputs:
+        # An unreadable input is not starvation: exit 1 with no number so the
+        # caller records nothing (PR #572 review, minor).
+        _, ferr = read_friction(args.friction)
+        _, ierr = read_inbox(args.inbox)
+        if ferr or ierr:
+            print(ferr or ierr, file=sys.stderr)
+            return 1
+        print(input_count(args.friction, args.inbox))
+        return 0
+    message, degraded, line = report(args.friction, args.inbox)
     print(message)
+    print(f"\n[phone] {line}")
     if args.dry_run:
         print("\n[dry-run] nothing sent")
         return 1 if degraded else 0
-    sender = _load_sibling("slack_founder", "slack_founder.py")
-    result = sender.deliver(message)
+    sender = _load_sibling("founder_notify", "founder_notify.py")
+    result = sender.deliver(line, detail=message)
     print(f"\n[send] {json.dumps(result)}")
     if not result.get("delivered"):
         return 1

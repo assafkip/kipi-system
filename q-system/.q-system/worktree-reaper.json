@@ -1,0 +1,30 @@
+{
+  "_why": "ASK-2882. Read by worktree-reaper.py (daily) and worktree-disk-floor.py (PreToolUse). 2026-10-22 the disk hit 0 bytes free with 14 GB of finished agent worktrees on it.",
+  "roots": [
+    "~/projects/_wt/*",
+    "~/projects/*-wt*",
+    "~/projects/*/.wt-*",
+    "~/projects/*/.claude/worktrees/*",
+    "~/projects/*/worktrees/*",
+    "~/projects/_worktrees/*",
+    "~/projects/*-worktrees/*",
+    "~/.config/kipi/worktrees/*",
+    "~/.config/kipi/review-trees/*",
+    "~/.local/state/kipi/wt/*",
+    "~/projects/.wt/*"
+  ],
+  "_roots_added_2026_12_04b": "ASK-6174. ~/projects/.wt was a root of the one-time 2026-12-01 sweep (wt-sweep.jsonl) and of no reaper root. ~/projects/chief-worktrees, the sweep's other missing root, stays out on purpose: chief trees are not this job's to remove.",
+  "_roots_added_2026_11_12": "ASK-4650. 2026-11-12 the census found clean merged trees the reaper never looked at, because these three layouts were in no root: <repo>/worktrees/*, ~/projects/_worktrees/*, ~/projects/*-worktrees/*. A root is a list of places agents cut trees; none of the three can match the machine checkouts pinned in test_worktree_reaper.py.",
+  "_roots_added_2026_12_04": "ASK-6364. 2026-12-04 the Data volume fell to 2 GB free, under refuse_worktree_below_gb, and halted linear-worker and kipi-update runs. ~/.local/state/kipi/wt held 14 GB of agent worktrees that no root matched (6.5 GB, 17 trees, by the end of that day). Only linked worktrees are touched; the loose *.out files there are never removed. The pinned job checkouts live in ~/.local/state/kipi/checkouts, which this root does not match.",
+  "min_idle_hours": 6,
+  "alarm_below_gb": 10,
+  "refuse_worktree_below_gb": 5,
+  "_salvage_why": "ASK-6174. A dirty tree used to be kept forever, so the 2026-12-01 sweep was one-time and 13 dirty consulting trees (5.5 GB) were back by 12-04. A tree kept only for being dirty or unmerged-with-no-PR is saved (ref + verified bundle on the Storage volume) and then removed. 72h matches the RCA's 'older than 3 days'. 500 MB caps the objects a salvage writes to the internal disk before it can free anything. Chief trees are excluded by founder ruling 2026-12-04.",
+  "salvage_dir": "/Volumes/Storage/ask-case-archive/worktree-salvage",
+  "salvage_idle_hours": 72,
+  "salvage_max_mb": 500,
+  "salvage_exclude": ["~/projects/chief*"],
+  "_salvage_fallback_why": "ASK-6433. Under launchd every bundle write to /Volumes/Storage blocked in open() for 600s (macOS TCC on an external volume). The job probes salvage_dir with a 15s write each run; a refused probe sends bundles here, on the internal disk, until the files here reach 500 MB, and then trees are kept. A TCC grant later switches it back to Storage with no edit.",
+  "salvage_fallback_dir": "~/.local/state/kipi/worktree-salvage",
+  "salvage_fallback_max_mb": 500
+}

@@ -76,13 +76,28 @@ _OVERRIDE = os.environ.get("KIPI_DESTRUCTIVE_HOOK")
 # ASK-1144; this file only has to be the same bytes, and the drift check below
 # fails the moment it is not.
 #
-# The live hook is still the one that runs, and it is still what these cases
-# prefer. sp-66e74091 carries the coupling.
+# These cases used to prefer the live hook. They now prefer the reviewed source
+# (ASK-2131, see _UNDER_TEST below).
 REPO_COPY = (pathlib.Path(__file__).parent
              / "q-system/.q-system/tests/fixtures/destructive-op-deny.reference.sh")
 
+# The reviewed hook source (ASK-1144). The fixture must equal THIS, not the
+# installed copy: anchoring to the installed copy is how the fixture went stale
+# for months (ASK-2131).
+SOURCE = (pathlib.Path(__file__).parent
+          / "q-system/.q-system/hooks/destructive-op-deny.sh")
+
+# THE REVIEWED SOURCE BEFORE THE INSTALLED COPY (ASK-2131, PR #1035 review r1).
+# Driving the installed copy meant a laptop with a stale install reported
+# "95 passed" about a hook weaker than the one under review, with no check in
+# this module comparing the two. Installed-vs-source drift belongs to
+# install-claude-hooks.py --check (verify.sh: installed-hooks-match-repo). It is
+# a WARN at commit on purpose: the install lands after merge, so a hard fail
+# would block every branch that edits the hook (ASK-1248).
 if _OVERRIDE:
     _UNDER_TEST = pathlib.Path(_OVERRIDE)
+elif SOURCE.is_file():
+    _UNDER_TEST = SOURCE
 elif HOOK.is_file():
     _UNDER_TEST = HOOK
 else:
@@ -460,41 +475,47 @@ class TestFlagPositionDoesNotMoveTheTarget:
     def test_the_fleet_shapes_are_unaffected(self, tmp_path, command):
         assert decide(hook_copy(tmp_path), command, tmp_path) == "deny", command
 
-    @pytest.mark.skipif(not HOOK.is_file(),
-                        reason="no live hook on this machine; nothing to drift from")
     def test_the_vendored_copy_has_not_drifted(self):
-        """The vendored copy is what CI actually executes. If it drifts from the
-        hook that really runs, CI is green about a different program -- which is
-        the same false green vendoring was added to remove, one layer over."""
+        """The fixture must be byte-identical to the reviewed source.
+
+        Other readers use it as "the hook" (probe_hook.py, and
+        test_install_claude_hooks.py reads origin/main's copy as the reference),
+        so a stale fixture is a stale oracle for them.
+
+        Compared to the REPO SOURCE, not the installed ~/.claude copy (ASK-2131).
+        The old check compared it to the installed copy and skipped without one,
+        so on CI it never ran, and on the laptop it let the fixture re-anchor to
+        whatever was installed. By 2026-09 the fixture was 501 lines against a
+        1127-line source, and two cases here were red on origin/main.
+        Installed-vs-source drift is install-claude-hooks.py --check, wired in
+        verify.sh (installed-hooks-match-repo). Regenerate the fixture from the
+        repo root with:
+          cat q-system/.q-system/hooks/destructive-op-deny.sh \\
+            > q-system/.q-system/tests/fixtures/destructive-op-deny.reference.sh
+        """
         assert REPO_COPY.is_file(), (
             "the reference fixture is missing: %s. Without it this whole module "
             "skips on any machine but one laptop, and a suite that skips reads "
             "exactly like a suite that passes." % REPO_COPY)
-        if not HOOK.is_file():
-            pytest.skip("no live hook on this machine, so there is nothing to "
-                        "compare the fixture against. The other %d cases still "
-                        "ran, against the fixture." % 94)
-        assert REPO_COPY.read_bytes() == HOOK.read_bytes(), (
-            "the reference fixture and the live hook have diverged. Re-sync:\n"
-            "  cat %s > %s" % (HOOK, REPO_COPY))
+        assert SOURCE.is_file(), "the reviewed hook source is missing: %s" % SOURCE
+        assert REPO_COPY.read_bytes() == SOURCE.read_bytes(), (
+            "the reference fixture and the reviewed hook source have diverged. "
+            "Re-sync:\n  cat %s > %s" % (SOURCE, REPO_COPY))
 
-    def test_git_clean_dry_run_is_a_known_false_positive(self, tmp_path):
-        """`git clean -n -d` is a PREVIEW and is refused anyway.
+    def test_git_clean_dry_run_is_allowed(self, tmp_path):
+        """`git clean -n -d` is a PREVIEW and removes nothing, so it runs.
 
-        This pins what the hook does, not what it should do (Codex minor, PR
-        #274 round 2). The rule lives inside a block that the only write path an
-        agent has cannot modify: apply-claude-changes is additive-only, so a
-        rule can be superseded by an earlier DENY but never loosened, and every
-        earlier loop fires before anything new could clear this. Fixing it needs
-        `replace` to reach hook text, which is sp-ae47f005 and is a deliberate
-        widening with its own blast radius, not a side effect of this change.
-
-        Left standing rather than hidden because the cost sits on the side this
-        file already chose in 2026-08-07: the miss costs a deleted volume, the
-        false positive costs one tool call. `git clean -n` alone still passes.
-        When sp-ae47f005 lands, this test flips and that is the signal.
+        This case used to pin `deny` as a known false positive, waiting on
+        sp-ae47f005 ("when it lands, this test flips"). The source fixed it
+        (PR #279 minor: the coarse `-[a-zA-Z]*[fdx]` pattern is gone and the
+        argv `clean` arm exempts -n), but the stale fixture kept this case on
+        the old behavior and red against the source (ASK-2131). The removing
+        forms must still deny, or the flip would hide a loosened gate.
         """
-        assert decide(hook_copy(tmp_path), "git clean -n -d", tmp_path) == "deny"
+        hook = hook_copy(tmp_path)
+        assert decide(hook, "git clean -n -d", tmp_path) == "allow"
+        for command in ("git clean -fd", "git clean -f -d"):
+            assert decide(hook, command, tmp_path) == "deny", command
 
     def test_the_prose_false_positive_is_unchanged(self, tmp_path):
         """The hook deliberately does NOT tell prose from invocation, and argv

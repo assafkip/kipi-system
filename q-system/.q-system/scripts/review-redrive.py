@@ -27,6 +27,12 @@ THE THREE STATES A REQUIRED CONTEXT CAN BE IN, AND WHO OWNS EACH
     ABSENT  (never posted)            -> HERE, as a first re-review (sp-d87c5416).
                                          ASK-318/ASK-313 still own the PRODUCER
                                          question of why it never posted.
+    ABSENT, painted red by the floor  -> HERE too (ASK-2029): the reviewer floor
+                                         turns an absent verdict into a FAILING
+                                         slot with no record. Read as absent when
+                                         the floor ran on that head; a failing
+                                         slot with no record and NO floor run is
+                                         still the absent-producer case below.
     SUCCESS (but nothing merges)      -> ASK-310, pr-land-if-green.sh
     FAILURE (the reviewer refused)    -> here
 
@@ -150,6 +156,47 @@ REWORK_VERDICTS = {"REQUEST CHANGES", "BLOCK"}
 
 REWORK = "rework"
 REREVIEW = "re-review"
+#: The reviewer floor's check-run name (.github/workflows/reviewer-floor.yml). The
+#: floor turns an ABSENT verdict into a red `kipi/reviewer-approved`, so on a head
+#: nobody reviewed the slot reads FAILURE with no record behind it. That is the
+#: absent state wearing the failure state's colour, and it is the NORMAL state of
+#: every head that moved after an approval (ASK-2029: 63 armed PRs sat there).
+FLOOR_CHECK = "reviewer-floor"
+FLOOR_SH = os.path.join(HERE, "reviewer-floor.sh")
+
+
+def _floor_desc():
+    """The floor's own status text, read from reviewer-floor.sh, never retyped."""
+    try:
+        m = re.search(r'^FLOOR_DESC="([^"]+)"', open(FLOOR_SH).read(), re.M)
+    except OSError as exc:
+        sys.stderr.write("review-redrive: cannot read %s (%s); an ambiguous floor run "
+                         "will be refused rather than confirmed\n" % (FLOOR_SH, exc))
+        return ""
+    if not m:
+        sys.stderr.write("review-redrive: no FLOOR_DESC line in %s; an ambiguous floor run "
+                         "will be refused rather than confirmed\n" % FLOOR_SH)
+        return ""
+    return m.group(1)
+
+
+def _statuses(slug, sha):
+    """The commit statuses GitHub holds for `sha`; [] when it cannot be asked."""
+    if not slug or not sha:
+        return []
+    try:
+        proc = subprocess.run(["gh", "api", "repos/%s/commits/%s/statuses" % (slug, sha)],
+                              capture_output=True, text=True)
+    except OSError:
+        # no `gh` on PATH is "cannot be asked", the same refusal as a failed
+        # call, not a traceback out of the redrive (PR #418 round 1)
+        return []
+    if proc.returncode != 0:
+        return []
+    try:
+        return json.loads(proc.stdout)
+    except ValueError:
+        return []
 
 # Where a PR's head lives, as the board answered it. ALIASED, NOT REDEFINED
 # (PR #211 round 3, MAJOR 1). Round 2 put this predicate here, and the finding
@@ -162,7 +209,47 @@ FORK = CI.FORK
 UNSTATED = CI.UNSTATED
 
 
-def record_path(records_dir, pr):
+SLUG_LIB = os.path.join(HERE, "repo-slug-lib.sh")
+
+
+def slug_for_repo(repo_dir):
+    """owner/repo for this checkout from repo-slug-lib.sh, the ONE derivation; '' if none."""
+    if not os.path.exists(SLUG_LIB):
+        sys.stderr.write("review-redrive: %s is missing; records are read by their LEGACY "
+                         "name only, so a repo-keyed refusal can be misread as absent\n" % SLUG_LIB)
+        return ""
+    proc = subprocess.run(
+        ["bash", "-c", '. "$1" >/dev/null 2>&1 || exit 2; slug_for_repo "$2"', "_", SLUG_LIB, repo_dir],
+        capture_output=True, text=True)
+    if proc.returncode != 0 or not proc.stdout.strip():
+        # Loud, not silent (PR #415 round 2): with no slug every read falls back
+        # to the legacy name and a real REQUEST CHANGES at head reads as absent.
+        why = ("rc %s: %s" % (proc.returncode, (proc.stderr or "").strip()[:120])
+               if proc.returncode != 0 else "no slug: the checkout has no github.com remote")
+        sys.stderr.write("review-redrive: slug_for_repo gave nothing for %s (%s); records are "
+                         "read by their LEGACY name only\n" % (repo_dir, why))
+        return ""
+    return proc.stdout.strip()
+
+
+def record_path(records_dir, pr, slug=""):
+    """The record to READ: the repo-keyed name, legacy fallback, as the lib defines it.
+
+    WHY THE LIB AND NOT A FORMAT STRING (PR #415 round 1, major). Writes have
+    been repo-keyed (`<owner>_<repo>__pr-N.verdict.json`) since ASK-738; this
+    function knew only the legacy `pr-N.verdict.json`, so 250 of the 371
+    records on disk were invisible to it and every PR with a real refusal at
+    head read as "no record". `verdict_record_path` in repo-slug-lib.sh is the
+    one read rule, with its own legacy fallback; asking it is what keeps the
+    two from drifting apart again.
+    """
+    if slug and os.path.exists(SLUG_LIB):
+        proc = subprocess.run(
+            ["bash", "-c", '. "$1" >/dev/null 2>&1 || exit 2; verdict_record_path "$2" "$3" "$4"',
+             "_", SLUG_LIB, records_dir, slug, str(pr)],
+            capture_output=True, text=True)
+        if proc.returncode == 0 and proc.stdout.strip():
+            return proc.stdout.strip()
     return os.path.join(records_dir, "pr-%s.verdict.json" % pr)
 
 
@@ -176,10 +263,10 @@ def record_path(records_dir, pr):
 CORRUPT_RECORD = object()
 
 
-def read_record(records_dir, pr):
+def read_record(records_dir, pr, slug=""):
     """The verdict record, None if absent, CORRUPT_RECORD if unreadable."""
     try:
-        with open(record_path(records_dir, pr)) as fh:
+        with open(record_path(records_dir, pr, slug)) as fh:
             return json.load(fh)
     except FileNotFoundError:
         return None
@@ -324,6 +411,112 @@ def reviewer_slot_posted(pr_obj):
     return False
 
 
+#: The start of pr-review-agent.sh's CAP_MSG, the description of the PENDING
+#: status it posts when a PR reaches its round cap.
+CAP_STATUS_PREFIX = "review cap reached"
+_LADDER = {}
+
+
+def _this_pr_capped(slug, pr, records_dir):
+    """Does THIS PR carry a review-cap marker? cap-ladder.py's cap_sigs answers.
+
+    ASKED, NOT COPIED (ASK-5844): cap_sigs is the one definition of capped, and
+    it keys the review cap on this PR's own .round-cap marker file. A ladder
+    that cannot be loaded answers True, the side that leaves the PR alone (the
+    old behaviour), and says so; it never aborts the whole selection (PR #918
+    review round 1).
+    """
+    if "mod" not in _LADDER:
+        try:
+            spec = importlib.util.spec_from_file_location(
+                "cap_ladder", os.path.join(HERE, "cap-ladder.py"))
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        except Exception as exc:  # any load failure: fail toward "capped"
+            sys.stderr.write("review-redrive: cap-ladder.py could not be loaded (%s: %s); "
+                             "a cap status is taken at its word\n" % (type(exc).__name__, exc))
+            mod = None
+        _LADDER["mod"] = mod
+    if _LADDER["mod"] is None:
+        return True
+    from pathlib import Path
+    return any(s.startswith("reviewcap:") for s in
+               _LADDER["mod"].cap_sigs({}, slug, pr, Path(records_dir)))
+
+
+def inherited_cap_status(pr_obj, slug, records_dir, open_on_head=()):
+    """True when every reviewer slot on the head is a cap status this PR never earned.
+
+    GitHub statuses belong to the COMMIT, not the PR. Measured 2026-11-27: PR
+    #903 was opened on #899's head commit 9a0b8c6a, so #899's PENDING "review cap
+    reached (3)" showed on #903 too. reviewer_slot_posted() read that as a spoken
+    gate, so #903 never got its first review; only pr-899 and pr-893 had markers.
+    A cap status counts only when THIS PR's marker says it is capped.
+
+    EXCEPT WHILE THE CAPPED PR IS STILL OPEN on the same head (PR #918 review
+    round 1, major): a review of this PR posts on the shared commit and would
+    overwrite that PR's cap hold with a verdict it never earned. Then the cap
+    stands and cap-ladder.py owns both. `open_on_head` is the other open PR
+    numbers whose head is this commit.
+
+    Every reviewer slot is read, not only the gating one (round 1, minor): the
+    codex engine's cap posts on its own slot. The rollup carries no description
+    (measured on PR #912: __typename, context, startedAt, state, targetUrl), so
+    a PENDING slot costs one statuses call, the same one floor_ran makes.
+    """
+    slots = [c for c in pr_obj.get("statusCheckRollup") or []
+             if isinstance(c, dict) and c.get("__typename") == "StatusContext"
+             and CI.is_reviewer_slot(c.get("context") or "")]
+    if not slots or any((c.get("state") or "").upper() != "PENDING" for c in slots):
+        return False
+    latest = {}
+    for st in _statuses(slug, pr_obj.get("headRefOid") or ""):
+        # The API lists newest first; the first row per context is the live one.
+        if isinstance(st, dict) and (st.get("context") or "") not in latest:
+            latest[st.get("context") or ""] = st.get("description") or ""
+    if not all(latest.get(c.get("context") or "", "").startswith(CAP_STATUS_PREFIX)
+               for c in slots):
+        return False
+    if _this_pr_capped(slug, pr_obj.get("number"), records_dir):
+        return False
+    return not any(_this_pr_capped(slug, n, records_dir) for n in open_on_head)
+
+
+def floor_ran(pr_obj, slug=""):
+    """Did the reviewer floor mark this head, so an absent verdict reads red?
+
+    From the rollup when it can be: a floor run that COMPLETED with SUCCESS
+    posted its red. A run that completed any other way is ambiguous
+    (reviewer-floor.sh posts the red and can still exit 3 or 4 afterwards,
+    PR #415 round 2), so that one case asks GitHub for the head's statuses
+    and looks for the floor's own text on the verdict slot; one API call,
+    only on that path. A run that never completed marked nothing. The rule
+    still errs one stated way: a REAL refusal recorded on another machine is
+    read as absent and re-reviewed, which re-refuses it, one bounded round.
+    """
+    ambiguous = False
+    for check in pr_obj.get("statusCheckRollup") or []:
+        if not isinstance(check, dict) or check.get("__typename") == "StatusContext":
+            continue
+        if (check.get("name") or "") != FLOOR_CHECK or \
+                (check.get("status") or "").upper() != "COMPLETED":
+            continue
+        if (check.get("conclusion") or "").upper() == "SUCCESS":
+            return True
+        ambiguous = True
+    if not ambiguous:
+        return False
+    desc = _floor_desc()
+    if not desc:
+        return False
+    for st in _statuses(slug, pr_obj.get("headRefOid") or ""):
+        if isinstance(st, dict) and CI.is_reviewer_slot(st.get("context") or "") \
+                and (st.get("state") or "").lower() == "failure" \
+                and (st.get("description") or "") == desc:
+            return True
+    return False
+
+
 def classify(record, head_sha):
     """(action, reason) for a PR whose reviewer slot is failing.
 
@@ -363,8 +556,11 @@ head_provenance = CI.head_provenance
 
 
 def candidates(repo_dir, records_dir):
+    slug = slug_for_repo(repo_dir)
     out = []
-    for pr_obj in CI.list_prs(repo_dir):
+    # Listed once: inherited_cap_status needs the other open PRs on a head.
+    open_prs = list(CI.list_prs(repo_dir))
+    for pr_obj in open_prs:
         # A FORK IS NEVER A CANDIDATE (PR #211 round 2, MAJOR 1; captured first
         # as sp-f7e6334d and arriving here as a finding).
         #
@@ -411,10 +607,16 @@ def candidates(repo_dir, records_dir):
         issue, agent, source = attributed
         slots = reviewer_slot_failing(pr_obj)
         pr = pr_obj.get("number")
-        record = read_record(records_dir, pr)
+        record = read_record(records_dir, pr, slug)
         if not slots:
-            if reviewer_slot_posted(pr_obj):
+            others = [p.get("number") for p in open_prs
+                      if p is not pr_obj and p.get("headRefOid")
+                      and p.get("headRefOid") == pr_obj.get("headRefOid")]
+            if reviewer_slot_posted(pr_obj) and \
+                    not inherited_cap_status(pr_obj, slug, records_dir, others):
                 # A gating verdict exists and is not failing. Nothing to redrive.
+                # An inherited cap status (another PR's, on a shared commit) is
+                # not this PR's verdict and falls through (ASK-5844).
                 continue
             if record is CORRUPT_RECORD:
                 # Say what is true: the record is there and unreadable. Naming it
@@ -489,8 +691,27 @@ def candidates(repo_dir, records_dir):
                 "review-redrive: PR #%s has %s failing and an unreadable verdict "
                 "record -- refusing to guess. Left alone.\n" % (pr, ",".join(slots)))
             continue
+        elif record is None and floor_ran(pr_obj, slug):
+            # THE FLOOR'S RED, not a reviewer's (ASK-2029). The floor ran on this
+            # head and no verdict was there to protect, so it posted FAILURE; the
+            # producer that "recorded nothing" is the floor, which records
+            # nothing by design. This is the ABSENT state and takes the absent
+            # state's action: a first re-review at head, through the dispatcher's
+            # own cap. Absence still refuses -- nothing here posts green.
+            out.append({
+                "action": REREVIEW,
+                "reason": "the reviewer floor marked this head unreviewed "
+                          "(no verdict at head and no record for this PR)",
+                "issue": issue, "agent": agent, "issue_source": source,
+                "pr": pr, "url": pr_obj.get("url"),
+                "branch": head_branch,
+                "head_sha": pr_obj.get("headRefOid") or "",
+                "slots": slots,
+            })
+            continue
         elif record is None:
-            # ABSENT, not FAILURE-with-no-record. Owned by ASK-318/ASK-313.
+            # FAILURE with no record and NO floor run: a producer spoke and
+            # recorded nothing. Owned by ASK-318/ASK-313.
             sys.stderr.write(
                 "review-redrive: PR #%s has %s failing but NO verdict record -- "
                 "that is the absent-producer case (ASK-318), not this one. "
@@ -668,10 +889,14 @@ def escalate(path, cand):
     """
     if not CI.ledger_claim(path, cand["issue"], escalate_flag(cand)):
         return False
-    CI.notify(
-        "review-redrive: %s PR #%s still has %s failing after the machine tier. "
-        "What the machine tried: one %s at %s. The reviewer's record now reads "
-        "%s. %s"
+    # THE FLAG IS THE HAND-OFF, THE PAGE IS GONE (ASK-3824). cap-ladder.py reads
+    # this review_escalated_* flag on an open PR and moves it on: an RCA, a new PR
+    # on the same branch, the next rung. The page went into a 1054-deep alert
+    # lane and nothing there could act on a PR.
+    sys.stderr.write(
+        "review-redrive: %s PR #%s still has %s failing after the machine tier "
+        "(one %s at %s; the reviewer's record reads %s). cap-ladder.py takes it "
+        "at its next run (every 2h). %s\n"
         % (cand["issue"], cand["pr"], (", ".join(cand["slots"]) or "(never posted)"), cand["action"],
            (cand["head_sha"] or "an unknown head")[:8], cand["reason"],
            cand["url"]))
@@ -700,6 +925,16 @@ def cmd_select(cands, show_all):
         # it ahead of the in-flight gates does not reintroduce the false-page
         # hazard those gates exist for.
         if CI.capout_skip(path, c["issue"], "review-redrive", c["pr"]):
+            continue
+        # A LIVE LANE, BOTH ACTIONS (ASK-4095). A rework would put a second writer
+        # on the lane's branch; a re-review would spend a round of the lane's own
+        # review cap. The rule is ci-redrive's lane_live, so the two redrives
+        # cannot disagree about whose PR it is.
+        lane = CI.lane_live(c["issue"], path)
+        if lane:
+            sys.stderr.write(
+                "review-redrive: %s PR #%s needs %s but a lane is on it (%s) -- not "
+                "offering it.\n" % (c["issue"], c["pr"], c["action"], lane))
             continue
         # IN-FLIGHT GATES, BOTH ACTIONS, BEFORE THE LEDGER IS READ. Each action
         # launches a different long-running process, so each needs its own

@@ -37,6 +37,14 @@ IT FLAGS, IT NEVER CLOSES. GitHub's stale-bot pattern is the reference and the
 warning: a bot that silently closes real work teaches people the tracker lies.
 A dormant issue gets ONE COMMENT. Closing stays a judgment call.
 
+A DORMANT STARTED TICKET IS ROUTED (ASK-3825, RULE-2026-11-06-B). An owner:sana
+ticket left In Progress with no activity for 7 days goes back to Backlog through
+linear-sync.py requeue, unless something says someone is on it: no row in the
+worker's attempts ledger (a lane or a person started it), a live worker claim,
+or an open PR. Backlog is the column the worker picker, the DoR
+drafter and linear-route.py read, so the ticket is visible to a consumer again.
+That is a state move, not a close: Done and Canceled are never touched.
+
 The comment is the ONLY mutation this script makes -- it writes no label. This
 line used to promise "a comment and a label" while no label mutation existed
 anywhere in the file (Codex minor round 2, PR #204). The promise was corrected
@@ -110,12 +118,29 @@ TEAM_KEY = os.environ.get("KIPI_LINEAR_TEAM", "ASK")
 TRIAGE_LABEL = "needs-triage"
 DORMANT_LABEL = "dormant"
 
-# Default dormancy threshold. 75 days sits inside the 60-90 band the stale-bot
-# research describes, and is deliberately NOT 90: the board itself is 22 days old
-# as of 2026-08-16, so a 90-day threshold could not fire at all for another two
-# months and would read as protection while doing nothing. A guard that cannot
-# fire on the population it runs against is decoration.
-DEFAULT_DORMANT_DAYS = 75
+# Default dormancy threshold: 7 days (ASK-3825, RULE-2026-11-06-B). It was 75,
+# and at 75 a ticket that went In Progress and then failed sat invisible to every
+# drain for two and a half months before this job even counted it. Measured
+# 2026-11-06: 15 owner:sana tickets In Progress, the oldest 43 days, every one
+# under the old line.
+DEFAULT_DORMANT_DAYS = 7
+
+# THE HUMAN-FACING FLAG KEEPS ITS OWN HORIZON. The flag is a comment asking for a
+# decision, and at 7 days it would land on 1544 Backlog and Todo tickets
+# (measured 2026-11-06, 1550 dormant at 7d, 6 of them started): the stale-bot
+# failure this docstring warns about, a comment stack nobody reads. A Backlog
+# ticket is already in the column every drain reads, so 7 days changes what is
+# ROUTED (started tickets, below) and the flag still waits the researched 75.
+DORMANT_FLAG_DAYS = 75
+
+# Dormant STARTED tickets are ROUTED, not counted (ASK-3825): sent back to
+# Backlog through linear-sync.py requeue, the one state writer, so the worker
+# picker, the DoR drafter, linear-route.py and the alert promoter can see them
+# again. Only owner:sana tickets: this fleet moves its own work and never a
+# person's In Progress ticket. Ten a run, oldest first, the same bound
+# linear-route.py holds per sweep.
+ROUTE_OWNER_LABEL = "owner:sana"
+DORMANT_ROUTE_LIMIT = 10
 
 # Thresholds that make the run worth an alert. Below these the run says nothing:
 # "still fine" every day is how a channel stops being read, which is the exact
@@ -139,7 +164,7 @@ OPEN_ISSUES_QUERY = """
 query($teamId: ID!, $after: String) {
   issues(filter: {team: {id: {eq: $teamId}}}, first: 250, after: $after) {
     nodes {
-      id identifier title createdAt updatedAt
+      id identifier title createdAt updatedAt startedAt
       state { name type }
       project { id name }
       labels { nodes { name } }
@@ -335,6 +360,78 @@ def find_dormant(issues: list, now: datetime, threshold_days: int) -> list:
         if days is not None and days >= threshold_days:
             out.append((issue, round(days, 1)))
     out.sort(key=lambda pair: pair[1], reverse=True)
+    return out
+
+
+def find_dormant_started(issues: list, now: datetime, threshold_days: int) -> list:
+    """owner:sana tickets in a STARTED state with no activity past the threshold.
+
+    Not filtered on project, unlike find_dormant: an unrouted ticket left In
+    Progress is still a ticket left In Progress, and Backlog is where
+    linear-route.py can route it. The human `dormant` label is still honoured as
+    an override. Oldest first, so a capped run spends its writes on the worst.
+    """
+    out = []
+    for issue in issues:
+        if ((issue.get("state") or {}).get("type") or "") != "started":
+            continue
+        labels = label_names(issue)
+        if ROUTE_OWNER_LABEL not in labels or DORMANT_LABEL in labels:
+            continue
+        days = age_days(issue.get("updatedAt") or "", now)
+        if days is not None and days >= threshold_days:
+            out.append((issue, round(days, 1)))
+    out.sort(key=lambda pair: pair[1], reverse=True)
+    return out
+
+
+def worker_state_dir() -> str:
+    """The worker's state dir (claims, attempts ledger), through the same KIPI_STATE_DIR seam."""
+    return os.environ.get("KIPI_STATE_DIR") or os.path.expanduser("~/.config/kipi")
+
+
+def route_dormant(ln, started: list, now: datetime, apply_writes: bool,
+                  limit: int = DORMANT_ROUTE_LIMIT) -> dict:
+    """Route each dormant started ticket back to Backlog, or say why it is held.
+
+    The hold rule is linear-sync.py started_hold_reason, the SAME one the worker
+    picker and the DoR drafter ask: no row in the worker attempts ledger (the
+    fleet never ran it, so a lane or a person started it), a live claim on its
+    worker tree, or an open PR means someone, or the PR pipeline, is on it. The write is
+    linear-sync.py requeue_issue, the one state writer, which moves only a
+    started ticket and posts one line naming the exit. Report-only runs read and
+    write nothing beyond the hold check, and say what they WOULD route.
+    """
+    out = {"started": [i["identifier"] for i, _ in started], "routed": [],
+           "would_route": [], "held": {}, "failed": {}, "over_limit": []}
+    budget = limit
+    where = worker_state_dir()
+    for issue, days in started:
+        ident = issue["identifier"]
+        why = ln.started_hold_reason(issue, now, where)
+        if why:
+            out["held"][ident] = why
+            continue
+        if not apply_writes:
+            out["would_route"].append(ident)
+            continue
+        if budget <= 0:
+            out["over_limit"].append(ident)
+            continue
+        budget -= 1
+        try:
+            outcome, message = ln.requeue_issue(
+                issue.get("id") or ident, "dormant",
+                f"no activity in {days:.0f} days, no live claim, "
+                f"no open PR", "sana")
+        except Exception as exc:  # a transport failure is a failed write, said
+            outcome, message = "failed", str(exc)[:200]
+        if outcome == "moved":
+            out["routed"].append(ident)
+        elif outcome == "unchanged":
+            out["held"][ident] = message   # it left started since the walk
+        else:
+            out["failed"][ident] = message
     return out
 
 
@@ -715,11 +812,150 @@ def select_to_flag(dormant: list, limit: int) -> list:
     return dormant[:limit] if limit else list(dormant)
 
 
+def route_unreachable(argv_extra: list = ()) -> tuple:
+    """Run the reachability check and return (count, ok). (0, False) means it could not run.
+
+    WHY THIS JOB IS THE CALLER (ASK-1951). The check meters issues sitting on a
+    Linear project no checkout backs -- routed-looking, unreachable in fact. A
+    check nobody executes stops nothing, and this 09:00 job is already the board
+    meter with a wired plist, so it is the one caller that needs no new launchd
+    label and no re-install: the installed plist runs this file by path, so the
+    call goes live on the next tick.
+
+    A SUBPROCESS, NOT AN IMPORT. The check owns its own paginated walk because it
+    needs labels, description and state type; fetch_open_issues() here selects a
+    different field set for a different question. Reaching into its result would
+    couple two queries whose shapes are allowed to diverge, and one extra walk a
+    day is cheaper than that coupling.
+
+    ANY THRESHOLD IS ONE. Unlike the counts beside it, the right number here is
+    zero: a single unacknowledged unreachable issue is one piece of work nobody
+    will ever pick up. There is no noise floor to set.
+
+    `ok` IS THE CHECK'S OWN registry_ok, NEVER "the subprocess parsed". The check
+    exits 0 with an EMPTY unreachable list when it could not read the registry,
+    because calling every project unreachable there is a false alarm on the whole
+    board at once. Reading only the list therefore made "board is clean" and
+    "classified nothing at all" the same two bytes -- and `kipi update` rsyncs
+    this file into 25 instance checkouts, none of which carries
+    instance-registry.json, so the meter was permanently green on this axis
+    everywhere but the skeleton (PR #449 review, major). A missing registry_ok
+    key raises KeyError into the handler below and lands on (0, False), which is
+    the safe side.
+    """
+    script = os.path.join(HERE, "linear-route-reachability-check.py")
+    if not os.path.isfile(script):
+        return 0, False
+    try:
+        res = subprocess.run([sys.executable, script, "--json", *argv_extra],
+                             capture_output=True, text=True, timeout=300)
+        out = json.loads(res.stdout)
+        return len(out["unreachable"]), bool(out["registry_ok"])
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError) as exc:
+        # Never raises: a meter that crashes on a sibling meter reports nothing
+        # at all, which is strictly worse than reporting one number short.
+        print(f"WARN: route-reachability check did not run ({exc})", file=sys.stderr)
+        return 0, False
+
+
+# The dispatcher's daily budget is 10 issues on this machine, so one routing run
+# can never make more than that newly eligible. ASK-1887's blast-radius line is
+# what sets this number: routing a ticket to a project makes it eligible for an
+# autonomous run in that repo, and a 90-issue backfill in one night would hand
+# the dispatcher nine days of work it never agreed to take.
+ROUTE_WRITE_LIMIT = 10
+
+
+def route_pending(apply_writes: bool = False) -> dict:
+    """Run the router and return its measurement. `{"ran": False}` means it could not.
+
+    WHY THIS JOB IS THE CALLER, same argument as route_unreachable() above: the
+    09:00 plist already runs this file by path, so the action goes live on the
+    next tick with no new launchd label and no re-install. ASK-1887 asked for a
+    detector to be paired with an action; adding a second scheduled job to carry
+    the action would leave two things to install and one of them silently absent.
+
+    THE WRITE ONLY HAPPENS WHEN THIS RUN IS ALREADY WRITING. A report-only health
+    run must stay report-only end to end, or `--no-apply` stops meaning what it
+    says one subprocess deep.
+
+    A SUBPROCESS, NOT AN IMPORT, for the reason the sibling gives: the router
+    needs description, labels and state type on the whole team, and
+    fetch_open_issues() here selects a different field set for a different
+    question. One extra walk a day is cheaper than coupling two queries that are
+    allowed to diverge.
+    """
+    script = os.path.join(HERE, "linear-route.py")
+    if not os.path.isfile(script):
+        return {"ran": False}
+    argv = [sys.executable, script, "--json"]
+    if apply_writes:
+        argv += ["--apply", "--limit", str(ROUTE_WRITE_LIMIT)]
+    try:
+        res = subprocess.run(argv, capture_output=True, text=True, timeout=600)
+        out = json.loads(res.stdout)
+        # registry_ok is the router's own UNKNOWN flag. An unreadable registry
+        # classifies nothing and still exits 0, so reading only the counts would
+        # make "board is clean" and "nothing was classified" the same two bytes --
+        # the defect PR #449 found in route_unreachable one function up.
+        return {"ran": bool(out["registry_ok"]), "pending": out["pending"],
+                "unroutable": out["unroutable"], "written": out["written"],
+                "write_failures": out["write_failures"],
+                # The CAUSE rides with the count. Reading only the number left
+                # breaches() with nothing to describe it but a guess, and the
+                # guess it shipped was "refused by Linear" for failures that
+                # never reached Linear (PR #461 review, minor).
+                "failure_kinds": out.get("write_failure_kinds", []),
+                "mark_unknown": out.get("mark_unknown", 0),
+                # ASK-4089. The ticket AND the name ride up, so the nightly log
+                # says which registry row has no board project, not only that one
+                # route was refused. The router's stderr is captured and dropped.
+                "not_on_board": out.get("not_on_board_ids", []),
+                "not_on_board_lines": out.get("not_on_board_lines", []),
+                # Whether the board-name check ran at all, so a report-only run
+                # whose project read failed does not read as a clean board
+                # (PR #679 review r2, minor).
+                "board_check_ran": out.get("board_check_ran", False)}
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError) as exc:
+        # Never raises: a meter that crashes on a sibling meter reports nothing at
+        # all, which is strictly worse than reporting one number short.
+        print(f"WARN: route sweep did not run ({exc})", file=sys.stderr)
+        return {"ran": False}
+
+
 def breaches(m: dict) -> list:
     """Which thresholds this measurement crosses. Empty means stay quiet."""
     out = []
     if m["unrouted"] >= UNROUTED_ALERT_AT:
         out.append(f"{m['unrouted']} unrouted (no project)")
+    # .get, not [], because this key arrived after the callers did (ASK-1951).
+    if m.get("route_unreachable", 0) > 0:
+        out.append(f"{m['route_unreachable']} on a project no checkout backs")
+    # ASK-4089, the mirror of the line above: a registry row whose project is not
+    # on the board. The router refuses those routes before they take a write slot,
+    # which removed the no-such-project write failure that used to raise this. The
+    # alert ticket is now the consumer: create the project or fix the row.
+    # NO PROJECT NAMES IN THIS LINE (PR #679 review r2, major). alert-to-linear
+    # fingerprints the line with only digits and paths stripped, so a name set
+    # that changes run to run opened a new permanent ticket per subset. The line
+    # names the command that lists them instead; `linear-route.py` is stripped
+    # by the fingerprint as a file name, so the shape stays one ticket.
+    refused = m.get("route_not_on_board") or []
+    if refused:
+        out.append(f"{len(refused)} route(s) name a project not on the board "
+                   "(linear-route.py --json lists them in not_on_board_ids)")
+    # ASK-1887. NOT a threshold on the pending count: the sweep beside it DRAINS
+    # that count, so alerting on a number the same run is fixing is the cry-wolf
+    # shape this file already refuses elsewhere. What earns a ticket is a write
+    # the router tried and Linear refused -- work the loop believes it routed and
+    # the picker will keep refusing.
+    # The cause is NAMED from the router's closed kind vocabulary, never asserted:
+    # `no-such-project` / `no-such-label` are lookup misses on this machine that
+    # never reached the network, and telling Sana that Linear refused them sends
+    # her to check an API that is fine (PR #461 review, minor).
+    if m.get("route_write_failures", 0) > 0:
+        kinds = ", ".join(m.get("route_failure_kinds") or ["cause not recorded"])
+        out.append(f"{m['route_write_failures']} routing write(s) failed ({kinds})")
     if m["needs_triage"] >= TRIAGE_ALERT_AT:
         out.append(f"{m['needs_triage']} awaiting triage")
     if m["oldest_triage_days"] >= OLDEST_ALERT_DAYS:
@@ -757,7 +993,8 @@ def main(argv: list) -> int:
     ap.add_argument("--dormant-days", type=int, default=DEFAULT_DORMANT_DAYS,
                     help=f"dormancy threshold in days (default {DEFAULT_DORMANT_DAYS})")
     ap.add_argument("--apply", action="store_true",
-                    help="write dormancy comments (default: report only)")
+                    help="write dormancy comments and route dormant In Progress "
+                         "tickets back to Backlog (default: report only)")
     ap.add_argument("--no-notify", action="store_true",
                     help="never call the alert path")
     ap.add_argument("--json", action="store_true", help="print the measurement as JSON")
@@ -800,6 +1037,29 @@ def main(argv: list) -> int:
             lock.close()  # the kernel drops the flock with the last fd
 
 
+def human_writer(as_json: bool):
+    """Return the ONE writer for human-report lines.
+
+    Under --json, stdout belongs to the JSON document and to nothing else, so a
+    caller can `json.loads(stdout)`. It could not: the dormancy display block and
+    the alert status line printed past the closing brace, and stdout came back
+    `Extra data: line 21 column 1` (ASK-2172, promoted from the PR #204 review).
+
+    The lines go to STDERR rather than being dropped, because they are not in the
+    JSON -- the dormant identifiers and each write's outcome exist nowhere else,
+    so suppressing them would make the machine report carry strictly less than
+    the human one.
+
+    One chokepoint rather than an `if not args.json` beside each print: the
+    scattered form is correct only until the next print is added, which is
+    exactly how these two arrived. The measurement summary above is the one block
+    that stays suppressed under --json, because it is a re-render of the JSON's
+    own keys and has no content of its own.
+    """
+    stream = sys.stderr if as_json else sys.stdout
+    return lambda line: print(line, file=stream)
+
+
 def _run(args, holding_lock: bool) -> int:
     """The measurement and the writes, inside the lock when --apply is set."""
     # Fail closed. The lock is acquired by the caller, so this function could be
@@ -838,6 +1098,58 @@ def _run(args, holding_lock: bool) -> int:
     m["dormant_threshold_days"] = args.dormant_days
     m["complete"] = complete
 
+    # ASK-3825: dormant STARTED tickets are ROUTED back to Backlog, not counted.
+    # Assigned here, before both outputs, for the reason the route keys below
+    # are: the machine report never carries less than the human one. The
+    # started population is in the JSON so the ticket's Done ("the 15 are
+    # re-picked or closed within a week") is read off this job, not by hand.
+    route = route_dormant(ln, find_dormant_started(issues, now, args.dormant_days),
+                          now, apply_writes=args.apply)
+    m["dormant_started"] = route["started"]
+    m["dormant_routed"] = route["routed"]
+    m["dormant_would_route"] = route["would_route"]
+    m["dormant_route_held"] = route["held"]
+    m["dormant_route_failed"] = route["failed"]
+    m["dormant_route_over_limit"] = route["over_limit"]
+    started_now = sorted(
+        (i for i in issues if ((i.get("state") or {}).get("type") or "") == "started"
+         and ROUTE_OWNER_LABEL in label_names(i)),
+        key=lambda i: i.get("startedAt") or i.get("updatedAt") or "")
+    m["started_owner_sana"] = [i["identifier"] for i in started_now]
+    oldest_started = started_now[0] if started_now else None
+    m["started_owner_sana_oldest_days"] = (
+        round(age_days(oldest_started.get("startedAt") or "", now) or 0.0, 1)
+        if oldest_started else 0.0)
+
+    # ASK-1951, measured HERE -- before BOTH outputs and before breaches() reads
+    # it. `ran` is carried separately from the count for the same reason
+    # registry_ok is carried in the resolver: a check that could not run reports
+    # 0, and 0 is also what a healthy board reports. Saying which one it was is
+    # the difference between a pass and silence.
+    #
+    # The assignment used to sit after the serialization below, so --json omitted
+    # both keys while breaches() fired on one of them: the human report carried
+    # the number and the machine report did not (PR #449 review, minor). Every
+    # other key is assigned before the print; this one is now too, which is the
+    # ordering that makes the omission unavailable rather than remembered.
+    m["route_unreachable"], m["route_check_ran"] = route_unreachable()
+
+    # ASK-1887, assigned in the same place and for the same reason: before BOTH
+    # outputs, so the machine report can never carry fewer keys than the human one.
+    sweep = route_pending(apply_writes=args.apply)
+    m["route_sweep_ran"] = sweep["ran"]
+    m["route_pending"] = sweep.get("pending", 0)
+    m["route_unroutable"] = sweep.get("unroutable", 0)
+    m["route_written"] = sweep.get("written", 0)
+    m["route_write_failures"] = sweep.get("write_failures", 0)
+    m["route_failure_kinds"] = sweep.get("failure_kinds", [])
+    m["route_mark_unknown"] = sweep.get("mark_unknown", 0)
+    m["route_not_on_board"] = sweep.get("not_on_board", [])
+    m["route_not_on_board_lines"] = sweep.get("not_on_board_lines", [])
+    m["route_board_check_ran"] = sweep.get("board_check_ran", False)
+
+    say = human_writer(args.json)
+
     if args.json:
         print(json.dumps(m, indent=2))
     else:
@@ -848,12 +1160,36 @@ def _run(args, holding_lock: bool) -> int:
         print(f"  oldest untriaged      : {m['oldest_triage_days']:.0f}d "
               f"{m['oldest_triage_id']}")
         print(f"  dormant (>={args.dormant_days}d)      : {m['dormant']}")
+        if m["dormant_started"]:
+            verb = "routed to Backlog" if args.apply else "would route to Backlog"
+            moved = m["dormant_routed"] if args.apply else m["dormant_would_route"]
+            print(f"  dormant In Progress   : {len(m['dormant_started'])} owner:sana, "
+                  f"{len(moved)} {verb}, {len(m['dormant_route_held'])} held, "
+                  f"{len(m['dormant_route_failed'])} failed")
+        if m["route_sweep_ran"]:
+            print(f"  DoR tickets nothing can pick up: {m['route_pending']} "
+                  f"({m['route_unroutable']} unroutable), {m['route_written']} "
+                  f"routed this run")
+            for line in m["route_not_on_board_lines"]:
+                print(f"    {line}")
+            if not m["route_board_check_ran"]:
+                print("    board-name check: NOT MEASURED (the project list could "
+                      "not be read; 0 refused here is not a clean board)")
+        else:
+            print("  DoR tickets nothing can pick up: NOT MEASURED "
+                  "(router did not run or the registry was unreadable)")
 
     # Declared out here, not inside `if dormant:`, because the exit code below
     # reads it. A per-issue result that only the display loop can see is exactly
     # how a refused write reached the operator as a printed line and reached
     # launchd as success.
     outcomes = {}
+    # The flag keeps its own horizon (DORMANT_FLAG_DAYS), and a ticket this run
+    # already routed is not flagged as well: one write says what happened.
+    flag_days = max(args.dormant_days, DORMANT_FLAG_DAYS)
+    routed_now = set(m["dormant_routed"])
+    flaggable = [(i, d) for i, d in dormant
+                 if d >= flag_days and i["identifier"] not in routed_now]
 
     if dormant:
         # The WRITE loop is separate from the DISPLAY loop on purpose, and this
@@ -863,36 +1199,49 @@ def _run(args, holding_lock: bool) -> int:
         # -- a line about DISPLAY that read as a line about work done. Measured
         # 2026-08-16: 193 dormant at a 7-day threshold, so 173 would have been
         # silently skipped. A display bound must never decide what gets written.
-        to_flag = select_to_flag(dormant, args.limit)
+        to_flag = select_to_flag(flaggable, args.limit)
         if args.apply:
             for issue, days in to_flag:
                 outcomes[issue["identifier"]] = flag_dormant(
-                    ln, issue, days, args.dormant_days)
+                    ln, issue, days, flag_days)
 
         if args.apply:
             capped = f", capped at {args.limit}" if args.limit else ""
             header = f"APPLY: wrote to {len(to_flag)} of {len(dormant)}{capped}"
         else:
             header = "report only, writes nothing"
-        print(f"\nDORMANT ({header}):")
+        say(f"\nDORMANT ({header}):")
 
         for issue, days in dormant[:20]:
             line = f"  {issue['identifier']:<10} {days:6.0f}d  {issue['title'][:58]}"
             outcome = outcomes.get(issue["identifier"])
             if args.apply:
                 # "not-attempted" is said out loud rather than left blank: a blank
-                # next to a listed issue is what made the old cap invisible.
+                # next to a listed issue is what made the old cap invisible. A
+                # ticket under the flag horizon says that instead, so the line
+                # never blames a --limit that did not apply to it.
+                if not outcome and issue["identifier"] in routed_now:
+                    outcome = "routed to Backlog"
+                elif not outcome and days < flag_days:
+                    outcome = f"in the queue; the flag waits {flag_days}d"
                 line += "  [" + (outcome or "not-attempted (over --limit)") + "]"
-            print(line)
+            say(line)
         if len(dormant) > 20:
-            print(f"  ... and {len(dormant) - 20} more (display cap, not a write cap)")
+            say(f"  ... and {len(dormant) - 20} more (display cap, not a write cap)")
 
         if args.apply:
             wrote = sum(1 for v in outcomes.values() if v == "flagged")
-            print(f"  flagged={wrote} already-flagged="
+            say(f"  flagged={wrote} already-flagged="
                   f"{sum(1 for v in outcomes.values() if v == 'already-flagged')} "
                   f"failed={sum(1 for v in outcomes.values() if v.startswith('FAILED'))} "
-                  f"not-attempted={len(dormant) - len(to_flag)}")
+                  f"not-attempted={len(flaggable) - len(to_flag)}")
+
+    # Printed here, measured above with every other key. NOT MEASURED is said out
+    # loud rather than shown as 0, because those are different claims.
+    if not args.json:
+        print(f"  on a dead project        : "
+              + (str(m["route_unreachable"]) if m["route_check_ran"]
+                 else "NOT MEASURED (check did not run)"))
 
     hits = breaches(m)
     alert_failed = False
@@ -909,11 +1258,11 @@ def _run(args, holding_lock: bool) -> int:
         # value is the only signal there is.
         alert_failed = rc != 0
         verb = "alert FAILED" if alert_failed else "alerted"
-        print(f"\n{verb} (exit {rc}): {line}")
+        say(f"\n{verb} (exit {rc}): {line}")
     elif hits:
-        print(f"\nwould alert (suppressed by --no-notify): {'; '.join(hits)}")
+        say(f"\nwould alert (suppressed by --no-notify): {'; '.join(hits)}")
     else:
-        print("\nno threshold breached; staying quiet")
+        say("\nno threshold breached; staying quiet")
 
     # A REFUSED WRITE IS A FAILED RUN, and the per-issue result is the only
     # place that fact exists. `flag_dormant()` was fixed to stop reporting a
@@ -924,6 +1273,11 @@ def _run(args, holding_lock: bool) -> int:
     # major round 2, PR #204). The same shape as the alert bug beside it, one
     # layer down, which is why both now terminate in a code and not a print.
     failed_writes = sorted(k for k, v in outcomes.items() if v.startswith("FAILED"))
+    # A route that did not land is a failed write too (ASK-3825), and its reason
+    # is printed here because the JSON keeps it but the human report does not.
+    for ident, why in sorted(m["dormant_route_failed"].items()):
+        failed_writes.append(ident)
+        print(f"ROUTE FAILED: {ident}: {why}", file=sys.stderr)
 
     # Precedence is worst-measurement-first: a partial walk means the dormancy
     # set itself is untrustworthy, so it outranks what happened to the writes.
@@ -936,7 +1290,9 @@ def _run(args, holding_lock: bool) -> int:
               file=sys.stderr)
         return EXIT_ALERT_FAILED
     if failed_writes:
-        print(f"WRITE FAILED: {len(failed_writes)} of {len(outcomes)} dormancy "
+        attempted = (len(outcomes) + len(m["dormant_routed"])
+                     + len(m["dormant_route_failed"]))
+        print(f"WRITE FAILED: {len(failed_writes)} of {attempted} dormancy "
               f"write(s) did not land: {', '.join(failed_writes)}", file=sys.stderr)
         return EXIT_WRITE_FAILED
     return EXIT_OK

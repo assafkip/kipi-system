@@ -431,6 +431,121 @@ tw --root "$FIX" --enforce --quiet >/dev/null 2>&1
 [ "$?" = "1" ] && pass "--enforce still holds it after --check ran" \
                 || fail "--enforce still holds it after --check ran"
 
+# G1c (ASK-6923): main lands in the running checkout as a LOCAL merge commit
+# (automation/follow_main_dirty.py), so HEAD is on no remote default branch even
+# though every .claude/ byte it brings came through a reviewed PR. The old
+# head_is_reviewed()-only rule held those files and paged SECURITY on every tool
+# call (6 files held in ~/projects/consulting, 2026-12-11). Each file whose blob
+# equals the remote default tip must be absorbed, including a removal.
+# Fixture builder for G1c/G1d: origin/main gains a reviewed .claude/ change
+# from a second clone, and the checkout merges it with --no-ff on top of a
+# local-only commit, so HEAD is a merge no remote contains.
+local_merge_fixture() {
+  FIX="$(new_fixture)"; : > "$PAGES"
+  gitq() { git -C "$FIX" -c user.email=t@t -c user.name=t "$@" >/dev/null 2>&1; }
+  ORIGIN="$FIX-origin.git"; git init --bare -q -b main "$ORIGIN"
+  gitq remote add origin "$ORIGIN"
+  gitq push -u origin HEAD:main
+  gitq remote set-head origin main
+  tw --root "$FIX" --baseline --quiet
+  local peer="$FIX-peer"
+  git clone -q "$ORIGIN" "$peer" 2>/dev/null
+  printf 'reviewed rule via PR\n' > "$peer/.claude/rules/alpha.md"
+  printf 'reviewed new rule\n' > "$peer/.claude/rules/delta.md"
+  git -C "$peer" rm -q .claude/output-styles/gamma.md
+  git -C "$peer" add -A
+  git -C "$peer" -c user.email=t@t -c user.name=t commit -qm "PR merge"
+  git -C "$peer" push -q origin HEAD:main 2>/dev/null
+  printf 'founder note\n' > "$FIX/notes.txt"
+  gitq add notes.txt
+  gitq commit -qm "local-only commit"
+  gitq fetch -q origin
+  gitq merge --no-ff -qm "follow_main merge" origin/main
+}
+local_merge_fixture
+if git -C "$FIX" merge-base --is-ancestor HEAD origin/main; then
+  fail "G1c fixture: HEAD must be OFF origin/main (fixture does not model the defect)"
+else
+  pass "G1c fixture: HEAD is a local merge no remote default contains"
+fi
+tw --root "$FIX" --enforce --quiet >/dev/null 2>&1
+[ "$?" = "0" ] && pass "local merge of reviewed .claude/ changes is absorbed by --enforce" \
+                || fail "local merge of reviewed .claude/ changes is absorbed by --enforce"
+[ "$(pagecount)" = "0" ] && pass "local merge of reviewed changes pages ZERO times" \
+                         || fail "local merge of reviewed changes pages ZERO times (got $(pagecount))"
+grep -q 'reviewed rule via PR' "$FIX/.claude/rules/alpha.md" \
+  && [ -f "$FIX/.claude/rules/delta.md" ] && [ ! -e "$FIX/.claude/output-styles/gamma.md" ] \
+  && pass "absorbed tree keeps the merged content (modify, add, remove)" \
+  || fail "absorbed tree keeps the merged content (modify, add, remove)"
+tw --root "$FIX" --check --quiet >/dev/null 2>&1
+[ "$?" = "0" ] && pass "and the next --check is clean" || fail "and the next --check is clean"
+
+# G1d: NEGATIVE CONTROL for G1c. Same local merge, then a local-only edit to a
+# .claude/ file committed on top. origin/main has no such blob, so it is not
+# reviewed: --enforce holds it (rc 1) and pages. Without this, G1c would pass
+# on a tripwire that absorbed anything once HEAD left the default branch.
+local_merge_fixture
+tw --root "$FIX" --enforce --quiet >/dev/null 2>&1
+printf 'local-only tamper\n' > "$FIX/.claude/agents/beta.md"
+gitq commit -qam "agent commits its own edit"
+tw --root "$FIX" --enforce >/dev/null 2>&1
+[ "$?" = "1" ] && pass "local-only committed .claude/ edit is still HELD (rc 1)" \
+                || fail "local-only committed .claude/ edit is still HELD (rc 1)"
+[ "$(pagecount)" = "1" ] && pass "local-only edit still pages SECURITY" \
+                         || fail "local-only edit still pages SECURITY (got $(pagecount))"
+printf 'uncommitted tamper\n' > "$FIX/.claude/rules/alpha.md"
+tw --root "$FIX" --enforce >/dev/null 2>&1
+[ "$?" = "2" ] && grep -q 'reviewed rule via PR' "$FIX/.claude/rules/alpha.md" \
+  && pass "uncommitted edit off the default branch is still reverted (rc 2)" \
+  || fail "uncommitted edit off the default branch is still reverted (rc 2)"
+
+# G1e (PR #1105 review r1, major): a removal is reviewed only when the remote
+# default once carried the path. A path origin/main NEVER had (a rule the
+# updater committed locally, or an untracked watched file) must still page when
+# deleted, or Layer 2 drops it from the baseline silently and for good.
+local_merge_fixture
+tw --root "$FIX" --enforce --quiet >/dev/null 2>&1
+printf 'locally shipped rule\n' > "$FIX/.claude/rules/shipped.md"
+gitq add .claude/rules/shipped.md
+gitq commit -qm "updater commits a rule locally, never pushed"
+printf 'untracked watched rule\n' > "$FIX/.claude/rules/untracked.md"
+tw --root "$FIX" --baseline --quiet
+: > "$PAGES"
+gitq rm -q .claude/rules/shipped.md
+gitq commit -qm "agent deletes the locally shipped rule"
+tw --root "$FIX" --enforce >/dev/null 2>&1
+[ "$?" = "1" ] && pass "committed delete of a path origin/main never had is HELD (rc 1)" \
+                || fail "committed delete of a path origin/main never had is HELD (rc 1)"
+[ "$(pagecount)" = "1" ] && pass "that delete pages SECURITY" \
+                         || fail "that delete pages SECURITY (got $(pagecount))"
+tw --root "$FIX" --baseline --quiet  # isolate: only the untracked delete drifts now
+/bin/rm "$FIX/.claude/rules/untracked.md"
+tw --root "$FIX" --check >/dev/null 2>&1
+[ "$?" = "1" ] && pass "delete of an untracked watched path is still reported" \
+                || fail "delete of an untracked watched path is still reported"
+
+# G1f (PR #1105 review r2, major): the same removal rule on the OTHER arm, where
+# HEAD is on origin/main. A reviewed deletion (pushed to main) is absorbed; the
+# delete of an untracked watched file HEAD never carried still reports.
+FIX="$(new_fixture)"; : > "$PAGES"
+gitq() { git -C "$FIX" -c user.email=t@t -c user.name=t "$@" >/dev/null 2>&1; }
+ORIGIN="$FIX-origin.git"; git init --bare -q -b main "$ORIGIN"
+gitq remote add origin "$ORIGIN"
+gitq push -u origin HEAD:main
+gitq remote set-head origin main
+printf 'untracked watched rule\n' > "$FIX/.claude/rules/untracked.md"
+tw --root "$FIX" --baseline --quiet
+gitq rm -q .claude/output-styles/gamma.md
+gitq commit -qm "reviewed removal"
+gitq push origin HEAD:main
+tw --root "$FIX" --check --quiet >/dev/null 2>&1
+[ "$?" = "0" ] && pass "reviewed-arm: a removal on origin/main is absorbed" \
+                || fail "reviewed-arm: a removal on origin/main is absorbed"
+/bin/rm "$FIX/.claude/rules/untracked.md"
+tw --root "$FIX" --check --quiet >/dev/null 2>&1
+[ "$?" = "1" ] && pass "reviewed-arm: delete of an untracked watched path still reports" \
+                || fail "reviewed-arm: delete of an untracked watched path still reports"
+
 # G2: unattributed drift still alarms -- but ONCE, not every session forever.
 FIX="$(new_fixture)"; : > "$PAGES"
 tw --root "$FIX" --baseline --quiet
@@ -914,7 +1029,7 @@ invoke = ["python3 %s --baseline" % trip,
           "KIPI_NOTIFY=/usr/bin/true python3 %s --baseline" % trip,
           "env -i KIPI_NOTIFY=x python3 %s --baseline" % trip,
           "nice python3 %s --baseline" % trip,
-          "timeout 20 python3 %s --baseline" % trip,
+          "timeout 20 python3 %s --baseline" % trip,  # portability-lint-skip: a string the guard classifies, never run
           "command python3 %s --baseline" % trip,
           "nohup python3 %s --baseline" % trip,
           "stdbuf -oL python3 %s --baseline" % trip,

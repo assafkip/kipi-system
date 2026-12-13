@@ -65,6 +65,21 @@ from config import Config, ConfigError, load as load_config  # noqa: E402
 
 
 SEVERITIES = ("blocker", "major", "minor", "nit")
+# ASK-1968: what KIND of problem a finding is. Optional, and a closed list
+# because issue_runner copies it onto the receipt at close, and the receipts
+# ledger is committed to a PUBLIC repo where free text is what leaks. A receipt
+# read alone abstained 81 of 100 on "what did this fix"; severity says how bad,
+# never what kind. receipts-ledger-check.py holds the same list (it cannot
+# import this file at commit time); test_receipt_finding_class.py pins the two.
+FINDING_CLASSES = (
+    "correctness",
+    "security",
+    "wiring",
+    "test-gap",
+    "data-integrity",
+    "docs",
+    "other",
+)
 SOURCES = (
     "codex-review",
     "codex-adversarial",
@@ -248,6 +263,11 @@ def _validate_record(rec: dict, where: str) -> None:
         )
     if not isinstance(rec["body"], str) or not rec["body"].strip():
         raise ValueError(f"{where}: body must be a non-empty string")
+    if "finding_class" in rec and rec["finding_class"] not in FINDING_CLASSES:
+        raise ValueError(
+            f"{where}: finding_class must be one of {FINDING_CLASSES}; "
+            f"got {rec['finding_class']!r}"
+        )
     if rec["disposition"] in REQUIRES_RATIONALE:
         rationale = rec.get("rationale")
         if not isinstance(rationale, str) or not rationale.strip():
@@ -306,11 +326,12 @@ def cmd_add(cfg: Config, args: argparse.Namespace) -> int:
         body = item.get("body")
         # Only accept the narrow input shape. Reject unknown keys so drifted
         # Codex output that happens to parse as JSON can't sneak fields in.
-        unknown = set(item) - {"severity", "body"}
+        unknown = set(item) - {"severity", "body", "finding_class"}
         if unknown:
             sys.stderr.write(
                 f"input #{i}: unexpected keys {sorted(unknown)}; "
-                "writer input must be exactly {severity, body}\n"
+                "writer input must be {severity, body} plus an optional "
+                "finding_class\n"
             )
             return 2
         if severity not in SEVERITIES:
@@ -330,6 +351,8 @@ def cmd_add(cfg: Config, args: argparse.Namespace) -> int:
             "body": body.strip(),
             "created_at": _now_iso(),
         }
+        if "finding_class" in item:
+            rec["finding_class"] = item["finding_class"]
         try:
             _validate_record(rec, f"input #{i}")
         except ValueError as exc:
@@ -459,7 +482,8 @@ def _sync_spillover_for_finding(cfg: Config, prd_id: str, finding: dict) -> None
     issue; moving the finding off `deferred` clears the item. Reuses
     prd_runner's ledger helpers so there is one definition of the format.
     Scar: `deferred` used to be a silent drop -- a rationale and then gone."""
-    from prd_runner import (_read_spillover, _spillover_append,  # sibling script
+    from prd_runner import (SEVERITY_SOURCE_EXPLICIT,  # sibling script
+                            _read_spillover, _spillover_append,
                             _spillover_file_and_link)
 
     sid = f"defer-{prd_id}-{finding['id']}"
@@ -471,6 +495,21 @@ def _sync_spillover_for_finding(cfg: Config, prd_id: str, finding: dict) -> None
             "id": sid, "source": prd_id, "finding_id": finding["id"],
             "description": f"deferred finding {finding['id']}: {str(finding.get('body', ''))[:120]}",
             "severity": finding.get("severity", "minor"),
+            # EXPLICIT: this severity came from a REVIEWER. Without the stamp the
+            # row read `unknown`, the bucket that means "predates the field", so
+            # the most-assessed rows in the ledger counted as the least-examined.
+            # Measured the day ASK-430 shipped: 2 assessed / 0 untriaged / 598
+            # unknown, and every reviewer deferral from then on would have joined
+            # the 598, so the instrument degraded from its first use (ASK-465).
+            #
+            # IMPORTED, not restated. The value derives from prd_runner, which
+            # owns this ledger and its vocabulary. A literal "explicit" here
+            # would pass every test except the derivation one and drift the first
+            # time the vocabulary changes -- the exact trap
+            # FINDING_TO_LEDGER_SEVERITY's placement comment describes. The
+            # direction is one-way: a consumer imports from the owner, and prd-os
+            # never reaches back into kipi-dsse for a severity vocabulary.
+            "severity_source": SEVERITY_SOURCE_EXPLICIT,
             "status": "open", "created_at": _now_iso(),
         }
         _spillover_append(cfg, record)

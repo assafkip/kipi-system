@@ -22,6 +22,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 EVAL_DIR = os.environ.get("SKILL_EVAL_DIR", os.path.join(HERE, "..", "skill-evals"))
 REPO_ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 CLAUDE = os.environ.get("SKILL_EVAL_CLAUDE_CMD", "claude")
+sys.path.insert(0, HERE)
+import fleet_door  # noqa: E402  (ASK-4311: who pays for each case)
 
 
 def load_fixture(skill):
@@ -35,11 +37,28 @@ def load_fixture(skill):
     return fx
 
 
+def _routed_model(job="on-demand"):
+    """The routing table's model for an on-demand run (ASK-4013): no fleet call
+    rides the CLI default."""
+    import importlib.util as _u
+    spec = _u.spec_from_file_location("model_route", os.path.join(os.path.dirname(os.path.abspath(__file__)), "model_route.py"))
+    mod = _u.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.pick(job)
+
+
+#: An on-demand eval with no launchd job: it runs inside whichever session
+#: started it. So each call FOLLOWS ITS CALLER (ASK-4311): a fleet run bills a
+#: fleet API key through the metered door, the founder's own session stays on his
+#: plan with any inherited key stripped, exactly as before.
+DOOR_ACTOR = "skill-trigger-eval"
+
+
 def run_case(prompt):
     # Run claude -p from the REPO ROOT so the .claude/rules auto-invoke path loads.
     try:
-        r = subprocess.run([CLAUDE, "-p", prompt], cwd=REPO_ROOT,
-                           capture_output=True, text=True, timeout=180)
+        r = fleet_door.run_for_caller([CLAUDE, "-p", prompt, "--model", _routed_model()], actor=DOOR_ACTOR,
+                                      cwd=REPO_ROOT, capture_output=True, text=True, timeout=180)
         return r.stdout or ""
     except Exception:
         return ""
