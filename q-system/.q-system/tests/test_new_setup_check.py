@@ -23,6 +23,9 @@ def _env(**kw) -> dict:
     # The gate may run `claude plugin update` (ASK-7010). A test must never reach the
     # live CLI, which writes the real ~/.claude: a missing binary unless a test stubs one.
     e["KIPI_CLAUDE_BIN"] = "/nonexistent/claude"
+    # The hook alert goes through slack-notify.sh, which files a real Linear ticket
+    # (ASK-1250). A test reaches a stub or nothing, never the real script.
+    e["KIPI_NEW_SETUP_NOTIFY"] = "/nonexistent/slack-notify.sh"
     e.update(kw)
     return e
 
@@ -69,7 +72,9 @@ def test_new_setup_passes(tmp_path):
     home, skel, inst = _fleet(tmp_path, new=True)
     r = _run(home, skel)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert r.stdout.count("PASS ") == 2 and "FAIL" not in r.stdout
+    # Repo rows start the line; the full run's "HOOKS PASS" row is not a repo (ASK-1250).
+    rows = [ln for ln in r.stdout.splitlines() if ln.startswith("PASS ")]
+    assert len(rows) == 2 and "FAIL" not in r.stdout and "HOOKS PASS" in r.stdout
 
 
 def test_one_old_piece_is_enough_to_fail(tmp_path):
@@ -426,3 +431,133 @@ def test_a_missing_or_markerless_plugin_still_gets_a_fix_line(tmp_path):
     r = _run(home, skel, "--repo", str(inst))
     assert "fix: claude plugin install prd-os@kipi --scope user" in r.stdout
     assert r.stdout.count("fix: claude plugin update kipi-dsse@kipi --scope user") == 1
+
+
+# --- ASK-1250: a wired PreToolUse hook that is missing or not executable -------
+# Scar: destructive-op-deny.sh is run by settings.json as a BARE PATH, so chmod -x
+# disarms the guard and Claude Code reports nothing. Its own header asked a human
+# to notice the file mode. These tests prove the daily check notices instead.
+
+def _wire(home: Path, *commands: str) -> None:
+    _w(home / ".claude/settings.json", json.dumps({"hooks": {"PreToolUse": [
+        {"matcher": "*", "hooks": [{"type": "command", "command": c} for c in commands]},
+        {"matcher": "Bash", "hooks": [{"type": "command", "command": "exec_ticket_gate.py"}]}]}}))
+
+
+def _hook(home: Path, name: str, mode: int) -> Path:
+    p = home / ".claude/hooks" / name
+    _w(p, "#!/bin/bash\nexit 0\n")
+    p.chmod(mode)
+    return p
+
+
+def _stub(tmp: Path) -> tuple[Path, Path]:
+    log = tmp / "notify.log"
+    stub = tmp / "notify-stub.sh"
+    _w(stub, f'printf "%s\\n" "$1" >> "{log}"\n')
+    return stub, log
+
+
+def _run_with(home: Path, skel: Path, notify: Path) -> subprocess.CompletedProcess:
+    env = _env(KIPI_NEW_SETUP_HOME=str(home), KIPI_SKELETON=str(skel), KIPI_NEW_SETUP_NOTIFY=str(notify))
+    return subprocess.run([sys.executable, str(SCRIPT)], capture_output=True, text=True, env=env)
+
+
+def test_a_wired_hook_at_0644_fails_and_is_named(tmp_path):
+    home, skel, inst = _fleet(tmp_path, new=True)
+    guard = _hook(home, "destructive-op-deny.sh", 0o644)
+    _wire(home, str(guard))
+    r = _run(home, skel)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "HOOKS FAIL" in r.stdout
+    assert f"FAIL {guard}: not executable (mode 0644)" in r.stdout, r.stdout
+
+
+def test_a_wired_hook_that_is_missing_fails(tmp_path):
+    home, skel, inst = _fleet(tmp_path, new=True)
+    gone = home / ".claude/hooks/gone.sh"
+    _wire(home, f'python3 "{gone}"')
+    r = _run(home, skel)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert f"FAIL {gone}: missing" in r.stdout, r.stdout
+
+
+def test_a_wired_hook_at_0755_passes(tmp_path):
+    # Negative control: the same wiring with the bit set is green, so the red above
+    # is the mode and not the fixture.
+    home, skel, inst = _fleet(tmp_path, new=True)
+    guard = _hook(home, "destructive-op-deny.sh", 0o755)
+    _wire(home, str(guard), 'exec "$HOME/.claude/hooks/destructive-op-deny.sh" --x')
+    r = _run(home, skel)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "HOOKS PASS" in r.stdout and f"ok   {guard}: executable" in r.stdout
+    assert r.stdout.count(f"{guard}:") == 1, "one guard wired twice is judged once"
+
+
+def test_an_interpreter_hook_needs_the_file_not_the_bit(tmp_path):
+    home, skel, inst = _fleet(tmp_path, new=True)
+    guard = _hook(home, "g.py", 0o644)
+    _wire(home, f"python3 -I {guard}", "python3 -c 'print(1)'",
+          f'test -f "{home}/nope.py" && python3 "{home}/nope.py"')
+    r = _run(home, skel)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert f"ok   {guard}: present (run by python3)" in r.stdout
+
+
+def test_a_prefix_command_does_not_hide_a_disarmed_guard(tmp_path):
+    home, skel, inst = _fleet(tmp_path, new=True)
+    guard = _hook(home, "d.sh", 0o644)
+    _wire(home, f"FOO=1 env BAR=2 timeout 5 {guard}")
+    r = _run(home, skel)
+    assert r.returncode == 1 and f"FAIL {guard}: not executable" in r.stdout, r.stdout
+
+
+def test_a_repo_hook_resolves_claude_project_dir(tmp_path):
+    home, skel, inst = _fleet(tmp_path, new=True)
+    _w(inst / ".claude/settings.json", json.dumps({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [
+        {"type": "command", "command": 'python3 "$CLAUDE_PROJECT_DIR/gone.py"'}]}]}}))
+    r = _run(home, skel)
+    assert r.returncode == 1 and f"FAIL {inst}/gone.py: missing" in r.stdout, r.stdout
+
+
+def test_an_unreadable_settings_file_fails_as_unreadable(tmp_path):
+    home, skel, inst = _fleet(tmp_path, new=True)
+    _w(home / ".claude/settings.json", "{not json")
+    r = _run(home, skel)
+    assert r.returncode == 1 and "cannot read" in r.stdout and "chmod" not in r.stdout, r.stdout
+
+
+def test_the_alert_fires_once_per_state_change(tmp_path):
+    home, skel, inst = _fleet(tmp_path, new=True)
+    stub, log = _stub(tmp_path)
+    guard = _hook(home, "destructive-op-deny.sh", 0o644)
+    _wire(home, str(guard))
+    _run_with(home, skel, stub)
+    _run_with(home, skel, stub)
+    lines = log.read_text().splitlines()
+    assert len(lines) == 1 and "destructive-op-deny.sh" in lines[0], lines
+    guard.chmod(0o755)
+    assert _run_with(home, skel, stub).returncode == 0
+    assert len(log.read_text().splitlines()) == 1, "recovery is recorded, not filed"
+    guard.chmod(0o644)
+    _run_with(home, skel, stub)
+    assert len(log.read_text().splitlines()) == 2, "broken again after a fix is a new state"
+
+
+def test_a_failed_alert_is_retried_next_run(tmp_path):
+    home, skel, inst = _fleet(tmp_path, new=True)
+    guard = _hook(home, "destructive-op-deny.sh", 0o644)
+    _wire(home, str(guard))
+    _run(home, skel)            # default env: the notifier does not exist, so it fails
+    stub, log = _stub(tmp_path)
+    _run_with(home, skel, stub)
+    assert log.is_file() and len(log.read_text().splitlines()) == 1
+
+
+def test_repo_mode_does_not_judge_hooks(tmp_path):
+    # The Agent hook calls --repo on every spawn; widening that refusal is not this
+    # ticket. The daily full run is where the hook check lives.
+    home, skel, inst = _fleet(tmp_path, new=True)
+    _wire(home, str(_hook(home, "d.sh", 0o644)))
+    r = _run(home, skel, "--repo", str(inst))
+    assert r.returncode == 0 and "HOOKS" not in r.stdout, r.stdout
