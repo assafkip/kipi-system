@@ -568,6 +568,8 @@ def test_a_dropped_guard_entry_fails(tmp_path):
     r = _run(home, skel)
     assert r.returncode == 1, r.stdout
     assert "FAIL destructive-op-deny.sh: not wired as a PreToolUse hook" in r.stdout, r.stdout
+    # The not-wired line judged no path, so it is not counted (PR #1143 review round 2).
+    assert "HOOKS FAIL (0 PreToolUse hook path(s) judged;" in r.stdout, r.stdout
 
 
 def test_the_alert_names_files_never_paths(tmp_path):
@@ -609,9 +611,12 @@ def test_plist_old_setup_line_fires_on_a_repo_fail_or_a_crash_not_on_hooks_only(
     hooks_only = 'print("PASS a (/a)"); print("HOOKS FAIL (1)"); raise SystemExit(1)\n'
     repo_fail = 'print("FAIL a (/a)"); raise SystemExit(1)\n'
     crash = 'raise SystemExit(2)\n'
+    # An uncaught exception exits 1 with no row at all (PR #1143 review round 2).
+    traceback_exit_1 = 'print("PASS a (/a)"); raise RuntimeError("boom")\n'
     assert _plist_job(tmp_path / "h", hooks_only) == ""
     assert "old setup" in _plist_job(tmp_path / "r", repo_fail)
     assert "old setup" in _plist_job(tmp_path / "c", crash), "exit 2 must still alert"
+    assert "old setup" in _plist_job(tmp_path / "t", traceback_exit_1), "a crash must still alert"
 
 
 def test_repo_mode_does_not_judge_hooks(tmp_path):

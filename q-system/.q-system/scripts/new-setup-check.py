@@ -378,9 +378,9 @@ def hook_target(cmd: str, home: Path, project: Path | None) -> tuple[Path | None
     return Path(prog), runner
 
 
-def hook_findings(home: Path, repos: list) -> tuple[list[tuple[bool, str]], list[str], int]:
+def hook_findings(home: Path, repos: list) -> tuple[list[tuple[bool, str]], list[str], int, int]:
     """Lines (ok, text) for every judged hook path once, the broken paths, and how
-    many wired commands were not judged (printed, so "22 judged" is not read as all)."""
+    many wired commands were not judged, and how many distinct paths were judged."""
     sources = [(home / ".claude/settings.json", None)] + [(p / ".claude/settings.json", p) for _, p in repos]
     lines, broken, seen, user_names, skipped = [], [], set(), set(), 0
     for sp, project in sources:
@@ -424,7 +424,7 @@ def hook_findings(home: Path, repos: list) -> tuple[list[tuple[bool, str]], list
             if name not in user_names:
                 lines.append((False, f"{name}: not wired as a PreToolUse hook in {user_settings}"))
                 broken.append(f"unwired:{name}")
-    return lines, broken, skipped
+    return lines, broken, skipped, len(seen)
 
 
 def alert_hooks_on_change(home: Path, broken: list[str]) -> str:
@@ -504,9 +504,9 @@ def main(argv=None) -> int:
     if not args.repo:
         # "HOOKS", not "FAIL ...": the plist's old-setup alert greps '^FAIL ' for a
         # repo row, and this block alerts on its own, once per change.
-        lines, broken, skipped = hook_findings(HOME, repos)
+        lines, broken, skipped, judged = hook_findings(HOME, repos)
         failed += bool(broken)
-        print(f"HOOKS {'FAIL' if broken else 'PASS'} ({len(lines)} PreToolUse hook path(s) judged; "
+        print(f"HOOKS {'FAIL' if broken else 'PASS'} ({judged} PreToolUse hook path(s) judged; "
               f"{skipped} wired command(s) not judged: test -f guard, inline code or not one plain command)")
         for ok, text in lines:
             print(f"  {'ok  ' if ok else 'FAIL'} {text}")
