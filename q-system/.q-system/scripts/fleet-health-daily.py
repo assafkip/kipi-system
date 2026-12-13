@@ -1112,8 +1112,13 @@ def detect_open_spillover(_ctx) -> list:
             "gates run` fails on an inherited open item only when it is a "
             "`blocker` (`_spillover_blocks`, ASK-526), so each row below turns "
             "every scoped run in the repo RED until it is resolved, voided or "
-            "reclassified. Rows at medium/high/major are not listed: they block "
-            "only the run whose scope opened them, and each has its own issue.\n\n"
+            # Reviewer r1 on PR #1151: the first wording said high/major "block only
+            # the run whose scope opened them, and each has its own issue". Both
+            # false: a scopeless run reds on an unowned high/major, and 6 of 8 live
+            # ones had no issue. State only what holds for every row not listed.
+            "reclassified. Rows at medium/high/major are not listed: they never "
+            "block another scope's run. A scopeless `gates run` can still go RED on "
+            "an untracked high/major row; `gates run` names those itself.\n\n"
             + "\n".join(f"- `{i}`" for i in shown)
             + (f"\n- ...and {more} more (`prd_runner.py spillover list --open --json`)"
                if more else "")
