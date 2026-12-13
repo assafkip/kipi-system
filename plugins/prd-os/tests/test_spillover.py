@@ -996,3 +996,60 @@ def test_the_commit_exit_unblocks_archive(git_repo):
                "--resolution-commit", sha).returncode == 0
     after = run(git_repo, "archive")
     assert after.returncode == 0, after.stderr + after.stdout
+
+
+# --- ASK-6997: a closed row cannot be re-resolved ---------------------------
+#
+# Measured 2026-12-12 (ASK-6988): a second `--void` of chief sp-8ae09561 exited 0
+# and appended a 4th line. The ledger is last-record-wins, so that later void
+# replaced a verified exit with an asserted one. Resolve now refuses any row
+# whose status is already `resolved`; re-adding the id is the reopen path.
+
+
+def test_second_void_on_a_resolved_row_is_refused(repo):
+    run(repo, "spillover", "add", "--source", "s", "--desc", "x (prd_runner.py)", "--id", "sp1")
+    first = run(repo, "spillover", "resolve", "sp1", "--void", "not real")
+    assert first.returncode == 0, first.stderr  # negative control: first resolve works
+    before = _ledger(repo).read_bytes()
+    again = run(repo, "spillover", "resolve", "sp1", "--void", "second reason")
+    assert again.returncode == 2, again.stderr
+    assert "already resolved" in again.stderr
+    assert _ledger(repo).read_bytes() == before, "a refused resolve still wrote"
+
+
+def test_void_cannot_replace_a_ref_resolution(repo):
+    run(repo, "spillover", "add", "--source", "s", "--desc", "x (prd_runner.py)", "--id", "sp1")
+    _write_issue(repo, "iss-1", status="closed")
+    assert run(repo, "spillover", "resolve", "sp1", "--resolution-ref", "iss-1").returncode == 0
+    before = _ledger(repo).read_bytes()
+    again = run(repo, "spillover", "resolve", "sp1", "--void", "overwrite")
+    assert again.returncode == 2
+    assert _ledger(repo).read_bytes() == before
+    last = [json.loads(l) for l in _ledger(repo).read_text().splitlines()][-1]
+    assert last["resolution_ref"] == "iss-1" and "void_reason" not in last
+
+
+def test_promoted_row_still_resolves(repo):
+    """Only `resolved` is closed. A promoted row is open work with a ticket."""
+    run(repo, "spillover", "add", "--source", "s", "--desc", "x (prd_runner.py)", "--id", "sp1")
+    rec = json.loads(_ledger(repo).read_text().splitlines()[-1])
+    rec["status"] = "promoted"
+    with _ledger(repo).open("a") as fh:
+        fh.write(json.dumps(rec) + "\n")
+    _write_issue(repo, "iss-1", status="closed")
+    ok = run(repo, "spillover", "resolve", "sp1", "--resolution-ref", "iss-1")
+    assert ok.returncode == 0, ok.stderr
+
+
+def test_readd_reopens_a_resolved_row(repo):
+    run(repo, "spillover", "add", "--source", "s", "--desc", "x (prd_runner.py)", "--id", "sp1")
+    first = run(repo, "spillover", "resolve", "sp1", "--void", "not real")
+    assert first.returncode == 0, first.stderr
+    again = run(repo, "spillover", "resolve", "sp1", "--void", "x")
+    assert "--severity <medium|high|major|blocker>" in again.stderr
+    # Through the real CLI door (an explicit severity skips the legacy seeder),
+    # the way the refusal message tells the operator to reopen.
+    readd = _run_cli(repo, "spillover", "add", "--source", "s", "--severity", "medium",
+                     "--desc", "x (prd_runner.py)", "--id", "sp1")
+    assert readd.returncode == 0, readd.stderr
+    assert run(repo, "spillover", "resolve", "sp1", "--void", "again").returncode == 0
