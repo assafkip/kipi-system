@@ -201,6 +201,197 @@ STATEMENT_OPS = ("&&", "||", ";", "\n")
 ASSIGN = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 
 
+# git options that come BEFORE the subcommand. SCAR (ASK-6124, 2026-12-13): the
+# subcommand was read as args[0], so `git -C <dir> diff`, `git --no-pager diff`
+# and `git -c k=v diff` all became "git ? targets .claude/" and a triage agent
+# could not diff .claude files twice in one day. These take a separate value
+# when written without `=`.
+GIT_GLOBAL_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace",
+                         "--config-env", "--super-prefix", "--exec-path",
+                         "--list-cmds", "--attr-source"}
+
+# Options of a READ-ONLY git subcommand that write a file or run a command.
+# Found while closing ASK-6124: `git diff --output=.claude/x` passed because
+# membership in GIT_READ_ONLY returned ok before any option was looked at.
+GIT_WRITE_OPTIONS = ("--output", "--open-files-in-pager", "-O")
+
+
+def _git_split(args):
+    """(global option tokens, subcommand, subcommand args) for a git argv."""
+    i, glob = 0, []
+    while i < len(args) and args[i].startswith("-"):
+        glob.append(args[i])
+        if args[i] in GIT_GLOBAL_WITH_VALUE and i + 1 < len(args):
+            glob.append(args[i + 1])
+            i += 1
+        i += 1
+    if i >= len(args):
+        return glob, "", []
+    return glob, args[i], args[i + 1:]
+
+
+def _git_write_option(sub_args, cwd, assigns, session_cwd):
+    """The first option of a read-only git subcommand that writes into
+    .claude/ or names .claude/ in a command it runs, else None."""
+    for j, a in enumerate(sub_args):
+        for opt in GIT_WRITE_OPTIONS:
+            if a == opt and j + 1 < len(sub_args):
+                val = sub_args[j + 1]
+            elif a.startswith(opt + "=") or (opt == "-O" and a.startswith("-O")
+                                              and len(a) > 2):
+                val = a.split("=", 1)[1] if "=" in a else a[2:]
+            else:
+                continue
+            if _CLAUDE_PATH_TEXT.search(val):
+                return a
+            target = resolve(val, cwd, assigns)
+            if target and hits_claude(target, session_cwd):
+                return a
+    return None
+
+
+# A python program is classified as a READER only when it provably cannot write
+# a file. SCAR (ASK-6124): every `python3 -c` that named a .claude path was
+# refused, so reading a transcript or settings.json needed a script file, and
+# agents started hard-coding paths into scratch scripts. This is an allowlist,
+# not a parse of intent: an import outside PY_READER_MODULES, a dynamic-access
+# builtin, a dunder attribute, a write-capable name, or an open() whose mode is
+# not a literal read mode makes the program a writer. Anything it cannot parse
+# is a writer. Unknown is never a reader.
+PY_READER_MODULES = {
+    "json", "sys", "os", "re", "glob", "fnmatch", "pathlib", "collections",
+    "itertools", "functools", "operator", "statistics", "math", "datetime",
+    "time", "csv", "textwrap", "pprint", "hashlib", "base64", "string",
+    "typing", "difflib", "io", "gzip", "unicodedata", "html", "dataclasses",
+    "enum", "heapq", "bisect", "decimal", "fractions", "shlex", "argparse",
+    "calendar", "zoneinfo", "copy",
+}
+PY_BANNED_NAMES = {
+    "exec", "eval", "compile", "__import__", "getattr", "setattr", "delattr",
+    "globals", "locals", "vars", "breakpoint", "__builtins__", "__loader__",
+    "__spec__",
+}
+# Attribute or imported names that mutate the filesystem or run a process.
+PY_WRITE_ATTRS = {
+    "write", "writelines", "write_text", "write_bytes", "unlink", "remove",
+    "removedirs", "rmdir", "rmtree", "rename", "renames", "mkdir", "makedirs",
+    "touch", "symlink", "symlink_to", "hardlink_to", "link", "link_to",
+    "chmod", "lchmod", "fchmod", "chown", "lchown", "fchown", "truncate",
+    "ftruncate", "system", "popen", "fork", "forkpty", "kill", "killpg",
+    "utime", "mkfifo", "mknod", "fdopen", "dup2", "chdir", "chroot",
+    "execv", "execve", "execl", "execle", "execlp", "execlpe", "execvp",
+    "execvpe", "spawnl", "spawnle", "spawnlp", "spawnlpe", "spawnv", "spawnve",
+    "spawnvp", "spawnvpe", "posix_spawn", "posix_spawnp", "startfile",
+    "copyfile", "copy2", "move", "setattr", "setxattr", "removexattr",
+    "chflags", "lchflags", "FileType", "FileIO", "GzipFile",
+    # string dispatch reaches any attribute by name, so it is a write door
+    "methodcaller", "attrgetter",
+}
+# `<module>.open(path, mode)` takes the path first; `Path(p).open(mode)` does not.
+_PY_PATH_FIRST_OPENERS = {"io", "gzip", "os", "codecs"}
+_PY_STD_STREAMS = {("sys", "stdout"), ("sys", "stderr")}
+PY_INLINE_FLAGS = {"-I", "-B", "-u", "-S", "-E", "-s", "-O", "-OO", "-q", "-b"}
+
+
+def _py_read_mode(node):
+    import ast
+    return (isinstance(node, ast.Constant) and isinstance(node.value, str)
+            and not set(node.value) & set("wax+"))
+
+
+def python_is_reader(source):
+    """True only when `source` provably opens nothing for writing and calls no
+    write-capable or process-spawning name. See PY_READER_MODULES."""
+    import ast
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return False
+    # `open` is only judged where it is CALLED; passed as a value
+    # (`functools.partial(open, p, "w")`, `o = open`) its mode is invisible.
+    called = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Name, ast.Attribute)) and id(node) not in called \
+                and getattr(node, "id", getattr(node, "attr", None)) == "open":
+            return False
+        if isinstance(node, ast.Import):
+            if any(a.name.split(".")[0] not in PY_READER_MODULES for a in node.names):
+                return False
+        elif isinstance(node, ast.ImportFrom):
+            if node.level or (node.module or "").split(".")[0] not in PY_READER_MODULES:
+                return False
+            if any(a.name == "*" or a.name in PY_WRITE_ATTRS
+                   or a.name in ("open", "replace") for a in node.names):
+                return False
+        elif isinstance(node, ast.Name):
+            if node.id in PY_BANNED_NAMES or (
+                    node.id.startswith("__") and node.id not in ("__name__", "__file__", "__doc__")):
+                return False
+        elif isinstance(node, ast.Attribute):
+            if node.attr.startswith("__"):
+                return False
+            owner = node.value
+            if node.attr in PY_WRITE_ATTRS:
+                # print-to-stdout is not a file write.
+                if not (node.attr in ("write", "writelines")
+                        and isinstance(owner, ast.Attribute)
+                        and isinstance(owner.value, ast.Name)
+                        and (owner.value.id, owner.attr) in _PY_STD_STREAMS):
+                    return False
+            if node.attr == "replace" and isinstance(owner, ast.Name) and owner.id == "os":
+                return False
+        elif isinstance(node, ast.Call):
+            f = node.func
+            name = f.id if isinstance(f, ast.Name) else (
+                f.attr if isinstance(f, ast.Attribute) else None)
+            if name == "replace" and len(node.args) < 2:
+                return False  # Path.replace(target); str.replace takes two
+            if name != "open":
+                continue
+            path_first = isinstance(f, ast.Name) or (
+                isinstance(f.value, ast.Name) and f.value.id in _PY_PATH_FIRST_OPENERS)
+            modes = node.args[1:2] if path_first else node.args[:1]
+            if any(not _py_read_mode(m) for m in modes):
+                return False
+            for kw in node.keywords:
+                if kw.arg is None or kw.arg in ("opener", "flags"):
+                    return False
+                if kw.arg == "mode" and not _py_read_mode(kw.value):
+                    return False
+            # os.open(path, flags) carries flags, not a mode string
+            if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) \
+                    and f.value.id == "os":
+                return False
+    return True
+
+
+def python_reader_invocation(tokens, cwd, assigns, session_cwd=None):
+    """True when this python argv runs a program python_is_reader() accepts:
+    `python3 [flags] -c CODE ...` or `python3 [flags] SCRIPT ...` where SCRIPT is
+    an existing file outside .claude/. `-m`, stdin and unknown flags are not."""
+    if not tokens or os.path.basename(tokens[0]) not in ("python", "python3"):
+        return False
+    i = 1
+    while i < len(tokens) and tokens[i] in PY_INLINE_FLAGS:
+        i += 1
+    if i >= len(tokens):
+        return False
+    if tokens[i] == "-c":
+        return i + 1 < len(tokens) and python_is_reader(tokens[i + 1])
+    if tokens[i].startswith("-"):
+        return False
+    script = resolve(tokens[i], cwd, assigns)
+    if not script or hits_claude(script, session_cwd) or not os.path.isfile(script):
+        return False
+    try:
+        if os.path.getsize(script) > 512 * 1024:
+            return False
+        with open(script, encoding="utf-8") as fh:
+            return python_is_reader(fh.read())
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
 def split_outside_quotes(text, ops):
     """Split on `ops`, but never inside a quoted string.
 
@@ -876,6 +1067,22 @@ def analyse(command, cwd):
     return _analyse_statements(command, cwd, blind)
 
 
+# Reserved words that PRECEDE a command. SCAR (ASK-6124): the splitter cuts
+# `until ls <glob>; do wc -l "$f"; done` into stages whose first token is the
+# keyword, so `until`/`for`/`do` became the program and every loop over
+# transcripts was "'until' would write inside .claude/". Stripping them judges
+# the real command; `for V in WORDS` binds V so a write in the body still
+# resolves to the .claude word it iterates.
+SHELL_KEYWORDS = {"if", "then", "else", "elif", "while", "until", "do", "!",
+                  "{", "}", "time"}
+
+
+def _strip_keywords(tokens):
+    while tokens and tokens[0] in SHELL_KEYWORDS:
+        tokens = tokens[1:]
+    return tokens
+
+
 def _analyse_statements(command, cwd, layer2_blind=False):
     """The statement-and-stage walk over one command string.
 
@@ -902,8 +1109,17 @@ def _analyse_statements(command, cwd, layer2_blind=False):
         # sanctioned script must never disarm a pipeline (review finding, r2).
         if _CLAUDE_PATH_TEXT.search(stmt) and not any(_is_sanctioned(s.split()) for s in stages):
             for idx, stage in enumerate(stages):
-                head = stage.split()
+                head = _strip_keywords(stage.split())
                 if not head or os.path.basename(head[0]) not in SHELL_SINKS:
+                    continue
+                # A python program that provably cannot write is a reader, piped
+                # into or not (ASK-6124). Judged on the shlex tokens, since the
+                # code string must arrive whole.
+                try:
+                    full = _strip_keywords(shlex.split(stage, comments=True))
+                except ValueError:
+                    full = []
+                if python_reader_invocation(full, cwd, {}, cwd):
                     continue
                 # The rule is what its message says: the interpreter must be
                 # RECEIVING the .claude/ text, as piped stdin or as inline code.
@@ -1524,8 +1740,28 @@ def _stage(seg, assigns, cwd_box, session_cwd=None, layer2_blind=False):
     if not tokens:
         return ok
 
+    tokens = _strip_keywords(tokens)
+    if not tokens:
+        return ok
+    if tokens[0] == "for":
+        # `for V in W1 W2 ...`: the words are values, not commands. Bind V to
+        # the word that names .claude (else the first) so `echo x > "$f"` in the
+        # body resolves to it and is judged as the write it is.
+        if len(tokens) >= 4 and tokens[2] == "in" and ASSIGN.match(tokens[1] + "="):
+            words = tokens[3:]
+            pick = next((w for w in words if _CLAUDE_PATH_TEXT.search(w)), words[0])
+            assigns[tokens[1]] = pick
+        return ok
+
     prog = os.path.basename(tokens[0])
     args = tokens[1:]
+    if prog in ("[", "[["):
+        prog = "test"  # the same builtin; `[` is how loops spell it
+
+    # A python program that provably cannot write takes its argv as DATA
+    # (ASK-6124). Redirects were judged above, so `> .claude/x` still refuses.
+    if python_reader_invocation(tokens, effective_cwd, assigns, session_cwd):
+        return ok
 
     # NO BACKSTOP -> ONLY A PLAIN LITERAL IS READABLE (review finding, round 9).
     #
@@ -1627,6 +1863,18 @@ def _stage(seg, assigns, cwd_box, session_cwd=None, layer2_blind=False):
             any(t in INLINE_CODE_FLAGS for t in args):
         return "%r carries a .claude/ path inside its code/argument string" % prog
 
+    git_sub = ""
+    if prog == "git":
+        gopts, git_sub, git_args = _git_split(args)
+        for k, g in enumerate(gopts[:-1]):
+            # `-c core.pager='tee .claude/x'` runs that text as a command.
+            if g == "-c" and _CLAUDE_PATH_TEXT.search(gopts[k + 1]):
+                return "git -c runs a config value that names .claude/: %s" % gopts[k + 1]
+        if git_sub in GIT_READ_ONLY:
+            w = _git_write_option(git_args, effective_cwd, assigns, session_cwd)
+            if w:
+                return "git %s %s writes into or runs .claude/" % (git_sub, w)
+
     if not touches:
         return ok
 
@@ -1634,10 +1882,9 @@ def _stage(seg, assigns, cwd_box, session_cwd=None, layer2_blind=False):
         return "%r re-enters the shell with a .claude/ path: %s" % (prog, touches[0])
 
     if prog == "git":
-        sub = args[0] if args and not args[0].startswith("-") else ""
-        if sub in GIT_READ_ONLY:
+        if git_sub in GIT_READ_ONLY:
             return ok
-        return "git %s targets .claude/: %s" % (sub or "?", touches[0])
+        return "git %s targets .claude/: %s" % (git_sub or "?", touches[0])
 
     if prog == "gh":
         words = tuple(a for a in args if not a.startswith("-"))[:2]

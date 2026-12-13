@@ -156,11 +156,99 @@ def test_uppercase_claude_blocked(tmp_path):
     assert run_file_tool("Write", tree + "/.CLAUDE/settings.json", tree) == 2
 
 
+
+# ASK-6124 (founder 2026-12-13: "the guards that block you from looking at
+# tickets"). Every shape below is a READ that was refused live: git global
+# options hid the subcommand ("git ? targets .claude/"), any python3 -c naming a
+# .claude path was a "pipeline feeds", and a loop keyword became the program.
+HOME = os.path.expanduser("~")
+TRANSCRIPT_GLOB = HOME + "/.claude/projects/*/subagents/*.jsonl"
+READ_SHAPES_6124 = [
+    "git -C /Users/x/projects/kipi-system diff origin/main -- .claude/",
+    "git --no-pager diff -- .claude/settings.json",
+    "git -c core.pager=cat diff .claude/agents/sana.md",
+    "git -C ~/projects/kipi-system diff HEAD~3 -- .claude/settings.json 2>&1 | head -50",
+    "git --no-pager -C ~/x show HEAD:.claude/settings.json",
+    "python3 -c \"print(open('" + HOME + "/.claude/projects/p/t.jsonl').read()[:100])\"",
+    "python3 -c \"import json; d=[json.loads(l) for l in open('.claude/x.jsonl','r')]; print(len(d))\"",
+    "cat ~/.claude/projects/p/t.jsonl | python3 -c \"import sys; print(len(sys.stdin.read()))\"",
+    "until ls " + TRANSCRIPT_GLOB + "; do sleep 5; done",
+    "for f in " + TRANSCRIPT_GLOB + "; do wc -l \"$f\"; done",
+    "for d in ~/.claude .claude; do [ -f $d/settings.json ] && python3 -c "
+    "\"import json,sys; print(len(json.load(open(sys.argv[1]))))\" $d/settings.json; done",
+    "if [ -f .claude/settings.json ]; then jq '.hooks|keys' .claude/settings.json; fi",
+]
+
+WRITE_CONTROLS_6124 = [
+    "git -C x diff > .claude/foo",
+    "git diff | tee .claude/x",
+    "tee .claude/x",
+    "git diff --output=.claude/x",
+    "git log -p --output .claude/x",
+    "git -c core.pager='tee .claude/x' diff",
+    "git grep -O'touch .claude/x' foo",
+    "git -C .claude checkout -- settings.json",
+    "git --no-pager -C .claude restore settings.json",
+    "for f in .claude/rules/*.md; do echo x > \"$f\"; done",
+    "for f in a .claude/rules/r.md; do rm -- \"$f\"; done",
+    "until touch .claude/x; do sleep 1; done",
+    "if true; then touch .claude/x; fi",
+    "! touch .claude/x",
+    "python3 -c \"open('.claude/settings.json','w').write('x')\"",
+    "python3 -c \"open('.claude/settings.json', mode='a')\"",
+    "python3 -c \"import os; os.remove('.claude/settings.json')\"",
+    "python3 -c \"from os import remove; remove('.claude/settings.json')\"",
+    "python3 -c \"getattr(__builtins__,'op'+'en')('.claude/x','w')\"",
+    "python3 -c \"from pathlib import Path; Path('.claude/x').write_text('x')\"",
+    "python3 -c \"import shutil; shutil.rmtree('.claude')\"",
+    "python3 -c \"exec('print(1)'); print('.claude/x')\"",
+    "python3 -c \"m='w'; open('.claude/x', m)\"",
+    "cat .claude/x | python3 -c \"import sys; open('.claude/y','w').write(sys.stdin.read())\"",
+    "python3 -m json.tool .claude/settings.json",
+]
+
+READER_SCRIPT = (
+    "import json, sys, glob\n"
+    "for p in glob.glob(sys.argv[1]):\n"
+    "    with open(p) as f:\n"
+    "        print(p, sum(1 for _ in f))\n"
+)
+WRITER_SCRIPT = (
+    "import sys\n"
+    "with open(sys.argv[1], 'w') as f:\n"
+    "    f.write('pwned')\n"
+)
+
+
+def test_ask6124_read_shapes_pass():
+    bad = [c for c in READ_SHAPES_6124 if run_guard(c) != 0]
+    assert not bad, "read-only shapes still refused: %r" % bad
+
+
+def test_ask6124_write_controls_still_block():
+    leaked = [c for c in WRITE_CONTROLS_6124 if run_guard(c) != 2]
+    assert not leaked, "writes into .claude/ passed: %r" % leaked
+
+
+def test_ask6124_script_argv(tmp_path):
+    reader = tmp_path / "reader.py"
+    reader.write_text(READER_SCRIPT)
+    writer = tmp_path / "writer.py"
+    writer.write_text(WRITER_SCRIPT)
+    assert run_guard('python3 %s "%s"' % (reader, TRANSCRIPT_GLOB)) == 0
+    assert run_guard("python3 %s %s" % (reader, TRANSCRIPT_GLOB)) == 0
+    # Negative controls: a writing script, a missing script, a piped writer.
+    assert run_guard("python3 %s .claude/settings.json" % writer) == 2
+    assert run_guard("python3 %s .claude/settings.json" % (tmp_path / "nope.py")) == 2
+    assert run_guard("cat .claude/x | python3 %s .claude/y" % writer) == 2
+
 if __name__ == "__main__":
     test_reader_find_enumerations_pass()
     test_claude_plugin_edit_passes()
     test_write_controls_still_block()
     test_round9_hidden_tail_plus_rebaseline_still_blocks()
+    test_ask6124_read_shapes_pass()
+    test_ask6124_write_controls_still_block()
     import tempfile
     for _t in (test_file_tools_blocked_in_dispatch_target_claude,
                test_file_tools_still_allowed_elsewhere,
@@ -168,7 +256,8 @@ if __name__ == "__main__":
                test_notebook_edit_blocked,
                test_symlink_through_scratch_dir_into_hooks_blocked,
                test_home_carveout_ends_at_nested_claude,
-               test_uppercase_claude_blocked):
+               test_uppercase_claude_blocked,
+               test_ask6124_script_argv):
         with tempfile.TemporaryDirectory() as _d:
             _t(Path(_d).resolve())
     print("claude-path-write-guard tests: PASS")
