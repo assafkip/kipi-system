@@ -19,8 +19,14 @@ if [ -n "${CI:-}${GITHUB_ACTIONS:-}" ]; then exit 0; fi
 here="$(cd "$(dirname "$0")" && pwd)"
 check="$here/new-setup-check.py"
 [ -f "$check" ] || { echo "new-setup-gate: $check missing; refusing $surface" >&2; exit 2; }
-out="$(python3 "$check" --repo "$path" 2>&1)"; rc=$?
-[ "$rc" = 0 ] && exit 0
+# --refresh: a patch-only plugin lag is brought up once before grading, so a merged
+# patch bump no longer stops every agent and reviewer until a manual update (ASK-7010).
+out="$(python3 "$check" --repo "$path" --refresh 2>&1)"; rc=$?
+note="$(printf '%s\n' "$out" | grep -E '^plugin refresh' | head -1)"
+if [ "$rc" = 0 ]; then
+  [ -n "$note" ] && echo "new-setup-gate: $note" >&2
+  exit 0
+fi
 # Exit 2 is the check failing to run (no registry, bad JSON), not a repo on the old
 # setup: say the real cause, and offer no bypass that cannot apply (PR #1099 review).
 if [ "$rc" != 1 ]; then
@@ -39,6 +45,7 @@ fi
 {
   echo "REFUSED ($surface): this repo is not on the new setup (ASK-6893). No ticket work on the old setup."
   printf '%s\n' "$out" | grep -E '^(FAIL|  FAIL)'
+  [ -n "$note" ] && echo "$note"
   echo "Fix: bring the repo onto the new setup (kipi update; claude plugin update prd-os@kipi kipi-dsse@kipi)."
   if [ -x "$tok" ] && [ -n "$repo" ]; then
     echo "Founder-only bypass for one run: kipi-approve $("$tok" hash "$bypass" "$repo")"
