@@ -498,6 +498,15 @@ def capture_ticket(rec: dict):
     return None
 
 
+def _mask(text: str) -> str:
+    """spillover-linear-check.mask(): the one client-name mask for Linear text."""
+    spec = importlib.util.spec_from_file_location(
+        "spillover_linear_check_promote", HERE.parent / "spillover-linear-check.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.mask(text)
+
+
 def create_issue(ls, args, root: Path, body: str, adopt=None):
     """The issue, or an int exit code when a required name does not resolve.
 
@@ -556,9 +565,12 @@ def create_issue(ls, args, root: Path, body: str, adopt=None):
     except ValueError as exc:
         sys.stderr.write(f"{exc}\n")
         return 2
+    # Masked last, after the exec-ticket gate, so nothing added later skips it
+    # (ASK-7013). Same mask as the capture ticket: spillover-linear-check.mask().
+    title, body = _mask(args.title), _mask(body)
     if adopt:
         res = ls.graphql(ISSUE_ADOPT, {"id": adopt, "input": {
-            "title": args.title, "description": body, "priority": args.priority,
+            "title": title, "description": body, "priority": args.priority,
             "labelIds": label_ids, "projectId": pid}})
         upd = (res or {}).get("issueUpdate") or {}
         if not upd.get("success"):
@@ -566,7 +578,7 @@ def create_issue(ls, args, root: Path, body: str, adopt=None):
             return 1
         return (upd.get("issue") or {}).get("identifier") or adopt
     res = ls.graphql(ls.ISSUE_CREATE, {"input": {
-        "teamId": tid, "title": args.title, "description": body,
+        "teamId": tid, "title": title, "description": body,
         "priority": args.priority,
         "labelIds": label_ids, "projectId": pid}})
     # linear-filer: human-in-the-loop -- one confirmed finding per invocation,
