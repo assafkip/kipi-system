@@ -1415,11 +1415,18 @@ def _runner_owned(paths: Paths, rel: str) -> bool:
 
 
 def _upstream_paths(repo_root: Path, base: str) -> set[str]:
-    """Paths main changed between the scope base and where HEAD now meets the remote default.
+    """Paths whose current change is main's, not the issue's. One rule for every branch shape:
 
-    A `git merge origin/main` mid-issue brings those into HEAD, and they are main's work,
-    not the issue's (PR #1122 round 1). Empty when there is no origin/main or the base is
-    not behind the meeting point. Limit: an issue path main also changed is not seen."""
+    a path is main's when main changed it between merge-base(base, U) and merge-base(HEAD, U),
+    and it still holds exactly main's content at merge-base(HEAD, U). U is the remote default.
+
+    why (PR #1122, three rounds, one patch each): "changed since approve" is not "authored by
+    this issue". Main moves the diff through a merge. Round 1 skipped main's paths only on a
+    hardcoded origin/main, round 2 only when the base was an ancestor of the meeting point,
+    and round 3 found that a branch carrying a commit at approve breaks that premise. Both
+    merge-bases exist for any shape, so there is no ancestry condition. The content condition
+    keeps a Bash write on top of a file main changed attributed to the issue, and an evil
+    merge commit cannot hide a stray, because merge commits are never skipped as a whole."""
     def git(*args):
         return subprocess.run(["git", *args], cwd=str(repo_root), capture_output=True, text=True)
     # The remote's default branch, not a hardcoded main: 8 fleet repos use another name
@@ -1429,11 +1436,17 @@ def _upstream_paths(repo_root: Path, base: str) -> set[str]:
                      if ref and git("rev-parse", "--verify", "-q", ref).returncode == 0), None)
     if not upstream:
         return set()
-    mb = git("merge-base", "HEAD", upstream).stdout.strip()
-    if not mb or mb == base or git("merge-base", "--is-ancestor", base, mb).returncode != 0:
+    then = git("merge-base", base, upstream).stdout.strip()
+    now = git("merge-base", "HEAD", upstream).stdout.strip()
+    if not then or not now or then == now:
         return set()
-    r = git("diff", "--name-only", "--no-renames", "-z", base, mb)
-    return {p for p in r.stdout.split("\0") if p} if r.returncode == 0 else set()
+    r = git("diff", "--name-only", "--no-renames", "-z", then, now)
+    if r.returncode != 0:
+        return set()
+    moved = {p for p in r.stdout.split("\0") if p}
+    # Not main's content any more (edited after the merge, or in the merge itself): the issue's.
+    differs = _changed_paths(repo_root, now)
+    return moved - differs if differs is not None else set()
 
 
 _PLUGIN_MANIFEST = re.compile(r"^(plugins/[^/]+/)\.claude-plugin/plugin\.json$")

@@ -123,3 +123,74 @@ def test_close_refuses_a_stray_written_after_verify(tmp_path):
     r = _issue(repo, "close")
     assert r.returncode == 2 and "notes.txt" in r.stderr, r.stdout + r.stderr
 
+
+
+def _branch_with_a_commit_at_approve(tmp_path):
+    """PR #1122 round 3 shape: the branch already carries a commit when approve takes its base
+    (a reload, issue 2..N on one branch, a rework round), so the base is not on main.
+
+    origin/main sits at the init commit, the branch commits an in-scope edit, and approve is
+    re-run through the real reload path with the base cleared (as a pre-ASK-2130 state has it).
+    Then main moves on README.md and the branch merges it."""
+    import json
+    repo = _tool_repo(tmp_path, REAL_TEST)
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    (repo / "scripts/tool.py").write_text("def answer():\n    return 42  # branch\n")
+    _git(repo, "commit", "-qam", "branch work before approve")
+    (state_file,) = repo.rglob("active-issue.json")
+    state = json.loads(state_file.read_text())
+    state.pop("scope_base", None)
+    state_file.write_text(json.dumps(state))
+    assert _issue(repo, "load", "probe-1").returncode == 0
+    assert _issue(repo, "approve").returncode == 0
+    base = _state(repo)["scope_base"]["sha"]
+    assert base == _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "-b", "upstream", "refs/remotes/origin/main")
+    (repo / "README.md").write_text("# changed on main after approve\n")
+    (repo / "docs.md").write_text("new on main\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "main moved")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(repo, "checkout", "-q", "-")
+    _git(repo, "merge", "-q", "--no-edit", "refs/remotes/origin/main")
+    # The premise of the shape: the base is not an ancestor of where HEAD meets main.
+    mb = _git(repo, "merge-base", "HEAD", "refs/remotes/origin/main")
+    assert subprocess.run(["git", "merge-base", "--is-ancestor", base, mb],
+                          cwd=repo).returncode != 0
+    return repo
+
+
+def test_a_merge_of_main_on_a_branch_with_a_commit_at_approve_is_not_flagged(tmp_path):
+    """PR #1122 round 3: main's README.md and docs.md came in by merge; they are main's."""
+    repo = _branch_with_a_commit_at_approve(tmp_path)
+    r = _issue(repo, "verify")
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_a_stray_after_that_merge_is_still_refused(tmp_path):
+    """Negative control for the round-3 rule: it must not wave every path through."""
+    repo = _branch_with_a_commit_at_approve(tmp_path)
+    (repo / "notes.txt").write_text("stray\n")
+    r = _issue(repo, "verify")
+    assert r.returncode == 2 and "notes.txt" in r.stderr, r.stdout + r.stderr
+
+
+def test_a_bash_write_to_a_file_main_also_changed_is_refused(tmp_path):
+    """A path main changed is main's only while it still holds main's content. A Bash write
+    on top of main's README.md is the issue's (the limit #1122 stated, now closed)."""
+    repo = _branch_with_a_commit_at_approve(tmp_path)
+    (repo / "README.md").write_text("# rewritten through bash after the merge\n")
+    r = _issue(repo, "verify")
+    assert r.returncode == 2 and "README.md" in r.stderr, r.stdout + r.stderr
+    assert "docs.md" not in r.stderr, r.stderr
+
+
+def test_a_merge_commit_that_smuggles_a_stray_is_refused(tmp_path):
+    """A merge commit is not exempt as a whole: an out-of-scope file added while resolving
+    the merge (an evil merge) is the issue's, so a rule that skips merge commits is wrong."""
+    repo = _branch_with_a_commit_at_approve(tmp_path)
+    (repo / "smuggled.txt").write_text("hidden in the merge\n")
+    _git(repo, "add", "smuggled.txt")
+    _git(repo, "commit", "-q", "--amend", "--no-edit")
+    r = _issue(repo, "verify")
+    assert r.returncode == 2 and "smuggled.txt" in r.stderr, r.stdout + r.stderr
