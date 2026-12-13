@@ -228,8 +228,11 @@ WRITE_CONTROLS_6124 = [
     "while true; do cat x; done >& .claude/settings.json",
     "while true; do cat x; done <> .claude/settings.json",
     "case $x in .claude/*) touch $x;; esac",
-    # Not here: `case $y in a) ..;; .claude/*) touch $y;; esac` passes on
-    # origin/main too (unbound arm word); out of ASK-6124 scope, sp-1312144e.
+    # PR #1149 round 2: all of these pass on origin/main (sp-1312144e).
+    "case $y in a) cat z;; .claude/*) touch $y;; esac",
+    "case x in a) python3 -c \"open('.claude/x','w')\";; esac",
+    "case x in a) sh -c 'touch .claude/x';; esac",
+    "case x in\n  a) sh -c 'touch .claude/x';;\nesac",
 ]
 
 READER_SCRIPT = (

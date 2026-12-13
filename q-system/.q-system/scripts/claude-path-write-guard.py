@@ -1081,7 +1081,7 @@ SHELL_KEYWORDS = {"if", "then", "else", "elif", "while", "until", "do", "!",
                   "{", "}", "time", "done", "fi"}
 # No `case`/`esac` on purpose (PR #1148 round 3 RCA): a case arm acts on the
 # matched word, which this parser cannot bind, so each arm shape was a new
-# bypass. `case` stays refused when it names .claude, as before ASK-6124.
+# bypass. `_stage` refuses any case header or arm that names .claude.
 # An INPUT redirect only. After a keyword is stripped, `done < .claude/x` is
 # left as `< .claude/x`: the read-a-file loop idiom (PR #1148 review round 1).
 # Output forms stay in place on purpose: round 2 showed `done >& .claude/x`
@@ -1762,6 +1762,13 @@ def _stage(seg, assigns, cwd_box, session_cwd=None, layer2_blind=False):
     tokens = _strip_keywords(tokens)
     if not tokens:
         return ok
+    # A `case` header or arm (`PAT)`) that names .claude anywhere is refused,
+    # unparsed. SCAR (PR #1148, 3 rounds): parsing arms opened a new bypass
+    # each round, and with no parsing `case x in a) sh -c 'touch .claude/x'`
+    # passed, as it does on origin/main (PR #1149 round 2). Fail closed.
+    if (tokens[0] == "case" or re.match(r"^[^()]*\)", tokens[0])) and any(
+            _CLAUDE_PATH_TEXT.search(t) for t in tokens):
+        return "a case statement names .claude/; this parser does not read case arms"
     if tokens[0] == "for":
         # `for V in W1 W2 ...`: the words are values, not commands. Bind V to
         # the word that names .claude (else the first) so `echo x > "$f"` in the
