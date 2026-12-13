@@ -63,6 +63,12 @@ _SKIP_PREFIX = (
     "gtm/scripts/env_ref_scan/",
     "q-consult/pipeline/tests/test_no_slack_bots.py",
     "q-consult/pipeline/tests/test_bookings.py",
+    # The secret reach inventory (ASK-1251, #1144) names Slack credential FILES so it can
+    # count what a session can reach; it never opens them to send or read Slack. #1144
+    # merged red under this census and turned nightly gates.yml red (ASK-7034). Exact
+    # files, not the scripts/ dir, so a real sender added next to them still trips.
+    "q-system/.q-system/secret-reach-registry.json",
+    "q-system/.q-system/scripts/test_secret_reach_inventory.py",
 )
 
 
