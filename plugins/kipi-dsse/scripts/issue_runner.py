@@ -338,6 +338,62 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _worktree_tree(repo_root: Path) -> str | None:
+    """The git tree id of the working tree as it is now: tracked files with their current
+    bytes plus untracked ones, .gitignore honoured. None when git cannot answer.
+
+    why (ASK-5146): close carried a verification of older code. On chief PR #452 verify last
+    ran at 03ce0739, the round 4 fold changed chief/hooks/audio_deny.py, and close at 05a1f17b
+    kept the 03ce0739 receipt. A HEAD sha cannot catch that honestly, because the normal order
+    is edit, verify, commit, close: the commit moves HEAD without changing a byte. A tree of
+    the working CONTENT can. Built in a throwaway index (a copy of the real one, so stat data
+    keeps it fast); the real index is never written."""
+    import shutil
+    import tempfile
+
+    def git(*args, env=None):
+        return subprocess.run(["git", *args], cwd=str(repo_root), capture_output=True,
+                              text=True, env=env)
+
+    r = git("rev-parse", "--git-path", "index")
+    if r.returncode != 0:
+        return None
+    real_index = Path(r.stdout.strip())
+    if not real_index.is_absolute():
+        real_index = repo_root / real_index
+    with tempfile.TemporaryDirectory() as tmp:
+        idx = Path(tmp) / "index"
+        if real_index.is_file():
+            shutil.copyfile(real_index, idx)
+        env = {**os.environ, "GIT_INDEX_FILE": str(idx)}
+        if git("add", "-A", env=env).returncode != 0:
+            return None
+        w = git("write-tree", env=env)
+    tree = w.stdout.strip()
+    return tree if w.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", tree) else None
+
+
+def _verified_tree_drift(paths: Paths, state: dict) -> list[str] | None:
+    """Allowed paths whose bytes differ from the tree the verified receipt checked.
+    None when there is nothing to compare: no verified_tree (a receipt from before
+    ASK-5146) or git could not build the current tree."""
+    then = state.get("verified_tree")
+    if not then:
+        return None
+    now = _worktree_tree(paths.repo_root)
+    if not now:
+        return None
+    if now == then:
+        return []
+    r = subprocess.run(["git", "diff", "--name-only", "--no-renames", "-z", then, now],
+                       cwd=str(paths.repo_root), capture_output=True, text=True)
+    if r.returncode != 0:
+        return None
+    allowed = list(state.get("allowed_files_snapshot") or [])
+    return sorted(p for p in r.stdout.split("\0")
+                  if p and not _runner_owned(paths, p) and any(_match(pat, p) for pat in allowed))
+
+
 def _git_head_sha(repo_root: Path) -> str | None:
     """Return the current HEAD sha, or None if the tree has no commit yet."""
     try:
@@ -1369,7 +1425,9 @@ def _verify_v2(paths: Paths, state: dict, checks: list[str]) -> int:
             sys.stderr.write(f"verify refused: {r}\n")
         return 2
     state["verified_seal"] = _evidence_seal(issue_id, evidence, result_green)
-    stamp = _write_receipt(paths, state, "verified")
+    # ASK-5146: the bytes this receipt attests to, so close can refuse a later edit.
+    stamp = _write_receipt(paths, state, "verified",
+                           {"verified_tree": _worktree_tree(paths.repo_root)})
     print(json.dumps({"verified": issue_id, "at": stamp, "checks_run": len(evidence),
                       "checks": [e["command"] for e in evidence],
                       "real_path": {c: f for c, f in real["per_check"].items()},
@@ -1587,7 +1645,9 @@ def cmd_verify(paths: Paths, args: argparse.Namespace) -> int:
             "Add a check to the issue spec, or amend the spec if it is wrong.\n")
         return 2
     state["verified_seal"] = _evidence_seal(state["issue_id"], evidence)
-    stamp = _write_receipt(paths, state, "verified")
+    # ASK-5146: the bytes this receipt attests to, so close can refuse a later edit.
+    stamp = _write_receipt(paths, state, "verified",
+                           {"verified_tree": _worktree_tree(paths.repo_root)})
     print(json.dumps({"verified": state["issue_id"], "at": stamp,
                       "checks_run": len(evidence),
                       # issue-verify.md tells the agent to list the checks that
@@ -1847,6 +1907,18 @@ def cmd_close(paths: Paths, args: argparse.Namespace) -> int:
             f"cannot close {issue_id}: {'; '.join(msgs)}\n"
         )
         return 2
+    # ASK-5146: the verified receipt names the bytes it checked. An allowed file that changed
+    # since (a review fold after verify, PR #452) was never verified, so close refuses. Late on
+    # purpose: the size-class and uncommitted-code refusals above name a more specific fix.
+    if state["receipts"].get("verified"):
+        drift = _verified_tree_drift(paths, state)
+        if drift:
+            sys.stderr.write(
+                f"cannot close {issue_id}: {len(drift)} allowed path(s) changed after the verified "
+                "receipt, so the receipt does not cover them:\n"
+                + "".join(f"  {p}\n" for p in drift[:20])
+                + "Re-run `issue_runner.py verify` on the code you are closing.\n")
+            return 2
     path, fm, text = _load_spec(paths, issue_id)
     sha = _git_head_sha(paths.repo_root)
     if not sha:
