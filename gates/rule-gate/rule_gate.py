@@ -408,7 +408,7 @@ def check_section(head, body, id_owner, here):
     owner = id_owner.get(rid)
     # AN IDENTICAL BODY IS THE SAME RULE, NOT A SECOND OWNER (ASK-5448). The skeleton syncs
     # one rule file into every instance, and hot_set() walks up through nested repos
-    # (consulting/projects/[client]), so one session sees two byte-identical
+    # (consulting/projects/4_points_consulting), so one session sees two byte-identical
     # copies. Refusing them stripped both preambles on every tool call on 2026-11-18,
     # while consulting's integrity tripwire put its copy back: two writers in a loop. A
     # different body under the same id is still a second rule and is still refused.
