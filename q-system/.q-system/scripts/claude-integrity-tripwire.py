@@ -95,38 +95,12 @@ EXTRA_WATCHED = (
     os.path.join("q-system", ".q-system", "scripts", "hook_fail_closed.py"),
 )
 
-# THE HOME GUARD (ASK-6949, sp-d1ad4aa3). destructive-op-deny.sh lives in the HOME config
-# tree, outside every repo, and nothing watched it: apply_claude_changes once rewrote it
-# at 0644, which disarmed it, and neither layer noticed. Watched by ABSOLUTE path,
-# resolved from HOME at call time (a test points HOME at a fixture). A change pages and
-# is never restored through git, because no repo holds its blob: _restorable refuses it.
-HOME_GUARD_REL = os.path.join(".claude", "hooks", "destructive-op-deny.sh")
-
-
-def home_guard_path():
-    return os.path.join(os.path.expanduser("~"), HOME_GUARD_REL)
-
-
-# The tracked source install-claude-hooks.py copies to the home guard.
-HOME_GUARD_SOURCE_REL = os.path.join("q-system", ".q-system", "hooks", "destructive-op-deny.sh")
-
-
-def home_guard_is_reviewed(root, refs):
-    """True when the home guard is executable and its bytes are exactly the blob a
-    pinned default branch tip carries for its tracked source.
-
-    why (PR #1166 review r2, major): install_vendored_hooks updates the guard on every
-    instance from reviewed source, and with no sanctioning path each tree paged and
-    exited 2 on every tool call until a human re-baselined it. This is the same
-    provenance rule file_is_reviewed() applies inside the repo, keyed to the source.
-    A 0644 copy or any byte that main never reviewed still pages."""
-    guard = home_guard_path()
-    if os.path.islink(guard) or not os.path.isfile(guard) or not is_executable(guard):
-        return False
-    have = git_blob_id(root, guard, write=False)
-    return bool(have) and any(ref_blob(root, ref, HOME_GUARD_SOURCE_REL) == have
-                              for ref in refs)
-
+# NOT THE HOME GUARD, deliberately (ASK-6949 split, PR #1166/#1172). $HOME/.claude/hooks/
+# destructive-op-deny.sh is one machine-level file with writers outside every repo
+# (install_vendored_hooks, apply-claude-changes.sh --root $HOME). Watching it from this
+# per-instance baseline took four review rounds, each finding one more unsanctioned
+# writer, and _restorable can never repair it, so drift paged on every tool call. It
+# gets its own single machine-level watcher instead; see the follow-up ticket.
 
 BASELINE_REL = os.path.join("q-system", ".q-system", "claude-integrity-baseline.json")
 QUARANTINE_REL = os.path.join("q-system", "output", "claude-integrity", "quarantine")
@@ -183,9 +157,6 @@ def watch_set(root):
     found = [rel for rel in EXTRA_WATCHED
              if os.path.islink(os.path.join(root, rel))
              or os.path.isfile(os.path.join(root, rel))]
-    guard = home_guard_path()
-    if os.path.islink(guard) or os.path.isfile(guard):
-        found.append(guard)  # absolute: os.path.join(root, guard) is guard itself
     if not os.path.isdir(base):
         return sorted(found)
     for dirpath, dirnames, filenames in os.walk(base):
@@ -645,7 +616,7 @@ def switched_away(root, baseline, rel):
     paged "SECURITY: unsanctioned .claude/ change -- 1 removed".
 
     Every condition closes a known hole:
-      - under .claude/ only: a missing guard script or home hook always pages;
+      - under .claude/ only: a missing guard script always pages;
       - the baseline's recorded HEAD held this exact blob: an untracked watched file
         never qualifies (PR #1105 r2, G1f);
       - HEAD lacks it AND no commit in HEAD's history ever touched it: a deletion
@@ -921,10 +892,7 @@ def main(argv=None):
             entries = dict(base.get("entries", {}))
             current = set(watch_set(root))
             for rel in args.register:
-                if os.path.abspath(os.path.expanduser(rel)) == home_guard_path():
-                    rel = home_guard_path()  # the one watched path outside the repo
-                else:
-                    rel = os.path.relpath(os.path.abspath(os.path.join(root, rel)), root)
+                rel = os.path.relpath(os.path.abspath(os.path.join(root, rel)), root)
                 if rel in current:
                     entries.update(measure(root, [rel]))
                 else:
@@ -1013,24 +981,6 @@ def verify(root, args):
     # return checkout page "1 added", moving the alarm to the other leg. Same rule in
     # both modes (the round-5 lesson below).
     removed = [r for r in removed if not switched_away(root, baseline, r)]
-
-    # The home guard on a tree armed before ASK-6949 is "added" forever, since no
-    # git path can sanction a file outside the repo (PR #1166 review r1, major). On
-    # first sight it is recorded once, with a page that says so; every later change
-    # to it is drift as usual.
-    guard = home_guard_path()
-    if guard in modified and home_guard_is_reviewed(root, remote_default_refs(root, baseline)):
-        # A reviewed install, not a tamper: re-record it, same in both modes.
-        entries = dict(baseline.get("entries", {}))
-        entries.update(measure(root, [guard]))
-        baseline = save_and_reload(root, entries, baseline)
-        modified = [r for r in modified if r != guard]
-    if guard in added and guard not in baseline.get("entries", {}):
-        entries = dict(baseline.get("entries", {}))
-        entries.update(measure(root, [guard]))
-        baseline = save_and_reload(root, entries, baseline)
-        added = [r for r in added if r != guard]
-        notify(root, "tripwire: now watching the home guard %s (first sight, recorded)" % guard)
 
     # THE RE-BASELINE PATH: absorb a drifted file whose content equals its git
     # HEAD blob AND whose HEAD is contained in a remote's DEFAULT branch. That

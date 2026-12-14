@@ -1,5 +1,5 @@
-"""ASK-6949: claude-integrity-tripwire trusts only the pinned canonical remote, watches the
-home destructive-op guard, and does not page SECURITY on a plain branch switch.
+"""ASK-6949: claude-integrity-tripwire trusts only the pinned canonical remote and does not
+page SECURITY on a plain branch switch.
 
 Every repo and HOME here lives under tmp_path; KIPI_NOTIFY points at /usr/bin/true, so
 no test pages anybody or touches a live tree.
@@ -108,31 +108,8 @@ def test_the_pinned_remote_still_sanctions_a_reviewed_pull(world):
     assert res.returncode == 0, res.stdout + res.stderr
 
 
-def test_the_home_guard_losing_its_exec_bit_is_reported(world):
-    env, root, _ = world
-    guard = Path(env["HOME"]) / ".claude" / "hooks" / "destructive-op-deny.sh"
-    guard.parent.mkdir(parents=True)
-    guard.write_text("#!/bin/bash\nexit 2\n")
-    guard.chmod(0o755)
-    assert tripwire(env, root, "--baseline").returncode == 0
-    assert tripwire(env, root, "--check").returncode == 0
-    guard.chmod(0o644)                       # same bytes, disarmed
-    res = tripwire(env, root, "--check")
-    assert res.returncode == 1, res.stdout + res.stderr
-    assert "destructive-op-deny.sh" in res.stderr
 
 
-def test_the_home_guard_rewritten_is_reported_and_never_restored_from_git(world):
-    env, root, _ = world
-    guard = Path(env["HOME"]) / ".claude" / "hooks" / "destructive-op-deny.sh"
-    guard.parent.mkdir(parents=True)
-    guard.write_text("#!/bin/bash\nexit 2\n")
-    guard.chmod(0o755)
-    assert tripwire(env, root, "--baseline").returncode == 0
-    guard.write_text("#!/bin/bash\nexit 0\n")
-    res = tripwire(env, root, "--enforce")
-    assert res.returncode != 0, res.stdout + res.stderr
-    assert guard.read_text() == "#!/bin/bash\nexit 0\n"     # paged, not rewritten
 
 
 def branch_with_rule(env, root, branch: str, rel: str) -> None:
@@ -235,33 +212,8 @@ def test_switching_back_to_the_branch_is_quiet_too(world):
     assert res.returncode == 0 and "SECURITY" not in res.stderr, res.stdout + res.stderr
 
 
-def test_an_armed_tree_records_the_home_guard_on_first_sight_then_watches_it(world):
-    """r1 major: a tree armed before the guard was watched saw it as 'added' forever."""
-    env, root, _ = world
-    guard = Path(env["HOME"]) / ".claude" / "hooks" / "destructive-op-deny.sh"
-    guard.parent.mkdir(parents=True)
-    guard.write_text("#!/bin/bash\nexit 2\n")
-    guard.chmod(0o755)
-    first = tripwire(env, root, "--enforce")
-    assert first.returncode == 0, first.stdout + first.stderr
-    assert tripwire(env, root, "--check").returncode == 0
-    guard.chmod(0o644)
-    res = tripwire(env, root, "--check")
-    assert res.returncode == 1 and "destructive-op-deny.sh" in res.stderr, res.stderr
 
 
-def test_register_sanctions_the_home_guard_by_its_path(world):
-    env, root, _ = world
-    guard = Path(env["HOME"]) / ".claude" / "hooks" / "destructive-op-deny.sh"
-    guard.parent.mkdir(parents=True)
-    guard.write_text("#!/bin/bash\nexit 2\n")
-    guard.chmod(0o755)
-    assert tripwire(env, root, "--baseline").returncode == 0
-    guard.write_text("#!/bin/bash\nexit 2 # v2\n")
-    assert tripwire(env, root, "--check").returncode == 1
-    assert tripwire(env, root, "--register", str(guard)).returncode == 0
-    res = tripwire(env, root, "--check")
-    assert res.returncode == 0, res.stdout + res.stderr
 
 
 def test_a_tracked_hook_losing_its_exec_bit_is_not_absorbed_and_is_restored(world):
@@ -282,41 +234,19 @@ def test_a_tracked_hook_losing_its_exec_bit_is_not_absorbed_and_is_restored(worl
     assert os.stat(hook).st_mode & 0o111, "restore left the hook without its exec bit"
 
 
-# ---- PR #1166 review round 2 ---------------------------------------------------------
+# ---- ASK-6949 split (PR #1172 review, major 1) --------------------------------------
 
-def _guard_with_reviewed_source(env, root, text: str) -> Path:
-    """Main carries the guard's tracked source with `text`; HOME has an older copy."""
-    write(root, "q-system/.q-system/hooks/destructive-op-deny.sh", text)
-    git(env, root, "add", "-f", "q-system/.q-system/hooks/destructive-op-deny.sh")
-    git(env, root, "commit", "-q", "-m", "guard source")
-    git(env, root, "push", "-q", "origin", "main")
-    git(env, root, "fetch", "-q", "origin")
+def test_the_per_instance_tripwire_never_pages_on_the_home_guard(world):
+    """The home guard moved to its own machine-level watcher. Red at 506dd255: a
+    drifted guard could never be restored, so --enforce paged and exited 2 on every
+    tool call in every instance tree."""
+    env, root, _ = world
     guard = Path(env["HOME"]) / ".claude" / "hooks" / "destructive-op-deny.sh"
-    guard.parent.mkdir(parents=True, exist_ok=True)
-    guard.write_text("#!/bin/bash\nexit 2 # v1\n")
+    guard.parent.mkdir(parents=True)
+    guard.write_text("#!/bin/bash\nexit 2\n")
     guard.chmod(0o755)
     assert tripwire(env, root, "--baseline").returncode == 0
-    return guard
-
-
-def test_a_reviewed_install_of_the_home_guard_is_sanctioned(world):
-    """r2 major: install_vendored_hooks updates the guard from reviewed source."""
-    env, root, _ = world
-    reviewed = "#!/bin/bash\nexit 2 # v2 reviewed\n"
-    guard = _guard_with_reviewed_source(env, root, reviewed)
-    guard.write_text(reviewed)               # what install-claude-hooks.py writes
-    res = tripwire(env, root, "--enforce")
-    assert res.returncode == 0, res.stdout + res.stderr
-    assert tripwire(env, root, "--check").returncode == 0
-
-
-def test_an_unreviewed_or_unexecutable_home_guard_still_pages(world):
-    env, root, _ = world
-    reviewed = "#!/bin/bash\nexit 2 # v2 reviewed\n"
-    guard = _guard_with_reviewed_source(env, root, reviewed)
-    guard.write_text("#!/bin/bash\nexit 0 # not on main\n")
-    assert tripwire(env, root, "--check").returncode == 1
-    guard.write_text(reviewed)
-    guard.chmod(0o644)                       # reviewed bytes, disarmed
-    res = tripwire(env, root, "--check")
-    assert res.returncode == 1 and "destructive-op-deny.sh" in res.stderr, res.stderr
+    guard.write_text("#!/bin/bash\nexit 0\n")
+    for _ in range(2):
+        res = tripwire(env, root, "--enforce")
+        assert res.returncode == 0 and "SECURITY" not in res.stderr, res.stdout + res.stderr

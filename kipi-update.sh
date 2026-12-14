@@ -4156,26 +4156,15 @@ because this commit is pathspec-limited." -- "${sys_add_paths[@]}" 2>"$sys_errf"
           done
         fi
       done
-      # THE HOME GUARD TOO (PR #1166 r3, MAJOR, ASK-6949). install_vendored_hooks
-      # wrote the SKELETON's destructive-op-deny.sh to $HOME before this loop. An
-      # instance's own remote main lags the skeleton, so home_guard_is_reviewed()
-      # fails there and, unregistered, every instance paged SECURITY and exited 2
-      # on every tool call. Derived from the instance tripwire's home_guard_path()
-      # when it has one, so an older tripwire is never handed an absolute path.
       while IFS= read -r extra_rel; do
         [ -n "$extra_rel" ] || continue
-        case "$extra_rel" in
-          /*) [ -f "$extra_rel" ] && TRIPWIRE_WROTE+=("$extra_rel") ;;
-          *) [ -f "$path/$extra_rel" ] && TRIPWIRE_WROTE+=("$extra_rel") ;;
-        esac
+        [ -f "$path/$extra_rel" ] && TRIPWIRE_WROTE+=("$extra_rel")
       done < <(python3 -c '
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location("t", sys.argv[1])
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 print("\n".join(mod.EXTRA_WATCHED))
-if hasattr(mod, "home_guard_path"):
-    print(mod.home_guard_path())
 ' "$path/q-system/.q-system/scripts/claude-integrity-tripwire.py" 2>/dev/null)
       KIPI_NOTIFY=/usr/bin/true python3 \
         "$path/q-system/.q-system/scripts/claude-integrity-tripwire.py" \

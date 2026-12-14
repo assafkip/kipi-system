@@ -82,3 +82,15 @@ it. The test was keyed to the list, not to the watch set.
 - A new watched path is a contract with every writer. Enumerate writers before the first review, not one per round.
 - Test the watch set, not a list that happens to hold most of it.
 - An oracle keyed to "this tree's remote" is wrong for a file that a different tree installs.
+
+## Outcome after the cap (fresh agent, 2026-12-13)
+
+cap-ladder.py rung 1 closed #1166 and opened successor #1172 at 506dd255. Its first
+review (`assafkip_kipi-system__pr-1172-20261213-170735.md`) found two more majors of
+the same class: `apply-claude-changes.sh --root $HOME` is a fifth writer, and the guard
+can never be restored, so `--enforce` pages on every tool call. That is the same failure
+again, so no fifth patch. Decision: SPLIT. The home guard is removed from this PR and
+moves to ASK-7056, one machine-level baseline with one writer. #1172 keeps the remote
+pin, the exec-bit check and the branch-switch fix, all reviewed as sound.
+`test_the_per_instance_tripwire_never_pages_on_the_home_guard` is red on 506dd255 and
+green after the split. Both open action items above move to ASK-7056.
