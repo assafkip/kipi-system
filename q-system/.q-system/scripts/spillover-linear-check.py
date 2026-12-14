@@ -711,7 +711,7 @@ def main(argv: list | None = None) -> int:
         already = [r for r in new_rows if is_linked(r)]
         todo = sorted((r for r in new_rows if not is_linked(r)),
                       key=lambda r: _instant(r.get("created_at")))
-        filed_now = commented_now = failed_now = held_now = 0
+        filed_now = commented_now = failed_now = held_now = refused_now = 0
         for rec in todo:
             if args.dry_run or budget <= 0:
                 break
@@ -729,11 +729,14 @@ def main(argv: list | None = None) -> int:
             budget -= 1
             if link.get("state") in TICKET_STATES:
                 filed_now += 1
+            elif link.get("state") == NO_CONSUMER:
+                # Its own count: no comment was posted (PR #1177 review round 2).
+                refused_now += 1
             elif link.get("state") in LINKED_STATES:
                 commented_now += 1
             else:
                 failed_now += 1
-        still = len(todo) - filed_now - commented_now - held_now
+        still = len(todo) - filed_now - commented_now - held_now - refused_now
         closed_now = close_failed = 0
         # A bundle ticket closes with its LAST row: a row still open that
         # appended to it keeps it open (ASK-3949). Re-read AFTER the filing loop:
@@ -768,7 +771,7 @@ def main(argv: list | None = None) -> int:
         print(f"spillover-linear-check {name}: open={len(open_rows)} "
               f"pre_cutoff_unlinked={len(backlog)} new_open={len(new_rows)} "
               f"already_linked={len(already)} filed_now={filed_now} "
-              f"commented_now={commented_now} failed_now={failed_now} held_now={held_now} still_unlinked={still} "
+              f"commented_now={commented_now} refused_no_consumer={refused_now} failed_now={failed_now} held_now={held_now} still_unlinked={still} "
               f"new_minor_skipped={len(new_minor)} closed_now={closed_now} "
               f"close_failed={close_failed}")
 
