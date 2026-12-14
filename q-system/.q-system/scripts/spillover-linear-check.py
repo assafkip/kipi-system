@@ -686,6 +686,7 @@ def main(argv: list | None = None) -> int:
     budget = max(args.limit, 0)
     close_budget = max(args.limit, 0)
     failed_read = False
+    guard_broken = False
     totals = {"open": 0, "backlog": 0, "filed": 0, "still": 0}
     per_ledger = []
     for target in args.targets:
@@ -775,6 +776,11 @@ def main(argv: list | None = None) -> int:
                 closed_now += 1
             else:
                 close_failed += 1
+                # A broken guard is a machine fault, not a Linear blip: before PR #1180
+                # mask() raised and the run exited 1. Catching it per row must not turn
+                # that into a clean exit 0 with no alert (PR #1180 review minor 1).
+                if str(close.get("detail", "")).startswith("mask failed"):
+                    guard_broken = True
         per_ledger.append((name, still))
         totals["open"] += len(open_rows)
         totals["backlog"] += len(backlog)
@@ -792,7 +798,9 @@ def main(argv: list | None = None) -> int:
     print(f"pre-existing unlinked backlog (created before {CREATED_AT_CUTOFF}, "
           f"not filed by this check): {totals['backlog']}")
 
-    rc = 1 if failed_read else 0
+    rc = 1 if failed_read or guard_broken else 0
+    if guard_broken:
+        print("spillover-linear-check: client-name guard is broken; closes refused until it loads")
     if totals["still"] and not args.dry_run:
         msg = _summary_message(per_ledger, args.limit)
         try:
