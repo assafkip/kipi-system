@@ -223,6 +223,22 @@ def main(hook):
         rc, _ = run(h, home, issue(title="x", description=f"case\nclient-name-guard-skip: recorded\n{CLIENT}"))
         record("the trailer in a Linear issue description allows", rc == 0, f"rc={rc}")
 
+        # PR #1190 round 2: the class, not one more tool. Every Linear prose write.
+        for tool, fields in [
+            ("mcp__linear__save_project", {"name": f"{CLIENT} rollout"}),
+            ("mcp__linear__save_project", {"name": "p", "summary": f"for {CLIENT}"}),
+            ("mcp__linear__save_document", {"title": "d", "content": f"notes on {CLIENT}"}),
+            ("mcp__linear__save_status_update", {"body": f"{CLIENT} is on track"}),
+            ("mcp__linear__save_milestone", {"name": "m", "description": f"{CLIENT} cut"}),
+            ("mcp__claude_ai_Linear__create_attachment", {"title": f"{CLIENT} export"}),
+        ]:
+            rc, _ = run(h, home, {"tool_name": tool, "tool_input": fields})
+            record(f"REGRESSION: {tool.rsplit('__', 1)[1]} {sorted(fields)} naming a client BLOCKS",
+                   rc == 2, f"rc={rc}")
+        rc, _ = run(h, home, {"tool_name": "mcp__linear__save_issue_label",
+                              "tool_input": {"name": f"client:{CLIENT}"}})
+        record("a Linear label write is not checked (a label is a name, not prose)", rc == 0, f"rc={rc}")
+
         rc, _ = run(h, home, lin(f"about {CLIENT}", tool="mcp__linear__get_issue"))
         record("a Linear read tool is not checked", rc == 0, f"rc={rc}")
 

@@ -248,12 +248,14 @@ def check_bash(command: str, cwd: str):
 # An agent's Linear comment through any Linear MCP server (ASK-7016). A plugin
 # hook cannot do this: installed plugins are a cache subtree of the plugin only
 # and cannot reach client-name-guard.py (PR #1129 round 1). Same script, same
-# user-scope wiring, a second matcher. save_issue joined it in the PR #1190
-# review: a title and description land on the same permanent surface.
-LINEAR_WRITE = re.compile(r"^mcp__[A-Za-z0-9_-]*[Ll]inear[A-Za-z0-9_-]*__save_(comment|issue)$")
-# The prose a Linear write carries. Ids, team, labels and state are left out: a
-# project or label name is not text an agent wrote.
-LINEAR_TEXT_FIELDS = ("body", "title", "description", "patch")
+# user-scope wiring, a second matcher. It covers every Linear write that carries
+# prose: two review rounds each found one more save_* tool (save_issue, then
+# save_project), so the class is matched, not a list of tools (PR #1190 round 2).
+# Label tools are left out: a label is a name the workspace already uses, and a
+# refusal there has no body to carry the trailer.
+LINEAR_WRITE = re.compile(r"^mcp__[A-Za-z0-9_-]*[Ll]inear[A-Za-z0-9_-]*__(save|create)_(?![a-z_]*label)[a-z_]+$")
+# The prose fields. Ids, team, state, assignee and label lists are left out.
+LINEAR_TEXT_FIELDS = ("body", "title", "description", "patch", "name", "summary", "content")
 
 
 def _strings(v) -> list:
