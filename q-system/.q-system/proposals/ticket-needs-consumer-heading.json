@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "slug": "ticket-needs-consumer-heading",
+  "reason": "RULE-2026-12-13-CONSUMER: the locked rule_gate.py reads this rule's YAML frontmatter as a '(preamble)' section with no Rule-ID and strips it after every tool call in synced instances, while claude-integrity-tripwire.py restores it from git, so two blocking hook errors fire on every call (consulting, 2026-12-14). With the title as a '###' heading, the frontmatter and the body are one section holding the Rule-ID, so the gate accepts it and the paths: scoping the instruction-budget ratchet requires stays.",
+  "edits": [
+    {
+      "file": ".claude/rules/ticket-needs-consumer.md",
+      "op": "replace",
+      "anchor": "---\n\n# A ticket needs a consumer and an action (ENFORCED)\n",
+      "insert": "---\n\n### A ticket needs a consumer and an action (ENFORCED)\n",
+      "reason": "One section, one Rule-ID: the locked gate splits sections on '#' and '##' only; '###' keeps the (ENFORCED) heading the apply ratchet counts."
+    }
+  ]
+}
