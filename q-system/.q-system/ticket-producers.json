@@ -14,6 +14,8 @@
     "  create_paths: where the issueCreate happens. A repo path, or an external ref with a prefix from external_prefixes.",
     "  gate: runtime | static | hook | none. none needs a gap ticket that builds the gate.",
     "  consumer: the script or agent that works or decides its tickets. exit: how they close, kind from exit_kinds, by = the script that does it.",
+    "  action: what the consumer DOES to a ticket of this row (RULE-2026-12-13-CONSUMER, ASK-7043). exec_ticket_gate.consumer_problems() judges consumer + action at every create; it is written onto the ticket as Consumer:/Action: lines. declare: per-ticket (hand-filed only) means no default: the filer writes both lines.",
+    "  routes: optional [{id, match | pattern, consumer, action | why}]; pattern names a shared regex in route_patterns. The first match on title + description overrides the row. consumer null + why = nobody works this shape, so it is never filed (disk-low: logged to alert-to-linear's noise.log). default_for_path: the row a body no signature matches belongs to, when rows share a create path.",
     "  board_state: optional id of a terminal-states.json ticket_states row the ticket enters at creation; that table owns its max age.",
     "",
     "Not producers today: the stale-PR triage sweep (no inflow since 2026-10-20), linear-route-decide.py SPLIT (files nothing since ASK-4133), heartbeat.py (files GitHub issues; fleet-health-daily.py mirrors them, so they count under that row)."
@@ -40,6 +42,9 @@
       "why": "A tracked scratch copy of the repo for review runs. Nothing files tickets from it."
     }
   ],
+  "route_patterns": {
+    "disk-low": "\\b(?:free\\s+disk|low\\s+disk|disk\\s+(?:space\\s+)?(?:is\\s+)?(?:low|full)|[\\d.]+\\s*(?:GB|MB)\\s+free|under\\s+the\\s+[\\d.]+\\s*GB\\s+floor)"
+  },
   "producers": [
     {
       "id": "linear-sync-capability",
@@ -48,6 +53,7 @@
       "create_paths": ["q-system/.q-system/scripts/linear-sync.py"],
       "gate": "runtime",
       "consumer": "q-system/.q-system/scripts/linear-worker.sh",
+      "action": "builds the capability the ticket names in code and merges the PR that closes it",
       "exit": {"kind": "worked", "by": "q-system/.q-system/scripts/linear-worker.sh"},
       "note": "Filed with no labels. linear-owner-sweep.py adds owner:sana and linear-dor-drafter.py writes the DoR, then the worker picks it."
     },
@@ -58,6 +64,7 @@
       "create_paths": ["q-system/.q-system/scripts/linear-job-migration.py"],
       "gate": "static",
       "consumer": "q-system/.q-system/scripts/linear-worker.sh",
+      "action": "migrates the named launchd job to its new runner and merges the PR",
       "exit": {"kind": "worked", "by": "q-system/.q-system/scripts/linear-worker.sh"}
     },
     {
@@ -67,6 +74,7 @@
       "create_paths": ["q-system/.q-system/scripts/linear-dor-drafter.py"],
       "gate": "static",
       "consumer": "q-system/.q-system/scripts/linear-dor-drafter.py",
+      "action": "re-runs the nightly DoR draft and closes this ticket on the first clean run",
       "exit": {"kind": "keyed", "by": "q-system/.q-system/scripts/linear-dor-drafter.py"}
     },
     {
@@ -76,6 +84,10 @@
       "create_paths": ["q-system/.q-system/scripts/fleet-health-daily.py"],
       "gate": "static",
       "consumer": "q-system/.q-system/scripts/fleet-health-daily.py",
+      "action": "re-runs the finding's own check daily and closes the ticket when it passes",
+      "routes": [
+        {"id": "disk-low", "pattern": "disk-low", "consumer": null, "why": "free disk is an environment condition: no code change frees it and no agent or script works the ticket (founder 2026-12-13, ASK-7043). Not filed and not reopened."}
+      ],
       "exit": {"kind": "keyed", "by": "q-system/.q-system/scripts/fleet-health-daily.py"}
     },
     {
@@ -85,6 +97,7 @@
       "create_paths": ["q-system/.q-system/scripts/stall-sweep.py"],
       "gate": "static",
       "consumer": "q-system/.q-system/scripts/stall-sweep.py",
+      "action": "re-checks the idle item hourly and closes the ticket once a next consumer is named",
       "exit": {"kind": "keyed", "by": "q-system/.q-system/scripts/stall-sweep.py"}
     },
     {
@@ -94,6 +107,7 @@
       "create_paths": ["q-system/.q-system/scripts/spillover-promote.py"],
       "gate": "static",
       "consumer": "q-system/.q-system/scripts/linear-worker.sh",
+      "action": "fixes the promoted finding in the code path it names and merges the PR",
       "exit": {"kind": "worked", "by": "q-system/.q-system/scripts/linear-worker.sh"}
     },
     {
@@ -103,6 +117,7 @@
       "create_paths": ["q-system/.q-system/scripts/cap-ladder.py"],
       "gate": "static",
       "consumer": "q-system/.q-system/scripts/linear-worker.sh",
+      "action": "builds the next part of the capped PR and merges it",
       "exit": {"kind": "worked", "by": "q-system/.q-system/scripts/linear-worker.sh"}
     },
     {
@@ -113,6 +128,10 @@
       "via": "q-system/.q-system/scripts/spillover-linear-check.py",
       "gate": "static",
       "consumer": "q-system/.q-system/scripts/linear-alert-triage.py",
+      "action": "promotes the finding to linear-worker.sh, which fixes it in code",
+      "routes": [
+        {"id": "run-time-split", "match": ".", "consumer": null, "why": "a finding found during a run is fixed in the same PR or commented on its source ticket (RULE-2026-12-13-SPILLCAP); the row stays in the spillover ledger, and spillover-promote.py is the path that hands a confirmed finding to the worker."}
+      ],
       "exit": {"kind": "triage", "by": "q-system/.q-system/scripts/linear-alert-triage.py"},
       "board_state": "needs-triage-alert",
       "note": "Promotion hands it to the worker. The 14-day reversible close for medium and major (audit R6b) is owned by ASK-4196's close job."
@@ -125,6 +144,11 @@
       "via": "q-system/.q-system/scripts/slack-notify.sh",
       "gate": "static",
       "consumer": "q-system/.q-system/scripts/linear-alert-triage.py",
+      "action": "promotes it to linear-worker.sh, which fixes the code path the alert names, or closes it with the reason",
+      "default_for_path": true,
+      "routes": [
+        {"id": "disk-low", "pattern": "disk-low", "consumer": null, "why": "free disk is an environment condition: no code change frees it, and no agent or script works the ticket (founder 2026-12-13, ASK-7043/7045/7055). Logged to ~/.cache/kipi/alert-to-linear/noise.log; dispatch, the worker and the reaper already hold on the floor and resume by themselves."}
+      ],
       "exit": {"kind": "triage", "by": "q-system/.q-system/scripts/linear-alert-triage.py"},
       "board_state": "needs-triage-alert",
       "gap": "ASK-4247",
@@ -140,6 +164,7 @@
       "gate": "hook",
       "hook": "~/.config/kipi/gate-locked/hooks/linear_gate.py",
       "consumer": "q-system/.q-system/scripts/linear-worker.sh",
+      "declare": "per-ticket",
       "exit": {"kind": "worked", "by": "q-system/.q-system/scripts/linear-worker.sh"},
       "note": "The hook refuses a create with no project (RULE-2026-11-08-PROJECT). ASK-4196's close job is the age exit once built."
     },
@@ -152,6 +177,7 @@
       "gate": "none",
       "gap": "ASK-4248",
       "consumer": "q-system/.q-system/scripts/linear-route-decide.py",
+      "action": "routes it to the agent that fixes the chief code path it names",
       "exit": {"kind": "triage", "by": "q-system/.q-system/scripts/linear-route-decide.py"},
       "board_state": "no-project",
       "note": "Filed with no project, so kipi-system's route-decide decides it. ASK-4244 (audit R8) stops this producer."
@@ -165,6 +191,7 @@
       "gate": "none",
       "gap": "ASK-4248",
       "consumer": "q-system/.q-system/scripts/linear-route-decide.py",
+      "action": "routes it to the agent that fixes the chief code path it names",
       "exit": {"kind": "triage", "by": "q-system/.q-system/scripts/linear-route-decide.py"},
       "board_state": "no-project",
       "note": "ASK-4246 (audit R9) adds the close on recovered."
@@ -177,6 +204,7 @@
       "gate": "none",
       "gap": "ASK-4248",
       "consumer": "q-system/.q-system/scripts/linear-route-decide.py",
+      "action": "routes it to the agent that fixes the chief code path it names",
       "exit": {"kind": "triage", "by": "q-system/.q-system/scripts/linear-route-decide.py"},
       "board_state": "no-project",
       "note": "ASK-4246 (audit R9) adds the close on recovered."
@@ -191,6 +219,7 @@
       "gate": "none",
       "gap": "ASK-4248",
       "consumer": "q-system/.q-system/scripts/linear-route-decide.py",
+      "action": "routes it to the agent that fixes the chief code path it names",
       "exit": {"kind": "triage", "by": "q-system/.q-system/scripts/linear-route-decide.py"},
       "board_state": "no-project"
     },
@@ -204,6 +233,7 @@
       "gate": "none",
       "gap": "ASK-4248",
       "consumer": "q-system/.q-system/scripts/linear-route-decide.py",
+      "action": "routes it to the agent that fixes the chief code path it names",
       "exit": {"kind": "triage", "by": "q-system/.q-system/scripts/linear-route-decide.py"},
       "board_state": "no-project"
     }

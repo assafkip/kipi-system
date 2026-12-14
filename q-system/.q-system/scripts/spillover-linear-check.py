@@ -75,7 +75,11 @@ TICKET_STATES = ("filed", "captured")
 #   rode      a comment on its own SOURCE ticket, because that PR capped or was
 #             released and the source is the requeued work. Closing it would
 #             close the work itself.
-LINKED_STATES = TICKET_STATES + ("appended", "rode")
+#   no-consumer  alert-to-linear refused it: nobody works this shape
+#             (RULE-2026-12-13-CONSUMER, ASK-7043). The row is the record; a
+#             retry would be refused again forever (PR #1177 review, major).
+NO_CONSUMER = "no-consumer"
+LINKED_STATES = TICKET_STATES + ("appended", "rode", NO_CONSUMER)
 # `held` is the one state that is neither linked nor failed: the source's PR is
 # still in flight, so whether it merges (one ticket) or caps (no ticket) is not
 # known yet. The daily check re-decides it every run.
@@ -224,6 +228,10 @@ def parse_filer_output(code, stdout: str, stderr: str) -> dict:
         link.update(state="filed", identifier=match.group(1))
     elif code == 0 and "CAPTURED to" in (stderr or ""):
         link["state"] = "captured"
+    elif code == 0 and "refused (no consumer" in (stdout or ""):
+        # Terminal, not failed: the same row would be refused on every retry.
+        link["state"] = NO_CONSUMER
+        link["detail"] = (stdout or "").strip()[-300:]
     else:
         # Includes exit 0 with no identifier (a noise suppression): the row has
         # no issue, so it stays unlinked and the daily check retries it.
@@ -703,7 +711,7 @@ def main(argv: list | None = None) -> int:
         already = [r for r in new_rows if is_linked(r)]
         todo = sorted((r for r in new_rows if not is_linked(r)),
                       key=lambda r: _instant(r.get("created_at")))
-        filed_now = commented_now = failed_now = held_now = 0
+        filed_now = commented_now = failed_now = held_now = refused_now = 0
         for rec in todo:
             if args.dry_run or budget <= 0:
                 break
@@ -721,11 +729,14 @@ def main(argv: list | None = None) -> int:
             budget -= 1
             if link.get("state") in TICKET_STATES:
                 filed_now += 1
+            elif link.get("state") == NO_CONSUMER:
+                # Its own count: no comment was posted (PR #1177 review round 2).
+                refused_now += 1
             elif link.get("state") in LINKED_STATES:
                 commented_now += 1
             else:
                 failed_now += 1
-        still = len(todo) - filed_now - commented_now - held_now
+        still = len(todo) - filed_now - commented_now - held_now - refused_now
         closed_now = close_failed = 0
         # A bundle ticket closes with its LAST row: a row still open that
         # appended to it keeps it open (ASK-3949). Re-read AFTER the filing loop:
@@ -760,7 +771,7 @@ def main(argv: list | None = None) -> int:
         print(f"spillover-linear-check {name}: open={len(open_rows)} "
               f"pre_cutoff_unlinked={len(backlog)} new_open={len(new_rows)} "
               f"already_linked={len(already)} filed_now={filed_now} "
-              f"commented_now={commented_now} failed_now={failed_now} held_now={held_now} still_unlinked={still} "
+              f"commented_now={commented_now} refused_no_consumer={refused_now} failed_now={failed_now} held_now={held_now} still_unlinked={still} "
               f"new_minor_skipped={len(new_minor)} closed_now={closed_now} "
               f"close_failed={close_failed}")
 

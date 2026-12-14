@@ -3184,6 +3184,18 @@ def _refresh_one(ls, finding: dict, apply: bool, tracked: dict, team_id: str,
         # to `body_stale`, which is exactly the new-occurrence signal: a new
         # bypass adds a sha, the body moves, and the issue comes back.
         closed = False
+    if closed:
+        # A reopen puts a ticket back on the board, so it meets the creation
+        # rule (RULE-2026-12-13-CONSUMER, ASK-7043): a finding nobody works (a
+        # disk-low condition) is never reopened. The same consumer_verdict()
+        # that ensure() runs at create, so the two doors cannot disagree.
+        cv = _exec_ticket_gate().consumer_verdict(
+            title, issue_description(finding["key"], finding, filer=filer),
+            os.path.abspath(__file__))
+        if not cv["ok"]:
+            print(f"  not reopened {tracked.get('identifier')} (no consumer): "
+                  f"{'; '.join(cv['reasons'])[:160]}")
+            return "existing"
     if not body_stale and not closed:
         return "existing"
     if not apply:

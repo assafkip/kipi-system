@@ -1208,6 +1208,41 @@ def _queue_for_retry(message: str, fp: str, reason: str) -> tuple[str | None, st
     return (key, "queued") if ok else (None, "queue write failed")
 
 
+def _alert_description(message: str, fp: str) -> str:
+    """The ticket body. One builder, so the consumer pre-check in file_alert
+    judges the same bytes the create sends."""
+    return (
+        f"Filed automatically by the fleet alert path. The founder is not "
+        f"paged for these.\n\n```\n{message}\n```\n\n"
+        f"Repeats of this same alert will be counted on THIS ticket rather "
+        f"than opening new ones. If it recurs after you close it, that is a "
+        f"fresh ticket and a real recurrence.\n\n"
+        f"<!-- kipi-alert-fingerprint: {fp} -->"
+    )
+
+
+def _gate():
+    spec = importlib.util.spec_from_file_location(
+        "exec_ticket_gate", os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                         "exec_ticket_gate.py"))
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    return gate
+
+
+def no_consumer(message: str, fp: str = "") -> str:
+    """'' when this alert has a consumer and an action, else the refusal.
+
+    RULE-2026-12-13-CONSUMER (ASK-7043). Asked BEFORE the fingerprint lock, the
+    key lookup and the repeat path: a disk-low alert has nobody to work it, so
+    it opens no ticket and comments on none. The same consumer_verdict() runs
+    again inside ensure() at the create, so the two cannot disagree.
+    """
+    v = _gate().consumer_verdict(title_for(message), _alert_description(message, fp),
+                                 os.path.abspath(__file__))
+    return "" if v["ok"] else "; ".join(v["reasons"])
+
+
 def _exec_shape(title: str, description: str, check_hint: str) -> str:
     """The execution-ticket check every filer runs before a create (ASK-6861).
 
@@ -1217,12 +1252,8 @@ def _exec_shape(title: str, description: str, check_hint: str) -> str:
     triage instead); a plan-shaped title raises PlanTicketRefused and the
     caller records the create as failed, never silently dropped.
     """
-    spec = importlib.util.spec_from_file_location(
-        "exec_ticket_gate", os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                         "exec_ticket_gate.py"))
-    gate = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(gate)
-    return gate.ensure(title, description, check_hint=check_hint, defect=True)
+    return _gate().ensure(title, description, check_hint=check_hint, defect=True,
+                          caller=os.path.abspath(__file__))
 
 
 ALERT_CHECK_HINT = ("after the fix merges, this alert's fingerprint does not fire again; "
@@ -1473,9 +1504,11 @@ def _digest(message: str, fp: str, ln, now: float, reason: str) -> tuple[int, st
                         f"used ({BUDGET_GLOBAL_PER_DAY} a day fleet-wide, "
                         f"{BUDGET_PER_DETECTOR_PER_DAY} a day per detector). Each "
                         "one is a comment here instead of a ticket. Security, "
-                        "data loss, red main and disk floor alerts always file "
+                        # No "disk floor" here (ASK-7043): disk-low alerts are
+                        # never filed, and the words matched the disk-low route.
+                        "data loss and red main alerts always file "
                         "and use a slot, so a day's count can pass the cap. "
-                        "Spillover is outside the budget. A detector "
+                        "A detector "
                         "that keeps landing here is the thing to fix.\n\n"
                         f"First, {day}:\n{line}\n\n```\n{message}\n```\n\n"
                         f"<!-- kipi-alert-fingerprint: {DIGEST_KEY} -->"),
@@ -1538,6 +1571,14 @@ def file_alert(message: str, now: float | None = None) -> tuple[int, str]:
         _log_noise(message, now)
         return EXIT_OK, f"suppressed (noise, logged not filed): {title_for(message)}"
     fp = fingerprint(message)
+    why = no_consumer(message, fp)
+    if why:
+        # Logged, never dropped: noise.log is this path's own local record of
+        # every alert it chose not to file. EXIT_OK like noise, so a caller's
+        # halt branch does not turn a ruled-out ticket into a failure page.
+        _log_noise(f"[no-consumer] {message} :: {why}", now)
+        return EXIT_OK, (f"refused (no consumer, RULE-2026-12-13-CONSUMER), logged to "
+                         f"{_noise_log_path()}: {title_for(message)}")
     ln = _load_linear()
 
     try:
@@ -1692,14 +1733,7 @@ def _create_own_ticket(message: str, fp: str, ln, now: float) -> tuple[int, str]
         payload = {
             "title": title_for(message),
             "teamId": team_id,
-            "description": (
-                f"Filed automatically by the fleet alert path. The founder is not "
-                f"paged for these.\n\n```\n{message}\n```\n\n"
-                f"Repeats of this same alert will be counted on THIS ticket rather "
-                f"than opening new ones. If it recurs after you close it, that is a "
-                f"fresh ticket and a real recurrence.\n\n"
-                f"<!-- kipi-alert-fingerprint: {fp} -->"
-            ),
+            "description": _alert_description(message, fp),
         }
         payload["description"] = _exec_shape(payload["title"], payload["description"],
                                              ALERT_CHECK_HINT)

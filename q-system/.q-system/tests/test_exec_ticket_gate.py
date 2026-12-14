@@ -164,7 +164,12 @@ def run_hook(tool_input, tmp_path):
 
 def create_input(d):
     return {"team": "ASK", "project": "kipi-system", "title": d["title"],
-            "description": d["description"]}
+            # RULE-2026-12-13-CONSUMER: a hand-filed create also declares who
+            # works it; these cases test the shape rule, so they carry one.
+            "description": d["description"] + DECLARATION}
+
+
+DECLARATION = "\n\nConsumer: sana\nAction: fixes the named code path and merges the PR"
 
 
 def test_hook_denies_a_plan_create(tmp_path):

@@ -186,9 +186,10 @@ def test_exempt_classes_file_after_the_budget_is_gone(stub):
     run_day(FLOOD_DAY + [LATE_SECURITY, LATE_DISK, LATE_SPILL, LATE_DEFER])
     titles = [c["title"] for c in own_tickets(stub)]
     assert any("SECURITY" in t for t in titles), titles
-    assert any("disk-janitor" in t for t in titles), titles
-    assert any(t.startswith("spillover sp-") for t in titles), titles
-    assert any(t.startswith("spillover defer-") for t in titles), titles
+    # RULE-2026-12-13-CONSUMER (ASK-7043): disk-low and spillover splits have
+    # no consumer, so they are logged and never filed, budget or not.
+    assert not any("disk-janitor" in t for t in titles), titles
+    assert not any(t.startswith("spillover ") for t in titles), titles
 
 
 def test_one_detector_flood_files_two(stub):
