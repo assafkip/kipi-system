@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# ASK-3695: run_bounded's watchdog must not outlive the job or hold its pipe.
+#
+# THE SCAR: 2026-11-02, PR 599 round 3. The review was written at 22:16Z and the
+# verdict posted, but the caller (`pr-review-agent.sh ... | tail -12`) was still
+# blocked at 22:35Z. lsof showed only `sleep 2400` (ppid 1) on the pipe's write
+# end: `kill "$w"` killed the watchdog subshell and left its sleep child, which
+# had inherited stdout/stderr, holding the pipe for the full 40 minutes.
+#
+# The function is EXTRACTED from the shipping script, not retyped, so a test that
+# passes is a statement about the code that runs.
+set -uo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+AGENT="$ROOT/q-system/.q-system/scripts/pr-review-agent.sh"
+[ -f "$AGENT" ] || { echo "FAIL: no $AGENT"; exit 1; }
+
+PASS=0; FAILS=0
+ok()  { PASS=$((PASS + 1)); echo "  ok: $1"; }
+bad() { FAILS=$((FAILS + 1)); echo "  FAIL: $1"; }
+
+W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
+awk '/^run_bounded\(\) \{/{on=1} on{print} on && /^\}/{exit}' "$AGENT" > "$W/fn.sh"
+grep -q '^run_bounded() {' "$W/fn.sh" && grep -q '^}' "$W/fn.sh" \
+  || { echo "FAIL: could not extract run_bounded from $AGENT"; exit 1; }
+
+# A watchdog length no other process on the machine uses, so the orphan check
+# below cannot be fooled by somebody else's sleep.
+SECS=$(( 3000 + RANDOM % 900 ))
+orphans() { pgrep -f "^sleep $SECS\$" 2>/dev/null | wc -l | tr -d ' '; }
+
+# Negative self-test of the orphan probe: it must see a sleep of that length.
+sleep "$SECS" & probe=$!
+sleep 0.3
+[ "$(orphans)" -ge 1 ] && ok "self-test: the orphan probe sees a live 'sleep $SECS'" \
+  || bad "self-test: the orphan probe is blind (it cannot fail, so it proves nothing)"
+kill "$probe" 2>/dev/null; wait "$probe" 2>/dev/null
+
+# 1. A 1s job, piped through cat: the reader must see EOF in well under 5s.
+# The pipeline runs in the background and this test waits at most 5s for it, so
+# the red case fails in seconds instead of hanging for the whole watchdog (the
+# first cut of this test did exactly that: 56 minutes, because it piped too).
+( bash -c ". '$W/fn.sh'; run_bounded $SECS sleep 1; echo rc=\$?" | cat > "$W/out1.txt"; : > "$W/eof1" ) &
+pipe=$!
+for _ in $(seq 1 50); do [ -f "$W/eof1" ] && break; sleep 0.1; done
+if [ -f "$W/eof1" ]; then ok "a piped caller sees EOF within 5s of a 1s job"
+else bad "a piped caller had no EOF 5s after a 1s job: the watchdog holds the pipe"; fi
+
+# 2. No orphan sleep left behind (counted BEFORE cleaning up case 1's pipe).
+sleep 0.5
+n="$(orphans)"
+pkill -f "^sleep $SECS\$" 2>/dev/null || true
+wait "$pipe" 2>/dev/null
+grep -q '^rc=0$' "$W/out1.txt" || bad "the 1s job did not report rc=0: $(cat "$W/out1.txt")"
+[ "$n" = "0" ] && ok "no orphan 'sleep $SECS' after run_bounded returns" \
+  || bad "$n orphan 'sleep $SECS' process(es) left after run_bounded returned"
+pkill -f "^sleep $SECS\$" 2>/dev/null || true
+
+# 3. The timeout still fires: a 2s wall on a 30s job ends it, and the job is gone.
+start=$(date +%s)
+bash -c ". '$W/fn.sh'; run_bounded 2 sleep 30; echo rc=\$?" | cat > "$W/out3.txt"
+took=$(( $(date +%s) - start ))
+rc3="$(sed -n 's/^rc=//p' "$W/out3.txt")"
+if [ "$took" -lt 15 ] && [ -n "$rc3" ] && [ "$rc3" != "0" ]; then
+  ok "the timeout kill still fires (${took}s, rc=$rc3)"
+else
+  bad "the timeout did not fire as expected (took ${took}s, rc=${rc3:-none})"
+fi
+
+echo "PASS: $PASS  FAIL: $FAILS"
+[ "$FAILS" -eq 0 ]

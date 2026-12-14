@@ -455,10 +455,21 @@ retire_unverdicted_review() {
 
 # Same bash wall clock as the worker: macOS ships no `timeout` without coreutils,
 # and a review that never returns is worse than one that fails.
+# THE WATCHDOG DIES WITH THE JOB AND NEVER HOLDS THE CALLER'S PIPE (ASK-3695). It
+# was `( sleep "$secs"; ... ) &`: `kill "$w"` ended the subshell but not its sleep
+# child, which was reparented to pid 1 still holding inherited stdout/stderr. PR
+# 599 round 3 (2026-11-02): the verdict posted at 22:16Z and `... | tail -12` was
+# still blocked at 22:35Z on a lone `sleep 2400`. Now the sleep is the subshell's
+# own background child, a TERM trap kills it, and the subshell writes to /dev/null.
 run_bounded() {
   local secs="$1"; shift
   "$@" & local job=$!
-  ( sleep "$secs"; kill -0 "$job" 2>/dev/null && { kill -TERM "$job" 2>/dev/null; sleep 5; kill -KILL "$job" 2>/dev/null; } ) &
+  ( _s=""
+    trap '[ -n "$_s" ] && kill "$_s" 2>/dev/null; exit 0' TERM
+    sleep "$secs" & _s=$!
+    wait "$_s"
+    kill -0 "$job" 2>/dev/null && { kill -TERM "$job" 2>/dev/null; sleep 5; kill -KILL "$job" 2>/dev/null; }
+  ) >/dev/null 2>&1 &
   local w=$!; wait "$job"; local rc=$?; kill "$w" 2>/dev/null; wait "$w" 2>/dev/null; return "$rc"
 }
 
