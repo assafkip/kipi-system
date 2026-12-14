@@ -248,12 +248,31 @@ def check_bash(command: str, cwd: str):
 # An agent's Linear comment through any Linear MCP server (ASK-7016). A plugin
 # hook cannot do this: installed plugins are a cache subtree of the plugin only
 # and cannot reach client-name-guard.py (PR #1129 round 1). Same script, same
-# user-scope wiring, a second matcher.
-LINEAR_COMMENT = re.compile(r"^mcp__[A-Za-z0-9_-]*[Ll]inear[A-Za-z0-9_-]*__save_comment$")
+# user-scope wiring, a second matcher. save_issue joined it in the PR #1190
+# review: a title and description land on the same permanent surface.
+LINEAR_WRITE = re.compile(r"^mcp__[A-Za-z0-9_-]*[Ll]inear[A-Za-z0-9_-]*__save_(comment|issue)$")
+# The prose a Linear write carries. Ids, team, labels and state are left out: a
+# project or label name is not text an agent wrote.
+LINEAR_TEXT_FIELDS = ("body", "title", "description", "patch")
+
+
+def _strings(v) -> list:
+    """Every string inside a field (a patch is a dict of old/new text)."""
+    if isinstance(v, str):
+        return [v]
+    if isinstance(v, dict):
+        return [s for x in v.values() for s in _strings(x)]
+    if isinstance(v, list):
+        return [s for x in v for s in _strings(x)]
+    return []
+
+
+def linear_text(tin: dict) -> str:
+    return "\n".join(s for f in LINEAR_TEXT_FIELDS for s in _strings(tin.get(f)))
 
 
 def check_linear_comment(body: str):
-    """(exit code, stderr message) for one Linear comment body."""
+    """(exit code, stderr message) for the text of one Linear comment or issue write."""
     guard = _load_guard()
     tokens = guard.load_tokens()
     if not tokens or guard.bypass_reason(body):
@@ -261,7 +280,7 @@ def check_linear_comment(body: str):
     n = len(guard.hits(body, tokens))
     if not n:
         return 0, ""
-    return 2, (f"BLOCKED by client-name-pretool (ASK-7016): this Linear comment names "
+    return 2, (f"BLOCKED by client-name-pretool (ASK-7016): this Linear write names "
                f"{n} client/deal term(s). Terms are not printed. Replace each with a "
                f"generic label (`python3 {GUARD} --redact` shows where). Intended: put "
                f"'client-name-guard-skip: <reason>' on its own line in the comment.")
@@ -279,8 +298,8 @@ def main() -> int:
     try:
         if tool == "Bash":
             rc, msg = check_bash(str(tin.get("command") or ""), str(event.get("cwd") or ""))
-        elif LINEAR_COMMENT.search(tool):
-            rc, msg = check_linear_comment(str(tin.get("body") or ""))
+        elif LINEAR_WRITE.search(tool):
+            rc, msg = check_linear_comment(linear_text(tin))
         else:
             return 0
     except Exception as exc:  # noqa: BLE001 -- never wedge every Bash call

@@ -199,7 +199,7 @@ def main(hook):
             return {"tool_name": tool, "tool_input": {"issueId": "ASK-1", "body": body}}
         rc, err = run(h, home, lin(f"Triage: the {CLIENT} deal is stale."))
         record("REGRESSION: a Linear comment naming a client BLOCKS (exit 2)",
-               rc == 2 and "Linear comment names 1" in err, f"rc={rc}")
+               rc == 2 and "Linear write names 1" in err, f"rc={rc}")
         record("the Linear refusal never prints the term", CLIENT.lower() not in err.lower())
         rc, _ = run(h, home, lin(f"about {CLIENT}", tool="mcp__claude_ai_Linear__save_comment"))
         record("REGRESSION: another Linear MCP server's save_comment BLOCKS", rc == 2, f"rc={rc}")
@@ -207,6 +207,22 @@ def main(hook):
         record("a clean Linear comment passes", rc == 0, f"rc={rc}")
         rc, _ = run(h, home, lin(f"case\nclient-name-guard-skip: permission recorded\n{CLIENT}"))
         record("the trailer in a Linear comment allows", rc == 0, f"rc={rc}")
+        # PR #1190 review: save_issue writes a title and description to the same
+        # permanent surface.
+        def issue(**fields):
+            return {"tool_name": "mcp__linear__save_issue", "tool_input": dict(team="ASK", **fields)}
+        rc, _ = run(h, home, issue(title=f"Ship the {CLIENT} fix"))
+        record("REGRESSION: a Linear issue title naming a client BLOCKS", rc == 2, f"rc={rc}")
+        rc, err = run(h, home, issue(title="x", description=f"Context: {CLIENT}."))
+        record("REGRESSION: a Linear issue description naming a client BLOCKS",
+               rc == 2 and CLIENT.lower() not in err.lower(), f"rc={rc}")
+        rc, _ = run(h, home, issue(id="ASK-1", patch={"old": "a", "new": f"b {CLIENT}"}))
+        record("REGRESSION: a description patch naming a client BLOCKS", rc == 2, f"rc={rc}")
+        rc, _ = run(h, home, issue(title="Ship the fix", description="Context: generic."))
+        record("a clean Linear issue passes", rc == 0, f"rc={rc}")
+        rc, _ = run(h, home, issue(title="x", description=f"case\nclient-name-guard-skip: recorded\n{CLIENT}"))
+        record("the trailer in a Linear issue description allows", rc == 0, f"rc={rc}")
+
         rc, _ = run(h, home, lin(f"about {CLIENT}", tool="mcp__linear__get_issue"))
         record("a Linear read tool is not checked", rc == 0, f"rc={rc}")
 
