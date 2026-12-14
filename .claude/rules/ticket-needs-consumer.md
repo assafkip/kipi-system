@@ -8,7 +8,7 @@ paths:
   - "**/*.sh"
 ---
 
-# A ticket needs a consumer and an action (ENFORCED)
+### A ticket needs a consumer and an action (ENFORCED)
 
 Rule-ID: RULE-2026-12-13-CONSUMER
 Enforced by: ~/projects/kipi-system/q-system/.q-system/scripts/exec_ticket_gate.py, ~/projects/kipi-system/q-system/.q-system/tests/test_ticket_consumer_gate.py
