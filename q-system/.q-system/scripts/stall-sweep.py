@@ -61,8 +61,9 @@ only when the item set changes, so an hourly run is not an hourly write.
 
 Exit codes:
   0  every idle item names a consumer, or its gap has an open ticket after this run
-  1  red and unhanded: a gap with no open ticket (cap hit, write refused, or its
-     ticket was Canceled, which is a recorded decision and is respected)
+  1  red and unhanded: a gap with no open ticket (cap hit or write refused). A gap
+     whose ticket was Canceled is declined, not red: a recorded decision, respected
+     and listed (ASK-6332)
   2  usage
   3  no Linear key
   4  --apply refused under pytest
@@ -99,6 +100,8 @@ import linear_registry  # noqa: E402  (after sys.path, by design)
 
 EXIT_OK = 0
 EXIT_RED = 1
+# gap_ticket's answer for a Canceled gap ticket; hand_gaps routes it to declined.
+DECLINED_PREFIX = "declined:"
 EXIT_USAGE = 2
 EXIT_NO_KEY = 3
 EXIT_REFUSED_FIXTURE = 4
@@ -942,7 +945,7 @@ def gap_ticket(sync, team_id: str, reason: str, g: dict, budget: dict, ids: dict
     if opened:
         return opened["identifier"], "keyed"
     if canceled:
-        return "", f"declined: {canceled['identifier']} was Canceled; respected, nothing filed"
+        return "", f"{DECLINED_PREFIX} {canceled['identifier']} was Canceled; respected, nothing filed"
     if budget["new"] <= 0:
         return "", f"not filed: {MAX_NEW_TICKETS} new tickets this run already"
     if ids.get("labels") is None:
@@ -1346,25 +1349,14 @@ def main(argv: list) -> int:
         stuck = {"file": [], "close": [], "clear": [], "report": [], "failed": [],
                  "excluded": excluded, "state": "unread"}
 
-    handed, unhanded = {}, {}
+    handed, unhanded, declined = {}, {}, {}
     if args.apply and p["gaps"]:
-        budget = {"new": MAX_NEW_TICKETS, "comments": MAX_COMMENT_WRITES}
-        ids = {}
-        for reason, g in sorted(p["gaps"].items()):
-            try:
-                ticket, how = gap_ticket(sync, team_id, reason, g, budget, ids)
-                if not ticket:
-                    unhanded[reason] = how
-                    continue
-                handed[reason] = f"{ticket} ({how}); " + upsert_comment(sync, ticket, reason, g, budget)
-            except Exception as exc:
-                # One refused write must not abandon the other gaps.
-                unhanded[reason] = f"write failed: {str(exc)[:160]}"
+        handed, unhanded, declined = hand_gaps(sync, team_id, p["gaps"])
 
     result = {"ts": now.isoformat(timespec="seconds"), "applied": bool(args.apply),
               "status": p["status"], "tickets_read": len(tickets), "prs_read": len(prs),
               "fresh": p["fresh"], "skipped": p["skipped"], "named": p["named"],
-              "gaps": p["gaps"], "handed": handed, "unhanded": unhanded,
+              "gaps": p["gaps"], "handed": handed, "unhanded": unhanded, "declined": declined,
               "repos_unlisted": unlisted, "refusals": refusal_state, "incomplete": incomplete,
               "stuck_prs": stuck}
     if args.apply:
@@ -1373,24 +1365,59 @@ def main(argv: list) -> int:
                 write_json(path, payload)
             except OSError as exc:
                 print(f"stall-sweep: {path.name} not written ({exc})", file=sys.stderr)
+    rc = verdict(args.apply, incomplete, unhanded, stuck["failed"], p["gaps"])
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:
-        print(f"stall-sweep: {p['status'].upper()}. {len(p['named'])} idle item(s) name a "
+        print(f"stall-sweep: {headline(rc)}. {len(p['named'])} idle item(s) name a "
               f"consumer; {sum(len(g['items']) for g in p['gaps'].values())} in "
               f"{len(p['gaps'])} gap(s); {p['skipped']} outside scope.")
         for reason, g in sorted(p["gaps"].items()):
-            where = handed.get(reason) or unhanded.get(reason) or (
+            where = handed.get(reason) or unhanded.get(reason) or declined.get(reason) or (
                 f"builder {g['builder']}" if g["builder"] else "no ticket yet (report only)")
             print(f"  GAP {reason}: {len(g['items'])} -> {where}")
         print_stuck(stuck)
         for line in incomplete:
             print(f"  INCOMPLETE {line}")
+    return rc
+
+
+def headline(rc: int) -> str:
+    """The header word, from the exit code (PR #1181 review, minor 1): the plan's own
+    status said RED for a run whose every gap was handed or declined, and exited 0."""
+    return {EXIT_OK: "GREEN", EXIT_RED: "RED"}.get(rc, "INCOMPLETE")
+
+
+def hand_gaps(sync, team_id: str, gaps: dict) -> tuple:
+    """(handed, unhanded, declined), each reason -> what happened.
+
+    A gap whose keyed ticket was Canceled is DECLINED, not unhanded (ASK-6332): the
+    Cancel is a recorded decision the sweep respects. It sat in unhanded, and an
+    applied run with anything unhanded is red, so one respected Cancel (ASK-4138)
+    kept the hourly job red on every run with nothing left to do."""
+    handed, unhanded, declined = {}, {}, {}
+    budget = {"new": MAX_NEW_TICKETS, "comments": MAX_COMMENT_WRITES}
+    ids = {}
+    for reason, g in sorted(gaps.items()):
+        try:
+            ticket, how = gap_ticket(sync, team_id, reason, g, budget, ids)
+            if not ticket:
+                (declined if how.startswith(DECLINED_PREFIX) else unhanded)[reason] = how
+                continue
+            handed[reason] = f"{ticket} ({how}); " + upsert_comment(sync, ticket, reason, g, budget)
+        except Exception as exc:
+            # One refused write must not abandon the other gaps.
+            unhanded[reason] = f"write failed: {str(exc)[:160]}"
+    return handed, unhanded, declined
+
+
+def verdict(applied: bool, incomplete: list, unhanded: dict, stuck_failed: list, gaps: dict) -> int:
+    """The run's exit code. A declined gap is absent from unhanded, so it is never red."""
     if incomplete:
         return EXIT_INCOMPLETE
-    if args.apply and (unhanded or stuck["failed"]):
+    if applied and (unhanded or stuck_failed):
         return EXIT_RED
-    if not args.apply and any(not g["builder"] for g in p["gaps"].values()):
+    if not applied and any(not g["builder"] for g in gaps.values()):
         return EXIT_RED
     return EXIT_OK
 
