@@ -81,6 +81,18 @@ def test_a_run_time_spillover_split_files_no_ticket(fake, tmp_path):
     assert "RULE-2026-12-13-SPILLCAP" in (tmp_path / "noise.log").read_text()
 
 
+def test_a_refused_spillover_is_a_terminal_link_not_a_retry(fake):
+    """PR #1177 review, major: exit 0 with no identifier read as `failed`, so the
+    daily spillover check retried the row and alerted about it forever."""
+    slc = _load("spillover_linear_check_cg", os.path.join(SCRIPTS, "spillover-linear-check.py"))
+    code, line = a2l.file_alert(SPILLOVER, now=1000.0)
+    link = slc.parse_filer_output(code, f"alert-to-linear: {line}\n", "")
+    assert link["state"] == slc.NO_CONSUMER
+    assert slc.is_linked({"linear": link}), "a refused row is retried forever"
+    # Negative control: a real noise suppression still reads as failed.
+    assert slc.parse_filer_output(0, "alert-to-linear: suppressed (noise)\n", "")["state"] == "failed"
+
+
 def test_green_an_alert_with_a_consumer_and_action_still_files(fake):
     code, line = a2l.file_alert(WORKED, now=1000.0)
     assert code == a2l.EXIT_OK and fake.created == 1, line
@@ -124,7 +136,11 @@ def _closed(finding):
 
 
 def test_health_check_does_not_reopen_a_disk_low_finding():
-    finding = {"key": "fleet-health/disk", "title": "Free disk is under the 10 GB floor",
+    # The key shape finding_key() builds. No detector here measures disk today;
+    # heartbeat-red mirrors heartbeat.py's GitHub issues, which is where a disk
+    # condition would arrive. The gate is shape-based, so it holds for any row.
+    finding = {"key": "fleet-health/heartbeat-red/disk-floor",
+               "title": "Free disk is under the 10 GB floor",
                "body": "4.1 GB free on the Mac after the reaper ran."}
     ls = ReopenLinear()
     out = fhd._refresh_one(ls, finding, True, _closed(finding), "t", "fleet-health-daily.py")

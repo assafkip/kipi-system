@@ -75,7 +75,11 @@ TICKET_STATES = ("filed", "captured")
 #   rode      a comment on its own SOURCE ticket, because that PR capped or was
 #             released and the source is the requeued work. Closing it would
 #             close the work itself.
-LINKED_STATES = TICKET_STATES + ("appended", "rode")
+#   no-consumer  alert-to-linear refused it: nobody works this shape
+#             (RULE-2026-12-13-CONSUMER, ASK-7043). The row is the record; a
+#             retry would be refused again forever (PR #1177 review, major).
+NO_CONSUMER = "no-consumer"
+LINKED_STATES = TICKET_STATES + ("appended", "rode", NO_CONSUMER)
 # `held` is the one state that is neither linked nor failed: the source's PR is
 # still in flight, so whether it merges (one ticket) or caps (no ticket) is not
 # known yet. The daily check re-decides it every run.
@@ -224,6 +228,10 @@ def parse_filer_output(code, stdout: str, stderr: str) -> dict:
         link.update(state="filed", identifier=match.group(1))
     elif code == 0 and "CAPTURED to" in (stderr or ""):
         link["state"] = "captured"
+    elif code == 0 and "refused (no consumer" in (stdout or ""):
+        # Terminal, not failed: the same row would be refused on every retry.
+        link["state"] = NO_CONSUMER
+        link["detail"] = (stdout or "").strip()[-300:]
     else:
         # Includes exit 0 with no identifier (a noise suppression): the row has
         # no issue, so it stays unlinked and the daily check retries it.
