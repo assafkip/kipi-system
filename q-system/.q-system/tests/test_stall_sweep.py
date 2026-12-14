@@ -655,6 +655,30 @@ def test_a_canceled_gap_ticket_is_respected():
 
 
 @needs_sweep
+def test_a_respected_decline_does_not_turn_the_applied_run_red():
+    """ASK-6332. main() put the respected decline into `unhanded`, and an applied run
+    with anything unhanded exits red, so one Canceled gap ticket kept the hourly job
+    red forever. A decline is a recorded decision: it is reported, never red."""
+    fake = FakeSync(keyed=[{"id": "x", "identifier": "ASK-50", "state": {"type": "canceled"},
+                            "createdAt": "a", "_desc": "<!-- kipi-key: stall-sweep/other-owner -->"}])
+    p = sweep.plan([ticket(labels=("owner:cole",))], [], ctx(), NOW)
+    handed, unhanded, declined = sweep.hand_gaps(fake, "team", p["gaps"])
+    assert not unhanded and not handed and "ASK-50" in declined["other-owner"]
+    assert sweep.verdict(True, [], unhanded, [], p["gaps"]) == sweep.EXIT_OK
+
+
+@needs_sweep
+def test_a_gap_left_unfiled_still_turns_the_applied_run_red():
+    """Negative control for the case above: a gap the cap refused is unhanded, red."""
+    fake = FakeSync()
+    gaps = {r: {"builder": None, "what": "w", "items": ["x"], "refs": ["x"]}
+            for r in [f"g{i}" for i in range(sweep.MAX_NEW_TICKETS + 1)]}
+    handed, unhanded, declined = sweep.hand_gaps(fake, "team", gaps)
+    assert not declined and len(unhanded) == 1 and "not filed" in next(iter(unhanded.values()))
+    assert sweep.verdict(True, [], unhanded, [], gaps) == sweep.EXIT_RED
+
+
+@needs_sweep
 def test_the_new_ticket_cap_holds():
     fake = FakeSync()
     budget = {"new": 1, "comments": 9}
