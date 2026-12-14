@@ -744,3 +744,24 @@ def test_close_and_comment_bodies_are_masked(monkeypatch, tmp_path):
     monkeypatch.setenv("KIPI_ALERT_CAPTURE", str(cap))
     assert check.post_comment("ASK-7", "note on Zorptech")
     assert "zorptech" not in cap.read_text().lower() and "[client]" in cap.read_text()
+
+
+def test_a_broken_guard_fails_the_row_and_never_raises(monkeypatch, tmp_path):
+    """PR #1137 round 3 minor: mask() raised out of the ride/append path and
+    close_record, ending the daily check mid-loop."""
+    monkeypatch.delenv("KIPI_ALERT_CAPTURE", raising=False)
+    check = _load("slc_broken", CHECK)
+
+    def boom(_text):
+        raise RuntimeError("guard broken")
+    monkeypatch.setattr(check, "mask", boom)
+    base = {"state": "filed", "identifier": "ASK-7", "exit": 0}
+    voided = _row("sp-v", _now(), status="resolved", void_reason="dup", linear=base)
+    fake = _CloseLinear()
+    assert check.close_record(voided, Path("."), ln=fake)["close"] == "failed"
+    assert fake.comments == []
+    assert check.post_comment("ASK-7", "x") is False
+    monkeypatch.setattr(check, "route", lambda rec, rows, fate: ("ride", "ASK-7"))
+    monkeypatch.setattr(check, "fate_of", lambda source: None)
+    link = check.file_record(_row("sp-r", _now()), tmp_path)
+    assert link["state"] == "failed"
