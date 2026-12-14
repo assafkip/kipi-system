@@ -4011,7 +4011,10 @@ Anything real you find and are not fixing: capture it, never just mention it:
       # retry is a new launch. The read is the SHELL's, after the run, because a guard
       # blocks agent-run programs from reading under ~/.claude.
       RUN_SID="$(python3 -c 'import uuid;print(uuid.uuid4())' 2>/dev/null)"
-      run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && KIPI_AGENT='$AGENT' $FLEET_CLAUDE -p \"\$1\" \${4:+--session-id \"\$4\"} \${3:+--model \"\$3\"} \${2:+--settings \"\$2\"} \${5:+--strict-mcp-config --mcp-config \"\$5\"} </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$PROMPT" "$(lean_settings_now)" "$WORK_MODEL" "$RUN_SID" "$(lean_mcp_config_now)"
+      # KIPI_DISPATCHED_ISSUE (ASK-5967): focus_gate.py refused every worker's own `gh pr create`,
+      # because fleet tickets are on no critical list. With it plus KIPI_AGENT the gate passes this
+      # one ticket only. Pinned by tests/test_worker_dispatched_issue_env.py.
+      run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && KIPI_AGENT='$AGENT' KIPI_DISPATCHED_ISSUE='$ISSUE' $FLEET_CLAUDE -p \"\$1\" \${4:+--session-id \"\$4\"} \${3:+--model \"\$3\"} \${2:+--settings \"\$2\"} \${5:+--strict-mcp-config --mcp-config \"\$5\"} </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$PROMPT" "$(lean_settings_now)" "$WORK_MODEL" "$RUN_SID" "$(lean_mcp_config_now)"
       local prc=$?
       RUN_TOKENS_SID="$RUN_SID"
       record_startup "$RUN_SID" "$ISSUE"
