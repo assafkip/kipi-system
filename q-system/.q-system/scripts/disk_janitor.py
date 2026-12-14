@@ -87,17 +87,19 @@ import uuid
 from typing import Dict, List, Optional
 
 DAY = 86400.0
-# ONE WARNING FLOOR (ASK-5453). This was 20 GB while the reaper warned at 10, so the
-# two disagreed and this one fired daily with nothing left to clean (3 weeks under
-# 20 GB, nothing failed). It is now the reaper's `alarm_below_gb`, read from the
-# reaper's own config: the warning tier, deliberately above the 5 GB
-# `refuse_worktree_below_gb` where work is refused (test_worktree_reaper pins
-# refuse < alarm). FLOOR_GB is only the fallback when that read fails.
-FLOOR_GB = 10.0
+# TWO TIERS, EACH ONE JOB (ASK-5453). This was 20 GB and fired daily with nothing
+# left to clean. The reaper already WARNS at `alarm_below_gb` (10 GB, one ticket,
+# constant text). The janitor now ESCALATES, with its census of the biggest dirs,
+# only at `refuse_worktree_below_gb` (5 GB), where the fleet starts refusing
+# worktrees and reviews: read through worktree-disk-floor.floor_of, the same value
+# that refuses. PR #1169 round 2: putting the janitor on the 10 GB alarm tier made
+# both detectors file a ticket daily for one condition. FLOOR_GB is only the
+# fallback when the read fails.
+FLOOR_GB = 5.0
 
 
 def _floor_script_dirs():
-    """Where worktree-reaper.py may live. launchd runs a lone deployed copy at
+    """Where worktree-disk-floor.py may live. launchd runs a lone deployed copy at
     ~/.config/kipi/disk_janitor.py with no siblings (PR #1169 review, major), so the
     installer writes <copy>.src naming the scripts dir it deployed from."""
     me = os.path.abspath(__file__)
@@ -113,7 +115,7 @@ def _floor_script_dirs():
 
 
 def floor_gb():
-    """The fleet's disk warning floor: the reaper config's alarm_below_gb.
+    """The fleet's refuse floor: worktree-disk-floor.floor_of(reaper config).
 
     A failed read falls back to FLOOR_GB and SAYS so on stderr (the launchd log);
     a silent fallback is a floor nobody can tell apart from the configured one.
@@ -121,19 +123,16 @@ def floor_gb():
     import importlib.util
     errors = []
     for d in _floor_script_dirs():
-        path = os.path.join(d, "worktree-reaper.py")
+        path = os.path.join(d, "worktree-disk-floor.py")
         if not os.path.isfile(path):
             errors.append("no " + path)
             continue
         try:
-            spec = importlib.util.spec_from_file_location("worktree_reaper", path)
-            reaper = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(reaper)
-            raw = reaper.load_config().get("alarm_below_gb")
-            value = float(raw)
-            if value != value or value < 0 or value == float("inf"):
-                raise ValueError("alarm_below_gb %r is not a finite number >= 0" % (raw,))
-            return value
+            spec = importlib.util.spec_from_file_location("worktree_disk_floor", path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            reaper = mod._reaper()
+            return float(mod.floor_of(reaper.load_config(), reaper)[0])
         except Exception as exc:  # a broken read must not turn the janitor off
             errors.append("%s: %r" % (path, exc))
     sys.stderr.write("disk-janitor: floor read FAILED (%s); using fallback %g GB\n"
