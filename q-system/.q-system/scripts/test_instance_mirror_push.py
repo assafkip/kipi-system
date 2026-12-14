@@ -189,6 +189,31 @@ def test_a_branch_the_pre_push_hook_refuses_is_held_not_failed(tmp_path, instanc
     assert mirror.main(["--registry", str(reg)]) == 0
 
 
+@pytest.mark.parametrize("refuse", ["everything", "the mirror move only"])
+def test_a_hook_refusal_on_the_rewind_path_is_held_too(tmp_path, instance, monkeypatch, refuse):
+    """PR #1176 review, major: mirrored, then amended, then refused by its own hook. The
+    archive push (or the lease push) met the hook and failed every run."""
+    repo, bare, old_tip = instance
+    mirror.run([repo], visibility_of=lambda slug: "private")
+    sh(repo, "commit", "-q", "--amend", "-m", "local-2 amended")      # throwaway clone
+    if refuse == "everything":
+        _refusing_pre_push_hook(repo)
+    else:
+        hook = Path(repo) / ".git" / "hooks" / "pre-push"
+        hook.write_text("#!/bin/sh\nwhile read l s r o; do case $r in refs/kipi-mirror/*)\n"
+                        "echo 'BLOCKED: commitment book in diff' >&2; exit 1;; esac; done\n")
+        hook.chmod(0o755)
+    rows = mirror.run([repo], visibility_of=lambda slug: "private")
+    assert rows[0]["status"] == "ok", rows[0]
+    assert rows[0]["branches"]["main"] == (
+        "held: refused by pre-push hook: BLOCKED: commitment book in diff")
+    assert sh(bare, "rev-parse", "refs/kipi-mirror/main") == old_tip   # never moved
+    reg = tmp_path / "registry.json"
+    reg.write_text('{"instances": [{"path": "%s"}]}' % repo)
+    monkeypatch.setattr(mirror, "gh_visibility", lambda slug: "private")
+    assert mirror.main(["--registry", str(reg)]) == 0
+
+
 def test_a_hook_refusal_on_top_of_a_remote_rejection_still_fails(instance, monkeypatch):
     """Negative self-test: 'held' needs the same push to pass without the hook. When the
     no-hook dry run also fails, the refusal is not the hook's alone and the run exits 1."""

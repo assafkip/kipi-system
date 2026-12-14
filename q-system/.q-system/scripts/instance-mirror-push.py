@@ -137,12 +137,12 @@ def mirror_branch(repo, branch: str) -> str:
         return f"rejected: cannot resolve refs/heads/{branch}"
     refspec = f"{sha}:{MIRROR_REF}{branch}"
     sent = git(repo, "push", "--porcelain", "origin", refspec, timeout=600)
-    if sent.returncode != 0 and refused_by_own_hook(repo, sent, refspec):
+    if sent.returncode != 0 and refused_by_own_hook(repo, sent, "origin", refspec):
         # why held, not failed (ASK-7053): the consulting instance's pre-push hook
         # refuses 3 branches carrying a commitment-book copy, correctly and for good
         # (a rewrite is founder decision sp-b533e7e6). Read as a rewind, it made every
         # 6h run exit 1. No tracking ref is written: a held branch is NOT backed up.
-        return "held: refused by pre-push hook: " + first_line(sent.stderr)
+        return held(sent)
     result = "pushed" if sent.returncode == 0 else replace_rewound_mirror(repo, branch, sha)
     if result.startswith(("rejected", "held")):
         return result
@@ -150,7 +150,7 @@ def mirror_branch(repo, branch: str) -> str:
     return result
 
 
-def refused_by_own_hook(repo, sent, refspec: str) -> bool:
+def refused_by_own_hook(repo, sent, *push_args: str) -> bool:
     """True only when the local pre-push hook alone stopped this push.
 
     Two facts, both required. git printed no ref status line (a remote rejection
@@ -161,9 +161,13 @@ def refused_by_own_hook(repo, sent, refspec: str) -> bool:
     if any(line.startswith(("To ", "!\t", "*\t", " \t", "+\t", "-\t", "=\t"))
            for line in sent.stdout.splitlines()):
         return False
-    probe = git(repo, "push", "--dry-run", "--no-verify", "--porcelain", "origin",
-                refspec, timeout=600)
+    probe = git(repo, "push", "--dry-run", "--no-verify", "--porcelain", *push_args,
+                timeout=600)
     return probe.returncode == 0
+
+
+def held(sent) -> str:
+    return "held: refused by pre-push hook: " + first_line(sent.stderr)
 
 
 def first_line(text: str) -> str:
@@ -199,10 +203,17 @@ def replace_rewound_mirror(repo, branch: str, sha: str) -> str:
         return "rejected: cannot resolve the fetched mirror tip"
     archive = f"{ARCHIVE_REF}{branch}/{old[:12]}"
     kept = git(repo, "push", "--porcelain", "origin", f"{old}:{archive}", timeout=600)
+    # why the hook check here too (PR #1176 review, major): a branch amended after its
+    # first mirror, then refused by its own hook, failed at this push every run.
+    if kept.returncode != 0 and refused_by_own_hook(repo, kept, "origin", f"{old}:{archive}"):
+        return held(kept)
     if kept.returncode != 0:
         return "rejected: could not archive the old tip: " + kept.stderr.strip()[-160:]
-    moved = git(repo, "push", "--porcelain", f"--force-with-lease={MIRROR_REF}{branch}:{old}",
-                "origin", f"{sha}:{MIRROR_REF}{branch}", timeout=600)
+    lease = (f"--force-with-lease={MIRROR_REF}{branch}:{old}",
+             "origin", f"{sha}:{MIRROR_REF}{branch}")
+    moved = git(repo, "push", "--porcelain", *lease, timeout=600)
+    if moved.returncode != 0 and refused_by_own_hook(repo, moved, *lease):
+        return held(moved)
     if moved.returncode != 0:
         return "rejected: " + (moved.stderr.strip() or moved.stdout.strip())[-200:]
     return f"pushed, previous tip archived at {archive}"
