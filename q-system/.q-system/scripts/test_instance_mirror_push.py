@@ -163,6 +163,50 @@ def test_an_unresolvable_branch_never_deletes_the_mirror(instance, monkeypatch):
     assert sh(bare, "rev-parse", "refs/kipi-mirror/main") == tip     # still there
 
 
+def _refusing_pre_push_hook(repo):
+    hook = Path(repo) / ".git" / "hooks" / "pre-push"
+    hook.write_text("#!/bin/sh\necho 'BLOCKED: commitment book in diff' >&2\n"
+                    "echo 'second line' >&2\nexit 1\n")
+    hook.chmod(0o755)
+
+
+def test_a_branch_the_pre_push_hook_refuses_is_held_not_failed(tmp_path, instance, monkeypatch):
+    """ASK-7053: the instance's own pre-push hook refusing a branch was misread as a
+    rewound mirror ('cannot read the old mirror tip') and made every run exit 1."""
+    repo, bare, _ = instance
+    _refusing_pre_push_hook(repo)
+    rows = mirror.run([repo], visibility_of=lambda slug: "private")
+    assert rows[0]["branches"] == {
+        "main": "held: refused by pre-push hook: BLOCKED: commitment book in diff"}
+    assert rows[0]["status"] == "ok", rows[0]
+    # Held is not backed up: nothing on origin, and the detector still sees it stranded.
+    assert subprocess.run(["git", "rev-parse", "--verify", "-q", "refs/kipi-mirror/main"],
+                          cwd=bare, env=ENV, capture_output=True).returncode != 0
+    assert stranded(repo) == "2"
+    reg = tmp_path / "registry.json"
+    reg.write_text('{"instances": [{"path": "%s"}]}' % repo)
+    monkeypatch.setattr(mirror, "gh_visibility", lambda slug: "private")
+    assert mirror.main(["--registry", str(reg)]) == 0
+
+
+def test_a_hook_refusal_on_top_of_a_remote_rejection_still_fails(instance, monkeypatch):
+    """Negative self-test: 'held' needs the same push to pass without the hook. When the
+    no-hook dry run also fails, the refusal is not the hook's alone and the run exits 1."""
+    repo, _, _ = instance
+    _refusing_pre_push_hook(repo)
+    real_git = mirror.git
+
+    def git_remote_refuses_too(r, *args, timeout=120):
+        if args and args[0] == "push" and "--dry-run" in args:
+            return subprocess.CompletedProcess(args, 1, "", "remote: denied")
+        return real_git(r, *args, timeout=timeout)
+
+    monkeypatch.setattr(mirror, "git", git_remote_refuses_too)
+    rows = mirror.run([repo], visibility_of=lambda slug: "private")
+    assert rows[0]["status"] == "failed"
+    assert rows[0]["branches"]["main"].startswith("rejected")
+
+
 def test_a_broken_registry_exits_1(tmp_path):
     """PR #1157 review, minor: a missing registry used to exit 0 with no output."""
     assert mirror.main(["--registry", str(tmp_path / "missing.json")]) == 1

@@ -30,7 +30,10 @@ unknown remote gets no push: instance exhaust (session memory, client state) mus
 leave the machine for a public repo. An unknown visibility pushes nothing and
 exits 1.
 
-Exit: 0 when every attempted push landed (skips included), 1 when any push failed.
+A branch the instance's own pre-push hook refuses is reported 'held', not failed:
+the hook is that repo's deliberate gate, and no retry can change its answer (ASK-7053).
+
+Exit: 0 when every attempted push landed (skips and held included), 1 when any push failed.
 """
 from __future__ import annotations
 
@@ -128,17 +131,46 @@ def unpushed_branches(repo) -> list:
 
 def mirror_branch(repo, branch: str) -> str:
     """Copy one branch to its mirror ref. Returns 'pushed', 'pushed, previous tip
-    archived at <ref>', or 'rejected: <why>'."""
+    archived at <ref>', 'held: refused by pre-push hook: <line>', or 'rejected: <why>'."""
     sha = resolve_sha(repo, f"refs/heads/{branch}")
     if not sha:
         return f"rejected: cannot resolve refs/heads/{branch}"
-    sent = git(repo, "push", "--porcelain", "origin",
-               f"{sha}:{MIRROR_REF}{branch}", timeout=600)
+    refspec = f"{sha}:{MIRROR_REF}{branch}"
+    sent = git(repo, "push", "--porcelain", "origin", refspec, timeout=600)
+    if sent.returncode != 0 and refused_by_own_hook(repo, sent, refspec):
+        # why held, not failed (ASK-7053): the consulting instance's pre-push hook
+        # refuses 3 branches carrying a commitment-book copy, correctly and for good
+        # (a rewrite is founder decision sp-b533e7e6). Read as a rewind, it made every
+        # 6h run exit 1. No tracking ref is written: a held branch is NOT backed up.
+        return "held: refused by pre-push hook: " + first_line(sent.stderr)
     result = "pushed" if sent.returncode == 0 else replace_rewound_mirror(repo, branch, sha)
-    if result.startswith("rejected"):
+    if result.startswith(("rejected", "held")):
         return result
     git(repo, "update-ref", f"{LOCAL_REF}{branch}", sha)
     return result
+
+
+def refused_by_own_hook(repo, sent, refspec: str) -> bool:
+    """True only when the local pre-push hook alone stopped this push.
+
+    Two facts, both required. git printed no ref status line (a remote rejection
+    prints '!<TAB>src:dst<TAB>[rejected]'; a hook refusal stops before the remote
+    answers). And the same refspec passes a --no-verify dry run, which sends nothing.
+    why both: a network or auth failure also prints no status line, and must stay a
+    failure, so the dry run proves the push goes through once the hook is out of it."""
+    if any(line.startswith(("To ", "!\t", "*\t", " \t", "+\t", "-\t", "=\t"))
+           for line in sent.stdout.splitlines()):
+        return False
+    probe = git(repo, "push", "--dry-run", "--no-verify", "--porcelain", "origin",
+                refspec, timeout=600)
+    return probe.returncode == 0
+
+
+def first_line(text: str) -> str:
+    for line in text.splitlines():
+        if line.strip():
+            return line.strip()[:160]
+    return "(hook printed nothing)"
 
 
 def resolve_sha(repo, rev: str) -> str:
