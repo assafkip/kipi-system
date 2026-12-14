@@ -310,6 +310,13 @@ def self_safe(path, info):
     return False, None
 
 
+# The phase-2 reason: no explicit trigger fired, the path is only not self-safe. The
+# light review lane (pr-review-agent.sh, ASK-6245) may take such a change when it is
+# tier S; it never takes one with an explicit trigger. The JSON "explicit" key below
+# is that split, computed here so no caller string-matches these reasons.
+UNKNOWN_NOT_SAFE = "matches no self-review category (unknown is not safe)"
+
+
 def classify(files, root, subject=""):
     """-> (tier, [reason]). Escalate triggers beat every self-safe category."""
     reasons = []
@@ -379,7 +386,7 @@ def classify(files, root, subject=""):
 
     if unsafe:
         return TIER_ESCALATE, [
-            f"{p}: matches no self-review category (unknown is not safe)"
+            f"{p}: {UNKNOWN_NOT_SAFE}"
             for p in unsafe]
     return TIER_SELF, safe_notes
 
@@ -446,7 +453,9 @@ def main():
         return EXIT_ERROR
 
     if args.json:
-        print(json.dumps({"tier": tier, "reasons": reasons,
+        explicit = tier == TIER_ESCALATE and not all(
+            r.endswith(UNKNOWN_NOT_SAFE) for r in reasons)
+        print(json.dumps({"tier": tier, "reasons": reasons, "explicit": explicit,
                           "files": sorted(files)}, indent=2))
     else:
         print(tier)

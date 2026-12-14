@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# ASK-6245: a tiny change gets kipi/reviewer-approved from a light check (size S by
+# change-size.py, no explicit review-tier.py trigger, CI green), not a model review.
+# Founder 2026-12-02: "File it, don't do a full review on a tiny change."
+#
+# Both directions, plus the edges that make it a gate and not a bypass:
+#   - small diff, CI green      -> light approval, no model, status says "light lane"
+#   - large diff                -> full review (negative self-test of the lane)
+#   - small diff to a loop-critical script -> full review
+#   - small diff, CI red        -> no approval, no model
+#   - KIPI_REVIEW_LIGHT=0       -> full review
+#
+# The real pr-review-agent.sh, change-size.py and review-tier.py are copied into a
+# fixture repo; gh and claude are stubs; HOME is a tmp dir. Nothing live is touched.
+set -uo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+SRC="$ROOT/q-system/.q-system/scripts"
+
+PASS=0; FAILS=0
+ok()  { PASS=$((PASS + 1)); echo "  ok: $1"; }
+bad() { FAILS=$((FAILS + 1)); echo "  FAIL: $1"; }
+REAL_GIT="$(command -v git)"
+G() { git -c user.email=t@t.t -c user.name=t "$@"; }
+
+W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
+unset KIPI_TARGET_REPO KIPI_REVIEW_ENGINE KIPI_REVIEW_LIGHT 2>/dev/null || true
+STUB="$W/bin"; mkdir -p "$STUB"
+
+# The home repo carries the control code; the target is the repo under review.
+mkdir -p "$W/skel/q-system/.q-system/scripts"
+for f in pr-review-agent.sh pr-verdict-lib.sh repo-slug-lib.sh env-failure-lib.sh \
+         reviewer-token-lib.sh review-lean-lib.sh change-size.py review-tier.py; do
+  cp "$SRC/$f" "$W/skel/q-system/.q-system/scripts/" || { echo "FAIL: missing $f"; exit 1; }
+done
+git init -q "$W/skel"; G -C "$W/skel" add -A; G -C "$W/skel" commit -q -m control
+AGENT="$W/skel/q-system/.q-system/scripts/pr-review-agent.sh"
+
+# mk_target <name> <file> <content-generator-lines>: a repo whose origin/main is the base
+# and whose HEAD is one commit carrying the change, like a PR branch.
+mk_target() {
+  local d="$W/$1"
+  git init -q --bare "$W/origin-$1.git"
+  git init -q "$d"
+  git -C "$d" config "url.$W/origin-.insteadOf" "https://github.com/assafkip/"
+  mkdir -p "$d/app" "$(dirname "$d/$2")"
+  printf 'def answer():\n    return 41\n' > "$d/app/tool.py"
+  [ -f "$d/$2" ] || printf '# base\n' > "$d/$2"
+  G -C "$d" add -A; G -C "$d" commit -q -m base; git -C "$d" branch -M main
+  git -C "$d" remote add origin "https://github.com/assafkip/$1.git"
+  git -C "$d" push -q -u origin main
+  python3 -c "import sys; print(''.join(f'X{i} = {i}\n' for i in range(int(sys.argv[2]))), end='')" x "$3" >> "$d/$2"
+  G -C "$d" commit -q -am "the change (ASK-1)"
+  git -C "$d" rev-parse HEAD
+}
+
+# gh stub: one fixture's answers, chosen by $FX (target dir) and $CI (checks JSON).
+cat > "$STUB/gh" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "\$FX/gh.log"
+case "\$*" in
+  *"pr view"*"headRefName,body"*) printf 'sana/ask-1\n\n' ;;
+  *"pr view"*"headRefOid"*)       printf '%s\t%s\n' "\$("$REAL_GIT" -C "\$FX" rev-parse HEAD)" "the change (ASK-1)" ;;
+  *"pr view"*"baseRefName"*)      echo main ;;
+  *"pr diff"*)                    "$REAL_GIT" -C "\$FX" diff origin/main...HEAD ;;
+  *"pr checks"*)                  printf '%s\n' "\$CI" ;;
+  *"api"*"statuses"*)             echo '{}' ;;
+  *"pr comment"*)                 echo "https://github.com/assafkip/x/pull/1#issuecomment-1" ;;
+  *"api"*)                        echo '{}' ;;
+esac
+exit 0
+EOF
+cat > "$STUB/claude" <<EOF
+#!/usr/bin/env bash
+: > "\$FX/model-ran"
+echo "VERDICT: APPROVE"
+EOF
+chmod +x "$STUB/gh" "$STUB/claude"
+export PATH="$STUB:$PATH"
+
+GREEN='[{"name":"validate","bucket":"pass"},{"name":"reviewer-floor","bucket":"pass"},{"name":"kipi/reviewer-approved","bucket":"fail"}]'
+RED='[{"name":"validate","bucket":"fail"}]'
+
+run() {  # run <target> <ci-json> [env...] -> output in <target>/run.out
+  local n="$1" t="$W/$1" ci="$2"; shift 2
+  : > "$t/gh.log"; rm -f "$t/model-ran"
+  ( cd "$t" && env FX="$t" CI="$ci" HOME="$W/home-$n" KIPI_STATE_DIR="$W/state-$n" \
+      KIPI_NOTIFY=/usr/bin/true KIPI_REVIEW_LIGHT_POLL=1 KIPI_REVIEW_LIGHT_CI_WAIT=5 "$@" \
+      bash "$AGENT" 1 --issue ASK-1 --post --engine claude --repo "$t" ) > "$t/run.out" 2>&1
+  echo $? > "$t/rc"
+}
+light_status() { grep -E 'statuses/.*state=success.*description=light lane' "$1/gh.log"; }
+
+# --- 1. small diff, CI green: light approval -------------------------------------
+mk_target small app/tool.py 3 >/dev/null
+run small "$GREEN"
+T="$W/small"
+if light_status "$T" >/dev/null && [ ! -f "$T/model-ran" ] && [ "$(cat "$T/rc")" = 0 ]; then
+  ok "small diff + CI green: light approval posted, no model run"
+else
+  bad "small diff did not get a light approval (rc=$(cat "$T/rc"), model ran: $([ -f "$T/model-ran" ] && echo yes || echo no)):
+$(tail -8 "$T/run.out")"
+fi
+rec="$(ls "$W"/home-small/.config/kipi/pr-reviews/*pr-1.verdict.json 2>/dev/null | head -1)"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["light"] is True and d["verdict"]=="APPROVE" and d["usable"] is True' "$rec" 2>/dev/null \
+  && ok "the verdict record is APPROVE, usable, marked light" || bad "no light verdict record (found: ${rec:-none})"
+
+# --- 2. NEGATIVE: a large diff gets the full review --------------------------------
+mk_target large app/tool.py 60 >/dev/null
+run large "$GREEN"
+T="$W/large"
+if ! light_status "$T" >/dev/null && grep -q 'full review: not light (size tier' "$T/run.out"; then
+  ok "large diff: full review, no light status"
+else
+  bad "a 60-line diff took the light lane:
+$(grep -E 'light|full review' "$T/run.out" | head -5)"
+fi
+
+# --- 3. a small diff to a loop-critical script still gets the full review ----------
+mk_target loop q-system/.q-system/scripts/linear-worker.sh 2 >/dev/null
+run loop "$GREEN"
+T="$W/loop"
+if ! light_status "$T" >/dev/null && grep -q 'full review: not light (review-tier.py' "$T/run.out"; then
+  ok "small diff to linear-worker.sh: full review (explicit review-tier trigger)"
+else
+  bad "a loop-critical script took the light lane:
+$(grep -E 'light|full review' "$T/run.out" | head -5)"
+fi
+
+# --- 4. small diff, CI red: no approval, no model ---------------------------------
+mk_target red app/tool.py 3 >/dev/null
+run red "$RED"
+T="$W/red"
+if ! grep -q 'state=success' "$T/gh.log" && [ ! -f "$T/model-ran" ] && [ "$(cat "$T/rc")" != 0 ] \
+   && grep -q 'CI is red' "$T/run.out"; then
+  ok "small diff + CI red: refused, no status, no model"
+else
+  bad "small diff with red CI was not refused (rc=$(cat "$T/rc")):
+$(tail -5 "$T/run.out")"
+fi
+
+# --- 5. the switch: KIPI_REVIEW_LIGHT=0 means full review ---------------------------
+mk_target off app/tool.py 3 >/dev/null
+run off "$GREEN" KIPI_REVIEW_LIGHT=0
+T="$W/off"
+if ! light_status "$T" >/dev/null && grep -q 'full review: not light (KIPI_REVIEW_LIGHT=0)' "$T/run.out"; then
+  ok "KIPI_REVIEW_LIGHT=0: full review"
+else
+  bad "KIPI_REVIEW_LIGHT=0 still took the light lane"
+fi
+
+echo "PASS: $PASS  FAIL: $FAILS"
+[ "$FAILS" -eq 0 ]
