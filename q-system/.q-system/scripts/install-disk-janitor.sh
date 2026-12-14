@@ -11,4 +11,7 @@ DST="${KIPI_JANITOR_DST:-$HOME/.config/kipi/disk_janitor.py}"
 [ -f "$DST" ] && cp "$DST" "$DST.prev"
 cp "$SRC" "$DST.new" && mv "$DST.new" "$DST"
 cmp -s "$SRC" "$DST" || { echo "install-disk-janitor: deployed copy differs" >&2; exit 1; }
+# The deployed copy has no siblings; floor_gb() finds worktree-disk-floor.py
+# through this pointer (ASK-5453, PR #1169 review).
+printf '%s\n' "$(dirname "$SRC")" > "$DST.src"
 echo "install-disk-janitor: $DST == $SRC ($(shasum "$DST" | cut -c1-12))"

@@ -87,7 +87,104 @@ import uuid
 from typing import Dict, List, Optional
 
 DAY = 86400.0
-FLOOR_GB = 20.0
+# TWO TIERS, EACH ONE JOB (ASK-5453). This was 20 GB and fired daily with nothing
+# left to clean. The reaper already WARNS at `alarm_below_gb` (10 GB, one ticket,
+# constant text). The janitor now ESCALATES, with its census of the biggest dirs,
+# only at `refuse_worktree_below_gb` (5 GB), where the fleet starts refusing
+# worktrees and reviews: read through worktree-disk-floor.floor_of, the same value
+# that refuses. PR #1169 round 2: putting the janitor on the 10 GB alarm tier made
+# both detectors file a ticket daily for one condition. FLOOR_GB is only the
+# fallback when the read fails.
+FLOOR_GB = 5.0
+
+
+def _floor_script_dirs():
+    """Where worktree-disk-floor.py may live. launchd runs a lone deployed copy at
+    ~/.config/kipi/disk_janitor.py with no siblings (PR #1169 review, major), so the
+    installer writes <copy>.src naming the scripts dir it deployed from."""
+    me = os.path.abspath(__file__)
+    dirs = [os.path.dirname(me)]
+    try:
+        with open(me + ".src", encoding="utf-8") as fh:
+            src = fh.read().strip()
+        if src:
+            dirs.append(src)
+    except OSError:
+        pass
+    return dirs
+
+
+def floor_gb():
+    """The fleet's refuse floor: worktree-disk-floor.floor_of(reaper config).
+
+    A failed read falls back to FLOOR_GB and SAYS so on stderr (the launchd log);
+    a silent fallback is a floor nobody can tell apart from the configured one.
+    """
+    import importlib.util
+    errors = []
+    for d in _floor_script_dirs():
+        path = os.path.join(d, "worktree-disk-floor.py")
+        if not os.path.isfile(path):
+            errors.append("no " + path)
+            continue
+        try:
+            spec = importlib.util.spec_from_file_location("worktree_disk_floor", path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            reaper = mod._reaper()
+            return float(mod.floor_of(reaper.load_config(), reaper)[0])
+        except Exception as exc:  # a broken read must not turn the janitor off
+            errors.append("%s: %r" % (path, exc))
+    sys.stderr.write("disk-janitor: floor read FAILED (%s); using fallback %g GB\n"
+                     % ("; ".join(errors), FLOOR_GB))
+    return FLOOR_GB
+
+
+def largest_dirs(home, min_gb=2.0, top=5, per_dir_s=60.0, total_s=240.0):
+    """The biggest directories directly under `home`, for the exhausted alert.
+
+    why (ASK-5453): "the rest is real data" named no next step, so each ticket it
+    filed was triaged from scratch. `du -sk` (allocated blocks) per top-level dir,
+    a per-dir and a total time budget (60 s: `du -sk ~/projects` measured 26 s warm,
+    PR #1169 review; the census runs once a day); a dir that runs out is named TIMEOUT, never
+    dropped silently. Cleanup only: nothing here moves or deletes anything.
+    """
+    found, unmeasured = [], []
+    start = time.monotonic()
+    try:
+        names = sorted(os.listdir(home))
+    except OSError:
+        return []
+    for name in names:
+        path = os.path.join(home, name)
+        if os.path.islink(path) or not os.path.isdir(path):
+            continue
+        left = total_s - (time.monotonic() - start)
+        if left <= 0:
+            unmeasured.append(name)
+            continue
+        try:
+            r = subprocess.run(["du", "-sk", path], capture_output=True, text=True,
+                               timeout=min(per_dir_s, left))
+            kb = int(r.stdout.split()[0])
+        except (subprocess.TimeoutExpired, ValueError, IndexError, OSError):
+            unmeasured.append(name)
+            continue
+        if kb / 1e6 >= min_gb:
+            found.append((kb, name))
+    found.sort(reverse=True)
+    parts = ["~/%s %.1f GB" % (n, kb / 1e6) for kb, n in found[:top]]
+    if unmeasured:
+        parts.append("TIMEOUT " + ", ".join(unmeasured[:5]))
+    return parts
+
+
+def exhausted_message(after, floor, home, **census_kw):
+    msg = ("disk-janitor: internal disk still at %.1f GB free after cleanup (floor %.0f GB); "
+           "junk rules are exhausted" % (after, floor))
+    parts = largest_dirs(home, **census_kw)
+    return msg + ("; largest under ~: " + "; ".join(parts) if parts else
+                  "; no directory under ~ is over the census size")
 # ASK-4228: 2 GB is where reviews started dying on ENOSPC (189 MiB free on
 # 2026-11-09). Re-arm at 5 GB so free space hovering at the line pages once, not
 # on every 5-minute check.
@@ -1201,8 +1298,10 @@ def main(argv=None):
     ap.add_argument("--rules", default="", help="comma-separated subset of rule names")
     ap.add_argument("--list", action="store_true", help="print the rules and exit")
     ap.add_argument("--json", action="store_true", help="print the summary as JSON")
-    ap.add_argument("--floor-gb", type=float, default=FLOOR_GB)
+    ap.add_argument("--floor-gb", type=float, default=None)
     args = ap.parse_args(argv)
+    if args.floor_gb is None:
+        args.floor_gb = floor_gb()
 
     if args.list:
         for r in RULES:
@@ -1318,8 +1417,7 @@ def run_janitor(mode, rules, args, trigger="run"):
         elif not paged and ctx.trigger != "floor" and after >= 0 and after < args.floor_gb:
             # The floor job runs hourly while under FLOOR_GB; this line stays the
             # daily run's, or it would repeat every hour.
-            notify(ctx, "disk-janitor: internal disk still at %.1f GB free after cleanup (floor %.0f GB); "
-                        "junk rules are exhausted, the rest is real data" % (after, args.floor_gb))
+            notify(ctx, exhausted_message(after, args.floor_gb, ctx.home))
     return 1 if ctx.errors else 0
 
 
