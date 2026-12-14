@@ -269,3 +269,58 @@ def test_mirror_reverts_when_the_written_file_fails_the_ratchet(gap, monkeypatch
 def test_mirror_output_names_logins_never_paths(gap):
     out = _mirror(gap / "repo").stdout.split(" (log:")[0]
     assert out and str(gap) not in out
+
+
+def _add_group(d, event, group):
+    body = _hooks_of(d)
+    body["hooks"].setdefault(event, []).append(group)
+    (d / "settings.json").write_text(json.dumps(body))
+
+
+def test_mirror_handles_a_piped_matcher(gap):
+    # PR #1183 round 1: "Edit|Write" split as event|matcher|command made the ratchet
+    # demand the pseudo-command "Write|..." and refuse the real logins.
+    _add_group(gap / ".claude", "PreToolUse",
+               {"matcher": "Edit|Write", "hooks": [{"type": "command", "command": "python3 hooks/w.py"}]})
+    # The backup already runs the command under another matcher, so a split that
+    # reads "Write|python3 hooks/w.py" as the command finds it nowhere.
+    _add_group(gap / ".claude-bots", "PreToolUse",
+               {"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 hooks/w.py"}]})
+    p = _mirror(gap / "repo")
+    assert p.returncode == 0, p.stdout
+    groups = _hooks_of(gap / ".claude-bots")["hooks"]["PreToolUse"]
+    assert {"matcher": "Edit|Write",
+            "hooks": [{"type": "command", "command": "python3 hooks/w.py"}]} in groups
+
+
+def test_mirror_wires_a_gate_on_every_event_the_default_does(gap):
+    # PR #1183 round 1: deduping by command put a gate the default runs on two
+    # events onto one, while command-only parity read ok.
+    _add_group(gap / ".claude", "PostToolUse",
+               {"matcher": "*", "hooks": [{"type": "command", "command": GATES[0]}]})
+    assert _mirror(gap / "repo").returncode == 0
+    hooks = _hooks_of(gap / ".claude-bots")["hooks"]
+    assert GATES[0] in [h["command"] for g in hooks["PostToolUse"] for h in g["hooks"]]
+    assert GATES[0] in [h["command"] for g in hooks["PreToolUse"] for h in g["hooks"]]
+
+
+def test_mirror_reverts_a_write_that_lands_a_gate_on_fewer_events(gap, monkeypatch, capsys):
+    # The post-write ratchet must count (event, matcher, command), not commands:
+    # a landed file that lost the PostToolUse copy still names the command once.
+    import importlib.util
+    _add_group(gap / ".claude", "PostToolUse",
+               {"matcher": "*", "hooks": [{"type": "command", "command": GATES[0]}]})
+    spec = importlib.util.spec_from_file_location("acc_mirror2", str(ENGINE))
+    eng = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(eng)
+    before = (gap / ".claude-bots" / "settings.json").read_text()
+    real = eng._write_atomic
+
+    def torn(path, text):
+        body = json.loads(text)
+        body["hooks"].pop("PostToolUse", None)
+        real(path, json.dumps(body))
+    monkeypatch.setattr(eng, "_write_atomic", torn)
+    assert eng.main(["--mirror-logins", "--root", str(gap / "repo")]) == 3
+    assert "REVERTED" in capsys.readouterr().out
+    assert (gap / ".claude-bots" / "settings.json").read_text() == before

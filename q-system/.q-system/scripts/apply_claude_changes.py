@@ -1399,31 +1399,50 @@ def _read_login_settings(cf, account):
     return settings
 
 
-def _mirrored(default_settings, settings):
-    """`settings` plus every default hook whose command it lacks, and the count added.
+def _group_keys(group):
+    return {k: v for k, v in group.items() if k != "hooks"}
 
-    Same event, same group keys (matcher), hook dict copied whole (timeout and
-    all). A command counts as present wherever it is wired, because that is how
-    claude_failover._hooks counts it, and parity is the target."""
+
+def _wired(settings):
+    """Every (event, group keys, command) a settings object wires, as tuples.
+
+    Tuples, never "event|matcher|command" split back on "|" (PR #1183 round 1:
+    the matcher "Edit|Write" made the split read "Write|<cmd>" as the command).
+    Keyed by event and matcher, not command alone (same round: a gate the default
+    runs on PreToolUse and PostToolUse landed on one event, and command-only
+    parity read ok while the blocking PreToolUse copy was missing)."""
+    out = set()
+    for event, groups in (settings.get("hooks") or {}).items():
+        for group in groups or []:
+            keys = json.dumps(_group_keys(group), sort_keys=True)
+            for hook in group.get("hooks") or []:
+                if isinstance(hook, dict) and hook.get("command"):
+                    out.add((event, keys, hook["command"]))
+    return out
+
+
+def _mirrored(default_settings, settings):
+    """`settings` plus every default hook it lacks on that event and matcher, and
+    the count added. Hook dict copied whole (timeout and all)."""
     out = json.loads(json.dumps(settings))
     hooks = out.setdefault("hooks", {})
-    have = {h.get("command") for groups in hooks.values() for g in groups
-            for h in g.get("hooks") or [] if isinstance(h, dict)}
+    have = _wired(out)
     added = 0
     for event, groups in (default_settings.get("hooks") or {}).items():
         for group in groups:
-            keys = {k: v for k, v in group.items() if k != "hooks"}
+            keys = _group_keys(group)
             for hook in group.get("hooks") or []:
                 cmd = hook.get("command") if isinstance(hook, dict) else None
-                if not cmd or cmd in have:
+                slot = (event, json.dumps(keys, sort_keys=True), cmd)
+                if not cmd or slot in have:
                     continue
                 target = next((g for g in hooks.setdefault(event, [])
-                               if {k: v for k, v in g.items() if k != "hooks"} == keys), None)
+                               if _group_keys(g) == keys), None)
                 if target is None:
                     target = dict(keys, hooks=[])
                     hooks[event].append(target)
                 target.setdefault("hooks", []).append(json.loads(json.dumps(hook)))
-                have.add(cmd)
+                have.add(slot)
                 added += 1
     return out, added
 
@@ -1439,8 +1458,7 @@ def _mirror_ratchet(cf, account, before, after, default_settings):
     if {k: v for k, v in before.items() if k != "hooks"} != \
             {k: v for k, v in after.items() if k != "hooks"}:
         return "%s: a key other than hooks would change" % name
-    want = {e.split("|", 2)[2] for e in _hook_entries(default_settings)}
-    lacking = want - {e.split("|", 2)[2] for e in _hook_entries(after)}
+    lacking = _wired(default_settings) - _wired(after)
     if lacking:
         return "%s still lacks %d gate hook(s) of default" % (name, len(lacking))
     return None
