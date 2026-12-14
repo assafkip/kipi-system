@@ -6,7 +6,7 @@
 # PR; every later round reads only the commits since the last reviewed sha.
 #
 # THE DEFECT. The reviewer had no way to do that: its flags were --issue,
-# --engine, --repo and --post, so every round re-read `gh pr diff`. On 4 Points
+# --engine, --repo and --post, so every round re-read `gh pr diff`. On [client]
 # PR #23 the delta round went to a separate agent, and on kipi-system a delta
 # review could not post the required kipi/reviewer-approved status at all.
 #

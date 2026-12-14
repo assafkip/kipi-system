@@ -284,7 +284,7 @@ def system_state_paths(paths, held=None):
 # rule files in two unattended worker trees. Both agents left the deletions
 # UNSTAGED on purpose. The `.claude/rules/` row above staged and committed them
 # anyway: 70163e63 on kipi-system sana/ask-4309 (13 files, -613) and f31929ab on
-# 4 Points sana/case-051-session (-533), after which a whole case session ran
+# [client] sana/case-051-session (-533), after which a whole case session ran
 # without q-investigation.md and evidence-capture-protocol.md. Losing lines under
 # .claude/ removes enforcement, so no unattended committer decides it: the path
 # stays dirty, a path someone staged stays staged, and the agent commits it under

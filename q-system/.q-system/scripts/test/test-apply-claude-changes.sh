@@ -370,7 +370,7 @@ rm -r "$T"
 # ------------------------- 8c. an INSTANCE has no template to pair with (ASK-3685)
 # Measured 2026-11-06: 0 of 21 registered instances carry a settings-template.json,
 # so the both-or-neither rule above refused EVERY instance settings.json edit and
-# two ready hooks (consulting's gate-draft, 4 Points' case gate) had no lawful
+# two ready hooks (consulting's gate-draft, [client]' case gate) had no lawful
 # path in. kipi update keeps instance-added hooks (kipi-settings-merge.py unions
 # them), so the pair rule's reason does not hold where there is no template.
 # The skeleton is told apart by instance-registry.json, the same marker
