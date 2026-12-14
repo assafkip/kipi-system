@@ -87,36 +87,67 @@ import uuid
 from typing import Dict, List, Optional
 
 DAY = 86400.0
-# ONE FLOOR (ASK-5453). This was 20 GB while worktree-disk-floor and the reaper used
-# 5 GB, so three detectors filed three tickets for one condition and this one fired
-# daily with nothing left to clean (3 weeks under 20 GB, nothing failed). The floor
-# is now read from the reaper's config through worktree-disk-floor.floor_of, the
-# same value that refuses new worktrees; FLOOR_GB is only the fallback when that
-# read fails.
-FLOOR_GB = 5.0
+# ONE WARNING FLOOR (ASK-5453). This was 20 GB while the reaper warned at 10, so the
+# two disagreed and this one fired daily with nothing left to clean (3 weeks under
+# 20 GB, nothing failed). It is now the reaper's `alarm_below_gb`, read from the
+# reaper's own config: the warning tier, deliberately above the 5 GB
+# `refuse_worktree_below_gb` where work is refused (test_worktree_reaper pins
+# refuse < alarm). FLOOR_GB is only the fallback when that read fails.
+FLOOR_GB = 10.0
+
+
+def _floor_script_dirs():
+    """Where worktree-reaper.py may live. launchd runs a lone deployed copy at
+    ~/.config/kipi/disk_janitor.py with no siblings (PR #1169 review, major), so the
+    installer writes <copy>.src naming the scripts dir it deployed from."""
+    me = os.path.abspath(__file__)
+    dirs = [os.path.dirname(me)]
+    try:
+        with open(me + ".src", encoding="utf-8") as fh:
+            src = fh.read().strip()
+        if src:
+            dirs.append(src)
+    except OSError:
+        pass
+    return dirs
 
 
 def floor_gb():
-    """The fleet's one disk floor: worktree-disk-floor's floor_of(reaper config)."""
-    try:
-        import importlib.util
-        here = os.path.dirname(os.path.abspath(__file__))
-        spec = importlib.util.spec_from_file_location(
-            "worktree_disk_floor", os.path.join(here, "worktree-disk-floor.py"))
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        reaper = mod._reaper()
-        return float(mod.floor_of(reaper.load_config(), reaper)[0])
-    except Exception:  # a broken read must not turn the janitor off
-        return FLOOR_GB
+    """The fleet's disk warning floor: the reaper config's alarm_below_gb.
+
+    A failed read falls back to FLOOR_GB and SAYS so on stderr (the launchd log);
+    a silent fallback is a floor nobody can tell apart from the configured one.
+    """
+    import importlib.util
+    errors = []
+    for d in _floor_script_dirs():
+        path = os.path.join(d, "worktree-reaper.py")
+        if not os.path.isfile(path):
+            errors.append("no " + path)
+            continue
+        try:
+            spec = importlib.util.spec_from_file_location("worktree_reaper", path)
+            reaper = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(reaper)
+            raw = reaper.load_config().get("alarm_below_gb")
+            value = float(raw)
+            if value != value or value < 0 or value == float("inf"):
+                raise ValueError("alarm_below_gb %r is not a finite number >= 0" % (raw,))
+            return value
+        except Exception as exc:  # a broken read must not turn the janitor off
+            errors.append("%s: %r" % (path, exc))
+    sys.stderr.write("disk-janitor: floor read FAILED (%s); using fallback %g GB\n"
+                     % ("; ".join(errors), FLOOR_GB))
+    return FLOOR_GB
 
 
-def largest_dirs(home, min_gb=2.0, top=5, per_dir_s=20.0, total_s=120.0):
+def largest_dirs(home, min_gb=2.0, top=5, per_dir_s=60.0, total_s=240.0):
     """The biggest directories directly under `home`, for the exhausted alert.
 
     why (ASK-5453): "the rest is real data" named no next step, so each ticket it
     filed was triaged from scratch. `du -sk` (allocated blocks) per top-level dir,
-    a per-dir and a total time budget; a dir that runs out is named TIMEOUT, never
+    a per-dir and a total time budget (60 s: `du -sk ~/projects` measured 26 s warm,
+    PR #1169 review; the census runs once a day); a dir that runs out is named TIMEOUT, never
     dropped silently. Cleanup only: nothing here moves or deletes anything.
     """
     found, unmeasured = [], []

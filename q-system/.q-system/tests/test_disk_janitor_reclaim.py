@@ -665,19 +665,50 @@ class OneDiskFloor(unittest.TestCase):
     def _with_reaper_floor(self, value):
         cfg = os.path.join(self.tmp, "reaper.json")
         with open(cfg, "w") as fh:
-            json.dump({"refuse_worktree_below_gb": value}, fh)
+            json.dump({"alarm_below_gb": value}, fh)
         old = os.environ.get("KIPI_WORKTREE_REAPER_CONFIG")
         os.environ["KIPI_WORKTREE_REAPER_CONFIG"] = cfg
         self.addCleanup(lambda: os.environ.pop("KIPI_WORKTREE_REAPER_CONFIG", None)
                         if old is None else os.environ.__setitem__("KIPI_WORKTREE_REAPER_CONFIG", old))
 
-    def test_janitor_floor_is_the_reaper_floor(self):
+    def test_janitor_floor_is_the_reaper_alarm_floor(self):
         for value in (7, 13.5):
             self._with_reaper_floor(value)
             reaper = self.wdf._reaper()
-            want = self.wdf.floor_of(reaper.load_config(), reaper)[0]
-            self.assertEqual(self.dj.floor_gb(), want)
+            self.assertEqual(self.dj.floor_gb(), float(reaper.load_config()["alarm_below_gb"]))
             self.assertEqual(self.dj.floor_gb(), float(value))
+
+    def test_shipped_janitor_floor_equals_the_shipped_reaper_alarm(self):
+        os.environ.pop("KIPI_WORKTREE_REAPER_CONFIG", None)
+        reaper = self.wdf._reaper()
+        self.assertEqual(self.dj.floor_gb(), float(reaper.load_config()["alarm_below_gb"]))
+
+    def _deployed_copy_floor(self, with_src):
+        """The launchd shape: a lone copy of disk_janitor.py, run by /usr/bin/python3 -I."""
+        dep = os.path.join(self.tmp, "deployed-%s" % with_src)
+        os.makedirs(dep)
+        subprocess.run(["cp", SCRIPT, dep], check=True)
+        if with_src:
+            with open(os.path.join(dep, "disk_janitor.py.src"), "w") as fh:
+                fh.write(os.path.dirname(os.path.abspath(SCRIPT)) + "\n")
+        cfg = os.path.join(self.tmp, "reaper13.json")
+        with open(cfg, "w") as fh:
+            json.dump({"alarm_below_gb": 13}, fh)
+        env = dict(os.environ, KIPI_WORKTREE_REAPER_CONFIG=cfg)
+        r = subprocess.run([sys.executable, "-I", "-c",
+                            "import sys;sys.path.insert(0,sys.argv[1]);import disk_janitor as d;"
+                            "print(d.floor_gb())", dep],
+                           capture_output=True, text=True, env=env)
+        return r.stdout.strip(), r.stderr
+
+    def test_deployed_copy_reads_the_floor_through_its_src_pointer(self):
+        out, _ = self._deployed_copy_floor(with_src=True)
+        self.assertEqual(out, "13.0")
+
+    def test_deployed_copy_without_a_pointer_says_it_fell_back(self):
+        out, err = self._deployed_copy_floor(with_src=False)
+        self.assertEqual(out, "10.0")
+        self.assertIn("floor read FAILED", err)
 
     def test_exhausted_alert_names_the_largest_dirs(self):
         home = os.path.join(self.tmp, "home")
