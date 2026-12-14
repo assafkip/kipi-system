@@ -107,6 +107,15 @@ def _repo_ref_problem(ref: str, field: str, reg: dict, root: str) -> str:
     return ""
 
 
+def _exec_gate():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "exec_ticket_gate", os.path.join(os.path.dirname(os.path.abspath(__file__)), "exec_ticket_gate.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def row_problems(row, reg: dict, root: str, states: set | None = None) -> list:
     """Every reason this one row cannot back a create. Empty list = usable."""
     if not isinstance(row, dict):
@@ -124,6 +133,37 @@ def row_problems(row, reg: dict, root: str, states: set | None = None) -> list:
         p = _repo_ref_problem(consumer.strip(), "consumer", reg, root)
         if p:
             out.append(f"{who}: {p}")
+
+    # RULE-2026-12-13-CONSUMER (ASK-7043): a consumer with no action is a
+    # label, not a worker. Judged by exec_ticket_gate.consumer_problems(), the
+    # same function the create doors run, so the lint cannot pass a row the
+    # gate would refuse.
+    gate_mod = _exec_gate()
+    if row.get("declare") == "per-ticket":
+        if row.get("action"):
+            out.append(f"{who}: declare per-ticket means no default action; drop `action`")
+    else:
+        for why in gate_mod.consumer_problems(consumer, row.get("action")):
+            out.append(f"{who}: {why}")
+    for i, rt in enumerate(row.get("routes") or []):
+        rw = f"{who} route {rt.get('id') or i}" if isinstance(rt, dict) else f"{who} route {i}"
+        if not isinstance(rt, dict) or not (isinstance(rt.get("match"), str)
+                                            or isinstance(rt.get("pattern"), str)):
+            out.append(f"{rw}: a route needs a `match` regex or a `pattern` name")
+            continue
+        if rt.get("pattern") and rt["pattern"] not in (reg.get("route_patterns") or {}):
+            out.append(f"{rw}: pattern `{rt['pattern']}` is not in route_patterns")
+            continue
+        try:
+            re.compile(gate_mod.route_regex(rt, reg))
+        except re.error as exc:
+            out.append(f"{rw}: match does not compile: {exc}")
+        if rt.get("consumer") is None:
+            if not str(rt.get("why") or "").strip():
+                out.append(f"{rw}: a route with no consumer needs `why`, the reason nobody works it")
+        else:
+            for why in gate_mod.consumer_problems(rt.get("consumer"), rt.get("action")):
+                out.append(f"{rw}: {why}")
 
     ex = row.get("exit")
     kinds = reg.get("exit_kinds") or {}

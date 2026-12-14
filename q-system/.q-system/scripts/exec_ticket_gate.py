@@ -156,9 +156,192 @@ def is_machine_report(title: str, description: str) -> bool:
     return any(m in d for m in MACHINE_MARKERS) or (title or "").startswith("chief-bot:")
 
 
-def ensure(title: str, description: str, check_hint: str = "", defect: bool = False) -> str:
-    """For scripts. Returns the description to file, or raises PlanTicketRefused.
+# ---------------------------------------------------------------------------
+# A ticket is created only for a named consumer with a concrete action
+# (RULE-2026-12-13-CONSUMER, ASK-7043).
+#
+# Founder, 2026-12-13: "if you can provide a reason to why a ticket should be
+# created and then if that reason shows that there isn't an agent that will
+# work on it or there isn't anything that they would actually do ... the ticket
+# should not have been created at all." ASK-7043, ASK-7045 and ASK-7055 were
+# disk-low alerts: filed, labelled owner:sana, and nobody could work them,
+# because no code change frees a disk. stall-check and wait-has-consumer
+# (ASK-3816, ASK-4306) only look AFTER creation, so the board kept growing.
+#
+# ONE DEFINITION, TWO DOORS. consumer_problems() is the only judge. ensure()
+# (every script create path) and hook() (mcp__linear__save_issue) both call
+# consumer_verdict(), which calls it. A script's consumer and action come from
+# its row in ticket-producers.json, so the ruling lives in a file code reads;
+# a row's `routes` can name a shape with no consumer (disk-low), and a hand
+# filed ticket must declare both on its own lines.
+# ---------------------------------------------------------------------------
 
+CONSUMER_RULE_ID = "RULE-2026-12-13-CONSUMER"
+REGISTRY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ticket-producers.json")
+
+# "owner: sana" is a label, not a consumer with an action (coordinator,
+# 2026-12-13): a consumer must be a fleet agent or a script, and the founder is
+# never the next actor (RULE founder-never-the-next-actor).
+_NOBODY = re.compile(
+    r"^\W*(?:nobody|no\s*one|none|nothing|n/?a|tbd|tba|todo|unknown|unassigned|someone|anyone|"
+    r"human|manual(?:ly)?|the\s+founder|founder|assaf|null|owner)?\W*$", re.I)
+AGENTS = ("sana", "cole", "sal", "amber", "ryan", "sancho", "juno", "laura", "josh", "saul",
+          "codex", "chief")
+_SCRIPT = re.compile(r"[\w.\-/~]+\.(?:py|sh)\b")
+# An action names something the consumer DOES to code or state. These verbs
+# alone are a promise to think later, the shape the disk tickets carried.
+_VAGUE = re.compile(
+    r"^\W*(?:to\s+)?(?:triage|investigate|look\s+(?:into|at)|monitor|watch|track|review|decide|"
+    r"consider|discuss|follow\s+up|check|handle|tbd|todo|fix\s+it|work\s+it|owner\s*:)\b", re.I)
+_DECL = re.compile(r"^\s*[-*]?\s*\**(consumer|action)\**\s*:\s*\**\s*(.+?)\s*$", re.I | re.M)
+
+
+class NoConsumerRefused(PlanTicketRefused):
+    """ensure() raises this when a ticket has no consumer or no action."""
+
+
+def consumer_problems(consumer, action) -> list:
+    """THE check. [] when `consumer` will do `action`; else why not."""
+    out = []
+    c = (consumer or "").strip()
+    a = (action or "").strip()
+    if _NOBODY.match(c):
+        out.append("no consumer: nobody is named to work this ticket")
+    elif re.match(r"^\W*owner\s*:", c, re.I):
+        out.append(f"consumer {c[:60]!r} is a label, not who works the ticket")
+    elif not (_SCRIPT.search(c) or re.search(r"\b(?:%s)\b" % "|".join(AGENTS), c, re.I)):
+        out.append(f"consumer {c[:60]!r} is not a fleet agent ({', '.join(AGENTS)}) or a script (*.py, *.sh)")
+    if not a or _NOBODY.match(a):
+        out.append("no action: the ticket does not say what its consumer will do")
+    elif len(a.split()) < 4 or _VAGUE.match(a):
+        out.append(f"action {a[:60]!r} is not a concrete change: name what the consumer changes or runs")
+    return out
+
+
+def declared(description: str):
+    """(consumer, action) from 'Consumer: ...' and 'Action: ...' lines, else None each."""
+    got = {}
+    for m in _DECL.finditer(description or ""):
+        got.setdefault(m.group(1).lower(), m.group(2))
+    return got.get("consumer"), got.get("action")
+
+
+def _registry(path=None) -> dict:
+    with open(path or REGISTRY, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def route_regex(rt: dict, reg: dict) -> str:
+    """A route's regex: its own `match`, or a shared `pattern` from
+    route_patterns. Disk-low is one pattern for every row that refuses it, so
+    alert-to-linear and fleet-health-daily cannot drift apart. An unknown
+    pattern raises KeyError; the registry lint reports it first."""
+    if rt.get("pattern"):
+        return reg["route_patterns"][rt["pattern"]]
+    return rt["match"]
+
+
+def route(caller: str, text: str, path=None):
+    """The producer row that files `text` from `caller`, with routes applied.
+
+    caller: the filing script's path (matched on the create path's file name, so
+    a deployed copy resolves the same) or an external ref such as
+    mcp:mcp__linear__save_issue. None when no row names it: a script that is no
+    create path (prd_runner.py spillover add records a ledger row, not a ticket)
+    is judged on shape only; test_ticket_producers.py fails CI for an
+    unregistered Linear create call, so that is not a bypass for a new filer.
+    """
+    try:
+        reg = _registry(path)
+    except (OSError, ValueError) as exc:
+        # Fails closed, like ticket_producers.refusal(): an unreadable registry
+        # must not turn every create into "no row names it, shape only".
+        return {"producer": None, "consumer": None, "action": None, "route": "registry-unreadable",
+                "why": f"{os.path.basename(path or REGISTRY)} is unreadable ({exc.__class__.__name__}); "
+                       f"the consumer gate fails closed"}
+    rows = []
+    for r in reg.get("producers") or []:
+        for cp in r.get("create_paths") or []:
+            if cp == caller or (":" not in cp and os.path.basename(cp) == os.path.basename(caller or "")):
+                rows.append(r)
+                break
+    if not rows:
+        return None
+    hit = [r for r in rows if r.get("signature") and re.search(r["signature"], text or "", re.M)]
+    # Two rows share alert-to-linear.py. A body neither signature matches (the
+    # over-budget digest) belongs to the row that says default_for_path, never
+    # to whichever is listed first: that was the stopped spillover row.
+    row = (hit or [r for r in rows if r.get("default_for_path")] or rows)[0]
+    out = {"producer": row.get("id"), "consumer": row.get("consumer"), "action": row.get("action"),
+           "why": row.get("why", ""), "declare": row.get("declare")}
+    for rt in row.get("routes") or []:
+        if re.search(route_regex(rt, reg), text or "", re.I | re.M):
+            out.update(consumer=rt.get("consumer"), action=rt.get("action"),
+                       why=rt.get("why", ""), route=rt.get("id"))
+            break
+    return out
+
+
+def consumer_verdict(title: str, description: str, caller: str, path=None) -> dict:
+    """{ok, consumer, action, reasons, producer, declared}. A per-ticket
+    declaration wins over the row's; a row that says declare: per-ticket (the
+    hand-filed door) has no default, so the filer must write both lines."""
+    text = f"{title or ''}\n{description or ''}"
+    r = route(caller, text, path)
+    c, a = declared(description)
+    if r is None and c is None and a is None:
+        return {"ok": True, "skipped": True, "reasons": []}
+    r = r or {}
+    if r.get("route") and r.get("consumer") is None:
+        # A route that names no consumer is the ruling itself (disk-low): a
+        # declaration in the text does not override it.
+        c, a = None, None
+    has_decl = c is not None or a is not None
+    if not has_decl and r.get("declare") != "per-ticket":
+        c, a = r.get("consumer"), r.get("action")
+    reasons = consumer_problems(c, a)
+    if reasons and r.get("why"):
+        reasons.append(f"why ({r.get('route') or r.get('producer')}): {r['why']}")
+    return {"ok": not reasons, "consumer": c, "action": a, "reasons": reasons,
+            "producer": r.get("producer"), "route": r.get("route"), "declared": has_decl}
+
+
+CONSUMER_HOWTO = (
+    "A ticket is created only when it names who works it and what they do ({rule}).\n"
+    "Add two lines to the description:\n"
+    "  Consumer: <fleet agent or script, e.g. sana or q-system/.q-system/scripts/linear-worker.sh>\n"
+    "  Action: <the concrete change or run that consumer makes>\n"
+    "If nobody will work it, or there is nothing to do, it is not a ticket: log it or comment\n"
+    "on the ticket you are working. A script's consumer and action live in its row of\n"
+    "q-system/.q-system/ticket-producers.json."
+)
+
+
+def consumer_refusal_text(v: dict) -> str:
+    return ("ticket-consumer-gate: refused.\n  - " + "\n  - ".join(v["reasons"]) + "\n"
+            + CONSUMER_HOWTO.format(rule=CONSUMER_RULE_ID))
+
+
+def _with_declaration(description: str, v: dict) -> str:
+    if v.get("declared") or v.get("skipped"):
+        return description
+    return f"{description.rstrip()}\n\nConsumer: {v['consumer']}\nAction: {v['action']}"
+
+
+def _caller_file(depth: int = 2) -> str:
+    try:
+        return sys._getframe(depth).f_globals.get("__file__") or ""
+    except ValueError:
+        return ""
+
+
+def ensure(title: str, description: str, check_hint: str = "", defect: bool = False,
+           caller: str | None = None) -> str:
+    """For scripts. Returns the description to file, or raises PlanTicketRefused
+    (NoConsumerRefused when no consumer or action, RULE-2026-12-13-CONSUMER).
+
+    `caller` defaults to the calling script's file, which names its row in
+    ticket-producers.json; every filer already calls ensure() at its create.
     A plan shape always raises: a hint never launders a plan.
     `check_hint` is a check the CALLER actually runs (the alert's repeat
     counter); it is appended only when the text names no check.
@@ -170,7 +353,10 @@ def ensure(title: str, description: str, check_hint: str = "", defect: bool = Fa
     v = check(title, description)
     if v["plan"]:
         raise PlanTicketRefused(refusal_text(v))
-    out = description
+    cv = consumer_verdict(title, description, caller if caller is not None else _caller_file())
+    if not cv["ok"]:
+        raise NoConsumerRefused(consumer_refusal_text(cv))
+    out = _with_declaration(description, cv)
     if not v["check"] and check_hint:
         # The hint is the caller's declared check, the one its own code runs.
         # Re-judging that sentence by regex refused fleet-health-daily.py's real
@@ -355,10 +541,19 @@ def hook(stdin) -> int:
     _log({"ts": time.time(), "verdict": ("allow-defect" if lenient and not v["ok"] else
                                          "allow" if allowed else "deny"),
           "title": title[:80], "reasons": v["reasons"]})
-    if allowed:
+    if not allowed:
+        _deny(refusal_text(v))
         return 0
-    _deny(refusal_text(v))
+    cv = consumer_verdict(title, desc, HOOK_CALLER)
+    if not cv["ok"]:
+        _log({"ts": time.time(), "verdict": "deny-consumer", "title": title[:80],
+              "reasons": cv["reasons"]})
+        _deny(consumer_refusal_text(cv))
     return 0
+
+
+# The hand-filed door's create path in ticket-producers.json.
+HOOK_CALLER = "mcp:mcp__linear__save_issue"
 
 
 def _deny(reason: str) -> None:
