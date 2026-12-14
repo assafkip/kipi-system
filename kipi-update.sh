@@ -74,90 +74,134 @@ unlanded_sync_scan() {
   [ "$UNLANDED_SYNC_COUNT" -gt 0 ] && echo "  unlanded sync: $UNLANDED_SYNC_COUNT updater commit(s) on HEAD are not on $up"
   return 0
 }
-# Carry the updater's own commits to origin through a PR (ASK-6783). The scan
-# above only reports; nothing carried a sync, so origin/main, worktrees and CI
-# kept the old plugin (consulting main on kipi-core 1.13.89 while the checkout
-# ran 1.13.101; PR #843 carried one sync by hand). 2026-12-13: three syncs
-# (0cab2f4d, d4e6ee3c, a722264e) landed only in consulting's checkout and broke
-# every Stop there (ASK-7042); a PR would have run the reviewer and CI first.
+# Carry the updater's own sync commits to origin through a PR (ASK-6783). The
+# scan above only reports; nothing carried a sync, so origin/main, worktrees and
+# CI kept the old plugin (consulting main on kipi-core 1.13.89 while the
+# checkout ran 1.13.101; PR #843 carried one sync by hand). 2026-12-13: three
+# syncs (0cab2f4d, d4e6ee3c, a722264e) landed only in consulting's checkout and
+# broke every Stop there (ASK-7042); a PR would have run the reviewer and CI.
 #
-# Shape: one commit on top of the upstream ref whose tree is upstream plus
-# HEAD's version of every path an updater commit touched, pushed to a
-# kipi-sync/<tree> branch, with a PR against the default branch. Never a push to
-# the default branch. Only updater paths are carried, so a founder's commits
-# on the same checkout never ride along (cherry-picking the updater commits
-# was the other option; it conflicts, because no earlier sync ever landed and
-# each one diffs against the one before). The branch name is the tree hash,
-# so a re-run with nothing new finds the same branch and opens no second PR,
-# and once the PR merges the carried tree equals upstream and the carry is a
-# no-op. Reads the last fetched ref and never fetches, like the scan above.
+# What is carried: upstream plus HEAD's version of each path that a skeleton
+# sync commit touched, inside the synced scopes (q-system prefix, .claude/,
+# plugins/), MINUS every path any other commit in upstream..HEAD touched. Only
+# the exact "[no-issue: fleet updater skeleton sync]" marker counts: the
+# system-state and untrack commits share the "fleet updater" prefix but hold
+# instance exhaust and removals (PR #1170 review round 1 measured consulting's
+# weekly session memory riding along under the looser match). A path a founder
+# or session commit also touched is left out, so nothing but skeleton bytes
+# leaves the machine; that path waits for a hand carry, and the line says how
+# many were left out. Cherry-picking the sync commits was the other option; it
+# conflicts, because no earlier sync ever landed and each diffs on the last.
+#
+# Where: ONE branch per default branch, kipi-sync/<base>, so a daily run
+# updates the open PR instead of opening another (round 1: a tree-named branch
+# left one orphan PR per instance per day). The new commit has two parents, the
+# branch's old tip and upstream, so the push is a fast-forward (no force) and
+# the PR's merge base stays current. Never a push to the default branch. Once
+# the PR merges the carry tree equals upstream and the carry is a no-op. It
+# fetches only the carry branch; the upstream ref is the last fetched one.
 # When gh cannot open the PR the branch is still pushed and SYNC_CARRY_HANDOFF
 # names it; the consumer is the next kipi-update.sh run, which retries the PR.
 SYNC_CARRY_HANDOFF=""
 SYNC_CARRY_OPENED=""
 carry_unlanded_sync() {
-  local path="$1" name="$2" mode="$3" cur remote merge base up tmp tree branch n sha url
+  local path="$1" name="$2" mode="$3" prefix="$4" cur remote merge base up tmp tree branch n
+  local skipped sha url tip tip_tree rurl
+  local -a parents repo_arg
   cur="$(git -C "$path" symbolic-ref -q --short HEAD)" || return 0
   remote="$(git -C "$path" config --get "branch.$cur.remote")" || return 0
   merge="$(git -C "$path" config --get "branch.$cur.merge")" || return 0
   base="${merge#refs/heads/}"
   up="$(git -C "$path" rev-parse -q --verify "refs/remotes/$remote/$base^{commit}")" || return 0
   tmp="$(mktemp -d)"
-  git -C "$path" log --no-merges --fixed-strings --grep='[no-issue: fleet updater' \
-    --format= --name-only --no-renames -z "$up..HEAD" 2>/dev/null | sort -zu > "$tmp/paths" || true
-  if [ ! -s "$tmp/paths" ]; then
+  git -C "$path" log --no-merges --fixed-strings --grep='[no-issue: fleet updater skeleton sync]' \
+    --format= --name-only --no-renames -z "$up..HEAD" > "$tmp/sync" 2>/dev/null || true
+  if [ ! -s "$tmp/sync" ]; then
     rm -r -- "$tmp"; return 0
   fi
+  git -C "$path" log --no-merges --invert-grep --fixed-strings --grep='[no-issue: fleet updater skeleton sync]' \
+    --format= --name-only --no-renames -z "$up..HEAD" > "$tmp/other" 2>/dev/null || true
   # The raw diff gives each changed path's HEAD mode and blob, or 000000 for a
   # path HEAD deleted, which update-index --index-info reads as a removal. It is
-  # filtered to the updater paths in python, not by pathspec: git diff has no
-  # --pathspec-from-file (first build died on it), and consulting's union is
-  # hundreds of paths, too many for argv.
+  # filtered in python, not by pathspec: git diff has no --pathspec-from-file
+  # (the first build died on it), and consulting's union is hundreds of paths.
   if ! { GIT_INDEX_FILE="$tmp/index" git -C "$path" read-tree "$up" &&
       git -C "$path" diff --raw -z --no-abbrev --no-renames "$up" HEAD > "$tmp/raw" &&
       python3 -c '
 import sys
-keep = set(open(sys.argv[1], "rb").read().split(b"\0")) - {b""}
-f = open(sys.argv[2], "rb").read().split(b"\0")
+def paths(f):
+    return set(open(f, "rb").read().split(b"\0")) - {b""}
+scopes = tuple(s.encode() for s in (sys.argv[4].rstrip("/") + "/", ".claude/", "plugins/"))
+sync = {p for p in paths(sys.argv[1]) if p.startswith(scopes)}
+other = paths(sys.argv[2])
+keep = sync - other
+open(sys.argv[5], "w").write(str(len(sync & other)))
+f = open(sys.argv[3], "rb").read().split(b"\0")
 out = sys.stdout.buffer
 for meta, p in zip(f[0::2], f[1::2]):
     if p in keep:
         m = meta.split()
         out.write(m[1] + b" " + m[3] + b"\t" + p + b"\0")
-' "$tmp/paths" "$tmp/raw" | GIT_INDEX_FILE="$tmp/index" git -C "$path" update-index -z --index-info &&
+' "$tmp/sync" "$tmp/other" "$tmp/raw" "$prefix" "$tmp/skipped" |
+        GIT_INDEX_FILE="$tmp/index" git -C "$path" update-index -z --index-info &&
       tree="$(GIT_INDEX_FILE="$tmp/index" git -C "$path" write-tree)"; }; then
     rm -r -- "$tmp"
     echo "  WARN: sync carry: could not build the carry tree for $name"
     SYNC_CARRY_HANDOFF="$SYNC_CARRY_HANDOFF $name(tree-failed)"
     return 0
   fi
+  skipped="$(cat "$tmp/skipped" 2>/dev/null || echo 0)"
   rm -r -- "$tmp"
+  if [ "$skipped" != "0" ]; then
+    echo "  sync carry: left out $skipped synced path(s) that a non-sync commit also touched"
+  fi
   if [ "$tree" = "$(git -C "$path" rev-parse "$up^{tree}")" ]; then
     return 0
   fi
-  n="$(GIT_LITERAL_PATHSPECS=1 git -C "$path" diff --name-only "$up" "$tree" | wc -l | tr -d ' ')"
-  branch="kipi-sync/${tree:0:12}"
+  n="$(git -C "$path" diff --name-only "$up" "$tree" | wc -l | tr -d ' ')"
+  branch="kipi-sync/$base"
   if [ "$mode" = "model" ]; then
-    echo "  sync carry: would push $n updater file(s) to $remote $branch and open a PR to $base"
+    echo "  sync carry: would push $n synced file(s) to $remote $branch and open or update a PR to $base"
     return 0
   fi
-  if git -C "$path" ls-remote --exit-code "$remote" "refs/heads/$branch" >/dev/null 2>&1; then
-    echo "  sync carry: $branch already on $remote"
+  parents=(-p "$up")
+  tip_tree=""
+  tip="$(git -C "$path" ls-remote "$remote" "refs/heads/$branch" 2>/dev/null | cut -f1)"
+  if [ -n "$tip" ]; then
+    if ! GIT_TERMINAL_PROMPT=0 git -C "$path" fetch -q "$remote" "refs/heads/$branch" 2>/dev/null ||
+        ! git -C "$path" cat-file -e "$tip^{commit}" 2>/dev/null; then
+      echo "  WARN: sync carry: could not fetch $branch from $remote; the next kipi-update.sh run retries"
+      SYNC_CARRY_HANDOFF="$SYNC_CARRY_HANDOFF $name(fetch-failed)"
+      return 0
+    fi
+    tip_tree="$(git -C "$path" rev-parse "$tip^{tree}")"
+    parents=(-p "$tip" -p "$up")
+  fi
+  if [ -n "$tip" ] && [ "$tip_tree" = "$tree" ]; then
+    echo "  sync carry: $branch on $remote already holds this sync"
   else
-    sha="$(printf 'chore: carry skeleton sync to %s [no-issue: fleet updater skeleton sync carry]\n\nkipi-update.sh carried %s updater file(s) from the running checkout (ASK-6783).\n' \
-      "$base" "$n" | git -C "$path" commit-tree "$tree" -p "$up")" &&
+    sha="$(printf 'chore: carry skeleton sync to %s [no-issue: fleet updater skeleton sync carry]\n\nkipi-update.sh carried %s synced file(s) from the running checkout (ASK-6783).\n' \
+      "$base" "$n" | git -C "$path" commit-tree "$tree" "${parents[@]}")" &&
     GIT_TERMINAL_PROMPT=0 git -C "$path" push -q "$remote" "$sha:refs/heads/$branch" 2>&1 | sed -n '1,5s/^/    git: /p' || true
-    if ! git -C "$path" ls-remote --exit-code "$remote" "refs/heads/$branch" >/dev/null 2>&1; then
+    if [ "$(git -C "$path" ls-remote "$remote" "refs/heads/$branch" 2>/dev/null | cut -f1)" != "${sha:-none}" ]; then
       echo "  WARN: sync carry: push of $branch to $remote failed; the next kipi-update.sh run retries"
       SYNC_CARRY_HANDOFF="$SYNC_CARRY_HANDOFF $name(push-failed)"
       return 0
     fi
   fi
-  if url="$(cd "$path" && gh pr view "$branch" --json url -q .url 2>/dev/null)" && [ -n "$url" ]; then
-    echo "  sync carry: PR already open for $branch: $url"
-  elif url="$(cd "$path" && gh pr create --base "$base" --head "$branch" \
+  # --repo pins the PR to the push remote: gh otherwise prefers a remote named
+  # "upstream", and brag-fork's upstream is a third-party repo (round 1 note).
+  repo_arg=()
+  rurl="$(git -C "$path" remote get-url "$remote" 2>/dev/null || true)"
+  if [[ "$rurl" =~ github\.com[:/]([^/]+/[^/]+)$ ]]; then
+    repo_arg=(--repo "${BASH_REMATCH[1]%.git}")
+  fi
+  if url="$(cd "$path" && gh pr list ${repo_arg[@]+"${repo_arg[@]}"} --head "$branch" --state open --json url -q '.[0].url' 2>/dev/null)" &&
+      [ -n "$url" ]; then
+    echo "  sync carry: updated the open PR for $branch: $url"
+  elif url="$(cd "$path" && gh pr create ${repo_arg[@]+"${repo_arg[@]}"} --base "$base" --head "$branch" \
       --title "chore: carry skeleton sync to $base [no-issue: fleet updater skeleton sync carry]" \
-      --body "kipi-update.sh carried $n updater file(s) from the running checkout of $name so origin, worktrees and CI run the synced plugin (ASK-6783). Only paths touched by updater commits are included." \
+      --body "kipi-update.sh carried $n synced file(s) from the running checkout of $name so origin, worktrees and CI run the synced plugin (ASK-6783). Only paths touched by skeleton sync commits and by no other commit are included." \
       2>&1)"; then
     echo "  sync carry: opened PR for $n file(s): $(printf '%s\n' "$url" | tail -n 1)"
     SYNC_CARRY_OPENED="$SYNC_CARRY_OPENED $name"
@@ -4389,9 +4433,9 @@ print("\n".join(mod.EXTRA_WATCHED))
 
   # ASK-6783: after both sync commits, so one carry holds the whole sync.
   if [ "$MODEL_RUN" = "1" ]; then
-    carry_unlanded_sync "$path" "$name" model
+    carry_unlanded_sync "$path" "$name" model "${prefix:-q-system}"
   elif [ -z "${DRY_RUN:-}" ]; then
-    carry_unlanded_sync "$path" "$name" real
+    carry_unlanded_sync "$path" "$name" real "${prefix:-q-system}"
   fi
 
   # Post-sync capability gate (structure/wiring/data diff, no test execution —

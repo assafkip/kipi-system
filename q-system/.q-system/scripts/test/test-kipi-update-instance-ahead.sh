@@ -260,14 +260,25 @@ assert_the_sync_is_carried_to_origin_through_a_pr_not_main() {
   # Founder work on the same checkout, not on origin: it must never ride along.
   printf 'founder notes\n' > "$inst/notes.md"
   G -C "$inst" add notes.md && G -C "$inst" commit -qm "founder notes (ASK-1)"
+  # PR #1170 round 1: a system-state commit shares the "fleet updater" prefix,
+  # and a later session commit edits the same file. Neither may ride along.
+  mkdir -p "$inst/memory"
+  printf 'week 1\n' > "$inst/memory/weekly.md"
+  G -C "$inst" add memory && G -C "$inst" commit -qm \
+    "chore: commit system-written state before skeleton sync [no-issue: fleet updater system-state commit]"
+  printf 'week 1\nclient secret\n' > "$inst/memory/weekly.md"
+  G -C "$inst" commit -qam "chore: update session memory"
+  # A founder edit to a path the sync then overwrites: left out, not carried.
+  printf 'plugin v2 with a local fix\nand a founder line\n' > "$inst/plugins/demo/content.txt"
+  G -C "$inst" commit -qam "founder plugin fix (ASK-2)"
   main_before="$(G -C "$origin" rev-parse main)"
   mkdir -p "$work/bin"
   cat > "$work/bin/gh" <<GH
 #!/usr/bin/env bash
 echo "\$*" >> "$work/gh.log"
-if [ "\$1 \$2" = "pr view" ]; then
-  [ -f "$work/gh.pr" ] && { echo "https://example.invalid/pr/1"; exit 0; }
-  exit 1
+if [ "\$1 \$2" = "pr list" ]; then
+  [ -f "$work/gh.pr" ] && echo "https://example.invalid/pr/1"
+  exit 0
 fi
 if [ "\$1 \$2" = "pr create" ]; then touch "$work/gh.pr"; echo "https://example.invalid/pr/1"; exit 0; fi
 exit 1
@@ -277,7 +288,7 @@ GH
   grep -q 'Updated: 1' "$work/out" || fail "the sync did not land, so the carry was never reached: $(tail -n 15 "$work/out")"
   [ "$(G -C "$origin" rev-parse main)" = "$main_before" ] || fail "the carry pushed to origin main; it must go through a PR"
   branch="$(G -C "$origin" for-each-ref --format='%(refname:short)' 'refs/heads/kipi-sync/*')"
-  [ -n "$branch" ] || fail "no kipi-sync branch reached origin: $(grep -i 'carry' "$work/out" || echo 'no carry line')"
+  [ "$branch" = "kipi-sync/main" ] || fail "expected one kipi-sync/main branch, got '$branch': $(grep -i 'carry' "$work/out" || echo 'no carry line')"
   # gate.py is the file property 3 proves the sync overwrites.
   [ "$(G -C "$origin" rev-parse "$branch:q-system/.q-system/scripts/gate.py")" = \
     "$(G -C "$sk" rev-parse "HEAD:q-system/.q-system/scripts/gate.py")" ] || \
@@ -286,13 +297,33 @@ GH
   if G -C "$origin" cat-file -e "$branch:notes.md" 2>/dev/null; then
     fail "the founder's own commit rode along on the carry branch"
   fi
+  if G -C "$origin" cat-file -e "$branch:memory/weekly.md" 2>/dev/null; then
+    fail "system-state and session-memory content rode along on the carry branch"
+  fi
+  [ "$(G -C "$origin" rev-parse "$branch:plugins/demo/content.txt")" = \
+    "$(G -C "$origin" rev-parse "main:plugins/demo/content.txt")" ] || \
+    fail "a synced path a founder commit also touched was carried"
+  grep -q 'sync carry: left out 1 synced path' "$work/out" || fail "the left-out path is not reported: $(grep 'sync carry' "$work/out")"
   grep -q -- "pr create --base main --head $branch" "$work/gh.log" || \
     fail "no PR was opened for $branch: $(cat "$work/gh.log" 2>/dev/null || echo 'gh never called')"
   grep -q 'SYNC CARRY PR OPENED' "$work/out" || fail "the summary does not name the opened carry"
-  # Re-run with nothing new: same tree, same branch, no second PR.
+  # Re-run with nothing new: same branch tip, no second PR.
+  local tip1; tip1="$(G -C "$origin" rev-parse "$branch")"
   PATH="$work/bin:$PATH" bash "$sk/kipi-update.sh" >"$work/out2" 2>&1 || true
+  [ "$(G -C "$origin" rev-parse "$branch")" = "$tip1" ] || fail "a re-run with nothing new moved the carry branch"
+  # Round 1: the skeleton moves between two daily runs. The same branch must
+  # fast-forward and the open PR be reused, not a second branch and PR.
+  printf 'def shipped():\n    return 3\n' > "$sk/q-system/.q-system/scripts/gate.py"
+  ( cd "$sk" && G commit -qam skel-v3 )
+  PATH="$work/bin:$PATH" bash "$sk/kipi-update.sh" >"$work/out3" 2>&1 || true
+  [ "$(G -C "$origin" for-each-ref --format='%(refname:short)' 'refs/heads/kipi-sync/*' | wc -l | tr -d ' ')" = "1" ] || \
+    fail "a moved skeleton made a second carry branch: $(G -C "$origin" for-each-ref 'refs/heads/kipi-sync/*')"
+  [ "$(G -C "$origin" show "$branch:q-system/.q-system/scripts/gate.py" | tail -n 1)" = "    return 3" ] || \
+    fail "the carry branch did not take the newer sync: $(grep 'sync carry' "$work/out3")"
+  G -C "$origin" merge-base --is-ancestor "$tip1" "$branch" || fail "the carry branch was rewritten, not fast-forwarded"
   [ "$(grep -c 'pr create' "$work/gh.log")" = "1" ] || fail "a re-run opened a second PR: $(cat "$work/gh.log")"
-  echo "PASS: the sync is carried to origin as a kipi-sync branch plus a PR, main untouched, founder commits left out, a re-run opens no second PR"
+  grep -q 'updated the open PR' "$work/out3" || fail "the re-run did not reuse the open PR: $(grep 'sync carry' "$work/out3")"
+  echo "PASS: the sync is carried to origin as one kipi-sync/main branch plus one PR, main untouched, founder, system-state and session commits left out, a moved skeleton fast-forwards the same PR"
 }
 
 assert_the_sync_is_carried_to_origin_through_a_pr_not_main
