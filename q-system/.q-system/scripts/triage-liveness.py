@@ -37,7 +37,8 @@ from datetime import datetime, timezone
 
 HERE = pathlib.Path(__file__).resolve().parent
 JOB = "linear-alert-triage"
-CONSUMER = "linear-alert-triage.py (com.kipi.linear-alert-triage)"
+LABEL = "com.kipi.linear-alert-triage"
+CONSUMER = f"linear-alert-triage.py ({LABEL})"
 # The pass runs 02:30 local and this check 03:30, so last night's row is about 1h
 # old here (24 live rows: written 10:30 to 10:51Z). 26h, the first cut, let a
 # skipped night's 25h-old row read alive: the exact case the stale arm exists for
@@ -89,6 +90,14 @@ def main(argv=None) -> int:
     kind, row = verdict(hb, ledger, _now())
     print(f"triage-liveness: {kind} ({ledger}) row={row}")
     if kind == "alive":
+        return 0
+    # PAUSED ON PURPOSE (ASK-592). A job recorded in launchd-paused.txt is stopped by
+    # a decision, so its quiet row is not an outage. Before this, every pass filed
+    # here (ASK-7069) for a job stopped on purpose. The ledger is read through
+    # heartbeat.paused_labels, the fleet's one reader; a job not recorded still files.
+    if LABEL in hb.paused_labels():
+        print(f"triage-liveness: {LABEL} is paused on purpose "
+              "(~/.config/kipi/launchd-paused.txt); not filed")
         return 0
     if args.apply:
         msg = (f"triage-liveness (ASK-3816): {JOB} is {kind}. Consumer: {CONSUMER}. "

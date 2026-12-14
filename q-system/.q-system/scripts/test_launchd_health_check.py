@@ -277,8 +277,11 @@ def run_capture(problems, fleet_health, dry=False, state=None):
     instead of by the live call that used to prove it as a side effect.
     """
     saved = (wd.discover_problems, wd.load_state, wd.write_state,
-             wd.send_ping, wd._FLEET_HEALTH, wd.run_intent_check)
+             wd.send_ping, wd._FLEET_HEALTH, wd.run_intent_check,
+             wd.publish_heartbeat_pauses)
     pings, writes = [], []
+    # Stubbed like run_intent_check: live, it runs `gh variable set` on the repo.
+    wd.publish_heartbeat_pauses = lambda dry_run: _intent_calls.append(f"pauses:{dry_run}")
     _intent_calls.clear()
     wd.discover_problems = lambda: (_intent_calls.append("discover"), problems)[1]
     wd.load_state = lambda: dict(state or {})
@@ -294,7 +297,8 @@ def run_capture(problems, fleet_health, dry=False, state=None):
             wd.run(dry)
     finally:
         (wd.discover_problems, wd.load_state, wd.write_state,
-         wd.send_ping, wd._FLEET_HEALTH, wd.run_intent_check) = saved
+         wd.send_ping, wd._FLEET_HEALTH, wd.run_intent_check,
+         wd.publish_heartbeat_pauses) = saved
     return out.getvalue(), err.getvalue(), pings, writes
 
 
@@ -1137,8 +1141,10 @@ def _cov_capture(findings, due, outcomes, delivered):
 
 _cov_commits, _cov_filed, _cov_pings, _ = _cov_capture(
     _UNDECLARED, [], {"launchd-intent-coverage": {"created": 1}}, False)
-check("the coverage rollup is filed on a run with no drift due at all",
-      _cov_filed, [_COVERAGE_KEY])
+# ASK-592 RED/GREEN: the rollup reopened ASK-592 on every run, even right after a
+# recorded triage close. Red on origin/main (filed == [_COVERAGE_KEY]); retired to
+# a log line, so nothing reaches the filer.
+check("the coverage rollup is NOT filed to Linear (ASK-592)", _cov_filed, [])
 check("and it pages nobody", _cov_pings, [])
 check("a run with nothing due still records its run counts", len(_cov_commits), 1)
 
@@ -1155,9 +1161,9 @@ check("and the operator is told the alert went nowhere",
       "NOT delivered" in _leak_err, True)
 check("the drift page still says only what drifted",
       _leak_pings, ["launchd intent drift: 1 job(s)"])
-check("both the drift finding and the rollup reached the filer",
+check("the drift finding reaches the filer and the retired rollup does not",
       sorted(_leak_filed),
-      [_COVERAGE_KEY, "fleet-health/launchd-intent-drift/com.kipi.drifting"])
+      ["fleet-health/launchd-intent-drift/com.kipi.drifting"])
 check("the drift's own NEW issue is still delivery",
       _cov_capture(_MIXED, _MIXED_DUE,
                    {"launchd-intent-drift": {"created": 1},
