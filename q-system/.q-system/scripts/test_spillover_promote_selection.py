@@ -109,7 +109,14 @@ def worker_predicates(repo_project: str):
     if missing:
         raise AssertionError(f"linear-worker.sh no longer defines {missing}")
 
-    ns = {"os": os, "repo_project": repo_project}
+    # route_of (ASK-5296) reads the shared registry reader and its alias map,
+    # both assigned from Calls this cut rightly skips. No aliases here: the
+    # promoted fixtures carry no Repo: line, so routing is the board project.
+    spec = importlib.util.spec_from_file_location("linear_registry_for_promote_test",
+                                                  WORKER.parent / "linear_registry.py")
+    lr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lr)
+    ns = {"os": os, "repo_project": repo_project, "lr": lr, "REPO_ROUTES": {}}
     exec(compile(ast.Module(body=keep, type_ignores=[]), str(WORKER), "exec"), ns)
     return ns
 
