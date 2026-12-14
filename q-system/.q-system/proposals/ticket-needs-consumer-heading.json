@@ -6,8 +6,8 @@
     {
       "file": ".claude/rules/ticket-needs-consumer.md",
       "op": "replace",
-      "anchor": "# A ticket needs a consumer and an action (ENFORCED)\n",
-      "insert": "### A ticket needs a consumer and an action (ENFORCED)\n",
+      "anchor": "---\n\n# A ticket needs a consumer and an action (ENFORCED)\n",
+      "insert": "---\n\n### A ticket needs a consumer and an action (ENFORCED)\n",
       "reason": "One section, one Rule-ID: the locked gate splits sections on '#' and '##' only; '###' keeps the (ENFORCED) heading the apply ratchet counts."
     }
   ]
