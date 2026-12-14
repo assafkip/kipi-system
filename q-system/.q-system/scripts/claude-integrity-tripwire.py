@@ -54,6 +54,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -93,6 +94,13 @@ EXTRA_WATCHED = (
     # lands as `modified` on the next tool call and --enforce restores it.
     os.path.join("q-system", ".q-system", "scripts", "hook_fail_closed.py"),
 )
+
+# NOT THE HOME GUARD, deliberately (ASK-6949 split, PR #1166/#1172). $HOME/.claude/hooks/
+# destructive-op-deny.sh is one machine-level file with writers outside every repo
+# (install_vendored_hooks, apply-claude-changes.sh --root $HOME). Watching it from this
+# per-instance baseline took four review rounds, each finding one more unsanctioned
+# writer, and _restorable can never repair it, so drift paged on every tool call. It
+# gets its own single machine-level watcher instead; see the follow-up ticket.
 
 BASELINE_REL = os.path.join("q-system", ".q-system", "claude-integrity-baseline.json")
 QUARANTINE_REL = os.path.join("q-system", "output", "claude-integrity", "quarantine")
@@ -230,7 +238,12 @@ def load_baseline(root):
 def save_baseline(root, entries, last_alarm=""):
     path = os.path.join(root, BASELINE_REL)
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    previous = load_baseline(root) or {}
     doc = {
+        # ASK-6949: the remote whose default branch counts as reviewed, pinned the
+        # first time a baseline is written and carried forward after that.
+        "canonical_remote": (previous.get("canonical_remote")
+                             or pinned_remote(root, previous)),
         "schema_version": 1,
         "generated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "note": "Sanctioned content of .claude/. See claude-integrity-tripwire.py (ASK-282).",
@@ -389,20 +402,31 @@ def save_and_reload(root, entries, baseline):
     """Persist entries while preserving the alarm-dedupe marker."""
     last = baseline.get("last_alarm", "")
     save_baseline(root, entries, last)
-    return {"schema_version": 1, "last_alarm": last, "entries": entries}
+    return load_baseline(root)
 
 
 def measure(root, paths):
     """Record each path's sanctioned identity: link TARGET for a symlink,
-    content hash + git blob for a regular file. Never the target's contents."""
+    content hash + git blob for a regular file. Never the target's contents.
+    "head" is the commit the entry was measured at (ASK-6949): the branch-switch
+    rule reads it per entry, so a later save that only moves last_alarm cannot
+    shift it under an entry measured elsewhere."""
     entries = {}
+    head = _git_line(root, ["rev-parse", "HEAD"])
     for rel in paths:
         full = os.path.join(root, rel)
         if os.path.islink(full):
             entries[rel] = {"symlink": os.readlink(full), "sha256": "", "blob": ""}
         else:
-            entries[rel] = {"sha256": sha256_file(full), "blob": git_blob_id(root, rel)}
+            entries[rel] = {"sha256": sha256_file(full), "blob": git_blob_id(root, rel),
+                            "exec": is_executable(full), "head": head}
     return entries
+
+
+def is_executable(full):
+    """Any exec bit set. why (ASK-6949): a hook rewritten 0644 with the same bytes is
+    disarmed, and a content hash alone cannot see that."""
+    return bool(os.stat(full).st_mode & 0o111)
 
 
 def diff(root, baseline):
@@ -424,6 +448,10 @@ def diff(root, baseline):
         elif rec.get("symlink"):
             modified.append(rel)  # sanctioned as a link, now a regular file
         elif rec.get("sha256") != sha256_file(full):
+            modified.append(rel)
+        elif "exec" in rec and rec["exec"] != is_executable(full):
+            # Baselines written before ASK-6949 carry no "exec"; they start
+            # comparing it at their next re-measure, never alarm on its absence.
             modified.append(rel)
     removed = [r for r in recorded if r not in set(current)]
     return sorted(modified), sorted(added), sorted(removed)
@@ -465,7 +493,11 @@ def attributable(root, rel):
     if not os.path.isfile(full) or os.path.islink(full):
         return False
     head = git_head_blob(root, rel)
-    return bool(head) and head == git_blob_id(root, rel, write=False)
+    if not head or head != git_blob_id(root, rel, write=False):
+        return False
+    # Same bytes with the exec bit flipped is not what HEAD records (PR #1166 review r1).
+    mode = _git_line(root, ["ls-tree", "HEAD", "--", rel]).split(" ", 1)[0]
+    return (mode == "100755") == is_executable(full)
 
 
 def _git_line(root, argv):
@@ -478,13 +510,50 @@ def _git_line(root, argv):
         return ""
 
 
-def remote_default_refs(root):
-    """The remote-tracking refs that stand for REVIEWED content: each remote's
-    DEFAULT branch. Prefers the recorded `<remote>/HEAD`, falls back to main then
-    master, and returns nothing when a remote publishes neither -- an unknown
-    default is not a reviewed one."""
+# Anchored to the real GitHub URL forms only (PR #1166 review r1, major): unanchored,
+# a local bare repo at /tmp/x/github.com/<owner>/<repo>.git matched and forged the pin.
+_GITHUB_REMOTE = re.compile(
+    r"^(?:(?:https?|ssh|git)://(?:[^@/\s]+@)?github\.com(?::\d+)?/"
+    r"|[^@/\s]+@github\.com:)"
+    r"([^/\s]+/[^/\s]+?)(?:\.git)?/*$", re.I)
+
+
+def canonical_url(url):
+    """One spelling per remote: `github.com/<owner>/<repo>` lowercased for GitHub
+    (https and ssh agree), else the URL without a trailing slash or .git."""
+    url = (url or "").strip()
+    m = _GITHUB_REMOTE.search(url)
+    if m:
+        return "github.com/" + m.group(1).lower()
+    url = url.rstrip("/")
+    return url[:-4] if url.endswith(".git") else url
+
+
+def pinned_remote(root, baseline=None):
+    """The one remote whose default branch counts as reviewed (ASK-6949, ASK-6926).
+
+    SCAR: every `git remote` counted, so `git remote add x <path>; git fetch x` made a
+    tampered commit "reviewed" and --enforce absorbed it. The pin is stored in the
+    baseline when it is written (canonical_remote) and read from there; a baseline
+    older than the pin falls back to origin's URL now, which still refuses every
+    other remote. HONEST BOUND: a pin read from origin can be moved by `git remote
+    set-url origin` before the first pinned baseline is written."""
+    pinned = (baseline or {}).get("canonical_remote") or ""
+    return pinned or canonical_url(_git_line(root, ["remote", "get-url", "origin"]))
+
+
+def remote_default_refs(root, baseline=None):
+    """The remote-tracking refs that stand for REVIEWED content: the DEFAULT branch
+    of the pinned canonical remote only. Prefers the recorded `<remote>/HEAD`,
+    falls back to main then master, and returns nothing when the remote publishes
+    neither -- an unknown default is not a reviewed one."""
     refs = []
+    pin = pinned_remote(root, baseline)
+    if not pin:
+        return refs
     for remote in _git_line(root, ["remote"]).split():
+        if canonical_url(_git_line(root, ["remote", "get-url", remote])) != pin:
+            continue
         head = _git_line(root, ["symbolic-ref", "--quiet",
                                 "refs/remotes/%s/HEAD" % remote])
         if head:
@@ -498,7 +567,7 @@ def remote_default_refs(root):
     return refs
 
 
-def head_is_reviewed(root):
+def head_is_reviewed(root, baseline=None):
     """True when HEAD is contained in some remote's DEFAULT branch.
 
     This is the discriminator round 3 lacked. `attributable()` alone cannot tell
@@ -520,7 +589,7 @@ def head_is_reviewed(root):
 
     One git call per remote per run, not per file.
     """
-    refs = remote_default_refs(root)
+    refs = remote_default_refs(root, baseline)
     if not refs:
         return False  # cannot prove reviewed provenance -> do not sanction
     return bool(_git_line(root, ["for-each-ref", "--contains", "HEAD",
@@ -538,6 +607,30 @@ def ref_removed(root, ref, rel):
     if ref_blob(root, ref, rel):
         return False
     return bool(_git_line(root, ["rev-list", "-1", ref, "--", rel]))
+
+
+def switched_away(root, baseline, rel):
+    """True when `rel` vanished because HEAD moved to a commit whose history never had
+    it: the plain branch switch (ASK-6949, sp-ecb82e8f). Measured 2026-08-29: a baseline
+    taken on a branch that ADDS a .claude rule, then a checkout of another branch,
+    paged "SECURITY: unsanctioned .claude/ change -- 1 removed".
+
+    Every condition closes a known hole:
+      - under .claude/ only: a missing guard script always pages;
+      - the baseline's recorded HEAD held this exact blob: an untracked watched file
+        never qualifies (PR #1105 r2, G1f);
+      - HEAD lacks it AND no commit in HEAD's history ever touched it: a deletion
+        committed on top still holds (PR #1105 r1, G1e).
+    """
+    if not rel.startswith(".claude" + os.sep):
+        return False
+    rec = (baseline or {}).get("entries", {}).get(rel) or {}
+    then, blob = rec.get("head") or "", rec.get("blob") or ""
+    if not then or not blob or git_head_blob(root, rel):
+        return False
+    if ref_blob(root, then, rel) != blob:
+        return False
+    return not _git_line(root, ["rev-list", "-1", "HEAD", "--", rel])
 
 
 def file_is_reviewed(root, rel, refs):
@@ -583,7 +676,7 @@ def absorb_reviewed_files(root, baseline, modified, added, removed):
 
     The per-file fallback for when head_is_reviewed() is False. Single writer:
     it goes through save_and_reload under the lock verify() already holds."""
-    refs = remote_default_refs(root)
+    refs = remote_default_refs(root, baseline)
     if not refs:
         return []
     absorbed = [r for r in list(modified) + list(added) + list(removed)
@@ -739,6 +832,10 @@ def restore(root, baseline, modified, added, removed):
         os.makedirs(os.path.dirname(full), exist_ok=True)
         with open(full, "wb") as fh:
             fh.write(content)
+        if "exec" in rec:
+            # Content alone left a chmod -x in place (PR #1166 review r1, minor).
+            mode = os.stat(full).st_mode
+            os.chmod(full, (mode | 0o111) if rec["exec"] else (mode & ~0o111))
         restored.append(rel)
 
     for rel in added:
@@ -879,6 +976,12 @@ def verify(root, args):
 
     modified, added, removed = diff(root, baseline)
 
+    # A removal caused by checking out a branch that never had the file is not drift.
+    # The entry STAYS in the baseline (PR #1166 review r1, major): dropping it made the
+    # return checkout page "1 added", moving the alarm to the other leg. Same rule in
+    # both modes (the round-5 lesson below).
+    removed = [r for r in removed if not switched_away(root, baseline, r)]
+
     # THE RE-BASELINE PATH: absorb a drifted file whose content equals its git
     # HEAD blob AND whose HEAD is contained in a remote's DEFAULT branch. That
     # pair is reviewed provenance -- a pull, a checkout, a merge of something a
@@ -902,7 +1005,7 @@ def verify(root, args):
     # simply the --enforce rule reaching --check; it exits 1 rather than acting,
     # and its stderr already names the remedy (--baseline).
     absorbed = []
-    sanction_git = head_is_reviewed(root)
+    sanction_git = head_is_reviewed(root, baseline)
     if sanction_git:
         for rel in list(modified) + list(added):
             if attributable(root, rel):
