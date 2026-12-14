@@ -72,6 +72,7 @@ def test_known_revert_drops_survival_below_100(tmp_path):
     assert res.returncode == 0, res.stderr
     w = _week(res.stdout, "2026-12-07")
     assert w["merged"] == 2 and w["reverted"] == [1] and w["survived"] == 1 and w["rate"] == 0.5, w
+    assert w["no_revert_rate"] == 0.5, w
 
 
 def test_revert_found_by_sha_alone(tmp_path):
@@ -94,7 +95,8 @@ def test_clean_history_is_100_and_empty_week_is_na(tmp_path):
     text = subprocess.run([sys.executable, str(SCRIPT), "--repo", str(repo), "--git-ref", "main",
                            "--prs-json", str(tmp_path / "prs.json"), "--now", NOW, "--weeks", "2"],
                           capture_output=True, text=True).stdout
-    assert "2026-11-30       0         0        0         0  n/a" in text, text
+    assert "2026-11-30       0         0        0         0   n/a        n/a" in text, text
+    assert "re-fixed is an upper bound" in text, "the caveat travels with the number"
     assert "sources: --prs-json" in text and "git log main @" in text, "the report names its sources"
     assert out["reopened"] == "not measured"
 
@@ -116,7 +118,7 @@ def test_refix_within_window_counts_and_outside_does_not(tmp_path):
     res = _run(tmp_path, repo, prs)
     w = _week(res.stdout, "2026-11-30")
     assert w["refixed"] == [1], f"#1 re-fixed by #2 (7 days); #3's follow-up is 19 days out: {w}"
-    assert w["rate"] == 0.5
+    assert w["rate"] == 0.5 and w["no_revert_rate"] == 1.0, "a re-fix lowers rate, never no-revert"
 
 
 def test_revert_dated_before_the_merge_is_ignored(tmp_path):
@@ -130,9 +132,12 @@ def test_revert_dated_before_the_merge_is_ignored(tmp_path):
 
 def test_unattributed_revert_is_listed_not_dropped(tmp_path):
     repo = _repo(tmp_path)
-    _commit(repo, "revert the second gate (ASK-9) (#5)", "2026-12-09T10:00:00+00:00")
+    _commit(repo, 'Revert "an old change (#99)" (#5)', "2026-12-09T10:00:00+00:00")
+    _commit(repo, "undo\n\nThis reverts commit 0123456789abcdef.", "2026-12-09T11:00:00+00:00")
+    _commit(repo, "revert the second gate (ASK-9) (#6)", "2026-12-09T12:00:00+00:00")
     res = _run(tmp_path, repo, [])
-    assert json.loads(res.stdout)["unattributed_reverts"] == ["revert the second gate (ASK-9) (#5)"]
+    assert json.loads(res.stdout)["unattributed_reverts"] == ["undo", 'Revert "an old change (#99)" (#5)'], \
+        "real revert shapes are listed; a subject that only begins with 'revert' is prose (#947)"
 
 
 def test_unreadable_git_exits_3_with_no_rate(tmp_path):

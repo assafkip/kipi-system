@@ -13,6 +13,11 @@ WHAT IT COUNTS. A fleet PR is a merged PR whose head branch starts with a
   re-fixed  another PR merged within --fix-days (default 14) after it cites one
             of its ASK ids (title or head branch).
 Survival rate = survived / merged, per ISO week (Monday, UTC) of the merge.
+Two rates print side by side (PR #1173 review, major): "rate" counts both
+classes, "no-revert" counts reverts only. Re-fixed is an UPPER BOUND: a ticket
+shipped in planned stages cites one ASK id across many PRs (11 of 19 re-fixes
+in the week of 2026-12-07 were ASK-6627 rollout stages, 0 reverted), so read
+"no-revert" for merges that failed outright.
 A week with no fleet merge prints "n/a", never 0% or 100%. A week younger than
 --fix-days is marked provisional: its re-fix window is still open.
 A Linear reopen is NOT counted: no local ledger records reopens, and a Linear
@@ -150,7 +155,11 @@ def find_reverts(prs: list[dict], commits: list[dict]) -> tuple[dict[int, str], 
                 continue
             reverted.setdefault(n, c["sha"])
             hit = True
-        if not hit and c["subject"].lower().startswith("revert"):
+        # Only a real revert shape with no resolvable target is listed. A
+        # subject that merely begins with "revert" is prose (#947 adds a gate)
+        # and was listed every week (PR #1173 review, minor).
+        shaped = c["subject"].startswith('Revert "') or REVERTS_SHA_RE.search(text) or REVERTS_PR_RE.search(text)
+        if not hit and shaped:
             unattributed.append(c["subject"][:100])
     return reverted, unattributed
 
@@ -193,6 +202,7 @@ def report(prs, commits, prefixes, weeks, fix_days, now) -> dict:
             "week": ws.date().isoformat(), "merged": len(in_week), "reverted": rev, "refixed": fix,
             "survived": survived,
             "rate": round(survived / len(in_week), 3) if in_week else None,
+            "no_revert_rate": round((len(in_week) - len(rev)) / len(in_week), 3) if in_week else None,
             "provisional": we + timedelta(days=fix_days) > now,
         })
     return {"window_start": start.date().isoformat(), "now": now.isoformat(timespec="seconds"),
@@ -204,12 +214,14 @@ def render(rep: dict, sources: list[str]) -> str:
     lines = [f"merge-survival: fleet PRs (head branch {', '.join(rep['prefixes'])}) per ISO week, "
              f"window {rep['window_start']} .. {rep['now']}, re-fix window {rep['fix_days']}d",
              "sources: " + "; ".join(sources),
-             "week        merged  reverted  refixed  survived  rate"]
+             "re-fixed is an upper bound (planned multi-PR rollouts count); no-revert counts reverts only",
+             "week        merged  reverted  refixed  survived  rate  no-revert"]
     for w in rep["weeks"]:
         rate = "n/a" if w["rate"] is None else f"{w['rate'] * 100:.0f}%"
+        norev = "n/a" if w["no_revert_rate"] is None else f"{w['no_revert_rate'] * 100:.0f}%"
         tag = "  (provisional)" if w["provisional"] else ""
         lines.append(f"{w['week']}  {w['merged']:>6}  {len(w['reverted']):>8}  {len(w['refixed']):>7}  "
-                     f"{w['survived']:>8}  {rate}{tag}")
+                     f"{w['survived']:>8}  {rate:>4}  {norev:>9}{tag}")
         for n in w["reverted"]:
             lines.append(f"    reverted #{n}")
         for n in w["refixed"]:
