@@ -164,6 +164,9 @@ def main(hook):
             ("$(cat f) beside an apostrophe", "echo it's; gh pr comment 3 --body \"$(cat sub/b.md)\""),
             ("any reader in a substitution: head", "gh pr create --body \"$(head -50 sub/b.md)\""),
             ("any reader in a substitution: sed", "gh pr edit 3 --body \"$(sed -n 1,9p sub/b.md)\""),
+            # PR #1185 round 3 minor 2: a paren inside the substitution.
+            ("a substitution holding a paren", "gh pr create --body \"$(awk '{print $(1)}' sub/b.md)\""),
+            ("a nested substitution", "gh pr create --body \"$(head -n \"$(echo 5)\" sub/b.md)\""),
         ]
         for name, cmd in table:
             rc, err = run(h, home, bash(cmd, cwd=tmp))
@@ -178,6 +181,12 @@ def main(hook):
         rc, err = run(h, home, bash("cat sub/b.md | gh pr comment 3 -F -", cwd=tmp))
         record("a refusal names where the term was found (a path, never the term)",
                rc == 2 and "sub/b.md" in err and CLIENT.lower() not in err.lower(), f"rc={rc}")
+
+        # PR #1185 round 3 minor 3: a substitution's command words are not body
+        # files that failed to resolve, so a clean call prints no such note.
+        rc, err = run(h, home, bash('gh pr create --body "$(git log -1 --format=%s HEAD)"', cwd=tmp))
+        record("substitution words that are not files print no 'not checked' note",
+               rc == 0 and "not checked" not in err, f"rc={rc} {err.strip()[:120]}")
 
         named = Path(tmp) / CLIENT.lower()
         named.mkdir()

@@ -89,6 +89,26 @@ def _token_streams(command: str) -> list:
     return streams
 
 
+def _substitutions(text: str) -> list:
+    """The body of every `$( ... )` and backtick span, with nested parens kept.
+
+    PR #1185 round 3 minor 2: a `[^()]*` regex skipped any substitution holding
+    a paren, so `$(awk '{print $(1)}' f)` was never read. Depth is counted here,
+    quotes are not: an unbalanced count runs to the end of the text, which
+    over-reads, the safe side.
+    """
+    out = re.findall(r"`([^`]*)`", text)
+    i = text.find("$(")
+    while i != -1:
+        depth, j = 1, i + 2
+        while j < len(text) and depth:
+            depth += {"(": 1, ")": -1}.get(text[j], 0)
+            j += 1
+        out.append(text[i + 2:j - 1 if not depth else j])
+        i = text.find("$(", i + 2)
+    return out
+
+
 def _unquote(v: str) -> str:
     """A naive-stream value keeps its quotes (`--body-file="b.md"`); shlex drops them.
     PR #1185 review, minor 2: when shlex failed, the quoted value was never a file."""
@@ -140,13 +160,16 @@ def body_sources(command: str, cwd: str) -> tuple:
     # `$(head f)`, `$(sed .. f)`, backticks. Naming readers one by one is the
     # construct-by-construct chase the RCA ended (PR #1185 round 2 blocker).
     text = command.replace("\\\r\n", "").replace("\\\n", "")
-    for inner in re.findall(r"\$\(([^()]*)\)|`([^`]*)`", text):
-        for w in re.findall(r"[^\s;&|()<>]+", inner[0] or inner[1]):
+    quiet = []  # substitution words: tried, but a miss is no news (round 3 minor 3)
+    for inner in _substitutions(text):
+        for w in re.findall(r"[^\s;&|()<>]+", inner):
             w = w.strip("`\"'")
             if w and not w.startswith("-"):
-                raws.append(w)
+                quiet.append(w)
     if "-" in raws:
         raws += stdin_raws
+    loud = set(raws)
+    raws += quiet
 
     base = Path(cwd or ".")
     dirs, chain = [base], base
@@ -167,7 +190,7 @@ def body_sources(command: str, cwd: str) -> tuple:
         q = Path(raw).expanduser()
         hits = [q] if q.is_absolute() else [d / q for d in dirs]
         hits = [h for h in hits if h.is_file()]
-        if not hits:
+        if not hits and raw in loud:
             skipped.append(raw)
         for h in hits:
             key = h.resolve()
