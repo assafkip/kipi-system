@@ -1549,16 +1549,54 @@ CASE_DATA_PATHS="${KIPI_REVIEW_CASE_PATHS:-q-investigate/investigations/}"
 # that bash 3.2 (the system shell) treats as unbound under set -u (review round 2).
 [ -n "$(printf '%s' "$CASE_DATA_PATHS" | tr -d '[:space:]')" ] || CASE_DATA_PATHS="q-investigate/investigations/"
 LOCAL_DIFF_MODE=0; EXCLUDED_COUNT=0; REVIEW_EXCLUDED_LIST=""
-_case_excludes() { local p; for p in $CASE_DATA_PATHS; do printf ':(exclude)%s\n' "$p"; done; }
-local_pr_diff() {  # local_pr_diff <from> <to> [--name-only]; case-data paths excluded
-  local from="$1" to="$2" mode="${3:-}" ex=()
+# CASE CODE IS REVIEWED, CASE DATA IS NOT (ASK-6917). The whole case tree was left
+# out, so a PR holding only case code (a case's method/*.py) was "nothing to review",
+# got no kipi/reviewer-approved and could not merge; it was reviewed only by
+# narrowing KIPI_REVIEW_CASE_PATHS by hand. Code is decided by PATH, one rule on both
+# routes: under a case path, inside a method/ or tests/ directory, ending .py or .sh.
+# Everything else under a case path is data, so an unknown kind (a .json in tests/,
+# a .py in evidence/) fails toward being left out.
+_case_code_globs() {  # _case_code_globs <prefix>: the git glob pathspecs for its code
+  local p="${1%/}/" d x
+  for d in method tests; do for x in py sh; do printf '%s**/%s/**/*.%s\n' "$p" "$d" "$x"; done; done
+}
+_CASE_CODE_RE='(^|/)(method|tests)/(.*/)?[^/]+[.](py|sh)$'
+_case_excludes() {  # the whole case paths, as exclude pathspecs
+  local p; for p in $CASE_DATA_PATHS; do printf ':(exclude)%s\n' "$p"; done
+}
+_case_code_includes() {  # the case code, as positive glob pathspecs
+  local p g; for p in $CASE_DATA_PATHS; do
+    while IFS= read -r g; do printf ':(glob)%s\n' "$g"; done < <(_case_code_globs "$p")
+  done
+}
+local_pr_diff() {  # local_pr_diff <from> <to> [--name-only|--shortstat]; case data excluded
+  local from="$1" to="$2" mode="${3:-}" ex=() inc=()
   while IFS= read -r _l; do ex+=("$_l"); done < <(_case_excludes)
-  git -C "$REVIEW_ROOT" diff $mode "$from" "$to" -- . ${ex[@]+"${ex[@]}"}
+  while IFS= read -r _l; do inc+=("$_l"); done < <(_case_code_includes)
+  # Two reads: a path matching a positive pathspec AND an exclude is excluded, so case
+  # code cannot be re-admitted in the first read. The second holds only case code,
+  # which the first left out, so no file is in both.
+  if [ "$mode" = "--shortstat" ]; then
+    # Two shortstat lines would be two summaries; sum one numstat instead.
+    { git -C "$REVIEW_ROOT" diff --numstat "$from" "$to" -- . ${ex[@]+"${ex[@]}"} &&
+      git -C "$REVIEW_ROOT" diff --numstat "$from" "$to" -- ${inc[@]+"${inc[@]}"}; } |
+      awk -F '\t' '{ f++; if ($1 != "-") a += $1; if ($2 != "-") d += $2 }
+        END { if (!f) exit   # git print_stat_summary: a zero side is shown only when both are zero
+          s = sprintf(" %d file%s changed", f, (f == 1 ? "" : "s"))
+          if (a || !d) s = s sprintf(", %d insertion%s(+)", a, (a == 1 ? "" : "s"))
+          if (d || !a) s = s sprintf(", %d deletion%s(-)", d, (d == 1 ? "" : "s"))
+          print s }'
+    return "${PIPESTATUS[0]}"
+  fi
+  git -C "$REVIEW_ROOT" diff $mode "$from" "$to" -- . ${ex[@]+"${ex[@]}"} || return 1
+  git -C "$REVIEW_ROOT" diff $mode "$from" "$to" -- ${inc[@]+"${inc[@]}"}
 }
 note_excluded_case_paths() {  # note_excluded_case_paths <from> <to>: list + log
-  local from="$1" to="$2" p
+  local from="$1" to="$2" p g cx
   for p in $CASE_DATA_PATHS; do
-    git -C "$REVIEW_ROOT" diff --name-only "$from" "$to" -- "$p" >> "$REVIEW_EXCLUDED_LIST" 2>/dev/null || true
+    cx=()
+    while IFS= read -r g; do cx+=(":(exclude,glob)$g"); done < <(_case_code_globs "$p")
+    git -C "$REVIEW_ROOT" diff --name-only "$from" "$to" -- "$p" "${cx[@]}" >> "$REVIEW_EXCLUDED_LIST" 2>/dev/null || true
   done
   log_excluded_case_paths
 }
@@ -1568,14 +1606,23 @@ note_excluded_case_paths() {  # note_excluded_case_paths <from> <to>: list + log
 # that held it). A header under a case path on EITHER side drops the block, so a
 # rename out of case data is dropped too: the filter fails toward leaving out more.
 filter_case_blocks() {  # stdin: a git diff; stdout: it without case-path blocks
-  awk -v prefixes="$CASE_DATA_PATHS" -v names="$REVIEW_EXCLUDED_LIST" '
+  awk -v prefixes="$CASE_DATA_PATHS" -v names="$REVIEW_EXCLUDED_LIST" -v code="$_CASE_CODE_RE" '
     BEGIN { n = split(prefixes, P, " ") }   # " " trims, so no empty prefix
+    # A side is data when it sits under a case path and is not case code: the same
+    # rule as _case_code_globs, so the gh route and the local route agree.
+    function is_data(path,   i, r) {
+      for (i = 1; i <= n; i++) if (index(path, P[i]) == 1) {
+        r = substr(path, length(P[i]) + 1)
+        return (r ~ code) ? 0 : 1
+      }
+      return 0
+    }
     /^diff --git / {
       h = substr($0, 12); gsub(/"/, "", h); skip = 0
-      for (i = 1; i <= n; i++) {
-        if (index(h, "a/" P[i]) == 1) skip = 1
-        else if (index(h, " b/" P[i]) > 0) skip = 2
-      }
+      sa = h; sub(/ b\/.*$/, "", sa); sub(/^a\//, "", sa)
+      sb = h; sub(/^a\/.* b\//, "", sb)
+      if (is_data(sa)) skip = 1
+      else if (is_data(sb)) skip = 2
       # Name the side that is case data: a rename OUT of it named the non-case
       # destination (PR #1021 review round 1, minor).
       if (skip == 1) { nm = h; sub(/ b\/.*$/, "", nm); sub(/^a\//, "", nm); print nm >> names }
@@ -1954,7 +2001,7 @@ fi
 # round 2 of ASK-6292: the delta round dropped hunks and told nobody).
 if [ "$EXCLUDED_COUNT" -gt 0 ]; then
   PR_DIFF_LABEL="$PR_DIFF_LABEL
-  NOTE: $EXCLUDED_COUNT case-data paths under $CASE_DATA_PATHS are EXCLUDED from pr.diff; their names are in $REVIEW_EXCLUDED_LIST. Do NOT open, read, grep or cite any file under those paths, in the diff or in the tree: they are case data."
+  NOTE: $EXCLUDED_COUNT case-data paths under $CASE_DATA_PATHS are EXCLUDED from pr.diff; their names are in $REVIEW_EXCLUDED_LIST. Do NOT open, read, grep or cite any file under those paths, in the diff or in the tree: they are case data. The one exception is case code that pr.diff itself shows (.py or .sh inside a method/ or tests/ directory); review those files, and open no other file under those paths."
 fi
 
 PROMPT="You are reviewing pull request #$PR in $REVIEW_ROOT. You have not seen this
