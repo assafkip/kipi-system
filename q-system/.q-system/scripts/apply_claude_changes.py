@@ -1354,16 +1354,240 @@ def check_template_pairs(root, prop, staged, template_key, log):
         log.append("pair ok: %s carries %s" % (origin, _snip(command)))
 
 
+# ----------------------------------------------------------- login mirror
+#
+# ASK-6125. The backup Claude logins (the dirs in claude-accounts.json) are a
+# user settings layer like ~/.claude, and claude_failover.may_switch refuses to
+# move a tool-using run onto a login that lacks a gate hook of the current one
+# (RULE-2026-11-30-S). Measured 2026-11-30: each backup carried 1 hook to the
+# default's 37, and the proposal path could not fix it, because scoped_path
+# refuses anything outside .claude/ and the default's hook commands carry
+# machine paths, so no static proposal can live in this public repo. So the
+# edit is GENERATED at apply time from the default login, and it is
+# deliberately narrower than a proposal: it can add a hook the default already
+# runs to a dir the accounts list names, and nothing else. No removal, no
+# rewrite, no other key, no dir the list does not name, never the default.
+
+
+def _failover_module():
+    """claude_failover owns the login list, the default dir and what a hook is.
+    Imported, not copied, so the mirror and the parity check it must satisfy
+    cannot disagree about any of the three."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "claude_failover.py")
+    spec = importlib.util.spec_from_file_location("_kipi_claude_failover", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _read_login_settings(cf, account):
+    p = os.path.join(account, "settings.json")
+    if not os.path.isfile(p):
+        raise Refusal("%s: settings.json missing; nothing was written" % cf.label(account))
+    try:
+        with open(p, encoding="utf-8") as fh:
+            settings = json.load(fh)
+    except (OSError, ValueError):
+        settings = None
+    hooks = settings.get("hooks", {}) if isinstance(settings, dict) else None
+    if not isinstance(hooks, dict) or not all(
+            isinstance(g, list) and all(isinstance(x, dict) for x in g) for g in hooks.values()):
+        # Wrong shape is refused, never repaired: guessing where a hook goes in a
+        # file we cannot parse is how a mirror would drop the one already there.
+        raise Refusal("%s: settings.json unreadable as settings; nothing was written"
+                      % cf.label(account))
+    return settings
+
+
+def _group_keys(group):
+    return {k: v for k, v in group.items() if k != "hooks"}
+
+
+def _wired(settings):
+    """Every (event, group keys, command) a settings object wires, as tuples.
+
+    Tuples, never "event|matcher|command" split back on "|" (PR #1183 round 1:
+    the matcher "Edit|Write" made the split read "Write|<cmd>" as the command).
+    Keyed by event and matcher, not command alone (same round: a gate the default
+    runs on PreToolUse and PostToolUse landed on one event, and command-only
+    parity read ok while the blocking PreToolUse copy was missing)."""
+    out = set()
+    for event, groups in (settings.get("hooks") or {}).items():
+        for group in groups or []:
+            keys = json.dumps(_group_keys(group), sort_keys=True)
+            for hook in group.get("hooks") or []:
+                if isinstance(hook, dict) and hook.get("command"):
+                    out.add((event, keys, hook["command"]))
+    return out
+
+
+def _mirrored(default_settings, settings):
+    """`settings` plus every default hook it lacks on that event and matcher, and
+    the count added. Hook dict copied whole (timeout and all)."""
+    out = json.loads(json.dumps(settings))
+    hooks = out.setdefault("hooks", {})
+    have = _wired(out)
+    added = 0
+    for event, groups in (default_settings.get("hooks") or {}).items():
+        for group in groups:
+            keys = _group_keys(group)
+            for hook in group.get("hooks") or []:
+                cmd = hook.get("command") if isinstance(hook, dict) else None
+                slot = (event, json.dumps(keys, sort_keys=True), cmd)
+                if not cmd or slot in have:
+                    continue
+                target = next((g for g in hooks.setdefault(event, [])
+                               if _group_keys(g) == keys), None)
+                if target is None:
+                    target = dict(keys, hooks=[])
+                    hooks[event].append(target)
+                target.setdefault("hooks", []).append(json.loads(json.dumps(hook)))
+                have.add(slot)
+                added += 1
+    return out, added
+
+
+def _mirror_ratchet(cf, account, before, after, default_settings):
+    """Why the written file is not the additive mirror, or None. Run on the staged
+    text and again on what landed: the second read is the one that catches a
+    torn or raced write, and it is what triggers the revert."""
+    name = cf.label(account)
+    gone = _hook_entries(before) - _hook_entries(after)
+    if gone:
+        return "%s would lose hook %s" % (name, _snip(sorted(gone)[0]))
+    if {k: v for k, v in before.items() if k != "hooks"} != \
+            {k: v for k, v in after.items() if k != "hooks"}:
+        return "%s: a key other than hooks would change" % name
+    lacking = _wired(default_settings) - _wired(after)
+    if lacking:
+        return "%s still lacks %d gate hook(s) of default" % (name, len(lacking))
+    return None
+
+
+def _write_atomic(path, text):
+    tmp_path = path + ".claude-changes.tmp"
+    with open(tmp_path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.replace(tmp_path, path)
+
+
+def mirror_logins(root):
+    """--mirror-logins: stage every backup, write all or none, verify, revert.
+
+    Exit 0 mirrored or already mirrored, 2 refused (nothing written), 3 written
+    then restored. One line out, naming logins by label, never by path."""
+    import fcntl
+    cf = _failover_module()
+    log = ["mirror-logins: add the default login's hooks to every listed backup"]
+    default = cf.default_dir()
+    default_settings = _read_login_settings(cf, default)
+    backups = [a for a in cf.accounts() if not cf._same(a, default)]
+    if not backups:
+        raise Refusal("no backup login listed in claude-accounts.json exists on this machine")
+
+    # The repo's apply lock excludes a second mirror run; a flock on each login
+    # dir is the same directory-lock convention kipi-settings-merge.py uses, so a
+    # concurrent run on the same login refuses instead of losing a write.
+    lock_dir = os.path.join(root, "q-system", "output", "claude-changes")
+    os.makedirs(lock_dir, exist_ok=True)
+    held = [open(os.path.join(lock_dir, ".apply.lock"), "w")]
+    try:
+        fcntl.flock(held[0].fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for a in backups:
+            fd = os.open(a, os.O_RDONLY)
+            held.append(fd)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (OSError, IOError):
+        _release(held)
+        raise Refusal("another apply or mirror is running (lock held); nothing was written")
+    try:
+        return _mirror_locked(cf, root, log, default, default_settings, backups, lock_dir)
+    finally:
+        _release(held)
+
+
+def _release(held):
+    for h in held:
+        if isinstance(h, int):
+            os.close(h)
+        else:
+            h.close()
+
+
+def _mirror_locked(cf, root, log, default, default_settings, backups, lock_dir):
+    # Stage ALL before writing ANY: one unreadable backup refuses the run, so the
+    # logins are never left half mirrored.
+    staged = []
+    for a in backups:
+        before = _read_login_settings(cf, a)
+        after, added = _mirrored(default_settings, before)
+        bad = _mirror_ratchet(cf, a, before, after, default_settings)
+        if bad:
+            raise Refusal("mirror ratchet: %s; nothing was written" % bad)
+        staged.append((a, before, after, added))
+        log.append("staged %s: +%d hook(s)" % (cf.label(a), added))
+
+    todo = [s for s in staged if s[3]]
+    if todo:
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        backup_dir = os.path.join(lock_dir, ".backups", "mirror-logins-%s" % stamp)
+        os.makedirs(backup_dir, exist_ok=True)
+        for a, _, _, _ in todo:
+            shutil.copy2(os.path.join(a, "settings.json"),
+                         os.path.join(backup_dir, "%s.settings.json" % cf.label(a)))
+        log.append("backup: %s" % backup_dir)
+        written = []
+        failed = None
+        try:
+            for a, before, after, _ in todo:
+                path = os.path.join(a, "settings.json")
+                written.append(a)
+                _write_atomic(path, json.dumps(after, indent=2) + "\n")
+                try:
+                    with open(path, encoding="utf-8") as fh:
+                        landed = json.load(fh)
+                except ValueError:
+                    landed = {}
+                failed = _mirror_ratchet(cf, a, before, landed, default_settings) \
+                    if isinstance(landed, dict) else "%s: not a settings object" % cf.label(a)
+                if failed:
+                    break
+        except OSError as exc:
+            failed = "write failed: %s" % _snip(str(exc))
+        if failed:
+            for a in written:
+                path = os.path.join(a, "settings.json")
+                leftover = path + ".claude-changes.tmp"
+                if os.path.isfile(leftover):
+                    os.remove(leftover)
+                shutil.copy2(os.path.join(backup_dir, "%s.settings.json" % cf.label(a)), path)
+            log.append("AUTO-REVERTED from %s" % backup_dir)
+            return emit("REVERTED mirror-logins: %s, %d login(s) restored"
+                        % (failed, len(written)), log, root, 3)
+
+    # Additive into backups only, so a hook that lives only on a backup still
+    # leaves a gap. Said on the line instead of a bare OK the parity check denies.
+    gaps = cf.parity(default=default, listed=backups)
+    tail = "parity ok" if not gaps else "%d parity gap(s) remain: %s" % (len(gaps), gaps[0])
+    if not todo:
+        return emit("OK already-applied mirror-logins: no hook to add, %s" % tail, log, root, 0)
+    return emit("OK mirrored %s; %s" % (", ".join(
+        "%s +%d" % (cf.label(a), n) for a, _, _, n in todo), tail), log, root, 0)
+
+
 # ----------------------------------------------------------------- the run
 
 def main(argv):
     global _ROOT
     root = None
     proposal_path = None
+    mirror = False
     rest = list(argv)
     while rest:
         arg = rest.pop(0)
-        if arg == "--root":
+        if arg == "--mirror-logins":
+            mirror = True
+        elif arg == "--root":
             if not rest:
                 raise Refusal("--root needs a value")
             root = rest.pop(0)
@@ -1381,6 +1605,12 @@ def main(argv):
         else:
             raise Refusal("unexpected argument %s" % arg)
 
+    if mirror:
+        if proposal_path is not None:
+            raise Refusal("--mirror-logins takes no proposal")
+        root = os.path.abspath(root or repo_root_from_script())
+        _ROOT = root
+        return mirror_logins(root)
     if proposal_path is None:
         raise Refusal("usage: apply-claude-changes.sh <proposal.json> [--root DIR]")
     root = os.path.abspath(root or repo_root_from_script())

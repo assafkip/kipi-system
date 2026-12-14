@@ -152,3 +152,175 @@ def test_live_logins_carry_each_others_gate_hooks(monkeypatch):
     monkeypatch.delenv("KIPI_DEFAULT_CONFIG_DIR", raising=False)
     problems = cf.parity()
     assert not problems, "logins cannot fail over to each other: %s" % problems
+
+
+# ------------------------------------------------------------------ ASK-6125 ----
+# The only sanctioned way to close a parity gap: apply_claude_changes.py --mirror-logins.
+# Before it existed apply-claude-changes.sh refused every backup-login path at
+# scoped_path ("edit path is outside .claude/"), so --parity stayed red with no fix.
+ENGINE = SCRIPTS / "apply_claude_changes.py"
+
+
+def _mirror(root, *extra):
+    env = dict(os.environ, KIPI_NOTIFY="/usr/bin/true")
+    return subprocess.run([sys.executable, str(ENGINE), "--mirror-logins", "--root", str(root)]
+                          + list(extra), capture_output=True, text=True, env=env,
+                          stdin=subprocess.DEVNULL)
+
+
+@pytest.fixture
+def gap(logins):
+    # The ticket's shape: a default login with 4 gates, a backup with 1.
+    _settings(logins / ".claude-bots", GATES[:1], {"theme": "dark"})
+    (logins / "repo").mkdir()
+    return logins
+
+
+def _hooks_of(d):
+    return json.loads((d / "settings.json").read_text())
+
+
+def test_mirror_brings_a_backup_to_parity(gap):
+    assert "bots lacks 3 gate hook(s) of default" in cf.parity()
+    p = _mirror(gap / "repo")
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert p.stdout.startswith("OK mirrored"), p.stdout
+    assert "bots +3" in p.stdout
+    assert cf.parity() == []
+    # Additive only: the backup's own keys survive.
+    assert _hooks_of(gap / ".claude-bots")["theme"] == "dark"
+
+
+def test_mirror_is_idempotent(gap):
+    assert _mirror(gap / "repo").returncode == 0
+    before = (gap / ".claude-bots" / "settings.json").read_text()
+    p = _mirror(gap / "repo")
+    assert p.returncode == 0 and "already-applied" in p.stdout, p.stdout
+    assert (gap / ".claude-bots" / "settings.json").read_text() == before
+
+
+def test_mirror_never_removes_or_copies_a_backup_only_hook(gap):
+    _settings(gap / ".claude-routines", GATES + ["python3 hooks/extra.py"])
+    p = _mirror(gap / "repo")
+    assert p.returncode == 0, p.stdout
+    routines = cf._hooks(str(gap / ".claude-routines"))
+    assert "python3 hooks/extra.py" in routines          # never removed
+    assert "python3 hooks/extra.py" not in cf._hooks(str(gap / ".claude-bots"))  # never spread
+    assert "python3 hooks/extra.py" not in cf._hooks(str(gap / ".claude"))       # default untouched
+    # The gap left is the backup-only hook, and the line says so instead of "ok".
+    assert "default lacks 1 gate hook(s) of routines" in cf.parity()
+    assert "gap(s) remain" in p.stdout
+
+
+def test_mirror_writes_only_dirs_in_the_accounts_list(gap):
+    stray = Path(_settings(gap / ".claude-stray", GATES[:1]))
+    _mirror(gap / "repo")
+    assert cf._hooks(str(stray)) == {GATES[0]}
+
+
+def test_mirror_keeps_event_and_matcher(gap):
+    d = gap / ".claude"
+    body = _hooks_of(d)
+    body["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": "bash hooks/stop.sh",
+                                          "timeout": 7}]}]
+    (d / "settings.json").write_text(json.dumps(body))
+    assert _mirror(gap / "repo").returncode == 0
+    bots = _hooks_of(gap / ".claude-bots")["hooks"]
+    assert bots["Stop"] == [{"hooks": [{"type": "command", "command": "bash hooks/stop.sh",
+                                        "timeout": 7}]}]
+    pre = bots["PreToolUse"]
+    assert len(pre) == 1 and pre[0]["matcher"] == "*"
+    assert [h["command"] for h in pre[0]["hooks"]] == GATES
+
+
+def test_mirror_refuses_an_unreadable_backup_and_writes_nothing(gap):
+    (gap / ".claude-routines" / "settings.json").write_text("{not json")
+    before = (gap / ".claude-bots" / "settings.json").read_text()
+    p = _mirror(gap / "repo")
+    assert p.returncode == 2 and "REFUSED" in p.stdout and "routines" in p.stdout, p.stdout
+    assert (gap / ".claude-bots" / "settings.json").read_text() == before  # all or nothing
+
+
+def test_mirror_refuses_an_unreadable_default(gap):
+    (gap / ".claude" / "settings.json").write_text("[]")
+    before = (gap / ".claude-bots" / "settings.json").read_text()
+    p = _mirror(gap / "repo")
+    assert p.returncode == 2 and "default" in p.stdout, p.stdout
+    assert (gap / ".claude-bots" / "settings.json").read_text() == before
+
+
+def test_mirror_reverts_when_the_written_file_fails_the_ratchet(gap, monkeypatch, capsys):
+    # Negative self-test of the L3 step: a write that lands torn must be restored.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("acc_mirror", str(ENGINE))
+    eng = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(eng)
+    before = (gap / ".claude-bots" / "settings.json").read_text()
+    real = eng._write_atomic
+
+    def torn(path, text):
+        real(path, text.replace(GATES[0], "bash hooks/gutted.sh"))
+    monkeypatch.setattr(eng, "_write_atomic", torn)
+    assert eng.main(["--mirror-logins", "--root", str(gap / "repo")]) == 3
+    assert "REVERTED" in capsys.readouterr().out
+    assert (gap / ".claude-bots" / "settings.json").read_text() == before
+
+
+def test_mirror_output_names_logins_never_paths(gap):
+    out = _mirror(gap / "repo").stdout.split(" (log:")[0]
+    assert out and str(gap) not in out
+
+
+def _add_group(d, event, group):
+    body = _hooks_of(d)
+    body["hooks"].setdefault(event, []).append(group)
+    (d / "settings.json").write_text(json.dumps(body))
+
+
+def test_mirror_handles_a_piped_matcher(gap):
+    # PR #1183 round 1: "Edit|Write" split as event|matcher|command made the ratchet
+    # demand the pseudo-command "Write|..." and refuse the real logins.
+    _add_group(gap / ".claude", "PreToolUse",
+               {"matcher": "Edit|Write", "hooks": [{"type": "command", "command": "python3 hooks/w.py"}]})
+    # The backup already runs the command under another matcher, so a split that
+    # reads "Write|python3 hooks/w.py" as the command finds it nowhere.
+    _add_group(gap / ".claude-bots", "PreToolUse",
+               {"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 hooks/w.py"}]})
+    p = _mirror(gap / "repo")
+    assert p.returncode == 0, p.stdout
+    groups = _hooks_of(gap / ".claude-bots")["hooks"]["PreToolUse"]
+    assert {"matcher": "Edit|Write",
+            "hooks": [{"type": "command", "command": "python3 hooks/w.py"}]} in groups
+
+
+def test_mirror_wires_a_gate_on_every_event_the_default_does(gap):
+    # PR #1183 round 1: deduping by command put a gate the default runs on two
+    # events onto one, while command-only parity read ok.
+    _add_group(gap / ".claude", "PostToolUse",
+               {"matcher": "*", "hooks": [{"type": "command", "command": GATES[0]}]})
+    assert _mirror(gap / "repo").returncode == 0
+    hooks = _hooks_of(gap / ".claude-bots")["hooks"]
+    assert GATES[0] in [h["command"] for g in hooks["PostToolUse"] for h in g["hooks"]]
+    assert GATES[0] in [h["command"] for g in hooks["PreToolUse"] for h in g["hooks"]]
+
+
+def test_mirror_reverts_a_write_that_lands_a_gate_on_fewer_events(gap, monkeypatch, capsys):
+    # The post-write ratchet must count (event, matcher, command), not commands:
+    # a landed file that lost the PostToolUse copy still names the command once.
+    import importlib.util
+    _add_group(gap / ".claude", "PostToolUse",
+               {"matcher": "*", "hooks": [{"type": "command", "command": GATES[0]}]})
+    spec = importlib.util.spec_from_file_location("acc_mirror2", str(ENGINE))
+    eng = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(eng)
+    before = (gap / ".claude-bots" / "settings.json").read_text()
+    real = eng._write_atomic
+
+    def torn(path, text):
+        body = json.loads(text)
+        body["hooks"].pop("PostToolUse", None)
+        real(path, json.dumps(body))
+    monkeypatch.setattr(eng, "_write_atomic", torn)
+    assert eng.main(["--mirror-logins", "--root", str(gap / "repo")]) == 3
+    assert "REVERTED" in capsys.readouterr().out
+    assert (gap / ".claude-bots" / "settings.json").read_text() == before
