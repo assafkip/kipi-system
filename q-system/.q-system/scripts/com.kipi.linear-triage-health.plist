@@ -13,14 +13,14 @@
      script it runs read as an inert engine to the capability gate because nothing in
      the repo references it.
 
-     WHY 09:00 DAILY, AND WHY --apply IS ON.
+     WHY 09:00 DAILY, AND WHY THE APPLY FLAG IS ON.
 
      Daily rather than hourly because the numbers move on a human timescale; an
      hourly meter on a queue that changes daily is a cry-wolf generator. 09:00 local
      puts the read before the 03:00 DoR drafter's output has been sitting all day and
      before the 16:00 digest, so the digest reports a board this already looked at.
 
-     --apply lets it write dormancy comments. That is safe to automate in a way
+     The apply flag lets it write dormancy comments. That is safe to automate in a way
      closing is not: the comment is idempotent (DORMANT_MARKER is checked per issue
      before writing) and it changes no state. Nothing here closes an issue.
 

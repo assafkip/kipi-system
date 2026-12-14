@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  com.kipi.weekly-improve -- the registered trigger for the learning lane
+  com.kipi.weekly-improve - the registered trigger for the learning lane
   (prd-morning-brief-learns-2026-09-01, issue mbl-weekly-improve-runner).
 
   TEMPLATE. Install with:  bash q-system/.q-system/scripts/install-plist.sh weekly-improve
