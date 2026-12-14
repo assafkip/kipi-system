@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  com.kipi.lessons-drift -- the registered trigger for the drift reporter
+  com.kipi.lessons-drift - the registered trigger for the drift reporter
   (prd-lessons-rail-and-up-rail, issues lr-drift-reporter and
   lr-drift-trigger-proof): what a declared hub instance has that the skeleton
   lacks, Monday 06:45 local, before the 07:00 brief. It reads what the previous

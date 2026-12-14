@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  com.kipi.lessons-daily -- the skeleton's cross-instance learning heartbeat
+  com.kipi.lessons-daily - the skeleton's cross-instance learning heartbeat
   (distill, publish, propagate, alert).
 
   kipi-scope: skeleton-only
-  (install-plist.sh --all reads that marker and skips this template anywhere
+  (install-plist.sh in its all-labels mode reads that marker and skips this template anywhere
   but the skeleton.) SKELETON ONLY because lessons-daily.sh shells
   kipi-update.sh, which only works in the skeleton, and this label is unique
   fleet-wide by construction (prd-lessons-rail-and-up-rail, issue
