@@ -62,7 +62,8 @@ case "\$*" in
   *"pr view"*"headRefOid"*)       printf '%s\t%s\n' "\$("$REAL_GIT" -C "\$FX" rev-parse HEAD)" "the change (ASK-1)" ;;
   *"pr view"*"baseRefName"*)      echo main ;;
   *"pr diff"*)                    "$REAL_GIT" -C "\$FX" diff origin/main...HEAD ;;
-  *"pr checks"*)                  printf '%s\n' "\$CI" ;;
+  # Real gh exits 8 while a check is pending and 1 when one fails (PR #1175 round 1).
+  *"pr checks"*)                  printf '%s\n' "\$CI"; case "\$CI" in *'"fail"'*) exit 1 ;; *'"pending"'*) exit 8 ;; esac ;;
   *"api"*"statuses"*)             echo '{}' ;;
   *"pr comment"*)                 echo "https://github.com/assafkip/x/pull/1#issuecomment-1" ;;
   *"api"*)                        echo '{}' ;;
@@ -146,6 +147,20 @@ if ! light_status "$T" >/dev/null && grep -q 'full review: not light (KIPI_REVIE
   ok "KIPI_REVIEW_LIGHT=0: full review"
 else
   bad "KIPI_REVIEW_LIGHT=0 still took the light lane"
+fi
+
+# --- 6. an earlier REQUEST CHANGES is answered by a review, not the light lane ------
+mk_target prior app/tool.py 3 >/dev/null
+mkdir -p "$W/home-prior/.config/kipi/pr-reviews"
+printf '{"verdict":"REQUEST CHANGES","pr":1,"usable":true}\n' \
+  > "$W/home-prior/.config/kipi/pr-reviews/assafkip_prior__pr-1.verdict.json"
+run prior "$GREEN"
+T="$W/prior"
+if ! light_status "$T" >/dev/null && grep -q 'full review: not light (the last review said REQUEST CHANGES' "$T/run.out"; then
+  ok "a PR whose last review asked for changes gets the full review"
+else
+  bad "a PR with an open REQUEST CHANGES took the light lane:
+$(grep -E 'light|full review' "$T/run.out" | head -5)"
 fi
 
 echo "PASS: $PASS  FAIL: $FAILS"

@@ -1758,6 +1758,15 @@ light_lane_why() {   # prints why this PR is NOT light, or LIGHT:<note> when it 
   [ "${KIPI_REVIEW_LIGHT:-1}" = "0" ] && { echo "KIPI_REVIEW_LIGHT=0"; return; }
   [ "$REPLAY" = "1" ] && { echo "a replay"; return; }
   [ "$ENGINE" = "claude" ] || { echo "engine $ENGINE"; return; }
+  # AN OPEN REQUEST FOR CHANGES IS ANSWERED BY A REVIEW (PR #1175 round 1, major 2): a PR
+  # whose last model verdict asked for changes could shrink to tier S and get a green no
+  # model looked at. Only a PR with no verdict yet, or an approving one, can go light.
+  local prev
+  prev="$(verdict_from_record "$(verdict_record_path "$VERDICT_DIR" "$REVIEW_SLUG" "$PR")" 2>/dev/null || true)"
+  case "$prev" in
+    ""|"APPROVE"|"APPROVE WITH NITS") ;;
+    *) echo "the last review said $prev; a full review checks it was answered"; return ;;
+  esac
   local bn base sz rt
   bn="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null || true)"
   base="$(git -C "$REVIEW_ROOT" rev-parse --verify --quiet "refs/remotes/origin/${bn:-main}^{commit}" 2>/dev/null || true)"
@@ -1778,8 +1787,13 @@ light_lane_why() {   # prints why this PR is NOT light, or LIGHT:<note> when it 
 }
 # light_ci_state -> pass | pending | fail:<names>. The reviewer's own contexts are left out:
 # the hosted reviewer runs THIS script inside CI, and waiting on itself would never end.
+# gh pr checks EXITS NON-ZERO while a check is pending (8) or failing (1), so its output is
+# taken first and its code ignored: under pipefail a `| python3 ... || echo pending` added a
+# second line and the lane never saw "pass" (PR #1175 round 1, major 1).
 light_ci_state() {
-  gh pr checks "$PR" $KIPI_GH_REPO_ARGS --json name,bucket 2>/dev/null | python3 -c '
+  local rows
+  rows="$(gh pr checks "$PR" $KIPI_GH_REPO_ARGS --json name,bucket 2>/dev/null || true)"
+  printf '%s' "$rows" | python3 -c '
 import json, sys
 own = {"kipi/reviewer-approved", "kipi/codex-approved", "reviewer-floor", "reviewer-hosted"}
 try:
