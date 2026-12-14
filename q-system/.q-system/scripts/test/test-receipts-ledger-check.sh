@@ -163,9 +163,16 @@ print(p)
 PY
 }
 unstage_frags() { git rm -r -q --cached "$FRAGS" >/dev/null 2>&1 || true; rm -f "$FRAGS"/*.jsonl; }
-BLOCKED_LINE="$(grep -E '^[[:space:]]+blocked=\$\(git diff --cached' "$ROOT/lefthook.yml" | sed 's/^[[:space:]]*//')"
-[ -n "$BLOCKED_LINE" ] || fail "could not find lefthook.yml's blocked-paths line to test"
-blocked_by_lefthook() { local blocked; eval "$BLOCKED_LINE"; [ -n "$blocked" ]; }
+# The pattern moved out of lefthook.yml into one script that lefthook and CI both run
+# (ASK-6259); this calls it the way lefthook does. Exit 1 is "blocked", 2 is an error.
+BLOCKED_CHECK="$ROOT/q-system/.q-system/scripts/blocked-paths-check.sh"
+[ -f "$BLOCKED_CHECK" ] || fail "could not find blocked-paths-check.sh to test"
+blocked_by_lefthook() {
+  local rc=0
+  bash "$BLOCKED_CHECK" --staged >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 2 ] && fail "blocked-paths-check.sh errored (rc 2)"
+  [ "$rc" -eq 1 ]
+}
 
 F="$(frag_write "$VALID")"
 git add -f "$F"

@@ -148,12 +148,14 @@ check_eq "converge refuses code after review"         "refuse" "$(roa "$REVIEWED
 
 # One name, three places: the writer that makes it, the commit gate that admits it,
 # and this rule. A drift between them is a receipt one of them refuses.
-LEFTHOOK="$HERE/../../../../lefthook.yml"
-if [ -f "$LEFTHOOK" ]; then
-  check_eq "lefthook's blocked-paths exception is this exact regex" "yes" \
-    "$(grep -qF -- "$RECEIPT_FRAGMENT_RE" "$LEFTHOOK" && echo yes || echo no)"
+# The commit gate's copy of the pattern is blocked-paths-check.sh since ASK-6259, which
+# lefthook and CI both run; lefthook.yml only calls it.
+BLOCKED_CHECK="$HERE/../blocked-paths-check.sh"
+if [ -f "$BLOCKED_CHECK" ]; then
+  check_eq "the blocked-paths exception is this exact regex" "yes" \
+    "$(grep -qF -- "$RECEIPT_FRAGMENT_RE" "$BLOCKED_CHECK" && echo yes || echo no)"
 else
-  echo "  skip: no lefthook.yml beside this checkout (an instance), regex parity is checked in the skeleton"
+  echo "  skip: no blocked-paths-check.sh beside this checkout, regex parity is checked in the skeleton"
 fi
 WRITER_DIR="$HERE/../../../../plugins/prd-os/scripts"
 if [ -f "$WRITER_DIR/ledger_fragments.py" ]; then
