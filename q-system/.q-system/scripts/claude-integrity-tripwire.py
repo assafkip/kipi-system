@@ -249,11 +249,9 @@ def save_baseline(root, entries, last_alarm=""):
     previous = load_baseline(root) or {}
     doc = {
         # ASK-6949: the remote whose default branch counts as reviewed, pinned the
-        # first time a baseline is written and carried forward after that, and the
-        # HEAD the entries were measured at (the branch-switch removal rule reads it).
+        # first time a baseline is written and carried forward after that.
         "canonical_remote": (previous.get("canonical_remote")
                              or pinned_remote(root, previous)),
-        "head": _git_line(root, ["rev-parse", "HEAD"]),
         "schema_version": 1,
         "generated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "note": "Sanctioned content of .claude/. See claude-integrity-tripwire.py (ASK-282).",
@@ -417,15 +415,19 @@ def save_and_reload(root, entries, baseline):
 
 def measure(root, paths):
     """Record each path's sanctioned identity: link TARGET for a symlink,
-    content hash + git blob for a regular file. Never the target's contents."""
+    content hash + git blob for a regular file. Never the target's contents.
+    "head" is the commit the entry was measured at (ASK-6949): the branch-switch
+    rule reads it per entry, so a later save that only moves last_alarm cannot
+    shift it under an entry measured elsewhere."""
     entries = {}
+    head = _git_line(root, ["rev-parse", "HEAD"])
     for rel in paths:
         full = os.path.join(root, rel)
         if os.path.islink(full):
             entries[rel] = {"symlink": os.readlink(full), "sha256": "", "blob": ""}
         else:
             entries[rel] = {"sha256": sha256_file(full), "blob": git_blob_id(root, rel),
-                            "exec": is_executable(full)}
+                            "exec": is_executable(full), "head": head}
     return entries
 
 
@@ -499,7 +501,11 @@ def attributable(root, rel):
     if not os.path.isfile(full) or os.path.islink(full):
         return False
     head = git_head_blob(root, rel)
-    return bool(head) and head == git_blob_id(root, rel, write=False)
+    if not head or head != git_blob_id(root, rel, write=False):
+        return False
+    # Same bytes with the exec bit flipped is not what HEAD records (PR #1166 review r1).
+    mode = _git_line(root, ["ls-tree", "HEAD", "--", rel]).split(" ", 1)[0]
+    return (mode == "100755") == is_executable(full)
 
 
 def _git_line(root, argv):
@@ -512,7 +518,12 @@ def _git_line(root, argv):
         return ""
 
 
-_GITHUB_REMOTE = re.compile(r"github\.com[:/]+([^/\s]+/[^/\s]+?)(?:\.git)?/*$", re.I)
+# Anchored to the real GitHub URL forms only (PR #1166 review r1, major): unanchored,
+# a local bare repo at /tmp/x/github.com/<owner>/<repo>.git matched and forged the pin.
+_GITHUB_REMOTE = re.compile(
+    r"^(?:(?:https?|ssh|git)://(?:[^@/\s]+@)?github\.com(?::\d+)?/"
+    r"|[^@/\s]+@github\.com:)"
+    r"([^/\s]+/[^/\s]+?)(?:\.git)?/*$", re.I)
 
 
 def canonical_url(url):
@@ -621,8 +632,8 @@ def switched_away(root, baseline, rel):
     """
     if not rel.startswith(".claude" + os.sep):
         return False
-    then = (baseline or {}).get("head") or ""
-    blob = ((baseline or {}).get("entries", {}).get(rel) or {}).get("blob") or ""
+    rec = (baseline or {}).get("entries", {}).get(rel) or {}
+    then, blob = rec.get("head") or "", rec.get("blob") or ""
     if not then or not blob or git_head_blob(root, rel):
         return False
     if ref_blob(root, then, rel) != blob:
@@ -829,6 +840,10 @@ def restore(root, baseline, modified, added, removed):
         os.makedirs(os.path.dirname(full), exist_ok=True)
         with open(full, "wb") as fh:
             fh.write(content)
+        if "exec" in rec:
+            # Content alone left a chmod -x in place (PR #1166 review r1, minor).
+            mode = os.stat(full).st_mode
+            os.chmod(full, (mode | 0o111) if rec["exec"] else (mode & ~0o111))
         restored.append(rel)
 
     for rel in added:
@@ -885,7 +900,10 @@ def main(argv=None):
             entries = dict(base.get("entries", {}))
             current = set(watch_set(root))
             for rel in args.register:
-                rel = os.path.relpath(os.path.abspath(os.path.join(root, rel)), root)
+                if os.path.abspath(os.path.expanduser(rel)) == home_guard_path():
+                    rel = home_guard_path()  # the one watched path outside the repo
+                else:
+                    rel = os.path.relpath(os.path.abspath(os.path.join(root, rel)), root)
                 if rel in current:
                     entries.update(measure(root, [rel]))
                 else:
@@ -970,12 +988,22 @@ def verify(root, args):
     modified, added, removed = diff(root, baseline)
 
     # A removal caused by checking out a branch that never had the file is not drift.
-    # Same rule in both modes (the round-5 lesson below).
-    switched = [r for r in removed if switched_away(root, baseline, r)]
-    if switched:
-        entries = {k: v for k, v in baseline.get("entries", {}).items() if k not in switched}
+    # The entry STAYS in the baseline (PR #1166 review r1, major): dropping it made the
+    # return checkout page "1 added", moving the alarm to the other leg. Same rule in
+    # both modes (the round-5 lesson below).
+    removed = [r for r in removed if not switched_away(root, baseline, r)]
+
+    # The home guard on a tree armed before ASK-6949 is "added" forever, since no
+    # git path can sanction a file outside the repo (PR #1166 review r1, major). On
+    # first sight it is recorded once, with a page that says so; every later change
+    # to it is drift as usual.
+    guard = home_guard_path()
+    if guard in added and guard not in baseline.get("entries", {}):
+        entries = dict(baseline.get("entries", {}))
+        entries.update(measure(root, [guard]))
         baseline = save_and_reload(root, entries, baseline)
-        removed = [r for r in removed if r not in set(switched)]
+        added = [r for r in added if r != guard]
+        notify(root, "tripwire: now watching the home guard %s (first sight, recorded)" % guard)
 
     # THE RE-BASELINE PATH: absorb a drifted file whose content equals its git
     # HEAD blob AND whose HEAD is contained in a remote's DEFAULT branch. That

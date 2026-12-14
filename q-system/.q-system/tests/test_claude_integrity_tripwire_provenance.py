@@ -198,3 +198,85 @@ def test_an_untracked_rule_removed_is_not_a_branch_switch(world):
     (root / ".claude/rules/local.md").unlink()
     res = tripwire(env, root, "--check")
     assert res.returncode == 1 and "SECURITY" in res.stderr, res.stdout + res.stderr
+
+
+# ---- PR #1166 review round 1 ---------------------------------------------------------
+
+def test_a_local_path_ending_in_a_github_slug_never_forges_the_pin(world):
+    """r1 major: an unanchored match let /x/github.com/<owner>/<repo>.git pass as GitHub."""
+    import json
+    env, root, tmp = world
+    baseline = root / "q-system" / ".q-system" / "claude-integrity-baseline.json"
+    doc = json.loads(baseline.read_text())
+    doc["canonical_remote"] = "github.com/acme/inst"
+    baseline.write_text(json.dumps(doc))
+    forge = tmp / "forge" / "github.com" / "acme" / "inst.git"
+    forge.parent.mkdir(parents=True)
+    git(env, tmp, "clone", "-q", "--bare", str(tmp / "origin.git"), str(forge))
+    git(env, root, "remote", "add", "x", str(forge))
+    write(root, ".claude/rules/base.md", "TAMPERED via a forged slug\n")
+    git(env, root, "commit", "-q", "-am", "tamper")
+    git(env, root, "push", "-q", "x", "HEAD:main")
+    git(env, root, "fetch", "-q", "x")
+    git(env, root, "remote", "set-head", "x", "main")
+    res = tripwire(env, root, "--enforce")
+    assert res.returncode == 1, res.stdout + res.stderr
+
+
+def test_switching_back_to_the_branch_is_quiet_too(world):
+    """r1 major: dropping the entry moved the alarm to the return checkout."""
+    env, root, _ = world
+    branch_with_rule(env, root, "feature", ".claude/rules/extra.md")
+    assert tripwire(env, root, "--baseline").returncode == 0
+    git(env, root, "checkout", "-q", "main")
+    assert tripwire(env, root, "--check").returncode == 0
+    git(env, root, "checkout", "-q", "feature")
+    res = tripwire(env, root, "--check")
+    assert res.returncode == 0 and "SECURITY" not in res.stderr, res.stdout + res.stderr
+
+
+def test_an_armed_tree_records_the_home_guard_on_first_sight_then_watches_it(world):
+    """r1 major: a tree armed before the guard was watched saw it as 'added' forever."""
+    env, root, _ = world
+    guard = Path(env["HOME"]) / ".claude" / "hooks" / "destructive-op-deny.sh"
+    guard.parent.mkdir(parents=True)
+    guard.write_text("#!/bin/bash\nexit 2\n")
+    guard.chmod(0o755)
+    first = tripwire(env, root, "--enforce")
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert tripwire(env, root, "--check").returncode == 0
+    guard.chmod(0o644)
+    res = tripwire(env, root, "--check")
+    assert res.returncode == 1 and "destructive-op-deny.sh" in res.stderr, res.stderr
+
+
+def test_register_sanctions_the_home_guard_by_its_path(world):
+    env, root, _ = world
+    guard = Path(env["HOME"]) / ".claude" / "hooks" / "destructive-op-deny.sh"
+    guard.parent.mkdir(parents=True)
+    guard.write_text("#!/bin/bash\nexit 2\n")
+    guard.chmod(0o755)
+    assert tripwire(env, root, "--baseline").returncode == 0
+    guard.write_text("#!/bin/bash\nexit 2 # v2\n")
+    assert tripwire(env, root, "--check").returncode == 1
+    assert tripwire(env, root, "--register", str(guard)).returncode == 0
+    res = tripwire(env, root, "--check")
+    assert res.returncode == 0, res.stdout + res.stderr
+
+
+def test_a_tracked_hook_losing_its_exec_bit_is_not_absorbed_and_is_restored(world):
+    """r1 minor: same bytes, chmod -x, used to read as git-attributable at rc 0."""
+    env, root, _ = world
+    hook = root / ".claude" / "hooks" / "gate.sh"
+    write(root, ".claude/hooks/gate.sh", "#!/bin/bash\nexit 2\n")
+    hook.chmod(0o755)
+    git(env, root, "add", "-A")
+    git(env, root, "commit", "-q", "-m", "hook")
+    git(env, root, "push", "-q", "origin", "main")
+    git(env, root, "fetch", "-q", "origin")
+    assert tripwire(env, root, "--baseline").returncode == 0
+    hook.chmod(0o644)
+    res = tripwire(env, root, "--check")
+    assert res.returncode == 1 and "gate.sh" in res.stderr, res.stdout + res.stderr
+    tripwire(env, root, "--enforce")
+    assert os.stat(hook).st_mode & 0o111, "restore left the hook without its exec bit"
