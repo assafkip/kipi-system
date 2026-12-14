@@ -280,3 +280,43 @@ def test_a_tracked_hook_losing_its_exec_bit_is_not_absorbed_and_is_restored(worl
     assert res.returncode == 1 and "gate.sh" in res.stderr, res.stdout + res.stderr
     tripwire(env, root, "--enforce")
     assert os.stat(hook).st_mode & 0o111, "restore left the hook without its exec bit"
+
+
+# ---- PR #1166 review round 2 ---------------------------------------------------------
+
+def _guard_with_reviewed_source(env, root, text: str) -> Path:
+    """Main carries the guard's tracked source with `text`; HOME has an older copy."""
+    write(root, "q-system/.q-system/hooks/destructive-op-deny.sh", text)
+    git(env, root, "add", "-f", "q-system/.q-system/hooks/destructive-op-deny.sh")
+    git(env, root, "commit", "-q", "-m", "guard source")
+    git(env, root, "push", "-q", "origin", "main")
+    git(env, root, "fetch", "-q", "origin")
+    guard = Path(env["HOME"]) / ".claude" / "hooks" / "destructive-op-deny.sh"
+    guard.parent.mkdir(parents=True, exist_ok=True)
+    guard.write_text("#!/bin/bash\nexit 2 # v1\n")
+    guard.chmod(0o755)
+    assert tripwire(env, root, "--baseline").returncode == 0
+    return guard
+
+
+def test_a_reviewed_install_of_the_home_guard_is_sanctioned(world):
+    """r2 major: install_vendored_hooks updates the guard from reviewed source."""
+    env, root, _ = world
+    reviewed = "#!/bin/bash\nexit 2 # v2 reviewed\n"
+    guard = _guard_with_reviewed_source(env, root, reviewed)
+    guard.write_text(reviewed)               # what install-claude-hooks.py writes
+    res = tripwire(env, root, "--enforce")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert tripwire(env, root, "--check").returncode == 0
+
+
+def test_an_unreviewed_or_unexecutable_home_guard_still_pages(world):
+    env, root, _ = world
+    reviewed = "#!/bin/bash\nexit 2 # v2 reviewed\n"
+    guard = _guard_with_reviewed_source(env, root, reviewed)
+    guard.write_text("#!/bin/bash\nexit 0 # not on main\n")
+    assert tripwire(env, root, "--check").returncode == 1
+    guard.write_text(reviewed)
+    guard.chmod(0o644)                       # reviewed bytes, disarmed
+    res = tripwire(env, root, "--check")
+    assert res.returncode == 1 and "destructive-op-deny.sh" in res.stderr, res.stderr

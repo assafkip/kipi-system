@@ -107,6 +107,27 @@ def home_guard_path():
     return os.path.join(os.path.expanduser("~"), HOME_GUARD_REL)
 
 
+# The tracked source install-claude-hooks.py copies to the home guard.
+HOME_GUARD_SOURCE_REL = os.path.join("q-system", ".q-system", "hooks", "destructive-op-deny.sh")
+
+
+def home_guard_is_reviewed(root, refs):
+    """True when the home guard is executable and its bytes are exactly the blob a
+    pinned default branch tip carries for its tracked source.
+
+    why (PR #1166 review r2, major): install_vendored_hooks updates the guard on every
+    instance from reviewed source, and with no sanctioning path each tree paged and
+    exited 2 on every tool call until a human re-baselined it. This is the same
+    provenance rule file_is_reviewed() applies inside the repo, keyed to the source.
+    A 0644 copy or any byte that main never reviewed still pages."""
+    guard = home_guard_path()
+    if os.path.islink(guard) or not os.path.isfile(guard) or not is_executable(guard):
+        return False
+    have = git_blob_id(root, guard, write=False)
+    return bool(have) and any(ref_blob(root, ref, HOME_GUARD_SOURCE_REL) == have
+                              for ref in refs)
+
+
 BASELINE_REL = os.path.join("q-system", ".q-system", "claude-integrity-baseline.json")
 QUARANTINE_REL = os.path.join("q-system", "output", "claude-integrity", "quarantine")
 
@@ -998,6 +1019,12 @@ def verify(root, args):
     # first sight it is recorded once, with a page that says so; every later change
     # to it is drift as usual.
     guard = home_guard_path()
+    if guard in modified and home_guard_is_reviewed(root, remote_default_refs(root, baseline)):
+        # A reviewed install, not a tamper: re-record it, same in both modes.
+        entries = dict(baseline.get("entries", {}))
+        entries.update(measure(root, [guard]))
+        baseline = save_and_reload(root, entries, baseline)
+        modified = [r for r in modified if r != guard]
     if guard in added and guard not in baseline.get("entries", {}):
         entries = dict(baseline.get("entries", {}))
         entries.update(measure(root, [guard]))
