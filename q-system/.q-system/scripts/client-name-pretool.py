@@ -87,6 +87,12 @@ def _token_streams(command: str) -> list:
     return streams
 
 
+def _unquote(v: str) -> str:
+    """A naive-stream value keeps its quotes (`--body-file="b.md"`); shlex drops them.
+    PR #1185 review, minor 2: when shlex failed, the quoted value was never a file."""
+    return v[1:-1] if len(v) > 1 and v[0] == v[-1] and v[0] in "'\"" else v
+
+
 def _is_punct(tok: str) -> bool:
     return bool(tok) and set(tok) <= PUNCT
 
@@ -94,12 +100,16 @@ def _is_punct(tok: str) -> bool:
 def body_sources(command: str, cwd: str) -> tuple:
     """(paths to read, raw candidates skipped as unresolvable).
 
-    Candidates, anywhere in the command: the word after -F or --body-file, a
-    --body-file=X, the target of every `<`, and every argument of `cat`. A relative
-    candidate is tried against the session cwd and against every directory a `cd`
-    in the command names (alone and chained in order). Whatever is a file is read.
+    Candidates, anywhere in the command: the word after -F or --body-file, and
+    the glued forms --body-file=X, -FX and -F=X. When a body comes from stdin
+    (`-F -`), also the target of every `<` and every argument of `cat`; otherwise
+    those are inputs to other commands, and reading them blocked a clean body,
+    including the redact-then-post chain the refusal recommends (PR #1185 review,
+    minor 3). A relative candidate is tried against the session cwd and against
+    every directory a `cd` in the command names (alone and chained in order).
+    Whatever is a file is read.
     """
-    raws, cds = [], []
+    raws, stdin_raws, cds = [], [], []
     for toks in _token_streams(command):
         cat = False
         for i, t in enumerate(toks):
@@ -107,17 +117,22 @@ def body_sources(command: str, cwd: str) -> tuple:
             if _is_punct(t):
                 cat = False
                 if t == "<" and nxt and not _is_punct(nxt):
-                    raws.append(nxt)
+                    stdin_raws.append(nxt)
                 continue
             if cat and not t.startswith("-"):
-                raws.append(t)
+                stdin_raws.append(t)
             if t in ("-F", "--body-file") and nxt and not _is_punct(nxt):
                 raws.append(nxt)
             elif t.startswith("--body-file="):
-                raws.append(t.split("=", 1)[1])
+                raws.append(_unquote(t.split("=", 1)[1]))
+            elif t.startswith("-F") and len(t) > 2:
+                # pflag's glued short form: -FX and -F=X (PR #1185 review, minor 2).
+                raws.append(_unquote(t[2:].removeprefix("=")))
             elif t == "cd" and nxt and not _is_punct(nxt):
                 cds.append(nxt)
             cat = cat or t == "cat"
+    if "-" in raws:
+        raws += stdin_raws
 
     base = Path(cwd or ".")
     dirs, chain = [base], base
@@ -150,13 +165,15 @@ def body_sources(command: str, cwd: str) -> tuple:
 
 def check_bash(command: str, cwd: str):
     """(exit code, stderr message) for one Bash command."""
-    if not GH_PR_WRITE.search(command or ""):
+    # Joined first, as bash does: `gh pr \<newline> create` is a gh pr write
+    # (PR #1185 review, minor 1).
+    if not GH_PR_WRITE.search((command or "").replace("\\\r\n", "").replace("\\\n", "")):
         return 0, ""
     guard = _load_guard()
     tokens = guard.load_tokens()
     if not tokens:
         return 0, ""
-    texts = [command]
+    texts, names = [command], ["the command text"]
     found, skipped = body_sources(command, cwd)
     for raw in skipped:
         # Never a block (PR #1138 RCA): blocking an unresolvable path refused
@@ -167,6 +184,7 @@ def check_bash(command: str, cwd: str):
         try:
             with open(path, "rb") as fh:
                 texts.append(fh.read(MAX_READ).decode("utf-8", errors="replace"))
+                names.append(str(path))
         except OSError:
             print(f"client-name-pretool: {path} could not be read and was not checked",
                   file=sys.stderr)
@@ -176,8 +194,15 @@ def check_bash(command: str, cwd: str):
     n = len(guard.hits(joined, tokens))
     if not n:
         return 0, ""
-    return 2, (f"BLOCKED by client-name-pretool (ASK-7014): this gh pr text names "
-               f"{n} client/deal term(s). Terms are not printed. Find them with "
+    # Where, never what: the agent needs to know which
+    # source to fix (PR #1185 review, minor 3: an over-read input was blamed on
+    # "this gh pr text").
+    # A path can itself carry a term (a folder named after the client): withheld then.
+    where = [nm if not guard.hits(nm, tokens) else "a file whose path names a term (withheld)"
+             for nm, t in zip(names, texts) if guard.hits(t, tokens)]
+    return 2, (f"BLOCKED by client-name-pretool (ASK-7014): this gh pr call names "
+               f"{n} client/deal term(s), found in: {'; '.join(where)}. Terms are not "
+               f"printed. Find them with "
                f"`python3 {GUARD} --redact < <body-file>` and replace each with a "
                f"generic label. Intended (recorded permission): put "
                f"'client-name-guard-skip: <reason>' on its own line in the body.")

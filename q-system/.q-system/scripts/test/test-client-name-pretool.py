@@ -151,9 +151,33 @@ def main(hook):
             ("-F - from a < redirect after cd", "cd sub && gh pr comment 3 -F - < b.md"),
             ("cat pipe after cd", "cd sub && cat b.md | gh pr comment 3 -F -"),
         ]
+        table += [  # PR #1185 review, minors 1 and 2.
+            ("continuation inside the gh pr phrase", "gh pr \\\n create --body-file sub/b.md"),
+            ("quoted --body-file= with an apostrophe elsewhere",
+             "echo it's && gh pr create --body-file=\"sub/b.md\""),
+            ("glued -FX", "gh pr comment 3 -Fsub/b.md"),
+            ("glued -F=X", "gh pr comment 3 -F=sub/b.md"),
+        ]
         for name, cmd in table:
             rc, err = run(h, home, bash(cmd, cwd=tmp))
             record(f"REGRESSION construct: {name} BLOCKS", rc == 2, f"rc={rc} {err.strip()[:120]}")
+
+        # PR #1185 review, minor 3: an input to another command is not the body.
+        (Path(tmp) / "clean.md").write_text("generic fix\n")
+        rc, err = run(h, home, bash(
+            f"python3 redact.py < sub/b.md > /dev/null && gh pr create --body-file clean.md", cwd=tmp))
+        record("a < input to another command does not block a clean body file", rc == 0,
+               f"rc={rc} {err.strip()[:120]}")
+        rc, err = run(h, home, bash("cat sub/b.md | gh pr comment 3 -F -", cwd=tmp))
+        record("a refusal names where the term was found (a path, never the term)",
+               rc == 2 and "sub/b.md" in err and CLIENT.lower() not in err.lower(), f"rc={rc}")
+
+        named = Path(tmp) / CLIENT.lower()
+        named.mkdir()
+        (named / "b.md").write_text(f"about {CLIENT}\n")
+        rc, err = run(h, home, bash(f"gh pr create --body-file {named / 'b.md'}"))
+        record("a body path that names the client is withheld from the refusal",
+               rc == 2 and CLIENT.lower() not in err.lower() and "withheld" in err, f"rc={rc}")
 
         rc, _ = run(h, home, {"tool_name": "Read", "tool_input": {"file_path": "/x"}})
         record("another tool is ignored", rc == 0, f"rc={rc}")
