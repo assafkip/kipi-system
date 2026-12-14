@@ -650,6 +650,8 @@ post_reviewer_status() {
   [ -n "${REVIEW_BASE:-}" ] && desc="delta ${REVIEW_BASE:0:8}..${sha:0:8}: $desc"
   # A carried approval says where it came from, so it never reads as a review of this sha (ASK-6785).
   [ -n "${CARRY_FROM:-}" ] && desc="carried ${CARRY_FROM:0:8}->${sha:0:8}, PR diff unchanged, no new review: $desc"
+  # A light-lane approval says so, so it never reads as a model's review (ASK-6245).
+  [ -n "${LIGHT_NOTE:-}" ] && desc="light lane, ${LIGHT_NOTE}, no model review: $desc"
   desc="$(printf '%.140s' "$desc")"
   # STATUS_REPO_PATH, not {owner}/{repo}: `gh api` resolves those placeholders
   # from the CWD repo and accepts no -R, so an unattended run posted
@@ -1738,6 +1740,116 @@ except Exception: print("0")' "$SAME_HEAD_REC" 2>/dev/null || echo 0)"
   fi
   echo "  delta: nothing new since the last reviewed sha ${HEAD_SHA:0:12}, but the record is not reused ($_same_why); reading the whole PR."
 fi
+
+# LIGHT LANE (ASK-6245). Founder 2026-12-02: "File it, don't do a full review on a tiny
+# change." Consulting PR #742 (one function, one test, two config rows) waited ~10 min for
+# a full model review on top of a 9-min commit hook and 10-13 min of CI.
+# THE THRESHOLD IS NOT A NEW NUMBER. Light means BOTH, read from the whole PR (base...head),
+# never the delta: change-size.py says tier S (at most 20 changed lines of app code and no
+# escalator: the fleet's one definition of small, the same one that sizes CI), AND
+# review-tier.py finds no EXPLICIT trigger (a loop-critical script, settings wiring, a
+# required check, a data path, a single-writer chokepoint, a scar comment). Its "unknown is
+# not safe" catch-all is not a trigger here: it would make every code change full-review and
+# the lane would carry docs only. The light check is that size test plus CI green on the
+# head; the status says "light lane" so nobody reads it as a model's read.
+# KIPI_REVIEW_LIGHT=0 turns the lane off.
+LIGHT_NOTE=""
+light_lane_why() {   # prints why this PR is NOT light, or LIGHT:<note> when it is (runs in $(), so it cannot set vars)
+  [ "${KIPI_REVIEW_LIGHT:-1}" = "0" ] && { echo "KIPI_REVIEW_LIGHT=0"; return; }
+  [ "$REPLAY" = "1" ] && { echo "a replay"; return; }
+  [ "$ENGINE" = "claude" ] || { echo "engine $ENGINE"; return; }
+  # AN OPEN REQUEST FOR CHANGES IS ANSWERED BY A REVIEW (PR #1175 round 1, major 2): a PR
+  # whose last model verdict asked for changes could shrink to tier S and get a green no
+  # model looked at. Only a PR with no verdict yet, or an approving one, can go light.
+  local prev
+  prev="$(verdict_from_record "$(verdict_record_path "$VERDICT_DIR" "$REVIEW_SLUG" "$PR")" 2>/dev/null || true)"
+  case "$prev" in
+    ""|"APPROVE"|"APPROVE WITH NITS") ;;
+    *) echo "the last review said $prev; a full review checks it was answered"; return ;;
+  esac
+  local bn base sz rt
+  bn="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null || true)"
+  base="$(git -C "$REVIEW_ROOT" rev-parse --verify --quiet "refs/remotes/origin/${bn:-main}^{commit}" 2>/dev/null || true)"
+  [ -n "$base" ] || { echo "no origin/${bn:-main} in the review tree to size the PR against"; return; }
+  sz="$(python3 "$SCRIPT_DIR/change-size.py" --base "$base" --repo-root "$REVIEW_ROOT" --json 2>/dev/null \
+        | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["tier"], d["app_lines"], "; ".join(d["reasons"])[:120])' 2>/dev/null || true)"
+  case "$sz" in
+    "S "*) ;;
+    "") echo "change-size.py could not size the PR"; return ;;
+    *) echo "size tier ${sz%% *} (${sz#* })"; return ;;
+  esac
+  git -C "$REVIEW_ROOT" diff "$base...HEAD" > "$PR_CONTEXT_DIR/light.diff" 2>/dev/null \
+    || { echo "could not read the PR diff for review-tier.py"; return; }
+  rt="$(python3 "$SCRIPT_DIR/review-tier.py" --diff-file "$PR_CONTEXT_DIR/light.diff" --root "$REVIEW_ROOT" --json 2>/dev/null \
+        | python3 -c 'import json,sys; d=json.load(sys.stdin); print("ok" if d.get("explicit") is False else "x " + (d["reasons"] or ["?"])[0][:120])' 2>/dev/null || true)"
+  [ "$rt" = "ok" ] || { echo "review-tier.py: ${rt#x }"; return; }
+  local rest="${sz#S }"; echo "LIGHT:size S (${rest%% *} app lines)"
+}
+# light_ci_state -> pass | pending | fail:<names>. The reviewer's own contexts are left out:
+# the hosted reviewer runs THIS script inside CI, and waiting on itself would never end.
+# gh pr checks EXITS NON-ZERO while a check is pending (8) or failing (1), so its output is
+# taken first and its code ignored: under pipefail a `| python3 ... || echo pending` added a
+# second line and the lane never saw "pass" (PR #1175 round 1, major 1).
+light_ci_state() {
+  local rows
+  rows="$(gh pr checks "$PR" $KIPI_GH_REPO_ARGS --json name,bucket 2>/dev/null || true)"
+  printf '%s' "$rows" | python3 -c '
+import json, sys
+own = {"kipi/reviewer-approved", "kipi/codex-approved", "reviewer-floor", "reviewer-hosted"}
+try:
+    rows = [r for r in json.load(sys.stdin) if r.get("name") not in own]
+except Exception:
+    print("pending"); sys.exit()
+bad = sorted({r["name"] for r in rows if r.get("bucket") in ("fail", "cancel")})
+if bad:
+    print("fail:" + ",".join(bad))
+elif not rows or any(r.get("bucket") == "pending" for r in rows):
+    print("pending")
+else:
+    print("pass")' 2>/dev/null || echo pending
+}
+_light_why="$(light_lane_why)"
+case "$_light_why" in LIGHT:*) LIGHT_NOTE="${_light_why#LIGHT:}"; _light_why="" ;; esac
+if [ -z "$_light_why" ] && [ -n "$LIGHT_NOTE" ]; then
+  echo "  light lane: $LIGHT_NOTE, no explicit review-tier trigger. Waiting for CI on ${HEAD_SHA:0:12}; no model review."
+  _ci="pending"; _ci_end=$((SECONDS + ${KIPI_REVIEW_LIGHT_CI_WAIT:-1800}))
+  while :; do
+    _ci="$(light_ci_state)"
+    [ "$_ci" = "pending" ] && [ "$SECONDS" -lt "$_ci_end" ] || break
+    sleep "${KIPI_REVIEW_LIGHT_POLL:-30}"
+  done
+  command rm -rf -- "$PR_CONTEXT_DIR"
+  case "$_ci" in
+    pass)
+      LIGHT_NOTE="$LIGHT_NOTE, CI green"
+      VERDICT="APPROVE"; DEGRADED=0; REVIEW_BASE=""
+      # The same record shape every reader already takes, marked light, written by the one
+      # path builder. No review .md, so no round is spent.
+      python3 - "$(verdict_record_write_path "$VERDICT_DIR" "$REVIEW_SLUG" "$PR")" "$PR" "$ISSUE" "$HEAD_SHA" "$ENGINE" "${INVOKER:-}" "$LIGHT_NOTE" "$(TS)" <<'PY'
+import json, sys
+out, pr, issue, head, engine, invoker, note, ts = sys.argv[1:9]
+json.dump({"pr": int(pr), "issue": issue, "verdict": "APPROVE", "stated": "APPROVE",
+           "derived": "", "source": "light-lane", "engine": engine, "reviewed_by": "light-lane",
+           "degraded": False, "invoker": invoker, "usable": True, "light": True,
+           "light_reason": note, "round": 0, "review": "", "head_sha": head, "ts": ts},
+          open(out, "w"), indent=2)
+PY
+      echo "  light-lane verdict: APPROVE ($LIGHT_NOTE)"
+      if [ "$POST" = "1" ]; then
+        post_reviewer_status "$HEAD_SHA" "$VERDICT" ""
+      else
+        echo "  dry run: --post would post $STATUS_CONTEXT=success (light lane) on ${HEAD_SHA:0:12}"
+      fi
+      exit 0 ;;
+    fail:*)
+      echo "REFUSING (light lane): CI is red on ${HEAD_SHA:0:12} (${_ci#fail:}). A tiny change gets no model review, and no approval while CI fails. Fix CI and re-run. No status posted." >&2
+      exit 1 ;;
+    *)
+      echo "  light lane: CI still pending after ${KIPI_REVIEW_LIGHT_CI_WAIT:-1800}s on ${HEAD_SHA:0:12}; no status posted. The next run re-checks (a condition of the machine, exit 9)." >&2
+      exit 9 ;;
+  esac
+fi
+[ -n "$_light_why" ] && echo "  full review: not light ($_light_why)"
 if [ "$ROUND" -gt 1 ]; then
   if [ "$REPLAY" = "1" ]; then
     : > "$PR_CONTEXT_DIR/comments.txt"   # live comments hold later rounds
