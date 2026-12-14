@@ -1083,6 +1083,32 @@ else
   echo "       permanently, until a human runs --baseline on each machine."
 fi
 
+# PR #1166 r3 MAJOR (ASK-6949): the home guard is watched by absolute path, and
+# install_vendored_hooks rewrites it from the SKELETON before this loop. An
+# instance's own remote main lags the skeleton, so home_guard_is_reviewed() fails
+# there and every instance paged SECURITY and exited 2 on every tool call. Same
+# cut-out block, HOME pointed at a fixture: the list must carry the home guard.
+_fake_home="$(mktemp -d)"
+mkdir -p "$_fake_home/.claude/hooks"
+printf '#!/bin/sh\nexit 0\n' > "$_fake_home/.claude/hooks/destructive-op-deny.sh"
+chmod 755 "$_fake_home/.claude/hooks/destructive-op-deny.sh"
+_home_hit="$(
+  HOME="$_fake_home"; path="$_upd_root"; SCRIPT_DIR="$_upd_root"
+  eval "$_wrote" 2>/dev/null
+  for w in "${TRIPWIRE_WROTE[@]:-}"; do
+    [ "$w" = "$_fake_home/.claude/hooks/destructive-op-deny.sh" ] && echo HIT
+  done
+)"
+rm -r "$_fake_home"
+if [ "$_home_hit" = "HIT" ]; then
+  pass "kipi update sanctions the home guard install_vendored_hooks wrote"
+else
+  fail "kipi update leaves the home guard unsanctioned"
+  echo "       install_vendored_hooks writes the skeleton's guard to \$HOME; an"
+  echo "       instance remote that lags the skeleton pages SECURITY and exits 2"
+  echo "       on every tool call."
+fi
+
 echo
 echo "passed=$PASS failed=$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1
