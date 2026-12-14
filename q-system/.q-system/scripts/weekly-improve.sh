@@ -22,6 +22,12 @@
 # time) to q-system/output/weekly-improve.log, so run-step-audit sees steps,
 # not silence. No retries here: each step bounds itself.
 #
+# MERGE SURVIVAL REPORT (ASK-6625): after the steps, merge-survival.py prints
+# per-week survival of merged fleet PRs into the same log. It is a report, not
+# a step: it stays out of STEPS and its exit never changes the run's exit, so a
+# gh outage cannot fail the learning pass. Its rc is logged; rc=3 means a
+# source could not be read and no rate was printed.
+#
 # Usage: weekly-improve.sh [--dry-run]     (--dry-run prints the order, runs nothing)
 # Env:   KIPI_WEEKLY_LOG overrides the log path (tests use a temp file).
 set -uo pipefail
@@ -34,6 +40,7 @@ STEPS=("weekly-improve.py")
 
 if [ "${1:-}" = "--dry-run" ]; then
   for s in "${STEPS[@]}"; do echo "would run: $s"; done
+  echo "would report: merge-survival.py"
   exit 0
 fi
 
@@ -53,4 +60,8 @@ for s in "${STEPS[@]}"; do
       && python3 "$SCRIPTS/loop_starvation.py" record weekly-improve "$n" >> "$LOG" 2>&1
   fi
 done
+echo "$(TS) REPORT merge-survival.py begin" >> "$LOG"
+python3 "$SCRIPTS/merge-survival.py" --repo "$QROOT/.." >> "$LOG" 2>&1
+src=$?  # captured first: "$(TS) ... $?" logs TS's own exit (always 0)
+echo "$(TS) REPORT merge-survival.py rc=$src" >> "$LOG"
 exit "$overall"
