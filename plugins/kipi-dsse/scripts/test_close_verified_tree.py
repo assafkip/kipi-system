@@ -48,6 +48,37 @@ def test_an_allowed_file_committed_after_verify_refuses_close(tmp_path):
     assert _state(repo).get("status") != "closed"
 
 
+MANIFEST = "plugins/p/.claude-plugin/plugin.json"
+ALLOWED_WITH_MANIFEST = ("scripts/*.py", "tests/test_tool.py", MANIFEST)
+
+
+def _manifest(version: str, extra: str = "") -> str:
+    return '{\n  "name": "p",\n  "version": "%s"%s\n}\n' % (version, extra)
+
+
+def test_the_commit_hooks_version_bump_does_not_refuse_close(tmp_path):
+    # PR #1171 round 1, major: lefthook's plugin-version-bump --fix rewrites an allowed
+    # plugin.json in the commit that follows verify. That is the normal order on every
+    # plugin issue, so a version-only change must not count as unverified code.
+    repo = _sized_repo(tmp_path, {"scripts/tool.py": SMALL_EDIT, MANIFEST: _manifest("1.0.0")},
+                       allowed=ALLOWED_WITH_MANIFEST)
+    _close_ready(repo)
+    _commit(repo, {MANIFEST: _manifest("1.0.1")})
+    r = _issue(repo, "close")
+    assert "after the verified receipt" not in r.stderr, r.stderr
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_a_real_manifest_edit_after_verify_still_refuses_close(tmp_path):
+    # The carve-out is the version field only: a new hook in the manifest is code.
+    repo = _sized_repo(tmp_path, {"scripts/tool.py": SMALL_EDIT, MANIFEST: _manifest("1.0.0")},
+                       allowed=ALLOWED_WITH_MANIFEST)
+    _close_ready(repo)
+    _commit(repo, {MANIFEST: _manifest("1.0.1", ',\n  "hooks": "./hooks.json"')})
+    r = _issue(repo, "close")
+    assert r.returncode == 2 and MANIFEST in r.stderr, r.stdout + r.stderr
+
+
 def test_control_verify_before_commit_then_commit_still_closes(tmp_path):
     # The normal order: edit, verify, commit, close. Same bytes, so no refusal.
     repo = _sized_repo(tmp_path, {"scripts/tool.py": SMALL_EDIT})

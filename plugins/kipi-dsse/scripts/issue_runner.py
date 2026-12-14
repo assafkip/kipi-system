@@ -390,8 +390,31 @@ def _verified_tree_drift(paths: Paths, state: dict) -> list[str] | None:
     if r.returncode != 0:
         return None
     allowed = list(state.get("allowed_files_snapshot") or [])
+
+    def version_only(p: str) -> bool:
+        # PR #1171 round 1, major: lefthook's plugin-version-bump --fix rewrites an allowed
+        # plugin.json in the very commit that follows verify, so without this every plugin
+        # issue refused close in the normal order. Only the "version" key is forgiven; any
+        # other manifest edit (a new hook) is code and still refuses.
+        if not _PLUGIN_MANIFEST.match(p):
+            return False
+        blobs = []
+        for tree in (then, now):
+            b = subprocess.run(["git", "show", f"{tree}:{p}"], cwd=str(paths.repo_root),
+                               capture_output=True, text=True)
+            try:
+                d = json.loads(b.stdout) if b.returncode == 0 else None
+            except ValueError:
+                d = None
+            if not isinstance(d, dict):
+                return False
+            d.pop("version", None)
+            blobs.append(d)
+        return blobs[0] == blobs[1]
+
     return sorted(p for p in r.stdout.split("\0")
-                  if p and not _runner_owned(paths, p) and any(_match(pat, p) for pat in allowed))
+                  if p and not _runner_owned(paths, p) and any(_match(pat, p) for pat in allowed)
+                  and not version_only(p))
 
 
 def _git_head_sha(repo_root: Path) -> str | None:
