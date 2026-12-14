@@ -1,0 +1,4 @@
+{
+ "path": "q-system/.q-system/scripts/test/test-blocked-paths-check.sh",
+ "runner": "bash"
+}
