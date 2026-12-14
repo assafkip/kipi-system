@@ -342,6 +342,26 @@ def _linear():
 HEARTBEAT_JOB = "linear-dor"
 
 
+LAUNCHD_LABEL = "com.kipi.linear-dor"
+
+
+def _label_paused() -> bool:
+    """Is this job recorded in ~/.config/kipi/launchd-paused.txt? (ASK-592)
+
+    Read through heartbeat.paused_labels, the fleet's one reader of that ledger.
+    Scar: with the fleet key paused for credit (ASK-6687), every run reopened the
+    run-failure issue (ASK-278) with the same door refusal. Any load failure reads
+    as not paused, so a broken reader leaves the report loud.
+    """
+    try:
+        spec = importlib.util.spec_from_file_location("heartbeat_paused", HERE / "heartbeat.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return LAUNCHD_LABEL in mod.paused_labels()
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def heartbeat(n_in: int, n_done: int, queue=None, error=None) -> None:
     """One heartbeat row for this run (ASK-3947). Only main() under --heartbeat calls it.
 
@@ -1304,7 +1324,7 @@ def _reopen(ls, team_id: str, linear_id: str) -> bool:
 def report_failures(ls, failures: list, carried: int = 0) -> str:
     """Put the failures onto ONE permanent Linear issue, and keep it OPEN.
 
-    Returns "none" | "created" | "commented" | "reopened" | "reopen-failed"
+    Returns "none" | "paused" | "created" | "commented" | "reopened" | "reopen-failed"
     | "unreachable". `carried` is how many of `failures` came from an earlier run
     that could not file them, so the report can say when they actually happened.
 
@@ -1314,6 +1334,13 @@ def report_failures(ls, failures: list, carried: int = 0) -> str:
     """
     if not failures:
         return "none"
+    # Paused on purpose: no create, comment or reopen, and nothing carried to the
+    # next run (the caller only carries "unreachable"). A run of a paused job is a
+    # manual one; its failures print to stdout and stop there (ASK-592).
+    if _label_paused():
+        print(f"  {len(failures)} failure(s) not filed: {LAUNCHD_LABEL} is paused on "
+              "purpose (~/.config/kipi/launchd-paused.txt)")
+        return "paused"
 
     detail = "\n".join(f"- {f}" for f in failures)
     header = f"Run {_now()} — {len(failures)} failure(s)"

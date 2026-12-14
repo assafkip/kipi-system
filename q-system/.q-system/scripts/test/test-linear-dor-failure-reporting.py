@@ -39,6 +39,9 @@ DRAFTER = Path(__file__).resolve().parents[1] / "linear-dor-drafter.py"
 _spec = importlib.util.spec_from_file_location("dor", DRAFTER)
 dor = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(dor)
+# Hermetic: the live pause ledger (launchd-paused.txt) must not decide these
+# verdicts. The paused path has its own red/green in tests/test_paused_on_purpose.py.
+dor._label_paused = lambda: False
 
 # The real producer, loaded ONLY for its exception class (no module-level side
 # effects, no network). The fake below raises that class with the message live

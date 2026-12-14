@@ -93,6 +93,24 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import fleet_door  # noqa: E402
 
+# Alerts the key door refused this pass (decide() appends). run_triage reads it to
+# tell "the fleet key is paused for credit" from a real model outage (ASK-592).
+DOOR_REFUSALS: list = []
+
+
+def fleet_key_paused() -> bool:
+    """The fleet key's own paused state (fleet_api_key.py): every credit spent.
+
+    The ONE machine marker for "the door refuses for money" (ASK-6687). It clears
+    itself when a cycle rolls or a run succeeds, so the alarm comes back with the
+    key. Unreadable reads as not paused: the pass then stays loud.
+    """
+    try:
+        import fleet_api_key
+        return bool(fleet_api_key.read_state().get("paused"))
+    except Exception:  # noqa: BLE001
+        return False
+
 ALERT_MARKER = "kipi-alert-fingerprint"
 PROMOTED_MARKER = "kipi-alert-promoted"
 
@@ -906,6 +924,7 @@ def decide(issue: dict, timeout: int = MODEL_TIMEOUT) -> tuple[str, str] | None:
     # not the model's answer: no key, paused or no billable credit is the machine's.
     if fleet_door.door_refused(res):
         print(f"  {ident}: {fleet_door.REFUSED}", file=sys.stderr)
+        DOOR_REFUSALS.append(ident)
         return None
     if res.returncode != 0:
         print(f"  {ident}: model exited rc={res.returncode}", file=sys.stderr)
@@ -1632,8 +1651,22 @@ def run_triage(ls, limit: int, apply: bool, decider=None, pr_state=None,
     pool = sorted(pool + back, key=by_age)
     batch = [] if prepass_only else pool[:max(limit, 0)]
     tally = Counter()
+    DOOR_REFUSALS.clear()
     for issue in batch:
         tally[_triage_one(ls, issue, decider, apply)] += 1
+    # KEY PAUSED FOR CREDIT (ASK-592, sp-b4e55b23). Every model call was refused at
+    # the door and the fleet key reads paused: no decision could be made, and that
+    # is money, not a fault. Before this the pass exited 1 (launchd-health-check
+    # refiled ASK-2923) and its heartbeat read starved (triage-liveness refiled
+    # ASK-7069) every night until the key returns. The row now carries
+    # fleet-key-paused, which heartbeat.is_starved reads as quiet. Any written
+    # decision, any non-door failure, or a key that is not paused stays loud.
+    key_paused = (bool(batch) and not tally["written"]
+                  and tally["failed"] == len(batch)
+                  and len(DOOR_REFUSALS) == len(batch) and fleet_key_paused())
+    if key_paused:
+        print(f"  MODEL HALF: the fleet key is paused for credit (ASK-6687); "
+              f"{len(batch)} alert(s) wait for the key, not counted as an outage")
     # A waiting skip is still a skip for the pass line and the exit code; it is
     # counted apart only so the queue can hold it (ASK-3986, PR #657 round 1).
     tally["skipped"] += tally["skipped_waits"]
@@ -1658,8 +1691,9 @@ def run_triage(ls, limit: int, apply: bool, decider=None, pr_state=None,
     print(line)
     write_run_evidence(line)
     if beat:
-        heartbeat(len(batch), tally["written"], queue=queued)
-    rc = _pass_exit_code(tally, len(batch), apply)
+        heartbeat(len(batch), tally["written"], queue=queued,
+                  error="fleet-key-paused" if key_paused else None)
+    rc = 0 if key_paused else _pass_exit_code(tally, len(batch), apply)
     if pre["failed"]:
         print(f"  PRE-PASS: {pre['failed']} close(s) failed; they stay open for "
               "tomorrow", file=sys.stderr)

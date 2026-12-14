@@ -129,7 +129,18 @@ def _last_row(path: Path) -> dict | None:
 # reaches a public repo's variable and a public issue body, and a sanitizer that
 # keeps any 40 alphanumerics of caller text still publishes caller text
 # ("Linear <b>down</b> token=abc" came out as "linearbdownbtokenabc", PR #631 R1).
-ERROR_CLASSES = ("linear-unreachable",)
+ERROR_CLASSES = ("linear-unreachable", "fleet-key-paused")
+
+# PAUSED ON PURPOSE (ASK-592, sp-b4e55b23). The fleet API key paused for credit
+# (ASK-6687) and every consumer behind it read as starved; pausing a job in
+# ~/.config/kipi/launchd-paused.txt only swapped starved for missing within 48h,
+# because this checker runs on GitHub and cannot read a Mac file. So the Mac
+# publishes which listed jobs are paused: ONE variable, ONE writer
+# (launchd-health-check.py, twice a day, through publish_paused). Outside the
+# KIPI_HB_ prefix on purpose: rows_from_vars would read it as a bad job row.
+# A stale record (its writer died) is ignored, so a dead writer goes loud, not dark.
+PAUSED_VAR = "KIPI_HEARTBEAT_PAUSED"
+PAUSED_FRESH = timedelta(hours=72)
 
 
 def is_starved(n_in: int, n_done: int, error: str | None, queue: int | None = None) -> bool:
@@ -137,7 +148,73 @@ def is_starved(n_in: int, n_done: int, error: str | None, queue: int | None = No
     # errored before it could count. Counting only in > 0 read a night that drafted
     # nothing with 32 issues queued as green (PR #631 R1, major), and counting only
     # in and queue would let "Linear unreachable at start" read as a quiet night.
+    #
+    # fleet-key-paused is the exception: the fleet key's own state
+    # (fleet_api_key.py, paused when every credit is spent) says the door refused
+    # for money, not for a fault. That night reads quiet; its producer sets this
+    # class only while that state reads paused (ASK-592).
+    if error == "fleet-key-paused":
+        return False
     return n_done == 0 and (n_in > 0 or (queue or 0) > 0 or bool(error))
+
+
+def paused_labels() -> set:
+    """Labels recorded as paused on purpose, read by launchd-health-check's reader.
+
+    One definition of "paused" for the fleet (fleet-health-daily.py loads the same
+    function). Any failure reads as "nothing paused": a broken reader must leave
+    every alarm loud, never silence one.
+    """
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "lhc_paused", HERE / "launchd-health-check.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return set(mod.load_paused_labels())
+    except Exception as exc:  # noqa: BLE001
+        print(f"heartbeat: pause ledger unreadable ({type(exc).__name__}); "
+              "treating nothing as paused", file=sys.stderr)
+        return set()
+
+
+def job_label(job: str, spec: dict | None) -> str:
+    return (spec or {}).get("launchd") or f"com.kipi.{job}"
+
+
+def paused_jobs(table: dict, labels) -> list:
+    """Listed jobs whose launchd label is in the pause ledger."""
+    jobs = (table or {}).get("jobs") or {}
+    labels = set(labels or ())
+    return sorted(j for j in jobs if job_label(j, jobs[j]) in labels)
+
+
+def publish_paused(table: dict, labels, repo_root: Path | None = None,
+                   run=subprocess.run, now: datetime | None = None) -> str:
+    """Set PAUSED_VAR to {"at", "jobs"}. The Mac half. Never raises."""
+    value = json.dumps({"at": _iso(now or _now()), "jobs": paused_jobs(table, labels)},
+                       sort_keys=True)
+    gh = find_gh()
+    if not gh:
+        return "failed: gh not found"
+    try:
+        proc = run([gh, "variable", "set", PAUSED_VAR, "--body", value],
+                   capture_output=True, text=True, timeout=30,
+                   cwd=str(repo_root or REPO_ROOT))
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"failed: {type(exc).__name__}"
+    return "published" if proc.returncode == 0 else f"failed: exit {proc.returncode}"
+
+
+def paused_from_vars(variables: dict, now: datetime) -> set:
+    """Jobs the Mac recorded as paused, if that record is fresh. Else empty."""
+    try:
+        rec = json.loads((variables or {}).get(PAUSED_VAR) or "{}")
+        if now - _parse_time(str(rec["at"])) > PAUSED_FRESH:
+            return set()
+        return {str(j) for j in rec.get("jobs") or [] if JOB_RE.match(str(j))}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return set()
 
 
 def emit(job: str, n_in: int, n_done: int, queue: int | None = None,
@@ -235,11 +312,15 @@ def rows_from_vars(variables: dict) -> tuple[dict, list]:
     return rows, bad
 
 
-def evaluate(rows: dict, table: dict, now: datetime) -> list:
-    """The violations, in a stable order. Pure: no I/O, so the test owns every input."""
+def evaluate(rows: dict, table: dict, now: datetime, paused=frozenset()) -> list:
+    """The violations, in a stable order. Pure: no I/O, so the test owns every input.
+
+    A job in `paused` raises nothing: it is stopped on purpose (ASK-592)."""
     out = []
     jobs = (table or {}).get("jobs") or {}
     for job in sorted(jobs):
+        if job in paused:
+            continue
         period = timedelta(hours=float(jobs[job]["period_hours"]))
         limit = MISSING_PERIODS * period
         row = rows.get(job)
@@ -315,7 +396,18 @@ def issue_body(v: dict, table: dict) -> str:
             f"- **Check:** this issue closes on the next heartbeat run.\n\n## Action\n{action}")
 
 
-def file_issues(violations: list, table: dict, run=subprocess.run, now: datetime | None = None) -> int:
+def _close_note(title: str, paused, when: str) -> str:
+    """A paused job's issue closes as paused, not as "green": it did not recover."""
+    for job in sorted(paused or ()):
+        if title.startswith(f"{TITLE_PREFIX}{job} "):
+            return (f"Closed at {when}: {job} is paused on purpose "
+                    "(~/.config/kipi/launchd-paused.txt). Resuming it brings its "
+                    "heartbeat back under this check.")
+    return f"Green again at {when}."
+
+
+def file_issues(violations: list, table: dict, run=subprocess.run, now: datetime | None = None,
+                paused=frozenset()) -> int:
     """Open one issue per (job, kind) not already open; close open ones that went green.
 
     Returns 0, or 1 if gh failed. A check that could not file must not pass: the
@@ -348,7 +440,8 @@ def file_issues(violations: list, table: dict, run=subprocess.run, now: datetime
     for title, number in sorted(open_issues.items()):
         if not title.startswith(TITLE_PREFIX) or title in wanted:
             continue
-        p = run([gh, "issue", "close", str(number), "--comment", f"Green again at {when}."],
+        p = run([gh, "issue", "close", str(number), "--comment",
+                 _close_note(title, paused, when)],
                 capture_output=True, text=True, timeout=60)
         print(f"closed: {title} (#{number})" if p.returncode == 0 else f"FAILED to close: #{number}")
         rc = rc or (0 if p.returncode == 0 else 1)
@@ -376,7 +469,19 @@ def main(argv=None) -> int:
     c.add_argument("--jobs", default=str(JOBS_FILE))
     c.add_argument("--now")
     c.add_argument("--file-issues", action="store_true")
+    pp = sub.add_parser("publish-paused",
+                        help="publish which listed jobs are paused (the Mac side)")
+    pp.add_argument("--jobs", default=str(JOBS_FILE))
+    pp.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
+
+    if args.cmd == "publish-paused":
+        table = load_table(Path(args.jobs))
+        labels = paused_labels()
+        jobs = paused_jobs(table, labels)
+        res = "not asked (dry run)" if args.dry_run else publish_paused(table, labels)
+        print(f"heartbeat paused: {', '.join(jobs) or 'none'}; {PAUSED_VAR} {res}")
+        return 0
 
     if args.cmd == "emit":
         res = emit(args.job, args.n_in, args.done, args.queue, args.error,
@@ -393,13 +498,15 @@ def main(argv=None) -> int:
         return 1
     now = _parse_time(args.now) if args.now else _now()
     rows, bad = rows_from_vars(variables)
-    violations = bad + evaluate(rows, table, now)
+    paused = paused_from_vars(variables, now)
+    violations = bad + evaluate(rows, table, now, paused)
     print(f"heartbeat check {_iso(now)}: {len(rows)} row(s), "
-          f"{len((table.get('jobs') or {}))} listed job(s), {len(violations)} violation(s)")
+          f"{len((table.get('jobs') or {}))} listed job(s), {len(violations)} violation(s)"
+          + (f", paused on purpose: {', '.join(sorted(paused))}" if paused else ""))
     for v in violations:
         print(f"  {issue_title(v)}: {v['detail']}")
     if args.file_issues:
-        return file_issues(violations, table, now=now)
+        return file_issues(violations, table, now=now, paused=paused)
     return 0
 
 
