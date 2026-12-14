@@ -199,24 +199,42 @@ def lat(monkeypatch):
     return mod
 
 
-def test_alert_triage_door_refusal_while_key_paused_is_quiet(lat, monkeypatch):
-    # RED: the key state does NOT read paused -> exit 1 and a starved row.
-    monkeypatch.setattr(lat, "fleet_key_paused", lambda: False)
-    assert lat.run_triage(None, 5, apply=True, beat=True) == 1
-    assert lat.beats[-1][3] is None
-    # GREEN: the fleet key reads paused -> exit 0 and a fleet-key-paused row.
-    monkeypatch.setattr(lat, "fleet_key_paused", lambda: True)
+def _door(monkeypatch, lat, rc, line):
+    res = subprocess.CompletedProcess([], rc, "", f"fleet_api_key: {line}\n")
+    monkeypatch.setattr(lat.fleet_door, "run", lambda *a, **k: res)
+
+
+# The helper's real sentences (fleet_api_key.py cmd_exec). Both money stops:
+# state["paused"], and the reserve-floor stop that never sets it (PR #1189 r1).
+@pytest.mark.parametrize("rc, line", [
+    (4, "paused (both credits read as exhausted); the next budget day re-probes"),
+    (5, "every known key's cycle credit is spent; no run. Nothing here buys credit."),
+])
+def test_alert_triage_door_refused_for_money_is_quiet(lat, monkeypatch, rc, line):
+    _door(monkeypatch, lat, rc, line)
     assert lat.run_triage(None, 5, apply=True, beat=True) == 0
     assert lat.beats[-1][3] == "fleet-key-paused"
 
 
-def test_alert_triage_model_outage_stays_loud_while_key_paused(lat, monkeypatch):
-    """Not a door refusal (the model ran and failed): loud even with the key paused."""
-    monkeypatch.setattr(lat, "fleet_key_paused", lambda: True)
+def test_alert_triage_config_refusal_stays_loud(lat, monkeypatch):
+    """RED half: the door refused, but not for money (no key) -> exit 1, starved row."""
+    _door(monkeypatch, lat, 4, "no key for slot 2; refusing to fall back to the plan")
+    assert lat.run_triage(None, 5, apply=True, beat=True) == 1
+    assert lat.beats[-1][3] is None
+
+
+def test_alert_triage_model_outage_stays_loud(lat, monkeypatch):
+    """Not a door refusal (the model ran and failed): loud."""
     monkeypatch.setattr(lat.fleet_door, "run",
                         lambda *a, **k: subprocess.CompletedProcess([], 1, "", "boom"))
     assert lat.run_triage(None, 5, apply=True, beat=True) == 1
     assert lat.beats[-1][3] is None
+
+
+def test_money_phrases_are_door_refusal_phrases(lat):
+    """A reworded helper sentence turns test_fleet_door red; this keeps the subset honest."""
+    for p in lat.MONEY_PHRASES:
+        assert any(p in r for r in lat.fleet_door.REFUSAL_PHRASES), p
 
 
 # --------------------------------------------------- launchd-health-check.py

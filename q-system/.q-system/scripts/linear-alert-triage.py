@@ -93,23 +93,32 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import fleet_door  # noqa: E402
 
-# Alerts the key door refused this pass (decide() appends). run_triage reads it to
-# tell "the fleet key is paused for credit" from a real model outage (ASK-592).
+# Alerts the key door refused this pass, each with whether it refused FOR MONEY
+# (decide() appends). run_triage reads it to tell "the fleet key has no credit"
+# from a real outage (ASK-592).
 DOOR_REFUSALS: list = []
 
+# The helper's refusal sentences that mean "no credit", a subset of
+# fleet_door.REFUSAL_PHRASES (test_paused_on_purpose pins the subset). Both ways
+# the door stops for money: state["paused"] ("paused (both credits read as
+# exhausted)") AND the reserve-floor stop ("every known key's cycle credit is
+# spent", EXIT_CREDIT_GONE), which never sets state["paused"]. Reading only the
+# state flag missed the second one (PR #1189 review r1, major). The other refusals
+# (no key, auto-reload unconfirmed) are configuration faults and stay loud.
+MONEY_PHRASES = (
+    "cycle credit is spent",
+    "both credits read as exhausted",
+)
 
-def fleet_key_paused() -> bool:
-    """The fleet key's own paused state (fleet_api_key.py): every credit spent.
 
-    The ONE machine marker for "the door refuses for money" (ASK-6687). It clears
-    itself when a cycle rolls or a run succeeds, so the alarm comes back with the
-    key. Unreadable reads as not paused: the pass then stays loud.
+def refused_for_money(res) -> bool:
+    """Did the door refuse this run because no fleet credit is left? (ASK-6687)
+
+    Read from the refusal the helper itself wrote, not from a state file, so it is
+    true on exactly the nights the door said so and false the night credit returns.
     """
-    try:
-        import fleet_api_key
-        return bool(fleet_api_key.read_state().get("paused"))
-    except Exception:  # noqa: BLE001
-        return False
+    return fleet_door.door_refused(res) and any(
+        p in ln for ln in fleet_door._refusal_lines(res) for p in MONEY_PHRASES)
 
 ALERT_MARKER = "kipi-alert-fingerprint"
 PROMOTED_MARKER = "kipi-alert-promoted"
@@ -924,7 +933,7 @@ def decide(issue: dict, timeout: int = MODEL_TIMEOUT) -> tuple[str, str] | None:
     # not the model's answer: no key, paused or no billable credit is the machine's.
     if fleet_door.door_refused(res):
         print(f"  {ident}: {fleet_door.REFUSED}", file=sys.stderr)
-        DOOR_REFUSALS.append(ident)
+        DOOR_REFUSALS.append((ident, refused_for_money(res)))
         return None
     if res.returncode != 0:
         print(f"  {ident}: model exited rc={res.returncode}", file=sys.stderr)
@@ -1655,15 +1664,16 @@ def run_triage(ls, limit: int, apply: bool, decider=None, pr_state=None,
     for issue in batch:
         tally[_triage_one(ls, issue, decider, apply)] += 1
     # KEY PAUSED FOR CREDIT (ASK-592, sp-b4e55b23). Every model call was refused at
-    # the door and the fleet key reads paused: no decision could be made, and that
+    # the door for money (refused_for_money): no decision could be made, and that
     # is money, not a fault. Before this the pass exited 1 (launchd-health-check
     # refiled ASK-2923) and its heartbeat read starved (triage-liveness refiled
     # ASK-7069) every night until the key returns. The row now carries
     # fleet-key-paused, which heartbeat.is_starved reads as quiet. Any written
-    # decision, any non-door failure, or a key that is not paused stays loud.
+    # decision, any non-door failure, or a refusal that is not for money stays loud.
     key_paused = (bool(batch) and not tally["written"]
                   and tally["failed"] == len(batch)
-                  and len(DOOR_REFUSALS) == len(batch) and fleet_key_paused())
+                  and len(DOOR_REFUSALS) == len(batch)
+                  and all(money for _, money in DOOR_REFUSALS))
     if key_paused:
         print(f"  MODEL HALF: the fleet key is paused for credit (ASK-6687); "
               f"{len(batch)} alert(s) wait for the key, not counted as an outage")
