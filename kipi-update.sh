@@ -162,7 +162,7 @@ for meta, p in zip(f[0::2], f[1::2]):
   if [ "$tree" = "$(git -C "$path" rev-parse "$up^{tree}")" ]; then
     return 0
   fi
-  n="$(git -C "$path" diff --name-only "$up" "$tree" | wc -l | tr -d ' ')"
+  n="$(git -C "$path" diff --name-only "$up" "$tree" | wc -l | tr -d ' ')" || n="?"
   branch="kipi-sync/$base"
   if [ "$mode" = "model" ]; then
     echo "  sync carry: would push $n synced file(s) to $remote $branch and open or update a PR to $base"
@@ -170,7 +170,15 @@ for meta, p in zip(f[0::2], f[1::2]):
   fi
   parents=(-p "$up")
   tip_tree=""
-  tip="$(git -C "$path" ls-remote "$remote" "refs/heads/$branch" 2>/dev/null | cut -f1)"
+  # Guarded like the fetch below: under set -e an unreachable remote exited the
+  # whole fleet run with 128, before the summary and the post-sync capability
+  # gate, for every instance after this one (PR #1174 review round 1).
+  if ! tip="$(GIT_TERMINAL_PROMPT=0 git -C "$path" ls-remote "$remote" "refs/heads/$branch" 2>/dev/null)"; then
+    echo "  WARN: sync carry: could not reach $remote; the next kipi-update.sh run retries"
+    SYNC_CARRY_HANDOFF="$SYNC_CARRY_HANDOFF $name(remote-unreachable)"
+    return 0
+  fi
+  tip="${tip%%[[:space:]]*}"
   if [ -n "$tip" ]; then
     if ! GIT_TERMINAL_PROMPT=0 git -C "$path" fetch -q "$remote" "refs/heads/$branch" 2>/dev/null ||
         ! git -C "$path" cat-file -e "$tip^{commit}" 2>/dev/null; then

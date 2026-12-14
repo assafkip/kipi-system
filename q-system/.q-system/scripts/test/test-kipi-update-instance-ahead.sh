@@ -345,6 +345,16 @@ GH
   PATH="$work/bin:$PATH" bash "$sk/kipi-update.sh" >"$work/out4" 2>&1 || true
   [ "$(G -C "$origin" rev-parse "$branch")" = "$human" ] || fail "the carry overwrote a human commit on the open PR"
   grep -q 'holds a commit the carry did not write' "$work/out4" || fail "the skipped carry is not reported: $(grep 'sync carry' "$work/out4")"
+  # PR #1174 round 1 major: an unreachable remote killed the whole fleet run
+  # (exit 128 under set -e) before the summary and the capability gate.
+  G -C "$inst" remote set-url origin "$work/no-such-origin.git"
+  printf 'def shipped():\n    return 5\n' > "$sk/q-system/.q-system/scripts/gate.py"
+  ( cd "$sk" && G commit -qam skel-v5 )
+  local rc5=0
+  PATH="$work/bin:$PATH" bash "$sk/kipi-update.sh" >"$work/out5" 2>&1 || rc5=$?
+  grep -q '=== Summary ===' "$work/out5" || fail "an unreachable remote ended the run before its summary (rc $rc5): $(tail -n 5 "$work/out5")"
+  grep -q 'SYNC CARRY NOT OPENED.*testinst(remote-unreachable)' "$work/out5" || \
+    fail "an unreachable remote is not named in the carry handoff: $(grep -i 'carry' "$work/out5")"
   echo "PASS: the sync is carried to origin as one kipi-sync/main branch plus one PR, main untouched, founder, system-state and session commits left out, a moved skeleton fast-forwards the same PR"
 }
 
