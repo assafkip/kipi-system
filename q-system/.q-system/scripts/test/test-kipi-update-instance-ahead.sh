@@ -244,6 +244,58 @@ assert_a_shipped_then_removed_engine_file_still_propagates() {
   echo "PASS: a skeleton-shipped, later-removed engine file is deleted by the sync, not refused"
 }
 
+# ASK-6783. The updater commits the sync to the running checkout and, until
+# this, nothing carried it to origin: consulting's 2026-12-13 syncs (0cab2f4d,
+# d4e6ee3c, a722264e) went straight onto its checkout's main, skipped review
+# and CI, and broke every Stop there (ASK-7042). The carry must reach origin as
+# a branch plus a PR, never as a push to main, and carry only updater paths.
+# gh is a stub on PATH that records its calls; the origin is a local bare repo.
+assert_the_sync_is_carried_to_origin_through_a_pr_not_main() {
+  local work sk inst origin main_before branch
+  work="$(mktemp -d)"; sk="$work/skel"; inst="$work/inst"; origin="$work/origin.git"
+  build "$work"
+  G init -q --bare -b main "$origin"
+  G -C "$inst" remote add origin "$origin"
+  G -C "$inst" push -q -u origin main
+  # Founder work on the same checkout, not on origin: it must never ride along.
+  printf 'founder notes\n' > "$inst/notes.md"
+  G -C "$inst" add notes.md && G -C "$inst" commit -qm "founder notes (ASK-1)"
+  main_before="$(G -C "$origin" rev-parse main)"
+  mkdir -p "$work/bin"
+  cat > "$work/bin/gh" <<GH
+#!/usr/bin/env bash
+echo "\$*" >> "$work/gh.log"
+if [ "\$1 \$2" = "pr view" ]; then
+  [ -f "$work/gh.pr" ] && { echo "https://example.invalid/pr/1"; exit 0; }
+  exit 1
+fi
+if [ "\$1 \$2" = "pr create" ]; then touch "$work/gh.pr"; echo "https://example.invalid/pr/1"; exit 0; fi
+exit 1
+GH
+  chmod +x "$work/bin/gh"
+  PATH="$work/bin:$PATH" bash "$sk/kipi-update.sh" >"$work/out" 2>&1 || true
+  grep -q 'Updated: 1' "$work/out" || fail "the sync did not land, so the carry was never reached: $(tail -n 15 "$work/out")"
+  [ "$(G -C "$origin" rev-parse main)" = "$main_before" ] || fail "the carry pushed to origin main; it must go through a PR"
+  branch="$(G -C "$origin" for-each-ref --format='%(refname:short)' 'refs/heads/kipi-sync/*')"
+  [ -n "$branch" ] || fail "no kipi-sync branch reached origin: $(grep -i 'carry' "$work/out" || echo 'no carry line')"
+  # gate.py is the file property 3 proves the sync overwrites.
+  [ "$(G -C "$origin" rev-parse "$branch:q-system/.q-system/scripts/gate.py")" = \
+    "$(G -C "$sk" rev-parse "HEAD:q-system/.q-system/scripts/gate.py")" ] || \
+    fail "the carry branch does not hold the skeleton's synced gate.py"
+  [ "$(G -C "$origin" rev-parse "$branch^")" = "$main_before" ] || fail "the carry branch is not cut from origin main"
+  if G -C "$origin" cat-file -e "$branch:notes.md" 2>/dev/null; then
+    fail "the founder's own commit rode along on the carry branch"
+  fi
+  grep -q -- "pr create --base main --head $branch" "$work/gh.log" || \
+    fail "no PR was opened for $branch: $(cat "$work/gh.log" 2>/dev/null || echo 'gh never called')"
+  grep -q 'SYNC CARRY PR OPENED' "$work/out" || fail "the summary does not name the opened carry"
+  # Re-run with nothing new: same tree, same branch, no second PR.
+  PATH="$work/bin:$PATH" bash "$sk/kipi-update.sh" >"$work/out2" 2>&1 || true
+  [ "$(grep -c 'pr create' "$work/gh.log")" = "1" ] || fail "a re-run opened a second PR: $(cat "$work/gh.log")"
+  echo "PASS: the sync is carried to origin as a kipi-sync branch plus a PR, main untouched, founder commits left out, a re-run opens no second PR"
+}
+
+assert_the_sync_is_carried_to_origin_through_a_pr_not_main
 assert_the_dry_run_names_every_ahead_file_and_only_those
 assert_the_refuse_flag_abandons_before_any_commit_or_write
 assert_without_the_flag_the_sync_lands_and_the_summary_still_says_so
