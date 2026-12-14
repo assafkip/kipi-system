@@ -244,11 +244,23 @@ def parse_filer_output(code, stdout: str, stderr: str) -> dict:
 # is unchanged), and only the TICKET is decided here, in the one function every
 # capture path and the daily check call.
 
-def bundle_key(rec: dict) -> str | None:
+SOURCE_BUNDLE = "/src"
+
+
+def bundle_key(rec: dict, by_source: bool = True) -> str | None:
     """The PR a row came from, scoped by its source: `ASK-1/pr12`. One ledger
-    holds reviews of PRs in several repos, so a bare PR number collides."""
+    holds reviews of PRs in several repos, so a bare PR number collides.
+
+    A row that names no PR bundles by its source alone: `<source>/src`.
+    why (ASK-6627): only "PR #N" rows bundled, and 81 of 137 spillover tickets
+    filed 2026-12-01..07 named no PR, so a burst from one source (a test run, an
+    analysis) filed one ticket per finding and inflow rose from ~29 to ~37 a day.
+    `by_source=False` is the old PR-only key, kept for replay's report labels."""
     m = PR_PREFIX.match(str(rec.get("description") or ""))
-    return f"{rec.get('source') or '?'}/pr{m.group(1)}" if m else None
+    if m:
+        return f"{rec.get('source') or '?'}/pr{m.group(1)}"
+    source = rec.get("source")
+    return f"{source}{SOURCE_BUNDLE}" if (by_source and source) else None
 
 
 def fate(entry) -> str:
@@ -280,18 +292,40 @@ def fate(entry) -> str:
 
 
 def _bundle_ticket(rec: dict, rows) -> str | None:
-    """The open bundle ticket of rec's PR, if another row already owns one."""
+    """The open bundle ticket of rec's PR (or source), if another row already owns one.
+
+    A ticket that spillover-promote.py adopted collects nothing more (PR #1163 review,
+    majors in rounds 1 and 2): promotion turns the capture ticket into real work, so a
+    later finding appended there is buried in unrelated work and marked linked, and
+    nothing retries it. Every row naming that ticket is refused, the promoted head AND
+    the siblings already appended to it, because each carries the same identifier."""
     key = bundle_key(rec)
     if key is None:
         return None
+    adopted = _promoted_tickets(rows)
     for other in rows:
         if other.get("id") == rec.get("id") or bundle_key(other) != key:
             continue
         link = other.get("linear")
-        if (isinstance(link, dict) and link.get("state") in ("filed", "captured", "appended")
+        if not (isinstance(link, dict) and link.get("state") in ("filed", "captured", "appended")
                 and not link.get("closed_at")):
-            return link.get("identifier") or f"captured:{other.get('id')}"
+            continue
+        ident = link.get("identifier") or f"captured:{other.get('id')}"
+        if other.get("status") != "promoted" and ident not in adopted:
+            return ident
     return None
+
+
+def _promoted_tickets(rows) -> set:
+    """Every ticket identifier a promoted row owns: its capture ticket and linear_ref."""
+    out = set()
+    for row in rows:
+        if row.get("status") != "promoted":
+            continue
+        link = row.get("linear") if isinstance(row.get("linear"), dict) else {}
+        out.update(v for v in (link.get("identifier"), row.get("linear_ref"),
+                               f"captured:{row.get('id')}") if v)
+    return out
 
 
 def route(rec: dict, rows, fate_name: str) -> tuple:
@@ -579,7 +613,7 @@ def replay(rows: list, fates, legacy: bool = False, now: datetime | None = None)
                 and (now - created).days >= HOLD_MAX_DAYS):
             fate_name = "file"
         action, ident = ("file", None) if legacy else route(rec, seen, fate_name)
-        label = bundle_key(rec) or str(rec.get("source") or "?")
+        label = bundle_key(rec, by_source=False) or str(rec.get("source") or "?")
         g = total["by_group"].setdefault(
             label, {"rows": 0, "tickets": 0, "appended": 0, "rode": 0, "held": 0})
         g["rows"] += 1
