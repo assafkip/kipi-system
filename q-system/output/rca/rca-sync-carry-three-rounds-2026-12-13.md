@@ -53,6 +53,7 @@ type: code-defect
 - Round 1 fixes: mutants `keep = sync` and single-parent commit each fail the new test (`FAIL: a synced path a founder commit also touched was carried`, `FAIL: the carry branch did not take the newer sync`).
 - Round 2 fixes: mutants dropping the owned-subtree filter and the human-commit guard each fail it (`FAIL: a dirty instance-owned file swept into the sync commit was carried`, `FAIL: the carry overwrote a human commit on the open PR`).
 - Round 3 fix: 6/6 green on d8f2960a. Not reviewed: the cap stopped round 4.
+- Round 3 fix, negative probe (fresh agent): a 3001-commit range with one human subject in the middle, both guards under `set -euo pipefail` and `trap "" PIPE`. Old `| grep -q`: fired 0/40, missed 40/40. Captured `grep -v` (d8f2960a): fired 40/40, missed 0/40. The carry test file passes 10/10 on d8f2960a.
 
 ## Contributing factors
 
@@ -68,10 +69,10 @@ type: code-defect
 
 ## Action items
 
-- [ ] Gate the carry on bytes, not commits: carry a path only when HEAD's blob passes `fleet_authored_blob`; owner: fresh Sana agent continuing ASK-6783; type: code
+- [ ] Gate the carry on bytes, not commits: carry a path only when HEAD's blob passes `fleet_authored_blob`; owner: spillover sp-6d3227b2 (prd_runner promotion); type: code. Not in this PR: d8f2960a closes the round-3 major, and the byte gate is a redesign of the path picker.
 - [ ] Get a reviewer verdict on d8f2960a and merge PR #1170, or reopen ASK-6783 with the byte gate as its scope; owner: fresh Sana agent continuing ASK-6783; type: process
 - [ ] Stage the q-system sync with owned excludes; owner: spillover sp-4a31ac63 (prd_runner promotion); type: code
-- [ ] Lint `| grep -q` in scripts that set `pipefail` and trap PIPE; owner: Sana, via spillover filed from this RCA; type: code
+- [ ] Lint `| grep -q` in scripts that set `pipefail` and trap PIPE; owner: spillover sp-e8209308 (prd_runner promotion); type: code
 
 ## Lessons
 
