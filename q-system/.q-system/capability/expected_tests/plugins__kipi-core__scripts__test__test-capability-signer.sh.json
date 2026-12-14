@@ -1,5 +1,0 @@
-{
- "path": "plugins/kipi-core/scripts/test/test-capability-signer.sh",
- "runner": "bash",
- "timeout_s": 120
-}

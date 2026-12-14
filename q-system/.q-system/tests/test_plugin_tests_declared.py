@@ -14,10 +14,13 @@ has an expected_tests declaration (the capability gate runs it). A file that is
 neither must be in KNOWN_RED below, by name, with its measured failure. Anything
 else is listed by name and fails this test.
 
-Measured 2026-12-14, each file run the gate's way from the repo root: 35 were
-uncovered, 27 green (now declared), 8 red (KNOWN_RED). Declaring a red file
-would turn the capability gate red on arrival; leaving it unnamed is the silent
-gap this test exists to close. Fixing one means declaring it and deleting its row.
+Measured 2026-12-14: 35 were uncovered. Run the gate's way on a laptop, 27
+passed; the capability gate in CI (validate run 49403022483, PR #1188) then
+failed 5 of those 27, because CI has no PyYAML and no live $HOME hook. So 22
+are declared and 13 are KNOWN_RED. A laptop pass is not the gate's verdict.
+Declaring a red file would turn the capability gate red on arrival; leaving it
+unnamed is the silent gap this test exists to close. Fixing one means declaring
+it and deleting its row.
 
 Reads the git index of this repo only; runs no test and touches no live path.
 """
@@ -45,6 +48,13 @@ KNOWN_RED = {
     MCP + "test_morning_init.py": "1 failed, 53 passed (TestDeliverablesCheck)",
     MCP + "test_server_integration.py": "5 failed, 3 passed",
     "plugins/kipi-design/hooks/tests/test_publish_gate.py": "exit 5: its one test skips",
+    # Green on a laptop, red in CI (validate run 49403022483).
+    MCP + "test_competitive_intel.py": "CI: no module yaml",
+    MCP + "test_signal_core.py": "CI: no module yaml",
+    MCP + "test_source_registry.py": "CI: no module yaml",
+    "plugins/kipi-core/scripts/test/test-capability-signer.sh": "CI: rc=1",
+    "plugins/kipi-core/scripts/test/test-capability-token-wiring.sh":
+        "CI: rc=1, needs the live $HOME/.claude/hooks/destructive-op-deny.sh",
 }
 
 
@@ -93,5 +103,9 @@ def test_every_known_red_row_is_still_tracked_and_still_unrun():
 def test_the_exemption_text_claims_no_harness_that_does_not_run():
     reason = json.loads(EXEMPT.read_text())["reason"]
     assert "run by the plugin's own harness" not in reason
+    # The uncovered_known row the old reason cited carried the same claim (PR #1188
+    # review, minor).
+    known = ROOT / "q-system" / ".q-system" / "capability" / "uncovered_known"
+    assert not [f.name for f in known.glob("*.json") if "own harness" in f.read_text()]
     assert "83 tracked" not in reason
     assert "test_plugin_tests_declared.py" in reason
