@@ -255,6 +255,11 @@ assert_the_sync_is_carried_to_origin_through_a_pr_not_main() {
   work="$(mktemp -d)"; sk="$work/skel"; inst="$work/inst"; origin="$work/origin.git"
   build "$work"
   G init -q --bare -b main "$origin"
+  # Round 2: a tracked file in an instance-owned subtree, dirty at sync time,
+  # is swept into the sync commit by its `git add -u`; it must not be carried.
+  mkdir -p "$inst/q-system/canonical"
+  printf 'client list v1\n' > "$inst/q-system/canonical/client.md"
+  G -C "$inst" add q-system/canonical && G -C "$inst" commit -qm "seed canonical (ASK-3)"
   G -C "$inst" remote add origin "$origin"
   G -C "$inst" push -q -u origin main
   # Founder work on the same checkout, not on origin: it must never ride along.
@@ -262,15 +267,18 @@ assert_the_sync_is_carried_to_origin_through_a_pr_not_main() {
   G -C "$inst" add notes.md && G -C "$inst" commit -qm "founder notes (ASK-1)"
   # PR #1170 round 1: a system-state commit shares the "fleet updater" prefix,
   # and a later session commit edits the same file. Neither may ride along.
-  mkdir -p "$inst/memory"
-  printf 'week 1\n' > "$inst/memory/weekly.md"
-  G -C "$inst" add memory && G -C "$inst" commit -qm \
+  # Under the prefix, where the real producer writes it (round 2 caught the
+  # first version of this fixture sitting at the root, outside every scope).
+  mkdir -p "$inst/q-system/memory"
+  printf 'week 1\n' > "$inst/q-system/memory/weekly.md"
+  G -C "$inst" add q-system/memory && G -C "$inst" commit -qm \
     "chore: commit system-written state before skeleton sync [no-issue: fleet updater system-state commit]"
-  printf 'week 1\nclient secret\n' > "$inst/memory/weekly.md"
+  printf 'week 1\nclient secret\n' > "$inst/q-system/memory/weekly.md"
   G -C "$inst" commit -qam "chore: update session memory"
   # A founder edit to a path the sync then overwrites: left out, not carried.
   printf 'plugin v2 with a local fix\nand a founder line\n' > "$inst/plugins/demo/content.txt"
   G -C "$inst" commit -qam "founder plugin fix (ASK-2)"
+  printf 'client list v1\nCLIENT: Acme retainer\n' > "$inst/q-system/canonical/client.md"
   main_before="$(G -C "$origin" rev-parse main)"
   mkdir -p "$work/bin"
   cat > "$work/bin/gh" <<GH
@@ -297,13 +305,16 @@ GH
   if G -C "$origin" cat-file -e "$branch:notes.md" 2>/dev/null; then
     fail "the founder's own commit rode along on the carry branch"
   fi
-  if G -C "$origin" cat-file -e "$branch:memory/weekly.md" 2>/dev/null; then
+  # Committed after the push, so origin main never had it.
+  if G -C "$origin" cat-file -e "$branch:q-system/memory/weekly.md" 2>/dev/null; then
     fail "system-state and session-memory content rode along on the carry branch"
   fi
+  [ "$(G -C "$origin" show "$branch:q-system/canonical/client.md")" = "client list v1" ] || \
+    fail "a dirty instance-owned file swept into the sync commit was carried"
   [ "$(G -C "$origin" rev-parse "$branch:plugins/demo/content.txt")" = \
     "$(G -C "$origin" rev-parse "main:plugins/demo/content.txt")" ] || \
     fail "a synced path a founder commit also touched was carried"
-  grep -q 'sync carry: left out 1 synced path' "$work/out" || fail "the left-out path is not reported: $(grep 'sync carry' "$work/out")"
+  grep -q 'sync carry: left out 2 synced path' "$work/out" || fail "the left-out path is not reported: $(grep 'sync carry' "$work/out")"
   grep -q -- "pr create --base main --head $branch" "$work/gh.log" || \
     fail "no PR was opened for $branch: $(cat "$work/gh.log" 2>/dev/null || echo 'gh never called')"
   grep -q 'SYNC CARRY PR OPENED' "$work/out" || fail "the summary does not name the opened carry"
@@ -323,6 +334,17 @@ GH
   G -C "$origin" merge-base --is-ancestor "$tip1" "$branch" || fail "the carry branch was rewritten, not fast-forwarded"
   [ "$(grep -c 'pr create' "$work/gh.log")" = "1" ] || fail "a re-run opened a second PR: $(cat "$work/gh.log")"
   grep -q 'updated the open PR' "$work/out3" || fail "the re-run did not reuse the open PR: $(grep 'sync carry' "$work/out3")"
+  # Round 2 minor: a human commit pushed onto the open carry PR is never
+  # overwritten by the next run.
+  local tip3 human
+  tip3="$(G -C "$origin" rev-parse "$branch")"
+  human="$(printf 'review fix (ASK-4)\n' | G -C "$origin" commit-tree "$tip3^{tree}" -p "$tip3")"
+  G -C "$origin" update-ref "refs/heads/$branch" "$human"
+  printf 'def shipped():\n    return 4\n' > "$sk/q-system/.q-system/scripts/gate.py"
+  ( cd "$sk" && G commit -qam skel-v4 )
+  PATH="$work/bin:$PATH" bash "$sk/kipi-update.sh" >"$work/out4" 2>&1 || true
+  [ "$(G -C "$origin" rev-parse "$branch")" = "$human" ] || fail "the carry overwrote a human commit on the open PR"
+  grep -q 'holds a commit the carry did not write' "$work/out4" || fail "the skipped carry is not reported: $(grep 'sync carry' "$work/out4")"
   echo "PASS: the sync is carried to origin as one kipi-sync/main branch plus one PR, main untouched, founder, system-state and session commits left out, a moved skeleton fast-forwards the same PR"
 }
 

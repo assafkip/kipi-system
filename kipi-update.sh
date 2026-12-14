@@ -88,7 +88,9 @@ unlanded_sync_scan() {
 # system-state and untrack commits share the "fleet updater" prefix but hold
 # instance exhaust and removals (PR #1170 review round 1 measured consulting's
 # weekly session memory riding along under the looser match). A path a founder
-# or session commit also touched is left out, so nothing but skeleton bytes
+# or session commit also touched is left out, and so is any path under
+# INSTANCE_OWNED_SUBTREES (round 2: the sync commit's `git add -u` can sweep a
+# dirty owned file such as canonical/ into it), so nothing but skeleton bytes
 # leaves the machine; that path waits for a hand carry, and the line says how
 # many were left out. Cherry-picking the sync commits was the other option; it
 # conflicts, because no earlier sync ever landed and each diffs on the last.
@@ -131,9 +133,11 @@ carry_unlanded_sync() {
 import sys
 def paths(f):
     return set(open(f, "rb").read().split(b"\0")) - {b""}
-scopes = tuple(s.encode() for s in (sys.argv[4].rstrip("/") + "/", ".claude/", "plugins/"))
+pre = sys.argv[4].rstrip("/") + "/"
+scopes = tuple(s.encode() for s in (pre, ".claude/", "plugins/"))
+owned = tuple((pre + s.strip("/") + "/").encode() for s in sys.argv[6:])
 sync = {p for p in paths(sys.argv[1]) if p.startswith(scopes)}
-other = paths(sys.argv[2])
+other = paths(sys.argv[2]) | {p for p in sync if p.startswith(owned)}
 keep = sync - other
 open(sys.argv[5], "w").write(str(len(sync & other)))
 f = open(sys.argv[3], "rb").read().split(b"\0")
@@ -142,7 +146,7 @@ for meta, p in zip(f[0::2], f[1::2]):
     if p in keep:
         m = meta.split()
         out.write(m[1] + b" " + m[3] + b"\t" + p + b"\0")
-' "$tmp/sync" "$tmp/other" "$tmp/raw" "$prefix" "$tmp/skipped" |
+' "$tmp/sync" "$tmp/other" "$tmp/raw" "$prefix" "$tmp/skipped" "${INSTANCE_OWNED_SUBTREES[@]}" |
         GIT_INDEX_FILE="$tmp/index" git -C "$path" update-index -z --index-info &&
       tree="$(GIT_INDEX_FILE="$tmp/index" git -C "$path" write-tree)"; }; then
     rm -r -- "$tmp"
@@ -153,7 +157,7 @@ for meta, p in zip(f[0::2], f[1::2]):
   skipped="$(cat "$tmp/skipped" 2>/dev/null || echo 0)"
   rm -r -- "$tmp"
   if [ "$skipped" != "0" ]; then
-    echo "  sync carry: left out $skipped synced path(s) that a non-sync commit also touched"
+    echo "  sync carry: left out $skipped synced path(s) that a non-sync commit also touched or that sit in an instance-owned subtree"
   fi
   if [ "$tree" = "$(git -C "$path" rev-parse "$up^{tree}")" ]; then
     return 0
@@ -172,6 +176,15 @@ for meta, p in zip(f[0::2], f[1::2]):
         ! git -C "$path" cat-file -e "$tip^{commit}" 2>/dev/null; then
       echo "  WARN: sync carry: could not fetch $branch from $remote; the next kipi-update.sh run retries"
       SYNC_CARRY_HANDOFF="$SYNC_CARRY_HANDOFF $name(fetch-failed)"
+      return 0
+    fi
+    # Round 2 minor: the carry tree is rebuilt from upstream, so a human commit
+    # pushed onto the open PR would be dropped by the next run. Any commit on
+    # the branch past upstream without the carry marker stops the carry.
+    if git -C "$path" log --format=%s "$up..$tip" 2>/dev/null |
+        grep -q -v -F '[no-issue: fleet updater skeleton sync carry]'; then
+      echo "  WARN: sync carry: $branch on $remote holds a commit the carry did not write; not overwriting it. Land or close that PR, then the next kipi-update.sh run carries again"
+      SYNC_CARRY_HANDOFF="$SYNC_CARRY_HANDOFF $name(branch-has-human-commit)"
       return 0
     fi
     tip_tree="$(git -C "$path" rev-parse "$tip^{tree}")"
@@ -201,7 +214,7 @@ for meta, p in zip(f[0::2], f[1::2]):
     echo "  sync carry: updated the open PR for $branch: $url"
   elif url="$(cd "$path" && gh pr create ${repo_arg[@]+"${repo_arg[@]}"} --base "$base" --head "$branch" \
       --title "chore: carry skeleton sync to $base [no-issue: fleet updater skeleton sync carry]" \
-      --body "kipi-update.sh carried $n synced file(s) from the running checkout of $name so origin, worktrees and CI run the synced plugin (ASK-6783). Only paths touched by skeleton sync commits and by no other commit are included." \
+      --body "kipi-update.sh carried $n synced file(s) from the running checkout of $name so origin, worktrees and CI run the synced plugin (ASK-6783). Only paths touched by skeleton sync commits, by no other commit, and outside instance-owned subtrees are included." \
       2>&1)"; then
     echo "  sync carry: opened PR for $n file(s): $(printf '%s\n' "$url" | tail -n 1)"
     SYNC_CARRY_OPENED="$SYNC_CARRY_OPENED $name"
