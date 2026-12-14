@@ -61,8 +61,9 @@ only when the item set changes, so an hourly run is not an hourly write.
 
 Exit codes:
   0  every idle item names a consumer, or its gap has an open ticket after this run
-  1  red and unhanded: a gap with no open ticket (cap hit, write refused, or its
-     ticket was Canceled, which is a recorded decision and is respected)
+  1  red and unhanded: a gap with no open ticket (cap hit or write refused). A gap
+     whose ticket was Canceled is declined, not red: a recorded decision, respected
+     and listed (ASK-6332)
   2  usage
   3  no Linear key
   4  --apply refused under pytest
@@ -1364,10 +1365,11 @@ def main(argv: list) -> int:
                 write_json(path, payload)
             except OSError as exc:
                 print(f"stall-sweep: {path.name} not written ({exc})", file=sys.stderr)
+    rc = verdict(args.apply, incomplete, unhanded, stuck["failed"], p["gaps"])
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:
-        print(f"stall-sweep: {p['status'].upper()}. {len(p['named'])} idle item(s) name a "
+        print(f"stall-sweep: {headline(rc)}. {len(p['named'])} idle item(s) name a "
               f"consumer; {sum(len(g['items']) for g in p['gaps'].values())} in "
               f"{len(p['gaps'])} gap(s); {p['skipped']} outside scope.")
         for reason, g in sorted(p["gaps"].items()):
@@ -1377,7 +1379,13 @@ def main(argv: list) -> int:
         print_stuck(stuck)
         for line in incomplete:
             print(f"  INCOMPLETE {line}")
-    return verdict(args.apply, incomplete, unhanded, stuck["failed"], p["gaps"])
+    return rc
+
+
+def headline(rc: int) -> str:
+    """The header word, from the exit code (PR #1181 review, minor 1): the plan's own
+    status said RED for a run whose every gap was handed or declined, and exited 0."""
+    return {EXIT_OK: "GREEN", EXIT_RED: "RED"}.get(rc, "INCOMPLETE")
 
 
 def hand_gaps(sync, team_id: str, gaps: dict) -> tuple:

@@ -665,6 +665,10 @@ def test_a_respected_decline_does_not_turn_the_applied_run_red():
     handed, unhanded, declined = sweep.hand_gaps(fake, "team", p["gaps"])
     assert not unhanded and not handed and "ASK-50" in declined["other-owner"]
     assert sweep.verdict(True, [], unhanded, [], p["gaps"]) == sweep.EXIT_OK
+    # The printed header follows the exit code, not the plan's raw status.
+    assert p["status"] == "red" and sweep.headline(sweep.EXIT_OK) == "GREEN"
+    assert sweep.headline(sweep.EXIT_RED) == "RED"
+    assert sweep.headline(sweep.EXIT_INCOMPLETE) == "INCOMPLETE"
 
 
 @needs_sweep
