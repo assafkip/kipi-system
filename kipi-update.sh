@@ -181,8 +181,13 @@ for meta, p in zip(f[0::2], f[1::2]):
     # Round 2 minor: the carry tree is rebuilt from upstream, so a human commit
     # pushed onto the open PR would be dropped by the next run. Any commit on
     # the branch past upstream without the carry marker stops the carry.
-    if git -C "$path" log --format=%s "$up..$tip" 2>/dev/null |
-        grep -q -v -F '[no-issue: fleet updater skeleton sync carry]'; then
+    # Captured, never `| grep -q`: grep -q exits on the first hit, git log
+    # takes EPIPE (this script traps PIPE to ""), and pipefail turned the hit
+    # into a miss on about 1 run in 3 (PR #1170 review round 3).
+    local foreign
+    foreign="$(git -C "$path" log --format=%s "$up..$tip" 2>/dev/null |
+      grep -v -F '[no-issue: fleet updater skeleton sync carry]' || true)"
+    if [ -n "$foreign" ]; then
       echo "  WARN: sync carry: $branch on $remote holds a commit the carry did not write; not overwriting it. Land or close that PR, then the next kipi-update.sh run carries again"
       SYNC_CARRY_HANDOFF="$SYNC_CARRY_HANDOFF $name(branch-has-human-commit)"
       return 0
