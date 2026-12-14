@@ -647,5 +647,55 @@ class PsParser(unittest.TestCase):
         self.assertIsNone(self.dj.parse_ps_lstart(bad))
 
 
+class OneDiskFloor(unittest.TestCase):
+    """ASK-5453: one floor for the fleet, and an exhausted alert that names a next step."""
+
+    def setUp(self):
+        sys.path.insert(0, os.path.dirname(SCRIPT))
+        import disk_janitor
+        self.dj = disk_janitor
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "worktree_disk_floor", os.path.join(os.path.dirname(SCRIPT), "worktree-disk-floor.py"))
+        self.wdf = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.wdf)
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(lambda: subprocess.run(["rm", "-r", "--", self.tmp]))
+
+    def _with_reaper_floor(self, value):
+        cfg = os.path.join(self.tmp, "reaper.json")
+        with open(cfg, "w") as fh:
+            json.dump({"refuse_worktree_below_gb": value}, fh)
+        old = os.environ.get("KIPI_WORKTREE_REAPER_CONFIG")
+        os.environ["KIPI_WORKTREE_REAPER_CONFIG"] = cfg
+        self.addCleanup(lambda: os.environ.pop("KIPI_WORKTREE_REAPER_CONFIG", None)
+                        if old is None else os.environ.__setitem__("KIPI_WORKTREE_REAPER_CONFIG", old))
+
+    def test_janitor_floor_is_the_reaper_floor(self):
+        for value in (7, 13.5):
+            self._with_reaper_floor(value)
+            reaper = self.wdf._reaper()
+            want = self.wdf.floor_of(reaper.load_config(), reaper)[0]
+            self.assertEqual(self.dj.floor_gb(), want)
+            self.assertEqual(self.dj.floor_gb(), float(value))
+
+    def test_exhausted_alert_names_the_largest_dirs(self):
+        home = os.path.join(self.tmp, "home")
+        os.makedirs(os.path.join(home, "big"))
+        os.makedirs(os.path.join(home, "small"))
+        with open(os.path.join(home, "big", "blob"), "wb") as fh:
+            fh.write(os.urandom(3 * 1024 * 1024))  # real blocks: du counts allocation
+        msg = self.dj.exhausted_message(4.0, 5.0, home, min_gb=0.002)
+        self.assertIn("~/big", msg)
+        self.assertNotIn("~/small", msg)
+        self.assertNotIn("real data", msg)
+
+    def test_a_dir_out_of_time_is_named_not_dropped(self):
+        home = os.path.join(self.tmp, "home2")
+        os.makedirs(os.path.join(home, "slow"))
+        parts = self.dj.largest_dirs(home, min_gb=0.0, total_s=0.0)
+        self.assertEqual(parts, ["TIMEOUT slow"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -267,6 +267,9 @@ def _state_dir() -> str:
 # message. Four identical alerts produced four fingerprints -- the exact flood
 # this file exists to stop, reproduced inside the fix.
 _VOLATILE = [
+    # ASK-5453: disk-janitor's exhausted alert ends with a census of the biggest dirs
+    # under ~, whose names and sizes move daily; one condition, one ticket.
+    (re.compile(r"; largest under ~:.*$"), " "),
     (re.compile(r"\[\d{4}-\d{2}-\d{2}[^\]]*\]"), " "),      # trailing timestamps
     (re.compile(r"\d{4}-\d{2}-\d{2}T[\d:.+Z-]+"), " "),     # iso stamps
     (re.compile(r"\d{4}-\d{2}-\d{2}"), " "),                # bare dates

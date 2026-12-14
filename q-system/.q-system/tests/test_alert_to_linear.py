@@ -1326,3 +1326,15 @@ def test_with_no_queue_a_failed_create_says_so(monkeypatch, tmp_path):
     code, line = mod.file_alert(AUTOCOMMIT[0], now=1000.0)
     assert code == mod.EXIT_FAILED
     assert "NOT queued" in line and AUTOCOMMIT[0] in line
+
+
+DISK_A = ("[consulting] disk-janitor: internal disk still at 4.1 GB free after cleanup (floor 5 GB); "
+          "junk rules are exhausted; largest under ~: ~/projects 44.2 GB; ~/Library 17.0 GB")
+DISK_B = ("[consulting] disk-janitor: internal disk still at 3.7 GB free after cleanup (floor 5 GB); "
+          "junk rules are exhausted; largest under ~: ~/.local 12.9 GB; ~/projects 45.0 GB; TIMEOUT .cache")
+
+
+def test_disk_janitor_census_does_not_split_the_ticket():
+    """ASK-5453: the census tail varies daily; without this every firing opened a ticket."""
+    assert mod.fingerprint(DISK_A) == mod.fingerprint(DISK_B)
+    assert mod.fingerprint(DISK_A) != mod.fingerprint("[consulting] disk-janitor: 2 delete errors on run x")
