@@ -157,6 +157,13 @@ def main(hook):
              "echo it's && gh pr create --body-file=\"sub/b.md\""),
             ("glued -FX", "gh pr comment 3 -Fsub/b.md"),
             ("glued -F=X", "gh pr comment 3 -F=sub/b.md"),
+            # PR #1185 round 2 blocker: a body read in place by command substitution.
+            ("--body \"$(cat f)\"", "gh pr create --body \"$(cat sub/b.md)\""),
+            ("--body with backtick cat", "gh pr create --body \"`cat sub/b.md`\""),
+            ("--body \"$(< f)\"", "gh pr create --body \"$(< sub/b.md)\""),
+            ("$(cat f) beside an apostrophe", "echo it's; gh pr comment 3 --body \"$(cat sub/b.md)\""),
+            ("any reader in a substitution: head", "gh pr create --body \"$(head -50 sub/b.md)\""),
+            ("any reader in a substitution: sed", "gh pr edit 3 --body \"$(sed -n 1,9p sub/b.md)\""),
         ]
         for name, cmd in table:
             rc, err = run(h, home, bash(cmd, cwd=tmp))

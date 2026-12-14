@@ -18,10 +18,12 @@ source, never a second list.
   * The whole command text is scanned (inline --body, --title, a heredoc body,
     the branch name), plus the contents of every --body-file / -F file.
   * No shell structure is parsed (PR #1138 RCA: three rounds, three constructs).
-    Every word after -F / --body-file, every `<` target and every `cat` argument
-    anywhere in the command is a candidate, tried against the cwd and every `cd`
-    target. Whatever is a file is read. Over-reading costs a false block, which
-    the trailer clears; under-reading is the leak.
+    Every word after -F / --body-file (and its glued forms), every `cat`
+    argument, and every `$(< file)` anywhere in the command is a candidate; a
+    bare `< file` is one only when the body comes from stdin (`-F -`). Each is
+    tried against the cwd and every `cd` target. Whatever is a file is read.
+    Over-reading costs a false block, which the trailer clears; under-reading
+    is the leak.
   * A candidate that is not a file, or uses a shell expansion, is skipped with a
     stderr note. It never blocks: gh fails on an unreadable body file anyway.
   * The refusal names a COUNT, never a term: this message lands in transcripts.
@@ -101,11 +103,13 @@ def body_sources(command: str, cwd: str) -> tuple:
     """(paths to read, raw candidates skipped as unresolvable).
 
     Candidates, anywhere in the command: the word after -F or --body-file, and
-    the glued forms --body-file=X, -FX and -F=X. When a body comes from stdin
-    (`-F -`), also the target of every `<` and every argument of `cat`; otherwise
-    those are inputs to other commands, and reading them blocked a clean body,
-    including the redact-then-post chain the refusal recommends (PR #1185 review,
-    minor 3). A relative candidate is tried against the session cwd and against
+    the glued forms --body-file=X, -FX and -F=X; every argument of `cat`
+    (`--body "$(cat f)"` and backticks too) and every `$(< f)`, always. A bare
+    `< f` only when a body comes from stdin (`-F -`): otherwise it feeds another
+    command, and reading it blocked a clean body, including the redact-then-post
+    chain the refusal recommends (PR #1185 review, minor 3). Gating `cat` the same
+    way let `--body "$(cat f)"` through (round 2 blocker), so it is never gated.
+    A relative candidate is tried against the session cwd and against
     every directory a `cd` in the command names (alone and chained in order).
     Whatever is a file is read.
     """
@@ -116,11 +120,12 @@ def body_sources(command: str, cwd: str) -> tuple:
             nxt = toks[i + 1] if i + 1 < len(toks) else ""
             if _is_punct(t):
                 cat = False
-                if t == "<" and nxt and not _is_punct(nxt):
-                    stdin_raws.append(nxt)
+                if t.endswith("<") and nxt and not _is_punct(nxt):
+                    # `$(< f)` is a body read in place; a bare `< f` may feed anything.
+                    (raws if "(" in t else stdin_raws).append(nxt.strip("`\"'"))
                 continue
             if cat and not t.startswith("-"):
-                stdin_raws.append(t)
+                raws.append(t.strip("`\"'"))
             if t in ("-F", "--body-file") and nxt and not _is_punct(nxt):
                 raws.append(nxt)
             elif t.startswith("--body-file="):
@@ -130,7 +135,16 @@ def body_sources(command: str, cwd: str) -> tuple:
                 raws.append(_unquote(t[2:].removeprefix("=")))
             elif t == "cd" and nxt and not _is_punct(nxt):
                 cds.append(nxt)
-            cat = cat or t == "cat"
+            cat = cat or t.strip("`\"'$") == "cat"
+    # Every word inside a command substitution, whatever reads it: `$(cat f)`,
+    # `$(head f)`, `$(sed .. f)`, backticks. Naming readers one by one is the
+    # construct-by-construct chase the RCA ended (PR #1185 round 2 blocker).
+    text = command.replace("\\\r\n", "").replace("\\\n", "")
+    for inner in re.findall(r"\$\(([^()]*)\)|`([^`]*)`", text):
+        for w in re.findall(r"[^\s;&|()<>]+", inner[0] or inner[1]):
+            w = w.strip("`\"'")
+            if w and not w.startswith("-"):
+                raws.append(w)
     if "-" in raws:
         raws += stdin_raws
 
