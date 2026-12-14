@@ -69,7 +69,7 @@ type: code-defect
 
 ## Action items
 
-- [ ] Gate the carry on bytes, not commits: carry a path only when HEAD's blob passes `fleet_authored_blob`; owner: spillover sp-6d3227b2 (prd_runner promotion); type: code. Not in this PR: d8f2960a closes the round-3 major, and the byte gate is a redesign of the path picker.
+- [ ] Gate the carry on bytes, not commits: carry a path only when HEAD's blob passes `fleet_authored_blob`; owner: recorded as a comment on ASK-6783 (no new ticket, founder 2026-12-13); type: code. Not in this PR: d8f2960a closes the round-3 major, and the byte gate is a redesign of the path picker.
 - [ ] Get a reviewer verdict on d8f2960a and merge PR #1170, or reopen ASK-6783 with the byte gate as its scope; owner: fresh Sana agent continuing ASK-6783; type: process
 - [ ] Stage the q-system sync with owned excludes; owner: spillover sp-4a31ac63 (prd_runner promotion); type: code
 - [ ] Lint `| grep -q` in scripts that set `pipefail` and trap PIPE; owner: spillover sp-e8209308 (prd_runner promotion); type: code
