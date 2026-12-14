@@ -174,8 +174,9 @@ def _row_key(sid: str) -> str:
 #
 # Guard file ABSENT => warn and pass, the guard's own rule for an absent list: a
 # clone with no guard has no client to protect and must not lose findings.
-# Guard PRESENT but broken => raise. file_record() turns that into a `failed`
-# link the daily check retries, so unmasked text is never sent by accident.
+# Guard PRESENT but broken => mask() raises, and every caller turns that into a
+# `failed` result the daily check retries (PR #1137 round 3: two callers let it
+# escape and end the loop). Unmasked text is never sent by accident.
 GUARD = HERE / "client-name-guard.py"
 _GUARD: list = []
 
@@ -385,7 +386,10 @@ def fate_of(source) -> dict | None:
 
 def post_comment(ident: str, body: str) -> bool:
     """One comment on an existing issue. Same test contract as close_record."""
-    body = mask(body)  # the chokepoint for every comment this file posts (ASK-7013)
+    try:
+        body = mask(body)  # the chokepoint for every comment this file posts (ASK-7013)
+    except Exception:  # noqa: BLE001 -- a broken guard: not sent, and the caller records `failed`
+        return False
     capture = os.environ.get("KIPI_ALERT_CAPTURE")
     if capture:
         try:
@@ -478,7 +482,12 @@ def file_record(rec: dict, repo_root) -> dict:
                if action == "append" else
                "This PR capped or was released, so the finding rides this requeued "
                "ticket instead of a new one.")
-        if post_comment(str(ident or ""), _comment_body(rec, why)):
+        try:
+            body = _comment_body(rec, why)
+        except Exception as exc:  # noqa: BLE001 -- a broken guard (PR #1137 round 3 minor)
+            return {"state": "failed", "exit": None, "identifier": None, "at": _now_iso(),
+                    "detail": f"mask failed: {type(exc).__name__}"}
+        if post_comment(str(ident or ""), body):
             return {"state": "appended" if action == "append" else "rode", "exit": 0,
                     "identifier": ident, "at": _now_iso()}
         return {"state": "failed", "exit": None, "identifier": None, "at": _now_iso(),
@@ -537,8 +546,11 @@ def close_record(rec: dict, repo_root, ln=None) -> dict:
     # Masked here, before the capture line and the Linear comment (PR #1137
     # review round 1): a void reason is free text an agent wrote, same as a
     # description, and reached Linear unmasked through this close path.
-    reason = mask(str(rec.get("void_reason") or rec.get("resolution_ref")
-                      or "resolved in the spillover ledger"))
+    try:
+        reason = mask(str(rec.get("void_reason") or rec.get("resolution_ref")
+                          or "resolved in the spillover ledger"))
+    except Exception as exc:  # noqa: BLE001 -- a broken guard: retried next run, never a dead loop
+        return {"close": "failed", "detail": f"mask failed: {type(exc).__name__}"}
     capture = os.environ.get("KIPI_ALERT_CAPTURE")
     if ln is None and capture:
         try:
@@ -674,6 +686,7 @@ def main(argv: list | None = None) -> int:
     budget = max(args.limit, 0)
     close_budget = max(args.limit, 0)
     failed_read = False
+    guard_broken = False
     totals = {"open": 0, "backlog": 0, "filed": 0, "still": 0}
     per_ledger = []
     for target in args.targets:
@@ -763,6 +776,11 @@ def main(argv: list | None = None) -> int:
                 closed_now += 1
             else:
                 close_failed += 1
+                # A broken guard is a machine fault, not a Linear blip: before PR #1180
+                # mask() raised and the run exited 1. Catching it per row must not turn
+                # that into a clean exit 0 with no alert (PR #1180 review minor 1).
+                if str(close.get("detail", "")).startswith("mask failed"):
+                    guard_broken = True
         per_ledger.append((name, still))
         totals["open"] += len(open_rows)
         totals["backlog"] += len(backlog)
@@ -780,7 +798,9 @@ def main(argv: list | None = None) -> int:
     print(f"pre-existing unlinked backlog (created before {CREATED_AT_CUTOFF}, "
           f"not filed by this check): {totals['backlog']}")
 
-    rc = 1 if failed_read else 0
+    rc = 1 if failed_read or guard_broken else 0
+    if guard_broken:
+        print("spillover-linear-check: client-name guard is broken; closes refused until it loads")
     if totals["still"] and not args.dry_run:
         msg = _summary_message(per_ledger, args.limit)
         try:

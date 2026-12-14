@@ -744,3 +744,44 @@ def test_close_and_comment_bodies_are_masked(monkeypatch, tmp_path):
     monkeypatch.setenv("KIPI_ALERT_CAPTURE", str(cap))
     assert check.post_comment("ASK-7", "note on Zorptech")
     assert "zorptech" not in cap.read_text().lower() and "[client]" in cap.read_text()
+
+
+def test_a_broken_guard_fails_the_row_and_never_raises(monkeypatch, tmp_path):
+    """PR #1137 round 3 minor: mask() raised out of the ride/append path and
+    close_record, ending the daily check mid-loop."""
+    monkeypatch.delenv("KIPI_ALERT_CAPTURE", raising=False)
+    check = _load("slc_broken", CHECK)
+
+    def boom(_text):
+        raise RuntimeError("guard broken")
+    monkeypatch.setattr(check, "mask", boom)
+    base = {"state": "filed", "identifier": "ASK-7", "exit": 0}
+    voided = _row("sp-v", _now(), status="resolved", void_reason="dup", linear=base)
+    fake = _CloseLinear()
+    assert check.close_record(voided, Path("."), ln=fake)["close"] == "failed"
+    assert fake.comments == []
+    assert check.post_comment("ASK-7", "x") is False
+    monkeypatch.setattr(check, "route", lambda rec, rows, fate: ("ride", "ASK-7"))
+    monkeypatch.setattr(check, "fate_of", lambda source: None)
+    link = check.file_record(_row("sp-r", _now()), tmp_path)
+    assert link["state"] == "failed"
+
+
+def test_a_broken_guard_on_the_close_path_exits_nonzero(repo, tmp_path, monkeypatch):
+    """PR #1180 review minor 1: catching mask() per row turned a broken guard into
+    close_failed=1 and a clean exit 0 with no alert. Before, the raise exited 1."""
+    monkeypatch.setenv("KIPI_ALERT_CAPTURE", str(tmp_path / "capture.txt"))
+    link = {"state": "captured", "identifier": None, "exit": 0, "at": _now()}
+    _seed(repo, [_row("sp-void0002", _now(), status="resolved",
+                      void_reason="not real after all", linear=link)])
+    check = _load("slc_guard_rc", CHECK)
+
+    def boom(_text):
+        raise RuntimeError("guard broken")
+    monkeypatch.setattr(check, "mask", boom)
+    assert check.main([str(repo)]) == 1
+    # Control: the same ledger with a working guard closes and exits 0.
+    monkeypatch.undo()
+    monkeypatch.setenv("KIPI_ALERT_CAPTURE", str(tmp_path / "capture2.txt"))
+    ok = _load("slc_guard_rc_ok", CHECK)
+    assert ok.main([str(repo)]) == 0
