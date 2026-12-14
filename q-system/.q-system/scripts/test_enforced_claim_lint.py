@@ -1589,7 +1589,7 @@ def test_negated_blocking_is_not_a_claim():
 def test_if_then_wiring_form_is_an_invocation():
     """The fleet's standard guarded form `if test -f X; then python3 X; fi` (and
     `if [ -f X ]; then ...`) read as a program named `then`, so every rule naming
-    a hook wired that way got a false C6. Found landing the 4 Points case gate."""
+    a hook wired that way got a false C6. Found landing the [client] case gate."""
     E = "q-system/scripts/lint.py"
     for cmd in ('if test -f "$CLAUDE_PROJECT_DIR/q-system/scripts/lint.py"; then '
                 'python3 "$CLAUDE_PROJECT_DIR/q-system/scripts/lint.py" hook; fi',
@@ -1605,7 +1605,7 @@ def test_if_then_wiring_form_is_an_invocation():
 #
 # One script, two invocations: `hook` under PreToolUse (it can deny) and `banner`
 # under SessionStart (exit status there blocks nothing). That is the real shape of
-# 4 Points case-gate.py, where Gates 1 and 3 deny and Gate 2 only reports in the
+# [client] case-gate.py, where Gates 1 and 3 deny and Gate 2 only reports in the
 # banner. Judged per executable, the reporting clause could not say DETECTED
 # because the SAME file blocks elsewhere, so it was written ADVISORY with a note.
 # `event` names the invocation that carries the clause, and the lint reads only
@@ -1839,7 +1839,7 @@ def test_event_must_be_a_string():
 #
 # The skeleton updater copies every skeleton .claude/rules/*.md into each instance,
 # ledger ids included. token-discipline.md names sp-45473673, open in the
-# skeleton's ledger and absent from the 4 Points ledger, so the 4 Points
+# skeleton's ledger and absent from the [client] ledger, so the [client]
 # --sync-marker-refs recorded it 'closed' and --all reported 2 C11s there. An id
 # the local ledger never saw is not closed; it belongs to another ledger. The
 # skeleton now ships its own projection under q-system/.q-system/ (rsynced to
@@ -1888,7 +1888,7 @@ def test_sync_writes_absent_for_an_id_the_local_ledger_never_saw(tmp_path):
 
 
 def test_skeleton_owned_ref_absent_locally_passes_on_the_skeleton_projection(tmp_path):
-    """THE TICKET (4 Points shape after a re-sync). The local ledger lacks the id,
+    """THE TICKET ([client] shape after a re-sync). The local ledger lacks the id,
     the local projection records 'absent', and the skeleton projection records it
     open for this very rule: the ticket is real, in the skeleton's ledger."""
     prd = _advisory_tree(tmp_path, ref="sp-abc123")
@@ -1938,7 +1938,7 @@ def test_instance_rule_cannot_borrow_a_skeleton_ref(tmp_path):
 
 
 def test_local_projection_saying_closed_for_an_absent_id_is_stale(tmp_path):
-    """The 4 Points projection as PR #23 wrote it: 'closed' for an id its ledger
+    """The [client] projection as PR #23 wrote it: 'closed' for an id its ledger
     has no row for. With the ledger present that is drift, and the message has to
     say re-sync, which is the one-command fix."""
     prd = _advisory_tree(tmp_path, ref="sp-abc123")

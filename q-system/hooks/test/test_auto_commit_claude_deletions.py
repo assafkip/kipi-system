@@ -5,7 +5,7 @@ THE SCAR (ASK-4386, measured 2026-11-10). rule_gate's baseline defect (ASK-4283)
 deleted tracked rule files in two unattended worker trees. Each agent left the
 deletions UNSTAGED on purpose. The Stop hook staged and committed them anyway:
 `70163e63 chore: update rules` on sana/ask-4309 (13 files, -613) and
-`f31929ab chore: update rules` on 4 Points sana/case-051-session (-533). A whole
+`f31929ab chore: update rules` on [client] sana/case-051-session (-533). A whole
 case session then ran without q-investigation.md and evidence-capture-protocol.md.
 Those commits carried `[no-issue: auto-commit safety net ...]`, so the linear-first
 commit-msg gate waved them through on a branch cut for a named issue.

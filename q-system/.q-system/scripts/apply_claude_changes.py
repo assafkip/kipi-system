@@ -1302,7 +1302,7 @@ def is_templateless_instance(root):
     kipi-settings-merge.py unions instance-added hooks into the rebuilt file, so
     an instance hook wired only in .claude/settings.json survives every update.
     Before this existed the pair rule refused EVERY instance settings.json edit,
-    and two ready gates (consulting gate-draft, 4 Points case gate) had no lawful
+    and two ready gates (consulting gate-draft, [client] case gate) had no lawful
     way in (ASK-3685).
 
     The skeleton is told apart by instance-registry.json at its root, the marker

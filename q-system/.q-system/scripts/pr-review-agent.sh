@@ -1378,7 +1378,7 @@ echo "  round: $ROUND (engine: $ENGINE)"
 # not all changes need a full cycle review". Round 1 reads the whole PR; a later
 # round reads only `git diff <last reviewed sha> <head>`. Before this the only
 # flags were --issue, --engine, --repo and --post, so every round re-read the
-# whole PR, and on 4 Points PR #23 the delta round had to go to a separate agent
+# whole PR, and on [client] PR #23 the delta round had to go to a separate agent
 # that could not post kipi/reviewer-approved.
 #
 # Every doubtful case falls back to a FULL read, never to a smaller one: a full

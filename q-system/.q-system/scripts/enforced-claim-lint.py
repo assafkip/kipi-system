@@ -139,7 +139,7 @@ REQUIRED_KEYS = {"clause", "status"}
 # its `event` is therefore report-only by construction.
 #
 # Why `event` exists (ASK-3872, sp-0319b513): posture used to be judged per
-# EXECUTABLE. 4 Points case-gate.py denies under PreToolUse (Gates 1 and 3) and
+# EXECUTABLE. [client] case-gate.py denies under PreToolUse (Gates 1 and 3) and
 # only reports in its SessionStart banner (Gate 2), so the Gate 2 clause could not
 # say DETECTED and was written ADVISORY with a note explaining the lint. Naming
 # the event lets each clause state the invocation that carries it.
@@ -794,7 +794,7 @@ def command_targets(command, plugin_root=None):
         # Shell keywords in front of the program: the fleet's guarded form is
         # `if test -f X; then python3 X; fi`, and reading `then` as the program
         # gave every rule naming such a hook a false C6 (found landing the
-        # 4 Points case gate, 2026-11-06).
+        # [client] case gate, 2026-11-06).
         while tokens and tokens[0] in _SHELL_KEYWORDS:
             tokens = tokens[1:]
         if not tokens:
@@ -945,8 +945,8 @@ def _tracked_marker_refs(root):
 # The skeleton updater copies each skeleton .claude/rules/*.md into every
 # instance, ledger ids included, and the ids belong to the SKELETON's ledger. The
 # instance ledger has no row for them, so the generator used to write them as
-# 'closed' and --all reported a C11 per entry (4 Points PR #23: token-discipline.md
-# names sp-45473673, open in kipi-system, absent in 4 Points). `.prd-os/` never
+# 'closed' and --all reported a C11 per entry ([client] PR #23: token-discipline.md
+# names sp-45473673, open in kipi-system, absent in [client]). `.prd-os/` never
 # reaches an instance and `q-system/` is rsynced into every one, so the skeleton's
 # answer for its own ids lives here. `rules` names the rule path that carries each
 # ref, so an instance-authored rule cannot cite a skeleton id and borrow its status.

@@ -448,8 +448,8 @@ def check_exact_retry(tool_name, tool_input, cache):
     return None
 
 
-# Founder, 2026-11-19 (case-057), verbatim: "Remove the 50 tool guard for 4 points".
-# The 4 Points instance holds that ruling in q-investigate/.guard-overrides.json, a
+# Founder, 2026-11-19 (case-057), verbatim: "Remove the 50 tool guard for [client]".
+# The [client] instance holds that ruling in q-investigate/.guard-overrides.json, a
 # file the skeleton never ships, so only that instance reads "off". The helper first
 # lived only in the instance's q-system copy, which every sync overwrites (ASK-5487).
 # It still matters after the 2026-11-21 fleet default went off: setting
@@ -1705,7 +1705,7 @@ def main():
     # on the very next line, and a missed reset lands on the following call.
     #
     # The probe is paid only while something it resets can still refuse (ASK-5487
-    # review): with the volume ceiling off, fleet default or the 4 Points override,
+    # review): with the volume ceiling off, fleet default or the [client] override,
     # every call past VOLUME_WARNING used to shell out to git for nothing. The agent
     # ceiling shares this reset, so a count at that ceiling still pays for it.
     head_epoch = None

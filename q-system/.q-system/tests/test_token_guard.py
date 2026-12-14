@@ -317,11 +317,11 @@ def test_a_foreign_runtime_is_a_no_op(session_id):
     assert inert.stdout == "", "a foreign runtime must not even emit context"
 
 
-# --- the per-instance switch: 4 Points keeps the ceiling off (ASK-5487) -------
-# Founder, 2026-11-19 (case-057), verbatim: "Remove the 50 tool guard for 4 points".
+# --- the per-instance switch: [client] keeps the ceiling off (ASK-5487) -------
+# Founder, 2026-11-19 (case-057), verbatim: "Remove the 50 tool guard for [client]".
 # The instance carries it as q-investigate/.guard-overrides.json. The fleet default
 # went off on 2026-11-21, but KIPI_TOKEN_GUARD_VOLUME_CEILING=1 turns it back on,
-# and the 4 Points ruling must hold through that too. The helper first lived only in
+# and the [client] ruling must hold through that too. The helper first lived only in
 # the instance's q-system copy, which every skeleton sync overwrites.
 
 
