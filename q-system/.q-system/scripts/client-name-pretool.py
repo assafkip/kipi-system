@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse: refuse text bound for a PR that names a client or deal (ASK-7014).
+"""PreToolUse: refuse PR text or a Linear comment naming a client or deal (ASK-7014, ASK-7016).
 
 WHY. client-name-guard.py checks commit messages and staged content at
 commit-msg, and pr-review-agent.sh masks its own PR comments (ASK-7002). PR
@@ -89,6 +89,26 @@ def _token_streams(command: str) -> list:
     return streams
 
 
+def _substitutions(text: str) -> list:
+    """The body of every `$( ... )` and backtick span, with nested parens kept.
+
+    PR #1185 round 3 minor 2: a `[^()]*` regex skipped any substitution holding
+    a paren, so `$(awk '{print $(1)}' f)` was never read. Depth is counted here,
+    quotes are not: an unbalanced count runs to the end of the text, which
+    over-reads, the safe side.
+    """
+    out = re.findall(r"`([^`]*)`", text)
+    i = text.find("$(")
+    while i != -1:
+        depth, j = 1, i + 2
+        while j < len(text) and depth:
+            depth += {"(": 1, ")": -1}.get(text[j], 0)
+            j += 1
+        out.append(text[i + 2:j - 1 if not depth else j])
+        i = text.find("$(", i + 2)
+    return out
+
+
 def _unquote(v: str) -> str:
     """A naive-stream value keeps its quotes (`--body-file="b.md"`); shlex drops them.
     PR #1185 review, minor 2: when shlex failed, the quoted value was never a file."""
@@ -140,13 +160,16 @@ def body_sources(command: str, cwd: str) -> tuple:
     # `$(head f)`, `$(sed .. f)`, backticks. Naming readers one by one is the
     # construct-by-construct chase the RCA ended (PR #1185 round 2 blocker).
     text = command.replace("\\\r\n", "").replace("\\\n", "")
-    for inner in re.findall(r"\$\(([^()]*)\)|`([^`]*)`", text):
-        for w in re.findall(r"[^\s;&|()<>]+", inner[0] or inner[1]):
+    quiet = []  # substitution words: tried, but a miss is no news (round 3 minor 3)
+    for inner in _substitutions(text):
+        for w in re.findall(r"[^\s;&|()<>]+", inner):
             w = w.strip("`\"'")
             if w and not w.startswith("-"):
-                raws.append(w)
+                quiet.append(w)
     if "-" in raws:
         raws += stdin_raws
+    loud = set(raws)
+    raws += quiet
 
     base = Path(cwd or ".")
     dirs, chain = [base], base
@@ -167,7 +190,7 @@ def body_sources(command: str, cwd: str) -> tuple:
         q = Path(raw).expanduser()
         hits = [q] if q.is_absolute() else [d / q for d in dirs]
         hits = [h for h in hits if h.is_file()]
-        if not hits:
+        if not hits and raw in loud:
             skipped.append(raw)
         for h in hits:
             key = h.resolve()
@@ -222,6 +245,49 @@ def check_bash(command: str, cwd: str):
                f"'client-name-guard-skip: <reason>' on its own line in the body.")
 
 
+# An agent's Linear comment through any Linear MCP server (ASK-7016). A plugin
+# hook cannot do this: installed plugins are a cache subtree of the plugin only
+# and cannot reach client-name-guard.py (PR #1129 round 1). Same script, same
+# user-scope wiring, a second matcher. It covers every Linear write that carries
+# prose: two review rounds each found one more save_* tool (save_issue, then
+# save_project), so the class is matched, not a list of tools (PR #1190 round 2).
+# Label tools are left out: a label is a name the workspace already uses, and a
+# refusal there has no body to carry the trailer.
+LINEAR_WRITE = re.compile(r"^mcp__[A-Za-z0-9_-]*[Ll]inear[A-Za-z0-9_-]*__(save|create)_(?![a-z_]*label)[a-z_]+$")
+# The prose fields. Ids, team, state, assignee and label lists are left out.
+LINEAR_TEXT_FIELDS = ("body", "title", "description", "patch", "name", "summary", "content")
+
+
+def _strings(v) -> list:
+    """Every string inside a field (a patch is a dict of old/new text)."""
+    if isinstance(v, str):
+        return [v]
+    if isinstance(v, dict):
+        return [s for x in v.values() for s in _strings(x)]
+    if isinstance(v, list):
+        return [s for x in v for s in _strings(x)]
+    return []
+
+
+def linear_text(tin: dict) -> str:
+    return "\n".join(s for f in LINEAR_TEXT_FIELDS for s in _strings(tin.get(f)))
+
+
+def check_linear_comment(body: str):
+    """(exit code, stderr message) for the text of one Linear comment or issue write."""
+    guard = _load_guard()
+    tokens = guard.load_tokens()
+    if not tokens or guard.bypass_reason(body):
+        return 0, ""
+    n = len(guard.hits(body, tokens))
+    if not n:
+        return 0, ""
+    return 2, (f"BLOCKED by client-name-pretool (ASK-7016): this Linear write names "
+               f"{n} client/deal term(s). Terms are not printed. Replace each with a "
+               f"generic label (`python3 {GUARD} --redact` shows where). Intended: put "
+               f"'client-name-guard-skip: <reason>' on its own line in the comment.")
+
+
 def main() -> int:
     try:
         event = json.load(sys.stdin)
@@ -234,6 +300,8 @@ def main() -> int:
     try:
         if tool == "Bash":
             rc, msg = check_bash(str(tin.get("command") or ""), str(event.get("cwd") or ""))
+        elif LINEAR_WRITE.search(tool):
+            rc, msg = check_linear_comment(linear_text(tin))
         else:
             return 0
     except Exception as exc:  # noqa: BLE001 -- never wedge every Bash call
