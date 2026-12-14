@@ -120,11 +120,33 @@ def test_dropping_a_declaration_is_refused(sb):
     assert why and "drops" in why, why
 
 
+DECLARED = HEAD + ruling(1) + "UNENFORCED: R-01 | needs a human read of each outbound message\n"
+
+
 def test_a_malformed_companion_is_refused_not_skipped(sb):
+    # R-01 is declared, so only the near-miss line can cause the refusal (PR #1187 review,
+    # minor 1: the old fixture was refused for R-01's missing companion instead).
     t = tok()
-    root, case = case_repo(sb, t, HEAD)
-    new = HEAD + ruling(1) + f"Enforced by: R-01 tests/test_case_{t}.py\n"
-    assert denied(edit(sb, root, case, HEAD, new))
+    root, case = case_repo(sb, t, DECLARED)
+    new = DECLARED + f"Enforced by: R-02 tests/test_case_{t}.py\n"
+    why = denied(edit(sb, root, case, DECLARED, new))
+    assert why and "malformed" in why, why
+
+
+def test_a_bulleted_or_bolded_ruling_is_refused_not_skipped(sb):
+    t = tok()
+    root, case = case_repo(sb, t, DECLARED)
+    for line in ("- " + ruling(2), "**RULING:** R-02 | 2026-11-10 | scope | \"x\"\n"):
+        why = denied(edit(sb, root, case, DECLARED, DECLARED + line))
+        assert why and "malformed" in why, (line, why)
+
+
+def test_report_on_a_tree_with_no_scope_file_is_not_clean(sb):
+    t = tok()
+    root, _ = case_repo(sb, t, HEAD)
+    r = subprocess.run([sys.executable, sb.gate, "--rulings", os.path.join(root, "tests")],
+                       capture_output=True, text=True, env=sb.env, cwd=root, timeout=120)
+    assert r.returncode == 2 and "NONE" in r.stdout, r.stdout + r.stderr
 
 
 def test_a_ruling_outside_canonical_scope_is_not_judged(sb):

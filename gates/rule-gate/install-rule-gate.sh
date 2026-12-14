@@ -39,7 +39,7 @@ set -uo pipefail
 # BASE is the ASK-5448 gate live since 2026-12 (pinned in the live manifest on 2026-12-11);
 # PATCHED is the ASK-6896 source beside this file (TAMPER names the founder repin command).
 BASE_SHA256="${KIPI_GATE_BASE_SHA256:-ff679473923ee2d55282927530d6bacc6391594db021161d6eb07584819b168b}"
-PATCHED_SHA256="27338c68eb0ddb66a614500b54207f76488c486a419851b3dd781202bce030d0"
+PATCHED_SHA256="d45190bdb0d2a969d3d1692ceb6e61a506e3fa24cd64e0f4f16ec57cac1ef90e"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC="$HERE/rule_gate.py"
 # Three reproducers run: the ASK-4283 one (tracked worktree rules survive), the ASK-4681 one

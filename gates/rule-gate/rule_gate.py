@@ -624,7 +624,9 @@ RULING_RX = re.compile(r"^\s*RULING:\s*(R-\d{2,})(?![0-9A-Za-z-])")
 COMP_RX = re.compile(r"^\s*(ENFORCED-BY|UNENFORCED):\s*(R-\d{2,})\s*\|\s*(.*?)\s*$")
 # A near miss is refused, not skipped: "Enforced by: R-05 x.py" is the rule-file spelling
 # people reach for, and silently ignoring it would read as a declared ruling.
-LOOSE_RX = re.compile(r"^\s*(?:RULING\s*:|(?i:enforced[- ]by|unenforced)\s*:\s*R-\d)")
+# A bulleted or bolded ruling ("- RULING: R-01", "**RULING:** R-01") is a near miss too: the
+# case reader does not parse it, so it must be refused here, never silently left unjudged.
+LOOSE_RX = re.compile(r"^\s*(?:[-*+]\s+)?\**\s*(?:RULING\**\s*:|(?i:enforced[- ]by|unenforced)\**\s*:\s*\**\s*R-\d)")
 MIN_REASON = 20
 RULING_HOWTO = ("Under the ruling add 'ENFORCED-BY: R-NN | <code path>' naming wired code (a "
                 "git-tracked test, a settings.json hook, or a LaunchAgent plist) that contains "
@@ -735,7 +737,12 @@ def scope_files(roots):
 def rulings_report(roots):
     """--rulings: one line per ruling, STATUS <case>:R-NN <path> <detail>. Exit 1 on any FAIL."""
     rc = 0
-    for f in scope_files(roots):
+    files = scope_files(roots)
+    if not files:
+        # A typo or a renamed tree must not read as a clean report (PR #1187 review, minor 3).
+        print(f"NONE no canonical/scope.md under {' '.join(roots)}")
+        return 2
+    for f in files:
         ents, bad = parse_rulings(read_text(f))
         for x in bad:
             print(f"FAIL {os.path.basename(os.path.dirname(os.path.dirname(f)))}:? {f} malformed: {x[:80]}")
