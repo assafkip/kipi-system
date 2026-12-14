@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""PreToolUse: refuse text bound for a PR that names a client or deal (ASK-7014).
+
+WHY. client-name-guard.py checks commit messages and staged content at
+commit-msg, and pr-review-agent.sh masks its own PR comments (ASK-7002). PR
+bodies, titles and comments that an agent writes with `gh pr create|comment|
+edit|review` had no check, and a PR is read by everyone with repo access, on a
+public repo by everyone.
+
+SHAPE. Wired once at USER level (~/.claude/settings.json, through
+apply-claude-changes.sh with --root $HOME), so it covers every repo an agent
+works in. It runs the copy in the pinned dispatch checkout, which tracks
+origin/main. It loads client-name-guard.py from its own directory: one token
+source, never a second list.
+
+  * Only a Bash command that runs `gh pr create|comment|edit|review` is read.
+    Every other command exits 0 before any token is loaded.
+  * The whole command text is scanned (inline --body, --title, a heredoc body,
+    the branch name), plus the contents of every --body-file / -F file.
+  * No shell structure is parsed (PR #1138 RCA: three rounds, three constructs).
+    Every word after -F / --body-file, every `<` target and every `cat` argument
+    anywhere in the command is a candidate, tried against the cwd and every `cd`
+    target. Whatever is a file is read. Over-reading costs a false block, which
+    the trailer clears; under-reading is the leak.
+  * A candidate that is not a file, or uses a shell expansion, is skipped with a
+    stderr note. It never blocks: gh fails on an unreadable body file anyway.
+  * The refusal names a COUNT, never a term: this message lands in transcripts.
+  * Bypass: the guard's own column-0 trailer `client-name-guard-skip: <reason>`
+    inside the body. Same rule as the commit gate: a mention is not a use.
+
+Exit codes (Claude Code PreToolUse contract): 0 allow, 2 block with stderr
+shown to the agent. Anything unexpected inside the hook (bad JSON, the guard
+missing) exits 0 with a stderr note: this hook must never wedge every Bash call.
+"""
+
+import importlib.util
+import json
+import re
+import shlex
+import sys
+from pathlib import Path
+
+GUARD = Path(__file__).resolve().parent / "client-name-guard.py"
+
+# `gh pr <write-subcommand>` anywhere in the command, including after `cd x &&`.
+GH_PR_WRITE = re.compile(r"(?<![\w-])gh\s+pr\s+(create|comment|edit|review)\b")
+# A body file larger than this is read only this far; a PR body is never near it.
+MAX_READ = 2_000_000
+
+
+def _load_guard():
+    spec = importlib.util.spec_from_file_location("client_name_guard_pretool", GUARD)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+PUNCT = set("();<>|&")
+# A shell expansion or glob: the hook cannot evaluate it, so the path is unknown.
+EXPANSION = set("$`*?")
+
+
+def _token_streams(command: str) -> list:
+    """Every way of reading the command into words; the caller unions them.
+
+    NO SHELL STRUCTURE IS PARSED (PR #1138 RCA). Three review rounds each found one
+    more construct (compound -F, newline, continuation, comment, subshell cd) that a
+    segment parser read differently from bash; each fix exposed the next. So the hook
+    never decides which segment a flag belongs to. It reads the command twice, as
+    shlex words and as a naive whitespace split, and collects candidates from both:
+    over-reading costs at most a false block, which the trailer clears; under-reading
+    is the leak.
+    """
+    # A backslash-newline is no character at all to bash.
+    text = command.replace("\\\r\n", "").replace("\\\n", "")
+    streams = []
+    lex = shlex.shlex(text, posix=True, punctuation_chars="();<>|&")
+    lex.whitespace_split = True
+    lex.commenters = ""  # a `#` comment must not swallow the next line's words
+    try:
+        streams.append(list(lex))
+    except ValueError:
+        pass  # an apostrophe in a heredoc body; the naive stream still runs
+    naive = re.findall(r"[^\s;&|()<>]+|[;&|()<>]+", text)
+    streams.append([t[1:-1] if len(t) > 1 and t[0] == t[-1] and t[0] in "'\"" else t
+                    for t in naive])
+    return streams
+
+
+def _is_punct(tok: str) -> bool:
+    return bool(tok) and set(tok) <= PUNCT
+
+
+def body_sources(command: str, cwd: str) -> tuple:
+    """(paths to read, raw candidates skipped as unresolvable).
+
+    Candidates, anywhere in the command: the word after -F or --body-file, a
+    --body-file=X, the target of every `<`, and every argument of `cat`. A relative
+    candidate is tried against the session cwd and against every directory a `cd`
+    in the command names (alone and chained in order). Whatever is a file is read.
+    """
+    raws, cds = [], []
+    for toks in _token_streams(command):
+        cat = False
+        for i, t in enumerate(toks):
+            nxt = toks[i + 1] if i + 1 < len(toks) else ""
+            if _is_punct(t):
+                cat = False
+                if t == "<" and nxt and not _is_punct(nxt):
+                    raws.append(nxt)
+                continue
+            if cat and not t.startswith("-"):
+                raws.append(t)
+            if t in ("-F", "--body-file") and nxt and not _is_punct(nxt):
+                raws.append(nxt)
+            elif t.startswith("--body-file="):
+                raws.append(t.split("=", 1)[1])
+            elif t == "cd" and nxt and not _is_punct(nxt):
+                cds.append(nxt)
+            cat = cat or t == "cat"
+
+    base = Path(cwd or ".")
+    dirs, chain = [base], base
+    for d in cds:
+        if any(c in d for c in EXPANSION):
+            continue
+        p = Path(d).expanduser()
+        chain = p if p.is_absolute() else chain / p
+        dirs += [chain, p if p.is_absolute() else base / p]
+
+    found, skipped, seen = [], [], set()
+    for raw in dict.fromkeys(raws):
+        if raw in ("", "-"):
+            continue
+        if any(c in raw for c in EXPANSION):
+            skipped.append(raw)
+            continue
+        q = Path(raw).expanduser()
+        hits = [q] if q.is_absolute() else [d / q for d in dirs]
+        hits = [h for h in hits if h.is_file()]
+        if not hits:
+            skipped.append(raw)
+        for h in hits:
+            key = h.resolve()
+            if key not in seen:
+                seen.add(key)
+                found.append(h)
+    return found, skipped
+
+
+def check_bash(command: str, cwd: str):
+    """(exit code, stderr message) for one Bash command."""
+    if not GH_PR_WRITE.search(command or ""):
+        return 0, ""
+    guard = _load_guard()
+    tokens = guard.load_tokens()
+    if not tokens:
+        return 0, ""
+    texts = [command]
+    found, skipped = body_sources(command, cwd)
+    for raw in skipped:
+        # Never a block (PR #1138 RCA): blocking an unresolvable path refused
+        # legitimate calls in round 1. Said, not silent.
+        print(f"client-name-pretool: {raw!r} could not be resolved to a file and was "
+              f"not checked", file=sys.stderr)
+    for path in found:
+        try:
+            with open(path, "rb") as fh:
+                texts.append(fh.read(MAX_READ).decode("utf-8", errors="replace"))
+        except OSError:
+            print(f"client-name-pretool: {path} could not be read and was not checked",
+                  file=sys.stderr)
+    joined = "\n".join(texts)
+    if guard.bypass_reason(joined):
+        return 0, ""
+    n = len(guard.hits(joined, tokens))
+    if not n:
+        return 0, ""
+    return 2, (f"BLOCKED by client-name-pretool (ASK-7014): this gh pr text names "
+               f"{n} client/deal term(s). Terms are not printed. Find them with "
+               f"`python3 {GUARD} --redact < <body-file>` and replace each with a "
+               f"generic label. Intended (recorded permission): put "
+               f"'client-name-guard-skip: <reason>' on its own line in the body.")
+
+
+def main() -> int:
+    try:
+        event = json.load(sys.stdin)
+    except ValueError:
+        return 0
+    if not isinstance(event, dict) or not GUARD.is_file():
+        return 0
+    tool = str(event.get("tool_name") or "")
+    tin = event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {}
+    try:
+        if tool == "Bash":
+            rc, msg = check_bash(str(tin.get("command") or ""), str(event.get("cwd") or ""))
+        else:
+            return 0
+    except Exception as exc:  # noqa: BLE001 -- never wedge every Bash call
+        print(f"client-name-pretool: internal error, allowed ({type(exc).__name__})",
+              file=sys.stderr)
+        return 0
+    if msg:
+        print(msg, file=sys.stderr)
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())
