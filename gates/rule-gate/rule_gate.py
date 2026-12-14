@@ -51,6 +51,10 @@ Modes:
     (ASK-4769). A failing file blocks the stop, at most MAX_BLOCKS times per session.
     Outside any git tree it adds nothing to the hot set and logs a no-tree row.
   --init writes the baseline (section texts) and the debt list. --scan reports.
+  Rulings (ASK-4382): a Write or Edit of a case's canonical/scope.md that adds or
+    changes a 'RULING: R-NN' line with no resolvable 'ENFORCED-BY: R-NN | <path>' or
+    'UNENFORCED: R-NN | <reason>' companion is refused. --rulings <dir|file>... lists
+    every ruling as ENFORCED, UNENFORCED, DEBT or FAIL and exits 1 on a FAIL.
 
 Residual, stated: the gate, its baseline and the token minter are files this
 user can write. Root-owning them (the founder's one-time sudo chown) is what
@@ -598,6 +602,159 @@ def id_index(files, exclude=None):
     return idx
 
 
+# ---------------------------------------------------------------- rulings (ASK-4382)
+# Founder, 2026-11-10, verbatim: "What R that represents a decision I made. Must be enforced
+# in code. That's a Kippy level decision". A case records his decisions as lines in its
+# canonical/scope.md:
+#     RULING: R-NN | YYYY-MM-DD | <type> | "<verbatim>"
+# and, anywhere in the same file, exactly one companion per ruling:
+#     ENFORCED-BY: R-NN | <path>[, <path> ...]
+#     UNENFORCED: R-NN | <why it cannot be code today, 20+ characters>
+# COMPANION LINES, NOT A FIELD ON THE RULING LINE: the case reader that consumes rulings is
+# anchored on the closing quote, and a field after it made the line malformed, which that
+# reader counts as ABSENT (measured 2026-11-10, PR #729). A companion line starts with
+# neither RULING: nor GATE-OVERRIDE:, so that reader skips it.
+# THE ID IS CASE-QUALIFIED (<case dir>:R-NN): ruling ids restart at R-01 in every case, so a
+# bare R-03 in some file proves nothing about this case's R-03.
+# GRANDFATHERING: only a ruling this Write or Edit adds or changes is judged, so an existing
+# ruling left alone is listed as DEBT by --rulings, never refused, and every change makes it
+# new. A declaration may not be dropped, so the debt only shrinks. Limit, stated: a shell
+# write to scope.md is not judged here; --rulings lists what it left as DEBT or FAIL.
+RULING_RX = re.compile(r"^\s*RULING:\s*(R-\d{2,})(?![0-9A-Za-z-])")
+COMP_RX = re.compile(r"^\s*(ENFORCED-BY|UNENFORCED):\s*(R-\d{2,})\s*\|\s*(.*?)\s*$")
+# A near miss is refused, not skipped: "Enforced by: R-05 x.py" is the rule-file spelling
+# people reach for, and silently ignoring it would read as a declared ruling.
+# A bulleted or bolded ruling ("- RULING: R-01", "**RULING:** R-01") is a near miss too: the
+# case reader does not parse it, so it must be refused here, never silently left unjudged.
+LOOSE_RX = re.compile(r"^\s*(?:[-*+]\s+)?\**\s*(?:RULING\**\s*:|(?i:enforced[- ]by|unenforced)\**\s*:\s*\**\s*R-\d)")
+MIN_REASON = 20
+RULING_HOWTO = ("Under the ruling add 'ENFORCED-BY: R-NN | <code path>' naming wired code (a "
+                "git-tracked test, a settings.json hook, or a LaunchAgent plist) that contains "
+                "'<case dir>:R-NN', or 'UNENFORCED: R-NN | <reason>' when it cannot be code today "
+                f"({RULE_ID}, ASK-4382).")
+
+
+def is_scope_path(path):
+    p = norm(path)
+    return os.path.basename(p) == "scope.md" and os.path.basename(os.path.dirname(p)) == "canonical"
+
+
+def parse_rulings(text):
+    """({rid: entry}, [near-miss lines]); entry keeps the normalised lines of the ruling
+    and its companions, so a reordered file is not a change."""
+    out, bad = {}, []
+    for line in (text or "").splitlines():
+        m = RULING_RX.match(line)
+        c = None if m else COMP_RX.match(line)
+        if m or c:
+            rid = m.group(1) if m else c.group(2)
+            e = out.setdefault(rid, {"ruling": [], "ENFORCED-BY": [], "UNENFORCED": [], "raw": []})
+            (e["ruling"] if m else e[c.group(1)]).append(" ".join(line.split()) if m else c.group(3))
+            e["raw"].append(" ".join(line.split()))
+        elif LOOSE_RX.match(line):
+            bad.append(" ".join(line.split()))
+    return out, bad
+
+
+def resolve_ruling(key, raw, scope_path):
+    paths = [p.strip(" `'\"*") for p in re.split(r"[,;]", raw or "") if p.strip(" `'\"*")]
+    if not paths:
+        return f"{key}: ENFORCED-BY names no file"
+    root = tree_root(scope_path)
+    id_rx = re.compile(r"(?<![A-Za-z0-9_-])" + re.escape(key) + r"(?![0-9])")
+    any_wired = False
+    for p in paths:
+        fp = norm(p.split()[0])
+        if not os.path.isabs(fp):
+            fp = os.path.join(root or os.path.dirname(os.path.dirname(norm(scope_path))), fp)
+        fp = os.path.realpath(fp)
+        if fp.startswith(TEMP_PREFIXES):
+            return f"{key}: enforcer {p} sits in temp space"
+        if not os.path.isfile(fp):
+            return f"{key}: enforcer {p} does not exist"
+        if not fp.endswith(CODE_EXT):
+            return f"{key}: enforcer {p} is not code ({', '.join(CODE_EXT)})"
+        if not id_rx.search(read_text(fp)):
+            return f"{key}: enforcer {p} does not contain {key}"
+        any_wired = any_wired or wired(fp)
+    if not any_wired:
+        return (f"{key}: no named enforcer is wired (a git-tracked test file, a settings.json "
+                f"hook command, or a LaunchAgent plist)")
+    return None
+
+
+def classify_ruling(scope_path, rid, e, before=None):
+    """(status, detail): ENFORCED | UNENFORCED | DEBT | FAIL."""
+    key = f"{os.path.basename(os.path.dirname(os.path.dirname(norm(scope_path))))}:{rid}"
+    if len(e["ruling"]) != 1:
+        return "FAIL", f"{key}: {len(e['ruling'])} RULING lines carry this id; it needs exactly one"
+    enf, une = e["ENFORCED-BY"], e["UNENFORCED"]
+    if enf and une:
+        return "FAIL", f"{key}: has both ENFORCED-BY and UNENFORCED; keep one"
+    if len(enf) > 1 or len(une) > 1:
+        return "FAIL", f"{key}: more than one ENFORCED-BY or UNENFORCED line"
+    if enf:
+        why = resolve_ruling(key, enf[0], scope_path)
+        return ("FAIL", why) if why else ("ENFORCED", enf[0])
+    if une:
+        if len(une[0].strip()) < MIN_REASON:
+            return "FAIL", f"{key}: UNENFORCED needs a reason of at least {MIN_REASON} characters"
+        return "UNENFORCED", une[0]
+    if before and (before.get("ENFORCED-BY") or before.get("UNENFORCED")):
+        return "FAIL", f"{key}: this edit drops the ruling's ENFORCED-BY/UNENFORCED line"
+    return "DEBT", f"{key}: no ENFORCED-BY or UNENFORCED line"
+
+
+def judge_rulings(path, before_text, after_text):
+    """Reasons a Write or Edit of a scope file is refused, or []. Only rulings the edit
+    adds or changes are judged (see the grandfathering note above)."""
+    (b, bbad), (a, abad) = parse_rulings(before_text), parse_rulings(after_text)
+    out = [f"a malformed ruling line: {x[:80]}" for x in abad if x not in bbad]
+    # A companion whose RULING line is gone (or never existed) is judged too: a stray
+    # declaration must not read as coverage for a ruling that is not there.
+    for rid in sorted(r for r in a if a[r]["raw"] != (b.get(r) or {}).get("raw")):
+        st, why = classify_ruling(path, rid, a[rid], b.get(rid))
+        if st in ("FAIL", "DEBT"):
+            out.append(why)
+    return out
+
+
+def scope_files(roots):
+    found = set()
+    for root in roots:
+        root = norm(root)
+        if os.path.isfile(root):
+            if is_scope_path(root):
+                found.add(root)
+            continue
+        for d, dirs, files in os.walk(root):
+            dirs[:] = [x for x in dirs if x not in SKIP_DIRS]
+            if os.path.basename(d) == "canonical" and "scope.md" in files:
+                found.add(os.path.join(d, "scope.md"))
+    return sorted(found)
+
+
+def rulings_report(roots):
+    """--rulings: one line per ruling, STATUS <case>:R-NN <path> <detail>. Exit 1 on any FAIL."""
+    rc = 0
+    files = scope_files(roots)
+    if not files:
+        # A typo or a renamed tree must not read as a clean report (PR #1187 review, minor 3).
+        print(f"NONE no canonical/scope.md under {' '.join(roots)}")
+        return 2
+    for f in files:
+        ents, bad = parse_rulings(read_text(f))
+        for x in bad:
+            print(f"FAIL {os.path.basename(os.path.dirname(os.path.dirname(f)))}:? {f} malformed: {x[:80]}")
+            rc = 1
+        for rid in sorted(ents):
+            st, why = classify_ruling(f, rid, ents[rid])
+            key = f"{os.path.basename(os.path.dirname(os.path.dirname(f)))}:{rid}"
+            print(f"{st} {key} {f} {why}")
+            rc = 1 if st == "FAIL" else rc
+    return rc
+
+
 # ---------------------------------------------------------------- output
 def log(row):
     try:
@@ -745,6 +902,18 @@ def pre_tool(data):
             deny("this settings.json edit removes or breaks a protected hook entry (the rule gate, "
                  "the handoff and resource gates, or the destructive-op hook).")
         return 0
+    if tool in ("Write", "Edit", "MultiEdit") and is_scope_path(path):
+        try:
+            cur = read_text(path)
+        except OSError:
+            cur = ""
+        _, text = after_edit(tool, tin)
+        bad = judge_rulings(path, cur, text or "")
+        log({"ts": time.time(), "mode": "pre-ruling", "tool": tool, "path": path,
+             "verdict": "deny" if bad else "allow", "failing": bad})
+        if bad:
+            deny(f"{path}: " + " | ".join(bad[:4]) + ". " + RULING_HOWTO)
+            return 0
     if not is_rule_path(path) and os.path.realpath(norm(path)) not in [
             os.path.realpath(x) for x in hot_set(data.get("cwd"))]:
         return 0
@@ -1059,6 +1228,9 @@ def init():
 def main():
     if "--init" in sys.argv:
         return init()
+    if "--rulings" in sys.argv:
+        roots = sys.argv[sys.argv.index("--rulings") + 1:] or [os.getcwd()]
+        return rulings_report(roots)
     if "--scan" in sys.argv:
         base = load_baseline()
         files = hot_set(os.getcwd())
@@ -1084,7 +1256,7 @@ def main():
         log({"ts": time.time(), "mode": ev, "error": repr(exc)})
         tin = data.get("tool_input") or {}
         path = tin.get("file_path") or tin.get("notebook_path") or ""
-        if ev == "PreToolUse" and (is_rule_path(path) or is_protected(path)):
+        if ev == "PreToolUse" and (is_rule_path(path) or is_protected(path) or is_scope_path(path)):
             deny(f"internal error on a rule or protected path ({exc!r}); refused (fails closed).")
         return 0
 
