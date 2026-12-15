@@ -506,6 +506,23 @@ compact_live_ledger() {
   done < "$LIVE_LEDGER"
   mv -f "$tmp" "$LIVE_LEDGER" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
 }
+
+# The issues live in ONE repo, comma-joined, for parallel_eligibility.py
+# (RULE-2026-12-15-PARALLEL). Same two-halves identity check as live_repos: a
+# recycled pid must not make a dead issue look live and block a disjoint one.
+live_issues_in() {
+  [ -f "$LIVE_LEDGER" ] || return 0
+  local want="$1" pid issue repo out=""
+  while IFS=$'\t' read -r pid issue repo; do
+    case "$pid" in ''|*[!0-9]*) continue ;; esac
+    [ "$repo" = "$want" ] || continue
+    kill -0 "$pid" 2>/dev/null || continue
+    ps -p "$pid" -o args= 2>/dev/null | grep -qE -- "--issue $issue([[:space:]]|\$)" || continue
+    case ",$out," in *",$issue,"*) continue ;; esac
+    out="${out:+$out,}$issue"
+  done < "$LIVE_LEDGER"
+  printf '%s' "$out"
+}
 # --- END PER-REPO CONCURRENCY ---
 # The marker is load-bearing, not decoration. test-dispatch-per-repo-concurrency.sh
 # cuts this block out of THIS file and sources it, so the test exercises shipped
@@ -1486,7 +1503,18 @@ TARGET_PATH=""
 # stalling behind one busy one -- skipping is the entire throughput win, and an
 # early `exit 0` here would leave the cap at 1 by another name.
 LIVE_REPOS="$(live_repos)"
+SHARED_NAME=""; SHARED_PATH=""
 
+# SUPERSEDED IN PART, 2026-12-15 (ASK-7123, RULE-2026-12-15-PARALLEL). Founder:
+# "Sequential when we have to, and parallel, concurrent when we can." The reason
+# for one-run-per-repo below was always that dispatch could not see which files
+# an issue touches. Now it can: when every repo is busy, the first busy repo in
+# rotation order is remembered as SHARED_PATH, and a second run starts there
+# only if parallel_eligibility.py says the picked issue is independent of every
+# live run in that repo (disjoint DoR Files, no blocks/duplicate link, disk over
+# the floor). Anything it cannot prove stays sequential, which is the old rule.
+# A free repo still always goes first: cross-repo runs cannot conflict at all.
+#
 # ONE LIVE RUN PER REPO, for every run DISPATCH LAUNCHES. Founder decision
 # 2026-08-15 [USER-DIRECTED], recorded in ASK-811: asked whether two agents may
 # work one repo at once, the answer was "no, only one per repo".
@@ -1524,7 +1552,8 @@ while IFS=$'\t' read -r PNAME PPATH; do
   # Exact line match. A substring test would let ~/projects/foo suppress
   # ~/projects/foo-bar, silently starving a repo nothing is running in.
   if [ -n "$LIVE_REPOS" ] && printf '%s\n' "$LIVE_REPOS" | grep -qxF -- "$PPATH"; then
-    say "skip $PNAME: a converge run is already live in $PPATH (one run per repo, ASK-811)"
+    say "skip $PNAME: a converge run is already live in $PPATH (a free repo goes first; a busy one only gets a parallel lane, RULE-2026-12-15-PARALLEL)"
+    [ -n "${SHARED_PATH:-}" ] || { SHARED_NAME="$PNAME"; SHARED_PATH="$PPATH"; }
     continue
   fi
   TARGET_NAME="$PNAME"
@@ -1535,7 +1564,11 @@ $PICKS
 PICKEOF
 
 if [ -z "$TARGET_NAME" ]; then
-  say "no free repo this cycle: every dispatchable repo already has a live run; nothing entered, nothing claimed, retrying next tick"
+  if [ -n "${SHARED_PATH:-}" ]; then
+    say "no free repo this cycle: every dispatchable repo already has a live run; asking whether $SHARED_NAME can take a parallel lane (RULE-2026-12-15-PARALLEL)"
+  else
+    say "no free repo this cycle: every dispatchable repo already has a live run; nothing entered, nothing claimed, retrying next tick"
+  fi
 fi
 # --- END REPO SELECTION ---
 # The marker is load-bearing. The test cuts this whole block out and sources it,
@@ -1549,6 +1582,14 @@ fi
 SLOT_TAKEN=0
 if [ -n "$SLOT_PATH" ]; then
   TARGET_NAME="$SLOT_NAME"; TARGET_PATH="$SLOT_PATH"; SLOT_TAKEN=1
+fi
+
+# A PARALLEL LANE IN A BUSY REPO (RULE-2026-12-15-PARALLEL). Only when nothing
+# free was chosen. SHARED_LANE=1 sends the final pick through the eligibility
+# gate just before launch; nothing is claimed or counted before that gate.
+SHARED_LANE=0
+if [ -z "$TARGET_NAME" ] && [ -n "$SHARED_PATH" ]; then
+  TARGET_NAME="$SHARED_NAME"; TARGET_PATH="$SHARED_PATH"; SHARED_LANE=1
 fi
 
 if [ -z "$TARGET_NAME" ]; then
@@ -1616,7 +1657,8 @@ fi
 # and had nothing ready must still hand the next turn on, or an idle home repo
 # pins the rotation and the fleet starves exactly as it does today.
 # The urgent slot is extra to the rotation, so it hands no turn on (ASK-3996).
-[ "$SLOT_TAKEN" = "1" ] || cursor_set "$TARGET_NAME"
+# A parallel lane does not take a rotation turn: that repo was already busy.
+[ "$SLOT_TAKEN" = "1" ] || [ "$SHARED_LANE" = "1" ] || cursor_set "$TARGET_NAME"
 PASS_ENTERED="$TARGET_NAME"
 PASS_REPOS="$(printf '%s\n' "$PICKS" | grep -c .)"
 
@@ -1990,6 +2032,33 @@ branch_guard() {
   return 1
 }
 # THE REFUSING TICK TAKES THE STATE OUT (ASK-3993): see BRANCH REFUSAL EXIT.
+# --- PARALLEL-LANE GATE:BEGIN (ASK-7123, RULE-2026-12-15-PARALLEL) -----------
+# A second run in a busy repo starts ONLY on a "parallel" verdict. Placed after the
+# last NEXT rewrite (red-CI and reviewer redrives can swap the pick, and the swap
+# can be the live issue itself, the test-ci-redrive 14g scar) and before anything
+# is spent: no branch refusal, no redrive attempt, no budget slot. Exit 1 and any
+# other code mean sequential. The issue stays ready for when the repo frees.
+PARALLEL_PY="$REPO/q-system/.q-system/scripts/parallel_eligibility.py"
+parallel_lane_gate() {
+  local live verdict rc
+  [ "${SHARED_LANE:-0}" = "1" ] || return 0
+  live="$(live_issues_in "$TARGET_PATH")"
+  if [ ! -f "$PARALLEL_PY" ]; then
+    say "parallel lane: $PARALLEL_PY missing; $NEXT waits for $TARGET_NAME to free (sequential)"
+    return 1
+  fi
+  verdict="$(python3 "$PARALLEL_PY" decide --candidate "$NEXT" --live "$live" ${PARALLEL_ISSUES_JSON:+--issues-json "$PARALLEL_ISSUES_JSON"} </dev/null 2>>"$LOG")"
+  rc=$?
+  if [ "$rc" -eq 0 ]; then
+    say "parallel lane in $TARGET_NAME: $verdict"
+    return 0
+  fi
+  say "parallel lane in $TARGET_NAME refused (rc=$rc): ${verdict:-no verdict}; $NEXT waits for the repo to free, nothing claimed"
+  return 1
+}
+# --- PARALLEL-LANE GATE:END ---
+parallel_lane_gate || exit 0
+
 if ! branch_guard; then
   if [ -n "$REDRIVE_NEXT" ] && [ "$NEXT" = "$REDRIVE_NEXT" ] && [ -n "$REDRIVE_SIG" ]; then
     python3 "$REDRIVE" mark-dispatched --issue "$NEXT" --signature "$REDRIVE_SIG" \

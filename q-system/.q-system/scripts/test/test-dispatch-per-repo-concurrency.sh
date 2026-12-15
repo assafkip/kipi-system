@@ -125,7 +125,7 @@ sed -n '/^LIVE_REPOS="\$(live_repos)"$/,/^# --- END REPO SELECTION ---$/p' "$DIS
 # Ending the cut at PICKEOF stopped one line short of the fallback, so the suite
 # tested a loop that could never fall back and blamed the code. Assert both
 # halves are present -- the skip AND the fallback.
-for sym in 'one run per repo' 'no free repo this cycle'; do
+for sym in 'a free repo goes first' 'no free repo this cycle'; do
   grep -q "$sym" "$LOOPF" \
     || { echo "FATAL: '$sym' missing from the selection-loop extract of $DISPATCH" >&2; exit 1; }
 done
@@ -138,29 +138,38 @@ run_selection() {
     . "'"$HELPERS"'"
     TARGET_NAME=""
     . "'"$LOOPF"'"
-    echo "PICKED=$TARGET_NAME"
+    echo "PICKED=$TARGET_NAME SHARED=$SHARED_NAME"
   '
 }
 SEL="$(run_selection "$(printf 'alpha\t/repos/alpha\nbeta\t/repos/beta\n')")"
 echo "$SEL" | grep -q 'PICKED=beta' \
   && ok "alpha is busy, so beta is dispatched -- the fleet does not stall" \
   || bad "the busy repo was not skipped to the next one (got: $SEL)"
-echo "$SEL" | grep -q 'one run per repo' \
+echo "$SEL" | grep -q 'a free repo goes first' \
   && ok "the skip states WHY, so the log explains the decision" \
   || bad "the skip was silent"
 
-echo "== 3. a LONE busy repo is NOT taken -- one run per repo is absolute =="
-# Founder decision 2026-08-15 (ASK-811): asked whether two agents may work one
-# repo at once, the answer was "no, only one per repo". The fallback that used to
-# take a busy repo when it was the only candidate is GONE. A cycle that finds
-# every repo busy enters nothing and retries on the next tick.
+echo "== 3. a LONE busy repo is never a free pick, only a parallel-lane CANDIDATE =="
+# ASK-811 (2026-08-15) held one run per repo because dispatch could not see files.
+# RULE-2026-12-15-PARALLEL (ASK-7123) supersedes it in part: the busy repo is
+# remembered as SHARED_NAME, and a second run starts there only after
+# parallel_eligibility.py rules the pick independent (that gate is tested in
+# q-system/.q-system/tests/test_parallel_eligibility.py). The loop itself must
+# still never hand the busy repo out as an ordinary TARGET.
 SEL_ONE="$(run_selection "$(printf 'alpha\t/repos/alpha\n')")"
 echo "$SEL_ONE" | grep -q 'PICKED=alpha' \
-  && bad "a second run was allowed in the SAME repo" "the founder's rule is one per repo (got: $SEL_ONE)" \
-  || ok "alpha alone and busy yields no pick -- no second agent in one repo"
+  && bad "the busy repo came out as an ordinary pick, bypassing the parallel gate (got: $SEL_ONE)" \
+  || ok "alpha alone and busy yields no ordinary pick"
+echo "$SEL_ONE" | grep -q 'SHARED=alpha' \
+  && ok "alpha is offered as a parallel-lane candidate, so the gate gets asked" \
+  || bad "the busy repo was not offered for a parallel lane (got: $SEL_ONE)"
 echo "$SEL_ONE" | grep -q 'no free repo this cycle' \
   && ok "the idle cycle says WHY, so it is a deferral and not a silent stall" \
   || bad "the idle cycle was silent" "an operator cannot tell it from a hang (got: $SEL_ONE)"
+SEL_FREE="$(run_selection "$(printf 'alpha\t/repos/alpha\nbeta\t/repos/beta\n')")"
+echo "$SEL_FREE" | grep -q 'PICKED=beta SHARED=alpha' \
+  && ok "a free repo still wins over a parallel lane in a busy one" \
+  || bad "the free repo did not win (got: $SEL_FREE)"
 
 echo "== 4. MUTATION: break the skip and case 2 must go RED =="
 MUT="$WORK/loop-mutant.sh"
@@ -301,6 +310,23 @@ live_repos | grep -qxF -- "/repos/exact" \
   && ok "T12-neg the exact id still matches (the guard did not go blind)" \
   || bad "T12-neg the assertion CAN fail" "bounding the match broke legitimate identity"
 kill "$PID_P" 2>/dev/null; wait "$PID_P" 2>/dev/null
+
+echo "== 13. live_issues_in names every LIVE issue in ONE repo (RULE-2026-12-15-PARALLEL) =="
+# The parallel-lane gate compares the pick against this list. A missing issue
+# reads as "nothing to conflict with", so the list must be complete for the repo
+# and must not borrow issues from another repo or a dead row.
+PID_Q="$(spawn_fake_converge ASK-300)"; PID_R="$(spawn_fake_converge ASK-301)"
+PID_S="$(spawn_fake_converge ASK-302)"; PID_T="$(spawn_fake_converge ASK-303)"
+record_live_run "$PID_Q" "ASK-300" "/repos/lane"
+record_live_run "$PID_R" "ASK-301" "/repos/lane"
+record_live_run "$PID_S" "ASK-302" "/repos/other"
+record_live_run "$PID_T" "ASK-303" "/repos/lane"
+kill "$PID_T" 2>/dev/null; wait "$PID_T" 2>/dev/null
+GOT="$(live_issues_in /repos/lane)"
+[ "$GOT" = "ASK-300,ASK-301" ] \
+  && ok "both live issues in /repos/lane, none from /repos/other, not the dead ASK-303" \
+  || bad "live_issues_in /repos/lane gave '$GOT', want 'ASK-300,ASK-301'"
+kill "$PID_Q" "$PID_R" "$PID_S" 2>/dev/null; wait "$PID_Q" "$PID_R" "$PID_S" 2>/dev/null
 
 echo
 echo "-------- $PASS passed, $FAIL failed --------"
