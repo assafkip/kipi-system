@@ -1421,10 +1421,13 @@ def _wired(settings):
     return out
 
 
-def _mirrored(default_settings, settings):
+def _mirrored(default_settings, settings, enable=()):
     """`settings` plus every default hook it lacks on that event and matcher, and
-    the count added. Hook dict copied whole (timeout and all)."""
+    the count added. Hook dict copied whole (timeout and all). Each key in `enable`
+    is set true in enabledPlugins (created only when there is one to set)."""
     out = json.loads(json.dumps(settings))
+    for key in enable:
+        out.setdefault("enabledPlugins", {})[key] = True
     hooks = out.setdefault("hooks", {})
     have = _wired(out)
     added = 0
@@ -1447,21 +1450,186 @@ def _mirrored(default_settings, settings):
     return out, added
 
 
+# The only settings.json keys the mirror may change in a backup, and only by adding.
+# hooks: the default's explicit gate commands (ASK-6125). enabledPlugins and
+# extraKnownMarketplaces (sp-5494c1e2): after the hooks mirror, --parity still read
+# "bots lacks 9 gate hook(s) of default", because no backup enabled a plugin, so the
+# kipi-dsse, kipi-design, prd-os and kipi-core plugin gates never ran on a failover.
+# Every other key (env, permissions, mcpServers, model, any oauth or token field) is
+# refused, so this path can never carry a credential from one login to another.
+MIRROR_KEYS = ("hooks", "enabledPlugins", "extraKnownMarketplaces")
+# A marketplace declaration may say only where the marketplace lives. A `headers`
+# block (or any field not listed) can hold a token, so it is refused, never copied.
+SAFE_SOURCE_KEYS = frozenset(("source", "repo", "url", "path", "ref", "sparsePaths"))
+_MISSING = object()
+
+
+def _default_enabled(default_settings):
+    """plugin@marketplace keys the default login turns on (a value of exactly true,
+    the same reading claude_failover._plugin_hooks uses)."""
+    on = default_settings.get("enabledPlugins")
+    return sorted(k for k, v in (on if isinstance(on, dict) else {}).items()
+                  if v is True and "@" in k)
+
+
+def _addition_refused(key, name, value, default_settings):
+    """Why adding `name: value` under settings[key] is not the mirror's to add, or None."""
+    enabled = _default_enabled(default_settings)
+    if key == "enabledPlugins":
+        if name not in enabled or value is not True:
+            return "enabledPlugins %s is not a plugin the default enables" % name
+        return None
+    if name not in {k.rsplit("@", 1)[1] for k in enabled}:
+        return "extraKnownMarketplaces %s is no marketplace of a default plugin" % name
+    src = value.get("source") if isinstance(value, dict) else None
+    if set(value or {}) != {"source"} or not isinstance(src, dict) \
+            or not set(src) <= SAFE_SOURCE_KEYS:
+        return "extraKnownMarketplaces %s carries more than a source location" % name
+    return None
+
+
 def _mirror_ratchet(cf, account, before, after, default_settings):
     """Why the written file is not the additive mirror, or None. Run on the staged
     text and again on what landed: the second read is the one that catches a
-    torn or raced write, and it is what triggers the revert."""
+    torn or raced write, and it is what triggers the revert. Also run after the
+    claude CLI installed plugins, against the file as it was BEFORE the run, so a
+    CLI write outside MIRROR_KEYS is reverted the same way."""
     name = cf.label(account)
     gone = _hook_entries(before) - _hook_entries(after)
     if gone:
         return "%s would lose hook %s" % (name, _snip(sorted(gone)[0]))
-    if {k: v for k, v in before.items() if k != "hooks"} != \
-            {k: v for k, v in after.items() if k != "hooks"}:
-        return "%s: a key other than hooks would change" % name
+    if {k: v for k, v in before.items() if k not in MIRROR_KEYS} != \
+            {k: v for k, v in after.items() if k not in MIRROR_KEYS}:
+        return "%s: a key other than %s would change" % (name, ", ".join(MIRROR_KEYS))
+    for key in MIRROR_KEYS[1:]:
+        old, new = before.get(key, {}), after.get(key, {})
+        if old == new:
+            continue
+        if not isinstance(old, dict) or not isinstance(new, dict):
+            return "%s: %s is not a mapping" % (name, key)
+        changed = sorted(k for k in old if new.get(k, _MISSING) != old[k])
+        if changed:
+            # Additive only: a backup's own false, or its own marketplace, stays.
+            return "%s: %s %s would change" % (name, key, changed[0])
+        for k in sorted(set(new) - set(old)):
+            why = _addition_refused(key, k, new[k], default_settings)
+            if why:
+                return "%s: %s" % (name, why)
     lacking = _wired(default_settings) - _wired(after)
     if lacking:
         return "%s still lacks %d gate hook(s) of default" % (name, len(lacking))
     return None
+
+
+# ------------------------------------------------- plugins a backup must carry
+#
+# sp-5494c1e2. Why the claude CLI installs, and the mirror never writes plugins/:
+# measured 2026-12-15, ~/.claude-routines had no plugin installed at all, and
+# ~/.claude-bots had its own installs but a stale kipi-core (1.13.42) one gate short,
+# plus two plugins with no install record. So enabling alone leaves gaps, and
+# claude_failover._plugin_hooks reads only THIS login's installed_plugins.json, so
+# borrowing the default's install dirs would mean hand-writing Claude Code's own
+# registry file next to Claude Code (two writers), and pointing at a cache dir the
+# default prunes on its next update. `CLAUDE_CONFIG_DIR=<backup> claude plugin
+# install --scope user` is that file's own writer; on a scratch config dir it wrote
+# only enabledPlugins and extraKnownMarketplaces into settings.json, in about 4s,
+# with no model call. The ratchet above still reads what it wrote.
+
+_SOURCE_ARG = {"github": "repo", "git": "url", "url": "url", "directory": "path"}
+MIRROR_SNAPSHOTS = ("settings.json", os.path.join("plugins", "installed_plugins.json"),
+                    os.path.join("plugins", "known_marketplaces.json"))
+
+
+def _read_json_or(path, empty):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except FileNotFoundError:
+        return empty
+    except (OSError, ValueError):
+        raise Refusal("%s unreadable; nothing was written" % os.path.basename(path))
+    return data if isinstance(data, dict) else empty
+
+
+def _plugin_gates(cf, config_dir, key):
+    """Gate ids `key` runs from this login's own user-scope install, None if unknown."""
+    try:
+        return cf._plugin_hooks(config_dir, {key: True})
+    except (OSError, ValueError, AttributeError, TypeError, KeyError, StopIteration):
+        return None
+
+
+def _marketplace_arg(default, mkt):
+    """(the location to `marketplace add`, why not). Only the repo, url or path is
+    passed, never the source object, so no header or token rides along."""
+    known = _read_json_or(os.path.join(default, "plugins", "known_marketplaces.json"), {})
+    src = (known.get(mkt) or {}).get("source") if isinstance(known.get(mkt), dict) else None
+    field = _SOURCE_ARG.get(src.get("source")) if isinstance(src, dict) else None
+    if not field or not isinstance(src.get(field), str):
+        return None, "marketplace %s: default has no github, git, url or directory source" % mkt
+    return src[field], None
+
+
+def _plugin_plan(cf, default, account, settings, default_settings):
+    """(claude plugin steps, keys to enable, notes) that make `account` run every
+    plugin the default enables. Read only; the steps run later, under the lock."""
+    steps, enable, notes = [], [], []
+    own = settings.get("enabledPlugins")
+    own = own if isinstance(own, dict) else {}
+    known = _read_json_or(os.path.join(account, "plugins", "known_marketplaces.json"), {})
+    refreshed = set()
+    for key in _default_enabled(default_settings):
+        if key in own and own[key] is not True:
+            notes.append("%s: %s is off on this login, left as it is" % (cf.label(account), key))
+            continue
+        mkt = key.rsplit("@", 1)[1]
+        want = _plugin_gates(cf, default, key)
+        have = _plugin_gates(cf, account, key)
+        if have is None or (want is not None and not want <= have):
+            if mkt not in refreshed:
+                if mkt in known:
+                    steps.append(["marketplace", "update", mkt])
+                else:
+                    arg, why = _marketplace_arg(default, mkt)
+                    if why:
+                        notes.append("%s: %s not mirrored, %s" % (cf.label(account), key, why))
+                        continue
+                    steps.append(["marketplace", "add", "--scope", "user", arg])
+                refreshed.add(mkt)
+            # update, not install, over an existing user install: a stale version is
+            # the bots kipi-core case, and install would refuse it as already there.
+            installed = _read_json_or(
+                os.path.join(account, "plugins", "installed_plugins.json"), {})
+            has_user = any(isinstance(e, dict) and e.get("scope") == "user"
+                           for e in (installed.get("plugins") or {}).get(key) or [])
+            steps.append(["update" if has_user else "install", "--scope", "user", key])
+        if own.get(key) is not True:
+            enable.append(key)
+    return steps, enable, notes
+
+
+def _claude_plugin(account, args, log):
+    """Run one `claude plugin` step against a backup; None on success, else why.
+
+    The child gets CLAUDE_CONFIG_DIR and a bare PATH/HOME env, nothing else from
+    ours, so no API key or token in this shell reaches it. Never -y: a plugin whose
+    marketplace declares a command fails here instead of running it unread.
+    KIPI_MIRROR_CLAUDE_BIN is the test seam (CI has no claude and no network)."""
+    exe = os.environ.get("KIPI_MIRROR_CLAUDE_BIN") or shutil.which("claude")
+    if not exe:
+        return "claude CLI not found on PATH"
+    env = {k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR", "LANG", "USER")
+           if k in os.environ}
+    env["CLAUDE_CONFIG_DIR"] = account
+    what = "claude plugin %s %s" % (" ".join(args[:-1]), args[-1].rsplit("/", 1)[-1])
+    try:
+        p = subprocess.run([exe, "plugin"] + list(args), cwd=account, env=env,
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           timeout=300)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return "%s: %s" % (what, type(exc).__name__)
+    log.append("%s -> %d %s" % (what, p.returncode, _snip((p.stdout + p.stderr).strip(), 200)))
+    return None if p.returncode == 0 else "%s exited %d" % (what, p.returncode)
 
 
 def _write_atomic(path, text):
@@ -1518,31 +1686,61 @@ def _mirror_locked(cf, root, log, default, default_settings, backups, lock_dir):
     # Stage ALL before writing ANY: one unreadable backup refuses the run, so the
     # logins are never left half mirrored.
     staged = []
+    notes = []
     for a in backups:
         before = _read_login_settings(cf, a)
-        after, added = _mirrored(default_settings, before)
+        steps, enable, why = _plugin_plan(cf, default, a, before, default_settings)
+        after, added = _mirrored(default_settings, before, enable)
         bad = _mirror_ratchet(cf, a, before, after, default_settings)
         if bad:
             raise Refusal("mirror ratchet: %s; nothing was written" % bad)
-        staged.append((a, before, after, added))
-        log.append("staged %s: +%d hook(s)" % (cf.label(a), added))
+        staged.append((a, before, steps, enable, added))
+        notes.extend(why)
+        log.append("staged %s: +%d hook(s), +%d plugin(s), %d plugin step(s)"
+                   % (cf.label(a), added, len(enable), len(steps)))
+    log.extend(notes)
 
-    todo = [s for s in staged if s[3]]
+    todo = [s for s in staged if s[2] or s[3] or s[4]]
     if todo:
         stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
         backup_dir = os.path.join(lock_dir, ".backups", "mirror-logins-%s" % stamp)
         os.makedirs(backup_dir, exist_ok=True)
-        for a, _, _, _ in todo:
-            shutil.copy2(os.path.join(a, "settings.json"),
-                         os.path.join(backup_dir, "%s.settings.json" % cf.label(a)))
+        # The CLI writes plugins/ too, so its two registry files are restored with
+        # settings.json. Indexed, not by label alone: two dirs can share a label.
+        snaps = {}
+        for i, (a, _, _, _, _) in enumerate(todo):
+            for rel in MIRROR_SNAPSHOTS:
+                src = os.path.join(a, rel)
+                keep = os.path.join(backup_dir, "%d-%s.%s" % (i, cf.label(a), os.path.basename(rel)))
+                if os.path.isfile(src):
+                    shutil.copy2(src, keep)
+                    snaps[(a, rel)] = keep
+                else:
+                    snaps[(a, rel)] = None
         log.append("backup: %s" % backup_dir)
         written = []
         failed = None
         try:
-            for a, before, after, _ in todo:
+            for a, before, steps, enable, _ in todo:
                 path = os.path.join(a, "settings.json")
                 written.append(a)
-                _write_atomic(path, json.dumps(after, indent=2) + "\n")
+                for step in steps:
+                    failed = _claude_plugin(a, step, log)
+                    if failed:
+                        break
+                if failed:
+                    break
+                try:
+                    mid = _read_login_settings(cf, a) if steps else before
+                except Refusal:
+                    failed = "%s: settings.json unreadable after claude plugin" % cf.label(a)
+                    break
+                after, _ = _mirrored(default_settings, mid, enable)
+                failed = _mirror_ratchet(cf, a, before, after, default_settings)
+                if failed:
+                    break
+                if after != mid:
+                    _write_atomic(path, json.dumps(after, indent=2) + "\n")
                 try:
                     with open(path, encoding="utf-8") as fh:
                         landed = json.load(fh)
@@ -1556,12 +1754,17 @@ def _mirror_locked(cf, root, log, default, default_settings, backups, lock_dir):
             failed = "write failed: %s" % _snip(str(exc))
         if failed:
             for a in written:
-                path = os.path.join(a, "settings.json")
-                leftover = path + ".claude-changes.tmp"
+                leftover = os.path.join(a, "settings.json") + ".claude-changes.tmp"
                 if os.path.isfile(leftover):
                     os.remove(leftover)
-                shutil.copy2(os.path.join(backup_dir, "%s.settings.json" % cf.label(a)), path)
-            log.append("AUTO-REVERTED from %s" % backup_dir)
+                for rel in MIRROR_SNAPSHOTS:
+                    path, keep = os.path.join(a, rel), snaps[(a, rel)]
+                    if keep:
+                        shutil.copy2(keep, path)
+                    elif os.path.isfile(path):
+                        os.remove(path)   # one registry file the CLI created, not a tree
+            log.append("AUTO-REVERTED from %s (plugin cache dirs the CLI fetched are left, "
+                       "unregistered)" % backup_dir)
             return emit("REVERTED mirror-logins: %s, %d login(s) restored"
                         % (failed, len(written)), log, root, 3)
 
@@ -1569,10 +1772,14 @@ def _mirror_locked(cf, root, log, default, default_settings, backups, lock_dir):
     # leaves a gap. Said on the line instead of a bare OK the parity check denies.
     gaps = cf.parity(default=default, listed=backups)
     tail = "parity ok" if not gaps else "%d parity gap(s) remain: %s" % (len(gaps), gaps[0])
+    if notes:
+        tail += "; %d plugin(s) left: %s" % (len(notes), notes[0])
     if not todo:
-        return emit("OK already-applied mirror-logins: no hook to add, %s" % tail, log, root, 0)
+        return emit("OK already-applied mirror-logins: no hook or plugin to add, %s" % tail,
+                    log, root, 0)
     return emit("OK mirrored %s; %s" % (", ".join(
-        "%s +%d" % (cf.label(a), n) for a, _, _, n in todo), tail), log, root, 0)
+        "%s +%d hook(s) +%d plugin(s)" % (cf.label(a), n, len(en))
+        for a, _, _, en, n in todo), tail), log, root, 0)
 
 
 # ----------------------------------------------------------------- the run
