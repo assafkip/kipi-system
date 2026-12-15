@@ -248,21 +248,21 @@ def test_evidence_is_written_atomically(tmp_path):
 # --- the wiring ---------------------------------------------------------------
 
 @needs_sweep
-def test_the_job_runs_the_sweep_with_apply_from_the_shared_checkout():
-    """PR #654 review, major. The sweep reads instance-registry.json relative to its
-    own tree (linear_registry.default_registry_path). Pinned, that tree is
-    origin/main, whose registry lacked project-x on 2026-11-08 while the shared
-    checkout had it, so project-x tickets were classed "outside" and never owned,
-    exit 0. Its three registry-reading siblings are shared exceptions for the same
-    reason; ASK-3967 was to move all four once the registry stopped drifting. It was
-    canceled 2026-12-11, and ASK-6707 re-dated the exceptions (job-checkouts.json).
+def test_the_job_runs_pinned_and_reads_the_primary_registry():
+    """PR #654 review, major. The sweep reads instance-registry.json through
+    linear_registry.default_registry_path. Pinned with no override, that was the job
+    tree's origin/main copy, which lacked a machine-local instance, so its tickets were
+    classed "outside" and never owned, exit 0. ASK-7062 pins it again with the template
+    opting in to KIPI_JOB_READS_PRIMARY: kipi-job-pinned.sh exports
+    KIPI_INSTANCE_REGISTRY=<primary>/instance-registry.json, which
+    default_registry_path reads first (test_run_checkout_ask_7062.py drives both).
     """
     plist = (SCRIPTS / "com.kipi.linear-owner-sweep.plist").read_text()
     assert "q-system/.q-system/scripts/linear-owner-sweep.py --apply" in plist
+    assert "<key>KIPI_JOB_READS_PRIMARY</key><string>1</string>" in plist
     src = SWEEP_PATH.read_text()
     assert "linear_registry.default_registry_path()" in src, \
-        "the sweep no longer reads the tree-relative registry; re-decide pinned vs shared"
+        "the sweep no longer reads the registry through linear_registry; re-check the override"
     table = json.loads((HERE.parent / "job-checkouts.json").read_text())
-    assert "com.kipi.linear-owner-sweep" not in table["pinned"]
-    exc = table["shared_exceptions"]["com.kipi.linear-owner-sweep"]
-    assert "instance-registry.json" in exc["reason"] and exc["ticket"] == "ASK-6707"
+    assert "com.kipi.linear-owner-sweep" in table["pinned"]
+    assert "com.kipi.linear-owner-sweep" not in table["shared_exceptions"]

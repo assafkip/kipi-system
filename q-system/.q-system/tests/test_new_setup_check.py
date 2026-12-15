@@ -234,19 +234,26 @@ def test_the_daily_alert_text_is_constant():
 
 def test_the_daily_job_grades_the_real_skeleton_and_fails_on_a_real_fail(tmp_path):
     # PR #1098 round 3: pinned, the job ran its own origin/main copy, which derives the
-    # skeleton from its own path, so the kipi-system row always passed. Unpinned, the job
-    # runs the script inside the skeleton checkout; prove that copy grades that checkout.
+    # skeleton from its own path, so the kipi-system row always passed. ASK-7062 pins it
+    # again, with the template opting in to KIPI_JOB_READS_PRIMARY so kipi-job-pinned.sh
+    # exports KIPI_SKELETON=<primary checkout>. Prove a copy in ANOTHER tree, given that
+    # variable, grades the primary and not itself.
     table = json.loads((SCRIPT.parents[1] / "job-checkouts.json").read_text())
-    assert "com.kipi.new-setup-check" not in table["pinned"]
-    assert table["shared_exceptions"]["com.kipi.new-setup-check"]["ticket"] == "ASK-6893"
+    assert "com.kipi.new-setup-check" in table["pinned"]
+    assert "com.kipi.new-setup-check" not in table["shared_exceptions"]
+    tmpl = (SCRIPT.parent / "com.kipi.new-setup-check.plist").read_text()
+    assert "<key>KIPI_JOB_READS_PRIMARY</key><string>1</string>" in tmpl
     home, skel, _inst = _fleet(tmp_path, new=False)
-    copy = skel / "q-system/.q-system/scripts/new-setup-check.py"
+    pinned = tmp_path / "jobs" / "com.kipi.new-setup-check" / "kipi-system"
+    for rel, marker in NS.values():
+        _w(pinned / rel, marker)                     # the pinned tree is on the new setup
+    copy = pinned / "q-system/.q-system/scripts/new-setup-check.py"
+    copy.parent.mkdir(parents=True, exist_ok=True)
     copy.write_text(SCRIPT.read_text())
-    env = _env(KIPI_NEW_SETUP_HOME=str(home))
-    env.pop("KIPI_SKELETON", None)
+    env = _env(KIPI_NEW_SETUP_HOME=str(home), KIPI_SKELETON=str(skel))
     r = subprocess.run([sys.executable, str(copy)], capture_output=True, text=True, env=env)
     assert r.returncode == 1, r.stdout + r.stderr
-    assert f"FAIL kipi-system ({skel.resolve()})" in r.stdout, r.stdout
+    assert f"FAIL kipi-system ({skel.resolve()})" in r.stdout or f"FAIL kipi-system ({skel})" in r.stdout, r.stdout
 
 
 def test_the_kipi_system_row_is_the_registrys_declared_skeleton(tmp_path):
