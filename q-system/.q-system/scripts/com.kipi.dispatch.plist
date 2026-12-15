@@ -123,8 +123,10 @@
 		     this file, so its weekly cap_pct gates the fleet on the plan.
 		     It lives HERE and not only in `launchctl setenv`, which a reboot or
 		     logout drops. Write both copies (see the unload/load lines above).
-		     To put the fleet back on the API keys: delete these two lines here
-		     and in ~/Library/LaunchAgents/com.kipi.dispatch.plist, then reload.
+		     Every other com.kipi job template carries the same two lines: a
+		     plist sets the variable for its own job only.
+		     To put the fleet back on the API keys: delete them from every
+		     template and installed plist, then reload.
 		     Pinned by test-dispatch-api-key-gate.sh case 16. -->
 		<key>KIPI_FLEET_API_KEYS</key>
 		<string>0</string>

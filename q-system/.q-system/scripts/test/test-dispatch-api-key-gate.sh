@@ -456,14 +456,26 @@ fi
 # --- 16: the dispatch job bills the PLAN although a key has credit (ASK-7120) --
 # RULE-2026-12-15 is enforced here and in com.kipi.dispatch.plist.
 # Founder 2026-12-15: "move the fleet to the Ultra plan. and take it off the API
-# until I say so." The switch is KIPI_FLEET_API_KEYS=0 in the com.kipi.dispatch
-# plist template, read here from the committed file, so deleting it from the
-# template turns 16a red, and a gate that probed keys anyway turns 16b red.
+# until I say so." The switch is KIPI_FLEET_API_KEYS=0 in every com.kipi job
+# template, read here from the committed files, so deleting it from any of them
+# turns 16a red, and a gate that probed keys anyway turns 16b red.
+# EVERY job template, not only dispatch (PR #1213 review r1, major): the variable is
+# read only from each process's own environment, and a plist sets it for its own
+# job alone, so after a reboot a template without it bills the keys. A new
+# template that leaves it out turns this red. Case 16b runs dispatch's value.
 PLIST_TPL="$ROOT/q-system/.q-system/scripts/com.kipi.dispatch.plist"
+TPL_MISS="$(cd "$ROOT" && git ls-files '*com.kipi.*.plist' | python3 -c 'import plistlib,re,sys
+n=0
+for f in sys.stdin.read().split():
+    n+=1
+    try: v=(plistlib.load(open(f,"rb")).get("EnvironmentVariables") or {}).get("KIPI_FLEET_API_KEYS")
+    except Exception as e: v="unparsable: %s" % e
+    if v != "0": print("%s=%s" % (f, v))
+if n < 30: print("only %d templates found" % n)' 2>&1)"
+[ -z "$TPL_MISS" ] && ok "case 16a: every com.kipi job template sets KIPI_FLEET_API_KEYS=0" \
+  || bad "case 16a: a job template does not set KIPI_FLEET_API_KEYS=0 (RULE-2026-12-15)" "$TPL_MISS"
 TPL_KEYS="$(python3 -c 'import plistlib,sys
 print((plistlib.load(open(sys.argv[1],"rb")).get("EnvironmentVariables") or {}).get("KIPI_FLEET_API_KEYS","unset"))' "$PLIST_TPL" 2>&1)"
-[ "$TPL_KEYS" = "0" ] && ok "case 16a: the dispatch plist template sets KIPI_FLEET_API_KEYS=0" \
-  || bad "case 16a: com.kipi.dispatch.plist must set KIPI_FLEET_API_KEYS=0 (RULE-2026-12-15)" "got: $TPL_KEYS"
 # A python3 on PATH that notes every key probe, then runs the real one. A green
 # probe logs nothing and pages nothing, so without this a gate that probed the
 # keys anyway passed 16b (mutation checked while writing this case).

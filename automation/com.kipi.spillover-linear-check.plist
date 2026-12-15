@@ -28,6 +28,12 @@
 <plist version="1.0">
 <dict>
   <key>Label</key><string>com.kipi.spillover-linear-check</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <!-- Bills the plan, not the API keys: RULE-2026-12-15 (ASK-7120). -->
+    <key>KIPI_FLEET_API_KEYS</key>
+    <string>0</string>
+  </dict>
   <key>ProgramArguments</key>
   <array>
     <string>/bin/bash</string><string>-lc</string>

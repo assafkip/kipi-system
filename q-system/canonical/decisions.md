@@ -681,12 +681,13 @@ Founder, 2026-11-13, verbatim: "remember - every decision needs to be anchored i
 ### RULE-2026-12-15: The fleet bills the Ultra plan, not the API keys, until the founder says so
 Rule-ID: RULE-2026-12-15
 - **Origin:** [USER-DIRECTED] (founder, 2026-12-15, voice, verbatim as transcribed: "I want to move the fleet to the Ultra plan. and take it off the API until I say so.")
-- **Decision:** Every fleet `claude -p` run bills the founder's Claude Ultra plan, never the fleet API keys. No expiry date. Supersedes RULE-2026-12-04-A (API credit first, the plan only when he says so, with a date). The switch is `KIPI_FLEET_API_KEYS=0` in the com.kipi.dispatch job. The dispatcher skips its API-key gate on it and exports it to every worker and reviewer it starts. The plan's weekly stop is `~/.config/kipi/usage-pacer.py` cap_pct, which reads the same value from the installed plist and then gates.
+- **Decision:** Every fleet `claude -p` run bills the founder's Claude Ultra plan, never the fleet API keys. No expiry date. Supersedes RULE-2026-12-04-A (API credit first, the plan only when he says so, with a date). The switch is `KIPI_FLEET_API_KEYS=0` in every com.kipi launchd job template (36 on 2026-12-15), because the variable is read only from each process's own environment and a plist sets it for its own job alone. The dispatcher skips its API-key gate on it and exports it to every worker and reviewer it starts. The plan's weekly stop is `~/.config/kipi/usage-pacer.py` cap_pct, which reads the same value from the installed plist and then gates.
 - **Reason:** The keys are nearly spent (2026-12-15: key 1 refused for low credit, key 2 at $11.21). The first form of the switch, `launchctl setenv KIPI_FLEET_API_KEYS 0`, is dropped by a reboot or logout, so it also lives in the plist template, which a reinstall renders.
 - **Date:** 2026-12-15
 - **Enforcement:** ENFORCED
-- **Enforced by:** q-system/.q-system/scripts/com.kipi.dispatch.plist, q-system/.q-system/scripts/test/test-dispatch-api-key-gate.sh (case 16a: the template sets it; case 16b: with it, a tick bills the plan and probes no key although a key has credit)
-- **How to undo:** delete `KIPI_FLEET_API_KEYS` from the template and from `~/Library/LaunchAgents/com.kipi.dispatch.plist`, reload the job, and `launchctl unsetenv KIPI_FLEET_API_KEYS`.
+- **Enforced by:** q-system/.q-system/scripts/com.kipi.dispatch.plist, q-system/.q-system/scripts/test/test-dispatch-api-key-gate.sh (case 16a: every tracked com.kipi job template sets it; case 16b: with it, a dispatch tick bills the plan and probes no key although a key has credit)
+- **Not covered:** an installed job is only as current as its last install. A template change reaches `~/Library/LaunchAgents/` through install-plist.sh or `kipi install-jobs`; until then `launchctl setenv KIPI_FLEET_API_KEYS 0` covers the domain, and a reboot drops it.
+- **How to undo:** delete `KIPI_FLEET_API_KEYS` from the job templates and the installed plists in `~/Library/LaunchAgents/`, reload the jobs, `launchctl unsetenv KIPI_FLEET_API_KEYS`, and change case 16a.
 
 ## Reachable secrets get an inventory and a decision per authority row (ASK-1251, 2026-09-13)
 
