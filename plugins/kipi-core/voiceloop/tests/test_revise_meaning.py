@@ -41,7 +41,16 @@ SAME = {
 }
 
 
-def _revise(original, revised, violations=VIOLATIONS):
+def _flag(rule, original):
+    """A violation that points at the post's first word. These tests are about the MEANING
+    check; the preservation check (ASK-6247) needs the flagged sentence to be locatable, and
+    a detail of "x" points at nothing, so every change would be refused for that reason."""
+    return {"rule": rule, "detail": "flagged '%s'" % original.split()[0]}
+
+
+def _revise(original, revised, violations=None):
+    if violations is None:
+        violations = [_flag("banned-word", original)]
     return revise.revise(original, violations, runner=lambda prompt: revised)
 
 
@@ -150,7 +159,7 @@ SPAN_CASES = {
 def test_a_span_rewrite_rule_is_not_refused_for_the_words_it_ordered_rewritten(rule):
     original, revised = SPAN_CASES[rule]
     calls = []
-    out = revise.revise(original, [{"rule": rule, "detail": "x"}],
+    out = revise.revise(original, [_flag(rule, original)],
                         runner=lambda prompt: calls.append(prompt) or revised)
     assert out == revised and len(calls) == 1
 
@@ -180,7 +189,7 @@ def test_every_strict_rule_name_is_a_rule_the_reviser_has_guidance_for():
 ])
 def test_a_rule_outside_the_strict_set_is_never_refused_for_a_removal(rule, original, revised):
     calls = []
-    out = revise.revise(original, [{"rule": rule, "detail": "x"}],
+    out = revise.revise(original, [_flag(rule, original)],
                         runner=lambda prompt: calls.append(prompt) or revised)
     assert out == revised and len(calls) == 1
 

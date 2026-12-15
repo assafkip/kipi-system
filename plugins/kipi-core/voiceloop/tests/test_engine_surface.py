@@ -143,6 +143,7 @@ EXPECTED_MODULES = (
     "post_repair",
     "prompt_render",
     "reply_format",
+    "repair_scope",
     "revise",
     "sameness",
     "selector",
