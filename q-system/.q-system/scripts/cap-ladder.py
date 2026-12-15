@@ -1456,10 +1456,23 @@ def delta_died(row: dict, key: str) -> bool:
     return isinstance(ent, dict) and "rc" not in ent
 
 
-def hold_applies(row: dict) -> bool:
-    """The 20 h memory counts only when no step of the row died unfinished."""
+def hold_applies(row: dict, sigs: list) -> bool:
+    """The 20 h memory counts unless a delta review died AND this cap set can still
+    retry it. PR #1215 round 1: a dead key voided the hold for the issue forever
+    once another cap joined the row, so it re-climbed (an RCA and a Linear comment)
+    every run. Only an all-approvedmoved cap set reaches delta_review()."""
+    if not (sigs and all(s.startswith("approvedmoved:") for s in sigs)):
+        return True
     keys = set(row.get("delta_inflight") or {}) | set(row.get("delta_reviewed") or {})
     return not any(delta_died(row, k) for k in keys)
+
+
+def prune_died(row: dict) -> None:
+    """Drop died-step markers the delta rung will never retry (the cap set moved on)."""
+    row.pop("delta_inflight", None)
+    ents = row.get("delta_reviewed") or {}
+    for k in [k for k in ents if delta_died(row, k)]:
+        ents.pop(k)
 
 
 def mark_handled(state: dict, issue: str, row: dict, sigs: list, **fields) -> None:
@@ -1657,6 +1670,8 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
             return out
         # Its one delta review is spent: a second move after it is a cap like any other.
         sigs = [f"reviewcap:{slug}#{pr['number']}"]
+    if apply:
+        prune_died(row)     # the normal rung is taken: a died delta key is not retried, so it must not void the hold
     r = int(row.get("rung", 0)) + 1
     kind = sigs[0].split(":", 1)[0]
     why = f"{kind} cap ({', '.join(s.split(':', 1)[0] for s in sigs)})"
@@ -1912,7 +1927,7 @@ def main(argv=None) -> int:
             row = state.get(issue) or {}
             # HANDLED IS A 20-HOUR MEMORY, NOT A FOREVER SKIP: a signature still
             # here a night later means a clear failed, and acting again recovers it.
-            if (hold_applies(row) and set(sigs) <= set(row.get("handled") or []) and row.get("last_at")
+            if (hold_applies(row, sigs) and set(sigs) <= set(row.get("handled") or []) and row.get("last_at")
                     and now() - datetime.fromisoformat(row["last_at"]) < timedelta(hours=20)):
                 if args.issue:   # the one-issue run says why it did nothing (PR #928 review, minor 3)
                     say(f"{issue}: handled at {row['last_at']}; this cap waits 20h from then")

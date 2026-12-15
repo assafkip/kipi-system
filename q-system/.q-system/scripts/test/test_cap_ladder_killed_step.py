@@ -10,6 +10,7 @@ Cases (fixture world of test_cap_ladder_review_caps.py):
      the shot not spent. The next run retries the review, with no 20 h hold.
   2. A review that finishes (rc 0) is handled: the same cap is held, no rerun.
   3. A review that dies every time ends at the normal rung after DELTA_TRIES.
+  5. (round 1 of PR #1215) A dead marker never voids the hold once another cap joins.
   4. A stale hold written by the OLD code (handled stamp + delta_reviewed entry
      with no rc) is released by the next run through the ladder itself.
 Mutant: restore the pre-run mark_handled in delta_review (cases 1 and 4 red).
@@ -107,9 +108,32 @@ def case_stale_old_hold_heals() -> None:
                 "waits 20h" not in out and reviews(env) == 1, out)
 
 
+def case_dead_key_never_voids_hold_forever() -> None:
+    """PR #1215 round 1: another cap joins the row, the delta rung is never retried,
+    and the dead marker must not void the 20 h hold (an RCA every run)."""
+    with tempfile.TemporaryDirectory() as td:
+        env = killed_world(td)
+        T.ladder(env, "--apply")
+        heal(td)
+        T.led(env, "record-capout", "ASK-1", "worker capout")
+        T.ladder(env, "--apply")                          # takes the normal rung
+        r = row(env)
+        T.check("dead key: the marker is pruned once the normal rung is taken",
+                not r.get("delta_inflight") and r.get("rung") == 1, r)
+    spec = importlib.util.spec_from_file_location("cap_ladder_mod", str(T.LADDER))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    dead = {"delta_inflight": {"o/r#10": {"head": "a"}}}
+    T.check("dead key: the hold stands when another cap joined (reviewer's repro)",
+            mod.hold_applies(dead, ["capout:x", "approvedmoved:o/r#10@a"]) and mod.hold_applies(dead, ["capout:x"]),
+            dead)
+    T.check("dead key: the hold is void only while the delta rung can retry it",
+            not mod.hold_applies(dead, ["approvedmoved:o/r#10@a"]), dead)
+
+
 def main() -> int:
     for case in (case_killed_step_leaves_no_hold, case_finished_step_holds, case_always_dies_ends_at_rung,
-                 case_stale_old_hold_heals):
+                 case_stale_old_hold_heals, case_dead_key_never_voids_hold_forever):
         case()
     print(f"\n{'FAIL' if T.FAILS else 'PASS'}: {len(T.FAILS)} failed")
     return 1 if T.FAILS else 0
