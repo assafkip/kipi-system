@@ -234,7 +234,8 @@ def _open(label, state="unstarted"):
 def test_red_a_recovered_job_closes_its_own_ticket():
     ls = FakeLs(_open("io.askconsulting.ask-problem-bank"))
     out = fhd.close_recovered_launchd(True, linear=ls, verdicts={},
-                                      statuses={"io.askconsulting.ask-problem-bank": "0"})
+                                      statuses={"io.askconsulting.ask-problem-bank": "0"},
+                                      ran_clean=lambda _l: True)
     assert out == {"closed": 1, "errors": 0} and "update" in ls.calls and "comment" in ls.calls
 
 
@@ -250,8 +251,49 @@ def test_a_verdict_exit_closes_its_ticket_and_a_real_failure_does_not():
 def test_a_closed_ticket_is_never_touched(state):
     ls = FakeLs(_open("io.askconsulting.ask-problem-bank", state=state))
     assert fhd.close_recovered_launchd(True, linear=ls, verdicts={},
-                                       statuses={"io.askconsulting.ask-problem-bank": "0"})["closed"] == 0
+                                       statuses={"io.askconsulting.ask-problem-bank": "0"},
+                                      ran_clean=lambda _l: True)["closed"] == 0
     assert ls.calls == []
+
+
+NEVER_EXITED = """\
+com.example.job = {
+\tstate = not running
+\truns = 0
+\tlast exit code = (never exited)
+}
+"""
+RAN_CLEAN = NEVER_EXITED.replace("runs = 0", "runs = 177").replace("(never exited)", "0")
+RAN_FAILED = RAN_CLEAN.replace("= 0\n}", "= 2\n}")
+
+
+def _stub_print(monkeypatch, text, rc=0):
+    class R:
+        returncode, stdout = rc, text
+    monkeypatch.setattr(fhd.subprocess, "run", lambda *a, **k: R())
+
+
+def test_red_a_never_exited_job_does_not_close_its_ticket(monkeypatch):
+    # PR #1204 round 1 major: list Status 0 + `(never exited)` closed the ticket.
+    _stub_print(monkeypatch, NEVER_EXITED)
+    ls = FakeLs(_open("com.example.job"))
+    out = fhd.close_recovered_launchd(True, linear=ls, verdicts={}, statuses={"com.example.job": "0"})
+    assert out["closed"] == 0 and ls.calls == []
+
+
+def test_a_real_clean_run_closes_through_the_real_probe(monkeypatch):
+    _stub_print(monkeypatch, RAN_CLEAN)
+    ls = FakeLs(_open("com.example.job"))
+    out = fhd.close_recovered_launchd(True, linear=ls, verdicts={}, statuses={"com.example.job": "0"})
+    assert out["closed"] == 1 and "update" in ls.calls
+
+
+@pytest.mark.parametrize("text,rc", [(RAN_FAILED, 0), ("", 0), (RAN_CLEAN, 113), ("garbage", 0)])
+def test_failed_unreadable_or_missing_evidence_stays_open(monkeypatch, text, rc):
+    _stub_print(monkeypatch, text, rc)
+    ls = FakeLs(_open("com.example.job"))
+    out = fhd.close_recovered_launchd(True, linear=ls, verdicts={}, statuses={"com.example.job": "0"})
+    assert out["closed"] == 0 and ls.calls == []
 
 
 def test_without_an_injected_linear_a_test_run_never_reaches_linear(monkeypatch):
@@ -263,7 +305,8 @@ def test_without_an_injected_linear_a_test_run_never_reaches_linear(monkeypatch)
 def test_a_dry_run_sends_no_mutation():
     ls = FakeLs(_open("io.askconsulting.ask-problem-bank"))
     out = fhd.close_recovered_launchd(False, linear=ls, verdicts={},
-                                      statuses={"io.askconsulting.ask-problem-bank": "0"})
+                                      statuses={"io.askconsulting.ask-problem-bank": "0"},
+                                      ran_clean=lambda _l: True)
     assert out["closed"] == 1 and ls.calls == []
 
 

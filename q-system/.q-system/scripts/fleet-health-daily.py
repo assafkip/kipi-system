@@ -325,6 +325,37 @@ def _done_state_id(ls, team_id: str) -> str:
     return done[0]["id"] if done else ""
 
 
+def parse_launchctl_print(text: str) -> tuple:
+    """(runs, last_exit) from `launchctl print` text; None for a field that is
+    missing or not a number. "last exit code = (never exited)" is None, never 0."""
+    runs = re.search(r"^\s*runs = (\d+)\s*$", text, re.M)
+    last = re.search(r"^\s*last exit code = (-?\d+)\s*$", text, re.M)
+    return (int(runs.group(1)) if runs else None, int(last.group(1)) if last else None)
+
+
+def _ran_clean(label: str) -> bool:
+    """True only on evidence of a real run that ended clean: `launchctl print`
+    shows runs > 0 and a numeric last exit code of 0.
+
+    Scar, PR #1204 round 1 (major): `launchctl list` prints Status 0 for a job
+    that has NEVER exited (after a reboot, bootout/bootstrap, install-plist.sh,
+    a plugin sync), so the list column alone closed open tickets with a false
+    "recovered" claim. `runs` counts runs since the job was loaded, so runs > 0
+    is a run that happened after the last reload. launchctl exposes no run
+    timestamp, so "after the ticket was filed" is not checked: a clean run since
+    the last load is the strongest local evidence, and a never-run or unreadable
+    job stays open (unknown is not recovered)."""
+    try:
+        res = subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{label}"],
+                             capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if res.returncode != 0:
+        return False
+    runs, last = parse_launchctl_print(res.stdout)
+    return bool(runs and runs > 0 and last == 0)
+
+
 def _under_test() -> bool:
     """True inside any test process. PYTEST_CURRENT_TEST alone is not enough:
     test_launchd_health_check.py runs its checks at module level, during
@@ -339,13 +370,16 @@ def _under_test() -> bool:
 
 
 def close_recovered_launchd(apply: bool, filer: str = "fleet-health-daily.py",
-                            linear=None, statuses=None, verdicts=None) -> dict:
+                            linear=None, statuses=None, verdicts=None, ran_clean=None) -> dict:
     """Close every OPEN launchd-failing ticket whose job's last exit is 0 or a
     declared verdict exit. Only labels `launchctl list` shows are judged: a job
     that vanished is the dark detector's question, never a silent close.
 
-    `linear`, `statuses` ({label: status column}) and `verdicts` are injected by
-    the tests so no test reaches Linear or launchd."""
+    A status-0 label closes only when `ran_clean(label)` proves a real clean run
+    (see _ran_clean); a never-exited job keeps its ticket.
+
+    `linear`, `statuses` ({label: status column}), `verdicts` and `ran_clean` are
+    injected by the tests so no test reaches Linear or launchd."""
     result = {"closed": 0, "errors": 0}
     if linear is None and _under_test():
         # Scar, 2026-12-15, this PR's own first test run: test_launchd_health_check.py
@@ -396,6 +430,8 @@ def close_recovered_launchd(apply: bool, filer: str = "fleet-health-daily.py",
             # Duplicate to Done (2026-12-15).
             if not tracked or tracked.get("state_type") not in OPEN_STATE_TYPES:
                 continue
+            if now == "0" and not (ran_clean or _ran_clean)(label):
+                continue  # never exited / unreadable is not recovered
             if not apply:
                 result["closed"] += 1  # would close
                 continue
