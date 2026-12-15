@@ -108,7 +108,7 @@ SURGICAL_WHY = {
     "voice-lint-error": "a lint crash: nothing about the post is asked to change",
     "comment-ends-on-a-question": "the final sentence only",
     "comment-invented-link": "one link",
-    # The consulting shape gates (q-consult/pipeline/shape_gates.py, ASK-6247). Each one
+    # The consulting deployment's shape gates (pipeline/shape_gates.py, ASK-6247). Each one
     # quotes the words it flagged, so the fix is that sentence and nothing else.
     "shape-contrast": "the flagged sentence (or the two sentences of a split contrast)",
     "shape-x-is-the-y": "the flagged sentence",
