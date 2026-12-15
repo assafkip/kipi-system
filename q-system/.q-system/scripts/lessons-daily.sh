@@ -449,6 +449,32 @@ fleet_already_current() {
   return 1
 }
 
+# ASK-7106 follow-up. Measured 2026-12-15: the 08:03 run's kipi-update.sh reach
+# preflight skipped all 9 consulting instances because ONE updater-written file
+# (.claude/rules/ticket-needs-consumer.md) sat uncommitted ("blocked by updater
+# exhaust"). fleet-unblock.py commits exactly that class and refuses the rest, but
+# nothing called it, so one stuck file stopped the whole fleet sync every day.
+# Runs only on the path that fans out, non-fatal (a failed unblock must not stop
+# the sync it exists to unblock), and one log line says what it did.
+# Fixture rule, same as fleet_already_current: a stubbed KIPI_PROPAGATE_CMD or a
+# pytest run never reads the live registry, because --apply COMMITS in every
+# instance it finds. A test opts in with KIPI_UNBLOCK_SKELETON=<fixture skeleton>.
+unblock_exhaust() {
+  local usk="${KIPI_UNBLOCK_SKELETON:-}"
+  if [ -z "$usk" ]; then
+    if [ -n "${KIPI_PROPAGATE_CMD:-}" ] || [ -n "${PYTEST_CURRENT_TEST:-}" ]; then return 0; fi
+    usk="$SKEL"
+  fi
+  if [ ! -f "$usk/fleet-unblock.py" ]; then
+    echo "$(TS) fleet-unblock skipped: fleet-unblock.py absent" >> "$LOG"; return 0
+  fi
+  local out rc
+  out="$(python3 "$usk/fleet-unblock.py" --apply --skeleton "$usk" 2>&1)"; rc=$?
+  printf '%s\n' "$out" >> "$LOG"
+  echo "$(TS) fleet-unblock rc=$rc: $(printf '%s\n' "$out" | tail -1)" >> "$LOG"
+  return 0
+}
+
 # --- streak bookkeeping: lessons_streak.py is the ONLY writer of the streak file
 # and the escalations ledger (atomic replace under one lock; Codex finding-9).
 STREAK_PY="$SKEL/q-system/.q-system/scripts/lessons_streak.py"
@@ -463,7 +489,7 @@ if [ "${PERSIST:-}" = "FAILED" ] && [ "$PUBLISH_MODE" != pr ]; then
 elif [ "$PUB" -gt 0 ] || [ "$PUBLISH_MODE" = pr ]; then  # PR mode fans out main every run (ASK-2736)
   [ "$PUBLISH_MODE" = pr ] && sync_skel_to_main
   if fleet_already_current; then PROP="fleet already current"
-  elif [ -n "${KIPI_PROPAGATE_CMD:-}" ]; then
+  elif unblock_exhaust && [ -n "${KIPI_PROPAGATE_CMD:-}" ]; then
     if bash -c "$KIPI_PROPAGATE_CMD" >> "$LOG" 2>&1; then PROP="propagated to fleet"; else PROP="propagate FAILED"; fi
   else
     if ( cd "$SKEL" && bash kipi-update.sh >> "$LOG" 2>&1 ); then PROP="propagated to fleet"; else PROP="propagate FAILED"; fi
