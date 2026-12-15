@@ -229,7 +229,8 @@ def parse_filer_output(code, stdout: str, stderr: str) -> dict:
         link.update(state="filed", identifier=match.group(1))
     elif code == 0 and "CAPTURED to" in (stderr or ""):
         link["state"] = "captured"
-    elif code == 0 and "refused (no consumer" in (stdout or ""):
+    elif code == 0 and ("refused (no consumer" in (stdout or "")
+                        or "refused (not a failure" in (stdout or "")):
         # Terminal, not failed: the same row would be refused on every retry.
         link["state"] = NO_CONSUMER
         link["detail"] = (stdout or "").strip()[-300:]

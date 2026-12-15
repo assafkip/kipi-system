@@ -282,6 +282,9 @@ def run_capture(problems, fleet_health, dry=False, state=None):
     pings, writes = [], []
     # Stubbed like run_intent_check: live, it runs `gh variable set` on the repo.
     wd.publish_heartbeat_pauses = lambda dry_run: _intent_calls.append(f"pauses:{dry_run}")
+    # Live, it closes real Linear tickets (PR #1201: an unstubbed call closed 3).
+    _saved_close = wd.close_recovered_tickets
+    wd.close_recovered_tickets = lambda dry_run: None
     _intent_calls.clear()
     wd.discover_problems = lambda: (_intent_calls.append("discover"), problems)[1]
     wd.load_state = lambda: dict(state or {})
@@ -296,6 +299,7 @@ def run_capture(problems, fleet_health, dry=False, state=None):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             wd.run(dry)
     finally:
+        wd.close_recovered_tickets = _saved_close
         (wd.discover_problems, wd.load_state, wd.write_state,
          wd.send_ping, wd._FLEET_HEALTH, wd.run_intent_check,
          wd.publish_heartbeat_pauses) = saved
@@ -952,8 +956,10 @@ with tempfile.TemporaryDirectory() as _capdir:
 def _run_with_verdict(delivered, state=None):
     """run() live, send_ping scripted to `delivered`. Returns the state written."""
     saved = (wd.discover_problems, wd.load_state, wd.write_state,
-             wd.send_ping, wd.run_intent_check, wd.file_linear_findings)
+             wd.send_ping, wd.run_intent_check, wd.file_linear_findings,
+             wd.close_recovered_tickets)
     writes = []
+    wd.close_recovered_tickets = lambda dry_run: None
     wd.discover_problems = lambda: [_ONE_DEAD_JOB]
     wd.load_state = lambda: dict(state or {})
     wd.write_state = writes.append
@@ -968,7 +974,8 @@ def _run_with_verdict(delivered, state=None):
             wd.run(False)
     finally:
         (wd.discover_problems, wd.load_state, wd.write_state,
-         wd.send_ping, wd.run_intent_check, wd.file_linear_findings) = saved
+         wd.send_ping, wd.run_intent_check, wd.file_linear_findings,
+         wd.close_recovered_tickets) = saved
     return writes[-1] if writes else {}, err.getvalue()
 
 

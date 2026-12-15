@@ -18,7 +18,8 @@
     "  routes: optional [{id, match | pattern, consumer, action | why}]; pattern names a shared regex in route_patterns. The first match on title + description overrides the row. consumer null + why = nobody works this shape, so it is never filed (disk-low: logged to alert-to-linear's noise.log). default_for_path: the row a body no signature matches belongs to, when rows share a create path.",
     "  board_state: optional id of a terminal-states.json ticket_states row the ticket enters at creation; that table owns its max age.",
     "",
-    "Not producers today: the stale-PR triage sweep (no inflow since 2026-10-20), linear-route-decide.py SPLIT (files nothing since ASK-4133), heartbeat.py (files GitHub issues; fleet-health-daily.py mirrors them, so they count under that row)."
+    "Not producers today: the stale-PR triage sweep (no inflow since 2026-10-20), linear-route-decide.py SPLIT (files nothing since ASK-4133), heartbeat.py (files GitHub issues; fleet-health-daily.py mirrors them, so they count under that row).",
+    "  admission: report | work (ASK-2551). report = the row files a detector's message, so exec_ticket_gate.admission_problems() judges each TITLE against admission.non_failure and refuses an info, ok, recovered or advisory report. work = each ticket is a task by construction (a capability, a migration, a split); only a declared Status: line is judged. Every row declares one; test_ticket_producers.py fails a row without it."
   ],
   "exit_kinds": {
     "worked": "the fleet worker works it and it closes when its PR merges",
@@ -45,9 +46,63 @@
   "route_patterns": {
     "disk-low": "\\b(?:free\\s+disk|low\\s+disk|disk\\s+(?:space\\s+)?(?:is\\s+)?(?:low|full)|[\\d.]+\\s*(?:GB|MB)\\s+free|under\\s+the\\s+[\\d.]+\\s*GB\\s+floor)"
   },
+  "admission": {
+    "_doc": "Per-message admission (ASK-2551, founder 2026-12-15: 'Are you still opening tickets that report fails and are not actionable?'). A Status: line in the description wins. Without one, a row with admission: report has its TITLE matched against non_failure; a hit is refused before any create and alert-to-linear logs it to noise.log. Narrow on purpose: a must-name-a-failure word list refused 740 of 1,237 real machine tickets (measured 2026-12-15). Add a shape only with the real ticket it came from.",
+    "status_admit": [
+      "failure",
+      "failed",
+      "failing",
+      "degraded",
+      "blocked",
+      "broken",
+      "red",
+      "error",
+      "stale",
+      "drift",
+      "missing"
+    ],
+    "status_refuse": [
+      "ok",
+      "info",
+      "informational",
+      "recovered",
+      "resolved",
+      "advisory",
+      "success",
+      "green",
+      "on-track"
+    ],
+    "non_failure": [
+      {
+        "id": "on-track",
+        "match": "\\b(?:everything|all\\s+(?:projects?|jobs?|checks?))\\s+(?:is\\s+|are\\s+)?(?:on\\s+track|green|healthy)\\b",
+        "from": "ASK-7098",
+        "why": "a success report; nothing to fix"
+      },
+      {
+        "id": "recovered",
+        "match": "\\bok\\s*\\(was\\s+(?:warn\\w*|fail\\w*|red|degraded|crit\\w*|error)\\)|\\brecovered\\b|\\bback\\s+to\\s+(?:green|ok|normal|healthy)\\b",
+        "from": "ASK-7091",
+        "why": "the condition already cleared; a recovery is not a defect"
+      },
+      {
+        "id": "advisory-only",
+        "match": "\\b\\d+\\s+advisory\\s+(?:finding|item|note)s?\\b",
+        "from": "ASK-7092",
+        "why": "advisory findings from a read-only report; the report itself is the record"
+      },
+      {
+        "id": "self-paced",
+        "match": "\\bresumes?\\s+(?:by\\s+itself\\s+|on\\s+its\\s+own\\s+)?(?:after|when)\\b",
+        "from": "ASK-7105",
+        "why": "a pacer or hold doing its job; it resumes by itself and no code change is owed"
+      }
+    ]
+  },
   "producers": [
     {
       "id": "linear-sync-capability",
+      "admission": "work",
       "what": "Capability-map tickets: kipi linear plan, then kipi linear create --apply. Run by hand, no launchd job.",
       "signature": "<!--\\s*kipi-key:\\s*(?!fleet-health/|stall-sweep/|job-migration/|linear-dor/)[A-Za-z0-9_.-]+/[^\\s>]+\\s*-->",
       "create_paths": ["q-system/.q-system/scripts/linear-sync.py"],
@@ -59,6 +114,7 @@
     },
     {
       "id": "job-migration",
+      "admission": "work",
       "what": "One ticket per launchd job to migrate. Run by hand.",
       "signature": "kipi-key:\\s*job-migration/",
       "create_paths": ["q-system/.q-system/scripts/linear-job-migration.py"],
@@ -69,6 +125,7 @@
     },
     {
       "id": "linear-dor-failure",
+      "admission": "report",
       "what": "The nightly DoR drafter's own run-failure report, one standing ticket.",
       "signature": "kipi-key:\\s*linear-dor/run-failure",
       "create_paths": ["q-system/.q-system/scripts/linear-dor-drafter.py"],
@@ -79,6 +136,7 @@
     },
     {
       "id": "fleet-health-daily",
+      "admission": "report",
       "what": "One keyed ticket per detector finding (a failing job, a stale cron, a mirrored heartbeat-red issue).",
       "signature": "kipi-key:\\s*fleet-health/",
       "create_paths": ["q-system/.q-system/scripts/fleet-health-daily.py"],
@@ -92,6 +150,7 @@
     },
     {
       "id": "stall-sweep",
+      "admission": "report",
       "what": "Hourly: a work item idle 24h with no named next consumer, one keyed ticket per gap.",
       "signature": "kipi-key:\\s*stall-sweep/",
       "create_paths": ["q-system/.q-system/scripts/stall-sweep.py"],
@@ -102,6 +161,7 @@
     },
     {
       "id": "spillover-promote",
+      "admission": "work",
       "what": "One confirmed spillover finding promoted to a worker ticket.",
       "signature": "Promoted from spillover",
       "create_paths": ["q-system/.q-system/scripts/spillover-promote.py"],
@@ -112,6 +172,7 @@
     },
     {
       "id": "cap-ladder",
+      "admission": "work",
       "what": "A capped PR's ticket split into its next part.",
       "signature": "by cap-ladder|\\(split after cap\\)",
       "create_paths": ["q-system/.q-system/scripts/cap-ladder.py"],
@@ -122,6 +183,7 @@
     },
     {
       "id": "spillover",
+      "admission": "work",
       "what": "Review findings from the spillover ledgers, filed by spillover-linear-check.py through the alert path.",
       "signature": "(^|\\] )spillover (sp-[0-9a-f]{6,}|defer-)",
       "create_paths": ["q-system/.q-system/scripts/alert-to-linear.py"],
@@ -138,6 +200,7 @@
     },
     {
       "id": "alert-to-linear",
+      "admission": "report",
       "what": "Every alert sent through slack-notify.sh, all families (launchd watchdog, reviewer, lifeguard, degraded sources, tripwire and the rest).",
       "signature": "Filed automatically by the fleet alert path",
       "create_paths": ["q-system/.q-system/scripts/alert-to-linear.py"],
@@ -156,6 +219,7 @@
     },
     {
       "id": "hand-filed",
+      "admission": "work",
       "what": "Tickets a Claude session files by hand (orchestrator, lane and worker sessions; /linear-drain of kipi linear issue captures).",
       "signature": null,
       "signature_note": "The fallback: every ticket no other row matches, as in the 2026-11-09 audit's classifier.",
@@ -170,6 +234,7 @@
     },
     {
       "id": "chief-ping-gate",
+      "admission": "report",
       "what": "chief/ping_gate.py route_sana: a refused bot post, status post or 3-day streak.",
       "signature": "Routed by chief/ping_gate\\.py|^ping-gate:",
       "create_paths": ["chief:chief/linear.py"],
@@ -184,6 +249,7 @@
     },
     {
       "id": "chief-routine-runs",
+      "admission": "report",
       "what": "chief/routine_runs.py: a cloud routine that errored or did not run.",
       "signature": "daily routine-run check",
       "create_paths": ["chief:chief/linear.py"],
@@ -198,6 +264,7 @@
     },
     {
       "id": "chief-cloud-health",
+      "admission": "report",
       "what": "chief's daily cloud health check of the Mac fleet (cloud/health-check.md), filing through the Linear connector.",
       "signature": "daily cloud health check",
       "create_paths": ["cloud:chief/cloud/health-check.md"],
@@ -211,6 +278,7 @@
     },
     {
       "id": "chief-radar",
+      "admission": "report",
       "what": "chief's radar bot files a tool-radar item for Sana.",
       "signature": null,
       "signature_note": "No footer of its own; the 2026-11-09 audit counted these under hand-filed.",
@@ -225,6 +293,7 @@
     },
     {
       "id": "chief-lgtm",
+      "admission": "report",
       "what": "chief's LGTM bot files a ticket for a PR gate it cannot pass.",
       "signature": null,
       "signature_note": "No footer of its own; the 2026-11-09 audit counted these under hand-filed.",

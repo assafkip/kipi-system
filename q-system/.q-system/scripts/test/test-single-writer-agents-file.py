@@ -67,6 +67,8 @@ AGENTS_DIR_RE = re.compile(r"Library/LaunchAgents")
 # qualify, or launchd-health-check.py and fleet-health-daily.py -- which enumerate
 # that directory and never write it -- read as writers and the count is noise.
 LOAD_RE = re.compile(r"launchctl[^\n]{0,40}?\b(load|bootstrap)\b")
+# Prose files that may quote a writer's commands but never run them.
+DOC_SUFFIXES = {".md", ".txt", ".rst"}
 
 
 def _git(args, cwd):
@@ -94,6 +96,10 @@ def find_writers(tree: Path, label: str):
             continue
         p = tree / rel
         if not p.is_file():
+            continue
+        # Prose is never a writer (PR #1201: an RCA quoting the install line was
+        # counted as a second writer and then executed as a shell script).
+        if p.suffix.lower() in DOC_SUFFIXES:
             continue
         try:
             body = p.read_text(errors="replace")
