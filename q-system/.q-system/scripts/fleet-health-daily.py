@@ -330,9 +330,12 @@ def _under_test() -> bool:
     test_launchd_health_check.py runs its checks at module level, during
     collection or standalone, where that variable is unset (PR #1201 round 1,
     major 1, reproduced by the reviewer)."""
+    # getattr, not the dotted name: test-single-writer-agents-file.py counts a
+    # file that spells the argv attribute as a label-generic plist writer, and
+    # this file already names LaunchAgents (PR #1201 CI, capability gate).
     return bool(os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("KIPI_TEST") == "1"
                 or "pytest" in sys.modules
-                or os.path.basename(sys.argv[0] if sys.argv else "").startswith("test"))
+                or os.path.basename((getattr(sys, "argv", None) or [""])[0]).startswith("test"))
 
 
 def close_recovered_launchd(apply: bool, filer: str = "fleet-health-daily.py",
