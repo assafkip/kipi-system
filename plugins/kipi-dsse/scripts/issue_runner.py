@@ -89,6 +89,9 @@ REVIEW_KINDS = ("standard", "adversarial")
 # review_cap_grants.read_grant. The reader is a module attribute so a test can point it at a
 # fixture ledger; no env var reaches it.
 _grant_reader = review_cap_grants.read_grant
+# The ledger the refusal text checks to know whether the decision run would refuse. A test
+# that points _grant_reader at a fixture ledger points this at the same file.
+_grant_ledger = ""
 
 CONFIG_RELPATH = ".prd-os/config.json"
 DEFAULT_ISSUES_DIR = ".prd-os/issues"
@@ -349,9 +352,10 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _worktree_tree(repo_root: Path) -> str | None:
+def _worktree_tree(repo_root: Path, exclude: tuple = ()) -> str | None:
     """The git tree id of the working tree as it is now: tracked files with their current
     bytes plus untracked ones, .gitignore honoured. None when git cannot answer.
+    `exclude` paths are dropped from the throwaway index, so they never move the id.
 
     why (ASK-5146): close carried a verification of older code. On chief PR #452 verify last
     ran at 03ce0739, the round 4 fold changed chief/hooks/audio_deny.py, and close at 05a1f17b
@@ -379,9 +383,32 @@ def _worktree_tree(repo_root: Path) -> str | None:
         env = {**os.environ, "GIT_INDEX_FILE": str(idx)}
         if git("add", "-A", env=env).returncode != 0:
             return None
+        for gone in exclude:
+            if git("rm", "-r", "--cached", "--ignore-unmatch", "-q", "--", gone, env=env).returncode != 0:
+                return None
         w = git("write-tree", env=env)
     tree = w.stdout.strip()
     return tree if w.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", tree) else None
+
+
+# Review artifacts are the review's own output, not the work it reads. Measured 2026-12-15 on a
+# real round: complete-review wrote .prd-os/reviews/<issue>-standard.md, and the very next
+# cap-evidence reported delta=true with no code changed, so "no new delta" could never be
+# true after a completed round and the gate's no-change refusal never fired for issues.
+REVIEW_ARTIFACT_PATHS = (".prd-os/reviews",)
+
+
+def _review_tree(paths: Paths) -> str | None:
+    """The tree a review round reads and a grant is bound to: the working tree minus the
+    review artifacts and the findings ledger (both are the review's output; the ledger is
+    ignored by *.jsonl in this repo but a configured findings_dir need not be). Close still
+    uses _worktree_tree, where an artifact is part of the work."""
+    gone = list(REVIEW_ARTIFACT_PATHS)
+    try:
+        gone.append(str(Path(paths.findings_dir).relative_to(paths.repo_root)))
+    except ValueError:
+        pass
+    return _worktree_tree(paths.repo_root, exclude=tuple(gone))
 
 
 def _verified_tree_drift(paths: Paths, state: dict) -> list[str] | None:
@@ -2303,32 +2330,6 @@ def _required_review_kinds(sized: dict) -> list[str]:
     return [k for k in REVIEW_KINDS if caps[k] > 0]
 
 
-def _worktree_tree(repo_root: Path) -> str | None:
-    """A git tree id of the working tree as it is now, without touching the real index.
-
-    The review delta is the diff between the tree one round read and the tree the next one
-    reads. Uncommitted work is the normal state of an open issue, so HEAD would not do. The
-    scratch index starts as a copy of the real one so `add -A` re-hashes only what changed.
-    """
-    import shutil
-    import tempfile
-    try:
-        idx = subprocess.run(["git", "rev-parse", "--git-path", "index"], cwd=str(repo_root),
-                             capture_output=True, text=True, check=True).stdout.strip()
-        with tempfile.TemporaryDirectory() as td:
-            scratch = os.path.join(td, "index")
-            src = idx if os.path.isabs(idx) else str(repo_root / idx)
-            if os.path.isfile(src):
-                shutil.copyfile(src, scratch)
-            env = {**os.environ, "GIT_INDEX_FILE": scratch}
-            subprocess.run(["git", "add", "-A"], cwd=str(repo_root), env=env,
-                           capture_output=True, check=True)
-            return subprocess.run(["git", "write-tree"], cwd=str(repo_root), env=env,
-                                  capture_output=True, text=True, check=True).stdout.strip() or None
-    except (OSError, subprocess.CalledProcessError):
-        return None
-
-
 def _tree_delta(repo_root: Path, old: str | None, new: str | None) -> str | None:
     """Unified diff old..new (no context lines), or None when it cannot be built."""
     if not old or not new:
@@ -2387,12 +2388,31 @@ def _round_verdict(paths: Paths, state: dict, kind: str, current: int, cap: int)
                        f"Record its findings with issue_findings.py add first, or fix and close.")
     if not refusal:
         return True, "", None
-    grant, why = _grant_reader(issue_id, kind, _worktree_tree(paths.repo_root) or "",
+    grant, why = _grant_reader(issue_id, kind, _review_tree(paths) or "",
                                _used_grants(state))
     if grant is None:
-        return False, (f"{refusal} No grant: {why}. "
-                       + review_cap_grants.decide_help("issue", issue_id, kind)), None
+        # The decision run is named only when its gate would not refuse this very state
+        # (state-walk finding: it was named on a state it refuses, e.g. round 1 recorded
+        # nothing and the content is unchanged).
+        help_ = review_cap_grants.decide_help(
+            "issue", issue_id, kind, _cap_evidence(paths, state, kind),
+            review_cap_grants.existing_grants(_grant_ledger))
+        return False, f"{refusal} No grant: {why}. {help_}", None
     return True, "", grant["id"]
+
+
+def _cap_evidence(paths: Paths, state: dict, kind: str) -> dict:
+    """What the decision run reads, and what a refusal checks before it names that run."""
+    issue_id = state.get("issue_id")
+    now = _review_tree(paths) or ""
+    log = state.get("review_log", [])
+    last = next((e.get("tree") for e in reversed(log) if e.get("kind") == kind), None) or ""
+    open_findings = [{"id": r.get("id"), "severity": r.get("severity")}
+                     for r in _findings_records(paths, issue_id) if r.get("disposition") == "pending"]
+    return {"subject_type": "issue", "subject": issue_id, "review_kind": kind, "digest": now,
+            "last_reviewed_digest": last, "delta": bool(last) and bool(now) and now != last,
+            "open_findings": open_findings,
+            "rounds_used": len([e for e in log if e.get("kind") == kind])}
 
 
 def cmd_cap_evidence(paths: Paths, args: argparse.Namespace) -> int:
@@ -2402,20 +2422,10 @@ def cmd_cap_evidence(paths: Paths, args: argparse.Namespace) -> int:
     state and findings, never taken from the agent that is asking for the round.
     """
     state = _read_state(paths)
-    issue_id = state.get("issue_id")
-    if not issue_id:
+    if not state.get("issue_id"):
         sys.stderr.write("no active issue\n")
         return 2
-    now = _worktree_tree(paths.repo_root) or ""
-    log = state.get("review_log", [])
-    last = next((e.get("tree") for e in reversed(log) if e.get("kind") == args.kind), None) or ""
-    open_findings = [{"id": r.get("id"), "severity": r.get("severity")}
-                     for r in _findings_records(paths, issue_id) if r.get("disposition") == "pending"]
-    print(json.dumps({
-        "subject_type": "issue", "subject": issue_id, "review_kind": args.kind, "digest": now,
-        "last_reviewed_digest": last, "delta": bool(last) and bool(now) and now != last,
-        "open_findings": open_findings,
-        "rounds_used": len([e for e in log if e.get("kind") == args.kind])}))
+    print(json.dumps(_cap_evidence(paths, state, args.kind)))
     return 0
 
 
@@ -2476,7 +2486,7 @@ def cmd_record_review(paths: Paths, args: argparse.Namespace) -> int:
     rounds[args.kind] = current + 1
     # The delta this round is measured against: the tree the previous round of this kind read.
     # issue_findings.py add reads the context file; no context means no claim, no filter.
-    tree = _worktree_tree(paths.repo_root)
+    tree = _review_tree(paths)
     log = state.setdefault("review_log", [])
     prior_tree = next((e.get("tree") for e in reversed(log) if e.get("kind") == args.kind), None)
     entry = {"kind": args.kind, "round": rounds[args.kind], "tree": tree, "at": _now_iso()}

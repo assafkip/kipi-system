@@ -145,6 +145,11 @@ def test_a_decision_grant_allows_exactly_one_third_round_in_process(repo, tmp_pa
     for _ in range(2):
         rnd = review_rounds.begin(cfg, PRD, "standard", grants_path=gp)
         review_rounds.complete(cfg, PRD, rnd, [{"severity": "major", "body": "g", "cites": ""}], [])
+    # The findings writer records the finding as pending too. Without it the state has no open
+    # blocker or major and no delta, the decision run would refuse it, and the refusal then
+    # (correctly) names no command: that state is the state walk's, not this test's.
+    (cfg.findings_dir / f"{PRD}-findings.jsonl").write_text(
+        json.dumps({"id": "finding-1", "severity": "major", "disposition": "pending"}) + "\n")
     with pytest.raises(review_rounds.RoundRefused) as e:
         review_rounds.begin(cfg, PRD, "standard", grants_path=gp)
     assert "no grant on file" in str(e.value) and "review-cap-decide.py" in str(e.value)
