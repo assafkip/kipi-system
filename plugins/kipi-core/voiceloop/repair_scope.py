@@ -149,10 +149,10 @@ def classify_all(violations):
 def redraft_allowed(event):
     """May the caller throw the post away and draft it again for this reason?
 
-    The ONLY door to a whole `draft_from_idea` redraft in `cycle.draft_scheduled`;
-    `test_repair_scope::test_every_redraft_call_site_asks_the_classifier` reads the source
-    and fails a call site that is not under it. `event` is a rule or event name; a SURGICAL
-    or unknown name is False.
+    The door a caller of a whole `draft_from_idea` redraft is meant to ask. This skeleton
+    ships no such call site and no test that reads one, so the rule is not held here;
+    an instance that has the call site owns that guard. `event` is a rule or event name;
+    a SURGICAL or unknown name is False.
     """
     return classify(event) == REWRITE
 
@@ -198,7 +198,14 @@ def _finding(detail):
     and the guidance text ("a handful", "most of them") into the span set, so unrelated
     sentences counted as flagged and the reviser could rewrite them freely.
     """
-    return _FIRST_SENTENCE.split(detail, 1)[0]
+    # A sentence end INSIDE a quoted span is not the end of the finding: slop-* and
+    # voice-retired-phrase quote a two-sentence span ("That's not X. It's a"), and
+    # cutting there lost the second half (PR review round 2, major).
+    quoted = [m.span() for m in _QUOTED.finditer(detail)]
+    for m in _FIRST_SENTENCE.finditer(detail):
+        if not any(a < m.start() < b for a, b in quoted):
+            return detail[:m.start()]
+    return detail
 
 
 def _spans(violation):
@@ -254,6 +261,34 @@ def _starts_lowercase(sentence):
     return bool(letter) and letter.group().islower()
 
 
+_MAX_RUN = 3
+
+
+def _locate_spans(violation, sentences):
+    """Indexes of the sentences a violation's spans fall in.
+
+    A span that no single sentence holds may run across a boundary (the slop shapes and
+    retired phrases quote two sentences); then every sentence of the shortest run of
+    consecutive sentences holding it is flagged, so the model's fix to the second half
+    is not read as a change no check pointed at.
+    """
+    hit = set()
+    for span in _spans(violation):
+        one = {i for i, s in enumerate(sentences) if _contains(s[2], span)}
+        if one:
+            hit |= one
+            continue
+        keyed = _key(span)
+        for width in range(2, _MAX_RUN + 1):
+            runs = [i for i in range(len(sentences) - width + 1)
+                    if _contains(_key(" ".join(s[2] for s in sentences[i:i + width])), keyed)]
+            if runs:
+                for i in runs:
+                    hit |= set(range(i, i + width))
+                break
+    return hit
+
+
 def flagged_sentences(violations, sentences):
     """(set of sentence indexes a violation points at, [rules that pointed at nothing])."""
     flagged, unlocated = set(), []
@@ -271,11 +306,15 @@ def flagged_sentences(violations, sentences):
             # Case-sensitive on purpose: the flag IS the lowercase letter.
             if "bare" in str(v.get("detail") or ""):
                 hit |= {i for i, s in enumerate(sentences) if _BARE_I.search(s[2])}
+            elif "proper noun" in str(v.get("detail") or ""):
+                # "proper noun miscased: 'railway' should be 'Railway'" names the word,
+                # not a lowercase start; locating it by lowercase starts flagged the
+                # wrong sentence and refused the right fix (PR review round 2, minor).
+                hit |= _locate_spans(v, sentences)
             else:
                 hit |= {i for i, s in enumerate(sentences) if _starts_lowercase(s[2])}
         else:
-            for span in _spans(v):
-                hit |= {i for i, s in enumerate(sentences) if _contains(s[2], span)}
+            hit |= _locate_spans(v, sentences)
             detector = SENTENCE_DETECTORS.get(rule)
             if detector is not None:
                 hit |= {i for i, s in enumerate(sentences) if detector(s[2])}
@@ -346,9 +385,9 @@ def check_preserved(original, revised, violations):
         # sentence of the post cannot hold the model to one, and treating "cannot locate"
         # as "nothing may change" refused correct one-sentence fixes for source-shape,
         # figure-in-post, writer-notes-in-post and assistant-deliberation. The batch is
-        # not verified, and says so on stderr. `test_every_live_gate_detail_locates`
-        # feeds the real gates' details through here, so a format that drifts into this
-        # branch fails a test instead of passing quietly.
+        # not verified, and says so on stderr. Nothing in this tree feeds the real gates'
+        # details through here, so a format that drifts into this branch is caught only by
+        # the stderr line (the round 2 review found three by hand).
         sys.stderr.write("repair_scope: could not locate %s in the post; sentence "
                          "preservation unverified for this revision\n"
                          % ", ".join(sorted(set(map(str, unlocated)))))

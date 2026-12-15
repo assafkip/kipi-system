@@ -184,3 +184,34 @@ def test_a_rewrite_batch_skips_the_check():
 def test_the_refusal_is_a_meaning_refusal_so_every_caller_already_handles_it():
     assert issubclass(repair_scope.PreservationRefused, revise.MeaningRefused)
     assert revise.PreservationRefused is repair_scope.PreservationRefused
+
+
+# ---- round 2: a span that crosses a sentence boundary, a miscased proper noun ----------------
+
+def test_a_two_sentence_span_flags_both_sentences_so_the_fix_to_the_second_passes():
+    v = [{"rule": "slop-contrast-bridge", "line": 1, "detail":
+          "templated shape that costs reach: \"That's not a tooling problem. It's a\". "
+          "Say what it is."}]
+    post = "The audit held. That's not a tooling problem. It's a routing problem. Nobody noticed."
+    _check(post, "The audit held. The routing broke. Nobody noticed.", v)
+    # negative self-test: the sentence outside the span still refuses
+    with pytest.raises(repair_scope.PreservationRefused):
+        _check(post, "The audit failed. The routing broke. Nobody noticed.", v)
+
+
+def test_a_two_sentence_span_in_single_quotes_flags_both_sentences():
+    v = [{"rule": "slop-generic-advice", "line": 1, "detail":
+          "templated shape: 'Stop guessing at the queue depth. Start measuring'. Join them."}]
+    post = "Stop guessing at the queue depth. Start measuring it on every run. It held."
+    _check(post, "Measure the queue depth on every run. It held.", v)
+    with pytest.raises(repair_scope.PreservationRefused):
+        _check(post, "Measure the queue depth on every run. It failed.", v)
+
+
+def test_a_miscased_proper_noun_flags_its_own_sentence_not_a_lowercase_start():
+    v = [{"rule": "capitalization", "line": 1,
+          "detail": "proper noun miscased: 'railway' should be 'Railway'"}]
+    post = "the queue stalled last night. The order form runs on railway. It came back."
+    _check(post, "the queue stalled last night. The order form runs on Railway. It came back.", v)
+    with pytest.raises(repair_scope.PreservationRefused):
+        _check(post, "The queue stalled last night. The order form runs on Railway. It came back.", v)
