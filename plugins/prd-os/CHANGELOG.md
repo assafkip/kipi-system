@@ -21,10 +21,15 @@ implementation.
   2026-11-14). `findings_writer.py add` and `record-review` begin a round themselves, so skipping
   the claim skips no count. The writer takes an optional `cites` per finding; later rounds keep only
   findings that cite a delta line. Ledger: `<findings_dir>/<prd-id>-review-rounds.jsonl`.
-- The cap override is a root-owned record (`~/.config/kipi/gate-locked/review-cap-override.json`),
-  read by `review_discipline.read_cap_override`; no env var raises a cap. A record not owned by root,
-  or writable by group or others, is ignored.
-- Pinned by `tests/test_review_discipline.py` and `tests/test_review_rounds.py`.
+- An extra round past a cap needs a grant from a separate decision run
+  (`q-system/.q-system/scripts/review-cap-decide.py`), read by `review_cap_grants.read_grant`.
+  The grant is bound to the PRD id and the spec sha256, is one round, and is refused unless a
+  blocker or major is still open or the spec changed since the last round. The reader refuses a
+  grant that is missing, for another id or digest, already used (the claim event records the grant
+  id), or decided by the actor that requested it. No env var and no founder command raises a cap.
+  `prd_runner.py cap-evidence` is the read-only evidence the decision run reads.
+- Pinned by `tests/test_review_discipline.py`, `tests/test_review_rounds.py` and
+  `tests/test_review_cap_decision.py`.
 
 ## [0.33.7] - 2026-12-13
 

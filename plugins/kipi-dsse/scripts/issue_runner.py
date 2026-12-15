@@ -71,6 +71,7 @@ import runtime_receipt  # noqa: E402
 import check_budget  # noqa: E402
 import ledger_fragments  # noqa: E402
 import work_item_age  # noqa: E402
+import review_cap_grants  # noqa: E402
 import review_discipline  # noqa: E402
 import issue_findings  # noqa: E402
 
@@ -80,12 +81,14 @@ REVIEW_KINDS = ("standard", "adversarial")
 # The per-kind caps live in check_budget.DEPTH, keyed by the diff's ASK-1749 size class
 # (ASK-3827). They were one fixed {"standard": 2, "adversarial": 1} for every issue.
 #
-# THE CAP OVERRIDE IS NOT AN ENV VAR (ASK-6627, founder 2026-12-15). ISSUE_ALLOW_REVIEW_REPEAT=1
-# was set from the agent's own shell, so any agent could skip the cap it was bound by. The
-# extra rounds now come from a root-owned record, review_discipline.read_cap_override, which
-# only the founder's sudo can write. The reader is a module attribute so a test can point it
-# at a fixture file; no env var reaches it.
-_cap_override_reader = review_discipline.read_cap_override
+# THE CAP OVERRIDE IS NOT AN ENV VAR AND NOT A FOUNDER COMMAND (ASK-6627, founder 2026-12-15).
+# ISSUE_ALLOW_REVIEW_REPEAT=1 was set from the agent's own shell, so any agent could skip the
+# cap it was bound by. A root-owned record fixed that and put a privileged command on the
+# founder for every PR, which he refused ("overkill"). Extra rounds now come from a grant written by the
+# decision run (q-system/.q-system/scripts/review-cap-decide.py) and read here through
+# review_cap_grants.read_grant. The reader is a module attribute so a test can point it at a
+# fixture ledger; no env var reaches it.
+_grant_reader = review_cap_grants.read_grant
 
 CONFIG_RELPATH = ".prd-os/config.json"
 DEFAULT_ISSUES_DIR = ".prd-os/issues"
@@ -2351,32 +2354,69 @@ def _findings_records(paths: Paths, issue_id: str) -> list:
     return out
 
 
+def _used_grants(state: dict) -> set:
+    return {e.get("grant") for e in state.get("review_log", []) if e.get("grant")}
+
+
 def _round_verdict(paths: Paths, state: dict, kind: str, current: int, cap: int) -> tuple:
-    """(allowed, refusal-or-empty, extra) for claiming round current+1 of `kind`.
+    """(allowed, refusal-or-empty, grant_id-or-None) for claiming round current+1 of `kind`.
 
     Two rules, both in code (ASK-6627):
-      - the size class's cap, plus whatever rounds the founder's root-owned record grants;
+      - the size class's cap;
       - a round after the first only when the previous round of this kind RECORDED a blocker
         or major (founder ruling 2026-11-14: "a second round only for a blocker or major,
         delta only"). A round that raised nothing, or that never recorded its findings, does
-        not earn another. The founder's record waives this too: it is his call to make.
+        not earn another.
+    A refusal on either is lifted only by a grant for this issue, this kind and this exact
+    worktree tree that no earlier claim used. The grant id is returned so the claim records it
+    in review_log, which is what "used" means.
     """
     issue_id = state["issue_id"]
-    extra = _cap_override_reader(issue_id, kind) or 0
-    if current >= cap + extra:
-        return False, (f"review cap reached for {kind}: {current}/{cap}. Findings beyond this "
-                       f"round should auto-defer. " + review_discipline.override_help(issue_id, kind)), extra
-    if current >= 1 and extra <= 0:
+    refusal = ""
+    if current >= cap:
+        refusal = (f"review cap reached for {kind}: {current}/{cap}. Findings beyond this "
+                   f"round should auto-defer.")
+    elif current >= 1:
         got = issue_findings.previous_round_severities(
             _findings_records(paths, issue_id), kind, current)
         if not got & {"blocker", "major"}:
             seen = ("only " + ", ".join(sorted(x for x in got if x))) if got else "no findings"
-            return False, (f"a {kind} round {current + 1} needs round {current} to have recorded a "
-                           f"blocker or major (founder ruling 2026-11-14: a second round only for "
-                           f"a blocker or major, delta only). Round {current} recorded {seen}. "
-                           f"Record its findings with issue_findings.py add first, or fix and close. "
-                           + review_discipline.override_help(issue_id, kind)), extra
-    return True, "", extra
+            refusal = (f"a {kind} round {current + 1} needs round {current} to have recorded a "
+                       f"blocker or major (founder ruling 2026-11-14: a second round only for "
+                       f"a blocker or major, delta only). Round {current} recorded {seen}. "
+                       f"Record its findings with issue_findings.py add first, or fix and close.")
+    if not refusal:
+        return True, "", None
+    grant, why = _grant_reader(issue_id, kind, _worktree_tree(paths.repo_root) or "",
+                               _used_grants(state))
+    if grant is None:
+        return False, (f"{refusal} No grant: {why}. "
+                       + review_cap_grants.decide_help("issue", issue_id, kind)), None
+    return True, "", grant["id"]
+
+
+def cmd_cap_evidence(paths: Paths, args: argparse.Namespace) -> int:
+    """Print what the decision run reads before it grants an extra round (read-only).
+
+    review-cap-decide.py runs this itself, so the evidence is computed from this issue's own
+    state and findings, never taken from the agent that is asking for the round.
+    """
+    state = _read_state(paths)
+    issue_id = state.get("issue_id")
+    if not issue_id:
+        sys.stderr.write("no active issue\n")
+        return 2
+    now = _worktree_tree(paths.repo_root) or ""
+    log = state.get("review_log", [])
+    last = next((e.get("tree") for e in reversed(log) if e.get("kind") == args.kind), None) or ""
+    open_findings = [{"id": r.get("id"), "severity": r.get("severity")}
+                     for r in _findings_records(paths, issue_id) if r.get("disposition") == "pending"]
+    print(json.dumps({
+        "subject_type": "issue", "subject": issue_id, "review_kind": args.kind, "digest": now,
+        "last_reviewed_digest": last, "delta": bool(last) and bool(now) and now != last,
+        "open_findings": open_findings,
+        "rounds_used": len([e for e in log if e.get("kind") == args.kind])}))
+    return 0
 
 
 def cmd_record_review(paths: Paths, args: argparse.Namespace) -> int:
@@ -2394,7 +2434,7 @@ def cmd_record_review(paths: Paths, args: argparse.Namespace) -> int:
     sized = check_budget.size_class(paths.repo_root)
     caps = check_budget.depth(sized["class"])["review_cap"]
     cap = caps[args.kind]
-    allowed, refusal, _extra = _round_verdict(paths, state, args.kind, current, cap)
+    allowed, refusal, grant_id = _round_verdict(paths, state, args.kind, current, cap)
     if args.dry:
         sys.stderr.write(f"size class {sized['class']}: cap: standard {caps['standard']}, "
                          f"adversarial {caps['adversarial']} ({'; '.join(sized['reasons'])})\n")
@@ -2411,7 +2451,10 @@ def cmd_record_review(paths: Paths, args: argparse.Namespace) -> int:
     tree = _worktree_tree(paths.repo_root)
     log = state.setdefault("review_log", [])
     prior_tree = next((e.get("tree") for e in reversed(log) if e.get("kind") == args.kind), None)
-    log.append({"kind": args.kind, "round": rounds[args.kind], "tree": tree, "at": _now_iso()})
+    entry = {"kind": args.kind, "round": rounds[args.kind], "tree": tree, "at": _now_iso()}
+    if grant_id:
+        entry["grant"] = grant_id  # the use: _used_grants reads it back
+    log.append(entry)
     ctx_path = issue_findings.context_path(paths.repo_root, state["issue_id"])
     ctx_path.parent.mkdir(parents=True, exist_ok=True)
     ctx_path.write_text(json.dumps({
@@ -2783,8 +2826,8 @@ def cmd_import_review(paths: Paths, args: argparse.Namespace) -> int:
             sys.stderr.write(
                 f"refusing import: review cap reached for {k}: {dry['round']}/{dry['caps'][k]} "
                 f"(size class {dry['size_class']}). Nothing was claimed. A slot claimed by a "
-                f"review that never completed needs the founder's root-owned cap record "
-                f"(review_discipline.override_help prints the command).\n")
+                f"review that never completed needs a grant from the decision run "
+                f"(review_cap_grants.decide_help names the command).\n")
             return 2
     # The findings go in before any slot is claimed: a ledger refusal is still a refusal
     # that burns nothing, and a crash after this point leaves true rows a retry dedupes.
@@ -2936,6 +2979,10 @@ def main(argv: list[str] | None = None) -> int:
                             help="path to the reviewer's OWN output; hashed and "
                                  "sealed into the receipt")
     p_complete.set_defaults(func=cmd_complete_review)
+
+    p_ce = sub.add_parser("cap-evidence", help="read-only evidence for the extra-round decision run")
+    p_ce.add_argument("--kind", choices=REVIEW_KINDS, default="standard")
+    p_ce.set_defaults(func=cmd_cap_evidence)
 
     p_record = sub.add_parser("record-review")
     p_record.add_argument("kind", help="standard|adversarial")

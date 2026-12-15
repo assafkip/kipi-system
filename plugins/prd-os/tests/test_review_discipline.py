@@ -1,4 +1,4 @@
-"""review_discipline: the shared later-round filter and the founder-owned cap record (ASK-6627).
+"""review_discipline: the shared later-round filter (ASK-6627).
 
 Founder, 2026-12-15: "this can't be only enforced in prose. Must be code". These tests pin
 the code half. Every test builds its own input in memory or under tmp_path; none reads a
@@ -121,67 +121,13 @@ def test_the_kipi_dsse_twin_is_byte_identical():
     assert twin.read_bytes() == (SCRIPTS / "review_discipline.py").read_bytes()
 
 
-# ---- the founder-owned cap record (item d) --------------------------------------------
-
-def _record(tmp_path, payload, mode=0o644):
-    p = tmp_path / "review-cap-override.json"
-    p.write_text(json.dumps(payload))
-    p.chmod(mode)
-    return str(p)
+def test_the_grant_reader_twin_is_byte_identical():
+    twin = SCRIPTS.parents[1] / "kipi-dsse/scripts/review_cap_grants.py"
+    assert twin.read_bytes() == (SCRIPTS / "review_cap_grants.py").read_bytes()
 
 
-MINE = os.getuid()   # a fixture file is owned by the test user, so the test trusts that uid
-
-
-def test_an_absent_record_grants_nothing(tmp_path):
-    assert rd.read_cap_override("ASK-1", "standard", str(tmp_path / "none.json"), MINE) == 0
-
-
-def test_a_root_owned_style_record_grants_its_rounds_to_its_issue_and_kind_only(tmp_path):
-    p = _record(tmp_path, [{"id": "ASK-1", "kind": "standard", "extra_rounds": 2, "reason": "r"}])
-    assert rd.read_cap_override("ASK-1", "standard", p, MINE) == 2
-    assert rd.read_cap_override("ASK-2", "standard", p, MINE) == 0
-    assert rd.read_cap_override("ASK-1", "adversarial", p, MINE) == 0
-    p2 = _record(tmp_path, [{"id": "ASK-1", "kind": "any", "extra_rounds": 1}])
-    assert rd.read_cap_override("ASK-1", "adversarial", p2, MINE) == 1
-
-
-def test_a_record_owned_by_someone_else_is_ignored(tmp_path):
-    p = _record(tmp_path, [{"id": "ASK-1", "kind": "any", "extra_rounds": 5}])
-    assert rd.read_cap_override("ASK-1", "standard", p, trusted_uid=MINE + 1) == 0
-
-
-def test_a_group_or_world_writable_record_is_ignored(tmp_path):
-    p = _record(tmp_path, [{"id": "ASK-1", "kind": "any", "extra_rounds": 5}], mode=0o666)
-    assert rd.read_cap_override("ASK-1", "standard", p, MINE) == 0
-
-
-@pytest.mark.parametrize("payload", ["not json", {"id": "ASK-1"}, [{"id": "ASK-1", "kind": "any",
-                                                                    "extra_rounds": "9"}],
-                                     [{"id": "ASK-1", "kind": "any", "extra_rounds": True}],
-                                     [{"id": "ASK-1", "kind": "any", "extra_rounds": -3}]])
-def test_a_malformed_record_never_widens_the_cap(tmp_path, payload):
-    p = tmp_path / "r.json"
-    p.write_text(payload if isinstance(payload, str) else json.dumps(payload))
-    p.chmod(0o644)
-    assert rd.read_cap_override("ASK-1", "standard", str(p), MINE) == 0
-
-
-def test_no_env_var_and_no_home_override_reaches_the_default_record(tmp_path, monkeypatch):
-    # The default path comes from the password database. An agent that sets $HOME to a
-    # directory it controls, or any ISSUE_/KIPI_ env var, must still read nothing.
-    fake_home = tmp_path / "home"
-    (fake_home / ".config/kipi/gate-locked").mkdir(parents=True)
-    (fake_home / ".config/kipi/gate-locked" / rd.OVERRIDE_FILENAME).write_text(
-        json.dumps([{"id": "ASK-1", "kind": "any", "extra_rounds": 9}]))
-    monkeypatch.setenv("HOME", str(fake_home))
-    monkeypatch.setenv("ISSUE_ALLOW_REVIEW_REPEAT", "1")
-    # Pure path computation: the real record is never opened by a test.
-    assert str(fake_home) not in rd._gate_locked_dir()
-    assert rd._gate_locked_dir().endswith("/.config/kipi/gate-locked")
-
-
-def test_the_refusal_prints_the_exact_founder_command():
-    msg = rd.override_help("ASK-1", "standard")
-    assert "sudo" in msg and "gate-locked" in msg and rd.OVERRIDE_FILENAME in msg
-    assert "ASK-1" in msg
+def test_the_filter_module_carries_no_cap_override_any_more():
+    # ASK-6627: the founder-owned record moved to the decision run's ledger. A copy left here
+    # would be a second authority over the cap.
+    for name in ("read_cap_override", "override_help", "OVERRIDE_FILENAME", "_gate_locked_dir"):
+        assert not hasattr(rd, name), name

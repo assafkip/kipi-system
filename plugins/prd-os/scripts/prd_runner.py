@@ -3517,6 +3517,16 @@ def cmd_review_round(cfg: Config, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_cap_evidence(cfg: Config, args: argparse.Namespace) -> int:
+    """Print what the decision run reads before it grants an extra round (read-only).
+
+    review-cap-decide.py runs this itself, so the evidence comes from the PRD's own files
+    and never from the agent that is asking for the round.
+    """
+    print(json.dumps(review_rounds.evidence(cfg, args.prd_id, args.kind)))
+    return 0
+
+
 def cmd_gates(cfg: Config, args) -> int:
     """gates list prints the registry; gates run executes regression gates from
     the repo root (operator-authored shell commands, the same trust boundary
@@ -3804,6 +3814,11 @@ def main(argv: list[str] | None = None) -> int:
     p_rr.add_argument("--kind", choices=review_rounds.KINDS, default="standard")
     p_rr.add_argument("--dry", action="store_true", help="check only; claim nothing")
     p_rr.set_defaults(func=cmd_review_round)
+
+    p_ce = sub.add_parser("cap-evidence", help="read-only evidence for the extra-round decision run")
+    p_ce.add_argument("prd_id")
+    p_ce.add_argument("--kind", choices=review_rounds.KINDS, default="standard")
+    p_ce.set_defaults(func=cmd_cap_evidence)
 
     sub.add_parser("archive").set_defaults(func=cmd_archive)
     sub.add_parser("clear").set_defaults(func=cmd_clear)

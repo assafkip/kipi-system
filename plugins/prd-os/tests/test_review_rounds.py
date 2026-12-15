@@ -68,7 +68,8 @@ def test_a_third_standard_round_is_refused_with_a_clear_message(repo, run_findin
     r3 = add(run_findings_writer, repo, [{"severity": "major", "body": "gap three", "cites": at}])
     assert r3.returncode == 2
     assert "review cap reached for standard" in r3.stderr and "2/2" in r3.stderr
-    assert "sudo" in r3.stderr, "the refusal must print the one-time founder command"
+    assert "review-cap-decide.py" in r3.stderr, "the refusal names the decision run"
+    assert "sudo" not in r3.stderr and "founder" not in r3.stderr.split("Resolve")[-1]
     assert [f["body"] for f in findings(repo)] == ["gap one", "gap two"], "a refused round must record nothing"
 
 
@@ -122,16 +123,79 @@ def test_an_env_var_does_not_raise_the_cap(repo, run_findings_writer):
     assert r.returncode == 2
 
 
-def test_the_founder_record_grants_a_third_round_in_process(repo):
-    class Cfg:  # the two paths review_rounds reads
-        findings_dir = repo / ".prd-os/findings"
-        prds_dir = repo / ".prd-os/prds"
+def _grant(path, digest, gid="grant-1", **over):
+    """A well-formed grant row as the decision run writes it, in a fixture ledger."""
+    rec = {"id": gid, "subject": PRD, "review_kind": "standard", "digest": digest, "extra_rounds": 1,
+           "requested_by": "session:asker", "requested_session": "asker",
+           "decided_by": "decision-run:d1", "decided_session": "d1", "reason": "major finding-1 open",
+           "evidence": {"open_findings": [{"id": "finding-1", "severity": "major"}], "delta": False}}
+    rec.update(over)
+    with open(path, "a") as fh:
+        fh.write(json.dumps(rec) + "\n")
+
+
+class _Cfg:
+    def __init__(self, repo):
+        self.findings_dir = repo / ".prd-os/findings"
+        self.prds_dir = repo / ".prd-os/prds"
+
+
+def test_a_decision_grant_allows_exactly_one_third_round_in_process(repo, tmp_path):
+    cfg, gp = _Cfg(repo), str(tmp_path / "grants.jsonl")
     for _ in range(2):
-        rnd = review_rounds.begin(Cfg, PRD, "standard", reader=lambda *_: 0)
-        review_rounds.complete(Cfg, PRD, rnd, [{"severity": "major", "body": "g", "cites": ""}], [])
-    with pytest.raises(review_rounds.RoundRefused):
-        review_rounds.begin(Cfg, PRD, "standard", reader=lambda *_: 0)
-    assert review_rounds.begin(Cfg, PRD, "standard", reader=lambda *_: 1).number == 3
+        rnd = review_rounds.begin(cfg, PRD, "standard", grants_path=gp)
+        review_rounds.complete(cfg, PRD, rnd, [{"severity": "major", "body": "g", "cites": ""}], [])
+    with pytest.raises(review_rounds.RoundRefused) as e:
+        review_rounds.begin(cfg, PRD, "standard", grants_path=gp)
+    assert "no grant on file" in str(e.value) and "review-cap-decide.py" in str(e.value)
+    _grant(gp, review_rounds.spec_digest(cfg, PRD))
+    rnd = review_rounds.begin(cfg, PRD, "standard", grants_path=gp)
+    assert rnd.number == 3
+    review_rounds.complete(cfg, PRD, rnd, [{"severity": "major", "body": "g3", "cites": ""}], [])
+    # the used grant cannot be used again, and one grant lifted exactly one round
+    with pytest.raises(review_rounds.RoundRefused) as e:
+        review_rounds.begin(cfg, PRD, "standard", grants_path=gp)
+    assert "already used" in str(e.value)
+    assert [x["grant"] for x in ledger(repo) if x.get("grant")] == ["grant-1"]
+
+
+def test_a_grant_for_another_head_is_refused_in_process(repo, tmp_path):
+    cfg, gp = _Cfg(repo), str(tmp_path / "grants.jsonl")
+    for _ in range(2):
+        rnd = review_rounds.begin(cfg, PRD, "standard", grants_path=gp)
+        review_rounds.complete(cfg, PRD, rnd, [{"severity": "major", "body": "g", "cites": ""}], [])
+    _grant(gp, "0" * 64)
+    with pytest.raises(review_rounds.RoundRefused) as e:
+        review_rounds.begin(cfg, PRD, "standard", grants_path=gp)
+    assert "another content digest" in str(e.value)
+
+
+def test_a_grant_the_requester_decided_itself_is_refused_in_process(repo, tmp_path):
+    cfg, gp = _Cfg(repo), str(tmp_path / "grants.jsonl")
+    for _ in range(2):
+        rnd = review_rounds.begin(cfg, PRD, "standard", grants_path=gp)
+        review_rounds.complete(cfg, PRD, rnd, [{"severity": "major", "body": "g", "cites": ""}], [])
+    _grant(gp, review_rounds.spec_digest(cfg, PRD), decided_by="session:asker", decided_session="asker")
+    with pytest.raises(review_rounds.RoundRefused) as e:
+        review_rounds.begin(cfg, PRD, "standard", grants_path=gp)
+    assert "same actor that requested" in str(e.value)
+
+
+def test_prd_cap_evidence_reads_pending_findings_and_the_spec_delta(repo, tmp_path):
+    cfg = _Cfg(repo)
+    rnd = review_rounds.begin(cfg, PRD, "standard", grants_path=str(tmp_path / "g.jsonl"))
+    review_rounds.complete(cfg, PRD, rnd, [], [])
+    fp = repo / ".prd-os/findings" / f"{PRD}-findings.jsonl"
+    fp.parent.mkdir(parents=True, exist_ok=True)
+    fp.write_text("\n".join(json.dumps(r) for r in [
+        {"id": "finding-1", "severity": "major", "disposition": "pending"},
+        {"id": "finding-2", "severity": "blocker", "disposition": "accepted"}]) + "\n")
+    ev = review_rounds.evidence(cfg, PRD, "standard")
+    assert ev["open_findings"] == [{"id": "finding-1", "severity": "major"}], "only pending counts as open"
+    assert ev["delta"] is False and ev["digest"] == ev["last_reviewed_digest"] and ev["rounds_used"] == 1
+    edit_line(repo, "line 20", "line 20 changed")
+    ev2 = review_rounds.evidence(cfg, PRD, "standard")
+    assert ev2["delta"] is True and ev2["digest"] != ev["digest"]
 
 
 # ---- b: later-round findings are filtered in code ---------------------------------------
@@ -171,20 +235,19 @@ def test_a_bare_line_number_cites_this_prds_own_file(repo, run_findings_writer):
 def test_a_closed_finding_reopened_in_a_later_round_is_dropped(repo, run_findings_writer):
     # Raise A and B in the first round and only A again in the second: B is closed. The
     # cap leaves no third round, so the closure rule is exercised through the ledger
-    # directly with the founder's grant standing in for the record.
-    class Cfg:
-        findings_dir = repo / ".prd-os/findings"
-        prds_dir = repo / ".prd-os/prds"
-    grant = lambda *_: 1
+    # directly with a fixture grant standing in for the decision run's.
+    Cfg = _Cfg(repo)
+    gpath = str(repo / "fixture-grants.jsonl")
     A = {"severity": "major", "body": "the guard skips a symlink and reports success", "cites": f"{PRD}.md:8"}
     B = {"severity": "major", "body": "archived passes no timeout so the sweep hangs", "cites": f"{PRD}.md:12"}
-    r1 = review_rounds.begin(Cfg, PRD, "standard", reader=grant)
+    r1 = review_rounds.begin(Cfg, PRD, "standard", grants_path=gpath)
     review_rounds.complete(Cfg, PRD, r1, [A, B], [])
     edit_line(repo, "line 20", "line 20 changed")
-    r2 = review_rounds.begin(Cfg, PRD, "standard", reader=grant)
+    r2 = review_rounds.begin(Cfg, PRD, "standard", grants_path=gpath)
     review_rounds.complete(Cfg, PRD, r2, [{**A, "body": "the guard still skips a symlink and reports success"}], [])
     edit_line(repo, "line 21", "line 21 changed")
-    r3 = review_rounds.begin(Cfg, PRD, "standard", reader=lambda *_: 2)
+    _grant(gpath, review_rounds.spec_digest(Cfg, PRD))
+    r3 = review_rounds.begin(Cfg, PRD, "standard", grants_path=gpath)
     changed = [i for i, l in enumerate(spec_of(repo).read_text().splitlines(), 1) if l.endswith("changed")]
     reopen = {"severity": "major", "body": "archived passes no timeout so a hook hangs the sweep",
               "cites": f"{PRD}.md:{changed[-1]}"}

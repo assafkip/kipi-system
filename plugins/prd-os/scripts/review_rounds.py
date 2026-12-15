@@ -12,8 +12,10 @@ fourth /prd-review and nothing dropped a later finding that sat outside what cha
 THE CAP IS FIXED, NOT SIZED. An issue's cap comes from check_budget's diff size class; a
 PRD has no diff, so there is no class to read. A fixed small cap is the founder's own
 ruling: standard 2 and adversarial 1 (the L row of check_budget.DEPTH), and a SECOND
-standard round only when the first recorded a blocker or major. Past that the founder
-grants rounds in a root-owned record (review_discipline.read_cap_override), never an env var.
+standard round only when the first recorded a blocker or major. Past that a round
+needs a grant from the decision run (review_cap_grants.read_grant, written only by
+q-system/.q-system/scripts/review-cap-decide.py): bound to this PRD and the spec text's
+sha256, one round, evidence-gated. Never an env var, never the asking agent's word.
 
 ONE WRITER. The ledger `<findings_dir>/<prd-id>-review-rounds.jsonl` is appended only by
 `_append` below, under an flock, from `begin` and `complete`. prd_runner `review-round`
@@ -36,6 +38,7 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 
+import review_cap_grants as grants
 import review_discipline as rd
 
 KINDS = ("standard", "adversarial")
@@ -108,12 +111,44 @@ def _open_claim(events: list, kind: str):
     return None
 
 
-def _override(prd_id: str, kind: str, reader) -> int:
-    return reader(prd_id, kind)
+def spec_digest(cfg, prd_id: str) -> str:
+    """The content digest a grant is bound to: sha256 of the spec text, the same value a
+    completed round stores as its `snapshot`, so "last reviewed" and "now" compare directly."""
+    sp = spec_path(cfg, prd_id)
+    return hashlib.sha256(sp.read_text().encode("utf-8")).hexdigest() if sp.is_file() else ""
 
 
-def check(cfg, prd_id: str, kind: str, reader=rd.read_cap_override) -> dict:
-    """What a claim of `kind` would do, without writing. Raises RoundRefused on a refusal."""
+def evidence(cfg, prd_id: str, kind: str) -> dict:
+    """What the decision run reads about this PRD, computed from files and never from the
+    asker's words: the digest now, the digest the last same-kind round reviewed, the pending
+    findings with their severity."""
+    events = load(cfg, prd_id)
+    done = [e for e in events if e.get("event") == "complete" and e.get("kind") == kind]
+    last = done[-1].get("snapshot", "") if done else ""
+    now = spec_digest(cfg, prd_id)
+    findings = []
+    fp = cfg.findings_dir / f"{prd_id}-findings.jsonl"
+    if fp.is_file():
+        for raw in fp.read_text().splitlines():
+            try:
+                rec = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(rec, dict) and rec.get("disposition") == "pending":
+                findings.append({"id": rec.get("id"), "severity": rec.get("severity")})
+    return {"subject_type": "prd", "subject": prd_id, "review_kind": kind, "digest": now,
+            "last_reviewed_digest": last, "delta": bool(last) and now != last,
+            "open_findings": findings, "rounds_used": len([e for e in events
+                                                           if e.get("event") == "claim" and e.get("kind") == kind])}
+
+
+def check(cfg, prd_id: str, kind: str, grants_path: str = "") -> dict:
+    """What a claim of `kind` would do, without writing. Raises RoundRefused on a refusal.
+
+    A refusal is lifted only by a grant for this PRD, this kind and this exact spec digest
+    that no earlier claim used. The grant id rides back in the result so `begin` records it
+    on the claim event, which is what "used" means.
+    """
     if kind not in KINDS:
         raise RoundRefused(f"kind must be one of {KINDS}; got {kind!r}")
     events = load(cfg, prd_id)
@@ -121,25 +156,26 @@ def check(cfg, prd_id: str, kind: str, reader=rd.read_cap_override) -> dict:
     claims = [e for e in events if e.get("event") == "claim" and e.get("kind") == kind]
     if open_claim:
         return {"round": open_claim["round"], "reuse": True, "claims": len(claims)}
-    extra = _override(prd_id, kind, reader)
-    cap = CAPS[kind] + extra
     n = len(claims)
-    if n >= cap:
-        raise RoundRefused(
-            f"review cap reached for {kind} on {prd_id}: {n}/{CAPS[kind]} rounds used. "
-            f"Resolve the findings already recorded instead of running another review. "
-            + rd.override_help(prd_id, kind))
-    if kind == "standard" and n >= 1 and extra <= 0:
+    refusal = ""
+    if n >= CAPS[kind]:
+        refusal = (f"review cap reached for {kind} on {prd_id}: {n}/{CAPS[kind]} rounds used. "
+                   f"Resolve the findings already recorded instead of running another review.")
+    elif kind == "standard" and n >= 1:
         prev = [e for e in events if e.get("event") == "complete" and e.get("kind") == kind]
         raised = {r.get("severity") for e in prev[-1:] for r in e.get("rows", [])}
         if not raised & set(SECOND_ROUND_SEVERITIES):
-            raise RoundRefused(
-                f"a second {kind} round on {prd_id} needs the first to have recorded a blocker "
-                f"or major (founder ruling 2026-11-14: a second round only for a blocker or "
-                f"major, delta only). Round {n} recorded none"
-                + (" (it never completed)" if not prev else "") + ". "
-                + rd.override_help(prd_id, kind))
-    return {"round": n + 1, "reuse": False, "claims": n}
+            refusal = (f"a second {kind} round on {prd_id} needs the first to have recorded a blocker "
+                       f"or major (founder ruling 2026-11-14: a second round only for a blocker or "
+                       f"major, delta only). Round {n} recorded none"
+                       + (" (it never completed)" if not prev else "") + ".")
+    if not refusal:
+        return {"round": n + 1, "reuse": False, "claims": n}
+    used = {e.get("grant") for e in events if e.get("grant")}
+    grant, why = grants.read_grant(prd_id, kind, spec_digest(cfg, prd_id), used, grants_path)
+    if grant is None:
+        raise RoundRefused(f"{refusal} No grant: {why}. " + grants.decide_help("prd", prd_id, kind))
+    return {"round": n + 1, "reuse": False, "claims": n, "grant": grant["id"]}
 
 
 class Round:
@@ -153,15 +189,18 @@ def _snapshot_text(cfg, sha: str):
     return p.read_text() if p.is_file() else None
 
 
-def begin(cfg, prd_id: str, kind: str, reader=rd.read_cap_override) -> Round:
+def begin(cfg, prd_id: str, kind: str, grants_path: str = "") -> Round:
     """Claim a round (or reuse the open one) and build what its filter needs."""
     sp = spec_path(cfg, prd_id)
     if not sp.is_file():
         raise RoundRefused(f"PRD spec not found: {sp}")
-    got = check(cfg, prd_id, kind, reader)
+    got = check(cfg, prd_id, kind, grants_path)
     events = load(cfg, prd_id)
     if not got["reuse"]:
-        _append(cfg, prd_id, {"event": "claim", "kind": kind, "round": got["round"], "at": _now()})
+        claim = {"event": "claim", "kind": kind, "round": got["round"], "at": _now()}
+        if got.get("grant"):
+            claim["grant"] = got["grant"]  # the use: read back as `used` by the next check
+        _append(cfg, prd_id, claim)
     done = [e for e in events if e.get("event") == "complete" and e.get("kind") == kind]
     doc = f"{prd_id}.md"
     prior_blocks = [[rd.make_row(r["severity"], r["claim"], r.get("loc", "")) for r in e.get("rows", [])]

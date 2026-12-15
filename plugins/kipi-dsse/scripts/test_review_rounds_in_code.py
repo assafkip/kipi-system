@@ -5,9 +5,9 @@ Founder 2026-12-15: "this can't be only enforced in prose. Must be code". Founde
 blocker or major, delta only."
 
 Every fixture is a virgin tmp_path repo built by the same builder as test_size_class_depth
-(an L change, so the standard cap is 2). The founder's cap record is read through
-issue_runner._cap_override_reader; tests that need a grant call the in-process verdict with
-a stub reader, and no test opens the real ~/.config.
+(an L change, so the standard cap is 2). A decision-run grant is read through
+issue_runner._grant_reader; tests that need a grant point it at a fixture ledger with the
+REAL reader, so the id, digest, used and self-grant checks run for real.
 """
 import importlib.util
 import json
@@ -25,6 +25,7 @@ _sd = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_sd)
 _issue, _state, _run = _sd._issue, _sd._state, _sd._fx._run if hasattr(_sd._fx, "_run") else None
 import issue_runner  # noqa: E402
+import review_cap_grants  # noqa: E402
 import review_discipline  # noqa: E402
 
 BIG = _sd.BIG_FILE
@@ -105,27 +106,93 @@ def test_the_old_env_var_no_longer_raises_the_cap(tmp_path):
     assert claim(repo, "adversarial").returncode == 0           # L: adversarial cap is 1
     r = claim(repo, "adversarial", env={"ISSUE_ALLOW_REVIEW_REPEAT": "1"})
     assert r.returncode == 2 and "review cap reached" in r.stderr
-    assert "sudo" in r.stderr, "the refusal prints the one-time founder command"
+    assert "review-cap-decide.py" in r.stderr, "the refusal names the decision run"
+    assert "sudo" not in r.stderr
     # And it does not tell the agent to set an env var.
     assert "ISSUE_ALLOW_REVIEW_REPEAT" not in r.stderr
 
 
-def test_the_founder_record_raises_the_cap_and_waives_the_second_round_rule(tmp_path):
+def _fixture_grant(path, issue_id, digest, gid="grant-1", **over):
+    rec = {"id": gid, "subject": issue_id, "review_kind": "adversarial", "digest": digest,
+           "extra_rounds": 1, "requested_by": "session:asker", "requested_session": "asker",
+           "decided_by": "decision-run:d1", "decided_session": "d1", "reason": "blocker finding-2 open",
+           "evidence": {"open_findings": [{"id": "finding-2", "severity": "blocker"}], "delta": False}}
+    rec.update(over)
+    with open(path, "a") as fh:
+        fh.write(json.dumps(rec) + "\n")
+
+
+@pytest.fixture
+def grants(tmp_path, monkeypatch):
+    """The real reader, pointed at a fixture ledger. Never the real ~/.config."""
+    import functools
+    ledger = str(tmp_path / "grants.jsonl")
+    monkeypatch.setattr(issue_runner, "_grant_reader",
+                        functools.partial(review_cap_grants.read_grant, path=ledger))
+    return ledger
+
+
+def _verdict(repo, issue_id, current=1, cap=1, used=()):
+    paths = types.SimpleNamespace(findings_dir=repo / "no-findings", repo_root=repo)
+    state = {"issue_id": issue_id, "review_log": [{"kind": "adversarial", "grant": g} for g in used]}
+    return issue_runner._round_verdict(paths, state, "adversarial", current, cap)
+
+
+def test_a_decision_grant_lifts_the_cap_for_exactly_one_round(tmp_path, grants):
     repo = l_repo(tmp_path)
-    paths = types.SimpleNamespace(findings_dir=tmp_path / "f")
-    state = {"issue_id": "ASK-9"}
-    issue_runner._cap_override_reader, saved = (lambda sid, kind: 1 if sid == "ASK-9" else 0), \
-        issue_runner._cap_override_reader
-    try:
-        ok, _, extra = issue_runner._round_verdict(paths, state, "adversarial", 1, 1)
-        assert ok and extra == 1
-        ok2, why, _ = issue_runner._round_verdict(paths, {"issue_id": "ASK-OTHER"}, "adversarial", 1, 1)
-        assert not ok2 and "review cap reached" in why
-        # Past the grant, refused again.
-        ok3, _, _ = issue_runner._round_verdict(paths, state, "adversarial", 2, 1)
-        assert not ok3
-    finally:
-        issue_runner._cap_override_reader = saved
+    tree = issue_runner._worktree_tree(repo)
+    _fixture_grant(grants, "ASK-9", tree)
+    ok, _, gid = _verdict(repo, "ASK-9")
+    assert ok and gid == "grant-1"
+    # used: the claim that took it is in review_log, so it cannot lift the cap again
+    ok2, why, _ = _verdict(repo, "ASK-9", current=2, used=("grant-1",))
+    assert not ok2 and "already used" in why
+    # another issue id gets nothing from it
+    ok3, why3, _ = _verdict(repo, "ASK-OTHER")
+    assert not ok3 and "no grant on file" in why3
+
+
+def test_a_grant_for_another_tree_or_a_self_decided_one_is_refused(tmp_path, grants):
+    repo = l_repo(tmp_path)
+    _fixture_grant(grants, "ASK-9", "deadbeef" * 5)
+    ok, why, _ = _verdict(repo, "ASK-9")
+    assert not ok and "another content digest" in why
+    _fixture_grant(grants, "ASK-8", issue_runner._worktree_tree(repo),
+                   decided_by="session:asker", decided_session="asker")
+    ok2, why2, _ = _verdict(repo, "ASK-8")
+    assert not ok2 and "same actor that requested" in why2
+
+
+def test_a_grant_that_the_cap_did_not_need_is_not_consumed(tmp_path, grants):
+    repo = l_repo(tmp_path)
+    _fixture_grant(grants, "ASK-9", issue_runner._worktree_tree(repo))
+    ok, _, gid = _verdict(repo, "ASK-9", current=0, cap=1)
+    assert ok and gid is None
+
+
+def test_a_claim_on_a_grant_records_its_id_and_the_next_claim_cannot_reuse_it(tmp_path, grants, capsys):
+    repo = l_repo(tmp_path)
+    assert claim(repo, "adversarial").returncode == 0           # round 1 of 1, no grant needed
+    paths = issue_runner.Paths(repo)
+    issue_id = issue_runner._read_state(paths)["issue_id"]
+    _fixture_grant(grants, issue_id, issue_runner._worktree_tree(repo))
+    ns = types.SimpleNamespace(kind="adversarial", dry=False)
+    assert issue_runner.cmd_record_review(paths, ns) == 0       # round 2, lifted by the grant
+    log = issue_runner._read_state(paths)["review_log"]
+    assert [e.get("grant") for e in log] == [None, "grant-1"], "the claim records which grant it used"
+    assert issue_runner.cmd_record_review(paths, ns) == 2       # round 3: the grant is spent
+    assert "already used" in capsys.readouterr().err
+
+
+def test_cap_evidence_reads_the_delta(tmp_path):
+    repo = l_repo(tmp_path)
+    assert claim(repo, "adversarial").returncode == 0
+    out = json.loads(_issue(repo, "cap-evidence", "--kind", "adversarial").stdout)
+    assert out["review_kind"] == "adversarial" and out["rounds_used"] == 1
+    assert out["delta"] is False and out["digest"] == out["last_reviewed_digest"]
+    (repo / "scripts" / "big.py").write_text(BIG + "\n# changed after the round\n")
+    out2 = json.loads(_issue(repo, "cap-evidence", "--kind", "adversarial").stdout)
+    assert out2["delta"] is True and out2["digest"] != out["digest"]
 
 
 def test_no_env_var_name_is_read_by_the_runner():

@@ -29,16 +29,13 @@ DOC MODE (PRD and issue prose have ONE file and no line numbers in a reviewer's 
     of a one-file document;
   - a bare file never counts as a delta line: the row must cite a line.
 
-Also here: `read_cap_override`, the founder-owned cap override (ASK-6627 item d). It lives
-beside the filter because both plugins need it and both already carry this twin.
+The extra-round grant reader is review_cap_grants.py, a separate twin: the filter and the cap
+are two concerns and the cap needs a ledger path, the filter needs none.
 """
 from __future__ import annotations
 
-import json
 import os
-import pwd
 import re
-import stat
 import sys
 
 STOP = {"the", "and", "for", "but", "only", "still", "with", "that", "this", "from",
@@ -186,65 +183,6 @@ def drop_rows(current: list, prior_blocks: list, diff_text, doc_mode: bool = Fal
         elif scope and not in_delta(r[2]):
             out.append((r, "cites no line of the delta"))
     return out
-
-
-# ---------------------------------------------------------------------------
-# Founder-owned cap override (ASK-6627 item d)
-# ---------------------------------------------------------------------------
-#
-# WHY A ROOT-OWNED FILE AND NOT AN ENV VAR. ISSUE_ALLOW_REVIEW_REPEAT=1 was set from the
-# agent's own shell, so the cap bound only agents that chose to obey it (the same shape as
-# every gate the fleet has had to move out of agent reach). The record now lives in
-# ~/.config/kipi/gate-locked/, a root-owned directory: reading is free, writing needs the
-# founder's sudo. The home directory comes from the password database, never $HOME, since
-# $HOME is an env var the agent sets. A file that is not owned by root, or is writable by
-# group or others, is ignored: it was not written through sudo.
-OVERRIDE_FILENAME = "review-cap-override.json"
-
-
-def _gate_locked_dir() -> str:
-    return os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".config", "kipi", "gate-locked")
-
-
-def read_cap_override(subject: str, kind: str, path: str = "", trusted_uid: int = 0) -> int:
-    """Extra review rounds the founder granted for `subject` (issue or PRD id) and `kind`.
-
-    The file is a JSON list of {"id": "<subject>", "kind": "standard|adversarial|any",
-    "extra_rounds": N, "reason": "..."}. Absent, unreadable, wrongly owned or malformed
-    all mean 0: a bad record never widens the cap. `path` and `trusted_uid` exist for the
-    tests; no env var reaches them.
-    """
-    p = path or os.path.join(_gate_locked_dir(), OVERRIDE_FILENAME)
-    try:
-        st = os.stat(p)
-        if st.st_uid != trusted_uid or (st.st_mode & (stat.S_IWGRP | stat.S_IWOTH)):
-            return 0
-        if not stat.S_ISREG(st.st_mode):
-            return 0
-        with open(p, encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, ValueError):
-        return 0
-    if not isinstance(data, list):
-        return 0
-    total = 0
-    for rec in data:
-        if not isinstance(rec, dict) or rec.get("id") != subject:
-            continue
-        if rec.get("kind") not in (kind, "any"):
-            continue
-        n = rec.get("extra_rounds")
-        if isinstance(n, int) and not isinstance(n, bool) and n > 0:
-            total += n
-    return total
-
-
-def override_help(subject: str, kind: str) -> str:
-    """The exact one-time founder command, printed in the refusal."""
-    rec = json.dumps([{"id": subject, "kind": kind, "extra_rounds": 1, "reason": "why"}])
-    return (f"The founder can grant one more round: sudo sh -c \"mkdir -p ~/.config/kipi/gate-locked "
-            f"&& printf '%s' '{rec}' > ~/.config/kipi/gate-locked/{OVERRIDE_FILENAME}\" "
-            f"(root-owned on purpose; no env var raises this cap).")
 
 
 # ---------------------------------------------------------------------------
