@@ -127,6 +127,8 @@ def case_dead_key_never_voids_hold_forever() -> None:
     T.check("dead key: the hold stands when another cap joined (reviewer's repro)",
             mod.hold_applies(dead, ["capout:x", "approvedmoved:o/r#10@a"]) and mod.hold_applies(dead, ["capout:x"]),
             dead)
+    T.check("dead key: another PR's dead marker does not void this PR's hold (round 2)",
+            mod.hold_applies(dead, ["approvedmoved:o/r#11@b"]), dead)
     T.check("dead key: the hold is void only while the delta rung can retry it",
             not mod.hold_applies(dead, ["approvedmoved:o/r#10@a"]), dead)
 

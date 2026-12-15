@@ -1463,15 +1463,22 @@ def hold_applies(row: dict, sigs: list) -> bool:
     every run. Only an all-approvedmoved cap set reaches delta_review()."""
     if not (sigs and all(s.startswith("approvedmoved:") for s in sigs)):
         return True
-    keys = set(row.get("delta_inflight") or {}) | set(row.get("delta_reviewed") or {})
-    return not any(delta_died(row, k) for k in keys)
+    # PR #1215 round 2: only the keys THIS cap set names; a dead marker of another PR
+    # is not retried by this rung, so it must not void this hold.
+    mine = {x.split(":", 1)[1].split("@")[0] for x in sigs}
+    return not any(delta_died(row, k) for k in mine)
 
 
-def prune_died(row: dict) -> None:
-    """Drop died-step markers the delta rung will never retry (the cap set moved on)."""
-    row.pop("delta_inflight", None)
+def prune_died(row: dict, keep: str = "") -> None:
+    """Drop died-step markers the delta rung will never retry (the cap set moved on).
+    `keep` is the one key this run is about to retry."""
+    infl = row.get("delta_inflight") or {}
+    for k in [k for k in infl if k != keep]:
+        infl.pop(k)
+    if not infl:
+        row.pop("delta_inflight", None)
     ents = row.get("delta_reviewed") or {}
-    for k in [k for k in ents if delta_died(row, k)]:
+    for k in [k for k in ents if k != keep and delta_died(row, k)]:
         ents.pop(k)
 
 
@@ -1665,6 +1672,8 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
           apply: bool, tgts: list, report: list) -> str:
     row = state.get(issue) or {}
     if pr and sigs and all(s.startswith("approvedmoved:") for s in sigs):
+        if apply:
+            prune_died(row, keep=f"{slug}#{pr['number']}")
         out = delta_review(issue, sigs, pr, slug, row, state, apply, tgts, report)
         if out is not None:
             return out
