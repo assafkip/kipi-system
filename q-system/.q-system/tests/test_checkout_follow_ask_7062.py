@@ -225,6 +225,15 @@ def test_an_unchanged_held_state_is_logged_once(world):
     assert "tick: diverged 1" in second  # the tally still names it every tick
 
 
+def test_a_fast_forward_from_ok_is_still_logged(world):
+    # PR #1194 review major: the held-state guard swallowed "fast-forwarded", so a tick
+    # that moved a tree read the same as an idle one.
+    world["tick"]()  # 0 behind: ok
+    world["gain_commit"]("v2")
+    out = world["tick"]()
+    assert "run: ok: fast-forwarded 1 commits to origin/main, now 0 behind" in out, out
+
+
 def test_the_default_registry_is_the_repo_root_copy():
     # PR #1192 review minor 1: TREE was q-system/, so the fallback never existed.
     import importlib.util

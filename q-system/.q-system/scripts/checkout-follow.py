@@ -139,7 +139,9 @@ def outcome(target: dict, state: str, detail: str) -> str:
         return state  # the no-op tick: 16 targets x 288 ticks a day would bury the log
     # An unchanged held state is logged once, when it starts: the first live install logged
     # 5 diverged client trees on every tick, 1440 repeat lines a day (ASK-7062, after #1193).
-    if not (state == prev.get("state") and state not in ("busy", "busy-stuck")):
+    # ok is excluded: a fast-forward is ok -> ok and is the one line that says a tree moved
+    # (PR #1194 review major: the first version of this guard swallowed it).
+    if not (state == prev.get("state") and state not in ("ok", "busy", "busy-stuck")):
         log(f"{name}: {state}: {detail}")
     # ONCE PER STATE SINCE THE LAST ok, not once per change from the previous tick. A
     # transient busy or fetch-failed tick between two dirty ticks re-paged the same dirt
