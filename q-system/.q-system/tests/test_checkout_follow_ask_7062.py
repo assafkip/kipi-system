@@ -275,22 +275,19 @@ def test_the_live_policy_covers_every_registry_instance_and_names_an_owner():
     assert doc["default"]["mode"] == "ff" and doc["default"]["page"] is False
     assert [n for n, r in policy.items() if r.get("source") == "skeleton"] == ["kipi-system"]
     for name, row in list(policy.items()) + [("default", doc["default"])]:
-        assert row["mode"] in ("ff", "delegate", "hold"), name
+        assert row["mode"] in ("ff", "merge", "delegate", "hold"), name
         assert len(row.get("why", "")) > 40, name
         if row["mode"] == "delegate":
             assert row["command"], name
 
 
-def test_follow_main_delegates_match_only_an_interpreter_running_the_updater():
-    # ASK-7057: the bare name matched an agent's commit message and paged a false busy.
-    pats = {r["env"]["FOLLOW_UPDATER_PATTERN"] for r in json.loads(POLICY.read_text())["targets"].values()
-            if "FOLLOW_UPDATER_PATTERN" in r.get("env", {})}
-    assert len(pats) == 1
-    pat = re.compile(pats.pop())
-    assert pat.search("bash kipi-update.sh")
-    assert pat.search("/bin/bash /Users/x/projects/kipi-system/kipi-update.sh --only consulting")
-    assert not pat.search('git commit -m "fix kipi-update.sh busy"')
-    assert not pat.search("bash -c until done; # kipi-update.sh")
+def test_no_row_runs_follow_main_and_the_ahead_checkouts_merge():
+    # ASK-7062 step 6: follow_main.sh is retired in consulting. A delegate row still naming
+    # it would exit 127, log `delegated` and page nobody, the silent stall this job ends.
+    rows = json.loads(POLICY.read_text())["targets"]
+    assert not [n for n, r in rows.items() if "follow_main" in json.dumps([r.get("command"), r.get("env")])]
+    for n in ("ASK_AI_consultant", "ktlyst", "ktlyst_lawyer", "brag"):
+        assert rows[n]["mode"] == "merge" and rows[n]["branch"] == "main" and rows[n]["page"], n
 
 
 def test_the_job_is_pinned_and_ticks_every_five_minutes():

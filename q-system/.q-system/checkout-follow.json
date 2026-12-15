@@ -6,6 +6,8 @@
     "",
     "ONE OWNER PER CHECKOUT. Two movers on one tree is two writers to one file. Every row names its owner and why:",
     "  ff        checkout-follow.py owns it: --ff-only to `upstream`, never a merge, never a rebase.",
+    "  merge     checkout-follow.py merges `upstream` into local `branch`, which is ahead by design. It holds and pages once",
+    "            on a committed conflict (git merge-tree) or when a merge-changed path is dirty. Never a push, rebase or abort.",
     "  delegate  another script already owns the move; checkout-follow.py only measures and, when behind, runs `command`.",
     "            The owner pages its own failures, so a delegate row never pages from here.",
     "  hold      nothing moves it; `why` says what has to change first.",
@@ -47,56 +49,32 @@
       "why": "The consulting run checkout (step 3, consulting PR #937). Its owner is runner_update.py: it builds a new worktree at origin/main, verifies it, swaps the link and refuses a non-fast-forward. Moving the tree in place would be a second writer to the stable path. This job only shortens the wait from 04:30 daily to 5 minutes, through the owner's own label (brake, heartbeat and paging included). kickstart without -k never restarts a running build."
     },
     "ASK_AI_consultant": {
-      "mode": "delegate",
+      "mode": "merge",
       "upstream": "origin/main",
-      "command": [
-        "bash",
-        "~/projects/_runners/ask-content-engine/automation/follow_main.sh"
-      ],
-      "env": {
-        "FOLLOW_REPO": "{path}",
-        "FOLLOW_UPDATER_PATTERN": "^([^ ]*/)?(ba|z)?sh ([^ ]*/)?kipi-update\\.sh( |$)"
-      },
-      "why": "The founder's consulting checkout: always ahead by design (auto-commit and the fleet sync commit state onto local main, 256 ahead on 2026-12-14), so --ff-only would refuse forever. follow_main.sh owns it until step 6 retires it: a merge, per-file around his edits, paging once per state. Run from the run checkout's copy, never from the tree it merges into. FOLLOW_UPDATER_PATTERN fixes ASK-7057: the default bare name matched any process whose text named kipi-update.sh (an agent's commit message) and paged a false busy; this matches only an interpreter running the file."
+      "branch": "main",
+      "page": true,
+      "why": "The founder's consulting checkout: always ahead by design (auto-commit and the fleet sync commit state onto local main, 256 ahead on 2026-12-14), so --ff-only would refuse forever. merge mode replaced follow_main.sh here in ASK-7062 step 6: one owner in one script, the same page-once state as every other row. Its per-file merge around dirty files (follow_main_dirty.py) is gone on purpose: an overlap holds and pages, and git keeps his uncommitted edits."
     },
     "ktlyst": {
-      "mode": "delegate",
+      "mode": "merge",
       "upstream": "origin/main",
-      "command": [
-        "bash",
-        "~/projects/_runners/ask-content-engine/automation/follow_main.sh"
-      ],
-      "env": {
-        "FOLLOW_REPO": "{path}",
-        "FOLLOW_UPDATER_PATTERN": "^([^ ]*/)?(ba|z)?sh ([^ ]*/)?kipi-update\\.sh( |$)"
-      },
-      "why": "On main and ahead by fleet-sync commits (152 on 2026-12-14), the same shape as consulting, so the same owner. It was 16 behind on 2026-12-13 and caught up only by a hand merge (548b02ba)."
+      "branch": "main",
+      "page": true,
+      "why": "On main and ahead by fleet-sync commits (152 on 2026-12-14), the same shape as consulting, so the same mode. It was 16 behind on 2026-12-13 and caught up only by a hand merge (548b02ba)."
     },
     "ktlyst_lawyer": {
-      "mode": "delegate",
+      "mode": "merge",
       "upstream": "origin/main",
-      "command": [
-        "bash",
-        "~/projects/_runners/ask-content-engine/automation/follow_main.sh"
-      ],
-      "env": {
-        "FOLLOW_REPO": "{path}",
-        "FOLLOW_UPDATER_PATTERN": "^([^ ]*/)?(ba|z)?sh ([^ ]*/)?kipi-update\\.sh( |$)"
-      },
-      "why": "On main and ahead by fleet-sync commits (87 on 2026-12-14); same shape and owner as consulting."
+      "branch": "main",
+      "page": true,
+      "why": "On main and ahead by fleet-sync commits (87 on 2026-12-14); same shape and mode as consulting."
     },
     "brag": {
-      "mode": "delegate",
+      "mode": "merge",
       "upstream": "origin/main",
-      "command": [
-        "bash",
-        "~/projects/_runners/ask-content-engine/automation/follow_main.sh"
-      ],
-      "env": {
-        "FOLLOW_REPO": "{path}",
-        "FOLLOW_UPDATER_PATTERN": "^([^ ]*/)?(ba|z)?sh ([^ ]*/)?kipi-update\\.sh( |$)"
-      },
-      "why": "On main and ahead by fleet-sync commits (70 on 2026-12-14); same shape and owner as consulting."
+      "branch": "main",
+      "page": true,
+      "why": "On main and ahead by fleet-sync commits (70 on 2026-12-14); same shape and mode as consulting."
     }
   },
   "default": {

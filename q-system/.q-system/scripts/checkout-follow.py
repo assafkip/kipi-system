@@ -11,6 +11,9 @@ short interval, not a webhook.
 One tick, per row of checkout-follow.json (the owner of each checkout and why):
   fetch, rev-parse HEAD and the upstream. Equal is the no-op: nothing else runs.
   ff        this script moves it, --ff-only, never a merge.
+  merge     this script merges the upstream into local main, which is ahead by design
+            (auto-commit state). Only after `git merge-tree` says clean and no merge-changed
+            path is dirty; else it holds and pages once. Never a push, rebase or abort.
   delegate  the named owner moves it; this only runs the owner when behind.
   hold      nothing moves it.
 
@@ -135,7 +138,7 @@ def outcome(target: dict, state: str, detail: str) -> str:
     since = prev.get("since", time.time()) if same else time.time()
     if state == "busy" and time.time() - since >= BUSY_PAGE_S:
         state = "busy-stuck"  # a new state, so it pages once; `since` keeps the first busy
-    if state == "ok" and prev.get("state") == "ok" and not detail.startswith("fast-forwarded"):
+    if state == "ok" and prev.get("state") == "ok" and not detail.startswith(("fast-forwarded", "merged")):
         return state  # the no-op tick: 16 targets x 288 ticks a day would bury the log
     # An unchanged held state is logged once, when it starts: the first live install logged
     # 5 diverged client trees on every tick, 1440 repeat lines a day (ASK-7062, after #1193).
@@ -251,6 +254,133 @@ def unexpected_dirt(path: str, allow: list[str]) -> list[str]:
     return out
 
 
+def dirty_paths(path: str) -> list[str] | None:
+    """Every path `git status --porcelain` names, untracked included (an untracked file the
+    merge would add is in its way too). Untracked dirs come collapsed, ending in '/'."""
+    r = git(path, "status", "--porcelain", "-z", "--no-renames")
+    if r.returncode != 0:
+        return None
+    return [e[3:] for e in r.stdout.split("\0") if len(e) > 3]
+
+
+def overlap(changed: list[str], dirty: list[str]) -> list[str]:
+    """Merge-changed paths that touch a dirty path: equal, inside a dirty dir, or a path the
+    merge turns into a file where the live tree has files under it."""
+    hits = []
+    for p in changed:
+        for d in dirty:
+            if p == d or (d.endswith("/") and p.startswith(d)) or d.startswith(p + "/"):
+                hits.append(p)
+                break
+    return hits
+
+
+def hook_running(path: str) -> bool:
+    """auto-commit.py from this tree is running. Matched on argv0 or the first non-flag
+    argument, never the whole command text: a bare-text match is what paged a false busy
+    on an agent's commit message (ASK-7057)."""
+    hook = str(Path(path) / "q-system" / "hooks" / "auto-commit.py")
+    try:
+        out = subprocess.run(["ps", "-axo", "command="], capture_output=True, text=True,
+                             timeout=30).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    for line in out.splitlines():
+        args = line.split()
+        if not args:
+            continue
+        if args[0] == hook:
+            return True
+        rest = [a for a in args[1:] if not a.startswith("-")]
+        if rest and rest[0] == hook:
+            return True
+    return False
+
+
+def take_marker(path: str) -> Path | None:
+    """kipi-update.sh's run marker, held for the merge: the fleet sync commits into this
+    same tree, and two writers on one index is the race follow_main.sh held it for."""
+    r = git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    marker = Path(r.stdout.strip()) / "kipi-update.run"
+    try:
+        fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    except OSError:
+        return None
+    with os.fdopen(fd, "w") as f:
+        f.write(f"{os.getpid()} {now_iso()}\n")
+    return marker
+
+
+def release_marker(marker: Path) -> None:
+    try:
+        if marker.read_text().split()[0] == str(os.getpid()):
+            marker.unlink()
+    except (OSError, IndexError):
+        pass
+
+
+def merge_follow(target: dict, path: str, ref: str, behind: int) -> str:
+    """Merge `ref` into local main, or hold and page once. Replaces follow_main.sh (ASK-7062
+    step 6). Its per-file merge around dirty files (follow_main_dirty.py) is gone on
+    purpose: any overlap holds, and git keeps every uncommitted edit, so nothing is lost
+    and nothing is resolved by a script."""
+    branch = target.get("branch", "main")
+    cur = git(path, "symbolic-ref", "--short", "-q", "HEAD").stdout.strip()
+    if cur != branch:
+        return outcome(target, "off-branch", f"HEAD is {cur or 'detached'}, not {branch}; left alone")
+    gitdir = Path(git(path, "rev-parse", "--absolute-git-dir").stdout.strip())
+    ops = [m for m in GIT_OPS if (gitdir / m).exists()]
+    if ops:
+        return outcome(target, "busy", f"{', '.join(ops)} present; a git operation is in flight")
+    if marker_live(path):
+        return outcome(target, "busy", "kipi-update.sh's run marker is held")
+    if hook_running(path):
+        return outcome(target, "busy", "auto-commit.py is running in this tree")
+    # Preflight with no write to the tree or index: merge-tree computes the merge in the
+    # object store only. A conflict here is a committed conflict, so no move.
+    mt = git(path, "merge-tree", "--write-tree", "--name-only", "--no-messages", "HEAD", ref,
+             timeout=300)
+    lines = mt.stdout.splitlines()
+    if mt.returncode == 1:
+        paths = sorted(set(lines[1:]))
+        return outcome(target, "conflict",
+                       f"{behind} behind {ref}, not merged: local commits conflict with it in "
+                       f"{len(paths)} path(s): {', '.join(paths[:8])}")
+    if mt.returncode != 0 or not lines:
+        return outcome(target, "measure-failed",
+                       f"git merge-tree exited {mt.returncode}: {(mt.stderr or '').strip()[:200]}")
+    d = git(path, "diff", "--name-only", "-z", "--no-renames", "HEAD", lines[0])
+    dirty = dirty_paths(path)
+    if d.returncode != 0 or dirty is None:
+        return outcome(target, "measure-failed", "could not list the merge's paths or the dirty paths")
+    changed = [p for p in d.stdout.split("\0") if p]
+    # A path main deletes is in `changed` (diff lists D). Dirty here means a live job still
+    # writes it: the old UNTRACK_KEEPS_LOCAL case, now a hold, never an untrack-in-place.
+    hits = overlap(changed, dirty)
+    if hits:
+        return outcome(target, "dirty-overlap",
+                       f"{behind} behind {ref}, not merged: the merge changes {len(hits)} path(s) "
+                       f"with uncommitted edits here: {', '.join(sorted(hits)[:8])}")
+    marker = take_marker(path)
+    if marker is None:
+        return outcome(target, "busy", "kipi-update.sh's run marker was taken at the same moment")
+    try:
+        r = git(path, "merge", "--no-edit", "-q", ref, timeout=300)
+    finally:
+        release_marker(marker)
+    if r.returncode != 0:
+        why = " ".join((r.stderr or r.stdout).strip().splitlines()[:3])
+        if (gitdir / "MERGE_HEAD").exists():
+            # Never `merge --abort` here: on a dirty tree it can throw away his edits.
+            return outcome(target, "merge-stopped",
+                           f"git merge of {behind} commits stopped mid-way after a clean preflight; "
+                           f"MERGE_HEAD left for a person: {why}")
+        return outcome(target, "refused", f"git merge of {behind} commits refused, tree untouched: {why}")
+    after = count(path, f"HEAD..{ref}")
+    return outcome(target, "ok" if after == 0 else "measure-failed",
+                   f"merged {behind} commits from {ref}, now {after} behind")
+
+
 # ---- one target ---------------------------------------------------------------------
 
 def follow(target: dict, live_labels) -> str:
@@ -299,6 +429,9 @@ def follow(target: dict, live_labels) -> str:
         # The owner pages its own failures; recording here keeps the log honest.
         log(f"{name}: delegated ({behind} behind {ref}): {' '.join(cmd)} -> rc {rc}, now {after} behind. {' '.join(tail)}")
         return "delegated"
+
+    if mode == "merge":
+        return merge_follow(target, path, ref, behind)
 
     if mode != "ff":
         return outcome(target, "bad-policy", f"unknown mode {mode!r}")
