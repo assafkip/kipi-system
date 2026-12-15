@@ -273,7 +273,8 @@ def route(caller: str, text: str, path=None):
     # to whichever is listed first: that was the stopped spillover row.
     row = (hit or [r for r in rows if r.get("default_for_path")] or rows)[0]
     out = {"producer": row.get("id"), "consumer": row.get("consumer"), "action": row.get("action"),
-           "why": row.get("why", ""), "declare": row.get("declare")}
+           "why": row.get("why", ""), "declare": row.get("declare"),
+           "admission": row.get("admission")}
     for rt in row.get("routes") or []:
         if re.search(route_regex(rt, reg), text or "", re.I | re.M):
             out.update(consumer=rt.get("consumer"), action=rt.get("action"),
@@ -282,13 +283,70 @@ def route(caller: str, text: str, path=None):
     return out
 
 
+# ---------------------------------------------------------------------------
+# Per-MESSAGE admission: is this a failure, or only a report? (ASK-2551)
+#
+# Founder, 2026-12-15: "Are you still opening tickets that report fails and are
+# not actionable?" Measured yes: 34 tickets in 24h, among them ASK-7098 "8
+# project update(s) posted. Everything on track." and ASK-7091 "Mac ok (was
+# warn)". The consumer check above passed them all, because it judges the
+# producer's ROW: alert-to-linear's row names a consumer and an action, and
+# _with_declaration writes them onto whatever the message says.
+#
+# WHY THIS SHAPE. A structured field first: a `Status:` line (ok, info,
+# recovered, advisory, success refuse; failure, degraded, blocked admit). Most
+# producers send free text through 40+ shell sites, so a text fallback is still
+# needed, and it is deliberately NARROW. A "must name a failure" word list was
+# measured on 1,237 machine-filed tickets (2026-11-15 to 2026-12-15) and refused
+# 740, most of them real spillover findings: dropping a real failure is worse
+# than filing a thin one. The non-failure shapes below refused 16 of 1,237 on
+# the full body, one of them real (ASK-6884, "resumes when" in agent prose), so
+# they judge the TITLE only: 0 real tickets refused on the same corpus. The
+# shapes live in ticket-producers.json (`admission.non_failure`), each with the
+# ticket it came from, and run only on rows that declare `admission: report`.
+# ---------------------------------------------------------------------------
+
+_STATUS = re.compile(r"^\s*[-*]?\s*\**status\**\s*:\s*\**\s*([A-Za-z-]+)", re.I | re.M)
+
+
+def admission_problems(title: str, description: str, row: dict | None, path=None) -> list:
+    """[] when the message is a failure or work; else why it is only a report."""
+    m = _STATUS.search(description or "")
+    try:
+        adm = _registry(path).get("admission") or {}
+    except (OSError, ValueError):
+        adm = {}
+    if m:
+        s = m.group(1).lower()
+        if s in (adm.get("status_admit") or ()):
+            return []
+        if s in (adm.get("status_refuse") or ()):
+            return [f"not a failure: the ticket declares Status: {s}, a report with nothing to fix"]
+    # A machine report reaching the hand-filed door (/linear-drain re-filing a
+    # queued alert through mcp__linear__save_issue) is still a report.
+    if (row or {}).get("admission") != "report" and not is_machine_report(title, description):
+        return []
+    for shape in adm.get("non_failure") or []:
+        hit = re.search(shape["match"], title or "", re.I)
+        if hit:
+            return [f"not a failure ({shape['id']}): {hit.group(0)!r} is a report, not something "
+                    f"to fix; {shape['why']}"]
+    return []
+
+
 def consumer_verdict(title: str, description: str, caller: str, path=None) -> dict:
     """{ok, consumer, action, reasons, producer, declared}. A per-ticket
     declaration wins over the row's; a row that says declare: per-ticket (the
-    hand-filed door) has no default, so the filer must write both lines."""
+    hand-filed door) has no default, so the filer must write both lines.
+    The message itself is judged too (admission_problems): a row with a
+    consumer and an action does not make an on-track report a ticket."""
     text = f"{title or ''}\n{description or ''}"
     r = route(caller, text, path)
     c, a = declared(description)
+    adm = admission_problems(title, description, r, path)
+    if adm:
+        return {"ok": False, "consumer": None, "action": None, "reasons": adm,
+                "producer": (r or {}).get("producer"), "route": "not-a-failure", "declared": False}
     if r is None and c is None and a is None:
         return {"ok": True, "skipped": True, "reasons": []}
     r = r or {}

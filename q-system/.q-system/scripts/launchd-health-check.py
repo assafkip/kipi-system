@@ -244,9 +244,41 @@ def load_stopped_labels():
     return stopped
 
 
+# A job whose exit code IS its answer (ASK-1687, ASK-2551). io.askconsulting.ask-sameness
+# exits 1 when its content gate says FAIL; that is the report working, not the
+# job breaking. Counted as a failure, it reopened ASK-1687 on 2026-12-15, hours
+# after triage had closed it as a verdict. A declared map, not a word list: the
+# job's owner names the exact (label, exit) pairs, and anything not declared
+# still pages. Read by this script and by fleet-health-daily.py's detector.
+VERDICT_EXITS_FILE = Path(__file__).resolve().parent.parent / "launchd-verdict-exits.json"
+
+
+def load_verdict_exits(path=None):
+    """{label: {exit_code(int): reason}} from launchd-verdict-exits.json; {} if unreadable."""
+    try:
+        data = json.loads(Path(path or VERDICT_EXITS_FILE).read_text())
+    except (OSError, ValueError):
+        return {}
+    out = {}
+    for label, codes in (data.get("jobs") or {}).items():
+        out[label] = {int(k): v for k, v in (codes or {}).items() if str(k).lstrip("-").isdigit()}
+    return out
+
+
+def verdict_reason(label, code, verdicts=None):
+    """The declared reason when `code` is `label`'s verdict exit, else None."""
+    table = load_verdict_exits() if verdicts is None else verdicts
+    try:
+        return (table.get(label) or {}).get(abs(int(code)))
+    except (TypeError, ValueError):
+        return None
+
+
 def status_problem(label, paused):
     """The (label, kind, detail) for one job, or None when it is healthy."""
     kind, code = job_status(label)
+    if kind == "failing" and verdict_reason(label, code):
+        return None  # its declared verdict exit: the job ran and answered
     if kind == "failing":
         return (label, "failing", f"exit {code}")
     if kind != "not_loaded":
@@ -900,6 +932,15 @@ def run(dry_run):
     # over-reported (review finding 2). Two readers of one input is the defect.
     filed = file_linear_findings(problems, apply=not dry_run)
     print(linear_report_line(filed, dry_run))
+    # The other half of filing: a job back at exit 0 (or its declared verdict
+    # exit) closes its own ticket (ASK-2551). Never fatal to the watchdog.
+    try:
+        closed = _fleet_health().close_recovered_launchd(
+            apply=not dry_run, filer="launchd-health-check.py")
+        print(f"{'[dry] ' if dry_run else ''}linear: closed on recovery {closed['closed']}"
+              f" (errors {closed['errors']})")
+    except Exception as exc:  # noqa: BLE001
+        print(f"recovery close skipped: {type(exc).__name__}", file=sys.stderr)
 
     if dry_run:
         print(f"[dry] would ping {len(due)} job(s)")

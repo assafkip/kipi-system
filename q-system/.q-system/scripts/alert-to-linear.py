@@ -1576,8 +1576,15 @@ def file_alert(message: str, now: float | None = None) -> tuple[int, str]:
         # Logged, never dropped: noise.log is this path's own local record of
         # every alert it chose not to file. EXIT_OK like noise, so a caller's
         # halt branch does not turn a ruled-out ticket into a failure page.
-        _log_noise(f"[no-consumer] {message} :: {why}", now)
-        return EXIT_OK, (f"refused (no consumer, RULE-2026-12-13-CONSUMER), logged to "
+        # Two refusals share this exit: the row has no consumer (disk-low), or
+        # the message is a report with nothing to fix (ASK-2551: "Everything on
+        # track", "ok (was warn)"). The tag keeps them countable apart.
+        tag = "not-a-failure" if why.startswith("not a failure") else "no-consumer"
+        _log_noise(f"[{tag}] {message} :: {why}", now)
+        # spillover-linear-check.py reads "refused (no consumer" / "refused (not
+        # a failure" as terminal, so the words stay fixed.
+        said = "not a failure" if tag == "not-a-failure" else "no consumer"
+        return EXIT_OK, (f"refused ({said}, RULE-2026-12-13-CONSUMER), logged to "
                          f"{_noise_log_path()}: {title_for(message)}")
     ln = _load_linear()
 
