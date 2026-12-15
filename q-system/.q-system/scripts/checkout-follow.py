@@ -33,7 +33,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-TREE = HERE.parents[1]  # the tree this copy runs from (a pinned worktree under launchd)
+TREE = HERE.parents[2]  # the tree this copy runs from (a pinned worktree under launchd).
+# parents[1] was q-system/, so the fallback registry path never existed (PR #1192 review minor 1).
 POLICY = Path(os.environ.get("KIPI_CHECKOUT_FOLLOW_POLICY", HERE.parent / "checkout-follow.json"))
 STATE_DIR = Path(os.environ.get("KIPI_CHECKOUT_FOLLOW_STATE",
                                 Path.home() / ".local/state/kipi/checkout-follow"))
@@ -137,7 +138,12 @@ def outcome(target: dict, state: str, detail: str) -> str:
     if state == "ok" and prev.get("state") == "ok" and not detail.startswith("fast-forwarded"):
         return state  # the no-op tick: 16 targets x 288 ticks a day would bury the log
     log(f"{name}: {state}: {detail}")
-    if (state not in ("ok", "busy") and state != prev.get("state")
+    # ONCE PER STATE SINCE THE LAST ok, not once per change from the previous tick. A
+    # transient busy or fetch-failed tick between two dirty ticks re-paged the same dirt
+    # (PR #1192 review minor 2). `paged` holds every state already delivered; only ok
+    # clears it, so a condition that comes back after a real recovery pages again.
+    paged = [] if state == "ok" else list(prev.get("paged", []))
+    if (state not in ("ok", "busy") and state not in paged
             and target.get("page", True)):
         msg = f"checkout-follow {state} for {name} ({target['path']}): {detail}"
         try:
@@ -147,9 +153,11 @@ def outcome(target: dict, state: str, detail: str) -> str:
         if rc != 0:
             log(f"{name}: page failed (rc {rc}); state kept at {prev.get('state')} so the next tick pages again")
             return prev.get("state", "ok")
+        paged.append(state)
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     tmp = _state_file(name).with_suffix(".tmp")
-    tmp.write_text(json.dumps({"state": state, "since": since, "detail": detail, "at": now_iso()}))
+    tmp.write_text(json.dumps({"state": state, "since": since, "detail": detail, "at": now_iso(),
+                               "paged": paged}))
     os.replace(tmp, _state_file(name))
     return state
 

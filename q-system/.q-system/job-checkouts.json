@@ -70,7 +70,7 @@
       "expires": "2027-01-13"
     },
     "com.kipi.fleet-health": {
-      "reason": "Git plan step 5 (ASK-7062): its plist-drift detector renders every template from its own checkout and, by design, reports UNKNOWN from any worktree (render-root-is-a-worktree), and its healer reinstalls through install-plist.sh, which refuses --all from a worktree. Pinned, drift would never be checked or healed. It moves once drift renders and heals against the primary checkout resolved from git-common-dir (the KIPI_JOB_READS_PRIMARY seam) instead of its own root. Until then com.kipi.checkout-follow keeps the shared checkout at origin/main, so it runs current code. Owner: Sana.",
+      "reason": "Git plan step 5 (ASK-7062): its plist-drift detector renders every template from its own checkout and, by design, reports UNKNOWN from any worktree (render-root-is-a-worktree), and its healer reinstalls through install-plist.sh, which refuses --all from a worktree. Pinned, drift would never be checked or healed. It moves once drift renders and heals against the primary checkout resolved from git-common-dir (the KIPI_JOB_READS_PRIMARY seam) instead of its own root. Until then com.kipi.checkout-follow fast-forwards the shared checkout when main moves, but only while its tracked changes stay inside allow_dirty; any other tracked change holds it and pages once (dirty), so current code is not guaranteed. Owner: Sana.",
       "ticket": "ASK-7062",
       "since": "2026-12-14",
       "expires": "2027-01-13"
