@@ -120,8 +120,50 @@ def read_grant(subject: str, kind: str, digest: str, used_ids=(), path: str = ""
     return None, "; ".join(sorted(set(reasons))) or "no usable grant"
 
 
-def decide_help(subject_type: str, subject: str, kind: str) -> str:
-    """The refusal's next step: the decision run, named, never a founder command."""
+def cannot_earn(evidence: dict, existing: list) -> str:
+    """Why `evidence` earns no grant, or '' when it does. Pure: no model, no write.
+
+    The ONE statement of the decision gate. review-cap-decide.py enforces it before it pays
+    for a judge, and the runners ask it before a refusal names the decision run, so a
+    refusal never points at a grant the gate will refuse. Scar (PR #1202 round 3, then the
+    state walk): the gate lived only in the decision script, so a runner that could not see
+    it sent agents to a command that refused the very state they were in. A record only
+    counts as an existing grant when the reader would accept it: a self-written row at this
+    digest is no grant, and counting it would block the real one for that digest.
+    """
+    digest = evidence.get("digest")
+    if not digest:
+        return "no content digest, so a grant could not be bound to a head"
+    severe = [f for f in evidence.get("open_findings", [])
+              if isinstance(f, dict) and f.get("id") and f.get("severity") in SEVERE]
+    if not severe and evidence.get("delta") is not True:
+        return ("no open blocker or major and no new delta since the last round: "
+                "another round would re-read what the last round already saw")
+    for g in existing:
+        if (g.get("subject") == evidence.get("subject")
+                and g.get("review_kind") == evidence.get("review_kind")
+                and g.get("digest") == digest
+                and not _bad(g, evidence.get("subject"), evidence.get("review_kind"), digest)):
+            return "a grant for this id, kind and digest already exists (one round per digest)"
+    return ""
+
+
+def existing_grants(path: str = "") -> list:
+    return _read_jsonl(path or os.path.join(ledger_dir(), GRANTS_FILENAME))
+
+
+def decide_help(subject_type: str, subject: str, kind: str, evidence=None, existing=None) -> str:
+    """The refusal's next step. The decision run is named only when it would not refuse.
+
+    Never a founder command. With `evidence`, the gate is asked first: a state the gate
+    refuses gets the reason and the way out instead of a command that cannot work.
+    """
+    if evidence is not None:
+        why_not = cannot_earn(evidence, existing or [])
+        if why_not:
+            return (f"No grant can be earned from this state ({why_not}). Triage the findings "
+                    f"already recorded and close. The decision run becomes reachable when the "
+                    f"content changes or a blocker or major is open.")
     return (f"For another round, ask the decision run: python3 q-system/.q-system/scripts/"
             f"review-cap-decide.py --subject {subject_type} --id {subject} --review-kind {kind} "
             f"--why \"<why another round is needed>\". It grants one round only when a blocker "
