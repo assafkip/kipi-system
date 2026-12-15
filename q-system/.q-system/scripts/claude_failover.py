@@ -133,9 +133,89 @@ def walk(env):
 
 
 # --------------------------------------------------------------------- gate ----
+# A command that runs a file inside a plugin tree, in the three spellings the logins
+# use: ${CLAUDE_PLUGIN_ROOT}/<rel> (the plugin's own hooks.json), the marketplace clone
+# .../plugins/marketplaces/<mkt>/plugins/<name>/<rel> and the install cache
+# .../plugins/cache/<mkt>/<name>/<version>/<rel> (explicit settings.json lines).
+_ROOT_REF = re.compile(r"""\$\{?CLAUDE_PLUGIN_ROOT\}?/([^\s"';|&]+)""")
+_TREE_REF = re.compile(
+    r"""plugins/(?:marketplaces/([^/\s"']+)/plugins/([^/\s"']+)"""
+    r"""|cache/([^/\s"']+)/([^/\s"']+)/[^/\s"']+)/([^\s"';|&]+)""")
+
+
+def _gate_id(command, plugin=None):
+    """What a hook IS for parity: `plugin:<name>@<mkt>/<rel>` when the command runs one
+    file inside a plugin tree, else the command text unchanged.
+
+    ASK-6125 follow-on, 2026-12-15: after --mirror-logins, --parity still read "default
+    lacks 1 gate hook(s) of bots". The backup wires new-view-gate.py as an explicit
+    `test ! -f <marketplace path> || python3 <marketplace path>`; the default runs the
+    same file through kipi-core's hooks.json as `python3 "${CLAUDE_PLUGIN_ROOT}/hooks/
+    new-view-gate.py"`, from the versioned cache. Command text, and even the resolved
+    absolute path, differ for one gate, so the key is the plugin and the file's path
+    inside it: version, clone-vs-cache and the `test ! -f` guard drop out. A command
+    naming two different plugin files stays its raw text, never a guess at which one.
+    """
+    refs = set()
+    if plugin:
+        refs.update("plugin:%s/%s" % (plugin, rel) for rel in _ROOT_REF.findall(command))
+    for mkt, name, cmkt, cname, rel in _TREE_REF.findall(command):
+        refs.add("plugin:%s@%s/%s" % (name or cname, mkt or cmkt, rel))
+    return refs.pop() if len(refs) == 1 else command
+
+
+def _commands(hooks_obj):
+    """Every command string in a `hooks` mapping ({event: [{hooks: [...]}]})."""
+    found = []
+    for groups in (hooks_obj or {}).values():
+        for group in groups or []:
+            for hook in (group or {}).get("hooks") or []:
+                if isinstance(hook, dict) and hook.get("command"):
+                    found.append(hook["command"])
+    return found
+
+
+def _plugin_hooks(config_dir, enabled):
+    """Gate ids of every plugin `enabled` (the login's enabledPlugins) turns on.
+
+    Only a value of exactly true counts, and only the plugin's user-scope install in THIS
+    login's plugins/installed_plugins.json: the user layer is what a login carries to
+    any repo, and a project-scope install is the project's, common to every login. An
+    enabled plugin whose hooks we cannot read raises, so _hooks returns None: a SOURCE
+    login with an invisible gate would otherwise "lack nothing" (the ASK-6072 rule).
+    A readable install with no hooks/hooks.json is a plugin with no hooks, a fact.
+    """
+    on = [k for k, v in (enabled or {}).items() if v is True]
+    if not on:
+        return set()
+    with open(os.path.join(config_dir, "plugins", "installed_plugins.json"),
+              encoding="utf-8") as fh:
+        installed = json.load(fh)["plugins"]
+    found = set()
+    for key in on:
+        root = next(e["installPath"] for e in installed[key] if e.get("scope") == "user")
+        if not os.path.isdir(root):
+            raise OSError("plugin %s: install dir missing" % key)
+        manifest = os.path.join(root, ".claude-plugin", "plugin.json")
+        if os.path.isfile(manifest):
+            with open(manifest, encoding="utf-8") as fh:
+                if json.load(fh).get("hooks") is not None:
+                    # A manifest-declared hooks file or inline block: a shape this read
+                    # does not follow, so unknown, never "none".
+                    raise ValueError("plugin %s: manifest declares hooks" % key)
+        path = os.path.join(root, "hooks", "hooks.json")
+        if not os.path.exists(path):
+            continue
+        with open(path, encoding="utf-8") as fh:
+            body = json.load(fh)
+        found.update(_gate_id(c, key) for c in _commands(body["hooks"]))
+    return found
+
+
 def _hooks(config_dir):
-    """Every hook command in an account's settings.json (its user layer), or None when
-    the file cannot be read as settings.
+    """Every gate an account runs from its user layer: each hook command in its
+    settings.json plus each hook of a plugin its enabledPlugins turns on, keyed by
+    _gate_id. None when any of it cannot be read.
 
     None, not an empty set (PR #963 round 3 nit, ASK-6072): an empty set for an unreadable
     SOURCE made `src - dst` empty, so a login whose gates we could not see "lacked
@@ -144,17 +224,26 @@ def _hooks(config_dir):
     try:
         with open(os.path.join(config_dir, "settings.json"), encoding="utf-8") as fh:
             settings = json.load(fh)
-        found = set()
-        for groups in (settings.get("hooks") or {}).values():
-            for group in groups or []:
-                for hook in (group or {}).get("hooks") or []:
-                    if isinstance(hook, dict) and hook.get("command"):
-                        found.add(hook["command"])
-    except (OSError, ValueError, AttributeError, TypeError):
+        found = {_gate_id(c) for c in _commands(settings.get("hooks"))}
+        found |= _plugin_hooks(config_dir, settings.get("enabledPlugins"))
+    except (OSError, ValueError, AttributeError, TypeError, KeyError, StopIteration):
         # AttributeError/TypeError: valid JSON of the wrong shape (a list, a string
         # under "hooks") is as unreadable as broken JSON, and used to raise here.
+        # KeyError/StopIteration: an enabled plugin with no user-scope install record.
         return None
     return found
+
+
+def _unknown_part(config_dir):
+    """Which read made _hooks None: the settings file itself, or an enabled plugin's
+    hooks. Named apart so a red parity line points at the file to fix."""
+    try:
+        with open(os.path.join(config_dir, "settings.json"), encoding="utf-8") as fh:
+            settings = json.load(fh)
+        _commands(settings.get("hooks"))
+    except (OSError, ValueError, AttributeError, TypeError):
+        return "settings.json"
+    return "enabled plugin hooks"
 
 
 def tool_less(cmd):
@@ -169,7 +258,8 @@ def may_switch(cmd, src, dst):
     have, want = _hooks(dst), _hooks(src)
     for side, hooks in ((src, want), (dst, have)):
         if hooks is None:
-            return "cannot read %s settings.json, so its gate hooks are unknown" % label(side)
+            return "cannot read %s %s, so its gate hooks are unknown" % (
+                label(side), _unknown_part(side))
     missing = want - have
     if missing:
         return "%s lacks %d gate hook(s) of %s" % (label(dst), len(missing), label(src))
@@ -196,7 +286,7 @@ def parity(default=None, listed=None):
     hooks = [(label(a), _hooks(a)) for a in logins]
     # Named on the login at fault (round 1: an unreadable default was blamed on every
     # backup), and missing told apart from corrupt (round 2: both read "unreadable").
-    problems = ["%s: settings.json %s" % (n, "missing" if not os.path.isfile(
+    problems = ["%s: %s %s" % (n, _unknown_part(a), "missing" if not os.path.isfile(
         os.path.join(a, "settings.json")) else "unreadable")
         for a, (n, h) in zip(logins, hooks) if h is None]
     # Pairs by POSITION, not label (round 2 nit): two dirs sharing a basename share a

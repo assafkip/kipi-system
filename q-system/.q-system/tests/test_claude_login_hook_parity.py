@@ -324,3 +324,81 @@ def test_mirror_reverts_a_write_that_lands_a_gate_on_fewer_events(gap, monkeypat
     assert eng.main(["--mirror-logins", "--root", str(gap / "repo")]) == 3
     assert "REVERTED" in capsys.readouterr().out
     assert (gap / ".claude-bots" / "settings.json").read_text() == before
+
+
+# --------------------------------------------------- gates a plugin carries ----
+# ASK-6125 follow-on, 2026-12-15: after --mirror-logins, --parity still read "default
+# lacks 1 gate hook(s) of bots". The backups wire new-view-gate.py explicitly in
+# settings.json; the default runs it through an enabled plugin's hooks.json, which
+# _hooks never read. These fixtures name no machine path: the plugin tree is built
+# under tmp_path in the same layout (marketplace clone, versioned install cache).
+
+PLUGIN = "kipi-core@kipi"
+PLUGIN_HOOK = 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/new-view-gate.py"'
+
+
+def _explicit(home):
+    gate = "%s/.claude/plugins/marketplaces/kipi/plugins/kipi-core/hooks/new-view-gate.py" % home
+    return "test ! -f %s || python3 %s" % (gate, gate)
+
+
+def _install(config_dir, hooks_json, enabled=True):
+    """A login whose user layer enables PLUGIN, installed in its own plugin registry."""
+    root = config_dir / "plugins" / "cache" / "kipi" / "kipi-core" / "1.0.0"
+    (root / "hooks").mkdir(parents=True)
+    if hooks_json is not None:
+        (root / "hooks" / "hooks.json").write_text(hooks_json)
+    (config_dir / "plugins" / "installed_plugins.json").write_text(json.dumps(
+        {"version": 2, "plugins": {PLUGIN: [{"scope": "user", "installPath": str(root)}]}}))
+    _settings(config_dir, GATES, {"enabledPlugins": {PLUGIN: enabled}})
+
+
+def _plugin_gap(logins, hooks_json, enabled=True):
+    _install(logins / ".claude", hooks_json, enabled)
+    for b in (".claude-bots", ".claude-routines"):
+        _settings(logins / b, GATES + [_explicit(logins)])
+    return cf.parity()
+
+
+HOOKS_JSON = json.dumps({"hooks": {"PreToolUse": [
+    {"matcher": "Write|Edit", "hooks": [{"type": "command", "command": PLUGIN_HOOK}]}]}})
+
+
+def test_a_gate_the_default_runs_through_an_enabled_plugin_is_no_gap(logins):
+    assert _plugin_gap(logins, HOOKS_JSON) == []
+    # Same gate both sides, one id: the cache path and the clone path both drop out.
+    assert cf._hooks(str(logins / ".claude")) == cf._hooks(str(logins / ".claude-bots"))
+
+
+def test_a_disabled_plugin_still_leaves_the_gap(logins):
+    assert _plugin_gap(logins, HOOKS_JSON, enabled=False) == [
+        "default lacks 1 gate hook(s) of bots", "default lacks 1 gate hook(s) of routines"]
+
+
+def test_a_plugin_installed_but_not_enabled_leaves_the_gap(logins):
+    _plugin_gap(logins, HOOKS_JSON)
+    _settings(logins / ".claude", GATES)       # enabledPlugins gone, install left behind
+    assert "default lacks 1 gate hook(s) of bots" in cf.parity()
+
+
+@pytest.mark.parametrize("hooks_json", ["{not json", "[]", '{"hooks": "x"}'])
+def test_an_unreadable_plugin_hooks_file_never_counts_as_present(logins, hooks_json):
+    assert _plugin_gap(logins, hooks_json) == ["default: enabled plugin hooks unreadable"]
+    why = cf.may_switch(["claude", "-p", "x"], str(logins / ".claude-bots"),
+                        str(logins / ".claude"))
+    assert why == "cannot read default enabled plugin hooks, so its gate hooks are unknown"
+
+
+def test_an_enabled_plugin_with_no_install_record_is_unknown(logins):
+    _plugin_gap(logins, HOOKS_JSON)
+    (logins / ".claude" / "plugins" / "installed_plugins.json").write_text(
+        json.dumps({"version": 2, "plugins": {}}))
+    assert cf._hooks(str(logins / ".claude")) is None
+
+
+def test_a_plugin_hook_the_backup_lacks_is_a_gap(logins):
+    # The other direction: the plugin gate counts on the default, so a backup that does
+    # not wire it is short, which the settings-only read could never see.
+    _install(logins / ".claude", HOOKS_JSON)
+    assert cf.parity() == ["bots lacks 1 gate hook(s) of default",
+                           "routines lacks 1 gate hook(s) of default"]
