@@ -147,8 +147,8 @@ def test_every_local_create_path_calls_the_gate():
 @pytest.mark.parametrize("row", [r["id"] for r in json.load(open(REG))["producers"]])
 def test_every_create_path_refuses_a_declared_ok_report(row):
     """Dynamic half: the per-message check runs for every caller the registry names.
-    External rows (chief:, cloud:) are judged here too, so the port to chief has a
-    contract to meet; chief/linear.py itself does not call this yet (ASK-4248)."""
+    External rows (chief:, cloud:) are judged here too: chief/linear.py create_issue
+    calls ensure() with caller chief:chief/linear.py (ASK-2335), so this is its contract."""
     r = next(x for x in _rows() if x["id"] == row)
     for cp in r["create_paths"]:
         caller = cp if ":" in cp else os.path.join(REPO, cp)
