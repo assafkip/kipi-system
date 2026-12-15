@@ -14,6 +14,7 @@ Run: python3 test-fleet-health-daily.py   (exit 0 = pass)
 """
 
 import importlib.util
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -1279,6 +1280,25 @@ try:
         failures.append("open-spillover: unparseable output read as clean")
     except RuntimeError:
         print("  ok: open-spillover: unparseable output goes blind, not clean")
+finally:
+    fh.subprocess.run = _real
+
+# --- memory_rule_line: the daily rule-note backlog count (sp-8e2df48e) -------
+# Fake sweep output, so no machine memory path is read. Negative control: a sweep
+# that fails must print "failed", never a zero count that reads as a clean backlog.
+class _R:
+    def __init__(self, out):
+        self.stdout = out
+
+
+_real = fh.subprocess.run
+try:
+    fh.subprocess.run = lambda *a, **k: _R(json.dumps(
+        {"notes": 9, "state_a_rule": 7, "unheld": [{"note": "a", "why": "w"}] * 5}))
+    check("memory-rules line counts total, held, unheld", fh.memory_rule_line(),
+          "  memory-rules: 7 rule notes, 2 with wired held_by, 5 without")
+    fh.subprocess.run = lambda *a, **k: _R("not json")
+    check("memory-rules line: a broken sweep is not a zero", "failed" in fh.memory_rule_line(), True)
 finally:
     fh.subprocess.run = _real
 

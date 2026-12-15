@@ -3381,6 +3381,23 @@ def advisory_hook_line() -> str:
             f"~/.claude/hooks {c['deny']} deny, {c['advisory']} advisory, {c['retired']} retired")
 
 
+def memory_rule_line() -> str:
+    """One count line for the rule-note backlog (sp-8e2df48e, ASK-6247): memory notes
+    that state a rule, how many have a wired held_by, how many do not. A count, not a
+    detector: it files nothing, so the backlog is visible without a ticket. Runs the
+    read-only --memory-sweep in a child so a crash there cannot stop the run."""
+    try:
+        r = subprocess.run([sys.executable, str(HERE / "capability-claim-lint.py"),
+                            "--memory-sweep", "--json", "--root", str(REPO_ROOT)],
+                           capture_output=True, text=True, timeout=120, check=False)
+        rep = json.loads(r.stdout)
+        rules, unheld = rep["state_a_rule"], len(rep["unheld"])
+    except Exception as exc:
+        return f"  memory-rules: sweep failed ({type(exc).__name__})"
+    return (f"  memory-rules: {rules} rule notes, {rules - unheld} with wired held_by, "
+            f"{unheld} without")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--apply", action="store_true", help="actually file Linear issues")
@@ -3402,6 +3419,7 @@ def main() -> int:
     for did, n in per_detector.items():
         print(f"  {did}: {n}")
     print(advisory_hook_line())
+    print(memory_rule_line())
 
     outcome = file_findings(all_findings, args.apply)
     print(outcome_line(outcome))

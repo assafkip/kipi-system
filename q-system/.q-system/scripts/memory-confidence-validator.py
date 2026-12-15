@@ -96,6 +96,14 @@ def in_scope(file_path):
 AGENT_INDEX_CEILING_BYTES = 16384
 
 
+def agent_note_in_scope(file_path):
+    """True for an agent memory content note: ~/.claude/agent-memory/<agent>/<x>.md,
+    never the MEMORY.md index (that one has its own size check)."""
+    norm = file_path.replace("\\", "/")
+    return ("/.claude/agent-memory/" in norm and norm.endswith(".md")
+            and norm.rsplit("/", 1)[-1] != "MEMORY.md")
+
+
 def agent_index_in_scope(file_path):
     """True only for an agent memory index: ~/.claude/agent-memory/<agent>/MEMORY.md."""
     norm = file_path.replace("\\", "/")
@@ -147,6 +155,21 @@ def main():
     file_path = tool_input.get("file_path") or tool_input.get("path") or ""
     if file_path and agent_index_in_scope(file_path):
         check_agent_index_size(file_path)
+        sys.exit(0)
+    if file_path and agent_note_in_scope(file_path):
+        # sp-8e2df48e (follow-on to ASK-6247): an agent's own memory notes state rules
+        # too, and passed unchecked because in_scope() only knows ~/.claude/projects.
+        # ONLY the held_by check runs here: agent notes use a different frontmatter
+        # (name/description/metadata), so the as_of/provenance checks below would
+        # refuse notes that are shaped correctly for their own store.
+        try:
+            with open(file_path) as fh:
+                agent_text = fh.read()
+        except Exception:
+            sys.exit(0)
+        why = _claim_verdict(agent_text, file_path)
+        if why:
+            block(why + " (ASK-6247). Add held_by to the frontmatter or body.")
         sys.exit(0)
     if not file_path or not in_scope(file_path):
         sys.exit(0)
