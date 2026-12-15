@@ -75,7 +75,7 @@
       "expires": "2027-01-13"
     },
     "com.kipi.lessons-drift": {
-      "reason": "Git plan step 3 blocker (ASK-7062): it reads lessons-daily's streak file and escalations ledger from q-system/output in its own checkout (lessons-drift-report.py, report()). Pinned, it would read neither and report COULD NOT READ on every run. It moves with lessons-daily in step 5. Owner: Sana.",
+      "reason": "Git plan step 3 blocker (ASK-7062): it reads lessons-daily's streak file and escalations ledger from q-system/output in its own checkout (the reporter's report()). Pinned, it would read neither and report COULD NOT READ on every run. It moves with lessons-daily in step 5. Owner: Sana.",
       "ticket": "ASK-7062",
       "since": "2026-12-14",
       "expires": "2027-01-13"
