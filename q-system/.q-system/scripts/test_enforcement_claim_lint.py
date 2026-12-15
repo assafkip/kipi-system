@@ -283,12 +283,14 @@ def test_memory_note_refusal():
                                                             "CLAUDE_PROJECT_DIR": str(home)})
     check("the same old note, changed, is refused", rc2 == 2 and "ASK-3818" in out2, out2)
     check("a 'never' memory note with no holder is refused", rc == 2 and "ASK-3818" in out, out)
+    # ASK-6247: a note that states a rule no longer passes on an observation tag
+    # or an interim ticket; the full holder matrix lives in test_memory_rule_enforcement.py.
     rc, out = write(fm + "Never push on Fridays.\nkind: observation\n")
-    check("the same note as kind: observation passes", rc == 0, out)
+    check("a rule note tagged kind: observation is refused", rc == 2, out)
     rc, out = write(fm + "Never push on Fridays.\nticket: ASK-1 expires: 2999-01-01\n")
-    check("the same note with ticket+expires passes", rc == 0, out)
-    rc, out = write(fm + "The deploy took 4 minutes.\n")
-    check("a note with no directive word passes untouched", rc == 0, out)
+    check("a rule note with ticket+expires is refused", rc == 2, out)
+    rc, out = write(fm.replace("feedback", "project") + "The deploy took 4 minutes.\n")
+    check("a non-feedback note with no rule word passes untouched", rc == 0, out)
 
 
 def test_real_repo_is_clean():
