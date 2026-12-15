@@ -9,8 +9,10 @@
 # Exit codes: 0 applied (or already applied), 2 refused, 3 applied-then-reverted.
 #
 # `--mirror-logins` (ASK-6125) takes no proposal: it adds the default Claude
-# login's hooks to each backup login in claude-accounts.json, additive only, with
-# the same exit codes. It is what turns `claude_failover.py --parity` green.
+# login's hooks to each backup login in claude-accounts.json, and installs and
+# enables the default's enabled plugins there through `claude plugin` (sp-5494c1e2),
+# additive only, with the same exit codes. It is what turns
+# `claude_failover.py --parity` green. Needs network (marketplace clones).
 #
 # Deliberately thin. `readlink -f` is GNU-only (macOS ships the BSD one, which
 # has no -f), so the directory is resolved with cd/pwd instead.

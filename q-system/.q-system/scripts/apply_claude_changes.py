@@ -1646,7 +1646,8 @@ def mirror_logins(root):
     then restored. One line out, naming logins by label, never by path."""
     import fcntl
     cf = _failover_module()
-    log = ["mirror-logins: add the default login's hooks to every listed backup"]
+    log = ["mirror-logins: add the default login's hooks and enabled plugins to every "
+           "listed backup"]
     default = cf.default_dir()
     default_settings = _read_login_settings(cf, default)
     backups = [a for a in cf.accounts() if not cf._same(a, default)]
