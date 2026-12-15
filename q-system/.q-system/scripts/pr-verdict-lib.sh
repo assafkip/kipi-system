@@ -97,17 +97,28 @@ extract_verdict() {
   local f="$1"
   [ -s "$f" ] || return 0
   awk '
+    # REQUEST CHANGES is tested before APPROVE, so "REQUEST_CHANGES (not approve)"
+    # can never read as an approval. Underscore and hyphen spellings are the same
+    # token: an unrecognised REQUEST_CHANGES read as unstated before.
     function leading_token(s,   t) {
       sub(/^[[:space:]*_]+/, "", s)
-      if (s ~ /^APPROVE WITH NITS/) return "APPROVE WITH NITS"
-      if (s ~ /^REQUEST CHANGES/)   return "REQUEST CHANGES"
+      if (s ~ /^APPROVE[[:space:]_-]+WITH[[:space:]_-]+NITS/) return "APPROVE WITH NITS"
+      if (s ~ /^REQUEST[[:space:]_-]+CHANGES/)               return "REQUEST CHANGES"
       if (s ~ /^APPROVE/)           return "APPROVE"
       if (s ~ /^BLOCK/)             return "BLOCK"
       return ""
     }
+    # CASE-FOLDED (sp-49300a03, ASK-2551). Only an upper-case VERDICT and upper-case
+    # tokens matched, so "**Verdict:** REQUEST CHANGES" and "verdict: approve with
+    # nits" read as unstated, and unstated posts state=failure on a clean review.
+    # The fold is not free: "verdict" is a common English word. So a marker that is
+    # not upper case in the source counts only in statement shape -- a colon after
+    # it, or a bare heading line. "This verdict approves nothing" stays unstated.
     {
-      line = $0
+      line = toupper($0)
       gsub(/BLOCKERS?/, "", line)
+      marker = ($0 ~ /VERDICT/) || (line ~ /VERDICT[*_]*[[:space:]]*:/) \
+               || (line ~ /^[[:space:]#*_]*VERDICT[[:space:]*_:]*$/)
     }
     # Under a bare heading the FIRST non-blank line decides, and it decides either
     # way: prose there is not a verdict, it is a heading with no statement under
@@ -119,11 +130,19 @@ extract_verdict() {
       if (t != "") found = t
       next
     }
-    line ~ /VERDICT/ {
-      rest = line
-      sub(/^.*VERDICT[*_]*[[:space:]]*:?[[:space:]]*/, "", rest)
-      t = leading_token(rest)
-      if (t != "") { found = t; next }
+    # FIRST STATEMENT ON THE LINE, NOT THE LAST WORD. After the fold, prose
+    # "verdict" later on the same line is a second VERDICT, and a greedy match
+    # landed on it: "**VERDICT: REQUEST CHANGES** (... a wrong verdict ...)" read
+    # unstated on the real ASK_AI_consultant PR #211 review. Walk the occurrences
+    # left to right; the stated one comes first, as the r4 qualifier rule says.
+    marker {
+      rest = line; t = ""
+      while (match(rest, /VERDICT[*_]*[[:space:]]*:?[[:space:]]*/)) {
+        rest = substr(rest, RSTART + RLENGTH)
+        t = leading_token(rest)
+        if (t != "") { found = t; break }
+      }
+      if (t != "") next
       # Bare marker: nothing but punctuation/emphasis left on the line.
       if (rest ~ /^[[:space:]*_:#-]*$/) awaiting = 1
     }

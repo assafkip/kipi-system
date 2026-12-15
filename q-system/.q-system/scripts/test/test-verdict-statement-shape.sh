@@ -143,5 +143,29 @@ check "a verdict QUOTED in the diff loses to the reviewer's own answer" "$WORK/s
 printf '## VERDICT\n\nI could not complete the review; REQUEST CHANGES would be premature.\n' > "$WORK/heading-prose.md"
 check "bare heading followed by a SENTENCE is not a verdict" "$WORK/heading-prose.md" ""
 
+# --- case 11: case and markdown variants (sp-49300a03, ASK-2551) -------------
+# The parser matched only an upper-case VERDICT marker and upper-case tokens, so
+# `**Verdict:** REQUEST CHANGES` and `verdict: approve with nits` read as
+# unstated, and unstated posts kipi/reviewer-approved=failure on a clean review.
+# The exact consulting PR #944 round 1 line is pinned first. Its round still went
+# unstated for a different reason (no FINDINGS block), tracked as its own spillover.
+v() { printf '%s\n' "$2" > "$WORK/case-$1.md"; check "$2" "$WORK/case-$1.md" "$3"; }
+v 1  '**VERDICT: APPROVE**'                  'APPROVE'
+v 2  'verdict: approve with nits'            'APPROVE WITH NITS'
+v 3  'light-lane verdict: APPROVE'           'APPROVE'
+v 4  '**Verdict:** REQUEST CHANGES'          'REQUEST CHANGES'
+v 5  '   **Verdict**: Approve'               'APPROVE'
+v 6  '**VERDICT:** REQUEST_CHANGES'          'REQUEST CHANGES'
+v 7  'Verdict: request-changes (not approve)' 'REQUEST CHANGES'
+v 8  'verdict: approve_with_nits'            'APPROVE WITH NITS'
+v 9  'Verdict: block'                        'BLOCK'
+# A lower-case "verdict" in PROSE is not a marker: without a colon it stays
+# unstated, as before. Case-folding must not turn a sentence into an approval.
+v 10 'This verdict approves nothing yet.'    ''
+v 11 'the verdict approve was premature'     ''
+# A lower-case heading counts like an upper-case one.
+printf '## Verdict\n\n**Request changes**\n' > "$WORK/case-12.md"
+check "lower-case bare heading, token on the next line" "$WORK/case-12.md" "REQUEST CHANGES"
+
 echo "  $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
