@@ -273,7 +273,9 @@ def test_a_spillover_work_row_keeps_its_kind_despite_the_machine_marker():
     # A spillover finding is work by construction; its marker must not pull it
     # under the report-only title shapes (review minor 2).
     v = gate.consumer_verdict("spillover sp-abc12345 (medium) from ASK-1: kb reconcile emits "
-                              "3 advisory findings as a ticket", "", A2L)
+                              "3 advisory findings as a ticket",
+                              "<!-- kipi-spillover: sp-abc12345 -->\nFiled automatically", A2L)
+    assert gate.is_machine_report("x", "Filed automatically"), "fixture must carry the marker"
     assert not any(r.startswith("not a failure") for r in v["reasons"]), v["reasons"]
 
 
