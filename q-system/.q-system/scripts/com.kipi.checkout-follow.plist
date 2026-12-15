@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Five-minute catch-up: every checkout to its upstream when it moves (ASK-7062 step 5, ASK-7023).
+     TEMPLATE, not a loadable plist: install-plist.sh renders __KIPI_REPO__ and __HOME__.
+     Install: install-plist.sh com.kipi.checkout-follow, from the primary checkout.
+
+     WHY AN INTERVAL AND NOT A WEBHOOK. GitHub cannot push to this laptop. ~/projects/kipi-system
+     sat 29 behind for two days (ASK-7023) because the only things that moved checkouts ran once
+     a day. At 0 behind a target costs one fetch and one rev-parse, so 300s is cheap.
+
+     PINNED (job-checkouts.json). It moves the shared checkout, so it must not run from it:
+     a fast-forward that rewrites this script mid-run would make bash execute a mix of two
+     versions. Who moves which checkout is q-system/.q-system/checkout-follow.json. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.kipi.checkout-follow</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string><string>-lc</string>
+    <string>python3 __KIPI_REPO__/q-system/.q-system/scripts/checkout-follow.py</string>
+  </array>
+  <key>StartInterval</key><integer>300</integer>
+  <!-- KIPI_JOB_READS_PRIMARY (ASK-7062): the registry read goes to the primary checkout,
+       whose copy holds the machine-local instance rows the public origin never carries. -->
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>KIPI_JOB_READS_PRIMARY</key><string>1</string>
+    <key>HOME</key><string>__HOME__</string>
+    <key>PATH</key><string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>__HOME__/.local/state/kipi/kipi-system/logs/checkout-follow.out.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/.local/state/kipi/kipi-system/logs/checkout-follow.err.log</string>
+</dict>
+</plist>

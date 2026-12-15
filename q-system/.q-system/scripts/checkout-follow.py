@@ -1,0 +1,369 @@
+#!/usr/bin/env python3
+"""Five-minute catch-up: every checkout to its upstream when it moves (ASK-7062 step 5, ASK-7023).
+
+The scar. ~/projects/kipi-system sat 29 commits behind origin/main for two days while
+launchd jobs ran their code from it (ASK-7023), and consulting fell behind three more
+times in one evening, each right after a merge. Nothing moved a checkout when main moved:
+lessons-daily fast-forwarded the skeleton only before a fan-out, and follow_main.sh merged
+consulting once a day at 07:50. GitHub cannot push to this laptop, so the trigger is a
+short interval, not a webhook.
+
+One tick, per row of checkout-follow.json (the owner of each checkout and why):
+  fetch, rev-parse HEAD and the upstream. Equal is the no-op: nothing else runs.
+  ff        this script moves it, --ff-only, never a merge.
+  delegate  the named owner moves it; this only runs the owner when behind.
+  hold      nothing moves it.
+
+A target that cannot move pages ONCE per state change through slack-notify.sh (a Linear
+ticket for Sana), and the state advances only once the page is delivered: advancing first
+turned one dropped alert into a silent stall in follow_main.sh (PR 247 review major).
+
+Exit 0 always after a tick it could read; 2 when the policy or registry cannot be read
+(then nothing was measured, and saying 0 would be a lie).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+TREE = HERE.parents[1]  # the tree this copy runs from (a pinned worktree under launchd)
+POLICY = Path(os.environ.get("KIPI_CHECKOUT_FOLLOW_POLICY", HERE.parent / "checkout-follow.json"))
+STATE_DIR = Path(os.environ.get("KIPI_CHECKOUT_FOLLOW_STATE",
+                                Path.home() / ".local/state/kipi/checkout-follow"))
+NOTIFY = os.environ.get("KIPI_NOTIFY", str(HERE / "slack-notify.sh"))
+FETCH_S = int(os.environ.get("KIPI_CHECKOUT_FOLLOW_FETCH_S", "120"))
+DELEGATE_S = int(os.environ.get("KIPI_CHECKOUT_FOLLOW_DELEGATE_S", "900"))
+DELEGATE_RETRY_S = int(os.environ.get("KIPI_CHECKOUT_FOLLOW_DELEGATE_RETRY_S", "3600"))
+# A run that stays busy this long is stuck, not busy: it pages (once).
+BUSY_PAGE_S = int(os.environ.get("KIPI_CHECKOUT_FOLLOW_BUSY_PAGE_S", "3600"))
+MARKER_MAX_AGE_S = int(os.environ.get("KIPI_UPDATE_RUN_MARKER_MAX_AGE_S", "7200"))
+# A hook or alias can export these, and they outrank -C (scar: a harness wrote the real repo).
+_GIT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+            "GIT_OBJECT_DIRECTORY")
+GIT_OPS = ("MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "index.lock")
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def log(msg: str) -> None:
+    print(f"{now_iso()} {msg}", flush=True)
+
+
+def _env(extra=None):
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_ENV}
+    env.update(extra or {})
+    return env
+
+
+def git(path, *args, timeout=60):
+    return subprocess.run(["git", "-C", str(path), *args], env=_env(), capture_output=True,
+                          text=True, timeout=timeout)
+
+
+def expand(s: str, path: str = "") -> str:
+    s = s.replace("{path}", path).replace("{uid}", str(os.getuid()))
+    return os.path.expanduser(s)
+
+
+# ---- inputs -------------------------------------------------------------------------
+
+def registry_path() -> Path:
+    env = os.environ.get("KIPI_INSTANCE_REGISTRY")
+    return Path(env) if env else TREE / "instance-registry.json"
+
+
+def load_targets(policy: dict, registry: dict) -> tuple[list[dict], list[str]]:
+    """(targets, uncovered names). The skeleton and every registry instance must have a row."""
+    rows = policy.get("targets", {})
+    named = {}
+    sk = (registry.get("skeleton") or {}).get("path")
+    for name, row in rows.items():
+        if row.get("source") == "skeleton":
+            named[name] = sk
+    for inst in registry.get("instances", []):
+        named.setdefault(inst.get("name"), inst.get("path"))
+    # The repo is public: client instances are never named in the policy, so they take
+    # `default`. Without one, an unnamed instance is uncovered and pages (no-decision).
+    default = policy.get("default")
+    unnamed = sorted(n for n in named if n and n not in rows)
+    uncovered = [] if default else list(unnamed)
+    if sk and not any(r.get("source") == "skeleton" for r in rows.values()):
+        uncovered.insert(0, "skeleton")
+    targets = []
+    for name, row in rows.items():
+        path = row.get("path") or named.get(name)
+        if not path:
+            continue  # a row for an instance no longer in the registry: nothing to follow
+        targets.append(dict(row, name=name, path=os.path.expanduser(path)))
+    if default:
+        for name in unnamed:
+            targets.append(dict(default, name=name, path=os.path.expanduser(named[name])))
+    return targets, uncovered
+
+
+# ---- page once ----------------------------------------------------------------------
+
+def _state_file(name: str) -> Path:
+    return STATE_DIR / f"{name}.json"
+
+
+def read_state(name: str) -> dict:
+    try:
+        return json.loads(_state_file(name).read_text())
+    except (OSError, ValueError):
+        return {"state": "ok", "since": time.time()}
+
+
+def outcome(target: dict, state: str, detail: str) -> str:
+    """Record `state`; page on a change into a non-ok state, once. Returns the state kept."""
+    name = target["name"]
+    prev = read_state(name)
+    # busy and busy-stuck are one family: resetting `since` on the flip back to busy paged
+    # a stuck job every BUSY_PAGE_S instead of once (self-review before PR, ASK-7062).
+    family = lambda s: "busy" if s in ("busy", "busy-stuck") else s  # noqa: E731
+    same = family(prev.get("state")) == family(state)
+    since = prev.get("since", time.time()) if same else time.time()
+    if state == "busy" and time.time() - since >= BUSY_PAGE_S:
+        state = "busy-stuck"  # a new state, so it pages once; `since` keeps the first busy
+    if state == "ok" and prev.get("state") == "ok" and not detail.startswith("fast-forwarded"):
+        return state  # the no-op tick: 16 targets x 288 ticks a day would bury the log
+    log(f"{name}: {state}: {detail}")
+    if (state not in ("ok", "busy") and state != prev.get("state")
+            and target.get("page", True)):
+        msg = f"checkout-follow {state} for {name} ({target['path']}): {detail}"
+        try:
+            rc = subprocess.run(["bash", NOTIFY, msg], capture_output=True, timeout=120).returncode
+        except (OSError, subprocess.TimeoutExpired):
+            rc = 1
+        if rc != 0:
+            log(f"{name}: page failed (rc {rc}); state kept at {prev.get('state')} so the next tick pages again")
+            return prev.get("state", "ok")
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = _state_file(name).with_suffix(".tmp")
+    tmp.write_text(json.dumps({"state": state, "since": since, "detail": detail, "at": now_iso()}))
+    os.replace(tmp, _state_file(name))
+    return state
+
+
+# ---- measuring ----------------------------------------------------------------------
+
+def upstream_ref(path: str, upstream: str) -> str | None:
+    if upstream != "@{u}":
+        return upstream
+    r = git(path, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
+    return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
+
+
+def fetch(path: str, ref: str) -> bool:
+    remote, _, branch = ref.partition("/")
+    try:
+        r = git(path, "fetch", "-q", "--no-auto-maintenance", remote, branch, timeout=FETCH_S)
+    except subprocess.TimeoutExpired:
+        return False
+    return r.returncode == 0
+
+
+def heads(path: str, ref: str) -> tuple[str, str] | None:
+    r = git(path, "rev-parse", "HEAD", ref + "^{commit}")
+    lines = r.stdout.split()
+    return (lines[0], lines[1]) if r.returncode == 0 and len(lines) == 2 else None
+
+
+def count(path: str, rng: str) -> int:
+    r = git(path, "rev-list", "--count", rng)
+    return int(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip().isdigit() else -1
+
+
+def running_labels() -> set[str]:
+    """Labels launchd has a live pid for. `launchctl list` prints PID, status, label."""
+    try:
+        out = subprocess.run(["launchctl", "list"], capture_output=True, text=True,
+                             timeout=30).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return set()
+    live = set()
+    for line in out.splitlines()[1:]:
+        parts = line.split("\t")
+        if len(parts) == 3 and parts[0].strip().isdigit():
+            live.add(parts[2].strip())
+    return live
+
+
+def busy_labels(target: dict) -> list[str]:
+    """The labels that run code from this target, from job-checkouts.json."""
+    src = target.get("busy_labels_from")
+    if not src:
+        return []
+    fname, _, key = src.partition(":")
+    try:
+        table = json.loads((HERE.parent / fname).read_text())
+    except (OSError, ValueError):
+        return []
+    val = table.get(key, {})
+    return sorted(val if isinstance(val, (list, dict)) else [])
+
+
+def marker_live(path: str) -> bool:
+    """kipi-update.sh's run marker: pid alive and stamp inside the bound. The marker, not
+    pgrep: `pgrep -f kipi-update.sh` matched an agent's commit message and paged a false
+    busy (ASK-7057)."""
+    r = git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    marker = Path(r.stdout.strip()) / "kipi-update.run"
+    try:
+        pid, stamp = marker.read_text().split()[:2]
+        started = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        os.kill(int(pid), 0)
+    except (OSError, ValueError):
+        return False
+    age = (datetime.now(timezone.utc) - started).total_seconds()
+    return 0 <= age <= MARKER_MAX_AGE_S
+
+
+def unexpected_dirt(path: str, allow: list[str]) -> list[str]:
+    r = git(path, "status", "--porcelain", "--untracked-files=no")
+    out = []
+    for line in r.stdout.splitlines():
+        p = line[3:].split(" -> ")[-1].strip('"')
+        if not any(p == a or (a.endswith("/") and p.startswith(a)) for a in allow):
+            out.append(p)
+    return out
+
+
+# ---- one target ---------------------------------------------------------------------
+
+def follow(target: dict, live_labels) -> str:
+    name, path, mode = target["name"], target["path"], target.get("mode")
+    if mode == "hold":
+        return "hold"
+    if not os.path.isdir(path):
+        return outcome(target, "missing", "path does not exist")
+    ref = upstream_ref(path, target.get("upstream", "origin/main"))
+    if not ref:
+        return outcome(target, "no-upstream", "the checked-out branch has no upstream")
+    if not fetch(path, ref):
+        return outcome(target, "fetch-failed", f"git fetch for {ref} failed or hung past {FETCH_S}s")
+    hs = heads(path, ref)
+    if not hs:
+        return outcome(target, "measure-failed", f"could not rev-parse HEAD and {ref}")
+    if hs[0] == hs[1]:
+        return outcome(target, "ok", f"at {ref} {hs[1][:8]}")
+    behind = count(path, f"HEAD..{ref}")
+    if behind == 0:
+        return outcome(target, "ok", f"0 behind {ref} (ahead only)")
+    if behind < 0:
+        return outcome(target, "measure-failed", f"could not count HEAD..{ref}")
+
+    if mode == "delegate":
+        # ONCE PER UPSTREAM SHA, then at most hourly. The owner pages its own failures and
+        # runner-update reads its Notion brake per run; re-running it every tick while it
+        # refuses would repeat both 12 times an hour (self-review before PR, ASK-7062).
+        memo_f = STATE_DIR / f"{name}.delegate.json"
+        try:
+            memo = json.loads(memo_f.read_text())
+        except (OSError, ValueError):
+            memo = {}
+        if memo.get("sha") == hs[1] and time.time() - memo.get("at", 0) < DELEGATE_RETRY_S:
+            return "delegated"
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        memo_f.write_text(json.dumps({"sha": hs[1], "at": time.time()}))
+        cmd = [expand(a, path) for a in target.get("command", [])]
+        env = _env({k: expand(v, path) for k, v in target.get("env", {}).items()})
+        try:
+            r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=DELEGATE_S)
+            rc, tail = r.returncode, (r.stdout + r.stderr).strip().splitlines()[-1:]
+        except (OSError, subprocess.TimeoutExpired) as e:
+            rc, tail = -1, [str(e)]
+        after = count(path, f"HEAD..{ref}")
+        # The owner pages its own failures; recording here keeps the log honest.
+        log(f"{name}: delegated ({behind} behind {ref}): {' '.join(cmd)} -> rc {rc}, now {after} behind. {' '.join(tail)}")
+        return "delegated"
+
+    if mode != "ff":
+        return outcome(target, "bad-policy", f"unknown mode {mode!r}")
+
+    branch = target.get("branch")
+    if branch:
+        cur = git(path, "symbolic-ref", "--short", "-q", "HEAD").stdout.strip()
+        if cur != branch:
+            return outcome(target, "off-branch", f"HEAD is {cur or 'detached'}, not {branch}; left alone")
+    ahead = count(path, f"{ref}..HEAD")
+    if ahead != 0:
+        return outcome(target, "diverged",
+                       f"{behind} behind and {ahead} local commits {ref} lacks; --ff-only cannot move it")
+    gitdir = Path(git(path, "rev-parse", "--absolute-git-dir").stdout.strip())
+    ops = [m for m in GIT_OPS if (gitdir / m).exists()]
+    if ops:
+        return outcome(target, "busy", f"{', '.join(ops)} present; a git operation is in flight")
+    running = [l for l in busy_labels(target) if l in live_labels()]
+    if running:
+        # Moving the tree under a running bash script makes it execute a mix of two
+        # versions (kipi-job-pinned.sh's { } block exists for the same reason).
+        return outcome(target, "busy", f"{', '.join(running)} running from this tree")
+    if marker_live(path):
+        return outcome(target, "busy", "kipi-update.sh's run marker is held")
+    if target.get("clean_required"):
+        dirt = unexpected_dirt(path, target.get("allow_dirty", []))
+        if dirt:
+            return outcome(target, "dirty",
+                           f"{behind} behind {ref}, not moved: tracked changes outside allow_dirty, "
+                           f"so something writes inside this run checkout: {', '.join(dirt[:8])}")
+    helper = target.get("hold_helper")
+    if helper and (Path(path) / helper).is_file():
+        h = subprocess.run([sys.executable, str(Path(path) / helper), "--repo", path],
+                           env=_env(), capture_output=True, text=True, timeout=120)
+        for line in h.stdout.splitlines():
+            log(f"{name}: {line}")
+    r = git(path, "merge", "--ff-only", "-q", ref, timeout=300)
+    if r.returncode != 0:
+        why = " ".join((r.stderr or r.stdout).strip().splitlines()[:3])
+        return outcome(target, "refused", f"git merge --ff-only of {behind} commits refused: {why}")
+    after = count(path, f"HEAD..{ref}")
+    return outcome(target, "ok" if after == 0 else "measure-failed",
+                   f"fast-forwarded {behind} commits to {ref}, now {after} behind")
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--only", action="append", help="follow only these target names")
+    a = ap.parse_args(argv)
+    try:
+        policy = json.loads(POLICY.read_text())
+        registry = json.loads(registry_path().read_text())
+    except (OSError, ValueError) as e:
+        log(f"cannot read the policy or registry: {e}; nothing measured")
+        return 2
+    targets, uncovered = load_targets(policy, registry)
+    for n in uncovered:
+        outcome({"name": f"no-decision-{n}", "path": n, "page": True}, "no-decision",
+                f"{n} is in instance-registry.json with no row in checkout-follow.json, so nothing follows it")
+    cache = {}
+
+    def live():
+        if "v" not in cache:
+            cache["v"] = running_labels()
+        return cache["v"]
+
+    tally = {}
+    for t in targets:
+        if a.only and t["name"] not in a.only:
+            continue
+        try:
+            s = follow(t, live)
+        except Exception as e:  # one broken checkout never stops the rest
+            s = outcome(t, "error", f"{type(e).__name__}: {e}")
+        tally[s] = tally.get(s, 0) + 1
+    log("tick: " + ", ".join(f"{k} {v}" for k, v in sorted(tally.items())))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

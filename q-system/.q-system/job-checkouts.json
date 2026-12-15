@@ -21,6 +21,7 @@
     "com.kipi.browser-session-health",
     "com.kipi.cap-ladder",
     "com.kipi.capability-expiry",
+    "com.kipi.checkout-follow",
     "com.kipi.dispatch",
     "com.kipi.fleet-api-report",
     "com.kipi.fleet-full-suite-scan",
@@ -45,13 +46,13 @@
   ],
   "shared_exceptions": {
     "com.kipi.lessons-daily": {
-      "reason": "Git plan step 3 blocker (ASK-7062): kipi-update.sh fans out only from a checkout ON main and AT origin/main and refuses a detached HEAD, which is what a pinned tree is. This job is also the one that fast-forwards the shared checkout (sync_skel_to_main), and it writes lessons-daily.log, the streak file and the tracked lessons-daily.out there. It moves in step 5, when the five-minute ff-only trigger owns the shared checkout and the updater accepts a detached HEAD at origin/main. Owner: Sana.",
+      "reason": "Git plan step 5 (ASK-7062): com.kipi.checkout-follow now owns the shared checkout's fast-forward, so sync_skel_to_main is only a precondition check before a fan-out. Two things still hold it here: kipi-update.sh fans out only from a checkout ON main and AT origin/main and refuses a detached HEAD, which is what a pinned tree is; and it writes the tracked q-system/output/lessons-daily.out in its checkout, which would make a pinned tree dirty and refuse every advance. It moves when kipi-system's step 2 moves that output to the state dir and the updater accepts a detached HEAD at origin/main. Owner: Sana.",
       "ticket": "ASK-7062",
       "since": "2026-12-14",
       "expires": "2027-01-13"
     },
     "com.kipi.openloops-heartbeat": {
-      "reason": "Git plan step 3 (ASK-7062): paused in launchd-paused.txt on 2026-12-14 and unloaded, and reinstalling it to repoint it would load it. It also writes the tracked q-system/memory/open-loops.json in its checkout. If it resumes, step 2 moves that file first and then it is pinned, in step 5 at the latest. Owner: Sana.",
+      "reason": "Git plan step 5 (ASK-7062): paused in launchd-paused.txt on 2026-12-14 and unloaded, and reinstalling it to repoint it would load it. It also writes the tracked q-system/memory/open-loops.json in its checkout. If it resumes, step 2 moves that file first and then it is pinned. Owner: Sana.",
       "ticket": "ASK-7062",
       "since": "2026-12-14",
       "expires": "2027-01-13"
@@ -69,13 +70,13 @@
       "expires": "2027-01-13"
     },
     "com.kipi.fleet-health": {
-      "reason": "Git plan step 3 blocker (ASK-7062): its plist-drift detector renders every template from its own checkout and, by design, reports UNKNOWN from any worktree (render-root-is-a-worktree). Pinned, drift would never be checked. It moves in step 5, once drift renders against job-checkouts.json instead of its own root. Owner: Sana.",
+      "reason": "Git plan step 5 (ASK-7062): its plist-drift detector renders every template from its own checkout and, by design, reports UNKNOWN from any worktree (render-root-is-a-worktree), and its healer reinstalls through install-plist.sh, which refuses --all from a worktree. Pinned, drift would never be checked or healed. It moves once drift renders and heals against the primary checkout resolved from git-common-dir (the KIPI_JOB_READS_PRIMARY seam) instead of its own root. Until then com.kipi.checkout-follow keeps the shared checkout at origin/main, so it runs current code. Owner: Sana.",
       "ticket": "ASK-7062",
       "since": "2026-12-14",
       "expires": "2027-01-13"
     },
     "com.kipi.lessons-drift": {
-      "reason": "Git plan step 3 blocker (ASK-7062): it reads lessons-daily's streak file and escalations ledger from q-system/output in its own checkout (the reporter's report()). Pinned, it would read neither and report COULD NOT READ on every run. It moves with lessons-daily in step 5. Owner: Sana.",
+      "reason": "Git plan step 5 (ASK-7062): it reads lessons-daily's streak file and escalations ledger from q-system/output in its own checkout (the reporter's report()). Pinned, it would read neither and report COULD NOT READ on every run. It moves with lessons-daily, after kipi-system's step 2. Owner: Sana.",
       "ticket": "ASK-7062",
       "since": "2026-12-14",
       "expires": "2027-01-13"
