@@ -335,6 +335,25 @@ def _caller_file(depth: int = 2) -> str:
         return ""
 
 
+class FounderRouteRefused(PlanTicketRefused):
+    """ensure() raises this when the ticket's action routes to the founder."""
+
+
+def founder_route_problems(title: str, description: str, transcript_path=None) -> list:
+    """The founder-route judge lives in founder_route_gate.py (ASK-6247), shared
+    with the Stop hook so the two doors read one phrase list. Loaded by path,
+    like this module is: callers load exec_ticket_gate.py by path, so its
+    directory is not on sys.path. A load failure raises: a missing judge must
+    not turn into "nothing routes to the founder"."""
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "founder_route_gate.py")
+    spec = importlib.util.spec_from_file_location("founder_route_gate", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    probs = mod.ticket_problems(title, description, transcript_path)
+    return [mod.ticket_refusal_text(probs)] if probs else []
+
+
 def ensure(title: str, description: str, check_hint: str = "", defect: bool = False,
            caller: str | None = None) -> str:
     """For scripts. Returns the description to file, or raises PlanTicketRefused
@@ -356,6 +375,11 @@ def ensure(title: str, description: str, check_hint: str = "", defect: bool = Fa
     cv = consumer_verdict(title, description, caller if caller is not None else _caller_file())
     if not cv["ok"]:
         raise NoConsumerRefused(consumer_refusal_text(cv))
+    fr = founder_route_problems(title, description)
+    if fr:
+        # Founder, 2026-12-15: "not open useless tickets or reach out to me so I
+        # can tell Sana." A script has no session, so no refusal exemption here.
+        raise FounderRouteRefused(fr[0])
     out = _with_declaration(description, cv)
     if not v["check"] and check_hint:
         # The hint is the caller's declared check, the one its own code runs.
@@ -549,6 +573,11 @@ def hook(stdin) -> int:
         _log({"ts": time.time(), "verdict": "deny-consumer", "title": title[:80],
               "reasons": cv["reasons"]})
         _deny(consumer_refusal_text(cv))
+        return 0
+    fr = founder_route_problems(title, desc, data.get("transcript_path"))
+    if fr:
+        _log({"ts": time.time(), "verdict": "deny-founder-route", "title": title[:80]})
+        _deny(fr[0])
     return 0
 
 

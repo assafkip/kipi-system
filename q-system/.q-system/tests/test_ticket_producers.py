@@ -258,6 +258,8 @@ class Gate(unittest.TestCase):
         shutil.copy(SYNC, scripts / "linear-sync.py")
         # linear-sync.py loads the exec-ticket check from beside itself (ASK-6861).
         shutil.copy(SYNC.parent / "exec_ticket_gate.py", scripts / "exec_ticket_gate.py")
+        # ...which loads the founder-route judge beside it (ASK-6247)...
+        shutil.copy(SYNC.parent / "founder_route_gate.py", scripts / "founder_route_gate.py")
         # ...which reads consumer + action from the registry beside it and fails
         # closed without one (RULE-2026-12-13-CONSUMER, ASK-7043).
         shutil.copy(SYNC.parent.parent / "ticket-producers.json", scripts.parent / "ticket-producers.json")

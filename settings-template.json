@@ -550,6 +550,11 @@
           },
           {
             "type": "command",
+            "command": "if test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/founder_route_gate.py\"; then python3 -I \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/founder_route_gate.py\" --stop-hook; fi",
+            "timeout": 15
+          },
+          {
+            "type": "command",
             "command": "hook_in=$(cat); case \"$hook_in\" in *'\"stop_hook_active\":true'*|*'\"stop_hook_active\": true'*) hold=0 ;; *) hold=2 ;; esac; X=sh; L=\"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/voice-hook-run.$X\"; test -f \"$L\" || { echo \"$L missing: the voice gate cannot run. Restore it: kipi update\" >&2; exit \"$hold\"; }; printf '%s\\n' \"$hook_in\" | exec bash \"$L\" --timeout 28 --stop-hook \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/voice-stop-gate.py\"",
             "timeout": 30
           },
