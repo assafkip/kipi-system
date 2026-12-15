@@ -168,9 +168,11 @@ LIFELINE_ENV = "KIPI_LUAR_LIFELINE_FD"
 OPT_IN_ENV = "KIPI_LUAR_ALLOW_REAL_WORKER"
 
 
-class RealWorkerInTest(RuntimeError):
-    """Deliberately NOT a ScorerUnavailable: that one is turned into a null score
-    by the caller, which would let a test pass while a 270 MB worker ran."""
+class RealWorkerInTest(BaseException):
+    """Deliberately NOT an Exception: consulting's `voicefp_gate` wraps this call
+    in several `except Exception` blocks that turn any failure into a null score,
+    which would let the test pass while hiding that it tried to run a worker.
+    Only ever raised when PYTEST_CURRENT_TEST is set, never in production."""
 
 
 _REAL_RUN = subprocess.run

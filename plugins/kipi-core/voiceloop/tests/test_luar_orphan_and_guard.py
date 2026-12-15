@@ -160,6 +160,7 @@ class RealWorkerRefusedInATest(unittest.TestCase):
                     eb.encode_via_declared_env(["x"])
 
     def test_the_refusal_is_not_swallowed_as_a_null_score(self):
+        self.assertFalse(issubclass(eb.RealWorkerInTest, Exception))
         self.assertFalse(issubclass(eb.RealWorkerInTest, ScorerUnavailable))
 
     def test_opt_in_lets_the_guard_through(self):
