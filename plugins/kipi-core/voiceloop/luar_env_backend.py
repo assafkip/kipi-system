@@ -162,6 +162,64 @@ def _env_key():
     return h.hexdigest()[:16]
 
 
+#: The env var carrying the lifeline fd number to the worker.
+LIFELINE_ENV = "KIPI_LUAR_LIFELINE_FD"
+#: A test that really needs a worker sets this; nothing else may start one.
+OPT_IN_ENV = "KIPI_LUAR_ALLOW_REAL_WORKER"
+
+
+class RealWorkerInTest(RuntimeError):
+    """Deliberately NOT a ScorerUnavailable: that one is turned into a null score
+    by the caller, which would let a test pass while a 270 MB worker ran."""
+
+
+_REAL_RUN = subprocess.run
+
+
+def _refuse_real_worker_in_a_test():
+    """Scar (ASK-7106, 2026-12-15): a pre-commit pytest run with parallel workers
+    left ~24 real LUAR workers (~270 MB each) alive; swap hit 12 of 13 GB and free
+    disk fell to 0.85 GB. Tests that score must use a fake backend. Only a REAL
+    `subprocess.run` is refused: suites that patch it to count spawns still run.
+    """
+    if (os.environ.get("PYTEST_CURRENT_TEST") and not os.environ.get(OPT_IN_ENV)
+            and subprocess.run is _REAL_RUN):
+        raise RealWorkerInTest(
+            "a test tried to start a real LUAR worker; use the fake backend, or "
+            f"set {OPT_IN_ENV}=1 in a test that must run one")
+
+
+def _start_parent_watchdog():
+    """Run in the WORKER: exit the moment the parent's end of the lifeline closes.
+
+    Scar (ASK-7106): getppid() is useless here, because `uv run` sits between the
+    spawner and python, so the parent stays alive after the spawner dies. A pipe
+    held only by the spawner has no such gap. A worker started without one refuses
+    to run, so the guard cannot be skipped by forgetting to pass it.
+    """
+    import threading
+    raw = os.environ.get(LIFELINE_ENV, "")
+    try:
+        fd = int(raw)
+        os.fstat(fd)
+    except (ValueError, OSError):
+        print(f"worker refused: no usable {LIFELINE_ENV}", file=sys.stderr)
+        os._exit(2)
+
+    def _watch():
+        while True:
+            try:
+                if os.read(fd, 1) == b"":
+                    break
+            except InterruptedError:
+                continue
+            except OSError:
+                break
+        os._exit(75)
+
+    threading.Thread(target=_watch, daemon=True, name="luar-lifeline").start()
+
+
 def _run_bounded(cmd, cwd, env, timeout):
     """Run `cmd`; on timeout kill its whole process group and return (None, "").
 
@@ -481,20 +539,35 @@ def encode_via_declared_env(documents, windowed_text=None, windowed_texts=None):
     # the same package this process is running, not a copy that happens to be on
     # the child's sys.path.
     cwd = os.path.dirname(HERE)
+    _refuse_real_worker_in_a_test()
+    # THE LIFELINE (ASK-7106). We hold the write end; the worker holds the read end
+    # and exits on EOF. Closing happens in `finally` on every Python exit path, and
+    # the KERNEL closes it when we die by SIGKILL/SIGTERM/pytest teardown, which no
+    # `finally` or atexit can promise. `subprocess.run` kills only `uv` on a timeout
+    # or exception, and `uv run` does not exec: python stays alive as uv's child.
+    life_r, life_w = os.pipe()
+    env = _worker_env(cwd)
+    env[LIFELINE_ENV] = str(life_r)
     try:
         proc = subprocess.run(
             cmd, input=json.dumps(_request(documents, windowed_text, windowed_texts)),
             capture_output=True, text=True,
-            timeout=TIMEOUT_SECONDS, cwd=cwd,
+            timeout=TIMEOUT_SECONDS, cwd=cwd, pass_fds=(life_r,),
             # The child must not inherit a pytest marker: luar_scorer is imported
             # there, and a suite-detection chokepoint keyed on PYTEST_CURRENT_TEST
             # would read the worker as a test and refuse the real work.
-            env=_worker_env(cwd))
+            env=env)
     except subprocess.TimeoutExpired as exc:
         raise ScorerUnavailable(
             f"declared-env embedding timed out after {TIMEOUT_SECONDS}s") from exc
     except Exception as exc:                              # noqa: BLE001
         raise ScorerUnavailable(f"could not run uv: {exc}") from exc
+    finally:
+        for fd in (life_w, life_r):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
     # The result file is the ONLY data channel. Read it once, delete it once,
     # and judge the run by what it holds -- stdout is prose from whatever the
@@ -652,4 +725,6 @@ if __name__ == "__main__" and "--ensure" in sys.argv[1:]:
         sys.exit(1)
 
 if __name__ == "__main__":
+    if "--worker" in sys.argv[1:]:
+        _start_parent_watchdog()
     sys.exit(_worker_main(sys.argv[1:]) if "--worker" in sys.argv[1:] else 2)
