@@ -19,15 +19,20 @@ ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
 REF="${KIPI_TEST_LIB_REF:-}"
 fail() { echo "FAIL: $1" >&2; exit 1; }
 W="$(mktemp -d)"; trap 'rm -rf "$W"' EXIT
+# The lib finds the shared filter at ../../../plugins/prd-os/scripts/review_discipline.py
+# (ASK-6627: one implementation for the three reviewers), so the copy keeps that layout.
+LIBDIR="$W/q-system/.q-system/scripts"
+mkdir -p "$LIBDIR" "$W/plugins/prd-os/scripts"
+cp "$SCRIPT_DIR/../../../../plugins/prd-os/scripts/review_discipline.py" "$W/plugins/prd-os/scripts/review_discipline.py"
 if [ -n "$REF" ]; then
-  git -C "$ROOT" show "$REF:q-system/.q-system/scripts/pr-verdict-lib.sh" > "$W/lib.sh" || fail "no lib at $REF"
+  git -C "$ROOT" show "$REF:q-system/.q-system/scripts/pr-verdict-lib.sh" > "$LIBDIR/lib.sh" || fail "no lib at $REF"
 else
-  cp "$SCRIPT_DIR/../pr-verdict-lib.sh" "$W/lib.sh"
+  cp "$SCRIPT_DIR/../pr-verdict-lib.sh" "$LIBDIR/lib.sh"
 fi
-cp "$SCRIPT_DIR/../repo-slug-lib.sh" "$W/repo-slug-lib.sh"
+cp "$SCRIPT_DIR/../repo-slug-lib.sh" "$LIBDIR/repo-slug-lib.sh"
 if [ "${KIPI_TEST_MUTANT:-}" = "nodrop" ]; then
   # Remove the drop: the rows function answers nothing, so every row is kept.
-  python3 - "$W/lib.sh" <<'PY'
+  python3 - "$LIBDIR/lib.sh" <<'PY'
 import sys
 p = sys.argv[1]; s = open(p).read()
 s = s.replace('  drops="$(later_round_drop_rows "$@")"', '  drops=""', 1)
@@ -35,7 +40,7 @@ open(p, "w").write(s)
 PY
 fi
 # shellcheck disable=SC1090
-. "$W/lib.sh"
+. "$LIBDIR/lib.sh"
 type later_round_drop_apply >/dev/null 2>&1 || fail "later_round_drop_apply is not defined in the lib under test"
 type verdict_after_drops >/dev/null 2>&1 || fail "verdict_after_drops is not defined in the lib under test"
 

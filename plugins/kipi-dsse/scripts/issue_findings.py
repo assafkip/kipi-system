@@ -52,6 +52,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import review_discipline as rd  # noqa: E402
+
 CONFIG_RELPATH = ".prd-os/config.json"
 DEFAULT_ISSUES_DIR = "issues"
 DEFAULT_FINDINGS_SUBDIR = "findings"
@@ -235,6 +238,72 @@ def _path_in_allowed(target: str, allowed: list[str]) -> bool:
     return False
 
 
+REVIEWER_SOURCES = ("codex-review", "codex-adversarial", "claude-review", "claude-adversarial")
+
+
+def kind_of(source: str) -> str:
+    return "adversarial" if str(source).endswith("adversarial") else "standard"
+
+
+def _review_state_dir(repo_root: Path) -> Path:
+    """Where round context and the dropped log live: the state dir, NOT the findings dir.
+
+    close refuses any untracked file outside allowed_files; a context file beside the
+    findings was counted as the issue's own out-of-scope change (test_hooks, ASK-6627).
+    The state dir is the one place the runner already exempts."""
+    return repo_root / (_load_config(repo_root).get("state_dir") or ".claude/state") / "review"
+
+
+def context_path(repo_root: Path, issue_id: str) -> Path:
+    """Written by issue_runner record-review (the only writer); read here."""
+    return _review_state_dir(repo_root) / f"{issue_id}-round-context.json"
+
+
+def _round_context(repo_root: Path, issue_id: str, source: str):
+    """The claimed round this reviewer-sourced add belongs to, or None (no claim, no filter)."""
+    if source not in REVIEWER_SOURCES:
+        return None
+    try:
+        ctx = json.loads(context_path(repo_root, issue_id).read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(ctx, dict) or ctx.get("kind") != kind_of(source):
+        return None
+    if not isinstance(ctx.get("round"), int) or ctx["round"] < 1:
+        return None
+    return ctx
+
+
+def _prior_blocks(existing: list, kind: str, rnd: int) -> list:
+    """One list of rows per earlier round of this kind, oldest first."""
+    by_round: dict = {}
+    for rec in existing:
+        r = rec.get("review_round")
+        if isinstance(r, int) and r < rnd and kind_of(rec.get("source", "")) == kind \
+                and rec.get("source") in REVIEWER_SOURCES:
+            by_round.setdefault(r, []).append(
+                rd.make_row(rec.get("severity", ""), rec.get("body", ""), rec.get("affected_path", "")))
+    return [by_round[r] for r in sorted(by_round)]
+
+
+def previous_round_severities(existing: list, kind: str, rnd: int) -> set:
+    """Severities recorded by round `rnd` of `kind` (what a second round is allowed on)."""
+    return {rec.get("severity") for rec in existing
+            if rec.get("review_round") == rnd and rec.get("source") in REVIEWER_SOURCES
+            and kind_of(rec.get("source", "")) == kind}
+
+
+def _log_dropped(repo_root: Path, issue_id: str, rnd: int, drops: list) -> None:
+    """Append-only; the drops are visible, never silent."""
+    path = _review_state_dir(repo_root) / f"{issue_id}-dropped.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as fh:
+        for rec, why in drops:
+            fh.write(json.dumps({"round": rnd, "why": why, "severity": rec["severity"],
+                                 "body": rec["body"], "affected_path": rec["affected_path"],
+                                 "at": _now_iso()}, sort_keys=True) + "\n")
+
+
 def cmd_add(args: argparse.Namespace) -> int:
     if args.source not in SOURCES:
         sys.stderr.write(f"--source must be in {SOURCES}; got {args.source!r}\n")
@@ -317,8 +386,37 @@ def cmd_add(args: argparse.Namespace) -> int:
             return 2
         new_records.append(rec)
         next_num += 1
-    _write_all(path, existing + new_records)
+    # LATER ROUNDS ARE SCOPED IN CODE (ASK-6627, founder 2026-12-15 "must be code"): after
+    # round 1, a finding is recorded only if it cites a line of the delta since the last
+    # reviewed version and does not reopen a closed finding. The same filter pr-review-agent.sh
+    # uses (review_discipline.drop_rows). A drop is logged and printed, never silent.
+    ctx = _round_context(repo_root, args.issue_id, args.source)
+    dropped: list = []
+    if ctx is not None:
+        for rec in new_records:
+            rec["review_round"] = ctx["round"]
+        prior = _prior_blocks(existing, kind_of(args.source), ctx["round"])
+        if prior:
+            rows = [rd.make_row(r["severity"], r["body"], r["affected_path"]) for r in new_records]
+            gone = {id(row): why for row, why in
+                    rd.drop_rows(rows, prior, ctx.get("delta"))}
+            kept = []
+            for rec, row in zip(new_records, rows):
+                if id(row) in gone:
+                    dropped.append((rec, gone[id(row)]))
+                else:
+                    kept.append(rec)
+            new_records = kept
+            for n, rec in enumerate(new_records, start=_next_id(existing)):
+                rec["id"] = f"finding-{n}"
+            for rec, why in dropped:
+                sys.stderr.write(f"  dropped (round {ctx['round']}, {why}): "
+                                 f"{rec['severity']}|{rec['body'][:100]}|{rec['affected_path']}\n")
+            _log_dropped(repo_root, args.issue_id, ctx["round"], dropped)
+    if new_records:
+        _write_all(path, existing + new_records)
     print(json.dumps({
+        "dropped": len(dropped),
         "added": len(new_records),
         "ids": [r["id"] for r in new_records],
         "out_of_scope_count": sum(1 for r in new_records if r["out_of_scope"]),

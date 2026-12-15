@@ -62,6 +62,7 @@ from typing import Iterable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from config import Config, ConfigError, load as load_config  # noqa: E402
+import review_rounds  # noqa: E402
 
 
 SEVERITIES = ("blocker", "major", "minor", "nit")
@@ -326,12 +327,12 @@ def cmd_add(cfg: Config, args: argparse.Namespace) -> int:
         body = item.get("body")
         # Only accept the narrow input shape. Reject unknown keys so drifted
         # Codex output that happens to parse as JSON can't sneak fields in.
-        unknown = set(item) - {"severity", "body", "finding_class"}
+        unknown = set(item) - {"severity", "body", "finding_class", "cites"}
         if unknown:
             sys.stderr.write(
                 f"input #{i}: unexpected keys {sorted(unknown)}; "
                 "writer input must be {severity, body} plus an optional "
-                "finding_class\n"
+                "finding_class and cites\n"
             )
             return 2
         if severity not in SEVERITIES:
@@ -353,6 +354,14 @@ def cmd_add(cfg: Config, args: argparse.Namespace) -> int:
         }
         if "finding_class" in item:
             rec["finding_class"] = item["finding_class"]
+        if "cites" in item:
+            cites = item["cites"]
+            if not isinstance(cites, str) or not cites.strip():
+                sys.stderr.write(f"input #{i}: cites must be a non-empty string\n")
+                return 2
+            cites = cites.strip()
+            # A bare line number names this PRD's own file.
+            rec["cites"] = (f"{args.prd_id}.md:{cites}" if re.fullmatch(r"\d+(-\d+)?", cites) else cites)
         try:
             _validate_record(rec, f"input #{i}")
         except ValueError as exc:
@@ -360,6 +369,31 @@ def cmd_add(cfg: Config, args: argparse.Namespace) -> int:
             return 2
         new_records.append(rec)
         next_num += 1
+    # ROUNDS ARE COUNTED AND SCOPED HERE, IN CODE (ASK-6627). A reviewer-sourced add is one
+    # review round: refused past the cap, and a later round keeps only findings that cite a
+    # line of the delta and do not reopen a closed one. Placed after input validation so a
+    # malformed call burns no round, and before any write so a refusal burns nothing else.
+    rnd = None
+    dropped: list = []
+    if args.source in REVIEWER_SOURCES:
+        try:
+            rnd = review_rounds.begin(cfg, args.prd_id, review_rounds.kind_of(args.source))
+        except (review_rounds.RoundRefused, ValueError) as exc:
+            sys.stderr.write(f"refusing review round: {exc}\n")
+            return 2
+        by_id = {id(r): r for r in new_records}
+        items = [{"severity": r["severity"], "body": r["body"], "cites": r.get("cites", "")}
+                 for r in new_records]
+        kept_items, dropped = review_rounds.apply_filter(rnd, items)
+        keep_ids = {id(r) for r, it in zip(new_records, items) if any(it is k for k in kept_items)}
+        new_records = [r for r in new_records if id(r) in keep_ids]
+        for r in new_records:
+            r["review_round"] = rnd.number
+        for n, r in enumerate(new_records, start=_next_id_number(existing)):
+            r["id"] = f"finding-{n}"
+        for item, why in dropped:
+            sys.stderr.write(
+                f"  dropped (round {rnd.number}, {why}): {item['severity']}|{item['body'][:100]}\n")
     # Pre-validate the stamp path BEFORE writing findings. Computing the new
     # spec content is pure — if the spec is missing or the frontmatter is
     # malformed we refuse before any file changes. This is what keeps the
@@ -387,7 +421,8 @@ def cmd_add(cfg: Config, args: argparse.Namespace) -> int:
     # changed between read and write, etc).
     pre_findings_bytes: bytes | None = path.read_bytes() if path.is_file() else None
     try:
-        _write_all(path, existing + new_records)
+        if new_records:
+            _write_all(path, existing + new_records)
     except OSError as exc:
         sys.stderr.write(f"failed to write findings: {exc}\n")
         return 2
@@ -417,11 +452,17 @@ def cmd_add(cfg: Config, args: argparse.Namespace) -> int:
             )
             return 2
 
+    if rnd is not None:
+        kept_items = [{"severity": r["severity"], "body": r["body"], "cites": r.get("cites", "")}
+                      for r in new_records]
+        review_rounds.complete(cfg, args.prd_id, rnd, kept_items, dropped)
     print(
         json.dumps(
             {
                 "prd_id": args.prd_id,
                 "added": [r["id"] for r in new_records],
+                "dropped": len(dropped),
+                "round": rnd.number if rnd is not None else None,
                 "path": str(path),
                 "codex_reviewed_stamped": stamped,
             },
@@ -445,11 +486,19 @@ def cmd_record_review(cfg: Config, args: argparse.Namespace) -> int:
             "`manual` and `plan` are the author's own words, not a review.\n"
         )
         return 2
+    # A clean pass is still a round (ASK-6627): counted, capped, and its snapshot is what
+    # the next round's delta is measured from.
+    try:
+        rnd = review_rounds.begin(cfg, args.prd_id, review_rounds.kind_of(args.source))
+    except (review_rounds.RoundRefused, ValueError) as exc:
+        sys.stderr.write(f"refusing review round: {exc}\n")
+        return 2
     try:
         _stamp_prd_reviewed(cfg, args.prd_id, args.source)
     except (FileNotFoundError, ValueError) as exc:
         sys.stderr.write(f"{exc}\n")
         return 2
+    review_rounds.complete(cfg, args.prd_id, rnd, [], [])
     print(
         json.dumps(
             {

@@ -2,6 +2,30 @@
 
 All notable changes to the `prd-os` plugin are recorded here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow semantic versioning; see `README.md` for the bump policy and the distinction between plugin version and config schema version.
 
+## [0.34.0] - 2026-12-15
+
+### Changed - the reviewer rules are enforced in code, at parity (ASK-6627)
+
+Founder, 2026-12-15: "this can't be only enforced in prose. Must be code". The five
+reviewer rules were prompt text in `/prd-review` and `/issue-review`; only
+`pr-review-agent.sh` enforced two of them in code (ASK-6756). Now all three do, from one
+implementation.
+
+- `scripts/review_discipline.py` (new; byte-identical twin in kipi-dsse 0.19.0): the later-round
+  filter lifted out of `pr-verdict-lib.sh`. A later-round finding that cites no line of the delta
+  since the last reviewed version, or reopens a closed finding, is dropped and logged. A blocker is
+  never dropped. `pr-verdict-lib.sh` now runs this file; its test copy keeps the layout.
+- `scripts/review_rounds.py` + `prd_runner.py review-round` (new): PRD review rounds are counted
+  and capped in code. Fixed cap, not sized: a PRD has no diff to size. Standard 2, adversarial 1,
+  and a second standard round only when the first recorded a blocker or major (founder ruling
+  2026-11-14). `findings_writer.py add` and `record-review` begin a round themselves, so skipping
+  the claim skips no count. The writer takes an optional `cites` per finding; later rounds keep only
+  findings that cite a delta line. Ledger: `<findings_dir>/<prd-id>-review-rounds.jsonl`.
+- The cap override is a root-owned record (`~/.config/kipi/gate-locked/review-cap-override.json`),
+  read by `review_discipline.read_cap_override`; no env var raises a cap. A record not owned by root,
+  or writable by group or others, is ignored.
+- Pinned by `tests/test_review_discipline.py` and `tests/test_review_rounds.py`.
+
 ## [0.33.7] - 2026-12-13
 
 ### Fixed - spillover add refuses a self-chain (ASK-6966)

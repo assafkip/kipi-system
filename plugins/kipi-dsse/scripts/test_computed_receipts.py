@@ -579,6 +579,14 @@ def test_amend_clears_review_completions_not_only_the_receipt(loaded_issue: Path
     pre-amend scope and re-earns a two-review receipt for one review."""
     for kind in ("standard", "adversarial"):
         assert _issue(loaded_issue, "record-review", kind).returncode == 0
+        if kind == "standard":
+            # A second standard round is earned only by a recorded blocker or major
+            # (ASK-6627), and the amend below re-runs the standard pass on an L issue.
+            added = _run(loaded_issue, DSSE / "issue_findings.py", "add", "probe-1",
+                         "--source", "codex-review",
+                         stdin=json.dumps([{"severity": "major", "body": "a real defect",
+                                            "affected_path": "README.md:1"}]))
+            assert added.returncode == 0, added.stderr
         assert _issue(loaded_issue, "complete-review", kind,
                       "--verdict", "approve",
                       "--evidence-file", _review_artifact(loaded_issue, kind)).returncode == 0

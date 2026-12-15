@@ -23,7 +23,7 @@ Run the required reviews for the active DSSE issue. Execute in order:
 
    - Exit 0: slot claimed, proceed to step 4.
    - The cap comes from the diff's size class (the ASK-1749 tier of the committed diff against `origin/main`, read by `check_budget.size_class`): S 1 standard and 0 adversarial, M 1 and 1, L 2 and 1. No classifier, an unreadable diff or uncommitted code counts as L. `record-review standard --dry` prints the class and both caps and claims nothing.
-   - Exit 2: cap reached. The runner names the cap and the override env. Stop and ask the founder if they want to opt in via `ISSUE_ALLOW_REVIEW_REPEAT=1` for a single retry, OR triage and close with the existing review.
+   - Exit 2: cap reached. The runner names the cap, or the rule that refused: a second round is allowed only when the previous round RECORDED a blocker or major (founder ruling 2026-11-14), so record the previous round's findings with `issue_findings.py add` first. Otherwise stop and triage and close with the existing review. Only the founder's root-owned cap record (the refusal prints the exact `sudo` command; no env var raises the cap, and an agent never sets one) grants another round.
 
 4. Invoke `codex:review` (Codex native review) against `origin/main`. Build the focus text with the scope filter and the five reviewer rules inline. Why the rules: a reviewer told to find something always found something; 0 of 101 kipi-system reviews returned zero findings, and PRs spent every round without landing (ASK-6627, 2026-12-09). Same five rules as `/prd-review`:
 
@@ -57,6 +57,8 @@ Run the required reviews for the active DSSE issue. Execute in order:
 
    If the standard review returned approve with no findings, skip the writer call for this source. Do this before invoking the adversarial pass in step 6.
 
+   Later rounds are filtered by the writer, in code (ASK-6627): on a round after the first, a finding whose `affected_path` cites no line of the delta since the last reviewed round (write it as `path:LINE`), or that reopens a finding an earlier round closed, is dropped and logged to `<state_dir>/review/<issue>-dropped.jsonl`, not recorded. A blocker is never dropped. The prompt rules above ask for the same; this is the part that holds when the prompt does not.
+
 5. If the size class gives adversarial 0 (an S change), skip steps 5 and 6: lean mode, no adversarial pass, and the standard review alone is the whole review. Otherwise try to claim an "adversarial" review slot:
 
    ```bash
@@ -64,7 +66,7 @@ Run the required reviews for the active DSSE issue. Execute in order:
    ```
 
    - Exit 0: slot claimed, proceed to step 6.
-   - Exit 2: cap reached (1 adversarial round for M and L; `0/0` is an S change). Stop. Ask the founder if they want to opt in via `ISSUE_ALLOW_REVIEW_REPEAT=1` OR proceed straight to closeout.
+   - Exit 2: cap reached (1 adversarial round for M and L; `0/0` is an S change). Stop and proceed straight to closeout. Only the founder's root-owned cap record (the refusal prints the exact `sudo` command; no env var raises the cap, and an agent never sets one) grants another round.
 
 6. Invoke `codex:adversarial-review` against `origin/main` with focus text built from `$ALLOWED` plus the contract directive:
 
@@ -124,7 +126,7 @@ Run the required reviews for the active DSSE issue. Execute in order:
    - Do NOT call `complete-review` for a review that did not return a verdict.
      Its slot stays claimed and its receipt stays unwritten, which is the
      honest record: the round was spent, the review did not finish.
-   - Note: the slot was already claimed in step 3 / step 5. Re-running `/issue-review` will hit the cap. Tell the founder to retry with `ISSUE_ALLOW_REVIEW_REPEAT=1` if the failure was transient.
+   - Note: the slot was already claimed in step 3 / step 5. Re-running `/issue-review` will hit the cap. If the failure was transient, only the founder's root-owned cap record (the refusal prints the exact `sudo` command; no env var raises the cap, and an agent never sets one) grants a retry.
    - Report the failure mode. Stop.
 
 Do not fix findings in this command. Codex is the reviewer. Triage and disposition happen in `/issue-closeout`. Do not relaunch `/issue-review` on your own initiative; founder must opt in to a repeat round.

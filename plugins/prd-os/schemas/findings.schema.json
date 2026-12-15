@@ -85,6 +85,14 @@
       ],
       "format": "date-time",
       "description": "Set when disposition leaves `pending`."
+    },
+    "cites": {
+      "type": "string",
+      "description": "Optional. The PRD line this finding cites, e.g. `<prd-id>.md:42`. A later review round keeps a finding only when it cites a line of the delta since the last reviewed version (review_discipline.drop_rows)."
+    },
+    "review_round": {
+      "type": "integer",
+      "description": "Optional. The review round that raised this finding (review_rounds.py)."
     }
   },
   "additionalProperties": false

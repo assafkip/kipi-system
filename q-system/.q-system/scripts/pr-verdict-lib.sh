@@ -1009,133 +1009,16 @@ later_round_drop_rows() {
     [ "$p" = "$f" ] && continue
     prior="$prior$(findings_block "$p")"$'\n\x1e\n'
   done
-  KIPI_LRD_CUR="$cur" KIPI_LRD_PRIOR="$prior" python3 -I - "$diff" <<'PY'
-import os, re, sys
-diff = sys.argv[1] if len(sys.argv) > 1 else ""
-STOP = {"the", "and", "for", "but", "only", "still", "with", "that", "this", "from",
-        "into", "not", "are", "was", "has", "its", "when", "which", "than", "then"}
-
-def rows(block):
-    out = []
-    for line in block.splitlines():
-        if not re.match(r"^(blocker|major|minor|nit)\|", line):
-            continue
-        parts = line.split("|")
-        if len(parts) >= 4 and parts[-1].strip() == "nonblocking":
-            parts = parts[:-1]
-        loc = parts[-1] if len(parts) >= 3 else ""
-        claim = "|".join(parts[1:-1]) if len(parts) >= 3 else (parts[1] if len(parts) > 1 else "")
-        out.append((line, claim, loc))
-    return out
-
-def norm_path(p):
-    p = p.strip().strip("`'\"")
-    for pre in ("./", "a/", "b/"):
-        if p.startswith(pre):
-            p = p[len(pre):]
-    return p
-
-def locs(loc):
-    # file:line, file:line-line2, several separated by commas or spaces; a bare file has line None
-    found = []
-    for tok in re.split(r"[,\s;]+", loc.strip()):
-        tok = tok.strip("`'\"()")
-        if not tok:
-            continue
-        m = re.match(r"^(.+?):(\d+)(?:[-:](\d+))?", tok)
-        if m:
-            found.append((norm_path(m.group(1)), int(m.group(2)), int(m.group(3) or m.group(2))))
-        else:
-            found.append((norm_path(tok), None, None))
-    return found
-
-def files(loc):
-    return {p for p, _, _ in locs(loc)}
-
-def words(claim):
-    return {w for w in re.findall(r"[a-z0-9]+", claim.lower()) if len(w) >= 3 and w not in STOP}
-
-def same(a, b):
-    if not (files(a[2]) & files(b[2])):
-        return False
-    wa, wb = words(a[1]), words(b[1])
-    if not wa or not wb:
-        return a[1].strip().lower() == b[1].strip().lower()
-    return len(wa & wb) / len(wa | wb) >= 0.5
-
-raw_blocks = os.environ.get("KIPI_LRD_PRIOR", "").split("\n\x1e\n")
-# Keep the round order even for an earlier round with an EMPTY block: it raised nothing,
-# so every row before it was closed by it.
-blocks = [rows(b) for b in raw_blocks if b.strip()]
-if not blocks:
-    sys.exit(0)
-last = blocks[-1]
-closed = [r for b in blocks[:-1] for r in b if not any(same(r, o) for o in last)]
-
-hunks = {}
-delta_files = set()
-if diff:
-    path = None
-    try:
-        text = open(diff, encoding="utf-8", errors="replace").read()
-    except OSError:
-        text = None
-    if text is None:
-        # A delta round whose diff cannot be read applies NO scope drop: dropping on a
-        # missing input would empty every block and approve.
-        diff = ""
-        print("  WARN: later-round scope: the delta diff is unreadable, so no row is dropped for scope", file=sys.stderr)
-    else:
-        for line in text.splitlines():
-            if line.startswith("--- ") and line[4:].split("\t")[0] != "/dev/null":
-                # Every file the delta names counts for a bare-file row, including one it
-                # deletes or only deletes from (PR #1079 review round 2, minor 3).
-                delta_files.add(norm_path(line[4:].split("\t")[0]))
-            if line.startswith("+++ "):
-                t = line[4:].split("\t")[0]
-                path = None if t == "/dev/null" else norm_path(t)
-                if path:
-                    delta_files.add(path)
-            elif line.startswith("@@") and path:
-                m = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", line)
-                if m:
-                    start, n = int(m.group(1)), int(m.group(2) if m.group(2) is not None else 1)
-                    if n > 0:
-                        hunks.setdefault(path, []).append((start, start + n - 1))
-
-def in_delta(loc):
-    for p, a, b in locs(loc):
-        if a is None:
-            # A bare file the delta changes counts (PR #1079 review, minor): the row
-            # names no line, so it cannot be shown to sit outside the hunks.
-            if p in delta_files:
-                return True
-            continue
-        for s, e in hunks.get(p, []):
-            if a <= e and b >= s:
-                return True
-    return False
-
-# THE DROP FAILS TOWARD KEEPING (PR #1079 review, round 1). Wording match is weak: on
-# real later rounds it missed 34 of 51 major re-raises. A wrong keep costs one more round;
-# a wrong drop deletes a live finding from the gate. So:
-#   - a blocker is never dropped, by either rule;
-#   - a row on a file the last earlier round still had a finding on is never dropped:
-#     it may be that finding re-raised as STILL LIVE in new words.
-open_files = set()
-for o in last:
-    open_files |= files(o[2])
-
-for r in rows(os.environ.get("KIPI_LRD_CUR", "")):
-    if r[0].startswith("blocker|"):
-        continue
-    if files(r[2]) & open_files or any(same(r, o) for o in last):
-        continue
-    if any(same(r, c) for c in closed):
-        print(r[0] + "\treopens a finding an earlier round closed")
-    elif diff and not in_delta(r[2]):
-        print(r[0] + "\tcites no line of the delta")
-PY
+  # ONE IMPLEMENTATION (ASK-6627). The scope and closure logic is plugins/prd-os/scripts/
+  # review_discipline.py, the same code /prd-review and /issue-review call, so the three
+  # reviewers cannot drift. It was a heredoc here. A missing module drops NOTHING and says
+  # so: the rows stay and gate as before, never a silent approval.
+  local mod="$_PV_LIB_DIR/../../../plugins/prd-os/scripts/review_discipline.py"
+  if [ ! -f "$mod" ]; then
+    echo "  WARN: later-round scope: $mod is missing, so no row is dropped" >&2
+    return 0
+  fi
+  KIPI_LRD_CUR="$cur" KIPI_LRD_PRIOR="$prior" python3 -I "$mod" "$diff"
 }
 
 # later_round_drop_apply <review-file> <delta-diff-or-empty> [<earlier-review-file>...]

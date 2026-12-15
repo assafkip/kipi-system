@@ -10,8 +10,8 @@ surface, dependencies, recurring gap classes) and the severity scale
 the catalog of defect shapes that repeatedly ship past review.
 
 Do not hand-edit the findings JSONL. Do not pass raw Codex output to the writer
-verbatim. The writer accepts ONLY `{severity, body}` objects; extra keys are
-rejected. This is the deterministic normalization layer — its whole purpose is
+verbatim. The writer accepts ONLY `{severity, body}` objects (plus the optional
+`finding_class` and `cites`); other keys are rejected. This is the deterministic normalization layer — its whole purpose is
 to refuse drifted Codex output shape.
 
 ## Reviewer rules
@@ -40,9 +40,19 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/prd_runner.py" status
 
 Capture the `prd_id` and `spec_path` from the JSON output. If no PRD is active, stop and tell the author to run `/prd-start` first.
 
+1b. Claim the review round BEFORE the reviewer runs (ASK-6627). Rounds are counted and capped in code, not in this prompt:
+
+```bash
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/prd_runner.py" review-round "<prd-id>" --kind standard   # or --kind adversarial
+```
+
+   - Exit 0: round claimed. Standard allows 2 rounds and adversarial 1.
+   - Exit 2: the cap is reached, or round 2 was refused because round 1 recorded no blocker or major (founder ruling 2026-11-14: a second round only for a blocker or major, delta only). Stop. Do not run the reviewer. Triage what is already recorded. Only the founder's root-owned cap record grants another round; the refusal prints the exact command, and no env var does it.
+   - The writer claims a round itself when you skip this step, so skipping it skips nothing, it only moves the refusal after the reviewer ran.
+
 2. Read the PRD body, `templates/review-rubric.md`, and `templates/gap-classes.md`. Run Codex against all three (the gap-classes catalog is what dimension 6 evaluates against), with the five reviewer rules above in the focus text. Codex may return prose, markdown, or malformed JSON. That is expected.
 
-3. Translate Codex's findings into the writer's input shape: a JSON array where every element is EXACTLY `{"severity": "blocker|major|minor|nit", "body": "one concrete concern"}`. One concern per element. No extra keys, no nesting. If Codex flagged the same concern twice, deduplicate.
+3. Translate Codex's findings into the writer's input shape: a JSON array where every element is EXACTLY `{"severity": "blocker|major|minor|nit", "body": "one concrete concern"}`. One concern per element. No extra keys beyond the optional `finding_class` and `cites`, no nesting. If Codex flagged the same concern twice, deduplicate. On a round after the first, add `"cites": "<prd-id>.md:LINE"` (a bare `LINE` also works) to every element: the writer keeps a later-round finding only when it cites a line of the PRD text that changed since the last reviewed version and does not reopen a closed finding. A blocker is never dropped. Dropped findings are printed and logged in `<findings_dir>/<prd-id>-review-rounds.jsonl`, not recorded.
 
 4. Record the review.
 
