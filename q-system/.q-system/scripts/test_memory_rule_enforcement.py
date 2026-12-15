@@ -109,6 +109,45 @@ def cases(lintdir: Path) -> list[str]:
     return bad
 
 
+def agent_cases(lintdir: Path) -> list[str]:
+    """~/.claude/agent-memory/<agent>/ notes get the same rule check, with their own
+    content-hash grandfathering (sp-8e2df48e). Temp HOME; old notes exist BEFORE the
+    first hook call, as the 475 real ones did."""
+    bad: list[str] = []
+    home = Path(tempfile.mkdtemp(prefix="mre-ahome-"))
+    root = make_root()
+    d = home / ".claude/agent-memory/sana"
+    d.mkdir(parents=True)
+    old_a, old_b = d / "feedback_old_a.md", d / "feedback_old_b.md"
+    old_a.write_text(note())
+    old_b.write_text(note())
+    env = dict(os.environ, HOME=str(home), CLAUDE_PROJECT_DIR=str(root))
+    env.pop("KIPI_AGENT_MEMORY_CLAIM_BASELINE", None)
+    env.pop("KIPI_MEMORY_CLAIM_BASELINE", None)
+
+    def run(p: Path) -> int:
+        r = subprocess.run([sys.executable, str(lintdir / "memory-confidence-validator.py")],
+                           input=json.dumps({"tool_name": "Write", "tool_input": {"file_path": str(p)}}),
+                           env=env, capture_output=True, text=True, check=False)
+        return r.returncode
+
+    def expect(name, rc, p, text=None):
+        if text is not None:
+            p.write_text(text)
+        if run(p) != rc:
+            bad.append(name)
+
+    expect("agent: new rule note with no held_by refused", 2, d / "feedback_new.md", note())
+    expect("agent: old rule note, unchanged, grandfathered", 0, old_a)
+    expect("agent: old rule note, edited, refused", 2, old_b, note(extra="edited\n"))
+    expect("agent: new rule note held by wired code passes", 0, d / "feedback_held.md",
+           note(held="scripts/enf_hook.py"))
+    expect("agent: new non-rule note passes", 0, d / "project_plain.md",
+           note(typ="project", body="Took 4 minutes."))
+    expect("agent: MEMORY.md index is not a note", 0, d / "MEMORY.md", "# index\nNever edit this.\n")
+    return bad
+
+
 def sweep_case(lintdir: Path) -> list[str]:
     bad: list[str] = []
     root = make_root()
@@ -165,11 +204,28 @@ MUTANTS = [
 ]
 
 
-def mutated_dir(old: str, new: str) -> Path:
+# (name, old, new, file) mutants for the agent-memory clause.
+AGENT_MUTANTS = [
+    ("agent notes judged against the projects baseline",
+     "base = memory_baseline(exclude=path, agent=is_agent_memory(path))",
+     "base = memory_baseline(exclude=path, agent=False)", "capability-claim-lint.py"),
+    ("agent notes never grandfathered",
+     "        if base.get(os.path.realpath(path)) == _sha(text):",
+     "        if False:", "capability-claim-lint.py"),
+    ("agent notes out of the validator's scope",
+     "    return (\"/.claude/agent-memory/\" in norm and norm.endswith(\".md\")",
+     "    return (False and norm.endswith(\".md\")", "memory-confidence-validator.py"),
+    # No mutant for the MEMORY.md exclusion inside agent_note_in_scope: main() routes
+    # the index through agent_index_in_scope first and exits, so that clause is a
+    # belt-and-braces duplicate and its mutant is equivalent (it survived on purpose).
+]
+
+
+def mutated_dir(old: str, new: str, fname: str = "capability-claim-lint.py") -> Path:
     d = Path(tempfile.mkdtemp(prefix="mre-mut-"))
     for f in FILES:
         shutil.copy(HERE / f, d / f)
-    p = d / "capability-claim-lint.py"
+    p = d / fname
     src = p.read_text()
     assert old in src, f"mutant target not found: {old[:40]!r}"  # a no-op mutant proves nothing
     p.write_text(src.replace(old, new, 1))
@@ -188,5 +244,10 @@ if __name__ == "__main__":
         d = mutated_dir(old, new)
         killed = bool(cases(d) or sweep_case(d))
         check(f"mutant killed: {name}", killed)
+    wrong = agent_cases(good)
+    check("real lint: agent-memory notes are checked and grandfathered", not wrong, wrong)
+    for name, old, new, fname in AGENT_MUTANTS:
+        d = mutated_dir(old, new, fname)
+        check(f"mutant killed: {name}", bool(agent_cases(d)))
     print(f"{len(FAILS)} failed")
     sys.exit(1 if FAILS else 0)

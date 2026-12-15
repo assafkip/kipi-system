@@ -484,19 +484,35 @@ def _sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", "ignore")).hexdigest()
 
 
-def memory_baseline(exclude: str | None = None) -> dict:
+def agent_memory_baseline_path() -> Path:
+    env = os.environ.get("KIPI_AGENT_MEMORY_CLAIM_BASELINE")
+    if env:
+        return Path(env)
+    return Path.home() / ".config/kipi/agent-memory-claim-baseline.json"
+
+
+def is_agent_memory(path: str | None) -> bool:
+    return bool(path) and "/.claude/agent-memory/" in str(path).replace("\\", "/")
+
+
+def memory_baseline(exclude: str | None = None, agent: bool = False) -> dict:
     """{realpath: sha256} of every auto-memory note at first use. The one writer:
     created with O_EXCL, so two hooks racing on the first write cannot both
     write it, and an existing baseline is never rewritten. `exclude` is the note
     being written right now: it is judged, never grandfathered by its own write."""
-    bp = memory_baseline_path()
+    # ASK-6247 follow-on (sp-8e2df48e): agent-memory (~/.claude/agent-memory/*/) is a
+    # SECOND baseline file, not more entries in the first. The projects baseline was
+    # written once and is never rewritten, so it cannot learn 475 notes it never saw;
+    # a shared file would either refuse every old agent note or need a rewrite.
+    bp = agent_memory_baseline_path() if agent else memory_baseline_path()
     try:
         return json.loads(bp.read_text(encoding="utf-8")).get("notes", {})
     except (OSError, ValueError):
         pass
     notes = {}
     skip = os.path.realpath(exclude) if exclude else None
-    for f in glob.glob(str(Path.home() / ".claude/projects/*/memory/*.md")):
+    pattern = ".claude/agent-memory/*/*.md" if agent else ".claude/projects/*/memory/*.md"
+    for f in glob.glob(str(Path.home() / pattern)):
         if f.endswith("/MEMORY.md") or os.path.realpath(f) == skip:
             continue
         try:
@@ -582,7 +598,8 @@ def memory_note_verdict(text: str, root: Path, path: str | None = None) -> str |
     if not note_states_rule(text):
         return None
     if path is not None:
-        if memory_baseline(exclude=path).get(os.path.realpath(path)) == _sha(text):
+        base = memory_baseline(exclude=path, agent=is_agent_memory(path))
+        if base.get(os.path.realpath(path)) == _sha(text):
             return None
     why = rule_note_verdict(text, Holders(root, user_settings=True), path)
     return None if why is None else why
