@@ -323,8 +323,12 @@ def admission_problems(title: str, description: str, row: dict | None, path=None
         if s in (adm.get("status_refuse") or ()):
             return [f"not a failure: the ticket declares Status: {s}, a report with nothing to fix"]
     # A machine report reaching the hand-filed door (/linear-drain re-filing a
-    # queued alert through mcp__linear__save_issue) is still a report.
-    if (row or {}).get("admission") != "report" and not is_machine_report(title, description):
+    # queued alert through mcp__linear__save_issue) is still a report. Only
+    # there: a registered `work` row (spillover carries a machine marker) keeps
+    # its own kind (PR #1201 round 1, minor 2).
+    kind = (row or {}).get("admission")
+    hand_door = not row or row.get("declare") == "per-ticket"
+    if kind != "report" and not (hand_door and is_machine_report(title, description)):
         return []
     for shape in adm.get("non_failure") or []:
         hit = re.search(shape["match"], title or "", re.I)

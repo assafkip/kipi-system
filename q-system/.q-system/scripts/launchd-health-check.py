@@ -900,6 +900,19 @@ def publish_heartbeat_pauses(dry_run, run_cmd=None):
         print(f"heartbeat pauses NOT published: {exc}", file=sys.stderr)
 
 
+def close_recovered_tickets(dry_run):
+    """The other half of filing: a job back at exit 0 (or its declared verdict
+    exit) closes its own launchd-failing ticket (ASK-2551). Never fatal to the
+    watchdog. Its own function so a test stubs it like file_linear_findings."""
+    try:
+        closed = _fleet_health().close_recovered_launchd(
+            apply=not dry_run, filer="launchd-health-check.py")
+        print(f"{'[dry] would close' if dry_run else 'linear: closed'} on recovery "
+              f"{closed['closed']} (errors {closed['errors']})")
+    except Exception as exc:  # noqa: BLE001
+        print(f"recovery close skipped: {type(exc).__name__}", file=sys.stderr)
+
+
 def run(dry_run):
     problems = discover_problems()
 
@@ -912,6 +925,9 @@ def run(dry_run):
     run_intent_check(dry_run, broken_labels=frozenset(
         label for label, kind, _ in problems if kind in ("failing", "not_loaded")))
     publish_heartbeat_pauses(dry_run)
+    # BEFORE the early return too: a recovery is exactly the all-healthy state
+    # (PR #1201 round 1, minor 3: placed after it, it never ran on recovery).
+    close_recovered_tickets(dry_run)
 
     if not problems:
         if dry_run:
@@ -932,15 +948,6 @@ def run(dry_run):
     # over-reported (review finding 2). Two readers of one input is the defect.
     filed = file_linear_findings(problems, apply=not dry_run)
     print(linear_report_line(filed, dry_run))
-    # The other half of filing: a job back at exit 0 (or its declared verdict
-    # exit) closes its own ticket (ASK-2551). Never fatal to the watchdog.
-    try:
-        closed = _fleet_health().close_recovered_launchd(
-            apply=not dry_run, filer="launchd-health-check.py")
-        print(f"{'[dry] ' if dry_run else ''}linear: closed on recovery {closed['closed']}"
-              f" (errors {closed['errors']})")
-    except Exception as exc:  # noqa: BLE001
-        print(f"recovery close skipped: {type(exc).__name__}", file=sys.stderr)
 
     if dry_run:
         print(f"[dry] would ping {len(due)} job(s)")

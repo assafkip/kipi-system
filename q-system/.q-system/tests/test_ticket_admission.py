@@ -265,3 +265,42 @@ def test_a_dry_run_sends_no_mutation():
     out = fhd.close_recovered_launchd(False, linear=ls, verdicts={},
                                       statuses={"io.askconsulting.ask-problem-bank": "0"})
     assert out["closed"] == 1 and ls.calls == []
+
+
+# --- PR #1201 round 1 -----------------------------------------------------------
+
+def test_a_spillover_work_row_keeps_its_kind_despite_the_machine_marker():
+    # A spillover finding is work by construction; its marker must not pull it
+    # under the report-only title shapes (review minor 2).
+    v = gate.consumer_verdict("spillover sp-abc12345 (medium) from ASK-1: kb reconcile emits "
+                              "3 advisory findings as a ticket", "", A2L)
+    assert not any(r.startswith("not a failure") for r in v["reasons"]), v["reasons"]
+
+
+def test_a_test_named_script_without_pytest_never_reaches_live_launchd(tmp_path):
+    # Review major 1: module-level test code runs where PYTEST_CURRENT_TEST is unset.
+    import subprocess
+    import sys
+    probe = tmp_path / "test_probe_close.py"
+    probe.write_text(
+        "import importlib.util, sys\n"
+        f"s = importlib.util.spec_from_file_location('f', {os.path.join(SCRIPTS, 'fleet-health-daily.py')!r})\n"
+        "f = importlib.util.module_from_spec(s); s.loader.exec_module(f)\n"
+        "f._list_exit_codes = lambda: sys.exit('LIVE LAUNCHD READ')\n"
+        "print(f.close_recovered_launchd(True))\n")
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTEST_CURRENT_TEST", "KIPI_TEST")}
+    r = subprocess.run([sys.executable, str(probe)], capture_output=True, text=True, env=env,
+                       timeout=60)
+    assert r.returncode == 0 and "skipped" in r.stdout, r.stdout + r.stderr
+
+
+def test_the_watchdog_closes_recovered_tickets_when_every_job_is_healthy(monkeypatch):
+    # Review minor 3: the all-healthy state is the one a recovery produces.
+    calls = []
+    monkeypatch.setattr(wd, "discover_problems", lambda: [])
+    monkeypatch.setattr(wd, "run_intent_check", lambda dry_run, broken_labels=None: None)
+    monkeypatch.setattr(wd, "publish_heartbeat_pauses", lambda dry_run: None)
+    monkeypatch.setattr(wd, "close_recovered_tickets", lambda dry_run: calls.append(dry_run))
+    monkeypatch.setattr(wd, "STATE_FILE", wd.Path(os.devnull + ".absent"))
+    wd.run(True)
+    assert calls == [True]

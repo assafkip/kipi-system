@@ -325,6 +325,16 @@ def _done_state_id(ls, team_id: str) -> str:
     return done[0]["id"] if done else ""
 
 
+def _under_test() -> bool:
+    """True inside any test process. PYTEST_CURRENT_TEST alone is not enough:
+    test_launchd_health_check.py runs its checks at module level, during
+    collection or standalone, where that variable is unset (PR #1201 round 1,
+    major 1, reproduced by the reviewer)."""
+    return bool(os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("KIPI_TEST") == "1"
+                or "pytest" in sys.modules
+                or os.path.basename(sys.argv[0] if sys.argv else "").startswith("test"))
+
+
 def close_recovered_launchd(apply: bool, filer: str = "fleet-health-daily.py",
                             linear=None, statuses=None, verdicts=None) -> dict:
     """Close every OPEN launchd-failing ticket whose job's last exit is 0 or a
@@ -334,7 +344,7 @@ def close_recovered_launchd(apply: bool, filer: str = "fleet-health-daily.py",
     `linear`, `statuses` ({label: status column}) and `verdicts` are injected by
     the tests so no test reaches Linear or launchd."""
     result = {"closed": 0, "errors": 0}
-    if linear is None and (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("KIPI_TEST") == "1"):
+    if linear is None and _under_test():
         # Scar, 2026-12-15, this PR's own first test run: test_launchd_health_check.py
         # drives run() with Linear stubbed only at file_linear_findings, so this new
         # call reached real Linear and closed ASK-2551. A test reaches this function
@@ -3533,7 +3543,8 @@ def main() -> int:
     outcome = file_findings(all_findings, args.apply)
     print(outcome_line(outcome))
     closed = close_recovered_launchd(args.apply)
-    print(f"  launchd-failing closed on recovery: {closed['closed']} (errors {closed['errors']})")
+    print(f"  launchd-failing {'closed' if args.apply else '[dry] would close'} on recovery: "
+          f"{closed['closed']} (errors {closed['errors']})")
 
     STATE.parent.mkdir(parents=True, exist_ok=True)
     STATE.write_text(json.dumps(
