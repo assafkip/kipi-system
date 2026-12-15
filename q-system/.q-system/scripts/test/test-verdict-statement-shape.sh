@@ -166,6 +166,13 @@ v 11 'the verdict approve was premature'     ''
 # A lower-case heading counts like an upper-case one.
 printf '## Verdict\n\n**Request changes**\n' > "$WORK/case-12.md"
 check "lower-case bare heading, token on the next line" "$WORK/case-12.md" "REQUEST CHANGES"
+# A heading whose next line is itself the statement. The heading look-ahead used to
+# consume that line and drop it, so an earlier quoted verdict won: 118 real codex
+# reviews have this shape and 4 flipped REQUEST CHANGES -> APPROVE (PR #1197 round 1).
+printf 'VERDICT: APPROVE\n\n## Verdict\n\n**VERDICT: REQUEST CHANGES**\n' > "$WORK/case-13.md"
+check "heading then a VERDICT line: the statement line still counts" "$WORK/case-13.md" "REQUEST CHANGES"
+printf 'VERDICT: APPROVE\n\n## VERDICT\n\n**Verdict:** request changes\n' > "$WORK/case-14.md"
+check "upper-case heading then a mixed-case VERDICT line" "$WORK/case-14.md" "REQUEST CHANGES"
 
 echo "  $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

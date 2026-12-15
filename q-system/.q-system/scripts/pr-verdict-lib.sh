@@ -123,6 +123,10 @@ extract_verdict() {
     # Under a bare heading the FIRST non-blank line decides, and it decides either
     # way: prose there is not a verdict, it is a heading with no statement under
     # it. Continuing to scan would walk into the next paragraph.
+    # A line that is itself a marker is a statement, not the answer under a heading: it
+    # falls through to the marker rule. Consuming it dropped "## Verdict" then
+    # "**VERDICT: REQUEST CHANGES**", and an earlier quoted APPROVE won (PR #1197 r1).
+    awaiting && marker { awaiting = 0 }
     awaiting {
       if (line ~ /^[[:space:]]*$/) next
       awaiting = 0
