@@ -132,7 +132,9 @@ class SpawnerClosesTheLifeline(unittest.TestCase):
             seen["fd"], seen["pass_fds"] = fd, kw["pass_fds"]
             raise subprocess.TimeoutExpired(cmd, 1)
 
+        # _uv_available patched: CI has no uv, and the spawn is faked anyway.
         with mock.patch.object(eb, "ensure_declared_env"), \
+                mock.patch.object(eb, "_uv_available", return_value=True), \
                 mock.patch.object(eb.os, "pipe", spy_pipe), \
                 mock.patch.object(eb.subprocess, "run", fake_run):
             with self.assertRaises(ScorerUnavailable):
