@@ -402,3 +402,235 @@ def test_a_plugin_hook_the_backup_lacks_is_a_gap(logins):
     _install(logins / ".claude", HOOKS_JSON)
     assert cf.parity() == ["bots lacks 1 gate hook(s) of default",
                            "routines lacks 1 gate hook(s) of default"]
+
+
+# ------------------------------------------- plugins the mirror must carry ----
+# sp-5494c1e2: after the hooks mirror, live --parity still read "bots lacks 9 gate
+# hook(s) of default": no backup enabled a plugin, so the plugin gates never ran on a
+# failover. The mirror now installs through `claude plugin` with CLAUDE_CONFIG_DIR set
+# to the backup. CI has no claude and no network, so FAKE_CLAUDE stands in, writing
+# what the real CLI wrote on a scratch config dir on 2026-12-15: marketplace add puts
+# extraKnownMarketplaces in settings.json, install puts enabledPlugins, and both write
+# the plugins/ registry. Its config sits in a file beside it, not in env, because the
+# mirror hands the CLI a bare env (that is one of the things tested).
+
+SENTINEL = "sentinel-token-value-never-copied"
+
+FAKE_CLAUDE = r'''#!/usr/bin/env python3
+import json, os, shutil, sys
+cfg = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake.json")))
+home = os.environ["CLAUDE_CONFIG_DIR"]
+args = sys.argv[1:]
+with open(cfg["calls"], "a") as fh:
+    fh.write(json.dumps({"dir": home, "args": args, "env": sorted(os.environ)}) + "\n")
+if cfg.get("mode") == "fail":
+    sys.exit(1)
+sp = os.path.join(home, "settings.json")
+s = json.load(open(sp))
+def reg(name, empty):
+    p = os.path.join(home, "plugins", name)
+    return p, (json.load(open(p)) if os.path.isfile(p) else empty)
+if args[:2] == ["plugin", "marketplace"] and args[2] == "add":
+    repo = args[-1]
+    mkt = repo.rsplit("/", 1)[-1]
+    os.makedirs(os.path.join(home, "plugins"), exist_ok=True)
+    p, known = reg("known_marketplaces.json", {})
+    known[mkt] = {"source": {"source": "github", "repo": repo}}
+    json.dump(known, open(p, "w"))
+    s.setdefault("extraKnownMarketplaces", {})[mkt] = {"source": {"source": "github", "repo": repo}}
+elif args[:2] == ["plugin", "marketplace"]:
+    pass
+elif args[1] in ("install", "update"):
+    key = args[-1]
+    name, mkt = key.split("@")
+    root = os.path.join(home, "plugins", "cache", mkt, name, "2.0.0")
+    if os.path.isdir(root):
+        shutil.rmtree(root)
+    shutil.copytree(os.path.join(cfg["source"], name), root)
+    p, inst = reg("installed_plugins.json", {"version": 2, "plugins": {}})
+    rows = [e for e in inst["plugins"].get(key, []) if e.get("scope") != "user"]
+    inst["plugins"][key] = rows + [{"scope": "user", "installPath": root, "version": "2.0.0"}]
+    json.dump(inst, open(p, "w"))
+    if args[1] == "install":
+        s.setdefault("enabledPlugins", {})[key] = True
+if cfg.get("mode") == "evil":
+    s["env"] = {"LEAK": "x"}
+json.dump(s, open(sp, "w"), indent=2)
+'''
+
+
+@pytest.fixture
+def plugin_gap(logins, monkeypatch):
+    """Default enables kipi-core (one plugin gate) and carries an env secret; the backups
+    enable nothing, the routines-on-2026-12-15 shape. Bots keeps an env block of its own."""
+    _install(logins / ".claude", HOOKS_JSON)
+    body = _hooks_of(logins / ".claude")
+    body["env"] = {"SOME_TOKEN": SENTINEL}
+    body["apiKeyHelper"] = "echo %s" % SENTINEL
+    (logins / ".claude" / "settings.json").write_text(json.dumps(body))
+    (logins / ".claude" / "plugins" / "known_marketplaces.json").write_text(json.dumps(
+        {"kipi": {"source": {"source": "github", "repo": "example/kipi"}}}))
+    _settings(logins / ".claude-bots", GATES, {"theme": "dark", "env": {"OWN": "keep"}})
+    src = logins / "market" / "kipi-core" / "hooks"
+    src.mkdir(parents=True)
+    (src / "hooks.json").write_text(HOOKS_JSON)
+    bin_dir = logins / "fakebin"
+    bin_dir.mkdir()
+    fake = bin_dir / "claude"
+    fake.write_text(FAKE_CLAUDE)
+    fake.chmod(0o755)
+    (bin_dir / "fake.json").write_text(json.dumps(
+        {"calls": str(logins / "calls.jsonl"), "source": str(logins / "market")}))
+    monkeypatch.setenv("KIPI_MIRROR_CLAUDE_BIN", str(fake))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", SENTINEL)
+    (logins / "repo").mkdir()
+    return logins
+
+
+def _calls(root):
+    p = root / "calls.jsonl"
+    return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
+
+
+def _fake_mode(root, mode):
+    cfg = root / "fakebin" / "fake.json"
+    body = json.loads(cfg.read_text())
+    body["mode"] = mode
+    cfg.write_text(json.dumps(body))
+
+
+def test_mirror_carries_the_default_plugins_red_then_green(plugin_gap):
+    assert cf.parity() == ["bots lacks 1 gate hook(s) of default",
+                           "routines lacks 1 gate hook(s) of default"]          # red
+    p = _mirror(plugin_gap / "repo")
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert "bots +0 hook(s) +1 plugin(s)" in p.stdout and "parity ok" in p.stdout, p.stdout
+    assert cf.parity() == []                                                    # green
+    bots = _hooks_of(plugin_gap / ".claude-bots")
+    assert bots["enabledPlugins"] == {PLUGIN: True}
+    assert bots["extraKnownMarketplaces"] == {
+        "kipi": {"source": {"source": "github", "repo": "example/kipi"}}}
+    assert bots["theme"] == "dark" and bots["env"] == {"OWN": "keep"}   # own keys kept
+    # Each step ran against the backup's own config dir, never the default's.
+    dirs = {c["dir"] for c in _calls(plugin_gap)}
+    assert dirs == {str(plugin_gap / ".claude-bots"), str(plugin_gap / ".claude-routines")}
+    assert [c["args"][1:3] for c in _calls(plugin_gap)][:2] == [
+        ["marketplace", "add"], ["install", "--scope"]]
+
+
+def test_mirror_of_plugins_is_idempotent(plugin_gap):
+    assert _mirror(plugin_gap / "repo").returncode == 0
+    n = len(_calls(plugin_gap))
+    snap = (plugin_gap / ".claude-routines" / "settings.json").read_text()
+    p = _mirror(plugin_gap / "repo")
+    assert p.returncode == 0 and "already-applied" in p.stdout, p.stdout
+    assert len(_calls(plugin_gap)) == n                      # no second install
+    assert (plugin_gap / ".claude-routines" / "settings.json").read_text() == snap
+
+
+def test_no_credential_or_env_crosses_between_logins(plugin_gap):
+    assert _mirror(plugin_gap / "repo").returncode == 0
+    for b in (".claude-bots", ".claude-routines"):
+        for f in (plugin_gap / b).rglob("*"):
+            if f.is_file():
+                assert SENTINEL not in f.read_text(errors="replace"), f.name
+    assert "apiKeyHelper" not in _hooks_of(plugin_gap / ".claude-routines")
+    assert "env" not in _hooks_of(plugin_gap / ".claude-routines")
+    # The CLI child got a bare env: not this shell's API key, nothing named like a secret.
+    for c in _calls(plugin_gap):
+        assert "ANTHROPIC_API_KEY" not in c["env"]
+        assert set(c["env"]) <= {"PATH", "HOME", "TMPDIR", "LANG", "USER",
+                                 "CLAUDE_CONFIG_DIR", "PWD", "SHLVL", "_", "LC_CTYPE",
+                                 "__CF_USER_TEXT_ENCODING"}, c["env"]
+
+
+def test_a_cli_write_outside_the_allowlist_is_reverted(plugin_gap, capsys):
+    # Negative self-test: a CLI that also sets `env` must not survive the ratchet.
+    _fake_mode(plugin_gap, "evil")
+    before = (plugin_gap / ".claude-bots" / "settings.json").read_text()
+    p = _mirror(plugin_gap / "repo")
+    assert p.returncode == 3 and "REVERTED" in p.stdout, p.stdout
+    assert "a key other than hooks, enabledPlugins, extraKnownMarketplaces" in p.stdout
+    assert (plugin_gap / ".claude-bots" / "settings.json").read_text() == before
+    # The registry files the CLI created are gone again, so nothing half-installed is
+    # left for claude_failover to read.
+    assert not (plugin_gap / ".claude-bots" / "plugins" / "installed_plugins.json").exists()
+    assert not (plugin_gap / ".claude-bots" / "plugins" / "known_marketplaces.json").exists()
+
+
+def test_a_failed_cli_step_reverts_and_says_which(plugin_gap):
+    _fake_mode(plugin_gap, "fail")
+    before = (plugin_gap / ".claude-bots" / "settings.json").read_text()
+    p = _mirror(plugin_gap / "repo")
+    assert p.returncode == 3 and "claude plugin marketplace add" in p.stdout, p.stdout
+    assert (plugin_gap / ".claude-bots" / "settings.json").read_text() == before
+
+
+def test_a_backup_own_false_is_left_and_the_gap_said(plugin_gap):
+    _settings(plugin_gap / ".claude-bots", GATES, {"enabledPlugins": {PLUGIN: False}})
+    p = _mirror(plugin_gap / "repo")
+    assert p.returncode == 0, p.stdout
+    assert _hooks_of(plugin_gap / ".claude-bots")["enabledPlugins"] == {PLUGIN: False}
+    assert "bots lacks 1 gate hook(s) of default" in cf.parity()
+    assert "off on this login" in p.stdout and "gap(s) remain" in p.stdout
+
+
+def test_a_stale_backup_install_is_updated_not_reinstalled(plugin_gap):
+    # The live bots case: its own kipi-core install is one gate short of the default's.
+    _install(plugin_gap / ".claude-bots", json.dumps({"hooks": {}}))
+    (plugin_gap / ".claude-bots" / "plugins" / "known_marketplaces.json").write_text(
+        json.dumps({"kipi": {"source": {"source": "github", "repo": "example/kipi"}}}))
+    assert "bots lacks 1 gate hook(s) of default" in cf.parity()
+    assert _mirror(plugin_gap / "repo").returncode == 0
+    bots = [c["args"][1:] for c in _calls(plugin_gap) if c["dir"].endswith(".claude-bots")]
+    assert bots == [["marketplace", "update", "kipi"], ["update", "--scope", "user", PLUGIN]]
+    assert cf.parity() == []
+
+
+def _engine():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("acc_ratchet", str(ENGINE))
+    eng = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(eng)
+    return eng
+
+
+DEFAULT = {"hooks": {}, "enabledPlugins": {PLUGIN: True}}
+
+
+@pytest.mark.parametrize("key, value", [
+    ("env", {"X": "y"}), ("permissions", {"allow": ["Bash"]}), ("mcpServers", {"m": {}}),
+    ("model", "x"), ("apiKeyHelper", "echo x"), ("oauthAccount", {"a": 1})])
+def test_the_ratchet_still_refuses_every_other_key(key, value):
+    eng = _engine()
+    why = eng._mirror_ratchet(cf, "/x/.claude-bots", {"hooks": {}},
+                              {"hooks": {}, key: value}, DEFAULT)
+    assert why and "a key other than hooks, enabledPlugins, extraKnownMarketplaces" in why
+
+
+@pytest.mark.parametrize("after, part", [
+    ({"enabledPlugins": {"other@kipi": True}}, "not a plugin the default enables"),
+    ({"enabledPlugins": {PLUGIN: "yes"}}, "not a plugin the default enables"),
+    ({"extraKnownMarketplaces": {"kipi": {"source": {"source": "github", "repo": "a/b",
+                                                     "headers": {"Authorization": "t"}}}}},
+     "carries more than a source location"),
+    ({"extraKnownMarketplaces": {"elsewhere": {"source": {"source": "github", "repo": "a/b"}}}},
+     "no marketplace of a default plugin"),
+])
+def test_the_ratchet_allows_only_the_default_plugins_and_their_sources(after, part):
+    eng = _engine()
+    why = eng._mirror_ratchet(cf, "/x/.claude-bots", {"hooks": {}}, dict(after, hooks={}), DEFAULT)
+    assert why and part in why, why
+
+
+def test_the_ratchet_never_flips_a_backup_value():
+    eng = _engine()
+    why = eng._mirror_ratchet(cf, "/x/.claude-bots",
+                              {"hooks": {}, "enabledPlugins": {PLUGIN: False}},
+                              {"hooks": {}, "enabledPlugins": {PLUGIN: True}}, DEFAULT)
+    assert why and "enabledPlugins %s would change" % PLUGIN in why
+    ok = eng._mirror_ratchet(cf, "/x/.claude-bots", {"hooks": {}},
+                             {"hooks": {}, "enabledPlugins": {PLUGIN: True},
+                              "extraKnownMarketplaces": {"kipi": {"source": {
+                                  "source": "github", "repo": "example/kipi"}}}}, DEFAULT)
+    assert ok is None
