@@ -215,6 +215,16 @@ def test_a_transient_busy_between_dirty_ticks_does_not_page_again(world):
     assert len(world["paged"]()) == 1, world["paged"]()
 
 
+def test_an_unchanged_held_state_is_logged_once(world):
+    # First live install: 5 diverged trees logged on every tick, 1440 repeat lines a day.
+    git(world["run"], "commit", "-q", "--allow-empty", "-m", "local")  # ahead
+    world["gain_commit"]("v2")  # and behind: diverged
+    first, second = world["tick"](), world["tick"]()
+    assert "run: diverged" in first
+    assert "run: diverged" not in second
+    assert "tick: diverged 1" in second  # the tally still names it every tick
+
+
 def test_the_default_registry_is_the_repo_root_copy():
     # PR #1192 review minor 1: TREE was q-system/, so the fallback never existed.
     import importlib.util

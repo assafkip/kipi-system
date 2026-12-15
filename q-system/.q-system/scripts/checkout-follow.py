@@ -137,7 +137,10 @@ def outcome(target: dict, state: str, detail: str) -> str:
         state = "busy-stuck"  # a new state, so it pages once; `since` keeps the first busy
     if state == "ok" and prev.get("state") == "ok" and not detail.startswith("fast-forwarded"):
         return state  # the no-op tick: 16 targets x 288 ticks a day would bury the log
-    log(f"{name}: {state}: {detail}")
+    # An unchanged held state is logged once, when it starts: the first live install logged
+    # 5 diverged client trees on every tick, 1440 repeat lines a day (ASK-7062, after #1193).
+    if not (state == prev.get("state") and state not in ("busy", "busy-stuck")):
+        log(f"{name}: {state}: {detail}")
     # ONCE PER STATE SINCE THE LAST ok, not once per change from the previous tick. A
     # transient busy or fetch-failed tick between two dirty ticks re-paged the same dirt
     # (PR #1192 review minor 2). `paged` holds every state already delivered; only ok
