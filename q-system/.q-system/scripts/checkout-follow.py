@@ -395,7 +395,7 @@ def merge_follow(target: dict, path: str, ref: str, behind: int) -> str:
             # Never `merge --abort` here: on a dirty tree it can throw away his edits.
             return outcome(target, "merge-stopped",
                            f"git merge of {behind} commits stopped mid-way after a clean preflight; "
-                           f"MERGE_HEAD left for a person: {why}")
+                           f"MERGE_HEAD left in place for Sana, whose Linear ticket this page files: {why}")
         return outcome(target, "refused", f"git merge of {behind} commits refused, tree untouched: {why}")
     after = count(path, f"HEAD..{ref}")
     return outcome(target, "ok" if after == 0 else "measure-failed",
