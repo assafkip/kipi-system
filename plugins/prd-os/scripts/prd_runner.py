@@ -57,6 +57,7 @@ from config import Config, ConfigError, load as load_config  # noqa: E402
 from concurrency import ConcurrencyError, assert_no_active_issue  # noqa: E402
 import runtime_receipt  # noqa: E402
 import ledger_fragments  # noqa: E402
+import review_rounds  # noqa: E402
 
 
 PRD_STATES = ("idea", "draft", "in-review", "approved", "archived")
@@ -3493,6 +3494,39 @@ def spillover_provenance_split(items: list) -> dict:
     return split
 
 
+def cmd_review_round(cfg: Config, args: argparse.Namespace) -> int:
+    """Claim (or, with --dry, check) one PRD review round before the reviewer runs.
+
+    ASK-6627: rounds are counted and capped in code. Standard 2, adversarial 1, and a
+    second standard round only when the first recorded a blocker or major. findings_writer
+    begins a round itself when none is claimed, so this verb only moves the refusal BEFORE
+    the reviewer is paid for; skipping it skips no count.
+    """
+    prd_id = args.prd_id
+    try:
+        if args.dry:
+            got = review_rounds.check(cfg, prd_id, args.kind)
+        else:
+            rnd = review_rounds.begin(cfg, prd_id, args.kind)
+            got = {"round": rnd.number}
+    except (review_rounds.RoundRefused, ValueError) as exc:
+        sys.stderr.write(f"refusing review round: {exc}\n")
+        return 2
+    print(json.dumps({"prd_id": prd_id, "kind": args.kind, "round": got["round"],
+                      "caps": review_rounds.CAPS, "dry": bool(args.dry)}))
+    return 0
+
+
+def cmd_cap_evidence(cfg: Config, args: argparse.Namespace) -> int:
+    """Print what the decision run reads before it grants an extra round (read-only).
+
+    review-cap-decide.py runs this itself, so the evidence comes from the PRD's own files
+    and never from the agent that is asking for the round.
+    """
+    print(json.dumps(review_rounds.evidence(cfg, args.prd_id, args.kind)))
+    return 0
+
+
 def cmd_gates(cfg: Config, args) -> int:
     """gates list prints the registry; gates run executes regression gates from
     the repo root (operator-authored shell commands, the same trust boundary
@@ -3774,6 +3808,17 @@ def main(argv: list[str] | None = None) -> int:
     p_advance = sub.add_parser("advance")
     p_advance.add_argument("new_status")
     p_advance.set_defaults(func=cmd_advance)
+
+    p_rr = sub.add_parser("review-round", help="claim one PRD review round (counted and capped in code)")
+    p_rr.add_argument("prd_id")
+    p_rr.add_argument("--kind", choices=review_rounds.KINDS, default="standard")
+    p_rr.add_argument("--dry", action="store_true", help="check only; claim nothing")
+    p_rr.set_defaults(func=cmd_review_round)
+
+    p_ce = sub.add_parser("cap-evidence", help="read-only evidence for the extra-round decision run")
+    p_ce.add_argument("prd_id")
+    p_ce.add_argument("--kind", choices=review_rounds.KINDS, default="standard")
+    p_ce.set_defaults(func=cmd_cap_evidence)
 
     sub.add_parser("archive").set_defaults(func=cmd_archive)
     sub.add_parser("clear").set_defaults(func=cmd_clear)

@@ -98,4 +98,4 @@ Close the active DSSE issue. Execute in order:
 
 If `close` exits non-zero, the runner names what is missing (receipt or pending finding id). Re-run `status` and `issue_findings.py list --only-pending` and report. Do not edit the spec or state file manually to bypass the gate.
 
-The closeout command never re-runs Codex on its own. If the founder wants another review pass after patches, they explicitly invoke `/issue-review` (which will block at the iteration cap unless `ISSUE_ALLOW_REVIEW_REPEAT=1` is set).
+The closeout command never re-runs Codex on its own. If the founder wants another review pass after patches, they explicitly invoke `/issue-review` (which will block at the iteration cap unless a grant from the decision run, `review-cap-decide.py`, covers a round).

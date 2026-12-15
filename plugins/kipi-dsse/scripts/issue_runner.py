@@ -71,13 +71,24 @@ import runtime_receipt  # noqa: E402
 import check_budget  # noqa: E402
 import ledger_fragments  # noqa: E402
 import work_item_age  # noqa: E402
+import review_cap_grants  # noqa: E402
+import review_discipline  # noqa: E402
+import issue_findings  # noqa: E402
 
 
 RECEIPT_FIELDS = ("verified", "reviewed", "findings_triaged")
 REVIEW_KINDS = ("standard", "adversarial")
 # The per-kind caps live in check_budget.DEPTH, keyed by the diff's ASK-1749 size class
 # (ASK-3827). They were one fixed {"standard": 2, "adversarial": 1} for every issue.
-REVIEW_CAP_OVERRIDE_ENV = "ISSUE_ALLOW_REVIEW_REPEAT"
+#
+# THE CAP OVERRIDE IS NOT AN ENV VAR AND NOT A FOUNDER COMMAND (ASK-6627, founder 2026-12-15).
+# ISSUE_ALLOW_REVIEW_REPEAT=1 was set from the agent's own shell, so any agent could skip the
+# cap it was bound by. A root-owned record fixed that and put a privileged command on the
+# founder for every PR, which he refused ("overkill"). Extra rounds now come from a grant written by the
+# decision run (q-system/.q-system/scripts/review-cap-decide.py) and read here through
+# review_cap_grants.read_grant. The reader is a module attribute so a test can point it at a
+# fixture ledger; no env var reaches it.
+_grant_reader = review_cap_grants.read_grant
 
 CONFIG_RELPATH = ".prd-os/config.json"
 DEFAULT_ISSUES_DIR = ".prd-os/issues"
@@ -2292,6 +2303,138 @@ def _required_review_kinds(sized: dict) -> list[str]:
     return [k for k in REVIEW_KINDS if caps[k] > 0]
 
 
+def _worktree_tree(repo_root: Path) -> str | None:
+    """A git tree id of the working tree as it is now, without touching the real index.
+
+    The review delta is the diff between the tree one round read and the tree the next one
+    reads. Uncommitted work is the normal state of an open issue, so HEAD would not do. The
+    scratch index starts as a copy of the real one so `add -A` re-hashes only what changed.
+    """
+    import shutil
+    import tempfile
+    try:
+        idx = subprocess.run(["git", "rev-parse", "--git-path", "index"], cwd=str(repo_root),
+                             capture_output=True, text=True, check=True).stdout.strip()
+        with tempfile.TemporaryDirectory() as td:
+            scratch = os.path.join(td, "index")
+            src = idx if os.path.isabs(idx) else str(repo_root / idx)
+            if os.path.isfile(src):
+                shutil.copyfile(src, scratch)
+            env = {**os.environ, "GIT_INDEX_FILE": scratch}
+            subprocess.run(["git", "add", "-A"], cwd=str(repo_root), env=env,
+                           capture_output=True, check=True)
+            return subprocess.run(["git", "write-tree"], cwd=str(repo_root), env=env,
+                                  capture_output=True, text=True, check=True).stdout.strip() or None
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def _tree_delta(repo_root: Path, old: str | None, new: str | None) -> str | None:
+    """Unified diff old..new (no context lines), or None when it cannot be built."""
+    if not old or not new:
+        return None
+    try:
+        return subprocess.run(["git", "diff", "--no-color", "-U0", "--no-ext-diff", old, new],
+                              cwd=str(repo_root), capture_output=True, text=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def _findings_records(paths: Paths, issue_id: str) -> list:
+    path = _findings_path(paths, issue_id)
+    if not path.is_file():
+        return []
+    out = []
+    for raw in path.read_text().splitlines():
+        if raw.strip():
+            try:
+                out.append(json.loads(raw))
+            except ValueError:
+                continue
+    return out
+
+
+def _used_grants(state: dict) -> set:
+    return {e.get("grant") for e in state.get("review_log", []) if e.get("grant")}
+
+
+def _round_verdict(paths: Paths, state: dict, kind: str, current: int, cap: int) -> tuple:
+    """(allowed, refusal-or-empty, grant_id-or-None) for claiming round current+1 of `kind`.
+
+    Two rules, both in code (ASK-6627):
+      - the size class's cap;
+      - a round after the first only when the previous round of this kind RECORDED a blocker
+        or major (founder ruling 2026-11-14: "a second round only for a blocker or major,
+        delta only"). A round that raised nothing, or that never recorded its findings, does
+        not earn another.
+    A refusal on either is lifted only by a grant for this issue, this kind and this exact
+    worktree tree that no earlier claim used. The grant id is returned so the claim records it
+    in review_log, which is what "used" means.
+    """
+    issue_id = state["issue_id"]
+    refusal = ""
+    if current >= cap:
+        refusal = (f"review cap reached for {kind}: {current}/{cap}. Findings beyond this "
+                   f"round should auto-defer.")
+    elif current >= 1:
+        got = issue_findings.previous_round_severities(
+            _findings_records(paths, issue_id), kind, current)
+        if not got & {"blocker", "major"}:
+            seen = ("only " + ", ".join(sorted(x for x in got if x))) if got else "no findings"
+            refusal = (f"a {kind} round {current + 1} needs round {current} to have recorded a "
+                       f"blocker or major (founder ruling 2026-11-14: a second round only for "
+                       f"a blocker or major, delta only). Round {current} recorded {seen}. "
+                       f"Record its findings with issue_findings.py add first, or fix and close.")
+    if not refusal:
+        return True, "", None
+    grant, why = _grant_reader(issue_id, kind, _worktree_tree(paths.repo_root) or "",
+                               _used_grants(state))
+    if grant is None:
+        return False, (f"{refusal} No grant: {why}. "
+                       + review_cap_grants.decide_help("issue", issue_id, kind)), None
+    return True, "", grant["id"]
+
+
+def cmd_cap_evidence(paths: Paths, args: argparse.Namespace) -> int:
+    """Print what the decision run reads before it grants an extra round (read-only).
+
+    review-cap-decide.py runs this itself, so the evidence is computed from this issue's own
+    state and findings, never taken from the agent that is asking for the round.
+    """
+    state = _read_state(paths)
+    issue_id = state.get("issue_id")
+    if not issue_id:
+        sys.stderr.write("no active issue\n")
+        return 2
+    now = _worktree_tree(paths.repo_root) or ""
+    log = state.get("review_log", [])
+    last = next((e.get("tree") for e in reversed(log) if e.get("kind") == args.kind), None) or ""
+    open_findings = [{"id": r.get("id"), "severity": r.get("severity")}
+                     for r in _findings_records(paths, issue_id) if r.get("disposition") == "pending"]
+    print(json.dumps({
+        "subject_type": "issue", "subject": issue_id, "review_kind": args.kind, "digest": now,
+        "last_reviewed_digest": last, "delta": bool(last) and bool(now) and now != last,
+        "open_findings": open_findings,
+        "rounds_used": len([e for e in log if e.get("kind") == args.kind])}))
+    return 0
+
+
+def _open_claim(state: dict, kind: str):
+    """The latest claimed round of `kind` that no completion has closed, or None.
+
+    Mirrors the PRD side's review_rounds._open_claim. Scar (PR #1202 round 3): a claim whose
+    reviewer never returned had no exit. The second-round rule needs a recorded blocker or
+    major and the decision gate needs one or a delta, and a round that never finished has
+    neither, so both refused the same state and the issue sat on a slot nothing could fill.
+    A claimed-but-unfinished round is retried, not recounted.
+    """
+    done = ((state.get("review_completions") or {}).get(kind) or {}).get("round") or 0
+    for e in reversed(state.get("review_log") or []):
+        if e.get("kind") == kind:
+            return e if (e.get("round") or 0) > done else None
+    return None
+
+
 def cmd_record_review(paths: Paths, args: argparse.Namespace) -> int:
     if args.kind not in REVIEW_KINDS:
         sys.stderr.write(f"kind must be one of {REVIEW_KINDS}; got {args.kind!r}\n")
@@ -2307,23 +2450,45 @@ def cmd_record_review(paths: Paths, args: argparse.Namespace) -> int:
     sized = check_budget.size_class(paths.repo_root)
     caps = check_budget.depth(sized["class"])["review_cap"]
     cap = caps[args.kind]
-    override = os.environ.get(REVIEW_CAP_OVERRIDE_ENV) == "1"
+    reuse = _open_claim(state, args.kind)
+    if reuse:
+        allowed, refusal, grant_id = True, "", None
+    else:
+        allowed, refusal, grant_id = _round_verdict(paths, state, args.kind, current, cap)
     if args.dry:
         sys.stderr.write(f"size class {sized['class']}: cap: standard {caps['standard']}, "
                          f"adversarial {caps['adversarial']} ({'; '.join(sized['reasons'])})\n")
         print(json.dumps({"dry": True, "kind": args.kind, "size_class": sized["class"],
                           "reasons": sized["reasons"], "caps": caps, "round": current,
-                          "would_claim": current < cap or override}))
+                          "would_claim": allowed, "reuse": bool(reuse),
+                          # The cause, so a caller never guesses it from a boolean (PR #1202
+                          # round 3: the import precheck called every refusal "cap reached").
+                          "refusal": refusal}))
         return 0
-    if current >= cap and not override:
-        sys.stderr.write(
-            f"review cap reached for {args.kind}: {current}/{cap} "
-            f"(size class {sized['class']}: {sized['reasons'][0]}). "
-            f"Findings beyond this round should auto-defer. "
-            f"Override with {REVIEW_CAP_OVERRIDE_ENV}=1 if you really want another round.\n"
-        )
+    if reuse:
+        print(json.dumps({"kind": args.kind, "round": reuse["round"], "cap": cap,
+                          "capped": rounds[args.kind] >= cap, "size_class": sized["class"],
+                          "caps": caps, "reuse": True}))
+        return 0
+    if not allowed:
+        sys.stderr.write(f"{refusal} (size class {sized['class']}: {sized['reasons'][0]})\n")
         return 2
     rounds[args.kind] = current + 1
+    # The delta this round is measured against: the tree the previous round of this kind read.
+    # issue_findings.py add reads the context file; no context means no claim, no filter.
+    tree = _worktree_tree(paths.repo_root)
+    log = state.setdefault("review_log", [])
+    prior_tree = next((e.get("tree") for e in reversed(log) if e.get("kind") == args.kind), None)
+    entry = {"kind": args.kind, "round": rounds[args.kind], "tree": tree, "at": _now_iso()}
+    if grant_id:
+        entry["grant"] = grant_id  # the use: _used_grants reads it back
+    log.append(entry)
+    ctx_path = issue_findings.context_path(paths.repo_root, state["issue_id"])
+    ctx_path.parent.mkdir(parents=True, exist_ok=True)
+    ctx_path.write_text(json.dumps({
+        "issue_id": state["issue_id"], "kind": args.kind, "round": rounds[args.kind],
+        "delta": _tree_delta(paths.repo_root, prior_tree, tree) if prior_tree else None,
+    }))
     # CLAIMS THE SLOT. Deliberately does NOT write the `reviewed` receipt.
     #
     # It did, for one commit, and Codex caught it with a reproducer (PR #110
@@ -2687,9 +2852,8 @@ def cmd_import_review(paths: Paths, args: argparse.Namespace) -> int:
         dry = json.loads(out.getvalue())
         if not dry["would_claim"]:
             sys.stderr.write(
-                f"refusing import: review cap reached for {k}: {dry['round']}/{dry['caps'][k]} "
-                f"(size class {dry['size_class']}). Nothing was claimed. A slot claimed by a "
-                f"review that never completed needs {REVIEW_CAP_OVERRIDE_ENV}=1 to import.\n")
+                f"refusing import for {k} (round {dry['round']}, cap {dry['caps'][k]}, size "
+                f"class {dry['size_class']}). Nothing was claimed. {dry['refusal']}\n")
             return 2
     # The findings go in before any slot is claimed: a ledger refusal is still a refusal
     # that burns nothing, and a crash after this point leaves true rows a retry dedupes.
@@ -2841,6 +3005,10 @@ def main(argv: list[str] | None = None) -> int:
                             help="path to the reviewer's OWN output; hashed and "
                                  "sealed into the receipt")
     p_complete.set_defaults(func=cmd_complete_review)
+
+    p_ce = sub.add_parser("cap-evidence", help="read-only evidence for the extra-round decision run")
+    p_ce.add_argument("--kind", choices=REVIEW_KINDS, default="standard")
+    p_ce.set_defaults(func=cmd_cap_evidence)
 
     p_record = sub.add_parser("record-review")
     p_record.add_argument("kind", help="standard|adversarial")

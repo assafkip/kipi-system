@@ -26,7 +26,7 @@ Use this when you realize mid-build that the spec was wrong. The flow:
 
 3. Exit 0 means the amendment is logged. Exit 2 means either no active issue or missing `--reason`.
 
-4. Re-run `/issue-verify` to regenerate the verified receipt against the new scope. Then `/issue-review` for the reviewed receipt. The runner's review-rounds cap still applies; amending does not grant extra review budget. If a full standard + adversarial pair already ran pre-amend, `ISSUE_ALLOW_REVIEW_REPEAT=1` is the override knob.
+4. Re-run `/issue-verify` to regenerate the verified receipt against the new scope. Then `/issue-review` for the reviewed receipt. The runner's review-rounds cap still applies; amending does not grant extra review budget. If a full standard + adversarial pair already ran pre-amend, only a grant from the decision run (`review-cap-decide.py`, evidence-gated, one round, logged) grants another round.
 
 5. On `/issue-closeout`, `close` flushes all entries from `state.amendments` into an `## Amendments` section at the bottom of the spec file. That becomes the permanent audit record. After close, the spec shows exactly what was amended, when, why, and what the scope looked like before and after each amendment.
 

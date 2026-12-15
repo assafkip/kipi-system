@@ -888,7 +888,7 @@ def seeded_ledger(repo: Path, n_agree: int, n_total: int) -> None:
         finding_body = f"case {index}: distinct fixture objection"
         proc_add = subprocess.run(
             [sys.executable, str(SCRIPTS_DIR / "findings_writer.py"), "add",
-             PRD_ID, "--source", "codex-review"],
+             PRD_ID, "--source", "manual"],
             cwd=str(repo), capture_output=True, text=True,
             env={**os.environ, "CLAUDE_PROJECT_DIR": str(repo)},
             input=json.dumps([{"severity": "major", "body": finding_body}]),
@@ -1029,7 +1029,7 @@ def seed_override_pattern(repo: Path, count: int) -> None:
     for index in range(count):
         proc_add = subprocess.run(
             [sys.executable, str(SCRIPTS_DIR / "findings_writer.py"), "add",
-             PRD_ID, "--source", "codex-review"],
+             PRD_ID, "--source", "manual"],
             cwd=str(repo), capture_output=True, text=True,
             env={**os.environ, "CLAUDE_PROJECT_DIR": str(repo)},
             input=json.dumps([{"severity": "major",
@@ -1123,7 +1123,7 @@ class TestTriageIntegration:
     def test_set_disposition_with_reason_code_and_evidence(
             self, judgment_repo, run_findings_writer):
         assert run_findings_writer(
-            judgment_repo, "add", PRD_ID, "--source", "codex-review",
+            judgment_repo, "add", PRD_ID, "--source", "manual",
             stdin_text=json.dumps([{"severity": "minor",
                                     "body": "the owning defect"}]),
         ).returncode == 0  # finding-2, so the evidence ref resolves
@@ -1232,7 +1232,7 @@ class TestConcurrency:
         later, at a verify that append-only forbids repairing."""
         count = 6
         assert run_findings_writer(
-            judgment_repo, "add", PRD_ID, "--source", "codex-review",
+            judgment_repo, "add", PRD_ID, "--source", "manual",
             stdin_text=json.dumps([
                 {"severity": "major", "body": f"distinct objection {i}"}
                 for i in range(count - 1)]),
