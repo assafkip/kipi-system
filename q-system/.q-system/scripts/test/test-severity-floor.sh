@@ -54,6 +54,19 @@ WORK="$(mktemp -d)"
 # lanes dir, so no run reaches Linear or the real ~/.config/kipi/lanes.
 printf '{}' > "$WORK/lane-tickets.json"; mkdir -p "$WORK/lanes"
 export KIPI_LANE_TICKETS="$WORK/lane-tickets.json" KIPI_LANES_DIR="$WORK/lanes"
+# THE NEW-SETUP GATE GRADES A FIXTURE REGISTRY, NEVER THE LIVE ONE (sp-373ec4cd).
+# The real pr-review-agent.sh runs in this suite, and since ASK-6893 it calls
+# new-setup-gate.sh first. A fixture repo has no resolvable origin, so the
+# reviewer falls back to its own checkout, a kipi-system worktree. The check then
+# read the LIVE ~/projects/kipi-system registry with the fixture HOME, found no
+# installed_plugins.json, and refused at exit 2. The gate skips on CI, so CI
+# stayed green while every local run failed the ASK-5847 check (rc=2, not rc=0).
+# Here the registry names only a fixture skeleton, so no repo under test is a
+# fleet repo, and the check never reads or refreshes the live plugin install.
+# The gate itself is covered by tests/test_new_setup_check.py.
+mkdir -p "$WORK/nsg-skel" "$WORK/nsg-home"
+printf '{"skeleton":{"path":"%s"},"instances":[]}\n' "$WORK/nsg-skel" > "$WORK/nsg-skel/instance-registry.json"
+export KIPI_SKELETON="$WORK/nsg-skel" KIPI_NEW_SETUP_HOME="$WORK/nsg-home"
 trap 'rm -rf "$WORK"' EXIT
 
 # --- fixture: VERBATIM slice, real PR #11 round-2 review (2026-07-26) --------
