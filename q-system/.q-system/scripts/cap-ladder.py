@@ -1445,6 +1445,43 @@ def run_logged(argv: list, log: Path, env: dict, timeout: int = 2700) -> int:
 DELTA_TRIES = 3                       # failed delta-review runs before the PR takes its rung
 
 
+def delta_died(row: dict, key: str) -> bool:
+    """True when the delta review of `key` started and left no result: the ladder
+    was killed mid-run (ASK-6247). Two shapes: the in-flight marker, or an entry
+    in delta_reviewed with no rc (what the old code wrote before the run, so a
+    stale hold written by it heals with no hand edit of the state file)."""
+    if key in (row.get("delta_inflight") or {}):
+        return True
+    ent = (row.get("delta_reviewed") or {}).get(key)
+    return isinstance(ent, dict) and "rc" not in ent
+
+
+def hold_applies(row: dict, sigs: list) -> bool:
+    """The 20 h memory counts unless a delta review died AND this cap set can still
+    retry it. PR #1215 round 1: a dead key voided the hold for the issue forever
+    once another cap joined the row, so it re-climbed (an RCA and a Linear comment)
+    every run. Only an all-approvedmoved cap set reaches delta_review()."""
+    if not (sigs and all(s.startswith("approvedmoved:") for s in sigs)):
+        return True
+    # PR #1215 round 2: only the keys THIS cap set names; a dead marker of another PR
+    # is not retried by this rung, so it must not void this hold.
+    mine = {x.split(":", 1)[1].split("@")[0] for x in sigs}
+    return not any(delta_died(row, k) for k in mine)
+
+
+def prune_died(row: dict, keep: str = "") -> None:
+    """Drop died-step markers the delta rung will never retry (the cap set moved on).
+    `keep` is the one key this run is about to retry."""
+    infl = row.get("delta_inflight") or {}
+    for k in [k for k in infl if k != keep]:
+        infl.pop(k)
+    if not infl:
+        row.pop("delta_inflight", None)
+    ents = row.get("delta_reviewed") or {}
+    for k in [k for k in ents if k != keep and delta_died(row, k)]:
+        ents.pop(k)
+
+
 def mark_handled(state: dict, issue: str, row: dict, sigs: list, **fields) -> None:
     """The one writer of the 20 h handled memory that main() reads before climb().
 
@@ -1470,10 +1507,24 @@ def delta_review(issue: str, sigs: list, pr: dict, slug: str, row: dict, state: 
     overrides the cap by hand any more: PR #892 needed KIPI_REVIEW_MAX_ROUNDS=4.
     """
     key = f"{slug}#{pr['number']}"
-    if key in (row.get("delta_reviewed") or {}):
+    died = delta_died(row, key)
+    if key in (row.get("delta_reviewed") or {}) and not died:
         return None
     if not apply:
-        return f"[dry] {issue}: PR #{pr['number']} approved at the cap, then moved; would review the delta once"
+        return (f"[dry] {issue}: PR #{pr['number']} approved at the cap, then moved; would "
+                f"{'retry the delta review that died' if died else 'review the delta once'}")
+    if died:
+        # A step that died is a failed try, counted, so a review that kills its
+        # caller every time still ends at the normal rung after DELTA_TRIES.
+        row.get("delta_reviewed", {}).pop(key, None)
+        (row.get("delta_inflight") or {}).pop(key, None)
+        fails = int((row.get("delta_failed") or {}).get(key, 0)) + 1
+        row.setdefault("delta_failed", {})[key] = fails
+        if fails >= DELTA_TRIES:
+            row.setdefault("delta_reviewed", {})[key] = {"head": pr.get("headRefOid", ""), "at": now().isoformat(),
+                                                         "rc": "died"}
+            write_state(state)
+            return None
     if os.environ.get("PYTEST_CURRENT_TEST") and not os.environ.get("CAP_LADDER_REVIEWER"):
         return f"{issue}: REFUSED under pytest: CAP_LADDER_REVIEWER not redirected (live reviewer)"
     path = next((t.get("path") for t in tgts if t.get("slug") == slug and t.get("path")), "")
@@ -1487,20 +1538,30 @@ def delta_review(issue: str, sigs: list, pr: dict, slug: str, row: dict, state: 
     rec = review_record(REVIEWS, slug, pr["number"])
     env = dict(os.environ, KIPI_REVIEW_MAX_ROUNDS=str(int(rec.get("usable_round") or review_cap_rounds()) + 1),
                KIPI_FLEET_API_KEYS="0")   # reviews bill the plan (ASK-4857)
-    # Recorded BEFORE the run: a review that crashes is not asked again (one per PR).
-    row.setdefault("delta_reviewed", {})[key] = {"head": pr.get("headRefOid", ""), "at": now().isoformat()}
-    mark_handled(state, issue, row, sigs)
+    # ASK-6247 / PR #1210: this used to stamp "handled" and spend the one shot HERE,
+    # before the run. A caller's 165 s timeout killed the ladder mid-review and the
+    # PR then waited 20 h for a review that never finished. Now only an in-flight
+    # marker is written before the run (no hold, no spent shot); a run that dies
+    # leaves the marker, and delta_died() reads it as a failed try on the next run.
+    # The hold and the spent shot are written after the run returns, below.
+    row.setdefault("delta_inflight", {})[key] = {"head": pr.get("headRefOid", ""), "at": now().isoformat()}
+    state[issue] = row
     write_state(state)
     log = STATE.parent / "reviews" / f"{slug.replace('/', '_')}-pr-{pr['number']}-delta.log"
     rc = run_logged(REVIEWER + [str(pr["number"]), "--repo", path, "--issue", issue, "--post"], log, env)
-    row["delta_reviewed"][key]["rc"] = rc
+    row["delta_inflight"].pop(key, None)
+    row.setdefault("delta_reviewed", {})[key] = {"head": pr.get("headRefOid", ""), "at": now().isoformat(), "rc": rc}
     fails = int((row.get("delta_failed") or {}).get(key, 0)) + (1 if rc != 0 else 0)
+    if rc == 0 or fails >= DELTA_TRIES:
+        mark_handled(state, issue, row, sigs)       # the step finished: now it may hold
+    else:
+        state[issue] = row
     if rc != 0 and fails < DELTA_TRIES:
         # pr-review-agent.sh exits 0 on every review it ran, approve or not, so
         # any other rc is a review that never ran (PR #913 round 1, finding 2:
         # rc 127 from a launchd PATH with no claude; round 2: its exit-1 paths).
-        # The shot stays unspent for DELTA_TRIES runs, spaced by the 20h handled
-        # memory; after that the PR takes the normal rung.
+        # The shot stays unspent for DELTA_TRIES runs, with no hold (a review that
+        # never ran is not handled); after that the PR takes the normal rung.
         row["delta_reviewed"].pop(key)
         row.setdefault("delta_failed", {})[key] = fails
     if rc != 0:
@@ -1611,11 +1672,15 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
           apply: bool, tgts: list, report: list) -> str:
     row = state.get(issue) or {}
     if pr and sigs and all(s.startswith("approvedmoved:") for s in sigs):
+        if apply:
+            prune_died(row, keep=f"{slug}#{pr['number']}")
         out = delta_review(issue, sigs, pr, slug, row, state, apply, tgts, report)
         if out is not None:
             return out
         # Its one delta review is spent: a second move after it is a cap like any other.
         sigs = [f"reviewcap:{slug}#{pr['number']}"]
+    if apply:
+        prune_died(row)     # the normal rung is taken: a died delta key is not retried, so it must not void the hold
     r = int(row.get("rung", 0)) + 1
     kind = sigs[0].split(":", 1)[0]
     why = f"{kind} cap ({', '.join(s.split(':', 1)[0] for s in sigs)})"
@@ -1871,7 +1936,7 @@ def main(argv=None) -> int:
             row = state.get(issue) or {}
             # HANDLED IS A 20-HOUR MEMORY, NOT A FOREVER SKIP: a signature still
             # here a night later means a clear failed, and acting again recovers it.
-            if (set(sigs) <= set(row.get("handled") or []) and row.get("last_at")
+            if (hold_applies(row, sigs) and set(sigs) <= set(row.get("handled") or []) and row.get("last_at")
                     and now() - datetime.fromisoformat(row["last_at"]) < timedelta(hours=20)):
                 if args.issue:   # the one-issue run says why it did nothing (PR #928 review, minor 3)
                     say(f"{issue}: handled at {row['last_at']}; this cap waits 20h from then")
