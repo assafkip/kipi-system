@@ -113,6 +113,18 @@ def _skeleton_ever_had(skel_root, rel, hub_file):
         return False
 
 
+def _local(root, name):
+    """{path: reason} a hub declares instance-local in drift-hubs.json (ASK-7071).
+    Only a non-empty string reason counts: the reason is the audit trail, and an
+    entry without one must not silence drift, or the map becomes a mute button."""
+    try:
+        d = json.loads(open(os.path.join(root, HUBS_REL), encoding="utf-8").read())
+        entries = (d.get("local") or {}).get(name) or {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return {p: why for p, why in entries.items() if isinstance(why, str) and why.strip()}
+
+
 def drift(hub_root, skel_root):
     """(absent, changed, behind): paths the hub has that the skeleton lacks,
     paths whose hub content the skeleton NEVER had (real drift), and paths
@@ -157,8 +169,14 @@ def report(root, now=None):
         except OSError as exc:
             lines.append(f"{name}: {COULD_NOT_READ} ({exc})")
             continue
+        local = _local(root, name)
+        marked = [p for p in absent + changed if p in local]
+        absent = [p for p in absent if p not in local]
+        changed = [p for p in changed if p not in local]
+        notes = ([f"{len(marked)} marked instance-local"] if marked else []) \
+            + ([f"{len(behind)} behind the skeleton, the next sync fixes them"] if behind else [])
         if not absent and not changed:
-            lines.append(f"{name}: no drift" + (f" ({len(behind)} behind the skeleton, the next sync fixes them)" if behind else ""))
+            lines.append(f"{name}: no drift" + (f" ({'; '.join(notes)})" if notes else ""))
             continue
         drifted = True
         lines.append(f"{name} has {len(absent)} the skeleton lacks and {len(changed)} that differ"

@@ -97,6 +97,42 @@ def test_a_hub_that_is_merely_behind_the_skeleton_is_not_reported_as_drift(tmp_p
     assert "differs  q-system/lessons/forked.md" in out and "changed.md" not in out and "1 more are just behind" in out, out
 
 
+def _mark_local(root, entries):
+    p = root / "q-system" / ".q-system" / "drift-hubs.json"
+    d = json.loads(p.read_text())
+    d["local"] = {"ASK_AI_consultant": entries}
+    p.write_text(json.dumps(d))
+
+
+def test_a_path_marked_local_with_a_reason_stops_counting_and_one_without_still_counts(tmp_path):
+    # ASK-7071: two hub-only scripts with no caller anywhere kept the weekly
+    # report owed forever, because the reporter had no way to say "this one
+    # belongs to the hub". The reason is the audit trail: an entry with an
+    # empty reason must NOT silence drift, or the map becomes a mute button.
+    root, hub = _fixture(tmp_path)
+    (hub / "q-system" / ".q-system" / "scripts" / "hub-tool.py").write_text("print('x')\n")
+    (hub / "q-system" / ".q-system" / "scripts" / "no-reason.py").write_text("print('y')\n")
+    _mark_local(root, {"q-system/.q-system/scripts/hub-tool.py": "no caller outside the hub",
+                       "q-system/.q-system/scripts/no-reason.py": "  "})
+    r = _run(root, "--dry-run")
+    assert r.returncode == 0, r.stderr
+    assert "hub-tool.py" not in r.stdout, r.stdout
+    assert "absent   q-system/.q-system/scripts/no-reason.py" in r.stdout, r.stdout
+    assert "ASK_AI_consultant has 1 the skeleton lacks" in r.stdout, r.stdout
+
+    _mark_local(root, {"q-system/.q-system/scripts/hub-tool.py": "no caller outside the hub",
+                       "q-system/.q-system/scripts/no-reason.py": "hand-run only"})
+    r = _run(root, "--dry-run")
+    assert "ASK_AI_consultant: no drift (2 marked instance-local)" in r.stdout, r.stdout
+
+
+def test_the_live_local_map_gives_every_entry_a_reason():
+    local = json.loads(HUBS.read_text()).get("local", {})
+    for hub, entries in local.items():
+        for path, why in entries.items():
+            assert isinstance(why, str) and why.strip(), (hub, path)
+
+
 def test_no_drift_when_equal(tmp_path):
     root, hub = _fixture(tmp_path)
     r = _run(root, "--dry-run")
