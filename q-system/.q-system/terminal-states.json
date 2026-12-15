@@ -994,6 +994,26 @@
       }
     },
     {
+      "id": "dispatch-parallel-lane-held",
+      "source": "kipi-dispatch",
+      "class": "transient",
+      "marker": "parallel_lane_gate || exit 0",
+      "sites": 1,
+      "what": "Every repo was busy, so the first busy repo was offered a parallel lane (RULE-2026-12-15-PARALLEL, ASK-7123), and parallel_eligibility.py ruled the pick sequential: it shares DoR files with a live run, is linked to one (blocks, duplicate, depends_on), declares no files, could not be read, or free disk is under the worktree floor. Nothing is claimed, counted or set aside before this exit.",
+      "consumer": "com.kipi.dispatch -- the issue stays ready; the next tick re-selects and re-asks, and once the live run in that repo ends the repo is free and the issue is dispatched through the ordinary path",
+      "liveness_check": {
+        "kind": "launchd",
+        "label": "com.kipi.dispatch",
+        "run_evidence": "~/.config/kipi/dispatch-lastbeat",
+        "max_age_s": 3600
+      },
+      "reentry": {
+        "path": "kipi-dispatch.sh",
+        "marker": "if [ -z \"$TARGET_NAME\" ] && [ -n \"$SHARED_PATH\" ]; then",
+        "why": "Every tick recomputes the live set and the shared-lane candidate, so the hold lasts only while the conflicting live run lasts or the disk stays under the floor."
+      }
+    },
+    {
       "id": "dispatch-branch-target-refused",
       "source": "kipi-dispatch",
       "class": "durable-queue",
