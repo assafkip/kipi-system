@@ -126,7 +126,7 @@ Run the required reviews for the active DSSE issue. Execute in order:
    - Do NOT call `complete-review` for a review that did not return a verdict.
      Its slot stays claimed and its receipt stays unwritten, which is the
      honest record: the round was spent, the review did not finish.
-   - Note: the slot was already claimed in step 3 / step 5. Re-running `/issue-review` will hit the cap. If the failure was transient, only a grant from the decision run (`python3 q-system/.q-system/scripts/review-cap-decide.py --subject issue --id <id> --review-kind <kind> --why "..."`); it grants one round only when a blocker or major is still open or the content changed since the last round, and logs every grant and refusal. The refusal prints the exact command; no env var raises the cap, and the agent that is asking never writes the grant grants a retry.
+   - Note: the slot was already claimed in step 3 / step 5, and a claimed round that no verdict closed is RETRIED, not recounted. Re-run `/issue-review` for the same kind: `record-review` hands back the open round (`reuse: true`) and the cap is not touched. Do not ask the decision run for this: its gate refuses a round that has no blocker, major or content change, which is exactly this state.
    - Report the failure mode. Stop.
 
-Do not fix findings in this command. Codex is the reviewer. Triage and disposition happen in `/issue-closeout`. Do not relaunch `/issue-review` on your own initiative; founder must opt in to a repeat round.
+Do not fix findings in this command. Codex is the reviewer. Triage and disposition happen in `/issue-closeout`. Do not relaunch `/issue-review` for a round that already finished with a verdict; a repeat round past the cap needs a grant from the decision run (`review-cap-decide.py`), which the refusal names only when its gate would grant it.

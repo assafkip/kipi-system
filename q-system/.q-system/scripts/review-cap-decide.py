@@ -87,6 +87,33 @@ def _load_grants_module(runner: str):
     return mod
 
 
+# Every refusal ends in a step the asking agent can take from that state. Scar (the PR #1202
+# state walk): refusals said what was wrong and not what to do, and two of them sent the
+# agent to a state the same code refused. test_review_cap_state_walk takes each step.
+NEXT = {
+    "no-runner": "run it from the repo that holds the runner, or pass --repo-root <that repo>.",
+    "no-module": "use a runner whose folder also holds review_cap_grants.py: pass --repo-root of "
+                 "a repo with plugins/ installed, or --runner.",
+    "no-session": "run it from the agent session that is asking; the session id comes from the "
+                  "session's environment, never an argument.",
+    "no-reason": "pass --why with the reason another round is needed.",
+    "evidence": "run it from the issue's worktree (or a repo holding the PRD) so the runner can "
+                "compute the evidence.",
+    "no-digest": "run it from a git worktree that holds the files, or make sure the PRD spec exists.",
+    "no-grounds": "triage what is already recorded and close. Ask again when a blocker or major "
+                  "is open or the content has changed since the last round.",
+    "dup": "claim the round with that grant if it is unused; if it is used, change the content "
+           "and ask again.",
+    "judge-down": "ask again with the same command; the decision run failed or timed out.",
+    "judge-no": "address what the reason names (an open finding, or a change in content), then "
+                "ask again.",
+}
+
+
+def _with_next(reason: str, key: str) -> str:
+    return f"{reason} Next: {NEXT[key]}"
+
+
 def _refuse_without_module(args, why: str) -> int:
     """A refusal that needs nothing from the runner's grants module, and is still logged.
 
@@ -125,21 +152,13 @@ def collect_evidence(subject_type: str, subject: str, kind: str, repo_root: str,
     return ev, ""
 
 
-def gate(evidence: dict, existing: list) -> str:
-    """Refusal reason, or '' when the evidence earns a grant. Pure: no model, no write."""
-    digest = evidence.get("digest")
-    if not digest:
-        return "no content digest, so a grant could not be bound to a head"
-    severe = [f for f in evidence.get("open_findings", [])
-              if isinstance(f, dict) and f.get("id") and f.get("severity") in SEVERE]
-    if not severe and evidence.get("delta") is not True:
-        return ("no open blocker or major and no new delta since the last round: "
-                "another round would re-read what the last round already saw")
-    for g in existing:
-        if (g.get("subject") == evidence.get("subject") and g.get("review_kind") == evidence.get("review_kind")
-                and g.get("digest") == digest):
-            return "a grant for this id, kind and digest already exists (one round per digest)"
-    return ""
+def gate(evidence: dict, existing: list, grants) -> str:
+    """Refusal reason, or '' when the evidence earns a grant. Pure: no model, no write.
+
+    The rule itself is review_cap_grants.cannot_earn, in the reader the runners load, so the
+    gate here and the runner's choice to name this command cannot drift apart.
+    """
+    return grants.cannot_earn(evidence, existing)
 
 
 def build_packet(evidence: dict, why: str) -> str:
@@ -207,13 +226,13 @@ def run(argv: list, env=None, judge=None, evidence_fn=None) -> int:
     runner = args.runner or find_runner(args.subject, args.repo_root)
     if not runner:
         return _refuse_without_module(
-            args, f"no {args.subject} runner found under the repo root")
+            args, _with_next(f"no {args.subject} runner found under the repo root", "no-runner"))
     try:
         grants = _load_grants_module(runner)
     except (OSError, ImportError, SyntaxError, AttributeError) as exc:
         return _refuse_without_module(
-            args, f"the resolved runner has no usable review_cap_grants.py beside it "
-                  f"({type(exc).__name__}); fail closed")
+            args, _with_next(f"the resolved runner has no usable review_cap_grants.py beside it "
+                             f"({type(exc).__name__}); fail closed", "no-module"))
     ldir = args.ledger_dir or grants.ledger_dir()
     grants_path = os.path.join(ldir, grants.GRANTS_FILENAME)
     log_path = os.path.join(ldir, grants.DECISIONS_FILENAME)
@@ -230,23 +249,25 @@ def run(argv: list, env=None, judge=None, evidence_fn=None) -> int:
         return 2
 
     if not req_sid:
-        return refuse("the requester is unidentified (no session id), so a separate deciding run "
-                      "cannot be shown")
+        return refuse(_with_next("the requester is unidentified (no session id), so a separate "
+                                 "deciding run cannot be shown", "no-session"))
     if not args.why.strip():
-        return refuse("no reason given")
+        return refuse(_with_next("no reason given", "no-reason"))
     ev, fail = (evidence_fn or collect_evidence)(args.subject, args.id, args.review_kind,
                                                  args.repo_root, runner)
     if ev is None:
-        return refuse(fail)
-    why_not = gate(ev, grants._read_jsonl(grants_path))
+        return refuse(_with_next(fail, "evidence"))
+    why_not = gate(ev, grants._read_jsonl(grants_path), grants)
     if why_not:
-        return refuse(why_not, ev)
+        key = ("no-digest" if why_not.startswith("no content digest")
+               else "dup" if "already exists" in why_not else "no-grounds")
+        return refuse(_with_next(why_not, key), ev)
     text, failure = (judge or default_judge)(build_packet(ev, args.why))
     if text is None:
-        return refuse(f"the decision run did not answer ({failure})", ev)
+        return refuse(_with_next(f"the decision run did not answer ({failure})", "judge-down"), ev)
     granted, reason = parse_verdict(text)
     if not granted:
-        return refuse(f"the decision run refused: {reason}", ev)
+        return refuse(_with_next(f"the decision run refused: {reason}", "judge-no"), ev)
     grant = {**base, "id": f"grant-{uuid.uuid4()}", "extra_rounds": 1, "digest": ev["digest"],
              "reason": reason, "evidence": {
                  "open_findings": ev.get("open_findings", []), "delta": ev.get("delta") is True,

@@ -174,7 +174,10 @@ def check(cfg, prd_id: str, kind: str, grants_path: str = "") -> dict:
     used = {e.get("grant") for e in events if e.get("grant")}
     grant, why = grants.read_grant(prd_id, kind, spec_digest(cfg, prd_id), used, grants_path)
     if grant is None:
-        raise RoundRefused(f"{refusal} No grant: {why}. " + grants.decide_help("prd", prd_id, kind))
+        # The decision run is named only when its gate would not refuse this state.
+        help_ = grants.decide_help("prd", prd_id, kind, evidence(cfg, prd_id, kind),
+                                   grants.existing_grants(grants_path))
+        raise RoundRefused(f"{refusal} No grant: {why}. {help_}")
     return {"round": n + 1, "reuse": False, "claims": n, "grant": grant["id"]}
 
 
