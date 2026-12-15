@@ -96,6 +96,10 @@ NOT_SECURITY = {
     # start in an old-setup repo; no secret or destructive path opens, and verify.sh,
     # the reviewer and the worker pick each run the same gate again.
     "new-setup-agent-hook.py",
+    # ASK-6247: a final-message gate on asks routed to the founder. A crash lets one
+    # turn end with an ask in it; no secret or destructive path opens, the crash is
+    # logged to founder-route-gate.jsonl and printed on stderr.
+    "founder_route_gate.py",
     "design-engine-door.py", "enforced-claim-lint.py", "voice-lint.py",
     "voice-substance-lint.py", "voiceloop-band-lint.py", "memory-confidence-validator.py",
     "consumer-parity-check.py", "audhd-lint.py", "batch-uniformity-lint.py",
