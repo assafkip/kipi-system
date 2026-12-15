@@ -1,0 +1,234 @@
+"""Git plan step 6 (ASK-7062): checkout-follow's `merge` mode replaces follow_main.sh.
+
+The checkouts it moves (consulting, ktlyst, ktlyst_lawyer, brag) are always ahead of
+origin/main by design: auto-commit and the fleet sync commit state onto local main. So
+--ff-only refuses forever, and follow_main.sh merged them once a day, per file around
+dirty files. The plan's red/green, on a fake origin and never on a live checkout:
+  * a clean merge moves the tree and keeps the local commits;
+  * a dirty overlap holds and pages once over two ticks, and the edit is untouched;
+  * a committed conflict holds and pages once, and leaves no MERGE_HEAD behind.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[3]
+SCRIPT = REPO / "q-system" / ".q-system" / "scripts" / "checkout-follow.py"
+GIT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")
+
+
+def _env(**extra):
+    env = {k: v for k, v in os.environ.items() if k not in GIT_ENV}
+    env.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
+               GIT_COMMITTER_EMAIL="t@t")
+    env.update(extra)
+    return env
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", "-C", str(cwd), *args], env=_env(), capture_output=True,
+                          text=True, check=True).stdout.strip()
+
+
+@pytest.fixture
+def world(tmp_path):
+    """A bare origin, a live checkout ahead of it by one local state commit, a pusher."""
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True, env=_env())
+    seed = tmp_path / "seed"
+    subprocess.run(["git", "clone", "-q", str(origin), str(seed)], check=True, env=_env())
+    git(seed, "checkout", "-q", "-b", "main")
+    for f, body in (("job.sh", "echo v1\n"), ("notes.md", "n1\n"), ("old.json", "{}\n")):
+        (seed / f).write_text(body)
+    git(seed, "add", ".")
+    git(seed, "commit", "-q", "-m", "v1")
+    git(seed, "push", "-q", "origin", "main")
+    live = tmp_path / "live"
+    subprocess.run(["git", "clone", "-q", str(origin), str(live)], check=True, env=_env())
+    (live / "state.json").write_text('{"n": 1}\n')  # auto-commit's state commit: ahead by 1
+    git(live, "add", "state.json")
+    git(live, "commit", "-q", "-m", "state")
+
+    pages = tmp_path / "pages.log"
+    notify = tmp_path / "notify.sh"
+    notify.write_text(f'#!/bin/bash\nprintf "%s\\n" "$1" >> "{pages}"\n')
+    registry = tmp_path / "registry.json"
+    registry.write_text(json.dumps({"instances": [{"name": "live", "path": str(live)}]}))
+    policy = tmp_path / "policy.json"
+    policy.write_text(json.dumps({"targets": {"live": {
+        "mode": "merge", "upstream": "origin/main", "branch": "main", "page": True,
+        "why": "fixture"}}, "default": {"mode": "hold", "why": "fixture"}}))
+    env = _env(KIPI_CHECKOUT_FOLLOW_POLICY=str(policy), KIPI_INSTANCE_REGISTRY=str(registry),
+               KIPI_CHECKOUT_FOLLOW_STATE=str(tmp_path / "state"), KIPI_NOTIFY=str(notify))
+
+    def tick():
+        r = subprocess.run([sys.executable, str(SCRIPT), "--only", "live"], env=env,
+                           capture_output=True, text=True)
+        assert r.returncode == 0, r.stdout + r.stderr
+        return r.stdout
+
+    def push(path, body=None, msg="main"):
+        if body is None:
+            git(seed, "rm", "-q", path)
+        else:
+            (seed / path).parent.mkdir(parents=True, exist_ok=True)
+            (seed / path).write_text(body)
+            git(seed, "add", path)
+        git(seed, "commit", "-q", "-m", msg)
+        git(seed, "push", "-q", "origin", "main")
+
+    def behind():
+        git(live, "fetch", "-q", "origin")
+        return int(git(live, "rev-list", "--count", "HEAD..origin/main"))
+
+    def paged():
+        return pages.read_text().splitlines() if pages.exists() else []
+
+    return dict(live=live, tick=tick, push=push, behind=behind, paged=paged)
+
+
+def test_a_clean_merge_moves_the_tree_and_keeps_local_commits(world):
+    live = world["live"]
+    world["push"]("job.sh", "echo v2\n")
+    assert world["behind"]() == 1
+    out = world["tick"]()
+    assert world["behind"]() == 0, out
+    assert (live / "job.sh").read_text() == "echo v2\n"
+    assert (live / "state.json").exists()  # the local state commit survived: a merge, not a reset
+    assert "live: ok: merged 1 commits from origin/main, now 0 behind" in out, out
+    assert world["paged"]() == []
+    assert not (Path(git(live, "rev-parse", "--absolute-git-dir")) / "kipi-update.run").exists()
+
+
+def test_a_dirty_path_the_merge_does_not_touch_still_merges(world):
+    # Control for the overlap hold: the live tree is never clean, and dirt elsewhere is his.
+    live = world["live"]
+    (live / "notes.md").write_text("his edit\n")
+    world["push"]("job.sh", "echo v2\n")
+    world["tick"]()
+    assert world["behind"]() == 0
+    assert (live / "notes.md").read_text() == "his edit\n"
+    assert world["paged"]() == []
+
+
+def test_a_dirty_overlap_holds_and_pages_once_over_two_ticks(world):
+    live = world["live"]
+    head = git(live, "rev-parse", "HEAD")
+    (live / "job.sh").write_text("echo his edit\n")
+    world["push"]("job.sh", "echo v2\n")
+    world["tick"]()
+    world["push"]("job.sh", "echo v3\n")
+    world["tick"]()
+    assert git(live, "rev-parse", "HEAD") == head
+    assert (live / "job.sh").read_text() == "echo his edit\n"
+    pages = world["paged"]()
+    assert len(pages) == 1, pages
+    assert pages[0].startswith("checkout-follow dirty-overlap for live "), pages[0]
+    assert "job.sh" in pages[0]
+
+
+def test_an_untracked_file_the_merge_adds_is_an_overlap(world):
+    live = world["live"]
+    (live / "new.txt").write_text("a job wrote this\n")
+    world["push"]("new.txt", "from main\n")
+    world["tick"]()
+    assert (live / "new.txt").read_text() == "a job wrote this\n"
+    pages = world["paged"]()
+    assert len(pages) == 1 and pages[0].startswith("checkout-follow dirty-overlap for live "), pages
+
+
+def test_a_path_main_deletes_that_the_live_tree_writes_holds(world):
+    # The old UNTRACK_KEEPS_LOCAL case: main drops a file a live job still writes.
+    live = world["live"]
+    (live / "old.json").write_text('{"live": true}\n')
+    world["push"]("old.json", None, "untrack old.json")
+    world["tick"]()
+    assert (live / "old.json").read_text() == '{"live": true}\n'
+    assert world["behind"]() == 1
+    pages = world["paged"]()
+    assert len(pages) == 1 and "old.json" in pages[0] and "dirty-overlap" in pages[0], pages
+
+
+def test_a_committed_conflict_holds_and_pages_once(world):
+    live = world["live"]
+    (live / "job.sh").write_text("echo local\n")
+    git(live, "commit", "-q", "-am", "local job edit")
+    head = git(live, "rev-parse", "HEAD")
+    world["push"]("job.sh", "echo v2\n")
+    world["tick"]()
+    world["tick"]()
+    gitdir = Path(git(live, "rev-parse", "--absolute-git-dir"))
+    assert not (gitdir / "MERGE_HEAD").exists()  # the preflight wrote nothing to the tree
+    assert git(live, "rev-parse", "HEAD") == head
+    assert git(live, "status", "--porcelain", "--untracked-files=no") == ""
+    pages = world["paged"]()
+    assert len(pages) == 1, pages
+    assert pages[0].startswith("checkout-follow conflict for live "), pages[0]
+    assert "job.sh" in pages[0]
+
+
+def test_a_held_update_marker_is_busy_and_does_not_move(world):
+    live = world["live"]
+    common = Path(git(live, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    marker = common / "kipi-update.run"
+    p = subprocess.Popen(["sleep", "30"])
+    try:
+        marker.write_text(f"{p.pid} {datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ}\n")
+        world["push"]("job.sh", "echo v2\n")
+        out = world["tick"]()
+        assert world["behind"]() == 1
+        assert "live: busy: kipi-update.sh's run marker is held" in out, out
+        assert marker.read_text().split()[0] == str(p.pid)  # not released: it is not ours
+    finally:
+        p.kill()
+    assert world["paged"]() == []
+
+
+def test_a_stale_update_marker_is_replaced_and_the_merge_moves(world):
+    # PR #1195 review major: a dead pid's marker made take_marker refuse forever, logging
+    # "taken at the same moment" 288 times a day. A SIGKILL mid-merge leaves exactly that.
+    live = world["live"]
+    common = Path(git(live, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    marker = common / "kipi-update.run"
+    marker.write_text("999999 2026-01-01T00:00:00Z\n")
+    world["push"]("job.sh", "echo v2\n")
+    out = world["tick"]()
+    assert world["behind"]() == 0, out
+    assert not marker.exists()
+    assert world["paged"]() == []
+
+
+def test_a_staged_path_elsewhere_holds_with_its_own_state(world):
+    # PR #1195 review minor: git merge refuses on any staged path, so the row paged a
+    # bare `refused` over a file the merge does not touch.
+    live = world["live"]
+    (live / "notes.md").write_text("staged by another writer\n")
+    git(live, "add", "notes.md")
+    world["push"]("job.sh", "echo v2\n")
+    world["tick"]()
+    world["tick"]()
+    assert world["behind"]() == 1
+    pages = world["paged"]()
+    assert len(pages) == 1 and pages[0].startswith("checkout-follow staged for live "), pages
+    assert "notes.md" in pages[0]
+
+
+def test_an_ignored_file_the_merge_adds_is_an_overlap(world):
+    # PR #1195 review minor: status without --ignored never saw it, and the merge
+    # overwrote a job's ignored output while reporting ok.
+    live = world["live"]
+    (live / ".git" / "info" / "exclude").write_text("out/\n")
+    (live / "out").mkdir()
+    (live / "out" / "r.json").write_text('{"live": true}\n')
+    world["push"]("out/r.json", '{"main": true}\n')
+    world["tick"]()
+    assert (live / "out" / "r.json").read_text() == '{"live": true}\n'
+    pages = world["paged"]()
+    assert len(pages) == 1 and "dirty-overlap" in pages[0] and "out/r.json" in pages[0], pages
