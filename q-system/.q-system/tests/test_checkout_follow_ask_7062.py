@@ -196,6 +196,40 @@ def test_a_delegate_runs_its_owner_once_per_upstream_sha(world, tmp_path):
     assert world["paged"]() == []  # the owner pages its own failures
 
 
+def test_a_transient_busy_between_dirty_ticks_does_not_page_again(world):
+    # PR #1192 review minor 2: dirty, busy, dirty paged the same dirt twice.
+    seed = world["run"].parent / "seed"
+    (seed / "other.sh").write_text("echo other\n")
+    git(seed, "add", "other.sh")
+    git(seed, "commit", "-q", "-m", "other")
+    git(seed, "push", "-q", "origin", "main")
+    world["tick"]()
+    (world["run"] / "other.sh").write_text("echo a job wrote here\n")
+    world["gain_commit"]("v2")
+    world["tick"]()  # dirty: pages
+    lock = world["run"] / ".git" / "index.lock"
+    lock.write_text("")
+    world["tick"]()  # busy: a transient tick
+    lock.unlink()
+    world["tick"]()  # dirty again, same dirt: no second page
+    assert len(world["paged"]()) == 1, world["paged"]()
+
+
+def test_the_default_registry_is_the_repo_root_copy():
+    # PR #1192 review minor 1: TREE was q-system/, so the fallback never existed.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("cf_mod", SCRIPT)
+    m = importlib.util.module_from_spec(spec)
+    old = os.environ.pop("KIPI_INSTANCE_REGISTRY", None)
+    try:
+        spec.loader.exec_module(m)
+        assert m.registry_path() == REPO / "instance-registry.json"
+        assert m.registry_path().is_file()
+    finally:
+        if old is not None:
+            os.environ["KIPI_INSTANCE_REGISTRY"] = old
+
+
 def test_a_stuck_busy_pages_once_not_every_hour(world, tmp_path):
     lock = world["run"] / ".git" / "index.lock"
     world["gain_commit"]("v2")
