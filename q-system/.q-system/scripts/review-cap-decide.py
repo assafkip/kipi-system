@@ -233,6 +233,13 @@ def run(argv: list, env=None, judge=None, evidence_fn=None) -> int:
         return _refuse_without_module(
             args, _with_next(f"the resolved runner has no usable review_cap_grants.py beside it "
                              f"({type(exc).__name__}); fail closed", "no-module"))
+    if not callable(getattr(grants, "cannot_earn", None)):
+        # PR #1208 round 1: an installed plugin copy older than this gate has a reader with no
+        # cannot_earn. The load guard above passes it, and the gate then raised AttributeError:
+        # exit 1, no decisions row. Same class as the missing module, same logged refusal.
+        return _refuse_without_module(
+            args, _with_next("the resolved runner's review_cap_grants.py predates the shared "
+                             "gate (no cannot_earn); fail closed", "no-module"))
     ldir = args.ledger_dir or grants.ledger_dir()
     grants_path = os.path.join(ldir, grants.GRANTS_FILENAME)
     log_path = os.path.join(ldir, grants.DECISIONS_FILENAME)

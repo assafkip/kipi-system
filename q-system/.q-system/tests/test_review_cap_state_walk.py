@@ -285,9 +285,16 @@ def named_remedies(msg: str) -> list:
         out.append("decide")
     if "issue_findings.py add" in msg:
         out.append("record-findings")
-    if re.search(r"Triage the findings|auto-defer|Resolve the findings", msg):
+    # Only the message that SAYS no grant can be earned makes the claim that is taken below.
+    # The cap line's own "resolve the findings" is advice, present beside a working command.
+    if "No grant can be earned" in msg:
+        out.append("triage-and-close")
+    elif not out and re.search(r"auto-defer|Resolve the findings", msg):
         out.append("triage-and-close")
     return out
+
+
+DECIDE_CMD = "--subject {t} --id {i} --review-kind {k}"
 
 
 def take_decide(subj, msg, kind, why="the walk asks"):
@@ -351,6 +358,18 @@ def assess(subj_name, label, tmp_path, monkeypatch, claim_fn=None):
                 continue
             if not copy.claim(kind)[0]:
                 problems.append("the decision run granted but the claim is still refused")
+        elif remedy == "triage-and-close":
+            # The message claims no grant can be earned now, and that one becomes earnable
+            # when the content changes. Both halves are taken (PR #1208 round 1: the phrase
+            # was matched and never exercised).
+            if take_decide(copy, DECIDE_CMD.format(t=subj_name, i=copy.id, k=kind), kind) == 0:
+                problems.append("the refusal says no grant can be earned, and the decision run "
+                                f"grants it: {msg}")
+                continue
+            copy.edit()
+            if take_decide(copy, DECIDE_CMD.format(t=subj_name, i=copy.id, k=kind), kind) != 0:
+                problems.append("the refusal says a grant becomes earnable when the content "
+                                f"changes, and after a change the decision run still refuses: {msg}")
         elif remedy == "record-findings":
             copy.record_missing_findings(kind)
             if not copy.claim(kind)[0]:
@@ -480,9 +499,9 @@ def test_every_refusal_site_in_the_decision_script_has_a_row_in_the_table():
     tree = ast.parse(DECIDE.read_text())
     sites = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
              and getattr(n.func, "id", "") in ("refuse", "_refuse_without_module")]
-    # no runner, no grants module, unidentified, no reason, evidence failed, gate, judge x2 = 8
+    # no runner, no grants module, unidentified, no reason, evidence failed, gate, judge x2, old reader = 9
     # (the gate's several reasons are rows of review_cap_grants.cannot_earn, covered above)
-    assert len(sites) == 8, f"{len(sites)} refusal sites: add a row to _refusal_cases for the new one"
+    assert len(sites) == 9, f"{len(sites)} refusal sites: add a row to _refusal_cases for the new one"
 
 
 # ---- the prose remedies: a command file is a refusal message too ------------------------------
@@ -528,3 +547,25 @@ def test_the_doc_check_fails_on_the_round_3_wording(tmp_path, monkeypatch):
     probs = doc_remedy_problems(old, subj)
     assert any("decision run refuses a claimed round" in p for p in probs), probs
     assert any("does not tell the agent to retry" in p for p in probs), probs
+
+
+def test_a_runner_whose_reader_predates_the_shared_gate_is_a_logged_refusal(tmp_path):
+    """PR #1208 round 1: an installed plugin copy from before cannot_earn must not make the
+    decision run crash with a traceback and no decisions row."""
+    old = tmp_path / "old"
+    old.mkdir()
+    (old / "prd_runner.py").write_text("# stand-in runner\n")
+    src = (PRDOS / "review_cap_grants.py").read_text()
+    cut = src[:src.index("def cannot_earn")] + src[src.index("def existing_grants"):]
+    (old / "review_cap_grants.py").write_text(cut)
+    rc, rows = _ask(tmp_path, runner=str(old / "prd_runner.py"),
+                    evidence_fn=lambda *a: (dict(GOOD_EV), ""))
+    assert rc == 2 and rows and "predates the shared gate" in rows[-1]["reason"]
+    assert "Next:" in rows[-1]["reason"]
+
+
+def test_the_command_docs_do_not_promise_a_command_the_refusal_no_longer_prints():
+    for path in (ROOT / "plugins/kipi-dsse/commands/issue-review.md",
+                 ROOT / "plugins/prd-os/commands/prd-review.md"):
+        text = path.read_text()
+        assert "The refusal prints the exact command;" not in text, path.name
