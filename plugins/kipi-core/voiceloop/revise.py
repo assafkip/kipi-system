@@ -48,7 +48,7 @@ from __future__ import annotations
 import os
 import re
 
-from . import meaning_check, prompt_render
+from . import meaning_check, prompt_render, repair_scope
 
 TIMEOUT_SECONDS = 120
 
@@ -358,6 +358,7 @@ _NUMBER_RULES = frozenset({"figure-unsourced", "stats-citation", "substance-numb
 
 
 MeaningRefused = meaning_check.MeaningRefused
+PreservationRefused = repair_scope.PreservationRefused
 
 
 # Either quote: post_repair formats details with repr, so a phrase with an apostrophe arrives
@@ -403,6 +404,9 @@ def revise(text, violations, claude_bin=None, timeout=TIMEOUT_SECONDS, runner=No
     condition word of the draft (ASK-5428). The model gets ONE retry with the changed
     tokens named; a second drift is the refusal. Founder ruling ASK-5411: a failed check
     lets him know and tries again, it does not fail open.
+
+    Raises `PreservationRefused` (a `MeaningRefused`) when a SURGICAL batch came back with a
+    sentence changed that no violation points at (`repair_scope`). REWRITE batches skip it.
     """
     prompt = build_prompt(text, violations, author=author)
     for attempt in (1, 2):
@@ -415,6 +419,14 @@ def revise(text, violations, claude_bin=None, timeout=TIMEOUT_SECONDS, runner=No
             return None
         found = _meaning_changes(text, out, violations)
         if not found:
+            # THE PRESERVATION CHECK (founder 2026-12-15, ASK-6247). The prompt says "change
+            # nothing else"; this is the code that holds the model to it. A SURGICAL batch
+            # may change the flagged sentences and no others, so a reviser that fixed the
+            # word and reworded a neighbour raises here and the original stands. After the
+            # meaning check, not before: a drift in a number is the louder refusal and keeps
+            # its retry. No retry on this one, a second call to the model for a post that is
+            # already clean everywhere else is the spend this rule exists to stop.
+            repair_scope.check_preserved(text, out, violations)
             return out
         if attempt == 2:
             raise MeaningRefused(found)
