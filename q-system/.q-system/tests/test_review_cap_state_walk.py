@@ -251,6 +251,12 @@ STATES = {
     "adversarial at cap, nothing recorded": ([("claim", A), ("finish", A, [])], A, False, 0),
     "adversarial at cap, delta": ([("claim", A), ("finish", A, []), ("edit",)], A, True, 0),
 }
+# The states where the claim must simply WORK. Without this the walk accepts a refusal that
+# says "triage and close" for a state that should have been allowed (the unfinished round of a
+# dead reviewer): a mutant that removed the reuse of an open PRD claim stayed green.
+ALLOWED = {"fresh", "claimed-unfinished (reviewer died)", "r1 done, a blocker open",
+           "at cap, grant pending", "grant used, round unfinished",
+           "adversarial r1 claimed unfinished"}
 SUBJECTS = {"issue": Issue, "prd": Prd}
 
 
@@ -297,11 +303,32 @@ def take_decide(subj, msg, kind, why="the walk asks"):
     return rc
 
 
+def state_fact_problems(label, subj, kind, delta, severe) -> list:
+    """The state's own evidence, from the runner's code, says what the label claims. Without
+    this a state can silently build as another and the walk passes on the wrong one: the
+    issue runner reported delta=true after a completed round with no code change, because the
+    review's own artifact moved the digest."""
+    ev = subj.evidence(kind)
+    out = []
+    if ev["delta"] is not delta:
+        out.append(f"{label}: delta {ev['delta']}, expected {delta}")
+    n = len([f for f in ev["open_findings"] if f["severity"] in ("blocker", "major")])
+    if n != severe:
+        out.append(f"{label}: {n} severe open, expected {severe}")
+    return out
+
+
 def assess(subj_name, label, tmp_path, monkeypatch, claim_fn=None):
     """Problems found in one state. Empty list: it is allowed, or every refusal remedy works."""
     steps, kind = STATES[label][:2]
     subj = build(subj_name, tmp_path / "a", monkeypatch, steps)
+    wrong = state_fact_problems(label, subj, kind, *STATES[label][2:])
+    if wrong:
+        return wrong
     ok, msg = (claim_fn or (lambda s, k: s.claim(k)))(subj, kind)
+    if ok != (label in ALLOWED):
+        return [f"{label}: claim {'allowed' if ok else 'refused'}, expected "
+                f"{'allowed' if label in ALLOWED else 'refused'}: {msg[:120]}"]
     if ok:
         return []
     problems = []
@@ -356,18 +383,11 @@ def test_the_walk_fails_on_a_refusal_with_no_remedy(tmp_path, monkeypatch):
     assert any("names no remedy" in p for p in probs), probs
 
 
-@pytest.mark.parametrize("subj_name", sorted(SUBJECTS))
-@pytest.mark.parametrize("label", sorted(STATES))
-def test_the_walk_builds_every_state_it_names(subj_name, label, tmp_path, monkeypatch):
-    """The state's own evidence, from the runner's code, says what the label claims. Without
-    this a state can silently build as another and the walk passes on the wrong one: the
-    issue runner reported delta=true after a completed round with no code change, because the
-    review's own artifact moved the digest."""
-    steps, kind, delta, severe = STATES[label]
-    ev = build(subj_name, tmp_path, monkeypatch, steps).evidence(kind)
-    assert ev["delta"] is delta, f"{label}: delta {ev['delta']}, expected {delta}"
-    open_severe = [f for f in ev["open_findings"] if f["severity"] in ("blocker", "major")]
-    assert len(open_severe) == severe, f"{label}: {len(open_severe)} severe open, expected {severe}"
+def test_a_mislabelled_state_is_reported(tmp_path, monkeypatch):
+    """The facts check can fail: a state labelled "no delta" that has one is named."""
+    subj = build("issue", tmp_path, monkeypatch, STATES["r1 done, nothing recorded, delta"][0])
+    assert state_fact_problems("x", subj, S, False, 0), "a delta labelled absent must be reported"
+    assert not state_fact_problems("x", subj, S, True, 0)
 
 
 # ---- the decision run's own refusals ----------------------------------------------------------
