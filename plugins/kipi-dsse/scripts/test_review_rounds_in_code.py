@@ -62,6 +62,17 @@ def claim(repo, kind="standard", env=None):
     return _issue(repo, "record-review", kind, env_extra=env) if env else _issue(repo, "record-review", kind)
 
 
+def finish(repo, kind="standard"):
+    """Complete the claimed round. A claim nothing completed is retried, not recounted
+    (PR #1202 round 3), so a test that wants a SPENT round must finish it."""
+    art = repo / f"{kind}-evidence.md"
+    art.write_text("reviewer ran\n")
+    r = _issue(repo, "complete-review", kind, "--verdict", "REQUEST CHANGES (test)",
+               "--evidence-file", str(art))
+    assert r.returncode == 0, r.stderr
+    return r
+
+
 # ---- c: a second round only after a recorded blocker or major -------------------------
 
 def test_a_second_standard_round_is_refused_when_round_one_recorded_only_a_minor(tmp_path):
@@ -69,6 +80,7 @@ def test_a_second_standard_round_is_refused_when_round_one_recorded_only_a_minor
     assert claim(repo).returncode == 0
     assert add_findings(repo, "codex-review", [{"severity": "minor", "body": "a nit",
                                                 "affected_path": "scripts/big.py:5"}]).returncode == 0
+    finish(repo)
     r = claim(repo)
     assert r.returncode == 2
     assert "blocker or major" in r.stderr and "only minor" in r.stderr
@@ -78,6 +90,7 @@ def test_a_second_standard_round_is_refused_when_round_one_recorded_only_a_minor
 def test_a_second_round_is_refused_when_round_one_recorded_nothing(tmp_path):
     repo = l_repo(tmp_path)
     assert claim(repo).returncode == 0
+    finish(repo)
     r = claim(repo)
     assert r.returncode == 2 and "recorded no findings" in r.stderr
 
@@ -87,6 +100,7 @@ def test_control_a_second_round_is_allowed_after_a_recorded_major(tmp_path):
     assert claim(repo).returncode == 0
     assert add_findings(repo, "codex-review", [{"severity": "major", "body": "real defect",
                                                 "affected_path": "scripts/big.py:5"}]).returncode == 0
+    finish(repo)
     r = claim(repo)
     assert r.returncode == 0, r.stderr
     assert json.loads(r.stdout)["round"] == 2
@@ -95,6 +109,7 @@ def test_control_a_second_round_is_allowed_after_a_recorded_major(tmp_path):
 def test_dry_run_reports_the_same_refusal(tmp_path):
     repo = l_repo(tmp_path)
     assert claim(repo).returncode == 0
+    finish(repo)
     out = json.loads(_issue(repo, "record-review", "standard", "--dry").stdout)
     assert out["would_claim"] is False
 
@@ -104,6 +119,7 @@ def test_dry_run_reports_the_same_refusal(tmp_path):
 def test_the_old_env_var_no_longer_raises_the_cap(tmp_path):
     repo = l_repo(tmp_path)
     assert claim(repo, "adversarial").returncode == 0           # L: adversarial cap is 1
+    finish(repo, "adversarial")
     r = claim(repo, "adversarial", env={"ISSUE_ALLOW_REVIEW_REPEAT": "1"})
     assert r.returncode == 2 and "review cap reached" in r.stderr
     assert "review-cap-decide.py" in r.stderr, "the refusal names the decision run"
@@ -173,6 +189,7 @@ def test_a_grant_that_the_cap_did_not_need_is_not_consumed(tmp_path, grants):
 def test_a_claim_on_a_grant_records_its_id_and_the_next_claim_cannot_reuse_it(tmp_path, grants, capsys):
     repo = l_repo(tmp_path)
     assert claim(repo, "adversarial").returncode == 0           # round 1 of 1, no grant needed
+    finish(repo, "adversarial")
     paths = issue_runner.Paths(repo)
     issue_id = issue_runner._read_state(paths)["issue_id"]
     _fixture_grant(grants, issue_id, issue_runner._worktree_tree(repo))
@@ -180,6 +197,7 @@ def test_a_claim_on_a_grant_records_its_id_and_the_next_claim_cannot_reuse_it(tm
     assert issue_runner.cmd_record_review(paths, ns) == 0       # round 2, lifted by the grant
     log = issue_runner._read_state(paths)["review_log"]
     assert [e.get("grant") for e in log] == [None, "grant-1"], "the claim records which grant it used"
+    finish(repo, "adversarial")
     assert issue_runner.cmd_record_review(paths, ns) == 2       # round 3: the grant is spent
     assert "already used" in capsys.readouterr().err
 
@@ -208,6 +226,7 @@ def test_a_later_round_records_only_delta_lines_and_logs_what_it_drops(tmp_path)
     assert claim(repo).returncode == 0
     assert add_findings(repo, "codex-review", [{"severity": "major", "body": "round one defect",
                                                 "affected_path": "scripts/big.py:5"}]).returncode == 0
+    finish(repo)
     # A row on a FILE the last round still had a finding on is never dropped (the filter fails
     # toward keeping, PR #1079 round 1), so the far rows below cite a different file.
     big = repo / "scripts/big.py"

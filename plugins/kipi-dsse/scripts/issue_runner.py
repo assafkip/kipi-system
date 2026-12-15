@@ -2419,6 +2419,22 @@ def cmd_cap_evidence(paths: Paths, args: argparse.Namespace) -> int:
     return 0
 
 
+def _open_claim(state: dict, kind: str):
+    """The latest claimed round of `kind` that no completion has closed, or None.
+
+    Mirrors the PRD side's review_rounds._open_claim. Scar (PR #1202 round 3): a claim whose
+    reviewer never returned had no exit. The second-round rule needs a recorded blocker or
+    major and the decision gate needs one or a delta, and a round that never finished has
+    neither, so both refused the same state and the issue sat on a slot nothing could fill.
+    A claimed-but-unfinished round is retried, not recounted.
+    """
+    done = ((state.get("review_completions") or {}).get(kind) or {}).get("round") or 0
+    for e in reversed(state.get("review_log") or []):
+        if e.get("kind") == kind:
+            return e if (e.get("round") or 0) > done else None
+    return None
+
+
 def cmd_record_review(paths: Paths, args: argparse.Namespace) -> int:
     if args.kind not in REVIEW_KINDS:
         sys.stderr.write(f"kind must be one of {REVIEW_KINDS}; got {args.kind!r}\n")
@@ -2434,13 +2450,25 @@ def cmd_record_review(paths: Paths, args: argparse.Namespace) -> int:
     sized = check_budget.size_class(paths.repo_root)
     caps = check_budget.depth(sized["class"])["review_cap"]
     cap = caps[args.kind]
-    allowed, refusal, grant_id = _round_verdict(paths, state, args.kind, current, cap)
+    reuse = _open_claim(state, args.kind)
+    if reuse:
+        allowed, refusal, grant_id = True, "", None
+    else:
+        allowed, refusal, grant_id = _round_verdict(paths, state, args.kind, current, cap)
     if args.dry:
         sys.stderr.write(f"size class {sized['class']}: cap: standard {caps['standard']}, "
                          f"adversarial {caps['adversarial']} ({'; '.join(sized['reasons'])})\n")
         print(json.dumps({"dry": True, "kind": args.kind, "size_class": sized["class"],
                           "reasons": sized["reasons"], "caps": caps, "round": current,
-                          "would_claim": allowed}))
+                          "would_claim": allowed, "reuse": bool(reuse),
+                          # The cause, so a caller never guesses it from a boolean (PR #1202
+                          # round 3: the import precheck called every refusal "cap reached").
+                          "refusal": refusal}))
+        return 0
+    if reuse:
+        print(json.dumps({"kind": args.kind, "round": reuse["round"], "cap": cap,
+                          "capped": rounds[args.kind] >= cap, "size_class": sized["class"],
+                          "caps": caps, "reuse": True}))
         return 0
     if not allowed:
         sys.stderr.write(f"{refusal} (size class {sized['class']}: {sized['reasons'][0]})\n")
@@ -2824,10 +2852,8 @@ def cmd_import_review(paths: Paths, args: argparse.Namespace) -> int:
         dry = json.loads(out.getvalue())
         if not dry["would_claim"]:
             sys.stderr.write(
-                f"refusing import: review cap reached for {k}: {dry['round']}/{dry['caps'][k]} "
-                f"(size class {dry['size_class']}). Nothing was claimed. A slot claimed by a "
-                f"review that never completed needs a grant from the decision run "
-                f"(review_cap_grants.decide_help names the command).\n")
+                f"refusing import for {k} (round {dry['round']}, cap {dry['caps'][k]}, size "
+                f"class {dry['size_class']}). Nothing was claimed. {dry['refusal']}\n")
             return 2
     # The findings go in before any slot is claimed: a ledger refusal is still a refusal
     # that burns nothing, and a crash after this point leaves true rows a retry dedupes.

@@ -195,24 +195,46 @@ def test_a_tree_behind_the_pr_head_refuses(tmp_path):
 # --- PR #815 round 1 (pr-review-agent.sh, REQUEST CHANGES) -------------------------------
 
 
-def test_an_l_issue_with_a_stale_adversarial_claim_refuses_whole_and_burns_nothing(tmp_path):
-    # Finding 1 (major): /issue-review claims the adversarial slot before codex runs, so
-    # "class L, codex out" leaves adversarial 1/1 claimed. The import claimed and sealed
-    # standard, then refused on adversarial: a refusal that burned a slot, and two retries
-    # made the issue unclosable.
+def test_an_l_issue_with_a_spent_adversarial_slot_refuses_whole_and_burns_nothing(tmp_path):
+    # Finding 1 (major, PR #815): the import claimed and sealed standard, then refused on an
+    # adversarial slot already spent, a refusal that burned a slot. Spent now means claimed
+    # AND completed with a non-approve verdict; a claim nothing completed is retried instead
+    # (see the next test), so it is no longer the spent case.
     repo = _l_repo(tmp_path)
     assert _issue(repo, "record-review", "adversarial").returncode == 0
+    art = repo / "adv.md"
+    art.write_text("adversarial reviewer found a blocker\n")
+    assert _issue(repo, "complete-review", "adversarial", "--verdict",
+                  "REQUEST CHANGES (blocker)", "--evidence-file", str(art)).returncode == 0
     sha = _head(repo)
     env = _env(tmp_path, {"head": sha, **_verdict(sha, "success", APPROVE_BODY)})
     for _ in range(3):   # the operator's obvious next move is to retry
         r = _import(repo, env)
         assert r.returncode == 2, r.stdout + r.stderr
-        assert "adversarial: 1/1" in r.stderr, r.stderr
+        assert "adversarial" in r.stderr and "cap reached" in r.stderr, r.stderr
         assert r.stdout == ""
     st = _state(repo)
     assert st["review_rounds"]["standard"] == 0, "a refused import burned a review slot"
     assert not st.get("review_completions", {}).get("standard"), st.get("review_completions")
     assert not list((repo / ".prd-os/reviews").glob("*-standard-r*.md"))
+
+
+def test_a_claimed_round_with_no_verdict_is_retried_not_refused(tmp_path):
+    # PR #1202 round 3 major 2: a claim whose reviewer never returned had no exit. The second
+    # round needs a recorded blocker, the grant gate needs a blocker or a delta, and an
+    # unfinished round has neither. Mirrors prd-os review_rounds._open_claim.
+    repo = _l_repo(tmp_path)
+    assert _issue(repo, "record-review", "adversarial").returncode == 0
+    r = _issue(repo, "record-review", "adversarial")
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout)["round"] == 1
+    assert _state(repo)["review_rounds"]["adversarial"] == 1
+    sha = _head(repo)
+    r = _import(repo, _env(tmp_path, {"head": sha, **_verdict(sha, "success", APPROVE_BODY)}))
+    assert r.returncode == 0, r.stdout + r.stderr
+    st = _state(repo)
+    assert st["review_rounds"]["adversarial"] == 1, "a retried claim must not be recounted"
+    assert st["receipts"]["reviewed"], st["receipts"]
 
 
 def test_no_gh_on_path_is_a_one_line_refusal_not_a_traceback(tmp_path):
@@ -346,7 +368,11 @@ def test_a_second_import_adds_no_duplicate_rows(tmp_path):
 
 def test_a_refused_import_writes_no_findings(tmp_path):
     repo = _l_repo(tmp_path)
-    assert _issue(repo, "record-review", "adversarial").returncode == 0   # abandoned slot
+    assert _issue(repo, "record-review", "adversarial").returncode == 0   # spent slot
+    art = repo / "adv.md"
+    art.write_text("adversarial reviewer found a blocker\n")
+    assert _issue(repo, "complete-review", "adversarial", "--verdict", "REQUEST CHANGES (blocker)",
+                  "--evidence-file", str(art)).returncode == 0
     sha = _head(repo)
     r = _import(repo, _env(tmp_path, _rounds_fixture(sha)))
     assert r.returncode == 2, r.stdout + r.stderr
@@ -420,3 +446,19 @@ def test_a_completed_request_changes_is_not_skipped(tmp_path):
     assert r.returncode == 2, r.stdout + r.stderr
     assert "review cap reached for standard" in r.stderr, r.stderr
     assert not _state(repo)["receipts"].get("reviewed")
+
+
+def test_import_precheck_names_the_second_round_rule_below_the_cap(tmp_path):
+    # PR #1202 round 3 major 1: dry-run returned one boolean, so the precheck called the
+    # second-round rule "review cap reached" on an L issue at 1/2 and pointed at a grant.
+    repo = _l_repo(tmp_path)
+    assert _issue(repo, "record-review", "standard").returncode == 0
+    art = repo / "std.md"
+    art.write_text("standard reviewer found nothing severe\n")
+    assert _issue(repo, "complete-review", "standard", "--verdict",
+                  "REQUEST CHANGES (nit)", "--evidence-file", str(art)).returncode == 0
+    sha = _head(repo)
+    r = _import(repo, _env(tmp_path, {"head": sha, **_verdict(sha, "success", APPROVE_BODY)}))
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert "cap reached" not in r.stderr, r.stderr
+    assert "blocker or major" in r.stderr, r.stderr

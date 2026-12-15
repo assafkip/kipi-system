@@ -45,6 +45,7 @@ import glob
 import importlib.util
 import json
 import os
+import pwd
 import subprocess
 import sys
 import uuid
@@ -84,6 +85,25 @@ def _load_grants_module(runner: str):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def _refuse_without_module(args, why: str) -> int:
+    """A refusal that needs nothing from the runner's grants module, and is still logged.
+
+    Scar (PR #1202 round 3): the module load ran first, so a runner with no
+    review_cap_grants.py beside it died in FileNotFoundError before any row existed and the
+    asker saw a traceback with nothing in the decisions log. The log's name and directory are
+    fixed here for that case only; the ledger dir comes from the password database, never
+    $HOME, for the same reason the reader's does.
+    """
+    ldir = args.ledger_dir or os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".config", "kipi",
+                                           "review-cap")
+    _append(os.path.join(ldir, "review-cap-decisions.jsonl"),
+            {"at": _now(), "subject_type": args.subject, "subject": args.id,
+             "review_kind": args.review_kind, "outcome": "refused", "reason": why,
+             "asked_because": args.why})
+    sys.stderr.write(f"refused: {why}\n")
+    return 2
 
 
 def collect_evidence(subject_type: str, subject: str, kind: str, repo_root: str, runner: str):
@@ -186,9 +206,14 @@ def run(argv: list, env=None, judge=None, evidence_fn=None) -> int:
 
     runner = args.runner or find_runner(args.subject, args.repo_root)
     if not runner:
-        sys.stderr.write(f"refused: no {args.subject} runner found under {args.repo_root}\n")
-        return 2
-    grants = _load_grants_module(runner)
+        return _refuse_without_module(
+            args, f"no {args.subject} runner found under the repo root")
+    try:
+        grants = _load_grants_module(runner)
+    except (OSError, ImportError, SyntaxError, AttributeError) as exc:
+        return _refuse_without_module(
+            args, f"the resolved runner has no usable review_cap_grants.py beside it "
+                  f"({type(exc).__name__}); fail closed")
     ldir = args.ledger_dir or grants.ledger_dir()
     grants_path = os.path.join(ldir, grants.GRANTS_FILENAME)
     log_path = os.path.join(ldir, grants.DECISIONS_FILENAME)

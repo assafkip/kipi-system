@@ -276,3 +276,31 @@ def test_the_ledger_default_ignores_the_home_env_var(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     assert str(tmp_path) not in grants.ledger_dir()
     assert grants.ledger_dir().endswith("/.config/kipi/review-cap")
+
+
+def test_a_runner_without_a_grants_module_is_a_logged_refusal(tmp_path):
+    # PR #1202 round 3 minor 3: the module load ran unguarded, so a runner with no
+    # review_cap_grants.py beside it raised FileNotFoundError before any row was written.
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    runner = bare / "issue_runner.py"
+    runner.write_text("")
+    ledger = tmp_path / "ledger"
+    rc = decide.run(["--subject", "issue", "--id", "ASK-1", "--why", "round 3 is needed",
+                     "--runner", str(runner), "--repo-root", str(bare), "--ledger-dir", str(ledger)],
+                    env=ASKER, judge=Judge(), evidence_fn=lambda *a: (_ev(), ""))
+    assert rc == 2
+    logged = rows(ledger, "review-cap-decisions.jsonl")
+    assert len(logged) == 1 and logged[0]["outcome"] == "refused", logged
+    assert "review_cap_grants" in logged[0]["reason"]
+    assert not (ledger / "review-cap-grants.jsonl").exists()
+
+
+def test_no_runner_found_is_a_logged_refusal(tmp_path, monkeypatch):
+    monkeypatch.setattr(decide, "find_runner", lambda *a: "")
+    ledger = tmp_path / "ledger"
+    rc = decide.run(["--subject", "issue", "--id", "ASK-1", "--why", "x",
+                     "--repo-root", str(tmp_path), "--ledger-dir", str(ledger)],
+                    env=ASKER, judge=Judge(), evidence_fn=lambda *a: (_ev(), ""))
+    assert rc == 2
+    assert len(rows(ledger, "review-cap-decisions.jsonl")) == 1
