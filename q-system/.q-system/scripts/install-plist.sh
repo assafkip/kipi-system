@@ -495,6 +495,18 @@ assert_rendered "$STAGED"
 if command -v plutil >/dev/null 2>&1; then
   plutil -lint "$STAGED" >/dev/null
 fi
+
+# LOG DIRECTORIES EXIST BEFORE THE JOB DOES (ASK-7062). launchd opens
+# StandardOutPath and StandardErrorPath itself and does not create a missing parent
+# directory, so a job whose logs moved to ~/.local/state/kipi/<repo>/logs would fail
+# to spawn on a fresh machine with nothing in its own log to say why. The paths are
+# read from the staged render, so a template is the only place a log path is decided.
+log_dirs="$(python3 -c 'import re,sys; [print(m) for m in re.findall(r"<key>Standard(?:Out|Error)Path</key>\s*<string>([^<]+)</string>", open(sys.argv[1]).read())]' "$STAGED")"
+while IFS= read -r log_path; do
+  [ -n "$log_path" ] && mkdir -p "$(dirname "$log_path")"
+done <<EOF
+$log_dirs
+EOF
 mv "$STAGED" "$PLIST"
 
 UID_="$(id -u)"

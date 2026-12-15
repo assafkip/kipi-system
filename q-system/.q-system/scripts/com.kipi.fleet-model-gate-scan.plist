@@ -17,6 +17,11 @@
 <plist version="1.0">
 <dict>
   <key>Label</key><string>com.kipi.fleet-model-gate-scan</string>
+  <!-- KIPI_JOB_READS_PRIMARY (ASK-7062): the code runs from this job's pinned tree, and
+       kipi-job-pinned.sh points the registry read at the primary checkout, whose copy
+       holds machine-local rows the public origin never carries. -->
+  <key>EnvironmentVariables</key>
+  <dict><key>KIPI_JOB_READS_PRIMARY</key><string>1</string></dict>
   <key>ProgramArguments</key>
   <array>
     <string>/bin/bash</string><string>-lc</string>
@@ -25,7 +30,7 @@
   <!-- Local 08:25, after the full-suite scan at 08:20. -->
   <key>StartCalendarInterval</key><dict><key>Hour</key><integer>8</integer><key>Minute</key><integer>25</integer></dict>
   <key>RunAtLoad</key><false/>
-  <key>StandardOutPath</key><string>__HOME__/.config/kipi/logs/fleet-model-gate-scan.out.log</string>
-  <key>StandardErrorPath</key><string>__HOME__/.config/kipi/logs/fleet-model-gate-scan.err.log</string>
+  <key>StandardOutPath</key><string>__HOME__/.local/state/kipi/kipi-system/logs/fleet-model-gate-scan.out.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/.local/state/kipi/kipi-system/logs/fleet-model-gate-scan.err.log</string>
 </dict>
 </plist>

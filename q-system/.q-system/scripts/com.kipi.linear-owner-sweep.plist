@@ -26,13 +26,17 @@
     <string>python3 __KIPI_REPO__/q-system/.q-system/scripts/linear-owner-sweep.py --apply</string>
   </array>
   <key>StartCalendarInterval</key><dict><key>Hour</key><integer>2</integer><key>Minute</key><integer>0</integer></dict>
+  <!-- KIPI_JOB_READS_PRIMARY (ASK-7062): the code runs from this job's pinned tree, and
+       kipi-job-pinned.sh points the registry read at the primary checkout, whose copy
+       holds machine-local rows the public origin never carries. -->
   <key>EnvironmentVariables</key>
   <dict>
+    <key>KIPI_JOB_READS_PRIMARY</key><string>1</string>
     <key>HOME</key><string>__HOME__</string>
     <key>PATH</key><string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
   </dict>
   <key>RunAtLoad</key><false/>
-  <key>StandardOutPath</key><string>__HOME__/.config/kipi/logs/linear-owner-sweep.out.log</string>
-  <key>StandardErrorPath</key><string>__HOME__/.config/kipi/logs/linear-owner-sweep.err.log</string>
+  <key>StandardOutPath</key><string>__HOME__/.local/state/kipi/kipi-system/logs/linear-owner-sweep.out.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/.local/state/kipi/kipi-system/logs/linear-owner-sweep.err.log</string>
 </dict>
 </plist>

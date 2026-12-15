@@ -251,6 +251,13 @@ def default_registry_path() -> str:
     reading it relative to an instance would fall through to unreadable and
     report UNKNOWN -- which is why `ok` is carried at all.
     """
+    # KIPI_INSTANCE_REGISTRY first (ASK-7062): kipi-job-pinned.sh sets it only for a job
+    # whose template opts in, so a pinned registry reader sees the primary checkout's
+    # machine-local rows. Unset everywhere else, so stall-sweep and the router keep
+    # reading the same tree copy the pinned dispatcher reads.
+    override = os.environ.get("KIPI_INSTANCE_REGISTRY")
+    if override:
+        return override
     env = os.environ.get("KIPI_SKEL")
     if env:
         return os.path.join(env, "instance-registry.json")

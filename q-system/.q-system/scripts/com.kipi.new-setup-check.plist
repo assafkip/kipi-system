@@ -21,6 +21,11 @@
 <plist version="1.0">
 <dict>
   <key>Label</key><string>com.kipi.new-setup-check</string>
+  <!-- KIPI_JOB_READS_PRIMARY (ASK-7062): the code runs from this job's pinned tree, and
+       kipi-job-pinned.sh points the registry read at the primary checkout, whose copy
+       holds machine-local rows the public origin never carries. -->
+  <key>EnvironmentVariables</key>
+  <dict><key>KIPI_JOB_READS_PRIMARY</key><string>1</string></dict>
   <key>ProgramArguments</key>
   <array>
     <string>/bin/bash</string><string>-lc</string>
@@ -28,7 +33,7 @@
   </array>
   <key>StartCalendarInterval</key><dict><key>Hour</key><integer>7</integer><key>Minute</key><integer>40</integer></dict>
   <key>RunAtLoad</key><false/>
-  <key>StandardOutPath</key><string>__HOME__/.config/kipi/logs/new-setup-check.out.log</string>
-  <key>StandardErrorPath</key><string>__HOME__/.config/kipi/logs/new-setup-check.err.log</string>
+  <key>StandardOutPath</key><string>__HOME__/.local/state/kipi/kipi-system/logs/new-setup-check.out.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/.local/state/kipi/kipi-system/logs/new-setup-check.err.log</string>
 </dict>
 </plist>

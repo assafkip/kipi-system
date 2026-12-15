@@ -22,8 +22,12 @@
   <!-- why PATH: launchd's default PATH has no /opt/homebrew/bin, so `gh` (visibility
        check, and git's github.com credential helper) would be missing and every repo
        would read "unknown". Same block as com.kipi.browser-session-health. -->
+  <!-- KIPI_JOB_READS_PRIMARY (ASK-7062): the code runs from this job's pinned tree, and
+       kipi-job-pinned.sh points the registry read at the primary checkout, whose copy
+       holds machine-local rows the public origin never carries. -->
   <key>EnvironmentVariables</key>
   <dict>
+    <key>KIPI_JOB_READS_PRIMARY</key><string>1</string>
     <key>HOME</key><string>__HOME__</string>
     <key>USER</key><string>__USER__</string>
     <key>LOGNAME</key><string>__USER__</string>
@@ -37,9 +41,9 @@
   <true/>
 
   <key>StandardOutPath</key>
-  <string>__HOME__/.config/kipi/instance-mirror-push.out</string>
+  <string>__HOME__/.local/state/kipi/kipi-system/logs/instance-mirror-push.out.log</string>
   <key>StandardErrorPath</key>
-  <string>__HOME__/.config/kipi/instance-mirror-push.err</string>
+  <string>__HOME__/.local/state/kipi/kipi-system/logs/instance-mirror-push.err.log</string>
 
   <key>WorkingDirectory</key>
   <string>__KIPI_REPO__</string>

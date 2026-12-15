@@ -81,6 +81,26 @@ else
   page_once "kipi job $LABEL: its pinned checkout $TREE could not advance to origin/main (dirty or diverged), so it is running old code ($before). A job must not write inside its checkout. Run \`git -C $TREE status\` to see what it wrote."
 fi
 
+# THE REGISTRY IS READ FROM THE PRIMARY CHECKOUT, THE CODE IS NOT (ASK-7062). The primary's
+# instance-registry.json holds machine-local rows that the public origin must never carry
+# (ASK-7012 redacted them). A pinned job reading its own tree's copy skipped an active
+# instance and left its tickets unowned with exit 0 (PR #654 review, major), which is why
+# five registry readers stayed on the shared checkout. A template opts in with
+# KIPI_JOB_READS_PRIMARY=1. The primary is resolved here from git-common-dir, never
+# rendered into the plist: a render that names the shared checkout is what
+# test-job-checkouts.py refuses. KIPI_SKELETON is new-setup-check.py's seam: it grades the
+# copy sessions load, not this tree. An explicit value in the environment wins.
+if [ "${KIPI_JOB_READS_PRIMARY:-}" = 1 ]; then
+  primary="$(git -C "$TREE" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
+  primary="${primary%/.git}"
+  if [ -n "$primary" ] && [ -f "$primary/instance-registry.json" ]; then
+    export KIPI_INSTANCE_REGISTRY="${KIPI_INSTANCE_REGISTRY:-$primary/instance-registry.json}"
+    export KIPI_SKELETON="${KIPI_SKELETON:-$primary}"
+  else
+    say "no instance-registry.json in the primary checkout (${primary:-unresolved}); reading this tree's copy, which lacks machine-local rows"
+  fi
+fi
+
 cd "$TREE" || { say "cannot cd into $TREE"; exit 1; }
 # -e is deliberately off in this block: a failed fetch or a refused advance must
 # still run the job, on the head it has. exec does not return; if it cannot start the

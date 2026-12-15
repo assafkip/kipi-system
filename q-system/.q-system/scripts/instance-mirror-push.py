@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -259,10 +260,18 @@ def print_rows(rows) -> None:
         print(f"{Path(row['repo']).name}: {line}")
 
 
+def _registry_default() -> Path:
+    """The registry this job reads (ASK-7062). KIPI_INSTANCE_REGISTRY wins: kipi-job-pinned.sh
+    sets it to the primary checkout's copy, which holds machine-local rows origin never
+    carries, so a pinned run does not skip an active instance."""
+    override = os.environ.get("KIPI_INSTANCE_REGISTRY")
+    return Path(override) if override else REPO_ROOT / "instance-registry.json"
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--registry", default=str(REPO_ROOT / "instance-registry.json"))
+    parser.add_argument("--registry", default=str(_registry_default()))
     args = parser.parse_args(argv)
     try:
         repos = fleet_repos(Path(args.registry))

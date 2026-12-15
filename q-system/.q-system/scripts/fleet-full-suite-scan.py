@@ -302,6 +302,14 @@ def alert(line: str) -> bool:
         return False
 
 
+def _registry_default() -> Path:
+    """The registry this job reads (ASK-7062). KIPI_INSTANCE_REGISTRY wins: kipi-job-pinned.sh
+    sets it to the primary checkout's copy, which holds machine-local rows origin never
+    carries, so a pinned run does not skip an active instance."""
+    override = os.environ.get("KIPI_INSTANCE_REGISTRY")
+    return Path(override) if override else HERE.parents[2] / "instance-registry.json"
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--owner", default="")
@@ -321,7 +329,7 @@ def main(argv=None) -> int:
     home = Path.home()
     state_dir = Path(a.state_dir) if a.state_dir else home / ".config" / "kipi" / "fleet-full-suite"
     projects_root = Path(a.projects_root) if a.projects_root else home / "projects"
-    registry = Path(a.registry) if a.registry else HERE.parents[2] / "instance-registry.json"
+    registry = Path(a.registry) if a.registry else _registry_default()
     try:
         owner = a.owner or gh_json("api", "user")["login"]
         doors, nrepos, slow, red, nwf = ([], 0, [], [], 0) if a.no_ci else scan_ci(owner)

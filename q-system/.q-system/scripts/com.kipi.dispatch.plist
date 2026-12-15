@@ -137,8 +137,8 @@
 	<false/>
 
 	<key>StandardOutPath</key>
-	<string>__HOME__/.config/kipi/dispatch.out</string>
+	<string>__HOME__/.local/state/kipi/kipi-system/logs/dispatch.out.log</string>
 	<key>StandardErrorPath</key>
-	<string>__HOME__/.config/kipi/dispatch.err</string>
+	<string>__HOME__/.local/state/kipi/kipi-system/logs/dispatch.err.log</string>
 </dict>
 </plist>
