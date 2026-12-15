@@ -78,6 +78,7 @@ def world(tmp_path):
         if body is None:
             git(seed, "rm", "-q", path)
         else:
+            (seed / path).parent.mkdir(parents=True, exist_ok=True)
             (seed / path).write_text(body)
             git(seed, "add", path)
         git(seed, "commit", "-q", "-m", msg)
@@ -188,3 +189,46 @@ def test_a_held_update_marker_is_busy_and_does_not_move(world):
     finally:
         p.kill()
     assert world["paged"]() == []
+
+
+def test_a_stale_update_marker_is_replaced_and_the_merge_moves(world):
+    # PR #1195 review major: a dead pid's marker made take_marker refuse forever, logging
+    # "taken at the same moment" 288 times a day. A SIGKILL mid-merge leaves exactly that.
+    live = world["live"]
+    common = Path(git(live, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    marker = common / "kipi-update.run"
+    marker.write_text("999999 2026-01-01T00:00:00Z\n")
+    world["push"]("job.sh", "echo v2\n")
+    out = world["tick"]()
+    assert world["behind"]() == 0, out
+    assert not marker.exists()
+    assert world["paged"]() == []
+
+
+def test_a_staged_path_elsewhere_holds_with_its_own_state(world):
+    # PR #1195 review minor: git merge refuses on any staged path, so the row paged a
+    # bare `refused` over a file the merge does not touch.
+    live = world["live"]
+    (live / "notes.md").write_text("staged by another writer\n")
+    git(live, "add", "notes.md")
+    world["push"]("job.sh", "echo v2\n")
+    world["tick"]()
+    world["tick"]()
+    assert world["behind"]() == 1
+    pages = world["paged"]()
+    assert len(pages) == 1 and pages[0].startswith("checkout-follow staged for live "), pages
+    assert "notes.md" in pages[0]
+
+
+def test_an_ignored_file_the_merge_adds_is_an_overlap(world):
+    # PR #1195 review minor: status without --ignored never saw it, and the merge
+    # overwrote a job's ignored output while reporting ok.
+    live = world["live"]
+    (live / ".git" / "info" / "exclude").write_text("out/\n")
+    (live / "out").mkdir()
+    (live / "out" / "r.json").write_text('{"live": true}\n')
+    world["push"]("out/r.json", '{"main": true}\n')
+    world["tick"]()
+    assert (live / "out" / "r.json").read_text() == '{"live": true}\n'
+    pages = world["paged"]()
+    assert len(pages) == 1 and "dirty-overlap" in pages[0] and "out/r.json" in pages[0], pages

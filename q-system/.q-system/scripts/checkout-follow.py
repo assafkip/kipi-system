@@ -302,6 +302,14 @@ def take_marker(path: str) -> Path | None:
     same tree, and two writers on one index is the race follow_main.sh held it for."""
     r = git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
     marker = Path(r.stdout.strip()) / "kipi-update.run"
+    # A dead pid or an old stamp is a crashed run's leftover (a SIGKILL mid-merge leaves
+    # this script's own). kipi-update.sh and auto-commit.py replace it; refusing on it
+    # wedged the row forever as "taken at the same moment" (PR #1195 review major).
+    if marker.exists() and not marker_live(path):
+        try:
+            marker.unlink()
+        except OSError:
+            pass
     try:
         fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
     except OSError:
@@ -354,6 +362,19 @@ def merge_follow(target: dict, path: str, ref: str, behind: int) -> str:
     if d.returncode != 0 or dirty is None:
         return outcome(target, "measure-failed", "could not list the merge's paths or the dirty paths")
     changed = [p for p in d.stdout.split("\0") if p]
+    # git merge refuses on ANY staged path, touched or not, so the overlap check never got
+    # to decide and the row paged a bare `refused` (PR #1195 review minor).
+    st = git(path, "diff", "--cached", "--name-only", "-z", "HEAD")
+    staged = [p for p in st.stdout.split("\0") if p]
+    if st.returncode != 0 or staged:
+        return outcome(target, "staged",
+                       f"{behind} behind {ref}, not merged: the index has staged changes git merge "
+                       f"refuses on: {', '.join(sorted(staged)[:8]) or 'git diff --cached failed'}")
+    # A path the merge adds that already exists on disk is in its way even when ignored:
+    # status never lists ignored files, and git overwrites them silently. Jobs write
+    # ignored output under dirs main also tracks (PR #1195 review minor).
+    a = git(path, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", "HEAD", lines[0])
+    dirty += [p for p in a.stdout.split("\0") if p and os.path.lexists(os.path.join(path, p))]
     # A path main deletes is in `changed` (diff lists D). Dirty here means a live job still
     # writes it: the old UNTRACK_KEEPS_LOCAL case, now a hold, never an untrack-in-place.
     hits = overlap(changed, dirty)
