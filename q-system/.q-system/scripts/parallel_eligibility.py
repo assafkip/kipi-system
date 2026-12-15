@@ -8,10 +8,11 @@ in a repo that already has live runs. The answer is "parallel" only when every o
 of these holds against EVERY live issue in that repo:
 
   * it is a different issue;
-  * no blocks/duplicate link joins the two (Linear relations, or a prd-os
-    `depends_on`): one needs the other's output, or they are one change;
-  * both name their files (the DoR `**Files:**` line, parsed by prd_split.py, the
-    same parser that turns it into allowed_files) and the two sets do not overlap;
+  * no Linear blocks/duplicate relation joins the two (the dispatcher's form of
+    depends_on): one needs the other's output, or they are one change;
+  * both name their files (the DoR `**Files:**` line, found by prd_split.py's
+    section parser) with every path-shaped word readable as a repo path or glob,
+    and the two sets do not overlap;
   * free disk is at or over the worktree floor (worktree-disk-floor.py --check).
 
 Anything this cannot prove -- a Linear read that failed, a DoR with no Files line, a
@@ -33,6 +34,7 @@ import argparse
 import fnmatch
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -118,7 +120,7 @@ def pair_verdict(cand: Item, live: Item) -> tuple[bool, str]:
     if cand.id == live.id:
         return False, f"{cand.id} is itself the live run"
     if live.id in cand.links or cand.id in live.links:
-        return False, f"{cand.id} and {live.id} are linked (depends_on / blocks / duplicate)"
+        return False, f"{cand.id} and {live.id} are linked (blocks / duplicate)"
     if cand.files is None:
         return False, f"{cand.id} declares no files ({cand.note or 'no DoR Files line'})"
     if live.files is None:
@@ -177,22 +179,44 @@ def dor_files(description: str) -> tuple[list[str] | None, str]:
         return None, "DoR has no Files line"
     if ps._UNKNOWN_RE.search(value):
         return None, "DoR Files line says unknown"
-    # prd_split reads ONLY the backticked spans when a line has any, so
-    # "`a.py`, b.py" yields [a.py]. For a write scope that errs toward a loud
-    # block; here a dropped path would read as "disjoint" and start a lane on a
-    # shared file. So this takes the union of both readings: more paths, more
-    # overlap, never less.
-    paths = list(ps._extract_paths(value))
-    for p in ps._extract_paths(value.replace("`", "")):
-        if p not in paths:
-            paths.append(p)
+    # NO DECLARED SPAN MAY VANISH (PR #1216 review r1, major). prd_split's
+    # _extract_paths keeps only backticked spans when a line has any, and its
+    # token regex silently drops `/abs`, `~/x` and globs. For a write scope a drop
+    # errs toward a loud block; here the SURVIVING paths decide, so a shared file
+    # written `/Users/.../kipi-dispatch.sh` in one DoR and `kipi-dispatch.sh` in the
+    # other ruled "parallel". So every whitespace/comma/backtick word is classed
+    # here: prose is skipped, a repo path or repo glob is kept, and anything
+    # path-shaped this cannot place in the repo makes the whole line undeclared.
+    paths: list[str] = []
+    for raw in re.split(r"[\s,;`]+", value):
+        tok = raw.strip("()\"'").rstrip(".:")
+        if tok.startswith("**") and tok.endswith("**") and len(tok) > 4:
+            tok = tok[2:-2]
+        if not tok or ("/" not in tok and "." not in tok):
+            continue  # a prose word, or an annotation like (new)
+        if tok.startswith(("/", "~", "\\")) or "://" in tok or ".." in tok.split("/"):
+            return None, f"DoR Files names a path outside the repo ({tok[:80]})"
+        if GLOB_CHARS & set(tok):
+            if not _REPO_GLOB_RE.fullmatch(tok):
+                return None, f"DoR Files names a span it cannot read ({tok[:80]})"
+        elif not ps._PATH_TOKEN_RE.fullmatch(tok):
+            return None, f"DoR Files names a span it cannot read ({tok[:80]})"
+        if tok not in paths:
+            paths.append(tok)
     if not paths:
         return None, "DoR Files line names no path"
     return paths, ""
 
 
+_REPO_GLOB_RE = re.compile(r"[A-Za-z0-9_.*?\[\]\-/]+")
+
+
 def item_from_payload(ident: str, payload: dict) -> Item:
-    links: set[str] = set(payload.get("depends_on") or [])
+    # Only Linear relations: the shipped QUERY returns them. prd-os writes its
+    # depends_on into spec frontmatter keyed by entry ids, which never match a
+    # live Linear identifier, so reading it here would be a claim with no input
+    # (PR #1216 review r1, minor 3).
+    links: set[str] = set()
     for n in ((payload.get("relations") or {}).get("nodes") or []):
         if n.get("type") in SEQUENCING_RELATIONS:
             links.add(((n.get("relatedIssue") or {}).get("identifier")) or "")

@@ -76,14 +76,12 @@ def test_shared_file_is_sequential(tmp_path, env):
 
 
 @pytest.mark.parametrize("payload", [
-    {"ASK-1": {"description": dor("a/one.py"), "depends_on": ["ASK-2"]},
-     "ASK-2": {"description": dor("b/two.py")}},
     {"ASK-1": {"description": dor("a/one.py")},
      "ASK-2": {"description": dor("b/two.py"), "relations": blocks("ASK-1")}},
     {"ASK-1": {"description": dor("a/one.py"),
                "inverseRelations": {"nodes": [{"type": "blocks", "issue": {"identifier": "ASK-2"}}]}},
      "ASK-2": {"description": dor("b/two.py")}},
-], ids=["prd-os-depends_on", "linear-blocks", "linear-blocked-by"])
+], ids=["linear-blocks", "linear-blocked-by"])
 def test_depends_on_link_is_sequential(tmp_path, env, payload):
     rc, out = run(tmp_path, env, payload, "ASK-1", "ASK-2")
     assert rc == 1, out
@@ -137,6 +135,45 @@ def test_untickled_path_beside_a_backticked_one_still_counts():
     assert files is not None and "b/b.py" in files
 
 
+@pytest.mark.parametrize("files", [
+    ("/Users/x/projects/kipi-system/kipi-dispatch.sh", "q-system/.q-system/scripts/a.py"),
+    ("~/Library/LaunchAgents/com.kipi.dispatch.plist", "q-system/.q-system/scripts/a.py"),
+    ("\\~/projects/chief/x.md", "q-system/.q-system/scripts/a.py"),
+    ("https://example.com/x.py", "q-system/.q-system/scripts/a.py"),
+], ids=["absolute", "tilde", "linear-escaped-tilde", "url"])
+def test_a_span_outside_the_repo_makes_the_pair_sequential(tmp_path, env, files):
+    # PR #1216 review r1, major: the parser used to DROP these spans and let the
+    # surviving repo paths decide, so a shared file written absolute in one DoR
+    # read as disjoint. The control below is the same pair with the span removed.
+    issues = {"ASK-1": {"description": dor(*files)},
+              "ASK-2": {"description": dor("kipi-dispatch.sh", "b/two.py")}}
+    rc, out = run(tmp_path, env, issues, "ASK-1", "ASK-2")
+    assert rc == 1 and "declares no files" in out, out
+    issues["ASK-1"] = {"description": dor(files[1])}
+    assert run(tmp_path, env, issues, "ASK-1", "ASK-2")[0] == 0
+
+
+def test_a_declared_glob_reaches_the_overlap_check(tmp_path, env):
+    issues = {"ASK-1": {"description": dor("q-system/.q-system/scripts/*.py")},
+              "ASK-2": {"description": dor("q-system/.q-system/scripts/b.py")}}
+    files, _ = pe.dor_files(dor("q-system/.q-system/scripts/*.py"))
+    assert files == ["q-system/.q-system/scripts/*.py"]
+    rc, out = run(tmp_path, env, issues, "ASK-1", "ASK-2")
+    assert rc == 1 and "share files" in out, out
+
+
+def test_an_unreadable_glob_is_undeclared_not_dropped():
+    files, why = pe.dor_files(dor("q-system/*.py#L10", "b/two.py"))
+    assert files is None and "cannot read" in why, (files, why)
+
+
+def test_unticked_prose_line_keeps_its_paths():
+    d = ("## Definition of Ready\n\n* **Files:** kipi-dispatch.sh and q/a.py (new), "
+         "plus the test.\n")
+    files, why = pe.dor_files(d)
+    assert files is not None and "kipi-dispatch.sh" in files and "q/a.py" in files, why
+
+
 @pytest.mark.parametrize("a,b,overlap", [
     ("x/y.py", "x/y.py", True),
     ("x/", "x/y.py", True),
@@ -179,9 +216,9 @@ def _gate_script(tmp_path, issues: dict, live: str, floor_gb: float, env) -> sub
         'say() { echo "SAY: $*"; }\n'
         f'live_issues_in() {{ printf %s "{live}"; }}\n'
         f'REPO="{ROOT}"; LOG="{tmp_path}/log"; NEXT=ASK-1; TARGET_NAME=alpha; TARGET_PATH=/repos/alpha\n'
-        f'SHARED_LANE=1; PARALLEL_ISSUES_JSON="{ij}"\n'
+        f'SHARED_LANE=1; PASS_ENTERED=alpha; PARALLEL_ISSUES_JSON="{ij}"\n'
         + block +
-        "\nparallel_lane_gate && echo GATE=start || echo GATE=hold\n")
+        "\nparallel_lane_gate && echo GATE=start || echo GATE=hold\necho \"ENTERED=[$PASS_ENTERED]\"\n")
     return subprocess.run(["bash", str(script)], capture_output=True, text=True,
                           env=env(floor_gb), timeout=120)
 
@@ -193,8 +230,11 @@ def test_dispatcher_gate_starts_disjoint_and_holds_shared(tmp_path, env):
               "ASK-2": {"description": dor("a/one.py")}}
     r = _gate_script(tmp_path, disjoint, "ASK-2", 0, env)
     assert "GATE=start" in r.stdout, r.stdout + r.stderr
+    assert "ENTERED=[alpha]" in r.stdout, r.stdout
     r = _gate_script(tmp_path, shared, "ASK-2", 0, env)
     assert "GATE=hold" in r.stdout and "nothing claimed" in r.stdout, r.stdout
+    # a refusal entered nothing, so the pinned fill loop must read entered='' and stop
+    assert "ENTERED=[]" in r.stdout, r.stdout
     r = _gate_script(tmp_path, disjoint, "ASK-2", 1e9, env)
     assert "GATE=hold" in r.stdout and "floor" in r.stdout, r.stdout
 

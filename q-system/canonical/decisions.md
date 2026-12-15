@@ -793,7 +793,7 @@ secret has no row, or an authority row has no tagged decision here that names it
 
 ### RULE-2026-12-15-PARALLEL: Independent work runs concurrently; sequence only when forced
 - **Origin:** [USER-DIRECTED] (founder, 2026-12-15, verbatim: "Sequential when we have to, and parallel, concurrent when we can.")
-- **Decision:** Work items run concurrently unless one needs another's output, they share files, or they must land as one change. In the dispatcher: a free repo still goes first; when every repo is busy, the first busy repo is offered a parallel lane, and a second converge run starts there only if `parallel_eligibility.py decide` rules the pick independent of every live run in that repo (disjoint DoR `**Files:**`, no blocks/duplicate link or prd-os `depends_on`, free disk at or over the worktree floor). Anything it cannot prove stays sequential.
+- **Decision:** Work items run concurrently unless one needs another's output, they share files, or they must land as one change. In the dispatcher: a free repo still goes first; when every repo is busy, the first busy repo is offered a parallel lane, and a second converge run starts there only if `parallel_eligibility.py decide` rules the pick independent of every live run in that repo (disjoint DoR `**Files:**`, no Linear blocks/duplicate relation, every Files word readable as a repo path or glob, free disk at or over the worktree floor). Anything it cannot prove stays sequential.
 - **Supersedes in part:** ASK-811 (2026-08-15, one run per repo). Its only reason was that dispatch could not see which files an issue touches.
 - **Date:** 2026-12-15
 - **Enforcement:** CODE

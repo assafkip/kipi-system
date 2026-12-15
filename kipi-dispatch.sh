@@ -2054,6 +2054,10 @@ parallel_lane_gate() {
     return 0
   fi
   say "parallel lane in $TARGET_NAME refused (rc=$rc): ${verdict:-no verdict}; $NEXT waits for the repo to free, nothing claimed"
+  # Nothing was entered. kipi-dispatch-pinned.sh reads an empty `entered` as "no
+  # free repo: stop"; left set, the fill loop re-ran this same refusal once per
+  # rotation repo every saturated tick (PR #1216 review r1, minor 2).
+  PASS_ENTERED=""
   return 1
 }
 # --- PARALLEL-LANE GATE:END ---
