@@ -177,6 +177,45 @@ def test_an_unnamed_instance_takes_the_default_row_and_is_followed(world, tmp_pa
     assert world["paged"]() == []
 
 
+def test_a_delegate_runs_its_owner_once_per_upstream_sha(world, tmp_path):
+    calls = tmp_path / "owner.log"
+    pol = json.loads((tmp_path / "policy.json").read_text())
+    pol["targets"]["run"] = {"source": "skeleton", "mode": "delegate", "upstream": "origin/main",
+                             "command": ["bash", "-c", f'echo "$X" >> "{calls}"'],
+                             "env": {"X": "{path}"}, "why": "fixture"}
+    (tmp_path / "policy.json").write_text(json.dumps(pol))
+    world["tick"]()  # 0 behind: the owner never runs
+    assert not calls.exists()
+    world["gain_commit"]("v2")
+    world["tick"]()
+    world["tick"]()  # same sha, owner did not move it: not run again inside the hour
+    assert calls.read_text().splitlines() == [str(world["run"])]
+    world["gain_commit"]("v3")
+    world["tick"]()  # main moved again: run again
+    assert len(calls.read_text().splitlines()) == 2
+    assert world["paged"]() == []  # the owner pages its own failures
+
+
+def test_a_stuck_busy_pages_once_not_every_hour(world, tmp_path):
+    lock = world["run"] / ".git" / "index.lock"
+    world["gain_commit"]("v2")
+    lock.write_text("")
+    env_state = world["state"]
+    world["tick"]()
+    # Age the busy state past the bound, twice, as two stuck hours would.
+    for _ in range(2):
+        s = json.loads((env_state / "run.json").read_text())
+        s["since"] -= 7200
+        (env_state / "run.json").write_text(json.dumps(s))
+        world["tick"]()
+        world["tick"]()
+    pages = world["paged"]()
+    assert len(pages) == 1 and pages[0].startswith("checkout-follow busy-stuck for run "), pages
+    lock.unlink()
+    world["tick"]()
+    assert world["behind"]() == 0
+
+
 def test_the_live_policy_covers_every_registry_instance_and_names_an_owner():
     doc = json.loads(POLICY.read_text())
     policy = doc["targets"]

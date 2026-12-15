@@ -40,6 +40,7 @@ STATE_DIR = Path(os.environ.get("KIPI_CHECKOUT_FOLLOW_STATE",
 NOTIFY = os.environ.get("KIPI_NOTIFY", str(HERE / "slack-notify.sh"))
 FETCH_S = int(os.environ.get("KIPI_CHECKOUT_FOLLOW_FETCH_S", "120"))
 DELEGATE_S = int(os.environ.get("KIPI_CHECKOUT_FOLLOW_DELEGATE_S", "900"))
+DELEGATE_RETRY_S = int(os.environ.get("KIPI_CHECKOUT_FOLLOW_DELEGATE_RETRY_S", "3600"))
 # A run that stays busy this long is stuck, not busy: it pages (once).
 BUSY_PAGE_S = int(os.environ.get("KIPI_CHECKOUT_FOLLOW_BUSY_PAGE_S", "3600"))
 MARKER_MAX_AGE_S = int(os.environ.get("KIPI_UPDATE_RUN_MARKER_MAX_AGE_S", "7200"))
@@ -126,7 +127,11 @@ def outcome(target: dict, state: str, detail: str) -> str:
     """Record `state`; page on a change into a non-ok state, once. Returns the state kept."""
     name = target["name"]
     prev = read_state(name)
-    since = prev.get("since", time.time()) if prev.get("state") == state else time.time()
+    # busy and busy-stuck are one family: resetting `since` on the flip back to busy paged
+    # a stuck job every BUSY_PAGE_S instead of once (self-review before PR, ASK-7062).
+    family = lambda s: "busy" if s in ("busy", "busy-stuck") else s  # noqa: E731
+    same = family(prev.get("state")) == family(state)
+    since = prev.get("since", time.time()) if same else time.time()
     if state == "busy" and time.time() - since >= BUSY_PAGE_S:
         state = "busy-stuck"  # a new state, so it pages once; `since` keeps the first busy
     if state == "ok" and prev.get("state") == "ok" and not detail.startswith("fast-forwarded"):
@@ -258,6 +263,18 @@ def follow(target: dict, live_labels) -> str:
         return outcome(target, "measure-failed", f"could not count HEAD..{ref}")
 
     if mode == "delegate":
+        # ONCE PER UPSTREAM SHA, then at most hourly. The owner pages its own failures and
+        # runner-update reads its Notion brake per run; re-running it every tick while it
+        # refuses would repeat both 12 times an hour (self-review before PR, ASK-7062).
+        memo_f = STATE_DIR / f"{name}.delegate.json"
+        try:
+            memo = json.loads(memo_f.read_text())
+        except (OSError, ValueError):
+            memo = {}
+        if memo.get("sha") == hs[1] and time.time() - memo.get("at", 0) < DELEGATE_RETRY_S:
+            return "delegated"
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        memo_f.write_text(json.dumps({"sha": hs[1], "at": time.time()}))
         cmd = [expand(a, path) for a in target.get("command", [])]
         env = _env({k: expand(v, path) for k, v in target.get("env", {}).items()})
         try:
