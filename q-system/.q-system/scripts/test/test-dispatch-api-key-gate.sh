@@ -107,6 +107,8 @@ run_gate() {
     # (the gate exports it while the plan-billing override holds), and inheriting
     # it skipped the block under test, 21 of 28 cases red (PR #889 round 1, F2).
     unset KIPI_FLEET_API_KEYS  # case 13d reads the through line: unset means keys stay on
+    # Case 16 hands in the installed job's own value (the plist template's).
+    [ -z "${GATE_KEYS:-}" ] || export KIPI_FLEET_API_KEYS="$GATE_KEYS"
     # Default to a file that does not exist so no case reads the live
     # ~/.config/kipi/fleet-plan-billing-until (F3). Cases 13x set their own.
     export KIPI_FLEET_PLAN_BILLING_FILE="${KIPI_FLEET_PLAN_BILLING_FILE:-$WORK/none}"
@@ -449,6 +451,37 @@ if through stale && ! marker "$STALE" api-budget; then
   ok "case 15: a green probe clears a stale api-budget marker"
 else
   bad "case 15: stale api-budget marker survived a green tick" "$(ls "$STALE")"
+fi
+
+# --- 16: the dispatch job bills the PLAN although a key has credit (ASK-7120) --
+# RULE-2026-12-15 is enforced here and in com.kipi.dispatch.plist.
+# Founder 2026-12-15: "move the fleet to the Ultra plan. and take it off the API
+# until I say so." The switch is KIPI_FLEET_API_KEYS=0 in the com.kipi.dispatch
+# plist template, read here from the committed file, so deleting it from the
+# template turns 16a red, and a gate that probed keys anyway turns 16b red.
+PLIST_TPL="$ROOT/q-system/.q-system/scripts/com.kipi.dispatch.plist"
+TPL_KEYS="$(python3 -c 'import plistlib,sys
+print((plistlib.load(open(sys.argv[1],"rb")).get("EnvironmentVariables") or {}).get("KIPI_FLEET_API_KEYS","unset"))' "$PLIST_TPL" 2>&1)"
+[ "$TPL_KEYS" = "0" ] && ok "case 16a: the dispatch plist template sets KIPI_FLEET_API_KEYS=0" \
+  || bad "case 16a: com.kipi.dispatch.plist must set KIPI_FLEET_API_KEYS=0 (RULE-2026-12-15)" "got: $TPL_KEYS"
+# A python3 on PATH that notes every key probe, then runs the real one. A green
+# probe logs nothing and pages nothing, so without this a gate that probed the
+# keys anyway passed 16b (mutation checked while writing this case).
+PROBE_SPY="$WORK/probe-spy"; mkdir -p "$PROBE_SPY"
+printf '#!/usr/bin/env bash
+case " $* " in *" probe "*) echo probe >> "%s/probes";; esac
+exec "%s" "$@"
+' \
+  "$WORK" "$(command -v python3)" > "$PROBE_SPY/python3"
+chmod +x "$PROBE_SPY/python3"
+PATH="$PROBE_SPY:$PATH" GATE_KEYS="$TPL_KEYS" \
+  KIPI_FLEET_FAKE_KEY_1=k1 KIPI_FLEET_FAKE_KEY_2=k2 KIPI_FLEET_NOW="$NOW12" run_gate planjob
+if through planjob && grep -q 'keys=0' "$WORK/planjob.through" \
+   && ! paged "$WORK/planjob-pages" "API KEYS" && [ ! -s "$WORK/probes" ]; then
+  ok "case 16b: with the job's value the tick bills the PLAN, probes no key, pages nothing"
+else
+  bad "case 16b: KIPI_FLEET_API_KEYS=0 must bill the plan although a key has credit" \
+      "$(cat "$WORK/planjob.through" 2>&1) $(cat "$WORK/planjob-pages/dispatch.log" 2>/dev/null)"
 fi
 
 echo

@@ -661,6 +661,7 @@ Founder, 2026-11-13, verbatim: "remember - every decision needs to be anchored i
 - **Enforcement:** ENFORCED
 - **Held by:** kipi-dispatch.sh API KEYS gate (probe rc 0 bills the key; the plan override applies only on probe "paused" with a valid dated file), pinned by q-system/.q-system/scripts/test/test-dispatch-api-key-gate.sh.
 - **Open:** manual `kipi work --issue --apply` runs still bill the plan (linear-worker.sh manual_issue_run_bills_plan, from RULE-2026-11-24-FOCUS). Founder decision pending.
+- **Superseded:** by RULE-2026-12-15 (2026-12-15). The fleet bills the plan, not the API keys, with no date, until the founder says otherwise.
 
 ### RULE-2026-12-04-B: The fleet spends the API credit down; no daily allowance
 - **Origin:** [USER-DIRECTED] (founder, 2026-12-04, verbatim: "We have over 500 tickets to get through. I want you to get through as many as you can and finish them completely until you run out of API credits.")
@@ -676,6 +677,16 @@ Founder, 2026-11-13, verbatim: "remember - every decision needs to be anchored i
 - **Enforcement:** PARTIAL
 - **Held by:** Linear state (0 open in both projects, verified by query). Nothing yet refuses a NEW ticket filed into either project.
 - **Redaction:** the client name is replaced with [client] for the public repo (ASK-6603); the unredacted ruling is quoted on the 44 Linear tickets it closed.
+
+### RULE-2026-12-15: The fleet bills the Ultra plan, not the API keys, until the founder says so
+Rule-ID: RULE-2026-12-15
+- **Origin:** [USER-DIRECTED] (founder, 2026-12-15, voice, verbatim as transcribed: "I want to move the fleet to the Ultra plan. and take it off the API until I say so.")
+- **Decision:** Every fleet `claude -p` run bills the founder's Claude Ultra plan, never the fleet API keys. No expiry date. Supersedes RULE-2026-12-04-A (API credit first, the plan only when he says so, with a date). The switch is `KIPI_FLEET_API_KEYS=0` in the com.kipi.dispatch job. The dispatcher skips its API-key gate on it and exports it to every worker and reviewer it starts. The plan's weekly stop is `~/.config/kipi/usage-pacer.py` cap_pct, which reads the same value from the installed plist and then gates.
+- **Reason:** The keys are nearly spent (2026-12-15: key 1 refused for low credit, key 2 at $11.21). The first form of the switch, `launchctl setenv KIPI_FLEET_API_KEYS 0`, is dropped by a reboot or logout, so it also lives in the plist template, which a reinstall renders.
+- **Date:** 2026-12-15
+- **Enforcement:** ENFORCED
+- **Enforced by:** q-system/.q-system/scripts/com.kipi.dispatch.plist, q-system/.q-system/scripts/test/test-dispatch-api-key-gate.sh (case 16a: the template sets it; case 16b: with it, a tick bills the plan and probes no key although a key has credit)
+- **How to undo:** delete `KIPI_FLEET_API_KEYS` from the template and from `~/Library/LaunchAgents/com.kipi.dispatch.plist`, reload the job, and `launchctl unsetenv KIPI_FLEET_API_KEYS`.
 
 ## Reachable secrets get an inventory and a decision per authority row (ASK-1251, 2026-09-13)
 

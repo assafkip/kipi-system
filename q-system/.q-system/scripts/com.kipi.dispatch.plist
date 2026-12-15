@@ -112,6 +112,22 @@
 		     A budget day runs 07:00 -> 06:59 the next morning. -->
 		<key>KIPI_DISPATCH_RESET_HOUR</key>
 		<string>7</string>
+
+		<!-- THE FLEET BILLS THE PLAN, NOT THE API KEYS (ASK-7120, RULE-2026-12-15).
+		     Founder 2026-12-15, voice: "I want to move the fleet to the Ultra
+		     plan. and take it off the API until I say so." No expiry.
+		     kipi-dispatch.sh skips its API-key gate on this value and exports it
+		     to every worker and reviewer it starts; fleet-claude.sh,
+		     pr-review-agent.sh and fleet_door.py bill the plan on it; and
+		     ~/.config/kipi/usage-pacer.py reads it from the installed copy of
+		     this file, so its weekly cap_pct gates the fleet on the plan.
+		     It lives HERE and not only in `launchctl setenv`, which a reboot or
+		     logout drops. Write both copies (see the unload/load lines above).
+		     To put the fleet back on the API keys: delete these two lines here
+		     and in ~/Library/LaunchAgents/com.kipi.dispatch.plist, then reload.
+		     Pinned by test-dispatch-api-key-gate.sh case 16. -->
+		<key>KIPI_FLEET_API_KEYS</key>
+		<string>0</string>
 	</dict>
 
 	<!-- THE WRAPPER, NOT kipi-dispatch.sh DIRECTLY (codex major, PR #122 r1).
