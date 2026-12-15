@@ -75,7 +75,9 @@ PATTERNS = (
     ("request for his yes", re.compile(
         r"\b(?:your|his|the\s+founder'?s|assaf'?s)\s+(?:yes|ok|okay|go(?:-ahead)?|approval|sign[- ]?off"
         r"|green\s+light|nod|confirmation|answer|decision)\b"
-        r"|\b(?:say|give(?:\s+me)?)\s+(?:go|yes|so|the\s+word)\b"
+        # Imperative only ("..., say so."): PR #1205 review found "You say yes, then
+        # it moves them" describing a product flow, not asking him.
+        r"|(?:^|[,;:.!?]\s*|\b(?:just|then|and|please)\s+)(?:say|give(?:\s+me)?)\s+(?:go|yes|so|the\s+word)\b"
         r"|\bif\s+you\s+(?:approve|agree|prefer|say\s+so|want\s+(?:it|me|this|that))\b"
         r"|\b(?:let\s+me\s+know|tell\s+me)\s+(?:if|when|whether|which|what)\b"
         r"|\bapprove\s+(?:this|it|the)\b|\b(?:ok|okay)\s+to\s+(?:proceed|go|merge|ship|apply|flip|start)\b", _I)),
@@ -92,8 +94,10 @@ PATTERNS = (
         r"|\bneeds?\s+(?:you|assaf|the\s+founder)\s+to\b|\b(?:i'?d|i\s+would|i'?ll|i\s+will)\s+wait\s+for\s+you", _I)),
 )
 # The `!` prefix runs a command in the user's own shell in Claude Code. A line or
-# code span that starts with it is a command handed to him, quoted or not.
-BANG = re.compile(r"(?:^|`)\s*!\s*[\w./~$-]", re.M)
+# code span that starts with it is a command handed to him, quoted or not. Two
+# command characters at least: PR #1205 review measured `!r` (a repr format spec)
+# in a real report blocked as a handed command.
+BANG = re.compile(r"(?:^|`)\s*!\s*[\w./~$-]{2,}", re.M)
 # Only a span or line that STARTS with sudo: measured 2026-12-15 on 372 real final
 # messages, a report describing code that builds `sudo sh -c "..."` was flagged.
 SUDO = re.compile(r"`\s*!?\s*sudo\s+[^`\n]+`|^\s*[-*]?\s*\$?\s*sudo\s+\S", re.M)
@@ -165,8 +169,11 @@ def ticket_problems(title: str, description: str, transcript_path: str | None = 
     files a ticket for the founder to act on."""
     text = _judged_text(f"{title or ''}\n{description or ''}")
     hits = [("routes to the founder", _snip(text, m)) for m in [TICKET_ROUTE.search(text)] if m]
-    hits += [h for h in scan(f"{title or ''}\n{description or ''}")
-             if h[0] in ("command for him", "sudo step for him", "request for his yes", "waiting on him")]
+    # Only patterns that NAME him, plus a `!` shell command. A ticket body talks to
+    # the agent that works it: "say so on this issue" (fleet-health-daily.py
+    # launchd-failing, linear-job-migration.py) was refused in PR #1205 round 1
+    # when the Stop door's second-person phrases ran here.
+    hits += [h for h in scan(f"{title or ''}\n{description or ''}") if h[0] == "command for him"]
     if not hits:
         return []
     if transcript_path:

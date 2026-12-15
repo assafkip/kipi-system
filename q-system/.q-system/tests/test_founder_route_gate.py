@@ -63,6 +63,10 @@ GREEN = {
                                  '"your call", `want me to`, or "Want it started now?".'),
     "fenced": "The hook fixture is below.\n\n```\nShould I merge it? Your call.\n```\n\nAll 30 cases pass.",
     "blockquote": "The ruling, verbatim:\n\n> nothing needs to be waiting on me to do anything\n\nShipped in #1210.",
+    # PR #1205 review round 1: two real final messages the first cut blocked.
+    "repr spec": ("Audited the snippet formatters.\n\n- **Producers.** `_snip` and `trope_gate` all use `!r` "
+                  "on a matched run.\n\nAll 12 tests pass; nothing is open."),
+    "product flow": "The digest lists the stale leads. You say yes, then it moves them to the archive column.",
 }
 
 
@@ -249,6 +253,31 @@ MUTANTS = {
 def test_each_mutant_is_caught(tmp_path, name):
     mod, gate = _copy(tmp_path, MUTANTS[name])
     assert battery(mod, gate, tmp_path), f"mutant {name!r} passed every fixture: that check is untested"
+
+
+def test_real_producer_bodies_still_file(tmp_path):
+    """PR #1205 round 1 major: the ensure() door refused bodies two shipped producers
+    emit, because "say so on this issue" talks to the agent that works the ticket.
+    Runs the producers' own renderers through the real ensure(); nothing is filed."""
+    _, gate = _copy(tmp_path)
+    fh = _load("fhd_frg", SCRIPTS / "fleet-health-daily.py")
+    jm = _load("ljm_frg", SCRIPTS / "linear-job-migration.py")
+    bodies = []
+    for det in ("launchd-failing", "launchd-dark"):
+        f = fh.launchd_finding(det, "com.example.job", "exit 1")
+        bodies.append(("fleet-health-daily.py", f["title"], f["body"]))
+    for state in ("paused", "loaded", "DARK"):
+        job = {"label": "com.example.job", "state": state, "schedule": "daily 08:00",
+               "program": "/usr/bin/true", "owner": "sana"}
+        i = jm.build_issue(job)
+        bodies.append(("linear-job-migration.py", i["title"], i["body"]))
+    for caller, title, body in bodies:
+        assert gate.founder_route_problems(title, body) == [], (caller, title)
+        try:
+            gate.ensure(title, body, defect=True, check_hint="the job exits 0 on its next run.",
+                        caller=str(SCRIPTS / caller))
+        except gate.FounderRouteRefused as exc:  # other refusals are not this gate's
+            pytest.fail(f"{caller}: {exc}")
 
 
 def test_cli_stop_hook_exit_codes(tmp_path):
