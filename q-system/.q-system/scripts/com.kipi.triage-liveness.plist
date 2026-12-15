@@ -25,6 +25,8 @@
   </dict>
   <key>EnvironmentVariables</key>
   <dict>
+    <!-- Bills the plan, not the API keys: RULE-2026-12-15 (ASK-7120). -->
+    <key>KIPI_FLEET_API_KEYS</key><string>0</string>
     <key>HOME</key><string>__HOME__</string>
     <key>PATH</key><string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
   </dict>

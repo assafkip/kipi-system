@@ -25,7 +25,7 @@
        kipi-job-pinned.sh points the registry read at the primary checkout, whose copy
        holds machine-local rows the public origin never carries. -->
   <key>EnvironmentVariables</key>
-  <dict><key>KIPI_JOB_READS_PRIMARY</key><string>1</string></dict>
+  <dict><!-- Bills the plan, not the API keys: RULE-2026-12-15 (ASK-7120). --><key>KIPI_FLEET_API_KEYS</key><string>0</string><key>KIPI_JOB_READS_PRIMARY</key><string>1</string></dict>
   <key>ProgramArguments</key>
   <array>
     <string>/bin/bash</string><string>-lc</string>

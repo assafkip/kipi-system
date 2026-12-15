@@ -35,6 +35,8 @@
   <key>StartInterval</key><integer>3600</integer>
   <key>EnvironmentVariables</key>
   <dict>
+    <!-- Bills the plan, not the API keys: RULE-2026-12-15 (ASK-7120). -->
+    <key>KIPI_FLEET_API_KEYS</key><string>0</string>
     <key>HOME</key><string>__HOME__</string>
     <key>USER</key><string>__USER__</string>
     <key>LOGNAME</key><string>__USER__</string>
