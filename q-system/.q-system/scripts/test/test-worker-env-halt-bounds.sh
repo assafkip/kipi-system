@@ -357,7 +357,11 @@ if printf '%s\n' "$OUT" | grep -q '^=== dry run under a live claim wrote env_hal
    && printf '%s\n' "$OUT" | grep -q '^=== dry run with no claim cleared the note: no'; then
   ok "a dry run neither records env_halt for a held issue nor clears a stale note"
 else
-  bad "a dry run writes nothing to the ledger" "$(printf '%s\n' "$OUT" | grep '^=== dry run' | tr '\n' '|')"
+  # Evidence on the FAIL line itself (ASK-6627): this went red once in validate on
+  # PR #1204 (2026-12-15) and passed on rerun, and capability-gate keeps only the
+  # FAIL line, so the detail line below was lost. The repro now prints the ledger
+  # and the worker's own tail after each dry run; both ride here.
+  bad "a dry run writes nothing to the ledger [$(printf '%s\n' "$OUT" | grep -E '^=== (dry run|ledger after|worker tail)' | cut -c1-300 | tr '\n' '|')]" "full output: $(printf '%s\n' "$OUT" | tr '\n' '|' | cut -c1-1500)"
 fi
 # Minor: the 529 marker ended in `.*`. The real line is from the captured
 # fixture (limit-charges-2026-09-23.json, ASK-353/355); the prose variant keeps

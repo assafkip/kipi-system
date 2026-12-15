@@ -98,10 +98,16 @@ dry() {
 flag() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("ASK-811",{}).get(sys.argv[2],""))' "$STATE/linear-worker-attempts.json" "$1" 2>/dev/null; }
 mkdir -p "$STATE/codex-outage/env-alert.claim"
 printf 'pid=1 claimed_at=now epoch=%s\n' "$(date +%s)" > "$STATE/codex-outage/env-alert.claim/holder"
+# Evidence for the driver's FAIL line (ASK-6627): the ledger as it stands and the
+# tail of what the worker said, per dry run. Printed every time, asserted never.
+evidence() { echo "=== ledger after $1: $(tr -d '\n ' < "$STATE/linear-worker-attempts.json" 2>/dev/null | cut -c1-200)"
+  echo "=== worker tail $1: $(tail -3 "$WORK/tick$1.out" 2>/dev/null | cut -c1-160 | tr '\n' '|')"; }
 dry D1
+evidence D1
 echo "=== dry run under a live claim wrote env_halt: $( [ -n "$(flag env_halt)" ] && echo yes || echo no)   (expected no)"
 mv "$STATE/codex-outage/env-alert.claim" "$WORK/claim-aside"
 dry D2
+evidence D2
 echo "=== dry run with no claim cleared the note: $( [ "$(flag codex_outage_noted)" = "True" ] && echo no || echo yes)   (expected no)"
 for TICK in 1 2; do
   if [ "$TICK" = 2 ]; then

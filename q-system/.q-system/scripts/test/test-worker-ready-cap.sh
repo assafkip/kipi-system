@@ -322,7 +322,15 @@ if [ -n "$PAT" ] && printf '%s' "$DRYOUT" | grep -qF "$PAT" \
    && grep -q 'kipi work \$WORK_ARGS --icebox-only' "$DISPATCH"; then
   ok "the dispatcher runs --icebox-only exactly when the dry pick prints the cap line"
 else
-  bad "the dispatcher is wired to the worker's cap line" "pattern [$PAT] in $DISPATCH"
+  # THE EVIDENCE RIDES ON THE FAIL LINE (ASK-6627). This assertion went red once
+  # in validate (PR #1202 attempt 1, 2026-12-15) and green on a rerun of the same
+  # sha, and the log kept only the FAIL line: the detail line below it is not
+  # printed by capability-gate, so the dry output that would name the cause was
+  # lost. Each leg is named, and the head of the dry output and its size are on
+  # the one line the gate keeps.
+  _cap_seen=no; printf '%s' "$DRYOUT" | grep -qF "$PAT" && _cap_seen=yes
+  _icebox_wired=no; grep -q 'kipi work \$WORK_ARGS --icebox-only' "$DISPATCH" && _icebox_wired=yes
+  bad "the dispatcher is wired to the worker's cap line [pat-found=$([ -n "$PAT" ] && echo yes || echo no) cap-line-in-dry-output=$_cap_seen icebox-only-wired=$_icebox_wired dry-bytes=${#DRYOUT} dry-head=$(printf '%s\n' "$DRYOUT" | head -12 | cut -c1-160 | tr '\n' '|')]" "pattern [$PAT] in $DISPATCH"
 fi
 
 # --- 8. tickets the loop skips take no slot ----------------------------------
