@@ -472,7 +472,9 @@ def misplaced(template):
     for event, groups in template.get("hooks", {}).items():
         for group in groups:
             for hook in group.get("hooks", []):
-                cmd = hook.get("command", "")
+                # A pinned hook (ASK-7106) is read as the instance form it inverts
+                # to, the same text the merge itself reads (m._unpin).
+                cmd = m._unpin(hook.get("command", ""))
                 for prefix, name in m.SCRIPT_PATH_RE.findall(cmd.translate(m._SHELL_QUOTING)):
                     refs += 1
                     rel = os.path.normpath(ANCHOR.split(prefix + name)[-1])

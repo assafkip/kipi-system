@@ -161,9 +161,32 @@ def hook_script_names(command):
     return frozenset(identity for identity, _ in _script_refs(command))
 
 
+def _unpin(command):
+    """The instance form of a pinned hook (ASK-7106), else the command unchanged.
+
+    A pinned hook runs "$KIPI_HOOK" set from $HOME/.local/state/kipi/dispatch/...,
+    a spelling with no anchor, so read raw it kept basename identity but lost "shows
+    the skeleton", and a retired pinned script could never be dropped. Its instance
+    form is exactly the old anchored command (hook_pin.unpin inverts the rewrite),
+    so identity and evidence are what they were before the pin. Soft: a skeleton
+    without hook_pin.py has no pinned hooks to read."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "q-system", ".q-system", "scripts", "hook_pin.py")
+    if not os.path.isfile(path):
+        return command
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("hook_pin", path)
+    mod = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(mod)
+    except Exception:
+        return command
+    return mod.unpin(command)
+
+
 def _script_refs(command):
     """(identity, shows the skeleton) for each script the command invokes."""
-    unquoted = command.translate(_SHELL_QUOTING)
+    unquoted = _unpin(command).translate(_SHELL_QUOTING)
     plain = _plain_command(unquoted)
     return [_script_identity(prefix, name, plain)
             for prefix, name in SCRIPT_PATH_RE.findall(unquoted)]

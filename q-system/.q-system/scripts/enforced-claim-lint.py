@@ -783,6 +783,8 @@ def command_targets(command, plugin_root=None):
     every plugin hook in this repo uses it (verified by reading them).
     """
     out = set()
+    # A pinned hook (ASK-7106) runs "$KIPI_HOOK"; its instance form names the script.
+    command = _unpin(command)
     for segment in _SEGMENT_SPLIT.split(command):
         try:
             tokens = shlex.split(segment)
@@ -809,6 +811,22 @@ def command_targets(command, plugin_root=None):
         else:
             out.add(program)
     return out
+
+
+def _unpin(command):
+    """hook_pin.unpin, or the command unchanged when hook_pin.py is not beside this
+    file (an instance copy older than ASK-7106 reads only unpinned settings)."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hook_pin.py")
+    if not os.path.isfile(path):
+        return command
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("hook_pin", path)
+    mod = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(mod)
+    except Exception:
+        return command
+    return mod.unpin(command)
 
 
 def _normalize_token(token, plugin_root):

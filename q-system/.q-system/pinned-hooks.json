@@ -1,0 +1,41 @@
+{
+  "_doc": [
+    "Skeleton-owned hook scripts that run from the one always-current pinned kipi-system copy (ASK-7106).",
+    "Founder, 2026-12-15: \"Didn't we fix that, that all projects sync from the same place?\" Measured the same day: consulting",
+    "ran these from its own q-system copy, refreshed only by kipi-update.sh, and every consulting sync waits on a founder",
+    "approval, so merged fixes did not reach it for hours. The pinned copy is kept on origin/main by com.kipi.dispatch.",
+    "",
+    "Read by hook_pin.py (the only reader): apply_claude_changes.py's repin_hooks op refuses a name not listed here, and",
+    "test_hook_pin.py fails when a settings file wires a listed script through an instance path without the pinned path.",
+    "`gate: true` adds a fail-closed exit 2 when neither copy exists, on every event but Stop and SubagentStop (an exit 2",
+    "there holds the turn open forever when the file is gone).",
+    "",
+    "A script belongs in `scripts` only when it finds the instance from the hook input, the cwd or $CLAUDE_PROJECT_DIR,",
+    "never from its own path: run from the pinned copy, a __file__-derived root names kipi-system, not the instance.",
+    "`per_instance` names every skeleton hook deliberately left on the instance copy, and why."
+  ],
+  "pinned_root": "$HOME/.local/state/kipi/dispatch/kipi-system",
+  "scripts": {
+    "founder_route_gate.py": {"gate": true},
+    "memory-confidence-validator.py": {"gate": true},
+    "exec_ticket_gate.py": {"gate": true},
+    "claude-path-write-guard.py": {"gate": true},
+    "new-setup-agent-hook.py": {"gate": true},
+    "read-first-gate.py": {"gate": true},
+    "merge-bypass-gate.py": {"gate": true},
+    "pr-progress-watch-guard.py": {"gate": true},
+    "agent-brief-one-job-guard.py": {"gate": true},
+    "worktree-disk-floor.py": {"gate": true},
+    "miyo-research-gate.py": {"gate": false},
+    "miyo-session-pull.py": {"gate": false},
+    "enforced-claim-lint.py": {"gate": false}
+  },
+  "per_instance": {
+    "rule_gate.py": "Runs from ~/.config/kipi/gate-locked, a root-owned copy installed by gates/rule-gate/install-rule-gate.sh. Moving it to the agent-writable dispatch checkout would weaken the lock.",
+    "claude-integrity-tripwire.py": "Derives the tree it checks from its own path (__file__). From the pinned copy it would check kipi-system's .claude, not the instance's.",
+    "voice-hook-run.sh": "The voice gates (voice-lint, voice-substance-lint, voiceloop-band-lint, voice-send-check, voice-stop-gate) resolve INSTANCE_ROOT and their voice corpus from their own path. From the pinned copy they would grade against kipi-system's corpus.",
+    "design-chain-gate.py": "Resolves its stage producers, checks and the kipi-design plugin from its own path (HERE) across 3,400 lines; not audited for a foreign root in ASK-7106.",
+    "token-guard.py": "Lives at q-system/.q-system/token-guard.py, outside scripts/, and keeps per-instance session counters.",
+    "tool-output-trim.py": "Already runs from the pinned copy at user level (wire-tool-output-trim-user); the instance twin is a no-op when the user hook claimed the tool_use_id first."
+  }
+}

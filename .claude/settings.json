@@ -191,7 +191,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/new-setup-agent-hook.py\" && python3 -I \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/new-setup-agent-hook.py\"",
+            "command": "KIPI_HOOK=\"$HOME/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/new-setup-agent-hook.py\"; [ -f \"$KIPI_HOOK\" ] || KIPI_HOOK=\"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/new-setup-agent-hook.py\"; [ -f \"$KIPI_HOOK\" ] || { echo \"new-setup-agent-hook.py: no pinned or instance copy, the gate cannot run (ASK-7106)\" >&2; exit 2; }; test -f \"$KIPI_HOOK\" && python3 -I \"$KIPI_HOOK\"",
             "timeout": 120
           }
         ]
@@ -201,7 +201,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/exec_ticket_gate.py\" && python3 -I \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/exec_ticket_gate.py\" --hook",
+            "command": "KIPI_HOOK=\"$HOME/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/exec_ticket_gate.py\"; [ -f \"$KIPI_HOOK\" ] || KIPI_HOOK=\"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/exec_ticket_gate.py\"; [ -f \"$KIPI_HOOK\" ] || { echo \"exec_ticket_gate.py: no pinned or instance copy, the gate cannot run (ASK-7106)\" >&2; exit 2; }; test -f \"$KIPI_HOOK\" && python3 -I \"$KIPI_HOOK\" --hook",
             "timeout": 60
           }
         ]
@@ -221,7 +221,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/agent-brief-one-job-guard.py\" && python3 -I \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/agent-brief-one-job-guard.py\"",
+            "command": "KIPI_HOOK=\"$HOME/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/agent-brief-one-job-guard.py\"; [ -f \"$KIPI_HOOK\" ] || KIPI_HOOK=\"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/agent-brief-one-job-guard.py\"; [ -f \"$KIPI_HOOK\" ] || { echo \"agent-brief-one-job-guard.py: no pinned or instance copy, the gate cannot run (ASK-7106)\" >&2; exit 2; }; test -f \"$KIPI_HOOK\" && python3 -I \"$KIPI_HOOK\"",
             "timeout": 5
           }
         ]
@@ -286,7 +286,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/read-first-gate.py\" && python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/read-first-gate.py\"",
+            "command": "KIPI_HOOK=\"$HOME/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/read-first-gate.py\"; [ -f \"$KIPI_HOOK\" ] || KIPI_HOOK=\"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/read-first-gate.py\"; [ -f \"$KIPI_HOOK\" ] || { echo \"read-first-gate.py: no pinned or instance copy, the gate cannot run (ASK-7106)\" >&2; exit 2; }; test -f \"$KIPI_HOOK\" && python3 \"$KIPI_HOOK\"",
             "timeout": 10
           }
         ]
@@ -296,7 +296,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/claude-path-write-guard.py\" && python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/claude-path-write-guard.py\"",
+            "command": "KIPI_HOOK=\"$HOME/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/claude-path-write-guard.py\"; [ -f \"$KIPI_HOOK\" ] || KIPI_HOOK=\"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/claude-path-write-guard.py\"; [ -f \"$KIPI_HOOK\" ] || { echo \"claude-path-write-guard.py: no pinned or instance copy, the gate cannot run (ASK-7106)\" >&2; exit 2; }; test -f \"$KIPI_HOOK\" && python3 \"$KIPI_HOOK\"",
             "timeout": 10
           }
         ]
@@ -316,22 +316,22 @@
         "hooks": [
           {
             "type": "command",
-            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/pr-progress-watch-guard.py\" && python3 -I \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/pr-progress-watch-guard.py\"",
+            "command": "KIPI_HOOK=\"$HOME/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/pr-progress-watch-guard.py\"; [ -f \"$KIPI_HOOK\" ] || KIPI_HOOK=\"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/pr-progress-watch-guard.py\"; [ -f \"$KIPI_HOOK\" ] || { echo \"pr-progress-watch-guard.py: no pinned or instance copy, the gate cannot run (ASK-7106)\" >&2; exit 2; }; test -f \"$KIPI_HOOK\" && python3 -I \"$KIPI_HOOK\"",
             "timeout": 5
           },
           {
             "type": "command",
-            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/claude-path-write-guard.py\" && python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/claude-path-write-guard.py\"",
+            "command": "KIPI_HOOK=\"$HOME/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/claude-path-write-guard.py\"; [ -f \"$KIPI_HOOK\" ] || KIPI_HOOK=\"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/claude-path-write-guard.py\"; [ -f \"$KIPI_HOOK\" ] || { echo \"claude-path-write-guard.py: no pinned or instance copy, the gate cannot run (ASK-7106)\" >&2; exit 2; }; test -f \"$KIPI_HOOK\" && python3 \"$KIPI_HOOK\"",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/merge-bypass-gate.py\" && python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/merge-bypass-gate.py\"",
+            "command": "KIPI_HOOK=\"$HOME/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/merge-bypass-gate.py\"; [ -f \"$KIPI_HOOK\" ] || KIPI_HOOK=\"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/merge-bypass-gate.py\"; [ -f \"$KIPI_HOOK\" ] || { echo \"merge-bypass-gate.py: no pinned or instance copy, the gate cannot run (ASK-7106)\" >&2; exit 2; }; test -f \"$KIPI_HOOK\" && python3 \"$KIPI_HOOK\"",
             "timeout": 5
           },
           {
             "type": "command",
-            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/worktree-disk-floor.py\" && python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/worktree-disk-floor.py\"",
+            "command": "KIPI_HOOK=\"$HOME/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/worktree-disk-floor.py\"; [ -f \"$KIPI_HOOK\" ] || KIPI_HOOK=\"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/worktree-disk-floor.py\"; [ -f \"$KIPI_HOOK\" ] || { echo \"worktree-disk-floor.py: no pinned or instance copy, the gate cannot run (ASK-7106)\" >&2; exit 2; }; test -f \"$KIPI_HOOK\" && python3 \"$KIPI_HOOK\"",
             "timeout": 5
           }
         ]
@@ -341,7 +341,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/worktree-disk-floor.py\" && python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/worktree-disk-floor.py\"",
+            "command": "KIPI_HOOK=\"$HOME/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/worktree-disk-floor.py\"; [ -f \"$KIPI_HOOK\" ] || KIPI_HOOK=\"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/worktree-disk-floor.py\"; [ -f \"$KIPI_HOOK\" ] || { echo \"worktree-disk-floor.py: no pinned or instance copy, the gate cannot run (ASK-7106)\" >&2; exit 2; }; test -f \"$KIPI_HOOK\" && python3 \"$KIPI_HOOK\"",
             "timeout": 5
           }
         ]
@@ -434,7 +434,7 @@
           },
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/enforced-claim-lint.py\"",
+            "command": "KIPI_HOOK=\"$HOME/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/enforced-claim-lint.py\"; [ -f \"$KIPI_HOOK\" ] || KIPI_HOOK=\"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/enforced-claim-lint.py\"; python3 \"$KIPI_HOOK\"",
             "timeout": 5
           },
           {
@@ -509,7 +509,7 @@
           },
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/memory-confidence-validator.py\"",
+            "command": "KIPI_HOOK=\"$HOME/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/memory-confidence-validator.py\"; [ -f \"$KIPI_HOOK\" ] || KIPI_HOOK=\"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/memory-confidence-validator.py\"; [ -f \"$KIPI_HOOK\" ] || { echo \"memory-confidence-validator.py: no pinned or instance copy, the gate cannot run (ASK-7106)\" >&2; exit 2; }; python3 \"$KIPI_HOOK\"",
             "timeout": 5
           },
           {
@@ -625,7 +625,7 @@
           },
           {
             "type": "command",
-            "command": "if test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/founder_route_gate.py\"; then python3 -I \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/founder_route_gate.py\" --stop-hook; fi",
+            "command": "KIPI_HOOK=\"$HOME/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/founder_route_gate.py\"; [ -f \"$KIPI_HOOK\" ] || KIPI_HOOK=\"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/founder_route_gate.py\"; if test -f \"$KIPI_HOOK\"; then python3 -I \"$KIPI_HOOK\" --stop-hook; fi",
             "timeout": 15
           },
           {
