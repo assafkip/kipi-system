@@ -33,9 +33,22 @@
 #   4  refused: fixture run
 #
 # Usage: slack-notify.sh "message text"
+#        slack-notify.sh --recovered "the SAME message text the failure sent" ["evidence"]
+#
+# --recovered (ASK-2551) reports that an alert's condition cleared. It closes the
+# open ticket for that message's fingerprint with the evidence as a comment, and
+# NEVER opens a ticket: a recovery with nothing open exits 0 and files nothing.
+# The emitter that already knows it recovered is the only thing that can say so;
+# 2,130 tickets were filed since October and none ever closed itself.
 set -uo pipefail
 
+RECOVERED=0
+if [ "${1:-}" = "--recovered" ]; then
+  RECOVERED=1
+  shift
+fi
 MSG="${1:-}"
+EVIDENCE="${2:-}"
 [ -n "$MSG" ] || exit 0
 
 # Project label so a ticket always names which instance raised it. Resolved in
@@ -266,10 +279,17 @@ TIMEOUT_BIN=""
 command -v timeout  >/dev/null 2>&1 && TIMEOUT_BIN="timeout"
 [ -z "$TIMEOUT_BIN" ] && command -v gtimeout >/dev/null 2>&1 && TIMEOUT_BIN="gtimeout"
 
+# A recovery rides the same guards, label and clock as a filing: the fixture
+# refusals above already ran, and the label prefix is what makes its fingerprint
+# equal the failure's.
+WARGS=()
+if [ "$RECOVERED" = 1 ]; then
+  WARGS=(--recovered --evidence "$EVIDENCE")
+fi
 if [ -n "$TIMEOUT_BIN" ]; then
-  "$TIMEOUT_BIN" 20 python3 "$WRITER" "$MSG"
+  "$TIMEOUT_BIN" 20 python3 "$WRITER" ${WARGS[@]+"${WARGS[@]}"} "$MSG"
 else
-  python3 "$WRITER" "$MSG"
+  python3 "$WRITER" ${WARGS[@]+"${WARGS[@]}"} "$MSG"
 fi
 RC=$?
 
