@@ -1138,10 +1138,17 @@ PRUNE_TIMEOUT_S = 120
 
 
 def prune_plugin_rows(apply: bool) -> int:
-    """Drop registry rows for project directories that no longer exist.
+    """Reconcile the @kipi registry rows: drop dead ones, refresh live stale ones.
 
-    Never fatal: a failed prune must not turn a successful reap into a failure.
-    Returns the prune's exit code, or -1 when it could not be run at all.
+    Both halves on purpose, and no flag suppresses the second: dropping dead
+    rows alone left 13 kipi-core project rows STALE on worktrees that still
+    exist (ASK-570 review, PR #1229), and nothing else in the fleet moves a
+    project-scope row -- so runtime-plugin-freshness.py would have stayed RED
+    the morning after the merge. test_the_reaper_does_not_opt_out_of_the_refresh
+    pins that this call site keeps the refresh on.
+
+    Never fatal: a failed run must not turn a successful reap into a failure.
+    Returns its exit code, or -1 when it could not be run at all.
     """
     cmd = [sys.executable, PRUNE] + (["--apply"] if apply else [])
     try:
@@ -1151,7 +1158,7 @@ def prune_plugin_rows(apply: bool) -> int:
               file=sys.stderr)
         return -1
     tail = ((r.stdout or "") + (r.stderr or "")).strip().splitlines()[-1:] or [""]
-    print(f"worktree-reaper: plugin-row prune exit {r.returncode} {tail[0][:200]}")
+    print(f"worktree-reaper: plugin-row reconcile exit {r.returncode} {tail[0][:200]}")
     return r.returncode
 
 

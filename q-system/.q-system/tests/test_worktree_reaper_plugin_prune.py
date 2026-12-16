@@ -69,6 +69,32 @@ def test_dry_run_never_passes_apply():
     assert "--apply" not in fake.calls[0][0]
 
 
+def test_the_reaper_does_not_opt_out_of_the_refresh():
+    """The daily job is the ONLY consumer that refreshes a live project row.
+
+    `--no-refresh-live` exists for a dead-rows-only run; if this call site ever
+    passed it, the 13 stale kipi-core rows on live worktrees would go back to
+    having no code path at all and runtime-plugin-freshness.py would stay RED
+    (PR #1229 review finding).
+    """
+    fake = _Fake()
+    _with_fake(fake, lambda: mod.prune_plugin_rows(True))
+    assert "--no-refresh-live" not in fake.calls[0][0], fake.calls[0][0]
+
+
+def test_the_reported_line_names_the_reconcile_not_only_a_prune():
+    import io
+    import contextlib
+
+    fake = _Fake(stdout="reconcile: removed=0 refreshed=4 skipped=0 apply=True")
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        _with_fake(fake, lambda: mod.prune_plugin_rows(True))
+    out = buf.getvalue()
+    assert "reconcile" in out, out
+    assert "refreshed=4" in out, out
+
+
 def test_the_prune_is_bounded_by_a_timeout():
     fake = _Fake()
     _with_fake(fake, lambda: mod.prune_plugin_rows(True))

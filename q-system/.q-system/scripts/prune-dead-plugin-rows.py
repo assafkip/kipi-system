@@ -1,5 +1,36 @@
 #!/usr/bin/env python3
-"""Drop installed_plugins.json rows whose project directory is gone (ASK-570).
+"""Reconcile the `@kipi` rows of installed_plugins.json (ASK-570).
+
+Two halves, because dropping dead rows alone left the checker RED:
+  1. a row whose `projectPath` is GONE is REMOVED (the original scar below);
+  2. a row whose `projectPath` is LIVE but whose version is behind the
+     marketplace is REFRESHED to the marketplace version (`--no-refresh-live`
+     turns this half off).
+
+Scar for half 2, measured 2026-12-16 right after the first drain: 13 kipi-core
+project rows stayed STALE at 1.13.46 / 1.13.65 / 1.13.83 against marketplace
+1.13.121, and every one of them named a worktree that still existed, so half 1
+never looked at them. Nothing else moves them either: `claude plugin update
+<p>@kipi --scope project` exits 0 printing "already at the latest version" and
+leaves the row where it is (no --force), `plugin-follow.py` moves user scope
+only, and `new-setup-check.py`'s FIX_NOW list covers prd-os and kipi-dsse.
+Layer 2 is `cache/<mp>/<plugin>/<version>` and the row's `installPath` is what
+Claude loads, so a row left at 1.13.83 means a session opened in that worktree
+really does load 1.13.83. Refreshing the row is the install, not cosmetics.
+
+The refresh NEVER invents a target. It copies `version`, `installPath` and
+`gitCommitSha` from a REFERENCE row: another row of the same plugin already at
+the marketplace version whose `installPath` is a real directory AND whose
+manifest there reports that same version. No reference, no refresh, and the run
+says which row it skipped and why. Identity fields (`scope`, `projectPath`,
+`installedAt`, `entryDeclarations`) are never rewritten.
+
+The filename stays `prune-dead-plugin-rows.py` even though the script now does
+both halves: renaming it would churn worktree-reaper.py's PRUNE constant, its
+test's basename assertion and the capability manifest for no behaviour. Decided
+2026-12-16, Sana (iteration-speed rule 10).
+
+Original scar, the dead-row half:
 
 Scar, measured 2026-12-15: `~/.claude/plugins/installed_plugins.json` held 741
 `@kipi` rows, 733 of them behind the marketplace, and 704 of THOSE pointed at a
@@ -31,6 +62,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import importlib.util
 import json
 import os
 import sys
@@ -82,6 +114,118 @@ def without_dead(plugins: dict, dead: list[tuple[str, dict]]) -> dict:
     return out
 
 
+FRESHNESS = Path(__file__).resolve().parent / "runtime-plugin-freshness.py"
+
+
+def marketplace_versions(marketplace: Path) -> dict[str, str]:
+    """plugin name -> merged version, through the CHECKER's own reader.
+
+    Imported rather than reimplemented: runtime-plugin-freshness.py is the
+    consumer this refresh exists to turn green, and two readers of the same
+    plugin manifests would be two definitions of "the merged version". A reader
+    that drifts from the checker would refresh rows to a version the checker
+    still calls stale.
+    """
+    spec = importlib.util.spec_from_file_location("runtime_plugin_freshness", FRESHNESS)
+    if spec is None or spec.loader is None:
+        raise ValueError(f"cannot load the freshness reader at {FRESHNESS}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.marketplace_versions(marketplace)
+
+
+def stale_live_rows(plugins: dict, marketplace: str,
+                    want: dict[str, str]) -> list[tuple[str, dict, str]]:
+    """(key, row, target version) for rows on a LIVE path behind `want`.
+
+    Pure: reads `plugins` and never mutates it. A row with no `projectPath`
+    (scope=user) is out of scope here -- plugin-follow.py owns that one and
+    takes the same lock. A plugin absent from `want` is one the marketplace no
+    longer ships, which the checker reports as a note and not as staleness.
+    """
+    suffix = "@" + marketplace
+    out: list[tuple[str, dict, str]] = []
+    for key, entries in sorted(plugins.items()):
+        if not key.endswith(suffix) or not isinstance(entries, list):
+            continue
+        target = want.get(key[: -len(suffix)])
+        if not target:
+            continue
+        for row in entries:
+            if not isinstance(row, dict):
+                continue
+            path = row.get("projectPath")
+            if not path or not os.path.isdir(os.path.expanduser(str(path))):
+                continue
+            if str(row.get("version")) != target:
+                out.append((key, row, target))
+    return out
+
+
+def reference_row(entries: list, target: str) -> dict | None:
+    """A row of this plugin already at `target` whose install is really there.
+
+    Verified against a copy with a negative self-test: the candidate's
+    `installPath` must exist AND the plugin manifest inside it must report
+    `target`. A cache directory that exists but holds other code is not a
+    reference -- pointing a live project at it would be a silent downgrade.
+    """
+    for row in entries:
+        if not isinstance(row, dict) or str(row.get("version")) != target:
+            continue
+        install = row.get("installPath")
+        if not install:
+            continue
+        manifest = Path(os.path.expanduser(str(install))) / ".claude-plugin" / "plugin.json"
+        if not manifest.is_file():
+            continue
+        try:
+            if str(json.loads(manifest.read_text()).get("version")) == target:
+                return row
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def refreshed(row: dict, ref: dict) -> dict:
+    """A copy of `row` carrying `ref`'s version-identifying fields."""
+    out = dict(row)
+    out["version"] = ref["version"]
+    out["installPath"] = ref["installPath"]
+    if "gitCommitSha" in ref:
+        out["gitCommitSha"] = ref["gitCommitSha"]
+    out["lastUpdated"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    return out
+
+
+def apply_refresh(plugins: dict, stale: list[tuple[str, dict, str]]) -> tuple[dict, int, list[str]]:
+    """(new plugins object, rows refreshed, one skip line per row left alone)."""
+    out = {key: list(entries) if isinstance(entries, list) else entries
+           for key, entries in plugins.items()}
+    done = 0
+    skipped: list[str] = []
+    for key, row, target in stale:
+        ref = reference_row(plugins.get(key) or [], target)
+        if ref is None:
+            skipped.append(
+                f"  SKIP   {key:28} {row.get('version')} -> {target}: no reference row "
+                f"already on {target} with a real install ({row.get('projectPath')})")
+            continue
+        entries = out[key]
+        for i, candidate in enumerate(entries):
+            if candidate is row:
+                entries[i] = refreshed(row, ref)
+                done += 1
+                break
+    return out, done, skipped
+
+
+def _describe_stale(key: str, row: dict, target: str) -> str:
+    return "  STALE  {:28} scope={:8} {} -> {}  path={}".format(
+        key, str(row.get("scope", "?")), str(row.get("version", "?")), target,
+        row.get("projectPath"))
+
+
 def _describe(key: str, row: dict) -> str:
     return "  DEAD   {:28} scope={:8} version={:10} path={}".format(
         key, str(row.get("scope", "?")), str(row.get("version", "?")),
@@ -116,20 +260,55 @@ def _write_registry(registry: Path, data: dict) -> Path:
     return backup
 
 
+def _read_plugins(registry: Path) -> tuple[dict | None, dict | None]:
+    """(whole registry, its plugins object), or (None, None) when malformed."""
+    try:
+        data = json.loads(registry.read_text())
+    except (OSError, ValueError) as exc:
+        sys.stderr.write(f"ERROR: installed_plugins.json unreadable ({registry}): {exc}\n")
+        return None, None
+    plugins = data.get("plugins")
+    if not isinstance(plugins, dict):
+        sys.stderr.write(
+            f"ERROR: installed_plugins.json has no 'plugins' object ({registry})\n")
+        return None, None
+    return data, plugins
+
+
+def _wanted_versions(plugin_root: Path, name: str, enabled: bool) -> dict[str, str]:
+    """The merged version per plugin, or {} with a printed reason."""
+    if not enabled:
+        print("Refresh of live rows is off (--no-refresh-live).")
+        return {}
+    marketplace = plugin_root / "marketplaces" / name
+    if not marketplace.is_dir():
+        print(f"SKIP refresh: marketplace '{name}' not installed at {marketplace}")
+        return {}
+    try:
+        return marketplace_versions(marketplace)
+    except ValueError as exc:
+        print(f"SKIP refresh: {exc}")
+        return {}
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
-        description="Drop installed_plugins.json rows whose project directory is gone.")
+        description="Reconcile the @kipi rows of installed_plugins.json: drop rows whose "
+                    "project directory is gone, refresh live rows behind the marketplace.")
     ap.add_argument("--plugin-root", default=str(DEFAULT_PLUGIN_ROOT),
                     help="Claude Code plugin root (default: ~/.claude/plugins)")
     ap.add_argument("--marketplace-name", default="kipi",
                     help="only rows keyed <plugin>@<name> are considered (default: kipi)")
     ap.add_argument("--apply", action="store_true",
                     help="write the registry; without it the run only reports")
+    ap.add_argument("--no-refresh-live", action="store_true",
+                    help="only drop dead rows; leave live rows behind the marketplace alone")
     ap.add_argument("--lock-wait", type=float, default=DEFAULT_LOCK_WAIT_S,
                     help="seconds to wait for the shared refresh lock (default: 30)")
     args = ap.parse_args(argv)
 
-    registry = Path(args.plugin_root).expanduser() / "installed_plugins.json"
+    plugin_root = Path(args.plugin_root).expanduser()
+    registry = plugin_root / "installed_plugins.json"
 
     # Printed, never silent: a check that goes quiet because its dependency
     # vanished is indistinguishable from one that passed
@@ -138,30 +317,30 @@ def main(argv: list[str] | None = None) -> int:
         print(f"SKIP: no plugin registry at {registry}")
         return 0
 
-    try:
-        data = json.loads(registry.read_text())
-    except (OSError, ValueError) as exc:
-        sys.stderr.write(f"ERROR: installed_plugins.json unreadable ({registry}): {exc}\n")
-        return 2
-    plugins = data.get("plugins")
-    if not isinstance(plugins, dict):
-        sys.stderr.write(
-            f"ERROR: installed_plugins.json has no 'plugins' object ({registry})\n")
+    data, plugins = _read_plugins(registry)
+    if plugins is None:
         return 2
 
+    want = _wanted_versions(plugin_root, args.marketplace_name, not args.no_refresh_live)
     dead = dead_rows(plugins, args.marketplace_name)
-    if not dead:
-        print(f"PASS: no dead '{args.marketplace_name}' rows in {registry}")
-        return 0
+    stale = stale_live_rows(plugins, args.marketplace_name, want)
 
     for key, row in dead:
         print(_describe(key, row))
+    for key, row, target in stale:
+        print(_describe_stale(key, row, target))
     total = sum(len(v) for v in plugins.values() if isinstance(v, list))
-    print(f"\n{len(dead)} dead row(s) of {total} across all marketplaces "
-          f"(marketplace='{args.marketplace_name}')")
+    print(f"\n{len(dead)} dead and {len(stale)} stale-live row(s) of {total} "
+          f"across all marketplaces (marketplace='{args.marketplace_name}')")
+
+    if not dead and not stale:
+        print(f"reconcile: removed=0 refreshed=0 skipped=0 apply={args.apply} "
+              f"PASS: no dead or stale-live '{args.marketplace_name}' rows in {registry}")
+        return 0
 
     if not args.apply:
-        print("Reported only. Re-run with --apply to remove them.")
+        print(f"reconcile: removed=0 refreshed=0 skipped=0 apply=False "
+              f"(would remove {len(dead)}, refresh up to {len(stale)}; re-run with --apply)")
         return 0
 
     lock = _take_lock(args.lock_wait)
@@ -172,27 +351,30 @@ def main(argv: list[str] | None = None) -> int:
     try:
         # Re-read under the lock: a `claude plugin` refresh may have rewritten the
         # file between the report above and this write.
-        try:
-            data = json.loads(registry.read_text())
-        except (OSError, ValueError) as exc:
-            sys.stderr.write(f"ERROR: installed_plugins.json unreadable under the lock: {exc}\n")
-            return 2
-        plugins = data.get("plugins")
-        if not isinstance(plugins, dict):
-            sys.stderr.write("ERROR: installed_plugins.json has no 'plugins' object\n")
+        data, plugins = _read_plugins(registry)
+        if plugins is None:
             return 2
         dead = dead_rows(plugins, args.marketplace_name)
-        if not dead:
-            print("PASS: a concurrent refresh already removed them")
+        stale = stale_live_rows(plugins, args.marketplace_name, want)
+        if not dead and not stale:
+            print(f"reconcile: removed=0 refreshed=0 skipped=0 apply=True "
+                  "PASS: a concurrent refresh already handled them")
             return 0
-        data["plugins"] = without_dead(plugins, dead)
+        pruned = without_dead(plugins, dead)
+        # Refresh AFTER the prune so a row that is both dead and stale is removed
+        # once, never refreshed into a directory that no longer exists.
+        stale = [t for t in stale if any(t[1] is row for row in pruned.get(t[0], []))]
+        data["plugins"], done, skipped = apply_refresh(pruned, stale)
         backup = _write_registry(registry, data)
     finally:
         fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
         lock.close()
 
+    for line in skipped:
+        print(line)
     left = sum(len(v) for v in data["plugins"].values() if isinstance(v, list))
-    print(f"\nRemoved {len(dead)} dead row(s); {left} row(s) remain. Backup: {backup}")
+    print(f"reconcile: removed={len(dead)} refreshed={done} skipped={len(skipped)} "
+          f"apply=True {left} row(s) remain. Backup: {backup}")
     return 0
 
 
