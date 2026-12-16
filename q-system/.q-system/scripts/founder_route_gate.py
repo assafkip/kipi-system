@@ -99,10 +99,10 @@ PATTERNS = (
         r"\b(?:can|could|would)\s+you\s+(?:please\s+)?(?:click\s+)?merge\b"
         r"|\bclick\s+(?:the\s+)?(?:green\s+)?merge\b"
         r"|\b(?:please|you(?:'ll|\s+will)?\s+(?:need|have)\s+to)\s+merge\b", _I)),
-    # Its own kind so the ticket door can use it too (PR #1250 review minor): the
-    # 2026-09-23 label lived in TICKETS. The merge ask above stays Stop-only, since a
-    # ticket body talks to the agent that works it ("can you merge the two lists").
-    ("needs a person", re.compile(r"\bneeds?\s+a\s+(?:person|human)\b", _I)),
+    # Its own kind, Stop door only; the ticket door has the narrower TICKET_PERSON below.
+    # The label avoids the phrase itself: test_no_handoff_to_nobody.py reads every string
+    # literal outside a re call, and a kind name is one (PR #1253 review round 2).
+    ("person label", re.compile(r"\bneeds?\s+a\s+(?:person|human)\b", _I)),
 )
 # The `!` prefix runs a command in the user's own shell in Claude Code. A line or
 # code span that starts with it is a command handed to him, quoted or not. Two
@@ -191,7 +191,7 @@ def ticket_problems(title: str, description: str, transcript_path: str | None = 
     # launchd-failing, linear-job-migration.py) was refused in PR #1205 round 1
     # when the Stop door's second-person phrases ran here.
     hits += [h for h in scan(f"{title or ''}\n{description or ''}") if h[0] == "command for him"]
-    hits += [("needs a person", _snip(text, m)) for m in [TICKET_PERSON.search(text)] if m]
+    hits += [("person label", _snip(text, m)) for m in [TICKET_PERSON.search(text)] if m]
     if not hits:
         return []
     if transcript_path:

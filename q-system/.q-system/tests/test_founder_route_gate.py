@@ -252,7 +252,7 @@ MUTANTS = {
     "offer question": ("founder_route_gate.py", '("offer as a question", re.compile(', '("offer as a question", ' + NEVER),
     "waiting": ("founder_route_gate.py", '("waiting on him", re.compile(', '("waiting on him", ' + NEVER),
     "his hands": ("founder_route_gate.py", '("his hands on it", re.compile(', '("his hands on it", ' + NEVER),
-    "needs a person": ("founder_route_gate.py", '("needs a person", re.compile(', '("needs a person", ' + NEVER),
+    "person label": ("founder_route_gate.py", '("person label", re.compile(', '("person label", ' + NEVER),
     "ticket door person": ("founder_route_gate.py", "TICKET_PERSON = re.compile(", "TICKET_PERSON = " + NEVER),
     "ticket door widened": ("founder_route_gate.py", r'TICKET_PERSON = re.compile(r"\bneeds?\s+a\s+person\b"',
                             r'TICKET_PERSON = re.compile(r"\bneeds?\s+a\s+(?:person|human)\b"'),
