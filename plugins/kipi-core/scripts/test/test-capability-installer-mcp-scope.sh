@@ -77,7 +77,9 @@ decide() {
     | bash "$HOOK" 2>/dev/null | grep -o '"permissionDecision":"[a-z]*"' | head -1
 }
 H="$(grant_hash delete_branch)"
-bash "$HOME/.claude/bin/kipi-approve" "$H" >/dev/null 2>&1
+# Through the test seam: the approve command refuses under a claude process (ASK-7150).
+env CAPABILITY_TOKEN_TEST=1 CAPABILITY_TOKEN_DIR="$HOME/.claude/approvals" CAPABILITY_TOKEN_ANCESTRY="zsh login" \
+  bash "$HOME/.claude/bin/kipi-approve" "$H" >/dev/null 2>&1
 [ "$(decide delete_project)" = '"permissionDecision":"deny"' ] && ok "grant for one MCP op does not allow another" || bad "grant leaked to a different MCP op"
 [ -z "$(decide delete_branch)" ] && ok "grant allows its own MCP op" || bad "grant not consumable for its own MCP op"
 [ "$(decide delete_branch)" = '"permissionDecision":"deny"' ] && ok "grant is single use" || bad "grant reusable"

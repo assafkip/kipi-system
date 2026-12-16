@@ -27,4 +27,55 @@ if [ ! -x "$LIB" ]; then
   exit 1
 fi
 
-exec bash "$LIB" mint "${1-}"
+HASH="${1-}"
+case "$HASH" in
+  ''|*[!0-9a-f]*) echo "kipi-approve: hash must be 64 lowercase hex chars" >&2; exit 2 ;;
+esac
+[ "${#HASH}" -eq 64 ] || { echo "kipi-approve: hash must be 64 lowercase hex chars" >&2; exit 2; }
+
+# THE FOUNDER'S SHELL IS ONE WITH NO `claude` ANCESTOR (ASK-7150, 2026-12-16).
+# The rule gate removes every approval token created while a tool call is in flight,
+# in ANY session, so three grants that day were swept seconds after minting and each
+# command was denied again with the same hash. This command now marks its grant
+# <hash>.founder so the sweep keeps it, and refuses to run under a Claude session,
+# where the grant would be an agent's. Test seam: CAPABILITY_TOKEN_ANCESTRY replaces
+# the process walk, honored only under CAPABILITY_TOKEN_TEST=1 with a
+# CAPABILITY_TOKEN_DIR that is not the real store. "Real" is read from the account
+# (~user, the passwd entry), never from $HOME: with HOME moved, a $HOME comparison
+# would let the seam write a founder mark into the live store.
+DIR="$HOME/.claude/approvals"
+ANCESTRY=""
+if [ "${CAPABILITY_TOKEN_TEST:-0}" = "1" ] && [ -n "${CAPABILITY_TOKEN_DIR:-}" ]; then
+  DIR="$CAPABILITY_TOKEN_DIR"
+  ACCT_HOME="$(eval "cd ~$(/usr/bin/id -un)" 2>/dev/null && pwd -P)"
+  case "$(cd "$DIR" 2>/dev/null && pwd -P)/" in
+    "$ACCT_HOME/.claude/approvals/"*|/) ;;
+    *) [ -n "$ACCT_HOME" ] && ANCESTRY="${CAPABILITY_TOKEN_ANCESTRY:-}" ;;
+  esac
+fi
+if [ -z "$ANCESTRY" ]; then
+  p=$$
+  while [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null; do
+    ANCESTRY="$ANCESTRY $(/bin/ps -o comm= -p "$p" 2>/dev/null | /usr/bin/awk '{n=split($0,a,"/"); print a[n]}')"
+    p="$(/bin/ps -o ppid= -p "$p" 2>/dev/null | /usr/bin/tr -d ' ')"
+  done
+fi
+for c in $ANCESTRY; do
+  if [ "$c" = "claude" ]; then
+    echo "kipi-approve: refused, this shell runs inside a Claude session. Open a new terminal tab (not a ! command in Claude) and run it there." >&2
+    exit 3
+  fi
+done
+
+/bin/mkdir -p "$DIR" 2>/dev/null && /bin/chmod 0700 "$DIR" 2>/dev/null \
+  || { echo "kipi-approve: cannot create $DIR" >&2; exit 1; }
+# Old marks go first, so the store does not fill; a token lives 300s.
+/usr/bin/find "$DIR" -maxdepth 1 -name '*.founder' -mmin +60 -exec /bin/rm -f {} + 2>/dev/null
+# The mark is written BEFORE the token: a sweep that lands between the two would
+# otherwise see an unmarked token and remove it.
+printf '%s %s\n' "founder-shell" "$(/bin/date +%s)" > "$DIR/$HASH.founder" \
+  || { echo "kipi-approve: cannot write the founder mark" >&2; exit 1; }
+bash "$LIB" mint "$HASH"
+rc=$?
+[ "$rc" -eq 0 ] || /bin/rm -f "$DIR/$HASH.founder"
+exit "$rc"

@@ -72,9 +72,14 @@ def test_install_swaps_the_gate_repins_the_manifest_and_keeps_a_backup(lock):
     assert man[lock["other"]] == "f" * 64, "the repin touched another manifest row"
     backups = list((lock["lock"] / "backups").glob("*/rule_gate.py"))
     assert len(backups) == 1 and backups[0].read_bytes() == FAKE_BASE
-    for n in ("1", "2", "3", "4", "5", "6", "7", "8", "10"):
+    for n in ("1", "2", "3", "4", "5", "6", "7", "8", "10", "11"):
         assert re.search(rf"^{n}\s+ok:", r.stdout, re.M), f"step {n} did not print ok:\n{r.stdout}"
     assert re.search(r"^9\s+skipped:", r.stdout, re.M)
+    # ASK-7150: the approve command that writes the founder mark lands in the user's bin.
+    approve_src = os.path.join(HERE, "..", "..", "plugins", "kipi-core", "scripts", "kipi-approve")
+    approve_dst = lock["home"] / ".claude" / "bin" / "kipi-approve"
+    assert approve_dst.read_bytes() == open(approve_src, "rb").read()
+    assert os.access(approve_dst, os.X_OK)
 
 
 def test_second_run_is_a_no_op(lock):
@@ -122,6 +127,25 @@ def test_red_reproducer_on_the_source_touches_nothing_live(lock):
     bad.write_text("def test_x():\n    assert False\n")
     r = install(lock, KIPI_GATE_REPRODUCER=str(bad))
     assert r.returncode == 66, r.stdout + r.stderr
+    assert lock["gate"].read_bytes() == FAKE_BASE
+    assert not (lock["lock"] / "backups").exists()
+
+
+def test_a_checkout_without_the_approve_command_touches_nothing_live(lock):
+    # PR #1247 review: the new gate keeps only marked tokens, so swapping it in without
+    # the command that writes the mark sweeps every founder grant (ASK-7150). A copy of
+    # this folder with no plugins/ tree beside it must refuse before step 3.
+    stand = lock["tmp"] / "stand" / "gates" / "rule-gate"
+    stand.mkdir(parents=True)
+    for n in ("install-rule-gate.sh", "rule_gate.py"):
+        (stand / n).write_bytes(open(os.path.join(HERE, n), "rb").read())
+    env = {k: v for k, v in os.environ.items() if k not in ("SUDO_USER", "SUDO_UID")}
+    env.update(HOME=str(lock["home"]), KIPI_GATE_LOCK=str(lock["lock"]), KIPI_GATE_NO_CHOWN="1",
+               KIPI_GATE_BASE_SHA256=sha(FAKE_BASE), KIPI_GATE_PYTHON=sys.executable)
+    r = subprocess.run(["bash", str(stand / "install-rule-gate.sh")], capture_output=True,
+                       text=True, env=env, timeout=120)
+    assert r.returncode == 72, r.stdout + r.stderr
+    assert re.search(r"^2\s+FAILED:.*missing", r.stdout, re.M), r.stdout
     assert lock["gate"].read_bytes() == FAKE_BASE
     assert not (lock["lock"] / "backups").exists()
 
