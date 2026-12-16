@@ -159,9 +159,9 @@ def case_delta_rung() -> None:
         record(env, 10, 3, "APPROVE", "c" * 40)          # approved, then a CI-fix commit moved the head
         out = T.ladder(env, "--apply")
         rv = T.log(env, "reviewer")
-        T.check("delta: approved at the cap, then moved, runs ONE review with a ladder raise to round 4, no env",
+        T.check("delta: approved at the cap, then moved, runs ONE review with a one-shot ladder raise, no env",
                 len(rv) == 1 and rv[0]["max_rounds"] is None
-                and (rv[0]["raise"] or {}).get("allow_round") == 4 and rv[0]["raise"]["by"] == "cap-ladder.py"
+                and (rv[0]["raise"] or {}).get("by") == "cap-ladder.py" and "allow_round" not in rv[0]["raise"]
                 and rv[0]["ladder_rows"] == [rv[0]["raise"]] and rv[0]["api_keys"] == "0"
                 and rv[0]["argv"][:1] == ["10"] and "--post" in rv[0]["argv"]
                 and rv[0]["argv"][rv[0]["argv"].index("--issue") + 1] == "ASK-1", (out, rv))

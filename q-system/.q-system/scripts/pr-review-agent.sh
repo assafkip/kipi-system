@@ -2891,6 +2891,8 @@ PY
 # review-rounds.py and these variables do not exist. Only a usable round counts, the same
 # predicate as the per-PR count. A failed append is said, never fatal: the per-PR count
 # still stands.
+# A usable round spends the ladder's one-shot raise, if one was in play (a no-op otherwise).
+[ "$REVIEW_USABLE" = 1 ] && python3 "$SCRIPT_DIR/review-rounds.py" consume --dir "$ENGINE_DIR" --slug "$REVIEW_SLUG" --pr "$PR" 2>/dev/null
 if [ "$REVIEW_USABLE" = 1 ] && [ -n "$WORK_BRANCH$WORK_ISSUE" ]; then
   python3 "$SCRIPT_DIR/review-rounds.py" record --dir "$ENGINE_DIR" --slug "$REVIEW_SLUG" --pr "$PR" \
     --issue "$WORK_ISSUE" --branch "$WORK_BRANCH" --head "${HEAD_SHA:-}" --review "$REVIEW" \

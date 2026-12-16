@@ -259,12 +259,12 @@ RR="$SRC_DIR/review-rounds.py"
 PRD_DIR="$WORK/home/.config/kipi/pr-reviews"
 LLOG="$WORK/home/.local/state/kipi/cap-ladder/raises.jsonl"
 # A forged file under the real name, with no row in the ladder's log.
-echo '{"by":"cap-ladder.py","slug":"example-owner/example-repo","pr":1,"allow_round":4,"at":"t1"}' > "$PRD_DIR/.round-raise-example-owner_example-repo-pr-1"
+echo '{"by":"cap-ladder.py","slug":"example-owner/example-repo","pr":1,"at":"t1"}' > "$PRD_DIR/.round-raise-example-owner_example-repo-pr-1"
 before="$(calls)"
 run_reviewer "$WORK/r7.out" --post
 [ "$(calls)" = "$before" ] || fail "a raise file with no row in the ladder's log lifted the cap"
 SLUGKEY="example-owner/example-repo"
-python3 "$RR" raise --dir "$PRD_DIR" --slug "$SLUGKEY" --pr 1 --allow-round 4 --at t1 --ladder-log "$LLOG" >/dev/null
+python3 "$RR" raise --dir "$PRD_DIR" --slug "$SLUGKEY" --pr 1 --at t1 --ladder-log "$LLOG" >/dev/null
 before="$(calls)"
 run_reviewer "$WORK/r8.out" --post
 [ "$(calls)" = "$((before + 1))" ] || fail "the ladder's raise did not allow round 4:

@@ -334,24 +334,16 @@ def _rounds_mod():
     return mod
 
 
-def raise_one_round(slug: str, pr_number, title: str, branch: str, usable_round: int = 0) -> int:
-    """The ladder's ONE channel past the review cap (ASK-6627): a one-round raise.
+def raise_one_round(slug: str, pr_number) -> None:
+    """The ladder's ONE channel past the review cap (ASK-6627): a one-shot raise token.
 
     Replaces `env KIPI_REVIEW_MAX_ROUNDS=n`, which any agent shell could also set. Writes the
-    raise file the reviewer reads and the same row in this ladder's raises.jsonl, which
-    the reviewer requires to agree. The round allowed is the work's spent count + 1, the
-    same count the reviewer keys on (issue id from the title, else the branch, and branch).
-    Returns the round allowed, or 0 when the work has rounds left and needs no raise.
+    raise file the reviewer reads and the same row in this ladder's raises.jsonl, which the
+    reviewer requires to agree. It names no round: the reviewer grants one round beyond its OWN
+    count, so the two can never disagree about the number (PR #1225 round 1).
     """
-    rr = _rounds_mod()
-    issue = (re.search(r"ASK-\d+", title or "") or re.search(r"(?i)ask-\d+", branch or ""))
-    issue = issue.group(0).upper() if issue else ""
-    prior = max(int(usable_round or 0), rr.count(str(REVIEWS), slug, issue, branch or ""))
-    if prior < review_cap_rounds():
-        return 0
-    rr.write_raise(str(REVIEWS), slug, str(pr_number), prior + 1, now().isoformat(),
-                   str(STATE.parent / "raises.jsonl"))
-    return prior + 1
+    _rounds_mod().write_raise(str(REVIEWS), slug, str(pr_number), now().isoformat(),
+                              str(STATE.parent / "raises.jsonl"))
 
 
 def review_record(reviews: Path, slug: str, pr_number) -> dict:
@@ -1012,7 +1004,7 @@ def open_from_branch(slug: str, branch: str, title: str, body: str) -> tuple[boo
         # A successor inherits the work's round count (ASK-6627), so the ladder's own PR
         # would be capped on arrival. This is the ladder's one raised round for it.
         try:
-            raise_one_round(slug, m.group(1), title, branch)
+            raise_one_round(slug, m.group(1))
         except Exception as exc:  # the successor is open; say it, do not undo it
             print(f"WARN: successor raise not written for {url}: {exc}", file=sys.stderr)
     return (rc == 0), url
@@ -1575,8 +1567,7 @@ def delta_review(issue: str, sigs: list, pr: dict, slug: str, row: dict, state: 
     if late:
         return late
     rec = review_record(REVIEWS, slug, pr["number"])
-    raise_one_round(slug, pr["number"], pr.get("title") or "", pr.get("headRefName") or "",
-                    int(rec.get("usable_round") or review_cap_rounds()))
+    raise_one_round(slug, pr["number"])
     env = dict(os.environ, KIPI_FLEET_API_KEYS="0")   # reviews bill the plan (ASK-4857)
     # ASK-6247 / PR #1210: this used to stamp "handled" and spend the one shot HERE,
     # before the run. A caller's 165 s timeout killed the ladder mid-review and the

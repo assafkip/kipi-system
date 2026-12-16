@@ -2817,6 +2817,18 @@ wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, 
   while IFS= read -r f; do
     [ -n "$f" ] && review_is_usable "$f" && rounds=$((rounds + 1))
   done < <(find -H "$REVIEWS_DIR" -maxdepth 1 -type f -name "$(review_md_name_glob "$TARGET_SLUG" "$pr")" 2>/dev/null)
+  # THE REVIEWER'S COUNT IS KEYED BY THE WORK (ASK-6627, PR #1225 round 1): a successor PR for the
+  # same issue or branch inherits the rounds, so the per-PR count above read 0 for it, the PR
+  # passed this ceiling, was reworked (a paid run) and its review was then refused. Ask the same
+  # helper the reviewer asks, with the same issue, branch, head and checkout. An unreadable PR
+  # leaves the per-PR count, the reviewer's own hands-off rule.
+  _wb="$(gh pr view "$pr" $KIPI_GH_REPO_ARGS --json headRefName,headRefOid -q '.headRefName + "\t" + .headRefOid' 2>/dev/null || true)"
+  if [ -n "$_wb" ]; then
+    _wk="$(python3 "$SCRIPT_DIR/review-rounds.py" count --dir "$REVIEWS_DIR" --slug "$TARGET_SLUG" \
+             --issue "$issue" --branch "${_wb%%$'\t'*}" --head "${_wb#*$'\t'}" --repo "$TARGET_REPO" 2>/dev/null || true)"
+    case "$_wk" in ''|*[!0-9]*) _wk=0 ;; esac
+    [ "$_wk" -le "$rounds" ] || rounds="$_wk"
+  fi
   if [ "$rounds" -ge "$REVIEW_MAX_ROUNDS" ]; then
     printf 'cap|at the review round cap (%s of %s usable rounds), so a push gets no new review' "$rounds" "$REVIEW_MAX_ROUNDS"; return 0
   fi

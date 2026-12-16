@@ -59,17 +59,27 @@ def test_ladder_and_worker_do_not_read_it_either():
         assert reads == [], f"{name} still reads KIPI_REVIEW_MAX_ROUNDS: {reads}"
 
 
-def _raise(tmp_path, allow_round=4, at="t1", **over):
+def _raise(tmp_path, at="t1"):
     d, log = tmp_path / "reviews", tmp_path / "ladder" / "raises.jsonl"
-    path = rr.write_raise(str(d), SLUG, "7", allow_round, at, str(log))
+    path = rr.write_raise(str(d), SLUG, "7", at, str(log))
     return d, log, Path(path)
 
 
-def test_a_ladder_raise_allows_exactly_the_next_round(tmp_path):
+def test_a_ladder_raise_allows_one_round_beyond_the_reviewers_own_count(tmp_path):
+    d, log, _ = _raise(tmp_path)
+    # whatever the reviewer counts (3 or 5), the raise grants the next one: the ladder names no number
+    assert rr.allow(str(d), SLUG, "7", 3, str(log)) == 4
+    assert rr.allow(str(d), SLUG, "7", 5, str(log)) == 6
+
+
+def test_a_raise_is_spent_by_one_usable_round(tmp_path):
     d, log, _ = _raise(tmp_path)
     assert rr.allow(str(d), SLUG, "7", 3, str(log)) == 4
-    # not banked: at 4 prior rounds it allows 5 only if a raise for 5 exists
-    assert rr.allow(str(d), SLUG, "7", 4, str(log)) == 3
+    rr.consume(str(d), SLUG, "7")
+    assert rr.allow(str(d), SLUG, "7", 4, str(log)) == 3, "a spent raise lifts nothing"
+    # a fresh raise from the ladder (a new `at`) is a new token
+    rr.write_raise(str(d), SLUG, "7", "t2", str(log))
+    assert rr.allow(str(d), SLUG, "7", 4, str(log)) == 5
 
 
 def test_a_raise_file_with_no_ladder_row_is_ignored(tmp_path):
@@ -79,8 +89,7 @@ def test_a_raise_file_with_no_ladder_row_is_ignored(tmp_path):
 
 
 @pytest.mark.parametrize("edit", [
-    {"by": "agent"}, {"allow_round": 9}, {"allow_round": 3}, {"allow_round": True},
-    {"pr": 8}, {"slug": "x/y"}, {"at": "other"}])
+    {"by": "agent"}, {"pr": 8}, {"slug": "x/y"}, {"at": "other"}, {"at": ""}])
 def test_a_forged_or_altered_raise_is_ignored(tmp_path, edit):
     d, log, path = _raise(tmp_path)
     rec = json.loads(path.read_text())
@@ -94,11 +103,15 @@ def test_a_ladder_raise_through_cap_ladder_py_writes_the_pair(tmp_path, monkeypa
                  "CAP_LADDER_ATTEMPTS": tmp_path / "a.json"}.items():
         monkeypatch.setenv(k, str(v))
     ladder = _load(SCRIPTS / "cap-ladder.py", "cap_ladder_bypass_test")
-    assert ladder.raise_one_round(SLUG, 7, "ASK-5 the work", "sana/ask-5-x", usable_round=3) == 4
+    ladder.raise_one_round(SLUG, 7)
     assert rr.allow(str(tmp_path / "reviews"), SLUG, "7", 3, str(tmp_path / "ladder" / "raises.jsonl")) == 4
-    # a PR with rounds left needs no raise
-    assert ladder.raise_one_round(SLUG, 8, "ASK-6 other", "sana/ask-6", usable_round=1) == 0
-    assert not (tmp_path / "reviews" / ".round-raise-o_r-pr-8").exists()
+
+
+def test_the_worker_asks_the_same_helper_the_reviewer_asks():
+    # PR #1225 round 1: the worker's WIP ceiling counted per PR, so a successor passed it and its
+    # review was then refused. Same helper, same arguments.
+    w = (SCRIPTS / "linear-worker.sh").read_text()
+    assert 'review-rounds.py" count' in w and '--head "${_wb#*$' in w and '--repo "$TARGET_REPO"' in w
 
 
 # ---- 2. the count is keyed by the work ----------------------------------------------------

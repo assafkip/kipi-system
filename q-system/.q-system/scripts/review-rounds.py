@@ -16,7 +16,7 @@ WHAT THIS DOES.
           A successor PR for the same issue or branch inherits the count; renaming a marker
           changes nothing here, because no marker is read.
   allow   the round limit for this call: 3, or prior+1 when the cap-ladder wrote a raise
-          for exactly the next round and the ladder's own log holds the same row.
+          once (a one-shot token) and the ladder's own log holds the same row.
           There is no env var and no flag for it.
   raise   written by cap-ladder.py only: `.round-raise-<slug>-pr-<n>` plus the same row in
           the ladder's `raises.jsonl`.
@@ -111,16 +111,19 @@ def record(d: str, slug: str, pr: str, issue: str, branch: str, review: str, hea
         os.close(fd)
 
 
-def write_raise(d: str, slug: str, pr: str, allow_round: int, at: str, ladder_log: str) -> str:
+def write_raise(d: str, slug: str, pr: str, at: str, ladder_log: str) -> str:
     """The ladder's raise: the file the reviewer reads AND a row in the ladder's own log.
 
-    Two records, both written here and both on the guarded path list. The reviewer needs
-    the pair to agree, so a file dropped by anything but this function has no row to match.
+    A ONE-SHOT TOKEN, not a round number (PR #1225 round 1, major): the ladder used to write the
+    round it expected, computed from its own count, and a count that differed from the
+    reviewer's by one head or branch wrote a raise the reviewer ignored while the ladder spent
+    its delta shot. The reviewer now grants one round beyond ITS OWN count, once per `at`.
+    Two records, both written here and both on the guarded path list; the reviewer needs the
+    pair to agree.
     """
     os.makedirs(d, exist_ok=True)
     os.makedirs(os.path.dirname(ladder_log), exist_ok=True)
-    row = {"by": "cap-ladder.py", "slug": slug, "pr": int(pr),
-           "allow_round": int(allow_round), "at": at}
+    row = {"by": "cap-ladder.py", "slug": slug, "pr": int(pr), "at": at}
     fd = os.open(ladder_log, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
     try:
         os.write(fd, (json.dumps(row, sort_keys=True) + "\n").encode())
@@ -132,6 +135,41 @@ def write_raise(d: str, slug: str, pr: str, allow_round: int, at: str, ladder_lo
         json.dump(row, fh)
     os.replace(tmp, path)
     return path
+
+
+USED = ".raise-used.jsonl"
+
+
+def _used(d: str) -> set:
+    out = set()
+    try:
+        with open(os.path.join(d, USED), encoding="utf-8") as fh:
+            for raw in fh:
+                try:
+                    r = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(r, dict):
+                    out.add((r.get("slug"), str(r.get("pr")), r.get("at")))
+    except OSError:
+        pass
+    return out
+
+
+def consume(d: str, slug: str, pr: str) -> None:
+    """Spend the raise: called by the reviewer once a usable round has run on it."""
+    try:
+        with open(raise_path(d, slug, pr), encoding="utf-8") as fh:
+            rec = json.load(fh)
+    except (OSError, ValueError):
+        return
+    if not isinstance(rec, dict) or not rec.get("at"):
+        return
+    fd = os.open(os.path.join(d, USED), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    try:
+        os.write(fd, (json.dumps({"slug": slug, "pr": int(pr), "at": rec["at"]}, sort_keys=True) + "\n").encode())
+    finally:
+        os.close(fd)
 
 
 def _ladder_names(log_path: str, rec: dict) -> bool:
@@ -151,6 +189,7 @@ def _ladder_names(log_path: str, rec: dict) -> bool:
 
 
 def allow(d: str, slug: str, pr: str, prior: int, ladder_log: str) -> int:
+    """3, or prior+1 when a ladder raise for this PR is unspent and the ladder's log agrees."""
     try:
         with open(raise_path(d, slug, pr), encoding="utf-8") as fh:
             rec = json.load(fh)
@@ -158,21 +197,19 @@ def allow(d: str, slug: str, pr: str, prior: int, ladder_log: str) -> int:
         return DEFAULT_MAX
     if not isinstance(rec, dict) or rec.get("by") != "cap-ladder.py":
         return DEFAULT_MAX
-    ar = rec.get("allow_round")
-    # Exactly the next round, never "up to N": a raise cannot be banked or reused.
-    if isinstance(ar, bool) or not isinstance(ar, int) or ar != prior + 1 or ar <= DEFAULT_MAX:
+    if rec.get("slug") != slug or str(rec.get("pr")) != str(pr) or not rec.get("at"):
         return DEFAULT_MAX
-    if rec.get("slug") != slug or str(rec.get("pr")) != str(pr):
+    if (slug, str(pr), rec["at"]) in _used(d):
         return DEFAULT_MAX
     if not _ladder_names(ladder_log, rec):
         return DEFAULT_MAX
-    return ar
+    return max(DEFAULT_MAX, prior + 1)
 
 
 def main(argv: list) -> int:
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("count", "record", "allow", "raise"):
+    for name in ("count", "record", "allow", "raise", "consume"):
         p = sub.add_parser(name)
         p.add_argument("--dir", required=True)
         p.add_argument("--slug", required=True)
@@ -190,7 +227,6 @@ def main(argv: list) -> int:
             p.add_argument("--prior", type=int, required=True)
             p.add_argument("--ladder-log", required=True)
         if name == "raise":
-            p.add_argument("--allow-round", type=int, required=True)
             p.add_argument("--at", required=True)
             p.add_argument("--ladder-log", required=True)
     a = ap.parse_args(argv)
@@ -198,10 +234,12 @@ def main(argv: list) -> int:
         print(count(a.dir, a.slug, a.issue, a.branch, a.head, a.repo))
     elif a.cmd == "record":
         record(a.dir, a.slug, a.pr, a.issue, a.branch, a.review, a.head)
+    elif a.cmd == "consume":
+        consume(a.dir, a.slug, a.pr)
     elif a.cmd == "allow":
         print(allow(a.dir, a.slug, a.pr, a.prior, a.ladder_log))
     else:
-        print(write_raise(a.dir, a.slug, a.pr, a.allow_round, a.at, a.ladder_log))
+        print(write_raise(a.dir, a.slug, a.pr, a.at, a.ladder_log))
     return 0
 
 
