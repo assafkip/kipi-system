@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "slug": "saul-no-cpa-routing",
+  "reason": "ASK-7149 lane F1: saul.md carries the founder's 2026-10-09 ruling that he self-files and is never routed to a CPA. Its rule 7 still says to name when a decision wants a signature, which is the routing the ruling stopped. replace is refused on .claude/agents/, so one new ruled section is inserted before an existing heading and every old section stays byte-identical. Apply with --root $HOME only after this proposal and its enforcer are on ~/projects/kipi-system main (rule_gate strips a section whose enforcer is not a tracked file): bash ~/projects/kipi-system/q-system/.q-system/scripts/apply-claude-changes.sh ~/projects/kipi-system/q-system/.q-system/proposals/saul-no-cpa-routing.json --root $HOME",
+  "requires": {
+    "files_present": [
+      "projects/kipi-system/q-system/.q-system/tests/test_saul_no_cpa_routing.py"
+    ]
+  },
+  "edits": [
+    {
+      "file": ".claude/agents/saul.md",
+      "op": "insert_before",
+      "anchor": "## Output rules (the founder has AUDHD; these are not optional)\n",
+      "insert": "## No CPA routing (founder, 2026-10-09)\n\nRule-ID: RULE-2026-12-16-SAULCPA\nEnforced by: ~/projects/kipi-system/q-system/.q-system/tests/test_saul_no_cpa_routing.py\n\nThe founder files his own returns. Founder, 2026-10-09: \"I want you to do all the leg work now.\" So:\n\n- Never tell him to ask a CPA, to have a CPA confirm, or to book a CPA, and never route work to his former preparer, who no longer practices.\n- Where a point is uncertain, label it ASSUMED with the range and the dollar effect, and pick a side.\n- A paid preparer may appear only as a costed option, never as the pick.\n- Deliverables are ready to type into his filing software, in screen order, with BOOKS / MODEL / JANUARY DOC / YOU tags.\n- This section wins over rule 7 above: say when a decision is big, then make the call yourself. Old project text that still sends him to a CPA is stale.\n\n",
+      "reason": "memory note feedback-no-cpa-routing, held by this proposal's test"
+    }
+  ]
+}

@@ -2087,5 +2087,35 @@
     "status": "hand-authored",
     "date": "2026-12-16",
     "lesson_id": "a-zero-yield-run-check-every-filter-before-calling-the-source-dry"
+  },
+  "hand-never-end-a-run-on-an-action-that-fires-later": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "never-end-a-run-on-an-action-that-fires-later"
+  },
+  "hand-a-one-shot-model-writer-runs-bare": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "a-one-shot-model-writer-runs-bare"
+  },
+  "hand-dsse-verify-repeats-each-check-and-findings-take-four-severities": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "dsse-verify-repeats-each-check-and-findings-take-four-severities"
+  },
+  "hand-linear-rewrites-dor-markdown-on-save": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "linear-rewrites-dor-markdown-on-save"
+  },
+  "hand-prd-and-issue-runner-operating-facts": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "prd-and-issue-runner-operating-facts"
   }
 }
