@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Daily worktree reaper and disk-floor alarm (ASK-2882).
+<!-- Worktree reaper and disk-floor alarm, every 2 hours (ASK-2882, ASK-7156).
      TEMPLATE, not a loadable plist: __KIPI_REPO__ and __HOME__ are materialized by
      install-plist.sh. kipi update arms it (ASK-1130).
      Install by hand: bash q-system/.q-system/scripts/install-plist.sh com.kipi.worktree-reaper
@@ -10,8 +10,11 @@
      ones with `git worktree remove` (never rm), then files one Linear alert when
      free space is still under the floor in worktree-reaper.json.
 
-     04:10, when no agent is normally working, so the "a process is in it" check
-     rarely has to keep a finished tree for another day. -->
+     Every 2 hours (ASK-7156, founder 2026-12-16), because five build lanes filled
+     the disk faster than a daily pass could clear it. Runs now overlap working
+     hours, so the "a process is in it", lock and open-PR checks are what keep a
+     live tree; a tree is touched only after min_idle_hours idle, and a dirty one
+     is salvaged to a ref and bundle after salvage_idle_hours. -->
 <plist version="1.0">
 <dict>
   <key>Label</key>
