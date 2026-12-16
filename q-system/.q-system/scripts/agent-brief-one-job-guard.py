@@ -12,6 +12,12 @@ waiting on a commit re-read its whole context. An orchestrator brief that asks
 one agent to "split this into several PRs" is the same defect: split it BEFORE
 launch, one agent per PR.
 
+It also holds the memory note parallel-when-independent (founder 2026-12-15:
+"Sequential when we have to, and parallel, concurrent when we can"): the scar there
+was one agent running three independent steps in turn; a brief that bundles them
+is refused here, so each step gets its own agent. Whether the agents start in one
+message is not judged.
+
 Measured before it was allowed to block (2026-10-06): run over 414 distinct
 real Agent briefs from the last 30 days of transcripts, it flagged 9. By hand,
 8 of those asked for two or more PRs and 1 only quoted the old "three PRs"

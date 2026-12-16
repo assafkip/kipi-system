@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Daily fleet health check. Every detector must DETECT, ACT, and feed LEARNING.
 
+Memory note feedback_detect_act_learn records this rule; validate_detectors()
+below is its holder (a detector with no action or no lesson is refused).
+
 THE RULE THIS FILE EXISTS TO ENFORCE (founder, 2026-07-26):
 
     "detection without a path to action is useless. Any detection artifact should
