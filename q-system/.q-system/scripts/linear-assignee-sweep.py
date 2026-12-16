@@ -120,6 +120,11 @@ EXIT_INCOMPLETE = 9
 SWEEP_MARKER = "kipi-assignee-sweep"
 CLOSED_STATE_TYPES = ("completed", "canceled")
 JOB_LABEL = "com.kipi.linear-assignee-sweep"
+# The cadence the posted comment TELLS the reader, read back from the plist by
+# test_the_posted_cadence_matches_the_plist. It said "hourly" while the job shipped at
+# StartInterval 900 (ASK-7124 review: a fix that leaves the report lying is half a
+# fix), and a hand-written cadence in prose drifts again on the next change.
+SWEEP_INTERVAL_SECONDS = 900
 
 # The founder's two Linear accounts (ASK-7124). Ids, not names: a display name is
 # editable in Linear and two of the five workspace users read "Assaf Kipnis".
@@ -141,9 +146,22 @@ BOARD_QUERY = """query($t:ID!,$a:String){issues(filter:{team:{id:{eq:$t}},
 # walk, comments to find this job's own marker. 100 is a page, not a promise; the
 # truncation flag rides along so "no marker on page one" is never read as "none".
 ISSUE_QUERY = """query($id:String!){issue(id:$id){id identifier state{type}
- assignee{id name displayName} comments(first:100){nodes{body} pageInfo{hasNextPage}}}}"""
+ assignee{id name displayName} comments(first:100){nodes{body}
+ pageInfo{hasNextPage endCursor}}}}"""
+# Page two and later of the marker lookup. 100 is a page, not a promise: a ticket with
+# more comments than that can carry this job's OWN marker outside page one, and reading
+# "absent from page one" as "absent" posts a fresh comment every 15 minutes forever
+# (ASK-7124 review, codex + claude both). So the pages are walked until the marker is
+# found or the connection is exhausted.
+COMMENTS_PAGE = """query($id:String!,$a:String){issue(id:$id){
+ comments(first:100,after:$a){nodes{body} pageInfo{hasNextPage endCursor}}}}"""
 COMMENT_CREATE = """mutation($input:CommentCreateInput!){commentCreate(input:$input){success}}"""
 ISSUE_UPDATE = """mutation($id:String!,$input:IssueUpdateInput!){issueUpdate(id:$id,input:$input){success}}"""
+
+# A cursor that never advances would walk forever on a job that runs every 15 minutes.
+# 50 pages is 5000 comments; past that the marker state is unknown, which is a refused
+# write (named in the output, exit 6) and never a duplicate comment.
+COMMENT_PAGE_CAP = 50
 
 
 class WriteRefused(RuntimeError):
@@ -200,7 +218,8 @@ def comment_body(issue: dict) -> str:
         f"label, not by assignee: `kipi-dispatch.sh` has no assignee filter and "
         f"`linear-claim.py` treats an empty assignee the same as his name. Linear "
         f"refuses an app user as assignee, so the target state is no assignee at all.\n\n"
-        f"Written by `linear-assignee-sweep.py` ({JOB_LABEL}, hourly). To give this "
+        f"Written by `linear-assignee-sweep.py` ({JOB_LABEL}, every "
+        f"{SWEEP_INTERVAL_SECONDS // 60} minutes). To give this "
         f"ticket a different owner, change its `owner:*` label; that is "
         f"`linear-owner-sweep.py`'s job, not this one's."
     )
@@ -236,6 +255,36 @@ def fetch_board(sync, team_key: str) -> list:
     return issues
 
 
+def marker_anywhere(sync, issue_id: str, first_page: dict, ident: str) -> bool:
+    """Is this job's marker on ANY comment page, not just the first 100?
+
+    Raises WriteRefused when the answer cannot be established -- a page that will not
+    load, or a connection that never says it is done. Unknown is never read as absent:
+    absent posts a comment, and a wrong "absent" is a fresh comment every 15 minutes on
+    a ticket that already has one. Nothing is written in that case, so the next run
+    retries the whole ticket and Sana sees it in `failed` with exit 6.
+
+    ONE bound, not two. An earlier draft also raised when `endCursor` stopped
+    advancing; that is the same question (can this walk terminate?) answered in a
+    second place, so a stuck cursor is simply walked into the cap and refused there.
+    """
+    page = first_page
+    for _ in range(COMMENT_PAGE_CAP):
+        if marker_present(page.get("nodes") or []):
+            return True
+        info = page.get("pageInfo") or {}
+        if not info.get("hasNextPage"):
+            return False
+        try:
+            page = ((sync.graphql(COMMENTS_PAGE, {"id": issue_id, "a": info.get("endCursor")})
+                     or {}).get("issue") or {}).get("comments") or {}
+        except Exception as exc:
+            raise WriteRefused(f"{ident}: comment page unreadable ({exc}); "
+                               f"marker state unknown, nothing written") from exc
+    raise WriteRefused(f"{ident}: comment pages did not end within {COMMENT_PAGE_CAP}; "
+                       f"marker state unknown, nothing written")
+
+
 def apply_one(sync, issue: dict) -> str:
     """Write one ticket. Returns what happened; raises WriteRefused on a refused write."""
     fresh = ((sync.graphql(ISSUE_QUERY, {"id": issue["id"]}) or {}).get("issue")) or {}
@@ -248,18 +297,34 @@ def apply_one(sync, issue: dict) -> str:
     if not is_founder(fresh):
         return f"reassigned-since-walk to {assignee_name(fresh)}"
 
-    comments = (fresh.get("comments") or {}).get("nodes") or []
-    if not marker_present(comments):
+    ident = issue.get("identifier")
+    if not marker_anywhere(sync, fresh["id"], fresh.get("comments") or {}, ident):
         try:
-            sync.graphql(COMMENT_CREATE,
-                         {"input": {"issueId": fresh["id"], "body": comment_body(issue)}})
+            res = sync.graphql(
+                COMMENT_CREATE,
+                {"input": {"issueId": fresh["id"], "body": comment_body(issue)}}) or {}
         except Exception as exc:
-            # No reason recorded means no write. The next hour retries both halves.
-            raise WriteRefused(f"{issue.get('identifier')}: comment refused ({exc})") from exc
+            # No reason recorded means no write. The next run retries both halves.
+            raise WriteRefused(f"{ident}: comment refused ({exc})") from exc
+        # A refused mutation answers `success: false` with NO `errors` array, and
+        # linear-sync.graphql raises only on `errors` (linear-sync.py:409), so the
+        # refusal arrives as an ordinary result. Unchecked, it unassigned the ticket
+        # with its reason recorded nowhere (ASK-7124 review; linear-owner-sweep.py
+        # apply_one already checked both flags).
+        if not (res.get("commentCreate") or {}).get("success"):
+            raise WriteRefused(f"{ident}: commentCreate refused (success:false); "
+                               f"assignee left in place, next run retries both halves")
     try:
-        sync.graphql(ISSUE_UPDATE, {"id": fresh["id"], "input": {"assigneeId": None}})
+        res = sync.graphql(ISSUE_UPDATE,
+                           {"id": fresh["id"], "input": {"assigneeId": None}}) or {}
     except Exception as exc:
-        raise WriteRefused(f"{issue.get('identifier')}: unassign refused ({exc})") from exc
+        raise WriteRefused(f"{ident}: unassign refused ({exc})") from exc
+    if not (res.get("issueUpdate") or {}).get("success"):
+        # Printed as "unassigned" with exit 0 before this check, so the sweep
+        # reported a clean board it had not cleaned.
+        raise WriteRefused(f"{ident}: issueUpdate(assigneeId:null) refused "
+                           f"(success:false); the marker suppresses a second comment "
+                           f"and the next run retries the write")
     return "unassigned"
 
 

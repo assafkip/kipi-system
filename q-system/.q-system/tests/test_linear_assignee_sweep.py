@@ -170,34 +170,52 @@ def test_plan_is_pure_no_network_no_clock():
 class FakeSync:
     """One board, one issue, recording every mutation in order."""
 
-    def __init__(self, issue: dict, comments: list | None = None, fail: str = ""):
+    def __init__(self, issue: dict, comments: list | None = None, fail: str = "",
+                 pages: list | None = None, refuse: str = ""):
         self.issue = issue
-        self.comments = comments or []
+        # `pages` is the paginated form of `comments`: one list of bodies per page.
+        # Linear returns at most 100 comments a page, so a long ticket can carry this
+        # job's marker outside page one (ASK-7124 review, codex + claude).
+        self.pages = pages if pages is not None else [comments or []]
         self.fail = fail
+        # `refuse` names a mutation that returns success:false WITHOUT a GraphQL
+        # errors array -- the shape linear-sync.graphql returns normally.
+        self.refuse = refuse
         self.calls: list = []
 
     def linear_api_key(self):
         return "fake"
+
+    def _page(self, index: int) -> dict:
+        return {"nodes": [{"body": b} for b in self.pages[index]],
+                "pageInfo": {"hasNextPage": index + 1 < len(self.pages),
+                             "endCursor": f"cursor-{index}"}}
 
     def graphql(self, query: str, variables: dict):
         if "commentCreate" in query:
             self.calls.append(("comment", variables["input"]["body"]))
             if self.fail == "comment":
                 raise RuntimeError("comment refused")
-            return {"commentCreate": {"success": True}}
+            return {"commentCreate": {"success": self.refuse != "comment"}}
         if "issueUpdate" in query:
             self.calls.append(("update", variables["input"]))
             if self.fail == "update":
                 raise RuntimeError("update refused")
-            return {"issueUpdate": {"success": True}}
+            return {"issueUpdate": {"success": self.refuse != "update"}}
+        if "comments(first:100,after" in query.replace(" ", ""):
+            cursor = variables.get("a")
+            index = [f"cursor-{i}" for i in range(len(self.pages))].index(cursor) + 1
+            self.calls.append(("comment-page", cursor))
+            if self.fail == "comment-page":
+                raise RuntimeError("comment page refused")
+            return {"issue": {"comments": self._page(index)}}
         self.calls.append(("read", variables.get("id")))
         return {"issue": {
             "id": self.issue["id"],
             "identifier": self.issue["identifier"],
             "state": self.issue["state"],
             "assignee": self.issue["assignee"],
-            "comments": {"nodes": [{"body": b} for b in self.comments],
-                         "pageInfo": {"hasNextPage": False}},
+            "comments": self._page(0),
         }}
 
 
@@ -223,6 +241,77 @@ def test_a_retry_does_not_post_a_second_comment():
     fake = FakeSync(ticket(), comments=[f"<!-- {sweep.SWEEP_MARKER}:ASK-9001 -->"])
     sweep.apply_one(fake, ticket())
     assert [c[0] for c in fake.calls] == ["read", "update"]
+
+
+# --- a mutation that returns success:false is not a write (ASK-7124 review) --
+# linear-sync.graphql:409 raises ONLY on a GraphQL `errors` array and otherwise
+# returns `data`, so Linear's refusal shape (`success: false`, no errors) comes back
+# as an ordinary result. Before the fix: a refused commentCreate still unassigned the
+# ticket with its reason recorded nowhere, and a refused issueUpdate printed as
+# "unassigned" with exit 0, so the sweep reported a board it had not cleaned.
+
+
+@needs_sweep
+def test_a_comment_refused_by_success_false_stops_before_the_write():
+    fake = FakeSync(ticket(), refuse="comment")
+    with pytest.raises(sweep.WriteRefused):
+        sweep.apply_one(fake, ticket())
+    assert [c[0] for c in fake.calls] == ["read", "comment"]
+
+
+@needs_sweep
+def test_an_unassign_refused_by_success_false_is_a_failed_write():
+    fake = FakeSync(ticket(), refuse="update")
+    with pytest.raises(sweep.WriteRefused):
+        sweep.apply_one(fake, ticket())
+    assert [c[0] for c in fake.calls] == ["read", "comment", "update"]
+
+
+# --- the marker may be past page one (ASK-7124 review) -----------------------
+# ISSUE_QUERY asks for 100 comments. A ticket with more than that can carry this
+# job's own marker on a later page, and reading "absent from page one" as "absent"
+# posts a fresh unassign comment every 15 minutes, forever.
+
+
+@needs_sweep
+def test_a_marker_on_a_later_comment_page_still_suppresses_the_comment():
+    fake = FakeSync(ticket(), pages=[[f"c{i}" for i in range(100)],
+                                     [f"<!-- {sweep.SWEEP_MARKER}:ASK-9001 -->"]])
+    sweep.apply_one(fake, ticket())
+    assert [c[0] for c in fake.calls] == ["read", "comment-page", "update"]
+
+
+@needs_sweep
+def test_a_marker_absent_from_every_page_still_gets_exactly_one_comment():
+    fake = FakeSync(ticket(), pages=[[f"c{i}" for i in range(100)], ["d1", "d2"]])
+    assert sweep.apply_one(fake, ticket()) == "unassigned"
+    assert [c[0] for c in fake.calls] == ["read", "comment-page", "comment", "update"]
+
+
+@needs_sweep
+def test_a_comment_page_that_cannot_be_read_writes_nothing():
+    """Unknown marker state posts no comment and removes no assignee: next run retries."""
+    fake = FakeSync(ticket(), pages=[["c"], ["d"]], fail="comment-page")
+    with pytest.raises(sweep.WriteRefused):
+        sweep.apply_one(fake, ticket())
+    assert [c[0] for c in fake.calls] == ["read", "comment-page"]
+
+
+@needs_sweep
+def test_comment_pagination_is_bounded():
+    """A cursor that never advances is refused, not walked forever."""
+    class Stuck(FakeSync):
+        def graphql(self, query, variables):
+            if "comments(first:100,after" in query.replace(" ", ""):
+                self.calls.append(("comment-page", variables.get("a")))
+                return {"issue": {"comments": {
+                    "nodes": [], "pageInfo": {"hasNextPage": True, "endCursor": "same"}}}}
+            return super().graphql(query, variables)
+
+    fake = Stuck(ticket(), pages=[["c"], ["d"]])
+    with pytest.raises(sweep.WriteRefused):
+        sweep.apply_one(fake, ticket())
+    assert len([c for c in fake.calls if c[0] == "comment-page"]) == sweep.COMMENT_PAGE_CAP
 
 
 @needs_sweep
