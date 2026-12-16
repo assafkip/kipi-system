@@ -2349,14 +2349,29 @@ chmod +x "$Q3/bin/codex"
 # BEFORE codex was asked, and the cap's own ticket was the "second page" this
 # case counted. It passed without ever reaching the recovery path. The cap no
 # longer pages (cap-ladder.py reads its marker), which is what exposed it.
-export KIPI_REVIEW_MAX_ROUNDS=99
+# The env var is gone (ASK-6627). The lift is the ladder's own raise token, written with the real
+# helper under the fixture HOME, for the slug the earlier rounds recorded.
+_q3dir="$Q3/home/.config/kipi/pr-reviews/codex"
+_q3key="$(ls "$_q3dir" | sed -n 's/^\(.*\)__pr-901-.*\.md$/\1/p' | head -1)"
+_q3slug="$(printf '%s' "$_q3key" | sed 's#_#/#')"
+[ -n "$_q3key" ] || fail "no review file for PR 901 under $_q3dir; the raise has no slug to name"
+python3 "$ROOT/q-system/.q-system/scripts/review-rounds.py" raise --dir "$_q3dir" --slug "$_q3slug" --pr 901 \
+  --at q3 --ladder-log "$Q3/home/.local/state/kipi/cap-ladder/raises.jsonl" >/dev/null
 run_engine_reviewer "$Q3" --post --engine codex
 [ "$(pages_in "$Q3")" = "2" ] \
   || fail "codex recovered and the founder was never told independence was restored (pages:
       $(pages_in "$Q3"), want 2). Without it the operator cannot tell a live second opinion from
       an Opus stand-in. Pages were:
 $(sed 's/^/        /' "$Q3/pages.txt")"
+# One raise lifts ONE round, so the healthy second run needs its own token, and must prove it
+# reached codex: a run refused at the cap re-pages nothing, which made this check unable to fail
+# (PR #1225 round 2, minor).
+_before_calls="$(wc -l < "$Q3/codex-calls.log" | tr -d ' ')"
+python3 "$ROOT/q-system/.q-system/scripts/review-rounds.py" raise --dir "$_q3dir" --slug "$_q3slug" --pr 901 \
+  --at q3b --ladder-log "$Q3/home/.local/state/kipi/cap-ladder/raises.jsonl" >/dev/null
 run_engine_reviewer "$Q3" --post --engine codex
+[ "$(wc -l < "$Q3/codex-calls.log" | tr -d ' ')" -gt "$_before_calls" ] \
+  || fail "the healthy second run never reached codex, so the no-re-page check below is vacuous"
 [ "$(pages_in "$Q3")" = "2" ] \
   || fail "a healthy run re-paged recovery: $(cat "$Q3/pages.txt")"
 ok "recovery pages once on the way out of degraded mode, then goes quiet"

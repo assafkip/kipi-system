@@ -36,6 +36,12 @@ echo "base" > "$WORK/skel/FILE.txt"
 cp "$SRC_DIR/pr-review-agent.sh" "$SRC_DIR/pr-verdict-lib.sh" "$SRC_DIR/repo-slug-lib.sh" \
    "$SRC_DIR/env-failure-lib.sh" "$SRC_DIR/reviewer-token-lib.sh" "$SRC_DIR/review-lean-lib.sh" \
    "$WORK/skel/q-system/.q-system/scripts/"
+# The round limit is 3 and nothing in the environment moves it (ASK-6627). This suite needs more
+# rounds on one head, so its OWN fixture skeleton carries a helper that always allows. The real
+# helper and the cap have their own suites (test-review-round-cap.sh, test_review_cap_bypass.py).
+printf '%s\n' '#!/usr/bin/env python3' 'import sys' \
+  'print({"allow": 99, "count": 0}.get(sys.argv[1], ""))' \
+  > "$WORK/skel/q-system/.q-system/scripts/review-rounds.py"
 G -C "$WORK/skel" add -A; G -C "$WORK/skel" commit -q -m "control code"
 git -C "$WORK/skel" branch -M main
 git -C "$WORK/skel" remote add origin "https://github.com/example-owner/example-repo.git"
@@ -79,7 +85,7 @@ export PATH="$STUB:$PATH"
 run_reviewer() {  # run_reviewer <out-file>
   ( cd "$WORK/skel" \
     && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
-       KIPI_REVIEW_MAX_ROUNDS=20 bash "$AGENT" 1 --engine claude --post ) >"$1" 2>&1
+       bash "$AGENT" 1 --engine claude --post ) >"$1" 2>&1
   echo $? > "$1.rc"
 }
 REVIEWS="$WORK/home/.config/kipi/pr-reviews"

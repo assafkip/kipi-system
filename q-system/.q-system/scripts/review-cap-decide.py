@@ -42,6 +42,7 @@ from __future__ import annotations
 import argparse
 import fcntl
 import glob
+import hashlib
 import importlib.util
 import json
 import os
@@ -264,7 +265,7 @@ def run(argv: list, env=None, judge=None, evidence_fn=None) -> int:
                                                  args.repo_root, runner)
     if ev is None:
         return refuse(_with_next(fail, "evidence"))
-    why_not = gate(ev, grants._read_jsonl(grants_path), grants)
+    why_not = gate(ev, grants.existing_grants(grants_path), grants)
     if why_not:
         key = ("no-digest" if why_not.startswith("no content digest")
                else "dup" if "already exists" in why_not else "no-grounds")
@@ -279,9 +280,14 @@ def run(argv: list, env=None, judge=None, evidence_fn=None) -> int:
              "reason": reason, "evidence": {
                  "open_findings": ev.get("open_findings", []), "delta": ev.get("delta") is True,
                  "last_reviewed_digest": ev.get("last_reviewed_digest", "")}}
-    _append(grants_path, grant)
+    # digest and reason_sha256 are what the reader matches the grant row against (ASK-6627).
     _append(log_path, {**base, "outcome": "granted", "grant_id": grant["id"], "reason": reason,
+                       "digest": ev["digest"],
+                       "reason_sha256": hashlib.sha256(reason.encode("utf-8")).hexdigest(),
                        "evidence": ev})
+    # Decision row first: a reader that sees the grant must find its decision (ASK-6627);
+    # a decision row with no grant row is harmless.
+    _append(grants_path, grant)
     print(json.dumps({"granted": True, "grant_id": grant["id"], "digest": ev["digest"],
                       "reason": reason}))
     return 0

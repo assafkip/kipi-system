@@ -2,6 +2,16 @@
 
 All notable changes to the `prd-os` plugin are recorded here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow semantic versioning; see `README.md` for the bump policy and the distinction between plugin version and config schema version.
 
+## [0.34.3] - 2026-12-15
+
+### Fixed - a grant needs the decision row that made it (ASK-6627)
+
+`review_cap_grants.read_grant` and `existing_grants` now refuse a grants-ledger row with no
+matching row in the decisions log (same grant id, subject, kind and digest, and the sha256 of
+the same reason text). A row written by hand passed every field check before. Byte-identical
+twin in `kipi-dsse` (0.19.5). `review-cap-decide.py` writes the decision row first, with
+`digest` and `reason_sha256`.
+
 ## [0.34.0] - 2026-12-15
 
 ### Changed - the reviewer rules are enforced in code, at parity (ASK-6627)

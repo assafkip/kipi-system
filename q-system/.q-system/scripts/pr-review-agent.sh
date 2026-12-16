@@ -690,10 +690,14 @@ post_reviewer_status() {
 # re-invokes this script had no brake. Past the cap this refuses BEFORE any tree
 # or model work, posts one comment and a PENDING status (never success: a cap is
 # not an approval, and never failure: it is not a finding), and exits 0 so the
-# caller stops instead of retrying. Raising KIPI_REVIEW_MAX_ROUNDS is the
-# deliberate way past it.
-MAX_ROUNDS="${KIPI_REVIEW_MAX_ROUNDS:-3}"
-case "$MAX_ROUNDS" in ''|*[!0-9]*) MAX_ROUNDS=3 ;; esac
+# caller stops instead of retrying.
+#
+# THERE IS NO WAY PAST IT FROM A SHELL (ASK-6627, founder 2026-12-15). This line used to
+# read KIPI_REVIEW_MAX_ROUNDS, and an agent set it to 4 to finish PR #1210. The limit is
+# now the constant 3. The only raise is cap-ladder.py's: it writes a one-round raise file
+# that review-rounds.py `allow` honours only when the ladder's own raises.jsonl holds the
+# same row. Extra rounds for a PRD or an issue go through review-cap-decide.py.
+MAX_ROUNDS=3
 # Count only USABLE rounds. A provider blip or auth failure still leaves a
 # review .md on disk, and counting those would cap a PR nobody ever reviewed
 # (PR review round 1, major). review_is_usable is the same predicate that
@@ -702,6 +706,26 @@ PRIOR_ROUNDS=0
 for _f in $(review_md_glob "$ENGINE_DIR" "$REVIEW_SLUG" "$PR"); do
   [ -f "$_f" ] && review_is_usable "$_f" && PRIOR_ROUNDS=$((PRIOR_ROUNDS + 1))
 done
+# THE COUNT IS KEYED BY THE WORK, NOT THE PR (ASK-6627). A successor PR for the same issue
+# or branch reset the per-PR count above to 0, and a renamed `.round-cap-*` marker hid the
+# capped sibling from the reopen check below. review-rounds.py keeps one row per usable
+# round keyed by issue id and head branch; the count is the larger of the two views, so
+# neither a new PR number nor a moved marker lowers it. A failed read of the PR is unknown:
+# the per-PR count stands (the same hands-off rule as the reopen check).
+WORK_ISSUE=""; WORK_BRANCH=""
+if [ "$REPLAY" != "1" ] && _wm="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json headRefName,title -q '.headRefName + "\t" + .title' 2>/dev/null)"; then
+  WORK_BRANCH="${_wm%%$'\t'*}"
+  WORK_ISSUE="$(printf '%s' "${_wm#*$'\t'}" | grep -oE 'ASK-[0-9]+' | head -1)"
+  [ -n "$WORK_ISSUE" ] || WORK_ISSUE="$(printf '%s' "$WORK_BRANCH" | grep -oiE 'ask-[0-9]+' | head -1 | tr a-z A-Z)"
+  _wk="$(python3 "$SCRIPT_DIR/review-rounds.py" count --dir "$ENGINE_DIR" --slug "$REVIEW_SLUG" --issue "$WORK_ISSUE" --branch "$WORK_BRANCH" --head "${HEAD_SHA:-}" --repo "$REVIEW_REPO" 2>/dev/null || true)"
+  case "$_wk" in ''|*[!0-9]*) _wk=0 ;; esac
+  [ "$_wk" -le "$PRIOR_ROUNDS" ] || PRIOR_ROUNDS="$_wk"
+fi
+# The cap-ladder's one-round raise, verified against the ladder's own log.
+if [ "$REPLAY" != "1" ] && [ "$PRIOR_ROUNDS" -ge 3 ]; then
+  _al="$(python3 "$SCRIPT_DIR/review-rounds.py" allow --dir "$ENGINE_DIR" --slug "$REVIEW_SLUG" --pr "$PR" --prior "$PRIOR_ROUNDS" --ladder-log "$HOME/.local/state/kipi/cap-ladder/raises.jsonl" 2>/dev/null || true)"
+  case "$_al" in ''|*[!0-9]*) ;; *) MAX_ROUNDS="$_al" ;; esac
+fi
 # A REOPEN IS NOT A NEW ROUND (ASK-5485, RULE-2026-11-19-A). On 2026-11-18 five
 # capped PRs were closed and reopened from the same branch (#610, #619, #839,
 # #847, #856) so this counter started again at 0. The per-PR count above cannot
@@ -731,6 +755,16 @@ if [ "$REPLAY" != "1" ] && [ "$PRIOR_ROUNDS" -lt "$MAX_ROUNDS" ]; then
     [ "$_ostate" = "CLOSED" ] || continue
     _oissue="$(printf '%s' "$_otitle" | grep -oE 'ASK-[0-9]+' | head -1)"
     if { [ -n "$_head" ] && [ "$_head" = "$_ohead" ]; } || { [ -n "$_myissue" ] && [ "$_myissue" = "$_oissue" ]; }; then
+      # NEW WORK ON THE SAME TICKET IS NOT A REOPEN (ASK-6627, PR #1223 vs capped #1201). A match
+      # by issue alone, on another branch, is a reopen only when the capped PR's head commit is
+      # part of this PR's history. Unknown (no commit, no sha) stays a refusal.
+      if [ "$_head" != "$_ohead" ] && [ -n "${HEAD_SHA:-}" ]; then
+        _osha="$(gh pr view "$_n" $KIPI_GH_REPO_ARGS --json headRefOid -q .headRefOid 2>/dev/null || true)"
+        if [ -n "$_osha" ] && git -C "$REVIEW_REPO" cat-file -e "$_osha^{commit}" 2>/dev/null \
+           && ! git -C "$REVIEW_REPO" merge-base --is-ancestor "$_osha" "$HEAD_SHA" 2>/dev/null; then
+          continue
+        fi
+      fi
       # Fail closed on the allowance: no readable ladder record means refuse.
       if [ -f "$_ladder_state" ] && grep -q "/pull/$PR\"" "$_ladder_state"; then continue; fi
       # THE SUCCESSOR CARRIES ITS OWN PROOF (PR #866 rounds 1-2). The ladder state
@@ -2849,6 +2883,21 @@ if usable == "1" and os.environ.get("KIPI_USABLE_ROUND", "").isdigit():
     record["usable_round"] = int(os.environ["KIPI_USABLE_ROUND"])
 json.dump(record, open(out, "w"), indent=2)
 PY
+
+# THE WORK-KEYED ROUND ROW (ASK-6627). One row per usable round, keyed by issue id and head
+# branch, so a successor PR for the same work inherits the count at the cap check above.
+# It sits AFTER the `PY` line on purpose: test-review-degraded-provenance.sh extracts the
+# record writer by awk range ending at that line and runs it in a bare subshell, where
+# review-rounds.py and these variables do not exist. Only a usable round counts, the same
+# predicate as the per-PR count. A failed append is said, never fatal: the per-PR count
+# still stands.
+# A usable round spends the ladder's one-shot raise, if one was in play (a no-op otherwise).
+[ "$REVIEW_USABLE" = 1 ] && python3 "$SCRIPT_DIR/review-rounds.py" consume --dir "$ENGINE_DIR" --slug "$REVIEW_SLUG" --pr "$PR" 2>/dev/null
+if [ "$REVIEW_USABLE" = 1 ] && [ -n "$WORK_BRANCH$WORK_ISSUE" ]; then
+  python3 "$SCRIPT_DIR/review-rounds.py" record --dir "$ENGINE_DIR" --slug "$REVIEW_SLUG" --pr "$PR" \
+    --issue "$WORK_ISSUE" --branch "$WORK_BRANCH" --head "${HEAD_SHA:-}" --review "$REVIEW" \
+    || echo "  WARN: could not record this round against its work (issue $WORK_ISSUE, branch $WORK_BRANCH)" >&2
+fi
 
 # Severity floor, minors half: APPROVE WITH NITS is a TERMINAL state -- the loop
 # stops reworking -- so a minor found here gets no second pass. On REQUEST CHANGES

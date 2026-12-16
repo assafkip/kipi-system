@@ -31,8 +31,19 @@ _spec.loader.exec_module(T)
 
 FAKE_REVIEWER = r'''#!/usr/bin/env python3
 import json, os, sys
+def _read(path):
+    try:
+        return open(path).read()
+    except OSError:
+        return None
+# ASK-6627: the raise is a file the ladder writes, with the same row in its own log. The env var
+# is gone, so this records what the REVIEWER would read at the moment it is called.
+_raise = _read(os.environ["CAP_LADDER_REVIEWS"] + "/.round-raise-o_r-pr-10")
+_log = _read(os.path.join(os.path.dirname(os.environ["CAP_LADDER_STATE"]), "raises.jsonl"))
 open(os.environ["W"] + "/reviewer.log", "a").write(json.dumps(
     {"argv": sys.argv[1:], "max_rounds": os.environ.get("KIPI_REVIEW_MAX_ROUNDS"),
+     "raise": json.loads(_raise) if _raise else None,
+     "ladder_rows": [json.loads(l) for l in (_log or "").splitlines() if l.strip()],
      "api_keys": os.environ.get("KIPI_FLEET_API_KEYS")}) + "\n")
 '''
 
@@ -148,8 +159,10 @@ def case_delta_rung() -> None:
         record(env, 10, 3, "APPROVE", "c" * 40)          # approved, then a CI-fix commit moved the head
         out = T.ladder(env, "--apply")
         rv = T.log(env, "reviewer")
-        T.check("delta: approved at the cap, then moved, runs ONE review with the cap raised by one",
-                len(rv) == 1 and rv[0]["max_rounds"] == "4" and rv[0]["api_keys"] == "0"
+        T.check("delta: approved at the cap, then moved, runs ONE review with a one-shot ladder raise, no env",
+                len(rv) == 1 and rv[0]["max_rounds"] is None
+                and (rv[0]["raise"] or {}).get("by") == "cap-ladder.py" and "allow_round" not in rv[0]["raise"]
+                and rv[0]["ladder_rows"] == [rv[0]["raise"]] and rv[0]["api_keys"] == "0"
                 and rv[0]["argv"][:1] == ["10"] and "--post" in rv[0]["argv"]
                 and rv[0]["argv"][rv[0]["argv"].index("--issue") + 1] == "ASK-1", (out, rv))
         T.check("delta: no RCA, no close, no rung spent",

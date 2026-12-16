@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 import os
+import hashlib
 import pwd
 
 GRANTS_FILENAME = "review-cap-grants.jsonl"
@@ -96,6 +97,38 @@ def _bad(rec: dict, subject: str, kind: str, digest: str) -> str:
     return ""
 
 
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def decision_for(rec: dict, decisions: list) -> str:
+    """'' when the decisions log holds the row that decided `rec`, else why not.
+
+    ASK-6627: the grants ledger is a file any same-user process can append to, and a row
+    written by hand passed every field check in _bad. The decision run writes a second row
+    to the decisions log when it grants; this asks for that row. It must carry the same
+    grant id, the same digest and subject, and the sha256 of the same reason text. A grant
+    with no such row is refused, so a forger has to edit two files, and the PreToolUse
+    guard refuses writes to both. The honest limit above still holds for a raw shell.
+    """
+    gid = rec.get("id")
+    for d in decisions:
+        if d.get("outcome") != "granted" or d.get("grant_id") != gid:
+            continue
+        ev = d.get("evidence") if isinstance(d.get("evidence"), dict) else {}
+        digest = d.get("digest") or ev.get("digest")
+        rsha = d.get("reason_sha256") or (_sha(d["reason"]) if isinstance(d.get("reason"), str) else "")
+        if (d.get("subject") == rec.get("subject") and d.get("review_kind") == rec.get("review_kind")
+                and digest and digest == rec.get("digest")
+                and isinstance(rec.get("reason"), str) and rsha == _sha(rec["reason"])):
+            return ""
+    return "no matching decision row in the decisions log (the grant was not made by the decision run)"
+
+
+def _decisions_path(grants_path: str) -> str:
+    return os.path.join(os.path.dirname(grants_path), DECISIONS_FILENAME)
+
+
 def read_grant(subject: str, kind: str, digest: str, used_ids=(), path: str = ""):
     """(grant_record|None, why). The first valid unused grant for this exact id, kind and digest.
 
@@ -104,12 +137,13 @@ def read_grant(subject: str, kind: str, digest: str, used_ids=(), path: str = ""
     """
     p = path or os.path.join(ledger_dir(), GRANTS_FILENAME)
     recs = [r for r in _read_jsonl(p) if r.get("subject") == subject]
+    decisions = _read_jsonl(_decisions_path(p))
     if not recs:
         return None, "no grant on file for this id"
     used = set(used_ids)
     reasons = []
     for rec in recs:
-        bad = _bad(rec, subject, kind, digest)
+        bad = _bad(rec, subject, kind, digest) or decision_for(rec, decisions)
         if bad:
             reasons.append(bad)
             continue
@@ -149,7 +183,10 @@ def cannot_earn(evidence: dict, existing: list) -> str:
 
 
 def existing_grants(path: str = "") -> list:
-    return _read_jsonl(path or os.path.join(ledger_dir(), GRANTS_FILENAME))
+    """Grants the decision run made: a row with no decision row is not a grant (ASK-6627)."""
+    p = path or os.path.join(ledger_dir(), GRANTS_FILENAME)
+    decisions = _read_jsonl(_decisions_path(p))
+    return [r for r in _read_jsonl(p) if not decision_for(r, decisions)]
 
 
 def decide_help(subject_type: str, subject: str, kind: str, evidence=None, existing=None) -> str:
