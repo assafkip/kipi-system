@@ -2,9 +2,8 @@
 """Red/green for session-habit-guards.py, run as Claude Code runs it: a
 subprocess with the hook JSON on stdin and, for Stop, a real JSONL transcript.
 
-Holds three memory notes, one test group each:
+Holds two memory notes, one test group each:
   feedback_never_message_reviewer_sessions  -> reviewer-message
-  feedback_test_budget_option_1             -> capgate-bare
   feedback_times_in_pacific                 -> utc-in-reply
 
 Run: python3 test_session_habit_guards.py   (exit 0 = all pass), or under pytest.
@@ -30,11 +29,13 @@ def pre(tool, inp):
     return run({"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": inp})
 
 
-def stop(final_text, active=False):
+def stop(final_text, active=False, entrypoint="cli"):
     d = tempfile.mkdtemp()
     tr = Path(d) / "t.jsonl"
-    rows = [{"type": "user", "message": {"content": "status?"}},
-            {"type": "assistant", "message": {"content": [{"type": "text", "text": final_text}]}}]
+    user = {"type": "user", "message": {"content": "status?"}}
+    if entrypoint is not None:
+        user["entrypoint"] = entrypoint
+    rows = [user, {"type": "assistant", "message": {"content": [{"type": "text", "text": final_text}]}}]
     tr.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
     return run({"hook_event_name": "Stop", "transcript_path": str(tr), "stop_hook_active": active})
 
@@ -54,46 +55,15 @@ def test_peer_session_message_passes():
         assert rc == 0, (to, err)
 
 
-# ------------------------------------------------------- feedback_test_budget_option_1
-def test_bare_capability_gate_is_refused():
-    for cmd in ("python3 q-system/.q-system/scripts/capability-gate.py",
-                "cd /r && python3 q-system/.q-system/scripts/capability-gate.py 2>&1 | tail",
-                "python3 capability-gate.py; echo done",
-                "timeout 300 python3 \"$S/capability-gate.py\"\n",
-                # PR #1244 review r1: the real full sweep, spelled with its root flag.
-                "python3 q-system/.q-system/scripts/capability-gate.py --repo-root .",
-                "./capability-gate.py --repo-root /r"):
-        rc, err = pre("Bash", {"command": cmd})
-        assert rc == 2, (cmd, err)
-        assert "--check-only" in err
-
-
-def test_flagged_or_declared_capability_gate_passes():
-    for cmd in ("python3 q-system/.q-system/scripts/capability-gate.py --check-only",
-                "python3 capability-gate.py --check-only | tail -3",
-                "python3 capability-gate.py  # capgate-full: pre-release floor for the sync",
-                "git grep -n capability-gate.py -- docs/",
-                "python3 capability-gate.py --repo-root . --diff-base origin/main",
-                "python3 capability-gate.py --only plugins/x/test_y.py",
-                # PR #1244 review r1: 798 of 804 real matches were reads like these.
-                "sed -n 1,40p q-system/.q-system/scripts/capability-gate.py",
-                "grep -n add_argument q-system/.q-system/scripts/capability-gate.py",
-                "wc -l q-system/.q-system/scripts/capability-gate.py",
-                "git show origin/main:q-system/.q-system/scripts/capability-gate.py | head",
-                "cat capability-gate.py",
-                "ls q-system/.q-system/scripts/"):
-        rc, err = pre("Bash", {"command": cmd})
-        assert rc == 0, (cmd, err)
-
-
 # ---------------------------------------------------------- feedback_times_in_pacific
 def test_utc_clock_time_in_a_reply_is_sent_back():
     for text in ("Merged at 05:08 UTC, next run at 06:00Z.",
                  "The job last ran 2026-12-16T05:05:43Z and passed.",
                  "ETA 14:30 GMT."):
-        rc, err = stop(text)
-        assert rc == 2, (text, err)
-        assert "Pacific" in err
+        for ep in ("cli", "claude-desktop", None):
+            rc, err = stop(text, entrypoint=ep)
+            assert rc == 2, (text, ep, err)
+            assert "Pacific" in err
 
 
 def test_pt_times_and_quoted_logs_pass():
@@ -105,14 +75,22 @@ def test_pt_times_and_quoted_logs_pass():
         assert rc == 0, (text, err)
 
 
+def test_headless_fleet_runs_are_not_judged():
+    # PR #1244 review r2: a worker's final text reaches no founder.
+    for ep in ("sdk-cli", "sdk-py", "headless"):
+        rc, err = stop("Merged at 05:08 UTC.", entrypoint=ep)
+        assert rc == 0, (ep, err)
+
+
 def test_stop_sends_back_at_most_once():
     rc, _ = stop("Merged at 05:08 UTC.", active=True)
     assert rc == 0
 
 
 def test_other_tools_and_malformed_input_pass():
-    assert pre("Read", {"file_path": "/tmp/capability-gate.py"})[0] == 0
-    for raw in ("", "nope", "[]", json.dumps({"tool_name": "Bash", "tool_input": "x"})):
+    assert pre("Bash", {"command": "python3 q-system/.q-system/scripts/capability-gate.py"})[0] == 0
+    assert pre("Read", {"file_path": "/tmp/x.py"})[0] == 0
+    for raw in ("", "nope", "[]", json.dumps({"tool_name": "SendMessage", "tool_input": "x"})):
         assert run(raw)[0] == 0, raw
 
 

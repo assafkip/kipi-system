@@ -42,7 +42,7 @@
         ]
       },
       {
-        "matcher": "SendMessage|Bash",
+        "matcher": "SendMessage",
         "hooks": [
           {
             "type": "command",
