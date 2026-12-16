@@ -60,6 +60,9 @@ git init -q --bare "$WORK/origin.git"
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$WORK/origin.git.insteadOf" \
   GIT_CONFIG_VALUE_0="https://github.com/example-owner/example-repo.git"
 SHA="$(git -C "$WORK/skel" rev-parse HEAD)"
+# The stand-in origin carries the base branch, as GitHub does: the reopen guard fetches it, and a
+# failed base fetch now means "unknown" (ASK-7148), so an origin without main would mute the guard.
+git -C "$WORK/origin.git" fetch -q "$WORK/skel" "main:main" || fail "could not seed main into the bare origin"
 
 GH_LOG="$WORK/gh-calls.txt"; : > "$GH_LOG"
 cat > "$STUB/gh" <<EOF
@@ -239,6 +242,78 @@ PRNUM=16 run_reviewer "$WORK/p16.out" --post
 [ "$(calls)" = "$((before + 1))" ] || fail "a failed count-side gh read re-refused merged capped work:
 $(tail -20 "$WORK/p16.out")"
 ok "failed count-side gh read: the guard still finds the base tip, new work reviewed"
+printf '%s\n' "$CAPPED_X" > "$WORK/osha-1"
+
+# A FAILED gh READ PLUS A STALE BASE TIP (ASK-7148). The count block's read fails, so nothing fetched
+# the base; the local origin/main still points at SHA, but on the origin the capped work Z merged
+# (main = M, a child of Z). The new PR is cut from the real main, so it carries Z. Without a fetch in
+# the guard's fallback the stale tip hides the merge and the PR is refused as a reopen.
+CAPPED_Z="$(G -C "$WORK/skel" commit-tree "$_tree" -p "$SHA" -m capped-z)"
+MERGED_M="$(G -C "$WORK/skel" commit-tree "$_tree" -p "$CAPPED_Z" -m merged-z)"
+HEAD_W="$(G -C "$WORK/skel" commit-tree "$_tree" -p "$MERGED_M" -m new-work)"
+git -C "$WORK/origin.git" fetch -q "$WORK/skel" "+$MERGED_M:refs/heads/main" || fail "could not move the bare origin's main"
+git -C "$WORK/skel" update-ref refs/remotes/origin/main "$SHA"
+printf '%s\n' "$CAPPED_Z" > "$WORK/osha-1"
+printf 'sana/ask-9-later\tOPEN\tLater work on the ticket (ASK-9)\n' > "$WORK/meta-17"
+printf '%s\n' "$HEAD_W" > "$WORK/head-17"
+: > "$WORK/workmeta-fails-17"
+before="$(calls)"
+PRNUM=17 run_reviewer "$WORK/p17.out" --post
+[ "$(calls)" = "$((before + 1))" ] || fail "a stale base tip after a failed gh read re-refused merged capped work:
+$(tail -20 "$WORK/p17.out")"
+# Decided, not skipped: a guard that never fetched would also review it, through the unknown path.
+grep -q 'could not fetch the base branch' "$WORK/p17.out" && fail "the guard skipped as unknown instead of fetching the base"
+ok "failed gh read and stale base: the guard fetches the base, new work reviewed"
+
+# THE BASE CANNOT BE FETCHED AT ALL (ASK-7148). Same shape, origin unreachable: whether Z merged is
+# unknown, so the guard warns and does not refuse (the failed-body-read standard).
+git -C "$WORK/skel" update-ref refs/remotes/origin/main "$SHA"
+printf 'sana/ask-9-later\tOPEN\tLater work on the ticket (ASK-9)\n' > "$WORK/meta-18"
+printf '%s\n' "$HEAD_W" > "$WORK/head-18"
+: > "$WORK/workmeta-fails-18"
+before="$(calls)"
+GIT_CONFIG_KEY_0="url.$WORK/no-such-origin.git.insteadOf" PRNUM=18 run_reviewer "$WORK/p18.out" --post
+[ "$(calls)" = "$((before + 1))" ] || fail "an unfetchable base refused new work instead of warning:
+$(tail -20 "$WORK/p18.out")"
+grep -q 'could not fetch the base branch' "$WORK/p18.out" || fail "an unfetchable base was skipped without the warning"
+ok "base cannot be fetched: unknown, warned, new work reviewed"
+
+# THE COUNT RUNS FIRST (PR #1239 review, major). Production shape: the gh reads work and the ledger
+# holds the capped PR's rows by issue, so the work-keyed count runs before the guard. With the base
+# unfetchable and the tip stale, the merged capped rounds used to count as this PR's work and cap it
+# at 3 before the guard was reached. Unknown base, unknown count: warn, do not count.
+# A clean ledger holding only Z's capped rounds: earlier cases left rows for heads that were pruned,
+# and an unknown head counts as the same work (the cap's safe side), which would cap p20 on its own.
+cp "$RR_DIR/.work-rounds.jsonl" "$WORK/work-rounds.saved"
+: > "$RR_DIR/.work-rounds.jsonl"
+seed_capped_rows "$CAPPED_Z"
+git -C "$WORK/skel" update-ref refs/remotes/origin/main "$SHA"
+printf 'sana/ask-9-count\tOPEN\tLater work on the ticket (ASK-9)\n' > "$WORK/meta-19"
+printf '%s\n' "$HEAD_W" > "$WORK/head-19"
+before="$(calls)"
+GIT_CONFIG_KEY_0="url.$WORK/no-such-origin.git.insteadOf" PRNUM=19 run_reviewer "$WORK/p19.out" --post
+[ "$(calls)" = "$((before + 1))" ] || fail "an unfetchable base let the work-keyed count cap merged work:
+$(tail -20 "$WORK/p19.out")"
+grep -q 'other-branch rounds not counted' "$WORK/p19.out" || fail "the count was skipped without the warning"
+ok "count live, base cannot be fetched: count unknown, warned, new work reviewed"
+
+# Control, the base reachable: the fresh tip shows Z merged, so its rounds are not counted. Its own
+# head (a fresh child of M on its own branch): p17-p19 spent real rounds on HEAD_W, which do count.
+HEAD_V="$(G -C "$WORK/skel" commit-tree "$_tree" -p "$MERGED_M" -m newer-work)"
+git -C "$WORK/skel" update-ref refs/remotes/origin/main "$SHA"
+printf 'sana/ask-9-control\tOPEN\tOther later work on the ticket (ASK-9)\n' > "$WORK/meta-20"
+printf '%s\n' "$HEAD_V" > "$WORK/head-20"
+before="$(calls)"
+PRNUM=20 run_reviewer "$WORK/p20.out" --post
+[ "$(calls)" = "$((before + 1))" ] || fail "count live, base reachable: merged work was capped:
+$(tail -20 "$WORK/p20.out")"
+grep -q 'could not fetch the base branch' "$WORK/p20.out" && fail "a reachable base was reported as unfetchable"
+ok "count live, base reachable: merged capped work not counted, reviewed"
+cp "$WORK/work-rounds.saved" "$RR_DIR/.work-rounds.jsonl"
+# seed_capped_rows put review-rounds.py back beside the reviewer; the cases below ran with it parked.
+[ -e "$WORK/review-rounds.parked" ] && drop_review_rounds
+git -C "$WORK/origin.git" update-ref refs/heads/main "$SHA"
+git -C "$WORK/skel" update-ref refs/remotes/origin/main "$SHA"
 printf '%s\n' "$CAPPED_X" > "$WORK/osha-1"
 
 # Fresh branch, different issue: reviewed.
