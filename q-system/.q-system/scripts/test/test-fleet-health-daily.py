@@ -1307,6 +1307,13 @@ try:
           [Path(c).name for c in calls], ["memory_triage.py", "capability-claim-lint.py"])
     fh.subprocess.run = lambda *a, **k: _R("not json")
     check("memory-rules line: a broken sweep is not a zero", "failed" in fh.memory_rule_line(), True)
+    # ASK-7149: the founder-ruling count is the selector's first line; empty output
+    # (a crashed selector) must read "failed", never a blank that looks like zero.
+    fh.subprocess.run = lambda *a, **k: _R("founder-ruling notes: 3 (ACTIVE-UNENFORCED 1, HELD 2); x\n  a")
+    check("founder-ruling line is the selector's count line", fh.founder_ruling_line(),
+          "  founder-ruling notes: 3 (ACTIVE-UNENFORCED 1, HELD 2); x")
+    fh.subprocess.run = lambda *a, **k: _R("")
+    check("founder-ruling line: a crashed selector is not a zero", "failed" in fh.founder_ruling_line(), True)
 finally:
     fh.subprocess.run = _real
 
