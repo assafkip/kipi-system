@@ -4,49 +4,61 @@ set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 T="$HERE/../verify-throttle.sh"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-export KIPI_VERIFY_LOCK_DIR="$tmp/state" KIPI_VERIFY_LOCK_WAIT=30
+export KIPI_VERIFY_LOCK_DIR="$tmp/state" KIPI_VERIFY_LOCK_WAIT=30 KIPI_VERIFY_LOCK_POLL=0.1
 unset CI KIPI_VERIFY_THROTTLED
 fail=0
 ok(){ echo "ok - $1"; }
 no(){ echo "not ok - $1"; fail=1; }
 
-# A fake verify that records its start and end, and its nice value.
+# A fake verify: records start/end (ms) and its nice value, sleeps $2 seconds.
 cat > "$tmp/fake.sh" <<'EOF'
-echo "start $(date +%s%N)" >> "$1"; ps -o nice= -p $$ | tr -d ' ' > "$1.nice"
+python3 -c 'import time;print("start",int(time.time()*1000))' >> "$1"
+ps -o nice= -p $$ | tr -d ' ' > "$1.nice"
 [ "${KIPI_VERIFY_THROTTLED:-}" = 1 ] && echo flag >> "$1"
-sleep 2; echo "end $(date +%s%N)" >> "$1"
+sleep "${2:-1}"
+python3 -c 'import time;print("end",int(time.time()*1000))' >> "$1"
 EOF
 
-# 1. Two runs at once take turns: the second starts after the first ends.
-bash "$T" "$tmp/fake.sh" "$tmp/a" & p1=$!
-sleep 0.5
-bash "$T" "$tmp/fake.sh" "$tmp/b" & p2=$!
-wait $p1 $p2
-a_end=$(awk '/^end/{print $2}' "$tmp/a"); b_start=$(awk '/^start/{print $2}' "$tmp/b")
-[ -n "$a_end" ] && [ -n "$b_start" ] && [ "$b_start" -ge "$a_end" ] && ok "second run waits for the first" || no "runs overlapped (a_end=$a_end b_start=$b_start)"
+# 1. Six runs started together never overlap (the r1 race: 3 of 8 tries overlapped).
+for i in 1 2 3 4 5 6; do bash "$T" "$tmp/fake.sh" "$tmp/r$i" 0.3 2>/dev/null & done; wait
+python3 - "$tmp" <<'EOF' && ok "six concurrent runs never overlap" || no "runs overlapped"
+import sys, glob
+spans = []
+for f in glob.glob(sys.argv[1] + "/r[0-9]"):
+    d = dict(l.split() for l in open(f) if l.startswith(("start", "end")))
+    spans.append((int(d["start"]), int(d["end"])))
+spans.sort()
+assert len(spans) == 6, spans
+assert all(a[1] <= b[0] for a, b in zip(spans, spans[1:])), spans
+EOF
 
 # 2. The run is niced.
-[ "$(cat "$tmp/a.nice")" -ge 10 ] && ok "run is niced ($(cat "$tmp/a.nice"))" || no "run not niced ($(cat "$tmp/a.nice"))"
+[ "$(cat "$tmp/r1.nice")" -ge 10 ] && ok "run is niced ($(cat "$tmp/r1.nice"))" || no "run not niced"
 
 # 3. The child sees the nested flag, so verify calling verify never takes the lock again.
-grep -q flag "$tmp/a" && ok "nested flag exported" || no "nested flag missing"
+grep -q flag "$tmp/r1" && ok "nested flag exported" || no "nested flag missing"
 
-# 4. The lock is released after the run.
-[ ! -d "$tmp/state/verify.lock" ] && ok "lock released" || no "lock left behind"
+# 4. A crashed holder (SIGKILL) frees the lock: the kernel drops a flock with its process.
+bash "$T" "$tmp/fake.sh" "$tmp/k" 30 & pk=$!
+sleep 1; pkill -KILL -P $pk; kill -KILL $pk 2>/dev/null; wait $pk 2>/dev/null
+bash "$T" "$tmp/fake.sh" "$tmp/c" 0.1; [ -f "$tmp/c" ] && grep -q end "$tmp/c" && ok "lock freed after a killed holder" || no "killed holder kept the lock"
 
-# 5. A stale lock (dead holder pid) is taken over.
-mkdir -p "$tmp/state/verify.lock"; echo 999999 > "$tmp/state/verify.lock/pid"
-bash "$T" "$tmp/fake.sh" "$tmp/c" & pc=$!
-for _ in $(seq 1 30); do kill -0 $pc 2>/dev/null || break; sleep 0.5; done
-kill $pc 2>/dev/null; wait $pc 2>/dev/null; [ -f "$tmp/c" ] && ok "stale lock taken over" || no "stale lock blocked the run"
-
-# 6. A live holder past the wait budget is refused with 75, not piled onto.
-mkdir -p "$tmp/state/verify.lock"; echo $$ > "$tmp/state/verify.lock/pid"
-KIPI_VERIFY_LOCK_WAIT=1 bash "$T" "$tmp/fake.sh" "$tmp/d" 2>/dev/null; rc=$?
+# 5. A live holder past the wait budget is refused with 75 and the COLLISION marker
+#    auto-commit.py classifies as transient.
+bash "$T" "$tmp/fake.sh" "$tmp/h" 3 & ph=$!
+sleep 0.5
+out=$(KIPI_VERIFY_LOCK_WAIT=0.5 bash "$T" "$tmp/fake.sh" "$tmp/d" 0.1 2>&1); rc=$?
+wait $ph
 [ "$rc" = 75 ] && [ ! -f "$tmp/d" ] && ok "live holder past budget refuses (75)" || no "expected 75 and no run, got $rc"
-rm -rf "$tmp/state/verify.lock"
+case "$out" in *"verify.sh: COLLISION"*) ok "refusal carries verify.sh: COLLISION" ;; *) no "refusal lacks the COLLISION marker: $out" ;; esac
 
-# 7. verify.sh itself routes through the throttle.
-grep -q 'scripts/verify-throttle.sh' "$HERE/../../verify.sh" && ok "verify.sh calls the throttle" || no "verify.sh does not call the throttle"
+# 6. A failing verify still fails through the throttle.
+printf 'exit 7\n' > "$tmp/bad.sh"; bash "$T" "$tmp/bad.sh"; rc=$?
+[ "$rc" = 7 ] && ok "exit status passes through" || no "exit status lost ($rc)"
+
+# 7. verify.sh routes through the throttle, and runs unthrottled when copied alone.
+V="$HERE/../../verify.sh"
+grep -q 'scripts/verify-throttle.sh' "$V" && ok "verify.sh calls the throttle" || no "verify.sh does not call the throttle"
+grep -q '\[ -f "$_throttle" \]' "$V" && ok "verify.sh skips a missing throttle" || no "verify.sh requires the sibling file"
 
 exit $fail

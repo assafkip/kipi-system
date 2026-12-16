@@ -8,39 +8,42 @@
 # commit check ran past its deadline (rc=124, twice per lane). Founder: "Your work
 # is jamming the CPU for the machine. How can we throttle this?"
 #
-# - One run at a time: a mkdir lock under ~/.local/state/kipi. A lock whose
-#   holder pid is dead is stale and is taken over.
+# - One run at a time: a kernel flock on ~/.local/state/kipi/verify.lock, held by
+#   the python that runs the child. The kernel drops it when the holder dies, so
+#   there is no stale-lock takeover to race (review of #1261 r1: an rmdir-based
+#   takeover let two runs through in 3 of 8 tries).
 # - Low priority: the run is niced, so the founder's apps win the CPU.
+# - A live holder past KIPI_VERIFY_LOCK_WAIT exits 75 and prints
+#   "verify.sh: COLLISION", the string auto-commit.py already reads as transient.
 # - CI is exempt: a CI runner is its own machine. Nested runs are exempt (the
 #   KIPI_VERIFY_THROTTLED flag), so verify calling verify never deadlocks.
 set -u
 target=$1; shift
 export KIPI_VERIFY_THROTTLED=1
 nice_n=${KIPI_VERIFY_NICE:-15}
-if [ -n "${CI:-}" ]; then
+if [ -n "${CI:-}" ] || ! command -v python3 >/dev/null 2>&1; then
   exec nice -n "$nice_n" bash "$target" "$@"
 fi
 state=${KIPI_VERIFY_LOCK_DIR:-$HOME/.local/state/kipi}
-lock="$state/verify.lock"
-wait_s=${KIPI_VERIFY_LOCK_WAIT:-3600}
 mkdir -p "$state"
-start=$SECONDS
-announced=0
-until mkdir "$lock" 2>/dev/null; do
-  holder=$(cat "$lock/pid" 2>/dev/null || true)
-  if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
-    rm -f "$lock/pid"; rmdir "$lock" 2>/dev/null; continue
-  fi
-  if [ $((SECONDS - start)) -ge "$wait_s" ]; then
-    echo "verify-throttle: another verify.sh (pid ${holder:-?}) held the machine lock for ${wait_s}s; refusing rather than piling on" >&2
-    exit 75
-  fi
-  if [ "$announced" = 0 ]; then
-    echo "verify-throttle: waiting for verify.sh pid ${holder:-?} to finish (one run per machine)" >&2
-    announced=1
-  fi
-  sleep 5
-done
-echo $$ > "$lock/pid"
-trap 'rm -f "$lock/pid"; rmdir "$lock" 2>/dev/null' EXIT
-nice -n "$nice_n" bash "$target" "$@"
+exec python3 -I -c '
+import fcntl, os, subprocess, sys, time
+lock_path, wait_s, poll_s, nice_n, target = sys.argv[1], float(sys.argv[2]), float(sys.argv[3]), sys.argv[4], sys.argv[5]
+fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o644)
+start, told = time.monotonic(), False
+while True:
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except BlockingIOError:
+        holder = os.pread(fd, 32, 0).decode(errors="replace").strip() or "?"
+        if time.monotonic() - start >= wait_s:
+            sys.stderr.write("verify.sh: COLLISION: another verify.sh (pid %s) held the machine lock for %ds; refusing rather than piling on\n" % (holder, wait_s))
+            sys.exit(75)
+        if not told:
+            sys.stderr.write("verify-throttle: waiting for verify.sh pid %s to finish (one run per machine)\n" % holder)
+            told = True
+        time.sleep(poll_s)
+os.ftruncate(fd, 0); os.pwrite(fd, str(os.getpid()).encode(), 0)
+sys.exit(subprocess.call(["nice", "-n", nice_n, "bash", target] + sys.argv[6:]))
+' "$state/verify.lock" "${KIPI_VERIFY_LOCK_WAIT:-3600}" "${KIPI_VERIFY_LOCK_POLL:-5}" "$nice_n" "$target" "$@"
