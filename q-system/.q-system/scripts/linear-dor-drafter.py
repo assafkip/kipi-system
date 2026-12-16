@@ -257,6 +257,18 @@ TERMINAL_NOTE = f"""> **Redraft cap reached ({REDRAFT_CAP} of {REDRAFT_CAP}). Th
 > To put it back in the loop: delete the `<!-- kipi-dor: ... -->` line above. The
 > counter resets and the next nightly run redrafts it again."""
 
+# THE FILES BULLET IS A MACHINE INPUT, NOT PROSE (ASK-7125). kipi-dispatch.sh asks
+# parallel_eligibility.py whether a second lane may start, and that module's whole
+# input is this one line: every space/comma/backtick word has to read as a
+# repo-relative path or glob, or the ticket runs alone. One wording, shared by the
+# first draft and the redraft, so the two cannot drift apart. files_line_problem()
+# is the enforcement half -- a prompt alone is not enforcement in this repo.
+FILES_RULE = """the explicit paths you'd expect to touch, comma-separated on ONE
+  line, each REPO-RELATIVE (`q-system/.q-system/scripts/foo.py`, never `~/x`, never
+  `/Users/...`, never a bare URL). Nothing else on that line: no prose, no "and its
+  tests", no parentheses. If the paths are genuinely unknown, write exactly
+  "unknown - needs a recon pass" rather than inventing them."""
+
 PROMPT = """You are writing a Definition of Ready for one Linear issue in a software fleet.
 
 Repo/project: {project}
@@ -271,8 +283,7 @@ Write ONLY the body of a "Definition of Ready" section. No preamble, no heading,
 code fences. Use exactly these five bullets, in this order:
 
 - **Outcome:** one sentence, what is true when this is done, in plain terms.
-- **Files:** the explicit paths you'd expect to touch. If genuinely unknown, say
-  "unknown - needs a recon pass" rather than inventing paths.
+- **Files:** {files_rule}
 - **Check:** the command that proves it works, or that currently fails. Runnable.
   If none exists, say what would have to be written.
 - **Blast radius:** does this propagate to other repos via `kipi update`? Is it
@@ -313,8 +324,7 @@ Write ONLY the body of the section. No preamble, no heading, no code fences. Use
 exactly these five bullets, in this order:
 
 - **Outcome:** one sentence, what is true when this is done, in plain terms.
-- **Files:** the explicit paths you'd expect to touch. If genuinely unknown, say
-  "unknown - needs a recon pass" rather than inventing paths.
+- **Files:** {files_rule}
 - **Check:** the command that proves it works, or that currently fails. Runnable.
   If none exists, say what would have to be written.
 - **Blast radius:** does this propagate to other repos via `kipi update`? Is it
@@ -849,6 +859,7 @@ def draft_one(issue: dict, timeout: int, prompt: str | None = None) -> tuple:
         return None, reason
     if prompt is None:
         prompt = PROMPT.format(
+            files_rule=FILES_RULE,
             project=(issue.get("project") or {}).get("name") or "unassigned",
             title=issue.get("title") or "",
             description=(issue.get("description") or "(empty)")[:4000],
@@ -931,7 +942,67 @@ def draft_one(issue: dict, timeout: int, prompt: str | None = None) -> tuple:
         reason = f"draft had no Energy/Time line ({len(out)} chars), not written{missing}"
         print(f"  {issue['identifier']}: {reason}", file=sys.stderr)
         return None, reason
+    # The Files line is the dispatcher's whole input for a parallel lane, so a draft
+    # whose Files line the gate cannot read is not ready (ASK-7125). Checked against
+    # parallel_eligibility itself, so the drafter cannot accept a shape the gate will
+    # reject. An explicit "unknown" still passes; see files_line_problem.
+    files_bad = files_line_problem(out)
+    if files_bad:
+        reason = files_bad + ", not written" + missing
+        print(f"  {issue['identifier']}: {reason}", file=sys.stderr)
+        return None, reason
     return out, ""
+
+
+def _parallel_gate():
+    """parallel_eligibility.py beside this file: the ONE reader of a DoR Files line.
+
+    Imported, never reimplemented (ASK-7125). The dispatcher asks that module
+    whether two picks touch disjoint files; if the drafter judged its own Files
+    line by a second parser, the drafter could accept a line the dispatcher still
+    cannot read and every test on both sides would stay green. That is the
+    `derivation-split` trigger in fable-escalation.md, so there is one derivation.
+    """
+    import importlib.util as _ilu
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "parallel_eligibility.py")
+    spec = _ilu.spec_from_file_location("kipi_parallel_eligibility", path)
+    mod = _ilu.module_from_spec(spec)
+    # Registered before exec_module: @dataclass resolves its own module from
+    # sys.modules on 3.14 and raises AttributeError when it is absent.
+    sys.modules["kipi_parallel_eligibility"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def files_line_problem(body: str) -> str:
+    """'' when the drafted DoR declares paths the parallel gate can read.
+
+    Returns the reason otherwise, naming the offending span, because this string
+    becomes the line report_failures puts on the Linear issue and "malformed" tells
+    the next reader a count and never a cause.
+
+    MEASURED 2026-12-15 against the live ASK board: 1 of 81 open owner:sana issues
+    had a Files line parallel_eligibility.dor_files() could read, so every busy-repo
+    pick came out sequential and RULE-2026-12-15-PARALLEL never fired. 24 of them
+    DID name their paths, under a label the parser cannot see (`**Allowed files**`,
+    `**Files.**` with a period, an unbolded `* Files:`). The paths were there and the
+    gate could not read them.
+
+    AN EXPLICIT UNKNOWN PASSES, ON PURPOSE. "unknown - needs a recon pass" is the
+    answer the prompt itself sanctions, and exec_shape_reason's docstring already
+    records what refusing it costs: the ticket is re-queued every night, one model
+    call per run, forever, because its missing step is the worker's recon and no
+    rewrite of the DoR can supply it. Such a ticket runs alone, which is the
+    fail-closed side of the gate and not a defect.
+    """
+    pe = _parallel_gate()
+    files, note = pe.dor_files(f"{DOR_HEADING}\n\n{body.strip()}\n")
+    if files is not None:
+        return ""
+    if note == "DoR Files line says unknown":
+        return ""
+    return f"draft Files line unreadable by the parallel gate: {note}"
 
 
 def _exec_gate():
@@ -1536,7 +1607,7 @@ def main() -> int:
         if mode == "redraft":
             attempt = redraft_state(desc)[0] + 1
             body, reason = draft_one(issue, args.timeout, REDRAFT_PROMPT.format(
-                attempt=attempt, cap=REDRAFT_CAP,
+                attempt=attempt, cap=REDRAFT_CAP, files_rule=FILES_RULE,
                 project=(issue.get("project") or {}).get("name") or "unassigned",
                 title=issue.get("title") or "",
                 old_dor=existing_dor(desc),
