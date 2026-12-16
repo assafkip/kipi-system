@@ -28,6 +28,37 @@ POLICY = QS / "checkout-follow.json"
 PLIST = QS / "scripts" / "com.kipi.checkout-follow.plist"
 GIT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")
 
+# The modes `follow()` dispatches. This tuple is a SECOND COPY of the script's dispatch,
+# which is how it went stale: ASK-7157 taught checkout-follow.py and the live policy
+# `detach`, this allowlist (then ff/merge/delegate/hold) stayed, and the whole gates.yml
+# pytest run went red on a policy the script handles correctly. The dispatch cross-check at
+# the end of test_the_live_policy_... is the consequence; it fails on the next drift in
+# either direction, instead of letting the policy file be the thing that discovers it.
+MODES = ("ff", "merge", "delegate", "hold", "detach")
+
+
+def policy_row_problems(name: str, row: dict) -> list:
+    """Every per-row policy invariant, as data, so a negative self-test can show teeth."""
+    bad = []
+    if row.get("mode") not in MODES:
+        bad.append(f"{name}: unknown mode {row.get('mode')!r}")
+    if len(row.get("why", "")) <= 40:
+        bad.append(f"{name}: why is too short to say who owns the checkout")
+    if row.get("mode") == "delegate" and not row.get("command"):
+        bad.append(f"{name}: delegate row names no command")
+    if row.get("mode") == "detach":
+        # A detached tree has no @{u} and no branch, so `upstream_ref`
+        # (checkout-follow.py:227) returns None and the row logs `no-upstream` on every
+        # tick forever: a target that reads as configured and never moves. `branch` is the
+        # mirror trap -- `detach_follow` never reads it, so a row carrying one states a
+        # constraint nothing applies.
+        up = row.get("upstream", "")
+        if "/" not in up:
+            bad.append(f"{name}: detach upstream {up!r} is not a remote ref; it cannot resolve")
+        if "branch" in row:
+            bad.append(f"{name}: detach row carries `branch`, which detach_follow never reads")
+    return bad
+
 
 def _env(**extra):
     env = {k: v for k, v in os.environ.items() if k not in GIT_ENV}
@@ -274,11 +305,31 @@ def test_the_live_policy_covers_every_registry_instance_and_names_an_owner():
     policy = doc["targets"]
     assert doc["default"]["mode"] == "ff" and doc["default"]["page"] is False
     assert [n for n, r in policy.items() if r.get("source") == "skeleton"] == ["kipi-system"]
+    bad = []
     for name, row in list(policy.items()) + [("default", doc["default"])]:
-        assert row["mode"] in ("ff", "merge", "delegate", "hold"), name
-        assert len(row.get("why", "")) > 40, name
-        if row["mode"] == "delegate":
-            assert row["command"], name
+        bad += policy_row_problems(name, row)
+    assert bad == [], bad
+
+    # A green live policy proves nothing unless the checks can fail, so each one is shown
+    # rejecting the row it exists for, and a valid detach row is shown passing.
+    long_why = "x" * 41
+    assert policy_row_problems("m", {"mode": "teleport", "why": long_why})
+    assert policy_row_problems("m", {"mode": "ff", "why": "short"})
+    assert policy_row_problems("m", {"mode": "delegate", "why": long_why})
+    assert policy_row_problems("m", {"mode": "detach", "upstream": "@{u}", "why": long_why})
+    assert policy_row_problems(
+        "m", {"mode": "detach", "upstream": "origin/HEAD", "branch": "main", "why": long_why})
+    assert policy_row_problems(
+        "m", {"mode": "detach", "upstream": "origin/HEAD", "why": long_why}) == []
+
+    # The drift this file was RED on (ASK-7157, PR #1259 review): the script learned
+    # `detach` and MODES above, its second copy, did not. Read the modes out of the script
+    # so the next divergence fails on the copy, not on a correct policy row.
+    src = SCRIPT.read_text()
+    dispatched = set(re.findall(r'\bmode == "([a-z-]+)"', src))
+    dispatched |= set(re.findall(r'\bmode != "([a-z-]+)"', src))  # the `ff` fall-through
+    assert dispatched, "no mode dispatch found in checkout-follow.py; the regex went stale"
+    assert dispatched == set(MODES), f"script dispatches {sorted(dispatched)}, MODES {sorted(MODES)}"
 
 
 def test_no_row_runs_follow_main_and_the_ahead_checkouts_merge():
