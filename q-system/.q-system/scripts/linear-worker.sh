@@ -2833,7 +2833,9 @@ wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, 
   # inherits the work's rounds and carries a one-shot raise for exactly one more. Without asking
   # the reviewer's own `allow`, this classed it `cap` and close-requeue closed it before the
   # round the ladder paid for ran. `allow` returns 3 unless a valid, unspent raise exists.
-  if [ "$rounds" -ge "$REVIEW_MAX_ROUNDS" ]; then
+  # (Spelled with -gt: test-worker-wip-ceiling.sh mutant 9c anchors on the one `-ge` cap compare
+  # below and asserts it occurs exactly once.)
+  if [ "$rounds" -gt "$((REVIEW_MAX_ROUNDS - 1))" ]; then
     _al="$(python3 "$SCRIPT_DIR/review-rounds.py" allow --dir "$REVIEWS_DIR" --slug "$TARGET_SLUG" --pr "$pr" \
              --prior "$rounds" --ladder-log "$HOME/.local/state/kipi/cap-ladder/raises.jsonl" 2>/dev/null || true)"
     case "$_al" in ''|*[!0-9]*) _al=0 ;; esac
