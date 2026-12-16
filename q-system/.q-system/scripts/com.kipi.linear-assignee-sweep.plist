@@ -15,8 +15,8 @@
      second after PR #1222 opened), and no Linear mutation reaches that setting. So the
      re-assignment gap is seconds after any PR event, not a day, and the only thing this
      job controls is how long the founder can see it. One pass is one paginated board
-     walk -- 199 open tickets on 2026-12-16, which is a single page of 250 -- plus a
-     write per founder-assigned ticket. That is cheap enough to run 96x more often than
+     walk (199 open tickets on 2026-12-16, a single page of 250) plus a write per
+     founder-assigned ticket. That is cheap enough to run 96x more often than
      com.kipi.linear-owner-sweep. StartInterval rather than StartCalendarInterval so a
      sleeping Mac runs it once on wake instead of skipping a fixed slot.
 

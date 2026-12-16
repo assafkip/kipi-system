@@ -291,6 +291,46 @@ def status_problem(label, paused):
 
 JOB_CHECKOUTS_FILE = Path(__file__).resolve().parents[1] / "job-checkouts.json"
 
+# EVERY module global discover_problems() reads off the real machine, declared in
+# ONE place so a fake-machine fixture cannot redirect some of them and inherit the
+# rest (ASK-7124 review). The scar: JOB_CHECKOUTS_FILE was the fourth input and
+# only one of the two fake-machine fixtures in this repo learned about it, so
+# test_launchd_intent_verify.py kept pointing at the operator's real table and its
+# one-plist machine produced 27 pinned_never_installed findings where it asserts
+# none. A fixture now redirects `for name in wd.MACHINE_INPUTS`, so input five
+# lands isolated in both fixtures on the day it is added.
+# test_launchd_health_check.py walks discover_problems()'s call graph with ast and
+# fails when a real-path global it reads is missing from this tuple.
+MACHINE_INPUTS = (
+    "LAUNCH_AGENTS",           # the installed plists
+    "PAUSED_LABEL_FILES",      # load_stopped_labels()
+    "EXTRA_PREFIXES_FILE",     # load_watched_prefixes()
+    "IGNORED_PREFIXES_FILE",   # load_ignored_prefixes()
+    "JOB_CHECKOUTS_FILE",      # uninstalled_pinned()
+    # Found by the completeness check in test_launchd_health_check.py, not by hand:
+    # status_problem() -> verdict_reason() reads this repo table, so a fake machine
+    # whose invented label happens to appear in it silently gets a declared verdict
+    # instead of a failure. Harmless with today's labels, undeclared all the same.
+    "VERDICT_EXITS_FILE",      # verdict_reason()
+)
+
+
+def isolate_machine_inputs(root):
+    """Point every MACHINE_INPUTS global at an absent path under `root`.
+
+    Returns the saved values, to restore with `setattr` in a finally. Nothing in
+    the running job calls this; it is the ONE redirect both fake-machine fixtures
+    use, so neither has to know that PAUSED_LABEL_FILES is a tuple of paths while
+    the rest are single paths. Hand-listing is what broke (ASK-7124 review).
+    """
+    saved = {}
+    for name in MACHINE_INPUTS:
+        current = globals()[name]
+        saved[name] = current
+        absent = root / f"absent-{name.lower()}"
+        globals()[name] = (absent,) if isinstance(current, tuple) else absent
+    return saved
+
 
 def uninstalled_pinned(installed_labels, table_path=None):
     """Labels job-checkouts.json pins that have no plist on disk (ASK-7124).

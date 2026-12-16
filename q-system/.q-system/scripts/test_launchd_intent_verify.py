@@ -67,9 +67,15 @@ _agents.mkdir()
 _ledger = _tmp / "paused.txt"
 _ledger.write_text("com.kipi.zzz-should-be-paused\n")
 
+# Redirect EVERY declared machine input into the temp dir before naming the two this
+# case actually cares about. Hand-listing them is what broke here (ASK-7124 review):
+# a fourth input (JOB_CHECKOUTS_FILE) was added, this fixture still pointed at the
+# operator's real table, and the one-plist fake machine below reported 27
+# pinned_never_installed findings against the `[]` on line "REPRODUCER half A".
+# isolate_machine_inputs() is the one redirect, so input five lands isolated here.
+wd.isolate_machine_inputs(_tmp)
 wd.LAUNCH_AGENTS = _agents
 wd.PAUSED_LABEL_FILES = (_ledger,)
-wd.EXTRA_PREFIXES_FILE = _tmp / "no-such-file.txt"
 wd.job_status = lambda label: ("ok", 0)  # loaded and healthy == running
 
 check("REPRODUCER half A: watchdog sees a paused-but-running job as nothing",
