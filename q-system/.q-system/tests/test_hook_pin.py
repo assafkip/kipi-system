@@ -17,6 +17,7 @@ so merged gate fixes did not reach it for hours. These tests hold the fix:
 Fixtures are under fixtures/hook_pin/ and carry no machine paths. Every shell run uses
 a temp HOME and a temp project dir, never the live ones.
 """
+# Holds memory note no-tickets-on-the-old-setup (ASK-7149): every gate runs from the pinned origin/main copy, never an old one.
 import importlib.util
 import json
 import os
