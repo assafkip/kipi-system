@@ -13,8 +13,9 @@
      Every 2 hours (ASK-7156, founder 2026-12-16), because five build lanes filled
      the disk faster than a daily pass could clear it. Runs now overlap working
      hours, so the "a process is in it", lock and open-PR checks are what keep a
-     live tree; a tree is touched only after min_idle_hours idle, and a dirty one
-     is salvaged to a ref and bundle after salvage_idle_hours. -->
+     live tree. A clean tree is removed after min_idle_hours idle. A dirty tree is
+     removed after salvage_idle_hours idle, with its tracked and untracked work
+     saved to a ref and bundle first; its git-ignored files are not saved. -->
 <plist version="1.0">
 <dict>
   <key>Label</key>
