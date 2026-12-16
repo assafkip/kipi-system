@@ -167,9 +167,12 @@ def _load(name: str, path: Path):
 
 
 def dor_files(description: str) -> tuple[list[str] | None, str]:
-    """allowed_files from a DoR, via prd_split's own parser -- one reading of the
-    `**Files:**` line fleet-wide, so the scope the worker enforces and the scope
-    this compares can never disagree."""
+    """The paths a DoR's `**Files:**` line declares, or None when it cannot say.
+
+    prd_split finds the section and the Files value (one reading of WHERE the line
+    is). The words in it are classed here, more strictly than prd_split's
+    allowed_files: a span it would drop makes this return None instead. The two
+    sets can differ, by design; this one only ever errs toward sequential."""
     ps = _load("kipi_prd_split", PRD_SPLIT)
     section = ps._dor_section(description or "")
     if section is None:
