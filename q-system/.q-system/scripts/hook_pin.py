@@ -209,16 +209,21 @@ def unpin_text(content, names, reg):
         settings = json.loads(content)
     except ValueError as exc:
         raise PinError("settings is not valid JSON: %s" % exc)
-    counts = {n: 0 for n in names}
+    # Collected first, replaced once: one command wired on two matchers is one text
+    # spelling, and replacing inside the loop found it gone on the second visit
+    # (PR #1224 review r2, minor).
+    counts, changes = {n: 0 for n in names}, {}
     for _event, _matcher, command in iter_hooks(settings):
         m = parse_pinned(command)
         if not m or m.group("name") not in counts:
             continue
-        old_s, new_s = json.dumps(command), json.dumps(unpin(command))
-        if old_s not in content:
-            raise PinError("command not found verbatim as JSON text: %s" % command[:80])
-        content = content.replace(old_s, new_s)
+        changes[command] = unpin(command)
         counts[m.group("name")] += 1
+    for old, new in changes.items():
+        old_s = json.dumps(old)
+        if old_s not in content:
+            raise PinError("command not found verbatim as JSON text: %s" % old[:80])
+        content = content.replace(old_s, json.dumps(new))
     return content, counts
 
 

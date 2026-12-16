@@ -223,3 +223,14 @@ def test_unpin_text_restores_the_instance_form_and_refuses_a_listed_script():
     assert json.loads(back)["hooks"]["PreToolUse"][0]["hooks"][0]["command"] == want and tok in want
     with pytest.raises(hp.PinError):
         hp.unpin_text(pinned, ["exec_ticket_gate.py"], REG)
+
+
+def test_unpin_text_handles_one_command_wired_on_two_matchers():
+    # PR #1224 review r2: claude-path-write-guard.py is wired twice with one command.
+    reg = json.loads(json.dumps(REG))
+    reg["scripts"].pop("claude-path-write-guard.py")
+    tpl = (ROOT / "settings-template.json").read_text()
+    back, counts = hp.unpin_text(tpl, ["claude-path-write-guard.py"], reg)
+    assert counts["claude-path-write-guard.py"] >= 2
+    assert not any(hp.parse_pinned(c) and hp.parse_pinned(c).group("name") == "claude-path-write-guard.py"
+                   for _, _, c in hp.iter_hooks(json.loads(back)))
