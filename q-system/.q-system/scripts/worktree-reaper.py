@@ -9,7 +9,10 @@ Agents create worktrees and nothing ever removed them.
 WHAT "FINISHED" MEANS. A worktree is removed only when ALL of these hold:
   - it sits under one of the configured roots (worktree-reaper.json), and is a
     linked worktree (`.git` is a file), never a primary checkout;
-  - `git status --porcelain` is empty: no modified and no untracked files;
+  - `git status --porcelain` is empty: no modified and no untracked files, OR
+    every changed path is RUN LITTER (LITTER_PATHS, ASK-7128) -- state a finished
+    run wrote into the checkout instead of under ~/.config/kipi, which is the one
+    case removed with --force and the one case where a change is not work;
   - it is not locked (`git worktree lock`), and for a review tree no live
     pr-review-agent.sh run holds its `<tree>.lock`;
   - no process has its working directory inside it (an agent still in it);
@@ -21,8 +24,9 @@ Anything else is kept, and the log says why. A PR lookup that FAILED keeps the
 tree as "PR lookup failed" and is counted in the summary line, never read as
 "no PR found" (ASK-4390).
 
-NEVER rm. Removal is `git worktree remove` WITHOUT --force, so git itself
-refuses a tree that is not clean, and no ref is ever deleted. A branch tree's
+NEVER rm. Removal is `git worktree remove` WITHOUT --force (except for salvage
+below and for a litter-only tree), so git itself refuses a tree that is not
+clean, and no ref is ever deleted. A branch tree's
 commits stay on its branch. A review tree is DETACHED and has no branch, so it
 goes only when its HEAD is on a remote-tracking ref (review_worktree puts the
 reviewed head on refs/remotes/pr/<N>) or GitHub itself serves that commit
@@ -69,8 +73,30 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_CONFIG = os.path.join(HERE, "..", "worktree-reaper.json")
 ALERT = os.path.join(HERE, "alert-to-linear.py")
+# RUN LITTER (ASK-7128). State a finished run wrote INTO the checkout instead of
+# under ~/.config/kipi or ~/.local/state/kipi, which `separate-worktrees.md`
+# forbids. Measured 2026-12-15 ~02:30Z: the reaper removed 1 tree and kept 40,
+# 24 of them as DIRTY (some from 2026-11-10), and nearly every one of those 24
+# held only these paths. A merged run therefore left a tree that read as dirty
+# forever, and the disk floor alert kept coming back (ASK-7043/7045/7055).
+#
+# These globs are fnmatch'd against each changed path RELATIVE to the tree root,
+# so `*` crosses `/` on purpose: `.active-case` sits at the root of a
+# q-investigate tree and one level down in a tree of the repo that contains it.
+# The list is deliberately the measured census and nothing wider: a glob here is
+# a licence to remove a tree with --force, so a pattern that could ever name
+# work (a `.py`, a test, a case file) does not belong in it.
+LITTER_PATHS = [
+    "q-system/memory/.sycophancy-monthly-stamp",
+    ".active-case", "*/.active-case",
+    "memory/investigation-state.md", "*/memory/investigation-state.md",
+    ".sana-blocked-capability", ".sana-blocked-capability.probe",
+    ".sana-needs-scope", ".codex-blocked-capability",
+    "q-system/output/rca/rca-*-round-cap-*.md",
+    ".pr-body*.md", ".fetch-issue.py",
+]
 DEFAULTS = {"roots": [], "min_idle_hours": 6, "alarm_below_gb": 10,
-            "refuse_worktree_below_gb": 5}
+            "refuse_worktree_below_gb": 5, "litter_paths": LITTER_PATHS}
 LOOKUP_FAILED = "PR lookup failed"
 COMMIT_LOOKUP_FAILED = "commit lookup failed"
 # pr-review-agent.sh review_tree_path: <state>/review-trees/<artifact_key>__pr-<N>.
@@ -86,6 +112,11 @@ NO_PR = "not merged and no PR found"
 # locked, in use, lookup failed, recently touched) means the tree is live or
 # its state is unknown, and saving a copy of live work does not make removing it safe.
 SALVAGEABLE = (DIRTY, NO_PR)
+# Appended to the reason of a tree whose only changes are run litter. run() reads
+# it to decide the ONE case that removes with --force: git itself refuses a dirty
+# tree otherwise, and there is nothing here to save. The reason string is already
+# how every verdict travels, so this carries the fact without a third return value.
+LITTER_SUFFIX = "; only run litter, nothing to keep"
 
 
 def load_config(path: str | None = None) -> dict:
@@ -391,6 +422,55 @@ def _tree_prs(wt: str, repo: Repo, head: str) -> list[dict] | None:
             if p.get("headRefOid") == head or (branch and p.get("headRefName") == branch)]
 
 
+def _status_paths(out: str) -> list[str] | None:
+    """Every path `git status --porcelain` named, or None when one cannot be read
+    plainly. A path with a byte outside printable ASCII comes back quoted and
+    C-escaped (core.quotePath), and unquoting it wrong would compare the wrong
+    name against the litter globs, so a quoted line fails CLOSED: the caller then
+    reads the tree as dirty and keeps it, which is the safe answer."""
+    paths = []
+    for line in out.splitlines():
+        if len(line) < 4:
+            continue
+        rest = line[3:]
+        # A rename is `R  old -> new`; the new name is the one on disk.
+        name = rest.split(" -> ")[-1] if " -> " in rest else rest
+        if name.startswith('"'):
+            return None
+        paths.append(name)
+    return paths
+
+
+def _all_litter(paths: list[str], cfg: dict) -> bool:
+    """Every path is run litter, and there is at least one. An empty litter_paths
+    (or an empty change set) is False, so the reaper behaves exactly as before."""
+    pats = cfg.get("litter_paths") or []
+    if not paths or not pats:
+        return False
+    return all(any(fnmatch.fnmatch(p, g) for g in pats) for p in paths)
+
+
+def _litter_only(wt: str, out: str, cfg: dict) -> bool:
+    if not cfg.get("litter_paths"):
+        return False
+    paths = _status_paths(out)
+    if paths is None:
+        return False
+    if any(p.endswith("/") for p in paths):
+        # git collapses a WHOLLY untracked directory to one `dir/` line, and the
+        # litter globs name files, so a tree whose only change is an untracked
+        # `q-system/memory/.sycophancy-monthly-stamp` reads as `q-system/` and
+        # matches nothing. Ask again for every file under it. Only reached on an
+        # already-dirty tree, so the cheap collapsed call stays the common path.
+        r = _git(wt, "--no-optional-locks", "status", "--porcelain", "-uall")
+        if r.returncode != 0:
+            return False
+        paths = _status_paths(r.stdout)
+        if paths is None or any(p.endswith("/") for p in paths):
+            return False   # an empty directory git still reports: not a litter file
+    return _all_litter(paths, cfg)
+
+
 def verdict(wt: str, repos: dict, held: list[str], cfg: dict, now: float) -> tuple[bool, str]:
     """(remove?, reason). Every keep names the check that kept it."""
     r = _git(wt, "rev-parse", "--absolute-git-dir", "--git-common-dir", "HEAD")
@@ -403,8 +483,17 @@ def verdict(wt: str, repos: dict, held: list[str], cfg: dict, now: float) -> tup
     # it read every tree as touched seconds ago (dry run 2026-10-23: 50 trees).
     idle = _idle_hours(gitdir, now)
     st = _git(wt, "--no-optional-locks", "status", "--porcelain")
-    if st.returncode != 0 or st.stdout.strip():
+    litter = False
+    if st.returncode != 0:
         return False, DIRTY
+    if st.stdout.strip():
+        # ASK-7128: a tree holding ONLY run litter is treated as clean from here
+        # on. Litter clears this gate and decides nothing else: the merged / PR
+        # checks below are unchanged, so an unmerged litter-only tree is still
+        # kept (or salvaged) exactly as before.
+        if not _litter_only(wt, st.stdout, cfg):
+            return False, DIRTY
+        litter = True
     if _locked(gitdir):
         return False, "locked"
     if _review_lock_held(wt):
@@ -415,8 +504,9 @@ def verdict(wt: str, repos: dict, held: list[str], cfg: dict, now: float) -> tup
         return False, f"touched {idle:.1f}h ago"
     repo = repos.setdefault(common, Repo(common))
     ref = repo.default_ref()
+    tail = LITTER_SUFFIX if litter else ""
     if ref and _git(wt, "merge-base", "--is-ancestor", head, ref).returncode == 0:
-        return True, f"already on {ref}"
+        return True, f"already on {ref}{tail}"
     mine = _tree_prs(wt, repo, head)
     if mine is None:
         return False, LOOKUP_FAILED
@@ -433,7 +523,7 @@ def verdict(wt: str, repos: dict, held: list[str], cfg: dict, now: float) -> tup
         if not on_gh:
             return False, "detached HEAD is on no remote ref and not on GitHub"
     p = mine[0]
-    return True, f"PR #{p.get('number')} {str(p.get('state')).lower()}"
+    return True, f"PR #{p.get('number')} {str(p.get('state')).lower()}{tail}"
 
 
 def remove(wt: str, force: bool = False) -> tuple[bool, str]:
@@ -900,7 +990,11 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
                         status, msg = "failed", f"salvage raised {type(exc).__name__}: {exc}"
                     {"removed": removed, "kept": kept, "failed": failed}[status].append((wt, msg))
                     continue
-                done, err = remove(wt)
+                # --force ONLY for a litter-only tree (ASK-7128) or from salvage
+                # above. git refuses a dirty tree without it, and litter is state
+                # the run should never have written into the checkout; the
+                # branch and every commit on it still survive the remove.
+                done, err = remove(wt, force=why.endswith(LITTER_SUFFIX))
                 (removed if done else failed).append((wt, why if done else err))
             finally:
                 _release_review_claim(claim)
