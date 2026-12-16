@@ -228,20 +228,32 @@ def busy_labels(target: dict) -> list[str]:
     return sorted(val if isinstance(val, (list, dict)) else [])
 
 
+# Two markers, one reader. kipi-update.run is held while ONE instance is applied; the
+# skeleton marker is held for the WHOLE run, gates included (ASK-7106). Measured
+# 2026-12-16 00:51Z: the leak gate raised ContainmentScopeBlocked ("repository index
+# changed during containment validation") because this job fast-forwarded the skeleton
+# in the same second, and the instance marker is not written until after the gates.
+RUN_MARKER_NAMES = ("kipi-update.run", "kipi-update.skeleton.run")
+
+
 def marker_live(path: str) -> bool:
-    """kipi-update.sh's run marker: pid alive and stamp inside the bound. The marker, not
+    """kipi-update.sh's run markers: pid alive and stamp inside the bound. The marker, not
     pgrep: `pgrep -f kipi-update.sh` matched an agent's commit message and paged a false
-    busy (ASK-7057)."""
+    busy (ASK-7057). A marker from a dead pid or past the bound is a crashed run's
+    leftover and is ignored."""
     r = git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    marker = Path(r.stdout.strip()) / "kipi-update.run"
-    try:
-        pid, stamp = marker.read_text().split()[:2]
-        started = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-        os.kill(int(pid), 0)
-    except (OSError, ValueError):
-        return False
-    age = (datetime.now(timezone.utc) - started).total_seconds()
-    return 0 <= age <= MARKER_MAX_AGE_S
+    for name in RUN_MARKER_NAMES:
+        marker = Path(r.stdout.strip()) / name
+        try:
+            pid, stamp = marker.read_text().split()[:2]
+            started = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+            os.kill(int(pid), 0)
+        except (OSError, ValueError):
+            continue
+        age = (datetime.now(timezone.utc) - started).total_seconds()
+        if 0 <= age <= MARKER_MAX_AGE_S:
+            return True
+    return False
 
 
 def unexpected_dirt(path: str, allow: list[str]) -> list[str]:
