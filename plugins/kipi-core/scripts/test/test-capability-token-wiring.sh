@@ -36,7 +36,7 @@ KA="$HOME/.claude/bin/kipi-approve"
 if SRC_DIR="$SCRIPTS" bash "$SCRIPTS/install-capability-token.sh" >/dev/null 2>&1; then ok "install ran"; else bad "install failed"; fi
 [ -x "$CT" ] && ok "capability-token.sh installed executable" || bad "lib not installed"
 [ -x "$KA" ] && ok "kipi-approve installed executable" || bad "kipi-approve not installed"
-perm="$(stat -f '%Lp' "$HOME/.claude/approvals" 2>/dev/null || stat -c '%a' "$HOME/.claude/approvals" 2>/dev/null)"
+perm="$(stat -f '%Lp' "$HOME/.claude/approvals" 2>/dev/null || stat -c '%a' "$HOME/.claude/approvals" 2>/dev/null)"  # portability-lint-skip: BSD form, then GNU form
 [ "$perm" = "700" ] && ok "approvals dir is 0700" || bad "approvals dir perm=$perm (want 700)"
 
 # Idempotent: a second install must not double-patch emit_deny.
@@ -65,9 +65,15 @@ decision() {
 d="$(decision "$CMD" "$CWD")"
 [ "$d" = '"permissionDecision":"deny"' ] && ok "no token -> deny" || bad "no token expected deny, got [$d]"
 
+# The approve command refuses under a claude process (ASK-7150), and this test may run
+# inside an agent session, so it plays the founder through the test seam. HOME is the
+# throwaway home above, so the seam is honored and the live store is never named.
+approve() { env CAPABILITY_TOKEN_TEST=1 CAPABILITY_TOKEN_DIR="$HOME/.claude/approvals" \
+  CAPABILITY_TOKEN_ANCESTRY="zsh login" bash "$KA" "$@"; }
+
 # 2. founder approves via kipi-approve -> allow exactly once (no deny emitted).
 H="$(bash "$CT" hash "$CMD" "$CWD")"
-bash "$KA" "$H" >/dev/null
+approve "$H" >/dev/null
 d="$(decision "$CMD" "$CWD")"
 [ -z "$d" ] && ok "approved command -> allow" || bad "approved expected allow, got [$d]"
 
@@ -76,7 +82,7 @@ d="$(decision "$CMD" "$CWD")"
 [ "$d" = '"permissionDecision":"deny"' ] && ok "consumed -> second attempt denies" || bad "second expected deny, got [$d]"
 
 # 4. fail closed: with a fresh grant but the token script removed, deny.
-bash "$KA" "$H" >/dev/null
+approve "$H" >/dev/null
 rm -f "$CT"
 d="$(decision "$CMD" "$CWD")"
 [ "$d" = '"permissionDecision":"deny"' ] && ok "missing token script -> deny (fail closed)" || bad "absent script expected deny, got [$d]"

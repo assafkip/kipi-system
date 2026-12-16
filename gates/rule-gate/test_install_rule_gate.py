@@ -72,9 +72,14 @@ def test_install_swaps_the_gate_repins_the_manifest_and_keeps_a_backup(lock):
     assert man[lock["other"]] == "f" * 64, "the repin touched another manifest row"
     backups = list((lock["lock"] / "backups").glob("*/rule_gate.py"))
     assert len(backups) == 1 and backups[0].read_bytes() == FAKE_BASE
-    for n in ("1", "2", "3", "4", "5", "6", "7", "8", "10"):
+    for n in ("1", "2", "3", "4", "5", "6", "7", "8", "10", "11"):
         assert re.search(rf"^{n}\s+ok:", r.stdout, re.M), f"step {n} did not print ok:\n{r.stdout}"
     assert re.search(r"^9\s+skipped:", r.stdout, re.M)
+    # ASK-7150: the approve command that writes the founder mark lands in the user's bin.
+    approve_src = os.path.join(HERE, "..", "..", "plugins", "kipi-core", "scripts", "kipi-approve")
+    approve_dst = lock["home"] / ".claude" / "bin" / "kipi-approve"
+    assert approve_dst.read_bytes() == open(approve_src, "rb").read()
+    assert os.access(approve_dst, os.X_OK)
 
 
 def test_second_run_is_a_no_op(lock):

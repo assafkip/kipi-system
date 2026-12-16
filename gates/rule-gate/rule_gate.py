@@ -849,6 +849,37 @@ def mark_pre(data):
         pass
 
 
+FOUNDER_MARK = "founder-shell"
+
+
+def founder_minted(path):
+    """True for a token the founder's approve command minted outside any Claude session,
+    and for that command's own <hash>.founder mark.
+
+    WHY (ASK-7150, 2026-12-16). A time window is not a process boundary. The sweep below
+    removed every token newer than THIS session's last PreToolUse, so any session with a
+    tool call in flight when the founder approved, in his own terminal, swept his grant.
+    Three grants that day were removed 0.85s, 4s and 1s after they were minted, by a Bash,
+    a Read and a null-tool PostToolUse, and each command was then denied with the same
+    hash. A Read cannot mint anything. The founder's approve command now refuses to run
+    under a `claude` process and, run outside one, writes <hash>.founder before it mints.
+    A token with no mark is swept exactly as before, so an agent mint still fails closed.
+    The mark is as forgeable as this gate's own .pre state: it stops an agent that runs the
+    approve command, not one that writes the store by hand. Signed tokens close that."""
+    name = os.path.basename(path)
+    if name.endswith(".founder"):
+        mark = path
+    elif name.endswith(".token"):
+        mark = path[: -len(".token")] + ".founder"
+    else:
+        return False
+    try:
+        with open(mark) as fh:
+            return fh.read().split()[:1] == [FOUNDER_MARK]
+    except OSError:
+        return False
+
+
 def agent_tokens(data):
     """Approval tokens created since this session's last PreToolUse were made inside a
     tool call, so by an agent; the founder mints them in their own shell."""
@@ -860,7 +891,7 @@ def agent_tokens(data):
     removed = []
     for t in glob.glob(os.path.join(APPROVALS, "*")):
         try:
-            if os.path.getmtime(t) >= since - 1:
+            if os.path.getmtime(t) >= since - 1 and not founder_minted(t):
                 os.remove(t)
                 removed.append(os.path.basename(t))
         except OSError:

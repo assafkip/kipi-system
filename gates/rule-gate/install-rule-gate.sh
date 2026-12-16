@@ -36,10 +36,10 @@
 #   KIPI_GATE_PYTHON. sudo's env_reset drops them, so the founder's run uses the defaults.
 set -uo pipefail
 
-# BASE is the ASK-5448 gate live since 2026-12 (pinned in the live manifest on 2026-12-11);
-# PATCHED is the ASK-6896 source beside this file (TAMPER names the founder repin command).
-BASE_SHA256="${KIPI_GATE_BASE_SHA256:-ff679473923ee2d55282927530d6bacc6391594db021161d6eb07584819b168b}"
-PATCHED_SHA256="d45190bdb0d2a969d3d1692ceb6e61a506e3fa24cd64e0f4f16ec57cac1ef90e"
+# BASE is the ASK-6896 gate live since 2026-12-15 (pinned in the live manifest that day);
+# PATCHED is the ASK-7150 source beside this file (a founder-marked token survives the sweep).
+BASE_SHA256="${KIPI_GATE_BASE_SHA256:-d45190bdb0d2a969d3d1692ceb6e61a506e3fa24cd64e0f4f16ec57cac1ef90e}"
+PATCHED_SHA256="047b2aa8c6009abbf6d198c12df867a628c4c61207ea2b64a57f4efa94467593"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC="$HERE/rule_gate.py"
 # Three reproducers run: the ASK-4283 one (tracked worktree rules survive), the ASK-4681 one
@@ -47,7 +47,7 @@ SRC="$HERE/rule_gate.py"
 # the ASK-5448 one (identical synced copies in nested repos are one rule), and the ASK-4382 one
 # (a founder ruling in a case's canonical/scope.md names the code that enforces it).
 if [ -n "${KIPI_GATE_REPRODUCER:-}" ]; then REPRO=("$KIPI_GATE_REPRODUCER")
-else REPRO=("$HERE/test_rule_gate_worktree_baseline.py" "$HERE/test_rule_gate_tree_scope.py" "$HERE/test_rule_gate_shared_rule_id.py" "$HERE/test_rule_gate_rulings.py"); fi
+else REPRO=("$HERE/test_rule_gate_worktree_baseline.py" "$HERE/test_rule_gate_tree_scope.py" "$HERE/test_rule_gate_shared_rule_id.py" "$HERE/test_rule_gate_rulings.py" "$HERE/test_rule_gate_founder_token.py"); fi
 NO_CHOWN="${KIPI_GATE_NO_CHOWN:-0}"
 
 step() { printf '%-3s %s\n' "$1" "$2"; }
@@ -166,4 +166,17 @@ give_back() { [ "$NO_CHOWN" = "1" ] || chown -R "$RUN_USER" "$LOCK"; echo "    o
 repro "$GATE" || { give_back; fail 10 "reproducer red as $RUN_USER after the chown: $REPRO_LAST"; }
 if [ "$NO_CHOWN" != "1" ] && as_user test -w "$GATE"; then give_back; fail 10 "$RUN_USER can still write $GATE"; fi
 step 10 "ok: $RUN_USER reads and runs the gate ($REPRO_LAST)$([ "$NO_CHOWN" = "1" ] || echo ", and cannot write it")"
+
+# 11. the approve command that writes the founder mark (ASK-7150). The gate keeps only
+# marked tokens, so without this step every grant is still swept. It is a protected path,
+# so an agent cannot install it; this run is the founder's hand. Written as the user, so
+# the /opt/homebrew/bin link keeps pointing at a file the user owns.
+APPROVE_SRC="$HERE/../../plugins/kipi-core/scripts/kipi-approve"
+APPROVE_DST="$UHOME/.claude/bin/kipi-approve"
+[ -f "$APPROVE_SRC" ] || fail 11 "$APPROVE_SRC is missing" 72
+as_user mkdir -p "$UHOME/.claude/bin" && as_user cp "$APPROVE_SRC" "$APPROVE_DST.new" \
+  && as_user chmod 0755 "$APPROVE_DST.new" && as_user mv -f "$APPROVE_DST.new" "$APPROVE_DST" \
+  || fail 11 "could not install $APPROVE_DST" 72
+[ "$(sha "$APPROVE_DST")" = "$(sha "$APPROVE_SRC")" ] || fail 11 "$APPROVE_DST does not match the source" 72
+step 11 "ok: approve command installed at $APPROVE_DST"
 echo "done"
