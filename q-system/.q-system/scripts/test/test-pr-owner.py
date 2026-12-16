@@ -149,6 +149,19 @@ k8 = pr(slug="assafkip/acme-saas-product", repo="acme", number=8, branch="sana/a
         created=NOW - 7 * 24 * H, pushed=NOW - 0.1 * H, reviewer=("unreviewed", FLOOR))
 check("acme #8: pushed 6 minutes ago -> wait, even with a review owed", act_of(k8, review_left=1)["action"], "wait")
 
+# LGTM is retired (ASK-5258). Chief's dev lane opens dev/<slug> PRs and never merges;
+# LGTM was their only consumer and its routine died, so PR #217 sat unreviewed for 24
+# days. pr-owner is now their owner like any other head. A prefix filter here would
+# leave them with no consumer again, so this pins a dev/ head in chief to a review.
+print("-- test_dev_prefix_pr_in_chief_is_selected (ASK-5258)")
+dev = pr(slug="assafkip/chief", repo="chief", path="/fx/chief", number=545, branch="dev/some-change",
+         title="dev: some change", head="de5e1000" + "0" * 32, created=NOW - 3 * 24 * H,
+         pushed=NOW - 3 * 24 * H, merge_state="BLOCKED", reviewer=("unreviewed", FLOOR))
+check("chief dev/some-change, 3 days old, green, no verdict -> review",
+      act_of(dev, review_left=1)["action"], "review")
+check("... and a later APPROVE on it -> merge (automerge armed like every chief PR)",
+      act_of(dict(dev, reviewer=("approved", "APPROVE"), merge_state="CLEAN"), review_left=1)["action"], "merge")
+
 # ---------------------------------------------------------------- the rework strike
 print("-- rework once, then close at the same head one age later")
 key = "assafkip/brag#2"

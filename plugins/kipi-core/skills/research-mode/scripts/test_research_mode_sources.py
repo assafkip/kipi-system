@@ -9,6 +9,10 @@ account connector, answered calls the same day, so Level 2 points there, with
 the built-in WebSearch as the fallback for a session where the connector is not
 attached. settings.local.json is gitignored, so this test pins the skill text
 and the scripts it names, not the local switch.
+
+This test also supersedes the memory note feedback_research_tools ("on research,
+use Perplexity first"): it pins that research-mode calls no Perplexity tool, so
+that note's ruling now lives here as Firecrawl first, WebSearch as the fallback.
 """
 # prompt-only-enforcement-skip: this file IS the executable check; it names skill text it asserts on.
 import re
