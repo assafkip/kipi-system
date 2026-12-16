@@ -118,6 +118,7 @@ SURGICAL_WHY = {
     "shape-point-ref": "the flagged sentence",
     "shape-hyphen-weld": "one modifier",
     "shape-three-bullets": "the three bullet lines",
+    "shape-repeat": "the flagged sentence (a run of words already used in a recent piece)",
 }
 
 #: Rules whose fix ADDS a sentence. An inserted sentence is allowed only under one of
