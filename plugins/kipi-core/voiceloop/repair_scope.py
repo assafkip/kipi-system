@@ -119,6 +119,11 @@ SURGICAL_WHY = {
     "shape-hyphen-weld": "one modifier",
     "shape-three-bullets": "the three bullet lines",
     "shape-repeat": "the flagged sentence (a run of words already used in a recent piece)",
+    # ASK-6247 final proof, gaps 5 and 6: a stock line, and two cadence rates. Each quotes
+    # the sentence it flagged (the run row quotes the middle one), so the fix is that one.
+    "shape-stock-phrase": "the flagged sentence (a property of the, the real X, that's the part)",
+    "shape-colon-reveal": "the flagged sentence (a lead-in, a colon, then the point)",
+    "shape-same-length-run": "the middle sentence of three of nearly the same length",
 }
 
 #: Rules whose fix ADDS a sentence. An inserted sentence is allowed only under one of
