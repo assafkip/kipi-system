@@ -1454,13 +1454,23 @@ def _wired(settings):
     runs on PreToolUse and PostToolUse landed on one event, and command-only
     parity read ok while the blocking PreToolUse copy was missing)."""
     out = set()
+    unpin = _unpin_fn()
     for event, groups in (settings.get("hooks") or {}).items():
         for group in groups or []:
             keys = json.dumps(_group_keys(group), sort_keys=True)
             for hook in group.get("hooks") or []:
                 if isinstance(hook, dict) and hook.get("command"):
-                    out.add((event, keys, hook["command"]))
+                    out.add((event, keys, unpin(hook["command"])))
     return out
+
+
+def _unpin_fn():
+    """hook_pin.unpin, else identity. ASK-7106 (PR #1227 review, major): the mirror
+    keyed a hook by raw text, so a default hook pinned to the dispatch copy read as
+    missing from a backup carrying the instance form, and was added beside it: the
+    backup ran the gate twice while the mirror reported parity ok."""
+    hp = _hook_pin()
+    return hp.unpin if hp is not None else (lambda c: c)
 
 
 def _mirrored(default_settings, settings, enable=()):
@@ -1472,13 +1482,14 @@ def _mirrored(default_settings, settings, enable=()):
         out.setdefault("enabledPlugins", {})[key] = True
     hooks = out.setdefault("hooks", {})
     have = _wired(out)
+    unpin = _unpin_fn()
     added = 0
     for event, groups in (default_settings.get("hooks") or {}).items():
         for group in groups:
             keys = _group_keys(group)
             for hook in group.get("hooks") or []:
                 cmd = hook.get("command") if isinstance(hook, dict) else None
-                slot = (event, json.dumps(keys, sort_keys=True), cmd)
+                slot = (event, json.dumps(keys, sort_keys=True), unpin(cmd) if cmd else cmd)
                 if not cmd or slot in have:
                     continue
                 target = next((g for g in hooks.setdefault(event, [])
