@@ -116,7 +116,7 @@ def cases(d: Path) -> list[str]:
     expect("agent-memory JSON does not land", 2, [prompt(R)] + tool(
         "Write", {"file_path": "/h/.claude/agent-memory/sana/x.json"}, "a"))
     expect("scratchpad JSON does not land", 2, [prompt(R)] + tool(
-        "Write", {"file_path": "/private/tmp/claude-501/s/1/scratchpad/x.json"}, "a"))
+        "Write", {"file_path": "/private/tmp/claude-1000/s/1/scratchpad/x.json"}, "a"))
     expect("plain markdown does not land", 2, [prompt(R)] + tool("Write", {"file_path": "/r/notes.md"}, "a"))
     expect("a refused Write does not land", 2, [prompt(R)] + tool(
         "Write", {"file_path": "/r/scripts/gate.py"}, "a", err=True))
