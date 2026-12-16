@@ -3738,6 +3738,18 @@ def memory_rule_line() -> str:
             f"{unheld} without, {out} triaged out (history or superseded)")
 
 
+def founder_ruling_line() -> str:
+    """ASK-7149: how many founder-ruling memory notes still sit in ACTIVE-UNENFORCED,
+    read from the sidecar memory_rule_line just refreshed. A count, files nothing:
+    the backlog it counts is worked under ASK-7149, and this line shows it moving."""
+    try:
+        r = subprocess.run([sys.executable, str(HERE / "memory_ruling_select.py")],
+                           capture_output=True, text=True, timeout=60, check=False)
+        return f"  {r.stdout.strip().splitlines()[0]}"
+    except Exception as exc:
+        return f"  founder-ruling notes: select failed ({type(exc).__name__})"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--apply", action="store_true", help="actually file Linear issues")
@@ -3760,6 +3772,7 @@ def main() -> int:
         print(f"  {did}: {n}")
     print(advisory_hook_line())
     print(memory_rule_line())
+    print(founder_ruling_line())
 
     outcome = file_findings(all_findings, args.apply)
     print(outcome_line(outcome))
