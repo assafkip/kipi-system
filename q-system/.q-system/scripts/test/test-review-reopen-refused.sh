@@ -294,7 +294,7 @@ before="$(calls)"
 GIT_CONFIG_KEY_0="url.$WORK/no-such-origin.git.insteadOf" PRNUM=19 run_reviewer "$WORK/p19.out" --post
 [ "$(calls)" = "$((before + 1))" ] || fail "an unfetchable base let the work-keyed count cap merged work:
 $(tail -20 "$WORK/p19.out")"
-grep -q 'work-keyed round count skipped' "$WORK/p19.out" || fail "the count was skipped without the warning"
+grep -q 'other-branch rounds not counted' "$WORK/p19.out" || fail "the count was skipped without the warning"
 ok "count live, base cannot be fetched: count unknown, warned, new work reviewed"
 
 # Control, the base reachable: the fresh tip shows Z merged, so its rounds are not counted. Its own

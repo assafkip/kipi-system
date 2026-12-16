@@ -734,8 +734,11 @@ if [ "$REPLAY" != "1" ] && _wm="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json hea
   if [ "$_rb_fresh" = 1 ]; then
     _wk="$(python3 "$SCRIPT_DIR/review-rounds.py" count --dir "$ENGINE_DIR" --slug "$REVIEW_SLUG" --issue "$WORK_ISSUE" --branch "$WORK_BRANCH" --head "${HEAD_SHA:-}" --repo "$REVIEW_REPO" --base "${_rb_ref:-}" 2>/dev/null || true)"
   else
-    echo "  WARN: could not fetch the base branch; work-keyed round count skipped (unknown, not counted)" >&2
-    _wk=0
+    # Only the other-branch arm reads the base; same-branch rows never do, so they still count
+    # (PR #1239 review round 2, major: zeroing them gave a capped branch fresh rounds on a fetch
+    # failure). An empty --issue turns the base-dependent arm off and keeps the branch arm.
+    echo "  WARN: could not fetch the base branch; other-branch rounds not counted (unknown), this branch's rounds still count" >&2
+    _wk="$(python3 "$SCRIPT_DIR/review-rounds.py" count --dir "$ENGINE_DIR" --slug "$REVIEW_SLUG" --issue "" --branch "$WORK_BRANCH" --head "${HEAD_SHA:-}" --repo "$REVIEW_REPO" 2>/dev/null || true)"
   fi
   case "$_wk" in ''|*[!0-9]*) _wk=0 ;; esac
   [ "$_wk" -le "$PRIOR_ROUNDS" ] || PRIOR_ROUNDS="$_wk"
