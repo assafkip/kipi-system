@@ -3561,17 +3561,27 @@ def memory_rule_line() -> str:
     """One count line for the rule-note backlog (sp-8e2df48e, ASK-6247): memory notes
     that state a rule, how many have a wired held_by, how many do not. A count, not a
     detector: it files nothing, so the backlog is visible without a ticket. Runs the
-    read-only --memory-sweep in a child so a crash there cannot stop the run."""
+    read-only --memory-sweep in a child so a crash there cannot stop the run.
+    memory_triage.py runs first (ASK-6627): it is the one writer of the sidecar the
+    sweep reads to stop counting history and superseded notes, and a fresh triage
+    each day keeps new notes judged. A triage failure leaves the old sidecar, which
+    only ever matches notes by their unchanged sha."""
+    try:
+        subprocess.run([sys.executable, str(HERE / "memory_triage.py")],
+                       capture_output=True, text=True, timeout=180, check=False)
+    except Exception:
+        pass
     try:
         r = subprocess.run([sys.executable, str(HERE / "capability-claim-lint.py"),
                             "--memory-sweep", "--json", "--root", str(REPO_ROOT)],
                            capture_output=True, text=True, timeout=120, check=False)
         rep = json.loads(r.stdout)
         rules, unheld = rep["state_a_rule"], len(rep["unheld"])
+        out = rep.get("triaged_out", 0)
     except Exception as exc:
         return f"  memory-rules: sweep failed ({type(exc).__name__})"
     return (f"  memory-rules: {rules} rule notes, {rules - unheld} with wired held_by, "
-            f"{unheld} without")
+            f"{unheld} without, {out} triaged out (history or superseded)")
 
 
 def main() -> int:

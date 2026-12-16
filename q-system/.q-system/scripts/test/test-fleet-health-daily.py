@@ -1296,7 +1296,15 @@ try:
     fh.subprocess.run = lambda *a, **k: _R(json.dumps(
         {"notes": 9, "state_a_rule": 7, "unheld": [{"note": "a", "why": "w"}] * 5}))
     check("memory-rules line counts total, held, unheld", fh.memory_rule_line(),
-          "  memory-rules: 7 rule notes, 2 with wired held_by, 5 without")
+          "  memory-rules: 7 rule notes, 2 with wired held_by, 5 without, 0 triaged out (history or superseded)")
+    # ASK-6627: memory_triage.py runs first and the sweep reports what it dropped.
+    calls = []
+    fh.subprocess.run = lambda cmd, *a, **k: (calls.append(cmd[1]), _R(json.dumps(
+        {"notes": 9, "state_a_rule": 7, "triaged_out": 3, "unheld": [{"note": "a", "why": "w"}] * 5})))[1]
+    check("memory-rules line names the triaged-out count", fh.memory_rule_line(),
+          "  memory-rules: 7 rule notes, 2 with wired held_by, 5 without, 3 triaged out (history or superseded)")
+    check("memory-rules line runs the triage before the sweep",
+          [Path(c).name for c in calls], ["memory_triage.py", "capability-claim-lint.py"])
     fh.subprocess.run = lambda *a, **k: _R("not json")
     check("memory-rules line: a broken sweep is not a zero", "failed" in fh.memory_rule_line(), True)
 finally:

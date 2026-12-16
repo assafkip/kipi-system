@@ -605,6 +605,20 @@ def memory_note_verdict(text: str, root: Path, path: str | None = None) -> str |
     return None if why is None else why
 
 
+def triage_drops() -> dict:
+    """{realpath: sha256} of notes memory_triage.py classed HISTORY or SUPERSEDED.
+    Any error reads as empty, so a lost sidecar puts every note back in the count."""
+    p = Path(os.environ.get("KIPI_MEMORY_TRIAGE")
+             or Path.home() / ".local/state/kipi/memory-triage.json")
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+        return {r["note"]: r["sha256"] for r in d.get("notes", [])
+                if isinstance(r, dict) and r.get("class") in ("HISTORY", "SUPERSEDED")
+                and r.get("note") and r.get("sha256")}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
 def run_memory_sweep(argv: list[str]) -> int:
     """Read-only backlog: every memory note that states a rule with no wired
     held_by. Prints counts and names; edits nothing; exits 0 (it is a report)."""
@@ -615,7 +629,8 @@ def run_memory_sweep(argv: list[str]) -> int:
         str(Path.home() / ".claude/agent-memory/*/*.md")]
     h = Holders(root, user_settings=True)
     files = sorted({f for p in pats for f in glob.glob(p) if Path(f).name != "MEMORY.md"})
-    rules, bad = 0, []
+    drops = triage_drops()
+    rules, bad, triaged_out = 0, [], 0
     for f in files:
         try:
             text = Path(f).read_text(encoding="utf-8", errors="ignore")
@@ -623,16 +638,24 @@ def run_memory_sweep(argv: list[str]) -> int:
             continue
         if not note_states_rule(text):
             continue
+        # ASK-6627: memory_triage.py, the one writer of the sidecar, marks a note
+        # HISTORY or SUPERSEDED. Bound to the sha the triage saw, so an edit to
+        # the note puts it back in the count until the next triage judges it.
+        if drops.get(os.path.realpath(f)) == _sha(text):
+            triaged_out += 1
+            continue
         rules += 1
         why = rule_note_verdict(text, h, f)
         if why:
             bad.append((f, why))
     if "--json" in argv:
         print(json.dumps({"notes": len(files), "state_a_rule": rules,
+                          "triaged_out": triaged_out,
                           "unheld": [{"note": f, "why": w} for f, w in bad]}))
         return 0
     print(f"memory sweep: {len(files)} notes, {rules} state a rule, "
-          f"{rules - len(bad)} held by wired code, {len(bad)} unheld")
+          f"{rules - len(bad)} held by wired code, {len(bad)} unheld, "
+          f"{triaged_out} not counted (triaged history or superseded)")
     for f, w in bad:
         print(f"  {Path(f).parent.parent.name if 'agent-memory' not in f else Path(f).parent.name}/{Path(f).name}: {w[:90]}")
     return 0
