@@ -25,14 +25,24 @@ started state and assigns the PR author's Linear user. Every earlier case fits t
 same clock -- ASK-7015 assigned 34 minutes after create, ASK-7018 16 minutes after,
 ASK-6247 re-assigned 2.5 minutes after the Chief cleared it by hand.
 
-THE API CANNOT TURN IT OFF (introspected 2026-12-16). The `github` integration is
-present on this workspace (Integration.service == "github"), and the schema exposes
-no field for it: there is no `GitHubSettings` type at all, `IntegrationSettings`
-returns no fields, and `IntegrationsSettings` / `IntegrationsSettingsUpdateInput`
-carry only Slack and Microsoft Teams notification toggles. So the setting is
-Linear's GitHub integration "assign the issue to the pull request author", changed
-in the Linear UI under Settings -> Integrations -> GitHub, and no mutation reaches
-it. This sweep is what holds the ruling in code instead.
+THE API CANNOT TURN IT OFF (introspected 2026-12-16, every mutation enumerated).
+The `github` integration is present on this workspace (Integration.service ==
+"github") and the schema exposes no field for its assign behaviour:
+
+  * no `GitHubSettings` type exists, and `IntegrationSettings` returns no fields;
+  * `integrationsSettingsUpdate` takes `IntegrationsSettingsUpdateInput`, whose
+    fields are only `slack*` and `microsoftTeams*` notification toggles;
+  * the full mutation list holds 14 `integrationGithub*`/`integrationGitHub*`
+    entries, all connect, commit, import or remove-code-access. None sets an
+    assignee policy;
+  * `userSettingsUpdate` exists, but `UserSettingsUpdateInput` carries no
+    `autoAssignToSelf`, and that preference reads **false** already
+    (userSettings.autoAssignToSelf), so the personal "assign to me when I change a
+    status" setting is not the cause either.
+
+So the behaviour lives inside Linear's GitHub integration and no mutation reaches
+it. There is nothing left to switch off that this fleet can address, which is why
+this sweep IS the enforcement rather than a stopgap in front of one.
 
 RULED OUT FIRST, both measured the same day. Team ASK's own auto-assign settings
 are off (cycleIssueAutoAssignStarted=False, cycleIssueAutoAssignCompleted=False,
