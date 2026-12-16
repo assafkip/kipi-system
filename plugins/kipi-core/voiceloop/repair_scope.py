@@ -55,6 +55,7 @@ REWRITE_WHY = {
     "reply-too-long": "reply over its band",
     "comment-too-short": "comment under its band",
     "comment-too-long": "comment over its band",
+    "shape-over-band": "over his longest row for the channel and surface (ASK-6247)",
     "substance-fragment": "under the word floor: a fragment, not a post",
     "over-length": "cycle's length rewrite for short channels (ASK-3579)",
     # The post is not doing its job.
@@ -107,6 +108,16 @@ SURGICAL_WHY = {
     "voice-lint-error": "a lint crash: nothing about the post is asked to change",
     "comment-ends-on-a-question": "the final sentence only",
     "comment-invented-link": "one link",
+    # The consulting deployment's shape gates (pipeline/shape_gates.py, ASK-6247). Each one
+    # quotes the words it flagged, so the fix is that sentence and nothing else.
+    "shape-contrast": "the flagged sentence (or the two sentences of a split contrast)",
+    "shape-x-is-the-y": "the flagged sentence",
+    "shape-x-is-where": "the flagged sentence",
+    "shape-exactly-verdict": "the flagged sentence",
+    "shape-the-one-that": "the flagged sentence",
+    "shape-point-ref": "the flagged sentence",
+    "shape-hyphen-weld": "one modifier",
+    "shape-three-bullets": "the three bullet lines",
 }
 
 #: Rules whose fix ADDS a sentence. An inserted sentence is allowed only under one of
