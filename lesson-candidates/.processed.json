@@ -2117,5 +2117,227 @@
     "status": "hand-authored",
     "date": "2026-12-16",
     "lesson_id": "prd-and-issue-runner-operating-facts"
+  },
+  "hand-a-billing-blocked-image-api-is-not-a-blocked-image": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "a-billing-blocked-image-api-is-not-a-blocked-image"
+  },
+  "hand-a-brain-file-stating-live-state-goes-stale": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "a-brain-file-stating-live-state-goes-stale"
+  },
+  "hand-a-business-profile-carries-only-true-facts": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "a-business-profile-carries-only-true-facts"
+  },
+  "hand-a-design-round-compounds-on-the-approved-baseline": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "a-design-round-compounds-on-the-approved-baseline"
+  },
+  "hand-a-hold-you-wrote-is-not-the-founders-ruling": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "a-hold-you-wrote-is-not-the-founders-ruling"
+  },
+  "hand-a-hook-asking-for-side-work-is-not-the-ask": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "a-hook-asking-for-side-work-is-not-the-ask"
+  },
+  "hand-a-paused-job-carries-its-resume-condition": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "a-paused-job-carries-its-resume-condition"
+  },
+  "hand-a-post-about-a-repo-links-that-repo": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "a-post-about-a-repo-links-that-repo"
+  },
+  "hand-a-reorg-rewriter-never-touches-evidence-paths": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "a-reorg-rewriter-never-touches-evidence-paths"
+  },
+  "hand-a-repo-the-founder-calls-dead-is-never-synced": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "a-repo-the-founder-calls-dead-is-never-synced"
+  },
+  "hand-a-small-change-runs-its-owning-tests-not-the-sweep": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "a-small-change-runs-its-owning-tests-not-the-sweep"
+  },
+  "hand-a-structural-move-updates-the-fleet-map-as-it-happens": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "a-structural-move-updates-the-fleet-map-as-it-happens"
+  },
+  "hand-a-tool-radar-scores-adopt-and-extract": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "a-tool-radar-scores-adopt-and-extract"
+  },
+  "hand-a-turn-ends-only-on-a-pending-trigger": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "a-turn-ends-only-on-a-pending-trigger"
+  },
+  "hand-a-video-reference-is-vocabulary-not-frames-to-copy": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "a-video-reference-is-vocabulary-not-frames-to-copy"
+  },
+  "hand-an-intel-graph-is-built-to-the-senior-analyst-bar": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "an-intel-graph-is-built-to-the-senior-analyst-bar"
+  },
+  "hand-check-the-apis-answer-before-blaming-the-plan": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "check-the-apis-answer-before-blaming-the-plan"
+  },
+  "hand-fable-only-on-request-and-cheaper-models-only-at-equal-quality": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "fable-only-on-request-and-cheaper-models-only-at-equal-quality"
+  },
+  "hand-generated-narration-uses-kokoro-unless-a-project-rules-otherwise": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "generated-narration-uses-kokoro-unless-a-project-rules-otherwise"
+  },
+  "hand-independent-steps-run-as-concurrent-agents": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "independent-steps-run-as-concurrent-agents"
+  },
+  "hand-jev-may-process-client-and-consulting-tickets": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "jev-may-process-client-and-consulting-tickets"
+  },
+  "hand-message-the-peer-session-whose-turf-you-touch": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "message-the-peer-session-whose-turf-you-touch"
+  },
+  "hand-on-go-back-to-that-thing-surface-what-you-found": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "on-go-back-to-that-thing-surface-what-you-found"
+  },
+  "hand-open-the-site-canon-before-any-site-work": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "open-the-site-canon-before-any-site-work"
+  },
+  "hand-private-media-renders-keep-frames-local-and-dropped-items-dropped": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "private-media-renders-keep-frames-local-and-dropped-items-dropped"
+  },
+  "hand-prove-a-chat-bot-change-where-the-founder-reads-it": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "prove-a-chat-bot-change-where-the-founder-reads-it"
+  },
+  "hand-prove-a-mechanism-is-missing-in-code-before-building-it": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "prove-a-mechanism-is-missing-in-code-before-building-it"
+  },
+  "hand-read-the-janitor-dry-run-before-adding-a-cleanup-rule": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "read-the-janitor-dry-run-before-adding-a-cleanup-rule"
+  },
+  "hand-the-founders-stated-manual-duration-is-a-labelled-baseline": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "the-founders-stated-manual-duration-is-a-labelled-baseline"
+  },
+  "hand-the-gtm-agent-specs-the-systems-engineer-builds": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "the-gtm-agent-specs-the-systems-engineer-builds"
+  },
+  "hand-the-knowledge-reader-reads-the-instance-own-store": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "the-knowledge-reader-reads-the-instance-own-store"
+  },
+  "hand-the-research-bot-keeps-only-urls-it-opened": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "the-research-bot-keeps-only-urls-it-opened"
+  },
+  "hand-the-reverse-tool-pins-its-mcp-and-vendored-skill-together": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "the-reverse-tool-pins-its-mcp-and-vendored-skill-together"
+  },
+  "hand-the-same-review-finding-class-twice-means-change-the-shape": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "the-same-review-finding-class-twice-means-change-the-shape"
+  },
+  "hand-use-the-design-kit-means-every-phase": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "use-the-design-kit-means-every-phase"
+  },
+  "hand-video-generation-dead-ends-to-skip": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "video-generation-dead-ends-to-skip"
+  },
+  "hand-whether-a-built-system-still-runs-is-not-a-site-claim": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "whether-a-built-system-still-runs-is-not-a-site-claim"
   }
 }
