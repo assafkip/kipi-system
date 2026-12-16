@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""No open ticket is ever assigned to the founder (ASK-7124).
+
+THE RULING. Founder, 2026-12-15, voice, as transcribed: "We should change that.
+Nothing should come to me."
+
+RED FIRST. The first case asks every consumer on this tree what it would do with
+one open ticket assigned to the founder (Linear user 0c1a55b1). On main nothing
+answers: linear-owner-sweep.py classifies by owner LABEL and never reads
+`assignee`, and no other script writes an assignee at all. So the case is red on
+behaviour, not on an import.
+
+THE MEASUREMENT BEHIND IT (2026-12-15, team ASK): 10 open tickets carried the
+founder as assignee, all labelled owner:sana. Linear's issue history for ASK-7015,
+ASK-7018 and ASK-6247 shows the assignment never happens at create -- every row
+is a later `issueUpdate` whose actor is the founder's own Linear account, which is
+also the identity of the personal API key every fleet script holds. Team ASK's own
+auto-assign settings were measured OFF the same day
+(cycleIssueAutoAssignStarted=False, cycleIssueAutoAssignCompleted=False,
+defaultTemplateForMembers=None, defaultTemplateForNonMembers=None, templates=[]),
+so the team settings are not the source. The door that remains is a hand/agent
+write through `mcp__linear__save_issue`, which is why the gate half of this ticket
+lands there.
+
+NEVER A LIVE PATH. Everything here is the pure half or a fake transport. --apply
+refuses under pytest, and test_refuses_apply_under_pytest proves that rail is real.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import pathlib
+import subprocess
+import sys
+
+import pytest
+
+HERE = pathlib.Path(__file__).resolve().parent
+SCRIPTS = HERE.parent / "scripts"
+SWEEP_PATH = SCRIPTS / "linear-assignee-sweep.py"
+PLIST_PATH = SCRIPTS / "com.kipi.linear-assignee-sweep.plist"
+JOB_LABEL = "com.kipi.linear-assignee-sweep"
+
+# The two founder accounts named on ASK-7124.
+FOUNDER_KTLYST = "0c1a55b1-1031-4056-adff-960fbba25187"
+FOUNDER_ASK = "0a96dacd-a849-4a8c-8dbc-93043b6e0a7a"
+SANA_APP = "819c9810-0561-46c1-8ff0-8e402fe56d7e"
+
+
+def _load(name: str, path: pathlib.Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+sweep = _load("linear_assignee_sweep", SWEEP_PATH) if SWEEP_PATH.exists() else None
+gate = _load("exec_ticket_gate", SCRIPTS / "exec_ticket_gate.py")
+owner_sweep = _load("linear_owner_sweep", SCRIPTS / "linear-owner-sweep.py")
+
+
+def ticket(ident: str = "ASK-9001", assignee_id: str | None = FOUNDER_KTLYST,
+           name: str = "Assaf Kipnis", state: str = "unstarted",
+           labels: tuple = ("owner:sana",)) -> dict:
+    """One open board row in the shape BOARD_QUERY returns."""
+    who = None if assignee_id is None else {"id": assignee_id, "name": name,
+                                            "displayName": name.split()[0].lower()}
+    return {
+        "id": f"uuid-{ident}",
+        "identifier": ident,
+        "title": "a fleet ticket",
+        "state": {"type": state},
+        "assignee": who,
+        "labels": {"nodes": [{"id": f"l-{n}", "name": n} for n in labels]},
+    }
+
+
+def unassigners(issue: dict) -> list:
+    """Which consumers on this tree would take the founder off this ticket."""
+    who = []
+    if owner_sweep.plan([issue], frozenset()) and _owner_sweep_unassigns(issue):
+        who.append("linear-owner-sweep.py")
+    if sweep is not None and issue["identifier"] in [
+            i["identifier"] for i in sweep.plan([issue])["unassign"]]:
+        who.append("linear-assignee-sweep.py")
+    return who
+
+
+def _owner_sweep_unassigns(issue: dict) -> bool:
+    """linear-owner-sweep.py writes labels only; it never names an assignee."""
+    return "assignee" in SWEEP_SOURCE_OWNER
+
+
+SWEEP_SOURCE_OWNER = (SCRIPTS / "linear-owner-sweep.py").read_text()
+
+
+# --- the red case -----------------------------------------------------------
+
+def test_an_open_ticket_assigned_to_the_founder_gets_unassigned_by_someone():
+    who = unassigners(ticket())
+    assert who, ("ASK-9001 (open, owner:sana, assignee 0c1a55b1) is left assigned to "
+                 "the founder by every consumer on this tree: linear-owner-sweep.py "
+                 "classifies by owner label and never reads `assignee`, and nothing "
+                 "else writes one")
+
+
+def test_a_ticket_with_no_assignee_is_left_alone():
+    assert sweep is not None, "linear-assignee-sweep.py does not exist on this tree"
+    p = sweep.plan([ticket(assignee_id=None)])
+    assert p["unassign"] == []
+    assert p["unassigned"] == 1
+
+
+# --- the sweep's rules ------------------------------------------------------
+
+needs_sweep = pytest.mark.skipif(sweep is None,
+                                 reason="linear-assignee-sweep.py not on this tree")
+
+
+@needs_sweep
+@pytest.mark.parametrize("uid", [FOUNDER_KTLYST, FOUNDER_ASK])
+def test_both_founder_accounts_are_swept(uid):
+    p = sweep.plan([ticket(assignee_id=uid)])
+    assert [i["identifier"] for i in p["unassign"]] == ["ASK-9001"]
+
+
+@needs_sweep
+def test_another_users_assignee_is_counted_and_never_touched():
+    p = sweep.plan([ticket("ASK-1", assignee_id=SANA_APP, name="Sana"),
+                    ticket("ASK-2", assignee_id="feedbeef-0000", name="Someone Else")])
+    assert p["unassign"] == []
+    assert sum(len(v) for v in p["other"].values()) == 2
+
+
+@needs_sweep
+@pytest.mark.parametrize("state", ["completed", "canceled"])
+def test_a_closed_ticket_is_never_swept(state):
+    p = sweep.plan([ticket(state=state)])
+    assert p["unassign"] == []
+    assert p["closed"] == 1
+
+
+@needs_sweep
+def test_the_owner_label_is_irrelevant_to_this_sweep():
+    """Out of scope on ASK-7124: the owner label sweep's existing label logic."""
+    for labels in [(), ("owner:assaf",), ("owner:sana",), ("owner:cole", "needs-scope")]:
+        p = sweep.plan([ticket(labels=labels)])
+        assert [i["identifier"] for i in p["unassign"]] == ["ASK-9001"], labels
+
+
+@needs_sweep
+def test_plan_is_pure_no_network_no_clock():
+    before = json.dumps(sweep.plan([ticket()]), sort_keys=True, default=str)
+    after = json.dumps(sweep.plan([ticket()]), sort_keys=True, default=str)
+    assert before == after
+
+
+# --- comment first, then the write ------------------------------------------
+
+
+class FakeSync:
+    """One board, one issue, recording every mutation in order."""
+
+    def __init__(self, issue: dict, comments: list | None = None, fail: str = ""):
+        self.issue = issue
+        self.comments = comments or []
+        self.fail = fail
+        self.calls: list = []
+
+    def linear_api_key(self):
+        return "fake"
+
+    def graphql(self, query: str, variables: dict):
+        if "commentCreate" in query:
+            self.calls.append(("comment", variables["input"]["body"]))
+            if self.fail == "comment":
+                raise RuntimeError("comment refused")
+            return {"commentCreate": {"success": True}}
+        if "issueUpdate" in query:
+            self.calls.append(("update", variables["input"]))
+            if self.fail == "update":
+                raise RuntimeError("update refused")
+            return {"issueUpdate": {"success": True}}
+        self.calls.append(("read", variables.get("id")))
+        return {"issue": {
+            "id": self.issue["id"],
+            "identifier": self.issue["identifier"],
+            "state": self.issue["state"],
+            "assignee": self.issue["assignee"],
+            "comments": {"nodes": [{"body": b} for b in self.comments],
+                         "pageInfo": {"hasNextPage": False}},
+        }}
+
+
+@needs_sweep
+def test_comment_lands_before_the_unassign():
+    fake = FakeSync(ticket())
+    sweep.apply_one(fake, ticket())
+    kinds = [c[0] for c in fake.calls]
+    assert kinds == ["read", "comment", "update"], kinds
+    assert fake.calls[2][1] == {"assigneeId": None}
+
+
+@needs_sweep
+def test_a_refused_comment_stops_that_ticket_before_its_write():
+    fake = FakeSync(ticket(), fail="comment")
+    with pytest.raises(Exception):
+        sweep.apply_one(fake, ticket())
+    assert [c[0] for c in fake.calls] == ["read", "comment"]
+
+
+@needs_sweep
+def test_a_retry_does_not_post_a_second_comment():
+    fake = FakeSync(ticket(), comments=[f"<!-- {sweep.SWEEP_MARKER}:ASK-9001 -->"])
+    sweep.apply_one(fake, ticket())
+    assert [c[0] for c in fake.calls] == ["read", "update"]
+
+
+@needs_sweep
+def test_an_assignee_that_changed_since_the_walk_is_left_alone():
+    fake = FakeSync(ticket(assignee_id=SANA_APP, name="Sana"))
+    did = sweep.apply_one(fake, ticket())
+    assert [c[0] for c in fake.calls] == ["read"]
+    assert "since" in did
+
+
+@needs_sweep
+def test_a_ticket_closed_since_the_walk_is_left_alone():
+    fake = FakeSync(ticket(state="completed"))
+    did = sweep.apply_one(fake, ticket())
+    assert [c[0] for c in fake.calls] == ["read"]
+    assert did == "closed-since-walk"
+
+
+@needs_sweep
+def test_refuses_apply_under_pytest():
+    rc = sweep.main(["--apply"])
+    assert rc == sweep.EXIT_REFUSED_FIXTURE
+
+
+# --- the source gate: mcp__linear__save_issue -------------------------------
+
+
+def _hook(tool_input: dict) -> str:
+    """The hook's stdout for one save_issue payload ('' when it allows)."""
+    import io
+    payload = {"tool_name": "mcp__linear__save_issue", "tool_input": tool_input}
+    buf, real = io.StringIO(), sys.stdout
+    sys.stdout = buf
+    try:
+        gate.hook(io.StringIO(json.dumps(payload)))
+    finally:
+        sys.stdout = real
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("tin", [
+    {"id": "ASK-9001", "assignee": "me"},
+    {"id": "ASK-9001", "assignee": FOUNDER_KTLYST},
+    {"id": "ASK-9001", "assignee": "assaf@ktlystlabs.com"},
+    {"id": "ASK-9001", "assignee": "Assaf Kipnis"},
+    {"id": "ASK-9001", "assigneeId": FOUNDER_ASK},
+    {"team": "ASK", "title": "t", "description": "d", "assignee": "me"},
+])
+def test_save_issue_refuses_a_founder_assignee(tin):
+    out = _hook(tin)
+    assert "deny" in out, f"{tin} was allowed through: {out!r}"
+
+
+@pytest.mark.parametrize("tin", [
+    {"id": "ASK-9001", "assignee": None},
+    {"id": "ASK-9001", "assignee": ""},
+    {"id": "ASK-9001", "description": "no assignee field at all"},
+])
+def test_save_issue_allows_a_clear_or_an_absent_assignee(tin):
+    assert _hook(tin) == ""
+
+
+def test_the_founder_assignee_check_names_both_accounts():
+    assert FOUNDER_KTLYST in gate.FOUNDER_ASSIGNEE_IDS
+    assert FOUNDER_ASK in gate.FOUNDER_ASSIGNEE_IDS
+
+
+# --- wiring -----------------------------------------------------------------
+
+
+@needs_sweep
+def test_the_job_runs_the_sweep_with_apply():
+    plist = PLIST_PATH.read_text()
+    assert f"<string>{JOB_LABEL}</string>" in plist
+    assert "q-system/.q-system/scripts/linear-assignee-sweep.py --apply" in plist
+
+
+@needs_sweep
+def test_the_job_is_pinned_to_its_own_tree():
+    table = json.loads((HERE.parent / "job-checkouts.json").read_text())
+    assert JOB_LABEL in table["pinned"]
+    assert JOB_LABEL not in table["shared_exceptions"]
+
+
+@needs_sweep
+def test_the_sweep_is_syntactically_loadable_as_a_script():
+    rc = subprocess.run([sys.executable, str(SWEEP_PATH), "--help"],
+                        capture_output=True, text=True)
+    assert rc.returncode == 0, rc.stderr
