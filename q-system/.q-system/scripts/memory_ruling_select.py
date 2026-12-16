@@ -64,11 +64,14 @@ def select(rows: list[dict]) -> list[dict]:
 
 
 def load_pinned(path: Path) -> set[str]:
-    notes = set()
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            notes.add(json.loads(line)["note"])
-    return notes
+    """A JSON array or jsonl of rows with a "note" key. Both: a repo that ignores
+    *.jsonl (consulting does) keeps its checklist as an array, one row per line."""
+    text = path.read_text(encoding="utf-8")
+    try:
+        rows = json.loads(text)
+    except ValueError:
+        rows = [json.loads(l) for l in text.splitlines() if l.strip()]
+    return {r["note"] for r in rows}
 
 
 def main(argv=None) -> int:
