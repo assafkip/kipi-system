@@ -1,0 +1,5 @@
+{
+  "path": "plugins/kipi-core/hooks/test_session_habit_guards.py",
+  "runner": "python3",
+  "timeout_s": 120
+}

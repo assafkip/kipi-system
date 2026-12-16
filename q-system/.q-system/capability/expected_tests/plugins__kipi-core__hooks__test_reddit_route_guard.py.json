@@ -1,0 +1,5 @@
+{
+  "path": "plugins/kipi-core/hooks/test_reddit_route_guard.py",
+  "runner": "python3",
+  "timeout_s": 120
+}
