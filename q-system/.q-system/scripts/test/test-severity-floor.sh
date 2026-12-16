@@ -2363,7 +2363,15 @@ run_engine_reviewer "$Q3" --post --engine codex
       $(pages_in "$Q3"), want 2). Without it the operator cannot tell a live second opinion from
       an Opus stand-in. Pages were:
 $(sed 's/^/        /' "$Q3/pages.txt")"
+# One raise lifts ONE round, so the healthy second run needs its own token, and must prove it
+# reached codex: a run refused at the cap re-pages nothing, which made this check unable to fail
+# (PR #1225 round 2, minor).
+_before_calls="$(wc -l < "$Q3/codex-calls.log" | tr -d ' ')"
+python3 "$ROOT/q-system/.q-system/scripts/review-rounds.py" raise --dir "$_q3dir" --slug "$_q3slug" --pr 901 \
+  --at q3b --ladder-log "$Q3/home/.local/state/kipi/cap-ladder/raises.jsonl" >/dev/null
 run_engine_reviewer "$Q3" --post --engine codex
+[ "$(wc -l < "$Q3/codex-calls.log" | tr -d ' ')" -gt "$_before_calls" ] \
+  || fail "the healthy second run never reached codex, so the no-re-page check below is vacuous"
 [ "$(pages_in "$Q3")" = "2" ] \
   || fail "a healthy run re-paged recovery: $(cat "$Q3/pages.txt")"
 ok "recovery pages once on the way out of degraded mode, then goes quiet"

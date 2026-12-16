@@ -2829,6 +2829,16 @@ wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, 
     case "$_wk" in ''|*[!0-9]*) _wk=0 ;; esac
     [ "$_wk" -le "$rounds" ] || rounds="$_wk"
   fi
+  # THE LADDER'S RAISE IS PART OF THE ALLOWANCE (PR #1225 round 2): the successor the ladder opens
+  # inherits the work's rounds and carries a one-shot raise for exactly one more. Without asking
+  # the reviewer's own `allow`, this classed it `cap` and close-requeue closed it before the
+  # round the ladder paid for ran. `allow` returns 3 unless a valid, unspent raise exists.
+  if [ "$rounds" -ge "$REVIEW_MAX_ROUNDS" ]; then
+    _al="$(python3 "$SCRIPT_DIR/review-rounds.py" allow --dir "$REVIEWS_DIR" --slug "$TARGET_SLUG" --pr "$pr" \
+             --prior "$rounds" --ladder-log "$HOME/.local/state/kipi/cap-ladder/raises.jsonl" 2>/dev/null || true)"
+    case "$_al" in ''|*[!0-9]*) _al=0 ;; esac
+    [ "$_al" -gt "$rounds" ] && rounds=0
+  fi
   if [ "$rounds" -ge "$REVIEW_MAX_ROUNDS" ]; then
     printf 'cap|at the review round cap (%s of %s usable rounds), so a push gets no new review' "$rounds" "$REVIEW_MAX_ROUNDS"; return 0
   fi

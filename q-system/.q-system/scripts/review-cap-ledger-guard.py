@@ -9,7 +9,7 @@ keyed by the work (review-rounds.py). This hook is the third part: it refuses an
 Write, Edit or Bash write to the files those two rely on.
 
 PROTECTED, by name: the grants ledger and the decisions log, the work-rounds ledger, the
-cap-ladder's raise log, a `.round-raise-*` file, a `.round-cap-*` marker and the
+cap-ladder's raise log, the spent-raise log, a `.round-raise-*` file, a `.round-cap-*` marker and the
 `.overridden-*` name it was renamed to.
 
 POLARITY (same as claude-path-write-guard.py, ASK-282): writers cannot be enumerated, so
@@ -39,7 +39,7 @@ import sys
 PROTECTED = (
     "review-cap-grants.jsonl", "review-cap-decisions.jsonl", ".config/kipi/review-cap",
     ".work-rounds.jsonl", ".round-raise-", ".round-cap-", ".overridden-",
-    "cap-ladder/raises.jsonl",
+    "cap-ladder/raises.jsonl", ".raise-used.jsonl",
 )
 # Programs with no file-writing channel on any command line. Not "usually used to read":
 # sort -o, sed -i, tee, dd of=, find -delete and every interpreter can write, so none is here.

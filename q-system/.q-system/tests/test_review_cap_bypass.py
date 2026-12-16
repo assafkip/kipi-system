@@ -331,3 +331,27 @@ def test_same_issue_counts_only_when_the_capped_commits_are_in_this_prs_history(
     assert rr.count(d, SLUG, "ASK-5", "capped", fresh, str(repo)) == 3
     # unknown (no repo to ask) keeps the round: the safe side for a cap
     assert rr.count(d, SLUG, "ASK-5", "fresh", fresh, "") == 3
+
+
+# ---- round 2 of PR #1225 -------------------------------------------------------------------
+
+def test_the_spent_raise_log_is_protected_too():
+    # One `rm` of .raise-used.jsonl re-armed a spent raise without limit.
+    rc, _ = _hook("Bash", command="rm ~/.config/kipi/pr-reviews/.raise-used.jsonl")
+    assert rc == 2
+    assert _hook("Write", file_path="/h/.config/kipi/pr-reviews/.raise-used.jsonl")[0] == 2
+    assert _hook("Bash", command="cat ~/.config/kipi/pr-reviews/.raise-used.jsonl")[0] == 0
+
+
+def test_every_file_the_round_helper_writes_is_on_the_guard_list():
+    # The class behind that finding: a new ledger added to the mechanism and not to the guard.
+    src = (SCRIPTS / "review-rounds.py").read_text()
+    names = {m for m in re.findall(r'"(\.[a-z-]+(?:\.jsonl)?)"', src) if m.endswith(".jsonl")}
+    names |= {"raises.jsonl"}
+    for n in names:
+        assert any(n in p or p in n for p in guard.PROTECTED), f"{n} is written by review-rounds.py but not guarded"
+
+
+def test_the_worker_honours_the_ladders_raise_before_calling_a_pr_capped():
+    w = (SCRIPTS / "linear-worker.sh").read_text()
+    assert 'review-rounds.py" allow' in w and "raises.jsonl" in w
