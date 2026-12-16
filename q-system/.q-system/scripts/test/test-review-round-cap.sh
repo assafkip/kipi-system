@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Holds memory note token-waste-loops-get-a-code-cap (ASK-7149): a model loop past its round cap is refused in code.
 # The review round cap: past 3 usable reviews of one piece of work
 # PR, pr-review-agent.sh must refuse to call the model at all.
 #
