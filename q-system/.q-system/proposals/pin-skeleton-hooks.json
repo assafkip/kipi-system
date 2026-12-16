@@ -6,7 +6,7 @@
     {
       "file": ".claude/settings.json",
       "op": "repin_hooks",
-      "insert": "founder_route_gate.py memory-confidence-validator.py exec_ticket_gate.py claude-path-write-guard.py new-setup-agent-hook.py read-first-gate.py merge-bypass-gate.py pr-progress-watch-guard.py agent-brief-one-job-guard.py worktree-disk-floor.py miyo-research-gate.py miyo-session-pull.py enforced-claim-lint.py",
+      "insert": "founder_route_gate.py memory-confidence-validator.py exec_ticket_gate.py claude-path-write-guard.py read-first-gate.py merge-bypass-gate.py pr-progress-watch-guard.py agent-brief-one-job-guard.py worktree-disk-floor.py miyo-research-gate.py miyo-session-pull.py enforced-claim-lint.py",
       "reason": "Every listed script this settings file wires moves to the pinned copy; scripts it does not wire are skipped."
     }
   ]

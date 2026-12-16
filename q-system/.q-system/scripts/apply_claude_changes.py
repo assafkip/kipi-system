@@ -221,7 +221,9 @@ RESCOPE_OPS = ("rescope",)
 # which inverts the rewrite exactly, so the hook set it guards is unchanged. Before
 # this op the only route was a replace, which is pinned to rule text, so a merged gate
 # fix waited on a founder-approved instance sync (hours, measured 2026-12-15).
-REPIN_OPS = ("repin_hooks",)
+# unpin_hooks is its inverse, for a script moved from `scripts` to `per_instance`
+# (PR #1224 review: new-setup-agent-hook.py read the pinned tree's registry).
+REPIN_OPS = ("repin_hooks", "unpin_hooks")
 ALL_OPS = ADDITIVE_OPS + REPLACE_OPS + RESCOPE_OPS + REPIN_OPS
 ANCHOR_OPS = ("insert_after", "insert_before", "replace")
 
@@ -683,14 +685,15 @@ def apply_edit(content, edit, rel):
     op = edit["op"]
     ins = edit["insert"]
 
-    if op == "repin_hooks":
+    if op in REPIN_OPS:
         hp = _hook_pin()
         if hp is None:
-            raise Refusal("repin_hooks: hook_pin.py is not beside the engine")
+            raise Refusal("%s: hook_pin.py is not beside the engine" % op)
         try:
-            new, _counts = hp.repin_text(content, ins.split(), hp.load_registry())
+            fn = hp.repin_text if op == "repin_hooks" else hp.unpin_text
+            new, _counts = fn(content, ins.split(), hp.load_registry())
         except (hp.PinError, OSError, ValueError) as exc:
-            raise Refusal("repin_hooks in %s: %s" % (rel, exc))
+            raise Refusal("%s in %s: %s" % (op, rel, exc))
         return new, new == content
 
     if op == "create_file":
@@ -1928,8 +1931,8 @@ def main(argv):
         if edit["op"] in REPLACE_OPS + RESCOPE_OPS:
             rule_text_only(root, rel, settings_key, template_key, edit["op"])
         if edit["op"] in REPIN_OPS and rel not in (settings_key, template_key):
-            raise Refusal("repin_hooks may only target .claude/settings.json or "
-                          "settings-template.json, got %s" % rel)
+            raise Refusal("%s may only target .claude/settings.json or "
+                          "settings-template.json, got %s" % (edit["op"], rel))
         if rel in staged:
             current = staged[rel]
         elif os.path.isfile(full):

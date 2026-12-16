@@ -179,7 +179,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "KIPI_HOOK=\"$HOME/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/new-setup-agent-hook.py\"; [ -f \"$KIPI_HOOK\" ] || KIPI_HOOK=\"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/new-setup-agent-hook.py\"; [ -f \"$KIPI_HOOK\" ] || { echo \"new-setup-agent-hook.py: no pinned or instance copy, the gate cannot run (ASK-7106)\" >&2; exit 2; }; test -f \"$KIPI_HOOK\" && python3 -I \"$KIPI_HOOK\"",
+            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/new-setup-agent-hook.py\" && python3 -I \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/new-setup-agent-hook.py\"",
             "timeout": 120
           }
         ]

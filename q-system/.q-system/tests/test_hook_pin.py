@@ -196,3 +196,30 @@ def test_fleet_merge_keeps_one_pinned_form(tmp_path):
 def test_enforced_claim_lint_sees_the_script_a_pinned_hook_invokes():
     lint = _load("enforced_claim_lint", SCRIPTS / "enforced-claim-lint.py")
     assert "q-system/.q-system/scripts/exec_ticket_gate.py" in lint.command_targets(_pinned_command("PreToolUse"))
+
+
+# ------------------------------------------------- moving a script back out
+
+def test_new_setup_agent_hook_stays_on_the_instance_copy():
+    # PR #1224 review, major: from the pinned copy new-setup-check.py read origin/main's
+    # instance-registry.json (no machine-local rows) and passed an old-setup repo, exit 0.
+    assert "new-setup-agent-hook.py" not in REG["scripts"]
+    assert "new-setup-agent-hook.py" in REG["per_instance"]
+    for f in (ROOT / "settings-template.json", ROOT / ".claude" / "settings.json"):
+        for _, _, c in hp.iter_hooks(json.loads(f.read_text())):
+            m = hp.parse_pinned(c)
+            assert not (m and m.group("name") == "new-setup-agent-hook.py"), f
+
+
+def test_unpin_text_restores_the_instance_form_and_refuses_a_listed_script():
+    src = (FIX / "unpinned.settings.json").read_text()
+    pinned = (FIX / "pinned.settings.json").read_text()
+    reg = json.loads(json.dumps(REG))
+    reg["scripts"].pop("exec_ticket_gate.py")
+    back, counts = hp.unpin_text(pinned, ["exec_ticket_gate.py"], reg)
+    assert counts == {"exec_ticket_gate.py": 1}
+    tok = '"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/exec_ticket_gate.py"'
+    want = json.loads(src)["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    assert json.loads(back)["hooks"]["PreToolUse"][0]["hooks"][0]["command"] == want and tok in want
+    with pytest.raises(hp.PinError):
+        hp.unpin_text(pinned, ["exec_ticket_gate.py"], REG)

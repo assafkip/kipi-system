@@ -197,6 +197,31 @@ def repin_text(content, names, reg):
     return content, counts
 
 
+def unpin_text(content, names, reg):
+    """The inverse of repin_text, for a script moved OUT of the pinned list (to
+    per_instance). Every hook pinned to one of names goes back to its instance form.
+    Refuses a name still listed in scripts: the check would only go red again.
+    Returns (new_content, {name: count restored})."""
+    for name in names:
+        if name in reg["scripts"]:
+            raise PinError("%s is still in pinned-hooks.json scripts; move it to per_instance first" % name)
+    try:
+        settings = json.loads(content)
+    except ValueError as exc:
+        raise PinError("settings is not valid JSON: %s" % exc)
+    counts = {n: 0 for n in names}
+    for _event, _matcher, command in iter_hooks(settings):
+        m = parse_pinned(command)
+        if not m or m.group("name") not in counts:
+            continue
+        old_s, new_s = json.dumps(command), json.dumps(unpin(command))
+        if old_s not in content:
+            raise PinError("command not found verbatim as JSON text: %s" % command[:80])
+        content = content.replace(old_s, new_s)
+        counts[m.group("name")] += 1
+    return content, counts
+
+
 def _record(changes, old, new):
     if changes.get(old, new) != new:
         raise PinError("one command needs two pinned forms (two events, gate and not): %s" % old[:80])

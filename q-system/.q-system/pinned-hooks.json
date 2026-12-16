@@ -12,7 +12,9 @@
     "",
     "A script belongs in `scripts` only when it finds the instance from the hook input, the cwd or $CLAUDE_PROJECT_DIR,",
     "never from its own path: run from the pinned copy, a __file__-derived root names kipi-system, not the instance.",
-    "`per_instance` names every skeleton hook deliberately left on the instance copy, and why."
+    "`per_instance` names the hooks that were considered for pinning in ASK-7106 and left on the instance copy, and why.",
+    "It is not exhaustive: other skeleton lints in the template still run the instance copy and were not assessed.",
+    "A script moved from `scripts` to `per_instance` goes back with the unpin_hooks op (the inverse of repin_hooks)."
   ],
   "pinned_root": "$HOME/.local/state/kipi/dispatch/kipi-system",
   "scripts": {
@@ -20,7 +22,6 @@
     "memory-confidence-validator.py": {"gate": true},
     "exec_ticket_gate.py": {"gate": true},
     "claude-path-write-guard.py": {"gate": true},
-    "new-setup-agent-hook.py": {"gate": true},
     "read-first-gate.py": {"gate": true},
     "merge-bypass-gate.py": {"gate": true},
     "pr-progress-watch-guard.py": {"gate": true},
@@ -31,6 +32,7 @@
     "enforced-claim-lint.py": {"gate": false}
   },
   "per_instance": {
+    "new-setup-agent-hook.py": "Runs new-setup-check.py, which takes its registry from its own checkout when that checkout holds instance-registry.json. From the pinned copy that is origin/main's registry, which lacks the machine-local instance rows, so a repo on the old setup passed with exit 0 and no output (PR #1224 review, major; the kipi-job-pinned.sh PR #654 scar). The instance copy falls back to the primary checkout and sees every row.",
     "rule_gate.py": "Runs from ~/.config/kipi/gate-locked, a root-owned copy installed by gates/rule-gate/install-rule-gate.sh. Moving it to the agent-writable dispatch checkout would weaken the lock.",
     "claude-integrity-tripwire.py": "Derives the tree it checks from its own path (__file__). From the pinned copy it would check kipi-system's .claude, not the instance's.",
     "voice-hook-run.sh": "The voice gates (voice-lint, voice-substance-lint, voiceloop-band-lint, voice-send-check, voice-stop-gate) resolve INSTANCE_ROOT and their voice corpus from their own path. From the pinned copy they would grade against kipi-system's corpus.",
