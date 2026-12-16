@@ -271,6 +271,53 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+# THE SKELETON RUN MARKER (ASK-7106). One file in the skeleton's git common dir, held
+# from here to exit, so com.kipi.checkout-follow treats this checkout as busy for the
+# whole run. The per-instance marker further down is written only at the apply, AFTER
+# the leak gate and the dry-run model. Measured 2026-12-16 00:51Z: checkout-follow
+# fast-forwarded this checkout in the same second the leak gate validated the index,
+# the gate raised ContainmentScopeBlocked, the run aborted, and the founder's
+# single-use approval was spent. Its own name, not kipi-update.run: a run that applies
+# the skeleton as an instance would refuse itself on a shared name.
+# Defined here, above the later marker helpers, because it must exist before the first
+# gate; bash needs a function defined before its first call.
+SKELETON_MARKER=""
+skeleton_marker_foreign_live() {
+  local marker="$1" pid stamp age
+  [ -f "$marker" ] || return 1
+  read -r pid stamp < "$marker" || return 1
+  [ -n "$pid" ] && [ "$pid" != "$$" ] && kill -0 "$pid" 2>/dev/null || return 1
+  age="$(python3 -c '
+import calendar, sys, time
+try:
+    print(int(time.time() - calendar.timegm(time.strptime(sys.argv[1], "%Y-%m-%dT%H:%M:%SZ"))))
+except Exception:
+    print(-1)' "${stamp:-}" 2>/dev/null)" || age=-1
+  [ "$age" -ge 0 ] && [ "$age" -le "${KIPI_UPDATE_RUN_MARKER_MAX_AGE_S:-7200}" ]
+}
+write_skeleton_marker() {
+  local common
+  common="$(git -C "$SCRIPT_DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" \
+    || return 0
+  if skeleton_marker_foreign_live "$common/kipi-update.skeleton.run"; then
+    echo "ERROR: another kipi-update.sh run holds this skeleton checkout right now; refusing to run two at once" >&2
+    return 1
+  fi
+  SKELETON_MARKER="$common/kipi-update.skeleton.run"
+  printf '%s %s\n' "$$" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$SKELETON_MARKER"
+}
+# Only this run's own marker is removed: the first field is the writer's pid.
+clear_skeleton_marker() {
+  local owner
+  if [ -n "${SKELETON_MARKER:-}" ] && [ -f "$SKELETON_MARKER" ]; then
+    owner="$(cut -d' ' -f1 "$SKELETON_MARKER" 2>/dev/null || true)"
+    if [ "$owner" = "$$" ]; then rm -- "$SKELETON_MARKER"; fi
+  fi
+  SKELETON_MARKER=""
+}
+trap clear_skeleton_marker EXIT
+write_skeleton_marker || exit 1
+
 # ASK-5855: KIPI_UPDATE_TIMING=1 prints one stderr line per phase mark:
 # "TIMING <label> +<ms since last mark> @<ms since start>". stderr only, so the
 # dry-run stdout stays byte-comparable with timing on or off. A fleet dry run took
@@ -1752,6 +1799,7 @@ cleanup_updater_temps() {
     SHIPPED_BLOB_MAP=""
   fi
   clear_run_marker
+  clear_skeleton_marker
   cleanup_dry_model
 }
 
