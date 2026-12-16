@@ -1008,33 +1008,44 @@ def pr_diff_on_main(slug: str, pr: dict) -> bool:
     return True
 
 
-def closed_ticket_pr(issue: str, t: dict, pr: dict, slug: str, apply: bool, report: list) -> str:
+def closed_ticket_pr(issue: str, t: dict, pr: dict, slug: str, apply: bool, report: list, rung: int = 0) -> str:
     """An OPEN capped PR whose ticket is closed (ASK-7106). "closed", "retry" or "climb".
 
-    "retry" is superseded but not closed (dry run, or the close failed): the caller must neither
-    climb it nor stamp it handled, so the next run looks again (PR #1230 round 1).
+    "retry" is a close that did not happen (dry run, or gh failed): the caller must neither
+    climb the PR nor stamp it handled, so the next run looks again (PR #1230 round 1).
 
-    Always says so (never a silent skip). The diff already on main means the ticket's Done is
-    true and the PR is dead weight: close it with the reason, branch kept. Otherwise the work did
-    not land, so the caller climbs it like any capped PR whatever its ticket says.
+    Never a silent skip. The ladder CLOSES the PR (branch kept, reopen to undo) when
+      - its diff is already on main (the ticket's Done is true, the PR is dead weight), or
+      - the ticket is canceled or duplicate: a person killed the work, and resuming it
+        without one is wrong, or
+      - the ticket is completed, the diff is not on main and the ladder has climbed three
+        rungs: rung 4 files sub-tickets, flips the ticket's state and records a founder ask,
+        all of which assume a live ticket (PR #1230 round 2, reproduced).
+    Otherwise (completed, work not landed, rungs 1 to 3) it climbs like any capped PR.
     """
     st = t.get("state_type")
     n = pr["number"]
     if slug and pr_diff_on_main(slug, pr):
         why = f"{issue} is {st} in Linear and this PR's diff is already on main; superseded"
-        if not apply:
-            say(f"[dry] {issue}: would close PR #{n}: {why}")
-            return "retry"
-        if close_pr(slug, pr, f"Closed by {JOB}: {why}. Branch kept. Reopen this PR to undo."):
-            say(f"{issue}: closed PR #{n}: {why}")
-            report.append({"issue": issue, "rung": 0, "decision": "CLOSE-SUPERSEDED", "pr": n, "note": why})
-            return "closed"
-        report.append({"issue": issue, "rung": 0, "decision": "RETRY", "red": True, "pr": n})
-        say(f"{issue}: {why}, but the close failed; PR #{n} stays and the next run retries")
+    elif st != "completed":
+        why = f"{issue} is {st} in Linear (closed by a person) and the PR's work is not on main; the ladder does not resume it"
+    elif rung >= 3:
+        why = (f"{issue} is {st} in Linear, the PR's work is not on main, and the ladder spent {rung} rungs on it; "
+               "rung 4 assumes a live ticket")
+    else:
+        say(f"{issue}: PR #{n} is open and capped but {issue} is {st} in Linear; the PR is the unit of "
+            "work, so it is climbed anyway")
+        return "climb"
+    if not apply:
+        say(f"[dry] {issue}: would close PR #{n}: {why}")
         return "retry"
-    say(f"{issue}: PR #{n} is open and capped but {issue} is {st} in Linear; the PR is the unit of "
-        "work, so it is climbed anyway")
-    return "climb"
+    if close_pr(slug, pr, f"Closed by {JOB}: {why}. Branch kept. Reopen this PR to undo."):
+        say(f"{issue}: closed PR #{n}: {why}")
+        report.append({"issue": issue, "rung": rung, "decision": "CLOSE-CLOSED-TICKET", "pr": n, "note": why})
+        return "closed"
+    report.append({"issue": issue, "rung": rung, "decision": "RETRY", "red": True, "pr": n})
+    say(f"{issue}: {why}, but the close failed; PR #{n} stays and the next run retries")
+    return "retry"
 
 
 def changed_on_main(slug: str, since_sha: str) -> list:
@@ -2051,7 +2062,7 @@ def main(argv=None) -> int:
                 # link had already closed, and the 08:25Z run said "20 capped, 0 climbed" with no
                 # line for it. After lane_hold and live on purpose: a close is a write to a PR a
                 # live lane may be merging (PR #1230 round 1).
-                verdict = closed_ticket_pr(issue, t, pr, slug, args.apply, report)
+                verdict = closed_ticket_pr(issue, t, pr, slug, args.apply, report, int(row.get("rung", 0)))
                 if verdict == "closed":
                     state.pop(issue, None)
                     continue

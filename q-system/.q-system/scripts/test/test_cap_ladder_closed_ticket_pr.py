@@ -102,6 +102,29 @@ def case_live_lane_and_close_failure(c) -> None:
                 and any(p["state"] == "CLOSED" for p in json.loads((Path(td) / "gh-world.json").read_text())["o/r"]), c.log(env, "gh"))
 
 
+def case_killed_or_exhausted(c) -> None:
+    """PR #1230 round 2: rung 4 on a dead ticket files sub-tickets, flips state, records a founder ask."""
+    for st in ("canceled", "duplicate"):
+        with tempfile.TemporaryDirectory() as td:
+            env = world(c, td, st, same_on_main=False)
+            out = c.ladder(env, "--apply")
+            gh = c.log(env, "gh")
+            c.check(f"{st} ticket, work NOT on main: PR closed with the reason, no RCA, no successor, no Linear write",
+                    any(x[:3] == ["pr", "close", "10"] for x in gh) and "does not resume" in " ".join(
+                        [y for x in gh if x[:2] == ["pr", "close"] for y in x])
+                    and not c.log(env, "fable") and not any(x[:2] == ["pr", "create"] for x in gh)
+                    and not c.writes(env) and not c.log(env, "sync"), (out, gh, c.writes(env)))
+    with tempfile.TemporaryDirectory() as td:
+        env = world(c, td, "completed", same_on_main=False)
+        Path(env["CAP_LADDER_STATE"]).parent.mkdir(parents=True, exist_ok=True)
+        Path(env["CAP_LADDER_STATE"]).write_text(json.dumps({"ASK-1": {"rung": 3}}))
+        out = c.ladder(env, "--apply")
+        c.check("completed ticket, work not on main, 3 rungs spent: closed, rung 4 never runs (no RCA, no Linear write, no founder ask)",
+                any(x[:3] == ["pr", "close", "10"] for x in c.log(env, "gh")) and not c.log(env, "fable")
+                and not c.writes(env) and "rung 4 assumes" in " ".join(
+                    y for x in c.log(env, "gh") if x[:2] == ["pr", "close"] for y in x), (out, c.writes(env)))
+
+
 def case_no_pr_unchanged(c) -> None:
     with tempfile.TemporaryDirectory() as td:
         env = c.make_world(Path(td))
@@ -122,6 +145,7 @@ def main() -> int:
     case_work_not_landed(c)
     case_dry_and_gh_fault(c)
     case_live_lane_and_close_failure(c)
+    case_killed_or_exhausted(c)
     case_no_pr_unchanged(c)
     print(f"\n{'FAIL' if c.FAILS else 'PASS'}: {len(c.FAILS)} failed")
     return 1 if c.FAILS else 0
