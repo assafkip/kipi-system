@@ -2855,7 +2855,77 @@ def read_sweep_history(path=None) -> list:
     return rows
 
 
-def sweep_findings(rows) -> list:
+def read_reach_audit() -> dict | None:
+    """{instance name: audit row} from `fleet-reach-audit.py --json`, or None.
+
+    WHY (ASK-3678): `failed_names` is a list of names and nothing else, so every
+    newly-failing instance read as "stopped receiving fleet updates" whether the
+    updater had a defect or had correctly refused. kipi-update.sh:4037 refuses an
+    instance whose sync scope is dirty precisely so it never packages a person's
+    uncommitted edits into an infra commit, and fleet-reach-audit.py exists to
+    name that split (`founder` vs `fleet-written`). ASK_AI_consultant spent a Sana
+    dispatch to learn its one blocker was `.claude/settings.json`, kind `founder`.
+
+    None, never {}, when the audit could not run. The caller files as it did
+    before on None: a reach reader that cannot read must not silence a finding.
+    """
+    audit = REPO_ROOT / "fleet-reach-audit.py"
+    if not audit.is_file():
+        return None
+    try:
+        res = subprocess.run([sys.executable, str(audit), "--json"],
+                             capture_output=True, text=True, timeout=300,
+                             env=_git_env())
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"  sweep-degraded: reach audit did not run: {type(exc).__name__}",
+              file=sys.stderr)
+        return None
+    if res.returncode != 0:
+        print(f"  sweep-degraded: reach audit exited {res.returncode}", file=sys.stderr)
+        return None
+    try:
+        parsed = json.loads(res.stdout)
+    except ValueError:
+        print("  sweep-degraded: reach audit produced no parseable JSON", file=sys.stderr)
+        return None
+    if not isinstance(parsed, list):
+        return None
+    return {r["name"]: r for r in parsed if isinstance(r, dict) and r.get("name")}
+
+
+def _correct_refusal(audited: dict) -> bool:
+    """True when this instance's ONLY blockers are a person's own work.
+
+    `founder` is fleet-reach-audit.py's residual class: not a blob the skeleton
+    ever wrote at that path, not staged-only, not in the never-commit stanza. The
+    updater declining it is the guard working, so it is not a regression.
+
+    A single `fleet-written` or `staged-only` path alongside it is still the
+    updater's own abandoned exhaust and still gets filed -- the verdict reads
+    BLOCKED-FOUNDER for the mix, and suppressing the mix would hide the half
+    that is a real defect.
+    """
+    blocked = audited.get("blocked_by") or []
+    if audited.get("verdict") != "BLOCKED-FOUNDER" or not blocked:
+        return False
+    return all(item.get("kind") == "founder" for item in blocked)
+
+
+def _reach_reason(audited: dict) -> str:
+    """The audit's own verdict and blocking paths, for the finding body.
+
+    So the reader does not have to re-run the audit the Action line names. That
+    round trip is what ASK-3678 cost: the ticket said "run the audit for the
+    reason" and the reason was one line of output.
+    """
+    paths = ", ".join(f"`{item.get('path')}` ({item.get('kind')})"
+                      for item in (audited.get("blocked_by") or []))
+    red = ", ".join(audited.get("gates_red") or [])
+    detail = paths or (f"red gate: {red}" if red else "no blocking path reported")
+    return f"\n\nReason: `fleet-reach-audit.py` says {audited.get('verdict')} - {detail}."
+
+
+def sweep_findings(rows, reach=None) -> list:
     # An --only run measures one instance; it says nothing about the fleet.
     rows = [r for r in rows if not r.get("only")]
     if not rows:
@@ -2879,18 +2949,24 @@ def sweep_findings(rows) -> list:
         for name in names:
             if name in before:
                 continue
+            audited = (reach or {}).get(name) or {}
+            # ASK-3678. An instance the audit has no row for, or a run where the
+            # audit could not read anything, files exactly as before.
+            if _correct_refusal(audited):
+                continue
             findings.append({
                 "subject": f"sweep-regressed-{name}",
                 "title": f"{name} stopped receiving fleet updates",
                 "body": (f"{stamp}.\n\n`{name}` failed this sweep and did not fail the "
-                         f"previous {latest.get('mode', '?')} sweep ({prev.get('ts', '?')}).\n\n"
-                         "## Action\nRun `python3 fleet-reach-audit.py` for the reason."),
+                         f"previous {latest.get('mode', '?')} sweep ({prev.get('ts', '?')})."
+                         + (_reach_reason(audited) if audited else "")
+                         + "\n\n## Action\nRun `python3 fleet-reach-audit.py` for the reason."),
             })
     return findings
 
 
 def detect_sweep_degraded(_ctx) -> list:
-    return sweep_findings(read_sweep_history())
+    return sweep_findings(read_sweep_history(), reach=read_reach_audit())
 
 
 DETECTORS = [

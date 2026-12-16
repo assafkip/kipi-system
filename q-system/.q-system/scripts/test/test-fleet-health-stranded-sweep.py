@@ -216,6 +216,50 @@ check("a dry row is never compared with a real one",
 check("an --only run is ignored",
       subjects([row(), row(updated=0, failed=1, names=["x"], only="x")]), [])
 
+
+# --- ASK-3678: a correct refusal is not a regression -------------------------
+# kipi-update.sh:4037 refuses an instance whose sync scope is dirty, so it never
+# packages a person's uncommitted edits into an infra commit. That refusal IS the
+# guard working. fleet-reach-audit.py exists to split it from the other kind
+# (updater exhaust the writer never committed), and sweep_findings read neither:
+# every newly-failing name became "stopped receiving fleet updates". ASK-3678
+# spent a Sana dispatch to learn its one blocker was `.claude/settings.json`,
+# kind `founder` -- the guard declining to overwrite a person's work.
+def reach(verdict, kinds=(), name="b"):
+    return {name: {"name": name, "verdict": verdict,
+                   "blocked_by": [{"status": "M", "path": f"p{i}", "staged": False,
+                                   "kind": k} for i, k in enumerate(kinds)]}}
+
+
+two_rows = [row(updated=21, failed=1, names=["a"]),
+            row(updated=20, failed=2, names=["a", "b"])]
+subj_reach = lambda rows, r: sorted(f["subject"] for f in fh.sweep_findings(rows, reach=r))
+
+check("a founder-only refusal is not filed as a regression",
+      subj_reach(two_rows, reach("BLOCKED-FOUNDER", ["founder"])), [])
+check("founder work mixed with updater exhaust is still filed",
+      subj_reach(two_rows, reach("BLOCKED-FOUNDER", ["founder", "fleet-written"])),
+      ["sweep-regressed-b"])
+check("a fleet-written blocker is still filed",
+      subj_reach(two_rows, reach("BLOCKED-FLEET", ["fleet-written"])),
+      ["sweep-regressed-b"])
+check("a red gate is still filed",
+      subj_reach(two_rows, reach("BLOCKED-GATE")), ["sweep-regressed-b"])
+check("an audit that could not run files as before",
+      subj_reach(two_rows, None), ["sweep-regressed-b"])
+check("an instance the audit has no row for files as before",
+      subj_reach(two_rows, reach("BLOCKED-FOUNDER", ["founder"], name="other")),
+      ["sweep-regressed-b"])
+check("the reason the audit gave is carried in the body, so nobody re-runs it",
+      [("BLOCKED-FLEET" in f["body"] and "p0" in f["body"])
+       for f in fh.sweep_findings(two_rows, reach=reach("BLOCKED-FLEET", ["fleet-written"]))],
+      [True])
+check("with no audit row the body carries no reason block",
+      ["Reason:" in f["body"] for f in fh.sweep_findings(two_rows, reach=None)], [False])
+check("the ratio finding still counts a founder refusal (thresholds unchanged)",
+      subj_reach([row(updated=6, failed=3, names=["x", "y", "z"])],
+                 reach("BLOCKED-FOUNDER", ["founder"], name="x")), ["sweep-ratio"])
+
 hist = tmp / "history.jsonl"
 hist.write_text(json.dumps(row()) + "\n{torn\n" + json.dumps(row(ts="t2")) + "\n")
 check("a torn line is skipped, the rest are read",
