@@ -59,7 +59,10 @@ def test_bare_capability_gate_is_refused():
     for cmd in ("python3 q-system/.q-system/scripts/capability-gate.py",
                 "cd /r && python3 q-system/.q-system/scripts/capability-gate.py 2>&1 | tail",
                 "python3 capability-gate.py; echo done",
-                "timeout 300 python3 \"$S/capability-gate.py\"\n"):
+                "timeout 300 python3 \"$S/capability-gate.py\"\n",
+                # PR #1244 review r1: the real full sweep, spelled with its root flag.
+                "python3 q-system/.q-system/scripts/capability-gate.py --repo-root .",
+                "./capability-gate.py --repo-root /r"):
         rc, err = pre("Bash", {"command": cmd})
         assert rc == 2, (cmd, err)
         assert "--check-only" in err
@@ -70,6 +73,14 @@ def test_flagged_or_declared_capability_gate_passes():
                 "python3 capability-gate.py --check-only | tail -3",
                 "python3 capability-gate.py  # capgate-full: pre-release floor for the sync",
                 "git grep -n capability-gate.py -- docs/",
+                "python3 capability-gate.py --repo-root . --diff-base origin/main",
+                "python3 capability-gate.py --only plugins/x/test_y.py",
+                # PR #1244 review r1: 798 of 804 real matches were reads like these.
+                "sed -n 1,40p q-system/.q-system/scripts/capability-gate.py",
+                "grep -n add_argument q-system/.q-system/scripts/capability-gate.py",
+                "wc -l q-system/.q-system/scripts/capability-gate.py",
+                "git show origin/main:q-system/.q-system/scripts/capability-gate.py | head",
+                "cat capability-gate.py",
                 "ls q-system/.q-system/scripts/"):
         rc, err = pre("Bash", {"command": cmd})
         assert rc == 0, (cmd, err)

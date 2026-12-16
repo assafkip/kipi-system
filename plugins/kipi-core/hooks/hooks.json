@@ -32,6 +32,16 @@
         ]
       },
       {
+        "matcher": "mcp__plugin_kipi-core_kipi__kipi_reddit_.*|mcp__reddit__.*|WebFetch|mcp__.*[Ff]irecrawl.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/reddit-route-guard.py\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
         "matcher": "SendMessage|Bash",
         "hooks": [
           {

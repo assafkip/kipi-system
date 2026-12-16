@@ -34,9 +34,14 @@ import re
 import sys
 
 REVIEWER_NAME = re.compile(r"-pr-\d+-[0-9a-z]{1,4}\b|review-trees", re.I)
-# Bare = the script name followed by nothing, a command separator or a redirect
-# (`2>&1 | tail` was the shape that ran 6000+ tests three times on 2026-09-19).
-CAPGATE_BARE = re.compile(r"capability-gate\.py[\"']?(?=\s*(?:$|[;&|)\n]|\d?>))", re.M)
+# Judged per command segment, and only when the segment RUNS the script (first word,
+# or after an interpreter/timeout/env prefix). PR #1244 review r1: a regex on the
+# name alone refused 798 of 804 real calls, which were reads (sed, grep, git show),
+# while the real sweep spelled `--repo-root .` passed. Scoping flags are the gate's own.
+CAPGATE_NAME = "capability-gate.py"
+CAPGATE_SCOPED = ("--check-only", "--diff-base", "--only")
+SEGMENT_SPLIT = re.compile(r"&&|\|\||[;|\n]")
+RUNNER = re.compile(r"^(?:.*/)?(?:python[\d.]*|uv|exec|timeout|env|nice|time|command)$")
 CAPGATE_BYPASS = re.compile(r"capgate-full:\s*\S.{9,}")
 UTC_TIME = re.compile(
     r"\b\d{1,2}:\d{2}(?::\d{2})?\s*(?:Z|UTC|GMT)\b"
@@ -57,9 +62,22 @@ def reviewer_message(inp: dict) -> str:
     return ""
 
 
+def _runs_unscoped_capgate(segment: str) -> bool:
+    words = segment.replace('"', " ").replace("'", " ").split()
+    for i, w in enumerate(words):
+        if not w.endswith(CAPGATE_NAME):
+            continue
+        before = [b for b in words[:i] if "=" not in b and not re.fullmatch(r"\d+[smh]?|-\S+", b)]
+        if all(RUNNER.match(b) for b in before):
+            return not any(a.startswith(CAPGATE_SCOPED) for a in words[i + 1:])
+    return False
+
+
 def capgate_bare(inp: dict) -> str:
     cmd = str(inp.get("command") or "")
-    if CAPGATE_BARE.search(cmd) and not CAPGATE_BYPASS.search(cmd):
+    if CAPGATE_BYPASS.search(cmd):
+        return ""
+    if any(_runs_unscoped_capgate(s) for s in SEGMENT_SPLIT.split(cmd)):
         return ("session-habit-guards: refused a bare capability-gate.py run. With no "
                 "flag it runs every in-scope test artifact, the full sweep the founder "
                 "ruled out inside an issue (feedback_test_budget_option_1). Use "
