@@ -92,6 +92,14 @@ PATTERNS = (
         r"(?:you\b|your\b|assaf\b|the\s+founder\b|him\b|his\b)"
         r"|\bonce\s+you\b|\bwhen\s+you(?:'re|\s+are)?\s+ready\b|\bover\s+to\s+you\b"
         r"|\bneeds?\s+(?:you|assaf|the\s+founder)\s+to\b|\b(?:i'?d|i\s+would|i'?ll|i\s+will)\s+wait\s+for\s+you", _I)),
+    # ASK-7149: two shapes the patterns above let through, from memory notes
+    # merging-prs-is-sanas-job ("Can you click Merge on PR #42?", 2026-09-30) and
+    # nothing-needs-a-person-sana-is-the-person (tickets labelled "needs a person", 2026-09-23).
+    ("his hands on it", re.compile(
+        r"\b(?:can|could|would)\s+you\s+(?:please\s+)?(?:click\s+)?merge\b"
+        r"|\bclick\s+(?:the\s+)?(?:green\s+)?merge\b"
+        r"|\b(?:please|you(?:'ll|\s+will)?\s+(?:need|have)\s+to)\s+merge\b"
+        r"|\bneeds?\s+a\s+(?:person|human)\b", _I)),
 )
 # The `!` prefix runs a command in the user's own shell in Claude Code. A line or
 # code span that starts with it is a command handed to him, quoted or not. Two

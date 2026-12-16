@@ -23,6 +23,7 @@ What each group holds:
   cap         — escalations stop at the cap and the cap fires slack-notify once.
   recursion   — the child is marked so a nested guard cannot escalate again.
 """
+# Holds memory note stop-the-agent-when-it-circles (ASK-7149): a stuck block stops the retry and hands a fresh model the diagnosis.
 
 import hashlib
 import json
