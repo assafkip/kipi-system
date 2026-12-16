@@ -1260,8 +1260,15 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
     # spec-merge-gate.py did. Saying "refused by gh" sends a reader to gh.
     if [ "$AUTOMERGE" = "unarmed" ] && [ "${AUTOMERGE_ARM_HELD:-}" = "1" ]; then
       AUTOMERGE="held"
+      # A DRAFT HOLD IS NOT THE SPEC HOLD (ASK-7137). Both leave the PR unarmed with
+      # HELD=1, and the held branch below names the spec gate and pr-owner.py's spec
+      # re-ask. On PR #544 that wording would send a reader to a gate that never ran.
+      [ "${AUTOMERGE_ARM_DRAFT:-}" = "1" ] && AUTOMERGE="held-draft"
     fi
     case "$AUTOMERGE" in
+      held-draft)
+        MERGE_LOG="Not armed because the PR is a draft: $ARM_ERR GitHub does not auto-merge a draft; marking it ready for review arms it, and pr-owner.py's hourly pass does that arming once it is ready."
+        MERGE_PAGE="PR #$PR approved but it is still a draft, so auto-merge was not armed. Mark it ready for review and pr-owner.py's hourly pass arms it" ;;
       held)
         MERGE_LOG="Held by the spec gate, not armed: $ARM_ERR pr-owner.py's hourly pass re-asks the gate once the PR is past its own young/wait windows, and arms it when the spec reads closed."
         MERGE_PAGE="PR #$PR approved but held by the spec gate: $ARM_ERR pr-owner.py's hourly pass arms it once the spec reads closed and the PR is past its wait windows" ;;

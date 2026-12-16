@@ -519,7 +519,9 @@ automerge_from_record() {
 #   AUTOMERGE_ARM_STATE  armed | unarmed | unknown   ("" when <pr> is empty)
 #   AUTOMERGE_ARM_NEW    1 when THIS call armed it, 0 otherwise
 #   AUTOMERGE_ARM_ERR    gh's own refusal, one line, "" when it armed
-#   AUTOMERGE_ARM_HELD   1 when spec-merge-gate.py refused (exit 2), else ""
+#   AUTOMERGE_ARM_HELD   1 when a HOLD kept it unarmed rather than a gh refusal:
+#                        spec-merge-gate.py refused (exit 2), or the PR is a draft
+#   AUTOMERGE_ARM_DRAFT  1 when the hold is the draft one (ASK-7137), else ""
 # Three states, never two: an empty probe answer is "could not tell", not
 # "unarmed" (PR #33 review round 1, finding 3). gh's refusal is KEPT, because a
 # page that says "refused" without gh's words sends a human to re-run it to read
@@ -554,7 +556,7 @@ _pv_outside_merge_parent() {
 automerge_arm() {
   local pr="${1:-}" dir="${2:-.}" errlog="${3:-/dev/null}" probe err
   AUTOMERGE_ARM_STATE="unknown"; AUTOMERGE_ARM_NEW=0; AUTOMERGE_ARM_ERR=""; AUTOMERGE_ARM_HELD=""
-  AUTOMERGE_ARM_METHOD="squash"
+  AUTOMERGE_ARM_METHOD="squash"; AUTOMERGE_ARM_DRAFT=""
   # `gh pr merge --auto --squash ''` acts on whatever branch the cwd is on.
   [ -n "$pr" ] || { AUTOMERGE_ARM_STATE=""; return 0; }
   # Every gh call below runs after `cd "$dir"`. A missing dir failed them all on
@@ -633,6 +635,37 @@ automerge_arm() {
     else
       AUTOMERGE_ARM_STATE="armed"; return 0
     fi
+  fi
+  # A DRAFT IS HELD, AND THAT IS NOT A gh REFUSAL (ASK-7137). GitHub answers
+  # `gh pr merge --auto` on a draft with
+  #   GraphQL: Pull request Pull request is a draft (enablePullRequestAutoMerge)
+  # and converge paged exactly that as "PR #544 approved but arming auto-merge was
+  # refused by gh" (live, ASK-7135, 2026-12-16), which files a fleet alert and sends
+  # a reader to gh for a state gh reported correctly.
+  #
+  # IT HOLDS, IT DOES NOT MARK THE PR READY. Draft is the author's own "not finished"
+  # signal, and arming IS merging a few minutes later (automerge_disarm's header), so
+  # flipping it ready would land work someone held back. rearm-degraded-approvals.sh
+  # already skips a draft for this reason. pr-owner.py re-asks hourly, so the PR arms
+  # on its own once a person marks it ready -- the same shape as the spec hold above,
+  # which is why this reuses AUTOMERGE_ARM_HELD and adds AUTOMERGE_ARM_DRAFT so the
+  # callers can name the right holder.
+  #
+  # ONLY AN EXPLICIT "true" HOLDS. An unreadable or empty answer is "could not tell"
+  # and falls through to the arm attempt exactly as before -- the same three-state
+  # discipline the probe above keeps, and for the same reason the PR #816 finding
+  # gives: a failed read must never become a hold nobody clears.
+  #
+  # IT RUNS BELOW THE already-armed SHORT-CIRCUIT, so an armed PR never costs this
+  # read and a correct arm can never be reported as held.
+  local draft
+  if ! draft="$( cd "$dir" && gh pr view "$pr" --json isDraft -q .isDraft 2>>"$errlog" )"; then
+    draft=""
+  fi
+  if [ "$(printf '%s' "$draft" | tr -d '[:space:]')" = "true" ]; then
+    AUTOMERGE_ARM_STATE="unarmed"; AUTOMERGE_ARM_HELD=1; AUTOMERGE_ARM_DRAFT=1
+    AUTOMERGE_ARM_ERR="PR #$pr is a draft, and GitHub does not auto-merge a draft, so nothing was sent to gh."
+    return 0
   fi
   if err="$( cd "$dir" && gh pr merge --auto "$method" "$pr" 2>&1 >/dev/null )"; then
     AUTOMERGE_ARM_STATE="armed"; AUTOMERGE_ARM_NEW=1; return 0

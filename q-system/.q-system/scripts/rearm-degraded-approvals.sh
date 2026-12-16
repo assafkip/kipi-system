@@ -228,7 +228,11 @@ while IFS=$'\t' read -r -u 3 name path remote; do
 done 3< <(fleet_candidates)
 
 VERB="armed now"; [ "$MODE" = "dry" ] && VERB="would arm"
-HELD_NOTE=""; [ "$N_HELD" -gt 0 ] && HELD_NOTE=", $N_HELD held by the spec gate"
+# "held" names no holder because automerge_arm now reports two (the spec gate, and a
+# draft -- ASK-7137); the per-PR HELD line above carries gh's or the gate's own words.
+# A draft is already skipped before the arm at the isDraft read, so a draft hold only
+# reaches this count if that read came back empty and the arm's own read did not.
+HELD_NOTE=""; [ "$N_HELD" -gt 0 ] && HELD_NOTE=", $N_HELD held"
 echo "-- $MODE: $N_REPOS dispatch-enabled repo(s), $N_EXCLUDED excluded as archived$([ "$N_GUARD_BROKEN" -gt 0 ] && echo " ($N_GUARD_BROKEN of them because the guard failed, not a real archive hit)"), $N_UNREADABLE unreadable; $N_PRS open PR(s), $N_DEGRADED with a degraded record; $N_SELECTED selected ($N_ALREADY already armed, $N_ARM $VERB$HELD_NOTE); $N_FAILED failed"
 if [ "$N_REPOS" -eq 0 ]; then
   echo "REFUSED: fleet_candidates returned no repo at all, not even home; nothing was swept" >&2

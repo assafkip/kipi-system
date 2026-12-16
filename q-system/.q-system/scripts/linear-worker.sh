@@ -2473,7 +2473,14 @@ arm_automerge() {
     # reads closed, and the command it named is the merge the gate refused.
     # Log only, with the gate's own line, and no command to run. A hold whose
     # disarm failed is NOT this branch: it stays "unknown" and pages below.
-    say "$ISSUE: PR #$pr held by the spec gate, not armed (${AUTOMERGE_ARM_ERR:-spec-merge-gate.py refused}). pr-owner.py's hourly pass re-asks the gate once the PR is past its own young/wait windows, and arms it when the spec reads closed."
+    # A DRAFT HOLD IS NOT THE SPEC HOLD (ASK-7137). Both land here with HELD=1 and
+    # unarmed, and the spec sentence names a gate that never ran on a draft. Same
+    # shape, different holder and different thing a person does about it.
+    if [ "${AUTOMERGE_ARM_DRAFT:-}" = "1" ]; then
+      say "$ISSUE: PR #$pr is a draft, so auto-merge was not armed (${AUTOMERGE_ARM_ERR:-GitHub does not auto-merge a draft}). Marking it ready for review arms it; pr-owner.py's hourly pass does that arming once it is ready."
+    else
+      say "$ISSUE: PR #$pr held by the spec gate, not armed (${AUTOMERGE_ARM_ERR:-spec-merge-gate.py refused}). pr-owner.py's hourly pass re-asks the gate once the PR is past its own young/wait windows, and arms it when the spec reads closed."
+    fi
   else
     if [ "$AUTOMERGE" = "unknown" ]; then
       AUTOMERGE="unknown"
