@@ -317,6 +317,29 @@ def test_the_job_is_pinned_to_its_own_tree():
     assert JOB_LABEL not in table["shared_exceptions"]
 
 
+def test_a_pinned_job_that_was_never_installed_is_a_finding(tmp_path):
+    """ASK-7124: committing a template and a `pinned` row installs nothing, and
+    launchd-health-check's other two modes both start from a plist on disk, so a
+    job nobody installed was invisible. Fixed in this PR rather than queued,
+    because the finding names job-checkouts.json, which this branch changes."""
+    health = _load("launchd_health_check", SCRIPTS / "launchd-health-check.py")
+    table = tmp_path / "job-checkouts.json"
+    table.write_text(json.dumps({"pinned": ["com.kipi.a", JOB_LABEL],
+                                 "shared_exceptions": {}}))
+    assert health.uninstalled_pinned(["com.kipi.a"], table) == [JOB_LABEL]
+    assert health.uninstalled_pinned(["com.kipi.a", JOB_LABEL], table) == []
+
+
+@pytest.mark.parametrize("body", ["{not json", json.dumps({"pinned": "not-a-list"}),
+                                  json.dumps({})])
+def test_an_unreadable_or_shapeless_table_invents_no_findings(tmp_path, body):
+    health = _load("launchd_health_check", SCRIPTS / "launchd-health-check.py")
+    table = tmp_path / "job-checkouts.json"
+    table.write_text(body)
+    assert health.uninstalled_pinned([], table) == []
+    assert health.uninstalled_pinned([], tmp_path / "absent.json") == []
+
+
 @needs_sweep
 def test_the_sweep_is_syntactically_loadable_as_a_script():
     rc = subprocess.run([sys.executable, str(SWEEP_PATH), "--help"],

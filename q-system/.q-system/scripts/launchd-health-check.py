@@ -289,18 +289,51 @@ def status_problem(label, paused):
     return (label, "not_loaded", "installed but not running")
 
 
+JOB_CHECKOUTS_FILE = Path(__file__).resolve().parents[1] / "job-checkouts.json"
+
+
+def uninstalled_pinned(installed_labels, table_path=None):
+    """Labels job-checkouts.json pins that have no plist on disk (ASK-7124).
+
+    THE THIRD SILENT DEATH. Modes 1 and 2 above both start from a plist in
+    ~/Library/LaunchAgents, so a job that was committed and never installed is
+    invisible to them: no alert, no ticket, and it simply never runs. Measured on
+    ASK-7124: com.kipi.linear-assignee-sweep merged as a committed template with a
+    `pinned` row, test-job-checkouts.py green, and nothing in the repo runs
+    `install-plist.sh --pinned` after a merge -- the only hit for that command is
+    prose inside a fleet-health-daily.py ticket body. This check is what turns
+    "nobody installed it" into a finding instead of a job that quietly does not exist.
+
+    An unreadable or absent table reports nothing rather than guessing: on a fresh
+    checkout or a non-kipi-system repo there is no table, and inventing findings
+    there would make this watchdog the failing job it reports.
+    """
+    path = Path(table_path) if table_path else JOB_CHECKOUTS_FILE
+    try:
+        table = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return []
+    pinned = table.get("pinned")
+    if not isinstance(pinned, list):
+        return []
+    return sorted(set(pinned) - set(installed_labels))
+
+
 def discover_problems():
     """List (label, kind, detail) for every installed job that is failing or
     installed-but-unloaded, plus one `unwatched_family` finding per family that
-    is neither watched nor denylisted. Every plist is checked except self and the
-    denylisted families; a watched prefix beats the denylist."""
+    is neither watched nor denylisted, plus one `pinned_never_installed` finding
+    per label job-checkouts.json pins with no plist on disk. Every plist is checked
+    except self and the denylisted families; a watched prefix beats the denylist."""
     problems = []
     unwatched = {}
+    installed = []
     paused = load_stopped_labels()
     watched = load_watched_prefixes()
     ignored = load_ignored_prefixes()
     for plist in sorted(LAUNCH_AGENTS.glob("*.plist")):
         label = plist.stem
+        installed.append(label)
         is_watched = label.startswith(watched)
         if label == SELF_LABEL or (label.startswith(ignored) and not is_watched):
             continue
@@ -313,6 +346,10 @@ def discover_problems():
         problems.append((family, "unwatched_family",
                          f"{len(members)} installed job(s) in a family neither "
                          f"watched nor denylisted"))
+    for label in uninstalled_pinned(installed):
+        problems.append((label, "pinned_never_installed",
+                         "job-checkouts.json pins it and no plist is installed; "
+                         "run install-plist.sh --pinned"))
     return problems
 
 

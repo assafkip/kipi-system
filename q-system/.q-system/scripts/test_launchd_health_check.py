@@ -1196,11 +1196,17 @@ def _fake_machine(labels, failing, ignore_lines=None):
     if ignore_lines is not None:
         ignore_file.write_text("\n".join(ignore_lines) + "\n")
     saved = (wd.LAUNCH_AGENTS, wd.EXTRA_PREFIXES_FILE, wd.PAUSED_LABEL_FILES,
-             wd.job_status, getattr(wd, "IGNORED_PREFIXES_FILE", None))
+             wd.job_status, getattr(wd, "IGNORED_PREFIXES_FILE", None),
+             getattr(wd, "JOB_CHECKOUTS_FILE", None))
     wd.LAUNCH_AGENTS = agents
     wd.EXTRA_PREFIXES_FILE = tmp / "absent-extra.txt"
     wd.PAUSED_LABEL_FILES = ()
     wd.IGNORED_PREFIXES_FILE = ignore_file
+    # A fake machine installs only `labels`, so the real pinned table would read as
+    # 26 never-installed jobs here. The pinned_never_installed mode (ASK-7124) has
+    # its own cases in tests/test_linear_assignee_sweep.py; this harness pins the
+    # per-plist modes and must not inherit a second population.
+    wd.JOB_CHECKOUTS_FILE = tmp / "absent-job-checkouts.json"
     wd.job_status = lambda label: (asked.append(label),
                                    ("failing", failing[label]) if label in failing
                                    else ("ok", 0))[1]
@@ -1208,7 +1214,7 @@ def _fake_machine(labels, failing, ignore_lines=None):
         return wd.discover_problems(), asked
     finally:
         (wd.LAUNCH_AGENTS, wd.EXTRA_PREFIXES_FILE, wd.PAUSED_LABEL_FILES,
-         wd.job_status, wd.IGNORED_PREFIXES_FILE) = saved
+         wd.job_status, wd.IGNORED_PREFIXES_FILE, wd.JOB_CHECKOUTS_FILE) = saved
 
 
 _UNKNOWN_MACHINE = ["com.kipi.dispatch", "io.newfam.sync", "io.newfam.refresh",
