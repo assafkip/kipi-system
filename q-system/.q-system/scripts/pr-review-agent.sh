@@ -755,12 +755,32 @@ if [ "$REPLAY" != "1" ] && [ "$PRIOR_ROUNDS" -lt "$MAX_ROUNDS" ]; then
     [ "$_ostate" = "CLOSED" ] || continue
     _oissue="$(printf '%s' "$_otitle" | grep -oE 'ASK-[0-9]+' | head -1)"
     if { [ -n "$_head" ] && [ "$_head" = "$_ohead" ]; } || { [ -n "$_myissue" ] && [ "$_myissue" = "$_oissue" ]; }; then
-      # NEW WORK ON THE SAME TICKET IS NOT A REOPEN (ASK-6627, PR #1223 vs capped #1201). A match
-      # by issue alone, on another branch, is a reopen only when the capped PR's head commit is
-      # part of this PR's history. Unknown (no commit, no sha) stays a refusal.
-      if [ "$_head" != "$_ohead" ] && [ -n "${HEAD_SHA:-}" ]; then
-        _osha="$(gh pr view "$_n" $KIPI_GH_REPO_ARGS --json headRefOid -q .headRefOid 2>/dev/null || true)"
-        if [ -n "$_osha" ] && git -C "$REVIEW_REPO" cat-file -e "$_osha^{commit}" 2>/dev/null \
+      # A REOPEN NEEDS THE CAPPED WORK TO BE LIVE (ASK-6627, ASK-7106). Same rule as
+      # review-rounds.py count: the capped PR's head commit decides, not the shared issue id.
+      # PR #1231 (new work on ASK-2551, cut fresh from main) was refused as a reopen of capped
+      # #1201 although #1201's work was done: two holes.
+      #   1. The capped head was never fetched here, so the history test could not run, and
+      #      unknown meant refuse. Fetch refs/pull/<n>/head first; still unknown stays a refusal.
+      #   2. A capped head that is already an ancestor of the base branch is moot: its work
+      #      merged (through a successor), and every PR cut from main has it in its history.
+      # Otherwise: another branch is a reopen only when the capped head is in this PR's history.
+      _osha="$(gh pr view "$_n" $KIPI_GH_REPO_ARGS --json headRefOid -q .headRefOid 2>/dev/null || true)"
+      if [ -n "$_osha" ] && ! git -C "$REVIEW_REPO" cat-file -e "$_osha^{commit}" 2>/dev/null \
+         && [ "${KIPI_REVIEW_LOCAL_DIFF_NO_FETCH:-0}" != 1 ]; then
+        git -C "$REVIEW_REPO" fetch -q origin "refs/pull/$_n/head" 2>/dev/null || true
+      fi
+      if [ -n "$_osha" ] && git -C "$REVIEW_REPO" cat-file -e "$_osha^{commit}" 2>/dev/null; then
+        if [ -z "${_rb_ref+x}" ]; then
+          _rb_name="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null || true)"
+          [ -n "$_rb_name" ] || _rb_name="main"
+          [ "${KIPI_REVIEW_LOCAL_DIFF_NO_FETCH:-0}" = 1 ] || git -C "$REVIEW_REPO" fetch -q origin "$_rb_name" 2>/dev/null || true
+          _rb_ref="$(git -C "$REVIEW_REPO" rev-parse --verify --quiet "refs/remotes/origin/${_rb_name}^{commit}" 2>/dev/null \
+            || git -C "$REVIEW_REPO" rev-parse --verify --quiet "refs/heads/${_rb_name}^{commit}" 2>/dev/null || true)"
+        fi
+        if [ -n "$_rb_ref" ] && git -C "$REVIEW_REPO" merge-base --is-ancestor "$_osha" "$_rb_ref" 2>/dev/null; then
+          continue
+        fi
+        if [ "$_head" != "$_ohead" ] && [ -n "${HEAD_SHA:-}" ] \
            && ! git -C "$REVIEW_REPO" merge-base --is-ancestor "$_osha" "$HEAD_SHA" 2>/dev/null; then
           continue
         fi
@@ -844,9 +864,9 @@ fi
 if [ "$REPLAY" != "1" ] && { [ "$PRIOR_ROUNDS" -ge "$MAX_ROUNDS" ] || [ -n "$REOPEN_OF" ]; }; then
   CAP_MSG="review cap reached ($MAX_ROUNDS); cap-ladder.py takes this PR (woken when the cap is first hit, else its 2h run)"
   CAP_NOTE="$CAP_MSG"
-  [ -z "$REOPEN_OF" ] || CAP_MSG="PR #$PR reopens capped #$REOPEN_OF; use cap-ladder.py. Override: delete $(basename "$_m")"
+  [ -z "$REOPEN_OF" ] || CAP_MSG="PR #$PR reopens capped #$REOPEN_OF (same branch or its commits); use cap-ladder.py"
   CAP_MSG=${CAP_MSG:0:140}  # GitHub refuses a status description over 140 chars; CAP_MSG is what the pending status posts (P35)
-  [ -z "$REOPEN_OF" ] || CAP_NOTE="PR #$PR reopens capped PR #$REOPEN_OF (same branch or issue); a capped PR goes to cap-ladder.py (RCA), never a reopen. cap-ladder.py maps a PR by its sana/ask-N branch or the ASK id in its title; for a PR with neither, or to override, delete $(basename "$_m") from the reviewer pr-reviews dir"
+  [ -z "$REOPEN_OF" ] || CAP_NOTE="PR #$PR reopens capped PR #$REOPEN_OF (same branch, or it carries the capped commits and they are not on the base branch); a capped PR goes to cap-ladder.py (RCA), never a reopen. cap-ladder.py maps a PR by its sana/ask-N branch or the ASK id in its title. New work on the same ticket needs a branch cut from the base that does not carry the capped commits"
   # THE CAP DOES NOT HOLD A PR IT ALREADY APPROVED (ASK-5605). Consulting #644
   # and #645 were approved at round 3 by dry runs, so kipi/reviewer-approved was
   # never posted; every later --post hit this cap and cap-ladder.py does not take

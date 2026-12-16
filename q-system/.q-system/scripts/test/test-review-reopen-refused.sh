@@ -62,8 +62,9 @@ printf '%s\n' "\$*" >> "$GH_LOG"
 case "\$*" in
   *"pr view"*"--json body"*) [ -e "$WORK/body-fails-\$3" ] && exit 1; cat "$WORK/body-\$3" 2>/dev/null ;;
   *"pr view"*"-q .headRefOid") cat "$WORK/osha-\$3" 2>/dev/null ;;
+  *"pr view"*"baseRefName"*) echo main ;;
   *"pr view"*"headRefName"*) cat "$WORK/meta-\$3" 2>/dev/null ;;
-  *"pr view"*"headRefOid"*) printf '%s\t%s\n' "$SHA" "a PR title" ;;
+  *"pr view"*"headRefOid"*) printf '%s\t%s\n' "\$( cat "$WORK/head-\$3" 2>/dev/null || echo "$SHA" )" "a PR title" ;;
   *"pr diff"*)              echo "diff --git a/FILE.txt b/FILE.txt" ;;
   *"pr comment"*)           [ -s "$WORK/comment-fails" ] && exit 1; echo "https://github.com/example-owner/example-repo/pull/1#issuecomment-1" ;;
   *"commits/"*"/statuses"*) [ -s "$WORK/read-fails" ] && exit 1; cat "$WORK/cur-state" 2>/dev/null ;;
@@ -137,8 +138,13 @@ grep -q 'cap-ladder.py' "$WORK/p2.out" || fail "refusal does not name cap-ladder
 [ "$(cat "$WORK/p2.out.rc")" = "0" ] || fail "refusal must exit 0"
 ok "same branch, earlier PR closed while capped: 0 model calls, names cap-ladder.py"
 
-# Same issue on a different branch name is still a reopen WHEN it carries the capped commits.
-printf '%s\n' "$SHA" > "$WORK/osha-1"
+# Same issue on a different branch name is still a reopen WHEN it carries the capped commits and
+# they are not on main. CAPPED_X is the capped head (off main), HEAD_Y a child of it: the new PR's head.
+_tree="$(git -C "$WORK/skel" rev-parse "$SHA^{tree}")"
+CAPPED_X="$(git -C "$WORK/skel" -c user.email=t@t.t -c user.name=t commit-tree "$_tree" -p "$SHA" -m capped)"
+HEAD_Y="$(git -C "$WORK/skel" -c user.email=t@t.t -c user.name=t commit-tree "$_tree" -p "$CAPPED_X" -m successor)"
+printf '%s\n' "$CAPPED_X" > "$WORK/osha-1"
+printf '%s\n' "$HEAD_Y" > "$WORK/head-3"
 printf 'other-branch\tOPEN\tFix thing again (ASK-9)\n' > "$WORK/meta-3"
 before="$(calls)"
 PRNUM=3 run_reviewer "$WORK/p3.out" --post
@@ -155,7 +161,35 @@ PRNUM=12 run_reviewer "$WORK/p12.out" --post
 [ "$(calls)" = "$((before + 1))" ] || fail "new work on the same ticket was refused as a reopen:
 $(tail -20 "$WORK/p12.out")"
 ok "same issue, new branch, capped head not in history: reviewed"
+
+# CAPPED WORK ALREADY ON MAIN (ASK-7106; #1231 after #1201 capped and #1204 merged its work). The
+# capped head is an ancestor of main, so it is in EVERY fresh PR's history. That is not a reopen.
+# Control: the same PR with the capped head moved off main (p3 above) is refused.
 printf '%s\n' "$SHA" > "$WORK/osha-1"
+printf '%s\n' "$HEAD_Y" > "$WORK/head-13"
+printf 'sana/ask-9-recovered\tOPEN\tNew work on the ticket (ASK-9)\n' > "$WORK/meta-13"
+before="$(calls)"
+PRNUM=13 run_reviewer "$WORK/p13.out" --post
+[ "$(calls)" = "$((before + 1))" ] || fail "new work after the capped work merged was refused as a reopen:
+$(tail -20 "$WORK/p13.out")"
+ok "same issue, new branch, capped work already on main: reviewed"
+
+# THE CAPPED HEAD IS NOT FETCHED HERE (ASK-7106). Unknown used to mean refuse. The reviewer now
+# fetches refs/pull/<n>/head from origin first; a local bare repo stands in for GitHub.
+_unf="$(G -C "$WORK/skel" commit-tree "$(git -C "$WORK/skel" hash-object -t tree -w /dev/null)" -m unfetched)"
+git init -q --bare "$WORK/origin.git"
+git -C "$WORK/origin.git" fetch -q "$WORK/skel" "$_unf:refs/pull/1/head" || fail "could not seed the bare origin"
+git -C "$WORK/skel" prune --expire=now 2>/dev/null
+git -C "$WORK/skel" cat-file -e "$_unf^{commit}" 2>/dev/null && fail "control broken: the capped head is already in the repo"
+printf '%s\n' "$_unf" > "$WORK/osha-1"
+printf 'sana/ask-9-recovered\tOPEN\tNew work on the ticket (ASK-9)\n' > "$WORK/meta-14"
+before="$(calls)"
+GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$WORK/origin.git.insteadOf" \
+  GIT_CONFIG_VALUE_0="https://github.com/example-owner/example-repo.git" PRNUM=14 run_reviewer "$WORK/p14.out" --post
+[ "$(calls)" = "$((before + 1))" ] || fail "an unfetched capped head was refused instead of fetched:
+$(tail -20 "$WORK/p14.out")"
+ok "capped head not in the repo: fetched, new work reviewed"
+printf '%s\n' "$CAPPED_X" > "$WORK/osha-1"
 
 # Fresh branch, different issue: reviewed.
 printf 'sana/ask-77\tOPEN\tOther work (ASK-77)\n' > "$WORK/meta-4"
@@ -192,8 +226,9 @@ before="$(calls)"; : > "$GH_LOG"
 PRNUM=7 run_reviewer "$WORK/p7.out" --post
 [ "$(calls)" = "$before" ] || fail "an untagged hand-made reopen reached the model"
 cp "$GH_LOG" "$WORK/gh-p7.txt"
-grep -q 'delete .*round-cap' "$WORK/p7.out" || fail "refusal does not name the marker override"
-ok "untagged reopen refused; refusal names the override"
+grep -q 'cap-ladder.py' "$WORK/p7.out" || fail "refusal does not name cap-ladder.py"
+grep -qi 'delete' "$WORK/p7.out" && fail "refusal still tells the caller to delete a marker (the ledger guard blocks that)"
+ok "untagged reopen refused; names cap-ladder.py, no marker-delete advice"
 
 # Line one only: the tag on line 3 is a hand-made reopen.
 printf 'sana/ask-9\tOPEN\tFix thing (ASK-9)\n' > "$WORK/meta-8"
@@ -219,12 +254,13 @@ PRNUM=11 run_reviewer "$WORK/p11.out" --post
 [ "$(calls)" = "$before" ] || fail "Resumes #11 excused a reopen of capped PR #1"
 ok "legacy Resumes #N must name the capped PR: #11 does not excuse #1"
 
-# The 140-char commit status keeps the override instruction (p7 was a --post refusal).
+# The 140-char commit status keeps the cap-ladder.py route (p7 was a --post refusal).
 desc="$(grep 'description=' "$WORK/gh-p7.txt" | head -1 | sed 's/.*description=//')"
 [ -n "$desc" ] || fail "no pending status was posted on the refusal"
 [ "${#desc}" -le 140 ] || fail "status description is ${#desc} chars, over 140"
-case "$desc" in *"delete .round-cap"*) ;; *) fail "truncation dropped the override text: $desc" ;; esac
-ok "status description is at most 140 chars and keeps the override"
+case "$desc" in *"cap-ladder.py"*) ;; *) fail "truncation dropped the cap-ladder.py route: $desc" ;; esac
+case "$desc" in *delete*) fail "status still advises deleting a marker: $desc" ;; esac
+ok "status description is at most 140 chars, names cap-ladder.py, no delete advice"
 
 # UNKNOWN IS NOT NO PROOF (PR #866 round 3). A failed body read must not refuse the
 # ladder's own successor or write the cap marker; it warns and the PR is reviewed.
