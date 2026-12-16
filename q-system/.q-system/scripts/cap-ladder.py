@@ -1010,6 +1010,75 @@ def open_from_branch(slug: str, branch: str, title: str, body: str) -> tuple[boo
     return (rc == 0), url
 
 
+def _blob(slug: str, path: str, ref: str):
+    """Blob sha of path at ref; "" when absent (404); None when gh failed for another reason."""
+    rc, out = run(GH + ["api", f"repos/{slug}/contents/{path}?ref={ref}", "--jq", ".sha"])
+    if rc == 0:
+        return out.strip()
+    return "" if "404" in out else None
+
+
+def pr_diff_on_main(slug: str, pr: dict) -> bool:
+    """True when every file the PR touches is byte-identical on main (blob shas), so the PR adds nothing.
+
+    Content, not ancestry: a squash merge leaves the branch ahead of main forever, so an
+    ancestor test calls a merged PR unmerged. A fault or a file list too large to compare reads
+    as False: an unsure ladder climbs the PR rather than closing work that may not have landed.
+    """
+    head = pr.get("headRefOid") or pr.get("headRefName", "")
+    rc, ahead = run(GH + ["api", f"repos/{slug}/compare/main...{pr.get('headRefName', '')}", "--jq", ".ahead_by"])
+    if rc == 0 and ahead.strip() == "0":
+        return True
+    files = branch_files(slug, pr.get("headRefName", ""))
+    if not files or len(files) > 100:
+        return False
+    for f in files:
+        a, b = _blob(slug, f, "main"), _blob(slug, f, head)
+        if a is None or b is None or a != b:
+            return False
+    return True
+
+
+def closed_ticket_pr(issue: str, t: dict, pr: dict, slug: str, apply: bool, report: list, rung: int = 0) -> str:
+    """An OPEN capped PR whose ticket is closed (ASK-7106). "closed", "retry" or "climb".
+
+    "retry" is a close that did not happen (dry run, or gh failed): the caller must neither
+    climb the PR nor stamp it handled, so the next run looks again (PR #1230 round 1).
+
+    Never a silent skip. The ladder CLOSES the PR (branch kept, reopen to undo) when
+      - its diff is already on main (the ticket's Done is true, the PR is dead weight), or
+      - the ticket is canceled or duplicate: the work was killed on purpose, and resuming it
+        without a ruling is wrong, or
+      - the ticket is completed, the diff is not on main and the ladder has climbed three
+        rungs: rung 4 files sub-tickets, flips the ticket's state and records a founder ask,
+        all of which assume a live ticket (PR #1230 round 2, reproduced).
+    Otherwise (completed, work not landed, rungs 1 to 3) it climbs like any capped PR.
+    """
+    st = t.get("state_type")
+    n = pr["number"]
+    if slug and pr_diff_on_main(slug, pr):
+        why = f"{issue} is {st} in Linear and this PR's diff is already on main; superseded"
+    elif st != "completed":
+        why = f"{issue} is {st} in Linear (the work was killed on purpose) and the PR's work is not on main; the ladder does not resume it"
+    elif rung >= 3:
+        why = (f"{issue} is {st} in Linear, the PR's work is not on main, and the ladder spent {rung} rungs on it; "
+               "rung 4 assumes a live ticket")
+    else:
+        say(f"{issue}: PR #{n} is open and capped but {issue} is {st} in Linear; the PR is the unit of "
+            "work, so it is climbed anyway")
+        return "climb"
+    if not apply:
+        say(f"[dry] {issue}: would close PR #{n}: {why}")
+        return "retry"
+    if close_pr(slug, pr, f"Closed by {JOB}: {why}. Branch kept. Reopen this PR to undo."):
+        say(f"{issue}: closed PR #{n}: {why}")
+        report.append({"issue": issue, "rung": rung, "decision": "CLOSE-CLOSED-TICKET", "pr": n, "note": why})
+        return "closed"
+    report.append({"issue": issue, "rung": rung, "decision": "RETRY", "red": True, "pr": n})
+    say(f"{issue}: {why}, but the close failed; PR #{n} stays and the next run retries")
+    return "retry"
+
+
 def changed_on_main(slug: str, since_sha: str) -> list:
     if not since_sha:
         return []
@@ -1997,10 +2066,11 @@ def main(argv=None) -> int:
             t = ticket(issue)
             if t is None:
                 continue
-            if t.get("state_type") in DEAD_TYPES:
-                state.pop(issue, None)      # its ask, if any, ends in sweep_dead_asks
-                continue
             pr = prs_by_issue.get(issue)
+            if t.get("state_type") in DEAD_TYPES:
+                if not pr:
+                    state.pop(issue, None)      # its ask, if any, ends in sweep_dead_asks
+                    continue
             slug = slug_by_pr.get((issue, pr["number"])) if pr else project_slug.get(t.get("project", ""))
             if not slug:
                 say(f"{issue}: project {t.get('project') or '(none)'} has no dispatch target; "
@@ -2017,6 +2087,18 @@ def main(argv=None) -> int:
             if live(issue, pr):
                 say(f"{issue}: a run is live on it; the ladder looks again at its next run (every 2h)")
                 continue
+            if pr and t.get("state_type") in DEAD_TYPES:
+                # THE PR IS THE UNIT OF WORK, NOT THE TICKET (ASK-7106). This was a silent
+                # `continue`: PR #1225 sat open and capped under ASK-6627, which the GitHub-Linear
+                # link had already closed, and the 08:25Z run said "20 capped, 0 climbed" with no
+                # line for it. After lane_hold and live on purpose: a close is a write to a PR a
+                # live lane may be merging (PR #1230 round 1).
+                verdict = closed_ticket_pr(issue, t, pr, slug, args.apply, report, int(row.get("rung", 0)))
+                if verdict == "closed":
+                    state.pop(issue, None)
+                    continue
+                if verdict == "retry":
+                    continue      # superseded, not closed: climbing it would spend a rung on dead work
             if done >= args.limit:
                 say(f"{issue}: over the limit of {args.limit}; it climbs at the next run")
                 report.append({"issue": issue, "rung": row.get("rung", 0), "waiting_on": "the next run (limit)"})
