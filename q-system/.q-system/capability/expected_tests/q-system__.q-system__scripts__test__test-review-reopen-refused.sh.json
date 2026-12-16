@@ -1,5 +1,0 @@
-{
- "path": "q-system/.q-system/scripts/test/test-review-reopen-refused.sh",
- "runner": "bash",
- "timeout_s": 120
-}

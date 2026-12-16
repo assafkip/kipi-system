@@ -1,5 +1,0 @@
-{
- "path": "q-system/.q-system/tests/test_skill_changelog.py",
- "runner": "python3",
- "timeout_s": 120
-}

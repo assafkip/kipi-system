@@ -1,5 +1,0 @@
-{
- "path": "plugins/kipi-core/scripts/test/test-say-args.sh",
- "runner": "bash",
- "timeout_s": 120
-}

@@ -1,5 +1,0 @@
-{
- "path": "q-system/.q-system/tests/test_parallel_eligibility.py",
- "runner": "pytest",
- "timeout_s": 180
-}

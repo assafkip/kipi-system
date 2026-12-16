@@ -1,7 +1,0 @@
-{
- "path": "q-system/.q-system/tests/test_linear_project_one_derivation.py",
- "runner": "pytest",
- "covers": [
-  "q-system/.q-system/scripts/*.py"
- ]
-}

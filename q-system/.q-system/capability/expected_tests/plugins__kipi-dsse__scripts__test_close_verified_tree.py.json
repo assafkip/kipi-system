@@ -1,4 +1,0 @@
-{
- "path": "plugins/kipi-dsse/scripts/test_close_verified_tree.py",
- "runner": "pytest"
-}

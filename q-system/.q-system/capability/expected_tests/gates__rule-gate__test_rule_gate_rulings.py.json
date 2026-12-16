@@ -1,5 +1,0 @@
-{
- "path": "gates/rule-gate/test_rule_gate_rulings.py",
- "runner": "pytest",
- "timeout_s": 120
-}

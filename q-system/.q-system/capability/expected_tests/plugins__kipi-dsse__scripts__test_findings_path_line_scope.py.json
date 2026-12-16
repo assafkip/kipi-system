@@ -1,7 +1,0 @@
-{
- "path": "plugins/kipi-dsse/scripts/test_findings_path_line_scope.py",
- "runner": "pytest",
- "covers": [
-  "plugins/kipi-dsse/scripts/issue_findings.py"
- ]
-}

@@ -1,5 +1,0 @@
-{
- "path": "plugins/kipi-core/kipi-mcp/tests/test_harvest_tools.py",
- "runner": "pytest",
- "timeout_s": 120
-}

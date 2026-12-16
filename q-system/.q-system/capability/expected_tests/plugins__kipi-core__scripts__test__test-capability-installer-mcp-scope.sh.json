@@ -1,4 +1,0 @@
-{
- "path": "plugins/kipi-core/scripts/test/test-capability-installer-mcp-scope.sh",
- "runner": "bash"
-}

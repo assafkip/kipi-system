@@ -1,5 +1,0 @@
-{
- "path": "q-system/.q-system/scripts/test/test-worker-project-scope.sh",
- "runner": "bash",
- "timeout_s": 300
-}

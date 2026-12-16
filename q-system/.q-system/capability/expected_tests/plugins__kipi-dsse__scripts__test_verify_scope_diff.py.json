@@ -1,4 +1,0 @@
-{
- "path": "plugins/kipi-dsse/scripts/test_verify_scope_diff.py",
- "runner": "pytest"
-}

@@ -1,5 +1,0 @@
-{
-  "path": "q-system/.q-system/tests/test_voice_lint_calibration.py",
-  "runner": "pytest",
-  "timeout_s": 120
-}

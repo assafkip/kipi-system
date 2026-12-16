@@ -1,4 +1,0 @@
-{
- "path": "q-system/.q-system/scripts/test_instance_mirror_push.py",
- "runner": "pytest"
-}

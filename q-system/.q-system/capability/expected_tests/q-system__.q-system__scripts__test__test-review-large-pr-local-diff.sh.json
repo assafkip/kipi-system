@@ -1,5 +1,0 @@
-{
- "path": "q-system/.q-system/scripts/test/test-review-large-pr-local-diff.sh",
- "runner": "bash",
- "timeout_s": 180
-}

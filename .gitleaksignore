@@ -1,2 +1,0 @@
-# Files that gitleaks should not scan.
-# Each line is a gitleaks fingerprint (file:rule:line) or a path glob.

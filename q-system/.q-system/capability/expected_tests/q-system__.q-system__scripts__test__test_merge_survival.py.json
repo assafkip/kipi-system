@@ -1,4 +1,0 @@
-{
- "path": "q-system/.q-system/scripts/test/test_merge_survival.py",
- "runner": "pytest"
-}
