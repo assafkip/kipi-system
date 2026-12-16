@@ -14,7 +14,10 @@ Run: python3 q-system/.q-system/scripts/test/test-dor-files-backfill.py
 """
 import importlib.util
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.join(HERE, "..")
@@ -183,11 +186,14 @@ phrase = DOR + ("- **Outcome:** x\n"
                 "**Allowed files**\n\n"
                 "* tests/test_learned_roster_internal.py (before/after)\n"
                 "* chief/roster.py\n")
+# REVISED, PR #1226 review r1 major 2: it used to write the other two paths and
+# drop this token. A silent drop is the narrowing defect, and `before/after` is
+# not a path to write either, so the ticket is refused whole and stays sequential.
 got = plan(phrase)
-if got["action"] == "write" and "before/after" not in got["paths"]:
-    ok(f"keeps the real paths and drops `before/after` ({got['paths']})")
+if got["action"] == "skip" and "before/after" in got["why"]:
+    ok(f"refuses the ticket, naming the token ({got['why']})")
 else:
-    bad("drops `before/after` and keeps the real paths",
+    bad("refuses a ticket whose list holds `before/after`",
         f"{got['action']}: {got.get('paths', got['why'])}")
 
 # The other half: a directory written with a trailing slash IS a declaration.
@@ -227,6 +233,145 @@ if not got_ok:
 else:
     bad("two tickets sharing a file -> sequential",
         "THE DEFECT would be a backfill that makes everything look disjoint")
+
+print("== a span the gate reads is never dropped from the line it writes")
+# PR #1226 review r1, major 2. dor_files() reads repo globs, bare basenames and
+# extensionless directories; this script was dropping all three. A dropped span
+# makes the written line NARROWER than the ticket's own list, and the gate then
+# rules parallel on two tickets that really do share a file -- a false parallel,
+# which is strictly worse than the sequential it replaced.
+glob_and_file = DOR + ("- **Outcome:** x\n"
+                       "**Allowed files**\n\n"
+                       "* q-system/.q-system/scripts/*.py\n"
+                       "* q-system/.q-system/tests/test_digest.py\n")
+got = plan(glob_and_file, "ASK-G")
+if got["action"] == "write" and "q-system/.q-system/scripts/*.py" in got["paths"]:
+    ok(f"keeps a repo glob the gate reads ({got['paths']})")
+else:
+    bad("keeps a repo glob the gate reads", f"{got['action']}: {got.get('paths', got['why'])}")
+
+# The consequence, end to end: the glob really does cover ASK-H's file.
+other = plan(DOR + ("- **Outcome:** x\n"
+                    "- **Allowed files:** q-system/.q-system/scripts/daily-linear-digest.py\n"),
+             "ASK-H")
+if got["action"] == "write" and other["action"] == "write":
+    ig = pe.item_from_payload("ASK-G", {"description": got["description"]})
+    ih = pe.item_from_payload("ASK-H", {"description": other["description"]})
+    got_ok, why = pe.decide(ih, [ig], 0, "floor ok")
+    if not got_ok:
+        ok(f"a ticket under the glob stays sequential ({why})")
+    else:
+        bad("a ticket under the glob stays sequential",
+            "THE DEFECT: the dropped glob reads as a smaller blast radius than declared")
+else:
+    bad("both glob fixtures are write candidates",
+        f"{got['action']}/{other['action']}")
+
+# An extensionless directory that EXISTS in this repo is a real declared span.
+dir_token = DOR + ("- **Outcome:** x\n"
+                   "**Allowed files**\n\n"
+                   "* q-system/.q-system/scripts\n"
+                   "* q-system/.q-system/tests/test_digest.py\n")
+got = plan(dir_token, "ASK-D")
+if got["action"] == "write" and "q-system/.q-system/scripts" in got["paths"]:
+    ok(f"keeps an extensionless directory that exists on disk ({got['paths']})")
+else:
+    bad("keeps an extensionless directory that exists on disk",
+        f"{got['action']}: {got.get('paths', got['why'])}")
+
+# A bare basename alongside real paths: dropping it narrows the line, so it goes
+# IN. (A ticket whose whole list is basenames is still refused -- see above.)
+mixed_basename = DOR + ("- **Outcome:** x\n"
+                        "**Allowed files**\n\n"
+                        "* kipi-dispatch.sh\n"
+                        "* q-system/.q-system/tests/test_digest.py\n")
+got = plan(mixed_basename, "ASK-M")
+if got["action"] == "write" and "kipi-dispatch.sh" in got["paths"]:
+    ok(f"keeps a bare basename that sits beside a real path ({got['paths']})")
+else:
+    bad("keeps a bare basename that sits beside a real path",
+        f"{got['action']}: {got.get('paths', got['why'])}")
+
+print("== a token it cannot place refuses the ticket, it is not dropped")
+outside = DOR + ("- **Outcome:** x\n"
+                 "**Allowed files**\n\n"
+                 "* /Users/assafkipnis/projects/chief/roster.py\n"
+                 "* q-system/.q-system/tests/test_digest.py\n")
+got = plan(outside, "ASK-O")
+if got["action"] == "skip" and "cannot place" in got["why"]:
+    ok(f"refuses the ticket rather than writing a narrower line ({got['why']})")
+else:
+    bad("refuses a ticket whose list names a path outside the repo",
+        f"{got['action']}: {got.get('paths', got['why'])}")
+
+# ASK-570, live: the block names versions (`1.7.6`) beside its paths. A dotted
+# token is basename-shaped, so it was placeable and would have been WRITTEN as a
+# path. An extension is letters; a version is not.
+versions = DOR + ("- **Outcome:** x\n"
+                  "**Allowed files**\n\n"
+                  "* plugins/kipi-core/.claude-plugin/plugin.json (1.7.6)\n")
+got = plan(versions, "ASK-V")
+if got["action"] == "skip" and "1.7.6" in got["why"]:
+    ok(f"refuses rather than writing a version number as a path ({got['why']})")
+else:
+    bad("refuses a block whose list holds a version number",
+        f"{got['action']}: {got.get('paths', got['why'])}")
+
+# ASK-5766/5767/5768, live: a bullet linking a sibling ticket
+# (`[ASK-n](https://linear.app/...)`) sits inside the Allowed-files block. A URL is
+# the ONE token that provably names no repo file, so dropping it cannot narrow the
+# line, and refusing on it would throw away three real backfills.
+linked = DOR + ("- **Outcome:** x\n"
+                "**Allowed files**\n\n"
+                "* bots/learned/skills/tickets.py\n"
+                "* after [ASK-5767](https://linear.app/ask-consulting/issue/ASK-5767/l4c)\n")
+got = plan(linked, "ASK-L")
+if got["action"] == "write" and got["paths"] == ["bots/learned/skills/tickets.py"]:
+    ok(f"drops a Linear URL and keeps the path ({got['paths']})")
+else:
+    bad("drops a Linear URL and keeps the path",
+        f"{got['action']}: {got.get('paths', got['why'])}")
+
+print("== the nightly job runs the backfill in apply mode")
+# PR #1226 review r1, major 1. com.kipi.linear-dor.plist runs
+# `./kipi dor --limit 8 --apply --heartbeat`, so --apply is the THIRD argument and
+# the `$1`/`$2` test in the dor branch never saw it: the scheduled sweep ran dry
+# every night and still exited 0. --limit was not forwarded either, so the one
+# argv shape that did pass swept the whole board.
+stage = os.path.join(tempfile.mkdtemp(prefix="kipi-dor-args-"), "repo")
+os.makedirs(os.path.join(stage, "q-system/.q-system/scripts"))
+shutil.copy(os.path.join(SCRIPTS, "..", "..", "..", "kipi"), os.path.join(stage, "kipi"))
+RECORD = os.path.join(stage, "argv.txt")
+for name in ("linear-dor-drafter.py", "dor-files-backfill.py"):
+    with open(os.path.join(stage, "q-system/.q-system/scripts", name), "w") as fh:
+        fh.write("import sys\n"
+                 f"open({RECORD!r}, 'a').write({name!r} + ' ' + ' '.join(sys.argv[1:]) + '\\n')\n")
+
+
+def dor_argv(args):
+    open(RECORD, "w").close()
+    subprocess.run(["bash", os.path.join(stage, "kipi"), "dor"] + args,
+                   capture_output=True, text=True, cwd=stage)
+    rows = [l for l in open(RECORD).read().splitlines() if l.startswith("dor-files-backfill.py")]
+    return rows[0].split(" ", 1)[1].strip() if rows else None
+
+
+live = dor_argv(["--limit", "8", "--apply", "--heartbeat"])
+if live is not None and "--apply" in live.split():
+    ok(f"the plist's own argv reaches the backfill as apply ({live!r})")
+else:
+    bad("the plist's own argv reaches the backfill as apply",
+        f"`kipi dor --limit 8 --apply --heartbeat` gave the backfill {live!r}")
+if live is not None and "--limit 8" in live:
+    ok("--limit is forwarded, so the sweep is bounded the same way the drafter is")
+else:
+    bad("--limit is forwarded", f"got {live!r}")
+
+dry = dor_argv(["--limit", "8"])
+if dry is not None and "--apply" not in dry.split():
+    ok(f"a dry drafter run keeps the backfill dry ({dry!r})")
+else:
+    bad("a dry drafter run keeps the backfill dry", f"got {dry!r}")
 
 print()
 print(f"  {PASS} passed, {FAIL} failed")

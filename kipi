@@ -158,18 +158,38 @@ case "${1:-help}" in
     #
     # It copies paths out of the ticket's own text, never invents one, verifies
     # each rewrite by running it back through parallel_eligibility itself, and
-    # drops anything that still does not read. Idempotent: with nothing to
+    # refuses a ticket outright rather than writing a line narrower than the
+    # ticket's own list. Idempotent: with nothing to
     # recover it writes nothing (measured right after the first apply: "0 would
     # gain a readable Files line").
     #
     # Its exit never masks the drafter's: the drafter is the job, this is a
     # sweep, and a sweep that cannot reach Linear must not report the night as
     # the drafter's failure.
-    if [ "${1:-}" = "--apply" ] || [ "${2:-}" = "--apply" ]; then
-      python3 "$KIPI_HOME/q-system/.q-system/scripts/dor-files-backfill.py" --apply || true
-    else
-      python3 "$KIPI_HOME/q-system/.q-system/scripts/dor-files-backfill.py" || true
-    fi
+    #
+    # IT READS EVERY ARGUMENT, NOT THE FIRST TWO (PR #1226 review r1, major 1).
+    # com.kipi.linear-dor.plist runs `./kipi dor --limit 8 --apply --heartbeat`, so
+    # --apply is the THIRD word: a `$1`/`$2` test never saw it, the nightly sweep
+    # ran dry forever and still exited 0 -- a scheduled job reporting success for
+    # work it did not do. --limit rides along for the same reason the drafter is
+    # bounded: an unbounded unattended sweep over the whole board is not the job
+    # the plist asks for.
+    dor_backfill_args=()
+    dor_limit_next=0
+    for dor_arg in "$@"; do
+      if [ "$dor_limit_next" = 1 ]; then
+        dor_backfill_args+=(--limit "$dor_arg")
+        dor_limit_next=0
+        continue
+      fi
+      case "$dor_arg" in
+        --apply) dor_backfill_args+=(--apply) ;;
+        --limit=*) dor_backfill_args+=(--limit "${dor_arg#*=}") ;;
+        --limit) dor_limit_next=1 ;;
+      esac
+    done
+    python3 "$KIPI_HOME/q-system/.q-system/scripts/dor-files-backfill.py" \
+      ${dor_backfill_args[@]+"${dor_backfill_args[@]}"} || true
     exit "$dor_rc"
     ;;
   alert-triage)

@@ -23,6 +23,11 @@ WHAT IT WILL NOT DO:
     text. A ticket whose text yields nothing readable is reported and left exactly
     as it was, and it keeps running sequentially. That is the issue's own ruling:
     "Tickets with nothing readable stay sequential."
+  * It never writes a line NARROWER than the ticket's own list. dor_files reads
+    repo globs, bare basenames and extensionless directories; a span dropped from
+    the line is a smaller blast radius than the ticket declared, and the gate then
+    rules PARALLEL on two tickets that share a file. Sequential was never the bug.
+    A token it cannot place refuses the whole ticket, naming the token.
   * It never overwrites a Files line the gate can already read.
   * It never touches a ticket that says `unknown`. That answer is the drafter
     prompt's sanctioned one and the honest state of a ticket whose next step is the
@@ -99,44 +104,73 @@ def _candidate_tokens(text: str) -> list:
     return out
 
 
-def repo_paths_in(text: str, ps) -> list:
-    """The repo-relative paths in `text`, in order, deduped.
+REPO = HERE.parent.parent.parent
 
-    Prose words are skipped. A path-shaped token that is NOT repo-relative (`~/x`,
-    `/Users/...`, `../x`, a URL) is skipped TOO, rather than failing the whole
-    text: unlike dor_files, which reads a line somebody declared as the file list,
-    this is mining prose, and a sentence that happens to name an absolute path
-    alongside two repo paths is still worth the two.
+
+def _verdict(tok: str, ps) -> str:
+    """"keep", "drop" or "refuse" for one path-shaped token.
+
+    The gate's own classes, in its order (parallel_eligibility.dor_files): a repo
+    glob, a repo-relative path, a bare basename. Two questions dor_files never has
+    to ask, because it reads a list somebody declared and this MINES one:
+
+      * is an extensionless `a/b` a directory or a phrase? ASK-5765's
+        `(before/after)` is the phrase, `q-system/.q-system/scripts` the
+        directory, and the repo on disk is what separates them.
+      * is `1.7.6` a bare basename? Token-shaped, dotted, and real on ASK-570 --
+        an extension is letters, a version is not.
+
+    "drop" is for a token that PROVABLY cannot be a repo span, which is a URL and
+    nothing else: dropping it cannot narrow the line, because no file it could
+    collide with exists. `~/.config/chief/instances.json` is NOT that -- it is a
+    real file two tickets can share, so dropping it would rule them parallel, and
+    it refuses instead.
     """
-    paths, seen = [], set()
+    if "://" in tok:
+        return "drop"
+    if tok.startswith(("/", "~", "\\")) or ".." in tok.split("/"):
+        return "refuse"
+    if set("*?[") & set(tok):
+        return "keep" if re.fullmatch(r"[A-Za-z0-9_.*?\[\]\-/]+", tok) else "refuse"
+    if not ps._PATH_TOKEN_RE.fullmatch(tok):
+        return "refuse"
+    if tok.endswith("/"):
+        return "keep"
+    last = tok.rsplit("/", 1)[-1]
+    if "." in last:
+        return "keep" if last.rsplit(".", 1)[-1].isalpha() else "refuse"
+    return "keep" if (REPO / tok).is_dir() else "refuse"
+
+
+def repo_paths_in(text: str, ps) -> tuple:
+    """(paths to write, the path-shaped tokens this cannot place), in order.
+
+    NO DECLARED SPAN IS EVER DROPPED (PR #1226 review r1, major 2). dor_files reads
+    repo globs, bare basenames and extensionless directories; this function used to
+    skip all three and write what was left. A line narrower than the ticket's own
+    list is the worst outcome available here: the gate reads the smaller set, two
+    tickets that really do share a file rule PARALLEL, and two lanes edit it at
+    once. Sequential was never the bug; a false parallel is.
+
+    So a token is either written or it refuses the ticket (recover_paths), and
+    nothing in between. Prose words -- no separator and no dot, the same test
+    dor_files makes -- are not path-shaped and are not tokens at all.
+    """
+    paths, seen, unplaceable = [], set(), []
     for tok in _candidate_tokens(text):
         if "/" not in tok and "." not in tok:
             continue
-        if tok.startswith(("/", "~", "\\")) or "://" in tok or ".." in tok.split("/"):
+        verdict = _verdict(tok, ps)
+        if verdict == "drop":
             continue
-        if set("*?[") & set(tok):
-            continue  # a glob mined out of prose is a guess at a span, not a path
-        if not ps._PATH_TOKEN_RE.fullmatch(tok):
-            continue
-        # A bare basename matches any file with that name, so the gate treats it as
-        # overlapping everything. Writing one would make the ticket LOOK declared
-        # and still never go parallel. Only a path with a directory counts.
-        if "/" not in tok:
-            continue
-        # A PATH NAMES A FILE OR A DIRECTORY, NOT A PHRASE WITH A SLASH IN IT.
-        # Measured in the first live dry run: ASK-5765's Allowed files block reads
-        # "...tests/test_learned_roster_internal.py (before/after)", and
-        # `before/after` has a separator, no `..`, and passes every check above --
-        # so the backfill was about to declare an invented path on a real ticket.
-        # A file carries an extension in its last segment; a directory is written
-        # with a trailing slash (`plugins/`, real on ASK-570). A phrase has neither.
-        last = tok.rstrip("/").rsplit("/", 1)[-1]
-        if not tok.endswith("/") and "." not in last:
+        if verdict == "refuse":
+            if tok not in unplaceable:
+                unplaceable.append(tok)
             continue
         if tok not in seen:
             seen.add(tok)
             paths.append(tok)
-    return paths
+    return paths, unplaceable
 
 
 def recover_paths(description: str, ps) -> tuple:
@@ -155,9 +189,9 @@ def recover_paths(description: str, ps) -> tuple:
             continue
         if ps._UNKNOWN_RE.search(value):
             return [], f"`{label}` says the paths are unknown"
-        found = repo_paths_in(value, ps)
-        if found:
-            return found, label
+        found, refused = _mined(value, ps, label)
+        if found or refused:
+            return found, refused or label
     # _dor_fields cannot reach the two commonest live shapes, so they get a block
     # scan. MEASURED on the board 2026-12-15:
     #   `**Files.**` (ASK-6690) has a period, which _LABEL_LINE_RE's [A-Za-z ] class
@@ -171,10 +205,36 @@ def recover_paths(description: str, ps) -> tuple:
     if label:
         if ps._UNKNOWN_RE.search(value):
             return [], f"`{label}` says the paths are unknown"
-        found = repo_paths_in(value, ps)
-        if found:
-            return found, label
+        found, refused = _mined(value, ps, label)
+        if found or refused:
+            return found, refused or label
     return [], "no readable repo-relative path in the Definition of Ready"
+
+
+def _mined(value: str, ps, label: str) -> tuple:
+    """(paths, "") to write, or ([], why) to refuse this ticket whole.
+
+    Two ways a list refuses, both of them "leave the ticket exactly as it was and
+    let it keep running sequentially", which is the state it is already in:
+
+    1. A token nobody can place. Dropping it writes a line narrower than the list
+       (review r1 major 2, the false-parallel defect); writing it declares a span
+       the ticket never named (`before/after`, measured on ASK-5765). Neither is
+       allowed, so the ticket is not touched and the token is named in the report.
+    2. Every path is a bare basename. The gate reads those -- `converge.sh`
+       overlaps any file with that name -- so such a line is honest and useless:
+       the ticket reads as DECLARED, goes sequential anyway, and this sweep skips
+       it as already readable forever after. A basename beside a real path is a
+       different case and is written, because dropping it is the narrowing above.
+    """
+    found, unplaceable = repo_paths_in(value, ps)
+    if unplaceable:
+        return [], (f"cannot place {', '.join('`%s`' % t for t in unplaceable[:3])} "
+                    f"from `{label}`; a narrower line would read as a false parallel")
+    if found and all("/" not in p for p in found):
+        return [], (f"`{label}` names only bare basenames ({', '.join(found[:3])}), "
+                    f"which declare a ticket that still cannot go parallel")
+    return found, ""
 
 
 _BLOCK_HEADER_RE = re.compile(
