@@ -147,6 +147,30 @@ case "${1:-help}" in
     shift || true
     ANTHROPIC_MODEL="${ANTHROPIC_MODEL:-claude-opus-5}" \
       python3 "$KIPI_HOME/q-system/.q-system/scripts/linear-dor-drafter.py" "$@"
+    dor_rc=$?
+    # SAME JOB, SAME BOARD, RIGHT AFTER THE DRAFTER (ASK-7125). The drafter now
+    # refuses to WRITE a DoR whose Files line parallel_eligibility.dor_files()
+    # cannot read, which fixes inflow. This sweep fixes the tickets a HUMAN filed:
+    # 24 of the 81 open owner:sana issues on 2026-12-15 named their paths under a
+    # label prd_split's parser does not map to `files` (`**Allowed files**`,
+    # `**Files.**`, an unbolded `* Files:`), so the dispatcher read no declaration
+    # and every pick came out sequential.
+    #
+    # It copies paths out of the ticket's own text, never invents one, verifies
+    # each rewrite by running it back through parallel_eligibility itself, and
+    # drops anything that still does not read. Idempotent: with nothing to
+    # recover it writes nothing (measured right after the first apply: "0 would
+    # gain a readable Files line").
+    #
+    # Its exit never masks the drafter's: the drafter is the job, this is a
+    # sweep, and a sweep that cannot reach Linear must not report the night as
+    # the drafter's failure.
+    if [ "${1:-}" = "--apply" ] || [ "${2:-}" = "--apply" ]; then
+      python3 "$KIPI_HOME/q-system/.q-system/scripts/dor-files-backfill.py" --apply || true
+    else
+      python3 "$KIPI_HOME/q-system/.q-system/scripts/dor-files-backfill.py" || true
+    fi
+    exit "$dor_rc"
     ;;
   alert-triage)
     # Triage the fleet-alert bucket. alert-to-linear.py files
