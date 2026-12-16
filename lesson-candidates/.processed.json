@@ -1955,5 +1955,137 @@
     "status": "published",
     "date": "2026-12-05",
     "lesson_id": "use-a-normal-signed-out-browser-for-public-pages-when-automa"
+  },
+  "hand-cumulative-revision-notes-live-in-a-working-file": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "cumulative-revision-notes-live-in-a-working-file"
+  },
+  "hand-collect-broad-assess-strictly-report-precisely": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "collect-broad-assess-strictly-report-precisely"
+  },
+  "hand-run-the-ci-invocation-not-the-default-one": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "run-the-ci-invocation-not-the-default-one"
+  },
+  "hand-a-check-s-evidence-must-not-come-from-the-thing-under-test": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "a-check-s-evidence-must-not-come-from-the-thing-under-test"
+  },
+  "hand-a-parser-fixture-is-a-captured-payload-not-a-hand-written-one": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "a-parser-fixture-is-a-captured-payload-not-a-hand-written-one"
+  },
+  "hand-a-gate-too-slow-for-its-door-gets-bypassed": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "a-gate-too-slow-for-its-door-gets-bypassed"
+  },
+  "hand-a-gate-verifies-the-tree-it-reads-not-the-door-it-sits-at": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "a-gate-verifies-the-tree-it-reads-not-the-door-it-sits-at"
+  },
+  "hand-take-a-grandfather-baseline-at-merge-not-at-authoring": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "take-a-grandfather-baseline-at-merge-not-at-authoring"
+  },
+  "hand-a-word-based-nothing-new-filter-drops-real-news": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "a-word-based-nothing-new-filter-drops-real-news"
+  },
+  "hand-masking-check-the-synthetic-words-and-the-unregistered-names": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "masking-check-the-synthetic-words-and-the-unregistered-names"
+  },
+  "hand-hold-a-model-judge-s-allow-with-a-closed-positive-shape": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "hold-a-model-judge-s-allow-with-a-closed-positive-shape"
+  },
+  "hand-mutation-test-the-detector-not-only-the-code": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "mutation-test-the-detector-not-only-the-code"
+  },
+  "hand-a-refusal-s-yet-is-a-claim-about-the-future": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "a-refusal-s-yet-is-a-claim-about-the-future"
+  },
+  "hand-enumerate-a-gate-s-count-with-its-own-walker-not-a-grep": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "enumerate-a-gate-s-count-with-its-own-walker-not-a-grep"
+  },
+  "hand-review-evidence-is-extracted-by-code-never-retyped": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "review-evidence-is-extracted-by-code-never-retyped"
+  },
+  "hand-re-measure-a-reviewer-s-claim-about-its-own-fix": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "re-measure-a-reviewer-s-claim-about-its-own-fix"
+  },
+  "hand-check-sibling-columns-before-adding-or-overwriting-a-field": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "check-sibling-columns-before-adding-or-overwriting-a-field"
+  },
+  "hand-probe-a-template-job-s-last-run-before-copying-it": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "probe-a-template-job-s-last-run-before-copying-it"
+  },
+  "hand-a-silent-input-window-hides-the-one-record-you-need": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "a-silent-input-window-hides-the-one-record-you-need"
+  },
+  "hand-measure-disk-and-instance-size-before-a-full-copy-dry-run": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "measure-disk-and-instance-size-before-a-full-copy-dry-run"
+  },
+  "hand-a-triage-note-s-ranking-and-stated-fix-are-hypotheses": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "a-triage-note-s-ranking-and-stated-fix-are-hypotheses"
+  },
+  "hand-a-zero-yield-run-check-every-filter-before-calling-the-source-dry": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "a-zero-yield-run-check-every-filter-before-calling-the-source-dry"
   }
 }
