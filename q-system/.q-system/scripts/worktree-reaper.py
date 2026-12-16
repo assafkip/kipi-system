@@ -86,13 +86,21 @@ ALERT = os.path.join(HERE, "alert-to-linear.py")
 # The list is deliberately the measured census and nothing wider: a glob here is
 # a licence to remove a tree with --force, so a pattern that could ever name
 # work (a `.py`, a test, a case file) does not belong in it.
+#
+# NOT LITTER, and the first round of this PR had it wrong (PR #1220 finding 1):
+# `q-system/output/rca/rca-*-round-cap-*.md`. An RCA is the only record of why
+# three rounds failed, and `.gitignore` lines 39-46 exist to un-ignore
+# `q-system/output/rca/*.md` precisely because the `output/**` rule once meant
+# "no RCA ever reached git and a lost checkout lost every postmortem". Calling it
+# litter force-removed the tree and skipped salvage, which destroys the one file
+# the ignore-negation was written to keep. An RCA-only tree now reads DIRTY: kept,
+# or salvaged into a bundle, both of which preserve the document.
 LITTER_PATHS = [
     "q-system/memory/.sycophancy-monthly-stamp",
     ".active-case", "*/.active-case",
     "memory/investigation-state.md", "*/memory/investigation-state.md",
     ".sana-blocked-capability", ".sana-blocked-capability.probe",
     ".sana-needs-scope", ".codex-blocked-capability",
-    "q-system/output/rca/rca-*-round-cap-*.md",
     ".pr-body*.md", ".fetch-issue.py",
 ]
 DEFAULTS = {"roots": [], "min_idle_hours": 6, "alarm_below_gb": 10,

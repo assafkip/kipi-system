@@ -1029,6 +1029,23 @@ def test_litter_in_a_modified_tracked_file_is_removed_too(env):
     assert out["removed"] == [os.path.realpath(wt)], out["kept"]
 
 
+def test_a_merged_tree_holding_only_a_round_cap_rca_is_kept(env):
+    """PR #1220 finding 1. An RCA is the record of why three rounds failed, and
+    .gitignore 39-46 un-ignores q-system/output/rca/*.md for exactly that reason.
+    Round 1 of this PR listed it as litter, so a merged RCA-only tree was removed
+    with --force AND skipped the salvage branch, destroying the postmortem. It must
+    read DIRTY: that keeps the tree, and salvage_verdict/_snapshot (`git add -A`)
+    put the file in the bundle if the tree is later salvaged. Either way it lives."""
+    wt = env.make("done", merged=True)
+    rca = wt / "q-system" / "output" / "rca" / "rca-ask-401-round-cap-2026-11-10.md"
+    rca.parent.mkdir(parents=True)
+    rca.write_text("# why three rounds failed\n")
+    out = mod.run(_litter_cfg(env), apply=True, now=LATER)
+    assert out["removed"] == [], out["removed"]
+    assert out["kept"][os.path.realpath(wt)] == mod.DIRTY
+    assert rca.read_text() == "# why three rounds failed\n"
+
+
 def test_an_unmerged_litter_only_tree_is_still_kept(env):
     """Litter clears the dirty gate; it never decides merged-ness (DoR outcome 3)."""
     wt = env.make("wip")
@@ -1058,10 +1075,11 @@ def test_the_shipped_config_litter_list_covers_the_measured_paths(env):
               "q-investigate/memory/investigation-state.md",
               ".sana-blocked-capability", ".sana-blocked-capability.probe",
               ".sana-needs-scope", ".codex-blocked-capability",
-              "q-system/output/rca/rca-ask-401-round-cap-2026-11-10.md",
               ".pr-body-ask-7128.md", ".fetch-issue.py"):
         assert mod._all_litter([p], {"litter_paths": pats}), p
     for p in ("chief/launchd.py", "pyproject.toml", "tests/test_triage_rails_mutation.py",
               "q-system/output/rca/rca-conclusions-before-evidence-2026-07-28.md",
+              # PR #1220 finding 1: EVERY RCA is a record, round-cap ones included.
+              "q-system/output/rca/rca-ask-401-round-cap-2026-11-10.md",
               "q-system/.q-system/scripts/worktree-reaper.py"):
         assert not mod._all_litter([p], {"litter_paths": pats}), p
