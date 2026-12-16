@@ -1,0 +1,1 @@
+"plugins/*/tests \u2014 plugin suites outside v1 scan roots: run by verify.sh through .verify-suites, by a capability/expected_tests declaration, or named in KNOWN_RED in q-system/.q-system/tests/test_plugin_tests_declared.py (ASK-6846)"

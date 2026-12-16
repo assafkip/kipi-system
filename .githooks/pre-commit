@@ -1,0 +1,71 @@
+#!/bin/bash
+set -euo pipefail
+
+# Pre-commit validation for kipi-system skeleton
+# Runs fast checks (phases 0-1) to catch regressions before commit.
+# Install: git config core.hooksPath .githooks
+
+SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+
+# Only run skeleton validation if this IS the skeleton repo (has instance-registry.json at root)
+if [ ! -f "$SCRIPT_DIR/instance-registry.json" ]; then
+    echo "[pre-commit] Not skeleton repo, skipping validation."
+    exit 0
+fi
+
+echo "[pre-commit] Running skeleton validation (phases 0-1)..."
+
+# Phase 0: registry + instance paths exist
+# Phase 1: skeleton integrity (agents, scripts, canonical, voice, CLAUDE.md)
+if ! python3 "$SCRIPT_DIR/validate-separation.py" 1 2>/dev/null; then
+    echo ""
+    echo "[pre-commit] BLOCKED: Skeleton validation failed."
+    echo "Run 'python3 validate-separation.py 1 --verbose' to see details."
+    exit 1
+fi
+
+# Check for protected file changes that need extra review
+PROTECTED_FILES=(
+    "q-system/CLAUDE.md"
+    "q-system/.q-system/token-guard.py"
+    "q-system/.q-system/agent-pipeline/agents/step-orchestrator.md"
+    "q-system/.q-system/agent-pipeline/BUS-PROTOCOL.md"
+    "validate-separation.py"
+    ".claude/settings.json"
+    "settings-template.json"
+    "kipi"
+)
+
+STAGED=$(git diff --cached --name-only)
+PROTECTED_CHANGED=()
+
+for pf in "${PROTECTED_FILES[@]}"; do
+    if echo "$STAGED" | grep -q "^${pf}$"; then
+        PROTECTED_CHANGED+=("$pf")
+    fi
+done
+
+if [ ${#PROTECTED_CHANGED[@]} -gt 0 ]; then
+    echo ""
+    echo "[pre-commit] WARNING: Protected files modified:"
+    for f in "${PROTECTED_CHANGED[@]}"; do
+        echo "  - $f"
+    done
+    echo "These files affect all instances. Review carefully before pushing."
+fi
+
+# Derived-copy-drift guards (RCA rca-derived-copy-drift-2026-06-30):
+# a changed plugin must bump its version (else the version-keyed cache serves a
+# stale copy), and an enforcement hook must not be stranded in settings.json.
+VBUMP="$SCRIPT_DIR/q-system/.q-system/scripts/plugin-version-bump-check.py"
+if [ -f "$VBUMP" ] && ! python3 "$VBUMP" --staged; then
+    echo "[pre-commit] BLOCKED: plugin changed without a version bump (above)."
+    exit 1
+fi
+SYNC="$SCRIPT_DIR/q-system/.q-system/scripts/settings-template-sync-check.py"
+if [ -f "$SYNC" ] && ! CLAUDE_PROJECT_DIR="$SCRIPT_DIR" python3 "$SYNC" --check; then
+    echo "[pre-commit] BLOCKED: settings.json / settings-template.json out of sync (above)."
+    exit 1
+fi
+
+echo "[pre-commit] Validation passed."

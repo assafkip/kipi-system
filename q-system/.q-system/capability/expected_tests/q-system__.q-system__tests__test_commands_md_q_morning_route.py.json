@@ -1,0 +1,4 @@
+{
+ "path": "q-system/.q-system/tests/test_commands_md_q_morning_route.py",
+ "runner": "pytest"
+}

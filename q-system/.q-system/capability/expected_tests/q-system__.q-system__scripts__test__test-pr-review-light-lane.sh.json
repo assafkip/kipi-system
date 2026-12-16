@@ -1,0 +1,4 @@
+{
+ "path": "q-system/.q-system/scripts/test/test-pr-review-light-lane.sh",
+ "runner": "bash"
+}

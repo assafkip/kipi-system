@@ -1,0 +1,9 @@
+{
+  "_ruling": "RULE-2026-11-30-S, founder 2026-11-30, verbatim: \"Whenever one of them runs out, the other one should be the one to run on as a backup.\"",
+  "_how": "Read by q-system/.q-system/scripts/claude_failover.accounts(). Same shape as the consulting writer's config/writer-accounts.json (PR #667). Each entry is a CLAUDE_CONFIG_DIR; a dir that does not exist is skipped; ~/.claude runs with CLAUDE_CONFIG_DIR unset. A run starts on the caller's own login and moves down this list only on that account's usage limit or a login it does not have, and only to an account whose settings carry the same gate hooks (or for a run with no tools). KIPI_CLAUDE_ACCOUNTS points at another file.",
+  "accounts": [
+    "~/.claude-bots",
+    "~/.claude-routines",
+    "~/.claude"
+  ]
+}

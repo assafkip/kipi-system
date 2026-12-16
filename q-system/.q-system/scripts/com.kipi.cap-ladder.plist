@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Nightly cap ladder (ASK-3824): every capped ticket or PR climbs one rung.
+     TEMPLATE, not a loadable plist: __KIPI_REPO__ and __HOME__ are materialized by
+     install-plist.sh. Pinned (job-checkouts.json), so it runs from its own tree at
+     origin/main, never from the shared checkout.
+     Install: install-plist.sh com.kipi.cap-ladder, with its pinned flag.
+
+     EVERY 2 HOURS (ASK-5845, was daily 04:40): a capped PR waited up to 24h for its
+     next rung, and a live run on it added another day. The 04:40 slot protected
+     nothing: the limit, not the clock, bounds the Fable RCA calls, so a limit of 5 stays
+     and it now bounds each run. StartInterval 7200 seconds.
+     No double hyphen in this comment: XML forbids one there. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.kipi.cap-ladder</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string><string>-lc</string>
+    <string>cd __KIPI_REPO__ &amp;&amp; python3 q-system/.q-system/scripts/cap-ladder.py --apply --limit 5</string>
+  </array>
+  <key>StartInterval</key><integer>7200</integer>
+  <!-- THE PATH pr-owner has (ASK-5788, PR #913 round 1): with none, every cap RCA
+       logged "claude binary not found" and the delta review exited 127. -->
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key><string>__HOME__</string>
+    <key>USER</key><string>__USER__</string>
+    <key>LOGNAME</key><string>__USER__</string>
+    <key>PATH</key><string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <!-- Bills the plan, not the API keys: RULE-2026-12-15 (ASK-7120). -->
+    <key>KIPI_FLEET_API_KEYS</key>
+    <string>0</string>
+  </dict>
+  <key>RunAtLoad</key><false/>
+  <key>StandardOutPath</key><string>__HOME__/.config/kipi/cap-ladder.out</string>
+  <key>StandardErrorPath</key><string>__HOME__/.config/kipi/cap-ladder.err</string>
+</dict>
+</plist>

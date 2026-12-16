@@ -1,0 +1,109 @@
+{
+  "_doc": [
+    "Where each launchd job's code runs from (ASK-3966). Read by install-plist.sh and test-job-checkouts.py.",
+    "Founder, 2026-11-08: \"ensure everyitng runs on separate work trees so things done conflict\".",
+    "",
+    "`pinned`: the jobs that run from their own worktree, <HOME>/<pinned_root>/<label>/<repo ident>, detached at",
+    "origin/main and created locked (worktree-reaper.py removes a clean idle worktree already on origin/main; a",
+    "locked one it keeps). kipi-job-pinned.sh advances it at the start of each run, and nothing else touches it.",
+    "OPT-IN, NOT OPT-OUT (PR #632 review, major 1): a label moves only when it is listed here and reinstalled",
+    "(install-plist.sh --pinned). Pinning every template by default changed 12 renders with no reinstall, and",
+    "fleet-health's plist-drift detector files one Linear issue per drifted label, daily.",
+    "",
+    "`shared_exceptions`: every other committed template, each with its reason, the ticket that moves it and an",
+    "expiry at most 30 days after `since`. test-job-checkouts.py fails a template that is in neither list or in",
+    "both, and a pinned render that reaches outside its own tree with `/..` (PR #632 review, major 2)."
+  ],
+  "applies_to_ident": "kipi-system",
+  "pinned_root": ".local/state/kipi/jobs",
+  "pinned": [
+    "com.kipi.browser-session-deadman",
+    "com.kipi.browser-session-health",
+    "com.kipi.cap-ladder",
+    "com.kipi.capability-expiry",
+    "com.kipi.checkout-follow",
+    "com.kipi.dispatch",
+    "com.kipi.fleet-api-report",
+    "com.kipi.fleet-full-suite-scan",
+    "com.kipi.fleet-model-gate-scan",
+    "com.kipi.instance-mirror-push",
+    "com.kipi.launchd-health",
+    "com.kipi.linear-alert-triage",
+    "com.kipi.linear-dor",
+    "com.kipi.linear-not-done-reopen",
+    "com.kipi.linear-owner-sweep",
+    "com.kipi.linear-route-decide",
+    "com.kipi.linear-triage-health",
+    "com.kipi.new-setup-check",
+    "com.kipi.owner-assaf-route",
+    "com.kipi.pr-owner",
+    "com.kipi.review-outcome-watch",
+    "com.kipi.spillover-linear-check",
+    "com.kipi.stall-check",
+    "com.kipi.stall-sweep",
+    "com.kipi.triage-liveness",
+    "com.kipi.worktree-reaper"
+  ],
+  "shared_exceptions": {
+    "com.kipi.lessons-daily": {
+      "reason": "Git plan step 5 (ASK-7062): com.kipi.checkout-follow now owns the shared checkout's fast-forward, so sync_skel_to_main is only a precondition check before a fan-out. Two things still hold it here: kipi-update.sh fans out only from a checkout ON main and AT origin/main and refuses a detached HEAD, which is what a pinned tree is; and it writes the tracked q-system/output/lessons-daily.out in its checkout, which would make a pinned tree dirty and refuse every advance. It moves when kipi-system's step 2 moves that output to the state dir and the updater accepts a detached HEAD at origin/main. Owner: Sana.",
+      "ticket": "ASK-7062",
+      "since": "2026-12-14",
+      "expires": "2027-01-13"
+    },
+    "com.kipi.openloops-heartbeat": {
+      "reason": "Git plan step 5 (ASK-7062): paused in launchd-paused.txt on 2026-12-14 and unloaded, and reinstalling it to repoint it would load it. It also writes the tracked q-system/memory/open-loops.json in its checkout. If it resumes, step 2 moves that file first and then it is pinned. Owner: Sana.",
+      "ticket": "ASK-7062",
+      "since": "2026-12-14",
+      "expires": "2027-01-13"
+    },
+    "com.kipi.weekly-improve": {
+      "reason": "Git plan step 3 blocker (ASK-7062): it writes q-system/output/weekly-improve.log in its checkout, and its steps read other jobs' untracked output there. Pinned, every input would be empty and loop_starvation would alarm. It moves when kipi-system's step 2 moves those outputs to the state dir, before step 5. Owner: Sana.",
+      "ticket": "ASK-7062",
+      "since": "2026-12-14",
+      "expires": "2027-01-13"
+    },
+    "com.kipi.voice-refresh": {
+      "reason": "Git plan step 3 blocker (ASK-7062): its stdout and stderr go to q-system/output in the checkout, and voice_refresh.py --stale-check reads the untracked voice corpus there. Pinned, the stale check would find nothing and the unanswered-delta signal (ASK-3405) would go quiet. It moves when kipi-system's step 2 moves the corpus to the state dir, before step 5. Owner: Sana.",
+      "ticket": "ASK-7062",
+      "since": "2026-12-14",
+      "expires": "2027-01-13"
+    },
+    "com.kipi.fleet-health": {
+      "reason": "Git plan step 5 (ASK-7062): its plist-drift detector renders every template from its own checkout and, by design, reports UNKNOWN from any worktree (render-root-is-a-worktree), and its healer reinstalls through install-plist.sh, which refuses --all from a worktree. Pinned, drift would never be checked or healed. It moves once drift renders and heals against the primary checkout resolved from git-common-dir (the KIPI_JOB_READS_PRIMARY seam) instead of its own root. Until then com.kipi.checkout-follow fast-forwards the shared checkout when main moves, but only while its tracked changes stay inside allow_dirty; any other tracked change holds it and pages once (dirty), so current code is not guaranteed. Owner: Sana.",
+      "ticket": "ASK-7062",
+      "since": "2026-12-14",
+      "expires": "2027-01-13"
+    },
+    "com.kipi.lessons-drift": {
+      "reason": "Git plan step 5 (ASK-7062): it reads lessons-daily's streak file and escalations ledger from q-system/output in its own checkout (the reporter's report()). Pinned, it would read neither and report COULD NOT READ on every run. It moves with lessons-daily, after kipi-system's step 2. Owner: Sana.",
+      "ticket": "ASK-7062",
+      "since": "2026-12-14",
+      "expires": "2027-01-13"
+    },
+    "com.kipi.linear-daily-digest": {
+      "reason": "Not installed on this machine (2026-11-08), so it was not measured; it moves when it is next installed. Re-dated 2026-12-13 under ASK-6707: the migration ticket ASK-3967 was canceled in the 2026-12-11 backlog cut, so no move is scheduled; this expiry re-asks whether one is.",
+      "ticket": "ASK-6707",
+      "since": "2026-12-13",
+      "expires": "2027-01-12"
+    },
+    "com.kipi.morning-brief-deadman": {
+      "reason": "Not installed on this machine (2026-11-08), so it was not measured; it moves when it is next installed. Re-dated 2026-12-13 under ASK-6707: the migration ticket ASK-3967 was canceled in the 2026-12-11 backlog cut, so no move is scheduled; this expiry re-asks whether one is.",
+      "ticket": "ASK-6707",
+      "since": "2026-12-13",
+      "expires": "2027-01-12"
+    },
+    "com.kipi.morning-brief": {
+      "reason": "Not installed on this machine (2026-11-08), so it was not measured; it moves when it is next installed. Re-dated 2026-12-13 under ASK-6707: the migration ticket ASK-3967 was canceled in the 2026-12-11 backlog cut, so no move is scheduled; this expiry re-asks whether one is.",
+      "ticket": "ASK-6707",
+      "since": "2026-12-13",
+      "expires": "2027-01-12"
+    },
+    "com.kipi.morning-inbox": {
+      "reason": "Not installed on this machine (2026-11-08), so it was not measured; it moves when it is next installed. Re-dated 2026-12-13 under ASK-6707: the migration ticket ASK-3967 was canceled in the 2026-12-11 backlog cut, so no move is scheduled; this expiry re-asks whether one is.",
+      "ticket": "ASK-6707",
+      "since": "2026-12-13",
+      "expires": "2027-01-12"
+    }
+  }
+}

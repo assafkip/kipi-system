@@ -1,0 +1,5 @@
+{
+ "path": "q-system/.q-system/scripts/test/test_cap_ladder_suffix_lane.py",
+ "runner": "python3",
+ "timeout_s": 180
+}
