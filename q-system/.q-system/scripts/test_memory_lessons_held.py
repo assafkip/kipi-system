@@ -262,6 +262,11 @@ ROWS = (
      "duplicate-exactly-means-a-clean-copy-with-empty-data",
      "build a clone script that duplicates the investigations tool exactly into a new repo but starts from scratch for the data",
      "act on the literal ask"),
+    ("triage-undercounts-flips-are-builds",
+     "triage-undercounts-flips-are-builds",
+     "a-port-parity-flip-is-a-build-until-diffed-against-the-original",
+     "fix the parity gate rows: flip the ported enrich surface to faithful, the triage code read of the port says it is already built",
+     "never flip a parity row to faithful on a triage code read of the port"),
 )
 
 
