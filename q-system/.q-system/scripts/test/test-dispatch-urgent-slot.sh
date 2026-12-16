@@ -209,6 +209,24 @@ else
   bad "case 5: the slot reaches a non-home repo" "$(ctx)"
 fi
 
+# --- 6: the daily cap is a counter file (ASK-7149) ---------------------------
+# Memory note `a-daily-cap-is-a-file-he-resets-it-not-tomorrow` (founder 2026-09-22:
+# "reset the cap. we are not waiting for tomorrow"): a full count stops the tick, and
+# writing 0 to the same file lets the very next tick dispatch, no clock wait.
+new_day "ASK-1 3" "" ""
+BUDGET_DAY="$(date -v-7H +%Y-%m-%d 2>/dev/null || date -d '-7 hours' +%Y-%m-%d)"
+printf '999' > "$WORK/home/.config/kipi/dispatch-count-$BUDGET_DAY"
+run_dispatch
+C6A="$(calls)"; CAPLOG="$(grep -c 'DAILY CAP' "$DLOG" 2>/dev/null || true)"
+printf '0' > "$WORK/home/.config/kipi/dispatch-count-$BUDGET_DAY"
+run_dispatch
+C6B="$(calls)"
+if [ -z "$C6A" ] && [ "${CAPLOG:-0}" -ge 1 ] && [ -n "$C6B" ]; then
+  ok "case 6: a full count file stops the tick; writing 0 to it lets the next tick dispatch"
+else
+  bad "case 6: the daily cap is a resettable counter file" "capped calls: [$C6A] cap lines: [$CAPLOG] after reset: [$C6B]"
+fi
+
 echo
 echo "-------- $PASS passed, $FAIL failed --------"
 [ "$FAIL" = "0" ]

@@ -993,6 +993,8 @@ if [ "$SUM" = "$(shasum -a 256 "$T/.claude/settings.json" | awk '{print $1}')" ]
   ok "replace on settings.json wrote nothing"
 else bad "replace MUTATED settings.json"; fi
 
+# Holds Sana's memory note agent-file-edits-need-new-ruled-section (ASK-7149): an agent
+# file takes a new ruled section via insert_before; replace on .claude/agents/ is refused.
 cat > "$T/rep-agent.json" <<'JSON'
 {
   "schema_version": 1, "slug": "replace-agent", "reason": "reach an agent file",
