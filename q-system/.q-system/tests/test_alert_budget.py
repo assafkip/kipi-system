@@ -10,6 +10,7 @@ one-detector flood is 2026-09-13's shape (114 alerts in a day, the 45-day max).
 Everything runs against a tmp state dir and a stub Linear. Nothing here can
 reach ~/.cache/kipi or the real board.
 """
+# Holds memory note ticket-creation-is-the-backlog-problem (ASK-7149): a bot's filing is capped in code, not by an instruction.
 import importlib.util
 import os
 
