@@ -86,7 +86,14 @@ export KIPI_DISPATCH_LIVE_PATTERN="FIXTURETAG converge"
 # per spawn, which is what the first run of this file did. Detaching the fds is
 # what makes the pid readable immediately.
 spawn_fake_converge() {
-  bash -c 'exec -a "FIXTURETAG converge.sh --issue '"$1"' --max-rounds 3" sleep 60' >/dev/null 2>&1 &
+  # NOT `converge.sh` IN THE ARGV (PR #1216, validate run on 0076c49c). The
+  # capability gate runs suites concurrently, and every OTHER dispatch suite counts
+  # with the default pattern `converge\.sh --issue` over the global process table.
+  # A fake named converge.sh here read there as a live run: disk-floor case 4 and
+  # fill-verdict case 2 hit "skip: 1 converge run(s) live" and went red. This name
+  # still matches this suite's own FIXTURETAG pattern and the `--issue N` identity
+  # check, and matches nobody else's.
+  bash -c 'exec -a "FIXTURETAG converge-fixture --issue '"$1"' --max-rounds 3" sleep 60' >/dev/null 2>&1 &
   echo $! >> "$WORK/pids"
   echo $!
 }
