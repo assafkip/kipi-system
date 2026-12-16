@@ -26,8 +26,10 @@ if [ -n "${CI:-}" ] || ! command -v python3 >/dev/null 2>&1; then
 fi
 state=${KIPI_VERIFY_LOCK_DIR:-$HOME/.local/state/kipi}
 mkdir -p "$state"
+# verify.flock, not verify.lock: r1 of this change left verify.lock as a directory
+# on any machine that ran it (review of #1261 r2), and open() on a directory raises.
 exec python3 -I -c '
-import fcntl, os, subprocess, sys, time
+import fcntl, os, signal, subprocess, sys, time
 lock_path, wait_s, poll_s, nice_n, target = sys.argv[1], float(sys.argv[2]), float(sys.argv[3]), sys.argv[4], sys.argv[5]
 fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o644)
 start, told = time.monotonic(), False
@@ -45,5 +47,25 @@ while True:
             told = True
         time.sleep(poll_s)
 os.ftruncate(fd, 0); os.pwrite(fd, str(os.getpid()).encode(), 0)
-sys.exit(subprocess.call(["nice", "-n", nice_n, "bash", target] + sys.argv[6:]))
-' "$state/verify.lock" "${KIPI_VERIFY_LOCK_WAIT:-3600}" "${KIPI_VERIFY_LOCK_POLL:-5}" "$nice_n" "$target" "$@"
+# The child runs in its own process group. A signal to this holder takes the whole
+# group down BEFORE the lock is released, so the next run never starts on top of an
+# orphaned verify (review of #1261 r2).
+child = subprocess.Popen(["nice", "-n", nice_n, "bash", target] + sys.argv[6:], start_new_session=True)
+def _stop(signum, _frame):
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(child.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            break  # macOS gives EPERM, not ESRCH, for a group with only zombies left
+        try:
+            child.wait(timeout=10)
+            break
+        except subprocess.TimeoutExpired:
+            continue
+        except Exception:
+            break
+    sys.exit(128 + signum)
+for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signal.signal(s, _stop)
+sys.exit(child.wait())
+' "$state/verify.flock" "${KIPI_VERIFY_LOCK_WAIT:-3600}" "${KIPI_VERIFY_LOCK_POLL:-5}" "$nice_n" "$target" "$@"

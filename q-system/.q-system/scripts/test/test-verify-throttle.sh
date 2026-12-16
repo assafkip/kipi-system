@@ -56,6 +56,18 @@ case "$out" in *"verify.sh: COLLISION"*) ok "refusal carries verify.sh: COLLISIO
 printf 'exit 7\n' > "$tmp/bad.sh"; bash "$T" "$tmp/bad.sh"; rc=$?
 [ "$rc" = 7 ] && ok "exit status passes through" || no "exit status lost ($rc)"
 
+# 8. SIGTERM to the holder takes its verify down before the lock frees (r2 major).
+bash "$T" "$tmp/fake.sh" "$tmp/t" 30 & pt=$!
+sleep 1
+kill -TERM $pt; wait $pt 2>/dev/null
+sleep 0.5
+if pgrep -f "fake.sh $tmp/t" >/dev/null; then no "verify child outlived the SIGTERMed holder"; else ok "SIGTERM takes the child down"; fi
+bash "$T" "$tmp/fake.sh" "$tmp/t2" 0.1; grep -q end "$tmp/t2" && ok "lock free after SIGTERM" || no "lock held after SIGTERM"
+
+# 9. A leftover verify.lock DIRECTORY from r1 does not break the run (r2 minor).
+mkdir -p "$tmp/state/verify.lock"
+bash "$T" "$tmp/fake.sh" "$tmp/l" 0.1; grep -q end "$tmp/l" && ok "old lock directory is ignored" || no "old lock directory broke the run"
+
 # 7. verify.sh routes through the throttle, and runs unthrottled when copied alone.
 V="$HERE/../../verify.sh"
 grep -q 'scripts/verify-throttle.sh' "$V" && ok "verify.sh calls the throttle" || no "verify.sh does not call the throttle"
