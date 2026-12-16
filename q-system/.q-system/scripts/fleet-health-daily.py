@@ -2855,8 +2855,15 @@ def read_sweep_history(path=None) -> list:
     return rows
 
 
-def read_reach_audit() -> dict | None:
+def read_reach_audit():
     """{instance name: audit row} from `fleet-reach-audit.py --json`, or None.
+
+    NO `-> dict | None`. com.kipi.fleet-health.plist runs this file under
+    `/usr/bin/python3`, not the homebrew interpreter a session gets, and a PEP 604
+    union in a def line is evaluated at import time. On a system python below 3.10
+    that is a TypeError that takes the WHOLE daily sweep down, not just this
+    detector. Every other annotation in this file is a bare `list` or `dict` for
+    the same reason; this was the only union and it is gone.
 
     WHY (ASK-3678): `failed_names` is a list of names and nothing else, so every
     newly-failing instance read as "stopped receiving fleet updates" whether the
@@ -2918,11 +2925,26 @@ def _reach_reason(audited: dict) -> str:
     round trip is what ASK-3678 cost: the ticket said "run the audit for the
     reason" and the reason was one line of output.
     """
+    verdict = audited.get("verdict")
     paths = ", ".join(f"`{item.get('path')}` ({item.get('kind')})"
                       for item in (audited.get("blocked_by") or []))
     red = ", ".join(audited.get("gates_red") or [])
-    detail = paths or (f"red gate: {red}" if red else "no blocking path reported")
-    return f"\n\nReason: `fleet-reach-audit.py` says {audited.get('verdict')} - {detail}."
+    if paths:
+        detail = paths
+    elif red:
+        detail = f"red gate: {red}"
+    elif verdict == "WOULD-SYNC":
+        # Measured 2026-12-16: 8 of 9 regression findings land here. The audit
+        # replicates ONE refusal, kipi-update.sh's dirty-tree guard, so a sweep
+        # that failed by any other route reads clean when re-checked later. Say
+        # that the reason is still unknown rather than letting a bare WOULD-SYNC
+        # read as "the audit disagrees with the sweep" (sp-b9248f44).
+        detail = ("nothing blocks it NOW, so either the blocker cleared since the "
+                  "sweep or the sweep failed by a route this audit does not model "
+                  "(a red pre-commit gate, or an error mid-sync). Reason still unknown")
+    else:
+        detail = "no blocking path reported"
+    return f"\n\nReason: `fleet-reach-audit.py` says {verdict} - {detail}."
 
 
 def sweep_findings(rows, reach=None) -> list:
