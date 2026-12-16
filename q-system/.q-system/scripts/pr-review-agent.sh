@@ -712,7 +712,7 @@ done
 # round keyed by issue id and head branch; the count is the larger of the two views, so
 # neither a new PR number nor a moved marker lowers it. A failed read of the PR is unknown:
 # the per-PR count stands (the same hands-off rule as the reopen check).
-WORK_ISSUE=""; WORK_BRANCH=""; _rb_ref=""
+WORK_ISSUE=""; WORK_BRANCH=""; _rb_ref=""; _rb_fresh=0
 if [ "$REPLAY" != "1" ] && _wm="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json headRefName,title -q '.headRefName + "\t" + .title' 2>/dev/null)"; then
   WORK_BRANCH="${_wm%%$'\t'*}"
   WORK_ISSUE="$(printf '%s' "${_wm#*$'\t'}" | grep -oE 'ASK-[0-9]+' | head -1)"
@@ -721,7 +721,11 @@ if [ "$REPLAY" != "1" ] && _wm="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json hea
   # it is merged work, not this PR's work (ASK-7106). Fetched fresh; a stale origin/<base> hides a merge.
   _rb_name="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null || true)"
   [ -n "$_rb_name" ] || _rb_name="main"
-  [ "${KIPI_REVIEW_LOCAL_DIFF_NO_FETCH:-0}" = 1 ] || git -C "$REVIEW_REPO" fetch -q origin "$_rb_name" 2>/dev/null || true
+  # _rb_fresh says whether the tip below was fetched this run (ASK-7148): a failed fetch leaves a
+  # stale origin/<base> that hides a merge, and the reopen guard must not refuse on it.
+  if [ "${KIPI_REVIEW_LOCAL_DIFF_NO_FETCH:-0}" = 1 ] || git -C "$REVIEW_REPO" fetch -q origin "$_rb_name" 2>/dev/null; then
+    _rb_fresh=1
+  fi
   _rb_ref="$(git -C "$REVIEW_REPO" rev-parse --verify --quiet "refs/remotes/origin/${_rb_name}^{commit}" 2>/dev/null \
     || git -C "$REVIEW_REPO" rev-parse --verify --quiet "refs/heads/${_rb_name}^{commit}" 2>/dev/null || true)"
   _wk="$(python3 "$SCRIPT_DIR/review-rounds.py" count --dir "$ENGINE_DIR" --slug "$REVIEW_SLUG" --issue "$WORK_ISSUE" --branch "$WORK_BRANCH" --head "${HEAD_SHA:-}" --repo "$REVIEW_REPO" --base "${_rb_ref:-}" 2>/dev/null || true)"
@@ -782,6 +786,11 @@ if [ "$REPLAY" != "1" ] && [ "$PRIOR_ROUNDS" -lt "$MAX_ROUNDS" ]; then
         if [ -z "$_rb_ref" ]; then
           _rb_name="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null || true)"
           [ -n "$_rb_name" ] || _rb_name="main"
+          # Fetched here too (ASK-7148): this path runs exactly when the count block's read failed,
+          # so nothing has refreshed origin/<base> yet, and a stale tip hides merged capped work.
+          if [ "${KIPI_REVIEW_LOCAL_DIFF_NO_FETCH:-0}" = 1 ] || git -C "$REVIEW_REPO" fetch -q origin "$_rb_name" 2>/dev/null; then
+            _rb_fresh=1
+          fi
           _rb_ref="$(git -C "$REVIEW_REPO" rev-parse --verify --quiet "refs/remotes/origin/${_rb_name}^{commit}" 2>/dev/null \
             || git -C "$REVIEW_REPO" rev-parse --verify --quiet "refs/heads/${_rb_name}^{commit}" 2>/dev/null || true)"
         fi
@@ -790,6 +799,14 @@ if [ "$REPLAY" != "1" ] && [ "$PRIOR_ROUNDS" -lt "$MAX_ROUNDS" ]; then
         fi
         if [ "$_head" != "$_ohead" ] && [ -n "${HEAD_SHA:-}" ] \
            && ! git -C "$REVIEW_REPO" merge-base --is-ancestor "$_osha" "$HEAD_SHA" 2>/dev/null; then
+          continue
+        fi
+        # ANOTHER BRANCH CARRYING THE CAPPED HEAD, AND THE BASE TIP COULD NOT BE FETCHED (ASK-7148).
+        # The capped work may have merged after the stale tip, and every PR cut from the real base
+        # carries it. Unknown, not refused: the same standard as the failed body read below. The
+        # round count, keyed by issue and branch, still bounds this PR.
+        if [ "$_head" != "$_ohead" ] && [ "$_rb_fresh" != 1 ]; then
+          echo "  WARN: could not fetch the base branch; reopen check of capped #$_n skipped (unknown, not refused)" >&2
           continue
         fi
       fi

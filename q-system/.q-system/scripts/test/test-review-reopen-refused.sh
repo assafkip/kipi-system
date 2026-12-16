@@ -60,6 +60,9 @@ git init -q --bare "$WORK/origin.git"
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$WORK/origin.git.insteadOf" \
   GIT_CONFIG_VALUE_0="https://github.com/example-owner/example-repo.git"
 SHA="$(git -C "$WORK/skel" rev-parse HEAD)"
+# The stand-in origin carries the base branch, as GitHub does: the reopen guard fetches it, and a
+# failed base fetch now means "unknown" (ASK-7148), so an origin without main would mute the guard.
+git -C "$WORK/origin.git" fetch -q "$WORK/skel" "main:main" || fail "could not seed main into the bare origin"
 
 GH_LOG="$WORK/gh-calls.txt"; : > "$GH_LOG"
 cat > "$STUB/gh" <<EOF
@@ -239,6 +242,43 @@ PRNUM=16 run_reviewer "$WORK/p16.out" --post
 [ "$(calls)" = "$((before + 1))" ] || fail "a failed count-side gh read re-refused merged capped work:
 $(tail -20 "$WORK/p16.out")"
 ok "failed count-side gh read: the guard still finds the base tip, new work reviewed"
+printf '%s\n' "$CAPPED_X" > "$WORK/osha-1"
+
+# A FAILED gh READ PLUS A STALE BASE TIP (ASK-7148). The count block's read fails, so nothing fetched
+# the base; the local origin/main still points at SHA, but on the origin the capped work Z merged
+# (main = M, a child of Z). The new PR is cut from the real main, so it carries Z. Without a fetch in
+# the guard's fallback the stale tip hides the merge and the PR is refused as a reopen.
+CAPPED_Z="$(G -C "$WORK/skel" commit-tree "$_tree" -p "$SHA" -m capped-z)"
+MERGED_M="$(G -C "$WORK/skel" commit-tree "$_tree" -p "$CAPPED_Z" -m merged-z)"
+HEAD_W="$(G -C "$WORK/skel" commit-tree "$_tree" -p "$MERGED_M" -m new-work)"
+git -C "$WORK/origin.git" fetch -q "$WORK/skel" "+$MERGED_M:refs/heads/main" || fail "could not move the bare origin's main"
+git -C "$WORK/skel" update-ref refs/remotes/origin/main "$SHA"
+printf '%s\n' "$CAPPED_Z" > "$WORK/osha-1"
+printf 'sana/ask-9-later\tOPEN\tLater work on the ticket (ASK-9)\n' > "$WORK/meta-17"
+printf '%s\n' "$HEAD_W" > "$WORK/head-17"
+: > "$WORK/workmeta-fails-17"
+before="$(calls)"
+PRNUM=17 run_reviewer "$WORK/p17.out" --post
+[ "$(calls)" = "$((before + 1))" ] || fail "a stale base tip after a failed gh read re-refused merged capped work:
+$(tail -20 "$WORK/p17.out")"
+# Decided, not skipped: a guard that never fetched would also review it, through the unknown path.
+grep -q 'could not fetch the base branch' "$WORK/p17.out" && fail "the guard skipped as unknown instead of fetching the base"
+ok "failed gh read and stale base: the guard fetches the base, new work reviewed"
+
+# THE BASE CANNOT BE FETCHED AT ALL (ASK-7148). Same shape, origin unreachable: whether Z merged is
+# unknown, so the guard warns and does not refuse (the failed-body-read standard).
+git -C "$WORK/skel" update-ref refs/remotes/origin/main "$SHA"
+printf 'sana/ask-9-later\tOPEN\tLater work on the ticket (ASK-9)\n' > "$WORK/meta-18"
+printf '%s\n' "$HEAD_W" > "$WORK/head-18"
+: > "$WORK/workmeta-fails-18"
+before="$(calls)"
+GIT_CONFIG_KEY_0="url.$WORK/no-such-origin.git.insteadOf" PRNUM=18 run_reviewer "$WORK/p18.out" --post
+[ "$(calls)" = "$((before + 1))" ] || fail "an unfetchable base refused new work instead of warning:
+$(tail -20 "$WORK/p18.out")"
+grep -q 'could not fetch the base branch' "$WORK/p18.out" || fail "an unfetchable base was skipped without the warning"
+ok "base cannot be fetched: unknown, warned, new work reviewed"
+git -C "$WORK/origin.git" update-ref refs/heads/main "$SHA"
+git -C "$WORK/skel" update-ref refs/remotes/origin/main "$SHA"
 printf '%s\n' "$CAPPED_X" > "$WORK/osha-1"
 
 # Fresh branch, different issue: reviewed.
