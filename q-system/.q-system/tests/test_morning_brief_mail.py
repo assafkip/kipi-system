@@ -17,6 +17,7 @@ needs him" (clear the stale rows), and `([], error)` is "the ledger could not be
 No live data path. `run_ledger` refuses under pytest and one case asserts that
 refusal, so no test here can read the founder's real Notion ledger by accident.
 """
+# Holds memory note the-founders-inbox-is-the-kipi-backlog-painted-by-the-brief (ASK-7149): the ledger is the one mail reader.
 from __future__ import annotations
 
 import datetime as dt
