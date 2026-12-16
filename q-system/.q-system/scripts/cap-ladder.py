@@ -1047,8 +1047,8 @@ def closed_ticket_pr(issue: str, t: dict, pr: dict, slug: str, apply: bool, repo
 
     Never a silent skip. The ladder CLOSES the PR (branch kept, reopen to undo) when
       - its diff is already on main (the ticket's Done is true, the PR is dead weight), or
-      - the ticket is canceled or duplicate: a person killed the work, and resuming it
-        without one is wrong, or
+      - the ticket is canceled or duplicate: the work was killed on purpose, and resuming it
+        without a ruling is wrong, or
       - the ticket is completed, the diff is not on main and the ladder has climbed three
         rungs: rung 4 files sub-tickets, flips the ticket's state and records a founder ask,
         all of which assume a live ticket (PR #1230 round 2, reproduced).
@@ -1059,7 +1059,7 @@ def closed_ticket_pr(issue: str, t: dict, pr: dict, slug: str, apply: bool, repo
     if slug and pr_diff_on_main(slug, pr):
         why = f"{issue} is {st} in Linear and this PR's diff is already on main; superseded"
     elif st != "completed":
-        why = f"{issue} is {st} in Linear (closed by a person) and the PR's work is not on main; the ladder does not resume it"
+        why = f"{issue} is {st} in Linear (the work was killed on purpose) and the PR's work is not on main; the ladder does not resume it"
     elif rung >= 3:
         why = (f"{issue} is {st} in Linear, the PR's work is not on main, and the ladder spent {rung} rungs on it; "
                "rung 4 assumes a live ticket")
