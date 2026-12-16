@@ -121,8 +121,8 @@ the same two writers wip_release uses, and a fork's one alert and a held PR's on
 alert go through slack-notify.sh to alert-to-linear.py.
 
 CHIEF'S dev/ PRS ARE OWNED HERE. LGTM is retired (ASK-5258, 2026-12-16): its routine
-died with its login, and the chief dev lane's dev/<slug> PRs ("never merges, LGTM
-does") had no consumer, so chief PR #217 sat unreviewed from 2026-10-22 to 11-15.
+died with its login, and the chief dev lane's dev/<slug> PRs (opened by the lane, left
+for LGTM) had no consumer, so chief PR #217 sat unreviewed from 2026-10-22 to 11-15.
 No prefix filter: a dev/ head gets the same review and merge as any other.
 test-pr-owner.py test_dev_prefix_pr_in_chief_is_selected holds it.
 
