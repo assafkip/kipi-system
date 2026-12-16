@@ -151,6 +151,28 @@ def outcome(target: dict, state: str, detail: str) -> str:
     # (PR #1192 review minor 2). `paged` holds every state already delivered; only ok
     # clears it, so a condition that comes back after a real recovery pages again.
     paged = [] if state == "ok" else list(prev.get("paged", []))
+    # The text each delivered page carried, kept so the recovery below can name the
+    # SAME alert (ASK-2551). Re-deriving it from a later `detail` would give a
+    # different message and the ticket the page opened would stay open.
+    paged_msgs = {} if state == "ok" else dict(prev.get("paged_msgs", {}))
+    if state == "ok" and prev.get("paged"):
+        # A real recovery after pages: close every ticket those pages opened. Only
+        # a delivered page is in `paged`, so a state that never paged has nothing
+        # to close, and slack-notify --recovered never opens a ticket.
+        for pstate in prev["paged"]:
+            pmsg = prev.get("paged_msgs", {}).get(pstate)
+            if not pmsg:
+                continue
+            try:
+                rc = subprocess.run(
+                    ["bash", NOTIFY, "--recovered", pmsg,
+                     f"checkout-follow {name} is ok again: {detail}"],
+                    capture_output=True, timeout=120).returncode
+            except (OSError, subprocess.TimeoutExpired):
+                rc = 1
+            if rc != 0:
+                log(f"{name}: recovery report failed (rc {rc}); state kept at {prev.get('state')} so the next tick reports again")
+                return prev.get("state", "ok")
     if (state not in ("ok", "busy") and state not in paged
             and target.get("page", True)):
         msg = f"checkout-follow {state} for {name} ({target['path']}): {detail}"
@@ -162,10 +184,11 @@ def outcome(target: dict, state: str, detail: str) -> str:
             log(f"{name}: page failed (rc {rc}); state kept at {prev.get('state')} so the next tick pages again")
             return prev.get("state", "ok")
         paged.append(state)
+        paged_msgs[state] = msg
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     tmp = _state_file(name).with_suffix(".tmp")
     tmp.write_text(json.dumps({"state": state, "since": since, "detail": detail, "at": now_iso(),
-                               "paged": paged}))
+                               "paged": paged, "paged_msgs": paged_msgs}))
     os.replace(tmp, _state_file(name))
     return state
 
