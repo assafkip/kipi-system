@@ -78,6 +78,11 @@ step 1 "ok: user $RUN_USER, lock $LOCK, python $PY"
 # 2. the reviewed source
 [ "$(sha "$SRC")" = "$PATCHED_SHA256" ] || fail 2 "$SRC is not the reviewed file (sha $(sha "$SRC"))" 65
 step 2 "ok: source is the reviewed rule_gate.py ($PATCHED_SHA256)"
+# The approve command must exist BEFORE anything live moves (PR #1247 review): the new gate
+# keeps only marked tokens, so a gate swapped in without the command that marks them sweeps
+# every founder grant, the exact ASK-7150 state.
+APPROVE_SRC="$HERE/../../plugins/kipi-core/scripts/kipi-approve"
+[ -f "$APPROVE_SRC" ] || fail 2 "$APPROVE_SRC is missing; nothing changed" 72
 
 repro() {  # repro <gate or empty for sandbox copy> <label>
   local out
@@ -171,9 +176,7 @@ step 10 "ok: $RUN_USER reads and runs the gate ($REPRO_LAST)$([ "$NO_CHOWN" = "1
 # marked tokens, so without this step every grant is still swept. It is a protected path,
 # so an agent cannot install it; this run is the founder's hand. Written as the user, so
 # the /opt/homebrew/bin link keeps pointing at a file the user owns.
-APPROVE_SRC="$HERE/../../plugins/kipi-core/scripts/kipi-approve"
 APPROVE_DST="$UHOME/.claude/bin/kipi-approve"
-[ -f "$APPROVE_SRC" ] || fail 11 "$APPROVE_SRC is missing" 72
 as_user mkdir -p "$UHOME/.claude/bin" && as_user cp "$APPROVE_SRC" "$APPROVE_DST.new" \
   && as_user chmod 0755 "$APPROVE_DST.new" && as_user mv -f "$APPROVE_DST.new" "$APPROVE_DST" \
   || fail 11 "could not install $APPROVE_DST" 72

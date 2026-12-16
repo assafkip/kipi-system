@@ -131,5 +131,24 @@ def test_red_reproducer_on_the_source_touches_nothing_live(lock):
     assert not (lock["lock"] / "backups").exists()
 
 
+def test_a_checkout_without_the_approve_command_touches_nothing_live(lock):
+    # PR #1247 review: the new gate keeps only marked tokens, so swapping it in without
+    # the command that writes the mark sweeps every founder grant (ASK-7150). A copy of
+    # this folder with no plugins/ tree beside it must refuse before step 3.
+    stand = lock["tmp"] / "stand" / "gates" / "rule-gate"
+    stand.mkdir(parents=True)
+    for n in ("install-rule-gate.sh", "rule_gate.py"):
+        (stand / n).write_bytes(open(os.path.join(HERE, n), "rb").read())
+    env = {k: v for k, v in os.environ.items() if k not in ("SUDO_USER", "SUDO_UID")}
+    env.update(HOME=str(lock["home"]), KIPI_GATE_LOCK=str(lock["lock"]), KIPI_GATE_NO_CHOWN="1",
+               KIPI_GATE_BASE_SHA256=sha(FAKE_BASE), KIPI_GATE_PYTHON=sys.executable)
+    r = subprocess.run(["bash", str(stand / "install-rule-gate.sh")], capture_output=True,
+                       text=True, env=env, timeout=120)
+    assert r.returncode == 72, r.stdout + r.stderr
+    assert re.search(r"^2\s+FAILED:.*missing", r.stdout, re.M), r.stdout
+    assert lock["gate"].read_bytes() == FAKE_BASE
+    assert not (lock["lock"] / "backups").exists()
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider"]))
