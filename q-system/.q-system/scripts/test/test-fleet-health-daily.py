@@ -1312,6 +1312,10 @@ try:
     fh.subprocess.run = lambda *a, **k: _R("founder-ruling notes: 3 (ACTIVE-UNENFORCED 1, HELD 2); x\n  a")
     check("founder-ruling line is the selector's count line", fh.founder_ruling_line(),
           "  founder-ruling notes: 3 (ACTIVE-UNENFORCED 1, HELD 2); x")
+    fh.subprocess.run = lambda *a, **k: _R("founder-ruling notes: 3; x\n  retired note does not hold: n.md: exists again\n"
+                                            "  ACTIVE-UNENFORCED a.md")
+    check("founder-ruling line keeps retired-note failures", fh.founder_ruling_line(),
+          "  founder-ruling notes: 3; x\n    FAIL retired note does not hold: n.md: exists again")
     fh.subprocess.run = lambda *a, **k: _R("")
     check("founder-ruling line: a crashed selector is not a zero", "failed" in fh.founder_ruling_line(), True)
 finally:

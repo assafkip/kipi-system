@@ -46,6 +46,13 @@ NOTES = {
         note("old-pricing-rule", desc="SUPERSEDED 2026-12-03 by RULE-2026-12-03-A: hourly is back"),
         "SUPERSEDED"),
     "feedback_lane-h-buyers.md": (note("lane-h-buyers"), "SUPERSEDED"),
+    # Review #1241: the in-note marker counts only with a successor that exists.
+    "feedback_bare-retired-word.md": (note("bare-retired-word", desc="RETIRED, not used now"),
+                                      "ACTIVE-UNENFORCED"),
+    "feedback_successor-nowhere.md": (
+        note("successor-nowhere", desc="SUPERSEDED by RULE-2099-01-01-NOPE"), "ACTIVE-UNENFORCED"),
+    "feedback_successor-is-a-note.md": (
+        note("successor-is-a-note", desc="SUPERSEDED by [[lane-h-buyers]]"), "SUPERSEDED"),
     "feedback_client-repos-are-off-limits.md": (note("client-repos-are-off-limits"), "SUPERSEDED"),
     "feedback_cold-outreach-banned.md": (
         note("cold-outreach-banned", body="Never cold email. RULE-2026-10-23-B."), "SUPERSEDED"),
@@ -89,7 +96,8 @@ def make_world() -> tuple[Path, Path, Path]:
     (rules / "dispatch.md").write_text(
         "# Dispatch\n\nThis supersedes the 2026-08-13 ruling. Anything that still cites it is stale,\n"
         "including the memory note \"client-repos-are-off-limits\".\n\n"
-        "RULE-2026-10-30-A reverses RULE-2026-10-23-B for victims only.\n")
+        "RULE-2026-10-30-A reverses RULE-2026-10-23-B for victims only.\n\n"
+        "# Pricing\n\nRULE-2026-12-03-A: hourly is back.\n")
     (rules / "focus.md").write_text(
         "# Focus\n\nRule-ID: RULE-2026-11-24-FOCUS\nEnforced by: ~/.config/kipi/focus-gate/focus_gate.py\n")
     gate = home / ".config/kipi/focus-gate"
@@ -174,6 +182,10 @@ def cases(d: Path) -> list[str]:
 
 MUTANTS = [
     ("in-note SUPERSEDED marker ignored", "    m = IN_NOTE_SUP.search(head)\n", "    m = None\n", "memory_triage.py"),
+    ("in-note marker trusts any successor", "        if ref and corpus.successor_exists(ref.group(0), path):",
+     "        if True:", "memory_triage.py"),
+    ("unknown Rule-ID successor accepted", "            return ref in self._rule_text", "            return True",
+     "memory_triage.py"),
     ("MEMORY.md index marker ignored", "    hit = corpus.index_sup.get(row[\"note\"])\n",
      "    hit = None\n", "memory_triage.py"),
     ("rule-text supersession ignored", "    hit = corpus.superseded_in_rule_text(slugs, path)\n",
