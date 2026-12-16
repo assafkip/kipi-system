@@ -169,6 +169,12 @@ TICKET_ROUTE = re.compile(
     r"(?:run|approve|decide|apply|sign|review|merge|type|pick|choose|confirm|label|prioriti[sz]e|flip|set)\b"
     r"|\bfounder[- ](?:action|approval|decision|review|sign[- ]?off)\s+(?:needed|required)\b"
     r"|\bfounder[- ]only\b|\bowner\s*:\s*(?:founder|assaf)\b", re.I)
+# The founder's own 2026-09-23 label, "needs a person", and only that. Not "needs a
+# human": linear-worker.sh's not-armed page says "Needs a human: gh pr merge ..." on
+# purpose (handoff-wording-exceptions.json, ASK-3962, until pr-owner.py consumes it),
+# and alert-to-linear puts it in the title, so a wider pattern drops that page at 3am
+# (PR #1253 review round 1, major). test_no_handoff_to_nobody.py polices that wording.
+TICKET_PERSON = re.compile(r"\bneeds?\s+a\s+person\b", re.I)
 
 
 def ticket_problems(title: str, description: str, transcript_path: str | None = None) -> list:
@@ -184,7 +190,8 @@ def ticket_problems(title: str, description: str, transcript_path: str | None = 
     # the agent that works it: "say so on this issue" (fleet-health-daily.py
     # launchd-failing, linear-job-migration.py) was refused in PR #1205 round 1
     # when the Stop door's second-person phrases ran here.
-    hits += [h for h in scan(f"{title or ''}\n{description or ''}") if h[0] in ("command for him", "needs a person")]
+    hits += [h for h in scan(f"{title or ''}\n{description or ''}") if h[0] == "command for him"]
+    hits += [("needs a person", _snip(text, m)) for m in [TICKET_PERSON.search(text)] if m]
     if not hits:
         return []
     if transcript_path:

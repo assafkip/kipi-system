@@ -190,6 +190,18 @@ def ticket_battery(gate, tmp_path):
         gate.ensure(TICKET_TITLE, TICKET_BASE + DECL)
     except gate.PlanTicketRefused as exc:
         miss.append(f"clean ticket refused: {str(exc)[:80]}")
+    # PR #1253 review major: linear-worker.sh's not-armed page is a sanctioned wording
+    # (handoff-wording-exceptions.json, ASK-3962) and alert-to-linear puts it in the TITLE.
+    # The ticket door must still file it, through both doors.
+    page = ("worker: ASK-1 PR #12 is NOT armed -- it goes green and sits there forever. "
+            "Needs a human: gh pr merge --auto --squash 12")
+    try:
+        gate.ensure(page[:110], page + "\n" + TICKET_BASE + DECL)
+    except gate.PlanTicketRefused as exc:
+        if "founder-route-gate" in str(exc):
+            miss.append("ensure refused the sanctioned not-armed page")
+    if "founder-route-gate" in _hook(gate, {"title": page[:110], "description": page + "\n" + TICKET_BASE + DECL}):
+        miss.append("hook refused the sanctioned not-armed page")
     # the hook door honours a system refusal from the filing session
     t = _transcript(tmp_path, [_rec_user("reset it"), *_tool("a", "git reset --hard", DEST_DENY)], "tk.jsonl")
     desc = TICKET_BASE + f"Needs the founder: destructive-op-deny line kipi-approve {HASH}" + DECL
@@ -241,8 +253,9 @@ MUTANTS = {
     "waiting": ("founder_route_gate.py", '("waiting on him", re.compile(', '("waiting on him", ' + NEVER),
     "his hands": ("founder_route_gate.py", '("his hands on it", re.compile(', '("his hands on it", ' + NEVER),
     "needs a person": ("founder_route_gate.py", '("needs a person", re.compile(', '("needs a person", ' + NEVER),
-    "ticket door person": ("founder_route_gate.py", 'if h[0] in ("command for him", "needs a person")]',
-                           'if h[0] == "command for him"]'),
+    "ticket door person": ("founder_route_gate.py", "TICKET_PERSON = re.compile(", "TICKET_PERSON = " + NEVER),
+    "ticket door widened": ("founder_route_gate.py", r'TICKET_PERSON = re.compile(r"\bneeds?\s+a\s+person\b"',
+                            r'TICKET_PERSON = re.compile(r"\bneeds?\s+a\s+(?:person|human)\b"'),
     "menu": ("founder_route_gate.py", 'if len(options) >= 2 and last.endswith("?"):', "if False:"),
     "quote strip": ("founder_route_gate.py", 'return _QUOTED.sub(" ", t)', "return t"),
     "hook-error origin": ("founder_route_gate.py", "m = _HOOK_ERR.match(text)",
