@@ -98,8 +98,11 @@ PATTERNS = (
     ("his hands on it", re.compile(
         r"\b(?:can|could|would)\s+you\s+(?:please\s+)?(?:click\s+)?merge\b"
         r"|\bclick\s+(?:the\s+)?(?:green\s+)?merge\b"
-        r"|\b(?:please|you(?:'ll|\s+will)?\s+(?:need|have)\s+to)\s+merge\b"
-        r"|\bneeds?\s+a\s+(?:person|human)\b", _I)),
+        r"|\b(?:please|you(?:'ll|\s+will)?\s+(?:need|have)\s+to)\s+merge\b", _I)),
+    # Its own kind so the ticket door can use it too (PR #1250 review minor): the
+    # 2026-09-23 label lived in TICKETS. The merge ask above stays Stop-only, since a
+    # ticket body talks to the agent that works it ("can you merge the two lists").
+    ("needs a person", re.compile(r"\bneeds?\s+a\s+(?:person|human)\b", _I)),
 )
 # The `!` prefix runs a command in the user's own shell in Claude Code. A line or
 # code span that starts with it is a command handed to him, quoted or not. Two
@@ -181,7 +184,7 @@ def ticket_problems(title: str, description: str, transcript_path: str | None = 
     # the agent that works it: "say so on this issue" (fleet-health-daily.py
     # launchd-failing, linear-job-migration.py) was refused in PR #1205 round 1
     # when the Stop door's second-person phrases ran here.
-    hits += [h for h in scan(f"{title or ''}\n{description or ''}") if h[0] == "command for him"]
+    hits += [h for h in scan(f"{title or ''}\n{description or ''}") if h[0] in ("command for him", "needs a person")]
     if not hits:
         return []
     if transcript_path:

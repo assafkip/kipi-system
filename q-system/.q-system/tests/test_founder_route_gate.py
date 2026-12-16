@@ -156,6 +156,8 @@ TICKET_RED = {
     "founder to run": "Fix is staged. Founder to run kipi update on the consulting instance.",
     "waiting on Assaf": "The proposal is written; waiting on Assaf.",
     "parked for him": "The settings change is parked for him.",
+    # PR #1250 review minor: the Stop door refused this label, the ticket door filed it.
+    "needs a person": "The repo secret is missing. Needs a person to set it.",
 }
 TICKET_TITLE = "Fix q-system/.q-system/scripts/foo.py exit code on 429"
 TICKET_BASE = "test_foo.py passes when foo.py exits 0 on a 429. "
@@ -238,6 +240,9 @@ MUTANTS = {
     "offer question": ("founder_route_gate.py", '("offer as a question", re.compile(', '("offer as a question", ' + NEVER),
     "waiting": ("founder_route_gate.py", '("waiting on him", re.compile(', '("waiting on him", ' + NEVER),
     "his hands": ("founder_route_gate.py", '("his hands on it", re.compile(', '("his hands on it", ' + NEVER),
+    "needs a person": ("founder_route_gate.py", '("needs a person", re.compile(', '("needs a person", ' + NEVER),
+    "ticket door person": ("founder_route_gate.py", 'if h[0] in ("command for him", "needs a person")]',
+                           'if h[0] == "command for him"]'),
     "menu": ("founder_route_gate.py", 'if len(options) >= 2 and last.endswith("?"):', "if False:"),
     "quote strip": ("founder_route_gate.py", 'return _QUOTED.sub(" ", t)', "return t"),
     "hook-error origin": ("founder_route_gate.py", "m = _HOOK_ERR.match(text)",
