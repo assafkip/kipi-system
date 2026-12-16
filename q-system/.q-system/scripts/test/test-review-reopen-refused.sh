@@ -277,6 +277,41 @@ GIT_CONFIG_KEY_0="url.$WORK/no-such-origin.git.insteadOf" PRNUM=18 run_reviewer 
 $(tail -20 "$WORK/p18.out")"
 grep -q 'could not fetch the base branch' "$WORK/p18.out" || fail "an unfetchable base was skipped without the warning"
 ok "base cannot be fetched: unknown, warned, new work reviewed"
+
+# THE COUNT RUNS FIRST (PR #1239 review, major). Production shape: the gh reads work and the ledger
+# holds the capped PR's rows by issue, so the work-keyed count runs before the guard. With the base
+# unfetchable and the tip stale, the merged capped rounds used to count as this PR's work and cap it
+# at 3 before the guard was reached. Unknown base, unknown count: warn, do not count.
+# A clean ledger holding only Z's capped rounds: earlier cases left rows for heads that were pruned,
+# and an unknown head counts as the same work (the cap's safe side), which would cap p20 on its own.
+cp "$RR_DIR/.work-rounds.jsonl" "$WORK/work-rounds.saved"
+: > "$RR_DIR/.work-rounds.jsonl"
+seed_capped_rows "$CAPPED_Z"
+git -C "$WORK/skel" update-ref refs/remotes/origin/main "$SHA"
+printf 'sana/ask-9-count\tOPEN\tLater work on the ticket (ASK-9)\n' > "$WORK/meta-19"
+printf '%s\n' "$HEAD_W" > "$WORK/head-19"
+before="$(calls)"
+GIT_CONFIG_KEY_0="url.$WORK/no-such-origin.git.insteadOf" PRNUM=19 run_reviewer "$WORK/p19.out" --post
+[ "$(calls)" = "$((before + 1))" ] || fail "an unfetchable base let the work-keyed count cap merged work:
+$(tail -20 "$WORK/p19.out")"
+grep -q 'work-keyed round count skipped' "$WORK/p19.out" || fail "the count was skipped without the warning"
+ok "count live, base cannot be fetched: count unknown, warned, new work reviewed"
+
+# Control, the base reachable: the fresh tip shows Z merged, so its rounds are not counted. Its own
+# head (a fresh child of M on its own branch): p17-p19 spent real rounds on HEAD_W, which do count.
+HEAD_V="$(G -C "$WORK/skel" commit-tree "$_tree" -p "$MERGED_M" -m newer-work)"
+git -C "$WORK/skel" update-ref refs/remotes/origin/main "$SHA"
+printf 'sana/ask-9-control\tOPEN\tOther later work on the ticket (ASK-9)\n' > "$WORK/meta-20"
+printf '%s\n' "$HEAD_V" > "$WORK/head-20"
+before="$(calls)"
+PRNUM=20 run_reviewer "$WORK/p20.out" --post
+[ "$(calls)" = "$((before + 1))" ] || fail "count live, base reachable: merged work was capped:
+$(tail -20 "$WORK/p20.out")"
+grep -q 'could not fetch the base branch' "$WORK/p20.out" && fail "a reachable base was reported as unfetchable"
+ok "count live, base reachable: merged capped work not counted, reviewed"
+cp "$WORK/work-rounds.saved" "$RR_DIR/.work-rounds.jsonl"
+# seed_capped_rows put review-rounds.py back beside the reviewer; the cases below ran with it parked.
+[ -e "$WORK/review-rounds.parked" ] && drop_review_rounds
 git -C "$WORK/origin.git" update-ref refs/heads/main "$SHA"
 git -C "$WORK/skel" update-ref refs/remotes/origin/main "$SHA"
 printf '%s\n' "$CAPPED_X" > "$WORK/osha-1"

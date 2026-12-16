@@ -728,7 +728,15 @@ if [ "$REPLAY" != "1" ] && _wm="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json hea
   fi
   _rb_ref="$(git -C "$REVIEW_REPO" rev-parse --verify --quiet "refs/remotes/origin/${_rb_name}^{commit}" 2>/dev/null \
     || git -C "$REVIEW_REPO" rev-parse --verify --quiet "refs/heads/${_rb_name}^{commit}" 2>/dev/null || true)"
-  _wk="$(python3 "$SCRIPT_DIR/review-rounds.py" count --dir "$ENGINE_DIR" --slug "$REVIEW_SLUG" --issue "$WORK_ISSUE" --branch "$WORK_BRANCH" --head "${HEAD_SHA:-}" --repo "$REVIEW_REPO" --base "${_rb_ref:-}" 2>/dev/null || true)"
+  # A stale base tip counts merged capped rounds as this PR's work and caps it before the reopen
+  # guard runs (PR #1239 review, major). Unknown base, unknown count: warn and keep the per-PR
+  # count, which still caps this PR at the same limit. Same standard as the guard below.
+  if [ "$_rb_fresh" = 1 ]; then
+    _wk="$(python3 "$SCRIPT_DIR/review-rounds.py" count --dir "$ENGINE_DIR" --slug "$REVIEW_SLUG" --issue "$WORK_ISSUE" --branch "$WORK_BRANCH" --head "${HEAD_SHA:-}" --repo "$REVIEW_REPO" --base "${_rb_ref:-}" 2>/dev/null || true)"
+  else
+    echo "  WARN: could not fetch the base branch; work-keyed round count skipped (unknown, not counted)" >&2
+    _wk=0
+  fi
   case "$_wk" in ''|*[!0-9]*) _wk=0 ;; esac
   [ "$_wk" -le "$PRIOR_ROUNDS" ] || PRIOR_ROUNDS="$_wk"
 fi
