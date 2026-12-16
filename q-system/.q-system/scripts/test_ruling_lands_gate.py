@@ -36,6 +36,7 @@ RULINGS = [
     "Yeah do it but you need to remember that nothing needs to be waiting on me to do anything.",
     "We should not wait for tomorrow for anything",
     "From now on the podcast goes out on Tuesdays.",
+    "Agents never need to ask me before a merge.",
     "I want to make sure that we're only doing a full rewrite if the post itself is not doing what we need.",
     "have her review be enforced in some way that PRs are not just getting done with no reason.",
 ]
@@ -51,6 +52,12 @@ NOT_RULINGS = [
     "> From now on everything is enforced in code\nwhat does this quote mean?",
     "This session is being continued from a previous conversation. From now on rules must be enforced in code.",
     "<task-notification>from now on enforce in code</task-notification>",
+    # The real paste producer closes with the id it opened with (51 of 54 pastes
+    # measured in the PR #1228 review); a bare-close fixture hid that.
+    'run this brief\n<pasted_content id="196c">\nNever reopen a finding that was fixed.\n</pasted_content id="196c">\nok',
+    "The change list is written there. You never gave me the change list. How would I approve it?",
+    "They never told me about it",
+    "You never asked me first.",
 ]
 
 
@@ -152,6 +159,9 @@ MUTANTS = [
     ("path words count as enforce words", "_ENF_LINE.search(_PATH_TOKEN.sub(\" \", line))", "_ENF_LINE.search(line)"),
     ("block cap removed", "    if _blocks_this_turn(turn) >= MAX_BLOCKS_PER_TURN:", "    if False:"),
     ("never-mind not excluded", r"(?!mind\b|", r"(?!"),
+    ("attributed paste close not stripped", r"</\1\b[^>]*>", r"</\1>"),
+    ("past tense after never judged", r"(?!(?!\w*eed\b)\w+ed\b|gave\b|", r"(?!gave\b|"),
+    ("-eed carve-out dropped", r"(?!(?!\w*eed\b)\w+ed\b|", r"(?!\w+ed\b|"),
     ("from-now-on marker dropped", r"\bfrom now on\b|", ""),
     ("until-I-say-so dropped", r"|until I say (?:so|otherwise)", ""),
     ("turn start ignored", "            start, prompt = i + 1, rec", "            prompt = rec"),

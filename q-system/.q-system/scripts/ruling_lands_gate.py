@@ -26,7 +26,10 @@ so a pasted rule is not his ruling.
 
 Calibrated 2026-12-15: 10 of 86 distinct founder prompts that day carried a
 marker, all ten rulings by hand label; 0 hits in 237 distinct prompts on the three
-days before (holdout). Recall is not complete: "no tickets for chief should run"
+days before (holdout). The PR #1228 review replayed 10 days and found two false
+hits (a paste closed as `</pasted_content id=...>`, and "You never gave me X");
+both are fixed, and the replay of 2026-12-08..15 then gives 11 hits, all rulings
+by hand label. Recall is not complete: "no tickets for chief should run"
 carries no marker and passes unjudged.
 
 Blocks at most MAX_BLOCKS_PER_TURN times per turn, then lets the turn end and logs
@@ -70,11 +73,16 @@ MARKERS = (
     ("always/never", re.compile(
         r"(?:^|[.!?\n]\s*)(?:(?:you|agents?|sana|cole|we|claude|the\s+\w+)\s+(?:should\s+|must\s+)?)?"
         r"(?:always|never|(?:should|must)\s+(?:not|never))\s+"
-        r"(?!mind\b|again\b|seen\b|before\b|heard\b|been\b|had\b|did\b|was\b|were\b)[a-z]", _I)),
+        r"(?!mind\b|again\b|seen\b|before\b|heard\b|been\b|had\b|did\b|was\b|were\b)"
+        # A past-tense verb after it is a complaint, not a rule: "You never gave me
+        # the change list" blocked a turn on 2026-12-14 (PR #1228 review). The -eed
+        # carve-out keeps "never need", "never proceed" and "never exceed" judged.
+        r"(?!(?!\w*eed\b)\w+ed\b|gave\b|got\b|told\b|said\b|sent\b|made\b|wrote\b|ran\b|saw\b|knew\b|"
+        r"came\b|went\b|took\b|found\b|thought\b|meant\b|left\b|kept\b|built\b|heard\b|let\b)[a-z]", _I)),
 )
 
 _REM = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
-_TAGS = re.compile(r"<(task-notification|command-[a-z-]+|local-command-[a-z-]+|bash-[a-z-]+|pasted_content)\b[^>]*>.*?</\1>", re.S)
+_TAGS = re.compile(r"<(task-notification|command-[a-z-]+|local-command-[a-z-]+|bash-[a-z-]+|pasted_content)\b[^>]*>.*?</\1\b[^>]*>", re.S)
 _PASTE = re.compile(r"<pasted_content\b[^>]*/?>", re.S)
 _FENCE = re.compile(r"```.*?```", re.S)
 _QUOTE = re.compile(r"\"[^\"\n]{12,}\"|“[^”\n]{12,}”")
