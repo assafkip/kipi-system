@@ -1,0 +1,13 @@
+---
+id: centralize-shared-rules-census-guarded-writes-and-isolate-te
+kind: methodology
+title: Centralize shared rules, census guarded writes, and isolate test subprocesses from inherited git state
+date: 2026-12-16
+prose_accepted: 2026-12-16 auto-distilled from a documented failure, scrub gate cleared, no code holder yet
+---
+
+When several components each independently recompute the same policy decision (e.g., whether a limit has been reached), a change to that policy propagates unevenly: each reader is discovered and fixed separately, often one review cycle at a time. Treat any rule with more than one reader as an implicit contract and make it explicit: define the decision in a single function or module that every consumer (production code, orchestration, retries, and test fixtures alike) calls, rather than letting each derive the answer from its own inputs. Before changing such a rule, enumerate every reader first (search for the inputs and the derived condition, not just the function name) so the change lands everywhere in one pass.
+
+When a mechanism writes state that some guard is supposed to protect, the relationship between 'what this mechanism writes' and 'what the guard covers' must not rely on reviewers noticing gaps. Add a census test: have the mechanism declare (or have the test discover) the full set of artifacts it writes, and assert that every one is on the guard's protected list. Generalize this beyond the first instance; any new writer of protected state should be required to register its outputs so the census covers it automatically, instead of writing one-off tests per mechanism after a gap is found.
+
+Test fixtures that shell out to git (or any tool configured by environment variables) inherit the caller's environment. Hooks and some wrappers export variables such as GIT_DIR, GIT_INDEX_FILE, and GIT_WORK_TREE, which redirect git to the outer repository; a test that creates a temporary repo will then silently read or mutate the real checkout, and failures appear only in that execution context. In every fixture helper that spawns such tools, construct the subprocess environment explicitly: strip repository-locating and index-related variables (and similar tool-configuration overrides), set the working directory to the temporary location, and optionally assert that the resolved repository root is inside the temp directory before running any mutating command. Add a test that runs the fixtures with these variables deliberately set to a decoy path to prove they are scrubbed. Likewise, run diagnostics against a disposable clone or worktree rather than the shared checkout.

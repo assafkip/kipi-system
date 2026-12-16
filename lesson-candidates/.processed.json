@@ -2087,5 +2087,599 @@
     "status": "hand-authored",
     "date": "2026-12-16",
     "lesson_id": "a-zero-yield-run-check-every-filter-before-calling-the-source-dry"
+  },
+  "d2409ffb703833ec": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "validate-routing-keys-at-creation-time-not-at-dispatch"
+  },
+  "e03a073150519edd": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "every-captured-finding-needs-a-named-consumer-at-the-moment-"
+  },
+  "abc877c936c90390": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "pin-implicit-join-keys-between-one-writer-and-many-readers-w"
+  },
+  "4463eafaac783ceb": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "stale-branches-and-order-unsafe-test-suites-produce-misleadi"
+  },
+  "804db24dc2f8eb5e": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "shared-registries-with-implicit-semantic-contracts-filter-at"
+  },
+  "056efc6ee722b567": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "keep-wall-clock-budgets-out-of-pass-fail-gates-and-add-admis"
+  },
+  "4348b39925c9cc92": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "encode-invariants-as-properties-not-accumulating-denylists"
+  },
+  "979853f5aeafaa8d": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "close-the-input-alphabet-instead-of-chasing-spellings"
+  },
+  "f00732ecf4d42eaf": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "avoid-shared-line-merge-conflicts-and-census-data-before-cha"
+  },
+  "b661d0ba6703cf11": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "every-skip-path-in-a-work-loop-must-leave-a-record-and-a-nex"
+  },
+  "bcd411737549ccf9": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "enforce-scoped-edits-in-code-not-in-prompt-text"
+  },
+  "272074e7641137f1": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "commit-only-your-own-write-set-in-automated-sync-scripts"
+  },
+  "3fd209cba68932b6": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "validate-by-resolved-property-or-allow-list-not-by-a-deny-li"
+  },
+  "bf95d67aa32f42a8": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "define-the-unit-of-analysis-before-patching-a-multi-job-text"
+  },
+  "7e2d7bbd78ccd3a2": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "guard-shared-state-writes-with-one-re-verify-under-lock-inva"
+  },
+  "e110b672bd86d162": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "validate-parsers-against-the-real-input-population-not-a-nar"
+  },
+  "fcb25f2df83fe408": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "parse-a-shared-log-format-once-into-a-single-typed-record"
+  },
+  "3efed7f556a3f5c0": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "side-effects-at-chokepoints-check-every-caller-contract-and-"
+  },
+  "75cee8f478929e36": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "validate-the-exact-commit-set-offline-before-iterating-throu"
+  },
+  "0e60ceadb1461611": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "prove-fixes-where-they-run-and-close-every-path-to-the-old-b"
+  },
+  "31ab17bfb33152ab": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "keep-model-assisted-output-out-of-the-human-ground-truth-cor"
+  },
+  "37eca6b4e62d9064": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "give-every-on-demand-entry-point-its-own-output-contract-and"
+  },
+  "cdd836d556ba2fd8": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "key-safety-guards-on-caller-intent-not-just-on-repository-st"
+  },
+  "c52698f38437c8e6": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "close-the-gap-not-the-symptom-preventing-serial-fix-rounds"
+  },
+  "ae5a9206ed4a2920": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "tests-that-pass-alone-but-fail-in-the-full-suite"
+  },
+  "5f2b4786a6beae59": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "treat-pre-execution-hook-timeouts-as-capacity-failures-and-m"
+  },
+  "175bddd7936c2ba6": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "pin-the-deliverable-s-intent-and-guard-scope-before-improvin"
+  },
+  "6eea3670ffc8a646": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "design-retry-escalation-gates-for-incomplete-attempts-not-ju"
+  },
+  "bb2c88d694688a0f": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "close-the-gaps-that-strand-approved-work-and-break-long-live"
+  },
+  "2c494091e259bb29": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "measure-the-property-you-want-not-a-proxy-diff-find-the-sing"
+  },
+  "2a2dfeecbeb92a4b": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "enumerate-every-route-into-a-state-before-guarding-it-and-te"
+  },
+  "51f6a5d8887b90a3": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "centralize-shared-rules-census-guarded-writes-and-isolate-te"
+  },
+  "1a7bd66512bc4213": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "enumerate-every-writer-before-adding-a-watched-path"
+  },
+  "87e9bf8bd7a028bf": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "keep-review-cycles-from-running-out-on-gate-flakiness-hidden"
+  },
+  "34969daf58d6653d": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "don-t-let-rebases-forced-by-others-consume-a-pr-s-review-rou"
+  },
+  "b0463c1040c3b976": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "select-tests-by-file-ownership-read-ci-between-review-rounds"
+  },
+  "dd5cab1ef659752c": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "don-t-burn-review-rounds-on-aborted-runs-test-fixes-on-the-u"
+  },
+  "0438cb0b6ae3eb9e": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "enumerate-the-full-blast-radius-and-verify-the-review-gate-b"
+  },
+  "7507f9b18f2b2c7c": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "put-invariant-properties-on-the-token-at-its-single-writer-n"
+  },
+  "302c6394e731961b": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "select-pre-push-tests-by-dependency-not-by-name-and-guard-ca"
+  },
+  "23945c9bd6090298": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "budget-review-rounds-verify-claims-before-writing-them-and-e"
+  },
+  "d1d292e3eca8b4b6": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "verify-the-review-loop-actually-publishes-and-prefer-one-anc"
+  },
+  "ccce50f9e6abaf1e": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "run-pattern-based-scanner-tests-by-syntactic-shape-not-by-in"
+  },
+  "ad00bd43979afac7": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "verify-the-premise-trace-new-dependencies-and-self-test-the-"
+  },
+  "2235e2359db93788": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "scope-exemptions-to-the-one-rule-they-target-and-measure-fix"
+  },
+  "7f811bd25302c153": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "detect-mutually-unsatisfiable-requirements-before-patching-r"
+  },
+  "363b3a6cf5734e8b": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "exercise-every-printed-remedy-and-tool-flag-before-shipping"
+  },
+  "e927a7e24fc9450f": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "record-the-exact-code-snapshot-a-finding-was-judged-against-"
+  },
+  "11d8120518f334f4": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "generate-test-fixtures-from-real-tool-output-and-suspect-the"
+  },
+  "ad19ef595a11f894": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "match-references-only-where-the-contract-lives-not-wherever-"
+  },
+  "e7fc99cad597e28b": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "automated-review-loops-need-a-reachable-terminal-state"
+  },
+  "d554cf3b776e836c": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "resolve-gate-vs-content-conflicts-before-iterating-on-workar"
+  },
+  "4c53ee25b0403285": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "preventing-review-round-churn-enumerate-readers-design-consu"
+  },
+  "7ce4174e3c914548": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "measure-the-end-state-under-the-consumer-s-runtime-and-bind-"
+  },
+  "eab20476eb1363cf": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "enumerate-every-input-up-front-before-design-review"
+  },
+  "e70a9e8581c42a4e": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "enumerate-every-reader-of-a-shared-record-before-changing-it"
+  },
+  "08aee9f507c4415a": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "enumerate-interrupted-states-before-the-first-review"
+  },
+  "86ac51aa4609d6d3": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "pair-selective-ci-with-a-scheduled-full-run-on-the-main-bran"
+  },
+  "e1daf6a7e456cfed": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "run-repo-wide-invariant-tests-locally-before-review-and-veri"
+  },
+  "299a7415d8b8d64e": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "when-each-review-round-fixes-one-edge-case-and-exposes-the-n"
+  },
+  "47aa6bf848c1bc70": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "refuse-by-construct-not-by-spelling-enumerate-the-grammar-be"
+  },
+  "fc8df87da1ccbb0b": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "hold-grammar-parsing-guards-to-acceptance-scope-and-probe-be"
+  },
+  "a1b4da3286322852": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "tests-that-read-global-machine-state-must-isolate-in-both-di"
+  },
+  "0977cf21bce2eaa7": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "dedupe-concurrent-work-on-in-flight-state-not-only-on-comple"
+  },
+  "5185e2f30c1ea0f0": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "design-sync-jobs-as-convergent-not-as-one-shot-pushes"
+  },
+  "7973c0f7711ed1ca": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "gate-review-rounds-on-ci-results-and-always-run-whole-tree-t"
+  },
+  "18667585d9a2c302": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "mine-sibling-code-for-past-rulings-and-select-tests-by-what-"
+  },
+  "a9e5e3f92c3e9681": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "state-data-egress-invariants-on-the-bytes-not-on-provenance"
+  },
+  "ddd8eaeb4f81591f": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "single-source-shared-detection-rules-and-verify-deferred-fix"
+  },
+  "641ade10756e2834": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "enumerate-every-state-before-placing-a-dual-purpose-check-an"
+  },
+  "21cb7054a961eee7": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "replace-wall-clock-deadline-tests-with-load-independent-cost"
+  },
+  "18c35bf456fde55b": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "run-interactive-signature-scripts-in-a-real-terminal-not-an-"
+  },
+  "2486ec0ded479166": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "audit-the-search-method-before-trusting-a-thin-research-verd"
+  },
+  "4cb139934a2d89a0": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "lead-external-reports-with-a-structured-summary-before-the-n"
+  },
+  "f8df1fdc6cd00f59": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "validate-a-customer-segment-by-finding-peers-who-went-indepe"
+  },
+  "8737ff571e657ddf": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "check-for-an-existing-fix-before-writing-a-new-one"
+  },
+  "51cbfdf41813ff8f": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "verify-a-diverged-branch-is-level-with-its-base-before-runni"
+  },
+  "adc7ae49b2843aa2": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "run-human-gated-scripts-in-a-real-interactive-terminal"
+  },
+  "0680dbd0636a7c2b": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "search-for-existing-fixes-in-related-work-before-starting-yo"
+  },
+  "f96956f7d213e3a3": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "dual-independent-analysis-with-mutual-rebuttal"
+  },
+  "61cf5d59844188ee": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "anchor-a-floating-opening-in-one-concrete-first-moment"
+  },
+  "c61cf14b6a86285d": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "re-approve-modified-integrity-checked-hooks-by-updating-the-"
+  },
+  "da62ac38d5336338": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "enforce-durable-rules-with-blocking-gates-not-reminders"
+  },
+  "2a2cfc677dcc047a": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "collapse-duplicate-approvals-when-output-targets-share-ident"
+  },
+  "de4f87fdcd282da6": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "check-resource-headroom-before-blaming-process-for-slow-para"
+  },
+  "308a945b0e5d9bb2": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "estimate-remaining-work-from-measured-start-to-merge-duratio"
+  },
+  "95538e555eb1ba78": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "triage-a-backlog-before-estimating-from-its-size"
+  },
+  "e59caafc5de26b03": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "map-file-overlap-before-parallelizing-work-across-agent-lane"
+  },
+  "e3beca6df1dd3ff2": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "enforce-invariant-rules-in-tool-code-not-agent-instructions"
+  },
+  "cf8356b023fbcc87": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "sequence-queued-fixes-by-leverage-not-ticket-order"
+  },
+  "31e4c22a0988c06d": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "keep-commit-time-checks-fast-run-long-test-suites-in-ci"
+  },
+  "9f29f6af147afd8b": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "isolate-scheduled-jobs-in-a-dedicated-clean-checkout"
+  },
+  "f42ddd73e9537f9a": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "self-modifiable-controls-are-not-safeguards"
+  },
+  "e8cff14a80080a98": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "classify-alerts-by-content-not-just-by-source"
+  },
+  "124b9674fb77305e": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "calibrate-style-pattern-detectors-against-a-real-baseline-no"
+  },
+  "91b3cf773711bc20": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "verify-deliverables-against-the-requester-s-exact-wording"
+  },
+  "233018feae08be5d": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "let-the-requesting-agent-execute-its-own-single-use-approved"
+  },
+  "161ed3ebb121c364": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "treat-a-blocked-tool-as-a-reroute-signal-not-a-stop-signal"
+  },
+  "7474c4e034d210fc": {
+    "instance": "redacted",
+    "status": "published",
+    "date": "2026-12-16",
+    "lesson_id": "back-up-local-only-git-repositories-to-a-private-remote"
   }
 }
