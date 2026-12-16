@@ -386,6 +386,17 @@ def assess(subj_name, label, tmp_path, monkeypatch, claim_fn=None):
     return problems
 
 
+@pytest.fixture(autouse=True)
+def _no_git_hook_env(monkeypatch):
+    """Git exports GIT_DIR, GIT_INDEX_FILE and GIT_WORK_TREE to a pre-commit hook. The issue
+    fixtures run git in their own tmp repo, and with these set that git acted on the OUTER
+    repo, so every tree id moved and a state with no edit read as `delta True` (ASK-6627:
+    5 of 50 walk states failed only inside `git commit`, the same suite green outside it)."""
+    for name in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_OBJECT_DIRECTORY", "GIT_COMMON_DIR",
+                 "GIT_PREFIX"):
+        monkeypatch.delenv(name, raising=False)
+
+
 @pytest.mark.parametrize("subj_name", sorted(SUBJECTS))
 @pytest.mark.parametrize("label", sorted(STATES))
 def test_every_state_has_a_reachable_exit(subj_name, label, tmp_path, monkeypatch):
