@@ -75,6 +75,12 @@ elif a[:1] == ["api"]:
     path, jq = a[1], a[-1]
     if path.endswith("/commits/main"):
         print(w.get("main_sha", "m1"))
+    elif "/contents/" in path:
+        f, ref = path.split("/contents/", 1)[1].split("?ref=", 1)
+        sha = w.get("contents", {}).get(ref + ":" + f)
+        if sha is None:
+            sys.stderr.write("gh: Not Found (HTTP 404)\n"); sys.exit(1)
+        print(sha)
     elif "/compare/main..." in path:
         b = path.split("/compare/main...", 1)[1]
         if w.get("compare_fails"):

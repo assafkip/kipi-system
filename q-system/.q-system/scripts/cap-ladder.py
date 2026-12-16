@@ -979,6 +979,61 @@ def open_from_branch(slug: str, branch: str, title: str, body: str) -> tuple[boo
     return (rc == 0), (out.splitlines()[-1] if rc == 0 and out else "")
 
 
+def _blob(slug: str, path: str, ref: str):
+    """Blob sha of path at ref; "" when absent (404); None when gh failed for another reason."""
+    rc, out = run(GH + ["api", f"repos/{slug}/contents/{path}?ref={ref}", "--jq", ".sha"])
+    if rc == 0:
+        return out.strip()
+    return "" if "404" in out else None
+
+
+def pr_diff_on_main(slug: str, pr: dict) -> bool:
+    """True when every file the PR touches is byte-identical on main (blob shas), so the PR adds nothing.
+
+    Content, not ancestry: a squash merge leaves the branch ahead of main forever, so an
+    ancestor test calls a merged PR unmerged. A fault or a file list too large to compare reads
+    as False: an unsure ladder climbs the PR rather than closing work that may not have landed.
+    """
+    head = pr.get("headRefOid") or pr.get("headRefName", "")
+    rc, ahead = run(GH + ["api", f"repos/{slug}/compare/main...{pr.get('headRefName', '')}", "--jq", ".ahead_by"])
+    if rc == 0 and ahead.strip() == "0":
+        return True
+    files = branch_files(slug, pr.get("headRefName", ""))
+    if not files or len(files) > 100:
+        return False
+    for f in files:
+        a, b = _blob(slug, f, "main"), _blob(slug, f, head)
+        if a is None or b is None or a != b:
+            return False
+    return True
+
+
+def closed_ticket_pr(issue: str, t: dict, pr: dict, slug: str, apply: bool, report: list) -> bool:
+    """An OPEN capped PR whose ticket is closed (ASK-7106). True when the PR was closed as superseded.
+
+    Always says so (never a silent skip). The diff already on main means the ticket's Done is
+    true and the PR is dead weight: close it with the reason, branch kept. Otherwise the work did
+    not land, so the caller climbs it like any capped PR whatever its ticket says.
+    """
+    st = t.get("state_type")
+    n = pr["number"]
+    if slug and pr_diff_on_main(slug, pr):
+        why = f"{issue} is {st} in Linear and this PR's diff is already on main; superseded"
+        if not apply:
+            say(f"[dry] {issue}: would close PR #{n}: {why}")
+            return False
+        if close_pr(slug, pr, f"Closed by {JOB}: {why}. Branch kept. Reopen this PR to undo."):
+            say(f"{issue}: closed PR #{n}: {why}")
+            report.append({"issue": issue, "rung": 0, "decision": "CLOSE-SUPERSEDED", "pr": n, "note": why})
+            return True
+        report.append({"issue": issue, "rung": 0, "decision": "RETRY", "red": True, "pr": n})
+        say(f"{issue}: {why}, but the close failed; PR #{n} stays and the next run retries")
+        return False
+    say(f"{issue}: PR #{n} is open and capped but {issue} is {st} in Linear; the PR is the unit of "
+        "work, so it is climbed anyway")
+    return False
+
+
 def changed_on_main(slug: str, since_sha: str) -> list:
     if not since_sha:
         return []
@@ -1966,10 +2021,19 @@ def main(argv=None) -> int:
             t = ticket(issue)
             if t is None:
                 continue
-            if t.get("state_type") in DEAD_TYPES:
-                state.pop(issue, None)      # its ask, if any, ends in sweep_dead_asks
-                continue
             pr = prs_by_issue.get(issue)
+            if t.get("state_type") in DEAD_TYPES:
+                if not pr:
+                    state.pop(issue, None)      # its ask, if any, ends in sweep_dead_asks
+                    continue
+                # THE PR IS THE UNIT OF WORK, NOT THE TICKET (ASK-7106). This was a silent
+                # `continue`: PR #1225 sat open and capped under ASK-6627, which the GitHub-Linear
+                # link had already closed, and the 08:25Z run said "20 capped, 0 climbed" with no
+                # line for it. Nothing else reviews, merges or closes a capped PR.
+                if closed_ticket_pr(issue, t, pr, slug_by_pr.get((issue, pr["number"])) or "",
+                                    args.apply, report):
+                    state.pop(issue, None)
+                    continue
             slug = slug_by_pr.get((issue, pr["number"])) if pr else project_slug.get(t.get("project", ""))
             if not slug:
                 say(f"{issue}: project {t.get('project') or '(none)'} has no dispatch target; "
