@@ -332,6 +332,27 @@ class Corpus:
         return None
 
 
+# RETIRED PROJECTS (founder ruling 2026-12-16 on a closed client engagement: old, should be gone).
+# A note in a retired project's memory folder states no live rule: HISTORY, named by the project
+# and the ruling. The list is private (client names never enter this public repo):
+# ~/.config/kipi/retired-projects.json, or KIPI_RETIRED_PROJECTS. A missing file retires nothing.
+def _retired_list() -> list:
+    p = Path(os.environ.get("KIPI_RETIRED_PROJECTS")
+             or Path.home() / ".config" / "kipi" / "retired-projects.json")
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+
+
+def retired_project(path: str) -> dict | None:
+    low = os.path.realpath(path).lower()
+    for r in _retired_list():
+        if any(f"/.claude/projects/{s.lower()}" in low for s in r.get("memory_slugs", [])):
+            return r
+    return None
+
+
 def classify(path: str, text: str, corpus: Corpus, lint, holders) -> dict | None:
     """One row, or None when the note states no rule (the sweep skips those too)."""
     if not lint.note_states_rule(text):
@@ -342,6 +363,9 @@ def classify(path: str, text: str, corpus: Corpus, lint, holders) -> dict | None
            "description": _front_field(front, "description")[:300]}
     if lint.rule_note_verdict(text, holders, path) is None:
         return {**row, "class": "HELD", "evidence": "wired held_by names this note"}
+    gone = retired_project(path)
+    if gone:
+        return {**row, "class": "HISTORY", "evidence": f"retired project {gone['name']}: {gone['ruling']}"}
 
     # SUPERSEDED: the note says so in its own head, its index says so, a rule
     # file names it next to supersession wording, or the Rule-ID it cites was reversed.
