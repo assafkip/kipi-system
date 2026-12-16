@@ -100,6 +100,10 @@ NOT_SECURITY = {
     # turn end with an ask in it; no secret or destructive path opens, the crash is
     # logged to founder-route-gate.jsonl and printed on stderr.
     "founder_route_gate.py",
+    # ASK-6627: a turn-end gate on a founder ruling that lands nowhere code reads. A
+    # crash lets one turn end unlanded; no secret or destructive path opens, and the
+    # crash is logged to ruling-lands-gate.jsonl and printed on stderr.
+    "ruling_lands_gate.py",
     "design-engine-door.py", "enforced-claim-lint.py", "voice-lint.py",
     "voice-substance-lint.py", "voiceloop-band-lint.py", "memory-confidence-validator.py",
     "consumer-parity-check.py", "audhd-lint.py", "batch-uniformity-lint.py",

@@ -1,0 +1,19 @@
+{
+ "schema_version": 1,
+ "slug": "ruling-lands-gate",
+ "reason": "ASK-6627: wire the ruling-lands-in-code Stop hook in the skeleton's own settings, paired with the settings-template.json entry. Apply with: bash q-system/.q-system/scripts/apply-claude-changes.sh q-system/.q-system/proposals/ruling-lands-gate.json --root <tree>",
+ "requires": {
+  "template_pairs": [
+   "ruling_lands_gate.py"
+  ]
+ },
+ "edits": [
+  {
+   "file": ".claude/settings.json",
+   "op": "insert_after",
+   "anchor": "founder_route_gate.py\\\"; if test -f \\\"$KIPI_HOOK\\\"; then python3 -I \\\"$KIPI_HOOK\\\" --stop-hook; fi\",\n            \"timeout\": 15\n          },\n",
+   "insert": "          {\n            \"type\": \"command\",\n            \"command\": \"KIPI_HOOK=\\\"$HOME/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/ruling_lands_gate.py\\\"; [ -f \\\"$KIPI_HOOK\\\" ] || KIPI_HOOK=\\\"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/ruling_lands_gate.py\\\"; if test -f \\\"$KIPI_HOOK\\\"; then python3 -I \\\"$KIPI_HOOK\\\" --stop-hook; fi\",\n            \"timeout\": 15\n          },\n",
+   "reason": "Founder 2026-12-15: rulings landed in memory notes, which no code reads; this refuses a turn end that leaves a founder ruling unlanded."
+  }
+ ]
+}

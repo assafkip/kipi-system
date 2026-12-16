@@ -19,6 +19,7 @@
   "pinned_root": "$HOME/.local/state/kipi/dispatch/kipi-system",
   "scripts": {
     "founder_route_gate.py": {"gate": true},
+    "ruling_lands_gate.py": {"gate": true},
     "memory-confidence-validator.py": {"gate": true},
     "exec_ticket_gate.py": {"gate": true},
     "claude-path-write-guard.py": {"gate": true},
