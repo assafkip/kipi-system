@@ -416,6 +416,57 @@ def founder_route_problems(title: str, description: str, transcript_path=None) -
     return [mod.ticket_refusal_text(probs)] if probs else []
 
 
+# ---------------------------------------------------------------------------
+# No open ticket is ever assigned to the founder (ASK-7124)
+# ---------------------------------------------------------------------------
+# Founder, 2026-12-15, voice, as transcribed: "We should change that. Nothing
+# should come to me." Measured the same day: 10 open tickets carried a founder
+# account as assignee, all labelled owner:sana. Linear's history for ASK-7015,
+# 7018 and 6247 shows no assignment at CREATE -- every row is a later issueUpdate
+# by the founder's own account, the identity of the personal API key. Team ASK's
+# auto-assign settings were measured off and no kipi-system script writes an
+# assigneeId, so this hand/agent door is the one that remains. The net under
+# every door, including ones not built yet, is linear-assignee-sweep.py.
+FOUNDER_ASSIGNEE_IDS = (
+    "0c1a55b1-1031-4056-adff-960fbba25187",  # assaf@ktlystlabs.com
+    "0a96dacd-a849-4a8c-8dbc-93043b6e0a7a",  # assaf@askconsulting.io
+)
+# Linear accepts a name, a displayName, an email or "me" where this tool takes an
+# assignee, so an id list alone would let three of the four spellings through.
+FOUNDER_ASSIGNEE_NAMES = (
+    "me", "assaf", "assaf1", "assaf kipnis",
+    "assaf@ktlystlabs.com", "assaf@askconsulting.io",
+)
+ASSIGNEE_KEYS = ("assignee", "assigneeId", "assignee_id")
+
+
+def founder_assignee_problem(tool_input: dict) -> str:
+    """'' when this save_issue leaves the founder off, else why it is refused.
+
+    An absent key, None and "" are all a clear, never a refusal: unassigning is
+    the state this gate exists to reach.
+    """
+    for key in ASSIGNEE_KEYS:
+        raw = tool_input.get(key)
+        if not isinstance(raw, str):
+            continue
+        who = raw.strip()
+        if not who:
+            continue
+        if who.lower() in FOUNDER_ASSIGNEE_NAMES or who.lower() in {
+                u.lower() for u in FOUNDER_ASSIGNEE_IDS}:
+            return (
+                f"exec-ticket-gate: refused, `{key}: {who}` puts this ticket on the "
+                f"founder. Founder ruling 2026-12-15: \"Nothing should come to me.\" "
+                f"No open ticket carries a founder account as assignee (ASK-7124). "
+                f"Leave the assignee off and set the `owner:*` label instead; the "
+                f"fleet picks by that label, not by assignee. "
+                f"linear-assignee-sweep.py (com.kipi.linear-assignee-sweep, hourly) "
+                f"clears any that get through."
+            )
+    return ""
+
+
 def ensure(title: str, description: str, check_hint: str = "", defect: bool = False,
            caller: str | None = None) -> str:
     """For scripts. Returns the description to file, or raises PlanTicketRefused
@@ -607,6 +658,16 @@ def hook(stdin) -> int:
     if not (data.get("tool_name") or "").endswith("save_issue"):
         return 0
     tin = data.get("tool_input") or {}
+    # Before the create/update fork: a founder assignee is refused on BOTH, because
+    # every measured assignment on 2026-12-15 arrived as an update, not a create
+    # (ASK-7124). This one is cheap and offline, so it runs ahead of done_guard's
+    # network call.
+    fa = founder_assignee_problem(tin)
+    if fa:
+        _log({"ts": time.time(), "verdict": "deny-founder-assignee",
+              "id": tin.get("id"), "title": (tin.get("title") or "")[:80]})
+        _deny(fa)
+        return 0
     if tin.get("id"):
         # An update. Only a move to a completed state is judged here; every
         # other edit of an existing ticket belongs to the sweep.

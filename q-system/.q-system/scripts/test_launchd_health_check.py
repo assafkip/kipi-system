@@ -7,6 +7,7 @@ verified manually on wiring; these tests guard the logic that a refactor could b
 
 Run: python3 test_launchd_health_check.py   (exit 0 = pass, 1 = fail)
 """
+import ast
 import contextlib
 import importlib.util
 import io
@@ -1195,10 +1196,15 @@ def _fake_machine(labels, failing, ignore_lines=None):
     ignore_file = tmp / "ignore.txt"
     if ignore_lines is not None:
         ignore_file.write_text("\n".join(ignore_lines) + "\n")
-    saved = (wd.LAUNCH_AGENTS, wd.EXTRA_PREFIXES_FILE, wd.PAUSED_LABEL_FILES,
-             wd.job_status, getattr(wd, "IGNORED_PREFIXES_FILE", None))
+    # Redirect EVERY declared machine input first, then name the ones this fixture
+    # cares about. A fake machine installs only `labels`, so an input left pointing
+    # at real state leaks a second population in here -- the real pinned table read
+    # as 27 never-installed jobs (ASK-7124 review). isolate_machine_inputs() means
+    # input five is isolated the day it is added, in this fixture and in
+    # test_launchd_intent_verify.py, which hand-listed and missed input four.
+    saved = wd.isolate_machine_inputs(tmp)
+    saved["job_status"] = wd.job_status
     wd.LAUNCH_AGENTS = agents
-    wd.EXTRA_PREFIXES_FILE = tmp / "absent-extra.txt"
     wd.PAUSED_LABEL_FILES = ()
     wd.IGNORED_PREFIXES_FILE = ignore_file
     wd.job_status = lambda label: (asked.append(label),
@@ -1207,8 +1213,8 @@ def _fake_machine(labels, failing, ignore_lines=None):
     try:
         return wd.discover_problems(), asked
     finally:
-        (wd.LAUNCH_AGENTS, wd.EXTRA_PREFIXES_FILE, wd.PAUSED_LABEL_FILES,
-         wd.job_status, wd.IGNORED_PREFIXES_FILE) = saved
+        for name, value in saved.items():
+            setattr(wd, name, value)
 
 
 _UNKNOWN_MACHINE = ["com.kipi.dispatch", "io.newfam.sync", "io.newfam.refresh",
@@ -1302,6 +1308,78 @@ check("and is still printed for a healthy undeclared job",
 run_capture(_TWO_REAL, _fh_stub(created="all"))
 check("run() passes the broken labels to the intent check",
       _intent_broken_labels[-1], frozenset(l for l, _, _ in _TWO_REAL))
+
+
+# =============================================================================
+# MACHINE_INPUTS is complete: every real-path global discover_problems() reads
+# =============================================================================
+# THE SCAR (ASK-7124 review). JOB_CHECKOUTS_FILE was added as a fourth input of
+# discover_problems(). Both fake-machine fixtures in this repo hand-listed the
+# globals they redirect; _fake_machine() above learned about the new one and
+# test_launchd_intent_verify.py did not, so its one-plist machine read the
+# operator's real pinned table and produced 27 pinned_never_installed findings
+# where it asserts `[]`. Both fixtures now drive off wd.MACHINE_INPUTS; this case
+# is what makes that tuple true. It walks discover_problems()'s call graph in the
+# source and fails when a module global holding a real path (or a tuple of them)
+# is read there and not declared. An undeclared input five goes red HERE, before
+# it silently un-isolates a fixture somewhere else.
+def _real_path_globals():
+    """Module globals whose value is a Path, or a non-empty tuple of Paths."""
+    names = set()
+    for name, value in vars(wd).items():
+        if name.startswith("_") or not name.isupper():
+            continue
+        if isinstance(value, Path):
+            names.add(name)
+        elif isinstance(value, tuple) and value and all(
+                isinstance(v, Path) for v in value):
+            names.add(name)
+    return names
+
+
+def _names_read_by(source, roots):
+    """Every NAME loaded inside `roots` and the functions they call, transitively."""
+    tree = ast.parse(source)
+    bodies = {n.name: n for n in ast.walk(tree)
+              if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    seen, pending, names = set(), list(roots), set()
+    while pending:
+        fn = pending.pop()
+        if fn in seen or fn not in bodies:
+            continue
+        seen.add(fn)
+        for node in ast.walk(bodies[fn]):
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                names.add(node.id)
+                pending.append(node.id)
+    return names
+
+
+_WD_SOURCE = (Path(__file__).resolve().parent / "launchd-health-check.py").read_text()
+_READ_BY_DISCOVER = _names_read_by(_WD_SOURCE, ["discover_problems"])
+check("every real-path global discover_problems() reads is in MACHINE_INPUTS",
+      sorted((_READ_BY_DISCOVER & _real_path_globals()) - set(wd.MACHINE_INPUTS)), [])
+# The reverse: a declared input nothing reads is a stale entry every fixture would
+# keep redirecting for no reason.
+check("MACHINE_INPUTS holds no name discover_problems() does not read",
+      sorted(set(wd.MACHINE_INPUTS) - _READ_BY_DISCOVER), [])
+# The fixtures' own contract: redirecting every declared input is enough to make a
+# fake machine report nothing but what its plists say. This is the assertion
+# test_launchd_intent_verify.py lost when input four arrived.
+_iso = Path(tempfile.mkdtemp())
+_iso_agents = _iso / "LaunchAgents"
+_iso_agents.mkdir()
+(_iso_agents / "com.kipi.dispatch.plist").write_text("<plist/>")
+_iso_saved = wd.isolate_machine_inputs(_iso)
+_iso_saved["job_status"] = wd.job_status
+try:
+    wd.LAUNCH_AGENTS = _iso_agents
+    wd.job_status = lambda label: ("ok", 0)
+    check("redirecting every MACHINE_INPUTS entry isolates discover_problems()",
+          wd.discover_problems(), [])
+finally:
+    for _n, _v in _iso_saved.items():
+        setattr(wd, _n, _v)
 
 
 def _report() -> int:

@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- No open ticket is ever assigned to the founder (ASK-7124).
+     TEMPLATE, not a loadable plist: install-plist.sh renders __KIPI_REPO__ and __HOME__.
+     Install: install-plist.sh with the single label, from the primary checkout.
+
+     WHY A JOB AND NOT A RULE. Founder, 2026-12-15, voice: "Nothing should come to me."
+     10 open tickets carried a founder account as assignee that day, all labelled
+     owner:sana. The Chief main session cleared all 10 by hand and two were re-assigned
+     within hours (ASK-6247 at 2026-12-16T00:45:28Z, 2.5 minutes after its manual clear;
+     ASK-7018 at 02:28:00Z). A hand pass is not an enforcer.
+
+     EVERY 15 MINUTES, NOT NIGHTLY. The source is Linear's GitHub integration assigning
+     the pull-request author (ASK-7124 caught it on itself at 2026-12-16T04:20:44Z, one
+     second after PR #1222 opened), and no Linear mutation reaches that setting. So the
+     re-assignment gap is seconds after any PR event, not a day, and the only thing this
+     job controls is how long the founder can see it. One pass is one paginated board
+     walk (199 open tickets on 2026-12-16, a single page of 250) plus a write per
+     founder-assigned ticket. That is cheap enough to run 96x more often than
+     com.kipi.linear-owner-sweep. StartInterval rather than StartCalendarInterval so a
+     sleeping Mac runs it once on wake instead of skipping a fixed slot.
+
+     SEPARATE FROM com.kipi.linear-owner-sweep (02:00), on purpose. That job owns owner
+     LABELS and nothing else; ASK-7124's "Out of scope" line is its label logic. Two
+     cadences, two blast radii, one concern each.
+
+     PINNED (job-checkouts.json): it reads nothing from a checkout but its own code, so
+     it has no reason to run from the shared tree. Its run evidence is
+     ~/.local/state/kipi/linear-assignee-sweep/last-run.json. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.kipi.linear-assignee-sweep</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string><string>-lc</string>
+    <string>python3 __KIPI_REPO__/q-system/.q-system/scripts/linear-assignee-sweep.py --apply</string>
+  </array>
+  <key>StartInterval</key><integer>900</integer>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <!-- Bills the plan, not the API keys: RULE-2026-12-15 (ASK-7120). -->
+    <key>KIPI_FLEET_API_KEYS</key><string>0</string>
+    <key>HOME</key><string>__HOME__</string>
+    <key>PATH</key><string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>RunAtLoad</key><false/>
+  <key>StandardOutPath</key><string>__HOME__/.local/state/kipi/kipi-system/logs/linear-assignee-sweep.out.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/.local/state/kipi/kipi-system/logs/linear-assignee-sweep.err.log</string>
+</dict>
+</plist>

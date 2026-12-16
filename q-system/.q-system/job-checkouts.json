@@ -29,6 +29,7 @@
     "com.kipi.instance-mirror-push",
     "com.kipi.launchd-health",
     "com.kipi.linear-alert-triage",
+    "com.kipi.linear-assignee-sweep",
     "com.kipi.linear-dor",
     "com.kipi.linear-not-done-reopen",
     "com.kipi.linear-owner-sweep",

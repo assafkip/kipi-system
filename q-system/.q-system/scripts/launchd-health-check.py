@@ -289,18 +289,91 @@ def status_problem(label, paused):
     return (label, "not_loaded", "installed but not running")
 
 
+JOB_CHECKOUTS_FILE = Path(__file__).resolve().parents[1] / "job-checkouts.json"
+
+# EVERY module global discover_problems() reads off the real machine, declared in
+# ONE place so a fake-machine fixture cannot redirect some of them and inherit the
+# rest (ASK-7124 review). The scar: JOB_CHECKOUTS_FILE was the fourth input and
+# only one of the two fake-machine fixtures in this repo learned about it, so
+# test_launchd_intent_verify.py kept pointing at the operator's real table and its
+# one-plist machine produced 27 pinned_never_installed findings where it asserts
+# none. A fixture now redirects `for name in wd.MACHINE_INPUTS`, so input five
+# lands isolated in both fixtures on the day it is added.
+# test_launchd_health_check.py walks discover_problems()'s call graph with ast and
+# fails when a real-path global it reads is missing from this tuple.
+MACHINE_INPUTS = (
+    "LAUNCH_AGENTS",           # the installed plists
+    "PAUSED_LABEL_FILES",      # load_stopped_labels()
+    "EXTRA_PREFIXES_FILE",     # load_watched_prefixes()
+    "IGNORED_PREFIXES_FILE",   # load_ignored_prefixes()
+    "JOB_CHECKOUTS_FILE",      # uninstalled_pinned()
+    # Found by the completeness check in test_launchd_health_check.py, not by hand:
+    # status_problem() -> verdict_reason() reads this repo table, so a fake machine
+    # whose invented label happens to appear in it silently gets a declared verdict
+    # instead of a failure. Harmless with today's labels, undeclared all the same.
+    "VERDICT_EXITS_FILE",      # verdict_reason()
+)
+
+
+def isolate_machine_inputs(root):
+    """Point every MACHINE_INPUTS global at an absent path under `root`.
+
+    Returns the saved values, to restore with `setattr` in a finally. Nothing in
+    the running job calls this; it is the ONE redirect both fake-machine fixtures
+    use, so neither has to know that PAUSED_LABEL_FILES is a tuple of paths while
+    the rest are single paths. Hand-listing is what broke (ASK-7124 review).
+    """
+    saved = {}
+    for name in MACHINE_INPUTS:
+        current = globals()[name]
+        saved[name] = current
+        absent = root / f"absent-{name.lower()}"
+        globals()[name] = (absent,) if isinstance(current, tuple) else absent
+    return saved
+
+
+def uninstalled_pinned(installed_labels, table_path=None):
+    """Labels job-checkouts.json pins that have no plist on disk (ASK-7124).
+
+    THE THIRD SILENT DEATH. Modes 1 and 2 above both start from a plist in
+    ~/Library/LaunchAgents, so a job that was committed and never installed is
+    invisible to them: no alert, no ticket, and it simply never runs. Measured on
+    ASK-7124: com.kipi.linear-assignee-sweep merged as a committed template with a
+    `pinned` row, test-job-checkouts.py green, and nothing in the repo runs
+    `install-plist.sh --pinned` after a merge -- the only hit for that command is
+    prose inside a fleet-health-daily.py ticket body. This check is what turns
+    "nobody installed it" into a finding instead of a job that quietly does not exist.
+
+    An unreadable or absent table reports nothing rather than guessing: on a fresh
+    checkout or a non-kipi-system repo there is no table, and inventing findings
+    there would make this watchdog the failing job it reports.
+    """
+    path = Path(table_path) if table_path else JOB_CHECKOUTS_FILE
+    try:
+        table = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return []
+    pinned = table.get("pinned")
+    if not isinstance(pinned, list):
+        return []
+    return sorted(set(pinned) - set(installed_labels))
+
+
 def discover_problems():
     """List (label, kind, detail) for every installed job that is failing or
     installed-but-unloaded, plus one `unwatched_family` finding per family that
-    is neither watched nor denylisted. Every plist is checked except self and the
-    denylisted families; a watched prefix beats the denylist."""
+    is neither watched nor denylisted, plus one `pinned_never_installed` finding
+    per label job-checkouts.json pins with no plist on disk. Every plist is checked
+    except self and the denylisted families; a watched prefix beats the denylist."""
     problems = []
     unwatched = {}
+    installed = []
     paused = load_stopped_labels()
     watched = load_watched_prefixes()
     ignored = load_ignored_prefixes()
     for plist in sorted(LAUNCH_AGENTS.glob("*.plist")):
         label = plist.stem
+        installed.append(label)
         is_watched = label.startswith(watched)
         if label == SELF_LABEL or (label.startswith(ignored) and not is_watched):
             continue
@@ -313,6 +386,10 @@ def discover_problems():
         problems.append((family, "unwatched_family",
                          f"{len(members)} installed job(s) in a family neither "
                          f"watched nor denylisted"))
+    for label in uninstalled_pinned(installed):
+        problems.append((label, "pinned_never_installed",
+                         "job-checkouts.json pins it and no plist is installed; "
+                         "run install-plist.sh --pinned"))
     return problems
 
 
