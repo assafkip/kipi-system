@@ -1845,8 +1845,128 @@ def _ancestor_runs_a_test():
     return None
 
 
+# --- RECOVERY (ASK-2551) -------------------------------------------------------
+#
+# THE SCAR. alert-to-linear filed 2,130 tickets since October and closed none:
+# 646 were cancelled by hand on 2026-12-06, and ASK-7101 (a 06:10 podcast send
+# failure) stayed open after the 06:23 retry delivered. Inflow was automated and
+# outflow was a person, so the board only grew. PR #1204 closed the one shape the
+# launchd detector owns; every other emitter still had no way to say "that
+# condition is gone".
+#
+# THE EMITTER SAYS IT, NOT THIS FILE. Only the code that raised an alert knows it
+# recovered, so it re-sends the SAME message with --recovered. Same message means
+# same fingerprint (volatile spans are stripped), so no key registry exists to
+# drift: the failure and its recovery are tied by construction.
+#
+# NEVER CREATES. A recovery with no open ticket is a no-op, because a "recovered"
+# ticket would be the exact inflow this closes. It also does not take the
+# creation budget or the sustained-failure gate: neither can apply to a close.
+# "started" is closable on purpose (the condition is gone whatever the state);
+# the allowlist is of OPEN types, so Linear's `duplicate` type is never touched.
+RECOVER_OPEN_TYPES = ("triage", "backlog", "unstarted", "started")
+RECOVER_COMMENT = ("Recovered. The emitter reported this alert's condition has "
+                   "cleared.\n\nEvidence: {evidence}\n\nThe alert that opened this "
+                   "ticket:\n```\n{message}\n```\nClosed by alert-to-linear "
+                   "--recovered (ASK-2551). If it fires again, a new ticket opens.")
+
+
+def _done_state_id(ln, team_id: str) -> str:
+    """The team's first `completed` state (Done), or "" when it has none."""
+    nodes = (((ln.graphql(ln.TEAM_STATES_QUERY, {"teamId": team_id}).get("team")
+               or {}).get("states") or {}).get("nodes") or [])
+    done = sorted((n for n in nodes if n.get("type") == "completed"),
+                  key=lambda n: n.get("position") or 0)
+    return done[0]["id"] if done else ""
+
+
+def _drop_queued_failure(fp: str) -> int:
+    """Mark this shape's pending offline-queue entries drained, so a failure that
+    never reached Linear cannot file a ticket AFTER its recovery was reported.
+    The identifier is "recovered", which _IDENTIFIER does not match, so
+    _drained_identifier never adopts it as a ticket."""
+    queue = _load_queue()
+    if queue is None:
+        return 0
+    n = 0
+    try:
+        for item in queue.pending_items():
+            if (item.get("source") == ALERT_QUEUE_SOURCE
+                    and item.get("fingerprint") == fp):
+                _append_op(queue, {"op": "drain", "key": item["key"],
+                                   "identifier": "recovered"})
+                n += 1
+    except Exception:
+        return n
+    return n
+
+
+def recover_alert(message: str, evidence: str = "",
+                  now: float | None = None) -> tuple[int, str]:
+    """(exit_code, line). Close the open ticket for this alert's fingerprint.
+
+    Under the fingerprint lock, same as a filing, so a recovery cannot interleave
+    with the create it is closing. EXIT_OK for "nothing open" is deliberate: an
+    emitter reports recovery on every clean run, and most have no ticket.
+    """
+    now = time.time() if now is None else now
+    fp = fingerprint(message)
+    evidence = (evidence or "").strip() or "the emitter reported recovery, no detail given"
+    ln = _load_linear()
+    try:
+        ln.linear_api_key()
+    except Exception as exc:
+        return EXIT_NO_KEY, f"no Linear key configured ({exc}); recovery NOT applied: {message}"
+    with _fingerprint_lock(fp):
+        dropped = _drop_queued_failure(fp)
+        prior = _read_state(fp)
+        if not prior.get("issue_id"):
+            adopted = _drained_identifier(fp)
+            if adopted:
+                prior = {**prior, "issue_id": adopted, "identifier": adopted}
+        extra = f" (dropped {dropped} queued retry)" if dropped else ""
+        if not prior.get("issue_id"):
+            return EXIT_OK, f"recovered: no open ticket for this alert, nothing filed{extra}"
+        try:
+            issue = (ln.graphql(ISSUE_STATE_QUERY,
+                                {"id": prior["issue_id"]}) or {}).get("issue") or {}
+            state_type = ((issue.get("state") or {}).get("type") or "").lower()
+            if not issue.get("id") or state_type not in RECOVER_OPEN_TYPES:
+                return EXIT_OK, f"recovered: ticket already closed, nothing to do{extra}"
+            team_id = ((issue.get("team") or {}).get("id")) or ""
+            if not team_id:
+                nodes = ((ln.graphql(TEAM_QUERY, {"key": TEAM_KEY}) or {})
+                         .get("teams") or {}).get("nodes") or []
+                team_id = nodes[0]["id"] if nodes else ""
+            state_id = _done_state_id(ln, team_id) if team_id else ""
+            if not state_id:
+                return EXIT_FAILED, (f"recovery NOT applied: no completed state on team "
+                                     f"{TEAM_KEY}; ticket left open: {message}")
+            ln.graphql(COMMENT_CREATE, {"input": {
+                "issueId": prior["issue_id"],
+                "body": RECOVER_COMMENT.format(evidence=evidence, message=message)}})
+            data = ln.graphql(ln.ISSUE_UPDATE, {"id": prior["issue_id"],
+                                                "input": {"stateId": state_id}})
+            if not (data or {}).get("issueUpdate", {}).get("success"):
+                return EXIT_FAILED, (f"recovery NOT applied: issueUpdate refused for "
+                                     f"{prior.get('identifier', '?')}")
+        except Exception as exc:
+            return EXIT_FAILED, (f"recovery NOT applied ({exc}); ticket left open: "
+                                 f"{message}")
+        _write_state(fp, {**prior, "closed_at": now, "closed_by": "recovered"})
+        return EXIT_OK, f"closed {prior.get('identifier', '?')} on recovery{extra}"
+
+
 def main(argv: list[str]) -> int:
-    message = (argv[1] if len(argv) > 1 else "").strip()
+    args = list(argv[1:])
+    recovered = False
+    evidence = ""
+    if args and args[0] == "--recovered":
+        recovered = True
+        args = args[1:]
+        if len(args) >= 2 and args[0] == "--evidence":
+            evidence, args = args[1], args[2:]
+    message = (args[0] if args else "").strip()
     if not message:
         return EXIT_OK
 
@@ -1870,7 +1990,7 @@ def main(argv: list[str]) -> int:
     if capture:
         try:
             with open(capture, "a", encoding="utf-8") as fh:
-                fh.write(message + "\n")
+                fh.write(("RECOVERED: " if recovered else "") + message + "\n")
         except OSError as exc:
             print(f"alert-to-linear: capture to {capture} failed ({exc}); "
                   f"NOT filed: {message}", file=sys.stderr)
@@ -1903,6 +2023,16 @@ def main(argv: list[str]) -> int:
                   f"runs a test: {hit[1][:160]}). NOT filed: {message}",
                   file=sys.stderr)
             return EXIT_REFUSED_FIXTURE
+
+    if recovered:
+        try:
+            code, line = recover_alert(message, evidence)
+        except Exception as exc:                   # never crash a Stop hook
+            print(f"alert-to-linear: unexpected {exc!r}; recovery NOT applied: "
+                  f"{message}", file=sys.stderr)
+            return EXIT_FAILED
+        print(f"alert-to-linear: {line}", file=sys.stdout if code == EXIT_OK else sys.stderr)
+        return code
 
     try:
         code, lines = file_and_drain(message)
