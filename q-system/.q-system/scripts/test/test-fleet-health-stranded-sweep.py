@@ -250,15 +250,71 @@ check("an audit that could not run files as before",
 check("an instance the audit has no row for files as before",
       subj_reach(two_rows, reach("BLOCKED-FOUNDER", ["founder"], name="other")),
       ["sweep-regressed-b"])
-check("the reason the audit gave is carried in the body, so nobody re-runs it",
-      [("BLOCKED-FLEET" in f["body"] and "p0" in f["body"])
+check("the reason the audit gave reaches the reader, so nobody re-runs it",
+      [("BLOCKED-FLEET" in f["volatile"] and "p0" in f["volatile"])
        for f in fh.sweep_findings(two_rows, reach=reach("BLOCKED-FLEET", ["fleet-written"]))],
       [True])
-check("with no audit row the body carries no reason block",
-      ["Reason:" in f["body"] for f in fh.sweep_findings(two_rows, reach=None)], [False])
+check("with no audit row there is no reason block",
+      ["Reason" in f["volatile"] for f in fh.sweep_findings(two_rows, reach=None)], [False])
 check("the ratio finding still counts a founder refusal (thresholds unchanged)",
       subj_reach([row(updated=6, failed=3, names=["x", "y", "z"])],
                  reach("BLOCKED-FOUNDER", ["founder"], name="x")), ["sweep-ratio"])
+
+
+# --- ASK-3678 round-2 review (major): live audit state must not restamp -------
+# The reach audit is today's git status of somebody's checkout. The sweep row it
+# explains is a WRITTEN row that never moves. Put the audit's answer in the hashed
+# body and an instance whose dirty paths shift overnight gets a Linear rewrite and
+# a false "1 updated ... nothing to do now" Slack line on a fleet where no sweep
+# ran -- the same scar LAUNCHD_FINDING_IDS already carries at
+# fleet-health-daily.py:165, re-opened by a second detector. So the reason is
+# rendered by `issue_description` and left OUT of `finding_hash`.
+def only_regressed(r):
+    return [f for f in fh.sweep_findings(two_rows, reach=r)
+            if f["subject"] == "sweep-regressed-b"][0]
+
+
+day1 = only_regressed(reach("BLOCKED-FOUNDER", ["founder", "fleet-written"]))
+# Same sweep, next morning: the person touched another file, so the audit now
+# names two blocking paths instead of one. Nothing about the sweep changed.
+day2 = only_regressed(reach("BLOCKED-FOUNDER", ["founder", "fleet-written", "fleet-written"]))
+check("a shifted audit state does not restamp the issue",
+      [fh.finding_hash(day1) == fh.finding_hash(day2)], [True])
+check("the two days really did render different reasons (the test is not vacuous)",
+      [day1["volatile"] != day2["volatile"]], [True])
+check("a changed SWEEP still restamps it",
+      [fh.finding_hash(day1) == fh.finding_hash(
+          [f for f in fh.sweep_findings(
+              [row(updated=21, failed=1, names=["a"]),
+               row(ts="t9", updated=20, failed=2, names=["a", "b"])],
+              reach=reach("BLOCKED-FOUNDER", ["founder", "fleet-written"]))
+           if f["subject"] == "sweep-regressed-b"][0])],
+      [False])
+check("the reason is still rendered onto the issue a reader opens",
+      [("p0" in fh.issue_description("k", day1)
+        and "fleet-reach-audit.py" in fh.issue_description("k", day1))], [True])
+check("a finding with no volatile section renders exactly as it did before",
+      [fh.issue_description("k", {"title": "t", "body": "b"})],
+      ["<!-- kipi-key: k -->\n"
+       f"<!-- kipi-hash: {fh.finding_hash({'title': 't', 'body': 'b'})} -->\n\n"
+       "b\n\nFiled by `fleet-health-daily.py`.\n<!-- kipi-managed-end -->"])
+check("an unstamped audit row says so rather than reading as current",
+      ["an unrecorded time" in day1["volatile"]], [True])
+
+# --- ASK-3678 round-2 review (minor): never-commit rides with founder ---------
+# classify() in fleet-reach-audit.py: `never-commit` is a TRACKED path the shipped
+# never-commit stanza ignores, and kipi-update.sh untracks it BEFORE its dirty-tree
+# guard runs (ASK-605). So it is not what the updater refused over, and demanding
+# every blocker be `founder` filed a correct refusal as a regression the moment one
+# appeared beside the person's work.
+check("never-commit beside founder work is still a correct refusal",
+      subj_reach(two_rows, reach("BLOCKED-FOUNDER", ["founder", "never-commit"])), [])
+check("never-commit ALONE is BLOCKED-FLEET, explains no refusal, and still files",
+      subj_reach(two_rows, reach("BLOCKED-FLEET", ["never-commit"])),
+      ["sweep-regressed-b"])
+check("staged-only beside founder work is still filed",
+      subj_reach(two_rows, reach("BLOCKED-FOUNDER", ["founder", "staged-only"])),
+      ["sweep-regressed-b"])
 
 hist = tmp / "history.jsonl"
 hist.write_text(json.dumps(row()) + "\n{torn\n" + json.dumps(row(ts="t2")) + "\n")

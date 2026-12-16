@@ -2858,12 +2858,15 @@ def read_sweep_history(path=None) -> list:
 def read_reach_audit():
     """{instance name: audit row} from `fleet-reach-audit.py --json`, or None.
 
-    NO `-> dict | None`. com.kipi.fleet-health.plist runs this file under
-    `/usr/bin/python3`, not the homebrew interpreter a session gets, and a PEP 604
-    union in a def line is evaluated at import time. On a system python below 3.10
-    that is a TypeError that takes the WHOLE daily sweep down, not just this
-    detector. Every other annotation in this file is a bare `list` or `dict` for
-    the same reason; this was the only union and it is gone.
+    NO `-> dict | None`, for consistency with every other annotation in this file,
+    which is a bare `list` or `dict`. CORRECTING the reason the first ASK-3678
+    commit gave for removing it: it claimed the union would be evaluated at import
+    time and take the WHOLE daily sweep down under the `/usr/bin/python3` that
+    com.kipi.fleet-health.plist runs. That is wrong here -- line 56 is
+    `from __future__ import annotations`, so PEP 563 keeps every annotation in
+    this module a string and a PEP 604 union in a def line is never evaluated.
+    The removal is harmless and stays; the stated danger was not real, and a
+    why-comment teaching a false language fact is worse than no comment.
 
     WHY (ASK-3678): `failed_names` is a list of names and nothing else, so every
     newly-failing instance read as "stopped receiving fleet updates" whether the
@@ -2897,7 +2900,13 @@ def read_reach_audit():
         return None
     if not isinstance(parsed, list):
         return None
-    return {r["name"]: r for r in parsed if isinstance(r, dict) and r.get("name")}
+    # Stamped HERE, by the one reader, so the time travels with the row it
+    # describes. `_reach_reason` renders it into unhashed text that can outlive
+    # this read by days (ASK-3678 round-2 review, major), and a reason with no
+    # read-time would read as current when it is not.
+    read_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+    return {r["name"]: dict(r, read_at=read_at)
+            for r in parsed if isinstance(r, dict) and r.get("name")}
 
 
 def _correct_refusal(audited: dict) -> bool:
@@ -2911,19 +2920,40 @@ def _correct_refusal(audited: dict) -> bool:
     updater's own abandoned exhaust and still gets filed -- the verdict reads
     BLOCKED-FOUNDER for the mix, and suppressing the mix would hide the half
     that is a real defect.
+
+    `never-commit` rides WITH `founder` and not against it (ASK-3678 round-2
+    review, minor). fleet-reach-audit.py's own classify() says it is a tracked
+    path the shipped never-commit stanza ignores, which kipi-update.sh untracks
+    BEFORE its dirty-tree guard runs (ASK-605) -- so it is not what the updater
+    refused over. Demanding every blocker be `founder` filed a correct refusal as
+    a regression the moment one such path appeared next to the person's work, and
+    that is the common case: the stanza covers settings and state files that go
+    dirty on their own. The verdict check still carries the rest of the rule --
+    only a BLOCKED-FOUNDER verdict can be suppressed, so a never-commit-ONLY
+    block reads BLOCKED-FLEET, explains no refusal, and still files.
     """
     blocked = audited.get("blocked_by") or []
     if audited.get("verdict") != "BLOCKED-FOUNDER" or not blocked:
         return False
-    return all(item.get("kind") == "founder" for item in blocked)
+    return all(item.get("kind") in ("founder", "never-commit") for item in blocked)
 
 
 def _reach_reason(audited: dict) -> str:
-    """The audit's own verdict and blocking paths, for the finding body.
+    """The audit's own verdict and blocking paths, as the finding's VOLATILE text.
 
     So the reader does not have to re-run the audit the Action line names. That
     round trip is what ASK-3678 cost: the ticket said "run the audit for the
     reason" and the reason was one line of output.
+
+    Goes in `finding["volatile"]`, never in `body`: every word here is live git
+    state re-read on every daily run, and `finding_hash` covers the body (see
+    both docstrings). Hashed, a person touching one more file overnight would
+    restamp the Linear issue and buy a false "1 updated" Slack line on a fleet
+    where no sweep ran. The read-time stamp is the price of that choice: between
+    rewrites this text can lag the audit, and it says when it was read. It rides
+    ON the audited row (`read_at`, written by `read_reach_audit`) rather than
+    being passed beside it, so the time and the thing it describes cannot drift
+    apart -- a row with no stamp is one a test built, and says so.
     """
     verdict = audited.get("verdict")
     paths = ", ".join(f"`{item.get('path')}` ({item.get('kind')})"
@@ -2944,7 +2974,9 @@ def _reach_reason(audited: dict) -> str:
                   "(a red pre-commit gate, or an error mid-sync). Reason still unknown")
     else:
         detail = "no blocking path reported"
-    return f"\n\nReason: `fleet-reach-audit.py` says {verdict} - {detail}."
+    read_at = audited.get("read_at") or "an unrecorded time"
+    return (f"\nReason, as `fleet-reach-audit.py` read it at {read_at}: "
+            f"{verdict} - {detail}.\n")
 
 
 def sweep_findings(rows, reach=None) -> list:
@@ -2980,9 +3012,13 @@ def sweep_findings(rows, reach=None) -> list:
                 "subject": f"sweep-regressed-{name}",
                 "title": f"{name} stopped receiving fleet updates",
                 "body": (f"{stamp}.\n\n`{name}` failed this sweep and did not fail the "
-                         f"previous {latest.get('mode', '?')} sweep ({prev.get('ts', '?')})."
-                         + (_reach_reason(audited) if audited else "")
-                         + "\n\n## Action\nRun `python3 fleet-reach-audit.py` for the reason."),
+                         f"previous {latest.get('mode', '?')} sweep ({prev.get('ts', '?')}).\n\n"
+                         "## Action\nRun `python3 fleet-reach-audit.py` for the reason."),
+                # Live state, deliberately OUTSIDE the hash. See `issue_description`
+                # and `finding_hash`: the body restates the sweep, which is a
+                # written row and does not move; this restates the audit, which is
+                # today's git status of someone's checkout and moves constantly.
+                "volatile": _reach_reason(audited) if audited else "",
             })
     return findings
 
@@ -3173,7 +3209,14 @@ _HASH_MARKER_RE = re.compile(r"<!--\s*kipi-hash:\s*([0-9a-f]+)\s*-->")
 
 
 def finding_hash(finding: dict) -> str:
-    """Hash of what the renderer owns: the finding's title and body."""
+    """Hash of what the renderer owns AND can restate the same way tomorrow.
+
+    `title` and `body`. NOT `volatile` (see `issue_description`): a detector that
+    reads LIVE state to explain a finding re-reads it every run, and a body that
+    moves while the finding does not is exactly the 13-mutations-a-week scar at
+    LAUNCHD_FINDING_IDS above -- a daily rewrite and a daily false "1 updated"
+    Slack line on a fleet where nothing moved (ASK-3678 round-2 review, major).
+    """
     return hashlib.sha256(
         f"{finding['title']}\n{finding['body']}".encode()).hexdigest()[:16]
 
@@ -3252,10 +3295,23 @@ def issue_description(key: str, finding: dict, tail: str = "",
     `tail` is operator-owned content carried through a rewrite. It is NOT hashed:
     `finding_hash` covers the finding's title and body only, so an operator's note
     can never make the body read stale and start a daily mutation.
+
+    `finding["volatile"]` is the OTHER unhashed region, and it is this script's
+    own (ASK-3678 round-2 review, major). A detector may explain a finding with
+    live state it re-reads every run -- the reach audit's blocking paths are the
+    first -- and that state drifts on a day when the finding itself did not move.
+    Hashed, it would restamp the issue and emit a false "1 updated" Slack line
+    daily; omitted, the reader is back to re-running the audit by hand. So it is
+    RENDERED and not hashed: written on create and on any real rewrite, never the
+    cause of one. It carries its own read-time stamp because that is the cost --
+    between rewrites it can be stale, and a stale line that says when it was read
+    is honest where a bare one is not.
     """
+    volatile = finding.get("volatile") or ""
     managed = (f"<!-- kipi-key: {key} -->\n"
                f"<!-- kipi-hash: {finding_hash(finding)} -->\n\n"
-               f"{finding['body']}\n\n"
+               f"{finding['body']}\n"
+               f"{volatile}\n"
                f"Filed by `{filer}`.\n"
                f"{MANAGED_END}")
     return f"{managed}\n\n{tail}" if tail else managed
