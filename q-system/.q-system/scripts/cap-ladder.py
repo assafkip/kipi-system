@@ -1008,8 +1008,11 @@ def pr_diff_on_main(slug: str, pr: dict) -> bool:
     return True
 
 
-def closed_ticket_pr(issue: str, t: dict, pr: dict, slug: str, apply: bool, report: list) -> bool:
-    """An OPEN capped PR whose ticket is closed (ASK-7106). True when the PR was closed as superseded.
+def closed_ticket_pr(issue: str, t: dict, pr: dict, slug: str, apply: bool, report: list) -> str:
+    """An OPEN capped PR whose ticket is closed (ASK-7106). "closed", "retry" or "climb".
+
+    "retry" is superseded but not closed (dry run, or the close failed): the caller must neither
+    climb it nor stamp it handled, so the next run looks again (PR #1230 round 1).
 
     Always says so (never a silent skip). The diff already on main means the ticket's Done is
     true and the PR is dead weight: close it with the reason, branch kept. Otherwise the work did
@@ -1021,17 +1024,17 @@ def closed_ticket_pr(issue: str, t: dict, pr: dict, slug: str, apply: bool, repo
         why = f"{issue} is {st} in Linear and this PR's diff is already on main; superseded"
         if not apply:
             say(f"[dry] {issue}: would close PR #{n}: {why}")
-            return False
+            return "retry"
         if close_pr(slug, pr, f"Closed by {JOB}: {why}. Branch kept. Reopen this PR to undo."):
             say(f"{issue}: closed PR #{n}: {why}")
             report.append({"issue": issue, "rung": 0, "decision": "CLOSE-SUPERSEDED", "pr": n, "note": why})
-            return True
+            return "closed"
         report.append({"issue": issue, "rung": 0, "decision": "RETRY", "red": True, "pr": n})
         say(f"{issue}: {why}, but the close failed; PR #{n} stays and the next run retries")
-        return False
+        return "retry"
     say(f"{issue}: PR #{n} is open and capped but {issue} is {st} in Linear; the PR is the unit of "
         "work, so it is climbed anyway")
-    return False
+    return "climb"
 
 
 def changed_on_main(slug: str, since_sha: str) -> list:
@@ -2026,14 +2029,6 @@ def main(argv=None) -> int:
                 if not pr:
                     state.pop(issue, None)      # its ask, if any, ends in sweep_dead_asks
                     continue
-                # THE PR IS THE UNIT OF WORK, NOT THE TICKET (ASK-7106). This was a silent
-                # `continue`: PR #1225 sat open and capped under ASK-6627, which the GitHub-Linear
-                # link had already closed, and the 08:25Z run said "20 capped, 0 climbed" with no
-                # line for it. Nothing else reviews, merges or closes a capped PR.
-                if closed_ticket_pr(issue, t, pr, slug_by_pr.get((issue, pr["number"])) or "",
-                                    args.apply, report):
-                    state.pop(issue, None)
-                    continue
             slug = slug_by_pr.get((issue, pr["number"])) if pr else project_slug.get(t.get("project", ""))
             if not slug:
                 say(f"{issue}: project {t.get('project') or '(none)'} has no dispatch target; "
@@ -2050,6 +2045,18 @@ def main(argv=None) -> int:
             if live(issue, pr):
                 say(f"{issue}: a run is live on it; the ladder looks again at its next run (every 2h)")
                 continue
+            if pr and t.get("state_type") in DEAD_TYPES:
+                # THE PR IS THE UNIT OF WORK, NOT THE TICKET (ASK-7106). This was a silent
+                # `continue`: PR #1225 sat open and capped under ASK-6627, which the GitHub-Linear
+                # link had already closed, and the 08:25Z run said "20 capped, 0 climbed" with no
+                # line for it. After lane_hold and live on purpose: a close is a write to a PR a
+                # live lane may be merging (PR #1230 round 1).
+                verdict = closed_ticket_pr(issue, t, pr, slug, args.apply, report)
+                if verdict == "closed":
+                    state.pop(issue, None)
+                    continue
+                if verdict == "retry":
+                    continue      # superseded, not closed: climbing it would spend a rung on dead work
             if done >= args.limit:
                 say(f"{issue}: over the limit of {args.limit}; it climbs at the next run")
                 report.append({"issue": issue, "rung": row.get("rung", 0), "waiting_on": "the next run (limit)"})

@@ -69,13 +69,37 @@ def case_dry_and_gh_fault(c) -> None:
         env = world(c, td, "completed", same_on_main=True)
         out = c.ladder(env)
         c.check("dry run: says it would close, writes nothing",
-                "would close PR #10" in out and not any(x[:2] == ["pr", "close"] for x in c.log(env, "gh")), out)
+                "would close PR #10" in out and "would take rung" not in out
+                and not any(x[:2] == ["pr", "close"] for x in c.log(env, "gh")), out)
     with tempfile.TemporaryDirectory() as td:
         env = world(c, td, "completed", same_on_main=True)
         c.world(env, branch_files=[])  # an empty file list proves nothing, so it is not superseded
         out = c.ladder(env, "--apply")
         c.check("no provable file list: not closed as superseded, climbed instead",
                 "climbed anyway" in out, out)
+
+
+def case_live_lane_and_close_failure(c) -> None:
+    """PR #1230 round 1: a live lane keeps its PR; a failed close is neither a climb nor a 20h stamp."""
+    with tempfile.TemporaryDirectory() as td:
+        env = world(c, td, "completed", same_on_main=True)
+        c.lane(env, "ASK-1", "2026-11-10T04:40:00Z")
+        out = c.ladder(env, "--apply")
+        c.check("live lane marker, ticket Done, diff on main: the PR is NOT closed, the lane is named",
+                not any(x[:2] == ["pr", "close"] for x in c.log(env, "gh")) and "sana-lane1" in out, out)
+    with tempfile.TemporaryDirectory() as td:
+        env = world(c, td, "completed", same_on_main=True)
+        c.world(env, close_fails=True)
+        out = c.ladder(env, "--apply")
+        st = json.loads(Path(env["CAP_LADDER_STATE"]).read_text()) if Path(env["CAP_LADDER_STATE"]).exists() else {}
+        c.check("close fails: no rung, no RCA, no successor, no 20h handled stamp, a RED retry line",
+                not c.log(env, "fable") and not any(x[:2] == ["pr", "create"] for x in c.log(env, "gh"))
+                and not (st.get("ASK-1") or {}).get("handled") and "next run retries" in out, (out, st))
+        c.world(env, close_fails=False)
+        c.ladder(env, "--apply")
+        c.check("close fails, gh healthy next run: the next run closes it",
+                any(x[:3] == ["pr", "close", "10"] for x in c.log(env, "gh"))
+                and any(p["state"] == "CLOSED" for p in json.loads((Path(td) / "gh-world.json").read_text())["o/r"]), c.log(env, "gh"))
 
 
 def case_no_pr_unchanged(c) -> None:
@@ -97,6 +121,7 @@ def main() -> int:
     case_superseded(c)
     case_work_not_landed(c)
     case_dry_and_gh_fault(c)
+    case_live_lane_and_close_failure(c)
     case_no_pr_unchanged(c)
     print(f"\n{'FAIL' if c.FAILS else 'PASS'}: {len(c.FAILS)} failed")
     return 1 if c.FAILS else 0
