@@ -349,3 +349,29 @@ def test_a_pinned_hook_is_the_same_gate_as_its_instance_form():
     assert pinned != old
     assert cf._gate_id(pinned) == cf._gate_id(old)
     assert cf._gate_id(pinned.replace("exec_ticket_gate", "merge-bypass-gate")) != cf._gate_id(old)
+
+
+def test_mirror_does_not_add_a_pinned_twin_of_a_hook_the_backup_already_runs():
+    # PR #1227 review, major: --mirror-logins keyed by raw text and added the default's
+    # pinned exec_ticket_gate beside the backup's instance form, then reported parity ok.
+    import importlib.util
+    here = Path(cf.__file__).resolve().parent
+    spec = importlib.util.spec_from_file_location("hook_pin", here / "hook_pin.py")
+    hp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hp)
+    spec = importlib.util.spec_from_file_location("apply_claude_changes", here / "apply_claude_changes.py")
+    eng = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(eng)
+    old = ('test -f "$HOME/projects/kipi-system/q-system/.q-system/scripts/exec_ticket_gate.py" && '
+           'python3 -I "$HOME/projects/kipi-system/q-system/.q-system/scripts/exec_ticket_gate.py" --hook')
+    pinned = hp.repin(old, "exec_ticket_gate.py", hp.load_registry(), "PreToolUse")
+    group = lambda c: {"hooks": {"PreToolUse": [{"matcher": "mcp__linear__save_issue",
+                                                  "hooks": [{"type": "command", "command": c}]}]}}
+    out, added = eng._mirrored(group(pinned), group(old))
+    assert added == 0
+    assert len(out["hooks"]["PreToolUse"][0]["hooks"]) == 1
+    _, added = eng._mirrored(group(old), group(pinned))   # the reverse: backup already pinned
+    assert added == 0
+    other = pinned.replace("exec_ticket_gate", "merge-bypass-gate")
+    _, added = eng._mirrored(group(other), group(old))
+    assert added == 1   # a different gate is still mirrored
