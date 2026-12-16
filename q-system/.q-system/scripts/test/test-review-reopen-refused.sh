@@ -53,6 +53,12 @@ G -C "$WORK/skel" add -A; G -C "$WORK/skel" commit -q -m "control code"
 git -C "$WORK/skel" branch -M main
 git -C "$WORK/skel" remote add origin "https://github.com/example-owner/example-repo.git"
 AGENT="$WORK/skel/q-system/.q-system/scripts/pr-review-agent.sh"
+# EVERY FETCH THE REVIEWER MAKES STAYS LOCAL (PR #1232 review, minor 2): the fixture origin is a
+# github.com URL, so the base and pull-ref fetches would leave the machine. A local bare repo
+# answers instead; the p14 case seeds refs/pull/1/head into it.
+git init -q --bare "$WORK/origin.git"
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$WORK/origin.git.insteadOf" \
+  GIT_CONFIG_VALUE_0="https://github.com/example-owner/example-repo.git"
 SHA="$(git -C "$WORK/skel" rev-parse HEAD)"
 
 GH_LOG="$WORK/gh-calls.txt"; : > "$GH_LOG"
@@ -62,8 +68,10 @@ printf '%s\n' "\$*" >> "$GH_LOG"
 case "\$*" in
   *"pr view"*"--json body"*) [ -e "$WORK/body-fails-\$3" ] && exit 1; cat "$WORK/body-\$3" 2>/dev/null ;;
   *"pr view"*"-q .headRefOid") cat "$WORK/osha-\$3" 2>/dev/null ;;
+  *"pr view"*"--json headRefName,title"*) [ -e "$WORK/workmeta-fails-\$3" ] && exit 1; cat "$WORK/meta-\$3" 2>/dev/null ;;
+  *"pr view"*"baseRefName"*) echo main ;;
   *"pr view"*"headRefName"*) cat "$WORK/meta-\$3" 2>/dev/null ;;
-  *"pr view"*"headRefOid"*) printf '%s\t%s\n' "$SHA" "a PR title" ;;
+  *"pr view"*"headRefOid"*) printf '%s\t%s\n' "\$( cat "$WORK/head-\$3" 2>/dev/null || echo "$SHA" )" "a PR title" ;;
   *"pr diff"*)              echo "diff --git a/FILE.txt b/FILE.txt" ;;
   *"pr comment"*)           [ -s "$WORK/comment-fails" ] && exit 1; echo "https://github.com/example-owner/example-repo/pull/1#issuecomment-1" ;;
   *"commits/"*"/statuses"*) [ -s "$WORK/read-fails" ] && exit 1; cat "$WORK/cur-state" 2>/dev/null ;;
@@ -137,8 +145,13 @@ grep -q 'cap-ladder.py' "$WORK/p2.out" || fail "refusal does not name cap-ladder
 [ "$(cat "$WORK/p2.out.rc")" = "0" ] || fail "refusal must exit 0"
 ok "same branch, earlier PR closed while capped: 0 model calls, names cap-ladder.py"
 
-# Same issue on a different branch name is still a reopen WHEN it carries the capped commits.
-printf '%s\n' "$SHA" > "$WORK/osha-1"
+# Same issue on a different branch name is still a reopen WHEN it carries the capped commits and
+# they are not on main. CAPPED_X is the capped head (off main), HEAD_Y a child of it: the new PR's head.
+_tree="$(git -C "$WORK/skel" rev-parse "$SHA^{tree}")"
+CAPPED_X="$(git -C "$WORK/skel" -c user.email=t@t.t -c user.name=t commit-tree "$_tree" -p "$SHA" -m capped)"
+HEAD_Y="$(git -C "$WORK/skel" -c user.email=t@t.t -c user.name=t commit-tree "$_tree" -p "$CAPPED_X" -m successor)"
+printf '%s\n' "$CAPPED_X" > "$WORK/osha-1"
+printf '%s\n' "$HEAD_Y" > "$WORK/head-3"
 printf 'other-branch\tOPEN\tFix thing again (ASK-9)\n' > "$WORK/meta-3"
 before="$(calls)"
 PRNUM=3 run_reviewer "$WORK/p3.out" --post
@@ -155,7 +168,78 @@ PRNUM=12 run_reviewer "$WORK/p12.out" --post
 [ "$(calls)" = "$((before + 1))" ] || fail "new work on the same ticket was refused as a reopen:
 $(tail -20 "$WORK/p12.out")"
 ok "same issue, new branch, capped head not in history: reviewed"
+
+# PRODUCTION SHAPE for the two ASK-7106 cases (PR #1232 review, major 1): review-rounds.py sits beside
+# the reviewer and the capped PR left 3 ledger rows keyed by issue and branch. The round count runs
+# BEFORE the reopen guard, and at 3 it refuses without ever reaching the guard, so a guard fix alone
+# proves nothing. Rows are written by the ledger's own `record`, never by hand.
+RR_DIR="$WORK/home/.config/kipi/pr-reviews"
+seed_capped_rows() {  # seed_capped_rows <capped head sha>
+  local n
+  mkdir -p "$RR_DIR"
+  cp "$SRC_DIR/review-rounds.py" "$WORK/skel/q-system/.q-system/scripts/"
+  for n in 1 2 3; do
+    python3 "$SRC_DIR/review-rounds.py" record --dir "$RR_DIR" --slug example-owner/example-repo --pr 1 \
+      --issue ASK-9 --branch sana/ask-9 --review "seed-$1-$n.md" --head "$1" || fail "could not seed a capped round"
+  done
+}
+drop_review_rounds() { mv "$WORK/skel/q-system/.q-system/scripts/review-rounds.py" "$WORK/review-rounds.parked"; }
+
+# CAPPED WORK ALREADY ON MAIN (ASK-7106; #1231 after #1201 capped and #1204 merged its work). The
+# capped head is an ancestor of main, so it is in EVERY fresh PR's history. That is not a reopen.
+# Control: the same PR with the capped head moved off main (p3 above) is refused.
 printf '%s\n' "$SHA" > "$WORK/osha-1"
+seed_capped_rows "$SHA"
+printf '%s\n' "$HEAD_Y" > "$WORK/head-13"
+printf 'sana/ask-9-recovered\tOPEN\tNew work on the ticket (ASK-9)\n' > "$WORK/meta-13"
+before="$(calls)"
+PRNUM=13 run_reviewer "$WORK/p13.out" --post
+[ "$(calls)" = "$((before + 1))" ] || fail "new work after the capped work merged was refused as a reopen:
+$(tail -20 "$WORK/p13.out")"
+ok "same issue, new branch, capped work already on main: reviewed"
+
+# THE CAPPED HEAD IS NOT FETCHED HERE (ASK-7106). Unknown used to mean refuse. The reviewer now
+# fetches refs/pull/<n>/head from origin first; a local bare repo stands in for GitHub.
+_unf="$(G -C "$WORK/skel" commit-tree "$(git -C "$WORK/skel" hash-object -t tree -w /dev/null)" -m unfetched)"
+git -C "$WORK/origin.git" fetch -q "$WORK/skel" "$_unf:refs/pull/1/head" || fail "could not seed the bare origin"
+git -C "$WORK/skel" prune --expire=now 2>/dev/null
+git -C "$WORK/skel" cat-file -e "$_unf^{commit}" 2>/dev/null && fail "control broken: the capped head is already in the repo"
+printf '%s\n' "$_unf" > "$WORK/osha-1"
+seed_capped_rows "$_unf"
+printf 'sana/ask-9-recovered\tOPEN\tNew work on the ticket (ASK-9)\n' > "$WORK/meta-14"
+before="$(calls)"
+PRNUM=14 run_reviewer "$WORK/p14.out" --post
+[ "$(calls)" = "$((before + 1))" ] || fail "an unfetched capped head was refused instead of fetched:
+$(tail -20 "$WORK/p14.out")"
+ok "capped head not in the repo: fetched, new work reviewed"
+drop_review_rounds
+
+# The reopen guard's OWN fetch, with no work-keyed count in front of it (a PR whose capped rounds
+# predate the ledger). Both fetches stay: the count's fetch does not cover this path.
+_unf2="$(G -C "$WORK/skel" commit-tree "$(git -C "$WORK/skel" hash-object -t tree -w /dev/null)" -m unfetched-two)"
+git -C "$WORK/origin.git" fetch -q "$WORK/skel" "+$_unf2:refs/pull/1/head" || fail "could not seed the bare origin again"
+git -C "$WORK/skel" prune --expire=now 2>/dev/null
+printf '%s\n' "$_unf2" > "$WORK/osha-1"
+printf 'sana/ask-9-recovered\tOPEN\tNew work on the ticket (ASK-9)\n' > "$WORK/meta-15"
+before="$(calls)"
+PRNUM=15 run_reviewer "$WORK/p15.out" --post
+[ "$(calls)" = "$((before + 1))" ] || fail "the guard did not fetch the capped head itself:
+$(tail -20 "$WORK/p15.out")"
+ok "no ledger: the reopen guard fetches the capped head itself"
+
+# ONE FAILED gh READ MUST NOT SWITCH THE BASE TEST OFF (PR #1232 round 2, minor). The count block's
+# own read of the PR fails here, so it never resolves the base tip; the guard asks again. Capped work
+# is on main (osha-1 = SHA), so a guard with no base tip would call the carried history a reopen.
+printf '%s\n' "$SHA" > "$WORK/osha-1"
+printf 'sana/ask-9-recovered\tOPEN\tNew work on the ticket (ASK-9)\n' > "$WORK/meta-16"
+printf '%s\n' "$HEAD_Y" > "$WORK/head-16"
+: > "$WORK/workmeta-fails-16"
+before="$(calls)"
+PRNUM=16 run_reviewer "$WORK/p16.out" --post
+[ "$(calls)" = "$((before + 1))" ] || fail "a failed count-side gh read re-refused merged capped work:
+$(tail -20 "$WORK/p16.out")"
+ok "failed count-side gh read: the guard still finds the base tip, new work reviewed"
+printf '%s\n' "$CAPPED_X" > "$WORK/osha-1"
 
 # Fresh branch, different issue: reviewed.
 printf 'sana/ask-77\tOPEN\tOther work (ASK-77)\n' > "$WORK/meta-4"
@@ -192,8 +276,9 @@ before="$(calls)"; : > "$GH_LOG"
 PRNUM=7 run_reviewer "$WORK/p7.out" --post
 [ "$(calls)" = "$before" ] || fail "an untagged hand-made reopen reached the model"
 cp "$GH_LOG" "$WORK/gh-p7.txt"
-grep -q 'delete .*round-cap' "$WORK/p7.out" || fail "refusal does not name the marker override"
-ok "untagged reopen refused; refusal names the override"
+grep -q 'cap-ladder.py' "$WORK/p7.out" || fail "refusal does not name cap-ladder.py"
+grep -qi 'delete' "$WORK/p7.out" && fail "refusal still tells the caller to delete a marker (the ledger guard blocks that)"
+ok "untagged reopen refused; names cap-ladder.py, no marker-delete advice"
 
 # Line one only: the tag on line 3 is a hand-made reopen.
 printf 'sana/ask-9\tOPEN\tFix thing (ASK-9)\n' > "$WORK/meta-8"
@@ -219,12 +304,13 @@ PRNUM=11 run_reviewer "$WORK/p11.out" --post
 [ "$(calls)" = "$before" ] || fail "Resumes #11 excused a reopen of capped PR #1"
 ok "legacy Resumes #N must name the capped PR: #11 does not excuse #1"
 
-# The 140-char commit status keeps the override instruction (p7 was a --post refusal).
+# The 140-char commit status keeps the cap-ladder.py route (p7 was a --post refusal).
 desc="$(grep 'description=' "$WORK/gh-p7.txt" | head -1 | sed 's/.*description=//')"
 [ -n "$desc" ] || fail "no pending status was posted on the refusal"
 [ "${#desc}" -le 140 ] || fail "status description is ${#desc} chars, over 140"
-case "$desc" in *"delete .round-cap"*) ;; *) fail "truncation dropped the override text: $desc" ;; esac
-ok "status description is at most 140 chars and keeps the override"
+case "$desc" in *"cap-ladder.py"*) ;; *) fail "truncation dropped the cap-ladder.py route: $desc" ;; esac
+case "$desc" in *delete*) fail "status still advises deleting a marker: $desc" ;; esac
+ok "status description is at most 140 chars, names cap-ladder.py, no delete advice"
 
 # UNKNOWN IS NOT NO PROOF (PR #866 round 3). A failed body read must not refuse the
 # ladder's own successor or write the cap marker; it warns and the PR is reviewed.
