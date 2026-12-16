@@ -53,6 +53,12 @@ G -C "$WORK/skel" add -A; G -C "$WORK/skel" commit -q -m "control code"
 git -C "$WORK/skel" branch -M main
 git -C "$WORK/skel" remote add origin "https://github.com/example-owner/example-repo.git"
 AGENT="$WORK/skel/q-system/.q-system/scripts/pr-review-agent.sh"
+# EVERY FETCH THE REVIEWER MAKES STAYS LOCAL (PR #1232 review, minor 2): the fixture origin is a
+# github.com URL, so the base and pull-ref fetches would leave the machine. A local bare repo
+# answers instead; the p14 case seeds refs/pull/1/head into it.
+git init -q --bare "$WORK/origin.git"
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$WORK/origin.git.insteadOf" \
+  GIT_CONFIG_VALUE_0="https://github.com/example-owner/example-repo.git"
 SHA="$(git -C "$WORK/skel" rev-parse HEAD)"
 
 GH_LOG="$WORK/gh-calls.txt"; : > "$GH_LOG"
@@ -162,10 +168,27 @@ PRNUM=12 run_reviewer "$WORK/p12.out" --post
 $(tail -20 "$WORK/p12.out")"
 ok "same issue, new branch, capped head not in history: reviewed"
 
+# PRODUCTION SHAPE for the two ASK-7106 cases (PR #1232 review, major 1): review-rounds.py sits beside
+# the reviewer and the capped PR left 3 ledger rows keyed by issue and branch. The round count runs
+# BEFORE the reopen guard, and at 3 it refuses without ever reaching the guard, so a guard fix alone
+# proves nothing. Rows are written by the ledger's own `record`, never by hand.
+RR_DIR="$WORK/home/.config/kipi/pr-reviews"
+seed_capped_rows() {  # seed_capped_rows <capped head sha>
+  local n
+  mkdir -p "$RR_DIR"
+  cp "$SRC_DIR/review-rounds.py" "$WORK/skel/q-system/.q-system/scripts/"
+  for n in 1 2 3; do
+    python3 "$SRC_DIR/review-rounds.py" record --dir "$RR_DIR" --slug example-owner/example-repo --pr 1 \
+      --issue ASK-9 --branch sana/ask-9 --review "seed-$1-$n.md" --head "$1" || fail "could not seed a capped round"
+  done
+}
+drop_review_rounds() { mv "$WORK/skel/q-system/.q-system/scripts/review-rounds.py" "$WORK/review-rounds.parked"; }
+
 # CAPPED WORK ALREADY ON MAIN (ASK-7106; #1231 after #1201 capped and #1204 merged its work). The
 # capped head is an ancestor of main, so it is in EVERY fresh PR's history. That is not a reopen.
 # Control: the same PR with the capped head moved off main (p3 above) is refused.
 printf '%s\n' "$SHA" > "$WORK/osha-1"
+seed_capped_rows "$SHA"
 printf '%s\n' "$HEAD_Y" > "$WORK/head-13"
 printf 'sana/ask-9-recovered\tOPEN\tNew work on the ticket (ASK-9)\n' > "$WORK/meta-13"
 before="$(calls)"
@@ -177,18 +200,31 @@ ok "same issue, new branch, capped work already on main: reviewed"
 # THE CAPPED HEAD IS NOT FETCHED HERE (ASK-7106). Unknown used to mean refuse. The reviewer now
 # fetches refs/pull/<n>/head from origin first; a local bare repo stands in for GitHub.
 _unf="$(G -C "$WORK/skel" commit-tree "$(git -C "$WORK/skel" hash-object -t tree -w /dev/null)" -m unfetched)"
-git init -q --bare "$WORK/origin.git"
 git -C "$WORK/origin.git" fetch -q "$WORK/skel" "$_unf:refs/pull/1/head" || fail "could not seed the bare origin"
 git -C "$WORK/skel" prune --expire=now 2>/dev/null
 git -C "$WORK/skel" cat-file -e "$_unf^{commit}" 2>/dev/null && fail "control broken: the capped head is already in the repo"
 printf '%s\n' "$_unf" > "$WORK/osha-1"
+seed_capped_rows "$_unf"
 printf 'sana/ask-9-recovered\tOPEN\tNew work on the ticket (ASK-9)\n' > "$WORK/meta-14"
 before="$(calls)"
-GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$WORK/origin.git.insteadOf" \
-  GIT_CONFIG_VALUE_0="https://github.com/example-owner/example-repo.git" PRNUM=14 run_reviewer "$WORK/p14.out" --post
+PRNUM=14 run_reviewer "$WORK/p14.out" --post
 [ "$(calls)" = "$((before + 1))" ] || fail "an unfetched capped head was refused instead of fetched:
 $(tail -20 "$WORK/p14.out")"
 ok "capped head not in the repo: fetched, new work reviewed"
+drop_review_rounds
+
+# The reopen guard's OWN fetch, with no work-keyed count in front of it (a PR whose capped rounds
+# predate the ledger). Both fetches stay: the count's fetch does not cover this path.
+_unf2="$(G -C "$WORK/skel" commit-tree "$(git -C "$WORK/skel" hash-object -t tree -w /dev/null)" -m unfetched-two)"
+git -C "$WORK/origin.git" fetch -q "$WORK/skel" "+$_unf2:refs/pull/1/head" || fail "could not seed the bare origin again"
+git -C "$WORK/skel" prune --expire=now 2>/dev/null
+printf '%s\n' "$_unf2" > "$WORK/osha-1"
+printf 'sana/ask-9-recovered\tOPEN\tNew work on the ticket (ASK-9)\n' > "$WORK/meta-15"
+before="$(calls)"
+PRNUM=15 run_reviewer "$WORK/p15.out" --post
+[ "$(calls)" = "$((before + 1))" ] || fail "the guard did not fetch the capped head itself:
+$(tail -20 "$WORK/p15.out")"
+ok "no ledger: the reopen guard fetches the capped head itself"
 printf '%s\n' "$CAPPED_X" > "$WORK/osha-1"
 
 # Fresh branch, different issue: reviewed.

@@ -61,23 +61,41 @@ def _rows(d: str) -> list:
     return out
 
 
-def _ancestor(repo: str, old: str, new: str) -> bool:
-    """True when commit `old` is part of `new`'s history. Unknown (no repo, no object) is True:
-    a count that cannot prove the work is new keeps the round, the safe side for a cap."""
+def _ancestor(repo: str, old: str, new: str, base: str = "", pr: str = "") -> bool:
+    """True when the round's head commit `old` is the SAME WORK as the PR whose head is `new`.
+
+    Three outcomes, in this order (ASK-7106; PR #1231 was refused as a reopen of capped #1201):
+      * `old` is already an ancestor of `base` (the base branch tip): its work merged, so it is
+        in every fresh PR's history and says nothing about this one. Not the same work.
+      * `old` is an ancestor of `new`: the capped commits are carried. Same work.
+      * `old` is not in this repo: fetch refs/pull/<pr>/head once (unless
+        KIPI_REVIEW_LOCAL_DIFF_NO_FETCH=1) and test again. Still unknown stays True: a count that
+        cannot prove the work is new keeps the round, the safe side for a cap.
+    """
     if not (repo and old and new):
         return True
     import subprocess
+
+    def _have() -> bool:
+        return subprocess.run(["git", "-C", repo, "cat-file", "-e", f"{old}^{{commit}}"],
+                              capture_output=True).returncode == 0
     try:
-        if subprocess.run(["git", "-C", repo, "cat-file", "-e", f"{old}^{{commit}}"],
-                          capture_output=True).returncode != 0:
-            return True
+        if not _have():
+            if pr and os.environ.get("KIPI_REVIEW_LOCAL_DIFF_NO_FETCH") != "1":
+                subprocess.run(["git", "-C", repo, "fetch", "-q", "origin", f"refs/pull/{pr}/head"],
+                               capture_output=True)
+            if not _have():
+                return True
+        if base and subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", old, base],
+                                   capture_output=True).returncode == 0:
+            return False
         return subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", old, new],
                               capture_output=True).returncode == 0
     except OSError:
         return True
 
 
-def count(d: str, slug: str, issue: str, branch: str, head: str = "", repo: str = "") -> int:
+def count(d: str, slug: str, issue: str, branch: str, head: str = "", repo: str = "", base: str = "") -> int:
     """Usable rounds spent on this work.
 
     SAME BRANCH always counts. SAME ISSUE ON ANOTHER BRANCH counts only when the round's head
@@ -92,7 +110,7 @@ def count(d: str, slug: str, issue: str, branch: str, head: str = "", repo: str 
             continue
         same_branch = bool(branch) and r.get("branch") == branch
         same_issue = (bool(issue) and r.get("issue") == issue and not same_branch
-                      and (not head or _ancestor(repo, r.get("head") or "", head)))
+                      and (not head or _ancestor(repo, r.get("head") or "", head, base, str(r.get("pr") or ""))))
         if same_issue or same_branch:
             # One row per review file: a replayed append is not a second round.
             seen.add(r.get("review") or json.dumps(r, sort_keys=True))
@@ -221,6 +239,7 @@ def main(argv: list) -> int:
             p.add_argument("--head", default="")
         if name == "count":
             p.add_argument("--repo", default="")
+            p.add_argument("--base", default="")
         if name == "record":
             p.add_argument("--review", required=True)
         if name == "allow":
@@ -231,7 +250,7 @@ def main(argv: list) -> int:
             p.add_argument("--ladder-log", required=True)
     a = ap.parse_args(argv)
     if a.cmd == "count":
-        print(count(a.dir, a.slug, a.issue, a.branch, a.head, a.repo))
+        print(count(a.dir, a.slug, a.issue, a.branch, a.head, a.repo, a.base))
     elif a.cmd == "record":
         record(a.dir, a.slug, a.pr, a.issue, a.branch, a.review, a.head)
     elif a.cmd == "consume":

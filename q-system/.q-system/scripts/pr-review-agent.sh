@@ -712,12 +712,19 @@ done
 # round keyed by issue id and head branch; the count is the larger of the two views, so
 # neither a new PR number nor a moved marker lowers it. A failed read of the PR is unknown:
 # the per-PR count stands (the same hands-off rule as the reopen check).
-WORK_ISSUE=""; WORK_BRANCH=""
+WORK_ISSUE=""; WORK_BRANCH=""; _rb_ref=""
 if [ "$REPLAY" != "1" ] && _wm="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json headRefName,title -q '.headRefName + "\t" + .title' 2>/dev/null)"; then
   WORK_BRANCH="${_wm%%$'\t'*}"
   WORK_ISSUE="$(printf '%s' "${_wm#*$'\t'}" | grep -oE 'ASK-[0-9]+' | head -1)"
   [ -n "$WORK_ISSUE" ] || WORK_ISSUE="$(printf '%s' "$WORK_BRANCH" | grep -oiE 'ask-[0-9]+' | head -1 | tr a-z A-Z)"
-  _wk="$(python3 "$SCRIPT_DIR/review-rounds.py" count --dir "$ENGINE_DIR" --slug "$REVIEW_SLUG" --issue "$WORK_ISSUE" --branch "$WORK_BRANCH" --head "${HEAD_SHA:-}" --repo "$REVIEW_REPO" 2>/dev/null || true)"
+  # The base branch tip, once, for the count AND the reopen guard below: a capped head already on
+  # it is merged work, not this PR's work (ASK-7106). Fetched fresh; a stale origin/<base> hides a merge.
+  _rb_name="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null || true)"
+  [ -n "$_rb_name" ] || _rb_name="main"
+  [ "${KIPI_REVIEW_LOCAL_DIFF_NO_FETCH:-0}" = 1 ] || git -C "$REVIEW_REPO" fetch -q origin "$_rb_name" 2>/dev/null || true
+  _rb_ref="$(git -C "$REVIEW_REPO" rev-parse --verify --quiet "refs/remotes/origin/${_rb_name}^{commit}" 2>/dev/null \
+    || git -C "$REVIEW_REPO" rev-parse --verify --quiet "refs/heads/${_rb_name}^{commit}" 2>/dev/null || true)"
+  _wk="$(python3 "$SCRIPT_DIR/review-rounds.py" count --dir "$ENGINE_DIR" --slug "$REVIEW_SLUG" --issue "$WORK_ISSUE" --branch "$WORK_BRANCH" --head "${HEAD_SHA:-}" --repo "$REVIEW_REPO" --base "${_rb_ref:-}" 2>/dev/null || true)"
   case "$_wk" in ''|*[!0-9]*) _wk=0 ;; esac
   [ "$_wk" -le "$PRIOR_ROUNDS" ] || PRIOR_ROUNDS="$_wk"
 fi
@@ -770,13 +777,6 @@ if [ "$REPLAY" != "1" ] && [ "$PRIOR_ROUNDS" -lt "$MAX_ROUNDS" ]; then
         git -C "$REVIEW_REPO" fetch -q origin "refs/pull/$_n/head" 2>/dev/null || true
       fi
       if [ -n "$_osha" ] && git -C "$REVIEW_REPO" cat-file -e "$_osha^{commit}" 2>/dev/null; then
-        if [ -z "${_rb_ref+x}" ]; then
-          _rb_name="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null || true)"
-          [ -n "$_rb_name" ] || _rb_name="main"
-          [ "${KIPI_REVIEW_LOCAL_DIFF_NO_FETCH:-0}" = 1 ] || git -C "$REVIEW_REPO" fetch -q origin "$_rb_name" 2>/dev/null || true
-          _rb_ref="$(git -C "$REVIEW_REPO" rev-parse --verify --quiet "refs/remotes/origin/${_rb_name}^{commit}" 2>/dev/null \
-            || git -C "$REVIEW_REPO" rev-parse --verify --quiet "refs/heads/${_rb_name}^{commit}" 2>/dev/null || true)"
-        fi
         if [ -n "$_rb_ref" ] && git -C "$REVIEW_REPO" merge-base --is-ancestor "$_osha" "$_rb_ref" 2>/dev/null; then
           continue
         fi

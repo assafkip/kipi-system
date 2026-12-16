@@ -355,3 +355,82 @@ def test_every_file_the_round_helper_writes_is_on_the_guard_list():
 def test_the_worker_honours_the_ladders_raise_before_calling_a_pr_capped():
     w = (SCRIPTS / "linear-worker.sh").read_text()
     assert 'review-rounds.py" allow' in w and "raises.jsonl" in w
+
+
+def _repo_with_capped_work(tmp_path):
+    """main; a capped branch off it; the new PR's head cut from main (PR #1231 after #1201)."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "f").write_text("1")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "base")
+    _git(repo, "checkout", "-q", "-b", "capped")
+    (repo / "f").write_text("capped work")
+    _git(repo, "commit", "-qam", "capped")
+    capped = _git(repo, "rev-parse", "HEAD")
+    return repo, capped
+
+
+def test_capped_work_already_on_the_base_branch_is_not_the_same_work(tmp_path):
+    # ASK-7106. The capped work merged (through a successor), so its head is an ancestor of main
+    # and of every PR cut from main. Only the base tip tells that apart from carried commits.
+    repo, capped = _repo_with_capped_work(tmp_path)
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "merge", "-q", "--no-ff", "capped", "-m", "merge the capped work")
+    main_tip = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "-b", "fresh")
+    (repo / "g").write_text("new work")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "new")
+    fresh = _git(repo, "rev-parse", "HEAD")
+    d = str(tmp_path / "rev")
+    for n in range(3):
+        rr.record(d, SLUG, "1", "ASK-5", "capped", f"o_r__pr-1-{n}.md", capped)
+    assert rr.count(d, SLUG, "ASK-5", "fresh", fresh, str(repo), main_tip) == 0
+    # negative control: without the base tip the same input reads as carried commits (the defect)
+    assert rr.count(d, SLUG, "ASK-5", "fresh", fresh, str(repo)) == 3
+    # control: capped work NOT on the base branch, carried by the new head, still counts
+    _git(repo, "checkout", "-q", "-b", "carries", capped)
+    (repo / "f").write_text("more")
+    _git(repo, "commit", "-qam", "more")
+    carries = _git(repo, "rev-parse", "HEAD")
+    off_main = _git(repo, "rev-parse", "main~1")
+    assert rr.count(d, SLUG, "ASK-5", "carries2", carries, str(repo), off_main) == 3
+
+
+def test_an_unfetched_capped_head_is_fetched_before_it_is_judged(tmp_path, monkeypatch):
+    # ASK-7106. The capped head was not in the reviewing repo, so the history test could not run
+    # and the round counted. Fetch refs/pull/<n>/head from origin, then judge.
+    monkeypatch.delenv("KIPI_REVIEW_LOCAL_DIFF_NO_FETCH", raising=False)
+    repo, capped = _repo_with_capped_work(tmp_path)
+    _git(repo, "checkout", "-q", "main")
+    main_tip = _git(repo, "rev-parse", "HEAD")
+    origin = tmp_path / "origin.git"
+    _git(tmp_path, "init", "-q", "--bare", str(origin))
+    _git(origin, "fetch", "-q", str(repo), f"{capped}:refs/pull/1/head")
+    work = tmp_path / "work"
+    _git(tmp_path, "init", "-q", "-b", "main", str(work))
+    (work / "f").write_text("1")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "base")
+    _git(work, "remote", "add", "origin", str(origin))
+    _git(work, "checkout", "-q", "-b", "fresh")
+    (work / "g").write_text("new")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-qm", "new")
+    fresh = _git(work, "rev-parse", "HEAD")
+    work_base = _git(work, "rev-parse", "main")
+    assert subprocess.run(["git", "-C", str(work), "cat-file", "-e", f"{capped}^{{commit}}"],
+                          capture_output=True).returncode != 0, "control broken: capped head already local"
+    other = tmp_path / "work2"  # cloned BEFORE the fetch below, so it still lacks the capped head
+    _git(tmp_path, "clone", "-q", str(work), str(other))
+    _git(other, "remote", "set-url", "origin", str(origin))
+    d = str(tmp_path / "rev")
+    for n in range(3):
+        rr.record(d, SLUG, "1", "ASK-5", "capped", f"o_r__pr-1-{n}.md", capped)
+    # fetched, judged: the capped commits are not in the fresh head's history -> new work
+    assert rr.count(d, SLUG, "ASK-5", "fresh", fresh, str(work), work_base) == 0
+    # negative control: with the fetch switched off the head stays unknown and the round counts
+    monkeypatch.setenv("KIPI_REVIEW_LOCAL_DIFF_NO_FETCH", "1")
+    assert rr.count(d, SLUG, "ASK-5", "fresh", fresh, str(other), work_base) == 3  # monkeypatch above
