@@ -150,6 +150,23 @@ import time
 CAPABILITY_FRAGMENT_DIR = os.path.join("q-system", ".q-system", "capability")
 
 
+def _hook_pin():
+    """hook_pin.py beside this engine, or None. Soft for the same reason as
+    _capability_manifest below: the mutation harness runs a copy of this file from a
+    temp dir. The census then reads raw commands, which is stricter, and the
+    repin_hooks op refuses (it cannot run without the module)."""
+    mod_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hook_pin.py")
+    if not os.path.isfile(mod_path):
+        return None
+    spec = importlib.util.spec_from_file_location("hook_pin", mod_path)
+    mod = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(mod)
+    except Exception:
+        return None
+    return mod
+
+
 def _capability_manifest():
     """Locate the fragment assembler beside this engine, or return None.
 
@@ -198,7 +215,16 @@ REPLACE_OPS = ("replace",)
 # were wider than what they govern, and this tool had no route to narrow one.
 # A rescope is bound to witness paths in SCOPE_WITNESSES, see check_rescope.
 RESCOPE_OPS = ("rescope",)
-ALL_OPS = ADDITIVE_OPS + REPLACE_OPS + RESCOPE_OPS
+# ASK-7106. Moves a skeleton hook in settings.json (or the template) onto the pinned
+# kipi-system copy. `insert` is the space-separated script names; every name must be
+# in pinned-hooks.json. Not additive in text, but the census reads hook_pin.unpin(),
+# which inverts the rewrite exactly, so the hook set it guards is unchanged. Before
+# this op the only route was a replace, which is pinned to rule text, so a merged gate
+# fix waited on a founder-approved instance sync (hours, measured 2026-12-15).
+# unpin_hooks is its inverse, for a script moved from `scripts` to `per_instance`
+# (PR #1224 review: new-setup-agent-hook.py read the pinned tree's registry).
+REPIN_OPS = ("repin_hooks", "unpin_hooks")
+ALL_OPS = ADDITIVE_OPS + REPLACE_OPS + RESCOPE_OPS + REPIN_OPS
 ANCHOR_OPS = ("insert_after", "insert_before", "replace")
 
 # Outside .claude/ on purpose: this tool cannot write it, so a proposal cannot
@@ -659,6 +685,17 @@ def apply_edit(content, edit, rel):
     op = edit["op"]
     ins = edit["insert"]
 
+    if op in REPIN_OPS:
+        hp = _hook_pin()
+        if hp is None:
+            raise Refusal("%s: hook_pin.py is not beside the engine" % op)
+        try:
+            fn = hp.repin_text if op == "repin_hooks" else hp.unpin_text
+            new, _counts = fn(content, ins.split(), hp.load_registry())
+        except (hp.PinError, OSError, ValueError) as exc:
+            raise Refusal("%s in %s: %s" % (op, rel, exc))
+        return new, new == content
+
     if op == "create_file":
         # No prior content, so there is no frontmatter to preserve. A brand-new
         # rule declaring its own scope is an addition, not a narrowing.
@@ -730,6 +767,7 @@ def _snip(text, n=60):
 
 def _hook_entries(settings):
     out = set()
+    hp = _hook_pin()
     for event, groups in (settings.get("hooks") or {}).items():
         if not isinstance(groups, list):
             continue
@@ -741,8 +779,12 @@ def _hook_entries(settings):
                 if isinstance(hook, dict) and "command" in hook:
                     # The exact command string is the census member. Inserting
                     # " || true" after it makes the OLD string vanish, which the
-                    # ratchet reports as a removal. That is the point.
-                    out.add("%s|%s|%s" % (event, matcher, hook["command"]))
+                    # ratchet reports as a removal. That is the point. A pinned
+                    # command (ASK-7106) counts as the instance form it inverts to.
+                    command = hook["command"]
+                    if hp is not None:
+                        command = hp.unpin(command)
+                    out.add("%s|%s|%s" % (event, matcher, command))
     return out
 
 
@@ -1888,6 +1930,9 @@ def main(argv):
         full = scoped_path(root, rel, paired_ok=touches_settings)
         if edit["op"] in REPLACE_OPS + RESCOPE_OPS:
             rule_text_only(root, rel, settings_key, template_key, edit["op"])
+        if edit["op"] in REPIN_OPS and rel not in (settings_key, template_key):
+            raise Refusal("%s may only target .claude/settings.json or "
+                          "settings-template.json, got %s" % (edit["op"], rel))
         if rel in staged:
             current = staged[rel]
         elif os.path.isfile(full):

@@ -541,7 +541,32 @@ def main(argv=None) -> int:
             s = outcome(t, "error", f"{type(e).__name__}: {e}")
         tally[s] = tally.get(s, 0) + 1
     log("tick: " + ", ".join(f"{k} {v}" for k, v in sorted(tally.items())))
+    # Opt-in from the policy file, never from a default: a test's fixture policy has
+    # no key, so no test of this job can reach the real `claude plugin` install.
+    if not a.only and policy.get("plugin_follow") is True:
+        plugin_follow()
     return 0
+
+
+PLUGIN_FOLLOW = os.environ.get("KIPI_PLUGIN_FOLLOW", str(HERE / "plugin-follow.py"))
+PLUGIN_FOLLOW_S = int(os.environ.get("KIPI_PLUGIN_FOLLOW_S", "900"))
+
+
+def plugin_follow() -> None:
+    """ASK-7106: after the checkouts move, bring the installed kipi plugins up to main.
+    A subprocess with its own deadline, so a hung `claude plugin` never stops the next
+    tick's checkout moves. Logged here, never fatal: the job's exit code is the moves'."""
+    if PLUGIN_FOLLOW in ("", "0") or not os.path.isfile(PLUGIN_FOLLOW):
+        return
+    try:
+        r = subprocess.run([sys.executable, PLUGIN_FOLLOW], capture_output=True, text=True,
+                           timeout=PLUGIN_FOLLOW_S, env=_env())
+        for line in (r.stdout + r.stderr).strip().splitlines():
+            print(line, flush=True)
+        if r.returncode != 0:
+            log(f"plugin-follow exited {r.returncode}")
+    except (OSError, subprocess.TimeoutExpired) as e:
+        log(f"plugin-follow did not finish: {type(e).__name__}")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,42 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "mcp__linear__save_issue",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "KIPI_HOOK=\"$HOME/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/exec_ticket_gate.py\"; [ -f \"$KIPI_HOOK\" ] || KIPI_HOOK=\"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/exec_ticket_gate.py\"; [ -f \"$KIPI_HOOK\" ] || { echo \"exec_ticket_gate.py: no pinned or instance copy, the gate cannot run (ASK-7106)\" >&2; exit 2; }; test -f \"$KIPI_HOOK\" && python3 -I \"$KIPI_HOOK\" --hook"
+          }
+        ]
+      },
+      {
+        "matcher": "Grep|Glob|WebSearch|WebFetch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "KIPI_HOOK=\"$HOME/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/miyo-research-gate.py\"; [ -f \"$KIPI_HOOK\" ] || KIPI_HOOK=$HOME/projects/kipi-system/q-system/.q-system/scripts/miyo-research-gate.py; test -f \"$KIPI_HOOK\" && python3 \"$KIPI_HOOK\""
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "KIPI_HOOK=\"$HOME/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/founder_route_gate.py\"; [ -f \"$KIPI_HOOK\" ] || KIPI_HOOK=\"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/founder_route_gate.py\"; if test -f \"$KIPI_HOOK\"; then python3 -I \"$KIPI_HOOK\" --stop-hook; fi"
+          },
+          {
+            "type": "command",
+            "command": "for R in q-system/.q-system/scripts/claude-path-write-guard.py; do [ -f \"$CLAUDE_PROJECT_DIR/$R\" ] && continue; done"
+          },
+          {
+            "type": "command",
+            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/claude-integrity-tripwire.py\" && python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/claude-integrity-tripwire.py\" --enforce --quiet"
+          }
+        ]
+      }
+    ]
+  }
+}
