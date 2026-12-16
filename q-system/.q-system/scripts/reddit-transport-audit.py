@@ -53,6 +53,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+# Memory note arctic-shift-is-the-only-reddit-transport (a client investigation
+# instance, ruling 2026-08-31, ASK-7149) is held by this audit: that instance has no
+# lefthook, so its CI runs this file over its own tree. Pullpush stays allowed as a
+# different-host fallback, never a retry of the same host.
 ALLOWED_HOSTS = ("arctic-shift.photon-reddit.com", "api.pullpush.io")
 
 # WHAT DECIDES A DISPLAY LINK IS THE URL, NOT THE NAME. A DISPLAY_NAMES list
