@@ -22,11 +22,8 @@
     <string>__KIPI_REPO__/q-system/.q-system/scripts/worktree-reaper.py</string>
     <string>--apply</string>
   </array>
-  <key>StartCalendarInterval</key>
-  <dict>
-    <key>Hour</key><integer>4</integer>
-    <key>Minute</key><integer>10</integer>
-  </dict>
+  <key>StartInterval</key>
+  <integer>7200</integer>
   <key>RunAtLoad</key>
   <false/>
   <key>EnvironmentVariables</key>
