@@ -143,6 +143,21 @@ _TREE_REF = re.compile(
     r"""|cache/([^/\s"']+)/([^/\s"']+)/[^/\s"']+)/([^\s"';|&]+)""")
 
 
+def _unpin(command):
+    """hook_pin.unpin beside this file, or the command unchanged when it is absent."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hook_pin.py")
+    if not os.path.isfile(path):
+        return command
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("hook_pin", path)
+    mod = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(mod)
+    except Exception:
+        return command
+    return mod.unpin(command)
+
+
 def _gate_id(command, plugin=None):
     """What a hook IS for parity: `plugin:<name>@<mkt>/<rel>` when the command runs one
     file inside a plugin tree, else the command text unchanged.
@@ -156,6 +171,10 @@ def _gate_id(command, plugin=None):
     inside it: version, clone-vs-cache and the `test ! -f` guard drop out. A command
     naming two different plugin files stays its raw text, never a guess at which one.
     """
+    # A hook pinned to the dispatch copy (ASK-7106) is the same gate as the instance
+    # form it inverts to. Without this, repinning three user hooks in the default left
+    # the backups' old spellings unmatched and --parity red (measured 2026-12-16).
+    command = _unpin(command)
     refs = set()
     if plugin:
         refs.update("plugin:%s/%s" % (plugin, rel) for rel in _ROOT_REF.findall(command))

@@ -333,3 +333,19 @@ def test_classifier_reads_the_measured_text_and_not_an_answer():
     assert cf.account_out(done([], 1, "", "Claude AI usage limit reached|1764000000"))
     assert not cf.account_out(done([], 0, "We discuss the rate limit here.\nAnd more.", ""))
     assert not cf.account_out(done([], 0, "ok", "approaching usage limit"))
+
+
+def test_a_pinned_hook_is_the_same_gate_as_its_instance_form():
+    # ASK-7106: the default login's exec_ticket_gate hook was repinned to the dispatch
+    # copy; a backup still carrying the old spelling read as a missing gate (--parity red).
+    old = ('test -f "$HOME/projects/kipi-system/q-system/.q-system/scripts/exec_ticket_gate.py" && '
+           'python3 -I "$HOME/projects/kipi-system/q-system/.q-system/scripts/exec_ticket_gate.py" --hook')
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "hook_pin", Path(cf.__file__).resolve().parent / "hook_pin.py")
+    hp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hp)
+    pinned = hp.repin(old, "exec_ticket_gate.py", hp.load_registry(), "PreToolUse")
+    assert pinned != old
+    assert cf._gate_id(pinned) == cf._gate_id(old)
+    assert cf._gate_id(pinned.replace("exec_ticket_gate", "merge-bypass-gate")) != cf._gate_id(old)
