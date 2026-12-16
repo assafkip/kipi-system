@@ -76,6 +76,15 @@ def test_git_that_cannot_answer_is_not_read_as_untracked(gate, repo, tmp_path):
     assert gate.wired(str(tracked)) is True
 
 
+def test_a_test_file_in_no_git_tree_is_not_wired(gate, tmp_path):
+    # PR #1260 r1: git also answers rc 128 here, and that must stay a no
+    loose = tmp_path / "norepo" / "tests" / "test_enf.py"
+    loose.parent.mkdir(parents=True)
+    loose.write_text("RULE-X\n")
+    assert _git("ls-files", "--error-unmatch", str(loose), cwd=loose.parent).returncode == 128
+    assert gate.wired(str(loose)) is False
+
+
 def test_an_inherited_git_dir_does_not_redirect_the_read(gate, repo, tmp_path, monkeypatch):
     main, _ = repo
     other = tmp_path / "other"

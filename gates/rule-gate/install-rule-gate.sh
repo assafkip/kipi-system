@@ -39,7 +39,7 @@ set -uo pipefail
 # BASE is the ASK-6896 gate live since 2026-12-15 (pinned in the live manifest that day);
 # PATCHED is the ASK-7196 source beside this file (wired() reads only a pathspec miss as untracked).
 BASE_SHA256="${KIPI_GATE_BASE_SHA256:-047b2aa8c6009abbf6d198c12df867a628c4c61207ea2b64a57f4efa94467593}"
-PATCHED_SHA256="bc69fba299da5b4f89b0eb2f1f869bdc7d028788890041b83a3b3d140d378744"
+PATCHED_SHA256="382febb52fc811147b79707ecc60f22bd498c13eacfcceb6247aa3a600c6c1c8"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC="$HERE/rule_gate.py"
 # Three reproducers run: the ASK-4283 one (tracked worktree rules survive), the ASK-4681 one

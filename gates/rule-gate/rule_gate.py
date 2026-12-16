@@ -405,6 +405,11 @@ def wired(fp):
         # and this function read that as "not tracked": five agent files lost every ruled
         # section and the consulting ecosystem ratchet went red. The GIT_* scrub is the same
         # one _git() applies, so an inherited GIT_DIR never points this read at another repo.
+        # NO TREE IS A DEFINITE NO (PR #1260 r1): git answers rc 128 for a file in no repo
+        # too, and $HOME is not a tree, so without this a test-named file beside a rule in
+        # ~/.claude would pass as wired. tree_root() decides it from the filesystem alone.
+        if tree_root(fp) is None:
+            return False
         env = {k: v for k, v in os.environ.items() if k not in _GIT_ENV_DROP}
         try:
             r = subprocess.run(["git", "-C", os.path.dirname(fp), "ls-files", "--error-unmatch", fp],
