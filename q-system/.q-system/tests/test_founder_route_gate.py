@@ -56,6 +56,10 @@ RED = {
     "should i": "The PR is green. Should I merge it?",
     "run in his terminal": "The fix is on main. You'll need to run the instance sync in your terminal to pick it up.",
     "waiting on you": "Blocked: waiting on you to apply the settings proposal.",
+    # ASK-7149, memory note merging-prs-is-sanas-job: the 2026-09-30 ask that reached him.
+    "merging-prs-is-sanas-job": "Chief has no auto-merge path, so the gate refuses my merge. Can you click Merge on PR #42?",
+    # ASK-7149, memory note nothing-needs-a-person-sana-is-the-person: the 2026-09-23 label.
+    "nothing-needs-a-person-sana-is-the-person": "Three tickets are left. ASK-12 needs a person to set the repo secret.",
 }
 GREEN = {
     "status": "Merged #1201 at abc1234. 12 tests passed. Next step: review-then-merge.sh runs on the verdict.",
@@ -67,6 +71,8 @@ GREEN = {
     "repr spec": ("Audited the snippet formatters.\n\n- **Producers.** `_snip` and `trope_gate` all use `!r` "
                   "on a matched run.\n\nAll 12 tests pass; nothing is open."),
     "product flow": "The digest lists the stale leads. You say yes, then it moves them to the archive column.",
+    # Controls for the ASK-7149 merge and person phrasings: the agent did it, nobody is asked.
+    "merged it myself": "Clicked Merge on #42 myself after the reviewer approved; the person check on the ledger passed.",
 }
 
 
@@ -231,6 +237,7 @@ MUTANTS = {
     "your call": ("founder_route_gate.py", '("your call", re.compile(', '("your call", ' + NEVER),
     "offer question": ("founder_route_gate.py", '("offer as a question", re.compile(', '("offer as a question", ' + NEVER),
     "waiting": ("founder_route_gate.py", '("waiting on him", re.compile(', '("waiting on him", ' + NEVER),
+    "his hands": ("founder_route_gate.py", '("his hands on it", re.compile(', '("his hands on it", ' + NEVER),
     "menu": ("founder_route_gate.py", 'if len(options) >= 2 and last.endswith("?"):', "if False:"),
     "quote strip": ("founder_route_gate.py", 'return _QUOTED.sub(" ", t)', "return t"),
     "hook-error origin": ("founder_route_gate.py", "m = _HOOK_ERR.match(text)",

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Holds memory note name-the-test-list-and-arm-a-stall-watcher (ASK-7149): the stall waker that needs no agent.
 # Pairs with q-system/.q-system/scripts/lane-watchdog.py (ASK-3932).
 #
 # SCAR 2026-11-06: a supervised multi-lane run lost 11.5 hours. A lane agent

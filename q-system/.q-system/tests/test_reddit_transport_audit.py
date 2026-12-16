@@ -4,6 +4,7 @@ A checker that returns clean is indistinguishable from a checker that cannot see
 anything. Every case below is a NEGATIVE control first: a file that must be
 flagged, then the shape that must not be.
 """
+# Holds memory notes reddit-goes-through-one-plugin-transport and reddit-api-app-cannot-be-created (ASK-7149): oauth.reddit.com is denylisted.
 from __future__ import annotations
 
 import importlib.util
