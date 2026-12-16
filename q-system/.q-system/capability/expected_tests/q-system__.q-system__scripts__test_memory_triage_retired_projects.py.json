@@ -1,0 +1,5 @@
+{
+ "path": "q-system/.q-system/scripts/test_memory_triage_retired_projects.py",
+ "runner": "pytest",
+ "timeout_s": 120
+}
