@@ -5,6 +5,10 @@ can never touch a live path (fable-discipline). Measured 2026-11-18: six
 leaked consulting verify.sh staged snapshots (tmp.*/wt, 466 MB each, 2.8 GB)
 sat under the 7-day tmp-mktemp-shell age gate while a commit needed 5 GiB free,
 and review-scratch run./ctx. dirs held 0.6 GB that no rule covered.
+
+Holds memory note clear-disk-routine (founder 2026-11-19, "clear space on the
+disk. we have done this a million times"): the janitor and its floor job are that
+routine, run by code instead of by hand (ASK-7149).
 """
 import json
 import os

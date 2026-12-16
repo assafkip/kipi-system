@@ -376,6 +376,8 @@ class TestACriticalTicketRunsOnThePlan(Base):
     tickets off the critical list "wait for when the credits are back", so a critical one
     does not wait on credit. Live: the review of kipi-system PR #874 (ASK-5586, critical)
     refused "every known key's cycle credit is spent"."""
+    # RULE-2026-11-24-FOCUS, memory note review-runs-on-account-not-api (ASK-7149): a
+    # critical ticket runs on the account and never waits on API credit.
 
     def test_a_critical_ticket_bills_the_plan_and_says_so(self):
         import fleet_api_key as fak
