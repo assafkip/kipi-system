@@ -120,11 +120,11 @@ file plus rename. Linear writes go through linear-sync.py requeue and progress,
 the same two writers wip_release uses, and a fork's one alert and a held PR's one
 alert go through slack-notify.sh to alert-to-linear.py.
 
-NOT IN THIS JOB: LGTM's 14-day stale close in chief (stale_close_scope still names
-kipi-system). Chief is out of the dispatch set and the worker cannot reach a Chief
-checkout ("UNREACHABLE: no local checkout for Chief", dry run 2026-11-08). LGTM
-stays a later second closer of kipi-system PRs. Closing a closed PR is a no-op, so
-the overlap is bounded. Decided on ASK-3962, 2026-11-08 18:27Z.
+CHIEF'S dev/ PRS ARE OWNED HERE. LGTM is retired (ASK-5258, 2026-12-16): its routine
+died with its login, and the chief dev lane's dev/<slug> PRs (opened by the lane, left
+for LGTM) had no consumer, so chief PR #217 sat unreviewed from 2026-10-22 to 11-15.
+No prefix filter: a dev/ head gets the same review and merge as any other.
+test-pr-owner.py test_dev_prefix_pr_in_chief_is_selected holds it.
 
 Exit: 0 clean, 2 a repo could not be read or an action failed, 3 refused, 64 usage.
 """
