@@ -50,6 +50,13 @@
       ],
       "why": "The consulting run checkout (step 3, consulting PR #937). Its owner is runner_update.py: it builds a new worktree at origin/main, verifies it, swaps the link and refuses a non-fast-forward. Moving the tree in place would be a second writer to the stable path. This job only shortens the wait from 04:30 daily to 5 minutes, through the owner's own label (brake, heartbeat and paging included). kickstart without -k never restarts a running build."
     },
+    "client-runners-main": {
+      "paths_glob": "~/projects/_runners/*-main",
+      "mode": "detach",
+      "upstream": "origin/HEAD",
+      "page": true,
+      "why": "ASK-7157. A client engagement repo whose own main checkout sits on a working branch gets a detached worktree of origin/main at ~/projects/_runners/<repo>-main, and ASK-7149 memory notes point held_by at test files inside them. Nothing moved them, so a test that changed on origin/main went stale on disk and the held_by link then checked old code. A glob, not named paths: this repo is public, so no engagement is named here, and membership changes as the ASK-7149 K1 client PRs merge. The first runners do not exist yet, so zero matches is zero targets and no page. detach mode because a worktree cut with --detach has no branch and no @{u}: ff and merge both need one. It refuses rather than forces, the kipi-job-pinned.sh rule: a runner that is on a branch, carries a commit origin lacks, or has any tracked change is skipped and logged, never reset, so nobody's edit is thrown away. The sparse set is kept because git checkout --detach keeps it (measured 2026-12-16); one engagement's runner is sparse because that repo is about 2.8 GB."
+    },
     "ASK_AI_consultant": {
       "mode": "merge",
       "upstream": "origin/main",

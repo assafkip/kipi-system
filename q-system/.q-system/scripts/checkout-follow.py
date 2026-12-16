@@ -27,6 +27,7 @@ Exit 0 always after a tick it could read; 2 when the policy or registry cannot b
 from __future__ import annotations
 
 import argparse
+import glob
 import json
 import os
 import subprocess
@@ -104,6 +105,18 @@ def load_targets(policy: dict, registry: dict) -> tuple[list[dict], list[str]]:
         uncovered.insert(0, "skeleton")
     targets = []
     for name, row in rows.items():
+        # A `paths_glob` row covers a FAMILY of checkouts that the registry never names and
+        # whose membership changes without a policy edit: ~/projects/_runners/*-main, the
+        # detached main runners for client repos parked on a working branch (ASK-7157). One
+        # target per match, each with its own page-once state. Zero matches is zero targets,
+        # deliberately: the first runners are created after the ASK-7149 K1 client PRs merge,
+        # and a row for a directory that does not exist yet must not page `missing`.
+        if row.get("paths_glob"):
+            for match in sorted(glob.glob(os.path.expanduser(row["paths_glob"]))):
+                if os.path.isdir(match):
+                    targets.append(dict(row, name=f"{name}-{os.path.basename(match)}",
+                                        path=match))
+            continue
         path = row.get("path") or named.get(name)
         if not path:
             continue  # a row for an instance no longer in the registry: nothing to follow
@@ -196,6 +209,21 @@ def outcome(target: dict, state: str, detail: str) -> str:
 # ---- measuring ----------------------------------------------------------------------
 
 def upstream_ref(path: str, upstream: str) -> str | None:
+    # A DETACHED runner has no @{u}, so `detach` rows name the remote's default branch
+    # instead. Measured 2026-12-16: a tree cut by `git worktree add --detach` DOES carry
+    # refs/remotes/origin/HEAD, so the symbolic-ref is the normal path; the two rev-parse
+    # fallbacks cover a clone made with --no-checkout, which has none. With neither the
+    # caller gets no-upstream, never a guess: guessing moves a tree to the wrong branch.
+    if upstream.endswith("/HEAD"):
+        remote = upstream[: -len("/HEAD")]
+        r = git(path, "symbolic-ref", "-q", f"refs/remotes/{remote}/HEAD")
+        head = r.stdout.strip()
+        if r.returncode == 0 and head.startswith("refs/remotes/"):
+            return head[len("refs/remotes/"):]
+        for fallback in (f"{remote}/main", f"{remote}/master"):
+            if git(path, "rev-parse", "--verify", "-q", fallback + "^{commit}").returncode == 0:
+                return fallback
+        return None
     if upstream != "@{u}":
         return upstream
     r = git(path, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
@@ -437,6 +465,53 @@ def merge_follow(target: dict, path: str, ref: str, behind: int) -> str:
                    f"merged {behind} commits from {ref}, now {after} behind")
 
 
+def detach_follow(target: dict, path: str, ref: str, behind: int) -> str:
+    """Move a DETACHED run checkout to `ref` (ASK-7157). The client-repo main runners at
+    ~/projects/_runners/<repo>-main are `git worktree add --detach` trees of origin/main,
+    created because the client repo's own checkout sits on a working branch. ASK-7149 memory
+    notes point `held_by` at test files inside them, so a runner that does not follow origin
+    makes the held_by link check old code.
+
+    IT REFUSES, NEVER FORCES, the rule kipi-job-pinned.sh carries. The move is
+    `checkout --detach`, never `reset --hard`, `-f` or `clean`, and only on a tree that is
+    detached, has no tracked change and has no commit `ref` lacks. Anything else is skipped
+    and logged, which is what the DoR asked for.
+
+    The sparse set needs no code: measured 2026-12-16, `git checkout --detach` in a
+    `--no-cone` sparse worktree left `sparse-checkout list` unchanged and never materialised
+    a newly added directory. One client engagement's runner is sparse (that repo is ~2.8 GB).
+    """
+    cur = git(path, "symbolic-ref", "--short", "-q", "HEAD").stdout.strip()
+    if cur:
+        # Something else put it on a branch and may own it now. Moving it would make this
+        # script a second writer to a tree with another writer, which is the race the whole
+        # one-owner-per-checkout policy exists to prevent.
+        return outcome(target, "off-branch", f"HEAD is the branch {cur}, not detached; left alone")
+    ahead = count(path, f"{ref}..HEAD")
+    if ahead != 0:
+        # `checkout --detach` would orphan those commits with only a reflog to find them by.
+        return outcome(target, "diverged",
+                       f"{behind} behind and {ahead} commit(s) {ref} lacks; a runner must have "
+                       f"none, so it is left alone rather than detached off them")
+    gitdir = Path(git(path, "rev-parse", "--absolute-git-dir").stdout.strip())
+    ops = [m for m in GIT_OPS if (gitdir / m).exists()]
+    if ops:
+        return outcome(target, "busy", f"{', '.join(ops)} present; a git operation is in flight")
+    dirt = unexpected_dirt(path, target.get("allow_dirty", []))
+    if dirt:
+        return outcome(target, "dirty",
+                       f"{behind} behind {ref}, not moved: tracked changes, so something writes "
+                       f"inside this run checkout: {', '.join(dirt[:8])}")
+    r = git(path, "checkout", "--detach", "-q", ref, timeout=300)
+    if r.returncode != 0:
+        why = " ".join((r.stderr or r.stdout).strip().splitlines()[:3])
+        return outcome(target, "refused",
+                       f"git checkout --detach of {behind} commits refused, tree untouched: {why}")
+    after = count(path, f"HEAD..{ref}")
+    return outcome(target, "ok" if after == 0 else "measure-failed",
+                   f"fast-forwarded {behind} commits to {ref}, now {after} behind")
+
+
 # ---- one target ---------------------------------------------------------------------
 
 def follow(target: dict, live_labels) -> str:
@@ -488,6 +563,9 @@ def follow(target: dict, live_labels) -> str:
 
     if mode == "merge":
         return merge_follow(target, path, ref, behind)
+
+    if mode == "detach":
+        return detach_follow(target, path, ref, behind)
 
     if mode != "ff":
         return outcome(target, "bad-policy", f"unknown mode {mode!r}")
