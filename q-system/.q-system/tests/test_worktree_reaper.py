@@ -492,11 +492,11 @@ def test_a_review_arriving_after_the_reaper_claim_is_turned_away(env, monkeypatc
     env.prs.write_text(json.dumps([_pr(12, "MERGED")]))
     lock_sh, real_remove, seen = _real_acquire_wt_lock(env.tmp), mod.remove, {}
 
-    def late_review_then_remove(path):
+    def late_review_then_remove(path, force=False):
         r = subprocess.run(["bash", "-c", CLAIM, "_", str(lock_sh), path],
                            capture_output=True, text=True)
         seen["rc"] = r.stdout.strip()
-        return real_remove(path)
+        return real_remove(path, force=force)
 
     monkeypatch.setattr(mod, "remove", late_review_then_remove)
     out = mod.run(env.cfg, apply=True, now=LATER)
@@ -973,3 +973,113 @@ def test_an_os_error_making_the_fallback_leaves_no_orphan_ref(blocked, monkeypat
     out = mod.run(blocked.cfg, apply=True, now=LATER)
     assert "read-only" in out["kept"][os.path.realpath(wt)] and wt.exists()
     assert not _salvage_refs(blocked)
+
+
+# ---- Run litter (ASK-7128) -------------------------------------------------------
+# SCAR, measured 2026-12-15 ~02:30Z: the reaper removed 1 tree and kept 40, 24 of
+# them as DIRTY, some from 2026-11-10. Nearly every one of those 24 held only files
+# a finished run wrote into the checkout -- a month stamp, a blocked-capability
+# marker, a scratch .pr-body file -- so a merged run left a tree that looked dirty
+# forever and the disk floor alert kept firing (ASK-7043, ASK-7045, ASK-7055).
+
+def _litter_cfg(env, *globs):
+    env.cfg["litter_paths"] = list(globs) or list(mod.DEFAULTS["litter_paths"])
+    return env.cfg
+
+
+def test_merged_tree_holding_only_the_sycophancy_stamp_is_removed(env):
+    """The DoR's check that can fail. Red before ASK-7128."""
+    wt = env.make("done", merged=True)
+    (wt / "q-system" / "memory").mkdir(parents=True)
+    (wt / "q-system" / "memory" / ".sycophancy-monthly-stamp").write_text("2026-12")
+    out = mod.run(_litter_cfg(env), apply=True, now=LATER)
+    assert out["removed"] == [os.path.realpath(wt)], out["kept"]
+    assert not wt.exists()
+    assert git(env.primary, "branch", "--list", "done")   # no commit was lost
+
+
+def test_a_changed_py_file_still_keeps_a_merged_tree(env):
+    """The other half: litter never widens into real work."""
+    wt = env.make("done", merged=True)
+    (wt / "tool.py").write_text("print(1)\n")
+    out = mod.run(_litter_cfg(env), apply=True, now=LATER)
+    assert out["removed"] == []
+    assert out["kept"][os.path.realpath(wt)] == mod.DIRTY
+    assert wt.exists()
+
+
+def test_litter_beside_real_work_keeps_the_tree(env):
+    wt = env.make("done", merged=True)
+    (wt / ".sana-blocked-capability").write_text("no gh")
+    (wt / "tool.py").write_text("print(1)\n")
+    out = mod.run(_litter_cfg(env), apply=True, now=LATER)
+    assert out["kept"][os.path.realpath(wt)] == mod.DIRTY and wt.exists()
+
+
+def test_litter_in_a_modified_tracked_file_is_removed_too(env):
+    """A tracked litter path reads as ` M`, not `??`; both are run litter."""
+    wt = env.make("done", merged=True)
+    stamp = wt / "stamp.txt"
+    stamp.write_text("first\n")
+    git(wt, "add", "stamp.txt")
+    git(wt, "commit", "-qm", "stamp")
+    git(wt, "push", "-q", "origin", "HEAD:main")
+    stamp.write_text("second\n")
+    out = mod.run(_litter_cfg(env, "stamp.txt"), apply=True, now=LATER)
+    assert out["removed"] == [os.path.realpath(wt)], out["kept"]
+
+
+def test_a_merged_tree_holding_only_a_round_cap_rca_is_kept(env):
+    """PR #1220 finding 1. An RCA is the record of why three rounds failed, and
+    .gitignore 39-46 un-ignores q-system/output/rca/*.md for exactly that reason.
+    Round 1 of this PR listed it as litter, so a merged RCA-only tree was removed
+    with --force AND skipped the salvage branch, destroying the postmortem. It must
+    read DIRTY: that keeps the tree, and salvage_verdict/_snapshot (`git add -A`)
+    put the file in the bundle if the tree is later salvaged. Either way it lives."""
+    wt = env.make("done", merged=True)
+    rca = wt / "q-system" / "output" / "rca" / "rca-ask-401-round-cap-2026-11-10.md"
+    rca.parent.mkdir(parents=True)
+    rca.write_text("# why three rounds failed\n")
+    out = mod.run(_litter_cfg(env), apply=True, now=LATER)
+    assert out["removed"] == [], out["removed"]
+    assert out["kept"][os.path.realpath(wt)] == mod.DIRTY
+    assert rca.read_text() == "# why three rounds failed\n"
+
+
+def test_an_unmerged_litter_only_tree_is_still_kept(env):
+    """Litter clears the dirty gate; it never decides merged-ness (DoR outcome 3)."""
+    wt = env.make("wip")
+    (wt / ".sana-needs-scope").write_text("unbounded")
+    out = mod.run(_litter_cfg(env), apply=True, now=LATER)
+    assert out["kept"][os.path.realpath(wt)] == mod.NO_PR and wt.exists()
+
+
+def test_no_litter_config_keeps_every_dirty_tree_as_before(env):
+    wt = env.make("done", merged=True)
+    (wt / ".sana-needs-scope").write_text("unbounded")
+    env.cfg["litter_paths"] = []
+    out = mod.run(env.cfg, apply=True, now=LATER)
+    assert out["kept"][os.path.realpath(wt)] == mod.DIRTY and wt.exists()
+
+
+def test_a_quoted_unreadable_status_path_is_never_read_as_litter(env):
+    """core.quotePath wraps a non-ASCII name in quotes; fail closed, keep the tree."""
+    assert mod._status_paths(' M "q-system/memory/\\303\\251.txt"\n') is None
+    assert mod._status_paths(" M a.txt\nR  old.py -> new.py\n") == ["a.txt", "new.py"]
+
+
+def test_the_shipped_config_litter_list_covers_the_measured_paths(env):
+    """Pins the 2026-12-15 census: each measured path is litter, each real one is not."""
+    pats = mod.DEFAULTS["litter_paths"]
+    for p in ("q-system/memory/.sycophancy-monthly-stamp", ".active-case",
+              "q-investigate/memory/investigation-state.md",
+              ".sana-blocked-capability", ".sana-blocked-capability.probe",
+              ".sana-needs-scope", ".codex-blocked-capability",
+              ".pr-body-ask-7128.md", ".fetch-issue.py"):
+        assert mod._all_litter([p], {"litter_paths": pats}), p
+    for p in ("chief/launchd.py", "pyproject.toml", "tests/test_triage_rails_mutation.py",
+              "q-system/output/rca/rca-conclusions-before-evidence-2026-07-28.md",
+              # PR #1220 finding 1: EVERY RCA is a record, round-cap ones included.
+              "q-system/output/rca/rca-ask-401-round-cap-2026-11-10.md",
+              "q-system/.q-system/scripts/worktree-reaper.py"):
+        assert not mod._all_litter([p], {"litter_paths": pats}), p
