@@ -18,9 +18,16 @@ also the identity of the personal API key every fleet script holds. Team ASK's o
 auto-assign settings were measured OFF the same day
 (cycleIssueAutoAssignStarted=False, cycleIssueAutoAssignCompleted=False,
 defaultTemplateForMembers=None, defaultTemplateForNonMembers=None, templates=[]),
-so the team settings are not the source. The door that remains is a hand/agent
-write through `mcp__linear__save_issue`, which is why the gate half of this ticket
-lands there.
+so the team settings are not the source.
+
+THE SOURCE, CAUGHT IN THE ACT. ASK-7124 assigned itself to the founder at
+2026-12-16T04:20:44Z, one second after PR #1222 opened on sana/ask-7124: a Linear
+botActor row, then a move to a started state, then assignee None -> Assaf Kipnis.
+That is Linear's GitHub integration assigning the pull-request author, and the API
+exposes no field for it (no `GitHubSettings` type; `IntegrationsSettings` and its
+update input carry only Slack and Teams toggles). No gate in this repo can reach
+it, which is why the SWEEP is the half that actually holds the ruling and the
+`save_issue` gate is only the hand/agent door.
 
 NEVER A LIVE PATH. Everything here is the pure half or a fake transport. --apply
 refuses under pytest, and test_refuses_apply_under_pytest proves that rail is real.
@@ -30,6 +37,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -290,6 +298,16 @@ def test_the_job_runs_the_sweep_with_apply():
     plist = PLIST_PATH.read_text()
     assert f"<string>{JOB_LABEL}</string>" in plist
     assert "q-system/.q-system/scripts/linear-assignee-sweep.py --apply" in plist
+
+
+@needs_sweep
+def test_the_job_runs_more_often_than_the_nightly_owner_sweep():
+    """ASK-7124: "Run it more often than nightly if cheap." The source is Linear's
+    GitHub integration, which re-assigns seconds after any PR event, so the cadence
+    is the only thing this job controls about how long the founder can see it."""
+    plist = PLIST_PATH.read_text()
+    secs = int(re.search(r"<key>StartInterval</key><integer>(\d+)</integer>", plist).group(1))
+    assert 0 < secs <= 3600, f"StartInterval {secs}s is not more often than nightly"
 
 
 @needs_sweep

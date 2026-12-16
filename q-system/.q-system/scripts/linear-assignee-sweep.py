@@ -11,16 +11,37 @@ all 10 by hand. Nothing stopped it from happening again, and it did: ASK-6247 wa
 re-assigned 2.5 minutes after that manual clear (history row 2026-12-16T00:45:28Z)
 and ASK-7018 again at 02:28:00Z.
 
-WHERE IT COMES FROM. Linear's issue history for ASK-7015, ASK-7018 and ASK-6247
-shows no assignment at create: every row is a later issueUpdate whose actor is the
-founder's own Linear account, which is also the identity of the personal API key
-every fleet script holds. Team ASK's own auto-assign settings were measured OFF
-the same day (cycleIssueAutoAssignStarted=False, cycleIssueAutoAssignCompleted=
-False, defaultTemplateForMembers=None, defaultTemplateForNonMembers=None,
-templates=[]), and no script in kipi-system writes an `assigneeId` at all. So the
-remaining door is a hand or agent write through mcp__linear__save_issue; that door
-is gated in exec_ticket_gate.py (FOUNDER_ASSIGNEE_IDS), and this sweep is the net
-under every door, including ones not built yet.
+WHERE IT COMES FROM, CAUGHT IN THE ACT. This ticket assigned ITSELF to the founder
+while this script was being written, 2026-12-16T04:20:44Z, within one second of PR
+#1222 being opened on branch sana/ask-7124. Its history reads, oldest of the three
+first:
+
+    04:20:44.470Z  botActor Linear   (no field change)
+    04:20:44.574Z  actor Assaf Kipnis   state -> a started state
+    04:20:44.671Z  actor Assaf Kipnis   assignee None -> Assaf Kipnis
+
+That is Linear's GITHUB INTEGRATION: a linked pull request moves its issue to a
+started state and assigns the PR author's Linear user. Every earlier case fits the
+same clock -- ASK-7015 assigned 34 minutes after create, ASK-7018 16 minutes after,
+ASK-6247 re-assigned 2.5 minutes after the Chief cleared it by hand.
+
+THE API CANNOT TURN IT OFF (introspected 2026-12-16). The `github` integration is
+present on this workspace (Integration.service == "github"), and the schema exposes
+no field for it: there is no `GitHubSettings` type at all, `IntegrationSettings`
+returns no fields, and `IntegrationsSettings` / `IntegrationsSettingsUpdateInput`
+carry only Slack and Microsoft Teams notification toggles. So the setting is
+Linear's GitHub integration "assign the issue to the pull request author", changed
+in the Linear UI under Settings -> Integrations -> GitHub, and no mutation reaches
+it. This sweep is what holds the ruling in code instead.
+
+RULED OUT FIRST, both measured the same day. Team ASK's own auto-assign settings
+are off (cycleIssueAutoAssignStarted=False, cycleIssueAutoAssignCompleted=False,
+defaultTemplateForMembers=None, defaultTemplateForNonMembers=None, templates=[]),
+and no script in kipi-system writes an `assigneeId` at all (zero grep hits across
+every .py, .sh, .js and .ts in the repo). The hand/agent door through
+mcp__linear__save_issue is gated separately in exec_ticket_gate.py
+(FOUNDER_ASSIGNEE_IDS); this sweep is the net under every door, including the
+integration, which no gate in this repo can reach.
 
 WHY NO ASSIGNEE AND NOT ANOTHER ONE. Linear refuses an app user as assignee or
 delegate ("One or more app users lack the required capability."), so Sana cannot
