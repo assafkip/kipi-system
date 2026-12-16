@@ -2118,6 +2118,66 @@
     "date": "2026-12-16",
     "lesson_id": "prd-and-issue-runner-operating-facts"
   },
+  "hand-a-fix-stays-inside-the-plan-it-was-given": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "a-fix-stays-inside-the-plan-it-was-given"
+  },
+  "hand-a-founder-facing-output-is-a-workbench-not-a-briefing": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "a-founder-facing-output-is-a-workbench-not-a-briefing"
+  },
+  "hand-a-policy-change-lands-in-every-surface-that-teaches-it": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "a-policy-change-lands-in-every-surface-that-teaches-it"
+  },
+  "hand-an-append-only-working-file-is-read-from-its-tail": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "an-append-only-working-file-is-read-from-its-tail"
+  },
+  "hand-explain-a-technical-result-to-the-founder-in-plain-words": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "explain-a-technical-result-to-the-founder-in-plain-words"
+  },
+  "hand-glance-cards-carry-topic-bullets-only": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "glance-cards-carry-topic-bullets-only"
+  },
+  "hand-in-an-rca-prove-a-gate-is-missing-before-calling-it-missing": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "in-an-rca-prove-a-gate-is-missing-before-calling-it-missing"
+  },
+  "hand-read-the-error-body-not-the-label-an-agent-gave-it": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "read-the-error-body-not-the-label-an-agent-gave-it"
+  },
+  "hand-shorten-an-approved-artifact-by-editing-it-in-place": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "shorten-an-approved-artifact-by-editing-it-in-place"
+  },
+  "hand-spawn-a-sub-agent-with-its-agent-file-verbatim": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-16",
+    "lesson_id": "spawn-a-sub-agent-with-its-agent-file-verbatim"
+  },
   "hand-a-billing-blocked-image-api-is-not-a-blocked-image": {
     "instance": "skeleton",
     "status": "hand-authored",
