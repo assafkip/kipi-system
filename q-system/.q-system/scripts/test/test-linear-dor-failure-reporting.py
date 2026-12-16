@@ -223,7 +223,12 @@ finally:
 # "draft failed (claude call or output rejected)", so the operator got a count
 # and never a cause. The FileNotFoundError this whole PR exists because of was
 # indistinguishable from a timeout.
-_good_dor = ("- **Outcome:** x\n- **Files:** y\n- **Check:** z\n"
+# The Files bullet carries a real repo-relative path, not the placeholder `y` it
+# used to carry. A good draft now has to survive files_line_problem() as well
+# (ASK-7125): the parallel lane gate reads that one line, so a DoR whose Files
+# bullet names no path is not a good draft. Keeping `y` here would have asserted
+# that the drafter still accepts the shape the gate cannot read.
+_good_dor = ("- **Outcome:** x\n- **Files:** q-system/.q-system/scripts/y.py\n- **Check:** z\n"
              "- **Blast radius:** w\n- **Not doing:** v\n\n**Energy:** Admin · **Time Est:** 30 min")
 
 
