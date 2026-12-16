@@ -37,7 +37,13 @@ LOG="${KIPI_JOB_PIN_LOG:-$HOME/.config/kipi/job-pinned.log}"
 NOTIFY="${KIPI_NOTIFY:-$TREE/q-system/.q-system/scripts/slack-notify.sh}"
 PAGE_TTL="${KIPI_JOB_PIN_PAGE_TTL:-86400}"
 
+REFUSE_STREAK="${KIPI_JOB_PIN_REFUSE_STREAK:-2}"
+
 say() { printf '%s %s: %s\n' "$(date -u +%FT%TZ)" "$LABEL" "$*" >>"$LOG" 2>/dev/null || true; }
+
+# A log line and a page carry ONE bounded line of git's own output: a tree with 200 dirty
+# paths must not render a 200-line Linear ticket (ASK-7133).
+oneline() { printf '%s' "$1" | tr '\n\t' '; ' | cut -c1-400; }
 
 # Once a day per label, and only a delivered alert burns the window: the two rules
 # kipi-dispatch-pinned.sh learned in PR #122 rounds 2 and 3. slack-notify.sh files a
@@ -65,20 +71,55 @@ fi
 git -C "$TREE" fetch --quiet origin main 2>/dev/null || say "fetch failed; running the head this checkout has"
 
 before="$(git -C "$TREE" rev-parse --short HEAD 2>/dev/null || echo '?')"
+# THREE CAUSES, NOT ONE SENTENCE (ASK-7133). This used to report every non-advance as
+# "dirty or diverged" and tell the ticket to run `git status` later. Measured 2026-12-16:
+# com.kipi.checkout-follow refused ONCE in 35 runs and the next 5-minute tick advanced
+# the tree, so the tree was clean again long before anyone read the ticket and the ticket
+# carried no evidence of which cause fired. Each cause now names itself and carries what
+# was measured at the time.
 # ANY TRACKED CHANGE REFUSES, NOT ONLY ONE THAT CONFLICTS (PR #632 review, minor).
 # `git checkout` itself refuses only when the modified file also changes upstream;
 # a file the job rewrote that origin/main does not touch would ride along silently,
 # forever. A job must not write inside its checkout, so any tracked change is the
 # finding. Untracked files are left out: a job's own caches (__pycache__) are
 # ignored, and a stray untracked file cannot change what the tracked code does.
-dirty="$(git -C "$TREE" status --porcelain --untracked-files=no 2>/dev/null)"
-if [ -z "$dirty" ] && git -C "$TREE" checkout --detach --quiet origin/main 2>>"$LOG"; then
+refusal=''
+dirty=''
+if ! dirty="$(git -C "$TREE" status --porcelain --untracked-files=no 2>&1)"; then
+  # Was `2>/dev/null` with no return-code check, so a status that FAILED read as a clean
+  # tree and the advance was attempted on a tree nothing had graded (ASK-7133).
+  refusal="status-failed: git status could not grade this checkout, so dirt was never ruled out: $(oneline "$dirty")"
+elif [ -n "$dirty" ]; then
+  refusal="dirty: something writes inside this checkout; tracked changes: $(oneline "$dirty")"
+elif ! err="$(git -C "$TREE" checkout --detach --quiet origin/main 2>&1)"; then
+  # Nothing tracked changed here, so no job wrote in this tree: a held lock, a ref that
+  # does not resolve, or the disk. Saying "a job must not write inside its checkout" here
+  # sent Sana hunting for a write that never happened.
+  refusal="checkout-refused: the tree is clean, so nothing in this job wrote here; git said: $(oneline "$err")"
+fi
+
+STREAK_F="$(dirname "$LOG")/job-pinned-refused-$LABEL"
+if [ -z "$refusal" ]; then
   after="$(git -C "$TREE" rev-parse --short HEAD 2>/dev/null || echo '?')"
   [ "$before" = "$after" ] || say "advanced $before -> $after"
-  rm -f "$(dirname "$LOG")/job-pinned-paged-$LABEL" 2>/dev/null || true
+  rm -f "$(dirname "$LOG")/job-pinned-paged-$LABEL" "$STREAK_F" 2>/dev/null || true
 else
-  say "could not advance $TREE to origin/main (dirty or diverged); running $before"
-  page_once "kipi job $LABEL: its pinned checkout $TREE could not advance to origin/main (dirty or diverged), so it is running old code ($before). A job must not write inside its checkout. Run \`git -C $TREE status\` to see what it wrote."
+  say "could not advance $TREE to origin/main; running $before. $refusal"
+  # LOUD IN THE JOB'S OWN LOG TOO (ASK-7133). launchd points StandardErrorPath at the
+  # job's own err log; before this, a refusal lived only in job-pinned.log, so the log a
+  # reader opens first said nothing about the job running old code.
+  printf '%s %s: could not advance to origin/main; running old code %s. %s\n' \
+    "$(date -u +%FT%TZ)" "$LABEL" "$before" "$refusal" >&2
+  # A PAGE ONLY ONCE IT PERSISTS. One refusal that the next tick clears has nothing for
+  # its consumer to do (ticket-needs-consumer.md), and that is exactly the ticket this
+  # change comes from. Dirt does not clear itself, so a real finding costs one interval.
+  streak="$(cat "$STREAK_F" 2>/dev/null || echo 0)"
+  case "$streak" in ''|*[!0-9]*) streak=0 ;; esac
+  streak=$((streak + 1))
+  printf '%s' "$streak" > "$STREAK_F" 2>/dev/null || true
+  if [ "$streak" -ge "$REFUSE_STREAK" ]; then
+    page_once "kipi job $LABEL: its pinned checkout $TREE could not advance to origin/main on $streak consecutive runs, so it is running old code ($before). $refusal"
+  fi
 fi
 
 # THE REGISTRY IS READ FROM THE PRIMARY CHECKOUT, THE CODE IS NOT (ASK-7062). The primary's

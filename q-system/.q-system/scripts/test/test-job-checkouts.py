@@ -288,7 +288,16 @@ git("commit", "-qm", "c2c", cwd=skel)
 git("push", "-q", "origin", "HEAD:main", cwd=skel)
 p = run(["bash", str(tree / WRAPPER_REL), "/bin/true"], env=env)
 check("dirty on an untouched file: no advance", git("rev-parse", "HEAD", cwd=tree), c2b)
-check("dirty on an untouched file: filed", notes.exists() and len(notes.read_text().splitlines()), 1)
+# A PAGE WAITS FOR A SECOND CONSECUTIVE REFUSAL (ASK-7133). One refusal that the next
+# tick clears has nothing for its consumer to do; the refusal is still logged every time.
+check("dirty on an untouched file: one tick alone files nothing", notes.exists(), False)
+check("dirty on an untouched file: still logged on the first tick",
+      "dirty: something writes inside this checkout" in log.read_text(), True)
+p = run(["bash", str(tree / WRAPPER_REL), "/bin/true"], env=env)
+check("dirty on an untouched file: filed once it persists",
+      notes.exists() and len(notes.read_text().splitlines()), 1)
+check("dirty on an untouched file: the page names the path, not a command to run later",
+      "state.txt" in notes.read_text(), True)
 git("checkout", "-q", "--", "state.txt", cwd=tree)
 notes.unlink()
 (fx / "job-pinned-paged-com.kipi.fx").unlink(missing_ok=True)
@@ -305,7 +314,11 @@ check("dirty: the job still runs", p.returncode, 0)
 check("dirty: it runs on the head it had", (tree / "ran-at").read_text().strip(), c2)
 check("dirty: the edit is kept, never reset", (tree / "f.txt").read_text(), "a human edit\n")
 check("dirty: the refusal is logged", "could not advance" in log.read_text(), True)
-run(["bash", str(tree / WRAPPER_REL), *job], env=env)
+# alert-to-linear.py already counts REPEATS on one ticket; only this streak can keep the
+# FIRST ticket from being opened for a tick the next run clears (ASK-7133).
+check("dirty: the first tick files nothing", notes.exists(), False)
+for _ in range(2):  # the 2nd tick files it; the 3rd proves the daily window still holds
+    run(["bash", str(tree / WRAPPER_REL), *job], env=env)
 check("dirty: filed once a day, not once a run",
       len(notes.read_text().splitlines()) if notes.exists() else 0, 1)
 check("no job command is refused with exit 2", run(["bash", str(tree / WRAPPER_REL)], env=env).returncode, 2)
