@@ -37,9 +37,9 @@
 set -uo pipefail
 
 # BASE is the ASK-6896 gate live since 2026-12-15 (pinned in the live manifest that day);
-# PATCHED is the ASK-7150 source beside this file (a founder-marked token survives the sweep).
-BASE_SHA256="${KIPI_GATE_BASE_SHA256:-d45190bdb0d2a969d3d1692ceb6e61a506e3fa24cd64e0f4f16ec57cac1ef90e}"
-PATCHED_SHA256="047b2aa8c6009abbf6d198c12df867a628c4c61207ea2b64a57f4efa94467593"
+# PATCHED is the ASK-7196 source beside this file (wired() reads only a pathspec miss as untracked).
+BASE_SHA256="${KIPI_GATE_BASE_SHA256:-047b2aa8c6009abbf6d198c12df867a628c4c61207ea2b64a57f4efa94467593}"
+PATCHED_SHA256="382febb52fc811147b79707ecc60f22bd498c13eacfcceb6247aa3a600c6c1c8"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC="$HERE/rule_gate.py"
 # Three reproducers run: the ASK-4283 one (tracked worktree rules survive), the ASK-4681 one
@@ -47,7 +47,7 @@ SRC="$HERE/rule_gate.py"
 # the ASK-5448 one (identical synced copies in nested repos are one rule), and the ASK-4382 one
 # (a founder ruling in a case's canonical/scope.md names the code that enforces it).
 if [ -n "${KIPI_GATE_REPRODUCER:-}" ]; then REPRO=("$KIPI_GATE_REPRODUCER")
-else REPRO=("$HERE/test_rule_gate_worktree_baseline.py" "$HERE/test_rule_gate_tree_scope.py" "$HERE/test_rule_gate_shared_rule_id.py" "$HERE/test_rule_gate_rulings.py" "$HERE/test_rule_gate_founder_token.py"); fi
+else REPRO=("$HERE/test_rule_gate_worktree_baseline.py" "$HERE/test_rule_gate_tree_scope.py" "$HERE/test_rule_gate_shared_rule_id.py" "$HERE/test_rule_gate_rulings.py" "$HERE/test_rule_gate_founder_token.py" "$HERE/test_rule_gate_wired_git_error.py"); fi
 NO_CHOWN="${KIPI_GATE_NO_CHOWN:-0}"
 
 step() { printf '%-3s %s\n' "$1" "$2"; }

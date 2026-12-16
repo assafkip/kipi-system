@@ -397,9 +397,26 @@ def wired(fp):
     # tree is checked out in says nothing about whether its test runs.
     base = os.path.basename(fp).lower()
     if base.startswith("test") or "/test/" in fp or "/tests/" in fp:
-        r = subprocess.run(["git", "-C", os.path.dirname(fp), "ls-files", "--error-unmatch", fp],
-                           capture_output=True, text=True, timeout=10)
-        if r.returncode == 0:
+        # ONLY A PATHSPEC MISS (rc 1) MEANS UNTRACKED (ASK-7196). Any other failure means git
+        # could not answer, and a gate that repairs must not destroy on no answer. Scar
+        # 2026-12-15 22:02: a pytest run with GIT_DIR/GIT_WORK_TREE exported ran a fixture's
+        # `git init` on a kipi-system worktree gitdir, which wrote core.worktree into the
+        # SHARED .git/config. Every kipi-system tree then answered rc 128 for ~2 minutes,
+        # and this function read that as "not tracked": five agent files lost every ruled
+        # section and the consulting ecosystem ratchet went red. The GIT_* scrub is the same
+        # one _git() applies, so an inherited GIT_DIR never points this read at another repo.
+        # NO TREE IS A DEFINITE NO (PR #1260 r1): git answers rc 128 for a file in no repo
+        # too, and $HOME is not a tree, so without this a test-named file beside a rule in
+        # ~/.claude would pass as wired. tree_root() decides it from the filesystem alone.
+        if tree_root(fp) is None:
+            return False
+        env = {k: v for k, v in os.environ.items() if k not in _GIT_ENV_DROP}
+        try:
+            r = subprocess.run(["git", "-C", os.path.dirname(fp), "ls-files", "--error-unmatch", fp],
+                               capture_output=True, text=True, timeout=10, env=env)
+        except (OSError, subprocess.SubprocessError):
+            return True
+        if r.returncode != 1:
             return True
     return False
 
