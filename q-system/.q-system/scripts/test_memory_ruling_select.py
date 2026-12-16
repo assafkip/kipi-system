@@ -126,6 +126,13 @@ def suite(script: Path) -> list[str]:
         check("retired note naming another project's path is red",
               r.returncode == 1 and "not this memory dir" in r.stdout, r.stdout)
         shutil.rmtree(projects)
+        agent = tmp / "home" / "agent-memory" / "sana"
+        agent.mkdir(parents=True)
+        (agent / "n.md").write_text(
+            f"---\nname: n\n---\nRETIRED 2026-12-16 RULE-2026-12-16-MEMRETIRE: project path {gone}. x\n", "utf-8")
+        r = rcheck(str(agent / "*.md"))
+        check("agent memory note cannot retire by project path", r.returncode == 1 and "not project memory" in r.stdout,
+              r.stdout)
         r = rcheck(retired_note(gone, gone, line=False))
         check("retired id with no RETIRED line is red", r.returncode == 1 and "no 'RETIRED" in r.stdout, r.stdout)
     finally:

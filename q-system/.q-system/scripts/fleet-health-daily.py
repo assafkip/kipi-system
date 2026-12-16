@@ -3743,9 +3743,13 @@ def founder_ruling_line() -> str:
     read from the sidecar memory_rule_line just refreshed. A count, files nothing:
     the backlog it counts is worked under ASK-7149, and this line shows it moving."""
     try:
-        r = subprocess.run([sys.executable, str(HERE / "memory_ruling_select.py")],
+        # Review #1241: run --check and keep the retired-note lines, so a retired
+        # note whose project came back shows in the daily output, not discarded.
+        r = subprocess.run([sys.executable, str(HERE / "memory_ruling_select.py"), "--check"],
                            capture_output=True, text=True, timeout=60, check=False)
-        return f"  {r.stdout.strip().splitlines()[0]}"
+        lines = r.stdout.strip().splitlines()
+        bad = [l.strip() for l in lines[1:] if "retired note does not hold" in l]
+        return "\n".join([f"  {lines[0]}"] + [f"    FAIL {b}" for b in bad])
     except Exception as exc:
         return f"  founder-ruling notes: select failed ({type(exc).__name__})"
 

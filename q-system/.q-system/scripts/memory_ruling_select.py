@@ -71,7 +71,11 @@ def retired_violations(note_globs: list[str]) -> list[str]:
                        f"'RETIRED <date> {RETIRED_ID}: project path <path>' line")
             continue
         proj = os.path.expanduser(m.group(2))
-        if f.parent.name != "memory" or f.parent.parent.name != project_slug(proj):
+        # Review #1241: agent memory (~/.claude/agent-memory/<agent>/) belongs to no
+        # project path, so it can never retire this way; say so, not "wrong path".
+        if f.parent.name != "memory":
+            out.append(f"{tilde(str(f))}: is not project memory; an agent's note cannot retire by project path")
+        elif f.parent.parent.name != project_slug(proj):
             out.append(f"{tilde(str(f))}: project path {m.group(2)} is not this memory dir's project")
         elif os.path.exists(proj):
             out.append(f"{tilde(str(f))}: project path {m.group(2)} exists again, so this note loads; un-retire it")

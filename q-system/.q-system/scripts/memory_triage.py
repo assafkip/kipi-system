@@ -304,6 +304,20 @@ class Corpus:
                     rid = REF.search(para)
                     self._rule_paras.append((str(f), para, rid.group(0) if rid and rid.group(0).startswith("RULE") else ""))
 
+    def successor_exists(self, ref: str, own_path: str) -> bool:
+        if ref.startswith("RULE-"):
+            if getattr(self, "_rule_text", None) is None:
+                self._rule_text = "\n".join(_read(f) for f in self.rule_files)
+            return ref in self._rule_text
+        if ref.startswith("[["):
+            name = ref[2:-2].split("|")[0].strip()
+            d = Path(own_path).parent
+            if (d / f"{name}.md").is_file():
+                return True
+            return any(re.search(rf"^name:\s*['\"]?{re.escape(name)}['\"]?\s*$", _read(f), re.M)
+                       for f in d.glob("*.md") if os.path.realpath(f) != os.path.realpath(own_path))
+        return False  # a date names no successor
+
     def code_naming(self, token: str):
         return self._token_file.get(token)
 
@@ -338,8 +352,13 @@ def classify(path: str, text: str, corpus: Corpus, lint, holders) -> dict | None
         # A Rule-ID beats a [[link]] beats a date: "SUPERSEDED 2026-12-03 by
         # RULE-X" names RULE-X, not the date that comes first.
         ref = next((r for r in (RULE_REF.search(win), LINK_REF.search(win), DATE_REF.search(win)) if r), None)
-        return {**row, "class": "SUPERSEDED", "superseded_by": ref.group(0) if ref else "",
-                "evidence": f"the note's own head says {m.group(0)!r}"}
+        # Review #1241: a bare RETIRED or SUPERSEDED word, or one naming a successor
+        # that exists nowhere, dropped a live rule out of the backlog unchecked. The
+        # marker counts only when its successor is real: a Rule-ID that some rule
+        # file carries, or a [[note]] that exists beside this one.
+        if ref and corpus.successor_exists(ref.group(0), path):
+            return {**row, "class": "SUPERSEDED", "superseded_by": ref.group(0),
+                    "evidence": f"the note's own head says {m.group(0)!r}"}
     hit = corpus.index_sup.get(row["note"])
     if hit:
         return {**row, "class": "SUPERSEDED", "superseded_by": hit[0], "evidence": hit[1]}
