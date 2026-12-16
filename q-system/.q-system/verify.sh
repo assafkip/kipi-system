@@ -27,6 +27,11 @@
 # the exit code.
 set -euo pipefail
 
+# One run per machine, niced (2026-12-16: four parallel runs held load at 470).
+if [ "${KIPI_VERIFY_THROTTLED:-}" != 1 ]; then
+  exec bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scripts/verify-throttle.sh" "${BASH_SOURCE[0]}" "$@"
+fi
+
 MODE="${1:---full}"
 CHANGED_BASE=""
 CHANGED_REV="HEAD"
