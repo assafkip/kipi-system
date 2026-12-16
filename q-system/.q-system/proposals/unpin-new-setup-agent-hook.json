@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "slug": "unpin-new-setup-agent-hook",
+  "reason": "ASK-7106, PR #1224 review major: Back to the instance copy: from the pinned copy new-setup-check.py read origin/main's registry, which lacks the machine-local rows, and passed an old-setup repo with exit 0 (PR #1224 review, major). Reason in pinned-hooks.json per_instance. Skeleton only: no instance was ever applied with this hook pinned.",
+  "edits": [
+    {
+      "file": "settings-template.json",
+      "op": "unpin_hooks",
+      "insert": "new-setup-agent-hook.py",
+      "reason": "Back to the instance copy: from the pinned copy new-setup-check.py read origin/main's registry, which lacks the machine-local rows, and passed an old-setup repo with exit 0 (PR #1224 review, major). Reason in pinned-hooks.json per_instance."
+    },
+    {
+      "file": ".claude/settings.json",
+      "op": "unpin_hooks",
+      "insert": "new-setup-agent-hook.py",
+      "reason": "Back to the instance copy: from the pinned copy new-setup-check.py read origin/main's registry, which lacks the machine-local rows, and passed an old-setup repo with exit 0 (PR #1224 review, major). Reason in pinned-hooks.json per_instance."
+    }
+  ]
+}

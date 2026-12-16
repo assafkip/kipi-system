@@ -1249,6 +1249,29 @@ CLOSE_FLAG = "close_reason_posted"
 PR_UNCLOSED = "RED: the cancel landed but the PR did not close"
 
 
+def split_dor(issue: str, outcome: str, check: str, rca_ref: str, branch: str, r: int) -> str:
+    """The DoR a SPLIT files. Its Files line says UNKNOWN on purpose (ASK-7125).
+
+    It used to read "start from branch sana/ask-NNNN and the RCA's NEXT section",
+    and parallel_eligibility.dor_files() mined `sana/ask-NNNN` out of that as a
+    DECLARED path -- a span overlapping no real file, so the dispatcher ruled the
+    ticket parallel against everything and two lanes could edit one file. The
+    backfill could not repair it either: it reads as already readable.
+
+    A split's paths genuinely are not known yet; the next step is the worker's
+    recon from the parent's branch. `unknown` is the word both readers already
+    honour: dor_files returns None (sequential) and dor-files-backfill.py leaves
+    the ticket alone instead of guessing. The branch still rides in the line, for
+    the human and the worker who need it.
+    """
+    return (f"Split from {issue} by {JOB}, rung {r}. RCA: {rca_ref}.\n\n"
+            f"## Definition of Ready\n\n* **Outcome:** {outcome}\n"
+            f"* **Files:** unknown until recon; start from branch {branch} and the "
+            f"RCA's NEXT section.\n"
+            f"* **Check:** {check}\n"
+            f"* **Not doing:** anything outside this outcome.\n")
+
+
 def apply_decision(issue: str, d: dict, t: dict, pr: dict | None, slug: str, r: int, row: dict) -> str:
     branch = f"{LANE_PREFIX}{issue.lower()}"
     rca_ref = d.get("rca") or "none"
@@ -1262,11 +1285,10 @@ def apply_decision(issue: str, d: dict, t: dict, pr: dict | None, slug: str, r: 
             subs = [(f"{t.get('title') or issue} (split after cap)", nxt)]
         made = []
         for title, outcome in subs[:5]:
-            dor = (f"Split from {issue} by {JOB}, rung {r}. RCA: {rca_ref}.\n\n"
-                   f"## Definition of Ready\n\n* **Outcome:** {outcome}\n"
-                   f"* **Files:** start from branch {branch} and the RCA's NEXT section.\n"
-                   f"* **Check:** {section(d.get('text', ''), 'REFUTE') or 'the parent RCA REFUTE line'}\n"
-                   f"* **Not doing:** anything outside this outcome.\n")
+            dor = split_dor(
+                issue, outcome,
+                section(d.get("text", ""), "REFUTE") or "the parent RCA REFUTE line",
+                rca_ref, branch, r)
             # needs-triage: an unattended filer marks its output (ASK-882,
             # linear-filer-label-lint.py). The DoR makes it workable anyway.
             ident = lin("create", parent=issue, title=title[:200], description=dor,

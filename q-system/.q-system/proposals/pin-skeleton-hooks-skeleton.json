@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "slug": "pin-skeleton-hooks-skeleton",
+  "reason": "ASK-7106: run skeleton-owned gates from the pinned kipi-system copy ($HOME/.local/state/kipi/dispatch/kipi-system, kept on origin/main by com.kipi.dispatch), falling back to the instance copy only when the pinned file is missing, and exit 2 for a gate when neither exists. Founder 2026-12-15: \"Didn't we fix that, that all projects sync from the same place?\" Merged gate fixes waited hours for a founder-approved consulting sync. The list and the per-instance exclusions live in q-system/.q-system/pinned-hooks.json. Skeleton: the template carries the pinned form to every instance at the next fleet sync (the merge dedups skeleton scripts by basename, so the template form replaces the instance form).",
+  "edits": [
+    {
+      "file": "settings-template.json",
+      "op": "repin_hooks",
+      "insert": "founder_route_gate.py memory-confidence-validator.py exec_ticket_gate.py claude-path-write-guard.py read-first-gate.py merge-bypass-gate.py pr-progress-watch-guard.py agent-brief-one-job-guard.py worktree-disk-floor.py miyo-research-gate.py miyo-session-pull.py enforced-claim-lint.py",
+      "reason": "The template every instance's settings.json is rebuilt from."
+    },
+    {
+      "file": ".claude/settings.json",
+      "op": "repin_hooks",
+      "insert": "founder_route_gate.py memory-confidence-validator.py exec_ticket_gate.py claude-path-write-guard.py read-first-gate.py merge-bypass-gate.py pr-progress-watch-guard.py agent-brief-one-job-guard.py worktree-disk-floor.py miyo-research-gate.py miyo-session-pull.py enforced-claim-lint.py",
+      "reason": "kipi-system's own project settings, kept paired with the template."
+    }
+  ]
+}
