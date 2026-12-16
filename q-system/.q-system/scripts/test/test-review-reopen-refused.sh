@@ -68,6 +68,7 @@ printf '%s\n' "\$*" >> "$GH_LOG"
 case "\$*" in
   *"pr view"*"--json body"*) [ -e "$WORK/body-fails-\$3" ] && exit 1; cat "$WORK/body-\$3" 2>/dev/null ;;
   *"pr view"*"-q .headRefOid") cat "$WORK/osha-\$3" 2>/dev/null ;;
+  *"pr view"*"--json headRefName,title"*) [ -e "$WORK/workmeta-fails-\$3" ] && exit 1; cat "$WORK/meta-\$3" 2>/dev/null ;;
   *"pr view"*"baseRefName"*) echo main ;;
   *"pr view"*"headRefName"*) cat "$WORK/meta-\$3" 2>/dev/null ;;
   *"pr view"*"headRefOid"*) printf '%s\t%s\n' "\$( cat "$WORK/head-\$3" 2>/dev/null || echo "$SHA" )" "a PR title" ;;
@@ -225,6 +226,19 @@ PRNUM=15 run_reviewer "$WORK/p15.out" --post
 [ "$(calls)" = "$((before + 1))" ] || fail "the guard did not fetch the capped head itself:
 $(tail -20 "$WORK/p15.out")"
 ok "no ledger: the reopen guard fetches the capped head itself"
+
+# ONE FAILED gh READ MUST NOT SWITCH THE BASE TEST OFF (PR #1232 round 2, minor). The count block's
+# own read of the PR fails here, so it never resolves the base tip; the guard asks again. Capped work
+# is on main (osha-1 = SHA), so a guard with no base tip would call the carried history a reopen.
+printf '%s\n' "$SHA" > "$WORK/osha-1"
+printf 'sana/ask-9-recovered\tOPEN\tNew work on the ticket (ASK-9)\n' > "$WORK/meta-16"
+printf '%s\n' "$HEAD_Y" > "$WORK/head-16"
+: > "$WORK/workmeta-fails-16"
+before="$(calls)"
+PRNUM=16 run_reviewer "$WORK/p16.out" --post
+[ "$(calls)" = "$((before + 1))" ] || fail "a failed count-side gh read re-refused merged capped work:
+$(tail -20 "$WORK/p16.out")"
+ok "failed count-side gh read: the guard still finds the base tip, new work reviewed"
 printf '%s\n' "$CAPPED_X" > "$WORK/osha-1"
 
 # Fresh branch, different issue: reviewed.

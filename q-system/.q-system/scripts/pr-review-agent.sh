@@ -777,6 +777,14 @@ if [ "$REPLAY" != "1" ] && [ "$PRIOR_ROUNDS" -lt "$MAX_ROUNDS" ]; then
         git -C "$REVIEW_REPO" fetch -q origin "refs/pull/$_n/head" 2>/dev/null || true
       fi
       if [ -n "$_osha" ] && git -C "$REVIEW_REPO" cat-file -e "$_osha^{commit}" 2>/dev/null; then
+        # The count block resolves the base tip only when ITS gh read worked. One failed read must not
+        # switch the base test off here and re-refuse merged work (PR #1232 round 2, minor): ask again.
+        if [ -z "$_rb_ref" ]; then
+          _rb_name="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null || true)"
+          [ -n "$_rb_name" ] || _rb_name="main"
+          _rb_ref="$(git -C "$REVIEW_REPO" rev-parse --verify --quiet "refs/remotes/origin/${_rb_name}^{commit}" 2>/dev/null \
+            || git -C "$REVIEW_REPO" rev-parse --verify --quiet "refs/heads/${_rb_name}^{commit}" 2>/dev/null || true)"
+        fi
         if [ -n "$_rb_ref" ] && git -C "$REVIEW_REPO" merge-base --is-ancestor "$_osha" "$_rb_ref" 2>/dev/null; then
           continue
         fi
