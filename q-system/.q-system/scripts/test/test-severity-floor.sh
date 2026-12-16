@@ -2446,6 +2446,8 @@ printf '%s' "$CALL_DEFAULT" | grep -q 'state=success' \
 printf '%s' "$CALL_DEFAULT" | grep -qi 'degraded' \
   && fail "the default engine's status is marked degraded even though claude answered: $CALL_DEFAULT"
 ok "the default engine is claude and still posts $STATUS_CONTEXT=success (branch protection intact)"
+# RULE-2026-11-11-C, memory note `codex-out-of-credits-since-2026-09-16` (ASK-7149): a codex
+# outage never blocks a review; claude is the default engine that posts the gate status.
 
 # --- Q7U. an UNUSABLE answer from the PRIMARY engine never greens the gate -----
 # THE DEFECT THIS CASE WAS WRITTEN FROM (review of PR #319, reproduced before the

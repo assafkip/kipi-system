@@ -13,6 +13,9 @@ Every fixture is a virgin repo built by the real prd_split.py (the builder is lo
 path from the ASK-1810 test file), with the REAL change-size.py linked in at the path CI
 runs it from. The class comes from a committed diff against origin/main, the same way
 validate.yml gets it.
+
+Holds memory note `match-the-review-depth-to-the-blast-radius` (ASK-7149): review and
+test depth scale with what a miss can cost, so a small change never gets the full stack.
 """
 import importlib.util
 import json
