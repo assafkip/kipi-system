@@ -1126,6 +1126,35 @@ def reap_hogs(apply: bool, procs: list[dict] | None = None,
     return hits
 
 
+# ASK-570: removing a worktree orphans its `~/.claude/plugins/installed_plugins.json`
+# row. Claude Code writes one row per project scope and never removes it, so by
+# 2026-12-15 the registry held 741 @kipi rows and 704 of them named a directory
+# this job had already deleted. runtime-plugin-freshness.py counts rows, so it
+# read as "the running plugins are stale" and stayed RED from August to December.
+# The prune belongs to whoever deleted the directory; this job already runs daily,
+# so it lives here and builds no new job (same call as the hog sweep above).
+PRUNE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prune-dead-plugin-rows.py")
+PRUNE_TIMEOUT_S = 120
+
+
+def prune_plugin_rows(apply: bool) -> int:
+    """Drop registry rows for project directories that no longer exist.
+
+    Never fatal: a failed prune must not turn a successful reap into a failure.
+    Returns the prune's exit code, or -1 when it could not be run at all.
+    """
+    cmd = [sys.executable, PRUNE] + (["--apply"] if apply else [])
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=PRUNE_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"worktree-reaper: plugin-row prune not run ({exc.__class__.__name__})",
+              file=sys.stderr)
+        return -1
+    tail = ((r.stdout or "") + (r.stderr or "")).strip().splitlines()[-1:] or [""]
+    print(f"worktree-reaper: plugin-row prune exit {r.returncode} {tail[0][:200]}")
+    return r.returncode
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--apply", action="store_true", help="remove (default: dry run)")
@@ -1133,6 +1162,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     reap_hogs(args.apply)
     result = run(load_config(args.config), args.apply)
+    prune_plugin_rows(args.apply)
     return 1 if result["failed"] else 0
 
 
