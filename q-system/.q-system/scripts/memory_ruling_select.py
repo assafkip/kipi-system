@@ -117,6 +117,9 @@ def load_pinned(path: Path) -> set[str]:
         rows = json.loads(text)
     except ValueError:
         rows = [json.loads(l) for l in text.splitlines() if l.strip()]
+    # A one-row jsonl (what --out writes for one note) parses as a single object.
+    if isinstance(rows, dict):
+        rows = [rows]
     return {r["note"] for r in rows}
 
 

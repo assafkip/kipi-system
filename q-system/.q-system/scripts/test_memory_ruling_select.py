@@ -88,6 +88,13 @@ def suite(script: Path) -> list[str]:
         r = run(script, "--sidecar", str(side), "--check", "--pinned", str(out))
         check("pinned note that was deleted is red", r.returncode == 1 and "deleted" in r.stdout, r.stdout)
 
+        # Review #1238: a one-row jsonl pin (what --out writes for one note) parses
+        # as one object, not a list; it must still pin that note.
+        one = tmp / "one.jsonl"
+        one.write_text(json.dumps({"note": str(tmp / "c.md")}) + "\n", encoding="utf-8")
+        r = run(script, "--sidecar", str(side), "--check", "--pinned", str(one))
+        check("one-row jsonl pin reads", r.returncode == 0 and "Traceback" not in r.stderr, r.stderr[-300:])
+
         # RULE-2026-12-16-MEMRETIRE: a retired note names its old project path;
         # the path must be gone and must be the path this memory dir belongs to.
         empty = world(tmp, {"c.md": (RULING, "HELD")})
@@ -127,6 +134,7 @@ def suite(script: Path) -> list[str]:
 
 
 MUTANTS = [
+    ("one-row pin crashes", "    if isinstance(rows, dict):\n        rows = [rows]\n", ""),
     ("revived project passes", "        elif os.path.exists(proj):", "        elif False:"),
     ("any memory dir passes", "f.parent.parent.name != project_slug(proj)", "False"),
     ("retired violations ignored by --check", "missing or retired else 0", "missing else 0"),
