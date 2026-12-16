@@ -1,0 +1,5 @@
+{
+  "path": "q-system/.q-system/scripts/test_detect_act_learn_rule.py",
+  "runner": "python3",
+  "timeout_s": 120
+}
