@@ -11,12 +11,15 @@ Why a month-stamp file instead of checking day == 1: the founder may not open
 a session on the 1st. The stamp fires on the FIRST session at or after the
 month boundary, whenever that is.
 
-The stamp lives under ~/.local/state/kipi, never in a checkout (ASK-7128).
+The stamp lives under ~/.local/state/kipi, never in a checkout, and is keyed per
+instance so each instance still audits its own decisions.md (ASK-7128).
 
 Always exits 0 - SessionStart context injection, never a block.
 """
 
+import hashlib
 import os
+import re
 import subprocess
 import sys
 from datetime import datetime
@@ -31,7 +34,37 @@ QROOT = os.path.normpath(os.path.join(os.path.dirname(__file__), "..", ".."))
 # path dirtied trees of ASK-323, ASK-6264 and ASK-7127 among others.
 STATE_DIR = os.path.expanduser(
     os.environ.get("KIPI_STATE_DIR", "~/.local/state/kipi"))
-STAMP_PATH = os.path.join(STATE_DIR, "sycophancy-monthly-stamp")
+
+
+def instance_key(qroot: str = QROOT) -> str:
+    """One stamp per INSTANCE, not one per machine (PR #1220 finding 2).
+
+    The in-repo stamp this replaced was per-checkout by construction, so each
+    instance ran its own monthly audit. Round 1 moved it to a single machine-wide
+    file, which silently collapsed 7 registered instances into one: whichever
+    opened a session first wrote the month, the other 6 read it, returned 0 and
+    printed nothing -- byte for byte the same as a clean run, so the loss was
+    invisible. Each instance audits its OWN canonical/decisions.md, so one audit
+    says nothing about the other six.
+
+    The key is the resolved path of this instance's q-root: the two trailing
+    components for a human reading `ls`, plus a hash of the whole path so two
+    instances ending in `.../q-system` can never collide. Deriving it from a path
+    costs no subprocess, which matters on a hook that runs at every SessionStart.
+
+    Consequence, accepted: a git worktree of an instance has its own q-root path
+    and so its own key, and runs the audit once itself. That is what the in-repo
+    stamp did too, the harness only reads canonical/decisions.md and prints, and
+    the alternative (resolving --git-common-dir) buys shared keys for a
+    subprocess on every session start.
+    """
+    real = os.path.realpath(qroot)
+    tail = re.sub(r"[^A-Za-z0-9]+", "-", "-".join(real.split(os.sep)[-2:])).strip("-")
+    digest = hashlib.sha256(real.encode("utf-8", "surrogateescape")).hexdigest()[:8]
+    return f"{tail or 'instance'}-{digest}"
+
+
+STAMP_PATH = os.path.join(STATE_DIR, "sycophancy-monthly", instance_key())
 # Read-only, one direction. A checkout that still holds the old stamp answers
 # "this month already ran", so this lands without re-running the harness in
 # every open session. Nothing writes here again.
