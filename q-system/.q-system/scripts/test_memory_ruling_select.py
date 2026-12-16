@@ -13,6 +13,7 @@ Run: python3 test_memory_ruling_select.py
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -31,7 +32,11 @@ def check(name, ok, detail=""):
 
 
 def run(script: Path, *args) -> subprocess.CompletedProcess:
-    return subprocess.run([sys.executable, str(script), *args], capture_output=True, text=True)
+    # HOME points at an empty temp dir: the retired check's default glob is
+    # ~/.claude, and a test must never read the live memory notes.
+    env = {**os.environ, "HOME": tempfile.mkdtemp(prefix="mrs-home-")}
+    env.pop("KIPI_MEMORY_TRIAGE", None)
+    return subprocess.run([sys.executable, str(script), *args], capture_output=True, text=True, env=env)
 
 
 def world(tmp: Path, classes: dict) -> Path:
@@ -82,13 +87,59 @@ def suite(script: Path) -> list[str]:
             {"note": str(tmp / "c.md"), "class": "HELD"}]}), encoding="utf-8")
         r = run(script, "--sidecar", str(side), "--check", "--pinned", str(out))
         check("pinned note that was deleted is red", r.returncode == 1 and "deleted" in r.stdout, r.stdout)
+
+        # Review #1238: a one-row jsonl pin (what --out writes for one note) parses
+        # as one object, not a list; it must still pin that note.
+        one = tmp / "one.jsonl"
+        one.write_text(json.dumps({"note": str(tmp / "c.md")}) + "\n", encoding="utf-8")
+        r = run(script, "--sidecar", str(side), "--check", "--pinned", str(one))
+        check("one-row jsonl pin reads", r.returncode == 0 and "Traceback" not in r.stderr, r.stderr[-300:])
+
+        # RULE-2026-12-16-MEMRETIRE: a retired note names its old project path;
+        # the path must be gone and must be the path this memory dir belongs to.
+        empty = world(tmp, {"c.md": (RULING, "HELD")})
+        gone = tmp / "proj" / "old_hub"
+        live = tmp / "proj" / "live"
+        live.mkdir(parents=True)
+        slug = lambda p: "".join(ch if ch.isalnum() else "-" for ch in str(p))
+        projects = tmp / "home" / "projects"
+
+        def retired_note(proj: Path, dir_proj: Path, line: bool = True) -> str:
+            d = projects / slug(dir_proj) / "memory"
+            d.mkdir(parents=True, exist_ok=True)
+            head = (f"RETIRED 2026-12-16 RULE-2026-12-16-MEMRETIRE: project path {proj}. Dissolved.\n"
+                    if line else "Cites RULE-2026-12-16-MEMRETIRE only.\n")
+            (d / "n.md").write_text(f"---\nname: n\n---\n{head}{RULING}\n", encoding="utf-8")
+            return str(projects / "*" / "memory" / "*.md")
+
+        def rcheck(g):
+            return run(script, "--sidecar", str(empty), "--check", "--glob", g)
+
+        r = rcheck(retired_note(gone, gone))
+        check("retired note whose project path is gone holds", r.returncode == 0, r.stdout)
+        shutil.rmtree(projects)
+        r = rcheck(retired_note(live, live))
+        check("retired note whose project path exists is red", r.returncode == 1 and "exists again" in r.stdout,
+              r.stdout)
+        shutil.rmtree(projects)
+        r = rcheck(retired_note(gone, live))
+        check("retired note naming another project's path is red",
+              r.returncode == 1 and "not this memory dir" in r.stdout, r.stdout)
+        shutil.rmtree(projects)
+        r = rcheck(retired_note(gone, gone, line=False))
+        check("retired id with no RETIRED line is red", r.returncode == 1 and "no 'RETIRED" in r.stdout, r.stdout)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return list(FAILS)
 
 
 MUTANTS = [
-    ("check ignores ACTIVE-UNENFORCED", "return 1 if active or missing else 0", "return 1 if missing else 0"),
+    ("one-row pin crashes", "    if isinstance(rows, dict):\n        rows = [rows]\n", ""),
+    ("revived project passes", "        elif os.path.exists(proj):", "        elif False:"),
+    ("any memory dir passes", "f.parent.parent.name != project_slug(proj)", "False"),
+    ("retired violations ignored by --check", "missing or retired else 0", "missing else 0"),
+    ("check ignores ACTIVE-UNENFORCED", "return 1 if active or missing or retired else 0",
+     "return 1 if missing or retired else 0"),
     ("deleted pinned note passes", "                missing.append(n)\n                print(f\"  pinned note was deleted",
      "                print(f\"  pinned note was deleted"),
     ("cut ruling words pass", "            elif n in listed:\n                missing.append(n)",
