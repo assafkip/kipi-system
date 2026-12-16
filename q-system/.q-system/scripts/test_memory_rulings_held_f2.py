@@ -73,6 +73,7 @@ ROWS = (
     ("project_research_bot", "project-research-bot", "the-research-bot-keeps-only-urls-it-opened", "fix the research bot: its answer cites a url it never opened and leads with sources; harden the citation check", "a never-opened URL is dropped"),
     ("project_reverse_engineer", "project-reverse-engineer", "the-reverse-tool-pins-its-mcp-and-vendored-skill-together", "upgrade the reverse engineering tool: bump the rea mcp pin and fix the vendored skill that drifted", "moves in lockstep with that pin"),
     ("project_site_redesign_canon", "project-site-redesign-canon", "open-the-site-canon-before-any-site-work", "build the site redesign round: read the canon design dna before deriving positioning, fix the phone build prop", "append to the canon, never rewrite it"),
+    ("RULE-2026-12-16-F2-PRIVATEMEDIA", "RULE-2026-12-16-F2-PRIVATEMEDIA", "private-media-renders-keep-frames-local-and-dropped-items-dropped", "build the photo slideshow render with hyperframes snapshot; fix the preview step that sends private frames to gemini", "pass `--describe false` to `hyperframes snapshot`"),
     ("user_github_pro", "user-github-pro", "check-the-apis-answer-before-blaming-the-plan", "repo preflight fails reading branch protection; debug the api refusal before blaming the github plan", "read the API's own answer"),
 )
 
