@@ -341,7 +341,9 @@ has "$WORK/held.out" "FAILED fix/overlay#31" \
 grep -q "overlay.pr merge --auto --squash 31" "$WORK/gh-calls" \
   && bad "the held PR was armed anyway" \
   || ok "the held PR was not armed"
-has "$WORK/held.out" "2 armed now, 1 held by the spec gate); 1 failed" \
+# The summary names no holder since ASK-7137: automerge_arm reports a draft hold the
+# same way it reports a spec hold, and the per-PR HELD line above carries which one.
+has "$WORK/held.out" "2 armed now, 1 held); 1 failed" \
   && ok "the summary counts the hold apart from the one real failure (drifted)" \
   || bad "the summary is wrong: $(grep '^-- ' "$WORK/held.out")"
 
