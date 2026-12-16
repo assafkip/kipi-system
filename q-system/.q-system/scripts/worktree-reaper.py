@@ -932,7 +932,7 @@ def alarm(cfg: dict, free: float) -> int:
     # alert-to-linear's fingerprint keeps ONE ticket and counts repeats. The
     # numbers that change go to this job's log, which the message points at.
     msg = (f"[disk-floor] Free disk space on this Mac is under the "
-           f"{cfg['alarm_below_gb']} GB floor after the daily worktree reaper ran. "
+           f"{cfg['alarm_below_gb']} GB floor after the worktree reaper ran. "
            f"Numbers and the kept worktrees are in ~/.config/kipi/worktree-reaper.out")
     print(f"worktree-reaper: ALARM free={free:.1f}GB floor={cfg['alarm_below_gb']}GB")
     try:
