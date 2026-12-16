@@ -15,6 +15,8 @@
 #
 # Isolation: HOME, KIPI_STATE_DIR, the repo, `gh` and `claude` are fixtures in
 # a mktemp dir. No live PR is read and no model is spent.
+# Holds memory note `i-raised-the-review-cap-and-it-churned-all-day` (ASK-7149): the cap
+# is never raised by an env var; at the cap, merge or file the findings and stop.
 set -uo pipefail
 # NOT A BILLING TEST (ASK-4311). This suite stubs `claude` on PATH and tests its
 # own subject, so its runs take the plan path: KIPI_FLEET_API_KEYS=0 makes the

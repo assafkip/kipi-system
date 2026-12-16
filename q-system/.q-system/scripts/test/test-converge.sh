@@ -187,6 +187,8 @@ export FAKE_GHLOG="$WORK/gh.log" FAKE_ARMED_FILE="$WORK/armed" \
 AM_SLUG="$(bash -c '. "$1/q-system/.q-system/scripts/repo-slug-lib.sh"; slug_for_repo "$1" "$1/instance-registry.json"' _ "$ROOT" 2>/dev/null)"
 am_record() { bash -c '. "$1/q-system/.q-system/scripts/repo-slug-lib.sh"; printf "%s/pr-reviews/%s.automerge" "$2" "$(artifact_key "$3" "$4")"' _ "$ROOT" "$FAKE_STATE" "$AM_SLUG" "$1"; }
 
+# Holds memory note `arming-auto-merge-is-the-merge-on-this-repo` (ASK-7149): arming IS the
+# merge, so converge arms only after the reviewer's APPROVE verdict has returned.
 # arm_case <pr> <record: armed|unarmed|none> <merge-rc>
 arm_case() {
   : > "$FAKE_GHLOG"; : > "$FAKE_PAGES"; echo false > "$FAKE_ARMED_FILE"
