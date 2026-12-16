@@ -8,6 +8,8 @@ why: 2026-11-27 a session armed `while ...; gh pr view 903 --json state,mergeCom
 sleep 300; done` that woke only on merge. The PR was stuck on a reviewer nothing had
 started and the session idled about 5h. A loop with one exit is a hang with extra
 steps, so the loop is refused and the refusal names the script that has the other exits.
+This guard holds the watcher clause of the memory note feedback_remove_unneeded_holds
+(founder 2026-11-27: no long wait-for-merge watchers; remove holds that do not help).
 
 Blocks when ONE command text holds all three: a shell loop (while/until/for ... do), a
 `gh pr view`, `gh pr checks`, `gh pr status` or `gh api .../pulls/N` call, and `sleep`, and does not mention
