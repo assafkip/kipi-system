@@ -71,13 +71,14 @@ MARKERS = (
         r"\b(?:nothing|everything|always|never|every|no one|nobody)\b"
         r"|\bmake sure (?:that )?(?:we|you|it|this|they)(?:'re| are)? (?:only|always|never)\b", _I)),
     ("always/never", re.compile(
-        r"(?:^|[.!?\n]\s*)(?:(?:you|agents?|sana|cole|we|claude|the\s+\w+)\s+(?:should\s+|must\s+)?)?"
+        r"(?:^|[.!?\n]\s*)(?:(?:you|agents?|sana|cole|we|claude|the\s+\w+)\s+(?:should\s+|must\s+|are\s+|is\s+)?)?"
         r"(?:always|never|(?:should|must)\s+(?:not|never))\s+"
         r"(?!mind\b|again\b|seen\b|before\b|heard\b|been\b|had\b|did\b|was\b|were\b)"
         # A past-tense verb after it is a complaint, not a rule: "You never gave me
-        # the change list" blocked a turn on 2026-12-14 (PR #1228 review). The -eed
-        # carve-out keeps "never need", "never proceed" and "never exceed" judged.
-        r"(?!(?!\w*eed\b)\w+ed\b|gave\b|got\b|told\b|said\b|sent\b|made\b|wrote\b|ran\b|saw\b|knew\b|"
+        # the change list" blocked a turn on 2026-12-14 (PR #1228 review). The carve-out
+        # keeps "never need/proceed/exceed" and "never allowed/required/permitted/supposed
+        # to" judged: those are rules, not complaints (round 2 of the same review).
+        r"(?!(?!\w*eed\b|allowed\b|required\b|permitted\b|supposed\b)\w+ed\b|gave\b|got\b|told\b|said\b|sent\b|made\b|wrote\b|ran\b|saw\b|knew\b|"
         r"came\b|went\b|took\b|found\b|thought\b|meant\b|left\b|kept\b|built\b|heard\b|let\b)[a-z]", _I)),
 )
 
