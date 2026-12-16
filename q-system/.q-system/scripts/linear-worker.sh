@@ -2699,8 +2699,9 @@ done
 # WHEN NOTHING CAN MOVE, NOTHING STARTS. The ceiling means stop starting new
 # work, so falling back to a fresh issue would be the defect this ports out of
 # chief. The run names the count and the consumer instead.
-REVIEW_MAX_ROUNDS="${KIPI_REVIEW_MAX_ROUNDS:-3}"
-case "$REVIEW_MAX_ROUNDS" in ''|*[!0-9]*) REVIEW_MAX_ROUNDS=3 ;; esac
+# A constant: pr-review-agent.sh no longer reads KIPI_REVIEW_MAX_ROUNDS (ASK-6627), so a
+# worker that still read it would call a PR open that the reviewer refuses.
+REVIEW_MAX_ROUNDS=3
 
 # review_unreviewed_pr <pr> <issue>: start the review a PR with no verdict is
 # waiting for, instead of printing the command for nobody (ASK-5846).
@@ -2816,6 +2817,30 @@ wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, 
   while IFS= read -r f; do
     [ -n "$f" ] && review_is_usable "$f" && rounds=$((rounds + 1))
   done < <(find -H "$REVIEWS_DIR" -maxdepth 1 -type f -name "$(review_md_name_glob "$TARGET_SLUG" "$pr")" 2>/dev/null)
+  # THE REVIEWER'S COUNT IS KEYED BY THE WORK (ASK-6627, PR #1225 round 1): a successor PR for the
+  # same issue or branch inherits the rounds, so the per-PR count above read 0 for it, the PR
+  # passed this ceiling, was reworked (a paid run) and its review was then refused. Ask the same
+  # helper the reviewer asks, with the same issue, branch, head and checkout. An unreadable PR
+  # leaves the per-PR count, the reviewer's own hands-off rule.
+  _wb="$(gh pr view "$pr" $KIPI_GH_REPO_ARGS --json headRefName,headRefOid -q '.headRefName + "\t" + .headRefOid' 2>/dev/null || true)"
+  if [ -n "$_wb" ]; then
+    _wk="$(python3 "$SCRIPT_DIR/review-rounds.py" count --dir "$REVIEWS_DIR" --slug "$TARGET_SLUG" \
+             --issue "$issue" --branch "${_wb%%$'\t'*}" --head "${_wb#*$'\t'}" --repo "$TARGET_REPO" 2>/dev/null || true)"
+    case "$_wk" in ''|*[!0-9]*) _wk=0 ;; esac
+    [ "$_wk" -le "$rounds" ] || rounds="$_wk"
+  fi
+  # THE LADDER'S RAISE IS PART OF THE ALLOWANCE (PR #1225 round 2): the successor the ladder opens
+  # inherits the work's rounds and carries a one-shot raise for exactly one more. Without asking
+  # the reviewer's own `allow`, this classed it `cap` and close-requeue closed it before the
+  # round the ladder paid for ran. `allow` returns 3 unless a valid, unspent raise exists.
+  # (Spelled with -gt: test-worker-wip-ceiling.sh mutant 9c anchors on the one `-ge` cap compare
+  # below and asserts it occurs exactly once.)
+  if [ "$rounds" -gt "$((REVIEW_MAX_ROUNDS - 1))" ]; then
+    _al="$(python3 "$SCRIPT_DIR/review-rounds.py" allow --dir "$REVIEWS_DIR" --slug "$TARGET_SLUG" --pr "$pr" \
+             --prior "$rounds" --ladder-log "$HOME/.local/state/kipi/cap-ladder/raises.jsonl" 2>/dev/null || true)"
+    case "$_al" in ''|*[!0-9]*) _al=0 ;; esac
+    [ "$_al" -gt "$rounds" ] && rounds=0
+  fi
   if [ "$rounds" -ge "$REVIEW_MAX_ROUNDS" ]; then
     printf 'cap|at the review round cap (%s of %s usable rounds), so a push gets no new review' "$rounds" "$REVIEW_MAX_ROUNDS"; return 0
   fi

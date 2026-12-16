@@ -61,6 +61,7 @@ cat > "$STUB/gh" <<EOF
 printf '%s\n' "\$*" >> "$GH_LOG"
 case "\$*" in
   *"pr view"*"--json body"*) [ -e "$WORK/body-fails-\$3" ] && exit 1; cat "$WORK/body-\$3" 2>/dev/null ;;
+  *"pr view"*"-q .headRefOid") cat "$WORK/osha-\$3" 2>/dev/null ;;
   *"pr view"*"headRefName"*) cat "$WORK/meta-\$3" 2>/dev/null ;;
   *"pr view"*"headRefOid"*) printf '%s\t%s\n' "$SHA" "a PR title" ;;
   *"pr diff"*)              echo "diff --git a/FILE.txt b/FILE.txt" ;;
@@ -136,12 +137,25 @@ grep -q 'cap-ladder.py' "$WORK/p2.out" || fail "refusal does not name cap-ladder
 [ "$(cat "$WORK/p2.out.rc")" = "0" ] || fail "refusal must exit 0"
 ok "same branch, earlier PR closed while capped: 0 model calls, names cap-ladder.py"
 
-# Same issue on a different branch name is still a reopen.
+# Same issue on a different branch name is still a reopen WHEN it carries the capped commits.
+printf '%s\n' "$SHA" > "$WORK/osha-1"
 printf 'other-branch\tOPEN\tFix thing again (ASK-9)\n' > "$WORK/meta-3"
 before="$(calls)"
 PRNUM=3 run_reviewer "$WORK/p3.out" --post
 [ "$(calls)" = "$before" ] || fail "same issue on a new branch reached the model"
 ok "same issue, new branch: refused"
+
+# NEW WORK ON THE SAME TICKET (ASK-6627; PR #1223 after #1201 capped): same issue, other branch,
+# and the capped PR's head commit is NOT in this PR's history -> reviewed, no override.
+_orphan="$(git -C "$WORK/skel" -c user.email=t@t.t -c user.name=t commit-tree "$(git -C "$WORK/skel" hash-object -t tree -w /dev/null)" -m other)"
+printf '%s\n' "$_orphan" > "$WORK/osha-1"
+printf 'sana/ask-9-recovered\tOPEN\tNew work on the ticket (ASK-9)\n' > "$WORK/meta-12"
+before="$(calls)"
+PRNUM=12 run_reviewer "$WORK/p12.out" --post
+[ "$(calls)" = "$((before + 1))" ] || fail "new work on the same ticket was refused as a reopen:
+$(tail -20 "$WORK/p12.out")"
+ok "same issue, new branch, capped head not in history: reviewed"
+printf '%s\n' "$SHA" > "$WORK/osha-1"
 
 # Fresh branch, different issue: reviewed.
 printf 'sana/ask-77\tOPEN\tOther work (ASK-77)\n' > "$WORK/meta-4"

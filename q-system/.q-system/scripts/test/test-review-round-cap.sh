@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The review round cap: past KIPI_REVIEW_MAX_ROUNDS (default 3) reviews of one
+# The review round cap: past 3 usable reviews of one piece of work
 # PR, pr-review-agent.sh must refuse to call the model at all.
 #
 # THE DEFECT. Every call ran a full model review and nothing bounded the count
@@ -49,6 +49,7 @@ git init -q "$WORK/skel"
 echo "code" > "$WORK/skel/FILE.txt"
 cp "$SRC_DIR/pr-review-agent.sh" "$SRC_DIR/pr-verdict-lib.sh" "$SRC_DIR/repo-slug-lib.sh" \
    "$SRC_DIR/env-failure-lib.sh" "$SRC_DIR/reviewer-token-lib.sh" "$SRC_DIR/review-lean-lib.sh" \
+   "$SRC_DIR/review-rounds.py" \
    "$WORK/skel/q-system/.q-system/scripts/"
 G -C "$WORK/skel" add -A; G -C "$WORK/skel" commit -q -m "control code"
 git -C "$WORK/skel" branch -M main
@@ -61,6 +62,7 @@ cat > "$STUB/gh" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$GH_LOG"
 case "\$*" in
+  *"pr view"*"headRefName,title"*) printf '%s\t%s\n' "sana/ask-9-work" "ASK-9 the work" ;;
   *"pr view"*"headRefOid"*) printf '%s\t%s\n' "$SHA" "a PR title" ;;
   *"pr diff"*)              echo "diff --git a/FILE.txt b/FILE.txt" ;;
   *"pr comment"*)           [ -s "$WORK/comment-fails" ] && exit 1; echo "https://github.com/example-owner/example-repo/pull/1#issuecomment-1" ;;
@@ -229,12 +231,47 @@ $(cat "$GH_LOG")"
 : > "$WORK/read-fails"
 ok "a failed status read: 0 model calls, status left untouched"
 
-# The env var moves the cap: at 5, the next run reaches the model again.
+# ASK-6627, bypass 1: the env var NO LONGER moves the cap. An agent set it to 4 to finish PR
+# #1210. Red on the old line `MAX_ROUNDS="${KIPI_REVIEW_MAX_ROUNDS:-3}"`: it called the model.
 before="$(calls)"
 KIPI_REVIEW_MAX_ROUNDS=5 run_reviewer "$WORK/r6.out" --post
-[ "$(calls)" = "$((before + 1))" ] \
-  || fail "KIPI_REVIEW_MAX_ROUNDS=5 did not lift the cap for round 4:
+[ "$(calls)" = "$before" ] \
+  || fail "KIPI_REVIEW_MAX_ROUNDS=5 lifted the cap; an agent's shell can raise it:
 $(tail -20 "$WORK/r6.out")"
-ok "KIPI_REVIEW_MAX_ROUNDS raises the cap"
+ok "KIPI_REVIEW_MAX_ROUNDS=5 does not lift the cap"
+
+# Bypass 2: a SUCCESSOR PR for the same work inherits the count. PR 2 has no review file of
+# its own, and the capped PR's marker is renamed the way the agent renamed it. The ledger
+# rows rounds 1-3 wrote (issue ASK-9, branch sana/ask-9-work) are what hold it.
+_rows="$(wc -l < "$WORK/home/.config/kipi/pr-reviews/.work-rounds.jsonl" | tr -d ' ')"
+[ "$_rows" = "3" ] || fail "rounds 1-3 left $_rows work-round rows, expected 3 (blips must not count)"
+for _m in "$WORK"/home/.config/kipi/pr-reviews/.round-cap-*; do mv "$_m" "$(dirname "$_m")/.overridden-$(basename "$_m")"; done
+before="$(calls)"
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+    bash "$AGENT" 2 --engine claude --full --post ) >"$WORK/succ.out" 2>&1
+[ "$(calls)" = "$before" ] \
+  || fail "a successor PR for the same work called the model; the count was per PR:
+$(tail -20 "$WORK/succ.out")"
+ok "a successor PR for the same issue and branch inherits the count (marker renamed, still 0 calls)"
+
+# The ladder's raise: ONE round, for exactly the next round, with the row in the ladder's own log.
+RR="$SRC_DIR/review-rounds.py"
+PRD_DIR="$WORK/home/.config/kipi/pr-reviews"
+LLOG="$WORK/home/.local/state/kipi/cap-ladder/raises.jsonl"
+# A forged file under the real name, with no row in the ladder's log.
+echo '{"by":"cap-ladder.py","slug":"example-owner/example-repo","pr":1,"at":"t1"}' > "$PRD_DIR/.round-raise-example-owner_example-repo-pr-1"
+before="$(calls)"
+run_reviewer "$WORK/r7.out" --post
+[ "$(calls)" = "$before" ] || fail "a raise file with no row in the ladder's log lifted the cap"
+SLUGKEY="example-owner/example-repo"
+python3 "$RR" raise --dir "$PRD_DIR" --slug "$SLUGKEY" --pr 1 --at t1 --ladder-log "$LLOG" >/dev/null
+before="$(calls)"
+run_reviewer "$WORK/r8.out" --post
+[ "$(calls)" = "$((before + 1))" ] || fail "the ladder's raise did not allow round 4:
+$(tail -20 "$WORK/r8.out")"
+before="$(calls)"; sleep 1
+run_reviewer "$WORK/r9.out" --post
+[ "$(calls)" = "$before" ] || fail "the raise was good for more than one round"
+ok "a ladder raise (file plus ladder-log row) allows exactly one more round; a bare file allows none"
 
 echo "PASS ($PASS checks) test-review-round-cap.sh"

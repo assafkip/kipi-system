@@ -27,6 +27,7 @@ import functools
 import importlib.util
 import io
 import json
+import os
 import re
 import sys
 import types
@@ -218,6 +219,14 @@ def write_grant(subj, kind, how="ok"):
     with open(subj.ledger, "a") as fh:
         fh.write(json.dumps(rec) + "\n")
 
+    # The decision run writes this row beside every grant (ASK-6627); the reader asks for it.
+    import hashlib as _hl
+    with open(os.path.join(os.path.dirname(str(subj.ledger)), "review-cap-decisions.jsonl"), "a") as dfh:
+        dfh.write(json.dumps({"outcome": "granted", "grant_id": rec["id"], "subject": rec["subject"],
+                              "review_kind": rec["review_kind"], "digest": rec["digest"],
+                              "reason": rec["reason"],
+                              "reason_sha256": _hl.sha256(rec["reason"].encode()).hexdigest()}) + "\n")
+
 
 # ---- the states. Each is a list of steps applied to a fresh subject ---------------------------
 # Steps: ("claim", kind) ("finish", kind, [severities]) ("edit",) ("resolve",) ("grant", kind, how)
@@ -375,6 +384,17 @@ def assess(subj_name, label, tmp_path, monkeypatch, claim_fn=None):
             if not copy.claim(kind)[0]:
                 problems.append("recording the findings did not allow the round")
     return problems
+
+
+@pytest.fixture(autouse=True)
+def _no_git_hook_env(monkeypatch):
+    """Git exports GIT_DIR, GIT_INDEX_FILE and GIT_WORK_TREE to a pre-commit hook. The issue
+    fixtures run git in their own tmp repo, and with these set that git acted on the OUTER
+    repo, so every tree id moved and a state with no edit read as `delta True` (ASK-6627:
+    5 of 50 walk states failed only inside `git commit`, the same suite green outside it)."""
+    for name in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_OBJECT_DIRECTORY", "GIT_COMMON_DIR",
+                 "GIT_PREFIX"):
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.mark.parametrize("subj_name", sorted(SUBJECTS))

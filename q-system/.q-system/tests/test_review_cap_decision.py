@@ -245,13 +245,15 @@ def _tracked_sources():
 def test_only_the_decision_script_writes_the_ledger():
     names = ("review-cap-grants.jsonl", "review-cap-decisions.jsonl", "GRANTS_FILENAME", "DECISIONS_FILENAME")
     allowed_readers = {ROOT / "plugins/prd-os/scripts/review_cap_grants.py",
-                       ROOT / "plugins/kipi-dsse/scripts/review_cap_grants.py", SCRIPT}
+                       ROOT / "plugins/kipi-dsse/scripts/review_cap_grants.py", SCRIPT,
+                       # ASK-6627: names the files to REFUSE writes to; it opens none.
+                       ROOT / "q-system/.q-system/scripts/review-cap-ledger-guard.py"}
     touching = [p for p in _tracked_sources()
                 if not p.name.startswith("test_") and not p.name.startswith("test-")
                 and any(n in p.read_text(errors="replace") for n in names)]
     assert set(touching) <= allowed_readers, f"another file names the grant ledger: {set(touching) - allowed_readers}"
     write_open = re.compile(r"open\([^)]*[\"'][wax+]b?[\"']|\.write_text|\.write\(|os\.replace|shutil\.")
-    for reader in allowed_readers - {SCRIPT}:
+    for reader in allowed_readers - {SCRIPT, ROOT / "q-system/.q-system/scripts/review-cap-ledger-guard.py"}:
         assert not write_open.search(reader.read_text()), f"{reader} has a write path"
     assert write_open.search(SCRIPT.read_text()), "the decision script is the writer"
 

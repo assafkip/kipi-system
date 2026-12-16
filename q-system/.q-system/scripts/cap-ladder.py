@@ -320,8 +320,30 @@ APPROVES = ("APPROVE", "APPROVE WITH NITS")
 
 
 def review_cap_rounds() -> int:
-    raw = os.environ.get("KIPI_REVIEW_MAX_ROUNDS", "")
-    return int(raw) if raw.isdigit() else REVIEW_MAX_ROUNDS
+    # A constant since ASK-6627: the reviewer no longer reads KIPI_REVIEW_MAX_ROUNDS (an agent
+    # set it to 4 to finish PR #1210), so a ladder that still read it would disagree with
+    # the reviewer about when a PR is capped.
+    return REVIEW_MAX_ROUNDS
+
+
+def _rounds_mod():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("review_rounds_ladder", str(HERE / "review-rounds.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def raise_one_round(slug: str, pr_number) -> None:
+    """The ladder's ONE channel past the review cap (ASK-6627): a one-shot raise token.
+
+    Replaces `env KIPI_REVIEW_MAX_ROUNDS=n`, which any agent shell could also set. Writes the
+    raise file the reviewer reads and the same row in this ladder's raises.jsonl, which the
+    reviewer requires to agree. It names no round: the reviewer grants one round beyond its OWN
+    count, so the two can never disagree about the number (PR #1225 round 1).
+    """
+    _rounds_mod().write_raise(str(REVIEWS), slug, str(pr_number), now().isoformat(),
+                              str(STATE.parent / "raises.jsonl"))
 
 
 def review_record(reviews: Path, slug: str, pr_number) -> dict:
@@ -976,7 +998,16 @@ def open_from_branch(slug: str, branch: str, title: str, body: str) -> tuple[boo
         return True, ""        # the branch exists and holds nothing to resume
     rc, out = run(GH + ["pr", "create", "-R", slug, "--head", branch, "--base", "main",
                         "--title", title, "--body", body])
-    return (rc == 0), (out.splitlines()[-1] if rc == 0 and out else "")
+    url = out.splitlines()[-1] if rc == 0 and out else ""
+    m = re.search(r"/pull/(\d+)\s*$", url)
+    if m:
+        # A successor inherits the work's round count (ASK-6627), so the ladder's own PR
+        # would be capped on arrival. This is the ladder's one raised round for it.
+        try:
+            raise_one_round(slug, m.group(1))
+        except Exception as exc:  # the successor is open; say it, do not undo it
+            print(f"WARN: successor raise not written for {url}: {exc}", file=sys.stderr)
+    return (rc == 0), url
 
 
 def changed_on_main(slug: str, since_sha: str) -> list:
@@ -1558,8 +1589,8 @@ def delta_review(issue: str, sigs: list, pr: dict, slug: str, row: dict, state: 
     if late:
         return late
     rec = review_record(REVIEWS, slug, pr["number"])
-    env = dict(os.environ, KIPI_REVIEW_MAX_ROUNDS=str(int(rec.get("usable_round") or review_cap_rounds()) + 1),
-               KIPI_FLEET_API_KEYS="0")   # reviews bill the plan (ASK-4857)
+    raise_one_round(slug, pr["number"])
+    env = dict(os.environ, KIPI_FLEET_API_KEYS="0")   # reviews bill the plan (ASK-4857)
     # ASK-6247 / PR #1210: this used to stamp "handled" and spend the one shot HERE,
     # before the run. A caller's 165 s timeout killed the ladder mid-review and the
     # PR then waited 20 h for a review that never finished. Now only an in-flight

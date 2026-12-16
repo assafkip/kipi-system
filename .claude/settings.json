@@ -302,6 +302,16 @@
         ]
       },
       {
+        "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "test -f \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/review-cap-ledger-guard.py\" && python3 \"$CLAUDE_PROJECT_DIR/q-system/.q-system/scripts/review-cap-ledger-guard.py\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
         "matcher": "Write",
         "hooks": [
           {

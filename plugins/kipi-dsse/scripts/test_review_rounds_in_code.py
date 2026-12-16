@@ -137,6 +137,14 @@ def _fixture_grant(path, issue_id, digest, gid="grant-1", **over):
     with open(path, "a") as fh:
         fh.write(json.dumps(rec) + "\n")
 
+    # The decision run writes this row beside every grant (ASK-6627); the reader asks for it.
+    import hashlib as _hl
+    with open(os.path.join(os.path.dirname(str(path)), "review-cap-decisions.jsonl"), "a") as dfh:
+        dfh.write(json.dumps({"outcome": "granted", "grant_id": rec["id"], "subject": rec["subject"],
+                              "review_kind": rec["review_kind"], "digest": rec["digest"],
+                              "reason": rec["reason"],
+                              "reason_sha256": _hl.sha256(rec["reason"].encode()).hexdigest()}) + "\n")
+
 
 @pytest.fixture
 def grants(tmp_path, monkeypatch):
