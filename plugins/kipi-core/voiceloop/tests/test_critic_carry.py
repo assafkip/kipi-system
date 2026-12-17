@@ -240,3 +240,38 @@ def test_a_failed_FOLD_row_carries_nothing_even_when_only_the_fold_changed(tmp_p
                          regate=lambda t: (t, []), at="2026-12-17T00:00:00Z")
     assert outcome.status == critic.ACCEPTED, outcome.reasons
     assert sorted(calls[5:]) == sorted(r["id"] for r in rows), calls[5:]
+
+
+#: A REAL critic FAIL, copied verbatim from the content engine's critic log (2026-10-02T13:05:02Z,
+#: row he-is-in-it). The prompt says "Quote nothing." and the model quoted anyway: measured
+#: 2026-12-17 on that log, 111 of 228 FAILs on rows with no position located a sentence.
+REAL_SENTENCE = ("Before one number lands in the books, somebody burns a week turning a bank's "
+                 "own records back into the data the bank already had.")
+REAL_EVIDENCE = ('EVIDENCE: The post is a single sentence describing the incident entirely in '
+                 'third person ("somebody burns a week") with no first-person pronoun and no '
+                 'reference to his own parallel handling of the same case type. VERDICT: FAIL')
+
+
+def test_a_REAL_row_with_REAL_evidence_carries_the_untouched_passes(tmp_path):
+    """#1269 review rounds 1 and 2: the carry must fire for a real checklist id with no
+    position and the critic's real EVIDENCE wording, not only for synthetic ids and a
+    quoting fake runner."""
+    real = [{"id": "he-is-in-it", "tier": "quality", "text": "RULE-in: he is in it."}]
+    path, rows = _rows_with(real, tmp_path)
+    draft = " ".join([REAL_SENTENCE, S2, S3])
+    fixed = " ".join(["Before one number lands in the books, I burn a week turning a bank's "
+                      "own records back into the data the bank already had.", S2, S3])
+    calls = []
+
+    def runner(prompt):
+        rid = next(r["id"] for r in rows if r["text"] in prompt)
+        calls.append(rid)
+        if rid == "he-is-in-it" and "somebody burns a week" in prompt:
+            return REAL_EVIDENCE + "\n"
+        return "EVIDENCE: the post holds it.\nVERDICT: PASS\n"
+
+    outcome = critic.run(draft, "linkedin", path=path, log_path=str(tmp_path / "log.jsonl"),
+                         runner=runner, reviser=lambda t, v: fixed,
+                         regate=lambda t: (t, []), at="2026-12-17T00:00:00Z")
+    assert outcome.status == critic.ACCEPTED, outcome.reasons
+    assert calls[len(rows):] == ["he-is-in-it"], calls[len(rows):]

@@ -441,7 +441,8 @@ def carried_passes(previous_text, text, violations, previous):
         # major): a fold failure "locates" every sentence in the first 200 characters, so the
         # whole visible block could be rewritten while rows judged on the old opening carried
         # their PASS. Such a fix re-judges every row.
-        if str(v.get("rule") or "").replace("critic-", "", 1) in repair_scope.CRITIC_AT:
+        # CRITIC_AT names every row; only a row WITH a position is positional (#1269 round 2).
+        if repair_scope.CRITIC_AT.get(str(v.get("rule") or "").replace("critic-", "", 1)):
             return {}
         hit, unlocated = repair_scope.flagged_sentences([v], sentences)
         if unlocated or not hit:
