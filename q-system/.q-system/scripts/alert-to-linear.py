@@ -175,7 +175,11 @@ _BUDGET_EXEMPT = re.compile(
     r"|data loss|lost data|a queued alert failed \d+ retries"
     r"|red on (?:origin/)?main|main is red"
     # [^\n], not [^.]: "9.0 GB free ... (floor 20 GB)" has a dot in between.
-    r"|disk full|disk[^\n]{0,80}\bfloor\b|\bfloor\b[^\n]{0,80}disk",
+    r"|disk full|disk[^\n]{0,80}\bfloor\b|\bfloor\b[^\n]{0,80}disk"
+    # RULE-2026-12-16-LOUDCAP: a model-gate cap that refuses calls stops a job's work for the
+    # day. 2026-12-17 its one alert was digested and an agent found the cap hours later.
+    # model_gate.check sends it once per job per day, so this cannot flood.
+    r"|model gate \(enforce\):[^\n]*calls refused",
     re.IGNORECASE)
 # spillover-linear-check.py's shape: "spillover <id> (<severity>) from <src>:".
 # The id is `sp-...` OR `defer-...`; matching only `sp-` budgeted 5 worked

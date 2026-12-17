@@ -339,3 +339,25 @@ def test_every_digest_line_names_the_digest_ticket(stub):
     assert len(names) == 1 and "" not in names, digest_lines
     # And the narrow regex the drain trusts still refuses them.
     assert not any(mod._FILED_LINE.match(line) for line in digest_lines)
+
+
+# RULE-2026-12-16-LOUDCAP (ASK-7281). Founder, 2026-12-16, verbatim: "The cap needs to be
+# loud. We shouldn't need a new agent to find it." On 2026-12-17 this exact alert (model_gate's
+# own text) arrived after the day's 25 were spent and was folded into the digest ticket, so the
+# shut critic was found by an agent hours later instead of by its ticket.
+LATE_GATE = ("[ask-content-engine-1f824366] model gate (enforce): job critic.judge() "
+             "at 400/400 calls today; calls refused")
+# Report mode admits every call: nothing stopped, so it stays budgeted.
+LATE_GATE_REPORT = ("[ask-content-engine-1f824366] model gate (report): job critic.judge() "
+                    "at 400/400 calls today; admitted, report-only until 2026-10-10")
+
+
+def test_a_model_gate_refusal_files_its_own_ticket_after_the_budget_is_gone(stub):
+    run_day(FLOOD_DAY + [LATE_GATE])
+    titles = [c["title"] for c in own_tickets(stub)]
+    assert any("critic.judge() at 400/400" in t for t in titles), titles
+    assert mod.budget_class(LATE_GATE) == "exempt"
+
+
+def test_negative_control_a_report_mode_gate_line_stays_budgeted():
+    assert mod.budget_class(LATE_GATE_REPORT) == "budgeted"
