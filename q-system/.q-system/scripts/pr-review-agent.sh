@@ -447,6 +447,11 @@ if [ "$REPLAY" = "1" ]; then mkdir -p "$(dirname "$REPLAY_OUT")"; REVIEW="$REPLA
 # itself filters with review_is_usable and never counted these (PR #912 review);
 # this keeps the round NUMBER honest too. The file is kept under a name the round
 # glob does not match, the same move the codex branch makes with .codex-failed.
+# A RUN KILLED MID-ENGINE NEVER REACHES THIS (ASK-7321): chief #597 round 5 left a
+# .md holding only its billing line, and nothing read it for 21h. The killed process
+# cannot clean up, so the reader does: stall-sweep.py killed_review_stubs (hourly)
+# files the "review produced no verdict" line and makes this same rename, only on a
+# file older than any review run (STUB_MIN_AGE_HOURS), so it never races this one.
 retire_unverdicted_review() {
   [ -e "$REVIEW" ] || return 0
   mv -f "$REVIEW" "$REVIEW.no-verdict" 2>/dev/null || true
