@@ -1044,6 +1044,76 @@ def cmd_requeue(args) -> int:
 
 
 
+ISSUE_FOR_COMPLETE_Q = """
+query($id: String!) {
+  issue(id: $id) { id identifier description state { type name }
+                   team { id states { nodes { id type name position } } } }
+}
+"""
+
+
+def complete_issue(ref: str, why: str, pr_files: list, agent: str = "") -> tuple:
+    """Move an issue to its team's first completed state, with one line saying why (ASK-7322).
+
+    FORWARD, AND STILL GATED. Moving state forward belongs to the closeout gates, and
+    this verb is one: it runs exec_ticket_gate.done_refusal, the same rule the hook
+    applies to an agent setting Done (unchecked Done-when items, or merged PRs that
+    changed only plan or doc files, refuse). Its one caller is capability_block_expiry.py,
+    and only for a ticket whose linked PR merged with an APPROVE recorded at the merged
+    head. Scar: ASK-7153's PR merged approved on 2026-12-16 and the ticket sat parked
+    until a 14-day timer, because nothing could say "done" for it.
+
+    Returns (outcome, message): moved | unchanged (already completed or canceled) |
+    refused (the gate said no; nothing written) | failed.
+    """
+    issue = (graphql(ISSUE_FOR_COMPLETE_Q, {"id": ref}) or {}).get("issue")
+    if not issue:
+        return "failed", f"no issue {ref}"
+    ident = issue.get("identifier") or ref
+    state = issue.get("state") or {}
+    if (state.get("type") or "") in ("completed", "canceled"):
+        return "unchanged", f"{ident}: already {state.get('name') or state.get('type')}, nothing to move"
+    no = _exec_ticket_gate().done_refusal(issue.get("description") or "", list(pr_files or []))
+    if no:
+        return "refused", f"{ident}: not moved to Done: {no}"
+    done = sorted([n for n in ((issue.get("team") or {}).get("states") or {}).get("nodes") or []
+                   if n.get("type") == "completed"], key=lambda n: n.get("position") or 0)
+    if not done:
+        return "failed", f"{ident}: the team has no completed state"
+    res = (graphql(ISSUE_UPDATE, {"id": issue["id"], "input": {"stateId": done[0]["id"]}}) or {})
+    if not (res.get("issueUpdate") or {}).get("success"):
+        return "failed", f"{ident}: Linear did not move it to {done[0].get('name')}. Raw: {res}"
+    who = agent or os.environ.get("KIPI_AGENT") or "sana"
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    line = (f"**{who}** · {stamp} · {state.get('name') or '?'} -> {done[0].get('name')}. "
+            + " ".join(str(why or "").split())[:400])
+    made = (graphql(COMMENT_CREATE, {"input": {"issueId": issue["id"], "body": line}}) or {})
+    if not (made.get("commentCreate") or {}).get("success"):
+        return "failed", f"{ident}: moved to {done[0].get('name')}, but the comment did not post"
+    return "moved", f"{ident}: {state.get('name') or '?'} -> {done[0].get('name')}"
+
+
+def cmd_complete(args) -> int:
+    """CLI face of complete_issue: 0 moved, EXIT_NOOP already closed, EXIT_REFUSED gate said no."""
+    try:
+        outcome, message = complete_issue(args.issue, args.why, args.pr_file or [], args.agent or "")
+    except LinearAPIError as exc:
+        print(f"BLOCK: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    if outcome == "unchanged":
+        print(message)
+        return EXIT_NOOP
+    if outcome == "refused":
+        print(f"REFUSED: {message}", file=sys.stderr)
+        return EXIT_REFUSED
+    if outcome == "failed":
+        print(f"BLOCK: {message}", file=sys.stderr)
+        return EXIT_USAGE
+    print(message)
+    return EXIT_OK
+
+
+
 ISSUE_FOR_CLOSE_Q = """
 query($id: String!) {
   issue(id: $id) { id identifier state { type name }
@@ -2210,6 +2280,14 @@ def main() -> int:
     p.add_argument("--why", default="", help="one line of detail, e.g. rc=1, attempt 2 of 3")
     p.add_argument("--agent", help="who is reporting (default: $KIPI_AGENT or sana)")
     p.set_defaults(func=cmd_requeue)
+
+    p = sub.add_parser("complete",
+                       help="move an issue to Done, gated by exec_ticket_gate.done_refusal")
+    p.add_argument("issue")
+    p.add_argument("--why", required=True, help="the evidence, one line")
+    p.add_argument("--pr-file", action="append", help="a file the merged PR changed (repeatable)")
+    p.add_argument("--agent", help="who is reporting (default: $KIPI_AGENT or sana)")
+    p.set_defaults(func=cmd_complete)
 
     p = sub.add_parser("close", help="cancel one issue reversibly, reason and undo in a comment (dry unless --apply)")
     p.add_argument("issue")
