@@ -105,4 +105,12 @@ while :; do
   if [ "$ABANDONED" -eq 1 ] && [ "$(date +%s)" -ge "$STOP_AT" ]; then break; fi
   sleep 2
 done
-rm -rf "$RUNDIR" 2>/dev/null || true
+# ONLY WHEN THE RUN ENDED ON PURPOSE. The abandon flag lives in this directory and
+# verify.sh's run_check reads it before every remaining check; removing the
+# directory while an abandoned verify.sh is still walking .verify-suites would
+# clear that flag and let it start fresh checks with the watchdog already gone --
+# the round-1 defect of #1263 by another route. An abandoned rundir is an empty
+# directory, and verify.sh reaps yesterday's on its next run.
+if [ -e "$SENTINEL" ]; then
+  rm -rf "$RUNDIR" 2>/dev/null || true
+fi

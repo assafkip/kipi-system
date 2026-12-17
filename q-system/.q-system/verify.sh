@@ -132,10 +132,38 @@ VERIFY_RUNDIR=""
 _verify_pgid_file() { printf '%s' "${VERIFY_RUNDIR:-}/pgids"; }
 
 # Launch "$@" in a session of its own and record its pgid. Falls back to a plain
-# call when there is no rundir or no python3: a containment improvement must
-# never become a new way for the floor to refuse.
+# call when there is no rundir, no python3, or no environment snapshot: a
+# containment improvement must never become a new way for the floor to refuse,
+# and it must never change the ANSWER a check gives (see the snapshot note).
 _verify_launch() {
   if [ -z "${VERIFY_RUNDIR:-}" ] || ! command -v python3 >/dev/null 2>&1; then
+    "$@"
+    return $?
+  fi
+  # THE CHECK RUNS IN verify.sh's ENVIRONMENT, NOT THE LAUNCHER'S (review of
+  # #1263 r2, major). The launcher is `python3` from PATH, and a python3 on PATH
+  # is often a SHIM: a venv wrapper, an asdf/pyenv shim, a conda stub. A shim
+  # EXPORTS variables and then execs the real interpreter, so everything it
+  # exported was still in the environment when this launcher execvp'd the check
+  # -- every check in the run inherited it, pytest included.
+  #
+  # Measured on this repo: test_verify_adversarial.sh went 64 passed / 0 failed
+  # on origin/main to 62 passed / 2 failed here. Its ASK-6630 fixture puts a
+  # stand-in python3 first on PATH that exports PYTHONPATH (an xdist-blocking
+  # dir) and PYTEST_DISABLE_PLUGIN_AUTOLOAD=1. verify.sh correctly picked the
+  # OTHER interpreter for pytest, and then the launcher handed that pytest the
+  # stand-in's PYTHONPATH anyway, so `-n` died on an unimportable xdist. A gate
+  # whose own launcher edits the environment it grades in is not grading the
+  # tree, it is grading the tree plus whatever is first on PATH.
+  #
+  # So the environment is SNAPSHOTTED HERE, in bash, before the launcher exists,
+  # and restored verbatim in the child. `env -0` because a value may contain a
+  # newline; it is in POSIX-adjacent use on both macOS (tested, Darwin 27) and
+  # GNU coreutils. `env --null` is GNU-only and is deliberately not used.
+  # A snapshot that cannot be written means NO containment for this check rather
+  # than a launched one: a wrong verdict costs more than an orphan.
+  local _envf="$VERIFY_RUNDIR/env"
+  if ! env -0 > "$_envf" 2>/dev/null; then
     "$@"
     return $?
   fi
@@ -146,7 +174,7 @@ _verify_launch() {
   # rather than a comparison against a value passed in and possibly stale.
   python3 -I -c '
 import os, sys
-reg, argv = sys.argv[1], sys.argv[2:]
+reg, envf, argv = sys.argv[1], sys.argv[2], sys.argv[3:]
 try:
     os.setsid()
 except OSError:
@@ -155,8 +183,17 @@ if os.getpgrp() == os.getpid():
     with open(reg, "a") as fh:
         fh.write("%d\n" % os.getpgrp())
         fh.flush()
-os.execvp(argv[0], argv)
-' "$(_verify_pgid_file)" "$@"
+with open(envf, "rb") as fh:
+    raw = fh.read()
+env = {}
+for item in raw.split(b"\0"):
+    if not item:
+        continue
+    key, sep, value = item.partition(b"=")
+    if sep:
+        env[key] = value
+os.execvpe(argv[0], argv, env)
+' "$(_verify_pgid_file)" "$_envf" "$@"
 }
 
 # Kill every recorded group that still has a live member. SILENT when none do,
@@ -259,8 +296,27 @@ if [ -n "$VERIFY_RUNDIR" ]; then
   # a new way for the floor to say no. Both degradations are silent on purpose --
   # they are the normal state inside this script's own adversarial fixtures.
   if [ -f "$_watchdog" ] && command -v python3 >/dev/null 2>&1; then
+    # THE WATCHDOG CARRIES NO INHERITED FDs (review of #1263 r2, minor).
+    # scripts/verify-throttle.sh caps the machine at one run with a kernel flock
+    # and then EXECS verify.sh over itself with that fd open and inheritable, on
+    # purpose: "the lock holder IS the verify", so the kernel frees the slot when
+    # the last process of the run dies. The watchdog is the one process built to
+    # OUTLIVE the run, so it was also the one process that kept the machine's
+    # only verify slot held after the run it was watching was already dead --
+    # for the rest of the 120s abandon grace, with the lock file still naming the
+    # dead pid as the holder, so the next commit waited on a corpse.
+    # closerange, not a named fd: verify.sh is handed the lock by inheritance and
+    # never learns its number. 0/1/2 are kept -- the watchdog's stderr is how a
+    # real abandonment gets reported.
     python3 -I -c '
 import os, sys
+try:
+    hi = os.sysconf("SC_OPEN_MAX")
+except (AttributeError, ValueError, OSError):
+    hi = 1024
+if not isinstance(hi, int) or hi < 3 or hi > 65536:
+    hi = 65536
+os.closerange(3, hi)
 try:
     os.setsid()
 except OSError:
