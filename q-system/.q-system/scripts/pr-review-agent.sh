@@ -1984,6 +1984,13 @@ PY
       fi
       exit 0 ;;
     fail:*)
+      # RECORD THE RED BUILD AS ITS OWN OUTCOME (ASK-7321, chief #604). Exit 1 with no
+      # record read everywhere as "review wrote no verdict": converge paged a review
+      # problem (ASK-7314) and review-redrive.py spent its one re-review on a red build.
+      # ci_red.py writes <key>.ci-red.json (check + first error line) beside the verdict
+      # record, in the base reviews dir converge reads, keyed on this head.
+      python3 "$SCRIPT_DIR/ci_red.py" write --records "$OUT_DIR" --slug "$REVIEW_SLUG" \
+        --pr "$PR" --head "$HEAD_SHA" --checks "${_ci#fail:}" --repo "${REVIEW_SLUG}" >&2 || true
       echo "REFUSING (light lane): CI is red on ${HEAD_SHA:0:12} (${_ci#fail:}). A tiny change gets no model review, and no approval while CI fails. Fix CI and re-run. No status posted." >&2
       exit 1 ;;
     *)
