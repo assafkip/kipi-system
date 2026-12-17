@@ -179,7 +179,9 @@ _BUDGET_EXEMPT = re.compile(
     # RULE-2026-12-16-LOUDCAP: a model-gate cap that refuses calls stops a job's work for the
     # day. 2026-12-17 its one alert was digested and an agent found the cap hours later.
     # model_gate.check sends it once per job per day, so this cannot flood.
-    r"|model gate \(enforce\):[^\n]*calls refused",
+    r"|model gate \(enforce\):[^\n]*calls refused"
+    # The unusable-ledger line refuses every job's calls (PR #1266 review, minor 1).
+    r"|model gate:[^\n]*mode enforce, refusing calls",
     re.IGNORECASE)
 # spillover-linear-check.py's shape: "spillover <id> (<severity>) from <src>:".
 # The id is `sp-...` OR `defer-...`; matching only `sp-` budgeted 5 worked

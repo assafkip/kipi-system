@@ -361,3 +361,15 @@ def test_a_model_gate_refusal_files_its_own_ticket_after_the_budget_is_gone(stub
 
 def test_negative_control_a_report_mode_gate_line_stays_budgeted():
     assert mod.budget_class(LATE_GATE_REPORT) == "budgeted"
+
+
+# PR #1266 review, minor 1: model_gate._ledger_error's enforce-mode line refuses EVERY job.
+LATE_GATE_LEDGER = ("[ask-content-engine-1f824366] model gate: ledger unusable (OSError); "
+                    "mode enforce, refusing calls until it is fixed")
+LATE_GATE_LEDGER_REPORT = ("[ask-content-engine-1f824366] model gate: ledger unusable "
+                           "(OSError); mode report, admitting calls until it is fixed")
+
+
+def test_an_unusable_gate_ledger_that_refuses_calls_is_exempt():
+    assert mod.budget_class(LATE_GATE_LEDGER) == "exempt"
+    assert mod.budget_class(LATE_GATE_LEDGER_REPORT) == "budgeted"
