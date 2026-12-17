@@ -27,11 +27,29 @@ if [ -n "${CI:-}" ] || ! command -v python3 >/dev/null 2>&1; then
 fi
 state=${KIPI_VERIFY_LOCK_DIR:-$HOME/.local/state/kipi}
 mkdir -p "$state"
+# THE VERIFY RUNS IN THIS SHELL'S ENVIRONMENT, NOT THE SHIM'S (ASK-7205, found
+# while fixing the same leak one layer down). The python3 below comes from PATH,
+# and a python3 on PATH is often a SHIM -- a venv wrapper, an asdf/pyenv shim, a
+# conda stub -- that EXPORTS variables and then execs the real interpreter. This
+# script execs verify.sh THROUGH that interpreter, so every such export became
+# verify.sh's own environment for the whole run: its interpreter pick, every
+# check, and the env -0 snapshot verify.sh takes for its own launcher, which is
+# therefore powerless here because it runs after the shim.
+# Measured shape of the same leak one layer down: test_verify_adversarial.sh went
+# 64 passed / 0 failed to 62 / 2 when the launcher did this.
+# `-I` does not help: it stops the interpreter reading PYTHON* for its own
+# startup and leaves the variables in os.environ, which is what exec passes on.
+# The snapshot is taken HERE, after KIPI_VERIFY_THROTTLED is exported and before
+# any python exists; the child restores it verbatim and unlinks it. A snapshot
+# that cannot be written leaves today's behaviour rather than refusing: this
+# script's job is to throttle, never to become a new way for the floor to say no.
+envf=""
+if env -0 > "$state/.verify-env.$$" 2>/dev/null; then envf="$state/.verify-env.$$"; fi
 # verify.flock, not verify.lock: r1 of this change left verify.lock as a directory
 # on any machine that ran it (review of #1261 r2), and open() on a directory raises.
 exec python3 -I -c '
 import fcntl, os, sys, time
-lock_path, wait_s, poll_s, nice_n, target = sys.argv[1], float(sys.argv[2]), float(sys.argv[3]), sys.argv[4], sys.argv[5]
+lock_path, wait_s, poll_s, nice_n, target, envf = sys.argv[1], float(sys.argv[2]), float(sys.argv[3]), sys.argv[4], sys.argv[5], sys.argv[6]
 fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o644)
 start, told = time.monotonic(), False
 while True:
@@ -59,5 +77,25 @@ os.ftruncate(fd, 0); os.pwrite(fd, str(os.getpid()).encode(), 0)
 # it is one single-quoted bash string. RCA:
 # q-system/output/rca/rca-verify-throttle-three-rounds-2026-12-16.md
 os.set_inheritable(fd, True)
-os.execvp("nice", ["nice", "-n", nice_n, "bash", target] + sys.argv[6:])
-' "$state/verify.flock" "${KIPI_VERIFY_LOCK_WAIT:-3600}" "${KIPI_VERIFY_LOCK_POLL:-5}" "$nice_n" "$target" "$@"
+argv = ["nice", "-n", nice_n, "bash", target] + sys.argv[7:]
+# The snapshot the caller took before this interpreter existed. Restored verbatim
+# so a python3 shim on PATH cannot add anything to the environment the verify is
+# graded in. Unlinked first: the exec never returns, so this is the only chance.
+env = {}
+if envf:
+    try:
+        with open(envf, "rb") as fh:
+            raw = fh.read()
+        os.unlink(envf)
+        for item in raw.split(b"\0"):
+            if not item:
+                continue
+            key, sep, value = item.partition(b"=")
+            if sep:
+                env[key] = value
+    except OSError:
+        env = {}
+if env:
+    os.execvpe(argv[0], argv, env)
+os.execvp(argv[0], argv)
+' "$state/verify.flock" "${KIPI_VERIFY_LOCK_WAIT:-3600}" "${KIPI_VERIFY_LOCK_POLL:-5}" "$nice_n" "$target" "$envf" "$@"
