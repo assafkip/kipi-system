@@ -465,3 +465,18 @@ def test_no_fleet_cap_by_default_rule_2026_12_04_a(gate, monkeypatch):
     for i in range(3):
         for _ in range(300):
             assert model_gate.check(f"job-{i}")["admit"]
+
+
+def test_a_broken_ledger_alert_names_the_fleet_refusal_even_when_hand_door_trips_it(
+        gate, tmp_path, monkeypatch):
+    """RULE-2026-12-16-LOUDCAP, PR #1266 review round 2 (minor): the one alert a day took its
+    wording from the first job. Hand-door first read "admitting calls", the alert budget kept it
+    budgeted, and every other job was refused all day behind a digested line."""
+    blocker = tmp_path / "blocker"
+    blocker.write_text("not a dir")
+    monkeypatch.setenv("KIPI_MODEL_GATE_DIR", str(blocker))
+    monkeypatch.setenv("KIPI_MODEL_GATE_MODE", "enforce")
+    assert model_gate.check(model_gate.HAND_DOOR_JOB, now=AFTER)["admit"]
+    assert model_gate.check("critic.judge()", now=AFTER)["admit"] is False
+    [line] = [s for s in gate() if "ledger unusable" in s]
+    assert "mode enforce, refusing calls" in line, line
