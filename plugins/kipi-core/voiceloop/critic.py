@@ -60,11 +60,13 @@ file goes missing -- the same blocker `post_jobs` carries for the same reason.
 from __future__ import annotations
 
 import concurrent.futures as _futures
+import contextvars
 import datetime as _dt
 import fcntl
 import json
 import os
 import re
+import threading
 
 from . import content_key, prompt_render
 
@@ -383,6 +385,93 @@ def judge(text, row, runner=None, claude_bin=None, timeout=prompt_render.TIMEOUT
 ANNOTATE = "annotate"
 
 
+#: A PASS carried onto revised bytes without a model call (ASK-7295). Its own format state so
+#: a reader of the log or the receipt can tell a carried PASS from a judged one.
+FORMAT_CARRIED = "carried"
+
+# ONE COMBINED FIX, THEN RE-JUDGE ONLY WHAT IT TOUCHED (ASK-7295). Founder, 2026-12-17,
+# verbatim: "Isn't running one check at a time going to continue to multiple falls because
+# one check fixes and another finds the issue. Why not run all the tests and then do one big
+# fix". And: "That should apply to all writing done by voice loop. Posts and comments".
+# Measured that day: every row was already judged in parallel and every failure already went
+# to ONE revise; the waste was the re-check judging all ~15 rows again, 195 critic calls in
+# one 86-minute run against the 400-a-day cap. A row is a question about the WHOLE post, so a
+# PASS is carried only when repair_scope proves the revision changed nothing but the
+# sentences the failed rows located. Any wider change, or a failed row that locates nothing,
+# re-judges every row: a carried PASS on bytes the fix did not confine is a verdict nobody gave.
+#
+# Why a ContextVar and a memo, not an argument: every lane reaches this function through a
+# deployment's own verify, whose seams take (body, channel). The lane that revised marks the
+# revision with `revised_from`; the next `review` in that context reads it once and clears it.
+_REVISED_FROM = contextvars.ContextVar("critic_revised_from", default=None)
+_MEMO_MAX = 64
+_MEMO = {}
+_MEMO_LOCK = threading.Lock()
+
+
+def revised_from(previous_text, violations):
+    """Mark that the next `review` judges a revision of `previous_text` made for `violations`."""
+    _REVISED_FROM.set((previous_text, list(violations or [])))
+
+
+def _remember(channel, text, results):
+    key = (channel, content_key.text_sha(text))
+    with _MEMO_LOCK:
+        got = _MEMO.pop(key, {})
+        for row, verdict, detail, fmt in results:
+            got[row["id"]] = (row, verdict, detail, fmt)
+        _MEMO[key] = got
+        while len(_MEMO) > _MEMO_MAX:
+            _MEMO.pop(next(iter(_MEMO)))
+
+
+def carried_passes(previous_text, text, violations, previous):
+    """{row id: carried result} for rows whose PASS on `previous_text` holds on `text`.
+
+    Empty unless every violation locates a sentence and the revision changed no other
+    sentence. `previous` is {row id: (row, verdict, detail, fmt)} from the judged pass.
+    """
+    from . import repair_scope
+    rows = [v for v in violations or [] if isinstance(v, dict)]
+    if not rows or not previous or text == previous_text:
+        return {}
+    sentences = repair_scope.split_sentences(previous_text)
+    for v in rows:
+        hit, unlocated = repair_scope.flagged_sentences([v], sentences)
+        if unlocated or not hit:
+            return {}
+    bad, unlocated = repair_scope.unflagged_changes(previous_text, text, rows)
+    if bad or unlocated:
+        return {}
+    # NO MOVES (ASK-7295 review, major). repair_scope exempts a sentence MOVED into the fold,
+    # which rewrites what sits first and last without changing a sentence's bytes. A row
+    # that reads position or paragraph order then holds a PASS nobody gave. So the sentences
+    # both texts share must keep their order, or nothing carries.
+    after = repair_scope.split_sentences(text)
+    old_keys = [repair_scope._key(x[2]) for x in sentences]
+    new_keys = [repair_scope._key(x[2]) for x in after]
+    shared = set(old_keys) & set(new_keys)
+    if [k for k in old_keys if k in shared] != [k for k in new_keys if k in shared]:
+        return {}
+    failed = {str(v.get("rule") or "") for v in rows}
+    sha = content_key.text_sha(previous_text)[:12]
+    why = ("carried: passed on %s; the revision changed only the sentences located by %s"
+           % (sha, ", ".join(sorted(failed))))
+    def _position_unchanged(rid):
+        # A row defined by a position (CRITIC_AT: first, last, fold) is re-judged whenever
+        # the sentences at that position differ (ASK-7295 review, major).
+        probe = [{"rule": "critic-%s" % rid, "detail": ""}]
+        before_at, _u = repair_scope.flagged_sentences(probe, sentences)
+        after_at, _u = repair_scope.flagged_sentences(probe, after)
+        return ([sentences[i][2] for i in sorted(before_at)]
+                == [after[i][2] for i in sorted(after_at)])
+
+    return {rid: (row, PASS, why, FORMAT_CARRIED)
+            for rid, (row, verdict, _d, fmt) in previous.items()
+            if verdict == PASS and fmt != FORMAT_CARRIED and "critic-%s" % rid not in failed
+            and _position_unchanged(rid)}
+
+
 def _annotate_demote(result):
     """A FAIL on a row marked `"mode": "annotate"` becomes a labelled WARN.
 
@@ -426,9 +515,28 @@ def review(text, channel, runner=None, path=None, order=None, workers=None,
         rows = sorted(rows, key=lambda r: (rank.get(r["id"], len(rank)),))
     if not rows:
         return []
+    carried = {}
+    mark = _REVISED_FROM.get()
+    if mark is not None:
+        _REVISED_FROM.set(None)
+        before, violations = mark
+        with _MEMO_LOCK:
+            previous = dict(_MEMO.get((channel, content_key.text_sha(before)), {}))
+        carried = {rid: got for rid, got in
+                   carried_passes(before, text, violations, previous).items()
+                   if any(r == got[0] for r in rows)}
+    results = _review_rows(text, rows, carried, runner, workers, counts, kwargs)
+    _remember(channel, text, [r for r in results if r[3] != FORMAT_CARRIED])
+    return results
+
+
+def _review_rows(text, rows, carried, runner, workers, counts, kwargs):
+    """The waves over `rows`; a row in `carried` takes its carried result, never a call."""
 
     def _wave(batch):
-        return [_annotate_demote(r) for r in _wave_raw(batch)]
+        judged = iter(_wave_raw([r for r in batch if r["id"] not in carried]))
+        return [carried[r["id"]] if r["id"] in carried else _annotate_demote(next(judged))
+                for r in batch]
 
     def _wave_raw(batch):
         if not batch:
@@ -747,7 +855,8 @@ def run(text, channel, at=None, runner=None, reviser=None, regate=None,
             # THE CONTRACT-VIOLATION RATE IS A NUMBER, not a suspicion (sp-a55d1ffb).
             # A row lands whenever the answer did not follow the strict format, so the
             # rate is countable from the log instead of being inferred from vibes.
-            if fmt not in (FORMAT_OK, FORMAT_GATED):
+            # A carried row made no call, so it has no answer to break the contract.
+            if fmt not in (FORMAT_OK, FORMAT_GATED, FORMAT_CARRIED):
                 log_rows.append(_row(at, channel, text, row["id"], fmt,
                                      f"answer did not follow the VERDICT contract "
                                      f"({fmt}); verdict honoured as {verdict}",
@@ -766,8 +875,11 @@ def run(text, channel, at=None, runner=None, reviser=None, regate=None,
         # draft nobody read. Style fails open per ROW, when some other row was judged;
         # it cannot fail the whole critique open. Same reasoning as the empty-checklist
         # branch above: an absent critic must not look like one that approved.
-        if not gated and results and all(v == NOT_JUDGED for _r, v, _d, _f in results):
-            gated = [row["id"] for row, _v, _d, _f in results]
+        # A carried PASS is not a judgment of these bytes (ASK-7295 review): when every row
+        # actually asked was refused, the re-check judged nothing, whatever was carried.
+        asked = [(r, v) for r, v, _d, f in results if f != FORMAT_CARRIED]
+        if not gated and asked and all(v == NOT_JUDGED for _r, v in asked):
+            gated = [row["id"] for row, _v in asked]
         if gated:
             log_rows.append(_cost_row(at, channel, text, counts, attempt))
             _flush()
@@ -823,6 +935,12 @@ def run(text, channel, at=None, runner=None, reviser=None, regate=None,
         log_rows.append(_row(at, channel, repaired, "gates", PASS,
                              "critic revision re-entered the full gate stack and passed",
                              attempt, STAGE_REGATE))
+        # The re-critique judges the failed rows, and every row unless the fix stayed
+        # inside the sentences those rows located (ASK-7295).
+        # The finding alone, not `violations_for`'s detail: that one leads with the row's
+        # own text, and repair_scope locates from the first sentence, so it located nothing.
+        revised_from(text, [{"rule": f"critic-{row['id']}", "detail": detail}
+                            for row, detail in failures])
         text = repaired
         # Failed constraints are re-judged FIRST on the next pass, then the rest, because
         # a revision aimed at one constraint can break one that had already passed.

@@ -74,6 +74,9 @@ embedding one text at a time so the episode axis stays (1, E, L).
 from __future__ import annotations
 
 import difflib
+import hashlib
+import json
+import os
 import re
 import statistics
 
@@ -204,6 +207,51 @@ class ScorerUnavailable(RuntimeError):
 # ------------------------------------------------------------------ backend ----
 
 
+#: Where embedded vectors are kept between workers (ASK-7300). The worker's own cache
+#: root (`luar_env_backend._cache_root`), internal disk, never the fleet volume.
+def _vector_cache_dir():
+    root = os.environ.get("KIPI_LUAR_VECTOR_CACHE") or os.path.join(
+        os.environ.get("KIPI_LUAR_CACHE_DIR")
+        or os.path.join(os.path.expanduser("~"), ".cache", "kipi-luar"), "vectors")
+    try:
+        os.makedirs(root, exist_ok=True)
+    except OSError:
+        return None
+    return root
+
+
+def _cache_key(model_id, snapshot, text):
+    blob = json.dumps([model_id, snapshot, MAX_TOKENS, text], ensure_ascii=False)
+    # bytes(), not str.encode(): the scoring contract counts every `.encode(` call as an
+    # embed site (test_luar_scorer_contract.py).
+    return hashlib.sha256(bytes(blob, "utf-8")).hexdigest()
+
+
+def _cache_read(root, model_id, snapshot, text):
+    path = os.path.join(root, _cache_key(model_id, snapshot, text) + ".json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            vec = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return vec if isinstance(vec, list) and vec else None
+
+
+def _cache_write(root, model_id, snapshot, text, vec):
+    """Atomic: a reader sees the whole vector or no file. A failed write costs a recompute."""
+    path = os.path.join(root, _cache_key(model_id, snapshot, text) + ".json")
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(vec, fh)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
 class TransformersBackend:
     """The only object in this repo that loads LUAR-MUD. Weights load on the
     first `encode`, never at import and never at construction."""
@@ -234,26 +282,52 @@ class TransformersBackend:
             raise ScorerUnavailable(f"model load failed: {exc}") from exc
 
     def encode(self, documents):
-        """One vector per document. `documents` is already one-document-per-text.
+        """One vector per document, read from the vector cache where it holds one.
 
         Batching would change the episode axis: LUAR takes (batch, episode,
         length), and the measured numbers come from one text per call with a
         single-document episode. Looping is slower and is what was measured.
+
+        WHY A CACHE (ASK-7300). Founder, 2026-12-17: "That is a massive amount of time
+        for posts." Measured that day: every authorship score re-embedded the whole
+        banded corpus in a fresh worker, about 110 s per score against about 7 s for a
+        worker with only the draft to embed. One forward pass per text, so a text's
+        vector never depends on its neighbours in the call, and a read-back is the same
+        number. Keyed on the loaded snapshot's commit: with no known commit nothing is
+        cached, so a changed model can never serve old vectors.
         """
+        documents = list(documents)
         self._load()
-        torch = self._torch
+        snapshot = self._snapshot()
+        root = _vector_cache_dir() if snapshot else None
         out = []
         for text in documents:
-            enc = self._tok([text], max_length=MAX_TOKENS,
-                            padding="max_length", truncation=True,
-                            return_tensors="pt")
-            ids = enc["input_ids"].unsqueeze(0)        # (1, E, L)
-            mask = enc["attention_mask"].unsqueeze(0)
-            with torch.no_grad():
-                vec = self._model(input_ids=ids, attention_mask=mask)
-            vec = torch.nn.functional.normalize(vec, p=2, dim=-1)[0]
-            out.append([float(x) for x in vec.reshape(-1)])
+            vec = _cache_read(root, self.model_id, snapshot, text) if root else None
+            if vec is None:
+                enc = self._tok([text], max_length=MAX_TOKENS,
+                                padding="max_length", truncation=True,
+                                return_tensors="pt")
+                vec = self._vector(enc)
+                if root:
+                    _cache_write(root, self.model_id, snapshot, text, vec)
+            out.append(vec)
         return out
+
+    def _snapshot(self):
+        """The loaded weights' commit, or None when the loader did not record one."""
+        config = getattr(self._model, "config", None)
+        commit = getattr(config, "_commit_hash", None)
+        return str(commit) if commit else None
+
+    def _vector(self, enc):
+        """One forward pass over one tokenized single-document episode."""
+        torch = self._torch
+        ids = enc["input_ids"].unsqueeze(0)        # (1, E, L)
+        mask = enc["attention_mask"].unsqueeze(0)
+        with torch.no_grad():
+            vec = self._model(input_ids=ids, attention_mask=mask)
+        vec = torch.nn.functional.normalize(vec, p=2, dim=-1)[0]
+        return [float(x) for x in vec.reshape(-1)]
 
     def encode_windowed(self, text, documents):
         """The draft's window vectors plus one vector per document, in one load.
