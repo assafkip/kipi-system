@@ -66,6 +66,9 @@ REWRITE_WHY = {
     # Reader / mock-client / judge verdicts: a stranger read it and it does not land.
     "reader-verdict": "the buyer-reader or mock client says the post fails its buyer",
     "editor-note": "mock client editor: the buyer's read of the whole post",
+    # Audited for ASK-7284 and KEPT: the judge often paraphrases a claim, so it cannot be
+    # located, and a batch mixing a copied and a paraphrased claim would refuse the one facts
+    # revise `mock_client.edit` gets, dropping a draft (PR #1010 review, major).
     "facts-not-in-source": "mock client: the post asserts what its source does not carry",
     "voice-judge": "the style judge's verdict on the whole post",
     # Whole-post statistical shape: no sentence is "the flagged one", so a sentence-level
@@ -77,9 +80,65 @@ REWRITE_WHY = {
 #: constraint on the post (critic.violations_for); `voice-style-*` and `voicefp-*` are
 #: cadence statistics over the whole text.
 REWRITE_PREFIXES = {
-    "critic-": "a model critic's verdict that the post fails a constraint",
+    # why no "critic-" here (ASK-7284, founder 2026-12-16: "But we're not redoing the whole
+    # post every time. That's in the rules."): a critic row was a whole-post rewrite judged
+    # again on all 15 rows, so in engine proof FINAL5 two LinkedIn drafts that missed ONE row
+    # (opening-launches-the-story) were rewritten twice each, missed again, and were thrown
+    # away. A critic row is repaired where it points: its position, the sentence its EVIDENCE
+    # quotes, or one added sentence (`CRITIC_PREFIX`, `unflagged_changes`).
     "voice-style-": "whole-post cadence statistic",
     "voicefp-": "whole-post voice fingerprint axis",
+}
+
+#: Every critic row, by id, decided on purpose (ASK-7284). Founder 2026-12-16, verbatim:
+#: "This should be fixed everywhere that rule exists." A row is SURGICAL with WHERE it is
+#: repaired ("first", "last", "fold", or None: the sentence its EVIDENCE quotes, else ONE
+#: changed or added sentence), or REWRITE with a named reason. The instance's census test
+#: (test_quality_near_miss_repaired.py) fails on a checklist row missing here. An id missing here is SURGICAL with no position, never a rewrite.
+CRITIC_AT = {
+    "opening-launches-the-story": "first",
+    "strongest-material-is-above-the-fold": "fold",
+    "ending-discipline": "last",
+    "paragraph-openers-are-not-an-abstract": None,
+    "catch-the-reader": None,
+    "connects-without-pitching": None,
+    "he-is-in-it": None,
+    "tells-a-story": None,
+    "addressed-to-the-reader": None,
+    "voice-moves-present": None,
+    "tenure-naturalness": None,
+    "external-incident-voice-restraint": None,
+    "external-incident-stance": None,
+    "real-x-voice-menu": None,
+    "agitate-carries-the-cost": None,
+}
+CRITIC_REWRITE_WHY = {
+    # The subject itself is off limits: no sentence of a post about politics makes it allowed.
+    "never-writes-about": "the post's whole subject is one he never writes about",
+}
+
+#: The cadence statistics behind `voice-style-*` and `voicefp-*`, each decided by name
+#: (ASK-7284 audit). They stay whole-text edits: the number is a rate over every sentence, so
+#: the fix (splitting or joining sentences) touches every sentence that drives the rate, which
+#: a one-sentence preservation check would refuse. None is a verdict that the post fails.
+STATISTIC_WHY = {
+    "voice-style-aggregate": "the combined cadence score over the whole text",
+    "voice-style-colon_rate": "colons per sentence, over the whole text",
+    "voice-style-first_person_rate": "first-person share of all sentences",
+    "voice-style-hedge_count": "hedges counted over the whole text",
+    "voice-style-monotony_run": "a run of same-length sentences anywhere in the text",
+    "voice-style-para_max_sentences": "sentences per paragraph, every paragraph",
+    "voice-style-sentence_mean": "mean sentence length over the whole text",
+    "voice-style-sentence_stdev": "spread of sentence lengths over the whole text",
+    "voice-style-x": "the X cadence profile over the whole text",
+    "voice-style-contraction_rate": "contractions per sentence, over the whole text",
+    "voice-style-formal_pair_count": "formal word pairs counted over the whole text",
+    "voice-style-long_share": "share of long sentences over the whole text",
+    "voice-style-midpost_questions": "questions counted across the middle of the text",
+    "voice-style-para_single_share": "share of one-sentence paragraphs",
+    "voice-style-short_share": "share of short sentences over the whole text",
+    "voicefp-sentence_mean": "mean sentence length against his fingerprint",
+    "voicefp-short_share": "share of short sentences against his fingerprint",
 }
 
 #: Named SURGICAL, with the reason. Not consulted by `classify` (unknown is SURGICAL
@@ -124,16 +183,34 @@ SURGICAL_WHY = {
     "shape-stock-phrase": "the flagged sentence (a property of the, the real X, that's the part)",
     "shape-colon-reveal": "the flagged sentence (a lead-in, a colon, then the point)",
     "shape-same-length-run": "the middle sentence of three of nearly the same length",
+    # RULE-2026-12-16-PROOF item 7: a kappa, a decimal score, an agreement rate.
+    "shape-statistics": "the flagged sentence (a statistic in measurement register)",
 }
 
 #: Rules whose fix ADDS a sentence. An inserted sentence is allowed only under one of
 #: these; under any other rule an insertion is an unflagged change.
 ADDITIVE_RULES = frozenset({"substance-mechanism"})
 
+#: Rows that state a form to KEEP while other rows are repaired (cycle appends the site slot's
+#: form to every critic revise there). They name no sentence and allow no change of their own,
+#: so they are not "unlocated": counting them made `check_preserved` fail open for the whole
+#: batch, a whole new slot for one critic row (PR #1010 review, ASK-7284).
+FORM_RULES = frozenset({"site-slot-form"})
+
 #: Rules that name a sentence by position instead of by a span of its text.
 FIRST_SENTENCE_RULES = frozenset({"voice-opener-echo", "opener-not-followable"})
 LAST_SENTENCE_RULES = frozenset({"marketer-ending", "comment-ends-on-a-question",
                                  "ending"})
+
+#: A model critic row (`critic.violations_for` names them `critic-<id>`). SURGICAL: it is
+#: repaired at the sentence its position (`at`) or its EVIDENCE quote names, and a row that
+#: names neither may add ONE sentence and change none (ASK-7284).
+CRITIC_PREFIX = "critic-"
+
+#: `at` positions a violation may carry, for a rule that is about a place in the post rather
+#: than a span of its text. "fold": the sentences that start inside LinkedIn's visible block.
+AT_POSITIONS = frozenset({"first", "last", "fold"})
+FOLD_CHARS = 200
 
 #: Rules whose violation is a literal character run, not something the detail quotes.
 LITERAL_SPANS = {"emdash": ("—",), "double-dash": ("--",),
@@ -149,6 +226,8 @@ def classify(rule):
     name = str(rule or "")
     if name in REWRITE_WHY:
         return REWRITE
+    if name.startswith(CRITIC_PREFIX):
+        return REWRITE if name[len(CRITIC_PREFIX):] in CRITIC_REWRITE_WHY else SURGICAL
     if any(name.startswith(p) for p in REWRITE_PREFIXES):
         return REWRITE
     return SURGICAL
@@ -306,6 +385,15 @@ def _locate_spans(violation, sentences):
     return hit
 
 
+def _at(violation):
+    """The position a violation names: its own `at`, else its critic row's (`CRITIC_AT`)."""
+    if not isinstance(violation, dict):
+        return None
+    rule = str(violation.get("rule") or "")
+    return violation.get("at") or (CRITIC_AT.get(rule[len(CRITIC_PREFIX):])
+                                   if rule.startswith(CRITIC_PREFIX) else None)
+
+
 def flagged_sentences(violations, sentences):
     """(set of sentence indexes a violation points at, [rules that pointed at nothing])."""
     flagged, unlocated = set(), []
@@ -319,6 +407,13 @@ def flagged_sentences(violations, sentences):
             hit.add(0)
         if rule in LAST_SENTENCE_RULES and sentences:
             hit.add(last)
+        at = _at(v)
+        if at == "first" and sentences:
+            hit.add(0)
+        elif at == "last" and sentences:
+            hit.add(last)
+        elif at == "fold" and sentences:
+            hit |= {i for i, s in enumerate(sentences) if s[0] < FOLD_CHARS} or {0}
         if rule == "capitalization":
             # Case-sensitive on purpose: the flag IS the lowercase letter.
             if "bare" in str(v.get("detail") or ""):
@@ -335,7 +430,7 @@ def flagged_sentences(violations, sentences):
             detector = SENTENCE_DETECTORS.get(rule)
             if detector is not None:
                 hit |= {i for i, s in enumerate(sentences) if detector(s[2])}
-        if not hit and rule not in ADDITIVE_RULES:
+        if not hit and rule not in ADDITIVE_RULES and rule not in FORM_RULES:
             unlocated.append(rule)
         flagged |= hit
     return flagged, unlocated
@@ -370,20 +465,42 @@ def unflagged_changes(original, revised, violations):
     """
     orig, rev = split_sentences(original), split_sentences(revised)
     flagged, unlocated = flagged_sentences(violations, orig)
-    additive = any(isinstance(v, dict) and v.get("rule") in ADDITIVE_RULES
-                   for v in violations)
+    # A critic row that names no sentence may change ONE sentence, or add sentences, per row
+    # (ASK-7284, "change a word, change a sentence"). Without this it was unlocated, and an
+    # unlocated row fails open in `check_preserved`: a whole-post rewrite under a SURGICAL label.
+    adds = [r for r in unlocated if str(r).startswith(CRITIC_PREFIX)]
+    unlocated = [r for r in unlocated if r not in adds]
+    additive = any(isinstance(v, dict) and v.get("rule") in ADDITIVE_RULES for v in violations)
+    moved = set()
+    if any(_at(v) == "fold" for v in violations):
+        # The fold row may MOVE a later sentence UP, unchanged: the same words deleted below
+        # and inserted inside the visible block. A move anywhere else is still a change
+        # (PR #1010 review: reversing four sentences below the fold passed).
+        in_fold = {_key(s[2]) for s in rev if s[0] < FOLD_CHARS}
+        moved = {_key(s[2]) for s in orig} & in_fold
     matcher = difflib.SequenceMatcher(
         None, [_key(s[2]) for s in orig], [_key(s[2]) for s in rev], autojunk=False)
-    bad = []
+    charged = []        # changes nobody located: allowed only against the critic budget
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
         if tag == "equal":
             continue
-        if tag == "insert":
-            if not additive:
-                bad.extend(s[2] for s in rev[j1:j2])
-            continue
-        bad.extend(s[2] for k, s in enumerate(orig[i1:i2], start=i1) if k not in flagged)
-    return bad, unlocated
+        new = rev[j1:j2]
+        if tag == "replace":
+            # A replace block may also ADD sentences beyond the ones it replaces. A flagged
+            # sentence rewritten as two is its own repair, so each flagged sentence in the
+            # block covers ONE extra; every extra past that is charged (PR #1010 review r2:
+            # a free pass for the whole block accepted 12 inserted sentences).
+            free = (i2 - i1) + sum(1 for k in range(i1, i2) if k in flagged)
+            new = new[free:]
+        if not additive:
+            charged.extend(s[2] for s in new if _key(s[2]) not in moved)
+        charged.extend(s[2] for k, s in enumerate(orig[i1:i2], start=i1)
+                       if k not in flagged and _key(s[2]) not in moved)
+    # The budget is ONE changed or added sentence per unlocated critic row (PR #1010 review:
+    # unbounded insertions let a one-row repair grow into a new post).
+    if adds and len(charged) <= len(adds):
+        charged = []
+    return charged, unlocated
 
 
 def check_preserved(original, revised, violations):
@@ -411,3 +528,31 @@ def check_preserved(original, revised, violations):
         return
     if bad:
         raise PreservationRefused(bad, unlocated)
+
+
+def critic_guidance(violation, text):
+    """The reviser's instruction for one critic row: WHERE it may change the post (ASK-7284).
+
+    The prompt said "fix exactly what the check describes" and nothing about where, so the
+    reviser answered a one-sentence finding with a new post. The same location rules as
+    `flagged_sentences`, so what the prompt allows and what `check_preserved` holds agree."""
+    if not isinstance(violation, dict):
+        return "fix exactly what the check describes"
+    rule = str(violation.get("rule") or "")
+    if classify(rule) == REWRITE:
+        return "fix exactly what the check describes"
+    at = _at(violation)
+    keep = (" Keep every other sentence exactly as it is. Use only facts already in the post "
+            "or in the material this prompt carries; invent nothing.")
+    if at == "first":
+        return "rewrite ONLY the first sentence." + keep
+    if at == "last":
+        return "rewrite ONLY the final sentence." + keep
+    if at == "fold":
+        return ("change ONLY the sentences in the first %d characters, the part a reader sees "
+                "before the post collapses. You may move one later sentence of the post up into "
+                "them." % FOLD_CHARS) + keep
+    if _locate_spans(violation, split_sentences(text)):
+        return "rewrite ONLY the sentence(s) the check quotes." + keep
+    return ("change ONE sentence, or add one sentence, so the post does what the check asks."
+            + keep)

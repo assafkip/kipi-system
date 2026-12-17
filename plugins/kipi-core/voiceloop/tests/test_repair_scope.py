@@ -32,7 +32,7 @@ def test_named_surgical_rules(rule):
     "x-too-long", "length", "voice-match", "reply-too-short", "comment-too-long",
     "substance-fragment", "post-contract", "meta-narration", "day-repeat", "over-length",
     "reader-verdict", "editor-note", "facts-not-in-source", "voice-judge", "voice-echo",
-    "critic-opening-launches-the-story", "voice-style-aggregate", "voicefp-short_share"])
+    "critic-never-writes-about", "voice-style-aggregate", "voicefp-short_share"])
 def test_named_rewrite_rules(rule):
     assert repair_scope.classify(rule) == R
 
