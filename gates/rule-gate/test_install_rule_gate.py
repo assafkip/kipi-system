@@ -150,5 +150,44 @@ def test_a_checkout_without_the_approve_command_touches_nothing_live(lock):
     assert not (lock["lock"] / "backups").exists()
 
 
+def _root_shell(lk, owner_says=None):
+    """PATH shims that make this non-root run look like `sudo bash` from a root shell.
+
+    The 2026-12-16 founder run came from a prompt that was already root (bash-3.2#), so
+    sudo set SUDO_USER=root, step 1 took root as the gate's user, and the reproducer's
+    ownership tests went red as root (6 failed, 53 passed). The shims stand in for that:
+    `id` answers root, `sudo -u X -H cmd` runs cmd (we are already X), and, when
+    owner_says is set, `ls -ld` reports that owner for every path.
+    """
+    bin_ = lk["tmp"] / "shim-bin"
+    bin_.mkdir(exist_ok=True)
+    (bin_ / "id").write_text('#!/bin/bash\ncase "$1" in -un) echo root;; -u) echo 0;; '
+                             '*) exec /usr/bin/id "$@";; esac\n')
+    (bin_ / "sudo").write_text('#!/bin/bash\nwhile [ "${1:-}" != "" ] && [ "${1#-}" != "$1" ]; do\n'
+                               '  case "$1" in -u) shift 2;; *) shift;; esac\ndone\nexec "$@"\n')
+    if owner_says:
+        (bin_ / "ls").write_text(
+            f'#!/bin/bash\necho "drwxr-xr-x 2 {owner_says} wheel 64 Dec 16 00:00 $2"\n')
+    for f in bin_.iterdir():
+        f.chmod(0o755)
+    (lk["home"] / ".config" / "kipi").mkdir(parents=True, exist_ok=True)
+    return {"PATH": f"{bin_}:{os.environ['PATH']}", "SUDO_USER": "root"}
+
+
+def test_a_root_shell_resolves_the_human_who_owns_the_config(lock):
+    import pwd
+    me = pwd.getpwuid(os.getuid()).pw_name
+    r = install(lock, **_root_shell(lock))
+    assert re.search(rf"^1\s+ok: user {re.escape(me)},", r.stdout, re.M), r.stdout + r.stderr
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_a_root_shell_with_only_root_owned_paths_refuses_at_step_1(lock):
+    r = install(lock, **_root_shell(lock, owner_says="root"))
+    assert r.returncode == 64, r.stdout + r.stderr
+    assert re.search(r"^1\s+FAILED:.*root", r.stdout, re.M), r.stdout
+    assert lock["gate"].read_bytes() == FAKE_BASE
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider"]))

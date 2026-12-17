@@ -59,9 +59,25 @@ if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
   RUN_USER="$SUDO_USER"
   UHOME="$(dscl . -read "/Users/$SUDO_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
   as_user() { sudo -u "$RUN_USER" -H "$@"; }
-else
+elif [ "$(id -un)" != "root" ]; then
   RUN_USER="$(id -un)"; UHOME="$HOME"
   as_user() { "$@"; }
+else
+  # Root with no human behind sudo: `sudo bash` from a prompt that was already root sets
+  # SUDO_USER=root. On 2026-12-16 that made root the gate's user and step 3 went red
+  # (6 failed, 53 passed: the reproducer's ownership tests cannot pass as root). The human
+  # is whoever owns their own ~/.config/kipi (gate-locked's parent), else this checkout.
+  owner_of() { ls -ld "$1" 2>/dev/null | awk '{print $3}'; }
+  RUN_USER=""; UHOME=""
+  if [ -d "$HOME/.config/kipi" ]; then RUN_USER="$(owner_of "$HOME/.config/kipi")"; UHOME="$HOME"; fi
+  if [ -z "$RUN_USER" ] || [ "$RUN_USER" = "root" ]; then
+    RUN_USER="$(owner_of "$HERE")"
+    UHOME="$(dscl . -read "/Users/$RUN_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
+  fi
+  if [ -z "$RUN_USER" ] || [ "$RUN_USER" = "root" ]; then
+    fail 1 "running as root and no human owns $HOME/.config/kipi or $HERE; run sudo from your own (non-root) shell" 64
+  fi
+  as_user() { sudo -u "$RUN_USER" -H "$@"; }
 fi
 [ -n "$UHOME" ] && [ -d "$UHOME" ] || fail 1 "no home folder for the gate's user" 64
 if [ "$NO_CHOWN" != "1" ] && [ "$(id -u)" != "0" ]; then fail 1 "run it with sudo: step 9 makes root the owner" 77; fi
