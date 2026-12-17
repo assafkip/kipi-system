@@ -43,6 +43,8 @@ import tempfile
 # Both sit at or under half the runaway (1180 / 1679). A "job" is the usage
 # ledger's `job` field (CHIEF_JOB or the caller name, e.g. critic.judge()), not
 # the bot, so one looping caller stops without starving the rest of its bot.
+# why it stays when the fleet cap went: RULE-2026-12-16-KEEPCAP, founder "It should exist. Yes"
+# (ASK-7279). The size may change; None or 0 may not. Pinned by tests/test_per_job_cap_ruling.py.
 PER_JOB_DEFAULT = 400
 # No fleet-wide ceiling by default (RULE-2026-12-04-A, founder: "I never asked for this cap.
 # It doesn't need to exist."). The 800 default starved the reading lanes on 2026-12-04.
