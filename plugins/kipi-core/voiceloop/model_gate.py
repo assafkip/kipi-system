@@ -150,8 +150,12 @@ def _ledger_error(job: str, day: str, m: str, exc: Exception) -> dict:
         os.close(os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
     except OSError:
         return {"admit": admit, "mode": m, "reason": "ledger-error"}
+    # The one alert a day states what the MODE does to the fleet, never what happened to the
+    # job that tripped it: a hand-door call first read "admitting" and the alert budget kept
+    # that line budgeted while every other job was refused (RULE-2026-12-16-LOUDCAP).
+    fleet = "admitting" if m == "report" else "refusing"
     _notify(f"model gate: ledger unusable ({type(exc).__name__}); mode {m}, "
-            f"{'admitting' if admit else 'refusing'} calls until it is fixed")
+            f"{fleet} calls until it is fixed (his own requests are always admitted)")
     return {"admit": admit, "mode": m, "reason": "ledger-error"}
 
 
