@@ -1,7 +1,7 @@
 """A failed critic row is repaired at its sentence, never by rewriting the post (ASK-7285).
 
 Why this file: consulting #1010/#1011 (ASK-7284) moved critic rows from REWRITE to
-SURGICAL. The reproducer that proved it lives in consulting's q-consult tests, which
+SURGICAL. The reproducer that proved it lives in consulting's own pipeline tests, which
 the skeleton never runs. Before this pin, the skeleton copy of repair_scope could be
 reverted to "every critic-<id> row is a rewrite" with every upstream test still green,
 and the next sync would carry that revert into consulting and chief.
