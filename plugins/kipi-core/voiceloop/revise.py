@@ -248,7 +248,15 @@ def build_prompt(text, violations, author=None):
     for v in violations:
         rule = v.get("rule", "unknown")
         guidance = RULE_GUIDANCE.get(rule, "fix exactly what the check describes")
-        lines.append(f"- [{rule}] {v.get('detail', '')}\n  How to fix: {guidance}")
+        if str(rule).startswith(repair_scope.CRITIC_PREFIX) and rule not in RULE_GUIDANCE:
+            # ASK-7284: a critic row is fixed where it points, never by a new post.
+            guidance = repair_scope.critic_guidance(v, text)
+        earlier = v.get("earlier_evidence")
+        # ASK-7284: earlier readings ride in their own key, never in `detail`, because
+        # repair_scope locates the flagged sentence from `detail` (PR #1011 review: appended
+        # evidence widened the located span to sentences the row never pointed at).
+        seen = f"\n  Earlier evidence for this same row: {' | '.join(earlier)}" if earlier else ""
+        lines.append(f"- [{rule}] {v.get('detail', '')}{seen}\n  How to fix: {guidance}")
     failures = "\n".join(lines)
 
     # The preservation rule is CONDITIONAL, because for one class of violation it is
