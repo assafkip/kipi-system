@@ -211,3 +211,32 @@ def test_a_fold_repair_that_MOVES_a_sentence_up_carries_nothing(tmp_path):
                          regate=lambda t: (t, []), at="2026-12-17T00:00:00Z")
     assert outcome.status == critic.ACCEPTED, outcome.reasons
     assert sorted(calls[5:]) == sorted(r["id"] for r in rows), calls[5:]
+
+
+def test_a_failed_FOLD_row_carries_nothing_even_when_only_the_fold_changed(tmp_path):
+    """kipi-system #1269 review, major: the fold row locates the whole first 200 characters,
+    so a rewrite of that block let every unpositioned row keep a PASS given on the old one."""
+    long1 = "Alpha spent the first half of the year moving every queue into one place for the team."
+    long2 = "Bravo kept a spreadsheet of each case that bounced between the fraud and policy desks."
+    long3 = "Charlie read the vendor contract twice and found the clause nobody had ever invoked."
+    late = "Then the one case that mattered came back marked done with half its files never opened."
+    draft = " ".join([long1, long2, long3, late])
+    fixed = " ".join(["The case that mattered came back done with half its files unopened.",
+                      "Nobody had read past the summary.", long3, late])
+    path, rows = _rows_with([{"id": "strongest-material-is-above-the-fold", "tier": "quality",
+                              "text": "RULE-fold: the strongest material is above the fold."}],
+                            tmp_path)
+    calls = []
+
+    def runner(prompt):
+        rid = next(r["id"] for r in rows if r["text"] in prompt)
+        calls.append(rid)
+        if rid == "strongest-material-is-above-the-fold" and long1 in prompt:
+            return "EVIDENCE: the strongest material sits at the very end.\nVERDICT: FAIL\n"
+        return "EVIDENCE: the post holds it.\nVERDICT: PASS\n"
+
+    outcome = critic.run(draft, "linkedin", path=path, log_path=str(tmp_path / "log.jsonl"),
+                         runner=runner, reviser=lambda t, v: fixed,
+                         regate=lambda t: (t, []), at="2026-12-17T00:00:00Z")
+    assert outcome.status == critic.ACCEPTED, outcome.reasons
+    assert sorted(calls[5:]) == sorted(r["id"] for r in rows), calls[5:]

@@ -437,6 +437,12 @@ def carried_passes(previous_text, text, violations, previous):
         return {}
     sentences = repair_scope.split_sentences(previous_text)
     for v in rows:
+        # A POSITIONAL failure locates a region, not a sentence (kipi-system #1269 review,
+        # major): a fold failure "locates" every sentence in the first 200 characters, so the
+        # whole visible block could be rewritten while rows judged on the old opening carried
+        # their PASS. Such a fix re-judges every row.
+        if str(v.get("rule") or "").replace("critic-", "", 1) in repair_scope.CRITIC_AT:
+            return {}
         hit, unlocated = repair_scope.flagged_sentences([v], sentences)
         if unlocated or not hit:
             return {}
