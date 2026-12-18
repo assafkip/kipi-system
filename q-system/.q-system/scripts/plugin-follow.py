@@ -7,9 +7,12 @@ version bump until someone ran `claude plugin update` by hand, and the new-setup
 then refused every agent. new-setup-check.py --refresh (ASK-7010) only covers a patch
 lag, only for the two plugins it grades, and only when an agent is about to start.
 
-What it does, when an enabled `<p>@kipi` user install is below plugins/<p> on origin/main:
+What it does, when an enabled `<p>@kipi` install is below plugins/<p> on origin/main:
   1. claude plugin marketplace update kipi
-  2. claude plugin update <p>@kipi --scope user, for each lagging plugin
+  2. claude plugin update <p>@kipi --scope <that row's scope>, for each lagging ROW,
+     run in the row's own repo for a project or local row (ASK-7126: new-setup-check
+     grades the project row a repo carries, so sweeping only user rows left the graded
+     row stale and the worker skipped the repo)
   3. apply-claude-changes.sh --mirror-logins, so the backup logins stay at parity
 Every step is logged. Nothing here is fatal: exit 0 always, so a failed update never
 stops the checkout moves. A failure is retried after RETRY_S, not on every tick.
@@ -63,8 +66,30 @@ def enabled_plugins(home):
                   if v is True and k.endswith(suffix))
 
 
+def _row_cwd(home, row):
+    """Where `claude plugin update` runs for this row, or None when it cannot.
+
+    A user row updates from HOME. A project or local row names its own repo, and
+    `claude` resolves the project scope from the working directory, so the cwd is
+    the row's projectPath -- not HOME, which would update the wrong scope."""
+    if row.get("scope") == "user":
+        return home
+    path = row.get("projectPath")
+    if not path:
+        return None
+    p = Path(path)
+    return p if p.is_dir() else None
+
+
 def lagging(home, skel, nsc):
-    """[(name, installed, on_main)] for each enabled plugin whose user install is older."""
+    """[{name, version, want, scope, cwd}] for every row of an enabled plugin that is
+    below main -- EVERY SCOPE, NOT JUST user (ASK-7126).
+
+    Scar, 2026-12-16: new-setup-check grades the row Claude actually LOADS in a repo
+    (_loaded_rows: the repo's own project row, else the user row), and
+    ktlyst-saas/projects/product carries a project row. This swept only `scope ==
+    "user"`, so a lagging project row was invisible here while the check failed on it
+    and the worker skipped the repo. One sweep per row keeps the two in agreement."""
     try:
         inst = json.loads((home / ".claude/plugins/installed_plugins.json").read_text())
     except (OSError, ValueError):
@@ -78,8 +103,16 @@ def lagging(home, skel, nsc):
         rows = plugins.get("%s@%s" % (name, MARKETPLACE)) or []
         rows = rows if isinstance(rows, list) else [rows]
         for r in rows:
-            if r.get("scope") == "user" and nsc._ver(r.get("version", "")) < nsc._ver(want):
-                out.append((name, r.get("version", ""), want))
+            if nsc._ver(r.get("version", "")) >= nsc._ver(want):
+                continue
+            scope = r.get("scope") or "user"
+            cwd = _row_cwd(home, r)
+            if cwd is None:
+                log("%s %s lags %s in scope %s, but %r is no such directory; skipped"
+                    % (name, r.get("version", "?"), want, scope, r.get("projectPath") or ""))
+                continue
+            out.append({"name": name, "version": r.get("version", ""), "want": want,
+                        "scope": scope, "cwd": cwd})
     return out
 
 
@@ -114,7 +147,7 @@ def follow(home=HOME, skel=SKEL):
         if not lags:
             return 0
         stamp = state / "plugin-follow.json"
-        key = ",".join(sorted("%s@%s" % (n, w) for n, _, w in lags))
+        key = ",".join(sorted("%s@%s|%s" % (l["name"], l["want"], l["scope"]) for l in lags))
         try:
             seen = json.loads(stamp.read_text())
         except (OSError, ValueError):
@@ -126,10 +159,11 @@ def follow(home=HOME, skel=SKEL):
         log("claude plugin marketplace update %s: %s" % (MARKETPLACE, why))
         done = 0
         if ok:
-            for name, _, _ in lags:
-                ok1, why = _run([claude, "plugin", "update", "%s@%s" % (name, MARKETPLACE),
-                                 "--scope", "user"], str(home))
-                log("claude plugin update %s@%s --scope user: %s" % (name, MARKETPLACE, why))
+            for l in lags:
+                ok1, why = _run([claude, "plugin", "update", "%s@%s" % (l["name"], MARKETPLACE),
+                                 "--scope", l["scope"]], str(l["cwd"]))
+                log("claude plugin update %s@%s --scope %s (in %s): %s"
+                    % (l["name"], MARKETPLACE, l["scope"], l["cwd"], why))
                 done += ok1
         if done:
             okm, why = _run(["bash", APPLY, "--mirror-logins"], str(skel))
@@ -147,7 +181,8 @@ def follow(home=HOME, skel=SKEL):
 
 
 def _fmt(lags):
-    return ", ".join("%s %s -> %s" % (n, h or "?", w) for n, h, w in lags)
+    return ", ".join("%s %s -> %s (%s)" % (l["name"], l["version"] or "?", l["want"], l["scope"])
+                     for l in lags)
 
 
 def main():

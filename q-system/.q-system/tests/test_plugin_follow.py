@@ -19,11 +19,13 @@ FOLLOW = QS / "scripts" / "plugin-follow.py"
 CHECKOUT_FOLLOW = QS / "scripts" / "checkout-follow.py"
 
 
-def _setup(tmp_path, installed, on_main, enabled, claude_rc=0):
+def _setup(tmp_path, installed, on_main, enabled, claude_rc=0, extra_rows=None):
     home, skel = tmp_path / "home", tmp_path / "skel"
     (home / ".claude/plugins").mkdir(parents=True)
     (home / ".claude/settings.json").write_text(json.dumps({"enabledPlugins": enabled}))
     rows = {"%s@kipi" % n: [{"scope": "user", "version": v}] for n, v in installed.items()}
+    for name, row in (extra_rows or []):
+        rows.setdefault("%s@kipi" % name, []).append(row)
     (home / ".claude/plugins/installed_plugins.json").write_text(json.dumps({"version": 2, "plugins": rows}))
     for n, v in on_main.items():
         d = skel / "plugins" / n / ".claude-plugin"
@@ -76,6 +78,44 @@ def test_a_failed_update_is_logged_not_fatal_and_not_retried_every_tick(tmp_path
     first = calls.read_text()
     assert _run(env).returncode == 0
     assert calls.read_text() == first                # inside RETRY_S: not run again
+
+
+# ASK-7126: the row new-setup-check GRADES is the project row, not the user row.
+# Scar, 2026-12-16 01:26 UTC: the worker skipped ktlyst-saas/projects/product with
+# "not on the new setup (ASK-6893)". prd-os had gone 0.33.9 -> 0.34.1 on main (a MINOR
+# bump, which new-setup-check's --refresh refuses by design), and that repo carries a
+# PROJECT-scope row. plugin-follow swept only `scope == "user"` rows, so nothing in the
+# fleet brought the graded row up and the skip had no consumer.
+def test_a_lagging_project_row_is_updated_in_its_own_scope(tmp_path):
+    repo = tmp_path / "product"
+    repo.mkdir()
+    env, calls = _setup(tmp_path,
+                        installed={"prd-os": "0.34.1"},          # the user row is current
+                        on_main={"prd-os": "0.34.1"},
+                        enabled={"prd-os@kipi": True},
+                        extra_rows=[("prd-os", {"scope": "project", "version": "0.33.9",
+                                                "projectPath": str(repo)})])
+    r = _run(env)
+    assert r.returncode == 0, r.stderr
+    assert calls.read_text().splitlines() == [
+        "claude plugin marketplace update kipi",
+        "claude plugin update prd-os@kipi --scope project",
+        "apply --mirror-logins",
+    ]
+    assert "prd-os 0.33.9 -> 0.34.1" in r.stdout
+
+
+def test_a_project_row_whose_repo_is_gone_is_skipped_not_updated(tmp_path):
+    env, calls = _setup(tmp_path,
+                        installed={"prd-os": "0.34.1"},
+                        on_main={"prd-os": "0.34.1"},
+                        enabled={"prd-os@kipi": True},
+                        extra_rows=[("prd-os", {"scope": "project", "version": "0.33.9",
+                                                "projectPath": str(tmp_path / "deleted-repo")})])
+    r = _run(env)
+    assert r.returncode == 0, r.stderr
+    assert not calls.exists(), calls.read_text()
+    assert "no such directory" in r.stdout
 
 
 def _load_checkout_follow():
