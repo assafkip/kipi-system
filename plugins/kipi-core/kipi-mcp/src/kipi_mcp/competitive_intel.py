@@ -16,8 +16,8 @@ from xml.etree import ElementTree
 import yaml
 
 
-def _load_reddit_transport():
-    """Walk up to the vendored `plugins/kipi-core` and import the transport.
+def _load_reddit_module(name: str):
+    """Walk up to the vendored `plugins/kipi-core` and import one module.
 
     A relative parents[N] would be right in this repo's src/ layout and wrong in
     every other caller's, which is the failure `voiceloop/voice_ref.py` records:
@@ -31,11 +31,20 @@ def _load_reddit_transport():
                 if (cand / "reddit_arctic").is_dir():
                     if str(cand) not in _sys.path:
                         _sys.path.insert(0, str(cand))
-                    from reddit_arctic import transport
-                    return transport
+                    module = __import__("reddit_arctic." + name,
+                                        fromlist=[name])
+                    return module
     raise RuntimeError(
         "no plugins/kipi-core/reddit_arctic above %s; the kipi updater has not "
         "run in this instance" % here)
+
+
+def _load_reddit_transport():
+    return _load_reddit_module("transport")
+
+
+def _load_reddit_sources():
+    return _load_reddit_module("sources")
 
 
 
@@ -49,6 +58,7 @@ USER_AGENT = "kipi-competitive-intel/1.0 (+https://ktlystlabs.com)"
 # (sp-a5461e0a). The copy that swallowed is the one that shipped to every
 # instance.
 _REDDIT = _load_reddit_transport()
+_SOURCES = _load_reddit_sources()
 ARCTIC_BASE = _REDDIT.ARCTIC_BASE
 PULLPUSH_BASE = _REDDIT.PULLPUSH_BASE
 RedditFetchFailed = _REDDIT.RedditFetchFailed
@@ -764,7 +774,7 @@ def _load_collector_config(path: str | Path | None) -> dict[str, Any]:
                 "enabled": True,
                 "type": "reddit_rss",
                 "name": "reddit-ai-builds",
-                "subreddits": ["ClaudeCode", "mcp", "ClaudeAI", "LocalLLaMA"],
+                "subreddits": list(_SOURCES.for_lane("podcast")),
             },
             {"enabled": True, "type": "arxiv", "name": "arxiv-ai"},
             {"enabled": True, "type": "huggingface", "name": "huggingface-ai"},

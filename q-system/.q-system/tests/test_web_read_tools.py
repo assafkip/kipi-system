@@ -285,16 +285,17 @@ def _tool_docstrings():
     return out
 
 
-def test_the_four_read_tools_are_registered():
+def test_the_two_browser_read_tools_are_registered():
     names = set(_tool_docstrings())
-    assert names == {"kipi_browser_fetch", "kipi_browser_probe",
-                     "kipi_reddit_thread", "kipi_reddit_listing"}, names
+    assert names == {"kipi_browser_fetch", "kipi_browser_probe"}, names
 
 
 def test_the_browser_tool_steers_away_from_reddit_and_names_the_cheap_path():
-    """Measured 2026-08-31: Reddit needs only an HTTP client with an honest UA.
+    """Reddit is read through the Arctic Shift engine, not Chrome.
+
     A browser description that does not say so makes Chrome the default and
-    burns a launch on work curl does, every time."""
+    burns a launch on work an HTTP GET does, every time.
+    """
     doc = _tool_docstrings()["kipi_browser_fetch"]
     low = " ".join(doc.lower().split())
     # The IMPERATIVE, not a mention. Mutation 2026-08-31 (DESC-loses-reddit-steer)
@@ -303,7 +304,8 @@ def test_the_browser_tool_steers_away_from_reddit_and_names_the_cheap_path():
     # Reddit approvingly would have passed the old assertion.
     assert "do not use this for reddit" in low, \
         "the browser tool must carry an explicit do-not, not just mention Reddit"
-    assert "kipi_reddit_thread" in doc, "it must name the cheaper tool by name"
+    assert "reddit_arctic" in doc, "it must name the one Arctic Shift engine"
+    assert "kipi_reddit_" not in doc
 
 
 def test_the_browser_tool_states_the_narrow_category_it_is_for():
@@ -315,15 +317,6 @@ def test_the_browser_tool_states_the_narrow_category_it_is_for():
 def test_the_browser_tool_documents_the_held_answer():
     doc = _tool_docstrings()["kipi_browser_fetch"].lower()
     assert "held" in doc
-
-
-def test_the_reddit_tool_tells_the_caller_to_report_coverage():
-    doc = " ".join(_tool_docstrings()["kipi_reddit_thread"].lower().split())
-    # Same lesson: "coverage" and "truncat" both survive incidentally in
-    # `coverage_summary` and `truncated`, so the old assertion passed against a
-    # docstring with the instruction removed (DESC-loses-coverage-instruction).
-    assert "always report the coverage" in doc
-    assert "silent truncation" in doc
 
 
 def test_the_capability_fragment_declares_this_suite():
