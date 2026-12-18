@@ -133,6 +133,17 @@ jobs:
       # same reason as the two above: discovered by nothing else.
       - name: changed suite (push runs only the owning tests, never nothing)
         run: bash q-system/.q-system/test_verify_changed.sh q-system/.q-system/verify.sh
+      # ASK-7205, wired in the SAME commit as the suite, for the same reason as
+      # the three above: TEST_PATTERNS carries test-*.sh and not test_*.sh, so
+      # nothing discovers a file named like these four and this caller is the only
+      # thing that runs it. It grades process lifecycle, so it is the slowest of
+      # the four (it starts real pytest runs and waits out a 20 s and a 25 s kill
+      # window); it sits last for that reason, not because it matters less.
+      # The concurrency cap is NOT graded here -- that half shipped as ASK-7208 and
+      # is pinned by scripts/test/test-verify-throttle.sh, run by the step list
+      # above. Naming it in this label was stale the moment #1262 merged.
+      - name: lifecycle suite (a run's test processes die with the run)
+        run: bash q-system/.q-system/test_verify_lifecycle.sh q-system/.q-system/verify.sh
       # LAST, so a refusal here never hides a suite result (PR #677 round 1).
       # NO CLOSING KEYWORD AIMED AT ANOTHER OPEN PR (ASK-4079). 2026-11-08 22:57Z:
       # merging #671 closed the live #664, because #671's body said "the WIP

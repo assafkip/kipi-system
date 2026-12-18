@@ -84,9 +84,164 @@ TMP=""
 LUAR_STATE="$(mktemp -d "${TMPDIR:-/tmp}/kipi-luar-env.XXXXXX" 2>/dev/null || true)"
 [ -n "$LUAR_STATE" ] && export KIPI_LUAR_ENV_STATE_DIR="$LUAR_STATE"
 
+# --- ORPHANED TEST PROCESSES (ASK-7205) -----------------------------------
+# Measured 2026-12-16 14:35 PT on the founder's machine: load average 434 to 442,
+# with 15 pytest processes and 24 voiceloop.luar_env_backend workers going at
+# once, mostly --staged copies of q-consult. Two of those pytest runs (pids 13181
+# and 92206) had been REPARENTED TO LAUNCHD and kept running for 50 minutes after
+# the commit that started them had ended, stalling the chief lanes behind them.
+#
+# A SIGKILL on the hook -- a caller timeout, a closed session -- cannot run the
+# EXIT trap below, so the children are orphaned with their $TMP worktree already
+# deleted, and afterwards nothing can even FIND them: a ppid tree walk breaks the
+# moment launchd adopts the orphan. A process GROUP id survives reparenting, so a
+# group is the only durable handle on a run's descendants.
+#
+# WHICH PROCESS GETS THE NEW SESSION IS THE WHOLE DESIGN, and the first version of
+# this change got it wrong. It put verify.sh ITSELF in a fresh session (a `setsid`
+# re-exec) and killed "my group minus me". That re-creates the exact bug ASK-7208
+# round 3 fixed two hours earlier (rca-verify-throttle-three-rounds-2026-12-16.md):
+# linear-worker.sh ends a job with TERM, 5s, KILL on the job's process GROUP, and a
+# verify in a session of its own is out of reach of that kill, so it survives the
+# job that started it. verify.sh therefore STAYS in the caller's group.
+#
+# THREE THINGS KILL A RUN, and the containment has to survive all three:
+#
+#   1. A caller timeout SIGKILLs verify.sh alone -> the WATCHDOG does the killing.
+#      It is started in a session of its OWN (scripts/verify-watchdog.sh), because
+#      a plain child shares verify.sh's group and dies in case 2's sweep with it.
+#   2. The worker sweeps the job's whole process GROUP -> verify.sh is in it and
+#      gets the signal, so `trap cleanup TERM INT HUP` below kills the recorded
+#      check groups during the worker's 5s grace. If the KILL phase lands first,
+#      the watchdog (outside that group) is the backstop.
+#   3. An ordinary exit -> the EXIT trap, with nothing alive and nothing printed.
+#
+# Each heavy CHECK is launched into a session of its own and its pgid is recorded,
+# because a pgid survives reparenting to launchd and a ppid tree walk does not.
+# Two properties fall out of RECORDING a pgid rather than sniffing one:
+#   - Nothing has to exclude itself. The killers are never members of a recorded
+#     group. The first version excluded `${BASHPID:-$$}`, which on macOS bash
+#     3.2.57 (no BASHPID, it arrived in bash 4.0) silently read the MAIN shell's
+#     pid: the watchdog's own pid landed first in its victim list and it SIGTERMed
+#     itself before reaching pytest. A subshell cannot portably learn its own pid;
+#     this design removes the need to.
+#   - The caller's group is never a target. git, lefthook and the founder's shell
+#     share it, and killing those to clean up a test process would be far worse
+#     than the bug being fixed.
+VERIFY_RUNDIR=""
+_verify_pgid_file() { printf '%s' "${VERIFY_RUNDIR:-}/pgids"; }
+
+# Launch "$@" in a session of its own and record its pgid. Falls back to a plain
+# call when there is no rundir, no python3, or no environment snapshot: a
+# containment improvement must never become a new way for the floor to refuse,
+# and it must never change the ANSWER a check gives (see the snapshot note).
+_verify_launch() {
+  if [ -z "${VERIFY_RUNDIR:-}" ] || ! command -v python3 >/dev/null 2>&1; then
+    "$@"
+    return $?
+  fi
+  # THE CHECK RUNS IN verify.sh's ENVIRONMENT, NOT THE LAUNCHER'S (review of
+  # #1263 r2, major). The launcher is `python3` from PATH, and a python3 on PATH
+  # is often a SHIM: a venv wrapper, an asdf/pyenv shim, a conda stub. A shim
+  # EXPORTS variables and then execs the real interpreter, so everything it
+  # exported was still in the environment when this launcher execvp'd the check
+  # -- every check in the run inherited it, pytest included.
+  #
+  # Measured on this repo: test_verify_adversarial.sh went 64 passed / 0 failed
+  # on origin/main to 62 passed / 2 failed here. Its ASK-6630 fixture puts a
+  # stand-in python3 first on PATH that exports PYTHONPATH (an xdist-blocking
+  # dir) and PYTEST_DISABLE_PLUGIN_AUTOLOAD=1. verify.sh correctly picked the
+  # OTHER interpreter for pytest, and then the launcher handed that pytest the
+  # stand-in's PYTHONPATH anyway, so `-n` died on an unimportable xdist. A gate
+  # whose own launcher edits the environment it grades in is not grading the
+  # tree, it is grading the tree plus whatever is first on PATH.
+  #
+  # So the environment is SNAPSHOTTED HERE, in bash, before the launcher exists,
+  # and restored verbatim in the child. `env -0` because a value may contain a
+  # newline; it is in POSIX-adjacent use on both macOS (tested, Darwin 27) and
+  # GNU coreutils. `env --null` is GNU-only and is deliberately not used.
+  # A snapshot that cannot be written means NO containment for this check rather
+  # than a launched one: a wrong verdict costs more than an orphan.
+  local _envf="$VERIFY_RUNDIR/env"
+  if ! env -0 > "$_envf" 2>/dev/null; then
+    "$@"
+    return $?
+  fi
+  # RECORD ONLY A GROUP WE ACTUALLY CREATED. setsid() fails with EPERM when the
+  # caller already leads a group; the child then stays in verify.sh's group, and
+  # recording that pgid would aim the killers at the caller's shell. getpgrp() ==
+  # getpid() is true only for a real new group leader, so the check is structural
+  # rather than a comparison against a value passed in and possibly stale.
+  python3 -I -c '
+import os, sys
+reg, envf, argv = sys.argv[1], sys.argv[2], sys.argv[3:]
+try:
+    os.setsid()
+except OSError:
+    pass
+if os.getpgrp() == os.getpid():
+    with open(reg, "a") as fh:
+        fh.write("%d\n" % os.getpgrp())
+        fh.flush()
+with open(envf, "rb") as fh:
+    raw = fh.read()
+env = {}
+for item in raw.split(b"\0"):
+    if not item:
+        continue
+    key, sep, value = item.partition(b"=")
+    if sep:
+        env[key] = value
+os.execvpe(argv[0], argv, env)
+' "$(_verify_pgid_file)" "$_envf" "$@"
+}
+
+# Kill every recorded group that still has a live member. SILENT when none do,
+# which is every clean run: a check that finished left an empty group behind.
+# (Review of #1263 r1: the previous shape printed "killing N leftover test
+# process(es)" on EVERY clean run, naming its own watchdog and the ps/awk
+# children of the counting function itself, and paid a 3s sleep for it. A gate
+# that cries wolf on success teaches its reader to ignore the one true alarm.)
+# THE SAME LOGIC LIVES IN scripts/verify-watchdog.sh, deliberately: that script
+# runs in another session and cannot call a function defined here. The test
+# test_verify_lifecycle.sh exercises both paths (case 1 the watchdog, case 2 the
+# silent clean exit), so neither copy can rot unobserved.
+_verify_kill_recorded() {
+  local why="$1" reg live g
+  reg="$(_verify_pgid_file)"
+  [ -n "${VERIFY_RUNDIR:-}" ] && [ -f "$reg" ] || return 0
+  live=""
+  while IFS= read -r g; do
+    case "$g" in ''|*[!0-9]*) continue ;; esac
+    # `kill -0 -<pgid>` succeeds while any member of the group is alive, and asks
+    # the kernel instead of parsing ps, so it cannot count the shell-outs this
+    # function itself forks (ASK-7205: a victim COUNT of 6 read as success while
+    # the one pytest that mattered lived on).
+    if kill -0 -"$g" 2>/dev/null; then live="$live $g"; fi
+  done < "$reg"
+  [ -n "$live" ] || return 0
+  echo "verify.sh: killing leftover test process group(s) [$live ]: $why" >&2
+  for g in $live; do kill -TERM -"$g" 2>/dev/null || true; done
+  sleep 3
+  for g in $live; do
+    if kill -0 -"$g" 2>/dev/null; then kill -KILL -"$g" 2>/dev/null || true; fi
+  done
+  # One more TERM/KILL round is pointless: anything still here after SIGKILL is
+  # unkillable (uninterruptible I/O), and a loop would hold cleanup open forever.
+  return 0
+}
+
 cleanup() {
+  # CHILDREN FIRST, before $TMP goes. A pytest still running inside the snapshot
+  # is exactly how a live process ends up with a deleted cwd (the 2026-12-16
+  # observation). On a clean run every recorded group is already empty, so this
+  # prints nothing and costs nothing.
+  _verify_kill_recorded "verify.sh is exiting" || true
   if [ -n "$LUAR_STATE" ] && [ -d "$LUAR_STATE" ]; then rm -rf "$LUAR_STATE"; fi
   if [ -n "$TMP" ] && [ -d "$TMP" ]; then rm -rf "$TMP"; fi
+  # LAST, so an interrupted cleanup still leaves the watchdog armed: the sentinel
+  # is the only thing that tells it this run ended on purpose.
+  if [ -n "$VERIFY_RUNDIR" ] && [ -d "$VERIFY_RUNDIR" ]; then : > "$VERIFY_RUNDIR/done"; fi
   # The staged worktree lived under $TMP, so removing $TMP orphans its
   # registration in .git/worktrees. prune is the sanctioned cleanup, is a no-op
   # when nothing is stale, and never touches a worktree whose directory still
@@ -97,6 +252,80 @@ cleanup() {
   return 0
 }
 trap cleanup EXIT
+# TERM/INT/HUP TOO, NOT ONLY EXIT (ASK-7205). The worker ends a job with TERM, 5s,
+# KILL on the job's process GROUP; verify.sh is in that group on purpose, but the
+# checks are each in a session of their own and so are out of the sweep's reach.
+# Without a signal trap the TERM killed verify.sh and left its pytest sessions
+# running with nobody to reap them -- the orphan bug, reintroduced one layer down.
+# `exit` so the EXIT trap still runs afterwards and $TMP still goes; the exit code
+# is the conventional 128+signo.
+trap 'cleanup; exit 143' TERM
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 129' HUP
+
+# THE WATCHDOG. One process, in a session of its own, polling three things: a
+# sentinel that says this run ended on purpose, the pid of the process that
+# started the run, and a deadline. Its own session is what lets it outlive both a
+# SIGKILL on verify.sh and a process-group sweep that takes verify.sh with it --
+# at that moment it is the only thing left that knows what to kill.
+#
+# It kills the recorded CHECK groups and never verify.sh: with the tests dead,
+# run_check reports the failure and the run exits through cleanup like any other.
+#
+# No deadline is a hard cap on a legitimate run, so the commit door gets the
+# tight one and the deliberate full runs (CI) get an hour.
+case "$MODE" in
+  --staged)  _verify_deadline_default=1800 ;;
+  *)         _verify_deadline_default=3600 ;;
+esac
+VERIFY_DEADLINE_SECONDS="${KIPI_VERIFY_DEADLINE_SECONDS:-$_verify_deadline_default}"
+# AFTER the kill grace the watchdog stops; 120s is long enough for a SIGTERMed
+# pytest to tear down and for a check registered in the race window to appear.
+VERIFY_ABANDON_GRACE="${KIPI_VERIFY_ABANDON_GRACE_SECONDS:-120}"
+_watchdog="$SCRIPT_DIR/scripts/verify-watchdog.sh"
+VERIFY_RUNDIR="$(mktemp -d "${TMPDIR:-/tmp}/kipi-verify-run.XXXXXX" 2>/dev/null || true)"
+if [ -n "$VERIFY_RUNDIR" ]; then
+  : > "$VERIFY_RUNDIR/pgids"
+  # An abandoned rundir is an empty directory, so a stale one costs nothing but
+  # tidiness; reap yesterday's rather than let them accumulate forever.
+  find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'kipi-verify-run.*' -type d -mmin +1440 \
+       -exec rm -rf {} + 2>/dev/null || true
+  # A fixture that copies verify.sh alone has no watchdog beside it and no python3
+  # is a machine that cannot make a session. Either way the run proceeds WITHOUT
+  # containment rather than refusing: a containment improvement must never become
+  # a new way for the floor to say no. Both degradations are silent on purpose --
+  # they are the normal state inside this script's own adversarial fixtures.
+  if [ -f "$_watchdog" ] && command -v python3 >/dev/null 2>&1; then
+    # THE WATCHDOG CARRIES NO INHERITED FDs (review of #1263 r2, minor).
+    # scripts/verify-throttle.sh caps the machine at one run with a kernel flock
+    # and then EXECS verify.sh over itself with that fd open and inheritable, on
+    # purpose: "the lock holder IS the verify", so the kernel frees the slot when
+    # the last process of the run dies. The watchdog is the one process built to
+    # OUTLIVE the run, so it was also the one process that kept the machine's
+    # only verify slot held after the run it was watching was already dead --
+    # for the rest of the 120s abandon grace, with the lock file still naming the
+    # dead pid as the holder, so the next commit waited on a corpse.
+    # closerange, not a named fd: verify.sh is handed the lock by inheritance and
+    # never learns its number. 0/1/2 are kept -- the watchdog's stderr is how a
+    # real abandonment gets reported.
+    python3 -I -c '
+import os, sys
+try:
+    hi = os.sysconf("SC_OPEN_MAX")
+except (AttributeError, ValueError, OSError):
+    hi = 1024
+if not isinstance(hi, int) or hi < 3 or hi > 65536:
+    hi = 65536
+os.closerange(3, hi)
+try:
+    os.setsid()
+except OSError:
+    pass
+os.execvp("bash", ["bash"] + sys.argv[1:])' \
+      "$_watchdog" "$VERIFY_RUNDIR" "$$" "$PPID" \
+      "$VERIFY_DEADLINE_SECONDS" "$VERIFY_ABANDON_GRACE" &
+  fi
+fi
 
 # A COLLISION IS NOT A FAILED CHECK, and the two must never share an exit status
 # (ASK-1900). Building the staged snapshot touches metadata every worktree of the
@@ -130,6 +359,15 @@ case "$MODE" in
   --staged|--full|--changed) ;;
   *) echo "usage: verify.sh [--staged|--full|--changed [--base REF] [--rev SHA]]" >&2; exit 2 ;;
 esac
+
+# NO SECOND CONCURRENCY CAP HERE (ASK-7205, after ASK-7208 landed). An earlier
+# round of this branch added a mkdir slot cap of 2 under $TMPDIR. ASK-7208 (#1262)
+# merged first and caps the machine at ONE run with a kernel flock, in
+# scripts/verify-throttle.sh, which verify.sh re-execs through at the top of this
+# file. Two caps on one resource is the two-readers-of-one-input defect: the
+# looser one is dead code that still has to be reasoned about, and a reader
+# cannot tell which number is in force. The flock cap is strictly stronger (1 < 2)
+# and the kernel releases it on death, so the mkdir cap is gone, not merged.
 
 # Check SNAP out as a throwaway worktree under $TMP and point TARGET at it.
 # Shared by --staged (a commit built from the index) and --changed (an existing
@@ -447,10 +685,26 @@ _VERIFY_RUN='
 
 say() { printf '  %-28s %s\n' "$1" "$2"; }
 
+# A RUN WHOSE CALLER IS GONE STOPS STARTING WORK (review of #1263 r1). The
+# watchdog does not kill verify.sh -- the script has to report which check died --
+# so without this it marched down .verify-suites starting a fresh pytest per entry
+# while the watchdog killed each in turn. The flag is the watchdog's, written once
+# before its first kill, and read here because this is the only place a check is
+# started. It is NOT a pass: the run exits non-zero like any other refusal.
+_verify_abandoned() {
+  [ -n "${VERIFY_RUNDIR:-}" ] && [ -f "$VERIFY_RUNDIR/abandoned" ]
+}
+
 run_check() {
   local name="$1"; shift
+  if _verify_abandoned; then
+    RAN+=("$name")
+    FAILED+=("$name (abandoned: $(cat "$VERIFY_RUNDIR/abandoned" 2>/dev/null))")
+    say "$name" "NOT RUN (run abandoned)"
+    return 0
+  fi
   RAN+=("$name")
-  if "$@" >/tmp/verify-$$-out 2>&1; then
+  if _verify_launch "$@" >/tmp/verify-$$-out 2>&1; then
     say "$name" "ok"
   else
     FAILED+=("$name")
@@ -906,6 +1160,14 @@ if [ -f "$MANIFEST" ]; then
         if [ "$MODE" = "--staged" ] && [ -z "${KIPI_VERIFY_NO_XDIST:-}" ]; then
           if "$VERIFY_PY" -c "import xdist" 2>/dev/null; then
             _ncpu="$("$VERIFY_PY" -c 'import os; print(os.cpu_count() or 1)')"
+            # ONE WORKER PER CORE, UNDIVIDED (ASK-7208, kept as main has it). An
+            # earlier round of ASK-7205 divided this by its own slot cap of 2,
+            # because with N runs allowed at once `-n $ncpu` each puts N*ncpu test
+            # processes on the box (measured 2026-12-16 on 10 cores: 3 concurrent
+            # commits at -n 10, 30 processes, load 434-442). ASK-7208's flock caps
+            # the machine at ONE run, so N is 1 and the divisor would only make the
+            # single permitted run slower than the box allows. The oversubscription
+            # is bounded at the run count, not here.
             _xd=(-n "$_ncpu" --dist worksteal)
           else
             echo "      pytest-xdist not installed -> serial (pip install -r q-system/.q-system/requirements-verify.txt)"
