@@ -164,6 +164,13 @@ Same as CLI - full local access. Friendlier UI than terminal.
 | Playwright | Maybe (sandbox) | Works | Works | No token needed | `npx @playwright/mcp@latest` |
 | Perplexity | .mcp.json | .mcp.json | .mcp.json | `PERPLEXITY_API_KEY` env var (required by research-mode skill) | `npx -y server-perplexity-ask` |
 | Gamma | Built-in (if available) | .mcp.json | .mcp.json | Varies | Claude.ai integration |
+| Floo (optional) | .mcp.json | .mcp.json | .mcp.json | `FLOO_KEY` env var or OAuth | Remote HTTP, no package: `https://api.getfloo.com/mcp` |
+
+### Optional: Floo (ship apps from Kipi)
+
+Floo lets the agent build and run production web apps: hosting, Postgres, auth, scheduled jobs and storage, managed through MCP. It is optional and nothing in the core pipeline depends on it; add it when a user wants Kipi to ship a real app (a dashboard, tracker, or internal tool) instead of only producing files.
+
+The repo `.mcp.json` already carries a `floo` entry pointing at the remote server (`https://api.getfloo.com/mcp`, Streamable HTTP). To enable it, set `FLOO_KEY` to the user's Floo API key in the environment (same `${VAR}` pattern as Apify and Perplexity, so no secret is committed), or connect with OAuth instead of a key. Docs: https://getfloo.com/docs/guides/mcp
 
 ## When Things Go Wrong
 
