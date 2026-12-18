@@ -62,7 +62,8 @@ class FakeLinear:
 
 def load(td: Path, ladder: bool = True):
     """A temp copy of the module beside the real ledger and a fake cap-ladder.py."""
-    for f in ("capability_block_expiry.py", "attempts-ledger.py", "linear-sync.py", "linear_registry.py"):
+    for f in ("capability_block_expiry.py", "attempts-ledger.py", "linear-sync.py", "linear_registry.py",
+              "exec_ticket_gate.py"):  # linear-sync complete runs its done_refusal (ASK-7322)
         shutil.copy(HERE / f, td / f)
     if ladder:
         # The fake carries the REAL ladder's JOB, DEAD_TYPES and FOUNDER_RESOLVE_CTX
@@ -160,9 +161,9 @@ def review_round1(td: Path) -> None:
     calls.clear()
     ls = FakeLinear({"ASK-63": [park_comment("nothing here can do it", "same")]})
     out = m.route_unprobeable(ls, "ASK-63", None, True, NOW)
-    first = not calls and not ledger(td).get("ASK-63") and "2026-11-22" in out
-    out2 = m.route_unprobeable(ls, "ASK-63", None, True, "2026-11-23T05:00:00+00:00")
-    check("round 1 major 2: an undated park starts its 14 days the first night it is seen, then routes",
+    first = not calls and not ledger(td).get("ASK-63") and "2026-11-09" in out
+    out2 = m.route_unprobeable(ls, "ASK-63", None, True, "2026-11-10T05:00:00+00:00")
+    check("round 1 major 2: an undated park starts its ROUTE_AFTER_DAYS the first night it is seen, then routes",
           first and ledger(td).get("ASK-63", {}).get("capout") is True, (out, out2))
 
     # PR #778 RCA: --founder-ask only records, so a sweep that filed an ask starts cap-ladder's ONE
@@ -453,6 +454,8 @@ SITES = (
     ("route_unprobeable", ("progress", "requeue"), "flag", "route-claude", 2),
     ("route_unprobeable", ("progress", "requeue"), "", "route-cred", 2),
     ("route_unprobeable", (), "", "route-capout", 0),
+    ("route_merged", ("progress", "complete"), "", "merged-approve", 2),
+    ("route_merged", ("progress",), "", "merged-changes", 1),
 )
 # What the module may touch on the linear-sync module object: reads only.
 LS_READS = ("graphql", "LinearAPIError", "EXIT_NOOP")
@@ -534,7 +537,10 @@ class LoopLinear:
     def issue(self, ident):
         with self.lock:
             i = self.issues.setdefault(ident, {"labels": {"owner:sana", BLOCK}, "state": "started"})
-            return {"id": ident, "identifier": ident, "title": "t", "team": {"id": "t"},
+            return {"id": ident, "identifier": ident, "title": "t", "description": "",
+                    "team": {"id": "t", "states": {"nodes": [
+                        {"id": "s-backlog", "name": "backlog", "type": "backlog", "position": 0},
+                        {"id": "s-completed", "name": "Done", "type": "completed", "position": 1}]}},
                     "state": {"id": "s-" + i["state"], "name": i["state"], "type": i["state"]},
                     "labels": {"nodes": [{"id": "l-" + n, "name": n} for n in sorted(i["labels"])]}}
 
@@ -551,7 +557,7 @@ class LoopLinear:
             return {"commentCreate": {"success": True, "comment": {"id": "c"}}}
         if "issueUpdate" in q:
             with self.lock:
-                self.issues[v["id"]]["state"] = "backlog"
+                self.issues[v["id"]]["state"] = (v.get("input") or {}).get("stateId", "s-backlog")[2:]
             return {"issueUpdate": {"success": True, "issue": {"id": v["id"], "identifier": v["id"]}}}
         if "states(" in q:
             return {"team": {"states": {"nodes": [{"id": "s-backlog", "name": "backlog", "type": "backlog",
@@ -574,6 +580,12 @@ t = mod("trt3", os.environ["ROUTE_TEST"])
 m = mod("cbe_r3", os.environ["ROUTE_MODULE"])
 if op == "clear":
     print(m.clear_block(ident, "path:/fixture", "fixture evidence"))
+elif op == "merged-approve":
+    print(m.route_merged(ident, {"url": "https://github.com/o/r/pull/1", "head": "a" * 40,
+                                 "files": ["src/x.py"], "verdict": "APPROVE"}, True))
+elif op == "merged-changes":
+    print(m.route_merged(ident, {"url": "https://github.com/o/r/pull/2", "head": "b" * 40,
+                                 "verdict": "REQUEST CHANGES", "findings": ["major: x (f.py:1)"]}, True))
 else:
     print(m.route_unprobeable(t.FakeLinear({ident: [t.RACE_PARKS[op]]}), ident, t.OLD, True, t.NOW))
 '''
@@ -746,9 +758,9 @@ def main() -> int:
         ls = FakeLinear({"ASK-570": [PARK + "Sana: the Write tool refuses .claude/settings.json"],
                          "ASK-148": [PARK + "Sana: the vendor login is missing for this account"],
                          "ASK-7": [PARK + "Sana: nothing here can do it"]})
-        out = m.route_unprobeable(ls, "ASK-7", "2026-11-01T00:00:00Z", True, NOW)
-        check("under 14 days: no writes, and the line names the route date",
-              not calls and "2026-11-15" in out and not ledger(td).get("ASK-7"), out)
+        out = m.route_unprobeable(ls, "ASK-7", "2026-11-08T12:00:00Z", True, NOW)
+        check("under ROUTE_AFTER_DAYS (1 day): no writes, and the line names the route date",
+              m.ROUTE_AFTER_DAYS == 1 and not calls and "2026-11-09" in out and not ledger(td).get("ASK-7"), out)
 
         out = m.route_unprobeable(ls, "ASK-570", OLD, True, NOW)
         check("claude-write at day 14: unblocked, told the apply-claude-changes.sh path, requeued",
@@ -799,9 +811,9 @@ def main() -> int:
         mm._sync = lambda *a: (0, "ok")
         os.environ["CAP_LADDER_STATUS"] = str(td / "status.jsonl")
         out = mm.route_unprobeable(FakeLinear({"ASK-8": [PARK + "nothing"]}), "ASK-8",
-                                   "2026-11-01T00:00:00Z", True, NOW)
-        check("mutant: a route with no 14-day gate acts on a 7-day park (so the gate case can fail)",
-              "2026-11-15" not in out, out)
+                                   "2026-11-08T12:00:00Z", True, NOW)
+        check("mutant: a route with no day gate acts on a 9-hour park (so the gate case can fail)",
+              "2026-11-09" not in out, out)
     with tempfile.TemporaryDirectory() as t:
         review_round1(Path(t))
     with tempfile.TemporaryDirectory() as t:

@@ -182,7 +182,10 @@ CLEARING = ("pass", ROTATED)
 # The credential line goes to the morning status file through cap-ladder.py,
 # and founder_asks.py lists it in /q-morning; nothing pages. Once he resolves
 # it, the next run unblocks the ticket with his answer quoted.
-ROUTE_AFTER_DAYS = 14
+# 14 -> 1 day (ASK-7322, 2026-12-17). Ten open tickets sat on this wait with a named
+# route and no one acting; founder, same day: "we can't just have tickets sitting there
+# doing nothing and nobody knowing about it." The route itself is unchanged.
+ROUTE_AFTER_DAYS = 1
 CLAUDE_WRITE_RE = re.compile(r"\.claude/|sensitive[- ]path|settings(\.local)?\.json|harness (guard|permission)", re.I)
 CREDENTIAL_RE = re.compile(r"credential|\btoken\b|api[ _-]?key|log ?in\b|logged in|oauth|password|\baccount\b|secret", re.I)
 # The runner blocks of a park comment, the only part a runner wrote about THIS
@@ -1102,6 +1105,93 @@ def main(argv=None) -> int:
     return rc
 
 
+# A PARK THE CODE ALREADY OUTRAN (ASK-7322). Two Chief tickets were parked
+# `capability-probe: none` because the focus gate refused the worker's `gh pr create`.
+# Their PRs merged anyway (chief #586 APPROVE, chief #603 REQUEST CHANGES with 2 majors),
+# linear-not-done-reopen.py put both back in Backlog because the label was still on, and
+# a none probe has nothing to re-test, so both waited for ROUTE_AFTER_DAYS. A merged PR
+# answers "can the work be done": the block is cleared on the next run, Done when the
+# reviewer approved the merged head, back to the pool with the findings when not.
+# An approval with nits is an approval: the fleet merges on it (approve-with-nits = merge).
+APPROVED = ("APPROVE", "APPROVE WITH NITS")
+# The picker never offers these; the same set as cap-ladder.py DEAD_TYPES.
+CLOSED_TYPES = ("completed", "canceled", "duplicate")
+MERGED_PR_Q = """query($id:String!){issue(id:$id){attachments(first:50){nodes{url metadata}}}}"""
+REVIEWS_DIR = os.environ.get("KIPI_PR_REVIEWS_DIR") or os.path.expanduser("~/.config/kipi/pr-reviews")
+_PR_URL = re.compile(r"github\.com/([^/]+/[^/]+)/pull/(\d+)")
+_FINDING_ROW = re.compile(r"^(blocker|major|minor|nit)\|([^|]+)\|(.*)$", re.I | re.M)
+
+
+def merged_pr(ls, identifier: str) -> str | None:
+    """The URL of the issue's newest merged PR attachment, or None."""
+    nodes = (((ls.graphql(MERGED_PR_Q, {"id": identifier}) or {}).get("issue") or {})
+             .get("attachments") or {}).get("nodes") or []
+    urls = [n["url"] for n in nodes if "/pull/" in (n.get("url") or "")
+            and str((n.get("metadata") or {}).get("status") or "").lower() == "merged"]
+    return urls[-1] if urls else None
+
+
+def pr_facts(url: str) -> dict:
+    """{url, head, files, verdict, review, findings} for a merged PR. The verdict counts
+    only when the reviewer's record names the PR's head: a verdict on an older head did
+    not read the merged code. Read through gh and the reviewer's own record path rule."""
+    m = _PR_URL.search(url or "")
+    if not m:
+        return {"url": url}
+    slug, num = m.group(1), m.group(2)
+    gh = subprocess.run(["gh", "pr", "view", num, "-R", slug, "--json", "headRefOid,files"],
+                        capture_output=True, text=True, timeout=60)
+    try:
+        info = json.loads(gh.stdout) if gh.returncode == 0 else {}
+    except ValueError:
+        info = {}
+    head = info.get("headRefOid") or ""
+    rec_path = subprocess.run(
+        ["bash", "-c", '. "$1" >/dev/null 2>&1 || exit 2; verdict_record_path "$2" "$3" "$4"',
+         "_", str(HERE / "repo-slug-lib.sh"), REVIEWS_DIR, slug, num],
+        capture_output=True, text=True).stdout.strip()
+    try:
+        rec = json.load(open(rec_path))
+    except (OSError, ValueError):
+        rec = {}
+    verdict = rec.get("verdict") if head and rec.get("head_sha") == head else None
+    try:
+        text = open(rec.get("review") or "").read()
+    except OSError:
+        text = ""
+    return {"url": url, "head": head, "files": [f.get("path") for f in info.get("files") or []],
+            "verdict": verdict, "review": rec.get("review") or "",
+            "findings": [f"{a.lower()}: {b.strip()} ({c.strip()})" for a, b, c in _FINDING_ROW.findall(text)]}
+
+
+def route_merged(identifier: str, facts: dict, apply: bool) -> str:
+    """One line: what happened to a block whose PR merged. Writes only with apply."""
+    head = (facts.get("head") or "?")[:8]
+    if facts.get("verdict") in APPROVED:
+        why = (f"{facts['url']} merged with {facts['verdict']} recorded at its head {head}; the "
+               f"blocked:capability park is moot (capability_block_expiry.py).")
+        if not apply:
+            return f"merged + {facts['verdict']} at {head}: WOULD clear the block and move it to Done ({facts['url']})"
+        pr_args = [a for f in facts.get("files") or [] if f for a in ("--pr-file", f)]
+        outcome, rc, detail = unblock_then_post(
+            identifier, [("progress", why), ("complete", "--why", why, *pr_args)])
+        if outcome == NOOP:
+            return f"merged + {facts['verdict']} at {head}: noop, a concurrent run cleared it first ({detail[:160]})"
+        return f"merged + {facts['verdict']} at {head}: {outcome} ({detail[:160]})"
+    findings = facts.get("findings") or []
+    said = facts.get("verdict") or "no verdict recorded at the merged head"
+    note = (f"{facts['url']} merged, review: {said} at {head}. The block is cleared and the "
+            f"ticket goes back to the pool to fix these on a new PR. Findings ("
+            f"{facts.get('review') or 'no review file'}): " + ("; ".join(findings[:6]) or "none listed"))
+    if not apply:
+        return (f"merged + {said} at {head}: WOULD clear the block and return it to the pool "
+                f"with {len(findings)} finding(s) ({facts['url']})")
+    outcome, rc, detail = unblock_then_post(identifier, [("progress", note)])
+    if outcome == NOOP:
+        return f"merged + {said} at {head}: noop, a concurrent run cleared it first ({detail[:160]})"
+    return f"merged + {said} at {head}: {outcome}, back to the pool ({detail[:160]})"
+
+
 def _main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--repo-project", default=os.environ.get("REPO_PROJECT") or None,
@@ -1152,6 +1242,22 @@ def _main(argv=None) -> int:
         block_label_id = next(
             (n["id"] for n in (issue.get("labels") or {}).get("nodes", [])
              if n.get("name") == BLOCK_LABEL), None)
+        try:
+            url = merged_pr(ls, ident)
+        except ls.LinearAPIError as exc:
+            url = None
+            print(f"capability-expiry: {ident} attachments unreadable ({exc}) -- merged-PR check skipped")
+        state_type = (issue.get("state") or {}).get("type") or ""
+        if url and state_type in CLOSED_TYPES:
+            # A closed ticket is not in the pool; clearing its label would post a note
+            # on a finished or canceled ticket and move nothing.
+            print(f"capability-expiry: {ident} merged PR {url}, but the ticket is {state_type}; not routed")
+            counts["merged"] = counts.get("merged", 0) + 1
+            continue
+        if url:
+            print(f"capability-expiry: {ident} " + route_merged(ident, pr_facts(url), args.apply))
+            counts["merged"] = counts.get("merged", 0) + 1
+            continue
         try:
             probe = recorded_probe(ls, ident, parked_at(ls, ident, block_label_id))
         except ls.LinearAPIError as exc:
@@ -1246,6 +1352,7 @@ def _main(argv=None) -> int:
         "unblock_failed": counts["unblock_failed"],
         "unprobeable": counts["unprobeable"],
         "unrunnable_probe": counts["unknown"],
+        "merged_pr": counts.get("merged", 0),
         "applied": bool(args.apply),
     }))
     # A refused removal is the recovery path failing, so the process says so in
