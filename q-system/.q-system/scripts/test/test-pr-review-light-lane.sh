@@ -13,6 +13,10 @@
 # The real pr-review-agent.sh, change-size.py and review-tier.py are copied into a
 # fixture repo; gh and claude are stubs; HOME is a tmp dir. Nothing live is touched.
 set -uo pipefail
+# This suite stubs `claude` as the runner, so it asks for the Claude seat out loud;
+# without it the build and review route (RULE-2026-12-19-ROUTE, ASK-7393) would send
+# the run to fleet-run.sh and Bedrock. model_route.py reads this.
+export KIPI_ROUTE_SEAT=claude
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 SRC="$ROOT/q-system/.q-system/scripts"
 

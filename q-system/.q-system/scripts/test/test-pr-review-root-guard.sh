@@ -29,6 +29,7 @@ run_at() {
   dir="$repo/$rel"
   mkdir -p "$dir"
   cp "$AGENT" "$dir/pr-review-agent.sh"
+  cp "$(dirname "$AGENT")/fleet-run.sh" "$dir/fleet-run.sh"
   chmod +x "$dir/pr-review-agent.sh"
   set +e
   bash "$dir/pr-review-agent.sh" > "$OUTFILE" 2>&1

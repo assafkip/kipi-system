@@ -88,7 +88,7 @@ def _py_names_the_door(text: str) -> bool:
     return False
 UNSCANNED = [
     "cloud routines (they run off this machine)",
-    "binaries not named claude (opencode, codex exec, the anthropic SDK)",
+    "the anthropic SDK called in-process, and an agent launched through a variable not named for its binary (opencode, codex exec and bedrock launches are listed under other_agents since ASK-7393)",
     "claude -p assembled inside a shell string in Python",
     "a .py file with both a gated and a direct call (the gated check is per file)",
     "test directories and untracked files (call_sites skips them)",
@@ -118,7 +118,7 @@ def is_linked_worktree(top: Path) -> bool:
 
 
 def scan(checkouts: list[Path]) -> dict:
-    ungated, total, errors = [], 0, []
+    ungated, total, errors, others = [], 0, [], []
     for top in checkouts:
         try:
             sites, n = ungated_in(top)
@@ -127,8 +127,15 @@ def scan(checkouts: list[Path]) -> dict:
             continue
         total += n
         ungated += [{"checkout": str(top), "path": p} for p in sites]
+        # Listed, not alerted (ASK-7393): the fingerprint stays the ungated set, so this
+        # adds what the scan can see without filing a ticket for every opencode site.
+        try:
+            others += [{"checkout": str(top), "path": p, "kinds": k}
+                       for p, k in sorted(cs.agent_sites(top).items()) if k != ["claude"]]
+        except RuntimeError:
+            pass  # the same checkout already failed above and sits in errors
     return {"checkouts": len(checkouts), "sites": total, "ungated": ungated,
-            "errors": errors, "unscanned": UNSCANNED}
+            "other_agents": others, "errors": errors, "unscanned": UNSCANNED}
 
 
 def fingerprint(report: dict) -> str:

@@ -9,6 +9,10 @@
 #   run 2: Codex healthy, honest refusal (the run-F fixture, already in the suite)
 #   run 3: Codex outage again      -> expect 1 page.  ACTUAL: 0.
 set -uo pipefail
+# This suite stubs `claude` as the runner, so it asks for the Claude seat out loud;
+# without it the build and review route (RULE-2026-12-19-ROUTE, ASK-7393) would send
+# the run to fleet-run.sh and Bedrock. model_route.py reads this.
+export KIPI_ROUTE_SEAT=claude
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../.." && pwd)"
 WORKER="$REPO/q-system/.q-system/scripts/linear-worker.sh"
 WORK="$(mktemp -d)"

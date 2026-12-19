@@ -234,5 +234,41 @@
    "method": "how both models were judged"
   },
   "why": "RULE-2026-11-13-B. A worker or review class may resolve to a non-Opus model only when this receipt exists. None exists on 2026-11-13. ASK-4038's both-models test writes them."
+ },
+ "routes": {
+  "_": "RULE-2026-12-19-ROUTE (ASK-7393). Who BUILDS and who REVIEWS ticket work. A route outranks the job's Claude class rows for the CLI `pick`; the class rows stay as the Claude seat (`pick --seat claude`), which is the degraded reviewer and nothing else. Writer jobs (dor-drafting, fleet-triage, alert-triage) have no route and stay on Claude. Read only by model_route.py; pinned by tests/test_ticket_route.py.",
+  "founder": "2026-12-19, verbatim: \"when I open a new ticket, the mechanism should be that Opus writes it ... and then figure out how we can have the work be on cheaper models, especially because I have free Bedrock.\" / \"if one is out of credit, you gotta switch to the other account, and then if ... both of them are out of credits, then you switch to Kimi.\" / \"that needs to be for every single path in the code.\"",
+  "bedrock": {
+   "profile": "ktlyst",
+   "region": "us-east-1",
+   "why": "Measured 2026-12-19: this profile answers Ergo, Kimi K3/K3.1 and Nova; every Anthropic model is refused on the account, so Claude cannot move onto Bedrock."
+  },
+  "codex_homes": {
+   "primary": "~/.codex",
+   "secondary": "~/.codex-alt",
+   "why": "The founder's two Codex logins. A link is tried only when its home holds an auth.json, so a machine or a test HOME with no login skips it instead of failing a review."
+  },
+  "jobs": {
+   "worker": {
+    "build": "bedrock:us.amazon.ergo-1.0",
+    "on_unreachable": "hold",
+    "evidence": "chief 2026-12-17..19: 75 Ergo-built PRs, 72 merged, $157 of Bedrock credits; Claude usage per merged PR fell from about $18 to about $0.36. Held for P1 escapes by chief p1-gate (ASK-7390)."
+   },
+   "second-runner": {
+    "build": "bedrock:us.amazon.ergo-1.0",
+    "on_unreachable": "hold",
+    "evidence": "Same seat as the worker: the stand-in when Codex cannot take the second run. OpenCode has no Claude Code sensitive-path guard, which is the capability the second runner exists for."
+   },
+   "review": {
+    "chain": [
+     "codex:primary",
+     "codex:secondary",
+     "bedrock:us.moonshotai.kimi-k3.1",
+     "claude:seat"
+    ],
+    "degraded_from": "claude:seat",
+    "evidence": "Kimi through opencode returned 'The provided request is not valid' (2026-12-19); Converse direct answered, so bedrock_review.py calls Converse. Opus is the last link and is stamped degraded."
+   }
+  }
  }
 }

@@ -28,6 +28,10 @@
 # Isolation: everything runs in a mktemp dir; never touches the live
 # ~/.config/kipi/pr-reviews or the spillover ledger.
 set -uo pipefail
+# This suite stubs `claude` as the runner, so it asks for the Claude seat out loud;
+# without it the build and review route (RULE-2026-12-19-ROUTE, ASK-7393) would send
+# the run to fleet-run.sh and Bedrock. model_route.py reads this.
+export KIPI_ROUTE_SEAT=claude
 # NOT A BILLING TEST (ASK-4311). This suite stubs `claude` on PATH and tests its
 # own subject, so its runs take the plan path: KIPI_FLEET_API_KEYS=0 makes the
 # worker, the reviewer and the dispatcher call `env -u ANTHROPIC_API_KEY claude`
@@ -2632,7 +2636,8 @@ ok "codex is invoked with --skip-git-repo-check"
 # `codex exec` READS STDIN and hangs without a redirect (observed: "Reading
 # additional input from stdin..."). A stub cannot prove the redirect exists --
 # it would just inherit the suite's stdin -- so this is asserted on the source.
-grep -q 'codex exec.*</dev/null' "$REVIEWER" \
+# fleet-run.sh codex-exec execs codex with this same stdin (ASK-7393).
+grep -qE 'codex[- ]exec.*</dev/null' "$REVIEWER" \
   || fail "the codex dispatch has no </dev/null. codex exec reads stdin and hangs without it;
       at 3am that is a review that never returns until the 2400s bound kills it."
 ok "the codex dispatch redirects stdin from /dev/null"

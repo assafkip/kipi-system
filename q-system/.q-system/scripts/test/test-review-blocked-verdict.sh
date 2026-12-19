@@ -78,7 +78,8 @@ done
 block="$(sed -n '/^# codex-sandbox-begin/,/^# codex-sandbox-end/p' "$AGENT")"
 sb="$(HEAD_SHA_ISOLATED=1; eval "$block"; echo "$CODEX_SANDBOX")"
 [ "$sb" = "-s read-only" ] && ok "codex sandbox is read-only (no network) even in the isolated tree" || bad "codex sandbox is '$sb'"
-grep -qE '"codex exec [^"]*\$CODEX_SANDBOX' "$AGENT" && ok "codex exec uses CODEX_SANDBOX" || bad "codex exec ignores CODEX_SANDBOX"
+# Since ASK-7393 codex runs through fleet-run.sh, which takes the sandbox as --sandbox.
+grep -qE '"codex exec [^"]*\$CODEX_SANDBOX|fleet-run\.sh. review [^"]*--sandbox .\$CODEX_SANDBOX' "$AGENT" && ok "codex exec uses CODEX_SANDBOX" || bad "codex exec ignores CODEX_SANDBOX"
 grep -q 'network_access=true' "$AGENT" && bad "a network grant is still in pr-review-agent.sh" || ok "no network grant anywhere in the script"
 grep -qE '^if ! gh pr view "\$PR" \$KIPI_GH_REPO_ARGS > "\$PR_CONTEXT_DIR/pr.txt"' "$AGENT" && ok "the script fetches the PR before the review" || bad "no PR fetch before the review"
 grep -q 'PR_CONTEXT_DIR/pr.diff' "$AGENT" && ok "the prompt points at the fetched diff" || bad "the prompt does not point at the fetched diff"

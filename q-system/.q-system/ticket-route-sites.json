@@ -1,0 +1,33 @@
+{
+ "_": "RULE-2026-12-19-ROUTE (ASK-7393). Every tracked file in this repo that launches an agent (call_sites.agent_sites: claude -p, opencode run, codex exec, Bedrock), and what it does with ticket work. tests/test_ticket_route.py fails on a site with no row, a row whose file no longer launches, and a BUILD or REVIEW site that launches anything except through fleet-run.sh (or the Claude seat through $FLEET_CLAUDE). A new site lands here in the same PR that adds it.",
+ "classes": {
+  "BUILD": "builds a ticket: must route to the job's build seat through fleet-run.sh",
+  "REVIEW": "reviews a ticket's PR: must walk the review chain through fleet-run.sh; the Claude seat only as the degraded last link",
+  "WRITE": "writes or triages a ticket: stays on Claude (Opus, or Fable when the ticket needs it)",
+  "DOOR": "a launch door itself; the only place a raw opencode, codex or Bedrock launch may live",
+  "NOT-TICKET": "launches an agent for something that is not ticket work, or only mentions a launch in text"
+ },
+ "sites": {
+  "q-system/.q-system/scripts/linear-worker.sh": {"class": "BUILD", "jobs": ["worker", "second-runner"], "why": "the fleet worker's main run and its second-runner stand-in"},
+  "q-system/.q-system/scripts/pr-review-agent.sh": {"class": "REVIEW", "jobs": ["review"], "why": "the gating reviewer for every fleet PR"},
+  "q-system/.q-system/scripts/fleet-run.sh": {"class": "DOOR", "why": "the non-Claude door"},
+  "q-system/.q-system/scripts/bedrock_review.py": {"class": "DOOR", "why": "Bedrock Converse, called only by fleet-run.sh"},
+  "q-system/.q-system/scripts/linear-dor-drafter.py": {"class": "WRITE", "jobs": ["dor-drafting"], "why": "drafts a ticket's Definition of Ready"},
+  "q-system/.q-system/scripts/linear-triage.py": {"class": "WRITE", "jobs": ["fleet-triage"], "why": "triages new tickets"},
+  "q-system/.q-system/scripts/linear-alert-triage.py": {"class": "WRITE", "jobs": ["alert-triage"], "why": "triages alert tickets"},
+  "q-system/.q-system/scripts/fable-escalate.py": {"class": "WRITE", "why": "Fable triage packet when Opus is stuck; it does not implement"},
+  "plugins/prd-os/scripts/judgment_compiler.py": {"class": "WRITE", "why": "PRD finding triage receipts"},
+  "q-system/.q-system/scripts/open-loops-heartbeat.sh": {"class": "NOT-TICKET", "why": "advances open [needs you] loops in instances, not Linear tickets; its own model pin is out of this route"},
+  "q-system/.q-system/scripts/morning-brief.py": {"class": "NOT-TICKET", "why": "the day brief"},
+  "q-system/.q-system/scripts/lessons-distill.py": {"class": "NOT-TICKET", "why": "lesson distilling"},
+  "q-system/.q-system/scripts/granola-voice-synthesize.py": {"class": "NOT-TICKET", "why": "voice corpus synthesis"},
+  "q-system/.q-system/scripts/audhd-output-eval.py": {"class": "NOT-TICKET", "why": "output evaluation"},
+  "q-system/.q-system/scripts/design-reader-gate.py": {"class": "NOT-TICKET", "why": "design reader gate for site pages"},
+  "q-system/.q-system/scripts/probe_hook_envelope.py": {"class": "NOT-TICKET", "why": "founder-launched hook probe"},
+  "q-system/.q-system/scripts/skill-trigger-eval.py": {"class": "NOT-TICKET", "why": "skill trigger evaluation"},
+  "plugins/kipi-core/voiceloop/prompt_render.py": {"class": "NOT-TICKET", "why": "voice loop drafting (claude and opencode), content not ticket work"},
+  "plugins/kipi-core/voiceloop/call_sites.py": {"class": "NOT-TICKET", "why": "the detector; its patterns name the launches"},
+  "q-system/.q-system/scripts/fleet-model-gate-scan.py": {"class": "NOT-TICKET", "why": "the scan; its unscanned list names launches in text"},
+  "q-system/.q-system/scripts/review-redrive.py": {"class": "NOT-TICKET", "why": "a docstring quotes `codex exec`; it re-runs pr-review-agent.sh, which holds the route"}
+ }
+}
