@@ -1685,6 +1685,61 @@ def _claude_plugin(account, args, log):
     return None if p.returncode == 0 else "%s exited %d" % (what, p.returncode)
 
 
+# ------------------------------------------------- agents a backup must carry
+#
+# ASK-7398. Measured 2026-12-19: usage-pacer moved runs onto ~/.claude-routines
+# because ~/.claude hit 100% weekly, and no backup login had an agents/ dir. The
+# consulting reply lane runs `claude --agent ryan`; on the backup the CLI listed the
+# agents it had, without ryan, and exited 1, so 162 chief comment drafts failed with
+# "no draft survived". The hooks and plugins mirror above never looked at agents/.
+# Copied, not linked: a symlink into ~/.claude is the write claude-path-write-guard
+# refused (ASK-282), and a copy keeps each login readable on its own. Additive only:
+# a backup's own agent, even one that differs from the default, is left as it is.
+
+
+def _agent_files(config_dir):
+    """{file name: bytes} of the user agents a login carries (agents/*.md files)."""
+    d = os.path.join(config_dir, "agents")
+    try:
+        names = sorted(os.listdir(d))
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        raise Refusal("%s agents/ unreadable; nothing was written" % os.path.basename(config_dir))
+    out = {}
+    for n in names:
+        p = os.path.join(d, n)
+        if n.endswith(".md") and not n.startswith(".") and os.path.isfile(p):
+            try:
+                with open(p, "rb") as fh:
+                    out[n] = fh.read()
+            except OSError:
+                raise Refusal("agent %s unreadable; nothing was written" % n)
+    return out
+
+
+def _agent_plan(cf, default_agents, account):
+    """(agent file names to copy into `account`, notes). Read only."""
+    d = os.path.join(account, "agents")
+    try:
+        present = set(os.listdir(d))
+    except FileNotFoundError:
+        present = set()
+    except OSError:
+        raise Refusal("%s agents/ unreadable; nothing was written" % cf.label(account))
+    own = _agent_files(account)
+    add = sorted(n for n in default_agents if n not in present)
+    notes = ["%s: agent %s differs from default, left as it is" % (cf.label(account), n)
+             for n in sorted(default_agents) if n in own and own[n] != default_agents[n]]
+    return add, notes
+
+
+def _write_agent(path, data):
+    """Create one agent file. "x": never overwrites a file that appeared after staging."""
+    with open(path, "xb") as fh:
+        fh.write(data)
+
+
 def _write_atomic(path, text):
     tmp_path = path + ".claude-changes.tmp"
     with open(tmp_path, "w", encoding="utf-8") as fh:
@@ -1699,8 +1754,8 @@ def mirror_logins(root):
     then restored. One line out, naming logins by label, never by path."""
     import fcntl
     cf = _failover_module()
-    log = ["mirror-logins: add the default login's hooks and enabled plugins to every "
-           "listed backup"]
+    log = ["mirror-logins: add the default login's hooks, enabled plugins and user "
+           "agents to every listed backup"]
     default = cf.default_dir()
     default_settings = _read_login_settings(cf, default)
     backups = [a for a in cf.accounts() if not cf._same(a, default)]
@@ -1741,6 +1796,9 @@ def _mirror_locked(cf, root, log, default, default_settings, backups, lock_dir):
     # logins are never left half mirrored.
     staged = []
     notes = []
+    agent_notes = []
+    default_agents = _agent_files(default)
+    agents_for = {}
     for a in backups:
         before = _read_login_settings(cf, a)
         steps, enable, why = _plugin_plan(cf, default, a, before, default_settings)
@@ -1748,13 +1806,15 @@ def _mirror_locked(cf, root, log, default, default_settings, backups, lock_dir):
         bad = _mirror_ratchet(cf, a, before, after, default_settings)
         if bad:
             raise Refusal("mirror ratchet: %s; nothing was written" % bad)
+        agents_for[a], differ = _agent_plan(cf, default_agents, a)
         staged.append((a, before, steps, enable, added))
         notes.extend(why)
-        log.append("staged %s: +%d hook(s), +%d plugin(s), %d plugin step(s)"
-                   % (cf.label(a), added, len(enable), len(steps)))
-    log.extend(notes)
+        agent_notes.extend(differ)
+        log.append("staged %s: +%d hook(s), +%d plugin(s), %d plugin step(s), +%d agent(s)"
+                   % (cf.label(a), added, len(enable), len(steps), len(agents_for[a])))
+    log.extend(notes + agent_notes)
 
-    todo = [s for s in staged if s[2] or s[3] or s[4]]
+    todo = [s for s in staged if s[2] or s[3] or s[4] or agents_for[s[0]]]
     if todo:
         stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
         backup_dir = os.path.join(lock_dir, ".backups", "mirror-logins-%s" % stamp)
@@ -1773,6 +1833,7 @@ def _mirror_locked(cf, root, log, default, default_settings, backups, lock_dir):
                     snaps[(a, rel)] = None
         log.append("backup: %s" % backup_dir)
         written = []
+        agents_made, dirs_made = [], []
         failed = None
         try:
             for a, before, steps, enable, _ in todo:
@@ -1804,6 +1865,26 @@ def _mirror_locked(cf, root, log, default, default_settings, backups, lock_dir):
                     if isinstance(landed, dict) else "%s: not a settings object" % cf.label(a)
                 if failed:
                     break
+                adir = os.path.join(a, "agents")
+                if agents_for[a] and not os.path.isdir(adir):
+                    os.mkdir(adir)
+                    dirs_made.append(adir)
+                for n in agents_for[a]:
+                    dst = os.path.join(adir, n)
+                    if os.path.lexists(dst):
+                        failed = "%s: agent %s appeared during the run" % (cf.label(a), n)
+                        break
+                    agents_made.append(dst)
+                    _write_agent(dst, default_agents[n])
+                    # Read back, byte for byte: the run that breaks is the one that
+                    # trusts its own write (same rule as the settings ratchet above).
+                    with open(dst, "rb") as fh:
+                        if fh.read() != default_agents[n]:
+                            failed = "%s: agent %s landed different from default" % (
+                                cf.label(a), n)
+                            break
+                if failed:
+                    break
         except OSError as exc:
             failed = "write failed: %s" % _snip(str(exc))
         if failed:
@@ -1817,6 +1898,12 @@ def _mirror_locked(cf, root, log, default, default_settings, backups, lock_dir):
                         shutil.copy2(keep, path)
                     elif os.path.isfile(path):
                         os.remove(path)   # one registry file the CLI created, not a tree
+            for path in agents_made:       # only files this run created
+                if os.path.isfile(path):
+                    os.remove(path)
+            for d in dirs_made:            # rmdir: removes only an empty dir we made
+                with contextlib.suppress(OSError):
+                    os.rmdir(d)
             log.append("AUTO-REVERTED from %s (plugin cache dirs the CLI fetched are left, "
                        "unregistered)" % backup_dir)
             return emit("REVERTED mirror-logins: %s, %d login(s) restored"
@@ -1828,11 +1915,14 @@ def _mirror_locked(cf, root, log, default, default_settings, backups, lock_dir):
     tail = "parity ok" if not gaps else "%d parity gap(s) remain: %s" % (len(gaps), gaps[0])
     if notes:
         tail += "; %d plugin(s) left: %s" % (len(notes), notes[0])
+    if agent_notes:
+        tail += "; %d agent(s) differ: %s" % (len(agent_notes), agent_notes[0])
     if not todo:
-        return emit("OK already-applied mirror-logins: no hook or plugin to add, %s" % tail,
-                    log, root, 0)
+        return emit("OK already-applied mirror-logins: no hook, plugin or agent to add, %s"
+                    % tail, log, root, 0)
     return emit("OK mirrored %s; %s" % (", ".join(
-        "%s +%d hook(s) +%d plugin(s)" % (cf.label(a), n, len(en))
+        "%s +%d hook(s) +%d plugin(s) +%d agent(s)" % (cf.label(a), n, len(en),
+                                                       len(agents_for[a]))
         for a, _, _, en, n in todo), tail), log, root, 0)
 
 

@@ -634,3 +634,71 @@ def test_the_ratchet_never_flips_a_backup_value():
                               "extraKnownMarketplaces": {"kipi": {"source": {
                                   "source": "github", "repo": "example/kipi"}}}}, DEFAULT)
     assert ok is None
+
+
+# ------------------------------------------------- agents the mirror must carry ----
+# ASK-7398, measured 2026-12-19: usage-pacer moved runs onto ~/.claude-routines, which
+# had no agents/. The reply lane's `claude --agent ryan` exited 1 there, and every chief
+# comment draft failed. The mirror copies the default's user agents; may_switch refuses
+# to move an --agent run to a login that lacks the agent.
+RYAN = b"---\nname: ryan\ndescription: investigator\n---\n\nBody \xe2\x80\x94 bytes.\n"
+
+
+def _agent(config_dir, name, body):
+    d = Path(config_dir) / "agents"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / name).write_bytes(body)
+
+
+@pytest.fixture
+def agent_gap(logins):
+    _agent(logins / ".claude", "ryan.md", RYAN)
+    _agent(logins / ".claude", "cole.md.bak-1", b"not an agent")
+    (logins / "repo").mkdir()
+    return logins
+
+
+def test_mirror_copies_default_agents_byte_identical(agent_gap):
+    routines = agent_gap / ".claude-routines" / "agents"
+    assert not routines.exists()
+    p = _mirror(agent_gap / "repo")
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert "routines +0 hook(s) +0 plugin(s) +1 agent(s)" in p.stdout, p.stdout
+    for login in (".claude-routines", ".claude-bots"):
+        assert (agent_gap / login / "agents" / "ryan.md").read_bytes() == RYAN
+        assert not (agent_gap / login / "agents" / "cole.md.bak-1").exists()  # *.md only
+    again = _mirror(agent_gap / "repo")
+    assert again.returncode == 0 and "already-applied" in again.stdout, again.stdout
+
+
+def test_mirror_never_overwrites_a_backup_own_agent(agent_gap):
+    _agent(agent_gap / ".claude-bots", "ryan.md", b"---\nname: ryan\n---\nbots own\n")
+    p = _mirror(agent_gap / "repo")
+    assert p.returncode == 0, p.stdout
+    assert (agent_gap / ".claude-bots" / "agents" / "ryan.md").read_bytes() == \
+        b"---\nname: ryan\n---\nbots own\n"
+    assert "1 agent(s) differ: bots: agent ryan.md differs" in p.stdout, p.stdout
+
+
+def test_mirror_reverts_an_agent_that_lands_different(agent_gap, monkeypatch, capsys):
+    # Negative self-test of the read-back: a torn agent write is removed, and the
+    # agents/ dir the run created goes with it.
+    eng = _engine()
+    monkeypatch.setattr(eng, "_write_agent",
+                        lambda path, data: Path(path).write_bytes(data[:10]))
+    assert eng.main(["--mirror-logins", "--root", str(agent_gap / "repo")]) == 3
+    assert "landed different" in capsys.readouterr().out
+    assert not (agent_gap / ".claude-bots" / "agents").exists()
+    assert not (agent_gap / ".claude-routines" / "agents").exists()
+
+
+def test_may_switch_refuses_an_agent_run_to_a_login_without_the_agent(agent_gap):
+    src, dst = str(agent_gap / ".claude"), str(agent_gap / ".claude-routines")
+    for cmd in (["claude", "-p", "--agent", "ryan"], ["claude", "-p", "--agent=ryan"],
+                ["claude", "-p", "--agent", "ryan", "--tools", ""]):
+        assert cf.may_switch(cmd, src, dst) == "routines lacks agent ryan of default", cmd
+    assert cf.may_switch(["claude", "-p", "x"], src, dst) is None
+    # An agent the source does not carry either (project or plugin agent) is no gap.
+    assert cf.may_switch(["claude", "-p", "--agent", "cole"], src, dst) is None
+    _agent(agent_gap / ".claude-routines", "investigator.md", RYAN)  # matched by name:
+    assert cf.may_switch(["claude", "-p", "--agent", "ryan"], src, dst) is None

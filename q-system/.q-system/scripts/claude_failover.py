@@ -270,8 +270,51 @@ def tool_less(cmd):
     return any(a == "--tools" and b == "" for a, b in zip(cmd, cmd[1:]))
 
 
+def _agent_named(cmd):
+    """The X of `--agent X` / `--agent=X` in a claude command, else None."""
+    for a, b in zip(cmd, list(cmd[1:]) + [None]):
+        if a == "--agent":
+            return b
+        if isinstance(a, str) and a.startswith("--agent="):
+            return a.split("=", 1)[1]
+    return None
+
+
+def _user_agents(config_dir):
+    """Names of the user agents a login carries: each agents/*.md file stem and the
+    `name:` in its frontmatter (the CLI resolves --agent by that name)."""
+    d = os.path.join(config_dir, "agents")
+    try:
+        files = [n for n in os.listdir(d) if n.endswith(".md") and not n.startswith(".")]
+    except OSError:
+        return set()
+    names = set()
+    for n in files:
+        names.add(n[:-3])
+        try:
+            with open(os.path.join(d, n), encoding="utf-8", errors="replace") as fh:
+                head = fh.read(4096).splitlines()
+        except OSError:
+            continue
+        if head and head[0].strip() == "---":
+            for line in head[1:]:
+                if line.strip() == "---":
+                    break
+                if line.startswith("name:"):
+                    names.add(line.split(":", 1)[1].strip().strip("\"'"))
+    return names
+
+
 def may_switch(cmd, src, dst):
     """None when `cmd` may move from account `src` to `dst`, else why not (difference 2)."""
+    # ASK-7398: checked before tool_less, because a tool-less run still needs its agent.
+    # The reply lane's `--agent ryan` failed with rc 1 on ~/.claude-routines, which had
+    # no agents/, while parity read only hooks and called the move safe. Refused only
+    # when the source carries the agent: one from a project or plugin dir is not a
+    # user-layer difference between the two logins.
+    agent = _agent_named(cmd)
+    if agent and agent in _user_agents(src) and agent not in _user_agents(dst):
+        return "%s lacks agent %s of %s" % (label(dst), agent, label(src))
     if tool_less(cmd):
         return None
     have, want = _hooks(dst), _hooks(src)
