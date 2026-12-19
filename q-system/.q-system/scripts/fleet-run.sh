@@ -62,6 +62,145 @@ probe() {  # probe <bedrock-model-id>
   fi
 }
 
+# THE FIXED TEST BUDGET (ASK-7422). The founder's ruling is per-issue, not a
+# broad regression sweep. Prepended here, at the door, so EVERY build:bedrock
+# caller gets it; nothing downstream has to remember to add it.
+ergo_build_prompt() {  # ergo_build_prompt <ticket-prompt>
+  cat <<'EOF'
+TEST BUDGET (fixed per issue; this overrides any broader test habit):
+- Run the required check from this ticket plus one mutant per new decision point, each against the one test file that should kill it.
+- Run only the test file(s) named in this ticket and the one test file you add. Use at most one neighbouring test file, named by path, and only when it calls the changed function by name and the change alters that function's contract.
+- No main suite, no sweeps, no bare pytest over a directory. CI runs the full suite once per PR.
+
+EOF
+  printf '%s' "$1"
+}
+
+# EVERY SHELL COMMAND GETS A HARD 120s TIMEOUT (ASK-7422). OpenCode's own
+# foreground timer MOVES a command to the background at 120s; it does not stop
+# it, which is how 11 commands survived for hours. Its config has no hard bash
+# timeout either. The wrapper below is injected as this build's shell, so every
+# shell call, including a subagent's, runs under the same cap. The worker's
+# 1800s wall clock stays separate: this bounds one command, not the whole build.
+# KIPI_FLEET_SHELL_TIMEOUT is a test seam; the worker never sets it.
+SHELL_TIMEOUT_SECONDS=120
+case "${KIPI_FLEET_SHELL_TIMEOUT:-}" in
+  "") ;;
+  *[!0-9]*|0) echo "fleet-run: KIPI_FLEET_SHELL_TIMEOUT='${KIPI_FLEET_SHELL_TIMEOUT}' is not a positive whole number; using 120" >&2 ;;
+  *) SHELL_TIMEOUT_SECONDS="$KIPI_FLEET_SHELL_TIMEOUT" ;;
+esac
+export KIPI_FLEET_SHELL_TIMEOUT="$SHELL_TIMEOUT_SECONDS"
+
+# prepare_timeout_shell: write the shell wrapper and print its path. Kept in
+# KIPI_STATE_DIR rather than a shared /tmp path so another user cannot replace
+# a command runner between builds. The child deliberately stays in OpenCode's
+# process group: the worker's 1800s kill must still reach it.
+prepare_timeout_shell() {
+  local dir="${KIPI_STATE_DIR:-$HOME/.config/kipi}/fleet-shell"
+  local wrapper="$dir/opencode-shell-timeout" tmp="$dir/.opencode-shell-timeout.$$"
+  mkdir -p "$dir" 2>/dev/null || return 1
+  cat > "$tmp" <<'PY'
+#!/usr/bin/env python3
+import os
+import signal
+import subprocess
+import sys
+import time
+
+limit = int(os.environ.get("KIPI_FLEET_SHELL_TIMEOUT", "120"))
+shell = os.environ.get("KIPI_FLEET_REAL_SHELL") or os.environ.get("SHELL") or "/bin/zsh"
+if not os.path.isfile(shell) or not os.access(shell, os.X_OK):
+    shell = "/bin/zsh"
+command = sys.argv[2] if len(sys.argv) > 2 and sys.argv[1] == "-c" else " ".join(sys.argv[1:])
+
+
+def descendants(root):
+    try:
+        rows = subprocess.check_output(["ps", "-eo", "pid=,ppid="], text=True).splitlines()
+    except Exception:
+        return []
+    kids = {}
+    for row in rows:
+        parts = row.split()
+        if len(parts) != 2:
+            continue
+        try:
+            pid, ppid = int(parts[0]), int(parts[1])
+        except ValueError:
+            continue
+        kids.setdefault(ppid, []).append(pid)
+    found, stack = [], list(kids.get(root, ()))
+    while stack:
+        pid = stack.pop()
+        found.append(pid)
+        stack.extend(kids.get(pid, ()))
+    return found
+
+
+def alive(pid):
+    try:
+        stat = subprocess.check_output(["ps", "-o", "stat=", "-p", str(pid)],
+                                       text=True, stderr=subprocess.DEVNULL).strip()
+    except Exception:
+        return False
+    return bool(stat) and not stat.startswith("Z")
+
+
+child = subprocess.Popen([shell, "-c", command])
+try:
+    rc = child.wait(timeout=limit)
+except subprocess.TimeoutExpired:
+    victims = descendants(child.pid) + [child.pid]
+    for pid in victims:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    deadline = time.monotonic() + 1
+    while time.monotonic() < deadline and any(alive(pid) for pid in victims):
+        time.sleep(0.05)
+    for pid in victims:
+        if alive(pid):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+    try:
+        child.wait(timeout=1)
+    except Exception:
+        pass
+    shown = " ".join(command.split())
+    if len(shown) > 200:
+        shown = shown[:197] + "..."
+    print("fleet-run: HANG KILLED after %ss: %s" % (limit, shown), file=sys.stderr, flush=True)
+    sys.exit(124)
+sys.exit(128 + -rc if rc < 0 else rc)
+PY
+  chmod +x "$tmp" 2>/dev/null && mv -f "$tmp" "$wrapper" 2>/dev/null || {
+    rm -f "$tmp" 2>/dev/null
+    return 1
+  }
+  printf '%s\n' "$wrapper"
+}
+
+# OPENCODE_CONFIG_CONTENT sits above project config, so the build cannot be
+# talked out of its shell cap by a target repo's opencode.json. Existing content
+# is preserved; only `shell` is replaced.
+timeout_config() {  # timeout_config <wrapper>
+  python3 - "$1" <<'PY'
+import json, os, sys
+raw = os.environ.get("OPENCODE_CONFIG_CONTENT", "").strip()
+try:
+    cfg = json.loads(raw) if raw else {}
+except Exception:
+    cfg = {}
+if not isinstance(cfg, dict):
+    cfg = {}
+cfg["shell"] = sys.argv[1]
+print(json.dumps(cfg, separators=(",", ":")))
+PY
+}
+
 verb="${1:-}"; shift || true
 MODEL=""; DIR=""; PROMPT_FILE=""; CONTEXT_DIR=""; ROOT=""; CODEX_MODEL=""; SANDBOX="-s read-only"
 while [ $# -gt 0 ]; do
@@ -88,7 +227,12 @@ case "$verb:$MODEL" in
     # --auto: headless, no permission prompts (proven 2026-12-19, opencode 1.19.5;
     # there is no --standalone flag). Plain text out, not --format json, so the
     # worker's log and its environmental classifier read the same bytes as before.
-    exec "$OPENCODE" run -m "amazon-bedrock/$id" --auto --dir "$DIR" "$1"
+    timeout_shell="$(prepare_timeout_shell)" || die "could not install the 120s shell timeout"
+    [ -x "$timeout_shell" ] || die "shell timeout wrapper is not executable: $timeout_shell"
+    OPENCODE_CONFIG_CONTENT="$(timeout_config "$timeout_shell")" || die "could not configure the shell timeout"
+    export OPENCODE_CONFIG_CONTENT
+    export KIPI_FLEET_REAL_SHELL="${KIPI_FLEET_REAL_SHELL:-${SHELL:-/bin/zsh}}"
+    exec "$OPENCODE" run -m "amazon-bedrock/$id" --auto --dir "$DIR" "$(ergo_build_prompt "$1")"
     ;;
   review:bedrock:*)
     id="${MODEL#bedrock:}"

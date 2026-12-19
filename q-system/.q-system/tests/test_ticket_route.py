@@ -18,6 +18,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -162,7 +163,10 @@ class Door(unittest.TestCase):
         r = self.door("build", "--model", ERGO, "--dir", str(self.tmp), "--", "do it", KIPI_BEDROCK_PROBE="true")
         self.assertEqual(r.returncode, 0, r.stderr)
         argv = (self.tmp / "oc.argv").read_text().splitlines()
-        self.assertEqual(argv, ["run", "-m", "amazon-bedrock/us.amazon.ergo-1.0", "--auto", "--dir", str(self.tmp), "do it"])
+        self.assertEqual(argv[:6], ["run", "-m", "amazon-bedrock/us.amazon.ergo-1.0", "--auto", "--dir", str(self.tmp)])
+        prompt = "\n".join(argv[6:])
+        self.assertTrue(prompt.startswith("TEST BUDGET"), prompt[:200])
+        self.assertTrue(prompt.endswith("do it"), prompt[-200:])
 
     def test_bedrock_down_is_the_hold_marker_alone(self):
         r = self.door("build", "--model", ERGO, "--dir", str(self.tmp), "--", "do it", KIPI_BEDROCK_PROBE="false")
@@ -222,6 +226,85 @@ class Door(unittest.TestCase):
                       KIPI_AWS_BIN=str(aws))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.strip(), "VERDICT: APPROVE")
+
+
+class ErgoBuildBudget(unittest.TestCase):
+    """ASK-7422: the build door carries the fixed test budget and a hard
+    per-command shell timeout. No live model: opencode is a stub."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.home = self.tmp / "home"
+        self.home.mkdir()
+        self.state = self.tmp / "state"
+        self.opencode = self.tmp / "opencode-stub"
+
+    def env(self, **extra):
+        env = dict(
+            os.environ,
+            HOME=str(self.home),
+            KIPI_STATE_DIR=str(self.state),
+            KIPI_OPENCODE_BIN=str(self.opencode),
+            KIPI_BEDROCK_PROBE="true",
+        )
+        env.pop("KIPI_ROUTE_SEAT", None)
+        env.pop("OPENCODE_CONFIG_CONTENT", None)
+        env.update(extra)
+        return env
+
+    def build(self, timeout=10, **extra):
+        return subprocess.run(
+            ["bash", str(SCRIPTS / DOOR), "build", "--model", ERGO,
+             "--dir", str(self.tmp), "--", "work the ticket"],
+            capture_output=True, text=True, env=self.env(**extra), timeout=timeout,
+        )
+
+    def write_stub(self, body):
+        self.opencode.write_text("#!/usr/bin/env bash\n" + body)
+        self.opencode.chmod(0o755)
+
+    def test_build_prompt_carries_the_fixed_test_budget(self):
+        self.write_stub(
+            f'printf "%s\\n" "$@" > "{self.tmp}/argv"\n'
+            'for last do :; done\n'
+            f'printf "%s" "$last" > "{self.tmp}/prompt"\n'
+            f'printf "%s" "${{OPENCODE_CONFIG_CONTENT:-}}" > "{self.tmp}/config"\n'
+            f'printf "%s" "${{KIPI_FLEET_SHELL_TIMEOUT:-}}" > "{self.tmp}/timeout"\n'
+            'echo built\n'
+        )
+        r = self.build()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        prompt = (self.tmp / "prompt").read_text()
+        self.assertTrue(prompt.startswith("TEST BUDGET"), prompt[:300])
+        self.assertIn("one mutant per new decision point", prompt)
+        self.assertIn("No main suite", prompt)
+        self.assertIn("at most one neighbouring test file", prompt)
+        self.assertEqual((self.tmp / "timeout").read_text(), "120")
+        config = json.loads((self.tmp / "config").read_text())
+        self.assertTrue(Path(config["shell"]).is_file(), config)
+
+    def test_hung_tool_command_is_killed_at_the_cap_and_named(self):
+        self.write_stub(
+            'shell="$(python3 -c \'import json,os; '
+            'print(json.loads(os.environ.get("OPENCODE_CONFIG_CONTENT", "{}")).get("shell", ""))\')"\n'
+            'if [ -z "$shell" ]; then\n'
+            '  sleep 600\n'
+            '  exit $?\n'
+            'fi\n'
+            '"$shell" -c "sleep 600"\n'
+            'rc=$?\n'
+            'echo "stub tool command exited $rc"\n'
+            'exit "$rc"\n'
+        )
+        started = time.monotonic()
+        r = self.build(timeout=8, KIPI_FLEET_SHELL_TIMEOUT="2")
+        elapsed = time.monotonic() - started
+        out = r.stdout + r.stderr
+        self.assertLess(elapsed, 7, out)
+        self.assertEqual(r.returncode, 124, out)
+        self.assertIn("HANG KILLED", out)
+        self.assertIn("sleep 600", out)
+        self.assertIn("2s", out)
 
 
 if __name__ == "__main__":
