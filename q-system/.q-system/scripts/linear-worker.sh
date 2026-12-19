@@ -624,7 +624,15 @@ RUNNER_SENTINEL_EXCLUDES=(':(exclude).sana-needs-scope*' ':(exclude).sana-blocke
 commit_runner_edits() {
   local tree="$1" issue="$2" subject="$3"
   [ -n "$(git -C "$tree" status --porcelain -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" 2>/dev/null)" ] || return 1
-  git -C "$tree" add -A -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" >>"$LOG" 2>&1 || { say "WARN: $issue: git add failed in $tree; edits left uncommitted"; return 1; }
+  # Stage everything, then unstage the sentinels (ASK-7425). An exclude pathspec
+  # that names a gitignored file (.linear-claims.json) makes `git add` exit 1, so
+  # on ASK-7417 Ergo's tested edits were left uncommitted. A plain add never
+  # stages an ignored file, and the reset takes back any unignored sentinel.
+  git -C "$tree" add -A -- . >>"$LOG" 2>&1 || { say "WARN: $issue: git add failed in $tree; edits left uncommitted"; return 1; }
+  local staged_sentinels
+  staged_sentinels="$(git -C "$tree" diff --cached --name-only -- "${RUNNER_SENTINEL_EXCLUDES[@]/#:(exclude)/}" 2>/dev/null)"
+  [ -z "$staged_sentinels" ] || printf '%s\n' "$staged_sentinels" | while IFS= read -r f; do git -C "$tree" reset -q -- "$f" >>"$LOG" 2>&1; done
+  [ -n "$(git -C "$tree" diff --cached --name-only 2>/dev/null)" ] || return 1
   if git -C "$tree" commit -q -m "$subject ($issue)" >>"$LOG" 2>&1; then
     say "$issue: the worker committed the runner's edits: $subject"
     return 0
