@@ -26,7 +26,7 @@ else
 fi
 cp "$SCRIPT_DIR/../repo-slug-lib.sh" "$W/repo-slug-lib.sh"
 # The derived gate-file list reads the agent beside the lib, so mirror the real layout.
-cp "$SCRIPT_DIR/../pr-review-agent.sh" "$W/pr-review-agent.sh" "$W/fleet-run.sh"
+cp "$SCRIPT_DIR/../pr-review-agent.sh" "$W/pr-review-agent.sh"
 if [ "${KIPI_TEST_MUTANT:-}" = "anypush" ]; then
   python3 - "$W/lib.sh" <<'PY'
 import sys
