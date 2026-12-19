@@ -52,6 +52,7 @@ cat > "$STUB/gh" <<EOF
 case "\$*" in
   *"pr view"*"headRefOid"*) printf '%s\t%s\n' "\$(cat "$WORK/head")" "a PR title" ;;
   *"pr view"*"baseRefName"*) echo main ;;
+  *"pr view"*)               echo "DESCRIPTION_UNIQUE_7393" ;;
   *"pr diff"*)              echo "+WORK_LINE_UNIQUE_7393" ;;
   *"pr comment"*)           echo "https://github.com/example-owner/example-repo/pull/1#issuecomment-1" ;;
   *"api"*)                  echo '{}' ;;
@@ -130,6 +131,7 @@ run_case credit credit ok
 [ "$(field reviewed_by)" = "bedrock:us.moonshotai.kimi-k3.1" ] || fail "C: reviewed_by=$(field reviewed_by):
 $(grep -i 'chain\|bedrock' "$WORK/out.$n")"
 grep -q "WORK_LINE_UNIQUE_7393" "$WORK/converse.req" || fail "C: the PR diff was not inlined into the Converse request"
+grep -q "DESCRIPTION_UNIQUE_7393" "$WORK/converse.req" || fail "C: the PR description was not inlined into the Converse request"
 grep -q '"us.moonshotai.kimi-k3.1"' "$WORK/converse.req" || fail "C: Converse asked for another model"
 [ "$(field degraded)" = "False" ] || fail "C: a Kimi review was stamped degraded"
 [ "$(calls claude)" = 0 ] || fail "C: claude was called"

@@ -38,7 +38,11 @@ HERE = Path(__file__).resolve().parent
 # turning a review into a timeout. Measured: the largest pr.diff in
 # ~/.config/kipi/pr-reviews context dirs this month was under 300 KB.
 CONTEXT_CAP = 400_000
-CONTEXT_FILES = ("pr.files", "pr.diff")
+# pr.txt is `gh pr view`: the title and description, so Kimi can judge the change
+# against its stated goal (PR #1281 round 1, major). Kimi has no file tools, so
+# repository files beyond the diff never reach it; that limit is why it is the
+# third link, after two Codex reviews that can read the tree.
+CONTEXT_FILES = ("pr.txt", "pr.files", "pr.diff")
 EXIT_UNREACHABLE = 75
 
 
