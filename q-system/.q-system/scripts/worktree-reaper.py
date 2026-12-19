@@ -649,13 +649,33 @@ def salvage_verdict(wt: str, why: str, repos: dict, held: list[str], cfg: dict,
 
 def _snapshot(wt: str, gitdir: str, head: str) -> str | None:
     """Tree id of HEAD plus every modified and untracked file. The index is a
-    throwaway inside gitdir, so the tree's own index never changes."""
+    throwaway inside gitdir, so the tree's own index never changes.
+
+    Sparse trees (ASK-7414): plain `add -A` exits non-zero on them, so every
+    sparse tree was "could not snapshot" and the reaper freed 0 bytes of 1.7 GB.
+    `--sparse` alone is a trap: a fresh read-tree index has no skip-worktree bits,
+    so every out-of-cone file looks deleted and the bundle is a wrong copy of the
+    work. So the bits are copied from the tree's real index first (`ls-files -t`
+    marks them S). Out-of-cone paths then stay as HEAD has them, and an untracked
+    file that sits outside the cone is still captured, because it is real work."""
     env = dict(os.environ, GIT_INDEX_FILE=os.path.join(gitdir, "kipi-salvage.index"))
     try:
-        for args in (("read-tree", head), ("add", "-A")):
-            if subprocess.run(["git", "-C", wt, *args], env=env, capture_output=True,
+        if subprocess.run(["git", "-C", wt, "read-tree", head], env=env, capture_output=True,
+                          timeout=600).returncode != 0:
+            return None
+        real = subprocess.run(["git", "-C", wt, "ls-files", "-t", "-z"], capture_output=True,
+                              timeout=600)
+        if real.returncode != 0:
+            return None
+        skipped = b"\0".join(e[2:] for e in real.stdout.split(b"\0") if e[:2] == b"S ")
+        if skipped:
+            if subprocess.run(["git", "-C", wt, "update-index", "--skip-worktree", "-z",
+                               "--stdin"], env=env, input=skipped + b"\0", capture_output=True,
                               timeout=600).returncode != 0:
                 return None
+        if subprocess.run(["git", "-C", wt, "add", "-A", "--sparse"], env=env,
+                          capture_output=True, timeout=600).returncode != 0:
+            return None
         out = subprocess.run(["git", "-C", wt, "write-tree"], env=env, capture_output=True,
                              text=True, timeout=120)
         return out.stdout.strip() if out.returncode == 0 else None

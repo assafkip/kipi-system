@@ -1083,3 +1083,40 @@ def test_the_shipped_config_litter_list_covers_the_measured_paths(env):
               "q-system/output/rca/rca-ask-401-round-cap-2026-11-10.md",
               "q-system/.q-system/scripts/worktree-reaper.py"):
         assert not mod._all_litter([p], {"litter_paths": pats}), p
+
+
+def test_a_sparse_tree_snapshots_its_change_and_keeps_out_of_cone_files_as_head_has_them(env):
+    """ASK-7414: `add -A` exits non-zero on a sparse tree, so no sparse tree could be
+    salvaged or reaped. A bare `--sparse` would instead record every out-of-cone file
+    as deleted. The snapshot must hold the in-cone edit, an untracked out-of-cone file,
+    and the HEAD blob of every tracked out-of-cone path."""
+    wt = env.make("sparse")
+    (wt / "inside").mkdir()
+    (wt / "outside").mkdir()
+    (wt / "inside" / "y.txt").write_text("y0\n")
+    (wt / "outside" / "x.txt").write_text("x0\n")
+    git(wt, "add", ".")
+    git(wt, "commit", "-qm", "dirs")
+    git(wt, "sparse-checkout", "set", "--no-cone", "/*", "!/outside/")
+    assert not (wt / "outside" / "x.txt").exists()
+    (wt / "inside" / "y.txt").write_text("y1\n")
+    (wt / "outside").mkdir(exist_ok=True)
+    (wt / "outside" / "new.txt").write_text("n\n")
+    gitdir = git(wt, "rev-parse", "--absolute-git-dir")
+    head = git(wt, "rev-parse", "HEAD")
+    tree = mod._snapshot(str(wt), gitdir, head)
+    assert tree, "a sparse tree must snapshot"
+
+    def blob(path):
+        r = subprocess.run(["git", "-C", str(wt), "rev-parse", f"{tree}:{path}"],
+                           capture_output=True, text=True)
+        return r.stdout.strip() if r.returncode == 0 else None
+
+    def head_blob(path):
+        return git(wt, "rev-parse", f"{head}:{path}")
+
+    assert blob("inside/y.txt") != head_blob("inside/y.txt")
+    assert git(wt, "cat-file", "-p", blob("inside/y.txt")) == "y1"
+    assert blob("outside/x.txt") == head_blob("outside/x.txt")
+    assert blob("outside/new.txt")
+    assert not os.path.exists(os.path.join(gitdir, "kipi-salvage.index"))
