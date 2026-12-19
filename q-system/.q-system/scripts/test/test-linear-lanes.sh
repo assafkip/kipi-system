@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# ASK-7417: the lane launcher is sized by the machine, not by a fixed number.
+#
+# The cases drive the real launcher with only its readings and worker stubbed:
+#   1. 5.3 GB free (floor 5 GB) starts no lane;
+#   2. 6.3 GB free and load 0.5/core starts exactly 3 lanes before any finishes;
+#   3. load 1.5/core or memory at 2 GB starts no lane;
+#   4. a founder .kipi-no-dispatch hold and a pacer hold each stop every lane;
+#   5. a mutant with the disk term removed starts a lane at 5.3 GB, so these
+#      cases fail on it.
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+SCRIPTS="$ROOT/q-system/.q-system/scripts"
+LANES="${KIPI_LANES_UNDER_TEST:-$SCRIPTS/linear-lanes.sh}"
+
+PASS=0; FAIL=0
+ok()  { PASS=$((PASS + 1)); echo "  ok   $1"; }
+bad() { FAIL=$((FAIL + 1)); echo "  FAIL $1"; [ -n "${2:-}" ] && printf '       %s\n' "$2"; }
+n() { { grep -c . "$1" 2>/dev/null || echo 0; } | head -1; }
+
+[ -f "$LANES" ] || { echo "FATAL: launcher not found at $LANES"; exit 1; }
+WORK="$(mktemp -d)"
+LANES_PID=""
+cleanup() {
+  [ -n "$LANES_PID" ] && kill -TERM "$LANES_PID" 2>/dev/null || true
+  [ -n "$LANES_PID" ] && wait "$LANES_PID" 2>/dev/null || true
+  rm -rf "$WORK" 2>/dev/null || true
+}
+trap cleanup EXIT
+
+mkdir -p "$WORK/starts" "$WORK/logs"
+cat > "$WORK/worker" <<'EOF'
+#!/usr/bin/env bash
+id=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --issue) id="${2:-}"; shift ;;
+  esac
+  shift || true
+done
+[ -n "$id" ] || exit 2
+echo "START $id" >> "$CALLS"
+touch "$STARTS/$id"
+while [ ! -e "$RELEASE" ]; do sleep 0.05; done
+echo "END $id" >> "$CALLS"
+exit 0
+EOF
+chmod +x "$WORK/worker"
+
+export CALLS="$WORK/calls.txt" STARTS="$WORK/starts" RELEASE="$WORK/release"
+export KIPI_LANE_WORKER="$WORK/worker"
+export KIPI_LANE_FLOOR_GB=5
+export KIPI_LANE_MEM_GB=16
+export KIPI_LANE_LOAD_PER_CORE=0.5
+export KIPI_LANE_LOG_DIR="$WORK/logs"
+export KIPI_LANE_POLL=0.1
+export KIPI_LANE_HOLD_FILE="$WORK/no-hold"
+
+start_lanes() {  # start_lanes <ids...>, background
+  : > "$CALLS"
+  rm -f "$STARTS"/* "$RELEASE" 2>/dev/null || true
+  KIPI_LANE_FREE_GB="$FREE_GB" bash "$LANES" "$@" > "$WORK/run.out" 2>&1 &
+  LANES_PID=$!
+}
+
+stop_lanes() {
+  touch "$RELEASE"
+  wait "$LANES_PID" 2>/dev/null
+  LANES_PID=""
+}
+
+started_count() { { grep -c '^START ' "$CALLS" 2>/dev/null || echo 0; } | head -1; }
+
+# --- 1: 5.3 GB free against a 5 GB floor, 0.4 GB per lane ------------------
+FREE_GB=5.3
+: > "$CALLS"; rm -f "$STARTS"/* "$RELEASE" 2>/dev/null || true
+touch "$RELEASE"   # a mutant that starts a lane must fail, not hang the suite
+KIPI_LANE_FREE_GB="$FREE_GB" bash "$LANES" ASK-7417-A ASK-7417-B > "$WORK/run.out" 2>&1
+rc=$?
+if [ "$rc" = "0" ] && [ "$(started_count)" = "0" ]; then
+  ok "5.3 GB free starts 0 lanes"
+else
+  bad "5.3 GB free starts 0 lanes" "rc=$rc starts=$(started_count) out=$(cat "$WORK/run.out")"
+fi
+
+# --- 2: 6.3 GB free and load 0.5/core, three lanes -------------------------
+FREE_GB=6.3
+start_lanes ASK-7417-A ASK-7417-B ASK-7417-C ASK-7417-D ASK-7417-E
+DEADLINE=$((SECONDS + 15))
+while [ "$(started_count)" -lt 3 ] && [ "$SECONDS" -lt "$DEADLINE" ]; do sleep 0.05; done
+sleep 0.5
+if [ "$(started_count)" = "3" ]; then
+  ok "6.3 GB free at load 0.5/core starts exactly 3 lanes"
+else
+  bad "6.3 GB free at load 0.5/core starts exactly 3 lanes" "starts=$(started_count) out=$(cat "$WORK/run.out")"
+fi
+stop_lanes
+if [ "$(started_count)" = "5" ]; then
+  ok "the remaining ids run as the first lanes finish"
+else
+  bad "the remaining ids run as the first lanes finish" "starts=$(started_count) out=$(cat "$WORK/run.out")"
+fi
+
+# --- 3: load or memory at the boundary starts nothing ----------------------
+for setup in "load=1.5 mem=16" "load=0.5 mem=2"; do
+  eval "$setup"
+  FREE_GB=6.3
+  : > "$CALLS"; rm -f "$STARTS"/* "$RELEASE" 2>/dev/null || true
+  touch "$RELEASE"
+  KIPI_LANE_FREE_GB="$FREE_GB" KIPI_LANE_LOAD_PER_CORE="$load" KIPI_LANE_MEM_GB="$mem" \
+    bash "$LANES" ASK-7417-A > "$WORK/run.out" 2>&1
+  if [ "$(started_count)" = "0" ]; then
+    ok "$setup starts 0 lanes"
+  else
+    bad "$setup starts 0 lanes" "starts=$(started_count) out=$(cat "$WORK/run.out")"
+  fi
+done
+
+# --- 4: both hold writers stop every lane ----------------------------------
+for text in "FOUNDER HOLD: no dispatch until the Ergo route is proven" \
+            "PACER usage pause (usage-pacer.py): account at 70%"; do
+  printf '%s\n' "$text" > "$WORK/hold"
+  FREE_GB=6.3
+  : > "$CALLS"; rm -f "$STARTS"/* "$RELEASE" 2>/dev/null || true
+  touch "$RELEASE"
+  KIPI_LANE_FREE_GB="$FREE_GB" KIPI_LANE_LOAD_PER_CORE=0.5 KIPI_LANE_MEM_GB=16 \
+    KIPI_LANE_HOLD_FILE="$WORK/hold" bash "$LANES" ASK-7417-A ASK-7417-B > "$WORK/run.out" 2>&1
+  if [ "$(started_count)" = "0" ]; then
+    ok "hold ('${text%%:*}') stops every lane"
+  else
+    bad "hold ('${text%%:*}') stops every lane" "starts=$(started_count) out=$(cat "$WORK/run.out")"
+  fi
+done
+
+# --- 5: the disk term must have teeth --------------------------------------
+MUT="$WORK/linear-lanes-mutant.sh"
+sed 's/n = int((free - floor) \/ 0.4)/n = 99/' "$LANES" > "$MUT"
+if cmp -s "$LANES" "$MUT"; then
+  bad "the disk-term mutant was created" "sed did not change the launcher"
+else
+  : > "$CALLS"; rm -f "$STARTS"/* "$RELEASE" 2>/dev/null || true
+  touch "$RELEASE"
+  KIPI_LANE_FREE_GB=5.3 KIPI_LANE_LOAD_PER_CORE=0.5 KIPI_LANE_MEM_GB=16 \
+    bash "$MUT" ASK-7417-A > "$WORK/mutant.out" 2>&1
+  if [ "$(started_count)" -gt 0 ]; then
+    ok "a mutant that drops the disk term starts a lane at 5.3 GB, so this test fails on it"
+  else
+    bad "the disk-term mutant escaped: no lane started at 5.3 GB" "out=$(cat "$WORK/mutant.out")"
+  fi
+fi
+
+echo "PASS=$PASS FAIL=$FAIL"
+[ "$FAIL" -eq 0 ]
