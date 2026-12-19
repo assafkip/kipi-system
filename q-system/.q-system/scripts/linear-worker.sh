@@ -628,7 +628,9 @@ commit_runner_edits() {
   # that names a gitignored file (.linear-claims.json) makes `git add` exit 1, so
   # on ASK-7417 Ergo's tested edits were left uncommitted. A plain add never
   # stages an ignored file, and the reset takes back any unignored sentinel.
-  git -C "$tree" add -A -- . >>"$LOG" 2>&1 || { say "WARN: $issue: git add failed in $tree; edits left uncommitted"; return 1; }
+  # --sparse (ASK-7414, PR #1280): a sparse tree holding a file outside the cone
+  # also makes a bare add exit 1; the real index keeps its skip-worktree bits.
+  git -C "$tree" add -A --sparse -- . >>"$LOG" 2>&1 || { say "WARN: $issue: git add failed in $tree; edits left uncommitted"; return 1; }
   local staged_sentinels
   staged_sentinels="$(git -C "$tree" diff --cached --name-only -- "${RUNNER_SENTINEL_EXCLUDES[@]/#:(exclude)/}" 2>/dev/null)"
   [ -z "$staged_sentinels" ] || printf '%s\n' "$staged_sentinels" | while IFS= read -r f; do git -C "$tree" reset -q -- "$f" >>"$LOG" 2>&1; done
