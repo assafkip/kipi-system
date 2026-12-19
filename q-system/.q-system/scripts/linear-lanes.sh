@@ -153,8 +153,8 @@ lane_capacity() {
   load="$(load_per_core)" || { echo 0; return 0; }
   mem="$(free_inactive_gb)" || { echo 0; return 0; }
   is_num "$free" && is_num "$floor" && is_num "$load" && is_num "$mem" || { echo 0; return 0; }
-  awk -v free="$free" -v floor="$floor" -v load="$load" -v mem="$mem" 'BEGIN {
-    if (load >= 1.5 || mem <= 2) { print 0; exit }
+  awk -v free="$free" -v floor="$floor" -v lpc="$load" -v mem="$mem" 'BEGIN {
+    if (lpc >= 1.5 || mem <= 2) { print 0; exit }
     n = int((free - floor) / 0.4)
     if (n < 0) n = 0
     print n
