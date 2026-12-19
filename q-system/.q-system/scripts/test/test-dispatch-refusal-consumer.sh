@@ -229,6 +229,35 @@ grep -q "kill-switch" "$STATE" 2>/dev/null && { ctx; fail "a kill-switch refusal
 ok "a kill-switched repo refused for 38h files nothing and starts no clock"
 rm -f "$PLAIN/.kipi-no-dispatch"
 
+printf '{"instances":[]}\n' > "$WORK/registry-empty.json"
+cat > "$HOMEREPO/q-system/.q-system/scripts/review-redrive.py" <<'PY'
+import os, sys
+with open(os.environ["REDRIVE_PROBE"], "a") as f:
+    f.write(" ".join(sys.argv[1:]) + "\n")
+PY
+redrive_probe() {
+  ( cd "$HOMEREPO" \
+    && HOME="$WORK/home" KIPI_REPO="$HOMEREPO" \
+       KIPI_DISPATCH_REGISTRY="$WORK/registry-empty.json" \
+       KIPI_DISPATCH_TARGETS="" \
+       KIPI_DISPATCH_CURSOR="$WORK/cursor9" KIPI_DISPATCH_TURNLOCK="$WORK/turn9.lock" \
+       KIPI_NOTIFY="$WORK/notify" KIPI_DISPATCH_NOW="$1" \
+       KIPI_DISPATCH_LIVE_PATTERN="no-such-process-redrive-probe-$$" \
+       REDRIVE_PROBE="$WORK/redrive.calls" \
+       bash "$DISPATCH" ) >>"$WORK/stdout.txt" 2>&1
+}
+rm -f "$WORK/redrive.calls"
+redrive_probe "$((T0 + 71 * 3600))"
+[ -s "$WORK/redrive.calls" ] \
+  || fail "control: an unpaused home repo never reached review-redrive, so this tests nothing"
+printf 'usage-pacer: weekly cap\n' > "$HOMEREPO/.kipi-no-dispatch"
+rm -f "$WORK/redrive.calls"
+redrive_probe "$((T0 + 72 * 3600))"
+[ ! -e "$WORK/redrive.calls" ] \
+  || fail "review-redrive ran with the home repo paused: $(tr '\n' '|' < "$WORK/redrive.calls")"
+unlink "$HOMEREPO/.kipi-no-dispatch"
+ok "a paused home repo exits before review-redrive runs"
+
 # --- 8. the pacer pause stops the repo the dispatcher runs from (ASK-5803) ---
 # usage-pacer.py writes .kipi-no-dispatch into the pinned dispatch checkout, which
 # IS $REPO. pick_list used to hand $REPO back before any switch check, so the pause
