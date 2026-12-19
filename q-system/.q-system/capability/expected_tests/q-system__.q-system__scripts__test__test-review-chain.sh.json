@@ -1,0 +1,11 @@
+{
+ "path": "q-system/.q-system/scripts/test/test-review-chain.sh",
+ "runner": "bash",
+ "timeout_s": 300,
+ "covers": [
+  "q-system/.q-system/scripts/pr-review-agent.sh",
+  "q-system/.q-system/scripts/fleet-run.sh",
+  "q-system/.q-system/scripts/bedrock_review.py",
+  "q-system/.q-system/model-routing.json"
+ ]
+}

@@ -353,6 +353,51 @@ def sh_calls(text: str) -> bool:
     return False
 
 
+# NON-CLAUDE AGENT LAUNCHES (RULE-2026-12-19-ROUTE, ASK-7393). The scan used to list
+# "opencode, codex exec" as unscanned, so a build or review path could leave Claude for
+# a binary nobody counted, or bypass fleet-run.sh, and read as coverage. These match a
+# launch on a non-comment logical line: the binary word (a path, a quoted `$VAR` named
+# for it, or a Python argv string) followed by its run verb. A docstring that quotes a
+# launch is an over-count, the safe side: it gets a NOT-TICKET row, never silence.
+_OTHER_LAUNCH = {
+    "opencode": re.compile(r"""opencode[A-Z_]*["'`}]*\s*,?\s*["']?run\b""", re.I),
+    "codex": re.compile(r"""codex[A-Z_]*["'`}]*\s*,?\s*["']?exec\b""", re.I),
+    "bedrock": re.compile(r"""bedrock-runtime\b|bedrock_review\.py["']?\s*,?\s*["']?(review|probe)\b"""),
+}
+
+
+def launch_kinds(text: str, is_py: bool = False) -> set:
+    """Which agent binaries this source launches: claude (the existing detector), opencode,
+    codex, bedrock. echo/printf lines are mentions, not launches."""
+    kinds = set()
+    if (py_calls(text) if is_py else sh_calls(text)):
+        kinds.add("claude")
+    for line in _logical_lines(text):
+        if line.lstrip().startswith("#") or _SH_PRINTS.match(line):
+            continue
+        for kind, rx in _OTHER_LAUNCH.items():
+            if rx.search(line):
+                kinds.add(kind)
+    return kinds
+
+
+def agent_sites(root: Path) -> dict:
+    """{repo-relative path: sorted kinds} for every tracked .py/.sh outside test and scratch
+    directories that launches any agent. The input of tests/test_ticket_route.py."""
+    out = {}
+    for rel in tracked(root):
+        if _TEST_DIR.search(rel) or _SCRATCH.search(rel):
+            continue
+        try:
+            text = (root / rel).read_text(errors="replace")
+        except OSError:
+            continue
+        kinds = launch_kinds(text, rel.endswith(".py"))
+        if kinds:
+            out[rel] = sorted(kinds)
+    return out
+
+
 def tracked(root: Path) -> list[str]:
     """Tracked .py and .sh paths, relative to `root`. Untracked files are not a call site yet."""
     r = subprocess.run(["git", "-C", str(root), "ls-files", "--", "*.py", "*.sh"],

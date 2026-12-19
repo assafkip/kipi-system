@@ -9,6 +9,19 @@ DoR-named files, ticket text) and returns the model the table gives that class.
     model_route.py pick --job review --files-from FILE [--repo SLUG]
     model_route.py pick --job second-runner
     model_route.py classify --files a.py b.sh [--repo SLUG] [--text "..."]
+    model_route.py pick --job worker --seat claude ...   (the Claude class row, never a route)
+    model_route.py bedrock                               (prints "<profile> <region>")
+    model_route.py codex-home primary|secondary          (prints the expanded login dir)
+
+ROUTES (RULE-2026-12-19-ROUTE, ASK-7393). A job with a row under `routes.jobs`
+prints that route from the CLI `pick`, not its Claude class row: a build seat
+prints one provider-qualified id (`bedrock:us.amazon.ergo-1.0`), the review job
+prints its chain, one link per line. `--seat claude` asks for the class row and
+is what the degraded reviewer uses. The Python `pick()` stays the Claude seat:
+its callers are the writer jobs (triage, DoR), which the ruling keeps on Claude.
+Why the CLI and not a new verb: every build and review call site already calls
+`pick`, so a caller nobody remembered to migrate lands on the route, and a
+`bedrock:` id handed to `claude --model` fails loudly instead of billing Claude.
 
 `pick` always prints one model id and exits 0. Every failure (unreadable table,
 Linear unreachable, no file list) resolves to the table's Opus default and says
@@ -25,6 +38,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -187,6 +201,26 @@ def pick(job: str, cls: str = "*", table_path: Path | None = None) -> str:
     return row["model"] if row else t["default"]
 
 
+def route(job: str, table_path: Path | None = None):
+    """The routes row for `job` (RULE-2026-12-19-ROUTE), or None when the job has none.
+
+    None also when the table cannot be read: the caller then takes the Claude seat,
+    which is the pre-route behaviour, and says so. A broken table is not a reason to
+    guess a provider."""
+    try:
+        t = load(table_path)
+    except (OSError, ValueError):
+        return None
+    return ((t.get("routes") or {}).get("jobs") or {}).get(job)
+
+
+def route_text(row: dict) -> str:
+    """What the CLI prints for a routes row: the build id, or the review chain one per line."""
+    if row.get("build"):
+        return row["build"]
+    return "\n".join(row.get("chain") or [])
+
+
 def _issue(ident: str) -> dict:
     """title and description of one issue, read-only, through linear-sync's graphql().
 
@@ -217,6 +251,15 @@ def main(argv=None) -> int:
     p.add_argument("--tree", help="the worker's tree, for the client-repo path rule")
     p.add_argument("--files-from")
     p.add_argument("--diff-from", help="unified diff of what this round reads, for the small-diff row")
+    # KIPI_ROUTE_SEAT=claude is the suite seam: a test that stubs `claude` as the runner
+    # asks for the Claude seat out loud, so no test reaches the door (and Bedrock) by
+    # accident. Production never sets it; an unknown value is refused, not ignored.
+    p.add_argument("--seat", choices=["route", "claude"],
+                   default=os.environ.get("KIPI_ROUTE_SEAT") or "route",
+                   help="claude: the Claude class row (the degraded reviewer), never the route")
+    sub.add_parser("bedrock")
+    h = sub.add_parser("codex-home")
+    h.add_argument("name", choices=["primary", "secondary"])
     c = sub.add_parser("classify")
     c.add_argument("--files", nargs="*", default=[])
     c.add_argument("--repo", default="")
@@ -225,6 +268,37 @@ def main(argv=None) -> int:
     if a.verb == "classify":
         print(classify(a.repo, a.files, a.text))
         return 0
+    if a.verb in ("bedrock", "codex-home"):
+        # Exit 1 with nothing on stdout when the row is missing: the door then refuses
+        # loudly. A guessed profile or login dir would bill an account nobody chose.
+        try:
+            r = load().get("routes") or {}
+        except (OSError, ValueError) as exc:
+            _say(f"table unreadable ({exc}); no {a.verb} row")
+            return 1
+        if a.verb == "bedrock":
+            b = r.get("bedrock") or {}
+            if not (b.get("profile") and b.get("region")):
+                _say("no routes.bedrock profile/region in the table")
+                return 1
+            print(f"{b['profile']} {b['region']}")
+            return 0
+        home = (r.get("codex_homes") or {}).get(a.name)
+        if not home:
+            _say(f"no routes.codex_homes.{a.name} in the table")
+            return 1
+        print(str(Path(home).expanduser()))
+        return 0
+    if a.seat not in ("route", "claude"):
+        # argparse never checks a default against choices; a typo must not pick a seat.
+        _say(f"KIPI_ROUTE_SEAT={a.seat!r} is not route|claude; using the route")
+        a.seat = "route"
+    if a.seat == "route":
+        row = route(a.job)
+        if row and route_text(row):
+            _say(f"job={a.job} routed (RULE-2026-12-19-ROUTE) -> {route_text(row).replace(chr(10), ' > ')}")
+            print(route_text(row))
+            return 0
     try:
         t = load()
     except (OSError, ValueError) as exc:

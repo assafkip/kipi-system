@@ -31,6 +31,10 @@
 # judges the PR-side kinds before live-first releases the #666 shape (L17a);
 # a mutant with no live check releases a live no-DoR PR (L17b).
 set -uo pipefail
+# This suite stubs `claude` as the runner, so it asks for the Claude seat out loud;
+# without it the build and review route (RULE-2026-12-19-ROUTE, ASK-7393) would send
+# the run to fleet-run.sh and Bedrock. model_route.py reads this.
+export KIPI_ROUTE_SEAT=claude
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_SCRIPTS="$(cd "$SCRIPT_DIR/.." && pwd)"

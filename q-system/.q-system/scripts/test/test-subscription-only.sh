@@ -37,6 +37,10 @@
 #           fleet_api_key.py does, so there is one place a key is read.
 # Negative controls at the end prove each of those shapes is caught.
 set -uo pipefail
+# This suite stubs `claude` as the runner, so it asks for the Claude seat out loud;
+# without it the build and review route (RULE-2026-12-19-ROUTE, ASK-7393) would send
+# the run to fleet-run.sh and Bedrock. model_route.py reads this.
+export KIPI_ROUTE_SEAT=claude
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 exec python3 - "$ROOT" <<'PY'

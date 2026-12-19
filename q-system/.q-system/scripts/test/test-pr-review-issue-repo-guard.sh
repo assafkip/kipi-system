@@ -50,7 +50,7 @@ mkrepo() {  # mkrepo <dir> <name>
 mkdir -p "$WORK/skel/q-system/.q-system/scripts"
 mkrepo "$WORK/skel"   homerepo
 mkrepo "$WORK/target" targetrepo
-for f in pr-review-agent.sh pr-verdict-lib.sh repo-slug-lib.sh env-failure-lib.sh reviewer-token-lib.sh review-lean-lib.sh; do
+for f in pr-review-agent.sh fleet-run.sh pr-verdict-lib.sh repo-slug-lib.sh env-failure-lib.sh reviewer-token-lib.sh review-lean-lib.sh; do
   cp "$SRC_DIR/$f" "$WORK/skel/q-system/.q-system/scripts/"
 done
 G -C "$WORK/skel" add -A; G -C "$WORK/skel" commit -q -m "control code"

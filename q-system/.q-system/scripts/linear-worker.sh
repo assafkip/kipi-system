@@ -126,7 +126,9 @@ REVIEWER_CMD="${KIPI_PR_REVIEWER:-bash $SCRIPT_DIR/pr-review-agent.sh}"
 # parking. Injectable for the same reason REVIEWER_CMD is: otherwise every test
 # case of "what if the second runner is also refused" bills a real model run, so
 # the branch stays untested, which is how the single-runner assumption shipped.
-CODEX_CMD="${KIPI_CODEX_RUNNER:-codex exec --skip-git-repo-check -s workspace-write}"
+# Through fleet-run.sh (RULE-2026-12-19-ROUTE, ASK-7393): a build site launches no
+# model binary itself, so the coverage test can hold every path. Same codex argv.
+CODEX_CMD="${KIPI_CODEX_RUNNER:-bash $SCRIPT_DIR/fleet-run.sh codex-exec -- --skip-git-repo-check -s workspace-write}"
 # How long one Codex outage announcement stands (PR #421 rounds 8 and 9). Nothing
 # but a capability refusal ever reaches Codex, so nothing else would end it: past
 # this the claim may be taken over (one page a day at most) and an issue held
@@ -199,7 +201,18 @@ fi
 # The stand-in's model is the routing table's second-runner row (ASK-4013). If the
 # read fails the string carries no --model and the run inherits ANTHROPIC_MODEL.
 SECOND_RUNNER_MODEL="$(python3 "$SCRIPT_DIR/model_route.py" pick --job second-runner 2>/dev/null)"
-SECOND_RUNNER_FALLBACK="${KIPI_SECOND_RUNNER_FALLBACK-$FLEET_CLAUDE -p${SECOND_RUNNER_MODEL:+ --model $SECOND_RUNNER_MODEL}}"
+# A bedrock: route (RULE-2026-12-19-ROUTE, ASK-7393) stands in through fleet-run.sh:
+# Ergo builds, never Opus. The call below appends `--settings <json>` after the
+# prompt; the door reads only the prompt, so that Claude-only flag is dropped there.
+# The Claude shape remains for a table with no route (an instance not yet updated).
+if [ "${SECOND_RUNNER_MODEL#bedrock:}" != "$SECOND_RUNNER_MODEL" ]; then
+  _sr_default="bash $SCRIPT_DIR/fleet-run.sh build --model $SECOND_RUNNER_MODEL --dir . --"
+  SECOND_RUNNER_STANDIN="Ergo on Bedrock"
+else
+  _sr_default="$FLEET_CLAUDE -p${SECOND_RUNNER_MODEL:+ --model $SECOND_RUNNER_MODEL}"
+  SECOND_RUNNER_STANDIN="Opus"
+fi
+SECOND_RUNNER_FALLBACK="${KIPI_SECOND_RUNNER_FALLBACK-$_sr_default}"
 # And the main outage claim (PR #421 round 12). Since round 5 it is released only
 # by a run that hears the runner answer, and a queue that stays empty after an
 # outage never reaches the runner: the claim outlived its outage and the next
@@ -649,6 +662,10 @@ edits_in_last_10m() {
 # cannot commit (read-only .git, see commit_runner_edits) and its Linear connector
 # needed reauth on 2026-11-27, so the issue's DoR and comments travel in the
 # prompt and the prompt says not to call Linear or git commit.
+door_build_note() {  # appended to the prompt of a fleet-run.sh build (ASK-7393)
+  printf '\n\n%s\n' "RUNNER NOTE (the worker, not the ticket): you are the build runner. Edit files and run tests only. Do NOT git commit, git push, open a PR or merge: the worker commits your edits and opens the PR after you exit, and the OpenCode safety bridge refuses push, merge and writes under the dot-claude directory. If a step needs one of those, say which in your last message."
+}
+
 codex_runner_note() {
   local brief
   brief="$(python3 "$SYNC" comments "$1" --with-description 2>/dev/null | head -c 16000)"
@@ -4029,7 +4046,21 @@ Anything real you find and are not fixing: capture it, never just mention it:
   # workspace-write sandbox, the shape the second-runner path already uses.
   primary_run() {
     RUN_SID=""; RUN_TOKENS_ISSUE="$ISSUE"; RUN_TOKENS_REPO="$TARGET_SLUG"; RUN_TOKENS_SID=""
-    if [ "$(ladder_runner_for "$ISSUE")" = "codex" ]; then
+    if [ "$(ladder_runner_for "$ISSUE")" != "codex" ] && [ "${WORK_MODEL#bedrock:}" != "$WORK_MODEL" ]; then
+      # THE BUILD SEAT IS ERGO ON BEDROCK (RULE-2026-12-19-ROUTE, ASK-7393). Through
+      # fleet-run.sh, never `claude -p`. Shaped like the Codex arm below: the runner
+      # only edits, the worker commits, and the push/PR block further down opens the
+      # PR. The OpenCode safety bridge (ASK-7392) refuses git push, merge and .claude/
+      # writes inside the run, so this order is the only one that works. Bedrock down
+      # prints `bedrock is unreachable` (exit 75), which is_environmental reads as a
+      # hold below: no attempt charged, no silent Opus build.
+      say "$ISSUE: building on $WORK_MODEL through fleet-run.sh"
+      run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && KIPI_AGENT='$AGENT' KIPI_DISPATCHED_ISSUE='$ISSUE' bash '$SCRIPT_DIR/fleet-run.sh' build --model \"\$2\" --dir '$TREE' -- \"\$1\" </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$PROMPT$(door_build_note)" "$WORK_MODEL"
+      local brc=$?
+      [ "${RUN_TIMED_OUT:-0}" = "1" ] || [ "$brc" = "75" ] \
+        || commit_runner_edits "$TREE" "$ISSUE" "Ergo build edits, committed by the worker" || true
+      return $brc
+    elif [ "$(ladder_runner_for "$ISSUE")" = "codex" ]; then
       say "$ISSUE: cap-ladder rung 2 asked for a different runner, so Codex ($CODEX_CMD) works this attempt"
       run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && $CODEX_CMD \"\$1\" </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$PROMPT$(codex_runner_note "$ISSUE")"
       local crc_primary=$?
@@ -4350,8 +4381,8 @@ its job -- if the guard is the blocker, that is exactly what step 5 is for."
       if [ -n "$SECOND_RUNNER_FALLBACK" ] && CODEX_DOWN_WHY="$(codex_env_reason "$CODEX_OUT" "$crc")"; then
         CODEX_DOWN_MARK="$(codex_env_marker "$CODEX_OUT" "$crc")"
         CODEX_STOOD_IN=1
-        SECOND_RUNNER="Opus, standing in for Codex (unavailable)"
-        say "$ISSUE Codex is unavailable (${CODEX_DOWN_WHY:-a machine refusal}); the second runner falls back to Opus (DEGRADED: the same lab as Sana)"
+        SECOND_RUNNER="$SECOND_RUNNER_STANDIN, standing in for Codex (unavailable)"
+        say "$ISSUE Codex is unavailable (${CODEX_DOWN_WHY:-a machine refusal}); the second runner falls back to $SECOND_RUNNER_STANDIN"
         : > "$RUN_OUT_FILE" 2>/dev/null || true
         # The stand-in is a second agent session in the same tree, so it gets
         # the same guard set as Sana's run, read again for this moment (ASK-3529).
@@ -4363,7 +4394,7 @@ its job -- if the guard is the blocker, that is exactly what step 5 is for."
         CODEX_OUT="$(cat "$RUN_OUT_FILE" 2>/dev/null)"
         # Same prompt, so the stand-in was also told to leave its edits to the worker.
         if [ "$(tree_fingerprint "$TREE")" != "$PRE_SECOND_RUNNER_TREE" ]; then
-          commit_runner_edits "$TREE" "$ISSUE" "Opus stand-in (second runner) edits, committed by the worker" || true
+          commit_runner_edits "$TREE" "$ISSUE" "$SECOND_RUNNER_STANDIN stand-in (second runner) edits, committed by the worker" || true
         fi
       fi
       CODEX_ENV=""

@@ -118,7 +118,7 @@ class Classify(unittest.TestCase):
         # the CLI derives client-path from the checkout, never from a named slug
         with tempfile.NamedTemporaryFile("w", suffix=".files", delete=False) as fh:
             fh.write("src/collector.py\n")
-        out = subprocess.run([sys.executable, str(SCRIPTS / "model_route.py"), "pick", "--job", "review",
+        out = subprocess.run([sys.executable, str(SCRIPTS / "model_route.py"), "pick", "--job", "review", "--seat", "claude",
                               "--files-from", fh.name, "--tree",
                               "/Users/x/projects/consulting/projects/example_instance"],
                              capture_output=True, text=True)
@@ -508,7 +508,7 @@ class SmallDiffRow(unittest.TestCase):
             files, diff = Path(tmp, "f"), Path(tmp, "d")
             files.write_text("docs/x.md\n")
             diff.write_text(self.DOC)
-            r = subprocess.run([sys.executable, str(QS / "scripts" / "model_route.py"), "pick", "--job", "review",
+            r = subprocess.run([sys.executable, str(QS / "scripts" / "model_route.py"), "pick", "--job", "review", "--seat", "claude",
                                 "--files-from", str(files), "--diff-from", str(diff)],
                                capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
