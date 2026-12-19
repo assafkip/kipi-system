@@ -2636,7 +2636,8 @@ ok "codex is invoked with --skip-git-repo-check"
 # `codex exec` READS STDIN and hangs without a redirect (observed: "Reading
 # additional input from stdin..."). A stub cannot prove the redirect exists --
 # it would just inherit the suite's stdin -- so this is asserted on the source.
-grep -q 'codex exec.*</dev/null' "$REVIEWER" \
+# fleet-run.sh codex-exec execs codex with this same stdin (ASK-7393).
+grep -qE 'codex[- ]exec.*</dev/null' "$REVIEWER" \
   || fail "the codex dispatch has no </dev/null. codex exec reads stdin and hangs without it;
       at 3am that is a review that never returns until the 2400s bound kills it."
 ok "the codex dispatch redirects stdin from /dev/null"
