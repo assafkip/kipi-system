@@ -667,7 +667,15 @@ def _snapshot(wt: str, gitdir: str, head: str) -> str | None:
                               timeout=600)
         if real.returncode != 0:
             return None
-        skipped = b"\0".join(e[2:] for e in real.stdout.split(b"\0") if e[:2] == b"S ")
+        # Only paths HEAD has: a tree paused mid-merge stages the other side's new
+        # files with skip-worktree set, and update-index dies on a path HEAD lacks.
+        inhead = subprocess.run(["git", "-C", wt, "ls-files", "-z"], env=env,
+                                capture_output=True, timeout=600)
+        if inhead.returncode != 0:
+            return None
+        have = set(inhead.stdout.split(b"\0"))
+        skipped = b"\0".join(e[2:] for e in set(real.stdout.split(b"\0"))
+                             if e[:2] == b"S " and e[2:] in have)
         if skipped:
             if subprocess.run(["git", "-C", wt, "update-index", "--skip-worktree", "-z",
                                "--stdin"], env=env, input=skipped + b"\0", capture_output=True,

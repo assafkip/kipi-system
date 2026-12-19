@@ -1573,7 +1573,16 @@ def preserve_paused_turn():
                                   capture_output=True, timeout=60)
             if real.returncode != 0:
                 return None, "git ls-files failed"
-            skipped = b"\0".join(e[2:] for e in real.stdout.split(b"\0") if e[:2] == b"S ")
+            # Only paths HEAD has. A paused merge stages the other side's new files with
+            # skip-worktree set; HEAD lacks them, update-index dies on them and the
+            # whole snapshot was lost (PR #1280 review round 2).
+            inhead = subprocess.run(["git", "ls-files", "-z"], cwd=PROJ_DIR, env=env,
+                                    capture_output=True, timeout=60)
+            if inhead.returncode != 0:
+                return None, "git ls-files (throwaway index) failed"
+            have = set(inhead.stdout.split(b"\0"))
+            skipped = b"\0".join(e[2:] for e in set(real.stdout.split(b"\0"))
+                                 if e[:2] == b"S " and e[2:] in have)
             if skipped:
                 step = subprocess.run(["git", "update-index", "--skip-worktree", "-z", "--stdin"],
                                       cwd=PROJ_DIR, env=env, input=skipped + b"\0",

@@ -279,3 +279,49 @@ class SparseRecoverySnapshot(unittest.TestCase):
         self.assertEqual(git(repo, "show", f"{ref}:inside/y.txt").stdout, "y1\n")
         self.assertEqual(blob(ref, "outside/x.txt"), blob(head, "outside/x.txt"))
         self.assertTrue(blob(ref, "outside/new.txt"))
+
+
+    def test_sparse_paused_merge_with_an_out_of_cone_file_added_by_the_other_side(self):
+        """PR #1280 round 2: the merge stages the other side's new out-of-cone file with
+        skip-worktree set; HEAD lacks it, and the snapshot used to abort."""
+        import importlib.util
+        repo = tempfile.mkdtemp(prefix="auto-commit-sparse-merge-")
+        git(repo, "init", "-q", "-b", "main")
+        for k, v in (("user.email", "t@t.t"), ("user.name", "test"), ("commit.gpgsign", "false")):
+            git(repo, "config", k, v)
+
+        def put(path, text):
+            os.makedirs(os.path.dirname(os.path.join(repo, path)), exist_ok=True)
+            with open(os.path.join(repo, path), "w") as fh:
+                fh.write(text)
+
+        put("inside/y.txt", "y0\n")
+        put("outside/x.txt", "x0\n")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "base")
+        git(repo, "checkout", "-q", "-b", "side")
+        put("inside/y.txt", "side\n")
+        put("outside/added.txt", "a\n")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "side")
+        git(repo, "checkout", "-q", "main")
+        put("inside/y.txt", "main\n")
+        git(repo, "commit", "-q", "-am", "main")
+        git(repo, "sparse-checkout", "set", "--no-cone", "/*", "!/outside/")
+        self.assertNotEqual(git(repo, "merge", "side").returncode, 0)
+        old = os.environ.get("CLAUDE_PROJECT_DIR")
+        os.environ["CLAUDE_PROJECT_DIR"] = repo
+        try:
+            spec = importlib.util.spec_from_file_location("auto_commit_sparse_merge", HOOK)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            ref, info = mod.preserve_paused_turn()
+        finally:
+            if old is None:
+                os.environ.pop("CLAUDE_PROJECT_DIR", None)
+            else:
+                os.environ["CLAUDE_PROJECT_DIR"] = old
+        self.assertIsNotNone(ref, f"a paused sparse merge must snapshot: {info}")
+        head = git(repo, "rev-parse", "HEAD").stdout.strip()
+        self.assertEqual(git(repo, "rev-parse", f"{ref}:outside/x.txt").stdout,
+                         git(repo, "rev-parse", f"{head}:outside/x.txt").stdout)
