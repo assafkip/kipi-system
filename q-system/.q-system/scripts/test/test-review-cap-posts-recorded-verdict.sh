@@ -20,6 +20,10 @@
 # Isolation: HOME, KIPI_STATE_DIR, the repo, gh and claude are fixtures in a
 # mktemp dir. No live PR is read and no model is spent.
 set -uo pipefail
+# This suite stubs `claude` as the runner, so it asks for the Claude seat out loud;
+# without it the build and review route (RULE-2026-12-19-ROUTE, ASK-7393) would send
+# the run to fleet-run.sh and Bedrock. model_route.py reads this.
+export KIPI_ROUTE_SEAT=claude
 export KIPI_FLEET_API_KEYS=0
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"

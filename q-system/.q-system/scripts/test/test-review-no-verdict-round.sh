@@ -14,6 +14,10 @@
 #   3. a real review after that is round 2 (a verdict does advance the count).
 # No network, no real claude, no live state: HOME and KIPI_STATE_DIR are temp dirs.
 set -uo pipefail
+# This suite stubs `claude` as the runner, so it asks for the Claude seat out loud;
+# without it the build and review route (RULE-2026-12-19-ROUTE, ASK-7393) would send
+# the run to fleet-run.sh and Bedrock. model_route.py reads this.
+export KIPI_ROUTE_SEAT=claude
 export KIPI_FLEET_API_KEYS=0
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"

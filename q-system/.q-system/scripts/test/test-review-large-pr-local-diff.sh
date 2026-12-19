@@ -16,6 +16,10 @@
 # live PR is read, no network (KIPI_REVIEW_LOCAL_DIFF_NO_FETCH=1), no case data.
 # KIPI_TEST_SRC_DIR lets the mutant runner point the test at a mutated copy.
 set -uo pipefail
+# This suite stubs `claude` as the runner, so it asks for the Claude seat out loud;
+# without it the build and review route (RULE-2026-12-19-ROUTE, ASK-7393) would send
+# the run to fleet-run.sh and Bedrock. model_route.py reads this.
+export KIPI_ROUTE_SEAT=claude
 export KIPI_FLEET_API_KEYS=0   # stubs `claude` on PATH; not a billing test (ASK-4311)
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"

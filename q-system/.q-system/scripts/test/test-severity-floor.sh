@@ -28,6 +28,10 @@
 # Isolation: everything runs in a mktemp dir; never touches the live
 # ~/.config/kipi/pr-reviews or the spillover ledger.
 set -uo pipefail
+# This suite stubs `claude` as the runner, so it asks for the Claude seat out loud;
+# without it the build and review route (RULE-2026-12-19-ROUTE, ASK-7393) would send
+# the run to fleet-run.sh and Bedrock. model_route.py reads this.
+export KIPI_ROUTE_SEAT=claude
 # NOT A BILLING TEST (ASK-4311). This suite stubs `claude` on PATH and tests its
 # own subject, so its runs take the plan path: KIPI_FLEET_API_KEYS=0 makes the
 # worker, the reviewer and the dispatcher call `env -u ANTHROPIC_API_KEY claude`

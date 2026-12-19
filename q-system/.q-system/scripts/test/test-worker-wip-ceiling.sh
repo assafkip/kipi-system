@@ -38,6 +38,10 @@
 # NEGATIVE SELF-TESTS (case 9). The cases run again against mutant copies of
 # the scripts dir, one per rule, and each must go red.
 set -uo pipefail
+# This suite stubs `claude` as the runner, so it asks for the Claude seat out loud;
+# without it the build and review route (RULE-2026-12-19-ROUTE, ASK-7393) would send
+# the run to fleet-run.sh and Bedrock. model_route.py reads this.
+export KIPI_ROUTE_SEAT=claude
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_SCRIPTS="$(cd "$SCRIPT_DIR/.." && pwd)"

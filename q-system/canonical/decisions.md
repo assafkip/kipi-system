@@ -812,3 +812,16 @@ secret has no row, or an authority row has no tagged decision here that names it
 - **Held by:** `q-system/.q-system/scripts/parallel_eligibility.py`, called from `kipi-dispatch.sh` (`parallel_lane_gate`); tested by `q-system/.q-system/tests/test_parallel_eligibility.py` and `q-system/.q-system/scripts/test/test-dispatch-per-repo-concurrency.sh`.
 - **Residual:** the DoR Files line is a declaration. Converge runs do not enforce it as a write scope, so a run that edits outside its Files line can still collide; that shows up as a conflicted PR, not a lost change.
 - **Revisit:** If conflicted PRs between parallel lanes appear in the dispatch log, or when converge enforces the DoR Files scope.
+
+### RULE-2026-12-19-ROUTE: A smart Claude writes the ticket; Bedrock models build and review it, on every path
+- **Origin:** [USER-DIRECTED] (founder, voice, 2026-12-19, verbatim: "I want to reduce cloud usage for any ticket work. So when I open a new ticket, the mechanism should be that Opus writes it. Or if we need a more advanced model like Fable to write it ... and then figure out how we can have the work be on cheaper models, especially because I have free Bedrock." / "this should be the default for all work on all projects." / "there are two Codex accounts ... if one is out of credit, you gotta switch to the other account, and then if ... both of them are out of credits, then you switch to Kimi." / "that needs to be for every single path in the code.")
+- **Decision:**
+  - Writing a ticket (DoR, triage, route decision): Opus, or Fable when the ticket needs it.
+  - Building a ticket (worker main run, second runner, redrive, any auto-build): `us.amazon.ergo-1.0` on Bedrock through `opencode run`, never `claude -p`.
+  - Reviewing: Codex on the primary account, then Codex on the second account, then `us.moonshotai.kimi-k3.1` on Bedrock. Opus only when Kimi cannot be reached, stamped as degraded.
+  - Applies to every repo and every code path that builds or reviews ticket work.
+- **Supersedes in part:** RULE-2026-11-13-B (every worker class Opus unless a receipt) for the build seat, and RULE-2026-11-06-C (third reviewer is Opus) for the review chain. The quality receipt is chief 2026-12-17..19: 75 Ergo-built PRs, 72 merged, $157 of Bedrock credits; review escapes are held by the chief p1-gate (ASK-7390).
+- **Measured 2026-12-19:** Bedrock account 582093722899 answers Ergo, Kimi K3/K3.1, Nova Pro, Nova 2 Lite; every Anthropic model is refused ("not available for this account"), so Claude cannot move onto Bedrock. Dec 10-19 Claude usage at list price: about $5,200; Opus review fallback 19%, headless workers about 15%.
+- **Date:** 2026-12-19
+- **Enforcement:** CODE (pending): `q-system/.q-system/model-routing.json` read by `model_route.py`, one launch door, and a coverage test over every build and review call site found by `fleet-model-gate-scan.py`. Plan: `q-system/output/plans/bedrock-ticket-routing-2026-12-19.md`.
+- **Revisit:** When the Bedrock credits run out, or when Ergo-built PRs show P1 escapes the gate does not catch.
