@@ -127,6 +127,7 @@ else
 fi
 if [ ! -s "$WORK/claude.calls" ]; then ok "R2: claude was never called"; else bad "R2: claude was never called" "$(cat "$WORK/claude.calls")"; fi
 if grep -q "RUNNER NOTE" "$WORK/opencode.argv" 2>/dev/null; then ok "R3: the prompt carries the edit-only runner note"; else bad "R3: runner note in the prompt"; fi
+if grep -q "^TEST BUDGET" "$WORK/opencode.argv" 2>/dev/null; then ok "R3b: the prompt carries the fixed test budget"; else bad "R3b: test budget in the prompt"; fi
 if git -C "$SKEL_R" log --all --format=%s 2>/dev/null | grep -q "Ergo build edits"; then
   ok "R4: the worker committed the runner's edit"
 else

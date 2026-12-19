@@ -126,6 +126,19 @@ NEXT="$WORK/next"; git -C "$TREE" worktree add -q "$NEXT" HEAD 2>/dev/null
 [ "$(cat "$NEXT/c.txt" 2>/dev/null)" = "partial" ] \
   && ok "the next attempt starts from the WIP commit and has the partial work" \
   || bad "the WIP commit does not carry the partial tree"
+
+# 5b. The wall clock kills the runner's descendants, not just its outer shell.
+# The heartbeat is a grandchild bash loop; a kill of only the outer bash leaves
+# it writing, which is exactly how an OpenCode subagent used to outlive a run.
+HEARTBEAT="$WORK/heartbeat"
+run_bounded 1 bash -c "bash -c 'while :; do echo tick >> \"$HEARTBEAT\"; sleep 0.2; done' & wait"
+ticks_at_return="$(wc -l < "$HEARTBEAT" 2>/dev/null || echo 0)"
+sleep 1
+ticks_after_wait="$(wc -l < "$HEARTBEAT" 2>/dev/null || echo 0)"
+[ "$ticks_at_return" = "$ticks_after_wait" ] \
+  && ok "the wall-clock kill reached the child and grandchild" \
+  || bad "a descendant outlived the wall clock ($ticks_at_return -> $ticks_after_wait ticks)"
+
 run_bounded 5 true
 [ "${RUN_TIMED_OUT:-}" = "0" ] && ok "a run that finishes in time reads RUN_TIMED_OUT=0" \
   || bad "a fast run read RUN_TIMED_OUT='${RUN_TIMED_OUT:-}'"
