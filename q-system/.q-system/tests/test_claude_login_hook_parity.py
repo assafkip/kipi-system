@@ -702,3 +702,12 @@ def test_may_switch_refuses_an_agent_run_to_a_login_without_the_agent(agent_gap)
     assert cf.may_switch(["claude", "-p", "--agent", "cole"], src, dst) is None
     _agent(agent_gap / ".claude-routines", "investigator.md", RYAN)  # matched by name:
     assert cf.may_switch(["claude", "-p", "--agent", "ryan"], src, dst) is None
+
+
+def test_parity_sees_the_agent_gap_the_gate_refuses_and_the_mirror_closes(agent_gap):
+    # PR #1279 round 1: may_switch refused the move while --parity printed ok, exit 0.
+    assert "routines lacks 1 agent(s) of default: ryan" in cf.parity()
+    p = _cli()
+    assert p.returncode != 0 and "ok" not in p.stdout.split(":")[0], p.stdout
+    assert _mirror(agent_gap / "repo").returncode == 0
+    assert cf.parity() == []

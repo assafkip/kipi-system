@@ -357,6 +357,16 @@ def parity(default=None, listed=None):
         for j, (dst, have) in enumerate(hooks):
             if i != j and want is not None and have is not None and want - have:
                 problems.append("%s lacks %d gate hook(s) of %s" % (dst, len(want - have), src))
+    # ASK-7398 review round 1: may_switch refuses an --agent move to a login without
+    # the agent, so parity must see that gap too, or --parity prints ok while the
+    # reply lane's `--agent ryan` has no login to move to.
+    agents = [_user_agents(a) for a in logins]
+    for i, (src, _) in enumerate(hooks):
+        for j, (dst, _) in enumerate(hooks):
+            lack = sorted(agents[i] - agents[j]) if i != j else []
+            if lack:
+                problems.append("%s lacks %d agent(s) of %s: %s" % (
+                    dst, len(lack), src, ", ".join(lack[:3])))
     return problems
 
 
