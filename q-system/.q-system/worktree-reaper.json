@@ -3,6 +3,7 @@
   "roots": [
     "~/projects/_wt/*",
     "~/projects/*-wt*",
+    "~/projects/*-wt/*",
     "~/projects/*/.wt-*",
     "~/projects/*/.claude/worktrees/*",
     "~/projects/*/worktrees/*",
@@ -16,6 +17,7 @@
   "_roots_added_2026_12_04b": "ASK-6174. ~/projects/.wt was a root of the one-time 2026-12-01 sweep (wt-sweep.jsonl) and of no reaper root. ~/projects/chief-worktrees, the sweep's other missing root, stays out on purpose: chief trees are not this job's to remove.",
   "_roots_added_2026_11_12": "ASK-4650. 2026-11-12 the census found clean merged trees the reaper never looked at, because these three layouts were in no root: <repo>/worktrees/*, ~/projects/_worktrees/*, ~/projects/*-worktrees/*. A root is a list of places agents cut trees; none of the three can match the machine checkouts pinned in test_worktree_reaper.py.",
   "_roots_added_2026_12_04": "ASK-6364. 2026-12-04 the Data volume fell to 2 GB free, under refuse_worktree_below_gb, and halted linear-worker and kipi-update runs. ~/.local/state/kipi/wt held 14 GB of agent worktrees that no root matched (6.5 GB, 17 trees, by the end of that day). Only linked worktrees are touched; the loose *.out files there are never removed. The pinned job checkouts live in ~/.local/state/kipi/checkouts, which this root does not match.",
+  "_roots_added_2026_12_19": "ASK-7414. ~/projects/*-wt* matches the folder ~/projects/consulting-wt itself, which is not a linked worktree, and never its children. 35 trees, about 16 GB, sat there unseen. ~/projects/*-wt/* reaches them; chief stays excluded from salvage by salvage_exclude.",
   "min_idle_hours": 6,
   "alarm_below_gb": 10,
   "refuse_worktree_below_gb": 5,
