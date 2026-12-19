@@ -103,6 +103,19 @@ git -C "$TREE" show --name-only --pretty= HEAD | grep -q 'probe' \
   && bad "a .probe sentinel rode along in the runner commit (PR #912 round 1)" \
   || ok "the .probe sentinels stay out of the runner commit"
 
+# 4b. A gitignored .linear-claims.json in the tree must not stop the commit
+#     (ASK-7425: git add with an exclude pathspec that names an ignored file
+#     exits 1, so ASK-7417's Ergo edits were left uncommitted).
+( cd "$TREE" && echo ".linear-claims.json" >> .gitignore && G add .gitignore && G commit -q -m ignore \
+  && echo '{}' > .linear-claims.json && echo "ergo edit" > d.txt )
+commit_runner_edits "$TREE" ASK-9 "Ergo edits beside an ignored claims file" \
+  && ok "an ignored .linear-claims.json does not stop the worker committing edits" \
+  || bad "an ignored .linear-claims.json stopped the commit (ASK-7425)" "$(tail -3 "$LOG")"
+git -C "$TREE" show --name-only --pretty= HEAD | grep -qx d.txt || bad "d.txt not in the commit"
+git -C "$TREE" show --name-only --pretty= HEAD | grep -q 'linear-claims' \
+  && bad "the claims file rode along in the runner commit" \
+  || ok "the claims file stays out of the runner commit"
+
 # 5. A run that hits the wall clock: RUN_TIMED_OUT=1, and the partial tree is
 #    saved as a WIP commit the next attempt starts from.
 run_bounded 1 bash -c "cd '$TREE' && echo partial > c.txt && sleep 10"
