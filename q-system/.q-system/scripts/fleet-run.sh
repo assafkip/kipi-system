@@ -37,10 +37,20 @@ OPENCODE="${KIPI_OPENCODE_BIN:-opencode}"
 CODEX="${KIPI_CODEX_BIN:-codex}"
 
 die() { echo "fleet-run: $*" >&2; exit 2; }
+# The reason for an exit 75 goes HERE, never to stderr. Callers capture 2>&1, and
+# is_environmental needs the marker to be the WHOLE output: a second explaining
+# line made the worker charge a Bedrock outage to the ticket (test-worker-build-route.sh
+# U2, red on the first draft of this door).
+unreachable() {  # unreachable <reason>
+  local log="${KIPI_STATE_DIR:-$HOME/.config/kipi}/fleet-run.log"
+  mkdir -p "$(dirname "$log")" 2>/dev/null && printf '%s %s\n' "$(date -u +%FT%TZ)" "$1" >> "$log" 2>/dev/null
+  echo "bedrock is unreachable"
+  exit 75
+}
 
 bedrock_env() {  # sets AWS_PROFILE and AWS_REGION from the table, or exits 75
   local pr
-  pr="$(python3 "$HERE/model_route.py" bedrock)" || { echo "bedrock is unreachable"; echo "fleet-run: no routes.bedrock row in model-routing.json" >&2; exit 75; }
+  pr="$(python3 "$HERE/model_route.py" bedrock 2>/dev/null)" || unreachable "no routes.bedrock row in model-routing.json"
   export AWS_PROFILE="${pr% *}" AWS_REGION="${pr#* }"
 }
 
@@ -73,11 +83,7 @@ case "$verb:$MODEL" in
     [ -n "$DIR" ] && [ -d "$DIR" ] || die "build needs --dir <an existing tree>"
     [ $# -ge 1 ] || die "build needs a prompt after --"
     bedrock_env
-    if ! probe "$id"; then
-      echo "bedrock is unreachable"
-      echo "fleet-run: $id did not answer a probe on profile $AWS_PROFILE/$AWS_REGION; the ticket is held, not built on Claude" >&2
-      exit 75
-    fi
+    probe "$id" || unreachable "$id did not answer a probe on profile $AWS_PROFILE/$AWS_REGION; the ticket is held, not built on Claude"
     # --auto: headless, no permission prompts (proven 2026-12-19, opencode 1.19.5;
     # there is no --standalone flag). Plain text out, not --format json, so the
     # worker's log and its environmental classifier read the same bytes as before.
@@ -87,9 +93,10 @@ case "$verb:$MODEL" in
     id="${MODEL#bedrock:}"
     [ -n "$PROMPT_FILE" ] && [ -f "$PROMPT_FILE" ] || die "review needs --prompt-file <file>"
     bedrock_env
-    python3 "$HERE/bedrock_review.py" review --model "$id" --prompt-file "$PROMPT_FILE" ${CONTEXT_DIR:+--context-dir "$CONTEXT_DIR"}
+    _log="${KIPI_STATE_DIR:-$HOME/.config/kipi}/fleet-run.log"; mkdir -p "$(dirname "$_log")" 2>/dev/null || _log=/dev/null
+    python3 "$HERE/bedrock_review.py" review --model "$id" --prompt-file "$PROMPT_FILE" ${CONTEXT_DIR:+--context-dir "$CONTEXT_DIR"} 2>>"$_log"
     rc=$?
-    [ "$rc" = 75 ] && echo "bedrock is unreachable"
+    [ "$rc" = 75 ] && unreachable "$id gave no review (bedrock_review.py exit 75)"
     exit "$rc"
     ;;
   review:codex:primary|review:codex:secondary)
