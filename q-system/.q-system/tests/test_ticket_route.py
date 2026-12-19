@@ -283,6 +283,27 @@ class ErgoBuildBudget(unittest.TestCase):
         config = json.loads((self.tmp / "config").read_text())
         self.assertTrue(Path(config["shell"]).is_file(), config)
 
+    def test_wrapper_runs_zsh_and_bash_as_a_login_shell(self):
+        # PR #1286 review, major: a non-login zsh never reads the profile, so
+        # /opt/homebrew/bin (codex, kipi) drops off PATH in unattended builds.
+        self.write_stub(
+            f'printf "%s" "${{OPENCODE_CONFIG_CONTENT:-}}" > "{self.tmp}/config"\n'
+            'echo built\n'
+        )
+        r = self.build()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        wrapper = json.loads((self.tmp / "config").read_text())["shell"]
+        fake = self.tmp / "bash"
+        fake.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{self.tmp}/shell-argv"\n')
+        fake.chmod(0o755)
+        for passed in (["-c", "true"], ["-l", "-c", "true"]):
+            env = dict(os.environ, KIPI_FLEET_REAL_SHELL=str(fake), KIPI_FLEET_SHELL_TIMEOUT="5")
+            run = subprocess.run([wrapper, *passed], env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            got = (self.tmp / "shell-argv").read_text().split("\n")
+            self.assertEqual(got.count("-l"), 1, (passed, got))
+            self.assertEqual(got[got.index("-c") + 1], "true", got)
+
     def test_hung_tool_command_is_killed_at_the_cap_and_named(self):
         self.write_stub(
             'shell="$(python3 -c \'import json,os; '

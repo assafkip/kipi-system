@@ -111,7 +111,16 @@ limit = int(os.environ.get("KIPI_FLEET_SHELL_TIMEOUT", "120"))
 shell = os.environ.get("KIPI_FLEET_REAL_SHELL") or os.environ.get("SHELL") or "/bin/zsh"
 if not os.path.isfile(shell) or not os.access(shell, os.X_OK):
     shell = "/bin/zsh"
-command = sys.argv[2] if len(sys.argv) > 2 and sys.argv[1] == "-c" else " ".join(sys.argv[1:])
+# Keep the flags OpenCode passed before -c (it runs zsh as `-l -c`), and make the
+# shell a login shell either way: a non-login zsh never reads the profile, so
+# /opt/homebrew/bin (codex, kipi) is missing from PATH (PR #1286 review, major).
+argv = sys.argv[1:]
+if "-c" in argv:
+    flags, command = argv[:argv.index("-c")], " ".join(argv[argv.index("-c") + 1:argv.index("-c") + 2])
+else:
+    flags, command = [], " ".join(argv)
+if os.path.basename(shell) in ("zsh", "bash") and "-l" not in flags and "--login" not in flags:
+    flags = ["-l"] + flags
 
 
 def descendants(root):
@@ -146,7 +155,7 @@ def alive(pid):
     return bool(stat) and not stat.startswith("Z")
 
 
-child = subprocess.Popen([shell, "-c", command])
+child = subprocess.Popen([shell, *flags, "-c", command])
 try:
     rc = child.wait(timeout=limit)
 except subprocess.TimeoutExpired:
