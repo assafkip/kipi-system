@@ -173,6 +173,27 @@ class Door(unittest.TestCase):
         held = subprocess.run(["bash", "-c", f'. "{lib}"; is_environmental "$1"', "_", r.stdout])
         self.assertEqual(held.returncode, 0, "the worker would charge this outage to the ticket")
 
+    def test_codex_sandbox_reaches_codex_and_only_s_modes_pass(self):
+        # PR #1278 CI: the door hard-coded "-s read-only", so the reviewer's
+        # CODEX_SANDBOX stopped reaching codex. It is passed through now, and only
+        # the two "-s <mode>" values pass, so the flag cannot smuggle in another option.
+        cx = self.bin / "codex"
+        cx.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "{self.tmp}/cx.argv"\necho ok\n')
+        cx.chmod(0o755)
+        home = self.tmp / "home" / ".codex"
+        home.mkdir(parents=True)
+        (home / "auth.json").write_text("{}")  # a fake login in the temp HOME, never a real one
+        base = ("review", "--model", "codex:primary", "--root", str(self.tmp), "--codex-model", "m")
+        r = self.door(*base, "--sandbox", "-s workspace-write", "--", "p", KIPI_CODEX_BIN=str(cx))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        argv = (self.tmp / "cx.argv").read_text().splitlines()
+        self.assertIn("workspace-write", argv)
+        self.assertNotIn("read-only", argv)
+        (self.tmp / "cx.argv").unlink()
+        bad = self.door(*base, "--sandbox", "--dangerously-bypass-approvals-and-sandbox", "--", "p", KIPI_CODEX_BIN=str(cx))
+        self.assertEqual(bad.returncode, 2)
+        self.assertFalse((self.tmp / "cx.argv").exists(), "codex ran with a refused sandbox flag")
+
     def test_codex_login_absent_is_76_and_never_runs_codex(self):
         cx = self.bin / "codex"
         cx.write_text(f'#!/usr/bin/env bash\necho "$CODEX_HOME" > "{self.tmp}/cx.home"\necho ok\n')

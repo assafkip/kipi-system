@@ -2548,8 +2548,11 @@ run_engine() {   # run_engine <claude|codex> <destination-file>
     # file still see the call (ASK-4796).
     claude) KIPI_BLOCKED_CLAIM_LINT_MODE=advisory run_bounded "$TIMEOUT_SECONDS" bash -c \
               "cd '$REVIEW_ROOT' && ${REVIEW_LEAN_ENV}KIPI_AGENT=pr-reviewer $FLEET_CLAUDE -p --model '$CLAUDE_MODEL' \"\$1\" --disallowedTools 'Bash(git clone:*)' 'Bash(gh:*)' 'Bash(curl:*)'${REVIEW_LEAN_FLAGS} </dev/null > '$2' 2>&1" _ "$PROMPT" ;;
+    # The single-login arm: it runs only when the table gives no chain (CHAIN_TRIED=0),
+    # so it keeps main's codex call and CODEX_HOME. Routing it through the door's login
+    # check made 3 suites with an isolated HOME exit 76 and go DEGRADED (CI run 50533057162).
     codex)  run_bounded "$TIMEOUT_SECONDS" bash -c \
-              "bash '$SCRIPT_DIR/fleet-run.sh' review --model codex:primary --root '$REVIEW_ROOT' --codex-model '$CODEX_MODEL' -- \"\$1\" </dev/null > '$2' 2>&1" _ "$PROMPT" ;;
+              "bash '$SCRIPT_DIR/fleet-run.sh' codex-exec -- --ignore-user-config --skip-git-repo-check $CODEX_SANDBOX --model '$CODEX_MODEL' -C '$REVIEW_ROOT' \"\$1\" </dev/null > '$2' 2>&1" _ "$PROMPT" ;;
     # One chain link through fleet-run.sh (ASK-7393). The door picks the Codex login
     # by CODEX_HOME or runs Kimi through Bedrock Converse; this script never names a
     # profile, region or login dir. Kimi has no file tools, so the door inlines the
@@ -2560,7 +2563,7 @@ run_engine() {   # run_engine <claude|codex> <destination-file>
                 "bash '$SCRIPT_DIR/fleet-run.sh' review --model '$3' --prompt-file '$REVIEW_SCRATCH/chain-prompt.txt' --context-dir '$PR_CONTEXT_DIR' </dev/null > '$2' 2>&1"
             else
               run_bounded "$TIMEOUT_SECONDS" bash -c \
-                "bash '$SCRIPT_DIR/fleet-run.sh' review --model '$3' --root '$REVIEW_ROOT' --codex-model '$CODEX_MODEL' -- \"\$1\" </dev/null > '$2' 2>&1" _ "$PROMPT"
+                "bash '$SCRIPT_DIR/fleet-run.sh' review --model '$3' --root '$REVIEW_ROOT' --codex-model '$CODEX_MODEL' --sandbox '$CODEX_SANDBOX' -- \"\$1\" </dev/null > '$2' 2>&1" _ "$PROMPT"
             fi ;;
   esac
 }

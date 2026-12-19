@@ -108,7 +108,7 @@ run_case() {  # run_case <primary> <secondary> <kimi> [nologin]
   echo $? > "$WORK/out.$n.rc"
 }
 field() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2]))' "${REC_AT:-$REC}" "$1"; }
-calls() { [ -f "$WORK/$1.calls" ] && grep -c . "$WORK/$1.calls" || echo 0; }
+calls() { local n; n=$(grep -c . "$WORK/$1.calls" 2>/dev/null); echo "${n:-0}"; }
 
 run_case ok credit fail
 [ -s "$REC" ] || fail "A: no verdict record:

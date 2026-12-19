@@ -63,7 +63,7 @@ probe() {  # probe <bedrock-model-id>
 }
 
 verb="${1:-}"; shift || true
-MODEL=""; DIR=""; PROMPT_FILE=""; CONTEXT_DIR=""; ROOT=""; CODEX_MODEL=""
+MODEL=""; DIR=""; PROMPT_FILE=""; CONTEXT_DIR=""; ROOT=""; CODEX_MODEL=""; SANDBOX="-s read-only"
 while [ $# -gt 0 ]; do
   case "$1" in
     --model) MODEL="${2:-}"; shift 2 ;;
@@ -72,6 +72,7 @@ while [ $# -gt 0 ]; do
     --context-dir) CONTEXT_DIR="${2:-}"; shift 2 ;;
     --root) ROOT="${2:-}"; shift 2 ;;
     --codex-model) CODEX_MODEL="${2:-}"; shift 2 ;;
+    --sandbox) SANDBOX="${2:-}"; shift 2 ;;
     --) shift; break ;;
     *) die "unknown argument: $1" ;;
   esac
@@ -108,9 +109,12 @@ case "$verb:$MODEL" in
       exit 76
     fi
     [ -n "$ROOT" ] && [ -n "$CODEX_MODEL" ] && [ $# -ge 1 ] || die "codex review needs --root, --codex-model and a prompt"
-    # Same flags pr-review-agent.sh always used (read-only sandbox, no user config);
-    # only CODEX_HOME picks the account.
-    CODEX_HOME="$home" exec "$CODEX" exec --ignore-user-config --skip-git-repo-check -s read-only --model "$CODEX_MODEL" -C "$ROOT" "$1"
+    # The caller's sandbox reaches codex (pr-review-agent.sh CODEX_SANDBOX, pinned by
+    # test-review-blocked-verdict.sh); only "-s <mode>" is accepted, so the flag cannot
+    # smuggle a network grant or another option in. CODEX_HOME picks the account.
+    case "$SANDBOX" in "-s read-only"|"-s workspace-write") ;; *) die "--sandbox must be '-s read-only' or '-s workspace-write', got '$SANDBOX'" ;; esac
+    # shellcheck disable=SC2086  # "-s <mode>" is two words on purpose
+    CODEX_HOME="$home" exec "$CODEX" exec --ignore-user-config --skip-git-repo-check $SANDBOX --model "$CODEX_MODEL" -C "$ROOT" "$1"
     ;;
   codex-exec:)
     exec "$CODEX" exec "$@"
