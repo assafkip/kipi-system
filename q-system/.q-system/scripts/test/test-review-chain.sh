@@ -104,10 +104,10 @@ run_case() {  # run_case <primary> <secondary> <kimi> [nologin]
   echo "WORK_LINE $n" >> "$WORK/skel/FILE.txt"; G -C "$WORK/skel" commit -q -am "work $n"
   git -C "$WORK/skel" rev-parse HEAD > "$WORK/head"
   ( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
-      bash "$AGENT" 1 --engine claude --post ) > "$WORK/out.$n" 2>&1
+      bash "$AGENT" 1 --engine "${CASE_ENGINE:-claude}" --post ) > "$WORK/out.$n" 2>&1
   echo $? > "$WORK/out.$n.rc"
 }
-field() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2]))' "$REC" "$1"; }
+field() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2]))' "${REC_AT:-$REC}" "$1"; }
 calls() { [ -f "$WORK/$1.calls" ] && grep -c . "$WORK/$1.calls" || echo 0; }
 
 run_case ok credit fail
@@ -147,5 +147,17 @@ run_case ok ok fail nologin
 [ "$(calls claude)" = 1 ] || fail "E: claude calls=$(calls claude)"
 [ "$(field degraded)" = "True" ] || fail "E: Kimi WAS tried and failed, so the Claude seat is degraded; got $(field degraded)"
 ok "E: no Codex login -> skipped (exit 76), Kimi tried, Claude seat degraded"
+
+# F. `--engine codex` walks the same chain (PR #1278 round 1, major: it used to fall
+# from an unavailable primary straight to Opus). Its record sits in the codex subdir.
+CASE_ENGINE=codex REC_AT="$REVIEWS/codex/example-owner_example-repo__pr-1.verdict.json" run_case credit ok fail
+REC_AT="$REVIEWS/codex/example-owner_example-repo__pr-1.verdict.json"
+[ -s "$REC_AT" ] || fail "F: no codex-engine verdict record:
+$(tail -15 "$WORK/out.$n")"
+[ "$(field reviewed_by)" = "codex:secondary/gpt-5.6-sol" ] || fail "F: reviewed_by=$(field reviewed_by):
+$(grep -i 'chain\|fallback' "$WORK/out.$n")"
+[ "$(calls claude)" = 0 ] || fail "F: the codex engine fell to claude with the second login available"
+ok "F: --engine codex, primary out of credit -> Codex secondary reviews, no Opus"
+unset REC_AT
 
 echo "PASS: $PASS cases"

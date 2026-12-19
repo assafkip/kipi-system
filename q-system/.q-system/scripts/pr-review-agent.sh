@@ -2661,8 +2661,11 @@ echo "$(TS) running the $ENGINE reviewer (bounded at ${TIMEOUT_SECONDS}s)..."
 # so it never makes the Claude seat degraded. The Claude seat below is DEGRADED only
 # when at least one non-Claude link was really tried and failed.
 CHAIN_TRIED=0
-if [ "$ENGINE" != "codex" ]; then
-  for _link in $REVIEW_CHAIN; do
+# EVERY ENGINE WALKS IT, `--engine codex` included (PR #1278 round 1, major): that
+# path used to try the primary login once and drop straight to Opus, skipping the
+# second login and Kimi. Its own single-login arm below now runs only when no chain
+# link was tried, which is a table with no route.
+for _link in $REVIEW_CHAIN; do
     [ "$_link" = "claude:seat" ] && break
     run_engine link "$REVIEW" "$_link"; _lrc=$?
     if [ "$_lrc" = "76" ]; then
@@ -2676,8 +2679,7 @@ if [ "$ENGINE" != "codex" ]; then
     fi
     mv -f "$REVIEW" "$REVIEW.${_link//[:\/]/-}-failed" 2>/dev/null || true
     echo "$(TS) review chain: $_link gave no usable review (rc=$_lrc); next link. Output: $REVIEW.${_link//[:\/]/-}-failed" >&2
-  done
-fi
+done
 if [ -n "$CHAIN_BY" ]; then
   note_degraded_transition 0
   echo "$(TS) review written by $CHAIN_BY: $REVIEW"
@@ -2732,7 +2734,7 @@ elif [ "$ENGINE" != "codex" ]; then
     retire_unverdicted_review
     exit "$rc"
   fi
-elif run_engine codex "$REVIEW"; then
+elif [ "$CHAIN_TRIED" = "0" ] && run_engine codex "$REVIEW"; then
   if review_is_usable "$REVIEW"; then
     note_degraded_transition 0
     echo "$(TS) review written: $REVIEW"
