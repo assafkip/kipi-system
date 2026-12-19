@@ -1562,10 +1562,27 @@ def preserve_paused_turn():
             # reads as `claude -p`. The argv now has no parent flag at all, so the
             # literal is gone; a test pins that.)
             env = dict(os.environ, GIT_INDEX_FILE=os.path.join(tmp, "index"))
-            for cmd in (["git", "read-tree", "HEAD"], ["git", "add", "-A"]):
-                step = run(cmd, env=env, timeout=60)
+            step = run(["git", "read-tree", "HEAD"], env=env, timeout=60)
+            if step.returncode != 0:
+                return None, f"git read-tree failed: {(step.stderr or '').strip()[:200]}"
+            # Sparse worktree (ASK-7414, review round 1 of PR #1280): plain `add -A`
+            # exits 1 on one, so a session that died mid-merge got no snapshot. A bare
+            # `--sparse` would record every out-of-cone file as deleted, because a fresh
+            # read-tree index has no skip-worktree bits. Copy them from the real index.
+            real = subprocess.run(["git", "ls-files", "-t", "-z"], cwd=PROJ_DIR,
+                                  capture_output=True, timeout=60)
+            if real.returncode != 0:
+                return None, "git ls-files failed"
+            skipped = b"\0".join(e[2:] for e in real.stdout.split(b"\0") if e[:2] == b"S ")
+            if skipped:
+                step = subprocess.run(["git", "update-index", "--skip-worktree", "-z", "--stdin"],
+                                      cwd=PROJ_DIR, env=env, input=skipped + b"\0",
+                                      capture_output=True, timeout=60)
                 if step.returncode != 0:
-                    return None, f"git {cmd[1]} failed: {(step.stderr or '').strip()[:200]}"
+                    return None, "git update-index failed"
+            step = run(["git", "add", "-A", "--sparse"], env=env, timeout=60)
+            if step.returncode != 0:
+                return None, f"git add failed: {(step.stderr or '').strip()[:200]}"
             tree = run(["git", "write-tree"], env=env, timeout=60)
             if tree.returncode != 0:
                 return None, f"git write-tree failed: {(tree.stderr or '').strip()[:200]}"

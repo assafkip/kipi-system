@@ -608,10 +608,12 @@ run_bounded() {  # run_bounded <seconds> <cmd...>
 # refuses every later round. Every runner-to-worker file is excluded by pathspec.
 # The commit hooks run (no --no-verify): a gate that refuses it is said, not dodged.
 RUNNER_SENTINEL_EXCLUDES=(':(exclude).sana-needs-scope*' ':(exclude).sana-blocked-capability*' ':(exclude).codex-blocked-capability*' ':(exclude).linear-claims.json*')
+# --sparse (ASK-7414): `add -A` exits 1 on a sparse tree holding a file outside the cone.
+# The real index keeps its skip-worktree bits, so nothing out of the cone reads as deleted.
 commit_runner_edits() {
   local tree="$1" issue="$2" subject="$3"
   [ -n "$(git -C "$tree" status --porcelain -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" 2>/dev/null)" ] || return 1
-  git -C "$tree" add -A -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" >>"$LOG" 2>&1 || { say "WARN: $issue: git add failed in $tree; edits left uncommitted"; return 1; }
+  git -C "$tree" add -A --sparse -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" >>"$LOG" 2>&1 || { say "WARN: $issue: git add failed in $tree; edits left uncommitted"; return 1; }
   if git -C "$tree" commit -q -m "$subject ($issue)" >>"$LOG" 2>&1; then
     say "$issue: the worker committed the runner's edits: $subject"
     return 0

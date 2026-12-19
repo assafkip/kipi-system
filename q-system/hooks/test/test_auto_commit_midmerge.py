@@ -233,3 +233,49 @@ class PausedMerge(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SparseRecoverySnapshot(unittest.TestCase):
+    """ASK-7414: the paused-turn snapshot must work on a sparse tree and keep
+    out-of-cone files as HEAD has them (not deleted)."""
+
+    def test_sparse_tree_snapshot_has_the_edit_and_head_blobs_outside_the_cone(self):
+        import importlib.util
+        repo = tempfile.mkdtemp(prefix="auto-commit-sparse-")
+        git(repo, "init", "-q", "-b", "main")
+        for k, v in (("user.email", "t@t.t"), ("user.name", "test"), ("commit.gpgsign", "false")):
+            git(repo, "config", k, v)
+        for d, f, c in (("inside", "y.txt", "y0\n"), ("outside", "x.txt", "x0\n")):
+            os.makedirs(os.path.join(repo, d))
+            with open(os.path.join(repo, d, f), "w") as fh:
+                fh.write(c)
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "base")
+        git(repo, "sparse-checkout", "set", "--no-cone", "/*", "!/outside/")
+        with open(os.path.join(repo, "inside", "y.txt"), "w") as fh:
+            fh.write("y1\n")
+        os.makedirs(os.path.join(repo, "outside"), exist_ok=True)
+        with open(os.path.join(repo, "outside", "new.txt"), "w") as fh:
+            fh.write("n\n")
+        old = os.environ.get("CLAUDE_PROJECT_DIR")
+        os.environ["CLAUDE_PROJECT_DIR"] = repo
+        try:
+            spec = importlib.util.spec_from_file_location("auto_commit_sparse", HOOK)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            ref, info = mod.preserve_paused_turn()
+        finally:
+            if old is None:
+                os.environ.pop("CLAUDE_PROJECT_DIR", None)
+            else:
+                os.environ["CLAUDE_PROJECT_DIR"] = old
+        self.assertIsNotNone(ref, f"a sparse tree must snapshot: {info}")
+        head = git(repo, "rev-parse", "HEAD").stdout.strip()
+
+        def blob(rev, path):
+            r = git(repo, "rev-parse", f"{rev}:{path}")
+            return r.stdout.strip() if r.returncode == 0 else None
+
+        self.assertEqual(git(repo, "show", f"{ref}:inside/y.txt").stdout, "y1\n")
+        self.assertEqual(blob(ref, "outside/x.txt"), blob(head, "outside/x.txt"))
+        self.assertTrue(blob(ref, "outside/new.txt"))
