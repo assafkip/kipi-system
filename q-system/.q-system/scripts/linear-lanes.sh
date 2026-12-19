@@ -215,6 +215,7 @@ launch_lane() {
 ACTIVE=""
 STOP=0
 AUTO=0
+FAILED=0  # any lane that exits non-zero makes the whole run exit 1 (PR #1284 review)
 [ "${#QUEUE[@]}" -eq 0 ] && AUTO=1
 LAST_REFRESH=0
 
@@ -229,6 +230,7 @@ while :; do
       rc=0
       wait "$pid" 2>/dev/null || rc=$?
       say "lane done $id pid=$pid rc=$rc"
+      [ "$rc" -eq 0 ] || FAILED=1
     fi
   done
   ACTIVE="$NEW_ACTIVE"
@@ -276,4 +278,5 @@ while :; do
   sleep "$POLL"
 done
 
-exit 0
+[ "$FAILED" -eq 0 ] || say "one or more lanes failed; exiting 1"
+exit "$FAILED"

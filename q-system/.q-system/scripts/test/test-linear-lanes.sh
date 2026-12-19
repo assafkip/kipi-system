@@ -150,5 +150,18 @@ else
   fi
 fi
 
+# 6. A failed lane makes the run exit non-zero (PR #1284 review, major 1).
+printf 'exit 1\n' > "$WORK/worker-fail"; printf 'exit 0\n' > "$WORK/worker-ok"
+rc=0
+KIPI_LANE_WORKER="$WORK/worker-fail" KIPI_LANE_FREE_GB=10 KIPI_LANE_POLL=0.01 \
+  bash "$LANES" ASK-9001 >/dev/null 2>&1 || rc=$?
+[ "$rc" -ne 0 ] && ok "a lane that exits 1 makes the launcher exit non-zero" \
+  || bad "a lane that exits 1 makes the launcher exit non-zero" "rc=$rc"
+rc=0
+KIPI_LANE_WORKER="$WORK/worker-ok" KIPI_LANE_FREE_GB=10 KIPI_LANE_POLL=0.01 \
+  bash "$LANES" ASK-9002 >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 0 ] && ok "all lanes exiting 0 leaves the launcher at 0" \
+  || bad "all lanes exiting 0 leaves the launcher at 0" "rc=$rc"
+
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]
