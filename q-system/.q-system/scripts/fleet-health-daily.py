@@ -62,8 +62,10 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
+import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -367,6 +369,302 @@ def _under_test() -> bool:
     return bool(os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("KIPI_TEST") == "1"
                 or "pytest" in sys.modules
                 or os.path.basename((getattr(sys, "argv", None) or [""])[0]).startswith("test"))
+
+
+SPINNING_MIN_AGE_S = 6 * 3600
+SPINNING_MIN_CPU = 50.0
+SPINNING_SAMPLE_S = 60
+SPINNING_KILL_WAIT_S = 10
+SPINNING_SYSTEM_PREFIXES = ("/System", "/usr", "/Library/Apple", "/Applications")
+
+
+def _one_line(text) -> str:
+    return " ".join(str(text or "").split())
+
+
+def _path_under(path: str, prefix: str) -> bool:
+    path = (path or "").rstrip("/")
+    return path == prefix or path.startswith(prefix + "/")
+
+
+def _system_executable(exe: str) -> bool:
+    return any(_path_under(exe, p) for p in SPINNING_SYSTEM_PREFIXES)
+
+
+def _temp_or_scratch_executable(exe: str) -> bool:
+    p = (exe or "").lower()
+    if not p:
+        return False
+    if re.search(r"(^|/)(tmp|temp)(/|$)", p):
+        return True
+    if "scratch" in p or "worktree" in p:
+        return True
+    return p.startswith("/var/folders/") and "/t/" in p
+
+
+def _command_words(command: str) -> list:
+    try:
+        return shlex.split(command or "")
+    except ValueError:
+        return (command or "").split()
+
+
+def _c_one_liner(command: str) -> bool:
+    words = _command_words(command)
+    if not words:
+        return False
+    base = os.path.basename(words[0]).lower()
+    args = words[1:]
+    if base.startswith("python"):
+        return any(a == "-c" for a in args)
+    if base in ("bash", "sh", "zsh", "dash", "ksh"):
+        return any(a == "-c" or (a.startswith("-") and not a.startswith("--")
+                                 and "c" in a[1:]) for a in args)
+    return False
+
+
+def _should_stop_process(proc: dict) -> bool:
+    return not proc.get("excluded") and bool(
+        _c_one_liner(proc.get("command", ""))
+        or _temp_or_scratch_executable(proc.get("exe", "")))
+
+
+def _lstart_epoch(text: str):
+    try:
+        return datetime.strptime(" ".join(text.split()),
+                                 "%a %b %d %H:%M:%S %Y").timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def process_rows(run=subprocess.run) -> list | None:
+    """ps rows with a real start epoch, or None when ps could not be read."""
+    try:
+        res = run(["ps", "-wwaxo", "pid=,ppid=,lstart=,%cpu=,comm="],
+                  capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if res.returncode != 0:
+        return None
+    rows = []
+    for line in (res.stdout or "").splitlines():
+        parts = line.split(None, 8)
+        if len(parts) < 9:
+            continue
+        try:
+            pid, ppid, cpu = int(parts[0]), int(parts[1]), float(parts[7])
+        except ValueError:
+            continue
+        rows.append({"pid": pid, "ppid": ppid,
+                     "start_s": _lstart_epoch(" ".join(parts[2:7])),
+                     "cpu": cpu, "exe": parts[8].strip()})
+    return rows
+
+
+def _command_for(pid: int, run=subprocess.run) -> str:
+    try:
+        res = run(["ps", "-ww", "-p", str(pid), "-o", "command="],
+                  capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return (res.stdout or "").strip() if res.returncode == 0 else ""
+
+
+def _cpu_percent(pid: int, run=subprocess.run):
+    try:
+        res = run(["ps", "-ww", "-p", str(pid), "-o", "%cpu="],
+                  capture_output=True, text=True, timeout=15)
+        return float((res.stdout or "").strip().split()[0])
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return None
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    try:
+        res = subprocess.run(["ps", "-p", str(pid), "-o", "stat="],
+                             capture_output=True, text=True, timeout=10)
+        if res.returncode == 0 and (res.stdout or "").strip().startswith("Z"):
+            return False
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return True
+
+
+def _terminate_process(pid: int, kill=os.kill, alive=_pid_alive, sleep=time.sleep,
+                       wait_s: float = SPINNING_KILL_WAIT_S,
+                       clock=time.monotonic) -> bool:
+    try:
+        kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    deadline = clock() + wait_s
+    while True:
+        if not alive(pid):
+            return True
+        remaining = deadline - clock()
+        if remaining <= 0:
+            break
+        sleep(min(0.1, remaining))
+    if not alive(pid):
+        return True
+    try:
+        kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _fix_spinning_orphans(findings: list, kill=os.kill, alive=_pid_alive,
+                          sleep=time.sleep, wait_s: float = SPINNING_KILL_WAIT_S,
+                          clock=time.monotonic) -> list:
+    out = []
+    for finding in findings:
+        row = dict(finding)
+        if not row.get("stop_eligible"):
+            out.append(row)
+            continue
+        row["stopped"] = _terminate_process(
+            row["pid"], kill=kill, alive=alive, sleep=sleep,
+            wait_s=wait_s, clock=clock)
+        row["action"] = "stopped" if row["stopped"] else "stop failed"
+        out.append(row)
+    return out
+
+
+def spinning_notify_line(found: list) -> str:
+    parts = []
+    for f in found:
+        parts.append(
+            f"pid={f['pid']} command={_one_line(f.get('command'))!r} "
+            f"hours={f.get('hours', 0):.1f} cpu={f.get('cpu', 0):.0f}% "
+            f"action={f.get('action', 'reported')}")
+    return "fleet health: spinning orphan process(es): " + "; ".join(parts)
+
+
+def _notify_spinning(line: str) -> bool:
+    if not NOTIFY.exists():
+        return False
+    try:
+        subprocess.run(["bash", str(NOTIFY), line], timeout=20, check=False)
+        return True
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"  spinning-orphan notify failed: {exc}", file=sys.stderr)
+        return False
+
+
+def spinning_orphan_findings(now=None, clock=None, procs=None, run=subprocess.run,
+                             apply=None, cpu_reader=None, sample_s=None,
+                             sleep=None, notify=None, kill=None, alive=None,
+                             wait_s: float = SPINNING_KILL_WAIT_S,
+                             stop_clock=time.monotonic) -> list:
+    """Old, hot, launchd-parented processes: report every one, stop only the
+    disposable ones. Two CPU samples are taken `sample_s` apart (60 s live)."""
+    run = run or subprocess.run
+    apply = bool(HEAL_APPLY if apply is None else apply)
+    sleep = sleep or time.sleep
+    kill = kill or os.kill
+    alive = alive or _pid_alive
+    cpu_reader = cpu_reader or (lambda pid: _cpu_percent(pid, run=run))
+    if now is None:
+        now = clock() if clock is not None else time.time()
+    if sample_s is None:
+        sample_s = 0 if _under_test() else SPINNING_SAMPLE_S
+    procs = process_rows(run=run) if procs is None else procs
+    if procs is None:
+        raise RuntimeError("ps could not list processes; spinning-orphan result UNKNOWN")
+
+    candidates = []
+    for proc in procs:
+        if proc.get("ppid") != 1:
+            continue
+        exe = proc.get("exe") or ""
+        if not exe:
+            words = _command_words(proc.get("command", ""))
+            exe = words[0] if words else ""
+        start_s = proc.get("start_s")
+        age_s = (now - start_s) if start_s is not None else proc.get("age_s", 0)
+        if age_s <= SPINNING_MIN_AGE_S:
+            continue
+        command = proc.get("command")
+        if command is None:
+            command = _command_for(proc["pid"], run=run)
+        candidates.append({"pid": proc["pid"], "ppid": proc["ppid"],
+                           "exe": exe, "command": command, "age_s": age_s,
+                           "cpu_first": proc.get("cpu"),
+                           "cpu_second": proc.get("cpu_second")})
+
+    if candidates:
+        for cand in candidates:
+            if cand["cpu_first"] is None:
+                cand["cpu_first"] = cpu_reader(cand["pid"])
+        sleep(sample_s)
+    found = []
+    for cand in candidates:
+        first = cand["cpu_first"]
+        if first is None:
+            continue
+        second = cand["cpu_second"]
+        if second is None:
+            second = cpu_reader(cand["pid"])
+        if second is None:
+            continue
+        cpu = (float(first) + float(second)) / 2.0
+        if cpu <= SPINNING_MIN_CPU:
+            continue
+        excluded = _system_executable(cand["exe"])
+        row = {
+            "subject": f"spinning-orphan-{cand['pid']}",
+            "title": (f"spinning orphan pid {cand['pid']} "
+                      f"({cand['age_s'] / 3600.0:.1f}h, {cpu:.0f}% CPU)"),
+            "body": (
+                f"pid: {cand['pid']}\n"
+                f"executable: {cand['exe']}\n"
+                f"command: {_one_line(cand['command'])}\n"
+                f"hours: {cand['age_s'] / 3600.0:.1f}\n"
+                f"cpu: {cpu:.0f}%\n\n"
+                "Parent is launchd (ppid 1), the process has run over 6 h and "
+                "averaged over 50% CPU across two samples 60 s apart."),
+            "pid": cand["pid"],
+            "command": cand["command"],
+            "exe": cand["exe"],
+            "hours": cand["age_s"] / 3600.0,
+            "cpu": cpu,
+            "excluded": excluded,
+            "stopped": False,
+            "action": "reported",
+        }
+        row["stop_eligible"] = _should_stop_process(row)
+        if row["stop_eligible"]:
+            row["action"] = "stop" if apply else "would stop"
+        found.append(row)
+
+    if apply:
+        found = _fix_spinning_orphans(found, kill=kill, alive=alive, sleep=sleep,
+                                      wait_s=wait_s, clock=stop_clock)
+    if found and apply:
+        line = spinning_notify_line(found)
+        if notify is None:
+            _notify_spinning(line)
+        else:
+            notify(line)
+    return found
+
+
+check_spinning_orphans = spinning_orphan_findings
+
+
+def detect_spinning_orphans(_ctx) -> list:
+    return spinning_orphan_findings()
 
 
 def close_recovered_launchd(apply: bool, filer: str = "fleet-health-daily.py",
@@ -3154,6 +3452,14 @@ DETECTORS = [
         # dead engine. The ledger row is written by the sweep inside detect().
         "action": "file_issue",
         "lesson": "split-the-act-path-from-the-verify-path",
+    },
+    {
+        "id": "spinning-orphan",
+        "description": "a launchd-parented process over 6 h at over 50% CPU",
+        "detect": detect_spinning_orphans,
+        "action": "both",
+        "fix": _fix_spinning_orphans,
+        "lesson": "an-output-nobody-reads-is-the-same-as-no-output",
     },
 ]
 

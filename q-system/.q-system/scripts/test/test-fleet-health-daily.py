@@ -1321,6 +1321,15 @@ try:
 finally:
     fh.subprocess.run = _real
 
+# --- ASK-7424: the spinning-orphan check is registered with both legs -------
+_by_id = {d["id"]: d for d in fh.DETECTORS}
+check("spinning-orphan is registered", "spinning-orphan" in _by_id, True)
+check("it declares detect, act and fix", _by_id.get("spinning-orphan", {}).get("action"),
+      "both")
+check("its fix is wired", callable(_by_id.get("spinning-orphan", {}).get("fix")), True)
+check("its lesson slug is a real file",
+      (_LESSONS / f"{_by_id['spinning-orphan']['lesson']}.md").is_file(), True)
+
 if failures:
     print("FAIL:")
     for line in failures:
