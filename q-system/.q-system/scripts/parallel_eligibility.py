@@ -12,7 +12,9 @@ of these holds against EVERY live issue in that repo:
     depends_on): one needs the other's output, or they are one change;
   * both name their files (the DoR `**Files:**` line, found by prd_split.py's
     section parser) with every path-shaped word readable as a repo path or glob,
-    and the two sets do not overlap;
+    and the two sets do not overlap. A ticket with no Files line (or "unknown")
+    uses the basenames of the files its body names instead (ASK-7473); a body
+    that names none stays undeclared;
   * free disk is at or over the worktree floor (worktree-disk-floor.py --check).
 
 Anything this cannot prove -- a Linear read that failed, a DoR with no Files line, a
@@ -60,6 +62,7 @@ class Item:
     files: list[str] | None          # None = not declared, which is never "disjoint"
     links: set[str] = field(default_factory=set)
     note: str = ""                    # why files is None, for the log line
+    derived: bool = False             # files came from the ticket body, not a DoR
 
 
 # --- file overlap ------------------------------------------------------------
@@ -114,6 +117,27 @@ def shared_files(x: list[str], y: list[str]) -> list[tuple[str, str]]:
     return [(a, b) for a in x for b in y if paths_overlap(a, b)]
 
 
+# A BODY-DERIVED SET IS NOT EXHAUSTIVE (PR #1300 review r1, major). "fix x.py and
+# its test" derives only x.py, while another ticket names test_x.py, and an exact
+# basename match read the two as disjoint. When either side is derived, files
+# also collide on their stem: lower case, '-' as '_', no extension, no test_ /
+# test- prefix and no _test / .test suffix. Errs toward sequential, like the rest.
+def _stem(path: str) -> str:
+    base = _norm(path).rsplit("/", 1)[-1].lower()
+    base = base.split(".", 1)[0] if not base.startswith(".") else base
+    base = base.replace("-", "_")
+    for pre in ("test_",):
+        if base.startswith(pre) and len(base) > len(pre):
+            base = base[len(pre):]
+    if base.endswith("_test") and len(base) > 5:
+        base = base[:-5]
+    return base
+
+
+def shared_stems(x: list[str], y: list[str]) -> list[tuple[str, str]]:
+    return [(a, b) for a in x for b in y if _stem(a) and _stem(a) == _stem(b)]
+
+
 # --- the decision ------------------------------------------------------------
 
 def pair_verdict(cand: Item, live: Item) -> tuple[bool, str]:
@@ -129,7 +153,17 @@ def pair_verdict(cand: Item, live: Item) -> tuple[bool, str]:
     if common:
         a, b = common[0]
         return False, f"{cand.id} and {live.id} share files ({a} ~ {b})"
-    return True, f"{cand.id} and {live.id} touch disjoint files and are not linked"
+    if cand.derived or live.derived:
+        near = shared_stems(cand.files, live.files)
+        if near:
+            a, b = near[0]
+            return False, (f"{cand.id} and {live.id} name the same module ({a} ~ {b}); "
+                           "a body-derived file set is not exhaustive")
+    how = ""
+    if cand.derived or live.derived:
+        how = " (files derived from the ticket text: " + ", ".join(
+            o.id for o in (cand, live) if o.derived) + ")"
+    return True, f"{cand.id} and {live.id} touch disjoint files and are not linked{how}"
 
 
 def decide(cand: Item, live: list[Item], disk_rc: int, disk_line: str = "") -> tuple[bool, str]:
@@ -151,7 +185,10 @@ def decide(cand: Item, live: list[Item], disk_rc: int, disk_line: str = "") -> t
         if not ok:
             return False, f"sequential: {why} ({RULE_ID})"
     ids = ", ".join(o.id for o in live)
-    return True, f"parallel: {cand.id} is independent of live {ids} ({RULE_ID})"
+    # Said in the verdict, so dispatch.log shows which lanes rest on a body guess.
+    guessed = [o.id for o in [cand, *live] if o.derived]
+    how = f"; files derived from the ticket text for {', '.join(guessed)}" if guessed else ""
+    return True, f"parallel: {cand.id} is independent of live {ids}{how} ({RULE_ID})"
 
 
 # --- inputs ------------------------------------------------------------------
@@ -174,7 +211,8 @@ def dor_files(description: str) -> tuple[list[str] | None, str]:
     allowed_files: a span it would drop makes this return None instead. The two
     sets can differ, by design; this one only ever errs toward sequential."""
     ps = _load("kipi_prd_split", PRD_SPLIT)
-    section = ps._dor_section(description or "")
+    description = unwrap_autolinks(description or "")
+    section = ps._dor_section(description)
     if section is None:
         return None, "no Definition of Ready"
     value = ps._dor_fields(section).get("files", "")
@@ -213,6 +251,43 @@ def dor_files(description: str) -> tuple[list[str] | None, str]:
 
 _REPO_GLOB_RE = re.compile(r"[A-Za-z0-9_.*?\[\]\-/]+")
 
+# Linear turns a bare `kipi-dispatch.sh` in issue text into
+# [kipi-dispatch.sh](<http://kipi-dispatch.sh>). Read as written, that is a URL,
+# and a Files line holding one was "a path outside the repo" (ASK-7472 and
+# ASK-7424, 2026-12-20). Only a link whose target is its own text is unwrapped; a
+# real link keeps its URL and stays unreadable.
+_AUTOLINK_RE = re.compile(r"\[([^\]\s]+)\]\(<?https?://([^)>\s]+)>?\)")
+
+
+def unwrap_autolinks(text: str) -> str:
+    return _AUTOLINK_RE.sub(
+        lambda m: m.group(1) if m.group(2).rstrip("/") == m.group(1) else m.group(0), text)
+
+
+# FILES THE BODY NAMES, for a ticket whose DoR declares none (ASK-7473). Measured
+# 2026-12-20: 24 of 27 ready kipi-system tickets had no Files line or "unknown",
+# so no busy repo ever got a parallel lane. Most still name the script they are
+# about. Every file-shaped word is cut to its BASENAME: a basename overlaps any
+# same-named file anywhere (paths_overlap), so a guess errs toward sequential.
+# A body that names no file stays undeclared. Not used when a Files line exists
+# but cannot be read (a path outside the repo): that ticket said where it works.
+_FILE_EXTS = ("py", "sh", "md", "json", "jsonl", "js", "mjs", "ts", "tsx", "plist",
+              "yml", "yaml", "toml", "txt", "html", "css", "sql", "cfg", "ini", "zsh")
+_BODY_FILE_RE = re.compile(
+    r"(?<![A-Za-z0-9_.\-])([A-Za-z0-9_.\-/~\\]*[A-Za-z0-9_\-]\.(?:%s))(?![A-Za-z0-9_\-])"
+    % "|".join(_FILE_EXTS))
+_DERIVABLE_NOTES = ("no Definition of Ready", "DoR has no Files line",
+                    "DoR Files line says unknown", "DoR Files line names no path")
+
+
+def body_files(description: str) -> list[str]:
+    names: list[str] = []
+    for m in _BODY_FILE_RE.finditer(unwrap_autolinks(description or "")):
+        base = m.group(1).replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+        if base and base not in names:
+            names.append(base)
+    return names
+
 
 def item_from_payload(ident: str, payload: dict) -> Item:
     # Only Linear relations: the shipped QUERY returns them. prd-os writes its
@@ -227,7 +302,13 @@ def item_from_payload(ident: str, payload: dict) -> Item:
         if n.get("type") in SEQUENCING_RELATIONS:
             links.add(((n.get("issue") or {}).get("identifier")) or "")
     links.discard("")
-    files, note = dor_files(payload.get("description") or "")
+    description = payload.get("description") or ""
+    files, note = dor_files(description)
+    if files is None and note in _DERIVABLE_NOTES:
+        derived = body_files(description)
+        if derived:
+            return Item(ident, derived, links, "files derived from the ticket text", True)
+        note = f"{note}; the body names no file"
     return Item(ident, files, links, note)
 
 
