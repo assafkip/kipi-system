@@ -302,3 +302,107 @@ def test_the_ci_red_page_is_classified_by_the_alert_lane():
               if producer.endswith("converge.sh")]
     listed += [text for text, _ in triage.CONVERGE_NOT_SUBJECT]
     assert [text for text in listed if text in line] == ["was never reviewed"]
+
+
+# ------------------------------------------------- a red record can recover in place
+
+
+def _red_record(tmp_path, checks=("validate",)):
+    rec = ci.build(604, HEAD, list(checks), lambda name: LOG)
+    path = pathlib.Path(ci.path_for(str(tmp_path), "assafkip/chief", 604))
+    path.write_text(json.dumps(rec))
+    return path
+
+
+def _pr_with(rollup):
+    return {"number": 604, "isDraft": False, "headRefName": "sana/ask-6867-bot-review-doc",
+            "title": "ASK-6867 bot review doc", "headRefOid": HEAD,
+            "url": "https://github.com/assafkip/kipi-system/pull/604",
+            "statusCheckRollup": rollup}
+
+
+def _rr():
+    rr = _load("rr_ci_red_recovered_under_test", SCRIPTS / "review-redrive.py")
+    rr.slug_for_repo = lambda repo_dir: "assafkip/chief"
+    return rr
+
+
+def test_a_green_rerun_retires_the_red_ci_record(tmp_path):
+    """The reviewer's red record is about the head AND the checks it saw. A re-run
+    that turns the same head green must release the PR, not suppress it forever."""
+    path = _red_record(tmp_path)
+    rr = _rr()
+    rr.CI.list_prs = lambda repo_dir: [_pr_with([
+        {"__typename": "StatusContext", "context": "validate", "state": "SUCCESS"}])]
+    assert [c["pr"] for c in rr.candidates("/nonexistent-repo", tmp_path)] == [604]
+    assert not path.exists()
+
+
+def test_a_pending_recheck_keeps_the_red_ci_record(tmp_path):
+    path = _red_record(tmp_path)
+    rr = _rr()
+    rr.CI.list_prs = lambda repo_dir: [_pr_with([
+        {"__typename": "StatusContext", "context": "validate", "state": "PENDING"}])]
+    assert rr.candidates("/nonexistent-repo", tmp_path) == []
+    assert path.exists()
+
+
+def test_a_different_red_check_still_holds_the_pr(tmp_path):
+    path = _red_record(tmp_path)
+    rr = _rr()
+    rr.CI.list_prs = lambda repo_dir: [_pr_with([
+        {"__typename": "StatusContext", "context": "validate", "state": "SUCCESS"},
+        {"__typename": "StatusContext", "context": "build", "state": "FAILURE"}])]
+    assert rr.candidates("/nonexistent-repo", tmp_path) == []
+    assert path.exists()
+
+
+def test_read_live_clears_a_record_whose_checks_are_green(tmp_path):
+    path = _red_record(tmp_path)
+    ci.current_buckets = lambda repo, pr: {"validate": "pass"}
+    assert ci.read_live(str(path), HEAD, "assafkip/chief", 604) is None
+    assert not path.exists()
+
+
+def test_read_live_keeps_the_record_when_a_check_is_pending(tmp_path):
+    path = _red_record(tmp_path)
+    ci.current_buckets = lambda repo, pr: {"validate": "pending"}
+    assert ci.read_live(str(path), HEAD, "assafkip/chief", 604)["check"] == "validate"
+    assert path.exists()
+
+
+def test_converge_asks_the_live_checks_before_paging_a_red_head():
+    src = (SCRIPTS / "converge.sh").read_text()
+    stop = src.index('if [ "$GATE" = "20" ]; then')
+    page = src.index("review produced no verdict on round", stop)
+    block = src[stop:page]
+    assert '"$SCRIPT_DIR/ci_red.py" read' in block and '--repo "$TARGET_SLUG"' in block
+
+
+# ------------------------------------------------- a live long-running review is not a stub
+
+
+def _live_marker(review, pid):
+    review.with_name(review.name + sweep.LIVE_SUFFIX).write_text(f"{pid}\n")
+
+
+def test_a_live_review_marker_protects_a_run_past_the_age_floor(tmp_path):
+    """KIPI_REVIEW_TIMEOUT has no upper bound, so age alone can condemn a live run."""
+    f = _review(tmp_path, "assafkip_chief__pr-597-20261217-160000.md", BILLING, 5)
+    _live_marker(f, 4242)
+    assert sweep.killed_review_stubs([tmp_path], NOW, pid_alive=lambda pid: pid == 4242) == []
+
+
+def test_a_dead_review_marker_does_not_hide_the_stub(tmp_path):
+    f = _review(tmp_path, "assafkip_chief__pr-597-20261217-160000.md", BILLING, 5)
+    _live_marker(f, 4242)
+    assert sweep.killed_review_stubs([tmp_path], NOW, pid_alive=lambda pid: False) == [f]
+
+
+def test_run_engine_writes_and_removes_the_live_marker():
+    agent = (SCRIPTS / "pr-review-agent.sh").read_text()
+    start = agent.index("run_engine() {")
+    body = agent[start:agent.index("\n}\n", start)]
+    assert 'local _live="$2.live" _rc' in body
+    assert "printf '%s\\n' \"$$\" > \"$_live\"" in body
+    assert 'command rm -f -- "$_live"' in body

@@ -244,9 +244,15 @@ PR_LIMIT = 30
 REVIEWS_DIR = pathlib.Path(os.environ.get("KIPI_PR_REVIEWS_DIR") or
                            pathlib.Path.home() / ".config" / "kipi" / "pr-reviews")
 NO_VERDICT_SUFFIX = ".no-verdict"
-# A live review owns its file until run_bounded kills it at KIPI_REVIEW_TIMEOUT (default
-# 2400s, no upper bound per run). 3h is past any timeout the fleet has used, so a file
-# this old has no writer left and renaming it cannot race the review.
+# A review's engine writes <review>.live with its PID before the engine starts and
+# removes it when run_engine returns. A live PID is proof a long-running review
+# still owns its output, so age alone never condemns it. A killed run leaves the
+# marker behind; a dead PID is what lets the sweep read it as a stub.
+LIVE_SUFFIX = ".live"
+# A run without a marker (every stub from before this marker shipped) is judged by
+# age: a live review owns its file until run_bounded kills it at KIPI_REVIEW_TIMEOUT
+# (default 2400s, no upper bound per run), and 3h is past any timeout the fleet has
+# used, so a markerless file this old has no writer left. New runs do not rely on it.
 STUB_MIN_AGE_HOURS = 3
 # The first run must not mint a wall from a month of history; older stubs belong to
 # PRs that moved on. 72h covers a weekend with no run.
@@ -1144,12 +1150,44 @@ def is_review_stub(text: str) -> bool:
     return _HAS_VERDICT.search(text or "") is None
 
 
-def killed_review_stubs(dirs, now: datetime) -> list:
+def _pid_alive(pid: int) -> bool:
+    """True when the PID exists. Permission errors mean it exists; only ESRCH is dead."""
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return True
+    return True
+
+
+def review_run_live(f: pathlib.Path, pid_alive=_pid_alive) -> bool:
+    """True when a review's own .live marker names a process that still exists.
+
+    The marker is written by run_engine before the engine starts and removed when
+    it returns, so a live PID is the writer's proof, not an age inference. A marker
+    left by a killed run names a dead PID and does not hide the stub.
+    """
+    try:
+        text = f.with_name(f.name + LIVE_SUFFIX).read_text().strip()
+        pid = int(text.splitlines()[0])
+    except (OSError, ValueError, IndexError):
+        return False
+    return pid_alive(pid)
+
+
+def killed_review_stubs(dirs, now: datetime, pid_alive=_pid_alive) -> list:
     """Round-counted review files a killed run left with no verdict. Pure but for reads.
 
-    Skipped: a file under STUB_MIN_AGE_HOURS (its run may be live), one past the
-    window, and the file its PR's verdict record names (REVIEW_UNUSABLE keeps an
-    unusable .md and records UNSTATED: that run finished and posted its status)."""
+    Skipped: a file whose .live marker names a live review process (a supported
+    KIPI_REVIEW_TIMEOUT can exceed STUB_MIN_AGE_HOURS), one under the age floor
+    (its run may be live and have no marker yet), one past the window, and the file
+    its PR's verdict record names (REVIEW_UNUSABLE keeps an unusable .md and records
+    UNSTATED: that run finished and posted its status)."""
     out = []
     for d in dirs:
         d = pathlib.Path(d)
@@ -1165,6 +1203,8 @@ def killed_review_stubs(dirs, now: datetime) -> list:
             try:
                 age_h = (now.timestamp() - f.stat().st_mtime) / 3600.0
                 if not (STUB_MIN_AGE_HOURS <= age_h <= STUB_WINDOW_HOURS):
+                    continue
+                if review_run_live(f, pid_alive):
                     continue
                 if not is_review_stub(f.read_text(errors="replace")):
                     continue

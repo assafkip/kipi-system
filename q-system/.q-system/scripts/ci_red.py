@@ -17,11 +17,14 @@ ONE RECORD, ONE WRITER, TWO READERS.
   skip   review-redrive.py candidates(): a head with this record is not offered, so
          no retry is spent; a red build is ci-redrive's event, not a review's.
 The record is keyed on the head sha: a push makes it stale, and every reader
-ignores a record for another head.
+ignores a record for another head. A reader that can see the checks also retires
+the record when they have all turned green on the SAME head (a re-run, not a push),
+so a recovered PR is reviewed instead of suppressed.
 
 Usage:
   ci_red.py write --records DIR --slug OWNER/REPO --pr N --head SHA --checks a,b [--repo OWNER/REPO]
-  ci_red.py read  --records DIR --slug OWNER/REPO --pr N --head SHA   # exit 0 + "check: line", else 1
+  ci_red.py read  --records DIR --slug OWNER/REPO --pr N --head SHA [--repo OWNER/REPO]
+                                                        # exit 0 + "check: line", else 1
 """
 from __future__ import annotations
 
@@ -111,6 +114,112 @@ def read(path: str, head: str):
     return rec
 
 
+def record_checks(rec: dict) -> list:
+    """The check names a record is about. A record always names at least one."""
+    names = [n for n in (rec.get("checks") or []) if n]
+    if not names and rec.get("check"):
+        names = [rec["check"]]
+    return names
+
+
+def recovered(rec: dict, buckets: dict) -> bool:
+    """True only when every check the record names is present and green.
+
+    `buckets` maps check name to gh's bucket (pass/fail/pending/skipping/cancel).
+    A missing name, a pending check or an unreadable board is NOT green: the
+    record keeps suppressing until the checks are observed passing, so a gh
+    hiccup cannot turn into a page that says CI recovered when it did not.
+    """
+    names = record_checks(rec)
+    if not names:
+        return False
+    return all(buckets.get(n) in ("pass", "skipping") for n in names)
+
+
+def clear(path: str) -> None:
+    """Remove a record whose red is over, so a later red on this head writes fresh."""
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def current_buckets(repo: str, pr) -> dict:
+    """{check name: bucket} from gh, or {} when gh cannot answer.
+
+    Empty is deliberately the safe answer: recovered() then keeps the record,
+    which is the old behaviour, not a false "CI is green".
+    """
+    try:
+        p = subprocess.run(["gh", "pr", "checks", str(pr), "-R", repo,
+                            "--json", "name,bucket"], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    try:
+        rows = json.loads(p.stdout or "[]")
+    except ValueError:
+        return {}
+    if not isinstance(rows, list):
+        return {}
+    return {r.get("name"): r.get("bucket") for r in rows
+            if isinstance(r, dict) and r.get("name")}
+
+
+def rollup_buckets(rollup, failed_states, failed_conclusions) -> dict:
+    """{check name: bucket} from a gh pr list statusCheckRollup, both halves.
+
+    The constants are passed in (ci-redrive's) so this does not become a second
+    copy of the vocabulary that decides what red means.
+    """
+    out = {}
+    for check in rollup or []:
+        if not isinstance(check, dict):
+            continue
+        if check.get("__typename") == "StatusContext":
+            name = check.get("context") or ""
+            state = (check.get("state") or "").upper()
+            if state in failed_states:
+                bucket = "fail"
+            elif state == "PENDING":
+                bucket = "pending"
+            elif state == "SUCCESS":
+                bucket = "pass"
+            else:
+                bucket = state.lower()
+        else:
+            name = check.get("name") or ""
+            if (check.get("status") or "").upper() != "COMPLETED":
+                bucket = "pending"
+            else:
+                conclusion = (check.get("conclusion") or "").upper()
+                if conclusion in failed_conclusions:
+                    bucket = "fail"
+                elif conclusion == "SKIPPED":
+                    bucket = "skipping"
+                elif conclusion in ("SUCCESS", "NEUTRAL"):
+                    bucket = "pass"
+                else:
+                    bucket = conclusion.lower()
+        if name:
+            out[name] = bucket
+    return out
+
+
+def read_live(path: str, head: str, repo: str, pr):
+    """read(), but a record whose checks have all turned green is cleared and None.
+
+    The reviewer's own slots are not in a record's check list, so they cannot
+    hold a recovered record open.
+    """
+    rec = read(path, head)
+    if rec is None:
+        return None
+    if recovered(rec, current_buckets(repo, pr)):
+        clear(path)
+        return None
+    return rec
+
+
 def main(argv) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("op", choices=("write", "read"))
@@ -123,7 +232,9 @@ def main(argv) -> int:
     a = ap.parse_args(argv)
     path = path_for(a.records, a.slug, a.pr)
     if a.op == "read":
-        rec = read(path, a.head)
+        # With --repo the record is validated against the PR's checks RIGHT NOW:
+        # green checks on the same head make it history, not a live red.
+        rec = read_live(path, a.head, a.repo, a.pr) if a.repo else read(path, a.head)
         if rec is None:
             return 1
         print(summary(rec))
