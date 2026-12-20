@@ -22,6 +22,7 @@
     "com.kipi.cap-ladder",
     "com.kipi.capability-expiry",
     "com.kipi.checkout-follow",
+    "com.kipi.critical-stall",
     "com.kipi.dispatch",
     "com.kipi.fleet-api-report",
     "com.kipi.fleet-full-suite-scan",

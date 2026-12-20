@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Every 15 min: a focus-gate critical ticket with no state change, comment or linked PR
+     for 60 minutes files ONE alert for Sana per ticket per day (ASK-7452).
+     TEMPLATE, not a loadable plist: install-plist.sh renders __KIPI_REPO__ and __HOME__.
+     Install: install-plist.sh com.kipi.critical-stall (pinned by job-checkouts.json).
+
+     WHY A JOB. ASK-7444 sat on kipi-system's critical list 5.5 hours on 2026-12-19,
+     Todo with no run, and nothing noticed.
+
+     PINNED (job-checkouts.json): it reads Linear and the focus gate, and writes only
+     ~/.local/state/kipi/critical-stall/, never a checkout.
+
+     EVERY 15 MINUTES, so a stall is seen 60 to 75 minutes after the last touch. The
+     hourly and 4-hourly sweeps would see it up to 2 or 5 hours late. One read costs
+     one Linear query (measured 0.5s on 2026-12-19). -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.kipi.critical-stall</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string><string>-lc</string>
+    <string>python3 __KIPI_REPO__/q-system/.q-system/scripts/critical-stall-alarm.py --apply</string>
+  </array>
+  <key>StartInterval</key><integer>900</integer>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <!-- Bills the plan, not the API keys: RULE-2026-12-15 (ASK-7120). -->
+    <key>KIPI_FLEET_API_KEYS</key><string>0</string>
+    <key>HOME</key><string>__HOME__</string>
+    <key>PATH</key><string>__HOME__/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>RunAtLoad</key><false/>
+  <key>StandardOutPath</key><string>__HOME__/.config/kipi/logs/critical-stall.out.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/.config/kipi/logs/critical-stall.err.log</string>
+</dict>
+</plist>
