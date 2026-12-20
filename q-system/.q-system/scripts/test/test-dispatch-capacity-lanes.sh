@@ -124,6 +124,29 @@ cap0="$(KIPI_LANE_FREE_GB=7.2 KIPI_LANE_FLOOR_GB=6 KIPI_LANE_LOAD_PER_CORE=2.0 K
   && ok "4 linear-lanes.sh --capacity prints the lane count (3, 0) and starts nothing" \
   || bad "4 linear-lanes.sh --capacity" "got [$cap3] and [$cap0]"
 
+# Case 5 runs the REAL repo selection (PR #1295 review r1: fake_pass stubs it).
+# Cut from the shipped script: the selection loop and the parallel-lane fallback.
+sed -n '/^LIVE_REPOS="\$(live_repos)"$/,/^# --- END REPO SELECTION ---$/p' "$DISPATCH" > "$WORK/sel.sh"
+sed -n '/^SHARED_LANE=0$/,/^fi$/p' "$DISPATCH" > "$WORK/fallback.sh"
+grep -q 'KIPI_DISPATCH_LANE_SKIP_REPOS' "$WORK/sel.sh" && grep -q 'SHARED_LANE=1' "$WORK/fallback.sh" \
+  || { echo "FATAL: the selection loop or its fallback moved; re-point case 5"; exit 1; }
+select_repo() {  # select_repo <capacity lane 0|1> <skip repos>; alpha is free, kipi-system is busy
+  PICKS="$(printf 'alpha\t/repos/alpha\nkipi-system\t/repos/ks\n')" \
+  CAPACITY_LANE="$1" KIPI_DISPATCH_LANE_SKIP_REPOS="$2" bash -c '
+    set -uo pipefail
+    say() { :; }
+    live_repos() { echo /repos/ks; }
+    TARGET_NAME=""; TARGET_PATH=""
+    . "$0"; . "$1"
+    echo "TARGET=$TARGET_NAME SHARED_LANE=$SHARED_LANE"
+  ' "$WORK/sel.sh" "$WORK/fallback.sh"
+}
+s_cap="$(select_repo 1 "")"; s_skip="$(select_repo 1 kipi-system)"; s_rot="$(select_repo 0 "")"
+[ "$s_cap" = "TARGET=kipi-system SHARED_LANE=1" ] \
+  && [ "$s_skip" = "TARGET= SHARED_LANE=0" ] && [ "$s_rot" = "TARGET=alpha SHARED_LANE=0" ] \
+  && ok "5 the real selection: a capacity pass takes the busy repo as a parallel lane, skips it once done, and the rotation still takes the free repo" \
+  || bad "5 the real selection" "capacity: [$s_cap]; skipped: [$s_skip]; rotation: [$s_rot]"
+
 # --- negative self-tests: each mutant must make a case above go red ----------
 echo "== mutants"
 sed 's/if \[ "\$LANES_FREE" -gt 0 \]; then/if true; then/' "$DISPATCH" > "$WORK/mut-gate.sh"
