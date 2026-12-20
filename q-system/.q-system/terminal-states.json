@@ -376,6 +376,21 @@
       }
     },
     {
+      "id": "needs-live-check",
+      "source": "linear-worker",
+      "class": "selection-filter",
+      "marker": "\"needs-live-check\" in labels",
+      "sites": 1,
+      "what": "ready() skips a ticket labelled needs-live-check (ASK-7455). The code merged and Linear closed the ticket, but its Chief build/tickets.json acceptance has a Live: line with no fresh PASS receipt, so chief's com.chief.livegate moved it back from Done. Rebuilding merged code cannot produce a live receipt.",
+      "terminal": true,
+      "rationale": "Terminal for every kipi driver by design: the selector that takes the ticket back out lives in another repo, chief scripts/live_close_gate.py (launchd com.chief.livegate, hourly), which moves it to Done and removes the label once a fresh PASS receipt exists. A consumer row needs a reentry file in this repo and a local launchd probe of that consumer; neither can be about chief code, so naming it a consumer here would be the validator-satisfying fiction converge-verdict-terminal refuses. hold-label-consumers.json carries it as an outside_consumer row instead. Receipts come from the live-check runner (Claude in Chrome on Telegram Web), tracked as ASK-7469.",
+      "evidence": {
+        "path": "q-system/.q-system/scripts/linear-worker.sh",
+        "marker": "if \"needs-live-check\" in labels: return False",
+        "why": "The worker's own refusal of the label, beside the comment naming chief livegate as what clears it."
+      }
+    },
+    {
       "id": "codex-outage-hold",
       "source": "linear-worker",
       "class": "infra-retry",
