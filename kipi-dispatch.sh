@@ -1500,24 +1500,84 @@ say "dispatch: ${FLEET_OPTED:-0} of ${FLEET_TOTAL:-0} registered repo(s) opted i
 # NOTHING HERE TOUCHES THE PR OR ITS BRANCH. The lane that owns a branch owns its
 # PR; the open-pr board state carries the PR own exits (wip_release, ASK-3962).
 #
-# Job state, never a tracked file (separate-worktrees.md). One writer:
-# branch_refused_record, which rewrites the file through a temp and a rename and
-# drops entries older than the day as it goes.
+# Job state, never a tracked file (separate-worktrees.md). branch_refused_record
+# writes new holds through a temp and a rename. branch_refused_active prunes a
+# cleared hold the same way, so a later gh outage cannot resurrect it.
 BRANCH_REFUSED_FILE="$HOME/.config/kipi/dispatch-branch-refused.tsv"
 BRANCH_REFUSED_TTL_S=86400
-branch_refused_active() {  # the issues set aside within the day, space-separated
-  awk -F'\t' -v now="$(date +%s)" -v ttl="$BRANCH_REFUSED_TTL_S" \
-    'NF >= 2 && $2 ~ /^[0-9]+$/ && now - $2 < ttl { print $1 }' \
-    "$BRANCH_REFUSED_FILE" 2>/dev/null | sort -u | tr '\n' ' ' | sed 's/ *$//'
+branch_refused_active() {  # the held issues whose refusal still stands
+  local now held prs rc active repo issues kept
+  now="$(date +%s)"
+  held="$(awk -F'\t' -v now="$now" -v ttl="$BRANCH_REFUSED_TTL_S" \
+    'NF >= 2 && $2 ~ /^[0-9]+$/ && now - $2 < ttl { print $1 "\t" $3 }' \
+    "$BRANCH_REFUSED_FILE" 2>/dev/null | sort -u)"
+  [ -n "$held" ] || return 0
+
+  # A hold names the repo whose open PRs can end it. The dispatcher cd's to the
+  # home repo once and never leaves, so an unscoped `gh pr list` answers about
+  # home for every hold, including one recorded in an opted-in client repo: an
+  # empty home board then cleared that hold and the next tick refused it again.
+  # One query per distinct repo, shared by every hold in that repo, never one
+  # per issue. A row written before the repo column existed names no repo and
+  # stays held until its TTL: the home board is not evidence about a client repo.
+  active="$(printf '%s\n' "$held" | awk -F'\t' 'NF < 2 || $2 == "" { print $1 }')"
+  while IFS= read -r repo; do
+    [ -n "$repo" ] || continue
+    issues="$(printf '%s\n' "$held" | awk -F'\t' -v r="$repo" 'NF >= 2 && $2 == r { print $1 }')"
+    prs="$(cd "$repo" 2>/dev/null && gh pr list --state open --json number,headRefName,title,isCrossRepository --limit 100 2>/dev/null)"
+    rc=$?
+    if [ "$rc" -ne 0 ] || [ -z "${prs//[[:space:]]/}" ]; then
+      active="$active
+$issues"
+      continue
+    fi
+    kept="$(PRS_JSON="$prs" python3 -c '
+import json, os, re, sys
+held = [line.strip() for line in sys.argv[1].splitlines() if line.strip()]
+try:
+    prs = json.loads(os.environ.get("PRS_JSON", ""))
+except Exception:
+    sys.exit(2)
+if not isinstance(prs, list):
+    sys.exit(2)
+token = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]{2,6}-[0-9]+(?![0-9])")
+mismatch = set()
+for pr in prs:
+    if not isinstance(pr, dict) or pr.get("isCrossRepository") is True:
+        continue
+    branch = pr.get("headRefName") or ""
+    refs = {m.group(0).upper() for m in token.finditer(branch + "\n" + (pr.get("title") or ""))}
+    for issue in refs:
+        if branch != "sana/" + issue.lower():
+            mismatch.add(issue)
+print(" ".join(i for i in held if i.upper() in mismatch))
+' "$issues")"
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+      active="$active
+$issues"
+    else
+      active="$active
+$kept"
+    fi
+  done < <(printf '%s\n' "$held" | awk -F'\t' 'NF >= 2 && $2 != "" { print $2 }' | sort -u)
+
+  active="$(printf '%s\n' "$active" | awk 'NF' | sort -u)"
+  awk -F'\t' -v now="$now" -v ttl="$BRANCH_REFUSED_TTL_S" -v keep="$active" \
+    'BEGIN { n = split(keep, k, "\n"); for (i = 1; i <= n; i++) if (k[i] != "") keep_set[k[i]] = 1 }
+     NF >= 2 && $2 ~ /^[0-9]+$/ && now - $2 < ttl && ($1 in keep_set) { print }' \
+    "$BRANCH_REFUSED_FILE" > "$BRANCH_REFUSED_FILE.tmp.$$" 2>/dev/null \
+    && mv -f "$BRANCH_REFUSED_FILE.tmp.$$" "$BRANCH_REFUSED_FILE"
+  printf '%s\n' "$active" | tr '\n' ' ' | sed 's/ *$//'
 }
-branch_refused_record() {  # branch_refused_record <issue>: the one writer
-  local now tmp
-  now="$(date +%s)"; tmp="$BRANCH_REFUSED_FILE.tmp.$$"
+branch_refused_record() {  # branch_refused_record <issue> [repo-path]: the writer of new holds
+  local now tmp repo
+  now="$(date +%s)"; tmp="$BRANCH_REFUSED_FILE.tmp.$$"; repo="${2:-}"
   mkdir -p "$(dirname "$BRANCH_REFUSED_FILE")" 2>/dev/null || true
   { awk -F'\t' -v now="$now" -v ttl="$BRANCH_REFUSED_TTL_S" -v id="$1" \
       'NF >= 2 && $2 ~ /^[0-9]+$/ && now - $2 < ttl && $1 != id' \
       "$BRANCH_REFUSED_FILE" 2>/dev/null
-    printf '%s\t%s\n' "$1" "$now"; } > "$tmp" 2>/dev/null \
+    printf '%s\t%s\t%s\n' "$1" "$now" "$repo"; } > "$tmp" 2>/dev/null \
     && mv -f "$tmp" "$BRANCH_REFUSED_FILE"
 }
 BRANCH_EXCLUDE="$(branch_refused_active)"
@@ -2212,7 +2272,7 @@ if ! branch_guard; then
       --pr "$REVIEW_PR" --head-sha "$REVIEW_SHA" 2>>"$LOG" \
       || say "branch refusal: could not spend the reviewer attempt for $NEXT PR #$REVIEW_PR; it may be offered again next tick"
   fi
-  branch_refused_record "$NEXT" \
+  branch_refused_record "$NEXT" "${TARGET_PATH:-${REPO:-}}" \
     && say "branch refusal: $NEXT is set aside for a day, so the next tick picks other work; after that the guard re-tests it" \
     || say "branch refusal: could not record $NEXT in $BRANCH_REFUSED_FILE; the next tick may pick it again"
   exit 0
