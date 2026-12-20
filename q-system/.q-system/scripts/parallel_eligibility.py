@@ -117,6 +117,27 @@ def shared_files(x: list[str], y: list[str]) -> list[tuple[str, str]]:
     return [(a, b) for a in x for b in y if paths_overlap(a, b)]
 
 
+# A BODY-DERIVED SET IS NOT EXHAUSTIVE (PR #1300 review r1, major). "fix x.py and
+# its test" derives only x.py, while another ticket names test_x.py, and an exact
+# basename match read the two as disjoint. When either side is derived, files
+# also collide on their stem: lower case, '-' as '_', no extension, no test_ /
+# test- prefix and no _test / .test suffix. Errs toward sequential, like the rest.
+def _stem(path: str) -> str:
+    base = _norm(path).rsplit("/", 1)[-1].lower()
+    base = base.split(".", 1)[0] if not base.startswith(".") else base
+    base = base.replace("-", "_")
+    for pre in ("test_",):
+        if base.startswith(pre) and len(base) > len(pre):
+            base = base[len(pre):]
+    if base.endswith("_test") and len(base) > 5:
+        base = base[:-5]
+    return base
+
+
+def shared_stems(x: list[str], y: list[str]) -> list[tuple[str, str]]:
+    return [(a, b) for a in x for b in y if _stem(a) and _stem(a) == _stem(b)]
+
+
 # --- the decision ------------------------------------------------------------
 
 def pair_verdict(cand: Item, live: Item) -> tuple[bool, str]:
@@ -132,6 +153,12 @@ def pair_verdict(cand: Item, live: Item) -> tuple[bool, str]:
     if common:
         a, b = common[0]
         return False, f"{cand.id} and {live.id} share files ({a} ~ {b})"
+    if cand.derived or live.derived:
+        near = shared_stems(cand.files, live.files)
+        if near:
+            a, b = near[0]
+            return False, (f"{cand.id} and {live.id} name the same module ({a} ~ {b}); "
+                           "a body-derived file set is not exhaustive")
     how = ""
     if cand.derived or live.derived:
         how = " (files derived from the ticket text: " + ", ".join(

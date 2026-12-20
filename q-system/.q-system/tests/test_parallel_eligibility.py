@@ -296,3 +296,16 @@ def test_a_body_that_names_no_file_stays_sequential(tmp_path, env):
               "ASK-2": {"description": dor("b/two.py")}}
     rc, out = run(tmp_path, env, issues, "ASK-1", "ASK-2")
     assert rc == 1 and "declares no files" in out, out
+
+
+def test_a_derived_set_meets_the_test_of_a_file_it_names(tmp_path, env):
+    # PR #1300 review r1, major: "x.py and its test" derived only x.py, and a
+    # ticket naming test_x.py read as disjoint.
+    issues = {"ASK-1": {"description": "alerts dedupe in alert-to-linear.py and its test."},
+              "ASK-2": {"description": "update test_alert_to_linear.py"}}
+    rc, out = run(tmp_path, env, issues, "ASK-1", "ASK-2")
+    assert rc == 1 and "same module" in out, out
+    issues["ASK-2"] = {"description": "update test-alert-to-linear.sh"}
+    assert run(tmp_path, env, issues, "ASK-1", "ASK-2")[0] == 1
+    issues["ASK-2"] = {"description": "update test_stall_check.py"}
+    assert run(tmp_path, env, issues, "ASK-1", "ASK-2")[0] == 0
