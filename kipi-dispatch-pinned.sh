@@ -243,4 +243,60 @@ while :; do
   [ "$pass" -lt "$FILL_MAX" ] || break
 done
 [ "$pass" -le 1 ] || say "fill: $pass pass(es) this tick"
+
+# --- CAPACITY FILL:BEGIN (ASK-7444) ------------------------------------------
+# The rotation above gives each FREE repo one pass. A repo with a live run gets
+# nothing more, so 25 ready kipi-system tickets drained at about 4 an hour
+# (measured 2026-12-19). These passes add runs to busy repos while
+# linear-lanes.sh says the machine has a lane left; kipi-dispatch.sh checks that
+# capacity itself on every pass (CAPACITY-LANE block) and exits with no verdict
+# when none is left, which ends this loop.
+#   dispatched=ASK-n  a run started; the same repo may take another.
+#   refused=ASK-n     the parallel gate turned that ticket down; offer the next.
+#   entered=R only    R had nothing else to start; leave R out for this tick.
+#   no verdict / no entered  no capacity, or no busy repo left: stop.
+# Every pass re-runs the memory gate and daily cap with this tick's reservations.
+LANE_PASSES="${KIPI_DISPATCH_LANE_PASSES:-8}"
+run_capacity_pass() {  # run_capacity_pass <skip repos> <skip issues> [dispatch args...]
+  local skip_repos="$1" skip_issues="$2"
+  shift 2
+  env KIPI_REPO="$PINNED" KIPI_DISPATCH_PASS_FILE="$PASS_FILE" KIPI_DISPATCH_PASS="cap$lane" \
+      KIPI_DISPATCH_RESERVED_RUNS="$started" KIPI_DISPATCH_RESERVED_PIDS="$started_pids" \
+      KIPI_DISPATCH_CAPACITY_LANE=1 KIPI_DISPATCH_LANE_SKIP_REPOS="$skip_repos" \
+      KIPI_DISPATCH_LANE_SKIP_ISSUES="$skip_issues" \
+    bash "$PINNED/kipi-dispatch.sh" "$@"
+}
+capacity_fill() {  # capacity_fill [dispatch args...]; sets rc, started, started_pids
+  local skip_repos="" skip_issues="" verdict entered disp refused run_pid lane_started=0
+  lane=0
+  while [ "$lane" -lt "$LANE_PASSES" ]; do
+    lane=$((lane + 1))
+    rm -f "$PASS_FILE" 2>/dev/null || true
+    run_capacity_pass "$skip_repos" "$skip_issues" "$@"
+    rc=$?
+    [ "$rc" = "0" ] || break
+    verdict="$(cat "$PASS_FILE" 2>/dev/null)"
+    entered="$(printf '%s' "$verdict" | sed -n 's/.*entered=\([^ ]*\).*/\1/p')"
+    disp="$(printf '%s' "$verdict" | sed -n 's/.*dispatched=\(ASK-[0-9]*\).*/\1/p')"
+    refused="$(printf '%s' "$verdict" | sed -n 's/.*refused=\(ASK-[0-9]*\).*/\1/p')"
+    if [ -n "$disp" ]; then
+      started=$((started + 1)); lane_started=$((lane_started + 1))
+      run_pid="$(printf '%s' "$verdict" | sed -n 's/.* pid=\([0-9][0-9]*\).*/\1/p')"
+      [ -z "$run_pid" ] || started_pids="${started_pids:+$started_pids }$run_pid"
+      continue
+    fi
+    [ -n "$entered" ] || break
+    if [ -n "$refused" ]; then
+      skip_issues="${skip_issues:+$skip_issues }$refused"
+    else
+      skip_repos="${skip_repos:+$skip_repos }$entered"
+    fi
+  done
+  say "capacity fill: $lane_started extra run(s) in $lane pass(es)"
+}
+# --- CAPACITY FILL:END ---
+# The markers are load-bearing: test-dispatch-capacity-lanes.sh cuts this block
+# out and sources it.
+lane=0
+[ "$rc" = "0" ] && capacity_fill "$@"
 exit "$rc"

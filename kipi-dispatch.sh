@@ -560,12 +560,16 @@ live_issues_in() {
 # loop. Written only when the loop asks (KIPI_DISPATCH_PASS_FILE), so a run by
 # hand writes nothing. An exit BEFORE the turn is taken (daily cap, memory gate,
 # stale checkout, a busy turn) writes no verdict, and the loop reads that as stop.
-PASS_ENTERED=""; PASS_DISPATCHED=""; PASS_REPOS=0; PASS_PID=""
+PASS_ENTERED=""; PASS_DISPATCHED=""; PASS_REPOS=0; PASS_PID=""; PASS_REFUSED=""
 pass_verdict_write() {
   [ -n "${KIPI_DISPATCH_PASS_FILE:-}" ] || return 0
   # pid: the converge this pass started, so the next pass of the tick can tell
   # whether ps already sees its claude (MEMORY GATE, ASK-4042 item 1).
-  printf 'entered=%s repos=%s dispatched=%s pid=%s\n' "$PASS_ENTERED" "$PASS_REPOS" "$PASS_DISPATCHED" "$PASS_PID" \
+  # refused: the issue a capacity pass's parallel gate turned down, so the next
+  # capacity pass offers a different one (ASK-7444). Written only when set, so
+  # every other verdict keeps the exact line test-dispatch-fill-verdict.sh pins.
+  printf 'entered=%s repos=%s dispatched=%s pid=%s%s\n' "$PASS_ENTERED" "$PASS_REPOS" "$PASS_DISPATCHED" "$PASS_PID" \
+    "${PASS_REFUSED:+ refused=$PASS_REFUSED}" \
     > "$KIPI_DISPATCH_PASS_FILE" 2>/dev/null || true
 }
 turn_lock() {
@@ -1315,6 +1319,64 @@ page_clear disk-floor
 # pick_list() has already refused every candidate that failed its preflight, so
 # nothing below has to re-check safety -- and nothing below is allowed to add a
 # candidate back.
+# --- CAPACITY-LANE:BEGIN (ASK-7444) -----------------------------------------
+# Founder, 2026-12-19: work tickets concurrently "as long as the CPU doesn't get
+# overly worked". Measured that day: 25 ready kipi-system tickets drained at one
+# run per repo per tick, about 4 an hour, because the rotation fill only adds a
+# run to a repo with nothing live. kipi-dispatch-pinned.sh now runs capacity
+# passes after the rotation (KIPI_DISPATCH_CAPACITY_LANE=1). Each one starts at
+# most one more run in a repo that already has one, and only while the machine
+# has a lane left.
+#
+# THE LANE COUNT COMES FROM linear-lanes.sh --capacity, never a copy of its
+# formula (load per core < 1.5, free+inactive memory > 2 GB, disk floor + 0.4 GB
+# a lane). It is total lanes for the machine, so the free count is capacity
+# minus every live converge ($LIVE, fleet-wide, read above). Re-read every pass:
+# a run started one pass ago has raised the load the next pass sees.
+# An unreadable answer is 0. Why fail closed: a wrong 0 waits one tick, a wrong
+# large number stacks runs on a machine already struggling (2026-11-08: about 16
+# claude processes pushed swap to 10 GB and filled the disk).
+#
+# Everything else still holds on a capacity pass: the memory gate and daily cap
+# above, the turn lock, preflight and .kipi-no-dispatch in pick_list, the
+# parallel-lane gate (disjoint DoR Files) and the one-run-per-issue guards below.
+LANES_SH="${KIPI_DISPATCH_LANES_SH:-$REPO/q-system/.q-system/scripts/linear-lanes.sh}"
+CAPACITY_LANE="${KIPI_DISPATCH_CAPACITY_LANE:-0}"
+capacity_lanes_free() {
+  local cap
+  cap="$(bash "$LANES_SH" --capacity </dev/null 2>/dev/null | tail -1)"
+  case "$cap" in ''|*[!0-9]*) cap=0 ;; esac
+  printf '%s' "$((cap - ${LIVE:-0}))"
+}
+# 0 = this pass may go on. A pass that is not a capacity pass is never stopped here.
+capacity_lane_gate() {
+  [ "$CAPACITY_LANE" = "1" ] || return 0
+  LANES_FREE="$(capacity_lanes_free)"
+  if [ "$LANES_FREE" -gt 0 ]; then
+    say "capacity lane: $LANES_FREE lane(s) free ($LIVE live), looking for a busy repo with another ready ticket"
+    return 0
+  fi
+  say "capacity lane: no lane free ($LIVE live, linear-lanes.sh --capacity minus live = $LANES_FREE); no extra run this tick"
+  return 1
+}
+# The pick's exclusion list. On a capacity pass it adds every issue already live
+# in the target repo and every issue an earlier capacity pass this tick was refused
+# on, so the worker's pick lands on a DIFFERENT ticket. Without it the pick
+# returns the live ticket again (it sorts first) and the already-live guard
+# below spends the lane on a skip.
+capacity_pick_exclude() {
+  local base="$1" extra=""
+  if [ "$CAPACITY_LANE" = "1" ]; then
+    extra="$(live_issues_in "$TARGET_PATH" | tr ',' ' ') ${KIPI_DISPATCH_LANE_SKIP_ISSUES:-}"
+  fi
+  # shellcheck disable=SC2086  # word-split on purpose: one space-joined list
+  echo $base $extra
+}
+# --- CAPACITY-LANE:END ---
+# The markers are load-bearing: test-dispatch-capacity-lanes.sh cuts this block
+# out and sources it, so it tests the shipped gate and not a copy.
+capacity_lane_gate || exit 0
+
 # Hold the turn across read-select-advance. A dispatcher that cannot get the lock
 # is not an error: another one is mid-selection and will advance the cursor.
 if ! turn_lock; then
@@ -1549,6 +1611,15 @@ SHARED_NAME=""; SHARED_PATH=""
 # conflicting PRs for a human to untangle.
 while IFS=$'\t' read -r PNAME PPATH; do
   [ -n "$PNAME" ] || continue
+  # A CAPACITY PASS (ASK-7444) runs after the rotation gave every free repo its
+  # pass, so it looks only at busy repos, and skips one an earlier capacity pass
+  # this tick found nothing to start in.
+  if [ "$CAPACITY_LANE" = "1" ]; then
+    case " ${KIPI_DISPATCH_LANE_SKIP_REPOS:-} " in *" $PNAME "*) continue ;; esac
+    if [ -z "$LIVE_REPOS" ] || ! printf '%s\n' "$LIVE_REPOS" | grep -qxF -- "$PPATH"; then
+      continue
+    fi
+  fi
   # Exact line match. A substring test would let ~/projects/foo suppress
   # ~/projects/foo-bar, silently starving a repo nothing is running in.
   if [ -n "$LIVE_REPOS" ] && printf '%s\n' "$LIVE_REPOS" | grep -qxF -- "$PPATH"; then
@@ -1662,7 +1733,9 @@ fi
 PASS_ENTERED="$TARGET_NAME"
 PASS_REPOS="$(printf '%s\n' "$PICKS" | grep -c .)"
 
-WORK_OUT="$(KIPI_PICK_EXCLUDE="$BRANCH_EXCLUDE" bash ./kipi work $WORK_ARGS 2>&1)"
+PICK_EXCLUDE="$(capacity_pick_exclude "$BRANCH_EXCLUDE")"
+[ "$CAPACITY_LANE" != "1" ] || say "capacity lane in $TARGET_NAME: the pick leaves out ${PICK_EXCLUDE:-nothing}"
+WORK_OUT="$(KIPI_PICK_EXCLUDE="$PICK_EXCLUDE" bash ./kipi work $WORK_ARGS 2>&1)"
 WORK_RC=$?
 
 # THE READY CAP'S LABELS (ASK-3950, PR #1018 codex P1). The dry pick above names a
@@ -2054,6 +2127,13 @@ parallel_lane_gate() {
     return 0
   fi
   say "parallel lane in $TARGET_NAME refused (rc=$rc): ${verdict:-no verdict}; $NEXT waits for the repo to free, nothing claimed"
+  # A capacity pass names the refused issue and keeps `entered`, so the capacity
+  # loop offers the repo's next ticket instead of stopping (ASK-7444). It cannot
+  # repeat the refusal: the issue joins that loop's exclusion list.
+  if [ "$CAPACITY_LANE" = "1" ]; then
+    PASS_REFUSED="$NEXT"
+    return 1
+  fi
   # Nothing was entered. kipi-dispatch-pinned.sh reads an empty `entered` as "no
   # free repo: stop"; left set, the fill loop re-ran this same refusal once per
   # rotation repo every saturated tick (PR #1216 review r1, minor 2).
