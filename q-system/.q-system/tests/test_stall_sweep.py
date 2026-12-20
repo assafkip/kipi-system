@@ -115,7 +115,8 @@ def test_a_23_hour_ticket_is_not_listed():
     (ticket(desc="<!-- kipi-alert-fingerprint: ab -->", labels=("owner:sana", "triage:held")),
      ("gap", "label-triage-held")),
     (ticket(desc="<!-- kipi-alert-fingerprint: ab -->", project=None), ("gap", "alert-lane-refused")),
-    (ticket(project="Chief"), ("skip", "chief rebuild")),
+    # Chief is swept like every project since ASK-7321 (was a skip, audit C6).
+    (ticket(project="Chief"), ("gap", "outside-fleet-project")),
     (ticket(project="somewhere-else"), ("gap", "outside-fleet-project")),
 ])
 def test_each_reason_names_its_consumer_or_its_gap(t, want):
@@ -446,13 +447,13 @@ def test_slugs_and_preflight_words():
 
 
 @needs_sweep
-def test_chief_is_not_listed():
+def test_chief_is_listed_like_every_repo():
     class R:
         def __call__(self, cmd, **kw):
             raise AssertionError("pinned remotes need no git call")
     facts = {"local_repos": [{"project": "brag", "path": "/x", "remote": "https://github.com/assafkip/brag.git"},
                              {"project": "chief", "path": "/y", "remote": "https://github.com/assafkip/chief.git"}]}
-    assert sweep.fleet_repos(facts, run=R()) == (["assafkip/brag"], [])
+    assert sweep.fleet_repos(facts, run=R()) == (["assafkip/brag", "assafkip/chief"], [])
 
 
 # --- the archived engagement and pr-owner.py ----------------------------------------

@@ -455,6 +455,11 @@ if [ "$REPLAY" = "1" ]; then mkdir -p "$(dirname "$REPLAY_OUT")"; REVIEW="$REPLA
 # itself filters with review_is_usable and never counted these (PR #912 review);
 # this keeps the round NUMBER honest too. The file is kept under a name the round
 # glob does not match, the same move the codex branch makes with .codex-failed.
+# A RUN KILLED MID-ENGINE NEVER REACHES THIS (ASK-7321): chief #597 round 5 left a
+# .md holding only its billing line, and nothing read it for 21h. The killed process
+# cannot clean up, so the reader does: stall-sweep.py killed_review_stubs (hourly)
+# files the "review produced no verdict" line and makes this same rename, only on a
+# file older than any review run (STUB_MIN_AGE_HOURS), so it never races this one.
 retire_unverdicted_review() {
   [ -e "$REVIEW" ] || return 0
   mv -f "$REVIEW" "$REVIEW.no-verdict" 2>/dev/null || true
@@ -1987,6 +1992,13 @@ PY
       fi
       exit 0 ;;
     fail:*)
+      # RECORD THE RED BUILD AS ITS OWN OUTCOME (ASK-7321, chief #604). Exit 1 with no
+      # record read everywhere as "review wrote no verdict": converge paged a review
+      # problem (ASK-7314) and review-redrive.py spent its one re-review on a red build.
+      # ci_red.py writes <key>.ci-red.json (check + first error line) beside the verdict
+      # record, in the base reviews dir converge reads, keyed on this head.
+      python3 "$SCRIPT_DIR/ci_red.py" write --records "$OUT_DIR" --slug "$REVIEW_SLUG" \
+        --pr "$PR" --head "$HEAD_SHA" --checks "${_ci#fail:}" --repo "${REVIEW_SLUG}" >&2 || true
       echo "REFUSING (light lane): CI is red on ${HEAD_SHA:0:12} (${_ci#fail:}). A tiny change gets no model review, and no approval while CI fails. Fix CI and re-run. No status posted." >&2
       exit 1 ;;
     *)
@@ -2522,6 +2534,7 @@ reap_finished_review_trees
 CODEX_SANDBOX="-s read-only"
 # codex-sandbox-end
 run_engine() {   # run_engine <claude|codex> <destination-file>
+  local _live="$2.live" _rc
   if [ -z "$REVIEW_SCRATCH" ]; then
     WT_BEFORE="$(_wt_rows | cut -d' ' -f1)"
     # A full disk is not "codex is down" (PR #495 review): stop here, named,
@@ -2531,6 +2544,11 @@ run_engine() {   # run_engine <claude|codex> <destination-file>
       exit 4; }
   fi
   export TMPDIR="$REVIEW_SCRATCH"
+  # LIVENESS, NOT AGE (ASK-7321). stall-sweep.py may see a review file older than
+  # its 3h age floor while a supported KIPI_REVIEW_TIMEOUT is still running. This
+  # marker is the writer's proof: the sweep skips a file whose marker names a live
+  # PID. A killed run cannot remove it, and a dead PID is what marks the stub.
+  printf '%s\n' "$$" > "$_live" 2>/dev/null || true
   case "$1" in
     # KIPI_BLOCKED_CLAIM_LINT_MODE=advisory (ASK-459): the reviewer's FINAL text is
     # its verdict and the FINDINGS block this script parses. A Stop hook that exits 2
@@ -2566,6 +2584,9 @@ run_engine() {   # run_engine <claude|codex> <destination-file>
                 "bash '$SCRIPT_DIR/fleet-run.sh' review --model '$3' --root '$REVIEW_ROOT' --codex-model '$CODEX_MODEL' --sandbox '$CODEX_SANDBOX' -- \"\$1\" </dev/null > '$2' 2>&1" _ "$PROMPT"
             fi ;;
   esac
+  _rc=$?
+  command rm -f -- "$_live" 2>/dev/null || true
+  return "$_rc"
 }
 
 # THE REVIEWER READS GITHUB THROUGH THE SCRIPT (founder-directed 2026-10-13:
