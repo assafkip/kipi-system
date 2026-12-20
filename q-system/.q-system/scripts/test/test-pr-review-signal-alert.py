@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""ASK-7416: a signal-killed review is a signal, and a timeout names its own expiry."""
+"""ASK-7416: a signal-killed review is a signal, and a timeout names its own expiry.
+
+Incident finding for the ticket: the retained PR #956 log starts the reviewer at
+2026-12-19T20:11:41Z with a 2400s bound and reports SIGTERM/143 at 20:51:46Z.
+That matches run_bounded's 2400s timer plus its 5s grace period, strongly
+supporting a self-inflicted timeout. The retained .no-verdict artifact is empty.
+The old watchdog logged no sender evidence; this patch makes its expiry explicit.
+"""
 
 from __future__ import annotations
 
@@ -107,6 +114,50 @@ retired = subprocess.run(
 check("a killed review's partial output is retained", Path(str(review) + ".no-verdict").read_text(), "partial review")
 check("the retained output leaves the round unspent",
       "no verdict this run, so no round spent" in retired.stdout + retired.stderr, True)
+
+# Exercise the real watchdog, retirement, log capture and alert together. All
+# processes and artifacts are disposable; no GitHub or Linear writes can run.
+integrated = TMP / "integrated"
+integrated.mkdir()
+partial = integrated / "review.md"
+driver = integrated / "review.sh"
+driver.write_text(f'''#!/usr/bin/env bash
+TS() {{ date -u +%Y-%m-%dT%H:%M:%SZ; }}
+source "{fn}"
+source "{retire_fn}"
+REVIEW="{partial}"
+run_bounded 1 bash -c 'echo partial review > "$1"; exec sleep 30' _ "$REVIEW"
+rc=$?
+retire_unverdicted_review
+exit "$rc"
+''')
+writes = []
+real_gh_write = po.gh_write
+try:
+    po.gh_write = lambda *args, **kwargs: writes.append(args) or (0, "", "")
+    po.run_logged = lambda argv, log, timeout=2700: real_run_logged(
+        ["bash", str(driver)], log, timeout=15)
+    ok, what, write = po.act(PR, D, {}, NOW)
+finally:
+    po.run_logged = real_run_logged
+    po.gh_write = real_gh_write
+alert = po.held_text(PR, D, what, write)
+check("real timeout is reported as SIGTERM", "signal 15 (SIGTERM)" in alert, True)
+check("real timeout value survives log capture", "run_bounded: 1s timeout expired" in alert, True)
+check("real signal alert is not a write failure", "a write of pr-owner's own did not take" in alert, False)
+check("real signal retains the partial", Path(str(partial) + ".no-verdict").read_text(), "partial review\n")
+check("no round-counted markdown remains", list(integrated.glob("*.md")), [])
+check("no verdict record is written", list(integrated.glob("*.json")), [])
+check("signal handling does not close the PR or perform a GitHub write", writes, [])
+
+for code in (-15, 137, 255):
+    try:
+        po.run_logged = lambda argv, log, timeout=2700: (code, "")
+        ok, what, write = po.act(PR, D, {}, NOW)
+    finally:
+        po.run_logged = real_run_logged
+    check(f"signal exit {code} with an empty log is classified", write, "review-signal")
+    check(f"signal exit {code} has no dangling reason separator", what.endswith(": "), False)
 
 print(f"PASS: {len(FAILS) == 0}  FAILURES: {len(FAILS)}")
 sys.exit(1 if FAILS else 0)

@@ -468,16 +468,22 @@ retire_unverdicted_review() {
 # child, which was reparented to pid 1 still holding inherited stdout/stderr. PR
 # 599 round 3 (2026-11-02): the verdict posted at 22:16Z and `... | tail -12` was
 # still blocked at 22:35Z on a lone `sleep 2400`. Now the sleep is the subshell's
-# own background child, a TERM trap kills it, and the subshell writes to /dev/null.
+# own background child, a TERM trap kills it, and sleeps write to /dev/null.
 run_bounded() {
   local secs="$1"; shift
   "$@" & local job=$!
   ( _s=""
     trap '[ -n "$_s" ] && kill "$_s" 2>/dev/null; exit 0' TERM
-    sleep "$secs" & _s=$!
+    sleep "$secs" >/dev/null 2>&1 & _s=$!
     wait "$_s"
-    kill -0 "$job" 2>/dev/null && { kill -TERM "$job" 2>/dev/null; sleep 5; kill -KILL "$job" 2>/dev/null; }
-  ) >/dev/null 2>&1 &
+    kill -0 "$job" 2>/dev/null && {
+      # ASK-7416: name our timeout before sending the signal, in the caller's log.
+      echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) run_bounded: ${secs}s timeout expired; sending SIGTERM to pid $job" >&2
+      kill -TERM "$job" 2>/dev/null
+      sleep 5 >/dev/null 2>&1
+      kill -KILL "$job" 2>/dev/null
+    }
+  ) >/dev/null &
   local w=$!; wait "$job"; local rc=$?; kill "$w" 2>/dev/null; wait "$w" 2>/dev/null; return "$rc"
 }
 
