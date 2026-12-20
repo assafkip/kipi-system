@@ -1327,7 +1327,8 @@ def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
                 name = ""
             detail = f": {tail}" if tail else ""
             return False, f"review process terminated by signal {sig}{name} (log {log}){detail}", "review-signal"
-        return False, f"review exited {rc} (log {log}): {tail}", "review"
+        detail = f": {tail}" if tail else ""
+        return False, f"review exited {rc} (log {log}){detail}", "review"
     if d["action"] == "rework":
         ticket = d["ticket"]
         line = (f"Resume from branch {branch} at {short}. pr-owner (ASK-3962): PR #{n} is red ({d['reason']}). "

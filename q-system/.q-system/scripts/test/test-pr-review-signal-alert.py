@@ -80,6 +80,18 @@ alert = po.held_text(PR, D, what, write)
 check("an ordinary review failure keeps the existing write wording",
       "a write of pr-owner's own did not take (review):" in alert, True)
 
+try:
+    po.run_logged = lambda argv, log, timeout=2700: (1, "")
+    got = po.act(PR, D, {}, NOW)
+finally:
+    po.run_logged = real_run_logged
+
+ok, what, write = got if isinstance(got, tuple) else (None, str(got), None)
+check("an ordinary failure with an empty log is still a review write", write, "review")
+check("an ordinary failure with an empty log has no dangling separator", what.endswith(": "), False)
+alert = po.held_text(PR, D, what, write)
+check("an ordinary failure with an empty log has no empty alert clause", ": ." in alert, False)
+
 last = ("2026-12-19T20:51:46Z no verdict this run, so no round spent; partial output kept at "
         "/Users/assafkipnis/.config/kipi/pr-reviews/assafkip_ASK_AI_consultant__pr-956-20261219-121113.md.no-verdict")
 tail_log = TMP / "tail.log"
