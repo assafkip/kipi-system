@@ -376,6 +376,21 @@
       }
     },
     {
+      "id": "needs-live-check",
+      "source": "linear-worker",
+      "class": "selection-filter",
+      "marker": "\"needs-live-check\" in labels",
+      "sites": 1,
+      "what": "ready() skips a ticket labelled needs-live-check (ASK-7455). The code merged and Linear closed the ticket, but its Chief build/tickets.json acceptance has a Live: line with no fresh PASS receipt, so chief's com.chief.livegate moved it back from Done. Rebuilding merged code cannot produce a live receipt.",
+      "terminal": true,
+      "rationale": "Terminal for every kipi driver by design: the selector that takes the ticket back out lives in another repo, chief scripts/live_close_gate.py (launchd com.chief.livegate, hourly), which moves it to Done and removes the label once a fresh PASS receipt exists. A consumer row needs a reentry file in this repo and a local launchd probe of that consumer; neither can be about chief code, so naming it a consumer here would be the validator-satisfying fiction converge-verdict-terminal refuses. hold-label-consumers.json carries it as an outside_consumer row instead. Receipts come from the live-check runner (Claude in Chrome on Telegram Web), tracked as ASK-7469.",
+      "evidence": {
+        "path": "q-system/.q-system/scripts/linear-worker.sh",
+        "marker": "if \"needs-live-check\" in labels: return False",
+        "why": "The worker's own refusal of the label, beside the comment naming chief livegate as what clears it."
+      }
+    },
+    {
       "id": "codex-outage-hold",
       "source": "linear-worker",
       "class": "infra-retry",
@@ -1519,6 +1534,22 @@
             "marker": "MISSING_PERIODS = 2",
             "test": "q-system/.q-system/scripts/test/test-heartbeat.py",
             "what": "heartbeat.yml opens a heartbeat-red issue when a row is 2 periods old or starved twice; fleet-health mirrors it into Linear (ASK-3947)."
+          }
+        ]
+      },
+      "needs-live-check": {
+        "max_age_days": 14,
+        "covers": [
+          "needs-live-check"
+        ],
+        "what": "A merged Chief ticket labelled needs-live-check: its build/tickets.json Live: line has no fresh PASS receipt, so chief com.chief.livegate moved it back from Done (ASK-7455).",
+        "exits": [
+          {
+            "kind": "debt",
+            "ticket": "ASK-7469",
+            "since": "2026-12-19",
+            "expires": "2027-01-18",
+            "what": "The exit is cross-repo: chief scripts/live_close_gate.py moves the ticket to Done and removes the label once a fresh PASS receipt exists, and the receipts come from the scheduled live-check runner ASK-7469 builds. Recorded as a debt because this table can only name a consumer file on this tree."
           }
         ]
       }

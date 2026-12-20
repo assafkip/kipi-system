@@ -1162,6 +1162,12 @@ def ready(i):
     # step0:already-built is the step-0 stop (ticket_step0.py, ASK-5802): a
     # label, never a cancel, so removing it is the whole undo.
     if "step0:already-built" in labels: return False
+    # needs-live-check (ASK-7455): the code merged and Linear closed it, but the
+    # live check in its acceptance has no PASS receipt, so chief livegate moved it
+    # back from Done. Rebuilding merged code cannot produce a live receipt; the
+    # label comes off when the receipt lands. Without this the reopen would hand
+    # 29 merged tickets back to this worker as new builds.
+    if "needs-live-check" in labels: return False
     if is_fleet_alert(i):            return False   # ASK-839, see ALERT_MARKER
     if not in_this_repo(i):          return False
     d = i.get("description") or ""
@@ -1184,6 +1190,7 @@ def ready_ignoring_project(i):
     return ("owner:assaf" not in labels and "owner:sana" in labels
             and "needs-scope" not in labels and "blocked:capability" not in labels
             and "step0:already-built" not in labels
+            and "needs-live-check" not in labels
             and not is_fleet_alert(i)
             and "Definition of Ready" in (i.get("description") or "")
             and (i["state"]["type"] in QUEUE_STATES
