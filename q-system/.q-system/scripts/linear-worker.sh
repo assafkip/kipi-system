@@ -1420,8 +1420,35 @@ def pick_tier(i):
     return 0 if is_fresh(i) else 1
 
 
+# A CRITICAL TICKET GOES FIRST, AHEAD OF EVERY TIER (ASK-7452). Founder, 2026-12-19:
+# critical tickets stay out of the fleet, "and if they are in the fleet, that they
+# must go first." ASK-7444 sat on kipi-system's critical list 5.5 hours, Todo with no
+# run, behind 25 ready tickets, because this key never read the list. The list is the
+# focus gate's flat one, asked through fleet_door.critical_ticket, never copied here.
+# It only REORDERS the pool: a held, capped or set-aside critical ticket is skipped by
+# the same rules as any other. A FIXTURE BOARD NEVER READS THE LIVE GATE: with a
+# KIPI_LINEAR_API_URL set (a loopback fixture) and no KIPI_FOCUS_GATE, no gate is
+# read, the way slack-notify.sh refuses a loopback run, so a suite whose fixture ids
+# happen to sit on the live list keeps its order (PR #874's live-gate scar).
+# Loaded by path, like linear-sync.py above: `python3 -` puts the CWD on sys.path,
+# not this directory, so a plain import only worked when run from scripts/.
+_fd_spec = importlib.util.spec_from_file_location("fleet_door", here / "fleet_door.py")
+_fleet_door = importlib.util.module_from_spec(_fd_spec); _fd_spec.loader.exec_module(_fleet_door)
+FOCUS_GATE = os.environ.get("KIPI_FOCUS_GATE") or (
+    "" if os.environ.get("KIPI_LINEAR_API_URL")
+    else os.path.expanduser("~/.config/kipi/focus-gate/focus.json"))
+_CRITICAL = {}
+
+
+def is_critical(i):
+    ident = i["identifier"]
+    if ident not in _CRITICAL:
+        _CRITICAL[ident] = bool(_fleet_door.critical_ticket(ident, FOCUS_GATE))
+    return _CRITICAL[ident]
+
+
 def pick_order_key(i):
-    return (pick_tier(i), PRIORITY_RANK.get(i.get("priority"), 4),
+    return (0 if is_critical(i) else 1, pick_tier(i), PRIORITY_RANK.get(i.get("priority"), 4),
             -int(CAP_BLOCKERS.get(i["identifier"], 0) or 0),
             i.get("createdAt") or "9999", i["identifier"])
 
