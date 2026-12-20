@@ -1350,7 +1350,7 @@ capacity_lanes_free() {
 }
 # 0 = this pass may go on. A pass that is not a capacity pass is never stopped here.
 capacity_lane_gate() {
-  [ "$CAPACITY_LANE" = "1" ] || return 0
+  [ "${CAPACITY_LANE:-0}" = "1" ] || return 0
   LANES_FREE="$(capacity_lanes_free)"
   if [ "$LANES_FREE" -gt 0 ]; then
     say "capacity lane: $LANES_FREE lane(s) free ($LIVE live), looking for a busy repo with another ready ticket"
@@ -1366,7 +1366,7 @@ capacity_lane_gate() {
 # below spends the lane on a skip.
 capacity_pick_exclude() {
   local base="$1" extra=""
-  if [ "$CAPACITY_LANE" = "1" ]; then
+  if [ "${CAPACITY_LANE:-0}" = "1" ]; then
     extra="$(live_issues_in "$TARGET_PATH" | tr ',' ' ') ${KIPI_DISPATCH_LANE_SKIP_ISSUES:-}"
   fi
   # shellcheck disable=SC2086  # word-split on purpose: one space-joined list
@@ -1614,7 +1614,7 @@ while IFS=$'\t' read -r PNAME PPATH; do
   # A CAPACITY PASS (ASK-7444) runs after the rotation gave every free repo its
   # pass, so it looks only at busy repos, and skips one an earlier capacity pass
   # this tick found nothing to start in.
-  if [ "$CAPACITY_LANE" = "1" ]; then
+  if [ "${CAPACITY_LANE:-0}" = "1" ]; then
     case " ${KIPI_DISPATCH_LANE_SKIP_REPOS:-} " in *" $PNAME "*) continue ;; esac
     if [ -z "$LIVE_REPOS" ] || ! printf '%s\n' "$LIVE_REPOS" | grep -qxF -- "$PPATH"; then
       continue
@@ -1734,7 +1734,7 @@ PASS_ENTERED="$TARGET_NAME"
 PASS_REPOS="$(printf '%s\n' "$PICKS" | grep -c .)"
 
 PICK_EXCLUDE="$(capacity_pick_exclude "$BRANCH_EXCLUDE")"
-[ "$CAPACITY_LANE" != "1" ] || say "capacity lane in $TARGET_NAME: the pick leaves out ${PICK_EXCLUDE:-nothing}"
+[ "${CAPACITY_LANE:-0}" != "1" ] || say "capacity lane in $TARGET_NAME: the pick leaves out ${PICK_EXCLUDE:-nothing}"
 WORK_OUT="$(KIPI_PICK_EXCLUDE="$PICK_EXCLUDE" bash ./kipi work $WORK_ARGS 2>&1)"
 WORK_RC=$?
 
@@ -2130,7 +2130,7 @@ parallel_lane_gate() {
   # A capacity pass names the refused issue and keeps `entered`, so the capacity
   # loop offers the repo's next ticket instead of stopping (ASK-7444). It cannot
   # repeat the refusal: the issue joins that loop's exclusion list.
-  if [ "$CAPACITY_LANE" = "1" ]; then
+  if [ "${CAPACITY_LANE:-0}" = "1" ]; then
     PASS_REFUSED="$NEXT"
     return 1
   fi
