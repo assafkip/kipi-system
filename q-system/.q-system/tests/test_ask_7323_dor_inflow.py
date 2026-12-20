@@ -213,3 +213,37 @@ def test_a_refused_promotion_is_held_not_left_bare(monkeypatch):
     wrote, line = atl._triage_at_filing(object(), "ASK-9")
     assert (wrote, line) == (True, "ASK-9: HELD")
     assert seen and "did not write" in seen[0][1] and "no project" in seen[0][1]
+
+
+def test_a_raising_promotion_is_held_not_left_bare(monkeypatch):
+    atl = _load("ask7323_alert_promotion_raised", "alert-to-linear.py")
+    issue = {"id": "iss-1", "identifier": "ASK-9", "description": "alert"}
+    seen = []
+
+    class FakeTriage:
+        @staticmethod
+        def is_alert_ticket(desc):
+            return True
+
+        @staticmethod
+        def reread(ln, identifier):
+            return issue
+
+        @staticmethod
+        def decide(issue):
+            return ("PROMOTE", "a draft")
+
+        @staticmethod
+        def do_promote(ln, issue, dor, why, apply):
+            raise RuntimeError("Linear 500")
+
+        @staticmethod
+        def do_hold(ln, issue, reason, apply):
+            seen.append((issue["identifier"], reason))
+            return (True, f"{issue['identifier']}: HELD")
+
+    monkeypatch.setattr(atl, "_load_triage", lambda: FakeTriage)
+    wrote, line = atl._triage_at_filing(object(), "ASK-9")
+    assert (wrote, line) == (True, "ASK-9: HELD")
+    assert seen and "did not write" in seen[0][1]
+    assert "RuntimeError: Linear 500" in seen[0][1]

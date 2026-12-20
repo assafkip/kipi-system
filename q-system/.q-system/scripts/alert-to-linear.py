@@ -1772,7 +1772,10 @@ def _triage_at_filing(ln, identifier: str) -> tuple[bool, str]:
                 detail = f"{type(exc).__name__}: {str(exc)[:100]}"
             else:
                 detail = out.line if hasattr(out, "line") else str(out)
-            wrote = bool(out.wrote if hasattr(out, "wrote") else out[0])
+            if out is None:
+                wrote = False
+            else:
+                wrote = bool(out.wrote if hasattr(out, "wrote") else out[0])
             if not wrote:
                 # PROMOTE is not a write. A projectless alert, for example, is
                 # refused by promotion_refusal so the marker is not stripped
