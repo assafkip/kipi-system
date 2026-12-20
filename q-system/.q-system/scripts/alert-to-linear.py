@@ -315,6 +315,11 @@ _ROLLUP_LISTS = [
     # "launchd fleet: N job(s) reporting a nonzero last exit: a (exit 1) ...; b ..."
     re.compile(r"(launchd fleet: \d+ job\(s\) reporting a nonzero last exit): .*()$",
                re.DOTALL),
+    # linear-triage-health.py (ASK-7111): keep the project and dormant-issue
+    # detail in the ticket body, not in the dedupe key. The tail varies run to
+    # run; the condition does not, so one condition stays one ticket.
+    re.compile(r"(linear-triage-health:.*?drain is owner:sana -> kipi-dispatch\.sh\.).*()$",
+               re.DOTALL),
 ]
 
 
