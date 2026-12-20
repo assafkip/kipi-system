@@ -3467,6 +3467,39 @@ PY
     timing_mark "$name:model-built"
     cd "$path"
 
+    # REFUSE OUT-OF-SCOPE STAGED WORK BEFORE ANY WRITE (ASK-3678 review).
+    # The audit calls a staged path outside the sync scope a correct founder
+    # refusal. That is only true if the updater actually refuses it before
+    # anything can adopt it. The system-state classifier below reads the whole
+    # tree and treats an instance's memory/ as chore, so a path such as
+    # q-consult/memory/state.json could otherwise be staged and committed here
+    # before the main dirty-tree guard runs. Refuse it first, while the index is
+    # still exactly as the founder left it.
+    out_of_scope_staged=0
+    if [ -n "$prefix" ]; then
+      if ! git diff --cached --quiet -- . \
+          ":(exclude)$prefix/" ":(exclude).claude/" ":(exclude)plugins/" \
+          2>/dev/null; then
+        out_of_scope_staged=1
+      fi
+    elif ! git diff --cached --quiet -- . \
+        ":(exclude).claude/" ":(exclude)plugins/" 2>/dev/null; then
+      out_of_scope_staged=1
+    fi
+    if [ "$out_of_scope_staged" = "0" ] && [ -n "$prefix" ]; then
+      for owned_sub in "${INSTANCE_OWNED_SUBTREES[@]}"; do
+        if ! git diff --cached --quiet -- "$prefix/$owned_sub/" 2>/dev/null; then
+          out_of_scope_staged=1
+          break
+        fi
+      done
+    fi
+    if [ "$out_of_scope_staged" = "1" ]; then
+      echo "  staged work outside the sync scope; this run will not adopt it:"
+      git status --short 2>/dev/null | sed 's/^/    /' || true
+      abandon_instance "  ERROR: staged work outside the sync scope; refusing before any write" && continue
+    fi
+
     # Clean up git lock files a crashed process left, and only those
     # (ASK-6951, ASK-6906): see settle_git_lock.
     lock_refused=0

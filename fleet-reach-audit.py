@@ -18,7 +18,10 @@ the same reason the guard's is: guarded_commit's `git commit` takes no pathspec,
 so every staged path would enter the sync commit, including one outside the
 write scope. A staged path outside the sync scope is therefore reported as a
 blocker, and as founder work, because the updater refuses it and never writes
-there itself (ASK-3678).
+there itself (ASK-3678). The early out-of-scope index guard is what keeps that
+honest: the system-state classifier reads the whole tree and can claim an
+instance memory path, so the updater refuses every staged out-of-scope path
+before that classifier runs.
 INSTANCE_OWNED_SUBTREES is parsed out of kipi-update.sh rather than
 transcribed, because a hand-transcribed copy is how the audit and the guard
 would come to disagree about what is blocking.
