@@ -221,6 +221,11 @@ pass=0; rc=0; started=0; started_pids=""
 # Repos the rotation entered this tick and found nothing to start in. The capacity
 # passes skip them, so an idle repo costs one pass a tick, not two (ASK-7470).
 ROT_SKIP=""
+# Issues this tick already dispatched. The capacity passes never offer them again
+# this tick, even once their run has ended (ASK-7472). Measured 2026-12-20: the
+# rotation started ASK-7413 at 07:08, its run ended, and a capacity pass started it
+# again at 07:12:48, two daily-budget slots for one ticket in one tick.
+ROT_DISPATCHED=""
 while :; do
   pass=$((pass + 1))
   rm -f "$PASS_FILE" 2>/dev/null || true
@@ -242,7 +247,9 @@ while :; do
       [ -z "$run_pid" ] || started_pids="${started_pids:+$started_pids }$run_pid" ;;
   esac
   case "$verdict" in
-    *dispatched=ASK-*) : ;;
+    *dispatched=ASK-*)
+      d="$(printf '%s' "$verdict" | sed -n 's/.*dispatched=\(ASK-[0-9]*\).*/\1/p')"
+      [ -z "$d" ] || ROT_DISPATCHED="${ROT_DISPATCHED:+$ROT_DISPATCHED }$d" ;;
     *) [ -z "$entered" ] || ROT_SKIP="${ROT_SKIP:+$ROT_SKIP }$entered" ;;
   esac
   [ -n "$entered" ] || break
@@ -274,7 +281,7 @@ run_capacity_pass() {  # run_capacity_pass <skip repos> <skip issues> [dispatch 
     bash "$PINNED/kipi-dispatch.sh" "$@"
 }
 capacity_fill() {  # capacity_fill [dispatch args...]; sets rc, started, started_pids
-  local skip_repos="${ROT_SKIP:-}" skip_issues="" verdict entered disp refused run_pid lane_started=0
+  local skip_repos="${ROT_SKIP:-}" skip_issues="${ROT_DISPATCHED:-}" verdict entered disp refused run_pid lane_started=0
   lane=0
   while [ "$lane" -lt "$LANE_PASSES" ]; do
     lane=$((lane + 1))
@@ -288,6 +295,7 @@ capacity_fill() {  # capacity_fill [dispatch args...]; sets rc, started, started
     refused="$(printf '%s' "$verdict" | sed -n 's/.*refused=\(ASK-[0-9]*\).*/\1/p')"
     if [ -n "$disp" ]; then
       started=$((started + 1)); lane_started=$((lane_started + 1))
+      skip_issues="${skip_issues:+$skip_issues }$disp"
       run_pid="$(printf '%s' "$verdict" | sed -n 's/.* pid=\([0-9][0-9]*\).*/\1/p')"
       [ -z "$run_pid" ] || started_pids="${started_pids:+$started_pids }$run_pid"
       continue
