@@ -228,6 +228,29 @@ class Door(unittest.TestCase):
         self.assertEqual(r.stdout.strip(), "VERDICT: APPROVE")
 
 
+class KimiNoToolsPrompt(unittest.TestCase):
+    """ASK-7446: the review prompt is written for a reviewer with tools. Kimi on
+    Converse has none, and on 2026-12-19 it answered PRs #1288, #1289 and chief
+    #680 with one planning sentence and no review, so the chain fell to Opus."""
+
+    def test_built_prompt_tells_kimi_it_cannot_run_anything_and_must_review_now(self):
+        import bedrock_review
+        ctx = Path(tempfile.mkdtemp())
+        (ctx / "pr.diff").write_text("diff --git a/x b/x\n")
+        text = bedrock_review.build_prompt("Run the tests, then review.", str(ctx))
+        head = text[:text.index("Run the tests")]
+        self.assertIn("cannot run commands", head)
+        self.assertIn("Do not describe a plan", head)
+        # PR #1291 round 1: review_is_usable needs the FINDINGS block, so the
+        # preamble must not tell Kimi to stop at the VERDICT line.
+        self.assertIn("last, the FINDINGS block", head)
+
+    def test_prompt_with_no_context_still_carries_the_instruction(self):
+        import bedrock_review
+        text = bedrock_review.build_prompt("Review.", None)
+        self.assertIn("cannot run commands", text)
+
+
 class ErgoBuildBudget(unittest.TestCase):
     """ASK-7422: the build door carries the fixed test budget and a hard
     per-command shell timeout. No live model: opencode is a stub."""
