@@ -137,6 +137,10 @@ if printf '%s' "\$*" | grep -q 'ASK-821'; then
   git add real-change.txt >/dev/null 2>&1
   git commit --quiet -m "ASK-821 a real change" >/dev/null 2>&1
 fi
+# ASK-822: the claim with NO evidence. Not a verified no-op.
+if printf '%s' "\$*" | grep -q 'ASK-822'; then
+  : > .sana-already-done
+fi
 exit 0
 SH
 cat > "$STUB/gh" <<'SH'
@@ -276,6 +280,34 @@ if [ "$N2" = "1" ]; then
   ok "the diff run takes the normal no-PR path and charges its attempt (count=1)"
 else
   bad "the diff run charges its attempt" "count=$N2"
+fi
+
+# ============================================================================
+# RUN 3 -- an EMPTY .sana-already-done is no evidence (PR #1293 review r1)
+# ============================================================================
+: > "$OPS"
+printf '[%s]' "$(issue_json ASK-822)" > "$BOARD_FILE"
+SKEL3="$(new_skel "$WORK/run3")"
+STATE3="$WORK/state3"
+run_worker "$SKEL3" "$STATE3" "$WORK/run3.out"
+OUT3="$(cat "$WORK/run3.out")
+$(cat "$STATE3/linear-worker.log" 2>/dev/null)"
+
+if grep -q "start ASK-822" <<<"$OUT3"; then
+  ok "self-test: the run dispatched ASK-822"
+else
+  bad "self-test: the run dispatched ASK-822" "Output: $(tr '\n' '|' <<<"$OUT3" | cut -c1-800)"
+fi
+if grep '"op": "issueUpdate"' "$OPS" | grep 'ASK-822' | grep -q 'sid-done'; then
+  bad "an empty claim is NOT moved to Done" "THE DEFECT: a claim with no evidence closed the issue"
+else
+  ok "an empty claim is NOT moved to Done"
+fi
+N3="$(att_count "$STATE3" ASK-822)"
+if [ "$N3" = "1" ]; then
+  ok "an empty claim takes the normal no-PR path and charges its attempt (count=1)"
+else
+  bad "an empty claim charges its attempt" "count=$N3"
 fi
 
 echo

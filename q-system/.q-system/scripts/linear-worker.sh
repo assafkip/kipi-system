@@ -4290,9 +4290,15 @@ Anything real you find and are not fixing: capture it, never just mention it:
   # "blocked" and "done" is not done.
   ALREADY_DONE_WHY=""
   if [ -f "$TREE/.sana-already-done" ]; then
+    # Whitespace-only counts as empty. NO PLACEHOLDER: a claim with no evidence is
+    # not a verification, so it is consumed, said, and the run takes the ordinary
+    # no-PR path (PR #1293 review r1: a placeholder string closed an issue on nothing).
     ALREADY_DONE_WHY="$(head -c 6000 "$TREE/.sana-already-done" 2>/dev/null)"
-    [ -n "$ALREADY_DONE_WHY" ] || ALREADY_DONE_WHY="the run wrote .sana-already-done with no evidence"
     rm -f "$TREE/.sana-already-done"
+    if [ -z "$(printf '%s' "$ALREADY_DONE_WHY" | tr -d '[:space:]')" ]; then
+      say "$ISSUE: .sana-already-done ignored, it holds no evidence; counted as a normal no-PR run"
+      ALREADY_DONE_WHY=""
+    fi
     if [ -f "$TREE/.sana-blocked-capability" ] || [ -f "$TREE/.sana-needs-scope" ]; then
       say "$ISSUE: .sana-already-done ignored, the run also wrote a refusal file and the refusal wins"
       ALREADY_DONE_WHY=""
