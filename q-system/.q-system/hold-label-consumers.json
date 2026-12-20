@@ -82,6 +82,18 @@
         "ticket": "ASK-4014",
         "what": "lane_pool skips a held alert forever, and the hold keeps needs-triage, so chief's triage never reaches its park rule either. ASK-4014 builds the re-test."
       }
+    },
+    "needs-live-check": {
+      "refused_when": "present",
+      "refused_by": "q-system/.q-system/scripts/linear-worker.sh",
+      "outside_consumer": {
+        "repo": "chief",
+        "path": "scripts/live_close_gate.py",
+        "marker": "needs-live-check",
+        "job": "com.chief.livegate",
+        "owner": "sana",
+        "what": "Hourly from chief's runtime checkout: a Chief ticket whose build/tickets.json acceptance has a Live: line goes Done -> In Review with this label when no fresh PASS receipt is in ~/.config/kipi/chief-live-checks/receipts.jsonl, and back to Done with the label removed once one is (ASK-7455)."
+      }
     }
   },
   "lane_holds": {

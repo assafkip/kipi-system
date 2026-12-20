@@ -53,9 +53,10 @@ MISSING_CEILING = frozenset({"owner:assaf", "blocked:capability", "triage:held"}
 # code, so five non-empty strings would otherwise turn a `missing` row green and read
 # as the missing set shrinking (PR #666 review, minor). Adding a label here is an edit
 # to this file, so the reviewer reads the claim next to the row that makes it.
-# Empty since #663 (ASK-4031): ready() no longer refuses an expired park, so `parked`
-# left the registry with it, and nothing else names an outside consumer.
-OUTSIDE_ALLOWED = frozenset()
+# Empty from #663 (ASK-4031) until ASK-7455: needs-live-check is cleared by chief's
+# scripts/live_close_gate.py (com.chief.livegate), which chief's own suite holds
+# (tests/test_live_close_gate.py). This repo cannot read that code.
+OUTSIDE_ALLOWED = frozenset({"needs-live-check"})
 
 # The labels whose consumer gives up after a per-ticket cap and leaves the hold on, so
 # the row names a TICKET rather than the next consumer. Same ratchet as MISSING_CEILING
