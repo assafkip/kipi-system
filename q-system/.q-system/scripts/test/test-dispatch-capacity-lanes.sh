@@ -22,6 +22,8 @@
 #   5 the real selection: free repo first, then the busy one as a parallel lane
 #   6 a repo with 0 live and ready tickets gets 2 runs at capacity 2 (ASK-7470)
 #   7 a free repo the rotation found empty this tick is not re-entered
+#   8 a ticket dispatched this tick is not dispatched again in it, even after its
+#     run ended (ASK-7472)
 #   N1 a gate that ignores capacity starts runs at capacity 0, and case 2 catches it
 #   N2 an exclusion that ignores live issues re-picks the live ticket, and case 1 catches it
 #   N3 a selection that enters only busy repos (the #1295 shape) starts nothing in a
@@ -93,7 +95,9 @@ fake_pass() {  # fake_pass <skip repos> <skip issues>
     for id in $QUEUE; do
       case "$excl" in *" $id "*) continue ;; esac
       case " ${REFUSE:-} " in *" $id "*) PASS_REFUSED="$id"; verdict; exit 0 ;; esac
-      echo "$id" >> "$WORK/live.txt"; echo "$id" >> "$WORK/started.txt"
+      # FAST_EXIT=1: the run ends at once, so the ticket is ready again and not live.
+      [ "${FAST_EXIT:-0}" = "1" ] || echo "$id" >> "$WORK/live.txt"
+      echo "$id" >> "$WORK/started.txt"
       PASS_DISPATCHED="$id"; PASS_PID="$$"; verdict; exit 0
     done
     verdict                                          # nothing else ready here
@@ -107,7 +111,7 @@ scenario() {  # scenario <free gb> <load per core> [live issues]; default one li
   (
     export KIPI_LANE_FREE_GB="$1" KIPI_LANE_FLOOR_GB=6 KIPI_LANE_LOAD_PER_CORE="$2" KIPI_LANE_MEM_GB=8
     PINNED="$WORK"; PASS_FILE="$WORK/pass.verdict"; LOG="$WORK/dispatch.log"
-    started=0; started_pids=""; rc=0; ROT_SKIP="${ROT_SKIP:-}"
+    started=0; started_pids=""; rc=0; ROT_SKIP="${ROT_SKIP:-}"; ROT_DISPATCHED="${ROT_DISPATCHED:-}"
     say() { printf '%s\n' "$*" >> "$LOG"; }
     # shellcheck disable=SC1091
     . "$WORK/pblock.sh"
@@ -177,6 +181,15 @@ out="$(ROT_SKIP=kipi-system scenario 6.9 0.1 "")"
 [ -z "$out" ] \
   && ok "7 a free repo the rotation found empty this tick is not re-entered" \
   || bad "7 the rotation's empty repos are skipped" "started: [$out]"
+
+# Case 8 (ASK-7472). Measured 2026-12-20: the rotation dispatched ASK-7413 at
+# 07:08, its run ended, and a capacity pass dispatched it again at 07:12:48: two
+# daily-budget slots in one tick. Here every run ends at once (FAST_EXIT) and the
+# rotation already dispatched ASK-1.
+out="$(FAST_EXIT=1 ROT_DISPATCHED=ASK-1 scenario 6.9 0.1 "")"
+[ "$out" = "ASK-2 ASK-3 ASK-4 ASK-5" ] \
+  && ok "8 a ticket dispatched this tick (by the rotation or a capacity pass) is not dispatched again in it" \
+  || bad "8 one dispatch per ticket per tick" "started: [$out]"
 
 # --- negative self-tests: each mutant must make a case above go red ----------
 echo "== mutants"
