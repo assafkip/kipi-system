@@ -1315,8 +1315,9 @@ def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
         if rc == REVIEW_ENV_RC:
             state["reviews"].pop(key, None)
             save_state(state_path(), state)
+            detail = f": {tail}" if tail else ""
             return False, (f"the reviewer exited {rc}, its code for a machine condition (no review ran, no status "
-                           f"posted); not recorded as asked, so the next run asks again (log {log}): {tail}"), "review"
+                           f"posted); not recorded as asked, so the next run asks again (log {log}){detail}"), "review"
         if rc == 0:
             return True, "review posted", ""
         if rc >= 128 or rc < 0:
