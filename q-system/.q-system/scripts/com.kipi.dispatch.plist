@@ -33,68 +33,14 @@
 		     the disk that day). kipi-dispatch-pinned.sh fills every free repo
 		     each tick. Set KIPI_DISPATCH_MAX here only to cap below that. -->
 
-		<!-- THE SPEND DIAL. Founder-set 2026-07-28.
-		     How many issues may be STARTED per UTC day. One issue costs up to
-		     3 rounds x (1 agent + 1 reviewer) = 6 `claude -p` sessions, so 4
-		     issues is roughly 24 sessions/day. For scale, one interactive
-		     night on 2026-07-28 spent 89.
-		     The concurrency cap above bounds how many run AT ONCE; this bounds
-		     how many run AT ALL. Without it the heartbeat is unbounded.
-		     Raise or lower this number, then:
-		       launchctl unload ~/Library/LaunchAgents/com.kipi.dispatch.plist
-		       launchctl load   ~/Library/LaunchAgents/com.kipi.dispatch.plist
-
-		     RAISED 4 -> 12 (ASK-804). 4 was set when ONE repo could be worked
-		     at a time, and it is a SECOND, INDEPENDENT ceiling: with the
-		     concurrency cap at 3 and this at 4, the fleet would still stop
-		     after four issues a day and per-repo concurrency would buy almost
-		     nothing. Measured on the live log 2026-08-14, the day's budget was
-		     already spent before any of this landed:
-		       DAILY CAP: 4/4 issues dispatched for budget day 2026-08-14
-		     12 is 4 per dispatchable repo, holding the ORIGINAL per-repo
-		     allowance and applying it to each of the three, rather than
-		     inventing a new appetite. Upper bound at full utilisation is
-		     12 x 6 = 72 `claude -p` sessions a day; one interactive night on
-		     2026-07-28 spent 89, so this stays inside a night the founder has
-		     already paid for once. Lower it here if that is too much; nothing
-		     in the code depends on the number.
-
-		     LOWERED 12 -> 10, founder-set 2026-08-15, after a run hit the
-		     account's usage limit. The limit did NOT arrive as an error: a
-		     killed agent exits 0 having written nothing, and the worker reads
-		     that as "ran, opened no PR" and retries. Measured that day, three
-		     issues (ASK-734, ASK-747, ASK-833) each reached attempt 4 of a
-		     3-attempt cap with empty branches, and the live plist had drifted
-		     to 40 while this committed copy still read 12; so the ceiling
-		     the founder had set was not the ceiling that ran. 10 is the
-		     founder's number; the drift is the part that made the spend
-		     unbounded, and it is fixed by writing BOTH copies.
-
-		     LOWERED 10 -> 3, founder-approved 2026-09-28 (automation audit,
-		     q-system/output/automation-audit-2026-09-28.md). Idle days were
-		     spending plan usage: 6 issues Sat 26 Sep, 8 Sun 27 Sep, all Opus,
-		     and about half the sana/* branches never land on main. 3 is the
-		     plan's number until the worker moves to cloud sessions. Install
-		     the live copy too (see the unload/load lines above).
-
-		     LIFTED 3 -> 96 (one per 15-minute tick, so no daily cap in
-		     effect), founder ruling 2026-11-08 (D28, ASK-4003), verbatim:
-		     "We need to get the work done so we need to consider taking the
-		     three cap off unless it's the tremendmental. Unless there's a
-		     really good reason to keep the cap, we should take it off so we
-		     can get this work done". What still bounds the loop: live
-		     concurrency (KIPI_DISPATCH_MAX, 3 converges at once), the
-		     review-round cap per issue, the WIP ceiling of 5 open own PRs,
-		     the tick, and the subscription limit itself: env-failure-lib.sh
-		     reads "hit your weekly limit" as environmental and the worker
-		     halts on it rather than burning attempts. A merge still needs
-		     validate, verify and kipi/reviewer-approved.
-		     NOT a bound today (PR #653 round 1): the usage breaker. It
-		     meters only bots that write usage-ledger rows, and the worker
-		     writes none (unmetered since 2026-10-25, ASK-3126, ASK-4005).
-		     Lower the cap only on measured evidence from a day at 96. -->
-		<key>KIPI_DISPATCH_DAILY_MAX</key>
-		<string>96</string>
+		<!-- NO DAILY ISSUE CAP (ASK-7528). The production lane has no KIPI_DISPATCH_DAILY_MAX
+		     key and kipi-dispatch.sh does not read one. Founder ruling 2026-11-08 (D28,
+		     ASK-4003) lifted the cap; the number 96 that stood in for "lifted" stopped
+		     production at 96/96 on 2026-12-20 once parallel lanes dispatched several
+		     issues per tick. What still bounds the loop: live concurrency
+		     (KIPI_DISPATCH_MAX), one run per repo, the WIP ceiling of 5 open own PRs,
+		     the review-round cap per issue, the usage-pacer weekly stop and the
+		     API-key gate. Pinned by test-dispatch-no-daily-cap.sh. -->
 
 		<!-- NO REVIEWER MODEL HERE (ASK-4013). The 2026-09-28 Sonnet reviewer
 		     key that sat here was superseded by the founder's 2026-11-08 ruling:
