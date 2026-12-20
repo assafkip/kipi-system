@@ -512,6 +512,41 @@ set -e
 [ "$(att_count ASK-T836)" = "0" ] \
   || fail "a REFUSAL was charged as a failed attempt; three would falsely mark the issue stuck (ASK-275): count=$(att_count ASK-T836)"
 ok "a refusal costs no attempt, so correct refusals never accumulate into stuck"
+
+# A VERIFIED NO-OP IS DONE (ASK-7448). ASK-7377 hit exit-7 three times on
+# 2026-12-19 for a correct "nothing to change". This worker does what the real
+# one does after moving the issue to Done: sets already_done_no_pr, opens no PR.
+cat > "$WORK/bin/alreadydoneworker" <<'EOF'
+#!/usr/bin/env bash
+python3 "$REAL_LEDGER" "$KIPI_STATE_DIR/linear-worker-attempts.json" \
+  claim-flag "$ISSUE_UNDER_TEST" already_done_no_pr >/dev/null 2>&1
+exit 0
+EOF
+chmod +x "$WORK/bin/alreadydoneworker"
+export ISSUE_UNDER_TEST=ASK-T7448
+rm -f "$ATT"
+echo "" > "$FAKE_PR_FILE"; echo "0" > "$FAKE_ROUND_FILE"
+set +e
+KIPI_CONVERGE_WORKER="$WORK/bin/alreadydoneworker" \
+  bash "$CONV" --issue ASK-T7448 --max-rounds 4 >"$WORK/out" 2>&1
+RC=$?
+set -e
+[ "$RC" = "0" ] || fail "a verified no-op must exit 0 (done), not exit-7: got rc=$RC: $(cat "$WORK/out")"
+[ "$(att_count ASK-T7448)" = "0" ] \
+  || fail "a verified no-op was charged an attempt: count=$(att_count ASK-T7448)"
+grep -q 'verified already done' "$WORK/out" || fail "exit 0 on a verified no-op printed no operator line"
+ok "a verified no-op exits 0 and costs no attempt (ASK-7448)"
+
+# The stale-mark control: a mark left by an EARLIER round must not turn this
+# round's real failure into exit 0. converge clears it before the worker runs.
+python3 "$REAL_LEDGER" "$ATT" claim-flag ASK-T7449 already_done_no_pr >/dev/null 2>&1
+echo "" > "$FAKE_PR_FILE"; echo "0" > "$FAKE_ROUND_FILE"
+set +e
+KIPI_CONVERGE_WORKER="/usr/bin/true" bash "$CONV" --issue ASK-T7449 --max-rounds 4 >"$WORK/out" 2>&1
+RC=$?
+set -e
+[ "$RC" = "7" ] || fail "a stale already-done mark must not survive into a failed round: got rc=$RC"
+ok "a stale already-done mark is cleared before the worker runs (real failure still exit 7)"
 unset REAL_LEDGER ISSUE_UNDER_TEST
 
 # --- ASK-2010: a BRAKED round is not a failed one ----------------------------

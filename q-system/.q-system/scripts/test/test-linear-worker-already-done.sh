@@ -1,0 +1,283 @@
+#!/usr/bin/env bash
+# A verified no-op is a correct outcome, not a failed attempt (ASK-7448).
+#
+# THE SCAR, measured 2026-12-19: ASK-7377 was dispatched 5 times on Ergo, 23
+# minutes apart. Runs 1 to 3 each ended "Verified ASK-7377 without a code change
+# ... The branch has no diff". The worker had no exit for that answer, so each run
+# was pr=none -> bump_attempt -> converge STOP exit-7 -> requeue, and run 5
+# fabricated an RCA doc (PR #1292) only so a diff could exist.
+#
+# WHAT THIS SUITE PROVES
+# ----------------------
+# 1. the stub agent writes .sana-already-done and leaves NO diff: the worker posts
+#    the evidence as a Linear comment, moves the issue to the team's completed
+#    state, sets the already_done_no_pr ledger flag, and charges NO attempt
+# 2. the sentinel is consumed, so the reused worktree is not left dirty
+# 3. THE NEGATIVE: the agent writes .sana-already-done AND commits a change. The
+#    diff wins: no Done move, the normal no-PR path charges its attempt, and the
+#    log says the file was ignored
+#
+# The fixture Linear is a RECORDING ROUTER: every GraphQL operation lands in
+# ops.jsonl and the assertions read what Linear was asked to do, not what the
+# worker said it did.
+set -uo pipefail
+# This suite stubs `claude` as the runner, so it asks for the Claude seat out loud
+# (RULE-2026-12-19-ROUTE, ASK-7393); model_route.py reads this.
+export KIPI_ROUTE_SEAT=claude
+# NOT A BILLING TEST (ASK-4311): plan path, `env -u ANTHROPIC_API_KEY claude`.
+export KIPI_FLEET_API_KEYS=0
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_SCRIPTS="$(cd "$SCRIPT_DIR/.." && pwd)"
+WORKER="${KIPI_WORKER_UNDER_TEST:-$REPO_SCRIPTS/linear-worker.sh}"
+LEDGER="$REPO_SCRIPTS/attempts-ledger.py"
+
+PASS=0; FAIL=0
+ok()  { PASS=$((PASS+1)); printf '  ok   %s\n' "$1"; }
+bad() { FAIL=$((FAIL+1)); printf '  FAIL %s\n     %s\n' "$1" "${2:-}"; }
+
+WORK="$(mktemp -d)"
+trap 'kill "${SRV_PID:-}" 2>/dev/null; rm -rf "$WORK"' EXIT
+
+OPS="$WORK/ops.jsonl"
+: > "$OPS"
+BOARD_FILE="$WORK/board.json"
+
+cat > "$WORK/fixture-server.py" <<'PY'
+import json, os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+OPS = os.environ["OPS_FILE"]
+BOARD_FILE = os.environ["BOARD_FILE"]
+TEAM_LABELS = {"owner:sana": "lid-owner-sana"}
+# The completed state is NOT first by position on purpose: a picker that took
+# nodes[0] would move the issue to Backlog and still "succeed".
+TEAM_STATES = [
+    {"id": "sid-backlog", "name": "Backlog", "type": "backlog", "position": 0},
+    {"id": "sid-started", "name": "In Progress", "type": "started", "position": 2},
+    {"id": "sid-done", "name": "Done", "type": "completed", "position": 3},
+    {"id": "sid-canceled", "name": "Canceled", "type": "canceled", "position": 4},
+]
+
+def board():
+    return json.load(open(BOARD_FILE))
+
+def record(op, variables):
+    with open(OPS, "a") as fh:
+        fh.write(json.dumps({"op": op, "variables": variables}) + "\n")
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+
+    def do_POST(self):
+        payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])).decode())
+        q = payload.get("query", "")
+        v = payload.get("variables", {}) or {}
+        if "teams(" in q:
+            record("teams", v); data = {"teams": {"nodes": [{"id": "t"}]}}
+        elif "issueUpdate" in q:
+            record("issueUpdate", v)
+            data = {"issueUpdate": {"success": True,
+                                    "issue": {"id": v.get("id"), "identifier": v.get("id")}}}
+        elif "commentCreate" in q:
+            record("commentCreate", v)
+            data = {"commentCreate": {"success": True, "comment": {"id": "c1"}}}
+        elif "states(" in q and "team(" in q:
+            record("teamStates", v)
+            data = {"team": {"states": {"nodes": TEAM_STATES}}}
+        elif "labels(first:" in q and "team(" in q:
+            record("teamLabels", v)
+            data = {"team": {"labels": {"nodes": [{"id": i, "name": n} for n, i in TEAM_LABELS.items()]}}}
+        elif "issue(id:" in q:
+            record("issueRead", v)
+            found = [i for i in board() if i["identifier"] == v.get("id")]
+            data = {"issue": (dict(found[0], team={"id": "t"}) if found else None)}
+        else:
+            record("issues", v)
+            data = {"issues": {"nodes": board(),
+                               "pageInfo": {"hasNextPage": False, "endCursor": None}}}
+        out = json.dumps({"data": data}).encode()
+        self.send_response(200); self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out))); self.end_headers()
+        self.wfile.write(out)
+
+srv = HTTPServer(("127.0.0.1", 0), H)
+print(srv.server_port, flush=True)
+srv.serve_forever()
+PY
+
+issue_json() {  # issue_json <ident>
+  printf '{"id":"%s","identifier":"%s","title":"fixture %s",' "$1" "$1" "$1"
+  printf '"description":"## Definition of Ready\\nOutcome: x",'
+  printf '"state":{"name":"Backlog","type":"backlog"},'
+  printf '"project":{"name":"kipi-system"},'
+  printf '"labels":{"nodes":[{"name":"owner:sana"}]}}'
+}
+printf '[%s]' "$(issue_json ASK-820)" > "$BOARD_FILE"
+
+OPS_FILE="$OPS" BOARD_FILE="$BOARD_FILE" \
+  python3 "$WORK/fixture-server.py" > "$WORK/port" 2> "$WORK/server.err" &
+SRV_PID=$!
+for _ in $(seq 1 100); do PORT="$(cat "$WORK/port" 2>/dev/null)"; [ -n "${PORT:-}" ] && break; sleep 0.1; done
+[ -n "${PORT:-}" ] || { echo "fixture server did not start: $(cat "$WORK/server.err")"; exit 1; }
+
+# --- stubs ------------------------------------------------------------------
+STUB="$WORK/stub"; mkdir -p "$STUB"
+EVIDENCE="ran: the updates job status probe -> last exit code = 0"
+cat > "$STUB/claude" <<SH
+#!/usr/bin/env bash
+# ASK-820: recon proves the outcome holds; evidence in the file, no diff.
+# ASK-821: the same file, AND a committed change. The diff must win.
+if printf '%s' "\$*" | grep -q 'ASK-820'; then
+  printf '%s' "$EVIDENCE" > .sana-already-done
+fi
+if printf '%s' "\$*" | grep -q 'ASK-821'; then
+  printf '%s' "$EVIDENCE" > .sana-already-done
+  echo change > real-change.txt
+  git add real-change.txt >/dev/null 2>&1
+  git commit --quiet -m "ASK-821 a real change" >/dev/null 2>&1
+fi
+exit 0
+SH
+cat > "$STUB/gh" <<'SH'
+#!/usr/bin/env bash
+# No PRs exist in this world: `pr create` is a no-op, `pr list` answers nothing.
+exit 0
+SH
+chmod +x "$STUB/claude" "$STUB/gh"
+
+new_skel() {  # new_skel <parent-dir>  -> echoes the skeleton path
+  local parent="$1" skel="$1/kipi-system"
+  mkdir -p "$parent"
+  git init --quiet --bare "$parent/origin.git" && git -C "$parent/origin.git" symbolic-ref HEAD refs/heads/main
+  git init --quiet "$skel"
+  git -C "$skel" config user.email t@t; git -C "$skel" config user.name t
+  : > "$skel/seed"; git -C "$skel" add seed; git -C "$skel" commit --quiet -m seed
+  git -C "$skel" remote add origin "$parent/origin.git"
+  git -C "$skel" push --quiet -u origin HEAD:main 2>/dev/null
+  printf '%s' "$skel"
+}
+
+run_worker() {  # run_worker <skel> <state-dir> <out-file>
+  PATH="$STUB:$PATH" \
+    KIPI_SKEL="$1" KIPI_STATE_DIR="$2" \
+    KIPI_LINEAR_API_URL="http://127.0.0.1:$PORT/graphql" \
+    KIPI_LINEAR_API_KEY="fixture-key-not-a-secret" \
+    KIPI_PR_REVIEWER="/usr/bin/true" \
+    KIPI_CODEX_RUNNER="/usr/bin/true" \
+    KIPI_NOTIFY="/usr/bin/true" \
+    bash "$WORKER" --apply --limit 1 > "$3" 2>&1
+}
+
+att_count() {  # att_count <state-dir> <issue>
+  KIPI_NOTIFY=/usr/bin/true python3 "$LEDGER" "$1/linear-worker-attempts.json" get "$2" count 0 2>/dev/null || echo 0
+}
+
+echo "== a verified no-op exits to Done (worker under test: $WORKER)"
+
+# ============================================================================
+# RUN 1 -- .sana-already-done, no diff
+# ============================================================================
+SKEL1="$(new_skel "$WORK/run1")"
+STATE1="$WORK/state1"
+run_worker "$SKEL1" "$STATE1" "$WORK/run1.out"
+OUT1="$(cat "$WORK/run1.out")
+$(cat "$STATE1/linear-worker.log" 2>/dev/null)"
+
+# Self-test first: the agent really ran on ASK-820, or every assertion is vacuous.
+if grep -q "start ASK-820" <<<"$OUT1"; then
+  ok "self-test: the run dispatched ASK-820"
+else
+  bad "self-test: the run dispatched ASK-820" "Output: $(tr '\n' '|' <<<"$OUT1" | cut -c1-800)"
+fi
+
+DONE_MOVES="$(grep '"op": "issueUpdate"' "$OPS" | grep 'ASK-820' | grep 'sid-done')"
+if [ -n "$DONE_MOVES" ]; then
+  ok "the issue is moved to the team's completed state (stateId sid-done)"
+else
+  bad "the issue is moved to the completed state" \
+      "THE DEFECT: no issueUpdate to sid-done for ASK-820. Ops: $(tr '\n' '|' < "$OPS" | cut -c1-900)"
+fi
+
+if grep '"op": "commentCreate"' "$OPS" | grep 'ASK-820' | grep -q 'last exit code = 0'; then
+  ok "the evidence is posted as a Linear comment on the issue"
+else
+  bad "the evidence is posted as a comment" \
+      "no commentCreate carrying the evidence text. Ops: $(tr '\n' '|' < "$OPS" | cut -c1-900)"
+fi
+
+# The comment lands BEFORE the move: a Done with no reason on it is a silent close.
+FIRST_COMMENT="$(grep -n '"op": "commentCreate"' "$OPS" | grep 'last exit code' | head -1 | cut -d: -f1)"
+FIRST_DONE="$(grep -n '"op": "issueUpdate"' "$OPS" | grep 'sid-done' | head -1 | cut -d: -f1)"
+if [ -n "$FIRST_COMMENT" ] && [ -n "$FIRST_DONE" ] && [ "$FIRST_COMMENT" -lt "$FIRST_DONE" ]; then
+  ok "the evidence comment lands before the state move"
+else
+  bad "the evidence comment lands before the state move" "comment line=${FIRST_COMMENT:-none} done line=${FIRST_DONE:-none}"
+fi
+
+N1="$(att_count "$STATE1" ASK-820)"
+if [ "$N1" = "0" ]; then
+  ok "no attempt is charged for a verified no-op (count=0)"
+else
+  bad "no attempt is charged for a verified no-op" "THE DEFECT: attempt count is $N1, the ASK-7377 shape"
+fi
+
+FLAG="$(KIPI_NOTIFY=/usr/bin/true python3 "$LEDGER" "$STATE1/linear-worker-attempts.json" get ASK-820 already_done_no_pr "" 2>/dev/null)"
+if [ -n "$FLAG" ] && [ "$FLAG" != "None" ]; then
+  ok "the already_done_no_pr ledger flag is set (converge reads it)"
+else
+  bad "the already_done_no_pr ledger flag is set" "flag read back as '${FLAG}'"
+fi
+
+if find "$STATE1" -name '.sana-already-done' 2>/dev/null | grep -q .; then
+  bad "the sentinel is consumed" "a .sana-already-done survived under $STATE1"
+else
+  ok "the sentinel is consumed, the reused tree is not left dirty"
+fi
+
+# Negative self-test of the ops grep: it must be able to miss.
+if grep '"op": "issueUpdate"' <<<"" | grep -q 'sid-done'; then
+  bad "negative self-test" "an empty ops log satisfied the Done assertion"
+else
+  ok "negative self-test: the Done assertion rejects an empty ops log"
+fi
+
+# ============================================================================
+# RUN 2 -- .sana-already-done AND a diff: the diff wins
+# ============================================================================
+: > "$OPS"
+printf '[%s]' "$(issue_json ASK-821)" > "$BOARD_FILE"
+SKEL2="$(new_skel "$WORK/run2")"
+STATE2="$WORK/state2"
+run_worker "$SKEL2" "$STATE2" "$WORK/run2.out"
+OUT2="$(cat "$WORK/run2.out")
+$(cat "$STATE2/linear-worker.log" 2>/dev/null)"
+
+if grep -q "start ASK-821" <<<"$OUT2"; then
+  ok "self-test: the run dispatched ASK-821"
+else
+  bad "self-test: the run dispatched ASK-821" "Output: $(tr '\n' '|' <<<"$OUT2" | cut -c1-800)"
+fi
+
+if grep '"op": "issueUpdate"' "$OPS" | grep 'ASK-821' | grep -q 'sid-done'; then
+  bad "a run that left a diff is NOT moved to Done" "THE DEFECT: the file beat a real diff"
+else
+  ok "a run that left a diff is NOT moved to Done (the diff wins)"
+fi
+
+if grep -q "ASK-821.*already-done.*ignored" <<<"$OUT2"; then
+  ok "the log says the .sana-already-done file was ignored because of the diff"
+else
+  bad "the log says the file was ignored" "Output: $(tr '\n' '|' <<<"$OUT2" | cut -c1-800)"
+fi
+
+N2="$(att_count "$STATE2" ASK-821)"
+if [ "$N2" = "1" ]; then
+  ok "the diff run takes the normal no-PR path and charges its attempt (count=1)"
+else
+  bad "the diff run charges its attempt" "count=$N2"
+fi
+
+echo
+echo "  $PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]

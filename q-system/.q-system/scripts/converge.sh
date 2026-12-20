@@ -19,6 +19,8 @@
 #   0 already landed  -> no open PR, but a PR THIS run opened on the branch has
 #                        merged (ASK-4112). Past goal met: nothing is left to
 #                        review, arm or receipt. Also --dry, which does nothing.
+#                        Also a verified no-op (ASK-7448): the worker set
+#                        already_done_no_pr and moved the issue to Done.
 #   1 goal met        -> verdict record reads APPROVE / APPROVE WITH NITS
 #   2 turn cap        -> MAX_ROUNDS (default 4), the ceiling on rounds
 #   5 no progress     -> same verdict AND no new commit on the branch two rounds
@@ -1017,6 +1019,10 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
   # forever, which is the retry-forever bug this file closes, inverted.
   python3 "$LEDGER" "$ATTEMPTS" clear-flag "$ISSUE" env_halt >>"$LOG" 2>&1 \
     || say "note: could not clear the stale env-halt marker for $ISSUE; see $LOG"
+  # SAME CLEAR FOR THE VERIFIED NO-OP (ASK-7448): a stale mark would exit 0 on a
+  # later round that really failed.
+  python3 "$LEDGER" "$ATTEMPTS" clear-flag "$ISSUE" already_done_no_pr >>"$LOG" 2>&1 \
+    || say "note: could not clear the stale already-done marker for $ISSUE; see $LOG"
   $WORKER_CMD --apply --limit 1 --issue "$ISSUE" >>"$LOG" 2>&1
   WRC=$?
 
@@ -1086,6 +1092,14 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
     # A refusal is NOT counted here for the same reason the worker does not count
     # it: a correctly-refused issue is labelled and left, never marked stuck.
     ATT_AFTER="$(attempt_count "$ISSUE")"
+    # A VERIFIED NO-OP IS DONE, NOT AN ERROR (ASK-7448). ASK-7377 hit this branch
+    # 3 times on 2026-12-19 for a correct "nothing to change" and was charged and
+    # paged each time. The worker already moved the issue to Done with evidence.
+    DONE_MARK="$(python3 "$LEDGER" "$ATTEMPTS" get "$ISSUE" already_done_no_pr "" 2>/dev/null || echo "")"
+    if [ -n "$DONE_MARK" ] && [ "$DONE_MARK" != "None" ]; then
+      say "DONE exit-0: $ISSUE verified already done by the worker (no diff, no PR); it moved the issue to Done with the evidence. No attempt charged and no page."
+      exit 0
+    fi
     # A REFUSAL IS A CORRECT TERMINAL OUTCOME, NOT A FAILED ATTEMPT (PR #192
     # review round 2, major). An unchanged counter cannot on its own tell "the
     # worker refused this spec" from "the worker was interrupted": both leave no
