@@ -620,7 +620,7 @@ run_bounded() {  # run_bounded <seconds> <cmd...>
 # consumes it the deleted tracked file reads dirty, so position_tree_on_pr_head
 # refuses every later round. Every runner-to-worker file is excluded by pathspec.
 # The commit hooks run (no --no-verify): a gate that refuses it is said, not dodged.
-RUNNER_SENTINEL_EXCLUDES=(':(exclude).sana-needs-scope*' ':(exclude).sana-blocked-capability*' ':(exclude).codex-blocked-capability*' ':(exclude).linear-claims.json*')
+RUNNER_SENTINEL_EXCLUDES=(':(exclude).sana-needs-scope*' ':(exclude).sana-blocked-capability*' ':(exclude).sana-already-done*' ':(exclude).codex-blocked-capability*' ':(exclude).linear-claims.json*')
 commit_runner_edits() {
   local tree="$1" issue="$2" subject="$3"
   [ -n "$(git -C "$tree" status --porcelain -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" 2>/dev/null)" ] || return 1
@@ -2650,7 +2650,7 @@ position_tree_on_pr_head() {
   # normally consumed in the same run that writes it, but a run killed between the
   # write and the read would otherwise leave a file that makes this tree
   # permanently unrepositionable -- a refusal that wedges the issue it refused.
-  dirty="$(git -C "$tree" status --porcelain 2>/dev/null | grep -v -e '\.linear-claims\.json$' -e '\.sana-needs-scope$')"
+  dirty="$(git -C "$tree" status --porcelain 2>/dev/null | grep -v -e '\.linear-claims\.json$' -e '\.sana-needs-scope$' -e '\.sana-already-done$')"
   if [ -n "$dirty" ]; then
     POSITION_REFUSAL="the tree has uncommitted changes"
     return 1
@@ -2690,6 +2690,35 @@ requeue_issue() {  # requeue_issue <issue> <exit> <why>
   else
     say "WARN: $1 did not go back to Backlog after exit '$2' (rc=$rc): $(printf '%s\n' "$out" | tail -1)"
   fi
+}
+
+# THE VERIFIED NO-OP EXIT (ASK-7448). Returns 0 only when the issue is now Done
+# with the evidence on it; 1 sends the caller down the ordinary no-PR bump.
+# THE DIFF WINS: commits past the default branch or uncommitted edits mean the
+# run changed something, and "already done" is no longer the whole truth. The
+# claim is ignored and said, never acted on (ASK-7377 run 5 is why a diff and
+# a done claim cannot both be trusted).
+# linear-sync.py done is the one writer: evidence comment first, then the move.
+already_done_exit() {  # already_done_exit <issue> <tree> <evidence>
+  local issue="$1" tree="$2" why="$3" ahead dirty ef out rc=0
+  [ "$APPLY" = "1" ] || return 1
+  ahead="$(git -C "$tree" rev-list --count "origin/$DEFAULT_BRANCH..HEAD" 2>/dev/null || echo 0)"
+  dirty="$(git -C "$tree" status --porcelain 2>/dev/null | grep -v -e '\.linear-claims\.json$' -e '\.sana-needs-scope$' -e '\.sana-already-done$')"
+  if [ "${ahead:-0}" != "0" ] || [ -n "$dirty" ]; then
+    say "$issue: .sana-already-done ignored, the run left a diff (${ahead:-0} commit(s) ahead, $(printf '%s' "$dirty" | grep -c .) uncommitted path(s)); the diff wins"
+    return 1
+  fi
+  ef="$(mktemp "$STATE_DIR/already-done.XXXXXX")" || return 1
+  printf '%s' "$why" > "$ef"
+  out="$(python3 "$SYNC" done "$issue" --evidence-file "$ef" --agent "$AGENT" 2>&1 </dev/null)" || rc=$?
+  rm -f "$ef"
+  if [ "$rc" != "0" ]; then
+    say "WARN: $issue verified already done, but it did not reach Done (rc=$rc): $(printf '%s\n' "$out" | tail -1). Counted as a normal no-PR run."
+    return 1
+  fi
+  python3 "$LEDGER" "$ATTEMPTS" claim-flag "$issue" already_done_no_pr >/dev/null 2>&1 </dev/null || true
+  say "$issue: verified already done, no diff and no PR: ${out:-moved to Done}. No attempt charged."
+  return 0
 }
 
 DONE=0
@@ -3238,6 +3267,8 @@ printf '%s' "$PICKED" | python3 -c 'import json,sys;[print(i["id"], i.get("state
 while IFS= read -r ISSUE; do
   flush_run_tokens ""
   PICK_STATE=""; PICK_WHY=""
+  # Reset per issue: a done claim from the previous issue must never close this one.
+  ALREADY_DONE_WHY=""
   case "$ISSUE" in
     *" "*) PICK_REST="${ISSUE#* }"; ISSUE="${ISSUE%% *}"
            PICK_STATE="${PICK_REST%% *}"
@@ -3955,7 +3986,8 @@ that will outlast the time left. Time spent waiting on background work after you
    ends there and the PR never exists, so the review never runs and the work is stranded (observed
    on ASK-184). If a check is still running, open the PR FIRST and post the result as a comment.
 7. If you cannot finish, REFUSE IN A FILE, not only in prose. TWO different files, and
-   picking the right one decides who acts next, so do not guess:
+   picking the right one decides who acts next, so do not guess (and a third, c, when
+   there is nothing to do because it is already done):
 
    a) THE SPEC IS WRONG (unbounded, contradictory, names files that do not exist,
       no achievable outcome). The environment is fine; the issue is not workable as written:
@@ -3980,6 +4012,14 @@ that will outlast the time left. Time spent waiting on background work after you
       a probe run outside the harness would pass and un-park an issue still blocked.
       A wrong probe is worse than no probe: it un-parks the issue, spends a dispatch,
       and blocks again.
+
+   c) THE OUTCOME ALREADY HOLDS. Recon proved what the issue asks for is already true,
+      so there is nothing to change. Write the evidence (the commands you ran and
+      their real output) and STOP. No commit, no PR, and never invent a diff (a doc,
+      an RCA) only so a PR can exist:
+        printf '%s' \"<commands run and their real output>\" > $TREE/.sana-already-done
+      The worker posts it on the issue and moves the issue to Done; this is not a
+      failed attempt. If you also leave a diff, the diff wins and the file is ignored.
 
    Choosing (a) when it is really (b) is the costly mistake: it throws away a good
    spec and hides the real constraint. Ask yourself: would a perfectly written DoR
@@ -4026,7 +4066,7 @@ Anything real you find and are not fixing: capture it, never just mention it:
   # `.codex-blocked-capability` already had exactly this clear immediately
   # before the Codex dispatch. This is the same move at the Sana dispatch, so
   # both runners establish the freshness their own readers assume.
-  rm -f "$TREE/.sana-needs-scope" "$TREE/.sana-blocked-capability"
+  rm -f "$TREE/.sana-needs-scope" "$TREE/.sana-blocked-capability" "$TREE/.sana-already-done"
   # A PRIVATE CAPTURE, not a byte slice of the shared log (Codex round 3, major).
   # The classifier has to read exactly THIS dispatch's output: a fixed tail of
   # $LOG would let a PREVIOUS dispatch's limit line halt a healthy run, and an
@@ -4240,6 +4280,30 @@ Anything real you find and are not fixing: capture it, never just mention it:
   # iterations -- a value that survived would make the issue AFTER a refusal
   # inherit its exemptions.
   SENTINEL=""; REFUSE_LABEL=""; REFUSE_KIND=""; REFUSED=""
+  # THE THIRD OUTCOME FILE: .sana-already-done (ASK-7448). Recon proved the
+  # outcome already holds. Without it, ASK-7377 ran 5 times on 2026-12-19, each
+  # "verified, no diff" run was a failed attempt, and run 5 invented an RCA doc
+  # (PR #1292) so a PR could exist. Read and CONSUMED here, for the reasons the
+  # refusal sentinels below are consumed (stale file next run, dirty reused tree).
+  # It is only a claim at this point: the no-PR branch at step 5 acts on it, and
+  # only when the run left no diff. A refusal file beats it: a run that says both
+  # "blocked" and "done" is not done.
+  ALREADY_DONE_WHY=""
+  if [ -f "$TREE/.sana-already-done" ]; then
+    # Whitespace-only counts as empty. NO PLACEHOLDER: a claim with no evidence is
+    # not a verification, so it is consumed, said, and the run takes the ordinary
+    # no-PR path (PR #1293 review r1: a placeholder string closed an issue on nothing).
+    ALREADY_DONE_WHY="$(head -c 6000 "$TREE/.sana-already-done" 2>/dev/null)"
+    rm -f "$TREE/.sana-already-done"
+    if [ -z "$(printf '%s' "$ALREADY_DONE_WHY" | tr -d '[:space:]')" ]; then
+      say "$ISSUE: .sana-already-done ignored, it holds no evidence; counted as a normal no-PR run"
+      ALREADY_DONE_WHY=""
+    fi
+    if [ -f "$TREE/.sana-blocked-capability" ] || [ -f "$TREE/.sana-needs-scope" ]; then
+      say "$ISSUE: .sana-already-done ignored, the run also wrote a refusal file and the refusal wins"
+      ALREADY_DONE_WHY=""
+    fi
+  fi
   if [ -f "$TREE/.sana-blocked-capability" ]; then
     SENTINEL="$TREE/.sana-blocked-capability"; REFUSE_LABEL="blocked:capability"; REFUSE_KIND="capability"
   elif [ -f "$TREE/.sana-needs-scope" ]; then
@@ -4763,6 +4827,12 @@ Review runs next. Do not merge without it." >/dev/null 2>&1) || true
     fi
   fi
   flush_run_tokens "$PR_NUM"
+  # A PR IS A DIFF, so a done claim beside it is ignored (ASK-7448): the PR goes
+  # through review like any other, and the issue is not moved to Done.
+  if [ -n "$PR_NUM" ] && [ -n "$ALREADY_DONE_WHY" ]; then
+    say "$ISSUE: .sana-already-done ignored, the run has PR #$PR_NUM; the diff wins"
+    ALREADY_DONE_WHY=""
+  fi
 
   if [ -n "$PR_NUM" ]; then
     # ARM AUTO-MERGE, on BOTH paths that resolve $PR_NUM above: the PR the agent
@@ -4975,6 +5045,13 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
       # The sentinel files cannot carry it: they are deleted before this line.
       # The ledger can -- both scripts already share it, through one locked writer.
       python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" refused_no_pr >/dev/null 2>&1 || true
+    elif [ -n "$ALREADY_DONE_WHY" ] && already_done_exit "$ISSUE" "$TREE" "$ALREADY_DONE_WHY"; then
+      # A VERIFIED NO-OP IS A CORRECT ANSWER, NOT A FAILED ATTEMPT (ASK-7448).
+      # already_done_exit posted the evidence, moved the issue to Done and set
+      # already_done_no_pr, which converge reads so it charges no attempt either.
+      # When it returns 1 (a diff exists, or Linear refused) this falls through to
+      # the bump below: the old behaviour, which retries rather than closes.
+      :
     elif [ -n "$RUN_WIP" ]; then
       # The timeout was charged once at step 4; a second charge here for "no PR"
       # would spend two of three attempts on one killed run.

@@ -1043,6 +1043,65 @@ def cmd_requeue(args) -> int:
     return EXIT_OK
 
 
+def cmd_done(args) -> int:
+    """Move an issue to Done because recon proved its outcome already holds (ASK-7448).
+
+    The worker's one exit for a verified no-op. Before it, a run that proved "nothing
+    to change" was a failed attempt: ASK-7377 ran 5 times on 2026-12-19, and run 5
+    invented an RCA doc (PR #1292) only so a diff could exist.
+
+    EVIDENCE FIRST, THEN THE MOVE. A Done with no reason on it is a silent close, the
+    same order cmd_close keeps. If the comment fails, nothing moves; if the move fails
+    after the comment, exit 1 and the caller treats the run as not done.
+    Canceled is never touched: that was a deliberate decision by someone else.
+    """
+    try:
+        evidence = open(args.evidence_file, encoding="utf-8", errors="replace").read(6000).strip()
+    except OSError as exc:
+        print(f"BLOCK: cannot read the evidence file: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    if not evidence:
+        print("BLOCK: empty evidence; a verified no-op names the commands and their output", file=sys.stderr)
+        return EXIT_USAGE
+    try:
+        issue = (graphql(ISSUE_FOR_REQUEUE_Q, {"id": args.issue}) or {}).get("issue")
+        if not issue:
+            print(f"BLOCK: no issue {args.issue}", file=sys.stderr)
+            return EXIT_USAGE
+        ident = issue.get("identifier") or args.issue
+        stype = (issue.get("state") or {}).get("type") or ""
+        if stype == "completed":
+            print(f"{ident}: already Done, nothing to move")
+            return EXIT_OK
+        if stype == "canceled":
+            print(f"BLOCK: {ident} is Canceled; a verified no-op does not reopen it", file=sys.stderr)
+            return EXIT_USAGE
+        nodes = (((graphql(TEAM_STATES_QUERY, {"teamId": (issue.get("team") or {}).get("id") or ""})
+                   .get("team") or {}).get("states") or {}).get("nodes") or [])
+        done = sorted((n for n in nodes if n.get("type") == "completed"),
+                      key=lambda n: n.get("position") or 0)
+        if not done:
+            print(f"BLOCK: {ident}: the team has no completed state", file=sys.stderr)
+            return EXIT_USAGE
+        who = args.agent or os.environ.get("KIPI_AGENT") or "sana"
+        stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        body = (f"**{who}** · {stamp}\n\nVerified already done: recon proved the outcome holds, "
+                f"so there is nothing to change and no PR. Moving to Done. Evidence:\n\n```\n{evidence}\n```")
+        made = (graphql(COMMENT_CREATE, {"input": {"issueId": issue["id"], "body": body}}) or {})
+        if not (made.get("commentCreate") or {}).get("success"):
+            print(f"BLOCK: {ident}: the evidence comment did not post, nothing moved. Raw: {made}", file=sys.stderr)
+            return EXIT_USAGE
+        res = (graphql(ISSUE_UPDATE, {"id": issue["id"], "input": {"stateId": done[0]["id"]}}) or {})
+        if not (res.get("issueUpdate") or {}).get("success"):
+            print(f"BLOCK: {ident}: evidence posted but Linear did not move it to Done. Raw: {res}", file=sys.stderr)
+            return EXIT_USAGE
+    except LinearAPIError as exc:
+        print(f"BLOCK: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    print(f"{ident}: moved to {done[0].get('name') or 'Done'} (verified already done)")
+    return EXIT_OK
+
+
 
 ISSUE_FOR_CLOSE_Q = """
 query($id: String!) {
@@ -2210,6 +2269,12 @@ def main() -> int:
     p.add_argument("--why", default="", help="one line of detail, e.g. rc=1, attempt 2 of 3")
     p.add_argument("--agent", help="who is reporting (default: $KIPI_AGENT or sana)")
     p.set_defaults(func=cmd_requeue)
+
+    p = sub.add_parser("done", help="move an issue to Done with the evidence that its outcome already holds")
+    p.add_argument("issue", help="issue identifier, e.g. ASK-7377")
+    p.add_argument("--evidence-file", required=True, help="file holding the commands run and their real output")
+    p.add_argument("--agent", help="who is reporting (default: $KIPI_AGENT or sana)")
+    p.set_defaults(func=cmd_done)
 
     p = sub.add_parser("close", help="cancel one issue reversibly, reason and undo in a comment (dry unless --apply)")
     p.add_argument("issue")

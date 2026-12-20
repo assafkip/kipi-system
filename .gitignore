@@ -220,6 +220,7 @@ q-system/output/.update-check-*
 # future branch. Asserted by case 13 of test-worker-refusal.sh.
 .sana-needs-scope
 .sana-blocked-capability
+.sana-already-done
 .codex-blocked-capability
 
 # Held lessons are what the client-data gate could NOT clear (ASK-2278). This
