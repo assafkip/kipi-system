@@ -34,7 +34,7 @@ Exit codes:
   0  ok (nothing stalled, or every stalled ticket was filed / already filed today)
   1  stalled tickets found, without --apply (each printed)
   6  an alert was refused (the others still attempted)
-  9  incomplete: the Linear read failed; nothing filed
+  9  incomplete: the focus gate or the Linear read failed; nothing filed
 
 Usage:
     python3 critical-stall-alarm.py           # report only
@@ -96,13 +96,16 @@ def critical_ids(path: str) -> list:
     """The gate's flat list, each confirmed by fleet_door.critical_ticket."""
     if not path:
         return []
-    try:
-        focus = json.load(open(path, encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
+    # A GATE THAT CANNOT BE READ IS INCOMPLETE, NEVER "NOTHING CRITICAL" (PR #1296
+    # review r1, major). Read as an empty list, a damaged gate looked exactly like a
+    # healthy run with nothing to watch, and the alarm went quiet with exit 0.
+    with open(path, encoding="utf-8") as fh:
+        focus = json.load(fh)
+    if not isinstance(focus, dict):
+        raise ValueError(f"focus gate {path} is not a JSON object")
     door = _load("fleet_door", HERE / "fleet_door.py")
     out = []
-    for t in (focus.get("critical") or []) if isinstance(focus, dict) else []:
+    for t in focus.get("critical") or []:
         hit = door.critical_ticket(str(t), path)
         if hit and hit not in out:
             out.append(hit)
@@ -180,7 +183,11 @@ def main(argv=None) -> int:
     p.add_argument("--apply", action="store_true", help="file one alert per stalled ticket")
     args = p.parse_args(argv)
     now = now_utc()
-    ids = critical_ids(gate_path())
+    try:
+        ids = critical_ids(gate_path())
+    except (OSError, ValueError) as exc:
+        print(f"critical-stall: INCOMPLETE, focus gate unreadable: {str(exc)[:200]}", file=sys.stderr)
+        return 9
     if not ids:
         print("critical-stall: no active critical tickets")
         return 0

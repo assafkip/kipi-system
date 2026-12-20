@@ -124,3 +124,13 @@ def test_without_apply_it_reports_and_files_nothing(tmp_path, linear):
     r = _run(tmp_path, port, _gate(tmp_path, ["ASK-7444"]))
     assert r.returncode == 1 and "STALLED ASK-7444" in r.stdout
     assert _alerts(tmp_path) == []
+
+
+@pytest.mark.parametrize("content", ["{", "[]"])
+def test_an_unreadable_gate_is_incomplete_not_clean(tmp_path, linear, content):
+    port, _, seen = linear
+    gate = tmp_path / "focus.json"
+    gate.write_text(content)
+    r = _run(tmp_path, port, gate, "--apply")
+    assert r.returncode == 9 and "INCOMPLETE" in r.stderr, (r.returncode, r.stderr)
+    assert seen["vars"] == []
