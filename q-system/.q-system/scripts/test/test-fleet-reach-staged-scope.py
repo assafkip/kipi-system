@@ -7,6 +7,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve()
 HEALTH = HERE.parents[1] / "fleet-health-daily.py"
 AUDIT = HERE.parents[4] / "fleet-reach-audit.py"
+UPDATER = HERE.parents[4] / "kipi-update.sh"
 
 
 def load(name, path):
@@ -65,6 +66,26 @@ def audit_instance(skel, inst, owned=()):
                                 skeleton=skel)
 
 
+def run_updater_guard(repo):
+    text = UPDATER.read_text()
+    guard = text.index("# Refuse tracked work in progress.")
+    start = text.index("    if ! git diff --cached --quiet", guard)
+    end = text.index("\n\n    # Checkpoint HERE", start)
+    script = '''set -u
+prefix=q-system
+MODEL_RUN=0
+pathspec_owned_excludes() { :; }
+abandon_instance() { echo "REFUSED: $*"; exit 91; }
+cd "$1"
+for once in 1; do
+''' + text[start:end] + '''
+done
+echo "ALLOWED"
+'''
+    return subprocess.run(["/bin/bash", "-c", script, "guard", str(repo)],
+                          capture_output=True, text=True)
+
+
 def row(updated, failed, names, ts):
     return {"ts": ts, "mode": "real", "skeleton_sha": "abc", "updated": updated,
             "failed": failed, "skipped": 0, "only": "", "failed_names": names}
@@ -91,6 +112,26 @@ def test_unstaged_out_of_scope_does_not_block():
     result = audit_instance(skel, inst)
     assert result["verdict"] == "WOULD-SYNC", result
     assert result["blocked_by"] == [], result
+
+
+def test_updater_guard_refuses_repo_wide_staged_work():
+    skel, inst = make_world()
+    write(inst, "q-investigate/case.md", "founder v2\n")
+    git(inst, "add", "q-investigate/case.md")
+    staged_before = git(inst, "rev-parse", ":q-investigate/case.md")
+    result = run_updater_guard(inst)
+    assert result.returncode == 91, result.stdout + result.stderr
+    assert "dirty working tree" in result.stdout, result.stdout
+    assert git(inst, "rev-parse", ":q-investigate/case.md") == staged_before
+    assert (inst / "q-investigate/case.md").read_text() == "founder v2\n"
+
+
+def test_updater_guard_allows_unstaged_out_of_scope_work():
+    skel, inst = make_world()
+    write(inst, "q-investigate/case.md", "founder v2\n")
+    result = run_updater_guard(inst)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "ALLOWED" in result.stdout, result.stdout
 
 
 def test_in_scope_staged_remains_a_fleet_blocker():
@@ -130,6 +171,8 @@ def test_mixed_founder_and_updater_exhaust_is_still_filed():
 TESTS = [
     test_out_of_scope_staged_is_founder_blocked,
     test_unstaged_out_of_scope_does_not_block,
+    test_updater_guard_refuses_repo_wide_staged_work,
+    test_updater_guard_allows_unstaged_out_of_scope_work,
     test_in_scope_staged_remains_a_fleet_blocker,
     test_correct_refusal_is_not_a_regression,
     test_mixed_founder_and_updater_exhaust_is_still_filed,

@@ -7,16 +7,18 @@ of 23 instances received the 2026-08-14 skeleton; this answers WHY for the
 other 19 in one pass, and gives the before/after number that any fix has to
 move.
 
-REPLICATES THE GUARD'S WRITE SCOPE, DOES NOT APPROXIMATE IT. The refusal at
-kipi-update.sh "Refuse tracked work in progress" is two `git diff --quiet` calls
-over the pathspec `<prefix>/ .claude/ plugins/` minus the instance-owned
-subtrees. A `git status` grep answers a DIFFERENT question -- it counts
-untracked files and paths outside the sync scope, neither of which the guard
-reads -- so the worktree half here runs the same command with the same
-pathspec. The INDEX half is repo-wide: `git commit` commits every staged path,
-not only the sync scope, and the pre-commit gate reads that whole index. A
-staged path outside the sync scope is therefore reported as a blocker, and as
-founder work, because the updater never writes there (ASK-3678).
+REPLICATES THE GUARD, DOES NOT APPROXIMATE IT. The refusal at kipi-update.sh
+"Refuse tracked work in progress" is one repo-wide `git diff --cached --quiet`
+and two scoped `git diff --quiet` calls over the pathspec `<prefix>/ .claude/
+plugins/` minus the instance-owned subtrees. A `git status` grep answers a
+DIFFERENT question -- it counts untracked files and paths outside the sync
+scope, neither of which the worktree guard reads -- so the worktree half here
+runs the same command with the same pathspec. The INDEX half is repo-wide for
+the same reason the guard's is: guarded_commit's `git commit` takes no pathspec,
+so every staged path would enter the sync commit, including one outside the
+write scope. A staged path outside the sync scope is therefore reported as a
+blocker, and as founder work, because the updater refuses it and never writes
+there itself (ASK-3678).
 INSTANCE_OWNED_SUBTREES is parsed out of kipi-update.sh rather than
 transcribed, because a hand-transcribed copy is how the audit and the guard
 would come to disagree about what is blocking.

@@ -4018,23 +4018,29 @@ because this commit is pathspec-limited." -- "${sys_add_paths[@]}" 2>"$sys_errf"
     # Refuse tracked work in progress. The updater owns only its scoped sync
     # commits and must never package unrelated founder edits into an infra commit.
     #
-    # SCOPED, not repo-wide (ASK-609). The sync writes exactly three things:
-    # $prefix/ minus the instance-owned subtrees, .claude/, and plugins/. A
-    # dirty file anywhere else is in a path this run is not permitted to write,
-    # so it cannot be packaged into an infra commit and cannot be damaged.
-    # Measured 2026-08-10: 182 dirty files across the four blocked instances,
-    # ZERO of them reachable by the sync. client_d's 162 are investigation
-    # evidence under q-investigate/. The guard was protecting an empty set and
-    # charging four instances every future fix for it -- including the ASK-607
-    # fix written to unblock stuck instances.
+    # THE INDEX HALF IS REPO-WIDE, THE WORKTREE HALF IS SCOPED (ASK-609, ASK-3678).
+    # The sync writes exactly three things: $prefix/ minus the instance-owned
+    # subtrees, .claude/, and plugins/. An UNSTAGED file anywhere else is in a path
+    # this run is not permitted to write, so it cannot be packaged into an infra
+    # commit and cannot be damaged. Measured 2026-08-10: 182 dirty files across the
+    # four blocked instances, ZERO of them reachable by the sync. client_d's 162 are
+    # investigation evidence under q-investigate/.
     #
-    # Same pathspec as checkpoint_untracked_list, deliberately: that function
-    # already carries the rule ("restore can never even propose deleting a path
-    # the sync was never permitted to touch"). One scope, and the BLOCK
-    # decision and the RESTORE decision must not be allowed to drift apart --
+    # The index is different. guarded_commit runs `git commit` with no pathspec, so
+    # EVERY staged path enters the sync commit, including one outside those three
+    # write scopes. Refusing only scoped staged work let an out-of-scope staged file
+    # be committed while fleet-reach-audit called the run a correct founder refusal
+    # (ASK-3678 review). The index guard is therefore repo-wide; the worktree guard
+    # stays scoped.
+    #
+    # The worktree pathspec is the same as checkpoint_untracked_list, deliberately:
+    # that function already carries the rule ("restore can never even propose
+    # deleting a path the sync was never permitted to touch"). One scope, and the
+    # BLOCK decision and the RESTORE decision must not be allowed to drift apart --
     # see restore_instance, which reduces its reset and checkout to this same
     # set. If they diverge, restore discards founder work the guard let past.
-    if ! git diff --cached --quiet -- "$prefix/" .claude/ plugins/ \
+    if ! git diff --cached --quiet 2>/dev/null ||
+        ! git diff --cached --quiet -- "$prefix/" .claude/ plugins/ \
           $(pathspec_owned_excludes "$prefix") 2>/dev/null ||
         ! git diff --quiet -- "$prefix/" .claude/ plugins/ \
           $(pathspec_owned_excludes "$prefix") 2>/dev/null; then
