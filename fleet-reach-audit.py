@@ -7,15 +7,19 @@ of 23 instances received the 2026-08-14 skeleton; this answers WHY for the
 other 19 in one pass, and gives the before/after number that any fix has to
 move.
 
-REPLICATES THE GUARD, DOES NOT APPROXIMATE IT. The refusal at kipi-update.sh
-"Refuse tracked work in progress" is two `git diff --quiet` calls over the
-pathspec `<prefix>/ .claude/ plugins/` minus the instance-owned subtrees. A
-`git status` grep answers a DIFFERENT question -- it counts untracked files and
-paths outside the sync scope, neither of which the guard reads -- so this runs
-the same two commands with the same pathspec instead. INSTANCE_OWNED_SUBTREES
-is parsed out of kipi-update.sh rather than transcribed, because a
-hand-transcribed copy is how the audit and the guard would come to disagree
-about what is blocking.
+REPLICATES THE GUARD'S WRITE SCOPE, DOES NOT APPROXIMATE IT. The refusal at
+kipi-update.sh "Refuse tracked work in progress" is two `git diff --quiet` calls
+over the pathspec `<prefix>/ .claude/ plugins/` minus the instance-owned
+subtrees. A `git status` grep answers a DIFFERENT question -- it counts
+untracked files and paths outside the sync scope, neither of which the guard
+reads -- so the worktree half here runs the same command with the same
+pathspec. The INDEX half is repo-wide: `git commit` commits every staged path,
+not only the sync scope, and the pre-commit gate reads that whole index. A
+staged path outside the sync scope is therefore reported as a blocker, and as
+founder work, because the updater never writes there (ASK-3678).
+INSTANCE_OWNED_SUBTREES is parsed out of kipi-update.sh rather than
+transcribed, because a hand-transcribed copy is how the audit and the guard
+would come to disagree about what is blocking.
 
 Writes nothing anywhere. Every git call is a read.
 
@@ -337,16 +341,20 @@ def audit_instance(entry, owned, skel_blobs, cleared=(), skeleton=SKELETON, gate
             return result
 
     spec = guard_pathspec(prefix, owned, cleared)
-    rows = ([(s, p, True) for s, p in name_status(path, spec, cached=True)] +
-            [(s, p, False) for s, p in name_status(path, spec, cached=False)])
+    scoped_cached = {rel for _, rel in name_status(path, spec, cached=True)}
+    rows = ([(s, p, True, p not in scoped_cached)
+             for s, p in name_status(path, [], cached=True)] +
+            [(s, p, False, False)
+             for s, p in name_status(path, spec, cached=False)])
     if not rows:
         result["verdict"] = "WOULD-SYNC"
         return result
 
     never_commit = stanza_tracked(path, skeleton, spec)
     seen = {}
-    for status, rel, staged in rows:
-        kind = classify(path, rel, staged, skel_blobs, never_commit)
+    for status, rel, staged, out_of_scope in rows:
+        kind = "founder" if out_of_scope else classify(
+            path, rel, staged, skel_blobs, never_commit)
         # A path dirty in BOTH index and worktree keeps the stricter answer:
         # a founder edit riding on top of fleet-written bytes is founder work.
         if seen.get(rel) != "founder":
