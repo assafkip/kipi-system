@@ -247,3 +247,52 @@ def test_dispatcher_gate_is_inert_for_a_free_repo(tmp_path, env):
                       + block + "\nparallel_lane_gate && echo GATE=start\n")
     r = subprocess.run(["bash", str(script)], capture_output=True, text=True, timeout=30)
     assert "GATE=start" in r.stdout, r.stdout + r.stderr
+
+
+# --- ASK-7473: files a DoR does not declare -----------------------------------
+# Measured 2026-12-20: files were readable for 1 of 27 ready kipi-system tickets,
+# so the capacity lanes (ASK-7444, ASK-7470) never got a parallel verdict there.
+
+def test_linear_autolinked_filename_in_a_files_line_is_read():
+    # Linear rewrites a bare `x.sh` into [x.sh](<http://x.sh>); the parser read that
+    # as a URL outside the repo (ASK-7472, ASK-7424 on 2026-12-20).
+    files, note = pe.dor_files("## Definition of Ready\n\n* **Files:** "
+                               "[kipi-dispatch-pinned.sh](<http://kipi-dispatch-pinned.sh>), "
+                               "q-system/.q-system/scripts/test/t.sh\n")
+    assert files is not None, note
+    assert "kipi-dispatch-pinned.sh" in files
+
+
+def test_no_files_line_uses_the_files_the_body_names(tmp_path, env):
+    issues = {"ASK-1": {"description": "launchd job failing. Fix `launchd-health-check.py`."},
+              "ASK-2": {"description": "alerts dedupe in alert-to-linear.py and its test."}}
+    rc, out = run(tmp_path, env, issues, "ASK-1", "ASK-2")
+    assert rc == 0, out
+    assert "derived from the ticket text" in out, out
+    # twin: the live ticket names the same script by its full path
+    issues["ASK-2"] = {"description": "see q-system/.q-system/scripts/launchd-health-check.py"}
+    rc, out = run(tmp_path, env, issues, "ASK-1", "ASK-2")
+    assert rc == 1 and "share files" in out, out
+
+
+def test_body_files_meet_declared_files_by_basename(tmp_path, env):
+    issues = {"ASK-1": {"description": "the tick dies in kipi-dispatch.sh"},
+              "ASK-2": {"description": dor("kipi-dispatch.sh", "q-system/.q-system/scripts/a.py")}}
+    rc, out = run(tmp_path, env, issues, "ASK-1", "ASK-2")
+    assert rc == 1 and "share files" in out, out
+    issues["ASK-2"] = {"description": dor("q-system/.q-system/scripts/a.py")}
+    assert run(tmp_path, env, issues, "ASK-1", "ASK-2")[0] == 0
+
+
+def test_unknown_files_line_falls_back_to_the_body(tmp_path, env):
+    body = ("## Definition of Ready\n\n* **Files:** unknown\n\nThe job in "
+            "`launchd-health-check.py` exits 2.\n")
+    files, note = pe.item_from_payload("ASK-1", {"description": body}).files, ""
+    assert files == ["launchd-health-check.py"]
+
+
+def test_a_body_that_names_no_file_stays_sequential(tmp_path, env):
+    issues = {"ASK-1": {"description": "compare two reviewers on ten PRs"},
+              "ASK-2": {"description": dor("b/two.py")}}
+    rc, out = run(tmp_path, env, issues, "ASK-1", "ASK-2")
+    assert rc == 1 and "declares no files" in out, out
