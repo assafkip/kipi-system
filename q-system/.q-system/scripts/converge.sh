@@ -1336,8 +1336,18 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
     exit 1
   fi
   if [ "$GATE" = "20" ]; then
-    say "STOP exit-7: PR #$PR has no verdict after round $ROUND -- the review died or timed out. Re-run: kipi review $PR --issue $ISSUE --post"
-    bash "$NOTIFY" "converge $ISSUE: review produced no verdict on round $ROUND" 2>/dev/null || true
+    # A RED BUILD IS NOT A DEAD REVIEW (ASK-7321, chief #604). The reviewer refuses a
+    # red head and records why in ci_red.py's record; page the check and its first
+    # error line for the PR's owner, not "no verdict", which sent ASK-7314 to the
+    # review lane while one CI line said what to fix.
+    # One exit site either way: the terminal-states registry counts exits per row.
+    if CI_RED="$(python3 "$SCRIPT_DIR/ci_red.py" read --records "$REVIEWS_DIR" --slug "$TARGET_SLUG" --pr "$PR" --head "$SHA" 2>/dev/null)"; then
+      say "STOP exit-7: PR #$PR was not reviewed because CI is red on ${SHA:0:12}: $CI_RED. Fix CI; the next push gets a review."
+      bash "$NOTIFY" "converge $ISSUE: CI red: $CI_RED. The head was never reviewed; fix CI, then re-run." 2>/dev/null || true
+    else
+      say "STOP exit-7: PR #$PR has no verdict after round $ROUND -- the review died or timed out. Re-run: kipi review $PR --issue $ISSUE --post"
+      bash "$NOTIFY" "converge $ISSUE: review produced no verdict on round $ROUND" 2>/dev/null || true
+    fi
     exit 7
   fi
 

@@ -455,6 +455,11 @@ if [ "$REPLAY" = "1" ]; then mkdir -p "$(dirname "$REPLAY_OUT")"; REVIEW="$REPLA
 # itself filters with review_is_usable and never counted these (PR #912 review);
 # this keeps the round NUMBER honest too. The file is kept under a name the round
 # glob does not match, the same move the codex branch makes with .codex-failed.
+# A RUN KILLED MID-ENGINE NEVER REACHES THIS (ASK-7321): chief #597 round 5 left a
+# .md holding only its billing line, and nothing read it for 21h. The killed process
+# cannot clean up, so the reader does: stall-sweep.py killed_review_stubs (hourly)
+# files the "review produced no verdict" line and makes this same rename, only on a
+# file older than any review run (STUB_MIN_AGE_HOURS), so it never races this one.
 retire_unverdicted_review() {
   [ -e "$REVIEW" ] || return 0
   mv -f "$REVIEW" "$REVIEW.no-verdict" 2>/dev/null || true
@@ -1987,6 +1992,13 @@ PY
       fi
       exit 0 ;;
     fail:*)
+      # RECORD THE RED BUILD AS ITS OWN OUTCOME (ASK-7321, chief #604). Exit 1 with no
+      # record read everywhere as "review wrote no verdict": converge paged a review
+      # problem (ASK-7314) and review-redrive.py spent its one re-review on a red build.
+      # ci_red.py writes <key>.ci-red.json (check + first error line) beside the verdict
+      # record, in the base reviews dir converge reads, keyed on this head.
+      python3 "$SCRIPT_DIR/ci_red.py" write --records "$OUT_DIR" --slug "$REVIEW_SLUG" \
+        --pr "$PR" --head "$HEAD_SHA" --checks "${_ci#fail:}" --repo "${REVIEW_SLUG}" >&2 || true
       echo "REFUSING (light lane): CI is red on ${HEAD_SHA:0:12} (${_ci#fail:}). A tiny change gets no model review, and no approval while CI fails. Fix CI and re-run. No status posted." >&2
       exit 1 ;;
     *)
