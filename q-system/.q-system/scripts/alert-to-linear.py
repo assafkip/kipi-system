@@ -1727,6 +1727,73 @@ def _file_alert_serialized(message: str, fp: str, ln, now: float,
             _budget_refund(token)
 
 
+def _load_triage():
+    """linear-alert-triage.py, imported once per new ticket (ASK-7323)."""
+    spec = importlib.util.spec_from_file_location(
+        "linear_alert_triage_for_filing",
+        os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                     "linear-alert-triage.py"))
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _triage_at_filing(ln, identifier: str) -> tuple[bool, str]:
+    """Run the alert lane's decide-then-write step on the ticket just filed.
+
+    The night jobs are the backstop for a failed filing, not the normal path
+    (ASK-7323): leaving the ticket bare until 02:30 means a raw alert can sit in
+    the queue for a day, or forever when the job is down. A model that produces
+    no verdict is held with a written reason, never left bare. Never raises:
+    the ticket already exists, so a triage failure cannot undo the filing.
+    """
+    try:
+        triage = _load_triage()
+        issue = triage.reread(ln, identifier)
+        if issue is None:
+            return False, f"{identifier}: immediate triage could not re-read it"
+        if not triage.is_alert_ticket(issue.get("description") or ""):
+            return False, f"{identifier}: not an alert; no filing triage"
+        verdict = triage.decide(issue)
+        if verdict is None:
+            out = triage.do_hold(
+                ln, issue,
+                "The automatic filing triage produced no PROMOTE or HOLD verdict, "
+                "so this ticket is held with this reason instead of left bare. "
+                "The nightly lane re-tests it on an event.", True)
+        elif verdict[0] == "PROMOTE":
+            try:
+                out = triage.do_promote(
+                    ln, issue, verdict[1],
+                    "Triaged at filing by alert-to-linear.py.", True)
+            except Exception as exc:  # noqa: BLE001 - a failed promotion is held below
+                out = None
+                detail = f"{type(exc).__name__}: {str(exc)[:100]}"
+            else:
+                detail = out.line if hasattr(out, "line") else str(out)
+            wrote = bool(out.wrote if hasattr(out, "wrote") else out[0])
+            if not wrote:
+                # PROMOTE is not a write. A projectless alert, for example, is
+                # refused by promotion_refusal so the marker is not stripped
+                # from a ticket the worker still cannot select. Hold it with the
+                # reason instead of leaving it bare (ASK-7323).
+                out = triage.do_hold(
+                    ln, issue,
+                    "Automatic filing triage chose PROMOTE, but the promotion did "
+                    f"not write ({detail}). Held with this reason instead of left "
+                    "bare.", True)
+        elif verdict[0] == "HOLD":
+            out = triage.do_hold(ln, issue, verdict[1], True)
+        else:
+            return False, f"{identifier}: unknown triage verdict {verdict[0]!r}"
+        if hasattr(out, "wrote"):
+            return bool(out.wrote), out.line
+        return bool(out[0]), out[1]
+    except Exception as exc:  # noqa: BLE001 - the filing is already durable
+        return False, f"{identifier}: immediate triage failed ({str(exc)[:120]})"
+
+
 def _create_own_ticket(message: str, fp: str, ln, now: float) -> tuple[int, str]:
     """The create half of _file_alert_serialized, split out so the budget's
     refund wraps every exit of it. Same lock; called only from there."""
@@ -1791,6 +1858,12 @@ def _create_own_ticket(message: str, fp: str, ln, now: float) -> tuple[int, str]
         # run's own summary line cannot read as an unqualified success while the
         # label the triage measurement depends on is absent.
         line += f" [DEGRADED: no {', '.join(unresolved_labels)} label]"
+    # A ticket leaves filing with a DoR or a written hold, not a bare
+    # needs-triage label (ASK-7323). _triage_at_filing never raises: the create
+    # is already durable, and the nightly lane remains the backstop.
+    _wrote, triage_line = _triage_at_filing(ln, issue.get("identifier") or "")
+    if triage_line:
+        line += f" [{triage_line}]"
     return EXIT_OK, line
 
 

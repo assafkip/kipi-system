@@ -832,9 +832,11 @@ def runner_refusal(text: str, success: bool = False) -> tuple:
 
 #: The drafter is unattended fleet work (com.kipi.linear-dor at 03:00, and
 #: cap-ladder's re-scope rung), so every draft bills a fleet API key through the
-#: one metered door rather than the founder's plan (ASK-4311). It never falls
-#: back to the plan: a refused door is a runner refusal (see draft_one), so the
-#: batch stops and the failure issue gets fleet_door.REFUSED.
+#: one metered door rather than the founder's plan (ASK-4311). The one exception
+#: is a spent key: the drafter is the only producer of the DoR that admits a
+#: ticket to the autonomous worker, so a money refusal falls back to the plan and
+#: the batch keeps going (ASK-7323). A missing key or a broken setup still stops
+#: the batch as a runner refusal.
 DOOR_ACTOR = "dor-drafter"
 
 
@@ -893,7 +895,7 @@ def draft_one(issue: dict, timeout: int, prompt: str | None = None) -> tuple:
             # is general: a merged fix is not a deployed one here.
             [binary, "-p", prompt],
             capture_output=True, text=True, timeout=timeout,
-            stdin=subprocess.DEVNULL, runner=fleet_door.runner(DOOR_ACTOR),
+            stdin=subprocess.DEVNULL, runner=fleet_door.runner(DOOR_ACTOR, plan_on_no_credit=True),
             job="dor-drafting",  # the model is the routing table's row (ASK-4013)
         )
     except (OSError, subprocess.TimeoutExpired) as exc:

@@ -32,6 +32,13 @@ the run would succeed, the founder would pay, and nothing would say so.
 KIPI_FLEET_API_KEYS=0 is the one deliberate way back to the plan, the same switch
 fleet-claude.sh honours, and it is announced on every call.
 
+ONE EXCEPTION: A CALLER MAY OPT INTO THE PLAN WHEN THE KEY IS OUT OF CREDIT
+(plan_on_no_credit=True). The DoR drafter is the producer of every autonomous
+worker's Definition of Ready, so a spent key cannot be allowed to stop it
+(ASK-7323). This is NOT a fallback for a missing key, a bad setup, or an
+unconfirmed auto-reload: only the helper's own money refusals qualify, and the
+fallback is announced on stderr. The default stays False for every other caller.
+
 A TIMEOUT STOPS THE WHOLE RUN, NOT ONLY THE HELPER. `subprocess.run(timeout=)`
 SIGKILLs the direct child only. Through the door the direct child is the helper,
 so the billed `claude` underneath would keep running as an orphan and its cost
@@ -267,6 +274,15 @@ REFUSAL_PHRASES = (
     "both credits read as exhausted",
 )
 
+#: The subset of REFUSAL_PHRASES that means the fleet has no billable credit.
+#: Kept separate from configuration refusals (a missing key, an unconfirmed
+#: auto-reload) so the opt-in plan fallback can never quietly paper over a setup
+#: fault.
+MONEY_PHRASES = (
+    "cycle credit is spent",
+    "both credits read as exhausted",
+)
+
 
 def _refusal_lines(res):
     err = getattr(res, "stderr", None)
@@ -293,6 +309,17 @@ def door_refused(res):
             and bool(_refusal_lines(res)))
 
 
+def refused_for_money(res):
+    """Did the door refuse because the fleet has no billable credit? (ASK-592)
+
+    Reads the helper's own refusal sentence, so it is true on exactly the runs
+    the door stopped for money and false on a configuration refusal or on the
+    night credit returns.
+    """
+    return door_refused(res) and any(
+        p in ln for ln in _refusal_lines(res) for p in MONEY_PHRASES)
+
+
 def _say_refusal(actor, res):
     if not door_refused(res):
         return  # the child's own exit code, or the helper's line already reached stderr
@@ -302,8 +329,14 @@ def _say_refusal(actor, res):
     sys.stderr.flush()
 
 
-def run(cmd, actor, env=None, **kw):
-    """`subprocess.run(cmd, ...)`, billed to a fleet API key. For unattended jobs."""
+def run(cmd, actor, env=None, plan_on_no_credit=False, **kw):
+    """`subprocess.run(cmd, ...)`, billed to a fleet API key. For unattended jobs.
+
+    plan_on_no_credit=True is the one exception to the no-fallback rule, for a
+    caller that must keep running after the fleet's credit is gone. It applies
+    only when the helper itself reports a money stop; a missing key or a bad
+    setup still refuses.
+    """
     src = os.environ if env is None else env
     if src.get("KIPI_FLEET_API_KEYS", "1") == "0":
         sys.stderr.write("fleet_door: KIPI_FLEET_API_KEYS=0 -- %s bills the PLAN, not the "
@@ -311,6 +344,11 @@ def run(cmd, actor, env=None, **kw):
         sys.stderr.flush()
         return _plan(cmd, actor, src, **kw)
     res = _spawn(door_argv(cmd, actor), list(cmd), env=door_env(cmd, src), **kw)
+    if plan_on_no_credit and refused_for_money(res):
+        sys.stderr.write("fleet_door: %s found no fleet API credit; falling back to "
+                         "the PLAN\n" % actor)
+        sys.stderr.flush()
+        return _plan(cmd, actor, src, **kw)
     _say_refusal(actor, res)
     return res
 
@@ -333,10 +371,10 @@ def _plan(cmd, actor, src, **kw):
         spawn=lambda argv, **k: _spawn(argv, list(cmd), **k), **kw)
 
 
-def runner(actor):
+def runner(actor, plan_on_no_credit=False):
     """run() as a drop-in for subprocess.run (lean_call.run(runner=), run_model(run=))."""
     def _run(cmd, **kw):
-        return run(cmd, actor, **kw)
+        return run(cmd, actor, plan_on_no_credit=plan_on_no_credit, **kw)
     _run.fleet_door = ("run", actor)  # what a site's test asserts it was handed
     return _run
 

@@ -36,6 +36,7 @@ permanent, undeletable action is the real number. It writes nothing: no issue, n
 state file, no ping. Any flag that is not a dry alias is REFUSED, never run live.
 """
 import json
+import plistlib
 import re
 import subprocess
 import sys
@@ -122,6 +123,48 @@ def load_paused_labels():
             if entry:
                 paused.add(entry)
     return paused
+
+
+def load_pause_reasons():
+    """{label: the comment on its pause line} from the pause ledgers ("" when bare)."""
+    out = {}
+    for path in PAUSED_LABEL_FILES:
+        try:
+            lines = path.read_text().splitlines()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        for line in lines:
+            entry, _, why = line.partition("#")
+            if entry.strip():
+                out[entry.strip()] = why.strip()
+    return out
+
+
+# A PAUSE WHOSE REASON IS GONE IS A DARK JOB (ASK-7323). The DoR drafter was
+# paused on 2026-12-14 "for credit" on the fleet API key. On 2026-12-15 its plist
+# moved to the plan (KIPI_FLEET_API_KEYS=0, RULE-2026-12-15, ASK-7120), so the
+# reason was gone, and this script kept reading the line as "paused on purpose".
+# Only the key reason is re-checked: it is the one pause reason a file can
+# disprove. A founder's "not needed" stays a pause whatever the plist says.
+KEY_PAUSE_REASON = re.compile(r"fleet (api )?key|api credit|paused for credit", re.I)
+# A line that records a founder ruling is his decision, never re-read by a file
+# check (the live com.kipi.openloops-heartbeat line names the key door AND his
+# "not needed").
+FOUNDER_RULING = re.compile(r"\bfounder\b", re.I)
+
+
+def plist_bills_plan(path):
+    """True when the installed plist sets KIPI_FLEET_API_KEYS=0.
+
+    That is fleet_door.run's plan switch (RULE-2026-12-15). An unreadable plist
+    is False: it cannot disprove the pause.
+    """
+    try:
+        with open(path, "rb") as fh:
+            env = (plistlib.load(fh) or {}).get("EnvironmentVariables") or {}
+    except Exception:  # noqa: BLE001
+        return False
+    return str(env.get("KIPI_FLEET_API_KEYS", "")).strip() == "0"
 
 
 def _prefixes_with_file(base, path):
@@ -274,8 +317,12 @@ def verdict_reason(label, code, verdicts=None):
         return None
 
 
-def status_problem(label, paused):
-    """The (label, kind, detail) for one job, or None when it is healthy."""
+def status_problem(label, paused, reasons=None, plist=None):
+    """The (label, kind, detail) for one job, or None when it is healthy.
+
+    `reasons` {label: pause comment} and `plist` (its installed path) let a
+    pause whose fleet-key reason is gone report as not_loaded (ASK-7323).
+    """
     kind, code = job_status(label)
     if kind == "failing" and verdict_reason(label, code):
         return None  # its declared verdict exit: the job ran and answered
@@ -284,6 +331,15 @@ def status_problem(label, paused):
     if kind != "not_loaded":
         return None
     if label in paused:
+        why = (reasons or {}).get(label, "")
+        if (plist is not None and KEY_PAUSE_REASON.search(why)
+                and not FOUNDER_RULING.search(why) and plist_bills_plan(plist)):
+            return (label, "not_loaded",
+                    "paused for the fleet API key, but its plist bills the plan "
+                    "(KIPI_FLEET_API_KEYS=0), so the pause reason no longer holds. "
+                    "Resume: delete its line in ~/.config/kipi/launchd-paused.txt, then "
+                    "launchctl enable and launchctl bootstrap "
+                    f"{label} (gui domain, ~/Library/LaunchAgents/{label}.plist)")
         # Intentional. Reported so it stays visible, never pinged.
         return (label, "paused", "paused on purpose")
     return (label, "not_loaded", "installed but not running")
@@ -297,6 +353,7 @@ def discover_problems():
     problems = []
     unwatched = {}
     paused = load_stopped_labels()
+    reasons = load_pause_reasons()
     watched = load_watched_prefixes()
     ignored = load_ignored_prefixes()
     for plist in sorted(LAUNCH_AGENTS.glob("*.plist")):
@@ -306,7 +363,7 @@ def discover_problems():
             continue
         if not is_watched:
             unwatched.setdefault(family_of(label), []).append(label)
-        problem = status_problem(label, paused)
+        problem = status_problem(label, paused, reasons=reasons, plist=plist)
         if problem:
             problems.append(problem)
     for family, members in sorted(unwatched.items()):
