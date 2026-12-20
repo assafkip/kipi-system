@@ -1500,17 +1500,61 @@ say "dispatch: ${FLEET_OPTED:-0} of ${FLEET_TOTAL:-0} registered repo(s) opted i
 # NOTHING HERE TOUCHES THE PR OR ITS BRANCH. The lane that owns a branch owns its
 # PR; the open-pr board state carries the PR own exits (wip_release, ASK-3962).
 #
-# Job state, never a tracked file (separate-worktrees.md). One writer:
-# branch_refused_record, which rewrites the file through a temp and a rename and
-# drops entries older than the day as it goes.
+# Job state, never a tracked file (separate-worktrees.md). branch_refused_record
+# writes new holds through a temp and a rename. branch_refused_active prunes a
+# cleared hold the same way, so a later gh outage cannot resurrect it.
 BRANCH_REFUSED_FILE="$HOME/.config/kipi/dispatch-branch-refused.tsv"
 BRANCH_REFUSED_TTL_S=86400
-branch_refused_active() {  # the issues set aside within the day, space-separated
-  awk -F'\t' -v now="$(date +%s)" -v ttl="$BRANCH_REFUSED_TTL_S" \
+branch_refused_active() {  # the held issues whose refusal still stands
+  local now held prs rc active
+  now="$(date +%s)"
+  held="$(awk -F'\t' -v now="$now" -v ttl="$BRANCH_REFUSED_TTL_S" \
     'NF >= 2 && $2 ~ /^[0-9]+$/ && now - $2 < ttl { print $1 }' \
-    "$BRANCH_REFUSED_FILE" 2>/dev/null | sort -u | tr '\n' ' ' | sed 's/ *$//'
+    "$BRANCH_REFUSED_FILE" 2>/dev/null | sort -u)"
+  [ -n "$held" ] || return 0
+
+  prs="$(gh pr list --state open --json number,headRefName,title,isCrossRepository --limit 100 2>/dev/null)"
+  rc=$?
+  if [ "$rc" -ne 0 ] || [ -z "${prs//[[:space:]]/}" ]; then
+    printf '%s\n' "$held" | tr '\n' ' ' | sed 's/ *$//'
+    return 0
+  fi
+
+  active="$(PRS_JSON="$prs" python3 -c '
+import json, os, re, sys
+held = [line.strip() for line in sys.argv[1].splitlines() if line.strip()]
+try:
+    prs = json.loads(os.environ.get("PRS_JSON", ""))
+except Exception:
+    sys.exit(2)
+if not isinstance(prs, list):
+    sys.exit(2)
+token = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]{2,6}-[0-9]+(?![0-9])")
+mismatch = set()
+for pr in prs:
+    if not isinstance(pr, dict) or pr.get("isCrossRepository") is True:
+        continue
+    branch = pr.get("headRefName") or ""
+    refs = {m.group(0).upper() for m in token.finditer(branch + "\n" + (pr.get("title") or ""))}
+    for issue in refs:
+        if branch != "sana/" + issue.lower():
+            mismatch.add(issue)
+print(" ".join(i for i in held if i.upper() in mismatch))
+' "$held")"
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf '%s\n' "$held" | tr '\n' ' ' | sed 's/ *$//'
+    return 0
+  fi
+
+  awk -F'\t' -v now="$now" -v ttl="$BRANCH_REFUSED_TTL_S" -v keep="$active" \
+    'BEGIN { n = split(keep, k, " "); for (i = 1; i <= n; i++) if (k[i] != "") keep_set[k[i]] = 1 }
+     NF >= 2 && $2 ~ /^[0-9]+$/ && now - $2 < ttl && ($1 in keep_set) { print }' \
+    "$BRANCH_REFUSED_FILE" > "$BRANCH_REFUSED_FILE.tmp.$$" 2>/dev/null \
+    && mv -f "$BRANCH_REFUSED_FILE.tmp.$$" "$BRANCH_REFUSED_FILE"
+  printf '%s\n' "$active"
 }
-branch_refused_record() {  # branch_refused_record <issue>: the one writer
+branch_refused_record() {  # branch_refused_record <issue>: the writer of new holds
   local now tmp
   now="$(date +%s)"; tmp="$BRANCH_REFUSED_FILE.tmp.$$"
   mkdir -p "$(dirname "$BRANCH_REFUSED_FILE")" 2>/dev/null || true
