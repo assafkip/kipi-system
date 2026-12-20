@@ -84,9 +84,28 @@ refuse() { FAILED=1; printf 'FAIL %s: %s\n' "$1" "$2"; }
 # correct response to that is to stop, not to finish auditing the repo first. One
 # `touch` halts dispatch into a repo with no code change, no registry edit and no
 # deploy -- which is the property you want at 2am.
+#
+# THE PACER'S OWN MARKER IS NOT THAT SWITCH (ASK-7394). usage-pacer.py writes
+# this same file with a first line starting "PACER usage pause" when the Claude
+# plan hits its weekly cap. That is a plan-billing decision, not a human's "stay
+# out", and Bedrock builds do not spend the plan. It is therefore NOT a
+# kill-switch: this script runs every check below, and kipi-dispatch.sh's
+# pick_list applies the route gate before this script is called (a pacer-paused
+# repo on a Claude route never reaches here). Any other content, including an
+# empty file, is still the kill switch and short-circuits exactly as before.
 if [ -f "$REPO_PATH/.kipi-no-dispatch" ]; then
-  printf 'FAIL kill-switch: %s/.kipi-no-dispatch is present, this repo is off limits\n' "$REPO_PATH"
-  exit 1
+  PACER_MARK="PACER usage pause"
+  PACER_SWITCH=1
+  IFS= read -r PACER_FIRST < "$REPO_PATH/.kipi-no-dispatch" || true
+  case "$PACER_FIRST" in
+    "$PACER_MARK"*) PACER_SWITCH=0 ;;
+  esac
+  if [ "$PACER_SWITCH" -eq 0 ]; then
+    printf 'PACER PAUSE: %s/.kipi-no-dispatch is the pacer'"'"'s usage pause, not a kill switch; the dispatcher gates it on the model route\n' "$REPO_PATH"
+  else
+    printf 'FAIL kill-switch: %s/.kipi-no-dispatch is present, this repo is off limits\n' "$REPO_PATH"
+    exit 1
+  fi
 fi
 
 # --- 2. control-code: RETIRED (ASK-3526) ---------------------------------

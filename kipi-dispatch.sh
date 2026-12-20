@@ -844,6 +844,46 @@ refusal_note() {  # refusal_note <name> <path> <preflight-output-or-empty>
   return 0
 }
 
+# usage-pacer.py writes .kipi-no-dispatch with this first line. It is a plan-usage
+# pause, not the founder's kill switch: it may stop only work whose routed build
+# has a Claude link. Every other switch, whatever it says, keeps stopping
+# everything (ASK-7394).
+PACER_MARK="PACER usage pause"
+pacer_pause_file() {  # pacer_pause_file <repo> -> 0 when the switch is the pacer's
+  local f="$1/.kipi-no-dispatch" first
+  [ -f "$f" ] || return 1
+  IFS= read -r first < "$f" || true
+  case "$first" in
+    "$PACER_MARK"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# -> 0 when every line of the worker's routed build is off Claude. Read once per
+# tick, and only when a pacer switch exists, so the healthy path pays nothing.
+# A missing or unreadable route is not permission: the pause stands.
+PACER_ROUTE_READ=""
+PACER_ROUTE_OFF_CLAUDE=1
+pacer_route_off_claude() {
+  if [ -z "$PACER_ROUTE_READ" ]; then
+    PACER_ROUTE_READ=1
+    local route routes
+    routes="$(python3 "$REPO/q-system/.q-system/scripts/model_route.py" pick --job worker 2>/dev/null)"
+    if [ -n "$routes" ]; then
+      PACER_ROUTE_OFF_CLAUDE=0
+      while IFS= read -r route; do
+        case "$route" in
+          bedrock:*|codex:*) ;;
+          *) PACER_ROUTE_OFF_CLAUDE=1; break ;;
+        esac
+      done <<PACER_ROUTE_EOF
+$routes
+PACER_ROUTE_EOF
+    fi
+  fi
+  return "$PACER_ROUTE_OFF_CLAUDE"
+}
+
 # The rotation with every refused repo removed. Emits `name<TAB>path`.
 #
 # A REFUSED REPO IS SKIPPED, NOT A WALL. It drops out of the list and the rotation
@@ -860,12 +900,29 @@ pick_list() {
       # this branch kept picking kipi-system tickets because only preflight read
       # the file. Same file, same meaning as repo-preflight.sh check kill-switch;
       # no refusal_note, a switch is a decision and not a fault to page on.
+      #
+      # ASK-7394: the pacer's own marker is the exception. It is not a human's
+      # decision, and a build routed to Bedrock does not spend the plan it guards.
       if [ -f "$path/.kipi-no-dispatch" ]; then
-        say "home repo $name ($path) is paused by .kipi-no-dispatch; not entering it -- $(head -c 200 "$path/.kipi-no-dispatch" 2>/dev/null | tr '\n' ' ')"
-        continue
+        if pacer_pause_file "$path" && pacer_route_off_claude; then
+          say "home repo $name ($path) has the pacer's usage pause, but the routed build is off Claude; entering it"
+        else
+          say "home repo $name ($path) is paused by .kipi-no-dispatch; not entering it -- $(head -c 200 "$path/.kipi-no-dispatch" 2>/dev/null | tr '\n' ' ')"
+          continue
+        fi
       fi
       printf '%s\t%s\n' "$name" "$path"
       continue
+    fi
+    # A pacer pause on a target repo is decided here, not in preflight: preflight
+    # runs every other check, and this is the one that depends on the model route.
+    if pacer_pause_file "$path"; then
+      if pacer_route_off_claude; then
+        say "$name ($path) has the pacer's usage pause, but the routed build is off Claude; entering it"
+      else
+        say "$name ($path) is paused by the pacer's usage pause; the routed build bills Claude, not entering it"
+        continue
+      fi
     fi
     # STDOUT IS CAPTURED, NOT DISCARDED (ASK-741). This used to be
     # `>/dev/null 2>&1`, so the preflight named every failed check on stdout and
