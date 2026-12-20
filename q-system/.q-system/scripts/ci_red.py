@@ -29,6 +29,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -165,6 +166,35 @@ def current_buckets(repo: str, pr) -> dict:
             if isinstance(r, dict) and r.get("name")}
 
 
+_CI_REDRIVE = None
+
+
+def _ci_redrive():
+    """ci-redrive's module, imported not copied: it owns what counts as CI."""
+    global _CI_REDRIVE
+    if _CI_REDRIVE is None:
+        spec = importlib.util.spec_from_file_location(
+            "ci_redrive", os.path.join(HERE, "ci-redrive.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _CI_REDRIVE = mod
+    return _CI_REDRIVE
+
+
+def any_ci_red(buckets: dict) -> bool:
+    """True when any current CI check is failing or cancelled.
+
+    A record names only the checks red when the reviewer refused. A re-run can
+    turn those green while another check is red on the same head, and that head
+    still must not be reviewed. The reviewer's own verdict slots are not CI
+    (ci-redrive's rule, imported not copied), so a REQUEST CHANGES status cannot
+    hold a recovered record open.
+    """
+    is_slot = _ci_redrive().is_reviewer_slot
+    return any(bucket in ("fail", "cancel") and not is_slot(name)
+               for name, bucket in buckets.items())
+
+
 def rollup_buckets(rollup, failed_states, failed_conclusions) -> dict:
     """{check name: bucket} from a gh pr list statusCheckRollup, both halves.
 
@@ -208,13 +238,18 @@ def rollup_buckets(rollup, failed_states, failed_conclusions) -> dict:
 def read_live(path: str, head: str, repo: str, pr):
     """read(), but a record whose checks have all turned green is cleared and None.
 
-    The reviewer's own slots are not in a record's check list, so they cannot
-    hold a recovered record open.
+    Clearing needs the whole head to be clear, not only the checks the record
+    happened to name: a re-run can move the red to another check, and that head
+    still must not be reviewed. The reviewer's own verdict slots are not CI, so
+    a REQUEST CHANGES status cannot hold a recovered record open.
     """
     rec = read(path, head)
     if rec is None:
         return None
-    if recovered(rec, current_buckets(repo, pr)):
+    buckets = current_buckets(repo, pr)
+    if any_ci_red(buckets):
+        return rec
+    if recovered(rec, buckets):
         clear(path)
         return None
     return rec

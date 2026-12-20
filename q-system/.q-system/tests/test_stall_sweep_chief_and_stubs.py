@@ -371,6 +371,26 @@ def test_read_live_keeps_the_record_when_a_check_is_pending(tmp_path):
     assert path.exists()
 
 
+def test_read_live_keeps_the_record_when_a_different_check_is_red(tmp_path):
+    """The record names the checks red when it was written. Red can move to
+    another check on a re-run; the head is still red, so converge must take its
+    red-CI stop instead of sending the PR back through review."""
+    path = _red_record(tmp_path)
+    ci.current_buckets = lambda repo, pr: {"validate": "pass", "build": "fail"}
+    assert ci.read_live(str(path), HEAD, "assafkip/chief", 604)["check"] == "validate"
+    assert path.exists()
+
+
+def test_read_live_does_not_let_a_reviewer_verdict_slot_hold_a_recovered_record(tmp_path):
+    """The reviewer's own REQUEST CHANGES status is a failing status on the
+    rollup, not CI. Counting it would keep a recovered record alive forever."""
+    path = _red_record(tmp_path)
+    ci.current_buckets = lambda repo, pr: {"validate": "pass",
+                                           "kipi/claude-approved": "fail"}
+    assert ci.read_live(str(path), HEAD, "assafkip/chief", 604) is None
+    assert not path.exists()
+
+
 def test_converge_asks_the_live_checks_before_paging_a_red_head():
     src = (SCRIPTS / "converge.sh").read_text()
     stop = src.index('if [ "$GATE" = "20" ]; then')
