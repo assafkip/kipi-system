@@ -218,6 +218,9 @@ clear_page_marks
 PASS_FILE="$(dirname "$LOG")/dispatch-pass.verdict"
 FILL_MAX="${KIPI_DISPATCH_FILL_MAX:-16}"
 pass=0; rc=0; started=0; started_pids=""
+# Repos the rotation entered this tick and found nothing to start in. The capacity
+# passes skip them, so an idle repo costs one pass a tick, not two (ASK-7470).
+ROT_SKIP=""
 while :; do
   pass=$((pass + 1))
   rm -f "$PASS_FILE" 2>/dev/null || true
@@ -237,6 +240,10 @@ while :; do
       started=$((started + 1))
       run_pid="$(printf '%s' "$verdict" | sed -n 's/.* pid=\([0-9][0-9]*\).*/\1/p')"
       [ -z "$run_pid" ] || started_pids="${started_pids:+$started_pids }$run_pid" ;;
+  esac
+  case "$verdict" in
+    *dispatched=ASK-*) : ;;
+    *) [ -z "$entered" ] || ROT_SKIP="${ROT_SKIP:+$ROT_SKIP }$entered" ;;
   esac
   [ -n "$entered" ] || break
   [ "$pass" -lt "${repos:-1}" ] || break
@@ -267,7 +274,7 @@ run_capacity_pass() {  # run_capacity_pass <skip repos> <skip issues> [dispatch 
     bash "$PINNED/kipi-dispatch.sh" "$@"
 }
 capacity_fill() {  # capacity_fill [dispatch args...]; sets rc, started, started_pids
-  local skip_repos="" skip_issues="" verdict entered disp refused run_pid lane_started=0
+  local skip_repos="${ROT_SKIP:-}" skip_issues="" verdict entered disp refused run_pid lane_started=0
   lane=0
   while [ "$lane" -lt "$LANE_PASSES" ]; do
     lane=$((lane + 1))

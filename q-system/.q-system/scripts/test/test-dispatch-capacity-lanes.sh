@@ -19,8 +19,13 @@
 #   2 capacity 0, one live run: none start
 #   3 a refused ticket is skipped and the next one starts
 #   4 linear-lanes.sh --capacity prints the lane count and starts nothing
+#   5 the real selection: free repo first, then the busy one as a parallel lane
+#   6 a repo with 0 live and ready tickets gets 2 runs at capacity 2 (ASK-7470)
+#   7 a free repo the rotation found empty this tick is not re-entered
 #   N1 a gate that ignores capacity starts runs at capacity 0, and case 2 catches it
 #   N2 an exclusion that ignores live issues re-picks the live ticket, and case 1 catches it
+#   N3 a selection that enters only busy repos (the #1295 shape) starts nothing in a
+#      free repo, and case 6 catches it
 #
 # REF HATCH: KIPI_DISPATCH_UNDER_TEST / KIPI_PINNED_UNDER_TEST point at other copies,
 # so the pre-fix scripts can be watched to FAIL.
@@ -46,22 +51,31 @@ cut_block() {  # cut_block <file> <begin regex> <end regex> <out>
 make_blocks() {  # make_blocks <dispatch file> <pinned file>
   cut_block "$1" '^# --- CAPACITY-LANE:BEGIN' '^# --- CAPACITY-LANE:END ---$' "$WORK/dblock.sh"
   cut_block "$2" '^# --- CAPACITY FILL:BEGIN' '^# --- CAPACITY FILL:END ---$' "$WORK/pblock.sh"
+  # The REAL repo selection (PR #1295 review r1: a stubbed selection proved nothing
+  # about which repo a capacity pass enters). The loop and the parallel-lane fallback.
+  cut_block "$1" '^LIVE_REPOS="\$(live_repos)"$' '^# --- END REPO SELECTION ---$' "$WORK/sel.sh"
+  cut_block "$1" '^SHARED_LANE=0$' '^fi$' "$WORK/fallback.sh"
   for sym in capacity_lanes_free capacity_lane_gate capacity_pick_exclude; do
     grep -q "^$sym()" "$WORK/dblock.sh" || { echo "FATAL: $sym missing from the CAPACITY-LANE block"; exit 1; }
   done
   for sym in run_capacity_pass capacity_fill; do
     grep -q "^$sym()" "$WORK/pblock.sh" || { echo "FATAL: $sym missing from the CAPACITY FILL block"; exit 1; }
   done
+  grep -q 'KIPI_DISPATCH_LANE_SKIP_REPOS' "$WORK/sel.sh" && grep -q 'SHARED_LANE=1' "$WORK/fallback.sh" \
+    || { echo "FATAL: the selection loop or its fallback moved; re-point this test"; exit 1; }
 }
 
-# One dispatcher capacity pass: the real gate and exclusion, a stub pick and launch.
+# One dispatcher capacity pass over ONE repo, kipi-system: the real gate, the real
+# selection and the real exclusion. Stubbed: the pick (QUEUE in order, minus the
+# exclusion) and the launch (a line in live.txt, which also makes the repo busy).
 QUEUE="ASK-1 ASK-2 ASK-3 ASK-4 ASK-5"
 fake_pass() {  # fake_pass <skip repos> <skip issues>
   (
-    export KIPI_DISPATCH_CAPACITY_LANE=1 KIPI_DISPATCH_LANE_SKIP_ISSUES="$2"
+    export KIPI_DISPATCH_CAPACITY_LANE=1 KIPI_DISPATCH_LANE_SKIP_ISSUES="$2" KIPI_DISPATCH_LANE_SKIP_REPOS="$1"
     REPO="$ROOT"; LOG="$WORK/dispatch.log"
     say() { printf '%s\n' "$*" >> "$LOG"; }
     live_issues_in() { paste -sd, "$WORK/live.txt"; }
+    live_repos() { [ -s "$WORK/live.txt" ] && echo "$WORK/kipi-system"; return 0; }
     PASS_ENTERED=""; PASS_DISPATCHED=""; PASS_PID=""; PASS_REFUSED=""
     verdict() { printf 'entered=%s repos=1 dispatched=%s pid=%s refused=%s\n' \
                   "$PASS_ENTERED" "$PASS_DISPATCHED" "$PASS_PID" "$PASS_REFUSED" > "$PASS_FILE"; }
@@ -69,8 +83,12 @@ fake_pass() {  # fake_pass <skip repos> <skip issues>
     . "$WORK/dblock.sh"
     LIVE="$(grep -c . "$WORK/live.txt")"
     capacity_lane_gate || exit 0                     # no verdict: the loop stops
-    case " $1 " in *" kipi-system "*) verdict; exit 0 ;; esac   # no busy repo left
-    TARGET_NAME=kipi-system; TARGET_PATH="$WORK/kipi-system"; PASS_ENTERED="$TARGET_NAME"
+    PICKS="$(printf 'kipi-system\t%s\n' "$WORK/kipi-system")"
+    TARGET_NAME=""; TARGET_PATH=""
+    # shellcheck disable=SC1091
+    . "$WORK/sel.sh"; . "$WORK/fallback.sh"
+    [ -n "$TARGET_NAME" ] || { verdict; exit 0; }    # no repo to enter: the loop stops
+    PASS_ENTERED="$TARGET_NAME"
     excl=" $(capacity_pick_exclude "") "
     for id in $QUEUE; do
       case "$excl" in *" $id "*) continue ;; esac
@@ -82,12 +100,14 @@ fake_pass() {  # fake_pass <skip repos> <skip issues>
   )
 }
 
-scenario() {  # scenario <free gb> <load per core>; one live run (ASK-1)
-  echo ASK-1 > "$WORK/live.txt"; : > "$WORK/started.txt"; : > "$WORK/dispatch.log"
+scenario() {  # scenario <free gb> <load per core> [live issues]; default one live run (ASK-1)
+  : > "$WORK/live.txt"
+  for id in ${3-ASK-1}; do echo "$id" >> "$WORK/live.txt"; done
+  : > "$WORK/started.txt"; : > "$WORK/dispatch.log"
   (
     export KIPI_LANE_FREE_GB="$1" KIPI_LANE_FLOOR_GB=6 KIPI_LANE_LOAD_PER_CORE="$2" KIPI_LANE_MEM_GB=8
     PINNED="$WORK"; PASS_FILE="$WORK/pass.verdict"; LOG="$WORK/dispatch.log"
-    started=0; started_pids=""; rc=0
+    started=0; started_pids=""; rc=0; ROT_SKIP="${ROT_SKIP:-}"
     say() { printf '%s\n' "$*" >> "$LOG"; }
     # shellcheck disable=SC1091
     . "$WORK/pblock.sh"
@@ -124,13 +144,8 @@ cap0="$(KIPI_LANE_FREE_GB=7.2 KIPI_LANE_FLOOR_GB=6 KIPI_LANE_LOAD_PER_CORE=2.0 K
   && ok "4 linear-lanes.sh --capacity prints the lane count (3, 0) and starts nothing" \
   || bad "4 linear-lanes.sh --capacity" "got [$cap3] and [$cap0]"
 
-# Case 5 runs the REAL repo selection (PR #1295 review r1: fake_pass stubs it).
-# Cut from the shipped script: the selection loop and the parallel-lane fallback.
-sed -n '/^LIVE_REPOS="\$(live_repos)"$/,/^# --- END REPO SELECTION ---$/p' "$DISPATCH" > "$WORK/sel.sh"
-sed -n '/^SHARED_LANE=0$/,/^fi$/p' "$DISPATCH" > "$WORK/fallback.sh"
-grep -q 'KIPI_DISPATCH_LANE_SKIP_REPOS' "$WORK/sel.sh" && grep -q 'SHARED_LANE=1' "$WORK/fallback.sh" \
-  || { echo "FATAL: the selection loop or its fallback moved; re-point case 5"; exit 1; }
-select_repo() {  # select_repo <capacity lane 0|1> <skip repos>; alpha is free, kipi-system is busy
+# Case 5: the real selection over two repos, alpha free and kipi-system busy.
+select_repo() {  # select_repo <capacity lane 0|1> <skip repos>
   PICKS="$(printf 'alpha\t/repos/alpha\nkipi-system\t/repos/ks\n')" \
   CAPACITY_LANE="$1" KIPI_DISPATCH_LANE_SKIP_REPOS="$2" bash -c '
     set -uo pipefail
@@ -141,11 +156,27 @@ select_repo() {  # select_repo <capacity lane 0|1> <skip repos>; alpha is free, 
     echo "TARGET=$TARGET_NAME SHARED_LANE=$SHARED_LANE"
   ' "$WORK/sel.sh" "$WORK/fallback.sh"
 }
-s_cap="$(select_repo 1 "")"; s_skip="$(select_repo 1 kipi-system)"; s_rot="$(select_repo 0 "")"
-[ "$s_cap" = "TARGET=kipi-system SHARED_LANE=1" ] \
-  && [ "$s_skip" = "TARGET= SHARED_LANE=0" ] && [ "$s_rot" = "TARGET=alpha SHARED_LANE=0" ] \
-  && ok "5 the real selection: a capacity pass takes the busy repo as a parallel lane, skips it once done, and the rotation still takes the free repo" \
-  || bad "5 the real selection" "capacity: [$s_cap]; skipped: [$s_skip]; rotation: [$s_rot]"
+s_cap="$(select_repo 1 "")"; s_free_done="$(select_repo 1 alpha)"
+s_both="$(select_repo 1 "alpha kipi-system")"; s_rot="$(select_repo 0 "")"
+[ "$s_cap" = "TARGET=alpha SHARED_LANE=0" ] && [ "$s_free_done" = "TARGET=kipi-system SHARED_LANE=1" ] \
+  && [ "$s_both" = "TARGET= SHARED_LANE=0" ] && [ "$s_rot" = "TARGET=alpha SHARED_LANE=0" ] \
+  && ok "5 the real selection: a capacity pass takes a free repo first, then the busy one as a parallel lane, skips both once done; the rotation is unchanged" \
+  || bad "5 the real selection" "capacity: [$s_cap]; alpha done: [$s_free_done]; both done: [$s_both]; rotation: [$s_rot]"
+
+# Case 6 (ASK-7470): a repo with NO live run and ready tickets. Measured 2026-12-20:
+# kipi-system's run ended mid-tick, the capacity passes only entered busy repos,
+# and 25 ready tickets got nothing.
+out="$(scenario 6.9 0.1 "")"
+[ "$out" = "ASK-1 ASK-2" ] \
+  && ok "6 a repo with 0 live and ready tickets gets 2 runs at capacity 2, on 2 different tickets" \
+  || bad "6 a free repo with ready tickets at capacity 2" "started: [$out]; log: $(tr '\n' '|' < "$WORK/dispatch.log")"
+
+# Case 7: a repo the rotation already entered this tick and found nothing in is not
+# entered again (kipi-dispatch-pinned.sh hands that list over as ROT_SKIP).
+out="$(ROT_SKIP=kipi-system scenario 6.9 0.1 "")"
+[ -z "$out" ] \
+  && ok "7 a free repo the rotation found empty this tick is not re-entered" \
+  || bad "7 the rotation's empty repos are skipped" "started: [$out]"
 
 # --- negative self-tests: each mutant must make a case above go red ----------
 echo "== mutants"
@@ -170,6 +201,25 @@ else
     *" ASK-1 "*) ok "N2 an exclusion that ignores live issues re-picks the live ASK-1 ($out), so case 1 is load-bearing" ;;
     *) bad "N2 the exclusion mutant behaves like the fix" "started: [$out]" ;;
   esac
+fi
+
+# N3: the #1295 shape, a capacity pass that enters only busy repos.
+python3 - "$DISPATCH" "$WORK/mut-busy.sh" <<'MUT'
+import sys
+s = open(sys.argv[1]).read()
+anchor = '    case " ${KIPI_DISPATCH_LANE_SKIP_REPOS:-} " in *" $PNAME "*) continue ;; esac\n'
+busy = ('    if [ -z "$LIVE_REPOS" ] || ! printf \'%s\\n\' "$LIVE_REPOS" | grep -qxF -- "$PPATH"; then\n'
+        '      continue\n    fi\n')
+open(sys.argv[2], "w").write(s.replace(anchor, anchor + busy, 1) if anchor in s else s)
+MUT
+if cmp -s "$DISPATCH" "$WORK/mut-busy.sh"; then
+  bad "N3 the busy-only mutant could not be made (the skip line moved)"
+else
+  make_blocks "$WORK/mut-busy.sh" "$PINNED_SH"
+  out="$(scenario 6.9 0.1 "")"
+  [ -z "$out" ] \
+    && ok "N3 a selection that enters only busy repos starts nothing in a free repo, so case 6 is load-bearing" \
+    || bad "N3 the busy-only mutant behaves like the fix" "started: [$out]"
 fi
 
 echo "== $PASS passed, $FAIL failed"

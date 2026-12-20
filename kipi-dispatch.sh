@@ -1353,7 +1353,7 @@ capacity_lane_gate() {
   [ "${CAPACITY_LANE:-0}" = "1" ] || return 0
   LANES_FREE="$(capacity_lanes_free)"
   if [ "$LANES_FREE" -gt 0 ]; then
-    say "capacity lane: $LANES_FREE lane(s) free ($LIVE live), looking for a busy repo with another ready ticket"
+    say "capacity lane: $LANES_FREE lane(s) free ($LIVE live), looking for a repo with another ready ticket"
     return 0
   fi
   say "capacity lane: no lane free ($LIVE live, linear-lanes.sh --capacity minus live = $LANES_FREE); no extra run this tick"
@@ -1611,14 +1611,15 @@ SHARED_NAME=""; SHARED_PATH=""
 # conflicting PRs for a human to untangle.
 while IFS=$'\t' read -r PNAME PPATH; do
   [ -n "$PNAME" ] || continue
-  # A CAPACITY PASS (ASK-7444) runs after the rotation gave every free repo its
-  # pass, so it looks only at busy repos, and skips one an earlier capacity pass
-  # this tick found nothing to start in.
+  # A CAPACITY PASS (ASK-7444) skips a repo already done this tick: one the
+  # rotation entered and found nothing in, or one an earlier capacity pass found
+  # nothing more to start in (KIPI_DISPATCH_LANE_SKIP_REPOS). Every other repo
+  # counts, free or busy, and the order below holds: a free repo first, a busy one
+  # only as a parallel lane. Not busy repos only (ASK-7470): on 2026-12-20
+  # kipi-system's run ended mid-tick, the capacity passes looked only at busy
+  # repos, and its 25 ready tickets got nothing for the tick.
   if [ "${CAPACITY_LANE:-0}" = "1" ]; then
     case " ${KIPI_DISPATCH_LANE_SKIP_REPOS:-} " in *" $PNAME "*) continue ;; esac
-    if [ -z "$LIVE_REPOS" ] || ! printf '%s\n' "$LIVE_REPOS" | grep -qxF -- "$PPATH"; then
-      continue
-    fi
   fi
   # Exact line match. A substring test would let ~/projects/foo suppress
   # ~/projects/foo-bar, silently starving a repo nothing is running in.
@@ -1729,7 +1730,8 @@ fi
 # pins the rotation and the fleet starves exactly as it does today.
 # The urgent slot is extra to the rotation, so it hands no turn on (ASK-3996).
 # A parallel lane does not take a rotation turn: that repo was already busy.
-[ "$SLOT_TAKEN" = "1" ] || [ "$SHARED_LANE" = "1" ] || cursor_set "$TARGET_NAME"
+# A capacity pass takes no rotation turn either: the rotation already ran this tick.
+[ "$SLOT_TAKEN" = "1" ] || [ "$SHARED_LANE" = "1" ] || [ "${CAPACITY_LANE:-0}" = "1" ] || cursor_set "$TARGET_NAME"
 PASS_ENTERED="$TARGET_NAME"
 PASS_REPOS="$(printf '%s\n' "$PICKS" | grep -c .)"
 
