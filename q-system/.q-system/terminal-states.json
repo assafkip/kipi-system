@@ -1516,6 +1516,22 @@
             "what": "heartbeat.yml opens a heartbeat-red issue when a row is 2 periods old or starved twice; fleet-health mirrors it into Linear (ASK-3947)."
           }
         ]
+      },
+      "needs-live-check": {
+        "max_age_days": 14,
+        "covers": [
+          "needs-live-check"
+        ],
+        "what": "A merged Chief ticket labelled needs-live-check: its build/tickets.json Live: line has no fresh PASS receipt, so chief com.chief.livegate moved it back from Done (ASK-7455).",
+        "exits": [
+          {
+            "kind": "debt",
+            "ticket": "ASK-7469",
+            "since": "2026-12-19",
+            "expires": "2027-01-18",
+            "what": "The exit is cross-repo: chief scripts/live_close_gate.py moves the ticket to Done and removes the label once a fresh PASS receipt exists, and the receipts come from the scheduled live-check runner ASK-7469 builds. Recorded as a debt because this table can only name a consumer file on this tree."
+          }
+        ]
       }
     }
   }
