@@ -124,9 +124,13 @@ exit "$2"
 EOF
   chmod +x "$GHBIN/gh"
 }
+HOME_REPO="$WORK/home-repo"; mkdir -p "$HOME_REPO"
+HOLD_REPO="$WORK/hold-repo"; mkdir -p "$HOLD_REPO"
 active() {
   ( HOME="$WORK/uhome"; export HOME
     PATH="$GHBIN:$PATH"; export PATH
+    say() { :; }
+    cd "$HOME_REPO" || exit 1
     before="$(cat "$REFUSED")"
     . "$HELPERS" >/dev/null 2>&1
     printf '%s' "$before" > "$REFUSED"
@@ -137,7 +141,7 @@ reset_active() { reset_u; : > "$WORK/gh.calls"; }
 REFUSED="$WORK/uhome/.config/kipi/dispatch-branch-refused.tsv"
 
 reset_active
-printf 'ASK-7\t%s\n' "$NOW" > "$REFUSED"
+printf 'ASK-7\t%s\t%s\n' "$NOW" "$HOLD_REPO" > "$REFUSED"
 printf '[]\n' > "$WORK/prs.json"; gh_stub "$WORK/prs.json" 0
 OUT="$(active)"
 [ -z "$OUT" ] && [ ! -s "$REFUSED" ] \
@@ -145,7 +149,7 @@ OUT="$(active)"
   || bad "U5a: the closed PR drops the hold" "out: [$OUT] ledger: [$(ledger | tr '\n' '|')]"
 
 reset_active
-printf 'ASK-7\t%s\n' "$NOW" > "$REFUSED"
+printf 'ASK-7\t%s\t%s\n' "$NOW" "$HOLD_REPO" > "$REFUSED"
 printf '[{"number":1272,"headRefName":"sana/ask-7-stall-net-chief","title":"Stall net (ASK-7)","isCrossRepository":false}]\n' > "$WORK/prs.json"
 gh_stub "$WORK/prs.json" 0
 OUT="$(active)"
@@ -154,7 +158,7 @@ OUT="$(active)"
   || bad "U5b: the open mismatched PR keeps the hold" "out: [$OUT]"
 
 reset_active
-printf 'ASK-7\t%s\n' "$NOW" > "$REFUSED"
+printf 'ASK-7\t%s\t%s\n' "$NOW" "$HOLD_REPO" > "$REFUSED"
 gh_stub "$WORK/prs.json" 1
 OUT="$(active)"
 [ "$OUT" = "ASK-7" ] && [ "$(ledger | cut -f1)" = "ASK-7" ] \
@@ -162,7 +166,7 @@ OUT="$(active)"
   || bad "U5c: a gh failure clears nothing" "out: [$OUT] ledger: [$(ledger | tr '\n' '|')]"
 
 reset_active
-printf 'ASK-7\t%s\nASK-8\t%s\n' "$NOW" "$NOW" > "$REFUSED"
+printf 'ASK-7\t%s\t%s\nASK-8\t%s\t%s\n' "$NOW" "$HOLD_REPO" "$NOW" "$HOLD_REPO" > "$REFUSED"
 printf '[{"number":1272,"headRefName":"sana/ask-7-stall-net-chief","title":"Stall net (ASK-7)","isCrossRepository":false}]\n' > "$WORK/prs.json"
 gh_stub "$WORK/prs.json" 0
 OUT="$(active)"
@@ -171,7 +175,7 @@ OUT="$(active)"
   || bad "U5d: one shared gh call, one surviving hold" "out: [$OUT] gh calls: $(wc -l < "$WORK/gh.calls" | tr -d ' ')"
 
 reset_active
-printf 'ASK-7\t%s\n' "$NOW" > "$REFUSED"
+printf 'ASK-7\t%s\t%s\n' "$NOW" "$HOLD_REPO" > "$REFUSED"
 printf 'this is not json\n' > "$WORK/prs.json"; gh_stub "$WORK/prs.json" 0
 OUT="$(active)"
 [ "$OUT" = "ASK-7" ] && [ "$(ledger | cut -f1)" = "ASK-7" ] \
@@ -179,7 +183,7 @@ OUT="$(active)"
   || bad "U5e: malformed gh output clears nothing" "out: [$OUT] ledger: [$(ledger | tr '\n' '|')]"
 
 reset_active
-printf 'ASK-7\t%s\n' "$NOW" > "$REFUSED"
+printf 'ASK-7\t%s\t%s\n' "$NOW" "$HOLD_REPO" > "$REFUSED"
 printf '[{"number":666,"headRefName":"sana/evil","title":"Attacker title (ASK-7)","isCrossRepository":true}]\n' > "$WORK/prs.json"
 gh_stub "$WORK/prs.json" 0
 OUT="$(active)"
@@ -188,7 +192,7 @@ OUT="$(active)"
   || bad "U5f: the fork does not hold the issue" "out: [$OUT]"
 
 reset_active
-printf 'ASK-7\t%s\n' "$NOW" > "$REFUSED"
+printf 'ASK-7\t%s\t%s\n' "$NOW" "$HOLD_REPO" > "$REFUSED"
 printf '[{"number":92,"headRefName":"sana/ask-7","title":"Ordinary (ASK-7)","isCrossRepository":false}]\n' > "$WORK/prs.json"
 gh_stub "$WORK/prs.json" 0
 OUT="$(active)"
@@ -197,7 +201,7 @@ OUT="$(active)"
   || bad "U5g: the converge-branch PR clears the hold" "out: [$OUT]"
 
 reset_active
-printf 'ASK-7\t%s\n' "$NOW" > "$REFUSED"
+printf 'ASK-7\t%s\t%s\n' "$NOW" "$HOLD_REPO" > "$REFUSED"
 printf 'null\n' > "$WORK/prs.json"; gh_stub "$WORK/prs.json" 0
 OUT="$(active)"
 [ "$OUT" = "ASK-7" ] \
@@ -205,13 +209,96 @@ OUT="$(active)"
   || bad "U5h: a non-list board clears nothing" "out: [$OUT]"
 
 reset_active
-printf 'ASK-7\t%s\n' "$NOW" > "$REFUSED"
+printf 'ASK-7\t%s\t%s\n' "$NOW" "$HOLD_REPO" > "$REFUSED"
 printf '[{"number":91,"headRefName":"sana/ask-7-stall-net-chief","title":"Stall net (ASK-7)"}]\n' > "$WORK/prs.json"
 gh_stub "$WORK/prs.json" 0
 OUT="$(active)"
 [ "$OUT" = "ASK-7" ] \
   && ok "U5i: an unstated head provenance keeps the hold (fail closed)" \
   || bad "U5i: an unstated provenance is not proof the mismatch is gone" "out: [$OUT]"
+
+# A hold names the repo whose board can end it. The dispatcher's cwd is the home
+# repo forever (kipi-dispatch.sh:205), so an unscoped `gh pr list` answers about
+# the wrong repo for every client hold. These two cases make the home and client
+# boards disagree in both directions.
+CLIENT_REPO="$WORK/client-repo"; mkdir -p "$CLIENT_REPO"
+gh_stub_by_cwd() {
+  cat > "$GHBIN/gh" <<EOF
+#!/usr/bin/env bash
+printf 'call %s\n' "\$PWD" >> "$WORK/gh.calls"
+case "\$PWD" in
+  "$CLIENT_REPO") cat "$WORK/client-prs.json" ;;
+  *) cat "$WORK/home-prs.json" ;;
+esac
+exit 0
+EOF
+  chmod +x "$GHBIN/gh"
+}
+
+reset_active
+printf 'ASK-7\t%s\t%s\n' "$NOW" "$CLIENT_REPO" > "$REFUSED"
+printf '[]\n' > "$WORK/home-prs.json"
+printf '[{"number":1272,"headRefName":"sana/ask-7-stall-net-chief","title":"Stall net (ASK-7)","isCrossRepository":false}]\n' > "$WORK/client-prs.json"
+gh_stub_by_cwd
+OUT="$(active)"
+[ "$OUT" = "ASK-7" ] && [ "$(cat "$WORK/gh.calls")" = "call $CLIENT_REPO" ] \
+  && ok "U5j: a client-repo hold is decided on the client board, not the home board" \
+  || bad "U5j: the home board must not clear a client hold" "out: [$OUT] gh calls: [$(cat "$WORK/gh.calls" | tr '\n' '|')]"
+
+reset_active
+printf 'ASK-7\t%s\t%s\n' "$NOW" "$CLIENT_REPO" > "$REFUSED"
+printf '[{"number":1272,"headRefName":"sana/ask-7-stall-net-chief","title":"Stall net (ASK-7)","isCrossRepository":false}]\n' > "$WORK/home-prs.json"
+printf '[]\n' > "$WORK/client-prs.json"
+gh_stub_by_cwd
+OUT="$(active)"
+[ -z "$OUT" ] && [ ! -s "$REFUSED" ] && [ "$(cat "$WORK/gh.calls")" = "call $CLIENT_REPO" ] \
+  && ok "U5k: a closed client PR clears the hold even while the home board has a mismatch" \
+  || bad "U5k: the client board clears its own hold" "out: [$OUT] ledger: [$(ledger | tr '\n' '|')] gh calls: [$(cat "$WORK/gh.calls" | tr '\n' '|')]"
+
+reset_active
+printf 'ASK-7\t%s\n' "$NOW" > "$REFUSED"
+printf '[]\n' > "$WORK/prs.json"; gh_stub "$WORK/prs.json" 0
+OUT="$(active)"
+[ "$OUT" = "ASK-7" ] && [ "$(ledger | cut -f1)" = "ASK-7" ] \
+  && ok "U5l: a legacy hold with no repo is kept, never decided on the home board" \
+  || bad "U5l: a legacy hold fails closed" "out: [$OUT] ledger: [$(ledger | tr '\n' '|')]"
+
+OTHER_REPO="$WORK/other-repo"; mkdir -p "$OTHER_REPO"
+cat > "$GHBIN/gh" <<EOF
+#!/usr/bin/env bash
+printf 'call %s\n' "\$PWD" >> "$WORK/gh.calls"
+case "\$PWD" in
+  "$CLIENT_REPO") cat "$WORK/client-prs.json"; exit 1 ;;
+  "$OTHER_REPO") cat "$WORK/other-prs.json"; exit 0 ;;
+  *) cat "$WORK/home-prs.json"; exit 0 ;;
+esac
+EOF
+chmod +x "$GHBIN/gh"
+reset_active
+printf 'ASK-7\t%s\t%s\nASK-8\t%s\t%s\n' "$NOW" "$CLIENT_REPO" "$NOW" "$OTHER_REPO" > "$REFUSED"
+printf '[]\n' > "$WORK/client-prs.json"
+printf '[]\n' > "$WORK/other-prs.json"
+printf '[]\n' > "$WORK/home-prs.json"
+OUT="$(active)"
+[ "$OUT" = "ASK-7" ] && [ "$(ledger | cut -f1)" = "ASK-7" ] \
+  && [ "$(wc -l < "$WORK/gh.calls" | tr -d ' ')" = "2" ] \
+  && grep -qx "call $CLIENT_REPO" "$WORK/gh.calls" \
+  && grep -qx "call $OTHER_REPO" "$WORK/gh.calls" \
+  && ok "U5m: a gh failure keeps that repo's hold while another repo's closed PR clears" \
+  || bad "U5m: failure is scoped to its repo" "out: [$OUT] ledger: [$(ledger | tr '\n' '|')] gh calls: [$(cat "$WORK/gh.calls" | tr '\n' '|')]"
+
+reset_active
+( HOME="$WORK/uhome"; export HOME
+  PATH="$GHBIN:$PATH"; export PATH
+  say() { :; }
+  cd "$HOME_REPO" || exit 1
+  . "$HELPERS" >/dev/null 2>&1
+  branch_refused_record "ASK-7" "$HOLD_REPO" )
+printf '[]\n' > "$WORK/prs.json"; gh_stub "$WORK/prs.json" 0
+OUT="$(active)"
+[ -z "$OUT" ] && [ ! -s "$REFUSED" ] \
+  && ok "U5n: a hold written with its repo clears on that repo's board" \
+  || bad "U5n: the writer records the repo the next tick queries" "out: [$OUT] ledger: [$(ledger | tr '\n' '|')]"
 
 # --- M. the skip message must not advise a rename (ASK-2794) -----------------
 # Renaming a PR's head branch closes the PR on GitHub (it happened to PR #507), so
