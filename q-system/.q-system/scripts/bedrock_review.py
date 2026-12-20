@@ -66,7 +66,7 @@ NO_TOOLS_PREAMBLE = (
     "Where the instructions below ask you to run or open something, judge from the "
     "inlined PR text instead and say what you could not verify. Do not describe a "
     "plan or what you will do. Write the complete review now, in the exact output "
-    "format the instructions require, ending with the VERDICT line.\n\n"
+    "format the instructions require, including the VERDICT line and, last, the FINDINGS block.\n\n"
 )
 
 

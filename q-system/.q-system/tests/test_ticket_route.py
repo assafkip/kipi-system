@@ -241,6 +241,9 @@ class KimiNoToolsPrompt(unittest.TestCase):
         head = text[:text.index("Run the tests")]
         self.assertIn("cannot run commands", head)
         self.assertIn("Do not describe a plan", head)
+        # PR #1291 round 1: review_is_usable needs the FINDINGS block, so the
+        # preamble must not tell Kimi to stop at the VERDICT line.
+        self.assertIn("last, the FINDINGS block", head)
 
     def test_prompt_with_no_context_still_carries_the_instruction(self):
         import bedrock_review
