@@ -16,6 +16,11 @@
 # Usage:
 #   linear-lanes.sh [--repo PATH] [--worker PATH] [--hold-file PATH]
 #                   [--log-dir DIR] [ASK-123 ...]
+#   linear-lanes.sh --capacity
+#
+# --capacity prints the measured lane count (lane_capacity below) and exits. It
+# starts nothing. kipi-dispatch.sh reads it before each extra run in a busy repo
+# (ASK-7444), so the dispatcher reuses this formula instead of keeping a copy.
 #
 # With no issue ids, the worker's --ready-json pick list feeds the queue. With
 # ids, exactly those are offered, in order. A lane exits when the offered queue
@@ -40,8 +45,10 @@ usage() {
 }
 
 QUEUE=()
+CAPACITY_ONLY=0
 while [ $# -gt 0 ]; do
   case "$1" in
+    --capacity) CAPACITY_ONLY=1 ;;
     --repo) shift; TARGET_REPO="${1:-}" ;;
     --worker) shift; WORKER="${1:-}" ;;
     --hold-file) shift; HOLD_FILE="${1:-}" ;;
@@ -160,6 +167,13 @@ lane_capacity() {
     print n
   }'
 }
+
+# Before the hold file and the queue: a capacity read claims, holds and
+# launches nothing (ASK-7444).
+if [ "$CAPACITY_ONLY" = "1" ]; then
+  lane_capacity
+  exit 0
+fi
 
 active_count() {
   local n=0 pair

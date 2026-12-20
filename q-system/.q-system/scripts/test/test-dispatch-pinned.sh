@@ -277,6 +277,10 @@ ls "$R8"/pinned-paged-* >/dev/null 2>&1 \
 # rotation repo and stops on the pass verdict. The stub answers per pass from
 # FILL_MODE, as kipi-dispatch.sh's pass_verdict_write would.
 # ---------------------------------------------------------------------------
+# T10 counts the ROTATION passes. The capacity passes that follow them (ASK-7444)
+# are pinned by test-dispatch-capacity-lanes.sh, so they are switched off here;
+# left on, every count below grew by up to 8 stub passes.
+export KIPI_DISPATCH_LANE_PASSES=0
 build_fill_fixture() {
   local root; root="$(mktemp -d)"
   git init -q -b main "$root/upstream"
