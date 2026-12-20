@@ -987,7 +987,9 @@ CLEARED, CLEARED_SILENT, NOOP, FAILED = "cleared", "cleared_no_evidence", "noop"
 CLAIM_LOST, CLAIM_FAILED = "claim_lost", "claim_failed"
 
 
-def unblock_then_post(identifier: str, posts: list, claim: str = "") -> tuple[str, int, str]:
+def unblock_then_post(identifier: str, posts: list, claim: str = "",
+                      stop_on_failure: bool = False,
+                      restore_on_failure: bool = False) -> tuple[str, int, str]:
     """Remove the block label, then post the notes, ONLY when this run is the one
     writer. The one function in this file that writes to Linear.
 
@@ -1030,10 +1032,25 @@ def unblock_then_post(identifier: str, posts: list, claim: str = "") -> tuple[st
         if crc != 0:
             return CLAIM_FAILED, rc, f"ledger rc {crc}"
     rejected = []
-    for verb, *args in posts:
+    for index, (verb, *args) in enumerate(posts):
         prc, pdetail = _sync(verb, identifier, *args)
         if prc != 0:
             rejected.append(f"{verb} comment REJECTED (rc {prc}): {pdetail}")
+            if stop_on_failure:
+                # A later note may describe the failed write as done (the
+                # merged changes route's "back to the pool"). Stop rather than
+                # leave that permanent false statement on the issue.
+                if restore_on_failure and index == 0:
+                    # The label is already off, so leaving it off makes this
+                    # failure invisible to the next sweep: a started ticket is
+                    # not in the pool, and the picker never offers it. Put the
+                    # block back so the merged-PR route retries the state move.
+                    rrc, rdetail = _sync("label", identifier, BLOCK_LABEL)
+                    if rrc == 0:
+                        return FAILED, rc, (f"{detail}; {rejected[-1]}; "
+                                            "block label restored so the next sweep retries")
+                    rejected.append(f"label restore REJECTED (rc {rrc}): {rdetail}")
+                break
     return (CLEARED_SILENT, rc, f"{detail}; " + "; ".join(rejected)) if rejected else (CLEARED, rc, detail)
 
 
@@ -1114,6 +1131,11 @@ def main(argv=None) -> int:
 # reviewer approved the merged head, back to the pool with the findings when not.
 # An approval with nits is an approval: the fleet merges on it (approve-with-nits = merge).
 APPROVED = ("APPROVE", "APPROVE WITH NITS")
+# Routing outcomes the main loop must not read as a recovery. UNAVAILABLE means
+# the merged PR could not be judged at its merged head, so the block stays on:
+# "I could not look" is not "the review asked for changes". REQUEUE_FAILED means
+# the label came off but the ticket is still started, so it is not in the pool.
+UNAVAILABLE, REQUEUE_FAILED = "unavailable", "requeue_failed"
 # The picker never offers these; the same set as cap-ladder.py DEAD_TYPES.
 CLOSED_TYPES = ("completed", "canceled", "duplicate")
 MERGED_PR_Q = """query($id:String!){issue(id:$id){attachments(first:50){nodes{url metadata}}}}"""
@@ -1131,37 +1153,91 @@ def merged_pr(ls, identifier: str) -> str | None:
     return urls[-1] if urls else None
 
 
+def _pr_error(url: str, error: str, head: str = "", files: list | None = None) -> dict:
+    """A pr_facts result that could not judge the merged head. Same keys as a
+    successful read, so a caller never has to tell "missing key" from "no verdict"."""
+    return {"url": url, "head": head, "files": files if files is not None else [],
+            "verdict": None, "review": "", "findings": [], "error": error}
+
+
 def pr_facts(url: str) -> dict:
-    """{url, head, files, verdict, review, findings} for a merged PR. The verdict counts
-    only when the reviewer's record names the PR's head: a verdict on an older head did
-    not read the merged code. Read through gh and the reviewer's own record path rule."""
+    """{url, head, files, verdict, review, findings, error?} for a merged PR.
+
+    The verdict counts only when the reviewer's record names the PR's head: a
+    verdict on an older head did not read the merged code. Every operational
+    failure -- gh missing or red, no head, no file list, an unreadable reviewer
+    record, a record for another head -- returns an `error`. Callers must leave
+    the block alone on it: an unavailable review is not a negative review, and
+    routing it back for another implementation is duplicate work on merged code.
+    Findings are read only after the record matches the merged head, so a stale
+    review's findings cannot travel with a rejected verdict.
+    """
     m = _PR_URL.search(url or "")
     if not m:
-        return {"url": url}
+        return _pr_error(url, "not a GitHub pull URL")
     slug, num = m.group(1), m.group(2)
-    gh = subprocess.run(["gh", "pr", "view", num, "-R", slug, "--json", "headRefOid,files"],
-                        capture_output=True, text=True, timeout=60)
     try:
-        info = json.loads(gh.stdout) if gh.returncode == 0 else {}
-    except ValueError:
-        info = {}
+        gh = subprocess.run(["gh", "pr", "view", num, "-R", slug, "--json", "headRefOid,files"],
+                            capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return _pr_error(url, f"gh pr view could not run: {str(exc)[:160]}")
+    if gh.returncode != 0:
+        detail = (gh.stderr or gh.stdout or "").strip()
+        return _pr_error(url, f"gh pr view exited {gh.returncode}: {detail[:160]}")
+    try:
+        info = json.loads(gh.stdout)
+    except ValueError as exc:
+        return _pr_error(url, f"gh pr view returned invalid JSON: {str(exc)[:160]}")
+    if not isinstance(info, dict):
+        return _pr_error(url, "gh pr view returned a non-object")
     head = info.get("headRefOid") or ""
-    rec_path = subprocess.run(
-        ["bash", "-c", '. "$1" >/dev/null 2>&1 || exit 2; verdict_record_path "$2" "$3" "$4"',
-         "_", str(HERE / "repo-slug-lib.sh"), REVIEWS_DIR, slug, num],
-        capture_output=True, text=True).stdout.strip()
+    if not head:
+        return _pr_error(url, "gh pr view returned no headRefOid")
+    if not isinstance(info.get("files"), list):
+        return _pr_error(url, "gh pr view returned no file list", head)
+    files = [f.get("path") for f in info["files"] if isinstance(f, dict) and f.get("path")]
     try:
-        rec = json.load(open(rec_path))
-    except (OSError, ValueError):
-        rec = {}
-    verdict = rec.get("verdict") if head and rec.get("head_sha") == head else None
+        rec_proc = subprocess.run(
+            ["bash", "-c", '. "$1" >/dev/null 2>&1 || exit 2; verdict_record_path "$2" "$3" "$4"',
+             "_", str(HERE / "repo-slug-lib.sh"), REVIEWS_DIR, slug, num],
+            capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return _pr_error(url, f"reviewer record path could not be resolved: {str(exc)[:160]}", head, files)
+    if rec_proc.returncode != 0:
+        detail = (rec_proc.stderr or rec_proc.stdout or "").strip()
+        return _pr_error(url, f"reviewer record path exited {rec_proc.returncode}: {detail[:160]}", head, files)
+    rec_path = rec_proc.stdout.strip()
+    if not rec_path:
+        return _pr_error(url, "reviewer record path is empty", head, files)
+    try:
+        with open(rec_path) as fh:
+            rec = json.load(fh)
+    except (OSError, ValueError) as exc:
+        return _pr_error(url, f"reviewer record unreadable ({type(exc).__name__}: {str(exc)[:120]})",
+                         head, files)
+    if not isinstance(rec, dict):
+        return _pr_error(url, "reviewer record is not a JSON object", head, files)
+    base = {"url": url, "head": head, "files": files, "review": rec.get("review") or ""}
+    rec_head = rec.get("head_sha") or ""
+    if not rec_head:
+        return {**base, "verdict": None, "findings": [],
+                "error": "reviewer record names no head_sha, so it cannot be matched to the merged head"}
+    if rec_head != head:
+        return {**base, "verdict": None, "findings": [],
+                "error": (f"reviewer record is for head {rec_head[:8]}, not the merged head {head[:8]}; "
+                          "its verdict and findings were not read")}
+    verdict = str(rec.get("verdict") or "").strip().upper()
+    if not verdict:
+        return {**base, "verdict": None, "findings": [],
+                "error": "reviewer record at the merged head carries no verdict"}
+    text = ""
     try:
         text = open(rec.get("review") or "").read()
     except OSError:
         text = ""
-    return {"url": url, "head": head, "files": [f.get("path") for f in info.get("files") or []],
-            "verdict": verdict, "review": rec.get("review") or "",
-            "findings": [f"{a.lower()}: {b.strip()} ({c.strip()})" for a, b, c in _FINDING_ROW.findall(text)]}
+    return {**base, "verdict": verdict,
+            "findings": [f"{a.lower()}: {b.strip()} ({c.strip()})"
+                         for a, b, c in _FINDING_ROW.findall(text)]}
 
 
 def route_merged(identifier: str, facts: dict, apply: bool) -> tuple[str, str]:
@@ -1169,43 +1245,79 @@ def route_merged(identifier: str, facts: dict, apply: bool) -> tuple[str, str]:
 
     The outcome travels back to _main because a refused label removal leaves the
     ticket parked: reporting that as a recovery, or exiting 0 over it, is the
-    PR #1274 round-1 major.
+    PR #1274 round-1 major. An unreadable PR/review state is UNAVAILABLE and
+    leaves the block on (PR #1306 round 2): absence of a verdict is not a
+    negative review, and routing merged work back for a second implementation
+    is the duplicate the merged-PR check exists to prevent.
     """
     head = (facts.get("head") or "?")[:8]
-    if facts.get("verdict") in APPROVED:
-        why = (f"{facts['url']} merged with {facts['verdict']} recorded at its head {head}; the "
+    url = facts.get("url")
+    if facts.get("error"):
+        return (f"merged PR facts unavailable: {str(facts['error'])[:200]} -- left parked, no route "
+                f"({url})"), UNAVAILABLE
+    verdict = facts.get("verdict")
+    if not verdict:
+        return (f"merged PR {url} at {head}: no reviewer verdict recorded at the merged head "
+                f"-- left parked, no route"), UNAVAILABLE
+    if verdict in APPROVED:
+        why = (f"{url} merged with {verdict} recorded at its head {head}; the "
                f"blocked:capability park is moot (capability_block_expiry.py).")
         if not apply:
-            return (f"merged + {facts['verdict']} at {head}: WOULD clear the block and move it to Done "
-                    f"({facts['url']})"), "dry"
+            return (f"merged + {verdict} at {head}: WOULD clear the block and move it to Done "
+                    f"({url})"), "dry"
         pr_args = [a for f in facts.get("files") or [] if f for a in ("--pr-file", f)]
-        outcome, rc, detail = unblock_then_post(
-            identifier, [("progress", why), ("complete", "--why", why, *pr_args)])
+        outcome, rc, detail = unblock_then_post(identifier, [
+            ("progress", why),
+            ("complete", "--why", why, *pr_args),
+            # A no-op when complete moved it to Done. When the closeout gate
+            # refuses, the ticket is still started and needs this to be in the
+            # pool; without it the label is off and nobody is offered the work.
+            ("requeue", "--exit", "capability-route", "--why",
+             f"merged PR {url} approved but the Done step did not apply", "--agent", "sana"),
+        ])
         if outcome == NOOP:
-            return (f"merged + {facts['verdict']} at {head}: noop, a concurrent run cleared it first "
+            return (f"merged + {verdict} at {head}: noop, a concurrent run cleared it first "
                     f"({detail[:160]})"), outcome
         if outcome == FAILED:
-            return (f"merged + {facts['verdict']} at {head}: unblock did NOT apply ({detail[:160]}) "
+            return (f"merged + {verdict} at {head}: unblock did NOT apply ({detail[:160]}) "
                     f"-- still parked"), outcome
         if outcome == CLEARED_SILENT:
-            return (f"merged + {facts['verdict']} at {head}: block cleared, but the Done step did NOT "
-                    f"finish ({detail[:160]})"), outcome
-        return f"merged + {facts['verdict']} at {head}: {outcome} ({detail[:160]})", outcome
+            if "requeue comment REJECTED" in detail:
+                return (f"merged + {verdict} at {head}: block cleared, but the requeue did NOT apply "
+                        f"({detail[:160]}) -- NOT confirmed back in the pool"), REQUEUE_FAILED
+            return (f"merged + {verdict} at {head}: block cleared, but the Done step did NOT finish "
+                    f"({detail[:160]}); the ticket was requeued to the pool"), outcome
+        return f"merged + {verdict} at {head}: {outcome}, moved to Done ({detail[:160]})", outcome
     findings = facts.get("findings") or []
-    said = facts.get("verdict") or "no verdict recorded at the merged head"
-    note = (f"{facts['url']} merged, review: {said} at {head}. The block is cleared and the "
+    said = verdict
+    note = (f"{url} merged, review: {said} at {head}. The block is cleared and the "
             f"ticket goes back to the pool to fix these on a new PR. Findings ("
             f"{facts.get('review') or 'no review file'}): " + ("; ".join(findings[:6]) or "none listed"))
     if not apply:
         return ((f"merged + {said} at {head}: WOULD clear the block and return it to the pool "
-                 f"with {len(findings)} finding(s) ({facts['url']})"), "dry")
-    outcome, rc, detail = unblock_then_post(identifier, [("progress", note)])
+                 f"with {len(findings)} finding(s) ({url})"), "dry")
+    # REQUEUE FIRST. The progress note says the ticket went back to the pool, so
+    # it must not be posted when the state move failed (stop_on_failure): a
+    # permanent false note is the defect, not the evidence. The helper's order
+    # is also the write order a reader sees on the issue.
+    outcome, rc, detail = unblock_then_post(identifier, [
+        ("requeue", "--exit", "capability-route", "--why",
+         f"{url} merged with {said} at {head}; review findings need a new PR", "--agent", "sana"),
+        ("progress", note),
+    ], stop_on_failure=True, restore_on_failure=True)
     if outcome == NOOP:
         return (f"merged + {said} at {head}: noop, a concurrent run cleared it first ({detail[:160]})"), outcome
     if outcome == FAILED:
+        if "block label restored" in detail:
+            return (f"merged + {said} at {head}: requeue did NOT apply; the block label was restored "
+                    f"({detail[:160]}) -- still parked, the next sweep retries"), outcome
         return (f"merged + {said} at {head}: unblock did NOT apply ({detail[:160]}) -- still parked"), outcome
     if outcome == CLEARED_SILENT:
-        return (f"merged + {said} at {head}: block cleared, but the note did NOT post ({detail[:160]})"), outcome
+        if "requeue comment REJECTED" in detail:
+            return (f"merged + {said} at {head}: block cleared, but the requeue did NOT apply "
+                    f"({detail[:160]}) -- unblocked and still started, NOT back in the pool"), REQUEUE_FAILED
+        return (f"merged + {said} at {head}: block cleared, back to the pool, but the note did NOT post "
+                f"({detail[:160]})"), outcome
     return f"merged + {said} at {head}: {outcome}, back to the pool ({detail[:160]})", outcome
 
 
@@ -1248,7 +1360,8 @@ def _main(argv=None) -> int:
 
     counts = {"pass": 0, ROTATED: 0, "fail": 0, "unprobeable": 0, "unknown": 0,
               "cleared": 0, "cleared_unverified": 0, "already_cleared": 0,
-              "cleared_without_evidence": 0, "unblock_failed": 0}
+              "cleared_without_evidence": 0, "unblock_failed": 0,
+              "merged_route_unavailable": 0, "merged_route_incomplete": 0}
     if not parked:
         print(f"capability-expiry: no issue parked at {BLOCK_LABEL}"
               + (f" in {args.repo_project}" if args.repo_project else ""))
@@ -1277,6 +1390,14 @@ def _main(argv=None) -> int:
             counts["merged"] = counts.get("merged", 0) + 1
             if outcome == FAILED:
                 counts["unblock_failed"] += 1
+            elif outcome == UNAVAILABLE:
+                # The label stays on: the merged PR could not be judged at its
+                # head. It is still blocked, and the run must not look healthy.
+                counts["merged_route_unavailable"] += 1
+            elif outcome == REQUEUE_FAILED:
+                # The label came off, so this is not still_blocked; it is also
+                # not back in the pool, which is the recovery this route owes.
+                counts["merged_route_incomplete"] += 1
             continue
         try:
             probe = recorded_probe(ls, ident, parked_at(ls, ident, block_label_id))
@@ -1365,7 +1486,8 @@ def _main(argv=None) -> int:
         # and a reader asking "how many are still parked" is asking about the
         # BOARD, not about which step fell over. Leaving the refused ones out
         # made the summary add up to a healthier board than Linear held.
-        "still_blocked": counts["fail"] + counts["unblock_failed"],
+        "still_blocked": (counts["fail"] + counts["unblock_failed"]
+                          + counts["merged_route_unavailable"]),
         # ...and named apart, because it is the only still-blocked this process
         # is responsible for: the probe said the capability is there and the
         # write did not land.
@@ -1373,12 +1495,18 @@ def _main(argv=None) -> int:
         "unprobeable": counts["unprobeable"],
         "unrunnable_probe": counts["unknown"],
         "merged_pr": counts.get("merged", 0),
+        # Label still on because the merged PR's review state could not be read.
+        "merged_route_unavailable": counts["merged_route_unavailable"],
+        # Label off, but the ticket did not make it back to the pool.
+        "merged_route_incomplete": counts["merged_route_incomplete"],
         "applied": bool(args.apply),
     }))
     # A refused removal is the recovery path failing, so the process says so in
     # the only field a supervisor reads without parsing. Probe failures are NOT
     # in here: "the capability still is not there" is this job working.
-    return EXIT_PARTIAL if counts["unblock_failed"] else EXIT_OK
+    return EXIT_PARTIAL if (counts["unblock_failed"]
+                            or counts["merged_route_unavailable"]
+                            or counts["merged_route_incomplete"]) else EXIT_OK
 
 
 if __name__ == "__main__":

@@ -454,8 +454,8 @@ SITES = (
     ("route_unprobeable", ("progress", "requeue"), "flag", "route-claude", 2),
     ("route_unprobeable", ("progress", "requeue"), "", "route-cred", 2),
     ("route_unprobeable", (), "", "route-capout", 0),
-    ("route_merged", ("progress", "complete"), "", "merged-approve", 2),
-    ("route_merged", ("progress",), "", "merged-changes", 1),
+    ("route_merged", ("progress", "complete", "requeue"), "", "merged-approve", 2),
+    ("route_merged", ("requeue", "progress"), "", "merged-changes", 2),
 )
 # What the module may touch on the linear-sync module object: reads only.
 LS_READS = ("graphql", "LinearAPIError", "EXIT_NOOP")
@@ -557,8 +557,23 @@ class LoopLinear:
             return {"commentCreate": {"success": True, "comment": {"id": "c"}}}
         if "issueUpdate" in q:
             with self.lock:
-                self.issues[v["id"]]["state"] = (v.get("input") or {}).get("stateId", "s-backlog")[2:]
+                change = v.get("input") or {}
+                if "labelIds" in change:
+                    self.issues[v["id"]]["labels"] = {lid[2:] for lid in change["labelIds"]}
+                else:
+                    self.issues[v["id"]]["state"] = change.get("stateId", "s-backlog")[2:]
             return {"issueUpdate": {"success": True, "issue": {"id": v["id"], "identifier": v["id"]}}}
+        if "issueLabelCreate" in q:
+            name = v["input"]["name"]
+            return {"issueLabelCreate": {"success": True,
+                                         "issueLabel": {"id": "l-" + name, "name": name}}}
+        if "team(id:" in q and "labels(first" in q:
+            with self.lock:
+                names = {"owner:sana", BLOCK}
+                for issue in self.issues.values():
+                    names |= set(issue["labels"])
+            return {"team": {"labels": {"nodes": [
+                {"id": "l-" + n, "name": n} for n in sorted(names)]}}}
         if "states(" in q:
             return {"team": {"states": {"nodes": [{"id": "s-backlog", "name": "backlog", "type": "backlog",
                                                    "position": 0}]}}}

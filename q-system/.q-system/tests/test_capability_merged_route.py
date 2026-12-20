@@ -82,8 +82,9 @@ def test_merged_with_changes_requested_goes_back_to_the_pool_with_findings(world
     assert outcome == "cleared", out
     assert "back to the pool" in out, out
     assert loop.removals.get("ASK-2") == 1
-    assert loop.issues["ASK-2"]["state"] != "completed"
-    assert "the assertion passes only on samples" in loop.comments["ASK-2"][0]
+    assert loop.issues["ASK-2"]["state"] == "backlog", loop.issues["ASK-2"]
+    assert any("Back to Backlog" in c for c in loop.comments["ASK-2"])
+    assert "the assertion passes only on samples" in loop.comments["ASK-2"][-1]
 
 
 def test_a_dry_run_writes_nothing(world):
@@ -142,7 +143,10 @@ def test_a_verdict_counts_only_at_the_merged_head(tmp_path, monkeypatch):
     assert got["findings"] == ["major: the thing is wrong (f.py:3)"]
 
     rec.write_text(json.dumps({"verdict": "APPROVE", "head_sha": "f" * 40, "review": str(review)}))
-    assert mod.pr_facts(url)["verdict"] is None   # an approval of an older head did not read the merge
+    stale = mod.pr_facts(url)
+    assert stale["verdict"] is None   # an approval of an older head did not read the merge
+    assert stale.get("error"), stale
+    assert stale["findings"] == [], stale
 
 
 def test_an_approved_merge_with_unchecked_done_items_is_not_moved_to_done(world):
@@ -153,8 +157,9 @@ def test_an_approved_merge_with_unchecked_done_items_is_not_moved_to_done(world)
     out, outcome = mod.route_merged("ASK-4", {"url": "https://github.com/o/r/pull/4", "head": "a" * 40,
                                             "files": ["src/x.py"], "verdict": "APPROVE"}, True)
     assert loop.removals.get("ASK-4") == 1
-    assert loop.issues["ASK-4"]["state"] != "completed"
+    assert loop.issues["ASK-4"]["state"] == "backlog", loop.issues["ASK-4"]
     assert "complete comment REJECTED" in out and "unchecked" in out, out
+    assert any("Back to Backlog" in c for c in loop.comments["ASK-4"])
 
 
 def test_approve_with_nits_is_an_approval(world):
@@ -212,3 +217,121 @@ def test_a_closed_ticket_with_a_merged_pr_is_not_routed(monkeypatch):
     monkeypatch.setattr(mod, "pr_facts", lambda url: pytest.fail("routed a canceled ticket"))
     monkeypatch.setattr(mod, "run_probe", lambda spec: pytest.fail("probed a canceled merged park"))
     assert mod._main(["--repo-project", "P"]) == 0
+
+def test_a_failed_requeue_is_not_reported_as_back_to_the_pool(world, monkeypatch):
+    mod, loop = world
+    real_sync = mod._sync
+
+    def sync(*args):
+        if args[0] == "requeue":
+            return 1, "Linear refused issueUpdate"
+        return real_sync(*args)
+
+    monkeypatch.setattr(mod, "_sync", sync)
+    out, outcome = mod.route_merged("ASK-2R", {"url": "https://github.com/o/r/pull/2", "head": "b" * 40,
+                                               "verdict": "REQUEST CHANGES", "review": "/r.md",
+                                               "findings": ["major: x (f.py:1)"]}, True)
+    assert outcome == "failed", out
+    assert "still parked" in out and "next sweep retries" in out, out
+    assert loop.removals.get("ASK-2R") == 1
+    assert "blocked:capability" in loop.issues["ASK-2R"]["labels"], loop.issues["ASK-2R"]
+    assert loop.issues["ASK-2R"]["state"] == "started", loop.issues["ASK-2R"]
+    assert not any("goes back to the pool" in c for c in loop.comments.get("ASK-2R", []))
+
+
+def test_unavailable_pr_facts_leave_the_ticket_parked(world):
+    mod, loop = world
+    out, outcome = mod.route_merged("ASK-7U", {
+        "url": "https://github.com/o/r/pull/7", "head": "", "error": "gh pr view exited 1"}, True)
+    assert outcome == "unavailable", out
+    assert "left parked" in out, out
+    assert not loop.removals and not loop.comments
+
+
+def test_no_verdict_at_the_merged_head_is_not_a_changes_requested_route(world):
+    mod, loop = world
+    out, outcome = mod.route_merged("ASK-7N", {
+        "url": "https://github.com/o/r/pull/7", "head": "a" * 40, "verdict": None}, True)
+    assert outcome == "unavailable", out
+    assert "left parked" in out, out
+    assert not loop.removals and not loop.comments
+
+
+def test_a_missing_reviewer_record_is_an_error_not_a_negative_verdict(tmp_path, monkeypatch):
+    mod = _load("cbe_missing_rec", SCRIPTS / "capability_block_expiry.py")
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    gh = bin_ / "gh"
+    gh.write_text("#!/bin/sh\necho '{\"headRefOid\": \"" + "e" * 40 + "\", \"files\": []}'\n")
+    gh.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_}:{os.environ['PATH']}")
+    monkeypatch.setattr(mod, "REVIEWS_DIR", str(tmp_path / "reviews"))
+    facts = mod.pr_facts("https://github.com/o/r/pull/5")
+    assert facts["verdict"] is None
+    assert facts.get("error"), facts
+
+
+def test_a_failed_requeue_exits_partial(monkeypatch, capsys):
+    mod = _load("cbe_requeue_main", SCRIPTS / "capability_block_expiry.py")
+
+    class LS:
+        class LinearAPIError(Exception):
+            pass
+        EXIT_NOOP = 4
+
+    monkeypatch.setattr(mod, "_load_linear_sync", lambda: LS())
+    monkeypatch.setattr(mod, "blocked_issues", lambda *a: [
+        {"identifier": "ASK-6R", "state": {"type": "started"},
+         "labels": {"nodes": [{"id": "l", "name": mod.BLOCK_LABEL}]}}])
+    monkeypatch.setattr(mod, "merged_pr", lambda ls, ident: "https://github.com/o/r/pull/6")
+    monkeypatch.setattr(mod, "pr_facts", lambda url: {
+        "url": url, "head": "a" * 40, "verdict": "REQUEST CHANGES",
+        "findings": ["major: x (f.py:1)"]})
+
+    def sync(*args):
+        if args[0] == "unblock":
+            return 0, "removed"
+        if args[0] == "requeue":
+            return 1, "Linear refused issueUpdate"
+        return 0, "ok"
+
+    monkeypatch.setattr(mod, "_sync", sync)
+    rc = mod._main(["--repo-project", "P", "--apply"])
+    out = capsys.readouterr().out
+
+    assert rc == mod.EXIT_PARTIAL, out
+    assert '"unblock_failed": 1' in out, out
+    assert '"merged_route_incomplete": 0' in out, out
+    assert "still parked" in out, out
+
+
+def test_the_sweep_fails_closed_when_gh_is_unavailable(tmp_path, monkeypatch, capsys):
+    mod = _load("cbe_gh_down", SCRIPTS / "capability_block_expiry.py")
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    gh = bin_ / "gh"
+    gh.write_text("#!/bin/sh\necho 'gh: network down' >&2\nexit 1\n")
+    gh.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_}:{os.environ['PATH']}")
+    monkeypatch.setattr(mod, "REVIEWS_DIR", str(tmp_path / "reviews"))
+
+    class LS:
+        class LinearAPIError(Exception):
+            pass
+        EXIT_NOOP = 4
+
+    monkeypatch.setattr(mod, "_load_linear_sync", lambda: LS())
+    monkeypatch.setattr(mod, "blocked_issues", lambda *a: [
+        {"identifier": "ASK-8U", "state": {"type": "backlog"},
+         "labels": {"nodes": [{"id": "l", "name": mod.BLOCK_LABEL}]}}])
+    monkeypatch.setattr(mod, "merged_pr", lambda ls, ident: "https://github.com/o/r/pull/8")
+    calls = []
+    monkeypatch.setattr(mod, "_sync", lambda *a: calls.append(a) or (0, "ok"))
+
+    rc = mod._main(["--repo-project", "P", "--apply"])
+    out = capsys.readouterr().out
+
+    assert rc == mod.EXIT_PARTIAL, out
+    assert '"merged_route_unavailable": 1' in out, out
+    assert "left parked" in out, out
+    assert calls == [], calls
