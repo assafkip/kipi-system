@@ -55,7 +55,23 @@ def _bedrock() -> tuple[str, str]:
     return profile, region
 
 
+# THE PROMPT IS WRITTEN FOR A REVIEWER WITH TOOLS (ASK-7446). Codex can run the
+# tests it asks for; Kimi on Converse cannot. On 2026-12-19 Kimi answered PRs
+# #1288, #1289 and chief #680 with one sentence ("I'll inspect ... run the tests")
+# and stopped, so every Codex outage fell to the degraded Opus seat. This
+# preamble goes first so the instructions below it read as context, not steps.
+NO_TOOLS_PREAMBLE = (
+    "You are the third reviewer in a chain and you have NO tools: you cannot run "
+    "commands, run tests, or open files. Everything you can see is in this message. "
+    "Where the instructions below ask you to run or open something, judge from the "
+    "inlined PR text instead and say what you could not verify. Do not describe a "
+    "plan or what you will do. Write the complete review now, in the exact output "
+    "format the instructions require, ending with the VERDICT line.\n\n"
+)
+
+
 def build_prompt(prompt: str, context_dir: str | None) -> str:
+    prompt = NO_TOOLS_PREAMBLE + prompt
     if not context_dir:
         return prompt
     parts, used = [prompt], 0
@@ -90,7 +106,12 @@ def converse(model: str, text: str, max_tokens: int, timeout: int) -> str:
     try:
         r = subprocess.run([aws, "bedrock-runtime", "converse", "--profile", profile,
                             "--region", region, "--cli-input-json", f"file://{req_path}",
-                            "--output", "json"],
+                            "--output", "json",
+                            # The CLI's own read timeout is 60 s. A full review with the
+                            # NO_TOOLS_PREAMBLE writes for longer and was cut by it
+                            # (ASK-7446, measured on PR #1289); our subprocess timeout
+                            # is the real bound.
+                            "--cli-read-timeout", str(timeout)],
                            capture_output=True, text=True, timeout=timeout)
     finally:
         os.unlink(req_path)
