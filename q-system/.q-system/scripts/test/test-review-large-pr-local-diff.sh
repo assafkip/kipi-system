@@ -88,6 +88,7 @@ case "\$*" in
       406)      echo "could not find pull request diff: HTTP 406: Sorry, the diff exceeded the maximum number of files (300). Consider using 'List pull requests files' API" >&2 ;;
       406lines) echo "could not find pull request diff: HTTP 406: Sorry, the diff exceeded the maximum number of lines (20000)." >&2 ;;
       other406) echo "HTTP 406: Not Acceptable" >&2 ;;
+      escape)   echo "the diff contains terminal escape sequences; pass --allow-escape-sequences to output it anyway" >&2 ;;
       500)      echo "HTTP 500: server error" >&2 ;;
     esac
     exit 1 ;;
@@ -343,4 +344,11 @@ run_reviewer 406lines "$WORK/r3l.out" 21
 grep -q "building it locally" "$WORK/r3l.out" || fail "R3 lines-406: local diff not built"
 ok "R3 line-count 406: local diff built"
 
+# PR #1340, 2026-12-21: gh refused a diff holding raw ANSI bytes and the review exited 9.
+run_reviewer escape "$WORK/esc.out" 22
+[ "$(cat "$WORK/esc.out.rc")" = 0 ] || fail "escape-byte refusal must build a local diff (exit 0), got $(cat "$WORK/esc.out.rc"): $(tail -3 "$WORK/esc.out")"
+grep -q "building it locally" "$WORK/esc.out" || fail "escape-byte refusal: local diff not built"
+ok "escape-byte refusal: local diff built"
+
 echo "PASS: $PASS checks"
+
