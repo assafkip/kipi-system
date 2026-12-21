@@ -86,6 +86,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # so the ordering this script's whole correctness rests on could only ever be
 # asserted by grepping its source. Unset in production; the defaults are the
 # real skeleton and the real state dir.
+# Sana Linear identity under launchd, which never sources ~/.zshenv (ASK-7533).
+# shellcheck source=linear-identity-env.sh
+. "$SCRIPT_DIR/linear-identity-env.sh"
 SKEL="${KIPI_SKEL:-$(cd "$SCRIPT_DIR/../../.." && pwd)}"
 # SIZE CLASSIFIER FROM THE PINNED SKELETON (ASK-4612). Each issue tree is cut from the
 # target's ORIGIN, and the fleet sync commits the skeleton only in the running checkout,
