@@ -461,6 +461,30 @@ def test_consumers_resolve_through_the_hold_table_in_reader_order():
     assert name == sc.CONSUMER_ICEBOX and floor > 24 * 30
 
 
+def test_blocked_capability_resolves_to_the_installed_nightly_consumer():
+    """ASK-3960 shipped capability_block_expiry.py; the stall must name it."""
+    sc = _load("stall_check_capability_consumer", CHECK)
+    table = sc.load_hold_table()
+    since = sc._ts("2026-12-01T00:00:00Z")
+    name, floor = sc.ticket_consumer(
+        _issue("G", ["owner:sana", "blocked:capability"]), table, since)
+    assert name == "capability_block_expiry.py (com.kipi.capability-expiry)"
+    # PR #1330 r1 major: a block with no probe waits ROUTE_AFTER_DAYS by design, so
+    # the floor is that wait plus one nightly run, read from the consumer itself.
+    expiry = _load("capability_expiry_route_days", CHECK.parent / "capability_block_expiry.py")
+    assert floor == 24 * (expiry.ROUTE_AFTER_DAYS + 1)
+
+    repos = {"o/r": (_merged([1, 1, 2]), [])}
+    blocked = [_issue("ASK-1", ["owner:sana", "blocked:capability"])]
+    # Day 10.5: inside the designed wait, the healthy consumer is not a stall.
+    stalled, _ = sc.decide(repos, blocked, {}, sc._ts("2026-12-11T12:00:00Z"), table)
+    assert stalled == []
+    # Day 16.5: past the route and its nightly run, nothing moved it.
+    stalled, _ = sc.decide(repos, blocked, {}, sc._ts("2026-12-17T12:00:00Z"), table)
+    assert len(stalled) == 1
+    assert stalled[0]["consumer"] == name
+
+
 def test_an_outside_consumer_is_named_not_a_missing_ticket():
     sc = _load("stall_check_outside_consumer", CHECK)
     table = sc.load_hold_table()
