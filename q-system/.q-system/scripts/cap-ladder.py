@@ -363,7 +363,7 @@ def targets() -> list:
 
 def open_prs(slug: str) -> list:
     rc, out = run(GH + ["pr", "list", "-R", slug, "--state", "open", "--limit", "200", "--json",
-                        "number,headRefName,headRefOid,title,baseRefName,url"])
+                        "number,headRefName,headRefOid,title,baseRefName,url,mergeable,isDraft,statusCheckRollup"])
     if rc != 0:
         say(f"WARN gh could not list open PRs in {slug}; its caps wait for the next run")
         return []
@@ -463,6 +463,31 @@ def review_record(reviews: Path, slug: str, pr_number) -> dict:
         return d if isinstance(d, dict) and d.get("usable") is True else {}
     except (OSError, ValueError):
         return {}
+
+
+def _approved_waits():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("approved_waits_ladder", str(HERE / "approved_waits.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def waits_on_github(slug: str, pr: dict | None) -> str:
+    """"PR #N waits on GitHub: ..." for a PR approved at its CURRENT head, or "" (ASK-3866).
+
+    The scar: kipi-system #1304, approved on its head with auto-merge armed at 19:13Z
+    on 2026-12-21, was closed 12 minutes later while CI ran, and its ticket rebuilt
+    twice. Every close in this file (rungs 1-3, SPLIT, CLOSE, BLOCKED-ON, a closed
+    ticket's PR) is reached from main() after this check, so one check covers them.
+    """
+    if not pr:
+        return ""
+    aw = _approved_waits()
+    line = aw.waits_on(review_record(REVIEWS, slug, pr["number"]), pr.get("headRefOid") or "",
+                       pr.get("mergeable") or "UNKNOWN", aw.ci_word(pr.get("statusCheckRollup")),
+                       draft=bool(pr.get("isDraft")))
+    return f"PR #{pr['number']} waits on GitHub: {line}" if line else ""
 
 
 def review_sigs(slug: str, pr_number, reviews: Path, head: str | None) -> list:
@@ -2293,6 +2318,16 @@ def main(argv=None) -> int:
                 continue
             if live(issue, pr):
                 say(f"{issue}: a run is live on it; the ladder looks again at its next run (every 2h)")
+                continue
+            # APPROVED AT ITS HEAD IS NOT CAPPED WORK (ASK-3866). Before the closed-ticket
+            # path on purpose: a canceled or Done ticket does not outrank an approval of
+            # the PR's own head, and pr-owner.py already merges an approved, green PR
+            # whatever its ticket says. No rung is spent and nothing is stamped, so the
+            # next run reads it again: CI red, a moved head or a conflict climbs as today.
+            kept = waits_on_github(slug, pr)
+            if kept:
+                say(f"{issue}: {kept}; no rung is spent, the ladder looks again at its next run")
+                report.append({"issue": issue, "rung": row.get("rung", 0), "waiting_on": kept})
                 continue
             if pr and t.get("state_type") in DEAD_TYPES:
                 # THE PR IS THE UNIT OF WORK, NOT THE TICKET (ASK-7106). This was a silent

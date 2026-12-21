@@ -229,7 +229,8 @@ COMMENT_CREATE = """mutation($input:CommentCreateInput!){commentCreate(input:$in
 COMMENT_UPDATE = """mutation($id:String!,$input:CommentUpdateInput!){commentUpdate(id:$id,input:$input){success}}"""
 
 GITHUB_SLUG = re.compile(r"github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/?$")
-PR_FIELDS = "number,url,title,headRefName,isCrossRepository,createdAt,commits,reviews,statusCheckRollup"
+PR_FIELDS = ("number,url,title,headRefName,isCrossRepository,createdAt,commits,reviews,statusCheckRollup,"
+             "headRefOid,mergeable,isDraft")   # the last three: approved_waits (ASK-3866)
 PR_LIMIT = 30
 
 # KILLED REVIEW STUBS (ASK-7321). pr-review-agent.sh renames a verdict-less review to
@@ -571,7 +572,31 @@ def may_close(pr: dict, ctx: dict) -> bool:
     return pr.get("repo") in (ctx.get("closable") or ()) and pr.get("isCrossRepository") is False
 
 
-def _entry_verdict(pr: dict, entry: dict, owner: str, now: datetime, closable: bool) -> tuple:
+_AW: list = []
+
+
+def waits_on_github(pr: dict, reviews) -> str:
+    """"PR #N waits on GitHub: ..." when it is approved at its current head (ASK-3866), or "".
+
+    The sweep read no approval at all: a PR approved at its head whose merge GitHub holds
+    (a required check that never reports) went idle, got its line, and closed 72h later
+    as "stuck". `reviews` comes from ctx, so a test that names no verdict dir reads none.
+    """
+    if not reviews:
+        return ""
+    if not _AW:
+        spec = importlib.util.spec_from_file_location("approved_waits_for_stall_sweep", HERE / "approved_waits.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _AW.append(mod)
+    aw = _AW[0]
+    line = aw.waits_on(aw.record(reviews, pr.get("repo") or "", pr.get("number")), pr.get("headRefOid") or "",
+                       pr.get("mergeable") or "UNKNOWN", aw.ci_word(pr.get("statusCheckRollup")),
+                       draft=bool(pr.get("isDraft")))
+    return f"PR #{pr.get('number')} waits on GitHub: {line}" if line else ""
+
+
+def _entry_verdict(pr: dict, entry: dict, owner: str, now: datetime, closable: bool, kept: str = "") -> tuple:
     """("clear" | "close" | "keep", why) for a PR that already has its line."""
     line_at = _ts(entry.get("line_at"))
     if line_at is None:
@@ -589,6 +614,10 @@ def _entry_verdict(pr: dict, entry: dict, owner: str, now: datetime, closable: b
         # PR #1085 review, major 3: a close the API keeps refusing (archived repo, lost
         # scope) retried hourly and exited red forever, masking the job's next real failure.
         return "keep", f"close refused {MAX_CLOSE_TRIES} times; its line {entry.get('linear')} stands"
+    if kept:
+        # Its line stays open on Sana's board: that line, and the worker's WIP backstop,
+        # are what end an approved PR GitHub never merges. CI red makes kept "" again.
+        return "keep", f"{kept}; its line {entry.get('linear') or '?'} stands, the sweep does not close it"
     return "close", f"idle {CLOSE_AFTER_LINE_HOURS}h after its line {entry.get('linear') or '?'}"
 
 
@@ -615,7 +644,8 @@ def plan_pr_lines(prs: list, state: dict, ctx: dict, now: datetime) -> dict:
         key = pr_key(pr)
         owner = owners.get(pr_issue(pr) or "", "")
         if key in state:
-            verdict, why = _entry_verdict(pr, state[key], owner, now, may_close(pr, ctx))
+            verdict, why = _entry_verdict(pr, state[key], owner, now, may_close(pr, ctx),
+                                          kept=waits_on_github(pr, ctx.get("reviews")))
             out[verdict].append((key, why) if verdict != "close" else (pr, why))
             continue
         hours = idle_hours(pr_last_activity(pr), now)
@@ -1411,7 +1441,7 @@ def stuck_prs(sync, seen: dict, state_dir: str, now: datetime, apply: bool, inco
         return {"file": [], "close": [], "clear": [], "report": [], "failed": [],
                 "excluded": excluded, "state": str(state_path)}
     unread = set()
-    ctx = {"owners": owners, "closable": closable, "repos_read": seen["read"],
+    ctx = {"owners": owners, "closable": closable, "repos_read": seen["read"], "reviews": REVIEWS_DIR,
            "excluded": excluded, "fixers_unread": unread,
            "fixers": pr_fixers(idle, seen["paths"], state_dir, incomplete, unread=unread)}
     d = plan_pr_lines(population, state, ctx, now)

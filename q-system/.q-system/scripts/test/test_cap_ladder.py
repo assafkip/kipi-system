@@ -44,6 +44,10 @@ def write_ladder_copy(path: Path, text: str) -> None:
     shutil.copy(SCRIPTS / "linear_registry.py", path.parent / "linear_registry.py")
     # ASK-7786: and merge-survival.py, the cap-rate counter it loads the same way.
     shutil.copy(SCRIPTS / "merge-survival.py", path.parent / "merge-survival.py")
+    # ASK-3866: and approved_waits.py (with the ci-redrive.py slot rule it imports), which
+    # main() asks for every capped PR before a rung.
+    for name in ("approved_waits.py", "ci-redrive.py"):
+        shutil.copy(SCRIPTS / name, path.parent / name)
 FAILS: list = []
 
 
