@@ -1916,7 +1916,10 @@ def _file_alert_serialized(message: str, fp: str, ln, now: float,
         except Exception:
             issue = {}
         state_type = ((issue.get("state") or {}).get("type") or "").lower()
-        still_open = bool(issue.get("id")) and state_type not in ("completed", "canceled")
+        # "duplicate" is closed on this team too (ASK-7845): read as open, a
+        # refire was counted onto a closed duplicate and never filed.
+        still_open = bool(issue.get("id")) and state_type not in (
+            "completed", "canceled", "duplicate")
         if still_open:
             # Keep the UUID Linear just returned. An adopted ticket arrives here
             # carrying its identifier (ASK-n); commentCreate and the state file
