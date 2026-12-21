@@ -9,11 +9,23 @@ CHECK="${KIPI_CHECK_LINEAR_IDENTITY:-$HOME/projects/consulting/automation/check_
 pass=0; fail=0
 ok(){ echo "  ok   $1"; pass=$((pass+1)); }
 no(){ echo "  FAIL $1"; fail=$((fail+1)); }
-[ -f "$CHECK" ] || { echo "SKIP: $CHECK not present"; exit 0; }
-
 FH="$(mktemp -d)"
 trap 'python3 -c "import shutil,sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" "$FH"' EXIT
 mkdir -p "$FH/.config/kipi"
+# A box without the consulting checkout (CI) must still run every assertion, never skip: fall back to a
+# stand-in that mirrors the real check's resolve(): env == Sana token file -> pass, else founder -> exit 2.
+if [ ! -f "$CHECK" ]; then
+  CHECK="$FH/stub_check.py"
+  cat >"$CHECK" <<'PY'
+import os, sys
+from pathlib import Path
+h = Path.home() / ".config/kipi"
+env = os.environ.get("KIPI_LINEAR_API_KEY", "").strip()
+sana = (h / "linear-sana-token").read_text().strip() if (h / "linear-sana-token").exists() else ""
+sys.exit(0 if env and env == sana else 2)
+PY
+  echo "  note consulting checker absent: using the stand-in"
+fi
 printf 'fake-sana-token\n' >"$FH/.config/kipi/linear-sana-token"
 printf 'fake-founder-key\n' >"$FH/.config/kipi/linear-api-key"
 # The check also wants the managed ~/.zshenv block present (it is, on the real machine); fake it.
