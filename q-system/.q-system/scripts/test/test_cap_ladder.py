@@ -62,7 +62,10 @@ a = sys.argv[1:]
 slug = a[a.index("-R") + 1] if "-R" in a else ""
 def save(): json.dump(w, open(world, "w"))
 if a[:2] == ["pr", "list"] and "merged" in a:
-    print(json.dumps(w.get("merged", {}).get(slug, [])))     # ASK-7786 cap-rate denominator
+    rows = w.get("merged", {}).get(slug, [])                 # ASK-7786 cap-rate denominator
+    if "--base" in a:                                         # honoured, so a base filter shows (PR #1324 r1)
+        rows = [p for p in rows if p.get("baseRefName", "main") == a[a.index("--base") + 1]]
+    print(json.dumps(rows))
 elif a[:2] == ["pr", "list"]:
     print(json.dumps([p for p in w.get(slug, []) if p["state"] == "OPEN"]))
 elif a[:2] == ["pr", "view"]:

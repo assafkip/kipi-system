@@ -1581,7 +1581,7 @@ def split_gate(slug: str, pr: dict | None) -> tuple:
     end = now()
     start = end - timedelta(weeks=CAP_RATE_WEEKS)
     try:
-        prs = merge_survival.load_prs("", (pr or {}).get("baseRefName") or "main", start, 1000, None,
+        prs = merge_survival.load_prs("", "", start, 1000, None,   # every base: PR #1324 r1
                                       gh=GH, slug=slug)
         caps = merge_survival.load_caps(str(REVIEWS), slug, review_cap_rounds())
     except merge_survival.SourceError as e:

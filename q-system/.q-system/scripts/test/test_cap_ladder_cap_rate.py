@@ -32,12 +32,13 @@ spec.loader.exec_module(T)
 SPLIT_ANSWER = T.RCA + "DECISION: SPLIT\nSUBTICKET: part one :: one works\nSUBTICKET: part two :: two works\n"
 
 
-def rate_world(capped: int, merged: int = 20):
+def rate_world(capped: int, merged: int = 20, off_main: int = 0):
     """decision_world (rung 4, the agent answers SPLIT) plus a cap-rate history for o/r."""
     td, env = T.decision_world([SPLIT_ANSWER, SPLIT_ANSWER])
     now = datetime.fromisoformat(env["CAP_LADDER_NOW"])
     prs = [{"number": 100 + i, "headRefName": f"sana/ask-{100 + i}", "title": f"t (ASK-{100 + i})",
             "mergedAt": (now - timedelta(days=1 + i)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "baseRefName": "release" if i < off_main else "main",
             "mergeCommit": {"oid": f"{i:040x}"}} for i in range(merged)]
     T.world(env, merged={"o/r": prs})
     reviews = Path(env["CAP_LADDER_REVIEWS"])
@@ -65,8 +66,8 @@ def routed(env: dict) -> bool:
             and any(c[0] == "progress" and "SPLIT off, routed to rescope" in c[2] for c in sync))
 
 
-def low_rate_routes(script: Path) -> tuple:
-    td, env = rate_world(capped=1)
+def low_rate_routes(script: Path, off_main: int = 0) -> tuple:
+    td, env = rate_world(capped=1, off_main=off_main)
     try:
         dry = T.ladder(env, script=script)
         out = T.ladder(env, "--apply", script=script)
@@ -80,6 +81,10 @@ def case_cap_rate(script: Path = T.LADDER) -> None:
     T.check("1 capped in 20 merged (5%): rung 4 plans no SPLIT, routes to rescope (needs-scope, DoR redraft)",
             ok, out[-600:])
     T.check("1 capped in 20 merged: the dry run names the route", dry_ok, out[-400:])
+    # PR #1324 review round 1, major: the denominator is every base, like the numerator.
+    # 1 cap / 9 on main would be 11% and split; 1 / 20 over all bases is 5% and routes.
+    ok, _, out = low_rate_routes(script, off_main=11)
+    T.check("1 capped in 20 merged, 11 of them on another base: still 5%, still routed", ok, out[-600:])
 
     td, env = rate_world(capped=4)
     try:

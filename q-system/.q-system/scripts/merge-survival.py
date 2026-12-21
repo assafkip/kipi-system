@@ -64,7 +64,7 @@ import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 
-GH_FIELDS = "number,headRefName,mergeCommit,mergedAt,title"
+GH_FIELDS = "number,headRefName,baseRefName,mergeCommit,mergedAt,title"
 ASK_RE = re.compile(r"\bASK-(\d+)\b", re.IGNORECASE)
 REVERTS_SHA_RE = re.compile(r"This reverts commit ([0-9a-f]{7,40})")
 REVERT_TITLE_RE = re.compile(r'Revert ".*?\(#(\d+)\)"')
@@ -103,8 +103,12 @@ def load_prs(repo: str, base: str, since: datetime, limit: int, prs_json: str | 
         if os.environ.get("PYTEST_CURRENT_TEST") and gh is None:
             raise SourceError("refused: live gh read under pytest (pass --prs-json)")
         # gh and slug: cap-ladder.py passes its own gh seam and the PR's repo (ASK-7786).
-        cmd = list(gh or ["gh"]) + ["pr", "list", "--state", "merged", "--base", base, "--limit", str(limit),
+        # base "" lists every base: the cap rate's denominator is the whole repo, like its
+        # numerator (PR #1324 review round 1, major). The survival table filters by base itself.
+        cmd = list(gh or ["gh"]) + ["pr", "list", "--state", "merged", "--limit", str(limit),
                                     "--search", f"merged:>={since.date().isoformat()}", "--json", GH_FIELDS]
+        if base:
+            cmd += ["--base", base]
         if slug:
             cmd += ["-R", slug]
         try:
@@ -128,6 +132,7 @@ def load_prs(repo: str, base: str, since: datetime, limit: int, prs_json: str | 
             merged_at = _parse_ts(row["mergedAt"])
             oid = ((row.get("mergeCommit") or {}).get("oid") or "").lower()
             out.append({"number": int(row["number"]), "branch": row.get("headRefName") or "",
+                        "base": row.get("baseRefName") or "",
                         "title": row.get("title") or "", "merged_at": merged_at, "oid": oid})
         except (KeyError, TypeError, ValueError) as e:
             raise SourceError(f"PR row unreadable ({e}): {str(row)[:200]}")
@@ -387,15 +392,18 @@ def main(argv=None) -> int:
     ref = a.git_ref or f"origin/{a.base}"
     start = _week_start(now) - timedelta(weeks=a.weeks - 1)
     try:
-        prs = load_prs(a.repo, a.base, start, a.limit, a.prs_json)
+        prs_all = load_prs(a.repo, "", start, a.limit, a.prs_json)
         commits, git_label = load_commits(a.repo, ref, start)
     except SourceError as e:
         print(f"merge-survival: COULD NOT READ, no rate reported: {e}", file=sys.stderr)
         return 3
-    gh_label = f"--prs-json {a.prs_json}" if a.prs_json else f"gh pr list --state merged --base {a.base} in {a.repo}"
+    gh_label = f"--prs-json {a.prs_json}" if a.prs_json else f"gh pr list --state merged (all bases; survival keeps base {a.base}) in {a.repo}"
+    # Survival is about --base (its reverts are read from origin/<base>); a row with no
+    # baseRefName (an older --prs-json fixture) counts as on --base.
+    prs = [p for p in prs_all if p["base"] in ("", a.base)]
     rep = report(prs, commits, prefixes, a.weeks, a.fix_days, now)
     rep["sources"] = [gh_label + f" ({len(prs)} PRs)", f"git log {git_label} ({len(commits)} commits)"]
-    rep["cap_rate"] = cap_section(a, prs, now)
+    rep["cap_rate"] = cap_section(a, prs_all, now)
     print(json.dumps(rep, indent=1) if a.json else render(rep, rep["sources"]))
     return 0
 

@@ -245,6 +245,22 @@ def test_cap_rate_per_week_from_the_reviewer_records(tmp_path):
     assert "2026-12-07       4       3       75%   capped #5, #6, #11" in text, text
 
 
+def test_cap_rate_denominator_is_every_base_survival_is_one(tmp_path):
+    """PR #1324 review round 1, major: capped PRs are counted on any base, so merged PRs
+    are too. The survival table keeps --base."""
+    repo = _repo(tmp_path)
+    reviews = tmp_path / "reviews"
+    reviews.mkdir()
+    _verdict(reviews, "o_r", 5, "REQUEST CHANGES", 3, "2026-12-08T10:00:00Z")
+    prs = [dict(_pr(n, f"sana/ask-{n}", f"t{n}", None, "2026-12-08T10:00:00Z"),
+                baseRefName="main" if n <= 2 else "release") for n in (1, 2, 3, 4)]
+    res = _run(tmp_path, repo, prs, "--reviews", str(reviews), "--slug", "o/r")
+    out = json.loads(res.stdout)
+    cap = next(w for w in out["cap_rate"]["weeks"] if w["week"] == "2026-12-07")
+    assert cap["merged"] == 4 and cap["rate"] == 0.25, cap
+    assert _week(res.stdout, "2026-12-07")["merged"] == 2, "survival counts --base main only"
+
+
 def test_cap_rate_unreadable_is_named_not_zero(tmp_path):
     repo = _repo(tmp_path)
     prs = [_pr(1, "sana/ask-1", "t", None, "2026-12-08T10:00:00Z")]
