@@ -212,6 +212,9 @@ cfg["shell"] = sys.argv[1]
 # to Linear through `kipi linear` over bash, never the MCP, so its tools go.
 tools = cfg.get("tools") if isinstance(cfg.get("tools"), dict) else {}
 tools["linear_*"] = False
+# Kimi, the fallback link, refuses miyo's read_file, edit_file and create_file
+# ("invalid_prompt", bisected 2026-12-21). A build never reads the founder's notes.
+tools["miyo_*"] = False
 cfg["tools"] = tools
 print(json.dumps(cfg, separators=(",", ":")))
 PY

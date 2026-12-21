@@ -324,7 +324,7 @@ class ErgoBuildBudget(unittest.TestCase):
         r = self.build()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         config = json.loads((self.tmp / "config").read_text())
-        self.assertEqual(config["tools"], {"linear_*": False}, config)
+        self.assertEqual(config["tools"], {"linear_*": False, "miyo_*": False}, config)
 
     def test_wrapper_runs_zsh_and_bash_as_a_login_shell(self):
         # PR #1286 review, major: a non-login zsh never reads the profile, so

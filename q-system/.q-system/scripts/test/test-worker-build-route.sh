@@ -69,11 +69,20 @@ printf '#!/usr/bin/env bash\nexit 0\n' > "$WORK/notify.sh"
 cat > "$STUB/claude" <<SH
 #!/usr/bin/env bash
 echo "claude \$*" >> "$WORK/claude.calls"
+# CLAUDE_REFUSE=1: the seat is out, in the shape the CLI really prints.
+[ -n "\${CLAUDE_REFUSE:-}" ] && { echo "You've hit your weekly limit"; exit 1; }
 exit 0
 SH
 # opencode: records its argv, and edits the tree the way a build would.
+# OC_REFUSE="ergo kimi": those models refuse the way Bedrock did on 2026-12-21.
 cat > "$STUB/opencode" <<SH
 #!/usr/bin/env bash
+model=""; prev=""
+for a in "\$@"; do [ "\$prev" = "-m" ] && model="\$a"; prev="\$a"; done
+echo "\$model" >> "$WORK/opencode.models"
+for r in \${OC_REFUSE:-}; do
+  case "\$model" in *"\$r"*) printf 'Error: undefined: The model returned the following errors: The provided request is not valid\n'; exit 1 ;; esac
+done
 printf '%s\n' "\$@" > "$WORK/opencode.argv"
 dir=""; prev=""
 for a in "\$@"; do [ "\$prev" = "--dir" ] && dir="\$a"; prev="\$a"; done
@@ -97,7 +106,7 @@ make_skel() {  # make_skel <parent-dir> -> echoes the skeleton path (basename is
 
 run_worker() {  # run_worker <name> <probe-command>
   local skel; skel="$(make_skel "$WORK/run-$1")"
-  rm -f "$WORK/opencode.argv" "$WORK/claude.calls"
+  rm -f "$WORK/opencode.argv" "$WORK/claude.calls" "$WORK/opencode.models"
   PATH="$STUB:$PATH" HOME="$WORK/home-$1" \
      KIPI_SKEL="$skel" KIPI_STATE_DIR="$WORK/state-$1" \
      KIPI_LINEAR_API_URL="http://127.0.0.1:$PORT/graphql" \
@@ -134,17 +143,44 @@ case "$SUBJECTS_R" in
   *) bad "R4: the worker committed the runner's edit" "$(git -C "$SKEL_R" log --all --oneline 2>/dev/null | head -5)" ;;
 esac
 
-run_worker u false > /dev/null
-if [ ! -f "$WORK/opencode.argv" ] && [ ! -s "$WORK/claude.calls" ]; then
-  ok "U1: Bedrock unreachable -> no opencode build and no claude build"
+# THE FALLBACK CHAIN (founder 2026-12-21, ASK-7844): Ergo, then Kimi, then Opus.
+charged() { python3 -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get('ASK-811',{}).get('count',0)>0 else 1)" "$WORK/state-$1/linear-worker-attempts.json" 2>/dev/null; }
+
+SKEL_K="$(OC_REFUSE="ergo" run_worker k true)"
+MODELS_K="$(tr '\n' ' ' < "$WORK/opencode.models" 2>/dev/null)"
+if [ "$MODELS_K" = "amazon-bedrock/us.amazon.ergo-1.0 amazon-bedrock/us.moonshotai.kimi-k3.1 " ] && [ ! -s "$WORK/claude.calls" ] \
+   && git -C "$SKEL_K" log --all --format=%s 2>/dev/null | grep -q "build edits"; then
+  ok "C1: Ergo refused -> Kimi built it in the same run, claude never called"
 else
-  bad "U1: unreachable runs nothing" "opencode argv: $(cat "$WORK/opencode.argv" 2>/dev/null) claude: $(cat "$WORK/claude.calls" 2>/dev/null)"
+  bad "C1: Ergo refused -> Kimi" "models: '$MODELS_K' claude: $(cat "$WORK/claude.calls" 2>/dev/null); log: $(grep -a 'ASK-811' "$WORK/state-k/linear-worker.log" 2>/dev/null | tail -4)"
 fi
-if grep -aq "bedrock is unreachable" "$WORK/state-u/linear-worker.log" 2>/dev/null \
-   && ! python3 -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get('ASK-811',{}).get('count',0)>0 else 1)" "$WORK/state-u/linear-worker-attempts.json" 2>/dev/null; then
-  ok "U2: the unreachable line is logged and the issue is charged no attempt (a hold)"
+
+OC_REFUSE="ergo kimi" run_worker o true > /dev/null
+if grep -q -- "--model claude-opus-5" "$WORK/claude.calls" 2>/dev/null \
+   && [ "$(grep -c . "$WORK/opencode.models" 2>/dev/null)" = "2" ]; then
+  ok "C2: Ergo and Kimi refused -> the Opus seat built it"
 else
-  bad "U2: hold, no attempt" "attempts: $(cat "$WORK/state-u/linear-worker-attempts.json" 2>/dev/null); log tail: $(tail -5 "$WORK/state-u/linear-worker.log" 2>/dev/null)"
+  bad "C2: Ergo, Kimi refused -> Opus" "models: $(tr '\n' ' ' < "$WORK/opencode.models" 2>/dev/null) claude: $(cat "$WORK/claude.calls" 2>/dev/null)"
+fi
+
+OC_REFUSE="ergo kimi" CLAUDE_REFUSE=1 run_worker h true > /dev/null
+if [ -s "$WORK/claude.calls" ] && ! charged h; then
+  ok "C3: all three refused -> a hold, no attempt charged"
+else
+  bad "C3: all refused -> hold" "claude: $(cat "$WORK/claude.calls" 2>/dev/null) attempts: $(cat "$WORK/state-h/linear-worker-attempts.json" 2>/dev/null); log: $(tail -4 "$WORK/state-h/linear-worker.log" 2>/dev/null)"
+fi
+
+run_worker u false > /dev/null
+if [ ! -f "$WORK/opencode.models" ] && grep -q -- "--model claude-opus-5" "$WORK/claude.calls" 2>/dev/null; then
+  ok "U1: Bedrock unreachable -> no opencode build, the Opus seat builds"
+else
+  bad "U1: unreachable -> Opus" "opencode: $(cat "$WORK/opencode.models" 2>/dev/null) claude: $(cat "$WORK/claude.calls" 2>/dev/null)"
+fi
+CLAUDE_REFUSE=1 run_worker v false > /dev/null
+if grep -aq "bedrock is unreachable" "$WORK/state-v/linear-worker.log" 2>/dev/null && ! charged v; then
+  ok "U2: Bedrock unreachable and the seat out -> logged, charged no attempt (a hold)"
+else
+  bad "U2: hold, no attempt" "attempts: $(cat "$WORK/state-v/linear-worker-attempts.json" 2>/dev/null); log tail: $(tail -5 "$WORK/state-v/linear-worker.log" 2>/dev/null)"
 fi
 
 echo "PASS $PASS  FAIL $FAIL"
