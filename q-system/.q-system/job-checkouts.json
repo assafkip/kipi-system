@@ -38,6 +38,7 @@
     "com.kipi.new-setup-check",
     "com.kipi.owner-assaf-route",
     "com.kipi.pr-owner",
+    "com.kipi.queue-throughput",
     "com.kipi.review-outcome-watch",
     "com.kipi.spillover-linear-check",
     "com.kipi.stall-check",
