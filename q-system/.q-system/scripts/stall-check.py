@@ -96,9 +96,15 @@ ICEBOX_DAYS = 30            # linear-sync.py ICEBOX_DAYS, the floor when no due 
 # read stalled 2.2h after filing on a healthy night (638 of 667 items, 2026-12-11).
 # Hours, from each job's plist. Keyed by job so a hold-label row's consumer gets
 # its own cadence from the same table.
+# capability-expiry is not its cadence: a block with no probe waits
+# capability_block_expiry.py ROUTE_AFTER_DAYS by design, so a 24h floor read every
+# healthy wait as stalled (PR #1330 r1 major). The wait plus one nightly run; the
+# test pins it to the consumer's own constant.
+CAPABILITY_ROUTE_DAYS = 14
 JOB_CADENCE_H = {"com.kipi.linear-alert-triage": 24, "com.kipi.linear-owner-sweep": 24,
                  "com.kipi.linear-dor": 24, "com.kipi.cap-ladder": 2,
-                 "com.kipi.capability-expiry": 24, "com.kipi.dispatch": 0.25}
+                 "com.kipi.capability-expiry": 24 * (CAPABILITY_ROUTE_DAYS + 1),
+                 "com.kipi.dispatch": 0.25}
 # com.kipi.stall-check StartInterval in hours; the test pins it to the plist. A
 # recorded action must outlive the next run, or `record` (the remedy the filed line
 # names) could never clear an item whose bar is the 2.2h pooled p85 (PR #1091 r1,
