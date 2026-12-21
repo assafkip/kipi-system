@@ -289,6 +289,24 @@ OUT="$(run_preflight "$KS" "https://github.com/assafkip/not-killswitch.git")"
 { [ "$(printf '%s\n' "$OUT" | grep -c '^FAIL ')" = "1" ] && printf '%s\n' "$OUT" | grep -q '^FAIL kill-switch:'; } \
   && ok "kill-switch: it short-circuits, so it is the only FAIL line even with a wrong pin" \
   || bad "kill-switch is not the only FAIL line, so dispatch-refusals.py would drop a real fault: $OUT"
+# THE LINE NAMES ITS SOURCE (ASK-7759). From 10:51 PM PT 12-20 to 1:07 AM 12-21
+# this file sat in all 9 non-home repos, 225 refusal lines, and nothing said who
+# set it: the pacer, its only writer in the repo, logged 0 switches. The FAIL line
+# now carries the file's first line and its modified time, so the next one is
+# traceable. Still one FAIL line, still a refusal.
+printf 'hold for the migration, set by hand\nsecond line\n' > "$KS/.kipi-no-dispatch"
+TZ=UTC touch -t 202612210651.07 "$KS/.kipi-no-dispatch"
+OUT="$(run_preflight "$KS")"
+{ [ "$(pf_rc "$KS")" != "0" ] && [ "$(printf '%s\n' "$OUT" | grep -c '^FAIL ')" = "1" ] \
+    && printf '%s\n' "$OUT" | grep -q '^FAIL kill-switch:.*first line "hold for the migration, set by hand"' \
+    && printf '%s\n' "$OUT" | grep -q '^FAIL kill-switch:.*modified 2026-12-21T06:51:07Z'; } \
+  && ok "kill-switch: the FAIL line carries the file's first line and its modified time" \
+  || bad "kill-switch line does not name its source (first line and mtime): $OUT"
+: > "$KS/.kipi-no-dispatch"
+OUT="$(run_preflight "$KS")"
+printf '%s\n' "$OUT" | grep -q '^FAIL kill-switch:.*first line (empty)' \
+  && ok "kill-switch: an empty file says so on the FAIL line" \
+  || bad "an empty kill-switch file is not named as empty: $OUT"
 
 # 2b. control-code is RETIRED (ASK-3526), so the target's worker copy is never a
 # reason to refuse. The dispatcher runs the pinned skeleton's worker against
