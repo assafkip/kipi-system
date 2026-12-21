@@ -109,6 +109,8 @@ def _load_linear_registry():
 linear_registry = _load_linear_registry()
 
 MAX_ATTEMPTS = 3                      # linear-worker.sh MAX_ATTEMPTS
+FLEET_MIN_TICKETS = 3                 # rung 0: distinct tickets on one refusing check
+FLEET_WINDOW_HOURS = 24
 RUNG_NAMES = {1: "rca", 2: "runner", 3: "rescope"}
 RUNNER_FLAG = "ladder_runner_codex"   # read by linear-worker.sh ladder_runner_for
 JOB = "cap-ladder.py (com.kipi.cap-ladder, every 2h)"
@@ -122,6 +124,8 @@ def env_path(name: str, default: Path) -> Path:
 STATE = env_path("CAP_LADDER_STATE", HOME / ".local/state/kipi/cap-ladder/state.json")
 ATTEMPTS = env_path("CAP_LADDER_ATTEMPTS", HOME / ".config/kipi/linear-worker-attempts.json")
 REVIEWS = env_path("CAP_LADDER_REVIEWS", HOME / ".config/kipi/pr-reviews")
+WORKER_LOG = env_path("CAP_LADDER_WORKER_LOG",
+                      env_path("KIPI_STATE_DIR", HOME / ".config/kipi") / "linear-worker.log")
 LEDGER = [sys.executable, str(HERE / "attempts-ledger.py")]
 
 
@@ -163,9 +167,9 @@ PS = cmd("CAP_LADDER_PS", ["ps", "-Ao", "pid=,args="])
 # it read the founder's real markers). Under pytest main() refuses unless ALL
 # are redirected (PR #687 review, minor 4).
 LIVE_VARS = ("CAP_LADDER_STATE", "CAP_LADDER_STATUS", "CAP_LADDER_REPORT", "CAP_LADDER_BLOCKERS",
-             "CAP_LADDER_ATTEMPTS", "CAP_LADDER_LINEAR_LOG", "CAP_LADDER_GH", "CAP_LADDER_SYNC",
-             "CAP_LADDER_FABLE", "CAP_LADDER_DRAFTER", "KIPI_LANES_DIR", "KIPI_FOUNDER_NOTIFY_CMD", "CAP_LADDER_ALERT",
-             "CAP_LADDER_ARM")
+              "CAP_LADDER_ATTEMPTS", "CAP_LADDER_LINEAR_LOG", "CAP_LADDER_GH", "CAP_LADDER_SYNC",
+              "CAP_LADDER_FABLE", "CAP_LADDER_DRAFTER", "KIPI_LANES_DIR", "KIPI_FOUNDER_NOTIFY_CMD", "CAP_LADDER_ALERT",
+              "CAP_LADDER_ARM", "CAP_LADDER_WORKER_LOG", "CAP_LADDER_ALERT_TO_LINEAR")
 
 
 def now() -> datetime:
@@ -187,6 +191,89 @@ def run(argv: list, timeout: int = 120) -> tuple[int, str]:
 
 def say(msg: str) -> None:
     print(f"{now().strftime('%Y-%m-%dT%H:%M:%SZ')} cap-ladder: {msg}", flush=True)
+
+
+REFUSING_CHECK_RE = re.compile(r"🥊\s*([A-Za-z0-9_.-]+):")
+COMMIT_REFUSAL_RE = re.compile(
+    r"^(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z) WARN: "
+    r"(?P<issue>[A-Z][A-Z0-9]*-\d+): the commit of the runner's edits was refused\b")
+
+
+def worker_refusal_scan(path: Path, at: datetime | None = None) -> tuple[dict, dict]:
+    """({issue: latest check}, {issue: refusal count}) in the 24h window.
+
+    A commit refusal's WARN names only the ticket. The check that refused it is
+    the nearest lefthook failure summary above it; a repeated WARN line for the
+    same commit reuses that check instead of consuming the next one.
+    """
+    at = at or now()
+    cutoff = at - timedelta(hours=FLEET_WINDOW_HOURS)
+    try:
+        lines = Path(path).read_text(errors="replace").splitlines()
+    except OSError:
+        return {}, {}
+    latest: dict = {}
+    counts: dict = {}
+    seen: dict = {}
+    pending = ""
+    for line in lines:
+        check = REFUSING_CHECK_RE.search(line)
+        if check:
+            pending = check.group(1)
+            continue
+        m = COMMIT_REFUSAL_RE.match(line)
+        if not m:
+            continue
+        ts = datetime.strptime(m.group("ts"), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        key = (m.group("ts"), m.group("issue"))
+        if key in seen:
+            check_name = seen[key]
+            first = False
+        else:
+            check_name = pending
+            seen[key] = check_name
+            pending = ""
+            first = True
+        if not check_name or ts < cutoff or ts > at + timedelta(minutes=5):
+            continue
+        issue = m.group("issue")
+        if first:
+            counts[issue] = counts.get(issue, 0) + 1
+        if issue not in latest or ts >= latest[issue][0]:
+            latest[issue] = (ts, check_name)
+    return {issue: check for issue, (_, check) in latest.items()}, counts
+
+
+def worker_refusal_causes(path: Path, at: datetime | None = None) -> dict:
+    """{issue: refusing check} from each ticket's latest refusal in 24h."""
+    return worker_refusal_scan(path, at)[0]
+
+
+def fleet_refusal_groups(causes: dict, minimum: int = FLEET_MIN_TICKETS) -> dict:
+    """{check: [issues]} for checks that refused this many distinct tickets."""
+    by_check: dict = {}
+    for issue, check in (causes or {}).items():
+        by_check.setdefault(check, set()).add(issue)
+    return {check: sorted(issues) for check, issues in by_check.items()
+            if len(issues) >= minimum}
+
+
+def fleet_alert_message(check: str, issues: list) -> str:
+    return (f"cap-ladder: the {check} pre-commit check refused commits on "
+            f"{len(issues)} tickets in 24h; fix the shared check, not the tickets")
+
+
+def file_fleet_ticket(check: str, issues: list, apply: bool) -> tuple[str, str]:
+    """(ticket, line). One alert-to-linear ticket per refusing check."""
+    msg = fleet_alert_message(check, issues)
+    if not apply:
+        return "", f"[dry] would file one fleet ticket for the {check} refusal"
+    rc, out = run(ALERT_TO_LINEAR + [msg], timeout=180)
+    m = re.search(r"^(?:alert-to-linear: )?(?:filed|repeat #\d+ on) ([A-Z][A-Z0-9]*-\d+)\b",
+                  out, re.M)
+    if rc == 0 and m:
+        return m.group(1), f"fleet refusal {check}: one ticket {m.group(1)} for {', '.join(issues)}"
+    return "", f"fleet refusal {check}: alert-to-linear filed no ticket (rc {rc}); {out[-200:]}"
 
 
 # --- state: one writer, temp + rename under a lock ---------------------------
@@ -611,6 +698,7 @@ def status_resolve(ref: str, note: str = "", by: str = "") -> int:
 SEND_LOCK_WAIT_S = int(os.environ.get("CAP_LADDER_SEND_WAIT_S") or 90)   # env: the test's second-sender case
 NOTIFY_KIND = "The list of your open decisions"   # chief's fallback line reads "<kind> is in the app Chat"
 ALERT = cmd("CAP_LADDER_ALERT", ["bash", str(HERE / "slack-notify.sh")])   # engineering signal -> Sana's triage
+ALERT_TO_LINEAR = cmd("CAP_LADDER_ALERT_TO_LINEAR", [sys.executable, str(HERE / "alert-to-linear.py")])
 _NOTIFY_MOD = None
 
 
@@ -1618,6 +1706,32 @@ def mark_handled(state: dict, issue: str, row: dict, sigs: list, **fields) -> No
     state[issue] = row
 
 
+def fleet_hold(issue: str, target: str, check: str, t: dict, pr: dict | None,
+               slug: str, state: dict, sigs: list, apply: bool, report: list) -> str:
+    """Rung 0: a fleet-wide refusal holds the ticket, never spends a rung."""
+    row = state.get(issue) or {}
+    r = int(row.get("rung", 0))
+    if not apply:
+        return (f"[dry] {issue}: would hold BLOCKED-ON one {check} fleet ticket, "
+                f"{NO_RUNG}")
+    if not target:
+        report.append({"issue": issue, "rung": r, "decision": "BLOCKED-ON", "red": True,
+                       "note": f"the {check} refusal is fleet-wide but its one ticket was not filed"})
+        return f"{issue}: the {check} refusal is fleet-wide; its fleet ticket was not filed, {NO_RUNG}"
+    d = {"kind": "BLOCKED-ON", "target": target, "target_kind": "ticket",
+         "rca": "fleet-refusal"}
+    out = apply_decision(issue, d, t, pr, slug, r, row)
+    if "retries" in out:
+        report.append({"issue": issue, "rung": r, "decision": "BLOCKED-ON", "red": True, "note": out})
+        return out
+    mark_handled(state, issue, row, sigs, rung=r,
+                 decision={"kind": "BLOCKED-ON", "target": target, "target_kind": "ticket",
+                           "fleet_check": check})
+    report.append({"issue": issue, "rung": r, "decision": "BLOCKED-ON",
+                   "waiting_on": f"the {check} fleet ticket {target} to close"})
+    return f"{issue}: rung 0 (fleet-refusal) {out}"
+
+
 def delta_review(issue: str, sigs: list, pr: dict, slug: str, row: dict, state: dict,
                  apply: bool, tgts: list, report: list) -> str | None:
     """The approved-then-moved rung (ASK-5788): ONE review of the delta since the
@@ -1957,6 +2071,9 @@ def main(argv=None) -> int:
                     help="send every unsent ask to chief's phone gate as one message, then exit (the one sender)")
     ap.add_argument("--issue", metavar="ISSUE",
                     help="run this same loop, with every guard, for one capped issue now")
+    ap.add_argument("--fixture", nargs="?", const="", metavar="WORKER_LOG",
+                     help="fixture run: read caps from the worker log's refusals "
+                          "(default CAP_LADDER_WORKER_LOG), then apply rung 0")
     args = ap.parse_args(argv)
     # FIRST, before any verb that writes (round 2, minor: --resolve and
     # --founder-ask ran above this and wrote the real status file under pytest).
@@ -2042,6 +2159,23 @@ def main(argv=None) -> int:
     # was one, and it skipped lane_hold and live() (round 3, finding 1).
     if args.issue:
         caps = {k: v for k, v in caps.items() if k == args.issue}
+    fixture_mode = args.fixture is not None
+    worker_log = Path(args.fixture) if args.fixture else WORKER_LOG
+    refusal_causes = worker_refusal_causes(worker_log)
+    if fixture_mode:
+        for issue, check in refusal_causes.items():
+            caps.setdefault(issue, [f"worker-refusal:{check}"])
+    active = {check: issues for check, issues in fleet_refusal_groups(refusal_causes).items()
+              if any(issue in caps for issue in issues)}
+    fleet_checks = {issue: check for check, issues in active.items() for issue in issues}
+    group_targets = {}
+    for check, issues in sorted(active.items()):
+        target, line = file_fleet_ticket(check, issues, args.apply)
+        say(line)
+        if target:
+            group_targets[check] = target
+    fleet_targets = {issue: group_targets[check] for issue, check in fleet_checks.items()
+                     if check in group_targets}
     state = read_state()
     report: list = []
     lock_path = STATE.with_suffix(".lock")
@@ -2099,6 +2233,11 @@ def main(argv=None) -> int:
                     continue
                 if verdict == "retry":
                     continue      # superseded, not closed: climbing it would spend a rung on dead work
+            if issue in fleet_checks:
+                out = fleet_hold(issue, fleet_targets.get(issue, ""), fleet_checks[issue],
+                                 t, pr, slug, state, sigs, args.apply, report)
+                say(out)
+                continue
             if done >= args.limit:
                 say(f"{issue}: over the limit of {args.limit}; it climbs at the next run")
                 report.append({"issue": issue, "rung": row.get("rung", 0), "waiting_on": "the next run (limit)"})
