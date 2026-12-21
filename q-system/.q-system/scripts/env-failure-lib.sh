@@ -485,3 +485,49 @@ env_alert_release() {  # env_alert_release <state-dir>
   rmdir "$state/$ENV_ALERT_CLAIM_NAME" 2>/dev/null || true
   return 0
 }
+
+# THE SHAPE RULE, BESIDE THE TEXT RULE (ASK-7806). ENV_MARKERS knows only strings
+# already seen, so each new machine fault charged tickets until its text was
+# added: on 2026-12-21 Bedrock's "provided request is not valid" charged 18 runs
+# between 16:21Z and the first HALTED line at 19:19Z, and a verify check that read
+# the machine refused 3 tickets in 24h (cap-ladder.py: "fix the shared check, not
+# the ticket"). One ticket's bad day does not repeat on two others inside an hour;
+# a machine fault does. So the SAME no-PR fault on ENV_SHAPE_TICKETS different
+# tickets inside ENV_SHAPE_WINDOW_S is the machine's, and the caller holds it the
+# way it holds an allowlisted line: env_halt, no charge, one page.
+ENV_SHAPE_TICKETS="${KIPI_ENV_SHAPE_TICKETS:-3}"
+ENV_SHAPE_WINDOW_S="${KIPI_ENV_SHAPE_WINDOW_S:-3600}"
+ENV_SHAPE_LOG_NAME="no-pr-fault-shape.tsv"
+
+# fault_shape_key <ledger-why> -> the fault the shape rule counts, or "" for none.
+# Only the two classes a machine can cause: a refused commit (keyed by the
+# refusing checks of the FIRST refusal, the part before ", then") and a failed
+# run (keyed by its exit code). A no-diff run is left out: "no change needed" is a
+# real answer on many tickets at once (verification tickets), not an outage.
+fault_shape_key() {
+  local why="${1:-}"
+  case "$why" in
+    *"commit refused by "*)
+      why="${why#*commit refused by }"; why="${why%%, then*}"
+      printf 'commit-refused:%s' "$(printf '%s' "$why" | tr -cd 'A-Za-z0-9_.,() -' | cut -c1-80)" ;;
+    "claude run failed rc="*)
+      why="${why#claude run failed rc=}"
+      printf 'run-failed:rc=%s' "$(printf '%s' "${why%%[!0-9]*}" | cut -c1-5)" ;;
+  esac
+  return 0
+}
+
+# fault_shape_seen <state-dir> <issue> <key> [now-epoch] -> 0 when, counting this
+# one, <key> covers ENV_SHAPE_TICKETS different issues inside the window.
+# Records the event first. One line per append, so concurrent workers interleave
+# whole lines; a read never needs a lock. Returns 1 on an empty key or state dir.
+fault_shape_seen() {
+  local state="${1:-}" issue="${2:-}" key="${3:-}" now="${4:-}" log n
+  [ -n "$state" ] && [ -n "$issue" ] && [ -n "$key" ] || return 1
+  [ -n "$now" ] || now="$(date +%s)"
+  log="$state/$ENV_SHAPE_LOG_NAME"
+  printf '%s\t%s\t%s\n' "$now" "$issue" "$key" >> "$log" 2>/dev/null || return 1
+  n="$(tail -n 2000 "$log" 2>/dev/null | awk -F'\t' -v k="$key" -v since="$((now - ENV_SHAPE_WINDOW_S))" \
+        '$3 == k && $1 >= since && !seen[$2]++ { c++ } END { print c + 0 }')"
+  [ "${n:-0}" -ge "$ENV_SHAPE_TICKETS" ]
+}

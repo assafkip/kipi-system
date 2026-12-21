@@ -96,4 +96,29 @@ grep -q 'COMMIT_REFUSED_WHY="$(commit_refused_why' "$SCRIPTS/linear-worker.sh" \
   || fail "the worker no longer records why its commit was refused"
 ok "wiring: worker writes and converge reads the same vocabulary"
 
+# 9. THE SHAPE RULE (ASK-7806): the same no-PR fault on 3 different tickets inside
+# an hour is the machine's. Reasons are the ledger whys the real worker wrote.
+[ "$(fault_shape_key "commit refused by verify")" = "commit-refused:verify" ] || fail "key for a verify refusal: '$(fault_shape_key "commit refused by verify")'"
+[ "$(fault_shape_key "commit refused by verify, then after one rework pass commit refused by pytest")" = "commit-refused:verify" ] \
+  || fail "a rework-pass why must key on its first refusal"
+[ "$(fault_shape_key "claude run failed rc=1")" = "run-failed:rc=1" ] || fail "key for rc=1: '$(fault_shape_key "claude run failed rc=1")'"
+[ -z "$(fault_shape_key "run exited 0 but opened no PR on sana/ask-1 (no output)")" ] || fail "a no-diff run must not be counted as a machine fault"
+ok "fault_shape_key keys refusals by check and failures by exit code, and skips no-diff"
+SH="$(mktemp -d)"; trap 'rm -rf "$SH"' EXIT
+T=1766350000
+fault_shape_seen "$SH" ASK-1 commit-refused:verify "$T" && fail "one ticket is not a shape"
+fault_shape_seen "$SH" ASK-1 commit-refused:verify "$((T+60))" && fail "the same ticket twice is not a shape"
+fault_shape_seen "$SH" ASK-2 commit-refused:pytest "$((T+90))" && fail "a different fault does not add to the count"
+fault_shape_seen "$SH" ASK-2 commit-refused:verify "$((T+120))" && fail "two tickets are not a shape"
+fault_shape_seen "$SH" ASK-3 commit-refused:verify "$((T+180))" || fail "three different tickets inside an hour must read as the machine's"
+ok "the third different ticket with the same fault inside the hour is held; same ticket or other fault is not"
+SH2="$(mktemp -d)"
+fault_shape_seen "$SH2" ASK-1 run-failed:rc=1 "$T"
+fault_shape_seen "$SH2" ASK-2 run-failed:rc=1 "$((T+1800))"
+fault_shape_seen "$SH2" ASK-3 run-failed:rc=1 "$((T+3700))" && fail "a fault older than the window still counted"
+rm -rf "$SH2"
+ok "a fault outside the hour does not count"
+grep -q 'fault_shape_seen "$STATE_DIR" "$ISSUE"' "$SCRIPTS/linear-worker.sh" || fail "the worker does not ask the shape rule before charging"
+ok "wiring: the worker asks the shape rule at its charge sites"
+
 echo "PASS: $PASS/$PASS no-PR reason checks"

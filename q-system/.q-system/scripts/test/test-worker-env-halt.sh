@@ -280,6 +280,48 @@ else
   bad "the worker logs the whole failed-exit line on this Mac" "no say line in $STATE_A6/linear-worker.log"
 fi
 
+# --- S. THE SHAPE RULE: AN UNKNOWN FAULT ON ITS THIRD TICKET IS HELD (ASK-7806) --
+# No marker matches this output, so before ASK-7806 every ticket it reached was
+# charged. Two other tickets already failed the same way inside the hour (seeded
+# in the worker's own shape log), so ASK-811 is the third: held, not charged, the
+# loop stops and one alert names the fault. The output is the shape of a real
+# rc=1 Bedrock failure line the allowlist did not yet know on 2026-12-21.
+STUB_S="$WORK/stub-s"; mkdir -p "$STUB_S"
+cp "$WORK/gh" "$STUB_S/gh"
+cat > "$STUB_S/claude" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "Error: a provider fault no marker names yet (request id 7f3a)"
+exit 1
+SH
+chmod +x "$STUB_S/claude"
+SKEL_S="$(make_skel "$WORK/run-s")"
+STATE_S="$WORK/state-s"; mkdir -p "$STATE_S"
+NOW_S="$(date +%s)"
+printf '%s\t%s\t%s\n' "$((NOW_S-300))" ASK-901 run-failed:rc=1 "$((NOW_S-120))" ASK-902 run-failed:rc=1 > "$STATE_S/no-pr-fault-shape.tsv"
+NOTIFY_S="$WORK/notify-s.log"
+PATH="$STUB_S:$PATH" \
+   KIPI_SKEL="$SKEL_S" KIPI_STATE_DIR="$STATE_S" \
+   KIPI_LINEAR_API_URL="http://127.0.0.1:$PORT/graphql" \
+   KIPI_LINEAR_API_KEY="fixture-key-not-a-secret" \
+   KIPI_PR_REVIEWER="bash $WORK/fake-reviewer.sh" \
+   KIPI_CODEX_RUNNER="bash $WORK/fake-codex.sh" KIPI_SECOND_RUNNER_FALLBACK="" \
+   KIPI_NOTIFY="$WORK/recording-notify.sh" \
+   TEST_NOTIFY_LOG="$NOTIFY_S" \
+   bash "$WORKER" --apply --limit 2 > "$WORK/run-s.out" 2>&1
+RC_S=$?
+CHARGED_S="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('ASK-811',{}).get('count',0))" "$STATE_S/linear-worker-attempts.json" 2>/dev/null || echo 0)"
+if [ "$CHARGED_S" = "0" ] && grep -q "run-failed:rc=1 on 3 different tickets" "$STATE_S/linear-worker.log" 2>/dev/null; then
+  ok "S1: the third ticket with the same unknown fault inside the hour is held, not charged"
+else
+  bad "S1: shape hold, no charge" "count=$CHARGED_S; log: $(grep -a 'ASK-811' "$STATE_S/linear-worker.log" 2>/dev/null | tail -4)"
+fi
+if [ "$RC_S" = "9" ] && ! grep -q "start ASK-812" "$STATE_S/linear-worker.log" 2>/dev/null \
+   && [ "$(grep -c '^NOTIFY' "$NOTIFY_S" 2>/dev/null)" = "1" ]; then
+  ok "S2: ...the loop halts (exit 9, ASK-812 not started) and one alert is sent"
+else
+  bad "S2: halt and one alert" "rc=$RC_S; notify: $(cat "$NOTIFY_S" 2>/dev/null)"
+fi
+
 # --- A5. ON A SUCCESSFUL EXIT ONLY THE MARKER TRAVELS (ASK-3981) --------------
 # Run A's limit line exits 0, so its bytes are the AGENT'S: an issue body can
 # steer them. A one-line answer shaped like a limit line used to carry its tail
