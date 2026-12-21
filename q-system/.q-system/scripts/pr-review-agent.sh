@@ -1795,7 +1795,12 @@ fetch_pr_diff() {
   cat "$_gerr" >&2
   # Both phrases, so a different 406 stays exit 9. "of files" and "of lines" are the
   # same size refusal; a 2872-file PR may get either (PR #1021 review round 1, minor).
+  # gh also refuses a diff holding raw terminal escape bytes (PR #1340, 2026-12-21:
+  # its fixtures carry real ANSI log lines). The bytes are not a hazard in a file the
+  # model reads, so that refusal takes the same local-diff route as a size refusal.
+  if ! grep -qi "contains terminal escape sequences" "$_gerr"; then
   if ! grep -q "406" "$_gerr" || ! grep -qi "exceeded the maximum number of" "$_gerr"; then return "$_rc"; fi
+  fi
   fi
   local _bn _br _mb
   _bn="$(gh pr view "$PR" $KIPI_GH_REPO_ARGS --json baseRefName -q .baseRefName 2>/dev/null || true)"
