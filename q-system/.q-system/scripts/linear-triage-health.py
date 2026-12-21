@@ -1074,6 +1074,15 @@ def write_depth(path: str, counts: dict, *, growing_reads: int, breach_reasons: 
     return update_depth(path, fields)
 
 
+def publish_depth(path: str, counts: dict, **kw) -> dict | None:
+    """write_depth, or None when the file could not be written (the caller fails the run)."""
+    try:
+        return write_depth(path, counts, **kw)
+    except OSError as exc:
+        print(f"queue depth file not written ({exc})", file=sys.stderr)
+        return None
+
+
 def breaches(m: dict) -> list:
     """Which thresholds this measurement crosses. Empty means stay quiet."""
     out = []
@@ -1483,16 +1492,18 @@ def _run(args, holding_lock: bool) -> int:
     # Written by the scheduled --apply run only: a hand-run report must not count as
     # one of the consecutive reads. The breach memory moves only once its alert
     # landed (or none was due), so a failed alert is retried next read.
+    depth_failed = False
     if args.apply and depth is not None:
         landed = not fresh or (not args.no_notify and not alert_failed)
-        try:
-            d = write_depth(depth_path, depth, growing_reads=m["growing_reads"],
-                            breach_reasons=hits,
-                            breach_keys=keys if landed else prev_keys, now=now)
+        # A write that did not land FAILS the run (PR #1359 r1 major): the readers
+        # treat a stale file as "not over the line", so a silent miss is a false GREEN.
+        d = publish_depth(depth_path, depth, growing_reads=m["growing_reads"],
+                          breach_reasons=hits,
+                          breach_keys=keys if landed else prev_keys, now=now)
+        depth_failed = d is None
+        if d is not None:
             say(f"queue depth written: {depth_path} watch={d['watch']} "
                 f"over_line={d['over_line']}")
-        except OSError as exc:
-            print(f"WARN: queue depth file not written ({exc})", file=sys.stderr)
     elif args.apply:
         say("queue depth NOT written: the issue walk was incomplete")
 
@@ -1521,6 +1532,10 @@ def _run(args, holding_lock: bool) -> int:
         print("ALERT FAILED: a threshold was breached and the alert did not send.",
               file=sys.stderr)
         return EXIT_ALERT_FAILED
+    if depth_failed:
+        print(f"WRITE FAILED: the queue depth file {depth_path} was not written",
+              file=sys.stderr)
+        return EXIT_WRITE_FAILED
     if failed_writes:
         attempted = (len(outcomes) + len(m["dormant_routed"])
                      + len(m["dormant_route_failed"]))

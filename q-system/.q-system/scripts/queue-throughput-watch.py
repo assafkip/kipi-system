@@ -475,6 +475,16 @@ def record_depth(report: dict, path: str | None = None) -> dict:
         "throughput_at": report["at"]})
 
 
+def publish_depth(report: dict, incomplete: list, path: str | None = None) -> None:
+    """record_depth, and a write that did not land makes the run INCOMPLETE (exit 9):
+    the readers treat a stale file as "not over the line", so a silent miss is a
+    false GREEN (PR #1359 r1 major)."""
+    try:
+        record_depth(report, path)
+    except OSError as e:
+        incomplete.append(f"depth file not written: {e}")
+
+
 def cmd_run(args) -> int:
     # Under pytest both the state dir and the worker log must be fixtures.
     live_state = not os.environ.get("KIPI_THROUGHPUT_STATE_DIR") or not os.environ.get("KIPI_WORKER_LOG")
@@ -539,10 +549,7 @@ def cmd_run(args) -> int:
         fh.write(row + "\n")
     atomic_write(sd / "latest.json", json.dumps(report, indent=1, sort_keys=True) + "\n")
     if args.apply and not incomplete:
-        try:
-            record_depth(report)
-        except OSError as e:
-            print(f"queue-throughput-watch: depth file not written: {e}", file=sys.stderr)
+        publish_depth(report, incomplete)
 
     print(f"{report['at']} {report['status']} worker_merges={report['worker_merges']} in {WINDOW_H:g}h "
           f"dispatched={report['dispatched']} nothing_ready={report['nothing_ready']} "

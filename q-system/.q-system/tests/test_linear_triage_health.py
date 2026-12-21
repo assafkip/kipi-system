@@ -618,6 +618,11 @@ _SUITE_LOCK_DIR = tempfile.mkdtemp(prefix="kipi-triage-health-suite-")
 def _health_env(**extra):
     env = dict(os.environ)
     env.pop("PYTEST_CURRENT_TEST", None)
+    # Belt to depth_file_path()'s braces: a mutant run that disabled that guard sent
+    # this suite's fixture numbers into the live ~/.config/kipi/queue-depth.json
+    # (ASK-7755, 2026-12-21). A fresh file per run also keeps breach memory per test.
+    env["KIPI_QUEUE_DEPTH_FILE"] = os.path.join(
+        tempfile.mkdtemp(dir=_SUITE_LOCK_DIR), "queue-depth.json")
     env.setdefault("KIPI_TRIAGE_HEALTH_LOCK",
                    os.path.join(_SUITE_LOCK_DIR, "apply.lock"))
     env.update({k: str(v) for k, v in extra.items()})
@@ -1966,3 +1971,35 @@ def _load_path(path, modname):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def test_a_depth_write_that_fails_is_reported_not_swallowed(tmp_path):
+    # PR #1359 r1 major: the scheduled run exited 0 with a stale file behind it.
+    blocker = tmp_path / "a-file"
+    blocker.write_text("")
+    counts = {"open_non_held": 1, "held": 0, "created_24h": 0, "done_24h": 0,
+              "canceled_24h": 0, "buildable": 1}
+    assert health.publish_depth(str(blocker / "queue-depth.json"), counts, growing_reads=0,
+                                breach_reasons=[], breach_keys=[], now=NOW) is None
+    ok = health.publish_depth(str(tmp_path / "queue-depth.json"), counts, growing_reads=0,
+                              breach_reasons=[], breach_keys=[], now=NOW)
+    assert ok is not None and ok["watch"] == "GREEN"
+
+
+def test_an_apply_run_whose_depth_write_failed_exits_nonzero(tmp_path):
+    """The run-level half of the r1 major: launchd must see the failed write."""
+    blocker = tmp_path / "a-file"
+    blocker.write_text("")
+    script = _stage_health_copy(tmp_path, FAKE_SYNC_ROUTED_DORMANT)
+    good = subprocess.run(
+        [sys.executable, str(script), "--apply", "--no-notify", "--dormant-days", "30"],
+        capture_output=True, text=True, timeout=120,
+        env=_health_env(FAKE_COMMENT_SUCCESS=1))
+    assert good.returncode == health.EXIT_OK, good.stderr
+    res = subprocess.run(
+        [sys.executable, str(script), "--apply", "--no-notify", "--dormant-days", "30"],
+        capture_output=True, text=True, timeout=120,
+        env=_health_env(FAKE_COMMENT_SUCCESS=1,
+                        KIPI_QUEUE_DEPTH_FILE=str(blocker / "queue-depth.json")))
+    assert res.returncode == health.EXIT_WRITE_FAILED, res.stderr
+    assert "queue depth file" in res.stderr

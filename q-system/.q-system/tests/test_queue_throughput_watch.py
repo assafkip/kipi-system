@@ -300,3 +300,13 @@ def test_run_under_pytest_without_a_worker_log_fixture_is_refused(tmp_path):
                KIPI_THROUGHPUT_STATE_DIR=str(tmp_path / "state"))
     proc = subprocess.run([sys.executable, str(SCRIPT), "run"], capture_output=True, text=True, env=env)
     assert proc.returncode == 2 and "refused under pytest" in proc.stderr
+
+
+def test_a_depth_write_that_fails_makes_the_run_incomplete(tmp_path):
+    # PR #1359 r1 major: a failed write only warned, so a GREEN run hid a stale file.
+    blocker = tmp_path / "a-file"
+    blocker.write_text("")
+    incomplete = []
+    qtw.publish_depth({"status": "GREEN", "at": qtw.iso(NOW), "red": []}, incomplete,
+                      str(blocker / "queue-depth.json"))
+    assert incomplete and "depth file not written" in incomplete[0]
