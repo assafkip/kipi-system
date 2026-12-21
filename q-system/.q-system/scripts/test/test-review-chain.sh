@@ -305,6 +305,26 @@ $(grep -i 'risk\|seat\|status' "$WORK/out.g9")"
 [ "$(status_of)" = "state=failure" ] || fail "G9: last reviewer-approved is $(status_of), want failure:
 $(cat "$WORK/api.calls")"
 ok "G9: same head, seat spent -> no third start, the hold ends in failure"
+
+# G10. The watcher died after one start (a reboot): the stamp says "1 <dead pid>". The
+# next run on that sha takes the retry itself, and a seat that is still dead ends the hold.
+echo "automation/com.kipi.example-job.plist" > "$WORK/names"
+echo answer > "$WORK/mode.seat"
+run_case ok credit fail
+G10_SHA="$(cat "$WORK/head")"
+printf '1 999999\n' > "$WORK/state/risk-second-seat/example-owner/example-repo__pr-1.$G10_SHA" 2>/dev/null \
+  || printf '1 999999\n' > "$(ls "$WORK"/state/risk-second-seat/*"$G10_SHA" | head -1)"
+printf '{"head_sha": "old", "verdict": "", "usable": false}\n' > "$REVIEWS/codex/example-owner_example-repo__pr-1.verdict.json"
+echo dead > "$WORK/mode.seat"; : > "$WORK/kick.calls"; : > "$WORK/api.calls"
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+    bash "$AGENT" 1 --engine claude --post --full ) > "$WORK/out.g10" 2>&1
+[ "$(calls kick)" = 1 ] || fail "G10: the orphaned retry started $(calls kick) seats, want 1:
+$(grep -i 'seat' "$WORK/out.g10")"
+[ "$(field verdict)" = "" ] || fail "G10: gating verdict=$(field verdict), want empty"
+grep "context=kipi/reviewer-approved" "$WORK/api.calls" | grep -q "state=failure.*started twice" \
+  || fail "G10: no failure naming the dead seat:
+$(cat "$WORK/api.calls")"
+ok "G10: watcher gone after one start -> the next run starts the seat once more, then ends the hold"
 echo answer > "$WORK/mode.seat"
 
 echo "PASS: $PASS cases"

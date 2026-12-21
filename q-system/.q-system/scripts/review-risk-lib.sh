@@ -88,10 +88,12 @@ _risk_seat_run() {   # _risk_seat_run <sha> <seat>: one advisory run, in the for
   KIPI_ROUTE_SEAT="$seat" bash "$SCRIPT_DIR/pr-review-agent.sh" "${args[@]}" >/dev/null 2>&1 || true
 }
 
-_risk_seat_watch() {   # _risk_seat_watch <sha> <seat> <stamp>
+_risk_seat_watch() {   # _risk_seat_watch <sha> <seat> <stamp> [retry]
   local sha="$1" seat="$2" stamp="$3"
-  _risk_seat_run "$sha" "$seat"
-  _risk_seat_answered "$sha" && return 0
+  if [ "${4:-}" != retry ]; then
+    _risk_seat_run "$sha" "$seat"
+    _risk_seat_answered "$sha" && return 0
+  fi
   printf '2 %s\n' "${BASHPID:-$$}" > "$stamp"
   _risk_seat_run "$sha" "$seat"
   _risk_seat_answered "$sha" && return 0
@@ -101,7 +103,7 @@ _risk_seat_watch() {   # _risk_seat_watch <sha> <seat> <stamp>
 risk_kick_second_seat() {
   RISK_SEAT_SPENT=""
   [ "${REPLAY:-0}" = "1" ] && return 0
-  local sha="$1" stamp seat="route" by acct_home starts pid
+  local sha="$1" stamp starts pid
   stamp="${KIPI_STATE_DIR:-$HOME/.local/state/kipi}/risk-second-seat/${REVIEW_SLUG:-repo}__pr-$PR.$sha"
   if [ -f "$stamp" ]; then
     read -r starts pid < "$stamp" 2>/dev/null || true
@@ -112,12 +114,21 @@ risk_kick_second_seat() {
     elif [ "${starts:-1}" -ge 2 ]; then
       RISK_SEAT_SPENT=1
       echo "  second seat spent for ${sha:0:12}: 2 starts, no verdict"
+    elif [ -n "${pid:-}" ]; then
+      # The watcher died after one start (a reboot or a kill): this run takes its retry.
+      echo "  second seat watcher for ${sha:0:12} is gone after 1 start; starting the seat once more"
+      _risk_seat_launch "$sha" "$stamp" retry
     else
       echo "  second seat already started for ${sha:0:12}"
     fi
     return 0
   fi
   mkdir -p "$(dirname "$stamp")" && printf '1\n' > "$stamp"
+  _risk_seat_launch "$sha" "$stamp"
+}
+
+_risk_seat_launch() {   # _risk_seat_launch <sha> <stamp> [retry]
+  local sha="$1" stamp="$2" mode="${3:-}" seat="route" by acct_home
   # A different seat than the approver: both engines walk the same chain, so a
   # plain codex-engine run would ask the same model again.
   by="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("reviewed_by",""))' \
@@ -125,14 +136,15 @@ risk_kick_second_seat() {
   case "$by" in claude*|opus*|anthropic*) seat="route" ;; *) seat="claude" ;; esac
   if [ -n "${KIPI_RISK_SECOND_SEAT_KICK:-}" ]; then
     # The test seam runs the watcher in the foreground, so a fixture reads its outcome.
-    _risk_seat_watch "$sha" "$seat" "$stamp"
+    _risk_seat_watch "$sha" "$seat" "$stamp" "$mode"
     return 0
   fi
   # Never from a fixture world: a run whose HOME is not the account's home would
   # start a real paid review (same guard as kick_cap_ladder).
   acct_home="$(python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)' 2>/dev/null)"
   [ -n "$acct_home" ] && [ "$HOME" = "$acct_home" ] || return 0
-  ( trap '' HUP; printf '1 %s\n' "${BASHPID:-$$}" > "$stamp"; _risk_seat_watch "$sha" "$seat" "$stamp" ) \
+  ( trap '' HUP; [ -n "$mode" ] || printf '1 %s\n' "${BASHPID:-$$}" > "$stamp"
+    _risk_seat_watch "$sha" "$seat" "$stamp" "$mode" ) \
     </dev/null >/dev/null 2>&1 &
   echo "  second seat started for ${sha:0:12} (seat=$seat, engine codex, watcher pid $!)"
 }
