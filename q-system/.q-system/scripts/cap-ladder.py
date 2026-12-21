@@ -108,7 +108,31 @@ def _load_linear_registry():
 
 linear_registry = _load_linear_registry()
 
+
+def _load_merge_survival():
+    # ASK-7786: the cap rate has ONE counter, merge-survival.py's weekly report, so the
+    # number this ladder acts on is the number the report prints. Loaded at import by
+    # explicit path, like linear_registry above, so a missing file fails here, loudly.
+    import importlib.util as _ilu
+    _spec = _ilu.spec_from_file_location("merge_survival_for_ladder", HERE / "merge-survival.py")
+    _mod = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_mod)
+    return _mod
+
+
+merge_survival = _load_merge_survival()
+
 MAX_ATTEMPTS = 3                      # linear-worker.sh MAX_ATTEMPTS
+# ASK-7786. The SPLIT rung filed 28 child tickets in its life and delivered 0
+# (rca-ask6627-prs-never-converge-2026-12-09.md, root cause #4). When the review cap
+# fires on fewer than 1 in 10 merged PRs over the last CAP_RATE_WEEKS, a cap is the
+# exception, not the loop: rung 4+ routes the ticket back through rescope (an RCA, the
+# needs-scope label, a DoR rewrite, the work continues) and never splits it. At or
+# above the line, and when the rate cannot be read, the ladder is unchanged.
+SPLIT_OFF_BELOW = 0.10                # ASK-7786: capped PRs / merged PRs
+CAP_RATE_WEEKS = 4
+FLEET_MIN_TICKETS = 3                 # rung 0: distinct tickets on one refusing check
+FLEET_WINDOW_HOURS = 24
 RUNG_NAMES = {1: "rca", 2: "runner", 3: "rescope"}
 RUNNER_FLAG = "ladder_runner_codex"   # read by linear-worker.sh ladder_runner_for
 JOB = "cap-ladder.py (com.kipi.cap-ladder, every 2h)"
@@ -122,6 +146,8 @@ def env_path(name: str, default: Path) -> Path:
 STATE = env_path("CAP_LADDER_STATE", HOME / ".local/state/kipi/cap-ladder/state.json")
 ATTEMPTS = env_path("CAP_LADDER_ATTEMPTS", HOME / ".config/kipi/linear-worker-attempts.json")
 REVIEWS = env_path("CAP_LADDER_REVIEWS", HOME / ".config/kipi/pr-reviews")
+WORKER_LOG = env_path("CAP_LADDER_WORKER_LOG",
+                      env_path("KIPI_STATE_DIR", HOME / ".config/kipi") / "linear-worker.log")
 LEDGER = [sys.executable, str(HERE / "attempts-ledger.py")]
 
 
@@ -163,9 +189,9 @@ PS = cmd("CAP_LADDER_PS", ["ps", "-Ao", "pid=,args="])
 # it read the founder's real markers). Under pytest main() refuses unless ALL
 # are redirected (PR #687 review, minor 4).
 LIVE_VARS = ("CAP_LADDER_STATE", "CAP_LADDER_STATUS", "CAP_LADDER_REPORT", "CAP_LADDER_BLOCKERS",
-             "CAP_LADDER_ATTEMPTS", "CAP_LADDER_LINEAR_LOG", "CAP_LADDER_GH", "CAP_LADDER_SYNC",
-             "CAP_LADDER_FABLE", "CAP_LADDER_DRAFTER", "KIPI_LANES_DIR", "KIPI_FOUNDER_NOTIFY_CMD", "CAP_LADDER_ALERT",
-             "CAP_LADDER_ARM")
+              "CAP_LADDER_ATTEMPTS", "CAP_LADDER_LINEAR_LOG", "CAP_LADDER_GH", "CAP_LADDER_SYNC",
+              "CAP_LADDER_FABLE", "CAP_LADDER_DRAFTER", "KIPI_LANES_DIR", "KIPI_FOUNDER_NOTIFY_CMD", "CAP_LADDER_ALERT",
+              "CAP_LADDER_ARM", "CAP_LADDER_WORKER_LOG", "CAP_LADDER_ALERT_TO_LINEAR")
 
 
 def now() -> datetime:
@@ -187,6 +213,89 @@ def run(argv: list, timeout: int = 120) -> tuple[int, str]:
 
 def say(msg: str) -> None:
     print(f"{now().strftime('%Y-%m-%dT%H:%M:%SZ')} cap-ladder: {msg}", flush=True)
+
+
+REFUSING_CHECK_RE = re.compile(r"🥊\s*([A-Za-z0-9_.-]+):")
+COMMIT_REFUSAL_RE = re.compile(
+    r"^(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z) WARN: "
+    r"(?P<issue>[A-Z][A-Z0-9]*-\d+): the commit of the runner's edits was refused\b")
+
+
+def worker_refusal_scan(path: Path, at: datetime | None = None) -> tuple[dict, dict]:
+    """({issue: latest check}, {issue: refusal count}) in the 24h window.
+
+    A commit refusal's WARN names only the ticket. The check that refused it is
+    the nearest lefthook failure summary above it; a repeated WARN line for the
+    same commit reuses that check instead of consuming the next one.
+    """
+    at = at or now()
+    cutoff = at - timedelta(hours=FLEET_WINDOW_HOURS)
+    try:
+        lines = Path(path).read_text(errors="replace").splitlines()
+    except OSError:
+        return {}, {}
+    latest: dict = {}
+    counts: dict = {}
+    seen: dict = {}
+    pending = ""
+    for line in lines:
+        check = REFUSING_CHECK_RE.search(line)
+        if check:
+            pending = check.group(1)
+            continue
+        m = COMMIT_REFUSAL_RE.match(line)
+        if not m:
+            continue
+        ts = datetime.strptime(m.group("ts"), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        key = (m.group("ts"), m.group("issue"))
+        if key in seen:
+            check_name = seen[key]
+            first = False
+        else:
+            check_name = pending
+            seen[key] = check_name
+            pending = ""
+            first = True
+        if not check_name or ts < cutoff or ts > at + timedelta(minutes=5):
+            continue
+        issue = m.group("issue")
+        if first:
+            counts[issue] = counts.get(issue, 0) + 1
+        if issue not in latest or ts >= latest[issue][0]:
+            latest[issue] = (ts, check_name)
+    return {issue: check for issue, (_, check) in latest.items()}, counts
+
+
+def worker_refusal_causes(path: Path, at: datetime | None = None) -> dict:
+    """{issue: refusing check} from each ticket's latest refusal in 24h."""
+    return worker_refusal_scan(path, at)[0]
+
+
+def fleet_refusal_groups(causes: dict, minimum: int = FLEET_MIN_TICKETS) -> dict:
+    """{check: [issues]} for checks that refused this many distinct tickets."""
+    by_check: dict = {}
+    for issue, check in (causes or {}).items():
+        by_check.setdefault(check, set()).add(issue)
+    return {check: sorted(issues) for check, issues in by_check.items()
+            if len(issues) >= minimum}
+
+
+def fleet_alert_message(check: str, issues: list) -> str:
+    return (f"cap-ladder: the {check} pre-commit check refused commits on "
+            f"{len(issues)} tickets in 24h; fix the shared check, not the tickets")
+
+
+def file_fleet_ticket(check: str, issues: list, apply: bool) -> tuple[str, str]:
+    """(ticket, line). One alert-to-linear ticket per refusing check."""
+    msg = fleet_alert_message(check, issues)
+    if not apply:
+        return "", f"[dry] would file one fleet ticket for the {check} refusal"
+    rc, out = run(ALERT_TO_LINEAR + [msg], timeout=180)
+    m = re.search(r"^(?:alert-to-linear: )?(?:filed|repeat #\d+ on) ([A-Z][A-Z0-9]*-\d+)\b",
+                  out, re.M)
+    if rc == 0 and m:
+        return m.group(1), f"fleet refusal {check}: one ticket {m.group(1)} for {', '.join(issues)}"
+    return "", f"fleet refusal {check}: alert-to-linear filed no ticket (rc {rc}); {out[-200:]}"
 
 
 # --- state: one writer, temp + rename under a lock ---------------------------
@@ -611,6 +720,7 @@ def status_resolve(ref: str, note: str = "", by: str = "") -> int:
 SEND_LOCK_WAIT_S = int(os.environ.get("CAP_LADDER_SEND_WAIT_S") or 90)   # env: the test's second-sender case
 NOTIFY_KIND = "The list of your open decisions"   # chief's fallback line reads "<kind> is in the app Chat"
 ALERT = cmd("CAP_LADDER_ALERT", ["bash", str(HERE / "slack-notify.sh")])   # engineering signal -> Sana's triage
+ALERT_TO_LINEAR = cmd("CAP_LADDER_ALERT_TO_LINEAR", [sys.executable, str(HERE / "alert-to-linear.py")])
 _NOTIFY_MOD = None
 
 
@@ -1460,7 +1570,33 @@ def rung_name(r: int) -> str:
     return RUNG_NAMES.get(r, "decide")
 
 
-def next_step_line(r: int) -> str:
+def split_gate(slug: str, pr: dict | None) -> tuple:
+    """(rate or None, note). None means unmeasured, and the usual rung runs (ASK-7786).
+
+    Read-only: one gh list of merged PRs through this job's GH seam, and the reviewer's
+    records in REVIEWS. An unreadable source is named in the note, never read as 0.
+    """
+    if not slug:
+        return None, "cap rate not measured (this cap names no repo); the usual rung"
+    end = now()
+    start = end - timedelta(weeks=CAP_RATE_WEEKS)
+    try:
+        prs = merge_survival.load_prs("", "", start, 1000, None,   # every base: PR #1324 r1
+                                      gh=GH, slug=slug)
+        caps = merge_survival.load_caps(str(REVIEWS), slug, review_cap_rounds())
+    except merge_survival.SourceError as e:
+        return None, f"cap rate COULD NOT READ ({str(e)[:160]}); the usual rung"
+    c = merge_survival.cap_rate(prs, caps, start, end)
+    if c["rate"] is None:
+        return None, f"cap rate n/a (0 PRs merged in {slug} in {CAP_RATE_WEEKS} weeks); the usual rung"
+    return c["rate"], f"cap rate {len(c['capped'])}/{c['merged']} in {slug} over {CAP_RATE_WEEKS} weeks"
+
+
+def next_step_line(r: int, routed: bool = False) -> str:
+    if routed:
+        return (f"If this caps again, {JOB} reads the cap rate again: below 1 in 10 it routes to rescope "
+                "again, at or above it takes one recorded decision (SPLIT, CLOSE or BLOCKED-ON), "
+                "never a timed retry.")
     if r < 3:
         return f"If this caps again, {JOB} takes rung {r + 1} ({rung_name(r + 1)}) at its next run."
     return (f"If this caps again, {JOB} takes rung 4: one recorded decision (SPLIT, CLOSE or BLOCKED-ON "
@@ -1616,6 +1752,32 @@ def mark_handled(state: dict, issue: str, row: dict, sigs: list, **fields) -> No
     """
     row.update(last_at=now().isoformat(), handled=sigs, **fields)
     state[issue] = row
+
+
+def fleet_hold(issue: str, target: str, check: str, t: dict, pr: dict | None,
+               slug: str, state: dict, sigs: list, apply: bool, report: list) -> str:
+    """Rung 0: a fleet-wide refusal holds the ticket, never spends a rung."""
+    row = state.get(issue) or {}
+    r = int(row.get("rung", 0))
+    if not apply:
+        return (f"[dry] {issue}: would hold BLOCKED-ON one {check} fleet ticket, "
+                f"{NO_RUNG}")
+    if not target:
+        report.append({"issue": issue, "rung": r, "decision": "BLOCKED-ON", "red": True,
+                       "note": f"the {check} refusal is fleet-wide but its one ticket was not filed"})
+        return f"{issue}: the {check} refusal is fleet-wide; its fleet ticket was not filed, {NO_RUNG}"
+    d = {"kind": "BLOCKED-ON", "target": target, "target_kind": "ticket",
+         "rca": "fleet-refusal"}
+    out = apply_decision(issue, d, t, pr, slug, r, row)
+    if "retries" in out:
+        report.append({"issue": issue, "rung": r, "decision": "BLOCKED-ON", "red": True, "note": out})
+        return out
+    mark_handled(state, issue, row, sigs, rung=r,
+                 decision={"kind": "BLOCKED-ON", "target": target, "target_kind": "ticket",
+                           "fleet_check": check})
+    report.append({"issue": issue, "rung": r, "decision": "BLOCKED-ON",
+                   "waiting_on": f"the {check} fleet ticket {target} to close"})
+    return f"{issue}: rung 0 (fleet-refusal) {out}"
 
 
 def delta_review(issue: str, sigs: list, pr: dict, slug: str, row: dict, state: dict,
@@ -1832,10 +1994,21 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
                 ledger(["clear-capout", issue])
             report.append({"issue": issue, "rung": 0, "decision": "LABEL", "cites": d0["cites"]})
             return f"{issue}: rung 0 {note}; nothing canceled, {NO_RUNG}, the label holds it"
+    # ASK-7786: rung 4+ under a low cap rate is routed through rescope, never split.
+    # A CLOSE already decided and pending is finished as decided, never re-routed.
+    act, gate = r, ""
+    if r >= 4 and not row.get("pending_close"):
+        rate, gate = split_gate(slug, pr)
+        if rate is not None and rate < SPLIT_OFF_BELOW:
+            act = 3
+            gate += f", below 1 in 10 (ASK-7786): SPLIT off, routed to rescope"
+    name = f"{rung_name(act)}, routed" if act != r else rung_name(r)
     if not apply:
-        return f"[dry] {issue}: would take rung {r} ({rung_name(r)}) on its {why}"
+        return f"[dry] {issue}: would take rung {r} ({name}) on its {why}" + (f"; {gate}" if gate else "")
+    if gate:
+        say(f"{issue}: rung {r}: {gate}")
 
-    if r >= 4:
+    if act >= 4:
         # A CLOSE THAT FAILED IS RETRIED AS DECIDED (PR #903 round 1, Codex P2).
         # Its reason may already be posted; a fresh decide() could answer SPLIT
         # or BLOCKED-ON under a cancel comment, and spend another model run.
@@ -1863,8 +2036,8 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     late = late_lane(issue, r - 1, report)
     if late:
         return late
-    ledger(["claim-flag" if r == 2 else "clear-flag", issue, RUNNER_FLAG])
-    if r == 3:
+    ledger(["claim-flag" if act == 2 else "clear-flag", issue, RUNNER_FLAG])
+    if act == 3:
         run(SYNC + ["label", issue, "needs-scope"])
     # Continue: an OPEN PR on sana/<id> whenever that branch holds commits. A PR
     # that cannot be opened stops the rung before the clears, so the cap record
@@ -1874,11 +2047,11 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     # case-sensitive, so sana/ASK-N must not be reopened as sana/ask-n.
     lane = f"{LANE_PREFIX}{issue.lower()}"
     branch = pr["headRefName"] if pr and (title_mapped(pr) or is_lane_branch(pr["headRefName"], issue)) else lane
-    body = (f"{issue}, cap ladder rung {r} ({rung_name(r)}). RCA: {rca_path or 'none produced'}. "
+    body = (f"{issue}, cap ladder rung {r} ({name}). RCA: {rca_path or 'none produced'}. "
             f"Read the RCA comment on {issue} first: its STOP section names the approach that looped.")
     new_pr = ""
     if pr and pr["headRefName"] == branch:
-        if not close_pr(slug, pr, f"Closed by {JOB}, rung {r} ({rung_name(r)}). Branch {branch} is kept; "
+        if not close_pr(slug, pr, f"Closed by {JOB}, rung {r} ({name}). Branch {branch} is kept; "
                                   f"the work continues on a new PR from it. Reopen this PR to undo."):
             report.append({"issue": issue, "rung": r, "decision": "RETRY", "red": True})   # PR #928 r2
             mark_handled(state, issue, row, sigs)
@@ -1906,25 +2079,25 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     reviewed = review_successor(issue, slug, new_pr, tgts, report, r) if suffix else ""
     if not suffix:
         run(SYNC + ["requeue", issue, "--exit", f"cap-ladder-rung-{r}",
-                    "--why", f"{why}; rung {r} ({rung_name(r)}); RCA {rca_path or 'none'}", "--agent", "sana"])
-    if r == 3:
+                    "--why", f"{why}; rung {r} ({name}); RCA {rca_path or 'none'}", "--agent", "sana"])
+    if act == 3:
         run(DRAFTER + ["--issue", issue, "--limit", "1", "--apply"], timeout=900)
-    note = (f"**Cap ladder, rung {r} ({rung_name(r)}).** {issue} hit a {why}. RCA: {rca_path or 'none produced'}. "
+    note = (f"**Cap ladder, rung {r} ({name}).** {issue} hit a {why}. RCA: {rca_path or 'none produced'}. "
             + (f"New PR {new_pr} on {branch}, which is kept. " if new_pr else "")
             + (f"Not requeued now: linear-worker.sh works {lane} only, so a requeue would start a fresh "
                f"attempt beside this PR. Review of the new PR: {reviewed}. If that review asks for changes, "
                f"pr-owner.py takes the PR after 48h and may close it and requeue {issue} on {lane}. "
                if suffix else "")
-            + ("The next attempt runs on the other runner (Codex). " if r == 2 else "")
-            + ("The Definition of Ready is rewritten by linear-dor-drafter.py in this run. " if r == 3 else "")
-            + next_step_line(r))
+            + ("The next attempt runs on the other runner (Codex). " if act == 2 else "")
+            + ("The Definition of Ready is rewritten by linear-dor-drafter.py in this run. " if act == 3 else "")
+            + (f"{gate}. " if act != r else "") + next_step_line(r, routed=act != r))
     run(SYNC + ["progress", issue, note, "--agent", "sana"])
     # The state is written LAST: a run that dies above leaves the rung unspent.
     mark_handled(state, issue, row, sigs, rung=r)
     row["history"] = (row.get("history") or [])[-20:] + [{"rung": r, "at": now().isoformat(), "sigs": sigs,
                                                           "rca": rca_path, "new_pr": new_pr}]
     state[issue] = row
-    return f"{issue}: rung {r} ({rung_name(r)}) taken on its {why}" + (f", new PR {new_pr}" if new_pr else "")
+    return f"{issue}: rung {r} ({name}) taken on its {why}" + (f", new PR {new_pr}" if new_pr else "")
 
 
 def release(issue: str, row: dict, t: dict, slug: str, ev: str, apply: bool) -> str:
@@ -1944,6 +2117,19 @@ def release(issue: str, row: dict, t: dict, slug: str, ev: str, apply: bool) -> 
     return f"{issue}: re-entered on {ev}"
 
 
+# climb()'s own words for a rung it tried and could not take (its return lines).
+CLIMB_FAILED = re.compile(r"could not|the cap stays|no decision record")
+
+
+def _job_effect():
+    """job_effect.py beside this file, the one writer of job receipts (ASK-7791)."""
+    import importlib.util as _ilu
+    spec = _ilu.spec_from_file_location("job_effect", Path(__file__).resolve().parent / "job_effect.py")
+    mod = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--apply", action="store_true", help="write; without it, print the plan")
@@ -1957,6 +2143,9 @@ def main(argv=None) -> int:
                     help="send every unsent ask to chief's phone gate as one message, then exit (the one sender)")
     ap.add_argument("--issue", metavar="ISSUE",
                     help="run this same loop, with every guard, for one capped issue now")
+    ap.add_argument("--fixture", nargs="?", const="", metavar="WORKER_LOG",
+                     help="fixture run: read caps from the worker log's refusals "
+                          "(default CAP_LADDER_WORKER_LOG), then apply rung 0")
     args = ap.parse_args(argv)
     # FIRST, before any verb that writes (round 2, minor: --resolve and
     # --founder-ask ran above this and wrote the real status file under pytest).
@@ -2042,6 +2231,23 @@ def main(argv=None) -> int:
     # was one, and it skipped lane_hold and live() (round 3, finding 1).
     if args.issue:
         caps = {k: v for k, v in caps.items() if k == args.issue}
+    fixture_mode = args.fixture is not None
+    worker_log = Path(args.fixture) if args.fixture else WORKER_LOG
+    refusal_causes = worker_refusal_causes(worker_log)
+    if fixture_mode:
+        for issue, check in refusal_causes.items():
+            caps.setdefault(issue, [f"worker-refusal:{check}"])
+    active = {check: issues for check, issues in fleet_refusal_groups(refusal_causes).items()
+              if any(issue in caps for issue in issues)}
+    fleet_checks = {issue: check for check, issues in active.items() for issue in issues}
+    group_targets = {}
+    for check, issues in sorted(active.items()):
+        target, line = file_fleet_ticket(check, issues, args.apply)
+        say(line)
+        if target:
+            group_targets[check] = target
+    fleet_targets = {issue: group_targets[check] for issue, check in fleet_checks.items()
+                     if check in group_targets}
     state = read_state()
     report: list = []
     lock_path = STATE.with_suffix(".lock")
@@ -2053,6 +2259,7 @@ def main(argv=None) -> int:
             say("another cap-ladder run holds the lock; this one exits")
             return 0
         done = 0
+        effect_planned = effect_failed = 0
         for issue in sorted(caps):
             sigs = sorted(caps[issue])
             row = state.get(issue) or {}
@@ -2099,6 +2306,11 @@ def main(argv=None) -> int:
                     continue
                 if verdict == "retry":
                     continue      # superseded, not closed: climbing it would spend a rung on dead work
+            if issue in fleet_checks:
+                out = fleet_hold(issue, fleet_targets.get(issue, ""), fleet_checks[issue],
+                                 t, pr, slug, state, sigs, args.apply, report)
+                say(out)
+                continue
             if done >= args.limit:
                 say(f"{issue}: over the limit of {args.limit}; it climbs at the next run")
                 report.append({"issue": issue, "rung": row.get("rung", 0), "waiting_on": "the next run (limit)"})
@@ -2108,6 +2320,12 @@ def main(argv=None) -> int:
             # --limit bounds RCA spend; a step-0 release spends none, so it takes
             # no slot and is not counted as climbed (PR #893 round 3, minor 5).
             done += 0 if NO_RUNG in out else 1
+            # ASK-7791: planned = a cap that passed every hold above and reached
+            # climb(). 135 of 200 runs said "N capped, 0 climbed" with exit 0; while
+            # every cap is held that is right (planned 0), but a climb that returns
+            # "could not" / "the cap stays" was counted climbed and read healthy.
+            effect_planned += 1
+            effect_failed += 1 if CLIMB_FAILED.search(out) else 0
         if args.issue:
             # One ticket only: the held sweep, the founder asks and the scheduled
             # report belong to the scheduled run, and a one-issue report would
@@ -2183,6 +2401,8 @@ def main(argv=None) -> int:
             write_state(state)
             write_json(BLOCKERS, blockers)
             write_json(REPORT, {"at": now().isoformat(), "rows": report})
+            _job_effect().record("com.kipi.cap-ladder", effect_planned,
+                                 effect_planned - effect_failed, effect_failed)
     say(notify_new_asks(args.apply, alert=True))
     say(f"run complete: {len(caps)} capped, {done} climbed, "
         f"{sum(1 for r in state.values() if r.get('held'))} held, "

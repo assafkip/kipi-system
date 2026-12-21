@@ -21,15 +21,19 @@ lined, never closed. Excluded: a no-dispatch registry repo and the archived enga
 
 THE POPULATION
   * tickets: team ASK, state Todo or In Progress (state types unstarted, started),
-    updatedAt 24h or more ago. Chief is skipped: the chief rebuild owns it (audit C6).
+    updatedAt 24h or more ago. Chief is swept like every other project (ASK-7321):
+    the 2026-11-08 skip (dead-end audit row C6) hid chief #597 idle
+    21h on 2026-12-17, after Chief started carrying fleet tickets.
     A project no registry row names is a gap, not a skip (PR #654 round 3: the owner
     sweep leaves those tickets, so this is where they get a consumer). The archived
     engagement (RULE-2026-10-23-B) is skipped, tickets and repo: the founder's hook
     ps-archive-deny.sh is asked, the way pr-owner.py asks it, and a missing hook
     refuses the run. A gap ticket listing its work would steer an agent at the clean
     room.
-  * PRs: open PRs in every fleet repo except assafkip/chief, with no commit, review
-    or check run in 24h.
+  * PRs: open PRs in every fleet repo, assafkip/chief included (ASK-7321), with no
+    commit, review or check run in 24h. Ownership with pr-owner.py is the split every
+    repo already has: pr-owner moves a PR by age (review, merge, close); this sweep
+    only lines a PR nobody moved in 24h and closes it 72h after that line.
   * worker attempts that started and never ended: a started ticket. The worker log
     has no machine-readable end record, so the end state that can be read is the
     ticket's (state, attempts-ledger row, tree claim, open PR), which is what
@@ -120,8 +124,6 @@ OWNER_PREFIX = "owner:"
 # linear-filer-label-lint.py: an automated filer marks its own output.
 TRIAGE_LABEL = "needs-triage"
 HOME_PROJECT = "kipi-system"
-CHIEF_PROJECT = "Chief"
-CHIEF_REPO = "assafkip/chief"
 ALERT_MARKER = "kipi-alert-fingerprint"
 DOR_HEADING = "Definition of Ready"
 LANE_HOLD = "triage:held"
@@ -230,6 +232,40 @@ GITHUB_SLUG = re.compile(r"github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/?$")
 PR_FIELDS = "number,url,title,headRefName,isCrossRepository,createdAt,commits,reviews,statusCheckRollup"
 PR_LIMIT = 30
 
+# KILLED REVIEW STUBS (ASK-7321). pr-review-agent.sh renames a verdict-less review to
+# <name>.no-verdict in retire_unverdicted_review, but only when the run reaches that
+# line. A run killed mid-engine never does: its .md keeps only the fleet_api_key
+# billing line (or nothing), the caller that would have paged "review produced no
+# verdict" died with it, and the stub still counts as a round (review_round globs
+# *.md). chief #597 round 5 (2026-12-16 16:06) was one; December held 34, 4 chief.
+# WHY THE READER, NOT THE WRITER: a fix inside the review needs the killed process to
+# run cleanup, which is the one thing it cannot do. WHY HERE: this sweep is the hourly
+# stall net and already files its lines through slack-notify.sh.
+REVIEWS_DIR = pathlib.Path(os.environ.get("KIPI_PR_REVIEWS_DIR") or
+                           pathlib.Path.home() / ".config" / "kipi" / "pr-reviews")
+NO_VERDICT_SUFFIX = ".no-verdict"
+# A review's engine writes <review>.live with its PID before the engine starts and
+# removes it when run_engine returns. A live PID is proof a long-running review
+# still owns its output, so age alone never condemns it. A killed run leaves the
+# marker behind; a dead PID is what lets the sweep read it as a stub.
+LIVE_SUFFIX = ".live"
+# A run without a marker (every stub from before this marker shipped) is judged by
+# age: a live review owns its file until run_bounded kills it at KIPI_REVIEW_TIMEOUT
+# (default 2400s, no upper bound per run), and 3h is past any timeout the fleet has
+# used, so a markerless file this old has no writer left. New runs do not rely on it.
+STUB_MIN_AGE_HOURS = 3
+# The first run must not mint a wall from a month of history; older stubs belong to
+# PRs that moved on. 72h covers a weekend with no run.
+STUB_WINDOW_HOURS = 72
+MAX_STUB_LINES = 10
+REVIEW_ROUND_NAME = re.compile(r"^(?P<key>(?:(?P<slug>.+)__)?pr-(?P<pr>\d+))-\d{8}-\d{6}\.md$")
+# "No verdict line": nothing the reviewer wrote parses. A real review carries a
+# complete findings block (a verdict is derived from it) or a stated verdict; a
+# killed run carries neither. The complete-block check matters: a stream cut after
+# "FINDINGS:" has a findings line and no verdict, and its unclosed block derives
+# nothing (review-severity's findings_block reads a complete block or nothing).
+_HAS_VERDICT = re.compile(r"(?ims)^\W*(?:findings\b.*^\W*end findings\b|verdict\b)")
+
 # STUCK PRs (ASK-6798). Founder, 2026-12-10: "You are not allowed to let PRs just
 # sit stuck. They need to be fixed, or at the very least, you need to report them."
 # Measured that day: 26 PRs idle over 24h, and this sweep named "pr-owner.py" as
@@ -326,8 +362,6 @@ def classify_ticket(issue: dict, ctx: dict) -> tuple:
     """
     labels = label_names(issue)
     proj = project_of(issue)
-    if proj == CHIEF_PROJECT:
-        return ("skip", "Chief: the chief rebuild owns it (audit C6)")
     if proj is not None and proj in ctx.get("archived", ()):
         return ("skip", "the archived engagement (RULE-2026-10-23-B)")
     # Before every label: a live lane moves the ticket whatever it carries. A lane
@@ -890,9 +924,23 @@ def _load_pr_owner():
     return _PR_OWNER
 
 
+def board_projects(reg: dict, facts: dict) -> set:
+    """The board projects a fleet worker can reach: every public registry row, plus
+    every private overlay row registry_facts already merged into local_repos.
+
+    WHY THE OVERLAY. kipi-dispatch.sh fleet_candidates reads ~/.config/kipi/
+    dispatch-targets.json, and Chief is a dispatch target only there (a public repo
+    cannot name a private one). Read from the public file alone, every Chief ticket
+    classified as outside-fleet-project, "no fleet worker reaches it", which is false
+    (ASK-7321, once the Chief skip was removed)."""
+    out = {linear_registry.linear_project(r) for r in linear_registry._rows(reg)}
+    out |= {r.get("project") or "" for r in facts.get("local_repos") or []}
+    return out - {""}
+
+
 def fleet_repos(facts: dict, run=subprocess.run, is_archived=None, paths=None) -> tuple:
-    """(github slugs to list PRs in, rows with no readable remote). chief excluded,
-    and the archived engagement is never read. `paths`, when given, gets {slug: path}."""
+    """(github slugs to list PRs in, rows with no readable remote). The archived
+    engagement is never read. `paths`, when given, gets {slug: path}."""
     slugs, unread = set(), []
     for row in facts.get("local_repos") or []:
         if is_archived is not None and is_archived(row["path"], row.get("project") or ""):
@@ -905,7 +953,7 @@ def fleet_repos(facts: dict, run=subprocess.run, is_archived=None, paths=None) -
         slug = repo_slug(remote)
         if slug is None:
             unread.append(row.get("project") or row.get("path"))
-        elif slug.lower() != CHIEF_REPO:
+        else:
             slugs.add(slug)
             if paths is not None:
                 paths[slug] = row["path"]
@@ -1009,7 +1057,7 @@ def owner_repos(owners: set, known: set, run=subprocess.run) -> list:
             raise RuntimeError(f"{owner}: {SEARCH_LIMIT}+ open PRs, the search may be truncated")
         out |= {(r.get("repository") or {}).get("nameWithOwner") or "" for r in rows}
     known_l = {k.lower() for k in known}
-    return sorted(s for s in out - {""} if s.lower() not in known_l and s.lower() != CHIEF_REPO)
+    return sorted(s for s in out - {""} if s.lower() not in known_l)
 
 
 def redrive_picks(path: str, run=subprocess.run) -> dict:
@@ -1096,6 +1144,125 @@ def file_pr_line(pr: dict, why: str, run=subprocess.run) -> tuple:
     if not ident:
         return "", f"line not filed ({' '.join((p.stderr or p.stdout or '').split())[-160:]})"
     return ident, f"line {ident}"
+
+
+def is_review_stub(text: str) -> bool:
+    return _HAS_VERDICT.search(text or "") is None
+
+
+def _pid_alive(pid: int) -> bool:
+    """True when the PID exists. Permission errors mean it exists; only ESRCH is dead."""
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return True
+    return True
+
+
+def review_run_live(f: pathlib.Path, pid_alive=_pid_alive) -> bool:
+    """True when a review's own .live marker names a process that still exists.
+
+    The marker is written by run_engine before the engine starts and removed when
+    it returns, so a live PID is the writer's proof, not an age inference. A marker
+    left by a killed run names a dead PID and does not hide the stub.
+    """
+    try:
+        text = f.with_name(f.name + LIVE_SUFFIX).read_text().strip()
+        pid = int(text.splitlines()[0])
+    except (OSError, ValueError, IndexError):
+        return False
+    return pid_alive(pid)
+
+
+def killed_review_stubs(dirs, now: datetime, pid_alive=_pid_alive) -> list:
+    """Round-counted review files a killed run left with no verdict. Pure but for reads.
+
+    Skipped: a file whose .live marker names a live review process (a supported
+    KIPI_REVIEW_TIMEOUT can exceed STUB_MIN_AGE_HOURS), one under the age floor
+    (its run may be live and have no marker yet), one past the window, and the file
+    its PR's verdict record names (REVIEW_UNUSABLE keeps an unusable .md and records
+    UNSTATED: that run finished and posted its status)."""
+    out = []
+    for d in dirs:
+        d = pathlib.Path(d)
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for name in names:
+            m = REVIEW_ROUND_NAME.match(name)
+            if not m:
+                continue
+            f = d / name
+            try:
+                age_h = (now.timestamp() - f.stat().st_mtime) / 3600.0
+                if not (STUB_MIN_AGE_HOURS <= age_h <= STUB_WINDOW_HOURS):
+                    continue
+                if review_run_live(f, pid_alive):
+                    continue
+                if not is_review_stub(f.read_text(errors="replace")):
+                    continue
+            except OSError:
+                continue
+            try:
+                rec = json.loads((d / f"{m.group('key')}.verdict.json").read_text())
+            except (OSError, ValueError):
+                rec = {}
+            if isinstance(rec, dict) and rec.get("review") and \
+                    os.path.basename(str(rec["review"])) == name:
+                continue
+            out.append(f)
+    return out
+
+
+def stub_pr(f: pathlib.Path) -> tuple:
+    """(owner/repo or "", pr number) from a review file name. artifact_key turned the
+    slug's '/' into '_', so the first '_' is the split: GitHub owners hold none."""
+    m = REVIEW_ROUND_NAME.match(f.name)
+    slug = m.group("slug") or ""
+    return (slug.replace("_", "/", 1) if slug else ""), int(m.group("pr"))
+
+
+def stub_line_text(f: pathlib.Path, ref: str) -> str:
+    slug, n = stub_pr(f)
+    where = f"{slug} PR #{n}" if slug else f"PR #{n}"
+    return (f"stall-sweep: {where} review produced no verdict: the review run was killed "
+            f"before it wrote one, so no caller paged it. Stub {f.name} is kept as "
+            f"{f.name}{NO_VERDICT_SUFFIX} and no longer counts as a round. Next step: "
+            f"re-run its review (kipi review {n} --repo <its checkout> --post). ref {ref}")
+
+
+def notify_line(text: str, run=subprocess.run) -> str:
+    """The Linear id slack-notify.sh filed, or "" (pr-owner.py filed_ticket)."""
+    notify = os.environ.get("KIPI_NOTIFY") or str(HERE / "slack-notify.sh")
+    p = run(["bash", notify, text], capture_output=True, text=True, timeout=120)
+    return _load_pr_owner().filed_ticket(p.stdout or "") if p.returncode == 0 else ""
+
+
+def retire_review_stubs(stubs: list, notify) -> tuple:
+    """(report, failed). Alert first, rename only on a filed line: a rename with no
+    line would hide the stub from the next run, and the alert would be lost."""
+    report, failed = [], []
+    for f in stubs[:MAX_STUB_LINES]:
+        slug, n = stub_pr(f)
+        ref = hashlib.sha1(f.name.encode()).hexdigest()[:10]
+        ident = notify(stub_line_text(f, ref))
+        if not ident:
+            failed.append(f"{f.name}: line not filed; kept for the next run")
+            continue
+        try:
+            os.replace(f, f.with_name(f.name + NO_VERDICT_SUFFIX))
+        except OSError as exc:
+            failed.append(f"{f.name}: line {ident} filed, rename failed ({exc})")
+            continue
+        report.append(f"{f.name}: line {ident}, renamed {NO_VERDICT_SUFFIX}")
+    return report, failed
 
 
 def close_pr(sync, pr: dict, entry: dict, run=subprocess.run) -> tuple:
@@ -1294,7 +1461,7 @@ def main(argv: list) -> int:
         hold = json.loads((QDIR / REGISTRY_REL).read_text())["labels"]
         with open(reg_path) as fh:
             reg = json.load(fh)
-        fleet = {linear_registry.linear_project(r) for r in linear_registry._rows(reg)} - {""}
+        fleet = board_projects(reg, facts)
     except (OSError, ValueError, KeyError) as exc:
         print(f"stall-sweep: a registry is unreadable ({exc}); nothing classified. Exit 9.",
               file=sys.stderr)
@@ -1349,7 +1516,7 @@ def main(argv: list) -> int:
         print(f"stall-sweep: REFUSED, {exc}; the archived engagement cannot be told apart, "
               f"so nothing is read. Exit 9.", file=sys.stderr)
         return EXIT_INCOMPLETE
-    projects = {project_of(t) for t in idle} - {None, CHIEF_PROJECT, facts["skeleton_project"]} - arch
+    projects = {project_of(t) for t in idle} - {None, facts["skeleton_project"]} - arch
     refusal = reachability(facts, projects & fleet)
     refusal_state, refused_hours = track_refusals(load_json(REFUSALS_PATH), refusal, now)
 
@@ -1378,6 +1545,11 @@ def main(argv: list) -> int:
         stuck = {"file": [], "close": [], "clear": [], "report": [], "failed": [],
                  "excluded": excluded, "state": "unread"}
 
+    stubs = killed_review_stubs([REVIEWS_DIR, REVIEWS_DIR / "codex"], now)
+    stub_report, stub_failed = ([], [])
+    if args.apply and stubs:
+        stub_report, stub_failed = retire_review_stubs(stubs, notify_line)
+
     handed, unhanded, declined = {}, {}, {}
     if args.apply and p["gaps"]:
         handed, unhanded, declined = hand_gaps(sync, team_id, p["gaps"])
@@ -1387,14 +1559,16 @@ def main(argv: list) -> int:
               "fresh": p["fresh"], "skipped": p["skipped"], "named": p["named"],
               "gaps": p["gaps"], "handed": handed, "unhanded": unhanded, "declined": declined,
               "repos_unlisted": unlisted, "refusals": refusal_state, "incomplete": incomplete,
-              "stuck_prs": stuck}
+              "stuck_prs": stuck,
+              "review_stubs": {"found": [str(f) for f in stubs], "report": stub_report,
+                               "failed": stub_failed}}
     if args.apply:
         for path, payload in ((REFUSALS_PATH, refusal_state), (EVIDENCE_PATH, result)):
             try:
                 write_json(path, payload)
             except OSError as exc:
                 print(f"stall-sweep: {path.name} not written ({exc})", file=sys.stderr)
-    rc = verdict(args.apply, incomplete, unhanded, stuck["failed"], p["gaps"])
+    rc = verdict(args.apply, incomplete, unhanded, stuck["failed"] + stub_failed, p["gaps"])
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:
@@ -1406,6 +1580,11 @@ def main(argv: list) -> int:
                 f"builder {g['builder']}" if g["builder"] else "no ticket yet (report only)")
             print(f"  GAP {reason}: {len(g['items'])} -> {where}")
         print_stuck(stuck)
+        for f in stubs:
+            print(f"  REVIEW-STUB {f.name}: killed review, no verdict"
+                  f"{'' if args.apply else ' (dry run: not filed, not renamed)'}")
+        for line in stub_report + stub_failed:
+            print(f"  REVIEW-STUB {line}")
         for line in incomplete:
             print(f"  INCOMPLETE {line}")
     return rc

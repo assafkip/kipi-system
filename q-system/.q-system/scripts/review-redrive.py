@@ -555,6 +555,39 @@ def classify(record, head_sha):
 head_provenance = CI.head_provenance
 
 
+def red_ci_refusal(records_dir, slug, pr, head, pr_obj=None):
+    """The reviewer's red-CI record for this head (ci_red.py), else None. Imported,
+    not re-derived: one key rule for the writer and every reader.
+
+    A record is for the head it names, but a re-run can turn its checks green
+    WITHOUT moving the head. With the PR's rollup supplied, a record whose checks
+    are all green is retired instead of suppressing a recovered PR. If any CI
+    check is red right now the record still does its job, even when the red moved
+    to a different check.
+    """
+    if not head or not slug:
+        return None
+    spec = importlib.util.spec_from_file_location("ci_red", os.path.join(HERE, "ci_red.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    try:
+        path = mod.path_for(str(records_dir), slug, pr)
+        rec = mod.read(path, head)
+        if rec is None:
+            return None
+        if pr_obj is not None:
+            if CI.failing_checks(pr_obj):
+                return rec
+            buckets = mod.rollup_buckets(pr_obj.get("statusCheckRollup"),
+                                         CI.FAILED_STATES, CI.FAILED_CONCLUSIONS)
+            if mod.recovered(rec, buckets):
+                mod.clear(path)
+                return None
+        return rec
+    except Exception:  # noqa: BLE001 - an unreadable key offers the PR, the old behaviour
+        return None
+
+
 def candidates(repo_dir, records_dir):
     slug = slug_for_repo(repo_dir)
     out = []
@@ -607,6 +640,15 @@ def candidates(repo_dir, records_dir):
         issue, agent, source = attributed
         slots = reviewer_slot_failing(pr_obj)
         pr = pr_obj.get("number")
+        # A RED BUILD SPENDS NO RE-REVIEW (ASK-7321, chief #604). The reviewer refused
+        # this head because CI is red and said so in ci_red.py's record; a re-review
+        # would refuse again and burn the one attempt per head. Red CI is ci-redrive's
+        # event. A push moves the head, the record goes stale, and the PR is offered.
+        if red_ci_refusal(records_dir, slug, pr, pr_obj.get("headRefOid"), pr_obj):
+            sys.stderr.write("review-redrive: PR #%s was refused for red CI at %s -- "
+                             "not offered; CI is ci-redrive's.\n"
+                             % (pr, (pr_obj.get("headRefOid") or "?")[:8]))
+            continue
         record = read_record(records_dir, pr, slug)
         if not slots:
             others = [p.get("number") for p in open_prs

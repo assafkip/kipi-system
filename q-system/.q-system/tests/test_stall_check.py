@@ -28,6 +28,7 @@ import re
 import shutil
 import subprocess
 import sys
+import types
 
 import pytest
 
@@ -53,7 +54,9 @@ def _env(tmp_path, **extra):
                KIPI_HEARTBEAT_DIR=str(tmp_path / "hb"), KIPI_STALL_CHECK_NOW=CAPTURED_AT,
                # The lanes dir too (PR #1103 review r1, minor 2): stall-check reads
                # markers now, and the founder's live lanes turned a green run red.
-               KIPI_LANES_DIR=str(tmp_path / "lanes"))
+               KIPI_LANES_DIR=str(tmp_path / "lanes"),
+               # The worker log too (ASK-7556): never the founder's live log.
+               KIPI_STALL_CHECK_WORKER_LOG=str(tmp_path / "worker.log"))
     env.pop("PYTEST_CURRENT_TEST", None)
     env.update(extra)
     return env
@@ -143,6 +146,139 @@ def test_under_three_merged_prs_is_incomplete_not_clean(tmp_path):
 def test_apply_refused_with_fixture(tmp_path):
     proc = _run(CHECK, ["run", "--fixture", str(FIX), "--apply"], _env(tmp_path))
     assert proc.returncode == 2 and "refused" in proc.stderr
+
+
+# --------------------------------------------------------------------------- ASK-7556
+
+def _worker_log(runs, refusals=()):
+    """10 run-result rows inside CAPTURED_AT's 4h window; check + WARN per refusal."""
+    lines = []
+    for n, pr in enumerate(runs):
+        lines.append(f"2026-12-11T16:{n:02d}:00Z run-result ASK-{7000 + n} "
+                     f"session=none pr={pr}")
+    for n, check in enumerate(refusals):
+        ts = f"2026-12-11T16:{30 + n:02d}:00Z"
+        lines.append(f"🥊 {check}: refusing the commit")
+        lines.append(f"{ts} WARN: ASK-{8000 + n}: the commit of the runner's edits was "
+                     f"refused (see /tmp/linear-worker.log); edits left in /tmp/ASK-{8000 + n}")
+    return "\n".join(lines) + "\n"
+
+
+def _fixture_with_log(tmp_path, log_text):
+    fx = tmp_path / "fx"
+    shutil.copytree(FIX, fx)
+    (fx / "linear-worker.log").write_text(log_text)
+    return fx
+
+
+def _mutant(old, new):
+    src = CHECK.read_text()
+    assert old in src
+    ns = {"__name__": "stall_check_mutant", "__file__": str(CHECK)}
+    exec(compile(src.replace(old, new, 1), str(CHECK), "exec"), ns)
+    return ns
+
+
+def test_consumer_fixture_prints_one_line_with_the_dominant_reason(tmp_path):
+    log = _worker_log(["none"] * 8 + ["123", "124"], ["linear-identity"] * 6)
+    proc = _check(tmp_path, fixture=_fixture_with_log(tmp_path, log))
+    lines = [l for l in proc.stdout.splitlines() if "CONSUMER-FAILING" in l]
+    assert len(lines) == 1, proc.stdout + proc.stderr
+    assert "linear-identity" in lines[0] and "6" in lines[0], lines[0]
+    assert proc.stdout.index("CONSUMER-FAILING") < proc.stdout.index("STALLED"), proc.stdout
+
+
+def test_two_pr_none_in_ten_prints_no_consumer_line(tmp_path):
+    log = _worker_log(["none"] * 2 + ["123"] * 8)
+    proc = _check(tmp_path, fixture=_fixture_with_log(tmp_path, log))
+    assert "CONSUMER-FAILING" not in proc.stdout, proc.stdout + proc.stderr
+
+
+def test_consumer_only_dry_run_exits_red(tmp_path):
+    # Review r2 major: an unattended dry run must distinguish detection from a
+    # clean run even when the consumer is the only thing failing.
+    fx = _fixture_with_log(tmp_path, _worker_log(["none"] * 8 + ["123", "124"]))
+    for path in fx.glob("*.open.json"):
+        path.write_text("[]")
+    (fx / "linear.issues.json").write_text("[]")
+    proc = _check(tmp_path, fixture=fx)
+    assert "CONSUMER-FAILING" in proc.stdout, proc.stdout + proc.stderr
+    assert "STALLED" not in proc.stdout, proc.stdout + proc.stderr
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+
+
+def test_consumer_only_dry_run_exit_mutant(tmp_path, monkeypatch):
+    fx = _fixture_with_log(tmp_path, _worker_log(["none"] * 8 + ["123", "124"]))
+    for path in fx.glob("*.open.json"):
+        path.write_text("[]")
+    (fx / "linear.issues.json").write_text("[]")
+    for key in ("KIPI_STALL_CHECK_STATE", "KIPI_HEARTBEAT_DIR", "KIPI_LANES_DIR"):
+        monkeypatch.setenv(key, str(tmp_path / key))
+    monkeypatch.setenv("KIPI_STALL_CHECK_NOW", CAPTURED_AT)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    mut = _mutant("(stalled or failure) and not args.apply",
+                  "stalled and not args.apply")
+    args = types.SimpleNamespace(fixture=str(fx), apply=False, repo=None, dump_raw=None)
+    assert mut["cmd_run"](args) == 0, "the consumer-only exit mutant survived"
+
+
+def test_consumer_ratio_boundaries_and_mutants():
+    sc = _load("stall_check_consumer_ratio", CHECK)
+    half = {"runs": 10, "pr_none": 5, "refusals": 0, "checks": {}}
+    assert sc.consumer_failure(half) is None
+    assert sc.consumer_failure(dict(half, pr_none=6))["reason"] == "pr=none"
+    assert sc.consumer_failure({"runs": 9, "pr_none": 9, "refusals": 0,
+                                "checks": {}}) is None
+    # One mutant per decision point: exactly half, and the 10-run floor.
+    over = _mutant('outcome["pr_none"] * 2 > runs', 'outcome["pr_none"] * 2 >= runs')
+    assert over["consumer_failure"](half) is not None, "the 5-of-10 mutant survived"
+    floor = _mutant("CONSUMER_MIN_RUNS = 10", "CONSUMER_MIN_RUNS = 9")
+    assert floor["consumer_failure"]({"runs": 9, "pr_none": 9, "refusals": 0,
+                                      "checks": {}}) is not None, "the 9-run mutant survived"
+
+
+def test_refusal_majority_is_independent_and_needs_most_lines():
+    sc = _load("stall_check_consumer_refusals", CHECK)
+    split = {"runs": 10, "pr_none": 0, "refusals": 6,
+             "checks": {"linear-identity": 3, "verify": 3}}
+    assert sc.consumer_failure(split) is None
+    majority = {"runs": 10, "pr_none": 0, "refusals": 6,
+                "checks": {"linear-identity": 4, "verify": 2}}
+    failure = sc.consumer_failure(majority)
+    assert failure["reason"] == "linear-identity" and failure["reason_count"] == 4
+    mut = _mutant("top_n * 2 > refusals", "top_n > 0")
+    assert mut["consumer_failure"](split) is not None, "the any-check mutant survived"
+
+
+def test_pr_none_only_failure_is_not_attributed_to_a_minority_check():
+    # Review r2 minor: a named check without a majority is not the reason.
+    sc = _load("stall_check_consumer_reason", CHECK)
+    outcome = {"runs": 10, "pr_none": 8, "refusals": 4, "checks": {"verify": 1}}
+    failure = sc.consumer_failure(outcome)
+    assert (failure["reason"], failure["reason_count"]) == ("pr=none", 8)
+    assert sc.consumer_detail(failure) == "8 of 10 runs ended pr=none"
+    mut = _mutant("if majority_bad else", "if top else")
+    assert mut["consumer_failure"](outcome)["reason"] == "verify", \
+        "the minority-check attribution mutant survived"
+
+
+def test_consumer_alert_dedupes_on_the_refusing_check(monkeypatch):
+    sc = _load("stall_check_consumer_fp", CHECK)
+    a2l = _load("alert_to_linear_consumer_fp", SCRIPTS / "alert-to-linear.py")
+    sent = []
+
+    class Done:
+        returncode = 0
+
+    monkeypatch.setattr(sc.subprocess, "run",
+                        lambda argv, env=None: sent.append(argv[-1]) or Done())
+    base = {"runs": 10, "pr_none": 8, "refusals": 6, "refusal_count": 6}
+    sc.notify_consumer(dict(base, reason="linear-identity", reason_count=6))
+    sc.notify_consumer(dict(base, runs=12, pr_none=10, refusals=9,
+                            reason="linear-identity", reason_count=9))
+    sc.notify_consumer(dict(base, refusals=2, reason="verify", reason_count=2))
+    assert len(sent) == 3
+    assert len({a2l.fingerprint(m) for m in sent}) == 2, sent
 
 
 def test_p85_is_nearest_rank_and_needs_three():
@@ -243,6 +379,7 @@ def _apply_run(monkeypatch, tmp_path, notify_failures):
     sc = _load(f"stall_check_apply_{notify_failures}", CHECK)
     monkeypatch.setenv("KIPI_STALL_CHECK_STATE", str(tmp_path / "state"))
     monkeypatch.setenv("KIPI_STALL_CHECK_NOW", CAPTURED_AT)
+    monkeypatch.setenv("KIPI_STALL_CHECK_WORKER_LOG", str(tmp_path / "worker.log"))
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     monkeypatch.setattr(sc, "read_repo", lambda repo, fx: _fixture_repo(repo))
     monkeypatch.setattr(sc, "read_issues", lambda fx: json.loads(
@@ -322,6 +459,19 @@ def test_consumers_resolve_through_the_hold_table_in_reader_order():
     # Icebox: parked until its due date, so the floor runs to that date.
     name, floor = who(_issue("F", ["owner:sana", "icebox"], alert=True, due="2026-12-31"))
     assert name == sc.CONSUMER_ICEBOX and floor > 24 * 30
+
+
+def test_an_outside_consumer_is_named_not_a_missing_ticket():
+    sc = _load("stall_check_outside_consumer", CHECK)
+    table = sc.load_hold_table()
+    since = sc._ts("2026-12-01T00:00:00Z")
+    issue = _issue("G", ["owner:sana", "needs-live-check"])
+    assert sc.ticket_consumer(issue, table, since) == (
+        "chief scripts/live_close_gate.py (com.chief.livegate)", 0)
+    mut = _mutant('    outside = row.get("outside_consumer") or {}',
+                  '    outside = {}')
+    assert mut["ticket_consumer"](issue, table, since)[0].startswith(
+        "none: needs-live-check has no consumer"), "the outside-row mutant survived"
 
 
 def test_unreadable_table_never_guesses_the_worker(tmp_path):
@@ -471,3 +621,121 @@ def test_a_torn_or_expiry_less_marker_is_not_a_consumer_action(tmp_path, monkeyp
     stalled, _ = sc.decide(repos, issues, {}, now, sc.load_hold_table(),
                            lane=sc.lane_holder())
     assert {"ASK-1", "ASK-2"} <= {r["item"] for r in stalled}
+
+
+# ---------------------------------------------------------------------------
+# ASK-7757: a repeat escalates once, it never files a second time
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def open_issue_linear():
+    """Loopback Linear: every issue(id:) read answers OPEN. Nothing reaches live."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    asked = []
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            asked.append(body.get("variables") or {})
+            out = json.dumps({"data": {"issue": {
+                "id": "uuid-6900", "identifier": "ASK-6900", "url": "u",
+                "state": {"type": "triage"}}}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield srv.server_port, asked
+    srv.shutdown()
+
+
+def _escalation_world(monkeypatch, tmp_path, port):
+    """stall-check with every side effect captured under tmp_path.
+
+    The fake run stands in for both doors: slack-notify.sh (a filing, which writes
+    alert-to-linear's state file the way the real one does on "filed") and
+    focus_add.py (the escalation). Its own fingerprint() names the state file, so
+    the test breaks if stall-check and alert-to-linear disagree on "same finding"."""
+    sc = _load("stall_check_escalate", CHECK)
+    a2l = _load("alert_to_linear_escalate", SCRIPTS / "alert-to-linear.py")
+    alert_state = tmp_path / "alert-state"
+    alert_state.mkdir()
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setenv("KIPI_ALERT_STATE_DIR", str(alert_state))
+    monkeypatch.setenv("KIPI_CRITICAL_STALL_STATE", str(tmp_path / "cs-state"))
+    monkeypatch.setenv("KIPI_FOCUS_ADD", str(tmp_path / "focus_add_stub.py"))
+    monkeypatch.setenv("KIPI_LINEAR_API_URL", f"http://127.0.0.1:{port}/graphql")
+    monkeypatch.setenv("KIPI_LINEAR_API_KEY", "fixture-key-not-a-secret")
+    filed, critical = [], []
+
+    class Rc:
+        def __init__(self, rc):
+            self.returncode = rc
+            self.stdout = self.stderr = ""
+
+    def fake_run(argv, env=None, **_kw):
+        if argv[0] == "bash" and argv[1].endswith("slack-notify.sh"):
+            msg = f"[{env['KIPI_NOTIFY_LABEL']}] {argv[-1]}"
+            filed.append(msg)
+            (alert_state / f"{a2l.fingerprint(msg)}.json").write_text(json.dumps(
+                {"issue_id": "uuid-6900", "identifier": "ASK-6900", "count": 1}))
+            return Rc(0)
+        if argv[1].endswith("focus_add_stub.py"):
+            critical.append(argv[2:])
+            return Rc(0)
+        raise AssertionError(f"unexpected subprocess {argv}")
+
+    monkeypatch.setattr(sc.subprocess, "run", fake_run)
+    return sc, filed, critical
+
+
+def test_same_finding_twice_is_one_escalation_and_no_second_filing(
+        monkeypatch, tmp_path, open_issue_linear, capsys):
+    port, _ = open_issue_linear
+    sc, filed, critical = _escalation_world(monkeypatch, tmp_path, port)
+    rows = [{"item": "ASK-7183", "consumer": sc.CONSUMER_ALERT}]
+    assert sc.notify(rows) == 0
+    assert len(filed) == 1 and critical == []           # first sighting: filed
+    # Second sighting, a different item list: same consumer, same finding.
+    assert sc.notify(rows + [{"item": "ASK-7181", "consumer": sc.CONSUMER_ALERT}]) == 0
+    assert len(filed) == 1, "the repeat was filed again"
+    assert critical == [["kipi-system", "ASK-6900", critical[0][2]]], critical
+    third = sc.notify(rows)
+    assert third == 0 and len(filed) == 1 and len(critical) == 1, "third sighting acted"
+    out = capsys.readouterr().out
+    assert "repeat #" not in out
+    assert out.count("ESCALATED ASK-6900") == 1 and "HELD ASK-6900" in out
+    esc = (tmp_path / "cs-state" / "escalations.jsonl").read_text().splitlines()
+    assert len(esc) == 1
+    row = json.loads(esc[0])
+    assert (row["ticket"], row["action"], row["source"]) == ("ASK-6900", "critical", "stall-check")
+
+
+def test_a_closed_ticket_is_filed_fresh_not_escalated(monkeypatch, tmp_path, capsys):
+    """Negative twin: with no OPEN prior ticket the line is filed, never escalated."""
+    sc, filed, critical = _escalation_world(monkeypatch, tmp_path, 1)  # port 1: read fails
+    rows = [{"item": "ASK-7183", "consumer": sc.CONSUMER_ALERT}]
+    assert sc.notify(rows) == 0
+    assert sc.notify(rows) == 0
+    assert len(filed) == 2 and critical == []
+
+
+def test_a_failed_escalation_files_nothing_and_counts_as_a_failure(
+        monkeypatch, tmp_path, open_issue_linear):
+    port, _ = open_issue_linear
+    sc, filed, critical = _escalation_world(monkeypatch, tmp_path, port)
+    rows = [{"item": "ASK-7183", "consumer": sc.CONSUMER_ALERT}]
+    assert sc.notify(rows) == 0
+    monkeypatch.setenv("KIPI_FOCUS_ADD", "")
+    monkeypatch.setattr(sc.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("filed after a failed escalation")))
+    assert sc.notify(rows) == 1
+    assert not (tmp_path / "cs-state" / "escalations.jsonl").exists()

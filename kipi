@@ -3,6 +3,16 @@ set -euo pipefail
 
 KIPI_HOME="$(cd "$(dirname "$(readlink -f "$0" 2>/dev/null || realpath "$0" 2>/dev/null || echo "$0")")" && pwd)"
 
+# SANA LINEAR IDENTITY FOR EVERY SUBCOMMAND (ASK-7748). ASK-7533 sourced this existing
+# helper in linear-worker.sh only, but kipi-dispatch.sh launches `./kipi converge` directly
+# and converge.sh authors the receipt commit itself. Under launchd's bare env that commit
+# ran with KIPI_LINEAR_API_KEY empty and consulting's lefthook `linear-identity` refused it
+# (converge[ASK-7494], 2026-12-21T03:57:14Z; 29-43 refusals/hour after #1312). Every runner
+# path (work, converge, review) enters here, so this is the one chokepoint. `|| true`: a
+# missing token is the helper's quiet no-op and must not kill kipi under set -e.
+# shellcheck source=q-system/.q-system/scripts/linear-identity-env.sh
+. "$KIPI_HOME/q-system/.q-system/scripts/linear-identity-env.sh" || true
+
 usage() {
   echo "kipi - manage your entrepreneur OS instances"
   echo ""

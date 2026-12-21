@@ -36,7 +36,8 @@ git init -q "$WORK/skel"
 echo "base" > "$WORK/skel/FILE.txt"
 cp "$SRC_DIR/pr-review-agent.sh" "$SRC_DIR/pr-verdict-lib.sh" "$SRC_DIR/repo-slug-lib.sh" \
    "$SRC_DIR/env-failure-lib.sh" "$SRC_DIR/reviewer-token-lib.sh" "$SRC_DIR/review-lean-lib.sh" \
-   "$SRC_DIR/model_route.py" "$SRC_DIR/fleet-run.sh" "$SRC_DIR/bedrock_review.py" "$SK/scripts/"
+   "$SRC_DIR/model_route.py" "$SRC_DIR/fleet-run.sh" "$SRC_DIR/bedrock_review.py" \
+   "$SRC_DIR/review-tier.py" "$SRC_DIR/review-risk-lib.sh" "$SK/scripts/"
 # The real table, so the chain under test is the one production reads.
 cp "$ROOT/q-system/.q-system/model-routing.json" "$SK/"
 printf '%s\n' '#!/usr/bin/env python3' 'import sys' \
@@ -53,9 +54,10 @@ case "\$*" in
   *"pr view"*"headRefOid"*) printf '%s\t%s\n' "\$(cat "$WORK/head")" "a PR title" ;;
   *"pr view"*"baseRefName"*) echo main ;;
   *"pr view"*)               echo "DESCRIPTION_UNIQUE_7393" ;;
+  *"pr diff"*"--name-only"*) cat "$WORK/names" ;;
   *"pr diff"*)              echo "+WORK_LINE_UNIQUE_7393" ;;
   *"pr comment"*)           echo "https://github.com/example-owner/example-repo/pull/1#issuecomment-1" ;;
-  *"api"*)                  echo '{}' ;;
+  *"api"*)                  printf '%s\n' "\$*" >> "$WORK/api.calls"; echo '{}' ;;
 esac
 exit 0
 EOF
@@ -87,8 +89,10 @@ echo call >> "$WORK/claude.calls"
 printf '%s\n' "$APPROVE"
 EOF
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/notify"
+printf '#!/usr/bin/env bash\necho "$KIPI_ROUTE_SEAT $*" >> "%s/kick.calls"\n' "$WORK" > "$STUB/kick"
+echo "docs/FILE.md" > "$WORK/names"
 chmod +x "$STUB"/*
-export PATH="$STUB:$PATH" KIPI_AWS_BIN="$STUB/aws"
+export PATH="$STUB:$PATH" KIPI_AWS_BIN="$STUB/aws" KIPI_RISK_SECOND_SEAT_KICK="$STUB/kick"
 [ "$(command -v git)" = "$REAL_GIT" ] || fail "git was shadowed by a stub"
 
 REVIEWS="$WORK/home/.config/kipi/pr-reviews"
@@ -96,7 +100,7 @@ REC="$REVIEWS/example-owner_example-repo__pr-1.verdict.json"
 n=0
 run_case() {  # run_case <primary> <secondary> <kimi> [nologin]
   n=$((n+1))
-  rm -rf "$WORK/home" "$WORK/state" "$WORK"/*.calls "$WORK/converse.req"
+  rm -rf "$WORK/home" "$WORK/state" "$WORK"/*.calls "$WORK/converse.req" "$WORK/api.calls"
   mkdir -p "$WORK/home/.codex" "$WORK/home/.codex-alt"
   if [ "${4:-}" != "nologin" ]; then
     : > "$WORK/home/.codex/auth.json"; : > "$WORK/home/.codex-alt/auth.json"
@@ -161,5 +165,40 @@ $(grep -i 'chain\|fallback' "$WORK/out.$n")"
 [ "$(calls claude)" = 0 ] || fail "F: the codex engine fell to claude with the second login available"
 ok "F: --engine codex, primary out of credit -> Codex secondary reviews, no Opus"
 unset REC_AT
+
+# G. Approval by risk (ASK-7787). A change touching a launchd plist gets the reviewer's
+# APPROVE, but kipi/reviewer-approved is posted PENDING with "risk hold" and the second
+# seat is kicked on a different seat (the approver was Codex, so the Claude seat).
+# The same run on a docs-only change posts success. Through the real agent and lib.
+status_of() { grep "context=kipi/reviewer-approved" "$WORK/api.calls" 2>/dev/null | grep -oE "state=[a-z]+" | tail -1; }
+echo "automation/com.kipi.example-job.plist" > "$WORK/names"
+run_case ok credit fail
+[ "$(field verdict)" = "APPROVE" ] || fail "G: verdict=$(field verdict)"
+[ "$(status_of)" = "state=pending" ] || fail "G: plist change got $(status_of), want pending:
+$(grep -i 'risk\|status' "$WORK/out.$n")"
+grep "context=kipi/reviewer-approved" "$WORK/api.calls" | grep -q "risk hold (high launchd" || fail "G: no risk-hold description:
+$(cat "$WORK/api.calls")"
+grep -q "^claude 1 " "$WORK/kick.calls" 2>/dev/null || fail "G: second seat not kicked on the claude seat: $(cat "$WORK/kick.calls" 2>/dev/null)"
+ok "G: plist change, one approval -> PENDING risk hold, second seat kicked on another seat"
+
+# G3. The consumer of the hold: the advisory engine reviews the SAME head from another
+# seat (Codex secondary, not the primary that approved) and its approval promotes
+# kipi/reviewer-approved to success. Same home, so the gating record from G is read.
+: > "$WORK/api.calls"
+echo "credit" > "$WORK/mode..codex"; echo "ok" > "$WORK/mode..codex-alt"
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+    bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.g3" 2>&1
+grep -q "context=kipi/codex-approved" "$WORK/api.calls" || fail "G3: the advisory engine posted nothing:
+$(tail -15 "$WORK/out.g3")"
+[ "$(status_of)" = "state=success" ] || fail "G3: second seat approved, reviewer-approved is $(status_of):
+$(grep -i 'risk\|status' "$WORK/out.g3")"
+ok "G3: a different seat approves the same head -> kipi/reviewer-approved promoted to success"
+
+echo "docs/FILE.md" > "$WORK/names"
+run_case ok credit fail
+[ "$(status_of)" = "state=success" ] || fail "G2: docs change got $(status_of), want success:
+$(grep -i 'risk\|status' "$WORK/out.$n")"
+[ ! -s "$WORK/kick.calls" ] || fail "G2: a docs change kicked a second seat"
+ok "G2: docs-only change, one approval -> success, no second seat"
 
 echo "PASS: $PASS cases"

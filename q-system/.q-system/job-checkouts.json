@@ -26,6 +26,7 @@
     "com.kipi.dispatch",
     "com.kipi.fleet-api-report",
     "com.kipi.fleet-full-suite-scan",
+    "com.kipi.fleet-health",
     "com.kipi.fleet-model-gate-scan",
     "com.kipi.instance-mirror-push",
     "com.kipi.launchd-health",
@@ -38,6 +39,7 @@
     "com.kipi.new-setup-check",
     "com.kipi.owner-assaf-route",
     "com.kipi.pr-owner",
+    "com.kipi.queue-throughput",
     "com.kipi.review-outcome-watch",
     "com.kipi.spillover-linear-check",
     "com.kipi.stall-check",
@@ -66,12 +68,6 @@
     },
     "com.kipi.voice-refresh": {
       "reason": "Git plan step 3 blocker (ASK-7062): its stdout and stderr go to q-system/output in the checkout, and voice_refresh.py --stale-check reads the untracked voice corpus there. Pinned, the stale check would find nothing and the unanswered-delta signal (ASK-3405) would go quiet. It moves when kipi-system's step 2 moves the corpus to the state dir, before step 5. Owner: Sana.",
-      "ticket": "ASK-7062",
-      "since": "2026-12-14",
-      "expires": "2027-01-13"
-    },
-    "com.kipi.fleet-health": {
-      "reason": "Git plan step 5 (ASK-7062): its plist-drift detector renders every template from its own checkout and, by design, reports UNKNOWN from any worktree (render-root-is-a-worktree), and its healer reinstalls through install-plist.sh, which refuses --all from a worktree. Pinned, drift would never be checked or healed. It moves once drift renders and heals against the primary checkout resolved from git-common-dir (the KIPI_JOB_READS_PRIMARY seam) instead of its own root. Until then com.kipi.checkout-follow fast-forwards the shared checkout when main moves, but only while its tracked changes stay inside allow_dirty; any other tracked change holds it and pages once (dirty), so current code is not guaranteed. Owner: Sana.",
       "ticket": "ASK-7062",
       "since": "2026-12-14",
       "expires": "2027-01-13"

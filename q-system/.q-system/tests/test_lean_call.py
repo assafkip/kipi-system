@@ -168,7 +168,12 @@ def test_negative_control_the_check_sees_a_fat_call(stub):
 
 def test_dor_drafter_call_is_lean(stub, monkeypatch):
     dor = _load("dor_lean", "linear-dor-drafter.py")
-    good = "- **Outcome:** x\n- **Energy:** Quick Win | **Time:** 5m\n" + "pad " * 20
+    # The canned draft carries a Files line the parallel gate can read. Since
+    # a30b1549 (#1226, ASK-7125) draft_one refuses a draft without one, so the old
+    # fixture failed at `body and not why` and the lean assertion below never ran:
+    # nightly gates was red from 2026-12-16 while the drafter call stayed lean.
+    good = ("- **Outcome:** x\n- **Files:** q-system/.q-system/scripts/y.py\n"
+            "- **Energy:** Quick Win | **Time:** 5m\n" + "pad " * 20)
     monkeypatch.setenv("LEAN_STUB_OUT", good)
     issue = {"identifier": "T-1", "title": "t", "description": "d", "project": None}
     body, why = dor.draft_one(issue, timeout=20)

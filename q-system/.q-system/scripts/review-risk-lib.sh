@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# review-risk-lib.sh -- approval by risk for pr-review-agent.sh (ASK-7787).
+#
+# Sourced, never run. Three functions, each called from one line in
+# pr-review-agent.sh's post_reviewer_status, so the agent's own logic (rounds,
+# cap, verdict) is untouched:
+#
+#   risk_hold <sha>     before an approval is written to kipi/reviewer-approved.
+#                       Returns 1 and sets RISK_HOLD when the change is HIGH risk
+#                       (review-tier.py --risk) and no second signal exists yet.
+#                       The caller then posts PENDING, never success.
+#   risk_kick_second_seat <sha>
+#                       starts the advisory engine (--engine codex) on a
+#                       DIFFERENT seat than the one that approved, once per sha.
+#                       That run is the consumer of a hold: nothing else would
+#                       ever produce the second signal, and a hold with no
+#                       consumer is a PR stuck forever.
+#   risk_promote <sha>  after the advisory engine posts its own approval: if the
+#                       gating record approves this sha and the gate now allows
+#                       it, post kipi/reviewer-approved=success.
+#
+# WHY A PENDING AND NOT A FAILURE: the reviewer found nothing. A failure reads as
+# findings; a pending reads as "not yet", which is the truth (same choice as the
+# round cap's status).
+#
+# Scar: rca-compounding-problems-umbrella-2026-12-20 root cause 4 (launchd and
+# plist fixes patched per site, each one verified only by its own test) and
+# rca-chief-and-queue-circling-2026-12-21 root cause 4 (ASK-3970 pin and ASK-6072
+# hooks each created the next failure class). Both merged on one approval.
+
+# Changed paths of the PR, one per line. Empty on any failure: the caller then
+# treats the change as HIGH (fail closed).
+_risk_paths() {
+  # shellcheck disable=SC2086  # KIPI_GH_REPO_ARGS is a word list by design
+  gh pr diff "$PR" $KIPI_GH_REPO_ARGS --name-only 2>/dev/null
+}
+
+risk_hold() {
+  RISK_HOLD=""
+  local sha="$1" tier="$SCRIPT_DIR/review-tier.py" paths out rc=0
+  # A fixture that copies only some libs has no classifier. Production ships both
+  # files in the same skeleton sync, so this branch is the test world only.
+  [ -f "$tier" ] || { echo "  WARN: review-tier.py missing; no risk check" >&2; return 0; }
+  paths="$(mktemp "${TMPDIR:-/tmp}/risk-paths.XXXXXX")"
+  _risk_paths > "$paths"
+  out="$(python3 "$tier" --risk --paths-file "$paths" --sha "$sha" \
+           --primary-record "$(verdict_record_path "$OUT_DIR" "$REVIEW_SLUG" "$PR")" \
+           --second-record "$(verdict_record_path "$OUT_DIR/codex" "$REVIEW_SLUG" "$PR")" \
+           --receipts "${KIPI_LIVE_RECEIPTS:-$HOME/.config/kipi/chief-live-checks/receipts.jsonl}" \
+           --issue "${ISSUE:-}" 2>&1)" || rc=$?
+  rm -f "$paths"
+  [ "$rc" = 0 ] && { echo "  risk: $out"; return 0; }
+  RISK_HOLD="$(printf '%s' "$out" | tail -1 | cut -c1-90)"
+  echo "  risk hold on ${sha:0:12}: $out"
+  return 1
+}
+
+risk_kick_second_seat() {
+  [ "${REPLAY:-0}" = "1" ] && return 0
+  local sha="$1" stamp seat="route" by acct_home
+  stamp="${KIPI_STATE_DIR:-$HOME/.local/state/kipi}/risk-second-seat/${REVIEW_SLUG:-repo}__pr-$PR.$sha"
+  [ -f "$stamp" ] && { echo "  second seat already started for ${sha:0:12}"; return 0; }
+  mkdir -p "$(dirname "$stamp")" && : > "$stamp"
+  # A different seat than the approver: both engines walk the same chain, so a
+  # plain codex-engine run would ask the same model again.
+  by="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("reviewed_by",""))' \
+          "$(verdict_record_path "$OUT_DIR" "$REVIEW_SLUG" "$PR")" 2>/dev/null)"
+  case "$by" in claude*|opus*|anthropic*) seat="route" ;; *) seat="claude" ;; esac
+  if [ -n "${KIPI_RISK_SECOND_SEAT_KICK:-}" ]; then
+    KIPI_ROUTE_SEAT="$seat" $KIPI_RISK_SECOND_SEAT_KICK "$PR" "$sha" >/dev/null 2>&1 || true
+    return 0
+  fi
+  # Never from a fixture world: a run whose HOME is not the account's home would
+  # start a real paid review (same guard as kick_cap_ladder).
+  acct_home="$(python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)' 2>/dev/null)"
+  [ -n "$acct_home" ] && [ "$HOME" = "$acct_home" ] || return 0
+  local args=("$PR" --engine codex --post)
+  [ -n "${ISSUE:-}" ] && args+=(--issue "$ISSUE")
+  [ -n "${TARGET_REPO_ARG:-}" ] && args+=(--repo "$TARGET_REPO_ARG")
+  KIPI_ROUTE_SEAT="$seat" nohup bash "$SCRIPT_DIR/pr-review-agent.sh" "${args[@]}" \
+    >/dev/null 2>&1 &
+  echo "  second seat started for ${sha:0:12} (seat=$seat, engine codex, pid $!)"
+}
+
+risk_promote() {
+  [ "${REPLAY:-0}" = "1" ] && return 0
+  local sha="$1" rec v
+  rec="$(verdict_record_path "$OUT_DIR" "$REVIEW_SLUG" "$PR")"
+  v="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("verdict","") if d.get("head_sha")==sys.argv[2] and d.get("usable") is True else "")' "$rec" "$sha" 2>/dev/null)"
+  case "$v" in APPROVE|"APPROVE WITH NITS") ;; *) return 0 ;; esac
+  risk_hold "$sha" || return 0
+  local err rc=0
+  err="$(reviewer_status_run gh api -X POST "repos/$STATUS_REPO_PATH/statuses/$sha" \
+          -f state=success -f context=kipi/reviewer-approved \
+          -f "description=$(printf '%.140s' "risk: reviewer + second signal: $v")" 2>&1 >/dev/null)" || rc=$?
+  if [ "$rc" = 0 ]; then
+    echo "  commit status posted: kipi/reviewer-approved=success on $sha (second signal)"
+  else
+    echo "  WARN: second signal present but kipi/reviewer-approved not posted on $sha: $err" >&2
+  fi
+}

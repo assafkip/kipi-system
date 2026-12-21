@@ -1,0 +1,60 @@
+{
+  "_doc": [
+    "Read by scripts/review-outcome-watch.py (ASK-7785). Key: the first red commit of a CI red streak on main (a sha prefix).",
+    "class flaky or environment = the red was not the merged PR's doing; those runs are listed and not counted as reviewer output.",
+    "class regression = a real break by that PR; it stays counted, the row only records the classification.",
+    "Who adds rows: Sana, when a review-outcome-loop ci red ticket names first red commits. Each row cites the failing test and the run."
+  ],
+  "labels": {
+    "004e3a9e5bf8f7d1cfbf5cf903a74a27c9dfa2fd": {
+      "class": "regression",
+      "reason": "PR #1111 changed destructive-op-deny.sh; test_install_claude_hooks test_this_prs_hook_is_accepted_over_mains_installed_copy failed (the source reads an env var the installed hook does not). Runs 49021819643 and 49021892686.",
+      "ref": "ASK-7785 classification 2026-12-21"
+    },
+    "b7eda616240c369c56ddef563f228f32672bc114": {
+      "class": "flaky",
+      "reason": "test-dispatch-fill-verdict.sh case 8b (headroom clears the episode) failed, 18 of 19 passed; the commit (#1136, client-reference redaction) does not touch dispatch fill. Run 49076893669.",
+      "ref": "ASK-7785 classification 2026-12-21"
+    },
+    "d106ac8152803f2b70faf3355310a16032a6930a": {
+      "class": "environment",
+      "reason": "Runner setup failed: packages.microsoft.com 403 while installing playwright browsers (apt exit 100), before any test ran. Run 49201876823.",
+      "ref": "ASK-7785 classification 2026-12-21"
+    },
+    "96558d4e006cd08c810a49044422abc293d13919": {
+      "class": "flaky",
+      "reason": "kipi-update.sh printf: write error: Broken pipe inside a kipi-update test; the commit (#1215) only touches cap-ladder. Run 49678061312.",
+      "ref": "ASK-7785 classification 2026-12-21"
+    },
+    "8e9eca9b3429c4941f5023d6ccba0edb4816e904": {
+      "class": "flaky",
+      "reason": "Same kipi-update.sh Broken pipe, a different test case this time; the commit (#1230) only touches cap-ladder. Run 49769972791.",
+      "ref": "ASK-7785 classification 2026-12-21"
+    },
+    "42baf407032cad88cac8864d0ca5366a845f7d8c": {
+      "class": "flaky",
+      "reason": "test_install_claude_hooks.py hit the 60s test timeout with every case ok; the commit (ASK-7149) adds memory notes only. Run 49864618745.",
+      "ref": "ASK-7785 classification 2026-12-21"
+    },
+    "44b8ab333fcbca403a70413b64b42995ca142f59": {
+      "class": "flaky",
+      "reason": "test-dispatch-fill-verdict.sh case 3b (the process ceiling holds the pass) failed, 18 of 19 passed; got the heartbeat STARTED page instead of a hold. The commit (#1277, shared reddit collector) does not touch dispatch. Second flake of this file (see b7eda616, case 8b). Run 50337761171.",
+      "ref": "ASK-7793 classification 2026-12-20"
+    },
+    "1f3d8ca2acaf53bbe9eac0776668ba48fa0add17": {
+      "class": "flaky",
+      "reason": "test-worker-ladder-owner.sh 'gate 20 does not call unreviewed_reason', 5 of 6 passed. The test piped awk into grep -q under pipefail, so an early grep exit SIGPIPEd awk under CI load; wip_move_why is byte-identical before and after, and the test passes 3 of 3 locally. ASK-7471, fixed by #1303 (9bd1ff41). The commit (#1286) touches fleet-run.sh only. Run 50555174317.",
+      "ref": "ASK-7793 classification 2026-12-20"
+    },
+    "23109c62ca8dc21b1cca72eb20b332989f10063a": {
+      "class": "flaky",
+      "reason": "test-timeout (60s) on test-worker-wip-ceiling.sh and test_install_claude_hooks.py, every printed case ok in both; the same 60s timeout as 42baf407. The commit (#1291) touches bedrock_review.py and its test only. Run 50571659183. The streak's next run 50573627068 (6692029d, an RCA-only commit) failed test-pr-review-cap-and-test-bound.sh 'prompt makes success reported for skipped work a major': printf into grep -qi under pipefail, the ASK-7471 SIGPIPE class; passes locally at that commit.",
+      "ref": "ASK-7793 classification 2026-12-20"
+    },
+    "57ce3a91323d069308d1ad1d7fc8444103088d5f": {
+      "class": "flaky",
+      "reason": "Same test-worker-ladder-owner.sh gate-20 SIGPIPE flake as 1f3d8ca2 (ASK-7471, fixed by #1303). #1297 edits linear-worker.sh but not wip_move_why (byte-identical), and the old test passes 3 of 3 locally at this commit. Run 50592888496.",
+      "ref": "ASK-7793 classification 2026-12-20"
+    }
+  }
+}
