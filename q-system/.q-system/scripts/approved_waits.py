@@ -87,12 +87,59 @@ def ci_word(rollup) -> str:
     return "green" if seen else "none"
 
 
-def waits_on(rec: dict, head: str, mergeable: str, ci: str, draft: bool = False) -> str:
+GATE = "kipi/reviewer-approved"
+HELD_WORD = "is held by the fleet"
+
+
+def risk_held(rollup) -> str:
+    """The gating status text when the fleet's risk hold (ASK-7787) holds this head, else "".
+
+    The hold posts kipi/reviewer-approved PENDING "risk hold ..." over an approval, so the
+    record says APPROVE while GitHub can never merge. Read from the status, the only place
+    the hold is written. Keyed on the "risk hold" prefix: a cap's pending is not a hold.
+    """
+    for c in rollup or []:
+        if (c.get("context") or c.get("name") or "") != GATE:
+            continue
+        if (c.get("state") or "").upper() != "SUCCESS" and \
+                (c.get("description") or "").startswith("risk hold"):
+            return c.get("description") or ""
+    return ""
+
+
+def kept_word(line: str) -> str:
+    """The verb a caller prints before a waits_on() line: who the PR really waits on."""
+    return HELD_WORD if "risk-hold second seat" in (line or "") else "waits on GitHub"
+
+
+def _running(rollup) -> list:
+    out = []
+    for c in rollup or []:
+        name = c.get("name") or c.get("context") or ""
+        if is_reviewer_slot(name):
+            continue
+        if c.get("__typename") == "CheckRun" or "conclusion" in c:
+            if (c.get("status") or "COMPLETED") != "COMPLETED":
+                out.append(name)
+        elif (c.get("state") or "").upper() in RUNNING:
+            out.append(name)
+    return out
+
+
+def waits_on(rec: dict, head: str, mergeable: str, ci: str, draft: bool = False,
+             rollup=None, auto_merge=None) -> str:
     """The one line naming what an approved PR waits on, or "" when it is not waiting.
 
     `ci` is a ci_word() answer ("running" is read as "pending"). `mergeable` is GitHub's
     MERGEABLE / CONFLICTING / UNKNOWN: only CONFLICTING is a conflict, because UNKNOWN is
     GitHub not having computed it yet, and a close on a guess is the defect itself.
+
+    READ, NOT ASSUMED (ASK-7787). With `rollup` (the PR's statusCheckRollup) and
+    `auto_merge` (its autoMergeRequest, None when not armed), the line names what the PR
+    really waits on: the fleet's own risk hold, the checks still running by name, or
+    GitHub with auto-merge armed or not. #1356 and #1345 read "waiting on GitHub to merge
+    it (CI green)" on 2026-12-21 while the fleet's held status was the only thing
+    stopping them and neither had auto-merge armed. Without them the old line stands.
     """
     if not approved_at(rec, head):
         return ""
@@ -101,5 +148,13 @@ def waits_on(rec: dict, head: str, mergeable: str, ci: str, draft: bool = False)
     ci = "pending" if ci == "running" else ci
     if ci not in ("pending", "green"):
         return ""
-    what = "CI to finish" if ci == "pending" else "GitHub to merge it (CI green)"
+    held = risk_held(rollup)
+    if held:
+        what = f"the risk-hold second seat, not GitHub ({GATE} {held[:80]})"
+    elif ci == "pending":
+        names = _running(rollup)
+        what = "CI to finish" + (f" ({', '.join(names[:3])})" if names else "")
+    else:
+        armed = "" if rollup is None else (", auto-merge armed" if auto_merge else ", auto-merge not armed")
+        what = f"GitHub to merge it (CI green{armed})"
     return f"approved at its head {head[:8]} ({rec['verdict']}), no conflict, waiting on {what}"

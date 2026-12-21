@@ -231,11 +231,74 @@ def budget_class(message: str) -> str:
     return "budgeted"
 
 
-def budget_admits(tally: dict, detector: str, klass: str) -> tuple[bool, str]:
+# THE QUEUE-DEPTH TERM (ASK-7789 intake lane, 2026-12-21).
+#
+# why: every limit above is a per-day counter. 25 a day here plus 25 a day in
+# chief is a standing allowance of up to 50 new alert tickets a day against 37
+# Done a day from all sources, so the budget capped a flood and still
+# guaranteed growth: 126 open on 12-13 to 574 on 12-21 with every budget in
+# force. Over the line, a budgeted alert goes to the digest it already uses
+# when the day's budget is spent. Exempt (security, main red, disk, data loss)
+# and spillover still file: the founder, 2026-12-15, "it shouldn't keep the
+# instances from opening tickets for actual work".
+#
+# The number is not ours. linear-triage-health.py's update_depth() is the one
+# writer of the file (ASK-7755) and owns the line (QUEUE_DEPTH_LINE there);
+# this reads its `over_line` so the two can never disagree about where it is.
+QUEUE_DEPTH_FILE = os.path.expanduser("~/.config/kipi/queue-depth.json")
+# A depth read older than this is ignored and the alert is judged on the day's
+# budget alone. Fail toward filing: a writer that died must not mute the fleet.
+QUEUE_DEPTH_MAX_AGE_HOURS = 6
+
+
+def queue_depth_path() -> str:
+    """The override, else the live file, but the live file ONLY when this run's
+    state dir is the production one. Every test redirects _state_dir (the
+    isolated_state fixtures), so a test reads `<tmp>/queue-depth.json` and can
+    never pick up the live board's depth; the retry-queue guard draws the same
+    line with the same two functions."""
+    override = os.environ.get("KIPI_QUEUE_DEPTH_FILE", "").strip()
+    if override:
+        return override
+    if _state_dir() == _default_state_dir():
+        return QUEUE_DEPTH_FILE
+    return os.path.join(_state_dir(), "queue-depth.json")
+
+
+def read_queue_depth(now: float, path: str | None = None) -> tuple[dict | None, str | None]:
+    """(depth, note). depth is {"over_line", "open_non_held", "line"} from a fresh
+    file, else None with a one-line note saying why it was ignored."""
+    path = path or queue_depth_path()
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        ts = datetime.datetime.fromisoformat(str(data["ts"]).replace("Z", "+00:00"))
+        age = now - ts.timestamp()
+    except FileNotFoundError:
+        return None, f"queue depth: {path} missing; judged on the day's budget only"
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return None, (f"queue depth: {path} unreadable ({type(exc).__name__}); "
+                      "judged on the day's budget only")
+    # A stamp from the future is as unusable as an old one (a fixture clock, a
+    # skewed writer); five minutes covers honest skew.
+    if age > QUEUE_DEPTH_MAX_AGE_HOURS * 3600 or age < -300:
+        return None, (f"queue depth: {path} is {age / 3600:.1f}h old (limit "
+                      f"{QUEUE_DEPTH_MAX_AGE_HOURS}h); judged on the day's budget only")
+    return {"over_line": data.get("over_line") is True,
+            "open_non_held": data.get("open_non_held"),
+            "line": data.get("line")}, None
+
+
+def budget_admits(tally: dict, detector: str, klass: str,
+                  depth: dict | None = None) -> tuple[bool, str]:
     """(admit, reason). `tally` is today's {"global": n, "detectors": {d: n}}
-    BEFORE this alert. Pure, so the replay and the tests call this exact rule."""
+    BEFORE this alert; `depth` is read_queue_depth's dict or None. Pure, so the
+    replay and the tests call this exact rule."""
     if klass in ("spillover", "exempt"):
         return True, klass
+    if depth and depth.get("over_line"):
+        return False, (f"queue over the line: {depth.get('open_non_held', '?')} open "
+                       f"non-held, line {depth.get('line', '?')}")
     used = int(tally.get("global", 0))
     if used >= BUDGET_GLOBAL_PER_DAY:
         return False, f"global budget {BUDGET_GLOBAL_PER_DAY} a day used"
@@ -1499,13 +1562,41 @@ def _budget_key(now: float) -> str:
 def _budget_reserve(message: str, now: float) -> tuple[bool, str, tuple]:
     """(admit, reason, refund-token). Charges the slot when admitted."""
     detector, klass = alert_detector(message), budget_class(message)
+    depth = None
+    if klass == "budgeted":
+        depth, note = read_queue_depth(now)
+        if note:
+            print(f"alert-to-linear: {note}", file=sys.stderr)
     with _budget_lock():
         key = _budget_key(now)
         tally = _read_state(key)
-        admit, reason = budget_admits(tally, detector, klass)
+        admit, reason = budget_admits(tally, detector, klass, depth)
         if admit:
             _write_state(key, budget_charge(tally, detector, klass))
     return admit, reason, (key, detector, klass)
+
+
+def intake_decision(message: str, now: float) -> str:
+    """What the intake gates would do with this line, written nowhere. The same
+    rules in the same order as _file_alert_serialized: precision floor, then
+    budget_admits with the queue depth. Dedupe, noise and the sustained rule run
+    before these and are not judged here; the line says so."""
+    detector, klass = alert_detector(message), budget_class(message)
+    head = f"class={klass} detector='{detector}'"
+    if klass == "budgeted":
+        low = precision_floored(detector, now)
+        if low is not None:
+            return f"{head}: would digest (below precision floor)"
+    depth = None
+    if klass == "budgeted":
+        depth, note = read_queue_depth(now)
+        if note:
+            head += f" [{note}]"
+    admit, reason = budget_admits(_read_state(_budget_key(now)), detector, klass, depth)
+    verdict = "would file its own ticket" if admit else "would digest, opens no ticket"
+    return (f"{head}: {verdict} ({reason}); digest "
+            f"{_read_state(DIGEST_KEY).get('identifier') or 'not open yet'}; "
+            "dedupe, noise and sustained rule not judged")
 
 
 def _budget_refund(token: tuple) -> None:
@@ -2275,6 +2366,16 @@ def main(argv: list[str]) -> int:
         except Exception as exc:
             print(f"alert-to-linear: precision read failed ({exc!r})", file=sys.stderr)
             return EXIT_FAILED
+        return EXIT_OK
+    # ASK-7789 intake lane: the intake decision for one line, read-only. No Linear
+    # call, no state write, no slot charged: the live proof that an over-line
+    # budgeted alert lands in the digest has to be runnable without filing one.
+    if args and args[0] == "--dry-run":
+        message = " ".join(args[1:]).strip()
+        if not message:
+            print("usage: alert-to-linear.py --dry-run <message>", file=sys.stderr)
+            return EXIT_FAILED
+        print(f"alert-to-linear: DRY RUN: {intake_decision(message, time.time())}")
         return EXIT_OK
     recovered = False
     evidence = ""

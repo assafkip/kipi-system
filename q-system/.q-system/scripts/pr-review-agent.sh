@@ -475,16 +475,22 @@ retire_unverdicted_review() {
 # child, which was reparented to pid 1 still holding inherited stdout/stderr. PR
 # 599 round 3 (2026-11-02): the verdict posted at 22:16Z and `... | tail -12` was
 # still blocked at 22:35Z on a lone `sleep 2400`. Now the sleep is the subshell's
-# own background child, a TERM trap kills it, and the subshell writes to /dev/null.
+# own background child, a TERM trap kills it, and sleeps write to /dev/null.
 run_bounded() {
   local secs="$1"; shift
   "$@" & local job=$!
   ( _s=""
     trap '[ -n "$_s" ] && kill "$_s" 2>/dev/null; exit 0' TERM
-    sleep "$secs" & _s=$!
+    sleep "$secs" >/dev/null 2>&1 & _s=$!
     wait "$_s"
-    kill -0 "$job" 2>/dev/null && { kill -TERM "$job" 2>/dev/null; sleep 5; kill -KILL "$job" 2>/dev/null; }
-  ) >/dev/null 2>&1 &
+    kill -0 "$job" 2>/dev/null && {
+      # ASK-7416: name our timeout before sending the signal, in the caller's log.
+      echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) run_bounded: ${secs}s timeout expired; sending SIGTERM to pid $job" >&2
+      kill -TERM "$job" 2>/dev/null
+      sleep 5 >/dev/null 2>&1
+      kill -KILL "$job" 2>/dev/null
+    }
+  ) >/dev/null &
   local w=$!; wait "$job"; local rc=$?; kill "$w" 2>/dev/null; wait "$w" 2>/dev/null; return "$rc"
 }
 
@@ -701,6 +707,10 @@ post_reviewer_status() {
     # ASK-7787: the advisory seat's approval may be the second signal a hold waits on.
     if [ "$state" = success ] && [ "$context" != "kipi/reviewer-approved" ] && command -v risk_promote >/dev/null; then
       risk_promote "$sha"
+    fi
+    # ASK-7787: the advisory seat's refusal is the hold's other exit (review-risk-lib.sh).
+    if [ "$state" != success ] && [ "$context" != "kipi/reviewer-approved" ] && command -v risk_demote >/dev/null; then
+      risk_demote "$sha"
     fi
   else
     # gh's own reason, already captured in $err: an expired reviewer token and a
@@ -1014,6 +1024,11 @@ except Exception: print("0")' "$_cap_rec" 2>/dev/null || echo 0)"
       reviewer_status_run gh api -X POST "repos/$STATUS_REPO_PATH/statuses/$HEAD_SHA" \
           -f state=pending -f "context=$STATUS_CONTEXT" -f "description=$CAP_MSG" >/dev/null 2>&1 \
         || echo "  WARN: could not set $STATUS_CONTEXT=pending on $HEAD_SHA" >&2
+    fi
+    # ASK-7787: an advisory seat refused at its cap gives no second signal, ever, at
+    # this head. #1345 sat held on 2026-12-21 with exactly this refusal.
+    if [ "$STATUS_CONTEXT" != "kipi/reviewer-approved" ] && command -v risk_demote >/dev/null; then
+      risk_demote "$HEAD_SHA"
     fi
   fi
   exit 0

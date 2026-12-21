@@ -393,3 +393,90 @@ LATE_GATE_LEDGER_REPORT = ("[ask-content-engine-1f824366] model gate: ledger unu
 def test_an_unusable_gate_ledger_that_refuses_calls_is_exempt():
     assert mod.budget_class(LATE_GATE_LEDGER) == "exempt"
     assert mod.budget_class(LATE_GATE_LEDGER_REPORT) == "budgeted"
+
+
+# ---------------------------------------------------------------------------
+# ASK-7789 intake lane: the queue-depth term. linear-triage-health.py writes the
+# depth file; these tests write a fixture copy into the redirected state dir,
+# which is where queue_depth_path() looks once _state_dir is not production.
+import datetime as _dt  # noqa: E402
+import json as _json  # noqa: E402
+
+BUDGETED = "[kipi-system] late-detector: a new condition today"
+
+
+def _depth(tmp_path, over: bool, age_h: float = 0.0, open_n: int = 401):
+    ts = _dt.datetime.fromtimestamp(NOON - age_h * 3600, _dt.timezone.utc)
+    path = tmp_path / "queue-depth.json"
+    path.write_text(_json.dumps({
+        "ts": ts.strftime("%Y-%m-%dT%H:%M:%SZ"), "open_non_held": open_n,
+        "line": 150, "over_line": over}), encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def depth_env(stub, monkeypatch):
+    monkeypatch.delenv("KIPI_QUEUE_DEPTH_FILE", raising=False)
+    return stub
+
+
+def test_over_the_line_a_budgeted_alert_digests_and_opens_no_ticket(depth_env, tmp_path):
+    """Red on main: with the budget unspent, the alert filed its own ticket."""
+    _depth(tmp_path, over=True)
+    code, line = mod.file_alert(BUDGETED, now=NOON)
+    assert code == 0 and line.startswith("digested into"), line
+    assert "queue over the line: 401 open non-held, line 150" in line, line
+    assert own_tickets(depth_env) == []
+    tally = mod._read_state(mod._budget_key(NOON))
+    assert int(tally.get("global", 0)) == 0, "a digested alert spent a slot"
+
+
+def test_over_the_line_exempt_and_security_still_file(depth_env, tmp_path):
+    _depth(tmp_path, over=True)
+    code, line = mod.file_alert(LATE_SECURITY, now=NOON)
+    assert code == 0 and line.startswith("filed "), line
+
+
+def test_under_the_line_a_budgeted_alert_files(depth_env, tmp_path):
+    """Kills the mutant that reads the file's presence instead of over_line."""
+    _depth(tmp_path, over=False, open_n=120)
+    code, line = mod.file_alert(BUDGETED, now=NOON)
+    assert line.startswith("filed "), line
+
+
+def test_a_stale_depth_file_is_ignored_and_says_so(depth_env, tmp_path, capsys):
+    """Fail toward filing: a dead writer must not mute the fleet."""
+    _depth(tmp_path, over=True, age_h=mod.QUEUE_DEPTH_MAX_AGE_HOURS + 1)
+    code, line = mod.file_alert(BUDGETED, now=NOON)
+    assert line.startswith("filed "), line
+    assert "h old (limit 6h); judged on the day's budget only" in capsys.readouterr().err
+
+
+def test_a_missing_depth_file_files_and_says_so(depth_env, capsys):
+    code, line = mod.file_alert(BUDGETED, now=NOON)
+    assert line.startswith("filed "), line
+    assert "missing; judged on the day's budget only" in capsys.readouterr().err
+
+
+def test_a_test_never_reads_the_live_depth_file(depth_env, tmp_path):
+    assert mod.queue_depth_path() == str(tmp_path / "queue-depth.json")
+    assert mod.queue_depth_path() != mod.QUEUE_DEPTH_FILE
+
+
+def test_dry_run_over_the_line_names_the_digest_and_writes_nothing(
+        depth_env, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(mod.time, "time", lambda: NOON)
+    _depth(tmp_path, over=True)
+    before = sorted(p.name for p in tmp_path.iterdir())
+    assert mod.main(["alert-to-linear.py", "--dry-run", BUDGETED]) == 0
+    out = capsys.readouterr().out
+    assert "would digest, opens no ticket (queue over the line" in out, out
+    assert depth_env.creates == [] and depth_env.comments == []
+    assert sorted(p.name for p in tmp_path.iterdir()) == before
+
+
+def test_a_depth_stamp_from_the_future_is_ignored(depth_env, tmp_path):
+    """A fixture clock or a skewed writer: unusable, so judged on the budget alone."""
+    _depth(tmp_path, over=True, age_h=-1)
+    code, line = mod.file_alert(BUDGETED, now=NOON)
+    assert line.startswith("filed "), line

@@ -652,6 +652,8 @@ commit_runner_edits() {
     return 0
   fi
   COMMIT_REFUSED_WHY="$(commit_refused_why "$commit_out")"
+  # Kept whole for the one rework pass the Ergo seat gets (ASK-7806).
+  COMMIT_REFUSED_OUT="$commit_out"
   # Unstage, so the reused tree's index does not carry a half-made commit into
   # the next run (PR #912 review round 2). The edits stay in the working tree.
   git -C "$tree" reset -q -- . >>"$LOG" 2>&1 || true
@@ -4191,9 +4193,30 @@ Anything real you find and are not fixing: capture it, never just mention it:
       # hold below: no attempt charged, no silent Opus build.
       say "$ISSUE: building on $WORK_MODEL through fleet-run.sh"
       run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && KIPI_AGENT='$AGENT' KIPI_DISPATCHED_ISSUE='$ISSUE' bash '$SCRIPT_DIR/fleet-run.sh' build --model \"\$2\" --dir '$TREE' -- \"\$1\" </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$PROMPT$(door_build_note)" "$WORK_MODEL"
-      local brc=$?
+      local brc=$? commit_rc=0
       [ "${RUN_TIMED_OUT:-0}" = "1" ] || [ "$brc" = "75" ] \
-        || commit_runner_edits "$TREE" "$ISSUE" "Ergo build edits, committed by the worker" || true
+        || commit_runner_edits "$TREE" "$ISSUE" "Ergo build edits, committed by the worker" || commit_rc=$?
+      # ONE REWORK PASS ON A REFUSED COMMIT (ASK-7806). The pre-commit checks run
+      # after the builder has exited, so it never saw why: 33 runs in 7 days were
+      # charged on a pytest or verify refusal, and the next dispatch rebuilt blind.
+      # One pass, not a loop: a second refusal is charged as before, with both
+      # reasons in the ledger. Only after a build that exited 0; a failed build
+      # keeps its own failure path.
+      if [ "$commit_rc" = "2" ] && [ "$brc" = "0" ]; then
+        local first_why="$COMMIT_REFUSED_WHY"
+        say "$ISSUE: $first_why; one rework pass with the refusal output, same tree (ASK-7806)"
+        run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && KIPI_AGENT='$AGENT' KIPI_DISPATCHED_ISSUE='$ISSUE' bash '$SCRIPT_DIR/fleet-run.sh' build --model \"\$2\" --dir '$TREE' -- \"\$1\" </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$PROMPT$(door_build_note)
+
+$(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
+        brc=$?
+        COMMIT_REFUSED_WHY=""
+        if [ "${RUN_TIMED_OUT:-0}" != "1" ] && [ "$brc" != "75" ]; then
+          commit_runner_edits "$TREE" "$ISSUE" "Ergo build edits after one rework pass on a refused commit, committed by the worker" || true
+        fi
+        if [ -n "$COMMIT_REFUSED_WHY" ]; then
+          COMMIT_REFUSED_WHY="$first_why, then after one rework pass $COMMIT_REFUSED_WHY"
+        fi
+      fi
       return $brc
     elif [ "$(ladder_runner_for "$ISSUE")" = "codex" ]; then
       say "$ISSUE: cap-ladder rung 2 asked for a different runner, so Codex ($CODEX_CMD) works this attempt"
@@ -4222,7 +4245,7 @@ Anything real you find and are not fixing: capture it, never just mention it:
     fi
   }
   # Per issue: a refusal on the previous ticket must not name this one's stop.
-  COMMIT_REFUSED_WHY=""
+  COMMIT_REFUSED_WHY=""; COMMIT_REFUSED_OUT=""
   primary_run; PRIMARY_RC=$?
   # THE WALL CLOCK SAVES THE TREE, AND EVERY RUN SAYS HOW LONG IT TOOK (ASK-5847).
   # One greppable line per run is the data that decides 30 vs 90 minutes later:
