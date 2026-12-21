@@ -812,8 +812,8 @@ def select_to_flag(dormant: list, limit: int) -> list:
     return dormant[:limit] if limit else list(dormant)
 
 
-def route_unreachable(argv_extra: list = ()) -> tuple:
-    """Run the reachability check and return (count, ok). (0, False) means it could not run.
+def route_unreachable_report(argv_extra: list = ()) -> dict:
+    """Run the reachability check once and return its count, ok, and rows.
 
     WHY THIS JOB IS THE CALLER (ASK-1951). The check meters issues sitting on a
     Linear project no checkout backs -- routed-looking, unreachable in fact. A
@@ -832,7 +832,7 @@ def route_unreachable(argv_extra: list = ()) -> tuple:
     zero: a single unacknowledged unreachable issue is one piece of work nobody
     will ever pick up. There is no noise floor to set.
 
-    `ok` IS THE CHECK'S OWN registry_ok, NEVER "the subprocess parsed". The check
+    `ran` IS THE CHECK'S OWN registry_ok, NEVER "the subprocess parsed". The check
     exits 0 with an EMPTY unreachable list when it could not read the registry,
     because calling every project unreachable there is a false alarm on the whole
     board at once. Reading only the list therefore made "board is clean" and
@@ -840,22 +840,36 @@ def route_unreachable(argv_extra: list = ()) -> tuple:
     this file into 25 instance checkouts, none of which carries
     instance-registry.json, so the meter was permanently green on this axis
     everywhere but the skeleton (PR #449 review, major). A missing registry_ok
-    key raises KeyError into the handler below and lands on (0, False), which is
+    key raises KeyError into the handler below and lands on ran=False, which is
     the safe side.
+
+    THE ROWS RIDE WITH THE COUNT (ASK-7111). The alert used to say "24 on a
+    project no checkout backs" and name neither the project nor the issues, so
+    the first triage had nothing to act on and held. The rows are what make a
+    recurrence actionable on first read; the message builder strips them from
+    the fingerprint so one condition stays one ticket.
     """
     script = os.path.join(HERE, "linear-route-reachability-check.py")
     if not os.path.isfile(script):
-        return 0, False
+        return {"count": 0, "ran": False, "unreachable": []}
     try:
         res = subprocess.run([sys.executable, script, "--json", *argv_extra],
                              capture_output=True, text=True, timeout=300)
         out = json.loads(res.stdout)
-        return len(out["unreachable"]), bool(out["registry_ok"])
+        rows = [r for r in out["unreachable"] if isinstance(r, dict)]
+        return {"count": len(rows), "ran": bool(out["registry_ok"]),
+                "unreachable": rows}
     except (OSError, subprocess.SubprocessError, ValueError, KeyError) as exc:
         # Never raises: a meter that crashes on a sibling meter reports nothing
         # at all, which is strictly worse than reporting one number short.
         print(f"WARN: route-reachability check did not run ({exc})", file=sys.stderr)
-        return 0, False
+        return {"count": 0, "ran": False, "unreachable": []}
+
+
+def route_unreachable(argv_extra: list = ()) -> tuple:
+    """The (count, ran) contract callers and tests have always used."""
+    report = route_unreachable_report(argv_extra)
+    return report["count"], report["ran"]
 
 
 # The dispatcher's daily budget is 10 issues on this machine, so one routing run
@@ -962,6 +976,28 @@ def breaches(m: dict) -> list:
         out.append(f"oldest untriaged {m['oldest_triage_id']} "
                    f"at {m['oldest_triage_days']:.0f}d")
     return out
+
+
+def build_alert_line(m: dict, hits: list, dormant: list, threshold_days: int) -> str:
+    """The one alert line, with the details the first triage could not act without.
+
+    The counts stay first and keep their old wording: alert-to-linear.py strips
+    the detail tail before fingerprinting, so this line's fingerprint is the
+    pre-ASK-7111 shape and a recurrence still lands on the existing ticket.
+    """
+    line = (f"{SELF_MARKER} " + "; ".join(hits) +
+            f". {m['dormant']} dormant >={threshold_days}d. "
+            f"Drain is owner:sana -> kipi-dispatch.sh.")
+    details = []
+    projects = m.get("route_unreachable_projects") or []
+    ids = [i.get("identifier") for i, _ in dormant if i.get("identifier")]
+    if projects:
+        details.append("projects: " + ", ".join(projects))
+    if ids:
+        details.append("dormant issues: " + " ".join(ids))
+    if details:
+        line += " " + "; ".join(details) + "."
+    return line
 
 
 def notify(line: str) -> int:
@@ -1132,7 +1168,13 @@ def _run(args, holding_lock: bool) -> int:
     # the number and the machine report did not (PR #449 review, minor). Every
     # other key is assigned before the print; this one is now too, which is the
     # ordering that makes the omission unavailable rather than remembered.
-    m["route_unreachable"], m["route_check_ran"] = route_unreachable()
+    unreachable = route_unreachable_report()
+    m["route_unreachable"] = unreachable["count"]
+    m["route_check_ran"] = unreachable["ran"]
+    m["route_unreachable_projects"] = sorted({
+        r.get("project") for r in unreachable["unreachable"] if r.get("project")})
+    m["route_unreachable_ids"] = [
+        r.get("id") for r in unreachable["unreachable"] if r.get("id")]
 
     # ASK-1887, assigned in the same place and for the same reason: before BOTH
     # outputs, so the machine report can never carry fewer keys than the human one.
@@ -1241,14 +1283,14 @@ def _run(args, holding_lock: bool) -> int:
     if not args.json:
         print(f"  on a dead project        : "
               + (str(m["route_unreachable"]) if m["route_check_ran"]
-                 else "NOT MEASURED (check did not run)"))
+                 else "NOT MEASURED (check did not run)")
+              + (f" ({', '.join(m['route_unreachable_projects'])})"
+                 if m.get("route_unreachable_projects") else ""))
 
     hits = breaches(m)
     alert_failed = False
     if hits and not args.no_notify:
-        line = (f"{SELF_MARKER} " + "; ".join(hits) +
-                f". {m['dormant']} dormant >={args.dormant_days}d. "
-                f"Drain is owner:sana -> kipi-dispatch.sh.")
+        line = build_alert_line(m, hits, dormant, args.dormant_days)
         rc = notify(line)
         # A NONZERO HERE IS A DELIVERY FAILURE AND MUST REACH THE EXIT CODE.
         # This printed `alerted (exit 1)` and then returned 0, so a 3am launchd
@@ -1260,7 +1302,8 @@ def _run(args, holding_lock: bool) -> int:
         verb = "alert FAILED" if alert_failed else "alerted"
         say(f"\n{verb} (exit {rc}): {line}")
     elif hits:
-        say(f"\nwould alert (suppressed by --no-notify): {'; '.join(hits)}")
+        line = build_alert_line(m, hits, dormant, args.dormant_days)
+        say(f"\nwould alert (suppressed by --no-notify): {line}")
     else:
         say("\nno threshold breached; staying quiet")
 

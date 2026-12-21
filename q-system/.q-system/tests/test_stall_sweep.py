@@ -77,12 +77,12 @@ def pr(number=7, *, hours=25, repo="assafkip/brag"):
 # --- red first: an idle ticket nothing moves -----------------------------------
 
 def test_an_idle_ticket_with_no_consumer_turns_the_sweep_red():
-    """blocked:capability has no consumer (hold-label-consumers.json `missing`)."""
+    """owner:assaf has no consumer (hold-label-consumers.json `missing`)."""
     assert sweep is not None, "stall-sweep.py does not exist: an idle unowned ticket is reported by nothing"
-    p = sweep.plan([ticket(labels=("owner:sana", "blocked:capability"))], [], ctx(), NOW)
+    p = sweep.plan([ticket(labels=("owner:sana", "owner:assaf"))], [], ctx(), NOW)
     assert p["status"] == "red"
-    g = p["gaps"]["label-blocked-capability"]
-    assert g["refs"] == ["ticket ASK-9001"] and g["builder"] == HOLD["blocked:capability"]["missing"]["ticket"]
+    g = p["gaps"]["label-owner-assaf"]
+    assert g["refs"] == ["ticket ASK-9001"] and g["builder"] == HOLD["owner:assaf"]["missing"]["ticket"]
 
 
 @needs_sweep
@@ -94,7 +94,7 @@ def test_the_same_ticket_with_a_registry_consumer_is_green():
 
 @needs_sweep
 def test_a_23_hour_ticket_is_not_listed():
-    p = sweep.plan([ticket(hours=23, labels=("owner:sana", "blocked:capability"))], [], ctx(), NOW)
+    p = sweep.plan([ticket(hours=23, labels=("owner:sana", "owner:assaf"))], [], ctx(), NOW)
     assert p["status"] == "green" and p["fresh"] == 1 and not p["named"]
 
 
@@ -115,7 +115,8 @@ def test_a_23_hour_ticket_is_not_listed():
     (ticket(desc="<!-- kipi-alert-fingerprint: ab -->", labels=("owner:sana", "triage:held")),
      ("gap", "label-triage-held")),
     (ticket(desc="<!-- kipi-alert-fingerprint: ab -->", project=None), ("gap", "alert-lane-refused")),
-    (ticket(project="Chief"), ("skip", "chief rebuild")),
+    # Chief is swept like every project since ASK-7321 (was a skip, audit C6).
+    (ticket(project="Chief"), ("gap", "outside-fleet-project")),
     (ticket(project="somewhere-else"), ("gap", "outside-fleet-project")),
 ])
 def test_each_reason_names_its_consumer_or_its_gap(t, want):
@@ -129,7 +130,7 @@ def test_each_reason_names_its_consumer_or_its_gap(t, want):
 @pytest.mark.parametrize("labels,want", [
     (("owner:sana",), ("consumer", "linear-alert-triage.py")),
     (("owner:sana", "needs-scope"), ("gap", "alert-lane-refused")),
-    (("owner:sana", "blocked:capability"), ("gap", "label-blocked-capability")),
+    (("owner:sana", "owner:assaf"), ("gap", "label-owner-assaf")),
     (("owner:assaf",), ("gap", "label-owner-assaf")),
     (("owner:cole",), ("gap", "alert-lane-refused")),
     ((), ("consumer", "linear-owner-sweep.py")),
@@ -151,8 +152,8 @@ def test_an_alert_gap_names_its_builder_and_the_lanes_own_reason():
     """PR #689 review r2, minor 3. A label refusal with a registry builder keeps that
     builder (ASK-3960, ASK-3961), and every other refusal carries promotion_refusal's
     own words on its item line, so the gap ticket names the real blocker."""
-    _, g = sweep.classify_ticket(ticket(desc=ALERT, labels=("owner:sana", "blocked:capability")), ctx())
-    assert g["builder"] == HOLD["blocked:capability"]["missing"]["ticket"]
+    _, g = sweep.classify_ticket(ticket(desc=ALERT, labels=("owner:sana", "owner:assaf")), ctx())
+    assert g["builder"] == HOLD["owner:assaf"]["missing"]["ticket"]
     p = sweep.plan([ticket(desc=ALERT, labels=("owner:sana", "needs-scope"))], [], ctx(), NOW)
     line = p["gaps"]["alert-lane-refused"]["items"][0]
     want = ALERT_TRIAGE.promotion_refusal(ticket(desc=ALERT, labels=("owner:sana", "needs-scope")))
@@ -446,13 +447,13 @@ def test_slugs_and_preflight_words():
 
 
 @needs_sweep
-def test_chief_is_not_listed():
+def test_chief_is_listed_like_every_repo():
     class R:
         def __call__(self, cmd, **kw):
             raise AssertionError("pinned remotes need no git call")
     facts = {"local_repos": [{"project": "brag", "path": "/x", "remote": "https://github.com/assafkip/brag.git"},
                              {"project": "chief", "path": "/y", "remote": "https://github.com/assafkip/chief.git"}]}
-    assert sweep.fleet_repos(facts, run=R()) == (["assafkip/brag"], [])
+    assert sweep.fleet_repos(facts, run=R()) == (["assafkip/brag", "assafkip/chief"], [])
 
 
 # --- the archived engagement and pr-owner.py ----------------------------------------
@@ -631,18 +632,22 @@ def test_a_changed_cause_rewrites_the_comment():
 
 @needs_sweep
 def test_an_open_builder_gets_the_comment_and_nothing_is_filed():
-    builder = HOLD["blocked:capability"]["missing"]["ticket"]
+    builder = HOLD["owner:assaf"]["missing"]["ticket"]
     fake = FakeSync(builders={builder: "backlog"})
-    out = run_apply(fake, sweep.plan([ticket(labels=("owner:sana", "blocked:capability"))], [], ctx(), NOW))
-    assert out["label-blocked-capability"][:2] == (builder, "builder") and not fake.created
+    out = run_apply(fake, sweep.plan([ticket(labels=("owner:sana", "owner:assaf"))], [], ctx(), NOW))
+    assert out["label-owner-assaf"][:2] == (builder, "builder") and not fake.created
     assert "ticket ASK-9001" in fake.comments[builder][0]["body"]
 
 
 @needs_sweep
 def test_a_closed_builder_hands_the_gap_to_a_filed_ticket():
-    builder = HOLD["blocked:capability"]["missing"]["ticket"]
-    fake = FakeSync(builders={builder: "completed"})
-    out = run_apply(fake, sweep.plan([ticket(labels=("owner:sana", "blocked:capability"))], [], ctx(), NOW))
+    # blocked:capability as it stood before ASK-3960 shipped its consumer: the rows
+    # still missing one today name the founder, which founder-route-gate refuses to file.
+    rows = dict(HOLD, **{"blocked:capability": {
+        "refused_when": "present", "refused_by": "q-system/.q-system/scripts/linear-worker.sh",
+        "missing": {"ticket": "ASK-3960", "what": "Nothing re-tests the block, so the label never clears."}}})
+    fake = FakeSync(builders={"ASK-3960": "completed"})
+    out = run_apply(fake, sweep.plan([ticket(labels=("owner:sana", "blocked:capability"))], [], ctx(rows=rows), NOW))
     assert out["label-blocked-capability"][1] == "filed"
 
 

@@ -1,17 +1,22 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- 7-day outcome watch for the pass 3 reviewer prompt (ASK-6627, Job 2 step 5).
+<!-- Daily outcome loop for merged work on main (ASK-7785; was the ASK-6627 one-off watch).
 
-     Founder ruling 2026-12-10, option 1: roll the prompt out with no more replays;
-     the safety net is outcomes on main. Daily, it compares reverts, fix-forward PRs
-     and CI red on main in the days since the rollout PR merged with the 7 days
-     before, writes ~/.local/state/kipi/review-outcome-watch.json(l), and on worse
-     numbers files ONE line for Sana through alert-to-linear.py naming the revert.
-     A healthy day files nothing. After the 7-day window it prints "window closed"
-     and exits 0; unload it then (launchd-intent.json carries the end date).
+     Every day: reverts per 1,000 merges, CI red push runs on main (each attributed to
+     its first red commit; review-outcome-labels.json takes flaky and runner reds out),
+     RCAs citing a merged PR, and fix-forward PRs (reported, not alerted), for the last
+     7 days against the prior 28. A worse metric with at least 3 events files ONE line
+     for Sana through alert-to-linear.py, at most once per metric per ISO week, so a
+     sustained miss re-alerts weekly. Why: the one-off watch filed once (ASK-7038,
+     canceled as noise) and then printed "window closed" while CI red climbed 2 to 7.
+     State: ~/.local/state/kipi/review-outcome-watch.json(l).
 
-     It exits 1 when GitHub cannot be read or the alert cannot be filed, so
-     com.kipi.launchd-health sees a broken watch instead of a quiet one.
+     It exits 1 when GitHub or git cannot be read or the alert cannot be filed, so
+     com.kipi.launchd-health sees a broken loop instead of a quiet one.
+
+     The rca-root argument names the shared checkout, whose q-system/output/rca it reads (read-only,
+     no code runs from there): RCAs are written there, and the pinned tree carries only
+     the committed ones.
 
      TEMPLATE: __KIPI_REPO__ and __HOME__ are materialized by install-plist.sh. The
      code runs from the pinned job worktree (job-checkouts.json).
@@ -30,7 +35,7 @@
     <string>/bin/bash</string><string>-lc</string>
     <!-- Login shell so gh auth, the Linear API key and a modern python3 resolve the
          way they do for a human (ASK-718: a job running blind for 19 days). -->
-    <string>python3 __KIPI_REPO__/q-system/.q-system/scripts/review-outcome-watch.py --repo assafkip/kipi-system --head sana/ask-6627-rollout</string>
+    <string>python3 __KIPI_REPO__/q-system/.q-system/scripts/review-outcome-watch.py --repo assafkip/kipi-system --checkout __KIPI_REPO__ --rca-root __HOME__/projects/kipi-system</string>
   </array>
   <!-- Local 09:05: before the 09:30 launchd-health sweep reads this job's exit status. -->
   <key>StartCalendarInterval</key><dict><key>Hour</key><integer>9</integer><key>Minute</key><integer>5</integer></dict>

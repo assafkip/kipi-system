@@ -7,6 +7,7 @@ evidence, not an invention -- an invented fixture would let the dedup pass here
 and still flood Linear on the first real run.
 """
 import importlib.util
+import datetime
 import json
 import os
 import sys
@@ -256,6 +257,17 @@ def test_recurrence_after_close_opens_a_fresh_ticket(isolated_state, monkeypatch
     fake.state_type = "completed"
     code, line = mod.file_alert(AUTOCOMMIT[1], now=2000.0)
     assert code == mod.EXIT_OK and fake.created == 2, "closed ticket was not re-raised"
+
+
+def test_recurrence_after_a_duplicate_close_opens_a_fresh_ticket(isolated_state, monkeypatch):
+    """"duplicate" is a closed state type on this team (ASK-7845). Read as open,
+    a refire was counted onto the closed duplicate and never filed."""
+    fake = FakeLinear()
+    monkeypatch.setattr(mod, "_load_linear", lambda: fake)
+    mod.file_alert(AUTOCOMMIT[0], now=1000.0)
+    fake.state_type = "duplicate"
+    code, line = mod.file_alert(AUTOCOMMIT[1], now=2000.0)
+    assert code == mod.EXIT_OK and fake.created == 2, line
 
 
 def test_missing_key_is_reported_not_swallowed(isolated_state, monkeypatch):
@@ -1338,3 +1350,195 @@ def test_disk_janitor_census_does_not_split_the_ticket():
     """ASK-5453: the census tail varies daily; without this every firing opened a ticket."""
     assert mod.fingerprint(DISK_A) == mod.fingerprint(DISK_B)
     assert mod.fingerprint(DISK_A) != mod.fingerprint("[consulting] disk-janitor: 2 delete errors on run x")
+
+
+# --- the detector precision floor (ASK-7789) ---------------------------------
+#
+# Node shapes are the live response of PRECISION_QUERY, read 2026-12-20: a worked
+# ticket is state.type "completed" with a GitHub attachment whose metadata.status
+# is "merged" (ASK-7106 -> kipi-system PR #1232 on the board that day).
+
+_CLOSE_CLOCK = iter(range(10**6))
+
+
+def _node(title, state_type, merged=False, name=None, pr_status=None, closed_at=None):
+    """closed_at defaults to a fresh hour per call, so separately built tickets
+    never look like one bulk sweep. `[_node(...)] * n` repeats ONE close time."""
+    if closed_at is None:
+        closed_at = 1_790_000_000 + 3600 * next(_CLOSE_CLOCK)
+    when = datetime.datetime.fromtimestamp(closed_at, datetime.timezone.utc).isoformat()
+    status = "merged" if merged else pr_status
+    atts = ([{"url": "https://github.com/assafkip/kipi-system/pull/1232",
+              "metadata": {"status": status, "number": 1232}}] if status else [])
+    return {"identifier": "ASK-1", "title": title[:110],
+            "state": {"type": state_type, "name": name or state_type},
+            "completedAt": when if state_type == "completed" else None,
+            "canceledAt": when if state_type == "canceled" else None,
+            "attachments": {"nodes": atts}}
+
+
+# Detector A: the auto-commit shape, 12 closed, 1 fixed by a PR.
+# Detector B: the carve-out shape, 12 closed, 8 fixed.
+DETECTOR_A = ([_node(AUTOCOMMIT[0], "completed", merged=True)]
+              + [_node(AUTOCOMMIT[1], "canceled", name="Canceled")] * 6
+              + [_node(AUTOCOMMIT[2], "canceled", name="Duplicate")] * 3
+              + [_node(AUTOCOMMIT[3], "completed")]        # Done, no PR
+              # Done with a PR that was closed unmerged: not a fix.
+              + [_node(AUTOCOMMIT[3], "completed", pr_status="closed")])
+DETECTOR_B = ([_node(CARVEOUT[0], "completed", merged=True)] * 8
+              + [_node(CARVEOUT[1], "canceled")] * 4)
+
+
+def _write_floor(state_dir, nodes, computed_at):
+    report = mod.detector_precision(nodes) if hasattr(mod, "detector_precision") else {}
+    floored = mod.below_floor(report) if hasattr(mod, "below_floor") else [
+        mod.alert_detector(AUTOCOMMIT[0])]
+    (state_dir / "precision-floor.json").write_text(json.dumps({
+        "computed_at": computed_at, "detectors": report, "floored": floored}))
+
+
+def test_precision_floor_reproducer_a_digests_b_files(isolated_state, monkeypatch):
+    """The ticket's reproducer, end to end through file_alert: A (1 of 12) goes to
+    its digest, B (8 of 12) files its own ticket."""
+    _write_floor(isolated_state, DETECTOR_A + DETECTOR_B, computed_at=1000.0)
+    fake = FakeLinear()
+    monkeypatch.setattr(mod, "_load_linear", lambda: fake)
+
+    code, line = mod.file_alert(AUTOCOMMIT[0], now=2000.0)
+    assert code == mod.EXIT_OK and line.startswith("digested into"), line
+    assert "precision floor" in line
+    assert fake.create_input["title"].startswith("Low-precision detector digest: ")
+    assert mod.alert_detector(AUTOCOMMIT[0]) in fake.create_input["title"]
+    assert "Fix the detector" in fake.create_input["description"]
+
+    code, line = mod.file_alert(CARVEOUT[0], now=2001.0)
+    assert code == mod.EXIT_OK and line.startswith("filed ASK-"), line
+    assert fake.created == 2      # one digest for A, one ticket for B
+
+
+def test_precision_floor_spends_no_budget_slot(isolated_state, monkeypatch):
+    _write_floor(isolated_state, DETECTOR_A, computed_at=1000.0)
+    monkeypatch.setattr(mod, "_load_linear", lambda: FakeLinear())
+    mod.file_alert(AUTOCOMMIT[0], now=2000.0)
+    tally = mod._read_state(mod._budget_key(2000.0))
+    assert int(tally.get("global", 0)) == 0, tally
+
+
+def test_precision_report_counts_merged_prs_only():
+    report = mod.detector_precision(DETECTOR_A + DETECTOR_B)
+    a, b = report[mod.alert_detector(AUTOCOMMIT[0])], report[mod.alert_detector(CARVEOUT[0])]
+    assert (a["worked"], a["total"]) == (1, 12)
+    assert (b["worked"], b["total"]) == (8, 12)
+    assert mod.below_floor(report) == [mod.alert_detector(AUTOCOMMIT[0])]
+
+
+def test_open_tickets_and_digests_are_not_scored():
+    nodes = [_node(AUTOCOMMIT[0], "backlog"), _node(AUTOCOMMIT[0], "started"),
+             _node(mod.DIGEST_TITLE, "canceled"),
+             _node(mod.PRECISION_DIGEST_TITLE.format(detector="x"), "canceled")]
+    assert mod.detector_precision(nodes) == {}
+
+
+def test_a_small_sample_is_never_floored():
+    """The minimum sample is the guard against muting a detector on 3 tickets.
+    Kills the mutant that drops PRECISION_MIN_SAMPLE."""
+    few = DETECTOR_A[1:10]        # 9 closed, 0 worked
+    report = mod.detector_precision(few)
+    assert report[mod.alert_detector(AUTOCOMMIT[0])]["total"] == mod.PRECISION_MIN_SAMPLE - 1
+    assert mod.below_floor(report) == []
+
+
+def test_spillover_and_exempt_detectors_are_never_floored(isolated_state, monkeypatch):
+    red = "main is red on the full suite: 3 failed [2026-12-20 10:00:00 PST]"
+    nodes = [_node(red, "canceled")] * 12
+    report = mod.detector_precision(nodes)
+    assert mod.below_floor(report) == []
+    # Even a hand-written list naming it cannot stop an exempt alert filing.
+    (isolated_state / "precision-floor.json").write_text(json.dumps({
+        "computed_at": 1000.0, "detectors": report,
+        "floored": [mod.alert_detector(red)]}))
+    monkeypatch.setattr(mod, "_load_linear", lambda: FakeLinear())
+    code, line = mod.file_alert(red, now=2000.0)
+    assert line.startswith("filed ASK-"), line
+
+
+def test_a_stale_floor_list_fails_toward_filing(isolated_state, monkeypatch):
+    _write_floor(isolated_state, DETECTOR_A, computed_at=1000.0)
+    monkeypatch.setattr(mod, "_load_linear", lambda: FakeLinear())
+    later = 1000.0 + mod.PRECISION_STALE_HOURS * 3600 + 1
+    code, line = mod.file_alert(AUTOCOMMIT[0], now=later)
+    assert line.startswith("filed ASK-"), line
+
+
+class PagedLinear(FakeLinear):
+    """FakeLinear plus the precision query, served in two pages."""
+
+    def __init__(self, pages):
+        super().__init__()
+        self.pages = pages
+        self.reads = 0
+
+    def graphql(self, query, variables):
+        if "kipi-alert-promoted" in query:
+            i = self.reads
+            self.reads += 1
+            last = i == len(self.pages) - 1
+            return {"issues": {"nodes": self.pages[i], "pageInfo": {
+                "hasNextPage": not last, "endCursor": None if last else f"c{i}"}}}
+        return super().graphql(query, variables)
+
+
+def test_refresh_reads_every_page_and_recovers_a_detector(isolated_state):
+    """The floor list's one writer: pages are all read, a detector back over the
+    floor leaves the list on the next read, and a fresh list is not re-read."""
+    ln = PagedLinear([DETECTOR_A[:6], DETECTOR_A[6:]])
+    said = mod.refresh_precision_floor(ln, now=1000.0)
+    assert ln.reads == 2 and mod.alert_detector(AUTOCOMMIT[0]) in said
+    assert mod.precision_floored(mod.alert_detector(AUTOCOMMIT[0]), 1001.0) is not None
+    assert mod.refresh_precision_floor(ln, now=1000.0 + 3600) is None   # still fresh
+
+    fixed = [_node(AUTOCOMMIT[0], "completed", merged=True)] * 12
+    later = 1000.0 + mod.PRECISION_REFRESH_HOURS * 3600
+    mod.refresh_precision_floor(PagedLinear([fixed]), now=later)
+    assert mod.precision_floored(mod.alert_detector(AUTOCOMMIT[0]), later + 1) is None
+
+
+def test_a_fixture_state_dir_never_starts_a_live_read(isolated_state, monkeypatch):
+    started = []
+    monkeypatch.setattr(mod.subprocess, "Popen", lambda *a, **k: started.append(a))
+    assert mod._spawn_precision_refresh(1000.0) is None
+    assert started == []
+
+
+def test_the_unknown_bucket_is_never_floored():
+    """alert_detector's fallback pools unparsable lines; it names no detector."""
+    nodes = [_node("12345 #6789", "canceled")] * 12
+    report = mod.detector_precision(nodes)
+    assert list(report) == ["unknown"] and report["unknown"]["klass"] == "budgeted"
+    assert mod.below_floor(report) == []
+
+
+def test_a_bulk_sweep_is_unread_not_noise():
+    """ASK-7789 r2: 10 tickets canceled inside one sweep say nothing about the
+    detector. They leave the denominator, so 12 closed is 2 scored, no verdict."""
+    t = 1_790_000_000
+    sweep = [_node(AUTOCOMMIT[1], "canceled", closed_at=t + 20 * i) for i in range(10)]
+    rest = [_node(AUTOCOMMIT[0], "completed", merged=True), _node(AUTOCOMMIT[2], "canceled")]
+    row = mod.detector_precision(sweep + rest)[mod.alert_detector(AUTOCOMMIT[0])]
+    assert (row["worked"], row["total"], row["unread"]) == (1, 2, 10)
+    assert mod.below_floor(mod.detector_precision(sweep + rest)) == []
+
+
+def test_nine_closes_together_are_not_a_sweep():
+    t = 1_790_000_000
+    nine = [_node(AUTOCOMMIT[1], "canceled", closed_at=t + i) for i in range(9)]
+    assert mod.swept(nine) == set()
+    assert len(mod.swept(nine + [_node(AUTOCOMMIT[1], "canceled", closed_at=t + 9)])) == 10
+
+
+def test_a_digest_close_never_completes_a_sweep():
+    t = 1_790_000_000
+    nine = [_node(AUTOCOMMIT[1], "canceled", closed_at=t + i) for i in range(9)]
+    digest = _node(mod.DIGEST_TITLE, "canceled", closed_at=t + 9)
+    row = mod.detector_precision(nine + [digest])[mod.alert_detector(AUTOCOMMIT[1])]
+    assert (row["total"], row["unread"]) == (9, 0)

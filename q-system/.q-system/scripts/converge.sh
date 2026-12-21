@@ -32,6 +32,9 @@
 #                        a new meaning and leaving this contract describing the
 #                        old one, and a contract that lags its code is how the
 #                        next reader picks the wrong code.
+#                        Fourth meaning (ASK-7765): a hand run (no
+#                        KIPI_TARGET_REPO) whose issue's checkout could not be
+#                        resolved stops before the worker, charging nothing.
 #   4 wall clock      -> inherited: each round is bounded inside the worker
 #                        (1800s work) and the reviewer (2400s review)
 #   3 budget cap      -> the worker exited 3: the usage breaker is holding this
@@ -102,6 +105,9 @@ attempt_count() { python3 "$LEDGER" "$ATTEMPTS" get "$1" count 0 2>/dev/null || 
 # THE ONE SLUG DERIVATION (ASK-738). gh binds to cwd and ignores every path
 # variable here, so every gh call below is scoped with -R from this lib.
 . "$SCRIPT_DIR/repo-slug-lib.sh"
+# The worker's "why no PR" vocabulary, read back at exit-7 (ASK-7748).
+# shellcheck source=no-pr-reason-lib.sh
+. "$SCRIPT_DIR/no-pr-reason-lib.sh"
 
 # The worker command is injectable ONLY so the test suite can drive this loop
 # against a fake that returns scripted verdicts. Testing convergence against the
@@ -134,6 +140,38 @@ BRANCH="sana/$(echo "$ISSUE" | tr 'A-Z' 'a-z')"
 # KIPI_TARGET_REPO is the carrier kipi-dispatch.sh uses; it forwards only its
 # own arguments to the worker, so the target crosses that boundary by
 # inheritance. Derived ONCE, through the shared lib, same as the worker.
+# NO CARRIER: ASK THE ISSUE (ASK-7765). A hand-run `kipi converge --issue X` has
+# no dispatcher above it, so KIPI_TARGET_REPO was empty and an issue on another
+# board project ran against $SKEL. 2026-12-21: ASK-7494 (ASK Consulting) had its
+# PR #1036 in ASK_AI_consultant; the worker reviewed kipi-system #1036, the
+# reviewer refused, and pr_for_branch below asked kipi-system and stopped at
+# exit 7, so no receipt could land. The issue's project, routed by the same
+# linear_registry the worker picks with, names the checkout. EXPORTED, because
+# the worker and the reviewer read the same carrier by inheritance. A fixture
+# run never reaches live Linear (linear_registry.py refuses the call, exit 5; the
+# first cut asked live Linear about test-converge.sh's ASK-999). Tests resolve
+# through KIPI_CONVERGE_ISSUE_JSON. Any other unresolved lookup stops at exit 7.
+if [ -z "${KIPI_TARGET_REPO:-}" ]; then
+  mkdir -p "$STATE_DIR" 2>/dev/null || true
+  _co_rc=0
+  _co_path="$(python3 "$SCRIPT_DIR/linear_registry.py" checkout-for "$ISSUE" \
+      ${KIPI_CONVERGE_ISSUE_JSON:+--issue-json "$KIPI_CONVERGE_ISSUE_JSON"} 2>>"$LOG")" || _co_rc=$?
+  if [ "$_co_rc" = "0" ] && [ -n "$_co_path" ] && [ -d "$_co_path" ]; then
+    KIPI_TARGET_REPO="$_co_path"
+    export KIPI_TARGET_REPO
+    say "target: $ISSUE lives in $_co_path (its Linear project's checkout); worker, reviewer and PR lookup run there"
+  elif [ "$_co_rc" = "5" ]; then
+    : # a fixture run: no live Linear, so $SKEL as before (linear_registry.py exit 5)
+  else
+    # STOP, NEVER FALL BACK (PR #1321 review round 1, major). Falling back to $SKEL
+    # for an issue whose checkout is unknown IS the ASK-7494 run: the worker, the
+    # reviewer and pr_for_branch all aimed at the home repo. Nothing has run yet,
+    # so no attempt is charged. A dispatched run never reaches here: it carries
+    # KIPI_TARGET_REPO.
+    say "STOP exit-7: could not resolve $ISSUE's checkout (linear_registry.py checkout-for rc=$_co_rc, reason in $LOG); not running against $SKEL. Re-run with KIPI_TARGET_REPO=<checkout> once the issue's project names one"
+    exit 7
+  fi
+fi
 TARGET_REPO="${KIPI_TARGET_REPO:-$SKEL}"
 TARGET_SLUG="$(slug_for_repo "$TARGET_REPO" "${KIPI_SLUG_REGISTRY:-$SKEL/instance-registry.json}")"
 KIPI_GH_REPO_ARGS="$(gh_repo_args "$TARGET_SLUG")"
@@ -268,6 +306,59 @@ on_interrupt() {
 trap 'on_interrupt TERM 143' TERM
 trap 'on_interrupt INT  130' INT
 trap 'on_interrupt HUP  129' HUP
+
+# THE CREATOR REMOVES ITS OWN TREE (ASK-7790). linear-worker.sh cuts
+# $STATE_DIR/worktrees/<issue> with `git worktree add` and nothing removed it, so
+# every tree waited for worktree-reaper.py to judge it later: 59 trees and
+# about 1 GB of them kept with no exit on 2026-12-21. The worker cannot remove
+# it at its own run end: the receipt below (receipt_tree) needs a tree on
+# $BRANCH after the worker returns. So the removal is the LAST thing converge
+# does, on EXIT, after any receipt is written, on every exit path once this trap
+# is armed: goal met, cap, no progress, exit 7, exit 9, interrupted.
+# Only when nothing can be lost: clean, HEAD equal to origin/$BRANCH, and no
+# process has its cwd inside. Plain `git worktree remove`, never --force. Any
+# other state leaves the tree to the reaper's salvage. The next worker run
+# re-cuts the tree from origin/$BRANCH when a PR exists (linear-worker.sh, the
+# EXISTING_PR start point), so nothing needs the old one.
+drop_finished_tree() {
+  local tree head remote
+  tree="$STATE_DIR/worktrees/$(printf '%s' "$ISSUE" | tr 'A-Z' 'a-z')"
+  [ -f "$tree/.git" ] || return 0
+  if ! head="$(git -C "$tree" rev-parse -q --verify HEAD 2>/dev/null)"; then
+    say "tree kept: git cannot read $tree; worktree-reaper.py reports it"; return 0
+  fi
+  local st; st="$(git -C "$tree" --no-optional-locks status --porcelain 2>/dev/null)" || {
+    say "tree kept: git status failed in $tree; worktree-reaper.py judges it"; return 0; }
+  if [ -n "$st" ]; then
+    say "tree kept: $tree has uncommitted or untracked files; worktree-reaper.py salvages it"; return 0
+  fi
+  remote="$(git -C "$tree" rev-parse -q --verify "refs/remotes/origin/$BRANCH" 2>/dev/null || true)"
+  if [ -z "$remote" ] || [ "$head" != "$remote" ]; then
+    say "tree kept: $tree HEAD ${head:0:8} is not origin/$BRANCH (${remote:0:8}); worktree-reaper.py salvages it"; return 0
+  fi
+  # lsof prints the resolved path (/private/var/... for /var/...), so compare that.
+  local real; real="$(cd "$tree" 2>/dev/null && pwd -P)" || real="$tree"
+  # Fail closed, like worktree-reaper.py: a census that cannot answer keeps the
+  # tree (review #1352). The awk prints a count, it never calls exit: the exit
+  # enumerator in test-terminal-states.sh reads every exit in this file.
+  local cwds n
+  # Any nonzero status keeps it, even with output: a partial listing can omit the
+  # process in this tree (review #1352 round 2). Measured 2026-12-21: lsof exits 0
+  # here, and the reaper is the backstop for a tree kept by a flaky census.
+  if ! cwds="$(lsof -a -d cwd -Fn 2>/dev/null)"; then
+    say "tree kept: the lsof cwd census failed; worktree-reaper.py judges $tree"; return 0
+  fi
+  n="$(printf '%s\n' "$cwds" | awk -v t="n$real" '$0==t || index($0, t"/")==1 {c++} END {print c+0}')"
+  if [ "${n:-1}" != 0 ]; then
+    say "tree kept: a process is working in $tree"; return 0
+  fi
+  if git -C "$TARGET_REPO" worktree remove "$tree" 2>>"$LOG"; then
+    say "removed its tree $tree (clean, HEAD ${head:0:8} on origin/$BRANCH; branch kept)"
+  else
+    say "tree kept: git worktree remove refused $tree (reason in $LOG)"
+  fi
+}
+trap 'drop_finished_tree' EXIT
 
 # --- THE PRD-OS RECEIPT (ASK-218) -------------------------------------------
 #
@@ -1134,8 +1225,27 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
         exit 8
       fi
     fi
-    say "STOP exit-7: no PR on $BRANCH after round $ROUND (worker rc=$WRC). Sana could not open one; see $LOG"
-    bash "$NOTIFY" "converge $ISSUE: stopped, no PR after round $ROUND" 2>/dev/null || true
+    # A STOP NAMES ITS REASON AND WHAT ACTS ON IT (ASK-7748). This line used to
+    # end "Sana could not open one" for every cause, so 15 of 50 runs on
+    # 2026-12-21 stopped here with nothing to act on and the same tickets stopped
+    # again. The worker's bump writes the ledger `why`; it is this round's only
+    # when the counter moved, otherwise converge's own bump above wrote it.
+    NO_PR_WHY="$(python3 "$LEDGER" "$ATTEMPTS" get "$ISSUE" why "" 2>/dev/null || echo "")"
+    [ "$NO_PR_WHY" = "None" ] && NO_PR_WHY=""
+    if [ -n "$REFUSED_MARK" ] && [ "$REFUSED_MARK" != "None" ]; then
+      # A refusal charges nothing, so the ledger why is an older round's.
+      NO_PR_WHY="refused by the worker: the spec is not executable as written"
+    else
+      # converge's own bump above says the worker recorded nothing this round.
+      case "$NO_PR_WHY" in *"recorded nothing itself"*) NO_PR_WHY="" ;; esac
+    fi
+    NO_PR_ROUTE="$(no_pr_route "$NO_PR_WHY")"
+    NO_PR_CLASS="${NO_PR_ROUTE%%$'\t'*}"
+    say "STOP exit-7: no PR on $BRANCH after round $ROUND (worker rc=$WRC). Reason [$NO_PR_CLASS]: ${NO_PR_WHY:-none recorded}. Next: ${NO_PR_ROUTE#*$'\t'}; see $LOG"
+    # The old prefix stays: linear-alert-triage.py closes this page by its shape
+    # once the subject ends, and terminal-states.json keys this exit on it
+    # (PR #1340 CI). The class and reason ride after it.
+    bash "$NOTIFY" "converge $ISSUE: stopped, no PR after round $ROUND [$NO_PR_CLASS] ${NO_PR_WHY:-none recorded}" 2>/dev/null || true
     exit 7
   fi
 
@@ -1336,8 +1446,18 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
     exit 1
   fi
   if [ "$GATE" = "20" ]; then
-    say "STOP exit-7: PR #$PR has no verdict after round $ROUND -- the review died or timed out. Re-run: kipi review $PR --issue $ISSUE --post"
-    bash "$NOTIFY" "converge $ISSUE: review produced no verdict on round $ROUND" 2>/dev/null || true
+    # A RED BUILD IS NOT A DEAD REVIEW (ASK-7321, chief #604). The reviewer refuses a
+    # red head and records why in ci_red.py's record; page the check and its first
+    # error line for the PR's owner, not "no verdict", which sent ASK-7314 to the
+    # review lane while one CI line said what to fix.
+    # One exit site either way: the terminal-states registry counts exits per row.
+    if CI_RED="$(python3 "$SCRIPT_DIR/ci_red.py" read --records "$REVIEWS_DIR" --slug "$TARGET_SLUG" --pr "$PR" --head "$SHA" --repo "$TARGET_SLUG" 2>/dev/null)"; then
+      say "STOP exit-7: PR #$PR was not reviewed because CI is red on ${SHA:0:12}: $CI_RED. Fix CI; the next push gets a review."
+      bash "$NOTIFY" "converge $ISSUE: CI red: $CI_RED. The head was never reviewed; fix CI, then re-run." 2>/dev/null || true
+    else
+      say "STOP exit-7: PR #$PR has no verdict after round $ROUND -- the review died or timed out. Re-run: kipi review $PR --issue $ISSUE --post"
+      bash "$NOTIFY" "converge $ISSUE: review produced no verdict on round $ROUND" 2>/dev/null || true
+    fi
     exit 7
   fi
 

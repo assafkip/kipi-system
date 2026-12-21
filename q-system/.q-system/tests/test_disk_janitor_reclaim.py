@@ -46,6 +46,8 @@ class Env(object):
         self.tmpbase = os.path.join(base, "var")
         self.claude = os.path.join(base, "claude-tmp")
         self.T = os.path.join(self.tmpbase, "T")
+        self.systmp = os.path.join(base, "private-tmp")   # ASK-7790: stands in for /private/tmp
+        os.makedirs(self.systmp)
         for d in (self.home, self.T, self.claude, os.path.join(self.home, ".config", "kipi")):
             os.makedirs(d)
         self.repo = os.path.join(base, "repo")
@@ -68,6 +70,7 @@ class Env(object):
 
     def run(self, rules, live=()):
         env = dict(os.environ, JANITOR_HOME=self.home, JANITOR_TMPBASE=self.tmpbase,
+                   JANITOR_SYSTMP=self.systmp,
                    JANITOR_CLAUDETMP=self.claude, JANITOR_LIVE=json.dumps(None if live is None else list(live)),
                    JANITOR_NO_NOTIFY="1", JANITOR_FREE_GB="100", JANITOR_NO_OPENFILES="1", JANITOR_NO_UV="1")
         r = subprocess.run([sys.executable, SCRIPT, "--apply", "--rules", rules, "--json"],
@@ -733,5 +736,287 @@ class OneDiskFloor(unittest.TestCase):
         self.assertEqual(parts, ["TIMEOUT slow"])
 
 
+class OpenCodeEventTrim(unittest.TestCase):
+    """ASK-7844: the janitor trims OpenCode's append-only event log. Every db here
+    is built by the test under a temp HOME; the live store is never opened."""
+
+    NOW = 2000000000.0
+
+    def setUp(self):
+        self.e = Env()
+        self.addCleanup(self.e.td.cleanup)
+        self.dir = os.path.join(self.e.home, ".local", "share", "opencode")
+        os.makedirs(self.dir)
+        self.db = os.path.join(self.dir, "opencode.db")
+        self.config({"opencode_vacuum_min_gb": 0.001})
+
+    def config(self, data):
+        with open(os.path.join(self.e.home, ".config", "kipi", "disk-janitor.json"), "w") as fh:
+            json.dump(data, fh)
+
+    def build(self, drop=None, workspace=False, share=False, no_messages=False, events=800):
+        import sqlite3
+        con = sqlite3.connect(self.db, isolation_level=None)
+        con.execute("PRAGMA journal_mode=WAL")
+        ddl = {"session": "id TEXT PRIMARY KEY, time_updated INTEGER",
+               "event": "id TEXT PRIMARY KEY, aggregate_id TEXT, seq INTEGER, type TEXT, data TEXT",
+               "event_sequence": "aggregate_id TEXT, seq INTEGER, owner_id TEXT",
+               "message": "id TEXT, session_id TEXT, data TEXT",
+               "part": "id TEXT, message_id TEXT, session_id TEXT, data TEXT",
+               "workspace": "id TEXT", "session_share": "session_id TEXT, id TEXT"}
+        for t, cols in ddl.items():
+            if t != drop:
+                con.execute("CREATE TABLE %s (%s)" % (t, cols))
+        old_ms = int((self.NOW - 7 * 3600) * 1000)
+        young_ms = int((self.NOW - 1 * 3600) * 1000)
+        con.execute("INSERT INTO session VALUES ('old', ?), ('young', ?)", (old_ms, young_ms))
+        blob = "x" * 2048
+        for sid in ("old", "young"):
+            con.execute("INSERT INTO event_sequence VALUES (?, 1, 'o')", (sid,))
+            if not no_messages:
+                con.execute("INSERT INTO message VALUES (?, ?, 'm')", ("m-" + sid, sid))
+                con.execute("INSERT INTO part VALUES (?, ?, ?, 'p')", ("p-" + sid, "m-" + sid, sid))
+            for i in range(events):
+                con.execute("INSERT INTO event VALUES (?, ?, ?, 't', ?)", ("%s-%d" % (sid, i), sid, i, blob))
+        if workspace and drop != "workspace":
+            con.execute("INSERT INTO workspace VALUES ('w')")
+        if share and drop != "session_share":
+            con.execute("INSERT INTO session_share VALUES ('old', 's')")
+        con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        con.close()
+
+    def run_janitor(self, mode="--apply", live=(), free_gb="100"):
+        env = dict(os.environ, JANITOR_HOME=self.e.home, JANITOR_TMPBASE=self.e.tmpbase,
+                   JANITOR_CLAUDETMP=self.e.claude, JANITOR_NOW=str(self.NOW),
+                   JANITOR_LIVE=json.dumps(None if live is None else list(live)),
+                   JANITOR_NO_NOTIFY="1", JANITOR_FREE_GB=free_gb, JANITOR_NO_OPENFILES="1",
+                   JANITOR_NO_UV="1")
+        r = subprocess.run([sys.executable, SCRIPT, mode, "--rules", "opencode-events"],
+                           capture_output=True, text=True, env=env, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        return r.stdout
+
+    def counts(self):
+        import sqlite3
+        con = sqlite3.connect("file:%s?mode=ro" % self.db, uri=True)
+        try:
+            ev = dict(con.execute("SELECT aggregate_id, count(*) FROM event GROUP BY aggregate_id"))
+            other = dict((t, con.execute("SELECT count(*) FROM %s" % t).fetchone()[0])
+                         for t in ("session", "message", "part", "event_sequence"))
+            return ev, other
+        finally:
+            con.close()
+
+    def test_idle_session_events_go_young_and_other_tables_stay(self):
+        self.build()
+        out = self.run_janitor()
+        ev, other = self.counts()
+        self.assertEqual(ev, {"young": 800}, out)
+        self.assertEqual(other, {"session": 2, "message": 2, "part": 2, "event_sequence": 2})
+        self.assertIn("deleted 800 event rows from 1 sessions idle over 6h", out)
+
+    def test_idle_hours_come_from_config(self):
+        self.build()
+        self.config({"opencode_idle_hours": 8, "opencode_vacuum_min_gb": 0.001})
+        self.run_janitor()
+        self.assertEqual(self.counts()[0], {"old": 800, "young": 800})
+
+    def test_dry_prints_the_plan_and_deletes_nothing(self):
+        self.build()
+        out = self.run_janitor("--dry")
+        self.assertIn("would delete 800 event rows from 1 sessions", out)
+        self.assertEqual(self.counts()[0], {"old": 800, "young": 800})
+
+    def test_empty_message_table_refuses(self):
+        self.build(no_messages=True)
+        out = self.run_janitor()
+        self.assertIn("message or part is empty", out)
+        self.assertEqual(self.counts()[0], {"old": 800, "young": 800})
+
+    def test_workspace_row_refuses(self):
+        self.build(workspace=True)
+        out = self.run_janitor()
+        self.assertIn("refused: workspace or session_share", out)
+        self.assertEqual(self.counts()[0], {"old": 800, "young": 800})
+
+    def test_session_share_row_refuses(self):
+        self.build(share=True)
+        out = self.run_janitor()
+        self.assertIn("refused: workspace or session_share", out)
+        self.assertEqual(self.counts()[0], {"old": 800, "young": 800})
+
+    def test_missing_db_is_a_skip_not_an_error(self):
+        out = self.run_janitor()
+        self.assertIn("opencode-events: skip, no db", out)
+        self.assertFalse(os.path.exists(self.db))
+
+    def test_unexpected_schema_is_a_skip(self):
+        self.build(drop="session_share")
+        out = self.run_janitor()
+        self.assertIn("schema: session_share lacks", out)
+        self.assertEqual(self.counts()[0], {"old": 800, "young": 800})
+
+    def test_busy_db_is_a_skip_not_an_error(self):
+        import sqlite3
+        self.build()
+        holder = sqlite3.connect(self.db, isolation_level=None)
+        holder.execute("BEGIN EXCLUSIVE")
+        try:
+            out = self.run_janitor()
+        finally:
+            holder.execute("ROLLBACK")
+            holder.close()
+        self.assertIn("opencode-events: skip, sqlite:", out)
+        self.assertEqual(self.counts()[0], {"old": 800, "young": 800})
+
+    def test_large_freelist_is_vacuumed(self):
+        self.build()
+        size0 = os.path.getsize(self.db)
+        out = self.run_janitor()
+        self.assertIn("vacuumed", out)
+        self.assertLess(os.path.getsize(self.db), size0)
+
+    def test_small_freelist_is_not_vacuumed(self):
+        self.build()
+        self.config({"opencode_vacuum_min_gb": 1.0})
+        out = self.run_janitor()
+        self.assertIn("no vacuum (freelist", out)
+
+    def test_no_vacuum_while_opencode_holds_the_db(self):
+        self.build()
+        out = self.run_janitor(live=[self.db + "-wal"])
+        self.assertIn("an opencode process has the db open", out)
+        self.assertEqual(self.counts()[0], {"young": 800})
+
+    def test_no_vacuum_when_the_census_failed(self):
+        self.build()
+        out = self.run_janitor(live=None)
+        self.assertIn("lsof census failed", out)
+
+    def test_no_vacuum_without_free_disk_for_the_rewrite(self):
+        self.build()
+        out = self.run_janitor(free_gb="0.000001")
+        self.assertIn("free disk under the db size", out)
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+def _load(name, path):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(name, path)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def fingerprint(d):
+    return _load("janitor_fp", SCRIPT).tree_fingerprint(os.path.realpath(d))
+
+
+class ReaperOrphans(unittest.TestCase):
+    """ASK-7790. Founder, 2026-12-21: "I don't think any work tree anywhere should
+    be untouched forever." A tree git has lost is deleted only once the reaper has
+    archived it and recorded the archive."""
+
+    def setUp(self):
+        self.e = Env()
+        self.addCleanup(self.e.td.cleanup)
+        self.manifest = os.path.join(self.e.home, ".config", "kipi", "worktree-orphans.jsonl")
+
+    def orphan(self, parent, name, gitdir_exists=False):
+        d = os.path.join(parent, name)
+        os.makedirs(d)
+        gd = os.path.join(self.e.repo, ".git", "worktrees", name)
+        if gitdir_exists:
+            os.makedirs(gd)
+        with open(os.path.join(d, ".git"), "w") as fh:
+            fh.write("gitdir: %s\n" % gd)
+        with open(os.path.join(d, "work.txt"), "w") as fh:
+            fh.write("x")
+        return d
+
+    def record(self, d, verified=True):
+        tar = os.path.join(self.e.home, "archive-%s.tgz" % os.path.basename(d))
+        subprocess.run(["tar", "-czf", tar, "-C", os.path.dirname(d), os.path.basename(d)], check=True)
+        with open(self.manifest, "a") as fh:
+            fh.write(json.dumps({"tree": os.path.realpath(d), "tar": tar, "verified": verified,
+                                 "fingerprint": fingerprint(d)}) + "\n")
+
+    def test_an_archived_orphan_is_deleted_in_every_parent(self):
+        wts = os.path.join(self.e.home, ".config", "kipi", "worktrees")
+        os.makedirs(wts)
+        a = self.orphan(wts, "ask-1")
+        b = self.orphan(self.e.systmp, "chief-7400-test-1")
+        c = self.orphan(os.path.join(self.e.claude, "s", "abc", "scratchpad"), "mut1")
+        for d in (a, b, c):
+            self.record(d)
+        r = self.e.run("reaper-orphans")
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        for d in (a, b, c):
+            self.assertFalse(os.path.exists(d), d)
+
+    def test_no_archive_on_record_keeps_it(self):
+        d = self.orphan(self.e.systmp, "lost")
+        self.e.run("reaper-orphans")
+        self.assertTrue(os.path.exists(d))
+
+    def test_an_unverified_record_keeps_it(self):
+        d = self.orphan(self.e.systmp, "lost")
+        self.record(d, verified=False)
+        self.e.run("reaper-orphans")
+        self.assertTrue(os.path.exists(d))
+
+    def test_a_tree_whose_git_dir_exists_is_never_an_orphan(self):
+        d = self.orphan(self.e.systmp, "alive", gitdir_exists=True)
+        self.record(d)
+        self.e.run("reaper-orphans")
+        self.assertTrue(os.path.exists(d))
+
+    def test_a_live_orphan_is_kept(self):
+        d = self.orphan(self.e.systmp, "busy")
+        self.record(d)
+        self.e.run("reaper-orphans", live=[os.path.realpath(d)])
+        self.assertTrue(os.path.exists(d))
+
+    def test_a_plain_folder_in_private_tmp_is_never_touched(self):
+        d = os.path.join(self.e.systmp, "someones-files")
+        os.makedirs(d)
+        self.e.run("reaper-orphans")
+        self.assertTrue(os.path.exists(d))
+
+    def test_work_written_after_the_archive_keeps_it(self):
+        # Review #1354 blocker: a path-only record would delete this unarchived.
+        d = self.orphan(self.e.systmp, "lost")
+        self.record(d)
+        with open(os.path.join(d, "late.txt"), "w") as fh:
+            fh.write("written after the tar")
+        self.e.run("reaper-orphans")
+        self.assertTrue(os.path.exists(os.path.join(d, "late.txt")))
+
+    def test_a_new_tree_at_an_archived_path_is_kept(self):
+        d = self.orphan(self.e.systmp, "lost")
+        self.record(d)
+        subprocess.run(["find", d, "-mindepth", "1", "-delete"], check=True)
+        with open(os.path.join(d, ".git"), "w") as fh:
+            fh.write("gitdir: /nowhere/at/all\n")
+        self.e.run("reaper-orphans")
+        self.assertTrue(os.path.exists(os.path.join(d, ".git")))
+
+    def test_reaper_and_janitor_fingerprints_agree(self):
+        d = self.orphan(self.e.systmp, "lost")
+        reaper = _load("reaper_fp", os.path.join(os.path.dirname(SCRIPT), "worktree-reaper.py"))
+        self.assertEqual(reaper.tree_fingerprint(os.path.realpath(d)), fingerprint(d))
+
+    def test_a_same_size_rewrite_with_its_mtime_restored_keeps_it(self):
+        # Review #1354 round 2: metadata alone compared equal here.
+        d = self.orphan(self.e.systmp, "lost")
+        f = os.path.join(d, "work.txt")
+        st = os.stat(f)
+        self.record(d)
+        with open(f, "w") as fh:
+            fh.write("y")
+        os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
+        self.e.run("reaper-orphans")
+        self.assertTrue(os.path.exists(f))

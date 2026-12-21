@@ -130,7 +130,8 @@ promise("P19", "a reopen is the undo: no write of any kind until a new push",
 promise("P20", "a fork is never acted on: no Linear read, no ladder read, no comment, no close",
         "A FORK IS NEVER ACTED ON", "pr-owner never acts on it")
 promise("P21", "a fork waits behind the 48h age and the 12h quiet", "It waits behind the same 48h age and 12h quiet")
-promise("P22", "one alert per fork PR, each on its own ticket, never a second", "and never a second", "(once per PR)")
+promise("P22", "one alert per fork PR, each on its own ticket, never a second while that alert is open; a closed alert is raised again (ASK-7790)",
+        "and never a second", "(once per PR)", "the alert is raised again")
 promise("P23", "an alert is recorded only when the sink's line names a ticket",
         "The alert is recorded only when the sink's own line names a ticket", "for why exit 0 is not that proof",
         "EXIT 0 IS NOT A RECORD", "Only the first two name a ticket")
@@ -202,6 +203,9 @@ promise("P51", "the merge is asked of merge-bypass-gate.py first, re-read as the
         "GH_REPO and GH_HOST never reach")
 promise("P55", "after merge-bypass-gate.py, the merge is asked of spec-merge-gate.py; a refusal or no answer is no merge",
         "refused by /issue-start until a closeout PR landed")
+
+promise("P56", "a registry repo outside the dispatch set is read; only the fleet's kipi-sync PRs there are owned, every other PR is printed unowned and gets no write",
+        "owns ONLY their kipi-sync PRs", "printed as unowned, never acted on", "pr-owner owns only the ")
 
 EXEMPT = [
     ("select `sana` branches only", "history: what the 2026-11-08 audit found in other scripts"),
@@ -410,6 +414,10 @@ def slug_lookup(root, path, targets):
 
 po.run, po.run_logged, po.slug_for = fake_run, fake_run_logged, slug_lookup
 po.fleet_repos = lambda root=None: ([(R["name"], R["path"], "") for R in REPOS.values()], "")
+# ASK-7790: the registry repos outside the dispatch set. None here unless a scenario
+# names them, so no scenario reads the live instance-registry.json.
+SYNC_ONLY: list = []
+po.sync_repos = lambda root, rows, targets: [(REPOS[s]["name"], REPOS[s]["path"], "") for s in SYNC_ONLY]
 
 
 WRITE_VERBS = ("close", "merge", "comment", "update-branch")
@@ -767,6 +775,9 @@ lst = [a for a in A if a[:3] == ["gh", "pr", "list"]]
 holds("P34", "the list asks for no commits and no files",
       [f for a in lst for f in a[a.index("--json") + 1].split(",") if f in ("commits", "files")], [])
 
+# The sink's alert tickets exist and are open in Linear (ASK-7790 reads them back).
+TICKETS.update({ident: tk(ident, "backlog") for ident in by_pr.values()})
+
 # ================================================================ scenario B: time passes
 print("-- scenario B: the same fleet 1h, 2h, 49h and 200h later")
 for n in (3, 26, 20, 21):  # merged or closed, and not reopened
@@ -795,6 +806,13 @@ holds("P19", "the close comment says the branch is kept and how to undo",
       and "Reopen this PR within 30 days to undo" in body_of(c2[0]), True)
 holds("P22", "no fork alert is filed a second time", sink_calls(B1, 9) + sink_calls(B1, 11) + sink_calls(B2, 9)
       + sink_calls(B2, 11) + sink_calls(B49, 9) + sink_calls(B49, 11), [])
+# ASK-7790: kipi-system #1090's alert was closed as Duplicate and the fork read
+# "outside-filed" for 8 days. A closed alert is no owner: it is raised again, once.
+TICKETS[by_pr["9"]] = tk(by_pr["9"], "duplicate", "Duplicate")
+rc, B50 = run_main("B50", ["--apply"], NOW + 50 * H)
+holds("P22", "a fork whose alert was closed gets the alert again, once; the other fork's open alert is left",
+      (len(sink_calls(B50, 9)), sink_calls(B50, 11)), (1, []))
+TICKETS.update({i["identifier"]: tk(i["identifier"], "backlog") for i in sink_issues()})
 rc, B200 = run_main("B200", ["--apply"], NOW + 200 * H)
 for n, ident in REOPENED.items():
     holds("P19", f"#{n}, reopened at the head pr-owner closed it at, gets no write in 200 hours",
@@ -925,6 +943,23 @@ rc, C12 = run_main("C12", ["--apply"], NOW)
 LS_RC.clear()
 holds("P40", "a failed requeue still posts the resume note, and the run exits 2",
       ([a[2] for a in ls_calls(C12, ident="ASK-6100")], rc), (["requeue", "progress"], 2))
+
+REPOS.clear()
+fresh_state("C56")
+OB = repo("o/b", "b")
+OS = repo("o/s", "s")
+add(OB, 1, "feat/in-fleet", verdict=CHANGES, statusCheckRollup=RED)
+add(OS, 2, "feat/not-ours", verdict=CHANGES, statusCheckRollup=RED)
+add(OS, 3, "kipi-sync/main", title="chore: carry skeleton sync")
+_fr = po.fleet_repos
+po.fleet_repos = lambda root=None: ([("b", REPOS[OB]["path"], "")], "")
+SYNC_ONLY[:] = [OS]
+rc, C56 = run_main("C56", ["--apply"], NOW)
+po.fleet_repos = _fr
+SYNC_ONLY[:] = []
+holds("P56", "a non-dispatch repo's feature PR is printed unowned and gets no write; its kipi-sync PR is decided",
+      ("unowned o/s#2" in OUT["C56"], gh_writes(C56, OS, 2), "unowned o/s#3" in OUT["C56"],
+       "o/s#3 (kipi-sync/main)" in OUT["C56"]), (True, [], False, True))
 
 REPOS.clear()
 fresh_state("C13")

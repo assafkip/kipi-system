@@ -87,7 +87,7 @@ def lagging(home, skel, nsc):
 
     Scar, 2026-12-16: new-setup-check grades the row Claude actually LOADS in a repo
     (_loaded_rows: the repo's own project row, else the user row), and
-    ktlyst-saas/projects/product carries a project row. This swept only `scope ==
+    a product instance repo carries a project row. This swept only `scope ==
     "user"`, so a lagging project row was invisible here while the check failed on it
     and the worker skipped the repo. One sweep per row keeps the two in agreement."""
     try:

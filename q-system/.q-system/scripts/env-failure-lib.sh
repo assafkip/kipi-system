@@ -82,7 +82,18 @@
 # `bedrock is unreachable` is fleet-run.sh's whole stdout on its exit 75
 # (RULE-2026-12-19-ROUTE, ASK-7393): Bedrock not answering is the machine
 # refusing, so the worker holds the ticket rather than charging an attempt.
-ENV_MARKERS="bedrock is unreachable|(you've |you have )?hit your (weekly|usage|session|[0-9]{1,3}-hour) limit|usage limit reached|credit balance is too low|invalid api key|authentication_error|please run /login|api error: 529 overloaded(\. this is a server-side issue, usually temporary[[:space:]]*(—|–|-{1,2})[[:space:]]*try again in a moment\. if it persists, check https://status\.claude\.com\.?)?"
+ENV_MARKERS="bedrock is unreachable|error: undefined: the model returned the following errors: the provided request is not valid|(you've |you have )?hit your (weekly|usage|session|[0-9]{1,3}-hour) limit|usage limit reached|credit balance is too low|invalid api key|authentication_error|please run /login|api error: 529 overloaded(\. this is a server-side issue, usually temporary[[:space:]]*(—|–|-{1,2})[[:space:]]*try again in a moment\. if it persists, check https://status\.claude\.com\.?)?"
+# The Ergo request rejection, added 2026-12-21 (ASK-7748) from the real worker
+# log. From 16:18Z every Ergo build through OpenCode printed one line and exited
+# 1 inside 5 to 16 s:
+#   Error: undefined: The model returned the following errors: The provided request is not valid
+# It reproduced with the prompt "Reply ok" in an empty directory while the
+# Converse probe answered, so it is the route refusing, not the ticket. Each of
+# 12 runs was charged to its ticket and converge stopped at a bare exit-7 with no
+# reason, twice for ASK-7489, 7604 and 7614. Only this exact sentence is
+# admitted; "the model returned the following errors" alone also covers per-
+# request errors such as an over-long input, which would halt the fleet on one
+# ticket forever.
 # The 529 line, added 2026-09-23 (ASK-2009) from the real worker log: on
 # 2026-08-18 three runs printed ONE line that begins
 #   API Error: 529 Overloaded. This is a server-side issue, usually temporary
@@ -114,7 +125,10 @@ ENV_MARKERS="bedrock is unreachable|(you've |you have )?hit your (weekly|usage|s
 # The critical-ticket plan notice (fleet_api_key.cmd_exec) is the helper's own line, exact
 # shape only: it lands in a review's 2>&1 capture before the model speaks, and one extra line
 # turned a logged-out plan into "an unusable review" (PR #875 round 2).
-ENV_NOISE_RE='^[[:space:]]{0,3}((SessionEnd|SessionStart|Stop|SubagentStop|PreCompact|Notification|UserPromptSubmit|PreToolUse|PostToolUse) hook \[.*\] failed: Hook cancelled|Ignoring [0-9]+ permissions\.allow entries from [^:]+: this workspace has not been trusted\. .*|fleet_api_key: critical ticket [A-Z]+-[0-9]+ -- this run bills the PLAN, not the API credit \(founder 2026-11-24\))[[:space:]]*$'
+# OpenCode's own lines around that refusal (ASK-7748): its `> build · <model>`
+# banner and the usage breaker's DRY line on stderr. Exact shapes only; colour
+# codes are stripped before any of this is read (env_strip_ansi below).
+ENV_NOISE_RE='^[[:space:]]{0,3}((SessionEnd|SessionStart|Stop|SubagentStop|PreCompact|Notification|UserPromptSubmit|PreToolUse|PostToolUse) hook \[.*\] failed: Hook cancelled|Ignoring [0-9]+ permissions\.allow entries from [^:]+: this workspace has not been trusted\. .*|fleet_api_key: critical ticket [A-Z]+-[0-9]+ -- this run bills the PLAN, not the API credit \(founder 2026-11-24\)|> (build|plan) · [A-Za-z0-9._:/-]+|usage_breaker: DRY check -- [a-z_-]+ would [a-z_-]+ \(.*\)\. Nothing recorded, nothing paged\.)[[:space:]]*$'
 
 # AND THE SEPARATOR MUST LEAD SOMEWHERE THE MACHINE GOES. Allowing a separator
 # plus ANYTHING was the third attempt and it was wrong for the same reason as the
@@ -150,8 +164,17 @@ ENV_LINE_TAIL="([[:space:]]*([-|]|·|–|—)[[:space:]]*($ENV_TAIL_BODY))?[[:sp
 # "is this the machine's line" is the drift this whole file exists to prevent.
 ENV_LINE_RE="^[[:space:]]{0,3}($ENV_MARKERS)$ENV_LINE_TAIL\$"
 
+# COLOUR CODES ARE NOT WORDS (ASK-7748). OpenCode paints its Error line and its
+# banner with ANSI escapes, so the real refusal read as ESC[91mESC[1mError: ...
+# and no anchored marker could match it. Stripped before every read below; a
+# `claude -p` run prints none, so its bytes are unchanged.
+env_strip_ansi() {  # env_strip_ansi <text> -> the text without CSI escapes
+  printf '%s' "${1:-}" | sed $'s/\033\\[[0-9;]*[A-Za-z]//g'
+}
+
 is_environmental() {  # is_environmental <runner-output> -> 0 when the MACHINE refused
-  local payload="${1:-}" spoken machine
+  local payload spoken machine
+  payload="$(env_strip_ansi "${1:-}")"
   # The CLI's own session-teardown lines are dropped first: they are neither the
   # agent speaking nor the machine refusing (see ENV_NOISE_RE).
   payload="$(printf '%s\n' "$payload" | grep -vE "$ENV_NOISE_RE" 2>/dev/null)" || true
@@ -164,7 +187,7 @@ is_environmental() {  # is_environmental <runner-output> -> 0 when the MACHINE r
 }
 
 environmental_reason() {  # environmental_reason <runner-output> -> one line, <=120 chars
-  printf '%s' "${1:-}" \
+  env_strip_ansi "${1:-}" \
     | grep -iE "$ENV_LINE_RE" \
     | head -1 | tr -d '\n' | cut -c1-120
 }
@@ -185,7 +208,7 @@ environmental_reason() {  # environmental_reason <runner-output> -> one line, <=
 # (the real shape is "5-hour"): unbounded, it let a model answer put a long digit
 # run into the marker that reaches Linear (PR #640 round 2).
 environmental_marker() {  # environmental_marker <runner-output> -> the marker only
-  printf '%s' "${1:-}" \
+  env_strip_ansi "${1:-}" \
     | grep -iE "$ENV_LINE_RE" \
     | head -1 | grep -oiE "$ENV_MARKERS" | head -1 | tr -d '\n' | cut -c1-120
 }

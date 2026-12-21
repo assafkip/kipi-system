@@ -295,7 +295,7 @@ else:
 print("== a token it cannot place refuses the ticket, it is not dropped")
 outside = DOR + ("- **Outcome:** x\n"
                  "**Allowed files**\n\n"
-                 "* /Users/assafkipnis/projects/chief/roster.py\n"
+                 "* /Users/someone/projects/chief/roster.py\n"
                  "* q-system/.q-system/tests/test_digest.py\n")
 got = plan(outside, "ASK-O")
 if got["action"] == "skip" and "cannot place" in got["why"]:

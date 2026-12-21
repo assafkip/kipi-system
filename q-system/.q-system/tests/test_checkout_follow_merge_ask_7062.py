@@ -1,6 +1,6 @@
 """Git plan step 6 (ASK-7062): checkout-follow's `merge` mode replaces follow_main.sh.
 
-The checkouts it moves (consulting, ktlyst, ktlyst_lawyer, brag) are always ahead of
+The checkouts it moves (consulting, the product and lawyer instances, brag) are always ahead of
 origin/main by design: auto-commit and the fleet sync commit state onto local main. So
 --ff-only refuses forever, and follow_main.sh merged them once a day, per file around
 dirty files. The plan's red/green, on a fake origin and never on a live checkout:

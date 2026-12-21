@@ -241,6 +241,20 @@ check("... and Linear is never read for it", LOOKED, [])
 check("an unstated head -> outside", act_of(pr(provenance="unstated"))["action"], "outside")
 check("a fork whose alert is filed -> outside-filed, no second alert",
       act_of(fork, state={"outside": {"assafkip/kipi-system#526": {"head": "x", "at": NOW - H}}})["action"], "outside-filed")
+# ASK-7790: kipi-system #1090 read outside-filed for 8 days after its alert closed.
+filed_on = {"outside": {"assafkip/kipi-system#526": {"head": "x", "at": NOW - H, "ticket": "ASK-7019"}}}
+check("a fork whose alert is still open -> outside-filed",
+      act_of(fork, {"ASK-7019": ticket("ASK-7019", "backlog")}, filed_on)["action"], "outside-filed")
+check("a fork whose alert was closed as Duplicate -> outside, raised again",
+      act_of(fork, {"ASK-7019": ticket("ASK-7019", "canceled")}, filed_on)["action"], "outside")
+check("a fork whose alert has Linear's own duplicate state type -> outside, raised again",
+      act_of(fork, {"ASK-7019": ticket("ASK-7019", "duplicate")}, filed_on)["action"], "outside")
+check("a fork whose alert was Done -> outside, raised again",
+      act_of(fork, {"ASK-7019": ticket("ASK-7019", "completed")}, filed_on)["action"], "outside")
+check("a fork whose alert no longer exists -> outside, raised again",
+      act_of(fork, {}, filed_on)["action"], "outside")
+check("Linear cannot answer for the alert -> outside-filed, never a second alert",
+      act_of(fork, {"ASK-7019": RuntimeError("HTTP 500")}, filed_on)["action"], "outside-filed")
 check("a fork opened 100 seconds ago -> young, not alerted (PR #659 round 3, minor)",
       act_of(pr(provenance="fork", created=NOW - 100, pushed=NOW - 100))["action"], "young")
 check("an old fork pushed an hour ago -> wait (the 12h quiet gate holds forks too)",
@@ -609,6 +623,8 @@ guard = TMP / "guard.sh"
 guard.write_text("#!/bin/bash\necho '{}'\n")
 po.run = fake_run
 po.fleet_repos = lambda root=None: ([("fx", str(TMP / "fx"), "")], "")
+SYNC_ROWS: list = []   # ASK-7790: registry repos outside the dispatch set; none unless a check sets them
+po.sync_repos = lambda root, rows, targets: SYNC_ROWS
 po.slug_for = lambda root, path, targets: SLUG
 po.archived = lambda path, label: False
 po.archive_guard = lambda: guard
@@ -695,6 +711,9 @@ check("the review on #4 is recorded at its head", st["reviews"]["o/fx#4"]["head"
 
 SENT.clear()
 PRS[:] = [p for p in PRS if p["number"] in (1, 2, 4, 9, 11)]
+# The sink's alert tickets exist and are open in Linear: ASK-7790 reads them back,
+# and only a closed or missing alert is raised again.
+TICKETS.update({i["identifier"]: ticket(i["identifier"], "backlog") for i in issues})
 os.environ["KIPI_PR_OWNER_NOW"] = str(NOW + 49 * H)
 po.main(["--apply"])
 check("49h later, #2 still red at the same head is closed", len(sent_for(2, "close")), 1)
@@ -759,6 +778,23 @@ with contextlib.redirect_stdout(io.StringIO()) as buf:
 PRS[:], po.read_ticket = keep
 check("Linear down, every red PR held -> exit 2, not a healthy 0 (round 5 minor)",
       (rc_down, "hold o/fx#1" in buf.getvalue()), (2, True))
+# ASK-7790: 6 kipi-sync PRs sat in registry repos outside the dispatch set,
+# and no script read those repos. Now they are read; only kipi-sync PRs are owned.
+keep = PRS[:]
+(TMP / "sx").mkdir(exist_ok=True)
+PRS[:] = [raw(1, "fix/thing-ask-2540"), raw(2, "kipi-sync/main", title="chore: carry skeleton sync")]
+SYNC_ROWS[:] = [("sx", str(TMP / "sx"), ""), ("gone", str(TMP / "no-such-checkout"), "")]
+with contextlib.redirect_stdout(io.StringIO()) as buf:
+    po.main([])
+out_sx = buf.getvalue()
+PRS[:] = keep
+SYNC_ROWS[:] = []
+check("a registry repo outside the dispatch set is read, and its feature PR is printed unowned",
+      out_sx.count("unowned o/fx#1 (fix/thing-ask-2540): sx is not a dispatch repo"), 1)
+check("... its kipi-sync PR is owned: decided, never unowned",
+      ("unowned o/fx#2" in out_sx, out_sx.count("o/fx#2 (kipi-sync/main)") >= 2), (False, True))
+check("... and a registry path missing on this machine is excluded with its reason",
+      "EXCLUDED gone: the registry path" in out_sx, True)
 po.state_path().write_text("{not json")
 try:
     rc_refused = po.main(["--apply"])
@@ -811,6 +847,8 @@ rows, targets = real.fleet_repos(fx)
 check("home, the opted-in row and the overlay row; a recorded OFF stays off",
       [r[0] for r in rows], ["home", "on", "client"])
 check("the overlay path reaches the slug reader", targets, str(overlay))
+check("sync_repos: every registry and overlay row the dispatch set left out, once each (ASK-7790)",
+      [r[0] for r in real.sync_repos(fx, rows, targets)], ["off", "strtrue", "nokey"])
 (fx / "kipi-dispatch.sh").write_text("#!/bin/bash\nREPO=x\n")
 try:
     real.fleet_repos(fx)

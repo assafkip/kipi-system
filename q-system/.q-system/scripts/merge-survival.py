@@ -32,6 +32,22 @@ git fails) exits 3 with the reason and prints no rate. A rate is printed only
 when both sources were read in full. Under pytest a live gh read is refused
 (exit 3) unless --prs-json is given, so a test can never reach the network.
 
+CAP RATE (ASK-7786). A second table: per ISO week, PRs that hit the 3-round
+review cap / PRs merged. Both sides count EVERY PR of the repo (any branch;
+the capped side any state), because the reviewer's records carry no branch.
+A PR counts as capped when its verdict record (<slug>__pr-N.verdict.json,
+usable) shows usable_round past the cap, or at the cap and not approved, or
+the reviewer's refusal marker for it exists (written when a 4th review is
+refused). Its week is the record's ts, or the marker's mtime with no record.
+A capped PR the ladder closed still counts: the cap fired.
+Why: 7 three-round RCAs in 6 days after the 2026-12-10 reviewer-prompt
+rollout, and nobody knew whether that was up or down. cap-ladder.py reads
+cap_rate() over the last 4 weeks and turns its SPLIT rung off below 1 in 10.
+Cap records live in --reviews (default ~/.config/kipi/pr-reviews); under
+pytest that default is refused, so a test never reads the live records. An
+unreadable cap source prints COULD NOT READ on the cap line and leaves the
+survival table and the exit code alone.
+
 TRIGGER. Called by weekly-improve.sh after the weekly pass, output into
 weekly-improve.log. Its exit never changes that run's exit. To switch it off,
 remove the call from weekly-improve.sh.
@@ -48,11 +64,17 @@ import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 
-GH_FIELDS = "number,headRefName,mergeCommit,mergedAt,title"
+GH_FIELDS = "number,headRefName,baseRefName,mergeCommit,mergedAt,title"
 ASK_RE = re.compile(r"\bASK-(\d+)\b", re.IGNORECASE)
 REVERTS_SHA_RE = re.compile(r"This reverts commit ([0-9a-f]{7,40})")
 REVERT_TITLE_RE = re.compile(r'Revert ".*?\(#(\d+)\)"')
 REVERTS_PR_RE = re.compile(r"Reverts [\w.-]+/[\w.-]+#(\d+)")
+
+
+CAP_ROUNDS = 3                        # pr-review-agent.sh MAX_ROUNDS; cap-ladder.py passes its REVIEW_MAX_ROUNDS
+APPROVES = ("APPROVE", "APPROVE WITH NITS")
+VERDICT_RE = re.compile(r"^(?P<slug>.+)__pr-(?P<n>\d+)\.verdict\.json$")
+CAP_MARKER = "." + "round-cap-"       # the reviewer's refusal marker: <CAP_MARKER><slug_>-pr-<n>
 
 
 class SourceError(Exception):
@@ -68,7 +90,8 @@ def _week_start(d: datetime) -> datetime:
     return datetime(d.year, d.month, d.day, tzinfo=timezone.utc) - timedelta(days=d.weekday())
 
 
-def load_prs(repo: str, base: str, since: datetime, limit: int, prs_json: str | None) -> list[dict]:
+def load_prs(repo: str, base: str, since: datetime, limit: int, prs_json: str | None,
+             gh: list | None = None, slug: str = "") -> list[dict]:
     if prs_json:
         try:
             with open(prs_json, encoding="utf-8") as fh:
@@ -76,12 +99,20 @@ def load_prs(repo: str, base: str, since: datetime, limit: int, prs_json: str | 
         except (OSError, ValueError) as e:
             raise SourceError(f"--prs-json {prs_json}: {e}")
     else:
-        if os.environ.get("PYTEST_CURRENT_TEST"):
+        # A caller's gh seam (cap-ladder.py's CAP_LADDER_GH fake) is not the network.
+        if os.environ.get("PYTEST_CURRENT_TEST") and gh is None:
             raise SourceError("refused: live gh read under pytest (pass --prs-json)")
-        cmd = ["gh", "pr", "list", "--state", "merged", "--base", base, "--limit", str(limit),
-               "--search", f"merged:>={since.date().isoformat()}", "--json", GH_FIELDS]
+        # gh and slug: cap-ladder.py passes its own gh seam and the PR's repo (ASK-7786).
+        # base "" lists every base: the cap rate's denominator is the whole repo, like its
+        # numerator (PR #1324 review round 1, major). The survival table filters by base itself.
+        cmd = list(gh or ["gh"]) + ["pr", "list", "--state", "merged", "--limit", str(limit),
+                                    "--search", f"merged:>={since.date().isoformat()}", "--json", GH_FIELDS]
+        if base:
+            cmd += ["--base", base]
+        if slug:
+            cmd += ["-R", slug]
         try:
-            r = subprocess.run(cmd, cwd=repo, capture_output=True, text=True, timeout=120)
+            r = subprocess.run(cmd, cwd=repo or None, capture_output=True, text=True, timeout=120)
         except (OSError, subprocess.TimeoutExpired) as e:
             raise SourceError(f"gh pr list: {e}")
         if r.returncode != 0:
@@ -101,6 +132,7 @@ def load_prs(repo: str, base: str, since: datetime, limit: int, prs_json: str | 
             merged_at = _parse_ts(row["mergedAt"])
             oid = ((row.get("mergeCommit") or {}).get("oid") or "").lower()
             out.append({"number": int(row["number"]), "branch": row.get("headRefName") or "",
+                        "base": row.get("baseRefName") or "",
                         "title": row.get("title") or "", "merged_at": merged_at, "oid": oid})
         except (KeyError, TypeError, ValueError) as e:
             raise SourceError(f"PR row unreadable ({e}): {str(row)[:200]}")
@@ -162,6 +194,78 @@ def find_reverts(prs: list[dict], commits: list[dict]) -> tuple[dict[int, str], 
         if not hit and shaped:
             unattributed.append(c["subject"][:100])
     return reverted, unattributed
+
+
+def load_caps(reviews: str, slug: str, cap_rounds: int = CAP_ROUNDS) -> dict[int, datetime]:
+    """{pr number: when its cap fired} for one repo, from the reviewer's own records.
+
+    Read-only. A missing reviews dir is a SourceError, never an empty dict: no
+    records read is not the same as no caps (the silent-zero rule above).
+    """
+    if not reviews or not os.path.isdir(reviews):
+        raise SourceError(f"cap records dir {reviews!r} not found")
+    key = slug.replace("/", "_")
+    caps: dict[int, datetime] = {}
+    try:
+        names = os.listdir(reviews)
+    except OSError as e:
+        raise SourceError(f"cap records dir {reviews}: {e}")
+    for name in names:
+        m = VERDICT_RE.match(name)
+        if not m or m.group("slug") != key:
+            continue
+        try:
+            with open(os.path.join(reviews, name), encoding="utf-8") as fh:
+                rec = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(rec, dict) or rec.get("usable") is not True:
+            continue
+        rnd = rec.get("usable_round")
+        if not isinstance(rnd, int):
+            continue
+        # Past the cap means a raise was spent, so the cap fired even when a later
+        # round approved (PR #1225: 5 rounds, approved, and a three-rounds RCA).
+        if rnd > cap_rounds or (rnd == cap_rounds and rec.get("verdict") not in APPROVES):
+            try:
+                caps[int(m.group("n"))] = _parse_ts(rec["ts"])
+            except (KeyError, TypeError, ValueError):
+                continue
+    marker = f"{CAP_MARKER}{key}-pr-"
+    for d in (reviews, os.path.join(reviews, "codex")):
+        try:
+            found = os.listdir(d)
+        except OSError:
+            continue
+        for name in found:
+            if name.startswith(marker) and name[len(marker):].isdigit():
+                n = int(name[len(marker):])
+                try:
+                    at = datetime.fromtimestamp(os.stat(os.path.join(d, name)).st_mtime, timezone.utc)
+                except OSError:
+                    continue
+                caps[n] = min(caps.get(n, at), at)
+    return caps
+
+
+def cap_rate(prs: list[dict], caps: dict[int, datetime], start: datetime, end: datetime) -> dict:
+    """Capped PRs / merged PRs in [start, end). rate None when nothing merged, never 0."""
+    merged = sum(1 for p in prs if start <= p["merged_at"] < end)
+    capped = sorted(n for n, at in caps.items() if start <= at < end)
+    return {"merged": merged, "capped": capped,
+            "rate": round(len(capped) / merged, 3) if merged else None}
+
+
+def slug_of_repo(repo: str) -> str:
+    try:
+        r = subprocess.run(["git", "-C", repo, "remote", "get-url", "origin"],
+                           capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise SourceError(f"git remote: {e}")
+    m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?$", r.stdout.strip())
+    if r.returncode != 0 or not m:
+        raise SourceError(f"no github origin remote in {repo}")
+    return m.group(1)
 
 
 def _ask_ids(p: dict) -> set[str]:
@@ -230,7 +334,39 @@ def render(rep: dict, sources: list[str]) -> str:
         lines.append(f"unattributed revert commits ({len(rep['unattributed_reverts'])}), not counted:")
         lines += [f"    {s}" for s in rep["unattributed_reverts"]]
     lines.append("reopened Linear issues: not measured (no local reopen ledger)")
+    cap = rep.get("cap_rate")
+    if cap is not None:
+        if cap.get("error"):
+            lines.append(f"cap rate: COULD NOT READ, no rate reported: {cap['error']}")
+        else:
+            lines.append(f"cap rate (ASK-7786): PRs that hit the {cap['cap_rounds']}-round review cap / PRs merged, "
+                         f"all PRs of {cap['slug']}, cap records {cap['reviews']}")
+            lines.append("week        merged  capped  cap-rate")
+            for w in cap["weeks"]:
+                r = "n/a" if w["rate"] is None else f"{w['rate'] * 100:.0f}%"
+                lines.append(f"{w['week']}  {w['merged']:>6}  {len(w['capped']):>6}  {r:>8}"
+                             + (f"   capped #{', #'.join(str(n) for n in w['capped'])}" if w["capped"] else ""))
     return "\n".join(lines)
+
+
+def cap_section(a, prs: list[dict], now: datetime) -> dict:
+    """The weekly cap-rate table, or {"error": why}. Never raises, never a silent zero."""
+    reviews = a.reviews
+    if reviews is None:
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return {"error": "refused: live cap records under pytest (pass --reviews)"}
+        reviews = os.path.expanduser("~/.config/kipi/pr-reviews")
+    try:
+        slug = a.slug or slug_of_repo(a.repo)
+        caps = load_caps(reviews, slug)
+    except SourceError as e:
+        return {"error": str(e)}
+    start = _week_start(now) - timedelta(weeks=a.weeks - 1)
+    weeks = []
+    for i in range(a.weeks):
+        ws = start + timedelta(weeks=i)
+        weeks.append({"week": ws.date().isoformat(), **cap_rate(prs, caps, ws, ws + timedelta(weeks=1))})
+    return {"slug": slug, "reviews": reviews, "cap_rounds": CAP_ROUNDS, "weeks": weeks}
 
 
 def main(argv=None) -> int:
@@ -245,6 +381,9 @@ def main(argv=None) -> int:
     ap.add_argument("--prs-json", default=None)
     ap.add_argument("--now", default=None, help="ISO time, for tests")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--reviews", default=None,
+                    help="reviewer records dir for the cap rate (default ~/.config/kipi/pr-reviews)")
+    ap.add_argument("--slug", default=None, help="owner/repo for the cap rate (default: --repo's origin)")
     a = ap.parse_args(argv)
     if a.weeks < 1 or a.fix_days < 0 or a.limit < 1:
         ap.error("--weeks and --limit must be >= 1, --fix-days >= 0")
@@ -253,14 +392,18 @@ def main(argv=None) -> int:
     ref = a.git_ref or f"origin/{a.base}"
     start = _week_start(now) - timedelta(weeks=a.weeks - 1)
     try:
-        prs = load_prs(a.repo, a.base, start, a.limit, a.prs_json)
+        prs_all = load_prs(a.repo, "", start, a.limit, a.prs_json)
         commits, git_label = load_commits(a.repo, ref, start)
     except SourceError as e:
         print(f"merge-survival: COULD NOT READ, no rate reported: {e}", file=sys.stderr)
         return 3
-    gh_label = f"--prs-json {a.prs_json}" if a.prs_json else f"gh pr list --state merged --base {a.base} in {a.repo}"
+    gh_label = f"--prs-json {a.prs_json}" if a.prs_json else f"gh pr list --state merged (all bases; survival keeps base {a.base}) in {a.repo}"
+    # Survival is about --base (its reverts are read from origin/<base>); a row with no
+    # baseRefName (an older --prs-json fixture) counts as on --base.
+    prs = [p for p in prs_all if p["base"] in ("", a.base)]
     rep = report(prs, commits, prefixes, a.weeks, a.fix_days, now)
     rep["sources"] = [gh_label + f" ({len(prs)} PRs)", f"git log {git_label} ({len(commits)} commits)"]
+    rep["cap_rate"] = cap_section(a, prs_all, now)
     print(json.dumps(rep, indent=1) if a.json else render(rep, rep["sources"]))
     return 0
 
