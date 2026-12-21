@@ -1150,7 +1150,9 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
         print(f"worktree-reaper: planned={planned} done={len(removed)}")
     alarmed = apply and free < cfg["alarm_below_gb"]
     if alarmed:
-        alarm(cfg, free, kept)
+        # A tree the reaper tried and failed to remove still holds its disk, so
+        # it belongs on the list (PR #1329 review, round 1, major).
+        alarm(cfg, free, kept + [(wt, f"remove failed: {why}") for wt, why in failed])
     return {"removed": [w for w, _ in removed], "kept": dict(kept),
             "failed": [w for w, _ in failed], "free_gb": free, "alarmed": alarmed,
             "pr_lookup_failed": lookup_failed, "planned": planned}

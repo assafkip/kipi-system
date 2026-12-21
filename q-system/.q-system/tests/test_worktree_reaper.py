@@ -235,6 +235,17 @@ def test_alarm_lists_the_kept_trees_largest_first_with_reasons(env):
     assert [os.path.basename(r.split("\t")[1]) for r in rows] == ["big", "small"]
 
 
+def test_alarm_lists_a_tree_whose_remove_failed(env, monkeypatch):
+    """PR #1329 review, round 1: a failed remove still holds its disk, and
+    passing only the kept list left it out of the alarm."""
+    wt = env.make("done", merged=True)
+    monkeypatch.setattr(mod, "remove", lambda *a, **k: (False, "git refused removal"))
+    env.cfg["alarm_below_gb"] = 10**9
+    out = mod.run(env.cfg, apply=True, now=LATER)
+    line = (env.tmp / "alerts.txt").read_text().splitlines()[0]
+    assert out["failed"] and "wt/done (remove failed: git refused removal)" in line, line
+
+
 def test_no_alarm_above_the_floor_or_on_a_dry_run(env):
     mod.run(env.cfg, apply=True, now=LATER)
     env.cfg["alarm_below_gb"] = 10**9
