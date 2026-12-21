@@ -140,6 +140,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import urllib.parse
@@ -248,7 +249,8 @@ def run_logged(argv, log: Path, timeout=2700):
     except OSError as exc:
         return 127, str(exc)
     try:
-        tail = " ".join(log.read_text(errors="replace").split())[-160:]
+        # ASK-7416: keep complete lines, including the watchdog's timeout reason.
+        tail = " ".join(log.read_text(errors="replace").splitlines()[-8:]).strip()
     except OSError:
         tail = ""
     return rc, tail
@@ -887,6 +889,11 @@ def held_text(pr: dict, d: dict, what: str, write: str) -> str:
     # asked again (a closed PR leaves the open list): this is where it survives.
     key = f"{pr['slug']}#{pr['number']}"
     t = d.get("ticket")
+    if write == "review-signal":
+        return (f"pr-owner: {pr['slug']} PR #{pr['number']} ({pr['url']}) at {pr['head'][:8]}, "
+                f"decision {d['action']}: {what}. Why it was asked: {d['reason']}. "
+                f"PR left open. Inspect the review log for timeout expiry or an external signal; "
+                f"then record why on this ticket. Dedup key {alert_ref(key)}.")
     return (f"pr-owner: {pr['slug']} PR #{pr['number']} ({pr['url']}) at {pr['head'][:8]}, decision {d['action']}: "
             f"a write of pr-owner's own did not take ({write}): {what}. Why it was asked: {d['reason']}."
             + (f" Ticket {t['id']}: resume from branch {pr['branch']} at {pr['head'][:8]}." if t else "")
@@ -1388,11 +1395,21 @@ def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
         if rc == REVIEW_ENV_RC:
             state["reviews"].pop(key, None)
             save_state(state_path(), state)
+            detail = f": {tail}" if tail else ""
             return False, (f"the reviewer exited {rc}, its code for a machine condition (no review ran, no status "
-                           f"posted); not recorded as asked, so the next run asks again (log {log}): {tail}"), "review"
+                           f"posted); not recorded as asked, so the next run asks again (log {log}){detail}"), "review"
         if rc == 0:
             return True, "review posted", ""
-        return False, f"review exited {rc} (log {log}): {tail}", "review"
+        if rc >= 128 or rc < 0:
+            sig = rc - 128 if rc >= 128 else -rc
+            try:
+                name = f" ({signal.Signals(sig).name})"
+            except ValueError:
+                name = ""
+            detail = f": {tail}" if tail else ""
+            return False, f"review process terminated by signal {sig}{name} (log {log}){detail}", "review-signal"
+        detail = f": {tail}" if tail else ""
+        return False, f"review exited {rc} (log {log}){detail}", "review"
     if d["action"] == "rework":
         ticket = d["ticket"]
         line = (f"Resume from branch {branch} at {short}. pr-owner (ASK-3962): PR #{n} is red ({d['reason']}). "
