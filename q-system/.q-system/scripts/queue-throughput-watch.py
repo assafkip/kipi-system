@@ -26,7 +26,7 @@ proves the code that runs)
     preflight has refused it, with the FAIL check.
   * the dispatcher's own lines in the window, sorted into stages (STAGES below).
 
-RED, and why these two rules
+RED, and why these rules (yield added 2026-12-21, ASK-7755 reopened)
   * THROUGHPUT: 0 worker merges in the last WINDOW_H (6h, the ticket's bar) while the
     queue is not idle. Idle means the dispatcher said "nothing ready" and dispatched
     nothing and no hard block (credit, cap, environment) was logged. A quiet queue
@@ -37,6 +37,12 @@ RED, and why these two rules
     is a fault. dispatch-refusals.py's DELIBERATE set (the kill switch) is read from
     that file, not copied, so "a decision, not a fault" has one definition. A
     kill-switched repo is listed under pauses with its age, never RED.
+  * YIELD: fewer than YIELD_MIN_PR of the last YIELD_LAST finished runs produced a PR,
+    or one fault class hit FAULT_TICKETS different tickets inside FAULT_WINDOW_H.
+    Read from converge.sh's terminal lines in linear-worker.log. Scar: GREEN at
+    10:57 AM PT 2026-12-21, 2h39m into a build outage where Bedrock refused every
+    request (16:18-19:34 UTC). PRs approved before it kept merging, so the merge rule
+    saw output while every new run ended "no PR" or "NOT ATTEMPTED".
 
 WHAT IT DOES WITH RED (the act half; the founder is never the next actor)
   One CRITICAL line through slack-notify.sh (Sana's Linear triage) per STATE CHANGE:
@@ -59,7 +65,9 @@ Usage:
   queue-throughput-watch.py run [--apply]       live: read logs + gh, print, record
   queue-throughput-watch.py replay --merges F --from ISO --to ISO [--step-h 2]
                                                  replay the dispatch log over a past span
-Inputs: KIPI_DISPATCH_LOG (default ~/.config/kipi/dispatch.log).
+Inputs: KIPI_DISPATCH_LOG (default ~/.config/kipi/dispatch.log), KIPI_WORKER_LOG
+(default ~/.config/kipi/linear-worker.log). A live --apply run also merges its verdict
+into the queue-depth file (linear-triage-health.py update_depth, the one writer).
 Exit: 0 GREEN, 1 RED, 2 usage, 9 incomplete (a read failed; never read as GREEN).
 """
 from __future__ import annotations
@@ -92,6 +100,18 @@ CURRENT_H = 1.0
 # ticket-to-merge on the worker path is under 4 days; 14 days leaves room.
 DISPATCH_LOOKBACK_D = 14
 LOOKBACK_D = 45
+# YIELD (ASK-7755). Ten runs is about 40 minutes of fleet work at the 12-21 rate; three
+# of ten is under the 35% of runs that ended in a merged PR over the week before.
+YIELD_LAST = 10
+YIELD_MIN_PR = 3
+# Only runs this recent count, so a quiet day does not keep last week's runs as "the
+# last 10" and hold a RED nothing can clear.
+YIELD_WINDOW_H = 6.0
+FAULT_TICKETS = 3
+FAULT_WINDOW_H = 1.0
+# The REFUSED line and the STOP line converge.sh writes for one refusal land within a
+# second of each other: one run, one end.
+SAME_RUN_S = 120
 
 EXIT_GREEN, EXIT_RED, EXIT_USAGE, EXIT_INCOMPLETE = 0, 1, 2, 9
 
@@ -114,6 +134,10 @@ STAGES = [
     ("memory-gate", False, re.compile(r"^memory gate")),
 ]
 NOTHING_READY = re.compile(r"^nothing ready")
+# converge.sh's terminal lines for one run (linear-worker.log).
+RUN_END = re.compile(r"^converge\[(ASK-\d+)\] (?:(DONE) exit-\d+: (.*)|(STOP) exit-(\d+): (.*)"
+                     r"|ASK-\d+ was (NOT ATTEMPTED|REFUSED)\b)")
+REASON = re.compile(r"Reason \[([a-z:-]+)\]")
 
 # Who repairs each stage. Named so the line says who acts, never "someone".
 REPAIR = {
@@ -125,6 +149,9 @@ REPAIR = {
     "memory-gate": "the dispatcher's memory gate clears when load drops",
     "dispatcher-silent": "com.kipi.dispatch is not logging: launchctl print gui/501/com.kipi.dispatch",
     "after-dispatch": "runs were dispatched and nothing merged: stall-check reads the worker's run outcomes (ASK-7556), cap-ladder the capped PRs",
+    "yield": "runs end without a PR: the fault:<class> line beside it names the class; linear-worker.log has each run",
+    "fault:no-pr": "runs exit with no PR: read the run's linear-worker.log block (a runner refusal reads as rc=0 here)",
+    "fault:runner-unavailable": "the build runner is down: linear-worker.sh holds the queue and retries; its HALTED line names the provider error",
     "preflight:hooks": "hook parity: kipi-update.sh --only <repo> (destructive-op gated, ASK-1118); RCA step 14 makes preflight repair it",
 }
 
@@ -195,8 +222,71 @@ def worker_merges(merges: list, events: list) -> list:
     return out
 
 
+def classify_end(m) -> str:
+    """One run end's class: pr, done-no-pr, refused, or a fault class."""
+    if m.group(2):
+        return "pr" if re.search(r"\bPR #\d+", m.group(3)) else "done-no-pr"
+    if m.group(7) == "NOT ATTEMPTED":
+        return "runner-unavailable"
+    if m.group(7) == "REFUSED":
+        return "refused"
+    rest = m.group(6)
+    r = REASON.search(rest)
+    if r:
+        return "refused" if r.group(1).startswith("refused") else r.group(1)
+    if rest.startswith("no PR on"):
+        return "no-pr"
+    return f"exit-{m.group(5)}"
+
+
+def read_run_ends(path: str, since: datetime) -> list:
+    """Finished runs from linear-worker.log: [{at, ticket, cls}], oldest first.
+    The log repeats lines (several writers tee into it), so identical lines count once."""
+    out, seen, last = [], set(), {}
+    floor = iso(since)
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        for raw in fh:
+            if "converge[" not in raw:
+                continue
+            m = LINE.match(raw)
+            if not m or m.group(1) < floor or raw in seen:
+                continue
+            seen.add(raw)
+            e = RUN_END.match(m.group(2))
+            if not e:
+                continue
+            at, ticket = parse_ts(m.group(1)), e.group(1)
+            prev = last.get(ticket)
+            if prev is not None and (at - prev).total_seconds() <= SAME_RUN_S:
+                continue
+            last[ticket] = at
+            out.append({"at": at, "ticket": ticket, "cls": classify_end(e)})
+    return out
+
+
+def yield_red(ends: list, now: datetime) -> list:
+    """The YIELD rules over finished runs up to `now`."""
+    red = []
+    recent = [e for e in ends if now - timedelta(hours=YIELD_WINDOW_H) < e["at"] <= now]
+    last = recent[-YIELD_LAST:]
+    prs = sum(1 for e in last if e["cls"] == "pr")
+    if len(last) >= YIELD_LAST and prs < YIELD_MIN_PR:
+        red.append({"item": "global:yield", "stage": "yield",
+                    "why": f"{prs} of the last {YIELD_LAST} finished runs produced a PR"})
+    hour = [e for e in recent if e["at"] > now - timedelta(hours=FAULT_WINDOW_H)
+            and e["cls"] not in ("pr", "done-no-pr", "refused")]
+    tickets = {}
+    for e in hour:
+        tickets.setdefault(e["cls"], set()).add(e["ticket"])
+    for cls, hit in sorted(tickets.items()):
+        if len(hit) >= FAULT_TICKETS:
+            red.append({"item": f"fault:{cls}", "stage": f"fault:{cls}",
+                        "why": f"{cls} on {len(hit)} tickets in {FAULT_WINDOW_H:g}h"})
+    return red
+
+
 def evaluate(events: list, wmerges: list, now: datetime, deliberate: frozenset,
-             kill_switch_notes: dict | None = None) -> dict:
+             kill_switch_notes: dict | None = None, ends: list | None = None) -> dict:
     """The whole decision, from data already read. Pure: the replay and the live run share it."""
     lo = now - timedelta(hours=WINDOW_H)
     upto = [(t, x) for t, x in events if t <= now]
@@ -265,6 +355,8 @@ def evaluate(events: list, wmerges: list, now: datetime, deliberate: frozenset,
             red.append({"item": f"repo:{name}:{r['check']}", "stage": f"preflight:{r['check']}",
                         "why": f"{name} refused on {r['check']} for {age_h:.0f}h"})
 
+    red += yield_red(ends or [], now)
+
     return {
         "at": iso(now),
         "status": "RED" if red else "GREEN",
@@ -272,6 +364,8 @@ def evaluate(events: list, wmerges: list, now: datetime, deliberate: frozenset,
         "worker_merges": len(merged),
         "dispatched": dispatched,
         "nothing_ready": nothing_ready,
+        "runs_finished_6h": sum(1 for e in (ends or [])
+                                if now - timedelta(hours=YIELD_WINDOW_H) < e["at"] <= now),
         "stage_lines": {k: v for k, v in counts.items() if v},
         "red": red,
         "pauses": pauses,
@@ -363,8 +457,27 @@ def atomic_write(path: pathlib.Path, text: str) -> None:
     os.replace(tmp, path)
 
 
+def worker_log() -> str:
+    return os.environ.get("KIPI_WORKER_LOG") or os.path.expanduser("~/.config/kipi/linear-worker.log")
+
+
+def record_depth(report: dict, path: str | None = None) -> dict:
+    """This watcher's verdict into the queue-depth file, through its one writer.
+
+    A RED goes to the file the intake and dispatcher lanes read, not only into a
+    ticket in the queue this watches (the circling RCA's Part 0 asked for a watch file)."""
+    spec = importlib.util.spec_from_file_location("kipi_triage_health", HERE / "linear-triage-health.py")
+    health = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(health)
+    reason = "; ".join(f"queue-throughput-watch {r['item']}: {r['why']}" for r in report.get("red") or [])
+    return health.update_depth(path or health.depth_file_path(), {
+        "throughput_watch": report["status"], "throughput_reason": reason,
+        "throughput_at": report["at"]})
+
+
 def cmd_run(args) -> int:
-    live_state = not os.environ.get("KIPI_THROUGHPUT_STATE_DIR")
+    # Under pytest both the state dir and the worker log must be fixtures.
+    live_state = not os.environ.get("KIPI_THROUGHPUT_STATE_DIR") or not os.environ.get("KIPI_WORKER_LOG")
     if os.environ.get("PYTEST_CURRENT_TEST") and (args.apply or live_state):
         print("queue-throughput-watch: refused under pytest on the live path", file=sys.stderr)
         return EXIT_USAGE
@@ -376,6 +489,11 @@ def cmd_run(args) -> int:
     except OSError as e:
         print(f"queue-throughput-watch: cannot read {log}: {e}", file=sys.stderr)
         return EXIT_INCOMPLETE
+    try:
+        ends = read_run_ends(worker_log(), now - timedelta(hours=YIELD_WINDOW_H))
+    except OSError as e:
+        ends = []
+        incomplete.append(f"worker log unreadable: {e}")
     paths = repo_paths(events)
     hname, hpath = home_repo()
     paths.setdefault(hname, hpath)
@@ -397,7 +515,7 @@ def cmd_run(args) -> int:
             except (RuntimeError, subprocess.TimeoutExpired, ValueError) as e:
                 incomplete.append(str(e))
     notes = {n: kill_switch_note(p) for n, p in paths.items()}
-    report = evaluate(events, worker_merges(merges, events), now, deliberate_checks(), notes)
+    report = evaluate(events, worker_merges(merges, events), now, deliberate_checks(), notes, ends)
     report["incomplete"] = incomplete
 
     sd = state_dir()
@@ -420,9 +538,15 @@ def cmd_run(args) -> int:
     with open(sd / "receipts.jsonl", "a", encoding="utf-8") as fh:
         fh.write(row + "\n")
     atomic_write(sd / "latest.json", json.dumps(report, indent=1, sort_keys=True) + "\n")
+    if args.apply and not incomplete:
+        try:
+            record_depth(report)
+        except OSError as e:
+            print(f"queue-throughput-watch: depth file not written: {e}", file=sys.stderr)
 
     print(f"{report['at']} {report['status']} worker_merges={report['worker_merges']} in {WINDOW_H:g}h "
-          f"dispatched={report['dispatched']} nothing_ready={report['nothing_ready']}")
+          f"dispatched={report['dispatched']} nothing_ready={report['nothing_ready']} "
+          f"runs_finished={report['runs_finished_6h']}")
     for r in report["red"]:
         print(f"  RED {r['item']}: {r['why']} -> {REPAIR.get(r['stage'], 'no named repair')}")
     for p in report["pauses"]:
@@ -447,9 +571,14 @@ def cmd_replay(args) -> int:
     merges = json.loads(pathlib.Path(args.merges).read_text())
     wm = worker_merges(merges, events)
     deliberate = deliberate_checks()
+    try:
+        ends = read_run_ends(worker_log(), start - timedelta(hours=YIELD_WINDOW_H))
+    except OSError as e:
+        print(f"replay: worker log unreadable ({e}); the yield rules see no runs", file=sys.stderr)
+        ends = []
     t, prev, reds = start, None, 0
     while t <= end:
-        rep = evaluate(events, wm, t, deliberate)
+        rep = evaluate(events, wm, t, deliberate, ends=ends)
         items = tuple(sorted(r["item"] for r in rep["red"]))
         if items != prev:
             print(f"{rep['at']} {rep['status']:5} merges={rep['worker_merges']} {' '.join(items)}")

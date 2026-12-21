@@ -1601,6 +1601,9 @@ HUMAN_REPORT = [
     "  ASK-1         <N>d  work 1",
     "  ASK-2         <N>d  work 2",
     "  on a dead project        : NOT MEASURED (check did not run)",
+    # ASK-7755: the queue-depth line, read off the same fetch.
+    "  queue depth           : 3 open non-held (line 150), 0 held, 3 buildable; "
+    "24h created 0 / Done 0 / canceled 0; growing 0 read(s)",
     "",
     "no threshold breached; staying quiet",
     "",
@@ -1848,3 +1851,118 @@ def test_mutant_that_skips_the_hold_rule_is_caught(tmp_path):
     assert ("state", "ASK-31", "backlog") in states, (
         "the mutant did not move ASK-31, so the hold assertion proves nothing: "
         f"{fx.writes} {res.stderr}")
+
+
+# --- queue depth (ASK-7755 reopen) --------------------------------------------
+# 2026-12-21: this job printed "no threshold breached; staying quiet" at 563 open,
+# up from 251 the day before. breaches() had no rule on the count or its growth,
+# so the founder was the only growth detector.
+
+def _depth_base():
+    return {"unrouted": 0, "needs_triage": 0, "oldest_triage_days": 0.0,
+            "oldest_triage_id": ""}
+
+
+def test_563_open_non_held_breaches_the_line():
+    m = dict(_depth_base(), open_non_held=563, growing_reads=0)
+    hits = health.breaches(m)
+    assert any("over the line" in h for h in hits), hits
+
+
+def test_at_the_line_is_quiet_and_one_over_breaches():
+    line = health.QUEUE_DEPTH_LINE
+    assert health.breaches(dict(_depth_base(), open_non_held=line, growing_reads=0)) == []
+    assert len(health.breaches(dict(_depth_base(), open_non_held=line + 1, growing_reads=0))) == 1
+
+
+def test_three_growing_reads_in_a_row_breach_and_two_do_not():
+    assert health.breaches(dict(_depth_base(), open_non_held=10, growing_reads=2)) == []
+    hits = health.breaches(dict(_depth_base(), open_non_held=10, growing_reads=3))
+    assert len(hits) == 1 and "consecutive" in hits[0]
+
+
+def _dated(ident, *, created_h=500, completed_h=None, canceled_h=None, state_type="backlog",
+           labels=()):
+    def at(h):
+        return (NOW - timedelta(hours=h)).isoformat().replace("+00:00", "Z") if h is not None else None
+    i = issue(ident, project="kipi-system", labels=labels, state_type=state_type)
+    i["createdAt"] = at(created_h)
+    i["completedAt"] = at(completed_h)
+    i["canceledAt"] = at(canceled_h)
+    return i
+
+
+def test_depth_counts_read_the_whole_team_fetch():
+    raw = [
+        _dated("ASK-1", created_h=2),                                   # new, open, buildable
+        _dated("ASK-2", created_h=3, labels=("triage:held",)),          # new, held
+        _dated("ASK-3", labels=("icebox",)),                            # open, not buildable
+        _dated("ASK-4", labels=("needs-live-check", "icebox")),         # open, counted once
+        _dated("ASK-5", completed_h=5, state_type="completed"),         # Done in 24h
+        _dated("ASK-6", completed_h=30, state_type="completed"),        # Done, too old
+        _dated("ASK-7", created_h=1, canceled_h=1, state_type="canceled"),  # new and canceled
+        _dated("ASK-8"),                                                # open, buildable
+    ]
+    d = health.depth_counts(raw, NOW)
+    assert d == {"open_non_held": 4, "held": 1, "created_24h": 3, "done_24h": 1,
+                 "canceled_24h": 1, "buildable": 2}
+
+
+def test_growing_reads_count_up_only_while_inflow_wins():
+    assert health.next_growing_reads(2, created=10, done=3, canceled=2) == 3
+    assert health.next_growing_reads(2, created=5, done=3, canceled=2) == 0
+    assert health.next_growing_reads(0, created=1, done=0, canceled=0) == 1
+
+
+def test_the_depth_file_carries_the_contract_keys(tmp_path):
+    path = str(tmp_path / "queue-depth.json")
+    counts = {"open_non_held": 563, "held": 47, "created_24h": 106, "done_24h": 37,
+              "canceled_24h": 2, "buildable": 300}
+    health.write_depth(path, counts, growing_reads=3,
+                       breach_reasons=["563 open non-held over the line of 150"],
+                       breach_keys=["k"], now=NOW)
+    d = json.loads(open(path).read())
+    for k in ("ts", "open_non_held", "held", "created_24h", "done_24h", "canceled_24h",
+              "buildable", "line", "over_line", "growing_reads", "watch", "watch_reason"):
+        assert k in d, k
+    assert d["over_line"] is True and d["line"] == health.QUEUE_DEPTH_LINE
+    assert d["watch"] == "RED" and "over the line" in d["watch_reason"]
+    assert d["ts"] == "2026-08-16T12:00:00Z"
+
+
+def test_a_quiet_board_writes_green(tmp_path):
+    path = str(tmp_path / "queue-depth.json")
+    counts = {"open_non_held": 20, "held": 0, "created_24h": 1, "done_24h": 4,
+              "canceled_24h": 0, "buildable": 15}
+    health.write_depth(path, counts, growing_reads=0, breach_reasons=[], breach_keys=[], now=NOW)
+    d = json.loads(open(path).read())
+    assert d["over_line"] is False and d["watch"] == "GREEN" and d["watch_reason"] == ""
+
+
+def test_the_alert_fires_once_per_state_change():
+    first = health.breach_keys(["563 open non-held over the line of 150"])
+    again = health.breach_keys(["570 open non-held over the line of 150"])
+    assert first == again                                   # digits are not a new state
+    assert health.new_breach_keys(first, []) == first
+    assert health.new_breach_keys(again, first) == []
+    grown = health.breach_keys(["570 open non-held over the line of 150",
+                                "created minus closed positive on 3 consecutive reads"])
+    assert len(health.new_breach_keys(grown, first)) == 1
+
+
+def test_a_copy_outside_a_checkout_never_reaches_the_live_depth_file(tmp_path, monkeypatch):
+    """2026-12-21, while building this: the suite's staged --apply copies wrote fixture
+    numbers (6 open) into the live ~/.config/kipi/queue-depth.json that the intake and
+    dispatcher lanes read. A copy that is not in a checkout writes beside itself."""
+    monkeypatch.delenv("KIPI_QUEUE_DEPTH_FILE", raising=False)
+    script = _stage_health_copy(tmp_path)
+    copy = _load_path(str(script), "health_staged_copy")
+    assert copy.depth_file_path() == str(tmp_path / "queue-depth.json")
+    assert health.depth_file_path() == health.QUEUE_DEPTH_FILE
+
+
+def _load_path(path, modname):
+    spec = importlib.util.spec_from_file_location(modname, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
