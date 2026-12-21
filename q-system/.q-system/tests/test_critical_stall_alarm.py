@@ -34,7 +34,7 @@ def _issue(ident, title, comment_at, state="unstarted"):
 
 @pytest.fixture
 def linear():
-    seen = {"vars": []}
+    seen = {"vars": [], "updates": []}
     board = {}
 
     class H(BaseHTTPRequestHandler):
@@ -45,6 +45,16 @@ def linear():
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             q, v = body.get("query", ""), body.get("variables") or {}
             seen["vars"].append(v)
+            if "issueUpdate" in q:
+                # ASK-7757: the Urgent raise on a second sighting.
+                seen["updates"].append(v)
+                out = json.dumps({"data": {"issueUpdate": {"success": True}}}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+                return
             wanted = {int(n) for n in v.get("n") or []}
             nodes = [json.loads(json.dumps(i)) for i in board.values()
                      if int(i["identifier"].split("-")[1]) in wanted]
@@ -88,16 +98,42 @@ def _alerts(tmp_path):
 
 
 def test_idle_61_minutes_files_one_alert_and_a_second_run_files_none(tmp_path, linear):
-    port, board, _ = linear
+    """ASK-7757: the second sighting escalates ONCE (Urgent) and files nothing; the
+    third sighting does neither. No per-ticket "already filed" counter line."""
+    port, board, seen = linear
     board["ASK-7444"] = _issue("ASK-7444", "Dispatcher starts more than one run", "2026-12-19T20:59:00.000Z")
     gate = _gate(tmp_path, ["ASK-7444"])
     first = _run(tmp_path, port, gate, "--apply")
     assert first.returncode == 0, first.stderr
     got = _alerts(tmp_path)
     assert len(got) == 1 and "ASK-7444" in got[0] and "Dispatcher starts" in got[0], got
+    assert seen["updates"] == []
     second = _run(tmp_path, port, gate, "--apply")
     assert second.returncode == 0, second.stderr
-    assert len(_alerts(tmp_path)) == 1, "a second run the same day filed again"
+    assert len(_alerts(tmp_path)) == 1, "a second sighting filed again"
+    assert seen["updates"] == [{"id": "ASK-7444"}], seen["updates"]
+    assert "ESCALATED priority Urgent" in second.stdout
+    rows = (tmp_path / "state" / "escalations.jsonl").read_text().splitlines()
+    assert len(rows) == 1 and json.loads(rows[0])["action"] == "urgent"
+    third = _run(tmp_path, port, gate, "--apply")
+    assert third.returncode == 0, third.stderr
+    assert len(_alerts(tmp_path)) == 1, "a third sighting filed again"
+    assert len(seen["updates"]) == 1, "a third sighting escalated again"
+    assert "already filed" not in second.stdout + third.stdout
+    assert "1 escalated earlier" in third.stdout
+
+
+def test_a_ticket_that_moved_is_filed_fresh_when_it_stalls_again(tmp_path, linear):
+    """A stall's row lives only while it stays stalled: moving clears it."""
+    port, board, seen = linear
+    board["ASK-7444"] = _issue("ASK-7444", "Dispatcher starts more than one run", "2026-12-19T20:59:00.000Z")
+    gate = _gate(tmp_path, ["ASK-7444"])
+    assert _run(tmp_path, port, gate, "--apply").returncode == 0
+    board["ASK-7444"]["comments"]["nodes"][0]["createdAt"] = "2026-12-19T21:59:00.000Z"
+    assert _run(tmp_path, port, gate, "--apply").returncode == 0
+    rec = json.loads((tmp_path / "state" / "alerted.json").read_text())
+    assert rec == {}, rec
+    assert seen["updates"] == []
 
 
 def test_idle_59_minutes_files_nothing(tmp_path, linear):
