@@ -139,7 +139,7 @@ if grep -q "RUNNER NOTE" "$WORK/opencode.argv" 2>/dev/null; then ok "R3: the pro
 if grep -q "^TEST BUDGET" "$WORK/opencode.argv" 2>/dev/null; then ok "R3b: the prompt carries the fixed test budget"; else bad "R3b: test budget in the prompt"; fi
 SUBJECTS_R="$(git -C "$SKEL_R" log --all --format=%s 2>/dev/null)"
 case "$SUBJECTS_R" in
-  *"Ergo build edits"*) ok "R4: the worker committed the runner's edit" ;;
+  *"Build edits on us.amazon.ergo-1.0"*) ok "R4: the worker committed the runner's edit" ;;
   *) bad "R4: the worker committed the runner's edit" "$(git -C "$SKEL_R" log --all --oneline 2>/dev/null | head -5)" ;;
 esac
 
@@ -149,7 +149,7 @@ charged() { python3 -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exi
 SKEL_K="$(OC_REFUSE="ergo" run_worker k true)"
 MODELS_K="$(tr '\n' ' ' < "$WORK/opencode.models" 2>/dev/null)"
 if [ "$MODELS_K" = "amazon-bedrock/us.amazon.ergo-1.0 amazon-bedrock/us.moonshotai.kimi-k3.1 " ] && [ ! -s "$WORK/claude.calls" ] \
-   && git -C "$SKEL_K" log --all --format=%s 2>/dev/null | grep -q "build edits"; then
+   && git -C "$SKEL_K" log --all --format=%s 2>/dev/null | grep -q "Build edits on us.moonshotai.kimi-k3.1"; then
   ok "C1: Ergo refused -> Kimi built it in the same run, claude never called"
 else
   bad "C1: Ergo refused -> Kimi" "models: '$MODELS_K' claude: $(cat "$WORK/claude.calls" 2>/dev/null); log: $(grep -a 'ASK-811' "$WORK/state-k/linear-worker.log" 2>/dev/null | tail -4)"

@@ -4178,7 +4178,7 @@ Anything real you find and are not fixing: capture it, never just mention it:
           continue
         fi
         [ "${RUN_TIMED_OUT:-0}" = "1" ] \
-          || commit_runner_edits "$TREE" "$ISSUE" "Ergo build edits, committed by the worker" || true
+          || commit_runner_edits "$TREE" "$ISSUE" "Build edits on ${WORK_MODEL#bedrock:}, committed by the worker" || true
         return $brc
       done
       # Every link refused and the chain has no Claude seat: the bedrock hold, as before.
