@@ -29,6 +29,10 @@ baseline, scaled to a week):
                 before the RCA. The recency bound is what keeps a chief RCA citing
                 chief PR #694 from matching kipi-system #694 (measured on the live
                 RCA folder 2026-12-21); a bare number names no repo.
+  nightly_red   scheduled workflows on main (Nightly gates, Heartbeat) whose newest
+                runs failed on NIGHTLY_MIN_NIGHTS or more days in a row. Not a
+                baseline comparison: one red night is noise, two is a broken main
+                nobody pushed. Alerted per workflow, once per ISO week (ASK-7794).
 
 WORSE = the window value is above the baseline AND the window has at least
 MIN_SAMPLE events. The minimum sample is what ASK-7038's cancel asked for: 3 vs 2
@@ -66,6 +70,8 @@ LABELS_DEFAULT = HERE.parent / "review-outcome-labels.json"
 WINDOW = timedelta(days=7)
 BASELINE = timedelta(days=28)
 MIN_SAMPLE = 3
+NIGHTLY_MIN_NIGHTS = 2  # a scheduled workflow red this many days running is a miss (ASK-7794)
+NIGHTLY_SPAN = timedelta(hours=20)  # a nightly cron drifts minutes, not hours
 METRICS = ("reverts", "fix_forwards", "ci_red", "rca_cites")
 # fix_forwards is measured and reported, never alerted. Replayed 2026-12-10..17:
 # 50 re-fixes vs 11 a week, and 39 of the 50 were planned multi-PR tickets
@@ -102,13 +108,17 @@ def state_dir() -> Path:
 
 # ---- sources -------------------------------------------------------------
 
-def load_runs(repo: str, since: datetime, runs_json: str | None, limit: int = 1000) -> list[dict]:
+def load_runs(repo: str, since: datetime, runs_json: str | None, limit: int = 1000,
+              event: str = "push") -> list[dict]:
+    # One gh call per event, never one unfiltered call: on 2026-12-21 main had 806
+    # push + 193 schedule runs in 48 days, so a shared --limit 1000 page would have
+    # truncated the push baseline as soon as the scheduled runs were added to it.
     if runs_json:
         rows = json.loads(Path(runs_json).read_text())
     else:
         if os.environ.get("PYTEST_CURRENT_TEST"):
             raise MS.SourceError("refused: live gh read under pytest (pass --runs-json)")
-        out = subprocess.run(["gh", "run", "list", "--repo", repo, "--branch", "main", "--event", "push",
+        out = subprocess.run(["gh", "run", "list", "--repo", repo, "--branch", "main", "--event", event,
                               "--created", f">={since.date().isoformat()}", "--limit", str(limit),
                               "--json", RUN_FIELDS], capture_output=True, text=True, timeout=120)
         if out.returncode != 0:
@@ -117,7 +127,7 @@ def load_runs(repo: str, since: datetime, runs_json: str | None, limit: int = 10
         # A full page means older runs were cut off and the baseline is short.
         if len(rows) >= limit:
             raise MS.SourceError(f"gh run list returned {len(rows)} rows = --limit {limit}; window truncated")
-    return [r for r in rows if r.get("event") == "push" and r.get("createdAt")]
+    return [r for r in rows if r.get("event") == event and r.get("createdAt")]
 
 
 def load_commits_json(path: str) -> list[dict]:
@@ -154,6 +164,54 @@ def attribute_red(runs: list[dict]) -> list[dict]:
             first.pop(wf, None)
         # cancelled / skipped / in progress neither starts nor ends a streak.
     return out
+
+
+def nightly_red(runs: list[dict], now: datetime) -> list[dict]:
+    """Scheduled workflows on main whose latest settled runs failed on at least
+    NIGHTLY_MIN_NIGHTS distinct days in a row, newest first.
+
+    WHY (ASK-7794). ci_red counts push runs only. Nightly gates, the home of every
+    tree-wide check, failed every night from 2026-12-12 to 2026-12-20 (and 44 of
+    50 nights since 2026-11-01) while this loop read "healthy": a scheduled red is
+    nobody's push, so it never entered the count. Days, not runs: Heartbeat runs
+    many times a day, and one bad hour must not read as a streak.
+
+    A workflow whose newest settled run is older than WINDOW is skipped: a disabled
+    or deleted schedule must not alert forever on its last result."""
+    by_wf: dict[str, list[dict]] = {}
+    for r in runs:
+        # Runs after `now` are ignored so a --now replay judges the board as it was.
+        if r.get("conclusion") in ("failure", "success") and parse_ts(r["createdAt"]) <= now:
+            by_wf.setdefault(r.get("workflowName", ""), []).append(r)
+    out = []
+    for wf, rows in sorted(by_wf.items()):
+        rows.sort(key=lambda x: x["createdAt"], reverse=True)
+        if now - parse_ts(rows[0]["createdAt"]) > WINDOW:
+            continue
+        streak = []
+        for r in rows:
+            if r["conclusion"] != "failure":
+                break  # a green run ends the streak
+            streak.append(r)
+        nights = sorted({r["createdAt"][:10] for r in streak})
+        # Distinct UTC dates alone are not enough: two Heartbeat failures 6 hours
+        # apart across UTC midnight are two dates and one bad evening (PR #1336
+        # review r1). The streak must also span NIGHTLY_SPAN per extra night.
+        span = parse_ts(streak[0]["createdAt"]) - parse_ts(streak[-1]["createdAt"]) if streak else timedelta(0)
+        if len(nights) >= NIGHTLY_MIN_NIGHTS and span >= NIGHTLY_SPAN * (NIGHTLY_MIN_NIGHTS - 1):
+            first = streak[-1]
+            out.append({"workflow": wf, "nights": len(nights), "first_red_at": first["createdAt"],
+                        "first_red": (first.get("headSha") or "")[:10], "last_run": streak[0].get("databaseId")})
+    return out
+
+
+def nightly_alert_line(row: dict) -> str:
+    # Workflow name + numbers + shas only: alert-to-linear strips digits and shas,
+    # so each workflow keeps one fingerprint and a repeat lands on its open ticket.
+    return (f"review-outcome-loop: scheduled workflow {row['workflow']} on main has been red "
+            f"{row['nights']} nights running (minimum {NIGHTLY_MIN_NIGHTS}), first red commit "
+            f"{row['first_red']}, latest run {row['last_run']}. Read the failed step of the latest "
+            f"run and fix main. (ASK-7794)")
 
 
 def label_for(sha: str, labels: dict[str, dict]) -> dict | None:
@@ -300,6 +358,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--now", help="ISO time to evaluate at (tests); default: now")
     ap.add_argument("--prs-json", help="fixture: gh pr list JSON (tests)")
     ap.add_argument("--runs-json", help="fixture: gh run list JSON (tests)")
+    ap.add_argument("--schedule-runs-json",
+                    help="fixture: scheduled runs on main (tests); default: the schedule rows of --runs-json")
     ap.add_argument("--commits-json", help="fixture: commits on main (tests)")
     # The one-off watch's selectors. A plist installed before ASK-7785 still passes
     # them; they are accepted and ignored so a stale install runs the loop, not exit 2.
@@ -316,6 +376,10 @@ def main(argv: list[str]) -> int:
         else:
             commits, _ = MS.load_commits(a.checkout, "origin/main", base_start)
         red = attribute_red(load_runs(a.repo, base_start - timedelta(days=7), a.runs_json))
+        # A fixture run never falls through to a live gh read: with --runs-json and no
+        # schedule fixture, the schedule rows are the ones that file holds.
+        nightly = nightly_red(load_runs(a.repo, base_start - timedelta(days=7),
+                                        a.schedule_runs_json or a.runs_json, event="schedule"), now)
         labels = load_labels(Path(a.labels))
         window = count(prs, commits, red, labels, rca_dir, win_start, now, a.fix_days)
         base = count(prs, commits, red, labels, rca_dir, base_start, win_start, a.fix_days)
@@ -327,22 +391,25 @@ def main(argv: list[str]) -> int:
     alerted = dict(read_state().get("alerted") or {})
     result = {"run_at": now.isoformat(), "mode": "rolling", "window": [win_start.isoformat(), now.isoformat()],
               "baseline": [base_start.isoformat(), win_start.isoformat()], "min_sample": MIN_SAMPLE,
-              "status": "worse" if worse else "healthy", "worse": worse,
-              "last_7_days": window, "baseline_per_week": per_week}
+              "status": "worse" if worse or nightly else "healthy", "worse": worse,
+              "nightly_red": nightly, "last_7_days": window, "baseline_per_week": per_week}
     failed = []
-    for m in worse:
-        if alerted.get(m) == week:
-            continue  # this metric already filed this ISO week
-        if file_alert(alert_line(m, window, per_week)):
-            alerted[m] = week
+    pending = [(m, alert_line(m, window, per_week)) for m in worse]
+    pending += [(f"nightly_red:{row['workflow']}", nightly_alert_line(row)) for row in nightly]
+    for key, line in pending:
+        if alerted.get(key) == week:
+            continue  # this metric or workflow already filed this ISO week
+        if file_alert(line):
+            alerted[key] = week
         else:
-            failed.append(m)
+            failed.append(key)
     result["alerted"] = alerted
     if failed:
         result["alert_failed"] = failed
     write_state(result)
     print("review-outcome-loop: " + json.dumps({
         "status": result["status"], "worse": worse,
+        "nightly_red": [f"{r['workflow']}:{r['nights']}" for r in nightly],
         "last_7_days": {k: window[k] for k in ("merges", *METRICS, "reverts_per_1000")},
         "baseline_per_week": per_week,
         "ci_red_labelled": len(window["detail"]["ci_red_labelled"]),
