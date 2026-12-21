@@ -347,6 +347,16 @@ stale_check() {
   # shas go to the log, which is free, not to the founder's phone, which is not.
   # page_clear on the healthy path below turns a recovery into silence and makes the
   # NEXT episode page immediately, which is what a per-sha key was reaching for.
+  # A MERGE MID-TICK IS NOT AN OUTAGE (ASK-7444). Measured 2026-12-20 to 12-21: 4
+  # ticks and 15 passes lost in 24 h, each to a PR that merged while the tick ran,
+  # and each filed this page into Sana's queue (ASK-7130). The verdict tells
+  # kipi-dispatch-pinned.sh to advance the checkout and run the pass again; when it
+  # says it will (KIPI_DISPATCH_STALE_RETRY=1) there is nothing to page about yet.
+  [ -z "${KIPI_DISPATCH_PASS_FILE:-}" ] || printf 'stale=1 entered= repos=0 dispatched=\n' > "$KIPI_DISPATCH_PASS_FILE" 2>/dev/null || true
+  if [ "${KIPI_DISPATCH_STALE_RETRY:-0}" = "1" ]; then
+    say "stale-check: the pinned wrapper advances the checkout and runs this pass again; no page"
+    return 1
+  fi
   page_once stale-checkout "kipi dispatch: paused -- this checkout is behind origin/main, so it will not dispatch (it would run superseded control code and auto-merge the result). Do: cd $REPO && git merge --ff-only origin/main. The loop resumes by itself once the checkout is current."
   return 1
 }

@@ -184,8 +184,10 @@ if [ ! -e "$PINNED/.git" ]; then
   say "created pinned checkout at $PINNED"
 fi
 
-# REFUSES rather than forces. See the header.
-if ! git -C "$PINNED" checkout --detach --quiet origin/main 2>>"$LOG"; then
+# REFUSES rather than forces. See the header. One function, because the fill
+# loops below advance again when a pass reports STALE (ASK-7444).
+advance_pinned() { git -C "$PINNED" checkout --detach --quiet origin/main 2>>"$LOG"; }
+if ! advance_pinned; then
   say "could not advance $PINNED to origin/main (dirty or diverged); dispatch's stale guard will refuse"
 fi
 
@@ -217,6 +219,32 @@ clear_page_marks
 # until the passes reach the rotation size or FILL_MAX.
 PASS_FILE="$(dirname "$LOG")/dispatch-pass.verdict"
 FILL_MAX="${KIPI_DISPATCH_FILL_MAX:-16}"
+# --- STALE READVANCE:BEGIN (ASK-7444) -----------------------------------------
+# The advance above runs once, at tick start, and a tick runs 10 to 32 minutes. A
+# PR that merged inside it made the next pass's stale_check refuse, which ended
+# the tick: 4 ticks and 15 passes lost in 24 h (measured 2026-12-21), and the
+# fleet's own merges are what trigger it, so it grows with throughput. A pass that
+# says stale=1 is re-run after one more advance, at most STALE_RETRY_MAX times a
+# tick, so a checkout that cannot advance (dirty, diverged) still ends the tick and
+# the guard keeps its teeth: the re-run pass checks freshness again itself.
+STALE_RETRY_MAX="${KIPI_DISPATCH_STALE_RETRY_MAX:-2}"
+stale_retries=0
+stale_retry_left() { [ "$stale_retries" -lt "$STALE_RETRY_MAX" ] && echo 1 || echo 0; }
+stale_readvance() {  # -> 0 when the pass just run said stale=1 and the checkout moved again
+  case "$verdict" in stale=1*) ;; *) return 1 ;; esac
+  if [ "$stale_retries" -ge "$STALE_RETRY_MAX" ]; then
+    say "origin/main moved again mid-tick after $stale_retries re-advance(s); ending the tick"
+    return 1
+  fi
+  stale_retries=$((stale_retries + 1))
+  if advance_pinned; then
+    say "origin/main moved mid-tick: advanced $PINNED to $(git -C "$PINNED" rev-parse --short HEAD 2>/dev/null), running the pass again ($stale_retries of $STALE_RETRY_MAX)"
+    return 0
+  fi
+  say "origin/main moved mid-tick and $PINNED could not advance (dirty or diverged); ending the tick"
+  return 1
+}
+# --- STALE READVANCE:END ---
 pass=0; rc=0; started=0; started_pids=""
 # Repos the rotation entered this tick and found nothing to start in. The capacity
 # passes skip them, so an idle repo costs one pass a tick, not two (ASK-7470).
@@ -234,10 +262,12 @@ while :; do
   # by pid, so a run ps already sees counts once: ASK-4042).
   env KIPI_REPO="$PINNED" KIPI_DISPATCH_PASS_FILE="$PASS_FILE" KIPI_DISPATCH_PASS="$pass" \
       KIPI_DISPATCH_RESERVED_RUNS="$started" KIPI_DISPATCH_RESERVED_PIDS="$started_pids" \
+      KIPI_DISPATCH_STALE_RETRY="$(stale_retry_left)" \
     bash "$PINNED/kipi-dispatch.sh" "$@"
   rc=$?
   [ "$rc" = "0" ] || break
   verdict="$(cat "$PASS_FILE" 2>/dev/null)"
+  if stale_readvance; then pass=$((pass - 1)); continue; fi
   entered="$(printf '%s' "$verdict" | sed -n 's/.*entered=\([^ ]*\).*/\1/p')"
   repos="$(printf '%s' "$verdict" | sed -n 's/.*repos=\([0-9]*\).*/\1/p')"
   case "$verdict" in
@@ -277,7 +307,7 @@ run_capacity_pass() {  # run_capacity_pass <skip repos> <skip issues> [dispatch 
   env KIPI_REPO="$PINNED" KIPI_DISPATCH_PASS_FILE="$PASS_FILE" KIPI_DISPATCH_PASS="cap$lane" \
       KIPI_DISPATCH_RESERVED_RUNS="$started" KIPI_DISPATCH_RESERVED_PIDS="$started_pids" \
       KIPI_DISPATCH_CAPACITY_LANE=1 KIPI_DISPATCH_LANE_SKIP_REPOS="$skip_repos" \
-      KIPI_DISPATCH_LANE_SKIP_ISSUES="$skip_issues" \
+      KIPI_DISPATCH_LANE_SKIP_ISSUES="$skip_issues" KIPI_DISPATCH_STALE_RETRY="$(stale_retry_left)" \
     bash "$PINNED/kipi-dispatch.sh" "$@"
 }
 capacity_fill() {  # capacity_fill [dispatch args...]; sets rc, started, started_pids
@@ -290,6 +320,7 @@ capacity_fill() {  # capacity_fill [dispatch args...]; sets rc, started, started
     rc=$?
     [ "$rc" = "0" ] || break
     verdict="$(cat "$PASS_FILE" 2>/dev/null)"
+    if stale_readvance; then lane=$((lane - 1)); continue; fi
     entered="$(printf '%s' "$verdict" | sed -n 's/.*entered=\([^ ]*\).*/\1/p')"
     disp="$(printf '%s' "$verdict" | sed -n 's/.*dispatched=\(ASK-[0-9]*\).*/\1/p')"
     refused="$(printf '%s' "$verdict" | sed -n 's/.*refused=\(ASK-[0-9]*\).*/\1/p')"
