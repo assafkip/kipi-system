@@ -31,6 +31,13 @@ WHAT COUNTS AS A CONSUMER ACTION (fresh = inside the last p85 window)
     stall-sweep's own line would otherwise clear the item it flags.
   * a ticket: the newest commit on an open PR whose branch names the ticket.
 
+THE CONSUMER'S OWN OUTCOME (ASK-7556). The per-item question above is blind to a
+consumer that fails every ticket it touches: a named worker reads like a working
+one. run-result rows in linear-worker.log for the last 4h are read too. 10+ runs
+with over half ending pr=none, or one pre-commit check on most "edits left in"
+lines, is one CONSUMER-FAILING line and, with --apply, one critical alert per
+refusing check. The worker itself and cap-ladder are not changed.
+
 EXIT
   0  nothing stalled, or (--apply) every stalled item was filed
   1  at least one stalled item, without --apply (each printed with its consumer)
@@ -39,9 +46,10 @@ EXIT
      read is still printed and still filed, never "could not look" read as clean.
 
 --apply files ONE slack-notify.sh line per consumer, listing every item id
-(alert-to-linear.py dedupes repeats into the open ticket). Without --apply it only
-prints. --fixture DIR reads captured gh/Linear JSON instead of the network and
-never files.
+(alert-to-linear.py dedupes repeats into the open ticket), plus one critical line
+for a failing consumer. Without --apply it only prints. --fixture DIR reads
+captured gh/Linear JSON and an optional linear-worker.log instead of the network
+and never files.
 """
 
 from __future__ import annotations
@@ -96,6 +104,19 @@ JOB_CADENCE_H = {"com.kipi.linear-alert-triage": 24, "com.kipi.linear-owner-swee
 # names) could never clear an item whose bar is the 2.2h pooled p85 (PR #1091 r1,
 # minor 5). Two intervals, so one late run does not undo it.
 RUN_INTERVAL_H = 4
+# ASK-7556: the worker's own outcome, read from the log it already writes.
+CONSUMER_WINDOW_H = 4
+CONSUMER_MIN_RUNS = 10
+CONSUMER_LOG_NAME = "linear-worker.log"
+RUN_RESULT_RE = re.compile(
+    r"^(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z) run-result \S+ "
+    r"session=\S+ pr=(?P<pr>\S+)\s*$")
+EDIT_LEFT_RE = re.compile(
+    r"^(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z) (?P<body>.*edits left in .*)$")
+WARN_ISSUE_RE = re.compile(r"\bWARN: (\S+?):")
+# The nearest 🥊 line above a refusal names the check that refused it. A
+# "lefthook ... hook:" line starts a hook; it is not the failing check.
+REFUSING_CHECK_RE = re.compile(r"🥊\s*([A-Za-z0-9_.-]+):")
 HOLD_TABLE = HERE.parent / "hold-label-consumers.json"
 
 OPEN_PRS_QUERY = """
@@ -247,6 +268,126 @@ def read_issues(fixture: pathlib.Path | None) -> list:
         if not page["pageInfo"]["hasNextPage"]:
             return nodes
         after = page["pageInfo"]["endCursor"]
+
+
+def worker_log_for(fixture: pathlib.Path | None) -> pathlib.Path | None:
+    """The worker log under a fixture, or the live one. A fixture without a
+    captured log reads no log at all: a test must never read the founder's."""
+    if fixture:
+        path = fixture / CONSUMER_LOG_NAME
+        return path if path.is_file() else None
+    explicit = os.environ.get("KIPI_STALL_CHECK_WORKER_LOG")
+    if explicit:
+        return pathlib.Path(explicit)
+    state = os.environ.get("KIPI_STATE_DIR")
+    base = pathlib.Path(state) if state else pathlib.Path.home() / ".config" / "kipi"
+    return base / CONSUMER_LOG_NAME
+
+
+def read_worker_outcomes(path: pathlib.Path | None, now: datetime) -> dict:
+    """run-result and commit-refusal rows in the last CONSUMER_WINDOW_H hours.
+
+    The worker logs through tee, so one logical row usually appears twice; both
+    copies count, the same way the incident's 286-of-348 count was made. A
+    refusal names its check on the nearest 🥊 line above it, as cap-ladder reads
+    the same log; a repeated WARN for one commit reuses that check.
+    """
+    out = {"runs": 0, "pr_none": 0, "refusals": 0, "checks": {}}
+    if not path:
+        return out
+    try:
+        lines = pathlib.Path(path).read_text(errors="replace").splitlines()
+    except OSError:
+        return out
+    cutoff = now - timedelta(hours=CONSUMER_WINDOW_H)
+    latest = now + timedelta(minutes=5)
+    pending, seen = "", {}
+    for line in lines:
+        check = REFUSING_CHECK_RE.search(line)
+        if check:
+            name = check.group(1)
+            pending = "" if name == "lefthook" else name
+            continue
+        run = RUN_RESULT_RE.match(line)
+        if run:
+            try:
+                at = _ts(run.group("ts"))
+            except ValueError:
+                continue
+            if cutoff <= at <= latest:
+                out["runs"] += 1
+                if run.group("pr") == "none":
+                    out["pr_none"] += 1
+            continue
+        refusal = EDIT_LEFT_RE.match(line)
+        if not refusal:
+            continue
+        try:
+            at = _ts(refusal.group("ts"))
+        except ValueError:
+            continue
+        body = refusal.group("body")
+        found = WARN_ISSUE_RE.search(body) or re.search(
+            r"\b([A-Z][A-Z0-9]*-\d+)\b", body)
+        key = (refusal.group("ts"), found.group(1) if found else body)
+        if key in seen:
+            name = seen[key]
+        else:
+            name = pending
+            seen[key] = name
+            pending = ""
+        if cutoff <= at <= latest:
+            out["refusals"] += 1
+            if name:
+                out["checks"][name] = out["checks"].get(name, 0) + 1
+    return out
+
+
+def consumer_failure(outcome: dict) -> dict | None:
+    """One failing consumer shape, or None. Pure, so the thresholds are tested.
+
+    Two independent signals: most runs produced no PR, or one refusing check
+    accounts for most "edits left in" lines. The second is also the reason when
+    both hold; otherwise the reason is pr=none itself.
+    """
+    runs = outcome["runs"]
+    refusals = outcome["refusals"]
+    counts = outcome["checks"]
+    top, top_n = "", 0
+    for name in sorted(counts):
+        if counts[name] > top_n:
+            top, top_n = name, counts[name]
+    ratio_bad = runs >= CONSUMER_MIN_RUNS and outcome["pr_none"] * 2 > runs
+    majority_bad = bool(top) and top_n * 2 > refusals
+    if not (ratio_bad or majority_bad):
+        return None
+    reason, reason_count = (top, top_n) if top else ("pr=none", outcome["pr_none"])
+    return {"reason": reason, "reason_count": reason_count,
+            "runs": runs, "pr_none": outcome["pr_none"],
+            "refusals": refusals, "refusal_count": top_n}
+
+
+def consumer_detail(failure: dict) -> str:
+    if failure["reason"] == "pr=none":
+        return f"{failure['pr_none']} of {failure['runs']} runs ended pr=none"
+    return (f"{failure['refusal_count']} of {failure['refusals']} edits-left-in "
+            f"lines name {failure['reason']}")
+
+
+def consumer_line(failure: dict) -> str:
+    return (f"CONSUMER-FAILING consumer={CONSUMER_STARTED}: "
+            f"reason={failure['reason']} count={failure['reason_count']}. "
+            f"{consumer_detail(failure)} in the last {CONSUMER_WINDOW_H}h")
+
+
+def consumer_message(failure: dict) -> str:
+    """The stable alert shape: counts vary, the reason does not, and
+    alert-to-linear drops digits from the fingerprint."""
+    return (f"CRITICAL stall-check (ASK-7556): consumer {CONSUMER_STARTED} is failing. "
+            f"reason={failure['reason']} count={failure['reason_count']} in the last "
+            f"{CONSUMER_WINDOW_H}h. {consumer_detail(failure)}. "
+            f"run-result rows={failure['runs']}, pr=none={failure['pr_none']}, "
+            f"edits-left-in={failure['refusals']}")
 
 
 def slim_pr(p: dict) -> dict:
@@ -480,6 +621,17 @@ def notify(stalled: list) -> int:
     return failed
 
 
+def notify_consumer(failure: dict) -> int:
+    """One critical line for the failing consumer. Returns 1 when unfiled."""
+    env = dict(os.environ, KIPI_NOTIFY_LABEL="stall-check")
+    msg = consumer_message(failure)
+    rc = subprocess.run(["bash", str(HERE / "slack-notify.sh"), msg], env=env).returncode
+    if rc != 0:
+        print(f"  notify FAILED rc {rc} for consumer outcome", file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_run(args) -> int:
     fixture = pathlib.Path(args.fixture) if args.fixture else None
     if args.apply and (fixture or os.environ.get("PYTEST_CURRENT_TEST")):
@@ -511,11 +663,14 @@ def cmd_run(args) -> int:
     now = _now()
     stalled, bars = decide(repos, issues, read_actions(), now, table,
                            lane=lane_holder())
+    failure = consumer_failure(read_worker_outcomes(worker_log_for(fixture), now))
     for repo, bar in bars.items():
         if bar is None:
             incomplete.append(f"{repo}: fewer than {MIN_SAMPLE} merged PRs, no p85")
         else:
             print(f"p85 {repo}: {bar:.1f}h")
+    if failure:
+        print(consumer_line(failure))
     for row in stalled:
         print(f"STALLED {row['kind']} {row['item']} age {row['age_h']}h > p85 "
               f"{row['bar_h']}h, no consumer action. consumer: {row['consumer']}"
@@ -523,6 +678,8 @@ def cmd_run(args) -> int:
     for line in incomplete:
         print(f"INCOMPLETE {line}", file=sys.stderr)
     print(f"stall-check: {len(stalled)} stalled, {len(incomplete)} incomplete read(s)")
+    if args.apply and failure and notify_consumer(failure):
+        incomplete.append("notify")
     if args.apply and stalled and notify(stalled):
         incomplete.append("notify")
     if incomplete:
