@@ -1447,3 +1447,33 @@ def test_every_reason_literal_in_the_source_is_classified():
     missing = [x for x in lits if x.strip() not in known]
     missing += [n for n in names if getattr(mod, n) not in known]
     assert lits and names and not missing, missing
+
+
+def test_a_nested_tar_that_overfills_the_fallback_is_dropped(blocked, monkeypatch):
+    # PR #1348 round 1, major: outer HEAD already pushed, so the early return used
+    # to skip every fallback cap check and leave the tar on the internal disk.
+    wt = _dirty(blocked, "dirty")
+    for f in ("notes.md",):
+        (wt / f).unlink()
+    git(wt, "checkout", "--", "a.txt")
+    subprocess.run(["git", "init", "-q", str(wt / "inner")], check=True)
+    (wt / "inner" / "work.txt").write_text("inner work\n")
+    real = mod._dir_mb
+    fb = mod._fallback(blocked.cfg)
+    monkeypatch.setattr(mod, "_dir_mb", lambda p: 10**6 if p == fb and os.path.isdir(p)
+                        and any(n.endswith(".nested.tgz") for n in os.listdir(p)) else real(p))
+    out = mod.run(blocked.cfg, apply=True, now=LATER)
+    why = out["kept"][os.path.realpath(wt)]
+    assert "nested repo tar would take fallback" in why and wt.exists(), why
+    fb = mod._fallback(blocked.cfg)
+    assert not [e for e in os.listdir(fb) if e.endswith(".nested.tgz")]
+    assert not git(blocked.primary, "for-each-ref", "refs/kipi-salvage/")
+
+
+def test_an_alarm_never_names_a_kept_report_it_could_not_write(env, monkeypatch):
+    env.make("wip")
+    env.cfg.update({"alarm_below_gb": 10**9, "kept_report": str(env.tmp / "kept.txt")})
+    monkeypatch.setattr(mod, "write_kept_report", lambda rows, report: False)
+    mod.run(env.cfg, apply=True, now=LATER)
+    line = (env.tmp / "alerts.txt").read_text().splitlines()[0]
+    assert "Kept 1 worktrees" in line and "Full list" not in line, line

@@ -1111,6 +1111,13 @@ def salvage(wt: str, cfg: dict, stamp: str) -> tuple[dict | None, str]:
         if bad:
             _drop(wt, ref, commit, None, tar)
             return None, bad
+        # Checked here, before the already-pushed early return below: a tar on
+        # the internal-disk fallback must fit its cap on every path (PR #1348
+        # round 1, major).
+        fcap = cfg.get("salvage_fallback_max_mb", 500)
+        if dest == _fallback(cfg) and _dir_mb(dest) > fcap:
+            _drop(wt, ref, commit, None, tar)
+            return None, f"this nested repo tar would take fallback {dest} over {fcap} MB"
         rec["nested_tar"] = tar
     if not _git(wt, "rev-list", "-n", "1", commit, "--not", "--remotes").stdout.strip():
         return rec, ""   # every commit is on a remote already; nothing to bundle
@@ -1394,7 +1401,9 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
         # the disk floor, so a tree no rule would ever end sat unreported while
         # the disk had room: the ruling says no tree is kept silently forever.
         rows = kept_by_size(held_disk)
-        write_kept_report(rows, os.path.expanduser(cfg["kept_report"]))
+        if not write_kept_report(rows, os.path.expanduser(cfg["kept_report"])):
+            rows = None   # alarm() then retries the write and names no file it lacks
+            # (PR #1348 round 1, minor)
     if alarmed:
         alarm(cfg, free, held_disk, rows)
     return {"removed": [w for w, _ in removed], "kept": dict(kept),
