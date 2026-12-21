@@ -1592,3 +1592,41 @@ def test_a_failed_orphan_tar_leaves_no_tar_and_no_record(salv, monkeypatch):
     why = out["kept"][os.path.realpath(wt)]
     assert "not archived: tar -tzf" in why and mod.keep_exit(why) is None, why
     assert not list(salv.dest.glob("orphan__*")) and not (salv.tmp / "orphans.jsonl").exists()
+
+
+def test_an_orphan_changed_after_its_archive_is_archived_again(salv):
+    wt = _orphan(salv, "lost")
+    mod.run(salv.cfg, apply=True, now=LATER)
+    (wt / "late.txt").write_text("new work\n")
+    mod.run(salv.cfg, apply=True, now=LATER)
+    rows = [json.loads(x) for x in (salv.tmp / "orphans.jsonl").read_text().splitlines()]
+    assert len(rows) == 2 and rows[1]["fingerprint"] == mod.tree_fingerprint(os.path.realpath(wt))
+    assert rows[0]["fingerprint"] != rows[1]["fingerprint"]
+
+
+def test_a_stale_lock_on_litter_keeps_the_litter_suffix_last(env, monkeypatch):
+    wt = env.make("done", merged=True)
+    git(env.primary, "worktree", "lock", str(wt))
+    lock = os.path.join(git(wt, "rev-parse", "--absolute-git-dir"), "locked")
+    t = time.time() - 30 * 86400
+    os.utime(lock, (t, t))
+    real = mod.verdict
+    monkeypatch.setattr(mod, "verdict", lambda *a, **k: (True, "merged" + mod.LITTER_SUFFIX))
+    seen = []
+    monkeypatch.setattr(mod, "remove", lambda w, force=False: (seen.append(force), (True, ""))[1])
+    mod.run(env.cfg, apply=True, now=LATER)
+    assert seen == [True], seen
+
+
+def test_an_orphan_that_changes_during_its_tar_is_not_recorded(salv, monkeypatch):
+    wt = _orphan(salv, "lost")
+    real_tar = mod._tar_nested
+
+    def racing(base, paths, tar):
+        bad = real_tar(base, paths, tar)
+        (wt / "mid.txt").write_text("written while the tar ran\n")
+        return bad
+    monkeypatch.setattr(mod, "_tar_nested", racing)
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert "changed while it was archived" in out["kept"][os.path.realpath(wt)]
+    assert not (salv.tmp / "orphans.jsonl").exists() and not list(salv.dest.glob("orphan__*"))

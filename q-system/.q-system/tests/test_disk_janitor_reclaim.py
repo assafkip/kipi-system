@@ -903,6 +903,18 @@ if __name__ == "__main__":
     unittest.main()
 
 
+def _load(name, path):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(name, path)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def fingerprint(d):
+    return _load("janitor_fp", SCRIPT).tree_fingerprint(os.path.realpath(d))
+
+
 class ReaperOrphans(unittest.TestCase):
     """ASK-7790. Founder, 2026-12-21: "I don't think any work tree anywhere should
     be untouched forever." A tree git has lost is deleted only once the reaper has
@@ -929,7 +941,8 @@ class ReaperOrphans(unittest.TestCase):
         tar = os.path.join(self.e.home, "archive-%s.tgz" % os.path.basename(d))
         subprocess.run(["tar", "-czf", tar, "-C", os.path.dirname(d), os.path.basename(d)], check=True)
         with open(self.manifest, "a") as fh:
-            fh.write(json.dumps({"tree": os.path.realpath(d), "tar": tar, "verified": verified}) + "\n")
+            fh.write(json.dumps({"tree": os.path.realpath(d), "tar": tar, "verified": verified,
+                                 "fingerprint": fingerprint(d)}) + "\n")
 
     def test_an_archived_orphan_is_deleted_in_every_parent(self):
         wts = os.path.join(self.e.home, ".config", "kipi", "worktrees")
@@ -972,3 +985,26 @@ class ReaperOrphans(unittest.TestCase):
         os.makedirs(d)
         self.e.run("reaper-orphans")
         self.assertTrue(os.path.exists(d))
+
+    def test_work_written_after_the_archive_keeps_it(self):
+        # Review #1354 blocker: a path-only record would delete this unarchived.
+        d = self.orphan(self.e.systmp, "lost")
+        self.record(d)
+        with open(os.path.join(d, "late.txt"), "w") as fh:
+            fh.write("written after the tar")
+        self.e.run("reaper-orphans")
+        self.assertTrue(os.path.exists(os.path.join(d, "late.txt")))
+
+    def test_a_new_tree_at_an_archived_path_is_kept(self):
+        d = self.orphan(self.e.systmp, "lost")
+        self.record(d)
+        subprocess.run(["find", d, "-mindepth", "1", "-delete"], check=True)
+        with open(os.path.join(d, ".git"), "w") as fh:
+            fh.write("gitdir: /nowhere/at/all\n")
+        self.e.run("reaper-orphans")
+        self.assertTrue(os.path.exists(os.path.join(d, ".git")))
+
+    def test_reaper_and_janitor_fingerprints_agree(self):
+        d = self.orphan(self.e.systmp, "lost")
+        reaper = _load("reaper_fp", os.path.join(os.path.dirname(SCRIPT), "worktree-reaper.py"))
+        self.assertEqual(reaper.tree_fingerprint(os.path.realpath(d)), fingerprint(d))

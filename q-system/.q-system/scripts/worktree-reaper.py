@@ -1254,11 +1254,37 @@ def salvage_and_remove(wt: str, cfg: dict, unlock: bool = False) -> tuple[str, s
 # a tar, lists it back to prove it holds the tree, records it in orphan_manifest,
 # and disk_janitor.py's rule reaper-orphans (allowlist, live gate, symlink
 # refusal, log) deletes the folder once its archive is on record.
+def tree_fingerprint(path):
+    """sha256 over every entry's relative path, type, size, mode and mtime_ns,
+    symlinks not followed. ASK-7790 review #1354: a manifest row named only a
+    path, so work written after the archive, or a new tree at the same path,
+    would have been deleted unarchived. The janitor deletes only when this
+    matches the value recorded at archive time. The same function is in
+    worktree-reaper.py and disk_janitor.py; a test pins that they agree."""
+    import hashlib as _h, stat as _s
+    h = _h.sha256()
+    for root, dirs, files in os.walk(path, followlinks=False):
+        dirs.sort()
+        for name in sorted(dirs + files):
+            p = os.path.join(root, name)
+            try:
+                st = os.lstat(p)
+            except OSError:
+                h.update(b"?" + p.encode("utf-8", "surrogateescape"))
+                continue
+            kind = "d" if _s.S_ISDIR(st.st_mode) else "l" if _s.S_ISLNK(st.st_mode) else "f"
+            rel = os.path.relpath(p, path)
+            h.update(("%s\0%s\0%d\0%o\0%d\n" % (rel, kind, st.st_size, st.st_mode, st.st_mtime_ns))
+                     .encode("utf-8", "surrogateescape"))
+    return h.hexdigest()
+
+
 def archive_orphan(wt: str, why: str, cfg: dict) -> str:
     manifest = os.path.expanduser(cfg.get("orphan_manifest") or "")
     if not manifest or not cfg.get("salvage_dir"):
         return why
     real = os.path.realpath(wt)
+    fp = tree_fingerprint(real)
     try:
         with open(manifest, encoding="utf-8") as fh:
             for line in fh:
@@ -1266,7 +1292,8 @@ def archive_orphan(wt: str, why: str, cfg: dict) -> str:
                     rec = json.loads(line)
                 except ValueError:
                     continue
-                if rec.get("tree") == real and rec.get("verified") and os.path.isfile(rec.get("tar", "")):
+                if (rec.get("tree") == real and rec.get("verified") and os.path.isfile(rec.get("tar", ""))
+                        and rec.get("fingerprint") == fp):
                     return f"{why}; archived to {rec['tar']}; {JANITOR_EXIT}"
     except OSError:
         pass
@@ -1285,6 +1312,8 @@ def archive_orphan(wt: str, why: str, cfg: dict) -> str:
     fcap = cfg.get("salvage_fallback_max_mb", 500)
     if not bad and dest == _fallback(cfg) and _dir_mb(dest) > fcap:
         bad = f"the tar would take fallback {dest} over {fcap} MB"
+    if not bad and tree_fingerprint(real) != fp:
+        bad = "the tree changed while it was archived"
     if bad:
         try:
             os.unlink(tar)
@@ -1294,7 +1323,7 @@ def archive_orphan(wt: str, why: str, cfg: dict) -> str:
     try:
         os.makedirs(os.path.dirname(manifest), exist_ok=True)
         with open(manifest, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps({"tree": real, "tar": tar, "verified": True,
+            fh.write(json.dumps({"tree": real, "tar": tar, "verified": True, "fingerprint": fp,
                                  "ts": time.strftime("%Y-%m-%dT%H:%M:%S")}) + "\n")
     except OSError as exc:
         return f"{why}; archived to {tar} but not recorded ({exc})"
@@ -1450,7 +1479,11 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
             days = _stale_lock_days(gd.stdout.strip(), cfg, now) if gd.returncode == 0 else None
             if days is not None:
                 stale = True
-                why += f"; its git worktree lock is {days:.0f}d old, past lock_stale_days"
+                # Before the litter suffix: run() reads why.endswith(LITTER_SUFFIX)
+                # to pick --force (review #1354).
+                note = f"; its git worktree lock is {days:.0f}d old, past lock_stale_days"
+                base = why[:-len(LITTER_SUFFIX)] if why.endswith(LITTER_SUFFIX) else why
+                why = base + note + (LITTER_SUFFIX if base != why else "")
         if not ok:
             kept.append((wt, why))
         elif not apply:

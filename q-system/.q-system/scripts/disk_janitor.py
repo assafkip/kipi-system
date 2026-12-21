@@ -551,6 +551,31 @@ def clone_shares_app_blocks(ctx, path):
 ORPHAN_MANIFEST = "worktree-orphans.jsonl"
 
 
+def tree_fingerprint(path):
+    """sha256 over every entry's relative path, type, size, mode and mtime_ns,
+    symlinks not followed. ASK-7790 review #1354: a manifest row named only a
+    path, so work written after the archive, or a new tree at the same path,
+    would have been deleted unarchived. The janitor deletes only when this
+    matches the value recorded at archive time. The same function is in
+    worktree-reaper.py and disk_janitor.py; a test pins that they agree."""
+    import hashlib as _h, stat as _s
+    h = _h.sha256()
+    for root, dirs, files in os.walk(path, followlinks=False):
+        dirs.sort()
+        for name in sorted(dirs + files):
+            p = os.path.join(root, name)
+            try:
+                st = os.lstat(p)
+            except OSError:
+                h.update(b"?" + p.encode("utf-8", "surrogateescape"))
+                continue
+            kind = "d" if _s.S_ISDIR(st.st_mode) else "l" if _s.S_ISLNK(st.st_mode) else "f"
+            rel = os.path.relpath(p, path)
+            h.update(("%s\0%s\0%d\0%o\0%d\n" % (rel, kind, st.st_size, st.st_mode, st.st_mtime_ns))
+                     .encode("utf-8", "surrogateescape"))
+    return h.hexdigest()
+
+
 def orphan_manifest_trees(ctx):
     """Real paths the reaper recorded as archived orphans. Read once per run."""
     if getattr(ctx, "_orphan_trees", None) is None:
@@ -587,6 +612,7 @@ def orphan_archived_gate(ctx, path):
     if os.path.exists(gd if os.path.isabs(gd) else os.path.join(path, gd)):
         return ("skip-not-orphan", "its git dir still exists; git owns this tree")
     real = os.path.realpath(path)
+    fp, stale = None, False
     try:
         with open(os.path.join(_kipi_dir(ctx.home), ORPHAN_MANIFEST), encoding="utf-8") as fh:
             for raw in fh:
@@ -596,9 +622,14 @@ def orphan_archived_gate(ctx, path):
                     continue
                 if (rec.get("tree") == real and rec.get("verified") is True
                         and os.path.isfile(rec.get("tar") or "") and os.path.getsize(rec["tar"]) > 0):
-                    return None
+                    fp = fp if fp is not None else tree_fingerprint(real)
+                    if rec.get("fingerprint") == fp:
+                        return None
+                    stale = True
     except OSError:
         pass
+    if stale:
+        return ("skip-changed", "the tree changed since worktree-reaper.py archived it")
     return ("skip-no-archive", "no verified archive recorded by worktree-reaper.py")
 
 
