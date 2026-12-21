@@ -58,31 +58,83 @@ risk_hold() {
   return 1
 }
 
+# A SEAT THAT DIES IS STARTED ONCE MORE, THEN THE HOLD ENDS (ASK-7787). The kick
+# used to be one shot per sha and nothing read its outcome, so a second seat that
+# crashed or was killed left the hold with no consumer (#1304, 2026-12-21: its codex
+# review file was 0 bytes and no verdict was ever written). The watcher below is the
+# consumer of the seat's exit: no verdict at this sha means one more start, then
+# risk_demote with "dead". At most two starts per sha. The stamp holds
+# "<starts> <watcher pid>", so a later call on the same sha can tell a seat that is
+# still running from one that is spent. A spent seat sets RISK_SEAT_SPENT, and
+# post_reviewer_status demotes after its own pending post, so the last word on
+# GitHub is the failure, not the hold.
+_risk_seat_answered() {   # _risk_seat_answered <sha>: the advisory record names this sha
+  python3 -c 'import json,sys
+try: d=json.load(open(sys.argv[1]))
+except Exception: sys.exit(1)
+sys.exit(0 if isinstance(d, dict) and d.get("head_sha")==sys.argv[2] else 1)' \
+    "$(verdict_record_path "$OUT_DIR/codex" "$REVIEW_SLUG" "$PR")" "$1" 2>/dev/null
+}
+
+_risk_seat_run() {   # _risk_seat_run <sha> <seat>: one advisory run, in the foreground
+  local sha="$1" seat="$2"
+  if [ -n "${KIPI_RISK_SECOND_SEAT_KICK:-}" ]; then
+    KIPI_ROUTE_SEAT="$seat" $KIPI_RISK_SECOND_SEAT_KICK "$PR" "$sha" >/dev/null 2>&1 || true
+    return 0
+  fi
+  local args=("$PR" --engine codex --post)
+  [ -n "${ISSUE:-}" ] && args+=(--issue "$ISSUE")
+  [ -n "${TARGET_REPO_ARG:-}" ] && args+=(--repo "$TARGET_REPO_ARG")
+  KIPI_ROUTE_SEAT="$seat" bash "$SCRIPT_DIR/pr-review-agent.sh" "${args[@]}" >/dev/null 2>&1 || true
+}
+
+_risk_seat_watch() {   # _risk_seat_watch <sha> <seat> <stamp>
+  local sha="$1" seat="$2" stamp="$3"
+  _risk_seat_run "$sha" "$seat"
+  _risk_seat_answered "$sha" && return 0
+  printf '2 %s\n' "${BASHPID:-$$}" > "$stamp"
+  _risk_seat_run "$sha" "$seat"
+  _risk_seat_answered "$sha" && return 0
+  risk_demote "$sha" dead
+}
+
 risk_kick_second_seat() {
+  RISK_SEAT_SPENT=""
   [ "${REPLAY:-0}" = "1" ] && return 0
-  local sha="$1" stamp seat="route" by acct_home
+  local sha="$1" stamp seat="route" by acct_home starts pid
   stamp="${KIPI_STATE_DIR:-$HOME/.local/state/kipi}/risk-second-seat/${REVIEW_SLUG:-repo}__pr-$PR.$sha"
-  [ -f "$stamp" ] && { echo "  second seat already started for ${sha:0:12}"; return 0; }
-  mkdir -p "$(dirname "$stamp")" && : > "$stamp"
+  if [ -f "$stamp" ]; then
+    read -r starts pid < "$stamp" 2>/dev/null || true
+    if _risk_seat_answered "$sha"; then
+      echo "  second seat already answered ${sha:0:12}"
+    elif [ -n "${pid:-}" ] && kill -0 "$pid" 2>/dev/null; then
+      echo "  second seat still running for ${sha:0:12} (watcher pid $pid)"
+    elif [ "${starts:-1}" -ge 2 ]; then
+      RISK_SEAT_SPENT=1
+      echo "  second seat spent for ${sha:0:12}: 2 starts, no verdict"
+    else
+      echo "  second seat already started for ${sha:0:12}"
+    fi
+    return 0
+  fi
+  mkdir -p "$(dirname "$stamp")" && printf '1\n' > "$stamp"
   # A different seat than the approver: both engines walk the same chain, so a
   # plain codex-engine run would ask the same model again.
   by="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("reviewed_by",""))' \
           "$(verdict_record_path "$OUT_DIR" "$REVIEW_SLUG" "$PR")" 2>/dev/null)"
   case "$by" in claude*|opus*|anthropic*) seat="route" ;; *) seat="claude" ;; esac
   if [ -n "${KIPI_RISK_SECOND_SEAT_KICK:-}" ]; then
-    KIPI_ROUTE_SEAT="$seat" $KIPI_RISK_SECOND_SEAT_KICK "$PR" "$sha" >/dev/null 2>&1 || true
+    # The test seam runs the watcher in the foreground, so a fixture reads its outcome.
+    _risk_seat_watch "$sha" "$seat" "$stamp"
     return 0
   fi
   # Never from a fixture world: a run whose HOME is not the account's home would
   # start a real paid review (same guard as kick_cap_ladder).
   acct_home="$(python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)' 2>/dev/null)"
   [ -n "$acct_home" ] && [ "$HOME" = "$acct_home" ] || return 0
-  local args=("$PR" --engine codex --post)
-  [ -n "${ISSUE:-}" ] && args+=(--issue "$ISSUE")
-  [ -n "${TARGET_REPO_ARG:-}" ] && args+=(--repo "$TARGET_REPO_ARG")
-  KIPI_ROUTE_SEAT="$seat" nohup bash "$SCRIPT_DIR/pr-review-agent.sh" "${args[@]}" \
-    >/dev/null 2>&1 &
-  echo "  second seat started for ${sha:0:12} (seat=$seat, engine codex, pid $!)"
+  ( trap '' HUP; printf '1 %s\n' "${BASHPID:-$$}" > "$stamp"; _risk_seat_watch "$sha" "$seat" "$stamp" ) \
+    </dev/null >/dev/null 2>&1 &
+  echo "  second seat started for ${sha:0:12} (seat=$seat, engine codex, watcher pid $!)"
 }
 
 risk_promote() {
@@ -129,7 +181,7 @@ risk_promote() {
 # overwritten and a reader never sees half a file.
 risk_demote() {
   [ "${REPLAY:-0}" = "1" ] && return 0
-  local sha="$1" rec sec out
+  local sha="$1" why="${2:-}" rec sec out
   [ -n "$sha" ] || return 0
   rec="$(verdict_record_write_path "$OUT_DIR" "$REVIEW_SLUG" "$PR" 2>/dev/null)"
   [ -n "$rec" ] || rec="$(verdict_record_path "$OUT_DIR" "$REVIEW_SLUG" "$PR")"
@@ -169,7 +221,11 @@ PY
   [ -n "$out" ] || return 0
   local state="failure" desc
   desc="risk hold: second seat said $out at this head; rework from its findings"
-  if [ "$out" = none ]; then
+  if [ "$out" = none ] && [ "$why" = dead ]; then
+    # Failure, not pending: review-redrive.py offers a failing slot with a verdict-less
+    # record for one re-review, and stall-sweep.py's idle close applies.
+    desc="risk hold: second seat started twice and gave no verdict at this head"
+  elif [ "$out" = none ]; then
     state="pending"
     desc="risk hold: second seat gave no verdict at this head (refused or capped); cap-ladder.py takes this PR"
   fi

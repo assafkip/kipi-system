@@ -656,7 +656,7 @@ post_reviewer_status() {
   esac
   desc="${verdict:-unstated: no verdict parsed from the review}"
   # ASK-7787: one reviewer approval is not enough for a HIGH-risk change.
-  RISK_HOLD=""
+  RISK_HOLD=""; RISK_SEAT_SPENT=""
   if [ "$state" = success ] && [ "$context" = "kipi/reviewer-approved" ] && command -v risk_hold >/dev/null \
      && ! risk_hold "$sha"; then
     state="pending"; risk_kick_second_seat "$sha"
@@ -701,6 +701,10 @@ post_reviewer_status() {
     # ASK-7787: the advisory seat's approval may be the second signal a hold waits on.
     if [ "$state" = success ] && [ "$context" != "kipi/reviewer-approved" ] && command -v risk_promote >/dev/null; then
       risk_promote "$sha"
+    fi
+    # ASK-7787: a seat that died twice on this sha ends the hold, after the pending above.
+    if [ "${RISK_SEAT_SPENT:-}" = 1 ] && [ "$context" = "kipi/reviewer-approved" ] && command -v risk_demote >/dev/null; then
+      risk_demote "$sha" dead
     fi
     # ASK-7787: the advisory seat's refusal is the hold's other exit (review-risk-lib.sh).
     if [ "$state" != success ] && [ "$context" != "kipi/reviewer-approved" ] && command -v risk_demote >/dev/null; then

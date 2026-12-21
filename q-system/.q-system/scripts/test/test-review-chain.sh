@@ -95,7 +95,16 @@ echo call >> "$WORK/claude.calls"
 printf '%s\n' "$APPROVE"
 EOF
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/notify"
-printf '#!/usr/bin/env bash\necho "$KIPI_ROUTE_SEAT $*" >> "%s/kick.calls"\n' "$WORK" > "$STUB/kick"
+# The second seat stub: records the kick and, unless mode.seat says dead, answers the
+# sha the way a real seat leaves it (an advisory record naming that head).
+cat > "$STUB/kick" <<EOF
+#!/usr/bin/env bash
+echo "\$KIPI_ROUTE_SEAT \$*" >> "$WORK/kick.calls"
+[ "\$(cat "$WORK/mode.seat" 2>/dev/null)" = dead ] && exit 0
+mkdir -p "$WORK/home/.config/kipi/pr-reviews/codex"
+printf '{"head_sha": "%s", "verdict": "", "usable": false}\n' "\$2" \
+  > "$WORK/home/.config/kipi/pr-reviews/codex/example-owner_example-repo__pr-1.verdict.json"
+EOF
 echo "docs/FILE.md" > "$WORK/names"
 chmod +x "$STUB"/*
 export PATH="$STUB:$PATH" KIPI_AWS_BIN="$STUB/aws" KIPI_RISK_SECOND_SEAT_KICK="$STUB/kick"
@@ -185,6 +194,7 @@ $(grep -i 'risk\|status' "$WORK/out.$n")"
 grep "context=kipi/reviewer-approved" "$WORK/api.calls" | grep -q "risk hold (high launchd" || fail "G: no risk-hold description:
 $(cat "$WORK/api.calls")"
 grep -q "^claude 1 " "$WORK/kick.calls" 2>/dev/null || fail "G: second seat not kicked on the claude seat: $(cat "$WORK/kick.calls" 2>/dev/null)"
+[ "$(calls kick)" = 1 ] || fail "G: a seat that answered was started $(calls kick) times, want 1"
 ok "G: plist change, one approval -> PENDING risk hold, second seat kicked on another seat"
 
 # G3. The consumer of the hold: the advisory engine reviews the SAME head from another
@@ -269,5 +279,32 @@ echo "credit" > "$WORK/mode..codex"; echo "reject" > "$WORK/mode..codex-alt"
 [ "$(field verdict)" = "APPROVE" ] || fail "G7: the old head's record was demoted to $(field verdict)"
 ! grep -q "context=kipi/reviewer-approved" "$WORK/api.calls" || fail "G7: reviewer-approved written for a head the primary never approved"
 ok "G7: second seat rejects a newer head -> the older head's record is untouched"
+
+# G8. The second seat dies (#1304, 2026-12-21: 0-byte review, no verdict ever). It is
+# started once more, then the hold ends: the gating record loses its approval and
+# kipi/reviewer-approved gets a failure that names the two starts.
+echo "automation/com.kipi.example-job.plist" > "$WORK/names"
+echo dead > "$WORK/mode.seat"
+run_case ok credit fail
+[ "$(calls kick)" = 2 ] || fail "G8: a dead seat was started $(calls kick) times, want 2"
+[ "$(field verdict)" = "" ] || fail "G8: gating verdict=$(field verdict), want empty:
+$(grep -i 'risk\|seat\|status' "$WORK/out.$n")"
+grep "context=kipi/reviewer-approved" "$WORK/api.calls" | grep "state=failure" | grep -q "started twice" \
+  || fail "G8: no failure naming the dead seat:
+$(cat "$WORK/api.calls")"
+ok "G8: second seat dies -> started once more, then the held approval is withdrawn"
+
+# G9. A later run on the same head finds the seat spent (2 starts, watcher gone, no
+# verdict): no third start, and its own pending hold is followed by the failure.
+: > "$WORK/kick.calls"; : > "$WORK/api.calls"
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+    bash "$AGENT" 1 --engine claude --post --full ) > "$WORK/out.g9" 2>&1
+[ "$(calls kick)" = 0 ] || fail "G9: a spent seat was started again ($(calls kick))"
+grep -q "second seat spent" "$WORK/out.g9" || fail "G9: no spent line:
+$(grep -i 'risk\|seat\|status' "$WORK/out.g9")"
+[ "$(status_of)" = "state=failure" ] || fail "G9: last reviewer-approved is $(status_of), want failure:
+$(cat "$WORK/api.calls")"
+ok "G9: same head, seat spent -> no third start, the hold ends in failure"
+echo answer > "$WORK/mode.seat"
 
 echo "PASS: $PASS cases"
