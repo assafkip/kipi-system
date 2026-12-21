@@ -105,6 +105,9 @@ attempt_count() { python3 "$LEDGER" "$ATTEMPTS" get "$1" count 0 2>/dev/null || 
 # THE ONE SLUG DERIVATION (ASK-738). gh binds to cwd and ignores every path
 # variable here, so every gh call below is scoped with -R from this lib.
 . "$SCRIPT_DIR/repo-slug-lib.sh"
+# The worker's "why no PR" vocabulary, read back at exit-7 (ASK-7748).
+# shellcheck source=no-pr-reason-lib.sh
+. "$SCRIPT_DIR/no-pr-reason-lib.sh"
 
 # The worker command is injectable ONLY so the test suite can drive this loop
 # against a fake that returns scripted verdicts. Testing convergence against the
@@ -1169,8 +1172,26 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
         exit 8
       fi
     fi
-    say "STOP exit-7: no PR on $BRANCH after round $ROUND (worker rc=$WRC). Sana could not open one; see $LOG"
-    bash "$NOTIFY" "converge $ISSUE: stopped, no PR after round $ROUND" 2>/dev/null || true
+    # A STOP NAMES ITS REASON AND WHAT ACTS ON IT (ASK-7748). This line used to
+    # end "Sana could not open one" for every cause, so 15 of 50 runs on
+    # 2026-12-21 stopped here with nothing to act on and the same tickets stopped
+    # again. The worker's bump writes the ledger `why`; it is this round's only
+    # when the counter moved, otherwise converge's own bump above wrote it.
+    NO_PR_WHY="$(python3 "$LEDGER" "$ATTEMPTS" get "$ISSUE" why "" 2>/dev/null || echo "")"
+    [ "$NO_PR_WHY" = "None" ] && NO_PR_WHY=""
+    if [ -n "$REFUSED_MARK" ] && [ "$REFUSED_MARK" != "None" ]; then
+      # A refusal charges nothing, so the ledger why is an older round's.
+      NO_PR_WHY="refused by the worker: the spec is not executable as written"
+    else
+      # converge's own bump above says the worker recorded nothing this round.
+      case "$NO_PR_WHY" in *"recorded nothing itself"*) NO_PR_WHY="" ;; esac
+    fi
+    NO_PR_ROUTE="$(no_pr_route "$NO_PR_WHY")"
+    NO_PR_CLASS="${NO_PR_ROUTE%%$'\t'*}"
+    say "STOP exit-7: no PR on $BRANCH after round $ROUND (worker rc=$WRC). Reason [$NO_PR_CLASS]: ${NO_PR_WHY:-none recorded}. Next: ${NO_PR_ROUTE#*$'\t'}; see $LOG"
+    # The class leads, so alert-to-linear.py's fingerprint folds every stop of
+    # one cause into one Sana ticket instead of one per issue per tick.
+    bash "$NOTIFY" "converge no-PR [$NO_PR_CLASS] ${NO_PR_WHY:-none recorded}: $ISSUE after round $ROUND" 2>/dev/null || true
     exit 7
   fi
 

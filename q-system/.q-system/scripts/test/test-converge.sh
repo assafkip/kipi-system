@@ -705,6 +705,40 @@ ok "ASK-4112 self-test: a mutant that crashes early does not pass the self-test 
 unset FAKE_CREATED_AT
 cp "$WORK/bin/gh.orig4112" "$WORK/bin/gh"
 
+# --- ASK-7748: an exit-7 names its reason and the consumer that acts on it ---
+# On 2026-12-21, 15 of 50 runs stopped at "STOP exit-7: no PR ... Sana could not
+# open one" with no cause, and ASK-7489, 7604 and 7614 stopped that way twice.
+# The worker writes the cause as the ledger `why`; converge must read it back.
+cat > "$WORK/bin/refusedcommitworker" <<'EOF'
+#!/usr/bin/env bash
+python3 "$REAL_LEDGER" "$KIPI_STATE_DIR/linear-worker-attempts.json" \
+  bump-attempt "$ISSUE_UNDER_TEST" "commit refused by linear-identity,pytest"
+exit 0
+EOF
+chmod +x "$WORK/bin/refusedcommitworker"
+export REAL_LEDGER="$ROOT/q-system/.q-system/scripts/attempts-ledger.py"
+export FAKE_PAGES="$WORK/pages-7748"
+for case_ in "refusedcommitworker|ASK-T7748|commit-refused|commit refused by linear-identity,pytest" \
+             "/usr/bin/true|ASK-T7749|unrecorded|none recorded"; do
+  IFS='|' read -r w_ iss_ cls_ why_ <<<"$case_"
+  [ "${w_#/}" = "$w_" ] && w_="$WORK/bin/$w_"
+  export ISSUE_UNDER_TEST="$iss_"
+  printf '{}' > "$ATT"; : > "$FAKE_PAGES"; echo "" > "$FAKE_PR_FILE"; echo "0" > "$FAKE_ROUND_FILE"
+  set +e
+  KIPI_CONVERGE_WORKER="$w_" KIPI_NOTIFY="$WORK/bin/pagesink" \
+    bash "$CONV" --issue "$iss_" --max-rounds 4 >"$WORK/out" 2>&1
+  RC=$?
+  set -e
+  [ "$RC" = "7" ] || fail "ASK-7748 ($cls_): a no-PR stop still exits 7, got rc=$RC: $(cat "$WORK/out")"
+  grep -qF "Reason [$cls_]: $why_" "$WORK/out" \
+    || fail "ASK-7748 ($cls_): the exit-7 line does not name its reason: $(grep 'exit-7' "$WORK/out")"
+  grep -q "Next: " "$WORK/out" || fail "ASK-7748 ($cls_): the exit-7 line names no consumer"
+  grep -qF "converge no-PR [$cls_]" "$FAKE_PAGES" \
+    || fail "ASK-7748 ($cls_): the page does not lead with the class, so alert-to-linear cannot fold it: $(cat "$FAKE_PAGES")"
+  ok "ASK-7748: exit-7 names [$cls_] and its consumer, and the page leads with the class"
+done
+unset REAL_LEDGER ISSUE_UNDER_TEST FAKE_PAGES
+
 # --- wiring ------------------------------------------------------------------
 grep -q 'pr-verdict-lib.sh' "$CONV" || fail "converge.sh must use the shared verdict lib"
 grep -q 'rework_gate'       "$CONV" || fail "converge.sh must gate on rework_gate, not its own regex"

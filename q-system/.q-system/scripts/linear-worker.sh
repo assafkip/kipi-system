@@ -239,6 +239,9 @@ REVIEWS_DIR="$STATE_DIR/pr-reviews"
 # with the heartbeat rather than re-typed here -- see env-failure-lib.sh for why
 # a second pattern is the same defect it fixes.
 . "$SCRIPT_DIR/env-failure-lib.sh"
+# The closed vocabulary for "why no PR" that converge.sh reads back (ASK-7748).
+# shellcheck source=no-pr-reason-lib.sh
+. "$SCRIPT_DIR/no-pr-reason-lib.sh"
 # The halt is discovered INSIDE the `while read` loop, which is the right-hand
 # side of a pipe and therefore a subshell: nothing it assigns survives `done`.
 # The one alert has to name how many issues went unattempted, and that number is
@@ -638,14 +641,21 @@ commit_runner_edits() {
   staged_sentinels="$(git -C "$tree" diff --cached --name-only -- "${RUNNER_SENTINEL_EXCLUDES[@]/#:(exclude)/}" 2>/dev/null)"
   [ -z "$staged_sentinels" ] || printf '%s\n' "$staged_sentinels" | while IFS= read -r f; do git -C "$tree" reset -q -- "$f" >>"$LOG" 2>&1; done
   [ -n "$(git -C "$tree" diff --cached --name-only 2>/dev/null)" ] || return 1
-  if git -C "$tree" commit -q -m "$subject ($issue)" >>"$LOG" 2>&1; then
+  # Captured, then logged: the refusing check's name is the reason converge
+  # reports and routes (ASK-7748). Ten refusals on 2026-12-21 reached the ledger
+  # as "run exited 0 but opened no PR (no output)", which names no check.
+  local commit_out commit_rc=0
+  commit_out="$(git -C "$tree" commit -q -m "$subject ($issue)" 2>&1)" || commit_rc=$?
+  [ -z "$commit_out" ] || printf '%s\n' "$commit_out" >>"$LOG"
+  if [ "$commit_rc" -eq 0 ]; then
     say "$issue: the worker committed the runner's edits: $subject"
     return 0
   fi
+  COMMIT_REFUSED_WHY="$(commit_refused_why "$commit_out")"
   # Unstage, so the reused tree's index does not carry a half-made commit into
   # the next run (PR #912 review round 2). The edits stay in the working tree.
   git -C "$tree" reset -q -- . >>"$LOG" 2>&1 || true
-  say "WARN: $issue: the commit of the runner's edits was refused (see $LOG); edits left in $tree"
+  say "WARN: $issue: the commit of the runner's edits was refused ($COMMIT_REFUSED_WHY; see $LOG); edits left in $tree"
   return 2
 }
 
@@ -4173,6 +4183,8 @@ Anything real you find and are not fixing: capture it, never just mention it:
       return $prc
     fi
   }
+  # Per issue: a refusal on the previous ticket must not name this one's stop.
+  COMMIT_REFUSED_WHY=""
   primary_run; PRIMARY_RC=$?
   # THE WALL CLOCK SAVES THE TREE, AND EVERY RUN SAYS HOW LONG IT TOOK (ASK-5847).
   # One greppable line per run is the data that decides 30 vs 90 minutes later:
@@ -4232,7 +4244,7 @@ Anything real you find and are not fixing: capture it, never just mention it:
     # The runner answered and the failure is the issue's: the machine is up.
     : > "$RUNNER_OK_FILE" 2>/dev/null || true
     python3 "$LEDGER" "$ATTEMPTS" clear-flag "$ISSUE" halted_pickup_noted >/dev/null 2>&1 || true
-    bump_attempt "$ISSUE" "claude run failed rc=$rc"
+    bump_attempt "$ISSUE" "claude run failed rc=$rc${COMMIT_REFUSED_WHY:+; $COMMIT_REFUSED_WHY}"
     N2="$(attempts_for "$ISSUE")"
     say "fail $ISSUE rc=$rc ($N2/$MAX_ATTEMPTS)"
     python3 "$SYNC" progress "$ISSUE" \
@@ -5096,7 +5108,9 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
       # would spend two of three attempts on one killed run.
       say "$ISSUE: WIP saved on $BRANCH; the timeout is this run's one charged attempt"
     else
-      bump_attempt "$ISSUE" "run exited 0 but opened no PR on $BRANCH (no output)"
+      # The refused commit IS the reason when there is one (ASK-7748); converge
+      # reads this why back and routes on it (no-pr-reason-lib.sh).
+      bump_attempt "$ISSUE" "${COMMIT_REFUSED_WHY:-run exited 0 but opened no PR on $BRANCH (no output)}"
       N3="$(attempts_for "$ISSUE")"
       if [ "${N3:-0}" -ge "$MAX_ATTEMPTS" ]; then
         requeue_issue "$ISSUE" cap "run exited 0 and opened no PR, attempt $N3 of $MAX_ATTEMPTS"
