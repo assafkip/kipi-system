@@ -119,16 +119,45 @@ def _run(tmp_path, *extra, env_extra=None):
                           capture_output=True, text=True, env=env)
 
 
-def test_run_writes_a_receipt_and_a_repeat_of_the_same_state_is_not_new(tmp_path):
+def test_a_dry_run_writes_a_receipt_and_never_consumes_the_escalation(tmp_path):
+    # PR #1319 r1 major 2: a dry run that wrote state.json made the next --apply run
+    # see its RED as old news and file nothing.
     first = _run(tmp_path)
     assert first.returncode == 1, first.stdout + first.stderr
-    rows = [json.loads(x) for x in (tmp_path / "state" / "receipts.jsonl").read_text().splitlines()]
-    assert rows[0]["status"] == "RED" and rows[0]["new_red"] == ["global:credit"]
     second = _run(tmp_path)
     rows = [json.loads(x) for x in (tmp_path / "state" / "receipts.jsonl").read_text().splitlines()]
     assert second.returncode == 1
-    assert rows[1]["new_red"] == []          # same state: nothing new to file
+    assert [r["new_red"] for r in rows] == [["global:credit"], ["global:credit"]]
+    assert not (tmp_path / "state" / "state.json").exists()
     assert json.loads((tmp_path / "state" / "latest.json").read_text())["status"] == "RED"
+
+
+def test_state_advances_only_on_a_live_complete_run_whose_filing_landed():
+    red = [{"item": "global:credit"}]
+    assert qtw.advance_state(red, True, [], 0) is True
+    assert qtw.advance_state(red, True, [], 3) is False      # filing failed: retry next run
+    assert qtw.advance_state(red, False, [], None) is False  # dry run
+    assert qtw.advance_state([], False, [], None) is False   # a dry run never writes state
+    assert qtw.advance_state(red, True, ["gh rc 1"], None) is False
+    assert qtw.advance_state([], True, [], None) is True     # nothing new: remember GREEN
+
+
+def test_an_incomplete_read_never_files():
+    # PR #1319 r1 major 3: a failed gh read can hide the window's only merges.
+    red = [{"item": "global:after-dispatch"}]
+    assert qtw.should_file(red, True, ["gh pr list x: rc 1"]) is False
+    assert qtw.should_file(red, True, []) is True
+    assert qtw.should_file(red, False, []) is False
+
+
+def test_the_linear_line_names_stages_never_a_repo():
+    # PR #1319 r1 blocker: dispatch.log names client repos.
+    line = qtw.escalation_line([
+        {"item": "repo:client_x:hooks", "stage": "preflight:hooks"},
+        {"item": "repo:client_y:hooks", "stage": "preflight:hooks"},
+        {"item": "global:credit", "stage": "credit"}])
+    assert "client_x" not in line and "client_y" not in line
+    assert "preflight:hooks in 2 repo(s)" in line and "credit (" in line
 
 
 def test_apply_with_a_fixture_is_refused(tmp_path):

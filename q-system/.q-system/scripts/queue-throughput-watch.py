@@ -290,11 +290,35 @@ def new_red(prev_items: list, report: dict) -> list:
 
 
 def escalation_line(items: list) -> str:
-    # No hour count or digits that change per run: alert-to-linear's fingerprint drops
-    # digits, but a stage name list is what makes two states two tickets.
-    parts = [f"{r['item']} ({REPAIR.get(r['stage'], 'no named repair: Sana program lead decides')})" for r in items]
+    """The Linear-bound text. It names STAGES, never a repo: dispatch.log names client
+    repos (PR #1319 r1 blocker), and the names sit in latest.json on this machine.
+    No hour count either: alert-to-linear's fingerprint drops digits, so the stage
+    list is what makes two states two tickets."""
+    by_stage = {}
+    for r in items:
+        by_stage.setdefault(r["stage"], []).append(r)
+    parts = []
+    for stage, rows in sorted(by_stage.items()):
+        where = f" in {len(rows)} repo(s)" if stage.startswith("preflight:") else ""
+        parts.append(f"{stage}{where} ({REPAIR.get(stage, 'no named repair: Sana program lead decides')})")
     return ("CRITICAL queue-throughput-watch (ASK-7755): the queue stopped shipping. "
-            "New RED: " + "; ".join(parts) + ". Numbers: ~/.local/state/kipi/queue-throughput/latest.json")
+            "New RED: " + "; ".join(parts) + ". Repos and numbers: ~/.local/state/kipi/queue-throughput/latest.json")
+
+
+def should_file(fresh: list, apply: bool, incomplete: list) -> bool:
+    """File only a live, complete run's new RED. A failed gh read can hide the only
+    merges in the window, so an incomplete run never files (PR #1319 r1 major 3)."""
+    return bool(fresh) and apply and not incomplete
+
+
+def advance_state(fresh: list, apply: bool, incomplete: list, filed) -> bool:
+    """Whether this run's RED items become the "already escalated" memory. Only a live,
+    complete run moves it, and only once its filing landed (or nothing needed one):
+    a dry run that wrote it made the next --apply run file nothing (PR #1319 r1
+    major 2), and a failed filing that wrote it would never be retried."""
+    if not apply or incomplete:
+        return False
+    return not fresh or filed == 0
 
 
 # ---------------------------------------------------------------- live reads
@@ -384,13 +408,11 @@ def cmd_run(args) -> int:
     fresh = new_red(prev, report)
     report["new_red"] = [r["item"] for r in fresh]
     report["filed"] = None
-    if fresh and args.apply:
+    if should_file(fresh, args.apply, incomplete):
         env = dict(os.environ, KIPI_NOTIFY_LABEL="queue-throughput")
         rc = subprocess.run(["bash", str(HERE / "slack-notify.sh"), escalation_line(fresh)], env=env).returncode
         report["filed"] = rc
-    # The state only advances when the escalation landed (or nothing needed filing),
-    # so a failed filing is retried next run instead of being forgotten.
-    if not fresh or not args.apply or report["filed"] == 0:
+    if advance_state(fresh, args.apply, incomplete, report["filed"]):
         atomic_write(sd / "state.json", json.dumps({"red_items": [r["item"] for r in report["red"]],
                                                     "at": report["at"]}) + "\n")
     row = json.dumps(report, sort_keys=True)
@@ -408,7 +430,9 @@ def cmd_run(args) -> int:
     for n, r in report["repos"].items():
         print(f"  repo {n}: merges={r['merges']} last_entered={r['last_entered']} refused_since={r['refused_since']} {r['check'] or ''}")
     if fresh:
-        print(f"  new RED -> {'filed rc ' + str(report['filed']) if args.apply else 'not filed (no --apply)'}")
+        why = ("filed rc " + str(report["filed"])) if report["filed"] is not None else \
+            ("not filed: incomplete read" if incomplete else "not filed (no --apply)")
+        print(f"  new RED -> {why}")
     if incomplete:
         print("  INCOMPLETE: " + "; ".join(incomplete))
         return EXIT_INCOMPLETE
