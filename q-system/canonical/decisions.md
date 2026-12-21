@@ -837,3 +837,14 @@ secret has no row, or an authority row has no tagged decision here that names it
 - **Date:** 2026-12-19
 - **Held by:** pending, ASK-7417 (the lane launcher and its guard test). Until it lands, nothing runs more than one lane per repo.
 - **Revisit:** When the queue reaches zero, or when a lane's PRs conflict with another lane's.
+
+### RULE-2026-12-21-NOCAPS: Caps that slowed the fleet go; the limit on tickets in work stays
+- **Origin:** [USER-DIRECTED] (founder, voice, 2026-12-21 about 3:30 PM PT, speech-recognized so wording is approximate: "change the 70% fleet stop, remove it completely. We can run this plan all the way to 100." and "we also have these caps that I'm not familiar with, like 8 a night, and other caps. Now that we moved into working with Ergo and Kimi, we don't need these caps. We just need to be able to keep the number of tickets that are being worked low.")
+- **Decision:**
+  - The usage pacer runs to 100% of the weekly plan (`~/.config/kipi/usage-pacer.json` cap_pct 100).
+  - Caps that held work back to protect the Claude plan or to slow the fleet are removed: a per-night count, a ready cap that hides work, clock windows before a pick, time-of-day job windows.
+  - What stays: the limit on how many tickets are in work at once (the WIP ceiling, lane capacity from CPU, memory and disk, one run per ticket), and every safety guard (the `.kipi-no-dispatch` kill switch, the disk floor, destructive-op and secret guards, the HIGH-risk second reviewer, the review and attempts caps that route to cap-ladder.py).
+- **First change (ASK-7444):** the 24h window in `linear-sync.py` `started_hold_reason` is gone. It held 79 distinct started tickets in one day of `linear-worker.log`. A started ticket is now held only by positive evidence: a lane-mark.py marker, a live claim, an open PR, or for a never-run ticket a Linear update inside 6h.
+- **Date:** 2026-12-21
+- **Held by:** `q-system/.q-system/scripts/test/test-linear-requeue.py` ("no 24h clock" section), `q-system/.q-system/scripts/test/test-worker-state-round-trip.sh` (cases 2b, 11, mutant 9b).
+- **Revisit:** When more tickets are in work than the WIP ceiling allows, or when a lane is raced on a ticket it holds without a marker.

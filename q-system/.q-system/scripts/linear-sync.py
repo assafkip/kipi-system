@@ -933,19 +933,18 @@ def started_hold_reason(issue: dict, now=None, state_dir: str = "") -> str:
     never_ran = history.startswith(NO_HISTORY_PREFIX)
     if history and not never_ran:
         return history
-    hours = (now - started).total_seconds() / 3600.0
-    # The 24h lane window applies to EVERY started ticket, ledger row or not
-    # (PR #906 review, finding 1): updatedAt equals startedAt on a ticket a person
-    # moved by hand, so the 6h quiet clock alone would be a 6h window, and a lane
-    # that has not yet pushed a PR would get an agent on top of it. The measured
-    # abandoned tickets are 2 to 36 days old, far past it.
-    if hours < STARTED_STALE_HOURS:
-        return (f"started {hours:.1f}h ago, inside the {STARTED_STALE_HOURS}h window "
-                f"a lane gets before the worker may take it")
-    if never_ran:
-        marker = lane_marker(ident, now)
-        if marker:
-            return marker
+    # NO CLOCK HERE (founder ruling 2026-12-21, ASK-7444): the 24h lane window held
+    # 79 distinct tickets in one day, ASK-7787 at 15.8h among them, while only
+    # positive evidence says someone is on a ticket. That evidence still holds it:
+    # a lane-mark.py marker (now asked of EVERY started ticket, since the clock no
+    # longer covers a lane on a ticket the fleet ran before), a live claim, an open
+    # PR, and for a never-run ticket the 6h quiet window, which on a hand move is a
+    # 6h window from the move (PR #906 review, finding 1: updatedAt == startedAt).
+    # STARTED_STALE_HOURS stays for its other readers (the WIP walk's live_evidence
+    # in linear-worker.sh, ci-redrive.py, pr-owner.py), which ask a different question.
+    marker = lane_marker(ident, now)
+    if marker:
+        return marker
     claim = live_claim(os.path.join(state_dir, "worktrees"), ident)
     if claim:
         return claim

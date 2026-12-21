@@ -21,7 +21,7 @@
 #
 # NEGATIVE SELF-TESTS (case 9). The picker cases run again against two mutant
 # copies of the scripts dir: one with the started rule removed (case 1 must go
-# red) and one with the 24h window set to zero (case 2 must go red).
+# red) and one with the 6h quiet window set to zero (case 2 must go red).
 set -uo pipefail
 # This suite stubs `claude` as the runner, so it asks for the Claude seat out loud;
 # without it the build and review route (RULE-2026-12-19-ROUTE, ASK-7393) would send
@@ -298,9 +298,11 @@ if picked ASK-952; then
 else
   ok "case 2 (THE TRAP): a ticket moved to In Progress 1 hour ago with no claim is NOT picked"
 fi
-grep -q 'ASK-952 (started 1.0h ago, inside the 24h window' <<<"$held_line" \
-  && ok "case 2b: the held line names ASK-952 and the 24h window" \
-  || bad "case 2b: the held line names the window" "held line: $held_line"
+# Founder ruling 2026-12-21 (ASK-7444): no 24h clock. The hand-moved hour-old
+# ticket is now held by the 6h quiet window (updatedAt == startedAt on a hand move).
+grep -q 'ASK-952 (no worker history, but updated 1.0h ago, inside the 6h quiet window' <<<"$held_line" \
+  && ok "case 2b: the held line names ASK-952 and the 6h quiet window" \
+  || bad "case 2b: the held line names the quiet window" "held line: $held_line"
 
 if picked ASK-953; then
   bad "case 3: an open PR on a lane branch holds the ticket" "THE DEFECT: ASK-953 was picked beside a live PR"
@@ -358,10 +360,13 @@ else
   bad "case 10: an abandoned no-history ticket is released" \
       "THE DEFECT: ASK-962 was held forever (no worker history)"
 fi
+# Was: an hour-old fleet ticket waited out the 24h window. Founder ruling 2026-12-21
+# (ASK-7444): the clock is gone. A fleet run that is live holds a claim (case 5),
+# and a run is bounded at 1800s, so a fleet ticket with no claim is nobody's.
 if picked ASK-963; then
-  bad "case 11: a fleet ticket started an hour ago waits out the window" "ASK-963 picked"
+  ok "case 11: a fleet ticket started an hour ago with no claim is picked (no 24h clock)"
 else
-  ok "case 11: a fleet ticket started an hour ago waits out the window"
+  bad "case 11: a fleet ticket with no claim is picked" "ASK-963 held: $held_line"
 fi
 
 grep -q 'started, no live claim (In Progress with nobody on it, back in the pool):.*ASK-951' <<<"$DRY" \
@@ -462,22 +467,20 @@ else
 fi
 cp "$REPO_SCRIPTS/linear-worker.sh" "$MUT/linear-worker.sh"
 
-# 9b. the window removed: the trap case must go red.
+# 9b. the 6h quiet window removed: the trap case must go red. Since the founder
+# ruling of 2026-12-21 (ASK-7444) this window, not a 24h clock, is what holds a
+# lane ticket moved by hand an hour ago.
 python3 - "$MUT/linear-sync.py" <<'PY'
 import sys
 p = sys.argv[1]; s = open(p).read()
-assert "STARTED_STALE_HOURS = 24" in s, "mutation anchor missing"
-open(p, "w").write(s.replace("STARTED_STALE_HOURS = 24", "STARTED_STALE_HOURS = 0"))
+old = "if quiet < STARTED_ABANDONED_QUIET_HOURS:"
+assert old in s, "mutation anchor missing"
+open(p, "w").write(s.replace(old, "if quiet < 0:"))
 PY
 M="$(dry_with "$MUT")"
-grep -q '\[dry\] would work ASK-963 ' <<<"$M" \
-  && ok "mutant killed: with no window the hour-old fleet ticket ASK-963 is picked, so case 11 can go red" \
-  || bad "mutant 9b survived" "case 11 cannot tell a window from none"
-if grep -q '\[dry\] would work ASK-952 ' <<<"$M"; then
-  bad "with no window, the hour-old lane ticket ASK-952 is still held" "the history rule did not hold it"
-else
-  ok "with no window, the hour-old lane ticket ASK-952 is still held: no worker history"
-fi
+grep -q '\[dry\] would work ASK-952 ' <<<"$M" \
+  && ok "mutant killed: with no quiet window the hour-old lane ticket ASK-952 is picked, so case 2 can go red" \
+  || bad "mutant 9b survived" "case 2 cannot tell a quiet window from none"
 cp "$REPO_SCRIPTS/linear-sync.py" "$MUT/linear-sync.py"
 
 # 9c. the history rule removed: the reviewer's case must go red.

@@ -183,7 +183,7 @@ def run_started(mod, label):
 
     board = [
         started("ASK-820", 24 * 30, desc="a real issue with no DoR yet"),
-        started("ASK-821", 1, desc="a lane moved this to In Progress an hour ago"),
+        started("ASK-821", 1, desc="a lane moved this to In Progress an hour ago and marked it"),
         started("ASK-822", 24 * 30, desc="## Definition of Ready\nOutcome: x",
                 labels=(mod.NEEDS_SCOPE_LABEL,)),
         started("ASK-823", 24 * 30, desc="a person started this and touched it an hour ago"),
@@ -199,8 +199,17 @@ def run_started(mod, label):
 
     ls.graphql = fake_graphql
     old_state = os.environ.get("KIPI_STATE_DIR")
+    old_lanes = os.environ.get("KIPI_LANES_DIR")
     state = tempfile.mkdtemp()
     os.environ["KIPI_STATE_DIR"] = state
+    # Founder ruling 2026-12-21 (ASK-7444): no 24h clock holds a started ticket, so
+    # what holds the lane's hour-old ASK-821 is its lane-mark.py marker. A temp lanes
+    # dir, so the real ~/.config/kipi/lanes is never read by this test.
+    lanes = tempfile.mkdtemp()
+    os.environ["KIPI_LANES_DIR"] = lanes
+    with open(os.path.join(lanes, "ASK-821.json"), "w") as fh:
+        fh.write('{"agent": "lane-a", "until": "%s"}'
+                 % (now + timedelta(hours=2)).isoformat().replace("+00:00", "Z"))
     # The fleet ran ASK-820, ASK-821 and ASK-822; nobody in it ran ASK-823.
     with open(os.path.join(state, "linear-worker-attempts.json"), "w") as fh:
         fh.write('{"ASK-820": {"rounds": 1}, "ASK-821": {"rounds": 1}, '
@@ -214,6 +223,10 @@ def run_started(mod, label):
             os.environ.pop("KIPI_STATE_DIR", None)
         else:
             os.environ["KIPI_STATE_DIR"] = old_state
+        if old_lanes is None:
+            os.environ.pop("KIPI_LANES_DIR", None)
+        else:
+            os.environ["KIPI_LANES_DIR"] = old_lanes
 
     if "ASK-820" in got:
         ok("drafts a started issue abandoned 30 days with no claim and no PR (ASK-820)")

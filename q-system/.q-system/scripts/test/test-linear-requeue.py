@@ -185,8 +185,10 @@ with open(LEDGER, "w") as fh:
 mod = with_recorder(Recorder())
 cases = [
     ("abandoned 30 days, no claim, no PR", started(24 * 30), ""),
-    ("23 hours: inside the lane window", started(23), "inside the 24h window"),
-    ("exactly 24 hours: the window is inclusive of its end", started(24), ""),
+    # Was "23 hours: inside the lane window" -> held. Founder ruling 2026-12-21
+    # (ASK-7444): the 24h clock is gone, a fleet-run ticket with no evidence is free.
+    ("23 hours, fleet ran it, no evidence: no clock holds it", started(23), ""),
+    ("1 hour, fleet ran it, no evidence: no clock holds it", started(1), ""),
 ]
 for label, node, want in cases:
     got = mod.started_hold_reason(node, NOW, trees)
@@ -323,9 +325,30 @@ exact = (NOW - timedelta(hours=6)).isoformat().replace("+00:00", "Z")
 got = abandoned_case(with_recorder(Recorder(updated_at=exact)))
 check(got == "", "exactly 6h quiet is released (threshold inclusive)", got)
 
-got = with_recorder(Recorder()).started_hold_reason(started(12, ident="ASK-7"), NOW, quiet_state)
-check("inside the 24h window" in got,
-      "a never-run ticket started 12h ago is held by the 24h lane window even when quiet", got)
+# Was: held "inside the 24h window" even when quiet. Founder ruling 2026-12-21
+# (ASK-7444): no clock; started 12h ago and quiet 7h, with no other evidence, is free.
+quiet7 = (NOW - timedelta(hours=7)).isoformat().replace("+00:00", "Z")
+got = with_recorder(Recorder(updated_at=quiet7)).started_hold_reason(started(12, ident="ASK-7"), NOW, quiet_state)
+check(got == "", "a never-run ticket started 12h ago and quiet 7h is released: no 24h clock", got)
+
+print("== no 24h clock (founder ruling 2026-12-21, ASK-7444)")
+# Founder, 2026-12-21, by voice: the caps that slowed the fleet go; what stays is the
+# limit on how many tickets are in work. The 24h window held 79 distinct tickets in
+# one day of linear-worker.log. Real line, 2026-12-21T23:47:18Z: "ASK-7787 (started
+# 15.8h ago, inside the 24h window a lane gets before the worker may take it)".
+# Positive evidence (marker, claim, open PR, a Linear update inside 6h) still holds.
+fleet_ran = started(15.8, ident="ASK-1")
+fleet_ran["updatedAt"] = (NOW - timedelta(hours=7)).isoformat().replace("+00:00", "Z")
+got = with_recorder(Recorder()).started_hold_reason(fleet_ran, NOW, trees)
+check(got == "", "the real ASK-7787 shape (fleet ran it, 15.8h, no claim, no PR, no marker) is released", got)
+with open(os.path.join(lanes, "ASK-1.json"), "w") as fh:
+    json.dump({"agent": "lane-a", "until": (NOW + timedelta(hours=2)).isoformat()}, fh)
+got = with_recorder(Recorder()).started_hold_reason(fleet_ran, NOW, trees)
+check("lane marker" in got, "a lane marker holds a ticket the fleet ran before, now that no clock does", got)
+os.remove(os.path.join(lanes, "ASK-1.json"))
+hand = (NOW - timedelta(hours=1)).isoformat().replace("+00:00", "Z")
+got = with_recorder(Recorder(updated_at=hand)).started_hold_reason(started(1, ident="ASK-7"), NOW, quiet_state)
+check("quiet window" in got, "a never-run ticket moved by hand 1h ago is held by the 6h quiet window", got)
 
 print("== negative self-test")
 src = open(SYNC).read()
