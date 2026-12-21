@@ -255,6 +255,76 @@ def detect_dark_jobs(_ctx) -> list:
     return out
 
 
+# A PAUSE OLDER THAN A DAY IS UNHEALTHY (ASK-7757). Scar: launchd-paused.txt held
+# linear-route-decide, openloops-heartbeat and the alert lane's helpers from
+# 2026-12-14 "for credit", and every reporter here read a ledger entry as "deliberate,
+# fine" (launchd-dark skips it, launchd-health-check prints "paused on purpose").
+# Nothing ever asked whether the pause was still meant: the consumers stayed off for a
+# week while their queues grew (rca-chief-and-queue-circling-2026-12-21, Q8). A pause
+# is a temporary stop. Past 24h it is either a resume nobody did or a retirement
+# nobody recorded (rename the plist `.retired-<date>`, which drops it from this list).
+PAUSE_STALE_H = 24
+_PAUSE_DATE_RE = re.compile(r"\bpaused (\d{4}-\d{2}-\d{2})\b")
+
+
+def paused_ledger_entries(files=None) -> dict:
+    """{label: pause date 'YYYY-MM-DD' or ''} from the pause ledgers, read through
+    launchd-health-check's own file list so 'paused' keeps one definition."""
+    files = files if files is not None else _watchdog().PAUSED_LABEL_FILES
+    out = {}
+    for path in files:
+        try:
+            lines = Path(path).read_text().splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            label, _, note = line.partition("#")
+            label = label.strip()
+            if label:
+                m = _PAUSE_DATE_RE.search(note)
+                out[label] = m.group(1) if m else ""
+    return out
+
+
+def detect_paused_stale(_ctx, now=None, files=None, agents_dir=None) -> list:
+    """ONE finding listing every job paused 24h or more whose plist is still on disk.
+
+    One finding, not one per job: 16 pauses are one decision to review, and 16
+    tickets would be the queue noise the RCA counts against this fleet. The body
+    carries pause DATES, never ages, so the issue text (and its hash) only changes
+    when the set of stale pauses does. An undated pause cannot be shown to be young,
+    so it is stale."""
+    now = now or datetime.now(timezone.utc)
+    agents_dir = Path(agents_dir) if agents_dir is not None else LAUNCH_AGENTS
+    stale = []
+    for label, day in sorted(paused_ledger_entries(files).items()):
+        if not (agents_dir / f"{label}.plist").is_file():
+            continue  # retired or removed: nothing left to resume
+        if day:
+            try:
+                since = datetime.fromisoformat(day).replace(tzinfo=timezone.utc)
+            except ValueError:
+                since = None
+            if since and (now - since).total_seconds() < PAUSE_STALE_H * 3600:
+                continue
+        stale.append((label, day or "undated"))
+    if not stale:
+        return []
+    listing = "\n".join(f"- `{label}`: paused {day}" for label, day in stale)
+    return [{
+        "subject": "launchd-paused-stale",
+        "title": f"{len(stale)} launchd job(s) paused {PAUSE_STALE_H}h or more",
+        "body": (
+            f"These jobs are in a pause ledger (`~/.config/kipi/launchd-paused.txt`) and "
+            f"have been paused {PAUSE_STALE_H}h or more, with their plist still installed. "
+            f"A pause is a temporary stop, so each one is unhealthy until it is "
+            f"resumed or retired.\n\n{listing}\n\n## Action\nFor each job: resume it "
+            f"(the ledger line names how), or retire it by renaming its plist "
+            f"`.retired-<date>` and deleting its ledger line."
+        ),
+    }]
+
+
 def detect_failing_jobs(_ctx, verdicts=None) -> list:
     """Loaded, but the last run exited non-zero, and not a declared verdict exit."""
     try:
@@ -3102,6 +3172,13 @@ DETECTORS = [
         "detect": detect_failing_jobs,
         "action": "file_issue",
         "lesson": "a-freshness-deadman-must-live-off-the-machine-it-watches",
+    },
+    {
+        "id": "launchd-paused-stale",
+        "description": "a job paused 24h or more with its plist still installed (ASK-7757)",
+        "detect": detect_paused_stale,
+        "action": "file_issue",
+        "lesson": "a-pause-with-a-deadline-needs-a-mechanism-not-a-note",
     },
     {
         "id": "schedule-duplicate",

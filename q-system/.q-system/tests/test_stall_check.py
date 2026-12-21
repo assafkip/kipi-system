@@ -608,3 +608,121 @@ def test_a_torn_or_expiry_less_marker_is_not_a_consumer_action(tmp_path, monkeyp
     stalled, _ = sc.decide(repos, issues, {}, now, sc.load_hold_table(),
                            lane=sc.lane_holder())
     assert {"ASK-1", "ASK-2"} <= {r["item"] for r in stalled}
+
+
+# ---------------------------------------------------------------------------
+# ASK-7757: a repeat escalates once, it never files a second time
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def open_issue_linear():
+    """Loopback Linear: every issue(id:) read answers OPEN. Nothing reaches live."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    asked = []
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            asked.append(body.get("variables") or {})
+            out = json.dumps({"data": {"issue": {
+                "id": "uuid-6900", "identifier": "ASK-6900", "url": "u",
+                "state": {"type": "triage"}}}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield srv.server_port, asked
+    srv.shutdown()
+
+
+def _escalation_world(monkeypatch, tmp_path, port):
+    """stall-check with every side effect captured under tmp_path.
+
+    The fake run stands in for both doors: slack-notify.sh (a filing, which writes
+    alert-to-linear's state file the way the real one does on "filed") and
+    focus_add.py (the escalation). Its own fingerprint() names the state file, so
+    the test breaks if stall-check and alert-to-linear disagree on "same finding"."""
+    sc = _load("stall_check_escalate", CHECK)
+    a2l = _load("alert_to_linear_escalate", SCRIPTS / "alert-to-linear.py")
+    alert_state = tmp_path / "alert-state"
+    alert_state.mkdir()
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setenv("KIPI_ALERT_STATE_DIR", str(alert_state))
+    monkeypatch.setenv("KIPI_CRITICAL_STALL_STATE", str(tmp_path / "cs-state"))
+    monkeypatch.setenv("KIPI_FOCUS_ADD", str(tmp_path / "focus_add_stub.py"))
+    monkeypatch.setenv("KIPI_LINEAR_API_URL", f"http://127.0.0.1:{port}/graphql")
+    monkeypatch.setenv("KIPI_LINEAR_API_KEY", "fixture-key-not-a-secret")
+    filed, critical = [], []
+
+    class Rc:
+        def __init__(self, rc):
+            self.returncode = rc
+            self.stdout = self.stderr = ""
+
+    def fake_run(argv, env=None, **_kw):
+        if argv[0] == "bash" and argv[1].endswith("slack-notify.sh"):
+            msg = f"[{env['KIPI_NOTIFY_LABEL']}] {argv[-1]}"
+            filed.append(msg)
+            (alert_state / f"{a2l.fingerprint(msg)}.json").write_text(json.dumps(
+                {"issue_id": "uuid-6900", "identifier": "ASK-6900", "count": 1}))
+            return Rc(0)
+        if argv[1].endswith("focus_add_stub.py"):
+            critical.append(argv[2:])
+            return Rc(0)
+        raise AssertionError(f"unexpected subprocess {argv}")
+
+    monkeypatch.setattr(sc.subprocess, "run", fake_run)
+    return sc, filed, critical
+
+
+def test_same_finding_twice_is_one_escalation_and_no_second_filing(
+        monkeypatch, tmp_path, open_issue_linear, capsys):
+    port, _ = open_issue_linear
+    sc, filed, critical = _escalation_world(monkeypatch, tmp_path, port)
+    rows = [{"item": "ASK-7183", "consumer": sc.CONSUMER_ALERT}]
+    assert sc.notify(rows) == 0
+    assert len(filed) == 1 and critical == []           # first sighting: filed
+    # Second sighting, a different item list: same consumer, same finding.
+    assert sc.notify(rows + [{"item": "ASK-7181", "consumer": sc.CONSUMER_ALERT}]) == 0
+    assert len(filed) == 1, "the repeat was filed again"
+    assert critical == [["kipi-system", "ASK-6900", critical[0][2]]], critical
+    third = sc.notify(rows)
+    assert third == 0 and len(filed) == 1 and len(critical) == 1, "third sighting acted"
+    out = capsys.readouterr().out
+    assert "repeat #" not in out
+    assert out.count("ESCALATED ASK-6900") == 1 and "HELD ASK-6900" in out
+    esc = (tmp_path / "cs-state" / "escalations.jsonl").read_text().splitlines()
+    assert len(esc) == 1
+    row = json.loads(esc[0])
+    assert (row["ticket"], row["action"], row["source"]) == ("ASK-6900", "critical", "stall-check")
+
+
+def test_a_closed_ticket_is_filed_fresh_not_escalated(monkeypatch, tmp_path, capsys):
+    """Negative twin: with no OPEN prior ticket the line is filed, never escalated."""
+    sc, filed, critical = _escalation_world(monkeypatch, tmp_path, 1)  # port 1: read fails
+    rows = [{"item": "ASK-7183", "consumer": sc.CONSUMER_ALERT}]
+    assert sc.notify(rows) == 0
+    assert sc.notify(rows) == 0
+    assert len(filed) == 2 and critical == []
+
+
+def test_a_failed_escalation_files_nothing_and_counts_as_a_failure(
+        monkeypatch, tmp_path, open_issue_linear):
+    port, _ = open_issue_linear
+    sc, filed, critical = _escalation_world(monkeypatch, tmp_path, port)
+    rows = [{"item": "ASK-7183", "consumer": sc.CONSUMER_ALERT}]
+    assert sc.notify(rows) == 0
+    monkeypatch.setenv("KIPI_FOCUS_ADD", "")
+    monkeypatch.setattr(sc.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("filed after a failed escalation")))
+    assert sc.notify(rows) == 1
+    assert not (tmp_path / "cs-state" / "escalations.jsonl").exists()

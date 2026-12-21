@@ -591,6 +591,43 @@ def decide(repos: dict, issues: list, actions: dict, now: datetime,
 # the run
 # ---------------------------------------------------------------------------
 
+def _critical_stall():
+    """critical-stall-alarm.py, the one escalation path (ASK-7757)."""
+    spec = importlib.util.spec_from_file_location("critical_stall_for_stall_check",
+                                                  HERE / "critical-stall-alarm.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def escalate_repeat(msg: str, who: str):
+    """None when this finding has no open ticket yet (file it). Otherwise the
+    escalation outcome, and the caller files nothing.
+
+    THE SCAR (ASK-7757, RCA reason W2): this job sent the same consumer's line every
+    4h and alert-to-linear answered "repeat #N (counted)" 246 times. ASK-6900 reached
+    repeat #55 while its consumer stayed broken. The second sighting of an open
+    finding now puts its ticket on the critical list once, through critical-stall's
+    escalate(): ranked first by the worker, watched hourly, raised to Urgent if it
+    still does not move. A third sighting prints one line and files nothing.
+    """
+    cs = _critical_stall()
+    ticket = cs.open_alert(msg, "stall-check")
+    if not ticket:
+        return None
+    got = cs.escalate(ticket, "critical", "stall-check",
+                      f"stall-check saw the same finding again while {ticket} was open: "
+                      f"consumer {who}")
+    if got == "failed":
+        # The escalation could not be written: say so, and still file nothing new.
+        # Filing would only add a repeat count to the ticket we just failed to raise.
+        print(f"  ESCALATION FAILED {ticket} ({who}); retried next run", file=sys.stderr)
+    else:
+        print(f"  ESCALATED {ticket} to the critical list ({who})" if got == "escalated"
+              else f"  HELD {ticket}: escalated earlier, still open ({who})")
+    return got
+
+
 def notify(stalled: list) -> int:
     """One line per consumer through the fleet alert path. Returns failures."""
     by = {}
@@ -612,6 +649,10 @@ def notify(stalled: list) -> int:
                f"action. Consumer: {consumer}. Items: {ids}. Full list: stall-check.out.log. "
                f"Record an action with "
                f"stall-check.py record, or file the missing consumer.")
+        got = escalate_repeat(msg, consumer)
+        if got is not None:
+            failed += got == "failed"
+            continue
         rc = subprocess.run(["bash", str(HERE / "slack-notify.sh"), msg], env=env).returncode
         # Only 0 is filed. 3 (no Linear key) files nothing, and with --apply exiting
         # 0 on "filed", reading 3 as success would drop the list silently.
@@ -625,6 +666,9 @@ def notify_consumer(failure: dict) -> int:
     """One critical line for the failing consumer. Returns 1 when unfiled."""
     env = dict(os.environ, KIPI_NOTIFY_LABEL="stall-check")
     msg = consumer_message(failure)
+    got = escalate_repeat(msg, CONSUMER_STARTED)
+    if got is not None:
+        return int(got == "failed")
     rc = subprocess.run(["bash", str(HERE / "slack-notify.sh"), msg], env=env).returncode
     if rc != 0:
         print(f"  notify FAILED rc {rc} for consumer outcome", file=sys.stderr)
