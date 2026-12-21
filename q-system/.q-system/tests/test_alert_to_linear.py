@@ -1523,3 +1523,11 @@ def test_nine_closes_together_are_not_a_sweep():
     nine = [_node(AUTOCOMMIT[1], "canceled", closed_at=t + i) for i in range(9)]
     assert mod.swept(nine) == set()
     assert len(mod.swept(nine + [_node(AUTOCOMMIT[1], "canceled", closed_at=t + 9)])) == 10
+
+
+def test_a_digest_close_never_completes_a_sweep():
+    t = 1_790_000_000
+    nine = [_node(AUTOCOMMIT[1], "canceled", closed_at=t + i) for i in range(9)]
+    digest = _node(mod.DIGEST_TITLE, "canceled", closed_at=t + 9)
+    row = mod.detector_precision(nine + [digest])[mod.alert_detector(AUTOCOMMIT[1])]
+    assert (row["total"], row["unread"]) == (9, 0)

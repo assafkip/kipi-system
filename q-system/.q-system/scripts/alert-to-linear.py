@@ -1701,11 +1701,13 @@ def detector_precision(nodes: list) -> dict:
     skipped: they are this file's own output, not a detector's.
     """
     out: dict = {}
+    # Digests are dropped BEFORE the sweep count: they are this file's output,
+    # and nine real closes plus one digest are not a ten-ticket sweep (PR #1328 r1).
+    nodes = [n for n in nodes
+             if not (n.get("title") or "").startswith((DIGEST_TITLE, _PRECISION_DIGEST_PREFIX))]
     sweep = swept(nodes)
     for idx, node in enumerate(nodes):
         title = node.get("title") or ""
-        if title.startswith(DIGEST_TITLE) or title.startswith(_PRECISION_DIGEST_PREFIX):
-            continue
         outcome = ticket_outcome(node)
         if outcome is None:
             continue
