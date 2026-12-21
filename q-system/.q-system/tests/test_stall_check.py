@@ -461,6 +461,25 @@ def test_consumers_resolve_through_the_hold_table_in_reader_order():
     assert name == sc.CONSUMER_ICEBOX and floor > 24 * 30
 
 
+def test_blocked_capability_resolves_to_the_installed_nightly_consumer():
+    """ASK-3960 shipped capability_block_expiry.py; the stall must name it."""
+    sc = _load("stall_check_capability_consumer", CHECK)
+    table = sc.load_hold_table()
+    since = sc._ts("2026-12-01T00:00:00Z")
+    name, floor = sc.ticket_consumer(
+        _issue("G", ["owner:sana", "blocked:capability"]), table, since)
+    assert name == "capability_block_expiry.py (com.kipi.capability-expiry)"
+    assert floor == 24
+
+    now = sc._ts("2026-12-11T12:00:00Z")
+    repos = {"o/r": (_merged([1, 1, 2]), [])}
+    stalled, _ = sc.decide(
+        repos, [_issue("ASK-1", ["owner:sana", "blocked:capability"])],
+        {}, now, table)
+    assert len(stalled) == 1
+    assert stalled[0]["consumer"] == name
+
+
 def test_unreadable_table_never_guesses_the_worker(tmp_path):
     """Review r2 minor: no table means "unresolved" on the line, and exit 9."""
     sc = _load("stall_check_no_table", CHECK)

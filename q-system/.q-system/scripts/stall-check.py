@@ -98,7 +98,7 @@ ICEBOX_DAYS = 30            # linear-sync.py ICEBOX_DAYS, the floor when no due 
 # its own cadence from the same table.
 JOB_CADENCE_H = {"com.kipi.linear-alert-triage": 24, "com.kipi.linear-owner-sweep": 24,
                  "com.kipi.linear-dor": 24, "com.kipi.cap-ladder": 2,
-                 "com.kipi.dispatch": 0.25}
+                 "com.kipi.capability-expiry": 24, "com.kipi.dispatch": 0.25}
 # com.kipi.stall-check StartInterval in hours; the test pins it to the plist. A
 # recorded action must outlive the next run, or `record` (the remedy the filed line
 # names) could never clear an item whose bar is the 2.2h pooled p85 (PR #1091 r1,
