@@ -461,6 +461,19 @@ def test_consumers_resolve_through_the_hold_table_in_reader_order():
     assert name == sc.CONSUMER_ICEBOX and floor > 24 * 30
 
 
+def test_an_outside_consumer_is_named_not_a_missing_ticket():
+    sc = _load("stall_check_outside_consumer", CHECK)
+    table = sc.load_hold_table()
+    since = sc._ts("2026-12-01T00:00:00Z")
+    issue = _issue("G", ["owner:sana", "needs-live-check"])
+    assert sc.ticket_consumer(issue, table, since) == (
+        "chief scripts/live_close_gate.py (com.chief.livegate)", 0)
+    mut = _mutant('    outside = row.get("outside_consumer") or {}',
+                  '    outside = {}')
+    assert mut["ticket_consumer"](issue, table, since)[0].startswith(
+        "none: needs-live-check has no consumer"), "the outside-row mutant survived"
+
+
 def test_unreadable_table_never_guesses_the_worker(tmp_path):
     """Review r2 minor: no table means "unresolved" on the line, and exit 9."""
     sc = _load("stall_check_no_table", CHECK)
