@@ -673,6 +673,21 @@ edits_in_last_10m() {
 # cannot commit (read-only .git, see commit_runner_edits) and its Linear connector
 # needed reauth on 2026-11-27, so the issue's DoR and comments travel in the
 # prompt and the prompt says not to call Linear or git commit.
+# BEDROCK REFUSED THE REQUEST, NOT THE AGENT FAILING (ASK-7844). Measured 2026-12-21:
+# opencode exits 1 and prints one `Error:` line ("The provided request is not valid",
+# "invalid_prompt", "is not available for this account"), within seconds and with no
+# edit. Only an `Error:` line counts, so an agent that quotes these words does not.
+# fleet-run.sh's own exit 75 (probe failed) is a refusal too.
+BUILD_REFUSAL_RE='^Error: .*(provided request is not valid|invalid_prompt|model rejected this prompt|not available for this account|ThrottlingException|Too many requests|ServiceUnavailable|ModelNotReady|security token included in the request is expired)'
+build_refusal_line() {  # build_refusal_line <out-file> -> the refusal line, ANSI stripped, <=160 chars
+  local esc; esc="$(printf '\033')"  # BSD sed has no \x1b
+  sed "s/${esc}\[[0-9;]*m//g" "$1" 2>/dev/null | grep -iE "$BUILD_REFUSAL_RE" | head -1 | cut -c1-160
+}
+build_refused() {  # build_refused <rc> <out-file> -> 0 when Bedrock refused the build
+  [ "$1" = "75" ] && return 0
+  [ "$1" != "0" ] && [ -n "$(build_refusal_line "$2")" ]
+}
+
 door_build_note() {  # appended to the prompt of a fleet-run.sh build (ASK-7393)
   printf '\n\n%s\n' "RUNNER NOTE (the worker, not the ticket): you are the build runner. Edit files and run tests only. Do NOT git commit, git push, open a PR or merge: the worker commits your edits and opens the PR after you exit, and the OpenCode safety bridge refuses push, merge and writes under the dot-claude directory. If a step needs one of those, say which in your last message."
 }
@@ -4141,12 +4156,35 @@ Anything real you find and are not fixing: capture it, never just mention it:
       # writes inside the run, so this order is the only one that works. Bedrock down
       # prints `bedrock is unreachable` (exit 75), which is_environmental reads as a
       # hold below: no attempt charged, no silent Opus build.
-      say "$ISSUE: building on $WORK_MODEL through fleet-run.sh"
-      run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && KIPI_AGENT='$AGENT' KIPI_DISPATCHED_ISSUE='$ISSUE' bash '$SCRIPT_DIR/fleet-run.sh' build --model \"\$2\" --dir '$TREE' -- \"\$1\" </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$PROMPT$(door_build_note)" "$WORK_MODEL"
-      local brc=$?
-      [ "${RUN_TIMED_OUT:-0}" = "1" ] || [ "$brc" = "75" ] \
-        || commit_runner_edits "$TREE" "$ISSUE" "Ergo build edits, committed by the worker" || true
-      return $brc
+      # A REFUSED BUILD MOVES DOWN THE CHAIN, NEVER CLOSED (founder 2026-12-21, ASK-7844):
+      # Ergo, then routes.jobs.worker.fallback (Kimi, then claude:seat = Opus). On
+      # 2026-12-21 one bad Linear tool schema made Bedrock refuse every Ergo build and
+      # the fleet built nothing for hours. A refusal is uncharged; only every link
+      # refusing reaches the hold below.
+      local brc=75 link
+      for link in "$WORK_MODEL" $(python3 "$SCRIPT_DIR/model_route.py" fallback --job worker 2>>"$LOG"); do
+        if [ "$link" = "claude:seat" ]; then
+          WORK_MODEL="$(KIPI_ROUTE_SEAT=claude python3 "$SCRIPT_DIR/model_route.py" pick --job worker --issue "$ISSUE" --repo "$TARGET_SLUG" --tree "$TARGET_REPO" 2>>"$LOG")"
+          say "$ISSUE: every Bedrock link refused; building on the Claude seat ($WORK_MODEL)"
+          claude_seat_run; return $?
+        fi
+        WORK_MODEL="$link"
+        say "$ISSUE: building on $WORK_MODEL through fleet-run.sh"
+        : > "$RUN_OUT_FILE" 2>/dev/null || true
+        run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && KIPI_AGENT='$AGENT' KIPI_DISPATCHED_ISSUE='$ISSUE' bash '$SCRIPT_DIR/fleet-run.sh' build --model \"\$2\" --dir '$TREE' -- \"\$1\" </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$PROMPT$(door_build_note)" "$WORK_MODEL"
+        brc=$?
+        if [ "${RUN_TIMED_OUT:-0}" != "1" ] && build_refused "$brc" "$RUN_OUT_FILE"; then
+          say "$ISSUE: $WORK_MODEL refused the build (rc=$brc: $(build_refusal_line "$RUN_OUT_FILE")); next link"
+          continue
+        fi
+        [ "${RUN_TIMED_OUT:-0}" = "1" ] \
+          || commit_runner_edits "$TREE" "$ISSUE" "Ergo build edits, committed by the worker" || true
+        return $brc
+      done
+      # Every link refused and the chain has no Claude seat: the bedrock hold, as before.
+      # Only the machine line stays, so is_environmental reads a hold; the refusals are in $LOG.
+      echo "bedrock is unreachable" > "$RUN_OUT_FILE"
+      return 75
     elif [ "$(ladder_runner_for "$ISSUE")" = "codex" ]; then
       say "$ISSUE: cap-ladder rung 2 asked for a different runner, so Codex ($CODEX_CMD) works this attempt"
       run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && $CODEX_CMD \"\$1\" </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$PROMPT$(codex_runner_note "$ISSUE")"
@@ -4157,6 +4195,12 @@ Anything real you find and are not fixing: capture it, never just mention it:
         || commit_runner_edits "$TREE" "$ISSUE" "Codex (cap-ladder rung 2) edits, committed by the worker" || true
       return $crc_primary
     else
+      claude_seat_run; return $?
+    fi
+  }
+  # The Claude seat, its own function since ASK-7844: the bedrock chain's last link
+  # (claude:seat) lands here too, with WORK_MODEL set to the Claude class row.
+  claude_seat_run() {
       # --session-id (ASK-4649/4675): the worker has to know WHICH transcript this run
       # wrote, or token cost per run cannot be read. A fresh uuid per launch, never one
       # per issue: claude refuses a session id it has already used, and a rework or
@@ -4171,7 +4215,6 @@ Anything real you find and are not fixing: capture it, never just mention it:
       RUN_TOKENS_SID="$RUN_SID"
       record_startup "$RUN_SID" "$ISSUE"
       return $prc
-    fi
   }
   primary_run; PRIMARY_RC=$?
   # THE WALL CLOCK SAVES THE TREE, AND EVERY RUN SAYS HOW LONG IT TOOK (ASK-5847).
