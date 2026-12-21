@@ -2911,8 +2911,34 @@ unreviewed_reason() {
   fi
 }
 
+# approved_head_why <pr>: prints "approved|<why>" and returns 0 when the PR waits on
+# GitHub (an APPROVE recorded for the sha GitHub reports as its head now, and no
+# conflict), else prints nothing and returns 1.
+# APPROVED AT ITS HEAD IS ASKED FIRST (ASK-3866, 2026-12-21). PR #1304 was approved on its
+# current head, auto-merge armed, CI running, and the release closed it as "cap" (4 of 3
+# rounds) because the cap returned before the approval was read; PR #1346 went as
+# not-on-board, a hold that never asked. Both waited only on CI. Kind approved keeps its
+# exit: wait, then the backstop past the age bar (liveness L5), so nothing is kept forever.
+# Both shas must be known: rework_gate reads an absent one as "approved", the fallback for
+# old records, and that is not an approval of THIS head. Code 10 already excludes a moved
+# head (40) and a conflict (30); those keep their own exits.
+approved_head_why() {
+  local pr="$1" rec verdict reviewed current merge g=0
+  rec="$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$pr")"
+  verdict="$(verdict_from_record "$rec")"
+  reviewed="$(head_sha_from_record "$rec")"
+  [ -n "$reviewed" ] || return 1
+  current="$(pr_head_sha "$pr")"
+  [ -n "$current" ] || return 1
+  merge="$(pr_merge_state "$pr")"
+  rework_gate "$verdict" "$merge" "$reviewed" "$current" >/dev/null || g=$?
+  [ "$g" = "10" ] || return 1
+  printf 'approved|approved at its head %s (%s), waits on GitHub: CI and auto-merge' "${current:0:7}" "$verdict"
+}
+
 wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, else "<kind>|<why>"
   local issue="$1" pr="$2" n rounds=0 f rec verdict latest merge reviewed current gate
+  approved_head_why "$pr" && return 0
   n="$(attempts_for "$issue")"
   if [ "$n" -ge "$MAX_ATTEMPTS" ]; then
     printf 'attempts|%s/%s attempts spent, terminal' "$n" "$MAX_ATTEMPTS"; return 0
@@ -3209,6 +3235,17 @@ if [ -n "$WIP_ROWS" ]; then
       if [ "$w_issue" = "-" ]; then w_label="#$w_pr ($w_branch)"; else w_label="#$w_pr ($w_issue)"; fi
       if [ "$w_hold" != "-" ]; then
         w_why="$w_kind|$w_hold"
+        # A HOLD DOES NOT SKIP THE APPROVAL QUESTION (ASK-3866). PR #1346 (a lane branch
+        # with no ticket id, approved at its head, CI running) was closed here as
+        # not-on-board. Spared when approved at head: lane and not-on-board (no ticket
+        # says stop), alert, off-repo and no-dor (facts about the ticket, not the code),
+        # and ticket-closed on a COMPLETED ticket (its PR is about to merge). Not spared:
+        # ticket-closed on a canceled ticket and refused-label (owner:assaf, needs-scope,
+        # step0:already-built, not owner:sana), a deliberate stop, so closing is fair.
+        case "$w_kind:$w_state" in
+          lane:*|not-on-board:*|alert:*|off-repo:*|no-dor:*|ticket-closed:completed)
+            w_ap="$(approved_head_why "$w_pr")" && w_why="$w_ap" ;;
+        esac
       else
         w_why="$(wip_move_why "$w_issue" "$w_pr")"
         # THE REWORK PICK HONOURS THE SET-ASIDE LIST (ASK-3993, PR #651 round 1,
@@ -3230,6 +3267,7 @@ if [ -n "$WIP_ROWS" ]; then
           *)                   WIP_HELD=$((WIP_HELD + 1)) ;;
         esac
         WIP_PASSED="${WIP_PASSED:+$WIP_PASSED; }$w_label: ${w_why#*|}"
+        [ "$w_kind" = "approved" ] && say "WIP release: keeps PR $w_label: ${w_why#*|}"
         read -r w_exit w_back <<<"$(wip_exit_for "$w_kind")"
         w_row="$w_pr"$'\t'"$w_ticket"$'\t'"$w_kind"$'\t'"$w_exit"$'\t'"$w_branch"$'\t'"$w_state"$'\t'"${w_why#*|}"$'\t'"$w_created"
         case "$w_exit" in
