@@ -65,6 +65,11 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", f"{gh_bin}{os.pathsep}{os.environ['PATH']}")
     roots = tmp_path / "wt"
     roots.mkdir()
+    # SCAR, PR #1348 (ASK-7790): the kept report became an every-apply-run write,
+    # and DEFAULTS name the LIVE ~/.config/kipi/worktree-reaper-kept.txt. A test
+    # that went through main() -> load_config() wrote three fixture trees into
+    # the live report. The default is pointed at tmp here, for every test.
+    monkeypatch.setitem(mod.DEFAULTS, "kept_report", str(tmp_path / "kept-default.txt"))
     cfg = {"roots": [str(roots / "*")], "min_idle_hours": 6, "alarm_below_gb": 0,
            "refuse_worktree_below_gb": 0}
 
@@ -1477,3 +1482,17 @@ def test_an_alarm_never_names_a_kept_report_it_could_not_write(env, monkeypatch)
     mod.run(env.cfg, apply=True, now=LATER)
     line = (env.tmp / "alerts.txt").read_text().splitlines()[0]
     assert "Kept 1 worktrees" in line and "Full list" not in line, line
+
+
+def test_no_test_reaches_the_live_kept_report(salv, monkeypatch, tmp_path):
+    """The main() path, the one that loads DEFAULTS, writes only under tmp."""
+    live = os.path.expanduser("~/.config/kipi/worktree-reaper-kept.txt")
+    before = os.path.getmtime(live) if os.path.exists(live) else None
+    _dirty(salv, "a1")
+    monkeypatch.setattr(mod, "reap_hogs", lambda apply: 0)
+    monkeypatch.setattr(mod, "prune_plugin_rows", lambda apply: 0)
+    cfg = tmp_path / "cfg.json"
+    cfg.write_text(json.dumps(salv.cfg))
+    mod.main(["--apply", "--config", str(cfg)])
+    after = os.path.getmtime(live) if os.path.exists(live) else None
+    assert after == before
