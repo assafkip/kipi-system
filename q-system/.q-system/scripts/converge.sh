@@ -1189,9 +1189,10 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
     NO_PR_ROUTE="$(no_pr_route "$NO_PR_WHY")"
     NO_PR_CLASS="${NO_PR_ROUTE%%$'\t'*}"
     say "STOP exit-7: no PR on $BRANCH after round $ROUND (worker rc=$WRC). Reason [$NO_PR_CLASS]: ${NO_PR_WHY:-none recorded}. Next: ${NO_PR_ROUTE#*$'\t'}; see $LOG"
-    # The class leads, so alert-to-linear.py's fingerprint folds every stop of
-    # one cause into one Sana ticket instead of one per issue per tick.
-    bash "$NOTIFY" "converge no-PR [$NO_PR_CLASS] ${NO_PR_WHY:-none recorded}: $ISSUE after round $ROUND" 2>/dev/null || true
+    # The old prefix stays: linear-alert-triage.py closes this page by its shape
+    # once the subject ends, and terminal-states.json keys this exit on it
+    # (PR #1340 CI). The class and reason ride after it.
+    bash "$NOTIFY" "converge $ISSUE: stopped, no PR after round $ROUND [$NO_PR_CLASS] ${NO_PR_WHY:-none recorded}" 2>/dev/null || true
     exit 7
   fi
 

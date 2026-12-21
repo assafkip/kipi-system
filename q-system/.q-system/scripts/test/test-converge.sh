@@ -733,9 +733,9 @@ for case_ in "refusedcommitworker|ASK-T7748|commit-refused|commit refused by lin
   grep -qF "Reason [$cls_]: $why_" "$WORK/out" \
     || fail "ASK-7748 ($cls_): the exit-7 line does not name its reason: $(grep 'exit-7' "$WORK/out")"
   grep -q "Next: " "$WORK/out" || fail "ASK-7748 ($cls_): the exit-7 line names no consumer"
-  grep -qF "converge no-PR [$cls_]" "$FAKE_PAGES" \
-    || fail "ASK-7748 ($cls_): the page does not lead with the class, so alert-to-linear cannot fold it: $(cat "$FAKE_PAGES")"
-  ok "ASK-7748: exit-7 names [$cls_] and its consumer, and the page leads with the class"
+  grep -qF "converge $iss_: stopped, no PR after round 1 [$cls_] $why_" "$FAKE_PAGES" \
+    || fail "ASK-7748 ($cls_): the page lost its triage prefix or carries no reason: $(cat "$FAKE_PAGES")"
+  ok "ASK-7748: exit-7 names [$cls_] and its consumer; the page keeps its triage prefix and adds the reason"
 done
 unset REAL_LEDGER ISSUE_UNDER_TEST FAKE_PAGES
 
