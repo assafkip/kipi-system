@@ -308,7 +308,8 @@ done
 # capacity itself on every pass (CAPACITY-LANE block) and exits with no verdict
 # when none is left, which ends this loop.
 #   dispatched=ASK-n  a run started; the same repo may take another.
-#   refused=ASK-n     the parallel gate turned that ticket down; offer the next.
+#   refused=ASK-n     the parallel gate turned that ticket down: leave that repo out
+#                     for this tick and offer the next repo. The pass is free.
 #   entered=R only    R had nothing else to start; leave R out for this tick.
 #   no verdict / no entered  no capacity, or no busy repo left: stop.
 # Every pass re-runs the memory gate and daily cap with this tick's reservations.
@@ -316,17 +317,20 @@ LANE_PASSES="${KIPI_DISPATCH_LANE_PASSES:-8}"
 run_capacity_pass() {  # run_capacity_pass <skip repos> <skip issues> [dispatch args...]
   local skip_repos="$1" skip_issues="$2"
   shift 2
-  env KIPI_REPO="$PINNED" KIPI_DISPATCH_PASS_FILE="$PASS_FILE" KIPI_DISPATCH_PASS="cap$lane" \
+  env KIPI_REPO="$PINNED" KIPI_DISPATCH_PASS_FILE="$PASS_FILE" KIPI_DISPATCH_PASS="cap${pass_label:-$lane}" \
       KIPI_DISPATCH_RESERVED_RUNS="$started" KIPI_DISPATCH_RESERVED_PIDS="$started_pids" \
       KIPI_DISPATCH_CAPACITY_LANE=1 KIPI_DISPATCH_LANE_SKIP_REPOS="$skip_repos" \
       KIPI_DISPATCH_LANE_SKIP_ISSUES="$skip_issues" KIPI_DISPATCH_STALE_RETRY="$(stale_retry_left)" \
     bash "$PINNED/kipi-dispatch.sh" "$@"
 }
 capacity_fill() {  # capacity_fill [dispatch args...]; sets rc, started, started_pids
-  local skip_repos="${ROT_SKIP:-}" skip_issues="${ROT_DISPATCHED:-}" verdict entered disp refused run_pid lane_started=0
+  local skip_repos="${ROT_SKIP:-}" skip_issues="${ROT_DISPATCHED:-}" verdict entered disp refused run_pid lane_started=0 refusals=0
   lane=0
   while [ "$lane" -lt "$LANE_PASSES" ]; do
     lane=$((lane + 1))
+    # pass: the dispatcher's pass label, distinct across refused passes too, where
+    # `lane` is the count against LANE_PASSES.
+    pass_label="$((lane + refusals))"
     rm -f "$PASS_FILE" 2>/dev/null || true
     run_capacity_pass "$skip_repos" "$skip_issues" "$@"
     rc=$?
@@ -344,13 +348,22 @@ capacity_fill() {  # capacity_fill [dispatch args...]; sets rc, started, started
       continue
     fi
     [ -n "$entered" ] || break
+    # A PARALLEL-GATE REFUSAL IS FREE AND MOVES ON (ASK-7444 part c). Measured
+    # 2026-12-20 to 12-21: 10 ticks ended with LANE_PASSES used up and 2 to 27 lanes
+    # free, 45 of their 80 passes refusals ("share files", "declares no files"),
+    # most in ASK_AI_consultant, whose file-less tickets were offered one by one
+    # while every repo behind it waited. The repo is left out for the tick (that is
+    # what bounds the loop: each refusal removes one repo), and the refused pass
+    # gives its lane back. FILL_MAX still caps the refusals a tick can spend.
+    skip_repos="${skip_repos:+$skip_repos }$entered"
     if [ -n "$refused" ]; then
       skip_issues="${skip_issues:+$skip_issues }$refused"
-    else
-      skip_repos="${skip_repos:+$skip_repos }$entered"
+      if [ "$refusals" -lt "${FILL_MAX:-16}" ]; then
+        refusals=$((refusals + 1)); lane=$((lane - 1))
+      fi
     fi
   done
-  say "capacity fill: $lane_started extra run(s) in $lane pass(es)"
+  say "capacity fill: $lane_started extra run(s) in $lane pass(es), $refusals parallel-gate refusal(s) not counted"
 }
 # --- CAPACITY FILL:END ---
 # The markers are load-bearing: test-dispatch-capacity-lanes.sh cuts this block
