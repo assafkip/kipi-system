@@ -131,31 +131,64 @@ def _jsonl_receipts(label: str) -> list:
     return rows
 
 
-def _log_receipts(spec: dict) -> list:
-    """Receipts from a line a job already prints. The line has no timestamp, so the
-    newest match takes the log file's mtime and older ones are only counted, never
-    aged: staleness is judged on the newest receipt alone."""
+def _cursor_seen_at(label: str, offset: int, mtime: datetime, now: datetime) -> datetime:
+    """When this reader FIRST saw the newest receipt line at this byte offset.
+
+    PR #1331 round 1, major: the line carries no timestamp, and using the log's mtime
+    let any later output (an ALARM line, a reconcile line) refresh a receipt the job
+    stopped printing, so a reaper that broke before its summary stayed GREEN forever.
+    The cursor pins the first sighting; noise appended after it moves nothing. A first
+    sighting takes the mtime, the best the log offers. Under test with no
+    KIPI_JOB_EFFECT_DIR the cursor is read-free and write-free, like record().
+    """
+    if _under_test() and not os.environ.get(STATE_ENV):
+        return mtime
+    path = state_dir() / f"{_safe_label(label)}.log-cursor.json"
+    try:
+        cur = json.loads(path.read_text(encoding="utf-8"))
+        if int(cur.get("offset", -1)) == offset:
+            return _parse(cur["seen_at"])
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    seen = min(mtime, now)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"offset": offset, "seen_at": _iso(seen)}), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError as exc:
+        print(f"job-effect: cursor for {label} not saved ({exc}); freshness falls back to mtime",
+              file=sys.stderr)
+    return seen
+
+
+def _log_receipts(label: str, spec: dict, now: datetime | None = None) -> list:
+    """Receipts from a line a job already prints. Older matches are only counted,
+    never aged: staleness is judged on the newest receipt, dated by the cursor."""
     p = Path(os.path.expanduser(spec["path"]))
     if not p.is_file():
         return []
     with open(p, "rb") as fh:
         size = fh.seek(0, os.SEEK_END)
-        fh.seek(max(0, size - LOG_TAIL_BYTES))
-        text = fh.read().decode("utf-8", errors="replace")
-    rx = re.compile(spec["pattern"], re.M)
-    rows = []
-    for m in rx.finditer(text):
+        base = max(0, size - LOG_TAIL_BYTES)
+        fh.seek(base)
+        data = fh.read()
+    rx = re.compile(spec["pattern"].encode(), re.M)
+    rows, last_offset = [], -1
+    for m in rx.finditer(data):
         planned, done = int(m.group("planned")), int(m.group("done"))
         rows.append({"planned": planned, "done": done, "failed": max(planned - done, 0)})
+        last_offset = base + m.start()
     if rows:
-        rows[-1]["_ts"] = datetime.fromtimestamp(p.stat().st_mtime, timezone.utc)
+        mtime = datetime.fromtimestamp(p.stat().st_mtime, timezone.utc)
+        rows[-1]["_ts"] = _cursor_seen_at(label, last_offset, mtime, now or _now())
     return rows
 
 
-def receipts(label: str, job: dict) -> list:
+def receipts(label: str, job: dict, now: datetime | None = None) -> list:
     src = job.get("receipt") or {"kind": "jsonl"}
     if src.get("kind") == "log_line":
-        return _log_receipts(src)
+        return _log_receipts(label, src, now)
     return _jsonl_receipts(label)
 
 
@@ -198,7 +231,7 @@ def table(config: dict | None = None, now: datetime | None = None) -> list:
     out = []
     for label, job in config.get("jobs", {}).items():
         try:
-            rows = receipts(label, job)
+            rows = receipts(label, job, now)
             verdict, reason, latest = evaluate(label, job, rows, now)
         except Exception as exc:  # noqa: BLE001 - an unreadable receipt is never GREEN
             verdict, reason, latest = "RED", f"could not read the receipt ({type(exc).__name__}: {exc})", None

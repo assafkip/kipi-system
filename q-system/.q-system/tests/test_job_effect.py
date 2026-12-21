@@ -162,3 +162,22 @@ def test_every_jsonl_job_has_a_producer_calling_record_with_its_label():
 def test_record_refuses_the_live_dir_under_test(monkeypatch):
     monkeypatch.delenv(je.STATE_ENV, raising=False)
     assert je.record("com.kipi.x", 1, 1) is False
+
+
+def test_noise_after_a_stopped_receipt_line_does_not_refresh_it(tmp_state):
+    """PR #1331 round 1, major: the log's mtime dated the newest planned/done line, so
+    any later output (ALARM, reconcile) kept a receipt the job stopped printing GREEN."""
+    log = tmp_state / "reaper.out"
+    log.write_text("worktree-reaper: planned=10 done=10\nworktree-reaper: planned=10 done=10\n")
+    old = datetime.now(timezone.utc) - timedelta(hours=7)
+    os.utime(log, (old.timestamp(), old.timestamp()))
+    job = dict(JOB, receipt={"kind": "log_line", "path": str(log),
+                             "pattern": r"^worktree-reaper: planned=(?P<planned>\d+) done=(?P<done>\d+)$"})
+    label = "com.kipi.reaper-noise"
+    assert je.evaluate(label, job, je.receipts(label, job))[0] == "RED"
+    with open(log, "a") as fh:
+        fh.write("worktree-reaper: ALARM free=5.1GB floor=10GB\n")   # mtime is now fresh
+    assert je.evaluate(label, job, je.receipts(label, job))[0] == "RED"
+    with open(log, "a") as fh:
+        fh.write("worktree-reaper: planned=10 done=10\n")             # a real new run
+    assert je.evaluate(label, job, je.receipts(label, job))[0] == "GREEN"
