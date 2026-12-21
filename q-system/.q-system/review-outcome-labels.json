@@ -35,6 +35,26 @@
       "class": "flaky",
       "reason": "test_install_claude_hooks.py hit the 60s test timeout with every case ok; the commit (ASK-7149) adds memory notes only. Run 49864618745.",
       "ref": "ASK-7785 classification 2026-12-21"
+    },
+    "44b8ab333fcbca403a70413b64b42995ca142f59": {
+      "class": "flaky",
+      "reason": "test-dispatch-fill-verdict.sh case 3b (the process ceiling holds the pass) failed, 18 of 19 passed; got the heartbeat STARTED page instead of a hold. The commit (#1277, shared reddit collector) does not touch dispatch. Second flake of this file (see b7eda616, case 8b). Run 50337761171.",
+      "ref": "ASK-7793 classification 2026-12-20"
+    },
+    "1f3d8ca2acaf53bbe9eac0776668ba48fa0add17": {
+      "class": "flaky",
+      "reason": "test-worker-ladder-owner.sh 'gate 20 does not call unreviewed_reason', 5 of 6 passed. The test piped awk into grep -q under pipefail, so an early grep exit SIGPIPEd awk under CI load; wip_move_why is byte-identical before and after, and the test passes 3 of 3 locally. ASK-7471, fixed by #1303 (9bd1ff41). The commit (#1286) touches fleet-run.sh only. Run 50555174317.",
+      "ref": "ASK-7793 classification 2026-12-20"
+    },
+    "23109c62ca8dc21b1cca72eb20b332989f10063a": {
+      "class": "flaky",
+      "reason": "test-timeout (60s) on test-worker-wip-ceiling.sh and test_install_claude_hooks.py, every printed case ok in both; the same 60s timeout as 42baf407. The commit (#1291) touches bedrock_review.py and its test only. Run 50571659183. The streak's next run 50573627068 (6692029d, an RCA-only commit) failed test-pr-review-cap-and-test-bound.sh 'prompt makes success reported for skipped work a major': printf into grep -qi under pipefail, the ASK-7471 SIGPIPE class; passes locally at that commit.",
+      "ref": "ASK-7793 classification 2026-12-20"
+    },
+    "57ce3a91323d069308d1ad1d7fc8444103088d5f": {
+      "class": "flaky",
+      "reason": "Same test-worker-ladder-owner.sh gate-20 SIGPIPE flake as 1f3d8ca2 (ASK-7471, fixed by #1303). #1297 edits linear-worker.sh but not wip_move_why (byte-identical), and the old test passes 3 of 3 locally at this commit. Run 50592888496.",
+      "ref": "ASK-7793 classification 2026-12-20"
     }
   }
 }

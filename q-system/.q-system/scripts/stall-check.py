@@ -440,6 +440,11 @@ def _row_consumer(label: str, row: dict) -> tuple:
         job = cons.get("job") or ""
         return (f"{pathlib.Path(cons['path']).name} ({job})" if job
                 else pathlib.Path(cons["path"]).name), JOB_CADENCE_H.get(job, 0)
+    outside = row.get("outside_consumer") or {}
+    if outside.get("path"):
+        job = outside.get("job") or ""
+        name = f"{outside.get('repo') or ''} {outside['path']}".strip()
+        return (f"{name} ({job})" if job else name), JOB_CADENCE_H.get(job, 0)
     # A row with no consumer is a known gap with its own ticket: no floor, it is
     # stalled from the bar on, and the line names the ticket that builds the mover.
     return f"none: {label} has no consumer ({missing.get('ticket') or 'no ticket'})", 0

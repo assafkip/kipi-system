@@ -1117,6 +1117,45 @@ approval_carry_paths() {
   echo "carry"
 }
 
+# approval_confirm_paths <repo> <base-ref> <approved-sha> <head-sha>
+# Prints `confirm` or `no: <reason>`. Decides whether a PR AT THE ROUND CAP whose last
+# usable verdict approved an earlier head gets ONE delta-only review of approved..head
+# instead of the cap-ladder hand-off (ASK-7788).
+#
+# WHY THIS SHAPE. ASK-6902 stopped carrying an approval over a fix commit because no model
+# read it, and rule 11 says every later round reads the delta. But at the cap that left a
+# real post-approval fix with no end state: no round left to read it, so cap-ladder closed a
+# PR that was already approved. This does not carry anything. It grants one more READ, of
+# the delta only, and only for a push that stays inside what the approved review saw:
+#   - <approved-sha> is an ancestor of <head-sha>, and the merge base with <base-ref> did not
+#     move (a base merge in the range makes the delta another PR's code: the cap stands)
+#   - the delta is non-empty and only MODIFIES files the approved PR diff already had: no
+#     add, delete, rename or copy
+#   - no delta path is under .claude/, .github/ (workflows), a hooks/ dir, or names a
+#     destructive-op script: those always go the full way, never a cap extension
+approval_confirm_paths() {
+  local repo="$1" base="$2" approved="$3" head="$4" mb_a mb_h ns pr_files st p
+  [ -n "$repo" ] && [ -n "$base" ] && [ -n "$approved" ] && [ -n "$head" ] || { echo "no: missing input"; return 0; }
+  git -C "$repo" cat-file -e "${head}^{commit}" 2>/dev/null || { echo "no: ${head:0:12} is not in $repo"; return 0; }
+  git -C "$repo" cat-file -e "${approved}^{commit}" 2>/dev/null || { echo "no: ${approved:0:12} is not in $repo"; return 0; }
+  git -C "$repo" merge-base --is-ancestor "$approved" "$head" 2>/dev/null || { echo "no: ${approved:0:12} is not an ancestor of ${head:0:12}"; return 0; }
+  mb_a="$(git -C "$repo" merge-base "$base" "$approved" 2>/dev/null)" || mb_a=""
+  mb_h="$(git -C "$repo" merge-base "$base" "$head" 2>/dev/null)" || mb_h=""
+  [ -n "$mb_a" ] && [ -n "$mb_h" ] || { echo "no: a merge base with $base is unknown"; return 0; }
+  [ "$mb_a" = "$mb_h" ] || { echo "no: the range crosses a merge of the base branch"; return 0; }
+  pr_files="$(git -C "$repo" diff --name-only --no-renames "$mb_a" "$approved" 2>/dev/null)" || { echo "no: cannot read the approved PR files"; return 0; }
+  ns="$(git -C "$repo" diff --name-status --no-renames "$approved" "$head" 2>/dev/null)" || { echo "no: cannot read the delta"; return 0; }
+  [ -n "$ns" ] || { echo "no: the delta is empty"; return 0; }
+  while IFS=$'\t' read -r st p; do
+    [ "$st" = "M" ] || { echo "no: the delta does not only modify files ($st $p)"; return 0; }
+    printf '%s\n' "$pr_files" | grep -qxF -- "$p" || { echo "no: $p is outside the approved PR files"; return 0; }
+    case "/$p" in
+      */.claude/*|/.github/*|*/hooks/*|*destructive*) echo "no: $p is a protected path, which always re-reviews in full"; return 0 ;;
+    esac
+  done <<<"$ns"
+  echo "confirm"
+}
+
 # approval_carry_live <status-repo> <context> <approved-sha> <head-sha>
 # The GitHub half of the carry (ASK-6785): prints `carry` or `no: <reason>`. Any read that
 # fails is a `no`: an unknown state never carries an approval.

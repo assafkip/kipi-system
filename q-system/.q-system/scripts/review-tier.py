@@ -190,6 +190,141 @@ COMMENT_TOKEN = {
 
 REVERT_SUBJECT = re.compile(r"^\s*revert[:\s\"']", re.IGNORECASE)
 
+# --- risk: who must approve (ASK-7787) ----------------------------------------
+# A SECOND QUESTION, kept apart from SELF/ESCALATE above. Tier asks "may the
+# author review this himself". Risk asks "is one reviewer approval enough to
+# merge". Until this, a launchd plist and a README merged on the same evidence:
+# reviewer approval plus green CI.
+#
+# HIGH needs the reviewer AND one more signal (a second, different reviewer seat
+# or a live PASS receipt on this head). NORMAL merges on green CI plus a reviewer
+# approval with zero gating findings. Same fail-closed contract as the tier:
+# only exit 0 means NORMAL; any error is HIGH.
+#
+# TUNED ON OUTCOMES, NOT ON REVIEW COMMENTS (plan Job 3 item 2). Measured
+# 2026-12-21 over the last 400 merged kipi-system PRs (#787..#1328), outcome =
+# reverted, or the first red commit of a CI-red streak on main (flaky/runner reds
+# excluded via review-outcome-labels.json), plus RCA cites. Base rate: 12 bad of
+# 400 (3.0%), RCA-cited 42 (10.5%). A class stays HIGH when its bad rate or its
+# RCA rate is at least 1.5x the base with n >= 5 (`--risk-report` output):
+#   billing          n=10 bad 1 (#887, reverted)         3.3x
+#   destructive_ops  n=12 bad 1 (#1111, red main)        2.8x
+#   linear_writers   n=59 bad 3 (#887 #910 #1297)        1.7x, RCA 1.9x
+#   autonomous_loop  n=84 bad 4 (#887 #910 #1041 #1297)  1.6x, RCA 1.9x  <- added by the data
+#   launchd          n=31 bad 0, RCA 7 (2.2x)  rca-compounding-problems-umbrella root cause 4
+#   credentials      n=5  bad 0, RCA 1 (1.9x)
+#   client_data      n=7  bad 0, RCA 3 (4.1x)
+# 145 of 400 PRs are HIGH; they hold 5 of the 12 bad PRs.
+# Dropped by the same rule: hooks/settings wiring (bad 1.0x, RCA 1.4x) and CI
+# workflows (n=4, nothing). 7 of the 12 bad PRs match NO class (#888 a test file,
+# #987 fixtures, #976 voice gate...): a path classifier cannot see those, which is
+# why NORMAL still needs green CI. `--risk-report` re-measures this table.
+#
+# Tests, test fixtures, docs and capability fragments never make a change HIGH: a
+# fragment is NAMED after the test it declares, and in the measurement a
+# `test_secret_reach...json` fragment read as a credential change.
+RISK_HIGH = "high"
+RISK_NORMAL = "normal"
+EXIT_RISK_HIGH = 11
+RISK_CLASSES = {
+    "billing": re.compile(
+        r"(^|/)(fleet_door|fleet_api_key|fleet_api_spend|plan_usage_gate|budget_check"
+        r"|check_budget)\.py$|usage[-_]pacer|plan[-_]billing|billing|stripe|invoice",
+        re.IGNORECASE),
+    "credentials": re.compile(
+        r"credential|secret|keychain|oauth|reviewer-token|capability-token|api[-_]key"
+        r"|(^|/)\.env(\.|$)", re.IGNORECASE),
+    "client_data": re.compile(
+        r"(^|/)(consulting|intel)/projects/|(^|/)instance-registry\.json$"
+        r"|client-name|client[-_]data|(^|/)crm[-_/]", re.IGNORECASE),
+    "linear_writers": re.compile(
+        r"(^|/)(alert-to-linear\.py|linear-sync\.py|linear_registry\.py)$"
+        r"|(^|/)linear[-_][^/]*\.(py|sh)$"),
+    "launchd": re.compile(
+        r"\.plist$|launchd|launchctl|(^|/)install[-_][^/]*\.sh$"),
+    "destructive_ops": re.compile(
+        r"destructive|merge-bypass-gate|rm-guard|force-push", re.IGNORECASE),
+}
+RISK_EXEMPT = re.compile(
+    r"(^|/)tests?/|(^|/)test[_-][^/]*$|[_-]test\.[a-z]+$|(^|/)fixtures?/"
+    r"|(^|/)q-system/\.q-system/capability/|\.(md|markdown|txt|rst)$")
+
+
+def risk_classes(paths):
+    """{class: [paths]} for every non-exempt path that matches a risk class."""
+    out = {}
+    for path in sorted(paths):
+        if RISK_EXEMPT.search(path):
+            continue
+        base = os.path.basename(path)
+        hits = [name for name, rx in RISK_CLASSES.items() if rx.search(path)]
+        # The loop scripts are the tier's own list: one source, not a copy.
+        if base in LOOP_CRITICAL:
+            hits.append("autonomous_loop")
+        for name in hits:
+            out.setdefault(name, []).append(path)
+    return out
+
+
+def _load_json(path):
+    try:
+        return json.loads(pathlib.Path(path).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def second_signal(sha, primary_record=None, second_record=None,
+                  receipts=None, issue=""):
+    """-> (bool, reason). A second signal on THIS head, from someone other than
+    the reviewer who approved it.
+
+    Seat: the advisory engine's record (pr-review-agent.sh --engine codex) on the
+    same sha, usable, an approval, from a different model than the primary
+    record's reviewed_by. The same seat approving twice is one opinion, not two:
+    both engines walk the same chain, so without this check a codex-engine run
+    would re-ask the primary seat and call it a second signal.
+    Receipt: a PASS row for the issue in the live-check receipts (ASK-7756)
+    whose runtime is a prefix of this sha, i.e. the live check ran on this code.
+    """
+    sha = (sha or "").lower()
+    if not sha:
+        return False, "no head sha"
+    prim = _load_json(primary_record) if primary_record else None
+    sec = _load_json(second_record) if second_record else None
+    if sec:
+        p_by = (prim or {}).get("reviewed_by") or ""
+        s_by = sec.get("reviewed_by") or ""
+        if (str(sec.get("head_sha", "")).lower() == sha and sec.get("usable") is True
+                and str(sec.get("verdict", "")).startswith("APPROVE")
+                and s_by and s_by != "light-lane" and s_by != p_by):
+            return True, f"second seat {s_by} approved {sha[:8]}"
+    if receipts and issue:
+        try:
+            lines = pathlib.Path(receipts).read_text().splitlines()
+        except OSError:
+            lines = []
+        for ln in lines:
+            try:
+                row = json.loads(ln)
+            except ValueError:
+                continue
+            rt = str(row.get("runtime", "")).lower()
+            if (row.get("ticket") == issue and row.get("verdict") == "PASS"
+                    and len(rt) >= 7 and sha.startswith(rt)):
+                return True, f"live PASS receipt for {issue} on {rt}"
+    return False, "no second seat on this head and no live PASS receipt"
+
+
+def risk_verdict(paths, sha="", primary_record=None, second_record=None,
+                 receipts=None, issue=""):
+    """-> dict. allowed=True only for NORMAL, or HIGH with a second signal."""
+    classes = risk_classes(paths)
+    risk = RISK_HIGH if classes else RISK_NORMAL
+    ok, why = (True, "normal risk: reviewer approval and green CI")
+    if classes:
+        ok, why = second_signal(sha, primary_record, second_record, receipts, issue)
+    return {"risk": risk, "classes": classes, "allowed": ok, "signal": why}
+
 
 class DiffError(Exception):
     pass
@@ -391,6 +526,64 @@ def classify(files, root, subject=""):
     return TIER_SELF, safe_notes
 
 
+def risk_report(prs_json, runs_json, checkout, rca_dir, labels):
+    """Per risk class: merged PRs, bad outcomes (reverted or first red on main),
+    RCA cites, and the lift over the base rate. The outcome labels come from
+    review-outcome-watch.py's own functions (ASK-7785): one matcher, imported."""
+    import importlib.util
+    from datetime import datetime, timedelta, timezone
+    spec = importlib.util.spec_from_file_location(
+        "review_outcome_watch",
+        pathlib.Path(__file__).resolve().parent / "review-outcome-watch.py")
+    row = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(row)
+    ms = row.MS
+    raw = json.loads(pathlib.Path(prs_json).read_text())
+    prs = ms.load_prs(None, "main", datetime(1970, 1, 1, tzinfo=timezone.utc),
+                      10 ** 6, prs_json)
+    if not prs:
+        raise DiffError(f"{prs_json}: no merged PRs")
+    paths = {p["number"]: [f.get("path", "") for f in (p.get("files") or [])]
+             for p in raw}
+    since = min(p["merged_at"] for p in prs) - timedelta(days=1)
+    commits, _ = ms.load_commits(checkout, "origin/main", since)
+    reverted, _ = ms.find_reverts(prs, commits)
+    by_oid = {p["oid"]: p["number"] for p in prs if p.get("oid")}
+    lab = row.load_labels(pathlib.Path(labels))
+    bad = set(reverted)
+    runs = json.loads(pathlib.Path(runs_json).read_text())
+    for r in row.attribute_red(runs):
+        hit = row.label_for(r["first_red"], lab)
+        if hit and hit.get("class") in row.EXCLUDED_CLASSES:
+            continue
+        if r["first_red"] in by_oid:
+            bad.add(by_oid[r["first_red"]])
+    end = max(p["merged_at"] for p in prs) + timedelta(days=30)
+    rca = {p["number"] for p in prs
+           if row.rca_cites(pathlib.Path(rca_dir), {p["number"]: p["merged_at"]},
+                            since, end)}
+    numbers = [p["number"] for p in prs if p["number"] in paths]
+    n = len(numbers)
+    base_bad = len(bad & set(numbers)) / n
+    base_rca = len(rca & set(numbers)) / n
+    out = {"prs": n, "bad": sorted(bad & set(numbers)), "rca_cited": len(rca & set(numbers)),
+           "base_bad_rate": round(base_bad, 3), "base_rca_rate": round(base_rca, 3),
+           "classes": {}, "high_prs": 0}
+    cls_of = {num: risk_classes(paths[num]) for num in numbers}
+    out["high_prs"] = sum(1 for c in cls_of.values() if c)
+    out["bad_in_no_class"] = sorted(num for num in out["bad"] if not cls_of[num])
+    for name in list(RISK_CLASSES) + ["autonomous_loop"]:
+        members = [num for num in numbers if name in cls_of[num]]
+        m = len(members) or 1
+        b = sorted(set(members) & bad)
+        c = len(set(members) & rca)
+        out["classes"][name] = {
+            "n": len(members), "bad": b, "bad_rate": round(len(b) / m, 3),
+            "bad_lift": round(len(b) / m / base_bad, 1) if base_bad else None,
+            "rca": c, "rca_lift": round(c / m / base_rca, 1) if base_rca else None}
+    return out
+
+
 def load_diff(args):
     if args.diff_file:
         return pathlib.Path(args.diff_file).read_text(), args.subject or ""
@@ -440,7 +633,55 @@ def main():
     ap.add_argument("--root", default=os.environ.get("KIPI_ROOT", "."),
                     help="repo root holding settings.json / instance-registry.json")
     ap.add_argument("--json", action="store_true", help="emit JSON")
+    # ASK-7787: the risk question. Exit 0 = may post approval; 11 = HIGH with no
+    # second signal; 2 = error, which every caller treats as 11.
+    ap.add_argument("--risk", action="store_true",
+                    help="answer 'is one reviewer approval enough' instead of the tier")
+    ap.add_argument("--paths-file", help="--risk: changed paths, one per line")
+    ap.add_argument("--sha", default="", help="--risk: the head sha being approved")
+    ap.add_argument("--primary-record", help="--risk: the gating engine's verdict record")
+    ap.add_argument("--second-record", help="--risk: the advisory engine's verdict record")
+    ap.add_argument("--receipts", help="--risk: live-check receipts.jsonl (ASK-7756)")
+    ap.add_argument("--issue", default="", help="--risk: the ASK id the receipts are keyed on")
+    ap.add_argument("--risk-report", action="store_true",
+                    help="re-measure every risk class against merged-PR outcomes")
+    ap.add_argument("--prs-json", help="--risk-report: gh pr list JSON with files")
+    ap.add_argument("--runs-json", help="--risk-report: gh run list JSON for main")
+    ap.add_argument("--rca-dir", help="--risk-report: RCA folder")
+    ap.add_argument("--labels", help="--risk-report: review-outcome-labels.json")
     args = ap.parse_args()
+
+    if args.risk_report:
+        try:
+            rep = risk_report(args.prs_json, args.runs_json, args.root, args.rca_dir,
+                              args.labels or str(pathlib.Path(__file__).resolve().parents[1]
+                                                 / "review-outcome-labels.json"))
+        except Exception as exc:  # noqa: BLE001 -- a report that cannot read says so
+            print(f"ERROR risk report: {exc}", file=sys.stderr)
+            return EXIT_ERROR
+        print(json.dumps(rep, indent=2))
+        return 0
+
+    if args.risk:
+        try:
+            if args.paths_file:
+                paths = [ln.strip() for ln in
+                         pathlib.Path(args.paths_file).read_text().splitlines() if ln.strip()]
+            else:
+                paths = sorted(parse_diff(load_diff(args)[0]))
+            if not paths:
+                raise DiffError("no changed paths")
+            v = risk_verdict(paths, args.sha, args.primary_record, args.second_record,
+                             args.receipts, args.issue)
+        except (DiffError, OSError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            print("ERROR unclassifiable input -- treat as HIGH risk", file=sys.stderr)
+            return EXIT_ERROR
+        if args.json:
+            print(json.dumps(v, indent=2))
+        else:
+            print(f"{v['risk']} {','.join(sorted(v['classes'])) or '-'}: {v['signal']}")
+        return 0 if v["allowed"] else EXIT_RISK_HIGH
 
     try:
         text, subject = load_diff(args)

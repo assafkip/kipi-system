@@ -222,6 +222,8 @@ CODEX_MODEL="${KIPI_REVIEW_CODEX_MODEL:-gpt-5.6-sol}"
 # The lean half of the claude line (ASK-4743): default on; KIPI_REVIEW_LEAN=0 is the old line.
 . "$SCRIPT_DIR/review-lean-lib.sh"
 review_lean_args "$SCRIPT_DIR"
+# Approval by risk (ASK-7787): a HIGH-risk approval waits for a second signal.
+[ -f "$SCRIPT_DIR/review-risk-lib.sh" ] && . "$SCRIPT_DIR/review-risk-lib.sh"
 
 
 
@@ -653,6 +655,12 @@ post_reviewer_status() {
     "APPROVE"|"APPROVE WITH NITS") state="success" ;;
   esac
   desc="${verdict:-unstated: no verdict parsed from the review}"
+  # ASK-7787: one reviewer approval is not enough for a HIGH-risk change.
+  RISK_HOLD=""
+  if [ "$state" = success ] && [ "$context" = "kipi/reviewer-approved" ] && command -v risk_hold >/dev/null \
+     && ! risk_hold "$sha"; then
+    state="pending"; risk_kick_second_seat "$sha"
+  fi
   # SAY IT IN THE SLOT ITSELF. The page fires once on the transition and is gone;
   # the status description is what a human reads on the PR weeks later. Without
   # this marker a green kipi/codex-approved is indistinguishable from a real
@@ -665,6 +673,7 @@ post_reviewer_status() {
   [ -n "${CARRY_FROM:-}" ] && desc="carried ${CARRY_FROM:0:8}->${sha:0:8}, PR diff unchanged, no new review: $desc"
   # A light-lane approval says so, so it never reads as a model's review (ASK-6245).
   [ -n "${LIGHT_NOTE:-}" ] && desc="light lane, ${LIGHT_NOTE}, no model review: $desc"
+  [ -n "$RISK_HOLD" ] && desc="risk hold (${RISK_HOLD}): $desc"
   desc="$(printf '%.140s' "$desc")"
   # STATUS_REPO_PATH, not {owner}/{repo}: `gh api` resolves those placeholders
   # from the CWD repo and accepts no -R, so an unattended run posted
@@ -689,6 +698,10 @@ post_reviewer_status() {
   fi
   if [ "$rc" = 0 ]; then
     echo "  commit status posted: $context=$state on $sha"
+    # ASK-7787: the advisory seat's approval may be the second signal a hold waits on.
+    if [ "$state" = success ] && [ "$context" != "kipi/reviewer-approved" ] && command -v risk_promote >/dev/null; then
+      risk_promote "$sha"
+    fi
   else
     # gh's own reason, already captured in $err: an expired reviewer token and a
     # network blip need different fixes, and "NO gate moved" alone names neither
@@ -910,7 +923,29 @@ except Exception: print("0")' "$_cr_rec" 2>/dev/null || echo 0)"
     echo "  approval not carried from ${_cr_head:0:12} to ${HEAD_SHA:0:12}: ${_cr_why#no: }"
   fi
 fi
-if [ "$REPLAY" != "1" ] && { [ "$PRIOR_ROUNDS" -ge "$MAX_ROUNDS" ] || [ -n "$REOPEN_OF" ]; }; then
+# ONE DELTA READ PAST THE CAP FOR A POST-APPROVAL FIX (ASK-7788). Above, a push that edits
+# a PR line is never carried (ASK-6902: covered files are not reviewed lines). At the cap
+# that left an approved PR's real fix no round to be read in, and cap-ladder.py closed it.
+# So exactly at the cap (not past it: one extension per PR, never a loop), when the last
+# usable verdict approved an earlier head and approval_confirm_paths says the push only
+# modifies approved files and touches no protected path, the run falls through to the
+# normal delta review with --base <approved head>. It is a real model read of approved..head,
+# spends a round, and posts whatever that read says; a non-approval goes to cap-ladder.py
+# through the existing post-round kick. --full, --base and a reopen never take this path.
+CAP_CONFIRM=""
+if [ "$REPLAY" != "1" ] && [ "$PRIOR_ROUNDS" -eq "$MAX_ROUNDS" ] && [ -z "$REOPEN_OF" ] \
+   && [ "$FULL" = "0" ] && [ -z "$REVIEW_BASE_ARG" ] && [ -n "$HEAD_SHA" ] \
+   && [ "${_cr_usable:-0}" = "1" ] && [ "${_cr_approves:-0}" = "1" ] \
+   && [ -n "${_cr_head:-}" ] && [ "${_cr_head:-}" != "-" ] && [ "${_cr_head:-}" != "$HEAD_SHA" ]; then
+  _cf_why="$(approval_confirm_paths "$REVIEW_REPO" "${_cr_base_ref:-}" "$_cr_head" "$HEAD_SHA")"
+  if [ "$_cf_why" = "confirm" ]; then
+    echo "  cap confirm: round $MAX_ROUNDS approved ${_cr_head:0:12}; the push to ${HEAD_SHA:0:12} only modifies approved files, so one delta review of ${_cr_head:0:12}..${HEAD_SHA:0:12} runs instead of the cap hand-off."
+    CAP_CONFIRM=1; REVIEW_BASE_ARG="$_cr_head"; BASE_FLAG=1
+  else
+    echo "  no cap confirm from ${_cr_head:0:12} to ${HEAD_SHA:0:12}: ${_cf_why#no: }"
+  fi
+fi
+if [ "$REPLAY" != "1" ] && [ "$CAP_CONFIRM" != "1" ] && { [ "$PRIOR_ROUNDS" -ge "$MAX_ROUNDS" ] || [ -n "$REOPEN_OF" ]; }; then
   CAP_MSG="review cap reached ($MAX_ROUNDS); cap-ladder.py takes this PR (woken when the cap is first hit, else its 2h run)"
   CAP_NOTE="$CAP_MSG"
   [ -z "$REOPEN_OF" ] || CAP_MSG="PR #$PR reopens capped #$REOPEN_OF (same branch or its commits); use cap-ladder.py"
