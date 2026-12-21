@@ -135,10 +135,36 @@ def test_an_open_pr_keeps_the_tree_even_beside_a_merged_one(env):
     assert out["kept"][os.path.realpath(wt)] == "PR #9 is open"
 
 
-def test_recently_touched_tree_is_kept(env):
-    wt = env.make("done", merged=True)
+def test_recently_touched_unmerged_tree_is_kept(env):
+    wt = env.make("wip")
+    env.prs.write_text(json.dumps([{"number": 7, "state": "CLOSED",
+                                    "headRefName": "wip", "headRefOid": "x"}]))
     out = mod.run(env.cfg, apply=True, now=time.time())
     assert out["kept"][os.path.realpath(wt)].startswith("touched")
+
+
+def test_recently_touched_tree_already_on_main_is_removed(env):
+    # 2026-12-21: merged trees were held 6h each and dispatch stopped at its disk floor.
+    wt = env.make("done", merged=True)
+    out = mod.run(env.cfg, apply=True, now=time.time())
+    assert out["removed"] == [os.path.realpath(wt)]
+
+
+def test_recently_touched_squash_merged_tree_is_removed(env):
+    wt = env.make("feat")
+    env.prs.write_text(json.dumps([{"number": 7, "state": "MERGED",
+                                    "headRefName": "feat", "headRefOid": "x"}]))
+    out = mod.run(env.cfg, apply=True, now=time.time())
+    assert out["removed"] == [os.path.realpath(wt)]
+
+
+def test_recently_touched_tree_with_an_open_pr_is_kept(env):
+    wt = env.make("feat")
+    env.prs.write_text(json.dumps([
+        {"number": 7, "state": "MERGED", "headRefName": "feat", "headRefOid": "x"},
+        {"number": 9, "state": "OPEN", "headRefName": "feat", "headRefOid": "y"}]))
+    out = mod.run(env.cfg, apply=True, now=time.time())
+    assert os.path.realpath(wt) in out["kept"]
 
 
 def test_the_status_check_does_not_make_an_idle_tree_look_touched(env):

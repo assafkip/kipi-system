@@ -510,13 +510,24 @@ def verdict(wt: str, repos: dict, held: list[str], cfg: dict, now: float) -> tup
         return False, LOCK_HELD
     if _in_use(wt, held):
         return False, "a process is working in it"
-    if idle < cfg["min_idle_hours"]:
-        return False, f"touched {idle:.1f}h ago"
+    # A MERGED tree goes even when it was touched recently: the work is on the
+    # default branch, so the idle wait protects nothing and only holds disk.
+    # Measured 2026-12-21: 19 clean trees of merged PRs held about 9 GB under the
+    # 6h wait while free disk fell to 1.6 GB and dispatch stopped at its floor.
+    # The wait still keeps every unmerged, closed-unmerged or no-PR tree.
+    recent = idle < cfg["min_idle_hours"]
+    touched = f"touched {idle:.1f}h ago"
     repo = repos.setdefault(common, Repo(common))
     ref = repo.default_ref()
     tail = LITTER_SUFFIX if litter else ""
     if ref and _git(wt, "merge-base", "--is-ancestor", head, ref).returncode == 0:
         return True, f"already on {ref}{tail}"
+    if recent:
+        merged = _tree_prs(wt, repo, head)
+        if merged is None:
+            return False, LOOKUP_FAILED
+        if not merged or any(p.get("state") != "MERGED" for p in merged):
+            return False, touched
     mine = _tree_prs(wt, repo, head)
     if mine is None:
         return False, LOOKUP_FAILED
