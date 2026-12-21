@@ -14,7 +14,7 @@
      It exits 1 when GitHub or git cannot be read or the alert cannot be filed, so
      com.kipi.launchd-health sees a broken loop instead of a quiet one.
 
-     --rca-root names the shared checkout, whose q-system/output/rca it reads (read-only,
+     The rca-root argument names the shared checkout, whose q-system/output/rca it reads (read-only,
      no code runs from there): RCAs are written there, and the pinned tree carries only
      the committed ones.
 
