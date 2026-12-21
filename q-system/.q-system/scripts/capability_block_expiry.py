@@ -989,7 +989,8 @@ CLAIM_LOST, CLAIM_FAILED = "claim_lost", "claim_failed"
 
 def unblock_then_post(identifier: str, posts: list, claim: str = "",
                       stop_on_failure: bool = False,
-                      restore_on_failure: bool = False) -> tuple[str, int, str]:
+                      restore_on_failure: bool = False,
+                      restore_when=None) -> tuple[str, int, str]:
     """Remove the block label, then post the notes, ONLY when this run is the one
     writer. The one function in this file that writes to Linear.
 
@@ -1017,6 +1018,13 @@ def unblock_then_post(identifier: str, posts: list, claim: str = "",
     read (PR #77 round 5): one that did not land makes CLEARED_SILENT, because
     the label is off either way and only the record is missing.
 
+    RESTORE. `restore_on_failure=True` puts the label back when a post failed, so
+    the next sweep retries the route instead of losing it. `restore_when` is the
+    narrower form: a callable (verb, rc, detail) -> reason that names the failed
+    posts worth restoring; a gate refusal or a post that already reached Done
+    returns "". When the label comes back the outcome is FAILED, because the
+    ticket is parked again and the caller must not report a recovery.
+
     Returns (outcome, unblock rc, detail).
     """
     rc, detail = _sync("unblock", identifier, BLOCK_LABEL)
@@ -1032,25 +1040,29 @@ def unblock_then_post(identifier: str, posts: list, claim: str = "",
         if crc != 0:
             return CLAIM_FAILED, rc, f"ledger rc {crc}"
     rejected = []
-    for index, (verb, *args) in enumerate(posts):
+    restore_reason = ""
+    for verb, *args in posts:
         prc, pdetail = _sync(verb, identifier, *args)
         if prc != 0:
             rejected.append(f"{verb} comment REJECTED (rc {prc}): {pdetail}")
+            if restore_when is not None and not restore_reason:
+                restore_reason = restore_when(verb, prc, pdetail) or ""
             if stop_on_failure:
                 # A later note may describe the failed write as done (the
                 # merged changes route's "back to the pool"). Stop rather than
                 # leave that permanent false statement on the issue.
-                if restore_on_failure and index == 0:
-                    # The label is already off, so leaving it off makes this
-                    # failure invisible to the next sweep: a started ticket is
-                    # not in the pool, and the picker never offers it. Put the
-                    # block back so the merged-PR route retries the state move.
-                    rrc, rdetail = _sync("label", identifier, BLOCK_LABEL)
-                    if rrc == 0:
-                        return FAILED, rc, (f"{detail}; {rejected[-1]}; "
-                                            "block label restored so the next sweep retries")
-                    rejected.append(f"label restore REJECTED (rc {rrc}): {rdetail}")
                 break
+    if rejected and (restore_on_failure or restore_reason):
+        # The label is already off, so leaving it off makes this failure
+        # invisible to the next sweep: a started ticket is not in the pool, and
+        # the picker never offers it. Put the block back so the merged-PR route
+        # retries the missing write.
+        rrc, rdetail = _sync("label", identifier, BLOCK_LABEL)
+        if rrc == 0:
+            why = restore_reason or "a route post did not land"
+            return FAILED, rc, (f"{detail}; {'; '.join(rejected)}; {why}; "
+                                "block label restored so the next sweep retries")
+        rejected.append(f"label restore REJECTED (rc {rrc}): {rdetail}")
     return (CLEARED_SILENT, rc, f"{detail}; " + "; ".join(rejected)) if rejected else (CLEARED, rc, detail)
 
 
@@ -1240,6 +1252,33 @@ def pr_facts(url: str) -> dict:
                          for a, b, c in _FINDING_ROW.findall(text)]}
 
 
+def _complete_failure_kind(rc: int, detail: str) -> str:
+    """What a rejected `complete` means for the approved merged route.
+
+    refused: the closeout gate said no, so requeue is the designed recovery.
+    noop:    the ticket was already closed; restoring the label would strand it
+             on a ticket the closed guard never routes again.
+    moved:   complete reached Done and only its comment failed; restoring the
+             label would put the block back on a completed ticket.
+    operational: anything else, and the Done move did not land.
+    """
+    if rc == ls_exit_noop():
+        return "noop"
+    text = detail or ""
+    if "REFUSED:" in text:
+        return "refused"
+    if "moved to" in text and "did not post" in text:
+        return "moved"
+    return "operational"
+
+
+def _complete_failure_needs_retry(verb: str, rc: int, detail: str) -> str:
+    """restore_when for the approved route: only an operational complete failure."""
+    if verb != "complete" or _complete_failure_kind(rc, detail) != "operational":
+        return ""
+    return "the Done step failed before the ticket reached Done"
+
+
 def route_merged(identifier: str, facts: dict, apply: bool) -> tuple[str, str]:
     """(one line, helper outcome) for a block whose PR merged. Writes only with apply.
 
@@ -1274,17 +1313,40 @@ def route_merged(identifier: str, facts: dict, apply: bool) -> tuple[str, str]:
             # pool; without it the label is off and nobody is offered the work.
             ("requeue", "--exit", "capability-route", "--why",
              f"merged PR {url} approved but the Done step did not apply", "--agent", "sana"),
-        ])
+        ], restore_when=_complete_failure_needs_retry)
         if outcome == NOOP:
             return (f"merged + {verdict} at {head}: noop, a concurrent run cleared it first "
                     f"({detail[:160]})"), outcome
         if outcome == FAILED:
+            if "block label restored" in detail:
+                return (f"merged + {verdict} at {head}: block cleared, but the Done step did NOT finish "
+                        f"({detail[:160]}); the block label was restored -- still parked, "
+                        f"the next sweep retries"), outcome
             return (f"merged + {verdict} at {head}: unblock did NOT apply ({detail[:160]}) "
                     f"-- still parked"), outcome
         if outcome == CLEARED_SILENT:
+            if "label restore REJECTED" in detail:
+                return (f"merged + {verdict} at {head}: block cleared, but the Done step did NOT finish "
+                        f"and the block label could NOT be restored ({detail[:160]}) -- "
+                        f"no automatic retry"), REQUEUE_FAILED
+            rejected_complete = re.search(r"complete comment REJECTED \(rc (\d+)\)", detail)
+            kind = (_complete_failure_kind(int(rejected_complete.group(1)), detail)
+                    if rejected_complete else "")
+            if kind == "moved":
+                return (f"merged + {verdict} at {head}: moved to Done, but its comment did NOT post "
+                        f"({detail[:160]}) -- no automatic retry"), REQUEUE_FAILED
+            if kind == "noop":
+                return (f"merged + {verdict} at {head}: the ticket was already closed; nothing to move "
+                        f"({detail[:160]})"), outcome
+            if kind == "operational":
+                return (f"merged + {verdict} at {head}: block cleared, but the Done step did NOT finish "
+                        f"({detail[:160]}) -- no automatic retry"), REQUEUE_FAILED
             if "requeue comment REJECTED" in detail:
                 return (f"merged + {verdict} at {head}: block cleared, but the requeue did NOT apply "
                         f"({detail[:160]}) -- NOT confirmed back in the pool"), REQUEUE_FAILED
+            if "progress comment REJECTED" in detail:
+                return (f"merged + {verdict} at {head}: block cleared and moved to Done, but the route "
+                        f"note did NOT post ({detail[:160]})"), outcome
             return (f"merged + {verdict} at {head}: block cleared, but the Done step did NOT finish "
                     f"({detail[:160]}); the ticket was requeued to the pool"), outcome
         return f"merged + {verdict} at {head}: {outcome}, moved to Done ({detail[:160]})", outcome
@@ -1300,19 +1362,27 @@ def route_merged(identifier: str, facts: dict, apply: bool) -> tuple[str, str]:
     # it must not be posted when the state move failed (stop_on_failure): a
     # permanent false note is the defect, not the evidence. The helper's order
     # is also the write order a reader sees on the issue.
+    first_finding = findings[0] if findings else "none listed"
     outcome, rc, detail = unblock_then_post(identifier, [
         ("requeue", "--exit", "capability-route", "--why",
-         f"{url} merged with {said} at {head}; review findings need a new PR", "--agent", "sana"),
+         f"{url} merged with {said} at {head}; review findings need a new PR: {first_finding}",
+         "--agent", "sana"),
         ("progress", note),
     ], stop_on_failure=True, restore_on_failure=True)
     if outcome == NOOP:
         return (f"merged + {said} at {head}: noop, a concurrent run cleared it first ({detail[:160]})"), outcome
     if outcome == FAILED:
         if "block label restored" in detail:
-            return (f"merged + {said} at {head}: requeue did NOT apply; the block label was restored "
+            what = ("the requeue did NOT apply" if "requeue comment REJECTED" in detail
+                    else "the findings note did NOT post")
+            return (f"merged + {said} at {head}: {what}; the block label was restored "
                     f"({detail[:160]}) -- still parked, the next sweep retries"), outcome
         return (f"merged + {said} at {head}: unblock did NOT apply ({detail[:160]}) -- still parked"), outcome
     if outcome == CLEARED_SILENT:
+        if "label restore REJECTED" in detail:
+            return (f"merged + {said} at {head}: block cleared, but the route did NOT finish "
+                    f"and the block label could NOT be restored ({detail[:160]}) -- "
+                    f"no automatic retry"), REQUEUE_FAILED
         if "requeue comment REJECTED" in detail:
             return (f"merged + {said} at {head}: block cleared, but the requeue did NOT apply "
                     f"({detail[:160]}) -- unblocked and still started, NOT back in the pool"), REQUEUE_FAILED

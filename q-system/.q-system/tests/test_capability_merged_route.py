@@ -335,3 +335,122 @@ def test_the_sweep_fails_closed_when_gh_is_unavailable(tmp_path, monkeypatch, ca
     assert '"merged_route_unavailable": 1' in out, out
     assert "left parked" in out, out
     assert calls == [], calls
+
+
+def _stub_main(mod, monkeypatch, identifier, verdict, complete=None, progress=None, requeue=None,
+               label=None):
+    """Drive _main through one merged issue, with the named linear-sync verbs failing."""
+    class LS:
+        class LinearAPIError(Exception):
+            pass
+        EXIT_NOOP = 4
+
+    monkeypatch.setattr(mod, "_load_linear_sync", lambda: LS())
+    monkeypatch.setattr(mod, "blocked_issues", lambda *a: [
+        {"identifier": identifier, "state": {"type": "started"},
+         "labels": {"nodes": [{"id": "l", "name": mod.BLOCK_LABEL}]}}])
+    monkeypatch.setattr(mod, "merged_pr", lambda ls, ident: "https://github.com/o/r/pull/6")
+    monkeypatch.setattr(mod, "pr_facts", lambda url: {
+        "url": url, "head": "a" * 40, "files": ["src/x.py"], "verdict": verdict,
+        "findings": ["major: the merged code is wrong (src/x.py:10)"]})
+    calls = []
+
+    def sync(*args):
+        calls.append(args)
+        verb = args[0]
+        if verb == "unblock":
+            return 0, "removed"
+        if verb == "complete" and complete:
+            return complete
+        if verb == "progress" and progress:
+            return progress
+        if verb == "requeue" and requeue:
+            return requeue
+        if verb == "label" and label:
+            return label
+        return 0, "ok"
+
+    monkeypatch.setattr(mod, "_sync", sync)
+    return calls
+
+
+def test_an_operational_complete_failure_restores_the_block_and_exits_partial(monkeypatch, capsys):
+    """PR #1306 round 3: approved work that missed Done must not look like a healthy sweep."""
+    mod = _load("cbe_complete_fail", SCRIPTS / "capability_block_expiry.py")
+    calls = _stub_main(mod, monkeypatch, "ASK-6C", "APPROVE",
+                       complete=(1, "BLOCK: ASK-6C: Linear did not move it to Done. Raw: {}"))
+
+    rc = mod._main(["--repo-project", "P", "--apply"])
+    out = capsys.readouterr().out
+
+    assert rc == mod.EXIT_PARTIAL, out
+    assert '"unblock_failed": 1' in out, out
+    assert "block label was restored" in out, out
+    assert "still parked" in out and "next sweep retries" in out, out
+    assert ("label", "ASK-6C", mod.BLOCK_LABEL) in calls, calls
+
+
+def test_a_failed_findings_post_restores_the_block_and_exits_partial(monkeypatch, capsys):
+    """PR #1306 round 3: a requeued ticket that lost its findings must be retried."""
+    mod = _load("cbe_findings_fail", SCRIPTS / "capability_block_expiry.py")
+    calls = _stub_main(mod, monkeypatch, "ASK-6F", "REQUEST CHANGES",
+                       progress=(1, "Linear refused commentCreate"))
+
+    rc = mod._main(["--repo-project", "P", "--apply"])
+    out = capsys.readouterr().out
+
+    assert rc == mod.EXIT_PARTIAL, out
+    assert '"unblock_failed": 1' in out, out
+    assert "block label restored" in out, out
+    assert "still parked" in out and "next sweep retries" in out, out
+    assert ("label", "ASK-6F", mod.BLOCK_LABEL) in calls, calls
+
+
+def test_an_intentional_done_gate_refusal_is_not_a_failed_route(monkeypatch, capsys):
+    """The closeout gate's refusal is the designed requeue path, not an outage."""
+    mod = _load("cbe_gate_refusal", SCRIPTS / "capability_block_expiry.py")
+    calls = _stub_main(mod, monkeypatch, "ASK-6G", "APPROVE",
+                       complete=(5, "REFUSED: ASK-6G: not moved to Done: "
+                                    "1 Done-when item(s) are unchecked, first: 'a test shows it'"))
+
+    rc = mod._main(["--repo-project", "P", "--apply"])
+    out = capsys.readouterr().out
+
+    assert rc == mod.EXIT_OK, out
+    assert '"unblock_failed": 0' in out, out
+    assert '"merged_route_incomplete": 0' in out, out
+    assert "requeued to the pool" in out, out
+    assert not any(a[0] == "label" for a in calls), calls
+
+
+def test_a_failed_findings_post_with_a_failed_restore_has_no_automatic_retry(monkeypatch, capsys):
+    """If the block cannot be put back, the run must say the findings are unrecoverable."""
+    mod = _load("cbe_restore_fail", SCRIPTS / "capability_block_expiry.py")
+    calls = _stub_main(mod, monkeypatch, "ASK-6X", "REQUEST CHANGES",
+                       progress=(1, "Linear refused commentCreate"),
+                       label=(1, "Linear refused issueAddLabel"))
+
+    rc = mod._main(["--repo-project", "P", "--apply"])
+    out = capsys.readouterr().out
+
+    assert rc == mod.EXIT_PARTIAL, out
+    assert '"merged_route_incomplete": 1' in out, out
+    assert "could NOT be restored" in out, out
+    assert "no automatic retry" in out, out
+    assert ("label", "ASK-6X", mod.BLOCK_LABEL) in calls, calls
+
+
+def test_a_done_move_whose_comment_failed_does_not_restore_the_block(monkeypatch, capsys):
+    """complete reached Done; the block must not go back onto a completed ticket."""
+    mod = _load("cbe_done_comment_fail", SCRIPTS / "capability_block_expiry.py")
+    calls = _stub_main(mod, monkeypatch, "ASK-6D", "APPROVE",
+                       complete=(1, "BLOCK: ASK-6D: moved to Done, but the comment did not post"))
+
+    rc = mod._main(["--repo-project", "P", "--apply"])
+    out = capsys.readouterr().out
+
+    assert rc == mod.EXIT_PARTIAL, out
+    assert '"merged_route_incomplete": 1' in out, out
+    assert "moved to Done" in out and "comment did NOT post" in out, out
+    assert "block label restored" not in out, out
+    assert not any(a[0] == "label" for a in calls), calls
