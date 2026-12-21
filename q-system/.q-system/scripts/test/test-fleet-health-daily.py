@@ -1350,6 +1350,14 @@ with _tf.TemporaryDirectory() as _d:
     _later = fh.detect_paused_stale(None, now=_now.replace(hour=23), files=[_ledger],
                                     agents_dir=_agents)
     check("paused-stale: body carries dates, not ages", _later[0]["body"], _body)
+    # Review r1 minor: a pause dated yesterday is not 24h old just after midnight.
+    _ledger.write_text("com.kipi.young  # paused 2026-12-19 by Sana\n")
+    check("paused-stale: yesterday's pause at 00:30 is not stale",
+          fh.detect_paused_stale(None, now=_dt(2026, 12, 20, 0, 30, tzinfo=_tz.utc),
+                                 files=[_ledger], agents_dir=_agents), [])
+    check("paused-stale: the same pause 48h after its date is stale",
+          len(fh.detect_paused_stale(None, now=_dt(2026, 12, 21, 0, 0, tzinfo=_tz.utc),
+                                     files=[_ledger], agents_dir=_agents)), 1)
     _ledger.write_text("com.kipi.young  # paused 2026-12-20 by Sana\n")
     check("paused-stale: nothing stale, no finding",
           fh.detect_paused_stale(None, now=_now, files=[_ledger], agents_dir=_agents), [])

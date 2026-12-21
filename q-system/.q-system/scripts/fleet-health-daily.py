@@ -65,7 +65,7 @@ import shlex
 import subprocess
 import sys
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 
 HERE = Path(__file__).resolve().parent
@@ -301,8 +301,12 @@ def detect_paused_stale(_ctx, now=None, files=None, agents_dir=None) -> list:
         if not (agents_dir / f"{label}.plist").is_file():
             continue  # retired or removed: nothing left to resume
         if day:
+            # The ledger holds a DATE, so the pause happened somewhere inside that
+            # day. Counted from the day's end, the age is never overstated: a pause
+            # written at 23:00 is not "24h old" at 00:30 (PR #1320 review r1, minor).
             try:
-                since = datetime.fromisoformat(day).replace(tzinfo=timezone.utc)
+                since = (datetime.fromisoformat(day).replace(tzinfo=timezone.utc)
+                         + timedelta(days=1))
             except ValueError:
                 since = None
             if since and (now - since).total_seconds() < PAUSE_STALE_H * 3600:
