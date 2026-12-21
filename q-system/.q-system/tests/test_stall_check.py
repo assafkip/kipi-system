@@ -28,6 +28,7 @@ import re
 import shutil
 import subprocess
 import sys
+import types
 
 import pytest
 
@@ -193,6 +194,34 @@ def test_two_pr_none_in_ten_prints_no_consumer_line(tmp_path):
     assert "CONSUMER-FAILING" not in proc.stdout, proc.stdout + proc.stderr
 
 
+def test_consumer_only_dry_run_exits_red(tmp_path):
+    # Review r2 major: an unattended dry run must distinguish detection from a
+    # clean run even when the consumer is the only thing failing.
+    fx = _fixture_with_log(tmp_path, _worker_log(["none"] * 8 + ["123", "124"]))
+    for path in fx.glob("*.open.json"):
+        path.write_text("[]")
+    (fx / "linear.issues.json").write_text("[]")
+    proc = _check(tmp_path, fixture=fx)
+    assert "CONSUMER-FAILING" in proc.stdout, proc.stdout + proc.stderr
+    assert "STALLED" not in proc.stdout, proc.stdout + proc.stderr
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+
+
+def test_consumer_only_dry_run_exit_mutant(tmp_path, monkeypatch):
+    fx = _fixture_with_log(tmp_path, _worker_log(["none"] * 8 + ["123", "124"]))
+    for path in fx.glob("*.open.json"):
+        path.write_text("[]")
+    (fx / "linear.issues.json").write_text("[]")
+    for key in ("KIPI_STALL_CHECK_STATE", "KIPI_HEARTBEAT_DIR", "KIPI_LANES_DIR"):
+        monkeypatch.setenv(key, str(tmp_path / key))
+    monkeypatch.setenv("KIPI_STALL_CHECK_NOW", CAPTURED_AT)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    mut = _mutant("(stalled or failure) and not args.apply",
+                  "stalled and not args.apply")
+    args = types.SimpleNamespace(fixture=str(fx), apply=False, repo=None, dump_raw=None)
+    assert mut["cmd_run"](args) == 0, "the consumer-only exit mutant survived"
+
+
 def test_consumer_ratio_boundaries_and_mutants():
     sc = _load("stall_check_consumer_ratio", CHECK)
     half = {"runs": 10, "pr_none": 5, "refusals": 0, "checks": {}}
@@ -219,6 +248,18 @@ def test_refusal_majority_is_independent_and_needs_most_lines():
     assert failure["reason"] == "linear-identity" and failure["reason_count"] == 4
     mut = _mutant("top_n * 2 > refusals", "top_n > 0")
     assert mut["consumer_failure"](split) is not None, "the any-check mutant survived"
+
+
+def test_pr_none_only_failure_is_not_attributed_to_a_minority_check():
+    # Review r2 minor: a named check without a majority is not the reason.
+    sc = _load("stall_check_consumer_reason", CHECK)
+    outcome = {"runs": 10, "pr_none": 8, "refusals": 4, "checks": {"verify": 1}}
+    failure = sc.consumer_failure(outcome)
+    assert (failure["reason"], failure["reason_count"]) == ("pr=none", 8)
+    assert sc.consumer_detail(failure) == "8 of 10 runs ended pr=none"
+    mut = _mutant("if majority_bad else", "if top else")
+    assert mut["consumer_failure"](outcome)["reason"] == "verify", \
+        "the minority-check attribution mutant survived"
 
 
 def test_consumer_alert_dedupes_on_the_refusing_check(monkeypatch):

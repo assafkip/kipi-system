@@ -347,8 +347,8 @@ def consumer_failure(outcome: dict) -> dict | None:
     """One failing consumer shape, or None. Pure, so the thresholds are tested.
 
     Two independent signals: most runs produced no PR, or one refusing check
-    accounts for most "edits left in" lines. The second is also the reason when
-    both hold; otherwise the reason is pr=none itself.
+    accounts for most "edits left in" lines. The refusal majority names the
+    reason when it fired; otherwise the reason is pr=none itself.
     """
     runs = outcome["runs"]
     refusals = outcome["refusals"]
@@ -361,7 +361,7 @@ def consumer_failure(outcome: dict) -> dict | None:
     majority_bad = bool(top) and top_n * 2 > refusals
     if not (ratio_bad or majority_bad):
         return None
-    reason, reason_count = (top, top_n) if top else ("pr=none", outcome["pr_none"])
+    reason, reason_count = (top, top_n) if majority_bad else ("pr=none", outcome["pr_none"])
     return {"reason": reason, "reason_count": reason_count,
             "runs": runs, "pr_none": outcome["pr_none"],
             "refusals": refusals, "refusal_count": top_n}
@@ -689,7 +689,7 @@ def cmd_run(args) -> int:
     # items are this job's steady state, so exit 1 under --apply made a working job
     # look broken and hid a real crash in the noise (PR #1091 review r1, major 1).
     # stall-sweep.py exits the same way.
-    if stalled and not args.apply:
+    if (stalled or failure) and not args.apply:
         return EXIT_RED
     return EXIT_OK
 
