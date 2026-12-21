@@ -209,7 +209,10 @@ if [ ! -f "$REPO_PATH/$SETTINGS_REL" ]; then
     refuse "hooks" "$REPO_PATH/$SETTINGS_REL is missing and the skeleton-supplied guard set does not resolve: ${GUARD_SET#skeleton guard set does not resolve: }"
   fi
 else
-  MISSING="$(python3 - "$SKEL_SETTINGS" "$REPO_PATH/$SETTINGS_REL" "$SKELETON" "$REPO_PATH" <<'PY' 2>/dev/null
+  # A FUNCTION, NOT AN INLINE $( ), so the repair below can ask the same question
+  # a second time after the updater ran. One copy of the parity rule, two calls.
+  parity_gap() {
+  python3 - "$SKEL_SETTINGS" "$REPO_PATH/$SETTINGS_REL" "$SKELETON" "$REPO_PATH" <<'PY' 2>/dev/null
 import json, sys
 try:
     skel = json.load(open(sys.argv[1])).get("hooks", {})
@@ -343,11 +346,90 @@ if absent:
     parts.append("absent=" + "/".join(os.path.basename(a) for a in absent[:6]) + ("..." if len(absent) > 6 else ""))
 print(";".join(parts))
 PY
+  }
+
+  # REPAIR FIRST, REFUSE ONLY IF THE REPAIR DID NOT HOLD (ASK-7759). Between
+  # 11-15 and 12-05 this check refused 4,500+ times across 9 repos (chief 1,010),
+  # and the cure every time was one command run by hand: kipi-update.sh --only
+  # <registry name>, which renders the instance's settings and guard files from
+  # this skeleton. The check protects real guards, so it stays; only the response
+  # changes. The updater is the fleet's one writer of those files, so preflight
+  # runs it rather than copying anything itself.
+  #
+  # BOUNDED. One attempt per repo per REPAIR_COOLDOWN_S, stamped BEFORE the run so
+  # a hang or crash still counts, and no stamp means no run (fail closed): the
+  # dispatcher and the worker both call this script, and a failing repair must not
+  # cost every tick an updater run. perl alarm caps the run (macOS has no
+  # timeout(1)). Never a loop: one run, then the same parity question again.
+  #
+  # HUMAN WORK IN THE MAIN CHECKOUT. This script adds no git verb. The updater
+  # refuses an instance with tracked changes in its synced scope (its dirty-tree
+  # guard), so a human's uncommitted files make the repair fail, and the repo is
+  # refused as before.
+  #
+  # THE RE-CHECK DECIDES, NOT THE EXIT CODE. An updater that exits 0 and fixed
+  # nothing still refuses. The state dir is a variable only so a test can keep
+  # the stamp and log out of the live state; it cannot let a repo in.
+  REPAIR_STATE="${KIPI_PREFLIGHT_REPAIR_STATE:-$HOME/.local/state/kipi/preflight-repair}"
+  REPAIR_COOLDOWN_S=3600
+  REPAIR_TIMEOUT_S=900
+  REPAIR_NOTE=""
+  parity_repair() {
+    local name stamp now last out rc verdict
+    name="$(python3 - "$SKELETON/instance-registry.json" "$REPO_PATH" <<'PY' 2>/dev/null
+import json, os, sys
+try:
+    rows = json.load(open(sys.argv[1])).get("instances") or []
+except Exception:
+    rows = []
+want = os.path.realpath(sys.argv[2])
+for r in rows:
+    if isinstance(r, dict) and r.get("name") and r.get("path") \
+            and os.path.realpath(os.path.expanduser(r["path"])) == want:
+        print(r["name"])
+        break
+PY
 )"
+    if [ -z "$name" ]; then
+      REPAIR_NOTE="not run, no registry row names this path, so there is no --only name"
+      return
+    fi
+    mkdir -p "$REPAIR_STATE" 2>/dev/null
+    stamp="$REPAIR_STATE/$(printf '%s' "$REPO_PATH" | shasum | cut -c1-16).stamp"
+    now="$(date +%s)"
+    last="$(cat "$stamp" 2>/dev/null)"
+    case "$last" in ''|*[!0-9]*) last=0 ;; esac
+    if [ $((now - last)) -lt "$REPAIR_COOLDOWN_S" ]; then
+      REPAIR_NOTE="not run, cooldown: the last attempt for $name was $((now - last))s ago, one per ${REPAIR_COOLDOWN_S}s"
+      return
+    fi
+    if ! printf '%s\n' "$now" > "$stamp" 2>/dev/null; then
+      REPAIR_NOTE="not run, the cooldown stamp $stamp could not be written"
+      return
+    fi
+    out="$(perl -e 'alarm shift; exec @ARGV' "$REPAIR_TIMEOUT_S" bash "$SKELETON/kipi-update.sh" --only "$name" </dev/null 2>&1)"
+    rc=$?
+    MISSING="$(parity_gap)"
+    if [ -z "$MISSING" ]; then
+      verdict=REPAIRED
+      REPAIR_NOTE="kipi-update.sh --only $name exited $rc and parity now holds"
+    else
+      verdict=REPAIR-FAILED
+      REPAIR_NOTE="kipi-update.sh --only $name exited $rc and parity is still incomplete; its last line: $(printf '%s' "$out" | tail -1 | cut -c1-200)"
+    fi
+    printf '%s %s %s %s: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$verdict" "$name" "$REPO_PATH" "$REPAIR_NOTE" \
+      >> "$REPAIR_STATE/preflight-repair.log" 2>/dev/null
+  }
+
+  MISSING="$(parity_gap)"
+  case "$MISSING" in
+    UNREADABLE:*|"") : ;;
+    *) parity_repair ;;
+  esac
   case "$MISSING" in
     UNREADABLE:*) refuse "hooks" "settings.json could not be parsed (${MISSING#UNREADABLE:})" ;;
-    "")           : ;;
-    *)            refuse "hooks" "hook parity with the skeleton is incomplete: $MISSING" ;;
+    "")           [ -z "$REPAIR_NOTE" ] || printf 'REPAIRED hooks: %s\n' "$REPAIR_NOTE" ;;
+    *)            refuse "hooks" "hook parity with the skeleton is incomplete: $MISSING (repair: $REPAIR_NOTE)" ;;
   esac
 fi
 
