@@ -539,6 +539,10 @@ def _reopen(ls, ident: str) -> bool:
 
 HELD_LABEL = "triage:held"
 HOLD_MARKER = "<!-- kipi-alert-hold-rationale -->"
+# A hold written when the model produced NO verdict is not a judgement. Unlike a
+# real HOLD, it has no new fact to wait for, so the nightly lane must re-enter it
+# on the next pass instead of waiting for a recurrence (ASK-7323).
+RETRY_HOLD_MARKER = "<!-- kipi-alert-hold-retry -->"
 VERDICTS = ("PROMOTE", "HOLD")
 # PINNED, not inherited (batch-jobs-pin-model): an unpinned headless `claude -p`
 # rides whatever the interactive default is that night, and the fleet has paid
@@ -704,6 +708,9 @@ def hold_events(issue: dict, comments: list | None, standing: dict | None,
     holds = [body for _, body in notes if HOLD_MARKER in body]
     basis = HOLD_BASIS_RE.search(holds[-1]) if holds else None
     events = []
+    if holds and RETRY_HOLD_MARKER in holds[-1]:
+        events.append("its previous triage produced no verdict, so the lane "
+                      "re-tries it without waiting for a new event")
     repeats = sum(1 for at, body in comments
                   if at > baseline and body.startswith(REPEAT_PREFIX))
     last_at = (standing or {}).get("last_at")
@@ -803,9 +810,9 @@ CLAUDE_CANDIDATES = ("claude", "~/.local/bin/claude", "~/.claude/local/claude",
 LOGIN_SHELL_PROBE = "command -v claude"
 
 
-def _claude_works(cand: str) -> bool:
+def _claude_works(cand: str, timeout: float = 20) -> bool:
     try:
-        return subprocess.run([cand, "--version"], capture_output=True, timeout=20,
+        return subprocess.run([cand, "--version"], capture_output=True, timeout=timeout,
                               stdin=subprocess.DEVNULL).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
@@ -839,14 +846,31 @@ def login_shell_claude(timeout: int = 20) -> str | None:
     return path if os.path.isfile(path) and os.access(path, os.X_OK) else None
 
 
-def claude_binary() -> str | None:
-    """First working claude on this machine. launchd's PATH is not a login PATH."""
+def claude_binary(probe_budget: float | None = None) -> str | None:
+    """First working claude on this machine, bounded by probe_budget when set."""
+    deadline = None if probe_budget is None else time.monotonic() + max(0.0, probe_budget)
+
+    def remaining() -> float:
+        return 20.0 if deadline is None else max(0.0, deadline - time.monotonic())
+
+    def works(cand: str) -> bool:
+        if deadline is None:
+            return bool(cand) and _claude_works(cand)
+        left = remaining()
+        return bool(cand) and left > 0 and _claude_works(cand, timeout=min(20.0, left))
+
     for cand in (os.environ.get("KIPI_CLAUDE_BIN"),) + tuple(
             os.path.expanduser(c) for c in CLAUDE_CANDIDATES):
-        if cand and _claude_works(cand):
+        if works(cand):
             return cand
-    found = login_shell_claude()
-    return found if found and _claude_works(found) else None
+    if deadline is None:
+        found = login_shell_claude()
+    else:
+        left = remaining()
+        if left <= 0:
+            return None
+        found = login_shell_claude(timeout=min(20.0, left))
+    return found if found and works(found) else None
 
 
 def model_argv(binary: str, prompt: str) -> list:
@@ -906,10 +930,12 @@ def prompt_description(issue: dict) -> str:
     return description
 
 
-def decide(issue: dict, timeout: int = MODEL_TIMEOUT) -> tuple[str, str] | None:
+def decide(issue: dict, timeout: int = MODEL_TIMEOUT,
+           probe_budget: float | None = None) -> tuple[str, str] | None:
     """Ask the pinned, tool-less model. None is a FAILURE, never a verdict."""
     ident = issue.get("identifier")
-    binary = claude_binary()
+    binary = (claude_binary() if probe_budget is None
+              else claude_binary(probe_budget=probe_budget))
     if not binary:
         print(f"  {ident}: no working claude binary", file=sys.stderr)
         return None

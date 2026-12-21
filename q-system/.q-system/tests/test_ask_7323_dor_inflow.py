@@ -167,7 +167,7 @@ def test_immediate_triage_holds_when_the_model_gives_no_verdict(monkeypatch):
             return issue
 
         @staticmethod
-        def decide(issue):
+        def decide(issue, timeout=None, probe_budget=None):
             return None
 
         @staticmethod
@@ -197,7 +197,7 @@ def test_a_refused_promotion_is_held_not_left_bare(monkeypatch):
             return issue
 
         @staticmethod
-        def decide(issue):
+        def decide(issue, timeout=None, probe_budget=None):
             return ("PROMOTE", "a draft")
 
         @staticmethod
@@ -230,7 +230,7 @@ def test_a_raising_promotion_is_held_not_left_bare(monkeypatch):
             return issue
 
         @staticmethod
-        def decide(issue):
+        def decide(issue, timeout=None, probe_budget=None):
             return ("PROMOTE", "a draft")
 
         @staticmethod
@@ -247,3 +247,74 @@ def test_a_raising_promotion_is_held_not_left_bare(monkeypatch):
     assert (wrote, line) == (True, "ASK-9: HELD")
     assert seen and "did not write" in seen[0][1]
     assert "RuntimeError: Linear 500" in seen[0][1]
+
+
+def test_filing_model_call_fits_inside_the_callers_clock(monkeypatch):
+    atl = _load("ask7323_alert_filing_budget", "alert-to-linear.py")
+    seen = {}
+
+    class FakeTriage:
+        @staticmethod
+        def is_alert_ticket(desc):
+            return True
+
+        @staticmethod
+        def reread(ln, identifier):
+            return {"id": "iss-1", "identifier": "ASK-9", "description": "alert"}
+
+        @staticmethod
+        def decide(issue, timeout=None, probe_budget=None):
+            seen["timeout"] = timeout
+            seen["probe_budget"] = probe_budget
+            return ("HOLD", "not executable as written")
+
+        @staticmethod
+        def do_hold(ln, issue, reason, apply):
+            return (True, f"{issue['identifier']}: HELD")
+
+    monkeypatch.setattr(atl, "_load_triage", lambda: FakeTriage)
+    wrote, _line = atl._triage_at_filing(object(), "ASK-9")
+    assert wrote is True
+    assert seen["timeout"] is not None and 0 < seen["timeout"] <= 15
+    assert seen["probe_budget"] is not None and 0 < seen["probe_budget"] <= 5
+
+
+def test_a_no_verdict_hold_carries_the_retry_marker(monkeypatch):
+    atl = _load("ask7323_alert_retry_marker", "alert-to-linear.py")
+    marker = "<!-- kipi-alert-hold-retry -->"
+    seen = {}
+
+    class FakeTriage:
+        @staticmethod
+        def is_alert_ticket(desc):
+            return True
+
+        @staticmethod
+        def reread(ln, identifier):
+            return {"id": "iss-1", "identifier": "ASK-9", "description": "alert"}
+
+        @staticmethod
+        def decide(issue, timeout=None, probe_budget=None):
+            return None
+
+        @staticmethod
+        def do_hold(ln, issue, reason, apply):
+            seen["reason"] = reason
+            return (True, f"{issue['identifier']}: HELD")
+
+    monkeypatch.setattr(atl, "_load_triage", lambda: FakeTriage)
+    wrote, _line = atl._triage_at_filing(object(), "ASK-9")
+    assert wrote is True
+    assert marker in seen["reason"]
+
+
+def test_a_no_verdict_hold_reenters_without_waiting_for_an_event():
+    triage = _load("ask7323_alert_retry_reentry", "linear-alert-triage.py")
+    marker = "<!-- kipi-alert-hold-retry -->"
+    body = (f"{triage.HOLD_MARKER}\nTriage decision by "
+            f"linear-alert-triage.py (nightly lane): not executable as written."
+            f"\n\nNo verdict was produced. {marker}\n"
+            f"{triage.hold_basis('alert')}")
+    events = triage.hold_events(
+        {"description": "alert"}, [(1000.0, body)], None)
+    assert events and "no verdict" in events[0]

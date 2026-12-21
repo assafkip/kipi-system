@@ -89,6 +89,13 @@ OWNER_LABEL = "owner:sana"
 # drain already reaches it, and it carries one extra label that makes "unrouted
 # machine output" a filterable set for the first time. Nothing is gated OFF.
 TRIAGE_LABEL = "needs-triage"
+# Filing runs inside slack-notify.sh's 20s cap. The model call and its binary
+# discovery must fit inside that clock, leaving room for the Linear writes.
+FILING_TRIAGE_TIMEOUT_SECONDS = 10
+FILING_TRIAGE_PROBE_BUDGET_SECONDS = 3
+# Matches linear-alert-triage.py: a hold with no model verdict is re-entered by
+# the nightly lane on the next pass instead of waiting for an event.
+RETRY_HOLD_MARKER = "<!-- kipi-alert-hold-retry -->"
 
 TRIAGE_LABEL_DESCRIPTION = (
     "Filed by an automated producer, not routed by a human or a process. "
@@ -2036,13 +2043,16 @@ def _triage_at_filing(ln, identifier: str) -> tuple[bool, str]:
             return False, f"{identifier}: immediate triage could not re-read it"
         if not triage.is_alert_ticket(issue.get("description") or ""):
             return False, f"{identifier}: not an alert; no filing triage"
-        verdict = triage.decide(issue)
+        verdict = triage.decide(
+            issue, timeout=FILING_TRIAGE_TIMEOUT_SECONDS,
+            probe_budget=FILING_TRIAGE_PROBE_BUDGET_SECONDS)
         if verdict is None:
             out = triage.do_hold(
                 ln, issue,
                 "The automatic filing triage produced no PROMOTE or HOLD verdict, "
                 "so this ticket is held with this reason instead of left bare. "
-                "The nightly lane re-tests it on an event.", True)
+                "The nightly lane re-tests it on its next pass because no verdict "
+                f"was produced. {RETRY_HOLD_MARKER}", True)
         elif verdict[0] == "PROMOTE":
             try:
                 out = triage.do_promote(
