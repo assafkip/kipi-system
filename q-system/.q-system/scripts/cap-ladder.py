@@ -285,17 +285,34 @@ def fleet_alert_message(check: str, issues: list) -> str:
             f"{len(issues)} tickets in 24h; fix the shared check, not the tickets")
 
 
-def file_fleet_ticket(check: str, issues: list, apply: bool) -> tuple[str, str]:
-    """(ticket, line). One alert-to-linear ticket per refusing check."""
+# THE SINK'S OWN REPLY SHAPES: alert-to-linear.py _TICKET_LINE, with its
+# "alert-to-linear: " prefix. Copied, not imported: that module is 1,900 lines
+# with its own imports, and every ladder copy a test writes would have to carry
+# them. test_cap_ladder_hold_exits.py pins this copy against ticket_named().
+# ASK-7774: this read only "filed|repeat", so after PR #1364 a digested alert was
+# "filed no ticket" and ASK-7200 was held with no rung, every run.
+FLEET_REPLY_RE = re.compile(
+    r"^(?:alert-to-linear: )?(filed|repeat #\d+ on|digested into) ([A-Z][A-Z0-9]*-\d+)\b", re.M)
+
+
+def file_fleet_ticket(check: str, issues: list, apply: bool) -> tuple[str, str, bool]:
+    """(ticket, line, digested). One alert-to-linear ticket per refusing check.
+
+    A digest reply names the shared intake digest (ASK-7162 today), not a
+    ticket of this check's own: it is returned as digested with no ticket, so no hold is ever
+    set on it (the digest never closes, so that hold would never end).
+    """
     msg = fleet_alert_message(check, issues)
     if not apply:
-        return "", f"[dry] would file one fleet ticket for the {check} refusal"
+        return "", f"[dry] would file one fleet ticket for the {check} refusal", False
     rc, out = run(ALERT_TO_LINEAR + [msg], timeout=180)
-    m = re.search(r"^(?:alert-to-linear: )?(?:filed|repeat #\d+ on) ([A-Z][A-Z0-9]*-\d+)\b",
-                  out, re.M)
+    m = FLEET_REPLY_RE.search(out)
+    if rc == 0 and m and m.group(1) == "digested into":
+        return "", (f"fleet refusal {check}: digested into {m.group(2)}, not a ticket of its own; "
+                    f"{', '.join(issues)} climb their own rungs, never held on the digest"), True
     if rc == 0 and m:
-        return m.group(1), f"fleet refusal {check}: one ticket {m.group(1)} for {', '.join(issues)}"
-    return "", f"fleet refusal {check}: alert-to-linear filed no ticket (rc {rc}); {out[-200:]}"
+        return m.group(2), f"fleet refusal {check}: one ticket {m.group(2)} for {', '.join(issues)}", False
+    return "", f"fleet refusal {check}: alert-to-linear filed no ticket (rc {rc}); {out[-200:]}", False
 
 
 # --- state: one writer, temp + rename under a lock ---------------------------
@@ -2267,10 +2284,16 @@ def main(argv=None) -> int:
     fleet_checks = {issue: check for check, issues in active.items() for issue in issues}
     group_targets = {}
     for check, issues in sorted(active.items()):
-        target, line = file_fleet_ticket(check, issues, args.apply)
+        target, line, digested = file_fleet_ticket(check, issues, args.apply)
         say(line)
         if target:
             group_targets[check] = target
+        if digested:
+            # NO HOLD ON THE DIGEST (ASK-7774): it is a held ticket no script works,
+            # so a BLOCKED-ON it is a wait with no end. The tickets climb as if the
+            # check were not fleet-wide; the digest still counts the alert.
+            for issue in issues:
+                fleet_checks.pop(issue, None)
     fleet_targets = {issue: group_targets[check] for issue, check in fleet_checks.items()
                      if check in group_targets}
     state = read_state()
