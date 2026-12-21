@@ -552,8 +552,8 @@ ORPHAN_MANIFEST = "worktree-orphans.jsonl"
 
 
 def tree_fingerprint(path):
-    """sha256 over every entry's relative path, type, size, mode and mtime_ns,
-    symlinks not followed. ASK-7790 review #1354: a manifest row named only a
+    """sha256 over every entry's relative path, type, size, mode, mtime_ns and
+    content (a symlink's target), symlinks not followed. ASK-7790 review #1354: a manifest row named only a
     path, so work written after the archive, or a new tree at the same path,
     would have been deleted unarchived. The janitor deletes only when this
     matches the value recorded at archive time. The same function is in
@@ -573,6 +573,17 @@ def tree_fingerprint(path):
             rel = os.path.relpath(p, path)
             h.update(("%s\0%s\0%d\0%o\0%d\n" % (rel, kind, st.st_size, st.st_mode, st.st_mtime_ns))
                      .encode("utf-8", "surrogateescape"))
+            # The bytes too (review #1354 round 2): a same-size rewrite with its
+            # mtime put back must not match. Orphans are capped at salvage_max_mb.
+            try:
+                if kind == "l":
+                    h.update(os.readlink(p).encode("utf-8", "surrogateescape"))
+                elif _s.S_ISREG(st.st_mode):
+                    with open(p, "rb") as fh:
+                        for chunk in iter(lambda: fh.read(1 << 20), b""):
+                            h.update(chunk)
+            except OSError:
+                h.update(b"?unreadable")
     return h.hexdigest()
 
 

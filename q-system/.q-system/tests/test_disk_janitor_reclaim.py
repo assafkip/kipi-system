@@ -1008,3 +1008,15 @@ class ReaperOrphans(unittest.TestCase):
         d = self.orphan(self.e.systmp, "lost")
         reaper = _load("reaper_fp", os.path.join(os.path.dirname(SCRIPT), "worktree-reaper.py"))
         self.assertEqual(reaper.tree_fingerprint(os.path.realpath(d)), fingerprint(d))
+
+    def test_a_same_size_rewrite_with_its_mtime_restored_keeps_it(self):
+        # Review #1354 round 2: metadata alone compared equal here.
+        d = self.orphan(self.e.systmp, "lost")
+        f = os.path.join(d, "work.txt")
+        st = os.stat(f)
+        self.record(d)
+        with open(f, "w") as fh:
+            fh.write("y")
+        os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
+        self.e.run("reaper-orphans")
+        self.assertTrue(os.path.exists(f))
