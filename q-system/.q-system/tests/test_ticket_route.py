@@ -306,6 +306,26 @@ class ErgoBuildBudget(unittest.TestCase):
         config = json.loads((self.tmp / "config").read_text())
         self.assertTrue(Path(config["shell"]).is_file(), config)
 
+    def test_build_config_turns_linear_mcp_tools_off(self):
+        # ASK-7844: Linear's MCP added CreateFile (content maxLength 69905068) on
+        # 2026-12-21; Bedrock Ergo refuses any tool schema with maxLength >= 10M,
+        # so every build failed in seconds. Builds use `kipi linear` over bash.
+        self.write_stub(
+            f'printf "%s" "${{OPENCODE_CONFIG_CONTENT:-}}" > "{self.tmp}/config"\n'
+            'echo built\n'
+        )
+        r = self.build(OPENCODE_CONFIG_CONTENT='{"tools":{"keep_me":false}}')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        config = json.loads((self.tmp / "config").read_text())
+        self.assertIs(config["tools"].get("linear_*"), False, config)
+        self.assertIs(config["tools"].get("keep_me"), False, config)
+        self.assertTrue(Path(config["shell"]).is_file(), config)
+        # The worker sets no prior config: the key must be created, not only merged.
+        r = self.build()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        config = json.loads((self.tmp / "config").read_text())
+        self.assertEqual(config["tools"], {"linear_*": False}, config)
+
     def test_wrapper_runs_zsh_and_bash_as_a_login_shell(self):
         # PR #1286 review, major: a non-login zsh never reads the profile, so
         # /opt/homebrew/bin (codex, kipi) drops off PATH in unattended builds.

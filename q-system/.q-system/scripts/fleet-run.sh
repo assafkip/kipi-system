@@ -206,6 +206,13 @@ except Exception:
 if not isinstance(cfg, dict):
     cfg = {}
 cfg["shell"] = sys.argv[1]
+# ASK-7844: Linear's MCP added CreateFile on 2026-12-21 with content maxLength
+# 69905068. Bedrock Ergo rejects any tool schema with maxLength >= 10M ("The
+# provided request is not valid"), so every build died in seconds. Builds talk
+# to Linear through `kipi linear` over bash, never the MCP, so its tools go.
+tools = cfg.get("tools") if isinstance(cfg.get("tools"), dict) else {}
+tools["linear_*"] = False
+cfg["tools"] = tools
 print(json.dumps(cfg, separators=(",", ":")))
 PY
 }
