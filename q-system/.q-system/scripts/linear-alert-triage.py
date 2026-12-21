@@ -201,8 +201,11 @@ STATES_Q = """query($k:String!){teams(filter:{key:{eq:$k}}){nodes{
 
 
 def fetch_open(ls, project: str | None) -> list:
+    # "duplicate" is a CLOSED state type on this team (SUBJECT_CLOSED_TYPES says
+    # so). Left in, 67 closed tickets read as open every night and the lane
+    # refused each one for its state (ASK-7845, measured 2026-12-21).
     f = {"team": {"key": {"eq": TEAM_KEY}},
-         "state": {"type": {"nin": ["completed", "canceled"]}}}
+         "state": {"type": {"nin": ["completed", "canceled", "duplicate"]}}}
     out, after = [], None
     while True:
         page = (ls.graphql(ISSUES_Q, {"f": f, "a": after}) or {}).get("issues") or {}
@@ -1443,6 +1446,41 @@ def _why_duplicate(ls, issue: dict, kept: dict, reads: _Reads) -> tuple[str | No
             "that same message."), ""
 
 
+# RULE 3, HELD AND QUIET (ASK-7845). Rules 1 and 2 need a subject shape or a
+# twin, and a hold left only on recurrence, so a held alert whose condition
+# simply stopped had no exit at all. Measured 2026-12-21: 82 held, 4 with a
+# known shape, 0 closed a night for 4 nights, held 37 to 66; 40 of the 82 had
+# not been counted by alert-to-linear for 24h or more. Founder 2026-12-21: an
+# alert that clears on its own is not a ticket; the one that persists is work.
+# HELD ONLY: the model already judged it not executable as written. An unheld
+# alert still goes to the model, so a page that fires once while its condition
+# persists is still judged. The time is alert-to-linear's own last_at for THIS
+# ticket; with no such time nothing closes. A refire after the close files a
+# new ticket (alert-to-linear never counts on a canceled one).
+QUIET_HOURS = 24
+
+
+def _wall_now() -> float:
+    return time.time()
+
+
+def quiet_reason(issue: dict) -> str | None:
+    """Why this held alert counts as ended by silence, or None. Local reads only."""
+    if not is_held(issue):
+        return None
+    last = (_standing_state(issue) or {}).get("last_at")
+    if isinstance(last, bool) or not isinstance(last, (int, float)):
+        return None
+    hours = (_wall_now() - last) / 3600
+    if hours < QUIET_HOURS:
+        return None
+    seen = time.strftime("%Y-%m-%dT%H:%MZ", time.gmtime(last))
+    return (f"The condition stopped firing: alert-to-linear last counted this alert "
+            f"{hours:.0f}h ago ({seen}), and the nightly lane had held it as not "
+            f"executable. An alert that does not recur within {QUIET_HOURS}h is not "
+            "work (ASK-7845). If it fires again, alert-to-linear files a new ticket.")
+
+
 def _pool_key(issue: dict) -> tuple:
     return (issue.get("createdAt") or "", issue.get("identifier") or "")
 
@@ -1488,14 +1526,18 @@ def run_prepass(ls, pool: list, apply: bool, pr_state=None,
     last_examined = None
     for issue in pool[start:] + pool[:start]:
         subject, kept = alert_subject(issue), dup_of.get(issue["identifier"])
-        if not (subject or kept):
+        quiet = quiet_reason(issue)
+        if not (subject or kept or quiet):
             continue
         if tally["attempted"] >= cap:
             tally["unchecked"] += 1
             continue
         why, bucket, rule = None, "", ""
         try:
-            if subject:
+            # Quiet first: it costs no network read, so it never spends the bound.
+            if quiet:
+                why, rule = quiet, "quiet"
+            elif subject:
                 (why, bucket), rule = (_why_subjects_ended(ls, issue, subject, reads,
                                                            pr_state), subject["shape"])
             # A live subject can still be an exact duplicate of a newer ticket.
@@ -1722,6 +1764,31 @@ def run_triage(ls, limit: int, apply: bool, decider=None, pr_state=None,
     return rc
 
 
+def count_open(issues: list) -> tuple[Counter, int]:
+    """(open tickets per project with held alerts left out, held alerts). Pure.
+
+    Founder 2026-12-21 (ASK-7845): a count should not include alert tickets that
+    are going to close anyway. A held alert is one this lane judged not
+    executable; it re-enters on a recurrence or closes once quiet (rule 3), so it
+    is not open work. The same fetch_open/is_held the lane acts on, so the count
+    cannot drift from the lane."""
+    per, held = Counter(), 0
+    for i in issues:
+        if is_alert_ticket(i.get("description") or "") and is_held(i):
+            held += 1
+            continue
+        per[(i.get("project") or {}).get("name") or "(no project)"] += 1
+    return per, held
+
+
+def render_count(per: Counter, held: int) -> str:
+    rows = [f"{n:5d}  {p}" for p, n in sorted(per.items(), key=lambda kv: (-kv[1], kv[0]))]
+    rows.append(f"{sum(per.values()):5d}  total open")
+    rows.append(f"left out: {held} held alert(s) (they close when quiet "
+                "or re-enter on a recurrence)")
+    return "\n".join(rows)
+
+
 def write_run_evidence(line: str) -> None:
     """The liveness artifact terminal-states.json points at.
 
@@ -1742,7 +1809,7 @@ def write_run_evidence(line: str) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("verb", choices=["list", "promote", "close", "run"])
+    ap.add_argument("verb", choices=["list", "promote", "close", "run", "count"])
     ap.add_argument("ids", nargs="*", help="issue identifiers, e.g. ASK-1121")
     ap.add_argument("--project", help="only this project (list)")
     ap.add_argument("--dor", help="Definition of Ready body (promote)")
@@ -1781,6 +1848,11 @@ def main() -> int:
             return 2
         return run_triage(ls, a.limit, a.apply, prepass_only=a.prepass_only,
                           beat=a.heartbeat)
+
+    if a.verb == "count":
+        # Open tickets per project, held alerts on their own line (ASK-7845).
+        print(render_count(*count_open(fetch_open(ls, None))))
+        return 0
 
     if a.verb == "list":
         issues = [i for i in fetch_open(ls, a.project)
