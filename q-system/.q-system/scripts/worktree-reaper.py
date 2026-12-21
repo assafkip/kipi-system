@@ -647,23 +647,73 @@ def salvage_verdict(wt: str, why: str, repos: dict, held: list[str], cfg: dict,
     return True, f"{why}; salvage, idle {idle:.0f}h"
 
 
-def _snapshot(wt: str, gitdir: str, head: str) -> str | None:
-    """Tree id of HEAD plus every modified and untracked file. The index is a
-    throwaway inside gitdir, so the tree's own index never changes."""
-    env = dict(os.environ, GIT_INDEX_FILE=os.path.join(gitdir, "kipi-salvage.index"))
+SNAPSHOT_TIMEOUTS = (600, 1200, 2400)
+
+
+def _snapshot_attempt(wt: str, gitdir: str, head: str, timeout: int) -> tuple[str | None, str]:
+    """One try: (tree id, "") or (None, git's own error line).
+
+    SPARSE TREES (ASK-7790, 2026-12-20): the index used to be seeded with
+    `read-tree HEAD`, which carries no skip-worktree bits. `git add -A` then
+    refused every untracked file outside the sparse definition (exit 1, stderr
+    thrown away), and all 13 trees the dry run listed stayed on disk as "could not
+    snapshot". Seeding from a COPY of the tree's own index keeps the skip-worktree
+    bits, so a sparse file absent on disk stays HEAD's blob and is never recorded
+    as deleted; `--sparse` lets add take the work outside the definition. The
+    copy is a throwaway inside gitdir, so the tree's real index never changes."""
+    idx = os.path.join(gitdir, "kipi-salvage.index")
+    env = dict(os.environ, GIT_INDEX_FILE=idx)
+    real = os.path.join(gitdir, "index")
     try:
-        for args in (("read-tree", head), ("add", "-A")):
-            if subprocess.run(["git", "-C", wt, *args], env=env, capture_output=True,
-                              timeout=600).returncode != 0:
-                return None
+        if os.path.exists(real):
+            shutil.copyfile(real, idx)
+            steps = [("add", "-A", "--sparse")]
+        else:
+            steps = [("read-tree", head), ("add", "-A", "--sparse")]
+        for args in steps:
+            r = subprocess.run(["git", "-C", wt, *args], env=env, capture_output=True,
+                               text=True, timeout=timeout)
+            if r.returncode != 0:
+                err = (r.stderr or r.stdout or "").strip().splitlines()
+                return None, f"git {args[0]} exit {r.returncode}: {err[0][:160] if err else 'no output'}"
         out = subprocess.run(["git", "-C", wt, "write-tree"], env=env, capture_output=True,
-                             text=True, timeout=120)
-        return out.stdout.strip() if out.returncode == 0 else None
+                             text=True, timeout=timeout)
+        if out.returncode != 0:
+            return None, f"git write-tree exit {out.returncode}: {out.stderr.strip()[:160]}"
+        return out.stdout.strip(), ""
     finally:
         try:
-            os.unlink(env["GIT_INDEX_FILE"])
+            os.unlink(idx)
         except OSError:
             pass
+
+
+def _snapshot_why(wt: str, gitdir: str, head: str) -> tuple[str | None, str]:
+    """Tree id of HEAD plus every modified and untracked file, or (None, why).
+
+    Self-healing retry (ASK-7790): a timeout is retried with a longer timeout, at
+    most 3 attempts, each logged. A git error is not retried: the same command on
+    the same tree fails the same way, so the reason goes back to the caller."""
+    why = ""
+    for n, limit in enumerate(SNAPSHOT_TIMEOUTS, 1):
+        try:
+            tree, why = _snapshot_attempt(wt, gitdir, head, limit)
+        except subprocess.TimeoutExpired:
+            tree, why = None, f"timed out after {limit}s"
+            print(f"worktree-reaper: snapshot attempt {n}/{len(SNAPSHOT_TIMEOUTS)} {wt}: "
+                  f"{why}, retrying with a longer timeout" if n < len(SNAPSHOT_TIMEOUTS)
+                  else f"worktree-reaper: snapshot attempt {n}/{len(SNAPSHOT_TIMEOUTS)} {wt}: {why}")
+            continue
+        except OSError as exc:
+            tree, why = None, f"could not run git ({exc})"
+        print(f"worktree-reaper: snapshot attempt {n}/{len(SNAPSHOT_TIMEOUTS)} {wt}: "
+              f"{'ok' if tree else why + ' (not retried: the same input fails the same way)'}")
+        return tree, why
+    return None, why
+
+
+def _snapshot(wt: str, gitdir: str, head: str) -> str | None:
+    return _snapshot_why(wt, gitdir, head)[0]
 
 
 def _probe_writable(dest: str, timeout: float | None = None) -> tuple[bool, str]:
@@ -692,8 +742,11 @@ def _probed(cfg: dict, dest: str) -> tuple[bool, str]:
     if dest not in memo:
         memo[dest] = _probe_writable(dest)
         ok, how = memo[dest]
+        fb = _fallback(cfg)
+        then = f"; bundles go to salvage_fallback_dir {fb}" if not ok and fb else (
+            "; no salvage_fallback_dir, so no tree can be salvaged" if not ok else "")
         print(f"worktree-reaper: salvage_dir {dest} "
-              f"{'writable' if ok else 'NOT writable'}: {how}")
+              f"{'writable' if ok else 'NOT writable'}: {how}{then}")
     return memo[dest]
 
 
@@ -818,6 +871,9 @@ def _drop(wt: str, ref: str, commit: str, bundle: str | None) -> None:
     _git(wt, "update-ref", "-d", ref, commit)
 
 
+SNAPSHOT_FAILED = "could not snapshot the tree"
+
+
 def salvage(wt: str, cfg: dict, stamp: str) -> tuple[dict | None, str]:
     """Save the tree's work to a ref and a verified bundle. (record, "") or (None, why)."""
     dest, why = _preflight(wt, cfg)
@@ -828,9 +884,9 @@ def salvage(wt: str, cfg: dict, stamp: str) -> tuple[dict | None, str]:
              "--abbrev-ref", "HEAD")
     gitdir, common, head, head_tree, branch = r.stdout.splitlines()[:5]
     repo_name = os.path.basename(os.path.dirname(os.path.realpath(os.path.join(wt, common))))
-    tree = _snapshot(wt, gitdir, head)
+    tree, snap_why = _snapshot_why(wt, gitdir, head)
     if not tree:
-        return None, "could not snapshot the tree"
+        return None, f"{SNAPSHOT_FAILED}: {snap_why}"
     commit = head
     if tree != head_tree:
         c = _git(wt, "commit-tree", tree, "-p", head, "-m",
@@ -906,7 +962,9 @@ def salvage_and_remove(wt: str, cfg: dict) -> tuple[str, str]:
     stamp = time.strftime("%Y%m%dT%H%M%S")
     rec, why = salvage(wt, cfg, stamp)
     if rec is None:
-        return "kept", f"not salvaged: {why}"
+        # A snapshot that failed every attempt is a FAILURE, not a keep (ASK-7790):
+        # as a keep it left 12 of 13 planned trees on disk with the job green.
+        return ("failed" if why.startswith(SNAPSHOT_FAILED) else "kept"), f"not salvaged: {why}"
     gitdir = _git(wt, "rev-parse", "--absolute-git-dir").stdout.strip()
     now_head = _git(wt, "rev-parse", "HEAD").stdout.strip()
     changed = now_head != rec["head"] or _snapshot(wt, gitdir, now_head) != rec["snapshot"]
@@ -950,6 +1008,7 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
         print("worktree-reaper: could not list open working directories; removing nothing")
     repos: dict = {}
     removed, kept, failed = [], [], []
+    planned = 0
     for wt in candidates(cfg["roots"]):
         if held is None:
             kept.append((wt, "process census failed"))
@@ -970,6 +1029,7 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
         elif not apply:
             removed.append((wt, why + ", dry run"))
         else:
+            planned += 1
             # Census re-taken per tree, right before its remove (PR #556 review):
             # the one from the start of the pass cannot see an agent that resumed
             # a dormant, clean tree while earlier trees were being checked, and
@@ -1013,12 +1073,14 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
     lookup_failed = sum(1 for _, why in kept if why == LOOKUP_FAILED)
     print(f"worktree-reaper: removed={len(removed)} kept={len(kept)} failed={len(failed)} "
           f"pr_lookup_failed={lookup_failed} free={free:.1f}GB apply={apply}")
+    if apply:
+        print(f"worktree-reaper: planned={planned} done={len(removed)}")
     alarmed = apply and free < cfg["alarm_below_gb"]
     if alarmed:
         alarm(cfg, free)
     return {"removed": [w for w, _ in removed], "kept": dict(kept),
             "failed": [w for w, _ in failed], "free_gb": free, "alarmed": alarmed,
-            "pr_lookup_failed": lookup_failed}
+            "pr_lookup_failed": lookup_failed, "planned": planned}
 
 
 # ASK-5858 SCAR, 2026-11-27/28: an agent's capability-gate load test left 9
@@ -1170,7 +1232,11 @@ def main(argv: list[str] | None = None) -> int:
     reap_hogs(args.apply)
     result = run(load_config(args.config), args.apply)
     prune_plugin_rows(args.apply)
-    return 1 if result["failed"] else 0
+    # ASK-7790: done well short of planned is red even with no FAILED row, so a
+    # run that meant to free 13 trees and freed 1 never reads as a green job.
+    planned = result.get("planned", 0)
+    short = planned and len(result.get("removed", [])) * 2 < planned
+    return 1 if result["failed"] or short else 0
 
 
 if __name__ == "__main__":
