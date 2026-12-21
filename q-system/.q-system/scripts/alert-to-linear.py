@@ -39,7 +39,9 @@ that can crash its caller is worse than the alert being lost.
 """
 from __future__ import annotations
 
+import bisect
 import contextlib
+import datetime
 import fcntl
 import hashlib
 import importlib.util
@@ -1401,7 +1403,41 @@ def file_and_drain(message: str) -> tuple[int, list[tuple[bool, str]]]:
     lines = [(code == EXIT_OK, line)]
     if code == EXIT_OK and _FILED_LINE.match(line):
         lines.extend(drain_queued_alerts())
+        # The floor list's producer rides the same good run as the drain, once a
+        # day. DETACHED, never inline: the 30-day read took 17.5s live
+        # (2026-12-20), and slack-notify.sh caps this whole call at `timeout 20`,
+        # so an inline read would turn one good filing a day into a reported
+        # failure.
+        said = _spawn_precision_refresh(time.time())
+        if said:
+            lines.append((True, said))
     return code, lines
+
+
+def _spawn_precision_refresh(now: float) -> str | None:
+    """Start `--precision-refresh` in the background when the list is stale.
+
+    Production state dir only, and never under a test: a redirected state dir,
+    a pytest run or a loopback Linear URL is a fixture, and a fixture must not
+    start a live read that writes the real floor list.
+    """
+    if (_state_dir() != _default_state_dir() or os.environ.get("PYTEST_CURRENT_TEST")
+            or os.environ.get("KIPI_LINEAR_API_URL")
+            or os.environ.get("KIPI_NOTIFY_TEST_ISOLATED") == "1"):
+        return None
+    prior = _read_state(PRECISION_STATE_KEY)
+    try:
+        if now - float(prior.get("computed_at", 0)) < PRECISION_REFRESH_HOURS * 3600:
+            return None
+    except (TypeError, ValueError):
+        pass
+    try:
+        subprocess.Popen([sys.executable, os.path.abspath(__file__), "--precision-refresh"],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as exc:
+        return f"precision floor read not started ({exc})"
+    return "precision floor read started in the background (daily)"
 
 
 DIGEST_KEY = "alert-budget-digest"
@@ -1461,7 +1497,9 @@ def _budget_refund(token: tuple) -> None:
         _write_state(key, budget_charge(_read_state(key), detector, klass, -1))
 
 
-def _digest(message: str, fp: str, ln, now: float, reason: str) -> tuple[int, str]:
+def _digest(message: str, fp: str, ln, now: float, reason: str,
+            key: str = DIGEST_KEY, title: str = DIGEST_TITLE,
+            intro: str | None = None, heading: str = "Over budget") -> tuple[int, str]:
     """Put an over-budget alert on the ONE open digest ticket instead of its own.
 
     One digest for the fleet, not one per detector: a flood across 40 detectors
@@ -1483,10 +1521,10 @@ def _digest(message: str, fp: str, ln, now: float, reason: str) -> tuple[int, st
                          f"(again today, counted): {title_for(message)}")
     line = f"- {reason}: `{title_for(message)}`"
     unresolved_labels: list = []
-    with _fingerprint_lock(DIGEST_KEY) as held:
+    with _fingerprint_lock(key) as held:
         if not held:
             return _create_failed(message, fp, "digest lock not taken")
-        dstate = _read_state(DIGEST_KEY)
+        dstate = _read_state(key)
         open_id = None
         if dstate.get("issue_id"):
             try:
@@ -1501,7 +1539,7 @@ def _digest(message: str, fp: str, ln, now: float, reason: str) -> tuple[int, st
             if open_id:
                 ln.graphql(COMMENT_CREATE, {"input": {
                     "issueId": open_id,
-                    "body": f"Over budget {day}:\n{line}\n\n```\n{message}\n```"}})
+                    "body": f"{heading} {day}:\n{line}\n\n```\n{message}\n```"}})
                 ident = dstate.get("identifier", "?")
             else:
                 teams = (ln.graphql(TEAM_QUERY, {"key": TEAM_KEY}) or {}).get("teams") or {}
@@ -1509,8 +1547,8 @@ def _digest(message: str, fp: str, ln, now: float, reason: str) -> tuple[int, st
                 if not nodes:
                     return _create_failed(message, fp, f"no Linear team {TEAM_KEY!r}")
                 payload = {
-                    "title": DIGEST_TITLE, "teamId": nodes[0]["id"],
-                    "description": (
+                    "title": title, "teamId": nodes[0]["id"],
+                    "description": ((intro if intro is not None else
                         "Alerts that arrived after the day's intake budget was "
                         f"used ({BUDGET_GLOBAL_PER_DAY} a day fleet-wide, "
                         f"{BUDGET_PER_DETECTOR_PER_DAY} a day per detector). Each "
@@ -1520,9 +1558,9 @@ def _digest(message: str, fp: str, ln, now: float, reason: str) -> tuple[int, st
                         "data loss and red main alerts always file "
                         "and use a slot, so a day's count can pass the cap. "
                         "A detector "
-                        "that keeps landing here is the thing to fix.\n\n"
+                        "that keeps landing here is the thing to fix.\n\n") +
                         f"First, {day}:\n{line}\n\n```\n{message}\n```\n\n"
-                        f"<!-- kipi-alert-fingerprint: {DIGEST_KEY} -->"),
+                        f"<!-- kipi-alert-fingerprint: {key} -->"),
                 }
                 payload["description"] = _exec_shape(payload["title"], payload["description"],
                                                      ALERT_CHECK_HINT)
@@ -1542,7 +1580,7 @@ def _digest(message: str, fp: str, ln, now: float, reason: str) -> tuple[int, st
                 if not issue.get("id"):
                     return _create_failed(message, fp, "digest issueCreate returned no issue")
                 ident = issue.get("identifier")
-                _write_state(DIGEST_KEY, {"issue_id": issue["id"], "identifier": ident,
+                _write_state(key, {"issue_id": issue["id"], "identifier": ident,
                                           "first_at": now})
         except Exception as exc:
             return _create_failed(message, fp, f"digest write failed ({exc})")
@@ -1565,6 +1603,232 @@ def _digest_project_candidates() -> list:
         if own and own not in names:
             names.append(own)
     return names
+
+
+# THE DETECTOR PRECISION FLOOR (ASK-7789, C7 of fewer-tickets-process-2026-12-08.md).
+#
+# Why a floor and not one more cap: the budget above and ASK-7757's escalation
+# handle VOLUME per day. Neither sees a detector that files one ticket a day for a
+# month and is wrong almost every time; each of those still costs a triage read.
+# alert-to-linear was the largest open-ticket producer in that analysis (11.8 a
+# day), and the circling RCA (rca-chief-and-queue-circling-2026-12-21.md, root
+# cause 3) found preflight alerts canceled in bulk and then filed again. Tricorder
+# (Sadowski et al., CACM 2018) switches an analyzer off when its findings are
+# mostly ignored; this is that rule, measured on our own closed tickets.
+#
+# Worked = closed Done with a merged GitHub PR attached. Everything else that
+# closed (Canceled, Duplicate, Done with no merged PR) is unworked. Open tickets
+# are not scored: an open ticket has no outcome yet.
+# ONE place for the numbers. The floor is the ticket's 10% PRECISION, which is far
+# more lenient than Tricorder's 10% false positives: a first cut that only
+# catches detectors that are nearly always noise.
+PRECISION_FLOOR = 0.10           # ASK-7789
+PRECISION_MIN_SAMPLE = 10        # ASK-7789: below this many closed tickets, no verdict
+PRECISION_WINDOW_DAYS = 30       # ASK-7789: a detector recovers on the next 30-day read
+PRECISION_REFRESH_HOURS = 24
+# A BULK SWEEP IS NOT A VERDICT (ASK-7789 r2). The circling RCA counted 3,785
+# tickets canceled in bulk in 30 days, ASK-7038 (an alert that was right) among
+# them. Measured 2026-12-20 on the 1,989 alert tickets canceled in 30 days:
+# 1,897 were closed within 5 minutes of at least 9 other alert closes. A close
+# without a merged PR inside such a burst is UNREAD and leaves the denominator;
+# scored as noise, it would floor a detector for a queue nobody worked.
+SWEEP_WINDOW_SECONDS = 300       # ASK-7789: +/- this many seconds around a close
+SWEEP_MIN_BATCH = 10             # ASK-7789: closes in that window, this one included
+# A floor list older than this is ignored and every detector files normally. A
+# stale list must fail toward filing: a detector fixed last week would otherwise
+# stay muted on a read nobody refreshed.
+PRECISION_STALE_HOURS = 72
+PRECISION_STATE_KEY = "precision-floor"
+PRECISION_DIGEST_TITLE = "Low-precision detector digest: {detector} (ASK-7789)"
+_PRECISION_DIGEST_PREFIX = PRECISION_DIGEST_TITLE.split("{", 1)[0]
+
+PRECISION_QUERY = """
+query($team: String!, $since: DateTimeOrDuration!, $after: String) {
+  issues(first: 50, after: $after, filter: {
+    team: { key: { eq: $team } },
+    and: [
+      { or: [ { description: { contains: "kipi-alert-fingerprint" } },
+              { description: { contains: "kipi-alert-promoted" } } ] },
+      { or: [ { completedAt: { gte: $since } }, { canceledAt: { gte: $since } } ] }
+    ] }) {
+    pageInfo { hasNextPage endCursor }
+    nodes { identifier title state { name type } completedAt canceledAt
+            attachments(first: 10) { nodes { url metadata } } }
+  }
+}
+"""
+
+
+def ticket_outcome(node: dict) -> str | None:
+    """'worked', 'unworked', or None for a ticket that has not closed."""
+    st = ((node.get("state") or {}).get("type") or "").lower()
+    if st == "canceled":
+        return "unworked"
+    if st != "completed":
+        return None
+    for att in ((node.get("attachments") or {}).get("nodes") or []):
+        meta = att.get("metadata") or {}
+        if "/pull/" in (att.get("url") or "") and str(meta.get("status", "")).lower() == "merged":
+            return "worked"
+    return "unworked"
+
+
+def _closed_at(node: dict) -> float | None:
+    raw = node.get("canceledAt") or node.get("completedAt")
+    try:
+        return datetime.datetime.fromisoformat(str(raw).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def swept(nodes: list) -> set:
+    """Indexes of closes that were part of a bulk sweep: no merged PR, and at
+    least SWEEP_MIN_BATCH closes without one within SWEEP_WINDOW_SECONDS of it.
+    A worked ticket is never swept, so a burst of real fixes cannot erase itself."""
+    times = sorted((t, i) for i, n in enumerate(nodes)
+                   if ticket_outcome(n) == "unworked" and (t := _closed_at(n)) is not None)
+    stamps = [t for t, _ in times]
+    return {i for t, i in times
+            if bisect.bisect_right(stamps, t + SWEEP_WINDOW_SECONDS)
+            - bisect.bisect_left(stamps, t - SWEEP_WINDOW_SECONDS) >= SWEEP_MIN_BATCH}
+
+
+def detector_precision(nodes: list) -> dict:
+    """{detector: {worked, total, precision, klass}} over CLOSED alert tickets.
+
+    Keyed by alert_detector() on the title, the same key the daily budget uses,
+    so "this detector" means one thing in both rules. The digests themselves are
+    skipped: they are this file's own output, not a detector's.
+    """
+    out: dict = {}
+    # Digests are dropped BEFORE the sweep count: they are this file's output,
+    # and nine real closes plus one digest are not a ten-ticket sweep (PR #1328 r1).
+    nodes = [n for n in nodes
+             if not (n.get("title") or "").startswith((DIGEST_TITLE, _PRECISION_DIGEST_PREFIX))]
+    sweep = swept(nodes)
+    for idx, node in enumerate(nodes):
+        title = node.get("title") or ""
+        outcome = ticket_outcome(node)
+        if outcome is None:
+            continue
+        row = out.setdefault(alert_detector(title), {"worked": 0, "total": 0, "unread": 0,
+                                                     "klass": budget_class(title)})
+        if idx in sweep:
+            row["unread"] += 1
+            continue
+        row["total"] += 1
+        row["worked"] += outcome == "worked"
+    for row in out.values():
+        row["precision"] = row["worked"] / row["total"] if row["total"] else 0.0
+    return out
+
+
+def below_floor(report: dict) -> list:
+    """The detectors that stop filing single tickets. Pure: the rule in one place.
+
+    Spillover is not alert intake and has its own limit (ASK-3949), and an exempt
+    class (security, data loss, red main) always files, so neither is floored.
+    "unknown" is alert_detector's fallback for a line it cannot parse: unrelated
+    alerts pooled under one name, not a detector (0.05 on the live read
+    2026-12-20), so muting it would mute alerts nobody measured.
+    """
+    return sorted(d for d, r in report.items()
+                  if r["klass"] == "budgeted" and d != "unknown"
+                  and r["total"] >= PRECISION_MIN_SAMPLE
+                  and r["precision"] < PRECISION_FLOOR)
+
+
+def fetch_closed_alert_tickets(ln, days: int = PRECISION_WINDOW_DAYS) -> list:
+    nodes: list = []
+    after = None
+    while True:
+        page = ((ln.graphql(PRECISION_QUERY, {"team": TEAM_KEY, "since": f"-P{days}D",
+                                              "after": after}) or {}).get("issues") or {})
+        nodes.extend(page.get("nodes") or [])
+        info = page.get("pageInfo") or {}
+        if not info.get("hasNextPage") or not info.get("endCursor"):
+            return nodes
+        after = info["endCursor"]
+
+
+def precision_snapshot(ln, now: float) -> dict:
+    report = detector_precision(fetch_closed_alert_tickets(ln))
+    return {"computed_at": now, "window_days": PRECISION_WINDOW_DAYS,
+            "floor": PRECISION_FLOOR, "min_sample": PRECISION_MIN_SAMPLE,
+            "detectors": report, "floored": below_floor(report)}
+
+
+def refresh_precision_floor(ln, now: float, force: bool = False) -> str | None:
+    """Rewrite the floor list once a day. The ONE writer of PRECISION_STATE_KEY.
+
+    Never takes a wait: a second caller that finds the lock held skips, because
+    the first one is already writing the same day's read.
+    """
+    prior = _read_state(PRECISION_STATE_KEY)
+    if (not force and prior.get("computed_at")
+            and now - float(prior["computed_at"]) < PRECISION_REFRESH_HOURS * 3600):
+        return None
+    with _fingerprint_lock(PRECISION_STATE_KEY, wait=0) as held:
+        if not held:
+            return None
+        snap = precision_snapshot(ln, now)
+        _write_state(PRECISION_STATE_KEY, snap)
+    return (f"precision floor read: {len(snap['detectors'])} detector(s), "
+            f"below {PRECISION_FLOOR:.0%}: {', '.join(snap['floored']) or 'none'}")
+
+
+def precision_floored(detector: str, now: float) -> dict | None:
+    """The detector's row when the CURRENT floor list holds it, else None."""
+    snap = _read_state(PRECISION_STATE_KEY)
+    try:
+        fresh = now - float(snap.get("computed_at", 0)) < PRECISION_STALE_HOURS * 3600
+    except (TypeError, ValueError):
+        return None
+    if not fresh or detector not in (snap.get("floored") or []):
+        return None
+    return (snap.get("detectors") or {}).get(detector) or {}
+
+
+def _precision_digest(message: str, fp: str, ln, now: float, detector: str,
+                      row: dict) -> tuple[int, str]:
+    """A floored detector's line goes on ITS digest, one open ticket per detector.
+
+    That digest is also the one line in Sana's queue naming the detector to fix or
+    retire: it is created owner:sana with the read in its first paragraph.
+    """
+    worked, total = int(row.get("worked", 0)), int(row.get("total", 0))
+    read = (f"{worked} of {total} closed tickets fixed by a merged PR in the last "
+            f"{PRECISION_WINDOW_DAYS} days")
+    intro = (f"Detector `{detector}` is under the precision floor: {read}, under "
+             f"{PRECISION_FLOOR:.0%} with at least {PRECISION_MIN_SAMPLE} closed "
+             "(ASK-7789). Its alerts land here as comments instead of one ticket "
+             "each. Fix the detector so it stops firing on non-problems, or retire "
+             "it. It files normally again once a 30-day read puts it back over the "
+             "floor.\n\n")
+    slug = hashlib.sha256(detector.encode("utf-8")).hexdigest()[:12]
+    return _digest(message, fp, ln, now, f"below precision floor ({read})",
+                   key=f"precision-digest-{slug}",
+                   title=PRECISION_DIGEST_TITLE.format(detector=detector)[:200],
+                   intro=intro, heading="Below precision floor")
+
+
+def print_precision_report(snap: dict) -> None:
+    rows = sorted(snap["detectors"].items(),
+                  key=lambda kv: (kv[1]["precision"], -kv[1]["total"]))
+    print(f"precision floor (ASK-7789): window {snap['window_days']}d, floor "
+          f"{snap['floor']:.0%}, min sample {snap['min_sample']}, "
+          f"{sum(r['total'] for _, r in rows)} closed alert ticket(s) scored, "
+          f"{sum(r.get('unread', 0) for _, r in rows)} swept unread (burst of "
+          f"{SWEEP_MIN_BATCH} in +/-{SWEEP_WINDOW_SECONDS // 60}m), "
+          f"{len(rows)} detector(s)")
+    for det, r in rows:
+        mark = "DIGEST" if det in snap["floored"] else (
+            "too few" if r["total"] < snap["min_sample"] else (
+                "not floored" if r["klass"] != "budgeted" else "ok"))
+        print(f"  {r['worked']:>3}/{r['total']:<3} {r['precision']:>5.0%}  "
+              f"unread {r.get('unread', 0):<4} "
+              f"{r['klass']:<9} {mark:<11} {det}")
+    print(f"would move to digest: {', '.join(snap['floored']) or 'none'}")
 
 
 def file_alert(message: str, now: float | None = None) -> tuple[int, str]:
@@ -1717,6 +1981,13 @@ def _file_alert_serialized(message: str, fp: str, ln, now: float,
     # THE INTAKE BUDGET (ASK-3948). Here, after the may_create guard and the
     # sustained gate, so only a lock holder that would really create spends a
     # slot, and a repeat on an open ticket (handled above) never touches it.
+    # THE PRECISION FLOOR (ASK-7789). Before the budget, so a floored detector
+    # spends no slot. Budgeted class only: an exempt alert always files.
+    if budget_class(message) == "budgeted":
+        detector = alert_detector(message)
+        low = precision_floored(detector, now)
+        if low is not None:
+            return _precision_digest(message, fp, ln, now, detector, low)
     admit, reason, token = _budget_reserve(message, now)
     if not admit:
         return _digest(message, fp, ln, now, reason)
@@ -1970,6 +2241,26 @@ def recover_alert(message: str, evidence: str = "",
 
 def main(argv: list[str]) -> int:
     args = list(argv[1:])
+    # ASK-7789: the per-detector precision read. --precision-report is read-only
+    # (prints, writes nothing); --precision-refresh also rewrites the floor list.
+    # Both read Linear and never write to it, but a test still gets no live read.
+    if args and args[0] in ("--precision-report", "--precision-refresh"):
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            print("alert-to-linear: REFUSED under pytest (live Linear read)", file=sys.stderr)
+            return EXIT_REFUSED_FIXTURE
+        try:
+            ln, now = _load_linear(), time.time()
+            if args[0] == "--precision-refresh":
+                print(refresh_precision_floor(ln, now, force=True)
+                      or "precision floor: another writer holds the lock; not refreshed")
+                snap = _read_state(PRECISION_STATE_KEY)
+            else:
+                snap = precision_snapshot(ln, now)
+            print_precision_report(snap)
+        except Exception as exc:
+            print(f"alert-to-linear: precision read failed ({exc!r})", file=sys.stderr)
+            return EXIT_FAILED
+        return EXIT_OK
     recovered = False
     evidence = ""
     if args and args[0] == "--recovered":

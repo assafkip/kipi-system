@@ -1083,3 +1083,94 @@ def test_the_shipped_config_litter_list_covers_the_measured_paths(env):
               "q-system/output/rca/rca-ask-401-round-cap-2026-11-10.md",
               "q-system/.q-system/scripts/worktree-reaper.py"):
         assert not mod._all_litter([p], {"litter_paths": pats}), p
+
+
+# ---- ASK-7790: sparse trees, snapshot retries, planned vs done ---------------------
+# 2026-12-20: a dry run listed 13 salvageable trees; --apply removed 1. Every one of
+# the 13 was a sparse checkout. The snapshot built a throwaway index with
+# `read-tree HEAD`, which carries no skip-worktree bits, then `git add -A` refused
+# the untracked files outside the sparse definition (exit 1, stderr discarded).
+# The run printed "kept", exited 0, and the job looked green.
+
+def _sparse_dirty(env, name):
+    wt = env.make(name, merged=True)
+    (wt / "in").mkdir()
+    (wt / "out").mkdir()
+    (wt / "in" / "keep.md").write_text("in\n")
+    (wt / "out" / "tracked.md").write_text("tracked outside the cone\n")
+    git(wt, "add", ".")
+    git(wt, "commit", "-qm", "dirs")
+    git(wt, "push", "-q", "origin", "HEAD:main")
+    git(wt, "sparse-checkout", "set", "--no-cone", "/*", "!/out/")
+    assert not (wt / "out" / "tracked.md").exists()
+    (wt / "out").mkdir(exist_ok=True)
+    (wt / "out" / "new.md").write_text("untracked work outside the cone\n")
+    (wt / "in" / "keep.md").write_text("edited\n")
+    return wt
+
+
+def test_a_sparse_tree_is_salvaged_with_nothing_lost(salv):
+    wt = _sparse_dirty(salv, "sparse")
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert out["removed"] == [os.path.realpath(wt)], out["kept"]
+    row = json.loads((salv.dest / mod.SALVAGE_LOG).read_text().splitlines()[0])
+    ref = row["ref"]
+    assert git(salv.primary, "show", f"{ref}:out/new.md") == "untracked work outside the cone"
+    assert git(salv.primary, "show", f"{ref}:in/keep.md") == "edited"
+    # The skip-worktree file is absent on disk but is NOT a deletion: the old
+    # read-tree index would have recorded every sparse file as deleted.
+    assert git(salv.primary, "show", f"{ref}:out/tracked.md") == "tracked outside the cone"
+
+
+def test_a_snapshot_that_keeps_failing_is_a_failure_and_the_run_is_red(salv, monkeypatch, capsys):
+    wt = _dirty(salv, "dirty")
+    calls = []
+
+    def stuck(tree, gitdir, head, timeout):
+        calls.append(timeout)
+        raise subprocess.TimeoutExpired("git add", timeout)
+
+    monkeypatch.setattr(mod, "_snapshot_attempt", stuck)
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert out["failed"] == [os.path.realpath(wt)] and wt.exists()
+    assert len(calls) == 3 and calls[0] < calls[1] < calls[2]   # each retry changes the cause
+    text = capsys.readouterr().out
+    assert text.count("snapshot attempt") == 3
+    assert "planned=1 done=0" in text
+    assert out["planned"] == 1
+
+
+def test_a_git_error_is_not_retried_unchanged(salv, monkeypatch, capsys):
+    wt = _dirty(salv, "dirty")
+    calls = []
+
+    def broken(tree, gitdir, head, timeout):
+        calls.append(timeout)
+        return None, "fatal: bad object"
+
+    monkeypatch.setattr(mod, "_snapshot_attempt", broken)
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert len(calls) == 1 and out["failed"] == [os.path.realpath(wt)]
+    assert "fatal: bad object" in capsys.readouterr().out
+
+
+def test_main_is_red_when_done_falls_well_short_of_planned(salv, monkeypatch, tmp_path):
+    for n in ("a1", "a2", "a3"):
+        _dirty(salv, n)
+    monkeypatch.setattr(mod, "_snapshot_attempt", lambda *a: (None, "fatal: nope"))
+    monkeypatch.setattr(mod, "reap_hogs", lambda apply: 0)
+    monkeypatch.setattr(mod, "prune_plugin_rows", lambda apply: 0)
+    cfg = tmp_path / "cfg.json"
+    cfg.write_text(json.dumps(salv.cfg))
+    monkeypatch.setattr(mod.time, "time", lambda: LATER)
+    assert mod.main(["--apply", "--config", str(cfg)]) == 1
+
+
+def test_the_probe_line_names_where_bundles_go_instead(salv, monkeypatch, capsys):
+    _dirty(salv, "dirty")
+    fb = salv.tmp / "fallback"
+    salv.cfg["salvage_fallback_dir"] = str(fb)
+    monkeypatch.setattr(mod, "_probe_writable", lambda d, timeout=None: (False, "probe write failed (PermissionError)"))
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert len(out["removed"]) == 1
+    assert f"bundles go to salvage_fallback_dir {os.path.realpath(fb)}" in capsys.readouterr().out
