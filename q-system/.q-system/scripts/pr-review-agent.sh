@@ -222,6 +222,8 @@ CODEX_MODEL="${KIPI_REVIEW_CODEX_MODEL:-gpt-5.6-sol}"
 # The lean half of the claude line (ASK-4743): default on; KIPI_REVIEW_LEAN=0 is the old line.
 . "$SCRIPT_DIR/review-lean-lib.sh"
 review_lean_args "$SCRIPT_DIR"
+# Approval by risk (ASK-7787): a HIGH-risk approval waits for a second signal.
+[ -f "$SCRIPT_DIR/review-risk-lib.sh" ] && . "$SCRIPT_DIR/review-risk-lib.sh"
 
 
 
@@ -653,6 +655,12 @@ post_reviewer_status() {
     "APPROVE"|"APPROVE WITH NITS") state="success" ;;
   esac
   desc="${verdict:-unstated: no verdict parsed from the review}"
+  # ASK-7787: one reviewer approval is not enough for a HIGH-risk change.
+  RISK_HOLD=""
+  if [ "$state" = success ] && [ "$context" = "kipi/reviewer-approved" ] && command -v risk_hold >/dev/null \
+     && ! risk_hold "$sha"; then
+    state="pending"; risk_kick_second_seat "$sha"
+  fi
   # SAY IT IN THE SLOT ITSELF. The page fires once on the transition and is gone;
   # the status description is what a human reads on the PR weeks later. Without
   # this marker a green kipi/codex-approved is indistinguishable from a real
@@ -665,6 +673,7 @@ post_reviewer_status() {
   [ -n "${CARRY_FROM:-}" ] && desc="carried ${CARRY_FROM:0:8}->${sha:0:8}, PR diff unchanged, no new review: $desc"
   # A light-lane approval says so, so it never reads as a model's review (ASK-6245).
   [ -n "${LIGHT_NOTE:-}" ] && desc="light lane, ${LIGHT_NOTE}, no model review: $desc"
+  [ -n "$RISK_HOLD" ] && desc="risk hold (${RISK_HOLD}): $desc"
   desc="$(printf '%.140s' "$desc")"
   # STATUS_REPO_PATH, not {owner}/{repo}: `gh api` resolves those placeholders
   # from the CWD repo and accepts no -R, so an unattended run posted
@@ -689,6 +698,10 @@ post_reviewer_status() {
   fi
   if [ "$rc" = 0 ]; then
     echo "  commit status posted: $context=$state on $sha"
+    # ASK-7787: the advisory seat's approval may be the second signal a hold waits on.
+    if [ "$state" = success ] && [ "$context" != "kipi/reviewer-approved" ] && command -v risk_promote >/dev/null; then
+      risk_promote "$sha"
+    fi
   else
     # gh's own reason, already captured in $err: an expired reviewer token and a
     # network blip need different fixes, and "NO gate moved" alone names neither
