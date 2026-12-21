@@ -103,7 +103,16 @@ if [ -f "$REPO_PATH/.kipi-no-dispatch" ]; then
   if [ "$PACER_SWITCH" -eq 0 ]; then
     printf 'PACER PAUSE: %s/.kipi-no-dispatch is the pacer'"'"'s usage pause, not a kill switch; the dispatcher gates it on the model route\n' "$REPO_PATH"
   else
-    printf 'FAIL kill-switch: %s/.kipi-no-dispatch is present, this repo is off limits\n' "$REPO_PATH"
+    # THE LINE NAMES ITS SOURCE (ASK-7759). From 10:51 PM PT 12-20 to 1:07 AM
+    # 12-21 this file sat in all 9 non-home repos (225 refusal lines) and nothing
+    # recorded who set it: the pacer, the only writer in this repo, logged RUN at
+    # 29 to 31 percent with 0 switches. So the refusal now carries the file's
+    # first line and its modified time, the two facts that trace a writer. What
+    # the switch DOES is unchanged: still one FAIL line, still exit 1.
+    KS_FIRST="$(printf '%s' "${PACER_FIRST:-}" | tr -d '\000-\037' | cut -c1-120)"
+    KS_WHEN="$(date -u -r "$REPO_PATH/.kipi-no-dispatch" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)"
+    printf 'FAIL kill-switch: %s/.kipi-no-dispatch is present, this repo is off limits; first line %s, modified %s\n' \
+      "$REPO_PATH" "$([ -n "$KS_FIRST" ] && printf '"%s"' "$KS_FIRST" || printf '(empty)')" "$KS_WHEN"
     exit 1
   fi
 fi
