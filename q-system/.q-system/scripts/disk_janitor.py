@@ -71,7 +71,8 @@ Test env overrides (all optional): JANITOR_HOME, JANITOR_TMPBASE, JANITOR_NOW
 lsof census), JANITOR_NO_OPENFILES=1 (skip the per-rule lsof +D check),
 JANITOR_NO_NOTIFY=1, JANITOR_REPO (where slack-notify.sh lives),
 JANITOR_CLAUDETMP (the Claude temp root), JANITOR_GH (the gh binary),
-JANITOR_FREE_GB (the free-space reading), JANITOR_PROCS (JSON list of {start, exe},
+JANITOR_FREE_GB (the free-space reading; also the free-disk check before an
+OpenCode VACUUM), the OpenCode db is read under JANITOR_HOME (ASK-7844), JANITOR_PROCS (JSON list of {start, exe},
 or null for an unreadable process table), JANITOR_APPS (where installed apps live). Tests: test_disk_janitor_reclaim.py. JANITOR_NO_UV=1 skips `uv cache prune` (tests set it).
 """
 import argparse
@@ -80,6 +81,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -1193,6 +1195,135 @@ def uv_prune(ctx):
         ctx.log("uv-prune", ctx.home, "skip", reason=str(e))
 
 
+# ----------------------------------------------------------------------------
+# OpenCode event log (ASK-7844)
+#
+# Founder 2026-12-21: "Should we trim the OpenCode database that we don't need?"
+# then "Yeah, do that". ~/.local/share/opencode/opencode.db was 5.27 GB, 4.3 GB
+# of it the append-only `event` table (874k rows); upstream has no retention
+# (anomalyco/opencode 33356, 47223, 61664, closed not planned) and every
+# fleet-run.sh build writes a new session. Proof the rows are not needed here:
+# `opencode export` of one session was byte-identical before and after its 367
+# event rows went, because the chat is read from `message` and `part`. That proof
+# only covers a store with no sync, so each guard below refuses the cases it does
+# not cover. A refusal is a logged skip, never a janitor error: a busy or odd db
+# must not turn the 04:30 run red. Only `event` rows are ever deleted.
+
+OPENCODE_EVENTS = "opencode-events"
+OPENCODE_IDLE_HOURS = 6.0
+# VACUUM rewrites the whole file (it needs the db's size again in free disk), and
+# SQLite reuses free pages for new events anyway. Under 1 GB of freelist the
+# rewrite costs more than it returns; the first trim freed ~2.9 GB, a day of
+# fleet runs frees far less, so the rewrite happens when a backlog is real.
+OPENCODE_VACUUM_FREELIST_BYTES = 1e9    # disk-janitor.json opencode_vacuum_min_gb overrides
+OPENCODE_SCHEMA = {"session": ("id", "time_updated"), "event": ("aggregate_id",),
+                   "message": ("session_id",), "part": ("session_id",),
+                   "workspace": ("id",), "session_share": ("session_id",)}
+
+
+def _opencode_db(ctx):
+    return os.path.join(ctx.home, ".local", "share", "opencode", "opencode.db")
+
+
+def _opencode_db_open(ctx, db):
+    """True when a live process holds the db, its WAL or its shm; None when the
+    census failed (unknown is never "closed")."""
+    if not ctx.live_ok:
+        return None
+    real = os.path.realpath(db)
+    return any(p in ctx.live_set for p in (real, real + "-wal", real + "-shm"))
+
+
+def opencode_event_trim(ctx):
+    """Delete `event` rows of OpenCode sessions idle over opencode_idle_hours,
+    then VACUUM when the freelist is worth it. Returns the one report line."""
+    name = OPENCODE_EVENTS
+    db = _opencode_db(ctx)
+    if not os.path.isfile(db):
+        ctx.log(name, db, "skip", reason="no opencode db")
+        return "%s: skip, no db at %s" % (name, db)
+    try:
+        idle_h = float(ctx.config.get("opencode_idle_hours", OPENCODE_IDLE_HOURS))
+    except (TypeError, ValueError):
+        idle_h = OPENCODE_IDLE_HOURS
+    try:
+        vac_min = float(ctx.config.get("opencode_vacuum_min_gb", OPENCODE_VACUUM_FREELIST_BYTES / 1e9)) * 1e9
+    except (TypeError, ValueError):
+        vac_min = float(OPENCODE_VACUUM_FREELIST_BYTES)
+
+    def skip(why):
+        ctx.counts.setdefault(name, {})["skip"] = 1
+        ctx.log(name, db, "skip", reason=why)
+        return "%s: skip, %s" % (name, why)
+
+    try:
+        # --dry opens read-only, so the live proof cannot write the store.
+        uri = "file:%s%s" % (db, "?mode=ro" if ctx.mode != "apply" else "")
+        con = sqlite3.connect(uri, uri=True, timeout=2, isolation_level=None)
+    except sqlite3.Error as e:
+        return skip("cannot open (%s)" % e)
+    try:
+        con.execute("PRAGMA busy_timeout=2000")
+        for table, cols in sorted(OPENCODE_SCHEMA.items()):
+            have = set(r[1] for r in con.execute("PRAGMA table_info(%s)" % table))
+            missing = [c for c in cols if c not in have]
+            if missing:
+                return skip("schema: %s lacks %s" % (table, ",".join(missing)))
+        n = dict((t, con.execute("SELECT count(*) FROM (SELECT 1 FROM %s LIMIT 1)" % t).fetchone()[0])
+                 for t in ("message", "part", "workspace", "session_share"))
+        if not n["message"] or not n["part"]:
+            return skip("refused: message or part is empty; events may be the only copy")
+        if n["workspace"] or n["session_share"]:
+            return skip("refused: workspace or session_share rows exist; the export proof does not cover sync")
+        cutoff_ms = int((ctx.now - idle_h * 3600) * 1000)
+        ids = [r[0] for r in con.execute(
+            "SELECT id FROM session WHERE time_updated < ? ORDER BY time_updated", (cutoff_ms,))]
+        rows = con.execute("SELECT count(*) FROM event WHERE aggregate_id IN "
+                           "(SELECT id FROM session WHERE time_updated < ?)", (cutoff_ms,)).fetchone()[0]
+        page = con.execute("PRAGMA page_size").fetchone()[0]
+        size0 = os.path.getsize(db)
+        deleted = 0
+        if ctx.mode == "apply":
+            for k, sid in enumerate(ids, 1):
+                deleted += con.execute("DELETE FROM event WHERE aggregate_id = ?", (sid,)).rowcount
+                if k % 25 == 0:
+                    # A 4 GB delete in one go grew the WAL to GBs; checkpoint as it goes.
+                    con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        # A dry run deletes nothing, so it reports the freelist as it is now.
+        freelist = con.execute("PRAGMA freelist_count").fetchone()[0] * page
+        held = _opencode_db_open(ctx, db)
+        if freelist < vac_min:
+            vac = "no vacuum (freelist %.2f GB < %.2f GB)" % (freelist / 1e9, vac_min / 1e9)
+        elif held is None:
+            vac = "no vacuum (lsof census failed; cannot tell if opencode has the db open)"
+        elif held:
+            vac = "no vacuum (an opencode process has the db open)"
+        elif free_gb(os.path.dirname(db)) * 1e9 < size0:
+            vac = "no vacuum (free disk under the db size %.2f GB)" % (size0 / 1e9)
+        elif ctx.mode != "apply":
+            vac = "would vacuum (freelist %.2f GB)" % (freelist / 1e9)
+        else:
+            con.execute("VACUUM")
+            con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            vac = "vacuumed"
+        size1 = os.path.getsize(db)
+        ctx.counts[name] = {"sessions": len(ids), "rows": deleted if ctx.mode == "apply" else rows}
+        if size0 > size1:
+            ctx.bytes[name] = size0 - size1
+        verb = "deleted" if ctx.mode == "apply" else "would delete"
+        ctx.log(name, db, "trim" if ctx.mode == "apply" else "plan", nbytes=size0 - size1,
+                reason="%s %d event rows from %d sessions idle over %gh; %s" % (
+                    verb, ctx.counts[name]["rows"], len(ids), idle_h, vac))
+        return "%s: %s %d event rows from %d sessions idle over %gh; db %.2f GB; %s" % (
+            name, verb, ctx.counts[name]["rows"], len(ids), idle_h, size1 / 1e9, vac)
+    except sqlite3.Error as e:
+        # "database is locked" after the 2s busy timeout lands here: skip this run.
+        return skip("sqlite: %s" % e)
+    finally:
+        con.close()
+
+
 def free_gb(path):
     fake = os.environ.get("JANITOR_FREE_GB")
     if fake:
@@ -1307,11 +1438,14 @@ def main(argv=None):
         for r in RULES:
             print("%-26s %-4s age>=%-5s git=%s open=%s  %s" % (
                 r.name, r.kind, "%gd" % r.min_age_days, r.git_gate, r.open_files_gate, ", ".join(r.parents)))
+        print("%-26s rows idle>=%gh (opencode_idle_hours)  ~/.local/share/opencode/opencode.db" % (
+            OPENCODE_EVENTS, OPENCODE_IDLE_HOURS))
         return 0
 
     wanted = [s.strip() for s in args.rules.split(",") if s.strip()]
     rules = [r for r in RULES if not wanted or r.name in wanted]
-    unknown = set(wanted) - set(r.name for r in RULES)
+    args.opencode = not wanted or OPENCODE_EVENTS in wanted
+    unknown = set(wanted) - set(r.name for r in RULES) - {OPENCODE_EVENTS}
     if unknown:
         print("unknown rules: %s" % ", ".join(sorted(unknown)), file=sys.stderr)
         return 2
@@ -1370,6 +1504,7 @@ def run_janitor(mode, rules, args, trigger="run"):
     before = free_gb(ctx.home)
     for rule in rules:
         run_rule(ctx, rule)
+    oc_line = opencode_event_trim(ctx) if getattr(args, "opencode", True) else ""
     if ctx.mode == "apply":
         prune_worktrees(ctx)
         uv_prune(ctx)
@@ -1383,7 +1518,7 @@ def run_janitor(mode, rules, args, trigger="run"):
                "free_gb_after": round(after, 2), "targets": n_delete,
                "bytes": total_bytes, "errors": ctx.errors, "rules": ctx.counts,
                "report_only_targets": n_report, "report_only_bytes": ctx.report_bytes,
-               "shared_bytes_not_freed": ctx.shared_bytes}
+               "shared_bytes_not_freed": ctx.shared_bytes, "opencode": oc_line}
     _append_json(ctx.log_path, {"ts": _iso(time.time()), "summary": summary})
 
     if args.json:
@@ -1399,6 +1534,8 @@ def run_janitor(mode, rules, args, trigger="run"):
                 extra = "  (report-only: would free %.2f GB)" % (ctx.report_bytes[name] / 1e9)
             print("  %-26s %s  %.2f GB%s" % (name, " ".join("%s=%d" % kv for kv in sorted(c.items())),
                                             ctx.bytes.get(name, 0) / 1e9, extra))
+        if oc_line:
+            print("  " + oc_line)
         if ctx.shared_bytes:
             print("  shared with an app (APFS clone, not counted as freed): %.2f GB du" % (
                 sum(ctx.shared_bytes.values()) / 1e9))
