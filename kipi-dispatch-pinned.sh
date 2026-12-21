@@ -187,7 +187,9 @@ fi
 # REFUSES rather than forces. See the header. One function, because the fill
 # loops below advance again when a pass reports STALE (ASK-7444).
 advance_pinned() { git -C "$PINNED" checkout --detach --quiet origin/main 2>>"$LOG"; }
+ADVANCE_OK=1
 if ! advance_pinned; then
+  ADVANCE_OK=0
   say "could not advance $PINNED to origin/main (dirty or diverged); dispatch's stale guard will refuse"
 fi
 
@@ -229,9 +231,16 @@ FILL_MAX="${KIPI_DISPATCH_FILL_MAX:-16}"
 # the guard keeps its teeth: the re-run pass checks freshness again itself.
 STALE_RETRY_MAX="${KIPI_DISPATCH_STALE_RETRY_MAX:-2}"
 stale_retries=0
-stale_retry_left() { [ "$stale_retries" -lt "$STALE_RETRY_MAX" ] && echo 1 || echo 0; }
+# A retry is offered only while the checkout CAN advance: a pass told "retry left"
+# does not page, so offering one to a checkout that cannot move would silence the
+# stale-checkout page every tick (PR #1362 r1, major).
+stale_retry_left() {
+  if [ "${ADVANCE_OK:-0}" = "1" ] && [ "$stale_retries" -lt "$STALE_RETRY_MAX" ]; then echo 1; else echo 0; fi
+}
 stale_readvance() {  # -> 0 when the pass just run said stale=1 and the checkout moved again
   case "$verdict" in stale=1*) ;; *) return 1 ;; esac
+  # The pass was told no retry was left, so it paged itself: end the tick.
+  [ "${ADVANCE_OK:-0}" = "1" ] || { say "the pinned checkout cannot advance and the pass has paged; ending the tick"; return 1; }
   if [ "$stale_retries" -ge "$STALE_RETRY_MAX" ]; then
     say "origin/main moved again mid-tick after $stale_retries re-advance(s); ending the tick"
     return 1
@@ -241,8 +250,11 @@ stale_readvance() {  # -> 0 when the pass just run said stale=1 and the checkout
     say "origin/main moved mid-tick: advanced $PINNED to $(git -C "$PINNED" rev-parse --short HEAD 2>/dev/null), running the pass again ($stale_retries of $STALE_RETRY_MAX)"
     return 0
   fi
-  say "origin/main moved mid-tick and $PINNED could not advance (dirty or diverged); ending the tick"
-  return 1
+  # Run the pass once more, told no retry is left, so its own stale-checkout page
+  # goes out through page_once as it did before this block existed.
+  ADVANCE_OK=0
+  say "origin/main moved mid-tick and $PINNED could not advance (dirty or diverged); running the pass once more so it pages"
+  return 0
 }
 # --- STALE READVANCE:END ---
 pass=0; rc=0; started=0; started_pids=""

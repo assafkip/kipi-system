@@ -363,11 +363,13 @@ build_stale_fixture() {
 #!/bin/bash
 echo "DISPATCH_RAN pass=$KIPI_DISPATCH_PASS retry=${KIPI_DISPATCH_STALE_RETRY:-}"
 merge() {
-  git -C "$STALE_UP" -c user.email=t@t -c user.name=t commit -q --allow-empty -m merged
+  date +%s%N >> "$STALE_UP/f.txt"
+  git -C "$STALE_UP" -c user.email=t@t -c user.name=t commit -q -am merged
   git -C "$STALE_MAIN" fetch -q origin
 }
 case "${STALE_MODE:-}:$KIPI_DISPATCH_PASS" in
   once:2) [ -e "$STALE_UP/.merged" ] || { touch "$STALE_UP/.merged"; merge; } ;;
+  dirty:2) [ -e "$STALE_UP/.merged" ] || { touch "$STALE_UP/.merged"; echo local >> "$KIPI_REPO/f.txt"; merge; } ;;
   always:*) merge ;;
 esac
 if [ "$(git -C "$KIPI_REPO" rev-list --count HEAD..origin/main)" -gt 0 ]; then
@@ -375,6 +377,7 @@ if [ "$(git -C "$KIPI_REPO" rev-list --count HEAD..origin/main)" -gt 0 ]; then
 fi
 printf 'entered=r%s repos=3 dispatched=\n' "$KIPI_DISPATCH_PASS" > "$KIPI_DISPATCH_PASS_FILE"
 STUB
+  echo one > "$root/upstream/f.txt"
   git -C "$root/upstream" add -A
   git -C "$root/upstream" -c user.email=t@t -c user.name=t commit -qm init
   git clone -q "$root/upstream" "$root/main"
@@ -394,8 +397,17 @@ stale_run always "$WRAPPER"
   && [ "$(printf '%s\n' "$outs" | grep -o 'retry=[01]' | tr '\n' ' ')" = "retry=1 retry=1 retry=0 " ] \
   && ok "T11b at most 2 re-advances a tick, and the pass after the last one is told no retry is left (it pages)" \
   || bad "T11b the re-advance cap" "runs: $(fill_runs "$outs"); out: $(printf '%s' "$outs" | tr '\n' '|')"
+# T11c (PR #1362 r1 major): a re-advance that cannot move the checkout (a dirty
+# tree) must not leave the stale page suppressed: the pass is run once more, told
+# no retry is left (retry=0), which is the pass that pages.
+stale_run dirty "$WRAPPER"
+[ "$(printf '%s\n' "$outs" | grep -o 'retry=[01]' | tr '\n' ' ')" = "retry=1 retry=1 retry=0 " ] \
+  && grep -q 'could not advance (dirty or diverged); running the pass once more so it pages' "$RS/log" \
+  && grep -q 'cannot advance and the pass has paged; ending the tick' "$RS/log" \
+  && ok "T11c a checkout that cannot re-advance gets one more pass told no retry is left (it pages), then the tick ends" \
+  || bad "T11c a failed re-advance pages" "out: $(printf '%s' "$outs" | tr '\n' '|'); log: $(tr '\n' '|' < "$RS/log")"
 # Mutants: no re-advance at all (T11a must go red); a cap of 5 (T11b must go red).
-python3 - "$WRAPPER" "$RF/no-readvance.sh" "$RF/cap5.sh" <<'PY'
+python3 - "$WRAPPER" "$RF/no-readvance.sh" "$RF/cap5.sh" "$RF/silent.sh" <<'PY'
 import sys
 src = open(sys.argv[1]).read()
 a = '  case "$verdict" in stale=1*) ;; *) return 1 ;; esac\n'
@@ -403,6 +415,9 @@ b = '[ "$stale_retries" -ge "$STALE_RETRY_MAX" ]'
 assert a in src and b in src, "the STALE READVANCE lines moved; re-point T11-neg"
 open(sys.argv[2], "w").write(src.replace(a, '  return 1\n', 1))
 open(sys.argv[3], "w").write(src.replace(b, '[ "$stale_retries" -ge 5 ]', 1))
+c = '  ADVANCE_OK=0\n  say "origin/main moved mid-tick and $PINNED could not advance (dirty or diverged); running the pass once more so it pages"\n  return 0\n'
+assert c in src, "the failed re-advance lines moved; re-point T11-neg3"
+open(sys.argv[4], "w").write(src.replace(c, '  say "origin/main moved mid-tick and $PINNED could not advance (dirty or diverged); running the pass once more so it pages"\n  return 1\n', 1))
 PY
 stale_run once "$RF/no-readvance.sh"
 [ "$(fill_runs "$outs")" = "2" ] \
@@ -412,6 +427,10 @@ stale_run always "$RF/cap5.sh"
 [ "$(fill_runs "$outs")" != "3" ] \
   && ok "T11-neg2 a cap of 5 runs $(fill_runs "$outs") passes, so T11b is load-bearing" \
   || bad "T11-neg2 the cap-5 mutant behaves like the fix" "runs: $(fill_runs "$outs")"
+stale_run dirty "$RF/silent.sh"
+[ "$(printf '%s\n' "$outs" | grep -o 'retry=[01]' | tr '\n' ' ')" != "retry=1 retry=1 retry=0 " ] \
+  && ok "T11-neg3 a failed re-advance that just ends the tick never runs a retry=0 pass, so T11c is load-bearing" \
+  || bad "T11-neg3 the silent mutant behaves like the fix" "out: $(printf '%s' "$outs" | tr '\n' '|')"
 
 [ "$fails" -eq 0 ] && { echo "PASS: dispatch-pinned"; exit 0; }
 echo "FAIL: $fails check(s)"; exit 1
