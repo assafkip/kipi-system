@@ -2161,17 +2161,13 @@ def main(argv=None) -> int:
         caps = {k: v for k, v in caps.items() if k == args.issue}
     fixture_mode = args.fixture is not None
     worker_log = Path(args.fixture) if args.fixture else WORKER_LOG
-    refusal_causes, refusal_counts = worker_refusal_scan(worker_log)
+    refusal_causes = worker_refusal_causes(worker_log)
     if fixture_mode:
         for issue, check in refusal_causes.items():
             caps.setdefault(issue, [f"worker-refusal:{check}"])
     active = {check: issues for check, issues in fleet_refusal_groups(refusal_causes).items()
               if any(issue in caps for issue in issues)}
     fleet_checks = {issue: check for check, issues in active.items() for issue in issues}
-    dominant = max(active, key=lambda check: len(active[check]), default="")
-    for issue, count in refusal_counts.items():
-        if issue in caps and issue not in fleet_checks and dominant and count >= FLEET_MIN_TICKETS:
-            fleet_checks[issue] = dominant
     group_targets = {}
     for check, issues in sorted(active.items()):
         target, line = file_fleet_ticket(check, issues, args.apply)

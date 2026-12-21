@@ -1346,10 +1346,13 @@ def case_fleet_refusal(script: Path = LADDER) -> bool:
                          f"edits was refused (see /tmp/linear-worker.log); edits left in /tmp/ASK-4\n")
         out = ladder(env, "--fixture", "--apply", script=script)
         state = json.loads(Path(env["CAP_LADDER_STATE"]).read_text())
-        pin("fleet refusal: a ticket repeatedly refused during the fleet incident is held, not split",
-            (state.get("ASK-4") or {}).get("decision", {}).get("target") == "ASK-9000"
+        relates = {tuple(w[k] for k in ("blocker", "blocked")) for w in writes(env) if w["op"] == "relate"}
+        pin("fleet refusal: a ticket refused by a different check climbs on its own, never on the fleet ticket",
+            (state.get("ASK-4") or {}).get("decision", {}).get("target") != "ASK-9000"
+            and not (state.get("ASK-4") or {}).get("held", False)
             and len(log(env, "fleet-alert")) == 1
-            and not any(w["op"] == "state" for w in writes(env)), (out[-400:], state.get("ASK-4")))
+            and ("ASK-9000", "ASK-4") not in relates
+            and "ASK-4: rung 0 (fleet-refusal)" not in out, (out[-400:], state.get("ASK-4")))
     return not bad
 
 
@@ -1379,6 +1382,20 @@ def case_mutant() -> None:
         shutil.copy(LEDGER, Path(td) / "attempts-ledger.py")
         shutil.copy(SCRIPTS / "linear-sync.py", Path(td) / "linear-sync.py")
         check("mutant 3: a ladder that calls two tickets a fleet turns the threshold case red",
+              case_fleet_refusal(script=mut) is False)
+    with tempfile.TemporaryDirectory() as td:
+        mut = Path(td) / "cap-ladder.py"
+        src = LADDER.read_text()
+        anchor = "    fleet_checks = {issue: check for check, issues in active.items() for issue in issues}\n"
+        fallback = ("    dominant = max(active, key=lambda check: len(active[check]), default=\"\")\n"
+                    "    for issue, count in worker_refusal_scan(worker_log)[1].items():\n"
+                    "        if issue in caps and issue not in fleet_checks and dominant and count >= FLEET_MIN_TICKETS:\n"
+                    "            fleet_checks[issue] = dominant\n")
+        write_ladder_copy(mut, src.replace(anchor, anchor + fallback, 1))
+        check("mutant 4: the cross-check assignment copy really differs", mut.read_text() != src)
+        shutil.copy(LEDGER, Path(td) / "attempts-ledger.py")
+        shutil.copy(SCRIPTS / "linear-sync.py", Path(td) / "linear-sync.py")
+        check("mutant 4: holding a ticket on a different check's fleet ticket turns the mixed-check case red",
               case_fleet_refusal(script=mut) is False)
 
 
