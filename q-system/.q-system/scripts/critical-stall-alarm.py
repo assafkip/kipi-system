@@ -61,7 +61,7 @@ OPEN_EXCLUDE = ["completed", "canceled"]
 
 Q = """query($n:[Float!],$a:String){issues(first:50,after:$a,filter:{
  team:{key:{eq:"ASK"}},number:{in:$n},state:{type:{nin:["completed","canceled"]}}}){
- nodes{identifier title createdAt state{type}
+ nodes{identifier title createdAt description state{type} labels{nodes{name}}
    history(first:100){nodes{createdAt toState{id}}}
    comments(first:100){nodes{createdAt}}
    attachments(first:100){nodes{createdAt updatedAt}}}
@@ -142,7 +142,8 @@ def stalled(nodes: list, now: datetime) -> list:
         idle = (now - lt).total_seconds() / 60
         if idle >= STALL_MINUTES:
             out.append({"id": n["identifier"], "title": n.get("title") or "",
-                        "idle_min": int(idle)})
+                        "idle_min": int(idle), "description": n.get("description") or "",
+                        "labels": {l.get("name") for l in (n.get("labels") or {}).get("nodes") or []}})
     return out
 
 
@@ -254,13 +255,103 @@ def escalate(ticket: str, action: str, source: str, why: str) -> str:
         return "already"
     if ACTIONS[action](ticket, why) != 0:
         return "failed"
+    record_escalation(ticket, action, source, why)
+    return "escalated"
+
+
+def record_escalation(ticket: str, action: str, source: str, why: str) -> None:
+    """Append one audit row. The only writer of escalations.jsonl."""
     path = escalations_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     row = {"at": now_utc().strftime("%Y-%m-%dT%H:%M:%SZ"), "ticket": ticket,
            "action": action, "source": source, "why": why}
     with path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(row, sort_keys=True) + "\n")
-    return "escalated"
+
+
+# ---------------------------------------------------------------------------
+# HAND-OFF TO THE FLEET (ASK-7836)
+# ---------------------------------------------------------------------------
+# THE SCAR. 2026-12-21: 85 critical tickets were stalled, every one alerted and
+# every one raised to Urgent, and none moved. The alert went to a queue nobody
+# was draining, and the Urgent raise changed nothing the worker reads: ready() in
+# linear-worker.sh takes only owner:sana tickets with a Definition of Ready, and
+# none of the 85 had the label. ASK-7808 sat idle 8 hours. So a stall now also
+# makes the ticket one the worker WILL take; pick_order_key already ranks a
+# critical ticket first, so making it eligible is the whole fix.
+#
+# Idempotent on the ticket's own state, not on a once-row: a ticket that already
+# has owner:sana and a DoR is not written, and one whose label someone removed is
+# handed off again on the next stall. Each write is one escalations.jsonl row.
+#
+# NOT TOUCHED: a ticket a live lane holds (an interactive session is on it, and
+# two writers on one branch is ASK-4095's scar), and a ticket labelled owner:assaf
+# (a founder routing; relabelling it would overrule him, and the worker skips it).
+# No comment is posted: a comment counts as a touch in last_touch(), so it would
+# hide the stall it reports.
+FLEET_LABEL = "owner:sana"
+FOUNDER_LABEL = "owner:assaf"
+DOR_MARK = "Definition of Ready"  # the substring linear-worker.sh ready() tests
+DESC_UPDATE = ("mutation($id:String!,$input:IssueUpdateInput!){issueUpdate(id:$id,"
+               "input:$input){success}}")
+
+
+def live_lane_ids(now: datetime) -> set:
+    """Tickets an interactive lane holds now, through lane-mark.py's own reader
+    (live_lanes, the function lanes.state is derived from), so "live" has one
+    definition. No lanes dir means no lanes. Any other failure raises: the caller
+    then hands off nothing, because a lane it cannot see may be live."""
+    lm = _load("lane_mark_for_stall", HERE / "lane-mark.py")
+    try:
+        return {issue for issue, _pr, _wt in lm.live_lanes(now)}
+    except FileNotFoundError:
+        return set()
+
+
+def dor_stub(row: dict) -> str:
+    return ("\n\n## Definition of Ready\n\n"
+            f"> Stub written by critical-stall-alarm.py (ASK-7836): this critical ticket was idle "
+            f"{row['idle_min']} min with no Definition of Ready, so it went to the fleet. "
+            "The description above is the spec.\n\n"
+            f"- **Outcome:** {row['title']}\n"
+            "- **Files:** unknown\n"
+            "- **Check:** the acceptance the description states; where it names none, the "
+            "worker's recon pass writes one before any edit.\n"
+            "- **Not doing:** anything the description does not ask for.\n")
+
+
+def hand_to_fleet(row: dict, lanes: set) -> str:
+    """'handed', 'ready', 'lane-held', 'founder' or 'failed'."""
+    if row["id"] in lanes:
+        return "lane-held"
+    if FOUNDER_LABEL in row["labels"]:
+        return "founder"
+    has_dor = DOR_MARK in row["description"]
+    if FLEET_LABEL in row["labels"] and has_dor:
+        return "ready"
+    ls = _load("ls_for_handoff", HERE / "linear-sync.py")
+    done = []
+    try:
+        # DoR BEFORE the label: a ticket the worker sees as owner:sana with no DoR
+        # is held "no-dor" (linear-worker.sh), which costs a dispatch pass.
+        if not has_dor:
+            res = ls.graphql(DESC_UPDATE, {"id": row["id"], "input": {
+                "description": row["description"] + dor_stub(row)}}) or {}
+            if not (res.get("issueUpdate") or {}).get("success"):
+                return "failed"
+            done.append("dor-stub")
+        if FLEET_LABEL not in row["labels"]:
+            # cmd_label is linear-sync's label writer: read-modify-write of the full
+            # labelIds set, so no existing label is dropped, and it checks the result.
+            if ls.cmd_label(argparse.Namespace(issue=row["id"], name=FLEET_LABEL)) != 0:
+                return "failed"
+            done.append(FLEET_LABEL)
+    except Exception:  # noqa: BLE001 - a failed hand-off is retried on the next run
+        return "failed"
+    record_escalation(row["id"], "fleet", "critical-stall",
+                      f"idle {row['idle_min']} min; added {', '.join(done)} so the worker "
+                      "takes it first (pick_order_key)")
+    return "handed"
 
 
 def open_alert(message: str, label: str) -> str:
@@ -335,12 +426,29 @@ def main(argv=None) -> int:
     # record was one day long, so every morning re-filed the same stalled ticket and
     # alert-to-linear counted a repeat. A ticket that moved drops its row, so a NEW
     # stall later is a new filing, not an escalation of the old one.
+    try:
+        lanes = live_lane_ids(now)
+        lanes_ok = True
+    except Exception as exc:  # noqa: BLE001 - unseen lanes: hand off nothing this run
+        print(f"critical-stall: lanes unreadable, no hand-off this run: {str(exc)[:200]}",
+              file=sys.stderr)
+        lanes, lanes_ok = set(), False
     live = {r["id"] for r in rows}
     rec = {k: v for k, v in load_record(path).items() if k in live}
     save_record(path, rec)
     failed = 0
     tally = {"filed": 0, "escalated": 0, "already": 0}
+    fleet = {"handed": 0, "ready": 0, "lane-held": 0, "founder": 0}
     for r in rows:
+        if lanes_ok:
+            got = hand_to_fleet(r, lanes)
+            if got == "failed":
+                failed += 1
+                print(f"  {r['id']}: hand-off to the fleet FAILED", file=sys.stderr)
+            else:
+                fleet[got] += 1
+                if got == "handed":
+                    print(f"  {r['id']}: HANDED to the fleet (owner:sana, DoR), idle {r['idle_min']} min")
         if r["id"] in rec:
             # Second sighting of a filed stall: the alert did not move it. Raise it.
             got = escalate(r["id"], "urgent", "critical-stall",
@@ -366,7 +474,8 @@ def main(argv=None) -> int:
     # today" line was 1,490 lines of a counter.
     print(f"critical-stall: {len(rows)} stalled, {tally['filed']} filed, "
           f"{tally['escalated']} escalated now, {tally['already']} escalated earlier, "
-          f"{failed} failed")
+          f"{fleet['handed']} handed to the fleet, {fleet['lane-held']} lane-held, "
+          f"{fleet['founder']} founder-routed, {failed} failed")
     return 6 if failed else 0
 
 
