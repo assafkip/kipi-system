@@ -59,19 +59,22 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ACCOUNTS_PATH = os.path.join(os.path.dirname(HERE), "config", "claude-accounts.json")
 
-# PR #667's account rule, word for word: this account's usage or login, nothing else.
-ACCOUNT_STATUSES = frozenset({401, 403, 429})
-ACCOUNT_TEXT = re.compile(
-    r"weekly limit|session limit|usage limit|rate limit|please run /login|not logged in"
-    r"|invalid api key|authentication_error|failed to authenticate|oauth session expired", re.I)
-HEAD = 300
+# The shared account-move rule lives in kipi-core's voiceloop, which chief already
+# loads at runtime. One predicate and one order for both consumers.
+_KIPI_CORE = os.path.abspath(os.path.join(HERE, "..", "..", "..", "plugins", "kipi-core"))
+if os.path.isdir(_KIPI_CORE) and _KIPI_CORE not in sys.path:
+    sys.path.insert(0, _KIPI_CORE)
+from voiceloop import claude_accounts  # noqa: E402
+
+# PR #667's account rule, word for word, now in the shared module.
+ACCOUNT_STATUSES = claude_accounts.ACCOUNT_STATUSES
+ACCOUNT_TEXT = claude_accounts.ACCOUNT_TEXT
+HEAD = claude_accounts.HEAD
 # The exit-0 addition: every line is the CLI's own sentence, anchored from its first word
 # like env-failure-lib.sh's ENV_LINE_RE. Unanchored, "Done. The client retries on a rate
 # limit." read as a limit.
-NOTICE_LINE = re.compile(
-    r"^\s{0,3}((you've |you have )?hit your (weekly|usage|session|\d{1,3}-hour) limit"
-    r"|(claude ai )?usage limit reached)\b.{0,160}$", re.I)
-NOTICE_MAX = 400
+NOTICE_LINE = claude_accounts.NOTICE_LINE
+NOTICE_MAX = claude_accounts.NOTICE_MAX
 # How long a mark sends runs past an account. Expiry costs one fast refused call.
 MARK_TTL = 3600
 KEEP = 4096
@@ -80,23 +83,21 @@ KEEP = 4096
 # ----------------------------------------------------------------- accounts ----
 def default_dir():
     """The interactive login's dir. KIPI_DEFAULT_CONFIG_DIR is the test seam."""
-    return os.path.expanduser(os.environ.get("KIPI_DEFAULT_CONFIG_DIR") or "~/.claude")
+    return claude_accounts.default_dir()
 
 
 def accounts(path=None):
     """The listed account dirs that exist, in order. An unreadable file is no list."""
-    try:
-        with open(path or os.environ.get("KIPI_CLAUDE_ACCOUNTS") or ACCOUNTS_PATH,
-                  encoding="utf-8") as fh:
-            listed = json.load(fh).get("accounts") or []
-    except (OSError, ValueError, AttributeError):
-        return []
-    dirs = [os.path.expanduser(str(a)) for a in listed if str(a).strip()]
-    return [d for d in dirs if os.path.isdir(d)]
+    return claude_accounts.accounts(path, default=ACCOUNTS_PATH)
 
 
 def _same(a, b):
     return os.path.realpath(a) == os.path.realpath(b)
+
+
+def same_account(a, b):
+    """Whether two config dirs / envs are the same claude.ai account."""
+    return claude_accounts.same_account(a, b)
 
 
 def account_of(env):
@@ -115,7 +116,7 @@ def label(account):
 
 def env_for(account, env):
     """`env` on `account`. The interactive login runs with the variable unset (PR #667)."""
-    out = dict(env)
+    out = claude_accounts.normalize_env(env)
     if _same(account, default_dir()):
         out.pop("CLAUDE_CONFIG_DIR", None)
     else:
@@ -418,12 +419,9 @@ def account_out(proc):
     if proc is None:
         return False
     failed, status, text, whole = said(proc)
-    if failed:
-        return (isinstance(status, int) and status in ACCOUNT_STATUSES) \
-            or bool(ACCOUNT_TEXT.search(text))
-    lines = [ln for ln in whole.splitlines() if ln.strip()]
-    return (bool(lines) and len(whole) <= NOTICE_MAX
-            and all(NOTICE_LINE.match(ln) for ln in lines))
+    return claude_accounts.should_move(
+        {"failed": failed, "api_error_status": status, "text": text, "whole": whole}
+    ) is not None
 
 
 is_limit = account_out  # the name the round-1 callers and tests read
