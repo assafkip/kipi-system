@@ -1486,3 +1486,11 @@ def test_a_fixture_state_dir_never_starts_a_live_read(isolated_state, monkeypatc
     monkeypatch.setattr(mod.subprocess, "Popen", lambda *a, **k: started.append(a))
     assert mod._spawn_precision_refresh(1000.0) is None
     assert started == []
+
+
+def test_the_unknown_bucket_is_never_floored():
+    """alert_detector's fallback pools unparsable lines; it names no detector."""
+    nodes = [_node("12345 #6789", "canceled")] * 12
+    report = mod.detector_precision(nodes)
+    assert list(report) == ["unknown"] and report["unknown"]["klass"] == "budgeted"
+    assert mod.below_floor(report) == []

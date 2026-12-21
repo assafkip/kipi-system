@@ -1692,9 +1692,12 @@ def below_floor(report: dict) -> list:
 
     Spillover is not alert intake and has its own limit (ASK-3949), and an exempt
     class (security, data loss, red main) always files, so neither is floored.
+    "unknown" is alert_detector's fallback for a line it cannot parse: unrelated
+    alerts pooled under one name, not a detector (0.05 on the live read
+    2026-12-20), so muting it would mute alerts nobody measured.
     """
     return sorted(d for d, r in report.items()
-                  if r["klass"] == "budgeted"
+                  if r["klass"] == "budgeted" and d != "unknown"
                   and r["total"] >= PRECISION_MIN_SAMPLE
                   and r["precision"] < PRECISION_FLOOR)
 
