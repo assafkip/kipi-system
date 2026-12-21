@@ -3101,6 +3101,50 @@ def detect_sweep_degraded(_ctx) -> list:
     return sweep_findings(read_sweep_history(), reach=read_reach_audit())
 
 
+def _job_effect_module():
+    """job_effect.py beside this file: the one writer of receipts and the one verdict."""
+    import importlib.util as _ilu
+    spec = _ilu.spec_from_file_location("job_effect", Path(__file__).resolve().parent / "job_effect.py")
+    mod = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def job_effect_findings(config=None, now=None) -> list:
+    """One finding per RED job, keyed by its label (ASK-7791).
+
+    The reaper exited 0 for 54 runs while doing 0 of 13 (rca-worktree-reaper-silent-
+    noop-2026-12-21.md); every exit-code detector above read it healthy. This reads
+    what the job planned next to what it did. Title and body name only the job, so
+    the hash holds still while it stays RED: one issue per state change, refreshed,
+    never a second. The run's numbers go in `volatile`, outside the hash.
+    """
+    je = _job_effect_module()
+    rows = je.table(config, now)
+    print("  job-effect:")
+    for row in rows:
+        print("  " + je.format_row(*row))
+    findings = []
+    for label, verdict, reason, _latest in rows:
+        if verdict != "RED":
+            continue
+        findings.append({
+            "subject": label,
+            "title": f"{label} ran but did far less than planned, or stopped writing its receipt",
+            "body": (f"`{label}` is RED on the expected-effect check (ASK-7791): its last runs "
+                     "did nothing or far less than they planned, or its receipt went stale.\n\n"
+                     "## Action\nRead the job's own log for the failed step, fix it, then "
+                     "`python3 q-system/.q-system/scripts/job_effect.py table` must show GREEN. "
+                     "Config: q-system/.q-system/job-effects.json."),
+            "volatile": f"\nNow: {reason}.\n",
+        })
+    return findings
+
+
+def detect_job_effect(_ctx) -> list:
+    return job_effect_findings()
+
+
 DETECTORS = [
     {
         "id": "gates-red",
@@ -3223,6 +3267,13 @@ DETECTORS = [
         "id": "sweep-degraded",
         "description": "the last fleet sweep failed too many instances, or newly failed one (ASK-776)",
         "detect": detect_sweep_degraded,
+        "action": "file_issue",
+        "lesson": "an-output-nobody-reads-is-the-same-as-no-output",
+    },
+    {
+        "id": "job-effect-red",
+        "description": "a scheduled job exited 0 but did nothing, or far less than it planned, two runs in a row, or stopped writing its receipt (ASK-7791)",
+        "detect": detect_job_effect,
         "action": "file_issue",
         "lesson": "an-output-nobody-reads-is-the-same-as-no-output",
     },
