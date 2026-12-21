@@ -1444,6 +1444,33 @@ OUT="$(pf26 "$DRIFT")"; RC=$?
 { [ "$RC" != "0" ] && [ "$(calls26)" = "0" ] && echo "$OUT" | grep -q '^FAIL hooks:.*stamp'; } \
   && ok "cooldown stamp cannot be written: the updater is not run, refused with the reason" \
   || bad "an unwritable cooldown stamp still ran the updater or let the repo in (rc=$RC calls=$(calls26)): $OUT"
+
+# Another preflight holds the repair lock (a fresh one): this one does not run the updater.
+rm -f "$KIPI_PREFLIGHT_REPAIR_STATE"; mkdir -p "$KIPI_PREFLIGHT_REPAIR_STATE"
+K26="$(printf '%s' "$DRIFT" | shasum | cut -c1-16)"; mkdir "$KIPI_PREFLIGHT_REPAIR_STATE/$K26.lock"
+: > "$WORK/upd26.calls"
+OUT="$(pf26 "$DRIFT")"; RC=$?
+{ [ "$RC" != "0" ] && [ "$(calls26)" = "0" ] && echo "$OUT" | grep -q '^FAIL hooks:.*repair lock'; } \
+  && ok "repair lock held by another preflight: the updater is not run a second time" \
+  || bad "a held repair lock did not stop a second updater run (rc=$RC calls=$(calls26)): $OUT"
+
+# A hung updater with a child: the timeout kills the whole group, and preflight returns.
+rm -rf "$KIPI_PREFLIGHT_REPAIR_STATE"; echo hang > "$WORK/upd26.mode"
+cat > "$FAKESK26/kipi-update.sh" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$WORK/upd26.calls"
+sleep 60 & echo \$! > "$WORK/upd26.child"
+wait
+STUB
+T0=$(date +%s)
+OUT="$(KIPI_PREFLIGHT_REPAIR_TIMEOUT_S=2 pf26 "$DRIFT")"; RC=$?
+EL=$(( $(date +%s) - T0 ))
+CHILD="$(cat "$WORK/upd26.child" 2>/dev/null)"
+{ [ "$RC" != "0" ] && [ "$EL" -lt 20 ] && [ -n "$CHILD" ] && ! kill -0 "$CHILD" 2>/dev/null \
+    && echo "$OUT" | grep -q '^FAIL hooks:.*exited 124'; } \
+  && ok "hung updater: preflight returns in ${EL}s, the updater's child is killed, refused with exit 124" \
+  || bad "a hung updater outlived the timeout or left its child running (rc=$RC ${EL}s child=$CHILD): $OUT"
+[ -n "$CHILD" ] && kill "$CHILD" 2>/dev/null
 export KIPI_PREFLIGHT_REPAIR_STATE="$WORK/repair-state"
 
 echo

@@ -372,10 +372,13 @@ PY
   # the stamp and log out of the live state; it cannot let a repo in.
   REPAIR_STATE="${KIPI_PREFLIGHT_REPAIR_STATE:-$HOME/.local/state/kipi/preflight-repair}"
   REPAIR_COOLDOWN_S=3600
-  REPAIR_TIMEOUT_S=900
+  # A test lowers the timeout to prove the group kill; lowering it cannot let a
+  # repo in, because the re-check still decides.
+  REPAIR_TIMEOUT_S="${KIPI_PREFLIGHT_REPAIR_TIMEOUT_S:-900}"
+  case "$REPAIR_TIMEOUT_S" in ''|*[!0-9]*|0) REPAIR_TIMEOUT_S=900 ;; esac
   REPAIR_NOTE=""
   parity_repair() {
-    local name stamp now last out rc verdict
+    local name key stamp lock now last run_out out rc verdict
     name="$(python3 - "$SKELETON/instance-registry.json" "$REPO_PATH" <<'PY' 2>/dev/null
 import json, os, sys
 try:
@@ -395,20 +398,57 @@ PY
       return
     fi
     mkdir -p "$REPAIR_STATE" 2>/dev/null
-    stamp="$REPAIR_STATE/$(printf '%s' "$REPO_PATH" | shasum | cut -c1-16).stamp"
+    if [ ! -d "$REPAIR_STATE" ] || [ ! -w "$REPAIR_STATE" ]; then
+      REPAIR_NOTE="not run, the repair state dir $REPAIR_STATE is not writable, so there is no cooldown stamp"
+      return
+    fi
+    key="$(printf '%s' "$REPO_PATH" | shasum | cut -c1-16)"
+    stamp="$REPAIR_STATE/$key.stamp"
+    lock="$REPAIR_STATE/$key.lock"
+    # CHECK AND STAMP UNDER ONE LOCK (PR #1367 round 1). The dispatcher and the
+    # worker both call this script; read-then-write let two of them see an
+    # expired stamp and both run the updater. mkdir is atomic. The lock covers
+    # only the read and the write, so it is held for milliseconds; one older than
+    # 2 minutes is a crashed holder and is cleared.
+    [ -n "$(find "$lock" -maxdepth 0 -mmin +2 2>/dev/null)" ] && rmdir "$lock" 2>/dev/null
+    if ! mkdir "$lock" 2>/dev/null; then
+      REPAIR_NOTE="not run, another preflight holds the repair lock for $name"
+      return
+    fi
     now="$(date +%s)"
     last="$(cat "$stamp" 2>/dev/null)"
     case "$last" in ''|*[!0-9]*) last=0 ;; esac
     if [ $((now - last)) -lt "$REPAIR_COOLDOWN_S" ]; then
+      rmdir "$lock" 2>/dev/null
       REPAIR_NOTE="not run, cooldown: the last attempt for $name was $((now - last))s ago, one per ${REPAIR_COOLDOWN_S}s"
       return
     fi
     if ! printf '%s\n' "$now" > "$stamp" 2>/dev/null; then
+      rmdir "$lock" 2>/dev/null
       REPAIR_NOTE="not run, the cooldown stamp $stamp could not be written"
       return
     fi
-    out="$(perl -e 'alarm shift; exec @ARGV' "$REPAIR_TIMEOUT_S" bash "$SKELETON/kipi-update.sh" --only "$name" </dev/null 2>&1)"
+    rmdir "$lock" 2>/dev/null
+    # THE TIMEOUT KILLS THE WHOLE PROCESS GROUP (PR #1367 round 1). A plain perl
+    # alarm + exec signals only the updater shell; its children lived on, kept
+    # writing the instance, and held the $( ) capture pipe so preflight hung
+    # anyway. perl forks the updater into its own process group, waits, and on the
+    # alarm sends TERM then KILL to the group. Output goes to a file, not a pipe, so
+    # nothing a straggler holds can block this script. A child that calls setsid
+    # itself escapes the group; the updater has none today.
+    run_out="$REPAIR_STATE/$key.last-run.out"
+    perl -e '
+      my $t = shift @ARGV;
+      my $pid = fork();
+      exit 127 unless defined $pid;
+      if ($pid == 0) { setpgrp(0, 0); exec @ARGV; exit 127; }
+      $SIG{ALRM} = sub { kill("TERM", -$pid); sleep 3; kill("KILL", -$pid); waitpid($pid, 0); exit 124; };
+      alarm $t;
+      waitpid($pid, 0);
+      exit($? >> 8);
+    ' "$REPAIR_TIMEOUT_S" bash "$SKELETON/kipi-update.sh" --only "$name" </dev/null >"$run_out" 2>&1
     rc=$?
+    out="$(tail -1 "$run_out" 2>/dev/null)"
     MISSING="$(parity_gap)"
     if [ -z "$MISSING" ]; then
       verdict=REPAIRED
