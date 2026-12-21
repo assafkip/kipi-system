@@ -436,7 +436,10 @@ def main(argv=None) -> int:
     live = {r["id"] for r in rows}
     rec = {k: v for k, v in load_record(path).items() if k in live}
     save_record(path, rec)
-    failed = 0
+    # Unseen lanes are a FAILED run, not a quiet one (PR #1338 review r1, major):
+    # counted as 0 failed, a broken lanes reader disabled every hand-off while the
+    # job kept exiting 0, the same silence that let 85 stalls sit.
+    failed = 0 if lanes_ok else 1
     tally = {"filed": 0, "escalated": 0, "already": 0}
     fleet = {"handed": 0, "ready": 0, "lane-held": 0, "founder": 0}
     for r in rows:

@@ -298,3 +298,14 @@ def test_idle_59_minutes_is_not_handed_off_and_report_mode_writes_nothing(tmp_pa
     board["ASK-7809"] = _issue("ASK-7809", "y", "2026-12-19T10:00:00.000Z")
     assert _run(tmp_path, port, _gate(tmp_path, ["ASK-7809"])).returncode == 1
     assert seen["handoff"] == []
+
+
+def test_unreadable_lanes_hand_off_nothing_and_the_run_fails(tmp_path, linear):
+    """PR #1338 r1: a lanes reader that cannot look must not pass as 0 failed."""
+    port, board, seen = linear
+    board["ASK-7808"] = _issue("ASK-7808", "x", "2026-12-19T20:59:00.000Z")
+    (tmp_path / "lanes").write_text("not a directory")
+    r = _run(tmp_path, port, _gate(tmp_path, ["ASK-7808"]), "--apply")
+    assert r.returncode == 6, (r.returncode, r.stdout, r.stderr)
+    assert seen["handoff"] == [] and "lanes unreadable" in r.stderr
+    assert len(_alerts(tmp_path)) == 1, "the alert must still be filed"
