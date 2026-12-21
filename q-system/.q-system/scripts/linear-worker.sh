@@ -4074,7 +4074,7 @@ that will outlast the time left. Time spent waiting on background work after you
    on ASK-184). If a check is still running, open the PR FIRST and post the result as a comment.
 7. If you cannot finish, REFUSE IN A FILE, not only in prose. TWO different files, and
    picking the right one decides who acts next, so do not guess (and a third, c, when
-   there is nothing to do because it is already done):
+   the right answer is not a repo change at all):
 
    a) THE SPEC IS WRONG (unbounded, contradictory, names files that do not exist,
       no achievable outcome). The environment is fine; the issue is not workable as written:
@@ -4100,13 +4100,21 @@ that will outlast the time left. Time spent waiting on background work after you
       A wrong probe is worse than no probe: it un-parks the issue, spends a dispatch,
       and blocks again.
 
-   c) THE OUTCOME ALREADY HOLDS. Recon proved what the issue asks for is already true,
-      so there is nothing to change. Write the evidence (the commands you ran and
-      their real output) and STOP. No commit, no PR, and never invent a diff (a doc,
-      an RCA) only so a PR can exist:
+   c) THE RIGHT ANSWER IS NOT A REPO CHANGE. Any one of these:
+        - recon proved what the issue asks for is already true;
+        - you made it true with a step outside the repo (a job run or kickstart, a
+          live check, a state read) and that step's output shows it now holds;
+        - no change is the right answer (the premise is false, or the DoR names a
+          won't-fix exit that applies) and you can show why.
+      Write the evidence (what you ran or read, its real output, and which of the
+      three it is) and STOP. No commit, no PR, and never invent a diff (a doc, an
+      RCA) only so a PR can exist:
         printf '%s' \"<commands run and their real output>\" > $TREE/.sana-already-done
       The worker posts it on the issue and moves the issue to Done; this is not a
       failed attempt. If you also leave a diff, the diff wins and the file is ignored.
+      Ending with no diff and NO file is the one wrong ending: the worker cannot tell
+      it from giving up, so it charges an attempt and dispatches the issue again
+      (31 runs in 7 days to 2026-12-21, ASK-7373 and ASK-7668 among them).
 
    Choosing (a) when it is really (b) is the costly mistake: it throws away a good
    spec and hides the real constraint. Ask yourself: would a perfectly written DoR
