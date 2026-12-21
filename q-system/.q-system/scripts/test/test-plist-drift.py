@@ -75,7 +75,7 @@ if _render.returncode != 0:
 # own parser would drift from the detector's.
 BASE = plistlib.loads(fh._XML_COMMENT_RE.sub("", RENDERED.read_text()).encode())
 check("the rendered fixture carries the cap key that drifted",
-      "KIPI_DISPATCH_DAILY_MAX" in BASE["EnvironmentVariables"], True)
+      "KIPI_DISPATCH_RESET_HOUR" in BASE["EnvironmentVariables"], True)
 
 
 def _dirs(live_plist_by_label, fmt=plistlib.FMT_XML):
@@ -118,16 +118,16 @@ def _drift(live_by_label, fmt=plistlib.FMT_XML):
 # === THE REPRODUCER: the 2026-08-15 incident, replayed =====================
 # Committed says 10 (whatever the template holds), live says 40. RED at HEAD,
 # where nothing looks at the installed copy at all.
-_live_cap = BASE["EnvironmentVariables"]["KIPI_DISPATCH_DAILY_MAX"]
-_incident = _drift({"com.kipi.dispatch": _mutated(KIPI_DISPATCH_DAILY_MAX="40")})
+_live_cap = BASE["EnvironmentVariables"]["KIPI_DISPATCH_RESET_HOUR"]
+_incident = _drift({"com.kipi.dispatch": _mutated(KIPI_DISPATCH_RESET_HOUR="9")})
 check("a drifted live value is DETECTED", len(_incident), 1)
 check("the finding's subject is the job label, so it is ONE issue forever",
       _incident[0]["subject"] if _incident else None, "com.kipi.dispatch")
 
 _body = body_of(_incident, "com.kipi.dispatch")
-check("the body NAMES THE KEY", "KIPI_DISPATCH_DAILY_MAX" in _body, True)
+check("the body NAMES THE KEY", "KIPI_DISPATCH_RESET_HOUR" in _body, True)
 check("the body carries the COMMITTED value", f"`{_live_cap}`" in _body, True)
-check("the body carries the LIVE value", "`40`" in _body, True)
+check("the body carries the LIVE value", "`9`" in _body, True)
 
 # === THE NEGATIVE SELF-TEST ================================================
 # A check that cannot go green for the right reason is decoration. An installed
@@ -141,9 +141,9 @@ check("an identical installed job produces NO finding",
 # must not carry a repair as a side effect, and must not tell the operator the
 # machine was changed for them.
 check("the detector never writes to the live plist",
-      plistlib.loads((_dirs({"com.kipi.dispatch": _mutated(KIPI_DISPATCH_DAILY_MAX='40')})[1]
+      plistlib.loads((_dirs({"com.kipi.dispatch": _mutated(KIPI_DISPATCH_RESET_HOUR="9")})[1]
                       / "com.kipi.dispatch.plist").read_bytes())
-      ["EnvironmentVariables"]["KIPI_DISPATCH_DAILY_MAX"], "40")
+      ["EnvironmentVariables"]["KIPI_DISPATCH_RESET_HOUR"], "9")
 check("the body offers the render command rather than claiming a fix",
       "install-plist.sh" in _body and "auto" not in _body.lower(), True)
 
@@ -197,13 +197,13 @@ _bin_identical = _drift({"com.kipi.dispatch": BASE}, fmt=plistlib.FMT_BINARY)
 check("a BINARY installed job identical to its template files NOTHING",
       _bin_identical, [])
 
-_bin_incident = _drift({"com.kipi.dispatch": _mutated(KIPI_DISPATCH_DAILY_MAX="40")},
+_bin_incident = _drift({"com.kipi.dispatch": _mutated(KIPI_DISPATCH_RESET_HOUR="9")},
                        fmt=plistlib.FMT_BINARY)
 check("the 2026-08-15 drift is still caught when the live job is BINARY",
       len(_bin_incident), 1)
 _bin_body = body_of(_bin_incident, "com.kipi.dispatch")
-check("the BINARY finding names the key", "KIPI_DISPATCH_DAILY_MAX" in _bin_body, True)
-check("the BINARY finding carries the live value", "`40`" in _bin_body, True)
+check("the BINARY finding names the key", "KIPI_DISPATCH_RESET_HOUR" in _bin_body, True)
+check("the BINARY finding carries the live value", "`9`" in _bin_body, True)
 check("the BINARY finding carries the committed value", f"`{_live_cap}`" in _bin_body, True)
 
 # A live copy that is neither valid XML nor a real binary plist stays UNKNOWN.
@@ -332,12 +332,14 @@ check("the job running this check gets a deferred self-reinstall, not a live rel
 # PR #667 round 1, minor: a failed fetch is not a current checkout.
 _nogit = WORK / "no-remote"; _nogit.mkdir(exist_ok=True)
 subprocess.run(["git", "init", "-q", str(_nogit)], check=True)
-_rr = fh.REPO_ROOT
-fh.REPO_ROOT = _nogit
+# STATE_ROOT, not REPO_ROOT: the heal gate checks the checkout the heal renders from,
+# which is the primary when the job runs pinned (ASK-7779).
+_rr = fh.STATE_ROOT
+fh.STATE_ROOT = _nogit
 try:
     _cur = fh._checkout_at_origin_main()
 finally:
-    fh.REPO_ROOT = _rr
+    fh.STATE_ROOT = _rr
 check("a checkout whose fetch fails is never treated as current", _cur, False)
 
 # ASK-4055 (PR #667 round 2, major): the deferred reinstall writes its result and
@@ -452,17 +454,17 @@ check("negative control: the ledger-only reader files the manifest-disabled job"
 
 # Only the daily job own --apply run heals. A test or a dry read that calls the
 # detector must reload nothing: test-fleet-health-daily.py calls every detector.
-_saved = (fh.REPO_ROOT, fh.plist_drift_findings, fh.heal_plist_drift, fh.HEAL_APPLY)
+_saved = (fh.STATE_ROOT, fh.plist_drift_findings, fh.heal_plist_drift, fh.HEAL_APPLY)
 _fake_root = WORK / "primary"; (_fake_root / ".git").mkdir(parents=True, exist_ok=True)
 _heal_calls = []
-fh.REPO_ROOT = _fake_root
+fh.STATE_ROOT = _fake_root
 fh.plist_drift_findings = lambda: [_drift]
 fh.heal_plist_drift = lambda fs: (_heal_calls.append(1), ([], ["com.kipi.dispatch"]))[1]
 fh.HEAL_APPLY = False
 _dry = fh.detect_plist_drift(None)
 fh.HEAL_APPLY = True
 _live = fh.detect_plist_drift(None)
-fh.REPO_ROOT, fh.plist_drift_findings, fh.heal_plist_drift, fh.HEAL_APPLY = _saved
+fh.STATE_ROOT, fh.plist_drift_findings, fh.heal_plist_drift, fh.HEAL_APPLY = _saved
 check("without --apply the detector reports drift and reloads nothing; with it, it heals",
       (_dry, len(_heal_calls), _live), ([_drift], 1, []))
 
@@ -474,7 +476,7 @@ _t = _auto / "com.kipi.ask6627-auto.plist"
 shutil.copy(RENDERED, _t)
 _agents = _auto / "LaunchAgents"
 _agents.mkdir()
-(_agents / "com.kipi.ask6627-auto.plist").write_bytes(plistlib.dumps(_mutated(KIPI_DISPATCH_DAILY_MAX="40")))
+(_agents / "com.kipi.ask6627-auto.plist").write_bytes(plistlib.dumps(_mutated(KIPI_DISPATCH_RESET_HOUR="9")))
 _real = fh.committed_plist_templates
 fh.committed_plist_templates = lambda repo_root=None: [_t]
 try:

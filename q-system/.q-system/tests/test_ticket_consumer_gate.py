@@ -38,10 +38,10 @@ gate = _load("exec_ticket_gate_cg", GATE_PATH)
 FakeLinear = _load("t_a2l_cg", os.path.join(HERE, "test_alert_to_linear.py")).FakeLinear
 
 # Copied from the three tickets (titles and alert bodies), 2026-12-13.
+# ASK-7043 (the reaper's [disk-floor] alarm) left this list on 2026-12-21: the
+# founder's ASK-7790 gave it a consumer and an action, and
+# test_disk_alarm_consumer.py pins that it files.
 DISK_LOW = {
-    "ASK-7043": ("[disk-floor] Free disk space on this Mac is under the 10 GB floor after the daily "
-                 "worktree reaper ran. Numbers and the kept worktrees are in "
-                 "~/.config/kipi/worktree-reaper.out"),
     "ASK-7045": ("[consulting] Disk low on the fleet host: 3992 MB free and falling during the "
                  "2026-12-13 lanes (8.8 GB at 21:30"),
     "ASK-7055": ("[consulting] disk floor stalls the 2026-12-13 lanes: free disk swings 4.1-5.6 GB "
@@ -182,7 +182,7 @@ def test_consumer_problems_refuses_nobody_or_no_action(consumer, action):
 
 def test_ensure_refuses_a_stopped_route_and_declares_a_real_one():
     caller = os.path.join(SCRIPTS, "alert-to-linear.py")
-    desc = a2l._alert_description(DISK_LOW["ASK-7043"], "fp")
+    desc = a2l._alert_description(DISK_LOW["ASK-7045"], "fp")
     with pytest.raises(gate.NoConsumerRefused):
         gate.ensure("disk floor", desc, check_hint="x passes", defect=True, caller=caller)
     out = gate.ensure("watchdog", a2l._alert_description(WORKED, "fp"),

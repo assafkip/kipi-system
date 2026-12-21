@@ -65,12 +65,51 @@ import shlex
 import subprocess
 import sys
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 
 HERE = Path(__file__).resolve().parent
 QROOT = HERE.parent.parent
 REPO_ROOT = QROOT.parent
+
+
+def _state_root(repo_root: Path, skeleton) -> Path:
+    """The checkout whose LOCAL state this run reads: the primary when pinned, else its own.
+
+    CODE FROM THE PINNED TREE, STATE FROM THE PRIMARY (ASK-7779). The 08:15 job ran from the
+    shared checkout, so a merged detector loaded only after a fast-forward that a dirty
+    CLAUDE.md could hold for days (ASK-7791's job-effect-red missed its first run that way).
+    It now runs pinned, and kipi-job-pinned.sh exports KIPI_SKELETON=<primary> through the
+    template's KIPI_JOB_READS_PRIMARY, the seam new-setup-check uses. What stays primary is
+    what a pinned tree does not hold or must not hold: the untracked spillover, Linear and
+    bypass ledgers, the capability maps, the machine-local registry rows, and the plist
+    render/heal, which install-plist.sh roots at its own location and refuses --all from a
+    worktree. The value is honoured only when it is a primary checkout (.git a directory)
+    of THIS repo: a stray KIPI_SKELETON naming another tree keeps the run on its own root.
+    """
+    if not skeleton:
+        return repo_root
+    cand = Path(skeleton)
+    if not (cand / ".git").is_dir():
+        return repo_root
+    try:
+        common = subprocess.run(
+            ["git", "-C", str(repo_root), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            capture_output=True, text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return repo_root
+    if not common or Path(common).resolve() != (cand / ".git").resolve():
+        return repo_root
+    return cand.resolve()
+
+
+STATE_ROOT = _state_root(REPO_ROOT, os.environ.get("KIPI_SKELETON"))
+STATE_QROOT = STATE_ROOT / "q-system"
+if STATE_ROOT != REPO_ROOT:
+    # linear-sync.py and linear-bypass-sweep.py root their ledgers at their own checkout
+    # unless told; a pinned run must count into the ledgers every other writer appends to.
+    os.environ.setdefault("KIPI_LINEAR_LEDGER", str(STATE_QROOT / "output" / "linear-ledger.jsonl"))
+    os.environ.setdefault("LINEAR_BYPASS_LEDGER", str(STATE_QROOT / "output" / "linear-bypass.jsonl"))
 NOTIFY = HERE / "slack-notify.sh"
 LAUNCH_AGENTS = Path.home() / "Library" / "LaunchAgents"
 
@@ -253,6 +292,80 @@ def detect_dark_jobs(_ctx) -> list:
             continue
         out.append(launchd_finding("launchd-dark", label))
     return out
+
+
+# A PAUSE OLDER THAN A DAY IS UNHEALTHY (ASK-7757). Scar: launchd-paused.txt held
+# linear-route-decide, openloops-heartbeat and the alert lane's helpers from
+# 2026-12-14 "for credit", and every reporter here read a ledger entry as "deliberate,
+# fine" (launchd-dark skips it, launchd-health-check prints "paused on purpose").
+# Nothing ever asked whether the pause was still meant: the consumers stayed off for a
+# week while their queues grew (rca-chief-and-queue-circling-2026-12-21, Q8). A pause
+# is a temporary stop. Past 24h it is either a resume nobody did or a retirement
+# nobody recorded (rename the plist `.retired-<date>`, which drops it from this list).
+PAUSE_STALE_H = 24
+_PAUSE_DATE_RE = re.compile(r"\bpaused (\d{4}-\d{2}-\d{2})\b")
+
+
+def paused_ledger_entries(files=None) -> dict:
+    """{label: pause date 'YYYY-MM-DD' or ''} from the pause ledgers, read through
+    launchd-health-check's own file list so 'paused' keeps one definition."""
+    files = files if files is not None else _watchdog().PAUSED_LABEL_FILES
+    out = {}
+    for path in files:
+        try:
+            lines = Path(path).read_text().splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            label, _, note = line.partition("#")
+            label = label.strip()
+            if label:
+                m = _PAUSE_DATE_RE.search(note)
+                out[label] = m.group(1) if m else ""
+    return out
+
+
+def detect_paused_stale(_ctx, now=None, files=None, agents_dir=None) -> list:
+    """ONE finding listing every job paused 24h or more whose plist is still on disk.
+
+    One finding, not one per job: 16 pauses are one decision to review, and 16
+    tickets would be the queue noise the RCA counts against this fleet. The body
+    carries pause DATES, never ages, so the issue text (and its hash) only changes
+    when the set of stale pauses does. An undated pause cannot be shown to be young,
+    so it is stale."""
+    now = now or datetime.now(timezone.utc)
+    agents_dir = Path(agents_dir) if agents_dir is not None else LAUNCH_AGENTS
+    stale = []
+    for label, day in sorted(paused_ledger_entries(files).items()):
+        if not (agents_dir / f"{label}.plist").is_file():
+            continue  # retired or removed: nothing left to resume
+        if day:
+            # The ledger holds a DATE, so the pause happened somewhere inside that
+            # day. Counted from the day's end, the age is never overstated: a pause
+            # written at 23:00 is not "24h old" at 00:30 (PR #1320 review r1, minor).
+            try:
+                since = (datetime.fromisoformat(day).replace(tzinfo=timezone.utc)
+                         + timedelta(days=1))
+            except ValueError:
+                since = None
+            if since and (now - since).total_seconds() < PAUSE_STALE_H * 3600:
+                continue
+        stale.append((label, day or "undated"))
+    if not stale:
+        return []
+    listing = "\n".join(f"- `{label}`: paused {day}" for label, day in stale)
+    return [{
+        "subject": "launchd-paused-stale",
+        "title": f"{len(stale)} launchd job(s) paused {PAUSE_STALE_H}h or more",
+        "body": (
+            f"These jobs are in a pause ledger (`~/.config/kipi/launchd-paused.txt`) and "
+            f"have been paused {PAUSE_STALE_H}h or more, with their plist still installed. "
+            f"A pause is a temporary stop, so each one is unhealthy until it is "
+            f"resumed or retired.\n\n{listing}\n\n## Action\nFor each job: resume it "
+            f"(the ledger line names how), or retire it by renaming its plist "
+            f"`.retired-<date>` and deleting its ledger line."
+        ),
+    }]
 
 
 def detect_failing_jobs(_ctx, verdicts=None) -> list:
@@ -1258,7 +1371,7 @@ def detect_open_spillover(_ctx) -> list:
         # list once reported 115 where the truth was 81. `--json` because the
         # text form carries no severity, and severity is the whole question now.
         res = subprocess.run(["python3", str(runner), "spillover", "list", "--open", "--json"],
-                             capture_output=True, text=True, timeout=60, cwd=REPO_ROOT)
+                             capture_output=True, text=True, timeout=60, cwd=STATE_ROOT)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError(f"spillover list could not run: {type(exc).__name__}") from exc
     if res.returncode != 0:
@@ -1398,7 +1511,7 @@ def detect_unaccounted_commits(_ctx) -> list:
     # (PR #720 round 13).
     try:
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=120,
-                             cwd=REPO_ROOT, env=_git_env())
+                             cwd=STATE_ROOT, env=_git_env())
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError(f"the sweeper could not run: {type(exc).__name__}") from exc
     if res.returncode != 0:
@@ -1544,7 +1657,7 @@ def detect_untracked_unwired(_ctx) -> list:
     ones known on 2026-07-26; this detector is what keeps it true as maps change,
     so a newly-unwired engine cannot go untracked just because the sweep already ran.
     """
-    maps_dir = QROOT / "output" / "capability-maps"
+    maps_dir = STATE_QROOT / "output" / "capability-maps"
     if not maps_dir.is_dir():
         return []
     try:
@@ -1781,8 +1894,10 @@ def detect_stale_runtime_plugins(_ctx) -> list:
 # render command; the human chooses.
 # ---------------------------------------------------------------------------
 
-PLIST_TEMPLATE_DIR = HERE
-PLIST_INSTALLER = HERE / "install-plist.sh"
+# The primary's scripts dir when pinned (ASK-7779): install-plist.sh renders __KIPI_REPO__
+# from its own location, so the render and the heal must run the primary's copy.
+PLIST_TEMPLATE_DIR = STATE_ROOT / "q-system" / ".q-system" / "scripts"
+PLIST_INSTALLER = PLIST_TEMPLATE_DIR / "install-plist.sh"
 
 # A published value is capped, not redacted. This bounds a body, it does not
 # pretend to be a secret filter -- that job is done structurally below.
@@ -2046,7 +2161,7 @@ def committed_plist_templates(repo_root=None) -> list:
     so the detector and the installer name one set. A tree that is not a git
     checkout falls back to the old directory glob.
     """
-    root = Path(repo_root) if repo_root else REPO_ROOT
+    root = Path(repo_root) if repo_root else STATE_ROOT
     try:
         proc = subprocess.run(
             ["git", "-C", str(root), "ls-files", "--",
@@ -2184,10 +2299,10 @@ def _disabled_labels() -> set:
 
 def _checkout_at_origin_main() -> bool:
     def rev(ref):
-        return subprocess.run(["git", "-C", str(REPO_ROOT), "rev-parse", ref],
+        return subprocess.run(["git", "-C", str(STATE_ROOT), "rev-parse", ref],
                               capture_output=True, text=True, timeout=30).stdout.strip()
     try:
-        fetched = subprocess.run(["git", "-C", str(REPO_ROOT), "fetch", "--quiet", "origin", "main"],
+        fetched = subprocess.run(["git", "-C", str(STATE_ROOT), "fetch", "--quiet", "origin", "main"],
                                  capture_output=True, timeout=120)
         # A failed fetch leaves origin/main stale, so HEAD == origin/main proves
         # nothing (PR #667 round 1, minor): no fetch, no heal.
@@ -2322,19 +2437,21 @@ def detect_plist_drift(_ctx) -> list:
     guessed at. Same discriminator `install-plist.sh --all` already refuses on:
     a worktree's `.git` is a file, a primary checkout's is a directory.
     """
-    if not (REPO_ROOT / ".git").is_dir():
+    if not (STATE_ROOT / ".git").is_dir():
         return [{
             "subject": "render-root-is-a-worktree",
             "title": "plist drift cannot be checked from a worktree",
             "body": (
-                f"`{REPO_ROOT}` is a git worktree, not the primary checkout. "
+                f"`{STATE_ROOT}` is a git worktree, not the primary checkout, and no "
+                "KIPI_SKELETON named this repo's primary (a pinned run gets it from "
+                "kipi-job-pinned.sh through KIPI_JOB_READS_PRIMARY, ASK-7779). "
                 "`install-plist.sh` resolves `__KIPI_REPO__` from its own location, "
                 "so every rendered template would point at this directory and every "
                 "installed job would read as drifted on a path nobody touched.\n\n"
                 "No comparison was made. That is UNKNOWN, not clean.\n\n"
                 "## Action\nRun `kipi health` from the primary checkout. The 08:15 "
-                "LaunchAgent already does; this finding means something ran it from "
-                "somewhere else."
+                "LaunchAgent runs pinned with KIPI_JOB_READS_PRIMARY; this finding means "
+                "something ran it from somewhere else, or the template lost that opt-in."
             ),
         }]
     if not HEAL_APPLY:
@@ -2570,7 +2687,7 @@ def detect_promoted_audit(_ctx) -> list:
         return []
     try:
         res = subprocess.run(["python3", str(runner), "spillover", "promoted-audit", "--dry-run"],
-                             capture_output=True, text=True, timeout=300, cwd=REPO_ROOT)
+                             capture_output=True, text=True, timeout=300, cwd=STATE_ROOT)
     except (OSError, subprocess.TimeoutExpired) as exc:
         # A timeout IS a blind sweep, not a skip (Codex, PR #213 r5: silently
         # converting it to zero findings made a hung audit look healthy).
@@ -2736,8 +2853,9 @@ def stranded_commits(repo, now: float, grace_s: int = STRANDED_GRACE_S) -> list:
 
 def fleet_repos(registry=None) -> list:
     """The skeleton checkout plus every live, skeleton-managed registry instance."""
-    registry = Path(registry) if registry else REPO_ROOT / "instance-registry.json"
-    repos = [REPO_ROOT]
+    registry = Path(registry) if registry else Path(
+        os.environ.get("KIPI_INSTANCE_REGISTRY") or STATE_ROOT / "instance-registry.json")
+    repos = [STATE_ROOT]
     try:
         entries = json.loads(registry.read_text()).get("instances", [])
     except (OSError, ValueError):
@@ -3027,6 +3145,50 @@ def detect_sweep_degraded(_ctx) -> list:
     return sweep_findings(read_sweep_history(), reach=read_reach_audit())
 
 
+def _job_effect_module():
+    """job_effect.py beside this file: the one writer of receipts and the one verdict."""
+    import importlib.util as _ilu
+    spec = _ilu.spec_from_file_location("job_effect", Path(__file__).resolve().parent / "job_effect.py")
+    mod = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def job_effect_findings(config=None, now=None) -> list:
+    """One finding per RED job, keyed by its label (ASK-7791).
+
+    The reaper exited 0 for 54 runs while doing 0 of 13 (rca-worktree-reaper-silent-
+    noop-2026-12-21.md); every exit-code detector above read it healthy. This reads
+    what the job planned next to what it did. Title and body name only the job, so
+    the hash holds still while it stays RED: one issue per state change, refreshed,
+    never a second. The run's numbers go in `volatile`, outside the hash.
+    """
+    je = _job_effect_module()
+    rows = je.table(config, now)
+    print("  job-effect:")
+    for row in rows:
+        print("  " + je.format_row(*row))
+    findings = []
+    for label, verdict, reason, _latest in rows:
+        if verdict != "RED":
+            continue
+        findings.append({
+            "subject": label,
+            "title": f"{label} ran but did far less than planned, or stopped writing its receipt",
+            "body": (f"`{label}` is RED on the expected-effect check (ASK-7791): its last runs "
+                     "did nothing or far less than they planned, or its receipt went stale.\n\n"
+                     "## Action\nRead the job's own log for the failed step, fix it, then "
+                     "`python3 q-system/.q-system/scripts/job_effect.py table` must show GREEN. "
+                     "Config: q-system/.q-system/job-effects.json."),
+            "volatile": f"\nNow: {reason}.\n",
+        })
+    return findings
+
+
+def detect_job_effect(_ctx) -> list:
+    return job_effect_findings()
+
+
 DETECTORS = [
     {
         "id": "gates-red",
@@ -3104,6 +3266,13 @@ DETECTORS = [
         "lesson": "a-freshness-deadman-must-live-off-the-machine-it-watches",
     },
     {
+        "id": "launchd-paused-stale",
+        "description": "a job paused 24h or more with its plist still installed (ASK-7757)",
+        "detect": detect_paused_stale,
+        "action": "file_issue",
+        "lesson": "a-pause-with-a-deadline-needs-a-mechanism-not-a-note",
+    },
+    {
         "id": "schedule-duplicate",
         "description": "same script scheduled by both launchd and crontab",
         "detect": detect_duplicate_schedules,
@@ -3142,6 +3311,13 @@ DETECTORS = [
         "id": "sweep-degraded",
         "description": "the last fleet sweep failed too many instances, or newly failed one (ASK-776)",
         "detect": detect_sweep_degraded,
+        "action": "file_issue",
+        "lesson": "an-output-nobody-reads-is-the-same-as-no-output",
+    },
+    {
+        "id": "job-effect-red",
+        "description": "a scheduled job exited 0 but did nothing, or far less than it planned, two runs in a row, or stopped writing its receipt (ASK-7791)",
+        "detect": detect_job_effect,
         "action": "file_issue",
         "lesson": "an-output-nobody-reads-is-the-same-as-no-output",
     },
@@ -3702,7 +3878,7 @@ def advisory_hook_line() -> str:
         spec.loader.exec_module(mod)
         hooks = Path.home() / ".claude" / "hooks"
         settings = [Path.home() / ".claude" / "settings.json",
-                    REPO_ROOT / ".claude" / "settings.json"]
+                    STATE_ROOT / ".claude" / "settings.json"]
         rep = mod.hook_census(hooks, [x for x in settings if x.is_file()])
     except Exception as exc:  # a census that crashes must not stop the run
         return f"  advisory-hooks: census failed ({exc})"
@@ -3727,7 +3903,7 @@ def memory_rule_line() -> str:
         pass
     try:
         r = subprocess.run([sys.executable, str(HERE / "capability-claim-lint.py"),
-                            "--memory-sweep", "--json", "--root", str(REPO_ROOT)],
+                            "--memory-sweep", "--json", "--root", str(STATE_ROOT)],
                            capture_output=True, text=True, timeout=120, check=False)
         rep = json.loads(r.stdout)
         rules, unheld = rep["state_a_rule"], len(rep["unheld"])

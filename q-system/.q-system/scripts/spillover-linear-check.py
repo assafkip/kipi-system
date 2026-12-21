@@ -666,6 +666,15 @@ def _replay_main(targets: list, since: str) -> int:
     return 0
 
 
+def _job_effect():
+    """job_effect.py beside this file, the one writer of job receipts (ASK-7791)."""
+    import importlib.util as _ilu
+    spec = _ilu.spec_from_file_location("job_effect", Path(__file__).resolve().parent / "job_effect.py")
+    mod = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def main(argv: list | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("targets", nargs="+", help="repo roots or spillover.jsonl paths")
@@ -688,7 +697,8 @@ def main(argv: list | None = None) -> int:
     close_budget = max(args.limit, 0)
     failed_read = False
     guard_broken = False
-    totals = {"open": 0, "backlog": 0, "filed": 0, "still": 0}
+    totals = {"open": 0, "backlog": 0, "filed": 0, "still": 0,
+              "planned": 0, "done": 0, "failed": 0}
     per_ledger = []
     for target in args.targets:
         root = _repo_root_of(target)
@@ -787,6 +797,13 @@ def main(argv: list | None = None) -> int:
         totals["backlog"] += len(backlog)
         totals["filed"] += filed_now
         totals["still"] += still
+        # ASK-7791: planned = rows that spent filing budget plus closes tried; a
+        # refused_no_consumer is planned work that reached no one, so it is failed.
+        # On 13 of 21 sampled runs it was >0 with exit 0 and nothing read it.
+        attempted = filed_now + commented_now + refused_now + failed_now
+        totals["planned"] += attempted + closed_now + close_failed
+        totals["done"] += filed_now + commented_now + closed_now
+        totals["failed"] += refused_now + failed_now + close_failed
         print(f"spillover-linear-check {name}: open={len(open_rows)} "
               f"pre_cutoff_unlinked={len(backlog)} new_open={len(new_rows)} "
               f"already_linked={len(already)} filed_now={filed_now} "
@@ -800,6 +817,9 @@ def main(argv: list | None = None) -> int:
           f"not filed by this check): {totals['backlog']}")
 
     rc = 1 if failed_read or guard_broken else 0
+    if not args.dry_run:
+        _job_effect().record("com.kipi.spillover-linear-check", totals["planned"],
+                             totals["done"], totals["failed"])
     if guard_broken:
         print("spillover-linear-check: client-name guard is broken; closes refused until it loads")
     if totals["still"] and not args.dry_run:

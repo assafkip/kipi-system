@@ -1321,6 +1321,49 @@ try:
 finally:
     fh.subprocess.run = _real
 
+# --- ASK-7757: a job paused 24h or more is unhealthy, in ONE finding -------------
+import tempfile as _tf
+from datetime import datetime as _dt, timezone as _tz
+with _tf.TemporaryDirectory() as _d:
+    _d = Path(_d)
+    _ledger = _d / "launchd-paused.txt"
+    _agents = _d / "LaunchAgents"
+    _agents.mkdir()
+    for _l in ("com.kipi.old", "com.kipi.young", "com.kipi.undated"):
+        (_agents / f"{_l}.plist").write_text("<plist/>")
+    _ledger.write_text(
+        "# header comment\n"
+        "com.kipi.old  # paused 2026-12-14 by Sana: credit\n"
+        "com.kipi.young  # paused 2026-12-20 by Sana: one-hour test\n"
+        "com.kipi.undated  # no date on this line\n"
+        "com.kipi.retired  # paused 2026-11-01: plist gone, nothing to resume\n")
+    _now = _dt(2026, 12, 20, 12, 0, tzinfo=_tz.utc)
+    _got = fh.detect_paused_stale(None, now=_now, files=[_ledger], agents_dir=_agents)
+    check("paused-stale: one finding for every stale pause", len(_got), 1)
+    _body = _got[0]["body"] if _got else ""
+    check("paused-stale: 6-day pause listed", "`com.kipi.old`: paused 2026-12-14" in _body, True)
+    check("paused-stale: undated pause listed", "`com.kipi.undated`: paused undated" in _body, True)
+    check("paused-stale: 12h pause not listed", "com.kipi.young" in _body, False)
+    check("paused-stale: no plist, not listed", "com.kipi.retired" in _body, False)
+    check("paused-stale: title counts 2", _got[0]["title"].startswith("2 launchd job(s)"), True)
+    # Same set 11h later: identical text, so the issue is not rewritten as ages grow.
+    _later = fh.detect_paused_stale(None, now=_now.replace(hour=23), files=[_ledger],
+                                    agents_dir=_agents)
+    check("paused-stale: body carries dates, not ages", _later[0]["body"], _body)
+    # Review r1 minor: a pause dated yesterday is not 24h old just after midnight.
+    _ledger.write_text("com.kipi.young  # paused 2026-12-19 by Sana\n")
+    check("paused-stale: yesterday's pause at 00:30 is not stale",
+          fh.detect_paused_stale(None, now=_dt(2026, 12, 20, 0, 30, tzinfo=_tz.utc),
+                                 files=[_ledger], agents_dir=_agents), [])
+    check("paused-stale: the same pause 48h after its date is stale",
+          len(fh.detect_paused_stale(None, now=_dt(2026, 12, 21, 0, 0, tzinfo=_tz.utc),
+                                     files=[_ledger], agents_dir=_agents)), 1)
+    _ledger.write_text("com.kipi.young  # paused 2026-12-20 by Sana\n")
+    check("paused-stale: nothing stale, no finding",
+          fh.detect_paused_stale(None, now=_now, files=[_ledger], agents_dir=_agents), [])
+check("paused-stale: registered with a filing action",
+      [d["action"] for d in fh.DETECTORS if d["id"] == "launchd-paused-stale"], ["file_issue"])
+
 if failures:
     print("FAIL:")
     for line in failures:

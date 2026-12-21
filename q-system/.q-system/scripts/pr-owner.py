@@ -400,6 +400,38 @@ def fleet_repos(root: Path = ROOT):
     return rows, targets
 
 
+SYNC_PREFIX = "kipi-sync/"
+
+
+def sync_repos(root: Path, rows: list, targets: str) -> list:
+    """[(name, path, "")] for every registry instance the dispatch set leaves out.
+
+    ASK-7790, measured 2026-12-21: open PRs sat in 15 repos and this job read 10.
+    The other 6 PRs were all kipi-update.sh's own kipi-sync/<base> PRs (5 to 6
+    days old, CLEAN), opened in registry instances that are not dispatch repos,
+    so no script ever reviewed or merged them. pr-owner now reads those repos
+    too and owns ONLY their kipi-sync PRs, which the fleet itself opened; every
+    other PR there is printed as unowned, never acted on. Public registry plus
+    the private overlay, the same two files fleet_candidates reads."""
+    seen = {os.path.realpath(p) for _, p, _ in rows}
+    out = []
+    reg = os.environ.get("KIPI_DISPATCH_REGISTRY") or str(root / "instance-registry.json")
+    for f in (reg, targets):
+        if not f:
+            continue
+        try:
+            data = json.load(open(f))
+        except (OSError, ValueError):
+            continue
+        for e in data.get("instances", []) if isinstance(data, dict) else []:
+            p = isinstance(e, dict) and e.get("path")
+            if not p or os.path.realpath(p) in seen:
+                continue
+            seen.add(os.path.realpath(p))
+            out.append((e.get("name") or os.path.basename(p), p, ""))
+    return out
+
+
 def slug_for(root: Path, path: str, targets: str) -> str:
     registry = os.environ.get("KIPI_DISPATCH_REGISTRY") or str(root / "instance-registry.json")
     rc, out, _ = run(["bash", "-c", _SLUG, "pr-owner-slug", str(root), registry, targets, path])
@@ -930,6 +962,27 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     if pr.get("provenance") != ci_redrive().SAME_REPO:
         filed = (state.get("outside") or {}).get(key)
         if filed:
+            # A CLOSED ALERT IS NO OWNER (ASK-7790). kipi-system #1090, a fork open
+            # 11 days, read "outside-filed" every hour because its alert ASK-7019
+            # was closed as Duplicate on 12-13 and nothing read the alert again.
+            # A closed or missing alert raises the alert again through the sink,
+            # which folds a repeat onto its fingerprint; Linear down keeps it as is.
+            ident = filed.get("ticket") or ""
+            gone = ""
+            if ident:
+                try:
+                    t = load_ticket(ident)
+                except Exception:   # could not look is not "closed"
+                    t = {"state_type": "unknown"}
+                if t is None:
+                    gone = f"its alert {ident} no longer exists"
+                # Linear reports a Duplicate as its own state type, "duplicate",
+                # not "canceled": ASK-7019 read back that way on 2026-12-21.
+                elif t.get("state_type") in ("completed", "canceled", "duplicate"):
+                    gone = f"its alert {ident} is {t.get('state_name') or t['state_type']}"
+            if gone:
+                return {"action": "outside",
+                        "reason": f"{gone} and the PR is still open; the alert is raised again"}
             return {"action": "outside-filed",
                     "reason": f"outside the fleet; its alert {filed.get('ticket') or ''} was filed at {iso(filed['at'])}".replace("  ", " ")}
         return {"action": "outside",
@@ -1458,13 +1511,19 @@ def _run(argv=None) -> int:
     if not rows:
         print("REFUSED: fleet_candidates returned no repo at all, not even home", file=sys.stderr)
         return 3
-    counts = {k: 0 for k in ("skip", "reopened", "outside-filed", "ladder", "young", "wait", "hold") + WRITES}
+    counts = {k: 0 for k in ("skip", "reopened", "outside-filed", "ladder", "young", "wait", "hold", "unowned") + WRITES}
     n_repos = n_excluded = n_unreadable = n_prs = n_failed = 0
     review_left = 1
     listed: dict = {}   # slug -> every open PR key, for repos listed in full (prune_state)
     no_ci_at: dict = {}  # (slug, base) -> no_workflows(), one read per base per run
-    for name, path, _remote in rows:
+    sync_only = sync_repos(ROOT, rows, targets)
+    for name, path, _remote in rows + sync_only:
         n_repos += 1
+        only_sync = (name, path, _remote) in sync_only
+        if only_sync and not os.path.isdir(path):
+            n_excluded += 1
+            print(f"EXCLUDED {name}: the registry path {path} does not exist on this machine; not read")
+            continue
         try:
             denied = archived(path, name)
         except RuntimeError as exc:
@@ -1506,6 +1565,11 @@ def _run(argv=None) -> int:
             n_prs += 1
             pr = normalize(slug, name, path, item)
             tag = f"{slug}#{pr['number']} ({pr['branch']})"
+            if only_sync and not pr["branch"].startswith(SYNC_PREFIX):
+                counts["unowned"] += 1
+                print(f"unowned {tag}: {name} is not a dispatch repo; pr-owner owns only the "
+                      f"fleet's {SYNC_PREFIX}* PRs there")
+                continue
             if now - (pr["created"] or now) >= AGE_S:
                 try:
                     if pr["provenance"] == ci_redrive().SAME_REPO:

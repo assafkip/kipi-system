@@ -167,7 +167,7 @@ artifact_key() {
 # exactly one writer and one reader of this path shape.
 #
 # THE FALLBACK IS THE HOME REPO'S ONLY (ASK-5298). The premise above ("all belong
-# to the home repo") was stated and never checked: on 2026-11-15 ktlyst-saas-product
+# to the home repo") was stated and never checked: on 2026-11-15 a product instance repo
 # PR #31 had no keyed record, fell through to the legacy pr-31.verdict.json
 # (kipi-system's PR #31, ASK-189), and the worker reported that verdict against
 # ASK-4901. Only the head-sha guard, built for a different failure, kept it from

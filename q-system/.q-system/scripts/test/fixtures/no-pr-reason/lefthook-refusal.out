@@ -1,0 +1,7 @@
+│ 🥊 lefthook v2.1.6  hook: pre-commit │
+FAILED tests/test_sana_bot_build.py::test_unwire_existing_bot_removes_its_rows_and_updates_the_chat_count
+exit status 1                                      
+summary: (done in 0.91 seconds)       
+✔️ instruction-budget (0.32 seconds)
+🥊 pytest: Tests red. The owning tests are the floor for a commit here; the full suite runs nightly in CI. (0.59 seconds)
+🥊 linear-identity: Linear writes would be recorded as the founder, not Sana. Run: python3 automation/check_linear_identity.py (0.10 seconds)

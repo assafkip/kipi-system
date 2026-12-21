@@ -392,6 +392,62 @@ def fleet_ran(path, issue):
     return isinstance(row, dict) and bool(row.get("count") or row.get("rounds"))
 
 
+# A FLEET RUN THAT SUCCEEDED LEAVES NO `count` (ASK-7115). The worker bumps the
+# attempts ledger only on a FAILED run, and `rounds` only appears once converge
+# reviews. A run that opened its PR and ended wrote neither, so fleet_ran() read
+# "never ran" and both redrives held the worker's own red PR as a human lane for
+# 24h: 144 distinct PRs logged "no fleet run on record" by 2026-12-21, #1322 and
+# #1330 among them. The dispatcher's "dispatched <id> (confirmed running)" line in
+# dispatch.log is the record that the fleet started it.
+DISPATCHED_RE = re.compile(
+    r"^(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z) dispatched (?P<issue>ASK-\d+) "
+    r"\(confirmed running\)")
+# About 1 MB a day measured 2026-12-21 (13 MB, 75k lines), so 4 MB covers the 24h
+# lane window. A dispatch older than the tail reads as absent: the old skip.
+DISPATCH_LOG_TAIL = 4 * 1024 * 1024
+# The worker marks the ticket started 148s to 2843s after the dispatcher confirms
+# the run (39 dispatches, 2026-12-21). The first cut, 600s, missed 12 of 32 and
+# left ASK-7323's own PR (669s) held as a hand lane. An hour covers the measured max.
+DISPATCH_START_SLACK_S = 3600
+
+
+def dispatch_log_path():
+    """The dispatcher's log, or None. KIPI_DISPATCH_LOG names it; under the
+    KIPI_LANE_TICKETS test fixture an unnamed log is none, never the live one."""
+    named = os.environ.get("KIPI_DISPATCH_LOG")
+    if named:
+        return named
+    if os.environ.get("KIPI_LANE_TICKETS"):
+        return None
+    return os.path.join(
+        os.environ.get("KIPI_STATE_DIR", os.path.expanduser("~/.config/kipi")),
+        "dispatch.log")
+
+
+def last_dispatch(issue, path=None):
+    """The newest time the dispatcher confirmed a fleet run of `issue`, or None."""
+    path = path or dispatch_log_path()
+    if not path:
+        return None
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - DISPATCH_LOG_TAIL))
+            tail = fh.read().decode("utf-8", "replace")
+    except OSError:
+        return None
+    from datetime import datetime, timezone
+    newest = None
+    for line in tail.splitlines():
+        m = DISPATCHED_RE.match(line)
+        if not m or m.group("issue") != issue:
+            continue
+        at = datetime.strptime(m.group("ts"), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        if newest is None or at > newest:
+            newest = at
+    return newest
+
+
 LANE_TICKET_QUERY = """
 query($id: String!) { issue(id: $id) { identifier state { type } startedAt } }
 """
@@ -439,6 +495,12 @@ def lane_live(issue, path=None, now=None):
     if began is None:
         return "no fleet run on record and its start time is unknown"
     hours = ((now or datetime.now(timezone.utc)) - began).total_seconds() / 3600.0
+    # The fleet started this run, so the start is the fleet's, not a person's. A
+    # dispatch from BEFORE the ticket was started does not count: someone started
+    # it after the fleet's run, and without a marker that may be a hand lane.
+    dispatched = last_dispatch(issue)
+    if dispatched is not None and (began - dispatched).total_seconds() <= DISPATCH_START_SLACK_S:
+        return ""
     if hours < ls.STARTED_STALE_HOURS:
         return (f"no fleet run on record, started {hours:.1f}h ago, inside the "
                 f"{ls.STARTED_STALE_HOURS}h lane window")

@@ -57,6 +57,7 @@ deduplicated alert through alert-to-linear.py.
 from __future__ import annotations
 
 import argparse
+import calendar
 import fcntl
 import fnmatch
 import glob
@@ -104,7 +105,12 @@ LITTER_PATHS = [
     ".pr-body*.md", ".fetch-issue.py",
 ]
 DEFAULTS = {"roots": [], "min_idle_hours": 6, "alarm_below_gb": 10,
-            "refuse_worktree_below_gb": 5, "litter_paths": LITTER_PATHS}
+            "refuse_worktree_below_gb": 5, "litter_paths": LITTER_PATHS,
+            # ASK-7790: the alarm ticket points here for every kept tree by size.
+            "kept_report": "~/.config/kipi/worktree-reaper-kept.txt",
+            # ASK-7790: archived orphans, read by disk_janitor.py rule reaper-orphans.
+            "orphan_manifest": "~/.config/kipi/worktree-orphans.jsonl",
+            "lock_stale_days": 14}
 LOOKUP_FAILED = "PR lookup failed"
 COMMIT_LOOKUP_FAILED = "commit lookup failed"
 # pr-review-agent.sh review_tree_path: <state>/review-trees/<artifact_key>__pr-<N>.
@@ -119,7 +125,61 @@ NO_PR = "not merged and no PR found"
 # ASK-6174. Only these two keeps can be salvaged. Every other keep (open PR,
 # locked, in use, lookup failed, recently touched) means the tree is live or
 # its state is unknown, and saving a copy of live work does not make removing it safe.
-SALVAGEABLE = (DIRTY, NO_PR)
+#
+# ASK-7790: a review tree detached at a head that is on no remote ref and not on
+# GitHub was a keep with no exit at all. Its work is only in that tree, which is
+# what a salvage bundle is for, so it is salvaged the same way.
+DETACHED_LOCAL = "detached HEAD is on no remote ref and not on GitHub"
+SALVAGEABLE = (DIRTY, NO_PR, DETACHED_LOCAL)
+TOUCHED = "touched "
+
+# ---- Every keep has an exit, or it is reported (ASK-7790) ----
+#
+# Founder, 2026-12-21, verbatim: "I don't think any work tree anywhere should be
+# untouched forever." Measured that day: 59 trees kept, 25 by a reason nothing
+# ever ends (salvage excluded by config, nested repo, git cannot read it). This
+# table names what ends each keep. A reason that matches no row has NO EXIT, and
+# every such tree is listed with its size and age in the kept report, which is
+# now written on every apply run, not only under the disk floor. An unknown
+# reason fails toward reported, never toward silent.
+# Held by test_worktree_reaper.py::test_every_keep_reason_has_an_exit_or_is_reported.
+PR_CLOSER = "pr-owner.py / cap-ladder.py finish the PR"
+KEEP_EXITS = (
+    ("salvage waits", "idle wait ends"),
+    ("a PR for it is open", PR_CLOSER),
+    ("locked or in use", "the process ends"),
+    ("a process is working in it", "the process ends"),
+    (LOCK_HELD, "the review run ends"),
+    ("review lock could not be taken", "next run retries"),
+    (LOOKUP_FAILED, "next run retries the lookup"),
+    (COMMIT_LOOKUP_FAILED, "next run retries the lookup"),
+    ("process census failed", "next run retries"),
+    ("check failed", "next run retries"),
+    ("the tree changed during salvage", "next run salvages again"),
+    ("locked by git worktree lock", "lock_stale_days ends it"),
+    ("disk_janitor.py rule reaper-orphans deletes it", "disk_janitor.py rule reaper-orphans"),
+)
+# A lock with no end: `git worktree lock` names no owner and no expiry. Measured
+# 2026-12-21: 4p-case-051-session locked since 2026-11-09 "for 2026-11-10 press
+# call ... Sana unlocks after", and nobody did. Past lock_stale_days, with no
+# process in the tree, the lock is released and the tree goes through salvage.
+JANITOR_EXIT = "disk_janitor.py rule reaper-orphans deletes it"
+ORPHAN = "orphaned"
+NO_EXIT = "NO EXIT"
+
+
+def keep_exit(why: str) -> str | None:
+    """What ends this keep, or None when nothing does (the tree is reported)."""
+    for marker, ends in KEEP_EXITS:
+        if marker in why:
+            return ends
+    if re.match(r"^PR #[0-9]+ is open", why):
+        return PR_CLOSER
+    if why.startswith(TOUCHED):
+        return "idle wait ends"
+    if why == "locked":
+        return "lock_stale_days ends it"
+    return None
 # Appended to the reason of a tree whose only changes are run litter. run() reads
 # it to decide the ONE case that removes with --force: git itself refuses a dirty
 # tree otherwise, and there is nothing here to save. The reason string is already
@@ -183,6 +243,30 @@ def _idle_hours(gitdir: str, now: float) -> float:
         except OSError:
             pass
     return (now - max(stamps)) / 3600 if stamps else float("inf")
+
+
+def _stale_lock_days(gitdir: str, cfg: dict, now: float) -> float | None:
+    """Age in days of a `git worktree lock` older than lock_stale_days, else None."""
+    try:
+        age = (now - os.path.getmtime(os.path.join(gitdir, "locked"))) / 86400
+    except OSError:
+        return None
+    return age if age >= cfg.get("lock_stale_days", 14) else None
+
+
+def _orphan_gitdir(wt: str) -> str | None:
+    """The git dir a tree's .git file names, when that dir no longer exists.
+    Such a tree is invisible to git: `git worktree remove` cannot reach it."""
+    try:
+        with open(os.path.join(wt, ".git"), encoding="utf-8", errors="replace") as fh:
+            line = fh.readline().strip()
+    except OSError:
+        return None
+    if not line.startswith("gitdir: "):
+        return None
+    gd = line[len("gitdir: "):].strip()
+    gd = gd if os.path.isabs(gd) else os.path.join(wt, gd)
+    return None if os.path.exists(gd) else gd
 
 
 def _locked(gitdir: str) -> bool:
@@ -367,7 +451,7 @@ class Repo:
             try:
                 out = subprocess.run(
                     ["gh", "pr", "list", "-R", slug, "--state", "all", "--limit", "1000",
-                     "--json", "number,state,headRefName,headRefOid"],
+                     "--json", "number,state,headRefName,headRefOid,createdAt"],
                     capture_output=True, text=True, timeout=120)
                 if out.returncode == 0:
                     prs = json.loads(out.stdout or "[]")
@@ -430,6 +514,18 @@ def _tree_prs(wt: str, repo: Repo, head: str) -> list[dict] | None:
             if p.get("headRefOid") == head or (branch and p.get("headRefName") == branch)]
 
 
+def _open_for(pr: dict, now: float) -> str:
+    """", open 5.2d" from the PR's createdAt, or "" when gh gave none. ASK-7790:
+    17 trees sat behind open PRs with no age shown, so a PR stalled for days
+    looked the same as one opened an hour ago."""
+    stamp = pr.get("createdAt") or ""
+    try:
+        made = calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ"))
+    except (ValueError, OverflowError):
+        return ""
+    return f", open {max(0.0, (now - made) / 86400):.1f}d"
+
+
 def _status_paths(out: str) -> list[str] | None:
     """Every path `git status --porcelain` named, or None when one cannot be read
     plainly. A path with a byte outside printable ASCII comes back quoted and
@@ -483,6 +579,9 @@ def verdict(wt: str, repos: dict, held: list[str], cfg: dict, now: float) -> tup
     """(remove?, reason). Every keep names the check that kept it."""
     r = _git(wt, "rev-parse", "--absolute-git-dir", "--git-common-dir", "HEAD")
     if r.returncode != 0:
+        gd = _orphan_gitdir(wt)
+        if gd:
+            return False, f"{ORPHAN}: its git dir {gd} is gone"
         return False, "git cannot read it"
     gitdir, common, head = r.stdout.splitlines()[:3]
     common = os.path.realpath(os.path.join(wt, common))
@@ -502,19 +601,30 @@ def verdict(wt: str, repos: dict, held: list[str], cfg: dict, now: float) -> tup
         if not _litter_only(wt, st.stdout, cfg):
             return False, DIRTY
         litter = True
-    if _locked(gitdir):
+    if _locked(gitdir) and _stale_lock_days(gitdir, cfg, now) is None:
         return False, "locked"
     if _review_lock_held(wt):
         return False, LOCK_HELD
     if _in_use(wt, held):
         return False, "a process is working in it"
-    if idle < cfg["min_idle_hours"]:
-        return False, f"touched {idle:.1f}h ago"
+    # A MERGED tree goes even when it was touched recently: the work is on the
+    # default branch, so the idle wait protects nothing and only holds disk.
+    # Measured 2026-12-21: 19 clean trees of merged PRs held about 9 GB under the
+    # 6h wait while free disk fell to 1.6 GB and dispatch stopped at its floor.
+    # The wait still keeps every unmerged, closed-unmerged or no-PR tree.
+    recent = idle < cfg["min_idle_hours"]
+    touched = f"{TOUCHED}{idle:.1f}h ago"
     repo = repos.setdefault(common, Repo(common))
     ref = repo.default_ref()
     tail = LITTER_SUFFIX if litter else ""
     if ref and _git(wt, "merge-base", "--is-ancestor", head, ref).returncode == 0:
         return True, f"already on {ref}{tail}"
+    if recent:
+        merged = _tree_prs(wt, repo, head)
+        if merged is None:
+            return False, LOOKUP_FAILED
+        if not merged or any(p.get("state") != "MERGED" for p in merged):
+            return False, touched
     mine = _tree_prs(wt, repo, head)
     if mine is None:
         return False, LOOKUP_FAILED
@@ -523,13 +633,13 @@ def verdict(wt: str, repos: dict, held: list[str], cfg: dict, now: float) -> tup
         return False, NO_PR
     open_ = [p for p in mine if p.get("state") == "OPEN"]
     if open_:
-        return False, f"PR #{open_[0].get('number')} is open"
+        return False, f"PR #{open_[0].get('number')} is open{_open_for(open_[0], now)}"
     if n is not None and not _on_remote_ref(wt, head):
         on_gh = repo.on_github(head)
         if on_gh is None:
             return False, COMMIT_LOOKUP_FAILED
         if not on_gh:
-            return False, "detached HEAD is on no remote ref and not on GitHub"
+            return False, DETACHED_LOCAL
     p = mine[0]
     return True, f"PR #{p.get('number')} {str(p.get('state')).lower()}{tail}"
 
@@ -616,10 +726,82 @@ def _excluded(wt: str, primary: str, globs: list[str]) -> bool:
     return any(fnmatch.fnmatch(x, p) for p in pats for x in (wt, primary))
 
 
+# ---- Ticket closed means the tree is finished (ASK-7790) ----
+#
+# Founder, 2026-12-21, verbatim: "Shouldn't they just close once the ticket is
+# closed? Or get deleted once the ticket is closed?" The job never read ticket
+# state, so a tree whose ticket was canceled, or closed without a merge, waited
+# on idle clocks and PR state it could never satisfy. A tree named for a ticket
+# (ask-NNNN in its folder name or branch) whose ticket is Done, Canceled or
+# Duplicate, with no open PR, now goes through salvage at once: a clean,
+# fully pushed tree is removed with nothing to bundle, anything else is saved
+# to a verified bundle first. A failed lookup is no answer and changes nothing.
+TICKET_RE = re.compile(r"(?:^|[^a-z0-9])ask-?([0-9]{2,6})(?![0-9])", re.I)
+CLOSED_TYPES = ("completed", "canceled")
+TICKETS_QUERY = """
+query($team: String!, $nums: [Float!]) {
+  issues(first: 250, filter: { team: { key: { eq: $team } }, number: { in: $nums } }) {
+    nodes { number state { type name } }
+  }
+}
+"""
+
+
+def ticket_num(wt: str) -> int | None:
+    """The ticket number in the folder name, else in the branch name."""
+    m = TICKET_RE.search(os.path.basename(wt))
+    if not m:
+        b = _git(wt, "symbolic-ref", "--short", "-q", "HEAD")
+        m = TICKET_RE.search(b.stdout.strip()) if b.returncode == 0 else None
+    return int(m.group(1)) if m else None
+
+
+def ticket_states(team: str, nums: list[int]) -> dict | None:
+    """{number: closed?} for the tickets Linear returned, or None when the lookup
+    failed. Reads through linear-sync.py's graphql(), the fleet's one Linear
+    reader, so auth stays in one place and no token is ever printed here."""
+    if not nums:
+        return {}
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "kipi_linear_sync_reaper", os.path.join(HERE, "linear-sync.py"))
+        ls = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ls)
+        out: dict = {}
+        for i in range(0, len(nums), 200):
+            data = ls.graphql(TICKETS_QUERY, {"team": team, "nums": nums[i:i + 200]})
+            for n in (data.get("issues") or {}).get("nodes") or []:
+                st = n.get("state") or {}
+                out[int(n["number"])] = (st.get("type") in CLOSED_TYPES
+                                         or st.get("name") == "Duplicate")
+        return out
+    except Exception as exc:   # any failure is "unknown", and unknown keeps the tree
+        print(f"worktree-reaper: ticket lookup failed ({type(exc).__name__}); "
+              f"ticket-closed trees wait for the next run")
+        return None
+
+
+def closed_tickets(cfg: dict, trees: list[str]) -> dict:
+    """{tree: "ASK-N"} for each tree whose ticket is closed. Empty when the
+    config names no ticket_team (every test fixture) or the lookup failed."""
+    team = cfg.get("ticket_team")
+    if not team:
+        return {}
+    nums = {wt: ticket_num(wt) for wt in trees}
+    states = ticket_states(team, sorted({n for n in nums.values() if n}))
+    if not states:
+        return {}
+    return {wt: f"{team}-{n}" for wt, n in nums.items() if n and states.get(n)}
+
+
 def salvage_verdict(wt: str, why: str, repos: dict, held: list[str], cfg: dict,
-                    now: float) -> tuple[bool, str]:
-    """(salvage?, reason) for a tree verdict() kept. Off unless cfg names salvage_dir."""
-    if not cfg.get("salvage_dir") or why not in SALVAGEABLE:
+                    now: float, closed: str | None = None) -> tuple[bool, str]:
+    """(salvage?, reason) for a tree verdict() kept. Off unless cfg names salvage_dir.
+    `closed` is the ticket id when the tree's ticket is closed: then a clean tree
+    kept only by its idle clock is salvaged too, and no idle wait applies."""
+    finished = closed and why.startswith(TOUCHED)
+    if not cfg.get("salvage_dir") or (why not in SALVAGEABLE and not finished):
         return False, why
     r = _git(wt, "rev-parse", "--absolute-git-dir", "--git-common-dir", "HEAD")
     if r.returncode != 0:
@@ -629,10 +811,16 @@ def salvage_verdict(wt: str, why: str, repos: dict, held: list[str], cfg: dict,
     repo = repos.setdefault(common, Repo(common))
     if _excluded(wt, repo.primary, cfg.get("salvage_exclude", [])):
         return False, f"{why}; salvage excluded by config"
-    if _locked(gitdir) or _review_lock_held(wt) or _in_use(wt, held):
+    if _locked(gitdir) and _stale_lock_days(gitdir, cfg, now) is None:
+        # A `git worktree lock` names no owner and no end; lock_stale_days is
+        # its end (ASK-7790), never read as "in use".
+        return False, f"{why}; locked by git worktree lock"
+    if _review_lock_held(wt) or _in_use(wt, held):
         return False, f"{why}; locked or in use"
     idle = _work_idle_hours(wt, gitdir, now)
-    wait = cfg.get("salvage_idle_hours", 72)
+    # A closed ticket ends the idle wait: the work is finished by its own record,
+    # and the in-use and lock checks above still keep a tree someone is in.
+    wait = 0 if closed else cfg.get("salvage_idle_hours", 72)
     if idle is None or idle < wait:
         shown = "unknown" if idle is None else f"{idle:.1f}h"
         return False, f"{why}; work touched {shown} ago, salvage waits {wait}h"
@@ -644,26 +832,83 @@ def salvage_verdict(wt: str, why: str, repos: dict, held: list[str], cfg: dict,
     dest, cannot = _preflight(wt, cfg)
     if dest is None:
         return False, f"{why}; not salvageable: {cannot}"
+    if closed:
+        return True, f"{why}; ticket {closed} is closed, salvage now"
     return True, f"{why}; salvage, idle {idle:.0f}h"
 
 
-def _snapshot(wt: str, gitdir: str, head: str) -> str | None:
-    """Tree id of HEAD plus every modified and untracked file. The index is a
-    throwaway inside gitdir, so the tree's own index never changes."""
-    env = dict(os.environ, GIT_INDEX_FILE=os.path.join(gitdir, "kipi-salvage.index"))
+SNAPSHOT_TIMEOUTS = (600, 1200, 2400)
+
+
+def _snapshot_attempt(wt: str, gitdir: str, head: str, timeout: int) -> tuple[str | None, str]:
+    """One try: (tree id, "") or (None, git's own error line).
+
+    SPARSE TREES (ASK-7790, 2026-12-20): the index used to be seeded with
+    `read-tree HEAD`, which carries no skip-worktree bits. `git add -A` then
+    refused every untracked file outside the sparse definition (exit 1, stderr
+    thrown away), and all 13 trees the dry run listed stayed on disk as "could not
+    snapshot". Seeding from a COPY of the tree's own index keeps the skip-worktree
+    bits, so a sparse file absent on disk stays HEAD's blob and is never recorded
+    as deleted; `--sparse` lets add take the work outside the definition. The
+    copy is a throwaway inside gitdir, so the tree's real index never changes."""
+    idx = os.path.join(gitdir, "kipi-salvage.index")
+    env = dict(os.environ, GIT_INDEX_FILE=idx)
+    real = os.path.join(gitdir, "index")
+    # A nested repo goes into its own tar (salvage), never into this commit: git
+    # add refuses one with no commit checked out, and records any other as a
+    # gitlink that restores nothing (ASK-7790).
+    add = ("add", "-A", "--sparse", "--", ".",
+           *(f":(exclude,literal){p}" for p in _nested_repos(wt)))
     try:
-        for args in (("read-tree", head), ("add", "-A")):
-            if subprocess.run(["git", "-C", wt, *args], env=env, capture_output=True,
-                              timeout=600).returncode != 0:
-                return None
+        if os.path.exists(real):
+            shutil.copyfile(real, idx)
+            steps = [add]
+        else:
+            steps = [("read-tree", head), add]
+        for args in steps:
+            r = subprocess.run(["git", "-C", wt, *args], env=env, capture_output=True,
+                               text=True, timeout=timeout)
+            if r.returncode != 0:
+                err = (r.stderr or r.stdout or "").strip().splitlines()
+                return None, f"git {args[0]} exit {r.returncode}: {err[0][:160] if err else 'no output'}"
         out = subprocess.run(["git", "-C", wt, "write-tree"], env=env, capture_output=True,
-                             text=True, timeout=120)
-        return out.stdout.strip() if out.returncode == 0 else None
+                             text=True, timeout=timeout)
+        if out.returncode != 0:
+            return None, f"git write-tree exit {out.returncode}: {out.stderr.strip()[:160]}"
+        return out.stdout.strip(), ""
     finally:
         try:
-            os.unlink(env["GIT_INDEX_FILE"])
+            os.unlink(idx)
         except OSError:
             pass
+
+
+def _snapshot_why(wt: str, gitdir: str, head: str) -> tuple[str | None, str]:
+    """Tree id of HEAD plus every modified and untracked file, or (None, why).
+
+    Self-healing retry (ASK-7790): a timeout is retried with a longer timeout, at
+    most 3 attempts, each logged. A git error is not retried: the same command on
+    the same tree fails the same way, so the reason goes back to the caller."""
+    why = ""
+    for n, limit in enumerate(SNAPSHOT_TIMEOUTS, 1):
+        try:
+            tree, why = _snapshot_attempt(wt, gitdir, head, limit)
+        except subprocess.TimeoutExpired:
+            tree, why = None, f"timed out after {limit}s"
+            print(f"worktree-reaper: snapshot attempt {n}/{len(SNAPSHOT_TIMEOUTS)} {wt}: "
+                  f"{why}, retrying with a longer timeout" if n < len(SNAPSHOT_TIMEOUTS)
+                  else f"worktree-reaper: snapshot attempt {n}/{len(SNAPSHOT_TIMEOUTS)} {wt}: {why}")
+            continue
+        except OSError as exc:
+            tree, why = None, f"could not run git ({exc})"
+        print(f"worktree-reaper: snapshot attempt {n}/{len(SNAPSHOT_TIMEOUTS)} {wt}: "
+              f"{'ok' if tree else why + ' (not retried: the same input fails the same way)'}")
+        return tree, why
+    return None, why
+
+
+def _snapshot(wt: str, gitdir: str, head: str) -> str | None:
+    return _snapshot_why(wt, gitdir, head)[0]
 
 
 def _probe_writable(dest: str, timeout: float | None = None) -> tuple[bool, str]:
@@ -692,8 +937,11 @@ def _probed(cfg: dict, dest: str) -> tuple[bool, str]:
     if dest not in memo:
         memo[dest] = _probe_writable(dest)
         ok, how = memo[dest]
+        fb = _fallback(cfg)
+        then = f"; bundles go to salvage_fallback_dir {fb}" if not ok and fb else (
+            "; no salvage_fallback_dir, so no tree can be salvaged" if not ok else "")
         print(f"worktree-reaper: salvage_dir {dest} "
-              f"{'writable' if ok else 'NOT writable'}: {how}")
+              f"{'writable' if ok else 'NOT writable'}: {how}{then}")
     return memo[dest]
 
 
@@ -778,16 +1026,30 @@ def _changed_mb(wt: str) -> float:
     return total / 1e6
 
 
-def _nested_repo(wt: str) -> str | None:
-    """A changed path that is a directory: an untracked nested repo or a modified
-    submodule. `git add -A` saves it as a bare gitlink, which restores nothing,
-    and lstat sizes and mtimes of the directory say nothing about its contents
-    (PR #992 review, blocker 2). Such a tree is kept, never salvaged."""
+def _nested_repos(wt: str) -> list[str]:
+    """Changed paths that are directories: an untracked nested repo or a modified
+    submodule. `git add -A` saves such a path as a bare gitlink, which restores
+    nothing (PR #992 review, blocker 2), so its files go into a tar beside the
+    bundle instead. ASK-7790: refusing them kept such a tree forever (ask-2557,
+    a 672 KB repro fixture repo, kept since 2026-11-14)."""
+    found = []
     for p in _changed_paths(wt) or []:
         full = os.path.join(wt, p.rstrip("/"))
         if p.endswith("/") or (os.path.isdir(full) and not os.path.islink(full)):
-            return p
-    return None
+            found.append(p.rstrip("/"))
+    return found
+
+
+def _du_mb(paths: list[str]) -> float | None:
+    """MB on disk under paths, or None when du fails (the caller keeps the tree)."""
+    if not paths:
+        return 0.0
+    try:
+        r = subprocess.run(["du", "-sk", *paths], capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    kb = [int(x.split("\t")[0]) for x in r.stdout.splitlines() if x.split("\t")[0].isdigit()]
+    return sum(kb) / 1024 if r.returncode == 0 and len(kb) == len(paths) else None
 
 
 def _preflight(wt: str, cfg: dict) -> tuple[str | None, str]:
@@ -795,27 +1057,49 @@ def _preflight(wt: str, cfg: dict) -> tuple[str | None, str]:
     dest, why = _salvage_target(cfg, wt)
     if dest is None:
         return None, why
-    nested = _nested_repo(wt)
-    if nested:
-        return None, f"{nested} is a nested git repo or submodule; its work cannot be bundled"
     # The commit's new blobs land in the repo's object store on THIS disk first.
-    # A 2 GB untracked file at 4 GB free is the 2026-10-23 ENOSPC again.
-    mb, cap = _changed_mb(wt), cfg.get("salvage_max_mb", 500)
+    # A 2 GB untracked file at 4 GB free is the 2026-10-23 ENOSPC again. A nested
+    # repo's files count too: they land in its tar.
+    nested = _du_mb([os.path.join(wt, p) for p in _nested_repos(wt)])
+    if nested is None:
+        return None, "could not measure a nested git repo's size"
+    mb, cap = _changed_mb(wt) + nested, cfg.get("salvage_max_mb", 500)
     if mb > cap:
         return None, f"changed files are {mb:.0f} MB, over salvage_max_mb {cap}"
     return dest, ""
 
 
-def _drop(wt: str, ref: str, commit: str, bundle: str | None) -> None:
+def _tar_nested(wt: str, paths: list[str], tar: str) -> str:
+    """Write the nested repos to tar and prove it lists every path. "" or why."""
+    try:
+        made = subprocess.run(["tar", "-czf", tar, "-C", wt, *paths],
+                              capture_output=True, text=True, timeout=600)
+        if made.returncode != 0:
+            return f"nested repo tar failed ({(made.stderr or '').strip()[:160]})"
+        listed = subprocess.run(["tar", "-tzf", tar], capture_output=True, text=True,
+                                timeout=600)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"nested repo tar failed ({type(exc).__name__})"
+    names = {n.rstrip("/") for n in listed.stdout.splitlines()}
+    if listed.returncode != 0 or any(p not in names for p in paths):
+        return "nested repo tar not verified"
+    return ""
+
+
+def _drop(wt: str, ref: str, commit: str, bundle: str | None, tar: str | None = None) -> None:
     """Undo THIS run's own half-made copy: its bundle file and the ref it just
     created (only while the ref still names that commit). The work is still in
     the tree, which is kept (PR #992 review, major 1: orphans piled up per run)."""
-    if bundle:
-        try:
-            os.unlink(bundle)
-        except OSError:
-            pass
+    for path in (bundle, tar):
+        if path:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
     _git(wt, "update-ref", "-d", ref, commit)
+
+
+SNAPSHOT_FAILED = "could not snapshot the tree"
 
 
 def salvage(wt: str, cfg: dict, stamp: str) -> tuple[dict | None, str]:
@@ -828,9 +1112,9 @@ def salvage(wt: str, cfg: dict, stamp: str) -> tuple[dict | None, str]:
              "--abbrev-ref", "HEAD")
     gitdir, common, head, head_tree, branch = r.stdout.splitlines()[:5]
     repo_name = os.path.basename(os.path.dirname(os.path.realpath(os.path.join(wt, common))))
-    tree = _snapshot(wt, gitdir, head)
+    tree, snap_why = _snapshot_why(wt, gitdir, head)
     if not tree:
-        return None, "could not snapshot the tree"
+        return None, f"{SNAPSHOT_FAILED}: {snap_why}"
     commit = head
     if tree != head_tree:
         c = _git(wt, "commit-tree", tree, "-p", head, "-m",
@@ -853,6 +1137,28 @@ def salvage(wt: str, cfg: dict, stamp: str) -> tuple[dict | None, str]:
     rec = {"tree": wt, "branch": branch, "head": head, "snapshot": tree, "commit": commit,
            "ref": ref, "bundle": None, "ts": stamp, "dir": dest,
            "target": "fallback" if dest == _fallback(cfg) else "storage"}
+    nested = _nested_repos(wt)
+    tar = None
+    if nested:
+        # Restore: extract this tar into the restored tree (`tar -xzf <tar> -C <tree>`).
+        tar = os.path.join(dest, f"{repo_name}__{name}.nested.tgz")
+        if os.path.exists(tar):
+            _drop(wt, ref, commit, None)
+            return None, f"{tar} exists already"
+        if dest == _fallback(cfg):
+            os.makedirs(dest, exist_ok=True)
+        bad = _tar_nested(wt, nested, tar)
+        if bad:
+            _drop(wt, ref, commit, None, tar)
+            return None, bad
+        # Checked here, before the already-pushed early return below: a tar on
+        # the internal-disk fallback must fit its cap on every path (PR #1348
+        # round 1, major).
+        fcap = cfg.get("salvage_fallback_max_mb", 500)
+        if dest == _fallback(cfg) and _dir_mb(dest) > fcap:
+            _drop(wt, ref, commit, None, tar)
+            return None, f"this nested repo tar would take fallback {dest} over {fcap} MB"
+        rec["nested_tar"] = tar
     if not _git(wt, "rev-list", "-n", "1", commit, "--not", "--remotes").stdout.strip():
         return rec, ""   # every commit is on a remote already; nothing to bundle
     # Estimate first, so an over-cap history is never written to the archive
@@ -870,7 +1176,7 @@ def salvage(wt: str, cfg: dict, stamp: str) -> tuple[dict | None, str]:
         limit = (max(0.0, cfg.get("salvage_fallback_max_mb", 500) - _dir_mb(dest)) * 1e6
                  if fb else cap * 1e6 * ESTIMATE_SLACK)
         if est.returncode == 0 and est.stdout.strip().isdigit() and int(est.stdout) > limit:
-            _drop(wt, ref, commit, None)
+            _drop(wt, ref, commit, None, tar)
             return None, (f"unpushed history is {int(est.stdout) / 1e6:.0f} MB, over the "
                           f"{limit / 1e6:.0f} MB this {'fallback' if fb else 'salvage'} allows")
         if fb:
@@ -879,37 +1185,49 @@ def salvage(wt: str, cfg: dict, stamp: str) -> tuple[dict | None, str]:
         checked = made if made.returncode != 0 else _git(wt, "bundle", "verify", bundle,
                                                          timeout=600)
     except (subprocess.TimeoutExpired, OSError) as exc:   # OSError: PR #997 round 1
-        _drop(wt, ref, commit, bundle)
+        _drop(wt, ref, commit, bundle, tar)
         what = "timed out" if isinstance(exc, subprocess.TimeoutExpired) else f"failed ({exc})"
         return None, f"size estimate, bundle create or verify {what}"
     if checked.returncode != 0:
-        _drop(wt, ref, commit, bundle)
+        _drop(wt, ref, commit, bundle, tar)
         err = (checked.stderr or checked.stdout or "").strip().splitlines()
         return None, f"bundle not verified ({err[-1][:160] if err else 'git said nothing'})"
     # A repo with no remote refs bundles its whole history; the cap bounds what
     # lands on Storage too (PR #992 review, major 2).
     if os.path.getsize(bundle) > cap * 1e6:
-        _drop(wt, ref, commit, bundle)
+        _drop(wt, ref, commit, bundle, tar)
         return None, f"bundle over salvage_max_mb {cap} (repo has little or nothing on a remote)"
     fcap = cfg.get("salvage_fallback_max_mb", 500)
     if dest == _fallback(cfg) and _dir_mb(dest) > fcap:
-        _drop(wt, ref, commit, bundle)
+        _drop(wt, ref, commit, bundle, tar)
         return None, f"this bundle would take fallback {dest} over {fcap} MB"
     rec["bundle"] = bundle
     return rec, ""
 
 
-def salvage_and_remove(wt: str, cfg: dict) -> tuple[str, str]:
+def _unlock(wt: str) -> None:
+    """Release a stale `git worktree lock` right before the remove. Only reached
+    for a lock run() found past lock_stale_days, after the work is saved."""
+    r = _git(wt, "rev-parse", "--git-common-dir")
+    primary = os.path.dirname(os.path.realpath(os.path.join(wt, r.stdout.strip())))
+    _git(primary, "worktree", "unlock", wt)
+
+
+def salvage_and_remove(wt: str, cfg: dict, unlock: bool = False) -> tuple[str, str]:
     """Save, prove nothing changed since, then remove. Any doubt keeps the tree.
     Returns ("removed" | "kept" | "failed", reason). A salvage that could not be
     made is a keep, not a failure: the work is still in the tree, untouched."""
     stamp = time.strftime("%Y%m%dT%H%M%S")
     rec, why = salvage(wt, cfg, stamp)
     if rec is None:
-        return "kept", f"not salvaged: {why}"
+        # A snapshot that failed every attempt is a FAILURE, not a keep (ASK-7790):
+        # as a keep it left 12 of 13 planned trees on disk with the job green.
+        return ("failed" if why.startswith(SNAPSHOT_FAILED) else "kept"), f"not salvaged: {why}"
     gitdir = _git(wt, "rev-parse", "--absolute-git-dir").stdout.strip()
     now_head = _git(wt, "rev-parse", "HEAD").stdout.strip()
     changed = now_head != rec["head"] or _snapshot(wt, gitdir, now_head) != rec["snapshot"]
+    if unlock and not changed:
+        _unlock(wt)
     done, err = (False, "") if changed else remove(wt, force=True)
     rec["removed"] = done
     try:
@@ -927,13 +1245,209 @@ def salvage_and_remove(wt: str, cfg: dict) -> tuple[str, str]:
     return ("removed", f"salvaged to {rec['ref']}, {where}") if done else ("failed", err)
 
 
-def alarm(cfg: dict, free: float) -> int:
-    # The message is the same text every day the condition holds, so
-    # alert-to-linear's fingerprint keeps ONE ticket and counts repeats. The
-    # numbers that change go to this job's log, which the message points at.
+# ---- Orphans: a tree whose git dir is gone (ASK-7790) ----
+#
+# Measured 2026-12-21: 7 trees read "git cannot read it". Each `.git` file named
+# a git dir under ~/projects/chief/.git/worktrees that no longer existed, so git
+# no longer knows the tree and `git worktree remove` cannot reach it. Those were
+# the last keeps with no exit. This job never deletes a folder itself: it writes
+# a tar, lists it back to prove it holds the tree, records it in orphan_manifest,
+# and disk_janitor.py's rule reaper-orphans (allowlist, live gate, symlink
+# refusal, log) deletes the folder once its archive is on record.
+def tree_fingerprint(path):
+    """sha256 over every entry's relative path, type, size, mode, mtime_ns and
+    content (a symlink's target), symlinks not followed. ASK-7790 review #1354: a manifest row named only a
+    path, so work written after the archive, or a new tree at the same path,
+    would have been deleted unarchived. The janitor deletes only when this
+    matches the value recorded at archive time. The same function is in
+    worktree-reaper.py and disk_janitor.py; a test pins that they agree."""
+    import hashlib as _h, stat as _s
+    h = _h.sha256()
+    for root, dirs, files in os.walk(path, followlinks=False):
+        dirs.sort()
+        for name in sorted(dirs + files):
+            p = os.path.join(root, name)
+            try:
+                st = os.lstat(p)
+            except OSError:
+                h.update(b"?" + p.encode("utf-8", "surrogateescape"))
+                continue
+            kind = "d" if _s.S_ISDIR(st.st_mode) else "l" if _s.S_ISLNK(st.st_mode) else "f"
+            rel = os.path.relpath(p, path)
+            h.update(("%s\0%s\0%d\0%o\0%d\n" % (rel, kind, st.st_size, st.st_mode, st.st_mtime_ns))
+                     .encode("utf-8", "surrogateescape"))
+            # The bytes too (review #1354 round 2): a same-size rewrite with its
+            # mtime put back must not match. Orphans are capped at salvage_max_mb.
+            try:
+                if kind == "l":
+                    h.update(os.readlink(p).encode("utf-8", "surrogateescape"))
+                elif _s.S_ISREG(st.st_mode):
+                    with open(p, "rb") as fh:
+                        for chunk in iter(lambda: fh.read(1 << 20), b""):
+                            h.update(chunk)
+            except OSError:
+                h.update(b"?unreadable")
+    return h.hexdigest()
+
+
+def archive_orphan(wt: str, why: str, cfg: dict) -> str:
+    manifest = os.path.expanduser(cfg.get("orphan_manifest") or "")
+    if not manifest or not cfg.get("salvage_dir"):
+        return why
+    real = os.path.realpath(wt)
+    fp = tree_fingerprint(real)
+    try:
+        with open(manifest, encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if (rec.get("tree") == real and rec.get("verified") and os.path.isfile(rec.get("tar", ""))
+                        and rec.get("fingerprint") == fp):
+                    return f"{why}; archived to {rec['tar']}; {JANITOR_EXIT}"
+    except OSError:
+        pass
+    dest, cannot = _salvage_target(cfg, wt)
+    if dest is None:
+        return f"{why}; not archived: {cannot}"
+    mb, cap = _du_mb([wt]), cfg.get("salvage_max_mb", 500)
+    if mb is None or mb > cap:
+        return f"{why}; not archived: {'size unknown' if mb is None else f'{mb:.0f} MB'}, over salvage_max_mb {cap}"
+    name = os.path.basename(real)
+    tag = hashlib.sha1(real.encode()).hexdigest()[:8]
+    tar = os.path.join(dest, f"orphan__{name}-{tag}-{time.strftime('%Y%m%dT%H%M%S')}.tgz")
+    if dest == _fallback(cfg):
+        os.makedirs(dest, exist_ok=True)
+    bad = _tar_nested(os.path.dirname(real), [name, os.path.join(name, ".git")], tar)
+    fcap = cfg.get("salvage_fallback_max_mb", 500)
+    if not bad and dest == _fallback(cfg) and _dir_mb(dest) > fcap:
+        bad = f"the tar would take fallback {dest} over {fcap} MB"
+    if not bad and tree_fingerprint(real) != fp:
+        bad = "the tree changed while it was archived"
+    if bad:
+        try:
+            os.unlink(tar)
+        except OSError:
+            pass
+        return f"{why}; not archived: {bad}"
+    try:
+        os.makedirs(os.path.dirname(manifest), exist_ok=True)
+        with open(manifest, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"tree": real, "tar": tar, "verified": True, "fingerprint": fp,
+                                 "ts": time.strftime("%Y-%m-%dT%H:%M:%S")}) + "\n")
+    except OSError as exc:
+        return f"{why}; archived to {tar} but not recorded ({exc})"
+    return f"{why}; archived to {tar}; {JANITOR_EXIT}"
+
+
+KEPT_INLINE = 10            # trees named in the alarm text; the rest are in the file
+KEPT_DU_TIMEOUT_S = 180     # one du over 111 trees measured 9.3 s on 2026-12-21
+
+
+def kept_by_size(kept: list) -> list:
+    """[(kb, path, reason)] for the kept trees, largest first.
+
+    ASK-7790: the alarm said only "see the log", and the log listed 125 trees in
+    walk order with no sizes, so its ticket named nothing to free. One du call
+    for all trees, bounded: a hung du must not hold the alarm, so on a timeout
+    every tree is listed with size -1 and the reason still shows."""
+    paths = [wt for wt, _ in kept if os.path.isdir(wt)]
+    sizes: dict = {}
+    if paths:
+        try:
+            r = subprocess.run(["du", "-sk", *paths], capture_output=True, text=True,
+                               timeout=KEPT_DU_TIMEOUT_S)
+            for line in r.stdout.splitlines():
+                kb, _, p = line.partition("\t")
+                if kb.isdigit():
+                    sizes[p] = int(kb)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            print(f"worktree-reaper: kept sizes not measured ({exc})", file=sys.stderr)
+    now = time.time()
+    rows = [(sizes.get(wt, -1), wt, why, _age_h(wt, now)) for wt, why in kept if wt in paths]
+    return sorted(rows, key=lambda r: r[0], reverse=True)
+
+
+def _age_h(wt: str, now: float) -> float:
+    """Hours since git touched the tree, or since the folder changed when git
+    cannot read it (ASK-7790: a keep with no exit is reported with its age)."""
+    r = _git(wt, "rev-parse", "--absolute-git-dir")
+    if r.returncode == 0 and r.stdout.strip():
+        h = _idle_hours(r.stdout.strip(), now)
+        if h != float("inf"):
+            return h
+    try:
+        return (now - os.path.getmtime(wt)) / 3600
+    except OSError:
+        return -1.0
+
+
+def _age(h: float) -> str:
+    return "idle unknown" if h < 0 else f"idle {h / 24:.1f}d" if h >= 24 else f"idle {h:.0f}h"
+
+
+def _row_tail(why: str, h: float) -> str:
+    ends = keep_exit(why)
+    return f"{_age(h)}, {NO_EXIT}" if ends is None else _age(h)
+
+
+def _size(kb: int) -> str:
+    return "size unknown" if kb < 0 else f"{kb / 2**20:.1f} GB" if kb >= 2**20 else f"{kb // 1024} MB"
+
+
+def _short(wt: str) -> str:
+    return os.path.join(*wt.rstrip("/").split("/")[-2:])
+
+
+def kept_text(rows: list, report: str | None) -> str:
+    """The alarm's tail: what the reaper kept, largest first, and why."""
+    if not rows:
+        return ""
+    known = sum(r[0] for r in rows if r[0] > 0)
+    head = "; ".join(f"{_size(kb)} {_short(wt)} ({why}) {_row_tail(why, h)}"
+                     for kb, wt, why, h in rows[:KEPT_INLINE])
+    more = len(rows) - KEPT_INLINE
+    tail = f"; {more} more" if more > 0 else ""
+    where = f" Full list: {report}" if report else ""
+    return (f" Kept {len(rows)} worktrees, {_size(known)} in all. Largest first: "
+            f"{head}{tail}.{where}")
+
+
+def write_kept_report(rows: list, report: str) -> bool:
+    """Every kept tree, one per line, for the ticket to point at. Written with
+    a temp file and rename so a reader never sees half a list."""
+    try:
+        os.makedirs(os.path.dirname(report), exist_ok=True)
+        tmp = f"{report}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(f"# worktree-reaper kept trees, largest first, {time.strftime('%Y-%m-%dT%H:%M:%S')}; "
+                     f"columns: size, path, reason, idle, what ends the keep\n")
+            for kb, wt, why, h in rows:
+                fh.write(f"{_size(kb)}\t{wt}\t{why}\t{_age(h)}\t{keep_exit(why) or NO_EXIT}\n")
+        os.replace(tmp, report)
+        return True
+    except OSError as exc:
+        print(f"worktree-reaper: kept list not written ({exc})", file=sys.stderr)
+        return False
+
+
+def alarm(cfg: dict, free: float, kept: list | None = None, rows: list | None = None) -> int:
+    # The head is the same text every day the condition holds, and
+    # alert-to-linear's fingerprint drops the kept-tree tail (ASK-7790), so the
+    # condition keeps ONE ticket and counts repeats while each repeat carries
+    # the current list.
+    if rows is None:
+        rows = kept_by_size(kept or [])
+        report = os.path.expanduser(cfg["kept_report"]) if cfg.get("kept_report") else None
+        if report and not (rows and write_kept_report(rows, report)):
+            report = None
+    else:
+        report = os.path.expanduser(cfg["kept_report"]) if rows else None
     msg = (f"[disk-floor] Free disk space on this Mac is under the "
            f"{cfg['alarm_below_gb']} GB floor after the worktree reaper ran. "
-           f"Numbers and the kept worktrees are in ~/.config/kipi/worktree-reaper.out")
+           f"Numbers and the kept worktrees are in ~/.config/kipi/worktree-reaper.out"
+           f"{kept_text(rows, report)}")
     print(f"worktree-reaper: ALARM free={free:.1f}GB floor={cfg['alarm_below_gb']}GB")
     try:
         return subprocess.run([sys.executable, ALERT, msg], timeout=120).returncode
@@ -950,7 +1464,10 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
         print("worktree-reaper: could not list open working directories; removing nothing")
     repos: dict = {}
     removed, kept, failed = [], [], []
-    for wt in candidates(cfg["roots"]):
+    planned = 0
+    trees = candidates(cfg["roots"])
+    closed = closed_tickets(cfg, trees) if held is not None else {}
+    for wt in trees:
         if held is None:
             kept.append((wt, "process census failed"))
             continue
@@ -961,15 +1478,29 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
         salvaging = False
         if not ok:
             try:
-                ok, why = salvage_verdict(wt, why, repos, held, cfg, now)
+                ok, why = salvage_verdict(wt, why, repos, held, cfg, now, closed.get(wt))
             except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
                 ok, why = False, f"{why}; salvage check failed ({exc})"
             salvaging = ok
+        if not ok and why.startswith(ORPHAN) and apply:
+            why = archive_orphan(wt, why, cfg)
+        stale = False
+        if ok:
+            gd = _git(wt, "rev-parse", "--absolute-git-dir")
+            days = _stale_lock_days(gd.stdout.strip(), cfg, now) if gd.returncode == 0 else None
+            if days is not None:
+                stale = True
+                # Before the litter suffix: run() reads why.endswith(LITTER_SUFFIX)
+                # to pick --force (review #1354).
+                note = f"; its git worktree lock is {days:.0f}d old, past lock_stale_days"
+                base = why[:-len(LITTER_SUFFIX)] if why.endswith(LITTER_SUFFIX) else why
+                why = base + note + (LITTER_SUFFIX if base != why else "")
         if not ok:
             kept.append((wt, why))
         elif not apply:
             removed.append((wt, why + ", dry run"))
         else:
+            planned += 1
             # Census re-taken per tree, right before its remove (PR #556 review):
             # the one from the start of the pass cannot see an agent that resumed
             # a dormant, clean tree while earlier trees were being checked, and
@@ -993,7 +1524,8 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
                     continue
                 if salvaging:
                     try:
-                        status, msg = salvage_and_remove(wt, cfg)
+                        status, msg = (salvage_and_remove(wt, cfg, unlock=True) if stale
+                                       else salvage_and_remove(wt, cfg))
                     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
                         status, msg = "failed", f"salvage raised {type(exc).__name__}: {exc}"
                     {"removed": removed, "kept": kept, "failed": failed}[status].append((wt, msg))
@@ -1002,6 +1534,8 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
                 # above. git refuses a dirty tree without it, and litter is state
                 # the run should never have written into the checkout; the
                 # branch and every commit on it still survive the remove.
+                if stale:
+                    _unlock(wt)
                 done, err = remove(wt, force=why.endswith(LITTER_SUFFIX))
                 (removed if done else failed).append((wt, why if done else err))
             finally:
@@ -1011,14 +1545,32 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
             print(f"{label}: {wt} ({why})")
     free = free_gb()
     lookup_failed = sum(1 for _, why in kept if why == LOOKUP_FAILED)
+    # A tree the reaper tried and failed to remove still holds its disk, so
+    # it belongs on the list (PR #1329 review, round 1, major).
+    held_disk = kept + [(wt, f"remove failed: {why}") for wt, why in failed]
+    no_exit = [wt for wt, why in held_disk if keep_exit(why) is None]
     print(f"worktree-reaper: removed={len(removed)} kept={len(kept)} failed={len(failed)} "
-          f"pr_lookup_failed={lookup_failed} free={free:.1f}GB apply={apply}")
+          f"pr_lookup_failed={lookup_failed} no_exit={len(no_exit)} "
+          f"ticket_closed={len(closed)} free={free:.1f}GB apply={apply}")
+    for wt in no_exit:
+        print(f"worktree-reaper: {NO_EXIT}: {wt} ({dict(held_disk)[wt]})")
+    if apply:
+        print(f"worktree-reaper: planned={planned} done={len(removed)}")
     alarmed = apply and free < cfg["alarm_below_gb"]
+    rows = None
+    if apply and cfg.get("kept_report"):
+        # Written on EVERY apply run (ASK-7790). It used to be written only under
+        # the disk floor, so a tree no rule would ever end sat unreported while
+        # the disk had room: the ruling says no tree is kept silently forever.
+        rows = kept_by_size(held_disk)
+        if not write_kept_report(rows, os.path.expanduser(cfg["kept_report"])):
+            rows = None   # alarm() then retries the write and names no file it lacks
+            # (PR #1348 round 1, minor)
     if alarmed:
-        alarm(cfg, free)
+        alarm(cfg, free, held_disk, rows)
     return {"removed": [w for w, _ in removed], "kept": dict(kept),
             "failed": [w for w, _ in failed], "free_gb": free, "alarmed": alarmed,
-            "pr_lookup_failed": lookup_failed}
+            "pr_lookup_failed": lookup_failed, "planned": planned}
 
 
 # ASK-5858 SCAR, 2026-11-27/28: an agent's capability-gate load test left 9
@@ -1170,7 +1722,11 @@ def main(argv: list[str] | None = None) -> int:
     reap_hogs(args.apply)
     result = run(load_config(args.config), args.apply)
     prune_plugin_rows(args.apply)
-    return 1 if result["failed"] else 0
+    # ASK-7790: done well short of planned is red even with no FAILED row, so a
+    # run that meant to free 13 trees and freed 1 never reads as a green job.
+    planned = result.get("planned", 0)
+    short = planned and len(result.get("removed", [])) * 2 < planned
+    return 1 if result["failed"] or short else 0
 
 
 if __name__ == "__main__":

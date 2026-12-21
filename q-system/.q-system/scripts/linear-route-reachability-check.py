@@ -309,6 +309,30 @@ def notify(line: str) -> int:
     return subprocess.run(["bash", script, line], check=False).returncode
 
 
+def overlay_path(cli_registry, environ=None, home=None) -> str:
+    """The private dispatch overlay the DISPATCHER reads, or "".
+
+    kipi-dispatch.sh exports KIPI_DISPATCH_TARGETS and defaults it to
+    ~/.config/kipi/dispatch-targets.json. This check read only
+    instance-registry.json, so a project that lives solely in the overlay (Chief
+    is the live case) looked like it had no checkout and fired the 09:00 alert
+    while the dispatcher was already entering it. One map, two readers.
+
+    A --registry fixture suppresses the live overlay, exactly as
+    dispatch_targets_default() does for a KIPI_DISPATCH_REGISTRY fixture: a test
+    that points the registry at a tmp file must not inherit the founder's real
+    client rows. An explicit KIPI_DISPATCH_TARGETS still wins, so an overlay case
+    can name its own fixture.
+    """
+    env = os.environ if environ is None else environ
+    if "KIPI_DISPATCH_TARGETS" in env:
+        return env["KIPI_DISPATCH_TARGETS"]
+    if cli_registry:
+        return ""
+    base = home if home is not None else os.path.expanduser("~")
+    return os.path.join(base, ".config", "kipi", "dispatch-targets.json")
+
+
 def main(argv: list) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--team", default=os.environ.get("KIPI_LINEAR_TEAM", "ASK"))
@@ -320,8 +344,9 @@ def main(argv: list) -> int:
     args = ap.parse_args(argv)
 
     registry = args.registry or linear_registry.default_registry_path()
-    facts = linear_registry.registry_facts(registry)
-    facts["all_projects"] = _declared_rows(registry)
+    overlay = overlay_path(args.registry)
+    facts = linear_registry.registry_facts(registry, overlay_path=overlay)
+    facts["all_projects"] = _declared_rows(registry, overlay)
     sync = _load_sync()
     m = measure(fetch_board(sync, args.team), facts, sync)
 
@@ -345,18 +370,27 @@ def main(argv: list) -> int:
     return EXIT_OK
 
 
-def _declared_rows(registry_path: str) -> list:
-    """Every row's board name, directory present or not. Read from the same file."""
-    try:
-        with open(registry_path) as fh:
-            reg = json.load(fh)
-    except Exception:
-        return []
+def _declared_rows(registry_path: str, overlay_path: str = "") -> list:
+    """Every row's board name, directory present or not. Reads both maps.
+
+    The reason line distinguishes "no row names this project" from "a row names
+    it and its directory is gone". An overlay-only project (Chief) whose
+    checkout is missing belongs to the second, actionable case.
+    """
     out = []
-    for e in linear_registry._rows(reg):
-        proj = linear_registry.linear_project(e)
-        if proj:
-            out.append({"project": proj, "path": e.get("path") or ""})
+    sources = [registry_path]
+    if overlay_path:
+        sources.append(overlay_path)
+    for path in sources:
+        try:
+            with open(path) as fh:
+                reg = json.load(fh)
+        except Exception:
+            continue
+        for e in linear_registry._rows(reg):
+            proj = linear_registry.linear_project(e)
+            if proj:
+                out.append({"project": proj, "path": e.get("path") or ""})
     return out
 
 

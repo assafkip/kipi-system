@@ -183,6 +183,26 @@ def test_every_over_budget_alert_lands_on_the_one_digest(stub):
             == len(FLOOD_DAY) - len(held))
 
 
+def test_a_digest_closed_as_duplicate_opens_a_fresh_digest(stub):
+    """ASK-7845, review round 2: _digest read the 'duplicate' state type as open,
+    so the day's over-budget alerts were commented onto a closed digest."""
+    run_day(FLOOD_DAY)
+    first = [n for n, c in enumerate(stub.creates, 1) if c["title"] == mod.DIGEST_TITLE]
+    assert len(first) == 1
+    closed_id = f"iss-{first[0]}"
+    real = stub.graphql
+
+    def graphql(query, variables):
+        if "issue(id" in query and variables["id"] == closed_id:
+            return {"issue": {"id": closed_id, "state": {"type": "duplicate"}}}
+        return real(query, variables)
+    stub.graphql = graphql
+    code, line = mod.file_alert("[kipi-system] late-detector: a new condition today",
+                                now=NOON + 500)
+    digests = [c for c in stub.creates if c["title"] == mod.DIGEST_TITLE]
+    assert code == 0 and len(digests) == 2, line
+
+
 def test_exempt_classes_file_after_the_budget_is_gone(stub):
     run_day(FLOOD_DAY + [LATE_SECURITY, LATE_DISK, LATE_SPILL, LATE_DEFER])
     titles = [c["title"] for c in own_tickets(stub)]
