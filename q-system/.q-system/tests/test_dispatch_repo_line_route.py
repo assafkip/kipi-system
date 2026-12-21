@@ -1,8 +1,8 @@
 """Dispatch routes by the DoR Repo: line, not only by the Linear project (ASK-5296).
 
 SCAR. ASK-4943 said "Repo: kipi-system" in its Definition of Ready and sat on a
-board project that maps to the ktlyst checkout. The worker read only the project,
-cut a ktlyst worktree, and the agent was the first thing to notice. ASK-5041 and
+board project that maps to the product checkout. The worker read only the project,
+cut a product worktree, and the agent was the first thing to notice. ASK-5041 and
 ASK-5085 repeated it: three dispatches, zero diffs.
 
 EVERY CASE USES FIXTURES. The registry is a temp file, the checkouts are temp
@@ -45,8 +45,8 @@ def world(tmp_path, monkeypatch):
     reg = {
         "skeleton": {"path": str(skel), "linear_project": "kipi-system",
                      "remote": "https://github.com/o/kipi-system.git"},
-        "instances": [{"name": "ktlyst", "path": str(ktl),
-                       "dispatch": {"expected_remote": "https://github.com/o/ktlyst-saas-product.git"}}],
+        "instances": [{"name": "product", "path": str(ktl),
+                       "dispatch": {"expected_remote": "https://github.com/o/product-repo.git"}}],
     }
     (skel / "instance-registry.json").write_text(json.dumps(reg))
     monkeypatch.setenv("KIPI_SKEL", str(skel))
@@ -79,13 +79,13 @@ def issue(ident, project, desc):
             "labels": {"nodes": [{"name": "owner:sana"}]}}
 
 
-ASK_4943 = issue("ASK-4943", "ktlyst", "**Repo: kipi-system.** The code is the worker.\n")
+ASK_4943 = issue("ASK-4943", "product", "**Repo: kipi-system.** The code is the worker.\n")
 
 
 def test_repo_line_names_another_repo_is_not_dispatched_here(world):
-    """RED on origin/main: the ktlyst worker took ASK-4943 because its project matched."""
+    """RED on origin/main: the product worker took ASK-4943 because its project matched."""
     lr, facts = world
-    assert worker_ns(lr, facts, "ktlyst")["in_this_repo"](ASK_4943) is False
+    assert worker_ns(lr, facts, "product")["in_this_repo"](ASK_4943) is False
 
 
 def test_repo_line_routes_to_the_named_repo(world):
@@ -97,9 +97,9 @@ def test_repo_line_routes_to_the_named_repo(world):
 
 def test_repo_line_by_remote_name_resolves_to_the_board_project(world):
     lr, facts = world
-    i = issue("ASK-1", "kipi-system", "Repo: `ktlyst-saas-product`\n")
+    i = issue("ASK-1", "kipi-system", "Repo: `product-repo`\n")
     assert worker_ns(lr, facts, "kipi-system")["in_this_repo"](i) is False
-    assert worker_ns(lr, facts, "ktlyst")["in_this_repo"](i) is True
+    assert worker_ns(lr, facts, "product")["in_this_repo"](i) is True
 
 
 @pytest.mark.parametrize("line", [
@@ -110,7 +110,7 @@ def test_repo_line_by_remote_name_resolves_to_the_board_project(world):
 def test_url_and_slug_spellings_route_home(world, line):
     """PR #1161 review minor 3: a URL or slug became a pseudo-project, UNREACHABLE."""
     lr, facts = world
-    i = issue("ASK-4", "ktlyst", line + "\n")
+    i = issue("ASK-4", "product", line + "\n")
     ns = worker_ns(lr, facts, "kipi-system")
     assert ns["route_of"](i) == "kipi-system"
     assert ns["in_this_repo"](i) is True
@@ -120,7 +120,7 @@ def test_wait_has_consumer_asks_the_routed_worker(world, monkeypatch):
     """PR #1161 review minor 2: the board project worker refuses a routed ticket,
     so the wait check must ask the worker the Repo: line names."""
     wc = load("wait-has-consumer.py", "wait_has_consumer_t5296b")
-    monkeypatch.setattr(wc, "local_projects", lambda: {"kipi-system", "ktlyst"})
+    monkeypatch.setattr(wc, "local_projects", lambda: {"kipi-system", "product"})
     monkeypatch.setattr(wc, "_ticket", lambda ident: ASK_4943)
     ok, why = wc._consumer_for_ticket("ASK-4943")
     assert ok is True, why
@@ -138,7 +138,7 @@ def test_unknown_repo_is_unreachable_and_named(world):
 @pytest.mark.parametrize("desc", [
     "Outcome: x\n",                                      # no Repo: line at all
     "Repo: kipi-system\n",                               # Repo: line naming its own repo
-    "| ASK-4943 | DoR said `Repo: ktlyst` explicitly |\n",  # mid-line mention is prose
+    "| ASK-4943 | DoR said `Repo: product` explicitly |\n",  # mid-line mention is prose
 ])
 def test_negative_self_test_same_repo_and_dor_less_still_dispatch(world, desc):
     lr, facts = world
@@ -152,7 +152,7 @@ def test_wait_has_consumer_runs_the_new_route(world, monkeypatch):
     """The second reader of the worker rule must agree, not NameError on route_of."""
     wc = load("wait-has-consumer.py", "wait_has_consumer_t5296")
     ready_here, _ = wc._worker_ready(ASK_4943, "kipi-system")
-    ready_there, _ = wc._worker_ready(ASK_4943, "ktlyst")
+    ready_there, _ = wc._worker_ready(ASK_4943, "product")
     assert (ready_here, ready_there) == (True, False)
 
 
