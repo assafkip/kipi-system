@@ -338,7 +338,15 @@ drop_finished_tree() {
   fi
   # lsof prints the resolved path (/private/var/... for /var/...), so compare that.
   local real; real="$(cd "$tree" 2>/dev/null && pwd -P)" || real="$tree"
-  if lsof -a -d cwd -Fn 2>/dev/null | awk -v t="n$real" '$0==t || index($0, t"/")==1 {f=1} END {exit !f}'; then
+  # Fail closed, like worktree-reaper.py: a census that cannot answer keeps the
+  # tree (review #1352). The awk prints a count, it never calls exit: the exit
+  # enumerator in test-terminal-states.sh reads every exit in this file.
+  local cwds n
+  if ! cwds="$(lsof -a -d cwd -Fn 2>/dev/null)" && [ -z "$cwds" ]; then
+    say "tree kept: the lsof cwd census failed; worktree-reaper.py judges $tree"; return 0
+  fi
+  n="$(printf '%s\n' "$cwds" | awk -v t="n$real" '$0==t || index($0, t"/")==1 {c++} END {print c+0}')"
+  if [ "${n:-1}" != 0 ]; then
     say "tree kept: a process is working in $tree"; return 0
   fi
   if git -C "$TARGET_REPO" worktree remove "$tree" 2>>"$LOG"; then

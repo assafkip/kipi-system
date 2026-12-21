@@ -124,6 +124,20 @@ kill "$(cat "$WORK/stayer")" 2>/dev/null
 [ -d "$TREE" ] || fail "a tree a process was working in was removed"
 grep -q "tree kept: a process is working in $TREE" "$WORK/out" || fail "no 'process is working' line: $(tail -3 "$WORK/out")"
 ok "a process in the tree -> kept"
+
+# 5. the lsof census cannot answer: kept (fail closed, review #1352).
+cleanup_tree
+# Fresh branch refs, as in case 3: the fake worker cuts from main, so a push
+# onto case 4's branch is not a fast-forward and the remote check would decide first.
+git -C "$WORK/primary" update-ref -d refs/heads/sana/ask-t7790 2>/dev/null
+git -C "$WORK/origin.git" update-ref -d refs/heads/sana/ask-t7790 2>/dev/null
+git -C "$WORK/primary" update-ref -d refs/remotes/origin/sana/ask-t7790 2>/dev/null
+mkdir -p "$WORK/badlsof"
+printf '#!/bin/sh\nexit 1\n' > "$WORK/badlsof/lsof"; chmod +x "$WORK/badlsof/lsof"
+PATH="$WORK/badlsof:$PATH" run
+[ -d "$TREE" ] || fail "a tree was removed although the lsof census failed"
+grep -q "tree kept: the lsof cwd census failed" "$WORK/out" || fail "no 'census failed' line: $(tail -3 "$WORK/out")"
+ok "a failed lsof census -> kept"
 cleanup_tree
 
 echo "PASS: $PASS/$PASS converge tree-removal checks"
