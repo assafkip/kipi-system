@@ -1426,6 +1426,20 @@ try:
     _k1 = fh.bundle_findings([_lf(f"com.kipi.x{i}") for i in range(3)])[0]["key"]
     _k2 = fh.bundle_findings([_lf(f"com.kipi.y{i}") for i in range(4)])[0]["key"]
     check("bundle: the key names the cause, not the job set", _k1, _k2)
+    # PR #1374 review r1, major: crossing the threshold must not leave two open
+    # tickets for one subject. Shrink: an open bundle keeps its last 2 jobs.
+    _shape = fh.cause_shape(_lf("com.kipi.a"))
+    _bkey = fh.bundle_key("launchd-failing", _shape)[1]
+    _shrunk = fh.bundle_findings([_lf("com.kipi.a"), _lf("com.kipi.b")], frozenset({_bkey}))
+    check("bundle: an open bundle keeps a cause that dropped to 2",
+          [(f["key"], fh.bundle_members(f["body"])) for f in _shrunk],
+          [(_bkey, ["com.kipi.a", "com.kipi.b"])])
+    # Grow: 2 jobs already on their own open tickets plus a 3rd stay per-job.
+    _own = frozenset({fh.finding_key("launchd-failing", "com.kipi.a"),
+                      fh.finding_key("launchd-failing", "com.kipi.b")})
+    _grown = fh.bundle_findings([_lf("com.kipi.a"), _lf("com.kipi.b"), _lf("com.kipi.c")], _own)
+    check("bundle: jobs on their own open tickets are not folded into a new bundle",
+          [f["subject"] for f in _grown], ["com.kipi.a", "com.kipi.b", "com.kipi.c"])
 finally:
     fh._exec_ticket_gate = _real_gate
 

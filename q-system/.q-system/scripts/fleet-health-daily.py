@@ -3537,23 +3537,37 @@ def cause_shape(finding: dict) -> str | None:
     return title.replace(subject, "{}")
 
 
-def bundle_findings(findings: list) -> list:
+def bundle_key(detector: str, shape: str) -> tuple:
+    """(subject, key) of the one ticket for this detector's cause shape."""
+    subject = BUNDLE_SUBJECT_PREFIX + hashlib.sha1(
+        f"{detector}\n{shape}".encode()).hexdigest()[:10]
+    return subject, finding_key(detector, subject)
+
+
+def bundle_findings(findings: list, open_keys=frozenset()) -> list:
     """Fold 3 or more findings of one detector with one cause shape into ONE
     finding whose key is the cause, not a subject. Order is kept: the bundle
-    sits where its first member was. Everything else passes through untouched."""
+    sits where its first member was. Everything else passes through untouched.
+
+    `open_keys` are the kipi-keys with an OPEN ticket. Crossing the threshold
+    must never leave two open tickets for one subject (PR #1374 review r1,
+    major): a finding whose own per-job ticket is open stays on it, and a cause
+    whose bundle is open keeps feeding that bundle when it drops under 3, until
+    the bundle closes."""
     groups: dict = {}
     for f in findings:
         shape = cause_shape(f)
-        if shape is not None:
+        if shape is not None and f.get("key") not in open_keys:
             groups.setdefault((f.get("detector") or "", shape), []).append(f)
-    big = {k: v for k, v in groups.items() if len(v) >= BUNDLE_MIN_FINDINGS}
+    big = {k: v for k, v in groups.items()
+           if len(v) >= BUNDLE_MIN_FINDINGS or bundle_key(*k)[1] in open_keys}
     if not big:
         return findings
     out, done = [], set()
     for f in findings:
         k = ((f.get("detector") or "", cause_shape(f)) if cause_shape(f) is not None
              else None)
-        if k not in big:
+        if k not in big or f not in big[k]:
             out.append(f)
             continue
         if k in done:
@@ -3562,12 +3576,11 @@ def bundle_findings(findings: list) -> list:
         members = big[k]
         detector, shape = k
         subjects = sorted(str(m["subject"]) for m in members)
-        digest = hashlib.sha1(f"{detector}\n{shape}".encode()).hexdigest()[:10]
-        subject = f"{BUNDLE_SUBJECT_PREFIX}{digest}"
+        subject, key = bundle_key(detector, shape)
         listing = "\n".join(f"- `{s}`" for s in subjects)
         out.append({
             "subject": subject,
-            "key": finding_key(detector, subject),
+            "key": key,
             "detector": detector,
             "title": shape.replace("{}", f"{len(members)} at once"),
             "body": (f"{len(members)} findings from `{detector}` share one cause, so they "
@@ -3621,8 +3634,6 @@ def file_findings(findings: list, apply: bool, filer: str = "fleet-health-daily.
               "reopened": 0, "relisted": 0, "errors": 0}
     if not findings:
         return result
-    # Before the network: a dry run reports the bundled count it would file.
-    findings = bundle_findings(findings)
     ls = linear
     if ls is None:
         import importlib.util
@@ -3653,6 +3664,9 @@ def file_findings(findings: list, apply: bool, filer: str = "fleet-health-daily.
 
     ledger = ls.read_ledger()
     known = set(ledger) | set(remote_keys)
+    # After the fetch: which tickets are open decides what may bundle (ASK-7789).
+    findings = bundle_findings(findings, frozenset(
+        k for k, t in remote_keys.items() if t.get("state_type") in OPEN_STATE_TYPES))
 
     for f in findings:
         key = f["key"]
