@@ -1714,11 +1714,39 @@ def prune_plugin_rows(apply: bool) -> int:
     return r.returncode
 
 
+DEPLOYED_COPIES = os.path.join(HERE, "deployed_copies.py")
+
+
+def refresh_deployed_copies(apply: bool) -> int:
+    """Bring each deployed script copy (deployed-copies.json) up to this tree (ASK-7790).
+
+    Here because this job runs from a pinned tree that kipi-job-pinned.sh has
+    just advanced to origin/main, every 2 h. On 2026-12-21 two janitor merges sat
+    unrun until an agent ran install-disk-janitor.sh by hand: nothing called it.
+    Not in kipi-job-pinned.sh, which every pinned job runs, so one copy's
+    installer cannot slow or break 28 other jobs.
+    First in main(), before the reap, so a reap that crashes still refreshed.
+    Never fatal, same as prune_plugin_rows. launchd-health-check.py is the
+    independent check that goes red when this did not land.
+    """
+    cmd = [sys.executable, DEPLOYED_COPIES, "--refresh"] + ([] if apply else ["--dry"])
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"worktree-reaper: deployed-copies refresh not run ({exc.__class__.__name__})",
+              file=sys.stderr)
+        return -1
+    for line in ((r.stdout or "") + (r.stderr or "")).strip().splitlines():
+        print(f"worktree-reaper: {line[:300]}")
+    return r.returncode
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--apply", action="store_true", help="remove (default: dry run)")
     ap.add_argument("--config", help="path to worktree-reaper.json")
     args = ap.parse_args(argv)
+    refresh_deployed_copies(args.apply)
     reap_hogs(args.apply)
     result = run(load_config(args.config), args.apply)
     prune_plugin_rows(args.apply)
