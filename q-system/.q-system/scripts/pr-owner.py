@@ -1000,8 +1000,8 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     rv, rv_desc = pr.get("reviewer", ("unreviewed", ""))
     # APPROVED AT ITS HEAD WAITS ON GITHUB (ASK-3866). The verdict record, not the status:
     # #1304 carried a delta APPROVE for its head while kipi/reviewer-approved still said
-    # "cap", and a cap read as red is a close. `kept` is never a merge; it only takes the
-    # close exits away. Head moved, conflict or CI red is not kept, so those keep theirs.
+    # "cap", and a cap read as red is a close. `kept` takes the close exits away and does
+    # not merge. Head moved, conflict or CI red is not kept, so those keep theirs.
     aw = approved_waits()
     rec = aw.record(worker_state_dir() / "pr-reviews", pr["slug"], pr["number"])
     ci_now = "green" if pr["ci"] == "green" or (pr["ci"] == "none" and pr.get("no_ci") is True) else pr["ci"]
