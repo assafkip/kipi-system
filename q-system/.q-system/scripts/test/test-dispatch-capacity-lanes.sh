@@ -28,7 +28,8 @@
 #     hour; one that answered 3 is not (ASK-7444 part a)
 #   10 past the hour, or after a count above 0, it is asked again
 #   12 a 0 counted with this repo's own tickets excluded (a capacity pass, a branch
-#      hold here) is not remembered; N8 and N9 drop each arm
+#      hold here, a live run here) is not remembered; one placed in another repo
+#      is (capacity passes included); N8 drops the ledger lookup, N9 the own-repo arm
 #   N1 a gate that ignores capacity starts runs at capacity 0, and case 2 catches it
 #   N2 an exclusion that ignores live issues re-picks the live ticket, and case 1 catches it
 #   N3 a selection that enters only busy repos (the #1295 shape) starts nothing in a
@@ -248,23 +249,25 @@ out="$(empty_cases "$DISPATCH")"
 
 # Case 12 (PR #1361 r1 major): a 0 counted with this repo's own tickets excluded is
 # not "empty". The REAL empty_repo_count_is_whole, with a hold file of two rows.
-whole() {  # whole <dispatch file>; prints y/n for five passes
+whole() {  # whole <dispatch file>; prints y/n for seven passes
   picklist "$1" 1000 >/dev/null
   printf 'ASK-50\t900\t/repos/alpha\nASK-51\t900\t/repos/beta\nASK-52\t900\t\n' > "$WORK/held.tsv"
+  printf '123\tASK-60\t/repos/beta\n124\tASK-61\t/repos/alpha\n' > "$WORK/live.tsv"
   bash -c '
-    BRANCH_REFUSED_FILE="$1/held.tsv"; say() { :; }; . "$2"
+    BRANCH_REFUSED_FILE="$1/held.tsv"; LIVE_LEDGER="$1/live.tsv"; say() { :; }; . "$2"
     t() { if empty_repo_count_is_whole "$@"; then printf y; else printf n; fi; }
     CAPACITY_LANE=0 t /repos/alpha
-    CAPACITY_LANE=1 t /repos/alpha
+    CAPACITY_LANE=1 t /repos/alpha ASK-60
     CAPACITY_LANE=0 t /repos/alpha ASK-51
     CAPACITY_LANE=0 t /repos/alpha ASK-51 ASK-50
     CAPACITY_LANE=0 t /repos/alpha ASK-52
-    CAPACITY_LANE=0 t /repos/alpha ASK-99' _ "$WORK" "$WORK/empty.sh"
+    CAPACITY_LANE=0 t /repos/alpha ASK-99
+    CAPACITY_LANE=1 t /repos/alpha ASK-61' _ "$WORK" "$WORK/empty.sh"
 }
 out="$(whole "$DISPATCH")"
-[ "$out" = "ynynnn" ] \
-  && ok "12 a 0 is remembered only from a rotation pass with no exclusion that could hold this repo's tickets" \
-  || bad "12 the exclusion guard" "answers (none, capacity, other repo's hold, own hold, unplaced hold, unknown id): [$out]"
+[ "$out" = "yyynnnn" ] \
+  && ok "12 a 0 is remembered only when every excluded id is placed in another repo (hold file or live ledger), capacity passes included" \
+  || bad "12 the exclusion guard" "answers (none, capacity with another repo's live run, other repo's hold, own hold, unplaced hold, unknown id, capacity with own live run): [$out]"
 
 # --- negative self-tests: each mutant must make a case above go red ----------
 echo "== mutants"
@@ -325,17 +328,17 @@ else
     || bad "N5 the any-count mutant behaves like the fix" "rotations: [$out]"
 fi
 
-# N8: the capacity-lane arm dropped. N9: the own-repo arm dropped.
-sed 's/\[ "\${CAPACITY_LANE:-0}" != "1" \] || return 1/true/' "$DISPATCH" > "$WORK/mut-cap.sh"
+# N8: the live-ledger lookup dropped. N9: the own-repo arm dropped.
+sed 's/"\${LIVE_LEDGER:-\/dev\/null}"/\/dev\/null/' "$DISPATCH" > "$WORK/mut-cap.sh"
 sed 's/grep -qxF -e "\$target" -e .?. \&\& return 1/false/' "$DISPATCH" > "$WORK/mut-own.sh"
 if cmp -s "$DISPATCH" "$WORK/mut-cap.sh" || cmp -s "$DISPATCH" "$WORK/mut-own.sh"; then
   bad "N8/N9 the exclusion-guard mutants could not be made (the lines moved)"
 else
   out="$(whole "$WORK/mut-cap.sh")"
-  [ "$out" != "ynynnn" ] && ok "N8 a guard that trusts a capacity pass's 0 answers [$out], so case 12 is load-bearing" \
-    || bad "N8 the capacity mutant behaves like the fix" "[$out]"
+  [ "$out" != "yyynnnn" ] && ok "N8 a guard that cannot read the live ledger answers [$out], so case 12 is load-bearing" \
+    || bad "N8 the no-ledger mutant behaves like the fix" "[$out]"
   out="$(whole "$WORK/mut-own.sh")"
-  [ "$out" != "ynynnn" ] && ok "N9 a guard that ignores this repo's holds answers [$out], so case 12 is load-bearing" \
+  [ "$out" != "yyynnnn" ] && ok "N9 a guard that ignores this repo's holds answers [$out], so case 12 is load-bearing" \
     || bad "N9 the own-hold mutant behaves like the fix" "[$out]"
 fi
 

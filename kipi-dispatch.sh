@@ -939,17 +939,23 @@ empty_repo_note() {  # empty_repo_note <name> <ready count>: remember a 0, forge
 # major). The worker drops KIPI_PICK_EXCLUDE ids before it counts, so a capacity
 # pass (its repo's live runs excluded) or a pass with a branch hold in this repo
 # can read 0 while the repo has ready work; measured 2026-12-18 to 12-21, 9 such
-# 0s were followed by a dispatch in the same repo inside the hour. So a capacity
-# pass never writes the memory, and a rotation pass writes it only when no
-# excluded id is held for this repo. An id this cannot place (a hold row with no
-# repo, or not in the hold file) counts as this repo's: the safe direction is
-# asking again.
+# 0s were followed by a dispatch in the same repo inside the hour. So the memory is
+# written only when every excluded id is PLACED in another repo: by its branch-hold
+# row or by its row in the live-run ledger, the two files the exclusion is built
+# from. An id this cannot place, or a hold row with no repo, counts as this repo's:
+# the safe direction is asking again.
+#
+# CAPACITY PASSES COUNT TOO, BY THE SAME TEST (ASK-7444 follow-up). The first cut
+# refused every capacity pass. Live tick 2026-12-21 22:18Z: the rotation, shorter
+# by the skipped repos, never reached two client repos, so capacity passes
+# entered them, answered 0, and could never remember it; they would be asked every
+# tick. Their exclusion was two runs live in other repos, which the ledger places.
 empty_repo_count_is_whole() {  # empty_repo_count_is_whole <target path> <excluded ids...>
   local target="$1" id where
   shift
-  [ "${CAPACITY_LANE:-0}" != "1" ] || return 1
   for id in "$@"; do
-    where="$(awk -F'\t' -v i="$id" '$1 == i { print ($3 == "" ? "?" : $3) }' "${BRANCH_REFUSED_FILE:-/dev/null}" 2>/dev/null)"
+    where="$( { awk -F'\t' -v i="$id" '$1 == i { print ($3 == "" ? "?" : $3) }' "${BRANCH_REFUSED_FILE:-/dev/null}"
+                awk -F'\t' -v i="$id" '$2 == i { print ($3 == "" ? "?" : $3) }' "${LIVE_LEDGER:-/dev/null}"; } 2>/dev/null)"
     [ -n "$where" ] || return 1
     printf '%s\n' "$where" | grep -qxF -e "$target" -e '?' && return 1
   done
