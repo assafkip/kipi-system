@@ -147,4 +147,42 @@ HOME_SLUGS="$(awk -F'\t' '$2 ~ /pr list/ {print $1}' "$GH_LOG" | sort -u)"
 $(tail -10 "$WORK/run2.out")"
 ok "an unscoped run still resolves to the home repo ($HOME_SLUG)"
 
+# --- 4. no carrier, the ISSUE names the target (ASK-7765) --------------------
+# A hand-run `kipi converge --issue X` has no dispatcher to export
+# KIPI_TARGET_REPO. 2026-12-21: ASK-7494 (ASK Consulting) had PR #1036 in the
+# consulting repo, converge asked kipi-system and stopped at exit 7. The issue's
+# Linear project must pick the checkout. KIPI_CONVERGE_ISSUE_JSON is the offline
+# stand-in for the Linear read, so this never reaches live Linear.
+printf '%s\n' '{"identifier":"ASK-CCC","description":"x","project":{"name":"targetproj"}}' > "$WORK/issue-ccc.json"
+: > "$GH_LOG"
+( cd "$WORK/skel" \
+  && HOME="$WORK/home" KIPI_SKEL="$WORK/skel" KIPI_STATE_DIR="$WORK/state3" \
+     KIPI_NOTIFY="/usr/bin/true" KIPI_CONVERGE_ISSUE_JSON="$WORK/issue-ccc.json" \
+     bash "$CONVERGE" --issue ASK-CCC --dry ) >"$WORK/run3.out" 2>&1
+ISSUE_SLUGS="$(awk -F'\t' '$2 ~ /pr list/ {print $1}' "$GH_LOG" | sort -u)"
+[ "$ISSUE_SLUGS" = "$TARGET_SLUG" ] \
+  || fail "with no KIPI_TARGET_REPO, an issue on project targetproj resolved its PR in '${ISSUE_SLUGS:-<nothing>}', expected $TARGET_SLUG (ASK-7765):
+$(tail -10 "$WORK/run3.out")"
+ok "no carrier: the issue's project picks the target repo ($TARGET_SLUG)"
+
+# --- 5. the worker (and so the reviewer) inherit the resolved target ---------
+# The worker passes no --repo to pr-review-agent.sh; both read KIPI_TARGET_REPO
+# by inheritance, so the carrier must reach the worker's environment.
+cat > "$STUB/fake-worker" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\${KIPI_TARGET_REPO:-<unset>}" > "$WORK/worker-target.txt"
+exit 0
+EOF
+chmod +x "$STUB/fake-worker"
+( cd "$WORK/skel" \
+  && HOME="$WORK/home" KIPI_SKEL="$WORK/skel" KIPI_STATE_DIR="$WORK/state4" \
+     KIPI_NOTIFY="/usr/bin/true" KIPI_CONVERGE_ISSUE_JSON="$WORK/issue-ccc.json" \
+     KIPI_CONVERGE_WORKER="$STUB/fake-worker" \
+     bash "$CONVERGE" --issue ASK-CCC --max-rounds 1 ) >"$WORK/run4.out" 2>&1
+GOT="$(cat "$WORK/worker-target.txt" 2>/dev/null || echo '<worker never ran>')"
+[ "$GOT" = "$WORK/target" ] \
+  || fail "the worker saw KIPI_TARGET_REPO='$GOT', expected $WORK/target, so its review call would resolve the home repo (ASK-7765):
+$(tail -10 "$WORK/run4.out")"
+ok "the worker inherits KIPI_TARGET_REPO=$WORK/target"
+
 echo "PASS ($PASS checks) test-gh-repo-scope-converge.sh"

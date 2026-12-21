@@ -37,6 +37,7 @@ unreachable fires a false alarm on every project at once.
 from __future__ import annotations
 
 import json
+import sys
 import os
 
 
@@ -263,3 +264,80 @@ def default_registry_path() -> str:
         return os.path.join(env, "instance-registry.json")
     here = os.path.dirname(os.path.realpath(__file__))
     return os.path.realpath(os.path.join(here, "..", "..", "..", "instance-registry.json"))
+
+
+# WHICH CHECKOUT ONE ISSUE'S WORK LIVES IN (ASK-7765, ASK-7545). The dispatcher
+# answers this per repo and exports KIPI_TARGET_REPO, which converge, the worker
+# and the reviewer all inherit. A hand run of `kipi converge --issue X` exported
+# nothing, so all three fell back to $SKEL for an issue on another board project:
+# on 2026-12-21 the worker reviewed kipi-system PR #1036 for ASK-7494 (a consulting
+# PR #1036), the reviewer refused, and converge asked kipi-system for the PR and
+# stopped at exit 7. Same routing as the worker's pick (route_project over the
+# same registry facts, overlay included), so the two can never disagree.
+def checkout_for(issue: dict, facts: dict) -> str:
+    """The local checkout path for ``issue`` (``project{name}`` + ``description``), or ""."""
+    board = ((issue or {}).get("project") or {}).get("name") or ""
+    proj = route_project((issue or {}).get("description"), board, facts.get("repo_routes") or {})
+    row = local_by_project(facts).get(proj) or {}
+    return row.get("path") or ""
+
+
+def _cli(argv) -> int:
+    """``checkout-for <ISSUE-ID> [--issue-json FILE]``: print the issue's checkout path.
+
+    Exit 0 with a path, 3 when the issue's project has no checkout here, 4 when the
+    issue or the registry could not be read. --issue-json is the offline seam: a
+    fixture issue instead of the Linear call.
+    """
+    import argparse
+    ap = argparse.ArgumentParser(prog="linear_registry.py")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("checkout-for")
+    c.add_argument("issue")
+    c.add_argument("--issue-json", default="")
+    a = ap.parse_args(argv)
+    # NO LIVE LINEAR FROM A FIXTURE (ASK-7765). The first cut of this lookup ran
+    # inside test-converge.sh and asked the real board about its ASK-999, which
+    # happened to exist. Any of these seams means a suite is driving converge;
+    # only --issue-json or a loopback KIPI_LINEAR_API_URL may answer it then.
+    fixture = [k for k in ("KIPI_SKEL", "KIPI_STATE_DIR", "KIPI_CONVERGE_WORKER") if os.environ.get(k)]
+    if not a.issue_json and fixture and not os.environ.get("KIPI_LINEAR_API_URL"):
+        print(f"checkout-for {a.issue}: fixture run ({', '.join(fixture)} set), live Linear refused",
+              file=sys.stderr)
+        return 4
+    try:
+        if a.issue_json:
+            with open(a.issue_json) as fh:
+                issue = json.load(fh)
+        else:
+            import importlib.util
+            here = os.path.dirname(os.path.realpath(__file__))
+            spec = importlib.util.spec_from_file_location("ls", os.path.join(here, "linear-sync.py"))
+            ls = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(ls)
+            issue = ls.graphql("query($id:String!){issue(id:$id){identifier description project{name}}}",
+                               {"id": a.issue}).get("issue") or {}
+    except Exception as exc:
+        print(f"checkout-for {a.issue}: issue unreadable: {str(exc)[:200]}", file=sys.stderr)
+        return 4
+    # The private overlay, defaulted by the worker's own rule (dispatch_targets_default
+    # in linear-worker.sh): explicit wins; a fixture (KIPI_SKEL or
+    # KIPI_DISPATCH_REGISTRY) never reads the live one.
+    overlay = os.environ.get("KIPI_DISPATCH_TARGETS")
+    if overlay is None and not os.environ.get("KIPI_SKEL") and not os.environ.get("KIPI_DISPATCH_REGISTRY"):
+        overlay = os.path.expanduser("~/.config/kipi/dispatch-targets.json")
+    facts = registry_facts(default_registry_path(), None, overlay or None)
+    if not facts.get("ok"):
+        print(f"checkout-for {a.issue}: registry unreadable", file=sys.stderr)
+        return 4
+    path = checkout_for(issue, facts)
+    if not path:
+        board = (issue.get("project") or {}).get("name") or "<no project>"
+        print(f"checkout-for {a.issue}: project '{board}' has no checkout on this machine", file=sys.stderr)
+        return 3
+    print(path)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_cli(sys.argv[1:]))
