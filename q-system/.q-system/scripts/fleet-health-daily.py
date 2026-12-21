@@ -71,6 +71,45 @@ from pathlib import Path, PurePosixPath
 HERE = Path(__file__).resolve().parent
 QROOT = HERE.parent.parent
 REPO_ROOT = QROOT.parent
+
+
+def _state_root(repo_root: Path, skeleton) -> Path:
+    """The checkout whose LOCAL state this run reads: the primary when pinned, else its own.
+
+    CODE FROM THE PINNED TREE, STATE FROM THE PRIMARY (ASK-7779). The 08:15 job ran from the
+    shared checkout, so a merged detector loaded only after a fast-forward that a dirty
+    CLAUDE.md could hold for days (ASK-7791's job-effect-red missed its first run that way).
+    It now runs pinned, and kipi-job-pinned.sh exports KIPI_SKELETON=<primary> through the
+    template's KIPI_JOB_READS_PRIMARY, the seam new-setup-check uses. What stays primary is
+    what a pinned tree does not hold or must not hold: the untracked spillover, Linear and
+    bypass ledgers, the capability maps, the machine-local registry rows, and the plist
+    render/heal, which install-plist.sh roots at its own location and refuses --all from a
+    worktree. The value is honoured only when it is a primary checkout (.git a directory)
+    of THIS repo: a stray KIPI_SKELETON naming another tree keeps the run on its own root.
+    """
+    if not skeleton:
+        return repo_root
+    cand = Path(skeleton)
+    if not (cand / ".git").is_dir():
+        return repo_root
+    try:
+        common = subprocess.run(
+            ["git", "-C", str(repo_root), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            capture_output=True, text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return repo_root
+    if not common or Path(common).resolve() != (cand / ".git").resolve():
+        return repo_root
+    return cand.resolve()
+
+
+STATE_ROOT = _state_root(REPO_ROOT, os.environ.get("KIPI_SKELETON"))
+STATE_QROOT = STATE_ROOT / "q-system"
+if STATE_ROOT != REPO_ROOT:
+    # linear-sync.py and linear-bypass-sweep.py root their ledgers at their own checkout
+    # unless told; a pinned run must count into the ledgers every other writer appends to.
+    os.environ.setdefault("KIPI_LINEAR_LEDGER", str(STATE_QROOT / "output" / "linear-ledger.jsonl"))
+    os.environ.setdefault("LINEAR_BYPASS_LEDGER", str(STATE_QROOT / "output" / "linear-bypass.jsonl"))
 NOTIFY = HERE / "slack-notify.sh"
 LAUNCH_AGENTS = Path.home() / "Library" / "LaunchAgents"
 
@@ -1332,7 +1371,7 @@ def detect_open_spillover(_ctx) -> list:
         # list once reported 115 where the truth was 81. `--json` because the
         # text form carries no severity, and severity is the whole question now.
         res = subprocess.run(["python3", str(runner), "spillover", "list", "--open", "--json"],
-                             capture_output=True, text=True, timeout=60, cwd=REPO_ROOT)
+                             capture_output=True, text=True, timeout=60, cwd=STATE_ROOT)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError(f"spillover list could not run: {type(exc).__name__}") from exc
     if res.returncode != 0:
@@ -1472,7 +1511,7 @@ def detect_unaccounted_commits(_ctx) -> list:
     # (PR #720 round 13).
     try:
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=120,
-                             cwd=REPO_ROOT, env=_git_env())
+                             cwd=STATE_ROOT, env=_git_env())
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError(f"the sweeper could not run: {type(exc).__name__}") from exc
     if res.returncode != 0:
@@ -1618,7 +1657,7 @@ def detect_untracked_unwired(_ctx) -> list:
     ones known on 2026-07-26; this detector is what keeps it true as maps change,
     so a newly-unwired engine cannot go untracked just because the sweep already ran.
     """
-    maps_dir = QROOT / "output" / "capability-maps"
+    maps_dir = STATE_QROOT / "output" / "capability-maps"
     if not maps_dir.is_dir():
         return []
     try:
@@ -1855,8 +1894,10 @@ def detect_stale_runtime_plugins(_ctx) -> list:
 # render command; the human chooses.
 # ---------------------------------------------------------------------------
 
-PLIST_TEMPLATE_DIR = HERE
-PLIST_INSTALLER = HERE / "install-plist.sh"
+# The primary's scripts dir when pinned (ASK-7779): install-plist.sh renders __KIPI_REPO__
+# from its own location, so the render and the heal must run the primary's copy.
+PLIST_TEMPLATE_DIR = STATE_ROOT / "q-system" / ".q-system" / "scripts"
+PLIST_INSTALLER = PLIST_TEMPLATE_DIR / "install-plist.sh"
 
 # A published value is capped, not redacted. This bounds a body, it does not
 # pretend to be a secret filter -- that job is done structurally below.
@@ -2120,7 +2161,7 @@ def committed_plist_templates(repo_root=None) -> list:
     so the detector and the installer name one set. A tree that is not a git
     checkout falls back to the old directory glob.
     """
-    root = Path(repo_root) if repo_root else REPO_ROOT
+    root = Path(repo_root) if repo_root else STATE_ROOT
     try:
         proc = subprocess.run(
             ["git", "-C", str(root), "ls-files", "--",
@@ -2258,10 +2299,10 @@ def _disabled_labels() -> set:
 
 def _checkout_at_origin_main() -> bool:
     def rev(ref):
-        return subprocess.run(["git", "-C", str(REPO_ROOT), "rev-parse", ref],
+        return subprocess.run(["git", "-C", str(STATE_ROOT), "rev-parse", ref],
                               capture_output=True, text=True, timeout=30).stdout.strip()
     try:
-        fetched = subprocess.run(["git", "-C", str(REPO_ROOT), "fetch", "--quiet", "origin", "main"],
+        fetched = subprocess.run(["git", "-C", str(STATE_ROOT), "fetch", "--quiet", "origin", "main"],
                                  capture_output=True, timeout=120)
         # A failed fetch leaves origin/main stale, so HEAD == origin/main proves
         # nothing (PR #667 round 1, minor): no fetch, no heal.
@@ -2396,19 +2437,21 @@ def detect_plist_drift(_ctx) -> list:
     guessed at. Same discriminator `install-plist.sh --all` already refuses on:
     a worktree's `.git` is a file, a primary checkout's is a directory.
     """
-    if not (REPO_ROOT / ".git").is_dir():
+    if not (STATE_ROOT / ".git").is_dir():
         return [{
             "subject": "render-root-is-a-worktree",
             "title": "plist drift cannot be checked from a worktree",
             "body": (
-                f"`{REPO_ROOT}` is a git worktree, not the primary checkout. "
+                f"`{STATE_ROOT}` is a git worktree, not the primary checkout, and no "
+                "KIPI_SKELETON named this repo's primary (a pinned run gets it from "
+                "kipi-job-pinned.sh through KIPI_JOB_READS_PRIMARY, ASK-7779). "
                 "`install-plist.sh` resolves `__KIPI_REPO__` from its own location, "
                 "so every rendered template would point at this directory and every "
                 "installed job would read as drifted on a path nobody touched.\n\n"
                 "No comparison was made. That is UNKNOWN, not clean.\n\n"
                 "## Action\nRun `kipi health` from the primary checkout. The 08:15 "
-                "LaunchAgent already does; this finding means something ran it from "
-                "somewhere else."
+                "LaunchAgent runs pinned with KIPI_JOB_READS_PRIMARY; this finding means "
+                "something ran it from somewhere else, or the template lost that opt-in."
             ),
         }]
     if not HEAL_APPLY:
@@ -2644,7 +2687,7 @@ def detect_promoted_audit(_ctx) -> list:
         return []
     try:
         res = subprocess.run(["python3", str(runner), "spillover", "promoted-audit", "--dry-run"],
-                             capture_output=True, text=True, timeout=300, cwd=REPO_ROOT)
+                             capture_output=True, text=True, timeout=300, cwd=STATE_ROOT)
     except (OSError, subprocess.TimeoutExpired) as exc:
         # A timeout IS a blind sweep, not a skip (Codex, PR #213 r5: silently
         # converting it to zero findings made a hung audit look healthy).
@@ -2810,8 +2853,9 @@ def stranded_commits(repo, now: float, grace_s: int = STRANDED_GRACE_S) -> list:
 
 def fleet_repos(registry=None) -> list:
     """The skeleton checkout plus every live, skeleton-managed registry instance."""
-    registry = Path(registry) if registry else REPO_ROOT / "instance-registry.json"
-    repos = [REPO_ROOT]
+    registry = Path(registry) if registry else Path(
+        os.environ.get("KIPI_INSTANCE_REGISTRY") or STATE_ROOT / "instance-registry.json")
+    repos = [STATE_ROOT]
     try:
         entries = json.loads(registry.read_text()).get("instances", [])
     except (OSError, ValueError):
@@ -3834,7 +3878,7 @@ def advisory_hook_line() -> str:
         spec.loader.exec_module(mod)
         hooks = Path.home() / ".claude" / "hooks"
         settings = [Path.home() / ".claude" / "settings.json",
-                    REPO_ROOT / ".claude" / "settings.json"]
+                    STATE_ROOT / ".claude" / "settings.json"]
         rep = mod.hook_census(hooks, [x for x in settings if x.is_file()])
     except Exception as exc:  # a census that crashes must not stop the run
         return f"  advisory-hooks: census failed ({exc})"
@@ -3859,7 +3903,7 @@ def memory_rule_line() -> str:
         pass
     try:
         r = subprocess.run([sys.executable, str(HERE / "capability-claim-lint.py"),
-                            "--memory-sweep", "--json", "--root", str(REPO_ROOT)],
+                            "--memory-sweep", "--json", "--root", str(STATE_ROOT)],
                            capture_output=True, text=True, timeout=120, check=False)
         rep = json.loads(r.stdout)
         rules, unheld = rep["state_a_rule"], len(rep["unheld"])
