@@ -1925,7 +1925,7 @@ def test_the_depth_file_carries_the_contract_keys(tmp_path):
               "canceled_24h": 2, "buildable": 300}
     health.write_depth(path, counts, growing_reads=3,
                        breach_reasons=["563 open non-held over the line of 150"],
-                       breach_keys=["k"], now=NOW)
+                       breach_keys={"k": "2026-08-16T12:00:00Z"}, now=NOW)
     d = json.loads(open(path).read())
     for k in ("ts", "open_non_held", "held", "created_24h", "done_24h", "canceled_24h",
               "buildable", "line", "over_line", "growing_reads", "watch", "watch_reason"):
@@ -1939,7 +1939,7 @@ def test_a_quiet_board_writes_green(tmp_path):
     path = str(tmp_path / "queue-depth.json")
     counts = {"open_non_held": 20, "held": 0, "created_24h": 1, "done_24h": 4,
               "canceled_24h": 0, "buildable": 15}
-    health.write_depth(path, counts, growing_reads=0, breach_reasons=[], breach_keys=[], now=NOW)
+    health.write_depth(path, counts, growing_reads=0, breach_reasons=[], breach_keys={}, now=NOW)
     d = json.loads(open(path).read())
     assert d["over_line"] is False and d["watch"] == "GREEN" and d["watch_reason"] == ""
 
@@ -1948,11 +1948,31 @@ def test_the_alert_fires_once_per_state_change():
     first = health.breach_keys(["563 open non-held over the line of 150"])
     again = health.breach_keys(["570 open non-held over the line of 150"])
     assert first == again                                   # digits are not a new state
-    assert health.new_breach_keys(first, []) == first
-    assert health.new_breach_keys(again, first) == []
+    just = {k: "2026-08-16T10:00:00Z" for k in first}         # alerted 2h before NOW
+    assert health.new_breach_keys(first, {}, NOW) == first
+    assert health.new_breach_keys(again, just, NOW) == []
     grown = health.breach_keys(["570 open non-held over the line of 150",
                                 "created minus closed positive on 3 consecutive reads"])
-    assert len(health.new_breach_keys(grown, first)) == 1
+    assert len(health.new_breach_keys(grown, just, NOW)) == 1
+
+
+def test_a_breach_still_true_a_day_later_alerts_again():
+    # PR #1359 r2 major: with no expiry it alerted once ever, and a closed ticket
+    # was never re-filed while the breach stayed true.
+    keys = health.breach_keys(["563 open non-held over the line of 150"])
+    day_old = {k: "2026-08-15T12:00:00Z" for k in keys}
+    nearly = {k: "2026-08-15T12:00:01Z" for k in keys}
+    assert health.new_breach_keys(keys, day_old, NOW) == keys
+    assert health.new_breach_keys(keys, nearly, NOW) == []
+
+
+def test_breach_memory_stamps_only_a_landed_alert_and_drops_cleared_states():
+    a, b = "a #", "b #"
+    prev = {a: "2026-08-16T08:00:00Z", "gone #": "2026-08-16T08:00:00Z"}
+    assert health.next_breach_memory([a, b], [b], prev, NOW, True) == {
+        a: "2026-08-16T08:00:00Z", b: "2026-08-16T12:00:00Z"}
+    assert health.next_breach_memory([a, b], [b], prev, NOW, False) == {
+        a: "2026-08-16T08:00:00Z"}
 
 
 def test_a_copy_outside_a_checkout_never_reaches_the_live_depth_file(tmp_path, monkeypatch):
@@ -1980,9 +2000,9 @@ def test_a_depth_write_that_fails_is_reported_not_swallowed(tmp_path):
     counts = {"open_non_held": 1, "held": 0, "created_24h": 0, "done_24h": 0,
               "canceled_24h": 0, "buildable": 1}
     assert health.publish_depth(str(blocker / "queue-depth.json"), counts, growing_reads=0,
-                                breach_reasons=[], breach_keys=[], now=NOW) is None
+                                breach_reasons=[], breach_keys={}, now=NOW) is None
     ok = health.publish_depth(str(tmp_path / "queue-depth.json"), counts, growing_reads=0,
-                              breach_reasons=[], breach_keys=[], now=NOW)
+                              breach_reasons=[], breach_keys={}, now=NOW)
     assert ok is not None and ok["watch"] == "GREEN"
 
 

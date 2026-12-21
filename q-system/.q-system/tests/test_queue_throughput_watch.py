@@ -200,6 +200,45 @@ def not_attempted(n):
             "which is a condition of the machine and not of this issue.")
 
 
+def run_failed(n):
+    """The shape converge.sh writes since ASK-7748: every no-PR STOP carries a Reason."""
+    return (f"converge[ASK-{n}] STOP exit-7: no PR on sana/ask-{n} after round 1 (worker rc=1). "
+            "Reason [run-failed]: the runner exited 1. Next: retry; see /x/linear-worker.log")
+
+
+def braked(n):
+    return (f"converge[ASK-{n}] ASK-{n} was NOT ATTEMPTED: the usage breaker is holding this bot, "
+            "so the round did no work by design. No attempt is charged and nobody is paged")
+
+
+def test_the_usage_brake_is_not_a_fault_and_not_a_run(tmp_path):
+    # PR #1359 r2 major: the breaker files its own ticket; this must not page "runner down".
+    lines = [wline(50 - i, braked(i)) for i in range(12)]
+    ends = run_ends(tmp_path, lines)
+    assert {e["cls"] for e in ends} == {"braked"}
+    assert _yield_items(qtw.evaluate([], [], NOW, DELIB, ends=ends)) == []
+
+
+def test_refusals_and_done_runs_are_not_counted_against_yield(tmp_path):
+    lines = [wline(200 - i * 10, done_pr(100 + i)) for i in range(3)]
+    lines += [wline(150 - i * 5, f"converge[ASK-{200 + i}] ASK-{200 + i} was REFUSED by the worker") for i in range(20)]
+    rep = qtw.evaluate([], [], NOW, DELIB, ends=run_ends(tmp_path, lines))
+    assert _yield_items(rep) == []
+
+
+def test_the_current_no_pr_shape_is_a_named_fault_with_a_repair(tmp_path):
+    ends = run_ends(tmp_path, [wline(5 - i, run_failed(i)) for i in range(3)])
+    rep = qtw.evaluate([], [], NOW, DELIB, ends=ends)
+    assert _yield_items(rep) == ["fault:run-failed"]
+    assert "no named repair" not in qtw.escalation_line(
+        [r for r in rep["red"] if r["item"] == "fault:run-failed"])
+
+
+def _yield_items(rep):
+    """The yield rules' items only (an empty dispatch fixture also reads dispatcher-silent)."""
+    return [r["item"] for r in rep["red"] if r["item"] == "global:yield" or r["item"].startswith("fault:")]
+
+
 def run_ends(tmp_path, lines):
     log = tmp_path / "linear-worker.log"
     log.write_text("".join(lines))
@@ -228,7 +267,7 @@ def test_a_refusal_and_its_stop_line_are_one_run(tmp_path):
 
 def test_fewer_than_3_pr_runs_of_the_last_10_is_red(tmp_path):
     lines = [wline(200 - i * 10, done_pr(100 + i)) for i in range(2)]
-    lines += [wline(150 - i * 10, f"converge[ASK-{200 + i}] ASK-{200 + i} was REFUSED by the worker") for i in range(8)]
+    lines += [wline(150 - i * 10, run_failed(200 + i)) for i in range(8)]
     ends = run_ends(tmp_path, lines)
     rep = qtw.evaluate([], [], NOW, DELIB, ends=ends)
     assert "global:yield" in [r["item"] for r in rep["red"]]
@@ -237,13 +276,13 @@ def test_fewer_than_3_pr_runs_of_the_last_10_is_red(tmp_path):
 
 def test_3_pr_runs_of_the_last_10_is_green_on_yield(tmp_path):
     lines = [wline(200 - i * 10, done_pr(100 + i)) for i in range(3)]
-    lines += [wline(150 - i * 10, f"converge[ASK-{200 + i}] ASK-{200 + i} was REFUSED by the worker") for i in range(7)]
+    lines += [wline(150 - i * 10, run_failed(200 + i)) for i in range(7)]
     rep = qtw.evaluate([], [], NOW, DELIB, ends=run_ends(tmp_path, lines))
     assert "global:yield" not in [r["item"] for r in rep["red"]]
 
 
 def test_yield_needs_10_finished_runs(tmp_path):
-    lines = [wline(100 - i * 10, f"converge[ASK-{200 + i}] ASK-{200 + i} was REFUSED by the worker") for i in range(9)]
+    lines = [wline(100 - i * 10, run_failed(200 + i)) for i in range(9)]
     rep = qtw.evaluate([], [], NOW, DELIB, ends=run_ends(tmp_path, lines))
     assert "global:yield" not in [r["item"] for r in rep["red"]]
 
@@ -310,3 +349,8 @@ def test_a_depth_write_that_fails_makes_the_run_incomplete(tmp_path):
     qtw.publish_depth({"status": "GREEN", "at": qtw.iso(NOW), "red": []}, incomplete,
                       str(blocker / "queue-depth.json"))
     assert incomplete and "depth file not written" in incomplete[0]
+
+
+def test_a_fault_class_with_no_table_entry_still_names_where_to_look():
+    line = qtw.escalation_line([{"item": "fault:exit-5", "stage": "fault:exit-5"}])
+    assert "no named repair" not in line and "linear-worker.log" in line

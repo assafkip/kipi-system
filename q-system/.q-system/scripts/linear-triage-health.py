@@ -160,6 +160,8 @@ QUEUE_DEPTH_LINE = 150
 # Inflow beating outflow on one read is noise (a bulk filing, a quiet morning). Three
 # reads in a row at the 2-hour cadence is six hours of a queue that only grows.
 GROWING_READS_ALERT_AT = 3
+# A breach that only repeats re-alerts at most once a day (see new_breach_keys).
+REALERT_H = 24
 DEPTH_WINDOW_H = 24
 QUEUE_DEPTH_FILE = os.path.expanduser("~/.config/kipi/queue-depth.json")
 # The alert-triage lane's label for an alert it judged not executable
@@ -1027,10 +1029,37 @@ def breach_keys(hits: list) -> list:
     return sorted({re.sub(r"\d+", "#", h) for h in hits})
 
 
-def new_breach_keys(keys: list, prev: list) -> list:
-    """Breach states this read has that the last one did not. Only these alert."""
-    seen = set(prev or [])
-    return [k for k in keys if k not in seen]
+def new_breach_keys(keys: list, prev: dict, now: datetime) -> list:
+    """Breach states due an alert: new since the last read, or last alerted more than
+    REALERT_H ago. `prev` maps a state to when it last alerted.
+
+    The expiry is PR #1359 r2 major: with no expiry a breach that stayed true was
+    announced once ever, so after its ticket closed nothing re-filed it, and
+    alert-to-linear's refile-after-close never ran. Once a day is the cadence this
+    job alerted at before it ran every 2 hours."""
+    out = []
+    for k in keys:
+        when = _parse_iso((prev or {}).get(k) or "")
+        if when is None or now - when >= timedelta(hours=REALERT_H):
+            out.append(k)
+    return out
+
+
+def next_breach_memory(keys: list, fresh: list, prev: dict, now: datetime,
+                       landed: bool) -> dict:
+    """The breach memory to write: a fresh state stamps now only once its alert
+    landed; a state that cleared drops out, so its return alerts at once."""
+    stamp = now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    out = {}
+    for k in keys:
+        if k in fresh:
+            if landed:
+                out[k] = stamp
+            elif (prev or {}).get(k):
+                out[k] = prev[k]
+        else:
+            out[k] = prev[k]
+    return out
 
 
 def update_depth(path: str, fields: dict) -> dict:
@@ -1060,7 +1089,7 @@ def update_depth(path: str, fields: dict) -> dict:
 
 
 def write_depth(path: str, counts: dict, *, growing_reads: int, breach_reasons: list,
-                breach_keys: list, now: datetime) -> dict:
+                breach_keys: dict, now: datetime) -> dict:
     """This job's slice of the depth file (the contract keys)."""
     fields = dict(counts)
     fields.update({
@@ -1069,7 +1098,7 @@ def write_depth(path: str, counts: dict, *, growing_reads: int, breach_reasons: 
         "over_line": is_over_line(counts["open_non_held"]),
         "growing_reads": growing_reads,
         "breach_reasons": list(breach_reasons),
-        "breach_keys": list(breach_keys),
+        "breach_keys": dict(breach_keys),
     })
     return update_depth(path, fields)
 
@@ -1462,11 +1491,12 @@ def _run(args, holding_lock: bool) -> int:
 
     hits = breaches(m)
     keys = breach_keys(hits)
-    prev_keys = list(prev_depth.get("breach_keys") or [])
+    prev_keys = prev_depth.get("breach_keys")
+    prev_keys = prev_keys if isinstance(prev_keys, dict) else {}
     # ONE ALERT PER STATE CHANGE (ASK-7755). The job now runs every 2 hours, and the
     # alert path files a ticket into the very queue this measures, so a breach that
-    # only repeats writes the depth file and files nothing. A new breach shape alerts.
-    fresh = new_breach_keys(keys, prev_keys)
+    # only repeats writes the depth file and files nothing until it is a day old.
+    fresh = new_breach_keys(keys, prev_keys, now)
     alert_failed = False
     if hits and not fresh:
         say("\nbreach unchanged since the last read; not re-alerting: "
@@ -1499,7 +1529,8 @@ def _run(args, holding_lock: bool) -> int:
         # treat a stale file as "not over the line", so a silent miss is a false GREEN.
         d = publish_depth(depth_path, depth, growing_reads=m["growing_reads"],
                           breach_reasons=hits,
-                          breach_keys=keys if landed else prev_keys, now=now)
+                          breach_keys=next_breach_memory(keys, fresh, prev_keys, now,
+                                                         landed), now=now)
         depth_failed = d is None
         if d is not None:
             say(f"queue depth written: {depth_path} watch={d['watch']} "

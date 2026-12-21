@@ -112,6 +112,7 @@ FAULT_WINDOW_H = 1.0
 # The REFUSED line and the STOP line converge.sh writes for one refusal land within a
 # second of each other: one run, one end.
 SAME_RUN_S = 120
+NOT_YIELD = ("done-no-pr", "refused", "braked")
 
 EXIT_GREEN, EXIT_RED, EXIT_USAGE, EXIT_INCOMPLETE = 0, 1, 2, 9
 
@@ -136,7 +137,7 @@ STAGES = [
 NOTHING_READY = re.compile(r"^nothing ready")
 # converge.sh's terminal lines for one run (linear-worker.log).
 RUN_END = re.compile(r"^converge\[(ASK-\d+)\] (?:(DONE) exit-\d+: (.*)|(STOP) exit-(\d+): (.*)"
-                     r"|ASK-\d+ was (NOT ATTEMPTED|REFUSED)\b)")
+                     r"|ASK-\d+ was (NOT ATTEMPTED|REFUSED)\b(.*))")
 REASON = re.compile(r"Reason \[([a-z:-]+)\]")
 
 # Who repairs each stage. Named so the line says who acts, never "someone".
@@ -151,6 +152,10 @@ REPAIR = {
     "after-dispatch": "runs were dispatched and nothing merged: stall-check reads the worker's run outcomes (ASK-7556), cap-ladder the capped PRs",
     "yield": "runs end without a PR: the fault:<class> line beside it names the class; linear-worker.log has each run",
     "fault:no-pr": "runs exit with no PR: read the run's linear-worker.log block (a runner refusal reads as rc=0 here)",
+    "fault:run-failed": "the runner exited non-zero: the STOP line's Reason in linear-worker.log names the error",
+    "fault:commit-refused": "a pre-commit hook refused the runner's commit: the receipt line in linear-worker.log names the hook",
+    "fault:no-diff": "runs exit 0 with no change: read the run's block in linear-worker.log",
+    "fault:unrecorded": "the worker recorded no reason: read the run's block in linear-worker.log",
     "fault:runner-unavailable": "the build runner is down: linear-worker.sh holds the queue and retries; its HALTED line names the provider error",
     "preflight:hooks": "hook parity: kipi-update.sh --only <repo> (destructive-op gated, ASK-1118); RCA step 14 makes preflight repair it",
 }
@@ -227,7 +232,9 @@ def classify_end(m) -> str:
     if m.group(2):
         return "pr" if re.search(r"\bPR #\d+", m.group(3)) else "done-no-pr"
     if m.group(7) == "NOT ATTEMPTED":
-        return "runner-unavailable"
+        # converge.sh writes two NOT ATTEMPTED lines. The usage breaker's is a hold by
+        # design that files its own ticket (PR #1359 r2 major): not a run, not a fault.
+        return "braked" if "usage breaker" in m.group(8) else "runner-unavailable"
     if m.group(7) == "REFUSED":
         return "refused"
     rest = m.group(6)
@@ -236,7 +243,7 @@ def classify_end(m) -> str:
         return "refused" if r.group(1).startswith("refused") else r.group(1)
     if rest.startswith("no PR on"):
         return "no-pr"
-    return f"exit-{m.group(5)}"
+    return f"exit-{m.group(5)}"  # STOP lines with no Reason: cap, no verdict, no change
 
 
 def read_run_ends(path: str, since: datetime) -> list:
@@ -268,13 +275,15 @@ def yield_red(ends: list, now: datetime) -> list:
     """The YIELD rules over finished runs up to `now`."""
     red = []
     recent = [e for e in ends if now - timedelta(hours=YIELD_WINDOW_H) < e["at"] <= now]
-    last = recent[-YIELD_LAST:]
+    # A correct refusal, a verified-already-done ticket and a braked round are not
+    # runs that failed to ship (PR #1359 r2 minor), so they are not in the ten.
+    last = [e for e in recent if e["cls"] not in NOT_YIELD][-YIELD_LAST:]
     prs = sum(1 for e in last if e["cls"] == "pr")
     if len(last) >= YIELD_LAST and prs < YIELD_MIN_PR:
         red.append({"item": "global:yield", "stage": "yield",
                     "why": f"{prs} of the last {YIELD_LAST} finished runs produced a PR"})
     hour = [e for e in recent if e["at"] > now - timedelta(hours=FAULT_WINDOW_H)
-            and e["cls"] not in ("pr", "done-no-pr", "refused")]
+            and e["cls"] not in ("pr",) + NOT_YIELD]
     tickets = {}
     for e in hour:
         tickets.setdefault(e["cls"], set()).add(e["ticket"])
@@ -383,6 +392,14 @@ def new_red(prev_items: list, report: dict) -> list:
     return [r for r in report["red"] if r["item"] not in seen]
 
 
+def repair_for(stage: str) -> str:
+    if stage in REPAIR:
+        return REPAIR[stage]
+    if stage.startswith("fault:"):
+        return "the run's STOP line in linear-worker.log names the next step"
+    return "no named repair: Sana program lead decides"
+
+
 def escalation_line(items: list) -> str:
     """The Linear-bound text. It names STAGES, never a repo: dispatch.log names client
     repos (PR #1319 r1 blocker), and the names sit in latest.json on this machine.
@@ -394,7 +411,7 @@ def escalation_line(items: list) -> str:
     parts = []
     for stage, rows in sorted(by_stage.items()):
         where = f" in {len(rows)} repo(s)" if stage.startswith("preflight:") else ""
-        parts.append(f"{stage}{where} ({REPAIR.get(stage, 'no named repair: Sana program lead decides')})")
+        parts.append(f"{stage}{where} ({repair_for(stage)})")
     return ("CRITICAL queue-throughput-watch (ASK-7755): the queue stopped shipping. "
             "New RED: " + "; ".join(parts) + ". Repos and numbers: ~/.local/state/kipi/queue-throughput/latest.json")
 
