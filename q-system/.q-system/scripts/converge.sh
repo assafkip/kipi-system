@@ -32,6 +32,9 @@
 #                        a new meaning and leaving this contract describing the
 #                        old one, and a contract that lags its code is how the
 #                        next reader picks the wrong code.
+#                        Fourth meaning (ASK-7765): a hand run (no
+#                        KIPI_TARGET_REPO) whose issue's checkout could not be
+#                        resolved stops before the worker, charging nothing.
 #   4 wall clock      -> inherited: each round is bounded inside the worker
 #                        (1800s work) and the reviewer (2400s review)
 #   3 budget cap      -> the worker exited 3: the usage breaker is holding this
@@ -134,6 +137,38 @@ BRANCH="sana/$(echo "$ISSUE" | tr 'A-Z' 'a-z')"
 # KIPI_TARGET_REPO is the carrier kipi-dispatch.sh uses; it forwards only its
 # own arguments to the worker, so the target crosses that boundary by
 # inheritance. Derived ONCE, through the shared lib, same as the worker.
+# NO CARRIER: ASK THE ISSUE (ASK-7765). A hand-run `kipi converge --issue X` has
+# no dispatcher above it, so KIPI_TARGET_REPO was empty and an issue on another
+# board project ran against $SKEL. 2026-12-21: ASK-7494 (ASK Consulting) had its
+# PR #1036 in ASK_AI_consultant; the worker reviewed kipi-system #1036, the
+# reviewer refused, and pr_for_branch below asked kipi-system and stopped at
+# exit 7, so no receipt could land. The issue's project, routed by the same
+# linear_registry the worker picks with, names the checkout. EXPORTED, because
+# the worker and the reviewer read the same carrier by inheritance. A fixture
+# run never reaches live Linear (linear_registry.py refuses the call, exit 5; the
+# first cut asked live Linear about test-converge.sh's ASK-999). Tests resolve
+# through KIPI_CONVERGE_ISSUE_JSON. Any other unresolved lookup stops at exit 7.
+if [ -z "${KIPI_TARGET_REPO:-}" ]; then
+  mkdir -p "$STATE_DIR" 2>/dev/null || true
+  _co_rc=0
+  _co_path="$(python3 "$SCRIPT_DIR/linear_registry.py" checkout-for "$ISSUE" \
+      ${KIPI_CONVERGE_ISSUE_JSON:+--issue-json "$KIPI_CONVERGE_ISSUE_JSON"} 2>>"$LOG")" || _co_rc=$?
+  if [ "$_co_rc" = "0" ] && [ -n "$_co_path" ] && [ -d "$_co_path" ]; then
+    KIPI_TARGET_REPO="$_co_path"
+    export KIPI_TARGET_REPO
+    say "target: $ISSUE lives in $_co_path (its Linear project's checkout); worker, reviewer and PR lookup run there"
+  elif [ "$_co_rc" = "5" ]; then
+    : # a fixture run: no live Linear, so $SKEL as before (linear_registry.py exit 5)
+  else
+    # STOP, NEVER FALL BACK (PR #1321 review round 1, major). Falling back to $SKEL
+    # for an issue whose checkout is unknown IS the ASK-7494 run: the worker, the
+    # reviewer and pr_for_branch all aimed at the home repo. Nothing has run yet,
+    # so no attempt is charged. A dispatched run never reaches here: it carries
+    # KIPI_TARGET_REPO.
+    say "STOP exit-7: could not resolve $ISSUE's checkout (linear_registry.py checkout-for rc=$_co_rc, reason in $LOG); not running against $SKEL. Re-run with KIPI_TARGET_REPO=<checkout> once the issue's project names one"
+    exit 7
+  fi
+fi
 TARGET_REPO="${KIPI_TARGET_REPO:-$SKEL}"
 TARGET_SLUG="$(slug_for_repo "$TARGET_REPO" "${KIPI_SLUG_REGISTRY:-$SKEL/instance-registry.json}")"
 KIPI_GH_REPO_ARGS="$(gh_repo_args "$TARGET_SLUG")"

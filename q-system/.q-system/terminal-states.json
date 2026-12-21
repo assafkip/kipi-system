@@ -487,6 +487,16 @@
       "rationale": "No issue entered a state, so nothing is parked. The caller is a script or an operator typing the command, and the fix is the command line -- there is nothing persisted for a machine to re-enter. Registered rather than exempted for the same reason dry-run is: an exit that is genuinely not a dead end still has to be said out loud, because silence here is indistinguishable from an unregistered exit."
     },
     {
+      "id": "converge-issue-checkout-unresolved",
+      "source": "converge",
+      "class": "caller-error",
+      "marker": "could not resolve $ISSUE's checkout",
+      "sites": 1,
+      "what": "A hand run (no KIPI_TARGET_REPO) whose issue's checkout linear_registry.py checkout-for could not name: the project has no checkout here, or Linear or the registry was unreadable (ASK-7765).",
+      "terminal": true,
+      "rationale": "It stops before the worker, so no issue entered a state, no attempt was charged and nothing is parked. A dispatched run carries KIPI_TARGET_REPO and never reaches this exit, so the caller is an operator typing the command, and the fix is that command line (KIPI_TARGET_REPO=<checkout>). Falling back to the home repo instead is the ASK-7494 wrong-repo run this exit replaces."
+    },
+    {
       "id": "converge-dry-run",
       "source": "converge",
       "class": "transient",
