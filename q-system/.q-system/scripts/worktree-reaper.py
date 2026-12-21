@@ -51,8 +51,8 @@ writes and removes one file even in a dry run, so the dry run reports the
 same target --apply would use.
 
 Dry run by default. `--apply` removes. The daily job (com.kipi.worktree-reaper)
-runs with --apply. After the pass, free space under `alarm_below_gb` files one
-deduplicated alert through alert-to-linear.py.
+runs with --apply. After the pass, free space under `alarm_below_gb` prints one
+ALARM line and the kept list to the log. It files no ticket (ASK-7790 ruling).
 """
 from __future__ import annotations
 
@@ -73,7 +73,6 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_CONFIG = os.path.join(HERE, "..", "worktree-reaper.json")
-ALERT = os.path.join(HERE, "alert-to-linear.py")
 # RUN LITTER (ASK-7128). State a finished run wrote INTO the checkout instead of
 # under ~/.config/kipi or ~/.local/state/kipi, which `separate-worktrees.md`
 # forbids. Measured 2026-12-15 ~02:30Z: the reaper removed 1 tree and kept 40,
@@ -1433,10 +1432,11 @@ def write_kept_report(rows: list, report: str) -> bool:
 
 
 def alarm(cfg: dict, free: float, kept: list | None = None, rows: list | None = None) -> int:
-    # The head is the same text every day the condition holds, and
-    # alert-to-linear's fingerprint drops the kept-tree tail (ASK-7790), so the
-    # condition keeps ONE ticket and counts repeats while each repeat carries
-    # the current list.
+    # LOG ONLY, NO TICKET (founder ruling 2026-12-21, ASK-7790: "Never open a
+    # ticket on that stop"). This used to file through alert-to-linear.py; its
+    # ticket (ASK-7803) asked Sana to free disk that was macOS swap, which no
+    # ticket builder can change. The ALARM line and the kept list below go to
+    # ~/.config/kipi/worktree-reaper.out, the same file the ticket pointed at.
     if rows is None:
         rows = kept_by_size(kept or [])
         report = os.path.expanduser(cfg["kept_report"]) if cfg.get("kept_report") else None
@@ -1444,16 +1444,11 @@ def alarm(cfg: dict, free: float, kept: list | None = None, rows: list | None = 
             report = None
     else:
         report = os.path.expanduser(cfg["kept_report"]) if rows else None
-    msg = (f"[disk-floor] Free disk space on this Mac is under the "
-           f"{cfg['alarm_below_gb']} GB floor after the worktree reaper ran. "
-           f"Numbers and the kept worktrees are in ~/.config/kipi/worktree-reaper.out"
-           f"{kept_text(rows, report)}")
     print(f"worktree-reaper: ALARM free={free:.1f}GB floor={cfg['alarm_below_gb']}GB")
-    try:
-        return subprocess.run([sys.executable, ALERT, msg], timeout=120).returncode
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        print(f"worktree-reaper: alarm not filed ({exc})", file=sys.stderr)
-        return 1
+    tail = kept_text(rows, report).strip()
+    if tail:
+        print(f"worktree-reaper: {tail}")
+    return 0
 
 
 def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
