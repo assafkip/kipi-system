@@ -172,7 +172,7 @@ exit 0
 SH
 echo fixable > "$WORK/refuse-mode"
 SKEL_F="$(run_worker f true "$WORK/refusing-hook")"
-CALLS_F="$(grep -c . "$WORK/opencode.calls" 2>/dev/null || echo 0)"
+CALLS_F="$(cat "$WORK/opencode.calls" 2>/dev/null | wc -l | tr -d " ")"
 if [ "$CALLS_F" = "2" ] && grep -q "test_the_rows_are_judged_in_parallel" "$WORK/opencode.argv"; then
   ok "F1: a refused commit gets one more build, whose prompt carries the refusing test"
 else
@@ -184,7 +184,7 @@ case "$(git -C "$SKEL_F" log --all --format=%s 2>/dev/null)" in
 esac
 echo unfixable > "$WORK/refuse-mode"
 run_worker g true "$WORK/refusing-hook" > /dev/null
-CALLS_G="$(grep -c . "$WORK/opencode.calls" 2>/dev/null || echo 0)"
+CALLS_G="$(cat "$WORK/opencode.calls" 2>/dev/null | wc -l | tr -d " ")"
 WHY_G="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('ASK-811',{}).get('why',''))" "$WORK/state-g/linear-worker-attempts.json" 2>/dev/null)"
 if [ "$CALLS_G" = "2" ] && grep -q "commit refused by verify, then after one rework pass commit refused by verify" <<<"$WHY_G"; then
   ok "F3: refused again -> no third build, charged with both refusals"
