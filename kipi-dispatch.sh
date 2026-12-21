@@ -969,7 +969,7 @@ case "$LAST_BEAT" in ''|*[!0-9]*) LAST_BEAT="" ;; esac
 
 if [ -z "$LAST_BEAT" ]; then
   say "heartbeat: first beat on record"
-  page "kipi heartbeat: STARTED. The Linear loop is live and will check for ready issues every 15 min (max ${KIPI_DISPATCH_DAILY_MAX:-96} issues/day). Nothing to do."
+  page "kipi heartbeat: STARTED. The Linear loop is live and will check for ready issues every 15 min (no daily issue cap; live concurrency, the WIP ceiling and the usage stop bound it). Nothing to do."
 else
   GAP=$(( (NOW_EPOCH - LAST_BEAT) / 60 ))
   if [ "$GAP" -ge "$GAP_MINUTES" ]; then
@@ -1029,7 +1029,17 @@ fi
 #   4. The evidence gaps (sp-48688b24, sp-1d1ad606) were fixed long ago.
 # Still bounding the loop: live concurrency, one run per repo, the WIP ceiling of
 # 5 and the tick. Lower the cap only on measured evidence.
-DAILY_MAX="${KIPI_DISPATCH_DAILY_MAX:-96}"
+#
+# THE 96 IS GONE TOO (ASK-7528, 2026-12-20). D28 lifted the cap by setting the
+# number to 96, one per 15-minute tick, which could never bind. Parallel and
+# capacity lanes (RULE-2026-12-15-PARALLEL) now dispatch more than one issue per
+# tick, and at 23:31Z the log read "DAILY CAP: 96/96 ... stopping until 7:00
+# local" with tickets still queued: a lifted cap had come back as a number. So the
+# production lane has NO number. DAILY_MAX stays empty and KIPI_DISPATCH_DAILY_MAX
+# is not read, so an installed plist that still carries 96 cannot re-cap it. The
+# counter file stays (the urgent slot and the budget= log field use it). Only the
+# test lane keeps a cap, KIPI_DISPATCH_TEST_MAX below.
+DAILY_MAX=""
 # The budget day starts at RESET_HOUR LOCAL, not at midnight and not at UTC.
 # Founder-set 2026-07-28, and the reasoning is safety, not tidiness:
 #
@@ -1071,7 +1081,7 @@ page_clear budget-day
 # put the same wall back tomorrow. So verification gets its OWN budget: its own
 # counter file, its own cap, and a visible label in every line it writes. The
 # production budget keeps its own counter too; its cap was lifted to 96 on
-# 2026-11-08 (D28, see above DAILY_MAX), and the test lane keeps its own.
+# 2026-11-08 (D28, see above DAILY_MAX), and the test lane keeps its own. The production number is gone entirely (ASK-7528).
 #
 # A SEPARATE CAP, NOT NO CAP. "Never stop testing" is not "never bounded": an
 # unbounded test lane is the same runaway loop wearing a different label, and the
@@ -1093,12 +1103,13 @@ COUNT_FILE="$HOME/.config/kipi/dispatch-count$COUNT_SUFFIX-$BUDGET_DAY"
 DISPATCHED_TODAY="$(cat "$COUNT_FILE" 2>/dev/null || echo 0)"
 case "$DISPATCHED_TODAY" in ''|*[!0-9]*) DISPATCHED_TODAY=0 ;; esac
 
-if [ "$DISPATCHED_TODAY" -ge "$DAILY_MAX" ]; then
+# Empty DAILY_MAX is the production lane: no cap (ASK-7528). Only the test lane has one.
+if [ -n "$DAILY_MAX" ] && [ "$DISPATCHED_TODAY" -ge "$DAILY_MAX" ]; then
   # Say it once per day, not every 15 minutes -- a budget ceiling repeated 96
   # times is the cry-wolf failure, and this is not an error state anyway.
   if [ ! -f "$COUNT_FILE.paged" ]; then
     say "${LANE_TAG}DAILY CAP: $DISPATCHED_TODAY/$DAILY_MAX issues dispatched for budget day $BUDGET_DAY (lane=$DISPATCH_LANE), stopping until ${RESET_HOUR}:00 local"
-    page "kipi dispatch: hit the daily cap of $DAILY_MAX issues (~$((DAILY_MAX * MAX_ROUNDS * 2)) agent sessions). Not an error -- the loop is resting until ${RESET_HOUR}am, then it picks up again on its own. Do: nothing, or raise KIPI_DISPATCH_DAILY_MAX in com.kipi.dispatch.plist to go faster."
+    page "kipi dispatch: hit the daily cap of $DAILY_MAX issues (~$((DAILY_MAX * MAX_ROUNDS * 2)) agent sessions). Not an error -- the loop is resting until ${RESET_HOUR}am, then it picks up again on its own. Do: nothing, or raise KIPI_DISPATCH_TEST_MAX to run more proofs."
     : > "$COUNT_FILE.paged"
   fi
   exit 0
@@ -2312,7 +2323,7 @@ fi
 printf '%s' "$((DISPATCHED_TODAY + 1))" > "$COUNT_FILE"
 
 PASS_DISPATCHED="$NEXT"
-say "${LANE_TAG}dispatching $NEXT (live=$LIVE cap=$MAX_CONCURRENT rounds=$MAX_ROUNDS budget=$((DISPATCHED_TODAY + 1))/$DAILY_MAX lane=$DISPATCH_LANE)"
+say "${LANE_TAG}dispatching $NEXT (live=$LIVE cap=$MAX_CONCURRENT rounds=$MAX_ROUNDS budget=$((DISPATCHED_TODAY + 1))/${DAILY_MAX:-none} lane=$DISPATCH_LANE)"
 
 # THE CHILD NEEDS ITS OWN SESSION, AND THIS IS NOT A STYLE CHOICE.
 #
