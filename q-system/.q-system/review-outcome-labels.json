@@ -48,7 +48,7 @@
     },
     "23109c62ca8dc21b1cca72eb20b332989f10063a": {
       "class": "flaky",
-      "reason": "test-timeout (60s) on test-worker-wip-ceiling.sh and test_install_claude_hooks.py, every printed case ok in both; the same 60s timeout as 42baf407. The commit (#1291) touches bedrock_review.py and its test only. Run 50571659183.",
+      "reason": "test-timeout (60s) on test-worker-wip-ceiling.sh and test_install_claude_hooks.py, every printed case ok in both; the same 60s timeout as 42baf407. The commit (#1291) touches bedrock_review.py and its test only. Run 50571659183. The streak's next run 50573627068 (6692029d, an RCA-only commit) failed test-pr-review-cap-and-test-bound.sh 'prompt makes success reported for skipped work a major': printf into grep -qi under pipefail, the ASK-7471 SIGPIPE class; passes locally at that commit.",
       "ref": "ASK-7793 classification 2026-12-20"
     },
     "57ce3a91323d069308d1ad1d7fc8444103088d5f": {
