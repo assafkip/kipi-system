@@ -533,6 +533,19 @@ def close_recovered_launchd(apply: bool, filer: str = "fleet-health-daily.py",
               file=sys.stderr)
         result["errors"] += 1
         return result
+    # ASK-7789: a launchd-failing BUNDLE closes when every job it lists has
+    # recovered by the same rule a single ticket uses. Without this it would
+    # never close: its key names a cause, which no exit status ever matches.
+    bundle_prefix = finding_key("launchd-failing", BUNDLE_SUBJECT_PREFIX)
+    for key, tracked in remote_keys.items():
+        if not key.startswith(bundle_prefix):
+            continue
+        members = bundle_members(tracked.get("description"))
+        rows = [want.get(finding_key("launchd-failing", m)) for m in members]
+        if members and all(rows) and all(
+                r[1] != "0" or (ran_clean or _ran_clean)(r[0]) for r in rows):
+            want[key] = (f"{len(members)} bundled jobs", "clean",
+                         "every job in this bundle recovered")
     for key, (label, now, why) in sorted(want.items()):
         if key not in remote_keys and key not in ledger:
             continue
@@ -3499,6 +3512,81 @@ def issue_description(key: str, finding: dict, tail: str = "",
 CLOSED_STATE_TYPES = ("completed", "canceled")
 
 
+# ONE TICKET PER SHARED CAUSE (ASK-7789 intake lane, 2026-12-21).
+#
+# why: the kipi-key dedupes per subject, not per cause. One machine-wide break
+# fans out to every job it touches: 12-17 21:30 PT filed 19 "launchd job
+# failing: <label> (exit 2)" tickets in one run (all canceled), 12-09 filed 15
+# "Job exception expired: <label> ..." (all closed Duplicate). The tickets were
+# never the unit of work; the cause was. spillover-linear-check.py's bundle_key
+# (ASK-6627) solved the same shape for spillover rows by grouping on what the
+# rows share; this groups findings on their title with the subject cut out.
+# 3 is the threshold cap-ladder.py already uses for a fleet-wide refusal
+# (FLEET_MIN_TICKETS). Below it, each finding keeps its own per-subject key.
+BUNDLE_MIN_FINDINGS = 3
+_BUNDLE_MARKER_RE = re.compile(r"<!--\s*kipi-bundle:\s*([^>]*?)\s*-->")
+BUNDLE_SUBJECT_PREFIX = "bundle-"
+
+
+def cause_shape(finding: dict) -> str | None:
+    """The title with the subject cut out, or None when the title does not name
+    its subject (nothing to group on, so it is never bundled)."""
+    subject, title = str(finding.get("subject") or ""), str(finding.get("title") or "")
+    if not subject or subject not in title:
+        return None
+    return title.replace(subject, "{}")
+
+
+def bundle_findings(findings: list) -> list:
+    """Fold 3 or more findings of one detector with one cause shape into ONE
+    finding whose key is the cause, not a subject. Order is kept: the bundle
+    sits where its first member was. Everything else passes through untouched."""
+    groups: dict = {}
+    for f in findings:
+        shape = cause_shape(f)
+        if shape is not None:
+            groups.setdefault((f.get("detector") or "", shape), []).append(f)
+    big = {k: v for k, v in groups.items() if len(v) >= BUNDLE_MIN_FINDINGS}
+    if not big:
+        return findings
+    out, done = [], set()
+    for f in findings:
+        k = ((f.get("detector") or "", cause_shape(f)) if cause_shape(f) is not None
+             else None)
+        if k not in big:
+            out.append(f)
+            continue
+        if k in done:
+            continue
+        done.add(k)
+        members = big[k]
+        detector, shape = k
+        subjects = sorted(str(m["subject"]) for m in members)
+        digest = hashlib.sha1(f"{detector}\n{shape}".encode()).hexdigest()[:10]
+        subject = f"{BUNDLE_SUBJECT_PREFIX}{digest}"
+        listing = "\n".join(f"- `{s}`" for s in subjects)
+        out.append({
+            "subject": subject,
+            "key": finding_key(detector, subject),
+            "detector": detector,
+            "title": shape.replace("{}", f"{len(members)} at once"),
+            "body": (f"{len(members)} findings from `{detector}` share one cause, so they "
+                     "are ONE ticket (ASK-7789). Fix the shared cause, then confirm each "
+                     f"subject below is clean.\n\n## Subjects\n{listing}\n\n"
+                     f"## The first one\n{members[0]['body']}\n"
+                     f"<!-- kipi-bundle: {','.join(subjects)} -->"),
+        })
+        print(f"  bundled {len(members)} `{detector}` findings into one ticket: "
+              f"{shape[:70]}")
+    return out
+
+
+def bundle_members(description: str) -> list:
+    """The subjects a filed bundle ticket lists, from its marker."""
+    m = _BUNDLE_MARKER_RE.search(description or "")
+    return [s for s in (m.group(1).split(",") if m else []) if s]
+
+
 def file_findings(findings: list, apply: bool, filer: str = "fleet-health-daily.py",
                   linear=None) -> dict:
     """Create a Linear issue per finding, deduped by kipi-key; UPDATE it if stale.
@@ -3533,6 +3621,8 @@ def file_findings(findings: list, apply: bool, filer: str = "fleet-health-daily.
               "reopened": 0, "relisted": 0, "errors": 0}
     if not findings:
         return result
+    # Before the network: a dry run reports the bundled count it would file.
+    findings = bundle_findings(findings)
     ls = linear
     if ls is None:
         import importlib.util

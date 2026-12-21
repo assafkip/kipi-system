@@ -1364,6 +1364,110 @@ with _tf.TemporaryDirectory() as _d:
 check("paused-stale: registered with a filing action",
       [d["action"] for d in fh.DETECTORS if d["id"] == "launchd-paused-stale"], ["file_issue"])
 
+
+# ===========================================================================
+# ASK-7789: one ticket per shared cause. The shape of 2026-12-17 21:30 PT: one
+# run, 19 jobs "launchd job failing: <label> (exit 2)", 19 tickets, all canceled.
+# ===========================================================================
+
+def _lf(label, detail="exit 2"):
+    f = fh.launchd_finding("launchd-failing", label, detail)
+    f["key"], f["detector"] = fh.finding_key("launchd-failing", label), "launchd-failing"
+    return f
+
+
+class _BundleBoard(_FakeLinear):
+    """No open tickets yet; every create gets its own id."""
+
+    def __init__(self):
+        super().__init__("")
+        self.n = 0
+
+    def fetch_remote_state(self, *_a, **_k):
+        return "team-1", None, {}
+
+    def graphql(self, query, variables):
+        self.sent.append((query, variables))
+        self.n += 1
+        return {"issueCreate": {"issue": {"id": f"id-{self.n}", "identifier": f"ASK-{self.n}"}}}
+
+
+class _NoGate:
+    @staticmethod
+    def ensure(title, description, **_k):
+        return description
+
+
+_real_gate = fh._exec_ticket_gate
+fh._exec_ticket_gate = lambda: _NoGate
+try:
+    _burst = [_lf(f"com.kipi.job{i:02d}") for i in range(19)] + [_lf("com.kipi.other", "exit 1")]
+    _bb = _BundleBoard()
+    _bout = fh.file_findings(_burst, apply=True, linear=_bb)
+    _titles = [v["input"]["title"] for q, v in _bb.sent if q == _FakeLinear.ISSUE_CREATE]
+    # Red on main: 20 creates, one per job.
+    check("bundle: 19 jobs with one cause file ONE ticket, the odd one its own",
+          sorted(_titles), sorted(["launchd job failing: 19 at once (exit 2)",
+                                   "launchd job failing: com.kipi.other (exit 1)"]))
+    check("bundle: outcome counts 2 created", _bout["created"], 2)
+    _bdesc = [v["input"]["description"] for q, v in _bb.sent
+              if q == _FakeLinear.ISSUE_CREATE and "19 at once" in v["input"]["title"]][0]
+    check("bundle: the ticket lists every job",
+          fh.bundle_members(_bdesc), sorted(f"com.kipi.job{i:02d}" for i in range(19)))
+    # Kills the mutant that bundles at 2: two findings with one cause stay two tickets.
+    _two = fh.bundle_findings([_lf("com.kipi.a"), _lf("com.kipi.b")])
+    check("bundle: 2 findings with one cause stay per-job", [f["subject"] for f in _two],
+          ["com.kipi.a", "com.kipi.b"])
+    # Kills the mutant that ignores the detector: one shape from two detectors.
+    _mixed = [_lf("com.kipi.a"), _lf("com.kipi.b"), dict(_lf("com.kipi.c"), detector="other")]
+    check("bundle: one shape across two detectors is not one cause",
+          len(fh.bundle_findings(_mixed)), 3)
+    # The key is the cause, so tomorrow's run with a different job set is the SAME ticket.
+    _k1 = fh.bundle_findings([_lf(f"com.kipi.x{i}") for i in range(3)])[0]["key"]
+    _k2 = fh.bundle_findings([_lf(f"com.kipi.y{i}") for i in range(4)])[0]["key"]
+    check("bundle: the key names the cause, not the job set", _k1, _k2)
+finally:
+    fh._exec_ticket_gate = _real_gate
+
+
+class _CloseBoard(_FakeLinear):
+    """One open bundle ticket listing three jobs."""
+
+    TEAM_STATES_QUERY = "states"
+    COMMENT_CREATE = "comment"
+
+    def __init__(self, members):
+        super().__init__("")
+        self.key = fh.bundle_findings([_lf(m) for m in members])[0]["key"]
+        self.desc = f"<!-- kipi-key: {self.key} -->\n<!-- kipi-bundle: {','.join(members)} -->"
+
+    def fetch_remote_state(self, *_a, **_k):
+        return "team-1", None, {self.key: {
+            "linear_id": "id-b", "identifier": "ASK-9", "description": self.desc,
+            "state_type": "unstarted", "team_id": "team-1"}}
+
+    def graphql(self, query, variables):
+        self.sent.append((query, variables))
+        if query == self.TEAM_STATES_QUERY:
+            return {"team": {"states": {"nodes": [{"id": "done", "type": "completed"}]}}}
+        return {"issueUpdate": {"success": True}}
+
+
+_mem = ["com.kipi.a", "com.kipi.b", "com.kipi.c"]
+_cb = _CloseBoard(_mem)
+_cout = fh.close_recovered_launchd(True, linear=_cb, verdicts={}, ran_clean=lambda _l: True,
+                                   statuses={m: "0" for m in _mem})
+check("bundle close: every listed job clean closes the bundle", _cout["closed"], 1)
+_cb2 = _CloseBoard(_mem)
+_cout2 = fh.close_recovered_launchd(True, linear=_cb2, verdicts={}, ran_clean=lambda _l: True,
+                                    statuses={"com.kipi.a": "0", "com.kipi.b": "0",
+                                              "com.kipi.c": "2"})
+check("bundle close: one job still failing keeps the bundle open", _cout2["closed"], 0)
+_cb3 = _CloseBoard(_mem)
+_cout3 = fh.close_recovered_launchd(True, linear=_cb3, verdicts={}, ran_clean=lambda _l: False,
+                                    statuses={m: "0" for m in _mem})
+check("bundle close: a never-ran status 0 is not recovered", _cout3["closed"], 0)
+
 if failures:
     print("FAIL:")
     for line in failures:
