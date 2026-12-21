@@ -118,6 +118,12 @@ risk_kick_second_seat() {
       # The watcher died after one start (a reboot or a kill): this run takes its retry.
       echo "  second seat watcher for ${sha:0:12} is gone after 1 start; starting the seat once more"
       _risk_seat_launch "$sha" "$stamp" retry
+    elif [ -n "$(find "$stamp" -mmin +"$(( ${KIPI_RISK_SEAT_STALE_S:-7200} / 60 ))" 2>/dev/null)" ]; then
+      # No watcher pid: a stamp from before the watcher (an empty file) or one whose
+      # watcher never wrote its pid. Past the stale bound it is read as a dead watcher
+      # (PR #1379 round 1: these stamps otherwise waited forever).
+      echo "  second seat for ${sha:0:12} has no watcher and a stamp older than ${KIPI_RISK_SEAT_STALE_S:-7200}s; starting the seat once more"
+      _risk_seat_launch "$sha" "$stamp" retry
     else
       echo "  second seat already started for ${sha:0:12}"
     fi

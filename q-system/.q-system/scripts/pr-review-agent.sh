@@ -665,7 +665,7 @@ post_reviewer_status() {
   RISK_HOLD=""; RISK_SEAT_SPENT=""
   if [ "$state" = success ] && [ "$context" = "kipi/reviewer-approved" ] && command -v risk_hold >/dev/null \
      && ! risk_hold "$sha"; then
-    state="pending"; risk_kick_second_seat "$sha"
+    state="pending"
   fi
   # SAY IT IN THE SLOT ITSELF. The page fires once on the transition and is gone;
   # the status description is what a human reads on the PR weeks later. Without
@@ -695,6 +695,13 @@ post_reviewer_status() {
   # PR, which is the safe side.
   local rc=0 err
   err="$(reviewer_status_run gh "${args[@]}" 2>&1 >/dev/null)" || rc=$?
+  # ASK-7787: the second seat starts AFTER the hold's pending is posted, never before.
+  # Started first, a seat that died in seconds had its failure overwritten by this
+  # pending (PR #1379 round 1), and the hold was left with no consumer again.
+  if [ -n "$RISK_HOLD" ] && command -v risk_kick_second_seat >/dev/null; then
+    risk_kick_second_seat "$sha"
+    [ "${RISK_SEAT_SPENT:-}" = 1 ] && command -v risk_demote >/dev/null && risk_demote "$sha" dead
+  fi
   # :-3, not bare: a missing lib must not kill the agent under set -u at the
   # one step that writes the gate (PR #431 round 2). It then fails the post loudly.
   if [ "$rc" = "${REVIEWER_TOKEN_REFUSED:-3}" ]; then
@@ -707,10 +714,6 @@ post_reviewer_status() {
     # ASK-7787: the advisory seat's approval may be the second signal a hold waits on.
     if [ "$state" = success ] && [ "$context" != "kipi/reviewer-approved" ] && command -v risk_promote >/dev/null; then
       risk_promote "$sha"
-    fi
-    # ASK-7787: a seat that died twice on this sha ends the hold, after the pending above.
-    if [ "${RISK_SEAT_SPENT:-}" = 1 ] && [ "$context" = "kipi/reviewer-approved" ] && command -v risk_demote >/dev/null; then
-      risk_demote "$sha" dead
     fi
     # ASK-7787: the advisory seat's refusal is the hold's other exit (review-risk-lib.sh).
     if [ "$state" != success ] && [ "$context" != "kipi/reviewer-approved" ] && command -v risk_demote >/dev/null; then

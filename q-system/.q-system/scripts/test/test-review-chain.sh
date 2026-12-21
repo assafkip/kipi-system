@@ -289,8 +289,8 @@ run_case ok credit fail
 [ "$(calls kick)" = 2 ] || fail "G8: a dead seat was started $(calls kick) times, want 2"
 [ "$(field verdict)" = "" ] || fail "G8: gating verdict=$(field verdict), want empty:
 $(grep -i 'risk\|seat\|status' "$WORK/out.$n")"
-grep "context=kipi/reviewer-approved" "$WORK/api.calls" | grep "state=failure" | grep -q "started twice" \
-  || fail "G8: no failure naming the dead seat:
+grep "context=kipi/reviewer-approved" "$WORK/api.calls" | tail -1 | grep "state=failure" | grep -q "started twice" \
+  || fail "G8: the last reviewer-approved post is not the dead-seat failure (a pending after it hides the exit):
 $(cat "$WORK/api.calls")"
 ok "G8: second seat dies -> started once more, then the held approval is withdrawn"
 
@@ -325,6 +325,25 @@ grep "context=kipi/reviewer-approved" "$WORK/api.calls" | grep -q "state=failure
   || fail "G10: no failure naming the dead seat:
 $(cat "$WORK/api.calls")"
 ok "G10: watcher gone after one start -> the next run starts the seat once more, then ends the hold"
+echo answer > "$WORK/mode.seat"
+
+# G11. A stamp with no watcher pid (the empty file the one-shot kick wrote before this
+# change, e.g. #1356's), older than the stale bound: read as a dead watcher, the seat
+# is started once more and a dead seat ends the hold. Last status is the failure.
+run_case ok credit fail
+G11_SHA="$(cat "$WORK/head")"
+G11_STAMP="$WORK/state/risk-second-seat/example-owner/example-repo__pr-1.$G11_SHA"
+: > "$G11_STAMP"; touch -t 202001010000 "$G11_STAMP"
+printf '{"head_sha": "old", "verdict": "", "usable": false}\n' > "$REVIEWS/codex/example-owner_example-repo__pr-1.verdict.json"
+echo dead > "$WORK/mode.seat"; : > "$WORK/kick.calls"; : > "$WORK/api.calls"
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+    bash "$AGENT" 1 --engine claude --post --full ) > "$WORK/out.g11" 2>&1
+[ "$(calls kick)" = 1 ] || fail "G11: a stale pid-less stamp started $(calls kick) seats, want 1:
+$(grep -i 'seat' "$WORK/out.g11")"
+[ "$(field verdict)" = "" ] || fail "G11: gating verdict=$(field verdict), want empty"
+[ "$(status_of)" = "state=failure" ] || fail "G11: last reviewer-approved is $(status_of), want failure:
+$(cat "$WORK/api.calls")"
+ok "G11: stale stamp with no watcher -> one more start, then the hold ends in failure"
 echo answer > "$WORK/mode.seat"
 
 echo "PASS: $PASS cases"
