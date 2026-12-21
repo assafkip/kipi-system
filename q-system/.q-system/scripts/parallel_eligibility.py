@@ -13,11 +13,12 @@ of these holds against EVERY live issue in that repo:
   * both name their files (the DoR `**Files:**` line, found by prd_split.py's
     section parser) with every path-shaped word readable as a repo path or glob,
     and the two sets do not overlap. A ticket with no Files line (or "unknown")
-    uses the basenames of the files its body names instead (ASK-7473); a body
-    that names none stays undeclared;
+    uses the basenames of the files its body names instead (ASK-7473). A ticket
+    that names no file anywhere is UNKNOWN SCOPE: it runs beside declared work,
+    and only one unknown-scope run per repo at a time (ASK-7760);
   * free disk is at or over the worktree floor (worktree-disk-floor.py --check).
 
-Anything this cannot prove -- a Linear read that failed, a DoR with no Files line, a
+Anything this cannot prove -- a Linear read that failed, a Files line it cannot read, a
 disk reading that failed -- comes out SEQUENTIAL. Why fail closed: the cost of a
 wrong "parallel" is two unattended runs editing one file and handing back
 conflicting PRs (ASK-223 vs live ASK-222, 2026-07-28, the reason ASK-811 held one
@@ -63,6 +64,7 @@ class Item:
     links: set[str] = field(default_factory=set)
     note: str = ""                    # why files is None, for the log line
     derived: bool = False             # files came from the ticket body, not a DoR
+    unscoped: bool = False            # the ticket names no file anywhere (ASK-7760)
 
 
 # --- file overlap ------------------------------------------------------------
@@ -145,10 +147,25 @@ def pair_verdict(cand: Item, live: Item) -> tuple[bool, str]:
         return False, f"{cand.id} is itself the live run"
     if live.id in cand.links or cand.id in live.links:
         return False, f"{cand.id} and {live.id} are linked (blocks / duplicate)"
-    if cand.files is None:
+    # UNKNOWN SCOPE CONFLICTS ONLY WITH UNKNOWN SCOPE (ASK-7760). A ticket whose
+    # DoR and body name no file at all (chief's lesson tickets: "decided by the
+    # builder from recon") refused every parallel lane: 36 passes in 24 h, about
+    # 22 tickets runnable at once on 2026-12-21. A declared Files line was never a
+    # write scope either (decisions.md Residual), so the cost of a wrong guess is
+    # the same conflicted PR. Two unknown-scope runs in one repo stay sequential.
+    # An UNREADABLE line or a failed read is not unknown scope: it stays closed,
+    # or `/Users/.../kipi-dispatch.sh` beside `kipi-dispatch.sh` reads parallel
+    # again (PR #1216 review r1, major).
+    if cand.files is None and live.files is None and cand.unscoped and live.unscoped:
+        return False, f"{cand.id} and live {live.id} both name no file; one such run per repo"
+    if cand.files is None and not cand.unscoped:
         return False, f"{cand.id} declares no files ({cand.note or 'no DoR Files line'})"
-    if live.files is None:
+    if live.files is None and not live.unscoped:
         return False, f"live {live.id} declares no files ({live.note or 'no DoR Files line'})"
+    if cand.files is None or live.files is None:
+        blind = cand if cand.files is None else live
+        return True, (f"{cand.id} and {live.id} are not linked and {blind.id} names no file; "
+                      "it runs beside declared work (ASK-7760)")
     common = shared_files(cand.files, live.files)
     if common:
         a, b = common[0]
@@ -188,6 +205,8 @@ def decide(cand: Item, live: list[Item], disk_rc: int, disk_line: str = "") -> t
     # Said in the verdict, so dispatch.log shows which lanes rest on a body guess.
     guessed = [o.id for o in [cand, *live] if o.derived]
     how = f"; files derived from the ticket text for {', '.join(guessed)}" if guessed else ""
+    blind = [o.id for o in [cand, *live] if o.unscoped]
+    how += f"; {', '.join(blind)} names no file (ASK-7760)" if blind else ""
     return True, f"parallel: {cand.id} is independent of live {ids}{how} ({RULE_ID})"
 
 
@@ -308,7 +327,7 @@ def item_from_payload(ident: str, payload: dict) -> Item:
         derived = body_files(description)
         if derived:
             return Item(ident, derived, links, "files derived from the ticket text", True)
-        note = f"{note}; the body names no file"
+        return Item(ident, None, links, f"{note}; the body names no file", unscoped=True)
     return Item(ident, files, links, note)
 
 
