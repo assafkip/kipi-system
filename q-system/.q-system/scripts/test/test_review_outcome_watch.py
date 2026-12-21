@@ -54,6 +54,9 @@ def run(root: Path, now: str, labels: Path | None = None, extra: list[str] | Non
     env.pop("PYTEST_CURRENT_TEST", None)
     rca = root / "rca"
     rca.mkdir(exist_ok=True)
+    empty = root / "no-labels.json"
+    if labels is None and not empty.exists():
+        empty.write_text('{"labels": {}}')
     cmd = [sys.executable, str(SCRIPT), "--repo", "assafkip/kipi-system", "--now", now,
            "--prs-json", str(FX / "prs-merged.json"), "--runs-json", str(runs),
            "--commits-json", str(FX / "commits-main.json"), "--rca-dir", str(rca),
@@ -156,6 +159,15 @@ def case_unreadable_source_exits_1(root: Path) -> None:
     check(not (root / "state" / "review-outcome-watch.json").exists(), "and judges nothing")
 
 
+def case_missing_rca_dir_or_labels_exits_1(root: Path) -> None:
+    # PR #1326 review r1, major: a missing RCA folder read as 0 RCAs and exited 0.
+    out = run(root, W51, extra=["--rca-dir", str(root / "no-such-rca")])
+    check(out.returncode == 1 and "COULD NOT READ" in out.stderr, f"a missing RCA folder exits 1 (got {out.returncode})")
+    out = run(root, W51, labels=root / "no-such-labels.json")
+    check(out.returncode == 1 and "COULD NOT READ" in out.stderr, f"a missing labels file exits 1 (got {out.returncode})")
+    check(not (root / "state" / "review-outcome-watch.json").exists(), "and neither judges anything")
+
+
 def case_old_head_argument_still_runs(root: Path) -> None:
     out = run(root, W51, extra=["--head", "sana/ask-6627-rollout"])
     check(out.returncode == 0 and state(root)["mode"] == "rolling", "a stale plist's --head runs the rolling loop")
@@ -166,7 +178,8 @@ def main() -> int:
     for case in (case_replay_reads_worse_on_ci_red, case_labelled_flaky_first_red_stops_counting,
                  case_continuation_run_follows_its_first_red, case_classified_seven_leave_two_under_min_sample,
                  case_sustained_miss_files_again_next_week, case_fix_forwards_reported_never_alerted,
-                 case_rca_cites, case_unreadable_source_exits_1, case_old_head_argument_still_runs):
+                 case_rca_cites, case_unreadable_source_exits_1, case_missing_rca_dir_or_labels_exits_1,
+                 case_old_head_argument_still_runs):
         with tempfile.TemporaryDirectory() as tmp:
             case(Path(tmp))
     print(f"\n{'FAIL' if FAILS else 'PASS'}: {len(FAILS)} failed")

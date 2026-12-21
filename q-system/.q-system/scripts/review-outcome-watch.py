@@ -127,12 +127,12 @@ def load_commits_json(path: str) -> list[dict]:
 
 
 def load_labels(path: Path) -> dict[str, dict]:
-    """First-red sha prefix -> {class, reason, ref}. Missing file = no labels."""
+    """First-red sha prefix -> {class, reason, ref}. A missing or unreadable file is
+    a source error, never "no labels": unlabelled, the classified flaky reds count
+    again and the loop files a false miss (PR #1326 review, major)."""
     try:
         data = json.loads(path.read_text())
-    except FileNotFoundError:
-        return {}
-    except ValueError as exc:
+    except (OSError, ValueError) as exc:
         raise MS.SourceError(f"labels {path}: {exc}")
     return {k.lower(): v for k, v in (data.get("labels") or {}).items()}
 
@@ -165,8 +165,10 @@ def label_for(sha: str, labels: dict[str, dict]) -> dict | None:
 
 
 def rca_cites(rca_dir: Path | None, merged_at: dict[int, datetime], start: datetime, end: datetime) -> list[str]:
+    # A missing folder or an unreadable RCA is a source error, not zero RCAs: a run
+    # that skipped the measurement must not exit 0 (PR #1326 review, major).
     if not rca_dir or not rca_dir.is_dir():
-        return []
+        raise MS.SourceError(f"RCA folder {rca_dir} is not a readable directory")
     hits = []
     for f in sorted(rca_dir.glob("*.md")):
         m = RCA_DATE_RE.search(f.name)
@@ -177,8 +179,8 @@ def rca_cites(rca_dir: Path | None, merged_at: dict[int, datetime], start: datet
             continue
         try:
             text = f.read_text(errors="replace")
-        except OSError:
-            continue
+        except OSError as exc:
+            raise MS.SourceError(f"RCA {f}: {exc}")
         # +1 day of slack: the filename date is Pacific, mergedAt is UTC, and a PR
         # merged on the evening of the RCA's day reads as the next UTC day.
         day_end = day + timedelta(days=2)
@@ -315,11 +317,11 @@ def main(argv: list[str]) -> int:
             commits, _ = MS.load_commits(a.checkout, "origin/main", base_start)
         red = attribute_red(load_runs(a.repo, base_start - timedelta(days=7), a.runs_json))
         labels = load_labels(Path(a.labels))
+        window = count(prs, commits, red, labels, rca_dir, win_start, now, a.fix_days)
+        base = count(prs, commits, red, labels, rca_dir, base_start, win_start, a.fix_days)
     except (MS.SourceError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
         print(f"review-outcome-loop: COULD NOT READ, nothing judged: {exc}", file=sys.stderr)
         return 1
-    window = count(prs, commits, red, labels, rca_dir, win_start, now, a.fix_days)
-    base = count(prs, commits, red, labels, rca_dir, base_start, win_start, a.fix_days)
     per_week, worse = compare(window, base)
     week = iso_week(now)
     alerted = dict(read_state().get("alerted") or {})
