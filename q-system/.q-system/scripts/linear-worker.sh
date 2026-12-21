@@ -572,8 +572,15 @@ record_run_tokens() {
 # review round 1). The last three pass "" on purpose: $PR_NUM there can belong
 # to an older issue.
 flush_run_tokens() {
+  local run_cause="${RUN_RESULT_CAUSE:-}"
+  RUN_RESULT_CAUSE=""
   [ -n "${RUN_TOKENS_ISSUE:-}" ] || return 0
   say "run-result $RUN_TOKENS_ISSUE session=${RUN_TOKENS_SID:-none} pr=${1:-none}"
+  # The ordinary row keeps its exact shape for readers keyed on it (stall-check's
+  # RUN_RESULT_RE). A refused commit adds a second row carrying the cause, so the
+  # refusal readers get one field without parsing lefthook output (ASK-7560).
+  [ -z "$run_cause" ] \
+    || say "run-result $RUN_TOKENS_ISSUE session=${RUN_TOKENS_SID:-none} pr=${1:-none} cause=$run_cause"
   record_run_tokens "${RUN_TOKENS_SID:-}" "$RUN_TOKENS_ISSUE" "${RUN_TOKENS_REPO:-}" "${1:-}"
   RUN_TOKENS_SID=""; RUN_TOKENS_ISSUE=""; RUN_TOKENS_REPO=""
   return 0
@@ -648,10 +655,18 @@ commit_runner_edits() {
   commit_out="$(git -C "$tree" commit -q -m "$subject ($issue)" 2>&1)" || commit_rc=$?
   [ -z "$commit_out" ] || printf '%s\n' "$commit_out" >>"$LOG"
   if [ "$commit_rc" -eq 0 ]; then
+    COMMIT_REFUSED_WHY=""
+    COMMIT_REFUSED_CHECK=""
     say "$issue: the worker committed the runner's edits: $subject"
     return 0
   fi
   COMMIT_REFUSED_WHY="$(commit_refused_why "$commit_out")"
+  # The same parsed check names feed the ledger reason and the run-result
+  # cause, so ASK-7565 and ASK-7555 read one field instead of re-parsing
+  # lefthook output (ASK-7560).
+  COMMIT_REFUSED_CHECK="${COMMIT_REFUSED_WHY#commit refused by }"
+  [ "$COMMIT_REFUSED_CHECK" != "a pre-commit hook (no lefthook summary)" ] \
+    || COMMIT_REFUSED_CHECK="unknown"
   # Unstage, so the reused tree's index does not carry a half-made commit into
   # the next run (PR #912 review round 2). The edits stay in the working tree.
   git -C "$tree" reset -q -- . >>"$LOG" 2>&1 || true
@@ -4223,6 +4238,7 @@ Anything real you find and are not fixing: capture it, never just mention it:
   }
   # Per issue: a refusal on the previous ticket must not name this one's stop.
   COMMIT_REFUSED_WHY=""
+  COMMIT_REFUSED_CHECK=""
   primary_run; PRIMARY_RC=$?
   # THE WALL CLOCK SAVES THE TREE, AND EVERY RUN SAYS HOW LONG IT TOOK (ASK-5847).
   # One greppable line per run is the data that decides 30 vs 90 minutes later:
@@ -4914,6 +4930,10 @@ Review runs next. Do not merge without it." >/dev/null 2>&1) || true
       PR_NUM="$(cd "$TREE" && gh pr list --head "$BRANCH" --json number -q '.[0].number' 2>/dev/null)"
       [ -n "$PR_NUM" ] && say "$ISSUE: opened PR #$PR_NUM"
     fi
+  fi
+  RUN_RESULT_CAUSE=""
+  if [ -z "$PR_NUM" ] && [ -n "${COMMIT_REFUSED_CHECK:-}" ]; then
+    RUN_RESULT_CAUSE="commit-refused:$COMMIT_REFUSED_CHECK"
   fi
   flush_run_tokens "$PR_NUM"
   # A PR IS A DIFF, so a done claim beside it is ignored (ASK-7448): the PR goes
