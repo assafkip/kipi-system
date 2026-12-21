@@ -2004,7 +2004,11 @@ class TestH1AHeldAlertReentersOnlyOnAnEvent(DedupScratch):
                         "last_at": triage._epoch(AFTER)}
         dedup_state("fp-ASK-1", **triage_dedup)
         b = board_with((a, notes))
-        _, seen, _, _ = lane(b)
+        # Counted an hour ago: still firing. A count older than QUIET_HOURS on a
+        # held alert closes it instead (ASK-7845, TestQ1).
+        with patch.object(triage, "_wall_now", lambda: triage._epoch(AFTER) + 3600,
+                          create=True):
+            _, seen, _, _ = lane(b)
         self.assertEqual(seen, ["ASK-1"])
         self.assertIn("alert-to-linear counted it again", b.comments["uuid-ASK-1"][-1])
 
@@ -2120,6 +2124,90 @@ class TestH5TheHoldNoteNamesItsConsumer(unittest.TestCase):
         self.assertNotIn("Remove the", note)
         self.assertIn("re-tests this hold every pass", note)
         self.assertTrue(triage.HOLD_BASIS_RE.search(note), note)
+
+
+# ---------------------------------------------------------------------------
+# ASK-7845: a held alert that stopped firing closes. Measured 2026-12-21 on the
+# live board: 82 held, 4 of them carry a subject shape the pre-pass knows, and a
+# hold left only on recurrence, so 0 closed a night for 4 nights while held grew
+# 37 to 66. 40 of the 82 had not been counted by alert-to-linear for 24h or more.
+# Founder 2026-12-21: an alert that clears on its own is not a ticket.
+# ---------------------------------------------------------------------------
+NOW = 1_794_106_800.0          # 2026-11-08T03:00:00Z, the Board's own clock
+
+
+def quiet_lane(board, apply=True):
+    with patch.object(triage, "_wall_now", lambda: NOW):
+        return lane(board, apply=apply)
+
+
+class TestQ1AHeldAlertThatStoppedFiringCloses(DedupScratch):
+
+    def held_seen(self, ident, hours_ago, **kw):
+        a, notes = held(ident, **kw)
+        if hours_ago is not None:
+            dedup_state(f"fp-{ident}", issue_id=f"uuid-{ident}", identifier=ident,
+                        count=1, last_at=NOW - hours_ago * 3600)
+        return a, notes
+
+    def test_held_and_quiet_for_a_day_closes_with_its_reason(self):
+        b = board_with(self.held_seen("ASK-1", 30))
+        rc, seen, out, err = quiet_lane(b)
+        self.assertEqual(closes(b), ["ASK-1"], out + err)
+        self.assertEqual(seen, [], "a quiet alert went to the model")
+        note = b.comments["uuid-ASK-1"][-1]
+        self.assertIn("30h ago", note)
+        self.assertIn("files a new ticket", note)
+        self.assertIn("(quiet 1)", out)
+        self.assertEqual(rc, 0, err)
+
+    def test_held_and_seen_recently_stays_open(self):
+        b = board_with(self.held_seen("ASK-1", 2))
+        _, _, out, err = quiet_lane(b)
+        self.assertEqual(closes(b), [], out + err)
+
+    def test_an_unheld_quiet_alert_is_left_to_the_model(self):
+        a = state_alert("ASK-1", "lane-h-digest: something odd (ASK-1)")
+        dedup_state("fp-ASK-1", issue_id="uuid-ASK-1", identifier="ASK-1", count=1,
+                    last_at=NOW - 72 * 3600)
+        b = Board([a])
+        _, seen, out, err = quiet_lane(b)
+        self.assertEqual(closes(b), [], out + err)
+        self.assertEqual(seen, ["ASK-1"])
+
+    def test_no_last_seen_time_never_closes(self):
+        b = board_with(self.held_seen("ASK-1", None))
+        _, _, out, err = quiet_lane(b)
+        self.assertEqual(closes(b), [], out + err)
+
+    def test_a_state_naming_another_ticket_never_closes(self):
+        a, notes = held("ASK-1")
+        dedup_state("fp-ASK-1", issue_id="uuid-ASK-9", identifier="ASK-9", count=1,
+                    last_at=NOW - 72 * 3600)
+        b = board_with((a, notes))
+        _, _, out, err = quiet_lane(b)
+        self.assertEqual(closes(b), [], out + err)
+
+    def test_a_dry_run_previews_and_writes_nothing(self):
+        b = board_with(self.held_seen("ASK-1", 30))
+        _, _, out, _ = quiet_lane(b, apply=False)
+        self.assertEqual(b.mutations(), [])
+        self.assertIn("1 would close (quiet 1)", out)
+
+
+class TestQ2DuplicateStateIsNotOpen(unittest.TestCase):
+
+    def test_fetch_open_leaves_out_the_duplicate_state_type(self):
+        """67 a night were refused for state type 'duplicate': closed tickets read
+        as open, and counted as open by every reader of fetch_open."""
+        seen = {}
+
+        class Capture:
+            def graphql(self, q, v):
+                seen.update(v)
+                return {"issues": {"pageInfo": {"hasNextPage": False}, "nodes": []}}
+        triage.fetch_open(Capture(), None)
+        self.assertIn("duplicate", seen["f"]["state"]["type"]["nin"])
 
 
 if __name__ == "__main__":

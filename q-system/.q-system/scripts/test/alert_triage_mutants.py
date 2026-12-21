@@ -30,6 +30,15 @@ SUITE = TEST_DIR / "test_linear_alert_triage.py"
 
 # (defect, what is reverted, [(shipped text, reverted text)], extra env, test class)
 MUTANTS = [
+    ("Q1", "the quiet rule closes an unheld alert too",
+     [("    if not is_held(issue):\n        return None\n    last = ", "    last = ")],
+     {}, "TestQ1AHeldAlertThatStoppedFiringCloses"),
+    ("Q1", "the quiet rule ignores how long ago the alert was seen",
+     [("    if hours < QUIET_HOURS:\n", "    if hours < 0:\n")],
+     {}, "TestQ1AHeldAlertThatStoppedFiringCloses"),
+    ("Q2", "fetch_open reads the duplicate state type as open",
+     [('"nin": ["completed", "canceled", "duplicate"]', '"nin": ["completed", "canceled"]')],
+     {}, "TestQ2DuplicateStateIsNotOpen"),
     ("D1", "no scheduled caller: the lane template is absent", [],
      {"KIPI_ALERT_TRIAGE_PLIST_DIR": "<empty>"}, "TestD1LaneHasAScheduledCaller"),
     ("D1", "no run verb on the CLI",
