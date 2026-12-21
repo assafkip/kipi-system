@@ -62,6 +62,9 @@ DISPATCH="$REPO/kipi-dispatch.sh"
 PREFLIGHT="$REPO/q-system/.q-system/scripts/repo-preflight.sh"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
+# The parity repair (ASK-7759) keeps a cooldown stamp and a log. Every case here
+# points them into the scratch dir, so no fixture refusal writes the live state.
+export KIPI_PREFLIGHT_REPAIR_STATE="$WORK/repair-state"
 
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); echo "  PASS: $1"; }
@@ -1362,6 +1365,113 @@ OUT="$(bash "$FAKEPF25" "$NONINST" "https://github.com/assafkip/noninst.git" 2>&
 { [ "$RC" != "0" ] && echo "$OUT" | grep -q '^FAIL hooks:'; } \
   && ok "no renderer: the non-instance tree is refused on strict parity (fail closed)" \
   || bad "no renderer let a non-instance tree through (rc=$RC): $OUT"
+
+echo
+echo "== 26. a hook-parity gap runs the fleet updater once, then re-checks (ASK-7759) =="
+# Between 11-15 and 12-05 check 3 refused 4,500+ times across 9 repos, and the
+# cure was always the same command, run by hand: kipi-update.sh --only <name>.
+# A skeleton COPY with a stub updater, never the real one: the real updater
+# writes into the instance it names. The registry is a fixture inside the copy.
+FAKESK26="$WORK/fakeskel26"
+mkdir -p "$FAKESK26/q-system/.q-system/scripts"
+cp "$PREFLIGHT" "$REPO/q-system/.q-system/scripts/skeleton-guard-settings.py" "$FAKESK26/q-system/.q-system/scripts/"
+cp "$SKEL_SETTINGS" "$FAKESK26/settings-template.json"
+copy_guards "$FAKESK26"
+FAKEPF26="$FAKESK26/q-system/.q-system/scripts/repo-preflight.sh"
+# The stub records every call and acts by a mode file: fix restores the
+# template settings into the instance, noop exits 0 and changes nothing, fail
+# exits 1. noop is the case that proves the re-check decides, not the exit code.
+cat > "$FAKESK26/kipi-update.sh" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$WORK/upd26.calls"
+mode="\$(cat "$WORK/upd26.mode")"
+[ "\$mode" = fail ] && { echo "dirty tree in instance, refusing" ; exit 1; }
+[ "\$mode" = fix ] && cp "$SKEL_SETTINGS" "$WORK/drift26/.claude/settings.json"
+exit 0
+STUB
+DRIFT="$(make_good_repo drift26)"
+drop_stop_logger() {
+  python3 - "$1/.claude/settings.json" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p))
+for ev, groups in d.get("hooks", {}).items():
+    for g in groups:
+        g["hooks"] = [h for h in g.get("hooks", []) if "stop-logger.sh" not in (h.get("command") or "")]
+json.dump(d, open(p, "w"))
+PY
+}
+drop_stop_logger "$DRIFT"
+UNREG="$(make_good_repo unreg26)"; drop_stop_logger "$UNREG"
+printf '{"instances":[{"name":"drift26","path":"%s"}]}\n' "$DRIFT" > "$FAKESK26/instance-registry.json"
+export KIPI_PREFLIGHT_REPAIR_STATE="$WORK/repair-state26"
+calls26() { [ -f "$WORK/upd26.calls" ] && wc -l < "$WORK/upd26.calls" | tr -d ' ' || echo 0; }
+pf26() { bash "$FAKEPF26" "$1" "https://github.com/assafkip/$(basename "$1").git" 2>&1; }
+
+echo fix > "$WORK/upd26.mode"
+OUT="$(pf26 "$DRIFT")"; RC=$?
+{ [ "$RC" = "0" ] && [ "$(cat "$WORK/upd26.calls" 2>/dev/null)" = "--only drift26" ] \
+    && echo "$OUT" | grep -q '^REPAIRED hooks:' \
+    && grep -q 'REPAIRED.*drift26' "$KIPI_PREFLIGHT_REPAIR_STATE/preflight-repair.log"; } \
+  && ok "drifted hooks: kipi-update.sh --only <registry name> ran once, parity passed, the repair is logged" \
+  || bad "drifted hooks were refused instead of repaired, or the repair was not logged (rc=$RC calls=$(calls26)): $OUT"
+
+# The updater exits 0 and fixes nothing: the RE-CHECK still refuses.
+rm -rf "$KIPI_PREFLIGHT_REPAIR_STATE"; drop_stop_logger "$DRIFT"; echo noop > "$WORK/upd26.mode"
+OUT="$(pf26 "$DRIFT")"; RC=$?
+{ [ "$RC" != "0" ] && echo "$OUT" | grep -q '^FAIL hooks:.*stop-logger.sh.*repair'; } \
+  && ok "updater exit 0 that fixed nothing: still refused, the FAIL line says a repair ran" \
+  || bad "a repair that changed nothing let the repo in, or the line hides the repair (rc=$RC): $OUT"
+
+# A failing updater refuses, and the next tick inside the cooldown does not run it again.
+rm -rf "$KIPI_PREFLIGHT_REPAIR_STATE"; : > "$WORK/upd26.calls"; echo fail > "$WORK/upd26.mode"
+OUT="$(pf26 "$DRIFT")"; RC=$?
+OUT2="$(pf26 "$DRIFT")"; RC2=$?
+{ [ "$RC" != "0" ] && [ "$RC2" != "0" ] && [ "$(calls26)" = "1" ] \
+    && echo "$OUT2" | grep -q '^FAIL hooks:.*cooldown'; } \
+  && ok "failed repair: refused, and a second preflight inside the cooldown does not rerun the updater" \
+  || bad "a failed repair was retried inside the cooldown or let the repo in (rc=$RC rc2=$RC2 calls=$(calls26)): $OUT2"
+
+# A repo with no registry row has no name to pass: refused, updater never called.
+: > "$WORK/upd26.calls"; echo fix > "$WORK/upd26.mode"
+OUT="$(pf26 "$UNREG")"; RC=$?
+{ [ "$RC" != "0" ] && [ "$(calls26)" = "0" ] && echo "$OUT" | grep -q '^FAIL hooks:.*no registry row'; } \
+  && ok "no registry row: refused with the reason, the updater is never called" \
+  || bad "an unregistered repo reached the updater or was let in (rc=$RC calls=$(calls26)): $OUT"
+
+# No writable stamp means no bound, so no run: a FILE where the state dir goes.
+rm -rf "$KIPI_PREFLIGHT_REPAIR_STATE"; : > "$KIPI_PREFLIGHT_REPAIR_STATE"; : > "$WORK/upd26.calls"
+OUT="$(pf26 "$DRIFT")"; RC=$?
+{ [ "$RC" != "0" ] && [ "$(calls26)" = "0" ] && echo "$OUT" | grep -q '^FAIL hooks:.*stamp'; } \
+  && ok "cooldown stamp cannot be written: the updater is not run, refused with the reason" \
+  || bad "an unwritable cooldown stamp still ran the updater or let the repo in (rc=$RC calls=$(calls26)): $OUT"
+
+# Another preflight holds the repair lock (a fresh one): this one does not run the updater.
+rm -f "$KIPI_PREFLIGHT_REPAIR_STATE"; mkdir -p "$KIPI_PREFLIGHT_REPAIR_STATE"
+K26="$(printf '%s' "$DRIFT" | shasum | cut -c1-16)"; mkdir "$KIPI_PREFLIGHT_REPAIR_STATE/$K26.lock"
+: > "$WORK/upd26.calls"
+OUT="$(pf26 "$DRIFT")"; RC=$?
+{ [ "$RC" != "0" ] && [ "$(calls26)" = "0" ] && echo "$OUT" | grep -q '^FAIL hooks:.*repair lock'; } \
+  && ok "repair lock held by another preflight: the updater is not run a second time" \
+  || bad "a held repair lock did not stop a second updater run (rc=$RC calls=$(calls26)): $OUT"
+
+# A hung updater with a child: the timeout kills the whole group, and preflight returns.
+rm -rf "$KIPI_PREFLIGHT_REPAIR_STATE"; echo hang > "$WORK/upd26.mode"
+cat > "$FAKESK26/kipi-update.sh" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$WORK/upd26.calls"
+sleep 60 & echo \$! > "$WORK/upd26.child"
+wait
+STUB
+T0=$(date +%s)
+OUT="$(KIPI_PREFLIGHT_REPAIR_TIMEOUT_S=2 pf26 "$DRIFT")"; RC=$?
+EL=$(( $(date +%s) - T0 ))
+CHILD="$(cat "$WORK/upd26.child" 2>/dev/null)"
+{ [ "$RC" != "0" ] && [ "$EL" -lt 20 ] && [ -n "$CHILD" ] && ! kill -0 "$CHILD" 2>/dev/null \
+    && echo "$OUT" | grep -q '^FAIL hooks:.*exited 124'; } \
+  && ok "hung updater: preflight returns in ${EL}s, the updater's child is killed, refused with exit 124" \
+  || bad "a hung updater outlived the timeout or left its child running (rc=$RC ${EL}s child=$CHILD): $OUT"
+[ -n "$CHILD" ] && kill "$CHILD" 2>/dev/null
+export KIPI_PREFLIGHT_REPAIR_STATE="$WORK/repair-state"
 
 echo
 echo "-------- $PASS passed, $FAIL failed --------"
