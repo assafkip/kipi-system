@@ -205,6 +205,19 @@ def case_green_night_ends_the_streak(root: Path) -> None:
     check(not any("scheduled workflow" in a for a in alerts(root)), "and no nightly alert")
 
 
+def case_two_dates_one_evening_is_not_a_streak(root: Path) -> None:
+    # PR #1336 review r1: two failures 6 hours apart across UTC midnight are two
+    # dates and one bad evening. A green run, then 21:00 and 03:00 red, must not alert.
+    rows = [{"conclusion": c, "createdAt": t, "workflowName": "Heartbeat", "event": "schedule",
+             "headSha": "a" * 40, "databaseId": i}
+            for i, (c, t) in enumerate([("success", "2026-12-20T20:00:00Z"), ("failure", "2026-12-20T21:00:00Z"),
+                                        ("failure", "2026-12-21T03:00:00Z")])]
+    fx = root / "sched.json"
+    fx.write_text(json.dumps(rows))
+    run(root, W52, labels=PROD_LABELS, extra=["--schedule-runs-json", str(fx)])
+    check(state(root)["nightly_red"] == [], f"6 hours across midnight is not 2 nights ({state(root)['nightly_red']})")
+
+
 def case_unreadable_schedule_source_exits_1(root: Path) -> None:
     out = run(root, W52, extra=["--schedule-runs-json", str(root / "missing.json")])
     check(out.returncode == 1 and "COULD NOT READ" in out.stderr, f"a missing schedule source exits 1 (got {out.returncode})")
@@ -217,7 +230,8 @@ def main() -> int:
                  case_sustained_miss_files_again_next_week, case_fix_forwards_reported_never_alerted,
                  case_rca_cites, case_unreadable_source_exits_1, case_missing_rca_dir_or_labels_exits_1,
                  case_old_head_argument_still_runs, case_nightly_red_streak_files_once_per_workflow,
-                 case_green_night_ends_the_streak, case_unreadable_schedule_source_exits_1):
+                 case_green_night_ends_the_streak, case_two_dates_one_evening_is_not_a_streak,
+                 case_unreadable_schedule_source_exits_1):
         with tempfile.TemporaryDirectory() as tmp:
             case(Path(tmp))
     print(f"\n{'FAIL' if FAILS else 'PASS'}: {len(FAILS)} failed")

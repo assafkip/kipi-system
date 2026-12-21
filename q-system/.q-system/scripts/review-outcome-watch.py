@@ -71,6 +71,7 @@ WINDOW = timedelta(days=7)
 BASELINE = timedelta(days=28)
 MIN_SAMPLE = 3
 NIGHTLY_MIN_NIGHTS = 2  # a scheduled workflow red this many days running is a miss (ASK-7794)
+NIGHTLY_SPAN = timedelta(hours=20)  # a nightly cron drifts minutes, not hours
 METRICS = ("reverts", "fix_forwards", "ci_red", "rca_cites")
 # fix_forwards is measured and reported, never alerted. Replayed 2026-12-10..17:
 # 50 re-fixes vs 11 a week, and 39 of the 50 were planned multi-PR tickets
@@ -193,7 +194,11 @@ def nightly_red(runs: list[dict], now: datetime) -> list[dict]:
                 break  # a green run ends the streak
             streak.append(r)
         nights = sorted({r["createdAt"][:10] for r in streak})
-        if len(nights) >= NIGHTLY_MIN_NIGHTS:
+        # Distinct UTC dates alone are not enough: two Heartbeat failures 6 hours
+        # apart across UTC midnight are two dates and one bad evening (PR #1336
+        # review r1). The streak must also span NIGHTLY_SPAN per extra night.
+        span = parse_ts(streak[0]["createdAt"]) - parse_ts(streak[-1]["createdAt"]) if streak else timedelta(0)
+        if len(nights) >= NIGHTLY_MIN_NIGHTS and span >= NIGHTLY_SPAN * (NIGHTLY_MIN_NIGHTS - 1):
             first = streak[-1]
             out.append({"workflow": wf, "nights": len(nights), "first_red_at": first["createdAt"],
                         "first_red": (first.get("headSha") or "")[:10], "last_run": streak[0].get("databaseId")})
