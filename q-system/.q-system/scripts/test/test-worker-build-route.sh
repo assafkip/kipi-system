@@ -107,6 +107,8 @@ make_skel() {  # make_skel <parent-dir> -> echoes the skeleton path (basename is
 run_worker() {  # run_worker <name> <probe-command>
   local skel; skel="$(make_skel "$WORK/run-$1")"
   rm -f "$WORK/opencode.argv" "$WORK/claude.calls" "$WORK/opencode.models"
+  # PACER_PAUSE=1: the usage pacer's pause file is set, as when dispatch let this run in.
+  [ -n "${PACER_PAUSE:-}" ] && echo "usage-pacer pause (fixture)" > "$skel/.kipi-no-dispatch"
   PATH="$STUB:$PATH" HOME="$WORK/home-$1" \
      KIPI_SKEL="$skel" KIPI_STATE_DIR="$WORK/state-$1" \
      KIPI_LINEAR_API_URL="http://127.0.0.1:$PORT/graphql" \
@@ -168,6 +170,13 @@ if [ -s "$WORK/claude.calls" ] && ! charged h; then
   ok "C3: all three refused -> a hold, no attempt charged"
 else
   bad "C3: all refused -> hold" "claude: $(cat "$WORK/claude.calls" 2>/dev/null) attempts: $(cat "$WORK/state-h/linear-worker-attempts.json" 2>/dev/null); log: $(tail -4 "$WORK/state-h/linear-worker.log" 2>/dev/null)"
+fi
+
+OC_REFUSE="ergo kimi" PACER_PAUSE=1 run_worker p true > /dev/null
+if [ "$(grep -c . "$WORK/opencode.models" 2>/dev/null)" = "2" ] && [ ! -s "$WORK/claude.calls" ] && ! charged p; then
+  ok "C4: Ergo and Kimi refused under a usage pause -> no Claude build, a hold"
+else
+  bad "C4: pause blocks the Claude link" "models: $(tr '\n' ' ' < "$WORK/opencode.models" 2>/dev/null) claude: $(cat "$WORK/claude.calls" 2>/dev/null) attempts: $(cat "$WORK/state-p/linear-worker-attempts.json" 2>/dev/null)"
 fi
 
 run_worker u false > /dev/null

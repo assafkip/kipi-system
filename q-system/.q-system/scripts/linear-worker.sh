@@ -4163,6 +4163,14 @@ Anything real you find and are not fixing: capture it, never just mention it:
       # refusing reaches the hold below.
       local brc=75 link
       for link in "$WORK_MODEL" $(python3 "$SCRIPT_DIR/model_route.py" fallback --job worker 2>>"$LOG"); do
+        if [ "$link" = "claude:seat" ] && { [ -f "$TARGET_REPO/.kipi-no-dispatch" ] || [ -f "$SKEL/.kipi-no-dispatch" ]; }; then
+          # A pause file here means the dispatcher let this run in under the pacer's
+          # usage pause because the route starts off Claude (kipi-dispatch.sh
+          # pacer_route_off_claude). The Claude link would spend the plan that pause
+          # guards, so the chain ends in the hold instead (PR #1345 review, major).
+          say "$ISSUE: every Bedrock link refused and a usage pause is set; not falling back to the Claude seat"
+          break
+        fi
         if [ "$link" = "claude:seat" ]; then
           WORK_MODEL="$(KIPI_ROUTE_SEAT=claude python3 "$SCRIPT_DIR/model_route.py" pick --job worker --issue "$ISSUE" --repo "$TARGET_SLUG" --tree "$TARGET_REPO" 2>>"$LOG")"
           say "$ISSUE: every Bedrock link refused; building on the Claude seat ($WORK_MODEL)"
