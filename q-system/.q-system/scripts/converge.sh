@@ -307,6 +307,59 @@ trap 'on_interrupt TERM 143' TERM
 trap 'on_interrupt INT  130' INT
 trap 'on_interrupt HUP  129' HUP
 
+# THE CREATOR REMOVES ITS OWN TREE (ASK-7790). linear-worker.sh cuts
+# $STATE_DIR/worktrees/<issue> with `git worktree add` and nothing removed it, so
+# every tree waited for worktree-reaper.py to judge it later: 59 trees and
+# about 1 GB of them kept with no exit on 2026-12-21. The worker cannot remove
+# it at its own run end: the receipt below (receipt_tree) needs a tree on
+# $BRANCH after the worker returns. So the removal is the LAST thing converge
+# does, on EXIT, after any receipt is written, on every exit path once this trap
+# is armed: goal met, cap, no progress, exit 7, exit 9, interrupted.
+# Only when nothing can be lost: clean, HEAD equal to origin/$BRANCH, and no
+# process has its cwd inside. Plain `git worktree remove`, never --force. Any
+# other state leaves the tree to the reaper's salvage. The next worker run
+# re-cuts the tree from origin/$BRANCH when a PR exists (linear-worker.sh, the
+# EXISTING_PR start point), so nothing needs the old one.
+drop_finished_tree() {
+  local tree head remote
+  tree="$STATE_DIR/worktrees/$(printf '%s' "$ISSUE" | tr 'A-Z' 'a-z')"
+  [ -f "$tree/.git" ] || return 0
+  if ! head="$(git -C "$tree" rev-parse -q --verify HEAD 2>/dev/null)"; then
+    say "tree kept: git cannot read $tree; worktree-reaper.py reports it"; return 0
+  fi
+  local st; st="$(git -C "$tree" --no-optional-locks status --porcelain 2>/dev/null)" || {
+    say "tree kept: git status failed in $tree; worktree-reaper.py judges it"; return 0; }
+  if [ -n "$st" ]; then
+    say "tree kept: $tree has uncommitted or untracked files; worktree-reaper.py salvages it"; return 0
+  fi
+  remote="$(git -C "$tree" rev-parse -q --verify "refs/remotes/origin/$BRANCH" 2>/dev/null || true)"
+  if [ -z "$remote" ] || [ "$head" != "$remote" ]; then
+    say "tree kept: $tree HEAD ${head:0:8} is not origin/$BRANCH (${remote:0:8}); worktree-reaper.py salvages it"; return 0
+  fi
+  # lsof prints the resolved path (/private/var/... for /var/...), so compare that.
+  local real; real="$(cd "$tree" 2>/dev/null && pwd -P)" || real="$tree"
+  # Fail closed, like worktree-reaper.py: a census that cannot answer keeps the
+  # tree (review #1352). The awk prints a count, it never calls exit: the exit
+  # enumerator in test-terminal-states.sh reads every exit in this file.
+  local cwds n
+  # Any nonzero status keeps it, even with output: a partial listing can omit the
+  # process in this tree (review #1352 round 2). Measured 2026-12-21: lsof exits 0
+  # here, and the reaper is the backstop for a tree kept by a flaky census.
+  if ! cwds="$(lsof -a -d cwd -Fn 2>/dev/null)"; then
+    say "tree kept: the lsof cwd census failed; worktree-reaper.py judges $tree"; return 0
+  fi
+  n="$(printf '%s\n' "$cwds" | awk -v t="n$real" '$0==t || index($0, t"/")==1 {c++} END {print c+0}')"
+  if [ "${n:-1}" != 0 ]; then
+    say "tree kept: a process is working in $tree"; return 0
+  fi
+  if git -C "$TARGET_REPO" worktree remove "$tree" 2>>"$LOG"; then
+    say "removed its tree $tree (clean, HEAD ${head:0:8} on origin/$BRANCH; branch kept)"
+  else
+    say "tree kept: git worktree remove refused $tree (reason in $LOG)"
+  fi
+}
+trap 'drop_finished_tree' EXIT
+
 # --- THE PRD-OS RECEIPT (ASK-218) -------------------------------------------
 #
 # WHY THIS LIVES HERE. PR #23 makes `pr-receipt-gate.py` a blocking step in the
