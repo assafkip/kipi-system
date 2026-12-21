@@ -185,4 +185,30 @@ GOT="$(cat "$WORK/worker-target.txt" 2>/dev/null || echo '<worker never ran>')"
 $(tail -10 "$WORK/run4.out")"
 ok "the worker inherits KIPI_TARGET_REPO=$WORK/target"
 
+# --- 6. an unresolved checkout STOPS, never falls back home (PR #1321 r1) ----
+# Falling back to the home repo for an issue whose checkout is unknown is the
+# ASK-7494 run itself. An unreadable issue must stop at exit 7 before the worker.
+: > "$GH_LOG"; : > "$WORK/worker-target.txt"
+( cd "$WORK/skel" \
+  && HOME="$WORK/home" KIPI_SKEL="$WORK/skel" KIPI_STATE_DIR="$WORK/state5" \
+     KIPI_NOTIFY="/usr/bin/true" KIPI_CONVERGE_ISSUE_JSON="$WORK/no-such-issue.json" \
+     KIPI_CONVERGE_WORKER="$STUB/fake-worker" \
+     bash "$CONVERGE" --issue ASK-DDD --max-rounds 1 ) >"$WORK/run5.out" 2>&1
+RC5=$?
+[ "$RC5" = "7" ] || fail "an unresolvable issue exited $RC5, expected 7:
+$(tail -5 "$WORK/run5.out")"
+[ ! -s "$WORK/worker-target.txt" ] || fail "the worker ran for an issue whose checkout is unknown (saw $(cat "$WORK/worker-target.txt"))"
+! grep -q 'pr list' "$GH_LOG" || fail "converge asked a repo for the PR of an issue whose checkout is unknown"
+ok "an unresolved checkout stops at exit 7 before the worker and the PR lookup"
+
+# --- 7. a fixture env with a non-loopback Linear URL is still refused ---------
+# linear.invalid never resolves, so a broken guard shows as exit 4 (network),
+# never as a live call.
+R7=0
+KIPI_STATE_DIR="$WORK/state6" KIPI_LINEAR_API_URL="https://linear.invalid/graphql" \
+  python3 "$ROOT/q-system/.q-system/scripts/linear_registry.py" checkout-for ASK-EEE \
+  >/dev/null 2>"$WORK/r7.err" || R7=$?
+[ "$R7" = "5" ] || fail "a fixture env with a non-loopback KIPI_LINEAR_API_URL exited $R7, expected 5 (fixture refusal): $(cat "$WORK/r7.err")"
+ok "a fixture run with a non-loopback Linear URL is refused (exit 5)"
+
 echo "PASS ($PASS checks) test-gh-repo-scope-converge.sh"

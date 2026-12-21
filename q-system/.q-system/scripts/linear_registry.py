@@ -286,8 +286,9 @@ def _cli(argv) -> int:
     """``checkout-for <ISSUE-ID> [--issue-json FILE]``: print the issue's checkout path.
 
     Exit 0 with a path, 3 when the issue's project has no checkout here, 4 when the
-    issue or the registry could not be read. --issue-json is the offline seam: a
-    fixture issue instead of the Linear call.
+    issue or the registry could not be read, 5 when a fixture run would have reached
+    live Linear. --issue-json is the offline seam: a fixture issue instead of the
+    Linear call.
     """
     import argparse
     ap = argparse.ArgumentParser(prog="linear_registry.py")
@@ -300,11 +301,15 @@ def _cli(argv) -> int:
     # inside test-converge.sh and asked the real board about its ASK-999, which
     # happened to exist. Any of these seams means a suite is driving converge;
     # only --issue-json or a loopback KIPI_LINEAR_API_URL may answer it then.
+    # The URL counts only when it is loopback (PR #1321 review round 1, minor): a
+    # fixture env carrying the real endpoint is still a fixture.
+    from urllib.parse import urlparse
+    host = urlparse(os.environ.get("KIPI_LINEAR_API_URL") or "").hostname or ""
     fixture = [k for k in ("KIPI_SKEL", "KIPI_STATE_DIR", "KIPI_CONVERGE_WORKER") if os.environ.get(k)]
-    if not a.issue_json and fixture and not os.environ.get("KIPI_LINEAR_API_URL"):
+    if not a.issue_json and fixture and host not in ("127.0.0.1", "localhost", "::1"):
         print(f"checkout-for {a.issue}: fixture run ({', '.join(fixture)} set), live Linear refused",
               file=sys.stderr)
-        return 4
+        return 5
     try:
         if a.issue_json:
             with open(a.issue_json) as fh:
