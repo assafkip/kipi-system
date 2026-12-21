@@ -405,8 +405,10 @@ DISPATCHED_RE = re.compile(
 # About 1 MB a day measured 2026-12-21 (13 MB, 75k lines), so 4 MB covers the 24h
 # lane window. A dispatch older than the tail reads as absent: the old skip.
 DISPATCH_LOG_TAIL = 4 * 1024 * 1024
-# The dispatcher marks the ticket started a few seconds after it confirms the run.
-DISPATCH_START_SLACK_S = 600
+# The worker marks the ticket started 148s to 2843s after the dispatcher confirms
+# the run (39 dispatches, 2026-12-21). The first cut, 600s, missed 12 of 32 and
+# left ASK-7323's own PR (669s) held as a hand lane. An hour covers the measured max.
+DISPATCH_START_SLACK_S = 3600
 
 
 def dispatch_log_path():
