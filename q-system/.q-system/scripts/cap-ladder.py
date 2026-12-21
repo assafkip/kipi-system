@@ -363,7 +363,7 @@ def targets() -> list:
 
 def open_prs(slug: str) -> list:
     rc, out = run(GH + ["pr", "list", "-R", slug, "--state", "open", "--limit", "200", "--json",
-                        "number,headRefName,headRefOid,title,baseRefName,url,mergeable,isDraft,statusCheckRollup"])
+                        "number,headRefName,headRefOid,title,baseRefName,url,mergeable,isDraft,statusCheckRollup,autoMergeRequest"])
     if rc != 0:
         say(f"WARN gh could not list open PRs in {slug}; its caps wait for the next run")
         return []
@@ -486,8 +486,9 @@ def waits_on_github(slug: str, pr: dict | None) -> str:
     aw = _approved_waits()
     line = aw.waits_on(review_record(REVIEWS, slug, pr["number"]), pr.get("headRefOid") or "",
                        pr.get("mergeable") or "UNKNOWN", aw.ci_word(pr.get("statusCheckRollup")),
-                       draft=bool(pr.get("isDraft")))
-    return f"PR #{pr['number']} waits on GitHub: {line}" if line else ""
+                       draft=bool(pr.get("isDraft")), rollup=pr.get("statusCheckRollup") or [],
+                       auto_merge=pr.get("autoMergeRequest"))
+    return f"PR #{pr['number']} {aw.kept_word(line)}: {line}" if line else ""
 
 
 def review_sigs(slug: str, pr_number, reviews: Path, head: str | None) -> list:
