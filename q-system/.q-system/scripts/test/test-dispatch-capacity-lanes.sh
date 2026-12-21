@@ -53,6 +53,9 @@ cut_block() {  # cut_block <file> <begin regex> <end regex> <out>
 make_blocks() {  # make_blocks <dispatch file> <pinned file>
   cut_block "$1" '^# --- CAPACITY-LANE:BEGIN' '^# --- CAPACITY-LANE:END ---$' "$WORK/dblock.sh"
   cut_block "$2" '^# --- CAPACITY FILL:BEGIN' '^# --- CAPACITY FILL:END ---$' "$WORK/pblock.sh"
+  # The fill loop calls stale_readvance (ASK-7444 part b); cut it too, so the loop
+  # runs the shipped helper and not a "command not found".
+  cut_block "$2" '^# --- STALE READVANCE:BEGIN' '^# --- STALE READVANCE:END ---$' "$WORK/sblock.sh"
   # The REAL repo selection (PR #1295 review r1: a stubbed selection proved nothing
   # about which repo a capacity pass enters). The loop and the parallel-lane fallback.
   cut_block "$1" '^LIVE_REPOS="\$(live_repos)"$' '^# --- END REPO SELECTION ---$' "$WORK/sel.sh"
@@ -114,7 +117,7 @@ scenario() {  # scenario <free gb> <load per core> [live issues]; default one li
     started=0; started_pids=""; rc=0; ROT_SKIP="${ROT_SKIP:-}"; ROT_DISPATCHED="${ROT_DISPATCHED:-}"
     say() { printf '%s\n' "$*" >> "$LOG"; }
     # shellcheck disable=SC1091
-    . "$WORK/pblock.sh"
+    . "$WORK/sblock.sh"; . "$WORK/pblock.sh"
     run_capacity_pass() { fake_pass "$1" "$2"; }
     capacity_fill
   )
