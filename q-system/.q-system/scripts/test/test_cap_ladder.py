@@ -42,6 +42,8 @@ def write_ladder_copy(path: Path, text: str) -> None:
     # and control cases judged a crash, not the mutation, and CI failed on #1040.
     path.write_text(text)
     shutil.copy(SCRIPTS / "linear_registry.py", path.parent / "linear_registry.py")
+    # ASK-7786: and merge-survival.py, the cap-rate counter it loads the same way.
+    shutil.copy(SCRIPTS / "merge-survival.py", path.parent / "merge-survival.py")
 FAILS: list = []
 
 
@@ -59,7 +61,9 @@ w = json.load(open(world))
 a = sys.argv[1:]
 slug = a[a.index("-R") + 1] if "-R" in a else ""
 def save(): json.dump(w, open(world, "w"))
-if a[:2] == ["pr", "list"]:
+if a[:2] == ["pr", "list"] and "merged" in a:
+    print(json.dumps(w.get("merged", {}).get(slug, [])))     # ASK-7786 cap-rate denominator
+elif a[:2] == ["pr", "list"]:
     print(json.dumps([p for p in w.get(slug, []) if p["state"] == "OPEN"]))
 elif a[:2] == ["pr", "view"]:
     p = [p for p in w.get(slug, []) if str(p["number"]) == a[2]]

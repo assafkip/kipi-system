@@ -108,7 +108,29 @@ def _load_linear_registry():
 
 linear_registry = _load_linear_registry()
 
+
+def _load_merge_survival():
+    # ASK-7786: the cap rate has ONE counter, merge-survival.py's weekly report, so the
+    # number this ladder acts on is the number the report prints. Loaded at import by
+    # explicit path, like linear_registry above, so a missing file fails here, loudly.
+    import importlib.util as _ilu
+    _spec = _ilu.spec_from_file_location("merge_survival_for_ladder", HERE / "merge-survival.py")
+    _mod = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_mod)
+    return _mod
+
+
+merge_survival = _load_merge_survival()
+
 MAX_ATTEMPTS = 3                      # linear-worker.sh MAX_ATTEMPTS
+# ASK-7786. The SPLIT rung filed 28 child tickets in its life and delivered 0
+# (rca-ask6627-prs-never-converge-2026-12-09.md, root cause #4). When the review cap
+# fires on fewer than 1 in 10 merged PRs over the last CAP_RATE_WEEKS, a cap is the
+# exception, not the loop: rung 4+ routes the ticket back through rescope (an RCA, the
+# needs-scope label, a DoR rewrite, the work continues) and never splits it. At or
+# above the line, and when the rate cannot be read, the ladder is unchanged.
+SPLIT_OFF_BELOW = 0.10                # ASK-7786: capped PRs / merged PRs
+CAP_RATE_WEEKS = 4
 FLEET_MIN_TICKETS = 3                 # rung 0: distinct tickets on one refusing check
 FLEET_WINDOW_HOURS = 24
 RUNG_NAMES = {1: "rca", 2: "runner", 3: "rescope"}
@@ -1548,7 +1570,33 @@ def rung_name(r: int) -> str:
     return RUNG_NAMES.get(r, "decide")
 
 
-def next_step_line(r: int) -> str:
+def split_gate(slug: str, pr: dict | None) -> tuple:
+    """(rate or None, note). None means unmeasured, and the usual rung runs (ASK-7786).
+
+    Read-only: one gh list of merged PRs through this job's GH seam, and the reviewer's
+    records in REVIEWS. An unreadable source is named in the note, never read as 0.
+    """
+    if not slug:
+        return None, "cap rate not measured (this cap names no repo); the usual rung"
+    end = now()
+    start = end - timedelta(weeks=CAP_RATE_WEEKS)
+    try:
+        prs = merge_survival.load_prs("", (pr or {}).get("baseRefName") or "main", start, 1000, None,
+                                      gh=GH, slug=slug)
+        caps = merge_survival.load_caps(str(REVIEWS), slug, review_cap_rounds())
+    except merge_survival.SourceError as e:
+        return None, f"cap rate COULD NOT READ ({str(e)[:160]}); the usual rung"
+    c = merge_survival.cap_rate(prs, caps, start, end)
+    if c["rate"] is None:
+        return None, f"cap rate n/a (0 PRs merged in {slug} in {CAP_RATE_WEEKS} weeks); the usual rung"
+    return c["rate"], f"cap rate {len(c['capped'])}/{c['merged']} in {slug} over {CAP_RATE_WEEKS} weeks"
+
+
+def next_step_line(r: int, routed: bool = False) -> str:
+    if routed:
+        return (f"If this caps again, {JOB} reads the cap rate again: below 1 in 10 it routes to rescope "
+                "again, at or above it takes one recorded decision (SPLIT, CLOSE or BLOCKED-ON), "
+                "never a timed retry.")
     if r < 3:
         return f"If this caps again, {JOB} takes rung {r + 1} ({rung_name(r + 1)}) at its next run."
     return (f"If this caps again, {JOB} takes rung 4: one recorded decision (SPLIT, CLOSE or BLOCKED-ON "
@@ -1946,10 +1994,21 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
                 ledger(["clear-capout", issue])
             report.append({"issue": issue, "rung": 0, "decision": "LABEL", "cites": d0["cites"]})
             return f"{issue}: rung 0 {note}; nothing canceled, {NO_RUNG}, the label holds it"
+    # ASK-7786: rung 4+ under a low cap rate is routed through rescope, never split.
+    # A CLOSE already decided and pending is finished as decided, never re-routed.
+    act, gate = r, ""
+    if r >= 4 and not row.get("pending_close"):
+        rate, gate = split_gate(slug, pr)
+        if rate is not None and rate < SPLIT_OFF_BELOW:
+            act = 3
+            gate += f", below 1 in 10 (ASK-7786): SPLIT off, routed to rescope"
+    name = f"{rung_name(act)}, routed" if act != r else rung_name(r)
     if not apply:
-        return f"[dry] {issue}: would take rung {r} ({rung_name(r)}) on its {why}"
+        return f"[dry] {issue}: would take rung {r} ({name}) on its {why}" + (f"; {gate}" if gate else "")
+    if gate:
+        say(f"{issue}: rung {r}: {gate}")
 
-    if r >= 4:
+    if act >= 4:
         # A CLOSE THAT FAILED IS RETRIED AS DECIDED (PR #903 round 1, Codex P2).
         # Its reason may already be posted; a fresh decide() could answer SPLIT
         # or BLOCKED-ON under a cancel comment, and spend another model run.
@@ -1977,8 +2036,8 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     late = late_lane(issue, r - 1, report)
     if late:
         return late
-    ledger(["claim-flag" if r == 2 else "clear-flag", issue, RUNNER_FLAG])
-    if r == 3:
+    ledger(["claim-flag" if act == 2 else "clear-flag", issue, RUNNER_FLAG])
+    if act == 3:
         run(SYNC + ["label", issue, "needs-scope"])
     # Continue: an OPEN PR on sana/<id> whenever that branch holds commits. A PR
     # that cannot be opened stops the rung before the clears, so the cap record
@@ -1988,11 +2047,11 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     # case-sensitive, so sana/ASK-N must not be reopened as sana/ask-n.
     lane = f"{LANE_PREFIX}{issue.lower()}"
     branch = pr["headRefName"] if pr and (title_mapped(pr) or is_lane_branch(pr["headRefName"], issue)) else lane
-    body = (f"{issue}, cap ladder rung {r} ({rung_name(r)}). RCA: {rca_path or 'none produced'}. "
+    body = (f"{issue}, cap ladder rung {r} ({name}). RCA: {rca_path or 'none produced'}. "
             f"Read the RCA comment on {issue} first: its STOP section names the approach that looped.")
     new_pr = ""
     if pr and pr["headRefName"] == branch:
-        if not close_pr(slug, pr, f"Closed by {JOB}, rung {r} ({rung_name(r)}). Branch {branch} is kept; "
+        if not close_pr(slug, pr, f"Closed by {JOB}, rung {r} ({name}). Branch {branch} is kept; "
                                   f"the work continues on a new PR from it. Reopen this PR to undo."):
             report.append({"issue": issue, "rung": r, "decision": "RETRY", "red": True})   # PR #928 r2
             mark_handled(state, issue, row, sigs)
@@ -2020,25 +2079,25 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     reviewed = review_successor(issue, slug, new_pr, tgts, report, r) if suffix else ""
     if not suffix:
         run(SYNC + ["requeue", issue, "--exit", f"cap-ladder-rung-{r}",
-                    "--why", f"{why}; rung {r} ({rung_name(r)}); RCA {rca_path or 'none'}", "--agent", "sana"])
-    if r == 3:
+                    "--why", f"{why}; rung {r} ({name}); RCA {rca_path or 'none'}", "--agent", "sana"])
+    if act == 3:
         run(DRAFTER + ["--issue", issue, "--limit", "1", "--apply"], timeout=900)
-    note = (f"**Cap ladder, rung {r} ({rung_name(r)}).** {issue} hit a {why}. RCA: {rca_path or 'none produced'}. "
+    note = (f"**Cap ladder, rung {r} ({name}).** {issue} hit a {why}. RCA: {rca_path or 'none produced'}. "
             + (f"New PR {new_pr} on {branch}, which is kept. " if new_pr else "")
             + (f"Not requeued now: linear-worker.sh works {lane} only, so a requeue would start a fresh "
                f"attempt beside this PR. Review of the new PR: {reviewed}. If that review asks for changes, "
                f"pr-owner.py takes the PR after 48h and may close it and requeue {issue} on {lane}. "
                if suffix else "")
-            + ("The next attempt runs on the other runner (Codex). " if r == 2 else "")
-            + ("The Definition of Ready is rewritten by linear-dor-drafter.py in this run. " if r == 3 else "")
-            + next_step_line(r))
+            + ("The next attempt runs on the other runner (Codex). " if act == 2 else "")
+            + ("The Definition of Ready is rewritten by linear-dor-drafter.py in this run. " if act == 3 else "")
+            + (f"{gate}. " if act != r else "") + next_step_line(r, routed=act != r))
     run(SYNC + ["progress", issue, note, "--agent", "sana"])
     # The state is written LAST: a run that dies above leaves the rung unspent.
     mark_handled(state, issue, row, sigs, rung=r)
     row["history"] = (row.get("history") or [])[-20:] + [{"rung": r, "at": now().isoformat(), "sigs": sigs,
                                                           "rca": rca_path, "new_pr": new_pr}]
     state[issue] = row
-    return f"{issue}: rung {r} ({rung_name(r)}) taken on its {why}" + (f", new PR {new_pr}" if new_pr else "")
+    return f"{issue}: rung {r} ({name}) taken on its {why}" + (f", new PR {new_pr}" if new_pr else "")
 
 
 def release(issue: str, row: dict, t: dict, slug: str, ev: str, apply: bool) -> str:

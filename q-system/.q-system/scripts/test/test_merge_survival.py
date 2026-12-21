@@ -210,6 +210,51 @@ def test_weekly_runner_logs_the_report_rc(tmp_path):
     assert "refused: live gh read under pytest" in log
 
 
+def _verdict(reviews, slug_, n, verdict, rnd, ts, usable=True):
+    (reviews / f"{slug_}__pr-{n}.verdict.json").write_text(json.dumps({
+        "pr": n, "verdict": verdict, "usable": usable, "usable_round": rnd, "round": rnd, "ts": ts}))
+
+
+def test_cap_rate_per_week_from_the_reviewer_records(tmp_path):
+    """ASK-7786: capped PRs / merged PRs per ISO week, every PR of the repo."""
+    repo = _repo(tmp_path)
+    reviews = tmp_path / "reviews"
+    (reviews / "codex").mkdir(parents=True)
+    _verdict(reviews, "o_r", 5, "REQUEST CHANGES", 3, "2026-12-08T10:00:00Z")   # at the cap, not approved: capped
+    _verdict(reviews, "o_r", 6, "APPROVE", 5, "2026-12-09T10:00:00Z")           # raised past the cap: capped
+    _verdict(reviews, "o_r", 7, "APPROVE", 3, "2026-12-09T10:00:00Z")           # approved at round 3: no cap
+    _verdict(reviews, "o_r", 8, "REQUEST CHANGES", 2, "2026-12-09T10:00:00Z")   # under the cap: no cap
+    _verdict(reviews, "o_r", 9, "REQUEST CHANGES", 3, "2026-12-09T10:00:00Z", usable=False)  # unusable: ignored
+    _verdict(reviews, "x_y", 10, "REQUEST CHANGES", 3, "2026-12-09T10:00:00Z")  # another repo: ignored
+    marker = reviews / "codex" / ("." + "round-cap-o_r-pr-11")                   # the refusal marker counts
+    marker.write_text("")
+    when = 1796637600                                                            # 2026-12-07T10:00:00Z
+    os.utime(marker, (when, when))
+    prs = [_pr(n, "human/x" if n == 4 else f"sana/ask-{n}", f"t{n}", None, "2026-12-08T10:00:00Z")
+           for n in (1, 2, 3, 4)]
+    res = _run(tmp_path, repo, prs, "--reviews", str(reviews), "--slug", "o/r")
+    assert res.returncode == 0, res.stderr
+    cap = json.loads(res.stdout)["cap_rate"]
+    week = next(w for w in cap["weeks"] if w["week"] == "2026-12-07")
+    assert week["capped"] == [5, 6, 11] and week["merged"] == 4 and week["rate"] == 0.75, week
+    prior = next(w for w in cap["weeks"] if w["week"] == "2026-11-30")
+    assert prior["merged"] == 0 and prior["rate"] is None, "an empty week is n/a, never 0%"
+    text = subprocess.run([sys.executable, str(SCRIPT), "--repo", str(repo), "--git-ref", "main",
+                           "--prs-json", str(tmp_path / "prs.json"), "--now", NOW, "--weeks", "2",
+                           "--reviews", str(reviews), "--slug", "o/r"], capture_output=True, text=True).stdout
+    assert "2026-12-07       4       3       75%   capped #5, #6, #11" in text, text
+
+
+def test_cap_rate_unreadable_is_named_not_zero(tmp_path):
+    repo = _repo(tmp_path)
+    prs = [_pr(1, "sana/ask-1", "t", None, "2026-12-08T10:00:00Z")]
+    res = _run(tmp_path, repo, prs, "--reviews", str(tmp_path / "missing"), "--slug", "o/r")
+    assert res.returncode == 0, "the survival table stays valid"
+    assert "not found" in json.loads(res.stdout)["cap_rate"]["error"]
+    res = _run(tmp_path, repo, prs)   # no --reviews under pytest: the live default is refused
+    assert "refused: live cap records under pytest" in json.loads(res.stdout)["cap_rate"]["error"]
+
+
 if __name__ == "__main__":
     import pytest
     sys.exit(pytest.main([__file__, "-q"]))
