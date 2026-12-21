@@ -130,6 +130,12 @@ import json, sys, os
 open(os.environ["W"] + "/%s.log", "a").write(json.dumps(sys.argv[1:]) + "\n")
 '''
 
+FAKE_FLEET_ALERT = r'''#!/usr/bin/env python3
+import json, os, sys
+open(os.environ["W"] + "/fleet-alert.log", "a").write(json.dumps(sys.argv[1:]) + "\n")
+print("alert-to-linear: filed ASK-9000 https://linear.app/ask-consulting/issue/ASK-9000/fleet")
+'''
+
 RCA = "SURFACE: s\nSTRUCTURAL: t\nSTOP: u\nNEXT: do the thing in q-system/x.py\nREFUTE: run y\n"
 
 
@@ -141,6 +147,7 @@ def make_world(tmp: Path) -> dict:
     (tmp / "bin/sync").write_text(FAKE_LOG % "sync")
     (tmp / "bin/drafter").write_text(FAKE_LOG % "drafter")
     (tmp / "bin/armer").write_text(FAKE_LOG % "armer")   # never gh: ASK-6802 seam
+    (tmp / "bin/fleet-alert").write_text(FAKE_FLEET_ALERT)
     (tmp / "bin/ps").write_text("#!/bin/sh\ncat \"$W/ps.txt\" 2>/dev/null\nexit 0\n")
     # The stand-in for chief's phone gate: records the message, answers like chief's verdict JSON.
     # Mode file "fail" = not delivered, "boom" = exits with no verdict, "nodetail" = delivered but the
@@ -182,6 +189,8 @@ def make_world(tmp: Path) -> dict:
         "CAP_LADDER_LINEAR_LOG": str(tmp / "linear-writes.log"),
         "CAP_LADDER_ATTEMPTS": str(tmp / "attempts.json"),
         "CAP_LADDER_REVIEWS": str(tmp / "reviews"),
+        "CAP_LADDER_WORKER_LOG": str(tmp / ".config/kipi/linear-worker.log"),
+        "CAP_LADDER_ALERT_TO_LINEAR": f"{py} {tmp}/bin/fleet-alert",
         "CAP_LADDER_GH": f"{py} {tmp}/bin/gh",
         "CAP_LADDER_SYNC": f"{py} {tmp}/bin/sync",
         "KIPI_FOUNDER_NOTIFY_CMD": f"{py} {tmp}/bin/notify",
@@ -1263,7 +1272,89 @@ def case_retry_stamp() -> None:
               i - j < 200 and not stamped and not quiet, (i - j, stamped, quiet))
 
 
+def fleet_refusal_world(tmp: Path, pairs: list) -> dict:
+    env = make_world(tmp)
+    fx = Path(env["CAP_LADDER_LINEAR_FIXTURE"])
+    tickets = json.loads(fx.read_text())
+    for issue, _ in pairs:
+        tickets[issue] = {"state_type": "backlog", "labels": ["owner:sana"],
+                          "project": "kipi-system", "title": f"work {issue}", "description": "d"}
+    tickets["ASK-9000"] = {"state_type": "backlog", "labels": ["owner:sana"],
+                           "project": "kipi-system", "title": "fleet refusal", "description": "d"}
+    fx.write_text(json.dumps(tickets))
+    log = Path(env["CAP_LADDER_WORKER_LOG"])
+    log.parent.mkdir(parents=True, exist_ok=True)
+    lines = []
+    for n, (issue, check) in enumerate(pairs):
+        ts = f"2026-11-09T04:{10 + n:02d}:00Z"
+        lines.append(f"🥊 {check}: refusing the commit")
+        lines.append(f"{ts} WARN: {issue}: the commit of the runner's edits was refused "
+                     f"(see /tmp/linear-worker.log); edits left in /tmp/{issue}")
+    log.write_text("\n".join(lines) + "\n")
+    return env
+
+
+def case_fleet_refusal(script: Path = LADDER) -> bool:
+    bad = []
+
+    def pin(name, cond, detail=""):
+        if script == LADDER:
+            check(name, cond, detail)
+        if not cond:
+            bad.append(name)
+
+    with tempfile.TemporaryDirectory() as td:
+        env = fleet_refusal_world(Path(td), [("ASK-1", "linear-identity"),
+                                             ("ASK-2", "linear-identity"),
+                                             ("ASK-3", "linear-identity")])
+        out = ladder(env, "--fixture", "--apply", script=script)
+        state = json.loads(Path(env["CAP_LADDER_STATE"]).read_text())
+        held = {i: (state.get(i) or {}).get("decision", {}).get("target") for i in ("ASK-1", "ASK-2", "ASK-3")}
+        alerts = log(env, "fleet-alert")
+        ladder(env, "--apply", script=script)
+        alerts_after = log(env, "fleet-alert")
+        pin("fleet refusal: one alert-to-linear ticket for the shared check",
+            len(alerts) == 1 and "linear-identity" in alerts[0][0]
+            and len(alerts_after) == 1, (alerts, alerts_after))
+        pin("fleet refusal: all 3 tickets are held BLOCKED-ON that one ticket",
+            held == {"ASK-1": "ASK-9000", "ASK-2": "ASK-9000", "ASK-3": "ASK-9000"}
+            and all(ledger_row(env, i).get("ladder_hold") is True for i in held), (held, out[-400:]))
+        pin("fleet refusal: no rung, no RCA, no SPLIT, parent not completed",
+            "rung 0 (fleet-refusal)" in out and not log(env, "fable")
+            and not any(w["op"] == "create" for w in writes(env))
+            and not any(w["op"] == "state" for w in writes(env)), (out[-400:], writes(env)))
+        pin("fleet refusal: each ticket is related to the one fleet ticket",
+            {tuple(w[k] for k in ("blocker", "blocked")) for w in writes(env) if w["op"] == "relate"}
+            == {("ASK-9000", "ASK-1"), ("ASK-9000", "ASK-2"), ("ASK-9000", "ASK-3")}, writes(env))
+    with tempfile.TemporaryDirectory() as td:
+        env = fleet_refusal_world(Path(td), [("ASK-1", "linear-identity"),
+                                             ("ASK-2", "linear-identity")])
+        out = ladder(env, "--fixture", "--apply", script=script)
+        pin("fleet refusal: 1-2 tickets on one check climb as today, no fleet ticket",
+            not log(env, "fleet-alert") and bool(log(env, "fable"))
+            and not any((json.loads(Path(env["CAP_LADDER_STATE"]).read_text()).get(i) or {}).get("held")
+                        for i in ("ASK-1", "ASK-2")), (out[-400:], log(env, "fable")))
+    with tempfile.TemporaryDirectory() as td:
+        env = fleet_refusal_world(Path(td), [("ASK-1", "linear-identity"),
+                                             ("ASK-2", "linear-identity"),
+                                             ("ASK-3", "linear-identity"),
+                                             ("ASK-4", "verify")])
+        with open(env["CAP_LADDER_WORKER_LOG"], "a") as fh:
+            for n in range(2):
+                fh.write(f"🥊 verify: refusing the commit\n"
+                         f"2026-11-09T04:{20 + n:02d}:00Z WARN: ASK-4: the commit of the runner's "
+                         f"edits was refused (see /tmp/linear-worker.log); edits left in /tmp/ASK-4\n")
+        out = ladder(env, "--fixture", "--apply", script=script)
+        state = json.loads(Path(env["CAP_LADDER_STATE"]).read_text())
+        pin("fleet refusal: a ticket repeatedly refused during the fleet incident is held, not split",
+            (state.get("ASK-4") or {}).get("decision", {}).get("target") == "ASK-9000"
+            and len(log(env, "fleet-alert")) == 1
+            and not any(w["op"] == "state" for w in writes(env)), (out[-400:], state.get("ASK-4")))
+    return not bad
+
+
 def case_mutant() -> None:
+    check("fleet refusal: the rung-0 case passes on the real ladder", case_fleet_refusal() is True)
     with tempfile.TemporaryDirectory() as td:
         mut = Path(td) / "cap-ladder.py"
         src = LADDER.read_text()
@@ -1280,6 +1371,15 @@ def case_mutant() -> None:
         check("mutant 2: the time-based copy really differs", mut.read_text() != src)
         check("mutant 2: a ladder that re-enters by age turns the no-timed-retry case red",
               held_stays_quiet(LADDER) is True and held_stays_quiet(mut) is False)
+    with tempfile.TemporaryDirectory() as td:
+        mut = Path(td) / "cap-ladder.py"
+        src = LADDER.read_text()
+        write_ladder_copy(mut, src.replace("FLEET_MIN_TICKETS = 3", "FLEET_MIN_TICKETS = 1", 1))
+        check("mutant 3: the threshold copy really differs", mut.read_text() != src)
+        shutil.copy(LEDGER, Path(td) / "attempts-ledger.py")
+        shutil.copy(SCRIPTS / "linear-sync.py", Path(td) / "linear-sync.py")
+        check("mutant 3: a ladder that calls two tickets a fleet turns the threshold case red",
+              case_fleet_refusal(script=mut) is False)
 
 
 # Runtime bound (ASK-4264). The file spawns about 400 child pythons (171 of them
