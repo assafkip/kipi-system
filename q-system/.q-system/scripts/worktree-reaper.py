@@ -107,7 +107,10 @@ LITTER_PATHS = [
 DEFAULTS = {"roots": [], "min_idle_hours": 6, "alarm_below_gb": 10,
             "refuse_worktree_below_gb": 5, "litter_paths": LITTER_PATHS,
             # ASK-7790: the alarm ticket points here for every kept tree by size.
-            "kept_report": "~/.config/kipi/worktree-reaper-kept.txt"}
+            "kept_report": "~/.config/kipi/worktree-reaper-kept.txt",
+            # ASK-7790: archived orphans, read by disk_janitor.py rule reaper-orphans.
+            "orphan_manifest": "~/.config/kipi/worktree-orphans.jsonl",
+            "lock_stale_days": 14}
 LOOKUP_FAILED = "PR lookup failed"
 COMMIT_LOOKUP_FAILED = "commit lookup failed"
 # pr-review-agent.sh review_tree_path: <state>/review-trees/<artifact_key>__pr-<N>.
@@ -153,7 +156,15 @@ KEEP_EXITS = (
     ("process census failed", "next run retries"),
     ("check failed", "next run retries"),
     ("the tree changed during salvage", "next run salvages again"),
+    ("locked by git worktree lock", "lock_stale_days ends it"),
+    ("disk_janitor.py rule reaper-orphans deletes it", "disk_janitor.py rule reaper-orphans"),
 )
+# A lock with no end: `git worktree lock` names no owner and no expiry. Measured
+# 2026-12-21: 4p-case-051-session locked since 2026-11-09 "for 2026-11-10 press
+# call ... Sana unlocks after", and nobody did. Past lock_stale_days, with no
+# process in the tree, the lock is released and the tree goes through salvage.
+JANITOR_EXIT = "disk_janitor.py rule reaper-orphans deletes it"
+ORPHAN = "orphaned"
 NO_EXIT = "NO EXIT"
 
 
@@ -166,6 +177,8 @@ def keep_exit(why: str) -> str | None:
         return PR_CLOSER
     if why.startswith(TOUCHED):
         return "idle wait ends"
+    if why == "locked":
+        return "lock_stale_days ends it"
     return None
 # Appended to the reason of a tree whose only changes are run litter. run() reads
 # it to decide the ONE case that removes with --force: git itself refuses a dirty
@@ -230,6 +243,30 @@ def _idle_hours(gitdir: str, now: float) -> float:
         except OSError:
             pass
     return (now - max(stamps)) / 3600 if stamps else float("inf")
+
+
+def _stale_lock_days(gitdir: str, cfg: dict, now: float) -> float | None:
+    """Age in days of a `git worktree lock` older than lock_stale_days, else None."""
+    try:
+        age = (now - os.path.getmtime(os.path.join(gitdir, "locked"))) / 86400
+    except OSError:
+        return None
+    return age if age >= cfg.get("lock_stale_days", 14) else None
+
+
+def _orphan_gitdir(wt: str) -> str | None:
+    """The git dir a tree's .git file names, when that dir no longer exists.
+    Such a tree is invisible to git: `git worktree remove` cannot reach it."""
+    try:
+        with open(os.path.join(wt, ".git"), encoding="utf-8", errors="replace") as fh:
+            line = fh.readline().strip()
+    except OSError:
+        return None
+    if not line.startswith("gitdir: "):
+        return None
+    gd = line[len("gitdir: "):].strip()
+    gd = gd if os.path.isabs(gd) else os.path.join(wt, gd)
+    return None if os.path.exists(gd) else gd
 
 
 def _locked(gitdir: str) -> bool:
@@ -542,6 +579,9 @@ def verdict(wt: str, repos: dict, held: list[str], cfg: dict, now: float) -> tup
     """(remove?, reason). Every keep names the check that kept it."""
     r = _git(wt, "rev-parse", "--absolute-git-dir", "--git-common-dir", "HEAD")
     if r.returncode != 0:
+        gd = _orphan_gitdir(wt)
+        if gd:
+            return False, f"{ORPHAN}: its git dir {gd} is gone"
         return False, "git cannot read it"
     gitdir, common, head = r.stdout.splitlines()[:3]
     common = os.path.realpath(os.path.join(wt, common))
@@ -561,7 +601,7 @@ def verdict(wt: str, repos: dict, held: list[str], cfg: dict, now: float) -> tup
         if not _litter_only(wt, st.stdout, cfg):
             return False, DIRTY
         litter = True
-    if _locked(gitdir):
+    if _locked(gitdir) and _stale_lock_days(gitdir, cfg, now) is None:
         return False, "locked"
     if _review_lock_held(wt):
         return False, LOCK_HELD
@@ -771,9 +811,9 @@ def salvage_verdict(wt: str, why: str, repos: dict, held: list[str], cfg: dict,
     repo = repos.setdefault(common, Repo(common))
     if _excluded(wt, repo.primary, cfg.get("salvage_exclude", [])):
         return False, f"{why}; salvage excluded by config"
-    if _locked(gitdir):
-        # A `git worktree lock` names no owner and no end, so this keep has no
-        # exit and is reported (ASK-7790), never read as "in use".
+    if _locked(gitdir) and _stale_lock_days(gitdir, cfg, now) is None:
+        # A `git worktree lock` names no owner and no end; lock_stale_days is
+        # its end (ASK-7790), never read as "in use".
         return False, f"{why}; locked by git worktree lock"
     if _review_lock_held(wt) or _in_use(wt, held):
         return False, f"{why}; locked or in use"
@@ -1165,7 +1205,15 @@ def salvage(wt: str, cfg: dict, stamp: str) -> tuple[dict | None, str]:
     return rec, ""
 
 
-def salvage_and_remove(wt: str, cfg: dict) -> tuple[str, str]:
+def _unlock(wt: str) -> None:
+    """Release a stale `git worktree lock` right before the remove. Only reached
+    for a lock run() found past lock_stale_days, after the work is saved."""
+    r = _git(wt, "rev-parse", "--git-common-dir")
+    primary = os.path.dirname(os.path.realpath(os.path.join(wt, r.stdout.strip())))
+    _git(primary, "worktree", "unlock", wt)
+
+
+def salvage_and_remove(wt: str, cfg: dict, unlock: bool = False) -> tuple[str, str]:
     """Save, prove nothing changed since, then remove. Any doubt keeps the tree.
     Returns ("removed" | "kept" | "failed", reason). A salvage that could not be
     made is a keep, not a failure: the work is still in the tree, untouched."""
@@ -1178,6 +1226,8 @@ def salvage_and_remove(wt: str, cfg: dict) -> tuple[str, str]:
     gitdir = _git(wt, "rev-parse", "--absolute-git-dir").stdout.strip()
     now_head = _git(wt, "rev-parse", "HEAD").stdout.strip()
     changed = now_head != rec["head"] or _snapshot(wt, gitdir, now_head) != rec["snapshot"]
+    if unlock and not changed:
+        _unlock(wt)
     done, err = (False, "") if changed else remove(wt, force=True)
     rec["removed"] = done
     try:
@@ -1193,6 +1243,102 @@ def salvage_and_remove(wt: str, cfg: dict) -> tuple[str, str]:
         return "kept", f"the tree changed during salvage (saved on {rec['ref']})"
     where = rec["bundle"] or "already on a remote"
     return ("removed", f"salvaged to {rec['ref']}, {where}") if done else ("failed", err)
+
+
+# ---- Orphans: a tree whose git dir is gone (ASK-7790) ----
+#
+# Measured 2026-12-21: 7 trees read "git cannot read it". Each `.git` file named
+# a git dir under ~/projects/chief/.git/worktrees that no longer existed, so git
+# no longer knows the tree and `git worktree remove` cannot reach it. Those were
+# the last keeps with no exit. This job never deletes a folder itself: it writes
+# a tar, lists it back to prove it holds the tree, records it in orphan_manifest,
+# and disk_janitor.py's rule reaper-orphans (allowlist, live gate, symlink
+# refusal, log) deletes the folder once its archive is on record.
+def tree_fingerprint(path):
+    """sha256 over every entry's relative path, type, size, mode, mtime_ns and
+    content (a symlink's target), symlinks not followed. ASK-7790 review #1354: a manifest row named only a
+    path, so work written after the archive, or a new tree at the same path,
+    would have been deleted unarchived. The janitor deletes only when this
+    matches the value recorded at archive time. The same function is in
+    worktree-reaper.py and disk_janitor.py; a test pins that they agree."""
+    import hashlib as _h, stat as _s
+    h = _h.sha256()
+    for root, dirs, files in os.walk(path, followlinks=False):
+        dirs.sort()
+        for name in sorted(dirs + files):
+            p = os.path.join(root, name)
+            try:
+                st = os.lstat(p)
+            except OSError:
+                h.update(b"?" + p.encode("utf-8", "surrogateescape"))
+                continue
+            kind = "d" if _s.S_ISDIR(st.st_mode) else "l" if _s.S_ISLNK(st.st_mode) else "f"
+            rel = os.path.relpath(p, path)
+            h.update(("%s\0%s\0%d\0%o\0%d\n" % (rel, kind, st.st_size, st.st_mode, st.st_mtime_ns))
+                     .encode("utf-8", "surrogateescape"))
+            # The bytes too (review #1354 round 2): a same-size rewrite with its
+            # mtime put back must not match. Orphans are capped at salvage_max_mb.
+            try:
+                if kind == "l":
+                    h.update(os.readlink(p).encode("utf-8", "surrogateescape"))
+                elif _s.S_ISREG(st.st_mode):
+                    with open(p, "rb") as fh:
+                        for chunk in iter(lambda: fh.read(1 << 20), b""):
+                            h.update(chunk)
+            except OSError:
+                h.update(b"?unreadable")
+    return h.hexdigest()
+
+
+def archive_orphan(wt: str, why: str, cfg: dict) -> str:
+    manifest = os.path.expanduser(cfg.get("orphan_manifest") or "")
+    if not manifest or not cfg.get("salvage_dir"):
+        return why
+    real = os.path.realpath(wt)
+    fp = tree_fingerprint(real)
+    try:
+        with open(manifest, encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if (rec.get("tree") == real and rec.get("verified") and os.path.isfile(rec.get("tar", ""))
+                        and rec.get("fingerprint") == fp):
+                    return f"{why}; archived to {rec['tar']}; {JANITOR_EXIT}"
+    except OSError:
+        pass
+    dest, cannot = _salvage_target(cfg, wt)
+    if dest is None:
+        return f"{why}; not archived: {cannot}"
+    mb, cap = _du_mb([wt]), cfg.get("salvage_max_mb", 500)
+    if mb is None or mb > cap:
+        return f"{why}; not archived: {'size unknown' if mb is None else f'{mb:.0f} MB'}, over salvage_max_mb {cap}"
+    name = os.path.basename(real)
+    tag = hashlib.sha1(real.encode()).hexdigest()[:8]
+    tar = os.path.join(dest, f"orphan__{name}-{tag}-{time.strftime('%Y%m%dT%H%M%S')}.tgz")
+    if dest == _fallback(cfg):
+        os.makedirs(dest, exist_ok=True)
+    bad = _tar_nested(os.path.dirname(real), [name, os.path.join(name, ".git")], tar)
+    fcap = cfg.get("salvage_fallback_max_mb", 500)
+    if not bad and dest == _fallback(cfg) and _dir_mb(dest) > fcap:
+        bad = f"the tar would take fallback {dest} over {fcap} MB"
+    if not bad and tree_fingerprint(real) != fp:
+        bad = "the tree changed while it was archived"
+    if bad:
+        try:
+            os.unlink(tar)
+        except OSError:
+            pass
+        return f"{why}; not archived: {bad}"
+    try:
+        os.makedirs(os.path.dirname(manifest), exist_ok=True)
+        with open(manifest, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"tree": real, "tar": tar, "verified": True, "fingerprint": fp,
+                                 "ts": time.strftime("%Y-%m-%dT%H:%M:%S")}) + "\n")
+    except OSError as exc:
+        return f"{why}; archived to {tar} but not recorded ({exc})"
+    return f"{why}; archived to {tar}; {JANITOR_EXIT}"
 
 
 KEPT_INLINE = 10            # trees named in the alarm text; the rest are in the file
@@ -1336,6 +1482,19 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
             except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
                 ok, why = False, f"{why}; salvage check failed ({exc})"
             salvaging = ok
+        if not ok and why.startswith(ORPHAN) and apply:
+            why = archive_orphan(wt, why, cfg)
+        stale = False
+        if ok:
+            gd = _git(wt, "rev-parse", "--absolute-git-dir")
+            days = _stale_lock_days(gd.stdout.strip(), cfg, now) if gd.returncode == 0 else None
+            if days is not None:
+                stale = True
+                # Before the litter suffix: run() reads why.endswith(LITTER_SUFFIX)
+                # to pick --force (review #1354).
+                note = f"; its git worktree lock is {days:.0f}d old, past lock_stale_days"
+                base = why[:-len(LITTER_SUFFIX)] if why.endswith(LITTER_SUFFIX) else why
+                why = base + note + (LITTER_SUFFIX if base != why else "")
         if not ok:
             kept.append((wt, why))
         elif not apply:
@@ -1365,7 +1524,8 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
                     continue
                 if salvaging:
                     try:
-                        status, msg = salvage_and_remove(wt, cfg)
+                        status, msg = (salvage_and_remove(wt, cfg, unlock=True) if stale
+                                       else salvage_and_remove(wt, cfg))
                     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
                         status, msg = "failed", f"salvage raised {type(exc).__name__}: {exc}"
                     {"removed": removed, "kept": kept, "failed": failed}[status].append((wt, msg))
@@ -1374,6 +1534,8 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
                 # above. git refuses a dirty tree without it, and litter is state
                 # the run should never have written into the checkout; the
                 # branch and every commit on it still survive the remove.
+                if stale:
+                    _unlock(wt)
                 done, err = remove(wt, force=why.endswith(LITTER_SUFFIX))
                 (removed if done else failed).append((wt, why if done else err))
             finally:

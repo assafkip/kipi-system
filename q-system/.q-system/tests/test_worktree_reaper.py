@@ -9,6 +9,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -70,8 +71,10 @@ def env(tmp_path, monkeypatch):
     # that went through main() -> load_config() wrote three fixture trees into
     # the live report. The default is pointed at tmp here, for every test.
     monkeypatch.setitem(mod.DEFAULTS, "kept_report", str(tmp_path / "kept-default.txt"))
+    monkeypatch.setitem(mod.DEFAULTS, "orphan_manifest", str(tmp_path / "orphans.jsonl"))
     cfg = {"roots": [str(roots / "*")], "min_idle_hours": 6, "alarm_below_gb": 0,
-           "refuse_worktree_below_gb": 0}
+           "refuse_worktree_below_gb": 0, "orphan_manifest": str(tmp_path / "orphans.jsonl"),
+           "lock_stale_days": 14}
 
     class E:
         pass
@@ -1398,12 +1401,15 @@ BOUNDED = [
     "process census failed", "check failed (boom)",
     f"{mod.DIRTY}; work touched 1.0h ago, salvage waits 2h",
     f"{mod.DIRTY}; a PR for it is open", f"{mod.DIRTY}; locked or in use",
-    "review lock could not be taken (mutex busy)",
+    "review lock could not be taken (mutex busy)", "locked",
+    f"{mod.DIRTY}; locked by git worktree lock",
+    f"{mod.ORPHAN}: its git dir /x is gone; archived to /s/o.tgz; {mod.JANITOR_EXIT}",
     "the tree changed during salvage (saved on refs/kipi-salvage/x)",
     f"{mod.DIRTY}; salvage check failed (boom)",
 ]
 UNBOUNDED = [
-    "git cannot read it", "locked", f"{mod.DIRTY}; locked by git worktree lock",
+    "git cannot read it", f"{mod.ORPHAN}: its git dir /x is gone",
+    f"{mod.ORPHAN}: its git dir /x is gone; not archived: 900 MB, over salvage_max_mb 500",
     f"{mod.DIRTY}; salvage excluded by config", mod.DIRTY, mod.NO_PR, mod.DETACHED_LOCAL,
     f"{mod.DIRTY}; not salvageable: changed files are 900 MB, over salvage_max_mb 500",
     "not salvaged: bundle not verified (x)", "remove failed: git refused",
@@ -1496,3 +1502,131 @@ def test_no_test_reaches_the_live_kept_report(salv, monkeypatch, tmp_path):
     mod.main(["--apply", "--config", str(cfg)])
     after = os.path.getmtime(live) if os.path.exists(live) else None
     assert after == before
+
+
+# ---- Orphans and stale locks (ASK-7790, the last keeps with no exit) ----------
+
+
+def _orphan(env, name):
+    wt = env.make(name)
+    admin = git(wt, "rev-parse", "--absolute-git-dir")
+    shutil.rmtree(admin)   # git forgets the tree; its folder stays, as measured live
+    return wt
+
+
+def test_an_orphan_is_archived_recorded_and_handed_to_the_janitor(salv):
+    wt = _orphan(salv, "lost")
+    (wt / "work.txt").write_text("only copy\n")
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    why = out["kept"][os.path.realpath(wt)]
+    assert why.startswith(mod.ORPHAN) and mod.JANITOR_EXIT in why, why
+    assert mod.keep_exit(why)
+    rec = json.loads((salv.tmp / "orphans.jsonl").read_text().splitlines()[0])
+    assert rec["tree"] == os.path.realpath(wt) and rec["verified"] is True
+    back = salv.tmp / "back"
+    back.mkdir()
+    subprocess.run(["tar", "-xzf", rec["tar"], "-C", str(back)], check=True)
+    assert (back / "lost" / "work.txt").read_text() == "only copy\n"
+    assert wt.exists()   # the reaper never deletes a folder itself
+    again = mod.run(salv.cfg, apply=True, now=LATER)   # no second archive
+    assert len((salv.tmp / "orphans.jsonl").read_text().splitlines()) == 1
+    assert mod.JANITOR_EXIT in again["kept"][os.path.realpath(wt)]
+
+
+def test_a_dry_run_archives_no_orphan(salv):
+    wt = _orphan(salv, "lost")
+    out = mod.run(salv.cfg, apply=False, now=LATER)
+    assert mod.JANITOR_EXIT not in out["kept"][os.path.realpath(wt)]
+    assert not (salv.tmp / "orphans.jsonl").exists()
+
+
+def test_an_orphan_over_the_cap_is_not_archived_and_stays_no_exit(salv):
+    wt = _orphan(salv, "lost")
+    (wt / "big.bin").write_bytes(b"x" * 6_000_000)   # cap is 5 MB
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    why = out["kept"][os.path.realpath(wt)]
+    assert "not archived" in why and mod.keep_exit(why) is None, why
+
+
+def _locked_dirty(env, name, days_old):
+    wt = _dirty(env, name)
+    git(env.primary, "worktree", "lock", "--reason", "press call; Sana unlocks after", str(wt))
+    lock = os.path.join(git(wt, "rev-parse", "--absolute-git-dir"), "locked")
+    t = time.time() - days_old * 86400
+    os.utime(lock, (t, t))
+    return wt
+
+
+def test_a_lock_past_lock_stale_days_is_released_after_salvage(salv):
+    wt = _locked_dirty(salv, "held", days_old=42)
+    out = mod.run(salv.cfg, apply=True, now=time.time() + 86400)
+    assert os.path.realpath(wt) in out["removed"] and not wt.exists(), out
+    row = json.loads((salv.dest / mod.SALVAGE_LOG).read_text().splitlines()[-1])
+    assert git(salv.primary, "show", f"{row['ref']}:notes.md") == "unsaved work"
+
+
+def test_a_recent_lock_still_keeps_the_tree(salv):
+    wt = _locked_dirty(salv, "held", days_old=2)
+    out = mod.run(salv.cfg, apply=True, now=time.time() + 86400)
+    assert "locked by git worktree lock" in out["kept"][os.path.realpath(wt)] and wt.exists()
+
+
+def test_a_clean_merged_tree_under_a_stale_lock_is_unlocked_and_removed(env):
+    wt = env.make("done", merged=True)
+    git(env.primary, "worktree", "lock", str(wt))
+    lock = os.path.join(git(wt, "rev-parse", "--absolute-git-dir"), "locked")
+    t = time.time() - 30 * 86400
+    os.utime(lock, (t, t))
+    out = mod.run(env.cfg, apply=True, now=LATER)
+    assert out["removed"] == [os.path.realpath(wt)] and not wt.exists(), out
+
+
+def test_a_failed_orphan_tar_leaves_no_tar_and_no_record(salv, monkeypatch):
+    wt = _orphan(salv, "lost")
+
+    def half(base, paths, tar):
+        open(tar, "wb").write(b"partial")
+        return "tar -tzf could not list it"
+    monkeypatch.setattr(mod, "_tar_nested", half)
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    why = out["kept"][os.path.realpath(wt)]
+    assert "not archived: tar -tzf" in why and mod.keep_exit(why) is None, why
+    assert not list(salv.dest.glob("orphan__*")) and not (salv.tmp / "orphans.jsonl").exists()
+
+
+def test_an_orphan_changed_after_its_archive_is_archived_again(salv):
+    wt = _orphan(salv, "lost")
+    mod.run(salv.cfg, apply=True, now=LATER)
+    (wt / "late.txt").write_text("new work\n")
+    mod.run(salv.cfg, apply=True, now=LATER)
+    rows = [json.loads(x) for x in (salv.tmp / "orphans.jsonl").read_text().splitlines()]
+    assert len(rows) == 2 and rows[1]["fingerprint"] == mod.tree_fingerprint(os.path.realpath(wt))
+    assert rows[0]["fingerprint"] != rows[1]["fingerprint"]
+
+
+def test_a_stale_lock_on_litter_keeps_the_litter_suffix_last(env, monkeypatch):
+    wt = env.make("done", merged=True)
+    git(env.primary, "worktree", "lock", str(wt))
+    lock = os.path.join(git(wt, "rev-parse", "--absolute-git-dir"), "locked")
+    t = time.time() - 30 * 86400
+    os.utime(lock, (t, t))
+    real = mod.verdict
+    monkeypatch.setattr(mod, "verdict", lambda *a, **k: (True, "merged" + mod.LITTER_SUFFIX))
+    seen = []
+    monkeypatch.setattr(mod, "remove", lambda w, force=False: (seen.append(force), (True, ""))[1])
+    mod.run(env.cfg, apply=True, now=LATER)
+    assert seen == [True], seen
+
+
+def test_an_orphan_that_changes_during_its_tar_is_not_recorded(salv, monkeypatch):
+    wt = _orphan(salv, "lost")
+    real_tar = mod._tar_nested
+
+    def racing(base, paths, tar):
+        bad = real_tar(base, paths, tar)
+        (wt / "mid.txt").write_text("written while the tar ran\n")
+        return bad
+    monkeypatch.setattr(mod, "_tar_nested", racing)
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert "changed while it was archived" in out["kept"][os.path.realpath(wt)]
+    assert not (salv.tmp / "orphans.jsonl").exists() and not list(salv.dest.glob("orphan__*"))

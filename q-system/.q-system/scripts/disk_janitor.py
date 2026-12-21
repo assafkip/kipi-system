@@ -208,7 +208,7 @@ class Rule(object):
     def __init__(self, name, parents, kind="dir", match=r".*", min_age_days=7,
                  git_gate=False, open_files_gate=False, recursive=False, note="",
                  parent_match=None, gate=None, apply_switch=None, floor_min_age_days=None, wt_child=None, unlock=False,
-                 shared_probe=None, ignored_dirty=False):
+                 shared_probe=None, ignored_dirty=False, listed=None):
         self.name = name
         self.parents = parents
         self.kind = kind                    # "dir" or "file"
@@ -241,6 +241,10 @@ class Rule(object):
         # True for the worktree rules: any ignored path except Python byte-code caches
         # (IGNORED_REGENERABLE) is a keep.
         self.ignored_dirty = ignored_dirty
+        # ASK-7790: `listed(ctx)` returns the only real paths this rule may consider.
+        # Without it reaper-orphans walked and logged 3,137 dirs per run under
+        # /private/tmp to find 7. The other gates still run on what it lists.
+        self.listed = listed
 
 
 def finished_pr_gate(ctx, path):
@@ -544,6 +548,102 @@ def clone_shares_app_blocks(ctx, path):
         return False
 
 
+ORPHAN_MANIFEST = "worktree-orphans.jsonl"
+
+
+def tree_fingerprint(path):
+    """sha256 over every entry's relative path, type, size, mode, mtime_ns and
+    content (a symlink's target), symlinks not followed. ASK-7790 review #1354: a manifest row named only a
+    path, so work written after the archive, or a new tree at the same path,
+    would have been deleted unarchived. The janitor deletes only when this
+    matches the value recorded at archive time. The same function is in
+    worktree-reaper.py and disk_janitor.py; a test pins that they agree."""
+    import hashlib as _h, stat as _s
+    h = _h.sha256()
+    for root, dirs, files in os.walk(path, followlinks=False):
+        dirs.sort()
+        for name in sorted(dirs + files):
+            p = os.path.join(root, name)
+            try:
+                st = os.lstat(p)
+            except OSError:
+                h.update(b"?" + p.encode("utf-8", "surrogateescape"))
+                continue
+            kind = "d" if _s.S_ISDIR(st.st_mode) else "l" if _s.S_ISLNK(st.st_mode) else "f"
+            rel = os.path.relpath(p, path)
+            h.update(("%s\0%s\0%d\0%o\0%d\n" % (rel, kind, st.st_size, st.st_mode, st.st_mtime_ns))
+                     .encode("utf-8", "surrogateescape"))
+            # The bytes too (review #1354 round 2): a same-size rewrite with its
+            # mtime put back must not match. Orphans are capped at salvage_max_mb.
+            try:
+                if kind == "l":
+                    h.update(os.readlink(p).encode("utf-8", "surrogateescape"))
+                elif _s.S_ISREG(st.st_mode):
+                    with open(p, "rb") as fh:
+                        for chunk in iter(lambda: fh.read(1 << 20), b""):
+                            h.update(chunk)
+            except OSError:
+                h.update(b"?unreadable")
+    return h.hexdigest()
+
+
+def orphan_manifest_trees(ctx):
+    """Real paths the reaper recorded as archived orphans. Read once per run."""
+    if getattr(ctx, "_orphan_trees", None) is None:
+        found = set()
+        try:
+            with open(os.path.join(_kipi_dir(ctx.home), ORPHAN_MANIFEST), encoding="utf-8") as fh:
+                for raw in fh:
+                    try:
+                        rec = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if isinstance(rec, dict) and rec.get("tree"):
+                        found.add(rec["tree"])
+        except OSError:
+            pass
+        ctx._orphan_trees = found
+    return ctx._orphan_trees
+
+
+def orphan_archived_gate(ctx, path):
+    """ASK-7790. Pass only a tree git has lost (its .git file names a git dir that
+    is gone) whose folder worktree-reaper.py has archived to a tar it listed back,
+    recorded in ~/.config/kipi/worktree-orphans.jsonl. Founder, 2026-12-21: "I
+    don't think any work tree anywhere should be untouched forever." Measured that
+    day: 7 such trees, kept by every rule because git could not read them."""
+    try:
+        with open(os.path.join(path, ".git"), encoding="utf-8", errors="replace") as fh:
+            line = fh.readline().strip()
+    except OSError:
+        return ("skip-not-orphan", "no readable .git file")
+    if not line.startswith("gitdir: "):
+        return ("skip-not-orphan", ".git is not a gitdir pointer")
+    gd = line[len("gitdir: "):].strip()
+    if os.path.exists(gd if os.path.isabs(gd) else os.path.join(path, gd)):
+        return ("skip-not-orphan", "its git dir still exists; git owns this tree")
+    real = os.path.realpath(path)
+    fp, stale = None, False
+    try:
+        with open(os.path.join(_kipi_dir(ctx.home), ORPHAN_MANIFEST), encoding="utf-8") as fh:
+            for raw in fh:
+                try:
+                    rec = json.loads(raw)
+                except ValueError:
+                    continue
+                if (rec.get("tree") == real and rec.get("verified") is True
+                        and os.path.isfile(rec.get("tar") or "") and os.path.getsize(rec["tar"]) > 0):
+                    fp = fp if fp is not None else tree_fingerprint(real)
+                    if rec.get("fingerprint") == fp:
+                        return None
+                    stale = True
+    except OSError:
+        pass
+    if stale:
+        return ("skip-changed", "the tree changed since worktree-reaper.py archived it")
+    return ("skip-no-archive", "no verified archive recorded by worktree-reaper.py")
+
+
 RULES = [
     # 1 day, not 2: the 2026-09-10 burst was still "young" at the first live dry
     # run and the disk had 6 GB left. A mkdtemp dir a process still uses shows
@@ -618,6 +718,12 @@ RULES = [
     Rule("docker-install-leftover", ["{HOME}/Library/Application Support/com.docker.install"],
          match=r"^in_progress$", min_age_days=1),
     Rule("npx-cache", ["{HOME}/.npm/_npx"], min_age_days=30),
+    # ASK-7790: age 0, the archive is the gate. The reaper archives an orphan
+    # only once it reads it, and the live gate still keeps a tree a process holds.
+    Rule("reaper-orphans", ["{HOME}/.config/kipi/review-trees", "{HOME}/.config/kipi/worktrees",
+                            "{CLAUDETMP}/*/*", "{CLAUDETMP}/*/*/scratchpad", "{SYSTMP}"],
+         min_age_days=0, gate=orphan_archived_gate, listed=orphan_manifest_trees,
+         note="ASK-7790: trees git has lost, archived and recorded by worktree-reaper.py"),
 ]
 
 
@@ -650,7 +756,14 @@ class Ctx(object):
         self.tmp = os.path.realpath(os.environ.get("JANITOR_TMPBASE") or _darwin_tmp_base())
         self.claudetmp = os.path.realpath(os.environ.get("JANITOR_CLAUDETMP")
                                           or "/tmp/claude-%d" % os.getuid())
-        self.roots = [self.home, self.tmp, self.claudetmp]
+        # ASK-7790: /private/tmp, for the reaper-orphans rule only. No other rule
+        # names a {SYSTMP} parent, and that rule deletes only a folder the reaper
+        # has archived and recorded.
+        self.systmp = os.path.realpath(os.environ.get("JANITOR_SYSTMP") or "/private/tmp")
+        self.roots = [self.home, self.tmp, self.claudetmp, self.systmp]
+        # The one root that may itself be a rule's parent: reaper-orphans lists
+        # /private/tmp's direct children. Every other parent sits under a root.
+        self.parent_roots = {self.systmp}
         self.log_path = _log_path(self.home)
         self.run_id = uuid.uuid4().hex[:8]
         self.config, self.config_path = load_config(self.home)
@@ -1016,7 +1129,8 @@ def consider(ctx, rule, parent, path):
         ctx.bump(rule.name, "refuse")
         ctx.log(rule.name, path, "refuse", reason="not a direct child of the rule parent")
         return "refuse"
-    if not inside_roots(ctx, path) or not inside_roots(ctx, parent):
+    if not inside_roots(ctx, path) or not (inside_roots(ctx, parent)
+                                           or os.path.realpath(parent) in ctx.parent_roots):
         ctx.bump(rule.name, "refuse")
         ctx.log(rule.name, path, "refuse", reason="outside HOME and the temp base")
         return "refuse"
@@ -1129,7 +1243,7 @@ def expand_parents(ctx, rule):
     out = []
     for pat in rule.parents:
         pat = pat.replace("{HOME}", ctx.home).replace("{TMP}", ctx.tmp).replace(
-            "{CLAUDETMP}", ctx.claudetmp)
+            "{CLAUDETMP}", ctx.claudetmp).replace("{SYSTMP}", ctx.systmp)
         for p in sorted(glob.glob(pat)):
             if not os.path.isdir(p) or os.path.islink(p):
                 continue
@@ -1164,6 +1278,9 @@ def run_rule(ctx, rule):
             entries = sorted(os.listdir(parent))
         except OSError:
             continue
+        if rule.listed is not None:
+            wanted = rule.listed(ctx)
+            entries = [n for n in entries if os.path.realpath(os.path.join(parent, n)) in wanted]
         for name in entries:
             consider(ctx, rule, parent, os.path.join(parent, name))
 

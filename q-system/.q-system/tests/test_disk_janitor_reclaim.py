@@ -46,6 +46,8 @@ class Env(object):
         self.tmpbase = os.path.join(base, "var")
         self.claude = os.path.join(base, "claude-tmp")
         self.T = os.path.join(self.tmpbase, "T")
+        self.systmp = os.path.join(base, "private-tmp")   # ASK-7790: stands in for /private/tmp
+        os.makedirs(self.systmp)
         for d in (self.home, self.T, self.claude, os.path.join(self.home, ".config", "kipi")):
             os.makedirs(d)
         self.repo = os.path.join(base, "repo")
@@ -68,6 +70,7 @@ class Env(object):
 
     def run(self, rules, live=()):
         env = dict(os.environ, JANITOR_HOME=self.home, JANITOR_TMPBASE=self.tmpbase,
+                   JANITOR_SYSTMP=self.systmp,
                    JANITOR_CLAUDETMP=self.claude, JANITOR_LIVE=json.dumps(None if live is None else list(live)),
                    JANITOR_NO_NOTIFY="1", JANITOR_FREE_GB="100", JANITOR_NO_OPENFILES="1", JANITOR_NO_UV="1")
         r = subprocess.run([sys.executable, SCRIPT, "--apply", "--rules", rules, "--json"],
@@ -898,3 +901,122 @@ class OpenCodeEventTrim(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _load(name, path):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(name, path)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def fingerprint(d):
+    return _load("janitor_fp", SCRIPT).tree_fingerprint(os.path.realpath(d))
+
+
+class ReaperOrphans(unittest.TestCase):
+    """ASK-7790. Founder, 2026-12-21: "I don't think any work tree anywhere should
+    be untouched forever." A tree git has lost is deleted only once the reaper has
+    archived it and recorded the archive."""
+
+    def setUp(self):
+        self.e = Env()
+        self.addCleanup(self.e.td.cleanup)
+        self.manifest = os.path.join(self.e.home, ".config", "kipi", "worktree-orphans.jsonl")
+
+    def orphan(self, parent, name, gitdir_exists=False):
+        d = os.path.join(parent, name)
+        os.makedirs(d)
+        gd = os.path.join(self.e.repo, ".git", "worktrees", name)
+        if gitdir_exists:
+            os.makedirs(gd)
+        with open(os.path.join(d, ".git"), "w") as fh:
+            fh.write("gitdir: %s\n" % gd)
+        with open(os.path.join(d, "work.txt"), "w") as fh:
+            fh.write("x")
+        return d
+
+    def record(self, d, verified=True):
+        tar = os.path.join(self.e.home, "archive-%s.tgz" % os.path.basename(d))
+        subprocess.run(["tar", "-czf", tar, "-C", os.path.dirname(d), os.path.basename(d)], check=True)
+        with open(self.manifest, "a") as fh:
+            fh.write(json.dumps({"tree": os.path.realpath(d), "tar": tar, "verified": verified,
+                                 "fingerprint": fingerprint(d)}) + "\n")
+
+    def test_an_archived_orphan_is_deleted_in_every_parent(self):
+        wts = os.path.join(self.e.home, ".config", "kipi", "worktrees")
+        os.makedirs(wts)
+        a = self.orphan(wts, "ask-1")
+        b = self.orphan(self.e.systmp, "chief-7400-test-1")
+        c = self.orphan(os.path.join(self.e.claude, "s", "abc", "scratchpad"), "mut1")
+        for d in (a, b, c):
+            self.record(d)
+        r = self.e.run("reaper-orphans")
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        for d in (a, b, c):
+            self.assertFalse(os.path.exists(d), d)
+
+    def test_no_archive_on_record_keeps_it(self):
+        d = self.orphan(self.e.systmp, "lost")
+        self.e.run("reaper-orphans")
+        self.assertTrue(os.path.exists(d))
+
+    def test_an_unverified_record_keeps_it(self):
+        d = self.orphan(self.e.systmp, "lost")
+        self.record(d, verified=False)
+        self.e.run("reaper-orphans")
+        self.assertTrue(os.path.exists(d))
+
+    def test_a_tree_whose_git_dir_exists_is_never_an_orphan(self):
+        d = self.orphan(self.e.systmp, "alive", gitdir_exists=True)
+        self.record(d)
+        self.e.run("reaper-orphans")
+        self.assertTrue(os.path.exists(d))
+
+    def test_a_live_orphan_is_kept(self):
+        d = self.orphan(self.e.systmp, "busy")
+        self.record(d)
+        self.e.run("reaper-orphans", live=[os.path.realpath(d)])
+        self.assertTrue(os.path.exists(d))
+
+    def test_a_plain_folder_in_private_tmp_is_never_touched(self):
+        d = os.path.join(self.e.systmp, "someones-files")
+        os.makedirs(d)
+        self.e.run("reaper-orphans")
+        self.assertTrue(os.path.exists(d))
+
+    def test_work_written_after_the_archive_keeps_it(self):
+        # Review #1354 blocker: a path-only record would delete this unarchived.
+        d = self.orphan(self.e.systmp, "lost")
+        self.record(d)
+        with open(os.path.join(d, "late.txt"), "w") as fh:
+            fh.write("written after the tar")
+        self.e.run("reaper-orphans")
+        self.assertTrue(os.path.exists(os.path.join(d, "late.txt")))
+
+    def test_a_new_tree_at_an_archived_path_is_kept(self):
+        d = self.orphan(self.e.systmp, "lost")
+        self.record(d)
+        subprocess.run(["find", d, "-mindepth", "1", "-delete"], check=True)
+        with open(os.path.join(d, ".git"), "w") as fh:
+            fh.write("gitdir: /nowhere/at/all\n")
+        self.e.run("reaper-orphans")
+        self.assertTrue(os.path.exists(os.path.join(d, ".git")))
+
+    def test_reaper_and_janitor_fingerprints_agree(self):
+        d = self.orphan(self.e.systmp, "lost")
+        reaper = _load("reaper_fp", os.path.join(os.path.dirname(SCRIPT), "worktree-reaper.py"))
+        self.assertEqual(reaper.tree_fingerprint(os.path.realpath(d)), fingerprint(d))
+
+    def test_a_same_size_rewrite_with_its_mtime_restored_keeps_it(self):
+        # Review #1354 round 2: metadata alone compared equal here.
+        d = self.orphan(self.e.systmp, "lost")
+        f = os.path.join(d, "work.txt")
+        st = os.stat(f)
+        self.record(d)
+        with open(f, "w") as fh:
+            fh.write("y")
+        os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
+        self.e.run("reaper-orphans")
+        self.assertTrue(os.path.exists(f))
