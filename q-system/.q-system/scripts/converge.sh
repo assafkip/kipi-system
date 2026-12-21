@@ -342,7 +342,10 @@ drop_finished_tree() {
   # tree (review #1352). The awk prints a count, it never calls exit: the exit
   # enumerator in test-terminal-states.sh reads every exit in this file.
   local cwds n
-  if ! cwds="$(lsof -a -d cwd -Fn 2>/dev/null)" && [ -z "$cwds" ]; then
+  # Any nonzero status keeps it, even with output: a partial listing can omit the
+  # process in this tree (review #1352 round 2). Measured 2026-12-21: lsof exits 0
+  # here, and the reaper is the backstop for a tree kept by a flaky census.
+  if ! cwds="$(lsof -a -d cwd -Fn 2>/dev/null)"; then
     say "tree kept: the lsof cwd census failed; worktree-reaper.py judges $tree"; return 0
   fi
   n="$(printf '%s\n' "$cwds" | awk -v t="n$real" '$0==t || index($0, t"/")==1 {c++} END {print c+0}')"

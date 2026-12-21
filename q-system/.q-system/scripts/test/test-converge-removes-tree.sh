@@ -133,11 +133,12 @@ git -C "$WORK/primary" update-ref -d refs/heads/sana/ask-t7790 2>/dev/null
 git -C "$WORK/origin.git" update-ref -d refs/heads/sana/ask-t7790 2>/dev/null
 git -C "$WORK/primary" update-ref -d refs/remotes/origin/sana/ask-t7790 2>/dev/null
 mkdir -p "$WORK/badlsof"
-printf '#!/bin/sh\nexit 1\n' > "$WORK/badlsof/lsof"; chmod +x "$WORK/badlsof/lsof"
+# Partial stdout, then a failure: the listing names some other cwd, not the tree.
+printf '#!/bin/sh\necho p1\necho n/somewhere/else\nexit 1\n' > "$WORK/badlsof/lsof"; chmod +x "$WORK/badlsof/lsof"
 PATH="$WORK/badlsof:$PATH" run
 [ -d "$TREE" ] || fail "a tree was removed although the lsof census failed"
 grep -q "tree kept: the lsof cwd census failed" "$WORK/out" || fail "no 'census failed' line: $(tail -3 "$WORK/out")"
-ok "a failed lsof census -> kept"
+ok "a failed lsof census, even with partial output -> kept"
 cleanup_tree
 
 echo "PASS: $PASS/$PASS converge tree-removal checks"
