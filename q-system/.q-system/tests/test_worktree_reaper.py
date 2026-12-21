@@ -184,6 +184,13 @@ def test_the_status_check_does_not_make_an_idle_tree_look_touched(env):
     "~/.local/state/kipi/dispatch-checkout",
     "~/projects/kipi-scheduled",                  # the launchd jobs' checkout
     "~/.local/state/kipi/jobs/com.kipi.pr-owner/kipi-system",   # a locked per-job pin (ASK-4650)
+    # ASK-7790 added /private/tmp and other roots; these job checkouts stay out.
+    "~/.local/state/kipi/checkouts/consulting-sent-audit",
+    "~/.config/kipi/pinned/client-b",
+    "~/.config/kipi/writer-lane/consulting",
+    "~/.local/state/chief/runtime/chief",
+    "~/projects/_runners/kipi-accountant-main",
+    "~/.local/state/kipi/jobs/com.alice.cua-leads-sweep/Alice",
 ])
 def test_shipped_roots_never_reach_the_fleets_own_checkouts(machine_checkout):
     # These are detached at origin/main, so "already on main" would remove them.
@@ -564,6 +571,18 @@ def test_a_review_arriving_after_the_reaper_claim_is_turned_away(env, monkeypatc
     "~/projects/kipi-system/worktrees/install-x",      # <repo>/worktrees/*
     "~/projects/_worktrees/kipi-voicegate-3",          # shared _worktrees dir
     "~/projects/kipi-system-worktrees/stall-chief",    # <repo>-worktrees/*
+    # ASK-7790 census, 2026-12-21: linked worktrees found where no root reached.
+    "~/projects/wt/client-ask-6610",
+    "~/projects/chief-ask-6979",
+    "~/projects/_worktrees_chief_radar-li",
+    "~/projects/chief-worktrees/ask-1",
+    "~/projects/consulting/projects/client-a/.claude/worktrees/agent-a2",
+    "~/projects/ktlyst-saas/projects/product/.git/kipi-recut/ask-4309-clean",
+    "~/.local/state/kipi/wt-ask5768",
+    "/private/tmp/chief-ask7513",
+    "/private/tmp/claude-501/s/314321907541/scratchpad/chief-b44",
+    "/private/tmp/claude-501/s/314321907541/chief-main",
+    "/private/var/folders/th/ty0kb7r56d/T/opencode/ask7467-base",
 ])
 def test_every_layout_agents_cut_trees_in_is_a_root(layout):
     # ASK-4650: the census found 6 clean merged trees under these three layouts that
@@ -647,7 +666,8 @@ def test_locked_dirty_tree_is_kept(salv):
     wt = _dirty(salv, "dirty")
     git(salv.primary, "worktree", "lock", str(wt))
     out = mod.run(salv.cfg, apply=True, now=LATER)
-    assert "locked or in use" in out["kept"][os.path.realpath(wt)] and wt.exists()
+    # ASK-7790: a git worktree lock is reported as its own keep, never "in use".
+    assert "locked by git worktree lock" in out["kept"][os.path.realpath(wt)] and wt.exists()
 
 
 def test_recently_edited_file_keeps_the_tree_even_when_git_is_idle(salv):
@@ -779,13 +799,33 @@ def test_an_existing_bundle_file_is_never_overwritten(salv, monkeypatch):
     assert old.read_text() == "an earlier copy"
 
 
-def test_nested_git_repo_keeps_the_tree(salv):
-    # blocker 2: a nested repo is saved as a gitlink that restores nothing.
+def test_nested_git_repo_is_tarred_then_the_tree_removed(salv):
+    # PR #992 blocker 2: a nested repo is saved as a gitlink that restores nothing,
+    # so it used to keep the tree forever (ASK-7790: ask-2557 since 2026-11-14).
+    # Its files now go to a verified tar beside the bundle, and the tree goes.
     wt = _dirty(salv, "dirty")
     subprocess.run(["git", "init", "-q", str(wt / "inner")], check=True)
     (wt / "inner" / "work.txt").write_text("inner work\n")
     out = mod.run(salv.cfg, apply=True, now=LATER)
-    assert "nested git repo" in out["kept"][os.path.realpath(wt)] and wt.exists()
+    assert os.path.realpath(wt) in out["removed"] and not wt.exists(), out
+    tars = list(salv.dest.glob("*.nested.tgz"))
+    assert len(tars) == 1
+    back = salv.tmp / "restored"
+    back.mkdir()
+    subprocess.run(["tar", "-xzf", str(tars[0]), "-C", str(back)], check=True)
+    assert (back / "inner" / "work.txt").read_text() == "inner work\n"
+    assert (back / "inner" / ".git").is_dir()
+
+
+def test_a_nested_repo_tar_that_fails_keeps_the_tree_and_leaves_no_ref(salv, monkeypatch):
+    wt = _dirty(salv, "dirty")
+    subprocess.run(["git", "init", "-q", str(wt / "inner")], check=True)
+    (wt / "inner" / "work.txt").write_text("inner work\n")
+    monkeypatch.setattr(mod, "_tar_nested", lambda *a: "nested repo tar not verified")
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert "tar not verified" in out["kept"][os.path.realpath(wt)] and wt.exists()
+    assert not git(salv.primary, "for-each-ref", "refs/kipi-salvage/")
+    assert not list(salv.dest.glob("*.nested.tgz"))
 
 
 def test_failed_verify_leaves_no_orphan_bundle_or_ref(salv, monkeypatch):
@@ -1229,3 +1269,181 @@ def test_the_probe_line_names_where_bundles_go_instead(salv, monkeypatch, capsys
     out = mod.run(salv.cfg, apply=True, now=LATER)
     assert len(out["removed"]) == 1
     assert f"bundles go to salvage_fallback_dir {os.path.realpath(fb)}" in capsys.readouterr().out
+
+
+# ---- No tree is kept forever (ASK-7790) --------------------------------------------
+# Founder, 2026-12-21, verbatim: "I don't think any work tree anywhere should be
+# untouched forever." And: "Shouldn't they just close once the ticket is closed?"
+
+
+def _ticket_tree(env, name, **kw):
+    wt = env.make(name, **kw)
+    gitdir = git(wt, "rev-parse", "--absolute-git-dir")
+    now = time.time()
+    for f in ("index", "HEAD", os.path.join("logs", "HEAD")):
+        os.utime(os.path.join(gitdir, f), (now, now))   # touched just now
+    return wt
+
+
+def _tickets(monkeypatch, answer, seen=None):
+    def fake(team, nums):
+        if seen is not None:
+            seen.append((team, list(nums)))
+        return answer if not callable(answer) else answer(nums)
+    monkeypatch.setattr(mod, "ticket_states", fake)
+
+
+def test_a_closed_ticket_tree_is_salvaged_now_with_no_idle_wait(salv, monkeypatch):
+    clean = _ticket_tree(salv, "ask-101")                       # committed, unpushed
+    dirty = _ticket_tree(salv, "sana-ask-102", merged=True)
+    (dirty / "notes.md").write_text("unsaved\n")
+    salv.cfg["ticket_team"] = "ASK"
+    seen = []
+    _tickets(monkeypatch, {101: True, 102: True}, seen)
+    out = mod.run(salv.cfg, apply=True, now=time.time())
+    assert sorted(out["removed"]) == sorted([os.path.realpath(clean), os.path.realpath(dirty)]), out
+    assert seen == [("ASK", [101, 102])]
+    rows = [json.loads(x) for x in (salv.dest / mod.SALVAGE_LOG).read_text().splitlines()]
+    assert all(r["removed"] for r in rows) and len(rows) == 2
+    assert git(salv.primary, "show", f"{rows[0]['ref']}:ask-101.txt") == "ask-101" or \
+        git(salv.primary, "show", f"{rows[1]['ref']}:ask-101.txt") == "ask-101"
+
+
+def test_the_ticket_number_can_come_from_the_branch(salv):
+    wt = salv.tmp / "wt" / "lane-x"
+    git(salv.primary, "worktree", "add", "-q", "-b", "sana/ask-7001", str(wt), "origin/main")
+    assert mod.ticket_num(str(wt)) == 7001
+    assert mod.ticket_num(str(salv.tmp / "wt" / "kipi-wt-ask7845")) == 7845
+    assert mod.ticket_num(str(salv.tmp / "wt" / "task-12")) is None
+
+
+def test_an_open_ticket_keeps_the_idle_wait(salv, monkeypatch):
+    wt = _ticket_tree(salv, "ask-103")
+    salv.cfg["ticket_team"] = "ASK"
+    _tickets(monkeypatch, {103: False})
+    out = mod.run(salv.cfg, apply=True, now=time.time())
+    assert out["kept"][os.path.realpath(wt)].startswith(mod.TOUCHED) and wt.exists()
+
+
+def test_a_failed_ticket_lookup_keeps_the_tree(salv, monkeypatch):
+    wt = _ticket_tree(salv, "ask-104")
+    salv.cfg["ticket_team"] = "ASK"
+    _tickets(monkeypatch, None)
+    out = mod.run(salv.cfg, apply=True, now=time.time())
+    assert out["kept"][os.path.realpath(wt)].startswith(mod.TOUCHED) and wt.exists()
+
+
+def test_a_closed_ticket_with_an_open_pr_keeps_the_tree(salv, monkeypatch):
+    wt = _ticket_tree(salv, "ask-105")
+    salv.prs.write_text(json.dumps([{"number": 77, "state": "OPEN", "headRefName": "ask-105",
+                                     "headRefOid": "x"}]))
+    salv.cfg["ticket_team"] = "ASK"
+    _tickets(monkeypatch, {105: True})
+    out = mod.run(salv.cfg, apply=True, now=time.time())
+    assert "is open" in out["kept"][os.path.realpath(wt)] and wt.exists()
+
+
+def test_a_closed_ticket_tree_a_process_is_in_is_kept(salv, monkeypatch):
+    wt = _ticket_tree(salv, "ask-106")
+    salv.cfg["ticket_team"] = "ASK"
+    _tickets(monkeypatch, {106: True})
+    monkeypatch.setattr(mod, "held_dirs", lambda: [os.path.realpath(wt)])
+    out = mod.run(salv.cfg, apply=True, now=time.time())
+    assert out["kept"][os.path.realpath(wt)] == "a process is working in it" and wt.exists()
+
+
+def test_no_ticket_team_means_no_lookup(salv, monkeypatch):
+    _ticket_tree(salv, "ask-107")
+    seen = []
+    _tickets(monkeypatch, {}, seen)
+    mod.run(salv.cfg, apply=True, now=time.time())
+    assert seen == []
+
+
+def test_the_shipped_config_holds_the_ruling():
+    cfg = mod.load_config()
+    assert cfg["salvage_exclude"] == []
+    assert cfg["ticket_team"] == "ASK"
+    raw = open(mod.DEFAULT_CONFIG).read()
+    assert "I don't think any work tree anywhere should be untouched forever." in raw
+
+
+def test_a_local_only_detached_review_tree_is_salvaged(salv):
+    wt = _review_tree(salv, 12, fetched=False)
+    salv.prs.write_text(json.dumps([_pr(12, "MERGED")]))
+    _gh_commit_api(salv, "echo 'gh: No commit found for SHA (HTTP 422)' >&2\nexit 1")
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert out["removed"] == [os.path.realpath(wt)] and not wt.exists(), out
+
+
+def test_an_open_pr_keep_shows_how_long_it_has_been_open(env):
+    wt = env.make("feat")
+    made = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(LATER - 5 * 86400))
+    env.prs.write_text(json.dumps([{"number": 9, "state": "OPEN", "headRefName": "feat",
+                                    "headRefOid": "x", "createdAt": made}]))
+    out = mod.run(env.cfg, apply=True, now=LATER)
+    assert out["kept"][os.path.realpath(wt)] == "PR #9 is open, open 5.0d"
+
+
+# Every keep reason the job can return, as built by the code. Each must name what
+# ends it, or have none and be reported with size and age as NO EXIT.
+BOUNDED = [
+    "touched 1.0h ago", "PR #9 is open", "PR #9 is open, open 5.0d", mod.LOCK_HELD,
+    "a process is working in it", mod.LOOKUP_FAILED, mod.COMMIT_LOOKUP_FAILED,
+    "process census failed", "check failed (boom)",
+    f"{mod.DIRTY}; work touched 1.0h ago, salvage waits 2h",
+    f"{mod.DIRTY}; a PR for it is open", f"{mod.DIRTY}; locked or in use",
+    "review lock could not be taken (mutex busy)",
+    "the tree changed during salvage (saved on refs/kipi-salvage/x)",
+    f"{mod.DIRTY}; salvage check failed (boom)",
+]
+UNBOUNDED = [
+    "git cannot read it", "locked", f"{mod.DIRTY}; locked by git worktree lock",
+    f"{mod.DIRTY}; salvage excluded by config", mod.DIRTY, mod.NO_PR, mod.DETACHED_LOCAL,
+    f"{mod.DIRTY}; not salvageable: changed files are 900 MB, over salvage_max_mb 500",
+    "not salvaged: bundle not verified (x)", "remove failed: git refused",
+]
+
+
+@pytest.mark.parametrize("why", BOUNDED)
+def test_a_time_bounded_keep_names_what_ends_it(why):
+    assert mod.keep_exit(why)
+
+
+@pytest.mark.parametrize("why", UNBOUNDED)
+def test_every_keep_reason_has_an_exit_or_is_reported(why, env):
+    """The ruling: a keep with no exit is never silent. The tree is in the kept
+    report, written on every apply run, with its size, its age and NO EXIT."""
+    assert mod.keep_exit(why) is None
+    wt = env.make("held")
+    rows = mod.kept_by_size([(os.path.realpath(wt), why)])
+    report = env.tmp / "kept.txt"
+    assert mod.write_kept_report(rows, str(report))
+    line = report.read_text().splitlines()[1].split("\t")
+    assert line[1] == os.path.realpath(wt) and line[2] == why
+    assert line[0].endswith("MB") and line[3].startswith("idle ") and line[4] == mod.NO_EXIT
+    assert mod.NO_EXIT in mod.kept_text(rows, str(report))
+
+
+def test_the_kept_report_is_written_above_the_disk_floor_too(env):
+    wt = env.make("wip")   # unmerged, no PR, salvage off: no exit
+    report = env.tmp / "kept.txt"
+    env.cfg["kept_report"] = str(report)
+    out = mod.run(env.cfg, apply=True, now=LATER)
+    assert not out["alarmed"]
+    body = report.read_text()
+    assert os.path.realpath(wt) in body and mod.NO_EXIT in body
+
+
+def test_every_reason_literal_in_the_source_is_classified():
+    """A new keep reason added to verdict() or salvage_verdict() must land in
+    BOUNDED or UNBOUNDED, so nobody adds a forever-keep the ruling test misses."""
+    import inspect
+    import re as _re
+    src = inspect.getsource(mod.verdict) + inspect.getsource(mod.salvage_verdict)
+    lits = _re.findall(r'return False, f?"(?:\{why\}; )?([^"{]+)', src)
+    names = _re.findall(r"return False, ([A-Z_]+)\b", src)
+    known = " | ".join(BOUNDED + UNBOUNDED)
+    missing = [x for x in lits if x.strip() not in known]
+    missing += [n for n in names if getattr(mod, n) not in known]
+    assert lits and names and not missing, missing
