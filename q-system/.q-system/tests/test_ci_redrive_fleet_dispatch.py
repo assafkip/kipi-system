@@ -98,3 +98,12 @@ def test_the_fixture_never_reads_the_live_log(monkeypatch, tmp_path):
     monkeypatch.delenv("KIPI_DISPATCH_LOG", raising=False)
     monkeypatch.setenv("KIPI_LANE_TICKETS", str(tmp_path / "t.json"))
     assert ci.dispatch_log_path() is None
+
+
+def test_a_worker_that_starts_the_ticket_late_is_still_the_fleets_run(env):
+    """Measured 2026-12-21 over 39 dispatches: the worker marks the ticket started
+    148s to 2843s after the dispatcher confirms the run (ASK-7323: 669s). A 600s
+    slack missed 12 of 32, so the worker's own PR read as a hand lane again."""
+    ci = _load()
+    _dispatched(env["log"], NOW - timedelta(hours=9, seconds=2843))
+    assert ci.lane_live(ISSUE, str(env["ledger"]), now=NOW) == ""
