@@ -173,13 +173,51 @@ def case_old_head_argument_still_runs(root: Path) -> None:
     check(out.returncode == 0 and state(root)["mode"] == "rolling", "a stale plist's --head runs the rolling loop")
 
 
+# ---- nightly_red (ASK-7794) ------------------------------------------------
+# runs-schedule.json: captured `gh run list --branch main --event schedule`,
+# 2026-11-01 to 2026-12-21. Nightly gates failed 12-12..12-20 after a green 12-11;
+# Heartbeat (many runs a day) failed once and is otherwise green.
+SCHED = ["--schedule-runs-json", str(FX / "runs-schedule.json")]
+W52 = "2026-12-21T07:30:00Z"
+
+
+def case_nightly_red_streak_files_once_per_workflow(root: Path) -> None:
+    out = run(root, W52, labels=PROD_LABELS, extra=SCHED)
+    check(out.returncode == 0, f"exits 0 (got {out.returncode}: {out.stderr[-300:]})")
+    s = state(root)
+    rows = {r["workflow"]: r for r in s["nightly_red"]}
+    check(set(rows) == {"Nightly gates"}, f"only Nightly gates is a red streak, not Heartbeat ({sorted(rows)})")
+    check(rows.get("Nightly gates", {}).get("nights") == 9, f"red 12-12..12-20 = 9 nights ({rows})")
+    check(s["status"] == "worse", f"a nightly red streak makes the loop read worse (got {s['status']})")
+    lines = [a for a in alerts(root) if "scheduled workflow Nightly gates" in a]
+    check(len(lines) == 1 and "40945d01" in lines[0], f"one alert naming the first red commit ({lines})")
+    run(root, "2026-12-21T12:00:00Z", labels=PROD_LABELS, extra=SCHED)  # same ISO week
+    lines = [a for a in alerts(root) if "scheduled workflow Nightly gates" in a]
+    check(len(lines) == 1, f"once per workflow per week, not per run (got {len(lines)})")
+
+
+def case_green_night_ends_the_streak(root: Path) -> None:
+    # 12-10 red, 12-11 green: on 12-11 there is no streak; on 12-12 one red night
+    # is under the minimum of 2. Neither may alert.
+    for now in ("2026-12-11T12:00:00Z", "2026-12-12T12:00:00Z"):
+        run(root, now, labels=PROD_LABELS, extra=SCHED)
+        check(state(root)["nightly_red"] == [], f"no nightly red at {now} ({state(root)['nightly_red']})")
+    check(not any("scheduled workflow" in a for a in alerts(root)), "and no nightly alert")
+
+
+def case_unreadable_schedule_source_exits_1(root: Path) -> None:
+    out = run(root, W52, extra=["--schedule-runs-json", str(root / "missing.json")])
+    check(out.returncode == 1 and "COULD NOT READ" in out.stderr, f"a missing schedule source exits 1 (got {out.returncode})")
+
+
 def main() -> int:
     print("test_review_outcome_watch.py")
     for case in (case_replay_reads_worse_on_ci_red, case_labelled_flaky_first_red_stops_counting,
                  case_continuation_run_follows_its_first_red, case_classified_seven_leave_two_under_min_sample,
                  case_sustained_miss_files_again_next_week, case_fix_forwards_reported_never_alerted,
                  case_rca_cites, case_unreadable_source_exits_1, case_missing_rca_dir_or_labels_exits_1,
-                 case_old_head_argument_still_runs):
+                 case_old_head_argument_still_runs, case_nightly_red_streak_files_once_per_workflow,
+                 case_green_night_ends_the_streak, case_unreadable_schedule_source_exits_1):
         with tempfile.TemporaryDirectory() as tmp:
             case(Path(tmp))
     print(f"\n{'FAIL' if FAILS else 'PASS'}: {len(FAILS)} failed")
