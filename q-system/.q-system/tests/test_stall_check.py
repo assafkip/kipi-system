@@ -28,6 +28,7 @@ import re
 import shutil
 import subprocess
 import sys
+import types
 
 import pytest
 
@@ -53,7 +54,9 @@ def _env(tmp_path, **extra):
                KIPI_HEARTBEAT_DIR=str(tmp_path / "hb"), KIPI_STALL_CHECK_NOW=CAPTURED_AT,
                # The lanes dir too (PR #1103 review r1, minor 2): stall-check reads
                # markers now, and the founder's live lanes turned a green run red.
-               KIPI_LANES_DIR=str(tmp_path / "lanes"))
+               KIPI_LANES_DIR=str(tmp_path / "lanes"),
+               # The worker log too (ASK-7556): never the founder's live log.
+               KIPI_STALL_CHECK_WORKER_LOG=str(tmp_path / "worker.log"))
     env.pop("PYTEST_CURRENT_TEST", None)
     env.update(extra)
     return env
@@ -143,6 +146,139 @@ def test_under_three_merged_prs_is_incomplete_not_clean(tmp_path):
 def test_apply_refused_with_fixture(tmp_path):
     proc = _run(CHECK, ["run", "--fixture", str(FIX), "--apply"], _env(tmp_path))
     assert proc.returncode == 2 and "refused" in proc.stderr
+
+
+# --------------------------------------------------------------------------- ASK-7556
+
+def _worker_log(runs, refusals=()):
+    """10 run-result rows inside CAPTURED_AT's 4h window; check + WARN per refusal."""
+    lines = []
+    for n, pr in enumerate(runs):
+        lines.append(f"2026-12-11T16:{n:02d}:00Z run-result ASK-{7000 + n} "
+                     f"session=none pr={pr}")
+    for n, check in enumerate(refusals):
+        ts = f"2026-12-11T16:{30 + n:02d}:00Z"
+        lines.append(f"🥊 {check}: refusing the commit")
+        lines.append(f"{ts} WARN: ASK-{8000 + n}: the commit of the runner's edits was "
+                     f"refused (see /tmp/linear-worker.log); edits left in /tmp/ASK-{8000 + n}")
+    return "\n".join(lines) + "\n"
+
+
+def _fixture_with_log(tmp_path, log_text):
+    fx = tmp_path / "fx"
+    shutil.copytree(FIX, fx)
+    (fx / "linear-worker.log").write_text(log_text)
+    return fx
+
+
+def _mutant(old, new):
+    src = CHECK.read_text()
+    assert old in src
+    ns = {"__name__": "stall_check_mutant", "__file__": str(CHECK)}
+    exec(compile(src.replace(old, new, 1), str(CHECK), "exec"), ns)
+    return ns
+
+
+def test_consumer_fixture_prints_one_line_with_the_dominant_reason(tmp_path):
+    log = _worker_log(["none"] * 8 + ["123", "124"], ["linear-identity"] * 6)
+    proc = _check(tmp_path, fixture=_fixture_with_log(tmp_path, log))
+    lines = [l for l in proc.stdout.splitlines() if "CONSUMER-FAILING" in l]
+    assert len(lines) == 1, proc.stdout + proc.stderr
+    assert "linear-identity" in lines[0] and "6" in lines[0], lines[0]
+    assert proc.stdout.index("CONSUMER-FAILING") < proc.stdout.index("STALLED"), proc.stdout
+
+
+def test_two_pr_none_in_ten_prints_no_consumer_line(tmp_path):
+    log = _worker_log(["none"] * 2 + ["123"] * 8)
+    proc = _check(tmp_path, fixture=_fixture_with_log(tmp_path, log))
+    assert "CONSUMER-FAILING" not in proc.stdout, proc.stdout + proc.stderr
+
+
+def test_consumer_only_dry_run_exits_red(tmp_path):
+    # Review r2 major: an unattended dry run must distinguish detection from a
+    # clean run even when the consumer is the only thing failing.
+    fx = _fixture_with_log(tmp_path, _worker_log(["none"] * 8 + ["123", "124"]))
+    for path in fx.glob("*.open.json"):
+        path.write_text("[]")
+    (fx / "linear.issues.json").write_text("[]")
+    proc = _check(tmp_path, fixture=fx)
+    assert "CONSUMER-FAILING" in proc.stdout, proc.stdout + proc.stderr
+    assert "STALLED" not in proc.stdout, proc.stdout + proc.stderr
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+
+
+def test_consumer_only_dry_run_exit_mutant(tmp_path, monkeypatch):
+    fx = _fixture_with_log(tmp_path, _worker_log(["none"] * 8 + ["123", "124"]))
+    for path in fx.glob("*.open.json"):
+        path.write_text("[]")
+    (fx / "linear.issues.json").write_text("[]")
+    for key in ("KIPI_STALL_CHECK_STATE", "KIPI_HEARTBEAT_DIR", "KIPI_LANES_DIR"):
+        monkeypatch.setenv(key, str(tmp_path / key))
+    monkeypatch.setenv("KIPI_STALL_CHECK_NOW", CAPTURED_AT)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    mut = _mutant("(stalled or failure) and not args.apply",
+                  "stalled and not args.apply")
+    args = types.SimpleNamespace(fixture=str(fx), apply=False, repo=None, dump_raw=None)
+    assert mut["cmd_run"](args) == 0, "the consumer-only exit mutant survived"
+
+
+def test_consumer_ratio_boundaries_and_mutants():
+    sc = _load("stall_check_consumer_ratio", CHECK)
+    half = {"runs": 10, "pr_none": 5, "refusals": 0, "checks": {}}
+    assert sc.consumer_failure(half) is None
+    assert sc.consumer_failure(dict(half, pr_none=6))["reason"] == "pr=none"
+    assert sc.consumer_failure({"runs": 9, "pr_none": 9, "refusals": 0,
+                                "checks": {}}) is None
+    # One mutant per decision point: exactly half, and the 10-run floor.
+    over = _mutant('outcome["pr_none"] * 2 > runs', 'outcome["pr_none"] * 2 >= runs')
+    assert over["consumer_failure"](half) is not None, "the 5-of-10 mutant survived"
+    floor = _mutant("CONSUMER_MIN_RUNS = 10", "CONSUMER_MIN_RUNS = 9")
+    assert floor["consumer_failure"]({"runs": 9, "pr_none": 9, "refusals": 0,
+                                      "checks": {}}) is not None, "the 9-run mutant survived"
+
+
+def test_refusal_majority_is_independent_and_needs_most_lines():
+    sc = _load("stall_check_consumer_refusals", CHECK)
+    split = {"runs": 10, "pr_none": 0, "refusals": 6,
+             "checks": {"linear-identity": 3, "verify": 3}}
+    assert sc.consumer_failure(split) is None
+    majority = {"runs": 10, "pr_none": 0, "refusals": 6,
+                "checks": {"linear-identity": 4, "verify": 2}}
+    failure = sc.consumer_failure(majority)
+    assert failure["reason"] == "linear-identity" and failure["reason_count"] == 4
+    mut = _mutant("top_n * 2 > refusals", "top_n > 0")
+    assert mut["consumer_failure"](split) is not None, "the any-check mutant survived"
+
+
+def test_pr_none_only_failure_is_not_attributed_to_a_minority_check():
+    # Review r2 minor: a named check without a majority is not the reason.
+    sc = _load("stall_check_consumer_reason", CHECK)
+    outcome = {"runs": 10, "pr_none": 8, "refusals": 4, "checks": {"verify": 1}}
+    failure = sc.consumer_failure(outcome)
+    assert (failure["reason"], failure["reason_count"]) == ("pr=none", 8)
+    assert sc.consumer_detail(failure) == "8 of 10 runs ended pr=none"
+    mut = _mutant("if majority_bad else", "if top else")
+    assert mut["consumer_failure"](outcome)["reason"] == "verify", \
+        "the minority-check attribution mutant survived"
+
+
+def test_consumer_alert_dedupes_on_the_refusing_check(monkeypatch):
+    sc = _load("stall_check_consumer_fp", CHECK)
+    a2l = _load("alert_to_linear_consumer_fp", SCRIPTS / "alert-to-linear.py")
+    sent = []
+
+    class Done:
+        returncode = 0
+
+    monkeypatch.setattr(sc.subprocess, "run",
+                        lambda argv, env=None: sent.append(argv[-1]) or Done())
+    base = {"runs": 10, "pr_none": 8, "refusals": 6, "refusal_count": 6}
+    sc.notify_consumer(dict(base, reason="linear-identity", reason_count=6))
+    sc.notify_consumer(dict(base, runs=12, pr_none=10, refusals=9,
+                            reason="linear-identity", reason_count=9))
+    sc.notify_consumer(dict(base, refusals=2, reason="verify", reason_count=2))
+    assert len(sent) == 3
+    assert len({a2l.fingerprint(m) for m in sent}) == 2, sent
 
 
 def test_p85_is_nearest_rank_and_needs_three():
@@ -243,6 +379,7 @@ def _apply_run(monkeypatch, tmp_path, notify_failures):
     sc = _load(f"stall_check_apply_{notify_failures}", CHECK)
     monkeypatch.setenv("KIPI_STALL_CHECK_STATE", str(tmp_path / "state"))
     monkeypatch.setenv("KIPI_STALL_CHECK_NOW", CAPTURED_AT)
+    monkeypatch.setenv("KIPI_STALL_CHECK_WORKER_LOG", str(tmp_path / "worker.log"))
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     monkeypatch.setattr(sc, "read_repo", lambda repo, fx: _fixture_repo(repo))
     monkeypatch.setattr(sc, "read_issues", lambda fx: json.loads(
