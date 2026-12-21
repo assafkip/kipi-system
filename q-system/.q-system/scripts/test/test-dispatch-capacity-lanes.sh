@@ -27,6 +27,8 @@
 #   9 a repo whose last dry pick answered 0 ready is left out of pick_list for the
 #     hour; one that answered 3 is not (ASK-7444 part a)
 #   10 past the hour, or after a count above 0, it is asked again
+#   12 a 0 counted with this repo's own tickets excluded (a capacity pass, a branch
+#      hold here) is not remembered; N8 and N9 drop each arm
 #   N1 a gate that ignores capacity starts runs at capacity 0, and case 2 catches it
 #   N2 an exclusion that ignores live issues re-picks the live ticket, and case 1 catches it
 #   N3 a selection that enters only busy repos (the #1295 shape) starts nothing in a
@@ -205,6 +207,7 @@ picklist() {  # picklist <dispatch file> <now>; prints the rotation names pick_l
   sed -n '/^pick_list() {$/,/^}$/p' "$f" > "$WORK/picklist.sh"
   grep -q 'empty_repo_recent' "$WORK/picklist.sh" || { echo "FATAL: pick_list no longer reads the empty-repo memory"; exit 1; }
   grep -q 'empty_repo_note "$TARGET_NAME" "$READY_N"' "$f" || { echo "FATAL: the nothing-ready exit no longer writes the empty-repo memory"; exit 1; }
+  grep -q 'empty_repo_count_is_whole "$TARGET_PATH" $PICK_EXCLUDE' "$f" || { echo "FATAL: the writer no longer checks the exclusion list"; exit 1; }
   KIPI_DISPATCH_NOW="$2" bash -c '
     set -uo pipefail
     W="$1"; REPO=/repos/home; HOME="$W"; PREFLIGHT="$W/preflight-pass.sh"
@@ -239,6 +242,26 @@ out="$(empty_cases "$DISPATCH")"
 [ "$out" = "home beta|home alpha beta|home alpha beta" ] \
   && ok "10 past the hour, or once it answers a count above 0, the repo is asked again" \
   || bad "10 the empty-repo memory expires and is cleared" "rotations: [$out]"
+
+# Case 12 (PR #1361 r1 major): a 0 counted with this repo's own tickets excluded is
+# not "empty". The REAL empty_repo_count_is_whole, with a hold file of two rows.
+whole() {  # whole <dispatch file>; prints y/n for five passes
+  picklist "$1" 1000 >/dev/null
+  printf 'ASK-50\t900\t/repos/alpha\nASK-51\t900\t/repos/beta\nASK-52\t900\t\n' > "$WORK/held.tsv"
+  bash -c '
+    BRANCH_REFUSED_FILE="$1/held.tsv"; say() { :; }; . "$2"
+    t() { if empty_repo_count_is_whole "$@"; then printf y; else printf n; fi; }
+    CAPACITY_LANE=0 t /repos/alpha
+    CAPACITY_LANE=1 t /repos/alpha
+    CAPACITY_LANE=0 t /repos/alpha ASK-51
+    CAPACITY_LANE=0 t /repos/alpha ASK-51 ASK-50
+    CAPACITY_LANE=0 t /repos/alpha ASK-52
+    CAPACITY_LANE=0 t /repos/alpha ASK-99' _ "$WORK" "$WORK/empty.sh"
+}
+out="$(whole "$DISPATCH")"
+[ "$out" = "ynynnn" ] \
+  && ok "12 a 0 is remembered only from a rotation pass with no exclusion that could hold this repo's tickets" \
+  || bad "12 the exclusion guard" "answers (none, capacity, other repo's hold, own hold, unplaced hold, unknown id): [$out]"
 
 # --- negative self-tests: each mutant must make a case above go red ----------
 echo "== mutants"
@@ -297,6 +320,20 @@ else
   [ "${out%%|*}" != "home beta" ] \
     && ok "N5 a memory that keeps any count skips beta, which has 3 ready ($out), so case 9 is load-bearing" \
     || bad "N5 the any-count mutant behaves like the fix" "rotations: [$out]"
+fi
+
+# N8: the capacity-lane arm dropped. N9: the own-repo arm dropped.
+sed 's/\[ "\${CAPACITY_LANE:-0}" != "1" \] || return 1/true/' "$DISPATCH" > "$WORK/mut-cap.sh"
+sed 's/grep -qxF -e "\$target" -e .?. \&\& return 1/false/' "$DISPATCH" > "$WORK/mut-own.sh"
+if cmp -s "$DISPATCH" "$WORK/mut-cap.sh" || cmp -s "$DISPATCH" "$WORK/mut-own.sh"; then
+  bad "N8/N9 the exclusion-guard mutants could not be made (the lines moved)"
+else
+  out="$(whole "$WORK/mut-cap.sh")"
+  [ "$out" != "ynynnn" ] && ok "N8 a guard that trusts a capacity pass's 0 answers [$out], so case 12 is load-bearing" \
+    || bad "N8 the capacity mutant behaves like the fix" "[$out]"
+  out="$(whole "$WORK/mut-own.sh")"
+  [ "$out" != "ynynnn" ] && ok "N9 a guard that ignores this repo's holds answers [$out], so case 12 is load-bearing" \
+    || bad "N9 the own-hold mutant behaves like the fix" "[$out]"
 fi
 
 echo "== $PASS passed, $FAIL failed"

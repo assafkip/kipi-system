@@ -925,6 +925,26 @@ empty_repo_note() {  # empty_repo_note <name> <ready count>: remember a 0, forge
     || { rm -f "$tmp" 2>/dev/null; say "empty-repo memory: could not write $EMPTY_REPOS_FILE; $1 will be asked again next pass"; }
   return 0
 }
+# A 0 COUNTED WITH THIS REPO'S OWN TICKETS LEFT OUT IS NOT "EMPTY" (PR #1361 r1,
+# major). The worker drops KIPI_PICK_EXCLUDE ids before it counts, so a capacity
+# pass (its repo's live runs excluded) or a pass with a branch hold in this repo
+# can read 0 while the repo has ready work; measured 2026-12-18 to 12-21, 9 such
+# 0s were followed by a dispatch in the same repo inside the hour. So a capacity
+# pass never writes the memory, and a rotation pass writes it only when no
+# excluded id is held for this repo. An id this cannot place (a hold row with no
+# repo, or not in the hold file) counts as this repo's: the safe direction is
+# asking again.
+empty_repo_count_is_whole() {  # empty_repo_count_is_whole <target path> <excluded ids...>
+  local target="$1" id where
+  shift
+  [ "${CAPACITY_LANE:-0}" != "1" ] || return 1
+  for id in "$@"; do
+    where="$(awk -F'\t' -v i="$id" '$1 == i { print ($3 == "" ? "?" : $3) }' "${BRANCH_REFUSED_FILE:-/dev/null}" 2>/dev/null)"
+    [ -n "$where" ] || return 1
+    printf '%s\n' "$where" | grep -qxF -e "$target" -e '?' && return 1
+  done
+  return 0
+}
 # --- EMPTY-REPO MEMORY:END ---
 
 # The rotation with every refused repo removed. Emits `name<TAB>path`.
@@ -2144,7 +2164,9 @@ if [ -z "$NEXT" ]; then
   # Only when the worker answered (rc 0) and printed a count: an infra failure or a
   # changed line is no evidence the repo is empty, so it is asked again next pass.
   READY_N="$(printf '%s' "$WORK_OUT" | grep -oE 'worker: [0-9]+ ready issue' | head -1 | grep -oE '[0-9]+')"
-  [ "$WORK_RC" != "0" ] || [ -z "$READY_N" ] || empty_repo_note "$TARGET_NAME" "$READY_N"
+  # shellcheck disable=SC2086  # PICK_EXCLUDE is one space-joined list of ids
+  [ "$WORK_RC" != "0" ] || [ -z "$READY_N" ] || ! empty_repo_count_is_whole "$TARGET_PATH" $PICK_EXCLUDE \
+    || empty_repo_note "$TARGET_NAME" "$READY_N"
   exit 0
 fi
 
