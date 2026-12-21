@@ -2210,5 +2210,36 @@ class TestQ2DuplicateStateIsNotOpen(unittest.TestCase):
         self.assertIn("duplicate", seen["f"]["state"]["type"]["nin"])
 
 
+class TestHeldAlertsAreLeftOut(unittest.TestCase):
+    """`linear-alert-triage.py count`: held alerts leave the per-project count
+    (ASK-7845). count_open is pure, fed hand-built issues."""
+
+    ALERT = "Filed automatically.\n\n<!-- kipi-alert-fingerprint: fp1 -->"
+
+    @staticmethod
+    def issue(project, desc="work", labels=()):
+        return {"description": desc, "project": {"name": project},
+                "labels": {"nodes": [{"name": n} for n in labels]}}
+
+    def test_held_alert_is_counted_apart(self):
+        i, A = self.issue, self.ALERT
+        per, held = triage.count_open([
+            i("kipi-system"), i("kipi-system", A),          # work, open unheld alert
+            i("kipi-system", A, ("triage:held",)),            # held: left out
+            i("chief", A, ("triage:held",)), i(None)])
+        self.assertEqual(per["kipi-system"], 2)
+        self.assertNotIn("chief", per)
+        self.assertEqual(per["(no project)"], 1)
+        self.assertEqual(held, 2)
+        self.assertIn("left out: 2 held alert(s)", triage.render_count(per, held))
+
+    def test_a_held_label_on_ordinary_work_is_still_counted(self):
+        per, held = triage.count_open([self.issue("kipi-system", "work", ("triage:held",))])
+        self.assertEqual((per["kipi-system"], held), (1, 0))
+
+    def test_the_cli_has_the_count_verb(self):
+        self.assertEqual(triage.build_parser().parse_args(["count"]).verb, "count")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
