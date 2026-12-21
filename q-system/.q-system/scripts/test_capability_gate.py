@@ -661,6 +661,22 @@ def sec_runner():
               rc == 1 and "FAIL: buried-cause-xyz" in out and "filler30" in out)
         check("runner: only FAIL lines are lifted, not the PASS lines around them",
               "early-pass-xyz" not in out and "filler5\n" not in out)
+    # ASK-7844: the evidence a bash suite prints on the indented line UNDER its
+    # FAIL line comes along; a line at the FAIL line's own indent does not.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = make_repo(tmp)
+        body = ['print("  FAIL names-the-drops")', 'print("     why-detail-xyz")',
+                'print("  ok   sibling-at-same-indent-xyz")']
+        body += [f'print("  ok   filler{i}")' for i in range(1, 31)]
+        rel = add_test(root, "q-system/.q-system/scripts/test_detail.py",
+                       "\n".join(body) + "\nimport sys; sys.exit(1)")
+        m = base_manifest(expected_tests=[entry(rel)])
+        write_manifest(root, m)
+        rc, out = run_gate(root)
+        check("runner: the indented detail under a lifted FAIL line is printed too",
+              rc == 1 and "FAIL names-the-drops" in out and "why-detail-xyz" in out)
+        check("runner: a same-indent line after a FAIL line is not lifted",
+              "sibling-at-same-indent-xyz" not in out)
     with tempfile.TemporaryDirectory() as tmp:
         root = make_repo(tmp)
         body = [f'print("  FAIL: flood{i}")' for i in range(1, 101)]

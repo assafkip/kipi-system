@@ -786,14 +786,35 @@ def failure_tail(text):
     See FAIL_LINE for why the tail alone hid a red test's cause."""
     lines = text.splitlines()
     tail = lines[-TAIL_LINES:]
-    early = [ln for ln in lines[:-TAIL_LINES] if FAIL_LINE.match(ln)]
+    above = lines[:-TAIL_LINES]
+    early = [i for i, ln in enumerate(above) if FAIL_LINE.match(ln)]
     if not early:
         return "\n".join(tail)
+    shown = [ln for i in early[:FAIL_LINES_CAP] for ln in (above[i], *fail_detail(above, i))]
     if len(early) > FAIL_LINES_CAP:
-        early = early[:FAIL_LINES_CAP] + [
-            f"... {len(early) - FAIL_LINES_CAP} more FAIL lines not shown"]
-    return "\n".join(["FAIL lines above the tail:", *early,
+        shown.append(f"... {len(early) - FAIL_LINES_CAP} more FAIL lines not shown")
+    return "\n".join(["FAIL lines above the tail:", *shown,
                       f"last {TAIL_LINES} lines:", *tail])
+
+
+# THE WHY UNDER A FAIL LINE (ASK-7844). The bash suites print the assertion name
+# on the FAIL line and the evidence on the indented line under it. Lifting only
+# the FAIL line kept the name and dropped the evidence: main went red twice on
+# 2026-12-21 as "FAIL names the out-of-repo issues it dropped" while the line
+# under it, which prints the worker's own output, never reached the log, and
+# the cause could not be read from CI. So up to FAIL_DETAIL_LINES lines that are
+# indented deeper than their FAIL line come along, each cut at FAIL_DETAIL_CHARS.
+FAIL_DETAIL_LINES, FAIL_DETAIL_CHARS = 2, 600
+
+
+def fail_detail(lines, i):
+    indent = len(lines[i]) - len(lines[i].lstrip())
+    out = []
+    for ln in lines[i + 1:i + 1 + FAIL_DETAIL_LINES]:
+        if not ln.strip() or FAIL_LINE.match(ln) or len(ln) - len(ln.lstrip()) <= indent:
+            break
+        out.append(ln[:FAIL_DETAIL_CHARS])
+    return out
 
 
 CAPGATE_WORKERS_ENV = "KIPI_CAPGATE_WORKERS"
