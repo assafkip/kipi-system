@@ -15,20 +15,39 @@ A PR waits on GitHub when all of these hold:
 Anything else (head moved, conflict, CI red, no CI at all) is not waiting: the
 closer keeps its own exit for that state, so nothing is kept forever by this.
 
-Stdlib only, no I/O but the one verdict file read. Never a live write.
+Stdlib plus ci-redrive.py's slot rule; no I/O but the one verdict file read. Never a write.
 """
 from __future__ import annotations
 
+import importlib.util
 import json
-import re
 from pathlib import Path
 
 APPROVES = ("APPROVE", "APPROVE WITH NITS")
-# The same rule as ci-redrive.py REVIEWER_CONTEXT_RE: kipi/*-approved statuses are the
-# reviewer's verdict slots, not CI. Counting them made a capped verdict read "CI red".
-REVIEWER_SLOT = re.compile(r"^kipi/[a-z0-9-]+-approved$")
 GREEN_RUN = {"SUCCESS", "NEUTRAL", "SKIPPED"}
 RUNNING = {"PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"}
+
+
+_SLOT = []
+
+
+def is_reviewer_slot(name: str) -> bool:
+    # IMPORTED, NOT COPIED (pr-owner.py ci_redrive, PR #659 round 1): which contexts are an
+    # engine's verdict slot is ci-redrive.py's rule. A hardcoded copy read a third engine's
+    # slot as red CI. Loaded from beside this file, so a test's temp tree carries both.
+    if not _SLOT:
+        spec = importlib.util.spec_from_file_location("ci_redrive_for_approved_waits",
+                                                      str(Path(__file__).resolve().parent / "ci-redrive.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _SLOT.append(mod.is_reviewer_slot)
+    return _SLOT[0](name)
+
+
+def approved_at(rec: dict, head: str) -> bool:
+    """A usable APPROVE recorded for exactly this head sha."""
+    rec = rec if isinstance(rec, dict) else {}
+    return bool(head) and rec.get("verdict") in APPROVES and rec.get("head_sha") == head
 
 
 def record(reviews: Path | str | None, slug: str, pr_number) -> dict:
@@ -47,8 +66,7 @@ def ci_word(rollup) -> str:
     """"green" | "pending" | "red" | "none" for a statusCheckRollup. Reviewer slots skipped."""
     red = running = seen = 0
     for c in rollup or []:
-        name = (c.get("name") or c.get("context") or "").strip()
-        if REVIEWER_SLOT.match(name):
+        if is_reviewer_slot(c.get("name") or c.get("context") or ""):
             continue
         seen += 1
         if c.get("__typename") == "CheckRun" or "conclusion" in c:
@@ -76,8 +94,7 @@ def waits_on(rec: dict, head: str, mergeable: str, ci: str, draft: bool = False)
     MERGEABLE / CONFLICTING / UNKNOWN: only CONFLICTING is a conflict, because UNKNOWN is
     GitHub not having computed it yet, and a close on a guess is the defect itself.
     """
-    rec = rec if isinstance(rec, dict) else {}
-    if not head or rec.get("verdict") not in APPROVES or rec.get("head_sha") != head:
+    if not approved_at(rec, head):
         return ""
     if (mergeable or "").upper() == "CONFLICTING" or draft:
         return ""

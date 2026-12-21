@@ -104,6 +104,63 @@ def test_close_at_73h_after_the_line_with_no_push():
     assert keys(d["close"]) == ["assafkip/kipi-system#1073"] and d["file"] == []
 
 
+
+# ---------------------------------------------------------------- approved waits (ASK-3866)
+# A PR approved at its CURRENT head, with no conflict and CI pending or green, waits on
+# GitHub; idle age is no reason to close it. RED ON MAIN: the sweep never read approval
+# and closed it 72h after its line. The verdict file sits under tmp_path, never the live
+# ~/.config/kipi/pr-reviews.
+HEAD_1073 = "d" * 40
+
+
+def approved_1073(tmp_path, ci="SUCCESS", mergeable="MERGEABLE", head=HEAD_1073):
+    pr = json.loads(json.dumps(PR_1073))
+    pr.update(headRefOid=HEAD_1073, mergeable=mergeable, isDraft=False)
+    for c in pr["statusCheckRollup"]:
+        if c.get("name") == "validate":
+            c["conclusion"] = ci
+    (tmp_path / "assafkip_kipi-system__pr-1073.verdict.json").write_text(json.dumps(
+        {"verdict": "APPROVE", "usable": True, "head_sha": head}))
+    return pr
+
+
+def test_an_approved_pr_waiting_on_github_is_kept_not_closed(tmp_path):
+    now = LAST_1073 + timedelta(hours=100)
+    pr = approved_1073(tmp_path)
+    d = sweep.plan_pr_lines([pr], {"assafkip/kipi-system#1073": entry(73, now=now)}, ctx(reviews=tmp_path), now)
+    assert d["close"] == []
+    assert [(k, w.split(":")[0]) for k, w in d["keep"]] == [("assafkip/kipi-system#1073", "PR #1073 waits on GitHub")]
+    assert "approved at its head dddddddd" in d["keep"][0][1]
+
+
+def test_approved_but_ci_red_or_conflicting_or_older_head_still_closes(tmp_path):
+    now = LAST_1073 + timedelta(hours=100)
+    for kw in ({"ci": "FAILURE"}, {"mergeable": "CONFLICTING"}, {"head": "e" * 40}):
+        pr = approved_1073(tmp_path, **kw)
+        d = sweep.plan_pr_lines([pr], {"assafkip/kipi-system#1073": entry(73, now=now)}, ctx(reviews=tmp_path), now)
+        assert keys(d["close"]) == ["assafkip/kipi-system#1073"], kw
+
+
+
+def test_the_run_hands_the_verdict_dir_to_the_decision(tmp_path, monkeypatch):
+    """stuck_prs() is what the job runs: it must pass REVIEWS_DIR, or the wait is never read."""
+    now = LAST_1073 + timedelta(hours=100)
+    pr = approved_1073(tmp_path)
+    lines = tmp_path / "pr-lines.json"
+    lines.write_text(json.dumps({"assafkip/kipi-system#1073": entry(73, now=now)}))
+    monkeypatch.setattr(sweep, "PR_LINES_PATH", lines)
+    monkeypatch.setattr(sweep, "REVIEWS_DIR", tmp_path)
+    monkeypatch.setattr(sweep, "pr_owners", lambda *a, **k: {})
+    monkeypatch.setattr(sweep, "pr_fixers", lambda *a, **k: {})
+    seen = {"excluded": {}, "prs": [pr], "extra": {}, "paths": {"assafkip/kipi-system": str(tmp_path)},
+            "read": {"assafkip/kipi-system"}}
+    out = sweep.stuck_prs(None, seen, str(tmp_path), now, False, [])
+    assert out["close"] == [] and out["keep"][0].startswith("assafkip/kipi-system#1073: PR #1073 waits on GitHub")
+
+def test_the_sweep_asks_for_the_fields_the_wait_reads():
+    for field in ("headRefOid", "mergeable", "isDraft", "statusCheckRollup"):
+        assert field in sweep.PR_FIELDS.split(",")
+
 def test_no_close_at_71h():
     now = LAST_1073 + timedelta(hours=100)
     d = sweep.plan_pr_lines([PR_1073], {"assafkip/kipi-system#1073": entry(71, now=now)}, ctx(), now)

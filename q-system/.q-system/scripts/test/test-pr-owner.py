@@ -225,6 +225,45 @@ check("lessons batch all on base -> close-superseded", act_of(sup)["action"], "c
 check("lessons batch with one entry not on base -> not superseded",
       act_of({**sup, "lessons": {"batch": 19, "on_base": 18}})["action"] != "close-superseded", True)
 
+print("-- approved at its head waits on GitHub, never a close (ASK-3866)")
+# kipi-system #1304: a delta APPROVE recorded for its head, auto-merge armed, CI running,
+# and kipi/reviewer-approved still pending "cap". RED ON MAIN: the cap read as red and
+# the PR closed. The record is the real file decide() reads, under this test's temp dir.
+def verdict_file(p, verdict="APPROVE", head=None):
+    d = Path(os.environ["KIPI_STATE_DIR"]) / "pr-reviews"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{p['slug'].replace('/', '_')}__pr-{p['number']}.verdict.json").write_text(json.dumps(
+        {"verdict": verdict, "usable": True, "head_sha": head or p["head"], "usable_round": 4}))
+    return p
+capped = ("cap", "review cap reached (3); needs a human decision")
+aw_pr = verdict_file(pr(number=1304, branch="sana/ask-7323", title="x (ASK-7323)", reviewer=capped))
+d = act_of(aw_pr, {"ASK-7323": ticket("ASK-7323")})
+check("approved at head, cap status, CI green, mergeable -> wait, not close-requeue", d["action"], "wait")
+check("the kept line names the PR and what it waits on",
+      d["reason"].startswith("PR #1304 waits on GitHub: approved at its head a6de9861"), True)
+lane_aw = verdict_file(pr(number=1305, branch="sana/ask-901-slug", title="lane", reviewer=capped))
+check("approved at head on a lane branch -> wait, not close-requeue",
+      act_of(lane_aw, {"ASK-901": ticket("ASK-901")})["action"], "wait")
+none_aw = verdict_file(pr(number=1346, branch="sana/review-escape-diff", title="x", reviewer=capped))
+check("approved at head, no ticket in the branch -> wait, not close-comment", act_of(none_aw)["action"], "wait")
+sup_aw = verdict_file(pr(number=1307, branch="lessons/weekly-2026-12-21", title="chore(lessons)", reviewer=capped,
+                         ci="running", ci_names=["validate"], touches_ledger=True, lessons={"batch": 3, "on_base": 3}))
+check("approved at head, CI running, lessons all on base -> wait, not close-superseded", act_of(sup_aw)["action"], "wait")
+check("control: approved at an OLDER head, cap -> red as today (a rework round)",
+      act_of(verdict_file(pr(number=1308, branch="sana/ask-7323", title="x", reviewer=capped), head="f" * 40),
+             {"ASK-7323": ticket("ASK-7323")})["action"], "rework")
+check("control: approved at head but CI red -> red as today (ci-redrive.py and the rework round own it)",
+      act_of(verdict_file(pr(number=1309, branch="sana/ask-7323", title="x", reviewer=capped, ci="red",
+                             ci_names=["validate=FAILURE"])), {"ASK-7323": ticket("ASK-7323")})["action"], "rework")
+d = act_of(verdict_file(pr(number=1310, mergeable="CONFLICTING", reviewer=capped)),
+           {"ASK-2540": ticket("ASK-2540", "completed")})
+check("control: approved at head but CONFLICTING -> close-comment as today", d["action"], "close-comment")
+check("a cap status is not red when an APPROVE is recorded for the head (only the conflict is named)",
+      "review cap" not in d["reason"] and "conflicts with main" in d["reason"], True)
+check("control: approved at head and BEHIND -> still update-branch",
+      act_of(verdict_file(pr(number=1311, reviewer=("approved", "APPROVE"), merge_state="BEHIND")),
+             {"ASK-2540": ticket("ASK-2540")})["action"], "update")
+
 print("-- forks are never acted on (PR #659 round 1, major 1)")
 LOOKED: list[str] = []
 

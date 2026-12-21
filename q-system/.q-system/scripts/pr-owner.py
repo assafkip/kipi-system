@@ -498,6 +498,21 @@ def ci_redrive():
     return _CI
 
 
+_AW = None
+
+
+def approved_waits():
+    # ASK-3866: the one "approved at its head and waiting on GitHub" answer, shared with
+    # cap-ladder.py and stall-sweep.py, so the three closers cannot disagree about it.
+    global _AW
+    if _AW is None:
+        spec = importlib.util.spec_from_file_location("approved_waits_for_pr_owner", SCRIPTS / "approved_waits.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _AW = mod
+    return _AW
+
+
 def ci_state(rollup) -> tuple[str, list]:
     """("green"|"running"|"red"|"none", names). Engine verdict slots are not CI.
 
@@ -983,9 +998,17 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     if pr.get("ladder"):
         return {"action": "ladder", "reason": pr["ladder"] + "; cap-ladder.py takes it, pr-owner writes nothing"}
     rv, rv_desc = pr.get("reviewer", ("unreviewed", ""))
+    # APPROVED AT ITS HEAD WAITS ON GITHUB (ASK-3866). The verdict record, not the status:
+    # #1304 carried a delta APPROVE for its head while kipi/reviewer-approved still said
+    # "cap", and a cap read as red is a close. `kept` is never a merge; it only takes the
+    # close exits away. Head moved, conflict or CI red is not kept, so those keep theirs.
+    aw = approved_waits()
+    rec = aw.record(worker_state_dir() / "pr-reviews", pr["slug"], pr["number"])
+    ci_now = "green" if pr["ci"] == "green" or (pr["ci"] == "none" and pr.get("no_ci") is True) else pr["ci"]
+    kept = aw.waits_on(rec, pr["head"], pr["mergeable"], ci_now, draft=pr["draft"])
 
     lv = pr.get("lessons")
-    if lv and lv["batch"] and lv["on_base"] == lv["batch"]:
+    if lv and lv["batch"] and lv["on_base"] == lv["batch"] and not kept:
         return {"action": "close-superseded",
                 "reason": f"every entry this batch adds to {LEDGER} is already on {pr['base']} ({lv['on_base']} of {lv['batch']})"}
 
@@ -1019,7 +1042,7 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
         red.append("conflicts with " + pr["base"])
     if rv == "rejected":
         red.append(f"review: {rv_desc}")
-    if rv == "cap":
+    if rv == "cap" and not aw.approved_at(rec, pr["head"]):
         red.append(f"review cap: {rv_desc}")
     behind = False
     held = why_more = ""
@@ -1067,6 +1090,10 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
                     + f"{ci_said} and never reviewed; this run's one review is spent"}
         return {"action": "review", "held": held, "held_write": "review",
                 "reason": held or f"{ci_said}, no reviewer verdict at this head"}
+    if kept and not behind:
+        # BEHIND still goes on to update-branch below: that is a move, not a close.
+        return {"action": "wait", "reason": f"PR #{pr['number']} waits on GitHub: {kept}; pr-owner closes "
+                                            f"no PR that is approved at its head"}
     why = "; ".join(red) if red else f"approved, {ci_said}, conflict-free, BEHIND {pr['base']}"
     word = "behind" if behind else "red"
 
