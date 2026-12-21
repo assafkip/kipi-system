@@ -207,7 +207,13 @@ promise("P55", "after merge-bypass-gate.py, the merge is asked of spec-merge-gat
 promise("P56", "a registry repo outside the dispatch set is read; only the fleet's kipi-sync PRs there are owned, every other PR is printed unowned and gets no write",
         "owns ONLY their kipi-sync PRs", "printed as unowned, never acted on", "pr-owner owns only the ")
 
+promise("P57", "an approved, armed, CONFLICTING PR gets pr-restack.py at most once a day; never a fork; the run "
+        "pushes only a clean merge",
+        "whose branch is never ours to push", "at most one run per PR per RESTACK_EVERY_S",
+        "once a day per PR", "pushes only a clean merge")
+
 EXEMPT = [
+    ('"pr-restack.py"), "--only", n]', "a CLI flag of pr-restack.py, not a promise"),
     ("select `sana` branches only", "history: what the 2026-11-08 audit found in other scripts"),
     ("counts only `sana/` heads", "history: the audit"),
     ("human-shaped PR was never selected", "history: the audit"),
@@ -1630,6 +1636,24 @@ holds("P18", "gh_write refuses a close that deletes the branch, before any subpr
 holds("P30", "no temp state file is left behind in any state dir", [str(p) for p in TMP.glob("state*/*.tmp.*")], [])
 holds("P30", "the one state writer is save_state(): temp file plus rename",
       ("os.replace(tmp, path)" in SRC, len(re.findall(r"\.write_text\(json\.dumps\(state", SRC))), (True, 1))
+
+# ================================================================ restack (ASK-7759)
+print("-- an approved, armed, CONFLICTING PR is restacked, at most once a day")
+_rs_dir = Path(os.environ["KIPI_STATE_DIR"]) / "pr-reviews"
+_rs_dir.mkdir(parents=True, exist_ok=True)
+_rs_head = "b" * 40
+(_rs_dir / "o_fx__pr-1306.verdict.json").write_text(json.dumps(
+    {"verdict": "APPROVE", "usable": True, "head_sha": _rs_head}))
+_rs = {"slug": "o/fx", "repo": "fx", "path": "/fx", "number": 1306, "title": "x", "url": "",
+       "branch": "sana/ask-7444", "head": _rs_head, "base": "main", "created": NOW - 3600, "pushed": NOW - 3600,
+       "draft": False, "mergeable": "CONFLICTING", "merge_state": "DIRTY", "armed": True,
+       "ci": "green", "ci_names": [], "touches_ledger": False, "provenance": "same-repo",
+       "reviewer": ("approved", "APPROVE")}
+_dec = lambda p, st=None: po.decide(p, NOW, st or {}, lambda i: None, 1, set())["action"]
+holds("P57", "approved at head, armed, CONFLICTING, opened an hour ago -> restack", _dec(_rs), "restack")
+holds("P57", "restacked 23h ago -> not restacked again",
+      _dec(_rs, {"restacks": {"o/fx#1306": {"at": NOW - 23 * 3600}}}) != "restack", True)
+holds("P57", "the same shape from a fork -> never restack", _dec(dict(_rs, provenance="fork")) != "restack", True)
 
 # ================================================================ coverage
 print("-- coverage: every promise-shaped line of pr-owner.py has a row")
