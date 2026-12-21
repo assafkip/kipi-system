@@ -702,6 +702,10 @@ post_reviewer_status() {
     if [ "$state" = success ] && [ "$context" != "kipi/reviewer-approved" ] && command -v risk_promote >/dev/null; then
       risk_promote "$sha"
     fi
+    # ASK-7787: the advisory seat's refusal is the hold's other exit (review-risk-lib.sh).
+    if [ "$state" != success ] && [ "$context" != "kipi/reviewer-approved" ] && command -v risk_demote >/dev/null; then
+      risk_demote "$sha"
+    fi
   else
     # gh's own reason, already captured in $err: an expired reviewer token and a
     # network blip need different fixes, and "NO gate moved" alone names neither
@@ -1014,6 +1018,11 @@ except Exception: print("0")' "$_cap_rec" 2>/dev/null || echo 0)"
       reviewer_status_run gh api -X POST "repos/$STATUS_REPO_PATH/statuses/$HEAD_SHA" \
           -f state=pending -f "context=$STATUS_CONTEXT" -f "description=$CAP_MSG" >/dev/null 2>&1 \
         || echo "  WARN: could not set $STATUS_CONTEXT=pending on $HEAD_SHA" >&2
+    fi
+    # ASK-7787: an advisory seat refused at its cap gives no second signal, ever, at
+    # this head. #1345 sat held on 2026-12-21 with exactly this refusal.
+    if [ "$STATUS_CONTEXT" != "kipi/reviewer-approved" ] && command -v risk_demote >/dev/null; then
+      risk_demote "$HEAD_SHA"
     fi
   fi
   exit 0

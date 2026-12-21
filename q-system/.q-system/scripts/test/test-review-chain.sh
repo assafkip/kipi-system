@@ -40,8 +40,9 @@ cp "$SRC_DIR/pr-review-agent.sh" "$SRC_DIR/pr-verdict-lib.sh" "$SRC_DIR/repo-slu
    "$SRC_DIR/review-tier.py" "$SRC_DIR/review-risk-lib.sh" "$SK/scripts/"
 # The real table, so the chain under test is the one production reads.
 cp "$ROOT/q-system/.q-system/model-routing.json" "$SK/"
-printf '%s\n' '#!/usr/bin/env python3' 'import sys' \
-  'print({"allow": 99, "count": 0}.get(sys.argv[1], ""))' > "$SK/scripts/review-rounds.py"
+# STUB_ROUNDS / STUB_ALLOW put one run past its review cap (G5); unset, no cap ever.
+printf '%s\n' '#!/usr/bin/env python3' 'import os, sys' \
+  'print({"allow": os.environ.get("STUB_ALLOW", "99"), "count": os.environ.get("STUB_ROUNDS", "0")}.get(sys.argv[1], ""))' > "$SK/scripts/review-rounds.py"
 G -C "$WORK/skel" add -A; G -C "$WORK/skel" commit -q -m "control code"
 git -C "$WORK/skel" branch -M main
 git -C "$WORK/skel" remote add origin "https://github.com/example-owner/example-repo.git"
@@ -64,6 +65,10 @@ EOF
 APPROVE='VERDICT: APPROVE
 FINDINGS:
 END FINDINGS'
+REJECT='VERDICT: REQUEST CHANGES
+FINDINGS:
+major|SECOND_SEAT_FINDING_7787 breaks the job|FILE.txt:1
+END FINDINGS'
 # codex: behaviour per login, read from a mode file named for its CODEX_HOME.
 cat > "$STUB/codex" <<EOF
 #!/usr/bin/env bash
@@ -71,6 +76,7 @@ acct="\$(basename "\${CODEX_HOME:-none}")"
 echo "\$acct" >> "$WORK/codex.calls"
 case "\$(cat "$WORK/mode.\$acct" 2>/dev/null)" in
   ok)     printf '%s\n' "$APPROVE" ;;
+  reject) printf '%s\n' "$REJECT" ;;
   credit) echo "error: your workspace is out of credits" ;;
   *)      echo "codex crashed"; exit 1 ;;
 esac
@@ -200,5 +206,68 @@ run_case ok credit fail
 $(grep -i 'risk\|status' "$WORK/out.$n")"
 [ ! -s "$WORK/kick.calls" ] || fail "G2: a docs change kicked a second seat"
 ok "G2: docs-only change, one approval -> success, no second seat"
+
+# G4. The hold's other exit (ASK-7787, live on #1356 2026-12-21). The second seat says
+# REQUEST CHANGES on the held head: the gating record stops saying APPROVE (it takes
+# the second seat's verdict and review, so a rework reads those findings) and
+# kipi/reviewer-approved goes to failure. Before this, the record kept APPROVE and every
+# closer read the PR as "approved, waits on GitHub", which nothing ever ends.
+echo "automation/com.kipi.example-job.plist" > "$WORK/names"
+run_case ok credit fail
+[ "$(status_of)" = "state=pending" ] || fail "G4: setup did not hold: $(status_of)"
+: > "$WORK/api.calls"
+echo "credit" > "$WORK/mode..codex"; echo "reject" > "$WORK/mode..codex-alt"
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+    bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.g4" 2>&1
+[ "$(field verdict)" = "REQUEST CHANGES" ] || fail "G4: gating verdict=$(field verdict), want REQUEST CHANGES:
+$(grep -i 'risk\|status' "$WORK/out.g4")"
+[ "$(field primary_verdict)" = "APPROVE" ] || fail "G4: primary_verdict=$(field primary_verdict)"
+grep -q SECOND_SEAT_FINDING_7787 "$(field review)" || fail "G4: the gating record's review is not the second seat's: $(field review)"
+[ "$(status_of)" = "state=failure" ] || fail "G4: reviewer-approved is $(status_of), want failure:
+$(cat "$WORK/api.calls")"
+ok "G4: second seat REQUEST CHANGES on a held head -> gating record REQUEST CHANGES with its review, status failure"
+
+# G5. The second seat refused at its review cap (live on #1345 2026-12-21): no verdict
+# at this head can ever come. The gating record loses its approval (empty verdict) and
+# kipi/reviewer-approved stays pending with "cap", the string pr-owner.py hands to cap-ladder.
+run_case ok credit fail
+: > "$WORK/api.calls"
+( cd "$WORK/skel" && STUB_ROUNDS=5 STUB_ALLOW=3 HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" \
+    KIPI_NOTIFY="$STUB/notify" bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.g5" 2>&1
+grep -q "REFUSING" "$WORK/out.g5" || fail "G5: the codex run was not refused at its cap:
+$(tail -8 "$WORK/out.g5")"
+[ "$(field verdict)" = "" ] || fail "G5: gating verdict=$(field verdict), want empty"
+[ "$(field primary_verdict)" = "APPROVE" ] || fail "G5: primary_verdict=$(field primary_verdict)"
+grep "context=kipi/reviewer-approved" "$WORK/api.calls" | tail -1 | grep -q "state=pending.*cap-ladder" \
+  || fail "G5: no pending cap-ladder status on reviewer-approved:
+$(cat "$WORK/api.calls")"
+ok "G5: second seat refused at its cap -> approval withdrawn, reviewer-approved pending for cap-ladder"
+
+# G6. A low-risk approval is never demoted: the second seat's REQUEST CHANGES posts its own
+# slot only. (The demote is the hold's exit, not a new veto on every PR.)
+echo "docs/FILE.md" > "$WORK/names"
+run_case ok credit fail
+: > "$WORK/api.calls"
+echo "credit" > "$WORK/mode..codex"; echo "reject" > "$WORK/mode..codex-alt"
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+    bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.g6" 2>&1
+[ "$(field verdict)" = "APPROVE" ] || fail "G6: a docs approval was demoted to $(field verdict)"
+! grep -q "context=kipi/reviewer-approved" "$WORK/api.calls" || fail "G6: reviewer-approved was written by the second seat:
+$(cat "$WORK/api.calls")"
+ok "G6: normal-risk approval, second seat REQUEST CHANGES -> gating record and status untouched"
+
+# G7. A second seat on a NEWER head never demotes the record of an older one: the
+# primary approved head 1, the PR moved to head 2, the second seat rejects head 2.
+echo "automation/com.kipi.example-job.plist" > "$WORK/names"
+run_case ok credit fail
+echo "WORK_LINE g7" >> "$WORK/skel/FILE.txt"; G -C "$WORK/skel" commit -q -am "g7"
+git -C "$WORK/skel" rev-parse HEAD > "$WORK/head"
+: > "$WORK/api.calls"
+echo "credit" > "$WORK/mode..codex"; echo "reject" > "$WORK/mode..codex-alt"
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+    bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.g7" 2>&1
+[ "$(field verdict)" = "APPROVE" ] || fail "G7: the old head's record was demoted to $(field verdict)"
+! grep -q "context=kipi/reviewer-approved" "$WORK/api.calls" || fail "G7: reviewer-approved written for a head the primary never approved"
+ok "G7: second seat rejects a newer head -> the older head's record is untouched"
 
 echo "PASS: $PASS cases"
