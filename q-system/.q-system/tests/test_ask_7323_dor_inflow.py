@@ -109,7 +109,7 @@ def test_a_stale_fleet_key_pause_on_a_plan_plist_is_dark(tmp_path, monkeypatch):
     reasons = {label: "paused for credit: every useful run needs the fleet API key"}
     got = lh.status_problem(label, {label}, reasons=reasons, plist=plist)
     assert got[1] == "not_loaded"
-    assert "bills the plan" in got[2] and "launchctl bootstrap" in got[2]
+    assert "bills the plan" in got[2] and "enable and bootstrap" in got[2]
 
 
 def test_filing_calls_immediate_triage_before_returning(monkeypatch, tmp_path):

@@ -338,8 +338,8 @@ def status_problem(label, paused, reasons=None, plist=None):
                     "paused for the fleet API key, but its plist bills the plan "
                     "(KIPI_FLEET_API_KEYS=0), so the pause reason no longer holds. "
                     "Resume: delete its line in ~/.config/kipi/launchd-paused.txt, then "
-                    "launchctl enable and launchctl bootstrap "
-                    f"{label} (gui domain, ~/Library/LaunchAgents/{label}.plist)")
+                    f"enable and bootstrap {label} in the gui domain from "
+                    f"~/Library/LaunchAgents/{label}.plist")
         # Intentional. Reported so it stays visible, never pinged.
         return (label, "paused", "paused on purpose")
     return (label, "not_loaded", "installed but not running")
