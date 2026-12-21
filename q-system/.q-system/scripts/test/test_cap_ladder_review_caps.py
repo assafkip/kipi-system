@@ -217,10 +217,48 @@ def case_owns_title() -> None:
             lane.startswith("cap-ladder owns it: ASK-1 holds reviewcap"), lane)
 
 
+PENDING = [{"__typename": "CheckRun", "name": "validate", "status": "IN_PROGRESS", "conclusion": ""},
+           {"__typename": "StatusContext", "context": "kipi/reviewer-approved", "state": "PENDING"}]
+GREEN = [{"__typename": "CheckRun", "name": "validate", "status": "COMPLETED", "conclusion": "SUCCESS"}]
+RED = [{"__typename": "CheckRun", "name": "validate", "status": "COMPLETED", "conclusion": "FAILURE"}]
+
+
+def case_approved_waits_on_ci() -> None:
+    """ASK-3866: a capped PR approved at its CURRENT head, no conflict, CI pending or green,
+    waits on GitHub. kipi-system #1304 was approved at its head with auto-merge armed and
+    still went to a close; rung 1 here closed it too. RED ON MAIN: the first two checks.
+    The controls (CI red, head moved, conflict) keep today's close, so each kept state
+    still has its exit."""
+    def run(rollup, head="a" * 40, mergeable="MERGEABLE", ticket=None):
+        with tempfile.TemporaryDirectory() as td:
+            env = world(td)
+            T.world(env, **{"o/r": [dict(pr_row(10, "sana/ask-1", "fix (ASK-1)"),
+                                         statusCheckRollup=rollup, mergeable=mergeable, isDraft=False)]})
+            record(env, 10, 2, "APPROVE", head)
+            T.led(env, "record-capout", "ASK-1", "capped")
+            if ticket:
+                T.edit_ticket(env, "ASK-1", state_type=ticket)
+            out = T.ladder(env, "--apply")
+            return out, closed(env, 10)
+    out, shut = run(PENDING)
+    T.check("approved waits: CI pending at an approved head is never closed on a rung, and says why",
+            not shut and "PR #10 waits on GitHub: approved at its head aaaaaaaa" in out
+            and "waiting on CI to finish" in out, out)
+    out, shut = run(GREEN, ticket="canceled")
+    T.check("approved waits: a canceled ticket's approved, green PR is kept for GitHub, not closed",
+            not shut and "waiting on GitHub to merge it" in out, out)
+    out, shut = run(RED)
+    T.check("approved waits control: CI red keeps today's close", shut, out)
+    out, shut = run(PENDING, head="c" * 40, ticket="started")
+    T.check("approved waits control: an approval of an older head is no wait", "waits on GitHub" not in out, out)
+    out, shut = run(PENDING, mergeable="CONFLICTING")
+    T.check("approved waits control: a conflict keeps today's close", shut, out)
+
+
 def main() -> int:
     print("test_cap_ladder_review_caps.py")
     for case in (case_title_mapping, case_last_round, case_title_precedence, case_upper_case_lane, case_approved_head,
-                 case_delta_rung, case_owns_title):
+                 case_delta_rung, case_owns_title, case_approved_waits_on_ci):
         case()
     print(f"\n{'FAIL' if T.FAILS else 'PASS'}: {len(T.FAILS)} failed")
     return 1 if T.FAILS else 0

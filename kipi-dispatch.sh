@@ -894,15 +894,84 @@ PACER_ROUTE_EOF
   return "$PACER_ROUTE_OFF_CLAUDE"
 }
 
+# --- EMPTY-REPO MEMORY:BEGIN (ASK-7444) --------------------------------------
+# A repo whose dry pick found 0 ready issues is left out of the rotation for an
+# hour. Measured 2026-12-20 to 12-21: 292 of 607 passes in 24 h ended "nothing
+# ready", 239 of them in six repos with no open tickets, about 30 s each, so they
+# made the tick longer and the 900 s wait after it pushed every next tick later.
+#
+# THE SOURCE IS THIS SCRIPT'S OWN LAST ANSWER, NOT A NEW QUERY. No write-free
+# per-repo ready count exists: `kipi work --ready-json` runs the brake, the fetch
+# and the base resolution (linear-worker.sh:362-380), and the plain dry pick's
+# out-of-repo line names Linear projects, not repos, so mapping it back would copy
+# the worker's route_of into a second place. A 0 from the dry pick this script
+# already runs costs nothing extra and means the same thing the pass would find.
+#
+# ONLY A COUNT OF 0 IS REMEMBERED. "nothing ready (3 ready issue)" is a repo held
+# by its WIP ceiling or a hold that can lift any minute; skipping it for an hour
+# would starve the busiest repo. The cost of the hour: a ticket made ready in an
+# empty repo waits up to EMPTY_REPO_TTL_S for its first pass.
+#
+# One writer (empty_repo_note, at the "nothing ready" exit), one reader (pick_list).
+EMPTY_REPOS_FILE="${KIPI_DISPATCH_EMPTY_FILE:-$HOME/.config/kipi/dispatch-empty-repos.tsv}"
+EMPTY_REPO_TTL_S="${KIPI_DISPATCH_EMPTY_TTL_S:-3600}"
+empty_repo_recent() {  # empty_repo_recent <name> -> 0 when its last 0-ready answer is inside the TTL
+  local now at
+  now="${KIPI_DISPATCH_NOW:-$(date +%s)}"
+  at="$(awk -F'\t' -v n="$1" '$1 == n { t = $2 } END { print t }' "$EMPTY_REPOS_FILE" 2>/dev/null)"
+  case "$at" in ''|*[!0-9]*) return 1 ;; esac
+  [ $((now - at)) -lt "$EMPTY_REPO_TTL_S" ]
+}
+empty_repo_note() {  # empty_repo_note <name> <ready count>: remember a 0, forget anything else
+  local now tmp
+  now="${KIPI_DISPATCH_NOW:-$(date +%s)}"
+  tmp="$EMPTY_REPOS_FILE.$$"
+  mkdir -p "$(dirname "$EMPTY_REPOS_FILE")" 2>/dev/null || true
+  # `if`, not `[ ] && printf`: as the group's last command a false test made the
+  # group fail, the mv never ran, and a repo that got tickets stayed skipped.
+  { awk -F'\t' -v n="$1" '$1 != n' "$EMPTY_REPOS_FILE" 2>/dev/null
+    if [ "$2" = "0" ]; then printf '%s\t%s\n' "$1" "$now"; fi
+  } > "$tmp" 2>/dev/null && mv -f "$tmp" "$EMPTY_REPOS_FILE" 2>/dev/null \
+    || { rm -f "$tmp" 2>/dev/null; say "empty-repo memory: could not write $EMPTY_REPOS_FILE; $1 will be asked again next pass"; }
+  return 0
+}
+# A 0 COUNTED WITH THIS REPO'S OWN TICKETS LEFT OUT IS NOT "EMPTY" (PR #1361 r1,
+# major). The worker drops KIPI_PICK_EXCLUDE ids before it counts, so a capacity
+# pass (its repo's live runs excluded) or a pass with a branch hold in this repo
+# can read 0 while the repo has ready work; measured 2026-12-18 to 12-21, 9 such
+# 0s were followed by a dispatch in the same repo inside the hour. So a capacity
+# pass never writes the memory, and a rotation pass writes it only when no
+# excluded id is held for this repo. An id this cannot place (a hold row with no
+# repo, or not in the hold file) counts as this repo's: the safe direction is
+# asking again.
+empty_repo_count_is_whole() {  # empty_repo_count_is_whole <target path> <excluded ids...>
+  local target="$1" id where
+  shift
+  [ "${CAPACITY_LANE:-0}" != "1" ] || return 1
+  for id in "$@"; do
+    where="$(awk -F'\t' -v i="$id" '$1 == i { print ($3 == "" ? "?" : $3) }' "${BRANCH_REFUSED_FILE:-/dev/null}" 2>/dev/null)"
+    [ -n "$where" ] || return 1
+    printf '%s\n' "$where" | grep -qxF -e "$target" -e '?' && return 1
+  done
+  return 0
+}
+# --- EMPTY-REPO MEMORY:END ---
+
 # The rotation with every refused repo removed. Emits `name<TAB>path`.
 #
 # A REFUSED REPO IS SKIPPED, NOT A WALL. It drops out of the list and the rotation
 # carries on past it; a repo that is permanently unsafe must not stall the repos
 # behind it forever.
 pick_list() {
-  local name path remote out
+  local name path remote out empty=""
   while IFS=$'\t' read -r name path remote; do
     [ -n "$name" ] || continue
+    # Before the preflight on purpose: the preflight is part of what a known-empty
+    # repo costs (EMPTY-REPO MEMORY above).
+    if empty_repo_recent "$name"; then
+      empty="${empty:+$empty }$name"
+      continue
+    fi
     if [ "$path" = "$REPO" ]; then
       # The home repo skips repo-preflight (it is the checkout this runs from), but
       # NOT the kill switch. SCAR (ASK-5803): usage-pacer.py writes .kipi-no-dispatch
@@ -949,6 +1018,7 @@ pick_list() {
       refusal_note "$name" "$path" "${out:-FAIL unnamed: preflight exited non-zero with no output}" >/dev/null
     fi
   done < <(rotation)
+  [ -z "$empty" ] || say "skip $empty: 0 ready at the last pass inside ${EMPTY_REPO_TTL_S}s, not asked this pass (ASK-7444)"
   # The counted "REFUSED as client engagement repos" line that used to follow is
   # gone with the refusal it counted (RULE-2026-10-30-A). A client repo that fails
   # a remaining check is named by the REFUSED line above, like any other repo.
@@ -2101,6 +2171,12 @@ fi
 
 if [ -z "$NEXT" ]; then
   say "nothing ready ($(printf '%s' "$WORK_OUT" | grep -oE '[0-9]+ ready issue' | head -1))"
+  # Only when the worker answered (rc 0) and printed a count: an infra failure or a
+  # changed line is no evidence the repo is empty, so it is asked again next pass.
+  READY_N="$(printf '%s' "$WORK_OUT" | grep -oE 'worker: [0-9]+ ready issue' | head -1 | grep -oE '[0-9]+')"
+  # shellcheck disable=SC2086  # PICK_EXCLUDE is one space-joined list of ids
+  [ "$WORK_RC" != "0" ] || [ -z "$READY_N" ] || ! empty_repo_count_is_whole "$TARGET_PATH" $PICK_EXCLUDE \
+    || empty_repo_note "$TARGET_NAME" "$READY_N"
   exit 0
 fi
 

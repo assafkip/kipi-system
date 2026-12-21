@@ -313,7 +313,27 @@ def discover_problems():
         problems.append((family, "unwatched_family",
                          f"{len(members)} installed job(s) in a family neither "
                          f"watched nor denylisted"))
+    problems.extend(stale_copy_problems())
     return problems
+
+
+def stale_copy_problems(module=None):
+    """A job that is loaded and exits 0 can still be running an old COPY of its
+    script (ASK-7790: two janitor merges on 2026-12-21 were not live until an
+    agent ran the installer by hand). deployed_copies.stale() compares each copy
+    to origin/main. A check that could not run is a finding too: unknown is not
+    current."""
+    try:
+        if module is None:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location(
+                "deployed_copies", HERE / "deployed_copies.py")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        return list(module.stale(module.ROOT, Path.home(), LAUNCH_AGENTS))
+    except Exception as exc:  # noqa: BLE001
+        return [("deployed-copies", "stale_copy",
+                 f"check could not run: {exc.__class__.__name__}: {exc}"[:300])]
 
 
 def load_state():
