@@ -347,5 +347,90 @@ outf="$(FILL_MODE=all run_wrapper "$RF" "$ONEPASS")"
   && ok "T10-neg the one-pass wrapper runs once, so T10a is load-bearing" \
   || bad "T10-neg the mutant behaves like the fix" "runs: $(fill_runs "$outf")"
 
+# ---------------------------------------------------------------------------
+# TEST 11: A MERGE MID-TICK (ASK-7444 part b). Measured 2026-12-21: 4 ticks and 15
+# passes lost in 24 h to a PR that merged while the tick ran. The stub plays a
+# merge (a commit on upstream, fetched into main, so origin/main moves under the
+# pinned tree) and answers stale=1 the way kipi-dispatch.sh's stale_check does
+# whenever HEAD lacks origin/main commits.
+#   once:   pass 2 sees one merge; the wrapper advances and runs pass 2 again.
+#   always: every pass sees a new merge; the wrapper retries twice, then stops.
+# ---------------------------------------------------------------------------
+build_stale_fixture() {
+  local root; root="$(mktemp -d)"
+  git init -q -b main "$root/upstream"
+  cat >"$root/upstream/kipi-dispatch.sh" <<'STUB'
+#!/bin/bash
+echo "DISPATCH_RAN pass=$KIPI_DISPATCH_PASS retry=${KIPI_DISPATCH_STALE_RETRY:-}"
+merge() {
+  date +%s%N >> "$STALE_UP/f.txt"
+  git -C "$STALE_UP" -c user.email=t@t -c user.name=t commit -q -am merged
+  git -C "$STALE_MAIN" fetch -q origin
+}
+case "${STALE_MODE:-}:$KIPI_DISPATCH_PASS" in
+  once:2) [ -e "$STALE_UP/.merged" ] || { touch "$STALE_UP/.merged"; merge; } ;;
+  dirty:2) [ -e "$STALE_UP/.merged" ] || { touch "$STALE_UP/.merged"; echo local >> "$KIPI_REPO/f.txt"; merge; } ;;
+  always:*) merge ;;
+esac
+if [ "$(git -C "$KIPI_REPO" rev-list --count HEAD..origin/main)" -gt 0 ]; then
+  printf 'stale=1 entered= repos=0 dispatched=\n' > "$KIPI_DISPATCH_PASS_FILE"; exit 0
+fi
+printf 'entered=r%s repos=3 dispatched=\n' "$KIPI_DISPATCH_PASS" > "$KIPI_DISPATCH_PASS_FILE"
+STUB
+  echo one > "$root/upstream/f.txt"
+  git -C "$root/upstream" add -A
+  git -C "$root/upstream" -c user.email=t@t -c user.name=t commit -qm init
+  git clone -q "$root/upstream" "$root/main"
+  echo "$root"
+}
+stale_run() {  # stale_run <mode> <wrapper>; a fresh fixture in RS, the output in outs
+  RS="$(build_stale_fixture)"
+  outs="$(STALE_MODE="$1" STALE_UP="$RS/upstream" STALE_MAIN="$RS/main" run_wrapper "$RS" "$2")"
+}
+stale_run once "$WRAPPER"
+[ "$(fill_runs "$outs")" = "4" ] && grep -q 'running the pass again (1 of 2)' "$RS/log" \
+  && [ "$(git -C "$RS/pinned" rev-parse HEAD)" = "$(git -C "$RS/upstream" rev-parse HEAD)" ] \
+  && ok "T11a a merge mid-tick advances the pinned checkout and the tick goes on (3 passes, 1 re-run)" \
+  || bad "T11a a merge mid-tick" "runs: $(fill_runs "$outs"); out: $(printf '%s' "$outs" | tr '\n' '|'); log: $(tr '\n' '|' < "$RS/log")"
+stale_run always "$WRAPPER"
+[ "$(fill_runs "$outs")" = "3" ] && grep -q 'after 2 re-advance(s); ending the tick' "$RS/log" \
+  && [ "$(printf '%s\n' "$outs" | grep -o 'retry=[01]' | tr '\n' ' ')" = "retry=1 retry=1 retry=0 " ] \
+  && ok "T11b at most 2 re-advances a tick, and the pass after the last one is told no retry is left (it pages)" \
+  || bad "T11b the re-advance cap" "runs: $(fill_runs "$outs"); out: $(printf '%s' "$outs" | tr '\n' '|')"
+# T11c (PR #1362 r1 major): a re-advance that cannot move the checkout (a dirty
+# tree) must not leave the stale page suppressed: the pass is run once more, told
+# no retry is left (retry=0), which is the pass that pages.
+stale_run dirty "$WRAPPER"
+[ "$(printf '%s\n' "$outs" | grep -o 'retry=[01]' | tr '\n' ' ')" = "retry=1 retry=1 retry=0 " ] \
+  && grep -q 'could not advance (dirty or diverged); running the pass once more so it pages' "$RS/log" \
+  && grep -q 'cannot advance and the pass has paged; ending the tick' "$RS/log" \
+  && ok "T11c a checkout that cannot re-advance gets one more pass told no retry is left (it pages), then the tick ends" \
+  || bad "T11c a failed re-advance pages" "out: $(printf '%s' "$outs" | tr '\n' '|'); log: $(tr '\n' '|' < "$RS/log")"
+# Mutants: no re-advance at all (T11a must go red); a cap of 5 (T11b must go red).
+python3 - "$WRAPPER" "$RF/no-readvance.sh" "$RF/cap5.sh" "$RF/silent.sh" <<'PY'
+import sys
+src = open(sys.argv[1]).read()
+a = '  case "$verdict" in stale=1*) ;; *) return 1 ;; esac\n'
+b = '[ "$stale_retries" -ge "$STALE_RETRY_MAX" ]'
+assert a in src and b in src, "the STALE READVANCE lines moved; re-point T11-neg"
+open(sys.argv[2], "w").write(src.replace(a, '  return 1\n', 1))
+open(sys.argv[3], "w").write(src.replace(b, '[ "$stale_retries" -ge 5 ]', 1))
+c = '  ADVANCE_OK=0\n  say "origin/main moved mid-tick and $PINNED could not advance (dirty or diverged); running the pass once more so it pages"\n  return 0\n'
+assert c in src, "the failed re-advance lines moved; re-point T11-neg3"
+open(sys.argv[4], "w").write(src.replace(c, '  say "origin/main moved mid-tick and $PINNED could not advance (dirty or diverged); running the pass once more so it pages"\n  return 1\n', 1))
+PY
+stale_run once "$RF/no-readvance.sh"
+[ "$(fill_runs "$outs")" = "2" ] \
+  && ok "T11-neg1 a wrapper with no re-advance ends the tick at the merge, so T11a is load-bearing" \
+  || bad "T11-neg1 the no-re-advance mutant behaves like the fix" "runs: $(fill_runs "$outs")"
+stale_run always "$RF/cap5.sh"
+[ "$(fill_runs "$outs")" != "3" ] \
+  && ok "T11-neg2 a cap of 5 runs $(fill_runs "$outs") passes, so T11b is load-bearing" \
+  || bad "T11-neg2 the cap-5 mutant behaves like the fix" "runs: $(fill_runs "$outs")"
+stale_run dirty "$RF/silent.sh"
+[ "$(printf '%s\n' "$outs" | grep -o 'retry=[01]' | tr '\n' ' ')" != "retry=1 retry=1 retry=0 " ] \
+  && ok "T11-neg3 a failed re-advance that just ends the tick never runs a retry=0 pass, so T11c is load-bearing" \
+  || bad "T11-neg3 the silent mutant behaves like the fix" "out: $(printf '%s' "$outs" | tr '\n' '|')"
+
 [ "$fails" -eq 0 ] && { echo "PASS: dispatch-pinned"; exit 0; }
 echo "FAIL: $fails check(s)"; exit 1

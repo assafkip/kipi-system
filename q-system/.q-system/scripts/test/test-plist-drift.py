@@ -332,12 +332,14 @@ check("the job running this check gets a deferred self-reinstall, not a live rel
 # PR #667 round 1, minor: a failed fetch is not a current checkout.
 _nogit = WORK / "no-remote"; _nogit.mkdir(exist_ok=True)
 subprocess.run(["git", "init", "-q", str(_nogit)], check=True)
-_rr = fh.REPO_ROOT
-fh.REPO_ROOT = _nogit
+# STATE_ROOT, not REPO_ROOT: the heal gate checks the checkout the heal renders from,
+# which is the primary when the job runs pinned (ASK-7779).
+_rr = fh.STATE_ROOT
+fh.STATE_ROOT = _nogit
 try:
     _cur = fh._checkout_at_origin_main()
 finally:
-    fh.REPO_ROOT = _rr
+    fh.STATE_ROOT = _rr
 check("a checkout whose fetch fails is never treated as current", _cur, False)
 
 # ASK-4055 (PR #667 round 2, major): the deferred reinstall writes its result and
@@ -452,17 +454,17 @@ check("negative control: the ledger-only reader files the manifest-disabled job"
 
 # Only the daily job own --apply run heals. A test or a dry read that calls the
 # detector must reload nothing: test-fleet-health-daily.py calls every detector.
-_saved = (fh.REPO_ROOT, fh.plist_drift_findings, fh.heal_plist_drift, fh.HEAL_APPLY)
+_saved = (fh.STATE_ROOT, fh.plist_drift_findings, fh.heal_plist_drift, fh.HEAL_APPLY)
 _fake_root = WORK / "primary"; (_fake_root / ".git").mkdir(parents=True, exist_ok=True)
 _heal_calls = []
-fh.REPO_ROOT = _fake_root
+fh.STATE_ROOT = _fake_root
 fh.plist_drift_findings = lambda: [_drift]
 fh.heal_plist_drift = lambda fs: (_heal_calls.append(1), ([], ["com.kipi.dispatch"]))[1]
 fh.HEAL_APPLY = False
 _dry = fh.detect_plist_drift(None)
 fh.HEAL_APPLY = True
 _live = fh.detect_plist_drift(None)
-fh.REPO_ROOT, fh.plist_drift_findings, fh.heal_plist_drift, fh.HEAL_APPLY = _saved
+fh.STATE_ROOT, fh.plist_drift_findings, fh.heal_plist_drift, fh.HEAL_APPLY = _saved
 check("without --apply the detector reports drift and reloads nothing; with it, it heals",
       (_dry, len(_heal_calls), _live), ([_drift], 1, []))
 

@@ -239,6 +239,9 @@ REVIEWS_DIR="$STATE_DIR/pr-reviews"
 # with the heartbeat rather than re-typed here -- see env-failure-lib.sh for why
 # a second pattern is the same defect it fixes.
 . "$SCRIPT_DIR/env-failure-lib.sh"
+# The closed vocabulary for "why no PR" that converge.sh reads back (ASK-7748).
+# shellcheck source=no-pr-reason-lib.sh
+. "$SCRIPT_DIR/no-pr-reason-lib.sh"
 # The halt is discovered INSIDE the `while read` loop, which is the right-hand
 # side of a pipe and therefore a subshell: nothing it assigns survives `done`.
 # The one alert has to name how many issues went unattempted, and that number is
@@ -638,14 +641,21 @@ commit_runner_edits() {
   staged_sentinels="$(git -C "$tree" diff --cached --name-only -- "${RUNNER_SENTINEL_EXCLUDES[@]/#:(exclude)/}" 2>/dev/null)"
   [ -z "$staged_sentinels" ] || printf '%s\n' "$staged_sentinels" | while IFS= read -r f; do git -C "$tree" reset -q -- "$f" >>"$LOG" 2>&1; done
   [ -n "$(git -C "$tree" diff --cached --name-only 2>/dev/null)" ] || return 1
-  if git -C "$tree" commit -q -m "$subject ($issue)" >>"$LOG" 2>&1; then
+  # Captured, then logged: the refusing check's name is the reason converge
+  # reports and routes (ASK-7748). Ten refusals on 2026-12-21 reached the ledger
+  # as "run exited 0 but opened no PR (no output)", which names no check.
+  local commit_out commit_rc=0
+  commit_out="$(git -C "$tree" commit -q -m "$subject ($issue)" 2>&1)" || commit_rc=$?
+  [ -z "$commit_out" ] || printf '%s\n' "$commit_out" >>"$LOG"
+  if [ "$commit_rc" -eq 0 ]; then
     say "$issue: the worker committed the runner's edits: $subject"
     return 0
   fi
+  COMMIT_REFUSED_WHY="$(commit_refused_why "$commit_out")"
   # Unstage, so the reused tree's index does not carry a half-made commit into
   # the next run (PR #912 review round 2). The edits stay in the working tree.
   git -C "$tree" reset -q -- . >>"$LOG" 2>&1 || true
-  say "WARN: $issue: the commit of the runner's edits was refused (see $LOG); edits left in $tree"
+  say "WARN: $issue: the commit of the runner's edits was refused ($COMMIT_REFUSED_WHY; see $LOG); edits left in $tree"
   return 2
 }
 
@@ -2901,8 +2911,34 @@ unreviewed_reason() {
   fi
 }
 
+# approved_head_why <pr>: prints "approved|<why>" and returns 0 when the PR waits on
+# GitHub (an APPROVE recorded for the sha GitHub reports as its head now, and no
+# conflict), else prints nothing and returns 1.
+# APPROVED AT ITS HEAD IS ASKED FIRST (ASK-3866, 2026-12-21). PR #1304 was approved on its
+# current head, auto-merge armed, CI running, and the release closed it as "cap" (4 of 3
+# rounds) because the cap returned before the approval was read; PR #1346 went as
+# not-on-board, a hold that never asked. Both waited only on CI. Kind approved keeps its
+# exit: wait, then the backstop past the age bar (liveness L5), so nothing is kept forever.
+# Both shas must be known: rework_gate reads an absent one as "approved", the fallback for
+# old records, and that is not an approval of THIS head. Code 10 already excludes a moved
+# head (40) and a conflict (30); those keep their own exits.
+approved_head_why() {
+  local pr="$1" rec verdict reviewed current merge g=0
+  rec="$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$pr")"
+  verdict="$(verdict_from_record "$rec")"
+  reviewed="$(head_sha_from_record "$rec")"
+  [ -n "$reviewed" ] || return 1
+  current="$(pr_head_sha "$pr")"
+  [ -n "$current" ] || return 1
+  merge="$(pr_merge_state "$pr")"
+  rework_gate "$verdict" "$merge" "$reviewed" "$current" >/dev/null || g=$?
+  [ "$g" = "10" ] || return 1
+  printf 'approved|approved at its head %s (%s), waits on GitHub: CI and auto-merge' "${current:0:7}" "$verdict"
+}
+
 wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, else "<kind>|<why>"
   local issue="$1" pr="$2" n rounds=0 f rec verdict latest merge reviewed current gate
+  approved_head_why "$pr" && return 0
   n="$(attempts_for "$issue")"
   if [ "$n" -ge "$MAX_ATTEMPTS" ]; then
     printf 'attempts|%s/%s attempts spent, terminal' "$n" "$MAX_ATTEMPTS"; return 0
@@ -3199,6 +3235,17 @@ if [ -n "$WIP_ROWS" ]; then
       if [ "$w_issue" = "-" ]; then w_label="#$w_pr ($w_branch)"; else w_label="#$w_pr ($w_issue)"; fi
       if [ "$w_hold" != "-" ]; then
         w_why="$w_kind|$w_hold"
+        # A HOLD DOES NOT SKIP THE APPROVAL QUESTION (ASK-3866). PR #1346 (a lane branch
+        # with no ticket id, approved at its head, CI running) was closed here as
+        # not-on-board. Spared when approved at head: lane and not-on-board (no ticket
+        # says stop), alert, off-repo and no-dor (facts about the ticket, not the code),
+        # and ticket-closed on a COMPLETED ticket (its PR is about to merge). Not spared:
+        # ticket-closed on a canceled ticket and refused-label (owner:assaf, needs-scope,
+        # step0:already-built, not owner:sana), a deliberate stop, so closing is fair.
+        case "$w_kind:$w_state" in
+          lane:*|not-on-board:*|alert:*|off-repo:*|no-dor:*|ticket-closed:completed)
+            w_ap="$(approved_head_why "$w_pr")" && w_why="$w_ap" ;;
+        esac
       else
         w_why="$(wip_move_why "$w_issue" "$w_pr")"
         # THE REWORK PICK HONOURS THE SET-ASIDE LIST (ASK-3993, PR #651 round 1,
@@ -3220,6 +3267,7 @@ if [ -n "$WIP_ROWS" ]; then
           *)                   WIP_HELD=$((WIP_HELD + 1)) ;;
         esac
         WIP_PASSED="${WIP_PASSED:+$WIP_PASSED; }$w_label: ${w_why#*|}"
+        [ "$w_kind" = "approved" ] && say "WIP release: keeps PR $w_label: ${w_why#*|}"
         read -r w_exit w_back <<<"$(wip_exit_for "$w_kind")"
         w_row="$w_pr"$'\t'"$w_ticket"$'\t'"$w_kind"$'\t'"$w_exit"$'\t'"$w_branch"$'\t'"$w_state"$'\t'"${w_why#*|}"$'\t'"$w_created"
         case "$w_exit" in
@@ -4173,6 +4221,8 @@ Anything real you find and are not fixing: capture it, never just mention it:
       return $prc
     fi
   }
+  # Per issue: a refusal on the previous ticket must not name this one's stop.
+  COMMIT_REFUSED_WHY=""
   primary_run; PRIMARY_RC=$?
   # THE WALL CLOCK SAVES THE TREE, AND EVERY RUN SAYS HOW LONG IT TOOK (ASK-5847).
   # One greppable line per run is the data that decides 30 vs 90 minutes later:
@@ -4232,7 +4282,7 @@ Anything real you find and are not fixing: capture it, never just mention it:
     # The runner answered and the failure is the issue's: the machine is up.
     : > "$RUNNER_OK_FILE" 2>/dev/null || true
     python3 "$LEDGER" "$ATTEMPTS" clear-flag "$ISSUE" halted_pickup_noted >/dev/null 2>&1 || true
-    bump_attempt "$ISSUE" "claude run failed rc=$rc"
+    bump_attempt "$ISSUE" "claude run failed rc=$rc${COMMIT_REFUSED_WHY:+; $COMMIT_REFUSED_WHY}"
     N2="$(attempts_for "$ISSUE")"
     say "fail $ISSUE rc=$rc ($N2/$MAX_ATTEMPTS)"
     python3 "$SYNC" progress "$ISSUE" \
@@ -5096,7 +5146,9 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
       # would spend two of three attempts on one killed run.
       say "$ISSUE: WIP saved on $BRANCH; the timeout is this run's one charged attempt"
     else
-      bump_attempt "$ISSUE" "run exited 0 but opened no PR on $BRANCH (no output)"
+      # The refused commit IS the reason when there is one (ASK-7748); converge
+      # reads this why back and routes on it (no-pr-reason-lib.sh).
+      bump_attempt "$ISSUE" "${COMMIT_REFUSED_WHY:-run exited 0 but opened no PR on $BRANCH (no output)}"
       N3="$(attempts_for "$ISSUE")"
       if [ "${N3:-0}" -ge "$MAX_ATTEMPTS" ]; then
         requeue_issue "$ISSUE" cap "run exited 0 and opened no PR, attempt $N3 of $MAX_ATTEMPTS"

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ASK-5298: the legacy pr-<N>.verdict.json read fallback belongs to the home repo.
 #
-# THE SCAR: 2026-11-15, ktlyst-saas-product PR #31 had no repo-keyed record, so
+# THE SCAR: 2026-11-15, product-repo PR #31 had no repo-keyed record, so
 # verdict_record_path fell through to the legacy pr-31.verdict.json, which is
 # kipi-system's PR #31 (ASK-189). The worker reported that verdict against
 # ASK-4901. Only the head-sha guard stopped it counting.
@@ -27,7 +27,7 @@ bad() { FAILS=$((FAILS + 1)); echo "  FAIL: $1"; }
 D="$(mktemp -d)"; trap 'rm -rf "$D"' EXIT
 printf '{"verdict":"APPROVE WITH NITS","pr":31,"issue":"ASK-189"}\n' > "$D/pr-31.verdict.json"
 HOME_SLUG="assafkip/kipi-system"
-FOREIGN="assafkip/ktlyst-saas-product"
+FOREIGN="assafkip/product-repo"
 
 # Negative self-test of the fixture: the legacy file is really there.
 [ -f "$D/pr-31.verdict.json" ] || { echo "FAIL: fixture missing"; exit 1; }
@@ -37,12 +37,12 @@ got="$(verdict_record_path "$D" "$FOREIGN" 31)"
 if [ "$got" = "$D/pr-31.verdict.json" ]; then
   bad "foreign slug $FOREIGN resolved to the HOME repo's legacy record ($got)"
 else
-  [ "$got" = "$D/assafkip_ktlyst-saas-product__pr-31.verdict.json" ] \
+  [ "$got" = "$D/assafkip_product-repo__pr-31.verdict.json" ] \
     && ok "foreign slug resolves to its own keyed path, not the legacy record" \
     || bad "foreign slug resolved to an unexpected path: $got"
 fi
 # Same, in the owner_repo spelling the original reproducer used.
-got="$(verdict_record_path "$D" "assafkip_ktlyst-saas-product" 31)"
+got="$(verdict_record_path "$D" "assafkip_product-repo" 31)"
 [ "$got" != "$D/pr-31.verdict.json" ] && ok "foreign slug in owner_repo form is refused the legacy record too" \
   || bad "foreign slug (owner_repo form) resolved to the legacy record"
 
@@ -86,9 +86,9 @@ printf 'verdict: REQUEST CHANGES\n' > "$P/assafkip_kipi-system__pr-31-20261201-0
 first="$(review_mds_newest_first "$P" "$HOME_SLUG" 31 | head -1)"
 [ "$first" = "$P/assafkip_kipi-system__pr-31-20261201-000000.md" ] && ok "home repo lists keyed and legacy, newest first" \
   || bad "home repo newest review is '$first', want the keyed one"
-printf 'verdict: APPROVE\n' > "$P/assafkip_ktlyst-saas-product__pr-31-20261202-000000.md"
+printf 'verdict: APPROVE\n' > "$P/assafkip_product-repo__pr-31-20261202-000000.md"
 got="$(review_mds_newest_first "$P" "$FOREIGN" 31)"
-[ "$got" = "$P/assafkip_ktlyst-saas-product__pr-31-20261202-000000.md" ] && ok "foreign slug lists only its own keyed review" \
+[ "$got" = "$P/assafkip_product-repo__pr-31-20261202-000000.md" ] && ok "foreign slug lists only its own keyed review" \
   || bad "foreign slug listed: $got"
 got="$(review_mds_newest_first "$P" "" 31)"
 [ "$got" = "$P/pr-31-20260728-000000.md" ] && ok "empty slug lists the legacy shape once" \

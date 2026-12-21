@@ -363,7 +363,7 @@ def targets() -> list:
 
 def open_prs(slug: str) -> list:
     rc, out = run(GH + ["pr", "list", "-R", slug, "--state", "open", "--limit", "200", "--json",
-                        "number,headRefName,headRefOid,title,baseRefName,url"])
+                        "number,headRefName,headRefOid,title,baseRefName,url,mergeable,isDraft,statusCheckRollup"])
     if rc != 0:
         say(f"WARN gh could not list open PRs in {slug}; its caps wait for the next run")
         return []
@@ -463,6 +463,31 @@ def review_record(reviews: Path, slug: str, pr_number) -> dict:
         return d if isinstance(d, dict) and d.get("usable") is True else {}
     except (OSError, ValueError):
         return {}
+
+
+def _approved_waits():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("approved_waits_ladder", str(HERE / "approved_waits.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def waits_on_github(slug: str, pr: dict | None) -> str:
+    """"PR #N waits on GitHub: ..." for a PR approved at its CURRENT head, or "" (ASK-3866).
+
+    The scar: kipi-system #1304, approved on its head with auto-merge armed at 19:13Z
+    on 2026-12-21, was closed 12 minutes later while CI ran, and its ticket rebuilt
+    twice. Every close in this file (rungs 1-3, SPLIT, CLOSE, BLOCKED-ON, a closed
+    ticket's PR) is reached from main() after this check, so one check covers them.
+    """
+    if not pr:
+        return ""
+    aw = _approved_waits()
+    line = aw.waits_on(review_record(REVIEWS, slug, pr["number"]), pr.get("headRefOid") or "",
+                       pr.get("mergeable") or "UNKNOWN", aw.ci_word(pr.get("statusCheckRollup")),
+                       draft=bool(pr.get("isDraft")))
+    return f"PR #{pr['number']} waits on GitHub: {line}" if line else ""
 
 
 def review_sigs(slug: str, pr_number, reviews: Path, head: str | None) -> list:
@@ -2117,6 +2142,19 @@ def release(issue: str, row: dict, t: dict, slug: str, ev: str, apply: bool) -> 
     return f"{issue}: re-entered on {ev}"
 
 
+# climb()'s own words for a rung it tried and could not take (its return lines).
+CLIMB_FAILED = re.compile(r"could not|the cap stays|no decision record")
+
+
+def _job_effect():
+    """job_effect.py beside this file, the one writer of job receipts (ASK-7791)."""
+    import importlib.util as _ilu
+    spec = _ilu.spec_from_file_location("job_effect", Path(__file__).resolve().parent / "job_effect.py")
+    mod = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--apply", action="store_true", help="write; without it, print the plan")
@@ -2246,6 +2284,7 @@ def main(argv=None) -> int:
             say("another cap-ladder run holds the lock; this one exits")
             return 0
         done = 0
+        effect_planned = effect_failed = 0
         for issue in sorted(caps):
             sigs = sorted(caps[issue])
             row = state.get(issue) or {}
@@ -2280,6 +2319,16 @@ def main(argv=None) -> int:
             if live(issue, pr):
                 say(f"{issue}: a run is live on it; the ladder looks again at its next run (every 2h)")
                 continue
+            # APPROVED AT ITS HEAD IS NOT CAPPED WORK (ASK-3866). Before the closed-ticket
+            # path on purpose: a canceled or Done ticket does not outrank an approval of
+            # the PR's own head, and pr-owner.py already merges an approved, green PR
+            # whatever its ticket says. No rung is spent and nothing is stamped, so the
+            # next run reads it again: CI red, a moved head or a conflict climbs as today.
+            kept = waits_on_github(slug, pr)
+            if kept:
+                say(f"{issue}: {kept}; no rung is spent, the ladder looks again at its next run")
+                report.append({"issue": issue, "rung": row.get("rung", 0), "waiting_on": kept})
+                continue
             if pr and t.get("state_type") in DEAD_TYPES:
                 # THE PR IS THE UNIT OF WORK, NOT THE TICKET (ASK-7106). This was a silent
                 # `continue`: PR #1225 sat open and capped under ASK-6627, which the GitHub-Linear
@@ -2306,6 +2355,12 @@ def main(argv=None) -> int:
             # --limit bounds RCA spend; a step-0 release spends none, so it takes
             # no slot and is not counted as climbed (PR #893 round 3, minor 5).
             done += 0 if NO_RUNG in out else 1
+            # ASK-7791: planned = a cap that passed every hold above and reached
+            # climb(). 135 of 200 runs said "N capped, 0 climbed" with exit 0; while
+            # every cap is held that is right (planned 0), but a climb that returns
+            # "could not" / "the cap stays" was counted climbed and read healthy.
+            effect_planned += 1
+            effect_failed += 1 if CLIMB_FAILED.search(out) else 0
         if args.issue:
             # One ticket only: the held sweep, the founder asks and the scheduled
             # report belong to the scheduled run, and a one-issue report would
@@ -2381,6 +2436,8 @@ def main(argv=None) -> int:
             write_state(state)
             write_json(BLOCKERS, blockers)
             write_json(REPORT, {"at": now().isoformat(), "rows": report})
+            _job_effect().record("com.kipi.cap-ladder", effect_planned,
+                                 effect_planned - effect_failed, effect_failed)
     say(notify_new_asks(args.apply, alert=True))
     say(f"run complete: {len(caps)} capped, {done} climbed, "
         f"{sum(1 for r in state.values() if r.get('held'))} held, "

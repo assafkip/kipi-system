@@ -102,6 +102,18 @@ TRIAGE_LABEL_DESCRIPTION = (
 # gets a comment so a condition that is STILL true a day later is visible as
 # still-true rather than as one stale ticket nobody has touched.
 REPEAT_COMMENT_AFTER_HOURS = 12
+# THE ONE ANSWER TO "IS THIS TICKET CLOSED?" in this file (ASK-7845). "duplicate"
+# is a closed state type on this team. Two sites each listed only completed and
+# canceled, so a refire was counted onto a closed duplicate, and an over-budget
+# alert was commented onto a closed digest; review found the second site after
+# the first was fixed by hand. Every open check reads ticket_is_open().
+CLOSED_STATE_TYPES = ("completed", "canceled", "duplicate")
+
+
+def ticket_is_open(issue: dict) -> bool:
+    """True when Linear returned the issue and its state type is not a closed one."""
+    st = ((issue.get("state") or {}).get("type") or "").lower()
+    return bool(issue.get("id")) and st not in CLOSED_STATE_TYPES
 
 # THE SUSTAINED-FAILURE RULE, SCOPED TO EXACTLY ONE SHAPE (ASK-2013).
 #
@@ -322,6 +334,11 @@ _ROLLUP_LISTS = [
     # run; the condition does not, so one condition stays one ticket.
     re.compile(r"(linear-triage-health:.*?drain is owner:sana -> kipi-dispatch\.sh\.).*()$",
                re.DOTALL),
+    # worktree-reaper.py alarm() (ASK-7790): the kept trees by size ride after
+    # the fixed head so the ticket says what can be freed. Names and sizes move
+    # every run; the low-disk condition does not, so it stays one ticket.
+    re.compile(r"(\[disk-floor\] free disk space on this mac is under the .*?"
+               r"worktree-reaper\.out)\b.*()$", re.DOTALL),
 ]
 
 
@@ -1532,8 +1549,7 @@ def _digest(message: str, fp: str, ln, now: float, reason: str,
                          or {}).get("issue") or {}
             except Exception:
                 issue = {}
-            st = ((issue.get("state") or {}).get("type") or "").lower()
-            if issue.get("id") and st not in ("completed", "canceled"):
+            if ticket_is_open(issue):
                 open_id = issue["id"]
         try:
             if open_id:
@@ -1910,8 +1926,7 @@ def _file_alert_serialized(message: str, fp: str, ln, now: float,
                                 {"id": prior["issue_id"]}) or {}).get("issue") or {}
         except Exception:
             issue = {}
-        state_type = ((issue.get("state") or {}).get("type") or "").lower()
-        still_open = bool(issue.get("id")) and state_type not in ("completed", "canceled")
+        still_open = ticket_is_open(issue)
         if still_open:
             # Keep the UUID Linear just returned. An adopted ticket arrives here
             # carrying its identifier (ASK-n); commentCreate and the state file

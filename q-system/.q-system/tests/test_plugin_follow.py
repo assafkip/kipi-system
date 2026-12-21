@@ -81,7 +81,7 @@ def test_a_failed_update_is_logged_not_fatal_and_not_retried_every_tick(tmp_path
 
 
 # ASK-7126: the row new-setup-check GRADES is the project row, not the user row.
-# Scar, 2026-12-16 01:26 UTC: the worker skipped ktlyst-saas/projects/product with
+# Scar, 2026-12-16 01:26 UTC: the worker skipped a product instance repo with
 # "not on the new setup (ASK-6893)". prd-os had gone 0.33.9 -> 0.34.1 on main (a MINOR
 # bump, which new-setup-check's --refresh refuses by design), and that repo carries a
 # PROJECT-scope row. plugin-follow swept only `scope == "user"` rows, so nothing in the

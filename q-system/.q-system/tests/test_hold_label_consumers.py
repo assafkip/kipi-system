@@ -47,7 +47,7 @@ REGISTRY_REL = "q-system/.q-system/hold-label-consumers.json"
 
 # The labels with no consumer at the time each was written down. Remove one when its
 # consumer ships. Adding one here is a decision a reviewer sees, never a drift.
-MISSING_CEILING = frozenset({"owner:assaf", "blocked:capability", "triage:held"})
+MISSING_CEILING = frozenset({"owner:assaf", "triage:held"})
 
 # The labels allowed an `outside_consumer` row. This test cannot verify another repo's
 # code, so five non-empty strings would otherwise turn a `missing` row green and read

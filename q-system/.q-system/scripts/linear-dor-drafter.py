@@ -1495,6 +1495,15 @@ def queue_breakdown(total: int, redrives: int) -> str:
             f"{redrives} {NEEDS_SCOPE_LABEL} redrive (DoR present, being rewritten)")
 
 
+def _job_effect():
+    """job_effect.py beside this file, the one writer of job receipts (ASK-7791)."""
+    spec = importlib.util.spec_from_file_location(
+        "job_effect", Path(__file__).resolve().parent / "job_effect.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--limit", type=int, default=5, help="issues per run (default 5)")
@@ -1567,6 +1576,7 @@ def main() -> int:
     drafted, failed, done_redrives = 0, [], 0
     stopped = ""
     elsewhere, elsewhere_redrives = 0, 0
+    shaped = 0   # plan-shaped titles refused by rule: not planned work (ASK-7791)
     for mode, issue in batch:
         desc = issue.get("description") or ""
         attempt = 0  # bound for every mode; only a redraft carries a real number
@@ -1602,6 +1612,7 @@ def main() -> int:
         if shape:
             print(f"  not drafted {issue['identifier']}: {shape}; "
                   f"exec-ticket-sweep.py lists it for rewrite")
+            shaped += 1
             continue
 
         if mode == "redraft":
@@ -1676,6 +1687,13 @@ def main() -> int:
     print(f"dor-drafter: drafted {drafted}, {len(failed)} failed ({reported})"
           f"{carried_note}{held_note}{elsewhere_note}, {remaining} still queued: "
           f"{queue_breakdown(remaining, remaining_redrives)}")
+    if not args.issue:
+        # ASK-7791: planned = the batch minus work another writer finished and titles
+        # refused by rule. Not drafted + failed: a run STOPPED by a runner refusal
+        # leaves the rest of the batch unattempted, and that is the "did far less
+        # than planned" shape the heartbeat's in/done pair cannot see.
+        planned = len(batch) - elsewhere - shaped
+        _job_effect().record("com.kipi.linear-dor", planned, drafted, planned - drafted)
     if args.heartbeat:
         # in = the runs that reached a verdict. A skip (another writer finished it)
         # is neither work done nor work refused, so it is in neither count.

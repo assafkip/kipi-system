@@ -96,8 +96,14 @@ ICEBOX_DAYS = 30            # linear-sync.py ICEBOX_DAYS, the floor when no due 
 # read stalled 2.2h after filing on a healthy night (638 of 667 items, 2026-12-11).
 # Hours, from each job's plist. Keyed by job so a hold-label row's consumer gets
 # its own cadence from the same table.
+# capability-expiry is not its cadence: a block with no probe waits
+# capability_block_expiry.py ROUTE_AFTER_DAYS by design, so a 24h floor read every
+# healthy wait as stalled (PR #1330 r1 major). The wait plus one nightly run; the
+# test pins it to the consumer's own constant.
+CAPABILITY_ROUTE_DAYS = 14
 JOB_CADENCE_H = {"com.kipi.linear-alert-triage": 24, "com.kipi.linear-owner-sweep": 24,
                  "com.kipi.linear-dor": 24, "com.kipi.cap-ladder": 2,
+                 "com.kipi.capability-expiry": 24 * (CAPABILITY_ROUTE_DAYS + 1),
                  "com.kipi.dispatch": 0.25}
 # com.kipi.stall-check StartInterval in hours; the test pins it to the plist. A
 # recorded action must outlive the next run, or `record` (the remedy the filed line
@@ -440,6 +446,11 @@ def _row_consumer(label: str, row: dict) -> tuple:
         job = cons.get("job") or ""
         return (f"{pathlib.Path(cons['path']).name} ({job})" if job
                 else pathlib.Path(cons["path"]).name), JOB_CADENCE_H.get(job, 0)
+    outside = row.get("outside_consumer") or {}
+    if outside.get("path"):
+        job = outside.get("job") or ""
+        name = f"{outside.get('repo') or ''} {outside['path']}".strip()
+        return (f"{name} ({job})" if job else name), JOB_CADENCE_H.get(job, 0)
     # A row with no consumer is a known gap with its own ticket: no floor, it is
     # stalled from the bar on, and the line names the ticket that builds the mover.
     return f"none: {label} has no consumer ({missing.get('ticket') or 'no ticket'})", 0

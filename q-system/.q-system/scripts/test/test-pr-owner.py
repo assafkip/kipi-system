@@ -225,6 +225,45 @@ check("lessons batch all on base -> close-superseded", act_of(sup)["action"], "c
 check("lessons batch with one entry not on base -> not superseded",
       act_of({**sup, "lessons": {"batch": 19, "on_base": 18}})["action"] != "close-superseded", True)
 
+print("-- approved at its head waits on GitHub, never a close (ASK-3866)")
+# kipi-system #1304: a delta APPROVE recorded for its head, auto-merge armed, CI running,
+# and kipi/reviewer-approved still pending "cap". RED ON MAIN: the cap read as red and
+# the PR closed. The record is the real file decide() reads, under this test's temp dir.
+def verdict_file(p, verdict="APPROVE", head=None):
+    d = Path(os.environ["KIPI_STATE_DIR"]) / "pr-reviews"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{p['slug'].replace('/', '_')}__pr-{p['number']}.verdict.json").write_text(json.dumps(
+        {"verdict": verdict, "usable": True, "head_sha": head or p["head"], "usable_round": 4}))
+    return p
+capped = ("cap", "review cap reached (3); needs a human decision")
+aw_pr = verdict_file(pr(number=1304, branch="sana/ask-7323", title="x (ASK-7323)", reviewer=capped))
+d = act_of(aw_pr, {"ASK-7323": ticket("ASK-7323")})
+check("approved at head, cap status, CI green, mergeable -> wait, not close-requeue", d["action"], "wait")
+check("the kept line names the PR and what it waits on",
+      d["reason"].startswith("PR #1304 waits on GitHub: approved at its head a6de9861"), True)
+lane_aw = verdict_file(pr(number=1305, branch="sana/ask-901-slug", title="lane", reviewer=capped))
+check("approved at head on a lane branch -> wait, not close-requeue",
+      act_of(lane_aw, {"ASK-901": ticket("ASK-901")})["action"], "wait")
+none_aw = verdict_file(pr(number=1346, branch="sana/review-escape-diff", title="x", reviewer=capped))
+check("approved at head, no ticket in the branch -> wait, not close-comment", act_of(none_aw)["action"], "wait")
+sup_aw = verdict_file(pr(number=1307, branch="lessons/weekly-2026-12-21", title="chore(lessons)", reviewer=capped,
+                         ci="running", ci_names=["validate"], touches_ledger=True, lessons={"batch": 3, "on_base": 3}))
+check("approved at head, CI running, lessons all on base -> wait, not close-superseded", act_of(sup_aw)["action"], "wait")
+check("control: approved at an OLDER head, cap -> red as today (a rework round)",
+      act_of(verdict_file(pr(number=1308, branch="sana/ask-7323", title="x", reviewer=capped), head="f" * 40),
+             {"ASK-7323": ticket("ASK-7323")})["action"], "rework")
+check("control: approved at head but CI red -> red as today (ci-redrive.py and the rework round own it)",
+      act_of(verdict_file(pr(number=1309, branch="sana/ask-7323", title="x", reviewer=capped, ci="red",
+                             ci_names=["validate=FAILURE"])), {"ASK-7323": ticket("ASK-7323")})["action"], "rework")
+d = act_of(verdict_file(pr(number=1310, mergeable="CONFLICTING", reviewer=capped)),
+           {"ASK-2540": ticket("ASK-2540", "completed")})
+check("control: approved at head but CONFLICTING -> close-comment as today", d["action"], "close-comment")
+check("a cap status is not red when an APPROVE is recorded for the head (only the conflict is named)",
+      "review cap" not in d["reason"] and "conflicts with main" in d["reason"], True)
+check("control: approved at head and BEHIND -> still update-branch",
+      act_of(verdict_file(pr(number=1311, reviewer=("approved", "APPROVE"), merge_state="BEHIND")),
+             {"ASK-2540": ticket("ASK-2540")})["action"], "update")
+
 print("-- forks are never acted on (PR #659 round 1, major 1)")
 LOOKED: list[str] = []
 
@@ -241,6 +280,20 @@ check("... and Linear is never read for it", LOOKED, [])
 check("an unstated head -> outside", act_of(pr(provenance="unstated"))["action"], "outside")
 check("a fork whose alert is filed -> outside-filed, no second alert",
       act_of(fork, state={"outside": {"assafkip/kipi-system#526": {"head": "x", "at": NOW - H}}})["action"], "outside-filed")
+# ASK-7790: kipi-system #1090 read outside-filed for 8 days after its alert closed.
+filed_on = {"outside": {"assafkip/kipi-system#526": {"head": "x", "at": NOW - H, "ticket": "ASK-7019"}}}
+check("a fork whose alert is still open -> outside-filed",
+      act_of(fork, {"ASK-7019": ticket("ASK-7019", "backlog")}, filed_on)["action"], "outside-filed")
+check("a fork whose alert was closed as Duplicate -> outside, raised again",
+      act_of(fork, {"ASK-7019": ticket("ASK-7019", "canceled")}, filed_on)["action"], "outside")
+check("a fork whose alert has Linear's own duplicate state type -> outside, raised again",
+      act_of(fork, {"ASK-7019": ticket("ASK-7019", "duplicate")}, filed_on)["action"], "outside")
+check("a fork whose alert was Done -> outside, raised again",
+      act_of(fork, {"ASK-7019": ticket("ASK-7019", "completed")}, filed_on)["action"], "outside")
+check("a fork whose alert no longer exists -> outside, raised again",
+      act_of(fork, {}, filed_on)["action"], "outside")
+check("Linear cannot answer for the alert -> outside-filed, never a second alert",
+      act_of(fork, {"ASK-7019": RuntimeError("HTTP 500")}, filed_on)["action"], "outside-filed")
 check("a fork opened 100 seconds ago -> young, not alerted (PR #659 round 3, minor)",
       act_of(pr(provenance="fork", created=NOW - 100, pushed=NOW - 100))["action"], "young")
 check("an old fork pushed an hour ago -> wait (the 12h quiet gate holds forks too)",
@@ -609,6 +662,8 @@ guard = TMP / "guard.sh"
 guard.write_text("#!/bin/bash\necho '{}'\n")
 po.run = fake_run
 po.fleet_repos = lambda root=None: ([("fx", str(TMP / "fx"), "")], "")
+SYNC_ROWS: list = []   # ASK-7790: registry repos outside the dispatch set; none unless a check sets them
+po.sync_repos = lambda root, rows, targets: SYNC_ROWS
 po.slug_for = lambda root, path, targets: SLUG
 po.archived = lambda path, label: False
 po.archive_guard = lambda: guard
@@ -695,6 +750,9 @@ check("the review on #4 is recorded at its head", st["reviews"]["o/fx#4"]["head"
 
 SENT.clear()
 PRS[:] = [p for p in PRS if p["number"] in (1, 2, 4, 9, 11)]
+# The sink's alert tickets exist and are open in Linear: ASK-7790 reads them back,
+# and only a closed or missing alert is raised again.
+TICKETS.update({i["identifier"]: ticket(i["identifier"], "backlog") for i in issues})
 os.environ["KIPI_PR_OWNER_NOW"] = str(NOW + 49 * H)
 po.main(["--apply"])
 check("49h later, #2 still red at the same head is closed", len(sent_for(2, "close")), 1)
@@ -759,6 +817,23 @@ with contextlib.redirect_stdout(io.StringIO()) as buf:
 PRS[:], po.read_ticket = keep
 check("Linear down, every red PR held -> exit 2, not a healthy 0 (round 5 minor)",
       (rc_down, "hold o/fx#1" in buf.getvalue()), (2, True))
+# ASK-7790: 6 kipi-sync PRs sat in registry repos outside the dispatch set,
+# and no script read those repos. Now they are read; only kipi-sync PRs are owned.
+keep = PRS[:]
+(TMP / "sx").mkdir(exist_ok=True)
+PRS[:] = [raw(1, "fix/thing-ask-2540"), raw(2, "kipi-sync/main", title="chore: carry skeleton sync")]
+SYNC_ROWS[:] = [("sx", str(TMP / "sx"), ""), ("gone", str(TMP / "no-such-checkout"), "")]
+with contextlib.redirect_stdout(io.StringIO()) as buf:
+    po.main([])
+out_sx = buf.getvalue()
+PRS[:] = keep
+SYNC_ROWS[:] = []
+check("a registry repo outside the dispatch set is read, and its feature PR is printed unowned",
+      out_sx.count("unowned o/fx#1 (fix/thing-ask-2540): sx is not a dispatch repo"), 1)
+check("... its kipi-sync PR is owned: decided, never unowned",
+      ("unowned o/fx#2" in out_sx, out_sx.count("o/fx#2 (kipi-sync/main)") >= 2), (False, True))
+check("... and a registry path missing on this machine is excluded with its reason",
+      "EXCLUDED gone: the registry path" in out_sx, True)
 po.state_path().write_text("{not json")
 try:
     rc_refused = po.main(["--apply"])
@@ -811,6 +886,8 @@ rows, targets = real.fleet_repos(fx)
 check("home, the opted-in row and the overlay row; a recorded OFF stays off",
       [r[0] for r in rows], ["home", "on", "client"])
 check("the overlay path reaches the slug reader", targets, str(overlay))
+check("sync_repos: every registry and overlay row the dispatch set left out, once each (ASK-7790)",
+      [r[0] for r in real.sync_repos(fx, rows, targets)], ["off", "strtrue", "nokey"])
 (fx / "kipi-dispatch.sh").write_text("#!/bin/bash\nREPO=x\n")
 try:
     real.fleet_repos(fx)

@@ -261,6 +261,29 @@ S9B="$WORK/s9b"; mkdir -p "$S9B"
   || bad "an undelivered page is not logged, so the silence has no trace"
 
 echo
+echo "== 9c. ASK-7444: a merge mid-tick writes stale=1, and pages only when no retry is left =="
+# kipi-dispatch-pinned.sh re-advances on stale=1 and says so with
+# KIPI_DISPATCH_STALE_RETRY=1. Measured 2026-12-21: each mid-tick merge filed this
+# page into Sana's queue (ASK-7130) for a condition the next pass fixes.
+C9C="$(fresh_clone c-midtick)"
+S9C="$WORK/s9c"; mkdir -p "$S9C"
+advance_origin mid-1
+V9C="$S9C/pass.verdict"
+P1="$( cd "$C9C" && KIPI_DISPATCH_PASS_FILE="$V9C" KIPI_DISPATCH_STALE_RETRY=1 LOG="$S9C/dispatch.log" bash "$HARNESS" 2>/dev/null )"
+V1="$(cat "$V9C" 2>/dev/null)"; rm -f "$V9C"
+P2="$( cd "$C9C" && KIPI_DISPATCH_PASS_FILE="$V9C" KIPI_DISPATCH_STALE_RETRY=0 LOG="$S9C/dispatch.log" bash "$HARNESS" 2>/dev/null )"
+case "$V1" in
+  stale=1*) ok "a stale pass writes stale=1 into the verdict file" ;;
+  *) bad "THE DEFECT: no stale=1 verdict, so the wrapper cannot tell a merge from a stop: [$V1]" ;;
+esac
+if printf '%s' "$P1" | grep -q 'VERDICT=REFUSE' && ! printf '%s' "$P1" | grep -q '^PAGE ' \
+   && printf '%s' "$P2" | grep -q '^PAGE '; then
+  ok "it still refuses, pages nothing while a retry is left, and pages once none is"
+else
+  bad "THE DEFECT: retry-left paged or no-retry stayed silent: [$(printf '%s' "$P1$P2" | tr '\n' ' ')]"
+fi
+
+echo
 echo "== 10. MAJOR: an ORPHANED page lock must age out, not mute the key forever =="
 # A notifier killed between the mkdir and its cleanup (launchd reaping the job, a
 # reboot, SIGKILL) left a lock dir behind. Reproduced before the fix: the next three

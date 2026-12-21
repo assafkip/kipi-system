@@ -259,6 +259,17 @@ def test_recurrence_after_close_opens_a_fresh_ticket(isolated_state, monkeypatch
     assert code == mod.EXIT_OK and fake.created == 2, "closed ticket was not re-raised"
 
 
+def test_recurrence_after_a_duplicate_close_opens_a_fresh_ticket(isolated_state, monkeypatch):
+    """"duplicate" is a closed state type on this team (ASK-7845). Read as open,
+    a refire was counted onto the closed duplicate and never filed."""
+    fake = FakeLinear()
+    monkeypatch.setattr(mod, "_load_linear", lambda: fake)
+    mod.file_alert(AUTOCOMMIT[0], now=1000.0)
+    fake.state_type = "duplicate"
+    code, line = mod.file_alert(AUTOCOMMIT[1], now=2000.0)
+    assert code == mod.EXIT_OK and fake.created == 2, line
+
+
 def test_missing_key_is_reported_not_swallowed(isolated_state, monkeypatch):
     class NoKey(FakeLinear):
         def linear_api_key(self):
