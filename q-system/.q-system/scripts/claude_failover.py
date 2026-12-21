@@ -125,10 +125,14 @@ def env_for(account, env):
 
 
 def walk(env):
-    """The caller's account first, then every listed account not yet in the walk."""
+    """The caller's account first, then every listed account not yet in the walk.
+
+    One identity is one step: two config dirs logged into the same claude.ai
+    account are never both attempted.
+    """
     order = [account_of(env)]
     for a in accounts():
-        if not any(_same(a, b) for b in order):
+        if not any(same_account(a, b) for b in order):
             order.append(a)
     return order
 

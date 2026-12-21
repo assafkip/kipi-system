@@ -92,6 +92,17 @@ def test_same_account_compares_the_claude_ai_account_not_the_dir(tmp_path, monke
     assert ca.same_account(his, {"HOME": str(home), "CLAUDE_CONFIG_DIR": "~/.claude"}) is True
 
 
+def test_same_account_reads_two_claude_json_account_documents():
+    gmail = {"oauthAccount": {"accountUuid": "u-gmail",
+                              "emailAddress": "person@example.com",
+                              "organizationUuid": "org-gmail"}}
+    other = {"oauthAccount": {"accountUuid": "u-other",
+                              "emailAddress": "other@example.com",
+                              "organizationUuid": "org-other"}}
+    assert ca.same_account(gmail, other) is False
+    assert ca.same_account(gmail, {"oauthAccount": dict(gmail["oauthAccount"])}) is True
+
+
 def test_accounts_keep_the_listed_order_and_skip_dirs_that_do_not_exist(tmp_path, monkeypatch):
     first = tmp_path / "first"
     second = tmp_path / "second"

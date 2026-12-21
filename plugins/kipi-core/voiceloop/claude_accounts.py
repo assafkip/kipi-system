@@ -159,8 +159,10 @@ def _identity_for_dir(config_dir, env=None):
 def _identity(value, env=None):
     if isinstance(value, dict) and not any(
             k in value for k in ("CLAUDE_CONFIG_DIR", "HOME", "PATH")):
-        if any(k in value for k in ("loggedIn", "accountUuid", "emailAddress",
-                                    "email", "orgId")):
+        if (any(k in value for k in ("loggedIn", "accountUuid", "emailAddress",
+                                     "email", "orgId"))
+                or isinstance(value.get("oauthAccount"), dict)
+                or isinstance(value.get("account"), dict)):
             return {**_account_fields(value), "dir": None}
     if isinstance(value, dict):
         norm = normalize_env(value)
