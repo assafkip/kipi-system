@@ -160,6 +160,64 @@ def file_contains(filepath, pattern):
         return False
 
 
+# Exact repo-relative paths the two phase-1 KTLYST sweeps skip, each with its reason.
+# Why exact paths and a stated reason: the older exclusions are filename SUBSTRINGS
+# with no reason beside them ("decisions" skips any file whose name holds that word),
+# and an ASK-6627 round gamed the gate by splitting the token with string
+# concatenation instead. An entry here names one file and says why that file must
+# carry the instance name. Gate red on main since before ASK-7808 (run 50762067318).
+SEPARATION_ALLOWLIST = {
+    "q-system/.q-system/checkout-follow.json":
+        "fleet routing data: one row per instance checkout, keyed by the instance name "
+        "(same class as instance-registry.json)",
+    "q-system/.q-system/model-routing.json":
+        "the Bedrock AWS profile is named ktlyst outside this repo; renaming the value "
+        "breaks routing",
+    "q-system/.q-system/tests/test_ticket_route.py":
+        "pins the live Bedrock profile value read from model-routing.json",
+    "q-system/.q-system/tests/test_checkout_follow_ask_7062.py":
+        "pins the live checkout-follow.json instance rows by name",
+    "q-system/.q-system/tests/fixtures/exec_ticket/ASK-834.json":
+        "captured verbatim from a real Linear ticket; editing it falsifies the producer fixture",
+    "q-system/.q-system/tests/fixtures/exec_ticket/ASK-6477.json":
+        "captured verbatim from a real Linear ticket; editing it falsifies the producer fixture",
+    "q-system/.q-system/tests/separation/test_ref_sweep_paths.py":
+        "this sweep's own test: the planted tokens are its input, as with lessons-validator",
+}
+
+
+def ref_sweep(root_dir, pattern, name_excludes=(), dir_excludes=(), suffixes=None,
+              allowlist=None, repo_root=SCRIPT_DIR):
+    """Return (hits, allowed): sorted repo-relative paths under root_dir whose text
+    matches pattern. allowed holds the allowlisted paths that matched. Paths, not a
+    count, so a red names its files (ASK-7808: the gate printed 9 and 15 and nothing
+    else)."""
+    allowlist = SEPARATION_ALLOWLIST if allowlist is None else allowlist
+    hits, allowed = [], []
+    for root, dirs, files in os.walk(root_dir):
+        dirs[:] = [d for d in dirs if d not in dir_excludes]
+        for f in files:
+            if any(ex in f for ex in name_excludes):
+                continue
+            if suffixes and not f.endswith(tuple(suffixes)):
+                continue
+            filepath = os.path.join(root, f)
+            if not file_contains(filepath, pattern):
+                continue
+            rel = os.path.relpath(filepath, repo_root)
+            (allowed if rel in allowlist else hits).append(rel)
+    return sorted(hits), sorted(allowed)
+
+
+def report_sweep(title, hits, allowed):
+    check(f"{title} ({len(hits)} files)", not hits)
+    for rel in hits:
+        print(f"      {RED}hit{NC} {rel}")
+    if globals().get("verbose"):
+        for rel in allowed:
+            print(f"      allowlisted {rel}: {SEPARATION_ALLOWLIST.get(rel, '?')}")
+
+
 def python_parses(filepath):
     """Check if a Python file parses without syntax errors."""
     try:
@@ -899,16 +957,9 @@ def phase_1():
     # blocks, so it legitimately contains them. Same self-reference exemption
     # this validator grants itself in the full sweep below.
     script_exclude = ("lessons-validator", "lessons_scrub", "lessons-scrub")
-    script_hits = 0
-    for root, dirs, files in os.walk(scripts_dir):
-        for f in files:
-            if any(ex in f for ex in script_exclude):
-                continue
-            if f.endswith(".py") or f.endswith(".sh"):
-                filepath = os.path.join(root, f)
-                if file_contains(filepath, r"KTLYST|ktlyst|q-ktlyst"):
-                    script_hits += 1
-    check(f"No KTLYST references in scripts ({script_hits} files)", script_hits == 0)
+    hits, allowed = ref_sweep(scripts_dir, r"KTLYST|ktlyst|q-ktlyst",
+                              name_excludes=script_exclude, suffixes=(".py", ".sh"))
+    report_sweep("No KTLYST references in scripts", hits, allowed)
 
     # --- GATE 1.3: Canonical templates ---
     print()
@@ -1059,7 +1110,6 @@ def phase_1():
     print("  --- Full skeleton sweep ---")
 
     q_system_dir = os.path.join(SCRIPT_DIR, "q-system")
-    full_sweep = 0
     # canonical/ files that reference the fleet by name on purpose. canonical/ is
     # NOT propagated by kipi update -- kipi-update.sh rsync excludes /canonical/,
     # /my-project/, /memory/, /output/ -- so these refs are instance-local and
@@ -1074,15 +1124,9 @@ def phase_1():
     # round 6). dc_fixtures now carries an explicit redaction instead -- the fixture records what
     # was changed and the pre-redaction sha, so the sweep stays armed over it.
     exclude_dirs = {"output", ".obsidian", "memory"}
-    for root, dirs, files in os.walk(q_system_dir):
-        dirs[:] = [d for d in dirs if d not in exclude_dirs]
-        for f in files:
-            if any(ex in f for ex in exclude_files):
-                continue
-            filepath = os.path.join(root, f)
-            if file_contains(filepath, r"KTLYST|ktlyst|q-ktlyst|/Users/assafkip"):
-                full_sweep += 1
-    check(f"Full skeleton sweep: zero KTLYST/hardcoded refs ({full_sweep} files)", full_sweep == 0)
+    hits, allowed = ref_sweep(q_system_dir, r"KTLYST|ktlyst|q-ktlyst|/Users/assafkip",
+                              name_excludes=exclude_files, dir_excludes=exclude_dirs)
+    report_sweep("Full skeleton sweep: zero KTLYST/hardcoded refs", hits, allowed)
 
     # Skill -> hook orphan audit (skill-hook-pairing rule). Runs the plugin-bundled,
     # manifest-gated standalone audit against the skeleton: a lint/gate script authored but

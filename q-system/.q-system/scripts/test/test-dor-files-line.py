@@ -109,7 +109,7 @@ CASES = [
     ("refuses a home-relative path (3 live tickets write these)",
      body("~/projects/chief/bot-review.md"), True),
     ("refuses an absolute path",
-     body("/Users/assafkipnis/projects/kipi-system/kipi-dispatch.sh"), True),
+     body("/Users/someone/projects/kipi-system/kipi-dispatch.sh"), True),
     ("refuses a URL",
      body("https://linear.app/ask-consulting/issue/ASK-7125"), True),
     ("refuses a path that escapes the repo",

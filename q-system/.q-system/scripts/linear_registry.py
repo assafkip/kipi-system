@@ -170,7 +170,7 @@ def registry_facts(registry_path: str, target_repo: str | None = None,
 
 # ROUTE BY THE DOR'S Repo: LINE (ASK-5296, sp-2ee8bfa2, sp-7f07a59e). Dispatch
 # routed on the Linear project alone. ASK-4943 said "Repo: kipi-system" in its DoR,
-# sat on a project that maps to ktlyst-saas-product, and got a ktlyst worktree; so
+# sat on a project that maps to a product instance repo, and got its worktree; so
 # did ASK-5041 and ASK-5085. Three dispatches spent, zero diffs, and the agent was
 # the first thing to notice. The Repo: line is the routing signal because it is the
 # only one that discriminates: inferring the repo from allowed-file paths cannot,
