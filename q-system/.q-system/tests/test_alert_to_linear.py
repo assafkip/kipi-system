@@ -7,6 +7,7 @@ evidence, not an invention -- an invented fixture would let the dedup pass here
 and still flood Linear on the first real run.
 """
 import importlib.util
+import datetime
 import json
 import os
 import sys
@@ -1346,12 +1347,22 @@ def test_disk_janitor_census_does_not_split_the_ticket():
 # ticket is state.type "completed" with a GitHub attachment whose metadata.status
 # is "merged" (ASK-7106 -> kipi-system PR #1232 on the board that day).
 
-def _node(title, state_type, merged=False, name=None, pr_status=None):
+_CLOSE_CLOCK = iter(range(10**6))
+
+
+def _node(title, state_type, merged=False, name=None, pr_status=None, closed_at=None):
+    """closed_at defaults to a fresh hour per call, so separately built tickets
+    never look like one bulk sweep. `[_node(...)] * n` repeats ONE close time."""
+    if closed_at is None:
+        closed_at = 1_790_000_000 + 3600 * next(_CLOSE_CLOCK)
+    when = datetime.datetime.fromtimestamp(closed_at, datetime.timezone.utc).isoformat()
     status = "merged" if merged else pr_status
     atts = ([{"url": "https://github.com/assafkip/kipi-system/pull/1232",
               "metadata": {"status": status, "number": 1232}}] if status else [])
     return {"identifier": "ASK-1", "title": title[:110],
             "state": {"type": state_type, "name": name or state_type},
+            "completedAt": when if state_type == "completed" else None,
+            "canceledAt": when if state_type == "canceled" else None,
             "attachments": {"nodes": atts}}
 
 
@@ -1494,3 +1505,21 @@ def test_the_unknown_bucket_is_never_floored():
     report = mod.detector_precision(nodes)
     assert list(report) == ["unknown"] and report["unknown"]["klass"] == "budgeted"
     assert mod.below_floor(report) == []
+
+
+def test_a_bulk_sweep_is_unread_not_noise():
+    """ASK-7789 r2: 10 tickets canceled inside one sweep say nothing about the
+    detector. They leave the denominator, so 12 closed is 2 scored, no verdict."""
+    t = 1_790_000_000
+    sweep = [_node(AUTOCOMMIT[1], "canceled", closed_at=t + 20 * i) for i in range(10)]
+    rest = [_node(AUTOCOMMIT[0], "completed", merged=True), _node(AUTOCOMMIT[2], "canceled")]
+    row = mod.detector_precision(sweep + rest)[mod.alert_detector(AUTOCOMMIT[0])]
+    assert (row["worked"], row["total"], row["unread"]) == (1, 2, 10)
+    assert mod.below_floor(mod.detector_precision(sweep + rest)) == []
+
+
+def test_nine_closes_together_are_not_a_sweep():
+    t = 1_790_000_000
+    nine = [_node(AUTOCOMMIT[1], "canceled", closed_at=t + i) for i in range(9)]
+    assert mod.swept(nine) == set()
+    assert len(mod.swept(nine + [_node(AUTOCOMMIT[1], "canceled", closed_at=t + 9)])) == 10

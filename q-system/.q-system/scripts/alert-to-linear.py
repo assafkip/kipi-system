@@ -39,7 +39,9 @@ that can crash its caller is worse than the alert being lost.
 """
 from __future__ import annotations
 
+import bisect
 import contextlib
+import datetime
 import fcntl
 import hashlib
 import importlib.util
@@ -1624,6 +1626,14 @@ PRECISION_FLOOR = 0.10           # ASK-7789
 PRECISION_MIN_SAMPLE = 10        # ASK-7789: below this many closed tickets, no verdict
 PRECISION_WINDOW_DAYS = 30       # ASK-7789: a detector recovers on the next 30-day read
 PRECISION_REFRESH_HOURS = 24
+# A BULK SWEEP IS NOT A VERDICT (ASK-7789 r2). The circling RCA counted 3,785
+# tickets canceled in bulk in 30 days, ASK-7038 (an alert that was right) among
+# them. Measured 2026-12-20 on the 1,989 alert tickets canceled in 30 days:
+# 1,897 were closed within 5 minutes of at least 9 other alert closes. A close
+# without a merged PR inside such a burst is UNREAD and leaves the denominator;
+# scored as noise, it would floor a detector for a queue nobody worked.
+SWEEP_WINDOW_SECONDS = 300       # ASK-7789: +/- this many seconds around a close
+SWEEP_MIN_BATCH = 10             # ASK-7789: closes in that window, this one included
 # A floor list older than this is ignored and every detector files normally. A
 # stale list must fail toward filing: a detector fixed last week would otherwise
 # stay muted on a read nobody refreshed.
@@ -1642,7 +1652,7 @@ query($team: String!, $since: DateTimeOrDuration!, $after: String) {
       { or: [ { completedAt: { gte: $since } }, { canceledAt: { gte: $since } } ] }
     ] }) {
     pageInfo { hasNextPage endCursor }
-    nodes { identifier title state { name type }
+    nodes { identifier title state { name type } completedAt canceledAt
             attachments(first: 10) { nodes { url metadata } } }
   }
 }
@@ -1663,6 +1673,26 @@ def ticket_outcome(node: dict) -> str | None:
     return "unworked"
 
 
+def _closed_at(node: dict) -> float | None:
+    raw = node.get("canceledAt") or node.get("completedAt")
+    try:
+        return datetime.datetime.fromisoformat(str(raw).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def swept(nodes: list) -> set:
+    """Indexes of closes that were part of a bulk sweep: no merged PR, and at
+    least SWEEP_MIN_BATCH closes without one within SWEEP_WINDOW_SECONDS of it.
+    A worked ticket is never swept, so a burst of real fixes cannot erase itself."""
+    times = sorted((t, i) for i, n in enumerate(nodes)
+                   if ticket_outcome(n) == "unworked" and (t := _closed_at(n)) is not None)
+    stamps = [t for t, _ in times]
+    return {i for t, i in times
+            if bisect.bisect_right(stamps, t + SWEEP_WINDOW_SECONDS)
+            - bisect.bisect_left(stamps, t - SWEEP_WINDOW_SECONDS) >= SWEEP_MIN_BATCH}
+
+
 def detector_precision(nodes: list) -> dict:
     """{detector: {worked, total, precision, klass}} over CLOSED alert tickets.
 
@@ -1671,19 +1701,23 @@ def detector_precision(nodes: list) -> dict:
     skipped: they are this file's own output, not a detector's.
     """
     out: dict = {}
-    for node in nodes:
+    sweep = swept(nodes)
+    for idx, node in enumerate(nodes):
         title = node.get("title") or ""
         if title.startswith(DIGEST_TITLE) or title.startswith(_PRECISION_DIGEST_PREFIX):
             continue
         outcome = ticket_outcome(node)
         if outcome is None:
             continue
-        row = out.setdefault(alert_detector(title),
-                             {"worked": 0, "total": 0, "klass": budget_class(title)})
+        row = out.setdefault(alert_detector(title), {"worked": 0, "total": 0, "unread": 0,
+                                                     "klass": budget_class(title)})
+        if idx in sweep:
+            row["unread"] += 1
+            continue
         row["total"] += 1
         row["worked"] += outcome == "worked"
     for row in out.values():
-        row["precision"] = row["worked"] / row["total"]
+        row["precision"] = row["worked"] / row["total"] if row["total"] else 0.0
     return out
 
 
@@ -1781,13 +1815,16 @@ def print_precision_report(snap: dict) -> None:
                   key=lambda kv: (kv[1]["precision"], -kv[1]["total"]))
     print(f"precision floor (ASK-7789): window {snap['window_days']}d, floor "
           f"{snap['floor']:.0%}, min sample {snap['min_sample']}, "
-          f"{sum(r['total'] for _, r in rows)} closed alert ticket(s), "
+          f"{sum(r['total'] for _, r in rows)} closed alert ticket(s) scored, "
+          f"{sum(r.get('unread', 0) for _, r in rows)} swept unread (burst of "
+          f"{SWEEP_MIN_BATCH} in +/-{SWEEP_WINDOW_SECONDS // 60}m), "
           f"{len(rows)} detector(s)")
     for det, r in rows:
         mark = "DIGEST" if det in snap["floored"] else (
             "too few" if r["total"] < snap["min_sample"] else (
                 "not floored" if r["klass"] != "budgeted" else "ok"))
         print(f"  {r['worked']:>3}/{r['total']:<3} {r['precision']:>5.0%}  "
+              f"unread {r.get('unread', 0):<4} "
               f"{r['klass']:<9} {mark:<11} {det}")
     print(f"would move to digest: {', '.join(snap['floored']) or 'none'}")
 
