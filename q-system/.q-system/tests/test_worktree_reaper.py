@@ -217,6 +217,24 @@ def test_alarm_files_one_alert_when_free_space_is_under_the_floor(env):
     assert out["alarmed"] and len(lines) == 1 and lines[0].startswith("[disk-floor]")
 
 
+def test_alarm_lists_the_kept_trees_largest_first_with_reasons(env):
+    """ASK-7790: the alarm only said "see the log", so its ticket named nothing
+    to free. It now carries every kept tree by size with its keep reason, and
+    the full list goes to a file the ticket points at."""
+    small, big = env.make("small"), env.make("big")
+    (small / "notes.txt").write_text("x")
+    (big / "blob.bin").write_bytes(b"\0" * (3 * 2**20))
+    report = env.tmp / "kept.txt"
+    env.cfg.update({"alarm_below_gb": 10**9, "kept_report": str(report)})
+    mod.run(env.cfg, apply=True, now=LATER)
+    line = (env.tmp / "alerts.txt").read_text().splitlines()[0]
+    assert "Kept 2 worktrees" in line, line
+    assert line.index("wt/big (") < line.index("wt/small ("), "not largest first"
+    assert f"({mod.DIRTY}" in line and f"Full list: {report}" in line
+    rows = report.read_text().splitlines()[1:]
+    assert [os.path.basename(r.split("\t")[1]) for r in rows] == ["big", "small"]
+
+
 def test_no_alarm_above_the_floor_or_on_a_dry_run(env):
     mod.run(env.cfg, apply=True, now=LATER)
     env.cfg["alarm_below_gb"] = 10**9

@@ -104,7 +104,9 @@ LITTER_PATHS = [
     ".pr-body*.md", ".fetch-issue.py",
 ]
 DEFAULTS = {"roots": [], "min_idle_hours": 6, "alarm_below_gb": 10,
-            "refuse_worktree_below_gb": 5, "litter_paths": LITTER_PATHS}
+            "refuse_worktree_below_gb": 5, "litter_paths": LITTER_PATHS,
+            # ASK-7790: the alarm ticket points here for every kept tree by size.
+            "kept_report": "~/.config/kipi/worktree-reaper-kept.txt"}
 LOOKUP_FAILED = "PR lookup failed"
 COMMIT_LOOKUP_FAILED = "commit lookup failed"
 # pr-review-agent.sh review_tree_path: <state>/review-trees/<artifact_key>__pr-<N>.
@@ -985,13 +987,84 @@ def salvage_and_remove(wt: str, cfg: dict) -> tuple[str, str]:
     return ("removed", f"salvaged to {rec['ref']}, {where}") if done else ("failed", err)
 
 
-def alarm(cfg: dict, free: float) -> int:
-    # The message is the same text every day the condition holds, so
-    # alert-to-linear's fingerprint keeps ONE ticket and counts repeats. The
-    # numbers that change go to this job's log, which the message points at.
+KEPT_INLINE = 10            # trees named in the alarm text; the rest are in the file
+KEPT_DU_TIMEOUT_S = 180     # one du over 111 trees measured 9.3 s on 2026-12-21
+
+
+def kept_by_size(kept: list) -> list:
+    """[(kb, path, reason)] for the kept trees, largest first.
+
+    ASK-7790: the alarm said only "see the log", and the log listed 125 trees in
+    walk order with no sizes, so its ticket named nothing to free. One du call
+    for all trees, bounded: a hung du must not hold the alarm, so on a timeout
+    every tree is listed with size -1 and the reason still shows."""
+    paths = [wt for wt, _ in kept if os.path.isdir(wt)]
+    sizes: dict = {}
+    if paths:
+        try:
+            r = subprocess.run(["du", "-sk", *paths], capture_output=True, text=True,
+                               timeout=KEPT_DU_TIMEOUT_S)
+            for line in r.stdout.splitlines():
+                kb, _, p = line.partition("\t")
+                if kb.isdigit():
+                    sizes[p] = int(kb)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            print(f"worktree-reaper: kept sizes not measured ({exc})", file=sys.stderr)
+    rows = [(sizes.get(wt, -1), wt, why) for wt, why in kept if wt in paths]
+    return sorted(rows, key=lambda r: r[0], reverse=True)
+
+
+def _size(kb: int) -> str:
+    return "size unknown" if kb < 0 else f"{kb / 2**20:.1f} GB" if kb >= 2**20 else f"{kb // 1024} MB"
+
+
+def _short(wt: str) -> str:
+    return os.path.join(*wt.rstrip("/").split("/")[-2:])
+
+
+def kept_text(rows: list, report: str | None) -> str:
+    """The alarm's tail: what the reaper kept, largest first, and why."""
+    if not rows:
+        return ""
+    known = sum(kb for kb, _, _ in rows if kb > 0)
+    head = "; ".join(f"{_size(kb)} {_short(wt)} ({why})" for kb, wt, why in rows[:KEPT_INLINE])
+    more = len(rows) - KEPT_INLINE
+    tail = f"; {more} more" if more > 0 else ""
+    where = f" Full list: {report}" if report else ""
+    return (f" Kept {len(rows)} worktrees, {_size(known)} in all. Largest first: "
+            f"{head}{tail}.{where}")
+
+
+def write_kept_report(rows: list, report: str) -> bool:
+    """Every kept tree, one per line, for the ticket to point at. Written with
+    a temp file and rename so a reader never sees half a list."""
+    try:
+        os.makedirs(os.path.dirname(report), exist_ok=True)
+        tmp = f"{report}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(f"# worktree-reaper kept trees, largest first, {time.strftime('%Y-%m-%dT%H:%M:%S')}\n")
+            for kb, wt, why in rows:
+                fh.write(f"{_size(kb)}\t{wt}\t{why}\n")
+        os.replace(tmp, report)
+        return True
+    except OSError as exc:
+        print(f"worktree-reaper: kept list not written ({exc})", file=sys.stderr)
+        return False
+
+
+def alarm(cfg: dict, free: float, kept: list | None = None) -> int:
+    # The head is the same text every day the condition holds, and
+    # alert-to-linear's fingerprint drops the kept-tree tail (ASK-7790), so the
+    # condition keeps ONE ticket and counts repeats while each repeat carries
+    # the current list.
+    rows = kept_by_size(kept or [])
+    report = os.path.expanduser(cfg["kept_report"]) if cfg.get("kept_report") else None
+    if report and not (rows and write_kept_report(rows, report)):
+        report = None
     msg = (f"[disk-floor] Free disk space on this Mac is under the "
            f"{cfg['alarm_below_gb']} GB floor after the worktree reaper ran. "
-           f"Numbers and the kept worktrees are in ~/.config/kipi/worktree-reaper.out")
+           f"Numbers and the kept worktrees are in ~/.config/kipi/worktree-reaper.out"
+           f"{kept_text(rows, report)}")
     print(f"worktree-reaper: ALARM free={free:.1f}GB floor={cfg['alarm_below_gb']}GB")
     try:
         return subprocess.run([sys.executable, ALERT, msg], timeout=120).returncode
@@ -1077,7 +1150,7 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
         print(f"worktree-reaper: planned={planned} done={len(removed)}")
     alarmed = apply and free < cfg["alarm_below_gb"]
     if alarmed:
-        alarm(cfg, free)
+        alarm(cfg, free, kept)
     return {"removed": [w for w, _ in removed], "kept": dict(kept),
             "failed": [w for w, _ in failed], "free_gb": free, "alarmed": alarmed,
             "pr_lookup_failed": lookup_failed, "planned": planned}
