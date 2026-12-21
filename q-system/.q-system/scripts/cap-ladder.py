@@ -2117,6 +2117,19 @@ def release(issue: str, row: dict, t: dict, slug: str, ev: str, apply: bool) -> 
     return f"{issue}: re-entered on {ev}"
 
 
+# climb()'s own words for a rung it tried and could not take (its return lines).
+CLIMB_FAILED = re.compile(r"could not|the cap stays|no decision record")
+
+
+def _job_effect():
+    """job_effect.py beside this file, the one writer of job receipts (ASK-7791)."""
+    import importlib.util as _ilu
+    spec = _ilu.spec_from_file_location("job_effect", Path(__file__).resolve().parent / "job_effect.py")
+    mod = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--apply", action="store_true", help="write; without it, print the plan")
@@ -2246,6 +2259,7 @@ def main(argv=None) -> int:
             say("another cap-ladder run holds the lock; this one exits")
             return 0
         done = 0
+        effect_planned = effect_failed = 0
         for issue in sorted(caps):
             sigs = sorted(caps[issue])
             row = state.get(issue) or {}
@@ -2306,6 +2320,12 @@ def main(argv=None) -> int:
             # --limit bounds RCA spend; a step-0 release spends none, so it takes
             # no slot and is not counted as climbed (PR #893 round 3, minor 5).
             done += 0 if NO_RUNG in out else 1
+            # ASK-7791: planned = a cap that passed every hold above and reached
+            # climb(). 135 of 200 runs said "N capped, 0 climbed" with exit 0; while
+            # every cap is held that is right (planned 0), but a climb that returns
+            # "could not" / "the cap stays" was counted climbed and read healthy.
+            effect_planned += 1
+            effect_failed += 1 if CLIMB_FAILED.search(out) else 0
         if args.issue:
             # One ticket only: the held sweep, the founder asks and the scheduled
             # report belong to the scheduled run, and a one-issue report would
@@ -2381,6 +2401,8 @@ def main(argv=None) -> int:
             write_state(state)
             write_json(BLOCKERS, blockers)
             write_json(REPORT, {"at": now().isoformat(), "rows": report})
+            _job_effect().record("com.kipi.cap-ladder", effect_planned,
+                                 effect_planned - effect_failed, effect_failed)
     say(notify_new_asks(args.apply, alert=True))
     say(f"run complete: {len(caps)} capped, {done} climbed, "
         f"{sum(1 for r in state.values() if r.get('held'))} held, "
