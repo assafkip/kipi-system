@@ -255,10 +255,52 @@ def case_approved_waits_on_ci() -> None:
     T.check("approved waits control: a conflict keeps today's close", shut, out)
 
 
+# The real shape of kipi-system #1356 at head e9e6e3a8 on 2026-12-21 (gh api
+# commits/<sha>/statuses and its statusCheckRollup): CI green, the gate held by the
+# risk hold over an APPROVE record, the second seat's own slot failing.
+HELD_1356 = [
+    {"__typename": "CheckRun", "name": "validate", "status": "COMPLETED", "conclusion": "SUCCESS"},
+    {"__typename": "CheckRun", "name": "verify", "status": "COMPLETED", "conclusion": "SUCCESS"},
+    {"__typename": "StatusContext", "context": "kipi/codex-approved", "state": "FAILURE",
+     "description": "DEGRADED (codex down, Opus fallback): REQUEST CHANGES"},
+    {"__typename": "StatusContext", "context": "kipi/reviewer-approved", "state": "PENDING",
+     "description": "risk hold (high autonomous_loop,billing,launchd,linear_writers: no second seat on this head and no li): APPROVE"},
+]
+CAP_PENDING = [dict(GREEN[0]), {"__typename": "StatusContext", "context": "kipi/reviewer-approved", "state": "PENDING",
+                                "description": "review cap reached (3); cap-ladder.py takes this PR"}]
+
+
+def case_kept_line_is_read() -> None:
+    """ASK-7787: the kept line names what the PR really waits on, read from its state.
+    RED ON MAIN: #1356's shape read "PR #10 waits on GitHub: ... (CI green)"."""
+    def run(rollup, auto=None):
+        with tempfile.TemporaryDirectory() as td:
+            env = world(td)
+            row = dict(pr_row(10, "sana/ask-1", "fix (ASK-1)"), statusCheckRollup=rollup,
+                       mergeable="MERGEABLE", isDraft=False, autoMergeRequest=auto)
+            T.world(env, **{"o/r": [row]})
+            record(env, 10, 2, "APPROVE", "a" * 40)
+            T.led(env, "record-capout", "ASK-1", "capped")
+            return T.ladder(env, "--apply")
+    out = run(HELD_1356)
+    T.check("kept line: a risk-held head says the fleet holds it, not GitHub",
+            "PR #10 is held by the fleet:" in out and "risk-hold second seat" in out
+            and "waits on GitHub" not in out, out)
+    out = run(GREEN)
+    T.check("kept line: green, auto-merge not armed, says so", "CI green, auto-merge not armed" in out, out)
+    out = run(GREEN, auto={"mergeMethod": "SQUASH"})
+    T.check("kept line: green, auto-merge armed, says so", "CI green, auto-merge armed" in out, out)
+    out = run(PENDING)
+    T.check("kept line: pending CI names the running check", "waiting on CI to finish (validate)" in out, out)
+    out = run(CAP_PENDING)
+    T.check("kept line control: a cap's pending is not a risk hold", "is held by the fleet" not in out, out)
+
+
 def main() -> int:
     print("test_cap_ladder_review_caps.py")
     for case in (case_title_mapping, case_last_round, case_title_precedence, case_upper_case_lane, case_approved_head,
-                 case_delta_rung, case_owns_title, case_approved_waits_on_ci):
+                 case_delta_rung, case_owns_title, case_approved_waits_on_ci,
+                 case_kept_line_is_read):
         case()
     print(f"\n{'FAIL' if T.FAILS else 'PASS'}: {len(T.FAILS)} failed")
     return 1 if T.FAILS else 0
