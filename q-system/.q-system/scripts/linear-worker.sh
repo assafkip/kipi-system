@@ -1301,12 +1301,12 @@ def held_with(label, scope=in_this_repo):
 # for deciding what to WORK -- "target unknown" and "target is here" are different
 # claims and conflating them is how 18 foreign issues got into this queue. It is
 # wrong for deciding what to REPORT: an owner:assaf issue with no project set is
-# founder-routed work that no repo's worker claims, so under the narrow scope
+# founder-routed work that no worker of any repo claims, so under the narrow scope
 # every worker in the fleet stays silent about it and it is invisible everywhere.
 # That is the precise failure the directive closes -- a refilling founder queue
 # that looks identical to an empty board.
 #
-# Unset is included; ANOTHER repo's project is still excluded. A worker paging
+# Unset is included; the project of ANOTHER repo is still excluded. A worker paging
 # about issues routed at a different checkout would put the same line on every
 # run in the fleet, which is the cry-wolf shape founder-notifications.md names.
 #
@@ -1359,14 +1359,14 @@ step0_held = held_with("step0:already-built")
 pool = [i for i in issues if ready(i)]
 # A CRITICAL TICKET GOES FIRST, AHEAD OF EVERY TIER (ASK-7452). Founder, 2026-12-19:
 # critical tickets stay out of the fleet, "and if they are in the fleet, that they
-# must go first." ASK-7444 sat on kipi-system's critical list 5.5 hours, Todo with no
+# must go first." ASK-7444 sat on the kipi-system critical list 5.5 hours, Todo with no
 # run, behind 25 ready tickets, because this key never read the list. The list is the
-# focus gate's flat one, asked through fleet_door.critical_ticket, never copied here.
+# flat one of the focus gate, asked through fleet_door.critical_ticket, never copied here.
 # It only REORDERS the pool: a held, capped or set-aside critical ticket is skipped by
 # the same rules as any other. A FIXTURE BOARD NEVER READS THE LIVE GATE: with a
 # KIPI_LINEAR_API_URL set (a loopback fixture) and no KIPI_FOCUS_GATE, no gate is
 # read, the way slack-notify.sh refuses a loopback run, so a suite whose fixture ids
-# happen to sit on the live list keeps its order (PR #874's live-gate scar).
+# happen to sit on the live list keeps its order (the PR #874 live-gate scar).
 # ABOVE THE PRIORITY_RANK..pool.sort SPAN ON PURPOSE: test_cap_ladder.py execs that
 # span in a bare namespace and hands is_critical in itself (PR #1296 CI).
 # Loaded by path, like linear-sync.py above: `python3 -` puts the CWD on sys.path,
@@ -1420,14 +1420,14 @@ except Exception:
 # Urgent and High, plus tickets created in the last 2 days, before anything
 # else", his steady-state goal being to close what came in today or yesterday.
 # Before this, a ticket filed this morning at Medium sorted behind every High AND
-# behind every older Medium, so a day's inflow could never be a day's outflow.
+# behind every older Medium, so one day of inflow could never be one day of outflow.
 #
 # ONE TIER, NOT A NEW SORT. Urgent, High and anything newer than the window share
 # tier 0; every other live ticket is tier 1; an expired park still sorts last of
 # all. PRIORITY_RANK is still the next key, so inside tier 0 an Urgent still
-# beats a fresh Medium, and ASK-248's oldest-first rule still bounds the wait
+# beats a fresh Medium, and the ASK-248 oldest-first rule still bounds the wait
 # inside each band. What changes is only that an old low-band ticket now also
-# waits behind fresh ones, which is the founder's trade, stated as such.
+# waits behind fresh ones, which is the trade the founder chose, stated as such.
 #
 # OFF SWITCH: KIPI_WORKER_FRESH_FIRST=0 restores the pre-ASK-4311 order, because
 # this reorders the whole queue and a measured rollback should not need a commit.
