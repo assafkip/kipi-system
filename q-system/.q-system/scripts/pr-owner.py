@@ -1247,7 +1247,16 @@ def merge(pr: dict) -> tuple[bool, str]:
     return False, f"gh exited 0, but the PR is neither merged nor armed (state {after.get('state') or '?'})"
 
 
-def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
+STALL_CONSUMER = "pr-owner.py (com.kipi.pr-owner)"
+
+
+def record_stall_action(pr: dict, action: str):
+    item = f"{pr['slug']}#{pr['number']}"
+    return run([sys.executable, str(SCRIPTS / "stall-check.py"), "record",
+                "--item", item, "--consumer", STALL_CONSUMER, "--action", action])
+
+
+def _act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
     """Apply one decision. (ok, what happened, the write that did not take or "")."""
     slug, n, head, branch = pr["slug"], str(pr["number"]), pr["head"], pr["branch"]
     key = f"{slug}#{n}"
@@ -1382,6 +1391,18 @@ def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
                 what += "; not asked again, the PR is closed: its alert carries the resume line"
         return not write, what, write
     return True, "nothing to do", ""
+
+
+def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
+    """Apply one decision, then report it to stall-check."""
+    ok, what, write = _act(pr, d, state, now)
+    if ok and d["action"] in WRITES:
+        rc, out, err = record_stall_action(pr, d["action"])
+        if rc != 0:
+            detail = " ".join((err or out).split())[-160:]
+            print(f"stall-check record failed for {pr['slug']}#{pr['number']}: {detail}",
+                  file=sys.stderr)
+    return ok, what, write
 
 
 # ---------------------------------------------------------------- main
