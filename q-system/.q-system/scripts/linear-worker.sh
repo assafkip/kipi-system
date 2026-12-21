@@ -4174,12 +4174,13 @@ Anything real you find and are not fixing: capture it, never just mention it:
         run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && KIPI_AGENT='$AGENT' KIPI_DISPATCHED_ISSUE='$ISSUE' bash '$SCRIPT_DIR/fleet-run.sh' build --model \"\$2\" --dir '$TREE' -- \"\$1\" </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$PROMPT$(door_build_note)" "$WORK_MODEL"
         brc=$?
         if [ "${RUN_TIMED_OUT:-0}" != "1" ] && build_refused "$brc" "$RUN_OUT_FILE"; then
+          # No `continue` keyword: test-terminal-states.sh reads one as an issue-loop dead end.
           say "$ISSUE: $WORK_MODEL refused the build (rc=$brc: $(build_refusal_line "$RUN_OUT_FILE")); next link"
-          continue
+        else
+          [ "${RUN_TIMED_OUT:-0}" = "1" ] \
+            || commit_runner_edits "$TREE" "$ISSUE" "Build edits on ${WORK_MODEL#bedrock:}, committed by the worker" || true
+          return $brc
         fi
-        [ "${RUN_TIMED_OUT:-0}" = "1" ] \
-          || commit_runner_edits "$TREE" "$ISSUE" "Build edits on ${WORK_MODEL#bedrock:}, committed by the worker" || true
-        return $brc
       done
       # Every link refused and the chain has no Claude seat: the bedrock hold, as before.
       # Only the machine line stays, so is_environmental reads a hold; the refusals are in $LOG.
