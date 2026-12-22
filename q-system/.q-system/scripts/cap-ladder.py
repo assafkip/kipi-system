@@ -1201,17 +1201,26 @@ def reviewed_head_pr(slug: str, branch: str):
     head = head.strip()
     if not head:
         return ()
-    rc, out = run(GH + ["pr", "list", "-R", slug, "--head", branch, "--state", "closed", "--limit", "30",
-                        "--json", "number,headRefOid,headRefName,state"])
-    if rc != 0:
-        return None
-    try:
-        rows = json.loads(out or "[]")
-    except ValueError:
-        return None
-    rows = rows if isinstance(rows, list) else []
+    # KEYED BY THE TICKET'S LANES, NOT THE ONE BRANCH (ASK-7814). A sha a closed PR on
+    # sana/ask-N-<suffix> already had is the same reviewed work on sana/ask-N: the per-branch
+    # read opened a PR there (verifier case E2, ASK-7323's two lanes). The branch's own read
+    # stays exact; the ticket-wide read covers its other lanes among the newest closed PRs.
+    issue = issue_of_branch(branch)
+    reads = [["--head", branch, "--limit", "30"]] + ([["--limit", "100"]] if issue else [])
+    rows = []
+    for extra in reads:
+        rc, out = run(GH + ["pr", "list", "-R", slug, "--state", "closed", *extra,
+                            "--json", "number,headRefOid,headRefName,state"])
+        if rc != 0:
+            return None
+        try:
+            got = json.loads(out or "[]")
+        except ValueError:
+            return None
+        rows += got if isinstance(got, list) else []
     for p in sorted(rows, key=lambda r: -int(r.get("number") or 0)):     # the newest names it
-        if (p.get("headRefName") == branch and p.get("state") != "OPEN"
+        name = p.get("headRefName") or ""
+        if ((name == branch or (issue and is_lane_branch(name, issue))) and p.get("state") != "OPEN"
                 and p.get("headRefOid") == head):
             return (int(p["number"]), head)
     return ()
@@ -1893,6 +1902,38 @@ def mark_handled(state: dict, issue: str, row: dict, sigs: list, **fields) -> No
     """
     row.update(last_at=now().isoformat(), handled=sigs, **fields)
     state[issue] = row
+
+
+def handled_head_of(row: dict, pr: dict | None, slug: str) -> str:
+    """The head the 20 h handled memory was written for; "" when nothing records one.
+
+    A ROW FROM BEFORE handled_head (ASK-7814). Every row in state.json on 2026-12-22 at
+    06:30Z was written before PR #1422 stored handled_head, so a new commit on any of
+    them waited out the full 20 h. For such a row the head comes from what the row was
+    written for, nearest first: the new-head round on this PR, the PR's own verdict
+    record (the review the cap is about), then the head the last rung was taken on.
+    """
+    if row.get("handled_head"):
+        return str(row["handled_head"])
+    if not pr:
+        return ""
+    last = (row.get("history") or [{}])[-1]
+    if last.get("round_pr") == pr.get("number") and last.get("round_head"):
+        return str(last["round_head"])
+    if slug:
+        got = str(review_record(REVIEWS, slug, pr["number"]).get("head_sha") or "")
+        if got:
+            return got
+    return str(last.get("head") or "")
+
+
+def head_moved(row: dict, pr: dict | None, slug: str) -> bool:
+    """True when the open PR is at another head than the one the handled memory was written
+    for. No open PR, or no recorded head, is no move: the memory holds (ASK-5849, a stuck
+    ticket re-run every 2 h paid for twelve RCAs a day)."""
+    seen = handled_head_of(row, pr, slug)
+    now_head = (pr or {}).get("headRefOid") or ""
+    return bool(seen and now_head and seen != now_head)
 
 
 def fleet_hold(issue: str, target: str, check: str, t: dict, pr: dict | None,
@@ -2697,8 +2738,8 @@ def main(argv=None) -> int:
             # A MOVED HEAD IS NEW WORK, NOT THE SAME CAP (ASK-7787): since the ladder keeps
             # the PR, its cap signature no longer changes with a new PR number. #1399 got a
             # fix commit 13 minutes after its new-head round and waited 20 h on this memory.
-            moved = bool(row.get("handled_head")) and row.get("handled_head") != (
-                (prs_by_issue.get(issue) or {}).get("headRefOid") or row.get("handled_head"))
+            cur = prs_by_issue.get(issue)
+            moved = head_moved(row, cur, slug_by_pr.get((issue, cur["number"])) if cur else "")
             if (hold_applies(row, sigs) and set(sigs) <= set(row.get("handled") or []) and row.get("last_at")
                     and not moved
                     and now() - datetime.fromisoformat(row["last_at"]) < timedelta(hours=20)):

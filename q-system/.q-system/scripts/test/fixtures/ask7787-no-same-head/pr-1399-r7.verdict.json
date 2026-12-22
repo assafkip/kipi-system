@@ -1,0 +1,18 @@
+{
+ "degraded": false,
+ "derived": "REQUEST CHANGES",
+ "engine": "claude",
+ "head_sha": "7b26ee6f46720a653e2d6a58461368ac2c9f604f",
+ "invoker": "manual",
+ "issue": "ASK-7787",
+ "pr": 1399,
+ "review": "~/.config/kipi/pr-reviews/assafkip_kipi-system__pr-1399-20261221-205519.md",
+ "reviewed_by": "bedrock:us.moonshotai.kimi-k3.1",
+ "round": 2,
+ "source": "findings",
+ "stated": "REQUEST CHANGES",
+ "ts": "2026-12-22T04:57:23Z",
+ "usable": true,
+ "usable_round": 7,
+ "verdict": "REQUEST CHANGES"
+}

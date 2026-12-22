@@ -72,6 +72,8 @@ if a[:2] == ["pr", "list"] and "merged" in a:
     print(json.dumps(rows))
 elif a[:2] == ["pr", "list"] and "closed" in a:            # ASK-7787: a closed PR's head on a branch
     b = a[a.index("--head") + 1] if "--head" in a else None
+    if b is None and w.get("closed_list_fails"):           # ASK-7814: the ticket-wide closed read
+        sys.stderr.write("HTTP 502: Bad Gateway\n"); sys.exit(1)
     print(json.dumps([p for p in w.get(slug, []) if p["state"] != "OPEN" and b in (None, p["headRefName"])]))
 elif a[:2] == ["pr", "list"]:
     print(json.dumps([p for p in w.get(slug, []) if p["state"] == "OPEN"]))
