@@ -163,6 +163,7 @@ ok "the client-shaped fixture clears preflight, with no client-repo refusal (rc=
 run_dispatch() {
   ( cd "$HOMEREPO" \
     && HOME="$WORK/home" KIPI_REPO="$HOMEREPO" \
+       KIPI_DISPATCH_LIVE_PATTERN="$WORK/no-such-converge" \
        KIPI_DISPATCH_REGISTRY="$REG" \
        KIPI_DISPATCH_CURSOR="$WORK/cursor" \
        KIPI_DISPATCH_TURNLOCK="$WORK/turn.lock" \

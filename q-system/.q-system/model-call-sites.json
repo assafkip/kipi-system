@@ -23,24 +23,48 @@
   "skeleton": {},
   "instances": {
     "e3d0688ea958": {
+      "00adb20aa54d": "instance-local direct call, unmetered; inventoried 2026-09-22 under the retired GTM instance, re-keyed when it moved into this one (ASK-7814)",
+      "030a05160150": "instance-local direct call, unmetered; inventoried 2026-09-22 under the retired GTM instance, re-keyed when it moved into this one (ASK-7814)",
       "05f5be89efdb": "instance-local direct call, unmetered; inventoried 2026-09-22",
       "0c682b4e1a1e": "instance-local direct call, unmetered; inventoried 2026-09-22",
+      "0d02bbef84ca": "instance-local direct call, unmetered; inventoried 2026-09-22 under the retired GTM instance, re-keyed when it moved into this one (ASK-7814)",
       "11355110eea2": "instance-local direct call, unmetered; inventoried 2026-09-22",
       "2e46fd9261ef": "instance-local direct call, unmetered; inventoried 2026-09-22",
+      "381af23f4c18": "instance-local direct call, unmetered; inventoried 2026-09-22 under the retired GTM instance, re-keyed when it moved into this one (ASK-7814)",
+      "46a37cf4ec4b": "instance-local direct call, unmetered; inventoried 2026-09-22 under the retired GTM instance, re-keyed when it moved into this one (ASK-7814)",
+      "490e6871bee6": "instance-local direct call, unmetered; inventoried 2026-09-22 under the retired GTM instance, re-keyed when it moved into this one (ASK-7814)",
+      "4d2192459f49": "an older measured runner that writes its own model-calls row; this instance's live path goes through the engine (ASK-7814)",
       "542f7cd57911": "instance-local direct call, unmetered; inventoried 2026-09-22",
       "5aa63160d6c7": "instance-local direct call, unmetered; inventoried 2026-09-22",
       "5f32377b50e5": "instance-local direct call, unmetered; inventoried 2026-09-22",
+      "66410000dd46": "instance-local direct call, unmetered; inventoried 2026-09-22 under the retired GTM instance, re-keyed when it moved into this one (ASK-7814)",
+      "6c2d963fe18d": "instance-local direct call, unmetered; inventoried 2026-09-22 under the retired GTM instance, re-keyed when it moved into this one (ASK-7814)",
+      "6e1fd8920fa0": "instance-local direct call, unmetered; inventoried 2026-09-22 under the retired GTM instance, re-keyed when it moved into this one (ASK-7814)",
+      "749352f180b5": "instance-local direct call, unmetered; inventoried 2026-09-22 under the retired GTM instance, re-keyed when it moved into this one (ASK-7814)",
       "74ac984df3ab": "instance-local direct call, unmetered; inventoried 2026-09-22",
+      "818d3d765575": "NOT an exception: a direct call added after the inventory, unmetered; goes through prompt_render.run_model on its next edit (ASK-7814)",
       "820b5b6dab62": "instance-local direct call, unmetered; inventoried 2026-09-22",
+      "86c306167de5": "instance-local direct call, unmetered; inventoried 2026-09-22 under the retired GTM instance, re-keyed when it moved into this one (ASK-7814)",
+      "9236ffa3356c": "NOT an exception: a direct call added after the inventory, unmetered; goes through prompt_render.run_model on its next edit (ASK-7814)",
+      "9ecc7402e8a9": "NOT an exception: a direct call added after the inventory, unmetered; goes through prompt_render.run_model on its next edit (ASK-7814)",
+      "a0d27779997c": "instance-local direct call, unmetered; inventoried 2026-09-22 under the retired GTM instance, re-keyed when it moved into this one (ASK-7814)",
+      "a5e820c3d2c1": "instance-local direct call, unmetered; inventoried 2026-09-22 under the retired GTM instance, re-keyed when it moved into this one (ASK-7814)",
       "bc244955b003": "instance-local direct call, unmetered; inventoried 2026-09-22",
       "c9714e16f1dc": "instance-local direct call, unmetered; inventoried 2026-09-22",
-      "d9ac88cb6936": "instance-local direct call, unmetered; inventoried 2026-09-22"
+      "d2841d428595": "instance-local direct call, unmetered; inventoried 2026-09-22 under the retired GTM instance, re-keyed when it moved into this one (ASK-7814)",
+      "d57b5815ab62": "NOT an exception: a direct call added after the inventory, unmetered; goes through prompt_render.run_model on its next edit (ASK-7814)",
+      "d9ac88cb6936": "instance-local direct call, unmetered; inventoried 2026-09-22",
+      "de19a82e0453": "instance-local direct call, unmetered; inventoried 2026-09-22 under the retired GTM instance, re-keyed when it moved into this one (ASK-7814)",
+      "e553db7cfd43": "NOT an exception: a direct call added after the inventory, unmetered; goes through prompt_render.run_model on its next edit (ASK-7814)",
+      "fdbfca004275": "instance-local direct call, unmetered; inventoried 2026-09-22 under the retired GTM instance, re-keyed when it moved into this one (ASK-7814)"
     },
     "d180b942f629": {
       "3787970899a8": "instance-local direct call, unmetered; inventoried 2026-09-22",
       "81d513d989d3": "instance-local direct call, unmetered; inventoried 2026-09-22"
     },
     "3bc51062973c": {
+      "3c1a9b509295": "NOT an exception: a direct call added after the inventory, unmetered; goes through prompt_render.run_model on its next edit (ASK-7814)",
+      "47e6136c1c82": "NOT an exception: a direct call added after the inventory, unmetered; goes through prompt_render.run_model on its next edit (ASK-7814)",
       "fb50e36b6001": "instance-local direct call, unmetered; inventoried 2026-09-22"
     }
   },
