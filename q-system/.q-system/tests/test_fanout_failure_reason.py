@@ -76,7 +76,7 @@ def test_another_error_is_another_alert(intake):
 
 SUMMARY_TWO = """--- inst_a (subtree) ---
   \x1b[31mERROR: could not commit q-system sync\x1b[0m
-  ERROR: could not commit q-system sync
+  BLOCKED by the instance hook
   BLOCKED by the instance hook
 --- inst_b (subtree) ---
   nothing went wrong here that the log says
@@ -112,7 +112,8 @@ def test_an_instance_missing_from_the_sections_still_gets_a_line():
 
 
 def test_tests_only_and_at_most_three():
-    body = "".join(f"  FAILED t/a.py::t{i}\n" for i in range(5)) + "  FAILED t/a.py::t0\n"
+    # pytest prints a failing id twice (the run, then its short summary).
+    body = "  FAILED t/a.py::t0\n" + "".join(f"  FAILED t/a.py::t{i}\n" for i in range(5))
     text = f"--- i (s) ---\n{body}=== Summary ===\n  NOT UPDATED (x):\n    - i (/i)\n"
     assert ffr.alert_lines(text) == [f"{ffr.HEAD} i: failing tests: t/a.py::t0 t/a.py::t1 t/a.py::t2"]
 

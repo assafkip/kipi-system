@@ -99,7 +99,7 @@ seed_updater() {
     "$tmp/inst" > "$s/instance-registry.json"
 }
 
-# build_fixture <gh-mode: ok|fail-create|pending-branch|merged-branch|closed-branch|reopened-branch>
+# build_fixture <gh-mode: ok|fail-create|pending-branch|merged-branch|closed-branch|reopened-branch|fail-states>
 #               <skel-state: feature|main-behind|main-ahead> -> echoes the temp root
 build_fixture() {
   local mode="$1" state="${2:-main-behind}" tmp
@@ -172,6 +172,7 @@ case "\$1 \$2" in
                  [ "\$1" = "--state" ] && [ "\$2" = "all" ] && all=1
                  shift
                done
+               [ "\$mode" = "fail-states" ] && [ -n "\$all" ] && { echo "gh: rate limited" >&2; exit 1; }
                if [ -n "\$search" ]; then
                  case "\$search" in head:*)
                    [ -n "\$merged" ] && awk -v p="\${search#head:}" 'index(\$0, p) == 1' "$tmp/merged.txt" 2>/dev/null
@@ -186,7 +187,7 @@ exit 0
 GH
   printf '%s' "$mode" > "$tmp/gh.mode"
   # An earlier run's branch already on origin: unmerged, or merged.
-  case "$mode" in pending-branch|merged-branch|fail-list|closed-branch|reopened-branch)
+  case "$mode" in pending-branch|merged-branch|fail-list|closed-branch|reopened-branch|fail-states)
     g -C "$tmp/seed" push -q "$tmp/origin.git" main:refs/heads/auto/lessons-old ;;
   esac
   [ "$mode" = "merged-branch" ] && echo "auto/lessons-old" > "$tmp/merged.txt"
@@ -566,6 +567,15 @@ echo "      fixture (reopened-branch): $T (exit=$JOB_RC)"
   || bad "reopened-branch: exit=$JOB_RC, alert: $(cat "$T/notify.txt" 2>/dev/null)"
 rm -rf "$T"
 
+# 16c. The state query failing is unknown, not "nothing closed": no distilling.
+T="$(build_fixture fail-states)"
+run_job "$T"
+echo "      fixture (fail-states): $T (exit=$JOB_RC)"
+[ "$JOB_RC" -ne 0 ] && ! find "$T" -name fixture-lesson.md | grep -q . \
+  && grep -q 'could not ask GitHub which lessons PRs closed unmerged' "$T/lessons-daily.log" 2>/dev/null \
+  && ok "fail-states: a failed state query distills nothing and says so" \
+  || bad "fail-states: exit=$JOB_RC, log: $(tail -2 "$T/lessons-daily.log" 2>/dev/null | tr '\n' ' ')"
+rm -rf "$T"
 echo "---"
 echo "passed=$PASS failed=$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1

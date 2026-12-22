@@ -552,6 +552,102 @@ git -C "$PRESTAGED/instance" log --name-only --format= "$PRESTAGED_HEAD..HEAD" |
 [ "$(git -C "$PRESTAGED/instance" rev-parse :unrelated.md)" = "$PRESTAGED_BLOB" ] ||
   fail "an up-to-date run did not keep the pre-staged entry"
 
+# THE OTHER SHAPES A PERSON'S STAGING TAKES (ASK-7491 mutants). A staged deletion
+# has no index entry left to read, and a file name with glob characters is a
+# pattern to git unless the pathspec is literal. Either one, missed, rides into
+# the updater's commit exactly as whatsapp_alert.py did.
+SHAPES="$WORK/prestaged-shapes"
+make_fixture "$SHAPES"
+printf 'tracked\n' > "$SHAPES/instance/gone.md"
+printf 'tracked\n' > "$SHAPES/instance/odd[1].md"
+printf 'tracked\n' > "$SHAPES/instance/*.md"
+git -C "$SHAPES/instance" add -- gone.md 'odd[1].md' '*.md'
+git -C "$SHAPES/instance" -c core.hooksPath=/dev/null commit -q -m "fixture: two tracked files"
+git -C "$SHAPES/instance" rm -q -- gone.md
+printf 'edited by a person\n' > "$SHAPES/instance/odd[1].md"
+printf 'edited by a person\n' > "$SHAPES/instance/*.md"
+git -C "$SHAPES/instance" add -- 'odd[1].md'
+git --literal-pathspecs -C "$SHAPES/instance" add -- '*.md'
+SHAPES_HEAD="$(git -C "$SHAPES/instance" rev-parse HEAD)"
+SHAPES_ODD_BLOB="$(git -C "$SHAPES/instance" rev-parse ':odd[1].md')"
+set +e
+HOOK_LOG="$SHAPES/hook.log" HOOK_FAIL_IF_STAGED='odd[1].md' \
+  CAPABILITY_LOG="$SHAPES/capability.log" \
+  bash "$SHAPES/skeleton/kipi-update.sh" >"$SHAPES/output.log" 2>&1
+SHAPES_RC=$?
+set -e
+[ "$SHAPES_RC" -eq 0 ] || { cat "$SHAPES/output.log" >&2; fail "updater failed beside a staged deletion and a glob-named file (rc=$SHAPES_RC)"; }
+grep -q 'staged-snapshot red' "$SHAPES/hook.log" 2>/dev/null &&
+  fail "a staged file named with glob characters rode into the updater commit"
+git -C "$SHAPES/instance" log --name-only --format= "$SHAPES_HEAD..HEAD" | grep -qxF gone.md &&
+  fail "an updater commit carried a person's staged deletion"
+git -C "$SHAPES/instance" diff --cached --name-status | grep -qx 'D	gone.md' ||
+  fail "the person's staged deletion is no longer staged after the run"
+[ "$(git -C "$SHAPES/instance" rev-parse ':odd[1].md')" = "$SHAPES_ODD_BLOB" ] ||
+  fail "the glob-named staged entry was not put back unchanged"
+# A file named '*.md' read as a pattern unstages every .md the updater staged.
+git -C "$SHAPES/instance" log --name-only --format= "$SHAPES_HEAD..HEAD" | grep -qxF q-system/new.md ||
+  fail "a staged file named '*.md' took the updater's own .md staging out of its commit"
+
+# WHEN PARKING ITSELF FAILS, NOTHING IS COMMITTED (ASK-7491 mutants). A git that
+# refuses one step is injected by name; every other git call is the real one.
+FAULT_BIN="$WORK/fault-bin"
+mkdir -p "$FAULT_BIN"
+REAL_GIT="$(command -v git)"
+cat > "$FAULT_BIN/git" <<FAULTGIT
+#!/bin/bash
+case "\$*" in
+  *"\${KIPI_TEST_GIT_FAULT:-no fault set}"*)
+    if [ -z "\${GIT_INDEX_FILE:-}" ]; then echo "fixture: injected git failure" >&2; exit 1; fi ;;
+esac
+exec "$REAL_GIT" "\$@"
+FAULTGIT
+chmod +x "$FAULT_BIN/git"
+fault_case() {
+  local name="$1" fault="$2" want="$3" dir="$WORK/fault-$1" rc blob
+  make_fixture "$dir"
+  printf 'staged by a person\n' > "$dir/instance/unrelated.md"
+  git -C "$dir/instance" add -- unrelated.md
+  blob="$(git -C "$dir/instance" rev-parse :unrelated.md)"
+  set +e
+  PATH="$FAULT_BIN:$PATH" KIPI_TEST_GIT_FAULT="$fault" \
+    HOOK_LOG="$dir/hook.log" HOOK_FAIL_IF_STAGED=unrelated.md \
+    CAPABILITY_LOG="$dir/capability.log" \
+    bash "$dir/skeleton/kipi-update.sh" >"$dir/output.log" 2>&1
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || { cat "$dir/output.log" >&2; fail "$name: the run reported success"; }
+  grep -q 'staged-snapshot red' "$dir/hook.log" 2>/dev/null &&
+    fail "$name: the person's staged file rode into a commit"
+  [ -z "$want" ] || grep -qF -- "$want" "$dir/output.log" ||
+    { cat "$dir/output.log" >&2; fail "$name: output does not say '$want'"; }
+  [ "$(git -C "$dir/instance" rev-parse :unrelated.md 2>/dev/null)" = "$blob" ] ||
+    fail "$name: the person's staged entry did not survive"
+}
+fault_case snapshot "diff --cached --name-only -z --no-renames" \
+  "could not record the index's pre-staged entries"
+fault_case park "reset -q HEAD --pathspec-from-file" ""
+
+# The up-to-date run: only the person's entry is staged, and putting it back fails.
+# That run must not report success.
+UNPARK="$WORK/fault-unpark"
+make_fixture "$UNPARK"
+HOOK_LOG="$UNPARK/hook.log" CAPABILITY_LOG="$UNPARK/capability.log" \
+  bash "$UNPARK/skeleton/kipi-update.sh" >"$UNPARK/output0.log" 2>&1 ||
+  { cat "$UNPARK/output0.log" >&2; fail "unpark: the first, clean run failed"; }
+printf 'staged by a person\n' > "$UNPARK/instance/unrelated.md"
+git -C "$UNPARK/instance" add -- unrelated.md
+set +e
+PATH="$FAULT_BIN:$PATH" KIPI_TEST_GIT_FAULT="update-index -z --index-info" \
+  HOOK_LOG="$UNPARK/hook.log" CAPABILITY_LOG="$UNPARK/capability.log" \
+  bash "$UNPARK/skeleton/kipi-update.sh" >"$UNPARK/output.log" 2>&1
+UNPARK_RC=$?
+set -e
+grep -q 'only work staged before this run is in the index' "$UNPARK/output.log" ||
+  { cat "$UNPARK/output.log" >&2; fail "unpark: the run did not reach the nothing-of-ours path"; }
+[ "$UNPARK_RC" -ne 0 ] || fail "unpark: a failed put-back on the nothing-of-ours path reported success"
+
+
 if [ "${1:-}" = "--reject-no-verify" ]; then
   echo "PASS: both updater commits dynamically reject failing active hooks"
 else

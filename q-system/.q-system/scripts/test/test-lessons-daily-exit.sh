@@ -31,7 +31,9 @@ build_fixture() {
 
   cp "$SUT" "$skel/q-system/.q-system/scripts/lessons-daily.sh"
   # Stub the ONE notification channel so a test can never reach the founder.
-  printf '#!/bin/bash\nexit 0\n' > "$skel/q-system/.q-system/scripts/slack-notify.sh"
+  # It records each message, so a case can see what reached the channel.
+  printf '#!/bin/bash\nprintf "%%s\\n" "$1" >> "%s/notify.txt"\nexit 0\n' "$tmp" \
+    > "$skel/q-system/.q-system/scripts/slack-notify.sh"
 
   # The distiller: exit code and stdout are the two things the job reads.
   { printf '#!/usr/bin/env python3\nimport sys\nsys.stdout.write(%s)\nsys.exit(%s)\n' \
@@ -132,7 +134,7 @@ msg_case() {
   fi
   PATH="$tmp/bin:$PATH" \
     bash "$tmp/skel/q-system/.q-system/scripts/lessons-daily.sh" >/dev/null 2>&1
-  line="$(grep ' slacked: ' "$tmp/skel/q-system/output/lessons-daily.log")"
+  line="$(cat "$tmp/notify.txt" 2>/dev/null)"
   if printf '%s\n' "$line" | grep -qF -- "$want"; then
     echo "PASS  $name"
     PASS=$((PASS + 1))
@@ -152,12 +154,12 @@ msg_case "a failure with no reason in the log keeps see log" "" "propagation FAI
 # its own with the fixed head, so its key in alert-to-linear.py is the same every
 # day; the summary would be a second ticket for the same failure and is logged only.
 msg_case "the instance alert is its own line, head first" "$REAL_FAIL" \
-  " slacked: lessons-daily fan-out: kipi-update.sh did not update instance ASK_AI_consultant: ERROR: could not commit q-system sync; "
+  "lessons-daily fan-out: kipi-update.sh did not update instance ASK_AI_consultant: ERROR: could not commit q-system sync; "
 summary_case() {
-  local name="$1" stub_out="$2" want_summary="$3" tmp log
+  local name="$1" stub_out="$2" want_summary="$3" branch="${4:-main}" tmp log
   tmp="$(build_fixture 0 "$PUBLISHED" 1)"
   # On main, as the job checkout is: a skeleton off main is its own line in the summary.
-  git -C "$tmp/skel" symbolic-ref HEAD refs/heads/main
+  git -C "$tmp/skel" symbolic-ref HEAD "refs/heads/$branch"
   cp "$SCRIPTS/fanout_failure_reason.py" "$tmp/skel/q-system/.q-system/scripts/"
   if [ -n "$stub_out" ]; then
     printf '#!/bin/bash\ncat "%s"\nexit 1\n' "$stub_out" > "$tmp/skel/kipi-update.sh"
@@ -165,9 +167,10 @@ summary_case() {
   PATH="$tmp/bin:$PATH" \
     bash "$tmp/skel/q-system/.q-system/scripts/lessons-daily.sh" >/dev/null 2>&1
   log="$tmp/skel/q-system/output/lessons-daily.log"
-  if [ "$want_summary" = sent ] && grep -q ' slacked: Fleet learning' "$log"; then
+  if [ "$want_summary" = sent ] && grep -q '^Fleet learning' "$tmp/notify.txt" 2>/dev/null; then
     echo "PASS  $name"; PASS=$((PASS + 1))
-  elif [ "$want_summary" = logged ] && ! grep -q ' slacked: Fleet learning' "$log" \
+  elif [ "$want_summary" = logged ] && ! grep -q '^Fleet learning' "$tmp/notify.txt" 2>/dev/null \
+       && grep -q '^lessons-daily fan-out: ' "$tmp/notify.txt" 2>/dev/null \
        && grep -q ' summary not slacked, the per-instance alert(s) above carry the failure: Fleet learning' "$log"; then
     echo "PASS  $name"; PASS=$((PASS + 1))
   else
@@ -178,6 +181,7 @@ summary_case() {
 }
 summary_case "the summary is logged, not sent, when the instance alert carries the failure" "$REAL_FAIL" logged
 summary_case "with no instance alert the summary is still sent" "" sent
+summary_case "a summary with its own news (skeleton off main) is still sent" "$REAL_FAIL" sent master
 
 echo "---"
 echo "passed=$PASS failed=$FAIL"
