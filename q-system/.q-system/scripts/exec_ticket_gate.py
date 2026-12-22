@@ -274,7 +274,8 @@ def route(caller: str, text: str, path=None):
     row = (hit or [r for r in rows if r.get("default_for_path")] or rows)[0]
     out = {"producer": row.get("id"), "consumer": row.get("consumer"), "action": row.get("action"),
            "why": row.get("why", ""), "declare": row.get("declare"),
-           "admission": row.get("admission"), "builds": row.get("builds")}
+           "admission": row.get("admission"), "builds": row.get("builds"),
+           "emitters": row.get("emitters")}
     for rt in row.get("routes") or []:
         if re.search(route_regex(rt, reg), text or "", re.I | re.M):
             out.update(consumer=rt.get("consumer"), action=rt.get("action"),

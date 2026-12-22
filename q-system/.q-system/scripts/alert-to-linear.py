@@ -1370,6 +1370,49 @@ def builder_targets(message: str) -> list:
     return got
 
 
+_HERE_SCRIPTS = os.path.dirname(os.path.abspath(__file__))
+_ROOT = os.path.abspath(os.path.join(_HERE_SCRIPTS, "..", "..", ".."))
+
+
+def _fleet_stems() -> set:
+    """Script names (no extension) a builder of this checkout can change."""
+    out = set()
+    for d in (_HERE_SCRIPTS, _ROOT):
+        try:
+            names = os.listdir(d)
+        except OSError:
+            continue
+        out.update(os.path.splitext(n)[0] for n in names if n.endswith((".py", ".sh")))
+    return out
+
+
+def emitter_target(message: str, emitters: dict | None = None) -> str:
+    """The fleet script that raised this alert, or ''.
+
+    PR #1405 second seat, major: fleet stop-pages ("kipi dispatch: paused --
+    this checkout is behind origin/main", "pr-owner: ... decision", "critical-
+    stall (ASK-7452): ...") name no path, yet their emitter IS the file a
+    builder changes. The detector name resolves to that emitter: the registry's
+    `emitters` map first (names that are not file names, such as "reviewer"),
+    then a script whose name the detector spells ("kipi dispatch" ->
+    kipi-dispatch.sh, "critical-stall" -> critical-stall-alarm.py). A single
+    word counts only as a whole file name, so "kipi" alone matches nothing.
+    """
+    det = alert_detector(message)
+    for name, path in (emitters or {}).items():
+        if det == name or det.startswith(name + " "):
+            return path
+    stems = _fleet_stems()
+    words = det.split()
+    for k in range(len(words), 0, -1):
+        slug = "-".join(words[:k]).strip("-")
+        if not slug:
+            continue
+        if slug in stems or ("-" in slug and any(s.startswith(slug + "-") for s in stems)):
+            return slug
+    return ""
+
+
 def no_builder_target(message: str, fp: str = "") -> str:
     """'' when a builder has something to change for this alert, else why not."""
     r = _gate().route(os.path.abspath(__file__),
@@ -1383,10 +1426,11 @@ def no_builder_target(message: str, fp: str = "") -> str:
         return ""
     if r.get("builds") != "named-in-message" or budget_class(message) != "budgeted":
         return ""
-    if builder_targets(message):
+    if builder_targets(message) or emitter_target(message, r.get("emitters")):
         return ""
     return ("no builder target: the alert names no file, script, function, launchd job or "
-            "exception a builder would change (RULE-2026-12-21-NOUNBUILDABLE)")
+            "exception a builder would change, and its detector is no fleet script "
+            "(RULE-2026-12-21-NOUNBUILDABLE)")
 
 
 def _exec_shape(title: str, description: str, check_hint: str) -> str:

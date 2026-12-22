@@ -191,3 +191,44 @@ def test_a_crash_in_the_builder_check_files_and_says_so(fake, monkeypatch, capsy
     code, line = a2l.file_alert(NO_TARGET, now=1000.0)
     assert fake.created == 1, line
     assert "builder-target check failed (RuntimeError: builder gate unavailable)" in capsys.readouterr().err
+
+
+# PR #1405 second seat: fleet stop-pages name no path, and their emitter is the
+# file a builder changes. Texts from each emitter's source line on origin/main.
+FLEET_PAGES = {
+    "critical-stall-alarm.py": ('critical-stall (ASK-7452): critical ticket ASK-7323 "DoR drafter has not '
+                                'written a Definition of Ready" has had no move for 6h'),
+    "kipi-dispatch.sh-stale": ("[kipi-system] kipi dispatch: paused -- this checkout is behind origin/main, "
+                               "so it will not dispatch (it would run superseded control code and auto-merge "
+                               "the result)."),
+    "kipi-dispatch.sh-budget": ("[kipi-system] kipi dispatch: cannot compute its spend budget window, so it "
+                                "refused to dispatch rather than run uncapped."),
+    "pr-owner.py": ("[kipi-system] pr-owner: assafkip/kipi-system PR #1090 at 1a2b3c4d, decision hold: "
+                    "the branch has local work"),
+    "pr-review-agent.sh": ("[kipi-system] reviewer: PR #1405 released a nonblocking major on ASK-7789 and the "
+                           "spillover capture FAILED. The finding is on the PR only; nothing queued it."),
+}
+
+
+@pytest.mark.parametrize("msg", list(FLEET_PAGES.values()), ids=list(FLEET_PAGES))
+def test_a_fleet_stop_page_files_because_its_emitter_is_the_target(msg, fake):
+    code, line = a2l.file_alert(msg, now=1000.0)
+    assert fake.created == 1, line
+
+
+def test_the_emitter_map_resolves_names_that_are_not_file_names():
+    reg = json.load(open(REGISTRY, encoding="utf-8"))
+    em = next(r for r in reg["producers"] if r["id"] == "alert-to-linear")["emitters"]
+    assert a2l.emitter_target(FLEET_PAGES["pr-review-agent.sh"], em).endswith("pr-review-agent.sh")
+    assert a2l.emitter_target(FLEET_PAGES["kipi-dispatch.sh-stale"], em) == "kipi-dispatch"
+    assert a2l.emitter_target(NO_TARGET, em) == ""
+    # A single word is a whole file name or nothing: "kipi" must not reach kipi-dispatch.
+    assert a2l.emitter_target("[x] kipi: something odd", em) == ""
+
+
+def test_an_emitter_entry_naming_no_file_fails_the_lint():
+    reg = json.load(open(REGISTRY, encoding="utf-8"))
+    reg2 = copy.deepcopy(reg)
+    row = next(r for r in reg2["producers"] if r["id"] == "alert-to-linear")
+    row["emitters"]["ghost"] = "q-system/.q-system/scripts/no-such-emitter.sh"
+    assert "emitters[ghost] `q-system/.q-system/scripts/no-such-emitter.sh` does not exist" in "\n".join(tp.lint(reg2, ROOT))
