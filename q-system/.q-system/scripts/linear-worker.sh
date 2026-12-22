@@ -2823,7 +2823,7 @@ requeue_issue() {  # requeue_issue <issue> <exit> <why>
 # a done claim cannot both be trusted).
 # linear-sync.py done is the one writer: evidence comment first, then the move.
 already_done_exit() {  # already_done_exit <issue> <tree> <evidence>
-  local issue="$1" tree="$2" why="$3" ahead dirty ef out held rc=0
+  local issue="$1" tree="$2" why="$3" ahead dirty ef out held merged rc=0
   [ "$APPLY" = "1" ] || return 1
   ahead="$(git -C "$tree" rev-list --count "origin/$DEFAULT_BRANCH..HEAD" 2>/dev/null || echo 0)"
   # Through the one sentinel list: a sentinel the dispatch clear deleted is the
@@ -2833,12 +2833,17 @@ already_done_exit() {  # already_done_exit <issue> <tree> <evidence>
   # count above is the old PR's commits, not this run's. ASK-2551 (2026-12-22): the run
   # proved its work merged as #1231, and "the diff wins" charged it and asked for another
   # build. Those commits are set aside only when the run added none AND main has a later
-  # commit naming this ticket: without that merge the run read its own unmerged branch,
-  # and "already done" is false on main.
+  # merge of this ticket: without it the run read its own unmerged branch, and "already
+  # done" is false on main. The newest SUBJECT that names the ticket decides, in the
+  # squash shape "(ASK-n) (#pr)": a body only cites a ticket (PR #1477 second seat,
+  # major), and a newer Revert means the work is off main again.
+  merged="$(git -C "$tree" log "origin/$DEFAULT_BRANCH" --not "${RESUMED_HEAD:-HEAD}" --format=%s \
+              --since "$(git -C "$tree" show -s --format=%cI "${RESUMED_HEAD:-HEAD}" 2>/dev/null)" 2>/dev/null \
+            | grep -F "($issue) (#" | head -1)"
+  case "$merged" in Revert*) merged="" ;; esac
   if [ -n "${RESUMED_HEAD:-}" ] && [ "$(git -C "$tree" rev-parse HEAD 2>/dev/null)" = "$RESUMED_HEAD" ] \
-     && [ -n "$(git -C "$tree" log "origin/$DEFAULT_BRANCH" --not "$RESUMED_HEAD" -F --grep "($issue)" \
-                 --since "$(git -C "$tree" show -s --format=%cI "$RESUMED_HEAD" 2>/dev/null)" --format=%h -1 2>/dev/null)" ]; then
-    say "$issue: the run added no commit to the resumed branch, and origin/$DEFAULT_BRANCH has a later commit for this ticket; its claim is read as a no-diff answer"
+     && [ -n "$merged" ]; then
+    say "$issue: the run added no commit to the resumed branch, and origin/$DEFAULT_BRANCH has a later merge for this ticket ($merged); its claim is read as a no-diff answer"
     ahead=0
   fi
   if [ "${ahead:-0}" != "0" ] || [ -n "$dirty" ]; then

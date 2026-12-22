@@ -167,7 +167,7 @@ if printf '%s' "\$*" | grep -q 'ASK-826'; then
   printf '%s' "$LESSON_WONTFIX" > .sana-already-done
 fi
 # ASK-827 / 828 / 829: resumed on a closed PR's head (ASK-7814). 829 also commits.
-if printf '%s' "\$*" | grep -qE 'ASK-82[789]|ASK-830'; then
+if printf '%s' "\$*" | grep -qE 'ASK-82[789]|ASK-83[01]'; then
   printf '%s' "$EVIDENCE" > .sana-already-done
 fi
 if printf '%s' "\$*" | grep -q 'ASK-829'; then
@@ -182,7 +182,7 @@ SH
 cat > "$STUB/gh" <<'SH'
 #!/usr/bin/env bash
 # No PRs exist in this world: `pr create` is a no-op, `pr list` answers nothing.
-# Runs 9 to 12 set CLOSED_HEAD: one closed PR sits at that head of the ticket's branch.
+# Runs 9 to 13 set CLOSED_HEAD: one closed PR sits at that head of the ticket's branch.
 if [ -n "${CLOSED_HEAD:-}" ]; then
   case "$*" in
     *"/commits/"*) echo "$CLOSED_HEAD" ;;
@@ -522,11 +522,11 @@ else
 fi
 
 # ============================================================================
-# RUNS 9 to 12 -- a tree resumed on a closed PR's head starts ahead of main (ASK-7814)
+# RUNS 9 to 13 -- a tree resumed on a closed PR's head starts ahead of main (ASK-7814)
 # ============================================================================
 # ASK-2551, 2026-12-22 19:15Z: resumed at closed PR #1223's head 1e7434ec, the run
 # proved the work had merged as #1231, and "1 commit(s) ahead ... the diff wins".
-resumed_run() {  # resumed_run <n> <issue> <merged on main: yes (later) | earlier | no>
+resumed_run() {  # resumed_run <n> <issue> <merged on main: yes (later) | earlier | reverted | no (only cited)>
   local n="$1" id="$2" low skel head
   low="$(echo "$id" | tr 'A-Z' 'a-z')"
   : > "$OPS"
@@ -540,11 +540,16 @@ resumed_run() {  # resumed_run <n> <issue> <merged on main: yes (later) | earlie
   git -C "$skel" checkout --quiet main 2>/dev/null || git -C "$skel" checkout --quiet master
   if [ "$3" != "no" ]; then
     echo merged > "$skel/merged.txt"; git -C "$skel" add merged.txt
-    GIT_COMMITTER_DATE="$([ "$3" = "yes" ] && echo 2026-12-16T02:36:12-08:00 || echo 2026-12-14T02:36:12-08:00)" git -C "$skel" commit --quiet -m "the recovered lane ($id) (#1231)"
+    GIT_COMMITTER_DATE="$([ "$3" = "earlier" ] && echo 2026-12-14T02:36:12-08:00 || echo 2026-12-16T02:36:12-08:00)" git -C "$skel" commit --quiet -m "the recovered lane ($id) (#1231)"
     git -C "$skel" push --quiet origin HEAD:main 2>/dev/null
   else   # main moves on with another ticket's work, as it always does
     echo other > "$skel/other.txt"; git -C "$skel" add other.txt
-    git -C "$skel" commit --quiet -m "another ticket (ASK-8280)"
+    git -C "$skel" commit --quiet -m "another ticket (ASK-8280) (#1240)" -m "The same shape as ($id) (#1223)."
+    git -C "$skel" push --quiet origin HEAD:main 2>/dev/null
+  fi
+  if [ "$3" = "reverted" ]; then
+    git -C "$skel" rm --quiet merged.txt
+    GIT_COMMITTER_DATE="2026-12-17T02:36:12-08:00" git -C "$skel" commit --quiet -m "Revert \"the recovered lane ($id) (#1231)\" (#1239)"
     git -C "$skel" push --quiet origin HEAD:main 2>/dev/null
   fi
   git -C "$skel" fetch --quiet origin
@@ -570,7 +575,13 @@ resumed_run 10 ASK-828 no
 if moved_done ASK-828; then
   bad "work that never merged is not already done" "THE DEFECT: the run read its own unmerged branch and closed the ticket"
 else
-  ok "no later commit on main for the ticket: the claim is still ignored"
+  ok "main only cites the ticket in another commit's body: the claim is still ignored"
+fi
+resumed_run 13 ASK-831 reverted
+if moved_done ASK-831; then
+  bad "a reverted merge is not already done" "THE DEFECT: the merge is off main again and the ticket closed"
+else
+  ok "the ticket's merge was reverted later: the claim is still ignored"
 fi
 resumed_run 12 ASK-830 earlier
 if moved_done ASK-830; then
