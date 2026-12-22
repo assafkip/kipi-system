@@ -98,11 +98,16 @@ _risk_seat_watch() {   # _risk_seat_watch <sha> <seat> <stamp> [retry]
     _risk_seat_run "$sha" "$seat"
     _risk_seat_answered "$sha" && return 0
   fi
-  printf '2 %s\n' "${BASHPID:-$$}" > "$stamp"
+  # "2" ONLY ONCE THE SECOND START IS REAL (PR #1398 round 1, major). Written before the
+  # backoff, a watcher killed in its sleep left "2" after one start, and the next run read
+  # the seat as spent. During the wait the stamp says "1 <this watcher>", so a run that
+  # finds this watcher dead takes the retry itself.
+  printf '1 %s\n' "${BASHPID:-$$}" > "$stamp"
   # NOT INTO THE SAME OUTAGE (PR #1379 round 2): a seat that died for a machine reason
   # (no runner, runner and fallback both down) leaves no record, and a retry seconds
   # later meets the same outage and then withdraws the approval. The retry waits first.
   sleep "${KIPI_RISK_SEAT_RETRY_WAIT_S:-1800}"
+  printf '2 %s\n' "${BASHPID:-$$}" > "$stamp"
   _risk_seat_run "$sha" "$seat"
   _risk_seat_answered "$sha" && return 0
   risk_demote "$sha" dead

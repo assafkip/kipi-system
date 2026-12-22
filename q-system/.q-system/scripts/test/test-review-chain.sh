@@ -373,4 +373,18 @@ $(cat "$WORK/api.calls")"
 ok "G13: verdict-less advisory record -> not an answer: one more start, then the hold ends"
 echo answer > "$WORK/mode.seat"
 
+# G14. During the retry backoff the stamp says one start (PR #1398 round 1, major): a
+# watcher killed in its sleep must leave "1 <pid>", which G10's path retries, never "2".
+# A sleep stub on PATH copies the newest stamp at the moment the backoff starts.
+printf '#!/usr/bin/env bash\ncat "$(ls -t "%s"/state/risk-second-seat/*/* 2>/dev/null | head -1)" > "%s/stamp.at-sleep" 2>/dev/null\nexec /bin/sleep "$@"\n' \
+  "$WORK" "$WORK" > "$STUB/sleep"
+chmod +x "$STUB/sleep"
+echo dead > "$WORK/mode.seat"
+run_case ok credit fail
+mv "$STUB/sleep" "$WORK/sleep.stub.done"
+[ "$(calls kick)" = 2 ] || fail "G14: dead seat started $(calls kick) times, want 2"
+grep -q "^1 " "$WORK/stamp.at-sleep" 2>/dev/null || fail "G14: stamp during the backoff is '$(cat "$WORK/stamp.at-sleep" 2>/dev/null)', want '1 <pid>'"
+ok "G14: the backoff stamp says one start, so a watcher lost in its sleep is retried, not spent"
+echo answer > "$WORK/mode.seat"
+
 echo "PASS: $PASS cases"
