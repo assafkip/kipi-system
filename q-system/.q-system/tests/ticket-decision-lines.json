@@ -451,7 +451,7 @@
   "id": "ASK-6610",
   "door": "kipi",
   "want": "ticket",
-  "line": "[client-a] case-061: case-gate reads the main checkout for MCP calls (no command to infer the case worktree), so threat-intel and client-e MCP calls are refused from the case-061 worktree (main checkout has only memory/ for this case). Gate should resolve the active case's worktree. Owner: Sana. Ryan and Sancho both hit it 2026-12-07.",
+  "line": "[client-a] case-061: case-gate reads the main checkout for MCP calls (no command to infer the case worktree), so threat-intel and client-e MCP calls are refused from the case-061 worktree (main checkout has only memory/ for this case). Gate should resolve the active case's worktree. Owner: Sana. Person A and Sancho both hit it 2026-12-07.",
   "pr": true
  },
  {
