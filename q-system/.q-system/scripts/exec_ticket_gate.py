@@ -335,7 +335,12 @@ def route_regex(rt: dict, reg: dict) -> str:
 # script. Replayed on the 294 real alert tickets of 2026-12-08..22: 0 of the 22
 # lines those two routes refuse match (2 carry a snake_case word at all, an API
 # error code and an emoji name), so no machine-only line becomes a ticket.
-_DEFECT_FN = r"(?:[A-Za-z_]\w*\(\)|[a-z][a-z0-9]*(?:_[a-z0-9]+)+)(?![\w.\-/(])"
+# A bare snake_case word that ends like an API status (rate_limit_error,
+# insufficient_quota) is the machine condition itself, not a function: a line such
+# as "linear-worker.sh failed with rate_limit_error" was admitted (verifier probe,
+# 2026-12-22). A function with such a name still counts when written with ().
+_STATUS_CODE = r"(?![a-z0-9_]*_(?:errors?|exceeded|quota|limit|limited|unavailable|exhausted|timeout|denied|low)\b)"
+_DEFECT_FN = r"(?:[A-Za-z_]\w*\(\)|" + _STATUS_CODE + r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+)(?![\w.\-/(])"
 _DEFECT_VERB = (r"(?:refused|refuses|failed|fails|raised|raises|crashed|crashes"
                 r"|reads|returns|misreads|drops|skips|hangs|errors)\b")
 _DEFECT = re.compile(_DEFECT_FN + r"(?:\s+\S+){0,2}?\s+" + _DEFECT_VERB
