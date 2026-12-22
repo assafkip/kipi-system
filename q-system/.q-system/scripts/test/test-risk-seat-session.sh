@@ -23,6 +23,13 @@ SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PASS=0
 fail() { echo "FAIL: $1" >&2; exit 1; }
 ok()   { PASS=$((PASS + 1)); echo "  ok: $1"; }
+# The launchd jobs run macOS /bin/bash 3.2 (ASK-7787): the lib must parse there, not only
+# under the bash on PATH. An apostrophe in a heredoc inside a command substitution broke it on main.
+if [ -x /bin/bash ]; then
+  /bin/bash -n "$SRC_DIR/review-risk-lib.sh" 2>/dev/null \
+    || fail "review-risk-lib.sh does not parse under /bin/bash $(/bin/bash -c 'echo $BASH_VERSION')"
+  ok "review-risk-lib.sh parses under /bin/bash"
+fi
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT

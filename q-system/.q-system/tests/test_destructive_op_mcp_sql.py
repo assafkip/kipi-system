@@ -20,17 +20,19 @@ HOOK = pathlib.Path(__file__).resolve().parents[1] / "hooks" / "destructive-op-d
 
 
 def decide(tool, sql, key="query"):
-    home = tempfile.mkdtemp(prefix="mcpsql-")
-    os.makedirs(os.path.join(home, ".claude", "audit"), exist_ok=True)
-    env = dict(os.environ, HOME=home)
-    env.pop("ALLOW_DESTRUCTIVE", None)
-    payload = {"tool_name": tool, "tool_input": {"project_id": "p", key: sql}, "cwd": "/tmp"}
-    proc = subprocess.run(["bash", str(HOOK)], input=json.dumps(payload),
-                          capture_output=True, text=True, env=env, timeout=30)
-    out = proc.stdout.strip()
-    if not out:
-        return "allow"
-    return json.loads(out)["hookSpecificOutput"].get("permissionDecision", "allow")
+    # The hook only reads this HOME; removing it on return keeps a run from
+    # leaving one folder per case in the temp folder (3,074 mcpsql-* on 2026-12-22).
+    with tempfile.TemporaryDirectory(prefix="mcpsql-") as home:
+        os.makedirs(os.path.join(home, ".claude", "audit"), exist_ok=True)
+        env = dict(os.environ, HOME=home)
+        env.pop("ALLOW_DESTRUCTIVE", None)
+        payload = {"tool_name": tool, "tool_input": {"project_id": "p", key: sql}, "cwd": "/tmp"}
+        proc = subprocess.run(["bash", str(HOOK)], input=json.dumps(payload),
+                              capture_output=True, text=True, env=env, timeout=30)
+        out = proc.stdout.strip()
+        if not out:
+            return "allow"
+        return json.loads(out)["hookSpecificOutput"].get("permissionDecision", "allow")
 
 
 TOOLS = ["mcp__supabase__execute_sql", "mcp__claude_ai_Supabase__execute_sql"]

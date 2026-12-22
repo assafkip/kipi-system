@@ -18,9 +18,11 @@ log is a temp dir. KIPI_TEST_SCRIPTS points the loads at another copy of the scr
 
 Run: python3 q-system/.q-system/scripts/test/test_started_window_evidence.py
 """
+import atexit
 import importlib.util
 import json
 import os
+import shutil
 import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
@@ -46,6 +48,10 @@ def ago(hours):
 
 
 ROOT = tempfile.mkdtemp(prefix="started-window-")
+# Every fixture dir is made under ROOT, so one removal at exit cleans the run;
+# atexit fires on the sys.exit below too. Before this, each run left its ROOT
+# behind (44 started-window-* dirs in TMPDIR on 2026-12-22, ASK-7444).
+atexit.register(shutil.rmtree, ROOT, True)
 LANES = os.path.join(ROOT, "lanes")
 os.makedirs(LANES)
 os.environ["KIPI_LANES_DIR"] = LANES

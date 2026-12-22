@@ -32,8 +32,11 @@ spec.loader.exec_module(T)
 SPLIT_ANSWER = T.RCA + "DECISION: SPLIT\nSUBTICKET: part one :: one works\nSUBTICKET: part two :: two works\n"
 
 
-def rate_world(capped: int, merged: int = 20, off_main: int = 0):
-    """decision_world (rung 4, the agent answers SPLIT) plus a cap-rate history for o/r."""
+def rate_world(capped: int, merged: int = 20, off_main: int = 0, verdicts: int = 20):
+    """decision_world (rung 4, the agent answers SPLIT) plus a cap-rate history for o/r.
+
+    `verdicts` of the merged PRs carry a usable verdict record, including the capped ones.
+    """
     td, env = T.decision_world([SPLIT_ANSWER, SPLIT_ANSWER])
     now = datetime.fromisoformat(env["CAP_LADDER_NOW"])
     prs = [{"number": 100 + i, "headRefName": f"sana/ask-{100 + i}", "title": f"t (ASK-{100 + i})",
@@ -43,9 +46,15 @@ def rate_world(capped: int, merged: int = 20, off_main: int = 0):
     T.world(env, merged={"o/r": prs})
     reviews = Path(env["CAP_LADDER_REVIEWS"])
     for i in range(capped):
-        (reviews / f"o_r__pr-{200 + i}.verdict.json").write_text(json.dumps({
-            "pr": 200 + i, "verdict": "REQUEST CHANGES", "usable": True, "usable_round": 3, "round": 3,
+        n = 100 + i
+        (reviews / f"o_r__pr-{n}.verdict.json").write_text(json.dumps({
+            "pr": n, "verdict": "REQUEST CHANGES", "usable": True, "usable_round": 3, "round": 3,
             "head_sha": "c" * 40, "ts": (now - timedelta(days=2 + i)).strftime("%Y-%m-%dT%H:%M:%SZ")}))
+    for i in range(capped, min(verdicts, merged)):
+        n = 100 + i
+        (reviews / f"o_r__pr-{n}.verdict.json").write_text(json.dumps({
+            "pr": n, "verdict": "APPROVE", "usable": True, "usable_round": 3, "round": 3,
+            "head_sha": "d" * 40, "ts": (now - timedelta(days=2 + i)).strftime("%Y-%m-%dT%H:%M:%SZ")}))
     # A round-3 APPROVE is not a cap: it must not count toward the rate.
     (reviews / "o_r__pr-300.verdict.json").write_text(json.dumps({
         "pr": 300, "verdict": "APPROVE", "usable": True, "usable_round": 3, "round": 3,
@@ -76,6 +85,18 @@ def low_rate_routes(script: Path, off_main: int = 0) -> tuple:
         td.cleanup()
 
 
+def low_coverage_decision(script: Path) -> tuple:
+    td, env = rate_world(capped=1, verdicts=10)
+    try:
+        dry = T.ladder(env, script=script)
+        out = T.ladder(env, "--apply", script=script)
+        usual = split_happened(env) and not routed(env)
+        named = "verdict coverage 10/20" in dry and "50%" in dry
+        return usual, named, out + "\n" + dry
+    finally:
+        td.cleanup()
+
+
 def case_cap_rate(script: Path = T.LADDER) -> None:
     ok, dry_ok, out = low_rate_routes(script)
     T.check("1 capped in 20 merged (5%): rung 4 plans no SPLIT, routes to rescope (needs-scope, DoR redraft)",
@@ -85,6 +106,11 @@ def case_cap_rate(script: Path = T.LADDER) -> None:
     # 1 cap / 9 on main would be 11% and split; 1 / 20 over all bases is 5% and routes.
     ok, _, out = low_rate_routes(script, off_main=11)
     T.check("1 capped in 20 merged, 11 of them on another base: still 5%, still routed", ok, out[-600:])
+
+    ok, named, out = low_coverage_decision(script)
+    T.check("1 capped and 10 of 20 merged PRs with verdicts (50% coverage): the low rate is unreadable, usual SPLIT",
+            ok, out[-600:])
+    T.check("1 capped and 10 of 20 with verdicts: the dry run names the 10/20 coverage", named, out[-400:])
 
     td, env = rate_world(capped=4)
     try:
@@ -98,17 +124,29 @@ def case_cap_rate(script: Path = T.LADDER) -> None:
 
 
 def case_mutant() -> None:
-    """Flip the comparison: the low-rate fixture must then split, so the case can fail."""
+    """Flip each decision: the low-rate fixture must split, and the thin-coverage
+    fixture must route, so both cases can fail."""
     src = T.LADDER.read_text()
     needle = "if rate is not None and rate < SPLIT_OFF_BELOW:"
     if needle not in src:
         T.check("mutant: the comparison exists to flip", False, needle)
+    else:
+        with tempfile.TemporaryDirectory() as d:
+            mut = Path(d) / "cap-ladder.py"
+            T.write_ladder_copy(mut, src.replace(needle, "if rate is not None and rate >= SPLIT_OFF_BELOW:"))
+            ok, _, out = low_rate_routes(mut)
+            T.check("mutant (comparison flipped) is killed: the 1-in-20 fixture no longer routes", not ok, out[-400:])
+
+    coverage_needle = 'if c["coverage"] is None or c["coverage"] < MIN_VERDICT_COVERAGE:'
+    if coverage_needle not in src:
+        T.check("mutant: the coverage floor exists to flip", False, coverage_needle)
         return
     with tempfile.TemporaryDirectory() as d:
         mut = Path(d) / "cap-ladder.py"
-        T.write_ladder_copy(mut, src.replace(needle, "if rate is not None and rate >= SPLIT_OFF_BELOW:"))
-        ok, _, out = low_rate_routes(mut)
-        T.check("mutant (comparison flipped) is killed: the 1-in-20 fixture no longer routes", not ok, out[-400:])
+        flipped = 'if c["coverage"] is not None and c["coverage"] >= MIN_VERDICT_COVERAGE:'
+        T.write_ladder_copy(mut, src.replace(coverage_needle, flipped))
+        ok, _, out = low_coverage_decision(mut)
+        T.check("mutant (coverage floor flipped) is killed: 10/20 verdicts routes on a 5% rate", not ok, out[-400:])
 
 
 def main() -> int:

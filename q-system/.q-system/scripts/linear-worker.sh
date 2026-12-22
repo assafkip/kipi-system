@@ -1674,7 +1674,11 @@ def live_evidence(i, stamp_counts=True):
     # stamp_counts False skips the stamp: live_ticket passes it for a ticket the
     # fleet itself ran, whose fresh stamp is the worker own start.
     began = ls._parse_stamp(i.get("startedAt"))
-    if stamp_counts and began is not None and (now - began).total_seconds() < ls.STARTED_STALE_HOURS * 3600:
+    # An ended lane mark ends the window here too, the same rule started_hold_reason
+    # applies (ls.lane_ended): #1409 and #1447 sat outside the WIP count after
+    # their marks ended at 1:33 and 2:32 AM PT on 2026-12-22.
+    if (stamp_counts and began is not None and (now - began).total_seconds() < ls.STARTED_STALE_HOURS * 3600
+            and not ls.lane_ended(i["identifier"], began, now)):
         return "started %.1fh ago, inside the %dh lane window" % (
             (now - began).total_seconds() / 3600.0, ls.STARTED_STALE_HOURS)
     # A lane-mark.py marker is positive evidence too, and it outlives the 24h
@@ -2831,12 +2835,11 @@ already_done_exit() {  # already_done_exit <issue> <tree> <evidence>
   fi
   ef="$(mktemp "$STATE_DIR/already-done.XXXXXX")" || return 1
   printf '%s' "$why" > "$ef"
-  # A LEARNED-LESSON TICKET CLOSES ON A TEST, NEVER ON PROSE (ASK-7734). Its DoR
-  # says done is a committed test that holds the lesson, so the worker re-runs
-  # the test the evidence names and appends what it saw; no runnable test with
-  # a named negative case means a normal no-PR run. Step 0's lesson match stays
-  # advisory: measured 2026-12-21 it named the real holder 0 of 5 times.
-  # Any other ticket prints nothing and exits 0, so its exit is unchanged.
+  # A LEARNED-LESSON TICKET NEVER CLOSES HERE (ASK-7734). Whether a test holds a
+  # lesson is a judgment of meaning, which the run that wants the ticket closed
+  # cannot be trusted to make (two rounds of checks were broken by a verifier);
+  # lesson_held_check.py refuses every lesson claim and names the reviewed PR to
+  # open. Any other ticket prints nothing and exits 0, so its exit is unchanged.
   held="$(printf '%s' "$PICKED" | python3 "$SCRIPT_DIR/lesson_held_check.py" --issue "$issue" --tree "$tree" --evidence-file "$ef" 2>>"$LOG")" || {
     say "${held:-$issue: .sana-already-done refused, lesson_held_check.py failed with no line (ASK-7734)}; counted as a normal no-PR run"
     rm -f "$ef"; return 1; }
@@ -3052,9 +3055,36 @@ approved_head_why() {
   printf 'approved|approved at its head %s (%s), waits on GitHub: CI and auto-merge' "${current:0:7}" "$verdict"
 }
 
+# approved_conflict_why <pr>: "approved|<why>" and rc 0 when the PR is approved AT
+# its head but no longer merges (DIRTY or BEHIND), else nothing and rc 1 (ASK-7814).
+# AN APPROVED PR IS NEVER A WIP CLOSE. Asked before the review cap: approved_head_why
+# needs gate 10, so an approved head that went DIRTY fell through to the cap test and
+# was closed as kind cap. Real cases, 2026-12-22: #1428 (APPROVE at 2616012f, 4 of 3
+# rounds) closed at 1:12 AM PT, then a paid rebuild whose PR #1452 the reviewer
+# refused; consulting #1048 closed at 1:56 AM PT, then three paid builds refused at
+# its head. A merge from main (pr-restack.py), a worker rebase round or cap-ladder.py
+# at the conflict cap moves it; closing it throws the approval away. Both shas must
+# be known, the same rule approved_head_why keeps.
+approved_conflict_why() {
+  local pr="$1" rec verdict reviewed current merge g=0
+  rec="$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$pr")"
+  verdict="$(verdict_from_record "$rec")"
+  reviewed="$(head_sha_from_record "$rec")"
+  test -n "$reviewed" || return 1   # spelled apart from approved_head_why: its mutant anchors on that line
+  current="$(pr_head_sha "$pr")"
+  [ -n "$current" ] || return 1
+  merge="$(pr_merge_state "$pr")"
+  # Code 30 already excludes a moved head (40), so no second sha compare here.
+  rework_gate "$verdict" "$merge" "$reviewed" "$current" >/dev/null || g=$?
+  [ "$g" = "30" ] || return 1
+  printf 'approved|approved at its head %s (%s) but %s; pr-restack.py, a worker rebase round or cap-ladder.py at the conflict cap moves it, never a WIP close' \
+    "${current:0:7}" "$verdict" "$merge"
+}
+
 wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, else "<kind>|<why>"
   local issue="$1" pr="$2" n rounds=0 f rec verdict latest merge reviewed current gate
   approved_head_why "$pr" && return 0
+  approved_conflict_why "$pr" && return 0
   n="$(attempts_for "$issue")"
   if [ "$n" -ge "$MAX_ATTEMPTS" ]; then
     printf 'attempts|%s/%s attempts spent, terminal' "$n" "$MAX_ATTEMPTS"; return 0
@@ -3527,9 +3557,11 @@ print(m.ci_word(json.load(sys.stdin)))' "$SCRIPT_DIR/approved_waits.py" 2>/dev/n
         # and ticket-closed on a COMPLETED ticket (its PR is about to merge). Not spared:
         # ticket-closed on a canceled ticket and refused-label (owner:assaf, needs-scope,
         # step0:already-built, not owner:sana), a deliberate stop, so closing is fair.
+        # Approved but DIRTY is asked too (ASK-7814): lane PR #1439 was kept for 3 hours
+        # as approved, went DIRTY, and was closed here at 6:18 AM PT 2026-12-22.
         case "$w_kind:$w_state" in
           lane:*|not-on-board:*|alert:*|off-repo:*|no-dor:*|ticket-closed:completed)
-            w_ap="$(approved_head_why "$w_pr")" && w_why="$w_ap" ;;
+            w_ap="$(approved_head_why "$w_pr" || approved_conflict_why "$w_pr")" && w_why="$w_ap" ;;
         esac
       else
         w_why="$(wip_move_why "$w_issue" "$w_pr")"
@@ -4428,6 +4460,13 @@ that will outlast the time left. Time spent waiting on background work after you
           live check, a state read) and that step's output shows it now holds;
         - no change is the right answer (the premise is false, or the DoR names a
           won't-fix exit that applies) and you can show why.
+      EXCEPT a learned-lesson ticket (its title ends \"[learned-lesson:<hex>]\"): it
+      never ends in .sana-already-done; the worker refuses that file for it. Its one
+      ending is a small PR the reviewer judges: a build (the check plus the change,
+      held_by on the lesson file), a held record (held_by naming the test that
+      already enforces it, with a one-line break that makes that test fail shown
+      in the PR body), or a refusal record (prose_accepted: <date> <reason> on the
+      lesson file, naming the ruling it conflicts with or why no check can hold it).
       Write the evidence (what you ran or read, its real output, and which of the
       three it is) and STOP. No commit, no PR, and never invent a diff (a doc, an
       RCA) only so a PR can exist:

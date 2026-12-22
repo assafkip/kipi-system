@@ -251,6 +251,11 @@
   "jobs": {
    "worker": {
     "build": "bedrock:us.amazon.ergo-1.0",
+    "fallback": [
+     "bedrock:us.moonshotai.kimi-k3.1",
+     "claude:seat"
+    ],
+    "fallback_founder": "2026-12-21, verbatim (voice): \"fix Ergo and put Kimmy as a backup whenever Ergo doesn't work, so it doesn't just die. And if Kimmy doesn't work, go back to Opus. So we don't fail closed.\" A refused build moves to the next link in the same run, with the reason in fleet-run.log. fleet-run.sh walks the bedrock: links; claude:seat is the worker's link, because fleet-run.sh is the non-Claude door. on_unreachable applies only when every link refused (ASK-7844).",
     "on_unreachable": "hold",
     "evidence": "chief 2026-12-17..19: 75 Ergo-built PRs, 72 merged, $157 of Bedrock credits; Claude usage per merged PR fell from about $18 to about $0.36. Held for P1 escapes by chief p1-gate (ASK-7390)."
    },

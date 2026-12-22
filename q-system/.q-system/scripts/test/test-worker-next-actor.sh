@@ -42,7 +42,7 @@ lift() {  # lift <fn>: eval the function from the worker; 1 when it is not there
   [ -n "$body" ] || return 1
   eval "$body"
 }
-for f in attempts_for approved_head_why wip_move_why unreviewed_reason ladder_owner_why \
+for f in attempts_for approved_head_why approved_conflict_why wip_move_why unreviewed_reason ladder_owner_why \
          conflict_rounds_for drift_rounds_for closed_head_why; do
   lift "$f" || { bad "$f() exists in the worker"; echo "PASS: $PASS  FAIL: $FAIL"; exit 1; }
 done

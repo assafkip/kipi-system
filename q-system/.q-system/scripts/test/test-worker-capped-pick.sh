@@ -42,8 +42,8 @@ export HOME="$WORK/home"; mkdir -p "$HOME"
 
 # capped_rework_why became one row of next_actor (ASK-7814): the cases below now
 # ask next_actor, the function the pick calls.
-for f in attempts_for approved_head_why wip_move_why unreviewed_reason ladder_owner_why \
-         conflict_rounds_for drift_rounds_for closed_head_why next_actor; do
+for f in attempts_for approved_head_why approved_conflict_why wip_move_why unreviewed_reason ladder_owner_why \
+         conflict_rounds_for drift_rounds_for closed_head_why pr_armed next_actor; do
   body="$(awk -v f="$f" '$0 ~ "^"f"\\(\\) *\\{" {on=1; first=NR} on {print} on && (/^}/ || (NR == first && /\}[[:space:]]*$/)) {exit}' "$WORKER")"
   [ -n "$body" ] || { echo "FATAL: $f() is not in $WORKER" >&2; bad "$f() exists in linear-worker.sh"; echo "PASS: $PASS  FAIL: $FAIL"; exit 1; }
   eval "$body"

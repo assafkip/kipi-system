@@ -565,7 +565,18 @@ def run_mutants():
     return 1 if survivors else 0
 
 
+def _exit_on_signal(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
 def main():
+    # A runner's timeout sends SIGTERM, and Python's default SIGTERM ends the
+    # process without running finally: a killed pass left a 118 MB tree in the
+    # temp folder (12 of them on 2026-12-22, 160 to 210 MB each). Raising
+    # SystemExit turns the signal into a normal unwind, so clean_workdirs runs.
+    import signal
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, _exit_on_signal)
     if "--mutants" in sys.argv:
         try:
             return run_mutants()

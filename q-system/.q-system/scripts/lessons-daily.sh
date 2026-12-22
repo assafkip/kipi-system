@@ -164,8 +164,8 @@ lessons_half() {
     export LINEAR_BYPASS_LEDGER="${LINEAR_BYPASS_LEDGER:-$SKEL/q-system/output/linear-bypass.jsonl}"
     # ONE LESSONS BRANCH IN FLIGHT. The ledger travels with the lessons, so a run
     # distilling from a main that lacks an earlier run's unmerged rows publishes
-    # the same sources twice. Any auto/lessons-* branch on origin with no MERGED
-    # PR counts: an open PR, and also a branch whose PR never opened. Checking
+    # the same sources twice. An auto/lessons-* branch on origin counts when its PR
+    # is open, and also when no PR ever opened. Checking
     # open PRs alone missed that second case (PR #551 review round 1). The repo
     # keeps merged branches (delete_branch_on_merge is off), so "merged" is asked
     # of GitHub rather than read from the branch list. The alert is how a stuck
@@ -185,11 +185,22 @@ lessons_half() {
     # API's own result cap; a merged branch past it reads as unmerged, which
     # holds distilling and names the branch, the loud direction.
     if [ -n "$REFS" ]; then
-      MERGED_BR="$(cd "$LREPO" && gh pr list --state merged --search "head:auto/lessons-" \
-                   --limit 1000 --json headRefName --jq '.[].headRefName' 2>>"$LOG")" \
+      # A BRANCH WHOSE PR CLOSED UNMERGED HOLDS NOTHING (ASK-7491). pr-owner.py
+      # closed #1255 (auto/lessons-20261216-726efda3, conflicts) on 2026-12-18 and
+      # kept the branch, so this guard held distilling and exited 1 every day to
+      # 12-22 and nothing could end it. Its ledger rows never reached main, so its
+      # sources distill again from main and publish once. An OPEN PR on the branch
+      # still holds (pr-owner merges or closes it), and so does a branch with no PR.
+      PR_STATES="$(cd "$LREPO" && gh pr list --state all --search "head:auto/lessons-" \
+                   --limit 1000 --json headRefName,state --jq '.[] | .state + " " + .headRefName' 2>>"$LOG")" \
         || { lessons_fail "could not ask GitHub which lessons branches merged; nothing distilled"; return 1; }
       for ref in $REFS; do
-        printf '%s\n' "$MERGED_BR" | grep -qxF -- "$ref" || PENDING_BR="$PENDING_BR $ref"
+        if printf '%s\n' "$PR_STATES" | grep -qxF -- "OPEN $ref"; then PENDING_BR="$PENDING_BR $ref"
+        elif printf '%s\n' "$PR_STATES" | grep -qxF -- "MERGED $ref"; then :
+        elif printf '%s\n' "$PR_STATES" | grep -qxF -- "CLOSED $ref"; then
+          echo "$(TS) lessons branch $ref: its PR closed unmerged, so it holds nothing; its sources are distilled again from main" >> "$LOG"
+        else PENDING_BR="$PENDING_BR $ref"
+        fi
       done
     fi
     # The guard holds back DISTILLING, not the fan-out. A stuck lessons PR is

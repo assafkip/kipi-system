@@ -34,9 +34,11 @@ if git -C "$PROJ_DIR" fetch origin --quiet 2>/dev/null; then
   elif [ "$LOCAL_AHEAD" -gt 0 ]; then
     echo "--- Git: ${LOCAL_AHEAD} unpushed commit(s) ---"
   elif [ "$REMOTE_AHEAD" -gt 0 ]; then
-    echo "--- Pulling ${REMOTE_AHEAD} new commit(s) from remote ---"
-    git -C "$PROJ_DIR" pull --ff-only 2>/dev/null || \
-      WARNINGS="${WARNINGS}--- WARNING: Cannot fast-forward from remote ---\nRun 'git pull' to update.\n\n"
+    # checkout-follow (com.kipi.checkout-follow, every 300 s) owns every registry
+    # checkout's fast-forward, with its dirty, busy-job and tripwire guards. A
+    # session-start pull here moved the shared checkout hourly past all of them
+    # (ASK-6093, measured 2026-12-22).
+    echo "--- Git: ${REMOTE_AHEAD} commit(s) behind origin; checkout-follow moves this checkout ---"
   fi
 fi
 

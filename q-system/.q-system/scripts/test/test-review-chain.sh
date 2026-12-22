@@ -96,6 +96,16 @@ printf '%s\n' "$APPROVE"
 EOF
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/notify"
 printf '#!/usr/bin/env bash\necho "$KIPI_ROUTE_SEAT $*" >> "%s/kick.calls"\n' "$WORK" > "$STUB/kick"
+# kick.refuse: the seat already answered with a refusal, so the kick demotes the record (G9c).
+cat >> "$STUB/kick" <<KICK
+[ -f "$WORK/kick.refuse" ] && python3 - "$WORK/home/.config/kipi/pr-reviews/example-owner_example-repo__pr-1.verdict.json" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p))
+d["primary_verdict"] = d.get("verdict"); d["verdict"] = "REQUEST CHANGES"
+json.dump(d, open(p, "w"))
+PY
+exit 0
+KICK
 echo "docs/FILE.md" > "$WORK/names"
 chmod +x "$STUB"/*
 export PATH="$STUB:$PATH" KIPI_AWS_BIN="$STUB/aws" KIPI_RISK_SECOND_SEAT_KICK="$STUB/kick"
@@ -326,6 +336,47 @@ echo "credit" > "$WORK/mode..codex"; echo "reject" > "$WORK/mode..codex-alt"
 [ "$(field verdict)" = "APPROVE" ] || fail "G7: the old head's record was demoted to $(field verdict)"
 ! grep -q "context=kipi/reviewer-approved" "$WORK/api.calls" || fail "G7: reviewer-approved written for a head the primary never approved"
 ok "G7: second seat rejects a newer head -> the older head's record is untouched"
+
+# G9. --gate-only (ASK-7787): cap-ladder.py's risk_sweep re-runs the gate on a held head with
+# no model call. The recorded approval of the head goes through the one status writer, and the
+# risk hold holds it again (pending, never success on one signal).
+echo "automation/com.kipi.example-job.plist" > "$WORK/names"
+run_case ok credit fail
+: > "$WORK/api.calls"; : > "$WORK/codex.calls"; : > "$WORK/claude.calls"; : > "$WORK/aws.calls"
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+    bash "$AGENT" 1 --gate-only --post ) > "$WORK/out.g9" 2>&1
+grep -q "gate only: the recorded verdict" "$WORK/out.g9" || fail "G9: --gate-only did not read the head's record:
+$(tail -8 "$WORK/out.g9")"
+[ ! -s "$WORK/codex.calls" ] && [ ! -s "$WORK/claude.calls" ] && [ ! -s "$WORK/aws.calls" ] \
+  || fail "G9: --gate-only called a model: $(cat "$WORK"/codex.calls "$WORK"/claude.calls "$WORK"/aws.calls)"
+[ "$(status_of)" = "state=pending" ] || fail "G9: a held head got $(status_of) from --gate-only, want pending"
+grep -q "risk hold" "$WORK/out.g9" || fail "G9: the risk hold did not evaluate the head:
+$(tail -8 "$WORK/out.g9")"
+ok "G9: --gate-only posts the head's recorded approval through the risk hold, no model call"
+# G9b. The head moved past the record: nothing is posted.
+echo "MOVED" >> "$WORK/skel/FILE.txt"; G -C "$WORK/skel" commit -q -am moved
+git -C "$WORK/skel" rev-parse HEAD > "$WORK/head"
+: > "$WORK/api.calls"
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+    bash "$AGENT" 1 --gate-only --post ) > "$WORK/out.g9b" 2>&1
+grep -q "nothing posted, no model call" "$WORK/out.g9b" || fail "G9b: no refusal line: $(tail -5 "$WORK/out.g9b")"
+grep -q "statuses" "$WORK/api.calls" && fail "G9b: --gate-only posted a status for a head no record approves"
+ok "G9b: --gate-only on a head the record does not approve posts nothing"
+# G9c. The kick finds the seat already refused and demotes the record (PR 1453 round 1): no
+# pending status is posted over the demotion.
+git -C "$WORK/skel" rev-parse HEAD > "$WORK/head"
+run_case ok credit fail
+: > "$WORK/api.calls"; : > "$WORK/kick.refuse"
+_g9c="$WORK/state/risk-second-seat/example-owner/example-repo__pr-1.$(cat "$WORK/head")"
+[ -f "$_g9c" ] && unlink "$_g9c"   # the run above started the seat; this run is its re-evaluation
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+    bash "$AGENT" 1 --gate-only --post ) > "$WORK/out.g9c" 2>&1
+unlink "$WORK/kick.refuse"
+grep "context=kipi/reviewer-approved" "$WORK/api.calls" | grep -q "state=pending" \
+  && fail "G9c: a pending status was posted over the seat's refusal:
+$(grep reviewer-approved "$WORK/api.calls")"
+grep -q "refusal stands" "$WORK/out.g9c" || fail "G9c: no refusal line: $(tail -5 "$WORK/out.g9c")"
+ok "G9c: the seat's refusal found by the kick is not overwritten by a pending status"
 
 # G8. The gate's own files are HIGH risk (ASK-7787): #1413 and #1422 changed
 # cap-ladder.py and merged on one model's approval. A neighbour script stays normal.
