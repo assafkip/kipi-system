@@ -3139,13 +3139,17 @@ dispute_why() {
   [ -z "$dirty" ] || return 1
   cap="$(wip_move_why "$issue" "$pr")"
   case "$cap" in cap\|*) ;; *) return 1 ;; esac
-  python3 "$LEDGER" "$ATTEMPTS" claim-flag "$issue" "disputed_${head:0:12}" >/dev/null 2>&1 </dev/null || true
+  # EVIDENCE FIRST, THEN THE FLAG, AND BOTH MUST LAND (PR #1447 round 1, major): a
+  # hold with no evidence on the issue, or a skipped review with no flag, is the
+  # silent stop this exists to end. Either failure falls back to the ordinary path.
   python3 "$SYNC" progress "$issue" "Disputed the review of PR #$pr at head ${head:0:8}: the rework changed nothing because the findings do not hold. Evidence:
 
 $why
 
 **Next:** cap-ladder.py's next rung reviews this head with a different reviewer. The worker does not pick this PR again until its head moves." \
-    --agent sana >/dev/null 2>&1 </dev/null || true
+    --agent sana >/dev/null 2>&1 </dev/null || return 1
+  python3 "$LEDGER" "$ATTEMPTS" claim-flag "$issue" "disputed_${head:0:12}" >/dev/null 2>&1 </dev/null
+  [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$issue" "disputed_${head:0:12}" "" 2>/dev/null </dev/null)" = "True" ] || return 1
   printf "the rework disputed the review of PR #%s at head %s (evidence on the issue); cap-ladder.py's next rung reviews it with a different reviewer" "$pr" "${head:0:8}"
 }
 

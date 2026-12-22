@@ -134,6 +134,28 @@ dispute_why ASK-7491 1429 "$TREE" "$EVIDENCE" >/dev/null; rc=$?
 rm -f "$TREE/uncommitted-edit"
 [ "$rc" != "0" ] && [ ! -s "$SYNC.calls" ] && ok "6b. a run that left uncommitted edits is not a dispute" || bad "6b. a dirty tree was recorded as a dispute" "rc=$rc"
 
+# 6c. Linear refused the evidence: no dispute, no flag (PR #1447 round 1, major).
+world 3 "$HEAD2"
+printf 'import sys\nsys.exit(1)\n' > "$WORK/failing-sync.py"
+SYNC_KEEP="$SYNC"; SYNC="$WORK/failing-sync.py"
+dispute_why ASK-7491 1429 "$TREE" "$EVIDENCE" >/dev/null; rc=$?
+SYNC="$SYNC_KEEP"
+[ "$rc" != "0" ] && [ -z "$(python3 "$LEDGER" "$ATTEMPTS" get ASK-7491 "disputed_${HEAD2:0:12}" "")" ] \
+  && ok "6c. evidence that did not post records no dispute" || bad "6c. a failed post still recorded a dispute" "rc=$rc"
+# 6d. The ledger write did not land: no dispute.
+world 3 "$HEAD2"
+LEDGER_KEEP="$LEDGER"; LEDGER_REAL="$LEDGER"
+cat > "$WORK/ledger-shim.py" <<PY
+import subprocess, sys
+if len(sys.argv) > 2 and sys.argv[2] == "claim-flag":
+    sys.exit(2)
+sys.exit(subprocess.call([sys.executable, "$LEDGER_REAL"] + sys.argv[1:]))
+PY
+LEDGER="$WORK/ledger-shim.py"
+dispute_why ASK-7491 1429 "$TREE" "$EVIDENCE" >/dev/null; rc=$?
+LEDGER="$LEDGER_KEEP"
+[ "$rc" != "0" ] && ok "6d. a flag that did not land records no dispute" || bad "6d. a failed flag write still returned a dispute" "rc=$rc"
+
 CALL="$(grep -n 'DISPUTED="$(dispute_why "$ISSUE" "$EXISTING_PR" "$TREE" "$ALREADY_DONE_WHY")"' "$WORKER" | head -1 | cut -d: -f1)"
 READ="$(grep -n 'ALREADY_DONE_WHY="$(head -c 6000 "$TREE/.sana-already-done"' "$WORKER" | head -1 | cut -d: -f1)"
 REV="$(awk '/^    if \[ -n "\$DISPUTED" \]; then$/ {on=1} on {print} on && /^    fi$/ {exit}' "$WORKER")"
