@@ -99,7 +99,7 @@ seed_updater() {
     "$tmp/inst" > "$s/instance-registry.json"
 }
 
-# build_fixture <gh-mode: ok|fail-create|pending-branch|merged-branch>
+# build_fixture <gh-mode: ok|fail-create|pending-branch|merged-branch|closed-branch|reopened-branch>
 #               <skel-state: feature|main-behind|main-ahead> -> echoes the temp root
 build_fixture() {
   local mode="$1" state="${2:-main-behind}" tmp
@@ -150,10 +150,10 @@ build_fixture() {
   printf '#!/bin/bash\nexit 0\n' > "$tmp/skel/q-system/.q-system/scripts/install-plist.sh"
   printf '#!/bin/bash\nexit 0\n' > "$tmp/bin/claude"
   # gh: records argv. `pr create` prints a PR URL unless gh.mode says fail.
-  # `pr list --state merged --search head:P` prints the merged.txt names that
+  # `pr list --state all --search head:P` prints the merged.txt names that
   # start with P, one per line, which is what gh's --jq '.[].headRefName' gives
   # (GitHub's head: qualifier is a prefix match, measured 2026-10-23). Without
-  # --state merged it prints nothing, so a wrong query reads as "nothing merged"
+  # --state all it prints nothing, so a wrong query reads as "nothing merged"
   # and holds the run. `pr list --head B` (one call per branch, the old shape)
   # answers 1 when B is in merged.txt, else 0.
   # gh.mode is a file so one fixture can change behaviour between two runs.
@@ -165,15 +165,17 @@ case "\$1 \$2" in
   "pr create") [ "\$mode" = "fail-create" ] && { echo "gh: create refused" >&2; exit 1; }
                echo "https://github.com/fixture/repo/pull/77" ;;
   "pr list")   [ "\$mode" = "fail-list" ] && { echo "gh: auth expired" >&2; exit 1; }
-               head=""; search=""; merged=""
+               head=""; search=""; all=""
                while [ \$# -gt 0 ]; do
                  case "\$1" in --head) head="\$2" ;; --search) search="\$2" ;; esac
-                 [ "\$1" = "--state" ] && [ "\$2" = "merged" ] && merged=1
+                 [ "\$1" = "--state" ] && [ "\$2" = "all" ] && all=1
                  shift
                done
                if [ -n "\$search" ]; then
                  case "\$search" in head:*)
-                   [ -n "\$merged" ] && awk -v p="\${search#head:}" 'index(\$0, p) == 1' "$tmp/merged.txt" 2>/dev/null ;;
+                   # "STATE branch", what the --jq in lessons-daily.sh gives.
+                   [ -n "\$all" ] && awk -v p="\${search#head:}" 'index(\$0, p) == 1 {print "MERGED " \$0}' "$tmp/merged.txt" 2>/dev/null
+                   [ -n "\$all" ] && awk -v p="\${search#head:}" 'index(\$2, p) == 1' "$tmp/states.txt" 2>/dev/null ;;
                  esac
                else
                  grep -qx "\$head" "$tmp/merged.txt" 2>/dev/null && echo 1 || echo 0
@@ -183,10 +185,12 @@ exit 0
 GH
   printf '%s' "$mode" > "$tmp/gh.mode"
   # An earlier run's branch already on origin: unmerged, or merged.
-  case "$mode" in pending-branch|merged-branch|fail-list)
+  case "$mode" in pending-branch|merged-branch|fail-list|closed-branch|reopened-branch)
     g -C "$tmp/seed" push -q "$tmp/origin.git" main:refs/heads/auto/lessons-old ;;
   esac
   [ "$mode" = "merged-branch" ] && echo "auto/lessons-old" > "$tmp/merged.txt"
+  [ "$mode" = "closed-branch" ] && echo "CLOSED auto/lessons-old" > "$tmp/states.txt"
+  [ "$mode" = "reopened-branch" ] && printf 'CLOSED auto/lessons-old\nOPEN auto/lessons-old\n' > "$tmp/states.txt"
   chmod +x "$tmp/bin/claude" "$tmp/bin/gh" "$tmp/skel/q-system/.q-system/scripts/install-plist.sh"
   printf '%s' "$tmp"
 }
@@ -534,6 +538,29 @@ echo "      fixture (prefix-unmerged): $T (exit=$JOB_RC)"
   && grep -q 'not merged yet: auto/lessons-wk1\.' "$T/notify.txt" 2>/dev/null \
   && ok "prefix-unmerged: only the unmerged wk1 holds the run, and the alert names it" \
   || bad "prefix-unmerged: exit=$JOB_RC, alert: $(cat "$T/notify.txt" 2>/dev/null)"
+rm -rf "$T"
+
+# --- 16. a branch whose PR closed unmerged holds nothing (ASK-7491) --------
+# The real case: pr-owner.py closed #1255 on 2026-12-18 and kept its branch, and
+# this guard held distilling and exited 1 every day after.
+T="$(build_fixture closed-branch)"
+run_job "$T"
+echo "      fixture (closed-branch): $T (exit=$JOB_RC, branches=$(auto_count "$T"))"
+[ "$JOB_RC" -eq 0 ] && [ "$(auto_count "$T")" = "1" ] \
+  && ok "closed-branch: the run distills and publishes, exit 0" \
+  || bad "closed-branch: a closed PR's branch held the run (exit=$JOB_RC)"
+grep -q 'lessons branch auto/lessons-old: its PR closed unmerged' "$T/lessons-daily.log" 2>/dev/null \
+  && ok "closed-branch: the release is logged with the branch name" \
+  || bad "closed-branch: no release line in the log"
+rm -rf "$T"
+# 16b. Control: the same branch with a PR open again still holds.
+T="$(build_fixture reopened-branch)"
+run_job "$T"
+echo "      fixture (reopened-branch): $T (exit=$JOB_RC)"
+[ "$JOB_RC" -ne 0 ] && ! find "$T" -name fixture-lesson.md | grep -q . \
+  && grep -q 'not merged yet: auto/lessons-old' "$T/notify.txt" 2>/dev/null \
+  && ok "reopened-branch: an open PR on the branch still holds distilling" \
+  || bad "reopened-branch: exit=$JOB_RC, alert: $(cat "$T/notify.txt" 2>/dev/null)"
 rm -rf "$T"
 
 echo "---"

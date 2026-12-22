@@ -442,6 +442,9 @@ run_worker "$WORKER" "$WORK/dry2.out" --issue ASK-951 --limit 1
 # ============================================================================
 MUT="$WORK/mut/scripts"; mkdir -p "$WORK/mut"
 cp -R "$REPO_SCRIPTS" "$MUT"
+# The copy sits outside the repo, so claude_failover.py cannot find plugins/kipi-core beside it
+# (ASK-7551: fleet_door.py died on that import and every mutant read as survived).
+export PYTHONPATH="$REPO_SCRIPTS/../../../plugins/kipi-core${PYTHONPATH:+:$PYTHONPATH}"
 dry_with() {  # dry_with <scripts-dir> -> dry output
   run_worker "$1/linear-worker.sh" "$WORK/mut.out" --limit 99; cat "$WORK/mut.out"
 }

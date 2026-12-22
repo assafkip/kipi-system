@@ -702,6 +702,61 @@ def test_no_real_machine_line_names_a_defect(msg):
     assert a2l.no_consumer(msg), msg
 
 
+# Each is machine-only: a real condition phrase, a status code beside a verb, and a
+# script name. The code word (from ASK-6898's real line and the API's own error
+# types) read as a failing function, so all four filed (verifier probe, 2026-12-22).
+STATUS_CODE_LINES = [
+    "[kipi-system] linear-worker.sh failed with invalid_request_error: credit balance is too low",
+    "[kipi-system] rate_limit_error fails pr-review-agent.sh: You've hit your usage limit",
+    "[kipi-system] fleet-run.sh: insufficient_quota errors; fleet API paused since 2026-12-06",
+    "[kipi-system] converge.sh crashed on rate_limit_exceeded, You've hit your weekly limit",
+]
+
+
+@pytest.mark.parametrize("msg", STATUS_CODE_LINES, ids=["invalid-request", "rate-limit", "quota", "exceeded"])
+def test_a_status_code_is_not_a_failing_function(msg):
+    assert not _gate.names_defect(msg), msg
+    assert a2l.no_consumer(msg), msg
+
+
+def test_a_function_named_like_a_status_code_still_counts_with_parens():
+    assert _gate.names_defect("model_gate.py: check_rate_limit() returns True on an empty ledger")
+
+
+def test_only_a_script_file_makes_a_defect_line():
+    """Mutant: any extension counts. A log or a state file is not a code path."""
+    for name in ("worktree-reaper.log", "queue-depth.json", "state.jsonl"):
+        assert not _gate.names_defect(f"reaper_keep() failed, see {name}; free disk is 9 GB"), name
+
+
+def test_a_file_name_is_not_a_function():
+    """Mutant: the lookahead dropped, so job_state in job_state.json is a function."""
+    for name in ("job_state.json", "job_state/today", "free_disk-log"):
+        assert not _gate.names_defect(f"worktree-reaper.py failed on {name}; free disk is 9 GB"), name
+
+
+# The real line of the six closed CLAUDE.md tickets (one shape), then dirty-overlap and staged.
+_DIRTY = ("[kipi-system] checkout-follow dirty for kipi-system (/Users/x/projects/kipi-system): 1 behind "
+          "origin/main, not moved: tracked changes outside allow_dirty, so something writes inside this run "
+          "checkout: CLAUDE.md")
+_OVERLAP = ("[kipi-system] checkout-follow dirty-overlap for an-instance (/Users/x/projects/i): 1 behind "
+            "origin/main, not merged: the merge changes 1 path(s) with uncommitted edits here: config/plan.json")
+_STAGED = ("[kipi-system] checkout-follow staged for an-instance (/Users/x/projects/i): 64 behind origin/main, "
+           "not merged: the index has staged changes git merge refuses on: pipeline/alert.py")
+_CONFLICT = ("[kipi-system] checkout-follow conflict for an-instance (/Users/x/projects/i): 9 behind "
+             "origin/main, not merged: local commits conflict with it in 1 path(s): plugins/kipi-core/scope.py")
+
+
+@pytest.mark.parametrize("msg", [_DIRTY, _OVERLAP, _STAGED], ids=["dirty", "dirty-overlap", "staged"])
+def test_uncommitted_edits_in_a_run_checkout_open_no_ticket(msg, fake):
+    code, line = a2l.file_alert(msg, now=1000.0)
+    assert code == a2l.EXIT_OK and fake.created == 0 and "refused" in line, line
+
+
+def test_a_local_commit_conflict_still_files():
+    assert a2l.no_consumer(_CONFLICT) == ""
+
+
 def test_the_function_must_be_the_one_failing():
     """A function named next to no failure verb is not a defect report."""
     assert not _gate.names_defect("worktree-reaper.py: reaper_keep kept 12 trees; free disk is 9 GB")

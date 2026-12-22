@@ -132,6 +132,7 @@ MAX_ATTEMPTS = 3                      # linear-worker.sh MAX_ATTEMPTS
 # above the line, and when the rate cannot be read, the ladder is unchanged.
 SPLIT_OFF_BELOW = 0.10                # ASK-7786: capped PRs / merged PRs
 CAP_RATE_WEEKS = 4
+MIN_VERDICT_COVERAGE = 0.8             # ASK-7792: below this, a low cap rate is unreadable
 FLEET_MIN_TICKETS = 3                 # rung 0: distinct tickets on one refusing check
 FLEET_WINDOW_HOURS = 24
 RUNG_NAMES = {1: "rca", 2: "runner", 3: "rescope"}
@@ -1751,6 +1752,8 @@ def split_gate(slug: str, pr: dict | None) -> tuple:
 
     Read-only: one gh list of merged PRs through this job's GH seam, and the reviewer's
     records in REVIEWS. An unreadable source is named in the note, never read as 0.
+    ASK-7792: a rate measured on under 0.8 verdict coverage is unreadable too, so the
+    usual rung stays on instead of trusting a low rate built on missing reviews.
     """
     if not slug:
         return None, "cap rate not measured (this cap names no repo); the usual rung"
@@ -1760,12 +1763,18 @@ def split_gate(slug: str, pr: dict | None) -> tuple:
         prs = merge_survival.load_prs("", "", start, 1000, None,   # every base: PR #1324 r1
                                       gh=GH, slug=slug)
         caps = merge_survival.load_caps(str(REVIEWS), slug, review_cap_rounds())
+        verdicts = merge_survival.load_verdicts(str(REVIEWS), slug)
     except merge_survival.SourceError as e:
         return None, f"cap rate COULD NOT READ ({str(e)[:160]}); the usual rung"
-    c = merge_survival.cap_rate(prs, caps, start, end)
+    c = merge_survival.cap_rate(prs, caps, start, end, verdicts)
     if c["rate"] is None:
         return None, f"cap rate n/a (0 PRs merged in {slug} in {CAP_RATE_WEEKS} weeks); the usual rung"
-    return c["rate"], f"cap rate {len(c['capped'])}/{c['merged']} in {slug} over {CAP_RATE_WEEKS} weeks"
+    coverage = "n/a" if c["coverage"] is None else f"{c['coverage'] * 100:.0f}%"
+    note = (f"cap rate {len(c['capped'])}/{c['merged']} in {slug} over {CAP_RATE_WEEKS} weeks; "
+            f"verdict coverage {c['reviewed']}/{c['merged']} ({coverage})")
+    if c["coverage"] is None or c["coverage"] < MIN_VERDICT_COVERAGE:
+        return None, note + f", under {MIN_VERDICT_COVERAGE:.0%}: rate unreadable; the usual rung"
+    return c["rate"], note
 
 
 def next_step_line(r: int, routed: bool = False) -> str:
