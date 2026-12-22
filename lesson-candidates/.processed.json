@@ -2405,5 +2405,11 @@
     "status": "hand-authored",
     "date": "2026-12-21",
     "lesson_id": "count-runs-in-flight-before-a-shared-budget-admits-another"
+  },
+  "hand-a-dry-run-draws-its-own-counter-not-the-live-one": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-21",
+    "lesson_id": "a-dry-run-draws-its-own-counter-not-the-live-one"
   }
 }
