@@ -192,6 +192,29 @@ lessons_half() {
         printf '%s\n' "$MERGED_BR" | grep -qxF -- "$ref" || PENDING_BR="$PENDING_BR $ref"
       done
     fi
+    # A BRANCH WHOSE PR WAS CLOSED UNMERGED HOLDS NOTHING (ASK-7491). pr-owner.py
+    # closed #1255 (auto/lessons-20261216-726efda3) on 12-18 and kept the branch,
+    # so this guard held distilling and exited 1 every day after, and nothing
+    # could end it: reopened, pr-owner closes it again. Its ledger rows never
+    # reached main, so distilling them again publishes them once, and pr-owner's
+    # lessons_verdict closes any later batch whose entries are already on main.
+    # A branch with an OPEN PR still holds (pr-owner merges or closes it), and so
+    # does one whose PR never opened (case 8 of test-lessons-daily-publish.sh).
+    if [ -n "$PENDING_BR" ]; then
+      PR_STATES="$(cd "$LREPO" && gh pr list --state all --search "head:auto/lessons-" \
+                   --limit 1000 --json headRefName,state --jq '.[] | .state + " " + .headRefName' 2>>"$LOG")" \
+        || { lessons_fail "could not ask GitHub which lessons PRs closed unmerged; nothing distilled"; return 1; }
+      STILL_BR=""
+      for ref in $PENDING_BR; do
+        if printf '%s\n' "$PR_STATES" | grep -qxF -- "CLOSED $ref" \
+           && ! printf '%s\n' "$PR_STATES" | grep -qxF -- "OPEN $ref"; then
+          echo "$(TS) lessons branch $ref: its PR closed unmerged, so it holds nothing; its sources are distilled again from main" >> "$LOG"
+        else
+          STILL_BR="$STILL_BR $ref"
+        fi
+      done
+      PENDING_BR="$STILL_BR"
+    fi
     # The guard holds back DISTILLING, not the fan-out. A stuck lessons PR is
     # named in the alert and the run exits 1, but main still goes to the fleet
     # (review of PR #551, round 3).
@@ -548,9 +571,15 @@ MSG="Fleet learning ($(date +%Y-%m-%d)): ${PUB} new lesson(s), ${PROP_TXT}"
 # 12-18 to 12-21 while one instance failed its own pre-commit each day; the triage
 # lane held it three times as "names no code path" and closed one copy. The
 # reason was in this run's log the whole time, so it goes into the alert text.
+# ONE ALERT PER INSTANCE, SENT ON ITS OWN (ASK-7491, second half). Inside this
+# summary the reason hashed with the lesson titles, the hold text and the streak
+# words, so 12-18..12-21 made two tickets for one failure and the next text a
+# third shape. Each line from fanout_failure_reason.py keys the same every day for
+# one instance and one error, so a repeat lands on that instance's open ticket.
+PROP_ALERTS=""
 case "$PROP" in "propagate FAILED"*)
-  PROP_WHY="$(tail -c +"$(( ${PROP_LOG_OFFSET:-0} + 1 ))" "$LOG" 2>/dev/null | python3 "$SKEL/q-system/.q-system/scripts/fanout_failure_reason.py" 2>/dev/null || true)"
-  if [ -n "$PROP_WHY" ]; then MSG="$MSG · propagation FAILED: $PROP_WHY"
+  PROP_ALERTS="$(tail -c +"$(( ${PROP_LOG_OFFSET:-0} + 1 ))" "$LOG" 2>/dev/null | python3 "$SKEL/q-system/.q-system/scripts/fanout_failure_reason.py" 2>/dev/null || true)"
+  if [ -n "$PROP_ALERTS" ]; then MSG="$MSG · propagation FAILED: $(printf '%s\n' "$PROP_ALERTS" | grep -c .) alert(s) sent on their own"
   else MSG="$MSG · propagation FAILED, see log"; fi ;;
 esac
 [ "${PERSIST:-}" = "FAILED" ] && MSG="$MSG · lessons commit FAILED (hook refusal or git error), not persisted, see log"
@@ -566,7 +595,22 @@ esac
 [ -n "$LESSONS_FAIL" ] && MSG="$MSG · lessons FAILED: $LESSONS_FAIL"
 # Silent when nothing new and the weekly update went out: the header contract.
 # A held run is never silent: nothing was distilled and someone has to act.
-if [ "${QUIET:-0}" = 1 ] && { [ "$PROP" = "propagated to fleet" ] || [ "$PROP" = "fleet already current" ]; } && [ -z "${HOLD:-}" ]; then
+while IFS= read -r PROP_ALERT; do
+  [ -n "$PROP_ALERT" ] || continue
+  notify "$PROP_ALERT"
+  echo "$(TS) slacked: $PROP_ALERT" >> "$LOG"
+done <<< "$PROP_ALERTS"
+# The summary would be a second ticket for the same failure unless it carries
+# something the per-instance lines do not.
+OTHER_ATTN=""
+if [ "${PERSIST:-}" = "FAILED" ] || [ -n "${PUBLISH:-}" ] || [ -n "${HOLD:-}" ] || [ -n "$LESSONS_FAIL" ] \
+   || { [ -n "${LESSON_REFUSED:-}" ] && [ "${LESSON_REFUSED:-0}" != "0" ]; } \
+   || { [ -n "${SKEL_BRANCH:-}" ] && [ "$SKEL_BRANCH" != "main" ]; }; then
+  OTHER_ATTN=1
+fi
+if [ -n "$PROP_ALERTS" ] && [ -z "$OTHER_ATTN" ]; then
+  echo "$(TS) summary not slacked, the per-instance alert(s) above carry the failure: $MSG" >> "$LOG"
+elif [ "${QUIET:-0}" = 1 ] && { [ "$PROP" = "propagated to fleet" ] || [ "$PROP" = "fleet already current" ]; } && [ -z "${HOLD:-}" ]; then
   echo "$(TS) quiet week: ${PROP_TXT}, nothing new, not slacked" >> "$LOG"
 else
   notify "$MSG"

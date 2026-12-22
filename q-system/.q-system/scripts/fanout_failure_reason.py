@@ -1,16 +1,25 @@
 #!/usr/bin/env python3
-"""One line saying why a kipi-update.sh fan-out failed, read from its own output.
+"""One alert line per instance a kipi-update.sh fan-out did not update.
 
 Reads the updater's output on stdin (lessons-daily.sh passes the slice of its log
 that this run's fan-out wrote) and prints, for each instance in the summary's
-"NOT UPDATED" list, the instance name and the error lines from its section:
-the "ERROR:" line, a "verify.sh FAILED" line, and up to three failing test ids.
-With no NOT UPDATED list it prints the first top-level ERROR/ABORT line.
-Prints nothing when it finds no reason; the caller then keeps "see log".
+"NOT UPDATED" list, one line: a fixed head naming kipi-update.sh and the
+instance, then its "ERROR:" lines, its "verify.sh FAILED" line and up to three
+failing test ids. With no NOT UPDATED list it prints one line for the first
+top-level ERROR/ABORT. Prints nothing when it finds no reason; the caller then
+keeps "see log".
 
 Why (ASK-7491): the alert said "propagation FAILED, see log" for four days while
 one instance's pre-commit failed on the same three tests. linear-alert-triage.py
 held it three times as "names no code path". The reason was in the log.
+
+Why one line per instance, with the head first and the same words each day:
+alert-to-linear.py keys a ticket on the alert's words after it strips numbers,
+dates and any token with a slash. The daily summary carried lesson titles, the
+hold text and "(streak N, M escalations in 30d)" from day 3 on, so one failure
+on 12-18..12-21 hashed as two shapes (ASK-7359, then ASK-7491) and the pre-pass
+closed the first. Errors come before tests because pytest prints the failing ids
+in a different order each day; every id carries a slash, so the intake drops it.
 """
 from __future__ import annotations
 
@@ -60,19 +69,25 @@ def sections(lines: list[str]) -> dict[str, list[str]]:
     return found
 
 
+HEAD = "lessons-daily fan-out: kipi-update.sh did not update instance"
+
+
 def reason_for(body: list[str]) -> str:
-    parts: list[str] = []
+    errors: list[str] = []
+    verify: list[str] = []
     tests: list[str] = []
     for line in body:
         text = line.strip()
         test = TEST_ID.match(line)
         if test and test.group(1) not in tests:
             tests.append(test.group(1))
-        elif text.startswith("verify.sh FAILED") and text not in parts:
-            parts.append(text)
-        elif (text.startswith("ERROR:") or "BLOCKED" in text) and text not in parts:
-            parts.append(text)
-    parts += ["FAILED " + t for t in tests[:MAX_TESTS]]
+        elif text.startswith("verify.sh FAILED") and text not in verify:
+            verify.append(text)
+        elif (text.startswith("ERROR:") or "BLOCKED" in text) and text not in errors:
+            errors.append(text)
+    parts = errors + verify
+    if tests:
+        parts.append("failing tests: " + " ".join(tests[:MAX_TESTS]))
     return "; ".join(parts)
 
 
@@ -84,18 +99,20 @@ def top_level_error(lines: list[str]) -> str:
     return ""
 
 
-def failure_reason(text: str) -> str:
+def alert_lines(text: str) -> list[str]:
     lines = clean(text)
     names = not_updated_names(lines)
     if not names:
-        return top_level_error(lines)[:MAX_CHARS]
+        top = top_level_error(lines)
+        return [f"lessons-daily fan-out: kipi-update.sh stopped before any instance: {top}"[:MAX_CHARS]] if top else []
     bodies = sections(lines)
     rows = []
     for name in names:
-        why = reason_for(bodies.get(name, []))
-        rows.append(f"{name} not updated ({why})" if why else f"{name} not updated")
-    return " | ".join(rows)[:MAX_CHARS]
+        why = reason_for(bodies.get(name, [])) or "its section of the log has no ERROR line"
+        rows.append(f"{HEAD} {name}: {why}"[:MAX_CHARS])
+    return rows
 
 
 if __name__ == "__main__":
-    print(failure_reason(sys.stdin.read()))
+    for row in alert_lines(sys.stdin.read()):
+        print(row)

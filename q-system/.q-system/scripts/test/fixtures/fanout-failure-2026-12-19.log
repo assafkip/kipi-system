@@ -1,0 +1,117 @@
+--- ASK_AI_consultant (subtree) ---
+  sync guard: 0 refusals (4 removal(s) checked against the last 30 days of instance commits; 31 deletion(s) skipped, the sync restores them)
+  unlanded sync: 79 updater commit(s) on HEAD are not on origin/main
+consulting: moved=False rewritten=0 renamed=0 unparseable=0 committed=False verified=True
+  Syncing q-system/ from skeleton...
+  WARNING: 6 tracked instance-only file(s) would be deleted by the skeleton sync -- preserving them:
+  These live inside the synced tree. Move them to a repo-root dir (outside q-system/) so the updater never touches them.
+╭──────────────────────────────────────╮
+│ 🥊 lefthook v2.1.6  hook: pre-commit │
+╰──────────────────────────────────────╯
+┃  manifest-sync ❯ 
+
+
+┃  strategy-sync ❯ 
+
+
+┃  blocked-paths ❯ 
+
+
+┃  canonical-gate ❯ 
+
+
+┃  large-files ❯ 
+
+
+┃  push-guard-installed ❯ 
+
+
+┃  gitleaks ❯ 
+
+[90m8:02AM[0m [32mINF[0m [1m0 commits scanned.[0m
+[90m8:02AM[0m [32mINF[0m [1mscanned ~19476 bytes (19.48 KB) in 44.6ms[0m
+[90m8:02AM[0m [32mINF[0m [1mno leaks found[0m
+
+┃  linear-identity ❯ 
+
+
+┃  verify ❯ 
+
+verify.sh --staged in /var/folders/th/ty0kb7r56dvfrkgkrcbx9fv00000gn/T/tmp.zBmLBEAprq/verify-tmp.zBmLBEAprq
+  python syntax                ok
+  shell syntax                 ok
+  json parse                   ok
+  mcp-denylist-namespaces      ok
+  installed-hooks-match-repo   ok
+pytest interpreter: /opt/homebrew/bin/python3
+  pytest:automation            skipped (no staged files)
+  pytest:plugins/kipi-core/voiceloop skipped (no staged files)
+      pipeline/whatsapp_alert.py: imported or named as 'whatsapp_alert' by 3 test file(s)
+        pipeline/tests/test_automations.py
+        pipeline/tests/test_kb_contract_census.py
+        pipeline/tests/test_whatsapp_alert.py
+  pytest:q-consult (3 selected) FAILED
+      FAILED pipeline/tests/test_whatsapp_alert.py::test_delivered_is_ok_and_the_argv_is_chiefs_enqueue
+      FAILED pipeline/tests/test_kb_contract_census.py::test_every_allowlist_entry_exists
+      FAILED pipeline/tests/test_kb_contract_census.py::test_the_tree_is_clean - As...
+      FAILED pipeline/tests/test_kb_contract_census.py::test_planted_variants_are_red[writes-unpermitted-delete]
+      FAILED pipeline/tests/test_kb_contract_census.py::test_a_docstring_naming_a_route_is_prose_but_the_same_text_as_code_is_red
+      FAILED pipeline/tests/test_kb_contract_census.py::test_planted_curl_inside_offer_is_red
+      FAILED pipeline/tests/test_kb_contract_census.py::test_planted_offer_repointed_at_another_chief_module_is_red
+      ---- tail of the run ----
+      _________ test_planted_offer_repointed_at_another_chief_module_is_red __________
+      [gw1] darwin -- Python 3.14.7 /opt/homebrew/opt/python@3.14/bin/python3.14
+      
+      srcs = {'.q-system/audit-morning.py': '#!/usr/bin/env python3\n"""\nPost-execution audit for /q-morning (eight arms).\nChecks...int(f"Commands: {\', \'.join(COMMANDS.keys())}")\n        sys.exit(1)\n    COMMANDS[sys.argv[1]](sys.argv[2:])\n', ...}
+      
+          def test_planted_offer_repointed_at_another_chief_module_is_red(srcs):
+              # why (review of #376): the old test built this copy and then asserted on the
+              # unmodified tree, so it could never fail. Assert on the copy.
+              copy = dict(srcs)
+              assert '"chief.social_rows"' in copy["pipeline/social_screen.py"]
+              copy["pipeline/social_screen.py"] = copy["pipeline/social_screen.py"].replace(
+                  '"chief.social_rows"', '"chief.base44_out"')
+      >       assert [f[0] for f in census(copy)] == ["route"]
+      E       AssertionError: assert ['route', 'route'] == ['route']
+      E         
+      E         Left contains one more item: 'route'
+      E         Use -v to get more diff
+      
+      pipeline/tests/test_kb_contract_census.py:621: AssertionError
+      =========================== short test summary info ============================
+      FAILED pipeline/tests/test_whatsapp_alert.py::test_delivered_is_ok_and_the_argv_is_chiefs_enqueue
+      FAILED pipeline/tests/test_kb_contract_census.py::test_every_allowlist_entry_exists
+      FAILED pipeline/tests/test_kb_contract_census.py::test_the_tree_is_clean - As...
+      FAILED pipeline/tests/test_kb_contract_census.py::test_planted_variants_are_red[writes-unpermitted-delete]
+      FAILED pipeline/tests/test_kb_contract_census.py::test_a_docstring_naming_a_route_is_prose_but_the_same_text_as_code_is_red
+      FAILED pipeline/tests/test_kb_contract_census.py::test_planted_curl_inside_offer_is_red
+      FAILED pipeline/tests/test_kb_contract_census.py::test_planted_offer_repointed_at_another_chief_module_is_red
+      !!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 7 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!
+      !!!!!!!!!!!! xdist.dsession.Interrupted: stopping after 1 failures !!!!!!!!!!!!!
+      7 failed, 158 passed in 9.87s
+  pytest:q-consult/email-watch skipped (no staged files)
+  pytest:plugins/kipi-core/voiceloop skipped (no staged files)
+
+verify.sh FAILED (1/5): pytest:q-consult (3 selected)
+
+exit status 1                                      
+  ────────────────────────────────────
+summary: (done in 24.59 seconds)      
+✔️ manifest-sync (0.06 seconds)
+✔️ strategy-sync (0.06 seconds)
+✔️ blocked-paths (0.06 seconds)
+✔️ canonical-gate (0.06 seconds)
+✔️ large-files (0.06 seconds)
+✔️ push-guard-installed (0.08 seconds)
+✔️ gitleaks (0.13 seconds)
+✔️ linear-identity (0.13 seconds)
+🥊 verify: verify.sh failed on the STAGED snapshot. Same script runs at pre-push and CI, so this will not pass later. (24.52 seconds)
+  ERROR: could not commit q-system sync
+
+=== Summary ===
+  Instruction excludes: claudeMdExcludes unchanged: 88 nested duplicate(s) excluded
+  Updated: 13
+  Failed:  1
+  NOT UPDATED (still on their previous skeleton version):
+    - ASK_AI_consultant (/Users/assafkipnis/projects/consulting)
+  Skipped: 0

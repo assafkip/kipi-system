@@ -132,8 +132,8 @@ msg_case() {
   fi
   PATH="$tmp/bin:$PATH" \
     bash "$tmp/skel/q-system/.q-system/scripts/lessons-daily.sh" >/dev/null 2>&1
-  line="$(grep ' slacked: ' "$tmp/skel/q-system/output/lessons-daily.log" | tail -1)"
-  if printf '%s' "$line" | grep -qF -- "$want"; then
+  line="$(grep ' slacked: ' "$tmp/skel/q-system/output/lessons-daily.log")"
+  if printf '%s\n' "$line" | grep -qF -- "$want"; then
     echo "PASS  $name"
     PASS=$((PASS + 1))
   else
@@ -143,11 +143,41 @@ msg_case() {
   rm -rf "$tmp"
 }
 REAL_FAIL="$SCRIPTS/test/fixtures/fanout-failure-2026-12-21.log"
-msg_case "failure alert names the instance" "$REAL_FAIL" "ASK_AI_consultant not updated"
+msg_case "failure alert names the instance" "$REAL_FAIL" "did not update instance ASK_AI_consultant: "
 msg_case "failure alert carries the commit error" "$REAL_FAIL" "ERROR: could not commit q-system sync"
-msg_case "failure alert carries a failing test id" "$REAL_FAIL" "FAILED pipeline/tests/test_whatsapp_alert.py::test_delivered_is_ok_and_the_argv_is_chiefs_enqueue"
+msg_case "failure alert carries a failing test id" "$REAL_FAIL" "failing tests: pipeline/tests/test_whatsapp_alert.py::test_delivered_is_ok_and_the_argv_is_chiefs_enqueue"
 msg_case "failure alert carries the verify line" "$REAL_FAIL" "verify.sh FAILED (1/5): pytest:q-consult (3 selected)"
 msg_case "a failure with no reason in the log keeps see log" "" "propagation FAILED, see log"
+# ONE ALERT PER INSTANCE, ITS OWN LINE (ASK-7491): the instance's alert is sent on
+# its own with the fixed head, so its key in alert-to-linear.py is the same every
+# day; the summary would be a second ticket for the same failure and is logged only.
+msg_case "the instance alert is its own line, head first" "$REAL_FAIL" \
+  " slacked: lessons-daily fan-out: kipi-update.sh did not update instance ASK_AI_consultant: ERROR: could not commit q-system sync; "
+summary_case() {
+  local name="$1" stub_out="$2" want_summary="$3" tmp log
+  tmp="$(build_fixture 0 "$PUBLISHED" 1)"
+  # On main, as the job checkout is: a skeleton off main is its own line in the summary.
+  git -C "$tmp/skel" symbolic-ref HEAD refs/heads/main
+  cp "$SCRIPTS/fanout_failure_reason.py" "$tmp/skel/q-system/.q-system/scripts/"
+  if [ -n "$stub_out" ]; then
+    printf '#!/bin/bash\ncat "%s"\nexit 1\n' "$stub_out" > "$tmp/skel/kipi-update.sh"
+  fi
+  PATH="$tmp/bin:$PATH" \
+    bash "$tmp/skel/q-system/.q-system/scripts/lessons-daily.sh" >/dev/null 2>&1
+  log="$tmp/skel/q-system/output/lessons-daily.log"
+  if [ "$want_summary" = sent ] && grep -q ' slacked: Fleet learning' "$log"; then
+    echo "PASS  $name"; PASS=$((PASS + 1))
+  elif [ "$want_summary" = logged ] && ! grep -q ' slacked: Fleet learning' "$log" \
+       && grep -q ' summary not slacked, the per-instance alert(s) above carry the failure: Fleet learning' "$log"; then
+    echo "PASS  $name"; PASS=$((PASS + 1))
+  else
+    echo "FAIL  $name (want summary $want_summary; slacked lines: $(grep -c ' slacked: ' "$log"))"
+    FAIL=$((FAIL + 1))
+  fi
+  rm -rf "$tmp"
+}
+summary_case "the summary is logged, not sent, when the instance alert carries the failure" "$REAL_FAIL" logged
+summary_case "with no instance alert the summary is still sent" "" sent
 
 echo "---"
 echo "passed=$PASS failed=$FAIL"

@@ -1,0 +1,120 @@
+--- ASK_AI_consultant (subtree) ---
+  sync guard: 0 refusals (4 removal(s) checked against the last 30 days of instance commits; 32 deletion(s) skipped, the sync restores them)
+  unlanded sync: 79 updater commit(s) on HEAD are not on origin/main
+consulting: moved=False rewritten=0 renamed=0 unparseable=0 committed=False verified=True
+  Syncing q-system/ from skeleton...
+  WARNING: 6 tracked instance-only file(s) would be deleted by the skeleton sync -- preserving them:
+  These live inside the synced tree. Move them to a repo-root dir (outside q-system/) so the updater never touches them.
+╭──────────────────────────────────────╮
+│ 🥊 lefthook v2.1.6  hook: pre-commit │
+╰──────────────────────────────────────╯
+┃  strategy-sync ❯ 
+
+
+┃  blocked-paths ❯ 
+
+
+┃  canonical-gate ❯ 
+
+
+┃  manifest-sync ❯ 
+
+
+┃  push-guard-installed ❯ 
+
+
+┃  linear-identity ❯ 
+
+
+┃  large-files ❯ 
+
+
+┃  gitleaks ❯ 
+
+[90m8:02AM[0m [32mINF[0m [1m0 commits scanned.[0m
+[90m8:02AM[0m [32mINF[0m [1mscanned ~228565 bytes (228.57 KB) in 58.8ms[0m
+[90m8:02AM[0m [32mINF[0m [1mno leaks found[0m
+
+┃  verify ❯ 
+
+verify.sh --staged in /var/folders/th/ty0kb7r56dvfrkgkrcbx9fv00000gn/T/tmp.vZtMzJhRdI/verify-tmp.vZtMzJhRdI
+  python syntax                ok
+  shell syntax                 ok
+  json parse                   ok
+  mcp-denylist-namespaces      ok
+  installed-hooks-match-repo   ok
+pytest interpreter: /opt/homebrew/bin/python3
+  pytest:automation            skipped (no staged files)
+  pytest:plugins/kipi-core/voiceloop skipped (no staged files)
+      pipeline/whatsapp_alert.py: imported or named as 'whatsapp_alert' by 3 test file(s)
+        pipeline/tests/test_automations.py
+        pipeline/tests/test_kb_contract_census.py
+        pipeline/tests/test_whatsapp_alert.py
+  pytest:q-consult (3 selected) FAILED
+      FAILED pipeline/tests/test_whatsapp_alert.py::test_delivered_is_ok_and_the_argv_is_chiefs_enqueue
+      FAILED pipeline/tests/test_kb_contract_census.py::test_planted_variants_are_red[writes-splat-of-stored-key]
+      FAILED pipeline/tests/test_kb_contract_census.py::test_planted_variants_are_red[writes-variable-payload]
+      FAILED pipeline/tests/test_kb_contract_census.py::test_planted_variants_are_red[writes-bare-import]
+      FAILED pipeline/tests/test_kb_contract_census.py::test_planted_a_listed_route_in_another_file_is_red
+      FAILED pipeline/tests/test_kb_contract_census.py::test_planted_variants_are_red[writes-unclassified-key]
+      FAILED pipeline/tests/test_kb_contract_census.py::test_a_docstring_naming_a_route_is_prose_but_the_same_text_as_code_is_red
+      FAILED pipeline/tests/test_kb_contract_census.py::test_the_listed_chief_routes_are_not_findings
+      FAILED pipeline/tests/test_kb_contract_census.py::test_planted_variants_are_red[writes-unpermitted-writer]
+      FAILED pipeline/tests/test_kb_contract_census.py::test_the_tree_is_clean - As...
+      ---- tail of the run ----
+      E         Use -v to get more diff)
+      
+      pipeline/tests/test_kb_contract_census.py:607: AssertionError
+      ____________________________ test_the_tree_is_clean ____________________________
+      [gw8] darwin -- Python 3.14.7 /opt/homebrew/opt/python@3.14/bin/python3.14
+      
+      srcs = {'.q-system/audit-morning.py': '#!/usr/bin/env python3\n"""\nPost-execution audit for /q-morning (eight arms).\nChecks...int(f"Commands: {\', \'.join(COMMANDS.keys())}")\n        sys.exit(1)\n    COMMANDS[sys.argv[1]](sys.argv[2:])\n', ...}
+      
+          def test_the_tree_is_clean(srcs):
+      >       assert census(srcs) == []
+      E       AssertionError: assert [('route', 'p...elegram_out')] == []
+      E         
+      E         Left contains one more item: ('route', 'pipeline/whatsapp_alert.py', 37, 'chief.telegram_out')
+      E         Use -v to get more diff
+      
+      pipeline/tests/test_kb_contract_census.py:517: AssertionError
+      =========================== short test summary info ============================
+      FAILED pipeline/tests/test_whatsapp_alert.py::test_delivered_is_ok_and_the_argv_is_chiefs_enqueue
+      FAILED pipeline/tests/test_kb_contract_census.py::test_planted_variants_are_red[writes-splat-of-stored-key]
+      FAILED pipeline/tests/test_kb_contract_census.py::test_planted_variants_are_red[writes-variable-payload]
+      FAILED pipeline/tests/test_kb_contract_census.py::test_planted_variants_are_red[writes-bare-import]
+      FAILED pipeline/tests/test_kb_contract_census.py::test_planted_a_listed_route_in_another_file_is_red
+      FAILED pipeline/tests/test_kb_contract_census.py::test_planted_variants_are_red[writes-unclassified-key]
+      FAILED pipeline/tests/test_kb_contract_census.py::test_a_docstring_naming_a_route_is_prose_but_the_same_text_as_code_is_red
+      FAILED pipeline/tests/test_kb_contract_census.py::test_the_listed_chief_routes_are_not_findings
+      FAILED pipeline/tests/test_kb_contract_census.py::test_planted_variants_are_red[writes-unpermitted-writer]
+      FAILED pipeline/tests/test_kb_contract_census.py::test_the_tree_is_clean - As...
+      !!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 10 failures !!!!!!!!!!!!!!!!!!!!!!!!!!
+      !!!!!!!!!!!! xdist.dsession.Interrupted: stopping after 1 failures !!!!!!!!!!!!!
+      10 failed, 162 passed in 9.86s
+  pytest:q-consult/email-watch skipped (no staged files)
+  pytest:plugins/kipi-core/voiceloop skipped (no staged files)
+
+verify.sh FAILED (1/5): pytest:q-consult (3 selected)
+
+exit status 1                                      
+  ────────────────────────────────────
+summary: (done in 22.76 seconds)      
+✔️ strategy-sync (0.05 seconds)
+✔️ blocked-paths (0.05 seconds)
+✔️ canonical-gate (0.05 seconds)
+✔️ manifest-sync (0.05 seconds)
+✔️ push-guard-installed (0.07 seconds)
+✔️ linear-identity (0.09 seconds)
+✔️ large-files (0.13 seconds)
+✔️ gitleaks (0.14 seconds)
+🥊 verify: verify.sh failed on the STAGED snapshot. Same script runs at pre-push and CI, so this will not pass later. (22.69 seconds)
+  ERROR: could not commit q-system sync
+
+=== Summary ===
+  Instruction excludes: claudeMdExcludes updated: 77 nested duplicate(s) excluded, 11 removed
+  Updated: 12
+  Failed:  1
+  NOT UPDATED (still on their previous skeleton version):
+    - ASK_AI_consultant (/Users/assafkipnis/projects/consulting)
+  Skipped: 1
