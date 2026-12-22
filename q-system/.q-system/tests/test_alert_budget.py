@@ -524,3 +524,16 @@ def test_a_disk_level_is_not_exempt_any_more():
     """The dead disk entry is gone: no_consumer() refuses a disk level first
     (RULE-2026-12-21-NODISKTICKET), so the budget never saw one."""
     assert mod.budget_class(LATE_DISK) == "budgeted"
+
+
+@pytest.mark.parametrize("line", [
+    "[kipi-system] disk full on the fleet host",
+    "[tmp] disk-janitor: internal disk still at 9.0 GB free after cleanup (floor 20 GB)",
+], ids=["disk-full", "disk-floor"])
+def test_every_dropped_disk_shape_is_refused_before_the_budget(line, stub):
+    """PR #1407 review r1: the dropped alternation held "disk full" too. Both shapes
+    meet the disk-low route (ticket-producers.json) in no_consumer() first, so the
+    exempt list never saw them: they open no ticket, over the line or not."""
+    assert "free disk is an environment condition" in mod.no_consumer(line)
+    code, out = mod.file_alert(line, now=NOON)
+    assert own_tickets(stub) == [] and "refused (no consumer" in out, out
