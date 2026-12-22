@@ -322,6 +322,32 @@ def route_regex(rt: dict, reg: dict) -> str:
     return rt["match"]
 
 
+# A NAMED DEFECT OUTRANKS MACHINE WORDS (ASK-7789 intake lane, 2026-12-22).
+#
+# why: a route with no consumer (machine-condition, disk-low) matched on its
+# words alone, so a line with machine words AND a failing function was refused.
+# Real: the worker's stand-in reason "Edit tool refused by claude-hook-bridge
+# token-guard check_edit_spiral on .../test-dispatch-api-key-gate.sh" rides
+# inside "Codex unavailable (You've hit your usage limit)" (linear-worker.log,
+# 2026-12-21); the PR 1416 verifier's probes have the same shape, one with free
+# disk. A route that sets yields_to_defect steps aside when the text names a
+# function next to a failure verb (either order, a few words apart) and names a
+# script. Replayed on the 294 real alert tickets of 2026-12-08..22: 0 of the 22
+# lines those two routes refuse match (2 carry a snake_case word at all, an API
+# error code and an emoji name), so no machine-only line becomes a ticket.
+_DEFECT_FN = r"(?:[A-Za-z_]\w*\(\)|[a-z][a-z0-9]*(?:_[a-z0-9]+)+)(?![\w.\-/(])"
+_DEFECT_VERB = (r"(?:refused|refuses|failed|fails|raised|raises|crashed|crashes"
+                r"|reads|returns|misreads|drops|skips|hangs|errors)\b")
+_DEFECT = re.compile(_DEFECT_FN + r"(?:\s+\S+){0,2}?\s+" + _DEFECT_VERB
+                     + r"|\b" + _DEFECT_VERB + r"(?:\s+\S+){0,3}?\s+" + _DEFECT_FN)
+_DEFECT_FILE = re.compile(r"\b[\w\-]+\.(?:py|sh|js|ts|mjs)\b")
+
+
+def names_defect(text: str) -> bool:
+    """True when the text names a failing function and a script."""
+    return bool(_DEFECT.search(text or "") and _DEFECT_FILE.search(text or ""))
+
+
 def route(caller: str, text: str, path=None):
     """The producer row that files `text` from `caller`, with routes applied.
 
@@ -359,6 +385,8 @@ def route(caller: str, text: str, path=None):
            "emitters": row.get("emitters"), "emitter_repos": row.get("emitter_repos")}
     for rt in row.get("routes") or []:
         if re.search(route_regex(rt, reg), text or "", re.I | re.M):
+            if rt.get("yields_to_defect") and names_defect(text):
+                continue
             out.update(consumer=rt.get("consumer"), action=rt.get("action"),
                        why=rt.get("why", ""), route=rt.get("id"), builds=rt.get("builds"))
             break

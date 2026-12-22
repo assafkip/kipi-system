@@ -653,3 +653,77 @@ def test_one_missing_root_among_readable_ones_does_not_open_the_gate(tmp_path, m
     a2l._source_cache.clear()
     code, line = a2l.file_alert(NO_TARGET, now=1000.0)
     assert fake.created == 0 and "refused (no builder target" in line, line
+
+
+# --- a named defect outranks machine words (ASK-7789 intake lane, 2026-12-22) ---
+# The two lines are the PR 1416 verifier's probes (seat-results, finding "Machine
+# words outrank a named code path"): each carries machine words AND a failing
+# function in a named script. Main refused both. The negatives are the real
+# machine lines above plus ASK-6898, whose snake_case word is an API error code.
+PROBE_USAGE_LIMIT = ("[kipi-system] kipi worker: the second runner (Codex) is unavailable (Codex "
+                     "unavailable (You've hit your usage limit)); the Opus stand-in did not finish it "
+                     "either: token-guard.py check_edit_spiral refused Edit on linear-worker.sh")
+PROBE_DISK = ("[kipi-system] worktree-reaper: reaper_keep() reads a merged branch as unmerged; free "
+              "disk is 12 GB and falling. Fix reaper_keep in worktree-reaper.py")
+ASK_6898 = ("[consulting] fleet API paused since 2026-12-06 (5 days): key 1 $0 (HTTP 400 "
+            "invalid_request_error 'credit balance is too low' on a direct probe 2026-12-11; ledger "
+            "estimate $40.77 was wrong)")
+# Real, from ~/.config/kipi/linear-worker.log 2026-12-21: the worker's full line with
+# the stand-in's reason kept (the filed copy drops it; that is linear-worker.sh's).
+WORKER_SPIRAL = ("[kipi-system] kipi worker: the second runner (Codex) is unavailable (Codex unavailable "
+                 "(ERROR: You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), "
+                 "visit https://chatgpt.com/codex/se); the Opus stand-in did not finish it either: Edit "
+                 "tool refused by claude-hook-bridge token-guard check_edit_spiral on "
+                 "q-system/.q-system/scripts/test/test-dispatch-api-key-gate.sh: '2 earlier edit "
+                 "attempts ... were not recorded as applied'.)")
+# Real, same log: a guard refusing repeated calls names no function. It stays refused.
+WORKER_REPEAT = ("[kipi-system] kipi worker: the second runner (Codex) is unavailable (Codex unavailable "
+                 "(ERROR: You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), "
+                 "visit https://chatgpt.com/codex/se); the Opus stand-in did not finish it either: "
+                 "Read/Edit on q-system/.q-system/scripts/test/test_review_compare.py after repeated "
+                 "calls is refused by the claude-hook-bridge token-guard.)")
+_gate = _load("exec_ticket_gate_defect", os.path.join(SCRIPTS, "exec_ticket_gate.py"))
+
+
+@pytest.mark.parametrize("msg,route", [(WORKER_SPIRAL, "machine-condition"),
+                                       (PROBE_USAGE_LIMIT, "machine-condition"), (PROBE_DISK, "disk-low")],
+                         ids=["worker-real", "usage-limit", "disk"])
+def test_a_named_defect_files_whatever_machine_words_it_carries(msg, route, fake):
+    """Red on main: both refused, as machine-condition and disk-low."""
+    assert a2l.no_consumer(msg) == "", a2l.no_consumer(msg)
+    code, line = a2l.file_alert(msg, now=1000.0)
+    assert fake.created == 1, line
+
+
+@pytest.mark.parametrize("msg", list(MACHINE.values()) + [REAPER, MEMORY_GATE, ASK_6898, WORKER_REPEAT],
+                         ids=list(MACHINE) + ["reaper-disk", "memory-gate", "ASK-6898", "worker-repeat"])
+def test_no_real_machine_line_names_a_defect(msg):
+    assert not _gate.names_defect(msg), msg
+    assert a2l.no_consumer(msg), msg
+
+
+def test_the_function_must_be_the_one_failing():
+    """A function named next to no failure verb is not a defect report."""
+    assert not _gate.names_defect("worktree-reaper.py: reaper_keep kept 12 trees; free disk is 9 GB")
+    # The verb must sit next to the function, not anywhere in the line.
+    assert not _gate.names_defect("reaper_keep ran on 12 trees in worktree-reaper.py; later the "
+                                  "disk sweep step for the night failed")
+    assert not _gate.names_defect("worktree-reaper.py: the sweep failed at 03:00 and the floor held "
+                                  "the run until morning, then reaper_keep kept 12 trees")
+    # A failure verb with no script named is not one either.
+    assert not _gate.names_defect("reaper_keep() reads a merged branch as unmerged; free disk is 9 GB")
+
+
+def test_a_stopped_route_without_the_flag_still_refuses(tmp_path):
+    """Only a route that says yields_to_defect steps aside (spillover's run-time
+    split has no consumer on purpose and must keep refusing)."""
+    reg = json.load(open(REGISTRY, encoding="utf-8"))
+    for row in reg["producers"]:
+        for rt in row.get("routes") or []:
+            rt.pop("yields_to_defect", None)
+    p = tmp_path / "ticket-producers.json"
+    p.write_text(json.dumps(reg), encoding="utf-8")
+    r = _gate.route(os.path.join(SCRIPTS, "alert-to-linear.py"), PROBE_DISK, str(p))
+    assert r["route"] == "disk-low" and r["consumer"] is None, r
+    live = _gate.route(os.path.join(SCRIPTS, "alert-to-linear.py"), PROBE_DISK)
+    assert live.get("route") != "disk-low", live
