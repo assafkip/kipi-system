@@ -11,10 +11,25 @@
    "merge": "DIRTY",
    "rounds": 1,
    "ledger": {
-    "conflict_rounds": 2
+    "conflict_rounds": 2,
+    "conflict_paged": true
    },
    "want": "cap-ladder",
    "red_on_main": true
+  },
+  {
+   "row": "the same PR before conflict_paged is recorded: one run records the hand-off, no build",
+   "issue": "ASK-7589",
+   "pr": "1067",
+   "verdict": "APPROVE",
+   "reviewed": "6fa8de14d210689789bb763f1222fbb86795cc51",
+   "head": "6fa8de14d210689789bb763f1222fbb86795cc51",
+   "merge": "DIRTY",
+   "rounds": 1,
+   "ledger": {
+    "conflict_rounds": 2
+   },
+   "want": "handoff"
   },
   {
    "row": "ASK-7590 PR #1068: no verdict, the one review start at cd49b7fc spent",
@@ -45,24 +60,7 @@
    "red_on_main": true
   },
   {
-   "row": "ASK-7587: no open PR, the remote branch at closed PR #1048's head ac3959bc, the work at 6 review rounds",
-   "issue": "ASK-7587",
-   "pr": "",
-   "remote_head": "ac3959bc51f4412bfaad13e364e7cd0d9dd85bd2",
-   "closed": [
-    {
-     "number": 1048,
-     "headRefOid": "ac3959bc51f4412bfaad13e364e7cd0d9dd85bd2",
-     "headRefName": "sana/ask-7587",
-     "state": "CLOSED"
-    }
-   ],
-   "want": "cap-ladder",
-   "red_on_main": true,
-   "work_rounds": 6
-  },
-  {
-   "row": "the same closed head with 1 review round spent (derived row): the build resumes on the branch",
+   "row": "ASK-7587: no open PR, the remote branch at closed PR #1048's head ac3959bc: the build resumes on the branch",
    "issue": "ASK-7587",
    "pr": "",
    "remote_head": "ac3959bc51f4412bfaad13e364e7cd0d9dd85bd2",
@@ -75,7 +73,7 @@
     }
    ],
    "want": "worker-resume",
-   "work_rounds": 1
+   "red_on_main": true
   },
   {
    "row": "a Backlog ticket under a live lane mark (ASK-7589 at 11:00:53Z)",
@@ -107,7 +105,50 @@
    "merge": "CLEAN",
    "rounds": 1,
    "ledger": {},
-   "want": "merge"
+   "want": "merge",
+   "armed": true
+  },
+  {
+   "row": "the same armed PR with the unarmed page flag still set (derived row): one run clears it",
+   "issue": "ASK-7574",
+   "pr": "795",
+   "verdict": "APPROVE WITH NITS",
+   "reviewed": "97f9d6cbdaf387b77e6c648f57ea63a705a18d1c",
+   "head": "97f9d6cbdaf387b77e6c648f57ea63a705a18d1c",
+   "merge": "CLEAN",
+   "rounds": 1,
+   "ledger": {
+    "automerge_unarmed_paged": true
+   },
+   "want": "handoff",
+   "armed": true
+  },
+  {
+   "row": "the same armed PR with a drift streak still counted (derived row): one run ends the streak",
+   "issue": "ASK-7574",
+   "pr": "795",
+   "verdict": "APPROVE WITH NITS",
+   "reviewed": "97f9d6cbdaf387b77e6c648f57ea63a705a18d1c",
+   "head": "97f9d6cbdaf387b77e6c648f57ea63a705a18d1c",
+   "merge": "CLEAN",
+   "rounds": 1,
+   "ledger": {
+    "drift_rounds": 1
+   },
+   "want": "handoff",
+   "armed": true
+  },
+  {
+   "row": "the same approved PR that gh shows unarmed: one run arms it",
+   "issue": "ASK-7574",
+   "pr": "795",
+   "verdict": "APPROVE WITH NITS",
+   "reviewed": "97f9d6cbdaf387b77e6c648f57ea63a705a18d1c",
+   "head": "97f9d6cbdaf387b77e6c648f57ea63a705a18d1c",
+   "merge": "CLEAN",
+   "rounds": 1,
+   "ledger": {},
+   "want": "handoff"
   },
   {
    "row": "PR #1370 shape: no verdict, no review start yet",
@@ -146,7 +187,22 @@
    "want": "cap-ladder"
   },
   {
-   "row": "PR #1439's record under the cap with 2 of 2 drift rounds spent (derived row)",
+   "row": "PR #1439's record under the cap, 2 of 2 drift rounds spent and recorded (derived row)",
+   "issue": "ASK-7787",
+   "pr": "1439",
+   "verdict": "APPROVE",
+   "reviewed": "8e13f984b5b470d8983ecc6e48fc3c354a9964bf",
+   "head": "a9913b9870dcbfee445a4f791ac0666061be6f32",
+   "merge": "BLOCKED",
+   "rounds": 1,
+   "ledger": {
+    "drift_rounds": 2,
+    "drift_paged": true
+   },
+   "want": "review-redrive"
+  },
+  {
+   "row": "the same before drift_paged is recorded: one run records the hand-off",
    "issue": "ASK-7787",
    "pr": "1439",
    "verdict": "APPROVE",
@@ -157,7 +213,7 @@
    "ledger": {
     "drift_rounds": 2
    },
-   "want": "review-redrive"
+   "want": "handoff"
   },
   {
    "row": "PR #1439's record under the cap, no drift round yet (derived row)",
@@ -179,6 +235,14 @@
    "want": "worker"
   },
   {
+   "row": "a fresh ticket while gh cannot answer: still a first build",
+   "issue": "ASK-6013",
+   "pr": "",
+   "no_branch": true,
+   "want": "worker",
+   "gh_fail": true
+  },
+  {
    "row": "gh cannot list the open PRs",
    "issue": "ASK-6013",
    "pr": "",
@@ -198,21 +262,29 @@
    "want": "unknown"
   },
   {
-   "row": "the same closed head when its review rounds cannot be counted",
-   "issue": "ASK-7587",
-   "pr": "",
-   "remote_head": "ac3959bc51f4412bfaad13e364e7cd0d9dd85bd2",
-   "closed": [
-    {
-     "number": 1048,
-     "headRefOid": "ac3959bc51f4412bfaad13e364e7cd0d9dd85bd2",
-     "headRefName": "sana/ask-7587",
-     "state": "CLOSED"
-    }
-   ],
+   "row": "PR #1453 when gh reads its merge state but not its head (derived row)",
+   "issue": "ASK-7787",
+   "pr": "1453",
+   "verdict": "REQUEST CHANGES",
+   "reviewed": "678f30bbc7e7c092a2af347e3343809b9f298a2e",
+   "head": "",
+   "merge": "BLOCKED",
+   "rounds": 1,
+   "ledger": {},
+   "want": "unknown"
+  },
+  {
+   "row": "the approved PR when gh reads neither head nor merge state (derived row)",
+   "issue": "ASK-7574",
+   "pr": "795",
+   "verdict": "APPROVE WITH NITS",
+   "reviewed": "97f9d6cbdaf387b77e6c648f57ea63a705a18d1c",
+   "head": "",
+   "merge": "",
+   "rounds": 1,
+   "ledger": {},
    "want": "unknown",
-   "work_rounds": 1,
-   "rounds_fail": true
+   "armed": true
   }
  ]
 }

@@ -3120,6 +3120,12 @@ wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, 
   return 0
 }
 
+# pr_armed <pr>: "true" when gh shows auto-merge armed, else anything.
+pr_armed() {
+  # shellcheck disable=SC2086  # unquoted on purpose: empty must expand to nothing
+  gh pr view "$1" $KIPI_GH_REPO_ARGS --json autoMergeRequest -q '.autoMergeRequest != null' 2>/dev/null
+}
+
 # next_actor <issue>: "<actor>|<why>", the one answer to "who takes the next step
 # on this ticket" (ASK-7814). The pick builds only when it says worker, or starts a
 # review when it says reviewer (gate 20, a run that ends in a verdict, not a build).
@@ -3137,50 +3143,48 @@ wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, 
 # UNKNOWN IS NOT THE WORKER'S: an unreadable PR list or head skips the ticket this
 # run, the side that spends nothing. It reads; it writes no ledger, PR or ticket.
 next_actor() {
+  # A helper, not a bare printf of the actor and a bar: the WIP exit lint
+  # (test-worker-wip-liveness.sh L11) reads that shape as a WIP hold kind.
+  _who() { local a="$1" f="$2"; shift 2; printf "%s|$f" "$a" "$@"; }
   local issue="$1" branch pr out rc=0 rec verdict reviewed current merge gate cap n rounds head lane
   branch="sana/$(echo "$issue" | tr 'A-Z' 'a-z')"
   # A live lane mark holds the ticket in ANY state. started_hold_reason asks it for
   # started tickets only, so a Backlog ticket under a mark was picked anyway
   # (ASK-7589 at 11:00:53Z, 2 minutes into a session lane's mark).
-  lane="$(python3 - "$SYNC" "$issue" 2>/dev/null <<'PY'
-import importlib.util, sys
+  # -c, not a heredoc: the worker's suites stub `python3 -` as the picker.
+  lane="$(python3 -c 'import importlib.util, sys
 spec = importlib.util.spec_from_file_location("linear_sync", sys.argv[1])
 mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
-print(mod.lane_marker(sys.argv[2]) or "")
-PY
-)" || lane="its lane marker could not be read"
-  if [ -n "$lane" ]; then printf 'lane|%s' "$lane"; return 0; fi
+print(mod.lane_marker(sys.argv[2]) or "")' "$SYNC" "$issue" 2>/dev/null)" || lane="its lane marker could not be read"
+  if [ -n "$lane" ]; then _who lane '%s' "$lane"; return 0; fi
+  # No branch on the remote means no open PR and no closed head: a first build, said
+  # with no gh call. Most of the pool is this row, and a gh hiccup must not empty it.
+  if ! git -C "$TARGET_REPO" rev-parse --verify -q "origin/$branch" >/dev/null 2>&1; then
+    _who worker 'no %s on the remote: a first build' "$branch"; return 0
+  fi
   # shellcheck disable=SC2086  # unquoted on purpose: empty must expand to nothing
   # The same call the issue loop makes for EXISTING_PR (gh lists open PRs by default).
   out="$(gh pr list $KIPI_GH_REPO_ARGS --head "$branch" --json number -q '.[0].number' 2>/dev/null)" || rc=$?
-  if [ "$rc" != "0" ]; then printf 'unknown|gh could not list the open PRs on %s (rc=%s)' "$branch" "$rc"; return 0; fi
+  if [ "$rc" != "0" ]; then _who unknown 'gh could not list the open PRs on %s (rc=%s)' "$branch" "$rc"; return 0; fi
   pr="$out"
   if [ -z "$pr" ]; then
     # NO OPEN PR, THE REMOTE BRANCH AT A CLOSED PR'S HEAD. ASK-7587 paid for three
     # builds after #1048 was closed at ac3959bc: each tree was cut from main, each
     # push was rejected (not a fast-forward), each PR refused at that head. The close
-    # comment said "Resume from branch", so the worker build resumes ON the branch
+    # comment said "Resume from branch", so the build resumes ON the branch
     # (worker-resume: the tree starts from origin/<branch>, the push fast-forwards and
-    # the new head is no closed PR's). Unless the work is already at the review cap:
-    # then any new head is refused its review, and cap-ladder.py owns it (PR #1460
-    # round 1, major: an attempt-count hand-off would strand attempts 1 and 2).
+    # the new head is no closed PR's). At the review cap that new PR's review is
+    # refused, which writes the cap marker cap-ladder.py takes; handing the ticket to
+    # the ladder here instead stranded it below the ladder's own threshold (PR #1460
+    # round 1, major).
     if ! out="$(closed_head_why "$branch")"; then
       case "$out" in
-        *"could not"*) printf 'unknown|%s' "$out"; return 0 ;;
-      esac
-      n="$(python3 "$SCRIPT_DIR/review-rounds.py" count --dir "$REVIEWS_DIR" --slug "$TARGET_SLUG" \
-             --issue "$issue" --branch "$branch" 2>/dev/null)" || n=""
-      case "$n" in
-        ''|*[!0-9]*) printf 'unknown|%s, and the review rounds of %s could not be counted' "$out" "$branch" ;;
-        *) if [ "$n" -ge "$REVIEW_MAX_ROUNDS" ]; then
-             printf 'cap-ladder|%s and the work is at %s of %s review rounds; a new head would be refused its review. cap-ladder.py takes the capped work (com.kipi.cap-ladder, every 2h)' "$out" "$n" "$REVIEW_MAX_ROUNDS"
-           else
-             printf 'worker-resume|%s; the build resumes on %s, so its push fast-forwards to a new head (%s of %s review rounds spent)' "$out" "$branch" "$n" "$REVIEW_MAX_ROUNDS"
-           fi ;;
+        *"could not"*) _who unknown '%s' "$out" ;;
+        *) _who worker-resume '%s; the build resumes on %s, so its push fast-forwards to a new head' "$out" "$branch" ;;
       esac
       return 0
     fi
-    printf 'worker|no open PR on %s: a build' "$branch"; return 0
+    _who worker 'no open PR on %s: a build' "$branch"; return 0
   fi
   rec="$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$pr")"
   verdict="$(verdict_from_record "$rec")"
@@ -3190,20 +3194,40 @@ PY
   fi
   reviewed="$(head_sha_from_record "$rec")"
   current="$(pr_head_sha "$pr")"
-  if [ -z "$current" ]; then printf 'unknown|the head of PR #%s could not be read' "$pr"; return 0; fi
   merge="$(pr_merge_state "$pr")"
+  if [ -z "$current$merge" ]; then _who unknown 'gh could not read the head or merge state of PR #%s' "$pr"; return 0; fi
   gate=0; rework_gate "$verdict" "$merge" "$reviewed" "$current" >/dev/null || gate=$?
   head="${current:0:8}"
   case "$gate" in
-    10) printf 'merge|PR #%s is approved at its head %s (%s); GitHub merges it once CI is green' "$pr" "$head" "$verdict"; return 0 ;;
-    30) n="$(conflict_rounds_for "$issue")"
-        if [ "${n:-0}" -ge "$MAX_CONFLICT_ROUNDS" ]; then
-          printf 'cap-ladder|PR #%s is approved at its head %s but %s after %s of %s rebase rounds; cap-ladder.py takes the conflict cap' "$pr" "$head" "${merge:-unmergeable}" "$n" "$MAX_CONFLICT_ROUNDS"
+    10) # The apply gate does three things here a skip would lose: it arms auto-merge
+        # (its backstop), it ends a drift or conflict streak (severity-floor P5), and it
+        # clears the paged-once flag of an unarmed spell (R5). One run does them, no
+        # build. The arm state is READ, not taken from the record: a PR recorded armed
+        # and unarmed since would sit green forever.
+        if [ "$(drift_rounds_for "$issue")$(conflict_rounds_for "$issue")" != "00" ]; then
+          _who handoff 'PR #%s is approved at its head %s (%s) with a drift or conflict streak still counted: this run ends the streak, no build' "$pr" "$head" "$verdict"
+        elif [ "$(pr_armed "$pr")" != "true" ]; then
+          _who handoff 'PR #%s is approved at its head %s (%s) and gh does not show its auto-merge armed: this run arms it, no build' "$pr" "$head" "$verdict"
+        elif [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$issue" automerge_unarmed_paged "" 2>/dev/null)$(python3 "$LEDGER" "$ATTEMPTS" get "$issue" automerge_unknown_paged "" 2>/dev/null)" != "" ]; then
+          _who handoff 'PR #%s is approved at its head %s and armed again: this run clears its unarmed page flag, no build' "$pr" "$head"
         else
-          printf 'worker|PR #%s is approved at its head %s but %s: a rebase round' "$pr" "$head" "${merge:-unmergeable}"
+          _who merge 'PR #%s is approved at its head %s (%s) and armed; GitHub merges it once CI is green' "$pr" "$head" "$verdict"
+        fi
+        return 0 ;;
+    30) n="$(conflict_rounds_for "$issue")"
+        if [ "${n:-0}" -ge "$MAX_CONFLICT_ROUNDS" ] && [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$issue" conflict_paged "" 2>/dev/null)" != "True" ]; then
+          # cap-ladder.py reads conflict_paged, which only the apply gate sets.
+          _who handoff 'PR #%s is approved at its head %s but %s after %s of %s rebase rounds: this run records the conflict cap for cap-ladder.py, no build' "$pr" "$head" "${merge:-unmergeable}" "$n" "$MAX_CONFLICT_ROUNDS"
+        elif [ "${n:-0}" -ge "$MAX_CONFLICT_ROUNDS" ]; then
+          _who cap-ladder 'PR #%s is approved at its head %s but %s after %s of %s rebase rounds; cap-ladder.py takes the conflict cap' "$pr" "$head" "${merge:-unmergeable}" "$n" "$MAX_CONFLICT_ROUNDS"
+        else
+          _who worker 'PR #%s is approved at its head %s but %s: a rebase round' "$pr" "$head" "${merge:-unmergeable}"
         fi
         return 0 ;;
   esac
+  # An unread head on an approved PR falls back as rework_gate says (above). Past
+  # here every answer names the head, so without one nobody can be named.
+  if [ -z "$current" ]; then _who unknown 'the head of PR #%s could not be read' "$pr"; return 0; fi
   # The review cap is wip_move_why's own answer (work-keyed, ladder raises counted).
   cap="$(wip_move_why "$issue" "$pr")"
   case "$cap" in
@@ -3211,27 +3235,29 @@ PY
       # A rework that answers a verdict AT the head still runs: cap-ladder.py's
       # one ladder round reviews the commit it pushes (test-worker-capped-pick.sh 2).
       if [ "$gate" = "0" ] && [ "$(_sha_norm "$reviewed")" = "$(_sha_norm "$current")" ]; then
-        printf 'worker|PR #%s has %s at its head %s: a rework, and cap-ladder.py reviews the push' "$pr" "$verdict" "$head"
+        _who worker 'PR #%s has %s at its head %s: a rework, and cap-ladder.py reviews the push' "$pr" "$verdict" "$head"
       else
         out=""; [ -n "$verdict" ] && out=" ('$verdict' was recorded at ${reviewed:0:8})"
-        printf "cap-ladder|PR #%s's head %s has no review%s and it is %s; a run here would be refused its review. cap-ladder.py reviews this head (com.kipi.cap-ladder, every 2h)" \
+        _who cap-ladder "PR #%s's head %s has no review%s and it is %s; a run here would be refused its review. cap-ladder.py reviews this head (com.kipi.cap-ladder, every 2h)" \
           "$pr" "$head" "$out" "${cap#cap|}"
       fi
       return 0 ;;
   esac
   case "$gate" in
     20) if [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$issue" "gate20_review_pr${pr}_$(printf '%s' "$current" | cut -c1-12)" "" 2>/dev/null)" = "True" ]; then
-          printf 'review-redrive|PR #%s has no verdict and its one review start at head %s is spent; review-redrive.py re-offers it, a push earns the next start' "$pr" "$head"
+          _who review-redrive 'PR #%s has no verdict and its one review start at head %s is spent; review-redrive.py re-offers it, a push earns the next start' "$pr" "$head"
         else
-          printf 'reviewer|PR #%s has no verdict at its head %s: the worker starts its review (gate 20), no build' "$pr" "$head"
+          _who reviewer 'PR #%s has no verdict at its head %s: the worker starts its review (gate 20), no build' "$pr" "$head"
         fi ;;
     40) n="$(drift_rounds_for "$issue")"
-        if [ "${n:-0}" -ge "$MAX_DRIFT_ROUNDS" ]; then
-          printf 'review-redrive|PR #%s is %s at %s but its head is %s after %s of %s drift rounds; review-redrive.py re-offers it' "$pr" "$verdict" "${reviewed:0:8}" "$head" "$n" "$MAX_DRIFT_ROUNDS"
+        if [ "${n:-0}" -ge "$MAX_DRIFT_ROUNDS" ] && [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$issue" drift_paged "" 2>/dev/null)" != "True" ]; then
+          _who handoff 'PR #%s is %s at %s, its head %s still unreviewed after %s of %s drift rounds: this run records the drift cap, no build' "$pr" "$verdict" "${reviewed:0:8}" "$head" "$n" "$MAX_DRIFT_ROUNDS"
+        elif [ "${n:-0}" -ge "$MAX_DRIFT_ROUNDS" ]; then
+          _who review-redrive 'PR #%s is %s at %s but its head is %s after %s/%s drift round(s) -- review-redrive.py re-offers it for review' "$pr" "$verdict" "${reviewed:0:8}" "$head" "$n" "$MAX_DRIFT_ROUNDS"
         else
-          printf 'worker|PR #%s is %s at %s, its head %s is unreviewed: a drift round' "$pr" "$verdict" "${reviewed:0:8}" "$head"
+          _who worker 'PR #%s is %s at %s, its head %s is unreviewed: a drift round' "$pr" "$verdict" "${reviewed:0:8}" "$head"
         fi ;;
-    *)  printf 'worker|PR #%s has %s: a rework' "$pr" "${verdict:-a verdict to answer}" ;;
+    *)  _who worker 'PR #%s has %s: a rework' "$pr" "${verdict:-a verdict to answer}" ;;
   esac
   return 0
 }
@@ -3756,7 +3782,7 @@ print(next((i.get("text") or "" for i in json.load(sys.stdin).get("ready", []) i
   NEXT_ACTOR="$(next_actor "$ISSUE")"
   say "next actor $ISSUE: ${NEXT_ACTOR%%|*} -- ${NEXT_ACTOR#*|}"
   case "${NEXT_ACTOR%%|*}" in
-    worker|worker-resume|reviewer) ;;
+    worker|worker-resume|reviewer|handoff) ;;
     *) say "skip $ISSUE: the next step is ${NEXT_ACTOR%%|*}'s, not a worker build: ${NEXT_ACTOR#*|}"
        continue ;;
   esac
@@ -3980,7 +4006,8 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
   # only defensible start point.
   BASE="origin/$DEFAULT_BRANCH"
   # RESUME ON THE BRANCH next_actor named (ASK-7814): no open PR, the remote branch
-  # at a closed PR's head, under the review cap. Cut from main, the push is rejected.
+  # at a closed PR's head. Cut from main, the push is rejected. A tree a rejected push
+  # left behind is moved onto the branch at step 3 below, its commits saved first.
   if [ -z "$EXISTING_PR" ] && [ "${NEXT_ACTOR%%|*}" = "worker-resume" ] \
      && git -C "$TARGET_REPO" rev-parse --verify -q "origin/$BRANCH" >/dev/null 2>&1; then
     BASE="origin/$BRANCH"
@@ -4104,7 +4131,12 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
   # -- and the round would then force-push that emptiness over the approved
   # diff. Repositioning happens HERE, after the claim, because it mutates the
   # tree and the claim is what says this session owns it.
-  if [ -n "$EXISTING_PR" ] && ! tree_holds_pr_head "$TREE" "$BRANCH"; then
+  # A worker-resume build is the same case with no open PR: converge.sh keeps a tree
+  # whose push was rejected, so without this every later build starts from it again.
+  HELD_BY="PR #$EXISTING_PR"
+  [ -n "$EXISTING_PR" ] || HELD_BY="origin/$BRANCH (a closed PR's head)"
+  if { [ -n "$EXISTING_PR" ] || [ "${NEXT_ACTOR%%|*}" = "worker-resume" ]; } \
+     && ! tree_holds_pr_head "$TREE" "$BRANCH"; then
     # The note is said only on the branch that just set it: RECUT_NOTE is a global,
     # and a later issue that only repositioned must not print an earlier bundle (PR #1420 r1).
     if position_tree_on_pr_head "$TREE" "$BRANCH"; then
@@ -4112,15 +4144,15 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
     elif recut_diverged_tree "$TREE" "$BRANCH"; then
       say "$ISSUE: $RECUT_NOTE"
     else
-      say "skip $ISSUE: $TREE is missing PR #$EXISTING_PR's commits and cannot be moved onto them -- $POSITION_REFUSAL. Refusing a round that would force-push over the PR. wip_release (this file) closes the PR and requeues the ticket at the WIP ceiling; ASK-3962 builds the exit below it. Tree: $TREE"
+      say "skip $ISSUE: $TREE is missing the commits of $HELD_BY and cannot be moved onto them -- $POSITION_REFUSAL. Refusing a round that would force-push over them. requeue_issue (this file) parks the ticket with this reason; with an open PR, wip_release closes it at the WIP ceiling. Tree: $TREE"
       if page_once "$ISSUE" tree_paged; then
-        bash "$NOTIFY" "worker: $ISSUE worktree does not hold PR #$EXISTING_PR's commits and has local work - $TREE. wip_release closes the PR and requeues the ticket at the WIP ceiling; ASK-3962 builds the exit below it" 2>/dev/null || true
+        bash "$NOTIFY" "worker: $ISSUE worktree does not hold the commits of $HELD_BY and has local work - $TREE. the ticket is parked with the reason; with an open PR, wip_release closes it at the WIP ceiling" 2>/dev/null || true
       fi
       # Release before skipping: a claim held by a run that did nothing wedges
       # this issue for every later run, which is the failure this refusal exists
       # to avoid, one layer out.
       ( cd "$TREE" && python3 "$CLAIM" release "$ISSUE" --agent "$AGENT" --session "$SESSION" ) >/dev/null 2>&1 || true
-      requeue_issue "$ISSUE" park "its worktree cannot be moved onto PR #$EXISTING_PR: $POSITION_REFUSAL"
+      requeue_issue "$ISSUE" park "its worktree cannot be moved onto $HELD_BY: $POSITION_REFUSAL"
       continue
     fi
   fi

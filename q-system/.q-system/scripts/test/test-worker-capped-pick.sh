@@ -56,7 +56,10 @@ done
 SCRIPT_DIR="$SCRIPTS"; LEDGER="$SCRIPTS/attempts-ledger.py"; SYNC="$SCRIPTS/linear-sync.py"; LOG="$WORK/worker.log"
 export KIPI_LANES_DIR="$WORK/lanes"
 STATE="$WORK/state"; REVIEWS_DIR="$STATE/pr-reviews"; ATTEMPTS="$STATE/linear-worker-attempts.json"
-TARGET_SLUG="assafkip/kipi-system"; TARGET_REPO="$WORK/repo"; mkdir -p "$TARGET_REPO"
+TARGET_SLUG="assafkip/kipi-system"; TARGET_REPO="$WORK/repo"
+# A real repo holding the PR's branch: next_actor asks gh only when origin/<branch> exists.
+git init -q "$TARGET_REPO"; git -C "$TARGET_REPO" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
+git -C "$TARGET_REPO" update-ref refs/remotes/origin/sana/ask-7701 HEAD
 REVIEW_MAX_ROUNDS=3; MAX_ATTEMPTS=3; MAX_CONFLICT_ROUNDS=2; MAX_DRIFT_ROUNDS=2
 CODEX_OUTAGE_MAX_AGE=86400; KIPI_GH_REPO_ARGS=""
 say() { echo "$*"; }

@@ -47,7 +47,7 @@ for f in attempts_for approved_head_why wip_move_why unreviewed_reason ladder_ow
   lift "$f" || { bad "$f() exists in the worker"; echo "PASS: $PASS  FAIL: $FAIL"; exit 1; }
 done
 MODE=new
-if ! lift next_actor; then
+if ! { lift pr_armed; lift next_actor; }; then
   MODE=old
   lift capped_rework_why || { bad "the worker has neither next_actor nor capped_rework_why"; exit 1; }
 fi
@@ -57,8 +57,8 @@ fi
 . "$SCRIPTS/pr-verdict-lib.sh"
 
 SCRIPT_DIR="$SCRIPTS"; LEDGER="$SCRIPTS/attempts-ledger.py"; SYNC="$SCRIPTS/linear-sync.py"
-STATE="$WORK/state"; REVIEWS_DIR="$STATE/pr-reviews"; ATTEMPTS="$STATE/linear-worker-attempts.json"
-TARGET_SLUG="assafkip/kipi-system"; TARGET_REPO="$WORK/repo"; mkdir -p "$TARGET_REPO"
+STATE="$WORK/state"; STATE_DIR="$STATE"; REVIEWS_DIR="$STATE/pr-reviews"; ATTEMPTS="$STATE/linear-worker-attempts.json"
+TARGET_SLUG="assafkip/kipi-system"; TARGET_REPO="$WORK/repo"   # one real repo per row, cut in the loop
 REVIEW_MAX_ROUNDS=3; MAX_ATTEMPTS=3; MAX_CONFLICT_ROUNDS=2; MAX_DRIFT_ROUNDS=2
 CODEX_OUTAGE_MAX_AGE=86400; KIPI_GH_REPO_ARGS=""; LOG="$WORK/worker.log"
 say() { echo "$*"; }
@@ -74,6 +74,7 @@ case "$*" in
                                 cat "$W/open_pr" ;;
   *"pr view"*headRefName,headRefOid*) printf '%s\t%s\n' "$(cat "$W/branch")" "$(cat "$W/head")" ;;
   *"pr view"*headRefOid*)       cat "$W/head" ;;
+  *"pr view"*autoMergeRequest*) cat "$W/armed" ;;
   *"pr view"*mergeStateStatus*) cat "$W/merge" ;;
   *"api repos/"*"/branches/"*)  [ -f "$W/no_branch" ] && { echo "gh: Branch not found (HTTP 404)" >&2; exit 1; }
                                 cat "$W/branch" ;;
@@ -95,8 +96,9 @@ put = lambda n, v: open(os.path.join(w, n), "w").write(v)
 branch = "sana/" + c["issue"].lower()
 put("branch", branch); put("open_pr", c.get("pr", "")); put("head", c.get("head", ""))
 put("merge", c.get("merge", "")); put("remote_head", c.get("remote_head", c.get("head", "")))
+put("armed", "true" if c.get("armed") else "false")
 put("closed.json", json.dumps(c.get("closed", [])))
-for flag in ("gh_fail", "no_branch", "rounds_fail"):
+for flag in ("gh_fail", "no_branch"):
     if c.get(flag): put(flag, "1")
 row = {"count": 0}; row.update(c.get("ledger", {}))
 json.dump({c["issue"]: row}, open(att, "w"))
@@ -104,9 +106,6 @@ key = slug.replace("/", "_") + "__pr-" + c.get("pr", "")
 if c.get("pr") and c.get("verdict"):
     json.dump({"pr": c["pr"], "verdict": c["verdict"], "head_sha": c["reviewed"], "usable": True},
               open(os.path.join(rev, key + ".verdict.json"), "w"))
-# Work-keyed rounds (no open PR): rows in review-rounds.py's own ledger, written by
-# its real writer below in the shell, one per spent round.
-open(os.path.join(w, "work_rounds"), "w").write(str(c.get("work_rounds", 0)))
 # Round count: the real review prose files of PR #1418, copied under this PR's key.
 for n, f in enumerate(sorted(glob.glob(os.path.join(revfix, "*.md")))[: int(c.get("rounds", 0))]):
     shutil.copy(f, os.path.join(rev, key + "-2026122%d-000000.md" % n))
@@ -141,22 +140,16 @@ N="$(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1]))["cases"]
 RED=0
 for i in $(seq 0 $((N - 1))); do
   IFS=$'\t' read -r issue want red lane row < <(world "$i")
-  r=0; wr="$(cat "$WORK/world/work_rounds")"   # a while loop: macOS seq 1 0 counts down
-  while [ "$r" -lt "$wr" ]; do
-    r=$((r + 1))
-    python3 "$SCRIPTS/review-rounds.py" record --dir "$REVIEWS_DIR" --slug "$TARGET_SLUG" --pr 1048 \
-      --issue "$issue" --branch "sana/$(echo "$issue" | tr 'A-Z' 'a-z')" --review "round-$r.md" >/dev/null 2>&1
-  done
-  if [ "$lane" = "1" ]; then python3 "$SCRIPTS/lane-mark.py" start "$issue" --agent fixture-lane --hours 6 >/dev/null 2>&1; fi
-  # A row with rounds_fail runs against a script dir whose review-rounds.py exits 1
-  # (the real cap-ladder.py beside it), so an uncounted cap reads unknown, never a build.
-  SCRIPT_DIR="$SCRIPTS"
-  if [ -f "$WORK/world/rounds_fail" ]; then
-    mkdir -p "$WORK/sd"; ln -sf "$SCRIPTS/cap-ladder.py" "$WORK/sd/cap-ladder.py"
-    printf 'import sys\nsys.exit(1)\n' > "$WORK/sd/review-rounds.py"; SCRIPT_DIR="$WORK/sd"
+  # next_actor asks gh only when the fetched origin/<branch> ref exists, so each row
+  # gets a fresh real repo with that ref, except the no_branch rows.
+  TARGET_REPO="$WORK/repo-$i"
+  git init -q "$TARGET_REPO"
+  git -C "$TARGET_REPO" -c user.email=t@t -c user.name=t commit -q --allow-empty -m base
+  if [ ! -f "$WORK/world/no_branch" ]; then
+    git -C "$TARGET_REPO" update-ref -- "refs/remotes/origin/sana/$(echo "$issue" | tr 'A-Z' 'a-z')" HEAD
   fi
+  if [ "$lane" = "1" ]; then python3 "$SCRIPTS/lane-mark.py" start "$issue" --agent fixture-lane --hours 6 >/dev/null 2>&1; fi
   got="$(ask "$issue")"
-  SCRIPT_DIR="$SCRIPTS"
   actor="${got%%|*}"
   if [ "$actor" = "$want" ]; then
     ok "$row -> $want"
@@ -176,7 +169,7 @@ if [ "$MODE" = new ]; then
     bad "next_actor runs before the dry pick line" "call=${CALL:-none} dry=${DRY:-none}"
   fi
   BLOCK="$(awk '/^  NEXT_ACTOR="\$\(next_actor/ {on=1} on {print} on && /^  esac$/ {exit}' "$WORKER")"
-  printf '%s\n' "$BLOCK" | grep -qxF '    worker|worker-resume|reviewer) ;;' \
+  printf '%s\n' "$BLOCK" | grep -qxF '    worker|worker-resume|reviewer|handoff) ;;' \
     && printf '%s\n' "$BLOCK" | grep -q 'continue ;;' \
     && ok "only worker and reviewer pass; every other actor is said and skipped" \
     || bad "the call site passes only worker and reviewer" "$BLOCK"
