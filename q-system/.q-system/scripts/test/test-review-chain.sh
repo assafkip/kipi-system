@@ -261,6 +261,24 @@ grep -q "REFUSING" "$WORK/out.g5b" && fail "G5b: the started seat was still refu
 $(grep -i 'risk\|status' "$WORK/out.g5b")"
 ok "G5b: the started seat reads its head once past the cap -> its approval promotes the hold"
 
+# G5c. The started seat at the cap approves as the primary's OWN model (PR 1442 round 1): no
+# second signal, and the hold still has an exit: the approval is withdrawn and the status names
+# cap-ladder.py, as the cap refusal did before G5b existed.
+run_case ok credit fail
+: > "$WORK/api.calls"
+_h="$(cat "$WORK/head")"; _st="$WORK/state/risk-second-seat/example-owner/example-repo__pr-1.$_h"
+mkdir -p "$(dirname "$_st")"
+( cd "$WORK/skel" && printf '{"pid": %s, "starts": 1}' "$BASHPID" > "$_st" \
+  && STUB_ROUNDS=5 STUB_ALLOW=3 HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+     KIPI_RISK_SEAT_SHA="$_h" exec bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.g5c" 2>&1
+grep -q "second seat past the cap" "$WORK/out.g5c" || fail "G5c: the started seat was not let past its cap"
+[ "$(status_of)" != "state=success" ] || fail "G5c: one model's two approvals promoted the hold"
+[ "$(field verdict)" = "" ] || fail "G5c: the same-model approval left the gating record at $(field verdict)"
+grep "context=kipi/reviewer-approved" "$WORK/api.calls" | tail -1 | grep -q "state=pending.*primary.s own model.*cap-ladder" \
+  || fail "G5c: no pending cap-ladder status after a same-model seat approval:
+$(grep -i 'risk\|status' "$WORK/out.g5c")"
+ok "G5c: the seat approves as the primary's model -> approval withdrawn, pending for cap-ladder"
+
 # G6. A low-risk approval is never demoted: the second seat's REQUEST CHANGES posts its own
 # slot only. (The demote is the hold's exit, not a new veto on every PR.)
 echo "docs/FILE.md" > "$WORK/names"

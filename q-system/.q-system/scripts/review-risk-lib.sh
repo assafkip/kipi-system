@@ -225,7 +225,15 @@ risk_promote() {
   rec="$(verdict_record_path "$OUT_DIR" "$REVIEW_SLUG" "$PR")"
   v="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("verdict","") if d.get("head_sha")==sys.argv[2] and d.get("usable") is True else "")' "$rec" "$sha" 2>/dev/null)"
   case "$v" in APPROVE|"APPROVE WITH NITS") ;; *) return 0 ;; esac
-  risk_hold "$sha" || return 0
+  # A SEAT APPROVAL THAT IS NO SECOND SIGNAL HAS AN EXIT (ASK-7787, PR 1442 round 1, the seat's
+  # major). When the seat's route ends on the primary's own model (Codex and Kimi out, an Opus
+  # primary, the Opus stand-in for the seat), review-tier.py refuses it and nothing here moved:
+  # the record kept APPROVE under a pending status that no script reads, where the cap
+  # refusal before this change had demoted it and sent the PR to cap-ladder.py.
+  if ! risk_hold "$sha"; then
+    risk_demote "$sha" same-model
+    return 0
+  fi
   local err rc=0
   err="$(reviewer_status_run gh api -X POST "repos/$STATUS_REPO_PATH/statuses/$sha" \
           -f state=success -f context=kipi/reviewer-approved \
@@ -307,6 +315,7 @@ PY
     state="pending"
     desc="risk hold: second seat gave no verdict at this head (refused or capped); cap-ladder.py takes this PR"
     [ "$why" = dead ] && desc="risk hold: second seat died twice at this head with no verdict; cap-ladder.py takes this PR"
+    [ "$why" = same-model ] && desc="risk hold: second seat approved as the primary's own model, no second signal; cap-ladder.py takes this PR"
   fi
   echo "  risk demote on ${sha:0:12}: gating record now '${out/none/}' (was an approval held for a second signal)"
   local err rc=0
