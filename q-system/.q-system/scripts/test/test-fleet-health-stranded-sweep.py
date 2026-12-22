@@ -235,8 +235,20 @@ two_rows = [row(updated=21, failed=1, names=["a"]),
             row(updated=20, failed=2, names=["a", "b"])]
 subj_reach = lambda rows, r: sorted(f["subject"] for f in fh.sweep_findings(rows, reach=r))
 
-check("a founder-only refusal is not filed as a regression",
-      subj_reach(two_rows, reach("BLOCKED-FOUNDER", ["founder"])), [])
+# ASK-3678, 2026-12-21: the founder is never the next actor. A refusal over a
+# person's file used to be suppressed as "correct", and BLOCKED-FOUNDER has no
+# reader that acts, so the instance went unsynced with no ticket. It files now,
+# and the reason names the updater as the code path a builder changes.
+check("a founder-only refusal is filed: a label nobody reads ends no hold",
+      subj_reach(two_rows, reach("BLOCKED-FOUNDER", ["founder"])), ["sweep-regressed-b"])
+check("its reason names the updater as the code to change, not a person",
+      [("kipi-update.sh" in f["volatile"] and "p0" in f["volatile"])
+       for f in fh.sweep_findings(two_rows, reach=reach("BLOCKED-FOUNDER", ["founder"]))],
+      [True])
+check("a fleet-written blocker carries no person's-file line",
+      [("never commits" in f["volatile"])
+       for f in fh.sweep_findings(two_rows, reach=reach("BLOCKED-FLEET", ["fleet-written"]))],
+      [False])
 check("founder work mixed with updater exhaust is still filed",
       subj_reach(two_rows, reach("BLOCKED-FOUNDER", ["founder", "fleet-written"])),
       ["sweep-regressed-b"])
@@ -307,14 +319,66 @@ check("an unstamped audit row says so rather than reading as current",
 # guard runs (ASK-605). So it is not what the updater refused over, and demanding
 # every blocker be `founder` filed a correct refusal as a regression the moment one
 # appeared beside the person's work.
-check("never-commit beside founder work is still a correct refusal",
-      subj_reach(two_rows, reach("BLOCKED-FOUNDER", ["founder", "never-commit"])), [])
+check("never-commit beside founder work files too (no suppression is left)",
+      subj_reach(two_rows, reach("BLOCKED-FOUNDER", ["founder", "never-commit"])),
+      ["sweep-regressed-b"])
 check("never-commit ALONE is BLOCKED-FLEET, explains no refusal, and still files",
       subj_reach(two_rows, reach("BLOCKED-FLEET", ["never-commit"])),
       ["sweep-regressed-b"])
 check("staged-only beside founder work is still filed",
       subj_reach(two_rows, reach("BLOCKED-FOUNDER", ["founder", "staged-only"])),
       ["sweep-regressed-b"])
+
+# --- ASK-3678: a failure that keeps failing stays filed --------------------------
+# The real rows, 2026-12-17 to 2026-12-21, instance renamed. The sweep failed the
+# consulting instance four days running. fleet-health filed it on 12-18 only:
+# from 12-19 the name was in the previous row's failed_names, so the "newly
+# failing" test skipped it, and livegate then closed the ticket Done on 12-21
+# while the instance was still failing. Nothing a builder looks at said so.
+real = [row(ts="2026-12-17T16:22:08Z", updated=14, failed=0),
+        row(ts="2026-12-18T16:05:58Z", updated=13, failed=1, names=["consulting"]),
+        row(ts="2026-12-19T16:05:45Z", updated=13, failed=1, names=["consulting"]),
+        row(ts="2026-12-20T16:05:24Z", updated=12, failed=1, names=["consulting"]),
+        row(ts="2026-12-21T16:05:39Z", updated=12, failed=1, names=["consulting"])]
+would_sync = {"consulting": {"name": "consulting", "verdict": "WOULD-SYNC", "blocked_by": []}}
+
+
+def streak_day(n):
+    return [f for f in fh.sweep_findings(real[:n], reach=would_sync)
+            if f["subject"] == "sweep-regressed-consulting"]
+
+
+def streak_one(n):
+    # A missing finding reads as an empty title/body, so the checks below FAIL by
+    # name instead of crashing the file on an IndexError.
+    got = streak_day(n)
+    return got[0] if got else {"title": "", "body": "", "volatile": ""}
+
+
+check("every day of the 12-18 to 12-21 failure carries the finding",
+      [len(streak_day(n)) for n in (2, 3, 4, 5)], [1, 1, 1, 1])
+check("the body holds still across the streak: one ticket, no daily restamp",
+      len({fh.finding_hash(streak_one(n)) for n in (2, 3, 4, 5)}), 1)
+check("day one renders the body it rendered before this change (hash continuity)",
+      streak_one(2)["body"].startswith(
+          "run 2026-12-18T16:05:58Z, mode real, skeleton abc.\n\n`consulting` failed this "
+          "sweep and did not fail the previous real sweep (2026-12-17T16:22:08Z)."), True)
+check("the volatile line counts the streak and names the latest run",
+      [("4 real sweeps in a row" in streak_one(5)["volatile"]),
+       ("2026-12-21T16:05:39Z" in streak_one(5)["volatile"])], [True, True])
+gap = [f for f in fh.sweep_findings(
+           [row(ts="t1", updated=13, failed=1, names=["consulting"]), row(ts="t2"), row(ts="t3"),
+            row(ts="t4", updated=13, failed=1, names=["consulting"]),
+            row(ts="t5", updated=13, failed=1, names=["consulting"])], reach=None)
+       if f["subject"] == "sweep-regressed-consulting"]
+check("the streak starts after the LAST pass, and the body names that pass",
+      [(g["body"].startswith("run t4,"), "(t3)" in g["body"],
+        "2 real sweeps in a row" in g["volatile"]) for g in gap], [(True, True, True)])
+check("a passing sweep ends the finding",
+      subjects(real + [row(ts="2026-12-22T16:05:00Z", updated=14, failed=0)]), [])
+check("a failure with no passing row on record stays the ratio detector's job",
+      subjects([row(updated=21, failed=1, names=["c"]), row(updated=21, failed=1, names=["c"])]),
+      [])
 
 hist = tmp / "history.jsonl"
 hist.write_text(json.dumps(row()) + "\n{torn\n" + json.dumps(row(ts="t2")) + "\n")
