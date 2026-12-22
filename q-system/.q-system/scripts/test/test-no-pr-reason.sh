@@ -103,6 +103,8 @@ ok "wiring: worker writes and converge reads the same vocabulary"
   || fail "a rework-pass why must key on its first refusal"
 [ "$(fault_shape_key "claude run failed rc=1")" = "run-failed:rc=1" ] || fail "key for rc=1: '$(fault_shape_key "claude run failed rc=1")'"
 [ -z "$(fault_shape_key "run exited 0 but opened no PR on sana/ask-1 (no output)")" ] || fail "a no-diff run must not be counted as a machine fault"
+[ -z "$(fault_shape_key "claude run failed rc=143")" ] && [ -z "$(fault_shape_key "claude run failed rc=137")" ] \
+  || fail "a run killed by the worker clock (rc=143/137) must not be counted as a machine fault"
 ok "fault_shape_key keys refusals by check and failures by exit code, and skips no-diff"
 SH="$(mktemp -d)"; trap 'rm -rf "$SH"' EXIT
 T=1766350000

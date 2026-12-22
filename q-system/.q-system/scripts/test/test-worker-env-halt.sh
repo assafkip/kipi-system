@@ -316,8 +316,9 @@ else
   bad "S1: shape hold, no charge" "count=$CHARGED_S; log: $(grep -a 'ASK-811' "$STATE_S/linear-worker.log" 2>/dev/null | tail -4)"
 fi
 if [ "$RC_S" = "9" ] && ! grep -q "start ASK-812" "$STATE_S/linear-worker.log" 2>/dev/null \
-   && [ "$(grep -c '^NOTIFY' "$NOTIFY_S" 2>/dev/null)" = "1" ]; then
-  ok "S2: ...the loop halts (exit 9, ASK-812 not started) and one alert is sent"
+   && [ "$(grep -c '^NOTIFY' "$NOTIFY_S" 2>/dev/null)" = "1" ] \
+   && grep -q "Fix the shared check or route" "$NOTIFY_S" && ! grep -q "runner itself is unavailable" "$NOTIFY_S"; then
+  ok "S2: ...the loop halts (exit 9, ASK-812 not started) and one alert names a shared fault, not a dead runner"
 else
   bad "S2: halt and one alert" "rc=$RC_S; notify: $(cat "$NOTIFY_S" 2>/dev/null)"
 fi

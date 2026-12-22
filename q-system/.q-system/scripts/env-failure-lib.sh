@@ -511,8 +511,12 @@ fault_shape_key() {
       why="${why#*commit refused by }"; why="${why%%, then*}"
       printf 'commit-refused:%s' "$(printf '%s' "$why" | tr -cd 'A-Za-z0-9_.,() -' | cut -c1-80)" ;;
     "claude run failed rc="*)
-      why="${why#claude run failed rc=}"
-      printf 'run-failed:rc=%s' "$(printf '%s' "${why%%[!0-9]*}" | cut -c1-5)" ;;
+      why="${why#claude run failed rc=}"; why="${why%%[!0-9]*}"
+      # A KILLED RUN IS NOT A SHAPE (PR #1382 review, major). 143 and 137 are
+      # SIGTERM and SIGKILL, which the worker's own wall clock sends: three slow
+      # tickets in an hour are three slow tickets, and charging them is right.
+      case "$why" in 143|137) return 0 ;; esac
+      printf 'run-failed:rc=%s' "$(printf '%s' "$why" | cut -c1-5)" ;;
   esac
   return 0
 }
