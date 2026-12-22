@@ -3099,7 +3099,13 @@ def sweep_log_reason(name: str, block: str) -> str:
 def sweep_passed(name: str, block: str) -> bool:
     """True only on evidence: the run has a section for `name` and does not
     list it under NOT UPDATED. A run that never reached it is not a pass."""
-    if not re.search(rf"^--- {re.escape(name)} \(", block or "", re.M):
+    head = re.search(rf"^--- {re.escape(name)} \(.*\n((?:(?!--- ).*\n?){{0,3}})", block or "", re.M)
+    if not head:
+        return False
+    # A skipped instance is not an updated one. The 12-21 run printed
+    # "SKIP: path ... does not exist" under an instance whose path was gone,
+    # and the first cut read that section as a pass (would have closed ASK-6143).
+    if re.search(r"^\s*SKIP:", head.group(1), re.M):
         return False
     listed = block.split("NOT UPDATED", 1)[1] if "NOT UPDATED" in block else ""
     return not re.search(rf"^\s+- {re.escape(name)} \(", listed, re.M)
