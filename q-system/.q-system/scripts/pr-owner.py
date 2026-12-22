@@ -37,7 +37,9 @@ WHAT IT DOES TO ONE PR, decide() below. A PR younger than 48 hours belongs to
 whatever opened it, and a PR pushed in the last 12 hours belongs to whoever pushed.
 The design on ASK-3962 put the 12 hours in front of closes only; the second live
 dry run (2026-11-08 20:4xZ) would then have run a review on acme #8 minutes after
-an agent pushed it and held its review on purpose. So it gates every write. Then:
+an agent pushed it and held its review on purpose. So it gates every write, except on
+the fleet's own branches with no lane marker and no live claim (2026-12-22): those are
+merged, updated or reviewed at once, and only their close and rework wait. Then:
   * a lessons PR whose every ledger entry is already on its base: close as
     superseded. Decided by content, the way the 4 weekly batches (#515, #518, #536,
     #539) were measured and closed on 2026-11-08, not by age or branch name.
@@ -1016,7 +1018,49 @@ def held_alert(pr: dict, d: dict, what: str, write: str, state: dict, now: int) 
 
 # ---------------------------------------------------------------- the decision
 
+# What a FLEET branch gets before the age and the quiet are up, when no lane is on it: the
+# moves that carry an approved or unreviewed PR forward. A close and a rework are not here.
+EARLY_MOVES = ("merge", "update", "review", "ladder")
+
+
+def fleet_branch(pr: dict) -> bool:
+    """A same-repo branch the worker or the updater opened. The head ref is set by whoever
+    pushed it; a title can be typed onto any PR by anyone who can edit it."""
+    return (pr.get("provenance") == ci_redrive().SAME_REPO
+            and (pr.get("branch") or "").startswith((OWN_PREFIX, SYNC_PREFIX)))
+
+
+def lane_on(pr: dict) -> str:
+    """"" when nobody is on this PR's ticket now, else who: a lane-mark.py marker or a live
+    worker claim, the two records of a second writer. An unreadable marker reads live."""
+    ls = linear_sync()
+    for ident in ticket_candidates(pr["branch"], pr["title"]):
+        who = ls.lane_marker(ident) or ls.live_claim(str(worker_state_dir() / "worktrees"), ident)
+        if who:
+            return f"{ident} has {who}"
+    return ""
+
+
 def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=()) -> dict:
+    """decide_pr(), with the age and the quiet read as evidence on the fleet's own branches.
+
+    THE 48 HOURS GUESSED WHO WAS ON A PR (2026-12-22): 19 of 28 open PRs read "young; whatever
+    opened it still owns it", the fleet's among them, whose opener was a run that had ended.
+    The lane marker and the worker claim answer that. main() reads them into pr["lane"]; a PR
+    where nobody looked (None) keeps the clock, as does every branch the fleet did not open.
+    """
+    d = decide_pr(pr, now, state, load_ticket, review_left, skip)
+    if d["action"] not in ("young", "wait") or not d.get("clock") or not fleet_branch(pr) or pr.get("lane") is None:
+        return d
+    if pr["lane"]:
+        return {"action": d["action"], "reason": f"{pr['lane']}; ends when that lane does"}
+    early = decide_pr(pr, now, state, load_ticket, review_left, skip, clocks=False)
+    if early["action"] in EARLY_MOVES:
+        return early
+    return {"action": d["action"], "reason": f"{early['reason']}; no close or rework yet: {d['reason']}"}
+
+
+def decide_pr(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=(), clocks=True) -> dict:
     """What to do with one open PR. Pure apart from load_ticket, which a test fakes.
 
     Returns {"action", "reason", "ticket"?, "held"?, "held_write"?}. "held" names a write
@@ -1054,8 +1098,7 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     # the head ref is set by whoever pushed the branch, while a title or a ticket id in
     # it can be typed onto any PR by anyone who can edit it.
     if (pr.get("armed") and pr["mergeable"] == "CONFLICTING" and not pr["draft"]
-            and not pr.get("ladder") and pr.get("provenance") == ci_redrive().SAME_REPO
-            and (pr.get("branch") or "").startswith((OWN_PREFIX, SYNC_PREFIX))
+            and not pr.get("ladder") and fleet_branch(pr)
             and approved_waits().approved_at(
                 approved_waits().record(worker_state_dir() / "pr-reviews", pr["slug"], pr["number"]), pr["head"])):
         return {"action": "restack",
@@ -1065,11 +1108,15 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     # nothing and bind no ticket, so a fork reaches them safely, and before this
     # order a fork opened a minute ago was alerted on the next hourly tick.
     age = now - (pr["created"] or now)
-    if age < AGE_S:
-        return {"action": "young", "reason": f"open {hours(age)}, under the {hours(AGE_S)} age; whatever opened it still owns it"}
+    if clocks and age < AGE_S:
+        return {"action": "young", "clock": True,
+                "reason": f"open {hours(age)}, under the {hours(AGE_S)} age; whatever opened it still owns it; "
+                          f"ends at {hours(AGE_S)}, or on its merge"}
     quiet = now - (pr["pushed"] or pr["created"] or now)
-    if quiet < QUIET_S:
-        return {"action": "wait", "reason": f"pushed {hours(quiet)} ago, under {hours(QUIET_S)} of quiet; whoever pushed still owns it"}
+    if clocks and quiet < QUIET_S:
+        return {"action": "wait", "clock": True,
+                "reason": f"pushed {hours(quiet)} ago, under {hours(QUIET_S)} of quiet; whoever pushed still owns it; "
+                          f"ends at {hours(QUIET_S)} with no push"}
     if pr.get("provenance") != ci_redrive().SAME_REPO:
         filed = (state.get("outside") or {}).get(key)
         if filed:
@@ -1766,7 +1813,7 @@ def _run(argv=None) -> int:
                 print(f"unowned {tag}: {name} is not a dispatch repo; pr-owner owns only the "
                       f"fleet's {SYNC_PREFIX}* PRs there")
                 continue
-            if now - (pr["created"] or now) >= AGE_S:
+            if now - (pr["created"] or now) >= AGE_S or fleet_branch(pr):
                 try:
                     if pr["provenance"] == ci_redrive().SAME_REPO:
                         detail = gh_json(["pr", "view", str(pr["number"]), "-R", slug, "--json", DETAIL_FIELDS])
@@ -1780,6 +1827,7 @@ def _run(argv=None) -> int:
                                 no_ci_at[(slug, pr["base"])] = no_workflows(slug, pr["base"])
                             pr["no_ci"] = no_ci_at[(slug, pr["base"])]
                         pr["ladder"] = ladder_check(pr)
+                        pr["lane"] = lane_on(pr)
                     else:
                         # A fork's commits and nothing else: the 12h quiet gate needs
                         # its last push (round 3, minor). No status, no Linear.

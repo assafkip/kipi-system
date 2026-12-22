@@ -567,3 +567,53 @@ def test_the_suite_is_declared_to_run_on_every_pr():
     assert d["path"] == "q-system/.q-system/tests/test_hold_label_consumers.py"
     assert d["runner"] == "pytest" and "covers" not in d
     assert _change_size().scans_the_tree(pathlib.Path(__file__).read_text())
+
+
+# --- the clocks ---------------------------------------------------------------
+# A LABEL NEEDED A CONSUMER, A CLOCK NEEDED NOTHING (rca-waits-with-no-reason-2026-12-22).
+# A hold written as `HOURS = 24` passed this file for six weeks: 45 tickets sat in one such
+# line on 2026-12-22 with nobody on them. The census is read from the source, like the labels'.
+CLOCK_FILES = ("kipi-dispatch.sh",) + tuple("q-system/.q-system/scripts/" + n for n in (
+    "linear-worker.sh", "cap-ladder.py", "linear-sync.py", "ci-redrive.py", "review-redrive.py",
+    "pr-owner.py", "pr-restack.py", "capability_block_expiry.py", "linear-dor-drafter.py",
+    "linear-alert-triage.py", "stall-check.py", "stall-sweep.py", "linear-owner-sweep.py",
+    "wait-has-consumer.py", "lane-mark.py"))
+CLOCK_RE = re.compile(r"^([A-Z_]*(?:HOURS|DAYS|TTL_S|AGE_S|AGE_H|QUIET_S|MAX_AGE|WINDOW_H|WINDOW_S|"
+                      r"INTERVAL_H|COOLDOWN_S|REPING_SECONDS))\s*=\s*[^\n]*\d", re.M)
+# A duration compared inline has no name, so the ladder, where the 20h one lived, is read for those too.
+INLINE_RE = re.compile(r"timedelta\((?:hours|days)=\d+\)")
+
+
+def clock_problems(sources: dict, table: dict) -> list:
+    seen = {f"{pathlib.PurePosixPath(rel).name}:{n}" for rel, text in sources.items() for n in CLOCK_RE.findall(text)}
+    out = [f"{k}: a wait with no row in `clocks`; name its reason and what ends it, or remove it"
+           for k in sorted(seen - set(table))]
+    out += [f"{k}: a `clocks` row whose constant is gone; delete the row" for k in sorted(set(table) - seen)]
+    for k, row in sorted(table.items()):
+        if not isinstance(row.get("holds"), bool) or not (row.get("reason") or "").strip() \
+                or not (row.get("clears_on") or "").strip():
+            out.append(f"{k}: a row needs holds, reason and clears_on")
+    return out
+
+
+def _clock_sources() -> dict:
+    return {rel: (REPO / rel).read_text(encoding="utf-8") for rel in CLOCK_FILES}
+
+
+def test_every_clock_names_its_reason_and_what_ends_it():
+    assert clock_problems(_clock_sources(), json.loads(REGISTRY.read_text())["clocks"]) == []
+
+
+def test_a_new_clock_with_no_row_goes_red():
+    table = json.loads(REGISTRY.read_text())["clocks"]
+    src = _clock_sources()
+    src["q-system/.q-system/scripts/cap-ladder.py"] += "\nHANDLED_HOURS = 20\n"
+    assert any("cap-ladder.py:HANDLED_HOURS" in p for p in clock_problems(src, table))
+    row = dict(table, **{"cap-ladder.py:HANDLED_HOURS": {"holds": True, "reason": "", "clears_on": "20h"}})
+    assert any("needs holds, reason" in p for p in clock_problems(src, row))
+
+
+def test_the_ladder_holds_on_no_inline_clock():
+    """The 20h memory was `timedelta(hours=20)` inline, so a census of names alone misses its return."""
+    text = (QDIR / "scripts" / "cap-ladder.py").read_text(encoding="utf-8")
+    assert INLINE_RE.findall(text) == []

@@ -216,6 +216,8 @@ promise("P58", "a restack that conflicted is not done: counted apart, it names l
         "and the same PR head and main tip are never restacked twice; an unreadable tip never matches",
         "picks its ticket, at most 2", "never matches a recorded tip")
 
+promise("P60", "a fleet branch with no lane marker and no live claim is merged, updated or reviewed before the age",
+        "merged, updated or reviewed at once")
 promise("P59", "no day wait on a moved head: whatever the outcome, only the same PR head and main tip hold a restack; "
         "the day rule is left only for an unreadable tip or a crash; a refused push is recorded failed, tried "
         "again on a new head up to RESTACK_MAX_REFUSED times; the line gives pr-owner's next run in PT",
@@ -241,7 +243,7 @@ TMP = Path(tempfile.mkdtemp(prefix="pr-owner-contract-"))
 REAL_HOME = Path(os.environ.get("HOME") or str(Path.home()))
 FAKE_HOME = TMP / "home"
 FAKE_HOME.mkdir()
-os.environ.update({"KIPI_PR_OWNER_STATE": str(TMP / "state" / "state.json"), "KIPI_STATE_DIR": str(TMP / "worker"),
+os.environ.update({"KIPI_LANES_DIR": str(TMP / "lanes"), "KIPI_PR_OWNER_STATE": str(TMP / "state" / "state.json"), "KIPI_STATE_DIR": str(TMP / "worker"),
                    "HOME": str(FAKE_HOME), "KIPI_TEST": "1", "KIPI_INSTANCE_NAME": "kipi-system"})
 for k in ("KIPI_PR_OWNER_NOW", "KIPI_DISPATCH_REGISTRY", "KIPI_DISPATCH_TARGETS", "KIPI_NOTIFY", "KIPI_ALERT_CAPTURE",
           "KIPI_LINEAR_API_URL", "KIPI_LINEAR_API_KEY", "KIPI_LINEAR_QUEUE", "PYTEST_CURRENT_TEST", "ALLOW_PS_ARCHIVE",
@@ -757,6 +759,12 @@ holds("P29", "#22 (ticket started 2h ago) and #23 (a live worker claim) get no w
       writes_for(A, FX, 22, "ASK-4100") + writes_for(A, FX, 23, "ASK-4101"), [])
 holds("P29", "#24, the same shape with a dead claim, is reworked (so the check can fail)",
       (len(gh_writes(A, FX, 24, "comment")), len(ls_calls(A, "requeue", "ASK-4102"))), (1, 1))
+_early = {"slug": "o/fx", "number": 941, "branch": "sana/ask-7444", "title": "x (ASK-7444)", "head": "a" * 40, "base": "main",
+          "created": NOW - 3600, "pushed": NOW - 3600, "draft": False, "mergeable": "MERGEABLE", "merge_state": "CLEAN",
+          "ci": "green", "ci_names": [], "provenance": po.ci_redrive().SAME_REPO, "reviewer": ("approved", "APPROVE")}
+holds("P60", "an hour old, approved: merge with no lane on it, young with one, young when nobody looked",
+      [po.decide({**_early, **lane}, NOW, {}, lambda i: None, 1)["action"]
+       for lane in ({"lane": ""}, {"lane": "ASK-7444 has a live claim"}, {})], ["merge", "young", "young"])
 holds("P07", "a PR open under 48h (1h, and 30h past the quiet gate) gets no write, whatever its shape",
       [w for n in YOUNG for w in writes_for(A, FX, n)], [])
 holds("P08", "a PR pushed an hour ago gets no write: merge-ready, superseded, red, worker branch",

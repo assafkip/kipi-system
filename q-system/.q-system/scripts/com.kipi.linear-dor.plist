@@ -32,7 +32,10 @@
     <string>/bin/bash</string><string>-lc</string>
     <string>cd __KIPI_REPO__ &amp;&amp; ./kipi dor --limit 8 --apply --heartbeat</string>
   </array>
-  <key>StartCalendarInterval</key><dict><key>Hour</key><integer>3</integer><key>Minute</key><integer>0</integer></dict>
+  <!-- Every 2h, not once a night (founder ruling 2026-11-27: no time-of-day waits). Both
+       queues drain to 0 in a run, and a ticket nothing changed on costs no model call, so
+       the cost follows the inflow. launchd never overlaps two runs of one label. -->
+  <key>StartInterval</key><integer>7200</integer>
   <key>RunAtLoad</key><false/>
   <key>StandardOutPath</key><string>__HOME__/.config/kipi/linear-dor.out</string>
   <key>StandardErrorPath</key><string>__HOME__/.config/kipi/linear-dor.err</string>

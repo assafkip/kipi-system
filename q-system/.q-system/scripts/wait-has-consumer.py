@@ -252,7 +252,7 @@ def _queue_consumer(ident: str, issue: dict, labels: set, projects: set) -> tupl
         queue, job, plist, what = _triage_queue, "linear-alert-triage.py (com.kipi.linear-alert-triage)", \
             "com.kipi.linear-alert-triage.plist", "promote-or-hold"
     elif "needs-scope" in labels or "Definition of Ready" not in desc:
-        queue, job, plist, what = _dor_queue, "linear-dor-drafter.py (com.kipi.linear-dor, 03:00)", \
+        queue, job, plist, what = _dor_queue, "linear-dor-drafter.py (com.kipi.linear-dor, every 2h)", \
             "com.kipi.linear-dor.plist", "write its Definition of Ready"
     else:
         return None, ""

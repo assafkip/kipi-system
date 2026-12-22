@@ -240,7 +240,7 @@
         "REFUSE_LABEL=\"blocked:capability\""
       ],
       "sites": 2,
-      "consumer": "capability_block_expiry.py (com.kipi.capability-expiry, every 6h) -- re-runs the recorded probe and clears the label on a pass; a block with no probe takes a route at day 14 by the capability its park names: a .claude/ write goes back through apply-claude-changes.sh, a credential becomes one ask in the morning status file, anything else goes to cap-ladder.py as a capout",
+      "consumer": "capability_block_expiry.py (com.kipi.capability-expiry, every 6h) -- re-runs the recorded probe and clears the label on a pass; a block with no probe takes a route on that same run by the capability its park names: a .claude/ write goes back through apply-claude-changes.sh, a credential becomes one ask in the morning status file, anything else goes to cap-ladder.py as a capout",
       "consumer_test": "q-system/.q-system/scripts/test/test_capability_route.py",
       "liveness_check": {
         "kind": "launchd",
@@ -1424,9 +1424,9 @@
             "kind": "consumer",
             "fires": "by-age",
             "path": "q-system/.q-system/scripts/capability_block_expiry.py",
-            "marker": "ROUTE_AFTER_DAYS = 14",
+            "marker": "def route_unprobeable(",
             "test": "q-system/.q-system/scripts/test/test_capability_route.py",
-            "what": "Nightly: a recorded probe that passes clears the label; at day 14 an unprobeable block is routed by kind (ASK-3960)."
+            "what": "Every 6h: a recorded probe that passes clears the label; an unprobeable block is routed by kind on that same run (ASK-3960)."
           }
         ]
       },

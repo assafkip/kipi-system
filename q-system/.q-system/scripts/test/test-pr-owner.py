@@ -68,6 +68,7 @@ if not SUBJECT.is_file():
 TMP = Path(tempfile.mkdtemp(prefix="pr-owner-test-"))
 os.environ["KIPI_PR_OWNER_STATE"] = str(TMP / "state" / "state.json")
 os.environ["KIPI_STATE_DIR"] = str(TMP / "worker")
+os.environ["KIPI_LANES_DIR"] = str(TMP / "lanes")   # never the live lane markers
 os.environ.pop("KIPI_PR_OWNER_NOW", None)
 
 spec = importlib.util.spec_from_file_location("pr_owner", SUBJECT)
@@ -283,6 +284,23 @@ check("restacked 1h ago (a record with no outcome, from before outcomes) -> rest
       act_of(rs, {"ASK-7444": ticket("ASK-7444", "started", started_h=3)},
              state={"restacks": {"assafkip/kipi-system#1306": {"at": NOW - 1 * H, "head": "e" * 40}}})["action"],
       "restack")
+# The 48h and the 12h guess who is on a PR. On the fleet's own branch the marker and the claim say it.
+print("-- a fleet branch nobody is on does not wait for the clock (2026-12-22)")
+YOUNG_OK = dict(created=NOW - 3 * H, pushed=NOW - 1 * H, branch="sana/ask-7444", title="x (ASK-7444)",
+                reviewer=("approved", "APPROVE"), merge_state="CLEAN")
+check("3h old, approved, green, no lane on it -> merge", act_of(pr(number=1330, lane="", **YOUNG_OK))["action"], "merge")
+check("3h old, never reviewed, no lane on it -> review",
+      act_of(pr(number=1331, lane="", **dict(YOUNG_OK, reviewer=("unreviewed", ""))))["action"], "review")
+d = act_of(pr(number=1332, lane="ASK-7444 has a live lane marker", **YOUNG_OK))
+check("a live lane keeps it, and the line says what ends it",
+      (d["action"], "ends when that lane does" in d["reason"]), ("young", True))
+check("nobody looked for a lane -> the clock stays", act_of(pr(number=1333, **YOUNG_OK))["action"], "young")
+check("a branch the fleet did not open -> the clock stays",
+      act_of(pr(number=1334, lane="", **dict(YOUNG_OK, branch="assaf/site-copy", title="site copy")))["action"], "young")
+d = act_of(pr(number=1335, lane="", **dict(YOUNG_OK, ci="red", ci_names=["validate"])),
+           {"ASK-7444": ticket("ASK-7444", "backlog")})
+check("red and young: no close and no rework before the age, and the reason names the red",
+      (d["action"], "validate" in d["reason"]), ("young", True))
 # Wave 3 verifier, finding b: a same-repo human branch with a fleet APPROVE at its head,
 # auto-merge armed, CONFLICTING, 3h old, no ticket. It belongs to whoever opened it.
 check("a branch the fleet did not open (assaf/site-copy, no ticket, 3h) -> never restack, young as before (wave 4)",
@@ -783,7 +801,7 @@ REVIEWER = {1: ("failure", "delta x..y: REQUEST CHANGES"), 2: ("failure", "unsta
             3: ("success", "APPROVE"), 4: ("failure", FLOOR), 5: ("failure", FLOOR), 6: ("failure", FLOOR),
             7: ("failure", FLOOR), 8: ("failure", "delta x..y: REQUEST CHANGES"),
             9: ("failure", "delta x..y: REQUEST CHANGES"), 10: ("failure", "delta x..y: REQUEST CHANGES"),
-            11: ("failure", FLOOR), 12: ("failure", FLOOR), 14: ("failure", FLOOR)}
+            11: ("failure", FLOOR), 12: ("failure", FLOOR), 13: ("success", "APPROVE"), 14: ("failure", FLOOR)}
 LEDGERS = {SHA[7]: {"k1": {"status": "published"}, "k2": {"status": "published"}}, "mb7": {}, "main": {"k1": {}, "k2": {}, "k0": {}}}
 TICKETS = {"ASK-2540": ticket("ASK-2540", "backlog"), "ASK-3036": ticket("ASK-3036", "started", started_h=400),
            "ASK-142": ticket("ASK-142", "started", started_h=200), "ASK-777": ticket("ASK-777", "backlog")}
@@ -803,9 +821,12 @@ def fake_run(argv, timeout=120, env=None, cwd=None):
     if argv[:3] == ["gh", "pr", "view"]:
         n = int(argv[3])
         files = [{"path": "lesson-candidates/.processed.json"}] if n == 7 else [{"path": "x.py"}]
-        return ok({"commits": [{"committedDate": PUSHED[n]}], "files": files,
-                   "url": f"https://github.com/{SLUG}/pull/{n}", "headRefOid": SHA[n],
-                   "state": "MERGED" if n in MERGED else "OPEN", "autoMergeRequest": None})
+        said = {"commits": [{"committedDate": PUSHED[n]}], "files": files,
+                "url": f"https://github.com/{SLUG}/pull/{n}", "headRefOid": SHA[n],
+                "state": "MERGED" if n in MERGED else "OPEN", "autoMergeRequest": None}
+        # Only the fields asked for, as gh does: main() lays this answer over the list row.
+        asked = argv[argv.index("--json") + 1].split(",") if "--json" in argv else said
+        return ok({k: v for k, v in said.items() if k in asked})
     if argv[:2] == ["gh", "api"]:
         path = argv[2]
         if "/status" in path:
@@ -1014,6 +1035,29 @@ check("... its kipi-sync PR is owned: decided, never unowned",
       ("unowned o/fx#2" in out_sx, out_sx.count("o/fx#2 (kipi-sync/main)") >= 2), (False, True))
 check("... and a registry path missing on this machine is excluded with its reason",
       "EXCLUDED gone: the registry path" in out_sx, True)
+
+print("-- main() looks for the lane, and a young fleet PR nobody is on is merged (2026-12-22)")
+_now_env = os.environ.get("KIPI_PR_OWNER_NOW")
+os.environ["KIPI_PR_OWNER_NOW"] = str(NOW)
+PRS[:] = [raw(13, "sana/ask-7587", title="x (ASK-7587)", createdAt=po.iso(NOW - 3 * H), mergeStateStatus="CLEAN")]
+_marker = TMP / "lanes" / "ASK-7587.json"
+_marker.parent.mkdir(exist_ok=True)
+_lines = []
+for _live in (False, True):
+    if _live:
+        _marker.write_text(json.dumps({"agent": "session-x", "until": "2099-01-01T00:00:00+00:00"}))
+    with contextlib.redirect_stdout(io.StringIO()) as buf:
+        po.main([])
+    _lines.append(next((ln for ln in buf.getvalue().splitlines() if "#13" in ln), buf.getvalue()))
+_marker.unlink()
+PRS[:] = keep
+check("no lane: the 3h-old PR's line is a merge", "merge" in _lines[0] and "young" not in _lines[0], True)
+check("a live marker: the same PR stays, and the line names the marker",
+      ("young" in _lines[1], "lane marker" in _lines[1]), (True, True))
+if _now_env is None:
+    os.environ.pop("KIPI_PR_OWNER_NOW", None)
+else:
+    os.environ["KIPI_PR_OWNER_NOW"] = _now_env
 
 print("-- the run's summary line counts a conflicted restack apart (wave 3 verifier, finding c: recount in _run)")
 # ASK_AI_consultant #1048, 2026-12-21 15:33 PT: the log line said "restacked 0 ... conflicted 1"

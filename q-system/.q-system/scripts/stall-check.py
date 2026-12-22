@@ -96,15 +96,13 @@ ICEBOX_DAYS = 30            # linear-sync.py ICEBOX_DAYS, the floor when no due 
 # read stalled 2.2h after filing on a healthy night (638 of 667 items, 2026-12-11).
 # Hours, from each job's plist. Keyed by job so a hold-label row's consumer gets
 # its own cadence from the same table.
-# capability-expiry is not its cadence: a block with no probe waits
-# capability_block_expiry.py ROUTE_AFTER_DAYS by design, so a 24h floor read every
-# healthy wait as stalled (PR #1330 r1 major). The wait plus one nightly run; the
-# test pins it to the consumer's own constant.
-CAPABILITY_ROUTE_DAYS = 14
+# These three read TWO runs, so a ticket filed just after one is not a stall. The 14-day wait before a route is gone (2026-12-22),
+# so a block it has not moved in a day of runs is a stall again. The nightly lanes run
+# every 2h since the same date. Pinned to the plists by test_job_cadence_is_the_plists.
 # linear-owner-sweep: 1h since the founder ruling of 2026-12-21 (ASK-7444), StartInterval 3600.
-JOB_CADENCE_H = {"com.kipi.linear-alert-triage": 24, "com.kipi.linear-owner-sweep": 1,
-                 "com.kipi.linear-dor": 24, "com.kipi.cap-ladder": 2,
-                 "com.kipi.capability-expiry": 24 * (CAPABILITY_ROUTE_DAYS + 1),
+JOB_CADENCE_H = {"com.kipi.linear-alert-triage": 4, "com.kipi.linear-owner-sweep": 1,
+                 "com.kipi.linear-dor": 4, "com.kipi.cap-ladder": 2,
+                 "com.kipi.capability-expiry": 12,
                  "com.kipi.dispatch": 0.25}
 # com.kipi.stall-check StartInterval in hours; the test pins it to the plist. A
 # recorded action must outlive the next run, or `record` (the remedy the filed line

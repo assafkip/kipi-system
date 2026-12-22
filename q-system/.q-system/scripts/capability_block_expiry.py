@@ -56,7 +56,7 @@ script never guesses a probe for it.
 
 FAIL CLOSED COVERS THE PROBES, NOT THE CALENDAR (ASK-3960, PR #668 round 1).
 An unprobeable block is never cleared by a guess. It is not left parked
-forever either: at day 14 it takes ONE route by the capability its runner
+forever either: the next run takes ONE route by the capability its runner
 lines name (see route_unprobeable), and every route has a named consumer:
 apply-claude-changes.sh, the founder's morning list, or cap-ladder.py. A route
 whose consumer is missing, or whose write did not land, leaves the block alone
@@ -166,11 +166,11 @@ STATUSES = ("pass", ROTATED, "fail", "unprobeable", "unknown")
 CLEARING = ("pass", ROTATED)
 
 
-# --- THE 14-DAY ROUTE FOR A BLOCK NOTHING CAN PROBE (ASK-3960) -----------------
+# --- THE ROUTE FOR A BLOCK NOTHING CAN PROBE (ASK-3960) ------------------------
 # Measured 2026-11-08: 38 parked, 38 unprobeable, 0 clearable. A block with no
 # probe was "hand-clear-only", which is the ticket that just stays. Founder,
 # 2026-11-08: "but what happens if nothing changed? the ticket just stays?" So
-# at 14 days every unprobeable block takes a route by the capability it lacks,
+# every unprobeable block takes a route by the capability it lacks,
 # read from its own park comment:
 #   claude-write  a .claude/ write the harness refuses agents. Listed for
 #                 apply-claude-changes.sh, the founder's one-command land.
@@ -182,7 +182,11 @@ CLEARING = ("pass", ROTATED)
 # The credential line goes to the morning status file through cap-ladder.py,
 # and founder_asks.py lists it in /q-morning; nothing pages. Once he resolves
 # it, the next run unblocks the ticket with his answer quoted.
-ROUTE_AFTER_DAYS = 14
+#
+# NO CLOCK (founder ruling 2026-11-27, "a hold names its reason or the work starts now").
+# This waited 14 days first. A block with no probe cannot clear by waiting, so the days
+# bought nothing: 11 open tickets sat in them on 2026-12-22 (3 claude-write, 3
+# credential, 5 unknown), each with the route above already known at the park.
 CLAUDE_WRITE_RE = re.compile(r"\.claude/|sensitive[- ]path|settings(\.local)?\.json|harness (guard|permission)", re.I)
 CREDENTIAL_RE = re.compile(r"credential|\btoken\b|api[ _-]?key|log ?in\b|logged in|oauth|password|\baccount\b|secret", re.I)
 # The runner blocks of a park comment, the only part a runner wrote about THIS
@@ -201,7 +205,7 @@ LADDER_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cap-la
 # This job's one state file: when it first saw a park it could not date. ONE
 # WRITER FUNCTION, MANY PROCESSES (PR #668 round 2, minor 4): the nightly job and
 # a hand run both write it, two first sights read the same file, and the second
-# rename dropped the first's stamp, so that park's 14 days restarted. Every
+# rename dropped the first's stamp, so that park's first-seen time was lost. Every
 # read-modify-write holds SEEN_FILE.lock, the shape the attempts ledger and
 # cap-ladder.py's status file already use. Then temp file and rename.
 SEEN_FILE = os.environ.get("CAPABILITY_EXPIRY_SEEN") or os.path.expanduser(
@@ -475,7 +479,7 @@ def route_unprobeable(ls, identifier: str, since: str | None, apply: bool, now_i
     if apply and _fixture_run():
         return ("unprobeable; REFUSED to route: a fixture Linear with the live ledger, status "
                 "file or first-seen file (set KIPI_ATTEMPTS, CAP_LADDER_STATUS and CAPABILITY_EXPIRY_SEEN)")
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timezone
     now = datetime.fromisoformat(now_iso) if now_iso else datetime.now(timezone.utc)
     # A CLOSED TICKET TAKES NO ROUTE (PR #668 round 2, with PR #695). The listing
     # keeps closed tickets that still carry the label. The picker never offers
@@ -502,15 +506,10 @@ def route_unprobeable(ls, identifier: str, since: str | None, apply: bool, now_i
         parked = datetime.fromisoformat((since or "").replace("Z", "+00:00"))
     except ValueError:
         parked = None
-    # UNDATED IS NOT OLD (PR #668 round 1, major 2). With no park time this
-    # skipped the 14 days and routed the same night. parked_at() reads the first
-    # 100 history entries, so a busy ticket's park can sit outside them. The 14
-    # days then count from the first night this job saw the park.
+    # UNDATED IS NOT OLD (PR #668 round 1, major 2): with no park time on record the
+    # park counts from the first run that saw it, so an answer the founder gave to an
+    # EARLIER park's ask never reads as the answer to this one.
     start = parked or _seen(identifier, now, apply)
-    if now - start < timedelta(days=ROUTE_AFTER_DAYS):
-        due = (start + timedelta(days=ROUTE_AFTER_DAYS)).date().isoformat()
-        return (f"unprobeable; routed by kind on {due} (day {ROUTE_AFTER_DAYS})"
-                + ("" if parked else ", counted from the first night this job saw it (no park time on record)"))
     text = park_text(ls, identifier, since if parked else None)
     kind = classify(text)
     if kind == "claude-write":
@@ -566,7 +565,7 @@ def route_unprobeable(ls, identifier: str, since: str | None, apply: bool, now_i
                 ("progress", f"**Unblocked by capability_block_expiry.py (ASK-3960).** The founder answered the "
                  f"credential ask ({done.get('id')}, resolved by {done.get('resolved_by') or 'unnamed'} from a "
                  f"terminal): \"{(done.get('note') or 'no note given')[:300]}\". The next attempt runs with that "
-                 "answer. If it parks again, the 14 days start over and a new ask is filed.", "--agent", "sana"),
+                 "answer. If it parks again, a new ask is filed.", "--agent", "sana"),
                 ("requeue", "--exit", "capability-route", "--why",
                  f"credential ask {done.get('id')} answered by the founder", "--agent", "sana"),
             ])
@@ -595,7 +594,7 @@ def route_unprobeable(ls, identifier: str, since: str | None, apply: bool, now_i
     if not apply:
         return "unprobeable, kind unknown; would hand to cap-ladder.py (capout) and unblock"
     rc = subprocess.run([sys.executable, LEDGER_SCRIPT, ATTEMPTS_FILE, "record-capout", identifier,
-                         f"blocked:capability {ROUTE_AFTER_DAYS}+ days, no probe, no known capability kind"],
+                         "blocked:capability, no probe, no known capability kind"],
                         capture_output=True, text=True).returncode
     if rc != 0:
         return "unprobeable, kind unknown; the capout did NOT record, so it stays parked and the next run retries"

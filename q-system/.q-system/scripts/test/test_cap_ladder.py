@@ -1272,7 +1272,10 @@ RETRY_PATHS = {
 
 
 def retry_stamps(script: Path = LADDER, only: str = "") -> dict:
-    """{path: (stamped, quiet_within_20h, retried_after_20h)} for each retry return."""
+    """{path: (unspent, no_second_rca, opened_with_it)} for each retry return.
+
+    No clock (2026-12-22): the next 2 h run retries the open at once and reuses the RCA the
+    first try paid for, so ASK-5849's twelve RCAs a day cannot come back."""
     out = {}
     for name, faults in RETRY_PATHS.items():
         if only and name != only:
@@ -1284,7 +1287,7 @@ def retry_stamps(script: Path = LADDER, only: str = "") -> dict:
             first = ladder(env, "--apply", script=script)
             state = json.loads(Path(env["CAP_LADDER_STATE"]).read_text()) if Path(env["CAP_LADDER_STATE"]).exists() else {}
             row = state.get("ASK-1") or {}
-            stamped = (row.get("last_at") == env["CAP_LADDER_NOW"] and bool(row.get("handled"))
+            stamped = (bool((row.get("retry") or {}).get("sigs")) and not row.get("handled")
                        and int(row.get("rung", 0)) == 0 and "retries" in first)
             rep = Path(env["CAP_LADDER_REPORT"])
             rows = json.loads(rep.read_text()) if rep.exists() else {}
@@ -1294,11 +1297,13 @@ def retry_stamps(script: Path = LADDER, only: str = "") -> dict:
             reset(env)
             env["CAP_LADDER_NOW"] = "2026-11-09T06:40:00+00:00"     # the next 2 h run
             ladder(env, "--apply", script=script)
-            quiet = not log(env, "fable") and not log(env, "sync") and not writes(env)
+            quiet = not log(env, "fable") and not log(env, "sync")
             reset(env)
-            env["CAP_LADDER_NOW"] = "2026-11-10T01:00:00+00:00"     # 20 h 20 m later
+            world(env, **{k: False for k in faults if k.endswith("_fails")})
+            env["CAP_LADDER_NOW"] = "2026-11-09T08:40:00+00:00"     # the fault is gone, 2 h on
             ladder(env, "--apply", script=script)
-            retried = any(c[:2] == ["--kind", "rca"] for c in log(env, "fable"))
+            row = json.loads(Path(env["CAP_LADDER_STATE"]).read_text()).get("ASK-1") or {}
+            retried = row.get("rung") == 1 and not row.get("retry") and not log(env, "fable")
             out[name] = (stamped, quiet, retried)
     return out
 
@@ -1308,13 +1313,12 @@ def case_retry_stamp() -> None:
     for name in RETRY_PATHS:
         check(f"retry ({name}): the run's report carries a red RETRY row", res.pop(name + " report", False))
     for name, (stamped, quiet, retried) in res.items():
-        check(f"retry ({name}): the run stamps last_at and handled, rung unspent", stamped)
-        check(f"retry ({name}): a run 2 h later spends no RCA and writes nothing", quiet)
-        check(f"retry ({name}): past 20 h the cap is retried, not skipped forever", retried)
-    # One mutant per retry return: drop that path's stamp and its case must go red.
-    anchors = {"no PR, open fails": "rung {r} could not open a PR from"}
+        check(f"retry ({name}): the run keeps its RCA for the retry, rung unspent", stamped)
+        check(f"retry ({name}): a run 2 h later retries the open and spends no RCA", quiet)
+        check(f"retry ({name}): once the PR opens the rung is taken with the kept RCA", retried)
+    # The mutant: forget the kept RCA, and the next run pays for a second one.
     src = LADDER.read_text()
-    stamp = "mark_handled(state, issue, row, sigs)\n"
+    reuse = 'if kept.get("rung") == r and kept.get("sigs") == sigs:'
 
     def copy_run(text: str, name: str) -> tuple:
         # The copy keeps the repo layout: rung 0 loads ticket_step0.py from beside
@@ -1330,13 +1334,8 @@ def case_retry_stamp() -> None:
 
     control = copy_run(src, "no PR, open fails")
     check("mutant control: an unmutated copy is green on the same setup", control[:2] == (True, True), control)
-    for name, anchor in anchors.items():
-        i = src.index(anchor)
-        j = src.rindex(stamp, 0, i)
-        mut = src[:j] + "pass\n" + src[j + len(stamp):]
-        stamped, quiet, _ = copy_run(mut, name)
-        check(f"mutant ({name}): dropping that one stamp turns its case red",
-              i - j < 200 and not stamped and not quiet, (i - j, stamped, quiet))
+    _, quiet, _ = copy_run(src.replace(reuse, "if False:", 1), "no PR, open fails")
+    check("mutant: dropping the kept RCA makes the retry pay for a second one", src.count(reuse) == 1 and not quiet, quiet)
 
 
 def fleet_refusal_world(tmp: Path, pairs: list) -> dict:

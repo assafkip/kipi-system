@@ -13,7 +13,8 @@
     "  `missing`: no consumer exists yet. It names the ticket that builds one. The set of missing labels may only shrink: the test pins its ceiling.",
     "A person is never a consumer. A row that names one is a missing row.",
     "`caps`: a consumer that stops is not an exit. Every `*_CAP` constant the consumer's source defines is classified here, both directions, so a new cap fails CI until somebody says whether reaching it strands the ticket. `per_ticket: true` needs an `after_cap` ticket that builds the next consumer, and puts the label in the test's CAP_GAP_CEILING, which may only shrink. `per_ticket: false` needs a `what` (a batch bound strands nothing). PR #666 round 1, major 2: needs-scope read as covered while the drafter keeps the label ON at REDRAFT_CAP.",
-    "The census reads ready() at ANY depth: a refusal nested in an inner block, or reached through `not helper(i)`, is counted, and `not` inverts the polarity (PR #666 round 1, major 1)."
+    "The census reads ready() at ANY depth: a refusal nested in an inner block, or reached through `not helper(i)`, is counted, and `not` inverts the polarity (PR #666 round 1, major 1).",
+    "`clocks` (2026-12-22): every module-level duration in the files that hold, pick or move a ticket or PR, with the reason and what ends it early. A duration with no row fails CI. rca-waits-with-no-reason-2026-12-22."
   ],
   "labels": {
     "owner:sana": {
@@ -41,7 +42,7 @@
         "path": "q-system/.q-system/scripts/linear-dor-drafter.py",
         "job": "com.kipi.linear-dor",
         "via": "dor",
-        "what": "Nightly at 03:00: selects on the label, rewrites the DoR, drops the label so ready() offers it again, up to 3 redrafts.",
+        "what": "Every 2h (StartInterval 7200 since 2026-12-22): selects on the label, rewrites the DoR, drops the label so ready() offers it again, up to 3 redrafts.",
         "caps": {
           "REDRAFT_CAP": {
             "per_ticket": true,
@@ -64,7 +65,7 @@
       "consumer": {
         "path": "q-system/.q-system/scripts/capability_block_expiry.py",
         "job": "com.kipi.capability-expiry",
-        "what": "Every 6h (StartInterval 21600 since 2026-12-21): re-runs the probe recorded in each park comment and removes the label on a pass; a block with no probe takes its route at day 14 (ASK-3960)."
+        "what": "Every 6h (StartInterval 21600 since 2026-12-21): re-runs the probe recorded in each park comment and removes the label on a pass; a block with no probe takes its route on that same run (ASK-3960)."
       }
     },
     "step0:already-built": {
@@ -101,6 +102,128 @@
     "triage:held": {
       "path": "q-system/.q-system/scripts/linear-alert-triage.py",
       "marker": "def is_held"
+    }
+  },
+  "clocks": {
+    "kipi-dispatch.sh:PAGE_REPING_SECONDS": {
+      "holds": false,
+      "reason": "A repeat of one unchanged page is said once a day; no ticket or PR waits on it.",
+      "clears_on": "the message changes, or a day"
+    },
+    "kipi-dispatch.sh:EMPTY_REPO_TTL_S": {
+      "holds": true,
+      "reason": "A repo with 0 ready tickets costs a 15 to 40 second dry pick every tick; an hour is four ticks.",
+      "clears_on": "the repo's next pass finds a ready ticket, at most 1h"
+    },
+    "kipi-dispatch.sh:BRANCH_REFUSED_TTL_S": {
+      "holds": true,
+      "reason": "branch_refused_active drops the hold when the refusing PR ends; the day covers only a gh outage.",
+      "clears_on": "the refusing PR merges, closes or is renamed"
+    },
+    "linear-worker.sh:CODEX_OUTAGE_MAX_AGE": {
+      "holds": true,
+      "reason": "The second runner is out and a run would reach the same dead binary (ASK-7814's lane holds this file).",
+      "clears_on": "the next Codex run that answers, else 24h"
+    },
+    "linear-worker.sh:ENV_OUTAGE_MAX_AGE": {
+      "holds": true,
+      "reason": "The main runner did not answer; the claim is one page a day.",
+      "clears_on": "a run that hears the runner answer, else 24h"
+    },
+    "cap-ladder.py:FLEET_WINDOW_HOURS": {
+      "holds": false,
+      "reason": "How far back the shared-fault check reads the worker log; it holds nothing by age.",
+      "clears_on": "not a wait"
+    },
+    "linear-sync.py:STARTED_STALE_HOURS": {
+      "holds": true,
+      "reason": "A CLOSE of a PR whose ticket just started: PR #666 was closed 6.5h in, with its lane coming (ASK-4111). Never holds a pick or a redrive.",
+      "clears_on": "lane-mark.py end, a fleet dispatch, or 24h"
+    },
+    "linear-sync.py:UNMARKED_START_HOURS": {
+      "holds": true,
+      "reason": "A session that started a ticket and wrote no lane mark, claim or PR is invisible to the fleet.",
+      "clears_on": "lane-mark.py end, a fleet dispatch, or 6h"
+    },
+    "linear-sync.py:FLEET_RUN_GUARD_HOURS": {
+      "holds": true,
+      "reason": "Measured start lag up to 2843s, an 1800s run, then Linear attaching the PR.",
+      "clears_on": "the run's PR attaches, or 2h"
+    },
+    "linear-sync.py:STARTED_ABANDONED_QUIET_HOURS": {
+      "holds": true,
+      "reason": "The only trace an unmarked lane leaves is its Linear updates.",
+      "clears_on": "6h with no Linear update"
+    },
+    "linear-sync.py:ICEBOX_DAYS": {
+      "holds": false,
+      "reason": "READY_CAP is 0 since 2026-12-21, so nothing new enters the icebox.",
+      "clears_on": "not a wait today"
+    },
+    "pr-owner.py:AGE_S": {
+      "holds": true,
+      "reason": "Before a CLOSE or a rework of a red PR, and before any write on a branch the fleet did not open. A fleet branch nobody is on merges, updates and is reviewed at once.",
+      "clears_on": "48h, the PR merging, or no lane on a fleet branch"
+    },
+    "pr-owner.py:QUIET_S": {
+      "holds": true,
+      "reason": "The same, counted from the last push.",
+      "clears_on": "12h with no push, or no lane on a fleet branch"
+    },
+    "pr-owner.py:KEEP_DAYS": {
+      "holds": false,
+      "reason": "How long a record outlives its closed PR.",
+      "clears_on": "not a wait"
+    },
+    "linear-alert-triage.py:QUIET_HOURS": {
+      "holds": false,
+      "reason": "An alert that has not refired in a day is closed without a model call; it holds no other work.",
+      "clears_on": "the alert refires"
+    },
+    "stall-check.py:PR_OWNER_AGE_H": {
+      "holds": false,
+      "reason": "The bar this report names a young PR's opener under.",
+      "clears_on": "not a wait"
+    },
+    "stall-check.py:ICEBOX_DAYS": {
+      "holds": false,
+      "reason": "A copy of linear-sync.py's floor, for a report.",
+      "clears_on": "not a wait"
+    },
+    "stall-check.py:RUN_INTERVAL_H": {
+      "holds": false,
+      "reason": "This report's own cadence.",
+      "clears_on": "not a wait"
+    },
+    "stall-check.py:CONSUMER_WINDOW_H": {
+      "holds": false,
+      "reason": "How far back the report reads the worker log.",
+      "clears_on": "not a wait"
+    },
+    "stall-sweep.py:IDLE_HOURS": {
+      "holds": true,
+      "reason": "How long an item sits before its line is filed. ASK-7789's lane holds this file and owns the verdict: CHANGE.",
+      "clears_on": "any movement, or 24h"
+    },
+    "stall-sweep.py:STUB_MIN_AGE_HOURS": {
+      "holds": false,
+      "reason": "A stub younger than this may still be in the middle of its run.",
+      "clears_on": "3h"
+    },
+    "stall-sweep.py:STUB_WINDOW_HOURS": {
+      "holds": false,
+      "reason": "How far back stubs are read.",
+      "clears_on": "not a wait"
+    },
+    "stall-sweep.py:CLOSE_AFTER_LINE_HOURS": {
+      "holds": true,
+      "reason": "Before closing a PR its line named. ASK-7789's lane holds this file.",
+      "clears_on": "any movement on the PR, or 72h"
+    },
+    "wait-has-consumer.py:WITHIN_HOURS": {
+      "holds": false,
+      "reason": "A consumer counts only if it acts inside this window (RULE-2026-11-09-B); the bar itself.",
+      "clears_on": "not a wait"
     }
   }
 }

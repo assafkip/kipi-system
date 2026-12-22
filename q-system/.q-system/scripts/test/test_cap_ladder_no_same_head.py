@@ -20,6 +20,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -169,7 +170,7 @@ def case_kept(script: Path) -> bool:
                   state(td)["history"][-1].get("pr") == 1387 and state(td)["history"][-1].get("head") == E9,
                   state(td)["history"][-1])
         T.reset(env)
-        T.at(env, 1)                          # past the 20 h handled memory
+        T.at(env, 1)                          # two days on
         out2 = ladder(env, script)
         second = state(td).get("rung") == 2 and raised(env) == [1387] and not lines(td, "reviewer")
         if script == LADDER:
@@ -223,7 +224,7 @@ def case_new_head(script: Path) -> bool:
             check("new head: PR #1420 gets one ladder round and one review, no rung spent", ok1,
                   (out, raised(env), lines(td, "reviewer")))
         T.reset(env)
-        T.at(env, 1)                          # past the 20 h handled memory
+        T.at(env, 1)                          # two days on
         out2 = ladder(env, script)
         ok2 = (state(td).get("rung") == 2 and len(lines(td, "reviewer")) == 1
                and "waiting on rework" in out2)
@@ -468,7 +469,7 @@ def case_legacy_row_moved(script: Path) -> bool:
     with tempfile.TemporaryDirectory() as td:
         env = _legacy_world(td, D0012)
         out = T.ladder(env, "--issue", "ASK-7787", script=script)
-        ok = "waits 20h" not in out and "would take rung 4" in out
+        ok = "waiting on rework" not in out and "would take rung 4" in out
         if script == LADDER:
             check("legacy row: #1399 moved off its record's head 7b26ee6f, so it climbs now", ok, out)
         return ok
@@ -479,9 +480,9 @@ def case_legacy_row_unmoved(script: Path) -> bool:
     with tempfile.TemporaryDirectory() as td:
         env = _legacy_world(td, R7)
         out = T.ladder(env, "--issue", "ASK-7787", script=script)
-        ok = "waits 20h" in out
+        ok = "waiting on rework" in out and "ends on a new commit" in out and "20h" not in out
         if script == LADDER:
-            check("legacy row: #1399 still at its record's head waits out the 20 h memory", ok, out)
+            check("legacy row: #1399 still at its record's head waits for a commit, on no clock", ok, out)
         return ok
 
 
@@ -490,7 +491,7 @@ def case_legacy_row_no_record(script: Path) -> bool:
     with tempfile.TemporaryDirectory() as td:
         env = _legacy_world(td, D0012, record=False)
         out = T.ladder(env, "--issue", "ASK-7787", script=script)
-        ok = "waits 20h" not in out
+        ok = "waiting on rework" not in out
         if script == LADDER:
             check("legacy row, no record: off the rung's head b03d9d5b counts as moved", ok, out)
         return ok
@@ -505,6 +506,86 @@ def _ladder_module(script: Path, td: str):
     m = importlib.util.module_from_spec(s)
     s.loader.exec_module(m)
     return m
+
+
+# The ASK-7789 row of 2026-12-22 22:49Z, cut to the fields the rule reads: one round at 443eb9d8.
+ROW_7789 = {"rung": 1, "handled": [f"reviewcap:{SLUG}#1479"], "last_at": "2026-12-22T22:46:51+00:00",
+            "handled_head": "443eb9d8", "history": [{"rung": 1, "head": "d15548ef", "round_head": "443eb9d8",
+                                                     "round_pr": 1479, "sigs": [f"reviewcap:{SLUG}#1405"]}]}
+
+
+def _no_clock_results(m) -> dict:
+    res = {}
+    p = dict(pr(1479, "OPEN", head="443eb9d8"), headRefName="sana/ask-7789-one-decision")
+    sigs = [f"reviewcap:{SLUG}#1479"]
+    for at in ("2026-12-22T23:00:00+00:00", "2026-12-24T09:00:00+00:00"):   # 13 minutes on, then past 20 h
+        os.environ["CAP_LADDER_NOW"] = at
+        verb, why = m.handled_next(ROW_7789, sigs, p, SLUG, "ASK-7789")
+        res[f"unmoved at {at}: held on a commit, mover named"] = (
+            verb == "hold" and "ends on a new commit" in why and "pr-owner.py" in why and "20h" not in why)
+    res["moved head acts"] = m.handled_next(ROW_7789, sigs, dict(p, headRefOid="aaaa0000"), SLUG, "ASK-7789")[0] == "act"
+    res["bare lane: the worker is named"] = "linear-worker.sh" in m.handled_next(
+        ROW_7789, sigs, dict(p, headRefName="sana/ask-7789"), SLUG, "ASK-7789")[1]
+    res["handled with no rung taken is not held"] = m.handled_next(
+        dict(ROW_7789, rung=0), sigs, p, SLUG, "ASK-7789")[0] == "act"
+    cap = "attempts:2026-12-22T21:00:12Z"
+    stuck = {"rung": 1, "handled": [cap], "last_at": "2026-12-22T21:28:00+00:00",
+             "history": [{"rung": 1, "sigs": [cap], "head": ""}]}
+    res["a clear that failed is run again now"] = m.handled_next(stuck, [cap], None, SLUG, "ASK-1")[0] == "reclear"
+    res["a ledger cap no rung answered climbs"] = m.handled_next(
+        dict(stuck, history=[]), [cap], None, SLUG, "ASK-1")[0] == "act"
+    verb, why = m.handled_next(dict(stuck, held=True, decision={"kind": "BLOCKED-ON", "target": "ASK-50"}),
+                               [cap], None, SLUG, "ASK-1")
+    res["a BLOCKED-ON hold names its blocker"] = verb == "hold" and "ASK-50" in why
+    # Two jobs never wait on each other: the ladder gives up the suffix lane, pr-owner takes it.
+    m.cap_sigs = lambda *a, **k: list(sigs)
+    m.write_state({"ASK-7789": ROW_7789})
+    sd = str(Path(os.environ["CAP_LADDER_STATE"]).parent)
+
+    def own(branch: str, head: str) -> str:
+        return m.ladder_owns(SLUG, 1479, branch, sd, head=head)
+    res["suffix lane, rung taken here: not the ladder's"] = own("sana/ask-7789-one-decision", "443eb9d8") == ""
+    res["suffix lane, moved head: the ladder's"] = own("sana/ask-7789-one-decision", "bbbb0000") != ""
+    res["bare lane: the ladder's"] = own("sana/ask-7789", "443eb9d8") != ""
+    return res
+
+
+def case_no_clock(script: Path) -> bool:
+    """The handled memory has no clock (2026-12-22). The log said "this cap waits 20h from then"
+    on PR #1479, whose only named mover was the ladder itself."""
+    saved = dict(os.environ)
+    with tempfile.TemporaryDirectory() as td:
+        try:
+            res = _no_clock_results(_ladder_module(script, td))
+        except AttributeError as exc:
+            res = {f"the ladder answers without a clock ({exc})": False}
+        finally:
+            os.environ.clear()
+            os.environ.update(saved)
+    if script == LADDER:
+        for k, ok in res.items():
+            check(f"no clock: {k}", ok, res)
+    return all(res.values())
+
+
+def case_no_clock_mutants(script: Path) -> bool:
+    src, ok = LADDER.read_text(), True
+    for name, a, b in (
+            ("the clock is back", '    where = f"PR #{pr[',
+             '    if (now() - datetime.fromisoformat(row["last_at"])).total_seconds() > 20 * 3600:\n'
+             '        return "act", ""\n    where = f"PR #{pr['),
+            ("a failed clear climbs", "        if set(left) <= taken:", "        if False:"),
+            ("a cap no rung took is held", '    if not row.get("rung") or handled_head_of', "    if False and handled_head_of"),
+            ("the ladder keeps the suffix lane", "            and rung_waits_on_head(read_state()",
+             "            and False and rung_waits_on_head(read_state()")):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td) / "q-system/.q-system/scripts"
+            shutil.copytree(LADDER.parent, d, ignore=shutil.ignore_patterns("test", "__pycache__"))
+            (d / "cap-ladder.py").write_text(src.replace(a, b, 1))
+            red = src.count(a) == 1 and not case_no_clock(d / "cap-ladder.py")
+        check(f"no clock mutant red: {name}", red)
+        ok = ok and red
+    return ok
 
 
 def case_head_moved_unit(script: Path) -> bool:
@@ -640,13 +721,13 @@ def case_legacy_round_head(script: Path) -> bool:
         st["ASK-7787"]["history"][-1].update(round_pr=1399, round_head=D0012)
         Path(td, "state/state.json").write_text(json.dumps(st))
         out = T.ladder(env, "--issue", "ASK-7787", script=script)
-        ok = "waits 20h" in out
+        ok = "waiting on rework" in out and "ends on a new commit" in out and "20h" not in out
         if script == LADDER:
             check("legacy row: the round's own head d0012ef5 holds the memory over the 7b26ee6f record", ok, out)
         return ok
 
 
-CASES = [case_closed_list_garbage, case_arrival_gh_fault, case_arrival_old_raises, case_arrival_at_rung_head,
+CASES = [case_no_clock, case_no_clock_mutants, case_closed_list_garbage, case_arrival_gh_fault, case_arrival_old_raises, case_arrival_at_rung_head,
          case_round_head_other_pr, case_legacy_round_head, case_legacy_row_moved, case_legacy_row_unmoved, case_legacy_row_no_record, case_head_moved_unit,
          case_rung_records_handled_head, case_suffix_lane_closed_head, case_other_ticket_closed_head, case_ticket_list_fault, case_round_then_fix, case_1399_reviewed_new_work, case_new_head_attempts, case_1399_spent_round, case_head_fault, case_other_branch, case_1408, case_1412, case_kept, case_kept_attempts, case_kept_moved, case_new_head,
          case_old_head_pr, case_sweep_wired]
