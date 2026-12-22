@@ -3141,7 +3141,7 @@ capped_rework_why() {
     # A DISPUTED HEAD (ASK-7814): the last rework answered every finding at this head
     # with evidence and changed nothing. A rework here repeats that answer.
     current="$(_sha_norm "$current")"
-    [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$issue" "disputed_${current:0:12}" "" 2>/dev/null)" = "True" ] || return 0
+    [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$issue" "$(dispute_flag "$current" "$rec")" "" 2>/dev/null)" = "True" ] || return 0
     cap="$(wip_move_why "$issue" "$pr")"
     case "$cap" in
       cap\|*) printf "the last rework disputed the '%s' at PR #%s's head %s with evidence on the issue and changed nothing, and it is %s. cap-ladder.py's next rung reviews this head with a different reviewer (com.kipi.cap-ladder, every 2h)" \
@@ -3164,8 +3164,16 @@ capped_rework_why() {
 # fixture that is on main and in the tree at the head). Only at the cap: below it
 # the worker's own review runs and reads the reply on the issue. The flag is
 # keyed by the head, so a new push ends it; capped_rework_why is its reader.
+# dispute_flag <head> <verdict-record>: the ledger flag a dispute sets. KEYED BY THE
+# REVIEW, NOT ONLY THE HEAD (PR #1447 round 2, second seat): the consumer reviews
+# the same head with a different reviewer, and a head-only key held that new
+# verdict too. A new review rewrites the record, so its checksum is a new key.
+dispute_flag() {
+  printf 'disputed_%s_%s' "${1:0:12}" "$(cksum < "$2" 2>/dev/null | cut -d' ' -f1)"
+}
+
 dispute_why() {
-  local issue="$1" pr="$2" tree="$3" why="$4" head local_head dirty cap
+  local issue="$1" pr="$2" tree="$3" why="$4" head local_head dirty cap flag
   head="$(_sha_norm "$(pr_head_sha "$pr")")"
   local_head="$(_sha_norm "$(git -C "$tree" rev-parse HEAD 2>/dev/null)")"
   [ -n "$head" ] && [ "$head" = "$local_head" ] || return 1
@@ -3182,8 +3190,9 @@ $why
 
 **Next:** cap-ladder.py's next rung reviews this head with a different reviewer. The worker does not pick this PR again until its head moves." \
     --agent sana >/dev/null 2>&1 </dev/null || return 1
-  python3 "$LEDGER" "$ATTEMPTS" claim-flag "$issue" "disputed_${head:0:12}" >/dev/null 2>&1 </dev/null
-  [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$issue" "disputed_${head:0:12}" "" 2>/dev/null </dev/null)" = "True" ] || return 1
+  flag="$(dispute_flag "$head" "$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$pr")")"
+  python3 "$LEDGER" "$ATTEMPTS" claim-flag "$issue" "$flag" >/dev/null 2>&1 </dev/null
+  [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$issue" "$flag" "" 2>/dev/null </dev/null)" = "True" ] || return 1
   printf "the rework disputed the review of PR #%s at head %s (evidence on the issue); cap-ladder.py's next rung reviews it with a different reviewer" "$pr" "${head:0:8}"
 }
 
