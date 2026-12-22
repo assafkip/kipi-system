@@ -3,7 +3,7 @@
 
 Measured 2026-11-08: 50 parked across the dispatch targets, 50 unprobeable, 0
 clearable. Founder, 2026-11-08: "but what happens if nothing changed? the ticket
-just stays?" So at day 1 each unprobeable block takes a route by the capability
+just stays?" So at day 14 each unprobeable block takes a route by the capability
 its park comment names, and this pins every route.
 
 Drives route_unprobeable() in-process with a fake Linear (comments only), a
@@ -62,8 +62,7 @@ class FakeLinear:
 
 def load(td: Path, ladder: bool = True):
     """A temp copy of the module beside the real ledger and a fake cap-ladder.py."""
-    for f in ("capability_block_expiry.py", "attempts-ledger.py", "linear-sync.py", "linear_registry.py",
-              "exec_ticket_gate.py"):  # linear-sync complete runs its done_refusal (ASK-7322)
+    for f in ("capability_block_expiry.py", "attempts-ledger.py", "linear-sync.py", "linear_registry.py"):
         shutil.copy(HERE / f, td / f)
     if ladder:
         # The fake carries the REAL ladder's JOB, DEAD_TYPES and FOUNDER_RESOLVE_CTX
@@ -157,13 +156,13 @@ def review_round1(td: Path) -> None:
     check("round 1 minor: the park comment on page 2 is read (the cursor is walked)",
           out.startswith("unprobeable credential"), out)
 
-    # Round 1 major 2: an undated park never skips the 1-day wait.
+    # Round 1 major 2: an undated park never skips the 14 days.
     calls.clear()
     ls = FakeLinear({"ASK-63": [park_comment("nothing here can do it", "same")]})
     out = m.route_unprobeable(ls, "ASK-63", None, True, NOW)
-    first = not calls and not ledger(td).get("ASK-63") and "2026-11-09" in out
-    out2 = m.route_unprobeable(ls, "ASK-63", None, True, "2026-11-10T05:00:00+00:00")
-    check("round 1 major 2: an undated park starts its ROUTE_AFTER_DAYS the first night it is seen, then routes",
+    first = not calls and not ledger(td).get("ASK-63") and "2026-11-22" in out
+    out2 = m.route_unprobeable(ls, "ASK-63", None, True, "2026-11-23T05:00:00+00:00")
+    check("round 1 major 2: an undated park starts its 14 days the first night it is seen, then routes",
           first and ledger(td).get("ASK-63", {}).get("capout") is True, (out, out2))
 
     # PR #778 RCA: --founder-ask only records, so a sweep that filed an ask starts cap-ladder's ONE
@@ -194,7 +193,7 @@ def review_round1(td: Path) -> None:
     # The answered ask: a credential the founder granted is unblocked, never asked again.
     ask = m.credential_ask("ASK-65")
     # "answered before this park": an answer to an EARLIER park must not unblock
-    # this one, or a ticket whose grant never arrived re-enters every day.
+    # this one, or a ticket whose grant never arrived re-enters every 14 days.
     for case, resolved, at in (("answered", True, "2026-11-01T00:00:00+00:00"), ("open", False, ""),
                                ("answered before this park", True, "2026-09-01T00:00:00+00:00")):
         calls.clear()
@@ -347,7 +346,7 @@ def review_round2(td: Path) -> None:
     got = m.answered("ASK-66", ask, start)
     check("finding 1: answered() does not read cap-ladder's own moot resolution as the founder's answer",
           got is None, got)
-    # The ticket was reopened and is still parked: the moot row must not unblock
+    # The ticket was reopened and is still parked: the moot ask must not unblock
     # it, and must not sign the founder's name to a permanent comment.
     calls.clear()
     (td / "ladder.log").write_text("")
@@ -454,8 +453,7 @@ SITES = (
     ("route_unprobeable", ("progress", "requeue"), "flag", "route-claude", 2),
     ("route_unprobeable", ("progress", "requeue"), "", "route-cred", 2),
     ("route_unprobeable", (), "", "route-capout", 0),
-    ("route_merged", ("progress", "complete", "requeue"), "", "merged-approve", 2),
-    ("route_merged", ("requeue", "progress"), "", "merged-changes", 2),
+    ("route_merged", ("done", "progress"), "", "merged", 2),
 )
 # What the module may touch on the linear-sync module object: reads only.
 LS_READS = ("graphql", "LinearAPIError", "EXIT_NOOP")
@@ -575,8 +573,9 @@ class LoopLinear:
             return {"team": {"labels": {"nodes": [
                 {"id": "l-" + n, "name": n} for n in sorted(names)]}}}
         if "states(" in q:
-            return {"team": {"states": {"nodes": [{"id": "s-backlog", "name": "backlog", "type": "backlog",
-                                                   "position": 0}]}}}
+            return {"team": {"states": {"nodes": [
+                {"id": "s-backlog", "name": "backlog", "type": "backlog", "position": 0},
+                {"id": "s-completed", "name": "Done", "type": "completed", "position": 1}]}}}
         if "issue(" in q:
             if "labels" in q:
                 time.sleep(0.5)
@@ -595,12 +594,8 @@ t = mod("trt3", os.environ["ROUTE_TEST"])
 m = mod("cbe_r3", os.environ["ROUTE_MODULE"])
 if op == "clear":
     print(m.clear_block(ident, "path:/fixture", "fixture evidence"))
-elif op == "merged-approve":
-    print(m.route_merged(ident, {"url": "https://github.com/o/r/pull/1", "head": "a" * 40,
-                                 "files": ["src/x.py"], "verdict": "APPROVE"}, True))
-elif op == "merged-changes":
-    print(m.route_merged(ident, {"url": "https://github.com/o/r/pull/2", "head": "b" * 40,
-                                 "verdict": "REQUEST CHANGES", "findings": ["major: x (f.py:1)"]}, True))
+elif op == "merged":
+    print(m.route_merged(ident, "https://github.com/o/r/pull/1", True))
 else:
     print(m.route_unprobeable(t.FakeLinear({ident: [t.RACE_PARKS[op]]}), ident, t.OLD, True, t.NOW))
 '''
@@ -757,6 +752,117 @@ def review_round3(td: Path) -> None:
                       any(c[0] == "unblock" for c in c3), c3)
 
 
+def _load_live(td: Path, name: str):
+    spec = importlib.util.spec_from_file_location(name, str(td / "capability_block_expiry.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_only_a_merged_linked_pr_is_cleared_and_moved_to_done():
+    """ASK-7322: three blocked tickets, merged/open/no PR. Only merged is cleared."""
+    import contextlib
+    import io
+
+    with tempfile.TemporaryDirectory() as t:
+        td = Path(t)
+        load(td)
+        loop = LoopLinear()
+        try:
+            os.environ.update(KIPI_LINEAR_API_URL=loop.url, KIPI_LINEAR_API_KEY="fixture-key-not-a-secret",
+                              KIPI_LOCK_DIR=str(td / "locks"))
+            mod = _load_live(td, "cbe_merged_live")
+            for ident in ("ASK-M", "ASK-O", "ASK-N"):
+                loop.issues[ident] = {"labels": {"owner:sana", BLOCK}, "state": "started"}
+            attachments = {
+                "ASK-M": [{"url": "https://github.com/o/r/pull/1", "metadata": {"status": "merged"}}],
+                "ASK-O": [{"url": "https://github.com/o/r/pull/2", "metadata": {"status": "open"}}],
+                "ASK-N": [],
+            }
+
+            class LS:
+                class LinearAPIError(Exception):
+                    pass
+
+                EXIT_NOOP = 4
+
+                def graphql(self, query, variables):
+                    if "attachments" in query:
+                        return {"issue": {"attachments": {"nodes": attachments.get(variables["id"], [])}}}
+                    if "history(" in query:
+                        return {"issue": {"history": {"nodes": []}}}
+                    if "comments(" in query:
+                        return {"issue": {"comments": {"nodes": [], "pageInfo": {"hasNextPage": False}}}}
+                    if "teams(" in query:
+                        return {"teams": {"nodes": [{"id": "t"}]}}
+                    return {}
+
+            mod._load_linear_sync = lambda: LS()
+            board = [{"id": ident, "identifier": ident, "title": "t",
+                      "state": {"name": "In Progress", "type": "started"},
+                      "project": {"name": "kipi-system"},
+                      "labels": {"nodes": [{"id": "l-b", "name": BLOCK}]}}
+                     for ident in ("ASK-M", "ASK-O", "ASK-N")]
+            mod.blocked_issues = lambda ls, team, proj: board
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = mod.main(["--repo-project", "kipi-system", "--apply"])
+            out = buf.getvalue()
+            assert rc == 0, out
+            assert loop.removals.get("ASK-M") == 1, (out, loop.removals)
+            assert loop.issues["ASK-M"]["state"] == "completed", (out, loop.issues)
+            assert BLOCK not in loop.issues["ASK-M"]["labels"], loop.issues
+            assert any("Moving to Done" in c for c in loop.comments.get("ASK-M", [])), loop.comments
+            for ident in ("ASK-O", "ASK-N"):
+                assert loop.removals.get(ident, 0) == 0, (ident, out, loop.removals)
+                assert loop.issues[ident]["state"] == "started", (ident, loop.issues[ident])
+                assert BLOCK in loop.issues[ident]["labels"], (ident, loop.issues[ident])
+                assert not loop.comments.get(ident), (ident, loop.comments.get(ident))
+        finally:
+            loop.srv.shutdown()
+
+
+def test_merged_route_dry_run_writes_nothing():
+    with tempfile.TemporaryDirectory() as t:
+        td = Path(t)
+        load(td)
+        loop = LoopLinear()
+        try:
+            mod = _load_live(td, "cbe_merged_dry")
+            loop.issues["ASK-D"] = {"labels": {"owner:sana", BLOCK}, "state": "started"}
+            line, outcome = mod.route_merged("ASK-D", "https://github.com/o/r/pull/9", False)
+            assert outcome == "dry", (line, outcome)
+            assert "WOULD" in line, line
+            assert not loop.removals and not loop.comments, (loop.removals, loop.comments)
+            assert loop.issues["ASK-D"]["state"] == "started", loop.issues
+            assert BLOCK in loop.issues["ASK-D"]["labels"], loop.issues
+        finally:
+            loop.srv.shutdown()
+
+
+def test_a_failed_done_restores_the_block():
+    with tempfile.TemporaryDirectory() as t:
+        td = Path(t)
+        mod, _calls = load(td)
+        calls = []
+
+        def sync(verb, ident, *args):
+            calls.append((verb, ident, *args))
+            if verb == "unblock":
+                return 0, "removed"
+            if verb == "done":
+                return 1, "REFUSED: closeout gate"
+            if verb == "label":
+                return 0, "restored"
+            return 0, "ok"
+
+        mod._sync = sync
+        line, outcome = mod.route_merged("ASK-F", "https://github.com/o/r/pull/3", True)
+        assert outcome == "failed", (line, outcome)
+        assert "restored" in line, line
+        assert [c[0] for c in calls] == ["unblock", "done", "label"], calls
+
+
 def main() -> int:
     print("test_capability_route.py")
     if not SRC.exists():
@@ -773,12 +879,12 @@ def main() -> int:
         ls = FakeLinear({"ASK-570": [PARK + "Sana: the Write tool refuses .claude/settings.json"],
                          "ASK-148": [PARK + "Sana: the vendor login is missing for this account"],
                          "ASK-7": [PARK + "Sana: nothing here can do it"]})
-        out = m.route_unprobeable(ls, "ASK-7", "2026-11-08T12:00:00Z", True, NOW)
-        check("under ROUTE_AFTER_DAYS (1 day): no writes, and the line names the route date",
-              m.ROUTE_AFTER_DAYS == 1 and not calls and "2026-11-09" in out and not ledger(td).get("ASK-7"), out)
+        out = m.route_unprobeable(ls, "ASK-7", "2026-11-01T00:00:00Z", True, NOW)
+        check("under 14 days: no writes, and the line names the route date",
+              not calls and "2026-11-15" in out and not ledger(td).get("ASK-7"), out)
 
         out = m.route_unprobeable(ls, "ASK-570", OLD, True, NOW)
-        check("claude-write at day 1: unblocked, told the apply-claude-changes.sh path, requeued",
+        check("claude-write at day 14: unblocked, told the apply-claude-changes.sh path, requeued",
               ["unblock", "ASK-570", "blocked:capability"] in calls
               and any(c[0] == "progress" and "apply-claude-changes.sh" in c[2] for c in calls)
               and any(c[:2] == ["requeue", "ASK-570"] for c in calls), (out, calls))
@@ -790,7 +896,7 @@ def main() -> int:
 
         out = m.route_unprobeable(ls, "ASK-148", OLD, True, NOW)
         asks = lines(td, "ladder.log")
-        check("credential at day 1: one ask through cap-ladder.py --founder-ask, the label stays",
+        check("credential at day 14: one ask through cap-ladder.py --founder-ask, the label stays",
               any(a[:2] == ["--founder-ask", "ASK-148"] for a in asks)
               and not any(c[:2] == ["unblock", "ASK-148"] for c in calls), (out, asks))
         check("credential: the module never writes the status file itself (one writer)",
@@ -798,7 +904,7 @@ def main() -> int:
 
         calls.clear()
         out = m.route_unprobeable(ls, "ASK-7", OLD, True, NOW)
-        check("unknown at day 1: handed to cap-ladder.py as a capout, and unblocked",
+        check("unknown at day 14: handed to cap-ladder.py as a capout, and unblocked",
               ledger(td).get("ASK-7", {}).get("capout") is True
               and ["unblock", "ASK-7", "blocked:capability"] in calls, (out, calls))
 
@@ -814,7 +920,7 @@ def main() -> int:
               "REFUSED" in out, out)
         del os.environ["KIPI_LINEAR_API_URL"]
 
-        # MUTANT: a route that ignores the 1-day gate must turn the first case red.
+        # MUTANT: a route that ignores the 14-day gate must turn the first case red.
         src = (td / "capability_block_expiry.py").read_text()
         mut = src.replace("if now - start < timedelta(days=ROUTE_AFTER_DAYS):", "if False:", 1)
         # A renamed gate line made this mutant a silent no-op once (PR #668 round 2).
@@ -826,15 +932,22 @@ def main() -> int:
         mm._sync = lambda *a: (0, "ok")
         os.environ["CAP_LADDER_STATUS"] = str(td / "status.jsonl")
         out = mm.route_unprobeable(FakeLinear({"ASK-8": [PARK + "nothing"]}), "ASK-8",
-                                   "2026-11-08T12:00:00Z", True, NOW)
-        check("mutant: a route with no day gate acts on a 9-hour park (so the gate case can fail)",
-              "2026-11-09" not in out, out)
+                                   "2026-11-01T00:00:00Z", True, NOW)
+        check("mutant: a route with no 14-day gate acts on a 7-day park (so the gate case can fail)",
+              "2026-11-15" not in out, out)
     with tempfile.TemporaryDirectory() as t:
         review_round1(Path(t))
     with tempfile.TemporaryDirectory() as t:
         review_round2(Path(t))
     with tempfile.TemporaryDirectory() as t:
         review_round3(Path(t))
+    try:
+        test_only_a_merged_linked_pr_is_cleared_and_moved_to_done()
+        test_merged_route_dry_run_writes_nothing()
+        test_a_failed_done_restores_the_block()
+        check("ASK-7322: merged PR route, dry run, and Done-failure restore", True)
+    except Exception as exc:
+        check("ASK-7322: merged PR route, dry run, and Done-failure restore", False, repr(exc))
     print(f"\n{'FAIL' if FAILS else 'PASS'}: {len(FAILS)} failed")
     return 1 if FAILS else 0
 

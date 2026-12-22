@@ -347,6 +347,16 @@ stale_check() {
   # shas go to the log, which is free, not to the founder's phone, which is not.
   # page_clear on the healthy path below turns a recovery into silence and makes the
   # NEXT episode page immediately, which is what a per-sha key was reaching for.
+  # A MERGE MID-TICK IS NOT AN OUTAGE (ASK-7444). Measured 2026-12-20 to 12-21: 4
+  # ticks and 15 passes lost in 24 h, each to a PR that merged while the tick ran,
+  # and each filed this page into Sana's queue (ASK-7130). The verdict tells
+  # kipi-dispatch-pinned.sh to advance the checkout and run the pass again; when it
+  # says it will (KIPI_DISPATCH_STALE_RETRY=1) there is nothing to page about yet.
+  [ -z "${KIPI_DISPATCH_PASS_FILE:-}" ] || printf 'stale=1 entered= repos=0 dispatched=\n' > "$KIPI_DISPATCH_PASS_FILE" 2>/dev/null || true
+  if [ "${KIPI_DISPATCH_STALE_RETRY:-0}" = "1" ]; then
+    say "stale-check: the pinned wrapper advances the checkout and runs this pass again; no page"
+    return 1
+  fi
   page_once stale-checkout "kipi dispatch: paused -- this checkout is behind origin/main, so it will not dispatch (it would run superseded control code and auto-merge the result). Do: cd $REPO && git merge --ff-only origin/main. The loop resumes by itself once the checkout is current."
   return 1
 }
@@ -884,15 +894,90 @@ PACER_ROUTE_EOF
   return "$PACER_ROUTE_OFF_CLAUDE"
 }
 
+# --- EMPTY-REPO MEMORY:BEGIN (ASK-7444) --------------------------------------
+# A repo whose dry pick found 0 ready issues is left out of the rotation for an
+# hour. Measured 2026-12-20 to 12-21: 292 of 607 passes in 24 h ended "nothing
+# ready", 239 of them in six repos with no open tickets, about 30 s each, so they
+# made the tick longer and the 900 s wait after it pushed every next tick later.
+#
+# THE SOURCE IS THIS SCRIPT'S OWN LAST ANSWER, NOT A NEW QUERY. No write-free
+# per-repo ready count exists: `kipi work --ready-json` runs the brake, the fetch
+# and the base resolution (linear-worker.sh:362-380), and the plain dry pick's
+# out-of-repo line names Linear projects, not repos, so mapping it back would copy
+# the worker's route_of into a second place. A 0 from the dry pick this script
+# already runs costs nothing extra and means the same thing the pass would find.
+#
+# ONLY A COUNT OF 0 IS REMEMBERED. "nothing ready (3 ready issue)" is a repo held
+# by its WIP ceiling or a hold that can lift any minute; skipping it for an hour
+# would starve the busiest repo. The cost of the hour: a ticket made ready in an
+# empty repo waits up to EMPTY_REPO_TTL_S for its first pass.
+#
+# One writer (empty_repo_note, at the "nothing ready" exit), one reader (pick_list).
+EMPTY_REPOS_FILE="${KIPI_DISPATCH_EMPTY_FILE:-$HOME/.config/kipi/dispatch-empty-repos.tsv}"
+EMPTY_REPO_TTL_S="${KIPI_DISPATCH_EMPTY_TTL_S:-3600}"
+empty_repo_recent() {  # empty_repo_recent <name> -> 0 when its last 0-ready answer is inside the TTL
+  local now at
+  now="${KIPI_DISPATCH_NOW:-$(date +%s)}"
+  at="$(awk -F'\t' -v n="$1" '$1 == n { t = $2 } END { print t }' "$EMPTY_REPOS_FILE" 2>/dev/null)"
+  case "$at" in ''|*[!0-9]*) return 1 ;; esac
+  [ $((now - at)) -lt "$EMPTY_REPO_TTL_S" ]
+}
+empty_repo_note() {  # empty_repo_note <name> <ready count>: remember a 0, forget anything else
+  local now tmp
+  now="${KIPI_DISPATCH_NOW:-$(date +%s)}"
+  tmp="$EMPTY_REPOS_FILE.$$"
+  mkdir -p "$(dirname "$EMPTY_REPOS_FILE")" 2>/dev/null || true
+  # `if`, not `[ ] && printf`: as the group's last command a false test made the
+  # group fail, the mv never ran, and a repo that got tickets stayed skipped.
+  { awk -F'\t' -v n="$1" '$1 != n' "$EMPTY_REPOS_FILE" 2>/dev/null
+    if [ "$2" = "0" ]; then printf '%s\t%s\n' "$1" "$now"; fi
+  } > "$tmp" 2>/dev/null && mv -f "$tmp" "$EMPTY_REPOS_FILE" 2>/dev/null \
+    || { rm -f "$tmp" 2>/dev/null; say "empty-repo memory: could not write $EMPTY_REPOS_FILE; $1 will be asked again next pass"; }
+  return 0
+}
+# A 0 COUNTED WITH THIS REPO'S OWN TICKETS LEFT OUT IS NOT "EMPTY" (PR #1361 r1,
+# major). The worker drops KIPI_PICK_EXCLUDE ids before it counts, so a capacity
+# pass (its repo's live runs excluded) or a pass with a branch hold in this repo
+# can read 0 while the repo has ready work; measured 2026-12-18 to 12-21, 9 such
+# 0s were followed by a dispatch in the same repo inside the hour. So the memory is
+# written only when every excluded id is PLACED in another repo: by its branch-hold
+# row or by its row in the live-run ledger, the two files the exclusion is built
+# from. An id this cannot place, or a hold row with no repo, counts as this repo's:
+# the safe direction is asking again.
+#
+# CAPACITY PASSES COUNT TOO, BY THE SAME TEST (ASK-7444 follow-up). The first cut
+# refused every capacity pass. Live tick 2026-12-21 22:18Z: the rotation, shorter
+# by the skipped repos, never reached two client repos, so capacity passes
+# entered them, answered 0, and could never remember it; they would be asked every
+# tick. Their exclusion was two runs live in other repos, which the ledger places.
+empty_repo_count_is_whole() {  # empty_repo_count_is_whole <target path> <excluded ids...>
+  local target="$1" id where
+  shift
+  for id in "$@"; do
+    where="$( { awk -F'\t' -v i="$id" '$1 == i { print ($3 == "" ? "?" : $3) }' "${BRANCH_REFUSED_FILE:-/dev/null}"
+                awk -F'\t' -v i="$id" '$2 == i { print ($3 == "" ? "?" : $3) }' "${LIVE_LEDGER:-/dev/null}"; } 2>/dev/null)"
+    [ -n "$where" ] || return 1
+    printf '%s\n' "$where" | grep -qxF -e "$target" -e '?' && return 1
+  done
+  return 0
+}
+# --- EMPTY-REPO MEMORY:END ---
+
 # The rotation with every refused repo removed. Emits `name<TAB>path`.
 #
 # A REFUSED REPO IS SKIPPED, NOT A WALL. It drops out of the list and the rotation
 # carries on past it; a repo that is permanently unsafe must not stall the repos
 # behind it forever.
 pick_list() {
-  local name path remote out
+  local name path remote out empty=""
   while IFS=$'\t' read -r name path remote; do
     [ -n "$name" ] || continue
+    # Before the preflight on purpose: the preflight is part of what a known-empty
+    # repo costs (EMPTY-REPO MEMORY above).
+    if empty_repo_recent "$name"; then
+      empty="${empty:+$empty }$name"
+      continue
+    fi
     if [ "$path" = "$REPO" ]; then
       # The home repo skips repo-preflight (it is the checkout this runs from), but
       # NOT the kill switch. SCAR (ASK-5803): usage-pacer.py writes .kipi-no-dispatch
@@ -939,6 +1024,7 @@ pick_list() {
       refusal_note "$name" "$path" "${out:-FAIL unnamed: preflight exited non-zero with no output}" >/dev/null
     fi
   done < <(rotation)
+  [ -z "$empty" ] || say "skip $empty: 0 ready at the last pass inside ${EMPTY_REPO_TTL_S}s, not asked this pass (ASK-7444)"
   # The counted "REFUSED as client engagement repos" line that used to follow is
   # gone with the refusal it counted (RULE-2026-10-30-A). A client repo that fails
   # a remaining check is named by the REFUSED line above, like any other repo.
@@ -1107,9 +1193,13 @@ case "$DISPATCHED_TODAY" in ''|*[!0-9]*) DISPATCHED_TODAY=0 ;; esac
 if [ -n "$DAILY_MAX" ] && [ "$DISPATCHED_TODAY" -ge "$DAILY_MAX" ]; then
   # Say it once per day, not every 15 minutes -- a budget ceiling repeated 96
   # times is the cry-wolf failure, and this is not an error state anyway.
+  # NO PAGE (ASK-7444): page() files a Linear ticket for Sana, and this one said
+  # "Do: nothing". A ticket no builder can act on is refused by the founder ruling of
+  # 2026-12-21, so the cap says it in the log once and files nothing. The cap stays
+  # for the TEST lane only: it does no fleet work (last used 2026-07-30), holds no
+  # live ticket, and is the control test-dispatch-no-daily-cap.sh case 3 fires.
   if [ ! -f "$COUNT_FILE.paged" ]; then
     say "${LANE_TAG}DAILY CAP: $DISPATCHED_TODAY/$DAILY_MAX issues dispatched for budget day $BUDGET_DAY (lane=$DISPATCH_LANE), stopping until ${RESET_HOUR}:00 local"
-    page "kipi dispatch: hit the daily cap of $DAILY_MAX issues (~$((DAILY_MAX * MAX_ROUNDS * 2)) agent sessions). Not an error -- the loop is resting until ${RESET_HOUR}am, then it picks up again on its own. Do: nothing, or raise KIPI_DISPATCH_TEST_MAX to run more proofs."
     : > "$COUNT_FILE.paged"
   fi
   exit 0
@@ -1206,6 +1296,10 @@ if [ "${KIPI_FLEET_API_KEYS:-1}" != "0" ] && [ -f "$KEY_HELPER" ]; then
   esac
 fi
 
+# The cause, when it is memory (ASK-7790; the memory gate and the disk floor both print it): on 2026-12-21 the floor was swap, not
+# worktrees. memory_cause.py is the one wording the reaper and janitor share.
+MEMORY_CAUSE_PY="$REPO/q-system/.q-system/scripts/memory_cause.py"
+memory_cause() { python3 "$MEMORY_CAUSE_PY" </dev/null 2>/dev/null || echo "swap: could not read"; }
 # --- MEMORY GATE (ASK-4008) --------------------------------------------------
 # FILLING EVERY FREE REPO NEEDS A MEMORY BOUND. On 2026-11-08 about 16 parallel
 # claude processes (300 to 500 MB each) pushed swap to about 10 GB and the disk to
@@ -1300,20 +1394,13 @@ if { [ -n "$MEM_FREE" ] && [ "$MEM_FREE" -lt "$MEM_FREE_MIN" ]; } \
   # The adjusted values are what decided (ASK-4042 item 2): the raw reading alone
   # can sit under both floors and read as a gate that should have filled.
   say "memory gate: not filling a slot this tick (reading $MEM_NOW; adjusted free=${MEM_FREE:-?} procs=${MEM_PROCS:-?} for $UNSEEN_RUNS unseen run(s) of the $RESERVED_RUNS this tick started (memory reserved for all $RESERVED_RUNS); floors: free >= ${MEM_FREE_MIN}%, claude processes < $CLAUDE_PROCS_MAX); the next tick reads again"
-  # The page text carries no reading (PR #660 round 1, minor): page_once dedupes on
-  # the text, and a reading that moves one point a tick would page every tick.
-  page_once memory-gate "kipi dispatch: holding new runs, the Mac is short of memory. It resumes on its own when memory frees up; the reading is in dispatch.log."
+  # NO TICKET AND NO PAGE (founder ruling 2026-12-21, RULE-2026-12-21-NOUNBUILDABLE:
+  # "I don't want any tickets. Created that can't work. Uh, that no builder can
+  # fix."). Short memory is a machine condition: no builder changes a fleet file
+  # to free it, and this gate already holds and reads again next tick. This line,
+  # with the cause, is the record; it used to be page_once memory-gate.
+  say "memory gate: holding new runs, the Mac is short of memory; $(memory_cause). No ticket and no page; the next tick reads again."
   exit 0
-fi
-# Cleared only with headroom past the floor, so a reading that hovers at the line
-# does not re-arm the page every other tick (PR #660 round 1, minor). A tick in the
-# band between the floor and floor + 10 fills but keeps the episode open: the Mac
-# never got its headroom back, so a drop under the floor again is the same episode
-# and does not page again (ASK-4042 item 4, test-dispatch-fill-verdict.sh 8a). The
-# daily re-ping in page_once still bounds a long episode.
-if { [ -z "$MEM_FREE" ] || [ "$MEM_FREE" -ge $((MEM_FREE_MIN + 10)) ]; } \
-   && { [ -z "$MEM_PROCS" ] || [ "$MEM_PROCS" -le $((CLAUDE_PROCS_MAX - 3)) ]; }; then
-  page_clear memory-gate
 fi
 # --- END MEMORY GATE ---
 
@@ -1355,13 +1442,17 @@ fi
 # trees, never with --force), measure again, and if still under, dispatch
 # nothing. No ticket is claimed, counted or set aside, because a full disk is not
 # the ticket's fault. The next heartbeat (15 min) measures again and resumes by
-# itself. The page goes out once per episode (page_once) and clears when space
-# is back. A full disk stops the whole fleet, which is a build-killing break.
+# itself. NO TICKET AND NO PAGE (founder ruling 2026-12-21, ASK-7790: "Never
+# open a ticket on that stop"). On 2026-12-21 the low disk was macOS swap (17 GB
+# of swapfiles in /System/Volumes/VM), which no ticket builder can free, so the
+# page_once disk-floor ticket (ASK-7850) had no action. The DISK FLOOR line below
+# and the reaper run are the record and the automated action.
 # On a broken measurement (exit 2) the tick proceeds: `git worktree add` fails
 # loudly on a full disk anyway, and refusing on a bad reading would hold every
 # tick with nothing that clears it.
 DISK_FLOOR_PY="$REPO/q-system/.q-system/scripts/worktree-disk-floor.py"
 WORKTREE_REAPER="${KIPI_WORKTREE_REAPER:-$REPO/q-system/.q-system/scripts/worktree-reaper.py}"
+# memory_cause() is defined above the memory gate, which runs first.
 disk_floor_check() {
   [ -f "$DISK_FLOOR_PY" ] || { echo "disk-floor: $DISK_FLOOR_PY missing"; return 2; }
   python3 "$DISK_FLOOR_PY" --check </dev/null 2>>"$LOG"
@@ -1373,15 +1464,10 @@ if [ "$FLOOR_RC" -eq 1 ]; then
   FLOOR_LINE="$(disk_floor_check)"; FLOOR_RC=$?
 fi
 if [ "$FLOOR_RC" -eq 1 ]; then
-  say "DISK FLOOR: $FLOOR_LINE after the reaper ran. No dispatch this tick and no ticket touched; the next heartbeat measures again."
-  # The page text is fixed, so page_once's hash holds across ticks: a free-space
-  # number in it would change every tick and page again each time. The number is
-  # in the say line above.
-  page_once disk-floor "kipi dispatch: free disk is under the worktree floor even after the worktree reaper ran. Dispatch is holding: no ticket is touched, it measures again every 15 min, and it resumes by itself once space is back. Do: free disk space. The numbers are in ~/.config/kipi/dispatch.log, and what the reaper kept is in ~/.config/kipi/worktree-reaper.out."
+  say "DISK FLOOR: $FLOOR_LINE after the reaper ran; $(memory_cause). No dispatch this tick and no ticket touched; the next heartbeat measures again."
   exit 0
 fi
 [ "$FLOOR_RC" -eq 2 ] && say "disk floor: $FLOOR_LINE; proceeding (a full disk still fails git worktree add loudly)"
-page_clear disk-floor
 
 # --- WHICH REPO GETS THIS TURN -------------------------------------------
 # pick_list() has already refused every candidate that failed its preflight, so
@@ -2091,6 +2177,12 @@ fi
 
 if [ -z "$NEXT" ]; then
   say "nothing ready ($(printf '%s' "$WORK_OUT" | grep -oE '[0-9]+ ready issue' | head -1))"
+  # Only when the worker answered (rc 0) and printed a count: an infra failure or a
+  # changed line is no evidence the repo is empty, so it is asked again next pass.
+  READY_N="$(printf '%s' "$WORK_OUT" | grep -oE 'worker: [0-9]+ ready issue' | head -1 | grep -oE '[0-9]+')"
+  # shellcheck disable=SC2086  # PICK_EXCLUDE is one space-joined list of ids
+  [ "$WORK_RC" != "0" ] || [ -z "$READY_N" ] || ! empty_repo_count_is_whole "$TARGET_PATH" $PICK_EXCLUDE \
+    || empty_repo_note "$TARGET_NAME" "$READY_N"
   exit 0
 fi
 

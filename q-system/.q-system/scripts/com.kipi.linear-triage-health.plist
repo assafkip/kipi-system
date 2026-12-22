@@ -13,20 +13,22 @@
      script it runs read as an inert engine to the capability gate because nothing in
      the repo references it.
 
-     WHY 09:00 DAILY, AND WHY THE APPLY FLAG IS ON.
+     WHY EVERY 2 HOURS, AND WHY THE APPLY FLAG IS ON.
 
-     Daily rather than hourly because the numbers move on a human timescale; an
-     hourly meter on a queue that changes daily is a cry-wolf generator. 09:00 local
-     puts the read before the 03:00 DoR drafter's output has been sitting all day and
-     before the 16:00 digest, so the digest reports a board this already looked at.
+     Every 2 hours since ASK-7755 (2026-12-21). The daily read was the old answer to
+     "the numbers move on a human timescale", and it stopped being true: the open
+     count went 251 to 563 between two 09:00 reads with no alarm. This run now writes
+     ~/.config/kipi/queue-depth.json, which the intake and dispatcher lanes read and
+     treat as stale past 6 hours, so the cadence has to sit well inside that. The
+     growth rule needs 3 consecutive reads, about 6 hours of a queue that only grows.
 
      The apply flag lets it write dormancy comments. That is safe to automate in a way
      closing is not: the comment is idempotent (DORMANT_MARKER is checked per issue
      before writing) and it changes no state. Nothing here closes an issue.
 
-     THE ALERT IS SELF-LIMITING. It fires only on a threshold breach, and
-     slack-notify.sh dedupes by alert SHAPE with every digit stripped, so a daily
-     breach collapses onto ONE ticket with a counter rather than one ticket a day.
+     THE ALERT IS SELF-LIMITING. It fires only when a NEW breach shape appears (the
+     depth file keeps the last read's shapes, digits stripped), so a breach that only
+     repeats every 2 hours writes the depth file and files nothing.
      The script also excludes its own tickets from its own counts.
 
      Install: bash q-system/.q-system/scripts/install-plist.sh com.kipi.linear-triage-health -->
@@ -47,9 +49,8 @@
          did for 19 days before anyone noticed (ASK-718). -->
     <string>python3 __KIPI_REPO__/q-system/.q-system/scripts/linear-triage-health.py --apply</string>
   </array>
-  <!-- Local 09:00. launchd calendar intervals are LOCAL time, so this is 9am
-       Pacific year-round without tracking PST/PDT. -->
-  <key>StartCalendarInterval</key><dict><key>Hour</key><integer>9</integer><key>Minute</key><integer>0</integer></dict>
+  <!-- Every 2 hours (ASK-7755). -->
+  <key>StartInterval</key><integer>7200</integer>
   <key>RunAtLoad</key><false/>
   <key>StandardOutPath</key><string>__HOME__/.local/state/kipi/kipi-system/logs/linear-triage-health.out.log</string>
   <key>StandardErrorPath</key><string>__HOME__/.local/state/kipi/kipi-system/logs/linear-triage-health.err.log</string>

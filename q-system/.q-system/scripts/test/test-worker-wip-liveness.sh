@@ -62,7 +62,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 LOG = os.environ["FIXTURE_LOG"]
 NOW = datetime.now(timezone.utc)
-NAMES = {"backlog": "Backlog", "started": "In Progress", "completed": "Done"}
+NAMES = {"backlog": "Backlog", "started": "In Progress", "completed": "Done", "canceled": "Canceled"}
 ALERT = "\n<!-- kipi-alert-fingerprint: fixture-fp -->"
 
 
@@ -90,6 +90,7 @@ TICKETS = [issue("ASK-900", "backlog")]
 TICKETS.append(issue("ASK-2810", "started", MONTH))               # PR 543
 TICKETS.append(issue("ASK-2058", "started", MONTH, alert=True))   # PR 559
 TICKETS.append(issue("ASK-3574", "completed", MONTH))             # PR 584
+TICKETS.append(issue("ASK-3575", "canceled", MONTH))              # PR 1308 (L18)
 for n in (3823, 3821, 3827, 3830, 3829):                          # the 5 lanes
     TICKETS.append(issue("ASK-%d" % n, "backlog"))
 TICKETS.append(issue("ASK-971", "started", 1))                    # a LIVE lane
@@ -102,6 +103,8 @@ TICKETS.append(issue("ASK-984", "started", 1))
 TICKETS.append(issue("ASK-985", "started", None, dor=False))
 # L15e (ASK-4068): started, start stamp unreadable, nothing else wrong.
 TICKETS.append(issue("ASK-986", "started", None))
+# L15f (ASK-7814): started 1h ago by a lane whose lane-mark.py marker has ENDED.
+TICKETS.append(issue("ASK-987", "started", 1))
 # L16 (ASK-4111): PR #666 as it was at 2026-11-09T00:36:40Z. Its ticket ASK-4011
 # was in Backlog (a failed run put it there at 23:55:28Z) and Linear kept its
 # start stamp, 6.5h old. Ready by the picker, so the PR-side kinds judged it.
@@ -117,6 +120,11 @@ BOARD = {i["identifier"]: i for i in TICKETS}
 ATTACH = {"uuid-ASK-2810": [pr("sana/ask-2810", 543)],
           "uuid-ASK-2058": [pr("sana/ask-2058", 559)]}
 for n in (901, 902, 903, 904, 905, 961, 962, 963, 964, 965):
+    ATTACH["uuid-ASK-%d" % n] = [pr("sana/ask-%d" % n, n)]
+# L18 (ASK-3866): the worker-own PRs of the approved-at-head tick, one ticket each.
+for n in (1301, 1302, 1304, 1305, 1306, 1307, 1309):
+    TICKETS.append(issue("ASK-%d" % n, "started", MONTH))
+    BOARD["ASK-%d" % n] = TICKETS[-1]
     ATTACH["uuid-ASK-%d" % n] = [pr("sana/ask-%d" % n, n)]
 
 
@@ -197,7 +205,8 @@ ledger_seed() {  # ledger_seed <path>
   python3 - "$1" <<'LEDGER'
 import json, sys
 rows = {"ASK-%d" % n: {"rounds": 1, "count": 1}
-        for n in (2810, 2058, 901, 902, 903, 904, 905, 961, 962, 963, 964, 965, 992, 993)}
+        for n in (2810, 2058, 901, 902, 903, 904, 905, 961, 962, 963, 964, 965, 992, 993,
+                  1301, 1302, 1304, 1305, 1306, 1307, 1309)}
 json.dump(rows, open(sys.argv[1], "w"), indent=2)
 LEDGER
 }
@@ -206,6 +215,8 @@ ledger_seed "$STATE/linear-worker-attempts.json"
 # Written by the real producer, lane-mark.py.
 LANES="$WORK/lanes"; mkdir -p "$LANES"
 KIPI_LANES_DIR="$LANES" python3 "$REPO_SCRIPTS/lane-mark.py" start ASK-992 --agent fixture-lane --hours 6 >/dev/null
+KIPI_LANES_DIR="$LANES" python3 "$REPO_SCRIPTS/lane-mark.py" start ASK-987 --agent fixture-lane --hours 6 >/dev/null
+KIPI_LANES_DIR="$LANES" python3 "$REPO_SCRIPTS/lane-mark.py" end ASK-987 >/dev/null
 
 # --- review records, keyed the way the worker keys them ----------------------------
 # shellcheck disable=SC1091
@@ -709,6 +720,18 @@ REL15D="$(releases "$WORK/l15d.out")"
   && grep -q 'backstop releases PR #961' "$WORK/l15d.out" \
   && ok "L15d: a live PR past the age bar is never the backstop's pick; the wait names the oldest counted PR, #961" \
   || bad "L15d: the backstop never takes a live PR" "releases: ${REL15D:-none}. $(grep 'WIP ceiling' "$WORK/l15d.out" | head -1 | cut -c1-300)"
+# L15f (ASK-7814). AN ENDED LANE MARK ENDS THE LANE WINDOW IN THE WIP WALK TOO.
+# Real case, 2026-12-22 2:39 AM PT: "8 more left out as lane-live (ceiling 5)"
+# named #1409 and #1447 "inside the 24h lane window" after their marks ended at
+# 1:33 and 2:32 AM PT, so both sat outside the count and outside every exit.
+prs "$WORK/ended.prs" "987:sana/ask-987:2026-09-28T12:00:00Z" "${TODAY[@]}"
+run_worker "$WORKER" "$WORK/ended.prs" "$WORK/l15f.out" --limit 1
+if ! grep -q 'left out as lane-live:.*#987 (ASK-987)' "$WORK/l15f.out" \
+   && grep -q '#987' "$WORK/l15f.out"; then
+  ok "L15f: a PR whose lane mark ended is counted, not left out as lane-live"
+else
+  bad "L15f: an ended lane mark ends the lane window" "$(grep 'lane-live\|WIP ceiling' "$WORK/l15f.out" | head -3 | cut -c1-500 | tr '\n' '|')"
+fi
 # L15e (ASK-4068, PR #671 delta major). A started ticket whose start stamp cannot
 # be read, with nothing else wrong, is held, not live: past the age bar the
 # backstop takes it, so it never sits at the ceiling with no coded exit. Four
@@ -827,6 +850,84 @@ if mutate "$L17B" 'r["live"] = ""'; then
 else
   bad "mutant L17b: anchor" "the WIP walk has no live check to cut"
 fi
+restore
+
+# ============================================================================
+# L18. APPROVED AT ITS HEAD WAITS ON GITHUB (ASK-3866, 2026-12-21)
+# ============================================================================
+# #1304 was closed as cap ("4 of 3 usable rounds") while approved on its current
+# head with auto-merge armed; #1346 (sana/review-escape-diff, no ticket id) as
+# not-on-board. Both waited only on CI. One dry tick, oldest first: five PRs
+# approved at their head are kept and named, the five that are not keep today's
+# kind, the oldest of those is released, and the movable #1307 is still reworked.
+# The exit for an approved PR that never merges is the backstop: L5 above
+# releases the 4-day-old approved #961, which now takes this same path.
+for n in 1301 1300 1310; do review "$n" "APPROVE" 3 CLEAN; done   # capped / completed ticket / lane
+review 1302 "APPROVE" 1 CLEAN                                     # out of attempts
+review 1303 "APPROVE" 1 BLOCKED                                   # the #1346 shape, CI running
+review 1309 "APPROVE" 3 CLEAN                                     # capped, record has no head_sha
+printf '{"verdict": "APPROVE", "degraded": false}\n' > "$STATE/pr-reviews/$(artifact_key "$SLUG" 1309).verdict.json"
+review 1304 "APPROVE" 3 CLEAN moved                               # capped, head moved after the approval
+review 1305 "APPROVE" 3 DIRTY                                     # capped, conflicting
+review 1306 "REQUEST CHANGES" 3 CLEAN                             # capped, not approved
+review 1308 "APPROVE" 1 CLEAN                                     # its ticket was canceled
+review 1307 "REQUEST CHANGES" 1 CLEAN                             # movable
+prs "$WORK/approved.prs" "1301:sana/ask-1301:2026-10-01T12:00:00Z" "1302:sana/ask-1302:2026-10-02T12:00:00Z" \
+    "1303:sana/review-escape-diff:2026-10-03T12:00:00Z" "1300:sana/ask-3574:2026-10-04T12:00:00Z" \
+    "1310:sana/ask-3830-approved-lane:2026-10-05T12:00:00Z" "1309:sana/ask-1309:2026-10-06T12:00:00Z" \
+    "1304:sana/ask-1304:2026-10-07T12:00:00Z" "1305:sana/ask-1305:2026-10-08T12:00:00Z" \
+    "1306:sana/ask-1306:2026-10-09T12:00:00Z" "1308:sana/ask-3575:2026-10-10T12:00:00Z" \
+    "1307:sana/ask-1307:2026-10-11T12:00:00Z"
+APS="$WORK/state-approved"; fresh_state "$APS"
+python3 - "$APS/linear-worker-attempts.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); d["ASK-1302"] = {"rounds": 3, "count": 3}
+json.dump(d, open(sys.argv[1], "w"), indent=2)
+PY
+approved_case() {  # approved_case <worker> <out> -> prints the problems, none when the rule holds
+  WIP_STATE="$APS" run_worker "$1" "$WORK/approved.prs" "$2" --limit 1
+  local n
+  [ "$(releases "$2")" = "[dry] would release PR #1309 (cap);" ] || echo "release: $(releases "$2")"
+  for n in "1301 (ASK-1301)" "1302 (ASK-1302)" "1303 (sana/review-escape-diff)" "1300 (ASK-3574)" \
+           "1310 (sana/ask-3830-approved-lane)"; do
+    grep -qF "WIP release: keeps PR #$n: approved at its head" "$2" || echo "not kept: #$n"
+  done
+  for n in 1309 1304 1305 1306 1308; do
+    grep -q "keeps PR #$n " "$2" && echo "kept: #$n"
+  done
+  grep -q '\[dry\] would work ASK-1307 .*rework PR #1307' "$2" || echo "the movable #1307 is not reworked"
+}
+P18="$(approved_case "$WORKER" "$WORK/l18.out")"
+[ -z "$P18" ] \
+  && ok "L18: approved at head is kept (cap, attempts, not-on-board, completed ticket, lane); moved head, conflict, no head_sha, not approved, canceled ticket keep today's exit; #1307 is reworked" \
+  || bad "L18: approved at its head waits on GitHub" "$(printf '%s' "$P18" | tr '\n' '|') $(grep 'WIP ceiling: passed' "$WORK/l18.out" | cut -c1-900)"
+grep -q 'passed over, oldest first: .*#1304 (ASK-1304): at the review round cap.*#1305 (ASK-1305): at the review round cap.*#1306 (ASK-1306): at the review round cap.*#1308 (ASK-3575): ticket is Canceled' "$WORK/l18.out" \
+  && ok "L18b: the PRs not kept keep their kind: #1304 #1305 #1306 cap, #1308 ticket-closed" \
+  || bad "L18b: today's kinds for the PRs not kept" "$(grep 'WIP ceiling: passed' "$WORK/l18.out" | cut -c1-900)"
+
+# L18m. One mutant per decision point, each must turn L18 red.
+l18_mutant() {  # l18_mutant <name> <old> <new>
+  restore
+  if mutate "$2" "$3"; then
+    [ -n "$(approved_case "$MUT/linear-worker.sh" "$WORK/m18.out")" ] \
+      && ok "mutant killed: $1" || bad "mutant survived: $1" "$(grep 'WIP ceiling' "$WORK/m18.out" | head -1 | cut -c1-300)"
+  else
+    bad "mutant anchor: $1" "the line moved"
+  fi
+}
+l18_mutant "approval asked after the cap (#1301 is released as cap)" \
+  '  approved_head_why "$pr" && return 0
+' ''
+l18_mutant "a hold skips the approval question (#1303 is released as not-on-board)" \
+  'w_ap="$(approved_head_why "$w_pr")" && w_why="$w_ap" ;;' ':;;'
+l18_mutant "an absent head_sha reads as approved (#1309 is kept)" \
+  '[ -n "$reviewed" ] || return 1' ':'
+l18_mutant "a moved head or a conflict reads as approved (#1304 #1305 kept)" \
+  '[ "$g" = "10" ] || return 1' '[ "$g" != "0" ] || return 1'
+l18_mutant "a canceled ticket's PR is spared (#1308 kept)" \
+  'ticket-closed:completed)' 'ticket-closed:*)'
+l18_mutant "the kept PR is not named" \
+  '[ "$w_kind" = "approved" ] && ' '[ "$w_kind" = "x" ] && '
 restore
 
 # ============================================================================

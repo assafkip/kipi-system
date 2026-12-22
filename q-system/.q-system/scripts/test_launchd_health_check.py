@@ -10,6 +10,7 @@ Run: python3 test_launchd_health_check.py   (exit 0 = pass, 1 = fail)
 import contextlib
 import importlib.util
 import io
+import json
 import os
 import subprocess
 import sys
@@ -116,6 +117,70 @@ check("a paused label that starts FAILING still pings",
 # the ledger reader must ignore comments and blanks, like every other kipi list
 _paused = wd.load_paused_labels()
 check("load_paused_labels returns a set", isinstance(_paused, set), True)
+
+# --- a paused job that is still a route consumer is RED (ASK-7558) -----------
+# A pause is a deliberate stop, but a producer still naming that job as its
+# consumer means new tickets are routed to a dead job. One red row per paused
+# label, even when several producer rows name it.
+_pc_tmp = Path(tempfile.mkdtemp())
+_pc_agents = _pc_tmp / "LaunchAgents"
+_pc_agents.mkdir()
+_pc_label = "com.kipi.linear-route-decide"
+_pc_ghost = "com.kipi.ghost-consumer"  # paused and named, but its plist is gone
+(_pc_agents / f"{_pc_label}.plist").write_text("<plist/>")
+_pc_paused = _pc_tmp / "launchd-paused.txt"
+_pc_paused.write_text(f"{_pc_label}  # paused for credit\n{_pc_ghost}\n")
+_pc_producers = _pc_tmp / "ticket-producers.json"
+_pc_producers.write_text(json.dumps({"producers": [
+    {"id": "chief-routine-runs",
+     "consumer": "q-system/.q-system/scripts/linear-route-decide.py",
+     "action": "routes it to the agent that fixes the chief code path it names"},
+    {"id": "chief-radar",
+     "consumer": "q-system/.q-system/scripts/linear-route-decide.py",
+     "action": "routes it to the agent that fixes the chief code path it names"},
+    {"id": "ghost",
+     "consumer": "q-system/.q-system/scripts/ghost-consumer.py",
+     "action": "consumes the ticket and merges the change"},
+]}))
+_pc_missing = object()
+_pc_saved = (wd.LAUNCH_AGENTS, wd.PAUSED_LABEL_FILES, wd.job_status,
+             getattr(wd, "PRODUCERS_FILE", _pc_missing), wd.stale_copy_problems)
+wd.LAUNCH_AGENTS = _pc_agents
+wd.PAUSED_LABEL_FILES = (_pc_paused,)
+wd.PRODUCERS_FILE = _pc_producers
+wd.job_status = lambda _label: ("not_loaded", None)
+wd.stale_copy_problems = lambda: []
+try:
+    _pc_problems = wd.discover_problems()
+finally:
+    (wd.LAUNCH_AGENTS, wd.PAUSED_LABEL_FILES, wd.job_status,
+     wd.PRODUCERS_FILE, wd.stale_copy_problems) = _pc_saved
+_pc_rows = [p for p in _pc_problems if p[0] == _pc_label]
+check("a paused job named as a route consumer is red", len(_pc_rows), 1)
+check("the red row is not the ordinary paused kind",
+      _pc_rows[0][1] if _pc_rows else None, "paused_consumer")
+check("the red row says RED and that the consumer is still named",
+      ("RED" in (_pc_rows[0][2] if _pc_rows else ""),
+       "consumer" in (_pc_rows[0][2] if _pc_rows else "")), (True, True))
+_pc_ghost_rows = [p for p in _pc_problems if p[0] == _pc_ghost]
+check("a named paused consumer with no plist still gets one red row",
+      [(p[1], "consumer" in p[2]) for p in _pc_ghost_rows],
+      [("paused_consumer", True)])
+# The red row stays visible in the report, but it does not page: the ticket
+# gate routes new tickets around the paused consumer, so a 6-hourly page for
+# a deliberate, documented pause is noise. A real dark job still gets through.
+check("a paused consumer is visible but never paged",
+      wd.problems_to_ping([(_pc_label, "paused_consumer", wd.PAUSED_CONSUMER_DETAIL)], {}, now),
+      [])
+check("a paused consumer stays silent even after the TTL",
+      wd.problems_to_ping([(_pc_label, "paused_consumer", wd.PAUSED_CONSUMER_DETAIL)],
+                          {_pc_label: {"pinged_at": 0, "kind": "paused_consumer"}}, now),
+      [])
+check("a real dark job still pages alongside a paused consumer",
+      wd.problems_to_ping([(_pc_label, "paused_consumer", wd.PAUSED_CONSUMER_DETAIL),
+                           ("dark-one", "not_loaded", "installed but not running")],
+                          {}, now),
+      [("dark-one", "not_loaded", "installed but not running")])
 
 # --- dry-run flag parsing (ASK-181) ------------------------------------------
 # THE REPRODUCER: the old test was `"--dry" in sys.argv`, an exact string match, so

@@ -180,7 +180,7 @@ def sustained_defers(fp: str, observations: int) -> bool:
 BUDGET_GLOBAL_PER_DAY = 25
 BUDGET_PER_DETECTOR_PER_DAY = 2
 
-# Security, data loss, a red main, the disk floor. Code, not config: a class
+# Security, data loss, a red main, the queue's own alarms. Code, not config: a class
 # that pages through any budget is a decision, and a decision is reviewed. The
 # security branch is the same words is_noise's override trusts.
 _BUDGET_EXEMPT = re.compile(
@@ -188,8 +188,15 @@ _BUDGET_EXEMPT = re.compile(
     # The drain's own escalation names an alert about to be lost.
     r"|data loss|lost data|a queued alert failed \d+ retries"
     r"|red on (?:origin/)?main|main is red"
-    # [^\n], not [^.]: "9.0 GB free ... (floor 20 GB)" has a dot in between.
-    r"|disk full|disk[^\n]{0,80}\bfloor\b|\bfloor\b[^\n]{0,80}disk"
+    # THE QUEUE'S OWN ALARMS (ASK-7789, 2026-12-21). Over the queue line every
+    # budgeted alert digests, and these two were budgeted, so the two signals
+    # that say the queue is out of hand vanished into the digest exactly when it
+    # was. Matched on each producer's own words: linear-triage-health.py
+    # breaches() and queue-throughput-watch.py escalation_line().
+    r"|open non-held over the line of \d+"
+    r"|queue-throughput-watch \(ASK-7755\): the queue stopped shipping"
+    # No disk entry: free-disk levels never file (RULE-2026-12-21-NODISKTICKET),
+    # and no_consumer() refuses them before this list is read.
     # RULE-2026-12-16-LOUDCAP: a model-gate cap that refuses calls stops a job's work for the
     # day. 2026-12-17 its one alert was digested and an agent found the cap hours later.
     # model_gate.check sends it once per job per day, so this cannot flood.
@@ -231,11 +238,120 @@ def budget_class(message: str) -> str:
     return "budgeted"
 
 
-def budget_admits(tally: dict, detector: str, klass: str) -> tuple[bool, str]:
+# THE QUEUE-DEPTH TERM (ASK-7789 intake lane, 2026-12-21).
+#
+# why: every limit above is a per-day counter. 25 a day here plus 25 a day in
+# chief is a standing allowance of up to 50 new alert tickets a day against 37
+# Done a day from all sources, so the budget capped a flood and still
+# guaranteed growth: 126 open on 12-13 to 574 on 12-21 with every budget in
+# force. Over the line, a budgeted alert goes to the digest it already uses
+# when the day's budget is spent. Exempt (security, main red, data loss, the
+# queue's own depth and yield alarms) and spillover still file (a disk level is
+# refused before this, RULE-2026-12-21-NODISKTICKET): the founder, 2026-12-15, "it shouldn't keep the
+# instances from opening tickets for actual work".
+#
+# The number is not ours. linear-triage-health.py's update_depth() is the one
+# writer of the file (ASK-7755) and owns the line (QUEUE_DEPTH_LINE there);
+# this reads its `over_line` so the two can never disagree about where it is.
+QUEUE_DEPTH_FILE = os.path.expanduser("~/.config/kipi/queue-depth.json")
+# A depth read older than this is ignored and the alert is judged on the day's
+# budget alone. Fail toward filing: a writer that died must not mute the fleet.
+QUEUE_DEPTH_MAX_AGE_HOURS = 6
+
+
+def queue_depth_path() -> str:
+    """The override, else the live file, but the live file ONLY when this run's
+    state dir is the production one. Every test redirects _state_dir (the
+    isolated_state fixtures), so a test reads `<tmp>/queue-depth.json` and can
+    never pick up the live board's depth; the retry-queue guard draws the same
+    line with the same two functions."""
+    override = os.environ.get("KIPI_QUEUE_DEPTH_FILE", "").strip()
+    if override:
+        return override
+    if _state_dir() == _default_state_dir():
+        return QUEUE_DEPTH_FILE
+    return os.path.join(_state_dir(), "queue-depth.json")
+
+
+def read_queue_depth(now: float, path: str | None = None) -> tuple[dict | None, str | None]:
+    """(depth, note). depth is {"over_line", "open_non_held", "line"} from a fresh
+    file, else None with a one-line note saying why it was ignored."""
+    path = path or queue_depth_path()
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        ts = datetime.datetime.fromisoformat(str(data["ts"]).replace("Z", "+00:00"))
+        age = now - ts.timestamp()
+    except FileNotFoundError:
+        return None, f"queue depth: {path} missing; judged on the day's budget only"
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return None, (f"queue depth: {path} unreadable ({type(exc).__name__}); "
+                      "judged on the day's budget only")
+    # A stamp from the future is as unusable as an old one (a fixture clock, a
+    # skewed writer); five minutes covers honest skew.
+    if age > QUEUE_DEPTH_MAX_AGE_HOURS * 3600 or age < -300:
+        return None, (f"queue depth: {path} is {age / 3600:.1f}h old (limit "
+                      f"{QUEUE_DEPTH_MAX_AGE_HOURS}h); judged on the day's budget only")
+    return {"over_line": data.get("over_line") is True,
+            "open_non_held": data.get("open_non_held"),
+            "line": data.get("line")}, None
+
+
+# A REPEAT ON A LATER DAY IS NOT A FLOOD (ASK-7789 intake lane, 2026-12-22).
+#
+# why: over the queue line every NEW shape digests, and _digest gives the shape
+# no issue_id, so a job that fails again the next day is a new shape again and
+# digests again. The daily consulting sync failed 12-18, 19, 20 and 21 and no
+# builder saw it. Measured on the digest tickets' own comments (ASK-6810, 6817,
+# 7066, 7162: every digest since the first, 2026-12-10 to 12-22, 305 entries):
+# 234 shapes, 56 digested on 2+ distinct days, and 51 of the 56 never had a
+# ticket of their own. 47 of the 56 name a ticket as their subject
+# (critical-stall's "critical ticket ASK-n", converge ASK-n, dispatch skip
+# ASK-n): that ticket is already in the queue, so a second ticket would be the
+# flood. The other 9 are the persistent ones, at most 6 on any day.
+#
+# So a repeat leaves the digest when: budgeted, digested on an earlier day in
+# the last REPEAT_WINDOW_DAYS, and naming no ticket as its subject. It skips
+# only the queue-line term; the day budget (25 fleet-wide, 2 per detector)
+# still applies, so a detector repeating across many worktrees stays bounded.
+# A machine condition never gets here: no_consumer() refuses it first
+# (RULE-2026-12-21-NOUNBUILDABLE).
+REPEAT_WINDOW_DAYS = 7
+# "(ASK-3816)" right after a detector's name is its provenance, not a subject.
+_PROVENANCE_ID = re.compile(r"\(\s*[A-Z][A-Z0-9]*-\d+\s*\)")
+_TICKET_ID = re.compile(r"\b[A-Z][A-Z0-9]*-\d+\b")
+
+
+def names_ticket_subject(message: str) -> bool:
+    """True when the line is about a ticket that already exists."""
+    return bool(_TICKET_ID.search(_PROVENANCE_ID.sub(" ", message or "")))
+
+
+def persistent_repeat(prior: dict, message: str, now: float) -> str:
+    """'' or why this budgeted alert is a persistent repeat (see above)."""
+    earlier = str((prior or {}).get("digested_day") or "")
+    if not earlier or names_ticket_subject(message):
+        return ""
+    try:
+        gap = (datetime.date.fromisoformat(_budget_day(now))
+               - datetime.date.fromisoformat(earlier)).days
+    except ValueError:
+        return ""
+    if 1 <= gap <= REPEAT_WINDOW_DAYS:
+        return f"persistent repeat: digested {earlier}, again {gap} day(s) later"
+    return ""
+
+
+def budget_admits(tally: dict, detector: str, klass: str,
+                  depth: dict | None = None) -> tuple[bool, str]:
     """(admit, reason). `tally` is today's {"global": n, "detectors": {d: n}}
-    BEFORE this alert. Pure, so the replay and the tests call this exact rule."""
+    BEFORE this alert; `depth` is read_queue_depth's dict or None. Pure, so the
+    replay and the tests call this exact rule."""
     if klass in ("spillover", "exempt"):
         return True, klass
+    if depth and depth.get("over_line"):
+        return False, (f"queue over the line: {depth.get('open_non_held', '?')} open "
+                       f"non-held, line {depth.get('line', '?')}")
     used = int(tally.get("global", 0))
     if used >= BUDGET_GLOBAL_PER_DAY:
         return False, f"global budget {BUDGET_GLOBAL_PER_DAY} a day used"
@@ -334,11 +450,6 @@ _ROLLUP_LISTS = [
     # run; the condition does not, so one condition stays one ticket.
     re.compile(r"(linear-triage-health:.*?drain is owner:sana -> kipi-dispatch\.sh\.).*()$",
                re.DOTALL),
-    # worktree-reaper.py alarm() (ASK-7790): the kept trees by size ride after
-    # the fixed head so the ticket says what can be freed. Names and sizes move
-    # every run; the low-disk condition does not, so it stays one ticket.
-    re.compile(r"(\[disk-floor\] free disk space on this mac is under the .*?"
-               r"worktree-reaper\.out)\b.*()$", re.DOTALL),
 ]
 
 
@@ -1270,7 +1381,221 @@ def no_consumer(message: str, fp: str = "") -> str:
     """
     v = _gate().consumer_verdict(title_for(message), _alert_description(message, fp),
                                  os.path.abspath(__file__))
-    return "" if v["ok"] else "; ".join(v["reasons"])
+    if not v["ok"]:
+        return "; ".join(v["reasons"])
+    try:
+        return no_builder_target(message, fp)
+    except Exception as exc:
+        # PR #1405 review r1, major: a crash here must not read as a refusal or
+        # kill intake. Fail toward filing, said on stderr so the job log shows it:
+        # a broken second gate must not mute the fleet (the queue-depth rule).
+        print(f"alert-to-linear: builder-target check failed ({exc.__class__.__name__}: {exc}); "
+              f"judged on the consumer verdict alone", file=sys.stderr)
+        return ""
+
+
+# RULE-2026-12-21-NOUNBUILDABLE (founder, 2026-12-21, by voice): "I don't want
+# any tickets. Created that can't work. Uh, that no builder can fix."
+#
+# why: the consumer check above proves the ROW names a consumer and an action,
+# and this row's action ("fixes the code path the alert names") is true only
+# when the alert names one. Measured 2026-12-22 (PR #1416, the verifier's replay
+# of 270 alert tickets since 2026-12-08, spillover aside, 27 of them ended in a
+# merged PR): this gate refuses 30, 18 of them already refused on origin/main;
+# the 12 this rule adds ended in 0 merged PRs. (r5 counted 250 and 12: its pull
+# capped descriptions at 3000 characters and keyed on the fingerprint marker,
+# and dropped 58 alert tickets.) A job, an exception, a file, a commit or PR, a fleet command, or
+# the emitter's own script is something a builder changes; a sentence is not.
+# The check that can fail is the caller's own: the fingerprint repeat counter
+# (ALERT_CHECK_HINT). Exempt classes still file (security, data loss, a red
+# main, the model-gate cap): those are pages through any gate by decision.
+_JOB = re.compile(r"\b(?:com|io)\.[a-z0-9][\w-]*\.[\w.-]+\b")
+_EXCEPTION = re.compile(r"\bTraceback\b|\b[A-Z]\w*(?:Error|Exception)\b")
+# r5: a commit or a PR is a git object a builder works (ASK-6878 named commit
+# e029c5e8 and PR #1011, and ended in merged PR #1095). A bare hex word is not
+# enough: the word "commit"/"sha" or "PR #" must name it.
+_GIT_OBJECT = re.compile(r"\b(?:commit|sha)\s+[0-9a-f]{7,40}\b|\bPR\s+#\d+\b", re.I)
+# r5: a fleet command the line tells a builder to run (ASK-7827: "Fix: python3 -m
+# chief.agent probe-cli") is code by name, the way a file path is.
+_COMMAND = re.compile(r"\bpython3?\s+-m\s+[a-z_][\w.]*")
+
+
+def builder_targets(message: str) -> list:
+    """What in this line a builder would change: the code signals the
+    exec-ticket gate already reads (_exec_shape, ASK-6861), plus a launchd job
+    label or an exception. [] when it names none."""
+    g = _gate()
+    got = g._signals(g._CODE, g._URL.sub(" ", message or ""))
+    if _JOB.search(message or ""):
+        got.append("job")
+    if _EXCEPTION.search(message or ""):
+        got.append("exception")
+    if _GIT_OBJECT.search(message or ""):
+        got.append("git object")
+    if _COMMAND.search(message or ""):
+        got.append("command")
+    return got
+
+
+_HERE_SCRIPTS = os.path.dirname(os.path.abspath(__file__))
+_ROOT = os.path.abspath(os.path.join(_HERE_SCRIPTS, "..", "..", ".."))
+
+
+def _fleet_stems() -> set:
+    """Script names (no extension) a builder of this checkout can change."""
+    out = set()
+    for d in (_HERE_SCRIPTS, _ROOT):
+        try:
+            names = os.listdir(d)
+        except OSError:
+            continue
+        out.update(os.path.splitext(n)[0] for n in names if n.endswith((".py", ".sh")))
+    return out
+
+
+def emitter_target(message: str, emitters: dict | None = None) -> str:
+    """The fleet script that raised this alert, or ''.
+
+    PR #1405 second seat, major: fleet stop-pages ("kipi dispatch: paused --
+    this checkout is behind origin/main", "pr-owner: ... decision", "critical-
+    stall (ASK-7452): ...") name no path, yet their emitter IS the file a
+    builder changes. The detector name resolves to that emitter: the registry's
+    `emitters` map first (names that are not file names, such as "reviewer"),
+    then a script whose name the detector spells ("kipi dispatch" ->
+    kipi-dispatch.sh, "critical-stall" -> critical-stall-alarm.py). A single
+    word counts only as a whole file name, so "kipi" alone matches nothing.
+    """
+    det = alert_detector(message)
+    for name, path in (emitters or {}).items():
+        if det == name or det.startswith(name + " "):
+            return path
+    stems = _fleet_stems()
+    words = det.split()
+    for k in range(len(words), 0, -1):
+        slug = "-".join(words[:k]).strip("-")
+        if not slug:
+            continue
+        if slug in stems or ("-" in slug and any(s.startswith(slug + "-") for s in stems)):
+            return slug
+    return ""
+
+
+# PR #1405 r5 (ASK-7789): the r4 gate refused ASK-7106 ("Fleet learning ...
+# propagate FAILED", 12 PRs attached) and ASK-6878 (merged PR #1095). It knew an
+# emitter only by a script NAMED like the detector, in this checkout, so every
+# line a consulting or chief script raises read as "no fleet script". The
+# emitter is found by its own words instead: a non-test .py/.sh in a fleet repo
+# that holds a phrase of the line. Fails toward filing, the same direction as a
+# crash in this check.
+_PHRASE = re.compile(r"[A-Za-z][A-Za-z'\-]*(?: [A-Za-z][A-Za-z'\-]*)+")
+_source_cache: dict = {}
+
+
+def _source_phrases(message: str) -> list:
+    """Word runs from the line's head that only an emitter's literal would hold:
+    3+ words, or 2 words of 14+ characters ("Fleet learning")."""
+    body = _INSTANCE_PREFIX.sub("", message or "")[:160]
+    out = []
+    for m in _PHRASE.finditer(body):
+        p, n = m.group(0), len(m.group(0).split())
+        if n >= 3 or (n == 2 and len(p) >= 14):
+            out.append(p)
+    return out[:4]
+
+
+def _emitter_roots(extra=None) -> list:
+    """The fleet repos whose scripts can raise an alert: this checkout, the
+    alert's own repo, every registry row (skeleton and instances), and the
+    registry's `emitter_repos` (repos with no row, such as chief).
+    KIPI_EMITTER_ROOTS replaces the list (the test seam)."""
+    env = os.environ.get("KIPI_EMITTER_ROOTS")
+    if env is not None:
+        return [p for p in env.split(os.pathsep) if p]
+    out = [_ROOT, (os.environ.get("KIPI_ALERT_REPO_PATH") or "").strip()]
+    out += [str(r.get("path") or "") for r in _registry_rows()]
+    out += [os.path.expanduser(str(p)) for p in (extra or [])]
+    seen, roots = set(), []
+    for p in out:
+        if p and p not in seen:
+            seen.add(p); roots.append(p)
+    return roots
+
+
+_SEARCH_FAILED = "emitter search failed"
+
+
+def source_emitter(message: str, extra=None) -> str:
+    """The fleet script whose source holds this line's words, or ''.
+
+    A search that could not run returns a non-empty marker, so the line files.
+    PR #1416 verifier, medium: r5 read a git grep error, a timeout, or a list
+    of roots none of which exists as "no emitter", so with
+    KIPI_EMITTER_ROOTS=/nonexistent-root the real ASK-7106 line (merged PR
+    #1232) was refused. A broken search must not mute a buildable alert.
+    One missing root among readable ones is skipped: a registry row whose
+    checkout moved must not open the gate for every line."""
+    phrases = _source_phrases(message)
+    if not phrases:
+        return ""
+    roots = _emitter_roots(extra)
+    searched, failed = 0, []
+    for root in roots:
+        key = (root, tuple(phrases))
+        if key not in _source_cache:
+            if not os.path.isdir(root):
+                _source_cache[key] = None
+            else:
+                args = ["git", "-C", root, "grep", "-l", "-F", "-I"]
+                for p in phrases:
+                    args += ["-e", p]
+                args += ["--", "*.py", "*.sh", ":(exclude)*test*", ":(exclude)*fixture*"]
+                try:
+                    r = subprocess.run(args, capture_output=True, text=True, timeout=10)
+                    # git grep: 0 a hit, 1 no hit, anything else the search broke.
+                    if r.returncode == 0:
+                        hit = (r.stdout.splitlines() or [""])[0]
+                        _source_cache[key] = os.path.join(root, hit) if hit else ""
+                    elif r.returncode == 1:
+                        _source_cache[key] = ""
+                    else:
+                        _source_cache[key] = f"{_SEARCH_FAILED} in {root} (git grep exit {r.returncode})"
+                except (OSError, subprocess.SubprocessError) as exc:
+                    _source_cache[key] = f"{_SEARCH_FAILED} in {root} ({exc.__class__.__name__})"
+        got = _source_cache[key]
+        if got is None:
+            continue
+        searched += 1
+        if got.startswith(_SEARCH_FAILED):
+            failed.append(got)
+        elif got:
+            return got
+    if failed or (roots and not searched):
+        why = "; ".join(failed) or f"{_SEARCH_FAILED}: no emitter root exists ({', '.join(roots)})"
+        print(f"alert-to-linear: {why}; filing, not refusing", file=sys.stderr)
+        return why
+    return ""
+
+
+def no_builder_target(message: str, fp: str = "") -> str:
+    """'' when a builder has something to change for this alert, else why not."""
+    r = _gate().route(os.path.abspath(__file__),
+                      f"{title_for(message)}\n{_alert_description(message, fp)}") or {}
+    if r.get("route"):
+        # A route that sends work names the file its builder changes; the
+        # registry lint holds that at CI, and this holds a copy that skipped it.
+        if r.get("consumer") and not r.get("builds"):
+            return (f"no builder target: route {r['route']} names a consumer but no `builds` "
+                    f"file (RULE-2026-12-21-NOUNBUILDABLE)")
+        return ""
+    if r.get("builds") != "named-in-message" or budget_class(message) != "budgeted":
+        return ""
+    if (builder_targets(message) or emitter_target(message, r.get("emitters"))
+            or source_emitter(message, r.get("emitter_repos"))):
+        return ""
+    return ("no builder target: the alert names no file, script, function, launchd job, "
+            "exception, commit, PR or command a builder would change, and no fleet script "
+            "raised it "
+            "(RULE-2026-12-21-NOUNBUILDABLE)")
 
 
 def _exec_shape(title: str, description: str, check_hint: str) -> str:
@@ -1496,16 +1821,54 @@ def _budget_key(now: float) -> str:
     return f"budget-{_budget_day(now)}"
 
 
-def _budget_reserve(message: str, now: float) -> tuple[bool, str, tuple]:
-    """(admit, reason, refund-token). Charges the slot when admitted."""
+def _budget_reserve(message: str, now: float,
+                    repeat: str = "") -> tuple[bool, str, tuple]:
+    """(admit, reason, refund-token). Charges the slot when admitted. A
+    persistent `repeat` is judged without the queue line, on the day budget."""
     detector, klass = alert_detector(message), budget_class(message)
+    depth = None
+    if klass == "budgeted" and not repeat:
+        depth, note = read_queue_depth(now)
+        if note:
+            print(f"alert-to-linear: {note}", file=sys.stderr)
     with _budget_lock():
         key = _budget_key(now)
         tally = _read_state(key)
-        admit, reason = budget_admits(tally, detector, klass)
+        admit, reason = budget_admits(tally, detector, klass, depth)
         if admit:
             _write_state(key, budget_charge(tally, detector, klass))
     return admit, reason, (key, detector, klass)
+
+
+def intake_decision(message: str, now: float) -> str:
+    """What the intake gates would do with this line, written nowhere. The same
+    rules in the same order as _file_alert_serialized: precision floor, then
+    budget_admits with the queue depth. Dedupe, noise and the sustained rule run
+    before these and are not judged here; the line says so."""
+    detector, klass = alert_detector(message), budget_class(message)
+    head = f"class={klass} detector='{detector}'"
+    # The refusals file_alert asks first (RULE-2026-12-13-CONSUMER and
+    # NOUNBUILDABLE), so a dry run of a memory or disk line says what production does.
+    why = no_consumer(message, fingerprint(message))
+    if why:
+        return f"{head}: refused, opens no ticket ({why})"
+    if klass == "budgeted":
+        low = precision_floored(detector, now)
+        if low is not None:
+            return f"{head}: would digest (below precision floor)"
+    depth = None
+    repeat = persistent_repeat(_read_state(fingerprint(message)), message, now)
+    if klass == "budgeted" and not repeat:
+        depth, note = read_queue_depth(now)
+        if note:
+            head += f" [{note}]"
+    admit, reason = budget_admits(_read_state(_budget_key(now)), detector, klass, depth)
+    if admit and repeat:
+        reason = repeat
+    verdict = "would file its own ticket" if admit else "would digest, opens no ticket"
+    return (f"{head}: {verdict} ({reason}); digest "
+            f"{_read_state(DIGEST_KEY).get('identifier') or 'not open yet'}; "
+            "dedupe, noise and sustained rule not judged")
 
 
 def _budget_refund(token: tuple) -> None:
@@ -1870,10 +2233,16 @@ def file_alert(message: str, now: float | None = None) -> tuple[int, str]:
         # Two refusals share this exit: the row has no consumer (disk-low), or
         # the message is a report with nothing to fix (ASK-2551: "Everything on
         # track", "ok (was warn)"). The tag keeps them countable apart.
-        tag = "not-a-failure" if why.startswith("not a failure") else "no-consumer"
+        # A third: nothing in the line for a builder to change (NOUNBUILDABLE).
+        tag = ("not-a-failure" if why.startswith("not a failure")
+               else "no-builder" if why.startswith("no builder target") else "no-consumer")
         _log_noise(f"[{tag}] {message} :: {why}", now)
         # spillover-linear-check.py reads "refused (no consumer" / "refused (not
-        # a failure" as terminal, so the words stay fixed.
+        # a failure" as terminal, so the words stay fixed. Spillover is never
+        # judged for a builder target, so it never sees the third wording.
+        if tag == "no-builder":
+            return EXIT_OK, (f"refused (no builder target, RULE-2026-12-21-NOUNBUILDABLE), "
+                             f"logged to {_noise_log_path()}: {title_for(message)}")
         said = "not a failure" if tag == "not-a-failure" else "no consumer"
         return EXIT_OK, (f"refused ({said}, RULE-2026-12-13-CONSUMER), logged to "
                          f"{_noise_log_path()}: {title_for(message)}")
@@ -2003,7 +2372,7 @@ def _file_alert_serialized(message: str, fp: str, ln, now: float,
         low = precision_floored(detector, now)
         if low is not None:
             return _precision_digest(message, fp, ln, now, detector, low)
-    admit, reason, token = _budget_reserve(message, now)
+    admit, reason, token = _budget_reserve(message, now, persistent_repeat(prior, message, now))
     if not admit:
         return _digest(message, fp, ln, now, reason)
     created = False
@@ -2275,6 +2644,16 @@ def main(argv: list[str]) -> int:
         except Exception as exc:
             print(f"alert-to-linear: precision read failed ({exc!r})", file=sys.stderr)
             return EXIT_FAILED
+        return EXIT_OK
+    # ASK-7789 intake lane: the intake decision for one line, read-only. No Linear
+    # call, no state write, no slot charged: the live proof that an over-line
+    # budgeted alert lands in the digest has to be runnable without filing one.
+    if args and args[0] == "--dry-run":
+        message = " ".join(args[1:]).strip()
+        if not message:
+            print("usage: alert-to-linear.py --dry-run <message>", file=sys.stderr)
+            return EXIT_FAILED
+        print(f"alert-to-linear: DRY RUN: {intake_decision(message, time.time())}")
         return EXIT_OK
     recovered = False
     evidence = ""

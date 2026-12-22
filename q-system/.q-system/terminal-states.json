@@ -240,7 +240,7 @@
         "REFUSE_LABEL=\"blocked:capability\""
       ],
       "sites": 2,
-      "consumer": "capability_block_expiry.py (com.kipi.capability-expiry, nightly 04:20) -- re-runs the recorded probe and clears the label on a pass; a block with no probe takes a route at day 1 by the capability its park names: a .claude/ write goes back through apply-claude-changes.sh, a credential becomes one ask in the morning status file, anything else goes to cap-ladder.py as a capout",
+      "consumer": "capability_block_expiry.py (com.kipi.capability-expiry, every 6h) -- re-runs the recorded probe and clears the label on a pass; a block with no probe takes a route at day 14 by the capability its park names: a .claude/ write goes back through apply-claude-changes.sh, a credential becomes one ask in the morning status file, anything else goes to cap-ladder.py as a capout",
       "consumer_test": "q-system/.q-system/scripts/test/test_capability_route.py",
       "liveness_check": {
         "kind": "launchd",
@@ -373,6 +373,27 @@
         "path": "q-system/.q-system/scripts/cap-ladder.py",
         "marker": "def rung_zero",
         "why": "The label is the stop and its removal is the undo, so the step-0 skip is never a dead end and never destroys work: a false stop costs one label removal, after which step 0 stands down and the worker takes the ticket. Founder 2026-11-26: 'chekcing if the ticket should exist should be step 0'; label not cancel per the ASK-5802 decision of 2026-11-27 (rca-ask5802-five-rounds-step0-cancel-2026-11-27.md)."
+      }
+    },
+    {
+      "id": "worker-capped-unreviewed-head",
+      "source": "linear-worker",
+      "class": "selection-filter",
+      "marker": "capped_rework_why",
+      "sites": 1,
+      "what": "ASK-7814: the ticket's PR is at the review cap and its head has no review yet (a REQUEST CHANGES recorded at an older sha). The last round already reworked and pushed and its review was refused at the cap, so a rework answers findings already answered and its review is refused again: 21 of the 24 no-code, no-verdict runs in the 48h to 2026-12-22. It skips before the dry pick, so kipi-dispatch.sh never takes it. A verdict at the head, a PR under the cap and a ladder raise all pass.",
+      "consumer": "cap-ladder.py new_head_round -- reviews the new head of a capped PR with one ladder round and spends no rung; a verdict at the head then lets the worker rework it",
+      "consumer_test": "q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py",
+      "liveness_check": {
+        "kind": "launchd",
+        "label": "com.kipi.cap-ladder",
+        "run_evidence": "~/.config/kipi/cap-ladder.out",
+        "max_age_s": 172800
+      },
+      "reentry": {
+        "path": "q-system/.q-system/scripts/cap-ladder.py",
+        "marker": "def new_head_round",
+        "why": "cap-ladder.py runs every 2h and gives a capped PR whose head moved one review round (PR #1413, #1422). That round writes a verdict at the head, and the worker's gate then reads the verdict at the head and lets the rework through."
       }
     },
     {
@@ -882,9 +903,9 @@
       "id": "dispatch-disk-floor",
       "source": "kipi-dispatch",
       "class": "transient",
-      "marker": "page_once disk-floor",
+      "marker": "DISK FLOOR: $FLOOR_LINE",
       "sites": 1,
-      "what": "Free disk is under the worktree floor (refuse_worktree_below_gb) even after one worktree-reaper pass, so the tick dispatches nothing, claims nothing and spends no budget (ASK-3648). It pages once per episode as a notice, because a full disk stops the whole fleet.",
+      "what": "Free disk is under the worktree floor (refuse_worktree_below_gb) even after one worktree-reaper pass, so the tick dispatches nothing, claims nothing and spends no budget (ASK-3648). It logs a DISK FLOOR line and files no ticket or page (founder ruling 2026-12-21, ASK-7790: \"Never open a ticket on that stop\").",
       "consumer": "com.kipi.dispatch -- every tick measures again, runs worktree-reaper.py --apply, and dispatches as soon as free space is back over the floor",
       "liveness_check": {
         "kind": "launchd",
@@ -1403,9 +1424,9 @@
             "kind": "consumer",
             "fires": "by-age",
             "path": "q-system/.q-system/scripts/capability_block_expiry.py",
-            "marker": "ROUTE_AFTER_DAYS = 1",
+            "marker": "ROUTE_AFTER_DAYS = 14",
             "test": "q-system/.q-system/scripts/test/test_capability_route.py",
-            "what": "Nightly: a recorded probe that passes clears the label; at day 1 an unprobeable block is routed by kind (ASK-3960, ASK-7322)."
+            "what": "Nightly: a recorded probe that passes clears the label; at day 14 an unprobeable block is routed by kind (ASK-3960)."
           }
         ]
       },
@@ -1439,7 +1460,7 @@
             "path": "q-system/.q-system/scripts/linear-sync.py",
             "marker": "def icebox_plan",
             "test": "q-system/.q-system/scripts/test/test-worker-ready-cap.sh",
-            "what": "Every worker tick: the picker sees at most 35, the overflow is parked icebox with a 30-day review date, and past it icebox hands to parked for chief E2's reversible close (ASK-3950, ASK-3955)."
+            "what": "Every worker tick: no cap since the founder ruling of 2026-12-21 (ASK-7444). The picker sees every ready ticket; an iceboxed one is unlabelled and its stamp cleared, bounded per tick, and nothing is parked or handed to the park close."
           }
         ]
       },
@@ -1510,7 +1531,8 @@
           "tree-position-refused",
           "converge-no-progress-stall",
           "converge-round-cap-out",
-          "dispatch-branch-target-refused"
+          "dispatch-branch-target-refused",
+          "worker-capped-unreviewed-head"
         ],
         "what": "An open fleet PR held by a cap, a refused branch, or a stalled converge.",
         "exits": [

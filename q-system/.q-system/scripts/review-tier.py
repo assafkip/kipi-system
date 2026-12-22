@@ -242,6 +242,21 @@ RISK_CLASSES = {
         r"|(^|/)linear[-_][^/]*\.(py|sh)$"),
     "launchd": re.compile(
         r"\.plist$|launchd|launchctl|(^|/)install[-_][^/]*\.sh$"),
+    # The gate's own files (ASK-7787). Measured 2026-12-21: cap-ladder.py PRs #1413 and
+    # #1422 merged on one model's approval, though a wrong edit to any of these lets a
+    # HIGH-risk change merge on one signal or never merge at all. Not in LOOP_CRITICAL:
+    # that list also moves the review tier, and only the merge rule is meant to change.
+    # Second list, 2026-12-22: the files the gate reads its inputs through. repo-slug-lib.sh
+    # resolves the verdict record the gate reads (verdict_record_path), review-rounds.py and
+    # review-cap-decide.py decide whether a seat may run at all, pr-verdict-lib.sh and
+    # receipt-carry-approval.sh carry or derive the verdict, reviewer-floor.sh is the
+    # required check over the gate's status, review-redrive.py re-runs a held head. Each was
+    # normal risk, so a wrong edit to the gate's input merged on one model.
+    "review_gate": re.compile(
+        r"(^|/)(review-tier\.py|review-risk-lib\.sh|approved_waits\.py|arm-automerge\.sh"
+        r"|cap-ladder\.py|pr-owner\.py"
+        r"|repo-slug-lib\.sh|review-rounds\.py|review-redrive\.py|pr-verdict-lib\.sh"
+        r"|reviewer-floor\.sh|review-cap-decide\.py|receipt-carry-approval\.sh)$"),
     "destructive_ops": re.compile(
         r"destructive|merge-bypass-gate|rm-guard|force-push", re.IGNORECASE),
 }

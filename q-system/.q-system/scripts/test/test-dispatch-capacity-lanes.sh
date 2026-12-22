@@ -24,10 +24,21 @@
 #   7 a free repo the rotation found empty this tick is not re-entered
 #   8 a ticket dispatched this tick is not dispatched again in it, even after its
 #     run ended (ASK-7472)
+#   9 a repo whose last dry pick answered 0 ready is left out of pick_list for the
+#     hour; one that answered 3 is not (ASK-7444 part a)
+#   10 past the hour, or after a count above 0, it is asked again
+#   12 a 0 counted with this repo's own tickets excluded (a capacity pass, a branch
+#      hold here, a live run here) is not remembered; one placed in another repo
+#      is (capacity passes included); N8 drops the ledger lookup, N9 the own-repo arm
+#   11 parallel-gate refusals cost no lane and the fill moves to the next repo
+#      (ASK-7444 part c)
 #   N1 a gate that ignores capacity starts runs at capacity 0, and case 2 catches it
 #   N2 an exclusion that ignores live issues re-picks the live ticket, and case 1 catches it
 #   N3 a selection that enters only busy repos (the #1295 shape) starts nothing in a
 #      free repo, and case 6 catches it
+#   N4 a memory with no expiry, caught by case 10
+#   N5 a memory that also keeps counts above 0, caught by case 9
+#   N6 a refusal that costs its lane, N7 a refusal that keeps its repo: case 11
 #
 # REF HATCH: KIPI_DISPATCH_UNDER_TEST / KIPI_PINNED_UNDER_TEST point at other copies,
 # so the pre-fix scripts can be watched to FAIL.
@@ -53,6 +64,9 @@ cut_block() {  # cut_block <file> <begin regex> <end regex> <out>
 make_blocks() {  # make_blocks <dispatch file> <pinned file>
   cut_block "$1" '^# --- CAPACITY-LANE:BEGIN' '^# --- CAPACITY-LANE:END ---$' "$WORK/dblock.sh"
   cut_block "$2" '^# --- CAPACITY FILL:BEGIN' '^# --- CAPACITY FILL:END ---$' "$WORK/pblock.sh"
+  # The fill loop calls stale_readvance (ASK-7444 part b); cut it too, so the loop
+  # runs the shipped helper and not a "command not found".
+  cut_block "$2" '^# --- STALE READVANCE:BEGIN' '^# --- STALE READVANCE:END ---$' "$WORK/sblock.sh"
   # The REAL repo selection (PR #1295 review r1: a stubbed selection proved nothing
   # about which repo a capacity pass enters). The loop and the parallel-lane fallback.
   cut_block "$1" '^LIVE_REPOS="\$(live_repos)"$' '^# --- END REPO SELECTION ---$' "$WORK/sel.sh"
@@ -114,7 +128,7 @@ scenario() {  # scenario <free gb> <load per core> [live issues]; default one li
     started=0; started_pids=""; rc=0; ROT_SKIP="${ROT_SKIP:-}"; ROT_DISPATCHED="${ROT_DISPATCHED:-}"
     say() { printf '%s\n' "$*" >> "$LOG"; }
     # shellcheck disable=SC1091
-    . "$WORK/pblock.sh"
+    . "$WORK/sblock.sh"; . "$WORK/pblock.sh"
     run_capacity_pass() { fake_pass "$1" "$2"; }
     capacity_fill
   )
@@ -134,10 +148,12 @@ out="$(scenario 7.2 2.0)"
   && ok "2 capacity 0 starts none" \
   || bad "2 capacity 0 starts none" "started: [$out]"
 
+# Since ASK-7444 part c a refusal leaves its REPO out for the tick, so with one repo
+# nothing more starts there (case 11 shows the fill moving on to the next repo).
 out="$(REFUSE="ASK-2" scenario 7.2 0.1)"
-[ "$out" = "ASK-3 ASK-4" ] \
-  && ok "3 a ticket the parallel gate refused is skipped and the next ones start" \
-  || bad "3 a refused ticket is skipped" "started: [$out]"
+[ -z "$out" ] && grep -q '1 parallel-gate refusal(s) not counted' "$WORK/dispatch.log" \
+  && ok "3 a repo whose ticket the parallel gate refused gets nothing more this tick" \
+  || bad "3 a refused ticket's repo is left out" "started: [$out]; log: $(tr '\n' '|' < "$WORK/dispatch.log")"
 
 mkdir -p "$WORK/hold"; echo held > "$WORK/hold/.kipi-no-dispatch"
 cap3="$(KIPI_LANE_FREE_GB=7.2 KIPI_LANE_FLOOR_GB=6 KIPI_LANE_LOAD_PER_CORE=0.1 KIPI_LANE_MEM_GB=8 \
@@ -191,6 +207,136 @@ out="$(FAST_EXIT=1 ROT_DISPATCHED=ASK-1 scenario 6.9 0.1 "")"
   && ok "8 a ticket dispatched this tick (by the rotation or a capacity pass) is not dispatched again in it" \
   || bad "8 one dispatch per ticket per tick" "started: [$out]"
 
+# Cases 9 and 10 (ASK-7444 part a): the REAL pick_list and the EMPTY-REPO MEMORY
+# block, cut out of kipi-dispatch.sh. Measured 2026-12-21: 292 of 607 passes in 24 h
+# asked a repo with nothing ready. Stubbed: the rotation, preflight (passes), pacer.
+picklist() {  # picklist <dispatch file> <now>; prints the rotation names pick_list keeps
+  local f="$1"
+  cut_block "$f" '^# --- EMPTY-REPO MEMORY:BEGIN' '^# --- EMPTY-REPO MEMORY:END ---$' "$WORK/empty.sh"
+  sed -n '/^pick_list() {$/,/^}$/p' "$f" > "$WORK/picklist.sh"
+  grep -q 'empty_repo_recent' "$WORK/picklist.sh" || { echo "FATAL: pick_list no longer reads the empty-repo memory"; exit 1; }
+  grep -q 'empty_repo_note "$TARGET_NAME" "$READY_N"' "$f" || { echo "FATAL: the nothing-ready exit no longer writes the empty-repo memory"; exit 1; }
+  grep -q 'empty_repo_count_is_whole "$TARGET_PATH" $PICK_EXCLUDE' "$f" || { echo "FATAL: the writer no longer checks the exclusion list"; exit 1; }
+  KIPI_DISPATCH_NOW="$2" bash -c '
+    set -uo pipefail
+    W="$1"; REPO=/repos/home; HOME="$W"; PREFLIGHT="$W/preflight-pass.sh"
+    printf "exit 0\n" > "$PREFLIGHT"
+    KIPI_DISPATCH_EMPTY_FILE="$W/empty.tsv"
+    say() { printf "%s\n" "$*" >> "$W/dispatch.log"; }
+    rotation() { printf "home\t/repos/home\t\nalpha\t/repos/alpha\t\nbeta\t/repos/beta\t\n"; }
+    pacer_pause_file() { return 1; }; refusal_note() { :; }
+    . "$2"; . "$3"
+    pick_list | cut -f1 | paste -sd" " -
+  ' _ "$WORK" "$WORK/empty.sh" "$WORK/picklist.sh"
+}
+note() {  # note <dispatch file> <name> <count> <now>: the real writer
+  KIPI_DISPATCH_NOW="$4" bash -c '
+    HOME="$1"; KIPI_DISPATCH_EMPTY_FILE="$1/empty.tsv"; say() { :; }
+    . "$2"; empty_repo_note "$3" "$4"' _ "$WORK" "$WORK/empty.sh" "$2" "$3"
+}
+empty_cases() {  # empty_cases <dispatch file>; prints the three rotations, |-joined
+  rm -f "$WORK/empty.tsv"; local a b c
+  picklist "$1" 1000 >/dev/null                      # cuts the blocks
+  note "$1" alpha 0 1000; note "$1" beta 3 1000
+  a="$(picklist "$1" 1600)"                           # 10 min later
+  b="$(picklist "$1" 4700)"                           # past the hour
+  note "$1" alpha 2 4700; note "$1" alpha 0 4700; note "$1" alpha 5 4800
+  c="$(picklist "$1" 4900)"                           # alpha has tickets again
+  printf '%s|%s|%s' "$a" "$b" "$c"
+}
+out="$(empty_cases "$DISPATCH")"
+[ "${out%%|*}" = "home beta" ] \
+  && ok "9 a repo that answered 0 ready is left out for the hour; one that answered 3 is not" \
+  || bad "9 the empty-repo skip" "rotations: [$out]; log: $(tr '\n' '|' < "$WORK/dispatch.log" | tail -c 300)"
+[ "$out" = "home beta|home alpha beta|home alpha beta" ] \
+  && ok "10 past the hour, or once it answers a count above 0, the repo is asked again" \
+  || bad "10 the empty-repo memory expires and is cleared" "rotations: [$out]"
+
+# Case 12 (PR #1361 r1 major): a 0 counted with this repo's own tickets excluded is
+# not "empty". The REAL empty_repo_count_is_whole, with a hold file of two rows.
+whole() {  # whole <dispatch file>; prints y/n for seven passes
+  picklist "$1" 1000 >/dev/null
+  printf 'ASK-50\t900\t/repos/alpha\nASK-51\t900\t/repos/beta\nASK-52\t900\t\n' > "$WORK/held.tsv"
+  printf '123\tASK-60\t/repos/beta\n124\tASK-61\t/repos/alpha\n' > "$WORK/live.tsv"
+  bash -c '
+    BRANCH_REFUSED_FILE="$1/held.tsv"; LIVE_LEDGER="$1/live.tsv"; say() { :; }; . "$2"
+    t() { if empty_repo_count_is_whole "$@"; then printf y; else printf n; fi; }
+    CAPACITY_LANE=0 t /repos/alpha
+    CAPACITY_LANE=1 t /repos/alpha ASK-60
+    CAPACITY_LANE=0 t /repos/alpha ASK-51
+    CAPACITY_LANE=0 t /repos/alpha ASK-51 ASK-50
+    CAPACITY_LANE=0 t /repos/alpha ASK-52
+    CAPACITY_LANE=0 t /repos/alpha ASK-99
+    CAPACITY_LANE=1 t /repos/alpha ASK-61' _ "$WORK" "$WORK/empty.sh"
+}
+out="$(whole "$DISPATCH")"
+[ "$out" = "yyynnnn" ] \
+  && ok "12 a 0 is remembered only when every excluded id is placed in another repo (hold file or live ledger), capacity passes included" \
+  || bad "12 the exclusion guard" "answers (none, capacity with another repo's live run, other repo's hold, own hold, unplaced hold, unknown id, capacity with own live run): [$out]"
+
+# Case 11 (ASK-7444 part c). Measured 2026-12-21: 10 ticks ended with the 8 passes
+# used and up to 27 lanes free, 45 of 80 passes parallel-gate refusals. Three repos
+# in rotation order: r1 and r2 refuse every ticket, r3 starts whatever it is offered.
+# LANE_PASSES=2. The REAL capacity_fill runs; run_capacity_pass is the stub.
+refusal_fill() {  # refusal_fill <pinned block file>; prints the runs started and the pass labels
+  : > "$WORK/started.txt"; : > "$WORK/labels.txt"; : > "$WORK/dispatch.log"
+  (
+    PINNED="$WORK"; PASS_FILE="$WORK/pass.verdict"; LOG="$WORK/dispatch.log"
+    started=0; started_pids=""; rc=0; ROT_SKIP=""; ROT_DISPATCHED=""
+    say() { printf '%s\n' "$*" >> "$LOG"; }
+    # shellcheck disable=SC1091
+    . "$WORK/sblock.sh"; . "$1"
+    LANE_PASSES=2
+    run_capacity_pass() {
+      echo "${pass_label:-$lane}" >> "$WORK/labels.txt"
+      local r n
+      for r in r1 r2 r3; do case " $1 " in *" $r "*) continue ;; esac; break; done
+      case " $1 " in *" $r "*) : > "$PASS_FILE"; return 0 ;; esac   # every repo done
+      n="$r-t$(grep -c . "$WORK/labels.txt")"
+      if [ "$r" = "r3" ]; then
+        echo "$n" >> "$WORK/started.txt"
+        printf 'entered=%s repos=3 dispatched=ASK-%s pid=1\n' "$r" "$(grep -c . "$WORK/labels.txt")" > "$PASS_FILE"
+      else
+        printf 'entered=%s repos=3 dispatched= pid= refused=ASK-9%s\n' "$r" "$(grep -c . "$WORK/labels.txt")" > "$PASS_FILE"
+      fi
+    }
+    capacity_fill
+  )
+  printf '%s|%s' "$(paste -sd' ' "$WORK/started.txt")" "$(paste -sd' ' "$WORK/labels.txt")"
+}
+out="$(refusal_fill "$WORK/pblock.sh")"
+[ "$out" = "r3-t3 r3-t4|1 2 3 4" ] \
+  && ok "11 two refusals cost no lane and the fill moves to the next repo: r3 gets both lanes (labels distinct)" \
+  || bad "11 parallel-gate refusals and LANE_PASSES" "started|labels: [$out]; log: $(tr '\n' '|' < "$WORK/dispatch.log")"
+
+# Case 13 (ASK-7444, founder ruling 2026-12-21: no caps, keep the work in progress
+# low). The lanes are the limit, not a pass count: with the default LANE_PASSES a
+# repo that keeps starting runs gets one per pass until a pass finds no capacity.
+# Measured 2026-12-22: 10 of 64 ticks in 24h stopped at the old 8 with lanes free.
+capacity_only_fill() {  # capacity_only_fill <pinned block file> <free lanes>; prints runs started
+  : > "$WORK/started.txt"; : > "$WORK/dispatch.log"
+  (
+    unset KIPI_DISPATCH_LANE_PASSES
+    PINNED="$WORK"; PASS_FILE="$WORK/pass.verdict"; LOG="$WORK/dispatch.log"
+    started=0; started_pids=""; rc=0; ROT_SKIP=""; ROT_DISPATCHED=""
+    say() { printf '%s\n' "$*" >> "$LOG"; }
+    # shellcheck disable=SC1091
+    . "$WORK/sblock.sh"; . "$1"
+    FREE="$2"
+    run_capacity_pass() {
+      if [ "$(grep -c . "$WORK/started.txt")" -ge "$FREE" ]; then : > "$PASS_FILE"; return 0; fi
+      echo run >> "$WORK/started.txt"
+      printf 'entered=r1 repos=1 dispatched=ASK-%s pid=1\n' "$(grep -c . "$WORK/started.txt")" > "$PASS_FILE"
+    }
+    capacity_fill
+  )
+  grep -c . "$WORK/started.txt"
+}
+out="$(capacity_only_fill "$WORK/pblock.sh" 12)"
+[ "$out" = "12" ] \
+  && ok "13 12 free lanes and a repo that keeps starting: 12 runs, no pass cap below the lanes" \
+  || bad "13 the pass count is a cap below the lanes" "started $out of 12; log: $(tr '\n' '|' < "$WORK/dispatch.log")"
+
 # --- negative self-tests: each mutant must make a case above go red ----------
 echo "== mutants"
 sed 's/if \[ "\$LANES_FREE" -gt 0 \]; then/if true; then/' "$DISPATCH" > "$WORK/mut-gate.sh"
@@ -234,6 +380,54 @@ else
     && ok "N3 a selection that enters only busy repos starts nothing in a free repo, so case 6 is load-bearing" \
     || bad "N3 the busy-only mutant behaves like the fix" "started: [$out]"
 fi
+# N4: a memory that never expires. N5: a memory that also remembers a count above 0.
+sed 's/\[ \$((now - at)) -lt "\$EMPTY_REPO_TTL_S" \]/true/' "$DISPATCH" > "$WORK/mut-ttl.sh"
+sed 's/if \[ "\$2" = "0" \]; then printf/if true; then printf/' "$DISPATCH" > "$WORK/mut-any.sh"
+if cmp -s "$DISPATCH" "$WORK/mut-ttl.sh" || cmp -s "$DISPATCH" "$WORK/mut-any.sh"; then
+  bad "N4/N5 the empty-repo mutants could not be made (the lines moved)"
+else
+  out="$(empty_cases "$WORK/mut-ttl.sh")"
+  [ "$out" != "home beta|home alpha beta|home alpha beta" ] \
+    && ok "N4 a memory with no expiry keeps alpha out past the hour ($out), so case 10 is load-bearing" \
+    || bad "N4 the no-expiry mutant behaves like the fix" "rotations: [$out]"
+  out="$(empty_cases "$WORK/mut-any.sh")"
+  [ "${out%%|*}" != "home beta" ] \
+    && ok "N5 a memory that keeps any count skips beta, which has 3 ready ($out), so case 9 is load-bearing" \
+    || bad "N5 the any-count mutant behaves like the fix" "rotations: [$out]"
+fi
+
+# N8: the live-ledger lookup dropped. N9: the own-repo arm dropped.
+sed 's/"\${LIVE_LEDGER:-\/dev\/null}"/\/dev\/null/' "$DISPATCH" > "$WORK/mut-cap.sh"
+sed 's/grep -qxF -e "\$target" -e .?. \&\& return 1/false/' "$DISPATCH" > "$WORK/mut-own.sh"
+if cmp -s "$DISPATCH" "$WORK/mut-cap.sh" || cmp -s "$DISPATCH" "$WORK/mut-own.sh"; then
+  bad "N8/N9 the exclusion-guard mutants could not be made (the lines moved)"
+else
+  out="$(whole "$WORK/mut-cap.sh")"
+  [ "$out" != "yyynnnn" ] && ok "N8 a guard that cannot read the live ledger answers [$out], so case 12 is load-bearing" \
+    || bad "N8 the no-ledger mutant behaves like the fix" "[$out]"
+  out="$(whole "$WORK/mut-own.sh")"
+  [ "$out" != "yyynnnn" ] && ok "N9 a guard that ignores this repo's holds answers [$out], so case 12 is load-bearing" \
+    || bad "N9 the own-hold mutant behaves like the fix" "[$out]"
+fi
+
+# N6: a refusal that still costs its lane. N7: a refusal that keeps its repo.
+python3 - "$WORK/pblock.sh" "$WORK/mut-count.sh" "$WORK/mut-keep.sh" <<'MUT'
+import sys
+s = open(sys.argv[1]).read()
+a = '        refusals=$((refusals + 1)); lane=$((lane - 1))\n'
+b = '    skip_repos="${skip_repos:+$skip_repos }$entered"\n    if [ -n "$refused" ]; then\n'
+assert a in s and b in s, "the part c lines moved; re-point N6/N7"
+open(sys.argv[2], "w").write(s.replace(a, '        refusals=$((refusals + 1))\n', 1))
+open(sys.argv[3], "w").write(s.replace(b, '    [ -n "$refused" ] || skip_repos="${skip_repos:+$skip_repos }$entered"\n    if [ -n "$refused" ]; then\n', 1))
+MUT
+out="$(refusal_fill "$WORK/mut-count.sh")"
+[ "${out%%|*}" != "r3-t3 r3-t4" ] \
+  && ok "N6 a refusal that costs its lane starts [${out%%|*}] in r3, so case 11 is load-bearing" \
+  || bad "N6 the counting mutant behaves like the fix" "[$out]"
+out="$(refusal_fill "$WORK/mut-keep.sh")"
+[ "${out%%|*}" != "r3-t3 r3-t4" ] \
+  && ok "N7 a refusal that keeps its repo starts [${out%%|*}] in r3, so case 11 is load-bearing" \
+  || bad "N7 the keep-repo mutant behaves like the fix" "[$out]"
 
 echo "== $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

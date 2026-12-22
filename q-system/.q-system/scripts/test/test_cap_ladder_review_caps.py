@@ -66,8 +66,21 @@ def record(env: dict, pr: int, round_: int, verdict: str, head: str, blips: int 
          "head_sha": head}))
 
 
+def _last_rung(env: dict) -> dict:
+    try:
+        st = json.loads(Path(env["CAP_LADDER_STATE"]).read_text())
+    except (OSError, ValueError):
+        return {}
+    rows = [r for row in st.values() if isinstance(row, dict) for r in (row.get("history") or [])]
+    return rows[-1] if rows else {}
+
+
 def closed(env: dict, pr: int) -> bool:
-    return any(c[:3] == ["pr", "close", str(pr)] for c in T.log(env, "gh"))
+    """The rung took PR `pr`. Since ASK-7787 it keeps the PR open (never `pr close`) and
+    records it in the rung's history row, so that row is the evidence, not a close."""
+    if any(c[:2] == ["pr", "close"] for c in T.log(env, "gh")):
+        return False
+    return _last_rung(env).get("pr") == pr
 
 
 def case_title_mapping() -> None:
@@ -81,8 +94,9 @@ def case_title_mapping() -> None:
         gh = T.log(env, "gh")
         T.check("title: a capped PR with no ASK id in its branch climbs by the ASK id in its title",
                 "ASK-2: rung 1" in out and closed(env, 20), out)
-        T.check("title: it continues on its own branch, not a sana/ask-2 that does not exist",
-                any(c[:2] == ["pr", "create"] and "fix/weekly-45" in c for c in gh), gh)
+        T.check("title: it continues on its own branch, not a sana/ask-2 that does not exist (kept PR)",
+                _last_rung(env).get("branch") == "fix/weekly-45"
+                and not any(c[:2] == ["pr", "create"] for c in gh), (gh, _last_rung(env)))
 
 
 def case_last_round() -> None:
@@ -139,8 +153,9 @@ def case_upper_case_lane() -> None:
         T.led(env, "record-capout", "ASK-1", "capped")
         out = T.ladder(env, "--apply")
         gh = T.log(env, "gh")
-        T.check("upper case: the successor opens from the PR's own branch spelling",
-                closed(env, 10) and any(c[:2] == ["pr", "create"] and "sana/ASK-1" in c for c in gh), (out, gh))
+        T.check("upper case: the rung keeps the PR on its own branch spelling",
+                closed(env, 10) and _last_rung(env).get("branch") == "sana/ASK-1"
+                and not any(c[:2] == ["pr", "create"] for c in gh), (out, gh))
 
 
 def case_approved_head() -> None:
@@ -217,10 +232,90 @@ def case_owns_title() -> None:
             lane.startswith("cap-ladder owns it: ASK-1 holds reviewcap"), lane)
 
 
+PENDING = [{"__typename": "CheckRun", "name": "validate", "status": "IN_PROGRESS", "conclusion": ""},
+           {"__typename": "StatusContext", "context": "kipi/reviewer-approved", "state": "PENDING"}]
+GREEN = [{"__typename": "CheckRun", "name": "validate", "status": "COMPLETED", "conclusion": "SUCCESS"}]
+RED = [{"__typename": "CheckRun", "name": "validate", "status": "COMPLETED", "conclusion": "FAILURE"}]
+
+
+def case_approved_waits_on_ci() -> None:
+    """ASK-3866: a capped PR approved at its CURRENT head, no conflict, CI pending or green,
+    waits on GitHub. kipi-system #1304 was approved at its head with auto-merge armed and
+    still went to a close; rung 1 here closed it too. RED ON MAIN: the first two checks.
+    The controls (CI red, head moved, conflict) keep today's close, so each kept state
+    still has its exit."""
+    def run(rollup, head="a" * 40, mergeable="MERGEABLE", ticket=None):
+        with tempfile.TemporaryDirectory() as td:
+            env = world(td)
+            T.world(env, **{"o/r": [dict(pr_row(10, "sana/ask-1", "fix (ASK-1)"),
+                                         statusCheckRollup=rollup, mergeable=mergeable, isDraft=False)]})
+            record(env, 10, 2, "APPROVE", head)
+            T.led(env, "record-capout", "ASK-1", "capped")
+            if ticket:
+                T.edit_ticket(env, "ASK-1", state_type=ticket)
+            out = T.ladder(env, "--apply")
+            return out, closed(env, 10)
+    out, shut = run(PENDING)
+    T.check("approved waits: CI pending at an approved head is never closed on a rung, and says why",
+            not shut and "PR #10 waits on GitHub: approved at its head aaaaaaaa" in out
+            and "waiting on CI to finish" in out, out)
+    out, shut = run(GREEN, ticket="canceled")
+    T.check("approved waits: a canceled ticket's approved, green PR is kept for GitHub, not closed",
+            not shut and "waiting on GitHub to merge it" in out, out)
+    out, shut = run(RED)
+    T.check("approved waits control: CI red keeps today's close", shut, out)
+    out, shut = run(PENDING, head="c" * 40, ticket="started")
+    T.check("approved waits control: an approval of an older head is no wait", "waits on GitHub" not in out, out)
+    out, shut = run(PENDING, mergeable="CONFLICTING")
+    T.check("approved waits control: a conflict keeps today's close", shut, out)
+
+
+# The real shape of kipi-system #1356 at head e9e6e3a8 on 2026-12-21 (gh api
+# commits/<sha>/statuses and its statusCheckRollup): CI green, the gate held by the
+# risk hold over an APPROVE record, the second seat's own slot failing.
+HELD_1356 = [
+    {"__typename": "CheckRun", "name": "validate", "status": "COMPLETED", "conclusion": "SUCCESS"},
+    {"__typename": "CheckRun", "name": "verify", "status": "COMPLETED", "conclusion": "SUCCESS"},
+    {"__typename": "StatusContext", "context": "kipi/codex-approved", "state": "FAILURE",
+     "description": "DEGRADED (codex down, Opus fallback): REQUEST CHANGES"},
+    {"__typename": "StatusContext", "context": "kipi/reviewer-approved", "state": "PENDING",
+     "description": "risk hold (high autonomous_loop,billing,launchd,linear_writers: no second seat on this head and no li): APPROVE"},
+]
+CAP_PENDING = [dict(GREEN[0]), {"__typename": "StatusContext", "context": "kipi/reviewer-approved", "state": "PENDING",
+                                "description": "review cap reached (3); cap-ladder.py takes this PR"}]
+
+
+def case_kept_line_is_read() -> None:
+    """ASK-7787: the kept line names what the PR really waits on, read from its state.
+    RED ON MAIN: #1356's shape read "PR #10 waits on GitHub: ... (CI green)"."""
+    def run(rollup, auto=None):
+        with tempfile.TemporaryDirectory() as td:
+            env = world(td)
+            row = dict(pr_row(10, "sana/ask-1", "fix (ASK-1)"), statusCheckRollup=rollup,
+                       mergeable="MERGEABLE", isDraft=False, autoMergeRequest=auto)
+            T.world(env, **{"o/r": [row]})
+            record(env, 10, 2, "APPROVE", "a" * 40)
+            T.led(env, "record-capout", "ASK-1", "capped")
+            return T.ladder(env, "--apply")
+    out = run(HELD_1356)
+    T.check("kept line: a risk-held head says the fleet holds it, not GitHub",
+            "PR #10 is held by the fleet:" in out and "risk-hold second seat" in out
+            and "waits on GitHub" not in out, out)
+    out = run(GREEN)
+    T.check("kept line: green, auto-merge not armed, says so", "CI green, auto-merge not armed" in out, out)
+    out = run(GREEN, auto={"mergeMethod": "SQUASH"})
+    T.check("kept line: green, auto-merge armed, says so", "CI green, auto-merge armed" in out, out)
+    out = run(PENDING)
+    T.check("kept line: pending CI names the running check", "waiting on CI to finish (validate)" in out, out)
+    out = run(CAP_PENDING)
+    T.check("kept line control: a cap's pending is not a risk hold", "is held by the fleet" not in out, out)
+
+
 def main() -> int:
     print("test_cap_ladder_review_caps.py")
     for case in (case_title_mapping, case_last_round, case_title_precedence, case_upper_case_lane, case_approved_head,
-                 case_delta_rung, case_owns_title):
+                 case_delta_rung, case_owns_title, case_approved_waits_on_ci,
+                 case_kept_line_is_read):
         case()
     print(f"\n{'FAIL' if T.FAILS else 'PASS'}: {len(T.FAILS)} failed")
     return 1 if T.FAILS else 0

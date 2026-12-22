@@ -99,9 +99,11 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
-from datetime import datetime, timezone
+import tempfile
+from datetime import datetime, timedelta, timezone
 
 EXIT_OK = 0
 EXIT_USAGE = 1
@@ -149,6 +151,26 @@ UNROUTED_ALERT_AT = 50
 TRIAGE_ALERT_AT = 40
 OLDEST_ALERT_DAYS = 30
 
+# QUEUE DEPTH (ASK-7755 reopen, 2026-12-21). This job printed "no threshold breached"
+# at 563 open, up from 251 the day before: nothing had a rule on the count or on its
+# growth, so the founder was the only growth detector. The line is the one number the
+# intake and dispatcher lanes read from the depth file; 150 is the measured point
+# where the drain still kept up (findings 2026-12-21). Change it here and nowhere else.
+QUEUE_DEPTH_LINE = 150
+# Inflow beating outflow on one read is noise (a bulk filing, a quiet morning). Three
+# reads in a row at the 2-hour cadence is six hours of a queue that only grows.
+GROWING_READS_ALERT_AT = 3
+# A breach that only repeats re-alerts at most once a day (see new_breach_keys).
+REALERT_H = 24
+DEPTH_WINDOW_H = 24
+QUEUE_DEPTH_FILE = os.path.expanduser("~/.config/kipi/queue-depth.json")
+# The alert-triage lane's label for an alert it judged not executable
+# (linear-alert-triage.py HELD_LABEL). Read by name, not imported: that module loads
+# fleet_door and the whole lane for one string. Its count_open() leaves the same
+# tickets out of the number the founder reads.
+HELD_LABEL = "triage:held"
+NOT_BUILDABLE_LABELS = ("needs-live-check", "icebox")
+
 # Every alert line this script emits opens with this. It is how the script
 # recognises and excludes its OWN tickets from its OWN counts -- see the module
 # docstring. Changing it silently re-includes every past self-ticket, so it is
@@ -164,7 +186,7 @@ OPEN_ISSUES_QUERY = """
 query($teamId: ID!, $after: String) {
   issues(filter: {team: {id: {eq: $teamId}}}, first: 250, after: $after) {
     nodes {
-      id identifier title createdAt updatedAt startedAt
+      id identifier title createdAt updatedAt startedAt completedAt canceledAt
       state { name type }
       project { id name }
       labels { nodes { name } }
@@ -937,9 +959,168 @@ def route_pending(apply_writes: bool = False) -> dict:
         return {"ran": False}
 
 
+def depth_file_path() -> str:
+    """Where the depth file lives: the override, else the live path, but the live
+    path ONLY for a script that sits in a checkout's q-system/.q-system/scripts.
+
+    Scar, 2026-12-21: this suite stages copies of the script in a tmp dir and runs
+    them with --apply against a fake board, and the first build of this writer sent
+    those fixture numbers into the live file the intake and dispatcher lanes read.
+    A copy outside a checkout now writes beside itself, so no test can reach it."""
+    override = os.environ.get("KIPI_QUEUE_DEPTH_FILE")
+    if override:
+        return override
+    if HERE.endswith(os.path.join("q-system", ".q-system", "scripts")):
+        return QUEUE_DEPTH_FILE
+    return os.path.join(HERE, "queue-depth.json")
+
+
+def depth_counts(raw: list, now: datetime) -> dict:
+    """The depth-file numbers, from the SAME whole-team fetch the rest of the job reads.
+
+    Pure. `raw` is every issue the walk returned, closed ones included: Done and
+    canceled in the window can only be counted from closed issues. Self tickets are
+    NOT left out here, unlike measure(): this is the count the founder reads
+    (linear-alert-triage.py count_open), and a reader comparing the two must see one
+    number."""
+    lo = now - timedelta(hours=DEPTH_WINDOW_H)
+
+    def recent(stamp):
+        when = _parse_iso(stamp or "")
+        return when is not None and lo < when <= now
+
+    open_issues = [i for i in raw if is_open(i)]
+    held = [i for i in open_issues if HELD_LABEL in label_names(i)]
+    non_held = [i for i in open_issues if HELD_LABEL not in label_names(i)]
+    buildable = [i for i in non_held
+                 if not (label_names(i) & set(NOT_BUILDABLE_LABELS))]
+    return {
+        "open_non_held": len(non_held),
+        "held": len(held),
+        "created_24h": sum(1 for i in raw if recent(i.get("createdAt"))),
+        "done_24h": sum(1 for i in raw if recent(i.get("completedAt"))),
+        "canceled_24h": sum(1 for i in raw if recent(i.get("canceledAt"))),
+        "buildable": len(buildable),
+    }
+
+
+def is_over_line(open_non_held: int) -> bool:
+    """The one comparison: the breach rule and the file's over_line cannot disagree."""
+    return open_non_held > QUEUE_DEPTH_LINE
+
+
+def next_growing_reads(prev: int, *, created: int, done: int, canceled: int) -> int:
+    """Consecutive reads where created beat closed. One flat or shrinking read resets it."""
+    return prev + 1 if created - done - canceled > 0 else 0
+
+
+def read_depth(path: str) -> dict:
+    """The last depth file, or {} when it is missing or unreadable (a first run)."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def breach_keys(hits: list) -> list:
+    """A breach's state, with its numbers stripped: 563 and 570 open is one state."""
+    return sorted({re.sub(r"\d+", "#", h) for h in hits})
+
+
+def new_breach_keys(keys: list, prev: dict, now: datetime) -> list:
+    """Breach states due an alert: new since the last read, or last alerted more than
+    REALERT_H ago. `prev` maps a state to when it last alerted.
+
+    The expiry is PR #1359 r2 major: with no expiry a breach that stayed true was
+    announced once ever, so after its ticket closed nothing re-filed it, and
+    alert-to-linear's refile-after-close never ran. Once a day is the cadence this
+    job alerted at before it ran every 2 hours."""
+    out = []
+    for k in keys:
+        when = _parse_iso((prev or {}).get(k) or "")
+        if when is None or now - when >= timedelta(hours=REALERT_H):
+            out.append(k)
+    return out
+
+
+def next_breach_memory(keys: list, fresh: list, prev: dict, now: datetime,
+                       landed: bool) -> dict:
+    """The breach memory to write: a fresh state stamps now only once its alert
+    landed; a state that cleared drops out, so its return alerts at once."""
+    stamp = now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    out = {}
+    for k in keys:
+        if k in fresh:
+            if landed:
+                out[k] = stamp
+            elif (prev or {}).get(k):
+                out[k] = prev[k]
+        else:
+            out[k] = prev[k]
+    return out
+
+
+def update_depth(path: str, fields: dict) -> dict:
+    """THE ONE WRITER of the depth file. Both this job and queue-throughput-watch.py
+    call it, each with its own keys; it merges under a lock and recomputes `watch`.
+
+    One function and a lock, not two writers: two jobs that each rewrite the whole
+    file drop each other's keys on a race, and a RED lost that way is the 3-hour
+    GREEN this file exists to end. os.replace keeps a reader from seeing half a file."""
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path + ".lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        data = read_depth(path)
+        data.update(fields)
+        reasons = list(data.get("breach_reasons") or [])
+        if data.get("throughput_watch") == "RED" and data.get("throughput_reason"):
+            reasons.append(data["throughput_reason"])
+        data["watch"] = "RED" if reasons else "GREEN"
+        data["watch_reason"] = "; ".join(reasons)
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".",
+                                   prefix=".queue-depth.")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=1, sort_keys=True)
+            fh.write("\n")
+        os.replace(tmp, path)
+    return data
+
+
+def write_depth(path: str, counts: dict, *, growing_reads: int, breach_reasons: list,
+                breach_keys: dict, now: datetime) -> dict:
+    """This job's slice of the depth file (the contract keys)."""
+    fields = dict(counts)
+    fields.update({
+        "ts": now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "line": QUEUE_DEPTH_LINE,
+        "over_line": is_over_line(counts["open_non_held"]),
+        "growing_reads": growing_reads,
+        "breach_reasons": list(breach_reasons),
+        "breach_keys": dict(breach_keys),
+    })
+    return update_depth(path, fields)
+
+
+def publish_depth(path: str, counts: dict, **kw) -> dict | None:
+    """write_depth, or None when the file could not be written (the caller fails the run)."""
+    try:
+        return write_depth(path, counts, **kw)
+    except OSError as exc:
+        print(f"queue depth file not written ({exc})", file=sys.stderr)
+        return None
+
+
 def breaches(m: dict) -> list:
     """Which thresholds this measurement crosses. Empty means stay quiet."""
     out = []
+    # ASK-7755: the two queue-depth rules. .get, because measurements built before
+    # these keys existed (and the older tests) carry neither.
+    if is_over_line(m.get("open_non_held", 0)):
+        out.append(f"{m['open_non_held']} open non-held over the line of {QUEUE_DEPTH_LINE}")
+    if m.get("growing_reads", 0) >= GROWING_READS_ALERT_AT:
+        out.append(f"created minus closed positive on {m['growing_reads']} consecutive reads")
     if m["unrouted"] >= UNROUTED_ALERT_AT:
         out.append(f"{m['unrouted']} unrouted (no project)")
     # .get, not [], because this key arrived after the callers did (ASK-1951).
@@ -1190,6 +1371,20 @@ def _run(args, holding_lock: bool) -> int:
     m["route_not_on_board_lines"] = sweep.get("not_on_board_lines", [])
     m["route_board_check_ran"] = sweep.get("board_check_ran", False)
 
+    # ASK-7755: the queue-depth numbers, from this same fetch. A partial walk
+    # undercounts every one of them, so it adds no depth rule and writes no file:
+    # readers treat a file older than 6h as "not over the line" and say so.
+    depth_path = depth_file_path()
+    prev_depth = read_depth(depth_path)
+    depth = None
+    if complete:
+        depth = depth_counts(raw, now)
+        m.update(depth)
+        m["growing_reads"] = next_growing_reads(
+            int(prev_depth.get("growing_reads") or 0), created=depth["created_24h"],
+            done=depth["done_24h"], canceled=depth["canceled_24h"])
+        m["queue_depth_line"] = QUEUE_DEPTH_LINE
+
     say = human_writer(args.json)
 
     if args.json:
@@ -1287,9 +1482,26 @@ def _run(args, holding_lock: bool) -> int:
               + (f" ({', '.join(m['route_unreachable_projects'])})"
                  if m.get("route_unreachable_projects") else ""))
 
+    if depth is not None and not args.json:
+        print(f"  queue depth           : {depth['open_non_held']} open non-held "
+              f"(line {QUEUE_DEPTH_LINE}), {depth['held']} held, {depth['buildable']} "
+              f"buildable; 24h created {depth['created_24h']} / Done "
+              f"{depth['done_24h']} / canceled {depth['canceled_24h']}; "
+              f"growing {m['growing_reads']} read(s)")
+
     hits = breaches(m)
+    keys = breach_keys(hits)
+    prev_keys = prev_depth.get("breach_keys")
+    prev_keys = prev_keys if isinstance(prev_keys, dict) else {}
+    # ONE ALERT PER STATE CHANGE (ASK-7755). The job now runs every 2 hours, and the
+    # alert path files a ticket into the very queue this measures, so a breach that
+    # only repeats writes the depth file and files nothing until it is a day old.
+    fresh = new_breach_keys(keys, prev_keys, now)
     alert_failed = False
-    if hits and not args.no_notify:
+    if hits and not fresh:
+        say("\nbreach unchanged since the last read; not re-alerting: "
+            + "; ".join(hits))
+    elif hits and not args.no_notify:
         line = build_alert_line(m, hits, dormant, args.dormant_days)
         rc = notify(line)
         # A NONZERO HERE IS A DELIVERY FAILURE AND MUST REACH THE EXIT CODE.
@@ -1306,6 +1518,25 @@ def _run(args, holding_lock: bool) -> int:
         say(f"\nwould alert (suppressed by --no-notify): {line}")
     else:
         say("\nno threshold breached; staying quiet")
+
+    # Written by the scheduled --apply run only: a hand-run report must not count as
+    # one of the consecutive reads. The breach memory moves only once its alert
+    # landed (or none was due), so a failed alert is retried next read.
+    depth_failed = False
+    if args.apply and depth is not None:
+        landed = not fresh or (not args.no_notify and not alert_failed)
+        # A write that did not land FAILS the run (PR #1359 r1 major): the readers
+        # treat a stale file as "not over the line", so a silent miss is a false GREEN.
+        d = publish_depth(depth_path, depth, growing_reads=m["growing_reads"],
+                          breach_reasons=hits,
+                          breach_keys=next_breach_memory(keys, fresh, prev_keys, now,
+                                                         landed), now=now)
+        depth_failed = d is None
+        if d is not None:
+            say(f"queue depth written: {depth_path} watch={d['watch']} "
+                f"over_line={d['over_line']}")
+    elif args.apply:
+        say("queue depth NOT written: the issue walk was incomplete")
 
     # A REFUSED WRITE IS A FAILED RUN, and the per-issue result is the only
     # place that fact exists. `flag_dormant()` was fixed to stop reporting a
@@ -1332,6 +1563,10 @@ def _run(args, holding_lock: bool) -> int:
         print("ALERT FAILED: a threshold was breached and the alert did not send.",
               file=sys.stderr)
         return EXIT_ALERT_FAILED
+    if depth_failed:
+        print(f"WRITE FAILED: the queue depth file {depth_path} was not written",
+              file=sys.stderr)
+        return EXIT_WRITE_FAILED
     if failed_writes:
         attempted = (len(outcomes) + len(m["dormant_routed"])
                      + len(m["dormant_route_failed"]))

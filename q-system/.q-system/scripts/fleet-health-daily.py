@@ -533,6 +533,19 @@ def close_recovered_launchd(apply: bool, filer: str = "fleet-health-daily.py",
               file=sys.stderr)
         result["errors"] += 1
         return result
+    # ASK-7789: a launchd-failing BUNDLE closes when every job it lists has
+    # recovered by the same rule a single ticket uses. Without this it would
+    # never close: its key names a cause, which no exit status ever matches.
+    bundle_prefix = finding_key("launchd-failing", BUNDLE_SUBJECT_PREFIX)
+    for key, tracked in remote_keys.items():
+        if not key.startswith(bundle_prefix):
+            continue
+        members = bundle_members(tracked.get("description"))
+        rows = [want.get(finding_key("launchd-failing", m)) for m in members]
+        if members and all(rows) and all(
+                r[1] != "0" or (ran_clean or _ran_clean)(r[0]) for r in rows):
+            want[key] = (f"{len(members)} bundled jobs", "clean",
+                         "every job in this bundle recovered")
     for key, (label, now, why) in sorted(want.items()):
         if key not in remote_keys and key not in ledger:
             continue
@@ -3027,36 +3040,122 @@ def read_reach_audit():
             for r in parsed if isinstance(r, dict) and r.get("name")}
 
 
-def _correct_refusal(audited: dict) -> bool:
-    """True when this instance's ONLY blockers are a person's own work.
+# THE SYNC LOG'S OWN WORDS (ASK-3678, 2026-12-22).
+#
+# why: on a WOULD-SYNC audit the finding said "Reason still unknown" while the
+# reason sat in the sync log of the same morning: lessons-daily.sh's fan-out log
+# had "ERROR: could not commit q-system sync; verify.sh FAILED ... failing
+# tests: ..." for the consulting instance on 12-18 to 12-21. The log is read,
+# never parsed twice: fanout_failure_reason.py (the fan-out alert's reader) is
+# called as a command on the run's slice. The slice is the one
+# "=== Kipi System Update ===" block whose first timestamped line after its
+# Summary is the moment kipi-update.sh wrote the history row (same second on
+# 12-17 and 12-21). No such block, no reason: the old wording stays.
+LESSONS_LOG = Path(os.environ.get("KIPI_LESSONS_LOG")
+                   or Path.home() / "projects" / "kipi-system" / "q-system" / "output"
+                   / "lessons-daily.log")
+LESSONS_PLIST = LAUNCH_AGENTS / "com.kipi.lessons-daily.plist"
 
-    `founder` is fleet-reach-audit.py's residual class: not a blob the skeleton
-    ever wrote at that path, not staged-only, not in the never-commit stanza. The
-    updater declining it is the guard working, so it is not a regression.
 
-    A single `fleet-written` or `staged-only` path alongside it is still the
-    updater's own abandoned exhaust and still gets filed -- the verdict reads
-    BLOCKED-FOUNDER for the mix, and suppressing the mix would hide the half
-    that is a real defect.
+def lessons_log_path(plist=None) -> Path:
+    """Where the installed lessons-daily job writes its log, worked out the way
+    lessons-daily.sh works it out: KIPI_LESSONS_LOG, else <its checkout>/q-system/
+    output/lessons-daily.log, its checkout being three levels above the script.
 
-    `never-commit` rides WITH `founder` and not against it (ASK-3678 round-2
-    review, minor). fleet-reach-audit.py's own classify() says it is a tracked
-    path the shipped never-commit stanza ignores, which kipi-update.sh untracks
-    BEFORE its dirty-tree guard runs (ASK-605) -- so it is not what the updater
-    refused over. Demanding every blocker be `founder` filed a correct refusal as
-    a regression the moment one such path appeared next to the person's work, and
-    that is the common case: the stanza covers settings and state files that go
-    dirty on their own. The verdict check still carries the rest of the rule --
-    only a BLOCKED-FOUNDER verdict can be suppressed, so a never-commit-ONLY
-    block reads BLOCKED-FLEET, explains no refusal, and still files.
-    """
-    blocked = audited.get("blocked_by") or []
-    if audited.get("verdict") != "BLOCKED-FOUNDER" or not blocked:
+    why: the path was fixed at the shared checkout while lessons-daily.sh derives it
+    from its own location. Once the job runs from a pinned tree the two disagree and
+    every sweep reason reads "Reason still unknown" (ASK-6093, 2026-12-22). The
+    installed plist is what launchd runs, so it is the one place both can agree on.
+    An override in this run's environment, or a plist that cannot be read, keeps
+    LESSONS_LOG."""
+    if os.environ.get("KIPI_LESSONS_LOG"):
+        return LESSONS_LOG
+    try:
+        pairs = plist_pairs(Path(plist or LESSONS_PLIST).read_bytes())
+    except (OSError, ValueError):
+        return LESSONS_LOG
+    if pairs.get("EnvironmentVariables.KIPI_LESSONS_LOG"):
+        return Path(pairs["EnvironmentVariables.KIPI_LESSONS_LOG"])
+    for key, value in pairs.items():
+        if key.startswith("ProgramArguments[") and value.endswith("/scripts/lessons-daily.sh"):
+            return Path(value).parents[3] / "q-system" / "output" / "lessons-daily.log"
+    return LESSONS_LOG
+
+
+SWEEP_LOG_SLACK_S = 600
+_LOG_TS = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d{4}) ")
+
+
+def sweep_log_block(row: dict, path=None) -> str:
+    """The updater's output for the sweep `row` records, or "" when the log
+    cannot show it (no log, no ts, no block closing within the slack)."""
+    try:
+        ts = datetime.strptime(str(row.get("ts")), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        lines = Path(path or lessons_log_path()).read_text(encoding="utf-8", errors="replace").splitlines()
+    except (OSError, ValueError):
+        return ""
+    start, summary = None, False
+    for i, line in enumerate(lines):
+        if line.startswith("=== Kipi System Update ==="):
+            start, summary = i, False
+        elif start is not None and line.startswith("=== Summary ==="):
+            summary = True
+        elif start is not None and summary and _LOG_TS.match(line):
+            end = datetime.strptime(_LOG_TS.match(line).group(1), "%Y-%m-%dT%H:%M:%S%z")
+            if -60 <= (end - ts).total_seconds() <= SWEEP_LOG_SLACK_S:
+                return "\n".join(lines[start:i])
+            start = None
+    return ""
+
+
+def sweep_log_reason(name: str, block: str) -> str:
+    """fanout_failure_reason.py's line for `name` in this run's log, or ""."""
+    if not block:
+        return ""
+    try:
+        res = subprocess.run([sys.executable, str(HERE / "fanout_failure_reason.py")],
+                             input=block, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    word = re.compile(rf"(?<![\w-]){re.escape(name)}(?![\w-])")
+    for line in (res.stdout or "").splitlines():
+        if word.search(line):
+            return line.strip()[:500]
+    return ""
+
+
+def sweep_passed(name: str, block: str) -> bool:
+    """True only on evidence: the run has a section for `name` and does not
+    list it under NOT UPDATED. A run that never reached it is not a pass."""
+    head = re.search(rf"^--- {re.escape(name)} \(.*\n((?:(?!--- ).*\n?){{0,3}})", block or "", re.M)
+    if not head:
         return False
-    return all(item.get("kind") in ("founder", "never-commit") for item in blocked)
+    # A skipped instance is not an updated one. The 12-21 run printed
+    # "SKIP: path ... does not exist" under an instance whose path was gone,
+    # and the first cut read that section as a pass (would have closed ASK-6143).
+    if re.search(r"^\s*SKIP:", head.group(1), re.M):
+        return False
+    listed = block.split("NOT UPDATED", 1)[1] if "NOT UPDATED" in block else ""
+    return not re.search(rf"^\s+- {re.escape(name)} \(", listed, re.M)
 
 
-def _reach_reason(audited: dict) -> str:
+# NO "correct refusal" suppression any more (ASK-3678, 2026-12-21). It skipped a
+# regression whose only blockers were `founder` / `never-commit` paths, on the
+# theory that the person clears them. Nothing reads BLOCKED-FOUNDER and acts:
+# the founder never works fleet state, and the fleet never commits, stashes or
+# discards a person's file in a main checkout (RULE-2026-10-30-A). So the
+# suppressed instance stayed unsynced with no ticket. A refusal over a person's
+# file is a gap in the updater, which can sync around the file the way
+# kipi-update.sh now sets aside entries staged before the run, and it files as
+# one; `_reach_reason` says so on the issue.
+PERSON_FILE_LINE = (
+    "A person's uncommitted file blocks this sync. The fleet never commits, "
+    "stashes or discards it (RULE-2026-10-30-A), so the change is in "
+    "`kipi-update.sh`: sync around that path, the way it sets aside entries "
+    "staged before the run, or record in this issue why it cannot.")
+
+
+def _reach_reason(audited: dict, log_line: str = "") -> str:
     """The audit's own verdict and blocking paths, as the finding's VOLATILE text.
 
     So the reader does not have to re-run the audit the Action line names. That
@@ -3081,6 +3180,8 @@ def _reach_reason(audited: dict) -> str:
         detail = paths
     elif red:
         detail = f"red gate: {red}"
+    elif verdict == "WOULD-SYNC" and log_line:
+        detail = f"nothing blocks it NOW; the sync log of that sweep names the failure: {log_line}"
     elif verdict == "WOULD-SYNC":
         # Measured 2026-12-16: 8 of 9 regression findings land here. The audit
         # replicates ONE refusal, kipi-update.sh's dirty-tree guard, so a sweep
@@ -3093,11 +3194,15 @@ def _reach_reason(audited: dict) -> str:
     else:
         detail = "no blocking path reported"
     read_at = audited.get("read_at") or "an unrecorded time"
+    person = any(item.get("kind") == "founder"
+                 for item in (audited.get("blocked_by") or []))
     return (f"\nReason, as `fleet-reach-audit.py` read it at {read_at}: "
-            f"{verdict} - {detail}.\n")
+            f"{verdict} - {detail}.\n" + (f"\n{PERSON_FILE_LINE}\n" if person else ""))
 
 
-def sweep_findings(rows, reach=None) -> list:
+def sweep_findings(rows, reach=None, log_block=None) -> list:
+    """`log_block` (sweep_log_block in production, None in a test that does
+    not give one) reads the latest run's sync log for the reason."""
     # An --only run measures one instance; it says nothing about the fleet.
     rows = [r for r in rows if not r.get("only")]
     if not rows:
@@ -3115,34 +3220,145 @@ def sweep_findings(rows, reach=None) -> list:
                      "Run `python3 fleet-reach-audit.py` in the skeleton for the per-instance "
                      "reason, then clear what is fleet-written."),
         })
-    prev = next((r for r in reversed(rows[:-1]) if r.get("mode") == latest.get("mode")), None)
-    if prev is not None:
-        before = set(prev.get("failed_names") or [])
-        for name in names:
-            if name in before:
-                continue
-            audited = (reach or {}).get(name) or {}
-            # ASK-3678. An instance the audit has no row for, or a run where the
-            # audit could not read anything, files exactly as before.
-            if _correct_refusal(audited):
-                continue
-            findings.append({
-                "subject": f"sweep-regressed-{name}",
-                "title": f"{name} stopped receiving fleet updates",
-                "body": (f"{stamp}.\n\n`{name}` failed this sweep and did not fail the "
-                         f"previous {latest.get('mode', '?')} sweep ({prev.get('ts', '?')}).\n\n"
-                         "## Action\nRun `python3 fleet-reach-audit.py` for the reason."),
-                # Live state, deliberately OUTSIDE the hash. See `issue_description`
-                # and `finding_hash`: the body restates the sweep, which is a
-                # written row and does not move; this restates the audit, which is
-                # today's git status of someone's checkout and moves constantly.
-                "volatile": _reach_reason(audited) if audited else "",
-            })
+    # One row per sweep of THIS mode, oldest first. A dry row is never compared
+    # with a real one.
+    same_mode = [r for r in rows if r.get("mode") == latest.get("mode")]
+    block = log_block(latest) if (log_block and names) else ""
+    for name in names:
+        # The finding is present for EVERY sweep the instance keeps failing, not
+        # only the first (ASK-3678). Measured 2026-12-21: the consulting instance
+        # failed 12-18 to 12-21 and this filed it on 12-18 alone, because from
+        # 12-19 the name was in the previous row. livegate then closed the ticket
+        # Done while the instance still failed. A present finding reopens it.
+        #
+        # The body is pinned to the FIRST failing sweep of the streak and the row
+        # it last passed, so it is identical every day of the streak: one ticket,
+        # no daily restamp (finding_hash covers the body). Day one renders the
+        # text it always rendered. The day count goes in `volatile`.
+        streak = 0
+        for r in reversed(same_mode):
+            if name not in (r.get("failed_names") or []):
+                break
+            streak += 1
+        if streak >= len(same_mode):
+            # Failed every sweep on record: no "stopped" to report. The ratio
+            # finding above is the detector for that, as before.
+            continue
+        first, passed = same_mode[-streak], same_mode[-streak - 1]
+        first_stamp = (f"run {first.get('ts', '?')}, mode {first.get('mode', '?')}, "
+                       f"skeleton {str(first.get('skeleton_sha', '?'))[:10]}")
+        audited = (reach or {}).get(name) or {}
+        still = ""
+        if streak > 1:
+            still = (f"\nStill failing: {streak} {latest.get('mode', '?')} sweeps in a row, "
+                     f"latest {latest.get('ts', '?')}.\n")
+        findings.append({
+            "subject": f"sweep-regressed-{name}",
+            "title": f"{name} stopped receiving fleet updates",
+            "body": (f"{first_stamp}.\n\n`{name}` failed this sweep and did not fail the "
+                     f"previous {latest.get('mode', '?')} sweep ({passed.get('ts', '?')}).\n\n"
+                     "## Action\nRun `python3 fleet-reach-audit.py` for the reason."),
+            # Live state, deliberately OUTSIDE the hash. See `issue_description`
+            # and `finding_hash`: the body restates the sweep, which is a
+            # written row and does not move; this restates the audit, which is
+            # today's git status of someone's checkout and moves constantly.
+            "volatile": still + _sweep_reason(audited, sweep_log_reason(name, block),
+                                              latest.get("ts", "?")),
+        })
     return findings
 
 
+def _sweep_reason(audited: dict, log_line: str, ts: str) -> str:
+    if audited:
+        return _reach_reason(audited, log_line)
+    return f"\nReason, as the sync log of {ts} names it: {log_line}.\n" if log_line else ""
+
+
 def detect_sweep_degraded(_ctx) -> list:
-    return sweep_findings(read_sweep_history(), reach=read_reach_audit())
+    return sweep_findings(read_sweep_history(), reach=read_reach_audit(),
+                          log_block=sweep_log_block)
+
+
+SWEEP_CLOSE_COMMENT = ("Closed by {filer}: `{name}` updated in the {mode} sweep of {ts} (its "
+                       "section is in the sync log and it is not under NOT UPDATED). If it "
+                       "fails again, the same key reopens this ticket.")
+
+
+def close_recovered_sweep(apply: bool, filer: str = "fleet-health-daily.py", linear=None,
+                          rows=None, log_block=None) -> dict:
+    """Close every OPEN sweep-regressed ticket whose instance updated in the latest
+    sweep of the same mode.
+
+    why (ASK-3678, 2026-12-22): only launchd findings were closed on recovery
+    (close_recovered_launchd), so a sweep finding stayed open after its instance
+    synced again until a person or livegate closed it by hand. Evidence, not
+    absence: a name that is merely missing from failed_names may have been
+    skipped, so the close needs the run's own sync log to show the instance's
+    section and no NOT UPDATED entry for it (sweep_passed)."""
+    result = {"closed": 0, "errors": 0}
+    if linear is None and _under_test():
+        result["skipped"] = "test run without an injected linear"
+        return result
+    rows = [r for r in (read_sweep_history() if rows is None else rows) if not r.get("only")]
+    if len(rows) < 2:
+        return result
+    latest = rows[-1]
+    same_mode = [r for r in rows[:-1] if r.get("mode") == latest.get("mode")]
+    # The ticket key has no mode, so an instance still failing in ANOTHER mode's
+    # latest sweep keeps it open; closing would only flap it (PR 1449 review r1).
+    last_by_mode = {r.get("mode"): r for r in rows}
+    failing_now = {n for r in last_by_mode.values() for n in (r.get("failed_names") or [])}
+    earlier = {n for r in same_mode for n in (r.get("failed_names") or [])} - failing_now
+    if not earlier:
+        return result
+    block = (log_block or sweep_log_block)(latest)
+    passed = sorted(n for n in earlier if sweep_passed(n, block))
+    if not passed:
+        return result
+    ls = linear
+    if ls is None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("ls", HERE / "linear-sync.py")
+        ls = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ls)
+    try:
+        team_id, _project, remote_keys = ls.fetch_remote_state(TEAM_KEY, HEALTH_PROJECT)
+        ledger = ls.read_ledger()
+    except Exception as exc:  # noqa: BLE001 - a close pass must not crash the run
+        print(f"  linear unreachable, recovered sweep tickets NOT closed: {type(exc).__name__}",
+              file=sys.stderr)
+        result["errors"] += 1
+        return result
+    for name in passed:
+        key = finding_key("sweep-degraded", f"sweep-regressed-{name}")
+        if key not in remote_keys and key not in ledger:
+            continue
+        try:
+            tracked = _tracked_issue(ls, key, remote_keys, ledger)
+            if not tracked or tracked.get("state_type") not in OPEN_STATE_TYPES:
+                continue
+            if not apply:
+                result["closed"] += 1  # would close
+                continue
+            state_id = _done_state_id(ls, tracked.get("team_id") or team_id)
+            if not state_id:
+                continue
+            ls.graphql(ls.COMMENT_CREATE, {"input": {
+                "issueId": tracked["linear_id"],
+                "body": SWEEP_CLOSE_COMMENT.format(filer=filer, name=name,
+                                                   mode=latest.get("mode", "?"),
+                                                   ts=latest.get("ts", "?"))}})
+            data = ls.graphql(ls.ISSUE_UPDATE, {"id": tracked["linear_id"],
+                                                "input": {"stateId": state_id}})
+            if not (data.get("issueUpdate") or {}).get("success"):
+                raise RuntimeError(f"issueUpdate refused for {key}")
+            print(f"  closed {tracked.get('identifier') or key}: {name} updated again")
+            result["closed"] += 1
+        except Exception as exc:  # noqa: BLE001 - one ticket's failure is not the run's
+            print(f"  closing {key} FAILED: {type(exc).__name__}", file=sys.stderr)
+            result["errors"] += 1
+    return result
 
 
 def _job_effect_module():
@@ -3499,6 +3715,94 @@ def issue_description(key: str, finding: dict, tail: str = "",
 CLOSED_STATE_TYPES = ("completed", "canceled")
 
 
+# ONE TICKET PER SHARED CAUSE (ASK-7789 intake lane, 2026-12-21).
+#
+# why: the kipi-key dedupes per subject, not per cause. One machine-wide break
+# fans out to every job it touches: 12-17 21:30 PT filed 19 "launchd job
+# failing: <label> (exit 2)" tickets in one run (all canceled), 12-09 filed 15
+# "Job exception expired: <label> ..." (all closed Duplicate). The tickets were
+# never the unit of work; the cause was. spillover-linear-check.py's bundle_key
+# (ASK-6627) solved the same shape for spillover rows by grouping on what the
+# rows share; this groups findings on their title with the subject cut out.
+# 3 is the threshold cap-ladder.py already uses for a fleet-wide refusal
+# (FLEET_MIN_TICKETS). Below it, each finding keeps its own per-subject key.
+BUNDLE_MIN_FINDINGS = 3
+_BUNDLE_MARKER_RE = re.compile(r"<!--\s*kipi-bundle:\s*([^>]*?)\s*-->")
+BUNDLE_SUBJECT_PREFIX = "bundle-"
+
+
+def cause_shape(finding: dict) -> str | None:
+    """The title with the subject cut out, or None when the title does not name
+    its subject (nothing to group on, so it is never bundled)."""
+    subject, title = str(finding.get("subject") or ""), str(finding.get("title") or "")
+    if not subject or subject not in title:
+        return None
+    return title.replace(subject, "{}")
+
+
+def bundle_key(detector: str, shape: str) -> tuple:
+    """(subject, key) of the one ticket for this detector's cause shape."""
+    subject = BUNDLE_SUBJECT_PREFIX + hashlib.sha1(
+        f"{detector}\n{shape}".encode()).hexdigest()[:10]
+    return subject, finding_key(detector, subject)
+
+
+def bundle_findings(findings: list, open_keys=frozenset()) -> list:
+    """Fold 3 or more findings of one detector with one cause shape into ONE
+    finding whose key is the cause, not a subject. Order is kept: the bundle
+    sits where its first member was. Everything else passes through untouched.
+
+    `open_keys` are the kipi-keys with an OPEN ticket. Crossing the threshold
+    must never leave two open tickets for one subject (PR #1374 review r1,
+    major): a finding whose own per-job ticket is open stays on it, and a cause
+    whose bundle is open keeps feeding that bundle when it drops under 3, until
+    the bundle closes."""
+    groups: dict = {}
+    for f in findings:
+        shape = cause_shape(f)
+        if shape is not None and f.get("key") not in open_keys:
+            groups.setdefault((f.get("detector") or "", shape), []).append(f)
+    big = {k: v for k, v in groups.items()
+           if len(v) >= BUNDLE_MIN_FINDINGS or bundle_key(*k)[1] in open_keys}
+    if not big:
+        return findings
+    out, done = [], set()
+    for f in findings:
+        k = ((f.get("detector") or "", cause_shape(f)) if cause_shape(f) is not None
+             else None)
+        if k not in big or f not in big[k]:
+            out.append(f)
+            continue
+        if k in done:
+            continue
+        done.add(k)
+        members = big[k]
+        detector, shape = k
+        subjects = sorted(str(m["subject"]) for m in members)
+        subject, key = bundle_key(detector, shape)
+        listing = "\n".join(f"- `{s}`" for s in subjects)
+        out.append({
+            "subject": subject,
+            "key": key,
+            "detector": detector,
+            "title": shape.replace("{}", f"{len(members)} at once"),
+            "body": (f"{len(members)} findings from `{detector}` share one cause, so they "
+                     "are ONE ticket (ASK-7789). Fix the shared cause, then confirm each "
+                     f"subject below is clean.\n\n## Subjects\n{listing}\n\n"
+                     f"## The first one\n{members[0]['body']}\n"
+                     f"<!-- kipi-bundle: {','.join(subjects)} -->"),
+        })
+        print(f"  bundled {len(members)} `{detector}` findings into one ticket: "
+              f"{shape[:70]}")
+    return out
+
+
+def bundle_members(description: str) -> list:
+    """The subjects a filed bundle ticket lists, from its marker."""
+    m = _BUNDLE_MARKER_RE.search(description or "")
+    return [s for s in (m.group(1).split(",") if m else []) if s]
+
+
 def file_findings(findings: list, apply: bool, filer: str = "fleet-health-daily.py",
                   linear=None) -> dict:
     """Create a Linear issue per finding, deduped by kipi-key; UPDATE it if stale.
@@ -3563,6 +3867,9 @@ def file_findings(findings: list, apply: bool, filer: str = "fleet-health-daily.
 
     ledger = ls.read_ledger()
     known = set(ledger) | set(remote_keys)
+    # After the fetch: which tickets are open decides what may bundle (ASK-7789).
+    findings = bundle_findings(findings, frozenset(
+        k for k, t in remote_keys.items() if t.get("state_type") in OPEN_STATE_TYPES))
 
     for f in findings:
         key = f["key"]
@@ -3959,6 +4266,9 @@ def main() -> int:
     closed = close_recovered_launchd(args.apply)
     print(f"  launchd-failing {'closed' if args.apply else '[dry] would close'} on recovery: "
           f"{closed['closed']} (errors {closed['errors']})")
+    swept = close_recovered_sweep(args.apply)
+    print(f"  sweep-regressed {'closed' if args.apply else '[dry] would close'} on recovery: "
+          f"{swept['closed']} (errors {swept['errors']})")
 
     STATE.parent.mkdir(parents=True, exist_ok=True)
     STATE.write_text(json.dumps(

@@ -8,9 +8,11 @@ history, and nothing is filed: the detectors' pure halves are called directly.
 Run: python3 test-fleet-health-stranded-sweep.py   (exit 0 = pass)
 """
 
+import atexit
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -56,6 +58,9 @@ NOW = time.time()
 OLD = NOW - 2 * 86400
 
 tmp = Path(tempfile.mkdtemp())
+# Every run left this folder in the system temp dir (9 after one mutation pass on
+# 2026-12-22, while the disk floor was near), so it goes at exit, pass or fail.
+atexit.register(shutil.rmtree, tmp, True)
 bare = tmp / "remote.git"
 subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True, env=ENV)
 repo = tmp / "repo"
@@ -235,8 +240,20 @@ two_rows = [row(updated=21, failed=1, names=["a"]),
             row(updated=20, failed=2, names=["a", "b"])]
 subj_reach = lambda rows, r: sorted(f["subject"] for f in fh.sweep_findings(rows, reach=r))
 
-check("a founder-only refusal is not filed as a regression",
-      subj_reach(two_rows, reach("BLOCKED-FOUNDER", ["founder"])), [])
+# ASK-3678, 2026-12-21: the founder is never the next actor. A refusal over a
+# person's file used to be suppressed as "correct", and BLOCKED-FOUNDER has no
+# reader that acts, so the instance went unsynced with no ticket. It files now,
+# and the reason names the updater as the code path a builder changes.
+check("a founder-only refusal is filed: a label nobody reads ends no hold",
+      subj_reach(two_rows, reach("BLOCKED-FOUNDER", ["founder"])), ["sweep-regressed-b"])
+check("its reason names the updater as the code to change, not a person",
+      [("kipi-update.sh" in f["volatile"] and "p0" in f["volatile"])
+       for f in fh.sweep_findings(two_rows, reach=reach("BLOCKED-FOUNDER", ["founder"]))],
+      [True])
+check("a fleet-written blocker carries no person's-file line",
+      [("never commits" in f["volatile"])
+       for f in fh.sweep_findings(two_rows, reach=reach("BLOCKED-FLEET", ["fleet-written"]))],
+      [False])
 check("founder work mixed with updater exhaust is still filed",
       subj_reach(two_rows, reach("BLOCKED-FOUNDER", ["founder", "fleet-written"])),
       ["sweep-regressed-b"])
@@ -307,8 +324,9 @@ check("an unstamped audit row says so rather than reading as current",
 # guard runs (ASK-605). So it is not what the updater refused over, and demanding
 # every blocker be `founder` filed a correct refusal as a regression the moment one
 # appeared beside the person's work.
-check("never-commit beside founder work is still a correct refusal",
-      subj_reach(two_rows, reach("BLOCKED-FOUNDER", ["founder", "never-commit"])), [])
+check("never-commit beside founder work files too (no suppression is left)",
+      subj_reach(two_rows, reach("BLOCKED-FOUNDER", ["founder", "never-commit"])),
+      ["sweep-regressed-b"])
 check("never-commit ALONE is BLOCKED-FLEET, explains no refusal, and still files",
       subj_reach(two_rows, reach("BLOCKED-FLEET", ["never-commit"])),
       ["sweep-regressed-b"])
@@ -316,11 +334,218 @@ check("staged-only beside founder work is still filed",
       subj_reach(two_rows, reach("BLOCKED-FOUNDER", ["founder", "staged-only"])),
       ["sweep-regressed-b"])
 
+# --- ASK-3678: a failure that keeps failing stays filed --------------------------
+# The real rows, 2026-12-17 to 2026-12-21, instance renamed. The sweep failed the
+# consulting instance four days running. fleet-health filed it on 12-18 only:
+# from 12-19 the name was in the previous row's failed_names, so the "newly
+# failing" test skipped it, and livegate then closed the ticket Done on 12-21
+# while the instance was still failing. Nothing a builder looks at said so.
+real = [row(ts="2026-12-17T16:22:08Z", updated=14, failed=0),
+        row(ts="2026-12-18T16:05:58Z", updated=13, failed=1, names=["consulting"]),
+        row(ts="2026-12-19T16:05:45Z", updated=13, failed=1, names=["consulting"]),
+        row(ts="2026-12-20T16:05:24Z", updated=12, failed=1, names=["consulting"]),
+        row(ts="2026-12-21T16:05:39Z", updated=12, failed=1, names=["consulting"])]
+would_sync = {"consulting": {"name": "consulting", "verdict": "WOULD-SYNC", "blocked_by": []}}
+
+
+def streak_day(n):
+    return [f for f in fh.sweep_findings(real[:n], reach=would_sync)
+            if f["subject"] == "sweep-regressed-consulting"]
+
+
+def streak_one(n):
+    # A missing finding reads as an empty title/body, so the checks below FAIL by
+    # name instead of crashing the file on an IndexError.
+    got = streak_day(n)
+    return got[0] if got else {"title": "", "body": "", "volatile": ""}
+
+
+check("every day of the 12-18 to 12-21 failure carries the finding",
+      [len(streak_day(n)) for n in (2, 3, 4, 5)], [1, 1, 1, 1])
+check("the body holds still across the streak: one ticket, no daily restamp",
+      len({fh.finding_hash(streak_one(n)) for n in (2, 3, 4, 5)}), 1)
+check("day one renders the body it rendered before this change (hash continuity)",
+      streak_one(2)["body"].startswith(
+          "run 2026-12-18T16:05:58Z, mode real, skeleton abc.\n\n`consulting` failed this "
+          "sweep and did not fail the previous real sweep (2026-12-17T16:22:08Z)."), True)
+check("the volatile line counts the streak and names the latest run",
+      [("4 real sweeps in a row" in streak_one(5)["volatile"]),
+       ("2026-12-21T16:05:39Z" in streak_one(5)["volatile"])], [True, True])
+gap = [f for f in fh.sweep_findings(
+           [row(ts="t1", updated=13, failed=1, names=["consulting"]), row(ts="t2"), row(ts="t3"),
+            row(ts="t4", updated=13, failed=1, names=["consulting"]),
+            row(ts="t5", updated=13, failed=1, names=["consulting"])], reach=None)
+       if f["subject"] == "sweep-regressed-consulting"]
+check("the streak starts after the LAST pass, and the body names that pass",
+      [(g["body"].startswith("run t4,"), "(t3)" in g["body"],
+        "2 real sweeps in a row" in g["volatile"]) for g in gap], [(True, True, True)])
+check("a passing sweep ends the finding",
+      subjects(real + [row(ts="2026-12-22T16:05:00Z", updated=14, failed=0)]), [])
+check("a failure with no passing row on record stays the ratio detector's job",
+      subjects([row(updated=21, failed=1, names=["c"]), row(updated=21, failed=1, names=["c"])]),
+      [])
+
+# --- ASK-3678, 2026-12-22: the sync log names the reason; a recovery closes ---
+# Real logs, cut: lessons-daily.log's fan-out block for the 12-17 sweep (the
+# consulting instance updated) and for the 12-21 sweep (it did not; its section
+# is PR 1429's real cut). Home path shortened.
+FIX = Path(__file__).resolve().parent / "fixtures"
+LOG17 = FIX / "fleet-health-sweep-log-2026-12-17.log"
+LOG21 = FIX / "fleet-health-sweep-log-2026-12-21.log"
+INST = "ASK_AI_consultant"
+r17 = row(ts="2026-12-17T16:22:08Z", updated=14, failed=0)
+r21 = row(ts="2026-12-21T16:05:39Z", updated=12, failed=1, names=[INST])
+b21 = fh.sweep_log_block(r21, LOG21)
+check("the run's block is the one closing at the history row's second",
+      (b21.startswith("=== Kipi System Update ==="), "NOT UPDATED" in b21), (True, True))
+check("a row from another time finds no block",
+      fh.sweep_log_block(row(ts="2026-12-21T12:00:00Z"), LOG21), "")
+check("an unreadable log or ts finds no block",
+      (fh.sweep_log_block(r21, tmp / "nope.log"), fh.sweep_log_block(row(ts="t"), LOG21)), ("", ""))
+why = fh.sweep_log_reason(INST, b21)
+check("the reason is fanout_failure_reason.py's line for the instance",
+      ("ERROR: could not commit q-system sync" in why, "test_whatsapp_alert.py" in why), (True, True))
+check("no block, no reason", fh.sweep_log_reason(INST, ""), "")
+seen = {INST: {"name": INST, "verdict": "WOULD-SYNC", "blocked_by": []}}
+
+
+def day_one(log_block, reach_rows=seen):
+    got = [f for f in fh.sweep_findings([r17, r21], reach=reach_rows, log_block=log_block)
+           if f["subject"] == f"sweep-regressed-{INST}"]
+    return got[0]["volatile"] if got else ""
+
+
+v = day_one(lambda r: fh.sweep_log_block(r, LOG21))
+check("day one on WOULD-SYNC names the logged failure, not 'still unknown'",
+      ("names the failure: " + INST + " not updated" in v, "Reason still unknown" in v), (True, False))
+check("control: with no log the old wording stays", "Reason still unknown" in day_one(None), True)
+check("with no audit row the log line still reaches the issue",
+      "Reason, as the sync log of 2026-12-21T16:05:39Z names it: " in day_one(
+          lambda r: fh.sweep_log_block(r, LOG21), reach_rows={}), True)
+check("the log line stays out of the hash",
+      fh.finding_hash([f for f in fh.sweep_findings([r17, r21], reach=seen, log_block=lambda r: b21)][-1])
+      == fh.finding_hash([f for f in fh.sweep_findings([r17, r21], reach=seen)][-1]), True)
+b17 = fh.sweep_log_block(r17, LOG17)
+check("a pass needs the instance's section and no NOT UPDATED row",
+      (fh.sweep_passed(INST, b17), fh.sweep_passed(INST, b21), fh.sweep_passed("other", b17),
+       fh.sweep_passed(INST, "")), (True, False, False, False))
+
+
+# Real, from the same 12-21 block: an instance whose path is gone gets a SKIP
+# section (name and home path generalized). It did not update.
+SKIPPED = ("=== Kipi System Update ===\n--- instance-x (subtree) ---\n"
+           "  SKIP: path ~/projects/consulting/projects/instance-x does not exist\n\n"
+           "--- instance-y (subtree) ---\n  sync guard: 0 refusals\n=== Summary ===\n")
+check("a skipped instance is not a pass; the next section still is",
+      (fh.sweep_passed("instance-x", SKIPPED), fh.sweep_passed("instance-y", SKIPPED)), (False, True))
+
+
+class SweepBoard:
+    """In-memory Linear for the close pass: one tracked issue per key."""
+    TEAM_STATES_QUERY, COMMENT_CREATE, ISSUE_UPDATE = "states", "comment", "update"
+
+    def __init__(self, state_type="backlog"):
+        self.sent = []
+        self.key = fh.finding_key("sweep-degraded", f"sweep-regressed-{INST}")
+        self.remote = {self.key: {"linear_id": "lin-1", "identifier": "ASK-1",
+                                  "state_type": state_type, "team_id": "team-1"}}
+
+    def fetch_remote_state(self, *_a, **_k):
+        return "team-1", None, self.remote
+
+    def read_ledger(self):
+        return {}
+
+    def graphql(self, query, variables):
+        self.sent.append((query, variables))
+        if query == self.TEAM_STATES_QUERY:
+            return {"team": {"states": {"nodes": [{"id": "done", "type": "completed", "position": 1}]}}}
+        if query == self.ISSUE_UPDATE:
+            return {"issueUpdate": {"success": True}}
+        return {}
+
+
+fail18 = row(ts="2026-12-18T16:05:58Z", updated=13, failed=1, names=[INST])
+log17 = lambda r: fh.sweep_log_block(r, LOG17)  # noqa: E731
+board = SweepBoard()
+out = fh.close_recovered_sweep(True, linear=board, rows=[fail18, r17], log_block=log17)
+check("an instance that updated again closes its sweep ticket",
+      (out["closed"], [q for q, _ in board.sent]), (1, ["states", "comment", "update"]))
+check("the close comment names the run", INST in [v for q, v in board.sent if q == "comment"][0]["input"]["body"], True)
+dry = SweepBoard()
+check("a dry run counts and writes nothing",
+      (fh.close_recovered_sweep(False, linear=dry, rows=[fail18, r17], log_block=log17)["closed"],
+       dry.sent), (1, []))
+none = SweepBoard()
+check("no sync log for the latest sweep closes nothing",
+      fh.close_recovered_sweep(True, linear=none, rows=[fail18, r17], log_block=lambda r: "")["closed"], 0)
+check("still failing in the latest sweep closes nothing",
+      fh.close_recovered_sweep(True, linear=SweepBoard(), rows=[fail18, r21],
+                               log_block=lambda r: b17)["closed"], 0)
+check("a closed ticket is left alone",
+      fh.close_recovered_sweep(True, linear=SweepBoard("completed"), rows=[fail18, r17],
+                               log_block=log17)["closed"], 0)
+check("another mode's failure is not this mode's recovery",
+      fh.close_recovered_sweep(True, linear=SweepBoard(), rows=[row(mode="dry", names=[INST], failed=1), r17],
+                               log_block=log17)["closed"], 0)
+check("still failing in another mode's latest sweep closes nothing (the key has no mode)",
+      fh.close_recovered_sweep(True, linear=SweepBoard(),
+                               rows=[fail18, row(mode="dry", updated=13, failed=1, names=[INST]), r17],
+                               log_block=log17)["closed"], 0)
+check("a test without an injected linear never reaches Linear",
+      fh.close_recovered_sweep(True, rows=[fail18, r17], log_block=log17).get("skipped"),
+      "test run without an injected linear")
+
 hist = tmp / "history.jsonl"
 hist.write_text(json.dumps(row()) + "\n{torn\n" + json.dumps(row(ts="t2")) + "\n")
 check("a torn line is skipped, the rest are read",
       [r["ts"] for r in fh.read_sweep_history(hist)], ["t", "t2"])
 check("a missing history file reads as empty", fh.read_sweep_history(tmp / "nope"), [])
+
+# --- ASK-6093, 2026-12-22: the log path is the one the installed job writes ---
+# lessons-daily.sh writes <its checkout>/q-system/output/lessons-daily.log unless
+# KIPI_LESSONS_LOG is set. A pinned job runs the pinned tree's copy, so the reader
+# follows the installed plist, not a fixed shared-checkout path.
+import plistlib  # noqa: E402
+
+os.environ.pop("KIPI_LESSONS_LOG", None)
+
+
+def job_plist(name, args, env=None):
+    doc = {"Label": "com.kipi.lessons-daily", "ProgramArguments": args}
+    if env:
+        doc["EnvironmentVariables"] = env
+    p = tmp / name
+    p.write_bytes(plistlib.dumps(doc))
+    return p
+
+
+PIN = "/h/.local/state/kipi/jobs/com.kipi.lessons-daily/kipi-system"
+check("a pinned job's log is in its pinned tree",
+      fh.lessons_log_path(job_plist("pin.plist", [
+          "/bin/bash", f"{PIN}/q-system/.q-system/scripts/kipi-job-pinned.sh",
+          "/bin/bash", f"{PIN}/q-system/.q-system/scripts/lessons-daily.sh"])),
+      Path(PIN) / "q-system" / "output" / "lessons-daily.log")
+check("the job's own KIPI_LESSONS_LOG wins over its script path",
+      fh.lessons_log_path(job_plist("env.plist", [
+          "/bin/bash", f"{PIN}/q-system/.q-system/scripts/lessons-daily.sh"],
+          {"KIPI_LESSONS_LOG": "/h/.config/kipi/logs/lessons-daily.log"})),
+      Path("/h/.config/kipi/logs/lessons-daily.log"))
+check("a missing plist or one without the script keeps the fixed path",
+      (fh.lessons_log_path(tmp / "nope.plist"),
+       fh.lessons_log_path(job_plist("other.plist", ["/bin/bash", "/x/other.sh"]))),
+      (fh.LESSONS_LOG, fh.LESSONS_LOG))
+os.environ["KIPI_LESSONS_LOG"] = str(tmp / "override.log")
+check("this run's own KIPI_LESSONS_LOG override is kept",
+      fh.lessons_log_path(tmp / "pin.plist"), fh.LESSONS_LOG)
+os.environ.pop("KIPI_LESSONS_LOG", None)
+pinned = tmp / "pinned"
+(pinned / "q-system" / "output").mkdir(parents=True)
+(pinned / "q-system" / "output" / "lessons-daily.log").write_text(LOG21.read_text())
+fh.LESSONS_PLIST = job_plist("live.plist", [
+    "/bin/bash", str(pinned / "q-system" / ".q-system" / "scripts" / "lessons-daily.sh")])
+check("with no path given, the sweep reader opens the installed job's log",
+      fh.sweep_log_block(r21) == b21 and b21 != "", True)
 
 by_id = {d["id"]: d for d in fh.DETECTORS}
 check("both detectors are registered",

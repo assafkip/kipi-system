@@ -19,7 +19,8 @@
 #
 # EXIT CONTRACT, read by the callers:
 #   0   the model ran (its own text on stdout; the caller judges it)
-#   75  Bedrock unreachable. stdout is EXACTLY the line `bedrock is unreachable`,
+#   75  Bedrock unreachable: for a build, every bedrock: link of the chain refused
+#       (ASK-7844). stdout is EXACTLY the line `bedrock is unreachable`,
 #       which env-failure-lib.sh's ENV_MARKERS reads as the machine refusing, so
 #       the worker HOLDS the ticket instead of charging it an attempt. Never a
 #       silent fall back to Opus: the founder's goal is fewer Claude tokens, and a
@@ -46,6 +47,33 @@ unreachable() {  # unreachable <reason>
   mkdir -p "$(dirname "$log")" 2>/dev/null && printf '%s %s\n' "$(date -u +%FT%TZ)" "$1" >> "$log" 2>/dev/null
   echo "bedrock is unreachable"
   exit 75
+}
+
+fall_log() {  # fall_log <line>: one line per fall down the build chain (ASK-7844)
+  local log="${KIPI_STATE_DIR:-$HOME/.config/kipi}/fleet-run.log"
+  mkdir -p "$(dirname "$log")" 2>/dev/null && printf '%s build fall: %s\n' "$(date -u +%FT%TZ)" "$1" >> "$log" 2>/dev/null
+  return 0
+}
+
+# BEDROCK REFUSED THE REQUEST, NOT THE AGENT FAILING (ASK-7844). Measured 2026-12-21:
+# opencode exits 1 and prints one `Error:` line ("The provided request is not valid",
+# "invalid_prompt", "is not available for this account"), within seconds and with no
+# edit. Only an `Error:` line counts, so an agent that quotes these words does not.
+BUILD_REFUSAL_RE='^Error: .*(provided request is not valid|invalid_prompt|model rejected this prompt|not available for this account|ThrottlingException|Too many requests|ServiceUnavailable|ModelNotReady|security token included in the request is expired)'
+refusal_line() {  # refusal_line <out-file> -> the refusal line, ANSI stripped, <=160 chars
+  local esc; esc="$(printf '\033')"  # BSD sed has no \x1b
+  sed "s/${esc}\[[0-9;]*m//g" "$1" 2>/dev/null | grep -iE "$BUILD_REFUSAL_RE" | head -1 | cut -c1-160
+}
+
+tree_print() {  # tree_print <dir> -> HEAD plus the CONTENT of every change, or "" when not a git tree
+  # Content, not paths (PR #1457 round 1, major): a file already dirty before the
+  # link ran keeps the same porcelain line when the link edits it again, so a path
+  # list read a real edit as "no edit" and the next link built on it.
+  local head
+  head="$(git -C "$1" rev-parse HEAD 2>/dev/null)" || return 0
+  printf '%s\n%s\n%s' "$head" \
+    "$(git -C "$1" diff HEAD --binary 2>/dev/null | shasum | cut -c1-40)" \
+    "$(cd "$1" && git ls-files -o --exclude-standard -z 2>/dev/null | LC_ALL=C sort -z | xargs -0 shasum 2>/dev/null | shasum | cut -c1-40)"
 }
 
 bedrock_env() {  # sets AWS_PROFILE and AWS_REGION from the table, or exits 75
@@ -195,8 +223,8 @@ PY
 # OPENCODE_CONFIG_CONTENT sits above project config, so the build cannot be
 # talked out of its shell cap by a target repo's opencode.json. Existing content
 # is preserved; only `shell` is replaced.
-timeout_config() {  # timeout_config <wrapper>
-  python3 - "$1" <<'PY'
+timeout_config() {  # timeout_config <wrapper> <model-id>
+  python3 - "$1" "$2" <<'PY'
 import json, os, sys
 raw = os.environ.get("OPENCODE_CONFIG_CONTENT", "").strip()
 try:
@@ -206,16 +234,22 @@ except Exception:
 if not isinstance(cfg, dict):
     cfg = {}
 cfg["shell"] = sys.argv[1]
+model = sys.argv[2]
 # ASK-7844: Linear's MCP added CreateFile on 2026-12-21 with content maxLength
-# 69905068. Bedrock Ergo rejects any tool schema with maxLength >= 10M ("The
-# provided request is not valid"), so every build died in seconds. Builds talk
-# to Linear through `kipi linear` over bash, never the MCP, so its tools go.
+# 69905068. Bedrock Ergo rejects that tool schema ("The provided request is not
+# valid"). The DoR fixed the candidate order: dropping the reasoning/thinking
+# config and capping max output tokens both still failed; stripping tool schemas
+# passed. Keep that one override on Ergo alone.
 tools = cfg.get("tools") if isinstance(cfg.get("tools"), dict) else {}
-tools["linear_*"] = False
+if model == "bedrock:us.amazon.ergo-1.0":
+    tools["linear_*"] = False
 # Kimi, the fallback link, refuses miyo's read_file, edit_file and create_file
-# ("invalid_prompt", bisected 2026-12-21). A build never reads the founder's notes.
-tools["miyo_*"] = False
-cfg["tools"] = tools
+# ("invalid_prompt", bisected 2026-12-21). A build never reads the founder's
+# notes. This is independent of the Ergo-only Linear workaround above.
+if model in ("bedrock:us.amazon.ergo-1.0", "bedrock:us.moonshotai.kimi-k3.1"):
+    tools["miyo_*"] = False
+if tools:
+    cfg["tools"] = tools
 print(json.dumps(cfg, separators=(",", ":")))
 PY
 }
@@ -242,16 +276,55 @@ case "$verb:$MODEL" in
     [ -n "$DIR" ] && [ -d "$DIR" ] || die "build needs --dir <an existing tree>"
     [ $# -ge 1 ] || die "build needs a prompt after --"
     bedrock_env
-    probe "$id" || unreachable "$id did not answer a probe on profile $AWS_PROFILE/$AWS_REGION; the ticket is held, not built on Claude"
-    # --auto: headless, no permission prompts (proven 2026-12-19, opencode 1.19.5;
-    # there is no --standalone flag). Plain text out, not --format json, so the
-    # worker's log and its environmental classifier read the same bytes as before.
     timeout_shell="$(prepare_timeout_shell)" || die "could not install the 120s shell timeout"
     [ -x "$timeout_shell" ] || die "shell timeout wrapper is not executable: $timeout_shell"
-    OPENCODE_CONFIG_CONTENT="$(timeout_config "$timeout_shell")" || die "could not configure the shell timeout"
-    export OPENCODE_CONFIG_CONTENT
     export KIPI_FLEET_REAL_SHELL="${KIPI_FLEET_REAL_SHELL:-${SHELL:-/bin/zsh}}"
-    exec "$OPENCODE" run -m "amazon-bedrock/$id" --auto --dir "$DIR" "$(ergo_build_prompt "$1")"
+    base_config="${OPENCODE_CONFIG_CONTENT:-}"
+    # A REFUSED BUILD MOVES DOWN THE CHAIN, NEVER CLOSED (founder 2026-12-21, ASK-7844):
+    # --model first, then routes.jobs.worker.fallback's bedrock: links (Kimi). On
+    # 2026-12-21 one bad Linear tool schema made Bedrock refuse every Ergo build and
+    # the fleet built nothing for hours. The claude:seat link is the worker's: this
+    # is the non-Claude door. Every fall is one line in fleet-run.log with its reason.
+    # Only when every link refused does the build exit 75, the worker's hold.
+    links="$MODEL"
+    for l in $(python3 "$HERE/model_route.py" fallback --job worker 2>/dev/null); do
+      case "$l" in bedrock:*) [ "$l" = "$MODEL" ] || links="$links $l" ;; esac
+    done
+    why=""
+    for link in $links; do
+      lid="${link#bedrock:}"
+      if ! probe "$lid"; then
+        why="${why:+$why; }$lid did not answer a probe on profile $AWS_PROFILE/$AWS_REGION"
+        fall_log "$why; next link"
+        continue
+      fi
+      OPENCODE_CONFIG_CONTENT="$base_config"
+      OPENCODE_CONFIG_CONTENT="$(timeout_config "$timeout_shell" "$link")" || die "could not configure the shell timeout"
+      export OPENCODE_CONFIG_CONTENT
+      before="$(tree_print "$DIR")"
+      out="$(mktemp "${TMPDIR:-/tmp}/fleet-run-build.XXXXXX")" || die "no temp file for the build output"
+      # --auto: headless, no permission prompts (proven 2026-12-19, opencode 1.19.5;
+      # there is no --standalone flag). Plain text out, not --format json, so the
+      # worker's log and its environmental classifier read the same bytes as before.
+      "$OPENCODE" run -m "amazon-bedrock/$lid" --auto --dir "$DIR" "$(ergo_build_prompt "$1")" > "$out" 2>&1
+      rc=$?
+      line="$(refusal_line "$out")"
+      # A REFUSAL IS A NO-EDIT REFUSAL (PR #1411 second seat, major). A link that
+      # edited the tree and then failed did work: the next link would build on edits
+      # nothing recorded and commit them under its own name. Its output and exit go
+      # to the worker, which commits and judges them as before. A tree that cannot
+      # be read (not git) never falls, for the same reason.
+      if [ "$rc" != 0 ] && [ -n "$line" ] && [ -n "$before" ] && [ "$(tree_print "$DIR")" = "$before" ]; then
+        rm -f "$out"
+        why="${why:+$why; }$lid refused the build (rc=$rc: $line)"
+        fall_log "$why; next link"
+        continue
+      fi
+      [ "$link" = "$MODEL" ] || echo "fleet-run: built on $link after: $why"
+      cat "$out"; rm -f "$out"
+      exit "$rc"
+    done
+    unreachable "every bedrock link refused ($why); the worker holds the ticket"
     ;;
   review:bedrock:*)
     id="${MODEL#bedrock:}"

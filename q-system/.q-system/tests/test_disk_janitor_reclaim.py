@@ -736,6 +736,79 @@ class OneDiskFloor(unittest.TestCase):
         self.assertEqual(parts, ["TIMEOUT slow"])
 
 
+class FloorFilesNoTicket(unittest.TestCase):
+    """Founder ruling 2026-12-21 (ASK-7790): "Never open a ticket on that stop".
+    The real 2026-12-21 reading was "disk-floor: 4.9 GB free, floor 5 GB -> UNDER",
+    and that day's low disk was macOS swap, which no ticket builder can free.
+    An apply run under the floor, or under HARD_FLOOR_GB, logs and sends nothing
+    to slack-notify.sh; a delete error, a defect a builder can fix, still does."""
+
+    def setUp(self):
+        sys.path.insert(0, os.path.dirname(SCRIPT))
+        import disk_janitor
+        self.dj = disk_janitor
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(lambda: subprocess.run(["rm", "-r", "--", self.tmp]))
+        dirs = {}
+        for k in ("home", "tmpbase", "claudetmp", "systmp", "repo"):
+            dirs[k] = os.path.join(self.tmp, k)
+            os.makedirs(dirs[k])
+        scripts = os.path.join(dirs["repo"], "q-system", ".q-system", "scripts")
+        os.makedirs(scripts)
+        self.sent = os.path.join(self.tmp, "sent.txt")
+        with open(os.path.join(scripts, "slack-notify.sh"), "w") as fh:
+            fh.write('printf "%%s\\n" "$1" >> "%s"\n' % self.sent)
+        env = {"JANITOR_HOME": dirs["home"], "JANITOR_TMPBASE": dirs["tmpbase"],
+               "JANITOR_CLAUDETMP": dirs["claudetmp"], "JANITOR_SYSTMP": dirs["systmp"],
+               "JANITOR_REPO": dirs["repo"], "JANITOR_NO_UV": "1"}
+        for k, v in env.items():
+            old = os.environ.get(k)
+            os.environ[k] = v
+            self.addCleanup(lambda k=k, old=old: os.environ.pop(k, None) if old is None
+                            else os.environ.__setitem__(k, old))
+        os.environ.pop("JANITOR_NO_NOTIFY", None)
+        self.home = dirs["home"]
+
+    def _apply(self, free, errors=0):
+        import argparse
+        orig_free, orig_rule = self.dj.free_gb, self.dj.run_rule
+        self.dj.free_gb = lambda path: free
+
+        def rule(ctx, r):
+            ctx.errors += errors
+        self.dj.run_rule = rule
+        try:
+            args = argparse.Namespace(floor_gb=5.0, opencode=False, json=False)
+            with open(os.devnull, "w") as null:
+                old = sys.stdout
+                sys.stdout = null
+                try:
+                    self.dj.run_janitor("apply", [self.dj.RULES[0]], args)
+                finally:
+                    sys.stdout = old
+        finally:
+            self.dj.free_gb, self.dj.run_rule = orig_free, orig_rule
+        sent = open(self.sent).read().splitlines() if os.path.exists(self.sent) else []
+        with open(self.dj._log_path(self.home)) as fh:
+            log = [json.loads(ln) for ln in fh if ln.strip()]
+        return sent, log
+
+    def test_under_the_floor_logs_and_files_no_ticket(self):
+        sent, log = self._apply(4.9)
+        self.assertEqual(sent, [], "the floor filed a ticket")
+        self.assertTrue([r for r in log if r.get("action") == "exhausted"], log)
+
+    def test_under_the_hard_floor_logs_and_pages_nothing(self):
+        sent, log = self._apply(1.5)
+        self.assertEqual(sent, [], "the hard floor paged")
+        self.assertTrue([r for r in log if r.get("action") == "hard-floor"], log)
+
+    def test_a_delete_error_still_reaches_sana(self):
+        sent, _ = self._apply(40.0, errors=2)
+        self.assertEqual(len(sent), 1, sent)
+        self.assertIn("2 delete errors", sent[0])
+
+
 class OpenCodeEventTrim(unittest.TestCase):
     """ASK-7844: the janitor trims OpenCode's append-only event log. Every db here
     is built by the test under a temp HOME; the live store is never opened."""
@@ -1020,3 +1093,103 @@ class ReaperOrphans(unittest.TestCase):
         os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
         self.e.run("reaper-orphans")
         self.assertTrue(os.path.exists(f))
+
+
+class TestTempPrefixes(unittest.TestCase):
+    """ASK-7790: tmp-test-prefixes removes a named test's temp folder once it is a
+    day untouched, and keeps anything with a .git, a live owner pid, or an open file.
+    On 2026-12-22 these prefixes were over 10,000 of 18,615 temp-folder entries."""
+
+    REPO_ROOT = os.path.realpath(os.path.join(os.path.dirname(SCRIPT), "..", "..", ".."))
+
+    def setUp(self):
+        self.e = Env()
+        self.addCleanup(self.e.td.cleanup)
+
+    def made(self, name, hours=30, files=("home/.claude/audit/log",)):
+        d = os.path.join(self.e.T, name)
+        for f in files:
+            p = os.path.join(d, f)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w") as fh:
+                fh.write("x" * 100)
+        os.makedirs(d, exist_ok=True)
+        age(d, hours)
+        return d
+
+    def log(self):
+        p = os.path.join(self.e.home, ".config", "kipi", "disk-janitor.log")
+        with open(p) as fh:
+            return [json.loads(line) for line in fh if line.strip()]
+
+    def test_a_listed_folder_a_day_untouched_is_removed(self):
+        d = self.made("mcpsql-abc123")
+        r = self.e.run("tmp-test-prefixes")
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertFalse(os.path.exists(d), r.stdout)
+
+    def test_a_folder_touched_within_the_day_stays(self):
+        d = self.made("rtflags-abc123", hours=20)
+        self.e.run("tmp-test-prefixes")
+        self.assertTrue(os.path.exists(d))
+
+    def test_a_folder_that_holds_a_git_dir_stays(self):
+        d = self.made("arm-new-jobs-abc123", files=("skeleton/.git/HEAD", "skeleton/a.txt"))
+        self.e.run("tmp-test-prefixes")
+        self.assertTrue(os.path.exists(os.path.join(d, "skeleton", "a.txt")))
+        self.assertTrue(any(r.get("reason", "").startswith("holds a .git") for r in self.log()))
+
+    def test_a_registered_worktree_inside_stays(self):
+        d = self.made("argvspell-abc123")
+        git("worktree", "add", "-q", "--detach", os.path.join(d, "wt"), "HEAD", cwd=self.e.repo)
+        age(d, 30)
+        self.e.run("tmp-test-prefixes")
+        self.assertTrue(os.path.exists(os.path.join(d, "wt", "a.txt")))
+        self.assertIn(os.path.join(d, "wt"), self.e.worktrees())
+
+    def test_a_live_owner_pid_keeps_its_folder(self):
+        d = self.made("kipi-model-gate-pytest-%d" % os.getpid())
+        self.e.run("tmp-test-prefixes")
+        self.assertTrue(os.path.exists(d))
+
+    def test_a_dead_owner_pid_does_not_keep_its_folder(self):
+        p = subprocess.Popen(["true"])
+        p.wait()
+        d = self.made("kipi-model-gate-pytest-%d" % p.pid)
+        self.e.run("tmp-test-prefixes")
+        self.assertFalse(os.path.exists(d))
+
+    def test_an_open_file_keeps_its_folder(self):
+        d = self.made("fleetprefix-abc123")
+        self.e.run("tmp-test-prefixes", live=[os.path.join(os.path.realpath(d), "home", ".claude", "audit", "log")])
+        self.assertTrue(os.path.exists(d))
+
+    def test_a_name_off_the_list_stays(self):
+        kept = [self.made(n) for n in ("x-mcpsql-abc123", "mcpsqlabc123", "tmpfolder-of-a-person")]
+        self.e.run("tmp-test-prefixes")
+        for d in kept:
+            self.assertTrue(os.path.exists(d), d)
+
+    def test_dry_mode_names_the_folder_and_its_bytes_and_removes_nothing(self):
+        d = self.made("ecl-home-abc123")
+        env = dict(os.environ, JANITOR_HOME=self.e.home, JANITOR_TMPBASE=self.e.tmpbase,
+                   JANITOR_SYSTMP=self.e.systmp, JANITOR_CLAUDETMP=self.e.claude, JANITOR_LIVE="[]",
+                   JANITOR_NO_NOTIFY="1", JANITOR_FREE_GB="100", JANITOR_NO_OPENFILES="1", JANITOR_NO_UV="1")
+        r = subprocess.run([sys.executable, SCRIPT, "--dry", "--rules", "tmp-test-prefixes", "--json"],
+                           capture_output=True, text=True, env=env, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertTrue(os.path.exists(d))
+        rows = [x for x in self.log() if x.get("action") == "would-delete"]
+        self.assertEqual([x["path"] for x in rows], [d])
+        self.assertGreater(rows[0]["bytes"], 0)
+
+    def test_every_listed_prefix_names_a_creator_that_makes_it(self):
+        spec = __import__("importlib.util").util.spec_from_file_location("dj_prefixes", SCRIPT)
+        mod = __import__("importlib.util").util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        self.assertTrue(mod.TEST_TEMP_PREFIXES)
+        for prefix, creator in mod.TEST_TEMP_PREFIXES:
+            path = os.path.join(self.REPO_ROOT, creator)
+            self.assertTrue(os.path.isfile(path), "%s: creator %s is gone" % (prefix, creator))
+            with open(path) as fh:
+                self.assertIn(prefix, fh.read(), "%s no longer makes %s" % (creator, prefix))

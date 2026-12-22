@@ -1,0 +1,113 @@
+--- ASK_AI_consultant (subtree) ---
+  sync guard: 0 refusals (19 removal(s) checked against the last 30 days of instance commits; 32 deletion(s) skipped, the sync restores them)
+  unlanded sync: 79 updater commit(s) on HEAD are not on origin/main
+consulting: moved=False rewritten=0 renamed=0 unparseable=0 committed=False verified=True
+  Syncing q-system/ from skeleton...
+  WARNING: 6 tracked instance-only file(s) would be deleted by the skeleton sync -- preserving them:
+    + q-system/.q-system/scripts/merge-duplicate-def-check.py
+    + q-system/.q-system/scripts/spill.py
+  These live inside the synced tree. Move them to a repo-root dir (outside q-system/) so the updater never touches them.
+╭──────────────────────────────────────╮
+│ 🥊 lefthook v2.1.6  hook: pre-commit │
+╰──────────────────────────────────────╯
+┃  manifest-sync ❯ 
+
+
+┃  strategy-sync ❯ 
+
+
+┃  canonical-gate ❯ 
+
+
+┃  blocked-paths ❯ 
+
+
+┃  push-guard-installed ❯ 
+
+
+┃  linear-identity ❯ 
+
+
+┃  large-files ❯ 
+
+
+┃  gitleaks ❯ 
+
+8:02AM INF 0 commits scanned.
+8:02AM INF scanned ~1013698 bytes (1.01 MB) in 198ms
+8:02AM INF no leaks found
+
+┃  verify ❯ 
+
+verify.sh --staged in /var/folders/th/ty0kb7r56dvfrkgkrcbx9fv00000gn/T/tmp.766yuh8X8X/verify-tmp.766yuh8X8X
+  python syntax                ok
+  shell syntax                 ok
+  json parse                   ok
+  mcp-denylist-namespaces      ok
+  installed-hooks-match-repo   ok
+pytest interpreter: /opt/homebrew/bin/python3
+  pytest:automation            skipped (no staged files)
+  pytest:plugins/kipi-core/voiceloop skipped (no staged files)
+      pipeline/whatsapp_alert.py: imported or named as 'whatsapp_alert' by 3 test file(s)
+        pipeline/tests/test_automations.py
+        pipeline/tests/test_kb_contract_census.py
+        pipeline/tests/test_whatsapp_alert.py
+  pytest:q-consult (3 selected) FAILED
+      FAILED pipeline/tests/test_whatsapp_alert.py::test_delivered_is_ok_and_the_argv_is_chiefs_enqueue
+      FAILED pipeline/tests/test_kb_contract_census.py::test_planted_variants_are_red[writes-dict-call-payload]
+      FAILED pipeline/tests/test_kb_contract_census.py::test_the_tree_is_clean - As...
+      ---- tail of the run ----
+              found = census(copy)
+      >       assert found and {f[0] for f in found} == {rule}, found
+      E       AssertionError: [('writes', 'pipeline/timeline.py', 366, 'unclassified key bogus'), ('route', 'pipeline/whatsapp_alert.py', 37, 'chief.telegram_out')]
+      E       assert ([('writes', 'pipeline/timeline.py', 366, 'unclassified key bogus'), ('route', 'pipeline/whatsapp_alert.py', 37, 'chief.telegram_out')] and {'route', 'writes'} == {'writes'}
+      E         
+      E         Extra items in the left set:
+      E         'route'
+      E         Use -v to get more diff)
+      
+      pipeline/tests/test_kb_contract_census.py:607: AssertionError
+      ____________________________ test_the_tree_is_clean ____________________________
+      [gw8] darwin -- Python 3.14.7 /opt/homebrew/opt/python@3.14/bin/python3.14
+      
+      
+          def test_the_tree_is_clean(srcs):
+      >       assert census(srcs) == []
+      E       AssertionError: assert [('route', 'p...elegram_out')] == []
+      E         
+      E         Left contains one more item: ('route', 'pipeline/whatsapp_alert.py', 37, 'chief.telegram_out')
+      E         Use -v to get more diff
+      
+      pipeline/tests/test_kb_contract_census.py:517: AssertionError
+      =========================== short test summary info ============================
+      FAILED pipeline/tests/test_whatsapp_alert.py::test_delivered_is_ok_and_the_argv_is_chiefs_enqueue
+      FAILED pipeline/tests/test_kb_contract_census.py::test_planted_variants_are_red[writes-dict-call-payload]
+      FAILED pipeline/tests/test_kb_contract_census.py::test_the_tree_is_clean - As...
+      !!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 3 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!
+      !!!!!!!!!!!! xdist.dsession.Interrupted: stopping after 1 failures !!!!!!!!!!!!!
+      3 failed, 136 passed in 6.96s
+  pytest:q-consult/email-watch skipped (no staged files)
+  pytest:plugins/kipi-core/voiceloop skipped (no staged files)
+
+verify.sh FAILED (1/5): pytest:q-consult (3 selected)
+
+exit status 1                                      
+  ────────────────────────────────────
+summary: (done in 20.88 seconds)      
+✔️ manifest-sync (0.05 seconds)
+✔️ strategy-sync (0.05 seconds)
+✔️ canonical-gate (0.05 seconds)
+✔️ blocked-paths (0.05 seconds)
+✔️ push-guard-installed (0.07 seconds)
+✔️ linear-identity (0.11 seconds)
+✔️ large-files (0.25 seconds)
+✔️ gitleaks (0.28 seconds)
+🥊 verify: verify.sh failed on the STAGED snapshot. Same script runs at pre-push and CI, so this will not pass later. (20.81 seconds)
+  ERROR: could not commit q-system sync
+=== Summary ===
+  Instruction excludes: claudeMdExcludes unchanged: 77 nested duplicate(s) excluded
+  Updated: 12
+  Failed:  1
+  NOT UPDATED (still on their previous skeleton version):
+    - ASK_AI_consultant (/Users/assafkipnis/projects/consulting)
+  Skipped: 1

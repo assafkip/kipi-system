@@ -51,8 +51,8 @@ writes and removes one file even in a dry run, so the dry run reports the
 same target --apply would use.
 
 Dry run by default. `--apply` removes. The daily job (com.kipi.worktree-reaper)
-runs with --apply. After the pass, free space under `alarm_below_gb` files one
-deduplicated alert through alert-to-linear.py.
+runs with --apply. After the pass, free space under `alarm_below_gb` prints one
+ALARM line and the kept list to the log. It files no ticket (ASK-7790 ruling).
 """
 from __future__ import annotations
 
@@ -62,6 +62,7 @@ import fcntl
 import fnmatch
 import glob
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -73,7 +74,6 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_CONFIG = os.path.join(HERE, "..", "worktree-reaper.json")
-ALERT = os.path.join(HERE, "alert-to-linear.py")
 # RUN LITTER (ASK-7128). State a finished run wrote INTO the checkout instead of
 # under ~/.config/kipi or ~/.local/state/kipi, which `separate-worktrees.md`
 # forbids. Measured 2026-12-15 ~02:30Z: the reaper removed 1 tree and kept 40,
@@ -158,6 +158,7 @@ KEEP_EXITS = (
     ("the tree changed during salvage", "next run salvages again"),
     ("locked by git worktree lock", "lock_stale_days ends it"),
     ("disk_janitor.py rule reaper-orphans deletes it", "disk_janitor.py rule reaper-orphans"),
+    ("gone before it was read", "nothing: the tree no longer exists"),
 )
 # A lock with no end: `git worktree lock` names no owner and no expiry. Measured
 # 2026-12-21: 4p-case-051-session locked since 2026-11-09 "for 2026-11-10 press
@@ -166,6 +167,7 @@ KEEP_EXITS = (
 JANITOR_EXIT = "disk_janitor.py rule reaper-orphans deletes it"
 ORPHAN = "orphaned"
 NO_EXIT = "NO EXIT"
+GONE = "gone before it was read: its owner removed it during this run"
 
 
 def keep_exit(why: str) -> str | None:
@@ -579,10 +581,22 @@ def verdict(wt: str, repos: dict, held: list[str], cfg: dict, now: float) -> tup
     """(remove?, reason). Every keep names the check that kept it."""
     r = _git(wt, "rev-parse", "--absolute-git-dir", "--git-common-dir", "HEAD")
     if r.returncode != 0:
+        # ASK-7790, measured 2026-12-21: all 9 "git cannot read it" NO EXIT lines
+        # of that day were trees their owner (pr-review-agent.sh's own
+        # `git worktree remove --force`, or the agent that cut them) deleted
+        # between candidates() and this read. A folder that is
+        # gone: it is no keep and needs no exit. Only a folder that no longer
+        # exists at all (PR #1403 review round 1, major: an owner killed after
+        # unlinking .git leaves files on disk, and that remainder stays reported).
+        if not os.path.lexists(wt):
+            return False, GONE
+        if not os.path.isfile(os.path.join(wt, ".git")):
+            return False, "git cannot read it: its .git file is gone and the folder is still here"
         gd = _orphan_gitdir(wt)
         if gd:
             return False, f"{ORPHAN}: its git dir {gd} is gone"
-        return False, "git cannot read it"
+        said = (r.stderr or "").strip().splitlines()
+        return False, f"git cannot read it: {said[0] if said else 'git printed nothing'}"
     gitdir, common, head = r.stdout.splitlines()[:3]
     common = os.path.realpath(os.path.join(wt, common))
     # Idle is read BEFORE status, and status runs without optional locks:
@@ -1432,11 +1446,25 @@ def write_kept_report(rows: list, report: str) -> bool:
         return False
 
 
+def _memory_cause() -> str:
+    """memory_cause.py's one line (ASK-7790): on 2026-12-21 the low disk was
+    swap. A helper that cannot load says so and never stops the alarm."""
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "memory_cause", os.path.join(HERE, "memory_cause.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.cause_line()
+    except Exception:
+        return "swap: could not read"
+
+
 def alarm(cfg: dict, free: float, kept: list | None = None, rows: list | None = None) -> int:
-    # The head is the same text every day the condition holds, and
-    # alert-to-linear's fingerprint drops the kept-tree tail (ASK-7790), so the
-    # condition keeps ONE ticket and counts repeats while each repeat carries
-    # the current list.
+    # LOG ONLY, NO TICKET (founder ruling 2026-12-21, ASK-7790: "Never open a
+    # ticket on that stop"). This used to file through alert-to-linear.py; its
+    # ticket (ASK-7803) asked Sana to free disk that was macOS swap, which no
+    # ticket builder can change. The ALARM line and the kept list below go to
+    # ~/.config/kipi/worktree-reaper.out, the same file the ticket pointed at.
     if rows is None:
         rows = kept_by_size(kept or [])
         report = os.path.expanduser(cfg["kept_report"]) if cfg.get("kept_report") else None
@@ -1444,16 +1472,11 @@ def alarm(cfg: dict, free: float, kept: list | None = None, rows: list | None = 
             report = None
     else:
         report = os.path.expanduser(cfg["kept_report"]) if rows else None
-    msg = (f"[disk-floor] Free disk space on this Mac is under the "
-           f"{cfg['alarm_below_gb']} GB floor after the worktree reaper ran. "
-           f"Numbers and the kept worktrees are in ~/.config/kipi/worktree-reaper.out"
-           f"{kept_text(rows, report)}")
-    print(f"worktree-reaper: ALARM free={free:.1f}GB floor={cfg['alarm_below_gb']}GB")
-    try:
-        return subprocess.run([sys.executable, ALERT, msg], timeout=120).returncode
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        print(f"worktree-reaper: alarm not filed ({exc})", file=sys.stderr)
-        return 1
+    print(f"worktree-reaper: ALARM free={free:.1f}GB floor={cfg['alarm_below_gb']}GB; {_memory_cause()}")
+    tail = kept_text(rows, report).strip()
+    if tail:
+        print(f"worktree-reaper: {tail}")
+    return 0
 
 
 def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
@@ -1463,7 +1486,7 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
     if held is None:
         print("worktree-reaper: could not list open working directories; removing nothing")
     repos: dict = {}
-    removed, kept, failed = [], [], []
+    removed, kept, failed, gone = [], [], [], []
     planned = 0
     trees = candidates(cfg["roots"])
     closed = closed_tickets(cfg, trees) if held is not None else {}
@@ -1475,6 +1498,9 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
             ok, why = verdict(wt, repos, held, cfg, now)
         except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
             ok, why = False, f"check failed ({exc})"
+        if why == GONE:
+            gone.append(wt)
+            continue
         salvaging = False
         if not ok:
             try:
@@ -1543,6 +1569,8 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
     for label, rows in (("removed", removed), ("kept", kept), ("FAILED", failed)):
         for wt, why in rows:
             print(f"{label}: {wt} ({why})")
+    for wt in gone:
+        print(f"gone: {wt} ({GONE})")
     free = free_gb()
     lookup_failed = sum(1 for _, why in kept if why == LOOKUP_FAILED)
     # A tree the reaper tried and failed to remove still holds its disk, so
@@ -1570,7 +1598,7 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
         alarm(cfg, free, held_disk, rows)
     return {"removed": [w for w, _ in removed], "kept": dict(kept),
             "failed": [w for w, _ in failed], "free_gb": free, "alarmed": alarmed,
-            "pr_lookup_failed": lookup_failed, "planned": planned}
+            "pr_lookup_failed": lookup_failed, "planned": planned, "gone": gone}
 
 
 # ASK-5858 SCAR, 2026-11-27/28: an agent's capability-gate load test left 9
@@ -1714,11 +1742,68 @@ def prune_plugin_rows(apply: bool) -> int:
     return r.returncode
 
 
+DEPLOYED_COPIES = os.path.join(HERE, "deployed_copies.py")
+
+
+def refresh_deployed_copies(apply: bool) -> int:
+    """Bring each deployed script copy (deployed-copies.json) up to this tree (ASK-7790).
+
+    Here because this job runs from a pinned tree that kipi-job-pinned.sh has
+    just advanced to origin/main, every 2 h. On 2026-12-21 two janitor merges sat
+    unrun until an agent ran install-disk-janitor.sh by hand: nothing called it.
+    Not in kipi-job-pinned.sh, which every pinned job runs, so one copy's
+    installer cannot slow or break 28 other jobs.
+    First in main(), before the reap, so a reap that crashes still refreshed.
+    Never fatal, same as prune_plugin_rows. launchd-health-check.py is the
+    independent check that goes red when this did not land.
+    """
+    cmd = [sys.executable, DEPLOYED_COPIES, "--refresh"] + ([] if apply else ["--dry"])
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"worktree-reaper: deployed-copies refresh not run ({exc.__class__.__name__})",
+              file=sys.stderr)
+        return -1
+    for line in ((r.stdout or "") + (r.stderr or "")).strip().splitlines():
+        print(f"worktree-reaper: {line[:300]}")
+    return r.returncode
+
+
+def salvage_only(wt: str, cfg: dict) -> int:
+    """Save one tree's work to a ref and a verified bundle, logged, and never remove it.
+
+    linear-worker.sh calls this before it re-cuts a tree whose commits diverged from its
+    PR's head (ASK-7759 wave 4: chief ASK-7576 was skipped on every tick with "the tree
+    holds 2 commit(s) that exist nowhere else", and nothing took that state). The same
+    salvage() the reaper trusts with a removal, so the re-cut loses nothing. Prints the
+    record as JSON and exits 0, or "not salvaged: <why>" and exits 1.
+    """
+    rec, why = salvage(os.path.realpath(wt), cfg, time.strftime("%Y%m%dT%H%M%S"))
+    if rec is None:
+        print(f"not salvaged: {why}")
+        return 1
+    rec.update(removed=False, by="linear-worker.sh re-cut")
+    try:
+        if rec["target"] == "fallback":
+            os.makedirs(rec["dir"], exist_ok=True)
+        with open(os.path.join(rec["dir"], SALVAGE_LOG), "a") as fh:
+            fh.write(json.dumps(rec) + "\n")
+    except OSError as exc:
+        print(f"worktree-reaper: salvage log not written ({exc})", file=sys.stderr)
+    print(json.dumps(rec))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--apply", action="store_true", help="remove (default: dry run)")
     ap.add_argument("--config", help="path to worktree-reaper.json")
+    ap.add_argument("--salvage-only", metavar="TREE",
+                    help="save one tree to a ref and a verified bundle and keep it (linear-worker.sh)")
     args = ap.parse_args(argv)
+    if args.salvage_only:
+        return salvage_only(args.salvage_only, load_config(args.config))
+    refresh_deployed_copies(args.apply)
     reap_hogs(args.apply)
     result = run(load_config(args.config), args.apply)
     prune_plugin_rows(args.apply)

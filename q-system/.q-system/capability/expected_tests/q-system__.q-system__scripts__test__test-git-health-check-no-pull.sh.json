@@ -1,0 +1,4 @@
+{
+ "path": "q-system/.q-system/scripts/test/test-git-health-check-no-pull.sh",
+ "runner": "bash"
+}

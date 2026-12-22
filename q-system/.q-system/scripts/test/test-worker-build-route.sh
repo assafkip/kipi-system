@@ -75,9 +75,19 @@ SH
 cat > "$STUB/opencode" <<SH
 #!/usr/bin/env bash
 printf '%s\n' "\$@" > "$WORK/opencode.argv"
+echo call >> "$WORK/opencode.calls"
 dir=""; prev=""
 for a in "\$@"; do [ "\$prev" = "--dir" ] && dir="\$a"; prev="\$a"; done
-[ -n "\$dir" ] && echo "built by ergo" > "\$dir/ergo-output.txt"
+# F-cases: the first build leaves an edit the commit hook refuses; a build whose
+# prompt carries the refusal note repairs it (ASK-7806).
+if [ -n "\$dir" ] && [ -f "$WORK/refuse-mode" ]; then
+  case "\$*" in
+    *"REFUSAL NOTE"*) [ "\$(cat "$WORK/refuse-mode")" = "fixable" ] && echo "built by ergo" > "\$dir/ergo-output.txt" ;;
+    *) echo "bad build" > "\$dir/ergo-output.txt" ;;
+  esac
+elif [ -n "\$dir" ]; then
+  echo "built by ergo" > "\$dir/ergo-output.txt"
+fi
 echo "done"
 exit 0
 SH
@@ -97,7 +107,8 @@ make_skel() {  # make_skel <parent-dir> -> echoes the skeleton path (basename is
 
 run_worker() {  # run_worker <name> <probe-command>
   local skel; skel="$(make_skel "$WORK/run-$1")"
-  rm -f "$WORK/opencode.argv" "$WORK/claude.calls"
+  rm -f "$WORK/opencode.argv" "$WORK/claude.calls" "$WORK/opencode.calls"
+  [ -z "${3:-}" ] || { cp "$3" "$skel/.git/hooks/pre-commit"; chmod +x "$skel/.git/hooks/pre-commit"; }
   PATH="$STUB:$PATH" HOME="$WORK/home-$1" \
      KIPI_SKEL="$skel" KIPI_STATE_DIR="$WORK/state-$1" \
      KIPI_LINEAR_API_URL="http://127.0.0.1:$PORT/graphql" \
@@ -146,6 +157,56 @@ if grep -aq "bedrock is unreachable" "$WORK/state-u/linear-worker.log" 2>/dev/nu
 else
   bad "U2: hold, no attempt" "attempts: $(cat "$WORK/state-u/linear-worker-attempts.json" 2>/dev/null); log tail: $(tail -5 "$WORK/state-u/linear-worker.log" 2>/dev/null)"
 fi
+
+# F. A REFUSED COMMIT REACHES THE BUILDER ONCE (ASK-7806). The hook's lines are the
+# shape of the real refusal on ASK-7200, 2026-12-21T21:16:11Z in the worker log.
+cat > "$WORK/refusing-hook" <<'SH'
+#!/usr/bin/env bash
+if git diff --cached | grep -q 'bad build'; then
+  echo "FAILED pipeline/tests/test_critic.py::TestTheConstraintsAreJudgedConcurrently::test_the_rows_are_judged_in_parallel"
+  echo "verify.sh FAILED (1/5): pytest:q-consult (258 selected)"
+  echo "🥊 verify: verify.sh failed on the STAGED snapshot. Same script runs at pre-push and CI, so this will not pass later. (694.13 seconds)"
+  exit 1
+fi
+exit 0
+SH
+echo fixable > "$WORK/refuse-mode"
+SKEL_F="$(run_worker f true "$WORK/refusing-hook")"
+CALLS_F="$(cat "$WORK/opencode.calls" 2>/dev/null | wc -l | tr -d " ")"
+if [ "$CALLS_F" = "2" ] && grep -q "test_the_rows_are_judged_in_parallel" "$WORK/opencode.argv"; then
+  ok "F1: a refused commit gets one more build, whose prompt carries the refusing test"
+else
+  bad "F1: one rework pass with the refusal" "calls=$CALLS_F; log: $(grep -a 'ASK-811' "$WORK/state-f/linear-worker.log" 2>/dev/null | tail -6)"
+fi
+case "$(git -C "$SKEL_F" log --all --format=%s 2>/dev/null)" in
+  *"after one rework pass"*) ok "F2: the repaired edit is committed" ;;
+  *) bad "F2: the repaired edit is committed" "$(git -C "$SKEL_F" log --all --oneline 2>/dev/null | head -5)" ;;
+esac
+echo unfixable > "$WORK/refuse-mode"
+run_worker g true "$WORK/refusing-hook" > /dev/null
+CALLS_G="$(cat "$WORK/opencode.calls" 2>/dev/null | wc -l | tr -d " ")"
+WHY_G="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('ASK-811',{}).get('why',''))" "$WORK/state-g/linear-worker-attempts.json" 2>/dev/null)"
+if [ "$CALLS_G" = "2" ] && grep -q "commit refused by verify, then after one rework pass commit refused by verify" <<<"$WHY_G"; then
+  ok "F3: refused again -> no third build, charged with both refusals"
+else
+  bad "F3: one pass only, both refusals charged" "calls=$CALLS_G why='$WHY_G' attempts: $(cat "$WORK/state-g/linear-worker-attempts.json" 2>/dev/null)"
+fi
+
+# H. THE SAME REFUSAL ON A THIRD TICKET IS THE MACHINE'S (ASK-7806). Two other
+# tickets were refused by verify inside the hour (seeded in the worker's own shape
+# log), so ASK-811's refusal, after its one rework pass, is held: no charge.
+mkdir -p "$WORK/state-h"; NOW_H="$(date +%s)"
+printf '%s\t%s\t%s\n' "$((NOW_H-600))" ASK-901 commit-refused:verify "$((NOW_H-300))" ASK-902 commit-refused:verify \
+  > "$WORK/state-h/no-pr-fault-shape.tsv"
+run_worker h true "$WORK/refusing-hook" > /dev/null
+COUNT_H="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('ASK-811',{}).get('count',0))" "$WORK/state-h/linear-worker-attempts.json" 2>/dev/null || echo 0)"
+if [ "$COUNT_H" = "0" ] && grep -aq "commit-refused:verify on 3 different tickets inside 3600s is the machine's fault" "$WORK/state-h/linear-worker.log" \
+   && grep -aq "worker: HALTED on ASK-811 -- a shared check or route failed the same way" "$WORK/state-h/linear-worker.log"; then
+  ok "H1: the third ticket refused by the same check inside the hour is held, not charged, and the run halts"
+else
+  bad "H1: shape hold at the no-PR charge" "count=$COUNT_H; log: $(grep -a 'ASK-811\|HALTED' "$WORK/state-h/linear-worker.log" 2>/dev/null | tail -4)"
+fi
+rm -f "$WORK/refuse-mode"
 
 echo "PASS $PASS  FAIL $FAIL"
 [ "$FAIL" -eq 0 ]

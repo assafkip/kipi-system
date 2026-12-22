@@ -100,11 +100,43 @@ def test_under_disk_floor_starts_no_extra_lane(tmp_path, env):
 
 # --- fail-closed edges --------------------------------------------------------
 
-def test_undeclared_files_is_sequential(tmp_path, env):
+# UNKNOWN SCOPE RUNS BESIDE DECLARED WORK, ONE AT A TIME (ASK-7760). Measured
+# 2026-12-21: 49 of 111 startable tickets named no file (chief's lesson tickets
+# say "decided by the builder from recon"), 36 passes in 24 h were refused
+# "declares no files", and about 22 tickets could run at once. A ticket that
+# names no file now conflicts only with another such ticket in the repo.
+def test_undeclared_files_runs_beside_declared_work(tmp_path, env):
     issues = {"ASK-1": {"description": "no dor here"},
               "ASK-2": {"description": dor("b/two.py")}}
     rc, out = run(tmp_path, env, issues, "ASK-1", "ASK-2")
-    assert rc == 1 and "declares no files" in out, out
+    assert rc == 0 and "names no file" in out, out
+    # symmetric: the declared candidate beside an unknown-scope live run
+    rc, out = run(tmp_path, env, issues, "ASK-2", "ASK-1")
+    assert rc == 0 and "names no file" in out, out
+
+
+def test_two_unknown_scope_tickets_stay_sequential(tmp_path, env):
+    # the twin: flip the live ticket to unknown scope and the verdict flips
+    issues = {"ASK-1": {"description": "no dor here"},
+              "ASK-2": {"description": "also no dor, no file named"}}
+    rc, out = run(tmp_path, env, issues, "ASK-1", "ASK-2")
+    assert rc == 1 and "both name no file" in out, out
+
+
+LESSON_DOR = ("Caption APIs block headless calls\n\n## Definition of Ready\n\n"
+              "* Outcome: the builder names the change from recon\n"
+              "* Files: decided by the builder from recon; the change lives in the repo "
+              "of this ticket's project\n* Check: the builder proposes the check\n")
+
+
+def test_a_lesson_ticket_runs_beside_a_declared_run(tmp_path, env):
+    # the live shape of ASK-7584, refused at 04:08Z on 2026-12-21
+    issues = {"ASK-1": {"description": LESSON_DOR},
+              "ASK-2": {"description": dor("b/two.py")},
+              "ASK-3": {"description": LESSON_DOR}}
+    assert run(tmp_path, env, issues, "ASK-1", "ASK-2")[0] == 0
+    rc, out = run(tmp_path, env, issues, "ASK-1", "ASK-2,ASK-3")
+    assert rc == 1 and "ASK-3" in out and "both name no file" in out, out
 
 
 def test_unreadable_live_issue_is_sequential(tmp_path, env):
@@ -291,11 +323,13 @@ def test_unknown_files_line_falls_back_to_the_body(tmp_path, env):
     assert files == ["launchd-health-check.py"]
 
 
-def test_a_body_that_names_no_file_stays_sequential(tmp_path, env):
+def test_a_body_that_names_no_file_is_unknown_scope(tmp_path, env):
     issues = {"ASK-1": {"description": "compare two reviewers on ten PRs"},
               "ASK-2": {"description": dor("b/two.py")}}
     rc, out = run(tmp_path, env, issues, "ASK-1", "ASK-2")
-    assert rc == 1 and "declares no files" in out, out
+    assert rc == 0 and "names no file" in out, out
+    issues["ASK-2"] = {"description": "and a second ticket naming nothing"}
+    assert run(tmp_path, env, issues, "ASK-1", "ASK-2")[0] == 1
 
 
 def test_a_derived_set_meets_the_test_of_a_file_it_names(tmp_path, env):

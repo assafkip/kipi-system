@@ -38,6 +38,26 @@ commit_refused_why() {
   fi
 }
 
+# refusal_rework_note <commit-output> -> the prompt for ONE more builder pass
+# (ASK-7806). The gates run after the builder exits, so on 2026-12-14..21 it never
+# saw a refusal: 33 runs were charged on a pytest or verify refusal it could have
+# read, and ASK-7392 took 11 dispatches with 0 PRs. This hands it the refusal.
+# The output stays on this Mac (the builder prompt, not a ticket), so it is not
+# held to the closed vocabulary above; it is cut to the lines that carry the cause
+# (pytest FAILED/E lines, the lefthook summary, verify.sh FAILED) and capped, since
+# a verify run prints thousands of lines.
+refusal_rework_note() {
+  local cause
+  cause="$(printf '%s\n' "${1:-}" \
+    | grep -aE '^[[:space:]]*(FAILED |ERROR |E  |🥊 |verify\.sh FAILED|[0-9]+ failed)' \
+    | head -60 | cut -c1-300)"
+  [ -n "$cause" ] || cause="$(printf '%s\n' "${1:-}" | tail -40 | cut -c1-300)"
+  printf '%s\n\n%s\n%s\n\n%s\n' \
+    "REFUSAL NOTE (the worker, ASK-7806): the worker tried to commit your edits and a pre-commit check refused the commit. The edits are still in this tree. These are the lines of the refusal that name the cause:" \
+    "----" "$cause" \
+    "Fix what your edits broke, in this same tree, then exit; the worker commits again once. If a failing check is not caused by your edits (it fails on main too, or it reads the machine and not the diff), change nothing for it and say so in your last message. Do not commit, push or open a PR."
+}
+
 # no_pr_route <why> -> "<class>\t<route>": what acts on this reason, and who.
 # Every class names its consumer (no-idle-escalate-to-sana.md: there is no
 # "someone"). A reason this table does not know is `unrecorded`, and that is the
@@ -50,6 +70,8 @@ no_pr_route() {
       printf 'commit-refused\tthe commit hook refused the runner edits; they wait in the tree, the next attempt reruns on them, and slack-notify files one Sana ticket per refusing check (fix the runner or the check)' ;;
     "claude run failed rc="*)
       printf 'run-failed\tthe runner exited non-zero before a PR; cap-ladder.py takes the ticket after 3 attempts, and a route-wide failure belongs in env-failure-lib.sh so it holds instead of charging' ;;
+    *"already had head"*)
+      printf 'closed-head\tthe branch head on origin is one a closed PR already had (a failed push, or no commit past it); no PR opens there, the next attempt pushes again, and cap-ladder.py owns the closed head after 3 attempts' ;;
     *"opened no PR"*)
       printf 'no-diff\tthe run left no edits and no sentinel (already-done or needs-scope); cap-ladder.py rescopes the ticket after 3 attempts' ;;
     *)

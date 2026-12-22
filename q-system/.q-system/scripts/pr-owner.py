@@ -140,11 +140,13 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 SCRIPTS = Path(__file__).resolve().parent
 # scripts/ -> .q-system/ -> q-system/ -> repo root. KIPI_REPO is the dispatcher's
@@ -155,6 +157,34 @@ ROOT = Path(os.environ.get("KIPI_REPO") or SCRIPTS.parents[2])
 # than that with no mover is what the audit counted. 12 hours of quiet before any
 # close: a PR somebody pushed to this morning is somebody's live work.
 AGE_S = 48 * 3600
+# THE DAY RULE IS GONE EXCEPT WHERE NOTHING ELSE BOUNDS A RERUN (ASK-7759 wave 4). #1373
+# allowed one restack per PR per day because a conflicted restack leaves the branch as
+# it was, so asking sooner repeats the same merge. #1402 then recorded both heads, and
+# "same PR head, same main tip" says that exactly: the day rule only held PRs whose
+# heads had already moved (#1048, #1051 and #1060 sat CONFLICTING for a day after the
+# union resolver merged, stamped by the code that could not resolve them). What the
+# heads cannot answer is an unreadable main tip, so only then the day still bounds it.
+RESTACK_EVERY_S = 24 * 3600
+# A push the remote refused twice is not asked a third time on a new head: the refusal
+# is about the branch (a hook, a protection), not about the merge (ASK-7759 wave 4).
+RESTACK_MAX_REFUSED = 2
+# How often com.kipi.pr-owner runs (StartInterval in its plist template), so the line
+# can say when this job looks again instead of "every hour" (ASK-7759 wave 4, finding d).
+PR_OWNER_INTERVAL_S = 3600
+
+
+def restack_next(now: int) -> str:
+    """Who takes a PR whose restack did not land, with a time or a trigger, not a cadence.
+
+    linear-worker.sh gives an approved, conflicting PR a rebase round when com.kipi.dispatch
+    picks its ticket (MAX_CONFLICT_ROUNDS 2); cap-ladder.py takes it at that cap. pr-owner
+    itself looks again at its next run and restacks only if a head moved.
+    """
+    at = datetime.fromtimestamp(now + PR_OWNER_INTERVAL_S, ZoneInfo("America/Los_Angeles"))
+    return (f"next: pr-owner looks again at {at.strftime('%Y-%m-%d %H:%M')} PT (com.kipi.pr-owner) and "
+            f"restacks only if the PR head or main moved; the trigger for the PR itself is "
+            f"linear-worker.sh's rebase round, run when com.kipi.dispatch picks its ticket, at most 2 "
+            f"rounds, then cap-ladder.py (com.kipi.cap-ladder) takes the cap")
 QUIET_S = 12 * 3600
 # 30 days: how long a record outlives its PR's last appearance in an open list.
 # The close comment says this number in words; the contract test reads both.
@@ -227,7 +257,51 @@ def run(argv, timeout=120, env=None, cwd=None):
         return 127, "", str(exc)
 
 
-def run_logged(argv, log: Path, timeout=2700):
+# A restack that did not land is not a restack in the run's summary. Each has a
+# consumer named on its line, so none is a failed write of ours (no alert):
+# conflicted (the merge needs a hand), refused (the remote rejected the push, ASK-7759
+# wave 4 finding a), skipped (neither head moved, or main's tip was unreadable).
+RESTACK_APART = ("conflicted", "refused", "skipped")
+
+
+def recount(counts: dict, action: str, ok: bool, write: str) -> None:
+    """Moves a restack that did not land from "restack" to "restack-<why>"."""
+    if action == "restack" and ok and write in RESTACK_APART:
+        counts["restack"] -= 1
+        counts[f"restack-{write}"] = counts.get(f"restack-{write}", 0) + 1
+
+
+def restack_refusal(log: Path, n: str) -> str:
+    """pr-restack.py's own reason for PR n under "=== failed ===", or "" (not printed)."""
+    try:
+        lines = log.read_text(errors="replace").splitlines()
+    except OSError:
+        return ""
+    if "=== failed ===" not in lines:
+        return ""
+    for line in lines[lines.index("=== failed ===") + 1:]:
+        if not line.strip() or line.startswith("==="):
+            break
+        if re.match(rf"\s*#{re.escape(str(n))}\b", line):
+            return " ".join(line.split())[:240]
+    return ""
+
+
+def remote_tip(path, branch: str) -> str:
+    """origin's tip of `branch`, read without a fetch; "" when it cannot be read.
+
+    An empty answer never matches a recorded tip, so an unreadable remote restacks
+    as before (bounded by RESTACK_EVERY_S, the one place the day rule is left) rather
+    than being skipped on a guess.
+    """
+    if not path or not branch:
+        return ""
+    rc, out, _ = run(["git", "-C", str(path), "ls-remote", "origin", "refs/heads/" + branch], timeout=60)
+    sha = (out.split() or [""])[0] if rc == 0 else ""
+    return sha if re.fullmatch(r"[0-9a-f]{40}", sha) else ""
+
+
+def run_logged(argv, log: Path, timeout=2700, cwd=None):
     """(rc, tail of the log) for a long child whose output nobody reads live.
 
     A FILE, NEVER A PIPE. pr-review-agent.sh starts a watchdog
@@ -242,13 +316,14 @@ def run_logged(argv, log: Path, timeout=2700):
         log.parent.mkdir(parents=True, exist_ok=True)
         with open(log, "w") as fh:
             rc = subprocess.run(argv, stdout=fh, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, timeout=timeout).returncode
+                                stdin=subprocess.DEVNULL, timeout=timeout, cwd=cwd).returncode
     except subprocess.TimeoutExpired:
         rc = 124
     except OSError as exc:
         return 127, str(exc)
     try:
-        tail = " ".join(log.read_text(errors="replace").split())[-160:]
+        # ASK-7416: keep complete lines, including the watchdog's timeout reason.
+        tail = " ".join(log.read_text(errors="replace").splitlines()[-8:]).strip()
     except OSError:
         tail = ""
     return rc, tail
@@ -468,7 +543,7 @@ def archived(path: str, label: str) -> bool:
 # ---------------------------------------------------------------- reading a PR
 
 PR_FIELDS = ("number,title,url,headRefName,headRefOid,baseRefName,createdAt,isDraft,"
-             "isCrossRepository,mergeable,mergeStateStatus,statusCheckRollup")
+             "isCrossRepository,mergeable,mergeStateStatus,statusCheckRollup,autoMergeRequest")
 # Read per aged PR, never in the list. Measured 2026-11-08, first live dry run:
 # `commits` in a 200-PR list traverses the authors connection and GitHub refuses the
 # whole query ("requesting up to 1,000,000 possible nodes"), so every repo read as
@@ -496,6 +571,21 @@ def ci_redrive():
         spec.loader.exec_module(mod)
         _CI = mod
     return _CI
+
+
+_AW = None
+
+
+def approved_waits():
+    # ASK-3866: the one "approved at its head and waiting on GitHub" answer, shared with
+    # cap-ladder.py and stall-sweep.py, so the three closers cannot disagree about it.
+    global _AW
+    if _AW is None:
+        spec = importlib.util.spec_from_file_location("approved_waits_for_pr_owner", SCRIPTS / "approved_waits.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _AW = mod
+    return _AW
 
 
 def ci_state(rollup) -> tuple[str, list]:
@@ -653,6 +743,7 @@ def normalize(slug: str, name: str, path: str, raw: dict) -> dict:
         "draft": bool(raw.get("isDraft")),
         "mergeable": raw.get("mergeable") or "UNKNOWN",
         "merge_state": raw.get("mergeStateStatus") or "UNKNOWN",
+        "armed": bool(raw.get("autoMergeRequest")),
         "ci": ci, "ci_names": ci_names,
         "touches_ledger": any((f.get("path") or "") == LEDGER for f in raw.get("files") or []),
         "provenance": ci_redrive().head_provenance(raw),
@@ -872,6 +963,11 @@ def held_text(pr: dict, d: dict, what: str, write: str) -> str:
     # asked again (a closed PR leaves the open list): this is where it survives.
     key = f"{pr['slug']}#{pr['number']}"
     t = d.get("ticket")
+    if write == "review-signal":
+        return (f"pr-owner: {pr['slug']} PR #{pr['number']} ({pr['url']}) at {pr['head'][:8]}, "
+                f"decision {d['action']}: {what}. Why it was asked: {d['reason']}. "
+                f"PR left open. Inspect the review log for timeout expiry or an external signal; "
+                f"then record why on this ticket. Dedup key {alert_ref(key)}.")
     return (f"pr-owner: {pr['slug']} PR #{pr['number']} ({pr['url']}) at {pr['head'][:8]}, decision {d['action']}: "
             f"a write of pr-owner's own did not take ({write}): {what}. Why it was asked: {d['reason']}."
             + (f" Ticket {t['id']}: resume from branch {pr['branch']} at {pr['head'][:8]}." if t else "")
@@ -927,7 +1023,7 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     of ours at this head that did not take; main() counts it failed and files its alert.
     "held_write" names that write by the name act() gives its failure, so a review that
     crashed and then gave no verdict is one alert, not two. Actions: skip, reopened, young, wait, outside,
-    outside-filed, ladder, hold, merge, update, review, close-superseded, rework,
+    outside-filed, ladder, hold, restack, merge, update, review, close-superseded, rework,
     close-requeue, close-comment.
     """
     key = f"{pr['slug']}#{pr['number']}"
@@ -943,6 +1039,28 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
         return {"action": "reopened",
                 "reason": f"pr-owner closed it at {pr['head'][:8]} at {iso(shut['at'])} and it was reopened; "
                           f"a reopen is the undo, so pr-owner leaves it until a new push"}
+    # APPROVED, ARMED AND CONFLICTING GETS RESTACKED, YOUNG OR NOT (ASK-7759). Such a PR
+    # needs one thing, origin/main merged in, and the age gate below made it wait 48h for
+    # it: on 2026-12-21 #1306 and #1308 sat CONFLICTING with an APPROVE at the head and
+    # auto-merge armed, and pr-restack.py, run by hand, printed "restacked 2, conflicted 0"
+    # and both went MERGEABLE. The approval is the verdict record at THIS head, read by the
+    # one shared reader. Not a fork, whose branch is never ours to push; not a PR the cap
+    # ladder owns. act() never repeats a restack on the same PR head and main tip.
+    # ONLY A BRANCH THE FLEET OPENED (ASK-7759 wave 4, finding b). This gate runs before
+    # the 48h "whatever opened it still owns it" gate, so without it a same-repo human
+    # branch (assaf/site-copy, 3h old, a fleet APPROVE at its head, armed) got a merge
+    # pushed onto it inside its owner's 48 hours. Ownership is the branch name, the
+    # worker's own rule (OWN_PREFIX, linear-worker.sh) and the updater's (SYNC_PREFIX):
+    # the head ref is set by whoever pushed the branch, while a title or a ticket id in
+    # it can be typed onto any PR by anyone who can edit it.
+    if (pr.get("armed") and pr["mergeable"] == "CONFLICTING" and not pr["draft"]
+            and not pr.get("ladder") and pr.get("provenance") == ci_redrive().SAME_REPO
+            and (pr.get("branch") or "").startswith((OWN_PREFIX, SYNC_PREFIX))
+            and approved_waits().approved_at(
+                approved_waits().record(worker_state_dir() / "pr-reviews", pr["slug"], pr["number"]), pr["head"])):
+        return {"action": "restack",
+                "reason": f"approved at its head {pr['head'][:8]}, auto-merge armed, CONFLICTING with "
+                          f"{pr['base'] or 'its base'}; pr-restack.py merges it in, never twice on the same PR head and main tip"}
     # THE GATES COME BEFORE PROVENANCE (PR #659 round 3, minor). They act on
     # nothing and bind no ticket, so a fork reaches them safely, and before this
     # order a fork opened a minute ago was alerted on the next hourly tick.
@@ -983,9 +1101,17 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     if pr.get("ladder"):
         return {"action": "ladder", "reason": pr["ladder"] + "; cap-ladder.py takes it, pr-owner writes nothing"}
     rv, rv_desc = pr.get("reviewer", ("unreviewed", ""))
+    # APPROVED AT ITS HEAD WAITS ON GITHUB (ASK-3866). The verdict record, not the status:
+    # #1304 carried a delta APPROVE for its head while kipi/reviewer-approved still said
+    # "cap", and a cap read as red is a close. `kept` takes the close exits away and does
+    # not merge. Head moved, conflict or CI red is not kept, so those keep theirs.
+    aw = approved_waits()
+    rec = aw.record(worker_state_dir() / "pr-reviews", pr["slug"], pr["number"])
+    ci_now = "green" if pr["ci"] == "green" or (pr["ci"] == "none" and pr.get("no_ci") is True) else pr["ci"]
+    kept = aw.waits_on(rec, pr["head"], pr["mergeable"], ci_now, draft=pr["draft"])
 
     lv = pr.get("lessons")
-    if lv and lv["batch"] and lv["on_base"] == lv["batch"]:
+    if lv and lv["batch"] and lv["on_base"] == lv["batch"] and not kept:
         return {"action": "close-superseded",
                 "reason": f"every entry this batch adds to {LEDGER} is already on {pr['base']} ({lv['on_base']} of {lv['batch']})"}
 
@@ -1019,7 +1145,7 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
         red.append("conflicts with " + pr["base"])
     if rv == "rejected":
         red.append(f"review: {rv_desc}")
-    if rv == "cap":
+    if rv == "cap" and not aw.approved_at(rec, pr["head"]):
         red.append(f"review cap: {rv_desc}")
     behind = False
     held = why_more = ""
@@ -1067,6 +1193,10 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
                     + f"{ci_said} and never reviewed; this run's one review is spent"}
         return {"action": "review", "held": held, "held_write": "review",
                 "reason": held or f"{ci_said}, no reviewer verdict at this head"}
+    if kept and not behind:
+        # BEHIND still goes on to update-branch below: that is a move, not a close.
+        return {"action": "wait", "reason": f"PR #{pr['number']} waits on GitHub: {kept}; pr-owner closes "
+                                            f"no PR that is approved at its head"}
     why = "; ".join(red) if red else f"approved, {ci_said}, conflict-free, BEHIND {pr['base']}"
     word = "behind" if behind else "red"
 
@@ -1317,6 +1447,78 @@ def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
         state.setdefault("outside", {})[key] = {"head": head, "at": now, "ticket": ident}
         save_state(state_path(), state)
         return True, f"alert filed on {ident} (once per PR)", ""
+    if d["action"] == "restack":
+        # Recorded BEFORE the run, as a review is: a restack that crashes is not asked
+        # again every hour. pr-restack.py works in a throwaway worktree of the PR's own
+        # repo and pushes only a clean merge; a conflict leaves the branch untouched.
+        # A CONFLICT IS NOT DONE, AND THE SAME PAIR OF HEADS IS NOT ASKED TWICE (ASK-7759
+        # wave 3). The first 4 live restacks all printed "restacked 0, conflicted 1" and
+        # were counted as success ("0 failed"), and each would rerun a day later against
+        # the same PR head and the same main for the same conflict. Now a conflict is
+        # recorded with both heads, counted apart ("restack-conflicted"), and its line
+        # names who takes the PR next. Not an alert: a consumer exists.
+        # NEVER TWICE ON THE SAME PAIR OF HEADS, WHATEVER THE OUTCOME (wave 4). With the
+        # day rule gone, the heads are the one bound: a restack that ran ("current",
+        # nothing to push), conflicted or was rejected gives the same answer again until
+        # the PR head or main moves. A record from before outcomes were kept has none,
+        # and runs: #1048, #1051 and #1060 were stamped by the code that had no resolver.
+        prior = (state.get("restacks") or {}).get(key) or {}
+        base = pr["base"] or "main"
+        tip = remote_tip(pr["path"], base)
+        nxt = restack_next(now)
+        outcome = prior.get("outcome") or ""
+        if (outcome in ("ran", "conflicted", "refused") and prior.get("head") == head
+                and tip and prior.get("main") == tip):
+            state.setdefault("restacks", {})[key] = {**prior, "at": now}
+            save_state(state_path(), state)
+            said = {"conflicted": "conflicted", "refused": f"was refused ({prior.get('why') or 'no reason printed'})",
+                    "ran": "ran and left it CONFLICTING"}.get(outcome, outcome)
+            return True, (f"NOT DONE, not run again: the restack at {iso(prior.get('at') or now)} {said} and "
+                          f"neither head moved (PR {short}, {base} {tip[:8]}); {nxt}"), \
+                "conflicted" if outcome == "conflicted" else "refused" if outcome == "refused" else "skipped"
+        # A REFUSED PUSH IS ABOUT THE BRANCH (finding a). Tried again when a head moves,
+        # up to RESTACK_MAX_REFUSED refusals; then the worker's round and the ladder own it.
+        if outcome == "refused" and int(prior.get("refusals") or 0) >= RESTACK_MAX_REFUSED:
+            return True, (f"NOT DONE, not run again: the push was refused {prior.get('refusals')} times, last "
+                          f"at {iso(prior.get('at') or now)} ({prior.get('why') or 'no reason printed'}); {nxt}"), "refused"
+        # Where the day rule is left, the part of #1373's reason the heads cannot answer:
+        # main's tip could not be read (a moved head cannot be proved), or pr-restack.py
+        # crashed ("a restack that crashes is not asked again every hour"). Same PR head
+        # inside RESTACK_EVERY_S is not rerun, and the line says which of the two held it.
+        if ((not tip or outcome == "crashed") and prior.get("head") == head
+                and now - int(prior.get("at") or 0) < RESTACK_EVERY_S):
+            why = "pr-restack.py crashed on this head" if outcome == "crashed" else \
+                f"origin's {base} tip could not be read, so a moved head cannot be proved"
+            return True, (f"not run: {why}; then a PR head is restacked once per {hours(RESTACK_EVERY_S)}, "
+                          f"next from {iso(int(prior.get('at') or 0) + RESTACK_EVERY_S)}"), "skipped"
+        refusals = int(prior.get("refusals") or 0) if outcome == "refused" else 0
+        state.setdefault("restacks", {})[key] = {"head": head, "at": now, "main": tip, "refusals": refusals}
+        save_state(state_path(), state)
+        log = state_path().parent / "restacks" / f"{slug.replace('/', '_')}-pr-{n}.log"
+        rc, tail = run_logged([sys.executable, str(SCRIPTS / "pr-restack.py"), "--only", n], log,
+                              timeout=900, cwd=pr["path"])
+        summary = tail[tail.find("examined"):] if "examined" in tail else tail
+        if rc != 0:
+            state["restacks"][key]["outcome"] = "crashed"
+            save_state(state_path(), state)
+            return False, f"pr-restack.py exited {rc} (log {log}): {summary}", "restack"
+        got = {k: int(m.group(1)) for k in ("restacked", "conflicted", "failed")
+               for m in [re.search(rf"{k} (\d+)", summary)] if m}
+        if got.get("restacked", 0) == 0 and got.get("failed", 0) > 0:
+            # pr-restack.py returns 0 with "failed 1" when the remote rejects the push; that
+            # was recorded "ran" and repeated a day later (wave 3 verifier, finding a).
+            why = restack_refusal(log, n) or "pr-restack.py printed no reason"
+            state["restacks"][key].update(outcome="refused", why=why, refusals=refusals + 1)
+            save_state(state_path(), state)
+            return True, (f"NOT DONE, recorded as failed: the push was refused ({why}; log {log}), refusal "
+                          f"{refusals + 1} of {RESTACK_MAX_REFUSED}; {nxt}"), "refused"
+        if got.get("conflicted", 0) > 0 and got.get("restacked", 0) == 0:
+            state["restacks"][key]["outcome"] = "conflicted"
+            save_state(state_path(), state)
+            return True, f"NOT DONE, conflicted (log {log}): {summary}; {nxt}", "conflicted"
+        state["restacks"][key]["outcome"] = "ran"
+        save_state(state_path(), state)
+        return True, f"pr-restack.py ran: {summary}", ""
     if d["action"] == "merge":
         ok, what = merge(pr)
         return ok, what, "" if ok else "merge"
@@ -1361,11 +1563,21 @@ def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
         if rc == REVIEW_ENV_RC:
             state["reviews"].pop(key, None)
             save_state(state_path(), state)
+            detail = f": {tail}" if tail else ""
             return False, (f"the reviewer exited {rc}, its code for a machine condition (no review ran, no status "
-                           f"posted); not recorded as asked, so the next run asks again (log {log}): {tail}"), "review"
+                           f"posted); not recorded as asked, so the next run asks again (log {log}){detail}"), "review"
         if rc == 0:
             return True, "review posted", ""
-        return False, f"review exited {rc} (log {log}): {tail}", "review"
+        if rc >= 128 or rc < 0:
+            sig = rc - 128 if rc >= 128 else -rc
+            try:
+                name = f" ({signal.Signals(sig).name})"
+            except ValueError:
+                name = ""
+            detail = f": {tail}" if tail else ""
+            return False, f"review process terminated by signal {sig}{name} (log {log}){detail}", "review-signal"
+        detail = f": {tail}" if tail else ""
+        return False, f"review exited {rc} (log {log}){detail}", "review"
     if d["action"] == "rework":
         ticket = d["ticket"]
         line = (f"Resume from branch {branch} at {short}. pr-owner (ASK-3962): PR #{n} is red ({d['reason']}). "
@@ -1439,7 +1651,7 @@ def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
 
 # ---------------------------------------------------------------- main
 
-WRITES = ("outside", "merge", "update", "review", "rework", "close-superseded", "close-requeue", "close-comment")
+WRITES = ("outside", "restack", "merge", "update", "review", "rework", "close-superseded", "close-requeue", "close-comment")
 
 
 def main(argv=None) -> int:
@@ -1494,7 +1706,8 @@ def _run(argv=None) -> int:
     if not rows:
         print("REFUSED: fleet_candidates returned no repo at all, not even home", file=sys.stderr)
         return 3
-    counts = {k: 0 for k in ("skip", "reopened", "outside-filed", "ladder", "young", "wait", "hold", "unowned") + WRITES}
+    counts = {k: 0 for k in ("skip", "reopened", "outside-filed", "ladder", "young", "wait", "hold", "unowned") + WRITES
+              + tuple(f"restack-{w}" for w in RESTACK_APART)}
     n_repos = n_excluded = n_unreadable = n_prs = n_failed = 0
     review_left = 1
     listed: dict = {}   # slug -> every open PR key, for repos listed in full (prune_state)
@@ -1596,6 +1809,7 @@ def _run(argv=None) -> int:
             if d.get("held"):
                 # decide() saw a write of ours that did not take; asking again can land, but this run did not prove it.
                 ok, what, write = False, f"held, not closed (the reason says why); {what}", write or d.get("held_write") or "held"
+            recount(counts, d["action"], ok, write)
             if not ok:
                 n_failed += 1
                 if d["action"] != "outside":  # a fork's alert failing is its own retry, at act()

@@ -1,0 +1,86 @@
+{
+  "autoMergeRequest": {
+    "authorEmail": null,
+    "commitBody": null,
+    "commitHeadline": null,
+    "mergeMethod": "SQUASH",
+    "enabledAt": "2026-12-22T07:12:52Z",
+    "enabledBy": {
+      "id": "MDQ6VXNlcjE0OTQwNDM=",
+      "is_bot": false,
+      "login": "assafkip",
+      "name": ""
+    }
+  },
+  "headRefName": "sana/ask-7759-owner-record",
+  "headRefOid": "1b49473326588c61e2b9cd7b79e62fe637284266",
+  "isDraft": false,
+  "mergeable": "MERGEABLE",
+  "number": 1427,
+  "statusCheckRollup": [
+    {
+      "__typename": "CheckRun",
+      "context": null,
+      "name": "reviewer-floor",
+      "state": null,
+      "description": null,
+      "status": "COMPLETED",
+      "conclusion": "FAILURE"
+    },
+    {
+      "__typename": "CheckRun",
+      "context": null,
+      "name": "reviewer-hosted",
+      "state": null,
+      "description": null,
+      "status": "COMPLETED",
+      "conclusion": "SUCCESS"
+    },
+    {
+      "__typename": "CheckRun",
+      "context": null,
+      "name": "py39-load",
+      "state": null,
+      "description": null,
+      "status": "COMPLETED",
+      "conclusion": "SUCCESS"
+    },
+    {
+      "__typename": "CheckRun",
+      "context": null,
+      "name": "verify",
+      "state": null,
+      "description": null,
+      "status": "COMPLETED",
+      "conclusion": "SUCCESS"
+    },
+    {
+      "__typename": "CheckRun",
+      "context": null,
+      "name": "validate",
+      "state": null,
+      "description": null,
+      "status": "COMPLETED",
+      "conclusion": "SUCCESS"
+    },
+    {
+      "__typename": "StatusContext",
+      "context": "kipi/codex-approved",
+      "name": null,
+      "state": "PENDING",
+      "description": null,
+      "status": null,
+      "conclusion": null
+    },
+    {
+      "__typename": "StatusContext",
+      "context": "kipi/reviewer-approved",
+      "name": null,
+      "state": "PENDING",
+      "description": null,
+      "status": null,
+      "conclusion": null
+    }
+  ],
+  "title": "Restack needs the fleet's record and no live writer; worker brief names saved work (ASK-7759)"
+}

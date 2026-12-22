@@ -36,6 +36,7 @@ permanent, undeletable action is the real number. It writes nothing: no issue, n
 state file, no ping. Any flag that is not a dry alias is REFUSED, never run live.
 """
 import json
+import os
 import re
 import subprocess
 import sys
@@ -244,6 +245,57 @@ def load_stopped_labels():
     return stopped
 
 
+# The producer registry names the jobs that consume tickets. A paused job still
+# named there is not an ordinary deliberate pause: new tickets are being routed
+# to a consumer that cannot run. It gets one red row per label.
+DEFAULT_PRODUCERS_FILE = HERE.parent / "ticket-producers.json"
+PRODUCERS_FILE = DEFAULT_PRODUCERS_FILE
+TICKET_PRODUCERS_FILE = DEFAULT_PRODUCERS_FILE
+PAUSED_CONSUMER_DETAIL = "RED: paused but still named as a ticket consumer"
+
+
+def _producers_file(path=None):
+    """The registry to read. Either public name can be pointed at a fixture."""
+    if path is not None:
+        return Path(path)
+    if PRODUCERS_FILE != DEFAULT_PRODUCERS_FILE:
+        return Path(PRODUCERS_FILE)
+    return Path(TICKET_PRODUCERS_FILE)
+
+
+def _consumer_script_stem(consumer):
+    match = re.search(r"[\w.\-/~]+\.(?:py|sh)\b", consumer or "")
+    if not match:
+        return ""
+    return re.sub(r"\.(?:py|sh)$", "", os.path.basename(match.group(0)))
+
+
+def producer_consumer_stems(path=None):
+    """Launchd label stems for every script named as a producer/route consumer."""
+    try:
+        data = json.loads(_producers_file(path).read_text())
+    except (OSError, ValueError):
+        return set()
+    stems = set()
+    for row in data.get("producers") or []:
+        consumers = [row.get("consumer")]
+        consumers.extend(rt.get("consumer") for rt in row.get("routes") or []
+                         if isinstance(rt, dict))
+        for consumer in consumers:
+            stem = _consumer_script_stem(consumer)
+            if stem:
+                stems.add(stem)
+    return stems
+
+
+def paused_route_consumer_labels(paused, path=None):
+    """The paused labels that ticket-producers.json still names as consumers."""
+    stems = producer_consumer_stems(path)
+    if not stems:
+        return set()
+    return {label for label in paused if label.rsplit(".", 1)[-1] in stems}
+
+
 # A job whose exit code IS its answer (ASK-1687, ASK-2551). io.askconsulting.ask-sameness
 # exits 1 when its content gate says FAIL; that is the report working, not the
 # job breaking. Counted as a failure, it reopened ASK-1687 on 2026-12-15, hours
@@ -274,8 +326,18 @@ def verdict_reason(label, code, verdicts=None):
         return None
 
 
-def status_problem(label, paused):
-    """The (label, kind, detail) for one job, or None when it is healthy."""
+def status_problem(label, paused, paused_consumers=None):
+    """The (label, kind, detail) for one job, or None when it is healthy.
+
+    A paused label that ticket-producers.json still names as a consumer is RED,
+    not an ordinary deliberate pause. `paused_consumers` is the precomputed set
+    for the caller's registry; a direct caller gets it computed once here.
+    """
+    if label in paused:
+        if paused_consumers is None:
+            paused_consumers = paused_route_consumer_labels(paused)
+        if label in paused_consumers:
+            return (label, "paused_consumer", PAUSED_CONSUMER_DETAIL)
     kind, code = job_status(label)
     if kind == "failing" and verdict_reason(label, code):
         return None  # its declared verdict exit: the job ran and answered
@@ -297,6 +359,11 @@ def discover_problems():
     problems = []
     unwatched = {}
     paused = load_stopped_labels()
+    # The issue's red line is specifically the pause LEDGER naming a consumer.
+    # The intent manifest can also stop a job; it is not a producer-routing
+    # decision, so it does not turn that job into a dead ticket consumer here.
+    paused_ledger = load_paused_labels()
+    paused_consumers = paused_route_consumer_labels(paused_ledger) if paused_ledger else set()
     watched = load_watched_prefixes()
     ignored = load_ignored_prefixes()
     for plist in sorted(LAUNCH_AGENTS.glob("*.plist")):
@@ -306,14 +373,39 @@ def discover_problems():
             continue
         if not is_watched:
             unwatched.setdefault(family_of(label), []).append(label)
-        problem = status_problem(label, paused)
+        problem = status_problem(label, paused, paused_consumers)
         if problem:
             problems.append(problem)
+    # A paused consumer may have no plist on this host any more. It is still a
+    # dead route, so it gets the same single red row, once per label.
+    seen = {label for label, _kind, _detail in problems}
+    for label in sorted(paused_consumers - seen):
+        problems.append((label, "paused_consumer", PAUSED_CONSUMER_DETAIL))
     for family, members in sorted(unwatched.items()):
         problems.append((family, "unwatched_family",
                          f"{len(members)} installed job(s) in a family neither "
                          f"watched nor denylisted"))
+    problems.extend(stale_copy_problems())
     return problems
+
+
+def stale_copy_problems(module=None):
+    """A job that is loaded and exits 0 can still be running an old COPY of its
+    script (ASK-7790: two janitor merges on 2026-12-21 were not live until an
+    agent ran the installer by hand). deployed_copies.stale() compares each copy
+    to origin/main. A check that could not run is a finding too: unknown is not
+    current."""
+    try:
+        if module is None:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location(
+                "deployed_copies", HERE / "deployed_copies.py")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        return list(module.stale(module.ROOT, Path.home(), LAUNCH_AGENTS))
+    except Exception as exc:  # noqa: BLE001
+        return [("deployed-copies", "stale_copy",
+                 f"check could not run: {exc.__class__.__name__}: {exc}"[:300])]
 
 
 def load_state():
@@ -821,11 +913,13 @@ def problems_to_ping(problems, state, now):
     older than the TTL (dedupe spam, but re-ping when failing -> not_loaded)."""
     due = []
     for label, kind, detail in problems:
-        # A deliberately paused job is never a ping. It is still returned by
-        # discover_problems so it prints and stays visible; it just does not
-        # reach the founder's phone. Silencing it here rather than dropping it
-        # earlier keeps "paused" auditable instead of invisible.
-        if kind == "paused":
+        # A deliberate pause is never a page, whether ordinary or still named
+        # as a ticket consumer. discover_problems() keeps both visible in the
+        # report (paused_consumer is the RED row). The phone stays quiet because
+        # exec_ticket_gate.consumer_verdict() routes new tickets to a live
+        # fallback: a documented pause with a resume date is not a 6-hourly
+        # failure, and paging it is the false-alarm scar above.
+        if kind in ("paused", "paused_consumer"):
             continue
         prev = state.get(label, {})
         kind_changed = prev.get("kind") != kind

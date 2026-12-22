@@ -44,7 +44,8 @@
     }
   ],
   "route_patterns": {
-    "disk-low": "\\b(?:free\\s+disk|low\\s+disk|disk\\s+(?:space\\s+)?(?:is\\s+)?(?:low|full)|[\\d.]+\\s*(?:GB|MB)\\s+free|under\\s+the\\s+[\\d.]+\\s*GB\\s+floor)"
+    "disk-low": "\\b(?:free\\s+disk|low\\s+disk|disk\\s+(?:space\\s+)?(?:is\\s+)?(?:low|full)|[\\d.]+\\s*(?:GB|MB)\\s+free|under\\s+the\\s+[\\d.]+\\s*GB\\s+floor)",
+    "machine-condition": "\\b(?:short\\s+of\\s+memory|credit\\s+balance\\s+is\\s+too\\s+low|credit\\s+read\\s+as\\s+exhausted|fleet\\s+API\\s+paused\\s+since|hit\\s+your\\s+usage\\s+limit|hit\\s+your\\s+weekly\\s+limit|subscription\\s+unavailable\\s+under\\s+cron|INFRA:\\s+linear\\s+unreachable|fleet\\s+key\\s+door\\s+refused|could\\s+not\\s+reach\\s+the\\s+[\\w.\\- ]{1,30}\\s+API)"
   },
   "admission": {
     "_doc": "Per-message admission (ASK-2551, founder 2026-12-15: 'Are you still opening tickets that report fails and are not actionable?'). A Status: line in the description wins. Without one, a row with admission: report has its TITLE matched against non_failure; a hit is refused before any create and alert-to-linear logs it to noise.log. Narrow on purpose: a must-name-a-failure word list refused 740 of 1,237 real machine tickets (measured 2026-12-15). Add a shape only with the real ticket it came from.",
@@ -96,6 +97,12 @@
         "match": "\\bresumes?\\s+(?:by\\s+itself\\s+|on\\s+its\\s+own\\s+)?(?:after|when)\\b",
         "from": "ASK-7105",
         "why": "a pacer or hold doing its job; it resumes by itself and no code change is owed"
+      },
+      {
+        "id": "second-reviewer-back",
+        "match": "\\breviewer:\\s+codex\\s+is\\s+BACK\\b",
+        "from": "ASK-7818",
+        "why": "the reviewer saying its second model answers again is a recovery; ASK-7818, ASK-7535 and ASK-7402 were never worked, and a later-day repeat of it must not leave the digest as a ticket"
       }
     ]
   },
@@ -209,10 +216,13 @@
       "consumer": "q-system/.q-system/scripts/linear-alert-triage.py",
       "action": "promotes it to linear-worker.sh, which fixes the code path the alert names, or closes it with the reason",
       "default_for_path": true,
+      "builds": "named-in-message",
+      "emitters": {"reviewer": "q-system/.q-system/scripts/pr-review-agent.sh", "kipi worker": "q-system/.q-system/scripts/linear-worker.sh", "worker": "q-system/.q-system/scripts/linear-worker.sh", "usage-breaker": "plugins/kipi-core/voiceloop/usage_breaker.py"},
+      "emitter_repos": ["~/projects/chief"],
+      "builds_note": "RULE-2026-12-21-NOUNBUILDABLE: a budgeted alert files only when its own line names what a builder changes (a file, path, function, launchd job, exception, commit or PR, or a fleet command), or a fleet script raised it (the `emitters` map, a script the detector spells, or a non-test script in this checkout, a registry repo or `emitter_repos` that holds the line's words); alert-to-linear.py no_builder_target() judges it. The check that can fail is the fingerprint repeat counter (ALERT_CHECK_HINT). Exempt classes (security, data loss, red main, the model-gate cap) and spillover are not judged by it.",
       "routes": [
-        {"id": "reaper-disk-alarm", "match": "^\\s*(?:\\[[^\\]]*\\]\\s*)*\\[disk-floor\\] Free disk space on this Mac", "consumer": "sana", "action": "frees disk from the kept-worktree list the alarm carries (largest first, each with its keep reason; full list in ~/.config/kipi/worktree-reaper-kept.txt): salvages and removes the trees that can go, or fixes the reaper step that kept them", "why": "founder ASK-7790, 2026-12-21: both disk alarms went to noise.log under disk-low while free space fell from 22 GB to 5.1 GB and the reaper removed nothing. The alarm now names what can be freed, so Sana has an action. Listed before disk-low, which still refuses every other disk shape."},
-        {"id": "dispatch-disk-hold", "match": "kipi dispatch: free disk is under the worktree floor", "consumer": "sana", "action": "frees disk from the reaper's kept-worktree list (~/.config/kipi/worktree-reaper-kept.txt, largest first, each with its keep reason) so dispatch resumes: salvages and removes the trees that can go, or fixes the reaper step that kept them", "why": "founder ASK-7790, 2026-12-21: dispatch held with no ticket while the disk alarm sat in noise.log. Same consumer and action as reaper-disk-alarm."},
-        {"id": "disk-low", "pattern": "disk-low", "consumer": null, "why": "free disk is an environment condition: no code change frees it, and no agent or script works the ticket (founder 2026-12-13, ASK-7043/7045/7055). Logged to ~/.cache/kipi/alert-to-linear/noise.log; dispatch, the worker and the reaper already hold on the floor and resume by themselves."}
+        {"id": "machine-condition", "pattern": "machine-condition", "consumer": null, "yields_to_defect": true, "why": "a machine or outside condition (memory, load, a spent credit or usage limit, a network or third-party outage) is not a code defect: no builder changes a fleet file to clear it, and the detector that saw it already holds and retries by itself. Founder 2026-12-21: \"I don't want any tickets. Created that can't work. Uh, that no builder can fix.\" (RULE-2026-12-21-NOUNBUILDABLE). Logged to ~/.cache/kipi/alert-to-linear/noise.log with the line's own cause. Shapes are the measured 14-day lines: ASK-6940/6898/7326 fleet API paused, ASK-7140 usage limit, ASK-7391 and the reviewer runner weekly limit, ASK-7383 subscription unavailable under cron, the worker's INFRA: linear unreachable, ASK-7061/6687 key door refused, ASK-6755 could not reach the n8n API, the dispatch memory-gate page. Each phrase keeps its place only with a real line pinned in test_no_unbuildable_tickets.py (r5 removed memory pressure, load average, network down, could not resolve host and is unreachable or auth expired: no real line in 14 days, or real lines that were code defects)."},
+        {"id": "disk-low", "pattern": "disk-low", "consumer": null, "yields_to_defect": true, "why": "free disk is an environment condition: no code change frees it, and no agent or script works the ticket (founder 2026-12-13, ASK-7043/7045/7055). Logged to ~/.cache/kipi/alert-to-linear/noise.log; dispatch, the worker and the reaper already hold on the floor and resume by themselves. Founder 2026-12-21, ASK-7790, on the reaper and dispatch alarms that briefly had a route here: \"Never open a ticket on that stop.\" The emitters log only; this refusal is the backstop for a copy not yet advanced."}
       ],
       "exit": {"kind": "triage", "by": "q-system/.q-system/scripts/linear-alert-triage.py"},
       "board_state": "needs-triage-alert",
