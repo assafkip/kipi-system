@@ -179,6 +179,17 @@ def is_machine_report(title: str, description: str) -> bool:
 CONSUMER_RULE_ID = "RULE-2026-12-13-CONSUMER"
 REGISTRY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ticket-producers.json")
 
+# A consumer script is only live while the launchd job that runs it is not paused.
+# The pause ledgers are read at call time: `~` is expanded by load_paused_labels(),
+# so a test's HOME (or a worker's) is the ledger that decides.
+PAUSED_LABEL_FILES = (
+    "~/.config/kipi/launchd-paused.txt",
+    "~/.config/kipi/cole-pause.state",  # the live cole pause ledger
+)
+PAUSED_FILE = PAUSED_LABEL_FILES[0]
+FLEET_WORKER = "q-system/.q-system/scripts/linear-worker.sh"
+FLEET_WORKER_ACTION = "builds the named change and merges the PR"
+
 # "owner: sana" is a label, not a consumer with an action (coordinator,
 # 2026-12-13): a consumer must be a fleet agent or a script, and the founder is
 # never the next actor (RULE founder-never-the-next-actor).
@@ -200,6 +211,62 @@ class NoConsumerRefused(PlanTicketRefused):
     """ensure() raises this when a ticket has no consumer or no action."""
 
 
+def load_paused_labels(paths=None) -> set:
+    """Labels in the pause ledgers, comments and blanks removed.
+
+    Entries are exact launchd labels. `paths` exists for the callers that pass a
+    fixture; the default expands `~` now, not at import, so HOME is honoured.
+    """
+    if paths is None:
+        defaults = ("~/.config/kipi/launchd-paused.txt",
+                    "~/.config/kipi/cole-pause.state")
+        if PAUSED_LABEL_FILES == defaults and PAUSED_FILE != defaults[0]:
+            paths = (PAUSED_FILE,)
+        else:
+            paths = PAUSED_LABEL_FILES
+    if isinstance(paths, (str, bytes, os.PathLike)):
+        paths = (paths,)
+    paused = set()
+    for raw in paths:
+        try:
+            with open(os.path.expanduser(os.fspath(raw)), encoding="utf-8") as fh:
+                lines = fh.read().splitlines()
+        except (FileNotFoundError, NotADirectoryError, OSError):
+            continue
+        for line in lines:
+            entry = line.split("#", 1)[0].strip()
+            if entry:
+                paused.add(entry)
+    return paused
+
+
+def _script_stem(consumer) -> str:
+    """The launchd label stem a script consumer names, else "".
+
+    `q-system/.q-system/scripts/linear-route-decide.py` -> `linear-route-decide`,
+    which matches the label `com.kipi.linear-route-decide`. Matching on the last
+    label component also covers a job whose family is not `com.kipi.`.
+    """
+    match = _SCRIPT.search(consumer or "")
+    if not match:
+        return ""
+    return re.sub(r"\.(?:py|sh)$", "", os.path.basename(match.group(0)))
+
+
+def paused_consumer_labels(consumer, paused=None) -> set:
+    """The paused launchd labels that make this script consumer dead."""
+    stem = _script_stem(consumer)
+    if not stem:
+        return set()
+    labels = load_paused_labels() if paused is None else set(paused)
+    return {label for label in labels
+            if label == stem or label.rsplit(".", 1)[-1] == stem}
+
+
+def _paused_consumer(consumer) -> bool:
+    return bool(paused_consumer_labels(consumer))
+
+
 def consumer_problems(consumer, action) -> list:
     """THE check. [] when `consumer` will do `action`; else why not."""
     out = []
@@ -211,6 +278,9 @@ def consumer_problems(consumer, action) -> list:
         out.append(f"consumer {c[:60]!r} is a label, not who works the ticket")
     elif not (_SCRIPT.search(c) or re.search(r"\b(?:%s)\b" % "|".join(AGENTS), c, re.I)):
         out.append(f"consumer {c[:60]!r} is not a fleet agent ({', '.join(AGENTS)}) or a script (*.py, *.sh)")
+    paused = sorted(paused_consumer_labels(c))
+    if paused:
+        out.append(f"consumer {c[:60]!r} is paused ({', '.join(paused)} in launchd-paused.txt)")
     if not a or _NOBODY.match(a):
         out.append("no action: the ticket does not say what its consumer will do")
     elif len(a.split()) < 4 or _VAGUE.match(a):
@@ -338,12 +408,67 @@ def admission_problems(title: str, description: str, row: dict | None, path=None
     return []
 
 
+def _route_fallbacks(r: dict, text: str, path=None) -> list:
+    """The consumers after the route's own, in registry order.
+
+    A route's "next consumer" is the next route in the same producer row whose
+    match also fits this ticket, then the row's default consumer. `route()`
+    stops at the first match, so the fallback has to walk the rest.
+    """
+    if not r or not r.get("producer"):
+        return []
+    try:
+        reg = _registry(path)
+    except (OSError, ValueError):
+        return []
+    row = next((p for p in reg.get("producers") or []
+                if p.get("id") == r.get("producer")), None)
+    if not row:
+        return []
+    pairs = []
+    matched = r.get("route")
+    if matched is not None:
+        seen_match = False
+        for rt in row.get("routes") or []:
+            if not isinstance(rt, dict):
+                continue
+            if not seen_match:
+                if rt.get("id") == matched:
+                    seen_match = True
+                continue
+            if not rt.get("consumer"):
+                continue
+            try:
+                hit = re.search(route_regex(rt, reg), text or "", re.I | re.M)
+            except (KeyError, re.error):
+                continue
+            if hit:
+                pairs.append((rt.get("consumer"), rt.get("action")))
+    if row.get("consumer"):
+        pairs.append((row.get("consumer"), row.get("action")))
+    return pairs
+
+
+def _unique_pairs(pairs) -> list:
+    seen, out = set(), []
+    for c, a in pairs:
+        if (c, a) not in seen:
+            seen.add((c, a))
+            out.append((c, a))
+    return out
+
+
 def consumer_verdict(title: str, description: str, caller: str, path=None) -> dict:
     """{ok, consumer, action, reasons, producer, declared}. A per-ticket
     declaration wins over the row's; a row that says declare: per-ticket (the
     hand-filed door) has no default, so the filer must write both lines.
     The message itself is judged too (admission_problems): a row with a
-    consumer and an action does not make an on-track report a ticket."""
+    consumer and an action does not make an on-track report a ticket.
+
+    A paused script consumer is not a live route. The next route consumer, the
+    row's default, and finally the fleet worker are tried in that order, and
+    `rewritten` tells _with_declaration to replace stale Consumer/Action lines.
+    """
     text = f"{title or ''}\n{description or ''}"
     r = route(caller, text, path)
     c, a = declared(description)
@@ -354,18 +479,44 @@ def consumer_verdict(title: str, description: str, caller: str, path=None) -> di
     if r is None and c is None and a is None:
         return {"ok": True, "skipped": True, "reasons": []}
     r = r or {}
-    if r.get("route") and r.get("consumer") is None:
+    stopped_route = bool(r.get("route") and r.get("consumer") is None)
+    if stopped_route:
         # A route that names no consumer is the ruling itself (disk-low): a
         # declaration in the text does not override it.
         c, a = None, None
     has_decl = c is not None or a is not None
-    if not has_decl and r.get("declare") != "per-ticket":
+    rewritten = False
+    if stopped_route:
+        pass
+    elif has_decl:
+        declared_pair = (c, a)
+        pairs = [(c, a)]
+        if r.get("consumer"):
+            pairs.append((r.get("consumer"), r.get("action")))
+        if _paused_consumer(c):
+            pairs.extend(_route_fallbacks(r, text, path))
+            pairs.append((FLEET_WORKER, FLEET_WORKER_ACTION))
+            for fc, fa in _unique_pairs(pairs)[1:]:
+                if fc and not _paused_consumer(fc):
+                    c, a = fc, fa
+                    break
+        rewritten = (c, a) != declared_pair
+    elif r.get("declare") != "per-ticket":
         c, a = r.get("consumer"), r.get("action")
+        if _paused_consumer(c):
+            pairs = [(c, a)]
+            pairs.extend(_route_fallbacks(r, text, path))
+            pairs.append((FLEET_WORKER, FLEET_WORKER_ACTION))
+            for fc, fa in _unique_pairs(pairs)[1:]:
+                if fc and not _paused_consumer(fc):
+                    c, a = fc, fa
+                    break
     reasons = consumer_problems(c, a)
     if reasons and r.get("why"):
         reasons.append(f"why ({r.get('route') or r.get('producer')}): {r['why']}")
     return {"ok": not reasons, "consumer": c, "action": a, "reasons": reasons,
-            "producer": r.get("producer"), "route": r.get("route"), "declared": has_decl}
+            "producer": r.get("producer"), "route": r.get("route"),
+            "declared": has_decl and not rewritten, "rewritten": rewritten}
 
 
 CONSUMER_HOWTO = (
@@ -387,6 +538,13 @@ def consumer_refusal_text(v: dict) -> str:
 def _with_declaration(description: str, v: dict) -> str:
     if v.get("declared") or v.get("skipped"):
         return description
+    if v.get("rewritten"):
+        # The description carries the paused Consumer/Action. Leaving either
+        # line would let declared() read the dead consumer again on the next
+        # pass, so replace both rather than appending a second declaration.
+        description = re.sub(
+            r"^\s*[-*]?\s*\**(?:consumer|action)\**\s*:\s*\**\s*.+?\s*$",
+            "", description, flags=re.I | re.M)
     return f"{description.rstrip()}\n\nConsumer: {v['consumer']}\nAction: {v['action']}"
 
 

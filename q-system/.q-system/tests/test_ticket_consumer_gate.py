@@ -180,6 +180,76 @@ def test_consumer_problems_refuses_nobody_or_no_action(consumer, action):
     assert gate.consumer_problems(consumer, action), (consumer, action)
 
 
+def test_consumer_problems_refuses_a_paused_script_consumer(tmp_path, monkeypatch):
+    paused = tmp_path / "launchd-paused.txt"
+    paused.write_text("com.kipi.linear-route-decide  # paused for credit\n")
+    monkeypatch.setattr(gate, "PAUSED_LABEL_FILES", (str(paused),))
+    problems = gate.consumer_problems(
+        "q-system/.q-system/scripts/linear-route-decide.py",
+        "routes it to the agent that fixes the chief code path it names")
+    assert any("paused" in p for p in problems), problems
+    # RED half: the same script not recorded paused is a live consumer.
+    paused.write_text("")
+    assert gate.consumer_problems(
+        "q-system/.q-system/scripts/linear-route-decide.py",
+        "routes it to the agent that fixes the chief code path it names") == []
+
+
+def _paused_registry(tmp_path, routes=None):
+    reg = {"producers": [{
+        "id": "chief-routine-runs",
+        "admission": "work",
+        "signature": "daily routine-run check",
+        "create_paths": ["chief:chief/linear.py"],
+        "consumer": "q-system/.q-system/scripts/linear-route-decide.py",
+        "action": "routes it to the agent that fixes the chief code path it names",
+    }]}
+    if routes is not None:
+        reg["producers"][0]["routes"] = routes
+    path = tmp_path / "ticket-producers.json"
+    path.write_text(json.dumps(reg))
+    return path
+
+
+def test_a_paused_route_consumer_falls_back_to_the_next_route_consumer(tmp_path, monkeypatch):
+    paused = tmp_path / "launchd-paused.txt"
+    paused.write_text("com.kipi.linear-route-decide\n")
+    monkeypatch.setattr(gate, "PAUSED_LABEL_FILES", (str(paused),))
+    reg = _paused_registry(tmp_path, routes=[
+        {"id": "chief-alert", "match": "chief-alert",
+         "consumer": "q-system/.q-system/scripts/linear-route-decide.py",
+         "action": "routes it to the agent that fixes the chief code path it names"},
+        {"id": "chief-live", "match": "chief",
+         "consumer": "sana",
+         "action": "repairs the paused route in exec_ticket_gate.py and merges the PR"},
+    ])
+    v = gate.consumer_verdict(
+        "chief-alert: run_failed", "daily routine-run check",
+        "chief:chief/linear.py", path=str(reg))
+    assert v["ok"], v
+    assert v["consumer"] == "sana", v
+    assert "exec_ticket_gate.py" in v["action"], v
+
+
+def test_a_paused_route_consumer_falls_back_to_the_fleet_worker(tmp_path, monkeypatch):
+    paused = tmp_path / "launchd-paused.txt"
+    paused.write_text("com.kipi.linear-route-decide\n")
+    monkeypatch.setattr(gate, "PAUSED_LABEL_FILES", (str(paused),))
+    reg = _paused_registry(tmp_path)
+    desc = ("daily routine-run check\n\n"
+            "Consumer: q-system/.q-system/scripts/linear-route-decide.py\n"
+            "Action: routes it to the agent that fixes the chief code path it names")
+    v = gate.consumer_verdict("chief run_failed", desc,
+                              "chief:chief/linear.py", path=str(reg))
+    assert v["ok"], v
+    assert v["consumer"] == gate.FLEET_WORKER, v
+    # The rewrite must replace the stale declaration, not append a second one
+    # that declared() would still read as the paused script.
+    out = gate._with_declaration(desc, v)
+    assert gate.declared(out)[0] == gate.FLEET_WORKER, out
+    assert "linear-route-decide.py" not in out, out
+
+
 def test_ensure_refuses_a_stopped_route_and_declares_a_real_one():
     caller = os.path.join(SCRIPTS, "alert-to-linear.py")
     desc = a2l._alert_description(DISK_LOW["ASK-7045"], "fp")
