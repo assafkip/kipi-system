@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Nightly owner sweep: every open fleet ticket gets an owner label (ASK-4010).
+<!-- Hourly owner sweep: every open fleet ticket gets an owner label (ASK-4010).
+     HOURLY, NOT 02:00 (founder ruling 2026-12-21, ASK-7444): a ticket filed after
+     02:00 waited a day to become visible. It only labels tickets, so it runs every
+     3600 s. Pinned by tests/test_owner_sweep_schedule.py.
      TEMPLATE, not a loadable plist: install-plist.sh renders __KIPI_REPO__ and __HOME__.
      Install: install-plist.sh with the single label, from the primary checkout.
 
@@ -13,9 +16,8 @@
      lacked project-x on 2026-11-08 while the shared checkout had it, so project-x tickets
      were classed outside the fleet and never owned, exit 0 (PR #654 review, major).
 
-     02:00, ahead of com.kipi.linear-alert-triage (02:30) and com.kipi.linear-dor
-     (03:00), so the tickets it labels are in the queue those jobs and the dispatcher
-     read the same night. Its run evidence is
+     Hourly, so the tickets it labels reach com.kipi.linear-alert-triage,
+     com.kipi.linear-dor and the dispatcher within the hour. Its run evidence is
      ~/.local/state/kipi/linear-owner-sweep/last-run.json. -->
 <plist version="1.0">
 <dict>
@@ -25,7 +27,7 @@
     <string>/bin/bash</string><string>-lc</string>
     <string>python3 __KIPI_REPO__/q-system/.q-system/scripts/linear-owner-sweep.py --apply</string>
   </array>
-  <key>StartCalendarInterval</key><dict><key>Hour</key><integer>2</integer><key>Minute</key><integer>0</integer></dict>
+  <key>StartInterval</key><integer>3600</integer>
   <!-- KIPI_JOB_READS_PRIMARY (ASK-7062): the code runs from this job's pinned tree, and
        kipi-job-pinned.sh points the registry read at the primary checkout, whose copy
        holds machine-local rows the public origin never carries. -->
