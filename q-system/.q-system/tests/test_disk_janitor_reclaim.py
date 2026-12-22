@@ -1193,3 +1193,185 @@ class TestTempPrefixes(unittest.TestCase):
             self.assertTrue(os.path.isfile(path), "%s: creator %s is gone" % (prefix, creator))
             with open(path) as fh:
                 self.assertIn(prefix, fh.read(), "%s no longer makes %s" % (creator, prefix))
+
+
+class LowDiskRun(unittest.TestCase):
+    """ASK-7790: free disk fell from 11 GB to 7 GB in 17 minutes on 2026-12-22 with
+    4.5 GB of junk standing: test temp folders 6 to 24 hours old, and what builds left
+    in T/opencode, which no rule named. The low-disk run waited for 5 GB, the level
+    at which the fleet had already stopped. Names below are that day's."""
+
+    HOUR = 3600.0
+
+    def setUp(self):
+        self.e = Env()
+        self.addCleanup(self.e.td.cleanup)
+        self.cfg = os.path.join(self.e.home, ".config", "kipi", "worktree-reaper.json")
+        with open(self.cfg, "w") as fh:
+            json.dump({"refuse_worktree_below_gb": 5}, fh)
+        self.oc = os.path.join(self.e.T, "opencode")
+        os.makedirs(self.oc)
+
+    def made(self, rel, hours, files=("home/.claude/audit/log",)):
+        d = os.path.join(self.e.T, rel)
+        for f in files:
+            p = os.path.join(d, f)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w") as fh:
+                fh.write("x" * 100)
+        age(d, hours)
+        return d
+
+    def janitor(self, *argv, free="8", live=(), ahead_h=0.0):
+        """ahead_h moves the janitor's clock forward: a file's ctime cannot be set
+        back, so this is the only way to make one that reads old."""
+        env = dict(os.environ, JANITOR_HOME=self.e.home, JANITOR_TMPBASE=self.e.tmpbase,
+                   JANITOR_SYSTMP=self.e.systmp, JANITOR_CLAUDETMP=self.e.claude,
+                   JANITOR_LIVE=json.dumps(None if live is None else list(live)), JANITOR_FREE_GB=free,
+                   JANITOR_NOW=str(time.time() + ahead_h * self.HOUR), JANITOR_NO_NOTIFY="1",
+                   JANITOR_NO_OPENFILES="1", JANITOR_NO_UV="1", KIPI_WORKTREE_REAPER_CONFIG=self.cfg)
+        env.pop("JANITOR_LOG", None)
+        r = subprocess.run([sys.executable, SCRIPT] + list(argv), capture_output=True, text=True,
+                           env=env, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        return r.stdout
+
+    def low_disk(self, **kw):
+        return self.janitor("--floor-check", **kw)
+
+    def ran(self, **kw):
+        return "disk-janitor apply run" in self.low_disk(**kw)
+
+    # -- the trigger level
+
+    def test_the_run_starts_above_the_level_that_stops_the_fleet(self):
+        self.assertTrue(self.ran(free="9.9"))
+
+    def test_the_run_does_not_start_with_room_left(self):
+        self.assertFalse(self.ran(free="10.0"))
+
+    def test_the_level_follows_the_configured_stop(self):
+        with open(self.cfg, "w") as fh:
+            json.dump({"refuse_worktree_below_gb": 8}, fh)
+        self.assertTrue(self.ran(free="12.9"))
+
+    def test_one_run_an_hour_while_it_stays_low(self):
+        self.assertTrue(self.ran(free="9"))
+        self.assertFalse(self.ran(free="8", ahead_h=0.5))
+        self.assertTrue(self.ran(free="8", ahead_h=1.1))
+
+    def test_falling_under_the_stop_does_not_wait_out_the_hour(self):
+        self.assertTrue(self.ran(free="9"))
+        self.assertTrue(self.ran(free="4.9", ahead_h=0.2))
+        self.assertFalse(self.ran(free="4.8", ahead_h=0.4), "one run per hour under the stop too")
+
+    def test_the_summary_line_names_the_level_and_the_cause(self):
+        line = self.low_disk(free="8").splitlines()[0]
+        self.assertIn("starts under 10 GB, fleet stops at 5 GB", line)
+        self.assertIn("swap", line)
+
+    # -- test temp folders
+
+    NAMES = ("mcpsql-k3v9x2ab", "rtflags-p0q8w7er", "fleetprefix-zz81mmca", "argvspell-0a9s8d7f",
+             "kipi-triage-health-suite-u7y6t5r4", "ask777-guard-m1n2b3v4", "tmp7iqnmf83", "tmp.EKpWOtmlJf")
+
+    def test_folders_idle_over_six_hours_go_and_newer_ones_stay(self):
+        old = [self.made(n, 7) for n in self.NAMES]
+        new = [self.made(n + "x", 5) for n in self.NAMES if not n.startswith("tmp7")]
+        self.low_disk()
+        self.assertEqual([d for d in old if os.path.exists(d)], [])
+        self.assertEqual([d for d in new if not os.path.exists(d)], [])
+
+    def test_the_daily_run_keeps_its_own_ages(self):
+        kept = [self.made(n, 20) for n in self.NAMES] + [self.made("tmp.Week0ldAbc", 6 * 24)]
+        self.janitor("--apply")
+        self.assertEqual([d for d in kept if not os.path.exists(d)], [])
+
+    def test_one_new_file_deep_inside_keeps_the_folder(self):
+        d = self.made("mcpsql-k3v9x2ab", 20, files=("a/b/old", "a/b/new"))
+        os.utime(os.path.join(d, "a", "b", "new"))
+        self.low_disk()
+        self.assertTrue(os.path.exists(os.path.join(d, "a", "b", "old")))
+
+    def test_a_folder_a_process_holds_stays(self):
+        d = self.made("mcpsql-k3v9x2ab", 20)
+        s = self.made("tmp.EKpWOtmlJf", 20)
+        self.low_disk(live=[os.path.join(d, "home", ".claude", "audit", "log"), s])
+        self.assertTrue(os.path.exists(d) and os.path.exists(s))
+
+    def test_registered_worktrees_stay(self):
+        kept = []
+        for i, name in enumerate(("mcpsql-k3v9x2ab", "tmp7iqnmf83", "tmp.EKpWOtmlJf", "opencode/ask7614-red.AY7MMS")):
+            d = os.path.join(self.e.T, name)
+            wt = os.path.join(d, "deep", "wt")
+            os.makedirs(os.path.dirname(wt))
+            git("worktree", "add", "-q", "-b", "b%d" % i, wt, "HEAD", cwd=self.e.repo)
+            age(d, 20)
+            kept.append(wt)
+        self.low_disk(ahead_h=20)
+        for wt in kept:
+            self.assertTrue(os.path.exists(os.path.join(wt, "a.txt")), wt)
+            self.assertIn(wt, self.e.worktrees())
+
+    def test_a_worktree_of_a_repo_in_the_same_folder_does_not_keep_it(self):
+        # What a test leaves: its own repo and that repo's worktree, both in one mkdtemp.
+        d = os.path.join(self.e.T, "tmp7iqnmf83")
+        git("clone", "-q", self.e.repo, os.path.join(d, "repo"))
+        git("worktree", "add", "-q", "--detach", os.path.join(d, "wt"), cwd=os.path.join(d, "repo"))
+        age(d, 7)
+        self.low_disk()
+        self.assertFalse(os.path.exists(d))
+
+    def test_a_clone_deep_in_a_shell_temp_dir_stays(self):
+        d = os.path.join(self.e.T, "tmp.EKpWOtmlJf")
+        git("clone", "-q", self.e.repo, os.path.join(d, "a", "b", "clone"))
+        age(d, 20)
+        self.low_disk()
+        self.assertTrue(os.path.exists(d))
+
+    # -- T/opencode
+
+    def test_idle_opencode_entries_go_and_newer_ones_stay(self):
+        old = [self.made("opencode/ask7548-mutants-_uz4g8mh", 0, files=("tree/a.py", "run.log")),
+               self.made("opencode/__pycache__", 0, files=("m.cpython-312.pyc",))]
+        note = os.path.join(self.oc, "notes.md")
+        with open(note, "w") as fh:
+            fh.write("n")
+        mixed = self.made("opencode/ask-7683-mutants", 0, files=("old.log", "new.log"))
+        fresh = os.path.join(self.oc, "build.log")
+        with open(fresh, "w") as fh:
+            fh.write("b")
+        one_hour = time.time() + 6 * self.HOUR
+        for p in (os.path.join(mixed, "new.log"), fresh):
+            os.utime(p, (one_hour, one_hour))
+        self.low_disk(ahead_h=7)
+        self.assertEqual([p for p in old + [note] if os.path.exists(p)], [])
+        self.assertTrue(os.path.exists(os.path.join(mixed, "old.log")) and os.path.exists(fresh))
+        self.assertTrue(os.path.isdir(self.oc), "the folder opencode writes to is never the target")
+
+    def test_a_tree_copied_with_its_old_times_is_new(self):
+        # cp -Rp and tar keep mtimes, so a tree a build made a minute ago reads weeks old.
+        d = self.made("opencode/ask-7560-merged.T8iPwY", 24 * 30, files=("tree/a.py",))
+        self.low_disk()
+        self.assertTrue(os.path.exists(os.path.join(d, "tree", "a.py")))
+
+    def test_an_opencode_entry_with_a_git_or_a_process_stays(self):
+        g = self.made("opencode/robin", 0, files=(".git/HEAD", "x"))
+        p = self.made("opencode/replay-proto", 0, files=("x",))
+        self.low_disk(ahead_h=20, live=[os.path.join(p, "x")])
+        self.assertTrue(os.path.exists(g) and os.path.exists(p))
+
+    def test_the_daily_run_takes_opencode_entries_after_a_day(self):
+        d = self.made("opencode/ask7320-tor", 0, files=("x",))
+        self.janitor("--apply", ahead_h=20)
+        self.assertTrue(os.path.exists(d))
+        self.janitor("--apply", ahead_h=25)
+        self.assertFalse(os.path.exists(d))
+
+    # -- the plan
+
+    def test_a_dry_run_can_show_what_the_low_disk_run_would_take(self):
+        d = self.made("mcpsql-k3v9x2ab", 7)
+        self.assertNotIn(d, self.janitor("--dry"))
+        self.assertIn(d, self.janitor("--dry", "--low-disk"))
+        self.assertTrue(os.path.exists(d))
