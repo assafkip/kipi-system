@@ -53,7 +53,7 @@ def row(i: str) -> str:
     return json.dumps({"issue_id": "ASK-%s" % i, "receipts": {"reviewed": "2026-12-21T00:00:%sZ" % i}}) + "\n"
 
 
-def build(tmp: Path, prs: "dict[str, dict[str, str | None]]") -> Path:
+def build(tmp: Path, prs: "dict[str, dict[str, str | None]]", main_deletes: bool = False) -> Path:
     """A bare origin, its clone, main moved after each PR branch was cut."""
     origin = tmp / "origin.git"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
@@ -76,7 +76,10 @@ def build(tmp: Path, prs: "dict[str, dict[str, str | None]]") -> Path:
         git(repo, "commit", "-qam", branch)
         git(repo, "push", "-q", "origin", branch)
     git(repo, "checkout", "-q", "main")
-    (repo / LEDGER).write_text((repo / LEDGER).read_text() + row("20"))
+    if main_deletes:   # main removes the ledger the PR appended to (modify/delete, the other way)
+        git(repo, "rm", "-q", LEDGER)
+    else:
+        (repo / LEDGER).write_text((repo / LEDGER).read_text() + row("20"))
     (repo / "notes.md").write_text("line one\nline two, main\n")
     git(repo, "commit", "-qam", "main moves")
     git(repo, "push", "-q", "origin", "main")
@@ -171,6 +174,20 @@ def main() -> int:
         check("the PR deletes the ledger, main appends a row: conflicted, the branch exactly as it was",
               "conflicted 1" in r3.stdout and "0 a union ledger" in r3.stdout
               and git(repo3, "rev-parse", "origin/pr-d").strip() == b3, (r3.stdout + r3.stderr)[-400:])
+
+        # The other side (wave 4 verifier, mutant px03): MAIN deletes the ledger while the
+        # PR appends a row. A union of the PR's rows and an empty main would bring the
+        # ledger back and push it, undoing main's delete.
+        (tmp / "four").mkdir()
+        repo4 = build(tmp / "four", {"pr-e": {LEDGER: row("31")}}, main_deletes=True)
+        bindir4 = tmp / "four" / "bin"
+        stub_gh(bindir4, {1: "pr-e"})
+        b4 = git(repo4, "rev-parse", "origin/pr-e").strip()
+        r4 = restack(repo4, bindir4, "1")
+        git(repo4, "fetch", "-q", "origin")
+        check("main deletes the ledger, the PR appends a row: conflicted, the branch exactly as it was",
+              "conflicted 1" in r4.stdout and "0 a union ledger" in r4.stdout
+              and git(repo4, "rev-parse", "origin/pr-e").strip() == b4, (r4.stdout + r4.stderr)[-400:])
 
     if FAILURES:
         print("FAIL  %d/%d checks failed:" % (len(FAILURES), CHECKS))

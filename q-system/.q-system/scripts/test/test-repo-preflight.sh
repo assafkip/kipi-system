@@ -1469,6 +1469,15 @@ echo "$OUT" | grep -q 'next run 2026-12-22 06:15 local' \
   && ok "the next run time is the plist template's (06:15 after a template edit), not a constant" \
   || bad "the next run did not follow the plist template's 06:15: $OUT"
 
+# An unreadable plist template: the line still names the clearing job, and says the run
+# time could not be read and why (wave 4 verifier, mutant pf3: the fallback line was
+# never reached by any check).
+printf 'not a plist\n' > "$WORK/skel26pin/q-system/.q-system/scripts/com.kipi.lessons-daily.plist"
+OUT="$(KIPI_PREFLIGHT_CLOCK=2026-12-21T09:30:00 pf26 "$DRIFT")"; RC=$?
+{ [ "$RC" != "0" ] && echo "$OUT" | grep -q '^FAIL hooks:.*cleared by lessons-daily.sh (com.kipi.lessons-daily) fanning kipi-update.sh out to drift26; its run time could not be read from .*com.kipi.lessons-daily.plist ([A-Za-z]*\(Error\|Exception\))'; } \
+  && ok "an unreadable plist template: the line names the job and says its run time could not be read" \
+  || bad "the unreadable-plist line does not name the job and the read failure (rc=$RC): $OUT"
+
 # A repo with no registry row is not in the fan-out: the line says nothing picks it up.
 OUT="$(pf26 "$UNREG")"; RC=$?
 { [ "$RC" != "0" ] && [ "$(calls26)" = "0" ] && echo "$OUT" | grep -q '^FAIL hooks:.*nothing picks this up: no row in instance-registry.json'; } \
