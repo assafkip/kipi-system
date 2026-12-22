@@ -4309,6 +4309,12 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
       # line is the CLI's. Slack and Linear get the marker; this log keeps the line.
       say "$ISSUE: runner refusal read on a failed exit (rc=$rc): $(environmental_reason "$AGENT_OUT")"
       ENV_FAIL="$(environmental_marker "$AGENT_OUT") (the rest of the line is in the worker log, not copied here)"
+    elif SHAPE_KEY="$(fault_shape_key "claude run failed rc=$rc${COMMIT_REFUSED_WHY:+; $COMMIT_REFUSED_WHY}")" \
+         && fault_shape_seen "$STATE_DIR" "$ISSUE" "$SHAPE_KEY"; then
+      # A fault no marker names yet, on its third ticket inside the hour (ASK-7806,
+      # env-failure-lib.sh). The 4a halt below holds it: no charge, one page.
+      say "$ISSUE: $SHAPE_KEY on $ENV_SHAPE_TICKETS different tickets inside ${ENV_SHAPE_WINDOW_S}s; held as the machine's, not charged"
+      ENV_FAIL="the same no-PR fault ($SHAPE_KEY) on $ENV_SHAPE_TICKETS different tickets inside an hour"
     else
     # The runner answered and the failure is the issue's: the machine is up.
     : > "$RUNNER_OK_FILE" 2>/dev/null || true
@@ -5176,6 +5182,17 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
       # The timeout was charged once at step 4; a second charge here for "no PR"
       # would spend two of three attempts on one killed run.
       say "$ISSUE: WIP saved on $BRANCH; the timeout is this run's one charged attempt"
+    elif SHAPE_KEY="$(fault_shape_key "$COMMIT_REFUSED_WHY")" \
+         && fault_shape_seen "$STATE_DIR" "$ISSUE" "$SHAPE_KEY"; then
+      # The same refusal on its third ticket inside the hour is the machine's, not
+      # this ticket's (ASK-7806, env-failure-lib.sh). Held the way step 4a holds a
+      # marked line: env_halt so converge charges nothing, the halt file so the
+      # loop's one page fires, and the loop stops after this issue.
+      say "$ISSUE: NOT ATTEMPTED -- $SHAPE_KEY on $ENV_SHAPE_TICKETS different tickets inside ${ENV_SHAPE_WINDOW_S}s is the machine's fault. No attempt charged; halting the run."
+      python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" env_halt >/dev/null 2>&1 || true
+      python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" halted_pickup_noted >/dev/null 2>&1 || true
+      printf '%s|%s|%s' "$ISSUE" "$DONE" "the same no-PR fault ($SHAPE_KEY) on $ENV_SHAPE_TICKETS different tickets inside an hour" > "$ENV_HALT_FILE" 2>/dev/null || true
+      SHAPE_HALT=1
     else
       # The refused commit IS the reason when there is one (ASK-7748); converge
       # reads this why back and routes on it (no-pr-reason-lib.sh).
@@ -5215,6 +5232,10 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
   # them. When the worker holds the pool (no --issue), the loop moves straight to
   # the next ready issue and spends its budget on one that can actually yield a
   # diff.
+  # A shape halt at step 5 stops the loop here, after the claim release (ASK-7806).
+  # It flushes first: the flush below must stay the body's last line (the loop is
+  # the right side of a pipe, so a flush after `done` is dead).
+  [ -z "${SHAPE_HALT:-}" ] || { flush_run_tokens ""; break; }
   [ -n "$REFUSED" ] || DONE=$((DONE+1))
   flush_run_tokens ""
 done
@@ -5257,6 +5278,19 @@ print(max(0, min(behind, budget)))
   case "$HALT_REASON" in
     "the disk is under the worktree floor"*)
       say "worker: disk-floor halt; the page is kipi-dispatch.sh's (page_once disk-floor), not filed here"
+      exit 9 ;;
+    # A SHAPE HALT IS NOT A DEAD RUNNER (ASK-7806, PR #1382 review). The runner
+    # answered; a shared check or route failed the same way on 3 tickets. Same
+    # claim and same exit as below, words that name what to fix.
+    "the same no-PR fault ("*)
+      if env_alert_claim "$STATE_DIR" "$ENV_OUTAGE_MAX_AGE"; then
+        python3 "$SYNC" progress "$HALT_ISSUE" \
+          "**Not charged.** $HALT_REASON, so the fault is shared, not this issue's. No attempt was charged and the dispatcher halted. Fix the shared check or route; this issue is picked up normally after that." \
+          --agent "$AGENT" >/dev/null 2>&1 || true
+        bash "$NOTIFY" "kipi worker: dispatch HALTED on $HALT_ISSUE: $HALT_REASON. No attempts were charged. Fix the shared check or route, not the tickets; $UNATTEMPTED issue(s) behind it were not attempted." 2>/dev/null || true
+      else
+        say "worker: this condition is already filed by another run; not filing a duplicate ticket for it"
+      fi
       exit 9 ;;
   esac
   # ONE PAGE PER CONDITION, NOT ONE PER RUN (Codex round 5 on PR #200, major).
