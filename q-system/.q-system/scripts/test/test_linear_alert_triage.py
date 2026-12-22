@@ -2241,5 +2241,93 @@ class TestHeldAlertsAreLeftOut(unittest.TestCase):
         self.assertEqual(triage.build_parser().parse_args(["count"]).verb, "count")
 
 
+REHELD_AT = "2026-10-06T00:00:00Z"
+AFTER2 = "2026-10-09T00:00:00Z"
+
+
+class TestR1ARepeatRecurrenceIsPromotedNotHeldAgain(DedupScratch):
+    """ASK-7774: 11 of 13 alerts released on 2026-12-21 were held again in the same
+    run. The comment shapes are the real ones: hold note, re-entry note naming the
+    recurrence, the model's re-hold, then another "Still firing." repeat."""
+
+    def reheld(self, ident="ASK-1"):
+        msg = f"lane-h-digest: something odd ({ident})"
+        reentry = (f"{triage.REENTRY_MARKER}\nlinear-alert-triage.py returned this alert from "
+                   "triage:held to the nightly pool: it recurred since the hold (1 repeat comment(s)).")
+        a, notes = held(ident, msg, comments=[(AFTER, still_firing(2, msg)), ("2026-10-05T01:00:00Z", reentry),
+                                              (REHELD_AT, hold_note(None, None)),
+                                              (AFTER2, still_firing(3, msg))])
+        return a, notes
+
+    def test_second_recurrence_is_promoted_with_a_dor_and_no_model_call(self):
+        a, notes = self.reheld()
+        a_desc = a["description"]
+        b = board_with((a, notes))
+        _, seen, out, err = lane(b)
+        self.assertEqual(seen, [], "a repeat recurrence went to the model again")
+        labels = b.labels_of("ASK-1")
+        self.assertNotIn("triage:held", labels)
+        self.assertNotIn("needs-triage", labels)
+        desc = b.issues["ASK-1"]["description"]
+        self.assertIn("Definition of Ready", desc)
+        self.assertIn("### Acceptance criteria", desc)
+        self.assertNotEqual(desc, a_desc)
+        self.assertIn("ASK-1: PROMOTED (recurred after its holds)", out)
+        self.assertIn("1 promoted on a repeat recurrence", out)
+
+    def test_first_recurrence_still_reenters_for_the_model(self):
+        msg = "lane-h-digest: something odd (ASK-1)"
+        a, notes = held("ASK-1", msg, comments=[(AFTER, still_firing(2, msg))])
+        b = board_with((a, notes))
+        _, seen, out, _ = lane(b)
+        self.assertEqual(seen, ["ASK-1"], out)
+        self.assertNotIn("PROMOTED", out)
+
+    def test_dry_run_writes_nothing(self):
+        a, notes = self.reheld()
+        b = board_with((a, notes))
+        _, _, out, _ = lane(b, apply=False)
+        self.assertEqual(b.mutations(), [])
+        self.assertIn("WOULD PROMOTE", out)
+
+
+class TestR2TheDigestIsNeverHeldOrTriaged(DedupScratch):
+
+    def test_titles_match_alert_to_linear(self):
+        sink = _load("alert_to_linear_titles", "alert-to-linear.py")
+        self.assertEqual(triage.DIGEST_TITLES,
+                         (sink.DIGEST_TITLE, sink._PRECISION_DIGEST_PREFIX))
+
+    def test_a_held_digest_is_released_and_not_judged(self):
+        a, notes = held("ASK-7162")
+        a["title"] = triage.DIGEST_TITLES[0]
+        desc = a["description"]
+        b = board_with((a, notes))
+        _, seen, out, _ = lane(b)
+        self.assertEqual(seen, [])
+        self.assertNotIn("triage:held", b.labels_of("ASK-7162"))
+        self.assertEqual(b.issues["ASK-7162"]["description"], desc, "the digest was promoted")
+        self.assertIn("intake digest", b.comments["uuid-ASK-7162"][-1])
+
+    def test_a_failed_digest_unhold_is_a_failed_pass(self):
+        """PR #1383 review, major: the failure was swallowed and the pass exited 0."""
+        a, notes = held("ASK-7162")
+        a["title"] = triage.DIGEST_TITLES[0]
+        b = board_with((a, notes))
+        b.comment_ok = False            # the note does not post, so do_reenter raises
+        rc, _, _, err = lane(b)
+        self.assertIn("triage:held", b.labels_of("ASK-7162"))
+        self.assertEqual(rc, 1, err)
+        self.assertIn("DIGESTS: 1 held digest(s) not released", err)
+
+    def test_an_unheld_precision_digest_never_reaches_the_model(self):
+        a = state_alert("ASK-7900", "precision digest body")
+        a["title"] = triage.DIGEST_TITLES[1] + "critical-stall (ASK-7789)"
+        b = Board([a], team_labels=("owner:sana", "needs-triage", "triage:held"))
+        _, seen, _, _ = lane(b)
+        self.assertEqual(seen, [])
+        self.assertEqual(b.mutations(), [])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

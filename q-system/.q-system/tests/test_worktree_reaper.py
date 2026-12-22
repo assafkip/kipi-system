@@ -251,14 +251,23 @@ def test_a_primary_checkout_under_a_root_is_never_a_candidate(env):
     assert mod.candidates(env.cfg["roots"]) == []
 
 
-def test_alarm_files_one_alert_when_free_space_is_under_the_floor(env):
+def _alarm_lines(capsys):
+    return [ln for ln in capsys.readouterr().out.splitlines()
+            if ln.startswith("worktree-reaper: ")]
+
+
+def test_alarm_logs_and_files_no_ticket_under_the_floor(env, capsys):
+    """Founder ruling 2026-12-21 (ASK-7790): "Never open a ticket on that stop".
+    The 2026-12-21 log read "worktree-reaper: ALARM free=4.9GB floor=10GB" and
+    filed ASK-7803 for disk that was macOS swap. The line stays; no ticket."""
     env.cfg["alarm_below_gb"] = 10**9
     out = mod.run(env.cfg, apply=True, now=LATER)
-    lines = (env.tmp / "alerts.txt").read_text().splitlines()
-    assert out["alarmed"] and len(lines) == 1 and lines[0].startswith("[disk-floor]")
+    assert out["alarmed"]
+    assert any(ln.startswith("worktree-reaper: ALARM free=") for ln in _alarm_lines(capsys))
+    assert not (env.tmp / "alerts.txt").exists(), "the alarm filed a ticket"
 
 
-def test_alarm_lists_the_kept_trees_largest_first_with_reasons(env):
+def test_alarm_lists_the_kept_trees_largest_first_with_reasons(env, capsys):
     """ASK-7790: the alarm only said "see the log", so its ticket named nothing
     to free. It now carries every kept tree by size with its keep reason, and
     the full list goes to a file the ticket points at."""
@@ -268,7 +277,7 @@ def test_alarm_lists_the_kept_trees_largest_first_with_reasons(env):
     report = env.tmp / "kept.txt"
     env.cfg.update({"alarm_below_gb": 10**9, "kept_report": str(report)})
     mod.run(env.cfg, apply=True, now=LATER)
-    line = (env.tmp / "alerts.txt").read_text().splitlines()[0]
+    line = next(ln for ln in _alarm_lines(capsys) if "Kept " in ln)
     assert "Kept 2 worktrees" in line, line
     assert line.index("wt/big (") < line.index("wt/small ("), "not largest first"
     assert f"({mod.DIRTY}" in line and f"Full list: {report}" in line
@@ -276,22 +285,22 @@ def test_alarm_lists_the_kept_trees_largest_first_with_reasons(env):
     assert [os.path.basename(r.split("\t")[1]) for r in rows] == ["big", "small"]
 
 
-def test_alarm_lists_a_tree_whose_remove_failed(env, monkeypatch):
+def test_alarm_lists_a_tree_whose_remove_failed(env, monkeypatch, capsys):
     """PR #1329 review, round 1: a failed remove still holds its disk, and
     passing only the kept list left it out of the alarm."""
     wt = env.make("done", merged=True)
     monkeypatch.setattr(mod, "remove", lambda *a, **k: (False, "git refused removal"))
     env.cfg["alarm_below_gb"] = 10**9
     out = mod.run(env.cfg, apply=True, now=LATER)
-    line = (env.tmp / "alerts.txt").read_text().splitlines()[0]
+    line = next(ln for ln in _alarm_lines(capsys) if "Kept " in ln)
     assert out["failed"] and "wt/done (remove failed: git refused removal)" in line, line
 
 
-def test_no_alarm_above_the_floor_or_on_a_dry_run(env):
+def test_no_alarm_above_the_floor_or_on_a_dry_run(env, capsys):
     mod.run(env.cfg, apply=True, now=LATER)
     env.cfg["alarm_below_gb"] = 10**9
     mod.run(env.cfg, apply=False, now=LATER)
-    assert not (env.tmp / "alerts.txt").exists()
+    assert not [ln for ln in _alarm_lines(capsys) if "ALARM" in ln]
 
 
 def _guard(tmp_path, payload, floor):
@@ -1481,12 +1490,12 @@ def test_a_nested_tar_that_overfills_the_fallback_is_dropped(blocked, monkeypatc
     assert not git(blocked.primary, "for-each-ref", "refs/kipi-salvage/")
 
 
-def test_an_alarm_never_names_a_kept_report_it_could_not_write(env, monkeypatch):
+def test_an_alarm_never_names_a_kept_report_it_could_not_write(env, monkeypatch, capsys):
     env.make("wip")
     env.cfg.update({"alarm_below_gb": 10**9, "kept_report": str(env.tmp / "kept.txt")})
     monkeypatch.setattr(mod, "write_kept_report", lambda rows, report: False)
     mod.run(env.cfg, apply=True, now=LATER)
-    line = (env.tmp / "alerts.txt").read_text().splitlines()[0]
+    line = next(ln for ln in _alarm_lines(capsys) if "Kept " in ln)
     assert "Kept 1 worktrees" in line and "Full list" not in line, line
 
 

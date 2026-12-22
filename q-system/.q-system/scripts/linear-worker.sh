@@ -3214,6 +3214,33 @@ if [ -n "$WIP_ROWS" ]; then
   elif [ "$WIP_AT" != "True" ]; then
     say "WIP: $WIP_COUNT open own PRs in $WIP_WHERE, $WIP_LIVE_SAID (ceiling $WIP_CEIL)"
     [ -n "$WIP_LIVE_LIST" ] && say "WIP: left out as lane-live: $WIP_LIVE_LIST"
+    # AN APPROVED, ARMED PR NEEDS NO RUN (ASK-7806). Under the ceiling the pick took
+    # its ticket like any other, and the run then skipped at gate 10: 9 converge runs
+    # in 24h on 2026-12-21 (ASK-7494 dispatched 15 times on one approved PR). The
+    # same two reads that run makes, asked here: approved_head_why (approved at its
+    # current head, no conflict) and the auto-merge record arm_automerge writes. Not
+    # armed, or the record absent, keeps the pick: that run is what arms it.
+    # CI RED KEEPS IT TOO (PR #1384 review, major): the run is also what writes the
+    # receipt validate requires and re-asks GitHub, so only a PR that waits on CI
+    # (pending or green, approved_waits.ci_word: the closers' one answer) is skipped.
+    # Only tickets in this run's pool are asked (review minor: no skip line for a
+    # ticket the pick never held, and no gh call for it).
+    W_POOL=" $(printf '%s' "$PICKED" | python3 -c 'import json,sys; print(" ".join(r.get("id","") for r in json.load(sys.stdin).get("ready") or []))' 2>/dev/null) "
+    while IFS=$'\t' read -r _wk w_pr w_issue _w_rest; do
+      [ "$_wk" = "pr" ] && [ "$w_issue" != "-" ] || continue
+      case "$W_POOL" in *" $w_issue "*) ;; *) continue ;; esac
+      approved_head_why "$w_pr" >/dev/null || continue
+      [ "$(automerge_from_record "$REVIEWS_DIR/$(artifact_key "$TARGET_SLUG" "$w_pr").automerge")" = "armed" ] || continue
+      # shellcheck disable=SC2086  # unquoted on purpose: empty must expand to nothing
+      w_ci="$(gh pr view "$w_pr" ${KIPI_GH_REPO_ARGS:-} --json statusCheckRollup -q .statusCheckRollup 2>/dev/null \
+        | python3 -c 'import importlib.util,json,sys
+s = importlib.util.spec_from_file_location("approved_waits_pick", sys.argv[1])
+m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+print(m.ci_word(json.load(sys.stdin)))' "$SCRIPT_DIR/approved_waits.py" 2>/dev/null)"
+      case "$w_ci" in pending|green) ;; *) continue ;; esac
+      WIP_ARMED_SKIP="${WIP_ARMED_SKIP:-} $w_issue"
+      say "pick: skip $w_issue: PR #$w_pr is approved at its head and auto-merge is armed; GitHub merges it, no run needed"
+    done <<<"$WIP_ROWS"
   else
     WIP_REPLACE=1
     WIP_PICKED=0; WIP_FIRST=""; WIP_PASSED=""
@@ -3337,6 +3364,12 @@ if [ "$WIP_REPLACE" = "1" ]; then
 d = json.load(sys.stdin)
 d["ready"] = [json.loads(l) for l in sys.argv[1].splitlines() if l.strip()]
 print(json.dumps(d))' "$WIP_FEED")"
+elif [ -n "${WIP_ARMED_SKIP:-}" ]; then
+  PICKED="$(printf '%s' "$PICKED" | python3 -c 'import json,sys
+d = json.load(sys.stdin)
+skip = set(sys.argv[1].split())
+d["ready"] = [r for r in d["ready"] if r.get("id") not in skip]
+print(json.dumps(d))' "$WIP_ARMED_SKIP")"
 fi
 # THE APPLY PASS STOPS HERE (ASK-3866). kipi-dispatch.sh picks with a dry run
 # and launches converge --issue, which never reaches the WIP block, so the
@@ -3732,7 +3765,7 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
     # ENV_HALT_MARK branch) to exit 9 with nothing charged and no page, and
     # $ENV_HALT_FILE sends this run to the halt block after the loop and exit 9.
     # Same two markers as step 4a. That block files NO page or note for a disk
-    # halt: kipi-dispatch.sh owns the disk page (page_once disk-floor), and the
+    # halt: a free-disk level files nothing anywhere (ASK-7790 ruling), and the
     # shared env-alert claim holds one slot for every condition, so taking it here
     # would silence a usage-limit page for up to a day (PR #656 review round 2,
     # finding 3).
@@ -4076,7 +4109,7 @@ that will outlast the time left. Time spent waiting on background work after you
    on ASK-184). If a check is still running, open the PR FIRST and post the result as a comment.
 7. If you cannot finish, REFUSE IN A FILE, not only in prose. TWO different files, and
    picking the right one decides who acts next, so do not guess (and a third, c, when
-   there is nothing to do because it is already done):
+   the right answer is not a repo change at all):
 
    a) THE SPEC IS WRONG (unbounded, contradictory, names files that do not exist,
       no achievable outcome). The environment is fine; the issue is not workable as written:
@@ -4102,13 +4135,21 @@ that will outlast the time left. Time spent waiting on background work after you
       A wrong probe is worse than no probe: it un-parks the issue, spends a dispatch,
       and blocks again.
 
-   c) THE OUTCOME ALREADY HOLDS. Recon proved what the issue asks for is already true,
-      so there is nothing to change. Write the evidence (the commands you ran and
-      their real output) and STOP. No commit, no PR, and never invent a diff (a doc,
-      an RCA) only so a PR can exist:
+   c) THE RIGHT ANSWER IS NOT A REPO CHANGE. Any one of these:
+        - recon proved what the issue asks for is already true;
+        - you made it true with a step outside the repo (a job run or kickstart, a
+          live check, a state read) and that step's output shows it now holds;
+        - no change is the right answer (the premise is false, or the DoR names a
+          won't-fix exit that applies) and you can show why.
+      Write the evidence (what you ran or read, its real output, and which of the
+      three it is) and STOP. No commit, no PR, and never invent a diff (a doc, an
+      RCA) only so a PR can exist:
         printf '%s' \"<commands run and their real output>\" > $TREE/.sana-already-done
       The worker posts it on the issue and moves the issue to Done; this is not a
       failed attempt. If you also leave a diff, the diff wins and the file is ignored.
+      Ending with no diff and NO file is the one wrong ending: the worker cannot tell
+      it from giving up, so it charges an attempt and dispatches the issue again
+      (31 runs in 7 days to 2026-12-21, ASK-7373 and ASK-7668 among them).
 
    Choosing (a) when it is really (b) is the costly mistake: it throws away a good
    spec and hides the real constraint. Ask yourself: would a perfectly written DoR
@@ -4301,6 +4342,12 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
       # line is the CLI's. Slack and Linear get the marker; this log keeps the line.
       say "$ISSUE: runner refusal read on a failed exit (rc=$rc): $(environmental_reason "$AGENT_OUT")"
       ENV_FAIL="$(environmental_marker "$AGENT_OUT") (the rest of the line is in the worker log, not copied here)"
+    elif SHAPE_KEY="$(fault_shape_key "claude run failed rc=$rc${COMMIT_REFUSED_WHY:+; $COMMIT_REFUSED_WHY}")" \
+         && fault_shape_seen "$STATE_DIR" "$ISSUE" "$SHAPE_KEY"; then
+      # A fault no marker names yet, on its third ticket inside the hour (ASK-7806,
+      # env-failure-lib.sh). The 4a halt below holds it: no charge, one page.
+      say "$ISSUE: $SHAPE_KEY on $ENV_SHAPE_TICKETS different tickets inside ${ENV_SHAPE_WINDOW_S}s; held as the machine's, not charged"
+      ENV_FAIL="the same no-PR fault ($SHAPE_KEY) on $ENV_SHAPE_TICKETS different tickets inside an hour"
     else
     # The runner answered and the failure is the issue's: the machine is up.
     : > "$RUNNER_OK_FILE" 2>/dev/null || true
@@ -5168,6 +5215,17 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
       # The timeout was charged once at step 4; a second charge here for "no PR"
       # would spend two of three attempts on one killed run.
       say "$ISSUE: WIP saved on $BRANCH; the timeout is this run's one charged attempt"
+    elif SHAPE_KEY="$(fault_shape_key "$COMMIT_REFUSED_WHY")" \
+         && fault_shape_seen "$STATE_DIR" "$ISSUE" "$SHAPE_KEY"; then
+      # The same refusal on its third ticket inside the hour is the machine's, not
+      # this ticket's (ASK-7806, env-failure-lib.sh). Held the way step 4a holds a
+      # marked line: env_halt so converge charges nothing, the halt file so the
+      # loop's one page fires, and the loop stops after this issue.
+      say "$ISSUE: NOT ATTEMPTED -- $SHAPE_KEY on $ENV_SHAPE_TICKETS different tickets inside ${ENV_SHAPE_WINDOW_S}s is the machine's fault. No attempt charged; halting the run."
+      python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" env_halt >/dev/null 2>&1 || true
+      python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" halted_pickup_noted >/dev/null 2>&1 || true
+      printf '%s|%s|%s' "$ISSUE" "$DONE" "the same no-PR fault ($SHAPE_KEY) on $ENV_SHAPE_TICKETS different tickets inside an hour" > "$ENV_HALT_FILE" 2>/dev/null || true
+      SHAPE_HALT=1
     else
       # The refused commit IS the reason when there is one (ASK-7748); converge
       # reads this why back and routes on it (no-pr-reason-lib.sh).
@@ -5207,6 +5265,10 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
   # them. When the worker holds the pool (no --issue), the loop moves straight to
   # the next ready issue and spends its budget on one that can actually yield a
   # diff.
+  # A shape halt at step 5 stops the loop here, after the claim release (ASK-7806).
+  # It flushes first: the flush below must stay the body's last line (the loop is
+  # the right side of a pipe, so a flush after `done` is dead).
+  [ -z "${SHAPE_HALT:-}" ] || { flush_run_tokens ""; break; }
   [ -n "$REFUSED" ] || DONE=$((DONE+1))
   flush_run_tokens ""
 done
@@ -5245,10 +5307,24 @@ print(max(0, min(behind, budget)))
   # A DISK HALT FILES NOTHING HERE (ASK-3648, PR #656 review round 2, finding 3).
   # The claim below is one condition-free slot (env-alert.claim), so a disk halt
   # taking it would swallow a usage-limit page for up to ENV_OUTAGE_MAX_AGE.
-  # kipi-dispatch.sh pages the disk condition itself, once per episode.
+  # A free-disk level files no ticket or page anywhere (ASK-7790 ruling);
+  # kipi-dispatch.sh logs the hold as its DISK FLOOR line.
   case "$HALT_REASON" in
     "the disk is under the worktree floor"*)
-      say "worker: disk-floor halt; the page is kipi-dispatch.sh's (page_once disk-floor), not filed here"
+      say "worker: disk-floor halt; nothing filed: kipi-dispatch.sh logs the DISK FLOOR hold (ASK-7790 ruling)"
+      exit 9 ;;
+    # A SHAPE HALT IS NOT A DEAD RUNNER (ASK-7806, PR #1382 review). The runner
+    # answered; a shared check or route failed the same way on 3 tickets. Same
+    # claim and same exit as below, words that name what to fix.
+    "the same no-PR fault ("*)
+      if env_alert_claim "$STATE_DIR" "$ENV_OUTAGE_MAX_AGE"; then
+        python3 "$SYNC" progress "$HALT_ISSUE" \
+          "**Not charged.** $HALT_REASON, so the fault is shared, not this issue's. No attempt was charged and the dispatcher halted. Fix the shared check or route; this issue is picked up normally after that." \
+          --agent "$AGENT" >/dev/null 2>&1 || true
+        bash "$NOTIFY" "kipi worker: dispatch HALTED on $HALT_ISSUE: $HALT_REASON. No attempts were charged. Fix the shared check or route, not the tickets; $UNATTEMPTED issue(s) behind it were not attempted." 2>/dev/null || true
+      else
+        say "worker: this condition is already filed by another run; not filing a duplicate ticket for it"
+      fi
       exit 9 ;;
   esac
   # ONE PAGE PER CONDITION, NOT ONE PER RUN (Codex round 5 on PR #200, major).
