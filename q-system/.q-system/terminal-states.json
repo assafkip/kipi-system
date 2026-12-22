@@ -376,6 +376,27 @@
       }
     },
     {
+      "id": "worker-capped-unreviewed-head",
+      "source": "linear-worker",
+      "class": "selection-filter",
+      "marker": "capped_rework_why",
+      "sites": 1,
+      "what": "ASK-7814: the ticket's PR is at the review cap and its head has no review yet (a REQUEST CHANGES recorded at an older sha). The last round already reworked and pushed and its review was refused at the cap, so a rework answers findings already answered and its review is refused again: 21 of the 24 no-code, no-verdict runs in the 48h to 2026-12-22. It skips before the dry pick, so kipi-dispatch.sh never takes it. A verdict at the head, a PR under the cap and a ladder raise all pass.",
+      "consumer": "cap-ladder.py new_head_round -- reviews the new head of a capped PR with one ladder round and spends no rung; a verdict at the head then lets the worker rework it",
+      "consumer_test": "q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py",
+      "liveness_check": {
+        "kind": "launchd",
+        "label": "com.kipi.cap-ladder",
+        "run_evidence": "~/.config/kipi/cap-ladder.out",
+        "max_age_s": 172800
+      },
+      "reentry": {
+        "path": "q-system/.q-system/scripts/cap-ladder.py",
+        "marker": "def new_head_round",
+        "why": "cap-ladder.py runs every 2h and gives a capped PR whose head moved one review round (PR #1413, #1422). That round writes a verdict at the head, and the worker's gate then reads the verdict at the head and lets the rework through."
+      }
+    },
+    {
       "id": "needs-live-check",
       "source": "linear-worker",
       "class": "selection-filter",
@@ -1510,7 +1531,8 @@
           "tree-position-refused",
           "converge-no-progress-stall",
           "converge-round-cap-out",
-          "dispatch-branch-target-refused"
+          "dispatch-branch-target-refused",
+          "worker-capped-unreviewed-head"
         ],
         "what": "An open fleet PR held by a cap, a refused branch, or a stalled converge.",
         "exits": [

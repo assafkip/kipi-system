@@ -70,6 +70,8 @@ no_pr_route() {
       printf 'commit-refused\tthe commit hook refused the runner edits; they wait in the tree, the next attempt reruns on them, and slack-notify files one Sana ticket per refusing check (fix the runner or the check)' ;;
     "claude run failed rc="*)
       printf 'run-failed\tthe runner exited non-zero before a PR; cap-ladder.py takes the ticket after 3 attempts, and a route-wide failure belongs in env-failure-lib.sh so it holds instead of charging' ;;
+    *"already had head"*)
+      printf 'closed-head\tthe branch head on origin is one a closed PR already had (a failed push, or no commit past it); no PR opens there, the next attempt pushes again, and cap-ladder.py owns the closed head after 3 attempts' ;;
     *"opened no PR"*)
       printf 'no-diff\tthe run left no edits and no sentinel (already-done or needs-scope); cap-ladder.py rescopes the ticket after 3 attempts' ;;
     *)
