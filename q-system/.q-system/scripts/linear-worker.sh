@@ -2823,12 +2823,29 @@ requeue_issue() {  # requeue_issue <issue> <exit> <why>
 # a done claim cannot both be trusted).
 # linear-sync.py done is the one writer: evidence comment first, then the move.
 already_done_exit() {  # already_done_exit <issue> <tree> <evidence>
-  local issue="$1" tree="$2" why="$3" ahead dirty ef out held rc=0
+  local issue="$1" tree="$2" why="$3" ahead dirty ef out held merged rc=0
   [ "$APPLY" = "1" ] || return 1
   ahead="$(git -C "$tree" rev-list --count "origin/$DEFAULT_BRANCH..HEAD" 2>/dev/null || echo 0)"
   # Through the one sentinel list: a sentinel the dispatch clear deleted is the
   # worker talking to itself, even where a repo still tracks it (ASK-7806).
   dirty="$(git -C "$tree" status --porcelain -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" 2>/dev/null)"
+  # A RESUMED TREE STARTS AHEAD (ASK-7814). It is cut from a closed PR's head, so the
+  # count above is the old PR's commits, not this run's. ASK-2551 (2026-12-22): the run
+  # proved its work merged as #1231, and "the diff wins" charged it and asked for another
+  # build. Those commits are set aside only when the run added none AND main has a later
+  # merge of this ticket: without it the run read its own unmerged branch, and "already
+  # done" is false on main. The newest SUBJECT that names the ticket decides, in the
+  # squash shape "(ASK-n) (#pr)": a body only cites a ticket (PR #1477 second seat,
+  # major), and a newer Revert means the work is off main again.
+  merged="$(git -C "$tree" log "origin/$DEFAULT_BRANCH" --not "${RESUMED_HEAD:-HEAD}" --format=%s \
+              --since "$(git -C "$tree" show -s --format=%cI "${RESUMED_HEAD:-HEAD}" 2>/dev/null)" 2>/dev/null \
+            | grep -F "($issue) (#" | head -1)"
+  case "$merged" in Revert*) merged="" ;; esac
+  if [ -n "${RESUMED_HEAD:-}" ] && [ "$(git -C "$tree" rev-parse HEAD 2>/dev/null)" = "$RESUMED_HEAD" ] \
+     && [ -n "$merged" ]; then
+    say "$issue: the run added no commit to the resumed branch, and origin/$DEFAULT_BRANCH has a later merge for this ticket ($merged); its claim is read as a no-diff answer"
+    ahead=0
+  fi
   if [ "${ahead:-0}" != "0" ] || [ -n "$dirty" ]; then
     say "$issue: .sana-already-done ignored, the run left a diff (${ahead:-0} commit(s) ahead, $(printf '%s' "$dirty" | grep -c .) uncommitted path(s)); the diff wins"
     return 1
@@ -4037,12 +4054,14 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
   # push. The PR's head is origin/$BRANCH; when there is a PR, that is the
   # only defensible start point.
   BASE="origin/$DEFAULT_BRANCH"
+  RESUMED_HEAD=""   # per ticket; already_done_exit reads it
   # RESUME ON THE BRANCH next_actor named (ASK-7814): no open PR, the remote branch
   # at a closed PR's head. Cut from main, the push is rejected. A tree a rejected push
   # left behind is moved onto the branch at step 3 below, its commits saved first.
   if [ -z "$EXISTING_PR" ] && [ "${NEXT_ACTOR%%|*}" = "worker-resume" ] \
      && git -C "$TARGET_REPO" rev-parse --verify -q "origin/$BRANCH" >/dev/null 2>&1; then
     BASE="origin/$BRANCH"
+    RESUMED_HEAD="$(git -C "$TARGET_REPO" rev-parse "$BASE" 2>/dev/null)"
     say "$ISSUE: no open PR; resuming on origin/$BRANCH (a closed PR's head), so the push is a fast-forward"
   fi
   if [ -n "$EXISTING_PR" ]; then
