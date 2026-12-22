@@ -102,7 +102,9 @@ ICEBOX_DAYS = 30            # linear-sync.py ICEBOX_DAYS, the floor when no due 
 # test pins it to the consumer's own constant.
 CAPABILITY_ROUTE_DAYS = 14
 JOB_CADENCE_H = {"com.kipi.linear-alert-triage": 24, "com.kipi.linear-owner-sweep": 24,
-                 "com.kipi.linear-dor": 24, "com.kipi.cap-ladder": 2,
+                 # linear-dor: 2h since the founder ruling of 2026-12-21 (ASK-7444)
+                 # moved it off its 03:00 slot to StartInterval 7200.
+                 "com.kipi.linear-dor": 2, "com.kipi.cap-ladder": 2,
                  "com.kipi.capability-expiry": 24 * (CAPABILITY_ROUTE_DAYS + 1),
                  "com.kipi.dispatch": 0.25}
 # com.kipi.stall-check StartInterval in hours; the test pins it to the plist. A
