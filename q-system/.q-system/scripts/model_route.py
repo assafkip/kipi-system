@@ -258,6 +258,8 @@ def main(argv=None) -> int:
                    default=os.environ.get("KIPI_ROUTE_SEAT") or "route",
                    help="claude: the Claude class row (the degraded reviewer), never the route")
     sub.add_parser("bedrock")
+    f = sub.add_parser("fallback", help="the links a refused build moves to, one per line")
+    f.add_argument("--job", required=True)
     h = sub.add_parser("codex-home")
     h.add_argument("name", choices=["primary", "secondary"])
     c = sub.add_parser("classify")
@@ -267,6 +269,12 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     if a.verb == "classify":
         print(classify(a.repo, a.files, a.text))
+        return 0
+    if a.verb == "fallback":
+        # Founder 2026-12-21 (ASK-7844): Ergo, then Kimi, then Opus, so a build never
+        # fails closed on one refusing model. No row prints nothing: the caller holds.
+        links = (route(a.job) or {}).get("fallback") or []
+        print("\n".join(l for l in links if isinstance(l, str) and l))
         return 0
     if a.verb in ("bedrock", "codex-home"):
         # Exit 1 with nothing on stdout when the row is missing: the door then refuses
