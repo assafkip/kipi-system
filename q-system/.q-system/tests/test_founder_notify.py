@@ -166,7 +166,7 @@ class TestDeliverSaysWhereTheTextIs(unittest.TestCase):
 
 class TestWhichChiefRuns(unittest.TestCase):
     """ASK-7575. Both scripts ran chief from ~/projects/chief, a human's checkout. It fell 81
-    commits behind, so a founder message went out through code two days old. The deployed runtime
+    commits behind, so a founder message would run code two days old. The deployed runtime
     is the one com.chief.deploy keeps at chief's main."""
 
     RUNTIME = os.path.join(os.path.expanduser("~"), ".local", "state", "chief", "runtime", "chief")
