@@ -372,8 +372,22 @@ def test_a_ticket_the_drafter_only_marks_terminal_is_nobody(wc, monkeypatch):
     assert text.startswith("nothing picks this up:") and "terminal" in text
 
 
+def test_the_drafter_reaches_position_41_of_the_real_122_inside_24h(wc, monkeypatch):
+    # PR #1390 second seat, major. Founder ruling 2026-12-21 (ASK-7444): the drafter runs
+    # every 7200 s with --limit 40, so 24h holds 12 runs. The 2026-12-21 03:02 PT run
+    # left "122 still queued"; position 41 is reached on the second run, 2h later.
+    queue = [("draft", f"ASK-{n}") for n in range(100, 140)] + [("draft", "ASK-7001")] + \
+        [("draft", f"ASK-{n}") for n in range(200, 281)]
+    assert len(queue) == 122
+    monkeypatch.setattr(wc, "_dor_queue", lambda: queue)
+    ok, text = wc.consumer_for("ASK-7001")
+    assert ok, text
+    assert "position 41 of 122" in text and "inside 24h" in text
+
+
 def test_a_ticket_behind_the_drafters_cap_is_nobody(wc, monkeypatch):
-    cap = wc._plist_limit("com.kipi.linear-dor.plist")
+    # The 24h capacity is --limit x the runs inside 24h, both read from the plist.
+    cap = wc._plist_capacity("com.kipi.linear-dor.plist")
     monkeypatch.setattr(wc, "_dor_queue", lambda: [("draft", f"ASK-{n}") for n in range(100, 100 + cap)] + [("draft", "ASK-7001")])
     ok, text = wc.consumer_for("ASK-7001")
     assert not ok

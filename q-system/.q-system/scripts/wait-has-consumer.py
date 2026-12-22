@@ -212,6 +212,21 @@ def _plist_limit(name: str) -> int:
     return int(m.group(1))
 
 
+def _plist_capacity(name: str) -> int:
+    """How many tickets the job takes inside WITHIN_HOURS: --limit x its runs there.
+
+    A StartInterval job runs WITHIN_HOURS*3600 // interval times; a calendar job once.
+    PR #1390 second seat, major: once com.kipi.linear-dor moved to StartInterval 7200
+    with --limit 40 (founder ruling 2026-12-21, ASK-7444), reading --limit alone as the
+    day's capacity reported 82 of the live 122 as having no consumer.
+    """
+    cap = _plist_limit(name)
+    text = (SCRIPTS / name).read_text()
+    m = re.search(r"<key>StartInterval</key>\s*<integer>(\d+)</integer>", text)
+    runs = max(1, (WITHIN_HOURS * 3600) // int(m.group(1))) if m and int(m.group(1)) > 0 else 1
+    return cap * runs
+
+
 def _dor_queue() -> list:
     """[(mode, identifier)] in the order linear-dor-drafter.py would take them tonight
     (its own fetch_draftable + prioritise, the same two calls its main() makes). The
@@ -262,14 +277,15 @@ def _queue_consumer(ident: str, issue: dict, labels: set, projects: set) -> tupl
     modes = {x[1]: x[0] for x in raw if isinstance(x, tuple)}
     if ident not in order:
         return None, ""
-    cap = _plist_limit(plist)
+    cap = _plist_capacity(plist)
     behind = order.index(ident)
     if queue is _dor_queue and modes.get(ident) not in ("draft", "redraft"):
         return None, f"; {job.split()[0]} would only mark {ident} {modes.get(ident) or 'unknown'}, which writes no Definition of Ready"
     if behind < cap:
-        return (f"{job} will {what} for {ident} tonight (position {behind + 1} of {len(order)}, "
-                f"cap {cap} a night, inside {WITHIN_HOURS}h)"), ""
-    return None, f"; queued behind {behind} in {job.split()[0]}, which takes {cap} a night, so not inside {WITHIN_HOURS}h"
+        return (f"{job} will {what} for {ident} inside {WITHIN_HOURS}h (position {behind + 1} of "
+                f"{len(order)}, {cap} taken per {WITHIN_HOURS}h)"), ""
+    return None, (f"; queued behind {behind} in {job.split()[0]}, which takes {cap} per "
+                  f"{WITHIN_HOURS}h, so not inside {WITHIN_HOURS}h")
 
 
 def _why_not(issue: dict, ns: dict, projects: set, note: str = "") -> str:

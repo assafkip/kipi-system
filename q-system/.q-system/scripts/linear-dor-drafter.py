@@ -1537,11 +1537,13 @@ def main() -> int:
                     pending_failures=held, remaining=None)
         if nights == 1 or nights % START_UNREACHABLE_REPING_NIGHTS == 0:
             note = f" {len(held)} earlier failure(s) still unfiled." if held else ""
-            notify(f"linear-dor: Linear unreachable at start for {nights} night(s), "
+            # Counted in runs: every 2h since the ruling of 2026-12-21 (ASK-7444), so
+            # every 7th run is 14h, not a week (PR #1390 second seat, minor).
+            notify(f"linear-dor: Linear unreachable at start for {nights} run(s), "
                    f"the DoR drip is not running.{note} Next ping in "
-                   f"{START_UNREACHABLE_REPING_NIGHTS} nights if it stays down.")
+                   f"{START_UNREACHABLE_REPING_NIGHTS} runs if it stays down.")
         print(f"dor-drafter: SKIPPED, Linear unreachable at start "
-              f"(night {nights}); {len(held)} failure(s) still held")
+              f"(run {nights}); {len(held)} failure(s) still held")
         if args.heartbeat:
             heartbeat(0, 0, error="linear-unreachable")
         return 0
