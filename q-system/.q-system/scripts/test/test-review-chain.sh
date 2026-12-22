@@ -96,6 +96,16 @@ printf '%s\n' "$APPROVE"
 EOF
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/notify"
 printf '#!/usr/bin/env bash\necho "$KIPI_ROUTE_SEAT $*" >> "%s/kick.calls"\n' "$WORK" > "$STUB/kick"
+# kick.refuse: the seat already answered with a refusal, so the kick demotes the record (G9c).
+cat >> "$STUB/kick" <<KICK
+[ -f "$WORK/kick.refuse" ] && python3 - "$WORK/home/.config/kipi/pr-reviews/example-owner_example-repo__pr-1.verdict.json" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p))
+d["primary_verdict"] = d.get("verdict"); d["verdict"] = "REQUEST CHANGES"
+json.dump(d, open(p, "w"))
+PY
+exit 0
+KICK
 echo "docs/FILE.md" > "$WORK/names"
 chmod +x "$STUB"/*
 export PATH="$STUB:$PATH" KIPI_AWS_BIN="$STUB/aws" KIPI_RISK_SECOND_SEAT_KICK="$STUB/kick"
@@ -352,6 +362,21 @@ git -C "$WORK/skel" rev-parse HEAD > "$WORK/head"
 grep -q "nothing posted, no model call" "$WORK/out.g9b" || fail "G9b: no refusal line: $(tail -5 "$WORK/out.g9b")"
 grep -q "statuses" "$WORK/api.calls" && fail "G9b: --gate-only posted a status for a head no record approves"
 ok "G9b: --gate-only on a head the record does not approve posts nothing"
+# G9c. The kick finds the seat already refused and demotes the record (PR 1453 round 1): no
+# pending status is posted over the demotion.
+git -C "$WORK/skel" rev-parse HEAD > "$WORK/head"
+run_case ok credit fail
+: > "$WORK/api.calls"; : > "$WORK/kick.refuse"
+_g9c="$WORK/state/risk-second-seat/example-owner/example-repo__pr-1.$(cat "$WORK/head")"
+[ -f "$_g9c" ] && unlink "$_g9c"   # the run above started the seat; this run is its re-evaluation
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+    bash "$AGENT" 1 --gate-only --post ) > "$WORK/out.g9c" 2>&1
+unlink "$WORK/kick.refuse"
+grep "context=kipi/reviewer-approved" "$WORK/api.calls" | grep -q "state=pending" \
+  && fail "G9c: a pending status was posted over the seat's refusal:
+$(grep reviewer-approved "$WORK/api.calls")"
+grep -q "refusal stands" "$WORK/out.g9c" || fail "G9c: no refusal line: $(tail -5 "$WORK/out.g9c")"
+ok "G9c: the seat's refusal found by the kick is not overwritten by a pending status"
 
 # G8. The gate's own files are HIGH risk (ASK-7787): #1413 and #1422 changed
 # cap-ladder.py and merged on one model's approval. A neighbour script stays normal.

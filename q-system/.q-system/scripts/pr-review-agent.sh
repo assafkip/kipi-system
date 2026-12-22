@@ -669,6 +669,15 @@ post_reviewer_status() {
   if [ "$state" = success ] && [ "$context" = "kipi/reviewer-approved" ] && command -v risk_hold >/dev/null \
      && ! risk_hold "$sha"; then
     state="pending"; risk_kick_second_seat "$sha"
+    # THE SEAT'S REFUSAL IS THE LAST WORD (PR 1453 round 1, the seat's major). The kick may find
+    # the seat already answered with a refusal and demote the record, posting failure. A pending
+    # "risk hold: APPROVE" posted after it would overwrite that failure, and review-redrive.py
+    # would skip the PR for good. Read the record again; if it is no longer an approval, stop.
+    case "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("verdict","") if d.get("head_sha")==sys.argv[2] else "")' \
+            "$(verdict_record_path "$OUT_DIR" "$REVIEW_SLUG" "$PR")" "$sha" 2>/dev/null)" in
+      "APPROVE"|"APPROVE WITH NITS") ;;
+      *) echo "  risk hold on ${sha:0:12}: the second seat's refusal stands; no pending status over it"; return 0 ;;
+    esac
   fi
   # SAY IT IN THE SLOT ITSELF. The page fires once on the transition and is gone;
   # the status description is what a human reads on the PR weeks later. Without
