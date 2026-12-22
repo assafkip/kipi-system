@@ -674,7 +674,7 @@ clear_refused_edits() {
     say "$issue: $reason; uncommitted edits stashed, tree is clean"
     return 0
   fi
-  say "WARN: $issue: could not stash uncommitted edits after $reason; tree may be dirty"
+  say "WARN: $issue: could not stash uncommitted edits after $reason; edits left in $tree"
   return 1
 }
 
