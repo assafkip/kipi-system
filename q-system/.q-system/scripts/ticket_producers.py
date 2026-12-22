@@ -136,8 +136,9 @@ def row_problems(row, reg: dict, root: str, states: set | None = None) -> list:
 
     # RULE-2026-12-13-CONSUMER (ASK-7043): a consumer with no action is a
     # label, not a worker. Judged by exec_ticket_gate.consumer_problems(), the
-    # same function the create doors run, so the lint cannot pass a row the
-    # gate would refuse.
+    # same registry-shape function the create doors run. A runtime pause is
+    # not a row defect: consumer_verdict() routes around it at create time, so
+    # the lint does not read the host pause ledger.
     gate_mod = _exec_gate()
     if row.get("declare") == "per-ticket":
         if row.get("action"):
