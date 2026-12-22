@@ -65,7 +65,7 @@ def main_ref(skeleton: str) -> str:
 
 @functools.lru_cache(maxsize=4)
 def shipped(skeleton: str) -> dict[str, frozenset]:
-    """path -> every blob kipi-system's main ever held there.
+    """path -> every "mode blob" kipi-system's main ever held there.
 
     kipi-update-shipped-blobs.py's map, not a second reading of the history: that file is
     how kipi-update.sh already decides whether an instance is ahead of the skeleton."""
@@ -76,18 +76,17 @@ def shipped(skeleton: str) -> dict[str, frozenset]:
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     try:
-        lines = mod.build_map(skeleton, main_ref(skeleton))
+        entries = mod.shipped_entries(skeleton, main_ref(skeleton))
     except subprocess.CalledProcessError as exc:
         raise RuntimeError(f"git log in {skeleton} failed") from exc
     out: dict[str, set] = {}
-    for line in lines:
-        path, blob = line.rsplit("\t", 1)
-        out.setdefault(path, set()).add(blob)
+    for path, mode, blob in entries:
+        out.setdefault(path, set()).add(f"{mode} {blob}")
     return {p: frozenset(b) for p, b in out.items()}
 
 
 def is_skeletons(skeleton: str, path: str, entry: str) -> bool:
-    return entry.split()[1] in shipped(skeleton).get(path, ())
+    return entry in shipped(skeleton).get(path, ())
 
 
 def edited(repo: str, base: str, paths: list[str], skeleton: str = SKELETON) -> list[str]:

@@ -88,6 +88,19 @@ def test_a_carry_over_an_instance_edit_is_refused_and_named(repos):
     assert sb.edited(str(inst), base, ["a.py", "b.py", "absent.py"], str(sk)) == ["a.py"]
 
 
+def test_a_chmod_on_the_base_is_an_edit(repos):
+    """PR #1488 round 1: the bytes were the skeleton's, the exec bit was a worker's."""
+    sk, inst, _ = repos
+    (inst / "b.py").chmod(0o755)
+    git(inst, "add", "-A")
+    git(inst, "commit", "-q", "-m", "worker makes it executable")
+    base = git(inst, "rev-parse", "HEAD")
+    (inst / "b.py").chmod(0o644)
+    head = commit(inst, {"b.py": "b2\n"})
+    assert sb.edited(str(inst), base, ["b.py"], str(sk)) == ["b.py"]
+    assert sb.carry_ok(str(inst), base, head, str(sk))[0] is False
+
+
 def test_only_merged_skeleton_commits_count(repos):
     """An unpushed commit in the skeleton checkout was reviewed by nobody."""
     sk, inst, base = repos
