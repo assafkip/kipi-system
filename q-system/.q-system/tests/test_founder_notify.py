@@ -149,7 +149,7 @@ class TestDeliverSaysWhereTheTextIs(unittest.TestCase):
         self.assertEqual(res["link"], "L/chat")
 
     def test_the_fake_length_rule_matches_chiefs_when_chief_is_present(self):
-        chief = os.path.join(os.path.expanduser("~"), "projects", "chief")
+        chief = self.mod.DEFAULT_CHIEF_ROOT
         real = os.path.join(chief, "chief", "phone_text.py")
         if not os.path.exists(real):
             self.skipTest("no chief checkout on this machine")
@@ -162,6 +162,40 @@ class TestDeliverSaysWhereTheTextIs(unittest.TestCase):
                      "y" * 2000, "y" * 2001):
             self.assertEqual(rm.fits(text), ns["fits"](text), repr(text[:20]))
 
+
+
+class TestWhichChiefRuns(unittest.TestCase):
+    """ASK-7575. Both scripts ran chief from ~/projects/chief, a human's checkout. It fell 81
+    commits behind, so a founder message went out through code two days old. The deployed runtime
+    is the one com.chief.deploy keeps at chief's main."""
+
+    RUNTIME = os.path.join(os.path.expanduser("~"), ".local", "state", "chief", "runtime", "chief")
+
+    def _report(self):
+        path = os.path.join(os.path.dirname(os.path.abspath(self.mod.__file__)), "fleet-api-report.py")
+        spec = importlib.util.spec_from_file_location("fleet_api_report_root", path)
+        rep = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(rep)
+        return rep
+
+    def setUp(self):
+        self.mod = _load()
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("KIPI_CHIEF_ROOT", "KIPI_FOUNDER_NOTIFY_CMD", "KIPI_CHIEF_ALERT")}
+        p = mock.patch.dict(os.environ, env, clear=True)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_a_founder_message_runs_the_deployed_chief(self):
+        self.assertEqual(self.mod._argv("x", "chief", None, None)[1], self.RUNTIME)
+
+    def test_the_fleet_report_runs_the_deployed_chief(self):
+        self.assertEqual(self._report().chief_alert_argv()[1], self.RUNTIME)
+
+    def test_kipi_chief_root_still_overrides_both(self):
+        with mock.patch.dict(os.environ, {"KIPI_CHIEF_ROOT": "/elsewhere"}):
+            self.assertEqual(self.mod._argv("x", "chief", None, None)[1], "/elsewhere")
+            self.assertEqual(self._report().chief_alert_argv()[1], "/elsewhere")
 
 
 class TestDetailAndVerdict(unittest.TestCase):
