@@ -70,6 +70,9 @@ if a[:2] == ["pr", "list"] and "merged" in a:
     if "--base" in a:                                         # honoured, so a base filter shows (PR #1324 r1)
         rows = [p for p in rows if p.get("baseRefName", "main") == a[a.index("--base") + 1]]
     print(json.dumps(rows))
+elif a[:2] == ["pr", "list"] and "closed" in a:            # ASK-7787: a closed PR's head on a branch
+    b = a[a.index("--head") + 1] if "--head" in a else None
+    print(json.dumps([p for p in w.get(slug, []) if p["state"] != "OPEN" and b in (None, p["headRefName"])]))
 elif a[:2] == ["pr", "list"]:
     print(json.dumps([p for p in w.get(slug, []) if p["state"] == "OPEN"]))
 elif a[:2] == ["pr", "view"]:
@@ -86,6 +89,10 @@ elif a[:1] == ["api"]:
     path, jq = a[1], a[-1]
     if path.endswith("/commits/main"):
         print(w.get("main_sha", "m1"))
+    elif "/commits/" in path:                                 # a branch head (ASK-7787)
+        if w.get("head_fails"):
+            sys.stderr.write("HTTP 502: Bad Gateway\n"); sys.exit(1)
+        print(w.get("branch_heads", {}).get(path.split("/commits/", 1)[1], ""))
     elif "/contents/" in path:
         f, ref = path.split("/contents/", 1)[1].split("?ref=", 1)
         sha = w.get("contents", {}).get(ref + ":" + f)
@@ -230,8 +237,37 @@ def ladder(env: dict, *args, script: Path = LADDER) -> str:
 
 
 def led(env: dict, *op) -> None:
+    # A RECORDED CAP FOLLOWS AN ATTEMPT THAT COMMITTED (ASK-7787). The ladder no longer opens
+    # a successor PR per rung: the open PR continues, and a cap at the head its rung was
+    # taken on waits for rework. So a capout here moves the open PR's head, the commit the
+    # attempt made. test_cap_ladder_no_same_head.py pins the unchanged-head case.
+    # Only after a rung: a first cap has no rework before it, and other files' worlds
+    # pin the PR's head (test_cap_ladder_closed_ticket_pr.py reads contents at it).
+    st = Path(env.get("CAP_LADDER_STATE", "/nonexistent"))
+    try:
+        after_rung = bool(len(op) > 1 and (json.loads(st.read_text()).get(op[1]) or {}).get("history"))
+    except (OSError, ValueError):
+        after_rung = False
+    if op and op[0] == "record-capout" and after_rung and not env.get("CAP_TEST_NO_REWORK"):
+        p = Path(env["W"]) / "gh-world.json"
+        w = json.loads(p.read_text())
+        for prs in list(w.values()):
+            for pr in prs if isinstance(prs, list) else []:
+                if isinstance(pr, dict) and pr.get("state") == "OPEN" and pr.get("headRefOid"):
+                    w["_rework"] = int(w.get("_rework", 0)) + 1
+                    pr["headRefOid"] = format(w["_rework"], "x").rjust(40, "c")
+        p.write_text(json.dumps(w))
     subprocess.run([sys.executable, str(LEDGER), env["CAP_LADDER_ATTEMPTS"], *op],
                    env=env, capture_output=True, text=True, check=False)
+
+
+def raised_prs(env: dict) -> list:
+    """PR numbers in the ladder's own raise log, in order."""
+    p = Path(env["CAP_LADDER_STATE"]).parent / "raises.jsonl"
+    try:
+        return [json.loads(l)["pr"] for l in p.read_text().splitlines() if l.strip()]
+    except OSError:
+        return []
 
 
 def ledger_row(env: dict, issue: str) -> dict:
@@ -295,10 +331,11 @@ def case_rungs(script: Path = LADDER) -> bool:
         if script != LADDER:
             return a_clear
         gh = log(env, "gh")
-        check("rung 1: the capped PR is closed, branch kept (no --delete-branch)",
-              any(c[:3] == ["pr", "close", "10"] for c in gh) and not any("--delete-branch" in c for c in gh), gh)
-        check("rung 1: a new PR opens on the same branch",
-              any(c[:2] == ["pr", "create"] and "sana/ask-1" in c for c in gh), gh)
+        check("rung 1: the capped PR stays open, nothing deleted (ASK-7787)",
+              not any(c[:2] == ["pr", "close"] for c in gh) and not any("--delete-branch" in c for c in gh), gh)
+        check("rung 1: no new PR opens at the same head (ASK-7787)",
+              not any(c[:2] == ["pr", "create"] for c in gh), gh)
+        check("rung 1: the one ladder round goes to the kept PR #10", raised_prs(env) == [10], raised_prs(env))
         check("rung 1: the capout record is cleared, so the redrives re-enter it", a_clear, ledger_row(env, "ASK-1"))
         check("rung 1: Fable writes an RCA (--kind rca) before the work continues",
               any(c[:2] == ["--kind", "rca"] for c in log(env, "fable")), log(env, "fable"))
@@ -561,16 +598,17 @@ def case_edges() -> None:
               any(c[:2] == ["pr", "create"] and "sana/ask-2" in c for c in log(env, "gh")))
     with tempfile.TemporaryDirectory() as td:
         env = make_world(Path(td))
-        world(env, create_fails=True)
+        world(env, create_fails=True, **{"o/r": []})          # the PR was closed first (WIP release)
         led(env, "record-capout", "ASK-1", "x")
         out = ladder(env, "--apply")
-        check("a successor PR that cannot open keeps the cap record, so the next run retries",
+        check("a PR that cannot open from the branch keeps the cap record, so the next run retries",
               ledger_row(env, "ASK-1").get("capout") is True and "retries" in out, out)
     with tempfile.TemporaryDirectory() as td:
         env = make_world(Path(td))
         (Path(td) / "reviews" / ".round-cap-o_r-pr-10").write_text("")
         ladder(env, "--apply")
-        check("a review-capped open PR moves to a new PR", any(c[:2] == ["pr", "create"] for c in log(env, "gh")))
+        check("a review-capped open PR continues: no close, no new PR (ASK-7787)",
+              not any(c[:2] in (["pr", "create"], ["pr", "close"]) for c in log(env, "gh")), log(env, "gh"))
     with tempfile.TemporaryDirectory() as td:
         env = make_world(Path(td))
         led(env, "record-capout", "ASK-1", "x")
@@ -1081,8 +1119,8 @@ def expired_lane_climbs(script: Path) -> bool:
         lane(env, "ASK-1", "2026-11-09T04:00:00Z")          # 40 minutes before CAP_LADDER_NOW
         out = ladder(env, "--apply", script=script)
         gh, st = log(env, "gh"), json.loads(Path(env["CAP_LADDER_STATE"]).read_text())
-        return (any(c[:3] == ["pr", "close", "10"] for c in gh)
-                and any(c[:2] == ["pr", "create"] and "sana/ask-1" in c for c in gh)
+        return (not any(c[:2] in (["pr", "close"], ["pr", "create"]) for c in gh)
+                and raised_prs(env) == [10]
                 and any(c[:2] == ["requeue", "ASK-1"] for c in log(env, "sync"))
                 and not ledger_row(env, "ASK-1").get("capout")
                 and (st.get("ASK-1") or {}).get("rung") == 1 and "lane marker" not in out)
@@ -1122,7 +1160,7 @@ def case_lane_marker() -> None:
         check("lane, live marker: a skipped issue does not use the run's limit (ASK-2 climbs at --limit 1)",
               any(c[:2] == ["requeue", "ASK-2"] for c in sync), out)
 
-    check("lane, expired marker: rung 1 closes, reopens, clears, requeues and is spent, as with no marker",
+    check("lane, expired marker: rung 1 keeps the PR, clears, requeues and is spent, as with no marker",
           expired_lane_climbs(LADDER))
     # NEGATIVE SELF-TEST: a ladder that skips on the marker FILE, ignoring its
     # until, must turn the expired case red, or the case above proves nothing.
@@ -1210,9 +1248,10 @@ def held_stays_quiet(script: Path) -> bool:
 # Each one comes AFTER rca() spent a Fable session and posted a Linear comment.
 # PR #906 moved the ladder to every 2 h, and none of them stamped last_at, so a
 # stuck ticket paid for twelve RCAs a day instead of one.
+# ASK-7787: a rung no longer closes the open PR or opens a successor, so the
+# "close fails" and "successor fails" returns are gone; opening from a branch with
+# no open PR is the one rung 1-3 retry left.
 RETRY_PATHS = {
-    "close fails": {"close_fails": True},
-    "successor fails": {"create_fails": True},
     "no PR, open fails": {"create_fails": True, "o/r": []},
 }
 
@@ -1258,8 +1297,7 @@ def case_retry_stamp() -> None:
         check(f"retry ({name}): a run 2 h later spends no RCA and writes nothing", quiet)
         check(f"retry ({name}): past 20 h the cap is retried, not skipped forever", retried)
     # One mutant per retry return: drop that path's stamp and its case must go red.
-    anchors = {"close fails": "rung {r} could not close PR #", "successor fails": "rung {r} closed PR #",
-               "no PR, open fails": "rung {r} could not open a PR from"}
+    anchors = {"no PR, open fails": "rung {r} could not open a PR from"}
     src = LADDER.read_text()
     stamp = "mark_handled(state, issue, row, sigs)\n"
 
@@ -1275,7 +1313,7 @@ def case_retry_stamp() -> None:
             (Path(td) / "plugins").symlink_to(SCRIPTS.parent.parent.parent / "plugins")
             return retry_stamps(d / "cap-ladder.py", only=name)[name]
 
-    control = copy_run(src, "close fails")
+    control = copy_run(src, "no PR, open fails")
     check("mutant control: an unmutated copy is green on the same setup", control[:2] == (True, True), control)
     for name, anchor in anchors.items():
         i = src.index(anchor)
