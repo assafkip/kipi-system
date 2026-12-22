@@ -115,14 +115,21 @@ def case_release(c, script: Path) -> list:
             bad.append(("the group gone, the hold is released with its reason", out[-700:]))
         if (state(env).get("ASK-1") or {}).get("held"):
             bad.append(("released row is not held", state(env).get("ASK-1")))
-    with tempfile.TemporaryDirectory() as td:
-        env = c.fleet_refusal_world(Path(td), [("ASK-1", "linear-identity"), ("ASK-2", "linear-identity"),
-                                               ("ASK-3", "linear-identity")])
-        c.ladder(env, "--fixture", "--apply", script=script)
-        Path(env["CAP_LADDER_WORKER_LOG"]).unlink()
-        out = c.ladder(env, "--apply", script=script)
-        if "re-entered" in out:
-            bad.append(("an unread worker log releases nothing", out[-500:]))
+    # Missing, and present but unreadable (PR #1381 review, minor): neither releases.
+    for breakage in ("missing", "unreadable"):
+        with tempfile.TemporaryDirectory() as td:
+            env = c.fleet_refusal_world(Path(td), [("ASK-1", "linear-identity"), ("ASK-2", "linear-identity"),
+                                                   ("ASK-3", "linear-identity")])
+            c.ladder(env, "--fixture", "--apply", script=script)
+            log = Path(env["CAP_LADDER_WORKER_LOG"])
+            if breakage == "missing":
+                log.unlink()
+            else:
+                log.chmod(0)
+            out = c.ladder(env, "--apply", script=script)
+            log.exists() and log.chmod(0o644)
+            if "re-entered" in out:
+                bad.append((f"a {breakage} worker log releases nothing", out[-500:]))
     return bad
 
 
@@ -181,6 +188,9 @@ def main() -> int:
         ("mutant 3: a held sweep that never reads the fleet groups",
          "    if check and fleet_groups is not None and check not in fleet_groups:\n",
          "    if False:\n", case_release),
+        ("mutant 6: an existing but unreadable log counts as read",
+         "    live_fleet = fleet_groups if refusal_tests is not None else None\n",
+         "    live_fleet = fleet_groups if Path(worker_log).is_file() else None\n", case_release),
         ("mutant 4: a climb that ignores the recorded head",
          "    if head and successor and last.get(\"head\") == head:\n",
          "    if False:\n", case_unchanged_head),
