@@ -1455,6 +1455,20 @@ echo "$OUT" | grep -q 'next run 2026-12-21 08:00 local' \
   && ok "before the run time, the next run is today" \
   || bad "the next run is not today at 07:59: $OUT"
 
+# The time is read from the tracked plist template, not written into preflight
+# (ASK-7759 wave 4: the wave 3 verifier hard-coded 8,0 and all 108 checks stayed
+# green). Move the template's run time and the line must follow it.
+python3 - "$WORK/skel26pin/q-system/.q-system/scripts/com.kipi.lessons-daily.plist" <<'PY'
+import plistlib, sys
+p = sys.argv[1]; d = plistlib.load(open(p, "rb"))
+d["StartCalendarInterval"] = {"Hour": 6, "Minute": 15}
+plistlib.dump(d, open(p, "wb"))
+PY
+OUT="$(KIPI_PREFLIGHT_CLOCK=2026-12-21T09:30:00 pf26 "$DRIFT")"
+echo "$OUT" | grep -q 'next run 2026-12-22 06:15 local' \
+  && ok "the next run time is the plist template's (06:15 after a template edit), not a constant" \
+  || bad "the next run did not follow the plist template's 06:15: $OUT"
+
 # A repo with no registry row is not in the fan-out: the line says nothing picks it up.
 OUT="$(pf26 "$UNREG")"; RC=$?
 { [ "$RC" != "0" ] && [ "$(calls26)" = "0" ] && echo "$OUT" | grep -q '^FAIL hooks:.*nothing picks this up: no row in instance-registry.json'; } \

@@ -53,7 +53,7 @@ def row(i: str) -> str:
     return json.dumps({"issue_id": "ASK-%s" % i, "receipts": {"reviewed": "2026-12-21T00:00:%sZ" % i}}) + "\n"
 
 
-def build(tmp: Path, prs: dict[str, dict[str, str]]) -> Path:
+def build(tmp: Path, prs: "dict[str, dict[str, str | None]]") -> Path:
     """A bare origin, its clone, main moved after each PR branch was cut."""
     origin = tmp / "origin.git"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
@@ -69,6 +69,9 @@ def build(tmp: Path, prs: dict[str, dict[str, str]]) -> Path:
         git(repo, "checkout", "-qb", branch, "main")
         for rel, text in edits.items():
             p = repo / rel
+            if text is None:   # the PR deletes the file
+                git(repo, "rm", "-q", rel)
+                continue
             p.write_text(p.read_text() + text if rel == LEDGER else text)
         git(repo, "commit", "-qam", branch)
         git(repo, "push", "-q", "origin", branch)
@@ -153,6 +156,21 @@ def main() -> int:
         check("a repo that says -merge for the ledger keeps its conflict (repo attributes win)",
               "conflicted 1" in r2.stdout and git(repo2, "rev-parse", "origin/pr-a").strip() == b2,
               (r2.stdout + r2.stderr)[-400:])
+
+        # A DELETE ON EITHER SIDE STAYS A CONFLICT (ASK-7759 wave 4; the wave 3 verifier's
+        # mutant set that guard to "if False" and every check stayed green). The PR deletes
+        # the ledger while main appends a row: modify/delete, and a union of "nothing" and
+        # main would quietly drop the PR's delete.
+        (tmp / "three").mkdir()
+        repo3 = build(tmp / "three", {"pr-d": {LEDGER: None}})
+        bindir3 = tmp / "three" / "bin"
+        stub_gh(bindir3, {1: "pr-d"})
+        b3 = git(repo3, "rev-parse", "origin/pr-d").strip()
+        r3 = restack(repo3, bindir3, "1")
+        git(repo3, "fetch", "-q", "origin")
+        check("the PR deletes the ledger, main appends a row: conflicted, the branch exactly as it was",
+              "conflicted 1" in r3.stdout and "0 a union ledger" in r3.stdout
+              and git(repo3, "rev-parse", "origin/pr-d").strip() == b3, (r3.stdout + r3.stderr)[-400:])
 
     if FAILURES:
         print("FAIL  %d/%d checks failed:" % (len(FAILURES), CHECKS))
