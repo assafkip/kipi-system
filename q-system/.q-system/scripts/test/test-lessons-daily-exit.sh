@@ -152,7 +152,7 @@ msg_case "failure alert carries the verify line" "$REAL_FAIL" "verify.sh FAILED 
 msg_case "a failure with no reason in the log keeps see log" "" "propagation FAILED, see log"
 # ONE ALERT PER INSTANCE, ITS OWN LINE (ASK-7491): the instance's alert is sent on
 # its own with the fixed head, so its key in alert-to-linear.py is the same every
-# day. The summary still goes out with a count of those lines.
+# day. The summary goes out only with news of its own (publish test case 17).
 msg_case "the instance alert is its own line, head first" "$REAL_FAIL" \
   "lessons-daily fan-out: kipi-update.sh did not update instance ASK_AI_consultant: ERROR: could not commit q-system sync; "
 summary_case() {
@@ -169,7 +169,8 @@ summary_case() {
   log="$tmp/skel/q-system/output/lessons-daily.log"
   if [ "$want_summary" = sent ] && grep -q '^Fleet learning' "$tmp/notify.txt" 2>/dev/null; then
     echo "PASS  $name"; PASS=$((PASS + 1))
-  elif [ "$want_summary" = both ] && grep -q '^Fleet learning.* · propagation FAILED: 1 alert(s) sent on their own' "$tmp/notify.txt" 2>/dev/null \
+  elif [ "$want_summary" = both ] && grep -q '^Fleet learning.*, fleet fan-out failed for 1 instance(s), each sent on its own line' "$tmp/notify.txt" 2>/dev/null \
+       && ! grep '^Fleet learning' "$tmp/notify.txt" | grep -q 'streak\|propagate FAILED' \
        && grep -q '^lessons-daily fan-out: ' "$tmp/notify.txt" 2>/dev/null; then
     echo "PASS  $name"; PASS=$((PASS + 1))
   else
@@ -178,8 +179,9 @@ summary_case() {
   fi
   rm -rf "$tmp"
 }
-# Both go out: the summary carries the held notice, titles and streak (PR 1429 review).
-summary_case "the summary is sent beside the instance alert" "$REAL_FAIL" both
+# With lessons published the summary has news of its own, so both go out; its
+# failure words carry no streak, which would make a second shape (PR 1429 review).
+summary_case "a summary with news goes out beside the instance alert, without the streak" "$REAL_FAIL" both
 summary_case "with no instance alert the summary is still sent" "" sent
 
 echo "---"

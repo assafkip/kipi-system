@@ -145,6 +145,7 @@ build_fixture() {
   # to the checkout's own lessons dir, which is the distiller's real default.
   cp "$SCRIPTS/lessons_streak.py" "$tmp/skel/q-system/.q-system/scripts/lessons_streak.py"
   cp "$SCRIPTS/lessons-push-guard.py" "$tmp/skel/q-system/.q-system/scripts/lessons-push-guard.py"
+  cp "$SCRIPTS/fanout_failure_reason.py" "$tmp/skel/q-system/.q-system/scripts/fanout_failure_reason.py"
   # The fleet's spec check runs before the arm (ASK-4947); a missing one is no arm.
   cp "$SCRIPTS/spec-merge-gate.py" "$tmp/skel/q-system/.q-system/scripts/spec-merge-gate.py"
   printf '#!/bin/bash\nexit 0\n' > "$tmp/skel/q-system/.q-system/scripts/install-plist.sh"
@@ -204,7 +205,8 @@ QUIET_RUN='{"scanned": 0, "published": [], "held": []}'
 # exactly where production runs it; its sweep history goes to a fixture file.
 # Fault switches, all files in <tmp> so a case sets one without a new runner:
 # distill.fail (the distiller exits 3), stray.on (it also writes a non-lesson
-# file into lesson-candidates/), claude.bin (the CLI path the job checks).
+# file into lesson-candidates/), claude.bin (the CLI path the job checks),
+# prop.fail (the fan-out prints that file, the real 12-21 updater lines, and fails).
 # The review stub rewrites a tracked file inside the worktree, as the real
 # reviewer's SessionStart hook does. It used to write only outside it, so the
 # suite stayed green while every clean publish leaked its worktree (PR #551
@@ -217,7 +219,7 @@ run_job() {
   KIPI_CLAUDE_BIN="$(cat "$tmp/claude.bin" 2>/dev/null || echo claude)" \
   KIPI_DISTILL_CMD="[ -e '$tmp/distill.fail' ] && exit 3; if [ -e '$tmp/stray.on' ]; then printf 'not a lesson\n' > \"\${LESSONS_DIR%/q-system/lessons}/lesson-candidates/stray.txt\"; fi; if grep -q 'a fixture lesson' '$tmp/summary.json'; then printf '# a fixture lesson\n' > \"\${LESSONS_DIR:-$tmp/skel/q-system/lessons}/fixture-lesson.md\"; fi; cat '$tmp/summary.json'" \
   KIPI_REVIEW_CMD="echo \"\$PR_NUMBER\" >> '$tmp/review.calls'; mkdir -p q-system/memory && date > q-system/memory/.sycophancy-monthly-stamp" \
-  KIPI_PROPAGATE_CMD="cd '$tmp/skel' && TMPDIR='$tmp' KIPI_FLEET_SWEEP_HISTORY='$tmp/sweep.jsonl' bash kipi-update.sh --dry-run" \
+  KIPI_PROPAGATE_CMD="if [ -e '$tmp/prop.fail' ]; then cat '$tmp/prop.fail'; exit 1; fi; cd '$tmp/skel' && TMPDIR='$tmp' KIPI_FLEET_SWEEP_HISTORY='$tmp/sweep.jsonl' bash kipi-update.sh --dry-run" \
   KIPI_NOTION_SYNC_CMD="true" \
   KIPI_NOTIFY_CMD="printf '%s\\n' \"\$1\" >> '$tmp/notify.txt'" \
   KIPI_LESSONS_LOG="$tmp/lessons-daily.log" \
@@ -575,6 +577,20 @@ echo "      fixture (fail-states): $T (exit=$JOB_RC)"
   && grep -q 'could not ask GitHub which lessons PRs closed unmerged' "$T/lessons-daily.log" 2>/dev/null \
   && ok "fail-states: a failed state query distills nothing and says so" \
   || bad "fail-states: exit=$JOB_RC, log: $(tail -2 "$T/lessons-daily.log" 2>/dev/null | tr '\n' ' ')"
+rm -rf "$T"
+
+# --- 17. a fan-out failure with no other news: the instance line only (ASK-7491)
+# The summary would be a second alert shape for the same failure (PR 1429 review).
+T="$(build_fixture ok)"
+cp "$SCRIPTS/test/fixtures/fanout-failure-2026-12-21.log" "$T/prop.fail"
+run_job "$T" "$QUIET_RUN"
+echo "      fixture (fanout-only): $T (exit=$JOB_RC)"
+[ "$JOB_RC" -ne 0 ] \
+  && grep -q '^lessons-daily fan-out: kipi-update.sh did not update instance ASK_AI_consultant: ERROR: could not commit q-system sync' "$T/notify.txt" 2>/dev/null \
+  && ! grep -q '^Fleet learning' "$T/notify.txt" 2>/dev/null \
+  && grep -q 'summary not slacked, the per-instance line(s) above carry the failure' "$T/lessons-daily.log" 2>/dev/null \
+  && ok "fanout-only: the instance line goes out, the summary is logged" \
+  || bad "fanout-only: exit=$JOB_RC, notify: $(cat "$T/notify.txt" 2>/dev/null)"
 rm -rf "$T"
 echo "---"
 echo "passed=$PASS failed=$FAIL"

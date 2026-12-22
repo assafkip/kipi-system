@@ -563,10 +563,6 @@ fi
 # what actually went out.
 PROP_TXT="$PROP"
 [ "$PUBLISH_MODE" = pr ] && [ "$PROP" = "propagated to fleet" ] && PROP_TXT="fleet updated from main"
-MSG="Fleet learning ($(date +%Y-%m-%d)): ${PUB} new lesson(s), ${PROP_TXT}"
-[ "$PUB" -gt 0 ] && [ -n "${TITLES:-}" ] && MSG="$MSG — ${TITLES}"
-[ "$HELD" -gt 0 ] && MSG="$MSG · ${HELD} held for review (possible client data, see lesson-candidates/)"
-[ -n "${LESSON_REFUSED:-}" ] && [ "${LESSON_REFUSED:-0}" != "0" ] && MSG="$MSG · lessons-validator refused changed lesson(s), see log"
 # THE ALERT NAMES WHAT FAILED (ASK-7491). "propagation FAILED, see log" went out
 # 12-18 to 12-21 while one instance failed its own pre-commit each day; the triage
 # lane held it three times as "names no code path" and closed one copy. The
@@ -575,12 +571,22 @@ MSG="Fleet learning ($(date +%Y-%m-%d)): ${PUB} new lesson(s), ${PROP_TXT}"
 # summary the reason hashed with the lesson titles, the hold text and the streak
 # words, so 12-18..12-21 made two tickets for one failure and the next text a
 # third shape. Each line from fanout_failure_reason.py keys the same every day for
-# one instance and one error, so a repeat lands on that instance's open ticket.
+# one instance and one error, so a repeat lands on that instance's open ticket,
+# and that ticket's repeat count is the streak. So the summary then says the
+# failure without the streak words, and goes out only with news of its own
+# (PR 1429 review rounds 1 and 2: the held notice and titles must not be lost,
+# and the failure must not be a second shape beside the instance line).
 PROP_ALERTS=""
 case "$PROP" in "propagate FAILED"*)
   PROP_ALERTS="$(tail -c +"$(( ${PROP_LOG_OFFSET:-0} + 1 ))" "$LOG" 2>/dev/null | python3 "$SKEL/q-system/.q-system/scripts/fanout_failure_reason.py" 2>/dev/null || true)"
-  if [ -n "$PROP_ALERTS" ]; then MSG="$MSG · propagation FAILED: $(printf '%s\n' "$PROP_ALERTS" | grep -c .) alert(s) sent on their own"
-  else MSG="$MSG · propagation FAILED, see log"; fi ;;
+  [ -n "$PROP_ALERTS" ] && PROP_TXT="fleet fan-out failed for $(printf '%s\n' "$PROP_ALERTS" | grep -c .) instance(s), each sent on its own line" ;;
+esac
+MSG="Fleet learning ($(date +%Y-%m-%d)): ${PUB} new lesson(s), ${PROP_TXT}"
+[ "$PUB" -gt 0 ] && [ -n "${TITLES:-}" ] && MSG="$MSG — ${TITLES}"
+[ "$HELD" -gt 0 ] && MSG="$MSG · ${HELD} held for review (possible client data, see lesson-candidates/)"
+[ -n "${LESSON_REFUSED:-}" ] && [ "${LESSON_REFUSED:-0}" != "0" ] && MSG="$MSG · lessons-validator refused changed lesson(s), see log"
+case "$PROP" in "propagate FAILED"*)
+  [ -z "$PROP_ALERTS" ] && MSG="$MSG · propagation FAILED, see log" ;;
 esac
 [ "${PERSIST:-}" = "FAILED" ] && MSG="$MSG · lessons commit FAILED (hook refusal or git error), not persisted, see log"
 [ "$PUBLISH_MODE" = pr ] && [ "${PERSIST:-}" = "FAILED" ] && MSG="$MSG · lessons left in $LREPO"
@@ -600,10 +606,16 @@ while IFS= read -r PROP_ALERT; do
   notify "$PROP_ALERT"
   echo "$(TS) slacked: $PROP_ALERT" >> "$LOG"
 done <<< "$PROP_ALERTS"
-# The summary still goes out on a failure day: it carries the held-for-review
-# notice, the lesson titles and the streak escalation, which the per-instance
-# lines do not (PR 1429 review). It is its own alert shape, as it always was.
-if [ "${QUIET:-0}" = 1 ] && { [ "$PROP" = "propagated to fleet" ] || [ "$PROP" = "fleet already current" ]; } && [ -z "${HOLD:-}" ]; then
+OWN_NEWS=""
+if [ "$PUB" -gt 0 ] || [ "$HELD" -gt 0 ] || [ "${PERSIST:-}" = "FAILED" ] || [ -n "${PUBLISH:-}" ] \
+   || [ -n "${HOLD:-}" ] || [ -n "$LESSONS_FAIL" ] \
+   || { [ -n "${LESSON_REFUSED:-}" ] && [ "${LESSON_REFUSED:-0}" != "0" ]; } \
+   || { [ -n "${SKEL_BRANCH:-}" ] && [ "$SKEL_BRANCH" != "main" ]; }; then
+  OWN_NEWS=1
+fi
+if [ -n "$PROP_ALERTS" ] && [ -z "$OWN_NEWS" ]; then
+  echo "$(TS) summary not slacked, the per-instance line(s) above carry the failure: $MSG" >> "$LOG"
+elif [ "${QUIET:-0}" = 1 ] && { [ "$PROP" = "propagated to fleet" ] || [ "$PROP" = "fleet already current" ]; } && [ -z "${HOLD:-}" ]; then
   echo "$(TS) quiet week: ${PROP_TXT}, nothing new, not slacked" >> "$LOG"
 else
   notify "$MSG"
