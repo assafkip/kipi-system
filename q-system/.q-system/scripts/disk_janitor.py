@@ -660,6 +660,41 @@ def orphan_archived_gate(ctx, path):
     return ("skip-no-archive", "no verified archive recorded by worktree-reaper.py")
 
 
+# ASK-7790. Temp folders that named tests and scripts make, each with the repo file
+# that makes it. On 2026-12-22 the temp folder held 18,615 entries; these prefixes
+# were over 10,000 of them, and no rule matched any. A prefix is listed only with
+# its creator: the reclaim test fails when that file is gone or no longer carries
+# the prefix, so a rename drops the row instead of leaving a match nobody owns.
+TEST_TEMP_PREFIXES = (
+    ("mcpsql-", "q-system/.q-system/tests/test_destructive_op_mcp_sql.py"),
+    ("rtflags-", "q-system/.q-system/tests/test_destructive_op_runtime_flags.py"),
+    ("fleetprefix-", "q-system/.q-system/tests/test_destructive_op_fleet_prefix.py"),
+    ("argvspell-", "q-system/.q-system/tests/test_guard_argv_spellings.py"),
+    ("mrs-home-", "q-system/.q-system/scripts/test_memory_ruling_select.py"),
+    ("ecl-home-", "q-system/.q-system/scripts/test_enforcement_claim_lint.py"),
+    ("ecl-root-", "q-system/.q-system/scripts/test_enforcement_claim_lint.py"),
+    ("started-window-", "q-system/.q-system/scripts/test/test_started_window_evidence.py"),
+    ("arm-new-jobs-", "q-system/.q-system/scripts/test/test-updater-arms-new-jobs.py"),
+    ("kipi-model-gate-pytest-", "plugins/kipi-core/voiceloop/model_gate.py"),
+)
+TEST_TEMP_RE = r"^(?:%s)" % "|".join(re.escape(p) for p, _ in TEST_TEMP_PREFIXES)
+# model_gate.py names its folder after the pytest process that owns it.
+_PID_NAMED_RE = re.compile(r"^kipi-model-gate-pytest-([0-9]+)$")
+
+
+def test_temp_gate(ctx, path):
+    """tmp-test-prefixes: keep a folder that holds a .git anywhere (a test repo or
+    a registered worktree; git, not this rule, decides those), and a pid-named
+    folder whose pid still runs. The age and live-census gates run before this."""
+    m = _PID_NAMED_RE.match(os.path.basename(path))
+    if m and _pid_alive(int(m.group(1))):
+        return ("skip-pid-live", "its creator pid %s is running" % m.group(1))
+    for root, dirs, files in os.walk(path, followlinks=False):
+        if ".git" in dirs or ".git" in files:
+            return ("skip-git", "holds a .git at %s" % os.path.relpath(root, path))
+    return None
+
+
 RULES = [
     # 1 day, not 2: the 2026-09-10 burst was still "young" at the first live dry
     # run and the disk had 6 GB left. A mkdtemp dir a process still uses shows
@@ -670,6 +705,12 @@ RULES = [
          note="python tempfile.mkdtemp leak; 2026-09-10 burst: 8,776 dirs, 16.7 GB"),
     Rule("tmp-pymp", ["{TMP}/T"], match=r"^pymp-", min_age_days=1,
          note="multiprocessing temp dirs left by killed workers"),
+    # ASK-7790: one day untouched in both triggers, never shorter under the floor:
+    # these are fixtures a running suite may still read, and a day is the bound the
+    # 2026-12-22 cleanup used by hand.
+    Rule("tmp-test-prefixes", ["{TMP}/T"], match=TEST_TEMP_RE, min_age_days=1,
+         gate=test_temp_gate,
+         note="ASK-7790: temp folders of named tests; TEST_TEMP_PREFIXES names each creator"),
     # ORDER MATTERS (codex review, PR 841): this must run before tmp-mktemp-shell. That rule
     # matches the same dirs at 7 days and rmtrees them without pruning the repo
     # registration behind wt/, which leaves a stale .git/worktrees entry.
