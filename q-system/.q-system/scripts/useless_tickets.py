@@ -62,9 +62,11 @@ _TAG = re.compile(r"^\[([^\]]+)\]\s*")
 
 def _in_test() -> bool:
     """fleet-health-daily.py's own three-part answer: a test-*.py run by plain python3
-    has no pytest in it, and test-fleet-health-daily.py runs every shipped detector."""
+    has no pytest in it, and test-fleet-health-daily.py runs every shipped detector.
+    A command a test starts has neither, only pytest's variable: `kipi useless-tickets`
+    read the real Linear from its own test until this line (2026-12-22)."""
     argv0 = os.path.basename((getattr(sys, "argv", None) or [""])[0])
-    return "_pytest" in sys.modules or os.environ.get("KIPI_TEST") == "1" or argv0.startswith("test")
+    return "_pytest" in sys.modules or bool(os.environ.get("PYTEST_CURRENT_TEST")) or os.environ.get("KIPI_TEST") == "1" or argv0.startswith("test")
 
 
 def ledger_path() -> Path:
@@ -290,7 +292,8 @@ def judge(issue: dict, gate=None, alerts=None, chief=None) -> dict | None:
     at = dt.datetime.fromisoformat(issue["createdAt"].replace("Z", "+00:00")) if issue.get("createdAt") else None
     why = chief.refusal(gate, title, body, now=at, root=Path.home() / ".config")
     return {"door": door, "line": title, "cause": why, "verdict": "log" if why else "file",
-            "key": chief.cause_key(gate, title)}
+            # The deployed Chief can be a merge behind this file: no key, no fold.
+            "key": chief.cause_key(gate, title) if hasattr(chief, "cause_key") else None}
 
 
 def ingest_closed(ln=None, days: float = WINDOW_DAYS, find=None, judged=None) -> int:
@@ -307,7 +310,11 @@ def ingest_closed(ln=None, days: float = WINDOW_DAYS, find=None, judged=None) ->
     chief = _chief_rule() if judged is None and any(door_of(i) != "kipi" for i in todo) else None
     new = []
     for issue in todo:
-        j = judged(issue) if judged else judge(issue, gate, alerts, chief)
+        try:
+            j = judged(issue) if judged else judge(issue, gate, alerts, chief)
+        except Exception as exc:  # one unreadable ticket must not cost every other row
+            print(f"useless-tickets: {issue['identifier']} not judged ({exc.__class__.__name__}: {exc})", file=sys.stderr)
+            continue
         if j and j["verdict"] != "file":
             find = find or _finder()
             tag = _TAG.match(j["line"])

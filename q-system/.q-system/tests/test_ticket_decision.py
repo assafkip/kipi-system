@@ -185,9 +185,9 @@ ATTACH = next(r["line"] for r in LINES if gate.ticket_decision(r["line"])["verdi
 def test_news_about_an_open_ticket_is_one_comment_on_it(door):
     before = door.comments
     code, said = a2l.file_alert(ATTACH, now=1000.0)
-    assert door.created == 0 and said.startswith("commented on ASK-"), said
+    assert door.created == 0 and "comment added" in said and a2l.ticket_named(said), said
     code, said = a2l.file_alert(ATTACH, now=1060.0)
-    assert door.created == 0 and said.startswith("already on ASK-"), said
+    assert door.created == 0 and said.startswith("repeat #2 on ASK-") and a2l.ticket_named(said), said
     assert door.comments == before + 1
 
 
@@ -195,6 +195,33 @@ def test_news_about_a_closed_ticket_is_a_log_line(door):
     door.state_type = "completed"
     code, said = a2l.file_alert(ATTACH, now=1000.0)
     assert door.created == 0 and "is closed" in said and "is closed" in door.noise()
+
+
+@pytest.mark.parametrize("tid", ["ASK-7492", "ASK-7809"])
+def test_a_stuck_pr_with_no_ticket_is_logged_and_never_sent_with_a_null_id(tid, door):
+    """PR #1479 second seat: the line's only ref is its own rule, "(ASK-6798)"."""
+    d = gate.ticket_decision(LINE[tid])
+    assert (d["verdict"], d["family"], d["ref"]) == ("log", "stall-sweep-no-ticket", None)
+    code, said = a2l.file_alert(LINE[tid], now=1000.0)
+    assert code == a2l.EXIT_OK and a2l.logged_by_rule(said) and door.noise(), said
+
+
+def test_the_stuck_pr_sweep_starts_its_countdown_on_a_logged_line():
+    sweep, answer = _load("sweep_decision", "stall-sweep.py"), {}
+    pr = {"repo": "assafkip/x", "number": 2, "url": "u", "headRefName": "b", "title": "t", "body": ""}
+
+    class P:
+        returncode, stderr = 0, ""
+
+        def __init__(self):
+            self.stdout = answer["out"]
+    run = lambda *a, **k: P()  # noqa: E731
+    answer["out"] = "alert-to-linear: refused (no builder target, RULE-X), logged to /n: x\n"
+    assert sweep.file_pr_line(pr, "no commit in 24h", run=run)[0] == "in noise.log"
+    answer["out"] = "alert-to-linear: repeat #1 on ASK-7109 (comment added; opened no ticket): x\n"
+    assert sweep.file_pr_line(pr, "no commit in 24h", run=run)[0] == "ASK-7109"
+    answer["out"] = "alert-to-linear: suppressed (noise), x\n"
+    assert sweep.file_pr_line(pr, "no commit in 24h", run=run)[0] == ""
 
 
 # --- the registry lint ------------------------------------------------------
@@ -265,6 +292,26 @@ def test_a_canceled_useless_ticket_is_recorded_once_with_its_producer(ledger):
     (r,) = ut.read()
     assert (r["ticket"], r["action"]) == ("ASK-7895", "canceled")
     assert r["producer"].endswith("launchd-health-check.py") and r["cause"]
+
+
+def test_one_ticket_that_cannot_be_judged_costs_no_other_row(ledger, capsys):
+    board = Board([_ticket("ASK-40", "x"), _ticket("ASK-41", LINE["ASK-7901"])])
+
+    def judged(issue):
+        if issue["identifier"] == "ASK-40":
+            raise AttributeError("no attribute 'cause_key'")
+        return ut.judge(issue, gate, a2l)
+    assert ut.ingest_closed(board, find=lambda line: "", judged=judged) == 1
+    assert "ASK-40 not judged" in capsys.readouterr().err
+
+
+def test_a_deployed_chief_one_merge_behind_still_judges_its_lines():
+    class Old:
+        @staticmethod
+        def refusal(gate, title, body, now=None, root=None):
+            return "machine-condition: x"
+    j = ut.judge({"identifier": "ASK-1", "title": "Lifeguard: x", "description": "producer: chief-jobs"}, gate, a2l, Old)
+    assert (j["verdict"], j["key"]) == ("log", None)
 
 
 def test_the_ranking_counts_refused_lines_and_opened_tickets_together(ledger):

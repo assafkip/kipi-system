@@ -46,7 +46,7 @@
   "id": "ASK-7459",
   "door": "chief",
   "want": "no-new-ticket",
-  "line": "chief-bot:chief.chief-alert:543f78ae: telegram ryan: 5 polls in a row failed (BotError). His messages wait unconsumed and run when it is fixed."
+  "line": "chief-bot:chief.chief-alert:543f78ae: telegram Person A: 5 polls in a row failed (BotError). His messages wait unconsumed and run when it is fixed."
  },
  {
   "id": "ASK-7460",
@@ -70,7 +70,7 @@
   "id": "ASK-7468",
   "door": "chief",
   "want": "ticket",
-  "line": "chief-bot:chief.chief-alert:173e7d80: telegram ryan: a turn failed (tg:ryan:8): claude exited 1: Warning: claude.ai MCP servers blocked by enterprise policy: claude.ai Google Slides, claude.ai Vercel, claude.ai Supabase"
+  "line": "chief-bot:chief.chief-alert:173e7d80: telegram Person A: a turn failed (tg:Person A:8): claude exited 1: Warning: claude.ai MCP servers blocked by enterprise policy: claude.ai Google Slides, claude.ai Vercel, claude.ai Supabase"
  },
  {
   "id": "ASK-7477",
@@ -252,7 +252,7 @@
   "id": "ASK-7802",
   "door": "chief",
   "want": "no-new-ticket",
-  "line": "chief-bot:chief.chief-alert:e9474c5c: chief deploy: /Users/assafkipnis/projects/chief holds own copies of incoming paths (CLAUDE.md). They were kept and the human checkout was not moved. Filed owner:sana in project Chief: the fleet worker"
+  "line": "chief-bot:chief.chief-alert:e9474c5c: chief deploy: /Users/x/projects/chief holds own copies of incoming paths (CLAUDE.md). They were kept and the human checkout was not moved. Filed owner:sana in project Chief: the fleet worker"
  },
  {
   "id": "ASK-7822",
@@ -444,7 +444,7 @@
   "id": "ASK-6403",
   "door": "kipi",
   "want": "ticket",
-  "line": "[consulting] ASK-6395 deploy gap: PR #778 (c7e60d6b, daily podcast roundup also to Threads) is merged and on the ask-content-engine runner, but launchd io.askconsulting.podcast-social runs run_daily_social.sh from the running checkout ~/projects/consulting, whose main is 147 behind origin/main (last 'Merge origin/main into the running checkout' 2026-11-17). Until that merge lands, the 09:00 PT job posts X only. Next step: the Sana deploy that merges origin/main into the running checkout (ASK-5354 pattern); then verify with daily_social_publer.py --drafts-file dry run showing targets x + thread",
+  "line": "[consulting] ASK-6395 deploy gap: PR #778 (c7e60d6b, daily podcast roundup also to Threads) is merged and on the ask-content-engine runner, but launchd io.askconsulting.podcast-social runs run_daily_social.sh from the running checkout ~/projects/consulting, whose main is 147 behind origin/main (last 'Merge origin/main into the running checkout' 2026-11-17). Until that merge lands, the 09:00 PT job posts X only. Next step: the Sana deploy that merges origin/main into the running checkout (ASK-5354 pattern); then verify with daily_social_publer.py --drafts-file dry run showing targets x + threads.",
   "pr": true
  },
  {
@@ -472,7 +472,7 @@
   "id": "ASK-7028",
   "door": "kipi",
   "want": "ticket",
-  "line": "[consulting] checkout-drift DRIFT: the running checkout /Users/assafkipnis/projects/consulting (branch main) has 83 CODE file(s) and 268 file(s) in total differing from origin/main (was drift; same weekday last week: 851; fetch ok). land.py plan: CLEAN 208, DIVERGED 0, STATE 1, BLOCKED 2, refused 3. Code: plugins/kipi-dsse/.claude-plugin/plugin.json, plugins/kipi-dsse/scripts/issue_findings.py, plugins/kipi-dsse/tests/test_defer_fix_now.py, plugins/prd-os/.claude-plugin/plugin.json, plugins/prd-os/scripts/prd_runner.py, plugins/prd-os/tests/test_spillover_fix_now.py, q-system/.q-system/capabil",
+  "line": "[consulting] checkout-drift DRIFT: the running checkout /Users/x/projects/consulting (branch main) has 83 CODE file(s) and 268 file(s) in total differing from origin/main (was drift; same weekday last week: 851; fetch ok). land.py plan: CLEAN 208, DIVERGED 0, STATE 1, BLOCKED 2, refused 3. Code: plugins/kipi-dsse/.claude-plugin/plugin.json, plugins/kipi-dsse/scripts/issue_findings.py, plugins/kipi-dsse/tests/test_defer_fix_now.py, plugins/prd-os/.claude-plugin/plugin.json, plugins/prd-os/scripts/prd_runner.py, plugins/prd-os/tests/test_spillover_fix_now.py, q-system/.q-system/capability/expected_tests/gates__rule-gate__test_repin_protected.py.json, q-system/.q-system/capability/expected_tests/q-system__.q-system__tests__test_stall_check.py.json, q-system/.q-system/capability/skeleton_only/gates__rule-gate__test_repin_protected.py.json, q-system/.q-system/hooks/destructive-op-deny.sh, q-system/.q-system/job-checkouts.json, q-system/.q-system/proposals/ask-6833-amber-press.json, q-system/.q-system/proposals/ask-6833-sal-target.json, q-system/.q-system/scripts/alert-to-linear.py, q-system/.q-system/scripts/cap-ladder.py and 68 more. Row: /Users/x/projects/consulting/q-consult/output/checkout-drift/checkout-drift-2026-12-13.jsonl",
   "pr": true
  },
  {
@@ -486,7 +486,7 @@
   "id": "ASK-7071",
   "door": "kipi",
   "want": "ticket",
-  "line": "[unknown-project] Lessons drift (2026-12-14)\nASK_AI_consultant has 10 the skeleton lacks and 0 that differ (18 more are just behind):\n  absent   q-system/.q-system/scripts/merge-duplicate-def-check.py\n  absent   q-system/.q-system/scripts/spill.py\n  absent   q-system/lessons/a-decoder-returning-none-for-every-field-is-a-wrong-decoder.md\n  absent   q-system/lessons/a-graceful-refusal-is-a-claim-about-your-own-wiring-and.md\n  absent   q-system/lessons/a-guard-that-enumerates-by-hand-only-sees-what-was-remembered.md\n  absent   q-system/lessons/a-value-compared-to-its-own-source-proves-only-self-a",
+  "line": "[unknown-project] Lessons drift (2026-12-14)\nASK_AI_consultant has 10 the skeleton lacks and 0 that differ (18 more are just behind):\n  absent   q-system/.q-system/scripts/merge-duplicate-def-check.py\n  absent   q-system/.q-system/scripts/spill.py\n  absent   q-system/lessons/a-decoder-returning-none-for-every-field-is-a-wrong-decoder.md\n  absent   q-system/lessons/a-graceful-refusal-is-a-claim-about-your-own-wiring-and.md\n  absent   q-system/lessons/a-guard-that-enumerates-by-hand-only-sees-what-was-remembered.md\n  absent   q-system/lessons/a-value-compared-to-its-own-source-proves-only-self-agreement.md\n  absent   q-system/lessons/attribution-is-read-never-reconstructed.md\n  absent   q-system/lessons/put-the-guard-where-the-class-lives-not-where-the-instance-was.md\n  absent   q-system/lessons/the-fix-you-are-building-does-not-protect-the-tree-you-build-it-in.md\n  absent   q-system/lessons/the-mode-production-runs-in-is-the-mode-nothing-tests.md\npropagation: streak 0, 14 escalations in 30d",
   "pr": true
  },
  {
@@ -514,7 +514,7 @@
   "id": "ASK-7416",
   "door": "kipi",
   "want": "ticket",
-  "line": "[kipi-system] pr-owner: assafkip/ASK_AI_consultant PR #956 (https://github.com/assafkip/ASK_AI_consultant/pull/956) at 126543a7, decision review: a write of pr-owner's own did not take (review): review exited 143 (log /Users/assafkipnis/.local/state/kipi/pr-owner/reviews/assafkip_ASK_AI_consultant-pr-956.log):  this run, so no round spent; partial output kept at /Users/assafkipnis/.config/kipi/pr-reviews/assafkip_ASK_AI_consultant__pr-956-20261219-121113.md.no-verdict. Why it was asked: CI green, no reviewer verdict at this head. pr-owner never closes a PR because its own write failed. Decide ",
+  "line": "[kipi-system] pr-owner: assafkip/ASK_AI_consultant PR #956 (https://github.com/assafkip/ASK_AI_consultant/pull/956) at 126543a7, decision review: a write of pr-owner's own did not take (review): review exited 143 (log /Users/x/.local/state/kipi/pr-owner/reviews/assafkip_ASK_AI_consultant-pr-956.log):  this run, so no round spent; partial output kept at /Users/x/.config/kipi/pr-reviews/assafkip_ASK_AI_consultant__pr-956-20261219-121113.md.no-verdict. Why it was asked: CI green, no reviewer verdict at this head. pr-owner never closes a PR because its own write failed. Decide what fixes the cause (the GitHub token or its scope, Linear, the reviewer), then record why on this ticket. Dedup key refkipmoojpugjghinn.",
   "pr": true
  },
  {
@@ -545,7 +545,7 @@
   "id": "ASK-7449",
   "door": "kipi",
   "want": "no-new-ticket",
-  "line": "[kipi-system] checkout-follow dirty for kipi-system (/Users/assafkipnis/projects/kipi-system): 1 behind origin/main, not moved: tracked changes outside allow_dirty, so something writes inside this run checkout: CLAUDE.md"
+  "line": "[kipi-system] checkout-follow dirty for kipi-system (/Users/x/projects/kipi-system): 1 behind origin/main, not moved: tracked changes outside allow_dirty, so something writes inside this run checkout: CLAUDE.md"
  },
  {
   "id": "ASK-7474",
@@ -581,7 +581,7 @@
   "id": "ASK-7482",
   "door": "kipi",
   "want": "no-new-ticket",
-  "line": "[kipi-system] checkout-follow dirty for kipi-system (/Users/assafkipnis/projects/kipi-system): 1 behind origin/main, not moved: tracked changes outside allow_dirty, so something writes inside this run checkout: CLAUDE.md"
+  "line": "[kipi-system] checkout-follow dirty for kipi-system (/Users/x/projects/kipi-system): 1 behind origin/main, not moved: tracked changes outside allow_dirty, so something writes inside this run checkout: CLAUDE.md"
  },
  {
   "id": "ASK-7488",
@@ -605,13 +605,13 @@
   "id": "ASK-7492",
   "door": "kipi",
   "want": "no-new-ticket",
-  "line": "[kipi-system] stall-sweep: assafkip/client-b-setup PR #2 (https://github.com/assafkip/client-b-setup/pull/2) is stuck: no commit, review or check run in 24h, and no lane marker or live worker run on its ticket; neither review-redrive.py nor cap-ladder.py selects it; its repo has no instance-registry.json row and no sana/ PR, so the sweep reports it and never closes it. Fix it, merge it or close it, and record why on the PR. Push to it, or run lane-mark.py start its ticket --pr assafkip/client-b-setup#2, to keep it. Otherwise stall-sweep.py (com.kipi.stall-sweep) closes it 72h after this line, "
+  "line": "[kipi-system] stall-sweep: assafkip/client-b-setup PR #2 (https://github.com/assafkip/client-b-setup/pull/2) is stuck: no commit, review or check run in 24h, and no lane marker or live worker run on its ticket; neither review-redrive.py nor cap-ladder.py selects it; its repo has no instance-registry.json row and no sana/ PR, so the sweep reports it and never closes it. Fix it, merge it or close it, and record why on the PR. Push to it, or run lane-mark.py start its ticket --pr assafkip/client-b-setup#2, to keep it. Otherwise stall-sweep.py (com.kipi.stall-sweep) closes it 72h after this line, branch kept (ASK-6798). Dedup key refjlsqsrttngsogrng."
  },
  {
   "id": "ASK-7514",
   "door": "kipi",
   "want": "no-new-ticket",
-  "line": "[kipi-system] checkout-follow dirty for kipi-system (/Users/assafkipnis/projects/kipi-system): 1 behind origin/main, not moved: tracked changes outside allow_dirty, so something writes inside this run checkout: CLAUDE.md"
+  "line": "[kipi-system] checkout-follow dirty for kipi-system (/Users/x/projects/kipi-system): 1 behind origin/main, not moved: tracked changes outside allow_dirty, so something writes inside this run checkout: CLAUDE.md"
  },
  {
   "id": "ASK-7515",
@@ -683,7 +683,7 @@
   "id": "ASK-7803",
   "door": "kipi",
   "want": "no-new-ticket",
-  "line": "[disk-floor] Free disk space on this Mac is under the 10 GB floor after the worktree reaper ran. Numbers and the kept worktrees are in ~/.config/kipi/worktree-reaper.out Kept 110 worktrees, 10.3 GB in all. Largest first: 487 MB review-trees/assafkip_ASK_AI_consultant__pr-956 (PR #956 is open); 486 MB worktrees/ask-7109 (has uncommitted or untracked files; a PR for it is open); 484 MB worktrees/ask-7537 (touched 5.0h ago); 484 MB worktrees/ask-7385 (touched 1.7h ago); 483 MB worktrees/ask-7580 (touched 4.1h ago); 480 MB worktrees/ask-7536 (touched 4.5h ago); 480 MB worktrees/ask-7494 (touched 3"
+  "line": "[disk-floor] Free disk space on this Mac is under the 10 GB floor after the worktree reaper ran. Numbers and the kept worktrees are in ~/.config/kipi/worktree-reaper.out Kept 110 worktrees, 10.3 GB in all. Largest first: 487 MB review-trees/assafkip_ASK_AI_consultant__pr-956 (PR #956 is open); 486 MB worktrees/ask-7109 (has uncommitted or untracked files; a PR for it is open); 484 MB worktrees/ask-7537 (touched 5.0h ago); 484 MB worktrees/ask-7385 (touched 1.7h ago); 483 MB worktrees/ask-7580 (touched 4.1h ago); 480 MB worktrees/ask-7536 (touched 4.5h ago); 480 MB worktrees/ask-7494 (touched 3.8h ago); 480 MB worktrees/ask-7495 (touched 5.9h ago); 479 MB worktrees/ask-7584 (touched 2.7h ago); 479 MB worktrees/ask-7523 (touched 5.3h ago); 100 more. Full list: /Users/x/.config/kipi/worktree-reaper-kept.txt"
  },
  {
   "id": "ASK-7805",
@@ -707,7 +707,7 @@
   "id": "ASK-7809",
   "door": "kipi",
   "want": "no-new-ticket",
-  "line": "[kipi-system] stall-sweep: assafkip/kipi-system PR #1090 (https://github.com/assafkip/kipi-system/pull/1090) is stuck: no commit, review or check run in 243h, and no lane marker or live worker run on its ticket; neither review-redrive.py nor cap-ladder.py selects it; its head is not a branch of this repo, so the sweep reports it and never closes it. Fix it, merge it or close it, and record why on the PR. Push to it, or run lane-mark.py start its ticket --pr assafkip/kipi-system#1090, to keep it. Otherwise stall-sweep.py (com.kipi.stall-sweep) closes it 72h after this line, branch kept (ASK-679"
+  "line": "[kipi-system] stall-sweep: assafkip/kipi-system PR #1090 (https://github.com/assafkip/kipi-system/pull/1090) is stuck: no commit, review or check run in 243h, and no lane marker or live worker run on its ticket; neither review-redrive.py nor cap-ladder.py selects it; its head is not a branch of this repo, so the sweep reports it and never closes it. Fix it, merge it or close it, and record why on the PR. Push to it, or run lane-mark.py start its ticket --pr assafkip/kipi-system#1090, to keep it. Otherwise stall-sweep.py (com.kipi.stall-sweep) closes it 72h after this line, branch kept (ASK-6798). Dedup key refmjtsmmqnnlnlqtlg."
  },
  {
   "id": "ASK-7810",
@@ -755,7 +755,7 @@
   "id": "ASK-7817",
   "door": "kipi",
   "want": "no-new-ticket",
-  "line": "[kipi-system] converge ASK-7587: APPROVE WITH NITS after 1 round(s), PR #1048 approved and its receipt landed, but origin's head 48285bf6a538 carries no live reviewer approval (state: none), and converge will not copy one onto a head that is already live. kipi/reviewer-approved is not green on the head, so it will NOT merge by itself. Needs a review of that head: bash /Users/assafkipnis/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/pr-review-agent.sh 1048 --issue ASK-7587 --post"
+  "line": "[kipi-system] converge ASK-7587: APPROVE WITH NITS after 1 round(s), PR #1048 approved and its receipt landed, but origin's head 48285bf6a538 carries no live reviewer approval (state: none), and converge will not copy one onto a head that is already live. kipi/reviewer-approved is not green on the head, so it will NOT merge by itself. Needs a review of that head: bash /Users/x/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/pr-review-agent.sh 1048 --issue ASK-7587 --post"
  },
  {
   "id": "ASK-7818",
@@ -803,7 +803,7 @@
   "id": "ASK-7852",
   "door": "kipi",
   "want": "no-new-ticket",
-  "line": "[kipi-system] checkout-follow dirty for kipi-system (/Users/assafkipnis/projects/kipi-system): 1 behind origin/main, not moved: tracked changes outside allow_dirty, so something writes inside this run checkout: CLAUDE.md"
+  "line": "[kipi-system] checkout-follow dirty for kipi-system (/Users/x/projects/kipi-system): 1 behind origin/main, not moved: tracked changes outside allow_dirty, so something writes inside this run checkout: CLAUDE.md"
  },
  {
   "id": "ASK-7856",
@@ -815,7 +815,7 @@
   "id": "ASK-7857",
   "door": "kipi",
   "want": "no-new-ticket",
-  "line": "[kipi-system] checkout-follow dirty for kipi-system (/Users/assafkipnis/projects/kipi-system): 1 behind origin/main, not moved: tracked changes outside allow_dirty, so something writes inside this run checkout: CLAUDE.md"
+  "line": "[kipi-system] checkout-follow dirty for kipi-system (/Users/x/projects/kipi-system): 1 behind origin/main, not moved: tracked changes outside allow_dirty, so something writes inside this run checkout: CLAUDE.md"
  },
  {
   "id": "ASK-7858",
@@ -857,7 +857,7 @@
   "id": "ASK-7895",
   "door": "kipi",
   "want": "no-new-ticket",
-  "line": "[kipi-system] launchd watchdog: 25 job issue(s) -- com.accountant.daily_books (exit 1), com.ask.pipeline-report (exit 1), com.chief.brief (exit 1), com.chief.deploy (exit 3), com.chief.respond (exit 3), com.chief.touch_pings (exit 1), com.cole.mentions (exit 1), com.home.afternoon (exit 1), com.home.brief (exit 1), com.kipi.review-outcome-watch (exit 1), com.kipi.weekly-improve (exit 1), com.triage.stuck (exit 1), io.askconsulting.ask-base44-board (exit 1), io.askconsulting.ask-crm-morning-refresh (exit 1), io.askconsulting.ask-influencer-hourly (exit 1), io.askconsulting.ask-problem-bank (exi"
+  "line": "[kipi-system] launchd watchdog: 25 job issue(s) -- com.accountant.daily_books (exit 1), com.ask.pipeline-report (exit 1), com.chief.brief (exit 1), com.chief.deploy (exit 3), com.chief.respond (exit 3), com.chief.touch_pings (exit 1), com.cole.mentions (exit 1), com.home.afternoon (exit 1), com.home.brief (exit 1), com.kipi.review-outcome-watch (exit 1), com.kipi.weekly-improve (exit 1), com.triage.stuck (exit 1), io.askconsulting.ask-base44-board (exit 1), io.askconsulting.ask-crm-morning-refresh (exit 1), io.askconsulting.ask-influencer-hourly (exit 1), io.askconsulting.ask-problem-bank (exit 2), io.askconsulting.ask-threat-signals (exit 1), io.askconsulting.ask-trigger-watch (exit 2), io.askconsulting.content-engine (exit 1), io.askconsulting.podcast-daily (exit 1), io.askconsulting.podcast-delivery-watch (exit 1), com.accountant. (7 installed job(s) in a family neither watched nor denylisted), com.leads. (2 installed job(s) in a family neither watched nor denylisted), com.learned. (3 installed job(s) in a family neither watched nor denylisted), homebrew.mxcl. (1 installed job(s) in a family neither watched nor denylisted) [NOT filed to Linear: 8]"
  },
  {
   "id": "ASK-7901",

@@ -1172,6 +1172,11 @@ def file_pr_line(pr: dict, why: str, run=subprocess.run) -> tuple:
     p = run(["bash", notify, pr_line_text(pr, why, po.alert_ref(pr_key(pr)))],
             capture_output=True, text=True, timeout=120)
     ident = po.filed_ticket(p.stdout or "") if p.returncode == 0 else ""
+    if not ident and p.returncode == 0 and any(
+            po.alert_sink().logged_by_rule(ln.removeprefix("alert-to-linear: ")) for ln in (p.stdout or "").splitlines()[:1]):
+        # A stuck PR with no ticket opens none (ASK-7789); its line in noise.log is the
+        # record. Without this the 72h close never starts and the PR stays stuck for good.
+        ident = "in noise.log"
     if not ident:
         return "", f"line not filed ({' '.join((p.stderr or p.stdout or '').split())[-160:]})"
     return ident, f"line {ident}"

@@ -1370,6 +1370,12 @@ _TICKET_LINE = re.compile(
     r"^(?:filed|repeat #\d+ on|digested into) ([A-Z][A-Z0-9]*-\d+)\b")
 
 
+def logged_by_rule(line: str) -> bool:
+    """The rule judged this line and kept it in noise.log with its cause: a record, with
+    no ticket. A caller that waits for one before it acts must accept this too."""
+    return (line or "").startswith("refused (no builder target")
+
+
 def ticket_named(line: str) -> str:
     """The ticket this sink line names for its alert, or ""."""
     m = _TICKET_LINE.match(line or "")
@@ -1560,13 +1566,17 @@ def _tell_founder(message: str, d: dict, now: float) -> tuple[int, str]:
 def _attach(message: str, fp: str, ln, d: dict, now: float) -> tuple[int, str]:
     """News about work a ticket already tracks goes on that ticket, once per
     shape per quiet window. Measured 2026-12-22: 48 of 60 lines that should not
-    have opened a ticket repeated an open cause or pointed at existing work."""
+    have opened a ticket repeated an open cause or pointed at existing work.
+    The answer uses the door's own words ("repeat #N on ASK-n"), because
+    ticket_named() is how pr-owner and stall-sweep know the line was recorded."""
     ref = d["ref"]
     logged = f"logged to {_noise_log_path()}: {title_for(message)}"
     prior = _read_state(fp)
+    n = int(prior.get("attached_count") or 0) + 1
     if prior.get("attached_at") and now - float(prior["attached_at"]) < REPEAT_COMMENT_AFTER_HOURS * 3600:
+        _write_state(fp, {**prior, "attached_count": n})
         _log_noise(f"[attached] {message} :: {d['refused']}; {ref} has it", now)
-        return EXIT_OK, f"already on {ref}; {logged}"
+        return EXIT_OK, f"repeat #{n} on {ref} (counted; opened no ticket), {logged}"
     try:
         issue = (ln.graphql(ISSUE_STATE_QUERY, {"id": ref}) or {}).get("issue") or {}
         if not ticket_is_open(issue):
@@ -1575,9 +1585,9 @@ def _attach(message: str, fp: str, ln, d: dict, now: float) -> tuple[int, str]:
         ln.graphql(COMMENT_CREATE, {"input": {"issueId": issue["id"], "body": f"```\n{message}\n```"}})
     except Exception as exc:
         return EXIT_FAILED, f"comment on {ref} failed ({exc}); NOT filed: {message}"
-    _write_state(fp, {**prior, "attached_at": now, "attached_to": ref})
+    _write_state(fp, {**prior, "attached_at": now, "attached_to": ref, "attached_count": n})
     _log_noise(f"[attached] {message} :: {d['refused']}; {ref} has it", now)
-    return EXIT_OK, f"commented on {ref}, opened no ticket: {title_for(message)}"
+    return EXIT_OK, f"repeat #{n} on {ref} (comment added; opened no ticket): {title_for(message)}"
 
 
 _HERE_SCRIPTS = os.path.dirname(os.path.abspath(__file__))

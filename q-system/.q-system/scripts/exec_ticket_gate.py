@@ -526,6 +526,10 @@ def ticket_decision(line: str, body: str = "", exempt: bool = False, path=None) 
         if f.get("yields_to_defect") and names_defect(line):
             continue
         ref = re.findall(r"\bASK-\d+\b", _TICKET_PAREN.sub(" ", line)) if f["verdict"] == "attach" else []
+        if f["verdict"] == "attach" and not ref:
+            # stall-sweep on a PR with no ticket names only its own rule, "(ASK-6798)".
+            # There is nothing to comment on, so the next family judges the line.
+            continue
         return {**out, "verdict": f["verdict"], "family": f["id"], "builds": f.get("builds"),
                 "key": f.get("key"), "say": f.get("say"), "clears": f.get("clears"),
                 "ref": ref[0] if ref else None,
