@@ -298,7 +298,9 @@ ok "G9b: --gate-only on a head the record does not approve posts nothing"
 
 # G8. The gate's own files are HIGH risk (ASK-7787): #1413 and #1422 changed
 # cap-ladder.py and merged on one model's approval. A neighbour script stays normal.
-for gp in review-tier.py review-risk-lib.sh approved_waits.py arm-automerge.sh cap-ladder.py pr-owner.py; do
+for gp in review-tier.py review-risk-lib.sh approved_waits.py arm-automerge.sh cap-ladder.py pr-owner.py \
+          repo-slug-lib.sh review-rounds.py review-redrive.py pr-verdict-lib.sh reviewer-floor.sh \
+          review-cap-decide.py receipt-carry-approval.sh; do
   printf 'q-system/.q-system/scripts/%s\n' "$gp" > "$WORK/gate-paths"
   out="$(python3 "$SK/scripts/review-tier.py" --risk --paths-file "$WORK/gate-paths" --sha abc 2>&1)"; rc=$?
   [ "$rc" = 11 ] && case "$out" in *review_gate*) : ;; *) false ;; esac \
@@ -307,6 +309,6 @@ done
 printf 'q-system/.q-system/scripts/review-lean-lib.sh\n' > "$WORK/gate-paths"
 python3 "$SK/scripts/review-tier.py" --risk --paths-file "$WORK/gate-paths" --sha abc >/dev/null 2>&1 \
   || fail "G8: a neighbour script became HIGH"
-ok "G8: the six gate files are HIGH review_gate; a neighbour script stays normal"
+ok "G8: the gate files and the files it reads its inputs through are HIGH review_gate; a neighbour stays normal"
 
 echo "PASS: $PASS cases"

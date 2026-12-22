@@ -42,7 +42,11 @@
   </array>
   <key>StartCalendarInterval</key><dict><key>Hour</key><integer>8</integer><key>Minute</key><integer>0</integer></dict>
   <key>RunAtLoad</key><false/>
-  <key>StandardOutPath</key><string>__KIPI_REPO__/q-system/output/lessons-daily.out</string>
-  <key>StandardErrorPath</key><string>__KIPI_REPO__/q-system/output/lessons-daily.err</string>
+  <!-- Logs live outside the checkout (ASK-6093): launchd opens these before the
+       script runs, and the tracked q-system/output/lessons-daily.out it used to
+       append to kept the shared checkout dirty and is one of the two holds on
+       pinning this job (job-checkouts.json). -->
+  <key>StandardOutPath</key><string>__HOME__/.config/kipi/logs/lessons-daily.out</string>
+  <key>StandardErrorPath</key><string>__HOME__/.config/kipi/logs/lessons-daily.err</string>
 </dict>
 </plist>

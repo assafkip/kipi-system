@@ -3040,6 +3040,71 @@ def read_reach_audit():
             for r in parsed if isinstance(r, dict) and r.get("name")}
 
 
+# THE SYNC LOG'S OWN WORDS (ASK-3678, 2026-12-22).
+#
+# why: on a WOULD-SYNC audit the finding said "Reason still unknown" while the
+# reason sat in the sync log of the same morning: lessons-daily.sh's fan-out log
+# had "ERROR: could not commit q-system sync; verify.sh FAILED ... failing
+# tests: ..." for the consulting instance on 12-18 to 12-21. The log is read,
+# never parsed twice: fanout_failure_reason.py (the fan-out alert's reader) is
+# called as a command on the run's slice. The slice is the one
+# "=== Kipi System Update ===" block whose first timestamped line after its
+# Summary is the moment kipi-update.sh wrote the history row (same second on
+# 12-17 and 12-21). No such block, no reason: the old wording stays.
+LESSONS_LOG = Path(os.environ.get("KIPI_LESSONS_LOG")
+                   or Path.home() / "projects" / "kipi-system" / "q-system" / "output"
+                   / "lessons-daily.log")
+SWEEP_LOG_SLACK_S = 600
+_LOG_TS = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d{4}) ")
+
+
+def sweep_log_block(row: dict, path=None) -> str:
+    """The updater's output for the sweep `row` records, or "" when the log
+    cannot show it (no log, no ts, no block closing within the slack)."""
+    try:
+        ts = datetime.strptime(str(row.get("ts")), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        lines = Path(path or LESSONS_LOG).read_text(encoding="utf-8", errors="replace").splitlines()
+    except (OSError, ValueError):
+        return ""
+    start, summary = None, False
+    for i, line in enumerate(lines):
+        if line.startswith("=== Kipi System Update ==="):
+            start, summary = i, False
+        elif start is not None and line.startswith("=== Summary ==="):
+            summary = True
+        elif start is not None and summary and _LOG_TS.match(line):
+            end = datetime.strptime(_LOG_TS.match(line).group(1), "%Y-%m-%dT%H:%M:%S%z")
+            if -60 <= (end - ts).total_seconds() <= SWEEP_LOG_SLACK_S:
+                return "\n".join(lines[start:i])
+            start = None
+    return ""
+
+
+def sweep_log_reason(name: str, block: str) -> str:
+    """fanout_failure_reason.py's line for `name` in this run's log, or ""."""
+    if not block:
+        return ""
+    try:
+        res = subprocess.run([sys.executable, str(HERE / "fanout_failure_reason.py")],
+                             input=block, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    word = re.compile(rf"(?<![\w-]){re.escape(name)}(?![\w-])")
+    for line in (res.stdout or "").splitlines():
+        if word.search(line):
+            return line.strip()[:500]
+    return ""
+
+
+def sweep_passed(name: str, block: str) -> bool:
+    """True only on evidence: the run has a section for `name` and does not
+    list it under NOT UPDATED. A run that never reached it is not a pass."""
+    if not re.search(rf"^--- {re.escape(name)} \(", block or "", re.M):
+        return False
+    listed = block.split("NOT UPDATED", 1)[1] if "NOT UPDATED" in block else ""
+    return not re.search(rf"^\s+- {re.escape(name)} \(", listed, re.M)
+
+
 # NO "correct refusal" suppression any more (ASK-3678, 2026-12-21). It skipped a
 # regression whose only blockers were `founder` / `never-commit` paths, on the
 # theory that the person clears them. Nothing reads BLOCKED-FOUNDER and acts:
@@ -3056,7 +3121,7 @@ PERSON_FILE_LINE = (
     "staged before the run, or record in this issue why it cannot.")
 
 
-def _reach_reason(audited: dict) -> str:
+def _reach_reason(audited: dict, log_line: str = "") -> str:
     """The audit's own verdict and blocking paths, as the finding's VOLATILE text.
 
     So the reader does not have to re-run the audit the Action line names. That
@@ -3081,6 +3146,8 @@ def _reach_reason(audited: dict) -> str:
         detail = paths
     elif red:
         detail = f"red gate: {red}"
+    elif verdict == "WOULD-SYNC" and log_line:
+        detail = f"nothing blocks it NOW; the sync log of that sweep names the failure: {log_line}"
     elif verdict == "WOULD-SYNC":
         # Measured 2026-12-16: 8 of 9 regression findings land here. The audit
         # replicates ONE refusal, kipi-update.sh's dirty-tree guard, so a sweep
@@ -3099,7 +3166,9 @@ def _reach_reason(audited: dict) -> str:
             f"{verdict} - {detail}.\n" + (f"\n{PERSON_FILE_LINE}\n" if person else ""))
 
 
-def sweep_findings(rows, reach=None) -> list:
+def sweep_findings(rows, reach=None, log_block=None) -> list:
+    """`log_block` (sweep_log_block in production, None in a test that does
+    not give one) reads the latest run's sync log for the reason."""
     # An --only run measures one instance; it says nothing about the fleet.
     rows = [r for r in rows if not r.get("only")]
     if not rows:
@@ -3120,6 +3189,7 @@ def sweep_findings(rows, reach=None) -> list:
     # One row per sweep of THIS mode, oldest first. A dry row is never compared
     # with a real one.
     same_mode = [r for r in rows if r.get("mode") == latest.get("mode")]
+    block = log_block(latest) if (log_block and names) else ""
     for name in names:
         # The finding is present for EVERY sweep the instance keeps failing, not
         # only the first (ASK-3678). Measured 2026-12-21: the consulting instance
@@ -3158,13 +3228,103 @@ def sweep_findings(rows, reach=None) -> list:
             # and `finding_hash`: the body restates the sweep, which is a
             # written row and does not move; this restates the audit, which is
             # today's git status of someone's checkout and moves constantly.
-            "volatile": still + (_reach_reason(audited) if audited else ""),
+            "volatile": still + _sweep_reason(audited, sweep_log_reason(name, block),
+                                              latest.get("ts", "?")),
         })
     return findings
 
 
+def _sweep_reason(audited: dict, log_line: str, ts: str) -> str:
+    if audited:
+        return _reach_reason(audited, log_line)
+    return f"\nReason, as the sync log of {ts} names it: {log_line}.\n" if log_line else ""
+
+
 def detect_sweep_degraded(_ctx) -> list:
-    return sweep_findings(read_sweep_history(), reach=read_reach_audit())
+    return sweep_findings(read_sweep_history(), reach=read_reach_audit(),
+                          log_block=sweep_log_block)
+
+
+SWEEP_CLOSE_COMMENT = ("Closed by {filer}: `{name}` updated in the {mode} sweep of {ts} (its "
+                       "section is in the sync log and it is not under NOT UPDATED). If it "
+                       "fails again, the same key reopens this ticket.")
+
+
+def close_recovered_sweep(apply: bool, filer: str = "fleet-health-daily.py", linear=None,
+                          rows=None, log_block=None) -> dict:
+    """Close every OPEN sweep-regressed ticket whose instance updated in the latest
+    sweep of the same mode.
+
+    why (ASK-3678, 2026-12-22): only launchd findings were closed on recovery
+    (close_recovered_launchd), so a sweep finding stayed open after its instance
+    synced again until a person or livegate closed it by hand. Evidence, not
+    absence: a name that is merely missing from failed_names may have been
+    skipped, so the close needs the run's own sync log to show the instance's
+    section and no NOT UPDATED entry for it (sweep_passed)."""
+    result = {"closed": 0, "errors": 0}
+    if linear is None and _under_test():
+        result["skipped"] = "test run without an injected linear"
+        return result
+    rows = [r for r in (read_sweep_history() if rows is None else rows) if not r.get("only")]
+    if len(rows) < 2:
+        return result
+    latest = rows[-1]
+    same_mode = [r for r in rows[:-1] if r.get("mode") == latest.get("mode")]
+    # The ticket key has no mode, so an instance still failing in ANOTHER mode's
+    # latest sweep keeps it open; closing would only flap it (PR 1449 review r1).
+    last_by_mode = {r.get("mode"): r for r in rows}
+    failing_now = {n for r in last_by_mode.values() for n in (r.get("failed_names") or [])}
+    earlier = {n for r in same_mode for n in (r.get("failed_names") or [])} - failing_now
+    if not earlier:
+        return result
+    block = (log_block or sweep_log_block)(latest)
+    passed = sorted(n for n in earlier if sweep_passed(n, block))
+    if not passed:
+        return result
+    ls = linear
+    if ls is None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("ls", HERE / "linear-sync.py")
+        ls = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ls)
+    try:
+        team_id, _project, remote_keys = ls.fetch_remote_state(TEAM_KEY, HEALTH_PROJECT)
+        ledger = ls.read_ledger()
+    except Exception as exc:  # noqa: BLE001 - a close pass must not crash the run
+        print(f"  linear unreachable, recovered sweep tickets NOT closed: {type(exc).__name__}",
+              file=sys.stderr)
+        result["errors"] += 1
+        return result
+    for name in passed:
+        key = finding_key("sweep-degraded", f"sweep-regressed-{name}")
+        if key not in remote_keys and key not in ledger:
+            continue
+        try:
+            tracked = _tracked_issue(ls, key, remote_keys, ledger)
+            if not tracked or tracked.get("state_type") not in OPEN_STATE_TYPES:
+                continue
+            if not apply:
+                result["closed"] += 1  # would close
+                continue
+            state_id = _done_state_id(ls, tracked.get("team_id") or team_id)
+            if not state_id:
+                continue
+            ls.graphql(ls.COMMENT_CREATE, {"input": {
+                "issueId": tracked["linear_id"],
+                "body": SWEEP_CLOSE_COMMENT.format(filer=filer, name=name,
+                                                   mode=latest.get("mode", "?"),
+                                                   ts=latest.get("ts", "?"))}})
+            data = ls.graphql(ls.ISSUE_UPDATE, {"id": tracked["linear_id"],
+                                                "input": {"stateId": state_id}})
+            if not (data.get("issueUpdate") or {}).get("success"):
+                raise RuntimeError(f"issueUpdate refused for {key}")
+            print(f"  closed {tracked.get('identifier') or key}: {name} updated again")
+            result["closed"] += 1
+        except Exception as exc:  # noqa: BLE001 - one ticket's failure is not the run's
+            print(f"  closing {key} FAILED: {type(exc).__name__}", file=sys.stderr)
+            result["errors"] += 1
+    return result
 
 
 def _job_effect_module():
@@ -4072,6 +4232,9 @@ def main() -> int:
     closed = close_recovered_launchd(args.apply)
     print(f"  launchd-failing {'closed' if args.apply else '[dry] would close'} on recovery: "
           f"{closed['closed']} (errors {closed['errors']})")
+    swept = close_recovered_sweep(args.apply)
+    print(f"  sweep-regressed {'closed' if args.apply else '[dry] would close'} on recovery: "
+          f"{swept['closed']} (errors {swept['errors']})")
 
     STATE.parent.mkdir(parents=True, exist_ok=True)
     STATE.write_text(json.dumps(

@@ -1,0 +1,18 @@
+=== Kipi System Update ===
+Remote: https://github.com/assafkip/kipi-system.git
+Branch: main
+--- ASK_AI_consultant (subtree) ---
+  sync guard: 0 refusals (0 removal(s) checked against the last 30 days of instance commits; 31 deletion(s) skipped, the sync restores them)
+  unlanded sync: 77 updater commit(s) on HEAD are not on origin/main
+consulting: moved=False rewritten=0 renamed=0 unparseable=0 committed=False verified=True
+  [cut: the sync output between these lines]
+  sync carry: left out 7 synced path(s) that a non-sync commit also touched or that sit in an instance-owned subtree
+    git: ╭────────────────────────────────────╮
+    git: │ 🥊 lefthook v2.1.6  hook: pre-push │
+
+=== Summary ===
+  Instruction excludes: claudeMdExcludes unchanged: 88 nested duplicate(s) excluded
+  Updated: 14
+  Failed:  0
+  Skipped: 0
+2026-12-17T08:22:08-0800 streak reset after 2 failure(s)

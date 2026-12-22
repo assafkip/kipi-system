@@ -2965,6 +2965,40 @@ wip_set_aside() {  # wip_set_aside <issue>: is it on the dispatcher set-aside li
 # the one definition of capped, keyed on THIS PR's .round-cap marker. A copy here
 # would be the second writer pr-owner.py already refuses to be. A ladder that
 # cannot answer reads "" so the old reason stands rather than a guess.
+# closed_head_why <branch>: "" and rc 0 when no closed PR had the branch's remote
+# head, else the reason and rc 1 (ASK-7814). ASKED, NOT COPIED: cap-ladder.py
+# reviewed_head_pr is the one read (all of the ticket's lanes, PR #1430). Scar:
+# ASK-7323 at 2026-12-22 03:59Z, a failed push left the remote at e9e6e3a8 and the
+# worker opened #1415 there, the sixth PR number on that sha. A gh fault or a
+# ladder that cannot load fails closed: no PR this run, the next run asks again.
+closed_head_why() {
+  python3 - "$SCRIPT_DIR/cap-ladder.py" "$TARGET_SLUG" "$1" 2>>"$LOG" <<'PY'
+import importlib.util, sys
+path, slug, branch = sys.argv[1:4]
+try:
+    spec = importlib.util.spec_from_file_location("cap_ladder", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    # NO REMOTE BRANCH IS NOT A FAULT (PR #1440 second seat, major): a first push
+    # that failed leaves none, gh answers 404, and reading that as a fault parked
+    # the ticket under env_halt forever. No branch means no PR can open at any
+    # head: gh pr create fails as it did before, and that run is charged.
+    rc, out = mod.run(mod.GH + ["api", f"repos/{slug}/branches/{branch}", "--jq", ".name"])
+    if rc != 0 and ("HTTP 404" in out or "Branch not found" in out or "Not Found" in out):
+        sys.exit(0)
+    got = mod.reviewed_head_pr(slug, branch)
+except Exception as e:  # a broken read is not "no closed PR"
+    print("the closed-head check could not run (%s)" % type(e).__name__)
+    sys.exit(1)
+if got is None:
+    print("gh could not say whether a closed PR already had the head of %s" % branch)
+    sys.exit(1)
+if got:
+    print("closed PR #%d already had head %s" % (got[0], got[1][:8]))
+    sys.exit(1)
+PY
+}
+
 ladder_owner_why() {
   python3 - "$SCRIPT_DIR/cap-ladder.py" "$TARGET_SLUG" "$2" "sana/$(echo "$1" | tr 'A-Z' 'a-z')" "$STATE_DIR" 2>>"$LOG" <<'PY' || true
 import importlib.util, sys
@@ -3082,6 +3116,32 @@ wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, 
           && printf 'conflict|still %s after %s rebase rounds' "${merge:-unmergeable}" "$MAX_CONFLICT_ROUNDS" ;;
     40) [ "$(drift_rounds_for "$issue")" -ge "$MAX_DRIFT_ROUNDS" ] \
           && printf 'drift|head still unreviewed after %s drift rounds' "$MAX_DRIFT_ROUNDS" ;;
+  esac
+  return 0
+}
+
+# capped_rework_why <issue> <pr>: "" when a rework round on this PR can make
+# progress, else the reason it cannot (ASK-7814). A REQUEST CHANGES recorded at an
+# older sha than the head, on a PR at the review cap, means the last round already
+# reworked and pushed, and its review was refused at the cap. Another rework reads
+# the same findings and changes nothing, and its review is refused again: 24 runs
+# in the 48h to 2026-12-22, 21 of this shape (PR #1418 at 05:50:36Z the scar).
+# Only cap-ladder.py reviews that head. The cap is wip_move_why's own answer, so a
+# ladder raise still lets the paid round through; a verdict AT the head still gets
+# its rework, the path cap-ladder.py's new-head round waits on.
+capped_rework_why() {
+  local issue="$1" pr="$2" rec verdict reviewed current cap
+  rec="$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$pr")"
+  verdict="$(verdict_from_record "$rec")"
+  case "$verdict" in "REQUEST CHANGES"|"BLOCK") ;; *) return 0 ;; esac
+  reviewed="$(head_sha_from_record "$rec")"
+  current="$(pr_head_sha "$pr")"
+  [ -n "$reviewed" ] && [ -n "$current" ] || return 0
+  [ "$(_sha_norm "$reviewed")" != "$(_sha_norm "$current")" ] || return 0
+  cap="$(wip_move_why "$issue" "$pr")"
+  case "$cap" in
+    cap\|*) printf "PR #%s's head %s has no review yet ('%s' was recorded at %s) and it is %s; a rework would answer findings already answered and its review would be refused. cap-ladder.py reviews this head (com.kipi.cap-ladder, every 2h)" \
+              "$pr" "${current:0:8}" "$verdict" "${reviewed:0:8}" "${cap#cap|}" ;;
   esac
   return 0
 }
@@ -3596,6 +3656,18 @@ print(next((i.get("text") or "" for i in json.load(sys.stdin).get("ready", []) i
   fi
   if [ "$STEP0_RC" = "3" ]; then
     say "skip $ISSUE: stopped at step 0, already built; labelled step0:already-built with the file named (its line above says whether the label landed), nothing canceled"
+    continue
+  fi
+
+  # A CAPPED PR WAITING ON ITS OWN REVIEW IS NOT A PICK (ASK-7814). Asked before the
+  # dry line because kipi-dispatch.sh takes the first `[dry] would work` it reads:
+  # the severity gate below runs only on --apply, so the dispatcher picked these.
+  # shellcheck disable=SC2086  # unquoted on purpose: empty must expand to nothing
+  CAP_PR="$(gh pr list $KIPI_GH_REPO_ARGS --head "sana/$(echo "$ISSUE" | tr 'A-Z' 'a-z')" --json number -q '.[0].number' 2>/dev/null)"
+  CAP_WHY=""
+  [ -n "$CAP_PR" ] && CAP_WHY="$(capped_rework_why "$ISSUE" "$CAP_PR")"
+  if [ -n "$CAP_WHY" ]; then
+    say "skip $ISSUE: $CAP_WHY"
     continue
   fi
 
@@ -5064,10 +5136,17 @@ $SCOPE_WHY
   # A WIP SAVED AT THE WALL CLOCK IS NOT A PR (ASK-5847). It is pushed above so it
   # survives the tree, but opening a PR would hand half a build to the reviewer
   # and spend a review round on it. The next attempt resumes and opens the PR.
+  CLOSED_HEAD_WHY=""; CLOSED_HEAD_FAULT=""
   if [ -z "$PR_NUM" ] && [ -n "$RUN_WIP" ] && [ "${AHEAD:-0}" -gt 0 ]; then
     say "$ISSUE: the run timed out with a WIP commit; no PR yet, the next attempt resumes from $BRANCH"
   elif [ -z "$PR_NUM" ]; then
-    if [ "${AHEAD:-0}" -gt 0 ]; then
+    if [ "${AHEAD:-0}" -gt 0 ] && ! CLOSED_WHY="$(closed_head_why "$BRANCH")"; then
+      say "$ISSUE: no PR opened: ${CLOSED_WHY:-the closed-head check gave no answer}. The work stays on $BRANCH; the next worker run pushes again and opens a PR only at a head no closed PR had"
+      # THE REASON TRAVELS (PR #1440 second seat, major): with none, the no-PR
+      # accounting wrote "opened no PR", which converge routes as no-diff.
+      CLOSED_HEAD_WHY="no PR opened: ${CLOSED_WHY:-the closed-head check gave no answer}"
+      case "$CLOSED_WHY" in *"already had head"*) ;; *) CLOSED_HEAD_FAULT=1 ;; esac
+    elif [ "${AHEAD:-0}" -gt 0 ]; then
       say "$ISSUE: $AHEAD commit(s) pushed but no PR; opening it (the agent left it unopened)"
       (cd "$TREE" && gh pr create --head "$BRANCH" --base "$DEFAULT_BRANCH" \
          --title "$(git log -1 --pretty=%s)" \
@@ -5311,6 +5390,11 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
       # The timeout was charged once at step 4; a second charge here for "no PR"
       # would spend two of three attempts on one killed run.
       say "$ISSUE: WIP saved on $BRANCH; the timeout is this run's one charged attempt"
+    elif [ -n "$CLOSED_HEAD_FAULT" ]; then
+      # A closed-head read that failed (gh, or the ladder would not load) is the
+      # machine's, not this ticket's: env_halt so converge charges nothing.
+      say "$ISSUE: no attempt charged: $CLOSED_HEAD_WHY; the next run asks again"
+      python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" env_halt >/dev/null 2>&1 || true
     elif SHAPE_KEY="$(fault_shape_key "$COMMIT_REFUSED_WHY")" \
          && fault_shape_seen "$STATE_DIR" "$ISSUE" "$SHAPE_KEY"; then
       # The same refusal on its third ticket inside the hour is the machine's, not
@@ -5325,7 +5409,7 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
     else
       # The refused commit IS the reason when there is one (ASK-7748); converge
       # reads this why back and routes on it (no-pr-reason-lib.sh).
-      bump_attempt "$ISSUE" "${COMMIT_REFUSED_WHY:-run exited 0 but opened no PR on $BRANCH (no output)}"
+      bump_attempt "$ISSUE" "${COMMIT_REFUSED_WHY:-${CLOSED_HEAD_WHY:-run exited 0 but opened no PR on $BRANCH (no output)}}"
       N3="$(attempts_for "$ISSUE")"
       if [ "${N3:-0}" -ge "$MAX_ATTEMPTS" ]; then
         requeue_issue "$ISSUE" cap "run exited 0 and opened no PR, attempt $N3 of $MAX_ATTEMPTS"

@@ -297,6 +297,51 @@ def read_queue_depth(now: float, path: str | None = None) -> tuple[dict | None, 
             "line": data.get("line")}, None
 
 
+# A REPEAT ON A LATER DAY IS NOT A FLOOD (ASK-7789 intake lane, 2026-12-22).
+#
+# why: over the queue line every NEW shape digests, and _digest gives the shape
+# no issue_id, so a job that fails again the next day is a new shape again and
+# digests again. The daily consulting sync failed 12-18, 19, 20 and 21 and no
+# builder saw it. Measured on the digest tickets' own comments (ASK-6810, 6817,
+# 7066, 7162: every digest since the first, 2026-12-10 to 12-22, 305 entries):
+# 234 shapes, 56 digested on 2+ distinct days, and 51 of the 56 never had a
+# ticket of their own. 47 of the 56 name a ticket as their subject
+# (critical-stall's "critical ticket ASK-n", converge ASK-n, dispatch skip
+# ASK-n): that ticket is already in the queue, so a second ticket would be the
+# flood. The other 9 are the persistent ones, at most 6 on any day.
+#
+# So a repeat leaves the digest when: budgeted, digested on an earlier day in
+# the last REPEAT_WINDOW_DAYS, and naming no ticket as its subject. It skips
+# only the queue-line term; the day budget (25 fleet-wide, 2 per detector)
+# still applies, so a detector repeating across many worktrees stays bounded.
+# A machine condition never gets here: no_consumer() refuses it first
+# (RULE-2026-12-21-NOUNBUILDABLE).
+REPEAT_WINDOW_DAYS = 7
+# "(ASK-3816)" right after a detector's name is its provenance, not a subject.
+_PROVENANCE_ID = re.compile(r"\(\s*[A-Z][A-Z0-9]*-\d+\s*\)")
+_TICKET_ID = re.compile(r"\b[A-Z][A-Z0-9]*-\d+\b")
+
+
+def names_ticket_subject(message: str) -> bool:
+    """True when the line is about a ticket that already exists."""
+    return bool(_TICKET_ID.search(_PROVENANCE_ID.sub(" ", message or "")))
+
+
+def persistent_repeat(prior: dict, message: str, now: float) -> str:
+    """'' or why this budgeted alert is a persistent repeat (see above)."""
+    earlier = str((prior or {}).get("digested_day") or "")
+    if not earlier or names_ticket_subject(message):
+        return ""
+    try:
+        gap = (datetime.date.fromisoformat(_budget_day(now))
+               - datetime.date.fromisoformat(earlier)).days
+    except ValueError:
+        return ""
+    if 1 <= gap <= REPEAT_WINDOW_DAYS:
+        return f"persistent repeat: digested {earlier}, again {gap} day(s) later"
+    return ""
+
+
 def budget_admits(tally: dict, detector: str, klass: str,
                   depth: dict | None = None) -> tuple[bool, str]:
     """(admit, reason). `tally` is today's {"global": n, "detectors": {d: n}}
@@ -1776,11 +1821,13 @@ def _budget_key(now: float) -> str:
     return f"budget-{_budget_day(now)}"
 
 
-def _budget_reserve(message: str, now: float) -> tuple[bool, str, tuple]:
-    """(admit, reason, refund-token). Charges the slot when admitted."""
+def _budget_reserve(message: str, now: float,
+                    repeat: str = "") -> tuple[bool, str, tuple]:
+    """(admit, reason, refund-token). Charges the slot when admitted. A
+    persistent `repeat` is judged without the queue line, on the day budget."""
     detector, klass = alert_detector(message), budget_class(message)
     depth = None
-    if klass == "budgeted":
+    if klass == "budgeted" and not repeat:
         depth, note = read_queue_depth(now)
         if note:
             print(f"alert-to-linear: {note}", file=sys.stderr)
@@ -1810,11 +1857,14 @@ def intake_decision(message: str, now: float) -> str:
         if low is not None:
             return f"{head}: would digest (below precision floor)"
     depth = None
-    if klass == "budgeted":
+    repeat = persistent_repeat(_read_state(fingerprint(message)), message, now)
+    if klass == "budgeted" and not repeat:
         depth, note = read_queue_depth(now)
         if note:
             head += f" [{note}]"
     admit, reason = budget_admits(_read_state(_budget_key(now)), detector, klass, depth)
+    if admit and repeat:
+        reason = repeat
     verdict = "would file its own ticket" if admit else "would digest, opens no ticket"
     return (f"{head}: {verdict} ({reason}); digest "
             f"{_read_state(DIGEST_KEY).get('identifier') or 'not open yet'}; "
@@ -2322,7 +2372,7 @@ def _file_alert_serialized(message: str, fp: str, ln, now: float,
         low = precision_floored(detector, now)
         if low is not None:
             return _precision_digest(message, fp, ln, now, detector, low)
-    admit, reason, token = _budget_reserve(message, now)
+    admit, reason, token = _budget_reserve(message, now, persistent_repeat(prior, message, now))
     if not admit:
         return _digest(message, fp, ln, now, reason)
     created = False

@@ -380,6 +380,108 @@ check("a failure with no passing row on record stays the ratio detector's job",
       subjects([row(updated=21, failed=1, names=["c"]), row(updated=21, failed=1, names=["c"])]),
       [])
 
+# --- ASK-3678, 2026-12-22: the sync log names the reason; a recovery closes ---
+# Real logs, cut: lessons-daily.log's fan-out block for the 12-17 sweep (the
+# consulting instance updated) and for the 12-21 sweep (it did not; its section
+# is PR 1429's real cut). Home path shortened.
+FIX = Path(__file__).resolve().parent / "fixtures"
+LOG17 = FIX / "fleet-health-sweep-log-2026-12-17.log"
+LOG21 = FIX / "fleet-health-sweep-log-2026-12-21.log"
+INST = "ASK_AI_consultant"
+r17 = row(ts="2026-12-17T16:22:08Z", updated=14, failed=0)
+r21 = row(ts="2026-12-21T16:05:39Z", updated=12, failed=1, names=[INST])
+b21 = fh.sweep_log_block(r21, LOG21)
+check("the run's block is the one closing at the history row's second",
+      (b21.startswith("=== Kipi System Update ==="), "NOT UPDATED" in b21), (True, True))
+check("a row from another time finds no block",
+      fh.sweep_log_block(row(ts="2026-12-21T12:00:00Z"), LOG21), "")
+check("an unreadable log or ts finds no block",
+      (fh.sweep_log_block(r21, tmp / "nope.log"), fh.sweep_log_block(row(ts="t"), LOG21)), ("", ""))
+why = fh.sweep_log_reason(INST, b21)
+check("the reason is fanout_failure_reason.py's line for the instance",
+      ("ERROR: could not commit q-system sync" in why, "test_whatsapp_alert.py" in why), (True, True))
+check("no block, no reason", fh.sweep_log_reason(INST, ""), "")
+seen = {INST: {"name": INST, "verdict": "WOULD-SYNC", "blocked_by": []}}
+
+
+def day_one(log_block, reach_rows=seen):
+    got = [f for f in fh.sweep_findings([r17, r21], reach=reach_rows, log_block=log_block)
+           if f["subject"] == f"sweep-regressed-{INST}"]
+    return got[0]["volatile"] if got else ""
+
+
+v = day_one(lambda r: fh.sweep_log_block(r, LOG21))
+check("day one on WOULD-SYNC names the logged failure, not 'still unknown'",
+      ("names the failure: " + INST + " not updated" in v, "Reason still unknown" in v), (True, False))
+check("control: with no log the old wording stays", "Reason still unknown" in day_one(None), True)
+check("with no audit row the log line still reaches the issue",
+      "Reason, as the sync log of 2026-12-21T16:05:39Z names it: " in day_one(
+          lambda r: fh.sweep_log_block(r, LOG21), reach_rows={}), True)
+check("the log line stays out of the hash",
+      fh.finding_hash([f for f in fh.sweep_findings([r17, r21], reach=seen, log_block=lambda r: b21)][-1])
+      == fh.finding_hash([f for f in fh.sweep_findings([r17, r21], reach=seen)][-1]), True)
+b17 = fh.sweep_log_block(r17, LOG17)
+check("a pass needs the instance's section and no NOT UPDATED row",
+      (fh.sweep_passed(INST, b17), fh.sweep_passed(INST, b21), fh.sweep_passed("other", b17),
+       fh.sweep_passed(INST, "")), (True, False, False, False))
+
+
+class SweepBoard:
+    """In-memory Linear for the close pass: one tracked issue per key."""
+    TEAM_STATES_QUERY, COMMENT_CREATE, ISSUE_UPDATE = "states", "comment", "update"
+
+    def __init__(self, state_type="backlog"):
+        self.sent = []
+        self.key = fh.finding_key("sweep-degraded", f"sweep-regressed-{INST}")
+        self.remote = {self.key: {"linear_id": "lin-1", "identifier": "ASK-1",
+                                  "state_type": state_type, "team_id": "team-1"}}
+
+    def fetch_remote_state(self, *_a, **_k):
+        return "team-1", None, self.remote
+
+    def read_ledger(self):
+        return {}
+
+    def graphql(self, query, variables):
+        self.sent.append((query, variables))
+        if query == self.TEAM_STATES_QUERY:
+            return {"team": {"states": {"nodes": [{"id": "done", "type": "completed", "position": 1}]}}}
+        if query == self.ISSUE_UPDATE:
+            return {"issueUpdate": {"success": True}}
+        return {}
+
+
+fail18 = row(ts="2026-12-18T16:05:58Z", updated=13, failed=1, names=[INST])
+log17 = lambda r: fh.sweep_log_block(r, LOG17)  # noqa: E731
+board = SweepBoard()
+out = fh.close_recovered_sweep(True, linear=board, rows=[fail18, r17], log_block=log17)
+check("an instance that updated again closes its sweep ticket",
+      (out["closed"], [q for q, _ in board.sent]), (1, ["states", "comment", "update"]))
+check("the close comment names the run", INST in [v for q, v in board.sent if q == "comment"][0]["input"]["body"], True)
+dry = SweepBoard()
+check("a dry run counts and writes nothing",
+      (fh.close_recovered_sweep(False, linear=dry, rows=[fail18, r17], log_block=log17)["closed"],
+       dry.sent), (1, []))
+none = SweepBoard()
+check("no sync log for the latest sweep closes nothing",
+      fh.close_recovered_sweep(True, linear=none, rows=[fail18, r17], log_block=lambda r: "")["closed"], 0)
+check("still failing in the latest sweep closes nothing",
+      fh.close_recovered_sweep(True, linear=SweepBoard(), rows=[fail18, r21],
+                               log_block=lambda r: b17)["closed"], 0)
+check("a closed ticket is left alone",
+      fh.close_recovered_sweep(True, linear=SweepBoard("completed"), rows=[fail18, r17],
+                               log_block=log17)["closed"], 0)
+check("another mode's failure is not this mode's recovery",
+      fh.close_recovered_sweep(True, linear=SweepBoard(), rows=[row(mode="dry", names=[INST], failed=1), r17],
+                               log_block=log17)["closed"], 0)
+check("still failing in another mode's latest sweep closes nothing (the key has no mode)",
+      fh.close_recovered_sweep(True, linear=SweepBoard(),
+                               rows=[fail18, row(mode="dry", updated=13, failed=1, names=[INST]), r17],
+                               log_block=log17)["closed"], 0)
+check("a test without an injected linear never reaches Linear",
+      fh.close_recovered_sweep(True, rows=[fail18, r17], log_block=log17).get("skipped"),
+      "test run without an injected linear")
+
 hist = tmp / "history.jsonl"
 hist.write_text(json.dumps(row()) + "\n{torn\n" + json.dumps(row(ts="t2")) + "\n")
 check("a torn line is skipped, the rest are read",
