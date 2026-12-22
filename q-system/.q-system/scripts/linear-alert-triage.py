@@ -1768,12 +1768,18 @@ def run_triage(ls, limit: int, apply: bool, decider=None, pr_state=None,
     # held then re-enters only on an event since its hold.
     digests = [i for i in held if is_digest(i)]
     held = [i for i in held if not is_digest(i)]
+    # A FAILED UNHOLD IS A FAILED NIGHT (PR #1383 review, major): swallowed, the
+    # pass read clean while the digest stayed held and its alerts stayed stranded.
+    digest_failed = 0
     for d in digests:
         try:
-            print(do_reenter(ls, d, [DIGEST_UNHOLD], apply,
-                             tail="It is not triaged again and not held again.").line)
+            out = do_reenter(ls, d, [DIGEST_UNHOLD], apply,
+                             tail="It is not triaged again and not held again.")
+            print(out.line)
+            digest_failed += 1 if apply and not out.wrote else 0
         except Exception as exc:  # noqa: BLE001 - reported, the label stays for tomorrow
             print(f"  {d['identifier']}: digest unhold FAILED {str(exc)[:160]}", file=sys.stderr)
+            digest_failed += 1
     held_ids = {i["identifier"] for i in held}
     by_age = lambda i: i.get("createdAt") or ""  # noqa: E731
     left, pre = run_prepass(ls, sorted(pool + held, key=by_age), apply, pr_state)
@@ -1841,6 +1847,10 @@ def run_triage(ls, limit: int, apply: bool, decider=None, pr_state=None,
     if re_tally["failed"]:
         print(f"  HOLDS: {re_tally['failed']} re-entry(ies) failed; they stay held and "
               "are re-tested tomorrow", file=sys.stderr)
+        rc = rc or 1
+    if digest_failed:
+        print(f"  DIGESTS: {digest_failed} held digest(s) not released; the next pass retries",
+              file=sys.stderr)
         rc = rc or 1
     return rc
 

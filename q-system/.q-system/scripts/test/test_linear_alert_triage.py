@@ -2309,6 +2309,17 @@ class TestR2TheDigestIsNeverHeldOrTriaged(DedupScratch):
         self.assertEqual(b.issues["ASK-7162"]["description"], desc, "the digest was promoted")
         self.assertIn("intake digest", b.comments["uuid-ASK-7162"][-1])
 
+    def test_a_failed_digest_unhold_is_a_failed_pass(self):
+        """PR #1383 review, major: the failure was swallowed and the pass exited 0."""
+        a, notes = held("ASK-7162")
+        a["title"] = triage.DIGEST_TITLES[0]
+        b = board_with((a, notes))
+        b.comment_ok = False            # the note does not post, so do_reenter raises
+        rc, _, _, err = lane(b)
+        self.assertIn("triage:held", b.labels_of("ASK-7162"))
+        self.assertEqual(rc, 1, err)
+        self.assertIn("DIGESTS: 1 held digest(s) not released", err)
+
     def test_an_unheld_precision_digest_never_reaches_the_model(self):
         a = state_alert("ASK-7900", "precision digest body")
         a["title"] = triage.DIGEST_TITLES[1] + "critical-stall (ASK-7789)"
