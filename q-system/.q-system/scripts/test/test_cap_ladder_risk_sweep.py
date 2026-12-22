@@ -164,6 +164,20 @@ def case_answered_demoted() -> None:
               rec(t, f"{KEY}__pr-1427.verdict.json") == prim and not runs(t), (out, calls(t)))
 
 
+def case_answered_unusable() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        t = world(td)
+        pr = fx("pr-1427.gh.json")
+        prim = fx("pr-1427.primary.json")
+        put(t, f"{KEY}__pr-1427.verdict.json", prim)
+        put(t, f"codex/{KEY}__pr-1427.verdict.json",
+            dict(fx("pr-1427.second.json"), head_sha=prim["head_sha"], verdict="REQUEST CHANGES", usable=False))
+        stamp(t, 1427, pr["headRefOid"], dead_pid(), 1)
+        out = sweep(load(), pr, True)
+        check("E12: demoted after the seat answered UNUSABLY at the head: nothing restored, nothing run",
+              rec(t, f"{KEY}__pr-1427.verdict.json") == prim and not runs(t), (out, calls(t)))
+
+
 def case_live_seat() -> None:
     with tempfile.TemporaryDirectory() as td:
         t = world(td)
@@ -249,6 +263,7 @@ def main() -> int:
     case_1427(1)
     case_1427(2)
     case_answered_demoted()
+    case_answered_unusable()
     case_live_seat()
     case_dry()
     case_green_and_other_head()

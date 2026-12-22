@@ -2184,6 +2184,19 @@ def _record_at(path: Path, head: str) -> dict:
     return d if isinstance(d, dict) and d.get("usable") is True and d.get("head_sha") == head else {}
 
 
+def _seat_answered(path: Path, head: str) -> bool:
+    """Any verdict at head, usable or not: review-risk-lib.sh's kick never restarts such a seat.
+
+    PR 1453 round 2 (the seat's major): this guard read only USABLE records while the kick reads
+    any, so a seat that answered unusably was restored and re-gated every run, the record flipping
+    APPROVE and demoted every 2h with starts never moving."""
+    try:
+        d = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return False
+    return isinstance(d, dict) and d.get("head_sha") == head and bool(d.get("verdict"))
+
+
 def _no_verdict_demotion(d: dict) -> bool:
     return bool(d) and not d.get("verdict") and d.get("verdict_from") == "second-seat"
 
@@ -2405,8 +2418,8 @@ def risk_sweep(listed: list, tgts: list, apply: bool) -> list:
             continue
         if demoted and starts >= SEAT_MAX_STARTS:
             continue          # the seat spent both starts here: the ladder's rungs own this cap
-        if demoted and _record_at(REVIEWS / "codex" / f"{key}__pr-{n}.verdict.json", head).get("verdict"):
-            continue          # the seat answered here (an approval as the primary's own model): no restore
+        if demoted and _seat_answered(REVIEWS / "codex" / f"{key}__pr-{n}.verdict.json", head):
+            continue          # the seat answered here: no restore (the kick's own rule, see _seat_answered)
         path = next((t.get("path") for t in tgts if t.get("slug") == slug and t.get("path")), "")
         what = ("restore the held approval and re-run the gate" if demoted else "re-run the gate")
         if not apply:
