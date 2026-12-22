@@ -12,6 +12,7 @@ review, major).
 import json
 import os
 import pathlib
+import plistlib
 import subprocess
 import sys
 
@@ -90,6 +91,27 @@ def test_values_are_never_printed(tmp_path):
     proc, _ = run(tmp_path, base_registry(),
                   env_extra={"BOARD_TOKEN": SECRET_VALUE, "ROGUE_KEY": SECRET_VALUE})
     assert SECRET_VALUE not in proc.stdout + proc.stderr
+
+    label = "com.kipi.launchd-values"
+    agents = home / "Library" / "LaunchAgents"
+    agents.mkdir(parents=True)
+    (agents / f"{label}.plist").write_bytes(plistlib.dumps({
+        "Label": label,
+        "EnvironmentVariables": {"BOARD_TOKEN": SECRET_VALUE},
+    }))
+    reg = tmp_path / "launchd-needs.json"
+    reg.write_text(json.dumps({"jobs": [{"label": label, "needs": [
+        {"kind": "env", "name": "BOARD_TOKEN"},
+        {"kind": "file", "path": "~/.config/kipi/board-key"},
+    ]}]}))
+    launchd = subprocess.run(
+        [sys.executable, str(SCRIPT), "--launchd", "--home", str(home),
+         "--launchd-registry", str(reg)],
+        capture_output=True, text=True, timeout=30,
+        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home)},
+    )
+    assert launchd.returncode == 0, launchd.stdout + launchd.stderr
+    assert SECRET_VALUE not in launchd.stdout + launchd.stderr
 
 
 def test_unclassified_env_name_goes_red(tmp_path):

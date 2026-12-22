@@ -45,6 +45,8 @@ import traceback
 from pathlib import Path
 
 SELF_LABEL = "com.kipi.launchd-health"
+CREDENTIAL_FLAG = "--launchd-credentials"
+CREDENTIAL_STATE = ".config/kipi/launchd-credentials-state.json"
 FAIL_PING_TTL_SECONDS = 6 * 3600  # re-ping a still-failing job at most this often
 HERE = Path(__file__).resolve().parent
 NOTIFY_SCRIPT = HERE / "slack-notify.sh"
@@ -540,6 +542,67 @@ def send_ping(message):
         return False
 
 
+def credential_keys(output):
+    """The red row keys of a secret-reach-inventory.py --launchd run."""
+    keys = []
+    for line in (output or "").splitlines():
+        match = re.match(r"^\s*\[(?:MISSING|WRONG-IDENTITY|UNCLASSIFIED|UNREADABLE)\]\s+(\S+)", line)
+        if match:
+            keys.append(match.group(1))
+    return sorted(set(keys))
+
+
+def credential_alert(home, keys, notify):
+    """One slack-notify.sh line per state change of the red set, never per run.
+    Recovery is recorded, not filed. A failed send leaves the old state, so the
+    next daily run retries instead of losing the alert."""
+    state = Path(home) / CREDENTIAL_STATE
+    try:
+        prev = sorted(json.loads(state.read_text()).get("red") or [])
+    except (OSError, ValueError, AttributeError):
+        prev = []
+    now = sorted(set(keys))
+    if now == prev:
+        return ""
+    if now:
+        message = (f"launchd credential check: {len(now)} red need(s): "
+                   f"{', '.join(now)}")
+        if not notify(message):
+            return "credential alert not sent; retried next run"
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text(json.dumps({"red": now}))
+    return "credential alert sent" if now else "credentials recovered; state recorded"
+
+
+def run_credential_check(home, dry_run=False, notify=None, script=None, registry=None):
+    """Run the launchd credential inventory and alert once per changed red set."""
+    script = Path(script) if script else HERE / "secret-reach-inventory.py"
+    notify = notify or send_ping
+    cmd = [sys.executable, str(script), "--launchd", "--home", str(home)]
+    if registry:
+        cmd += ["--launchd-registry", str(registry)]
+    env = os.environ.copy()
+    env["HOME"] = str(home)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=300)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"launchd credentials: {type(exc).__name__}", file=sys.stderr)
+        return []
+    print(proc.stdout, end="" if proc.stdout.endswith("\n") else "\n")
+    if proc.stderr:
+        print(proc.stderr, end="" if proc.stderr.endswith("\n") else "\n", file=sys.stderr)
+    keys = credential_keys(proc.stdout)
+    if proc.returncode not in (0, 1) and not keys:
+        keys = ["launchd-check:error"]
+    if dry_run:
+        print(f"[dry] launchd credentials: {len(keys)} red need(s)")
+        return keys
+    note = credential_alert(home, keys, notify)
+    if note:
+        print(f"  {note}")
+    return keys
+
+
 def is_dry_run(args):
     """True when a dry alias was typed. Answers only that; see parse_mode."""
     return any(arg in DRY_FLAGS for arg in args)
@@ -563,7 +626,8 @@ def parse_mode(args):
     launchd invokes this script with no arguments, so refusing cannot stop the
     scheduled run; it only stops a hand-typed command from doing more than the
     operator asked."""
-    unrecognized = [arg for arg in args if arg not in DRY_FLAGS]
+    unrecognized = [arg for arg in args
+                    if arg not in DRY_FLAGS and arg != CREDENTIAL_FLAG]
     if unrecognized:
         return ("refuse", unrecognized)
     return ("dry" if is_dry_run(args) else "live", [])
@@ -1084,6 +1148,8 @@ def main(argv):
         return 0
     try:
         run(mode == "dry")
+        if CREDENTIAL_FLAG in argv:
+            run_credential_check(Path.home(), dry_run=(mode == "dry"))
     except Exception:  # noqa: BLE001
         traceback.print_exc()
     return 0

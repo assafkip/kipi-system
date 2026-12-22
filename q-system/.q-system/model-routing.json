@@ -241,7 +241,7 @@
   "bedrock": {
    "profile": "ktlyst",
    "region": "us-east-1",
-   "why": "Measured 2026-12-19: this profile answers Ergo, Kimi K3/K3.1 and Nova; every Anthropic model is refused on the account, so Claude cannot move onto Bedrock."
+   "why": "Measured 2026-12-19: this profile answers Ergo, Kimi K3/K3.1 and Nova. Every Anthropic model is refused because the account has not submitted the Anthropic use-case form (agreementAvailability NOT_AVAILABLE), not because Claude is unavailable on Bedrock; submit the form before routing Claude here."
   },
   "codex_homes": {
    "primary": "~/.codex",

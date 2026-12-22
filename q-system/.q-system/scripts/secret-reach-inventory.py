@@ -44,31 +44,50 @@ A file row carries either an exact `path` or a `glob` of the one shape
 profiles, dated ack receipts). A glob over a whole scan dir is refused.
 A non-regular file (a FIFO, a socket) is reported `not-regular`, never opened.
 
+`--launchd` is the ASK-7564 job-credential mode. It reads launchd-needs.json
+(one row per com.kipi.* and com.chief.* label), resolves every declared need
+under a launchd-equivalent environment (HOME, the plist PATH and only the
+EnvironmentVariables the plist itself declares), and reports names only:
+OK, MISSING, WRONG-IDENTITY, UNCLASSIFIED or UNREADABLE. It never prints a
+secret value, an account id, an email local part or a token.
+
 Exit 0: everything discovered is classified and every authority row is bound.
 Exit 1: an UNCLASSIFIED name, an UNREADABLE source, or an authority row with no
-        bound decision (a decision tagged REJECTED binds nothing).
+        bound decision (a decision tagged REJECTED binds nothing). In --launchd
+        mode, any red need.
 Exit 2: the registry itself is unusable (missing, empty, a bad class, a file
         row with no path, a glob of any other shape), or an instance checkout
         with no --decisions.
 """
 
 import argparse
+import datetime
 import importlib.util
 import json
 import os
 import pathlib
+import plistlib
 import posixpath
 import re
 import shlex
+import shutil
 import stat
+import subprocess
 import sys
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent
 QROOT = SCRIPTS.parent.parent
 DEFAULT_REGISTRY = QROOT / ".q-system" / "secret-reach-registry.json"
 DEFAULT_DECISIONS = QROOT / "canonical" / "decisions.md"
+DEFAULT_LAUNCHD_REGISTRY = QROOT / ".q-system" / "launchd-needs.json"
+DEFAULT_CLAUDE_ACCOUNTS = SCRIPTS.parent / "config" / "claude-accounts.json"
 CLASSES = ("authority", "knowledge")
 SOURCES = ("env", "shell", "file")
+LAUNCHD_NEEDS = ("env", "file", "codex_home", "aws_profile")
+LAUNCHD_REDACTED = ("missing", "wrong-identity", "unclassified", "unreadable")
+# launchd starts a job with no login shell. The plist PATH wins when it declares
+# one; this is the fallback for a plist that does not.
+LAUNCHD_FALLBACK_PATH = "{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 # Builtins whose arguments are NAME or NAME=value. `local` is left out on
 # purpose: a function-local variable never reaches the environment.
 DECLARE_BUILTINS = ("export", "typeset", "declare", "readonly")
@@ -421,21 +440,473 @@ def instance_checkout_problem(decisions_flag):
             "or pass --decisions.")
 
 
+def _read_json(path):
+    try:
+        return json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _read_json_text(text):
+    try:
+        return json.loads(text)
+    except (TypeError, ValueError):
+        return None
+
+
+def _secret_value(path):
+    """A value for a same-process identity comparison. Never returned to output."""
+    try:
+        return pathlib.Path(path).read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return None
+
+
+def _same_path(a, b):
+    return os.path.realpath(str(a)) == os.path.realpath(str(b))
+
+
+def _login_label(home, path):
+    if _same_path(path, pathlib.Path(home) / ".claude"):
+        return "default"
+    name = pathlib.Path(path).name.lstrip(".")
+    return name[len("claude-"):] if name.startswith("claude-") else name
+
+
+def _launchd_env(home, plist_env):
+    """HOME and the plist PATH, plus the EnvironmentVariables the plist declares."""
+    path = plist_env.get("PATH") or LAUNCHD_FALLBACK_PATH.format(home=home)
+    env = {"HOME": str(home), "PATH": path}
+    for key in ("USER", "LOGNAME"):
+        if os.environ.get(key):
+            env[key] = os.environ[key]
+    for key, value in plist_env.items():
+        if key not in ("HOME", "PATH"):
+            env[str(key)] = str(value)
+    return env
+
+
+def _installed_launchd_jobs(home):
+    """(label, plist EnvironmentVariables, plist path) for every owned label."""
+    base = pathlib.Path(home) / "Library" / "LaunchAgents"
+    found = {}
+    for pattern in ("com.kipi.*.plist", "com.chief.*.plist"):
+        for path in sorted(base.glob(pattern)):
+            try:
+                data = plistlib.loads(path.read_bytes())
+            except (OSError, ValueError, TypeError):
+                found[path.stem] = (path.stem, None, path)
+                continue
+            label = data.get("Label") or path.stem
+            env = data.get("EnvironmentVariables") or {}
+            found[label] = (label, env if isinstance(env, dict) else {}, path)
+    return [found[key] for key in sorted(found)]
+
+
+def _resolve_launchd_env(need, env, home):
+    name = need.get("name") or need.get("id")
+    if not name:
+        return "missing", "env need has no name"
+    value = env.get(name)
+    if value:
+        founder_raw = need.get("founder_file")
+        if need.get("identity") == "sana" and founder_raw:
+            founder = _secret_value(expand(home, founder_raw))
+            if founder is not None and value == founder:
+                return "wrong-identity", f"env {name} is the founder key"
+        return "ok", f"env {name} set"
+    if need.get("identity") != "sana":
+        return "missing", f"env {name} empty"
+    sana_raw = need.get("sana_file")
+    founder_raw = need.get("founder_file")
+    sana_here = bool(sana_raw) and probe_file(expand(home, sana_raw))["state"] == "reachable"
+    if sana_here:
+        return "ok", f"env {name} empty; linear-identity-env.sh sources {sana_raw}"
+    if founder_raw and probe_file(expand(home, founder_raw))["state"] == "reachable":
+        return "wrong-identity", f"env {name} empty; resolves to {founder_raw} (founder)"
+    if sana_raw:
+        return "missing", f"env {name} empty; {sana_raw} absent"
+    return "missing", f"env {name} empty"
+
+
+def _resolve_launchd_file(need, home):
+    raw = need.get("path")
+    if not raw:
+        return "missing", "file need has no path"
+    info = probe_file(expand(home, raw))
+    if info["state"] == "reachable":
+        return "ok", f"file {raw} reachable"
+    if info["state"] == "absent":
+        return "missing", f"file {raw} absent"
+    return "missing", f"file {raw} {info['state']}"
+
+
+def _codex_account(home, raw):
+    """(state, account id, auth path). The account id never reaches output."""
+    auth = expand(home, raw) / "auth.json"
+    info = probe_file(auth)
+    if info["state"] != "reachable":
+        return info["state"], None, auth
+    data = _read_json(auth)
+    if not isinstance(data, dict):
+        return "unreadable", None, auth
+    tokens = data.get("tokens") if isinstance(data.get("tokens"), dict) else {}
+    account = (data.get("account_id") or data.get("accountId")
+               or tokens.get("account_id") or tokens.get("accountId"))
+    if not account:
+        return "no-account-id", None, auth
+    return "ok", str(account), auth
+
+
+def _resolve_aws_profile(need, env):
+    profile = need.get("profile")
+    model = need.get("model") or "anthropic.claude-opus-5"
+    region = need.get("region") or "us-east-1"
+    aws = shutil.which("aws", path=env.get("PATH"))
+    if not aws:
+        return "missing", f"aws CLI not on PATH for profile {profile}"
+    cmd = [aws, "bedrock", "get-foundation-model-availability", "--model-id",
+           model, "--profile", str(profile), "--region", region, "--output", "json"]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=45)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return "missing", f"profile {profile}: {type(exc).__name__}"
+    if proc.returncode != 0:
+        low = (proc.stdout + " " + proc.stderr).lower()
+        if any(word in low for word in ("credential", "profile", "token", "sso",
+                                        "unable to locate", "could not connect",
+                                        "timed out", "timeout")):
+            return "missing", f"profile {profile}: credentials unavailable"
+        return "wrong-identity", (
+            f"profile {profile}: Bedrock model {model} refused (use-case form)")
+    data = _read_json_text(proc.stdout)
+    agreement = ((data or {}).get("agreementAvailability") or {}).get("status")
+    if agreement == "AVAILABLE":
+        return "ok", f"profile {profile}: Bedrock model {model} available"
+    return "wrong-identity", (
+        f"profile {profile}: Bedrock model {model} refused (use-case form: "
+        f"{agreement or 'unknown'})")
+
+
+def _accounts_file(registry, override):
+    cfg = registry.get("logins") if isinstance(registry.get("logins"), dict) else {}
+    raw = override or cfg.get("accounts_file") or str(DEFAULT_CLAUDE_ACCOUNTS)
+    path = pathlib.Path(raw)
+    if path.is_absolute():
+        return path
+    repo_root = SCRIPTS.parents[2]
+    candidate = repo_root / path
+    if candidate.exists() or not (QROOT / path).exists():
+        return candidate
+    return QROOT / path
+
+
+def _login_specs(registry, home, accounts_override):
+    """One row per declared claude-accounts.json login, plus the explicit
+    spelling of ~/.claude, which reads a different Keychain item."""
+    cfg = registry.get("logins")
+    if not cfg:
+        return [], None
+    path = _accounts_file(registry, accounts_override)
+    data = _read_json(path)
+    if not isinstance(data, dict) or not isinstance(data.get("accounts"), list):
+        return [], path
+    specs, seen_default = [], False
+    for raw in data.get("accounts") or []:
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        account = expand(home, raw)
+        label = _login_label(home, account)
+        if label == "default":
+            if not seen_default:
+                specs.append({"name": "default", "config_dir": raw,
+                              "spelling": "unset"})
+                specs.append({"name": "default-explicit", "config_dir": raw,
+                              "spelling": "explicit"})
+                seen_default = True
+        else:
+            specs.append({"name": label, "config_dir": raw, "spelling": "explicit"})
+    if not seen_default:
+        specs.insert(0, {"name": "default-explicit", "config_dir": "~/.claude",
+                         "spelling": "explicit"})
+        specs.insert(0, {"name": "default", "config_dir": "~/.claude",
+                         "spelling": "unset"})
+    return specs, path
+
+
+def _failover_outcomes(home):
+    """Last claude-failover.jsonl row per account label. A usage limit stays a
+    `limit`, never a logged-out verdict: the log records account exhaustion."""
+    path = pathlib.Path(home) / ".config" / "kipi" / "claude-failover.jsonl"
+    last = {}
+    try:
+        with path.open(encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                row = _read_json_text(line)
+                if isinstance(row, dict) and row.get("account"):
+                    last[str(row["account"])] = row
+    except OSError:
+        return {}
+    outcomes = {}
+    for account, row in last.items():
+        if account in (row.get("out") or []):
+            outcomes[account] = "limit"
+        elif row.get("rc") == 0:
+            outcomes[account] = "ok"
+        else:
+            outcomes[account] = f"exit {row.get('rc')}"
+    return outcomes
+
+
+def _resolve_login(spec, home, now, failovers):
+    label = spec["name"]
+    account = expand(home, spec["config_dir"])
+    if not account.is_dir():
+        return "missing", f"{label}: login dir {display(home, account)} absent"
+    env = {"HOME": str(home),
+           "PATH": LAUNCHD_FALLBACK_PATH.format(home=home)}
+    for key in ("USER", "LOGNAME"):
+        if os.environ.get(key):
+            env[key] = os.environ[key]
+    if spec.get("spelling") == "explicit":
+        env["CLAUDE_CONFIG_DIR"] = str(account)
+    claude = shutil.which("claude", path=env["PATH"])
+    if not claude:
+        return "missing", f"{label}: claude CLI not on PATH"
+    try:
+        proc = subprocess.run([claude, "auth", "status", "--json"], env=env,
+                              capture_output=True, text=True, timeout=30,
+                              cwd=str(home))
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return "missing", f"{label}: auth status {type(exc).__name__}"
+    data = _read_json_text(proc.stdout)
+    if not isinstance(data, dict):
+        return "missing", f"{label}: auth status unreadable"
+    logged_in = data.get("loggedIn") is True
+    email = data.get("email") if isinstance(data.get("email"), str) else ""
+    domain = email.rsplit("@", 1)[1] if "@" in email else "unknown"
+    failover = failovers.get(_login_label(home, account), "none")
+    tail = f"; last-failover {failover}"
+    state = f"loggedIn={'true' if logged_in else 'false'}, {domain}"
+    status = "ok"
+    expires = data.get("loginExpiresAt")
+    if isinstance(expires, str) and expires:
+        try:
+            when = datetime.datetime.fromisoformat(expires.replace("Z", "+00:00"))
+        except ValueError:
+            return "missing", f"{label}: loginExpiresAt unreadable{tail}"
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=datetime.timezone.utc)
+        seconds = (when - now).total_seconds()
+        if seconds < 0:
+            status, state = "missing", state + ", login expired"
+        else:
+            days = int(seconds // 86400)
+            state += f", expires in {days}d"
+            if seconds < 7 * 86400:
+                status = "missing"
+    else:
+        state += ", no loginExpiresAt"
+    if not logged_in:
+        status, state = "missing", state + ", logged out"
+    return status, f"{label} ({display(home, account)}): {state}{tail}"
+
+
+def _consumer_in_text(path, needle):
+    try:
+        if pathlib.Path(path).stat().st_size > 2_000_000:
+            return False
+        return needle in pathlib.Path(path).read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+
+
+def _repo_mentions(needle):
+    skip = {".git", "worktrees", "node_modules", "__pycache__", ".venv", "venv",
+            "dist", "build", "test", "tests", "__tests__"}
+    suffixes = {".py", ".sh", ".json", ".jsonl", ".plist", ".md", ".yaml", ".yml",
+                ".toml", ".txt", ".zsh", ".command"}
+    root = SCRIPTS.parents[2]
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in skip]
+        for name in filenames:
+            if name.startswith(("test_", "test-")):
+                continue
+            if pathlib.Path(name).suffix in suffixes:
+                if _consumer_in_text(pathlib.Path(dirpath) / name, needle):
+                    return True
+    return False
+
+
+def _orphan_claude_logins(home, specs):
+    """A ~/.claude-* login dir nothing in code, a plist or crontab consumes."""
+    consumers = set()
+    for spec in specs:
+        consumers.add(os.path.realpath(str(expand(home, spec["config_dir"]))))
+    orphans = []
+    for path in sorted(pathlib.Path(home).glob(".claude-*")):
+        if not path.is_dir() or path.name.startswith(".claude-empty-"):
+            continue
+        if os.path.realpath(str(path)) in consumers:
+            continue
+        if not any((path / marker).exists() for marker in
+                   (".claude.json", ".credentials.json", "settings.json")):
+            continue
+        name = path.name
+        found = _repo_mentions(name)
+        if not found:
+            for plist in (pathlib.Path(home) / "Library" / "LaunchAgents").glob("*.plist"):
+                if _consumer_in_text(plist, name):
+                    found = True
+                    break
+        if not found:
+            for cfg in (".claude/settings.json", ".claude/settings.local.json"):
+                if _consumer_in_text(pathlib.Path(home) / cfg, name):
+                    found = True
+                    break
+        if not found:
+            try:
+                cron = subprocess.run(["crontab", "-l"], capture_output=True,
+                                      text=True, timeout=10)
+                found = name in (cron.stdout or "")
+            except (OSError, subprocess.TimeoutExpired):
+                found = False
+        if not found:
+            orphans.append(path)
+    return orphans
+
+
+def load_launchd_registry(path):
+    data = _read_json(path)
+    if not isinstance(data, dict) or not isinstance(data.get("jobs"), list):
+        raise RegistryError(f"launchd registry {path} needs a jobs list")
+    for row in data["jobs"]:
+        if not isinstance(row, dict) or not isinstance(row.get("label"), str):
+            raise RegistryError(f"launchd registry {path} has a row with no label")
+        needs = row.get("needs") or []
+        if not isinstance(needs, list):
+            raise RegistryError(f"launchd row {row.get('label')!r} needs a list")
+        for need in needs:
+            if not isinstance(need, dict) or need.get("kind") not in LAUNCHD_NEEDS:
+                raise RegistryError(
+                    f"launchd row {row.get('label')!r} has a need outside {LAUNCHD_NEEDS}")
+    return data
+
+
+def _launchd_key(label, kind, name):
+    return f"{label}:{kind}:{name}"
+
+
+def launchd_report(registry_path, home, now=None, accounts_override=None):
+    registry = load_launchd_registry(registry_path)
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    by_label = {row["label"]: row for row in registry["jobs"]}
+    lines, red = [], []
+
+    def add(status, key, detail):
+        lines.append(f"[{status.upper()}] {key}  {detail}")
+        if status in LAUNCHD_REDACTED:
+            red.append(key)
+
+    for label, plist_env, path in _installed_launchd_jobs(home):
+        row = by_label.get(label)
+        if row is None:
+            add("unclassified", f"job:{label}",
+                "no launchd-needs.json row; declare what this job needs")
+            continue
+        if plist_env is None:
+            add("unreadable", f"job:{label}", "plist cannot be parsed")
+            continue
+        env = _launchd_env(home, plist_env)
+        needs = row.get("needs") or []
+        if not needs:
+            lines.append(f"[OK] job:{label}  no declared credential needs")
+        codex = []
+        for need in needs:
+            kind = need.get("kind")
+            if kind == "env":
+                status, detail = _resolve_launchd_env(need, env, home)
+                add(status, _launchd_key(label, "env", need.get("name") or "?"), detail)
+            elif kind == "file":
+                status, detail = _resolve_launchd_file(need, home)
+                raw = need.get("path") or "?"
+                add(status, _launchd_key(label, "file", raw), detail)
+            elif kind == "aws_profile":
+                status, detail = _resolve_aws_profile(need, env)
+                add(status, _launchd_key(label, "bedrock", need.get("profile") or "?"),
+                    detail)
+            elif kind == "codex_home":
+                codex.append(need)
+        accounts = {}
+        for need in codex:
+            raw = need.get("path") or "?"
+            state, account, auth = _codex_account(home, raw)
+            key = _launchd_key(label, "codex", raw)
+            if state != "ok":
+                add("missing", key, f"codex home {raw}: auth.json {state}")
+            else:
+                accounts.setdefault((need.get("account_group") or "codex", account),
+                                    []).append((key, raw))
+        for entries in accounts.values():
+            if len(entries) > 1:
+                names = ", ".join(raw for _, raw in entries)
+                for key, raw in entries:
+                    add("wrong-identity", key,
+                        f"codex home {raw}: duplicate codex account with {names}")
+            else:
+                key, raw = entries[0]
+                add("ok", key, f"codex home {raw} resolves one account")
+
+    specs, accounts_path = _login_specs(registry, home, accounts_override)
+    if registry.get("logins") and accounts_path is not None and not specs:
+        add("missing", "login:claude-accounts",
+            f"cannot read claude-accounts.json at {accounts_path}")
+    failovers = _failover_outcomes(home)
+    for spec in specs:
+        status, detail = _resolve_login(spec, home, now, failovers)
+        add(status, f"login:{spec['name']}", detail)
+    if isinstance(registry.get("logins"), dict) and registry["logins"].get("orphan_scan"):
+        for path in _orphan_claude_logins(home, specs):
+            add("missing", f"login:orphan:{path.name}",
+                f"{display(home, path)} has no consumer")
+
+    verdict = "RED" if red else "GREEN"
+    lines.append(f"{verdict}: {len(red)} launchd need(s) red")
+    return lines, red
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--registry", default=str(DEFAULT_REGISTRY))
+    ap.add_argument("--registry", default=None)
     ap.add_argument("--decisions", default=None,
                     help="decisions.md to bind against (default: the skeleton's own)")
     ap.add_argument("--home", default=str(pathlib.Path.home()))
     ap.add_argument("--source", action="append", choices=SOURCES,
                     help="limit discovery to one source; repeatable (default: all)")
+    ap.add_argument("--launchd", action="store_true",
+                    help="resolve the launchd job credential registry (ASK-7564)")
+    ap.add_argument("--launchd-registry", default=None,
+                    help="launchd-needs.json (default: the skeleton's own)")
+    ap.add_argument("--claude-accounts", default=None,
+                    help="claude-accounts.json for --launchd login rows")
     args = ap.parse_args(argv)
+    if args.launchd:
+        registry_path = args.launchd_registry or args.registry or str(DEFAULT_LAUNCHD_REGISTRY)
+        try:
+            lines, red = launchd_report(registry_path, args.home,
+                                        accounts_override=args.claude_accounts)
+        except RegistryError as exc:
+            print(f"secret-reach-inventory: {exc}", file=sys.stderr)
+            return 2
+        for line in lines:
+            print(f"  {line}")
+        return 1 if red else 0
     problem = instance_checkout_problem(args.decisions)
     if problem:
         print(f"secret-reach-inventory: {problem}", file=sys.stderr)
         return 2
     try:
-        registry = load_registry(args.registry)
+        registry = load_registry(args.registry or str(DEFAULT_REGISTRY))
     except RegistryError as exc:
         print(f"secret-reach-inventory: {exc}", file=sys.stderr)
         return 2
@@ -462,4 +933,3 @@ def main(argv=None):
 
 if __name__ == "__main__":
     sys.exit(main())
-

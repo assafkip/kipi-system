@@ -51,6 +51,7 @@
   <array>
     <string>/usr/bin/python3</string>
     <string>__KIPI_REPO__/q-system/.q-system/scripts/launchd-health-check.py</string>
+    <string>--launchd-credentials</string>
   </array>
   <key>StartCalendarInterval</key>
   <array>
