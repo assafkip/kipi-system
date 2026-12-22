@@ -345,6 +345,23 @@ class BuildFallbackChain(unittest.TestCase):
         self.assertEqual(self.falls(), [])
         self.assertTrue((self.tree / "half.txt").exists())
 
+    def test_an_edit_to_an_already_dirty_file_never_falls(self):
+        # PR #1457 round 1, major: the path list did not change, the content did.
+        for name in ("tracked.txt", "new.txt"):
+            (self.tree / name).write_text("before\n")
+        subprocess.run(["git", "-C", str(self.tree), "add", "tracked.txt"], check=True)
+        subprocess.run(["git", "-C", str(self.tree), "-c", "user.email=t@t", "-c", "user.name=t",
+                        "commit", "-q", "-m", "t"], check=True)
+        (self.tree / "tracked.txt").write_text("dirty before the run\n")
+        for name in ("tracked.txt", "new.txt"):
+            self.calls.unlink(missing_ok=True)
+            self.stub(ergo="refuse", kimi="build")
+            self.opencode.write_text(self.opencode.read_text().replace(
+                'echo "Error: The provided', f'echo again >> "{self.tree}/{name}"; echo "Error: The provided'))
+            r = self.build()
+            self.assertEqual(r.returncode, 1, (name, r.stdout + r.stderr))
+            self.assertEqual(self.models(), ["amazon-bedrock/us.amazon.ergo-1.0"], name)
+
     def test_a_tree_that_is_not_git_never_falls(self):
         # Edits there cannot be seen, so a fall could hand the next link unrecorded work.
         subprocess.run(["mv", str(self.tree / ".git"), str(self.tmp / "git-moved")], check=True)

@@ -65,10 +65,15 @@ refusal_line() {  # refusal_line <out-file> -> the refusal line, ANSI stripped, 
   sed "s/${esc}\[[0-9;]*m//g" "$1" 2>/dev/null | grep -iE "$BUILD_REFUSAL_RE" | head -1 | cut -c1-160
 }
 
-tree_print() {  # tree_print <dir> -> HEAD plus every changed path, or "" when not a git tree
+tree_print() {  # tree_print <dir> -> HEAD plus the CONTENT of every change, or "" when not a git tree
+  # Content, not paths (PR #1457 round 1, major): a file already dirty before the
+  # link ran keeps the same porcelain line when the link edits it again, so a path
+  # list read a real edit as "no edit" and the next link built on it.
   local head
   head="$(git -C "$1" rev-parse HEAD 2>/dev/null)" || return 0
-  printf '%s\n%s' "$head" "$(git -C "$1" status --porcelain --untracked-files=all 2>/dev/null | LC_ALL=C sort)"
+  printf '%s\n%s\n%s' "$head" \
+    "$(git -C "$1" diff HEAD --binary 2>/dev/null | shasum | cut -c1-40)" \
+    "$(cd "$1" && git ls-files -o --exclude-standard -z 2>/dev/null | LC_ALL=C sort -z | xargs -0 shasum 2>/dev/null | shasum | cut -c1-40)"
 }
 
 bedrock_env() {  # sets AWS_PROFILE and AWS_REGION from the table, or exits 75
