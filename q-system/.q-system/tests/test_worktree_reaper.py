@@ -1413,11 +1413,11 @@ BOUNDED = [
     "review lock could not be taken (mutex busy)", "locked",
     f"{mod.DIRTY}; locked by git worktree lock",
     f"{mod.ORPHAN}: its git dir /x is gone; archived to /s/o.tgz; {mod.JANITOR_EXIT}",
-    "the tree changed during salvage (saved on refs/kipi-salvage/x)",
+    "the tree changed during salvage (saved on refs/kipi-salvage/x)", mod.GONE,
     f"{mod.DIRTY}; salvage check failed (boom)",
 ]
 UNBOUNDED = [
-    "git cannot read it", f"{mod.ORPHAN}: its git dir /x is gone",
+    "git cannot read it: fatal: not a git repository", f"{mod.ORPHAN}: its git dir /x is gone",
     f"{mod.ORPHAN}: its git dir /x is gone; not archived: 900 MB, over salvage_max_mb 500",
     f"{mod.DIRTY}; salvage excluded by config", mod.DIRTY, mod.NO_PR, mod.DETACHED_LOCAL,
     f"{mod.DIRTY}; not salvageable: changed files are 900 MB, over salvage_max_mb 500",
@@ -1639,3 +1639,62 @@ def test_an_orphan_that_changes_during_its_tar_is_not_recorded(salv, monkeypatch
     out = mod.run(salv.cfg, apply=True, now=LATER)
     assert "changed while it was archived" in out["kept"][os.path.realpath(wt)]
     assert not (salv.tmp / "orphans.jsonl").exists() and not list(salv.dest.glob("orphan__*"))
+
+
+# ---- ASK-7790: a tree removed by its own owner mid-run is gone, not NO EXIT ----
+# Measured 2026-12-21 in ~/.config/kipi/worktree-reaper.out: 9 "git cannot read it"
+# NO EXIT lines (review-trees pr-1389, pr-776, ask-7400-route-test, /private/tmp
+# mutant clones, two scratchpad clones). Every one of those paths was gone from disk
+# by the next run: candidates() listed the tree, then pr-review-agent.sh's own
+# `git worktree remove --force` (or the agent that made it) deleted it before
+# verdict() read it. A tree that no longer exists holds no disk and needs no exit.
+def test_a_tree_removed_by_its_owner_after_listing_is_gone_not_no_exit(env, monkeypatch, capsys):
+    wt = env.make("done", merged=True)
+    real = os.path.realpath(wt)
+    git(env.primary, "worktree", "remove", "--force", str(wt))   # its owner removes it
+    monkeypatch.setattr(mod, "candidates", lambda roots: [real])  # listed before that
+    out = mod.run(env.cfg, apply=True, now=LATER)
+    printed = capsys.readouterr().out
+    assert real not in out["kept"] and out["gone"] == [real]
+    assert mod.NO_EXIT not in printed and "no_exit=0" in printed
+    assert f"gone: {real}" in printed
+
+
+def test_a_tree_mid_removal_with_no_git_file_is_gone(env, monkeypatch):
+    # git worktree remove deletes the folder's entries in no fixed order: the
+    # .git file can go first while other files are still there.
+    wt = env.make("done", merged=True)
+    real = os.path.realpath(wt)
+    (wt / ".git").unlink()
+    monkeypatch.setattr(mod, "candidates", lambda roots: [real])
+    out = mod.run(env.cfg, apply=True, now=LATER)
+    assert out["gone"] == [real] and real not in out["kept"]
+    assert wt.exists()   # the reaper deletes no folder itself
+
+
+def test_a_present_tree_git_cannot_read_stays_with_gits_reason(env):
+    # Not provably safe: the folder and its .git file are there, git refuses it,
+    # and it is no orphan the janitor's rule covers. It stays, NO EXIT, and the
+    # line says what git said, so the report names the cause.
+    wt = env.make("done", merged=True)
+    (wt / ".git").write_text("not a gitdir pointer\n")
+    out = mod.run(env.cfg, apply=True, now=LATER)
+    why = out["kept"][os.path.realpath(wt)]
+    assert why.startswith("git cannot read it: ") and len(why) > len("git cannot read it: "), why
+    assert mod.keep_exit(why) is None and wt.exists()
+
+
+def test_a_process_in_a_subfolder_keeps_a_tree_already_on_main(env):
+    # The Sana chat tree (chief targets.py STATIC["sana"], ~/projects/_wt/sana-wa)
+    # sits at origin/main between turns. A run's cwd can be below the tree root;
+    # a real process there, seen by the real lsof census, keeps the tree.
+    wt = env.make("done", merged=True)
+    sub = wt / "run" / "deep"
+    sub.mkdir(parents=True)
+    proc = subprocess.Popen(["sleep", "60"], cwd=str(sub))
+    try:
+        out = mod.run(env.cfg, apply=True, now=LATER)
+    finally:
+        proc.kill()
+        proc.wait()
+    assert out["kept"][os.path.realpath(wt)] == "a process is working in it" and wt.exists()
