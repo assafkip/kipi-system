@@ -41,7 +41,7 @@ job it reports on is worse than a late report.
 Env:
   KIPI_CHIEF_ALERT     the alert command, test seam (default: chief.telegram_out.alert()
                        called as a module from KIPI_CHIEF_ROOT)
-  KIPI_CHIEF_ROOT      chief's checkout (default ~/projects/chief)
+  KIPI_CHIEF_ROOT      chief's checkout (default: its deployed runtime, DEFAULT_CHIEF_ROOT)
   KIPI_FLEET_REPORT_RECEIPT  receipt path
   KIPI_WORKER_READY_CMD      override the ready-count command (tests)
   KIPI_FLEET_NOW       epoch seconds; the test clock
@@ -61,7 +61,10 @@ import fleet_api_spend as spend  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_RECEIPT = os.path.join(
     os.path.expanduser("~"), ".local", "state", "kipi", "fleet-api-report.json")
-DEFAULT_CHIEF_ROOT = os.path.join(os.path.expanduser("~"), "projects", "chief")
+#: Chief's deployed runtime, not a human's checkout (ASK-7575). The same path the founder-message
+#: door uses, pinned equal by TestWhichChiefRuns; not imported from it, because the message census
+#: counts every importer of that door as a sender.
+DEFAULT_CHIEF_ROOT = os.path.join(os.path.expanduser("~"), ".local", "state", "chief", "runtime", "chief")
 
 #: Kinds that earn their own message the moment they happen, not tomorrow.
 #:
