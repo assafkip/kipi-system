@@ -68,7 +68,15 @@ if not SUBJECT.is_file():
 TMP = Path(tempfile.mkdtemp(prefix="pr-owner-test-"))
 os.environ["KIPI_PR_OWNER_STATE"] = str(TMP / "state" / "state.json")
 os.environ["KIPI_STATE_DIR"] = str(TMP / "worker")
+# Lane markers are read by restack_hold() (wave 5). The live dir holds real markers
+# (ASK-7444.json among them), so an unset dir made a fixture pass on live data.
+os.environ["KIPI_LANES_DIR"] = str(TMP / "lanes")
 os.environ.pop("KIPI_PR_OWNER_NOW", None)
+# The fleet's record for the fixture tickets the restack tests use: the worker's
+# attempts ledger, the shape linear-worker.sh writes ({"ASK-n": {"rounds": n}}).
+(TMP / "worker").mkdir(parents=True, exist_ok=True)
+(TMP / "worker" / "linear-worker-attempts.json").write_text(json.dumps(
+    {"ASK-7444": {"rounds": 1}, "ASK-7587": {"rounds": 2}}))
 
 spec = importlib.util.spec_from_file_location("pr_owner", SUBJECT)
 po = importlib.util.module_from_spec(spec)
@@ -288,9 +296,13 @@ check("restacked 1h ago (a record with no outcome, from before outcomes) -> rest
 check("a branch the fleet did not open (assaf/site-copy, no ticket, 3h) -> never restack, young as before (wave 4)",
       act_of(verdict_file(pr(number=1317, branch="assaf/site-copy", title="site copy", **RS_NOW)))["action"],
       "young")
-check("control: the updater's own branch (kipi-sync/master) -> restack",
-      act_of(verdict_file(pr(number=1318, branch="kipi-sync/master", title="kipi sync", **RS_NOW)))["action"],
-      "restack")
+# WAVE 5: kipi-sync/ is the updater's, and its carry refuses a branch holding a commit
+# without the carry marker (kipi-update.sh, "holds a commit the carry did not write").
+# pr-restack.py's merge commit is such a commit, so a restack would stop the carry.
+_ks = act_of(verdict_file(pr(number=1318, branch="kipi-sync/master", title="kipi sync", **RS_NOW)))
+check("the updater's own branch (kipi-sync/master) -> never restacked; the line names the carry (wave 5)",
+      (_ks["action"], "not restacked: kipi-sync/master is kipi-update.sh's sync-carry branch" in _ks["reason"],
+       "kipi-update.sh's next carry" in _ks["reason"]), ("young", True, True))
 check("control: a title naming a ticket does not make a human branch the fleet's",
       act_of(verdict_file(pr(number=1319, branch="assaf/site-copy", title="site copy (ASK-7444)", **RS_NOW)),
              {"ASK-7444": ticket("ASK-7444", "started", started_h=3)})["action"] != "restack", True)
@@ -305,6 +317,58 @@ check("control: a PR the cap ladder owns -> not restack",
       act_of(verdict_file(pr(number=1316, **dict(RS_NOW, ladder="cap-ladder owns it"))))["action"] != "restack", True)
 check("control: a fork is never pushed to -> not restack",
       act_of(verdict_file(pr(number=1315, **dict(RS_NOW, provenance="fork"))))["action"] != "restack", True)
+
+print("-- wave 5: a restack needs the fleet's record for the branch, and no live writer on its ticket")
+# Wave 4 verifier, finding b, from merged main 305dd8fcb: 'sana/my-site-copy' (no ticket),
+# a human push, returned restack; so did 'sana/ask-7444' while its ticket was started 3h.
+LANES = Path(os.environ["KIPI_LANES_DIR"])
+LANES.mkdir(parents=True, exist_ok=True)
+
+
+def lane_file(ident, until_h, agent="session-sana", raw=None):
+    (LANES / f"{ident}.json").write_text(raw if raw is not None else json.dumps(
+        {"issue": ident, "agent": agent, "since": po.iso(NOW - H), "pr": "-", "worktree": "/fx",
+         "until": po.iso(NOW + until_h * H)}))
+
+
+def rs_pr(n, branch):
+    return verdict_file(pr(number=n, branch=branch, title="x", **RS_NOW))
+
+
+_d = act_of(rs_pr(1330, "sana/my-site-copy"))
+check("sana/my-site-copy, pushed by hand, no ticket in the name -> not restacked, and the line says why",
+      (_d["action"], "not restacked: no fleet record says the fleet opened sana/my-site-copy" in _d["reason"]),
+      ("young", True))
+_d = act_of(rs_pr(1331, "sana/ask-9001"))
+check("sana/ask-9001: a ticket the worker never ran and no lane ever marked -> not restacked",
+      (_d["action"], "no attempts-ledger row and no lane marker" in _d["reason"]), ("young", True))
+check("sana/ask-7444-slug (a lane branch) with the worker's ledger row -> restack",
+      act_of(rs_pr(1332, "sana/ask-7444-slug"))["action"], "restack")
+lane_file("ASK-9002", until_h=-1)
+check("sana/ask-9002 with an ENDED lane marker (the record that the lane ran) -> restack",
+      act_of(rs_pr(1333, "sana/ask-9002"))["action"], "restack")
+lane_file("ASK-9003", until_h=+3)
+_d = act_of(rs_pr(1334, "sana/ask-9003"))
+check("sana/ask-9003 with a LIVE lane marker -> not restacked; the line names the lane",
+      (_d["action"], "not restacked: lane marker: session-sana holds ASK-9003" in _d["reason"]), ("young", True))
+lane_file("ASK-9004", until_h=0, raw="{not json")
+_d = act_of(rs_pr(1335, "sana/ask-9004"))
+check("an unreadable lane marker is respected (fail closed) -> not restacked",
+      (_d["action"], "is unreadable" in _d["reason"]), ("young", True))
+_claim = Path(os.environ["KIPI_STATE_DIR"]) / "worktrees" / "ask-7444"
+_claim.mkdir(parents=True, exist_ok=True)
+(_claim / ".linear-claims.json").write_text(json.dumps({"agent": "linear-worker", "holder_pid": os.getpid()}))
+_d = act_of(rs_pr(1336, "sana/ask-7444"))
+check("a worker run holds the ticket's tree (a live claim, the dispatcher's lock) -> not restacked",
+      (_d["action"], "that worker run is the writer on sana/ask-7444" in _d["reason"]), ("young", True))
+(_claim / ".linear-claims.json").write_text(json.dumps({"agent": "linear-worker", "holder_pid": 2 ** 22 + 12345}))
+check("... the same claim with its holder process gone -> restack",
+      act_of(rs_pr(1337, "sana/ask-7444"))["action"], "restack")
+(_claim / ".linear-claims.json").unlink()
+_d = act_of(dict(rs_pr(1338, "sana/ask-9001"), created=NOW - 50 * H, pushed=NOW - 50 * H),
+            {"ASK-9001": ticket("ASK-9001", "backlog")})
+check("an old held restack falls through to the other rules (never silent): its line still says not restacked",
+      (_d["action"] != "restack", "not restacked: no fleet record" in _d["reason"]), (True, True))
 
 RESTACK_RUNS: list = []
 _real_rl = po.run_logged
@@ -349,7 +413,11 @@ check("conflicted: not done (its own outcome), the line names who takes it next,
       (True, "conflicted", True, True, "conflicted", TIP, rs["head"]))
 ok_, what, write = po.act(rs, {"action": "restack", "reason": "x"}, cf_state, NOW + 25 * H)
 check("same PR head, same main, a day later: pr-restack.py is not run again, still not done",
-      (len(RESTACK_RUNS), write, "not run again" in what, cf_state["restacks"][k]["at"]), (1, "conflicted", True, NOW + 25 * H))
+      (len(RESTACK_RUNS), write, "not run again" in what, cf_state["restacks"][k]["seen"]), (1, "conflicted", True, NOW + 25 * H))
+# Wave 4 verifier, finding c: each skip overwrote "at", so the line named the last
+# skip's time as the restack's. The restack ran at NOW; a skip writes "seen" only.
+check("the skipped line names the time the restack RAN, not the last skip (wave 5)",
+      (cf_state["restacks"][k]["at"], f"the restack at {po.iso(NOW)} conflicted" in what), (NOW, True))
 tips["main"] = "a" * 40
 ok_, what, write = po.act(rs, {"action": "restack", "reason": "x"}, cf_state, NOW + 50 * H)
 check("main moved: the restack runs again", (len(RESTACK_RUNS), cf_state["restacks"][k]["main"]), (2, "a" * 40))
@@ -376,7 +444,15 @@ ok_, what, write = po.act(rs, {"action": "restack", "reason": "x"}, ran_state, N
 check("ran but nothing pushed, same heads an hour later: not run again, counted apart as skipped",
       (len(RESTACK_RUNS), write, "not run again" in what), (6, "skipped", True))
 check("the skipped line gives pr-owner's next run as a Pacific time, not a cadence (finding d)",
-      re.search(r"looks again at \d{4}-\d\d-\d\d \d\d:\d\d PT", what) is not None, True)
+      re.search(r"looks again at about \d{4}-\d\d-\d\d \d\d:\d\d PT", what) is not None, True)
+# THE TIME ITSELF, NOT ITS FORMAT (wave 4 verifier, mutants po41 to po43: UTC labelled
+# PT, an interval of 0 or 7200 all passed the regex above). This act ran at NOW + 1h,
+# 2026-11-08 22:00Z; the next run is one StartInterval later, 23:00Z, 15:00 PST.
+check("the next-run time is this run plus the plist's StartInterval, in Pacific (wave 5)",
+      "looks again at about 2026-11-08 15:00 PT (com.kipi.pr-owner)" in what, True)
+_plist = plistlib.loads((SCRIPTS / "com.kipi.pr-owner.plist").read_bytes())
+check("PR_OWNER_INTERVAL_S is the plist's StartInterval, so the printed time is when launchd fires",
+      (po.PR_OWNER_INTERVAL_S, _plist.get("StartInterval")), (_plist.get("StartInterval"), _plist.get("StartInterval")))
 po.run_logged = lambda argv, log, timeout=2700, cwd=None: (RESTACK_RUNS.append((argv, cwd)), (1, "Traceback"))[1]
 cr_state: dict = {}
 ok_, what, write = po.act(rs, {"action": "restack", "reason": "x"}, cr_state, NOW)
@@ -388,6 +464,17 @@ check("a crash on the same head is not rerun hourly (the day rule's other kept c
 po.act(rs, {"action": "restack", "reason": "x"}, cr_state, NOW + 25 * H)
 check("a crash on the same heads is retried a day later: only a finished outcome holds a pair of heads",
       len(RESTACK_RUNS), 8)
+# Mutant po18: the day bound without its head test held a NEW head for a day after a
+# crash. The bound is for the head that crashed; a pushed fix is new work.
+cr2 = {"restacks": {k: {"head": rs["head"], "at": NOW, "main": TIP, "outcome": "crashed", "refusals": 0}}}
+po.act(dict(rs, head="9" * 40), {"action": "restack", "reason": "x"}, cr2, NOW + H)
+check("a crash, then the PR head moved an hour later: runs now, no day wait (wave 5, po18)", len(RESTACK_RUNS), 9)
+tips["main"] = ""
+un2 = {"restacks": {k: {"head": rs["head"], "at": NOW, "main": "", "outcome": "conflicted", "refusals": 0}}}
+po.act(dict(rs, head="8" * 40), {"action": "restack", "reason": "x"}, un2, NOW + H)
+check("main unreadable, but the PR head moved an hour later: runs now (wave 5, po18)", len(RESTACK_RUNS), 10)
+tips["main"] = TIP
+RESTACK_RUNS[:] = RESTACK_RUNS[:8]
 # Wave 3 verifier, finding a: a bare origin with a pre-receive reject; pr-restack.py
 # printed "failed 1" with rc 0 and act() recorded "ran" and reran it 25h later.
 REFUSED = ("examined 1 of 4 open PR(s): restacked 0 (0 needed the capability fix, 0 a plugin version, "
@@ -420,6 +507,23 @@ rs3 = dict(rs, head="d" * 40)
 ok_, what, write = po.act(rs3, {"action": "restack", "reason": "x"}, rf_state, NOW + 27 * H)
 check("after 2 refusals a new head is not tried: the line names the worker's round, then cap-ladder.py",
       (len(RESTACK_RUNS), write, "refused 2 times" in what and "cap-ladder.py" in what), (10, "refused", True))
+# Wave 4 verifier, finding c: at the cap the line still said pr-owner "restacks only if
+# the PR head or main moved". At the cap it never restacks again, on any head.
+check("at the refusal cap the line never promises a restack on a moved head (wave 5)",
+      ("restacks only if" in what, "does not restack this PR again, on any head" in what), (False, True))
+ok_, what, write = po.act(rs3, {"action": "restack", "reason": "x"}, rf_state, NOW + 28 * H)
+check("... nor on the same heads an hour later (the same-heads skip came first and said it)",
+      (len(RESTACK_RUNS), "restacks only if" in what, "does not restack this PR again" in what), (10, False, True))
+# Mutant po24: a refusal from an old head carried past a run the branch accepted.
+_rf2: dict = {"restacks": {k: {"head": "1" * 40, "at": NOW, "main": TIP, "outcome": "refused", "refusals": 1,
+                               "why": "x"}}}
+po.run_logged = lambda argv, log, timeout=2700, cwd=None: (RESTACK_RUNS.append((argv, cwd)), (0, CURRENT))[1]
+po.act(dict(rs, head="2" * 40), {"action": "restack", "reason": "x"}, _rf2, NOW + H)
+check("a refusal, then a run the branch accepted: the refusal count starts again (wave 5, po24)",
+      (_rf2["restacks"][k]["outcome"], _rf2["restacks"][k]["refusals"]), ("ran", 0))
+po.run_logged = _refused
+po.act(dict(rs, head="3" * 40), {"action": "restack", "reason": "x"}, _rf2, NOW + 2 * H)
+check("... so the next refusal is 1 of 2, not the cap", _rf2["restacks"][k]["refusals"], 1)
 po.run_logged = _real_rl
 po.remote_tip = _real_tip
 cnt = {"restack": 4, "restack-conflicted": 0}
@@ -858,7 +962,8 @@ def fake_run_logged(argv, log, timeout=2700):
 po.run_logged = fake_run_logged
 (TMP / "fx").mkdir()
 (TMP / "worker").mkdir(exist_ok=True)
-(TMP / "worker" / "linear-worker-attempts.json").write_text(json.dumps({"ASK-777": {"capout": True, "count": 1}}))
+(TMP / "worker" / "linear-worker-attempts.json").write_text(json.dumps({"ASK-777": {"capout": True, "count": 1},
+                                                                       "ASK-7587": {"rounds": 2}}))
 
 
 def writes():

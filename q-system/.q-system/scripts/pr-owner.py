@@ -173,18 +173,26 @@ RESTACK_MAX_REFUSED = 2
 PR_OWNER_INTERVAL_S = 3600
 
 
-def restack_next(now: int) -> str:
+def restack_next(now: int, refused_cap: int = 0) -> str:
     """Who takes a PR whose restack did not land, with a time or a trigger, not a cadence.
 
     linear-worker.sh gives an approved, conflicting PR a rebase round when com.kipi.dispatch
     picks its ticket (MAX_CONFLICT_ROUNDS 2); cap-ladder.py takes it at that cap. pr-owner
-    itself looks again at its next run and restacks only if a head moved.
+    itself looks again at its next run and restacks only if a head moved, EXCEPT at the
+    refusal cap: there it never restacks again, and the wave 4 line still promised a
+    restack on a moved head (wave 4 verifier, finding c). refused_cap > 0 says that.
     """
+    worker = (f"the trigger for the PR itself is linear-worker.sh's rebase round, run when "
+              f"com.kipi.dispatch picks its ticket, at most 2 rounds, then cap-ladder.py "
+              f"(com.kipi.cap-ladder) takes the cap")
+    if refused_cap:
+        return (f"next: pr-owner does not restack this PR again, on any head (the push was refused "
+                f"{refused_cap} times, the cap); {worker}")
+    # The run's own start plus the plist's StartInterval: launchd fires the next run one
+    # interval after this one fired. Shown in Pacific (founder ruling, 2026-11-23).
     at = datetime.fromtimestamp(now + PR_OWNER_INTERVAL_S, ZoneInfo("America/Los_Angeles"))
-    return (f"next: pr-owner looks again at {at.strftime('%Y-%m-%d %H:%M')} PT (com.kipi.pr-owner) and "
-            f"restacks only if the PR head or main moved; the trigger for the PR itself is "
-            f"linear-worker.sh's rebase round, run when com.kipi.dispatch picks its ticket, at most 2 "
-            f"rounds, then cap-ladder.py (com.kipi.cap-ladder) takes the cap")
+    return (f"next: pr-owner looks again at about {at.strftime('%Y-%m-%d %H:%M')} PT (com.kipi.pr-owner) and "
+            f"restacks only if the PR head or main moved; {worker}")
 QUIET_S = 12 * 3600
 # 30 days: how long a record outlives its PR's last appearance in an open list.
 # The close comment says this number in words; the contract test reads both.
@@ -1049,18 +1057,103 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     # ONLY A BRANCH THE FLEET OPENED (ASK-7759 wave 4, finding b). This gate runs before
     # the 48h "whatever opened it still owns it" gate, so without it a same-repo human
     # branch (assaf/site-copy, 3h old, a fleet APPROVE at its head, armed) got a merge
-    # pushed onto it inside its owner's 48 hours. Ownership is the branch name, the
-    # worker's own rule (OWN_PREFIX, linear-worker.sh) and the updater's (SYNC_PREFIX):
-    # the head ref is set by whoever pushed the branch, while a title or a ticket id in
-    # it can be typed onto any PR by anyone who can edit it.
+    # pushed onto it inside its owner's 48 hours. The prefix picks the candidates; a
+    # name anyone can push is not ownership, so restack_hold() asks for the fleet's own
+    # record and for no live writer on the ticket (wave 5).
     if (pr.get("armed") and pr["mergeable"] == "CONFLICTING" and not pr["draft"]
             and not pr.get("ladder") and pr.get("provenance") == ci_redrive().SAME_REPO
             and (pr.get("branch") or "").startswith((OWN_PREFIX, SYNC_PREFIX))
             and approved_waits().approved_at(
                 approved_waits().record(worker_state_dir() / "pr-reviews", pr["slug"], pr["number"]), pr["head"])):
-        return {"action": "restack",
-                "reason": f"approved at its head {pr['head'][:8]}, auto-merge armed, CONFLICTING with "
-                          f"{pr['base'] or 'its base'}; pr-restack.py merges it in, never twice on the same PR head and main tip"}
+        held = restack_hold(pr, now)
+        if not held:
+            return {"action": "restack",
+                    "reason": f"approved at its head {pr['head'][:8]}, auto-merge armed, CONFLICTING with "
+                              f"{pr['base'] or 'its base'}; pr-restack.py merges it in, never twice on the same PR head and main tip"}
+        # The rest of the rules decide it, as for any PR that is not restacked, and its
+        # line says why the restack was not pushed (a held restack is never silent).
+        d = _decide_rest(pr, now, state, load_ticket, review_left)
+        d["reason"] = f"{d['reason']}; not restacked: {held}"
+        return d
+    return _decide_rest(pr, now, state, load_ticket, review_left)
+
+
+def fleet_record(pr: dict) -> str:
+    """The record that says the fleet opened this sana/ branch, or "" when there is none.
+
+    A NAME IS NOT A RECORD (ASK-7759 wave 4 verifier, finding b). 'sana/my-site-copy'
+    pushed by hand was restacked because the gate was the branch prefix alone. The two
+    writers that open sana/ PRs each leave a record keyed by the branch's ticket:
+    linear-worker.sh a row in its attempts ledger, a session lane its lane-mark.py
+    marker (`end` keeps the file: "the record that the lane ran"). Measured 2026-12-21
+    on every open sana/ PR in the fleet repos: 20 of 20 had one of the two, 0 none.
+    Residual: a person who pushes sana/<id> for a ticket the fleet worked passes.
+    """
+    ident = branch_ticket(pr.get("branch") or "")
+    if not ident or ident.split("-")[0] not in TEAM_KEYS:
+        return ""
+    try:
+        with open(worker_state_dir() / "linear-worker-attempts.json", encoding="utf-8") as fh:
+            ledger = json.load(fh)
+        if isinstance(ledger, dict) and ident in ledger:
+            return f"linear-worker.sh's attempts ledger has a row for {ident}"
+    except (OSError, ValueError):
+        pass   # an unreadable ledger is no record: it never makes a branch ours
+    lanes = Path(os.environ.get("KIPI_LANES_DIR") or Path.home() / ".config" / "kipi" / "lanes")
+    if (lanes / f"{ident}.json").is_file():
+        return f"a lane-mark.py marker exists for {ident}"
+    return ""
+
+
+def restack_hold(pr: dict, now: int) -> str:
+    """Why an approved, armed, CONFLICTING fleet PR is not restacked now, or "".
+
+    Three answers, none of them a clock (ASK-7759 wave 5):
+      * kipi-sync/ is the updater's branch: kipi-update.sh's sync carry refuses to write
+        a branch holding a commit without its carry marker, and pr-restack.py's merge
+        commit is exactly that, so a restack would stop the carry for that instance.
+      * a sana/ branch with no fleet_record() is not pushed to.
+      * a live lane on its ticket (linear-sync.py lane_marker, the reader cap-ladder.py
+        and the WIP release use) or a worker run holding its tree (live_claim, the claim
+        dispatch takes in <worktrees>/<id>) is a writer on the branch right now: the
+        verifier's 'sana/ask-7444, started 3h ago' fixture was restacked under it.
+    Both liveness readers fail closed, so a reader that cannot run holds the restack.
+    """
+    branch = pr.get("branch") or ""
+    if branch.startswith(SYNC_PREFIX):
+        return (f"{branch} is kipi-update.sh's sync-carry branch; a merge commit from pr-restack.py would "
+                f"read to the carry as a commit it did not write and stop it for this instance, so "
+                f"kipi-update.sh's next carry, which rebuilds the branch on origin/{pr.get('base') or 'its base'}, "
+                f"takes the conflict")
+    rec = fleet_record(pr)
+    if not rec:
+        return (f"no fleet record says the fleet opened {branch} (no attempts-ledger row and no lane marker "
+                f"for its ticket); pr-owner never pushes to a branch on its name alone")
+    ident = branch_ticket(branch)
+    try:
+        ls = linear_sync()
+        lane = ls.lane_marker(ident, now=datetime.fromtimestamp(now, timezone.utc))
+        claim = "" if lane else ls.live_claim(str(worker_state_dir() / "worktrees"), ident)
+    except Exception as exc:  # noqa: BLE001 - FAIL CLOSED, the same as lane_hold in cap-ladder.py
+        return f"the lane and claim readers could not run ({str(exc)[:80]}), so a live writer cannot be ruled out"
+    if lane:
+        return f"{lane}; the lane is the writer on {branch} until it ends"
+    if claim:
+        return f"{ident} has {claim}; that worker run is the writer on {branch}"
+    return ""
+
+
+def branch_ticket(branch: str) -> str:
+    """sana/ask-901-slug -> ASK-901 (a lane branch); "" when the branch names no ticket."""
+    tail = branch[len(OWN_PREFIX):] if branch.startswith(OWN_PREFIX) else ""
+    head, _sep, rest = tail.partition("-")
+    num = rest.split("-")[0]
+    return f"{head.upper()}-{num}" if head.isalpha() and num.isdigit() else ""
+
+
+def _decide_rest(pr: dict, now: int, state: dict, load_ticket, review_left: int) -> dict:
+    """decide() after the skip, reopen and restack gates."""
+    key = f"{pr['slug']}#{pr['number']}"
     # THE GATES COME BEFORE PROVENANCE (PR #659 round 3, minor). They act on
     # nothing and bind no ticket, so a fork reaches them safely, and before this
     # order a fork opened a minute ago was alerted on the next hourly tick.
@@ -1467,20 +1560,26 @@ def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
         tip = remote_tip(pr["path"], base)
         nxt = restack_next(now)
         outcome = prior.get("outcome") or ""
+        # A REFUSED PUSH IS ABOUT THE BRANCH (finding a). Tried again when a head moves,
+        # up to RESTACK_MAX_REFUSED refusals; then the worker's round and the ladder own it.
+        # Checked BEFORE the same-heads skip: at the cap the same-heads line said "restacks
+        # only if the PR head or main moved", which at the cap is false (wave 4 verifier).
+        if outcome == "refused" and int(prior.get("refusals") or 0) >= RESTACK_MAX_REFUSED:
+            return True, (f"NOT DONE, not run again: the push was refused {prior.get('refusals')} times, last "
+                          f"at {iso(prior.get('at') or now)} ({prior.get('why') or 'no reason printed'}); "
+                          f"{restack_next(now, int(prior.get('refusals') or 0))}"), "refused"
         if (outcome in ("ran", "conflicted", "refused") and prior.get("head") == head
                 and tip and prior.get("main") == tip):
-            state.setdefault("restacks", {})[key] = {**prior, "at": now}
+            # "at" stays the time the restack RAN; a skip writes "seen". Each skip used to
+            # overwrite "at", so "the restack at <time>" printed the last skip's time
+            # (wave 4 verifier, finding c: 06:00Z printed for a restack run at 05:00Z).
+            state.setdefault("restacks", {})[key] = {**prior, "seen": now}
             save_state(state_path(), state)
             said = {"conflicted": "conflicted", "refused": f"was refused ({prior.get('why') or 'no reason printed'})",
                     "ran": "ran and left it CONFLICTING"}.get(outcome, outcome)
             return True, (f"NOT DONE, not run again: the restack at {iso(prior.get('at') or now)} {said} and "
                           f"neither head moved (PR {short}, {base} {tip[:8]}); {nxt}"), \
                 "conflicted" if outcome == "conflicted" else "refused" if outcome == "refused" else "skipped"
-        # A REFUSED PUSH IS ABOUT THE BRANCH (finding a). Tried again when a head moves,
-        # up to RESTACK_MAX_REFUSED refusals; then the worker's round and the ladder own it.
-        if outcome == "refused" and int(prior.get("refusals") or 0) >= RESTACK_MAX_REFUSED:
-            return True, (f"NOT DONE, not run again: the push was refused {prior.get('refusals')} times, last "
-                          f"at {iso(prior.get('at') or now)} ({prior.get('why') or 'no reason printed'}); {nxt}"), "refused"
         # Where the day rule is left, the part of #1373's reason the heads cannot answer:
         # main's tip could not be read (a moved head cannot be proved), or pr-restack.py
         # crashed ("a restack that crashes is not asked again every hour"). Same PR head
@@ -1512,6 +1611,10 @@ def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
             save_state(state_path(), state)
             return True, (f"NOT DONE, recorded as failed: the push was refused ({why}; log {log}), refusal "
                           f"{refusals + 1} of {RESTACK_MAX_REFUSED}; {nxt}"), "refused"
+        # The push was not refused, so the branch took (or needed) no push: the refusal
+        # count starts again. Carried, a refusal from an old head counted toward the cap
+        # on a branch that had since accepted a push (wave 4 verifier, mutant po24).
+        state["restacks"][key]["refusals"] = 0
         if got.get("conflicted", 0) > 0 and got.get("restacked", 0) == 0:
             state["restacks"][key]["outcome"] = "conflicted"
             save_state(state_path(), state)

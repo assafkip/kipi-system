@@ -216,6 +216,14 @@ promise("P58", "a restack that conflicted is not done: counted apart, it names l
         "and the same PR head and main tip are never restacked twice; an unreadable tip never matches",
         "picks its ticket, at most 2", "never matches a recorded tip")
 
+promise("P60", "a restack needs the fleet's own record for a sana/ branch (attempts-ledger row or lane marker) "
+        "and no live lane or worker claim on its ticket; kipi-sync/ is never restacked; at the refusal cap "
+        "the line never promises a restack",
+        "an unreadable ledger is no record", "never pushes to a branch on its name alone",
+        "kipi-update.sh's sync carry refuses to write", "a held restack is never silent",
+        "refusal cap: there it never restacks again", "refused_cap", "only if the PR head or main moved\", which at the cap",
+        "restack_next(now, int(prior.get('refusals')", "The push was not refused")
+
 promise("P59", "no day wait on a moved head: whatever the outcome, only the same PR head and main tip hold a restack; "
         "the day rule is left only for an unreadable tip or a crash; a refused push is recorded failed, tried "
         "again on a new head up to RESTACK_MAX_REFUSED times; the line gives pr-owner's next run in PT",
@@ -1656,6 +1664,10 @@ print("-- an approved, armed, CONFLICTING PR on a fleet branch is restacked")
 _rs_dir = Path(os.environ["KIPI_STATE_DIR"]) / "pr-reviews"
 _rs_dir.mkdir(parents=True, exist_ok=True)
 _rs_head = "b" * 40
+# Wave 5: a restack needs the fleet's record for the branch (fleet_record): the
+# worker's attempts-ledger row for its ticket. Lane markers read from a temp dir.
+os.environ["KIPI_LANES_DIR"] = str(TMP / "lanes")
+(Path(os.environ["KIPI_STATE_DIR"]) / "linear-worker-attempts.json").write_text(json.dumps({"ASK-7444": {"rounds": 1}}))
 (_rs_dir / "o_fx__pr-1306.verdict.json").write_text(json.dumps(
     {"verdict": "APPROVE", "usable": True, "head_sha": _rs_head}))
 _rs = {"slug": "o/fx", "repo": "fx", "path": "/fx", "number": 1306, "title": "x", "url": "",
@@ -1670,6 +1682,14 @@ holds("P59", "restacked 1h ago by a run that kept no outcome -> restacked now, n
 holds("P57", "the same shape from a fork -> never restack", _dec(dict(_rs, provenance="fork")) != "restack", True)
 holds("P57", "the same shape on a human's branch (assaf/site-copy) -> never restack",
       _dec(dict(_rs, branch="assaf/site-copy")) != "restack", True)
+holds("P60", "a sana/ branch with no attempts-ledger row and no lane marker -> never restack",
+      _dec(dict(_rs, branch="sana/ask-9001")) != "restack", True)
+holds("P60", "kipi-sync/ is never restacked: the updater's carry would read the merge as foreign",
+      _dec(dict(_rs, branch="kipi-sync/main")) != "restack", True)
+(TMP / "lanes").mkdir(parents=True, exist_ok=True)
+(TMP / "lanes" / "ASK-7444.json").write_text(json.dumps({"agent": "a", "until": po.iso(NOW + 3600)}))
+holds("P60", "a live lane marker on the ticket -> never restack", _dec(_rs) != "restack", True)
+(TMP / "lanes" / "ASK-7444.json").unlink()
 
 print("-- a conflicted restack is not done and is not repeated on the same two heads (ASK-7759 wave 3)")
 _cf_runs: list = []
@@ -1704,7 +1724,9 @@ holds("P59", "a refused push is recorded failed, tried on a new head, then held 
       (_r1[2], _rf_st["restacks"]["o/fx#1306"]["outcome"], len(_cf_runs), _r3[2], "refused 2 times" in _r3[1]),
       ("refused", "refused", 4, "refused", True))
 holds("P59", "the next-step line gives pr-owner's next run as a PT time",
-      re.search(r"looks again at \d{4}-\d\d-\d\d \d\d:\d\d PT", _r1[1]) is not None, True)
+      re.search(r"looks again at about \d{4}-\d\d-\d\d \d\d:\d\d PT", _r1[1]) is not None, True)
+holds("P60", "at the refusal cap the line never promises a restack on a moved head",
+      ("restacks only if" in _r3[1], "does not restack this PR again" in _r3[1]), (False, True))
 
 # ================================================================ coverage
 print("-- coverage: every promise-shaped line of pr-owner.py has a row")
