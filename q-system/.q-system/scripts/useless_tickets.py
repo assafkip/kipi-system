@@ -242,7 +242,7 @@ def findings(rows: list[dict] | None = None, now: dt.datetime | None = None) -> 
                      f"{WINDOW_DAYS} days (RULE-2026-12-21-NOUNBUILDABLE).\n\n"
                      f"## Lines it raised\n{kinds}\n\n"
                      f"## Action\nChange `{path}` so it does not raise these lines: write its own log with the "
-                     "cause, and raise an alert only for a failure somebody can fix.\n\n"
+                     "cause, and raise an alert only when the line names the code to change.\n\n"
                      f"## Done when\nA test of `{path}` is red on main and green after: the condition above writes a "
                      f"log line and calls no alert. One day after the merge `kipi useless-tickets --days 1` exits 0 "
                      f"and does not list `{path}`."),
