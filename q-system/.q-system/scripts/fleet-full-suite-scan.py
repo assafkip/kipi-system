@@ -102,12 +102,12 @@ def gh_json_or_404(*args: str):
     return json.loads(p.stdout or "null")
 
 
-def scan_ci(owner: str) -> tuple[list[dict], int, list[dict], list[dict], int]:
+def scan_ci(owner: str) -> tuple[list[dict], int, list[dict], list[dict], int, list[dict]]:
     repos = gh_json("repo", "list", owner, "--limit", "500", "--no-archived",
                     "--json", "name,defaultBranchRef")
     if not repos:
         raise ScanError(f"gh repo list {owner} returned no repos")
-    doors, slow, red = [], [], []
+    doors, slow, red, green = [], [], [], []
     read_ok = 0
     for r in repos:
         name = r["name"]
@@ -147,19 +147,20 @@ def scan_ci(owner: str) -> tuple[list[dict], int, list[dict], list[dict], int]:
             if fsd.runs_on_pr_or_push(text) and ids.get(path):
                 slow += slow_steps(owner, name, path, ids[path])
             if "schedule" in fsd.triggers(text) and ids.get(path):
-                red += red_nightly(owner, name, path, ids[path])
+                red += red_nightly(owner, name, path, ids[path], green)
     # PR #493 review: the repo count is fixed before any workflow is fetched, so
     # a scan whose every read failed still said "0 open". Zero workflows read is
     # a scanner that saw nothing.
     if read_ok == 0:
         raise ScanError(f"{len(repos)} repos listed but no workflow file could be read")
-    return doors, len(repos), slow, red, read_ok
+    return doors, len(repos), slow, red, read_ok, green
 
 
-def red_nightly(owner: str, repo: str, path: str, wid) -> list[dict]:
+def red_nightly(owner: str, repo: str, path: str, wid, green: list | None = None) -> list[dict]:
     """The nightly is the ONE place the full suite runs, so its result needs a
     reader (cole-gtm PR #16 review: nothing read it). The last completed
-    scheduled run, if it did not succeed, is reported here."""
+    scheduled run, if it did not succeed, is reported here; a green one goes to
+    `green`, which is what closes that nightly's ticket (ASK-7789)."""
     runs = gh_json_or_404("api", f"repos/{owner}/{repo}/actions/workflows/{wid}/runs"
                           "?event=schedule&status=completed&per_page=1") or {}
     out = []
@@ -168,6 +169,8 @@ def red_nightly(owner: str, repo: str, path: str, wid) -> list[dict]:
             out.append({"repo": repo, "door": path, "run": run["id"],
                         "conclusion": run.get("conclusion"),
                         "failed": failed_tests(owner, repo, run["id"])})
+        elif run.get("conclusion") == "success" and green is not None:
+            green.append({"repo": repo, "door": path, "run": run["id"]})
     return out
 
 
@@ -205,19 +208,47 @@ def carry_failed(red: list[dict], prev: dict | None) -> None:
             r["failed_from"] = "last recorded state; this run's log was not read"
 
 
-def red_line(red: list[dict], per_run: int = 8) -> str:
-    """Each red nightly with the checks and files its log names, for the alert."""
-    parts = []
-    for r in red:
-        failed = r.get("failed")
-        if failed is None:
-            names = "log not read; gh run view %s -R <owner>/%s --log-failed" % (r["run"], r["repo"])
-        elif not failed:
-            names = "no pytest FAILED line in the log"
-        else:
-            names = ", ".join(failed[:per_run]) + (f" (+{len(failed) - per_run} more)" if len(failed) > per_run else "")
-        parts.append(f"{r['repo']} {r['door']} run {r['run']}: {names}")
-    return (" Red nightly: " + "; ".join(parts) + ".") if parts else ""
+# ONE TICKET PER RED NIGHTLY, KEYED BY REPO AND WORKFLOW (ASK-7789).
+#
+# why: the red nightlies rode inside the doors line, and PR 1450 put the failing
+# set into it, so the line's shape changed whenever the set did. With the queue
+# over its line (331 open against 150 on 2026-12-22) every new shape was
+# digested onto ASK-7162, and a red main, which blocks every commit in that
+# repo, reached no builder. The head below is the ticket's identity:
+# alert-to-linear.py's _ROLLUP_LISTS cuts everything after "full suite", so a
+# new failing set is a repeat on the same ticket, and "main is red" is a
+# _BUDGET_EXEMPT class, so the queue line never digests it.
+def nightly_head(r: dict) -> str:
+    return f"nightly red: {r['repo']} {Path(r['door']).stem} full suite"
+
+
+def red_line(owner: str, r: dict, per_run: int = 8) -> str:
+    """The alert for one red nightly: the failing ids and the command that
+    reproduces one, which is what a builder starts from (ASK-7701)."""
+    failed = r.get("failed")
+    every = f"gh run view {r['run']} -R {owner}/{r['repo']} --log-failed"
+    if failed is None:
+        names, repro = "log not read", every
+    elif not failed:
+        names, repro = "no pytest FAILED line in the log", every
+    else:
+        names = ", ".join(failed[:per_run]) + (f" (+{len(failed) - per_run} more)"
+                                               if len(failed) > per_run else "")
+        repro = f"python -m pytest {failed[0]}; every id: {every}"
+    count = f"{len(failed)} failing" if failed else "failing ids unknown"
+    return (f"{nightly_head(r)} failed, main is red: {r['door']} scheduled run {r['run']} "
+            f"({r['conclusion']}), {count}: {names}. Reproduce one: {repro}. "
+            f"fleet-full-suite-scan.py closes this ticket when the next scheduled run is green.")
+
+
+def green_line(owner: str, r: dict) -> str:
+    """The recovery for the same key: same head, so the same fingerprint."""
+    return (f"{nightly_head(r)} green again: {r['door']} scheduled run {r['run']} "
+            f"succeeded on {owner}/{r['repo']}.")
+
+
+def _red_key(r: dict) -> str:
+    return f"{r['repo']}|{r['door']}"
 
 
 def _secs(a: str | None, b: str | None) -> int | None:
@@ -312,14 +343,11 @@ def scan_local(owner: str, checkouts: list[Path]) -> list[dict]:
     return doors
 
 
-def fingerprint(doors: list[dict], slow: list[dict] = (), red: list[dict] = ()) -> str:
+def fingerprint(doors: list[dict], slow: list[dict] = ()) -> str:
+    """The doors line's state. Red nightlies are not in it (ASK-7789): each has
+    its own keyed line and its own record, `red_alerted`."""
     keys = sorted(f"{d['repo']}|{d['where']}|{d['door']}|{d['what']}" for d in doors)
     keys += sorted(f"slow|{s['repo']}|{s['door']}|{s['step']}" for s in slow)
-    # Identity, not the run id (PR #492 review): a nightly red for a week is ONE
-    # state, alerted once, the same rule slow_steps follows for its seconds.
-    # The failing set is part of the state (ASK-7701): a nightly that goes red
-    # on a NEW test alerts again; the same set stays one state.
-    keys += sorted(f"red|{r['repo']}|{r['door']}|{','.join(r.get('failed') or [])}" for r in red)
     return hashlib.sha256("\n".join(keys).encode()).hexdigest()
 
 
@@ -344,12 +372,18 @@ def write_state(state_dir: Path, report: dict) -> None:
     os.replace(tmp, f)
 
 
-def alert(line: str) -> bool:
-    """True only when the alert path accepted the line."""
+def alert(line: str, repo: str = "", evidence: str | None = None) -> bool:
+    """True only when the alert path accepted the line. `repo` labels and routes
+    a red nightly's ticket to that repo's project (it was [kipi-system] and the
+    kipi-system project for a chief red); `evidence` makes it a --recovered."""
     cmd = os.environ.get("KIPI_ALERT_CMD")
     argv = shlex.split(cmd) if cmd else ["bash", str(HERE / "slack-notify.sh")]
+    env = dict(os.environ)
+    if repo:
+        env.update(KIPI_NOTIFY_LABEL=repo, KIPI_ALERT_PROJECT=repo)
+    args = ["--recovered", line, evidence] if evidence is not None else [line]
     try:
-        return subprocess.run(argv + [line], capture_output=True, text=True,
+        return subprocess.run(argv + args, capture_output=True, text=True, env=env,
                               timeout=GH_TIMEOUT_S).returncode == 0
     except subprocess.TimeoutExpired:
         return False
@@ -385,7 +419,7 @@ def main(argv=None) -> int:
     registry = Path(a.registry) if a.registry else _registry_default()
     try:
         owner = a.owner or gh_json("api", "user")["login"]
-        doors, nrepos, slow, red, nwf = ([], 0, [], [], 0) if a.no_ci else scan_ci(owner)
+        doors, nrepos, slow, red, nwf, green = ([], 0, [], [], 0, []) if a.no_ci else scan_ci(owner)
         nlocal = 0
         if not a.no_local:
             cos = local_checkouts(registry, projects_root)
@@ -401,10 +435,18 @@ def main(argv=None) -> int:
 
     prev = read_state(state_dir)
     carry_failed(red, prev)
-    report = {"doors": doors, "slow_steps": slow, "red_nightlies": red,
-              "fingerprint": fingerprint(doors, slow, red),
+    # A state written before ASK-7789 keyed the doors line on the red nightlies
+    # too. Its doors fingerprint is recomputed from its own doors and slow steps,
+    # so the change of key is not announced as a doors change.
+    prev_fp = None
+    if prev is not None:
+        prev_fp = (prev.get("fingerprint") if prev.get("fp_version") == 2
+                   else fingerprint(prev.get("doors", []), prev.get("slow_steps", [])))
+    report = {"doors": doors, "slow_steps": slow, "red_nightlies": red, "nightly_green": green,
+              "fingerprint": fingerprint(doors, slow), "fp_version": 2,
+              "red_alerted": dict((prev or {}).get("red_alerted") or {}),
               "repos_scanned": nrepos, "workflows_read": nwf, "checkouts_scanned": nlocal}
-    changed = prev is None or prev.get("fingerprint") != report["fingerprint"]
+    changed = prev is None or prev_fp != report["fingerprint"]
     if a.json:
         print(json.dumps(report, indent=1))
     else:
@@ -417,25 +459,56 @@ def main(argv=None) -> int:
         for r in red:
             print(f"  NIGHTLY RED {r['repo']} {r['door']}: {r['conclusion']} on run {r['run']}")
     if a.no_alert:
-        pass                        # measure only: the dedup state is the job's, not ours
-    elif not changed:
-        write_state(state_dir, report)
-    else:
+        return 1 if a.fail_on_doors and (doors or slow or red) else 0  # measure only
+    undelivered = 0
+    # red_alerted: "repo|workflow" -> the failing set its ticket was last told.
+    # One line per key when it turns red or its set changes; an unread log is not
+    # a change. A green run of an alerted key closes its ticket (--recovered).
+    alerted = report["red_alerted"]
+    for r in red:
+        k, failed = _red_key(r), r.get("failed")
+        if k in alerted and (failed is None or alerted[k] == failed):
+            continue
+        if alert(red_line(owner, r), repo=r["repo"]):
+            alerted[k] = failed
+        else:
+            undelivered += 1
+    for g in green:
+        k = _red_key(g)
+        if k not in alerted:
+            continue
+        if alert(green_line(owner, g), repo=g["repo"],
+                 evidence=f"scheduled run {g['run']} of {g['door']} concluded success"):
+            del alerted[k]
+        else:
+            undelivered += 1
+    doors_ok = True
+    if changed:
         was = len((prev or {}).get("doors", [])) if prev else "unknown"
         where = ", ".join(sorted({f"{d['repo']}:{d['door']}" for d in doors}))[:300]
         # The population sizes ride in the line (PR #492 review): a scan that saw
         # fewer repos reads as doors closing unless the reader can see it shrank.
         pr_, pc = ((prev or {}).get("repos_scanned", "?"), (prev or {}).get("checkouts_scanned", "?"))
-        if alert(f"fleet full-suite doors changed: {len(doors)} open (was {was}), "
-                 f"{len(slow)} slow test step(s), {len(red)} red nightly run(s); "
-                 f"scanned {nrepos} repos (was {pr_}), {nwf} workflows read "
-                 f"(was {(prev or {}).get('workflows_read', '?')}), {nlocal} checkouts (was {pc}). "
-                 f"{where or 'none open'}.{red_line(red)} RULE-2026-10-01-A: only the nightly may run a whole suite."):
-            write_state(state_dir, report)
-        else:
-            # Not recorded, so the next run sees the change again and retries.
-            print("fleet-full-suite-scan: alert NOT delivered; state left unchanged", file=sys.stderr)
-            return 3
+        doors_ok = alert(f"fleet full-suite doors changed: {len(doors)} open (was {was}), "
+                         f"{len(slow)} slow test step(s); "
+                         f"scanned {nrepos} repos (was {pr_}), {nwf} workflows read "
+                         f"(was {(prev or {}).get('workflows_read', '?')}), {nlocal} checkouts (was {pc}). "
+                         f"{where or 'none open'}. RULE-2026-10-01-A: only the nightly may run a whole suite.")
+    if doors_ok:
+        write_state(state_dir, report)
+    else:
+        # The doors change is not recorded, so the next run sees it again and
+        # retries; what the red lines delivered is recorded, so they do not repeat.
+        print("fleet-full-suite-scan: alert NOT delivered; state left unchanged", file=sys.stderr)
+        if prev is not None or alerted:
+            kept = dict(prev or {"fingerprint": "", "fp_version": 2})
+            kept["red_alerted"] = alerted
+            write_state(state_dir, kept)
+        return 3
+    if undelivered:
+        print(f"fleet-full-suite-scan: {undelivered} red-nightly alert(s) NOT delivered; "
+              "retried next run", file=sys.stderr)
+        return 3
     # EXIT 0 ON A COMPLETED SCAN, doors or not (PR #492 review): launchd-health-check
     # reads a non-zero exit as a broken job and pages, twice a day, and a normal
     # "doors open" day was indistinguishable from a blind scan (2).

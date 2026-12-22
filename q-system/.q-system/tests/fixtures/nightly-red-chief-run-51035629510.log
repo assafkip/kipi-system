@@ -1,0 +1,4 @@
+validate	pytest, full suite (nightly)	2026-12-22T10:55:29.8604022Z FAILED tests/test_agent_on.py::test_a_borrowing_bot_never_asks_elsewhere
+validate	pytest, full suite (nightly)	2026-12-22T10:55:30.2600187Z FAILED tests/test_allow_words.py::test_his_chat_turns_keep_forbidden_flags
+validate	pytest, full suite (nightly)	2026-12-22T10:55:30.3094950Z FAILED tests/test_bots_module_import_isolated.py::test_every_absolute_bots_import_follows_importable
+validate	pytest, full suite (nightly)	2026-12-22T10:55:30.3278380Z ERROR tests/test_home_current_facts.py::test_a_celsius_place_says_c
