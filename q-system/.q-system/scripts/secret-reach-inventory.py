@@ -603,7 +603,9 @@ def _accounts_file(registry, override):
 
 def _login_specs(registry, home, accounts_override):
     """One row per declared claude-accounts.json login, plus the explicit
-    spelling of ~/.claude, which reads a different Keychain item."""
+    spelling of ~/.claude as an informational finding. The fleet never uses
+    that spelling (claude_failover.env_for unsets it for the default login),
+    so it must not turn the credential check red."""
     cfg = registry.get("logins")
     if not cfg:
         return [], None
@@ -622,13 +624,13 @@ def _login_specs(registry, home, accounts_override):
                 specs.append({"name": "default", "config_dir": raw,
                               "spelling": "unset"})
                 specs.append({"name": "default-explicit", "config_dir": raw,
-                              "spelling": "explicit"})
+                              "spelling": "explicit", "informational": True})
                 seen_default = True
         else:
             specs.append({"name": label, "config_dir": raw, "spelling": "explicit"})
     if not seen_default:
         specs.insert(0, {"name": "default-explicit", "config_dir": "~/.claude",
-                         "spelling": "explicit"})
+                         "spelling": "explicit", "informational": True})
         specs.insert(0, {"name": "default", "config_dir": "~/.claude",
                          "spelling": "unset"})
     return specs, path
@@ -864,6 +866,9 @@ def launchd_report(registry_path, home, now=None, accounts_override=None):
     failovers = _failover_outcomes(home)
     for spec in specs:
         status, detail = _resolve_login(spec, home, now, failovers)
+        if spec.get("informational"):
+            status = "finding"
+            detail += "; no fleet consumer uses this spelling"
         add(status, f"login:{spec['name']}", detail)
     if isinstance(registry.get("logins"), dict) and registry["logins"].get("orphan_scan"):
         for path in _orphan_claude_logins(home, specs):

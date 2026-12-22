@@ -33,7 +33,8 @@ Usage:
 
 Dry mode makes ONE read-only Linear query (the dedup fetch) so its preview of a
 permanent, undeletable action is the real number. It writes nothing: no issue, no
-state file, no ping. Any flag that is not a dry alias is REFUSED, never run live.
+state file, no ping. The only live flag is --launchd-credentials, which adds
+the daily credential inventory; any other non-dry flag is REFUSED.
 """
 import json
 import os
@@ -1145,7 +1146,8 @@ def main(argv):
     mode, unrecognized = parse_mode(argv)
     if mode == "refuse":
         print(f"unrecognized flag(s): {' '.join(unrecognized)} -- refusing to run. "
-              f"Dry: {' / '.join(DRY_FLAGS)}. Live: no flags at all.", file=sys.stderr)
+              f"Dry: {' / '.join(DRY_FLAGS)}. "
+              f"Live: no flags, or {CREDENTIAL_FLAG}.", file=sys.stderr)
         return 0
     try:
         run(mode == "dry")

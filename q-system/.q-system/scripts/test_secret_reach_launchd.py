@@ -71,7 +71,8 @@ def claude_payload(logged_in=True, days=30, email="person@gmail.com"):
 
 def write_claude(tmp_path, home, default=None, explicit=None, other=None):
     default = default if default is not None else claude_payload()
-    explicit = explicit if explicit is not None else claude_payload()
+    explicit = explicit if explicit is not None else claude_payload(
+        logged_in=False, days=None)
     other = other if other is not None else claude_payload()
     paths = {}
     for name, payload in (("default", default), ("explicit", explicit),
@@ -193,7 +194,7 @@ def test_bedrock_use_case_form_is_red_then_available_green(tmp_path):
     assert "available" in green.stdout
 
 
-def test_claude_expiry_and_explicit_spelling_are_separate_rows(tmp_path):
+def test_default_expiry_is_red_and_explicit_spelling_is_a_finding(tmp_path):
     home = tmp_path / "home"
     accounts = accounts_file(tmp_path, home)
     registry = login_registry(accounts)
@@ -203,20 +204,23 @@ def test_claude_expiry_and_explicit_spelling_are_separate_rows(tmp_path):
                  other=claude_payload(days=30))
     red = run_launchd(tmp_path, home, registry, accounts)
     assert red.returncode == 1, red.stdout
-    assert "login:default " in red.stdout
     assert "[MISSING] login:default " in red.stdout
-    assert "login:default-explicit " in red.stdout
+    assert "[FINDING] login:default-explicit " in red.stdout
+    assert "[MISSING] login:default-explicit" not in red.stdout
     assert "expires in 3d" in red.stdout
     assert "logged out" in red.stdout
     assert "person@gmail.com" not in red.stdout + red.stderr
 
     write_claude(tmp_path, home,
                  default=claude_payload(days=30),
-                 explicit=claude_payload(days=30),
+                 explicit=claude_payload(logged_in=False, days=None),
                  other=claude_payload(days=30))
     green = run_launchd(tmp_path, home, registry, accounts)
     assert green.returncode == 0, green.stdout
-    assert "login:default-explicit" in green.stdout
+    assert "[OK] login:default " in green.stdout
+    assert "[FINDING] login:default-explicit " in green.stdout
+    assert "[MISSING]" not in green.stdout
+    assert "logged out" in green.stdout
     assert "gmail.com" in green.stdout
     assert "person@gmail.com" not in green.stdout + green.stderr
 
