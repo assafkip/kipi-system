@@ -2316,7 +2316,9 @@ def new_head_round(issue: str, pr: dict | None, slug: str, row: dict, last: dict
     if not apply:
         return f"[dry] {issue}: PR #{n} is new work at {head[:10]} after rung {last['rung']}: would give it one ladder round"
     raise_one_round(slug, n)
-    mark_handled(state, issue, row, sigs, new_head_rounds=(row.get("new_head_rounds") or [])[-20:] + [key])
+    last.update(round_pr=n, round_head=head)       # a cap at this head waits for rework
+    mark_handled(state, issue, row, sigs, handled_head=head,
+                 new_head_rounds=(row.get("new_head_rounds") or [])[-20:] + [key])
     reviewed = review_successor(issue, slug, f"https://github.com/{slug}/pull/{n}", tgts, report, int(last["rung"]))
     return (f"{issue}: PR #{n} is new work at {head[:10]} after rung {last['rung']}: one ladder round, "
             f"review {reviewed}; {NO_RUNG}")
@@ -2342,6 +2344,10 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     last = (row.get("history") or [{}])[-1]
     successor = bool(pr) and (str(last.get("new_pr") or "").rstrip("/").endswith(f"/pull/{pr['number']}")
                               or last.get("pr") == pr["number"])
+    # The new-head round's own head waits like the rung's head (ASK-7787): the review
+    # it bought already read this sha, so only a commit after it moves the work.
+    if head and pr and last.get("round_pr") == pr["number"] and last.get("round_head") == head:
+        successor, last = True, dict(last, head=head)
     # A worker attempts cap is an attempt that ran and failed, so it climbs (ASK-7787):
     # with no successor any more, the PR a rung kept is the one an attempt worked on.
     attempted = any(s.startswith("attempts:") for s in sigs)
@@ -2491,7 +2497,7 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
             + (f"{gate}. " if act != r else "") + next_step_line(r, routed=act != r))
     run(SYNC + ["progress", issue, note, "--agent", "sana"])
     # The state is written LAST: a run that dies above leaves the rung unspent.
-    mark_handled(state, issue, row, sigs, rung=r)
+    mark_handled(state, issue, row, sigs, rung=r, handled_head=head)
     row["history"] = (row.get("history") or [])[-20:] + [{"rung": r, "at": now().isoformat(), "sigs": sigs,
                                                           "rca": rca_path, "new_pr": new_pr, "head": head,
                                                           "pr": kept_pr, "branch": branch}]
@@ -2680,7 +2686,13 @@ def main(argv=None) -> int:
             row = state.get(issue) or {}
             # HANDLED IS A 20-HOUR MEMORY, NOT A FOREVER SKIP: a signature still
             # here a night later means a clear failed, and acting again recovers it.
+            # A MOVED HEAD IS NEW WORK, NOT THE SAME CAP (ASK-7787): since the ladder keeps
+            # the PR, its cap signature no longer changes with a new PR number. #1399 got a
+            # fix commit 13 minutes after its new-head round and waited 20 h on this memory.
+            moved = bool(row.get("handled_head")) and row.get("handled_head") != (
+                (prs_by_issue.get(issue) or {}).get("headRefOid") or row.get("handled_head"))
             if (hold_applies(row, sigs) and set(sigs) <= set(row.get("handled") or []) and row.get("last_at")
+                    and not moved
                     and now() - datetime.fromisoformat(row["last_at"]) < timedelta(hours=20)):
                 if args.issue:   # the one-issue run says why it did nothing (PR #928 review, minor 3)
                     say(f"{issue}: handled at {row['last_at']}; this cap waits 20h from then")
