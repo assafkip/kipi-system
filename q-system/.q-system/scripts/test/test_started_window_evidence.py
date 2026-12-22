@@ -143,6 +143,16 @@ got = LS.started_hold_reason(ticket("ASK-3678", 2.15), NOW, sd)
 check(got == "", "ASK-3678: fleet-run ticket, its lane ended 06:40Z, 2.15h after the start: released", got)
 marker("ASK-3678", None)
 
+sd = state({"ASK-3678": {"review_rework_pr1_abc": True}},
+           ["2026-12-21T01:19:50Z dispatched ASK-3678 (confirmed running)"])
+got = LS.started_hold_reason(ticket("ASK-3678", 2.15), NOW, sd)
+check("inside the 24h window" in got,
+      "a dispatch 29h before the start, no fleet run, no marker: the start is not the fleet's", got)
+
+sd = state({"ASK-7551": ROW_7551}, [])
+got = LS.started_hold_reason(ticket("ASK-7551", 23.9), NOW, sd)
+check(got == "", "a fleet run in the ledger with no dispatch line in the tail is still the fleet's start", got)
+
 print("== fail closed")
 lonely = tempfile.mkdtemp(dir=ROOT)
 with open(os.path.join(SCRIPTS, "linear-sync.py")) as fh:
@@ -157,6 +167,20 @@ check("inside the 24h window" in got, "the redrive rule cannot load: the window 
 
 got = LS.started_hold_reason(ticket("ASK-7551", 23.9), NOW, "")
 check("inside the 24h window" in got or "ledger" in got, "no state dir proves no fleet start", got)
+
+print("== the helpers' own contracts (the worker's WIP walk is their next caller)")
+marker("ASK-7444", dict(ENDED_7444_MARKER, until=iso(NOW + timedelta(hours=2))) | {"ended": None})
+got = LS.lane_ended("ASK-7444", ago(9.9), NOW)
+check(got == "", "lane_ended: a marker still live has not ended", got)
+marker("ASK-7444", None)
+cwd = os.getcwd()
+here = state({"ASK-7551": ROW_7551}, ["2026-12-21T22:24:47Z dispatched ASK-7551 (confirmed running)"])
+os.chdir(here)
+try:
+    got = LS.fleet_started("", "ASK-7551", ago(23.9))
+finally:
+    os.chdir(cwd)
+check(got is None, "fleet_started: no state dir reads nothing, not the working directory's ledger", got)
 
 print("== review-redrive: ci-redrive.py lane_live")
 CI = load("ci_window", os.path.join(SCRIPTS, "ci-redrive.py"))
