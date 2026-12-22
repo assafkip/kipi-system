@@ -78,6 +78,11 @@ def _build(tmp_path, registry_rows, board, preflight_stub=None):
     skel = tmp_path / "skel"
     (skel / "q-system" / ".q-system").mkdir(parents=True)
     shutil.copytree(SCRIPTS, skel / "q-system" / ".q-system" / "scripts")
+    # claude_failover.py reads the shared account rule from kipi-core (ASK-7551), so the
+    # skeleton carries that package; without it fleet_door.py dies on the import.
+    shutil.copytree(SCRIPTS.parents[2] / "plugins" / "kipi-core" / "voiceloop",
+                    skel / "plugins" / "kipi-core" / "voiceloop",
+                    ignore=shutil.ignore_patterns("tests", "__pycache__"))
     scripts = skel / "q-system" / ".q-system" / "scripts"
     (scripts / "linear-sync.py").write_text(STUB_SYNC)
     if preflight_stub is not None:

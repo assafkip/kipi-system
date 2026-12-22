@@ -221,6 +221,9 @@ printf '%s\n' "$OUTU" | grep -qE '\[dry\] pick priority ASK-990 0$' \
 # WIP ceiling, so the table is never read on this path, and plugins/ still resolves
 # outside the copy; neither matters to a pick-priority line.
 MUTW="$WORK/mut/scripts"; mkdir -p "$WORK/mut"; cp -R "$REPO_SCRIPTS" "$MUTW"
+# The copy sits outside the repo, so claude_failover.py cannot find plugins/kipi-core beside it
+# (ASK-7551: fleet_door.py died on that import and every mutant read as survived).
+export PYTHONPATH="$REPO_SCRIPTS/../../../plugins/kipi-core${PYTHONPATH:+:$PYTHONPATH}"
 cp "$REPO_SCRIPTS/../terminal-states.json" "$WORK/mut/terminal-states.json"
 sed 's/p = \[0 if i.get("expired_park") else i.get("priority")/p = [i.get("priority")/' "$WORKER" > "$MUTW/linear-worker.sh"
 if cmp -s "$WORKER" "$MUTW/linear-worker.sh"; then

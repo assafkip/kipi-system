@@ -585,6 +585,9 @@ lint "$WORK/worker-newkind.sh" "$TABLE" >/dev/null \
 # ============================================================================
 MUT="$WORK/mut/scripts"; mkdir -p "$WORK/mut"
 cp -R "$REPO_SCRIPTS" "$MUT"; cp "$TABLE" "$WORK/mut/terminal-states.json"
+# The copy sits outside the repo, so claude_failover.py cannot find plugins/kipi-core beside it
+# (ASK-7551: fleet_door.py died on that import and every mutant read as survived).
+export PYTHONPATH="$REPO_SCRIPTS/../../../plugins/kipi-core${PYTHONPATH:+:$PYTHONPATH}"
 if python3 - "$MUT/linear-worker.sh" <<'PY'
 import sys
 p = sys.argv[1]
