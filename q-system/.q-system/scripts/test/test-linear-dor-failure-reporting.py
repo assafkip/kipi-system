@@ -521,16 +521,18 @@ try:
 
     # Edge-triggered ALONE buys unbounded silence: miss the one ping and a
     # three-week outage is three weeks of nothing. So the silence is bounded --
-    # night 1, then every 7th. Nights 2..7 of this run continue the outage above,
-    # so the second ping lands on night 7 and nothing else does.
-    for _ in range(6):
+    # run 1, then every REPING-th run. The count is in RUNS since the job runs every
+    # 2 h (ASK-7444): 84 runs is the week the old 7 nights were. Runs 2..REPING of
+    # this loop continue the outage above, so the second ping lands on run REPING.
+    reping = dor.START_UNREACHABLE_REPING_NIGHTS
+    for _ in range(reping - 1):
         run_main(FakeLinear(unreachable=True), DRAFTABLE)
     saved = json.loads(STATE_FILE.read_text())
-    check("seven nights down is counted, not just flagged", saved.get("down_nights"), 7)
+    check("a week of runs down is counted, not just flagged", saved.get("down_nights"), reping)
     check("...and the weekly re-ping fires exactly once more",
           len(pings()), _before + 2)
     run_main(FakeLinear(unreachable=True), DRAFTABLE)
-    check("...night 8 is silent again", len(pings()), _before + 2)
+    check("...the run after it is silent again", len(pings()), _before + 2)
 finally:
     dor._linear, dor.draft_one, sys.argv = _real_linear, _real_draft, _real_argv
     dor.STATE, dor.fetch_draftable = _real_state, _real_fetch

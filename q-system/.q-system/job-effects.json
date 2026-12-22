@@ -32,7 +32,7 @@
     "com.kipi.linear-dor": {
       "interval_s": 7200,
       "stale_after_intervals": 13,
-      "stale_why": "ASK-7444, PR #1409 second seat (major): install-plist.sh --missing never reinstalls a changed plist, so the installed job may still run daily. 13 x 2 h = 26 h, one missed daily run plus 2 h, so a daily run is not red and a 2 h job that stops is red within 26 h.",
+      "stale_why": "ASK-7444, PR #1409: install-plist.sh --missing never reinstalls a changed plist. The path that does is fleet-health-daily.py heal_plist_drift (ASK-4022), on its daily live run, once the primary checkout is at origin/main; measured 2026-12-22 01:00 PT, 0 installed jobs drifted from their templates. So the old daily job runs at most one more day. 13 x 2 h = 26 h covers that day, and a 2 h job that stops is red within 26 h.",
       "wired_at": "2026-12-21T12:00:00Z",
       "receipt": {"kind": "jsonl"},
       "red_when_done_zero_and_planned_gt": 0,

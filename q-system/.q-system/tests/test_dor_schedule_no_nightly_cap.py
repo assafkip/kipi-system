@@ -61,8 +61,9 @@ def _job_effect():
 
 def test_a_still_daily_install_is_not_red():
     # PR #1409 second seat (major): install-plist.sh --missing never reinstalls a changed
-    # plist, so the installed job can still run once a day. A 25 h old receipt from that
-    # job must not read as "the job stopped writing"; a 27 h old one must.
+    # plist. fleet-health-daily.py heal_plist_drift does, on its next daily live run, so
+    # for up to one day the installed job can still run once a day. A 25 h old receipt
+    # from that job must not read as "the job stopped writing"; a 27 h old one must.
     from datetime import datetime, timedelta, timezone
     je = _job_effect()
     job = je.load_config()["jobs"]["com.kipi.linear-dor"]
