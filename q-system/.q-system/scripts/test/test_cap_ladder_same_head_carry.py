@@ -74,7 +74,10 @@ def world(td: str) -> Path:
                  "CAP_LADDER_REVIEWER": f"{sys.executable} {td}/stub.py reviewer"}.items():
         os.environ[k] = v
     (t / "stub.py").write_text("import json,sys,os\n"
-                               "open(os.path.join(os.path.dirname(__file__),'calls.jsonl'),'a').write(json.dumps(sys.argv[1:])+'\\n')\n")
+                               "d=os.path.dirname(__file__)\n"
+                               "open(os.path.join(d,'calls.jsonl'),'a').write(json.dumps(sys.argv[1:])+'\\n')\n"
+                               "f=os.path.join(d,'gh.fail')\n"
+                               "if sys.argv[1]=='gh' and os.path.exists(f):\n    os.remove(f); sys.exit(1)\n")
     (t / "reviews/codex").mkdir(parents=True)
     return t
 
@@ -133,6 +136,21 @@ def case_1387() -> None:
               calls(t))
         again = carry(load(), 1356, 1387, H1387)
         check("#1387: a second run moves nothing and posts nothing", again == "" and len(calls(t)) == 1, again)
+
+
+def case_post_retry() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        t = world(td)
+        put(t, f"{KEY}__pr-1356.verdict.json", R1356)
+        put(t, f"{KEY}__pr-1387.verdict.json", R1387)
+        (t / "gh.fail").write_text("")
+        first = carry(load(), 1356, 1387, H1387)
+        second = carry(load(), 1356, 1387, H1387)
+        third = carry(load(), 1356, 1387, H1387)
+        posts = [c for c in calls(t) if c[:1] == ["gh"]]
+        check("a failed gate POST is retried on the next run, then never again (PR #1396 round 1)",
+              "NOT posted" in first and "gate failure posted" in second and third == "" and len(posts) == 2,
+              (first, second, third, posts))
 
 
 def case_1385() -> None:
@@ -205,6 +223,7 @@ def case_sweep_and_line() -> None:
 def main() -> int:
     print("test_cap_ladder_same_head_carry.py")
     case_1387()
+    case_post_retry()
     case_1385()
     case_other_head()
     case_own_verdict_kept()

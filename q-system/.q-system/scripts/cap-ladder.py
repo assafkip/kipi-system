@@ -2146,14 +2146,21 @@ def carry_same_head(slug: str, old: int, new: int, head: str, issue: str, tgts: 
                         REVIEWS / "codex" / f"{key}__pr-{new}.verdict.json", head, old, new, findings_win=False)
     answered = (_record_at(REVIEWS / "codex" / f"{key}__pr-{new}.verdict.json", head).get("verdict") or "")
     stamp = _carry_stamp(slug, old, new, head) if answered else False
-    if not (got or sec or stamp):
+    # THE POST IS RETRIED UNTIL IT LANDS (PR #1396 round 1, major): the record is written
+    # first, so a failed POST left a carried refusal no later run would post again.
+    now_rec = _record_at(prim, head)
+    v = now_rec.get("verdict") or ""
+    post_due = now_rec.get("carried_from") == old and v in REFUSAL_VERDICTS and not now_rec.get("carried_gate_posted")
+    if not (got or sec or stamp or post_due):
         return ""
     out = f"#{new} carries #{old}'s review state at {head[:10]}"
-    v = got.get("verdict") or ""
-    if v in REFUSAL_VERDICTS:
+    if post_due:
         ok = _post_gate(slug, head, "failure", f"carried from #{old}: {v} at this head; "
                         "review-redrive.py sends it to rework from those findings")
-        out += f": {v}, gate failure {'posted' if ok else 'NOT posted'}; review-redrive.py (dispatch, 15 min) reworks it"
+        if ok:
+            write_json(prim, dict(now_rec, carried_gate_posted=True))
+        out += (f": {v}, gate failure posted; review-redrive.py (dispatch, 15 min) reworks it" if ok
+                else f": {v}, gate failure NOT posted; this sweep retries it every run (cap-ladder.py, 2h)")
     elif got and _no_verdict_demotion(got) and not answered:
         out += ": no second-seat verdict; " + _second_seat_once(slug, new, head, prim, issue, tgts)
     return out
