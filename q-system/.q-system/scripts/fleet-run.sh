@@ -195,8 +195,8 @@ PY
 # OPENCODE_CONFIG_CONTENT sits above project config, so the build cannot be
 # talked out of its shell cap by a target repo's opencode.json. Existing content
 # is preserved; only `shell` is replaced.
-timeout_config() {  # timeout_config <wrapper>
-  python3 - "$1" <<'PY'
+timeout_config() {  # timeout_config <wrapper> <model-id>
+  python3 - "$1" "$2" <<'PY'
 import json, os, sys
 raw = os.environ.get("OPENCODE_CONFIG_CONTENT", "").strip()
 try:
@@ -206,16 +206,22 @@ except Exception:
 if not isinstance(cfg, dict):
     cfg = {}
 cfg["shell"] = sys.argv[1]
+model = sys.argv[2]
 # ASK-7844: Linear's MCP added CreateFile on 2026-12-21 with content maxLength
-# 69905068. Bedrock Ergo rejects any tool schema with maxLength >= 10M ("The
-# provided request is not valid"), so every build died in seconds. Builds talk
-# to Linear through `kipi linear` over bash, never the MCP, so its tools go.
+# 69905068. Bedrock Ergo rejects that tool schema ("The provided request is not
+# valid"). The DoR fixed the candidate order: dropping the reasoning/thinking
+# config and capping max output tokens both still failed; stripping tool schemas
+# passed. Keep that one override on Ergo alone.
 tools = cfg.get("tools") if isinstance(cfg.get("tools"), dict) else {}
-tools["linear_*"] = False
+if model == "bedrock:us.amazon.ergo-1.0":
+    tools["linear_*"] = False
 # Kimi, the fallback link, refuses miyo's read_file, edit_file and create_file
-# ("invalid_prompt", bisected 2026-12-21). A build never reads the founder's notes.
-tools["miyo_*"] = False
-cfg["tools"] = tools
+# ("invalid_prompt", bisected 2026-12-21). A build never reads the founder's
+# notes. This is independent of the Ergo-only Linear workaround above.
+if model in ("bedrock:us.amazon.ergo-1.0", "bedrock:us.moonshotai.kimi-k3.1"):
+    tools["miyo_*"] = False
+if tools:
+    cfg["tools"] = tools
 print(json.dumps(cfg, separators=(",", ":")))
 PY
 }
@@ -248,7 +254,7 @@ case "$verb:$MODEL" in
     # worker's log and its environmental classifier read the same bytes as before.
     timeout_shell="$(prepare_timeout_shell)" || die "could not install the 120s shell timeout"
     [ -x "$timeout_shell" ] || die "shell timeout wrapper is not executable: $timeout_shell"
-    OPENCODE_CONFIG_CONTENT="$(timeout_config "$timeout_shell")" || die "could not configure the shell timeout"
+    OPENCODE_CONFIG_CONTENT="$(timeout_config "$timeout_shell" "$MODEL")" || die "could not configure the shell timeout"
     export OPENCODE_CONFIG_CONTENT
     export KIPI_FLEET_REAL_SHELL="${KIPI_FLEET_REAL_SHELL:-${SHELL:-/bin/zsh}}"
     exec "$OPENCODE" run -m "amazon-bedrock/$id" --auto --dir "$DIR" "$(ergo_build_prompt "$1")"
