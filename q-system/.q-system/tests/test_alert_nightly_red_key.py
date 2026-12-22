@@ -104,6 +104,7 @@ class FakeLinear:
                               "team": {"id": "team-1"}, "labels": {"nodes": self.labels}, "state": {"type": self.state_type}}}
         if "commentCreate" in query:
             self.comments += 1
+            self.last_comment = variables["input"]["body"]
             return {"commentCreate": {"success": True}}
         if query == self.ISSUE_UPDATE:
             self.updates.append(variables["input"])
@@ -225,6 +226,7 @@ def test_the_green_line_closes_the_ticket(fake):
     code, line = mod.recover_alert(GREEN, "scheduled run concluded success", now=2000.0)
     assert code == mod.EXIT_OK and "closed ASK-7108 on recovery" in line, line
     assert fake.state_type == "completed"
+    assert "If it fires again, this ticket reopens." in fake.last_comment
 
 
 def test_red_green_red_is_one_ticket_that_reopens(fake):

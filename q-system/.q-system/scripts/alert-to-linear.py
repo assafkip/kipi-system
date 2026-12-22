@@ -2681,7 +2681,7 @@ RECOVER_OPEN_TYPES = ("triage", "backlog", "unstarted", "started")
 RECOVER_COMMENT = ("Recovered. The emitter reported this alert's condition has "
                    "cleared.\n\nEvidence: {evidence}\n\nThe alert that opened this "
                    "ticket:\n```\n{message}\n```\nClosed by alert-to-linear "
-                   "--recovered (ASK-2551). If it fires again, a new ticket opens.")
+                   "--recovered (ASK-2551). If it fires again, {again}.")
 
 
 def _done_state_id(ln, team_id: str) -> str:
@@ -2757,7 +2757,10 @@ def recover_alert(message: str, evidence: str = "",
                                      f"{TEAM_KEY}; ticket left open: {message}")
             ln.graphql(COMMENT_CREATE, {"input": {
                 "issueId": prior["issue_id"],
-                "body": RECOVER_COMMENT.format(evidence=evidence, message=message)}})
+                "body": RECOVER_COMMENT.format(
+                    evidence=evidence, message=message,
+                    again="this ticket reopens" if _KEYED.search(message)
+                    else "a new ticket opens")}})
             data = ln.graphql(ln.ISSUE_UPDATE, {"id": prior["issue_id"],
                                                 "input": {"stateId": state_id}})
             if not (data or {}).get("issueUpdate", {}).get("success"):
