@@ -3214,6 +3214,33 @@ if [ -n "$WIP_ROWS" ]; then
   elif [ "$WIP_AT" != "True" ]; then
     say "WIP: $WIP_COUNT open own PRs in $WIP_WHERE, $WIP_LIVE_SAID (ceiling $WIP_CEIL)"
     [ -n "$WIP_LIVE_LIST" ] && say "WIP: left out as lane-live: $WIP_LIVE_LIST"
+    # AN APPROVED, ARMED PR NEEDS NO RUN (ASK-7806). Under the ceiling the pick took
+    # its ticket like any other, and the run then skipped at gate 10: 9 converge runs
+    # in 24h on 2026-12-21 (ASK-7494 dispatched 15 times on one approved PR). The
+    # same two reads that run makes, asked here: approved_head_why (approved at its
+    # current head, no conflict) and the auto-merge record arm_automerge writes. Not
+    # armed, or the record absent, keeps the pick: that run is what arms it.
+    # CI RED KEEPS IT TOO (PR #1384 review, major): the run is also what writes the
+    # receipt validate requires and re-asks GitHub, so only a PR that waits on CI
+    # (pending or green, approved_waits.ci_word: the closers' one answer) is skipped.
+    # Only tickets in this run's pool are asked (review minor: no skip line for a
+    # ticket the pick never held, and no gh call for it).
+    W_POOL=" $(printf '%s' "$PICKED" | python3 -c 'import json,sys; print(" ".join(r.get("id","") for r in json.load(sys.stdin).get("ready") or []))' 2>/dev/null) "
+    while IFS=$'\t' read -r _wk w_pr w_issue _w_rest; do
+      [ "$_wk" = "pr" ] && [ "$w_issue" != "-" ] || continue
+      case "$W_POOL" in *" $w_issue "*) ;; *) continue ;; esac
+      approved_head_why "$w_pr" >/dev/null || continue
+      [ "$(automerge_from_record "$REVIEWS_DIR/$(artifact_key "$TARGET_SLUG" "$w_pr").automerge")" = "armed" ] || continue
+      # shellcheck disable=SC2086  # unquoted on purpose: empty must expand to nothing
+      w_ci="$(gh pr view "$w_pr" ${KIPI_GH_REPO_ARGS:-} --json statusCheckRollup -q .statusCheckRollup 2>/dev/null \
+        | python3 -c 'import importlib.util,json,sys
+s = importlib.util.spec_from_file_location("approved_waits_pick", sys.argv[1])
+m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+print(m.ci_word(json.load(sys.stdin)))' "$SCRIPT_DIR/approved_waits.py" 2>/dev/null)"
+      case "$w_ci" in pending|green) ;; *) continue ;; esac
+      WIP_ARMED_SKIP="${WIP_ARMED_SKIP:-} $w_issue"
+      say "pick: skip $w_issue: PR #$w_pr is approved at its head and auto-merge is armed; GitHub merges it, no run needed"
+    done <<<"$WIP_ROWS"
   else
     WIP_REPLACE=1
     WIP_PICKED=0; WIP_FIRST=""; WIP_PASSED=""
@@ -3337,6 +3364,12 @@ if [ "$WIP_REPLACE" = "1" ]; then
 d = json.load(sys.stdin)
 d["ready"] = [json.loads(l) for l in sys.argv[1].splitlines() if l.strip()]
 print(json.dumps(d))' "$WIP_FEED")"
+elif [ -n "${WIP_ARMED_SKIP:-}" ]; then
+  PICKED="$(printf '%s' "$PICKED" | python3 -c 'import json,sys
+d = json.load(sys.stdin)
+skip = set(sys.argv[1].split())
+d["ready"] = [r for r in d["ready"] if r.get("id") not in skip]
+print(json.dumps(d))' "$WIP_ARMED_SKIP")"
 fi
 # THE APPLY PASS STOPS HERE (ASK-3866). kipi-dispatch.sh picks with a dry run
 # and launches converge --issue, which never reaches the WIP block, so the
