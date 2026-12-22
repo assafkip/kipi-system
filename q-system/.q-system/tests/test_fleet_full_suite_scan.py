@@ -406,8 +406,11 @@ def test_only_a_suite_workflow_is_a_red_main(tmp_path):
     wf = SCRIPT.parents[3] / ".github" / "workflows"
     assert scan.runs_suite((wf / "gates.yml").read_text())
     assert not scan.runs_suite((wf / "heartbeat.yml").read_text())
-    deadman = "on:\n  workflow_dispatch: {}  # lets him run the check on demand to test\n"
-    assert not scan.runs_suite(deadman)
+    # Real lines of the two scheduled non-suite workflows the live scan misread.
+    for line in ("  workflow_dispatch: {}  # lets him run the check with pytest on demand",
+                 "      - name: Run deadman check and alert on stale / could-not-verify",
+                 "            --bundle automation/tests/fixtures/form_bundle_pre_ask306.js"):
+        assert not scan.runs_suite("on:\n  schedule:\n" + line + "\n"), line
 
 
 def test_a_red_line_is_labelled_and_routed_to_its_repo(tmp_path, monkeypatch):

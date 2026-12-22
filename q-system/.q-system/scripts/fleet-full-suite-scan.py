@@ -156,13 +156,17 @@ def scan_ci(owner: str) -> tuple[list[dict], int, list[dict], list[dict], int, l
     return doors, len(repos), slow, red, read_ok, green
 
 
+# A test runner by name. TESTLIKE was tried first and read a deadman's step name
+# ("... stale / could-not-verify") and a drift check's --bundle automation/tests/...
+# path as a suite: both real workflows, found by the live scan of 2026-12-22.
+_RUNNER = re.compile(r"\b(?:pytest|jest|vitest|unittest|(?:npm|pnpm|yarn|go|cargo)\s+(?:run\s+)?test)\b")
+
+
 def runs_suite(text: str) -> bool:
-    """True when the workflow has a test or gate step. A scheduled deadman or
-    heartbeat that failed is not a red main (PR #1470 second seat): only a suite's
-    red is filed as one. Comments are cut first: a podcast deadman says "on demand
-    to test" in one."""
-    code = re.sub(r"(?m)\s#.*$", "", fsd.code_lines(text))
-    return bool(TESTLIKE.search(code))
+    """True when the workflow names a test runner outside its comments. A scheduled
+    deadman or heartbeat that failed is not a red main (PR #1470 second seat): only
+    a suite's red is filed as one."""
+    return bool(_RUNNER.search(re.sub(r"(?m)\s#.*$", "", fsd.code_lines(text))))
 
 
 def red_nightly(owner: str, repo: str, path: str, wid, green: list | None = None,
