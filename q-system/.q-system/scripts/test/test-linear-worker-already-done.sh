@@ -124,20 +124,17 @@ for _ in $(seq 1 100); do PORT="$(cat "$WORK/port" 2>/dev/null)"; [ -n "${PORT:-
 # --- stubs ------------------------------------------------------------------
 STUB="$WORK/stub"; mkdir -p "$STUB"
 EVIDENCE="ran: the updates job status probe -> last exit code = 0"
-# Real texts (ASK-7734): the ASK-7663 closeout from PR #1406, and a prose-only claim.
-# The held block names the test and a one-line break of the behaviour; the worker
-# must see the test green, then red on the break (the relation, not a word match).
+# Real texts (ASK-7734): the ASK-7663 closeout from PR #1406 in the held-block format,
+# a prose-only claim, and the won't-fix prose exit. A learned-lesson ticket's one
+# ending is a reviewed PR, so NONE of them may close it here, not even a held block
+# whose test really goes red on its break (rca-lesson-held-check-two-rounds-2026-12-22).
 LESSON_HELD="linear-sync.py started_hold_reason handles the 24h started window, then requeues.
 held-by: test-worker-state-round-trip.sh
 break-file: started.sh
 break-line: STARTED_STALE_HOURS=24
 break-with: STARTED_STALE_HOURS=1000000"
-# The ASK-7631 shape: a real block, but the named test stays green on the break.
-LESSON_GREEN="Covered by the alert dedupe. test_alert_to_linear.py ran PASS, mutant caught.
-held-by: test-unrelated.sh
-break-file: started.sh
-break-line: STARTED_STALE_HOURS=24
-break-with: STARTED_STALE_HOURS=1000000"
+# The verifier's won't-fix attack: it closed a lesson ticket with no reason at all.
+LESSON_WONTFIX="won't-fix: x"
 LESSON_PROSE="The lesson file q-system/lessons/auto-release-stuck-started.md already covers this; nothing to build."
 cat > "$STUB/claude" <<SH
 #!/usr/bin/env bash
@@ -158,8 +155,8 @@ fi
 if printf '%s' "\$*" | grep -q 'ASK-823'; then
   printf '%s' "$EVIDENCE" > .sana-already-done
 fi
-# ASK-824 / ASK-825: learned-lesson tickets (ASK-7734). 824 claims "held" in prose
-# only; 825 names a tracked test and its mutant (the real ASK-7663 evidence text).
+# ASK-824 / 825 / 826: learned-lesson tickets (ASK-7734). 824 claims "held" in prose,
+# 825 writes a real held block, 826 writes the won't-fix prose exit.
 if printf '%s' "\$*" | grep -q 'ASK-824'; then
   printf '%s' "$LESSON_PROSE" > .sana-already-done
 fi
@@ -167,7 +164,7 @@ if printf '%s' "\$*" | grep -q 'ASK-825'; then
   printf '%s' "$LESSON_HELD" > .sana-already-done
 fi
 if printf '%s' "\$*" | grep -q 'ASK-826'; then
-  printf '%s' "$LESSON_GREEN" > .sana-already-done
+  printf '%s' "$LESSON_WONTFIX" > .sana-already-done
 fi
 # ASK-822: the claim with NO evidence. Not a verified no-op.
 if printf '%s' "\$*" | grep -q 'ASK-822'; then
@@ -413,7 +410,7 @@ else
 fi
 
 # ============================================================================
-# RUN 6 -- learned-lesson tickets close on a test the worker re-runs (ASK-7734)
+# RUN 6 -- a learned-lesson ticket never closes through the already-done exit (ASK-7734)
 # ============================================================================
 lesson_json() {  # lesson_json <ident>  (the real ASK-7663 title shape)
   printf '{"id":"%s","identifier":"%s","title":"Lesson: Auto release queue tickets that sat stuck in started status with no real activity [learned-lesson:cd2587ff]",' "$1" "$1"
@@ -438,7 +435,7 @@ if grep '"op": "issueUpdate"' "$OPS" | grep 'ASK-824' | grep -q 'sid-done'; then
 else
   ok "a prose-only held claim never closes a lesson ticket"
 fi
-if grep -q 'ASK-824: .sana-already-done refused, the evidence has no held block' <<<"$OUT6"; then
+if grep -q "ASK-824: .sana-already-done refused, a learned-lesson ticket never closes on a run's own evidence" <<<"$OUT6" && grep -q 'Open one small PR' <<<"$OUT6"; then
   ok "the refusal says why, in the worker log"
 else
   bad "the refusal says why" "no ASK-7734 refusal line in the log"
@@ -474,16 +471,19 @@ SKEL7="$(lesson_skel "$WORK/run7")"; STATE7="$WORK/state7"
 run_worker "$SKEL7" "$STATE7" "$WORK/run7.out"
 OUT7="$(cat "$WORK/run7.out")
 $(cat "$STATE7/linear-worker.log" 2>/dev/null)"
-if grep '"op": "issueUpdate"' "$OPS" | grep 'ASK-825' | grep -q 'sid-done'; then
-  ok "a lesson ticket with a named, passing test and a mutant closes Done"
+if grep -q "start ASK-825" <<<"$OUT7"; then
+  ok "self-test: the run dispatched lesson ticket ASK-825"
 else
-  bad "a held lesson closes Done" "Output: $(tr '\n' '|' <<<"$OUT7" | grep -o 'ASK-825[^|]*' | head -5 | tr '\n' '|')"
+  bad "self-test: the run dispatched ASK-825" "Output: $(tr '\n' '|' <<<"$OUT7" | cut -c1-800)"
 fi
-if grep '"op": "commentCreate"' "$OPS" | grep 'ASK-825' | grep 'Green: `bash test-worker-state-round-trip.sh` exit 0' \
-   | grep -q 'started.sh line 1: `STARTED_STALE_HOURS=24` -> `STARTED_STALE_HOURS=1000000`): `bash test-worker-state-round-trip.sh` exit 1. Output tail: FAIL stale window never ends'; then
-  ok "the closing comment carries both runs: green, then red on the break"
+# The block is TRUE in this tree (the test goes red on the break), and it still
+# does not close: whether that test is this lesson's is the reviewer's call.
+if grep '"op": "issueUpdate"' "$OPS" | grep 'ASK-825' | grep -q 'sid-done'; then
+  bad "a real held block never closes a lesson ticket" "THE DEFECT: ASK-825 moved to Done on its own block"
+elif grep -q "ASK-825: .sana-already-done refused, a learned-lesson ticket never closes on a run's own evidence" <<<"$OUT7"; then
+  ok "a real held block never closes a lesson ticket, and the log names the PR to open"
 else
-  bad "the closing comment carries both of the worker's runs" "Ops: $(tr '\n' '|' < "$OPS" | cut -c1-900)"
+  bad "the held-block refusal says why" "Output: $(tr '\n' '|' <<<"$OUT7" | grep -o 'ASK-825[^|]*' | head -5 | tr '\n' '|')"
 fi
 
 : > "$OPS"
@@ -498,11 +498,11 @@ else
   bad "self-test: the run dispatched ASK-826" "Output: $(tr '\n' '|' <<<"$OUT8" | cut -c1-800)"
 fi
 if grep '"op": "issueUpdate"' "$OPS" | grep 'ASK-826' | grep -q 'sid-done'; then
-  bad "a named test that stays green on the break never closes a lesson" "THE DEFECT: ASK-826 moved to Done"
-elif grep -q 'ASK-826: .sana-already-done refused, `bash test-unrelated.sh` stayed green' <<<"$OUT8"; then
-  ok "a named test that stays green on the break never closes a lesson, and the log says so"
+  bad "a won't-fix prose claim never closes a lesson ticket" "THE DEFECT: ASK-826 moved to Done on won't-fix: x"
+elif grep -q "ASK-826: .sana-already-done refused, a learned-lesson ticket never closes on a run's own evidence" <<<"$OUT8"; then
+  ok "a won't-fix prose claim never closes a lesson ticket, and the log names the PR to open"
 else
-  bad "the stays-green refusal says why" "Output: $(tr '\n' '|' <<<"$OUT8" | grep -o 'ASK-826[^|]*' | head -5 | tr '\n' '|')"
+  bad "the won't-fix refusal says why" "Output: $(tr '\n' '|' <<<"$OUT8" | grep -o 'ASK-826[^|]*' | head -5 | tr '\n' '|')"
 fi
 
 echo
