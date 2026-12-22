@@ -3120,28 +3120,104 @@ wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, 
   return 0
 }
 
-# capped_rework_why <issue> <pr>: "" when a rework round on this PR can make
-# progress, else the reason it cannot (ASK-7814). A REQUEST CHANGES recorded at an
-# older sha than the head, on a PR at the review cap, means the last round already
-# reworked and pushed, and its review was refused at the cap. Another rework reads
-# the same findings and changes nothing, and its review is refused again: 24 runs
-# in the 48h to 2026-12-22, 21 of this shape (PR #1418 at 05:50:36Z the scar).
-# Only cap-ladder.py reviews that head. The cap is wip_move_why's own answer, so a
-# ladder raise still lets the paid round through; a verdict AT the head still gets
-# its rework, the path cap-ladder.py's new-head round waits on.
-capped_rework_why() {
-  local issue="$1" pr="$2" rec verdict reviewed current cap
+# next_actor <issue>: "<actor>|<why>", the one answer to "who takes the next step
+# on this ticket" (ASK-7814). The pick builds only when it says worker, or starts a
+# review when it says reviewer (gate 20, a run that ends in a verdict, not a build).
+# Every other actor is named and the ticket is skipped: lane, merge, review-redrive,
+# cap-ladder, unknown.
+#
+# WHY ONE FUNCTION. Six single-shape checks grew here, one per incident, and only
+# one of them (the capped-rework check) ran before the `[dry] would work` line that
+# kipi-dispatch.sh reads. The severity gate below knew gates 10, 20 and the spent
+# budgets were not builds, but it runs on --apply only, so the dispatcher kept
+# picking them: 5 of 7 runs after 2:11 AM PT 2026-12-22 ended with no code and no
+# verdict (ASK-7589 approved and DIRTY at 2 of 2 conflict rounds, ASK-7590 with its
+# one review start spent, ASK-7564 at the review cap, ASK-7587 at a closed head).
+# RCA: q-system/output/rca/rca-worker-picks-what-cannot-move-2026-12-22.md.
+# UNKNOWN IS NOT THE WORKER'S: an unreadable PR list or head skips the ticket this
+# run, the side that spends nothing. It reads; it writes no ledger, PR or ticket.
+next_actor() {
+  local issue="$1" branch pr out rc=0 rec verdict reviewed current merge gate cap n rounds head lane
+  branch="sana/$(echo "$issue" | tr 'A-Z' 'a-z')"
+  # A live lane mark holds the ticket in ANY state. started_hold_reason asks it for
+  # started tickets only, so a Backlog ticket under a mark was picked anyway
+  # (ASK-7589 at 11:00:53Z, 2 minutes into a session lane's mark).
+  lane="$(python3 - "$SYNC" "$issue" 2>/dev/null <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("linear_sync", sys.argv[1])
+mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+print(mod.lane_marker(sys.argv[2]) or "")
+PY
+)" || lane="its lane marker could not be read"
+  if [ -n "$lane" ]; then printf 'lane|%s' "$lane"; return 0; fi
+  # shellcheck disable=SC2086  # unquoted on purpose: empty must expand to nothing
+  # The same call the issue loop makes for EXISTING_PR (gh lists open PRs by default).
+  out="$(gh pr list $KIPI_GH_REPO_ARGS --head "$branch" --json number -q '.[0].number' 2>/dev/null)" || rc=$?
+  if [ "$rc" != "0" ]; then printf 'unknown|gh could not list the open PRs on %s (rc=%s)' "$branch" "$rc"; return 0; fi
+  pr="$out"
+  if [ -z "$pr" ]; then
+    # NO OPEN PR. A remote branch at a head a closed PR already had is not a build:
+    # ASK-7587 paid for three builds after #1048 (APPROVE WITH NITS) was closed at
+    # ac3959bc, each push rejected, each PR refused at that head.
+    if ! out="$(closed_head_why "$branch")"; then
+      case "$out" in
+        *"could not"*) printf 'unknown|%s' "$out" ;;
+        *) printf 'cap-ladder|%s; no worker build can open a PR there, and cap-ladder.py owns the closed head (com.kipi.cap-ladder, every 2h)' "$out" ;;
+      esac
+      return 0
+    fi
+    printf 'worker|no open PR on %s: a build' "$branch"; return 0
+  fi
   rec="$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$pr")"
   verdict="$(verdict_from_record "$rec")"
-  case "$verdict" in "REQUEST CHANGES"|"BLOCK") ;; *) return 0 ;; esac
+  if [ -z "$verdict" ]; then
+    out="$(review_mds_newest_first "$REVIEWS_DIR" "$TARGET_SLUG" "$pr" | head -1)"
+    [ -n "$out" ] && verdict="$(extract_verdict "$out")"
+  fi
   reviewed="$(head_sha_from_record "$rec")"
   current="$(pr_head_sha "$pr")"
-  [ -n "$reviewed" ] && [ -n "$current" ] || return 0
-  [ "$(_sha_norm "$reviewed")" != "$(_sha_norm "$current")" ] || return 0
+  if [ -z "$current" ]; then printf 'unknown|the head of PR #%s could not be read' "$pr"; return 0; fi
+  merge="$(pr_merge_state "$pr")"
+  gate=0; rework_gate "$verdict" "$merge" "$reviewed" "$current" >/dev/null || gate=$?
+  head="${current:0:8}"
+  case "$gate" in
+    10) printf 'merge|PR #%s is approved at its head %s (%s); GitHub merges it once CI is green' "$pr" "$head" "$verdict"; return 0 ;;
+    30) n="$(conflict_rounds_for "$issue")"
+        if [ "${n:-0}" -ge "$MAX_CONFLICT_ROUNDS" ]; then
+          printf 'cap-ladder|PR #%s is approved at its head %s but %s after %s of %s rebase rounds; cap-ladder.py takes the conflict cap' "$pr" "$head" "${merge:-unmergeable}" "$n" "$MAX_CONFLICT_ROUNDS"
+        else
+          printf 'worker|PR #%s is approved at its head %s but %s: a rebase round' "$pr" "$head" "${merge:-unmergeable}"
+        fi
+        return 0 ;;
+  esac
+  # The review cap is wip_move_why's own answer (work-keyed, ladder raises counted).
   cap="$(wip_move_why "$issue" "$pr")"
   case "$cap" in
-    cap\|*) printf "PR #%s's head %s has no review yet ('%s' was recorded at %s) and it is %s; a rework would answer findings already answered and its review would be refused. cap-ladder.py reviews this head (com.kipi.cap-ladder, every 2h)" \
-              "$pr" "${current:0:8}" "$verdict" "${reviewed:0:8}" "${cap#cap|}" ;;
+    cap\|*)
+      # A rework that answers a verdict AT the head still runs: cap-ladder.py's
+      # one ladder round reviews the commit it pushes (test-worker-capped-pick.sh 2).
+      if [ "$gate" = "0" ] && [ "$(_sha_norm "$reviewed")" = "$(_sha_norm "$current")" ]; then
+        printf 'worker|PR #%s has %s at its head %s: a rework, and cap-ladder.py reviews the push' "$pr" "$verdict" "$head"
+      else
+        out=""; [ -n "$verdict" ] && out=" ('$verdict' was recorded at ${reviewed:0:8})"
+        printf "cap-ladder|PR #%s's head %s has no review%s and it is %s; a run here would be refused its review. cap-ladder.py reviews this head (com.kipi.cap-ladder, every 2h)" \
+          "$pr" "$head" "$out" "${cap#cap|}"
+      fi
+      return 0 ;;
+  esac
+  case "$gate" in
+    20) if [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$issue" "gate20_review_pr${pr}_$(printf '%s' "$current" | cut -c1-12)" "" 2>/dev/null)" = "True" ]; then
+          printf 'review-redrive|PR #%s has no verdict and its one review start at head %s is spent; review-redrive.py re-offers it, a push earns the next start' "$pr" "$head"
+        else
+          printf 'reviewer|PR #%s has no verdict at its head %s: the worker starts its review (gate 20), no build' "$pr" "$head"
+        fi ;;
+    40) n="$(drift_rounds_for "$issue")"
+        if [ "${n:-0}" -ge "$MAX_DRIFT_ROUNDS" ]; then
+          printf 'review-redrive|PR #%s is %s at %s but its head is %s after %s of %s drift rounds; review-redrive.py re-offers it' "$pr" "$verdict" "${reviewed:0:8}" "$head" "$n" "$MAX_DRIFT_ROUNDS"
+        else
+          printf 'worker|PR #%s is %s at %s, its head %s is unreviewed: a drift round' "$pr" "$verdict" "${reviewed:0:8}" "$head"
+        fi ;;
+    *)  printf 'worker|PR #%s has %s: a rework' "$pr" "${verdict:-a verdict to answer}" ;;
   esac
   return 0
 }
@@ -3659,17 +3735,17 @@ print(next((i.get("text") or "" for i in json.load(sys.stdin).get("ready", []) i
     continue
   fi
 
-  # A CAPPED PR WAITING ON ITS OWN REVIEW IS NOT A PICK (ASK-7814). Asked before the
-  # dry line because kipi-dispatch.sh takes the first `[dry] would work` it reads:
-  # the severity gate below runs only on --apply, so the dispatcher picked these.
-  # shellcheck disable=SC2086  # unquoted on purpose: empty must expand to nothing
-  CAP_PR="$(gh pr list $KIPI_GH_REPO_ARGS --head "sana/$(echo "$ISSUE" | tr 'A-Z' 'a-z')" --json number -q '.[0].number' 2>/dev/null)"
-  CAP_WHY=""
-  [ -n "$CAP_PR" ] && CAP_WHY="$(capped_rework_why "$ISSUE" "$CAP_PR")"
-  if [ -n "$CAP_WHY" ]; then
-    say "skip $ISSUE: $CAP_WHY"
-    continue
-  fi
+  # THE ONE QUESTION, ASKED BEFORE THE DRY LINE (ASK-7814): kipi-dispatch.sh takes
+  # the first `[dry] would work` it reads, and the severity gate below runs only on
+  # --apply. A ticket whose next step is another actor's is skipped with that actor
+  # named, in dry and apply runs alike. See next_actor.
+  NEXT_ACTOR="$(next_actor "$ISSUE")"
+  say "next actor $ISSUE: ${NEXT_ACTOR%%|*} -- ${NEXT_ACTOR#*|}"
+  case "${NEXT_ACTOR%%|*}" in
+    worker|reviewer) ;;
+    *) say "skip $ISSUE: the next step is ${NEXT_ACTOR%%|*}'s, not a worker build: ${NEXT_ACTOR#*|}"
+       continue ;;
+  esac
 
   if [ "$APPLY" = "0" ]; then
     # kipi-dispatch.sh greps `[dry] would work ASK-<n>` to choose the next

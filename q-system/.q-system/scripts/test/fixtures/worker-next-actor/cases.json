@@ -1,0 +1,184 @@
+{
+ "_source": "Read 2026-12-22 about 3:10 AM PT from gh, ~/.config/kipi/pr-reviews and the attempts ledger. Each record is reduced to the fields next_actor reads (verdict, head_sha). The census of all 27 open sana/ PRs is in q-system/output/rca/rca-worker-picks-what-cannot-move-2026-12-22.md.",
+ "cases": [
+  {
+   "row": "ASK-7589 PR #1067: APPROVE at its head, DIRTY, 2 of 2 conflict rounds",
+   "issue": "ASK-7589",
+   "pr": "1067",
+   "verdict": "APPROVE",
+   "reviewed": "6fa8de14d210689789bb763f1222fbb86795cc51",
+   "head": "6fa8de14d210689789bb763f1222fbb86795cc51",
+   "merge": "DIRTY",
+   "rounds": 1,
+   "ledger": {
+    "conflict_rounds": 2
+   },
+   "want": "cap-ladder",
+   "red_on_main": true
+  },
+  {
+   "row": "ASK-7590 PR #1068: no verdict, the one review start at cd49b7fc spent",
+   "issue": "ASK-7590",
+   "pr": "1068",
+   "verdict": "",
+   "reviewed": "",
+   "head": "cd49b7fcaaa113e0d24a17019b2117b3e87e293f",
+   "merge": "DIRTY",
+   "rounds": 0,
+   "ledger": {
+    "gate20_review_pr1068_cd49b7fcaaa1": true
+   },
+   "want": "review-redrive",
+   "red_on_main": true
+  },
+  {
+   "row": "ASK-7564 PR #1452: no verdict, the work at 4 review rounds",
+   "issue": "ASK-7564",
+   "pr": "1452",
+   "verdict": "",
+   "reviewed": "",
+   "head": "80ea885709a3ed8b284aab861f6cf6024f05a429",
+   "merge": "DIRTY",
+   "rounds": 4,
+   "ledger": {},
+   "want": "cap-ladder",
+   "red_on_main": true
+  },
+  {
+   "row": "ASK-7587: no open PR, the remote branch at closed PR #1048's head ac3959bc",
+   "issue": "ASK-7587",
+   "pr": "",
+   "remote_head": "ac3959bc51f4412bfaad13e364e7cd0d9dd85bd2",
+   "closed": [
+    {
+     "number": 1048,
+     "headRefOid": "ac3959bc51f4412bfaad13e364e7cd0d9dd85bd2",
+     "headRefName": "sana/ask-7587",
+     "state": "CLOSED"
+    }
+   ],
+   "want": "cap-ladder",
+   "red_on_main": true
+  },
+  {
+   "row": "a Backlog ticket under a live lane mark (ASK-7589 at 11:00:53Z)",
+   "issue": "ASK-7589",
+   "pr": "",
+   "lane": true,
+   "want": "lane",
+   "red_on_main": true
+  },
+  {
+   "row": "PR #1453 shape: REQUEST CHANGES at its head 678f30bb, 1 round",
+   "issue": "ASK-7787",
+   "pr": "1453",
+   "verdict": "REQUEST CHANGES",
+   "reviewed": "678f30bbc7e7c092a2af347e3343809b9f298a2e",
+   "head": "678f30bbc7e7c092a2af347e3343809b9f298a2e",
+   "merge": "BLOCKED",
+   "rounds": 1,
+   "ledger": {},
+   "want": "worker"
+  },
+  {
+   "row": "chief #795 shape: APPROVE WITH NITS at its head, CLEAN",
+   "issue": "ASK-7574",
+   "pr": "795",
+   "verdict": "APPROVE WITH NITS",
+   "reviewed": "97f9d6cbdaf387b77e6c648f57ea63a705a18d1c",
+   "head": "97f9d6cbdaf387b77e6c648f57ea63a705a18d1c",
+   "merge": "CLEAN",
+   "rounds": 1,
+   "ledger": {},
+   "want": "merge"
+  },
+  {
+   "row": "PR #1370 shape: no verdict, no review start yet",
+   "issue": "ASK-7551",
+   "pr": "1370",
+   "verdict": "",
+   "reviewed": "",
+   "head": "25bfecd9c7a01f1d583e8aa40f9a751cebebfd0c",
+   "merge": "DIRTY",
+   "rounds": 0,
+   "ledger": {},
+   "want": "reviewer"
+  },
+  {
+   "row": "PR #1434 shape: APPROVE at its head, DIRTY, 0 conflict rounds",
+   "issue": "ASK-7565",
+   "pr": "1434",
+   "verdict": "APPROVE",
+   "reviewed": "b4f05a5fcab62408dd0d244e11491637213b1361",
+   "head": "b4f05a5fcab62408dd0d244e11491637213b1361",
+   "merge": "DIRTY",
+   "rounds": 4,
+   "ledger": {},
+   "want": "worker"
+  },
+  {
+   "row": "PR #1439 shape: APPROVE at an old head, the work at the cap",
+   "issue": "ASK-7787",
+   "pr": "1439",
+   "verdict": "APPROVE",
+   "reviewed": "8e13f984b5b470d8983ecc6e48fc3c354a9964bf",
+   "head": "a9913b9870dcbfee445a4f791ac0666061be6f32",
+   "merge": "BLOCKED",
+   "rounds": 3,
+   "ledger": {},
+   "want": "cap-ladder"
+  },
+  {
+   "row": "PR #1439's record under the cap with 2 of 2 drift rounds spent (derived row)",
+   "issue": "ASK-7787",
+   "pr": "1439",
+   "verdict": "APPROVE",
+   "reviewed": "8e13f984b5b470d8983ecc6e48fc3c354a9964bf",
+   "head": "a9913b9870dcbfee445a4f791ac0666061be6f32",
+   "merge": "BLOCKED",
+   "rounds": 1,
+   "ledger": {
+    "drift_rounds": 2
+   },
+   "want": "review-redrive"
+  },
+  {
+   "row": "PR #1439's record under the cap, no drift round yet (derived row)",
+   "issue": "ASK-7787",
+   "pr": "1439",
+   "verdict": "APPROVE",
+   "reviewed": "8e13f984b5b470d8983ecc6e48fc3c354a9964bf",
+   "head": "a9913b9870dcbfee445a4f791ac0666061be6f32",
+   "merge": "BLOCKED",
+   "rounds": 1,
+   "ledger": {},
+   "want": "worker"
+  },
+  {
+   "row": "a fresh ticket: no open PR, no remote branch",
+   "issue": "ASK-6013",
+   "pr": "",
+   "no_branch": true,
+   "want": "worker"
+  },
+  {
+   "row": "gh cannot list the open PRs",
+   "issue": "ASK-6013",
+   "pr": "",
+   "gh_fail": true,
+   "want": "unknown"
+  },
+  {
+   "row": "gh lists PR #1452 but cannot read its head",
+   "issue": "ASK-7564",
+   "pr": "1452",
+   "verdict": "",
+   "reviewed": "",
+   "head": "",
+   "merge": "",
+   "rounds": 0,
+   "ledger": {},
+   "want": "unknown"
+  }
+ ]
+}

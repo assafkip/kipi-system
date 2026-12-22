@@ -40,8 +40,11 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 export HOME="$WORK/home"; mkdir -p "$HOME"
 
-for f in attempts_for approved_head_why wip_move_why capped_rework_why; do
-  body="$(awk -v f="$f" '$0 ~ "^"f"\\(\\) *\\{" {on=1} on {print} on && /^}/ {exit}' "$WORKER")"
+# capped_rework_why became one row of next_actor (ASK-7814): the cases below now
+# ask next_actor, the function the pick calls.
+for f in attempts_for approved_head_why wip_move_why unreviewed_reason ladder_owner_why \
+         conflict_rounds_for drift_rounds_for closed_head_why next_actor; do
+  body="$(awk -v f="$f" '$0 ~ "^"f"\\(\\) *\\{" {on=1; first=NR} on {print} on && (/^}/ || (NR == first && /\}[[:space:]]*$/)) {exit}' "$WORKER")"
   [ -n "$body" ] || { echo "FATAL: $f() is not in $WORKER" >&2; bad "$f() exists in linear-worker.sh"; echo "PASS: $PASS  FAIL: $FAIL"; exit 1; }
   eval "$body"
 done
@@ -50,7 +53,8 @@ done
 # shellcheck disable=SC1091
 . "$SCRIPTS/pr-verdict-lib.sh"
 
-SCRIPT_DIR="$SCRIPTS"; LEDGER="$SCRIPTS/attempts-ledger.py"
+SCRIPT_DIR="$SCRIPTS"; LEDGER="$SCRIPTS/attempts-ledger.py"; SYNC="$SCRIPTS/linear-sync.py"; LOG="$WORK/worker.log"
+export KIPI_LANES_DIR="$WORK/lanes"
 STATE="$WORK/state"; REVIEWS_DIR="$STATE/pr-reviews"; ATTEMPTS="$STATE/linear-worker-attempts.json"
 TARGET_SLUG="assafkip/kipi-system"; TARGET_REPO="$WORK/repo"; mkdir -p "$TARGET_REPO"
 REVIEW_MAX_ROUNDS=3; MAX_ATTEMPTS=3; MAX_CONFLICT_ROUNDS=2; MAX_DRIFT_ROUNDS=2
@@ -61,6 +65,7 @@ STUBS="$WORK/bin"; mkdir -p "$STUBS"
 cat > "$STUBS/gh" <<'GH'
 #!/usr/bin/env bash
 case "$*" in
+  *"pr list"*)              echo 1418 ;;
   *headRefName,headRefOid*) printf 'sana/ask-7701\t%s\n' "$(cat "$CAP_HEAD_FILE")" ;;
   *headRefOid*)             cat "$CAP_HEAD_FILE" ;;
   *mergeStateStatus*)       echo CLEAN ;;
@@ -96,21 +101,23 @@ grep -q "REFUSING: PR #1418 already has 4 claude review round" "$FIX/worker-log-
   || bad "fixture self-test: the real log chain is in the fixture"
 
 world 4 "$NEW"
-why="$(capped_rework_why ASK-7701 1418)"
-case "$why" in *af75da25*cap-ladder.py*) ok "1. PR #1418 at 05:50:36Z: not a pick, cap-ladder.py named" ;;
+why="$(next_actor ASK-7701)"
+case "$why" in cap-ladder\|*af75da25*cap-ladder.py*) ok "1. PR #1418 at 05:50:36Z: not a pick, cap-ladder.py named" ;;
   *) bad "1. PR #1418 at 05:50:36Z should not be a pick" "got: '$why'" ;; esac
 
 world 4 "$OLD"
-why="$(capped_rework_why ASK-7701 1418)"
-[ -z "$why" ] && ok "2. verdict at the head: the rework runs" || bad "2. verdict at the head was refused" "$why"
+why="$(next_actor ASK-7701)"
+[ "${why%%|*}" = worker ] && ok "2. verdict at the head: the rework runs" || bad "2. verdict at the head was refused" "$why"
 
 world 2 "$NEW"
-why="$(capped_rework_why ASK-7701 1418)"
-[ -z "$why" ] && ok "3. under the cap: the rework runs and its review will run" || bad "3. under the cap was refused" "$why"
+why="$(next_actor ASK-7701)"
+[ "${why%%|*}" = worker ] && ok "3. under the cap: the rework runs and its review will run" || bad "3. under the cap was refused" "$why"
 
 world 4 "$NEW" "APPROVE"
-why="$(capped_rework_why ASK-7701 1418)"
-[ -z "$why" ] && ok "4. an APPROVE record is not this gate's" || bad "4. an approve was refused" "$why"
+why="$(next_actor ASK-7701)"
+# An APPROVE at an older sha, with the work at the cap, leaves an unreviewed head
+# only cap-ladder.py can review (was "not this gate's" before next_actor).
+[ "${why%%|*}" = cap-ladder ] && ok "4. an APPROVE at an older head at the cap: cap-ladder.py" || bad "4. an approve at an old head at the cap" "$why"
 
 world 4 "$NEW"
 # The raise is written by its real producer, the call cap-ladder.py makes.
@@ -119,26 +126,15 @@ python3 "$SCRIPTS/review-rounds.py" raise --dir "$REVIEWS_DIR" --slug "$TARGET_S
 raised="$(python3 "$SCRIPTS/review-rounds.py" allow --dir "$REVIEWS_DIR" --slug "$TARGET_SLUG" --pr 1418 \
            --prior 4 --ladder-log "$HOME/.local/state/kipi/cap-ladder/raises.jsonl" 2>/dev/null)"
 if [ "${raised:-0}" -gt 4 ] 2>/dev/null; then
-  why="$(capped_rework_why ASK-7701 1418)"
-  [ -z "$why" ] && ok "5. a ladder raise for the PR: the paid round runs" || bad "5. a raised PR was refused" "$why"
+  why="$(next_actor ASK-7701)"
+  [ "${why%%|*}" = worker ] && ok "5. a ladder raise for the PR: the paid round runs" || bad "5. a raised PR was refused" "$why"
 else
   echo "  skip 5. review-rounds.py allow does not read this raise row shape (gave '${raised:-}'); case 5 is pinned by the cap-ladder suites"
 fi
 rm -f "$HOME/.local/state/kipi/cap-ladder/raises.jsonl"
 
-# 6. The call site: before the dry pick line, so the dispatcher's dry run skips it.
-CALL="$(grep -n 'CAP_WHY="$(capped_rework_why "$ISSUE" "$CAP_PR")"' "$WORKER" | head -1 | cut -d: -f1)"
-DRY="$(grep -n 'say "\[dry\] would work $ISSUE (attempt' "$WORKER" | head -1 | cut -d: -f1)"
-if [ -n "$CALL" ] && [ -n "$DRY" ] && [ "$CALL" -lt "$DRY" ]; then
-  ok "6. the gate runs before the dry pick line (line $CALL < $DRY)"
-else
-  bad "6. the gate runs before the dry pick line" "call=${CALL:-none} dry=${DRY:-none}"
-fi
-BLOCK="$(awk '/^  CAP_PR="\$\(gh pr list/ {on=1} on {print} on && /^  if \[ "\$APPLY" = "0" \]; then$/ {exit}' "$WORKER")"
-printf '%s\n' "$BLOCK" | grep -qxF '  [ -n "$CAP_PR" ] && CAP_WHY="$(capped_rework_why "$ISSUE" "$CAP_PR")"' \
-  && printf '%s\n' "$BLOCK" | grep -A1 -xF '    say "skip $ISSUE: $CAP_WHY"' | grep -qxF '    continue' \
-  && ok "6b. a reason skips the issue: said, then continue" \
-  || bad "6b. the call site asks the gate for every PR and skips on a reason" "$BLOCK"
+# 6. The call site is pinned by test-worker-next-actor.sh (before the dry line,
+# only worker and reviewer pass).
 
 echo "PASS: $PASS  FAIL: $FAIL"
 [ "$FAIL" = 0 ]

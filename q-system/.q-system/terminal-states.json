@@ -379,9 +379,9 @@
       "id": "worker-capped-unreviewed-head",
       "source": "linear-worker",
       "class": "selection-filter",
-      "marker": "capped_rework_why",
+      "marker": "NEXT_ACTOR=\"$(next_actor \"$ISSUE\")\"",
       "sites": 1,
-      "what": "ASK-7814: the ticket's PR is at the review cap and its head has no review yet (a REQUEST CHANGES recorded at an older sha). The last round already reworked and pushed and its review was refused at the cap, so a rework answers findings already answered and its review is refused again: 21 of the 24 no-code, no-verdict runs in the 48h to 2026-12-22. It skips before the dry pick, so kipi-dispatch.sh never takes it. A verdict at the head, a PR under the cap and a ladder raise all pass.",
+      "what": "ASK-7814: next_actor names who takes the ticket's next step, and the pick skips every ticket whose actor is not the worker (a build or rework) or the reviewer (the gate-20 review start). Skipped actors: lane (a live lane mark, any state), merge (approved at its head, clean: GitHub auto-merge), review-redrive (no verdict and the one review start at this head spent, or the drift rounds spent: review-redrive.py), cap-ladder (the work at the review cap with an unreviewed head, an approved PR still DIRTY after its conflict rounds, a remote branch at a head a closed PR had), unknown (gh could not answer; the next run asks again). Asked before the dry pick, so kipi-dispatch.sh never takes them: 5 of 7 runs after 2:11 AM PT 2026-12-22 were these shapes. The cap-ladder rows are the ones that need a consumer beyond the next tick; the others are named by their own rows (open-pr, the WIP wait kinds).",
       "consumer": "cap-ladder.py new_head_round -- reviews the new head of a capped PR with one ladder round and spends no rung; a verdict at the head then lets the worker rework it",
       "consumer_test": "q-system/.q-system/scripts/test/test_cap_ladder_no_same_head.py",
       "liveness_check": {
