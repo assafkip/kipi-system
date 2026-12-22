@@ -90,7 +90,10 @@ def resolve(raw: str, tree: Path, files: list[str]) -> str | None:
     name (all 8 held closes in PR #1406 did), so a name with no directory
     resolves when exactly one tracked file carries it."""
     rel = raw[len(str(tree)) + 1:] if raw.startswith(str(tree) + "/") else raw.lstrip("./")
-    if (tree / rel).is_file():
+    # TRACKED, not merely present (PR #1414 round 1, major): an ignored or
+    # untracked file passes the worker's clean-tree check, so a run could
+    # write its own green "test" and close the lesson on it.
+    if rel in files:
         return rel
     if "/" not in rel:
         hits = [f for f in files if f.rsplit("/", 1)[-1] == rel]

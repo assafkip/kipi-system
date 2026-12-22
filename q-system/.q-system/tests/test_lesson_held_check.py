@@ -95,3 +95,16 @@ def test_the_dor_wont_fix_exit_still_closes_a_lesson(tmp_path):
 def test_wont_fix_later_in_prose_is_not_the_exit(tmp_path):
     rc, out = run("ASK-7645", T7645, "Already covered by the lesson file; arguably won't-fix: maybe.", tmp=tmp_path)
     assert rc == 1, out
+
+
+def test_an_untracked_or_ignored_test_is_not_a_holder(tmp_path):
+    # PR #1414 round 1: a run writes its own green test under an ignored path.
+    tree = tmp_path / "tree"
+    (tree / "scratch").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(tree)], check=True)
+    (tree / ".gitignore").write_text("scratch/\n")
+    subprocess.run(["git", "-C", str(tree), "add", ".gitignore"], check=True)
+    (tree / "scratch" / "test-worker-state-round-trip.sh").write_text("echo ok; exit 0\n")
+    ev = E7663.replace("test-worker-state-round-trip.sh", "scratch/test-worker-state-round-trip.sh")
+    rc, out = run("ASK-7663", T7663, ev, tree=tree, tmp=tmp_path)
+    assert rc == 1 and "names none" in out, out
