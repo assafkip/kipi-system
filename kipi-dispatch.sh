@@ -1451,6 +1451,10 @@ fi
 # tick with nothing that clears it.
 DISK_FLOOR_PY="$REPO/q-system/.q-system/scripts/worktree-disk-floor.py"
 WORKTREE_REAPER="${KIPI_WORKTREE_REAPER:-$REPO/q-system/.q-system/scripts/worktree-reaper.py}"
+# The cause, when it is memory (ASK-7790): on 2026-12-21 the floor was swap, not
+# worktrees. memory_cause.py is the one wording the reaper and janitor share.
+MEMORY_CAUSE_PY="$REPO/q-system/.q-system/scripts/memory_cause.py"
+memory_cause() { python3 "$MEMORY_CAUSE_PY" </dev/null 2>/dev/null || echo "swap: could not read"; }
 disk_floor_check() {
   [ -f "$DISK_FLOOR_PY" ] || { echo "disk-floor: $DISK_FLOOR_PY missing"; return 2; }
   python3 "$DISK_FLOOR_PY" --check </dev/null 2>>"$LOG"
@@ -1462,7 +1466,7 @@ if [ "$FLOOR_RC" -eq 1 ]; then
   FLOOR_LINE="$(disk_floor_check)"; FLOOR_RC=$?
 fi
 if [ "$FLOOR_RC" -eq 1 ]; then
-  say "DISK FLOOR: $FLOOR_LINE after the reaper ran. No dispatch this tick and no ticket touched; the next heartbeat measures again."
+  say "DISK FLOOR: $FLOOR_LINE after the reaper ran; $(memory_cause). No dispatch this tick and no ticket touched; the next heartbeat measures again."
   exit 0
 fi
 [ "$FLOOR_RC" -eq 2 ] && say "disk floor: $FLOOR_LINE; proceeding (a full disk still fails git worktree add loudly)"

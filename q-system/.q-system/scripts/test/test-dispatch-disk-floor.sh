@@ -88,7 +88,12 @@ git -C "$WORK/origin-kipi-system.git" symbolic-ref HEAD refs/heads/main
 mkdir -p "$HOMEREPO/q-system/.q-system/scripts" "$HOMEREPO/.claude"
 cp "$SCRIPTS/repo-preflight.sh" "$SCRIPTS/linear-worker.sh" \
    "$SCRIPTS/worktree-disk-floor.py" "$SCRIPTS/worktree-reaper.py" \
-   "$HOMEREPO/q-system/.q-system/scripts/"
+   "$SCRIPTS/memory_cause.py" "$HOMEREPO/q-system/.q-system/scripts/"
+# The 2026-12-21 memory reading (ASK-7790), fed to memory_cause.py so the DISK
+# FLOOR line's cause is the same on a Mac and on CI's Linux.
+MEMFIX="$WORK/memfix"; mkdir -p "$MEMFIX"
+printf 'vm.swapusage: total = 17408.00M  used = 17059.00M  free = 349.00M  (encrypted)\n' > "$MEMFIX/swap.txt"
+printf 'PID    COMMAND          MEM   USER\n107    fseventsd        15G   root\n' > "$MEMFIX/top.txt"
 printf '{"hooks":{}}\n' > "$HOMEREPO/.claude/settings.json"
 FLOOR_CFG="$HOMEREPO/q-system/.q-system/worktree-reaper.json"
 floor_config "$FLOOR_CFG" "$UNDER"
@@ -149,6 +154,7 @@ run_dispatch() {
        KIPI_NOTIFY="$WORK/notify" \
        KIPI_DISPATCH_LIVE_PATTERN="kipi-fixture-no-such-converge" \
        KIPI_DISPATCH_MEM_READING="free=90 procs=0" \
+       KIPI_MEMORY_CAUSE_FIXTURE="$MEMFIX" \
        bash "$DISPATCH" ) >>"$WORK/stdout.txt" 2>&1
   # THE FIXTURE NEVER READS THE MAC (ASK-4042). Since #660 the cap is derived (1
   # here) and the memory gate reads the real process table, so on a Mac with live
@@ -183,6 +189,9 @@ grep -q "REAPER --apply" "$WORK/reaper-calls.txt" \
 grep -q "DISK FLOOR: disk-floor: .* -> UNDER after the reaper ran" "$DLOG" 2>/dev/null \
   && ok "case 1c: the log says the tick held, with the numbers" \
   || bad "case 1c: the log says the tick held" "$(ctx)"
+grep -q "DISK FLOOR: .* after the reaper ran; swap 17.1 GB used of 17.4 GB; largest memory holder fseventsd 15 GB (pid 107, root)\. " "$DLOG" 2>/dev/null \
+  && ok "case 1c2: the DISK FLOOR line names the memory cause (ASK-7790)" \
+  || bad "case 1c2: the DISK FLOOR line names the memory cause" "$(ctx)"
 [ "$(floor_pages)" = "0" ] && [ ! -e "$WORK/home/.config/kipi/paged-disk-floor" ] \
   && ok "case 1d: no page and no ticket goes out for the stop (ASK-7790 ruling)" \
   || bad "case 1d: no page and no ticket for the stop" "$(ctx)"

@@ -62,6 +62,7 @@ import fcntl
 import fnmatch
 import glob
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -1431,6 +1432,19 @@ def write_kept_report(rows: list, report: str) -> bool:
         return False
 
 
+def _memory_cause() -> str:
+    """memory_cause.py's one line (ASK-7790): on 2026-12-21 the low disk was
+    swap. A helper that cannot load says so and never stops the alarm."""
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "memory_cause", os.path.join(HERE, "memory_cause.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.cause_line()
+    except Exception:
+        return "swap: could not read"
+
+
 def alarm(cfg: dict, free: float, kept: list | None = None, rows: list | None = None) -> int:
     # LOG ONLY, NO TICKET (founder ruling 2026-12-21, ASK-7790: "Never open a
     # ticket on that stop"). This used to file through alert-to-linear.py; its
@@ -1444,7 +1458,7 @@ def alarm(cfg: dict, free: float, kept: list | None = None, rows: list | None = 
             report = None
     else:
         report = os.path.expanduser(cfg["kept_report"]) if rows else None
-    print(f"worktree-reaper: ALARM free={free:.1f}GB floor={cfg['alarm_below_gb']}GB")
+    print(f"worktree-reaper: ALARM free={free:.1f}GB floor={cfg['alarm_below_gb']}GB; {_memory_cause()}")
     tail = kept_text(rows, report).strip()
     if tail:
         print(f"worktree-reaper: {tail}")
