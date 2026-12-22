@@ -96,13 +96,18 @@ printf '%s\n' "$APPROVE"
 EOF
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/notify"
 # The second seat stub: records the kick and, unless mode.seat says dead, answers the
-# sha the way a real seat leaves it (an advisory record naming that head).
+# sha the way a real seat leaves it: a usable advisory verdict at that head. mode.seat
+# "empty" leaves the verdict-less record a dying seat can leave (PR #1394 round 1).
 cat > "$STUB/kick" <<EOF
 #!/usr/bin/env bash
 echo "\$KIPI_ROUTE_SEAT \$* \$(date +%s)" >> "$WORK/kick.calls"
 [ "\$(cat "$WORK/mode.seat" 2>/dev/null)" = dead ] && exit 0
 mkdir -p "$WORK/home/.config/kipi/pr-reviews/codex"
-printf '{"head_sha": "%s", "verdict": "", "usable": false}\n' "\$2" \
+if [ "\$(cat "$WORK/mode.seat" 2>/dev/null)" = empty ]; then V='"verdict": "", "usable": false'
+# "STUB-ANSWER" is a verdict no gate reads (not an approval, not a refusal), so the
+# cases below still decide the hold with their own advisory runs.
+else V='"verdict": "STUB-ANSWER", "usable": true'; fi
+printf '{"head_sha": "%s", %s}\n' "\$2" "\$V" \
   > "$WORK/home/.config/kipi/pr-reviews/codex/example-owner_example-repo__pr-1.verdict.json"
 EOF
 echo "docs/FILE.md" > "$WORK/names"
@@ -356,6 +361,16 @@ KIPI_RISK_SEAT_RETRY_WAIT_S=3 run_case ok credit fail
 G12_DT=$(( $(sed -n 2p "$WORK/kick.calls" | awk '{print $NF}') - $(sed -n 1p "$WORK/kick.calls" | awk '{print $NF}') ))
 [ "$G12_DT" -ge 3 ] || fail "G12: the retry started ${G12_DT}s after the first start, want at least the 3s wait"
 ok "G12: the dead seat's retry waits its backoff before the second start"
+echo answer > "$WORK/mode.seat"
+
+# G13. A seat that leaves only a verdict-less record naming the sha (PR #1394 round 1,
+# major) has not answered: it is started once more, then the hold ends in failure.
+echo empty > "$WORK/mode.seat"
+run_case ok credit fail
+[ "$(calls kick)" = 2 ] || fail "G13: a verdict-less seat was started $(calls kick) times, want 2"
+[ "$(status_of)" = "state=failure" ] || fail "G13: last reviewer-approved is $(status_of), want failure:
+$(cat "$WORK/api.calls")"
+ok "G13: verdict-less advisory record -> not an answer: one more start, then the hold ends"
 echo answer > "$WORK/mode.seat"
 
 echo "PASS: $PASS cases"

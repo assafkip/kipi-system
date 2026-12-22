@@ -68,11 +68,15 @@ risk_hold() {
 # still running from one that is spent. A spent seat sets RISK_SEAT_SPENT, and
 # post_reviewer_status demotes after its own pending post, so the last word on
 # GitHub is the failure, not the hold.
-_risk_seat_answered() {   # _risk_seat_answered <sha>: the advisory record names this sha
+# ANSWERED MEANS A VERDICT (PR #1394 round 1, major). A record that only names the sha,
+# such as {"verdict": "", "usable": false} from a seat that died after writing it, is
+# not an answer: counting it skipped both the retry and the demotion, so the hold stayed.
+_risk_seat_answered() {   # _risk_seat_answered <sha>: a usable advisory verdict at this sha
   python3 -c 'import json,sys
 try: d=json.load(open(sys.argv[1]))
 except Exception: sys.exit(1)
-sys.exit(0 if isinstance(d, dict) and d.get("head_sha")==sys.argv[2] else 1)' \
+ok = isinstance(d, dict) and d.get("head_sha")==sys.argv[2] and d.get("usable") is True and bool(d.get("verdict"))
+sys.exit(0 if ok else 1)' \
     "$(verdict_record_path "$OUT_DIR/codex" "$REVIEW_SLUG" "$PR")" "$1" 2>/dev/null
 }
 
