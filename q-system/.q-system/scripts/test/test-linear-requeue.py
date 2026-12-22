@@ -181,12 +181,16 @@ trees = tempfile.mkdtemp()
 os.makedirs(os.path.join(trees, "worktrees"))
 LEDGER = os.path.join(trees, "linear-worker-attempts.json")
 with open(LEDGER, "w") as fh:
-    json.dump({"ASK-1": {"rounds": 1}}, fh)
+    # ASK-3's row holds only a redrive flag: not a fleet run (ci-redrive.py fleet_ran),
+    # so its start may be a lane's and the 24h window still covers it (ASK-7444).
+    json.dump({"ASK-1": {"rounds": 1}, "ASK-3": {"review_rework_pr1_abc": True}}, fh)
 mod = with_recorder(Recorder())
 cases = [
     ("abandoned 30 days, no claim, no PR", started(24 * 30), ""),
-    ("23 hours: inside the lane window", started(23), "inside the 24h window"),
-    ("exactly 24 hours: the window is inclusive of its end", started(24), ""),
+    ("23 hours, the fleet ran it: its own start opens no lane window", started(23), ""),
+    ("1 hour, the fleet ran it: the run guard holds it", started(1), "the fleet started it"),
+    ("23 hours, no fleet run: inside the lane window", started(23, ident="ASK-3"), "inside the 24h window"),
+    ("exactly 24 hours: the window is inclusive of its end", started(24, ident="ASK-3"), ""),
 ]
 for label, node, want in cases:
     got = mod.started_hold_reason(node, NOW, trees)

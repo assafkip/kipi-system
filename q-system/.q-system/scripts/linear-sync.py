@@ -700,6 +700,20 @@ query($id: String!) {
 # The measured abandoned population is 7 to 43 days old, far past it.
 STARTED_STALE_HOURS = 24
 
+# THE WINDOW IS FOR A LANE, SO THE FLEET'S OWN START DOES NOT OPEN ONE (ASK-7444).
+# Measured 2026-12-22 08:09Z: every ticket the window held but one had a fleet run
+# on record (ASK-7551 23.9h, ASK-7322 9.4h, ASK-7564 0.3h, all dispatched and none
+# with a live claim), so the worker waited a day on its own work. A fleet start
+# holds the ticket for this long after the newer of its start and its last
+# confirmed dispatch instead: the measured start lag (up to 2843 s after the
+# dispatch, ci-redrive.py DISPATCH_START_SLACK_S) plus the 1800 s run plus the
+# minutes Linear takes to attach the PR the run opened. The run itself is held by
+# its live claim. PR #1388 read this off the claim file's mtime, but
+# linear-claim.py removes that file on release, so that clock never fired; the
+# dispatch log survives a release.
+FLEET_RUN_GUARD_HOURS = 2
+DISPATCH_LOG_NAME = "dispatch.log"
+
 # ANY OPEN PR HOLDS A STARTED TICKET, whatever branch it is on. A PR on a lane's
 # branch is someone's live work the worker cannot see as EXISTING_PR, so picking
 # the ticket would open a duplicate beside it. A PR on the worker's own branch
@@ -761,6 +775,35 @@ def lane_marker(identifier: str, now=None) -> str:
         return ""
     return (f"lane marker: {record.get('agent') or 'an agent'} holds {identifier} "
             f"until {record.get('until')}")
+
+
+def lane_ended(identifier: str, started, now=None) -> str:
+    """Why the lane that may have started this ticket is over, or "" (ASK-7444).
+
+    The 24h window guesses at a lane that wrote no marker. A marker that was live at
+    or after the start and has since ended (lane-mark.py `end`, or its "until"
+    passed) is the lane saying it is done, so the guess has nothing left to cover.
+    Real case: ASK-7444 was refused by the worker and by review-redrive.py 8h into
+    the window, its lane marker ended at 2026-12-22 05:13Z. A marker that ended
+    BEFORE the start says nothing about whoever started it after, and a marker that
+    cannot be read is lane_marker's to hold, so both read "" here.
+    """
+    base = os.environ.get("KIPI_LANES_DIR") or os.path.expanduser("~/.config/kipi/lanes")
+    path = os.path.join(base, f"{identifier}.json")
+    if started is None or not os.path.isfile(path):
+        return ""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            record = json.load(fh)
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(record, dict):
+        return ""
+    now = now or datetime.now(timezone.utc)
+    end = _parse_stamp(record.get("ended")) or _parse_stamp(record.get("until"))
+    if end is None or end > now or end < started:
+        return ""
+    return f"its lane marker ({record.get('agent') or 'an agent'}) ended at {record.get('ended') or record.get('until')}"
 
 
 def _claim_module():
@@ -876,6 +919,52 @@ def worker_history(state_dir: str, identifier: str) -> str:
             "proves nobody is on it")
 
 
+_REDRIVE_MODULE = None
+
+
+def _redrive_module():
+    """ci-redrive.py, loaded once, for its fleet_ran and last_dispatch.
+
+    Those two are the redrives' rule for "the fleet started this run" (ASK-4011,
+    ASK-7115). Reused, not copied, so the worker's pick and both redrives cannot
+    disagree about whose start a stamp is.
+    """
+    global _REDRIVE_MODULE
+    if _REDRIVE_MODULE is None:
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ci-redrive.py")
+        spec = importlib.util.spec_from_file_location("ci_redrive_for_sync", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _REDRIVE_MODULE = mod
+    return _REDRIVE_MODULE
+
+
+def fleet_started(state_dir: str, identifier: str, started):
+    """The newer of the start and the last fleet dispatch when the fleet started it, else None.
+
+    The fleet started it when the attempts ledger shows a fleet run (count or
+    rounds, ci-redrive.py fleet_ran) or the dispatcher confirmed a run no more than
+    DISPATCH_START_SLACK_S before the start (ci-redrive.py lane_live's own rule).
+    Only `state_dir`'s ledger and dispatch log are read, never the live default, so
+    a test's empty state dir proves nothing. Any failure reads None: the window then
+    applies, which is the old hold, never a new release.
+    """
+    if not state_dir or started is None:
+        return None
+    try:
+        ci = _redrive_module()
+        ran = ci.fleet_ran(os.path.join(state_dir, ATTEMPTS_LEDGER_NAME), identifier)
+        dispatched = ci.last_dispatch(identifier, os.path.join(state_dir, DISPATCH_LOG_NAME))
+        slack = ci.DISPATCH_START_SLACK_S
+    except Exception:  # noqa: BLE001 - no rule loaded, no release
+        return None
+    by_dispatch = dispatched is not None and (started - dispatched).total_seconds() <= slack
+    if not (ran or by_dispatch):
+        return None
+    return max(started, dispatched) if dispatched is not None else started
+
+
 # A STARTED TICKET THE FLEET NEVER RAN IS ABANDONED AFTER 6 QUIET HOURS (ASK-5845).
 # This used to hold it forever: "no worker history" was a hold, so a ticket a
 # session started and then walked away from sat In Progress for good. Measured
@@ -913,10 +1002,11 @@ def quiet_hours(issue: dict, now) -> tuple:
 def started_hold_reason(issue: dict, now=None, state_dir: str = "") -> str:
     """"" when a STARTED issue is abandoned and a drain may take it; else why not.
 
-    Two ways to be abandoned. The fleet ran it (a ledger row): started longer
-    than STARTED_STALE_HOURS ago, no live worker claim, no open PR. The fleet
-    never ran it: no Linear update for STARTED_ABANDONED_QUIET_HOURS, no lane
-    marker, no live claim, no open PR. `state_dir` is the worker's
+    Always: no live lane marker, no live worker claim, no open PR. A start the
+    fleet made (fleet_started) is past FLEET_RUN_GUARD_HOURS; any other start is
+    past STARTED_STALE_HOURS or its lane's marker ended after it (lane_ended).
+    The fleet never ran it (no ledger row): also no Linear update for
+    STARTED_ABANDONED_QUIET_HOURS. `state_dir` is the worker's
     KIPI_STATE_DIR: its worktrees/ and its attempts ledger are both read from
     there. Cheap checks first; the Linear reads run only for a ticket that
     passed every local one. Any doubt holds the ticket (fail closed): an
@@ -934,21 +1024,29 @@ def started_hold_reason(issue: dict, now=None, state_dir: str = "") -> str:
     if history and not never_ran:
         return history
     hours = (now - started).total_seconds() / 3600.0
-    # The 24h lane window applies to EVERY started ticket, ledger row or not
-    # (PR #906 review, finding 1): updatedAt equals startedAt on a ticket a person
-    # moved by hand, so the 6h quiet clock alone would be a 6h window, and a lane
-    # that has not yet pushed a PR would get an agent on top of it. The measured
-    # abandoned tickets are 2 to 36 days old, far past it.
-    if hours < STARTED_STALE_HOURS:
-        return (f"started {hours:.1f}h ago, inside the {STARTED_STALE_HOURS}h window "
-                f"a lane gets before the worker may take it")
-    if never_ran:
-        marker = lane_marker(ident, now)
-        if marker:
-            return marker
+    # A live lane marker holds EVERY started ticket, fleet-run or not: with the
+    # window gone for the fleet's own starts (below) it is the lane's only signal
+    # on a ticket the fleet also ran.
+    marker = lane_marker(ident, now)
+    if marker:
+        return marker
     claim = live_claim(os.path.join(state_dir, "worktrees"), ident)
     if claim:
         return claim
+    # The 24h lane window is a guess at a lane that wrote no marker (PR #906 review,
+    # finding 1): updatedAt equals startedAt on a ticket a person moved by hand, so
+    # the 6h quiet clock alone would be a 6h window. Two kinds of evidence answer
+    # the guess (ASK-7444): the fleet started it (then only FLEET_RUN_GUARD_HOURS,
+    # for the run's PR to attach), or the lane's own marker ended after the start.
+    fleet = fleet_started(state_dir, ident, started)
+    if fleet is not None:
+        since = (now - fleet).total_seconds() / 3600.0
+        if since < FLEET_RUN_GUARD_HOURS:
+            return (f"the fleet started it {since:.1f}h ago, inside the "
+                    f"{FLEET_RUN_GUARD_HOURS}h a run and its PR attachment take")
+    elif hours < STARTED_STALE_HOURS and not lane_ended(ident, started, now):
+        return (f"started {hours:.1f}h ago, inside the {STARTED_STALE_HOURS}h window "
+                f"a lane gets before the worker may take it")
     if never_ran:
         quiet, unknown = quiet_hours(issue, now)
         if unknown:
