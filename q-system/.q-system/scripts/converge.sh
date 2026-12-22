@@ -1288,12 +1288,11 @@ while [ "$ROUND" -lt "$MAX_ROUNDS" ]; do
     NO_PR_ROUTE="$(no_pr_route "$NO_PR_WHY")"
     NO_PR_CLASS="${NO_PR_ROUTE%%$'\t'*}"
     say "STOP exit-7: no PR on $BRANCH after round $ROUND (worker rc=$WRC). Reason [$NO_PR_CLASS]: ${NO_PR_WHY:-none recorded}. Next: ${NO_PR_ROUTE#*$'\t'}; see $LOG"
-    # Already paged once by base_red_check, naming the test; the ticket is not stuck.
-    [ "$NO_PR_CLASS" != "base-red" ] || exit 7
     # The old prefix stays: linear-alert-triage.py closes this page by its shape
     # once the subject ends, and terminal-states.json keys this exit on it
     # (PR #1340 CI). The class and reason ride after it.
-    bash "$NOTIFY" "converge $ISSUE: stopped, no PR after round $ROUND [$NO_PR_CLASS] ${NO_PR_WHY:-none recorded}" 2>/dev/null || true
+    # Not for base-red: base_red_check paged once, naming the test; the ticket is not stuck.
+    [ "$NO_PR_CLASS" = "base-red" ] || bash "$NOTIFY" "converge $ISSUE: stopped, no PR after round $ROUND [$NO_PR_CLASS] ${NO_PR_WHY:-none recorded}" 2>/dev/null || true
     exit 7
   fi
 
