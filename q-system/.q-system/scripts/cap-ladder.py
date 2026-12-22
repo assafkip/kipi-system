@@ -514,6 +514,14 @@ def _rounds_mod():
     return mod
 
 
+def _tier_mod():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("review_tier_ladder", str(HERE / "review-tier.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def raise_one_round(slug: str, pr_number) -> None:
     """The ladder's ONE channel past the review cap (ASK-6627): a one-shot raise token.
 
@@ -2231,7 +2239,11 @@ def _seat_due(prim_rec: dict, sec_rec: dict, old: int) -> bool:
         return False
     held = _no_verdict_demotion(prim_rec) or (prim_rec.get("verdict") in APPROVALS
                                               and prim_rec.get("primary_verdict") in APPROVALS)
-    other = bool(sec_rec.get("verdict")) and sec_rec.get("reviewed_by") != prim_rec.get("reviewed_by")
+    # Model identity, not the label (ASK-7787): the one rule review-tier.py's gate uses. PR 1337
+    # merged on "codex:primary/gpt-5.6-sol" plus "gpt-5.6-sol"; a raw string compare here
+    # called that pair another model and skipped the one seat run that could lift the hold.
+    other = bool(sec_rec.get("verdict")) and not _tier_mod().same_model(sec_rec.get("reviewed_by"),
+                                                                         prim_rec.get("reviewed_by"))
     return held and not other
 
 
@@ -2260,7 +2272,7 @@ def _second_seat_once(slug: str, new: int, head: str, prim: Path, issue: str, tg
                               str(STATE.parent / "raises.jsonl"))
     log = STATE.parent / "reviews" / f"{slug.replace('/', '_')}-pr-{new}-second-seat.log"
     rc = run_logged(REVIEWER + [str(new), "--engine", "codex", "--repo", path, "--issue", issue, "--post"],
-                    log, dict(os.environ, KIPI_FLEET_API_KEYS="0", KIPI_ROUTE_SEAT=seat))
+                    log, dict(os.environ, KIPI_FLEET_API_KEYS="0", KIPI_ROUTE_SEAT=seat, KIPI_RISK_SEAT_ROUTE=seat))
     return f"second seat ran once on its own raise, seat {seat} (rc {rc}, log {log})"
 
 

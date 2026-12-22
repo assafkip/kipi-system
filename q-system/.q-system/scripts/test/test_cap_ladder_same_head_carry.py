@@ -78,6 +78,7 @@ def world(td: str) -> Path:
                                "open(os.path.join(d,'calls.jsonl'),'a').write(json.dumps(sys.argv[1:])+'\\n')\n"
                                "f=os.path.join(d,'gh.fail')\n"
                                "sys.argv[1]=='reviewer' and open(os.path.join(d,'seat.env'),'a').write(os.environ.get('KIPI_ROUTE_SEAT','-')+'\\n')\n"
+                               "sys.argv[1]=='reviewer' and open(os.path.join(d,'route.env'),'a').write(os.environ.get('KIPI_RISK_SEAT_ROUTE','-')+'\\n')\n"
                                "if sys.argv[1]=='gh' and os.path.exists(f):\n    os.remove(f); sys.exit(1)\n")
     (t / "reviews/codex").mkdir(parents=True)
     return t
@@ -208,6 +209,32 @@ def case_1385_same_model() -> None:
               out2 == "" and len(calls(t)) == before, out2)
 
 
+def case_1385_two_names() -> None:
+    """One model under two names is no second signal (ASK-7787, PR 1337 merged on this pair).
+
+    The PR 1439 seat's own major: _seat_due compared the raw strings, so a primary
+    "codex:primary/gpt-5.6-sol" and a second "gpt-5.6-sol" read as another model and the
+    one seat run that could lift the hold was skipped. The run it starts asks for the
+    Claude seat by KIPI_RISK_SEAT_ROUTE, the variable pr-review-agent.sh reads.
+    """
+    with tempfile.TemporaryDirectory() as td:
+        t = world(td)
+        r = dict(R1345, reviewed_by="codex:primary/gpt-5.6-sol")
+        restored = dict(r, pr=1385, verdict="APPROVE", stated="APPROVE", derived="APPROVE", carried_from=1345)
+        for k in ("verdict_from", "demoted_at"):
+            restored.pop(k)
+        put(t, f"{KEY}__pr-1345.verdict.json", r)
+        put(t, f"{KEY}__pr-1385.verdict.json", restored)
+        put(t, f"codex/{KEY}__pr-1385.verdict.json",
+            {"pr": 1385, "verdict": "APPROVE", "engine": "codex", "usable": True, "head_sha": H1385,
+             "reviewed_by": "gpt-5.6-sol"})
+        out = carry(load(), 1345, 1385, H1385)
+        runs = [c for c in calls(t) if c[:1] == ["reviewer"]]
+        route = (t / "route.env").read_text().split() if (t / "route.env").exists() else []
+        check("two names, one model: the seat runs once more, on claude, asked by KIPI_RISK_SEAT_ROUTE",
+              len(runs) == 1 and route == ["claude"], (out, calls(t), route))
+
+
 def case_other_head() -> None:
     with tempfile.TemporaryDirectory() as td:
         t = world(td)
@@ -258,6 +285,7 @@ def main() -> int:
     case_post_retry()
     case_1385()
     case_1385_same_model()
+    case_1385_two_names()
     case_other_head()
     case_own_verdict_kept()
     case_sweep_and_line()

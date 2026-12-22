@@ -213,6 +213,26 @@ $(tail -15 "$WORK/out.g3")"
 $(grep -i 'risk\|status' "$WORK/out.g3")"
 ok "G3: a different seat approves the same head -> kipi/reviewer-approved promoted to success"
 
+# G3c. The seat the lib starts for a Codex primary (KIPI_RISK_SEAT_ROUTE=claude, --engine codex)
+# is the Claude model, not the codex single-login arm (PR 1439 round 1, the seat's own
+# major): that arm wrote reviewed_by "gpt-5.6-sol" for a "codex:primary/gpt-5.6-sol"
+# primary, one model, so the hold could never lift. Codex answers here, so only the route
+# decides which model reads.
+echo "automation/com.kipi.example-job.plist" > "$WORK/names"
+run_case ok credit fail
+: > "$WORK/api.calls"; : > "$WORK/claude.calls"
+echo "ok" > "$WORK/mode..codex"; echo "ok" > "$WORK/mode..codex-alt"; echo "ok" > "$WORK/mode.none"
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+    KIPI_ROUTE_SEAT=claude KIPI_RISK_SEAT_ROUTE=claude bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.g3c" 2>&1
+[ -s "$WORK/claude.calls" ] || fail "G3c: the Claude seat was not run for a Codex primary:
+$(tail -8 "$WORK/out.g3c")"
+sec_by="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("reviewed_by",""))' "$REVIEWS/codex/example-owner_example-repo__pr-1.verdict.json" 2>/dev/null)"
+case "$sec_by" in claude*|opus*) : ;; *) fail "G3c: the seat's record names $sec_by, not a Claude model" ;; esac
+[ "$(status_of)" = "state=success" ] || fail "G3c: the Claude seat's approval did not promote the hold: $(status_of)
+$(grep -i 'risk\|status' "$WORK/out.g3c")"
+ok "G3c: Codex primary, KIPI_ROUTE_SEAT=claude seat -> the Claude model reads it and its approval promotes the hold"
+echo "crash" > "$WORK/mode.none"   # the single-login arm crashes again for the cases below
+
 echo "docs/FILE.md" > "$WORK/names"
 run_case ok credit fail
 [ "$(status_of)" = "state=success" ] || fail "G2: docs change got $(status_of), want success:

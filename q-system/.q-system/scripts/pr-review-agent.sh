@@ -2821,6 +2821,21 @@ elif [ "$ENGINE" != "codex" ]; then
     retire_unverdicted_review
     exit "$rc"
   fi
+elif [ "$CHAIN_TRIED" = "0" ] && [ "$ENGINE" = "codex" ] && [ "${KIPI_RISK_SEAT_ROUTE:-}" = "claude" ]; then
+  # THE RISK SEAT FOR A CODEX PRIMARY IS THE CLAUDE MODEL (ASK-7787, PR 1439 round 1, the
+  # seat's own major). review-risk-lib.sh and cap-ladder.py set KIPI_RISK_SEAT_ROUTE=claude
+  # exactly when the primary was not Claude (KIPI_ROUTE_SEAT alone is also every suite's
+  # stub seam, so it cannot mean this). With no chain link the single-login arm below ran Codex again and wrote
+  # reviewed_by "gpt-5.6-sol" next to a "codex:primary/gpt-5.6-sol" primary: one model,
+  # which review-tier.py now refuses, so the hold could never lift. Not DEGRADED: this is
+  # the seat that was asked for, not a stand-in for a Codex outage.
+  SEAT_CLAUDE=1
+  if run_engine claude "$REVIEW" && review_is_usable "$REVIEW"; then
+    echo "$(TS) review written by the Claude seat ($CLAUDE_MODEL): $REVIEW"
+  else
+    REVIEW_UNUSABLE=1
+    echo "$(TS) the Claude seat gave no usable review; verdict stays UNSTATED. Output kept at: $REVIEW" >&2
+  fi
 elif [ "$CHAIN_TRIED" = "0" ] && run_engine codex "$REVIEW"; then
   if review_is_usable "$REVIEW"; then
     note_degraded_transition 0
@@ -3027,6 +3042,7 @@ fi
 REVIEWED_BY="$CODEX_MODEL"
 [ "$ENGINE" = "claude" ] && REVIEWED_BY="$CLAUDE_MODEL"
 [ "$DEGRADED" = "1" ] && REVIEWED_BY="$CLAUDE_MODEL"
+[ "${SEAT_CLAUDE:-0}" = "1" ] && REVIEWED_BY="$CLAUDE_MODEL"
 # A chain link that reviewed is named as itself (ASK-7393), never as the Claude seat.
 [ -n "$CHAIN_BY" ] && REVIEWED_BY="$CHAIN_BY"
 # `set -e` IS OFF IN THIS SCRIPT (line 64 is `set -uo pipefail`) and these two

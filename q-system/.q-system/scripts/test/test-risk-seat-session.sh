@@ -33,6 +33,7 @@ SHA=aaaaaaaabbbbbbbbccccccccddddddddeeeeeeee
 cat > "$WORK/scripts/pr-review-agent.sh" <<'EOF'
 #!/usr/bin/env bash
 echo "stub seat $$ args: $*"
+echo "${KIPI_RISK_SEAT_ROUTE:--}" >> "$STUB_RECORD.route"
 sleep "${STUB_SLEEP:-2}"
 python3 -c 'import json,sys; json.dump({"head_sha": sys.argv[2], "verdict": "APPROVE", "usable": True, "reviewed_by": "kimi"}, open(sys.argv[1], "w"))' \
   "$STUB_RECORD" "$STUB_SHA"
@@ -80,6 +81,7 @@ wait_record || fail "A: the seat died with its job's process group and wrote no 
 [ "$(stamp_field starts)" = 1 ] || fail "A: stamp starts is $(stamp_field starts), want 1"
 [ -n "$(stamp_field pid)" ] && [ "$(stamp_field pid)" != None ] || fail "A: stamp has no pid"
 grep -q "wrote record" "$STAMP.log" || fail "A: the seat's output is not in the log beside the stamp"
+[ "$(head -1 "$REC.route" 2>/dev/null)" = claude ] || fail "A: the seat was not asked for the Claude seat by KIPI_RISK_SEAT_ROUTE: $(cat "$REC.route" 2>/dev/null)"
 ok "A: job exits and its process group is killed -> seat finishes, record written, stamp {pid, starts 1}, log beside it"
 
 # B. Dead pid, no record: started once more.
