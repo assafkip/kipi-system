@@ -206,16 +206,21 @@ except Exception:
 if not isinstance(cfg, dict):
     cfg = {}
 cfg["shell"] = sys.argv[1]
+model = sys.argv[2]
 # ASK-7844: Linear's MCP added CreateFile on 2026-12-21 with content maxLength
 # 69905068. Bedrock Ergo rejects that tool schema ("The provided request is not
 # valid"). The DoR fixed the candidate order: dropping the reasoning/thinking
 # config and capping max output tokens both still failed; stripping tool schemas
-# passed. Keep that one override on Ergo alone, so every other model's config is
-# byte-identical to before ASK-7844.
-if sys.argv[2] == "bedrock:us.amazon.ergo-1.0":
-    tools = cfg.get("tools") if isinstance(cfg.get("tools"), dict) else {}
+# passed. Keep that one override on Ergo alone.
+tools = cfg.get("tools") if isinstance(cfg.get("tools"), dict) else {}
+if model == "bedrock:us.amazon.ergo-1.0":
     tools["linear_*"] = False
+# Kimi, the fallback link, refuses miyo's read_file, edit_file and create_file
+# ("invalid_prompt", bisected 2026-12-21). A build never reads the founder's
+# notes. This is independent of the Ergo-only Linear workaround above.
+if model in ("bedrock:us.amazon.ergo-1.0", "bedrock:us.moonshotai.kimi-k3.1"):
     tools["miyo_*"] = False
+if tools:
     cfg["tools"] = tools
 print(json.dumps(cfg, separators=(",", ":")))
 PY
