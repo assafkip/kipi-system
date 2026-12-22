@@ -45,7 +45,7 @@
    "red_on_main": true
   },
   {
-   "row": "ASK-7587: no open PR, the remote branch at closed PR #1048's head ac3959bc",
+   "row": "ASK-7587: no open PR, the remote branch at closed PR #1048's head ac3959bc, the work at 6 review rounds",
    "issue": "ASK-7587",
    "pr": "",
    "remote_head": "ac3959bc51f4412bfaad13e364e7cd0d9dd85bd2",
@@ -58,7 +58,24 @@
     }
    ],
    "want": "cap-ladder",
-   "red_on_main": true
+   "red_on_main": true,
+   "work_rounds": 6
+  },
+  {
+   "row": "the same closed head with 1 review round spent (derived row): the build resumes on the branch",
+   "issue": "ASK-7587",
+   "pr": "",
+   "remote_head": "ac3959bc51f4412bfaad13e364e7cd0d9dd85bd2",
+   "closed": [
+    {
+     "number": 1048,
+     "headRefOid": "ac3959bc51f4412bfaad13e364e7cd0d9dd85bd2",
+     "headRefName": "sana/ask-7587",
+     "state": "CLOSED"
+    }
+   ],
+   "want": "worker-resume",
+   "work_rounds": 1
   },
   {
    "row": "a Backlog ticket under a live lane mark (ASK-7589 at 11:00:53Z)",
@@ -179,6 +196,23 @@
    "rounds": 0,
    "ledger": {},
    "want": "unknown"
+  },
+  {
+   "row": "the same closed head when its review rounds cannot be counted",
+   "issue": "ASK-7587",
+   "pr": "",
+   "remote_head": "ac3959bc51f4412bfaad13e364e7cd0d9dd85bd2",
+   "closed": [
+    {
+     "number": 1048,
+     "headRefOid": "ac3959bc51f4412bfaad13e364e7cd0d9dd85bd2",
+     "headRefName": "sana/ask-7587",
+     "state": "CLOSED"
+    }
+   ],
+   "want": "unknown",
+   "work_rounds": 1,
+   "rounds_fail": true
   }
  ]
 }

@@ -3156,13 +3156,27 @@ PY
   if [ "$rc" != "0" ]; then printf 'unknown|gh could not list the open PRs on %s (rc=%s)' "$branch" "$rc"; return 0; fi
   pr="$out"
   if [ -z "$pr" ]; then
-    # NO OPEN PR. A remote branch at a head a closed PR already had is not a build:
-    # ASK-7587 paid for three builds after #1048 (APPROVE WITH NITS) was closed at
-    # ac3959bc, each push rejected, each PR refused at that head.
+    # NO OPEN PR, THE REMOTE BRANCH AT A CLOSED PR'S HEAD. ASK-7587 paid for three
+    # builds after #1048 was closed at ac3959bc: each tree was cut from main, each
+    # push was rejected (not a fast-forward), each PR refused at that head. The close
+    # comment said "Resume from branch", so the worker build resumes ON the branch
+    # (worker-resume: the tree starts from origin/<branch>, the push fast-forwards and
+    # the new head is no closed PR's). Unless the work is already at the review cap:
+    # then any new head is refused its review, and cap-ladder.py owns it (PR #1460
+    # round 1, major: an attempt-count hand-off would strand attempts 1 and 2).
     if ! out="$(closed_head_why "$branch")"; then
       case "$out" in
-        *"could not"*) printf 'unknown|%s' "$out" ;;
-        *) printf 'cap-ladder|%s; no worker build can open a PR there, and cap-ladder.py owns the closed head (com.kipi.cap-ladder, every 2h)' "$out" ;;
+        *"could not"*) printf 'unknown|%s' "$out"; return 0 ;;
+      esac
+      n="$(python3 "$SCRIPT_DIR/review-rounds.py" count --dir "$REVIEWS_DIR" --slug "$TARGET_SLUG" \
+             --issue "$issue" --branch "$branch" 2>/dev/null)" || n=""
+      case "$n" in
+        ''|*[!0-9]*) printf 'unknown|%s, and the review rounds of %s could not be counted' "$out" "$branch" ;;
+        *) if [ "$n" -ge "$REVIEW_MAX_ROUNDS" ]; then
+             printf 'cap-ladder|%s and the work is at %s of %s review rounds; a new head would be refused its review. cap-ladder.py takes the capped work (com.kipi.cap-ladder, every 2h)' "$out" "$n" "$REVIEW_MAX_ROUNDS"
+           else
+             printf 'worker-resume|%s; the build resumes on %s, so its push fast-forwards to a new head (%s of %s review rounds spent)' "$out" "$branch" "$n" "$REVIEW_MAX_ROUNDS"
+           fi ;;
       esac
       return 0
     fi
@@ -3742,7 +3756,7 @@ print(next((i.get("text") or "" for i in json.load(sys.stdin).get("ready", []) i
   NEXT_ACTOR="$(next_actor "$ISSUE")"
   say "next actor $ISSUE: ${NEXT_ACTOR%%|*} -- ${NEXT_ACTOR#*|}"
   case "${NEXT_ACTOR%%|*}" in
-    worker|reviewer) ;;
+    worker|worker-resume|reviewer) ;;
     *) say "skip $ISSUE: the next step is ${NEXT_ACTOR%%|*}'s, not a worker build: ${NEXT_ACTOR#*|}"
        continue ;;
   esac
@@ -3965,6 +3979,13 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
   # push. The PR's head is origin/$BRANCH; when there is a PR, that is the
   # only defensible start point.
   BASE="origin/$DEFAULT_BRANCH"
+  # RESUME ON THE BRANCH next_actor named (ASK-7814): no open PR, the remote branch
+  # at a closed PR's head, under the review cap. Cut from main, the push is rejected.
+  if [ -z "$EXISTING_PR" ] && [ "${NEXT_ACTOR%%|*}" = "worker-resume" ] \
+     && git -C "$TARGET_REPO" rev-parse --verify -q "origin/$BRANCH" >/dev/null 2>&1; then
+    BASE="origin/$BRANCH"
+    say "$ISSUE: no open PR; resuming on origin/$BRANCH (a closed PR's head), so the push is a fast-forward"
+  fi
   if [ -n "$EXISTING_PR" ]; then
     if git -C "$TARGET_REPO" rev-parse --verify -q "origin/$BRANCH" >/dev/null 2>&1; then
       BASE="origin/$BRANCH"

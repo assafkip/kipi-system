@@ -96,7 +96,7 @@ branch = "sana/" + c["issue"].lower()
 put("branch", branch); put("open_pr", c.get("pr", "")); put("head", c.get("head", ""))
 put("merge", c.get("merge", "")); put("remote_head", c.get("remote_head", c.get("head", "")))
 put("closed.json", json.dumps(c.get("closed", [])))
-for flag in ("gh_fail", "no_branch"):
+for flag in ("gh_fail", "no_branch", "rounds_fail"):
     if c.get(flag): put(flag, "1")
 row = {"count": 0}; row.update(c.get("ledger", {}))
 json.dump({c["issue"]: row}, open(att, "w"))
@@ -104,6 +104,9 @@ key = slug.replace("/", "_") + "__pr-" + c.get("pr", "")
 if c.get("pr") and c.get("verdict"):
     json.dump({"pr": c["pr"], "verdict": c["verdict"], "head_sha": c["reviewed"], "usable": True},
               open(os.path.join(rev, key + ".verdict.json"), "w"))
+# Work-keyed rounds (no open PR): rows in review-rounds.py's own ledger, written by
+# its real writer below in the shell, one per spent round.
+open(os.path.join(w, "work_rounds"), "w").write(str(c.get("work_rounds", 0)))
 # Round count: the real review prose files of PR #1418, copied under this PR's key.
 for n, f in enumerate(sorted(glob.glob(os.path.join(revfix, "*.md")))[: int(c.get("rounds", 0))]):
     shutil.copy(f, os.path.join(rev, key + "-2026122%d-000000.md" % n))
@@ -138,8 +141,22 @@ N="$(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1]))["cases"]
 RED=0
 for i in $(seq 0 $((N - 1))); do
   IFS=$'\t' read -r issue want red lane row < <(world "$i")
+  r=0; wr="$(cat "$WORK/world/work_rounds")"   # a while loop: macOS seq 1 0 counts down
+  while [ "$r" -lt "$wr" ]; do
+    r=$((r + 1))
+    python3 "$SCRIPTS/review-rounds.py" record --dir "$REVIEWS_DIR" --slug "$TARGET_SLUG" --pr 1048 \
+      --issue "$issue" --branch "sana/$(echo "$issue" | tr 'A-Z' 'a-z')" --review "round-$r.md" >/dev/null 2>&1
+  done
   if [ "$lane" = "1" ]; then python3 "$SCRIPTS/lane-mark.py" start "$issue" --agent fixture-lane --hours 6 >/dev/null 2>&1; fi
+  # A row with rounds_fail runs against a script dir whose review-rounds.py exits 1
+  # (the real cap-ladder.py beside it), so an uncounted cap reads unknown, never a build.
+  SCRIPT_DIR="$SCRIPTS"
+  if [ -f "$WORK/world/rounds_fail" ]; then
+    mkdir -p "$WORK/sd"; ln -sf "$SCRIPTS/cap-ladder.py" "$WORK/sd/cap-ladder.py"
+    printf 'import sys\nsys.exit(1)\n' > "$WORK/sd/review-rounds.py"; SCRIPT_DIR="$WORK/sd"
+  fi
   got="$(ask "$issue")"
+  SCRIPT_DIR="$SCRIPTS"
   actor="${got%%|*}"
   if [ "$actor" = "$want" ]; then
     ok "$row -> $want"
@@ -159,10 +176,21 @@ if [ "$MODE" = new ]; then
     bad "next_actor runs before the dry pick line" "call=${CALL:-none} dry=${DRY:-none}"
   fi
   BLOCK="$(awk '/^  NEXT_ACTOR="\$\(next_actor/ {on=1} on {print} on && /^  esac$/ {exit}' "$WORKER")"
-  printf '%s\n' "$BLOCK" | grep -qxF '    worker|reviewer) ;;' \
+  printf '%s\n' "$BLOCK" | grep -qxF '    worker|worker-resume|reviewer) ;;' \
     && printf '%s\n' "$BLOCK" | grep -q 'continue ;;' \
     && ok "only worker and reviewer pass; every other actor is said and skipped" \
     || bad "the call site passes only worker and reviewer" "$BLOCK"
+  # worker-resume is only true if the tree really starts from the branch. This pins
+  # the wiring (the apply path is not run here): the BASE block reads the actor and
+  # sits before the worktree is cut.
+  RES="$(grep -nF '"${NEXT_ACTOR%%|*}" = "worker-resume"' "$WORKER" | head -1 | cut -d: -f1)"
+  CUT="$(grep -n 'worktree add -q -B "$BRANCH" "$TREE" "$BASE"' "$WORKER" | head -1 | cut -d: -f1)"
+  BLK="$(awk '/"\$\{NEXT_ACTOR%%\|\*\}" = "worker-resume"/ {on=1} on {print} on && /^  fi$/ {exit}' "$WORKER")"
+  if [ -n "$RES" ] && [ -n "$CUT" ] && [ "$RES" -lt "$CUT" ] && printf '%s\n' "$BLK" | grep -qxF '    BASE="origin/$BRANCH"'; then
+    ok "worker-resume sets BASE to origin/<branch> before the worktree is cut (line $RES < $CUT)"
+  else
+    bad "worker-resume starts the tree from the branch" "resume=${RES:-none} cut=${CUT:-none}"
+  fi
 fi
 
 echo
