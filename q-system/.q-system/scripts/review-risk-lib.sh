@@ -152,9 +152,13 @@ if starts >= MAX_STARTS:
     print(f"dead {starts}"); sys.exit(0)
 log = open(stamp + ".log", "ab", buffering=0)
 log.write(f"\n===== seat start {starts + 1} {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} =====\n".encode())
-# The seat's environment (ASK-7787), two scars:
-# - TMPDIR: the caller's TMPDIR is its review-scratch run.X folder, which its cleanup
-#   deletes when it exits. PR 1427's seat at 1b494733 then failed mktemp and read
+# NO APOSTROPHE IN THIS PYTHON (ASK-7787): it is a heredoc inside a command substitution, and
+# macOS /bin/bash 3.2, which launchd jobs run, counts quotes there. An odd count made the whole
+# file a syntax error at the cap-ladder delta review of PR 1439, so risk_promote and every
+# function after it were undefined. test-risk-seat-session.sh parses this file under /bin/bash.
+# The environment of the seat (ASK-7787), two scars:
+# - TMPDIR: the TMPDIR of the caller is its review-scratch run.X folder, which its cleanup
+#   deletes when it exits. the seat of PR 1427 at 1b494733 then failed mktemp and read
 #   "ERROR unclassifiable input". The seat makes its own scratch, so it inherits none.
 # - KIPI_RISK_SEAT_SHA: names the head this start is for, so risk_seat_cap_pass lets
 #   this one process past the review round cap (PR 1427: "REFUSING: ... already has
