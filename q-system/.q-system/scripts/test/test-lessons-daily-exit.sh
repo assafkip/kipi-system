@@ -152,7 +152,7 @@ msg_case "failure alert carries the verify line" "$REAL_FAIL" "verify.sh FAILED 
 msg_case "a failure with no reason in the log keeps see log" "" "propagation FAILED, see log"
 # ONE ALERT PER INSTANCE, ITS OWN LINE (ASK-7491): the instance's alert is sent on
 # its own with the fixed head, so its key in alert-to-linear.py is the same every
-# day; the summary would be a second ticket for the same failure and is logged only.
+# day. The summary still goes out with a count of those lines.
 msg_case "the instance alert is its own line, head first" "$REAL_FAIL" \
   "lessons-daily fan-out: kipi-update.sh did not update instance ASK_AI_consultant: ERROR: could not commit q-system sync; "
 summary_case() {
@@ -169,9 +169,8 @@ summary_case() {
   log="$tmp/skel/q-system/output/lessons-daily.log"
   if [ "$want_summary" = sent ] && grep -q '^Fleet learning' "$tmp/notify.txt" 2>/dev/null; then
     echo "PASS  $name"; PASS=$((PASS + 1))
-  elif [ "$want_summary" = logged ] && ! grep -q '^Fleet learning' "$tmp/notify.txt" 2>/dev/null \
-       && grep -q '^lessons-daily fan-out: ' "$tmp/notify.txt" 2>/dev/null \
-       && grep -q ' summary not slacked, the per-instance alert(s) above carry the failure: Fleet learning' "$log"; then
+  elif [ "$want_summary" = both ] && grep -q '^Fleet learning.* · propagation FAILED: 1 alert(s) sent on their own' "$tmp/notify.txt" 2>/dev/null \
+       && grep -q '^lessons-daily fan-out: ' "$tmp/notify.txt" 2>/dev/null; then
     echo "PASS  $name"; PASS=$((PASS + 1))
   else
     echo "FAIL  $name (want summary $want_summary; slacked lines: $(grep -c ' slacked: ' "$log"))"
@@ -179,9 +178,9 @@ summary_case() {
   fi
   rm -rf "$tmp"
 }
-summary_case "the summary is logged, not sent, when the instance alert carries the failure" "$REAL_FAIL" logged
+# Both go out: the summary carries the held notice, titles and streak (PR 1429 review).
+summary_case "the summary is sent beside the instance alert" "$REAL_FAIL" both
 summary_case "with no instance alert the summary is still sent" "" sent
-summary_case "a summary with its own news (skeleton off main) is still sent" "$REAL_FAIL" sent master
 
 echo "---"
 echo "passed=$PASS failed=$FAIL"

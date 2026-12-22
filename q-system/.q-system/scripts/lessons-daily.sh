@@ -600,17 +600,10 @@ while IFS= read -r PROP_ALERT; do
   notify "$PROP_ALERT"
   echo "$(TS) slacked: $PROP_ALERT" >> "$LOG"
 done <<< "$PROP_ALERTS"
-# The summary would be a second ticket for the same failure unless it carries
-# something the per-instance lines do not.
-OTHER_ATTN=""
-if [ "${PERSIST:-}" = "FAILED" ] || [ -n "${PUBLISH:-}" ] || [ -n "${HOLD:-}" ] || [ -n "$LESSONS_FAIL" ] \
-   || { [ -n "${LESSON_REFUSED:-}" ] && [ "${LESSON_REFUSED:-0}" != "0" ]; } \
-   || { [ -n "${SKEL_BRANCH:-}" ] && [ "$SKEL_BRANCH" != "main" ]; }; then
-  OTHER_ATTN=1
-fi
-if [ -n "$PROP_ALERTS" ] && [ -z "$OTHER_ATTN" ]; then
-  echo "$(TS) summary not slacked, the per-instance alert(s) above carry the failure: $MSG" >> "$LOG"
-elif [ "${QUIET:-0}" = 1 ] && { [ "$PROP" = "propagated to fleet" ] || [ "$PROP" = "fleet already current" ]; } && [ -z "${HOLD:-}" ]; then
+# The summary still goes out on a failure day: it carries the held-for-review
+# notice, the lesson titles and the streak escalation, which the per-instance
+# lines do not (PR 1429 review). It is its own alert shape, as it always was.
+if [ "${QUIET:-0}" = 1 ] && { [ "$PROP" = "propagated to fleet" ] || [ "$PROP" = "fleet already current" ]; } && [ -z "${HOLD:-}" ]; then
   echo "$(TS) quiet week: ${PROP_TXT}, nothing new, not slacked" >> "$LOG"
 else
   notify "$MSG"
