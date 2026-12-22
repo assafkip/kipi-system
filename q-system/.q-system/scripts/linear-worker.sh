@@ -2965,6 +2965,33 @@ wip_set_aside() {  # wip_set_aside <issue>: is it on the dispatcher set-aside li
 # the one definition of capped, keyed on THIS PR's .round-cap marker. A copy here
 # would be the second writer pr-owner.py already refuses to be. A ladder that
 # cannot answer reads "" so the old reason stands rather than a guess.
+# closed_head_why <branch>: "" and rc 0 when no closed PR had the branch's remote
+# head, else the reason and rc 1 (ASK-7814). ASKED, NOT COPIED: cap-ladder.py
+# reviewed_head_pr is the one read (all of the ticket's lanes, PR #1430). Scar:
+# ASK-7323 at 2026-12-22 03:59Z, a failed push left the remote at e9e6e3a8 and the
+# worker opened #1415 there, the sixth PR number on that sha. A gh fault or a
+# ladder that cannot load fails closed: no PR this run, the next run asks again.
+closed_head_why() {
+  python3 - "$SCRIPT_DIR/cap-ladder.py" "$TARGET_SLUG" "$1" 2>>"$LOG" <<'PY'
+import importlib.util, sys
+path, slug, branch = sys.argv[1:4]
+try:
+    spec = importlib.util.spec_from_file_location("cap_ladder", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    got = mod.reviewed_head_pr(slug, branch)
+except Exception as e:  # a broken read is not "no closed PR"
+    print("the closed-head check could not run (%s)" % type(e).__name__)
+    sys.exit(1)
+if got is None:
+    print("gh could not say whether a closed PR already had the head of %s" % branch)
+    sys.exit(1)
+if got:
+    print("closed PR #%d already had head %s" % (got[0], got[1][:8]))
+    sys.exit(1)
+PY
+}
+
 ladder_owner_why() {
   python3 - "$SCRIPT_DIR/cap-ladder.py" "$TARGET_SLUG" "$2" "sana/$(echo "$1" | tr 'A-Z' 'a-z')" "$STATE_DIR" 2>>"$LOG" <<'PY' || true
 import importlib.util, sys
@@ -5067,7 +5094,9 @@ $SCOPE_WHY
   if [ -z "$PR_NUM" ] && [ -n "$RUN_WIP" ] && [ "${AHEAD:-0}" -gt 0 ]; then
     say "$ISSUE: the run timed out with a WIP commit; no PR yet, the next attempt resumes from $BRANCH"
   elif [ -z "$PR_NUM" ]; then
-    if [ "${AHEAD:-0}" -gt 0 ]; then
+    if [ "${AHEAD:-0}" -gt 0 ] && ! CLOSED_WHY="$(closed_head_why "$BRANCH")"; then
+      say "$ISSUE: no PR opened: ${CLOSED_WHY:-the closed-head check gave no answer}. The work stays on $BRANCH; the next worker run pushes again and opens a PR only at a head no closed PR had"
+    elif [ "${AHEAD:-0}" -gt 0 ]; then
       say "$ISSUE: $AHEAD commit(s) pushed but no PR; opening it (the agent left it unopened)"
       (cd "$TREE" && gh pr create --head "$BRANCH" --base "$DEFAULT_BRANCH" \
          --title "$(git log -1 --pretty=%s)" \
