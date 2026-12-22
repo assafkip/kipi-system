@@ -743,15 +743,20 @@ def registered_worktree_gate(ctx, path):
     return None
 
 
+OPENCODE_TMP_DAYS = 1.0     # the daily run's age for an entry of T/opencode
+
+
 def opencode_tmp_gate(ctx, path):
     """opencode-tmp: keep an entry that holds a .git, or that was put there within the
-    idle bound. The age gate reads mtimes, and `cp -Rp` and tar carry the old ones over,
+    run's age bound. The age gate reads mtimes, and `cp -Rp` and tar carry the old ones over,
     so a tree a running build copied a minute ago reads weeks old. ctime cannot be set."""
     try:
         idle = (ctx.now - os.lstat(path).st_ctime) / DAY
     except OSError as e:
         return ("skip-unreadable", str(e))
-    if idle < LOW_DISK_IDLE_DAYS:
+    # The same bound as the run's own age gate (PR 1476 review: six hours in both runs
+    # let the daily one take a tree copied seven hours ago).
+    if idle < (LOW_DISK_IDLE_DAYS if ctx.trigger == "floor" else OPENCODE_TMP_DAYS):
         return ("skip-new-copy", "old mtimes, but put here %.1fh ago" % (idle * 24))
     return holds_git_gate(ctx, path)
 
@@ -777,7 +782,7 @@ RULES = [
     # __pycache__, merged trees; 80,914 idle files, 1.7 GB on 2026-12-22. One top-level
     # entry at a time, never file by file: deleting the old files of a tree a build is
     # using leaves it a tree with holes. T/opencode itself is the parent, never a target.
-    Rule("opencode-tmp", ["{TMP}/T/opencode"], kind="any", min_age_days=1,
+    Rule("opencode-tmp", ["{TMP}/T/opencode"], kind="any", min_age_days=OPENCODE_TMP_DAYS,
          floor_min_age_days=LOW_DISK_IDLE_DAYS, gate=opencode_tmp_gate,
          note="ASK-7790: scratch of finished OpenCode builds"),
     # ORDER MATTERS (codex review, PR 841): this must run before tmp-mktemp-shell. That rule

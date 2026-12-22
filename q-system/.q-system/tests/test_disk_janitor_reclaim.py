@@ -1354,6 +1354,10 @@ class LowDiskRun(unittest.TestCase):
         d = self.made("opencode/ask-7560-merged.T8iPwY", 24 * 30, files=("tree/a.py",))
         self.low_disk()
         self.assertTrue(os.path.exists(os.path.join(d, "tree", "a.py")))
+        self.janitor("--apply", ahead_h=7)
+        self.assertTrue(os.path.exists(os.path.join(d, "tree", "a.py")), "the daily run gives it a day")
+        self.low_disk(ahead_h=7)
+        self.assertFalse(os.path.exists(d))
 
     def test_an_opencode_entry_with_a_git_or_a_process_stays(self):
         g = self.made("opencode/robin", 0, files=(".git/HEAD", "x"))
