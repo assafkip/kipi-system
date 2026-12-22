@@ -241,7 +241,14 @@ def led(env: dict, *op) -> None:
     # a successor PR per rung: the open PR continues, and a cap at the head its rung was
     # taken on waits for rework. So a capout here moves the open PR's head, the commit the
     # attempt made. test_cap_ladder_no_same_head.py pins the unchanged-head case.
-    if op and op[0] == "record-capout" and not env.get("CAP_TEST_NO_REWORK"):
+    # Only after a rung: a first cap has no rework before it, and other files' worlds
+    # pin the PR's head (test_cap_ladder_closed_ticket_pr.py reads contents at it).
+    st = Path(env.get("CAP_LADDER_STATE", "/nonexistent"))
+    try:
+        after_rung = bool(len(op) > 1 and (json.loads(st.read_text()).get(op[1]) or {}).get("history"))
+    except (OSError, ValueError):
+        after_rung = False
+    if op and op[0] == "record-capout" and after_rung and not env.get("CAP_TEST_NO_REWORK"):
         p = Path(env["W"]) / "gh-world.json"
         w = json.loads(p.read_text())
         for prs in list(w.values()):
@@ -1241,9 +1248,10 @@ def held_stays_quiet(script: Path) -> bool:
 # Each one comes AFTER rca() spent a Fable session and posted a Linear comment.
 # PR #906 moved the ladder to every 2 h, and none of them stamped last_at, so a
 # stuck ticket paid for twelve RCAs a day instead of one.
+# ASK-7787: a rung no longer closes the open PR or opens a successor, so the
+# "close fails" and "successor fails" returns are gone; opening from a branch with
+# no open PR is the one rung 1-3 retry left.
 RETRY_PATHS = {
-    "close fails": {"close_fails": True},
-    "successor fails": {"create_fails": True},
     "no PR, open fails": {"create_fails": True, "o/r": []},
 }
 
@@ -1289,8 +1297,7 @@ def case_retry_stamp() -> None:
         check(f"retry ({name}): a run 2 h later spends no RCA and writes nothing", quiet)
         check(f"retry ({name}): past 20 h the cap is retried, not skipped forever", retried)
     # One mutant per retry return: drop that path's stamp and its case must go red.
-    anchors = {"close fails": "rung {r} could not close PR #", "successor fails": "rung {r} closed PR #",
-               "no PR, open fails": "rung {r} could not open a PR from"}
+    anchors = {"no PR, open fails": "rung {r} could not open a PR from"}
     src = LADDER.read_text()
     stamp = "mark_handled(state, issue, row, sigs)\n"
 
@@ -1306,7 +1313,7 @@ def case_retry_stamp() -> None:
             (Path(td) / "plugins").symlink_to(SCRIPTS.parent.parent.parent / "plugins")
             return retry_stamps(d / "cap-ladder.py", only=name)[name]
 
-    control = copy_run(src, "close fails")
+    control = copy_run(src, "no PR, open fails")
     check("mutant control: an unmutated copy is green on the same setup", control[:2] == (True, True), control)
     for name, anchor in anchors.items():
         i = src.index(anchor)
