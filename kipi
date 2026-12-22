@@ -64,6 +64,7 @@ usage() {
   echo "  kipi alert-triage <list|promote|close|run|count> [--apply]  Triage the fleet-alert bucket (run = nightly pass, count = open per project)"
   echo "  kipi health          Fleet health check: dark/failing jobs, double schedules, open spillover"
   echo "  kipi health --apply  ...and file each finding as a deduped Linear issue"
+  echo "  kipi useless-tickets [--days N] [--json]  Which scripts raise alerts no builder can fix, most first"
   echo "  kipi lessons-run     Run the daily auto-learn heartbeat once (distill->publish->propagate->slack)"
   echo "  kipi promote <path>  Promote ONE general capability from this instance up to the skeleton (contained; scrub + receipt slices follow)"
   echo "  kipi home            Print the skeleton path"
@@ -242,6 +243,12 @@ case "${1:-help}" in
         exit 1
         ;;
     esac
+    ;;
+  useless-tickets)
+    # Refused lines and tickets canceled as unbuildable, counted per producer
+    # (ASK-7789). Reads noise.log into the ledger first; files nothing.
+    shift || true
+    python3 "$KIPI_HOME/q-system/.q-system/scripts/useless_tickets.py" "$@"
     ;;
   health)
     # Daily fleet health. Every detector must DETECT, ACT (file a deduped Linear

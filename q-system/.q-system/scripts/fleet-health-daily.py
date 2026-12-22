@@ -3405,6 +3405,20 @@ def detect_job_effect(_ctx) -> list:
     return job_effect_findings()
 
 
+def detect_useless_lines(_ctx) -> list:
+    """A script that keeps raising lines the ticket doors refuse (ASK-7789). The body
+    repeats those lines' fixed words: both doors were about to put the same text in
+    Linear, so nothing new leaves this machine."""
+    import importlib.util as _ilu
+    spec = _ilu.spec_from_file_location("useless_tickets", HERE / "useless_tickets.py")
+    mod = _ilu.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    if _under_test() and not (os.environ.get(mod.LEDGER_ENV) and os.environ.get(mod.NOISE_ENV)):
+        return []  # test-fleet-health-daily.py runs every detector; this one writes its ledger
+    mod.ingest()
+    return mod.findings()
+
+
 DETECTORS = [
     {
         "id": "gates-red",
@@ -3534,6 +3548,13 @@ DETECTORS = [
         "id": "job-effect-red",
         "description": "a scheduled job exited 0 but did nothing, or far less than it planned, two runs in a row, or stopped writing its receipt (ASK-7791)",
         "detect": detect_job_effect,
+        "action": "file_issue",
+        "lesson": "an-output-nobody-reads-is-the-same-as-no-output",
+    },
+    {
+        "id": "useless-lines",
+        "description": "one script raised 10 or more lines in 7 days that no builder can fix, and still does (ASK-7789)",
+        "detect": detect_useless_lines,
         "action": "file_issue",
         "lesson": "an-output-nobody-reads-is-the-same-as-no-output",
     },
