@@ -71,7 +71,7 @@ def _table(repos):
     return t
 
 
-def _run(tmp_path, table, *extra, alert_rc=0, env_extra=None):
+def _run(tmp_path, table, *extra, alert_rc=0, env_extra=None, fail_on=""):
     tf = tmp_path / "gh.json"
     tf.write_text(json.dumps(table))
     stub = tmp_path / "gh_stub.py"
@@ -79,7 +79,7 @@ def _run(tmp_path, table, *extra, alert_rc=0, env_extra=None):
     alerts = tmp_path / "alerts.txt"
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(KIPI_GH=f"{sys.executable} {stub} {tf}",
-               KIPI_ALERT_CMD=f"{sys.executable} -c \"import sys; open('{alerts}','a').write(chr(32).join(sys.argv[1:])+chr(10)); sys.exit({alert_rc})\"",
+               KIPI_ALERT_CMD=f"{sys.executable} -c \"import sys; open('{alerts}','a').write(chr(32).join(sys.argv[1:])+chr(10)); sys.exit({alert_rc} or int(bool('{fail_on}') and '{fail_on}' in chr(32).join(sys.argv[1:])))\"",
                HOME=str(tmp_path), **(env_extra or {}))
     p = subprocess.run([sys.executable, str(SCRIPT), "--json", "--state-dir", str(tmp_path / "state"),
                         "--registry", str(tmp_path / "none.json"), *extra],
@@ -377,3 +377,25 @@ def test_local_hook_door_only_in_the_owners_checkouts(tmp_path):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q", *sys.argv[1:]]))
+
+
+def test_a_red_line_is_labelled_and_routed_to_its_repo(tmp_path, monkeypatch):
+    """The chief red was "[kipi-system]" and the kipi-system project: a builder
+    there cannot fix chief. The repo names the label and the project."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("scan_label", SCRIPT)
+    scan = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(scan)
+    out = tmp_path / "env.txt"
+    monkeypatch.setenv("KIPI_ALERT_CMD", f"{sys.executable} -c \"import os; open('{out}','w').write("
+                       f"os.environ.get('KIPI_NOTIFY_LABEL','')+'|'+os.environ.get('KIPI_ALERT_PROJECT',''))\"")
+    assert scan.alert("nightly red: chief validate full suite failed", repo="chief")
+    assert out.read_text() == "chief|chief"
+
+
+def test_a_failed_doors_line_keeps_what_the_red_lines_delivered(tmp_path):
+    p, a1 = _run(tmp_path, _red_table(33, NIGHT_1222), "--no-local", fail_on="doors changed")
+    assert p.returncode == 3 and len(_reds(a1)) == 1
+    p, a2 = _run(tmp_path, _red_table(34, NIGHT_1222), "--no-local")
+    assert p.returncode == 0 and len(_reds(a2)) == 1, "a delivered red line is not sent twice"
+    assert len([a for a in a2 if "doors changed" in a]) == 2, "the doors change is retried"

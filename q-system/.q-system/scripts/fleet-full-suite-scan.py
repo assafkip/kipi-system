@@ -462,12 +462,12 @@ def main(argv=None) -> int:
         return 1 if a.fail_on_doors and (doors or slow or red) else 0  # measure only
     undelivered = 0
     # red_alerted: "repo|workflow" -> the failing set its ticket was last told.
-    # One line per key when it turns red or its set changes; an unread log is not
-    # a change. A green run of an alerted key closes its ticket (--recovered).
+    # One line per key when it turns red or its set changes (an unread log keeps
+    # the last set, carry_failed). A green run of an alerted key closes its ticket (--recovered).
     alerted = report["red_alerted"]
     for r in red:
         k, failed = _red_key(r), r.get("failed")
-        if k in alerted and (failed is None or alerted[k] == failed):
+        if k in alerted and alerted[k] == failed:
             continue
         if alert(red_line(owner, r), repo=r["repo"]):
             alerted[k] = failed
