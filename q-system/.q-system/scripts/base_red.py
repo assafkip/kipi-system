@@ -108,7 +108,9 @@ def parse_refusal(text: str) -> list | None:
         return None
     for line in text.splitlines():
         if line.startswith("verify.sh FAILED"):
-            names = [w for w in line.split(": ", 1)[-1].split() if ":" in w]
+            # ruff, "python syntax" and "json parse" carry no colon, so only the count is
+            # dropped, never a word that is not one (PR #1482 second seat).
+            names = re.sub(r"\(\d+ selected\)", " ", line.split(": ", 1)[-1]).split()
             if not names or not all(n.startswith("pytest:") for n in names):
                 return None
     groups, listed, cur = {}, [], None

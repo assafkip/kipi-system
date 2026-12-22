@@ -98,8 +98,9 @@ def main() -> int:
               g and g[0]["suite"] == "q-system/.q-system/tests" and g[0]["failed"][0].endswith("path1]"), g)
         check("a check that is not pytest is never replayed",
               b.parse_refusal(text["chief-pair-order"] + "🥊 gitleaks: a secret (0.1 seconds)\n") is None)
-        check("a verify refusal that also names a non-pytest suite is never replayed",
-              b.parse_refusal(text["own-change"].replace("(2/6): ", "(2/6): shell:contracts ")) is None)
+        for other in ("shell:contracts", "ruff", "python syntax", "json parse", "mcp-denylist-namespaces"):
+            check(f"a verify refusal that also names {other} is never replayed",
+                  b.parse_refusal(text["own-change"].replace("(2/6): ", f"(2/6): {other} ")) is None)
 
         # Red on main only beside another file: base-red, held, named once.
         chief = repo(tmp, "chief", PAIR)
