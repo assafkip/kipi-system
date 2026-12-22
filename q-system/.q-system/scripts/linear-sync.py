@@ -356,14 +356,20 @@ class LinearAPIError(Exception):
 
 
 def linear_api_key() -> str:
-    """The key, from env or the gitignored secret file.
+    """The Sana key, then the founder key, from env or the gitignored files.
 
-    Same convention as the Slack webhook and cockpit-token: a 0600 file under
+    Same convention as the Slack webhook and cockpit-token: 0600 files under
     ~/.config/kipi/, never in the repo, never in a committed config.
+    KIPI_LINEAR_IDENTITY=founder is the explicit opt-out from the Sana token.
     """
     env = os.environ.get("KIPI_LINEAR_API_KEY")
     if env:
         return env.strip()
+    sana_path = os.path.expanduser("~/.config/kipi/linear-sana-token")
+    if (os.environ.get("KIPI_LINEAR_IDENTITY") != "founder"
+            and os.path.isfile(sana_path)):
+        with open(sana_path, encoding="utf-8") as fh:
+            return fh.read().strip()
     path = os.path.expanduser("~/.config/kipi/linear-api-key")
     if not os.path.isfile(path):
         raise LinearAPIError(
