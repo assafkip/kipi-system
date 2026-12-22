@@ -226,6 +226,8 @@ COMMIT_REFUSAL_RE = re.compile(
 SEE_LOG_RE = re.compile(r"\bsee (/[^\s;)]+)\)")
 # A pytest failure line under a refusal: "FAILED tests/test_x.py::test_y" or "ERROR ...".
 FAILED_TEST_RE = re.compile(r"\b(?:FAILED|ERROR) ([\w./-]+\.py)(?:::|\s|$)")
+# The banner that opens one lefthook pre-commit run: "│ 🥊 lefthook v2.1.6  hook: pre-commit │".
+LEFTHOOK_RUN_RE = re.compile(r"lefthook v[\d.]+\s+hook: pre-commit")
 
 
 def _same_log(said: str, path: Path) -> bool:
@@ -259,6 +261,12 @@ def worker_refusal_scan(path: Path, at: datetime | None = None) -> tuple[dict, d
         check = REFUSING_CHECK_RE.search(line)
         if check:
             pending = check.group(1)
+            continue
+        # A REFUSAL'S TESTS ARE ITS OWN RUN'S (ASK-7814). Collected back to the previous WARN,
+        # ASK-7784's 10:37Z refusal named 9 test files, 8 from its runner's own earlier
+        # output, and test_launchd.py put ASK-7567, ASK-7741 and ASK-7784 in one false group.
+        if LEFTHOOK_RUN_RE.search(line):
+            block_tests = set()
             continue
         m = COMMIT_REFUSAL_RE.match(line)
         if not m:
@@ -1695,6 +1703,11 @@ def event_for(issue: str, row: dict, t: dict, slug: str, fleet_groups: dict | No
     if check and fleet_groups is not None and check not in fleet_groups:
         return (f"(e) the {check} refusal is no longer fleet-wide "
                 f"(under {FLEET_MIN_TICKETS} tickets in {FLEET_WINDOW_HOURS}h on one cause)")
+    # RELEASE BY MEMBERSHIP (ASK-7814): the group can stand on other tickets after this
+    # one's refusal aged out or stopped matching; then this hold waits on nothing of its own.
+    if check and fleet_groups is not None and issue not in fleet_groups.get(check, []):
+        return (f"(e) {issue} is no longer in the {check} refusal group "
+                f"({', '.join(fleet_groups[check])} still are)")
     elif d.get("target_kind") == "pr":
         m = re.fullmatch(r"https://github\.com/([^/\s]+/[^/\s]+)/pull/(\d+)", target)
         if m:
