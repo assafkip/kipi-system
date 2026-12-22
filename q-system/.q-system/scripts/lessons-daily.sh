@@ -488,6 +488,7 @@ if [ "${PERSIST:-}" = "FAILED" ] && [ "$PUBLISH_MODE" != pr ]; then
   PROP="no propagation (lessons commit did not land)"
 elif [ "$PUB" -gt 0 ] || [ "$PUBLISH_MODE" = pr ]; then  # PR mode fans out main every run (ASK-2736)
   [ "$PUBLISH_MODE" = pr ] && sync_skel_to_main
+  PROP_LOG_OFFSET="$(wc -c < "$LOG" 2>/dev/null | tr -d ' ')"
   if fleet_already_current; then PROP="fleet already current"
   elif unblock_exhaust && [ -n "${KIPI_PROPAGATE_CMD:-}" ]; then
     if bash -c "$KIPI_PROPAGATE_CMD" >> "$LOG" 2>&1; then PROP="propagated to fleet"; else PROP="propagate FAILED"; fi
@@ -541,7 +542,15 @@ MSG="Fleet learning ($(date +%Y-%m-%d)): ${PUB} new lesson(s), ${PROP_TXT}"
 [ "$PUB" -gt 0 ] && [ -n "${TITLES:-}" ] && MSG="$MSG — ${TITLES}"
 [ "$HELD" -gt 0 ] && MSG="$MSG · ${HELD} held for review (possible client data, see lesson-candidates/)"
 [ -n "${LESSON_REFUSED:-}" ] && [ "${LESSON_REFUSED:-0}" != "0" ] && MSG="$MSG · lessons-validator refused changed lesson(s), see log"
-case "$PROP" in "propagate FAILED"*) MSG="$MSG · propagation FAILED, see log" ;; esac
+# THE ALERT NAMES WHAT FAILED (ASK-7491). "propagation FAILED, see log" went out
+# 12-18 to 12-21 while one instance failed its own pre-commit each day; the triage
+# lane held it three times as "names no code path" and closed one copy. The
+# reason was in this run's log the whole time, so it goes into the alert text.
+case "$PROP" in "propagate FAILED"*)
+  PROP_WHY="$(tail -c +"$(( ${PROP_LOG_OFFSET:-0} + 1 ))" "$LOG" 2>/dev/null | python3 "$SKEL/q-system/.q-system/scripts/fanout_failure_reason.py" 2>/dev/null || true)"
+  if [ -n "$PROP_WHY" ]; then MSG="$MSG · propagation FAILED: $PROP_WHY"
+  else MSG="$MSG · propagation FAILED, see log"; fi ;;
+esac
 [ "${PERSIST:-}" = "FAILED" ] && MSG="$MSG · lessons commit FAILED (hook refusal or git error), not persisted, see log"
 [ "$PUBLISH_MODE" = pr ] && [ "${PERSIST:-}" = "FAILED" ] && MSG="$MSG · lessons left in $LREPO"
 [ -n "${PR_URL:-}" ] && [ -z "${PUBLISH:-}" ] && MSG="$MSG · this run's lessons are in $PR_URL, not in that update; they go out with the first daily run after it merges"

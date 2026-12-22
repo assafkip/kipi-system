@@ -164,6 +164,7 @@ write_hook_set() {
     'hook_record "$(basename "$0")"' \
     'hook_count="$(grep -c "^'"$marker"' pre-commit$" "$HOOK_LOG" || true)"' \
     'if [ "${HOOK_STAGE_EXTRA:-0}" = "1" ]; then git add -- "$HOOK_EXTRA_PATH"; fi' \
+    'if [ -n "${HOOK_FAIL_IF_STAGED:-}" ] && git diff --cached --name-only | grep -qxF -- "$HOOK_FAIL_IF_STAGED"; then printf "staged-snapshot red\n" >> "$HOOK_LOG"; exit 1; fi' \
     'if [ "${HOOK_FAIL:-0}" != "0" ]; then exit 1; fi' \
     'if [ "${HOOK_FAIL_ON:-0}" != "0" ] && [ "$hook_count" = "$HOOK_FAIL_ON" ]; then exit 1; fi' \
     > "$hook_dir/pre-commit"
@@ -498,6 +499,58 @@ HOOK_LOG="$DRY/hook.log" HOOK_FAIL=1 GIT_CONFIG_COUNT=1 \
   fail "dry run executed a production hook with external side effects"
 [ "$(git -C "$DRY/instance" rev-parse HEAD)" = "$DRY_HEAD" ] ||
   fail "dry run changed production HEAD"
+
+# WORK SOMEONE STAGED BEFORE THE RUN IS NOT THE UPDATER'S TO COMMIT (ASK-7491).
+# Measured 2026-12-18 to 12-21: the consulting main checkout had ONE file of a
+# four-file origin commit staged (q-consult/pipeline/whatsapp_alert.py, outside
+# the sync scope). guarded_commit committed the whole index, the instance's
+# pre-commit ran its tests on that half-commit, they failed, and the instance
+# missed four daily syncs. The hook below goes red exactly when that path is in
+# the commit's snapshot, as the instance's verify.sh --staged did.
+PRESTAGED="$WORK/prestaged"
+make_fixture "$PRESTAGED"
+printf 'staged by a person\n' > "$PRESTAGED/instance/unrelated.md"
+git -C "$PRESTAGED/instance" add -- unrelated.md
+PRESTAGED_BLOB="$(git -C "$PRESTAGED/instance" rev-parse :unrelated.md)"
+set +e
+HOOK_LOG="$PRESTAGED/hook.log" HOOK_FAIL_IF_STAGED=unrelated.md \
+  CAPABILITY_LOG="$PRESTAGED/capability.log" \
+  bash "$PRESTAGED/skeleton/kipi-update.sh" \
+  >"$PRESTAGED/output.log" 2>&1
+PRESTAGED_RC=$?
+set -e
+if grep -q 'staged-snapshot red' "$PRESTAGED/hook.log" 2>/dev/null; then
+  cat "$PRESTAGED/output.log" >&2
+  fail "pre-staged work rode into the updater commit's snapshot"
+fi
+[ "$PRESTAGED_RC" -eq 0 ] || {
+  cat "$PRESTAGED/output.log" >&2
+  fail "updater run with pre-staged out-of-scope work failed (rc=$PRESTAGED_RC)"
+}
+git -C "$PRESTAGED/instance" log --format=%s -2 | grep -q '^chore: sync q-system from skeleton' ||
+  fail "q-system sync commit did not land beside pre-staged work"
+git -C "$PRESTAGED/instance" log --name-only --format= -2 | grep -qxF unrelated.md &&
+  fail "an updater commit carried the pre-staged file"
+[ "$(git -C "$PRESTAGED/instance" rev-parse :unrelated.md)" = "$PRESTAGED_BLOB" ] ||
+  fail "pre-staged entry was not put back in the index unchanged"
+git -C "$PRESTAGED/instance" diff --cached --name-only | grep -qxF unrelated.md ||
+  fail "pre-staged file is no longer staged after the run"
+# Second run: nothing left to sync, so the only staged entry is the person's.
+# The updater must not commit it, and must not call that a failure.
+PRESTAGED_HEAD="$(git -C "$PRESTAGED/instance" rev-parse HEAD)"
+HOOK_LOG="$PRESTAGED/hook.log" HOOK_FAIL_IF_STAGED=unrelated.md \
+  CAPABILITY_LOG="$PRESTAGED/capability.log" \
+  bash "$PRESTAGED/skeleton/kipi-update.sh" \
+  >"$PRESTAGED/output2.log" 2>&1 || {
+  cat "$PRESTAGED/output2.log" >&2
+  fail "an up-to-date run with only pre-staged work failed"
+}
+grep -q 'only work staged before this run is in the index; no updater commit needed' "$PRESTAGED/output2.log" ||
+  fail "an up-to-date run did not take the nothing-of-ours-to-commit path"
+git -C "$PRESTAGED/instance" log --name-only --format= "$PRESTAGED_HEAD..HEAD" | grep -qxF unrelated.md &&
+  fail "an up-to-date run committed the pre-staged work"
+[ "$(git -C "$PRESTAGED/instance" rev-parse :unrelated.md)" = "$PRESTAGED_BLOB" ] ||
+  fail "an up-to-date run did not keep the pre-staged entry"
 
 if [ "${1:-}" = "--reject-no-verify" ]; then
   echo "PASS: both updater commits dynamically reject failing active hooks"
