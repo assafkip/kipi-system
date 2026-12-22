@@ -49,7 +49,7 @@
   ],
   "shared_exceptions": {
     "com.kipi.lessons-daily": {
-      "reason": "Git plan step 5 (ASK-7062): com.kipi.checkout-follow now owns the shared checkout's fast-forward, so sync_skel_to_main is only a precondition check before a fan-out. Two things still hold it here: kipi-update.sh fans out only from a checkout ON main and AT origin/main and refuses a detached HEAD, which is what a pinned tree is; and it writes the tracked q-system/output/lessons-daily.out in its checkout, which would make a pinned tree dirty and refuse every advance. It moves when kipi-system's step 2 moves that output to the state dir and the updater accepts a detached HEAD at origin/main. Owner: Sana.",
+      "reason": "Git plan step 5 (ASK-7062): com.kipi.checkout-follow now owns the shared checkout's fast-forward, so sync_skel_to_main is only a precondition check before a fan-out. One thing still holds it here: kipi-update.sh fans out only from a checkout ON main and AT origin/main and refuses a detached HEAD, which is what a pinned tree is. Its launchd log no longer holds it (ASK-6093 moved StandardOutPath and StandardErrorPath to ~/.config/kipi/logs). It moves when the updater accepts a detached HEAD at origin/main. Owner: Sana.",
       "ticket": "ASK-7062",
       "since": "2026-12-14",
       "expires": "2027-01-13"
