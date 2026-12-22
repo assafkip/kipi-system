@@ -536,7 +536,103 @@ def case_rung_records_handled_head(script: Path) -> bool:
         return ok
 
 
-CASES = [case_legacy_row_moved, case_legacy_row_unmoved, case_legacy_row_no_record, case_head_moved_unit,
+def case_closed_list_garbage(script: Path) -> bool:
+    """gh answers rc 0 with a truncated closed-PR list (B03): read as a fault, never as 'no
+    closed PR', so no PR opens at e9e6e3a8 and the rung is not spent."""
+    with tempfile.TemporaryDirectory() as td:
+        env = setup(td, [pr(1356, "CLOSED"), pr(1387, "CLOSED")], real_row(2), attempts=True)
+        T.world(env, closed_list_garbage=True)
+        out = ladder(env, script)
+        ok = not created(td) and state(td).get("rung") == 2
+        if script == LADDER:
+            check("a truncated closed-PR list opens no PR and spends no rung", ok, (out, created(td)))
+        return ok
+
+
+def _arrival(td: str, **world) -> dict:
+    """case_new_head's world: 1387 closed by the worker, 1420 opened at a new head, capped on arrival."""
+    env = setup(td, [pr(1356, "CLOSED"), pr(1387, "CLOSED"), pr(1420, "OPEN", head=NEW)],
+                real_row(2), cap_on=1420)
+    T.world(env, branch_heads={BR: NEW}, **world)
+    return env
+
+
+def case_arrival_gh_fault(script: Path) -> bool:
+    """The new-head round cannot read the branch (B22): no raise, no review; it is not given blind."""
+    with tempfile.TemporaryDirectory() as td:
+        env = _arrival(td, head_fails=True)
+        out = ladder(env, script)
+        ok = "is new work" not in out and not lines(td, "reviewer")
+        if script == LADDER:
+            check("arrival round: a gh fault gives no arrival round and no review", ok, (out, raised(env)))
+        return ok
+
+
+def case_arrival_old_raises(script: Path) -> bool:
+    """raises.jsonl holds a raise for #1420 from BEFORE the rung, and one for #1387 after it
+    (B12, B13): neither is this rung's round for #1420, so #1420 still gets it."""
+    with tempfile.TemporaryDirectory() as td:
+        env = _arrival(td)
+        at = real_row(2)["history"][-1]["at"]
+        p = Path(td, "state/raises.jsonl")
+        p.write_text(json.dumps({"at": "2026-01-01T00:00:00+00:00", "by": "cap-ladder.py", "pr": 1420, "slug": SLUG}) + "\n"
+                     + json.dumps({"at": at, "by": "cap-ladder.py", "pr": 1387, "slug": SLUG}) + "\n")
+        out = ladder(env, script)
+        ok = raised(env)[-1:] == [1420] and len(lines(td, "reviewer")) == 1
+        if script == LADDER:
+            check("arrival round: an older raise for #1420 or a raise for #1387 does not spend #1420's round",
+                  ok, (out, raised(env)))
+        return ok
+
+
+def case_arrival_at_rung_head(script: Path) -> bool:
+    """A PR opened at the head the rung itself was taken on (B15) is not new work: no round."""
+    with tempfile.TemporaryDirectory() as td:
+        env = _arrival(td)
+        st = json.loads(Path(td, "state/state.json").read_text())
+        st["ASK-7323"]["history"][-1]["head"] = NEW
+        Path(td, "state/state.json").write_text(json.dumps(st))
+        out = ladder(env, script)
+        ok = not lines(td, "reviewer") and "is new work" not in out
+        if script == LADDER:
+            check("arrival round: none for a PR at the rung's own head", ok, (out, raised(env)))
+        return ok
+
+
+def case_round_head_other_pr(script: Path) -> bool:
+    """The worker closed #1420 after its round and opened #1430 at the same head (the #1415
+    shape). The round-head wait is #1420's, so #1430's cap is not that wait (B31)."""
+    with tempfile.TemporaryDirectory() as td:
+        env = setup(td, [pr(1356, "CLOSED"), pr(1387, "CLOSED"), pr(1420, "CLOSED", head=NEW),
+                         pr(1430, "OPEN", head=NEW)], real_row(2), cap_on=1430)
+        T.world(env, branch_heads={BR: NEW})
+        st = json.loads(Path(td, "state/state.json").read_text())
+        st["ASK-7323"]["history"][-1].update(round_pr=1420, round_head=NEW)
+        Path(td, "state/state.json").write_text(json.dumps(st))
+        out = ladder(env, script)
+        ok = "waiting on rework" not in out and "rung 3" in out
+        if script == LADDER:
+            check("round-head wait belongs to the round's PR, not a new number at its head", ok, out)
+        return ok
+
+
+def case_legacy_round_head(script: Path) -> bool:
+    """A row whose history names this PR's new-head round (N4): its round_head is the head the
+    memory is for, ahead of an older verdict record."""
+    with tempfile.TemporaryDirectory() as td:
+        env = _legacy_world(td, D0012)
+        st = json.loads(Path(td, "state/state.json").read_text())
+        st["ASK-7787"]["history"][-1].update(round_pr=1399, round_head=D0012)
+        Path(td, "state/state.json").write_text(json.dumps(st))
+        out = T.ladder(env, "--issue", "ASK-7787", script=script)
+        ok = "waits 20h" in out
+        if script == LADDER:
+            check("legacy row: the round's own head d0012ef5 holds the memory over the 7b26ee6f record", ok, out)
+        return ok
+
+
+CASES = [case_closed_list_garbage, case_arrival_gh_fault, case_arrival_old_raises, case_arrival_at_rung_head,
+         case_round_head_other_pr, case_legacy_round_head, case_legacy_row_moved, case_legacy_row_unmoved, case_legacy_row_no_record, case_head_moved_unit,
          case_rung_records_handled_head, case_suffix_lane_closed_head, case_other_ticket_closed_head, case_ticket_list_fault, case_round_then_fix, case_1399_reviewed_new_work, case_new_head_attempts, case_1399_spent_round, case_head_fault, case_other_branch, case_1408, case_1412, case_kept, case_kept_attempts, case_kept_moved, case_new_head,
          case_old_head_pr, case_sweep_wired]
 
