@@ -1,0 +1,18 @@
+{
+  "pr": 1337,
+  "issue": "ASK-7779",
+  "verdict": "APPROVE",
+  "stated": "APPROVE",
+  "derived": "APPROVE",
+  "source": "findings",
+  "engine": "claude",
+  "reviewed_by": "codex:primary/gpt-5.6-sol",
+  "degraded": false,
+  "invoker": "manual",
+  "usable": true,
+  "round": 1,
+  "review": "~/.config/kipi/pr-reviews/assafkip_kipi-system__pr-1337-20261221-003314.md",
+  "head_sha": "60ab6c3604ec137e86c73e056fef983b49d1baab",
+  "ts": "2026-12-21T08:35:23Z",
+  "usable_round": 1
+}

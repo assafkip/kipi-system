@@ -1,0 +1,5 @@
+q-system/.q-system/job-checkouts.json
+q-system/.q-system/scripts/com.kipi.fleet-health.plist
+q-system/.q-system/scripts/fleet-health-daily.py
+q-system/.q-system/scripts/test/test-plist-drift.py
+q-system/.q-system/tests/test_fleet_health_pinned_ask_7779.py

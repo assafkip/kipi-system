@@ -187,13 +187,26 @@ $(cat "$WORK/api.calls")"
 grep -q "^claude 1 " "$WORK/kick.calls" 2>/dev/null || fail "G: second seat not kicked on the claude seat: $(cat "$WORK/kick.calls" 2>/dev/null)"
 ok "G: plist change, one approval -> PENDING risk hold, second seat kicked on another seat"
 
-# G3. The consumer of the hold: the advisory engine reviews the SAME head from another
-# seat (Codex secondary, not the primary that approved) and its approval promotes
+# G3b. Another login of the SAME model is one opinion, not two (ASK-7787, PR 1337 merged
+# on "codex:primary/gpt-5.6-sol" plus "gpt-5.6-sol"). The Codex secondary login runs the
+# primary's model: its approval leaves kipi/reviewer-approved held, never success.
+: > "$WORK/api.calls"
+echo "credit" > "$WORK/mode..codex"; echo "ok" > "$WORK/mode..codex-alt"
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+    bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.g3b" 2>&1
+grep -q "context=kipi/codex-approved" "$WORK/api.calls" || fail "G3b: the advisory engine posted nothing:
+$(tail -15 "$WORK/out.g3b")"
+[ "$(status_of)" != "state=success" ] || fail "G3b: one model on a second login promoted the hold to success:
+$(grep -i 'risk\|status' "$WORK/out.g3b")"
+ok "G3b: the same model on another login approves -> still held, not promoted"
+
+# G3. The consumer of the hold: the advisory engine reviews the SAME head with a
+# different MODEL than the primary that approved, and its approval promotes
 # kipi/reviewer-approved to success. Same home, so the gating record from G is read.
 : > "$WORK/api.calls"
 echo "credit" > "$WORK/mode..codex"; echo "ok" > "$WORK/mode..codex-alt"
 ( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
-    bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.g3" 2>&1
+    KIPI_REVIEW_CODEX_MODEL=gpt-6-astra bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.g3" 2>&1
 grep -q "context=kipi/codex-approved" "$WORK/api.calls" || fail "G3: the advisory engine posted nothing:
 $(tail -15 "$WORK/out.g3")"
 [ "$(status_of)" = "state=success" ] || fail "G3: second seat approved, reviewer-approved is $(status_of):

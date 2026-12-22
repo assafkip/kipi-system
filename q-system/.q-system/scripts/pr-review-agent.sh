@@ -1988,6 +1988,14 @@ light_lane_why() {   # prints why this PR is NOT light, or LIGHT:<note> when it 
   rt="$(python3 "$SCRIPT_DIR/review-tier.py" --diff-file "$PR_CONTEXT_DIR/light.diff" --root "$REVIEW_ROOT" --json 2>/dev/null \
         | python3 -c 'import json,sys; d=json.load(sys.stdin); print("ok" if d.get("explicit") is False else "x " + (d["reasons"] or ["?"])[0][:120])' 2>/dev/null || true)"
   [ "$rt" = "ok" ] || { echo "review-tier.py: ${rt#x }"; return; }
+  # A HIGH-RISK CHANGE IS READ BY A MODEL (ASK-7787). "light-lane" names no model, so on
+  # kipi-system PR 1393 (a launchd plist, 2026-12-22) the second seat was the only model
+  # that read a HIGH change. Asked with no records, --risk exits 0 only for NORMAL.
+  git -C "$REVIEW_ROOT" diff --name-only "$base...HEAD" > "$PR_CONTEXT_DIR/light.names" 2>/dev/null \
+    || { echo "could not list the PR's files for review-tier.py --risk"; return; }
+  python3 "$SCRIPT_DIR/review-tier.py" --risk --paths-file "$PR_CONTEXT_DIR/light.names" \
+      --sha "${HEAD_SHA:-unknown}" >/dev/null 2>&1 \
+    || { echo "HIGH risk (review-tier.py --risk): a model reads it, then a second model"; return; }
   local rest="${sz#S }"; echo "LIGHT:size S (${rest%% *} app lines)"
 }
 # light_ci_state -> pass | pending | fail:<names>. The reviewer's own contexts are left out:

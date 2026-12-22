@@ -167,5 +167,18 @@ else
 $(grep -E 'light|full review' "$T/run.out" | head -5)"
 fi
 
+# --- 7. a small HIGH-risk change is read by a model (ASK-7787) ----------------------
+# kipi-system PR 1393 (a launchd plist, 2026-12-22) took this lane: "light-lane" is no
+# model, so the second seat's approval was the only model that read a HIGH change.
+mk_target risky automation/com.kipi.example-job.plist 3 >/dev/null
+run risky "$GREEN"
+T="$W/risky"
+if ! light_status "$T" >/dev/null && grep -q 'full review: not light (HIGH risk' "$T/run.out"; then
+  ok "small diff to a launchd plist: full review (HIGH risk, review-tier.py --risk)"
+else
+  bad "a small HIGH-risk change took the light lane:
+$(grep -E 'light|full review' "$T/run.out" | head -5)"
+fi
+
 echo "PASS: $PASS  FAIL: $FAILS"
 [ "$FAILS" -eq 0 ]

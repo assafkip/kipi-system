@@ -280,6 +280,44 @@ def _load_json(path):
         return None
 
 
+# MODEL IDENTITY, NOT THE LABEL (ASK-7787). reviewed_by is written three ways today
+# (pr-review-agent.sh REVIEWED_BY / CHAIN_BY): a chain link as "codex:<login>/<model>"
+# or "bedrock:<region>.<vendor>.<model>", a plain engine run as the bare model
+# ("gpt-5.6-sol", "claude-opus-5"), and the Claude seat as whatever model_route.py
+# returned, which falls back to the CLI alias "opus". second_signal compared the raw
+# strings, and kipi-system PR 1337 (HIGH launchd) merged 2026-12-21 on
+# "codex:primary/gpt-5.6-sol" plus "gpt-5.6-sol": one model, two names, one signal.
+# Errs toward "same": two names this cannot tell apart stay held, never pass.
+_PROVIDERS = ("codex", "bedrock", "claude", "anthropic", "openai", "route")
+_BEDROCK_REGION = re.compile(r"^(?:us|eu|apac|ap|global|us-gov)\.")
+_BEDROCK_VENDOR = re.compile(
+    r"^(?:anthropic|moonshotai|amazon|meta|openai|mistral|deepseek|qwen|cohere|ai21|google)\.")
+_CLI_ALIASES = {"opus": "claude-opus", "sonnet": "claude-sonnet", "haiku": "claude-haiku",
+                "fable": "claude-fable"}
+
+
+def model_identity(by):
+    """The model a reviewed_by names, as one comparable string; "" when it names none."""
+    s = str(by or "").strip().lower()
+    s = s.rsplit("/", 1)[-1]                       # codex:<login>/<model>
+    if ":" in s and s.split(":", 1)[0] in _PROVIDERS:
+        s = s.split(":", 1)[1]                     # bedrock:<id>, claude:<model>
+    s = _BEDROCK_VENDOR.sub("", _BEDROCK_REGION.sub("", s))
+    s = re.sub(r"(?:-v\d+)?(?::\d+)?$", "", s)     # bedrock "-v1:0" version suffix
+    s = _CLI_ALIASES.get(s, s)
+    return "" if s in ("", "light-lane", "none", "null") else s
+
+
+def same_model(a, b):
+    """True unless a and b provably name two different models. Unknown is the same."""
+    ia, ib = model_identity(a), model_identity(b)
+    if not ia or not ib or ia == ib:
+        return True
+    # A CLI alias names a family, not a version: "opus" is whichever opus the CLI runs.
+    fam = set(_CLI_ALIASES.values())
+    return (ia in fam and ib.startswith(ia + "-")) or (ib in fam and ia.startswith(ib + "-"))
+
+
 def second_signal(sha, primary_record=None, second_record=None,
                   receipts=None, issue=""):
     """-> (bool, reason). A second signal on THIS head, from someone other than
@@ -303,7 +341,7 @@ def second_signal(sha, primary_record=None, second_record=None,
         s_by = sec.get("reviewed_by") or ""
         if (str(sec.get("head_sha", "")).lower() == sha and sec.get("usable") is True
                 and str(sec.get("verdict", "")).startswith("APPROVE")
-                and s_by and s_by != "light-lane" and s_by != p_by):
+                and not same_model(s_by, p_by)):
             return True, f"second seat {s_by} approved {sha[:8]}"
     if receipts and issue:
         try:
