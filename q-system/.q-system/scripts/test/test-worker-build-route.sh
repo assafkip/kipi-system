@@ -201,7 +201,7 @@ printf '%s\t%s\t%s\n' "$((NOW_H-600))" ASK-901 commit-refused:verify "$((NOW_H-3
 run_worker h true "$WORK/refusing-hook" > /dev/null
 COUNT_H="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('ASK-811',{}).get('count',0))" "$WORK/state-h/linear-worker-attempts.json" 2>/dev/null || echo 0)"
 if [ "$COUNT_H" = "0" ] && grep -aq "commit-refused:verify on 3 different tickets inside 3600s is the machine's fault" "$WORK/state-h/linear-worker.log" \
-   && grep -aq "worker: HALTED on ASK-811" "$WORK/state-h/linear-worker.log"; then
+   && grep -aq "worker: HALTED on ASK-811 -- a shared check or route failed the same way" "$WORK/state-h/linear-worker.log"; then
   ok "H1: the third ticket refused by the same check inside the hour is held, not charged, and the run halts"
 else
   bad "H1: shape hold at the no-PR charge" "count=$COUNT_H; log: $(grep -a 'ASK-811\|HALTED' "$WORK/state-h/linear-worker.log" 2>/dev/null | tail -4)"

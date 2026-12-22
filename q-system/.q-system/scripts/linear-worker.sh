@@ -5270,7 +5270,12 @@ print(max(0, min(behind, budget)))
   # THE LOCAL LINE IS UNCONDITIONAL. Whatever the paging decision below, this
   # run's own log has to say why it stopped, or a reader tracing a quiet exit 9
   # finds nothing at all.
-  say "worker: HALTED on $HALT_ISSUE -- the runner itself is unavailable ($HALT_REASON). $UNATTEMPTED issue(s) not attempted."
+  # A shape halt's runner answered (PR #1382 review, minor): its line names a shared fault.
+  case "$HALT_REASON" in
+    "the same no-PR fault ("*) HALT_WHAT="a shared check or route failed the same way" ;;
+    *) HALT_WHAT="the runner itself is unavailable" ;;
+  esac
+  say "worker: HALTED on $HALT_ISSUE -- $HALT_WHAT ($HALT_REASON). $UNATTEMPTED issue(s) not attempted."
   # A DISK HALT FILES NOTHING HERE (ASK-3648, PR #656 review round 2, finding 3).
   # The claim below is one condition-free slot (env-alert.claim), so a disk halt
   # taking it would swallow a usage-limit page for up to ENV_OUTAGE_MAX_AGE.

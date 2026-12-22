@@ -1085,8 +1085,12 @@ def cmd_done(args) -> int:
             return EXIT_USAGE
         who = args.agent or os.environ.get("KIPI_AGENT") or "sana"
         stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-        body = (f"**{who}** · {stamp}\n\nVerified already done: recon proved the outcome holds, "
-                f"so there is nothing to change and no PR. Moving to Done. Evidence:\n\n```\n{evidence}\n```")
+        # Three answers reach this writer since ASK-7806 (PR #1386 review, minor):
+        # already true, made true by a step outside the repo, or no change is right.
+        # The evidence says which; this line must not claim the first for all three.
+        body = (f"**{who}** · {stamp}\n\nVerified with no repo change: the evidence below shows the "
+                f"outcome holds (already true, made true by a step outside the repo, or no change is "
+                f"the right answer), so there is no PR. Moving to Done. Evidence:\n\n```\n{evidence}\n```")
         made = (graphql(COMMENT_CREATE, {"input": {"issueId": issue["id"], "body": body}}) or {})
         if not (made.get("commentCreate") or {}).get("success"):
             print(f"BLOCK: {ident}: the evidence comment did not post, nothing moved. Raw: {made}", file=sys.stderr)
