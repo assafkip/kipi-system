@@ -403,4 +403,26 @@ $(cat "$WORK/api.calls")"
 ok "G15: same-model advisory verdict -> not an answer: one more start, then the hold ends"
 echo answer > "$WORK/mode.seat"
 
+# G16. The claim is atomic (PR #1399, major): with G10's orphaned stamp, a run that
+# finds another run's live claim lock starts no seat; a lock older than 5 minutes is a
+# run that died holding it, so it is taken and the retry runs once.
+for g16 in held stale; do
+  echo answer > "$WORK/mode.seat"
+  run_case ok credit fail
+  G16_SHA="$(cat "$WORK/head")"
+  G16_STAMP="$(ls "$WORK"/state/risk-second-seat/*/*"$G16_SHA" 2>/dev/null | grep -v '\.lock$' | head -1)"
+  printf '1 999999\n' > "$G16_STAMP"
+  mkdir "$G16_STAMP.lock"
+  [ "$g16" = stale ] && touch -t 202001010000 "$G16_STAMP.lock"
+  printf '{"head_sha": "old", "verdict": "", "usable": false}\n' > "$REVIEWS/codex/example-owner_example-repo__pr-1.verdict.json"
+  echo dead > "$WORK/mode.seat"; : > "$WORK/kick.calls"; : > "$WORK/api.calls"
+  ( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+      bash "$AGENT" 1 --engine claude --post --full ) > "$WORK/out.g16$g16" 2>&1
+  want=0; [ "$g16" = stale ] && want=1
+  [ "$(calls kick)" = "$want" ] || fail "G16 ($g16 lock): started $(calls kick) seats, want $want:
+$(grep -i 'seat' "$WORK/out.g16$g16")"
+done
+ok "G16: a held claim lock starts no seat; a stale one is taken and the retry runs once"
+echo answer > "$WORK/mode.seat"
+
 echo "PASS: $PASS cases"

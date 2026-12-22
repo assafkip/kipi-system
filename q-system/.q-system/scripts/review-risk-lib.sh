@@ -125,11 +125,30 @@ _risk_seat_watch() {   # _risk_seat_watch <sha> <seat> <stamp> [retry]
   risk_demote "$sha" dead
 }
 
+# THE CLAIM IS ATOMIC (PR #1399 round after rung 3, major; first seen as #1398's
+# nonblocking major): reading the stamp and writing it were two steps, so two runs on
+# one head could both see "1 <dead pid>" and both take the retry, a third start. A
+# mkdir lock is atomic on one filesystem: the run that makes it decides and writes its
+# claim, then releases it before any seat starts, so no lock is held across a review.
+_risk_seat_lock() {   # _risk_seat_lock <stamp>: 0 when this run holds the claim
+  local lock="$1.lock"
+  mkdir -p "$(dirname "$1")" 2>/dev/null || return 1
+  mkdir "$lock" 2>/dev/null && return 0
+  # A lock left by a run that died inside the few lines below is stale after 5 minutes.
+  [ -n "$(find "$lock" -maxdepth 0 -mmin +5 2>/dev/null)" ] && rmdir "$lock" 2>/dev/null \
+    && mkdir "$lock" 2>/dev/null && return 0
+  return 1
+}
+
 risk_kick_second_seat() {
   RISK_SEAT_SPENT=""
   [ "${REPLAY:-0}" = "1" ] && return 0
-  local sha="$1" stamp starts pid
+  local sha="$1" stamp starts pid action=""
   stamp="${KIPI_STATE_DIR:-$HOME/.local/state/kipi}/risk-second-seat/${REVIEW_SLUG:-repo}__pr-$PR.$sha"
+  if ! _risk_seat_lock "$stamp"; then
+    echo "  second seat for ${sha:0:12}: another run holds the claim; it decides"
+    return 0
+  fi
   if [ -f "$stamp" ]; then
     read -r starts pid < "$stamp" 2>/dev/null || true
     if _risk_seat_answered "$sha"; then
@@ -142,20 +161,28 @@ risk_kick_second_seat() {
     elif [ -n "${pid:-}" ]; then
       # The watcher died after one start (a reboot or a kill): this run takes its retry.
       echo "  second seat watcher for ${sha:0:12} is gone after 1 start; starting the seat once more"
-      _risk_seat_launch "$sha" "$stamp" retry
+      action=retry
     elif [ -n "$(find "$stamp" -mmin +"$(( ${KIPI_RISK_SEAT_STALE_S:-7200} / 60 ))" 2>/dev/null)" ]; then
       # No watcher pid: a stamp from before the watcher (an empty file) or one whose
       # watcher never wrote its pid. Past the stale bound it is read as a dead watcher
       # (PR #1379 round 1: these stamps otherwise waited forever).
       echo "  second seat for ${sha:0:12} has no watcher and a stamp older than ${KIPI_RISK_SEAT_STALE_S:-7200}s; starting the seat once more"
-      _risk_seat_launch "$sha" "$stamp" retry
+      action=retry
     else
       echo "  second seat already started for ${sha:0:12}"
     fi
-    return 0
+  else
+    action=fresh
   fi
-  mkdir -p "$(dirname "$stamp")" && printf '1\n' > "$stamp"
-  _risk_seat_launch "$sha" "$stamp"
+  # The claim names this live run until the watcher writes its own pid, so a run that
+  # reads the stamp after the lock is released sees a live owner, not a dead one.
+  [ -n "$action" ] && printf '1 %s\n' "$$" > "$stamp"
+  rmdir "$stamp.lock" 2>/dev/null
+  case "$action" in
+    retry) _risk_seat_launch "$sha" "$stamp" retry ;;
+    fresh) _risk_seat_launch "$sha" "$stamp" ;;
+  esac
+  return 0
 }
 
 _risk_seat_launch() {   # _risk_seat_launch <sha> <stamp> [retry]
