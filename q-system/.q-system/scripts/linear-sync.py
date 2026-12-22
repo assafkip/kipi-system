@@ -821,6 +821,22 @@ def live_claim(worktrees_dir: str, identifier: str) -> str:
     return f"a live claim by {record.get('agent')} (session {record.get('session')})"
 
 
+def last_run_hours(worktrees_dir: str, identifier: str, now) -> "float | None":
+    """Hours since the issue's worker claim file was last written, or None.
+
+    linear-claim.py writes the file when a run takes the tree and truncates it on
+    release, so its mtime is the start or end of the latest fleet run. None when the
+    file does not exist or cannot be stat'ed: then started_hold_reason falls through
+    to the PR read, which fails closed on its own.
+    """
+    path = os.path.join(worktrees_dir, (identifier or "").lower(), ".linear-claims.json")
+    try:
+        mtime = os.stat(path).st_mtime
+    except OSError:
+        return None
+    return max(0.0, (now - datetime.fromtimestamp(mtime, timezone.utc)).total_seconds() / 3600.0)
+
+
 def open_prs(issue_id: str) -> list:
     """Open PRs attached to the issue, on any branch, as one line each.
 
@@ -965,6 +981,14 @@ def started_hold_reason(issue: dict, now=None, state_dir: str = "") -> str:
         if hours < FLEET_RUN_GUARD_HOURS:
             return (f"the fleet ran it and it started {hours:.1f}h ago, inside the "
                     f"{FLEET_RUN_GUARD_HOURS}h a run and its PR attachment take")
+        # The run's own end, not only the ticket's start (PR #1388 round 2, major): a
+        # run on a ticket started long ago releases its claim by truncating the claim
+        # file, so that file's mtime is when the run ended and its PR may still be
+        # unattached. A take writes it too, and a run is bounded at 1800 s.
+        ended = last_run_hours(os.path.join(state_dir, "worktrees"), ident, now)
+        if ended is not None and ended < FLEET_RUN_GUARD_HOURS:
+            return (f"its last fleet run ended {ended:.1f}h ago, inside the "
+                    f"{FLEET_RUN_GUARD_HOURS}h its PR attachment takes")
     if never_ran:
         quiet, unknown = quiet_hours(issue, now)
         if unknown:

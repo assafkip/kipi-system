@@ -230,6 +230,10 @@ for pair in "ASK-955:$SRV_PID" "ASK-956:$DEAD_PID"; do
   printf '{"agent":"sana","session":"worker-fixture-%s","issue_id":"%s","holder_pid":%s}\n' \
     "$id" "$id" "$pid" > "$dir/.linear-claims.json"
 done
+# The claim file's mtime is the last fleet run's stamp, held for 1h (PR #1388 round 2,
+# ASK-7444): date the dead holder's claim 2h back, a run killed 2h ago.
+python3 -c 'import os, sys, time; t = time.time() - 7200; os.utime(sys.argv[1], (t, t))' \
+  "$STATE/worktrees/ask-956/.linear-claims.json"
 
 # --- the worker's attempts ledger: who the fleet has run -----------------------
 # PR #611 review, finding 1 (major): a clock cannot tell a slow lane from an

@@ -249,6 +249,9 @@ for label, body, want in [
 ]:
     with open(claim, "w") as fh:
         json.dump(body, fh)
+    # The claim file's mtime is now the last run's stamp (PR #1388 round 2), and NOW
+    # here is fixed in 2026-11, so date the write 2h before NOW: past the 1h run guard.
+    os.utime(claim, ((NOW - timedelta(hours=2)).timestamp(),) * 2)
     got = mod.started_hold_reason(started(24 * 30), NOW, trees)
     if (want == "" and got == "") or (want and want in got):
         ok(f"claim: {label} -> {got or 'eligible'}")
@@ -260,8 +263,9 @@ got = mod.started_hold_reason(started(24 * 30), NOW, trees)
 check("not valid JSON" in got, "a corrupt claim file holds it (fail closed)", got)
 with open(claim, "w") as fh:
     fh.write("")
+os.utime(claim, ((NOW - timedelta(hours=2)).timestamp(),) * 2)  # released 2h before NOW
 got = mod.started_hold_reason(started(24 * 30), NOW, trees)
-check(got == "", "an empty claim file (a released claim) does not", got)
+check(got == "", "an empty claim file released 2h ago (a released claim) does not", got)
 
 print("== worker history (the positive release signal)")
 mod = with_recorder(Recorder())
@@ -353,6 +357,22 @@ just = (NOW - timedelta(hours=0.5)).isoformat().replace("+00:00", "Z")
 got = with_recorder(Recorder(updated_at=just)).started_hold_reason(own, NOW, trees)
 check("the fleet ran it and it started 0.5h ago" in got,
       "a fleet-run ticket started 0.5h ago, PR not yet attached, is held by the 1h run guard", got)
+# PR #1388 round 2, major: a run that just ended on a ticket started long ago. The
+# run released its claim 10 min ago (an empty claim file, mtime = release), and its PR
+# may not be attached yet. The claim file's mtime holds it for the guard.
+rel_dir = os.path.join(trees, "worktrees", "ask-1")
+os.makedirs(rel_dir, exist_ok=True)
+rel = os.path.join(rel_dir, ".linear-claims.json")
+open(rel, "w").close()
+t = (NOW - timedelta(minutes=10)).timestamp()
+os.utime(rel, (t, t))
+got = with_recorder(Recorder()).started_hold_reason(started(10), NOW, trees)
+check("last fleet run" in got, "a run released 10 min ago on a 10h-old started ticket holds it", got)
+t = (NOW - timedelta(hours=2)).timestamp()
+os.utime(rel, (t, t))
+got = with_recorder(Recorder()).started_hold_reason(started(10), NOW, trees)
+check(got == "", "the same release 2h ago no longer holds it", got)
+os.remove(rel)
 hand = (NOW - timedelta(hours=1)).isoformat().replace("+00:00", "Z")
 got = with_recorder(Recorder(updated_at=hand)).started_hold_reason(started(1, ident="ASK-7"), NOW, quiet_state)
 check("quiet window" in got, "a never-run ticket moved by hand 1h ago is held by the 6h quiet window", got)
