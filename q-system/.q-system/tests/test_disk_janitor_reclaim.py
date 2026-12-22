@@ -736,6 +736,79 @@ class OneDiskFloor(unittest.TestCase):
         self.assertEqual(parts, ["TIMEOUT slow"])
 
 
+class FloorFilesNoTicket(unittest.TestCase):
+    """Founder ruling 2026-12-21 (ASK-7790): "Never open a ticket on that stop".
+    The real 2026-12-21 reading was "disk-floor: 4.9 GB free, floor 5 GB -> UNDER",
+    and that day's low disk was macOS swap, which no ticket builder can free.
+    An apply run under the floor, or under HARD_FLOOR_GB, logs and sends nothing
+    to slack-notify.sh; a delete error, a defect a builder can fix, still does."""
+
+    def setUp(self):
+        sys.path.insert(0, os.path.dirname(SCRIPT))
+        import disk_janitor
+        self.dj = disk_janitor
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(lambda: subprocess.run(["rm", "-r", "--", self.tmp]))
+        dirs = {}
+        for k in ("home", "tmpbase", "claudetmp", "systmp", "repo"):
+            dirs[k] = os.path.join(self.tmp, k)
+            os.makedirs(dirs[k])
+        scripts = os.path.join(dirs["repo"], "q-system", ".q-system", "scripts")
+        os.makedirs(scripts)
+        self.sent = os.path.join(self.tmp, "sent.txt")
+        with open(os.path.join(scripts, "slack-notify.sh"), "w") as fh:
+            fh.write('printf "%%s\\n" "$1" >> "%s"\n' % self.sent)
+        env = {"JANITOR_HOME": dirs["home"], "JANITOR_TMPBASE": dirs["tmpbase"],
+               "JANITOR_CLAUDETMP": dirs["claudetmp"], "JANITOR_SYSTMP": dirs["systmp"],
+               "JANITOR_REPO": dirs["repo"], "JANITOR_NO_UV": "1"}
+        for k, v in env.items():
+            old = os.environ.get(k)
+            os.environ[k] = v
+            self.addCleanup(lambda k=k, old=old: os.environ.pop(k, None) if old is None
+                            else os.environ.__setitem__(k, old))
+        os.environ.pop("JANITOR_NO_NOTIFY", None)
+        self.home = dirs["home"]
+
+    def _apply(self, free, errors=0):
+        import argparse
+        orig_free, orig_rule = self.dj.free_gb, self.dj.run_rule
+        self.dj.free_gb = lambda path: free
+
+        def rule(ctx, r):
+            ctx.errors += errors
+        self.dj.run_rule = rule
+        try:
+            args = argparse.Namespace(floor_gb=5.0, opencode=False, json=False)
+            with open(os.devnull, "w") as null:
+                old = sys.stdout
+                sys.stdout = null
+                try:
+                    self.dj.run_janitor("apply", [self.dj.RULES[0]], args)
+                finally:
+                    sys.stdout = old
+        finally:
+            self.dj.free_gb, self.dj.run_rule = orig_free, orig_rule
+        sent = open(self.sent).read().splitlines() if os.path.exists(self.sent) else []
+        with open(self.dj._log_path(self.home)) as fh:
+            log = [json.loads(ln) for ln in fh if ln.strip()]
+        return sent, log
+
+    def test_under_the_floor_logs_and_files_no_ticket(self):
+        sent, log = self._apply(4.9)
+        self.assertEqual(sent, [], "the floor filed a ticket")
+        self.assertTrue([r for r in log if r.get("action") == "exhausted"], log)
+
+    def test_under_the_hard_floor_logs_and_pages_nothing(self):
+        sent, log = self._apply(1.5)
+        self.assertEqual(sent, [], "the hard floor paged")
+        self.assertTrue([r for r in log if r.get("action") == "hard-floor"], log)
+
+    def test_a_delete_error_still_reaches_sana(self):
+        sent, _ = self._apply(40.0, errors=2)
+        self.assertEqual(len(sent), 1, sent)
+        self.assertIn("2 delete errors", sent[0])
+
+
 class OpenCodeEventTrim(unittest.TestCase):
     """ASK-7844: the janitor trims OpenCode's append-only event log. Every db here
     is built by the test under a temp HOME; the live store is never opened."""

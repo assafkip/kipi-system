@@ -626,7 +626,18 @@ run_bounded() {  # run_bounded <seconds> <cmd...>
 # consumes it the deleted tracked file reads dirty, so position_tree_on_pr_head
 # refuses every later round. Every runner-to-worker file is excluded by pathspec.
 # The commit hooks run (no --no-verify): a gate that refuses it is said, not dodged.
-RUNNER_SENTINEL_EXCLUDES=(':(exclude).sana-needs-scope*' ':(exclude).sana-blocked-capability*' ':(exclude).sana-already-done*' ':(exclude).codex-blocked-capability*' ':(exclude).linear-claims.json*')
+# ONE LIST (ASK-7806). The dispatch clear deletes RUNNER_DISPATCH_CLEARED, and
+# every reader that asks "did the run leave a diff" filters through the excludes
+# built from it. They were two hand-typed lists: chief tracked
+# .sana-blocked-capability on main, the clear deleted it before every dispatch,
+# already_done_exit did not filter it, and every no-change Chief answer read
+# "the diff wins" and was charged (ASK-7669 escaped only by assume-unchanged).
+RUNNER_DISPATCH_CLEARED=(.sana-needs-scope .sana-blocked-capability .sana-already-done)
+RUNNER_SENTINEL_EXCLUDES=()
+for _s in "${RUNNER_DISPATCH_CLEARED[@]}" .codex-blocked-capability .linear-claims.json; do
+  RUNNER_SENTINEL_EXCLUDES+=(":(exclude)$_s*")
+done
+unset _s
 commit_runner_edits() {
   local tree="$1" issue="$2" subject="$3"
   [ -n "$(git -C "$tree" status --porcelain -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" 2>/dev/null)" ] || return 1
@@ -652,11 +663,30 @@ commit_runner_edits() {
     return 0
   fi
   COMMIT_REFUSED_WHY="$(commit_refused_why "$commit_out")"
+  # Kept whole for the one rework pass the Ergo seat gets (ASK-7806).
+  COMMIT_REFUSED_OUT="$commit_out"
   # Unstage, so the reused tree's index does not carry a half-made commit into
   # the next run (PR #912 review round 2). The edits stay in the working tree.
   git -C "$tree" reset -q -- . >>"$LOG" 2>&1 || true
-  say "WARN: $issue: the commit of the runner's edits was refused ($COMMIT_REFUSED_WHY; see $LOG); edits left in $tree"
+  say "WARN: $issue: the commit of the runner's edits was refused ($COMMIT_REFUSED_WHY; see $LOG); uncommitted edits await closeout in $tree"
   return 2
+}
+
+# clear_refused_edits <tree> <issue> <reason>: after the final refusal, the
+# runner's uncommitted edits must not be left in the reusable worktree. The
+# rework pass has already had its one chance, so the edits are stashed (kept,
+# recoverable, not committed) and the tree ends clean. The ticket carries the
+# reason through COMMIT_REFUSED_WHY.
+clear_refused_edits() {
+  local tree="$1" issue="$2" reason="$3" msg
+  [ -n "$(git -C "$tree" status --porcelain -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" 2>/dev/null)" ] || return 0
+  msg="$issue: pre-commit refusal ($reason); the worker stashed the uncommitted edits to leave a clean tree"
+  if git -C "$tree" -c core.hooksPath=/dev/null stash push -q --include-untracked -m "$msg" >>"$LOG" 2>&1; then
+    say "$issue: $reason; uncommitted edits stashed, tree is clean"
+    return 0
+  fi
+  say "WARN: $issue: could not stash uncommitted edits after $reason; edits left in $tree"
+  return 1
 }
 
 # tree_fingerprint <tree>: one line that changes when any edit a runner could
@@ -1301,12 +1331,12 @@ def held_with(label, scope=in_this_repo):
 # for deciding what to WORK -- "target unknown" and "target is here" are different
 # claims and conflating them is how 18 foreign issues got into this queue. It is
 # wrong for deciding what to REPORT: an owner:assaf issue with no project set is
-# founder-routed work that no repo's worker claims, so under the narrow scope
+# founder-routed work that no worker of any repo claims, so under the narrow scope
 # every worker in the fleet stays silent about it and it is invisible everywhere.
 # That is the precise failure the directive closes -- a refilling founder queue
 # that looks identical to an empty board.
 #
-# Unset is included; ANOTHER repo's project is still excluded. A worker paging
+# Unset is included; the project of ANOTHER repo is still excluded. A worker paging
 # about issues routed at a different checkout would put the same line on every
 # run in the fleet, which is the cry-wolf shape founder-notifications.md names.
 #
@@ -1359,14 +1389,14 @@ step0_held = held_with("step0:already-built")
 pool = [i for i in issues if ready(i)]
 # A CRITICAL TICKET GOES FIRST, AHEAD OF EVERY TIER (ASK-7452). Founder, 2026-12-19:
 # critical tickets stay out of the fleet, "and if they are in the fleet, that they
-# must go first." ASK-7444 sat on kipi-system's critical list 5.5 hours, Todo with no
+# must go first." ASK-7444 sat on the kipi-system critical list 5.5 hours, Todo with no
 # run, behind 25 ready tickets, because this key never read the list. The list is the
-# focus gate's flat one, asked through fleet_door.critical_ticket, never copied here.
+# flat one of the focus gate, asked through fleet_door.critical_ticket, never copied here.
 # It only REORDERS the pool: a held, capped or set-aside critical ticket is skipped by
 # the same rules as any other. A FIXTURE BOARD NEVER READS THE LIVE GATE: with a
 # KIPI_LINEAR_API_URL set (a loopback fixture) and no KIPI_FOCUS_GATE, no gate is
 # read, the way slack-notify.sh refuses a loopback run, so a suite whose fixture ids
-# happen to sit on the live list keeps its order (PR #874's live-gate scar).
+# happen to sit on the live list keeps its order (the PR #874 live-gate scar).
 # ABOVE THE PRIORITY_RANK..pool.sort SPAN ON PURPOSE: test_cap_ladder.py execs that
 # span in a bare namespace and hands is_critical in itself (PR #1296 CI).
 # Loaded by path, like linear-sync.py above: `python3 -` puts the CWD on sys.path,
@@ -1420,14 +1450,14 @@ except Exception:
 # Urgent and High, plus tickets created in the last 2 days, before anything
 # else", his steady-state goal being to close what came in today or yesterday.
 # Before this, a ticket filed this morning at Medium sorted behind every High AND
-# behind every older Medium, so a day's inflow could never be a day's outflow.
+# behind every older Medium, so one day of inflow could never be one day of outflow.
 #
 # ONE TIER, NOT A NEW SORT. Urgent, High and anything newer than the window share
 # tier 0; every other live ticket is tier 1; an expired park still sorts last of
 # all. PRIORITY_RANK is still the next key, so inside tier 0 an Urgent still
-# beats a fresh Medium, and ASK-248's oldest-first rule still bounds the wait
+# beats a fresh Medium, and the ASK-248 oldest-first rule still bounds the wait
 # inside each band. What changes is only that an old low-band ticket now also
-# waits behind fresh ones, which is the founder's trade, stated as such.
+# waits behind fresh ones, which is the trade the founder chose, stated as such.
 #
 # OFF SWITCH: KIPI_WORKER_FRESH_FIRST=0 restores the pre-ASK-4311 order, because
 # this reorders the whole queue and a measured rollback should not need a commit.
@@ -2699,7 +2729,9 @@ position_tree_on_pr_head() {
   # normally consumed in the same run that writes it, but a run killed between the
   # write and the read would otherwise leave a file that makes this tree
   # permanently unrepositionable -- a refusal that wedges the issue it refused.
-  dirty="$(git -C "$tree" status --porcelain 2>/dev/null | grep -v -e '\.linear-claims\.json$' -e '\.sana-needs-scope$' -e '\.sana-already-done$')"
+  # Through the one sentinel list since ASK-7806: a tracked sentinel the
+  # dispatch clear deleted is the loop too, never a human's work.
+  dirty="$(git -C "$tree" status --porcelain -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" 2>/dev/null)"
   if [ -n "$dirty" ]; then
     POSITION_REFUSAL="the tree has uncommitted changes"
     return 1
@@ -2716,6 +2748,44 @@ position_tree_on_pr_head() {
   if ! tree_holds_pr_head "$tree" "$branch"; then
     POSITION_REFUSAL="the tree still does not contain origin/$branch after the checkout"
     return 1
+  fi
+}
+
+# recut_diverged_tree <tree> <branch>: after position_tree_on_pr_head refused
+# because the tree's own commits exist nowhere else, save them and re-cut.
+# A DIVERGENCE HAD NO EXIT (ASK-7759 wave 4). chief ASK-7576 (PR #778): the tree
+# was re-cut from a newer main and held 2 runner commits, the PR head held 4
+# others, neither contained the other, and the skip below fired on every tick with
+# nothing to take the state. Commits that descend from the PR head never reach
+# here (tree_holds_pr_head is true for them, and the round pushes them on the
+# normal path). These go to a ref and a verified bundle through the reaper's own
+# salvage(), the one the reaper trusts with a removal, and only then is the tree
+# checked out at origin/<branch>. No verified bundle, no re-cut.
+RECUT_NOTE=""
+recut_diverged_tree() {
+  local tree="$1" branch="$2" out bundle ref
+  RECUT_NOTE=""
+  case "$POSITION_REFUSAL" in *"exist nowhere else"*) ;; *) return 1 ;; esac
+  out="$(python3 "$SCRIPT_DIR/worktree-reaper.py" --salvage-only "$tree" 2>>"$LOG")"
+  if [ $? -ne 0 ]; then
+    POSITION_REFUSAL="$POSITION_REFUSAL; no verified bundle ($(printf '%s\n' "$out" | tail -1)), so the tree is kept as it is"
+    return 1
+  fi
+  bundle="$(printf '%s\n' "$out" | tail -1 | python3 -c 'import json,sys; print(json.load(sys.stdin).get("bundle") or "")' 2>/dev/null)"
+  ref="$(printf '%s\n' "$out" | tail -1 | python3 -c 'import json,sys; print(json.load(sys.stdin).get("ref") or "")' 2>/dev/null)"
+  # No bundle with a ref is salvage()'s "every commit is on a remote already": safe.
+  if [ -z "$ref" ]; then
+    POSITION_REFUSAL="$POSITION_REFUSAL; the salvage named no ref, so the tree is kept as it is"
+    return 1
+  fi
+  if ! git -C "$tree" checkout -q -B "$branch" "origin/$branch" 2>>"$LOG" || ! tree_holds_pr_head "$tree" "$branch"; then
+    POSITION_REFUSAL="$POSITION_REFUSAL; saved to $bundle, but the re-cut onto origin/$branch failed (see $LOG)"
+    return 1
+  fi
+  if [ -n "$bundle" ]; then
+    RECUT_NOTE="the tree's commits diverged from origin/$branch; saved to $bundle (ref $ref; restore: git fetch '$bundle' 'refs/kipi-salvage/*:refs/kipi-salvage/*') and the tree re-cut from origin/$branch"
+  else
+    RECUT_NOTE="the tree's commits diverged from origin/$branch; they are on another remote branch already (ref $ref), and the tree re-cut from origin/$branch"
   fi
 }
 
@@ -2749,16 +2819,28 @@ requeue_issue() {  # requeue_issue <issue> <exit> <why>
 # a done claim cannot both be trusted).
 # linear-sync.py done is the one writer: evidence comment first, then the move.
 already_done_exit() {  # already_done_exit <issue> <tree> <evidence>
-  local issue="$1" tree="$2" why="$3" ahead dirty ef out rc=0
+  local issue="$1" tree="$2" why="$3" ahead dirty ef out held rc=0
   [ "$APPLY" = "1" ] || return 1
   ahead="$(git -C "$tree" rev-list --count "origin/$DEFAULT_BRANCH..HEAD" 2>/dev/null || echo 0)"
-  dirty="$(git -C "$tree" status --porcelain 2>/dev/null | grep -v -e '\.linear-claims\.json$' -e '\.sana-needs-scope$' -e '\.sana-already-done$')"
+  # Through the one sentinel list: a sentinel the dispatch clear deleted is the
+  # worker talking to itself, even where a repo still tracks it (ASK-7806).
+  dirty="$(git -C "$tree" status --porcelain -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" 2>/dev/null)"
   if [ "${ahead:-0}" != "0" ] || [ -n "$dirty" ]; then
     say "$issue: .sana-already-done ignored, the run left a diff (${ahead:-0} commit(s) ahead, $(printf '%s' "$dirty" | grep -c .) uncommitted path(s)); the diff wins"
     return 1
   fi
   ef="$(mktemp "$STATE_DIR/already-done.XXXXXX")" || return 1
   printf '%s' "$why" > "$ef"
+  # A LEARNED-LESSON TICKET CLOSES ON A TEST, NEVER ON PROSE (ASK-7734). Its DoR
+  # says done is a committed test that holds the lesson, so the worker re-runs
+  # the test the evidence names and appends what it saw; no runnable test with
+  # a named negative case means a normal no-PR run. Step 0's lesson match stays
+  # advisory: measured 2026-12-21 it named the real holder 0 of 5 times.
+  # Any other ticket prints nothing and exits 0, so its exit is unchanged.
+  held="$(printf '%s' "$PICKED" | python3 "$SCRIPT_DIR/lesson_held_check.py" --issue "$issue" --tree "$tree" --evidence-file "$ef" 2>>"$LOG")" || {
+    say "${held:-$issue: .sana-already-done refused, lesson_held_check.py failed with no line (ASK-7734)}; counted as a normal no-PR run"
+    rm -f "$ef"; return 1; }
+  [ -n "$held" ] && printf '\n\n%s' "$held" >> "$ef"
   out="$(python3 "$SYNC" done "$issue" --evidence-file "$ef" --agent "$AGENT" 2>&1 </dev/null)" || rc=$?
   rm -f "$ef"
   if [ "$rc" != "0" ]; then
@@ -3212,6 +3294,33 @@ if [ -n "$WIP_ROWS" ]; then
   elif [ "$WIP_AT" != "True" ]; then
     say "WIP: $WIP_COUNT open own PRs in $WIP_WHERE, $WIP_LIVE_SAID (ceiling $WIP_CEIL)"
     [ -n "$WIP_LIVE_LIST" ] && say "WIP: left out as lane-live: $WIP_LIVE_LIST"
+    # AN APPROVED, ARMED PR NEEDS NO RUN (ASK-7806). Under the ceiling the pick took
+    # its ticket like any other, and the run then skipped at gate 10: 9 converge runs
+    # in 24h on 2026-12-21 (ASK-7494 dispatched 15 times on one approved PR). The
+    # same two reads that run makes, asked here: approved_head_why (approved at its
+    # current head, no conflict) and the auto-merge record arm_automerge writes. Not
+    # armed, or the record absent, keeps the pick: that run is what arms it.
+    # CI RED KEEPS IT TOO (PR #1384 review, major): the run is also what writes the
+    # receipt validate requires and re-asks GitHub, so only a PR that waits on CI
+    # (pending or green, approved_waits.ci_word: the closers' one answer) is skipped.
+    # Only tickets in this run's pool are asked (review minor: no skip line for a
+    # ticket the pick never held, and no gh call for it).
+    W_POOL=" $(printf '%s' "$PICKED" | python3 -c 'import json,sys; print(" ".join(r.get("id","") for r in json.load(sys.stdin).get("ready") or []))' 2>/dev/null) "
+    while IFS=$'\t' read -r _wk w_pr w_issue _w_rest; do
+      [ "$_wk" = "pr" ] && [ "$w_issue" != "-" ] || continue
+      case "$W_POOL" in *" $w_issue "*) ;; *) continue ;; esac
+      approved_head_why "$w_pr" >/dev/null || continue
+      [ "$(automerge_from_record "$REVIEWS_DIR/$(artifact_key "$TARGET_SLUG" "$w_pr").automerge")" = "armed" ] || continue
+      # shellcheck disable=SC2086  # unquoted on purpose: empty must expand to nothing
+      w_ci="$(gh pr view "$w_pr" ${KIPI_GH_REPO_ARGS:-} --json statusCheckRollup -q .statusCheckRollup 2>/dev/null \
+        | python3 -c 'import importlib.util,json,sys
+s = importlib.util.spec_from_file_location("approved_waits_pick", sys.argv[1])
+m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+print(m.ci_word(json.load(sys.stdin)))' "$SCRIPT_DIR/approved_waits.py" 2>/dev/null)"
+      case "$w_ci" in pending|green) ;; *) continue ;; esac
+      WIP_ARMED_SKIP="${WIP_ARMED_SKIP:-} $w_issue"
+      say "pick: skip $w_issue: PR #$w_pr is approved at its head and auto-merge is armed; GitHub merges it, no run needed"
+    done <<<"$WIP_ROWS"
   else
     WIP_REPLACE=1
     WIP_PICKED=0; WIP_FIRST=""; WIP_PASSED=""
@@ -3335,6 +3444,12 @@ if [ "$WIP_REPLACE" = "1" ]; then
 d = json.load(sys.stdin)
 d["ready"] = [json.loads(l) for l in sys.argv[1].splitlines() if l.strip()]
 print(json.dumps(d))' "$WIP_FEED")"
+elif [ -n "${WIP_ARMED_SKIP:-}" ]; then
+  PICKED="$(printf '%s' "$PICKED" | python3 -c 'import json,sys
+d = json.load(sys.stdin)
+skip = set(sys.argv[1].split())
+d["ready"] = [r for r in d["ready"] if r.get("id") not in skip]
+print(json.dumps(d))' "$WIP_ARMED_SKIP")"
 fi
 # THE APPLY PASS STOPS HERE (ASK-3866). kipi-dispatch.sh picks with a dry run
 # and launches converge --issue, which never reaches the WIP block, so the
@@ -3730,7 +3845,7 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
     # ENV_HALT_MARK branch) to exit 9 with nothing charged and no page, and
     # $ENV_HALT_FILE sends this run to the halt block after the loop and exit 9.
     # Same two markers as step 4a. That block files NO page or note for a disk
-    # halt: kipi-dispatch.sh owns the disk page (page_once disk-floor), and the
+    # halt: a free-disk level files nothing anywhere (ASK-7790 ruling), and the
     # shared env-alert claim holds one slot for every condition, so taking it here
     # would silence a usage-limit page for up to a day (PR #656 review round 2,
     # finding 3).
@@ -3821,7 +3936,13 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
   # diff. Repositioning happens HERE, after the claim, because it mutates the
   # tree and the claim is what says this session owns it.
   if [ -n "$EXISTING_PR" ] && ! tree_holds_pr_head "$TREE" "$BRANCH"; then
-    if ! position_tree_on_pr_head "$TREE" "$BRANCH"; then
+    # The note is said only on the branch that just set it: RECUT_NOTE is a global,
+    # and a later issue that only repositioned must not print an earlier bundle (PR #1420 r1).
+    if position_tree_on_pr_head "$TREE" "$BRANCH"; then
+      :
+    elif recut_diverged_tree "$TREE" "$BRANCH"; then
+      say "$ISSUE: $RECUT_NOTE"
+    else
       say "skip $ISSUE: $TREE is missing PR #$EXISTING_PR's commits and cannot be moved onto them -- $POSITION_REFUSAL. Refusing a round that would force-push over the PR. wip_release (this file) closes the PR and requeues the ticket at the WIP ceiling; ASK-3962 builds the exit below it. Tree: $TREE"
       if page_once "$ISSUE" tree_paged; then
         bash "$NOTIFY" "worker: $ISSUE worktree does not hold PR #$EXISTING_PR's commits and has local work - $TREE. wip_release closes the PR and requeues the ticket at the WIP ceiling; ASK-3962 builds the exit below it" 2>/dev/null || true
@@ -4074,7 +4195,7 @@ that will outlast the time left. Time spent waiting on background work after you
    on ASK-184). If a check is still running, open the PR FIRST and post the result as a comment.
 7. If you cannot finish, REFUSE IN A FILE, not only in prose. TWO different files, and
    picking the right one decides who acts next, so do not guess (and a third, c, when
-   there is nothing to do because it is already done):
+   the right answer is not a repo change at all):
 
    a) THE SPEC IS WRONG (unbounded, contradictory, names files that do not exist,
       no achievable outcome). The environment is fine; the issue is not workable as written:
@@ -4100,13 +4221,21 @@ that will outlast the time left. Time spent waiting on background work after you
       A wrong probe is worse than no probe: it un-parks the issue, spends a dispatch,
       and blocks again.
 
-   c) THE OUTCOME ALREADY HOLDS. Recon proved what the issue asks for is already true,
-      so there is nothing to change. Write the evidence (the commands you ran and
-      their real output) and STOP. No commit, no PR, and never invent a diff (a doc,
-      an RCA) only so a PR can exist:
+   c) THE RIGHT ANSWER IS NOT A REPO CHANGE. Any one of these:
+        - recon proved what the issue asks for is already true;
+        - you made it true with a step outside the repo (a job run or kickstart, a
+          live check, a state read) and that step's output shows it now holds;
+        - no change is the right answer (the premise is false, or the DoR names a
+          won't-fix exit that applies) and you can show why.
+      Write the evidence (what you ran or read, its real output, and which of the
+      three it is) and STOP. No commit, no PR, and never invent a diff (a doc, an
+      RCA) only so a PR can exist:
         printf '%s' \"<commands run and their real output>\" > $TREE/.sana-already-done
       The worker posts it on the issue and moves the issue to Done; this is not a
       failed attempt. If you also leave a diff, the diff wins and the file is ignored.
+      Ending with no diff and NO file is the one wrong ending: the worker cannot tell
+      it from giving up, so it charges an attempt and dispatches the issue again
+      (31 runs in 7 days to 2026-12-21, ASK-7373 and ASK-7668 among them).
 
    Choosing (a) when it is really (b) is the costly mistake: it throws away a good
    spec and hides the real constraint. Ask yourself: would a perfectly written DoR
@@ -4153,7 +4282,7 @@ Anything real you find and are not fixing: capture it, never just mention it:
   # `.codex-blocked-capability` already had exactly this clear immediately
   # before the Codex dispatch. This is the same move at the Sana dispatch, so
   # both runners establish the freshness their own readers assume.
-  rm -f "$TREE/.sana-needs-scope" "$TREE/.sana-blocked-capability" "$TREE/.sana-already-done"
+  rm -f "${RUNNER_DISPATCH_CLEARED[@]/#/$TREE/}"
   # A PRIVATE CAPTURE, not a byte slice of the shared log (Codex round 3, major).
   # The classifier has to read exactly THIS dispatch's output: a fixed tail of
   # $LOG would let a PREVIOUS dispatch's limit line halt a healthy run, and an
@@ -4191,9 +4320,30 @@ Anything real you find and are not fixing: capture it, never just mention it:
       # hold below: no attempt charged, no silent Opus build.
       say "$ISSUE: building on $WORK_MODEL through fleet-run.sh"
       run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && KIPI_AGENT='$AGENT' KIPI_DISPATCHED_ISSUE='$ISSUE' bash '$SCRIPT_DIR/fleet-run.sh' build --model \"\$2\" --dir '$TREE' -- \"\$1\" </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$PROMPT$(door_build_note)" "$WORK_MODEL"
-      local brc=$?
+      local brc=$? commit_rc=0
       [ "${RUN_TIMED_OUT:-0}" = "1" ] || [ "$brc" = "75" ] \
-        || commit_runner_edits "$TREE" "$ISSUE" "Ergo build edits, committed by the worker" || true
+        || commit_runner_edits "$TREE" "$ISSUE" "Ergo build edits, committed by the worker" || commit_rc=$?
+      # ONE REWORK PASS ON A REFUSED COMMIT (ASK-7806). The pre-commit checks run
+      # after the builder has exited, so it never saw why: 33 runs in 7 days were
+      # charged on a pytest or verify refusal, and the next dispatch rebuilt blind.
+      # One pass, not a loop: a second refusal is charged as before, with both
+      # reasons in the ledger. Only after a build that exited 0; a failed build
+      # keeps its own failure path.
+      if [ "$commit_rc" = "2" ] && [ "$brc" = "0" ]; then
+        local first_why="$COMMIT_REFUSED_WHY"
+        say "$ISSUE: $first_why; one rework pass with the refusal output, same tree (ASK-7806)"
+        run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && KIPI_AGENT='$AGENT' KIPI_DISPATCHED_ISSUE='$ISSUE' bash '$SCRIPT_DIR/fleet-run.sh' build --model \"\$2\" --dir '$TREE' -- \"\$1\" </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$PROMPT$(door_build_note)
+
+$(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
+        brc=$?
+        COMMIT_REFUSED_WHY=""
+        if [ "${RUN_TIMED_OUT:-0}" != "1" ] && [ "$brc" != "75" ]; then
+          commit_runner_edits "$TREE" "$ISSUE" "Ergo build edits after one rework pass on a refused commit, committed by the worker" || true
+        fi
+        if [ -n "$COMMIT_REFUSED_WHY" ]; then
+          COMMIT_REFUSED_WHY="$first_why, then after one rework pass $COMMIT_REFUSED_WHY"
+        fi
+      fi
       return $brc
     elif [ "$(ladder_runner_for "$ISSUE")" = "codex" ]; then
       say "$ISSUE: cap-ladder rung 2 asked for a different runner, so Codex ($CODEX_CMD) works this attempt"
@@ -4222,8 +4372,12 @@ Anything real you find and are not fixing: capture it, never just mention it:
     fi
   }
   # Per issue: a refusal on the previous ticket must not name this one's stop.
-  COMMIT_REFUSED_WHY=""
+  COMMIT_REFUSED_WHY=""; COMMIT_REFUSED_OUT=""; COMMIT_REFUSED_FINAL=""
   primary_run; PRIMARY_RC=$?
+  # A refused commit is final only after the one rework pass above. A WIP commit
+  # refused by the wall clock below is deliberately not cleaned: its edits are
+  # the next attempt's starting point.
+  [ -n "$COMMIT_REFUSED_WHY" ] && COMMIT_REFUSED_FINAL=1
   # THE WALL CLOCK SAVES THE TREE, AND EVERY RUN SAYS HOW LONG IT TOOK (ASK-5847).
   # One greppable line per run is the data that decides 30 vs 90 minutes later:
   #   grep 'run-duration' ~/.config/kipi/linear-worker.log
@@ -4278,6 +4432,12 @@ Anything real you find and are not fixing: capture it, never just mention it:
       # line is the CLI's. Slack and Linear get the marker; this log keeps the line.
       say "$ISSUE: runner refusal read on a failed exit (rc=$rc): $(environmental_reason "$AGENT_OUT")"
       ENV_FAIL="$(environmental_marker "$AGENT_OUT") (the rest of the line is in the worker log, not copied here)"
+    elif SHAPE_KEY="$(fault_shape_key "claude run failed rc=$rc${COMMIT_REFUSED_WHY:+; $COMMIT_REFUSED_WHY}")" \
+         && fault_shape_seen "$STATE_DIR" "$ISSUE" "$SHAPE_KEY"; then
+      # A fault no marker names yet, on its third ticket inside the hour (ASK-7806,
+      # env-failure-lib.sh). The 4a halt below holds it: no charge, one page.
+      say "$ISSUE: $SHAPE_KEY on $ENV_SHAPE_TICKETS different tickets inside ${ENV_SHAPE_WINDOW_S}s; held as the machine's, not charged"
+      ENV_FAIL="the same no-PR fault ($SHAPE_KEY) on $ENV_SHAPE_TICKETS different tickets inside an hour"
     else
     # The runner answered and the failure is the issue's: the machine is up.
     : > "$RUNNER_OK_FILE" 2>/dev/null || true
@@ -4843,6 +5003,12 @@ $SCOPE_WHY
     [ -n "$CODEX_CONTINUED" ] || REFUSED="$REFUSE_KIND"
   fi
 
+  # THE REFUSAL IS FINAL and the rework pass has had its one chance. Stash the
+  # runner's edits rather than leaving them in the reusable tree.
+  if [ -n "$COMMIT_REFUSED_FINAL" ]; then
+    clear_refused_edits "$TREE" "$ISSUE" "$COMMIT_REFUSED_WHY"
+  fi
+
   # 5. REVIEW. Every PR this worker opens gets the adversarial reviewer, with no
   # human having to remember to ask. The author of the PR and the author of the
   # review must not be the same mind: the worker's `claude -p` wrote the diff, so
@@ -5145,6 +5311,17 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
       # The timeout was charged once at step 4; a second charge here for "no PR"
       # would spend two of three attempts on one killed run.
       say "$ISSUE: WIP saved on $BRANCH; the timeout is this run's one charged attempt"
+    elif SHAPE_KEY="$(fault_shape_key "$COMMIT_REFUSED_WHY")" \
+         && fault_shape_seen "$STATE_DIR" "$ISSUE" "$SHAPE_KEY"; then
+      # The same refusal on its third ticket inside the hour is the machine's, not
+      # this ticket's (ASK-7806, env-failure-lib.sh). Held the way step 4a holds a
+      # marked line: env_halt so converge charges nothing, the halt file so the
+      # loop's one page fires, and the loop stops after this issue.
+      say "$ISSUE: NOT ATTEMPTED -- $SHAPE_KEY on $ENV_SHAPE_TICKETS different tickets inside ${ENV_SHAPE_WINDOW_S}s is the machine's fault. No attempt charged; halting the run."
+      python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" env_halt >/dev/null 2>&1 || true
+      python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" halted_pickup_noted >/dev/null 2>&1 || true
+      printf '%s|%s|%s' "$ISSUE" "$DONE" "the same no-PR fault ($SHAPE_KEY) on $ENV_SHAPE_TICKETS different tickets inside an hour" > "$ENV_HALT_FILE" 2>/dev/null || true
+      SHAPE_HALT=1
     else
       # The refused commit IS the reason when there is one (ASK-7748); converge
       # reads this why back and routes on it (no-pr-reason-lib.sh).
@@ -5184,6 +5361,10 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
   # them. When the worker holds the pool (no --issue), the loop moves straight to
   # the next ready issue and spends its budget on one that can actually yield a
   # diff.
+  # A shape halt at step 5 stops the loop here, after the claim release (ASK-7806).
+  # It flushes first: the flush below must stay the body's last line (the loop is
+  # the right side of a pipe, so a flush after `done` is dead).
+  [ -z "${SHAPE_HALT:-}" ] || { flush_run_tokens ""; break; }
   [ -n "$REFUSED" ] || DONE=$((DONE+1))
   flush_run_tokens ""
 done
@@ -5218,14 +5399,33 @@ print(max(0, min(behind, budget)))
   # THE LOCAL LINE IS UNCONDITIONAL. Whatever the paging decision below, this
   # run's own log has to say why it stopped, or a reader tracing a quiet exit 9
   # finds nothing at all.
-  say "worker: HALTED on $HALT_ISSUE -- the runner itself is unavailable ($HALT_REASON). $UNATTEMPTED issue(s) not attempted."
+  # A shape halt's runner answered (PR #1382 review, minor): its line names a shared fault.
+  case "$HALT_REASON" in
+    "the same no-PR fault ("*) HALT_WHAT="a shared check or route failed the same way" ;;
+    *) HALT_WHAT="the runner itself is unavailable" ;;
+  esac
+  say "worker: HALTED on $HALT_ISSUE -- $HALT_WHAT ($HALT_REASON). $UNATTEMPTED issue(s) not attempted."
   # A DISK HALT FILES NOTHING HERE (ASK-3648, PR #656 review round 2, finding 3).
   # The claim below is one condition-free slot (env-alert.claim), so a disk halt
   # taking it would swallow a usage-limit page for up to ENV_OUTAGE_MAX_AGE.
-  # kipi-dispatch.sh pages the disk condition itself, once per episode.
+  # A free-disk level files no ticket or page anywhere (ASK-7790 ruling);
+  # kipi-dispatch.sh logs the hold as its DISK FLOOR line.
   case "$HALT_REASON" in
     "the disk is under the worktree floor"*)
-      say "worker: disk-floor halt; the page is kipi-dispatch.sh's (page_once disk-floor), not filed here"
+      say "worker: disk-floor halt; nothing filed: kipi-dispatch.sh logs the DISK FLOOR hold (ASK-7790 ruling)"
+      exit 9 ;;
+    # A SHAPE HALT IS NOT A DEAD RUNNER (ASK-7806, PR #1382 review). The runner
+    # answered; a shared check or route failed the same way on 3 tickets. Same
+    # claim and same exit as below, words that name what to fix.
+    "the same no-PR fault ("*)
+      if env_alert_claim "$STATE_DIR" "$ENV_OUTAGE_MAX_AGE"; then
+        python3 "$SYNC" progress "$HALT_ISSUE" \
+          "**Not charged.** $HALT_REASON, so the fault is shared, not this issue's. No attempt was charged and the dispatcher halted. Fix the shared check or route; this issue is picked up normally after that." \
+          --agent "$AGENT" >/dev/null 2>&1 || true
+        bash "$NOTIFY" "kipi worker: dispatch HALTED on $HALT_ISSUE: $HALT_REASON. No attempts were charged. Fix the shared check or route, not the tickets; $UNATTEMPTED issue(s) behind it were not attempted." 2>/dev/null || true
+      else
+        say "worker: this condition is already filed by another run; not filing a duplicate ticket for it"
+      fi
       exit 9 ;;
   esac
   # ONE PAGE PER CONDITION, NOT ONE PER RUN (Codex round 5 on PR #200, major).

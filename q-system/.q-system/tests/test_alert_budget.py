@@ -81,6 +81,10 @@ class StubLinear:
 @pytest.fixture
 def stub(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "_state_dir", lambda: str(tmp_path))
+    # This suite tests the intake budget and the digest, not RULE-2026-12-21-NOUNBUILDABLE: its synthetic lines
+    # name no file, so the builder-target gate is held open here. The real gate
+    # runs in test_no_unbuildable_tickets.py.
+    monkeypatch.setattr(mod, "no_builder_target", lambda *a, **k: "")
     monkeypatch.setenv("KIPI_LINEAR_QUEUE", str(tmp_path / "linear-queue.jsonl"))
     monkeypatch.setenv("KIPI_ALERT_LOCK_WAIT_SECONDS", "2")
     fake = StubLinear()
@@ -480,3 +484,83 @@ def test_a_depth_stamp_from_the_future_is_ignored(depth_env, tmp_path):
     _depth(tmp_path, over=True, age_h=-1)
     code, line = mod.file_alert(BUDGETED, now=NOON)
     assert line.startswith("filed "), line
+
+
+# --- THE QUEUE'S OWN ALARMS ARE EXEMPT (ASK-7789, 2026-12-21) ----------------
+# Over the line every budgeted alert digests. The depth breach and the yield RED
+# were budgeted, so the two lines that say the queue is out of hand went to the
+# digest exactly when it was. The lines are built by the producers' own
+# functions, so a reworded producer turns this red instead of drifting.
+def _producer(name, file):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(SCRIPTS, file))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+_lth = _producer("lth_for_budget", "linear-triage-health.py")
+_qtw = _producer("qtw_for_budget", "queue-throughput-watch.py")
+_M = {"open_non_held": 401, "unrouted": 0, "needs_triage": 0, "oldest_triage_days": 0, "dormant": 0}
+DEPTH_BREACH = _lth.build_alert_line(_M, _lth.breaches(_M), [], 14)
+YIELD_RED = _qtw.escalation_line([{"stage": "yield"}])
+
+
+@pytest.mark.parametrize("line", [DEPTH_BREACH, YIELD_RED], ids=["depth-breach", "yield-red"])
+def test_over_the_line_the_queue_alarms_still_file(line, depth_env, tmp_path):
+    """Red on main: both were class=budgeted and digested over the line."""
+    _depth(tmp_path, over=True)
+    assert mod.budget_class(line) == "exempt", line
+    code, out = mod.file_alert(line, now=NOON)
+    assert code == 0 and out.startswith("filed "), out
+
+
+def test_over_the_line_a_non_work_alert_still_digests(depth_env, tmp_path):
+    """The control: the exemption is the two queue alarms, not the whole detector."""
+    _depth(tmp_path, over=True)
+    other = _lth.build_alert_line({**_M, "open_non_held": 0, "unrouted": 40},
+                                  _lth.breaches({**_M, "open_non_held": 0, "unrouted": 40}), [], 14)
+    assert mod.budget_class(other) == "budgeted", other
+    code, out = mod.file_alert(other, now=NOON)
+    assert out.startswith("digested into"), out
+
+
+def test_a_disk_level_is_not_exempt_any_more():
+    """The dead disk entry is gone: no_consumer() refuses a disk level first
+    (RULE-2026-12-21-NODISKTICKET), so the budget never saw one."""
+    assert mod.budget_class(LATE_DISK) == "budgeted"
+
+
+@pytest.mark.parametrize("line", [
+    "[kipi-system] disk full on the fleet host",
+    "[tmp] disk-janitor: internal disk still at 9.0 GB free after cleanup (floor 20 GB)",
+], ids=["disk-full", "disk-floor"])
+def test_every_dropped_disk_shape_is_refused_before_the_budget(line, stub):
+    """PR #1407 review r1: the dropped alternation held "disk full" too. Both shapes
+    meet the disk-low route (ticket-producers.json) in no_consumer() first, so the
+    exempt list never saw them: they open no ticket, over the line or not."""
+    assert "free disk is an environment condition" in mod.no_consumer(line)
+    code, out = mod.file_alert(line, now=NOON)
+    assert own_tickets(stub) == [] and "refused (no consumer" in out, out
+
+
+# PR #1405 r5 (finding f from PR #1407's verifier): three widenings of the two
+# queue-alarm exempt entries passed every test above. A3 "over the line" alone,
+# A6 "open non-held" alone: this real line from ~/.config/kipi/converge-ASK-7200.log
+# (2026-12-21) carries both words and is an ordinary converge alert, so it must
+# stay budgeted.
+CONVERGE_DIGEST_LINE = ("alert-to-linear: digested into ASK-7162 (queue over the line: 359 open non-held, "
+                        "line 150): [kipi-system] converge ASK-7200: stopped, no PR after round 1 "
+                        "[commit-refused] commit refused by verify, then ...")
+
+
+def test_the_queue_words_alone_do_not_exempt():
+    assert mod.budget_class(CONVERGE_DIGEST_LINE) == "budgeted"
+
+
+def test_the_yield_exemption_names_its_producer():
+    """A4, "the queue stopped shipping" alone: no real line in 14 days carries
+    those words without the producer, so the pin is the entry itself. The words
+    are exempt only after queue-throughput-watch's own name and ticket."""
+    src = mod._BUDGET_EXEMPT.pattern
+    assert r"|queue-throughput-watch \(ASK-7755\): the queue stopped shipping" in src
+    assert "|the queue stopped shipping" not in src

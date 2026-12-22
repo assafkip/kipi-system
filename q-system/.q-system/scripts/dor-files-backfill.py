@@ -243,6 +243,9 @@ _BLOCK_HEADER_RE = re.compile(
 )
 
 
+_FIELD_BULLET_RE = re.compile(r"^\s*[-*+]\s+\*{0,2}[A-Za-z][A-Za-z \-]{0,40}\*{0,2}\s*:")
+
+
 def _labelled_block(section: str) -> tuple:
     """(label, text) for the first path-list header in `section` and its block.
 
@@ -260,6 +263,12 @@ def _labelled_block(section: str) -> tuple:
         for nxt in lines[i + 1:]:
             if not nxt.strip():
                 continue
+            # A LABELLED BULLET IS THE NEXT FIELD, not a path in this list (ASK-7760).
+            # The lesson DoR's `* Done when:` and `* Owner:` bullets were read as the
+            # Files list, and `q-system/lessons/` + `com.kipi.dispatch` were written
+            # onto lesson tickets that never named a file.
+            if _FIELD_BULLET_RE.match(nxt):
+                break
             if re.match(r"^\s*[-*+]\s+\S", nxt):
                 buf.append(nxt)
                 continue
