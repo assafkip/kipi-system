@@ -107,6 +107,9 @@ DEFAULT_STATE = os.path.join(
 EXIT_USAGE = 2
 EXIT_NO_KEY = 4
 EXIT_CREDIT_GONE = 5
+#: probe --in-flight N: a key is usable, but the runs already in flight could
+#: spend the headroom over the reserve, so no new run starts this tick (ASK-7645).
+EXIT_IN_FLIGHT = 6
 
 #: See the HONEST BOUNDARY note above: {{UNVERIFIED}} against a live exhausted key.
 _EXHAUSTED_PATTERNS = (
@@ -310,6 +313,31 @@ def _usable(slot, state, at=None, facts=None):
     left = spend.credit_estimate(slot, at, facts)
     # Above the founder's reserve, not above $0 (spend.reserve_usd, 2026-11-19).
     return left is not None and left > spend.reserve_usd()
+
+
+def in_flight_shortfall(in_flight, at=None):
+    """"" when the headroom over the reserve covers the runs in flight, else why not.
+
+    Lesson count-runs-in-flight-before-a-shared-budget-admits-another (ASK-7645):
+    the ledger books a run when it ENDS, so `_usable` alone admits a new start
+    while N started runs are still spending. Headroom is summed over every usable
+    key, because a run that drains key 1 fails over to key 2. A reader only: it
+    takes no lock and writes nothing, like `probe` itself.
+    """
+    if in_flight <= 0:
+        return ""
+    facts = spend.key_facts()
+    state = read_state()
+    floor = spend.reserve_usd()
+    room = sum(spend.credit_estimate(s, at, facts) - floor
+               for s in SLOTS if _usable(s, state, at, facts))
+    est = spend.run_estimate_usd()
+    need = in_flight * est
+    if room > need:
+        return ""
+    return ("in flight: %d run(s) at ~$%.2f each could spend $%.2f, and the usable keys "
+            "have $%.2f over the $%.2f reserve; no new start until they land"
+            % (in_flight, est, need, room, floor))
 
 
 def mark_exhausted(slot, at=None):
@@ -1046,7 +1074,9 @@ def _main(argv):
     p_st = sub.add_parser("status", help="active slot, credit left, paused state")
     p_st.add_argument("--json", action="store_true")
 
-    sub.add_parser("probe", help="the daily re-probe; exit 0 if the fleet may run")
+    pp = sub.add_parser("probe", help="the daily re-probe; exit 0 if the fleet may run")
+    pp.add_argument("--in-flight", type=int, default=0,
+                    help="runs the dispatcher has live; their cost is not booked yet (ASK-7645)")
 
     args = ap.parse_args(argv)
 
@@ -1109,6 +1139,10 @@ def _main(argv):
             print("paused")
             alert_long_pause()
             return EXIT_NO_KEY
+        short = in_flight_shortfall(args.in_flight)
+        if short:
+            print(short)
+            return EXIT_IN_FLIGHT
         print("key %d" % slot)
         return 0
 

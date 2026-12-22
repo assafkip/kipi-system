@@ -550,6 +550,32 @@ def refused(slot, at=None, facts=None):
     return last
 
 
+#: What one run in flight is assumed to cost before its row lands (ASK-7645).
+#: Measured 2026-12-21 over the last 200 metered rows of the live ledger: median
+#: $0.03 (small helper calls), p90 $3.04, max $9.18. The worker runs the
+#: dispatcher counts as live are the expensive tail, so the p90 is the number.
+RUN_ESTIMATE_DEFAULT_USD = 3.0
+#: Fewer metered rows than this and the p90 is noise; the default stands.
+RUN_ESTIMATE_MIN_ROWS = 20
+RUN_ESTIMATE_WINDOW = 200
+
+
+def run_estimate_usd(rows=None):
+    """The p90 cost of a recent metered run, or the measured default.
+
+    WHY (ASK-7645). A cost row lands only when its run ends, so a run in flight
+    reads as free to every ledger reader. A daily allowance near $18 overshot
+    past $33 that way: new starts were blocked, but runs already started kept
+    finishing and booking. A zero-cost row (an unmetered kill) is left out, since
+    it says nothing about what a run costs.
+    """
+    rows = _read_rows(ledger_path()) if rows is None else rows
+    costs = sorted(c for c in (_cost(r) for r in rows[-RUN_ESTIMATE_WINDOW:]) if c > 0)
+    if len(costs) < RUN_ESTIMATE_MIN_ROWS:
+        return RUN_ESTIMATE_DEFAULT_USD
+    return costs[min(len(costs) - 1, int(len(costs) * 0.9))]
+
+
 def credit_left(slot, at=None, facts=None):
     """What this key has left: $0 when the API refused it this cycle and nothing
     has run on it since, else the ledger estimate. None when unknown."""

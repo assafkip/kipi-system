@@ -496,6 +496,21 @@ else
       "$(cat "$WORK/planjob.through" 2>&1) $(cat "$WORK/planjob-pages/dispatch.log" 2>/dev/null)"
 fi
 
+# --- 17: runs in flight count against the credit (ASK-7645) ------------------
+# Lesson count-runs-in-flight-before-a-shared-budget-admits-another. LIVE is the
+# dispatcher's own live count; the keys hold $300 between them, so 150 runs at
+# the $3 default estimate cannot fit and the tick stops with no page, while 2
+# runs pass. Pre-fix the gate never passed LIVE, so both ticks went through.
+LIVE=150 KIPI_FLEET_FAKE_KEY_1=k1 KIPI_FLEET_FAKE_KEY_2=k2 KIPI_FLEET_NOW="$NOW12" run_gate busy
+LIVE=2 KIPI_FLEET_FAKE_KEY_1=k1 KIPI_FLEET_FAKE_KEY_2=k2 KIPI_FLEET_NOW="$NOW12" run_gate calm
+if ! through busy && grep -q 'API KEYS: in flight: 150 run' "$WORK/busy-pages/dispatch.log" \
+   && [ -z "$(ls "$WORK/busy-pages" | grep '^paged-' || true)" ] && through calm; then
+  ok "case 17: 150 runs in flight hold the tick with no page; 2 in flight pass"
+else
+  bad "case 17: the gate counts the runs in flight" \
+      "busy through=$(through busy && echo yes || echo no) calm through=$(through calm && echo yes || echo no) log: $(tail -2 "$WORK/busy-pages/dispatch.log" 2>/dev/null | tr '\n' '|')"
+fi
+
 echo
 echo "-------- $PASS passed, $FAIL failed --------"
 [ "$FAIL" = "0" ]
