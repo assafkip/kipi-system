@@ -657,8 +657,25 @@ commit_runner_edits() {
   # Unstage, so the reused tree's index does not carry a half-made commit into
   # the next run (PR #912 review round 2). The edits stay in the working tree.
   git -C "$tree" reset -q -- . >>"$LOG" 2>&1 || true
-  say "WARN: $issue: the commit of the runner's edits was refused ($COMMIT_REFUSED_WHY; see $LOG); edits left in $tree"
+  say "WARN: $issue: the commit of the runner's edits was refused ($COMMIT_REFUSED_WHY; see $LOG); uncommitted edits await closeout in $tree"
   return 2
+}
+
+# clear_refused_edits <tree> <issue> <reason>: after the final refusal, the
+# runner's uncommitted edits must not be left in the reusable worktree. The
+# rework pass has already had its one chance, so the edits are stashed (kept,
+# recoverable, not committed) and the tree ends clean. The ticket carries the
+# reason through COMMIT_REFUSED_WHY.
+clear_refused_edits() {
+  local tree="$1" issue="$2" reason="$3" msg
+  [ -n "$(git -C "$tree" status --porcelain -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" 2>/dev/null)" ] || return 0
+  msg="$issue: pre-commit refusal ($reason); the worker stashed the uncommitted edits to leave a clean tree"
+  if git -C "$tree" -c core.hooksPath=/dev/null stash push -q --include-untracked -m "$msg" >>"$LOG" 2>&1; then
+    say "$issue: $reason; uncommitted edits stashed, tree is clean"
+    return 0
+  fi
+  say "WARN: $issue: could not stash uncommitted edits after $reason; tree may be dirty"
+  return 1
 }
 
 # tree_fingerprint <tree>: one line that changes when any edit a runner could
@@ -4286,8 +4303,12 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
     fi
   }
   # Per issue: a refusal on the previous ticket must not name this one's stop.
-  COMMIT_REFUSED_WHY=""; COMMIT_REFUSED_OUT=""
+  COMMIT_REFUSED_WHY=""; COMMIT_REFUSED_OUT=""; COMMIT_REFUSED_FINAL=""
   primary_run; PRIMARY_RC=$?
+  # A refused commit is final only after the one rework pass above. A WIP commit
+  # refused by the wall clock below is deliberately not cleaned: its edits are
+  # the next attempt's starting point.
+  [ -n "$COMMIT_REFUSED_WHY" ] && COMMIT_REFUSED_FINAL=1
   # THE WALL CLOCK SAVES THE TREE, AND EVERY RUN SAYS HOW LONG IT TOOK (ASK-5847).
   # One greppable line per run is the data that decides 30 vs 90 minutes later:
   #   grep 'run-duration' ~/.config/kipi/linear-worker.log
@@ -4911,6 +4932,12 @@ $SCOPE_WHY
     # The label was already cleared above; this is the same fact reaching the rest
     # of the loop instead of stopping at the label.
     [ -n "$CODEX_CONTINUED" ] || REFUSED="$REFUSE_KIND"
+  fi
+
+  # THE REFUSAL IS FINAL and the rework pass has had its one chance. Stash the
+  # runner's edits rather than leaving them in the reusable tree.
+  if [ -n "$COMMIT_REFUSED_FINAL" ]; then
+    clear_refused_edits "$TREE" "$ISSUE" "$COMMIT_REFUSED_WHY"
   fi
 
   # 5. REVIEW. Every PR this worker opens gets the adversarial reviewer, with no
