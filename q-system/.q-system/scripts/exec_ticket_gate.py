@@ -267,8 +267,22 @@ def _paused_consumer(consumer) -> bool:
     return bool(paused_consumer_labels(consumer))
 
 
+def _paused_reason(consumer) -> str:
+    """Why a script consumer is dead at run time, or "" when it is live."""
+    paused = sorted(paused_consumer_labels(consumer))
+    if not paused:
+        return ""
+    return f"consumer {(consumer or '')[:60]!r} is paused ({', '.join(paused)} in launchd-paused.txt)"
+
+
 def consumer_problems(consumer, action) -> list:
-    """THE check. [] when `consumer` will do `action`; else why not."""
+    """THE registry-shape check. [] when `consumer` will do `action`; else why not.
+
+    A runtime pause is deliberately not judged here. This function backs the
+    registry lint and create-door row check, so reading the host pause ledger
+    would make one shipped registry red on a paused Mac and green in CI.
+    consumer_verdict() owns pause routing at create time.
+    """
     out = []
     c = (consumer or "").strip()
     a = (action or "").strip()
@@ -278,9 +292,6 @@ def consumer_problems(consumer, action) -> list:
         out.append(f"consumer {c[:60]!r} is a label, not who works the ticket")
     elif not (_SCRIPT.search(c) or re.search(r"\b(?:%s)\b" % "|".join(AGENTS), c, re.I)):
         out.append(f"consumer {c[:60]!r} is not a fleet agent ({', '.join(AGENTS)}) or a script (*.py, *.sh)")
-    paused = sorted(paused_consumer_labels(c))
-    if paused:
-        out.append(f"consumer {c[:60]!r} is paused ({', '.join(paused)} in launchd-paused.txt)")
     if not a or _NOBODY.match(a):
         out.append("no action: the ticket does not say what its consumer will do")
     elif len(a.split()) < 4 or _VAGUE.match(a):
@@ -512,6 +523,9 @@ def consumer_verdict(title: str, description: str, caller: str, path=None) -> di
                     c, a = fc, fa
                     break
     reasons = consumer_problems(c, a)
+    paused_reason = _paused_reason(c)
+    if paused_reason:
+        reasons.append(paused_reason)
     if reasons and r.get("why"):
         reasons.append(f"why ({r.get('route') or r.get('producer')}): {r['why']}")
     return {"ok": not reasons, "consumer": c, "action": a, "reasons": reasons,

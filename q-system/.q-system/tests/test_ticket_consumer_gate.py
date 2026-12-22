@@ -180,19 +180,31 @@ def test_consumer_problems_refuses_nobody_or_no_action(consumer, action):
     assert gate.consumer_problems(consumer, action), (consumer, action)
 
 
-def test_consumer_problems_refuses_a_paused_script_consumer(tmp_path, monkeypatch):
+def test_consumer_problems_leaves_a_runtime_pause_to_the_routing_layer(tmp_path, monkeypatch):
     paused = tmp_path / "launchd-paused.txt"
     paused.write_text("com.kipi.linear-route-decide  # paused for credit\n")
     monkeypatch.setattr(gate, "PAUSED_LABEL_FILES", (str(paused),))
-    problems = gate.consumer_problems(
-        "q-system/.q-system/scripts/linear-route-decide.py",
-        "routes it to the agent that fixes the chief code path it names")
-    assert any("paused" in p for p in problems), problems
-    # RED half: the same script not recorded paused is a live consumer.
-    paused.write_text("")
-    assert gate.consumer_problems(
-        "q-system/.q-system/scripts/linear-route-decide.py",
-        "routes it to the agent that fixes the chief code path it names") == []
+    consumer = "q-system/.q-system/scripts/linear-route-decide.py"
+    action = "routes it to the agent that fixes the chief code path it names"
+    # A pause is a runtime fact, not a registry defect. Judging it here makes
+    # the same shipped registry lint red on a paused Mac and green in CI.
+    assert gate.consumer_problems(consumer, action) == []
+    # The pause is not deleted: the routing layer still sees the dead label.
+    assert gate.paused_consumer_labels(consumer) == {"com.kipi.linear-route-decide"}
+
+
+def test_the_registry_lint_and_create_door_do_not_read_the_host_pause_ledger(tmp_path, monkeypatch):
+    paused = tmp_path / ".config" / "kipi" / "launchd-paused.txt"
+    paused.parent.mkdir(parents=True)
+    paused.write_text("com.kipi.linear-route-decide  # paused for credit until 2027-01-11\n")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    tp = _load("ticket_producers_cg", os.path.join(SCRIPTS, "ticket_producers.py"))
+    root = os.path.abspath(os.path.join(SCRIPTS, "..", "..", ".."))
+    reg = tp.load(os.path.join(root, tp.REGISTRY_REL))
+    assert tp.lint(reg, root) == []
+    for row in reg["producers"]:
+        why = tp.refusal(row["id"], row["create_paths"][0], root)
+        assert why is None, f"{row['id']}: {why}"
 
 
 def _paused_registry(tmp_path, routes=None):
@@ -248,6 +260,17 @@ def test_a_paused_route_consumer_falls_back_to_the_fleet_worker(tmp_path, monkey
     out = gate._with_declaration(desc, v)
     assert gate.declared(out)[0] == gate.FLEET_WORKER, out
     assert "linear-route-decide.py" not in out, out
+
+
+def test_a_paused_consumer_with_no_live_fallback_is_still_refused(tmp_path, monkeypatch):
+    paused = tmp_path / "launchd-paused.txt"
+    paused.write_text("com.kipi.linear-route-decide\ncom.kipi.linear-worker\n")
+    monkeypatch.setattr(gate, "PAUSED_LABEL_FILES", (str(paused),))
+    reg = _paused_registry(tmp_path)
+    v = gate.consumer_verdict("chief run_failed", "daily routine-run check",
+                              "chief:chief/linear.py", path=str(reg))
+    assert v["ok"] is False, v
+    assert any("paused" in r for r in v["reasons"]), v
 
 
 def test_ensure_refuses_a_stopped_route_and_declares_a_real_one():

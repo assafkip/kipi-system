@@ -913,11 +913,13 @@ def problems_to_ping(problems, state, now):
     older than the TTL (dedupe spam, but re-ping when failing -> not_loaded)."""
     due = []
     for label, kind, detail in problems:
-        # An ordinary deliberate pause is never a ping. It is still returned by
-        # discover_problems so it prints and stays visible; it just does not
-        # reach the founder's phone. `paused_consumer` is different: a producer
-        # still routes new tickets to it, so that one is red and does page.
-        if kind == "paused":
+        # A deliberate pause is never a page, whether ordinary or still named
+        # as a ticket consumer. discover_problems() keeps both visible in the
+        # report (paused_consumer is the RED row). The phone stays quiet because
+        # exec_ticket_gate.consumer_verdict() routes new tickets to a live
+        # fallback: a documented pause with a resume date is not a 6-hourly
+        # failure, and paging it is the false-alarm scar above.
+        if kind in ("paused", "paused_consumer"):
             continue
         prev = state.get(label, {})
         kind_changed = prev.get("kind") != kind

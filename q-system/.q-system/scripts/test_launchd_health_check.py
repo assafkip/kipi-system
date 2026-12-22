@@ -166,9 +166,21 @@ _pc_ghost_rows = [p for p in _pc_problems if p[0] == _pc_ghost]
 check("a named paused consumer with no plist still gets one red row",
       [(p[1], "consumer" in p[2]) for p in _pc_ghost_rows],
       [("paused_consumer", True)])
-check("the red row reaches the ping path, unlike an ordinary pause",
+# The red row stays visible in the report, but it does not page: the ticket
+# gate routes new tickets around the paused consumer, so a 6-hourly page for
+# a deliberate, documented pause is noise. A real dark job still gets through.
+check("a paused consumer is visible but never paged",
       wd.problems_to_ping([(_pc_label, "paused_consumer", wd.PAUSED_CONSUMER_DETAIL)], {}, now),
-      [(_pc_label, "paused_consumer", wd.PAUSED_CONSUMER_DETAIL)])
+      [])
+check("a paused consumer stays silent even after the TTL",
+      wd.problems_to_ping([(_pc_label, "paused_consumer", wd.PAUSED_CONSUMER_DETAIL)],
+                          {_pc_label: {"pinged_at": 0, "kind": "paused_consumer"}}, now),
+      [])
+check("a real dark job still pages alongside a paused consumer",
+      wd.problems_to_ping([(_pc_label, "paused_consumer", wd.PAUSED_CONSUMER_DETAIL),
+                           ("dark-one", "not_loaded", "installed but not running")],
+                          {}, now),
+      [("dark-one", "not_loaded", "installed but not running")])
 
 # --- dry-run flag parsing (ASK-181) ------------------------------------------
 # THE REPRODUCER: the old test was `"--dry" in sys.argv`, an exact string match, so
