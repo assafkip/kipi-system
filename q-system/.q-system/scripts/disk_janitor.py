@@ -57,8 +57,10 @@ of an age gate:
                           file, newest write over 6h. REPORT-ONLY until
                           "session_scratch_apply": true in disk-janitor.json.
   FLOOR TRIGGER           --floor-check (launchd com.kipi.disk-janitor-floor, every
-                          5 min) runs --apply when free space is under FLOOR_GB, at
-                          most once per FLOOR_COOLDOWN_S unless under HARD_FLOOR_GB.
+                          5 min) runs --apply when free space is under low_disk_gb(),
+                          LOW_DISK_ABOVE_STOP_GB over the fleet's stop (ASK-7790), at
+                          most once per FLOOR_COOLDOWN_S, plus once on the way under the
+                          stop; under HARD_FLOOR_GB on every check.
 
 ASK-4229 (2026-11-09): a killed proof script left a 5.4 GB tmp-mkdtemp dir that the
 1-day gate protected while the disk sat at 190 MiB free. Rule tmp-mkdtemp now
@@ -98,6 +100,22 @@ DAY = 86400.0
 # both detectors file a ticket daily for one condition. FLOOR_GB is only the
 # fallback when the read fails.
 FLOOR_GB = 5.0
+# ASK-7790: the low-disk run starts this far ABOVE the level that stops the fleet.
+# It used to start at the stop itself, so on 2026-12-22 the disk went 11 -> 7 GB in 17
+# minutes with 4.5 GB of junk standing and nothing ran. Read from the log of 725 apply
+# runs, 2026-11-09 to 2026-12-22: over the hour between two runs (FLOOR_COOLDOWN_S)
+# free space fell at most 3.7 GB in 95% of 616 pairs and 5.2 GB in 98%. So 5 GB of
+# head start covers the hour in about 49 of 50; the rest are caught by the extra run
+# floor_check makes on the way under the stop. More buys little: a median run frees
+# 0 GB, so starting at 15 would add runs, not space.
+LOW_DISK_ABOVE_STOP_GB = 5.0
+# The idle bound of the low-disk run for test and build scratch. The longest writer is
+# an OpenCode build, bounded at 30 minutes; what a process holds is kept at any age.
+LOW_DISK_IDLE_DAYS = 6.0 / 24
+
+
+def low_disk_gb(stop_gb):
+    return stop_gb + LOW_DISK_ABOVE_STOP_GB
 
 
 def _floor_script_dirs():
@@ -224,10 +242,10 @@ class Rule(object):
     def __init__(self, name, parents, kind="dir", match=r".*", min_age_days=7,
                  git_gate=False, open_files_gate=False, recursive=False, note="",
                  parent_match=None, gate=None, apply_switch=None, floor_min_age_days=None, wt_child=None, unlock=False,
-                 shared_probe=None, ignored_dirty=False, listed=None):
+                 shared_probe=None, ignored_dirty=False, listed=None, floor_gate=None):
         self.name = name
         self.parents = parents
-        self.kind = kind                    # "dir" or "file"
+        self.kind = kind                    # "dir", "file" or "any"
         self.match = re.compile(match)
         self.min_age_days = float(min_age_days)
         # ASK-4229: the age a target must reach when the FLOOR trigger runs. None
@@ -261,6 +279,9 @@ class Rule(object):
         # Without it reaper-orphans walked and logged 3,137 dirs per run under
         # /private/tmp to find 7. The other gates still run on what it lists.
         self.listed = listed
+        # ASK-7790: a second gate, same contract as `gate`, that only the low-disk run
+        # asks: it takes younger targets, so it keeps more. The daily run is unchanged.
+        self.floor_gate = floor_gate
 
 
 def finished_pr_gate(ctx, path):
@@ -676,6 +697,15 @@ TEST_TEMP_PREFIXES = (
     ("started-window-", "q-system/.q-system/scripts/test/test_started_window_evidence.py"),
     ("arm-new-jobs-", "q-system/.q-system/scripts/test/test-updater-arms-new-jobs.py"),
     ("kipi-model-gate-pytest-", "plugins/kipi-core/voiceloop/model_gate.py"),
+    ("kipi-triage-health-suite-", "q-system/.q-system/tests/test_linear_triage_health.py"),
+    ("ask777-guard-", "q-system/.q-system/tests/test_token_guard_subagent_reset.py"),
+    ("headless-conn-", "q-system/.q-system/tests/test_headless_connectors.py"),
+    ("rlg-", "q-system/.q-system/scripts/test_ruling_lands_gate.py"),
+    ("mtr-home-", "q-system/.q-system/scripts/test_memory_triage.py"),
+    ("mtr-code-", "q-system/.q-system/scripts/test_memory_triage.py"),
+    ("mre-home-", "q-system/.q-system/scripts/test_memory_rule_enforcement.py"),
+    ("mre-ahome-", "q-system/.q-system/scripts/test_memory_rule_enforcement.py"),
+    ("mre-mut-", "q-system/.q-system/scripts/test_memory_rule_enforcement.py"),
 )
 TEST_TEMP_RE = r"^(?:%s)" % "|".join(re.escape(p) for p, _ in TEST_TEMP_PREFIXES)
 # model_gate.py names its folder after the pytest process that owns it.
@@ -689,10 +719,46 @@ def test_temp_gate(ctx, path):
     m = _PID_NAMED_RE.match(os.path.basename(path))
     if m and _pid_alive(int(m.group(1))):
         return ("skip-pid-live", "its creator pid %s is running" % m.group(1))
+    return holds_git_gate(ctx, path)
+
+
+def holds_git_gate(ctx, path):
+    """Keep a target with a .git file or dir at any depth."""
     for root, dirs, files in os.walk(path, followlinks=False):
         if ".git" in dirs or ".git" in files:
             return ("skip-git", "holds a .git at %s" % os.path.relpath(root, path))
     return None
+
+
+def registered_worktree_gate(ctx, path):
+    """tmp-mkdtemp under low disk: keep a folder that holds a worktree registered in a
+    repo OUTSIDE it. Not holds_git_gate: these are mostly test fixtures, a repo and its
+    own worktree in one mkdtemp (60 of 923 idle ones on 2026-12-22), and the low-disk
+    run already took them at 2 hours."""
+    real = os.path.realpath(path)
+    for root, _dirs, files in os.walk(real, followlinks=False):
+        repo = parent_repo_of_worktree(root) if ".git" in files else None
+        if repo and os.path.isdir(repo) and not (os.path.realpath(repo) + os.sep).startswith(real + os.sep):
+            return ("skip-worktree", "holds a worktree of %s at %s" % (repo, os.path.relpath(root, real)))
+    return None
+
+
+OPENCODE_TMP_DAYS = 1.0     # the daily run's age for an entry of T/opencode
+
+
+def opencode_tmp_gate(ctx, path):
+    """opencode-tmp: keep an entry that holds a .git, or that was put there within the
+    run's age bound. The age gate reads mtimes, and `cp -Rp` and tar carry the old ones over,
+    so a tree a running build copied a minute ago reads weeks old. ctime cannot be set."""
+    try:
+        idle = (ctx.now - os.lstat(path).st_ctime) / DAY
+    except OSError as e:
+        return ("skip-unreadable", str(e))
+    # The same bound as the run's own age gate (PR 1476 review: six hours in both runs
+    # let the daily one take a tree copied seven hours ago).
+    if idle < (LOW_DISK_IDLE_DAYS if ctx.trigger == "floor" else OPENCODE_TMP_DAYS):
+        return ("skip-new-copy", "old mtimes, but put here %.1fh ago" % (idle * 24))
+    return holds_git_gate(ctx, path)
 
 
 RULES = [
@@ -701,16 +767,24 @@ RULES = [
     # up in the open-file census; one it merely remembers the path of and
     # revisits after a day is the accepted residual.
     Rule("tmp-mkdtemp", ["{TMP}/T"], match=r"^tmp[a-z0-9_]{6,}$", min_age_days=1,
-         floor_min_age_days=2.0 / 24,
+         floor_min_age_days=2.0 / 24, floor_gate=registered_worktree_gate,
          note="python tempfile.mkdtemp leak; 2026-09-10 burst: 8,776 dirs, 16.7 GB"),
     Rule("tmp-pymp", ["{TMP}/T"], match=r"^pymp-", min_age_days=1,
          note="multiprocessing temp dirs left by killed workers"),
-    # ASK-7790: one day untouched in both triggers, never shorter under the floor:
-    # these are fixtures a running suite may still read, and a day is the bound the
-    # 2026-12-22 cleanup used by hand.
+    # ASK-7790: a day in the daily run. It was a day under low disk too, because a
+    # running suite may still read its fixtures. Six hours without one write is 12
+    # times the longest build bound and a held folder is kept by the census, while
+    # the day-long wait kept 2.3 GB of idle folders standing on 2026-12-22.
     Rule("tmp-test-prefixes", ["{TMP}/T"], match=TEST_TEMP_RE, min_age_days=1,
-         gate=test_temp_gate,
+         floor_min_age_days=LOW_DISK_IDLE_DAYS, gate=test_temp_gate,
          note="ASK-7790: temp folders of named tests; TEST_TEMP_PREFIXES names each creator"),
+    # ASK-7790: what OpenCode builds write to their own temp folder: run logs, notes,
+    # __pycache__, merged trees; 80,914 idle files, 1.7 GB on 2026-12-22. One top-level
+    # entry at a time, never file by file: deleting the old files of a tree a build is
+    # using leaves it a tree with holes. T/opencode itself is the parent, never a target.
+    Rule("opencode-tmp", ["{TMP}/T/opencode"], kind="any", min_age_days=OPENCODE_TMP_DAYS,
+         floor_min_age_days=LOW_DISK_IDLE_DAYS, gate=opencode_tmp_gate,
+         note="ASK-7790: scratch of finished OpenCode builds"),
     # ORDER MATTERS (codex review, PR 841): this must run before tmp-mktemp-shell. That rule
     # matches the same dirs at 7 days and rmtrees them without pruning the repo
     # registration behind wt/, which leaves a stale .git/worktrees entry.
@@ -727,8 +801,10 @@ RULES = [
     # ASK-5443: gate + wt_child. The gate keeps a parked checkout git cannot vouch for;
     # wt_child prunes the .git/worktrees entry of a clean wt/ it does delete.
     Rule("tmp-mktemp-shell", ["{TMP}/T"], match=r"^tmp\.[A-Za-z0-9]{6,}$", min_age_days=7,
-         gate=mktemp_shell_gate, wt_child="wt",
-         note="shell mktemp -d dirs; 7 days because agent jobs park worktrees here"),
+         floor_min_age_days=LOW_DISK_IDLE_DAYS, gate=mktemp_shell_gate,
+         floor_gate=holds_git_gate, wt_child="wt",
+         note="shell mktemp -d dirs; 7 days because agent jobs park worktrees here, so "
+              "the low-disk run (6 h, ASK-7790) keeps any with a .git at any depth"),
     # ASK-3976. The old rule targeted the PARENT folder with an open-files gate. The
     # parent always holds the live clone, so it skipped every day from 2026-09-29.
     # Each clone is a child now, and lsof cannot gate it: every clone's main binary
@@ -1235,8 +1311,8 @@ def consider(ctx, rule, parent, path):
         ctx.bump(rule.name, "skip-open-files")
         ctx.log(rule.name, path, "skip", reason="open files")
         return "skip"
-    if rule.gate is not None:
-        verdict = rule.gate(ctx, path)
+    for gate in (rule.gate, rule.floor_gate if ctx.trigger == "floor" else None):
+        verdict = gate(ctx, path) if gate is not None else None
         if verdict is not None:
             ctx.bump(rule.name, verdict[0])
             ctx.log(rule.name, path, "skip", reason=verdict[1])
@@ -1592,12 +1668,16 @@ def main(argv=None):
     g.add_argument("--dry", action="store_true", help="plan only (default)")
     g.add_argument("--apply", action="store_true", help="delete")
     g.add_argument("--floor-check", action="store_true",
-                   help="run --apply only when free space is under --floor-gb (launchd, every 5 min)")
+                   help="run --apply only when free space is under low_disk_gb(--floor-gb) (launchd, every 5 min)")
+    ap.add_argument("--low-disk", action="store_true",
+                    help="with --dry: plan with the ages and gates of the low-disk run")
     ap.add_argument("--rules", default="", help="comma-separated subset of rule names")
     ap.add_argument("--list", action="store_true", help="print the rules and exit")
     ap.add_argument("--json", action="store_true", help="print the summary as JSON")
-    ap.add_argument("--floor-gb", type=float, default=None)
+    ap.add_argument("--floor-gb", type=float, default=None, help="the fleet's stop (default: its config)")
     args = ap.parse_args(argv)
+    if args.low_disk and (args.apply or args.floor_check):
+        ap.error("--low-disk is a plan; it goes with --dry only")
     if args.floor_gb is None:
         args.floor_gb = floor_gb()
 
@@ -1607,6 +1687,8 @@ def main(argv=None):
                 r.name, r.kind, "%gd" % r.min_age_days, r.git_gate, r.open_files_gate, ", ".join(r.parents)))
         print("%-26s rows idle>=%gh (opencode_idle_hours)  ~/.local/share/opencode/opencode.db" % (
             OPENCODE_EVENTS, OPENCODE_IDLE_HOURS))
+        print("low-disk run starts under %g GB free (the fleet stops at %g GB)" % (
+            low_disk_gb(args.floor_gb), args.floor_gb))
         return 0
 
     wanted = [s.strip() for s in args.rules.split(",") if s.strip()]
@@ -1620,7 +1702,7 @@ def main(argv=None):
     if args.floor_check:
         return floor_check(args, rules)
     if not args.apply:
-        return run_janitor("dry", rules, args)
+        return run_janitor("dry", rules, args, trigger="floor" if args.low_disk else "run")
     lock = take_lock(_home())
     if lock is None:
         _locked(_home())
@@ -1639,8 +1721,9 @@ def _locked(home):
 
 def floor_check(args, rules):
     """The floor trigger. Cheap when there is room: one statvfs and a lock, no
-    census, no log line. Under the floor it runs a full --apply at most once per
-    FLOOR_COOLDOWN_S; under HARD_FLOOR_GB it runs on every check."""
+    census, no log line. Under low_disk_gb() it runs a full --apply at most once per
+    FLOOR_COOLDOWN_S; under HARD_FLOOR_GB it runs on every check. A run that started
+    above the fleet's stop does not hold back the first one under it (ASK-7790)."""
     home = _home()
     lock = take_lock(home)
     if lock is None:
@@ -1650,12 +1733,14 @@ def floor_check(args, rules):
         state = load_floor_state(home)
         if free < 0:
             return 0
-        if free >= args.floor_gb:
+        if free >= low_disk_gb(args.floor_gb):
             return 0
         last = float(state.get("last_floor_run") or 0)
-        if free >= HARD_FLOOR_GB and _now() - last < FLOOR_COOLDOWN_S:
+        crossed = free < args.floor_gb <= float(state.get("last_floor_free_gb") or 0)
+        if free >= HARD_FLOOR_GB and not crossed and _now() - last < FLOOR_COOLDOWN_S:
             return 0
         state["last_floor_run"] = _now()
+        state["last_floor_free_gb"] = round(free, 2)
         state["memory_cause"] = memory_cause()   # ASK-7790: a field, never a ticket
         save_floor_state(home, state)
         return run_janitor("apply", rules, args, trigger="floor")
@@ -1683,14 +1768,21 @@ def run_janitor(mode, rules, args, trigger="run"):
                "bytes": total_bytes, "errors": ctx.errors, "rules": ctx.counts,
                "report_only_targets": n_report, "report_only_bytes": ctx.report_bytes,
                "shared_bytes_not_freed": ctx.shared_bytes, "opencode": oc_line}
+    cause = ""
+    if ctx.trigger == "floor":
+        # ASK-7790: a low disk opens no ticket, so this line is where its cause is read.
+        cause = "low-disk run starts under %g GB, fleet stops at %g GB; %s" % (
+            low_disk_gb(args.floor_gb), args.floor_gb, memory_cause())
+        summary["low_disk"] = cause
     _append_json(ctx.log_path, {"ts": _iso(time.time()), "summary": summary})
 
     if args.json:
         print(json.dumps(summary, indent=2, sort_keys=True))
     else:
         verb = "deleted" if ctx.mode == "apply" else "would delete"
-        print("disk-janitor %s run %s (%s): %s %d targets, %.2f GB (du-measured); free %.1f -> %.1f GB" % (
-            ctx.mode, ctx.run_id, ctx.trigger, verb, n_delete, total_bytes / 1e9, before, after))
+        print("disk-janitor %s run %s (%s): %s %d targets, %.2f GB (du-measured); free %.1f -> %.1f GB%s" % (
+            ctx.mode, ctx.run_id, ctx.trigger, verb, n_delete, total_bytes / 1e9, before, after,
+            "; " + cause if cause else ""))
         for name in sorted(ctx.counts):
             c = ctx.counts[name]
             extra = ""
