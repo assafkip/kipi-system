@@ -1,0 +1,70 @@
+{
+ "decision": {
+  "kind": "BLOCKED-ON",
+  "rca": "~/.local/state/kipi/jobs/com.kipi.cap-ladder/kipi-system/q-system/output/lesson-candidates/rca-cap-ask-7323-reviewcap-2026-12-21.md",
+  "refused": [],
+  "target": "https://github.com/assafkip/kipi-system/pull/1408",
+  "target_kind": "pr"
+ },
+ "delta_reviewed": {
+  "assafkip/kipi-system#1304": {
+   "arm": "armed",
+   "arm_tries": 1,
+   "at": "2026-12-21T19:13:20.591141+00:00",
+   "head": "740501049d9fcc0cdb9999b76ad81d8c7be7da44",
+   "rc": 0
+  }
+ },
+ "handled": [
+  "reviewcap:assafkip/kipi-system#1408"
+ ],
+ "held": false,
+ "history": [
+  {
+   "at": "2026-12-21T20:18:20.521038+00:00",
+   "new_pr": "https://github.com/assafkip/kipi-system/pull/1356",
+   "rca": "~/.local/state/kipi/jobs/com.kipi.cap-ladder/kipi-system/q-system/output/lesson-candidates/rca-cap-ask-7323-reviewcap-2026-12-21.md",
+   "rung": 1,
+   "sigs": [
+    "reviewcap:assafkip/kipi-system#1355"
+   ]
+  },
+  {
+   "at": "2026-12-21T23:56:23.323632+00:00",
+   "head": "e9e6e3a8b4e3c4badac87256a0013e62cb932f4e",
+   "new_pr": "https://github.com/assafkip/kipi-system/pull/1387",
+   "rca": "~/.local/state/kipi/jobs/com.kipi.cap-ladder/kipi-system/q-system/output/lesson-candidates/rca-cap-ask-7323-reviewcap-2026-12-21.md",
+   "rung": 2,
+   "sigs": [
+    "reviewcap:assafkip/kipi-system#1356"
+   ]
+  },
+  {
+   "at": "2026-12-22T02:16:29.708284+00:00",
+   "head": "",
+   "new_pr": "https://github.com/assafkip/kipi-system/pull/1408",
+   "rca": "~/.local/state/kipi/jobs/com.kipi.cap-ladder/kipi-system/q-system/output/lesson-candidates/rca-cap-ask-7323-attempts-2026-12-21.md",
+   "rung": 3,
+   "sigs": [
+    "attempts:2026-12-22T01:38:21Z"
+   ]
+  }
+ ],
+ "last_at": "2026-12-22T02:51:17.708119+00:00",
+ "reentered_on": "(a) blocker https://github.com/assafkip/kipi-system/pull/1408 closed",
+ "rung": 4,
+ "snapshot": {
+  "desc_hash": "7aa1c28417e66449",
+  "files": [
+   ".prd-os/receipts.jsonl",
+   "q-system/.q-system/scripts/alert-to-linear.py",
+   "q-system/.q-system/scripts/fleet_door.py",
+   "q-system/.q-system/scripts/launchd-health-check.py",
+   "q-system/.q-system/scripts/linear-alert-triage.py",
+   "q-system/.q-system/scripts/linear-dor-drafter.py",
+   "q-system/.q-system/tests/test_ask_7323_dor_inflow.py"
+  ],
+  "main_sha": "181da266f36289ae08cda4e94176ac6d2f286d3c",
+  "model_fp": "11b6963cf47453bf"
+ }
+}

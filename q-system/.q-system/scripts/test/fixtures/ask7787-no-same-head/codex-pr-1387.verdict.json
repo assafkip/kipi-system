@@ -1,0 +1,19 @@
+{
+ "carried_from": 1356,
+ "degraded": true,
+ "derived": "REQUEST CHANGES",
+ "engine": "codex",
+ "head_sha": "e9e6e3a8b4e3c4badac87256a0013e62cb932f4e",
+ "invoker": "manual",
+ "issue": "ASK-7323",
+ "pr": 1387,
+ "review": "~/.config/kipi/pr-reviews/codex/assafkip_kipi-system__pr-1356-20261221-152515.md",
+ "reviewed_by": "claude-opus-5",
+ "round": 2,
+ "source": "findings",
+ "stated": "REQUEST CHANGES",
+ "ts": "2026-12-21T23:55:06Z",
+ "usable": true,
+ "usable_round": 3,
+ "verdict": "REQUEST CHANGES"
+}

@@ -1,0 +1,308 @@
+#!/usr/bin/env python3
+"""cap-ladder.py opens no PR at a head a closed PR already had, and keeps the open PR (ASK-7787).
+
+Scar, 2026-12-21, ASK-7323 on sana/ask-7323 at e9e6e3a8: PR 1356, then 1387 (rung 2), then
+1408 (rung 3, after the worker's WIP release closed 1387, so climb() had no open
+predecessor), then 1412 (a BLOCKED-ON re-entry through release()). Four PR numbers, one
+sha, three primary reviews of it, and 1356's second-seat REQUEST CHANGES replaced by an
+empty verdict on 1408. Of 45 ladder successors in 14 days, 0 of the 21 that never moved
+off the old head merged. Two rounds carried review state to the successor; this file pins
+the other answer: no successor at an unchanged head at all.
+
+The state row and the verdict records in fixtures/ask7787-no-same-head/ are the real ones
+from ~/.local/state/kipi/cap-ladder/state.json and ~/.config/kipi/pr-reviews, home shortened.
+The harness (fake gh, ledger, sync, fable) is test_cap_ladder.py's own.
+
+RED ON MAIN: CAP_LADDER_TEST_ROOT=<main scripts dir> python3 <this file>.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+FIX = HERE / "fixtures" / "ask7787-no-same-head"
+spec = importlib.util.spec_from_file_location("tcl_harness", HERE / "test_cap_ladder.py")
+T = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(T)
+LADDER = T.LADDER
+SLUG, KEY, BR = "assafkip/kipi-system", "assafkip_kipi-system", "sana/ask-7323"
+E9 = "e9e6e3a8b4e3c4badac87256a0013e62cb932f4e"
+NEW = "f" * 40
+FAILS: list = []
+
+
+def check(name: str, ok: bool, detail=None) -> None:
+    print(("  ok   " if ok else "  FAIL ") + name)
+    if not ok:
+        FAILS.append(name)
+        print("      ", str(detail)[-900:])
+
+
+def pr(n: int, state: str, head: str = E9, body: str = "") -> dict:
+    return {"number": n, "headRefName": BR, "headRefOid": head, "title": "fix (ASK-7323)",
+            "baseRefName": "main", "url": f"https://github.com/{SLUG}/pull/{n}", "state": state, "body": body}
+
+
+def real_row(upto_rung: int) -> dict:
+    """The real ASK-7323 ladder row, cut back to the moment after rung `upto_rung`."""
+    row = json.loads((FIX / "state-ASK-7323.json").read_text())
+    row["history"] = [h for h in row["history"] if h["rung"] <= upto_rung]
+    row["rung"] = upto_rung
+    last = row["history"][-1]
+    row["handled"] = list(last["sigs"])
+    for k in ("decision", "reentered_on", "held", "delta_reviewed"):
+        row.pop(k, None)
+    return row
+
+
+def setup(td: str, prs: list, row: dict, cap_on: int | None = None, attempts: bool = False) -> dict:
+    t = Path(td)
+    env = T.make_world(t)
+    env["CAP_TEST_NO_REWORK"] = "1"          # these cases model the head exactly
+    env["CAP_LADDER_TARGETS"] = json.dumps([{"slug": SLUG, "project": "kipi-system", "path": str(t / "repo")}])
+    env["CAP_LADDER_REVIEWER"] = f"{sys.executable} {t}/bin/reviewer"
+    (t / "repo").mkdir()
+    (t / "bin/reviewer").write_text("import json,os,sys\n"
+                                    "open(os.environ['W']+'/reviewer.log','a').write(json.dumps(sys.argv[1:])+'\\n')\n")
+    (t / "gh-world.json").write_text(json.dumps({SLUG: prs, "branches": {BR: 3}, "branch_heads": {BR: E9},
+                                                 "branch_files": ["q-system/a.py"], "main_sha": "m1"}))
+    lin = json.loads((t / "linear.json").read_text())
+    lin["ASK-7323"] = dict(lin["ASK-1"], title="DoR drafter (ASK-7323)")
+    (t / "linear.json").write_text(json.dumps(lin))
+    (t / "state").mkdir(exist_ok=True)
+    (t / "state/state.json").write_text(json.dumps({"ASK-7323": row}))
+    for name in ("pr-1356", "pr-1387", "pr-1408"):
+        (t / "reviews" / f"{KEY}__{name}.verdict.json").write_text((FIX / f"{name}.verdict.json").read_text())
+    (t / "reviews/codex").mkdir(exist_ok=True)
+    for name in ("pr-1356", "pr-1387"):
+        (t / "reviews/codex" / f"{KEY}__{name}.verdict.json").write_text((FIX / f"codex-{name}.verdict.json").read_text())
+    if cap_on:
+        (t / "reviews" / f".round-cap-{KEY}-pr-{cap_on}").write_text("")
+    if attempts:
+        for _ in range(3):
+            T.led(env, "bump-attempt", "ASK-7323", "no code change (converge exit-5)")
+    return env
+
+
+def records(td: str) -> dict:
+    return {p.name: p.read_bytes() for p in sorted(Path(td, "reviews").rglob("*.verdict.json"))}
+
+
+def lines(td: str, name: str) -> list:
+    p = Path(td) / f"{name}.log"
+    return [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
+
+
+def created(td: str) -> list:
+    return [c for c in lines(td, "gh") if c[:2] == ["pr", "create"]]
+
+
+def closed(td: str) -> list:
+    return [c for c in lines(td, "gh") if c[:2] == ["pr", "close"]]
+
+
+def state(td: str) -> dict:
+    return json.loads(Path(td, "state/state.json").read_text()).get("ASK-7323") or {}
+
+
+def raised(env: dict) -> list:
+    return T.raised_prs(env)
+
+
+def ladder(env: dict, script: Path) -> str:
+    return T.ladder(env, "--apply", script=script)
+
+
+def case_1408(script: Path) -> bool:
+    """Rung 3 after the worker closed 1387: the branch is at the head 1387 closed at, so no PR."""
+    with tempfile.TemporaryDirectory() as td:
+        env = setup(td, [pr(1356, "CLOSED"), pr(1387, "CLOSED")], real_row(2), attempts=True)
+        before = records(td)
+        out = ladder(env, script)
+        ok = (not created(td) and state(td).get("rung") == 3 and records(td) == before
+              and "PR #1387" in out and E9[:10] in out)
+        if script == LADDER:
+            check("1408: rung 3 is taken on the attempts cap", state(td).get("rung") == 3, out)
+            check("1408: no PR opens at e9e6e3a8, the head 1387 closed at", not created(td), created(td))
+            check("1408: the log names the closed PR and the head", "PR #1387" in out and E9[:10] in out, out)
+            check("1408: the ticket is requeued for the worker",
+                  any(c[:2] == ["requeue", "ASK-7323"] for c in lines(td, "sync")), lines(td, "sync"))
+            check("1408: 1356's REQUEST CHANGES and every record are byte-identical", records(td) == before)
+            check("1408: no review of e9e6e3a8 ran", not lines(td, "reviewer"), lines(td, "reviewer"))
+        return ok
+
+
+def case_1412(script: Path) -> bool:
+    """The BLOCKED-ON re-entry (release()) on 1408 closed: same head, so no PR either."""
+    with tempfile.TemporaryDirectory() as td:
+        row = json.loads((FIX / "state-ASK-7323.json").read_text())
+        row["held"] = True
+        row.pop("reentered_on", None)
+        env = setup(td, [pr(1356, "CLOSED"), pr(1387, "CLOSED"), pr(1408, "CLOSED")], row)
+        out = ladder(env, script)
+        if script == LADDER:
+            check("1412: the blocker closing re-enters ASK-7323", "re-entered" in out, out)
+            check("1412: no PR opens at e9e6e3a8 on re-entry", not created(td), created(td))
+        return "re-entered" in out and not created(td)
+
+
+def case_kept(script: Path) -> bool:
+    """1387 shape: the open capped PR is kept, gets the one ladder round, and a second cap waits."""
+    with tempfile.TemporaryDirectory() as td:
+        env = setup(td, [pr(1356, "CLOSED"), pr(1387, "OPEN")], real_row(1), cap_on=1387)
+        before = records(td)
+        out1 = ladder(env, script)
+        first = (not created(td) and not closed(td) and raised(env) == [1387]
+                 and state(td).get("rung") == 2 and records(td) == before)
+        if script == LADDER:
+            check("1387: rung 2 is taken", state(td).get("rung") == 2, out1)
+            check("1387: the open PR is not closed and no successor opens", not closed(td) and not created(td),
+                  lines(td, "gh"))
+            check("1387: the one ladder round goes to #1387", raised(env) == [1387], raised(env))
+            check("1387: its REQUEST CHANGES records are untouched", records(td) == before)
+            check("1387: the history names the kept PR and its head",
+                  state(td)["history"][-1].get("pr") == 1387 and state(td)["history"][-1].get("head") == E9,
+                  state(td)["history"][-1])
+        T.reset(env)
+        T.at(env, 1)                          # past the 20 h handled memory
+        out2 = ladder(env, script)
+        second = state(td).get("rung") == 2 and raised(env) == [1387] and not lines(td, "reviewer")
+        if script == LADDER:
+            check("1387: a cap at the same head on the kept PR waits, no rung 3", state(td).get("rung") == 2, out2)
+            check("1387: the second run writes nothing to the ticket", not lines(td, "sync"), lines(td, "sync"))
+            check("1387: no second raise and no review of the same sha", second, (raised(env), lines(td, "reviewer")))
+        return first and second
+
+
+def case_kept_attempts(script: Path) -> bool:
+    """A worker attempts cap on the kept PR at the same head is an attempt that ran: it climbs."""
+    with tempfile.TemporaryDirectory() as td:
+        env = setup(td, [pr(1356, "CLOSED"), pr(1387, "OPEN")], dict(real_row(2), handled=["reviewcap:x"]),
+                    attempts=True)
+        st = json.loads(Path(td, "state/state.json").read_text())
+        st["ASK-7323"]["history"][-1].update(pr=1387, new_pr="")
+        Path(td, "state/state.json").write_text(json.dumps(st))
+        out = ladder(env, script)
+        ok = state(td).get("rung") == 3 and not created(td)
+        if script == LADDER:
+            check("attempts on the kept PR at the same head climbs to rung 3", ok, out)
+        return ok
+
+
+def case_kept_moved(script: Path) -> bool:
+    """The kept PR got its round at the rung; a cap at its new head is the next rung, no second raise."""
+    with tempfile.TemporaryDirectory() as td:
+        env = setup(td, [pr(1356, "CLOSED"), pr(1387, "OPEN", head=NEW)], real_row(2), cap_on=1387)
+        T.world(env, branch_heads={BR: NEW})
+        st = json.loads(Path(td, "state/state.json").read_text())
+        st["ASK-7323"]["history"][-1].update(pr=1387, new_pr="")      # a kept-PR row, as climb writes it now
+        Path(td, "state/state.json").write_text(json.dumps(st))
+        out = ladder(env, script)
+        ok = state(td).get("rung") == 3 and raised(env) == [1387] and not lines(td, "reviewer")
+        if script == LADDER:
+            check("kept PR capped at its new head: rung 3, its rung round is not given twice", ok,
+                  (out, raised(env), lines(td, "reviewer")))
+        return ok
+
+
+def case_new_head(script: Path) -> bool:
+    """1387 closed by the worker, which then opened 1420 at a new head, capped on arrival."""
+    with tempfile.TemporaryDirectory() as td:
+        env = setup(td, [pr(1356, "CLOSED"), pr(1387, "CLOSED"), pr(1420, "OPEN", head=NEW)],
+                    real_row(2), cap_on=1420)
+        T.world(env, branch_heads={BR: NEW})
+        out = ladder(env, script)
+        ok1 = (raised(env) == [1420] and state(td).get("rung") == 2
+               and any(c[:1] == ["1420"] for c in lines(td, "reviewer")))
+        if script == LADDER:
+            check("new head: PR #1420 gets one ladder round and one review, no rung spent", ok1,
+                  (out, raised(env), lines(td, "reviewer")))
+        T.reset(env)
+        T.at(env, 1)                          # past the 20 h handled memory
+        ladder(env, script)
+        ok2 = state(td).get("rung") == 3 and len(lines(td, "reviewer")) == 1    # rung 3 keeps #1420: its own round
+        if script == LADDER:
+            check("new head: still capped a day later is rung 3, never a second new-head review", ok2, (raised(env), lines(td, "reviewer")))
+        return ok1 and ok2
+
+
+def case_old_head_pr(script: Path) -> bool:
+    """1412 as it is now: open at e9e6e3a8 with the real rung-3 row (head ''): no round for that sha."""
+    with tempfile.TemporaryDirectory() as td:
+        env = setup(td, [pr(1356, "CLOSED"), pr(1387, "CLOSED"), pr(1408, "CLOSED"), pr(1412, "OPEN")],
+                    real_row(3), cap_on=1412)
+        out = ladder(env, script)
+        ok = 1412 not in raised(env) and not lines(td, "reviewer") and not created(td)
+        if script == LADDER:
+            check("1412: no ladder round and no review for a head a closed PR had", ok,
+                  (out, raised(env), lines(td, "reviewer")))
+        return ok
+
+
+def case_sweep_wired(script: Path) -> bool:
+    """main() still runs carry_sweep for a successor opened before this change (pins the call site)."""
+    with tempfile.TemporaryDirectory() as td:
+        body = "Ladder-successor: opened by cap-ladder.py\n\nResumes #1356. ASK-7323, rung 2."
+        env = setup(td, [pr(1356, "CLOSED"), pr(1499, "OPEN", body=body)], real_row(2))
+        env["CAP_LADDER_SEAT_STAMPS"] = str(Path(td) / "seat")
+        out = ladder(env, script)
+        p = Path(td, "reviews", f"{KEY}__pr-1499.verdict.json")
+        rec = json.loads(p.read_text()) if p.exists() else {}
+        ok = rec.get("carried_from") == 1356 and rec.get("verdict") == "REQUEST CHANGES"
+        if script == LADDER:
+            check("carry_sweep runs from main(): #1499 carries #1356's REQUEST CHANGES", ok, (out, rec))
+        return ok
+
+
+def case_head_fault(script: Path) -> bool:
+    """The branch head cannot be read: no PR opens and the cap stays for the next run."""
+    with tempfile.TemporaryDirectory() as td:
+        env = setup(td, [pr(1356, "CLOSED"), pr(1387, "CLOSED")], real_row(2), attempts=True)
+        T.world(env, head_fails=True)
+        out = ladder(env, script)
+        ok = not created(td) and state(td).get("rung") == 2 and "retries" in out
+        if script == LADDER:
+            check("a gh fault reading the branch head opens no PR and spends no rung", ok, out)
+        return ok
+
+
+def case_other_branch(script: Path) -> bool:
+    """A PR on another branch than the rung's gets no round from it."""
+    with tempfile.TemporaryDirectory() as td:
+        other = dict(pr(1430, "OPEN", head=NEW), headRefName="sana/ask-7323-x")
+        env = setup(td, [pr(1356, "CLOSED"), pr(1387, "CLOSED"), other], real_row(2), cap_on=1430)
+        st = json.loads(Path(td, "state/state.json").read_text())
+        st["ASK-7323"]["history"][-1]["branch"] = BR
+        Path(td, "state/state.json").write_text(json.dumps(st))
+        out = ladder(env, script)
+        # The rung itself may act on #1430 (a lane branch of the ticket); the new-head round may not.
+        ok = "is new work" not in out and not lines(td, "reviewer")
+        if script == LADDER:
+            check("a PR on another branch than the rung's is not given the rung's round", ok, out)
+        return ok
+
+
+CASES = [case_head_fault, case_other_branch, case_1408, case_1412, case_kept, case_kept_attempts, case_kept_moved, case_new_head,
+         case_old_head_pr, case_sweep_wired]
+
+
+def main() -> int:
+    root = os.environ.get("CAP_LADDER_TEST_ROOT")
+    script = Path(root) / "cap-ladder.py" if root else LADDER
+    if root:
+        res = {c.__name__: c(script) for c in CASES}
+        print(json.dumps(res))
+        return 0 if all(res.values()) else 1
+    for c in CASES:
+        c(LADDER)
+    print(("PASS" if not FAILS else "FAIL") + f": {len(FAILS)} failed")
+    return 1 if FAILS else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
