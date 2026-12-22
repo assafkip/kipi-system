@@ -943,26 +943,26 @@ def _redrive_module():
 def fleet_started(state_dir: str, identifier: str, started):
     """The newer of the start and the last fleet dispatch when the fleet started it, else None.
 
-    The fleet started it when the attempts ledger shows a fleet run (count or
-    rounds, ci-redrive.py fleet_ran) or the dispatcher confirmed a run no more than
-    DISPATCH_START_SLACK_S before the start (ci-redrive.py lane_live's own rule).
-    Only `state_dir`'s ledger and dispatch log are read, never the live default, so
-    a test's empty state dir proves nothing. Any failure reads None: the window then
-    applies, which is the old hold, never a new release.
+    The fleet started it when the dispatcher confirmed a run no more than
+    DISPATCH_START_SLACK_S before the start, or after it (ci-redrive.py lane_live's
+    own rule). A ledger row alone is NOT this start's evidence (PR #1437 round 1,
+    major): ASK-3678 had rounds 3 from a run 29h earlier, and a session lane started
+    it at 06:00Z; read as the fleet's start, a lane with no marker would get a second
+    writer after 2h. Only `state_dir`'s dispatch log is read, never the live default,
+    so a test's empty state dir proves nothing. Any failure reads None: the window
+    then applies, which is the old hold, never a new release.
     """
     if not state_dir or started is None:
         return None
     try:
         ci = _redrive_module()
-        ran = ci.fleet_ran(os.path.join(state_dir, ATTEMPTS_LEDGER_NAME), identifier)
         dispatched = ci.last_dispatch(identifier, os.path.join(state_dir, DISPATCH_LOG_NAME))
         slack = ci.DISPATCH_START_SLACK_S
     except Exception:  # noqa: BLE001 - no rule loaded, no release
         return None
-    by_dispatch = dispatched is not None and (started - dispatched).total_seconds() <= slack
-    if not (ran or by_dispatch):
+    if dispatched is None or (started - dispatched).total_seconds() > slack:
         return None
-    return max(started, dispatched) if dispatched is not None else started
+    return max(started, dispatched)
 
 
 # A STARTED TICKET THE FLEET NEVER RAN IS ABANDONED AFTER 6 QUIET HOURS (ASK-5845).
