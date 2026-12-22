@@ -204,7 +204,7 @@ else
       "THE DEFECT: no issueUpdate to sid-done for ASK-820. Ops: $(tr '\n' '|' < "$OPS" | cut -c1-900)"
 fi
 
-if grep '"op": "commentCreate"' "$OPS" | grep 'ASK-820' | grep -q 'last exit code = 0'; then
+if grep '"op": "commentCreate"' "$OPS" | grep 'ASK-820' | grep 'Verified with no repo change' | grep -q 'last exit code = 0'; then
   ok "the evidence is posted as a Linear comment on the issue"
 else
   bad "the evidence is posted as a comment" \
