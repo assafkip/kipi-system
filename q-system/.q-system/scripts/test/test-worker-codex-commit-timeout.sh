@@ -31,7 +31,11 @@ LIB="$WORK/lib.sh"
 {
   echo 'TS() { date -u +%Y-%m-%dT%H:%M:%SZ; }'
   echo 'say() { echo "$(TS) $*" | tee -a "$LOG"; }'
-  grep '^RUNNER_SENTINEL_EXCLUDES=' "$WORKER"
+  # The one sentinel list is a block since ASK-7806 (the cleared list feeds the
+  # excludes); a one-line grep lifted an empty array and 9 cases went red.
+  sed -n '/^RUNNER_DISPATCH_CLEARED=/,/^unset _s$/p' "$WORKER" | grep -q '^unset _s$' \
+    || { echo "FATAL: could not lift the sentinel list block from $WORKER" >&2; exit 1; }
+  sed -n '/^RUNNER_DISPATCH_CLEARED=/,/^unset _s$/p' "$WORKER"
   for f in manual_issue_run_bills_plan run_bounded reap_group commit_runner_edits tree_fingerprint edits_in_last_10m codex_runner_note; do
     body="$(lift "$f")"
     [ -n "$body" ] || { echo "FATAL: could not lift $f() from $WORKER" >&2; exit 1; }
