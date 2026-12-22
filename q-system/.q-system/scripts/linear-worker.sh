@@ -3103,13 +3103,50 @@ capped_rework_why() {
   reviewed="$(head_sha_from_record "$rec")"
   current="$(pr_head_sha "$pr")"
   [ -n "$reviewed" ] && [ -n "$current" ] || return 0
-  [ "$(_sha_norm "$reviewed")" != "$(_sha_norm "$current")" ] || return 0
+  if [ "$(_sha_norm "$reviewed")" = "$(_sha_norm "$current")" ]; then
+    # A DISPUTED HEAD (ASK-7814): the last rework answered every finding at this head
+    # with evidence and changed nothing. A rework here repeats that answer.
+    current="$(_sha_norm "$current")"
+    [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$issue" "disputed_${current:0:12}" "" 2>/dev/null)" = "True" ] || return 0
+    cap="$(wip_move_why "$issue" "$pr")"
+    case "$cap" in
+      cap\|*) printf "the last rework disputed the '%s' at PR #%s's head %s with evidence on the issue and changed nothing, and it is %s. cap-ladder.py's next rung reviews this head with a different reviewer (com.kipi.cap-ladder, every 2h)" \
+                "$verdict" "$pr" "${current:0:8}" "${cap#cap|}" ;;
+    esac
+    return 0
+  fi
   cap="$(wip_move_why "$issue" "$pr")"
   case "$cap" in
     cap\|*) printf "PR #%s's head %s has no review yet ('%s' was recorded at %s) and it is %s; a rework would answer findings already answered and its review would be refused. cap-ladder.py reviews this head (com.kipi.cap-ladder, every 2h)" \
               "$pr" "${current:0:8}" "$verdict" "${reviewed:0:8}" "${cap#cap|}" ;;
   esac
   return 0
+}
+
+# dispute_why <issue> <pr> <tree> <evidence>: rc 0 and a line when a rework round's
+# .sana-already-done is recorded as a dispute of the review at the PR's head, else
+# rc 1 (ASK-7814). A rework that finds a finding false had no exit: no code, the
+# round not counted, the next tick picked it again (PR #1429 round 3 named a
+# fixture that is on main and in the tree at the head). Only at the cap: below it
+# the worker's own review runs and reads the reply on the issue. The flag is
+# keyed by the head, so a new push ends it; capped_rework_why is its reader.
+dispute_why() {
+  local issue="$1" pr="$2" tree="$3" why="$4" head local_head dirty cap
+  head="$(_sha_norm "$(pr_head_sha "$pr")")"
+  local_head="$(_sha_norm "$(git -C "$tree" rev-parse HEAD 2>/dev/null)")"
+  [ -n "$head" ] && [ "$head" = "$local_head" ] || return 1
+  dirty="$(git -C "$tree" status --porcelain -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" 2>/dev/null)"
+  [ -z "$dirty" ] || return 1
+  cap="$(wip_move_why "$issue" "$pr")"
+  case "$cap" in cap\|*) ;; *) return 1 ;; esac
+  python3 "$LEDGER" "$ATTEMPTS" claim-flag "$issue" "disputed_${head:0:12}" >/dev/null 2>&1 </dev/null || true
+  python3 "$SYNC" progress "$issue" "Disputed the review of PR #$pr at head ${head:0:8}: the rework changed nothing because the findings do not hold. Evidence:
+
+$why
+
+**Next:** cap-ladder.py's next rung reviews this head with a different reviewer. The worker does not pick this PR again until its head moves." \
+    --agent sana >/dev/null 2>&1 </dev/null || true
+  printf "the rework disputed the review of PR #%s at head %s (evidence on the issue); cap-ladder.py's next rung reviews it with a different reviewer" "$pr" "${head:0:8}"
 }
 
 # --- THE WIP RELEASE (ASK-3866, RULE-2026-11-07-A) ---------------------------
@@ -4172,6 +4209,12 @@ Findings you disagree with are answered, never silently ignored -- a finding tha
 gets no response reads as a finding nobody read. \"I ran X and got Y\" is an answer;
 \"should be fine\" is not.
 
+IF NO FINDING HOLDS and you change nothing, write that evidence (each finding, the
+command you ran, its real output) to $TREE/.sana-already-done and stop. In a rework
+round at the review cap the worker records it as a dispute of this review, and
+cap-ladder.py has the head reviewed by a different reviewer. Ending with no diff and
+no file spends a run and changes nothing.
+
 The reviewer's own bar applies to your fixes too: a fix with no test that could
 have caught the bug is not a fix, it is a patch. Re-read what the reviewer said it
 tried and could NOT break, and do not regress those.
@@ -4590,6 +4633,13 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
       say "$ISSUE: .sana-already-done ignored, the run also wrote a refusal file and the refusal wins"
       ALREADY_DONE_WHY=""
     fi
+  fi
+  DISPUTED=""
+  if [ -n "$ALREADY_DONE_WHY" ] && [ -n "$EXISTING_PR" ] && DISPUTED="$(dispute_why "$ISSUE" "$EXISTING_PR" "$TREE" "$ALREADY_DONE_WHY")"; then
+    say "$ISSUE: $DISPUTED"
+    ALREADY_DONE_WHY=""
+  else
+    DISPUTED=""
   fi
   if [ -f "$TREE/.sana-blocked-capability" ]; then
     SENTINEL="$TREE/.sana-blocked-capability"; REFUSE_LABEL="blocked:capability"; REFUSE_KIND="capability"
@@ -5193,8 +5243,12 @@ print(int(d.get('$ISSUE',{}).get('rounds',0)))" 2>/dev/null || echo 0)"
     # from a hand run in the verdict record. It is set on the call rather than
     # exported once, so it cannot leak into an unrelated reviewer invocation.
     REVIEW_LOG_FROM=$(( $(wc -l < "$LOG" 2>/dev/null || echo 0) + 1 ))
-    KIPI_REVIEW_INVOKER=worker $REVIEWER_CMD "$PR_NUM" --issue "$ISSUE" --post --engine claude >>"$LOG" 2>&1
-    REVIEW_RC=$?
+    if [ -n "$DISPUTED" ]; then
+      say "$ISSUE: no review started this run: at the cap it would be refused, and the dispute waits on cap-ladder.py"; REVIEW_RC=0
+    else
+      KIPI_REVIEW_INVOKER=worker $REVIEWER_CMD "$PR_NUM" --issue "$ISSUE" --post --engine claude >>"$LOG" 2>&1
+      REVIEW_RC=$?
+    fi
     if [ "$REVIEW_RC" = "9" ]; then
       # The reviewer's RUNNER refused (PR #421 round 16, minor): the same account
       # Sana just used ran out between the two calls. env_halt makes converge exit
