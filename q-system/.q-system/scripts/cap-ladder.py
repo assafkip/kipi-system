@@ -2298,8 +2298,15 @@ def new_head_round(issue: str, pr: dict | None, slug: str, row: dict, last: dict
     if last.get("branch") and pr.get("headRefName") != last["branch"]:
         return ""
     n = int(pr["number"])
-    if last.get("pr") == n or str(last.get("new_pr") or "").rstrip("/").endswith(f"/pull/{n}"):
-        return ""        # the rung's own round went to this PR already
+    if last.get("pr") == n:
+        return ""        # the rung's own round went to this kept PR already
+    if str(last.get("new_pr") or "").rstrip("/").endswith(f"/pull/{n}"):
+        # A successor opened before this change got its raise at open, and the
+        # reviewer spent it on the old head (#1399 at b03d9d5b after rung 3): its
+        # record is AT the head the rung was taken on. That round reviewed no new
+        # work, so the first new head gets the round the rung meant to buy.
+        if str(review_record(REVIEWS, slug, n).get("head_sha") or "") != str(last.get("head") or "-"):
+            return ""
     key = f"{slug}#{n}@rung{last['rung']}"
     if key in (row.get("new_head_rounds") or []) or _raised_since(slug, n, str(last["at"])):
         return ""
@@ -2338,7 +2345,9 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     # A worker attempts cap is an attempt that ran and failed, so it climbs (ASK-7787):
     # with no successor any more, the PR a rung kept is the one an attempt worked on.
     attempted = any(s.startswith("attempts:") for s in sigs)
-    out = new_head_round(issue, pr, slug, row, last, apply, tgts, report, state, sigs)
+    # Only a review cap on arrival is the round a rung bought; an attempts cap is the
+    # worker's own stop on that new head, so it climbs (PR #1413 round 1, major).
+    out = "" if attempted else new_head_round(issue, pr, slug, row, last, apply, tgts, report, state, sigs)
     if out:
         return out
     if head and successor and last.get("head") == head and not attempted:

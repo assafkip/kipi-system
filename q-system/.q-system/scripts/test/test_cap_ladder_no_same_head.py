@@ -287,7 +287,69 @@ def case_other_branch(script: Path) -> bool:
         return ok
 
 
-CASES = [case_head_fault, case_other_branch, case_1408, case_1412, case_kept, case_kept_attempts, case_kept_moved, case_new_head,
+def case_1399_spent_round(script: Path) -> bool:
+    """#1399 (rung 3 successor) spent its raise on the old head b03d9d5b; a fix commit gets one round."""
+    with tempfile.TemporaryDirectory() as td:
+        t = Path(td)
+        env = _1399_world(td)
+        out = ladder(env, script)
+        st = json.loads((t / "state/state.json").read_text()).get("ASK-7787") or {}
+        ok = raised(env) == [1399] and st.get("rung") == 3 and len(lines(td, "reviewer")) == 1
+        if script == LADDER:
+            check("1399: a round spent on the rung's own head gives the fix commit one round, no rung 4", ok,
+                  (out, raised(env), lines(td, "reviewer")))
+        return ok
+
+
+def _1399_world(td: str) -> dict:
+    """The real ASK-7787 row after rung 3, #1399 moved to a fix commit and review-capped there."""
+    b03, br = "b03d9d5b6b3c4edaf81f2c46fa5e975b6d2ff1ce", "sana/ask-7787-dead-seat"
+    if True:
+        t = Path(td)
+        env = setup(td, [], real_row(2))
+        p = dict(pr(1399, "OPEN", head=NEW), headRefName=br, title="dead seat (ASK-7787)")
+        q = dict(pr(1398, "CLOSED", head=b03), headRefName=br)
+        T.world(env, **{SLUG: [q, p], "branches": {br: 3}, "branch_heads": {br: NEW}})
+        lin = json.loads((t / "linear.json").read_text())
+        lin["ASK-7787"] = dict(lin["ASK-1"], title="dead seat (ASK-7787)")
+        (t / "linear.json").write_text(json.dumps(lin))
+        row = json.loads((FIX / "state-ASK-7787.json").read_text())
+        row.update(handled=list(row["history"][-1]["sigs"]))
+        (t / "state/state.json").write_text(json.dumps({"ASK-7787": row}))
+        (t / "reviews" / f"{KEY}__pr-1399.verdict.json").write_text((FIX / "pr-1399.verdict.json").read_text())
+        (t / "reviews" / f".round-cap-{KEY}-pr-1399").write_text("")
+        return env
+
+
+def case_new_head_attempts(script: Path) -> bool:
+    """An attempts cap on a worker-opened PR at a new head climbs; it is not the arrival round."""
+    with tempfile.TemporaryDirectory() as td:
+        env = setup(td, [pr(1356, "CLOSED"), pr(1387, "CLOSED"), pr(1420, "OPEN", head=NEW)],
+                    real_row(2), attempts=True)
+        T.world(env, branch_heads={BR: NEW})
+        out = ladder(env, script)
+        ok = state(td).get("rung") == 3 and "is new work" not in out and not lines(td, "reviewer")
+        if script == LADDER:
+            check("new head + attempts cap: rung 3, no arrival round (PR #1413 r1)", ok, out)
+        return ok
+
+
+def case_1399_reviewed_new_work(script: Path) -> bool:
+    """A successor whose round reviewed new work (record off the rung head) gets no second round."""
+    with tempfile.TemporaryDirectory() as td:
+        t = Path(td)
+        env = _1399_world(td)
+        rec = json.loads((FIX / "pr-1399.verdict.json").read_text())
+        rec["head_sha"] = "d" * 40
+        (t / "reviews" / f"{KEY}__pr-1399.verdict.json").write_text(json.dumps(rec))
+        out = ladder(env, script)
+        ok = 1399 not in raised(env) and not lines(td, "reviewer") and "is new work" not in out
+        if script == LADDER:
+            check("1399: a round already spent on new work is not given again", ok, out)
+        return ok
+
+
+CASES = [case_1399_reviewed_new_work, case_new_head_attempts, case_1399_spent_round, case_head_fault, case_other_branch, case_1408, case_1412, case_kept, case_kept_attempts, case_kept_moved, case_new_head,
          case_old_head_pr, case_sweep_wired]
 
 
