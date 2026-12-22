@@ -68,7 +68,7 @@ else
       "a bare lefthook summary line was not recognized"
 fi
 
-CONTINUED='Linear writes would be recorded as the founder, not Sana. Run: python3 automation/check_linear_identity.py (0.08 seconds) and then the agent kept talking.'
+CONTINUED='🥊 linear-identity: Linear writes would be recorded as the founder, not Sana. Run: python3 automation/check_linear_identity.py (0.08 seconds) and then the agent kept talking.'
 if is_environmental_commit_refusal "$CONTINUED"; then
   bad "the fallback line is whole-line anchored" \
       "a sentence continuing past the marker read as the machine's"
