@@ -1105,7 +1105,9 @@ receipt_transaction() {
 # 24 hours were refused by a test their change could not touch, charged, and built again.
 # base_red.py runs that test on a clean tree and holds the ticket until it is green. The
 # refusal file is this round's: it is removed before the worker runs. Sets BASE_RED to the
-# line of a yes, "" otherwise. One page per red test, not one per ticket it refuses.
+# line of a yes, "" otherwise. One page per red test, not one per ticket it refuses. Its
+# words "red on main" are alert-to-linear.py's budget exemption: over the queue line any
+# other wording is digested and nobody reads it.
 base_red_check() {
   BASE_RED=""
   [ -s "$STATE_DIR/refusals/$ISSUE.out" ] || return 0
@@ -1114,7 +1116,7 @@ base_red_check() {
     --refusal "$STATE_DIR/refusals/$ISSUE.out" 2>>"$LOG")" || rc=$?
   say "${line:-$ISSUE: base check: base_red.py exited $rc with no line; charged as before}"
   case "$rc" in 0|10) BASE_RED="$line" ;; esac
-  [ "$rc" != "10" ] || bash "$NOTIFY" "red on clean main, every commit that runs it is refused: ${line#base-red: }" 2>/dev/null || true
+  [ "$rc" != "10" ] || bash "$NOTIFY" "red on main, every commit that runs it is refused: ${line#base-red: }" 2>/dev/null || true
 }
 
 # Stamped once, before round 1, so "a PR this run opened" has one meaning in

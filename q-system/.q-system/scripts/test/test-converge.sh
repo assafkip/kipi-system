@@ -774,6 +774,11 @@ for case_ in "ASK-T8141|test_red|base-red|0|1" "ASK-T8142|test_red|base-red|0|0"
   grep -qF "Reason [$cls_]" "$WORK/out" || fail "ASK-7814 ($iss_): want class $cls_: $(cat "$WORK/out")"
   [ "$(att_count "$iss_")" = "$want_count" ] || fail "ASK-7814 ($iss_): attempts=$(att_count "$iss_"), want $want_count"
   [ "$(grep -c . "$FAKE_PAGES")" = "$want_pages" ] || fail "ASK-7814 ($iss_): want $want_pages page(s): $(cat "$FAKE_PAGES")"
+  [ "$iss_" != "ASK-T8141" ] || python3 -c '
+import importlib.util, sys
+s = importlib.util.spec_from_file_location("a", sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
+sys.exit(m.budget_class(open(sys.argv[2]).read()) != "exempt")' "$ROOT/q-system/.q-system/scripts/alert-to-linear.py" "$FAKE_PAGES" \
+    || fail "ASK-7814: the red-test alert would be digested over the queue line: $(cat "$FAKE_PAGES")"
   ok "ASK-7814: $iss_ refused by $BR_TEST -> [$cls_], attempts $want_count, pages $want_pages"
 done
 unset REAL_LEDGER ISSUE_UNDER_TEST FAKE_PAGES REAL_LIB BR_REPO BR_TEST
