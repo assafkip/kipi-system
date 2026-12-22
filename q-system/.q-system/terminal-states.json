@@ -1439,7 +1439,7 @@
             "path": "q-system/.q-system/scripts/linear-sync.py",
             "marker": "def icebox_plan",
             "test": "q-system/.q-system/scripts/test/test-worker-ready-cap.sh",
-            "what": "Every worker tick: the picker sees at most 35, the overflow is parked icebox with a 30-day review date, and past it icebox hands to parked for chief E2's reversible close (ASK-3950, ASK-3955)."
+            "what": "Every worker tick: no cap since the founder ruling of 2026-12-21 (ASK-7444). The picker sees every ready ticket; an iceboxed one is unlabelled and its stamp cleared, bounded per tick, and nothing is parked or handed to the park close."
           }
         ]
       },

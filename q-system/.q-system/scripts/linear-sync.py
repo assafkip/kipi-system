@@ -1401,7 +1401,14 @@ LABEL_CREATE = """mutation($input: IssueLabelCreateInput!){
 # an expired icebox) is left alone, so the handoff cannot loop back to icebox.
 ICEBOX_LABEL = "icebox"
 PARKED_LABEL = "parked"
-READY_CAP = 35
+# NO READY CAP (founder ruling 2026-12-21, ASK-7444, RULE-2026-12-21-NOCAPS). The
+# cap hid work; it never limited work in progress (the WIP ceiling and the lanes do
+# that). On 2026-12-21 the worker log read "63 were already iceboxed and waiting".
+# icebox_plan now caps nothing and returns every iceboxed ticket to the view, so
+# icebox_apply unlabels them, bounded per tick, and nothing reaches the park close.
+# READY_CAP stays only because linear-worker.sh (owned by other lanes) still reads
+# ls.READY_CAP as a default; icebox_plan ignores it.
+READY_CAP = 0
 ICEBOX_DAYS = 30
 # One tick's writes, counted in TICKETS: each is up to two mutations (a label and
 # a date), so a tick is at most 200 calls. 180 tickets are parked on the first
@@ -1424,39 +1431,19 @@ mutation($id: String!, $input: IssueUpdateInput!) {
 def icebox_plan(pool: list, cap: int, today: str, key, held=frozenset()) -> dict:
     """Decide the view and the label moves. Pure: no I/O, so a test can fail it.
 
-    `held` names tickets the issue loop will skip (capped, ladder-held, set aside).
-    They stay in view and take no slot, so a held ticket never starves a runnable
-    one outside the cap, and they are never parked.
+    NO CAP since the founder ruling of 2026-12-21 (ASK-7444, see READY_CAP): every
+    ticket is in view, in the picker's own order, and every iceboxed one comes
+    back (refill: label off, our dueDate stamp cleared). Nothing is parked, handed
+    to the park close, or stamped. `cap` and `held` are still accepted because
+    linear-worker.sh passes them; neither changes the answer now.
     """
     def names(i):
         return {l["name"] for l in i["labels"]["nodes"]}
 
-    def due(i):
-        return (i.get("dueDate") or "")[:10]
-
     ranked = sorted(pool, key=key)
     cold = [i for i in ranked if ICEBOX_LABEL in names(i)]
-    live = [i for i in ranked if ICEBOX_LABEL not in names(i)]
-    free = [i for i in live if i["identifier"] in held]
-    live = [i for i in live if i["identifier"] not in held]
-    # A LIVE TICKET WITH A DUE DATE IS DELIBERATE, NOT OVERFLOW (PR #1018 review
-    # round 2, major). Our own stamp is cleared on refill, so a date on a live
-    # ticket is a real deadline, and the morning brief reads it as owed. Parking
-    # would overwrite it, so such a ticket stays in view and takes a slot. An
-    # expired park (already `parked`, E2's own countdown) is not a deadline.
-    pinned = [i for i in live if i["state"]["type"] != "backlog"
-              or (due(i) and PARKED_LABEL not in names(i))]
-    backlog = [i for i in live if i not in pinned]
-    room = max(0, cap - len(pinned))
-    keep, over = backlog[:room], backlog[room:]
-    park = [i for i in over if PARKED_LABEL not in names(i)]
-    expire = [i for i in cold if due(i) and due(i) < today]
-    waiting = [i for i in cold if i not in expire]
-    refill = waiting[:max(0, room - len(keep))]
-    stamp = [i for i in cold if not due(i) and i not in refill]
-    view = sorted(free + pinned + keep + refill, key=key)
-    return {"view": view, "park": park, "refill": refill, "expire": expire,
-            "stamp": stamp, "cap": cap}
+    return {"view": ranked, "park": [], "refill": cold, "expire": [],
+            "stamp": [], "cap": None}
 
 
 def icebox_apply(plan: dict, today: str, team_id: str, limit: int = ICEBOX_WRITES_PER_TICK) -> dict:
