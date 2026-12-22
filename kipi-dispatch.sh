@@ -1292,6 +1292,10 @@ if [ "${KIPI_FLEET_API_KEYS:-1}" != "0" ] && [ -f "$KEY_HELPER" ]; then
   esac
 fi
 
+# The cause, when it is memory (ASK-7790; the memory gate and the disk floor both print it): on 2026-12-21 the floor was swap, not
+# worktrees. memory_cause.py is the one wording the reaper and janitor share.
+MEMORY_CAUSE_PY="$REPO/q-system/.q-system/scripts/memory_cause.py"
+memory_cause() { python3 "$MEMORY_CAUSE_PY" </dev/null 2>/dev/null || echo "swap: could not read"; }
 # --- MEMORY GATE (ASK-4008) --------------------------------------------------
 # FILLING EVERY FREE REPO NEEDS A MEMORY BOUND. On 2026-11-08 about 16 parallel
 # claude processes (300 to 500 MB each) pushed swap to about 10 GB and the disk to
@@ -1386,20 +1390,13 @@ if { [ -n "$MEM_FREE" ] && [ "$MEM_FREE" -lt "$MEM_FREE_MIN" ]; } \
   # The adjusted values are what decided (ASK-4042 item 2): the raw reading alone
   # can sit under both floors and read as a gate that should have filled.
   say "memory gate: not filling a slot this tick (reading $MEM_NOW; adjusted free=${MEM_FREE:-?} procs=${MEM_PROCS:-?} for $UNSEEN_RUNS unseen run(s) of the $RESERVED_RUNS this tick started (memory reserved for all $RESERVED_RUNS); floors: free >= ${MEM_FREE_MIN}%, claude processes < $CLAUDE_PROCS_MAX); the next tick reads again"
-  # The page text carries no reading (PR #660 round 1, minor): page_once dedupes on
-  # the text, and a reading that moves one point a tick would page every tick.
-  page_once memory-gate "kipi dispatch: holding new runs, the Mac is short of memory. It resumes on its own when memory frees up; the reading is in dispatch.log."
+  # NO TICKET AND NO PAGE (founder ruling 2026-12-21, RULE-2026-12-21-NOUNBUILDABLE:
+  # "I don't want any tickets. Created that can't work. Uh, that no builder can
+  # fix."). Short memory is a machine condition: no builder changes a fleet file
+  # to free it, and this gate already holds and reads again next tick. This line,
+  # with the cause, is the record; it used to be page_once memory-gate.
+  say "memory gate: holding new runs, the Mac is short of memory; $(memory_cause). No ticket and no page; the next tick reads again."
   exit 0
-fi
-# Cleared only with headroom past the floor, so a reading that hovers at the line
-# does not re-arm the page every other tick (PR #660 round 1, minor). A tick in the
-# band between the floor and floor + 10 fills but keeps the episode open: the Mac
-# never got its headroom back, so a drop under the floor again is the same episode
-# and does not page again (ASK-4042 item 4, test-dispatch-fill-verdict.sh 8a). The
-# daily re-ping in page_once still bounds a long episode.
-if { [ -z "$MEM_FREE" ] || [ "$MEM_FREE" -ge $((MEM_FREE_MIN + 10)) ]; } \
-   && { [ -z "$MEM_PROCS" ] || [ "$MEM_PROCS" -le $((CLAUDE_PROCS_MAX - 3)) ]; }; then
-  page_clear memory-gate
 fi
 # --- END MEMORY GATE ---
 
@@ -1451,10 +1448,7 @@ fi
 # tick with nothing that clears it.
 DISK_FLOOR_PY="$REPO/q-system/.q-system/scripts/worktree-disk-floor.py"
 WORKTREE_REAPER="${KIPI_WORKTREE_REAPER:-$REPO/q-system/.q-system/scripts/worktree-reaper.py}"
-# The cause, when it is memory (ASK-7790): on 2026-12-21 the floor was swap, not
-# worktrees. memory_cause.py is the one wording the reaper and janitor share.
-MEMORY_CAUSE_PY="$REPO/q-system/.q-system/scripts/memory_cause.py"
-memory_cause() { python3 "$MEMORY_CAUSE_PY" </dev/null 2>/dev/null || echo "swap: could not read"; }
+# memory_cause() is defined above the memory gate, which runs first.
 disk_floor_check() {
   [ -f "$DISK_FLOOR_PY" ] || { echo "disk-floor: $DISK_FLOOR_PY missing"; return 2; }
   python3 "$DISK_FLOOR_PY" --check </dev/null 2>>"$LOG"

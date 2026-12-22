@@ -1328,7 +1328,57 @@ def no_consumer(message: str, fp: str = "") -> str:
     """
     v = _gate().consumer_verdict(title_for(message), _alert_description(message, fp),
                                  os.path.abspath(__file__))
-    return "" if v["ok"] else "; ".join(v["reasons"])
+    if not v["ok"]:
+        return "; ".join(v["reasons"])
+    return no_builder_target(message, fp)
+
+
+# RULE-2026-12-21-NOUNBUILDABLE (founder, 2026-12-21, by voice): "I don't want
+# any tickets. Created that can't work. Uh, that no builder can fix."
+#
+# why: the consumer check above proves the ROW names a consumer and an action,
+# and this row's action ("fixes the code path the alert names") is true only
+# when the alert names one. Measured 2026-12-21 over 14 days: 250 alert tickets
+# (spillover aside), 12 ended in a merged PR; the 77 whose line named no code
+# path ended in 2 merged PRs, 30 canceled and 43 still open. A job, an
+# exception or a file is something a builder changes; a sentence is not.
+# The check that can fail is the caller's own: the fingerprint repeat counter
+# (ALERT_CHECK_HINT). Exempt classes still file (security, data loss, a red
+# main, the model-gate cap): those are pages through any gate by decision.
+_JOB = re.compile(r"\b(?:com|io)\.[a-z0-9][\w-]*\.[\w.-]+\b")
+_EXCEPTION = re.compile(r"\bTraceback\b|\b[A-Z]\w*(?:Error|Exception)\b")
+
+
+def builder_targets(message: str) -> list:
+    """What in this line a builder would change: the code signals the
+    exec-ticket gate already reads (_exec_shape, ASK-6861), plus a launchd job
+    label or an exception. [] when it names none."""
+    g = _gate()
+    got = g._signals(g._CODE, g._URL.sub(" ", message or ""))
+    if _JOB.search(message or ""):
+        got.append("job")
+    if _EXCEPTION.search(message or ""):
+        got.append("exception")
+    return got
+
+
+def no_builder_target(message: str, fp: str = "") -> str:
+    """'' when a builder has something to change for this alert, else why not."""
+    r = _gate().route(os.path.abspath(__file__),
+                      f"{title_for(message)}\n{_alert_description(message, fp)}") or {}
+    if r.get("route"):
+        # A route that sends work names the file its builder changes; the
+        # registry lint holds that at CI, and this holds a copy that skipped it.
+        if r.get("consumer") and not r.get("builds"):
+            return (f"no builder target: route {r['route']} names a consumer but no `builds` "
+                    f"file (RULE-2026-12-21-NOUNBUILDABLE)")
+        return ""
+    if r.get("builds") != "named-in-message" or budget_class(message) != "budgeted":
+        return ""
+    if builder_targets(message):
+        return ""
+    return ("no builder target: the alert names no file, script, function, launchd job or "
+            "exception a builder would change (RULE-2026-12-21-NOUNBUILDABLE)")
 
 
 def _exec_shape(title: str, description: str, check_hint: str) -> str:
@@ -1578,6 +1628,11 @@ def intake_decision(message: str, now: float) -> str:
     before these and are not judged here; the line says so."""
     detector, klass = alert_detector(message), budget_class(message)
     head = f"class={klass} detector='{detector}'"
+    # The refusals file_alert asks first (RULE-2026-12-13-CONSUMER and
+    # NOUNBUILDABLE), so a dry run of a memory or disk line says what production does.
+    why = no_consumer(message, fingerprint(message))
+    if why:
+        return f"{head}: refused, opens no ticket ({why})"
     if klass == "budgeted":
         low = precision_floored(detector, now)
         if low is not None:
@@ -1956,10 +2011,16 @@ def file_alert(message: str, now: float | None = None) -> tuple[int, str]:
         # Two refusals share this exit: the row has no consumer (disk-low), or
         # the message is a report with nothing to fix (ASK-2551: "Everything on
         # track", "ok (was warn)"). The tag keeps them countable apart.
-        tag = "not-a-failure" if why.startswith("not a failure") else "no-consumer"
+        # A third: nothing in the line for a builder to change (NOUNBUILDABLE).
+        tag = ("not-a-failure" if why.startswith("not a failure")
+               else "no-builder" if why.startswith("no builder target") else "no-consumer")
         _log_noise(f"[{tag}] {message} :: {why}", now)
         # spillover-linear-check.py reads "refused (no consumer" / "refused (not
-        # a failure" as terminal, so the words stay fixed.
+        # a failure" as terminal, so the words stay fixed. Spillover is never
+        # judged for a builder target, so it never sees the third wording.
+        if tag == "no-builder":
+            return EXIT_OK, (f"refused (no builder target, RULE-2026-12-21-NOUNBUILDABLE), "
+                             f"logged to {_noise_log_path()}: {title_for(message)}")
         said = "not a failure" if tag == "not-a-failure" else "no consumer"
         return EXIT_OK, (f"refused ({said}, RULE-2026-12-13-CONSUMER), logged to "
                          f"{_noise_log_path()}: {title_for(message)}")

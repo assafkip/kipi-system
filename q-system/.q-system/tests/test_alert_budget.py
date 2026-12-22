@@ -81,6 +81,10 @@ class StubLinear:
 @pytest.fixture
 def stub(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "_state_dir", lambda: str(tmp_path))
+    # This suite tests the intake budget and the digest, not RULE-2026-12-21-NOUNBUILDABLE: its synthetic lines
+    # name no file, so the builder-target gate is held open here. The real gate
+    # runs in test_no_unbuildable_tickets.py.
+    monkeypatch.setattr(mod, "no_builder_target", lambda *a, **k: "")
     monkeypatch.setenv("KIPI_LINEAR_QUEUE", str(tmp_path / "linear-queue.jsonl"))
     monkeypatch.setenv("KIPI_ALERT_LOCK_WAIT_SECONDS", "2")
     fake = StubLinear()

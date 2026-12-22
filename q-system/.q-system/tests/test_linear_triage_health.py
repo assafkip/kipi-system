@@ -1125,6 +1125,10 @@ def _file_one_alert(monkeypatch, ln):
     monkeypatch.setattr(alerts, "_load_linear", lambda: ln)
     monkeypatch.setattr(alerts, "_read_state", lambda fp: {})
     monkeypatch.setattr(alerts, "_write_state", lambda *a: None)
+    # This suite tests the label-failure line, not RULE-2026-12-21-NOUNBUILDABLE: its synthetic lines
+    # name no file, so the builder-target gate is held open here. The real gate
+    # runs in test_no_unbuildable_tickets.py.
+    monkeypatch.setattr(alerts, "no_builder_target", lambda *a, **k: "")
     return alerts.file_alert("[kipi-system] detector fired", now=1)
 
 
