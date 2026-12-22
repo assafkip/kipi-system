@@ -243,6 +243,24 @@ grep "context=kipi/reviewer-approved" "$WORK/api.calls" | tail -1 | grep -q "sta
 $(cat "$WORK/api.calls")"
 ok "G5: second seat refused at its cap -> approval withdrawn, reviewer-approved pending for cap-ladder"
 
+# G5b. The SAME capped seat, when it is the process risk_kick_second_seat started for this
+# head (ASK-7787, PR 1427 at 1b494733 was refused here): it gets its one read past the cap,
+# and a different model's approval promotes the hold. The stamp names this pid, as the
+# launcher writes it; KIPI_RISK_SEAT_SHA is what the launcher sets.
+run_case ok credit fail
+: > "$WORK/api.calls"
+_h="$(cat "$WORK/head")"; _st="$WORK/state/risk-second-seat/example-owner/example-repo__pr-1.$_h"
+mkdir -p "$(dirname "$_st")"
+( cd "$WORK/skel" && printf '{"pid": %s, "starts": 1}' "$BASHPID" > "$_st" \
+  && STUB_ROUNDS=5 STUB_ALLOW=3 HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+     KIPI_RISK_SEAT_SHA="$_h" KIPI_REVIEW_CODEX_MODEL=gpt-6-astra exec bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.g5b" 2>&1
+grep -q "second seat past the cap" "$WORK/out.g5b" || fail "G5b: the started seat was not let past its cap:
+$(tail -8 "$WORK/out.g5b")"
+grep -q "REFUSING" "$WORK/out.g5b" && fail "G5b: the started seat was still refused at its cap"
+[ "$(status_of)" = "state=success" ] || fail "G5b: the seat's approval did not promote the hold: $(status_of)
+$(grep -i 'risk\|status' "$WORK/out.g5b")"
+ok "G5b: the started seat reads its head once past the cap -> its approval promotes the hold"
+
 # G6. A low-risk approval is never demoted: the second seat's REQUEST CHANGES posts its own
 # slot only. (The demote is the hold's exit, not a new veto on every PR.)
 echo "docs/FILE.md" > "$WORK/names"

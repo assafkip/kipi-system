@@ -146,7 +146,16 @@ if starts >= MAX_STARTS:
     print(f"dead {starts}"); sys.exit(0)
 log = open(stamp + ".log", "ab", buffering=0)
 log.write(f"\n===== seat start {starts + 1} {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} =====\n".encode())
-p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+# The seat's environment (ASK-7787), two scars:
+# - TMPDIR: the caller's TMPDIR is its review-scratch run.X folder, which its cleanup
+#   deletes when it exits. PR 1427's seat at 1b494733 then failed mktemp and read
+#   "ERROR unclassifiable input". The seat makes its own scratch, so it inherits none.
+# - KIPI_RISK_SEAT_SHA: names the head this start is for, so risk_seat_cap_pass lets
+#   this one process past the review round cap (PR 1427: "REFUSING: ... already has
+#   3 codex review round(s)" on the seat, so the HIGH gate had no exit at the cap).
+env = {k: v for k, v in os.environ.items() if k != "TMPDIR"}
+env["KIPI_RISK_SEAT_SHA"] = sha
+p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, env=env)
 tmp = stamp + ".tmp"
 json.dump({"pid": p.pid, "starts": starts + 1,
            "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}, open(tmp, "w"))
@@ -162,6 +171,52 @@ PY
     dead*)    echo "  second seat died ${out#dead } times on ${sha:0:12}; withdrawing the held approval"
               risk_demote "$sha" dead ;;
   esac
+}
+
+# risk_seat_cap_pass <sha> -> 0 when THIS process is the second seat risk_kick_second_seat
+# started for <sha> and it may review once past the round cap.
+#
+# WHY A SEAT GOES PAST THE CAP (ASK-7787): the seat is the advisory engine, whose round
+# count is its own directory. The ladder's population is capped PRs, so on PR 1427
+# (2026-12-22, head 1b494733) the seat was refused at 3 codex rounds, the primary's
+# approval was demoted to no verdict, and a ladder rung was spent on a PR whose only
+# missing piece was the second model's read. The gate needs that read, nothing else.
+#
+# THE BOUND, ALL IN CODE: the head is the one the start named (KIPI_RISK_SEAT_SHA, set
+# only in the launcher above); the stamp for this head names THIS pid, so a hand run
+# with the variable set is refused; the stamp's starts is 1 or 2, the two-start rule;
+# and the seat has no verdict at this head yet. So: one answered review per head, plus
+# the one restart of a seat that died, and never a second answer.
+risk_seat_cap_pass() {
+  local sha="$1" stamp
+  [ -n "$sha" ] && [ "${KIPI_RISK_SEAT_SHA:-}" = "$sha" ] || return 1
+  stamp="${KIPI_STATE_DIR:-$HOME/.local/state/kipi}/risk-second-seat/${REVIEW_SLUG:-repo}__pr-$PR.$sha"
+  python3 - "$stamp" "$$" "$sha" "$(verdict_record_path "$OUT_DIR/codex" "$REVIEW_SLUG" "$PR")" <<'PY'
+import json, os, sys, time
+stamp, me, sha, sec = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+# The launcher writes the stamp right after the start returns: wait for it, bounded.
+end = time.time() + float(os.environ.get("KIPI_RISK_SEAT_PASS_WAIT", "15") or 15)
+s = {}
+while True:
+    try:
+        s = json.load(open(stamp))
+    except (OSError, ValueError):
+        s = {}
+    if (isinstance(s, dict) and s.get("pid") == me) or time.time() >= end:
+        break
+    time.sleep(0.2)
+if not (isinstance(s, dict) and type(s.get("pid")) is int and s.get("pid") == me):
+    print("not the started seat"); sys.exit(1)
+if not (type(s.get("starts")) is int and 1 <= s["starts"] <= 2):
+    print(f"stamp starts {s.get('starts')!r} is outside 1..2"); sys.exit(1)
+try:
+    r = json.load(open(sec))
+except (OSError, ValueError):
+    r = {}
+if isinstance(r, dict) and r.get("head_sha") == sha and r.get("verdict"):
+    print("already answered"); sys.exit(1)
+print(f"start {s['starts']} of 2")
+PY
 }
 
 risk_promote() {
