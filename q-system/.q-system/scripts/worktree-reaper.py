@@ -158,6 +158,7 @@ KEEP_EXITS = (
     ("the tree changed during salvage", "next run salvages again"),
     ("locked by git worktree lock", "lock_stale_days ends it"),
     ("disk_janitor.py rule reaper-orphans deletes it", "disk_janitor.py rule reaper-orphans"),
+    ("gone before it was read", "nothing: the tree no longer exists"),
 )
 # A lock with no end: `git worktree lock` names no owner and no expiry. Measured
 # 2026-12-21: 4p-case-051-session locked since 2026-11-09 "for 2026-11-10 press
@@ -166,6 +167,7 @@ KEEP_EXITS = (
 JANITOR_EXIT = "disk_janitor.py rule reaper-orphans deletes it"
 ORPHAN = "orphaned"
 NO_EXIT = "NO EXIT"
+GONE = "gone before it was read: its owner removed it during this run"
 
 
 def keep_exit(why: str) -> str | None:
@@ -579,10 +581,22 @@ def verdict(wt: str, repos: dict, held: list[str], cfg: dict, now: float) -> tup
     """(remove?, reason). Every keep names the check that kept it."""
     r = _git(wt, "rev-parse", "--absolute-git-dir", "--git-common-dir", "HEAD")
     if r.returncode != 0:
+        # ASK-7790, measured 2026-12-21: all 9 "git cannot read it" NO EXIT lines
+        # of that day were trees their owner (pr-review-agent.sh's own
+        # `git worktree remove --force`, or the agent that cut them) deleted
+        # between candidates() and this read. A folder that is
+        # gone: it is no keep and needs no exit. Only a folder that no longer
+        # exists at all (PR #1403 review round 1, major: an owner killed after
+        # unlinking .git leaves files on disk, and that remainder stays reported).
+        if not os.path.lexists(wt):
+            return False, GONE
+        if not os.path.isfile(os.path.join(wt, ".git")):
+            return False, "git cannot read it: its .git file is gone and the folder is still here"
         gd = _orphan_gitdir(wt)
         if gd:
             return False, f"{ORPHAN}: its git dir {gd} is gone"
-        return False, "git cannot read it"
+        said = (r.stderr or "").strip().splitlines()
+        return False, f"git cannot read it: {said[0] if said else 'git printed nothing'}"
     gitdir, common, head = r.stdout.splitlines()[:3]
     common = os.path.realpath(os.path.join(wt, common))
     # Idle is read BEFORE status, and status runs without optional locks:
@@ -1472,7 +1486,7 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
     if held is None:
         print("worktree-reaper: could not list open working directories; removing nothing")
     repos: dict = {}
-    removed, kept, failed = [], [], []
+    removed, kept, failed, gone = [], [], [], []
     planned = 0
     trees = candidates(cfg["roots"])
     closed = closed_tickets(cfg, trees) if held is not None else {}
@@ -1484,6 +1498,9 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
             ok, why = verdict(wt, repos, held, cfg, now)
         except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
             ok, why = False, f"check failed ({exc})"
+        if why == GONE:
+            gone.append(wt)
+            continue
         salvaging = False
         if not ok:
             try:
@@ -1552,6 +1569,8 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
     for label, rows in (("removed", removed), ("kept", kept), ("FAILED", failed)):
         for wt, why in rows:
             print(f"{label}: {wt} ({why})")
+    for wt in gone:
+        print(f"gone: {wt} ({GONE})")
     free = free_gb()
     lookup_failed = sum(1 for _, why in kept if why == LOOKUP_FAILED)
     # A tree the reaper tried and failed to remove still holds its disk, so
@@ -1579,7 +1598,7 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
         alarm(cfg, free, held_disk, rows)
     return {"removed": [w for w, _ in removed], "kept": dict(kept),
             "failed": [w for w, _ in failed], "free_gb": free, "alarmed": alarmed,
-            "pr_lookup_failed": lookup_failed, "planned": planned}
+            "pr_lookup_failed": lookup_failed, "planned": planned, "gone": gone}
 
 
 # ASK-5858 SCAR, 2026-11-27/28: an agent's capability-gate load test left 9
