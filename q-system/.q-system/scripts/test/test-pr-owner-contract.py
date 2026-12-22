@@ -222,7 +222,8 @@ promise("P60", "a restack needs the fleet's own record for a sana/ branch (attem
         "an unreadable ledger is no record", "never pushes to a branch on its name alone",
         "kipi-update.sh's sync carry refuses to write", "a held restack is never silent",
         "refusal cap: there it never restacks again", "refused_cap", "only if the PR head or main moved\", which at the cap",
-        "restack_next(now, int(prior.get('refusals')", "The push was not refused")
+        "restack_next(now, int(prior.get('refusals')", "The push was not refused",
+        "only a run that was not refused sets it back")
 
 promise("P59", "no day wait on a moved head: whatever the outcome, only the same PR head and main tip hold a restack; "
         "the day rule is left only for an unreadable tip or a crash; a refused push is recorded failed, tried "

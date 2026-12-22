@@ -365,6 +365,22 @@ check("a worker run holds the ticket's tree (a live claim, the dispatcher's lock
 check("... the same claim with its holder process gone -> restack",
       act_of(rs_pr(1337, "sana/ask-7444"))["action"], "restack")
 (_claim / ".linear-claims.json").unlink()
+_real_ls = po.linear_sync
+
+
+class _BrokenSync:
+    def lane_marker(self, *a, **k):
+        raise OSError("lanes dir unreadable")
+
+    def live_claim(self, *a, **k):
+        raise OSError("claims unreadable")
+
+
+po.linear_sync = lambda: _BrokenSync()
+_d = act_of(rs_pr(1339, "sana/ask-7444"))
+po.linear_sync = _real_ls
+check("the lane and claim readers cannot run -> not restacked (fail closed, as cap-ladder's lane_hold)",
+      (_d["action"], "could not run" in _d["reason"]), ("young", True))
 _d = act_of(dict(rs_pr(1338, "sana/ask-9001"), created=NOW - 50 * H, pushed=NOW - 50 * H),
             {"ASK-9001": ticket("ASK-9001", "backlog")})
 check("an old held restack falls through to the other rules (never silent): its line still says not restacked",
@@ -524,6 +540,15 @@ check("a refusal, then a run the branch accepted: the refusal count starts again
 po.run_logged = _refused
 po.act(dict(rs, head="3" * 40), {"action": "restack", "reason": "x"}, _rf2, NOW + 2 * H)
 check("... so the next refusal is 1 of 2, not the cap", _rf2["restacks"][k]["refusals"], 1)
+# A crash between two refusals says nothing about the branch: the count carries.
+_rf3: dict = {"restacks": {k: {"head": "4" * 40, "at": NOW, "main": TIP, "outcome": "refused", "refusals": 1,
+                               "why": "x"}}}
+po.run_logged = lambda argv, log, timeout=2700, cwd=None: (RESTACK_RUNS.append((argv, cwd)), (1, "Traceback"))[1]
+po.act(dict(rs, head="5" * 40), {"action": "restack", "reason": "x"}, _rf3, NOW + H)
+po.run_logged = _refused
+po.act(dict(rs, head="6" * 40), {"action": "restack", "reason": "x"}, _rf3, NOW + 2 * H)
+check("refused, then a crash on a new head, then refused again: 2 of 2, the cap (a crash proves nothing)",
+      (_rf3["restacks"][k]["outcome"], _rf3["restacks"][k]["refusals"]), ("refused", 2))
 po.run_logged = _real_rl
 po.remote_tip = _real_tip
 cnt = {"restack": 4, "restack-conflicted": 0}

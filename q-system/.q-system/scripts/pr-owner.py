@@ -1590,7 +1590,9 @@ def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
                 f"origin's {base} tip could not be read, so a moved head cannot be proved"
             return True, (f"not run: {why}; then a PR head is restacked once per {hours(RESTACK_EVERY_S)}, "
                           f"next from {iso(int(prior.get('at') or 0) + RESTACK_EVERY_S)}"), "skipped"
-        refusals = int(prior.get("refusals") or 0) if outcome == "refused" else 0
+        # Carried through a crash (a crash says nothing about whether the branch takes a
+        # push); only a run that was not refused sets it back to 0, below.
+        refusals = int(prior.get("refusals") or 0)
         state.setdefault("restacks", {})[key] = {"head": head, "at": now, "main": tip, "refusals": refusals}
         save_state(state_path(), state)
         log = state_path().parent / "restacks" / f"{slug.replace('/', '_')}-pr-{n}.log"
