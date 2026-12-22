@@ -587,13 +587,14 @@ def run_credential_check(home, dry_run=False, notify=None, script=None, registry
         proc = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=300)
     except (OSError, subprocess.TimeoutExpired) as exc:
         print(f"launchd credentials: {type(exc).__name__}", file=sys.stderr)
-        return []
-    print(proc.stdout, end="" if proc.stdout.endswith("\n") else "\n")
-    if proc.stderr:
-        print(proc.stderr, end="" if proc.stderr.endswith("\n") else "\n", file=sys.stderr)
-    keys = credential_keys(proc.stdout)
-    if proc.returncode not in (0, 1) and not keys:
         keys = ["launchd-check:error"]
+    else:
+        print(proc.stdout, end="" if proc.stdout.endswith("\n") else "\n")
+        if proc.stderr:
+            print(proc.stderr, end="" if proc.stderr.endswith("\n") else "\n", file=sys.stderr)
+        keys = credential_keys(proc.stdout)
+        if proc.returncode != 0 and not keys:
+            keys = ["launchd-check:error"]
     if dry_run:
         print(f"[dry] launchd credentials: {len(keys)} red need(s)")
         return keys

@@ -15,6 +15,7 @@ import plistlib
 import shlex
 import subprocess
 import sys
+from unittest import mock
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent
 SCRIPT = SCRIPTS / "secret-reach-inventory.py"
@@ -285,6 +286,45 @@ def test_credential_keys_reads_only_red_rows():
            "  [WRONG-IDENTITY] d:e:f  duplicate\n"
            "  RED: 2 launchd need(s) red\n")
     assert wd.credential_keys(out) == ["a:b:c", "d:e:f"]
+
+
+def test_inventory_exit_1_without_red_rows_alerts_error_not_recovery(tmp_path):
+    wd = load_health()
+    home = tmp_path / "home"
+    assert wd.credential_alert(home, ["known:red"], lambda message: True) == (
+        "credential alert sent")
+    crashed = write_exe(
+        tmp_path / "crashed-inventory.py",
+        "#!/usr/bin/env python3\nraise RuntimeError('inventory crashed')\n",
+    )
+    sent = []
+    keys = wd.run_credential_check(
+        home, script=crashed, notify=lambda message: sent.append(message) or True)
+    assert keys == ["launchd-check:error"]
+    assert len(sent) == 1
+    assert "launchd-check:error" in sent[0]
+    state = json.loads((home / wd.CREDENTIAL_STATE).read_text())
+    assert state == {"red": ["launchd-check:error"]}
+
+
+def test_inventory_timeout_and_launch_failure_alert_error(tmp_path):
+    wd = load_health()
+    failures = (
+        ("timeout", subprocess.TimeoutExpired(cmd="inventory", timeout=300)),
+        ("launch", OSError("cannot launch inventory")),
+    )
+    for name, failure in failures:
+        home = tmp_path / name
+        sent = []
+        with mock.patch.object(wd.subprocess, "run", side_effect=failure):
+            keys = wd.run_credential_check(
+                home, script=tmp_path / "inventory.py",
+                notify=lambda message: sent.append(message) or True)
+        assert keys == ["launchd-check:error"]
+        assert len(sent) == 1
+        assert "launchd-check:error" in sent[0]
+        state = json.loads((home / wd.CREDENTIAL_STATE).read_text())
+        assert state == {"red": ["launchd-check:error"]}
 
 
 def test_run_credential_check_reads_the_real_inventory(tmp_path):
