@@ -1,0 +1,4 @@
+validate	UNKNOWN STEP	2026-12-21T10:49:36.8158497Z FAILED tests/test_accountant_paperwork.py::test_monthly_job_is_quiet_except_the_first
+validate	UNKNOWN STEP	2026-12-21T10:49:36.8160012Z FAILED tests/test_agent_on.py::test_a_borrowing_bot_never_asks_elsewhere
+validate	UNKNOWN STEP	2026-12-21T10:49:36.8172325Z FAILED tests/test_build_feature_checks.py::test_feature[A2]
+validate	UNKNOWN STEP	2026-12-21T10:49:36.8200300Z FAILED tests/test_accountant_paperwork.py::test_monthly_job_is_quiet_except_the_first

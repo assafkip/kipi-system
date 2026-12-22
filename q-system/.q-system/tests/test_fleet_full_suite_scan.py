@@ -71,7 +71,7 @@ def _table(repos):
     return t
 
 
-def _run(tmp_path, table, *extra, alert_rc=0, env_extra=None):
+def _run(tmp_path, table, *extra, alert_rc=0, env_extra=None, fail_on=""):
     tf = tmp_path / "gh.json"
     tf.write_text(json.dumps(table))
     stub = tmp_path / "gh_stub.py"
@@ -79,7 +79,7 @@ def _run(tmp_path, table, *extra, alert_rc=0, env_extra=None):
     alerts = tmp_path / "alerts.txt"
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(KIPI_GH=f"{sys.executable} {stub} {tf}",
-               KIPI_ALERT_CMD=f"{sys.executable} -c \"import sys; open('{alerts}','a').write(sys.argv[1]+chr(10)); sys.exit({alert_rc})\"",
+               KIPI_ALERT_CMD=f"{sys.executable} -c \"import sys; open('{alerts}','a').write(chr(32).join(sys.argv[1:])+chr(10)); sys.exit({alert_rc} or int(bool('{fail_on}') and '{fail_on}' in chr(32).join(sys.argv[1:])))\"",
                HOME=str(tmp_path), **(env_extra or {}))
     p = subprocess.run([sys.executable, str(SCRIPT), "--json", "--state-dir", str(tmp_path / "state"),
                         "--registry", str(tmp_path / "none.json"), *extra],
@@ -158,6 +158,10 @@ def test_a_hung_gh_is_a_blind_scan(tmp_path):
     assert p.returncode == 2 and "timed out" in p.stderr, p.stderr
 
 
+def _reds(alerts):
+    return [a for a in alerts if "nightly red:" in a]
+
+
 def test_a_red_nightly_is_reported(tmp_path):
     # cole-gtm PR #16 review: the nightly is the one full run, so its result needs a reader.
     t = _table(["app"])
@@ -166,8 +170,12 @@ def test_a_red_nightly_is_reported(tmp_path):
     p, alerts = _run(tmp_path, t, "--no-local")
     rep = json.loads(p.stdout)
     assert rep["red_nightlies"] == [{"repo": "app", "door": ".github/workflows/nightly.yml",
-                                     "run": 33, "conclusion": "failure", "failed": None}]
-    assert "1 red nightly" in alerts[-1]
+                                     "run": 33, "conclusion": "failure", "suite": True, "failed": None}]
+    assert _reds(alerts) == [
+        "nightly red: app nightly full suite failed, main is red: .github/workflows/nightly.yml "
+        "scheduled run 33 (failure), failing ids unknown: log not read. Reproduce one: "
+        "gh run view 33 -R acme/app --log-failed. fleet-full-suite-scan.py closes this ticket "
+        "when the next scheduled run is green."]
 
 
 def test_a_persistently_red_nightly_alerts_once(tmp_path):
@@ -177,18 +185,23 @@ def test_a_persistently_red_nightly_alerts_once(tmp_path):
     _, a1 = _run(tmp_path, t, "--no-local")
     t[key] = [0, json.dumps({"workflow_runs": [{"id": 34, "conclusion": "failure"}]})]
     _, a2 = _run(tmp_path, t, "--no-local")
-    assert len(a1) == len(a2) == 1, "a new red run of the same nightly is the same state"
+    assert len(_reds(a1)) == len(_reds(a2)) == 1, "a new red run of the same nightly is the same state"
 
 
 LOG_A = ("validate\tpytest\tFAILED tests/test_a.py::test_x - AssertionError: boom\n"
          "validate\tpytest\tERROR tests/test_b.py::test_y\n"
          "validate\tpytest\tE       FAILED tests/test_a.py::test_x - repeated inside a nested run\n")
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+# Real chief nightly logs (validate.yml, scheduled runs 50781875247 on 2026-12-21
+# and 51035629510 on 2026-12-22), cut to four failing lines each.
+NIGHT_1221 = (FIXTURES / "nightly-red-chief-run-50781875247.log").read_text()
+NIGHT_1222 = (FIXTURES / "nightly-red-chief-run-51035629510.log").read_text()
+RUNS = f"api repos/{OWNER}/app/actions/workflows/3/runs?event=schedule&status=completed&per_page=1"
 
 
-def _red_table(run_id, log):
+def _red_table(run_id, log, conclusion="failure"):
     t = _table(["app"])
-    t[f"api repos/{OWNER}/app/actions/workflows/3/runs?event=schedule&status=completed&per_page=1"] = \
-        [0, json.dumps({"workflow_runs": [{"id": run_id, "conclusion": "failure"}]})]
+    t[RUNS] = [0, json.dumps({"workflow_runs": [{"id": run_id, "conclusion": conclusion}]})]
     if log is not None:
         t[f"run view {run_id} -R {OWNER}/app --log-failed"] = [0, log]
     return t
@@ -198,33 +211,95 @@ def test_the_alert_names_the_failing_checks_and_their_files(tmp_path):
     """ASK-7701: a builder starts from a node id, not from "1 red nightly"."""
     p, alerts = _run(tmp_path, _red_table(33, LOG_A), "--no-local")
     assert json.loads(p.stdout)["red_nightlies"][0]["failed"] == ["tests/test_a.py::test_x", "tests/test_b.py::test_y"]
-    assert "app .github/workflows/nightly.yml run 33: tests/test_a.py::test_x, tests/test_b.py::test_y" in alerts[-1]
+    (line,) = _reds(alerts)
+    assert "2 failing: tests/test_a.py::test_x, tests/test_b.py::test_y." in line
+    assert "Reproduce one: python -m pytest tests/test_a.py::test_x; every id: gh run view 33 -R acme/app --log-failed" in line
 
 
 def test_a_nightly_red_on_a_new_test_alerts_again(tmp_path):
     _, a1 = _run(tmp_path, _red_table(33, LOG_A), "--no-local")
     _, a2 = _run(tmp_path, _red_table(34, LOG_A), "--no-local")
-    assert len(a2) == len(a1) == 1, "the same failing set is one state"
+    assert len(_reds(a2)) == len(_reds(a1)) == 1, "the same failing set is one state"
     _, a3 = _run(tmp_path, _red_table(35, LOG_A + "validate\tpytest\tFAILED tests/test_c.py::test_z\n"), "--no-local")
-    assert len(a3) == 2 and "tests/test_c.py::test_z" in a3[-1]
+    assert len(_reds(a3)) == 2 and "tests/test_c.py::test_z" in a3[-1]
+
+
+def test_red_nightlies_are_not_in_the_doors_line(tmp_path):
+    """ASK-7789: the doors line carried the failing set, so its shape changed with
+    every set and the queue line digested each new shape. A red nightly is its
+    own keyed line now; a new failing set does not re-announce the doors."""
+    _, a1 = _run(tmp_path, _red_table(33, NIGHT_1222), "--no-local")
+    _, a2 = _run(tmp_path, _red_table(34, NIGHT_1221), "--no-local")
+    doors = [a for a in a2 if "doors changed" in a]
+    assert len(doors) == 1 and "nightly red" not in doors[0] and "test_agent_on" not in doors[0], a2
+    assert len(_reds(a2)) == 2
+
+
+def test_one_key_per_repo_and_workflow_across_two_real_nights(tmp_path):
+    """The real 12-22 and 12-21 chief nights: two lines with the same head, so one
+    ticket, each naming its own night's ids and a command that reproduces one."""
+    _, a1 = _run(tmp_path, _red_table(51035629510, NIGHT_1222), "--no-local")
+    _, a2 = _run(tmp_path, _red_table(50781875247, NIGHT_1221), "--no-local")
+    first, second = _reds(a2)
+    head = "nightly red: app nightly full suite failed, main is red:"
+    assert first.startswith(head) and second.startswith(head)
+    assert "4 failing: tests/test_agent_on.py::test_a_borrowing_bot_never_asks_elsewhere" in first
+    assert "3 failing: tests/test_accountant_paperwork.py::test_monthly_job_is_quiet_except_the_first" in second
+    assert "test_home_current_facts" not in second, "the set is replaced, not appended"
+
+
+def test_a_green_nightly_closes_its_ticket_once(tmp_path):
+    _run(tmp_path, _red_table(33, NIGHT_1222), "--no-local")
+    _, a2 = _run(tmp_path, _red_table(34, None, conclusion="success"), "--no-local")
+    rec = [a for a in a2 if a.startswith("--recovered ")]
+    assert rec == ["--recovered nightly red: app nightly full suite green again: "
+                   ".github/workflows/nightly.yml scheduled run 34 succeeded on acme/app. "
+                   "scheduled run 34 of .github/workflows/nightly.yml concluded success"], a2
+    _, a3 = _run(tmp_path, _red_table(35, None, conclusion="success"), "--no-local")
+    assert [a for a in a3 if a.startswith("--recovered ")] == rec, "closed once, not every green night"
+
+
+def test_a_green_nightly_never_alerted_sends_nothing(tmp_path):
+    _, alerts = _run(tmp_path, _red_table(34, None, conclusion="success"), "--no-local")
+    assert not [a for a in alerts if "nightly red" in a], alerts
+
+
+def test_an_undelivered_red_line_is_sent_again(tmp_path):
+    p, _ = _run(tmp_path, _red_table(33, NIGHT_1222), "--no-local", alert_rc=1)
+    assert p.returncode == 3
+    p, a2 = _run(tmp_path, _red_table(34, NIGHT_1222), "--no-local")
+    assert p.returncode == 0 and len(_reds(a2)) == 2, "an undelivered red line is not recorded"
+
+
+def test_a_legacy_state_is_not_a_doors_change(tmp_path):
+    """A state.json written before ASK-7789 keyed its fingerprint on the red set."""
+    t = _table(["app"])
+    _, a1 = _run(tmp_path, t, "--no-local")
+    st = tmp_path / "state" / "state.json"
+    d = json.loads(st.read_text())
+    d.pop("fp_version")
+    d["fingerprint"] = "an old fingerprint that included red nightlies"
+    st.write_text(json.dumps(d))
+    _, a2 = _run(tmp_path, t, "--no-local")
+    assert len(a2) == len(a1) == 1, a2
 
 
 def test_an_unread_log_between_two_readable_ones_is_no_change(tmp_path):
     _, a1 = _run(tmp_path, _red_table(33, LOG_A), "--no-local")
     _, a2 = _run(tmp_path, _red_table(34, None), "--no-local")
     _, a3 = _run(tmp_path, _red_table(35, LOG_A), "--no-local")
-    assert len(a1) == len(a2) == len(a3) == 1, "one unread log is not a new state"
+    assert len(_reds(a1)) == len(_reds(a2)) == len(_reds(a3)) == 1, "one unread log is not a new state"
 
 
 def test_an_unread_log_says_how_to_read_it(tmp_path):
     _, alerts = _run(tmp_path, _red_table(33, None), "--no-local")
-    assert "run 33: log not read; gh run view 33 -R <owner>/app --log-failed" in alerts[-1]
+    assert "log not read. Reproduce one: gh run view 33 -R acme/app --log-failed" in _reds(alerts)[-1]
 
 
 def test_a_hung_log_read_is_named_not_a_blind_scan(tmp_path):
     p, alerts = _run(tmp_path, _red_table(33, "__HANG__"), "--no-local", env_extra={"KIPI_GH_TIMEOUT_S": "2"})
     assert p.returncode == 0, p.stderr
-    assert "run 33: log not read" in alerts[-1]
+    assert "log not read" in _reds(alerts)[-1]
 
 
 def test_the_alert_names_the_population_it_saw(tmp_path):
@@ -302,3 +377,56 @@ def test_local_hook_door_only_in_the_owners_checkouts(tmp_path):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q", *sys.argv[1:]]))
+
+
+def test_a_failed_heartbeat_is_not_sent_as_a_red_main(tmp_path):
+    """End to end on a repo whose scheduled workflow is this repo's real heartbeat.yml."""
+    text = (SCRIPT.parents[3] / ".github" / "workflows" / "heartbeat.yml").read_text()
+
+    def night(run, conclusion):
+        t = _red_table(run, None, conclusion=conclusion)
+        for key, (rc, out) in list(t.items()):
+            if "contents/.github/workflows/nightly.yml" in key:
+                t[key] = [0, json.dumps(_b64(text))]
+        return t
+    _, a1 = _run(tmp_path, night(33, "failure"), "--no-local")
+    assert not _reds(a1)
+    (line,) = [a for a in a1 if a.startswith("scheduled red: app nightly workflow failed")]
+    assert "main is red" not in line and "gh run view 33 -R acme/app --log-failed" in line
+    _, a2 = _run(tmp_path, night(34, "success"), "--no-local")
+    assert [a for a in a2 if a.startswith("--recovered scheduled red: app nightly workflow green again")], a2
+
+
+def test_only_a_suite_workflow_is_a_red_main(tmp_path):
+    """This repo's own heartbeat.yml (no suite) and gates.yml (the nightly gate), real text."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("scan_suite", SCRIPT)
+    scan = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(scan)
+    wf = SCRIPT.parents[3] / ".github" / "workflows"
+    assert scan.runs_suite((wf / "gates.yml").read_text())
+    assert not scan.runs_suite((wf / "heartbeat.yml").read_text())
+    deadman = "on:\n  workflow_dispatch: {}  # lets him run the check on demand to test\n"
+    assert not scan.runs_suite(deadman)
+
+
+def test_a_red_line_is_labelled_and_routed_to_its_repo(tmp_path, monkeypatch):
+    """The chief red was "[kipi-system]" and the kipi-system project: a builder
+    there cannot fix chief. The repo names the label and the project."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("scan_label", SCRIPT)
+    scan = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(scan)
+    out = tmp_path / "env.txt"
+    monkeypatch.setenv("KIPI_ALERT_CMD", f"{sys.executable} -c \"import os; open('{out}','w').write("
+                       f"os.environ.get('KIPI_NOTIFY_LABEL','')+'|'+os.environ.get('KIPI_ALERT_PROJECT',''))\"")
+    assert scan.alert("nightly red: chief validate full suite failed", repo="chief")
+    assert out.read_text() == "chief|chief"
+
+
+def test_a_failed_doors_line_keeps_what_the_red_lines_delivered(tmp_path):
+    p, a1 = _run(tmp_path, _red_table(33, NIGHT_1222), "--no-local", fail_on="doors changed")
+    assert p.returncode == 3 and len(_reds(a1)) == 1
+    p, a2 = _run(tmp_path, _red_table(34, NIGHT_1222), "--no-local")
+    assert p.returncode == 0 and len(_reds(a2)) == 1, "a delivered red line is not sent twice"
+    assert len([a for a in a2 if "doors changed" in a]) == 2, "the doors change is retried"

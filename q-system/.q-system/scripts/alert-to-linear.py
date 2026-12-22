@@ -427,6 +427,116 @@ _VOLATILE = [
 ]
 
 
+# A KEYED SHAPE: one ticket per key whose content is replaced, not appended
+# (ASK-7789). Group 1 of this pattern is the key.
+_KEYED_HEAD = r"(nightly red: [\w.-]+ [\w.-]+ full suite)"
+_KEYED = re.compile(_KEYED_HEAD, re.IGNORECASE)
+# linear-worker.sh is_fleet_alert() skips every body with kipi-alert-fingerprint,
+# and linear-alert-triage.py held ASK-7108 four nights before a builder saw it. A
+# keyed ticket is built from its own line, so it is filed ready: this marker, a
+# Definition of Ready, and no needs-triage label.
+KEYED_MARKER = "kipi-alert-keyed"
+_ALERT_COMMENT = re.compile(r"<!-- kipi-alert-fingerprint: (\w+) -->")
+# Constant text on purpose: the failing ids and commands live in the alert block,
+# the one part that is replaced, so this section cannot go stale beside it.
+KEYED_DOR = """## Definition of Ready
+
+### Problem
+The scheduled full suite of the repo and workflow named in the alert block above is red on main, and a red main refuses commits in that repo. alert-to-linear.py replaces the block when the failing set changes.
+
+### Approach
+Class each failing id first: a regression (name the commit), a moved pin, a read of outside state, or order dependence. Fix it at that cause. Never delete, skip, xfail or loosen a test to get green.
+
+### Reproducer
+In a clean checkout of that repo's main, run the "Reproduce one" command from the alert block. The gh command beside it lists every failing id.
+
+### Acceptance criteria
+- [ ] The id in "Reproduce one" fails on main before the change and passes after it.
+- [ ] Every id the gh command lists passes, each fixed at its cause.
+- [ ] The next scheduled run of that workflow succeeds; fleet-full-suite-scan.py then closes this ticket."""
+_DOR_HEADING = re.compile(r"(?mi)^#{1,6}[ \t]+definition of ready\b")
+
+# THE KEY THAT TAKES OVER AN OLDER TICKET (ASK-7789). Before the key, chief's red
+# nightly rode the doors line and its repeats were counted on ASK-7108, which the
+# tests agent works. A literal, like SUSTAINED_FINGERPRINT, so a change to the
+# normalizer turns test_the_chief_nightly_key_takes_over_its_old_ticket red
+# rather than re-pointing this. Read only while the key has no ticket of its own.
+_SUCCEEDS = {"a595d4c71444fc79": "ASK-7108"}
+
+
+def _successor_of(prior: dict, fp: str) -> dict:
+    if prior.get("issue_id") or fp not in _SUCCEEDS:
+        return prior
+    return {**prior, "issue_id": _SUCCEEDS[fp], "identifier": _SUCCEEDS[fp]}
+
+
+ISSUE_DESC_QUERY = """
+query($id: String!) {
+  issue(id: $id) { id description team { id } labels { nodes { id name } } }
+}
+"""
+_FENCE = re.compile(r"```\n.*?\n```", re.DOTALL)
+
+
+def _keyed_body(desc: str, message: str) -> str:
+    """`desc` with its first fenced block swapped for `message`, the alert marker
+    turned into KEYED_MARKER and the Definition of Ready added when it has none.
+    Everything else (an agent's note, a triage section) is kept. A body whose
+    block was edited away gets it back on top."""
+    block = f"```\n{message}\n```"
+    new = (_FENCE.sub(lambda _m: block, desc, count=1) if _FENCE.search(desc or "")
+           else f"{block}\n\n{desc or ''}")
+    new = _ALERT_COMMENT.sub(lambda m: f"<!-- {KEYED_MARKER}: {m.group(1)} -->", new)
+    if not _DOR_HEADING.search(_FENCE.sub("", new)):
+        new = f"{new.rstrip()}\n\n{KEYED_DOR}"
+    return new
+
+
+def _open_state_id(ln, team_id: str) -> str:
+    """The team's first `backlog` state, else its first `unstarted`, else ""."""
+    nodes = (((ln.graphql(ln.TEAM_STATES_QUERY, {"teamId": team_id}).get("team")
+               or {}).get("states") or {}).get("nodes") or [])
+    order = {"backlog": 0, "unstarted": 1}
+    mine = sorted((n for n in nodes if n.get("type") in order),
+                  key=lambda n: (order[n["type"]], n.get("position") or 0))
+    return mine[0]["id"] if mine else ""
+
+
+def _replace_keyed_content(ln, issue_id: str, message: str, reopen: bool = False) -> bool:
+    """Put the new failing set on the ticket. True when Linear took it; a failure
+    leaves the ticket as it was; the caller answers EXIT_FAILED, so the scan does
+    not record the set as told and sends it again next run.
+
+    A ticket that still carries the alert marker was filed before the key: it also
+    loses the two triage labels, takes the keyed title and moves to the repo's
+    project. Only then, so a later rewrite never undoes a route someone chose.
+    `reopen` puts a ticket --recovered closed back in the backlog, same write."""
+    try:
+        issue = (ln.graphql(ISSUE_DESC_QUERY, {"id": issue_id}) or {}).get("issue") or {}
+        if not issue.get("id"):
+            return False
+        desc = issue.get("description") or ""
+        change = {"description": _keyed_body(desc, message)}
+        team_id = (issue.get("team") or {}).get("id") or ""
+        if reopen:
+            change["stateId"] = _open_state_id(ln, team_id)
+            if not change["stateId"]:
+                return False
+        if _ALERT_COMMENT.search(desc):
+            change["title"] = title_for(message)
+            drop = [n["id"] for n in ((issue.get("labels") or {}).get("nodes") or [])
+                    if n.get("name") in (TRIAGE_LABEL, "triage:held")]
+            if drop:
+                change["removedLabelIds"] = drop
+            project = _project_id_for(ln, team_id, project_candidates(message))
+            if project:
+                change["projectId"] = project
+        data = ln.graphql(ln.ISSUE_UPDATE, {"id": issue_id, "input": change})
+        return bool(((data or {}).get("issueUpdate") or {}).get("success"))
+    except Exception:
+        return False
+
+
 # ROLLUP ALERTS WHOSE TAIL IS A LIST OF JOB NAMES (ASK-6972). Job names are
 # words, so _VOLATILE keeps them, and a rollup whose job set changed between runs
 # hashed new every run: 50 launchd-watchdog and 15 launchd-fleet tickets in 30
@@ -450,6 +560,14 @@ _ROLLUP_LISTS = [
     # run; the condition does not, so one condition stays one ticket.
     re.compile(r"(linear-triage-health:.*?drain is owner:sana -> kipi-dispatch\.sh\.).*()$",
                re.DOTALL),
+    # Its sibling for a scheduled workflow that runs no suite: same cut, an
+    # ordinary budgeted alert that goes to triage.
+    re.compile(r"(scheduled red: [\w.-]+ [\w.-]+ workflow).*()$", re.DOTALL),
+    # fleet-full-suite-scan.py nightly_head() (ASK-7789): one ticket per repo and
+    # workflow. The failing set, run and conclusion are the ticket's content, and
+    # the green line ("... full suite green again") has the same key, so
+    # --recovered closes the ticket the red line opened.
+    re.compile(_KEYED_HEAD + r".*()$", re.DOTALL),
 ]
 
 
@@ -472,6 +590,9 @@ def fingerprint(message: str) -> str:
 def title_for(message: str) -> str:
     """A ticket title a human can scan in a list. One line, bounded."""
     line = " ".join(message.strip().split())
+    keyed = _KEYED.search(line)
+    if keyed:       # the run and the failing ids change; the title does not
+        return f"{line[:keyed.end()]} failed, main is red"
     return line[:110] + ("..." if len(line) > 110 else "")
 
 
@@ -1352,7 +1473,7 @@ def _queue_for_retry(message: str, fp: str, reason: str) -> tuple[str | None, st
 def _alert_description(message: str, fp: str) -> str:
     """The ticket body. One builder, so the consumer pre-check in file_alert
     judges the same bytes the create sends."""
-    return (
+    body = (
         f"Filed automatically by the fleet alert path. The founder is not "
         f"paged for these.\n\n```\n{message}\n```\n\n"
         f"Repeats of this same alert will be counted on THIS ticket rather "
@@ -1360,6 +1481,7 @@ def _alert_description(message: str, fp: str) -> str:
         f"fresh ticket and a real recurrence.\n\n"
         f"<!-- kipi-alert-fingerprint: {fp} -->"
     )
+    return _keyed_body(body, message) if _KEYED.search(message) else body
 
 
 def _gate():
@@ -2287,6 +2409,7 @@ def _file_alert_serialized(message: str, fp: str, ln, now: float,
         adopted = _drained_identifier(fp)
         if adopted:
             prior = {**prior, "issue_id": adopted, "identifier": adopted}
+    prior = _successor_of(prior, fp)
 
     # A ticket already exists for this shape. Is it still open?
     if prior.get("issue_id"):
@@ -2295,7 +2418,15 @@ def _file_alert_serialized(message: str, fp: str, ln, now: float,
                                 {"id": prior["issue_id"]}) or {}).get("issue") or {}
         except Exception:
             issue = {}
-        still_open = ticket_is_open(issue)
+        keyed = bool(_KEYED.search(message))
+        # RED AGAIN AFTER --recovered CLOSED IT: the same ticket comes back. An
+        # order-dependent nightly goes red, green, red with no fix between, and
+        # each red night opened one more permanent ticket (PR #1470 second seat).
+        # A ticket a builder closed carries no closed_by, so a red after a claimed
+        # fix is still a fresh ticket.
+        reopen = bool(keyed and issue.get("id") and not ticket_is_open(issue)
+                      and prior.get("closed_by") == "recovered")
+        still_open = ticket_is_open(issue) or reopen
         if still_open:
             # Keep the UUID Linear just returned. An adopted ticket arrives here
             # carrying its identifier (ASK-n); commentCreate and the state file
@@ -2304,7 +2435,16 @@ def _file_alert_serialized(message: str, fp: str, ln, now: float,
             count = int(prior.get("count", 1)) + 1
             last_comment = float(prior.get("last_comment_at", prior.get("first_at", 0)))
             said = False
-            if (now - last_comment) >= REPEAT_COMMENT_AFTER_HOURS * 3600:
+            # A keyed shape whose content changed (a new failing set) is news
+            # now, not after the quiet window, and its ticket is rewritten.
+            new_content = keyed and (reopen or prior.get("last_message") != message)
+            # Rewritten first: a comment about a set the body does not carry would
+            # repeat on every retry (PR #1470 review r1).
+            rewritten = new_content and _replace_keyed_content(ln, prior["issue_id"], message, reopen)
+            if new_content and not rewritten:
+                return EXIT_FAILED, (f"the new content did not reach {prior.get('identifier', '?')}; "
+                                     f"the ticket is unchanged. NOT filed: {message}")
+            if new_content or (now - last_comment) >= REPEAT_COMMENT_AFTER_HOURS * 3600:
                 try:
                     ln.graphql(COMMENT_CREATE, {"input": {
                         "issueId": prior["issue_id"],
@@ -2314,11 +2454,16 @@ def _file_alert_serialized(message: str, fp: str, ln, now: float,
                     said = True
                 except Exception:
                     pass
-            _write_state(fp, {**prior, "count": count,
-                              "last_at": now,
-                              "last_comment_at": now if said else last_comment})
+            for spent in ("closed_at", "closed_by"):
+                prior.pop(spent, None)
+            state = {**prior, "count": count, "last_at": now,
+                     "last_comment_at": now if said else last_comment}
+            if keyed:
+                state["last_message"] = message
+            _write_state(fp, state)
+            tail = (" (reopened)" if reopen else " (description replaced)") if rewritten else ""
             return EXIT_OK, (f"repeat #{count} on {prior.get('identifier', '?')}"
-                             f"{' (commented)' if said else ' (counted)'}")
+                             f"{' (commented)' if said else ' (counted)'}{tail}")
         # Closed or gone: Sana dealt with it and it came back. That is a NEW
         # ticket on purpose -- reopening a closed one hides the recurrence,
         # which is the signal worth having.
@@ -2415,7 +2560,8 @@ def _create_own_ticket(message: str, fp: str, ln, now: float) -> tuple[int, str]
         # an issue a human already routed is structurally impossible rather than
         # merely avoided -- if this ran on the repeat path it would undo triage
         # every time the condition fired again.
-        label_ids = _label_ids(ln, team_id, [OWNER_LABEL, TRIAGE_LABEL],
+        wanted = [OWNER_LABEL] if _KEYED.search(message) else [OWNER_LABEL, TRIAGE_LABEL]
+        label_ids = _label_ids(ln, team_id, wanted,
                                unresolved_labels)
         if label_ids:
             payload["labelIds"] = label_ids
@@ -2444,7 +2590,8 @@ def _create_own_ticket(message: str, fp: str, ln, now: float) -> tuple[int, str]
     _write_state(fp, {"issue_id": issue["id"],
                       "identifier": issue.get("identifier"),
                       "count": 1, "first_at": now, "last_at": now,
-                      "last_comment_at": now})
+                      "last_comment_at": now,
+                      **({"last_message": message} if _KEYED.search(message) else {})})
     line = f"filed {issue.get('identifier')} {issue.get('url', '')}".strip()
     if unresolved_labels:
         # STILL EXIT_OK: the alert landed, which is the job. The suffix is so the
