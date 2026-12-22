@@ -1141,6 +1141,44 @@ def cmd_requeue(args) -> int:
     return EXIT_OK
 
 
+ISSUE_FOR_DONE_Q = """
+query($id: String!) { issue(id: $id) { id identifier title state { name type } team { id }
+                                       labels { nodes { name } } } }
+"""
+
+# A LEARNED-LESSON TICKET NEVER CLOSES HERE, FOR ANY CALLER (ASK-7734). Its one
+# ending is a reviewed PR. The refusal first sat in one caller, the worker's
+# lesson_held_check.py, so any other caller of this writer (a session, a script)
+# could close a lesson on any non-empty text. It is read from Linear's own title
+# and labels, never from a caller's row. Chief's learned producer gives every
+# lesson both: the "learned-lesson" label and a title carrying "learned-lesson:<key>"
+# (chief bots/learned/skills/tickets.py LABELS and ticket_title). Either one refuses.
+# Chief's own `drop N` veto cancels a lesson through its own path; this writer
+# never touches Canceled, so the veto is unchanged.
+LESSON_LABEL = "learned-lesson"
+LESSON_TITLE_MARK = "learned-lesson:"
+# Kept word for word with lesson_held_check.py ENDINGS; test_done_refuses_lessons.py
+# fails when the two drift, because the worker says either one.
+LESSON_ENDINGS = (
+    "a learned-lesson ticket never closes on a run's own evidence (a held block, prose or "
+    "won't-fix are all refused). Open one small PR instead, and the reviewer judges it: "
+    "(1) build: the check plus the change, and the lesson file gains held_by naming the check; "
+    "(2) held: a test already enforces the lesson, so the lesson file gains held_by naming that "
+    "test, and the PR body shows a one-line break of the behaviour that makes the test fail, with "
+    "the failing output; (3) refused: it must not be built, so the lesson file gains "
+    "prose_accepted: <date> <reason naming the ruling it conflicts with, or why no check can hold it>. "
+    "The lesson file is in q-system/lessons/ of this ticket's repo, titled with the ticket's first line"
+)
+
+
+def is_lesson_issue(issue: dict) -> bool:
+    """True when Linear's own record marks this issue a learned lesson."""
+    labels = ((issue.get("labels") or {}).get("nodes") or [])
+    if any(str((n or {}).get("name") or "").strip().lower() == LESSON_LABEL for n in labels):
+        return True
+    return LESSON_TITLE_MARK in str(issue.get("title") or "").lower()
+
+
 def cmd_done(args) -> int:
     """Move an issue to Done because recon proved its outcome already holds (ASK-7448).
 
@@ -1162,12 +1200,15 @@ def cmd_done(args) -> int:
         print("BLOCK: empty evidence; a verified no-op names the commands and their output", file=sys.stderr)
         return EXIT_USAGE
     try:
-        issue = (graphql(ISSUE_FOR_REQUEUE_Q, {"id": args.issue}) or {}).get("issue")
+        issue = (graphql(ISSUE_FOR_DONE_Q, {"id": args.issue}) or {}).get("issue")
         if not issue:
             print(f"BLOCK: no issue {args.issue}", file=sys.stderr)
             return EXIT_USAGE
         ident = issue.get("identifier") or args.issue
         stype = (issue.get("state") or {}).get("type") or ""
+        if is_lesson_issue(issue):
+            print(f"BLOCK: {ident}: .sana-already-done refused, {LESSON_ENDINGS} (ASK-7734)", file=sys.stderr)
+            return EXIT_USAGE
         if stype == "completed":
             print(f"{ident}: already Done, nothing to move")
             return EXIT_OK
