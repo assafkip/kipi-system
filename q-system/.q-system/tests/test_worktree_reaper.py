@@ -1417,7 +1417,8 @@ BOUNDED = [
     f"{mod.DIRTY}; salvage check failed (boom)",
 ]
 UNBOUNDED = [
-    "git cannot read it: fatal: not a git repository", f"{mod.ORPHAN}: its git dir /x is gone",
+    "git cannot read it: fatal: not a git repository",
+    "git cannot read it: its .git file is gone and the folder is still here", f"{mod.ORPHAN}: its git dir /x is gone",
     f"{mod.ORPHAN}: its git dir /x is gone; not archived: 900 MB, over salvage_max_mb 500",
     f"{mod.DIRTY}; salvage excluded by config", mod.DIRTY, mod.NO_PR, mod.DETACHED_LOCAL,
     f"{mod.DIRTY}; not salvageable: changed files are 900 MB, over salvage_max_mb 500",
@@ -1660,16 +1661,18 @@ def test_a_tree_removed_by_its_owner_after_listing_is_gone_not_no_exit(env, monk
     assert f"gone: {real}" in printed
 
 
-def test_a_tree_mid_removal_with_no_git_file_is_gone(env, monkeypatch):
-    # git worktree remove deletes the folder's entries in no fixed order: the
-    # .git file can go first while other files are still there.
+def test_a_half_removed_tree_still_on_disk_stays_reported(env, monkeypatch):
+    # PR #1403 review round 1, major: an owner killed after unlinking .git leaves
+    # files on disk. That remainder is not gone: it stays a NO EXIT keep.
     wt = env.make("done", merged=True)
     real = os.path.realpath(wt)
+    (wt / "leftover").write_text("unfinished removal\n")
     (wt / ".git").unlink()
     monkeypatch.setattr(mod, "candidates", lambda roots: [real])
     out = mod.run(env.cfg, apply=True, now=LATER)
-    assert out["gone"] == [real] and real not in out["kept"]
-    assert wt.exists()   # the reaper deletes no folder itself
+    why = out["kept"][real]
+    assert out["gone"] == [] and why.startswith("git cannot read it: ") and mod.keep_exit(why) is None
+    assert (wt / "leftover").exists()   # the reaper deletes no folder itself
 
 
 def test_a_present_tree_git_cannot_read_stays_with_gits_reason(env):

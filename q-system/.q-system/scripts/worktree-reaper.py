@@ -584,10 +584,14 @@ def verdict(wt: str, repos: dict, held: list[str], cfg: dict, now: float) -> tup
         # ASK-7790, measured 2026-12-21: all 9 "git cannot read it" NO EXIT lines
         # of that day were trees their owner (pr-review-agent.sh's own
         # `git worktree remove --force`, or the agent that cut them) deleted
-        # between candidates() and this read. A folder with no .git file left is
-        # gone or going: it is no keep and needs no exit.
-        if not os.path.isfile(os.path.join(wt, ".git")):
+        # between candidates() and this read. A folder that is
+        # gone: it is no keep and needs no exit. Only a folder that no longer
+        # exists at all (PR #1403 review round 1, major: an owner killed after
+        # unlinking .git leaves files on disk, and that remainder stays reported).
+        if not os.path.lexists(wt):
             return False, GONE
+        if not os.path.isfile(os.path.join(wt, ".git")):
+            return False, "git cannot read it: its .git file is gone and the folder is still here"
         gd = _orphan_gitdir(wt)
         if gd:
             return False, f"{ORPHAN}: its git dir {gd} is gone"
