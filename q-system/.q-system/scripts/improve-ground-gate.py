@@ -91,6 +91,10 @@ NEGATIVE_CLAIM = re.compile(r"mutant|negative|control|goes red|turns? [\w ]{0,40
                             re.I)
 SPEND_TERMS = frozenset("spend spends budget budgets cost costs credit credits billing usage token tokens money dollar dollars allowance paid pay".split())
 CAP_TERMS = frozenset("cap caps ceiling ceilings limit limits pause gate gates hold holds admit admits admission stop stops block".split())
+# A spend ruling is about work admission: it needs the work unit as well as a
+# spend word and a cap word. "Credit" in a publishing lesson and "test budget"
+# in a sizing lesson are not the token-spend gate RULE-2026-11-13-A forbids.
+WORK_TERMS = frozenset("run worker work dispatch job agent session fleet build token ticket issue pr queue".split())
 STOP_WORDS = frozenset("""
 a an the and or but if then else for to of in on at by with from as is are was were be been being
 it its this that these those not no never every any all can could should would will may might
@@ -423,13 +427,87 @@ def _scope_target(repo: Path, files: list, holder: str, terms: dict, df: dict) -
     return max(scored)[1] if scored else ""
 
 
-def _find_holder(repo: Path, files: list, text: str, require_negative: bool = True,
-                 strict: bool = True) -> tuple:
-    """Find a test that names its target code.
+def _normal_title(title: str) -> str:
+    return " ".join(str(title or "").split()).strip().strip("'\"").casefold()
 
-    strict + require_negative is the already-done holder: the test must contain
-    the lesson's distinctive terms and a negative case or mutant. The build
-    scope call relaxes both, but still requires a named target and a real test.
+
+def _lesson_title(text: str) -> str:
+    head = _semantic_text(text).split("\n", 1)[0]
+    head = re.sub(r"^\s*lesson\s*:\s*", "", head, flags=re.I)
+    return _normal_title(head)
+
+
+def _lesson_cards(repo: Path, files: list, text: str) -> list:
+    """Published lesson files whose frontmatter title is exactly this ticket's.
+
+    A title match alone never closes a lesson: it is how the file is found.
+    The close comes only from that file's explicit `held_by` linkage, the same
+    field lessons-validator.py enforces. A lexical score cannot invent it.
+    """
+    want = _lesson_title(text)
+    if not want:
+        return []
+    cards = []
+    for rel in files:
+        if not rel.startswith("q-system/lessons/") or not rel.endswith(".md"):
+            continue
+        try:
+            body = (repo / rel).read_text(errors="replace")
+        except OSError:
+            continue
+        if not body.startswith("---"):
+            continue
+        parts = body.split("---", 2)
+        if len(parts) < 3:
+            continue
+        frontmatter = parts[1]
+        title = re.search(r"^title:\s*(.+?)\s*$", frontmatter, re.M)
+        if not title or _normal_title(title.group(1)) != want:
+            continue
+        lesson_id = re.search(r"^id:\s*(\S+)\s*$", frontmatter, re.M)
+        held_by = re.search(r"^held_by:\s*([^\s`]+)", frontmatter, re.M)
+        cards.append({
+            "path": rel,
+            "id": lesson_id.group(1).strip() if lesson_id else "",
+            "held_by": held_by.group(1).strip().strip("'\"") if held_by else "",
+        })
+    return cards
+
+
+def _explicit_holder(repo: Path, files: list, card: dict) -> tuple | None:
+    """The holder a published lesson names, if it is provable.
+
+    The lesson file must carry an id and held_by, the holder must be a tracked
+    test, and the test must contain the lesson id, name its target code, and
+    carry a negative case or mutant. This is the evidence the lexical score
+    could not fabricate; the worker re-runs the test before closing.
+    """
+    held = card.get("held_by") or ""
+    lesson_id = card.get("id") or ""
+    if not held or not lesson_id or held not in files or not _is_test_path(held):
+        return None
+    try:
+        body = (repo / held).read_text(errors="replace")
+    except OSError:
+        return None
+    if lesson_id not in body:
+        return None
+    negative = _negative_excerpt(body)
+    if not negative:
+        return None
+    target = _target_for_holder(repo, files, held)
+    if not target:
+        return None
+    return held, negative, target
+
+
+def _find_holder(repo: Path, files: list, text: str) -> tuple | None:
+    """A build-scope candidate only, never an already-done holder.
+
+    Lexical similarity may start a build, but it cannot close a lesson: a real
+    487-lesson audit named an unrelated green test for 165 of them, and a green
+    test proves nothing about the lesson it was not written for. The already-done
+    path is _explicit_holder, reading the lesson file's own held_by linkage.
     """
     docs, df = _corpus(repo, files)
     total = max(len(docs), 1)
@@ -438,7 +516,6 @@ def _find_holder(repo: Path, files: list, text: str, require_negative: bool = Tr
     rare = {t: w for t, w in terms.items() if df.get(t, 0) <= ceiling}
     if not rare:
         return None
-    required = _required_terms(text, df, total) if strict else set()
     scored = []
     for rel, tokens in docs.items():
         if rel == "q-system/.q-system/tests/test_improve_ground_gate.py":
@@ -455,24 +532,18 @@ def _find_holder(repo: Path, files: list, text: str, require_negative: bool = Tr
             body = (repo / rel).read_text(errors="replace")
         except OSError:
             continue
-        target = (_target_for_holder(repo, files, rel) if strict
-                  else _scope_target(repo, files, rel, terms, df))
+        target = _scope_target(repo, files, rel, terms, df)
         if not target:
             continue
-        if strict:
-            tokens = docs.get(rel, set())
-            if not required or not required <= tokens:
-                continue
-        negative = _negative_excerpt(body)
-        if require_negative and not negative:
-            continue
-        return rel, negative, target
+        return rel, _negative_excerpt(body), target
     return None
 
 
 def _rule_for_spend_lesson(repo: Path, text: str) -> dict | None:
-    query = set(_words(_semantic_text(text)))
-    if not (query & SPEND_TERMS and query & CAP_TERMS):
+    title = _semantic_text(text).split("\n", 1)[0]
+    title = re.sub(r"^\s*lesson\s*:\s*", "", title, flags=re.I)
+    query = set(_words(title))
+    if not (query & SPEND_TERMS and query & CAP_TERMS and query & WORK_TERMS):
         return None
     path = repo / "q-system/canonical/decisions.md"
     try:
@@ -513,14 +584,15 @@ def is_lesson(text: str) -> bool:
 
 
 def lesson_step0(text: str, repo: Path, issue: str = "") -> dict:
-    """Name the existing holder for a lesson ticket, or leave it to build.
+    """Name the target and check for a lesson ticket, or leave it to build.
 
-    A holder is an existing test that names its target code, carries the
-    lesson's distinctive terms, and has a negative case or mutant. A spend
-    lesson whose behavior a canonical ruling forbids instead returns the
-    won't-fix exit, naming the rule and the test that holds it. An unheld
-    lesson builds only with a named target and check; with neither, it is not
-    dispatched.
+    An already-done holder is the published lesson file's explicit held_by
+    linkage, never a lexical score: the test must contain the lesson id, name
+    its target code, and carry a negative case or mutant, and the worker
+    re-runs it before closing. A spend lesson whose behavior a canonical
+    ruling forbids returns the won't-fix exit only when the title names a work
+    unit, a spend term and a cap term. An unheld lesson builds only with a
+    named target and check; with neither, it is not dispatched.
     """
     repo = Path(repo)
     who = issue or "the lesson ticket"
@@ -538,17 +610,19 @@ def lesson_step0(text: str, repo: Path, issue: str = "") -> dict:
                 "negative": rule["negative"], "evidence": evidence,
                 "line": f"step 0 {who}: won't-fix, {rule['rule']} and {rule['test']} hold it"}
     files = _lesson_files(repo)
-    found = _find_holder(repo, files, text) if files else None
-    if found:
+    cards = _lesson_cards(repo, files, text) if files else []
+    for card in cards:
+        found = _explicit_holder(repo, files, card)
+        if not found:
+            continue
         holder, negative, target = found
         evidence = (f"held_by: {holder}\ntarget: {target}\n"
                     f"negative: {negative}\n"
-                    f"Step 0 found the existing holder before any build; the lesson is not built again.\n")
+                    f"Lesson file {card['path']} names this holder; step 0 read it before any build.\n")
         return {"decision": "already-done", "checked": True, "target": target, "test": holder,
                 "held_by": holder, "rule": "", "negative": negative, "evidence": evidence,
                 "line": f"step 0 {who}: already done, held_by {holder}"}
-    scope = (_find_holder(repo, files, text, require_negative=False, strict=False)
-             if files else None)
+    scope = _find_holder(repo, files, text) if files else None
     if scope:
         test, _, target = scope
         evidence = (f"target: {target}\ntest: {test}\n"

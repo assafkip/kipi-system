@@ -3568,11 +3568,20 @@ print(next((i.get("text") or "" for i in json.load(sys.stdin).get("ready", []) i
   # closes with held_by naming it; a canonical spend ruling returns won't-fix.
   # An unheld lesson builds only with a named target and check; with neither it
   # is not dispatched. An empty or unrecognized decision is not dispatched
-  # either, so a step-0 failure cannot fall through to the ordinary builder. A
-  # dry run names the outcome and never offers a held or unscoped ticket to the
-  # dispatcher.
-  case "$STEP0_TEXT" in
-    *"[learned-lesson:"*)
+  # either, so a step-0 failure cannot fall through to the ordinary builder.
+  # The marker is matched on the FIRST line, the same line is_lesson reads:
+  # an ordinary ticket that only mentions the marker in its body is not a
+  # lesson. A dry run names the no-build close as `[dry] would work` so the
+  # dispatcher hands it to the apply pass that can close it; an unscoped
+  # ticket is never offered.
+  LESSON_FIRST_LINE="${STEP0_TEXT%%$'\n'*}"
+  if [[ "$LESSON_FIRST_LINE" =~ \[learned-lesson:[0-9a-fA-F]{6,}\] ]]; then
+    LESSON_IS_LESSON=1
+  else
+    LESSON_IS_LESSON=0
+  fi
+  case "$LESSON_IS_LESSON" in
+    1)
       LESSON_SCOPE_BLOCK=""
       LESSON_STEP0_OUT="$(printf '%s' "$STEP0_TEXT" | python3 "$SCRIPT_DIR/improve-ground-gate.py" --lesson-step0 --repo "$TARGET_REPO" --issue "$ISSUE" 2>>"$LOG")"
       LESSON_DECISION="$(printf '%s' "$LESSON_STEP0_OUT" | python3 -c 'import json,sys
@@ -3592,6 +3601,7 @@ except Exception: print("")' 2>/dev/null)"
           LESSON_ALREADY_DONE=1
         else
           say "[dry] would exit already-done $ISSUE ($LESSON_DECISION); no build"
+          say "[dry] would work $ISSUE (step 0: $LESSON_DECISION, no build; the apply pass closes it)"
           DONE=$((DONE+1)); continue
         fi
       elif [ "$LESSON_DECISION" = "build" ]; then

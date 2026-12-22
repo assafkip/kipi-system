@@ -198,6 +198,41 @@ def _gate_module():
 
 LESSON_7680 = ("Lesson: Dependabot caps open pull requests at 5 and Renovate at 10, "
                "a ceiling worth copying for ticket caps [learned-lesson:80b7a7fa]")
+LESSON_7680_ID = ("dependabot-caps-open-pull-requests-at-5-and-renovate-at-10-"
+                  "a-ceiling-worth-copying-for-ticket-caps")
+
+
+def test_lesson_step0_names_the_target_and_existing_test_instead_of_building(tmp_path):
+    # The holder is explicit lesson metadata, not a lexical guess: the lesson
+    # file names the code and the test, and the test names the lesson id.
+    repo = _lesson_fixture(tmp_path, {
+        f"q-system/lessons/{LESSON_7680_ID}.md":
+            "---\n"
+            f"id: {LESSON_7680_ID}\n"
+            "kind: pattern\n"
+            "title: Dependabot caps open pull requests at 5 and Renovate at 10, "
+            "a ceiling worth copying for ticket caps\n"
+            "date: 2026-12-21\n"
+            "held_by: q-system/.q-system/scripts/test/test-worker-wip-ceiling.sh\n"
+            "---\n",
+        "q-system/.q-system/scripts/linear-worker.sh":
+            "#!/usr/bin/env bash\n# WIP_CEILING=5: open fleet-own PRs hold new work\n",
+        "q-system/.q-system/scripts/test/test-worker-wip-ceiling.sh":
+            "#!/usr/bin/env bash\n"
+            "# WIP ceiling: open fleet-own PRs hold new work in linear-worker.sh\n"
+            "# mutant 9a turns case 1 red\n"
+            f"# {LESSON_7680_ID}\n"
+            "echo PASS\n",
+        **_ordinary_files(),
+    })
+    out = _gate_module().lesson_step0(LESSON_7680, repo)
+    assert out["decision"] == "already-done", out
+    assert out["target"] == "q-system/.q-system/scripts/linear-worker.sh", out
+    assert out["held_by"] == "q-system/.q-system/scripts/test/test-worker-wip-ceiling.sh", out
+    assert "held_by: q-system/.q-system/scripts/test/test-worker-wip-ceiling.sh" in out["evidence"], out
+    assert "mutant" in out["evidence"].lower(), out
+
+
 LESSON_7645 = ("Lesson: Count runs already in flight before letting a shared budget admit another one "
                "[learned-lesson:13021fcb]\n\n"
                "What he learned: Before admitting a new run against a shared budget, count the ones "
@@ -206,15 +241,6 @@ LESSON_7645 = ("Lesson: Count runs already in flight before letting a shared bud
                "because in flight runs kept finishing after new starts were blocked.\n"
                "Limit: Matters most when a single run can last long enough to cross a budget reset or "
                "cutoff point.")
-
-
-def test_lesson_step0_names_the_target_and_existing_test_instead_of_building():
-    out = _gate_module().lesson_step0(LESSON_7680, REPO)
-    assert out["decision"] == "already-done", out
-    assert out["target"] == "q-system/.q-system/scripts/linear-worker.sh", out
-    assert out["held_by"] == "q-system/.q-system/scripts/test/test-worker-wip-ceiling.sh", out
-    assert "held_by: q-system/.q-system/scripts/test/test-worker-wip-ceiling.sh" in out["evidence"], out
-    assert "mutant" in out["evidence"].lower(), out
 
 
 def test_lesson_step0_a_spend_hold_names_the_ruling_and_its_test_not_build():
@@ -325,12 +351,12 @@ def test_worker_dispatches_a_lesson_build_only_with_a_named_target_and_check():
 
 def _worker_lesson_case():
     worker = (REPO / "q-system/.q-system/scripts/linear-worker.sh").read_text()
-    start = worker.index('  case "$STEP0_TEXT" in')
+    start = worker.index('  LESSON_FIRST_LINE=')
     end = worker.index("\n  esac", start) + len("\n  esac")
     return worker[start:end]
 
 
-def _run_worker_lesson_step0(tmp_path, payload):
+def _run_worker_lesson_step0(tmp_path, payload, text=None):
     script_dir = tmp_path / "scripts"
     script_dir.mkdir(exist_ok=True)
     (script_dir / "improve-ground-gate.py").write_text(
@@ -339,11 +365,12 @@ def _run_worker_lesson_step0(tmp_path, payload):
     )
     log = tmp_path / "worker.log"
     harness = tmp_path / "lesson-worker.sh"
+    lesson_text = text if text is not None else 'Lesson: pipeline retry [learned-lesson:abcdef]'
     header = f"""#!/usr/bin/env bash
 SCRIPT_DIR={shlex.quote(str(script_dir))}
 TARGET_REPO={shlex.quote(str(tmp_path))}
 ISSUE=ASK-TEST
-STEP0_TEXT={shlex.quote('Lesson: pipeline retry [learned-lesson:abcdef]')}
+STEP0_TEXT={shlex.quote(lesson_text)}
 APPLY=0
 DONE=0
 LOG={shlex.quote(str(log))}
