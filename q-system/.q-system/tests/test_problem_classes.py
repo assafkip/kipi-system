@@ -282,6 +282,16 @@ def test_lost_evidence_never_lifts_a_hold(home, monkeypatch):
     assert judged["C02"]["state"] == "rca-required" and state["held"]["C02"] == pc.iso(at(31))
 
 
+def test_a_fix_on_the_lookback_day_is_kept_once(home, monkeypatch):
+    # GitHub filters by day and LOOKBACK is to the second, so a PR merged earlier on the
+    # boundary day came back from both and was added again on every refresh.
+    two_failed_patches(home, monkeypatch)
+    monkeypatch.setattr(pc, "read_prs", lambda since, read=pc.read_prs: read(since - timedelta(hours=12)))
+    for h in (1, 2, 3):
+        state, _ = pc.refresh(at(h) + pc.LOOKBACK)
+    assert [f["pr"] for f in state["fixes"]["C02"]] == ["kipi-system#1285", "kipi-system#1366"]
+
+
 def test_a_corrected_symptom_drops_the_old_sightings(home, monkeypatch):
     two_failed_patches(home, monkeypatch)
     fixed = {**CLS, "symptom": [{"log": LOG, "re": "a line that never prints"}]}

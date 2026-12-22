@@ -384,7 +384,9 @@ def carry_over(classes: list[dict], old: dict, since: datetime, seen: dict, fixe
         if (old.get("symptoms") or {}).get(cid) == c["symptom"]:
             by_hour = {t[:13]: t for t in (old.get("seen") or {}).get(cid, [])}
             seen[cid] = sorted({**by_hour, **{t[:13]: t for t in seen[cid]}}.values())
-        fixes[cid] = [f for f in (old.get("fixes") or {}).get(cid, []) if parse_ts(f["at"]) < since] + fixes[cid]
+        have = {f["pr"] for f in fixes[cid]}  # the PR search is by day, `since` is to the second
+        fixes[cid] = [f for f in (old.get("fixes") or {}).get(cid, [])
+                      if parse_ts(f["at"]) < since and f["pr"] not in have] + fixes[cid]
 
 
 def refresh(now: datetime | None = None) -> tuple[dict, dict[str, dict]]:
