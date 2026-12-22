@@ -4419,6 +4419,24 @@ Anything real you find and are not fixing: capture it, never just mention it:
   # its literal shape and its guard set, so test-worker-guard-settings.sh's
   # census still sees it. Codex takes no --settings or --model; it runs in its own
   # workspace-write sandbox, the shape the second-runner path already uses.
+  # claude_seat_run: this ticket on the Claude seat. The routed arm below and the last
+  # link of the Bedrock chain both call it (ASK-7844).
+  claude_seat_run() {
+    # --session-id (ASK-4649/4675): the worker has to know WHICH transcript this run
+    # wrote, or token cost per run cannot be read. A fresh uuid per launch, never one
+    # per issue: claude refuses a session id it has already used, and a rework or
+    # retry is a new launch. The read is the SHELL's, after the run, because a guard
+    # blocks agent-run programs from reading under ~/.claude.
+    RUN_SID="$(python3 -c 'import uuid;print(uuid.uuid4())' 2>/dev/null)"
+    # KIPI_DISPATCHED_ISSUE (ASK-5967): focus_gate.py refused every worker's own `gh pr create`,
+    # because fleet tickets are on no critical list. With it plus KIPI_AGENT the gate passes this
+    # one ticket only. Pinned by tests/test_worker_dispatched_issue_env.py.
+    run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && KIPI_AGENT='$AGENT' KIPI_DISPATCHED_ISSUE='$ISSUE' $FLEET_CLAUDE -p \"\$1\" \${4:+--session-id \"\$4\"} \${3:+--model \"\$3\"} \${2:+--settings \"\$2\"} \${5:+--strict-mcp-config --mcp-config \"\$5\"} </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$PROMPT" "$(lean_settings_now)" "$WORK_MODEL" "$RUN_SID" "$(lean_mcp_config_now)"
+    local prc=$?
+    RUN_TOKENS_SID="$RUN_SID"
+    record_startup "$RUN_SID" "$ISSUE"
+    return $prc
+  }
   primary_run() {
     RUN_SID=""; RUN_TOKENS_ISSUE="$ISSUE"; RUN_TOKENS_REPO="$TARGET_SLUG"; RUN_TOKENS_SID=""
     if [ "$(ladder_runner_for "$ISSUE")" != "codex" ] && [ "${WORK_MODEL#bedrock:}" != "$WORK_MODEL" ]; then
@@ -4428,12 +4446,15 @@ Anything real you find and are not fixing: capture it, never just mention it:
       # PR. The OpenCode safety bridge (ASK-7392) refuses git push, merge and .claude/
       # writes inside the run, so this order is the only one that works. Bedrock down
       # prints `bedrock is unreachable` (exit 75), which is_environmental reads as a
-      # hold below: no attempt charged, no silent Opus build.
+      # hold below: no attempt charged. The Opus link at the end of this arm is said in the log.
       say "$ISSUE: building on $WORK_MODEL through fleet-run.sh"
       run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && KIPI_AGENT='$AGENT' KIPI_DISPATCHED_ISSUE='$ISSUE' bash '$SCRIPT_DIR/fleet-run.sh' build --model \"\$2\" --dir '$TREE' -- \"\$1\" </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$PROMPT$(door_build_note)" "$WORK_MODEL"
-      local brc=$? commit_rc=0
+      local brc=$? commit_rc=0 built="Ergo"
+      # fleet-run.sh names the link when the build fell (its first line), so a Kimi
+      # build is not recorded in git as Ergo's.
+      grep -m1 '^fleet-run: built on ' "$RUN_OUT_FILE" 2>/dev/null | grep -q kimi && built="Kimi"
       [ "${RUN_TIMED_OUT:-0}" = "1" ] || [ "$brc" = "75" ] \
-        || commit_runner_edits "$TREE" "$ISSUE" "Ergo build edits, committed by the worker" || commit_rc=$?
+        || commit_runner_edits "$TREE" "$ISSUE" "$built build edits, committed by the worker" || commit_rc=$?
       # ONE REWORK PASS ON A REFUSED COMMIT (ASK-7806). The pre-commit checks run
       # after the builder has exited, so it never saw why: 33 runs in 7 days were
       # charged on a pytest or verify refusal, and the next dispatch rebuilt blind.
@@ -4447,12 +4468,29 @@ Anything real you find and are not fixing: capture it, never just mention it:
 
 $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
         brc=$?
+        built="Ergo"; grep -m1 '^fleet-run: built on ' "$RUN_OUT_FILE" 2>/dev/null | grep -q kimi && built="Kimi"
         COMMIT_REFUSED_WHY=""
         if [ "${RUN_TIMED_OUT:-0}" != "1" ] && [ "$brc" != "75" ]; then
-          commit_runner_edits "$TREE" "$ISSUE" "Ergo build edits after one rework pass on a refused commit, committed by the worker" || true
+          commit_runner_edits "$TREE" "$ISSUE" "$built build edits after one rework pass on a refused commit, committed by the worker" || true
         fi
         if [ -n "$COMMIT_REFUSED_WHY" ]; then
           COMMIT_REFUSED_WHY="$first_why, then after one rework pass $COMMIT_REFUSED_WHY"
+        fi
+      fi
+      # EVERY BEDROCK LINK REFUSED: THE CHAIN'S LAST LINK IS THE CLAUDE SEAT (founder
+      # 2026-12-21, ASK-7844). fleet-run.sh already walked Ergo and Kimi and logged each
+      # fall. A pause file means the dispatcher let this run in under the pacer's usage
+      # pause because the route starts off Claude, so the Claude link would spend the plan
+      # that pause guards; the hold stands (PR #1345 review, major). Not after a refused
+      # commit: that tree holds edits nothing recorded, and Claude would build on them.
+      if [ "$brc" = "75" ] && [ "$commit_rc" != "2" ] && [ "${RUN_TIMED_OUT:-0}" != "1" ] \
+         && python3 "$SCRIPT_DIR/model_route.py" fallback --job worker 2>>"$LOG" | grep -qx 'claude:seat'; then
+        if [ -f "$TARGET_REPO/.kipi-no-dispatch" ] || [ -f "$SKEL/.kipi-no-dispatch" ]; then
+          say "$ISSUE: every Bedrock link refused and a usage pause is set; held, not built on the Claude seat"
+        else
+          WORK_MODEL="$(KIPI_ROUTE_SEAT=claude python3 "$SCRIPT_DIR/model_route.py" pick --job worker --issue "$ISSUE" --repo "$TARGET_SLUG" --tree "$TARGET_REPO" 2>>"$LOG")"
+          say "$ISSUE: every Bedrock link refused (fleet-run.log has each reason); building on the Claude seat ($WORK_MODEL)"
+          claude_seat_run; return $?
         fi
       fi
       return $brc
@@ -4466,20 +4504,7 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
         || commit_runner_edits "$TREE" "$ISSUE" "Codex (cap-ladder rung 2) edits, committed by the worker" || true
       return $crc_primary
     else
-      # --session-id (ASK-4649/4675): the worker has to know WHICH transcript this run
-      # wrote, or token cost per run cannot be read. A fresh uuid per launch, never one
-      # per issue: claude refuses a session id it has already used, and a rework or
-      # retry is a new launch. The read is the SHELL's, after the run, because a guard
-      # blocks agent-run programs from reading under ~/.claude.
-      RUN_SID="$(python3 -c 'import uuid;print(uuid.uuid4())' 2>/dev/null)"
-      # KIPI_DISPATCHED_ISSUE (ASK-5967): focus_gate.py refused every worker's own `gh pr create`,
-      # because fleet tickets are on no critical list. With it plus KIPI_AGENT the gate passes this
-      # one ticket only. Pinned by tests/test_worker_dispatched_issue_env.py.
-      run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && KIPI_AGENT='$AGENT' KIPI_DISPATCHED_ISSUE='$ISSUE' $FLEET_CLAUDE -p \"\$1\" \${4:+--session-id \"\$4\"} \${3:+--model \"\$3\"} \${2:+--settings \"\$2\"} \${5:+--strict-mcp-config --mcp-config \"\$5\"} </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$PROMPT" "$(lean_settings_now)" "$WORK_MODEL" "$RUN_SID" "$(lean_mcp_config_now)"
-      local prc=$?
-      RUN_TOKENS_SID="$RUN_SID"
-      record_startup "$RUN_SID" "$ISSUE"
-      return $prc
+      claude_seat_run; return $?
     fi
   }
   # Per issue: a refusal on the previous ticket must not name this one's stop.
