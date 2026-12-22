@@ -124,6 +124,9 @@ for _ in $(seq 1 100); do PORT="$(cat "$WORK/port" 2>/dev/null)"; [ -n "${PORT:-
 # --- stubs ------------------------------------------------------------------
 STUB="$WORK/stub"; mkdir -p "$STUB"
 EVIDENCE="ran: the updates job status probe -> last exit code = 0"
+# Real texts (ASK-7734): the ASK-7663 closeout from PR #1406, and a prose-only claim.
+LESSON_HELD="linear-sync.py started_hold_reason handles the 24h started window, then requeues. test-worker-state-round-trip.sh (with a STARTED_STALE_HOURS mutant) ran PASS."
+LESSON_PROSE="The lesson file q-system/lessons/auto-release-stuck-started.md already covers this; nothing to build."
 cat > "$STUB/claude" <<SH
 #!/usr/bin/env bash
 # ASK-820: recon proves the outcome holds; evidence in the file, no diff.
@@ -142,6 +145,14 @@ fi
 # diff. The repo tracks .sana-blocked-capability, which the dispatch clear deletes.
 if printf '%s' "\$*" | grep -q 'ASK-823'; then
   printf '%s' "$EVIDENCE" > .sana-already-done
+fi
+# ASK-824 / ASK-825: learned-lesson tickets (ASK-7734). 824 claims "held" in prose
+# only; 825 names a tracked test and its mutant (the real ASK-7663 evidence text).
+if printf '%s' "\$*" | grep -q 'ASK-824'; then
+  printf '%s' "$LESSON_PROSE" > .sana-already-done
+fi
+if printf '%s' "\$*" | grep -q 'ASK-825'; then
+  printf '%s' "$LESSON_HELD" > .sana-already-done
 fi
 # ASK-822: the claim with NO evidence. Not a verified no-op.
 if printf '%s' "\$*" | grep -q 'ASK-822'; then
@@ -384,6 +395,58 @@ if grep -q "THE RIGHT ANSWER IS NOT A REPO CHANGE" <<<"$P820" \
   ok "the runner prompt sends all three no-diff answers to .sana-already-done and names the wrong ending"
 else
   bad "prompt names the no-diff answers" "prompt had $(printf '%s' "$P820" | wc -c | tr -d ' ') bytes; section: $(grep -o 'c) THE [A-Z ]*' <<<"$P820" | head -1)"
+fi
+
+# ============================================================================
+# RUN 6 -- learned-lesson tickets close on a test the worker re-runs (ASK-7734)
+# ============================================================================
+lesson_json() {  # lesson_json <ident>  (the real ASK-7663 title shape)
+  printf '{"id":"%s","identifier":"%s","title":"Lesson: Auto release queue tickets that sat stuck in started status with no real activity [learned-lesson:cd2587ff]",' "$1" "$1"
+  printf '"description":"## Definition of Ready\\nOutcome: x",'
+  printf '"state":{"name":"Backlog","type":"backlog"},'
+  printf '"project":{"name":"kipi-system"},'
+  printf '"labels":{"nodes":[{"name":"owner:sana"},{"name":"learned-lesson"}]}}'
+}
+: > "$OPS"
+printf '[%s]' "$(lesson_json ASK-824)" > "$BOARD_FILE"
+SKEL6="$(new_skel "$WORK/run6")"; STATE6="$WORK/state6"
+run_worker "$SKEL6" "$STATE6" "$WORK/run6.out"
+OUT6="$(cat "$WORK/run6.out")
+$(cat "$STATE6/linear-worker.log" 2>/dev/null)"
+if grep -q "start ASK-824" <<<"$OUT6"; then
+  ok "self-test: the run dispatched lesson ticket ASK-824"
+else
+  bad "self-test: the run dispatched ASK-824" "Output: $(tr '\n' '|' <<<"$OUT6" | cut -c1-800)"
+fi
+if grep '"op": "issueUpdate"' "$OPS" | grep 'ASK-824' | grep -q 'sid-done'; then
+  bad "a prose-only held claim never closes a lesson ticket" "THE DEFECT: ASK-824 moved to Done on prose"
+else
+  ok "a prose-only held claim never closes a lesson ticket"
+fi
+if grep -q 'ASK-824: .sana-already-done refused, a learned-lesson ticket closes as held only on a test' <<<"$OUT6"; then
+  ok "the refusal says why, in the worker log"
+else
+  bad "the refusal says why" "no ASK-7734 refusal line in the log"
+fi
+
+: > "$OPS"
+printf '[%s]' "$(lesson_json ASK-825)" > "$BOARD_FILE"
+SKEL7="$(new_skel "$WORK/run7")"; STATE7="$WORK/state7"
+printf '%s\n' 'echo "ok - stale started ticket requeued"; exit 0' > "$SKEL7/test-worker-state-round-trip.sh"
+git -C "$SKEL7" add test-worker-state-round-trip.sh; git -C "$SKEL7" commit --quiet -m "held test"
+git -C "$SKEL7" push --quiet origin HEAD:main 2>/dev/null
+run_worker "$SKEL7" "$STATE7" "$WORK/run7.out"
+OUT7="$(cat "$WORK/run7.out")
+$(cat "$STATE7/linear-worker.log" 2>/dev/null)"
+if grep '"op": "issueUpdate"' "$OPS" | grep 'ASK-825' | grep -q 'sid-done'; then
+  ok "a lesson ticket with a named, passing test and a mutant closes Done"
+else
+  bad "a held lesson closes Done" "Output: $(tr '\n' '|' <<<"$OUT7" | grep -o 'ASK-825[^|]*' | head -5 | tr '\n' '|')"
+fi
+if grep '"op": "commentCreate"' "$OPS" | grep 'ASK-825' | grep -q 'test-worker-state-round-trip.sh` exit 0'; then
+  ok "the closing comment carries the command the worker ran and its exit"
+else
+  bad "the closing comment carries the worker's own run" "Ops: $(tr '\n' '|' < "$OPS" | cut -c1-900)"
 fi
 
 echo
