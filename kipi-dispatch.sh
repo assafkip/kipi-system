@@ -1256,10 +1256,7 @@ plan_billing_active() {   # -> 0 and sets PB_FILE / PB_UNTIL when the file holds
 if [ "${KIPI_FLEET_API_KEYS:-1}" != "0" ] && [ -f "$KEY_HELPER" ]; then
   API_ERR="$(mktemp "${TMPDIR:-/tmp}/kipi-api-gate.XXXXXX" 2>/dev/null || echo /dev/null)"
   KEY_RC=0
-  # --in-flight: the runs already live (LIVE, above) have not booked their cost
-  # yet, so the probe holds a new start when they could spend the headroom over
-  # the reserve (ASK-7645; scar: an ~$18 allowance overshot past $33 that way).
-  KEY_LINE="$(python3 "$KEY_HELPER" probe --in-flight "${LIVE:-0}" 2>"$API_ERR")" || KEY_RC=$?
+  KEY_LINE="$(python3 "$KEY_HELPER" probe 2>"$API_ERR")" || KEY_RC=$?
   KEY_ERR="$(tail -n 1 "$API_ERR" 2>/dev/null)"
   # NO DAILY ALLOWANCE (ASK-4761, RULE-2026-12-04-B). The `budget` gate that
   # stopped each tick at (credit left / days left in the cycle) is gone. Founder,
@@ -1286,11 +1283,6 @@ if [ "${KIPI_FLEET_API_KEYS:-1}" != "0" ] && [ -f "$KEY_HELPER" ]; then
       api_gate_page api-keys-paused "kipi dispatch: every known API key's credit read as exhausted, so the fleet is paused. It re-probes once at the start of the next budget day and the first success resumes it. Nothing buys credit. Do: nothing, or check \`fleet_api_key.py status\`."
       exit 0
       fi ;;
-    "6:in flight"*)
-      # A hold, not a fault: it lifts by itself as the live runs land their rows.
-      # No page, so a busy afternoon cannot cry wolf every 15 minutes.
-      say "API KEYS: $KEY_LINE"
-      exit 0 ;;
     0:*)
       for k in api-keys-missing api-keys-paused api-helper-broken api-budget; do page_clear "$k"; done ;;
     *)

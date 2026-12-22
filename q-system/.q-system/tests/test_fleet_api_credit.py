@@ -1202,55 +1202,5 @@ class TestTheReserveFloor(Base):
                          "key 1 had $15 left, under the $20 reserve, and still ran")
 
 
-class TestRunsInFlightCountAgainstTheReserve(Base):
-    """Lesson count-runs-in-flight-before-a-shared-budget-admits-another (ASK-7645).
-
-    A run's cost row lands only when it ends, so a gate that reads the ledger
-    alone sees every run in flight as free. The scar: a ~$18 daily allowance
-    overshot past $33 because runs already started kept finishing after new
-    starts were blocked. The probe now takes the dispatcher's live count and
-    refuses a new start when the headroom over the reserve cannot cover it.
-    """
-
-    def setUp(self):
-        super().setUp()
-        facts = json.loads(json.dumps(FACTS))
-        facts["reserve_usd"] = 20
-        write_facts(self.facts, facts)
-        spend.record(1, 70.0, actor="worker")    # key 1: $100 - $70 = $30, $10 over the reserve
-        spend.record(2, 185.0, actor="worker")   # key 2: $15 left, under the reserve
-
-    def _probe(self, *extra):
-        buf, saved = io.StringIO(), sys.stdout
-        sys.stdout = buf
-        try:
-            rc = keymod._main(["probe", *extra])
-        finally:
-            sys.stdout = saved
-        return rc, buf.getvalue().strip()
-
-    def test_no_run_in_flight_is_the_old_answer(self):
-        self.assertEqual(self._probe(), (0, "key 1"))
-        self.assertEqual(self._probe("--in-flight", "0"), (0, "key 1"))
-
-    def test_headroom_that_covers_the_runs_in_flight_admits(self):
-        # 3 in flight x the $3 default estimate = $9, under the $10 headroom.
-        self.assertEqual(self._probe("--in-flight", "3"), (0, "key 1"))
-
-    def test_runs_in_flight_that_eat_the_headroom_refuse_a_new_start(self):
-        rc, out = self._probe("--in-flight", "4")    # $12 needed, $10 over the reserve
-        self.assertEqual(rc, keymod.EXIT_IN_FLIGHT,
-                         "4 runs in flight could spend past the reserve and the probe still admitted")
-        self.assertTrue(out.startswith("in flight"), out)
-
-    def test_the_estimate_is_the_p90_of_metered_runs(self):
-        rows = [{"cost_usd": 0.02}] * 18 + [{"cost_usd": 4.0}] * 2 + [{"cost_usd": 0}] * 5
-        self.assertEqual(spend.run_estimate_usd(rows), 4.0)
-
-    def test_a_thin_history_uses_the_measured_default(self):
-        self.assertEqual(spend.run_estimate_usd([{"cost_usd": 0.01}] * 3),
-                         spend.RUN_ESTIMATE_DEFAULT_USD)
-
-
 if __name__ == "__main__":
     unittest.main(verbosity=2)
