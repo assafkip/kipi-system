@@ -1524,6 +1524,24 @@ class LockedAndGitLeftovers(unittest.TestCase):
         self.assertEqual(self.run_low(ahead_h=7)[0], 0)
         self.assertEqual(len(self.alerts()), 2)
 
+    def test_a_clean_run_in_between_never_hides_a_failure_nobody_heard(self):
+        # PR 1478 review: alert P; P goes; P fails again and the alert does not go out;
+        # a run that never looks at P; P fails once more. It must be said, not swallowed.
+        self.undeletable("tmp.8LWc55wJFS")
+        self.assertEqual(self.run_low()[0], 0)
+        os.chmod(self.e.T, 0o755)
+        self.run_low(ahead_h=7)
+        d = self.undeletable("tmp.8LWc55wJFS")
+        self.stub_exits(1)
+        self.assertEqual(self.run_low(ahead_h=14)[0], 1)
+        self.assertEqual(self.run_low(ahead_h=15, argv=("--apply", "--rules", "npx-cache"))[0], 0)
+        self.assertEqual(self.run_low(ahead_h=21)[0], 1, "still failing, still unheard")
+        self.stub_exits(0)
+        self.assertEqual(self.run_low(ahead_h=28)[0], 0)
+        self.assertEqual(self.run_low(ahead_h=35)[0], 0)
+        self.assertTrue(os.path.exists(d))
+        self.assertEqual(len(self.alerts()), 4, "one heard, two that did not go out, one heard")
+
     # -- F2: the fleet's unit
 
     def test_free_space_is_counted_as_the_fleet_counts_it(self):
