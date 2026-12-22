@@ -232,7 +232,7 @@ promise("P59", "no day wait on a moved head: whatever the outcome, only the same
         "NEVER TWICE ON THE SAME PAIR OF HEADS", 'outcome in ("ran", "conflicted", "refused")',
         "A REFUSED PUSH IS ABOUT THE BRANCH", "restacks only if", "RESTACK_APART", "the remote refused twice",
         "refused (the remote rejected", "push was refused", "refusals = ", "outcome=\"refused\"",
-        '"refused" if outcome == "refused"', "was refused (", '{nxt}"), "refused"',
+        '"refused" if outcome == "refused"', "was refused (", 'else nxt}"), "refused"', 'only if a head moved" (PR #1427 round 1',
         "a PR head is restacked once per")
 
 EXEMPT = [

@@ -1612,7 +1612,10 @@ def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
             state["restacks"][key].update(outcome="refused", why=why, refusals=refusals + 1)
             save_state(state_path(), state)
             return True, (f"NOT DONE, recorded as failed: the push was refused ({why}; log {log}), refusal "
-                          f"{refusals + 1} of {RESTACK_MAX_REFUSED}; {nxt}"), "refused"
+                          f"{refusals + 1} of {RESTACK_MAX_REFUSED}; "
+                          # The refusal that reaches the cap says the cap's line, not "restacks
+                          # only if a head moved" (PR #1427 round 1, minor).
+                          f"{restack_next(now, refusals + 1) if refusals + 1 >= RESTACK_MAX_REFUSED else nxt}"), "refused"
         # The push was not refused, so the branch took (or needed) no push: the refusal
         # count starts again. Carried, a refusal from an old head counted toward the cap
         # on a branch that had since accepted a push (wave 4 verifier, mutant po24).

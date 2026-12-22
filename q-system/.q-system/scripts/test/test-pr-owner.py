@@ -516,9 +516,11 @@ check("a refused push is not done: recorded as failed with pr-restack.py's reaso
 po.act(rs, {"action": "restack", "reason": "x"}, rf_state, NOW + 25 * H)
 check("refused, same heads a day later: not run again", len(RESTACK_RUNS), 9)
 rs2 = dict(rs, head="c" * 40)
-po.act(rs2, {"action": "restack", "reason": "x"}, rf_state, NOW + 26 * H)
+_r2 = po.act(rs2, {"action": "restack", "reason": "x"}, rf_state, NOW + 26 * H)
 check("refused, then the PR head moved: tried again, refusal 2", (len(RESTACK_RUNS), rf_state["restacks"][k]["refusals"]),
       (10, 2))
+check("the refusal that reaches the cap already says the cap's line (PR #1427 round 1)",
+      ("restacks only if" in _r2[1], "does not restack this PR again, on any head" in _r2[1]), (False, True))
 rs3 = dict(rs, head="d" * 40)
 ok_, what, write = po.act(rs3, {"action": "restack", "reason": "x"}, rf_state, NOW + 27 * H)
 check("after 2 refusals a new head is not tried: the line names the worker's round, then cap-ladder.py",
