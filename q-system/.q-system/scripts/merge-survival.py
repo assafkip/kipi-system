@@ -48,6 +48,11 @@ pytest that default is refused, so a test never reads the live records. An
 unreadable cap source prints COULD NOT READ on the cap line and leaves the
 survival table and the exit code alone.
 
+VERDICT COVERAGE (ASK-7792). The cap rate's denominator includes every merged
+PR, while its numerator only sees PRs the reviewer wrote a usable verdict for.
+So each cap table also prints how many merged PRs have a usable verdict.json.
+cap-ladder.py treats a cap rate measured on under 0.8 coverage as unreadable.
+
 TRIGGER. Called by weekly-improve.sh after the weekly pass, output into
 weekly-improve.log. Its exit never changes that run's exit. To switch it off,
 remove the call from weekly-improve.sh.
@@ -196,16 +201,12 @@ def find_reverts(prs: list[dict], commits: list[dict]) -> tuple[dict[int, str], 
     return reverted, unattributed
 
 
-def load_caps(reviews: str, slug: str, cap_rounds: int = CAP_ROUNDS) -> dict[int, datetime]:
-    """{pr number: when its cap fired} for one repo, from the reviewer's own records.
-
-    Read-only. A missing reviews dir is a SourceError, never an empty dict: no
-    records read is not the same as no caps (the silent-zero rule above).
-    """
+def _usable_verdicts(reviews: str, slug: str) -> list[tuple[int, dict]]:
+    """(pr number, record) for each readable usable verdict.json of one repo."""
     if not reviews or not os.path.isdir(reviews):
         raise SourceError(f"cap records dir {reviews!r} not found")
     key = slug.replace("/", "_")
-    caps: dict[int, datetime] = {}
+    out = []
     try:
         names = os.listdir(reviews)
     except OSError as e:
@@ -221,6 +222,23 @@ def load_caps(reviews: str, slug: str, cap_rounds: int = CAP_ROUNDS) -> dict[int
             continue
         if not isinstance(rec, dict) or rec.get("usable") is not True:
             continue
+        out.append((int(m.group("n")), rec))
+    return out
+
+
+def load_verdicts(reviews: str, slug: str) -> set[int]:
+    """Merged-PR coverage's numerator: PR numbers with a usable verdict.json."""
+    return {n for n, _ in _usable_verdicts(reviews, slug)}
+
+
+def load_caps(reviews: str, slug: str, cap_rounds: int = CAP_ROUNDS) -> dict[int, datetime]:
+    """{pr number: when its cap fired} for one repo, from the reviewer's own records.
+
+    Read-only. A missing reviews dir is a SourceError, never an empty dict: no
+    records read is not the same as no caps (the silent-zero rule above).
+    """
+    caps: dict[int, datetime] = {}
+    for n, rec in _usable_verdicts(reviews, slug):
         rnd = rec.get("usable_round")
         if not isinstance(rnd, int):
             continue
@@ -228,9 +246,10 @@ def load_caps(reviews: str, slug: str, cap_rounds: int = CAP_ROUNDS) -> dict[int
         # round approved (PR #1225: 5 rounds, approved, and a three-rounds RCA).
         if rnd > cap_rounds or (rnd == cap_rounds and rec.get("verdict") not in APPROVES):
             try:
-                caps[int(m.group("n"))] = _parse_ts(rec["ts"])
+                caps[n] = _parse_ts(rec["ts"])
             except (KeyError, TypeError, ValueError):
                 continue
+    key = slug.replace("/", "_")
     marker = f"{CAP_MARKER}{key}-pr-"
     for d in (reviews, os.path.join(reviews, "codex")):
         try:
@@ -248,12 +267,22 @@ def load_caps(reviews: str, slug: str, cap_rounds: int = CAP_ROUNDS) -> dict[int
     return caps
 
 
-def cap_rate(prs: list[dict], caps: dict[int, datetime], start: datetime, end: datetime) -> dict:
-    """Capped PRs / merged PRs in [start, end). rate None when nothing merged, never 0."""
-    merged = sum(1 for p in prs if start <= p["merged_at"] < end)
+def cap_rate(prs: list[dict], caps: dict[int, datetime], start: datetime, end: datetime,
+             verdicts: set[int] | None = None) -> dict:
+    """Capped PRs / merged PRs in [start, end). rate None when nothing merged, never 0.
+
+    `verdicts` is the set of PR numbers with a usable verdict.json. Coverage is
+    how many merged PRs have one, so a low cap rate on thin reviewer coverage is
+    not read as a healthy loop.
+    """
+    merged_rows = [p for p in prs if start <= p["merged_at"] < end]
+    merged = len(merged_rows)
     capped = sorted(n for n, at in caps.items() if start <= at < end)
+    reviewed = None if verdicts is None else sum(1 for p in merged_rows if p["number"] in verdicts)
     return {"merged": merged, "capped": capped,
-            "rate": round(len(capped) / merged, 3) if merged else None}
+            "rate": round(len(capped) / merged, 3) if merged else None,
+            "reviewed": reviewed,
+            "coverage": round(reviewed / merged, 3) if reviewed is not None and merged else None}
 
 
 def slug_of_repo(repo: str) -> str:
@@ -345,7 +374,11 @@ def render(rep: dict, sources: list[str]) -> str:
             for w in cap["weeks"]:
                 r = "n/a" if w["rate"] is None else f"{w['rate'] * 100:.0f}%"
                 lines.append(f"{w['week']}  {w['merged']:>6}  {len(w['capped']):>6}  {r:>8}"
-                             + (f"   capped #{', #'.join(str(n) for n in w['capped'])}" if w["capped"] else ""))
+                              + (f"   capped #{', #'.join(str(n) for n in w['capped'])}" if w["capped"] else ""))
+            coverage = "n/a" if cap.get("coverage") is None else f"{cap['coverage'] * 100:.0f}%"
+            lines.append(f"verdict coverage {cap['reviewed']}/{cap['merged']} merged PRs with a usable "
+                         f"verdict.json ({coverage}), all PRs of {cap['slug']}, "
+                         f"last {len(cap['weeks'])} weeks")
     return "\n".join(lines)
 
 
@@ -359,14 +392,20 @@ def cap_section(a, prs: list[dict], now: datetime) -> dict:
     try:
         slug = a.slug or slug_of_repo(a.repo)
         caps = load_caps(reviews, slug)
+        verdicts = load_verdicts(reviews, slug)
     except SourceError as e:
         return {"error": str(e)}
     start = _week_start(now) - timedelta(weeks=a.weeks - 1)
+    end = start + timedelta(weeks=a.weeks)
     weeks = []
     for i in range(a.weeks):
         ws = start + timedelta(weeks=i)
-        weeks.append({"week": ws.date().isoformat(), **cap_rate(prs, caps, ws, ws + timedelta(weeks=1))})
-    return {"slug": slug, "reviews": reviews, "cap_rounds": CAP_ROUNDS, "weeks": weeks}
+        weeks.append({"week": ws.date().isoformat(),
+                      **cap_rate(prs, caps, ws, ws + timedelta(weeks=1), verdicts)})
+    whole = cap_rate(prs, caps, start, end, verdicts)
+    return {"slug": slug, "reviews": reviews, "cap_rounds": CAP_ROUNDS,
+            "merged": whole["merged"], "reviewed": whole["reviewed"],
+            "coverage": whole["coverage"], "weeks": weeks}
 
 
 def main(argv=None) -> int:
