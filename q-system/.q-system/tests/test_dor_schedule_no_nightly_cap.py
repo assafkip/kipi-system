@@ -48,3 +48,35 @@ def test_one_run_stays_bounded():
     # one launchd job and overlap the next interval. 40 at about 15 s is about 10 min.
     _, limit = _job()
     assert limit is not None and limit <= 60
+
+
+def _job_effect():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "job_effect_dor", os.path.join(HERE, "..", "scripts", "job_effect.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_a_still_daily_install_is_not_red():
+    # PR #1409 second seat (major): install-plist.sh --missing never reinstalls a changed
+    # plist, so the installed job can still run once a day. A 25 h old receipt from that
+    # job must not read as "the job stopped writing"; a 27 h old one must.
+    from datetime import datetime, timedelta, timezone
+    je = _job_effect()
+    job = je.load_config()["jobs"]["com.kipi.linear-dor"]
+    now = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
+    row = {"planned": 40, "done": 40}
+    daily = je.evaluate("com.kipi.linear-dor", job, [dict(row, _ts=now - timedelta(hours=25))], now)
+    stopped = je.evaluate("com.kipi.linear-dor", job, [dict(row, _ts=now - timedelta(hours=27))], now)
+    assert daily[0] == "GREEN", daily
+    assert stopped[0] == "RED", stopped
+
+
+def test_reping_is_weekly_in_runs():
+    # PR #1409 second seat (minor): the re-ping count is in runs, so a week at 2 h is 84.
+    job, _ = _job()
+    src = open(os.path.join(HERE, "..", "scripts", "linear-dor-drafter.py")).read()
+    reping = int(re.search(r"^START_UNREACHABLE_REPING_NIGHTS = (\d+)", src, re.M).group(1))
+    assert reping * int(job["StartInterval"]) == 7 * 86400, reping

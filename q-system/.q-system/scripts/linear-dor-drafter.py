@@ -168,7 +168,9 @@ START_UNREACHABLE = "unreachable-at-start"
 # night degenerates to a ping every night. So the cadence is counted in nights
 # instead: night 1, then every 7th. Once a week says "still dark" without
 # training the founder to swipe the channel away.
-START_UNREACHABLE_REPING_NIGHTS = 7
+# COUNTED IN RUNS SINCE THE 2 h CADENCE (ASK-7444, PR #1409 second seat, minor): the
+# job now runs every 7200 s, so 7 runs was a re-ping every 14 h. A week is 84 runs.
+START_UNREACHABLE_REPING_NIGHTS = 84
 
 # Linear does NOT answer {"issue": null} for an id it does not have. It answers
 # HTTP 200 with an `errors` array, and linear-sync.graphql raises on any errors
