@@ -14,6 +14,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -320,6 +321,54 @@ def test_worker_dispatches_a_lesson_build_only_with_a_named_target_and_check():
     assert 'if [ -z "$LESSON_TARGET" ] || [ -z "$LESSON_TEST" ]' in worker
     assert '"$LESSON_DECISION" = "needs-scope"' in worker
     assert "${LESSON_SCOPE_BLOCK:-}" in worker
+
+
+def _worker_lesson_case():
+    worker = (REPO / "q-system/.q-system/scripts/linear-worker.sh").read_text()
+    start = worker.index('  case "$STEP0_TEXT" in')
+    end = worker.index("\n  esac", start) + len("\n  esac")
+    return worker[start:end]
+
+
+def _run_worker_lesson_step0(tmp_path, payload):
+    script_dir = tmp_path / "scripts"
+    script_dir.mkdir(exist_ok=True)
+    (script_dir / "improve-ground-gate.py").write_text(
+        "import json\n"
+        f"print(json.dumps({payload!r}))\n"
+    )
+    log = tmp_path / "worker.log"
+    harness = tmp_path / "lesson-worker.sh"
+    header = f"""#!/usr/bin/env bash
+SCRIPT_DIR={shlex.quote(str(script_dir))}
+TARGET_REPO={shlex.quote(str(tmp_path))}
+ISSUE=ASK-TEST
+STEP0_TEXT={shlex.quote('Lesson: pipeline retry [learned-lesson:abcdef]')}
+APPLY=0
+DONE=0
+LOG={shlex.quote(str(log))}
+say() {{ printf '%s\\n' "$*"; }}
+for _once in 1; do
+"""
+    harness.write_text(header + _worker_lesson_case()
+                       + "\n  printf 'FELL THROUGH\\n'\ndone\n")
+    p = subprocess.run(["bash", str(harness)], capture_output=True, text=True, timeout=30)
+    assert p.returncode == 0, p.stdout + p.stderr
+    return p.stdout
+
+
+def test_worker_never_dispatches_a_lesson_when_step0_has_no_usable_decision(tmp_path):
+    for decision in ("", "not-a-lesson", "future-decision"):
+        out = _run_worker_lesson_step0(tmp_path, {"decision": decision})
+        assert "FELL THROUGH" not in out, (decision, out)
+        assert "not dispatched" in out, (decision, out)
+
+    out = _run_worker_lesson_step0(tmp_path, {
+        "decision": "build", "target": "scripts/pipeline_retry.py",
+        "test": "scripts/test/test_pipeline_retry.py",
+    })
+    assert "FELL THROUGH" in out, out
+    assert "build scope" in out and "scripts/pipeline_retry.py" in out, out
 
 
 def test_lesson_step0_a_matching_test_without_a_negative_case_still_builds(tmp_path):

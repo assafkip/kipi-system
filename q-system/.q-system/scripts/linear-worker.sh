@@ -3567,8 +3567,10 @@ print(next((i.get("text") or "" for i in json.load(sys.stdin).get("ready", []) i
   # holder has a negative case or mutant, the already-done exit re-runs it and
   # closes with held_by naming it; a canonical spend ruling returns won't-fix.
   # An unheld lesson builds only with a named target and check; with neither it
-  # is not dispatched. A dry run names the outcome and never offers a held or
-  # unscoped ticket to the dispatcher.
+  # is not dispatched. An empty or unrecognized decision is not dispatched
+  # either, so a step-0 failure cannot fall through to the ordinary builder. A
+  # dry run names the outcome and never offers a held or unscoped ticket to the
+  # dispatcher.
   case "$STEP0_TEXT" in
     *"[learned-lesson:"*)
       LESSON_SCOPE_BLOCK=""
@@ -3615,6 +3617,9 @@ The worker's pre-build step read this repo and named:
 Work those files. If they are wrong, say so on the issue instead of silently substituting a different file or test."
       elif [ "$LESSON_DECISION" = "needs-scope" ]; then
         say "step 0 $ISSUE: not dispatched, no code and check could be named from this repo (ASK-7701)"
+        continue
+      else
+        say "step 0 $ISSUE: not dispatched, lesson step 0 returned no usable decision ('${LESSON_DECISION:-empty}') (ASK-7701)"
         continue
       fi
       ;;
