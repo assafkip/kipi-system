@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import importlib.util
 import json
 import os
 import subprocess
@@ -390,6 +391,19 @@ def release_marker(marker: Path) -> None:
         pass
 
 
+def ledger_attrs() -> list[str]:
+    """pr-restack.py's flags for the append-only ledgers (merge=union), not a second copy.
+
+    The scar (ASK-7575). From 2026-12-21 the consulting checkout was held on
+    .prd-os/receipts.jsonl, a ledger both sides append to. kipi-update.sh ships an instance
+    no .gitattributes, so git saw a plain conflict. pr-restack.py had already solved that
+    for pull requests (PR #1402); this merge was never given the same layer."""
+    spec = importlib.util.spec_from_file_location("_pr_restack", HERE / "pr-restack.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.skeleton_attrs_args()
+
+
 def merge_follow(target: dict, path: str, ref: str, behind: int) -> str:
     """Merge `ref` into local main, or hold and page once. Replaces follow_main.sh (ASK-7062
     step 6). Its per-file merge around dirty files (follow_main_dirty.py) is gone on
@@ -409,7 +423,10 @@ def merge_follow(target: dict, path: str, ref: str, behind: int) -> str:
         return outcome(target, "busy", "auto-commit.py is running in this tree")
     # Preflight with no write to the tree or index: merge-tree computes the merge in the
     # object store only. A conflict here is a committed conflict, so no move.
-    mt = git(path, "merge-tree", "--write-tree", "--name-only", "--no-messages", "HEAD", ref,
+    # The same attributes for the preflight and the merge, or the preflight answers for a
+    # different merge than the one that runs.
+    attrs = ledger_attrs()
+    mt = git(path, *attrs, "merge-tree", "--write-tree", "--name-only", "--no-messages", "HEAD", ref,
              timeout=300)
     lines = mt.stdout.splitlines()
     if mt.returncode == 1:
@@ -449,7 +466,7 @@ def merge_follow(target: dict, path: str, ref: str, behind: int) -> str:
     if marker is None:
         return outcome(target, "busy", "kipi-update.sh's run marker was taken at the same moment")
     try:
-        r = git(path, "merge", "--no-edit", "-q", ref, timeout=300)
+        r = git(path, *attrs, "merge", "--no-edit", "-q", ref, timeout=300)
     finally:
         release_marker(marker)
     if r.returncode != 0:
