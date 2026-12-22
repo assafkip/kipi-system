@@ -6,8 +6,10 @@
 #      kipi-dispatch-pinned.sh reads it (pinned in test-dispatch-pinned.sh T10);
 #   2. not asked, it writes nothing, so a run by hand changes nothing;
 #   3. the memory gate holds a new run when memory is short or claude processes
-#      are at their ceiling, writes no verdict (the loop stops), and pages once;
-#      with room, the pass reaches the worker pick.
+#      are at their ceiling, writes no verdict (the loop stops), and logs the hold
+#      with its cause: no page, no ticket (RULE-2026-12-21-NOUNBUILDABLE, founder:
+#      "I don't want any tickets. Created that can't work. Uh, that no builder can
+#      fix."); with room, the pass reaches the worker pick.
 # WHY THE MEMORY GATE: on 2026-11-08 about 16 parallel claude processes pushed
 # swap to about 10 GB and filled the disk. Filling every repo without it would
 # rebuild that.
@@ -92,8 +94,8 @@ run_dispatch "free=60 procs=2" 0
 
 run_dispatch "free=10 procs=2"
 if [ ! -s "$WORK/kipi-calls.txt" ] && [ ! -e "$VERDICT" ] && grep -q 'memory gate: not filling a slot' "$DLOG" 2>/dev/null \
-   && [ "$(grep -c 'short of memory' "$WORK/pages.log")" = "1" ]; then
-  ok "3a: memory free under the floor holds the pass: no pick, no verdict (the loop stops), one page"
+   && ! grep -q 'memory' "$WORK/pages.log" && grep -q 'memory gate: holding new runs, the Mac is short of memory; swap' "$DLOG"; then
+  ok "3a: memory free under the floor holds the pass: no pick, no verdict (the loop stops), no page, the cause logged"
 else
   bad "3a: short memory holds the pass" "$(ctx)"
 fi
@@ -118,15 +120,14 @@ run_dispatch "free=30 procs=2" 1 3
   && ok "4c: reserved runs count against free memory too (30 - 3 runs x 5 = 15, under 20)" \
   || bad "4c: reserved runs count against free memory" "$(ctx)"
 
-# 5. PR #660 round 1, minor: the page carries no reading, so a reading that moves
-# between holding ticks pages once, with HOME and the pages kept across ticks as in
-# production (ASK-4042 item 5: the old harness truncated pages.log every tick).
+# 5. Three holding ticks with HOME and pages kept across ticks, as in production
+# (ASK-4042 item 5): every tick logs its hold, none pages (NOUNBUILDABLE).
 run_dispatch "free=10 procs=2" 1 0
 run_dispatch "free=11 procs=2" 1 0 1
 run_dispatch "free=12 procs=2" 1 0 1
-[ "$(grep -c 'short of memory' "$WORK/pages.log")" = "1" ] \
-  && ok "5: three holding ticks with a moving reading page once, not once a tick" \
-  || bad "5: the memory page dedupes across a moving reading" "pages over three ticks: $(grep -c 'short of memory' "$WORK/pages.log")"
+! grep -q 'memory' "$WORK/pages.log" && [ "$(grep -c 'memory gate: holding new runs' "$DLOG")" = "3" ] \
+  && ok "5: three holding ticks log three holds and page nothing" \
+  || bad "5: the memory hold is a log line, never a page" "memory pages: $(grep -c memory "$WORK/pages.log") holds: $(grep -c 'memory gate: holding new runs' "$DLOG")"
 
 # 6. ASK-4042 item 1: A RESERVED RUN COUNTS ONCE. A run this tick started is
 # reserved only while ps shows no claude under it; once its claude is visible, ps
@@ -170,22 +171,12 @@ grep -q 'reading free=60 procs=10; adjusted free=50 procs=14 for 2 unseen run(s)
   && ok "7: the hold line shows the adjusted values that made the decision" \
   || bad "7: honest hold line" "$(tail -2 "$DLOG" 2>/dev/null | cut -c1-300)"
 
-# 8. ASK-4042 items 3 and 4: THE PAGE CLEARS ONLY WITH HEADROOM. Hold (page), then a
-# tick in the 20 to 29 band (fills, keeps the marker), then hold again: still one
-# page, the same episode. Then a tick at 30 or more clears it, and the next hold
-# pages again.
-run_dispatch "free=10 procs=2" 1 0
-run_dispatch "free=25 procs=2" 1 0 1
-B_FILLED="$(grep -c '^MAIN$' "$WORK/kipi-calls.txt")"
-run_dispatch "free=10 procs=2" 1 0 1
-[ "$B_FILLED" = "1" ] && [ "$(grep -c 'short of memory' "$WORK/pages.log")" = "1" ] \
-  && ok "8a: a fill in the 20 to 29 band keeps the episode open: hold, band, hold pages once" \
-  || bad "8a: band keeps the episode" "band filled=$B_FILLED pages=$(grep -c 'short of memory' "$WORK/pages.log")"
-run_dispatch "free=35 procs=2" 1 0 1
-run_dispatch "free=10 procs=2" 1 0 1
-[ "$(grep -c 'short of memory' "$WORK/pages.log")" = "2" ] \
-  && ok "8b: a tick with headroom (30 or more) clears it, so the next hold pages again" \
-  || bad "8b: headroom clears the episode" "pages=$(grep -c 'short of memory' "$WORK/pages.log")"
+# 8. ASK-4042 items 3 and 4 kept the page from re-arming in the 20 to 29 band. With
+# no page left the band only decides the fill: a tick there fills.
+run_dispatch "free=25 procs=2" 1 0
+grep -q '^MAIN$' "$WORK/kipi-calls.txt" && ! grep -q 'memory' "$WORK/pages.log" \
+  && ok "8: a tick in the 20 to 29 band fills and pages nothing" \
+  || bad "8: band fills" "$(ctx)"
 
 # MUTANTS: each check above must be able to go red.
 REAL_DISPATCH="$DISPATCH"
@@ -199,17 +190,17 @@ else
     && ok "mutant killed: reserving every run on top of ps holds at 14, so 6a can go red" \
     || bad "mutant 6a survived" "$(ctx)"
 fi
-DISPATCH="$WORK/dispatch-noclear.sh"
-sed 's/^  page_clear memory-gate$/  : page_clear cut/' "$REAL_DISPATCH" > "$DISPATCH"
+# The reproducer (RULE-2026-12-21-NOUNBUILDABLE): put the pre-ruling page back and
+# 3a must go red. This is the line origin/main carried before the change.
+DISPATCH="$WORK/dispatch-pages.sh"
+sed 's/^  say "memory gate: holding new runs, the Mac is short of memory; .*/  page_once memory-gate "kipi dispatch: holding new runs, the Mac is short of memory. It resumes on its own when memory frees up; the reading is in dispatch.log."/' "$REAL_DISPATCH" > "$DISPATCH"
 if cmp -s "$REAL_DISPATCH" "$DISPATCH"; then
-  bad "mutant 8b: anchor" "the memory-gate page_clear line moved"
+  bad "mutant 3a: anchor" "the memory hold line moved"
 else
-  run_dispatch "free=10 procs=2" 1 0
-  run_dispatch "free=35 procs=2" 1 0 1
-  run_dispatch "free=10 procs=2" 1 0 1
+  run_dispatch "free=10 procs=2"
   [ "$(grep -c 'short of memory' "$WORK/pages.log")" = "1" ] \
-    && ok "mutant killed: without the page_clear the second episode never pages, so 8b can go red" \
-    || bad "mutant 8b survived" "pages=$(grep -c 'short of memory' "$WORK/pages.log")"
+    && ok "mutant killed: with page_once back the hold pages, so 3a can go red" \
+    || bad "mutant 3a survived" "$(ctx)"
 fi
 DISPATCH="$REAL_DISPATCH"
 

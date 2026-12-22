@@ -939,17 +939,23 @@ empty_repo_note() {  # empty_repo_note <name> <ready count>: remember a 0, forge
 # major). The worker drops KIPI_PICK_EXCLUDE ids before it counts, so a capacity
 # pass (its repo's live runs excluded) or a pass with a branch hold in this repo
 # can read 0 while the repo has ready work; measured 2026-12-18 to 12-21, 9 such
-# 0s were followed by a dispatch in the same repo inside the hour. So a capacity
-# pass never writes the memory, and a rotation pass writes it only when no
-# excluded id is held for this repo. An id this cannot place (a hold row with no
-# repo, or not in the hold file) counts as this repo's: the safe direction is
-# asking again.
+# 0s were followed by a dispatch in the same repo inside the hour. So the memory is
+# written only when every excluded id is PLACED in another repo: by its branch-hold
+# row or by its row in the live-run ledger, the two files the exclusion is built
+# from. An id this cannot place, or a hold row with no repo, counts as this repo's:
+# the safe direction is asking again.
+#
+# CAPACITY PASSES COUNT TOO, BY THE SAME TEST (ASK-7444 follow-up). The first cut
+# refused every capacity pass. Live tick 2026-12-21 22:18Z: the rotation, shorter
+# by the skipped repos, never reached two client repos, so capacity passes
+# entered them, answered 0, and could never remember it; they would be asked every
+# tick. Their exclusion was two runs live in other repos, which the ledger places.
 empty_repo_count_is_whole() {  # empty_repo_count_is_whole <target path> <excluded ids...>
   local target="$1" id where
   shift
-  [ "${CAPACITY_LANE:-0}" != "1" ] || return 1
   for id in "$@"; do
-    where="$(awk -F'\t' -v i="$id" '$1 == i { print ($3 == "" ? "?" : $3) }' "${BRANCH_REFUSED_FILE:-/dev/null}" 2>/dev/null)"
+    where="$( { awk -F'\t' -v i="$id" '$1 == i { print ($3 == "" ? "?" : $3) }' "${BRANCH_REFUSED_FILE:-/dev/null}"
+                awk -F'\t' -v i="$id" '$2 == i { print ($3 == "" ? "?" : $3) }' "${LIVE_LEDGER:-/dev/null}"; } 2>/dev/null)"
     [ -n "$where" ] || return 1
     printf '%s\n' "$where" | grep -qxF -e "$target" -e '?' && return 1
   done
@@ -1187,9 +1193,13 @@ case "$DISPATCHED_TODAY" in ''|*[!0-9]*) DISPATCHED_TODAY=0 ;; esac
 if [ -n "$DAILY_MAX" ] && [ "$DISPATCHED_TODAY" -ge "$DAILY_MAX" ]; then
   # Say it once per day, not every 15 minutes -- a budget ceiling repeated 96
   # times is the cry-wolf failure, and this is not an error state anyway.
+  # NO PAGE (ASK-7444): page() files a Linear ticket for Sana, and this one said
+  # "Do: nothing". A ticket no builder can act on is refused by the founder ruling of
+  # 2026-12-21, so the cap says it in the log once and files nothing. The cap stays
+  # for the TEST lane only: it does no fleet work (last used 2026-07-30), holds no
+  # live ticket, and is the control test-dispatch-no-daily-cap.sh case 3 fires.
   if [ ! -f "$COUNT_FILE.paged" ]; then
     say "${LANE_TAG}DAILY CAP: $DISPATCHED_TODAY/$DAILY_MAX issues dispatched for budget day $BUDGET_DAY (lane=$DISPATCH_LANE), stopping until ${RESET_HOUR}:00 local"
-    page "kipi dispatch: hit the daily cap of $DAILY_MAX issues (~$((DAILY_MAX * MAX_ROUNDS * 2)) agent sessions). Not an error -- the loop is resting until ${RESET_HOUR}am, then it picks up again on its own. Do: nothing, or raise KIPI_DISPATCH_TEST_MAX to run more proofs."
     : > "$COUNT_FILE.paged"
   fi
   exit 0
@@ -1286,6 +1296,10 @@ if [ "${KIPI_FLEET_API_KEYS:-1}" != "0" ] && [ -f "$KEY_HELPER" ]; then
   esac
 fi
 
+# The cause, when it is memory (ASK-7790; the memory gate and the disk floor both print it): on 2026-12-21 the floor was swap, not
+# worktrees. memory_cause.py is the one wording the reaper and janitor share.
+MEMORY_CAUSE_PY="$REPO/q-system/.q-system/scripts/memory_cause.py"
+memory_cause() { python3 "$MEMORY_CAUSE_PY" </dev/null 2>/dev/null || echo "swap: could not read"; }
 # --- MEMORY GATE (ASK-4008) --------------------------------------------------
 # FILLING EVERY FREE REPO NEEDS A MEMORY BOUND. On 2026-11-08 about 16 parallel
 # claude processes (300 to 500 MB each) pushed swap to about 10 GB and the disk to
@@ -1380,20 +1394,13 @@ if { [ -n "$MEM_FREE" ] && [ "$MEM_FREE" -lt "$MEM_FREE_MIN" ]; } \
   # The adjusted values are what decided (ASK-4042 item 2): the raw reading alone
   # can sit under both floors and read as a gate that should have filled.
   say "memory gate: not filling a slot this tick (reading $MEM_NOW; adjusted free=${MEM_FREE:-?} procs=${MEM_PROCS:-?} for $UNSEEN_RUNS unseen run(s) of the $RESERVED_RUNS this tick started (memory reserved for all $RESERVED_RUNS); floors: free >= ${MEM_FREE_MIN}%, claude processes < $CLAUDE_PROCS_MAX); the next tick reads again"
-  # The page text carries no reading (PR #660 round 1, minor): page_once dedupes on
-  # the text, and a reading that moves one point a tick would page every tick.
-  page_once memory-gate "kipi dispatch: holding new runs, the Mac is short of memory. It resumes on its own when memory frees up; the reading is in dispatch.log."
+  # NO TICKET AND NO PAGE (founder ruling 2026-12-21, RULE-2026-12-21-NOUNBUILDABLE:
+  # "I don't want any tickets. Created that can't work. Uh, that no builder can
+  # fix."). Short memory is a machine condition: no builder changes a fleet file
+  # to free it, and this gate already holds and reads again next tick. This line,
+  # with the cause, is the record; it used to be page_once memory-gate.
+  say "memory gate: holding new runs, the Mac is short of memory; $(memory_cause). No ticket and no page; the next tick reads again."
   exit 0
-fi
-# Cleared only with headroom past the floor, so a reading that hovers at the line
-# does not re-arm the page every other tick (PR #660 round 1, minor). A tick in the
-# band between the floor and floor + 10 fills but keeps the episode open: the Mac
-# never got its headroom back, so a drop under the floor again is the same episode
-# and does not page again (ASK-4042 item 4, test-dispatch-fill-verdict.sh 8a). The
-# daily re-ping in page_once still bounds a long episode.
-if { [ -z "$MEM_FREE" ] || [ "$MEM_FREE" -ge $((MEM_FREE_MIN + 10)) ]; } \
-   && { [ -z "$MEM_PROCS" ] || [ "$MEM_PROCS" -le $((CLAUDE_PROCS_MAX - 3)) ]; }; then
-  page_clear memory-gate
 fi
 # --- END MEMORY GATE ---
 
@@ -1435,13 +1442,17 @@ fi
 # trees, never with --force), measure again, and if still under, dispatch
 # nothing. No ticket is claimed, counted or set aside, because a full disk is not
 # the ticket's fault. The next heartbeat (15 min) measures again and resumes by
-# itself. The page goes out once per episode (page_once) and clears when space
-# is back. A full disk stops the whole fleet, which is a build-killing break.
+# itself. NO TICKET AND NO PAGE (founder ruling 2026-12-21, ASK-7790: "Never
+# open a ticket on that stop"). On 2026-12-21 the low disk was macOS swap (17 GB
+# of swapfiles in /System/Volumes/VM), which no ticket builder can free, so the
+# page_once disk-floor ticket (ASK-7850) had no action. The DISK FLOOR line below
+# and the reaper run are the record and the automated action.
 # On a broken measurement (exit 2) the tick proceeds: `git worktree add` fails
 # loudly on a full disk anyway, and refusing on a bad reading would hold every
 # tick with nothing that clears it.
 DISK_FLOOR_PY="$REPO/q-system/.q-system/scripts/worktree-disk-floor.py"
 WORKTREE_REAPER="${KIPI_WORKTREE_REAPER:-$REPO/q-system/.q-system/scripts/worktree-reaper.py}"
+# memory_cause() is defined above the memory gate, which runs first.
 disk_floor_check() {
   [ -f "$DISK_FLOOR_PY" ] || { echo "disk-floor: $DISK_FLOOR_PY missing"; return 2; }
   python3 "$DISK_FLOOR_PY" --check </dev/null 2>>"$LOG"
@@ -1453,15 +1464,10 @@ if [ "$FLOOR_RC" -eq 1 ]; then
   FLOOR_LINE="$(disk_floor_check)"; FLOOR_RC=$?
 fi
 if [ "$FLOOR_RC" -eq 1 ]; then
-  say "DISK FLOOR: $FLOOR_LINE after the reaper ran. No dispatch this tick and no ticket touched; the next heartbeat measures again."
-  # The page text is fixed, so page_once's hash holds across ticks: a free-space
-  # number in it would change every tick and page again each time. The number is
-  # in the say line above.
-  page_once disk-floor "kipi dispatch: free disk is under the worktree floor even after the worktree reaper ran. Dispatch is holding: no ticket is touched, it measures again every 15 min, and it resumes by itself once space is back. Do: free disk space. The numbers are in ~/.config/kipi/dispatch.log, and what the reaper kept is in ~/.config/kipi/worktree-reaper.out."
+  say "DISK FLOOR: $FLOOR_LINE after the reaper ran; $(memory_cause). No dispatch this tick and no ticket touched; the next heartbeat measures again."
   exit 0
 fi
 [ "$FLOOR_RC" -eq 2 ] && say "disk floor: $FLOOR_LINE; proceeding (a full disk still fails git worktree add loudly)"
-page_clear disk-floor
 
 # --- WHICH REPO GETS THIS TURN -------------------------------------------
 # pick_list() has already refused every candidate that failed its preflight, so

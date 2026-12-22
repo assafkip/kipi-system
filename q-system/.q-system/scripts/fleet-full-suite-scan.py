@@ -40,6 +40,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -165,8 +166,58 @@ def red_nightly(owner: str, repo: str, path: str, wid) -> list[dict]:
     for run in runs.get("workflow_runs", [])[:1]:
         if run.get("conclusion") not in ("success", "skipped"):
             out.append({"repo": repo, "door": path, "run": run["id"],
-                        "conclusion": run.get("conclusion")})
+                        "conclusion": run.get("conclusion"),
+                        "failed": failed_tests(owner, repo, run["id"])})
     return out
+
+
+#: pytest's short summary line, `FAILED path::test - why` or `ERROR path::test`.
+_FAILED = re.compile(r"\b(?:FAILED|ERROR) ((?:[\w./-]+\.py)(?:::[^\s]+)?)")
+
+
+def failed_tests(owner: str, repo: str, run_id) -> list[str] | None:
+    """The node ids a red run's log names (file and test), sorted, or None
+    when the log could not be read.
+
+    THE ALERT NAMES THE CHECK AND ITS FILE (ASK-7701). chief's nightly was red
+    five nights running (2026-12-17 to 12-21) on checks that also refused its
+    commit floor, and the one alert said only "N red nightly run(s)": no repo,
+    no test, nothing a builder could start from. A builder needs the node id."""
+    try:
+        p = _gh(["run", "view", str(run_id), "-R", f"{owner}/{repo}", "--log-failed"])
+    except ScanError:
+        return None  # one slow log never blinds the whole scan
+    if p.returncode != 0:
+        return None
+    return sorted(set(_FAILED.findall(p.stdout)))
+
+
+def carry_failed(red: list[dict], prev: dict | None) -> None:
+    """A red run whose log could not be read keeps the failing set the last
+    recorded state had for the same repo and workflow (review r1): otherwise
+    one unread log, then a readable one, is two state changes and two alerts
+    for a nightly that never changed."""
+    known = {(r.get("repo"), r.get("door")): r.get("failed")
+             for r in (prev or {}).get("red_nightlies", []) if r.get("failed") is not None}
+    for r in red:
+        if r.get("failed") is None and (r["repo"], r["door"]) in known:
+            r["failed"] = known[(r["repo"], r["door"])]
+            r["failed_from"] = "last recorded state; this run's log was not read"
+
+
+def red_line(red: list[dict], per_run: int = 8) -> str:
+    """Each red nightly with the checks and files its log names, for the alert."""
+    parts = []
+    for r in red:
+        failed = r.get("failed")
+        if failed is None:
+            names = "log not read; gh run view %s -R <owner>/%s --log-failed" % (r["run"], r["repo"])
+        elif not failed:
+            names = "no pytest FAILED line in the log"
+        else:
+            names = ", ".join(failed[:per_run]) + (f" (+{len(failed) - per_run} more)" if len(failed) > per_run else "")
+        parts.append(f"{r['repo']} {r['door']} run {r['run']}: {names}")
+    return (" Red nightly: " + "; ".join(parts) + ".") if parts else ""
 
 
 def _secs(a: str | None, b: str | None) -> int | None:
@@ -266,7 +317,9 @@ def fingerprint(doors: list[dict], slow: list[dict] = (), red: list[dict] = ()) 
     keys += sorted(f"slow|{s['repo']}|{s['door']}|{s['step']}" for s in slow)
     # Identity, not the run id (PR #492 review): a nightly red for a week is ONE
     # state, alerted once, the same rule slow_steps follows for its seconds.
-    keys += sorted(f"red|{r['repo']}|{r['door']}" for r in red)
+    # The failing set is part of the state (ASK-7701): a nightly that goes red
+    # on a NEW test alerts again; the same set stays one state.
+    keys += sorted(f"red|{r['repo']}|{r['door']}|{','.join(r.get('failed') or [])}" for r in red)
     return hashlib.sha256("\n".join(keys).encode()).hexdigest()
 
 
@@ -346,10 +399,11 @@ def main(argv=None) -> int:
         print(f"fleet-full-suite-scan: could not read the population: {exc}", file=sys.stderr)
         return 2
 
+    prev = read_state(state_dir)
+    carry_failed(red, prev)
     report = {"doors": doors, "slow_steps": slow, "red_nightlies": red,
               "fingerprint": fingerprint(doors, slow, red),
               "repos_scanned": nrepos, "workflows_read": nwf, "checkouts_scanned": nlocal}
-    prev = read_state(state_dir)
     changed = prev is None or prev.get("fingerprint") != report["fingerprint"]
     if a.json:
         print(json.dumps(report, indent=1))
@@ -376,7 +430,7 @@ def main(argv=None) -> int:
                  f"{len(slow)} slow test step(s), {len(red)} red nightly run(s); "
                  f"scanned {nrepos} repos (was {pr_}), {nwf} workflows read "
                  f"(was {(prev or {}).get('workflows_read', '?')}), {nlocal} checkouts (was {pc}). "
-                 f"{where or 'none open'}. RULE-2026-10-01-A: only the nightly may run a whole suite."):
+                 f"{where or 'none open'}.{red_line(red)} RULE-2026-10-01-A: only the nightly may run a whole suite."):
             write_state(state_dir, report)
         else:
             # Not recorded, so the next run sees the change again and retries.

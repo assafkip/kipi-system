@@ -413,7 +413,14 @@ m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 calls = []
 def fake_run(cmd, *a, **k):
     calls.append(cmd)
-    return (0, "1") if "compare" in " ".join(cmd) else (0, "https://x/pull/9")
+    j = " ".join(cmd)
+    if "compare" in j:
+        return (0, "1")
+    if "/commits/" in j:        # the branch head (ASK-7787 no-same-head guard)
+        return (0, "a" * 40)
+    if "pr list" in j:          # no closed PR at that head
+        return (0, "[]")
+    return (0, "https://x/pull/9")
 m.run = fake_run
 ok, url = m.open_from_branch("o/r", "b", "t", "ASK-1 re-enters after its hold")
 body = calls[-1][calls[-1].index("--body") + 1]

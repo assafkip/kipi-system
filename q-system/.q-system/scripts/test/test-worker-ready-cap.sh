@@ -1,24 +1,22 @@
 #!/usr/bin/env bash
-# The ready queue is capped at 35 and the overflow waits in `icebox` (ASK-3950,
-# NEW-6 of the stuck-work synthesis 2026-11-07).
+# No ready cap: the picker sees every ready ticket, and every `icebox` ticket comes
+# back (founder ruling 2026-12-21, ASK-7444, RULE-2026-12-21-NOCAPS).
 #
-# WHY THIS EXISTS. 215 tickets were ready while the worker merges about 2.4 a
-# day. That queue hides months of wait. The picker now sees at most 35 (two weeks
-# of merges); the rest carry `icebox`, ordered by priority then age, and return as
-# the ready set drains. A ticket stays iceboxed 30 days, then hands to `parked`
-# so chief E2 (ASK-3955) closes it, reversibly.
+# WHY THIS CHANGED. ASK-3950 capped the ready queue at 35 (two weeks of merges at
+# 2.4 a day) and labelled the overflow `icebox`, then handed it to the park close
+# after 30 days. The cap hid work and never limited work in progress: the WIP
+# ceiling and the lanes do that. On 2026-12-22T00:06:49Z the worker log read
+# "14 to icebox ... (61 were already iceboxed and waiting)". This suite now pins
+# the opposite contract and uses that board as its fixture.
 #
-# THE SEAM is test-worker-priority-order.sh's: the REAL linear-worker.sh picker
-# against a fixture Linear server (KIPI_LINEAR_API_URL), never a copy of the
-# picker. The writes are checked on the same fixture through linear-sync.py's own
-# icebox_apply. This file never reaches live Linear: the URL is a 127.0.0.1 port.
+# THE SEAM: the REAL linear-worker.sh picker against a fixture Linear server
+# (KIPI_LINEAR_API_URL), and linear-sync.py's own icebox_apply on the same fixture.
+# Never live Linear: the URL is a 127.0.0.1 port.
 #
-# REF HATCH: KIPI_WORKER_UNDER_TEST points at another copy of linear-worker.sh,
-# so the pre-fix worker (origin/main) can be watched to FAIL.
+# REF HATCH: KIPI_WORKER_UNDER_TEST points at another copy of linear-worker.sh.
 #
-# NEGATIVE SELF-TEST, in this file: a copy of the scripts directory with the
-# refill line dropped must FAIL the refill assertion. A check that cannot fail is
-# not a check (fable-discipline).
+# NEGATIVE SELF-TEST, in this file: a mutant that drops the refill, and one that
+# cuts the view at 35 again, must each turn their own check red.
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -61,6 +59,9 @@ if __name__ == "__main__":
         due = (today + datetime.timedelta(days=20)).isoformat()
         cold = [issue(n, ("icebox",), due) for n in range(31, 71)]
         write(path, live + cold)
+    elif kind == "real":          # linear-worker.log 2026-12-22T00:06:49Z: 49 live, 61 iceboxed
+        due = (today + datetime.timedelta(days=20)).isoformat()
+        write(path, [issue(n) for n in range(1, 50)] + [issue(n, ("icebox",), due) for n in range(50, 111)])
     elif kind == "expired":       # one iceboxed ticket past its 30 days
         past = (today - datetime.timedelta(days=1)).isoformat()
         write(path, [issue(n) for n in range(1, 11)] + [issue(11, ("icebox",), past)])
@@ -138,33 +139,59 @@ run_worker() {  # run_worker <worker> <limit>   (dry: no --apply, ever, in this 
 picks() { printf '%s\n' "$1" | grep -o '\[dry\] would work ASK-[0-9]*' | sed 's/.*would work //' | tr '\n' ' '; }
 count() { printf '%s\n' "$1" | grep -c . ; }
 
-# Independent derivation of the expected view: the live tickets by priority then
-# oldest, cut at 35, then the top of the icebox by the same order for any room left.
+# Independent derivation of the expected view: every ticket on the board, iceboxed
+# or not, by priority then oldest. No cap since the founder ruling of 2026-12-21.
 want_view() {
   python3 - "$WORK" <<'PY'
 import json, sys
 sys.path.insert(0, sys.argv[1])
 from boards import rank
 nodes = json.load(open(sys.argv[1] + "/board.json"))
-cold = lambda i: "icebox" in [l["name"] for l in i["labels"]["nodes"]]
-live = sorted([i for i in nodes if not cold(i)], key=rank)[:35]
-back = sorted([i for i in nodes if cold(i)], key=rank)[:35 - len(live)]
-print(" ".join(i["identifier"] for i in sorted(live + back, key=rank)) + " ")
+print(" ".join(i["identifier"] for i in sorted(nodes, key=rank)), end=" ")
+PY
+}
+
+plan_apply() {  # plan_apply <scripts-dir>  -> JSON of the plan and the writes
+  KIPI_LINEAR_API_URL="$URL" KIPI_LINEAR_API_KEY=fixture python3 - "$1" "$WORK" <<'PY'
+import importlib.util, json, sys, datetime
+scripts, work = sys.argv[1], sys.argv[2]
+sys.path.insert(0, work)
+from boards import rank
+spec = importlib.util.spec_from_file_location("ls", scripts + "/linear-sync.py")
+ls = importlib.util.module_from_spec(spec); spec.loader.exec_module(ls)
+nodes = json.load(open(work + "/board.json"))
+today = datetime.date.today().isoformat()
+plan = ls.icebox_plan(nodes, 35, today, rank)
+done = ls.icebox_apply(plan, today, "team-fixture")
+print(json.dumps({"view": len(plan["view"]), "park": len(plan["park"]),
+                  "expire": len(plan["expire"]), "refill": [i["identifier"] for i in plan["refill"]],
+                  "done": done}))
 PY
 }
 
 # The refill assertion, as a function, so the mutant is judged by the same code.
-refill_holds() {  # refill_holds <worker>  -> 0 when the 5 top iceboxed tickets return
-  board drained
-  local out got want
-  out="$(run_worker "$1" 99)"; got="$(picks "$out")"
-  want="$(want_view)"
-  [ "$got" = "$want" ]
+refill_holds() {  # refill_holds <scripts-dir>  -> 0 when all 61 iceboxed tickets come back
+  board real
+  : > "$WORK/mut.log"
+  local res; res="$(plan_apply "$1")"
+  python3 - "$res" "$WORK/mut.log" <<'PY'
+import json, sys
+r = json.loads(sys.argv[1])
+log = [json.loads(l) for l in open(sys.argv[2])]
+removed = [l for l in log if l["op"] == "remove" and l["vars"]["labelId"] == "L-icebox"]
+added = [l for l in log if l["op"] == "add"]
+cleared = [l for l in log if l["op"] == "update" and l["vars"]["input"].get("dueDate", "x") is None]
+assert r["view"] == 110 and r["park"] == 0, r
+assert len(r["refill"]) == 61 and len(removed) == 61 and len(cleared) == 61, (len(removed), len(cleared))
+assert added == [], added
+PY
 }
 
-echo "== ready cap (worker under test: $WORKER)"
+echo "== no ready cap (worker under test: $WORKER)"
 
-# --- 1. 215 ready: the picker sees 35, in priority-then-age order ------------
+# --- 1. 215 ready: the picker sees all 215, in priority-then-age order -------
+# Was "the picker sees exactly the top 35". Founder ruling 2026-12-21 (ASK-7444):
+# the ready cap hid work and never limited work in progress; it goes.
 board full
 : > "$WORK/mut.log"
 OUT="$(run_worker "$WORKER" 999)"
@@ -172,245 +199,99 @@ GOT="$(picks "$OUT")"
 WANT="$(want_view)"
 N="$(printf '%s' "$GOT" | wc -w | tr -d ' ')"
 if [ "$GOT" = "$WANT" ]; then
-  ok "215 ready tickets: the picker sees exactly the top 35, priority then age"
+  ok "215 ready tickets: the picker sees all 215, priority then age"
 else
-  bad "215 ready tickets: the picker sees the top 35" "saw $N picks
-     got  [$(printf '%s' "$GOT" | cut -c1-120)...]
-     want [$(printf '%s' "$WANT" | cut -c1-120)...]"
+  bad "215 ready tickets: the picker sees all 215" "saw $N picks"
 fi
 [ ! -s "$WORK/mut.log" ] \
   && ok "a dry run writes nothing to Linear" \
   || bad "a dry run writes nothing to Linear" "$(wc -l < "$WORK/mut.log") writes"
 
-# --- 2. the labels: 180 parked icebox, in order, each stamped +30 days -------
-board full
-: > "$WORK/mut.log"
-RES="$(KIPI_LINEAR_API_URL="$URL" KIPI_LINEAR_API_KEY=fixture python3 - "$REPO_SCRIPTS" "$WORK" 1000 <<'PY'
-import importlib.util, json, sys, datetime
-scripts, work, limit = sys.argv[1], sys.argv[2], int(sys.argv[3])
-sys.path.insert(0, work)
-from boards import rank
-spec = importlib.util.spec_from_file_location("ls", scripts + "/linear-sync.py")
-ls = importlib.util.module_from_spec(spec); spec.loader.exec_module(ls)
-nodes = json.load(open(work + "/board.json"))
-today = datetime.date.today().isoformat()
-plan = ls.icebox_plan(nodes, 35, today, rank)
-done = ls.icebox_apply(plan, today, "team-fixture", limit)
-print(json.dumps({"view": len(plan["view"]), "park": [i["identifier"] for i in plan["park"]], "done": done}))
-PY
-)"
-python3 - "$WORK" "$RES" <<'PY' && ok "180 overflow tickets are parked icebox, lowest priority and newest first, each stamped +30 days" || bad "180 overflow tickets are parked icebox" "$RES"
-import json, sys, datetime
-sys.path.insert(0, sys.argv[1])
-from boards import rank
-work, res = sys.argv[1], json.loads(sys.argv[2])
-nodes = json.load(open(work + "/board.json")); nodes.sort(key=rank)
-want = [i["identifier"] for i in nodes[35:]]
-log = [json.loads(l) for l in open(work + "/mut.log")]
-labelled = [l["vars"]["id"] for l in log if l["op"] == "add" and l["vars"]["labelId"] == "L-icebox"]
-exit_date = (datetime.date.today() + datetime.timedelta(days=30)).isoformat()
-dues = [l for l in log if l["op"] == "update"]
-assert res["view"] == 35 and len(want) == 180, res["view"]
-assert res["park"] == want, "plan order"
-assert sorted(labelled) == sorted(want), "labels written"
-assert len(dues) == 180 and all(d["vars"]["input"]["dueDate"] == exit_date for d in dues), "stamp"
-assert res["done"]["parked"] == 180 and res["done"]["failed"] == 0, res["done"]
-PY
-
-# --- 3. one tick writes at most 100; the view is cut regardless -------------
-: > "$WORK/mut.log"
-RES2="$(KIPI_LINEAR_API_URL="$URL" KIPI_LINEAR_API_KEY=fixture python3 - "$REPO_SCRIPTS" "$WORK" <<'PY'
-import importlib.util, json, sys, datetime
-scripts, work = sys.argv[1], sys.argv[2]
-sys.path.insert(0, work)
-from boards import rank
-spec = importlib.util.spec_from_file_location("ls", scripts + "/linear-sync.py")
-ls = importlib.util.module_from_spec(spec); spec.loader.exec_module(ls)
-nodes = json.load(open(work + "/board.json"))
-today = datetime.date.today().isoformat()
-plan = ls.icebox_plan(nodes, 35, today, rank)
-print(json.dumps({"view": len(plan["view"]), "done": ls.icebox_apply(plan, today, "team-fixture")}))
-PY
-)"
-python3 -c 'import json,sys; r=json.loads(sys.argv[1]); assert r["view"]==35 and r["done"]["parked"]==100, r' "$RES2" \
-  && ok "one tick writes at most 100 parks; the view is still 35" \
-  || bad "one tick writes at most 100 parks" "$RES2"
-
-# --- 4. ready dropped to 30: the top 5 iceboxed tickets return ---------------
-if refill_holds "$WORKER"; then
-  ok "ready at 30 with 40 iceboxed: the picker sees 35, the 5 extra are the top of the icebox"
+# --- 2. the real board of 2026-12-21: every iceboxed ticket comes back -------
+# Real line, linear-worker.log 2026-12-22T00:06:49Z: "ready cap: 14 to icebox, ...
+# (61 were already iceboxed and waiting)". So 49 live (35 in view + 14 overflow)
+# and 61 iceboxed. Now: all 110 in view, 61 unlabelled with their stamp cleared,
+# none parked.
+if refill_holds "$REPO_SCRIPTS"; then
+  ok "the real board: 110 in view, 61 iceboxed unlabelled and unstamped, 0 parked"
 else
-  bad "ready at 30: the top 5 iceboxed tickets return" "$(picks "$(run_worker "$WORKER" 99)" | wc -w) picks"
+  bad "the real board: every iceboxed ticket comes back" "$(plan_apply "$REPO_SCRIPTS" | cut -c1-300)"
 fi
-board drained
-: > "$WORK/mut.log"
-RES3="$(KIPI_LINEAR_API_URL="$URL" KIPI_LINEAR_API_KEY=fixture python3 - "$REPO_SCRIPTS" "$WORK" <<'PY'
-import importlib.util, json, sys, datetime
-scripts, work = sys.argv[1], sys.argv[2]
-sys.path.insert(0, work)
-from boards import rank
-spec = importlib.util.spec_from_file_location("ls", scripts + "/linear-sync.py")
-ls = importlib.util.module_from_spec(spec); spec.loader.exec_module(ls)
-nodes = json.load(open(work + "/board.json"))
-today = datetime.date.today().isoformat()
-plan = ls.icebox_plan(nodes, 35, today, rank)
-ls.icebox_apply(plan, today, "team-fixture")
-print(json.dumps([i["identifier"] for i in plan["refill"]]))
-PY
-)"
-python3 - "$WORK" "$RES3" <<'PY' && ok "the refill removes icebox from exactly those 5 and clears their stamp" || bad "the refill writes" "$RES3"
-import json, sys
-sys.path.insert(0, sys.argv[1])
-from boards import rank
-work, refill = sys.argv[1], json.loads(sys.argv[2])
-nodes = [n for n in json.load(open(work + "/board.json")) if "icebox" in [l["name"] for l in n["labels"]["nodes"]]]
-nodes.sort(key=rank)
-assert refill == [i["identifier"] for i in nodes[:5]] and len(refill) == 5, refill
-log = [json.loads(l) for l in open(work + "/mut.log")]
-assert sorted(l["vars"]["id"] for l in log if l["op"] == "remove") == sorted(refill)
-assert all(l["vars"]["input"]["dueDate"] is None for l in log if l["op"] == "update")
-PY
+board real
+OUT2="$(run_worker "$WORKER" 999)"
+N2="$(picks "$OUT2" | wc -w | tr -d ' ')"
+[ "$N2" = "110" ] \
+  && ok "the picker sees all 110 tickets of the real board, iceboxed ones included" \
+  || bad "the picker sees the iceboxed tickets" "saw $N2 picks"
 
-# --- 5. past 30 days: icebox hands to parked, which chief E2 closes ----------
+# --- 3. past its due date: an iceboxed ticket comes back, never to the park close
 board expired
 : > "$WORK/mut.log"
-RES4="$(KIPI_LINEAR_API_URL="$URL" KIPI_LINEAR_API_KEY=fixture python3 - "$REPO_SCRIPTS" "$WORK" <<'PY'
-import importlib.util, json, sys, datetime
-scripts, work = sys.argv[1], sys.argv[2]
-sys.path.insert(0, work)
-from boards import rank
-spec = importlib.util.spec_from_file_location("ls", scripts + "/linear-sync.py")
-ls = importlib.util.module_from_spec(spec); spec.loader.exec_module(ls)
-nodes = json.load(open(work + "/board.json"))
-today = datetime.date.today().isoformat()
-plan = ls.icebox_plan(nodes, 35, today, rank)
-ls.icebox_apply(plan, today, "team-fixture")
-print(json.dumps({"expire": [i["identifier"] for i in plan["expire"]], "view": [i["identifier"] for i in plan["view"]]}))
-PY
-)"
-python3 - "$WORK" "$RES4" <<'PY' && ok "an icebox ticket past 30 days gets parked (E2's label) and leaves icebox, and is not worked" || bad "icebox expiry hands to parked" "$RES4"
+RES3="$(plan_apply "$REPO_SCRIPTS")"
+python3 - "$RES3" "$WORK/mut.log" <<'PY' \
+  && ok "an expired icebox ticket is unlabelled, never labelled parked" \
+  || bad "an expired icebox ticket comes back, not to the park close" "$RES3"
 import json, sys
-work, r = sys.argv[1], json.loads(sys.argv[2])
-assert r["expire"] == ["ASK-11"] and "ASK-11" not in r["view"], r
-log = [json.loads(l) for l in open(work + "/mut.log")]
-assert {"op": "add", "vars": {"id": "ASK-11", "labelId": "L-parked"}} in log
-assert {"op": "remove", "vars": {"id": "ASK-11", "labelId": "L-icebox"}} in log
+r = json.loads(sys.argv[1])
+log = [json.loads(l) for l in open(sys.argv[2])]
+assert r["expire"] == 0 and r["refill"] == ["ASK-11"], r
+assert not [l for l in log if l["op"] == "add"], log
 PY
 
-# --- 6. the label pass: --icebox-only writes, starts no work ----------------
-# PR #1018 codex P1: the dry pick and converge --issue never write the labels, so
-# the dispatcher runs this pass. It must write and must not start an issue.
-board full
+# --- 4. the label pass: --icebox-only unlabels, adds nothing, starts no work --
+board real
 : > "$WORK/mut.log"
-OUT6="$(env KIPI_SKEL="$ROOT" KIPI_STATE_DIR="$WORK/state" KIPI_LINEAR_API_URL="$URL" \
+OUT4="$(env KIPI_SKEL="$ROOT" KIPI_STATE_DIR="$WORK/state" KIPI_LINEAR_API_URL="$URL" \
     KIPI_LINEAR_API_KEY="fixture-key-not-a-secret" KIPI_NOTIFY="/usr/bin/true" \
     bash "$WORKER" --icebox-only 2>&1)"
-NADD="$(python3 -c 'import json,sys; print(sum(1 for l in open(sys.argv[1]) if json.loads(l)["op"]=="add" and json.loads(l)["vars"]["labelId"]=="L-icebox"))' "$WORK/mut.log")"
-if [ "$NADD" = "100" ] && ! printf '%s' "$OUT6" | grep -q 'would work\|starting\|claim'; then
-  ok "--icebox-only labels 100 overflow tickets in one tick and starts no issue"
+NREM="$(python3 -c 'import json,sys; print(sum(1 for l in open(sys.argv[1]) if json.loads(l)["op"]=="remove" and json.loads(l)["vars"]["labelId"]=="L-icebox"))' "$WORK/mut.log")"
+NADD="$(python3 -c 'import json,sys; print(sum(1 for l in open(sys.argv[1]) if json.loads(l)["op"]=="add"))' "$WORK/mut.log")"
+if [ "$NREM" = "61" ] && [ "$NADD" = "0" ] && ! printf '%s' "$OUT4" | grep -q 'would work\|starting\|claim'; then
+  ok "--icebox-only unlabels the 61 in one tick, adds none, and starts no issue"
 else
-  bad "--icebox-only labels the overflow and starts nothing" "icebox adds=$NADD
-     $(printf '%s\n' "$OUT6" | tail -4 | cut -c1-200)"
+  bad "--icebox-only unlabels and starts nothing" "removes=$NREM adds=$NADD $(printf '%s\n' "$OUT4" | tail -3 | cut -c1-200)"
 fi
 
-# --- 7. producer and consumer agree: the dispatcher greps what the worker says -
+# --- 5. producer and consumer agree while the drain runs ---------------------
+# The dispatcher runs the --icebox-only pass when the worker prints its cap line.
+# The line still prints while iceboxed tickets remain ("N back from icebox").
 DISPATCH="$(git -C "$REPO_SCRIPTS" rev-parse --show-toplevel 2>/dev/null)/kipi-dispatch.sh"
-board full
+board real
 DRYOUT="$(run_worker "$WORKER" 999)"
 PAT="$(grep -o "grep -q 'worker: ready cap: '" "$DISPATCH" | sed "s/grep -q '//;s/'$//")"
 if [ -n "$PAT" ] && printf '%s' "$DRYOUT" | grep -qF "$PAT" \
+   && printf '%s' "$DRYOUT" | grep -q 'ready cap: 0 to icebox, 61 back from icebox' \
    && grep -q 'kipi work \$WORK_ARGS --icebox-only' "$DISPATCH"; then
-  ok "the dispatcher runs --icebox-only exactly when the dry pick prints the cap line"
+  ok "the dispatcher sees the drain line (0 to icebox, 61 back) and runs the label pass"
 else
-  # THE EVIDENCE RIDES ON THE FAIL LINE (ASK-6627). This assertion went red once
-  # in validate (PR #1202 attempt 1, 2026-12-15) and green on a rerun of the same
-  # sha, and the log kept only the FAIL line: the detail line below it is not
-  # printed by capability-gate, so the dry output that would name the cause was
-  # lost. Each leg is named, and the head of the dry output and its size are on
-  # the one line the gate keeps.
-  _cap_seen=no; printf '%s' "$DRYOUT" | grep -qF "$PAT" && _cap_seen=yes
-  _icebox_wired=no; grep -q 'kipi work \$WORK_ARGS --icebox-only' "$DISPATCH" && _icebox_wired=yes
-  bad "the dispatcher is wired to the worker's cap line [pat-found=$([ -n "$PAT" ] && echo yes || echo no) cap-line-in-dry-output=$_cap_seen icebox-only-wired=$_icebox_wired dry-bytes=${#DRYOUT} dry-head=$(printf '%s\n' "$DRYOUT" | head -12 | cut -c1-160 | tr '\n' '|')]" "pattern [$PAT] in $DISPATCH"
+  bad "the dispatcher is wired to the drain line" "pattern [$PAT]; dry head: $(printf '%s\n' "$DRYOUT" | grep 'ready cap' | head -2 | cut -c1-200)"
 fi
 
-# --- 8. tickets the loop skips take no slot ----------------------------------
-# PR #1018 codex P2: 3 capped tickets in the top of the view would leave 32
-# workable picks while ticket 36 waits outside it.
-held_holds() {  # held_holds <worker>
-  board full
-  mkdir -p "$WORK/state"
-  python3 - "$WORK" <<'PY'
-import json, sys
-sys.path.insert(0, sys.argv[1])
-from boards import rank
-nodes = sorted(json.load(open(sys.argv[1] + "/board.json")), key=rank)
-json.dump({n["identifier"]: {"count": 3} for n in nodes[:3]}, open(sys.argv[1] + "/state/linear-worker-attempts.json", "w"))
-open(sys.argv[1] + "/capped.txt", "w").write(" ".join(n["identifier"] for n in nodes[:3]))
-PY
-  local got n
-  got="$(picks "$(run_worker "$1" 999)")"; n="$(printf '%s' "$got" | wc -w | tr -d ' ')"
-  python3 -c 'import os,sys; os.path.exists(sys.argv[1]) and os.unlink(sys.argv[1])' "$WORK/state/linear-worker-attempts.json"
-  [ "$n" = "35" ] && ! printf '%s' "$got" | grep -qE "(^| )($(sed 's/ /|/g' "$WORK/capped.txt")) "
-}
-if held_holds "$WORKER"; then
-  ok "3 capped tickets take no slot: the run still has 35 workable picks"
-else
-  bad "capped tickets take no slot" "fewer than 35 workable picks"
-fi
-
-# --- 8b. the report sees the whole queue; a due date is never overwritten ------
-# PR #1018 review round 2: --ready-json feeds the daily tickets-left count, and a
-# ticket with its own due date is a deadline the morning brief reads.
-board full
-JSON7="$(env KIPI_SKEL="$ROOT" KIPI_STATE_DIR="$WORK/state" KIPI_LINEAR_API_URL="$URL" \
-    KIPI_LINEAR_API_KEY="fixture-key-not-a-secret" KIPI_NOTIFY="/usr/bin/true" \
-    bash "$WORKER" --ready-json 2>/dev/null)"
-NREADY="$(printf '%s' "$JSON7" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["ready"]))' 2>/dev/null)"
-[ "$NREADY" = "215" ] \
-  && ok "--ready-json (the daily report) still counts all 215 tickets left" \
-  || bad "--ready-json counts the whole queue" "ready=$NREADY"
-RES8="$(python3 - "$REPO_SCRIPTS" "$WORK" <<'PY'
-import importlib.util, json, sys, datetime
-scripts, work = sys.argv[1], sys.argv[2]
-sys.path.insert(0, work)
-from boards import rank
-spec = importlib.util.spec_from_file_location("ls", scripts + "/linear-sync.py")
-ls = importlib.util.module_from_spec(spec); spec.loader.exec_module(ls)
-nodes = json.load(open(work + "/board.json"))
-worst = max(nodes, key=rank)     # the last in order: the first to be parked
-worst["dueDate"] = (datetime.date.today() + datetime.timedelta(days=3)).isoformat()
-plan = ls.icebox_plan(nodes, 35, datetime.date.today().isoformat(), rank)
-print(json.dumps({"id": worst["identifier"], "parked": [i["identifier"] for i in plan["park"]],
-                  "view": [i["identifier"] for i in plan["view"]], "n": len(plan["park"])}))
-PY
-)"
-python3 -c 'import json,sys; r=json.loads(sys.argv[1]); assert r["id"] in r["view"] and r["id"] not in r["parked"] and r["n"]==180, r' "$RES8" \
-  && ok "a ticket with its own due date stays in view and is never parked" \
-  || bad "a due-dated ticket is never parked" "$RES8"
-
-# --- 9. NEGATIVE SELF-TEST: each mutant must turn its own check red ----------
+# --- 6. NEGATIVE SELF-TEST: each mutant must turn its own check red ----------
 MUT="$WORK/mutant-scripts"
 mkdir -p "$MUT"
 (cd "$REPO_SCRIPTS" && tar --exclude=./test --exclude=./__pycache__ -cf - .) | tar -xf - -C "$MUT"
-if grep -q 'refill = waiting\[:max(0, room - len(keep))\]' "$MUT/linear-sync.py"; then
-  sed -i.bak 's/refill = waiting\[:max(0, room - len(keep))\]/refill = []/' "$MUT/linear-sync.py"
-  if refill_holds "$MUT/linear-worker.sh"; then
-    bad "mutant (refill dropped) is caught" "the refill assertion stayed green on a worker that never refills"
+if grep -q '"refill": cold, "expire": \[\],' "$MUT/linear-sync.py"; then
+  sed -i.bak 's/"refill": cold, "expire": \[\],/"refill": [], "expire": [],/' "$MUT/linear-sync.py"
+  if refill_holds "$MUT"; then
+    bad "mutant (refill dropped) is caught" "the refill assertion stayed green on a plan that never refills"
   else
-    ok "mutant (refill dropped): the queue stays at 30 and the refill assertion goes red"
+    ok "mutant (refill dropped): the 61 stay iceboxed and the refill assertion goes red"
   fi
+  cp "$REPO_SCRIPTS/linear-sync.py" "$MUT/linear-sync.py"
 else
   bad "mutant (refill dropped) is caught" "the refill line was not found to mutate; update this test with the code"
 fi
-if grep -q 'pick_order_key, _held)' "$MUT/linear-worker.sh"; then
-  sed -i.bak 's/pick_order_key, _held)/pick_order_key)/' "$MUT/linear-worker.sh"
-  if held_holds "$MUT/linear-worker.sh"; then
-    bad "mutant (held tickets counted) is caught" "the held assertion stayed green"
+if grep -q 'return {"view": ranked, "park": \[\],' "$MUT/linear-sync.py"; then
+  sed -i.bak 's/return {"view": ranked, "park": \[\],/return {"view": ranked[:35], "park": [],/' "$MUT/linear-sync.py"
+  board full
+  if [ "$(picks "$(run_worker "$MUT/linear-worker.sh" 999)")" = "$(want_view)" ]; then
+    bad "mutant (view cut at 35 again) is caught" "case 1 stayed green on a capped view"
   else
-    ok "mutant (held tickets counted against the cap): the held assertion goes red"
+    ok "mutant (view cut at 35 again): case 1 goes red"
   fi
 else
-  bad "mutant (held tickets counted) is caught" "the held call was not found to mutate; update this test with the code"
+  bad "mutant (view cut at 35 again) is caught" "the view line was not found to mutate"
 fi
 
 echo

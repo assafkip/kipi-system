@@ -76,7 +76,8 @@ esac
 exit 0
 GHEOF
 chmod +x "$STUB/gh"
-printf '#!/usr/bin/env bash\nexit 0\n' > "$WORK/notify"; chmod +x "$WORK/notify"
+# The notifier records each page: page() files a Linear ticket for Sana.
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\nexit 0\n' "$WORK/pages.txt" > "$WORK/notify"; chmod +x "$WORK/notify"
 REG="$WORK/registry.json"; printf '{"instances":[]}\n' > "$REG"
 DLOG="$WORK/home/.config/kipi/dispatch.log"
 BUDGET_DAY="$(date -v-7H +%Y-%m-%d 2>/dev/null || date -d '-7 hours' +%Y-%m-%d)"
@@ -109,9 +110,14 @@ tick "" 5000 KIPI_DISPATCH_DAILY_MAX=96
 if capped; then bad "case 2: an old plist env KIPI_DISPATCH_DAILY_MAX=96 must not re-cap at 5000" "$(ctx)"
 else ok "case 2: 5000 counted with the old plist env, no DAILY CAP"; fi
 
+: > "$WORK/pages.txt"
 tick "-test" 2 KIPI_DISPATCH_LANE=test
 if capped; then ok "case 3: the test lane keeps its own cap (negative control)"
 else bad "case 3: the test lane no longer stops at its cap" "$(ctx)"; fi
+# ASK-7444: the cap page said "Do: nothing", a ticket no builder can act on.
+if grep -qi "daily cap" "$WORK/pages.txt" 2>/dev/null; then
+  bad "case 4: the test-lane cap files no ticket" "pages: $(tr '\n' '|' < "$WORK/pages.txt" | cut -c1-300)"
+else ok "case 4: the test-lane cap files no ticket"; fi
 
 echo "pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]

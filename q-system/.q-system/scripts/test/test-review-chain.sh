@@ -40,8 +40,9 @@ cp "$SRC_DIR/pr-review-agent.sh" "$SRC_DIR/pr-verdict-lib.sh" "$SRC_DIR/repo-slu
    "$SRC_DIR/review-tier.py" "$SRC_DIR/review-risk-lib.sh" "$SK/scripts/"
 # The real table, so the chain under test is the one production reads.
 cp "$ROOT/q-system/.q-system/model-routing.json" "$SK/"
-printf '%s\n' '#!/usr/bin/env python3' 'import sys' \
-  'print({"allow": 99, "count": 0}.get(sys.argv[1], ""))' > "$SK/scripts/review-rounds.py"
+# STUB_ROUNDS / STUB_ALLOW put one run past its review cap (G5); unset, no cap ever.
+printf '%s\n' '#!/usr/bin/env python3' 'import os, sys' \
+  'print({"allow": os.environ.get("STUB_ALLOW", "99"), "count": os.environ.get("STUB_ROUNDS", "0")}.get(sys.argv[1], ""))' > "$SK/scripts/review-rounds.py"
 G -C "$WORK/skel" add -A; G -C "$WORK/skel" commit -q -m "control code"
 git -C "$WORK/skel" branch -M main
 git -C "$WORK/skel" remote add origin "https://github.com/example-owner/example-repo.git"
@@ -64,6 +65,10 @@ EOF
 APPROVE='VERDICT: APPROVE
 FINDINGS:
 END FINDINGS'
+REJECT='VERDICT: REQUEST CHANGES
+FINDINGS:
+major|SECOND_SEAT_FINDING_7787 breaks the job|FILE.txt:1
+END FINDINGS'
 # codex: behaviour per login, read from a mode file named for its CODEX_HOME.
 cat > "$STUB/codex" <<EOF
 #!/usr/bin/env bash
@@ -71,6 +76,7 @@ acct="\$(basename "\${CODEX_HOME:-none}")"
 echo "\$acct" >> "$WORK/codex.calls"
 case "\$(cat "$WORK/mode.\$acct" 2>/dev/null)" in
   ok)     printf '%s\n' "$APPROVE" ;;
+  reject) printf '%s\n' "$REJECT" ;;
   credit) echo "error: your workspace is out of credits" ;;
   *)      echo "codex crashed"; exit 1 ;;
 esac
@@ -90,6 +96,16 @@ printf '%s\n' "$APPROVE"
 EOF
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/notify"
 printf '#!/usr/bin/env bash\necho "$KIPI_ROUTE_SEAT $*" >> "%s/kick.calls"\n' "$WORK" > "$STUB/kick"
+# kick.refuse: the seat already answered with a refusal, so the kick demotes the record (G9c).
+cat >> "$STUB/kick" <<KICK
+[ -f "$WORK/kick.refuse" ] && python3 - "$WORK/home/.config/kipi/pr-reviews/example-owner_example-repo__pr-1.verdict.json" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p))
+d["primary_verdict"] = d.get("verdict"); d["verdict"] = "REQUEST CHANGES"
+json.dump(d, open(p, "w"))
+PY
+exit 0
+KICK
 echo "docs/FILE.md" > "$WORK/names"
 chmod +x "$STUB"/*
 export PATH="$STUB:$PATH" KIPI_AWS_BIN="$STUB/aws" KIPI_RISK_SECOND_SEAT_KICK="$STUB/kick"
@@ -200,5 +216,181 @@ run_case ok credit fail
 $(grep -i 'risk\|status' "$WORK/out.$n")"
 [ ! -s "$WORK/kick.calls" ] || fail "G2: a docs change kicked a second seat"
 ok "G2: docs-only change, one approval -> success, no second seat"
+
+# G4. The hold's other exit (ASK-7787, live on #1356 2026-12-21). The second seat says
+# REQUEST CHANGES on the held head: the gating record stops saying APPROVE (it takes
+# the second seat's verdict and review, so a rework reads those findings) and
+# kipi/reviewer-approved goes to failure. Before this, the record kept APPROVE and every
+# closer read the PR as "approved, waits on GitHub", which nothing ever ends.
+echo "automation/com.kipi.example-job.plist" > "$WORK/names"
+run_case ok credit fail
+[ "$(status_of)" = "state=pending" ] || fail "G4: setup did not hold: $(status_of)"
+: > "$WORK/api.calls"
+echo "credit" > "$WORK/mode..codex"; echo "reject" > "$WORK/mode..codex-alt"
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+    bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.g4" 2>&1
+[ "$(field verdict)" = "REQUEST CHANGES" ] || fail "G4: gating verdict=$(field verdict), want REQUEST CHANGES:
+$(grep -i 'risk\|status' "$WORK/out.g4")"
+[ "$(field primary_verdict)" = "APPROVE" ] || fail "G4: primary_verdict=$(field primary_verdict)"
+grep -q SECOND_SEAT_FINDING_7787 "$(field review)" || fail "G4: the gating record's review is not the second seat's: $(field review)"
+[ "$(status_of)" = "state=failure" ] || fail "G4: reviewer-approved is $(status_of), want failure:
+$(cat "$WORK/api.calls")"
+ok "G4: second seat REQUEST CHANGES on a held head -> gating record REQUEST CHANGES with its review, status failure"
+
+# G5. The second seat refused at its review cap (live on #1345 2026-12-21): no verdict
+# at this head can ever come. The gating record loses its approval (empty verdict) and
+# kipi/reviewer-approved stays pending with "cap", the string pr-owner.py hands to cap-ladder.
+run_case ok credit fail
+: > "$WORK/api.calls"
+( cd "$WORK/skel" && STUB_ROUNDS=5 STUB_ALLOW=3 HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" \
+    KIPI_NOTIFY="$STUB/notify" bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.g5" 2>&1
+grep -q "REFUSING" "$WORK/out.g5" || fail "G5: the codex run was not refused at its cap:
+$(tail -8 "$WORK/out.g5")"
+[ "$(field verdict)" = "" ] || fail "G5: gating verdict=$(field verdict), want empty"
+[ "$(field primary_verdict)" = "APPROVE" ] || fail "G5: primary_verdict=$(field primary_verdict)"
+grep "context=kipi/reviewer-approved" "$WORK/api.calls" | tail -1 | grep -q "state=pending.*cap-ladder" \
+  || fail "G5: no pending cap-ladder status on reviewer-approved:
+$(cat "$WORK/api.calls")"
+ok "G5: second seat refused at its cap -> approval withdrawn, reviewer-approved pending for cap-ladder"
+
+# G5b. The SAME capped seat, when it is the process risk_kick_second_seat started for this
+# head (ASK-7787, PR 1427 at 1b494733 was refused here): it gets its one read past the cap,
+# and a different model's approval promotes the hold. The stamp names this pid, as the
+# launcher writes it; KIPI_RISK_SEAT_SHA is what the launcher sets.
+run_case ok credit fail
+: > "$WORK/api.calls"
+_h="$(cat "$WORK/head")"; _st="$WORK/state/risk-second-seat/example-owner/example-repo__pr-1.$_h"
+mkdir -p "$(dirname "$_st")"
+( cd "$WORK/skel" && printf '{"pid": %s, "starts": 1}' "$BASHPID" > "$_st" \
+  && STUB_ROUNDS=5 STUB_ALLOW=3 HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+     KIPI_RISK_SEAT_SHA="$_h" KIPI_REVIEW_CODEX_MODEL=gpt-6-astra exec bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.g5b" 2>&1
+grep -q "second seat past the cap" "$WORK/out.g5b" || fail "G5b: the started seat was not let past its cap:
+$(tail -8 "$WORK/out.g5b")"
+grep -q "REFUSING" "$WORK/out.g5b" && fail "G5b: the started seat was still refused at its cap"
+[ "$(status_of)" = "state=success" ] || fail "G5b: the seat's approval did not promote the hold: $(status_of)
+$(grep -i 'risk\|status' "$WORK/out.g5b")"
+ok "G5b: the started seat reads its head once past the cap -> its approval promotes the hold"
+
+# G5c. The started seat at the cap approves as the primary's OWN model (PR 1442 round 1): no
+# second signal, and the hold still has an exit: the approval is withdrawn and the status names
+# cap-ladder.py, as the cap refusal did before G5b existed.
+run_case ok credit fail
+: > "$WORK/api.calls"
+_h="$(cat "$WORK/head")"; _st="$WORK/state/risk-second-seat/example-owner/example-repo__pr-1.$_h"
+mkdir -p "$(dirname "$_st")"
+( cd "$WORK/skel" && printf '{"pid": %s, "starts": 1}' "$BASHPID" > "$_st" \
+  && STUB_ROUNDS=5 STUB_ALLOW=3 HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+     KIPI_RISK_SEAT_SHA="$_h" exec bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.g5c" 2>&1
+grep -q "second seat past the cap" "$WORK/out.g5c" || fail "G5c: the started seat was not let past its cap"
+[ "$(status_of)" != "state=success" ] || fail "G5c: one model's two approvals promoted the hold"
+[ "$(field verdict)" = "" ] || fail "G5c: the same-model approval left the gating record at $(field verdict)"
+grep "context=kipi/reviewer-approved" "$WORK/api.calls" | tail -1 | grep -q "state=pending.*primary.s own model.*cap-ladder" \
+  || fail "G5c: no pending cap-ladder status after a same-model seat approval:
+$(grep -i 'risk\|status' "$WORK/out.g5c")"
+ok "G5c: the seat approves as the primary's model -> approval withdrawn, pending for cap-ladder"
+
+# G5d. A hold that fails for another reason is left alone (PR 1442 round 2): the seat's
+# record names the primary's model but is not usable, so it is not a same-model approval,
+# and nothing is withdrawn.
+run_case ok credit fail
+python3 - "$REVIEWS/codex/example-owner_example-repo__pr-1.verdict.json" "$(cat "$WORK/head")" <<'PY'
+import json, sys
+json.dump({"pr": 1, "head_sha": sys.argv[2], "verdict": "APPROVE", "usable": False,
+           "reviewed_by": "codex:primary/gpt-5.6-sol"}, open(sys.argv[1], "w"))
+PY
+: > "$WORK/api.calls"
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" bash -c '
+    SCRIPT_DIR="$(dirname "$1")"; . "$SCRIPT_DIR/repo-slug-lib.sh"; . "$SCRIPT_DIR/review-risk-lib.sh"
+    reviewer_status_run() { "$@"; }
+    OUT_DIR="$HOME/.config/kipi/pr-reviews"; REVIEW_SLUG=example-owner/example-repo; PR=1
+    STATUS_REPO_PATH=example-owner/example-repo; REPLAY=0; ISSUE=""
+    risk_promote "$2"' _ "$AGENT" "$(cat "$WORK/head")" ) > "$WORK/out.g5d" 2>&1
+[ "$(field verdict)" = "APPROVE" ] || fail "G5d: a hold failing for another reason withdrew the approval: $(field verdict)
+$(cat "$WORK/out.g5d")"
+grep -q "statuses" "$WORK/api.calls" && fail "G5d: a status was posted: $(cat "$WORK/api.calls")"
+ok "G5d: an unusable seat record leaves the held approval as it was"
+
+# G6. A low-risk approval is never demoted: the second seat's REQUEST CHANGES posts its own
+# slot only. (The demote is the hold's exit, not a new veto on every PR.)
+echo "docs/FILE.md" > "$WORK/names"
+run_case ok credit fail
+: > "$WORK/api.calls"
+echo "credit" > "$WORK/mode..codex"; echo "reject" > "$WORK/mode..codex-alt"
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+    bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.g6" 2>&1
+[ "$(field verdict)" = "APPROVE" ] || fail "G6: a docs approval was demoted to $(field verdict)"
+! grep -q "context=kipi/reviewer-approved" "$WORK/api.calls" || fail "G6: reviewer-approved was written by the second seat:
+$(cat "$WORK/api.calls")"
+ok "G6: normal-risk approval, second seat REQUEST CHANGES -> gating record and status untouched"
+
+# G7. A second seat on a NEWER head never demotes the record of an older one: the
+# primary approved head 1, the PR moved to head 2, the second seat rejects head 2.
+echo "automation/com.kipi.example-job.plist" > "$WORK/names"
+run_case ok credit fail
+echo "WORK_LINE g7" >> "$WORK/skel/FILE.txt"; G -C "$WORK/skel" commit -q -am "g7"
+git -C "$WORK/skel" rev-parse HEAD > "$WORK/head"
+: > "$WORK/api.calls"
+echo "credit" > "$WORK/mode..codex"; echo "reject" > "$WORK/mode..codex-alt"
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+    bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.g7" 2>&1
+[ "$(field verdict)" = "APPROVE" ] || fail "G7: the old head's record was demoted to $(field verdict)"
+! grep -q "context=kipi/reviewer-approved" "$WORK/api.calls" || fail "G7: reviewer-approved written for a head the primary never approved"
+ok "G7: second seat rejects a newer head -> the older head's record is untouched"
+
+# G9. --gate-only (ASK-7787): cap-ladder.py's risk_sweep re-runs the gate on a held head with
+# no model call. The recorded approval of the head goes through the one status writer, and the
+# risk hold holds it again (pending, never success on one signal).
+echo "automation/com.kipi.example-job.plist" > "$WORK/names"
+run_case ok credit fail
+: > "$WORK/api.calls"; : > "$WORK/codex.calls"; : > "$WORK/claude.calls"; : > "$WORK/aws.calls"
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+    bash "$AGENT" 1 --gate-only --post ) > "$WORK/out.g9" 2>&1
+grep -q "gate only: the recorded verdict" "$WORK/out.g9" || fail "G9: --gate-only did not read the head's record:
+$(tail -8 "$WORK/out.g9")"
+[ ! -s "$WORK/codex.calls" ] && [ ! -s "$WORK/claude.calls" ] && [ ! -s "$WORK/aws.calls" ] \
+  || fail "G9: --gate-only called a model: $(cat "$WORK"/codex.calls "$WORK"/claude.calls "$WORK"/aws.calls)"
+[ "$(status_of)" = "state=pending" ] || fail "G9: a held head got $(status_of) from --gate-only, want pending"
+grep -q "risk hold" "$WORK/out.g9" || fail "G9: the risk hold did not evaluate the head:
+$(tail -8 "$WORK/out.g9")"
+ok "G9: --gate-only posts the head's recorded approval through the risk hold, no model call"
+# G9b. The head moved past the record: nothing is posted.
+echo "MOVED" >> "$WORK/skel/FILE.txt"; G -C "$WORK/skel" commit -q -am moved
+git -C "$WORK/skel" rev-parse HEAD > "$WORK/head"
+: > "$WORK/api.calls"
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+    bash "$AGENT" 1 --gate-only --post ) > "$WORK/out.g9b" 2>&1
+grep -q "nothing posted, no model call" "$WORK/out.g9b" || fail "G9b: no refusal line: $(tail -5 "$WORK/out.g9b")"
+grep -q "statuses" "$WORK/api.calls" && fail "G9b: --gate-only posted a status for a head no record approves"
+ok "G9b: --gate-only on a head the record does not approve posts nothing"
+# G9c. The kick finds the seat already refused and demotes the record (PR 1453 round 1): no
+# pending status is posted over the demotion.
+git -C "$WORK/skel" rev-parse HEAD > "$WORK/head"
+run_case ok credit fail
+: > "$WORK/api.calls"; : > "$WORK/kick.refuse"
+_g9c="$WORK/state/risk-second-seat/example-owner/example-repo__pr-1.$(cat "$WORK/head")"
+[ -f "$_g9c" ] && unlink "$_g9c"   # the run above started the seat; this run is its re-evaluation
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+    bash "$AGENT" 1 --gate-only --post ) > "$WORK/out.g9c" 2>&1
+unlink "$WORK/kick.refuse"
+grep "context=kipi/reviewer-approved" "$WORK/api.calls" | grep -q "state=pending" \
+  && fail "G9c: a pending status was posted over the seat's refusal:
+$(grep reviewer-approved "$WORK/api.calls")"
+grep -q "refusal stands" "$WORK/out.g9c" || fail "G9c: no refusal line: $(tail -5 "$WORK/out.g9c")"
+ok "G9c: the seat's refusal found by the kick is not overwritten by a pending status"
+
+# G8. The gate's own files are HIGH risk (ASK-7787): #1413 and #1422 changed
+# cap-ladder.py and merged on one model's approval. A neighbour script stays normal.
+for gp in review-tier.py review-risk-lib.sh approved_waits.py arm-automerge.sh cap-ladder.py pr-owner.py \
+          repo-slug-lib.sh review-rounds.py review-redrive.py pr-verdict-lib.sh reviewer-floor.sh \
+          review-cap-decide.py receipt-carry-approval.sh; do
+  printf 'q-system/.q-system/scripts/%s\n' "$gp" > "$WORK/gate-paths"
+  out="$(python3 "$SK/scripts/review-tier.py" --risk --paths-file "$WORK/gate-paths" --sha abc 2>&1)"; rc=$?
+  [ "$rc" = 11 ] && case "$out" in *review_gate*) : ;; *) false ;; esac \
+    || fail "G8: $gp is not HIGH review_gate (rc $rc): $out"
+done
+printf 'q-system/.q-system/scripts/review-lean-lib.sh\n' > "$WORK/gate-paths"
+python3 "$SK/scripts/review-tier.py" --risk --paths-file "$WORK/gate-paths" --sha abc >/dev/null 2>&1 \
+  || fail "G8: a neighbour script became HIGH"
+ok "G8: the gate files and the files it reads its inputs through are HIGH review_gate; a neighbour stays normal"
 
 echo "PASS: $PASS cases"

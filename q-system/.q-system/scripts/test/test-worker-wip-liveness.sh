@@ -103,6 +103,8 @@ TICKETS.append(issue("ASK-984", "started", 1))
 TICKETS.append(issue("ASK-985", "started", None, dor=False))
 # L15e (ASK-4068): started, start stamp unreadable, nothing else wrong.
 TICKETS.append(issue("ASK-986", "started", None))
+# L15f (ASK-7814): started 1h ago by a lane whose lane-mark.py marker has ENDED.
+TICKETS.append(issue("ASK-987", "started", 1))
 # L16 (ASK-4111): PR #666 as it was at 2026-11-09T00:36:40Z. Its ticket ASK-4011
 # was in Backlog (a failed run put it there at 23:55:28Z) and Linear kept its
 # start stamp, 6.5h old. Ready by the picker, so the PR-side kinds judged it.
@@ -213,6 +215,8 @@ ledger_seed "$STATE/linear-worker-attempts.json"
 # Written by the real producer, lane-mark.py.
 LANES="$WORK/lanes"; mkdir -p "$LANES"
 KIPI_LANES_DIR="$LANES" python3 "$REPO_SCRIPTS/lane-mark.py" start ASK-992 --agent fixture-lane --hours 6 >/dev/null
+KIPI_LANES_DIR="$LANES" python3 "$REPO_SCRIPTS/lane-mark.py" start ASK-987 --agent fixture-lane --hours 6 >/dev/null
+KIPI_LANES_DIR="$LANES" python3 "$REPO_SCRIPTS/lane-mark.py" end ASK-987 >/dev/null
 
 # --- review records, keyed the way the worker keys them ----------------------------
 # shellcheck disable=SC1091
@@ -716,6 +720,18 @@ REL15D="$(releases "$WORK/l15d.out")"
   && grep -q 'backstop releases PR #961' "$WORK/l15d.out" \
   && ok "L15d: a live PR past the age bar is never the backstop's pick; the wait names the oldest counted PR, #961" \
   || bad "L15d: the backstop never takes a live PR" "releases: ${REL15D:-none}. $(grep 'WIP ceiling' "$WORK/l15d.out" | head -1 | cut -c1-300)"
+# L15f (ASK-7814). AN ENDED LANE MARK ENDS THE LANE WINDOW IN THE WIP WALK TOO.
+# Real case, 2026-12-22 2:39 AM PT: "8 more left out as lane-live (ceiling 5)"
+# named #1409 and #1447 "inside the 24h lane window" after their marks ended at
+# 1:33 and 2:32 AM PT, so both sat outside the count and outside every exit.
+prs "$WORK/ended.prs" "987:sana/ask-987:2026-09-28T12:00:00Z" "${TODAY[@]}"
+run_worker "$WORKER" "$WORK/ended.prs" "$WORK/l15f.out" --limit 1
+if ! grep -q 'left out as lane-live:.*#987 (ASK-987)' "$WORK/l15f.out" \
+   && grep -q '#987' "$WORK/l15f.out"; then
+  ok "L15f: a PR whose lane mark ended is counted, not left out as lane-live"
+else
+  bad "L15f: an ended lane mark ends the lane window" "$(grep 'lane-live\|WIP ceiling' "$WORK/l15f.out" | head -3 | cut -c1-500 | tr '\n' '|')"
+fi
 # L15e (ASK-4068, PR #671 delta major). A started ticket whose start stamp cannot
 # be read, with nothing else wrong, is held, not live: past the age bar the
 # backstop takes it, so it never sits at the ceiling with no coded exit. Four

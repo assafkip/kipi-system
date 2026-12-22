@@ -251,6 +251,140 @@ class KimiNoToolsPrompt(unittest.TestCase):
         self.assertIn("cannot run commands", text)
 
 
+KIMI = "bedrock:us.moonshotai.kimi-k3.1"
+# The measured refusal of 2026-12-21: opencode exits 1 within seconds, one Error line,
+# no edit (the Linear CreateFile tool schema that Bedrock refused for every Ergo build).
+REFUSAL = "Error: The provided request is not valid"
+
+
+class BuildFallbackChain(unittest.TestCase):
+    """ASK-7844, founder 2026-12-21: a refused Ergo build moves to Kimi in the same
+    run, with the reason in fleet-run.log; only every bedrock link refusing is the
+    exit-75 hold. A link that edited the tree before failing never falls (PR #1411
+    second seat, major). No live model: opencode is a stub that answers per -m."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="fallback-chain-"))
+        self.addCleanup(__import__("shutil").rmtree, self.tmp, True)
+        self.tree = self.tmp / "tree"
+        self.tree.mkdir()
+        for argv in (["init", "-q"], ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q",
+                                      "--allow-empty", "-m", "base"]):
+            subprocess.run(["git", "-C", str(self.tree), *argv], check=True, capture_output=True)
+        self.state = self.tmp / "state"
+        self.opencode = self.tmp / "opencode-stub"
+        self.calls = self.tmp / "calls"
+
+    def stub(self, ergo, kimi):
+        """ergo / kimi: 'build', 'refuse', or 'edit-then-refuse'."""
+        def arm(kind):
+            return {"build": 'echo "built on $m"; exit 0',
+                    "refuse": f'echo "{REFUSAL}"; exit 1',
+                    "edit-then-refuse": f'echo half > "{self.tree}/half.txt"; echo "Error: ThrottlingException: Too many requests"; exit 1',
+                    }[kind]
+        self.opencode.write_text(
+            "#!/usr/bin/env bash\n"
+            'm=""; while [ $# -gt 0 ]; do [ "$1" = "-m" ] && m="$2"; shift; done\n'
+            f'echo "$m" >> "{self.calls}"\n'
+            f'case "$m" in *ergo*) {arm(ergo)} ;; *kimi*) {arm(kimi)} ;; esac\n'
+            'exit 9\n')
+        self.opencode.chmod(0o755)
+
+    def build(self, probe="true"):
+        env = dict(os.environ, HOME=str(self.tmp), KIPI_STATE_DIR=str(self.state),
+                   KIPI_OPENCODE_BIN=str(self.opencode), KIPI_BEDROCK_PROBE=probe, TMPDIR=str(self.tmp))
+        env.pop("KIPI_ROUTE_SEAT", None)
+        env.pop("OPENCODE_CONFIG_CONTENT", None)
+        return subprocess.run(["bash", str(SCRIPTS / DOOR), "build", "--model", ERGO, "--dir", str(self.tree),
+                               "--", "work the ticket"], capture_output=True, text=True, env=env, timeout=30)
+
+    def falls(self):
+        log = self.state / "fleet-run.log"
+        return [l for l in log.read_text().splitlines() if "build fall:" in l] if log.exists() else []
+
+    def models(self):
+        return self.calls.read_text().split() if self.calls.exists() else []
+
+    def test_the_table_names_kimi_then_the_claude_seat(self):
+        r = subprocess.run([sys.executable, str(SCRIPTS / "model_route.py"), "fallback", "--job", "worker"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.stdout.split(), [KIMI, "claude:seat"], r.stdout + r.stderr)
+
+    def test_a_refused_ergo_build_runs_on_kimi_in_the_same_run(self):
+        self.stub(ergo="refuse", kimi="build")
+        r = self.build()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.models(), ["amazon-bedrock/us.amazon.ergo-1.0", "amazon-bedrock/us.moonshotai.kimi-k3.1"])
+        self.assertIn("fleet-run: built on " + KIMI, r.stdout)
+        self.assertIn("built on amazon-bedrock/us.moonshotai.kimi-k3.1", r.stdout)
+        self.assertNotIn(REFUSAL + "\n", r.stdout.replace("after: ", "\n"), "the refused link's output is not passed on")
+        falls = self.falls()
+        self.assertEqual(len(falls), 1, falls)
+        self.assertIn("us.amazon.ergo-1.0 refused the build (rc=1: " + REFUSAL + ")", falls[0])
+
+    def test_an_ergo_probe_failure_falls_to_kimi(self):
+        self.stub(ergo="build", kimi="build")
+        r = self.build(probe='case "$1" in *ergo*) exit 1 ;; esac; exit 0')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.models(), ["amazon-bedrock/us.moonshotai.kimi-k3.1"])
+        self.assertIn("did not answer a probe", self.falls()[0])
+
+    def test_every_link_refusing_is_the_hold(self):
+        self.stub(ergo="refuse", kimi="refuse")
+        r = self.build()
+        self.assertEqual(r.returncode, 75, r.stdout + r.stderr)
+        self.assertEqual(r.stdout, "bedrock is unreachable\n", "the hold marker must be the whole output")
+        self.assertEqual(len(self.falls()), 2, self.falls())
+
+    def test_a_link_that_edited_the_tree_never_falls(self):
+        self.stub(ergo="edit-then-refuse", kimi="build")
+        r = self.build()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(self.models(), ["amazon-bedrock/us.amazon.ergo-1.0"])
+        self.assertIn("ThrottlingException", r.stdout)
+        self.assertEqual(self.falls(), [])
+        self.assertTrue((self.tree / "half.txt").exists())
+
+    def test_an_edit_to_an_already_dirty_file_never_falls(self):
+        # PR #1457 round 1, major: the path list did not change, the content did.
+        for name in ("tracked.txt", "new.txt"):
+            (self.tree / name).write_text("before\n")
+        subprocess.run(["git", "-C", str(self.tree), "add", "tracked.txt"], check=True)
+        subprocess.run(["git", "-C", str(self.tree), "-c", "user.email=t@t", "-c", "user.name=t",
+                        "commit", "-q", "-m", "t"], check=True)
+        (self.tree / "tracked.txt").write_text("dirty before the run\n")
+        for name in ("tracked.txt", "new.txt"):
+            self.calls.unlink(missing_ok=True)
+            self.stub(ergo="refuse", kimi="build")
+            self.opencode.write_text(self.opencode.read_text().replace(
+                'echo "Error: The provided', f'echo again >> "{self.tree}/{name}"; echo "Error: The provided'))
+            r = self.build()
+            self.assertEqual(r.returncode, 1, (name, r.stdout + r.stderr))
+            self.assertEqual(self.models(), ["amazon-bedrock/us.amazon.ergo-1.0"], name)
+
+    def test_a_tree_that_is_not_git_never_falls(self):
+        # Edits there cannot be seen, so a fall could hand the next link unrecorded work.
+        subprocess.run(["mv", str(self.tree / ".git"), str(self.tmp / "git-moved")], check=True)
+        self.stub(ergo="refuse", kimi="build")
+        r = self.build()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(self.models(), ["amazon-bedrock/us.amazon.ergo-1.0"])
+
+    def test_a_good_ergo_build_is_unchanged(self):
+        self.stub(ergo="build", kimi="build")
+        r = self.build()
+        self.assertEqual((r.returncode, r.stdout), (0, "built on amazon-bedrock/us.amazon.ergo-1.0\n"), r.stderr)
+        self.assertEqual(self.models(), ["amazon-bedrock/us.amazon.ergo-1.0"])
+        self.assertEqual(self.falls(), [])
+
+    def test_a_failure_that_is_not_a_refusal_never_falls(self):
+        self.stub(ergo="build", kimi="build")
+        self.opencode.write_text(f"#!/usr/bin/env bash\necho x >> \"{self.calls}\"\necho 'tests failed'\nexit 1\n")
+        r = self.build()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(self.models(), ["x"])
+
+
 class ErgoBuildBudget(unittest.TestCase):
     """ASK-7422: the build door carries the fixed test budget and a hard
     per-command shell timeout. No live model: opencode is a stub."""

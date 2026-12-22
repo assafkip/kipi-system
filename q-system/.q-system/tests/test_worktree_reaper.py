@@ -251,14 +251,23 @@ def test_a_primary_checkout_under_a_root_is_never_a_candidate(env):
     assert mod.candidates(env.cfg["roots"]) == []
 
 
-def test_alarm_files_one_alert_when_free_space_is_under_the_floor(env):
+def _alarm_lines(capsys):
+    return [ln for ln in capsys.readouterr().out.splitlines()
+            if ln.startswith("worktree-reaper: ")]
+
+
+def test_alarm_logs_and_files_no_ticket_under_the_floor(env, capsys):
+    """Founder ruling 2026-12-21 (ASK-7790): "Never open a ticket on that stop".
+    The 2026-12-21 log read "worktree-reaper: ALARM free=4.9GB floor=10GB" and
+    filed ASK-7803 for disk that was macOS swap. The line stays; no ticket."""
     env.cfg["alarm_below_gb"] = 10**9
     out = mod.run(env.cfg, apply=True, now=LATER)
-    lines = (env.tmp / "alerts.txt").read_text().splitlines()
-    assert out["alarmed"] and len(lines) == 1 and lines[0].startswith("[disk-floor]")
+    assert out["alarmed"]
+    assert any(ln.startswith("worktree-reaper: ALARM free=") for ln in _alarm_lines(capsys))
+    assert not (env.tmp / "alerts.txt").exists(), "the alarm filed a ticket"
 
 
-def test_alarm_lists_the_kept_trees_largest_first_with_reasons(env):
+def test_alarm_lists_the_kept_trees_largest_first_with_reasons(env, capsys):
     """ASK-7790: the alarm only said "see the log", so its ticket named nothing
     to free. It now carries every kept tree by size with its keep reason, and
     the full list goes to a file the ticket points at."""
@@ -268,7 +277,7 @@ def test_alarm_lists_the_kept_trees_largest_first_with_reasons(env):
     report = env.tmp / "kept.txt"
     env.cfg.update({"alarm_below_gb": 10**9, "kept_report": str(report)})
     mod.run(env.cfg, apply=True, now=LATER)
-    line = (env.tmp / "alerts.txt").read_text().splitlines()[0]
+    line = next(ln for ln in _alarm_lines(capsys) if "Kept " in ln)
     assert "Kept 2 worktrees" in line, line
     assert line.index("wt/big (") < line.index("wt/small ("), "not largest first"
     assert f"({mod.DIRTY}" in line and f"Full list: {report}" in line
@@ -276,22 +285,22 @@ def test_alarm_lists_the_kept_trees_largest_first_with_reasons(env):
     assert [os.path.basename(r.split("\t")[1]) for r in rows] == ["big", "small"]
 
 
-def test_alarm_lists_a_tree_whose_remove_failed(env, monkeypatch):
+def test_alarm_lists_a_tree_whose_remove_failed(env, monkeypatch, capsys):
     """PR #1329 review, round 1: a failed remove still holds its disk, and
     passing only the kept list left it out of the alarm."""
     wt = env.make("done", merged=True)
     monkeypatch.setattr(mod, "remove", lambda *a, **k: (False, "git refused removal"))
     env.cfg["alarm_below_gb"] = 10**9
     out = mod.run(env.cfg, apply=True, now=LATER)
-    line = (env.tmp / "alerts.txt").read_text().splitlines()[0]
+    line = next(ln for ln in _alarm_lines(capsys) if "Kept " in ln)
     assert out["failed"] and "wt/done (remove failed: git refused removal)" in line, line
 
 
-def test_no_alarm_above_the_floor_or_on_a_dry_run(env):
+def test_no_alarm_above_the_floor_or_on_a_dry_run(env, capsys):
     mod.run(env.cfg, apply=True, now=LATER)
     env.cfg["alarm_below_gb"] = 10**9
     mod.run(env.cfg, apply=False, now=LATER)
-    assert not (env.tmp / "alerts.txt").exists()
+    assert not [ln for ln in _alarm_lines(capsys) if "ALARM" in ln]
 
 
 def _guard(tmp_path, payload, floor):
@@ -1404,11 +1413,12 @@ BOUNDED = [
     "review lock could not be taken (mutex busy)", "locked",
     f"{mod.DIRTY}; locked by git worktree lock",
     f"{mod.ORPHAN}: its git dir /x is gone; archived to /s/o.tgz; {mod.JANITOR_EXIT}",
-    "the tree changed during salvage (saved on refs/kipi-salvage/x)",
+    "the tree changed during salvage (saved on refs/kipi-salvage/x)", mod.GONE,
     f"{mod.DIRTY}; salvage check failed (boom)",
 ]
 UNBOUNDED = [
-    "git cannot read it", f"{mod.ORPHAN}: its git dir /x is gone",
+    "git cannot read it: fatal: not a git repository",
+    "git cannot read it: its .git file is gone and the folder is still here", f"{mod.ORPHAN}: its git dir /x is gone",
     f"{mod.ORPHAN}: its git dir /x is gone; not archived: 900 MB, over salvage_max_mb 500",
     f"{mod.DIRTY}; salvage excluded by config", mod.DIRTY, mod.NO_PR, mod.DETACHED_LOCAL,
     f"{mod.DIRTY}; not salvageable: changed files are 900 MB, over salvage_max_mb 500",
@@ -1481,12 +1491,12 @@ def test_a_nested_tar_that_overfills_the_fallback_is_dropped(blocked, monkeypatc
     assert not git(blocked.primary, "for-each-ref", "refs/kipi-salvage/")
 
 
-def test_an_alarm_never_names_a_kept_report_it_could_not_write(env, monkeypatch):
+def test_an_alarm_never_names_a_kept_report_it_could_not_write(env, monkeypatch, capsys):
     env.make("wip")
     env.cfg.update({"alarm_below_gb": 10**9, "kept_report": str(env.tmp / "kept.txt")})
     monkeypatch.setattr(mod, "write_kept_report", lambda rows, report: False)
     mod.run(env.cfg, apply=True, now=LATER)
-    line = (env.tmp / "alerts.txt").read_text().splitlines()[0]
+    line = next(ln for ln in _alarm_lines(capsys) if "Kept " in ln)
     assert "Kept 1 worktrees" in line and "Full list" not in line, line
 
 
@@ -1630,3 +1640,64 @@ def test_an_orphan_that_changes_during_its_tar_is_not_recorded(salv, monkeypatch
     out = mod.run(salv.cfg, apply=True, now=LATER)
     assert "changed while it was archived" in out["kept"][os.path.realpath(wt)]
     assert not (salv.tmp / "orphans.jsonl").exists() and not list(salv.dest.glob("orphan__*"))
+
+
+# ---- ASK-7790: a tree removed by its own owner mid-run is gone, not NO EXIT ----
+# Measured 2026-12-21 in ~/.config/kipi/worktree-reaper.out: 9 "git cannot read it"
+# NO EXIT lines (review-trees pr-1389, pr-776, ask-7400-route-test, /private/tmp
+# mutant clones, two scratchpad clones). Every one of those paths was gone from disk
+# by the next run: candidates() listed the tree, then pr-review-agent.sh's own
+# `git worktree remove --force` (or the agent that made it) deleted it before
+# verdict() read it. A tree that no longer exists holds no disk and needs no exit.
+def test_a_tree_removed_by_its_owner_after_listing_is_gone_not_no_exit(env, monkeypatch, capsys):
+    wt = env.make("done", merged=True)
+    real = os.path.realpath(wt)
+    git(env.primary, "worktree", "remove", "--force", str(wt))   # its owner removes it
+    monkeypatch.setattr(mod, "candidates", lambda roots: [real])  # listed before that
+    out = mod.run(env.cfg, apply=True, now=LATER)
+    printed = capsys.readouterr().out
+    assert real not in out["kept"] and out["gone"] == [real]
+    assert mod.NO_EXIT not in printed and "no_exit=0" in printed
+    assert f"gone: {real}" in printed
+
+
+def test_a_half_removed_tree_still_on_disk_stays_reported(env, monkeypatch):
+    # PR #1403 review round 1, major: an owner killed after unlinking .git leaves
+    # files on disk. That remainder is not gone: it stays a NO EXIT keep.
+    wt = env.make("done", merged=True)
+    real = os.path.realpath(wt)
+    (wt / "leftover").write_text("unfinished removal\n")
+    (wt / ".git").unlink()
+    monkeypatch.setattr(mod, "candidates", lambda roots: [real])
+    out = mod.run(env.cfg, apply=True, now=LATER)
+    why = out["kept"][real]
+    assert out["gone"] == [] and why.startswith("git cannot read it: ") and mod.keep_exit(why) is None
+    assert (wt / "leftover").exists()   # the reaper deletes no folder itself
+
+
+def test_a_present_tree_git_cannot_read_stays_with_gits_reason(env):
+    # Not provably safe: the folder and its .git file are there, git refuses it,
+    # and it is no orphan the janitor's rule covers. It stays, NO EXIT, and the
+    # line says what git said, so the report names the cause.
+    wt = env.make("done", merged=True)
+    (wt / ".git").write_text("not a gitdir pointer\n")
+    out = mod.run(env.cfg, apply=True, now=LATER)
+    why = out["kept"][os.path.realpath(wt)]
+    assert why.startswith("git cannot read it: ") and len(why) > len("git cannot read it: "), why
+    assert mod.keep_exit(why) is None and wt.exists()
+
+
+def test_a_process_in_a_subfolder_keeps_a_tree_already_on_main(env):
+    # The Sana chat tree (chief targets.py STATIC["sana"], ~/projects/_wt/sana-wa)
+    # sits at origin/main between turns. A run's cwd can be below the tree root;
+    # a real process there, seen by the real lsof census, keeps the tree.
+    wt = env.make("done", merged=True)
+    sub = wt / "run" / "deep"
+    sub.mkdir(parents=True)
+    proc = subprocess.Popen(["sleep", "60"], cwd=str(sub))
+    try:
+        out = mod.run(env.cfg, apply=True, now=LATER)
+    finally:
+        proc.kill()
+        proc.wait()
+    assert out["kept"][os.path.realpath(wt)] == "a process is working in it" and wt.exists()

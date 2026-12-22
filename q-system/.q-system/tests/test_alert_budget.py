@@ -81,6 +81,10 @@ class StubLinear:
 @pytest.fixture
 def stub(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "_state_dir", lambda: str(tmp_path))
+    # This suite tests the intake budget and the digest, not RULE-2026-12-21-NOUNBUILDABLE: its synthetic lines
+    # name no file, so the builder-target gate is held open here. The real gate
+    # runs in test_no_unbuildable_tickets.py.
+    monkeypatch.setattr(mod, "no_builder_target", lambda *a, **k: "")
     monkeypatch.setenv("KIPI_LINEAR_QUEUE", str(tmp_path / "linear-queue.jsonl"))
     monkeypatch.setenv("KIPI_ALERT_LOCK_WAIT_SECONDS", "2")
     fake = StubLinear()
@@ -393,3 +397,299 @@ LATE_GATE_LEDGER_REPORT = ("[ask-content-engine-1f824366] model gate: ledger unu
 def test_an_unusable_gate_ledger_that_refuses_calls_is_exempt():
     assert mod.budget_class(LATE_GATE_LEDGER) == "exempt"
     assert mod.budget_class(LATE_GATE_LEDGER_REPORT) == "budgeted"
+
+
+# ---------------------------------------------------------------------------
+# ASK-7789 intake lane: the queue-depth term. linear-triage-health.py writes the
+# depth file; these tests write a fixture copy into the redirected state dir,
+# which is where queue_depth_path() looks once _state_dir is not production.
+import datetime as _dt  # noqa: E402
+import json as _json  # noqa: E402
+
+BUDGETED = "[kipi-system] late-detector: a new condition today"
+
+
+def _depth(tmp_path, over: bool, age_h: float = 0.0, open_n: int = 401):
+    ts = _dt.datetime.fromtimestamp(NOON - age_h * 3600, _dt.timezone.utc)
+    path = tmp_path / "queue-depth.json"
+    path.write_text(_json.dumps({
+        "ts": ts.strftime("%Y-%m-%dT%H:%M:%SZ"), "open_non_held": open_n,
+        "line": 150, "over_line": over}), encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def depth_env(stub, monkeypatch):
+    monkeypatch.delenv("KIPI_QUEUE_DEPTH_FILE", raising=False)
+    return stub
+
+
+def test_over_the_line_a_budgeted_alert_digests_and_opens_no_ticket(depth_env, tmp_path):
+    """Red on main: with the budget unspent, the alert filed its own ticket."""
+    _depth(tmp_path, over=True)
+    code, line = mod.file_alert(BUDGETED, now=NOON)
+    assert code == 0 and line.startswith("digested into"), line
+    assert "queue over the line: 401 open non-held, line 150" in line, line
+    assert own_tickets(depth_env) == []
+    tally = mod._read_state(mod._budget_key(NOON))
+    assert int(tally.get("global", 0)) == 0, "a digested alert spent a slot"
+
+
+def test_over_the_line_exempt_and_security_still_file(depth_env, tmp_path):
+    _depth(tmp_path, over=True)
+    code, line = mod.file_alert(LATE_SECURITY, now=NOON)
+    assert code == 0 and line.startswith("filed "), line
+
+
+def test_under_the_line_a_budgeted_alert_files(depth_env, tmp_path):
+    """Kills the mutant that reads the file's presence instead of over_line."""
+    _depth(tmp_path, over=False, open_n=120)
+    code, line = mod.file_alert(BUDGETED, now=NOON)
+    assert line.startswith("filed "), line
+
+
+def test_a_stale_depth_file_is_ignored_and_says_so(depth_env, tmp_path, capsys):
+    """Fail toward filing: a dead writer must not mute the fleet."""
+    _depth(tmp_path, over=True, age_h=mod.QUEUE_DEPTH_MAX_AGE_HOURS + 1)
+    code, line = mod.file_alert(BUDGETED, now=NOON)
+    assert line.startswith("filed "), line
+    assert "h old (limit 6h); judged on the day's budget only" in capsys.readouterr().err
+
+
+def test_a_missing_depth_file_files_and_says_so(depth_env, capsys):
+    code, line = mod.file_alert(BUDGETED, now=NOON)
+    assert line.startswith("filed "), line
+    assert "missing; judged on the day's budget only" in capsys.readouterr().err
+
+
+def test_a_test_never_reads_the_live_depth_file(depth_env, tmp_path):
+    assert mod.queue_depth_path() == str(tmp_path / "queue-depth.json")
+    assert mod.queue_depth_path() != mod.QUEUE_DEPTH_FILE
+
+
+def test_dry_run_over_the_line_names_the_digest_and_writes_nothing(
+        depth_env, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(mod.time, "time", lambda: NOON)
+    _depth(tmp_path, over=True)
+    before = sorted(p.name for p in tmp_path.iterdir())
+    assert mod.main(["alert-to-linear.py", "--dry-run", BUDGETED]) == 0
+    out = capsys.readouterr().out
+    assert "would digest, opens no ticket (queue over the line" in out, out
+    assert depth_env.creates == [] and depth_env.comments == []
+    assert sorted(p.name for p in tmp_path.iterdir()) == before
+
+
+def test_a_depth_stamp_from_the_future_is_ignored(depth_env, tmp_path):
+    """A fixture clock or a skewed writer: unusable, so judged on the budget alone."""
+    _depth(tmp_path, over=True, age_h=-1)
+    code, line = mod.file_alert(BUDGETED, now=NOON)
+    assert line.startswith("filed "), line
+
+
+# --- THE QUEUE'S OWN ALARMS ARE EXEMPT (ASK-7789, 2026-12-21) ----------------
+# Over the line every budgeted alert digests. The depth breach and the yield RED
+# were budgeted, so the two lines that say the queue is out of hand went to the
+# digest exactly when it was. The lines are built by the producers' own
+# functions, so a reworded producer turns this red instead of drifting.
+def _producer(name, file):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(SCRIPTS, file))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+_lth = _producer("lth_for_budget", "linear-triage-health.py")
+_qtw = _producer("qtw_for_budget", "queue-throughput-watch.py")
+_M = {"open_non_held": 401, "unrouted": 0, "needs_triage": 0, "oldest_triage_days": 0, "dormant": 0}
+DEPTH_BREACH = _lth.build_alert_line(_M, _lth.breaches(_M), [], 14)
+YIELD_RED = _qtw.escalation_line([{"stage": "yield"}])
+
+
+@pytest.mark.parametrize("line", [DEPTH_BREACH, YIELD_RED], ids=["depth-breach", "yield-red"])
+def test_over_the_line_the_queue_alarms_still_file(line, depth_env, tmp_path):
+    """Red on main: both were class=budgeted and digested over the line."""
+    _depth(tmp_path, over=True)
+    assert mod.budget_class(line) == "exempt", line
+    code, out = mod.file_alert(line, now=NOON)
+    assert code == 0 and out.startswith("filed "), out
+
+
+def test_over_the_line_a_non_work_alert_still_digests(depth_env, tmp_path):
+    """The control: the exemption is the two queue alarms, not the whole detector."""
+    _depth(tmp_path, over=True)
+    other = _lth.build_alert_line({**_M, "open_non_held": 0, "unrouted": 40},
+                                  _lth.breaches({**_M, "open_non_held": 0, "unrouted": 40}), [], 14)
+    assert mod.budget_class(other) == "budgeted", other
+    code, out = mod.file_alert(other, now=NOON)
+    assert out.startswith("digested into"), out
+
+
+def test_a_disk_level_is_not_exempt_any_more():
+    """The dead disk entry is gone: no_consumer() refuses a disk level first
+    (RULE-2026-12-21-NODISKTICKET), so the budget never saw one."""
+    assert mod.budget_class(LATE_DISK) == "budgeted"
+
+
+@pytest.mark.parametrize("line", [
+    "[kipi-system] disk full on the fleet host",
+    "[tmp] disk-janitor: internal disk still at 9.0 GB free after cleanup (floor 20 GB)",
+], ids=["disk-full", "disk-floor"])
+def test_every_dropped_disk_shape_is_refused_before_the_budget(line, stub):
+    """PR #1407 review r1: the dropped alternation held "disk full" too. Both shapes
+    meet the disk-low route (ticket-producers.json) in no_consumer() first, so the
+    exempt list never saw them: they open no ticket, over the line or not."""
+    assert "free disk is an environment condition" in mod.no_consumer(line)
+    code, out = mod.file_alert(line, now=NOON)
+    assert own_tickets(stub) == [] and "refused (no consumer" in out, out
+
+
+# PR #1405 r5 (finding f from PR #1407's verifier): three widenings of the two
+# queue-alarm exempt entries passed every test above. A3 "over the line" alone,
+# A6 "open non-held" alone: this real line from ~/.config/kipi/converge-ASK-7200.log
+# (2026-12-21) carries both words and is an ordinary converge alert, so it must
+# stay budgeted.
+CONVERGE_DIGEST_LINE = ("alert-to-linear: digested into ASK-7162 (queue over the line: 359 open non-held, "
+                        "line 150): [kipi-system] converge ASK-7200: stopped, no PR after round 1 "
+                        "[commit-refused] commit refused by verify, then ...")
+
+
+def test_the_queue_words_alone_do_not_exempt():
+    assert mod.budget_class(CONVERGE_DIGEST_LINE) == "budgeted"
+
+
+def test_the_yield_exemption_names_its_producer():
+    """A4, "the queue stopped shipping" alone: no real line in 14 days carries
+    those words without the producer, so the pin is the entry itself. The words
+    are exempt only after queue-throughput-watch's own name and ticket."""
+    src = mod._BUDGET_EXEMPT.pattern
+    assert r"|queue-throughput-watch \(ASK-7755\): the queue stopped shipping" in src
+    assert "|the queue stopped shipping" not in src
+
+
+# A REPEAT ON A LATER DAY LEAVES THE DIGEST (ASK-7789 intake lane, 2026-12-22).
+# Real lines, copied from the digest tickets' comments and from PR 1429's
+# fan-out fixtures (the 2026-12-18 and 12-19 sections), home paths shortened.
+FANOUT_1218 = (
+    "lessons-daily fan-out: kipi-update.sh did not update instance ASK_AI_consultant: "
+    "ERROR: could not commit q-system sync; verify.sh FAILED (1/5): pytest:q-consult "
+    "(3 selected); failing tests: "
+    "pipeline/tests/test_whatsapp_alert.py::test_delivered_is_ok_and_the_argv_is_chiefs_enqueue "
+    "pipeline/tests/test_kb_contract_census.py::test_planted_variants_are_red[writes-splat-of-stored-key] "
+    "pipeline/tests/test_kb_contract_census.py::test_planted_variants_are_red[writes-bare-import-as]")
+FANOUT_1219 = (
+    "lessons-daily fan-out: kipi-update.sh did not update instance ASK_AI_consultant: "
+    "ERROR: could not commit q-system sync; verify.sh FAILED (1/5): pytest:q-consult "
+    "(3 selected); failing tests: "
+    "pipeline/tests/test_whatsapp_alert.py::test_delivered_is_ok_and_the_argv_is_chiefs_enqueue "
+    "pipeline/tests/test_kb_contract_census.py::test_every_allowlist_entry_exists "
+    "pipeline/tests/test_kb_contract_census.py::test_the_tree_is_clean")
+CRITICAL_STALL = ('critical-stall (ASK-7452): critical ticket ASK-7575 "Amber\'s social ping is a '
+                  'code template that sends him to the wrong place" has had no consumer action')
+STALL_CHECK = ("[stall-check] stall-check (ASK-3816): 6 item(s) older than p85 with no consumer "
+               "action. Consumer: its opener; pr-owner.py (com.kipi.pr-owner) takes it at 48h. "
+               "Full list: stall-check.out.log. Record an action with stall-check.py record, "
+               "or file the missing consumer.")
+STALL_SWEEP = ("[kipi-system] stall-sweep: assafkip/kipi-system PR #1312 review produced no "
+               "verdict: the review run was killed before it wrote one, so no caller paged it. "
+               "Next step: re-run its review (kipi review 1312 --repo <its checkout> --post).")
+CODEX_BACK = ("[kipi-system] reviewer: codex is BACK (PR #682) -- kipi/reviewer-approved is an "
+              "independent second opinion again.")
+CODEX_DOWN = ("[kipi-wt-7759] reviewer: codex is not producing an independent review (PR #1420): "
+              "it exited 1, so the Opus fallback filled the slot and the status is marked "
+              "DEGRADED. kipi/codex-approved stops being a second lab's opinion until codex is back.")
+DAY = 86400.0
+
+
+def _over(tmp_path, now):
+    """A fresh over-the-line depth stamp for the day `now` falls on."""
+    return _depth(tmp_path, over=True, age_h=-(now - NOON) / 3600)
+
+
+def test_the_fanout_line_is_one_shape_on_both_real_days():
+    assert mod.fingerprint(FANOUT_1218) == mod.fingerprint(FANOUT_1219)
+
+
+def test_a_job_failing_again_the_next_day_files_its_own_ticket(depth_env, tmp_path):
+    """Red on main: the 12-19 firing digested again, so the sync failure of
+    12-18..21 never reached a builder."""
+    _over(tmp_path, NOON)
+    code, out = mod.file_alert(FANOUT_1218, now=NOON)
+    assert out.startswith("digested into"), out
+    _over(tmp_path, NOON + DAY)
+    code, out = mod.file_alert(FANOUT_1219, now=NOON + DAY)
+    assert code == 0 and out.startswith("filed "), out
+    assert len(own_tickets(depth_env)) == 1
+
+
+def test_the_same_day_repeat_still_digests(depth_env, tmp_path):
+    _over(tmp_path, NOON)
+    mod.file_alert(FANOUT_1218, now=NOON)
+    code, out = mod.file_alert(FANOUT_1219, now=NOON + 600)
+    assert "again today, counted" in out, out
+    assert own_tickets(depth_env) == []
+
+
+def test_a_repeat_after_the_window_digests(depth_env, tmp_path):
+    later = NOON + (mod.REPEAT_WINDOW_DAYS + 1) * DAY
+    _over(tmp_path, NOON)
+    mod.file_alert(FANOUT_1218, now=NOON)
+    _over(tmp_path, later)
+    code, out = mod.file_alert(FANOUT_1219, now=later)
+    assert out.startswith("digested into"), out
+    edge = NOON + mod.REPEAT_WINDOW_DAYS * DAY
+    assert mod.persistent_repeat({"digested_day": mod._budget_day(NOON)}, FANOUT_1219, edge)
+
+
+def test_a_line_about_an_existing_ticket_stays_in_the_digest(depth_env, tmp_path):
+    """47 of the 56 real repeats: the named ticket is already in the queue."""
+    _over(tmp_path, NOON)
+    mod.file_alert(CRITICAL_STALL, now=NOON)
+    _over(tmp_path, NOON + DAY)
+    code, out = mod.file_alert(CRITICAL_STALL, now=NOON + DAY)
+    assert out.startswith("digested into"), out
+    assert own_tickets(depth_env) == []
+
+
+@pytest.mark.parametrize("line", [STALL_CHECK, STALL_SWEEP], ids=["provenance-id", "pr-number"])
+def test_a_provenance_id_or_a_pr_is_not_a_ticket_subject(line):
+    assert not mod.names_ticket_subject(line)
+    assert mod.names_ticket_subject(CRITICAL_STALL)
+
+
+def test_the_day_budget_still_bounds_repeats(depth_env, tmp_path):
+    """Three repeating shapes of one detector on day 2: two file, one digests."""
+    # One detector from three checkouts: the prefix keys the shape, not the detector.
+    lines = [STALL_SWEEP.replace("[kipi-system]", p) for p in ("[kipi-system]", "[chief]", "[consulting]")]
+    assert len({mod.fingerprint(x) for x in lines}) == 3
+    assert len({mod.alert_detector(x) for x in lines}) == 1
+    _over(tmp_path, NOON)
+    for ln in lines:
+        mod.file_alert(ln, now=NOON)
+    _over(tmp_path, NOON + DAY)
+    outs = [mod.file_alert(ln, now=NOON + DAY)[1] for ln in lines]
+    assert [o.split(" ")[0] for o in outs] == ["filed", "filed", "digested"], outs
+
+
+def test_dry_run_names_the_persistent_repeat(depth_env, tmp_path, capsys, monkeypatch):
+    _over(tmp_path, NOON)
+    mod.file_alert(FANOUT_1218, now=NOON)
+    monkeypatch.setattr(mod.time, "time", lambda: NOON + DAY)
+    _over(tmp_path, NOON + DAY)
+    before = len(depth_env.creates)
+    assert mod.main(["alert-to-linear.py", "--dry-run", FANOUT_1219]) == 0
+    out = capsys.readouterr().out
+    assert "would file its own ticket (persistent repeat: digested" in out, out
+    assert len(depth_env.creates) == before
+
+
+def test_the_second_reviewer_coming_back_is_not_a_failure(stub):
+    """A recovery notice must not leave the digest as a ticket on day 2."""
+    assert "second-reviewer-back" in mod.no_consumer(CODEX_BACK)
+    # Control: the outage line ends in "until codex is back" and is not refused.
+    assert mod.no_consumer(CODEX_DOWN) == ""
+
+
+def test_an_unreadable_digest_day_is_not_a_repeat():
+    """A state file written by another version, or by hand, must not file."""
+    assert mod.persistent_repeat({"digested_day": "12/21"}, FANOUT_1219, NOON) == ""
+    assert mod.persistent_repeat({}, FANOUT_1219, NOON) == ""

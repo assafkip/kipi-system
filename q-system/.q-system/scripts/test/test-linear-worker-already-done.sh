@@ -124,11 +124,24 @@ for _ in $(seq 1 100); do PORT="$(cat "$WORK/port" 2>/dev/null)"; [ -n "${PORT:-
 # --- stubs ------------------------------------------------------------------
 STUB="$WORK/stub"; mkdir -p "$STUB"
 EVIDENCE="ran: the updates job status probe -> last exit code = 0"
+# Real texts (ASK-7734): the ASK-7663 closeout from PR #1406 in the held-block format,
+# a prose-only claim, and the won't-fix prose exit. A learned-lesson ticket's one
+# ending is a reviewed PR, so NONE of them may close it here, not even a held block
+# whose test really goes red on its break (rca-lesson-held-check-two-rounds-2026-12-22).
+LESSON_HELD="linear-sync.py started_hold_reason handles the 24h started window, then requeues.
+held-by: test-worker-state-round-trip.sh
+break-file: started.sh
+break-line: STARTED_STALE_HOURS=24
+break-with: STARTED_STALE_HOURS=1000000"
+# The verifier's won't-fix attack: it closed a lesson ticket with no reason at all.
+LESSON_WONTFIX="won't-fix: x"
+LESSON_PROSE="The lesson file q-system/lessons/auto-release-stuck-started.md already covers this; nothing to build."
 cat > "$STUB/claude" <<SH
 #!/usr/bin/env bash
 # ASK-820: recon proves the outcome holds; evidence in the file, no diff.
 # ASK-821: the same file, AND a committed change. The diff must win.
 if printf '%s' "\$*" | grep -q 'ASK-820'; then
+  printf '%s' "\$*" > "$WORK/prompt-820.txt"
   printf '%s' "$EVIDENCE" > .sana-already-done
 fi
 if printf '%s' "\$*" | grep -q 'ASK-821'; then
@@ -136,6 +149,22 @@ if printf '%s' "\$*" | grep -q 'ASK-821'; then
   echo change > real-change.txt
   git add real-change.txt >/dev/null 2>&1
   git commit --quiet -m "ASK-821 a real change" >/dev/null 2>&1
+fi
+# ASK-823: the chief shape (ASK-7806). Recon proves it, evidence in the file, no
+# diff. The repo tracks .sana-blocked-capability, which the dispatch clear deletes.
+if printf '%s' "\$*" | grep -q 'ASK-823'; then
+  printf '%s' "$EVIDENCE" > .sana-already-done
+fi
+# ASK-824 / 825 / 826: learned-lesson tickets (ASK-7734). 824 claims "held" in prose,
+# 825 writes a real held block, 826 writes the won't-fix prose exit.
+if printf '%s' "\$*" | grep -q 'ASK-824'; then
+  printf '%s' "$LESSON_PROSE" > .sana-already-done
+fi
+if printf '%s' "\$*" | grep -q 'ASK-825'; then
+  printf '%s' "$LESSON_HELD" > .sana-already-done
+fi
+if printf '%s' "\$*" | grep -q 'ASK-826'; then
+  printf '%s' "$LESSON_WONTFIX" > .sana-already-done
 fi
 # ASK-822: the claim with NO evidence. Not a verified no-op.
 if printf '%s' "\$*" | grep -q 'ASK-822'; then
@@ -203,7 +232,7 @@ else
       "THE DEFECT: no issueUpdate to sid-done for ASK-820. Ops: $(tr '\n' '|' < "$OPS" | cut -c1-900)"
 fi
 
-if grep '"op": "commentCreate"' "$OPS" | grep 'ASK-820' | grep -q 'last exit code = 0'; then
+if grep '"op": "commentCreate"' "$OPS" | grep 'ASK-820' | grep 'Verified with no repo change' | grep -q 'last exit code = 0'; then
   ok "the evidence is posted as a Linear comment on the issue"
 else
   bad "the evidence is posted as a comment" \
@@ -308,6 +337,172 @@ if [ "$N3" = "1" ]; then
   ok "an empty claim takes the normal no-PR path and charges its attempt (count=1)"
 else
   bad "an empty claim charges its attempt" "count=$N3"
+fi
+
+# ============================================================================
+# RUN 4 -- the repo TRACKS a sentinel the dispatch clear deletes (ASK-7806)
+# ============================================================================
+# THE SCAR, measured 2026-12-21: chief origin/main tracks .sana-blocked-capability
+# (84eb26ca, ASK-1432). The worker deletes it before every dispatch, so the tree
+# shows " D .sana-blocked-capability", already_done_exit read that as a diff, and
+# every no-change Chief answer was charged. ASK-7669 got through only because its
+# runner hid the file with assume-unchanged by hand. The shape here is chief's:
+# that file tracked on origin/main, and the main checkout carrying a human's
+# uncommitted files, which the worker must leave alone.
+: > "$OPS"
+printf '[%s]' "$(issue_json ASK-823)" > "$BOARD_FILE"
+SKEL4="$(new_skel "$WORK/run4")"
+printf 'BLOCKED at the PR step. (ASK-1432 refusal text, tracked by accident)\n' > "$SKEL4/.sana-blocked-capability"
+git -C "$SKEL4" add -f .sana-blocked-capability
+git -C "$SKEL4" commit --quiet -m "ASK-1432: record the focus-gate block (the chief commit that tracked it)"
+git -C "$SKEL4" push --quiet origin HEAD:main 2>/dev/null
+echo "human draft" > "$SKEL4/notes-in-progress.md"
+echo "human edit" >> "$SKEL4/seed"
+STATE4="$WORK/state4"
+run_worker "$SKEL4" "$STATE4" "$WORK/run4.out"
+OUT4="$(cat "$WORK/run4.out")
+$(cat "$STATE4/linear-worker.log" 2>/dev/null)"
+
+if grep -q "start ASK-823" <<<"$OUT4"; then
+  ok "self-test: the run dispatched ASK-823 in a repo that tracks .sana-blocked-capability"
+else
+  bad "self-test: the run dispatched ASK-823" "Output: $(tr '\n' '|' <<<"$OUT4" | cut -c1-800)"
+fi
+TREE4="$(grep -o 'start ASK-823 on [^ ]* in [^ ]*' <<<"$OUT4" | head -1 | awk '{print $NF}')"
+if [ -n "$TREE4" ] && git -C "$TREE4" ls-files --error-unmatch .sana-blocked-capability >/dev/null 2>&1 \
+   && [ ! -e "$TREE4/.sana-blocked-capability" ]; then
+  ok "control: the tree tracks .sana-blocked-capability and the dispatch clear deleted it"
+else
+  bad "control: tracked sentinel deleted in the tree" "tree=${TREE4:-none}; without this the case cannot fail"
+fi
+if grep '"op": "issueUpdate"' "$OPS" | grep 'ASK-823' | grep -q 'sid-done'; then
+  ok "a deleted tracked sentinel is not a diff: the no-change answer is moved to Done"
+else
+  bad "a deleted tracked sentinel is not a diff" \
+      "THE DEFECT: $(grep -o 'ASK-823[^|]*the diff wins' <<<"$OUT4" | head -1)"
+fi
+N4="$(att_count "$STATE4" ASK-823)"
+if [ "$N4" = "0" ]; then
+  ok "and no attempt is charged (count=0)"
+else
+  bad "no attempt charged for the chief-shaped no-op" "count=$N4"
+fi
+if [ "$(cat "$SKEL4/notes-in-progress.md" 2>/dev/null)" = "human draft" ] && grep -q "human edit" "$SKEL4/seed"; then
+  ok "the human's uncommitted files in the main checkout are untouched"
+else
+  bad "human files untouched" "notes=$(cat "$SKEL4/notes-in-progress.md" 2>/dev/null) seed=$(tr '\n' '|' < "$SKEL4/seed")"
+fi
+
+# ============================================================================
+# PROMPT: the sentinel covers every no-diff right answer (ASK-7806)
+# ============================================================================
+# 31 runs in 7 days ended with no diff and no file: ASK-7373 "No repo edits, tests,
+# or PR", ASK-7668 a won't-fix comment. The prompt named the file only for "already
+# true", so a ticket answered by a job run or by "no change needed" had no exit.
+P820="$(cat "$WORK/prompt-820.txt" 2>/dev/null)"
+if grep -q "THE RIGHT ANSWER IS NOT A REPO CHANGE" <<<"$P820" \
+   && grep -q "a step outside the repo" <<<"$P820" \
+   && grep -q "no change is the right answer" <<<"$P820" \
+   && grep -q "Ending with no diff and NO file is the one wrong ending" <<<"$P820"; then
+  ok "the runner prompt sends all three no-diff answers to .sana-already-done and names the wrong ending"
+else
+  bad "prompt names the no-diff answers" "prompt had $(printf '%s' "$P820" | wc -c | tr -d ' ') bytes; section: $(grep -o 'c) THE [A-Z ]*' <<<"$P820" | head -1)"
+fi
+
+# ============================================================================
+# RUN 6 -- a learned-lesson ticket never closes through the already-done exit (ASK-7734)
+# ============================================================================
+lesson_json() {  # lesson_json <ident>  (the real ASK-7663 title shape)
+  printf '{"id":"%s","identifier":"%s","title":"Lesson: Auto release queue tickets that sat stuck in started status with no real activity [learned-lesson:cd2587ff]",' "$1" "$1"
+  printf '"description":"## Definition of Ready\\nOutcome: x",'
+  printf '"state":{"name":"Backlog","type":"backlog"},'
+  printf '"project":{"name":"kipi-system"},'
+  printf '"labels":{"nodes":[{"name":"owner:sana"},{"name":"learned-lesson"}]}}'
+}
+: > "$OPS"
+printf '[%s]' "$(lesson_json ASK-824)" > "$BOARD_FILE"
+SKEL6="$(new_skel "$WORK/run6")"; STATE6="$WORK/state6"
+run_worker "$SKEL6" "$STATE6" "$WORK/run6.out"
+OUT6="$(cat "$WORK/run6.out")
+$(cat "$STATE6/linear-worker.log" 2>/dev/null)"
+if grep -q "start ASK-824" <<<"$OUT6"; then
+  ok "self-test: the run dispatched lesson ticket ASK-824"
+else
+  bad "self-test: the run dispatched ASK-824" "Output: $(tr '\n' '|' <<<"$OUT6" | cut -c1-800)"
+fi
+if grep '"op": "issueUpdate"' "$OPS" | grep 'ASK-824' | grep -q 'sid-done'; then
+  bad "a prose-only held claim never closes a lesson ticket" "THE DEFECT: ASK-824 moved to Done on prose"
+else
+  ok "a prose-only held claim never closes a lesson ticket"
+fi
+if grep -q "ASK-824: .sana-already-done refused, a learned-lesson ticket never closes on a run's own evidence" <<<"$OUT6" && grep -q 'Open one small PR' <<<"$OUT6"; then
+  ok "the refusal says why, in the worker log"
+else
+  bad "the refusal says why" "no ASK-7734 refusal line in the log"
+fi
+# A refusal is a normal no-PR run: it charges the attempt (already_done_exit
+# returned 1). A refusal read as 0 would skip the charge and dispatch forever.
+N6="$(att_count "$STATE6" ASK-824)"
+if [ "$N6" = "1" ]; then
+  ok "a refused held claim charges its attempt, like any no-PR run"
+else
+  bad "a refused held claim charges its attempt" "count=$N6"
+fi
+if ls "$STATE6"/already-done.* >/dev/null 2>&1; then
+  bad "a refusal leaves no evidence temp file" "left: $(ls "$STATE6"/already-done.* | tr '\n' ' ')"
+else
+  ok "a refusal leaves no evidence temp file"
+fi
+
+lesson_skel() {  # lesson_skel <parent-dir>: a code line and the test that holds it
+  local skel; skel="$(new_skel "$1")"
+  printf '%s\n' 'STARTED_STALE_HOURS=24' > "$skel/started.sh"
+  printf '%s\n' '. ./started.sh; [ "$STARTED_STALE_HOURS" -le 48 ] || { echo "FAIL stale window never ends"; exit 1; }; echo "ok - stale started ticket requeued"' > "$skel/test-worker-state-round-trip.sh"
+  printf '%s\n' 'echo "ok - 82 passed"; exit 0' > "$skel/test-unrelated.sh"
+  git -C "$skel" add started.sh test-worker-state-round-trip.sh test-unrelated.sh
+  git -C "$skel" commit --quiet -m "held test"
+  git -C "$skel" push --quiet origin HEAD:main 2>/dev/null
+  printf '%s' "$skel"
+}
+
+: > "$OPS"
+printf '[%s]' "$(lesson_json ASK-825)" > "$BOARD_FILE"
+SKEL7="$(lesson_skel "$WORK/run7")"; STATE7="$WORK/state7"
+run_worker "$SKEL7" "$STATE7" "$WORK/run7.out"
+OUT7="$(cat "$WORK/run7.out")
+$(cat "$STATE7/linear-worker.log" 2>/dev/null)"
+if grep -q "start ASK-825" <<<"$OUT7"; then
+  ok "self-test: the run dispatched lesson ticket ASK-825"
+else
+  bad "self-test: the run dispatched ASK-825" "Output: $(tr '\n' '|' <<<"$OUT7" | cut -c1-800)"
+fi
+# The block is TRUE in this tree (the test goes red on the break), and it still
+# does not close: whether that test is this lesson's is the reviewer's call.
+if grep '"op": "issueUpdate"' "$OPS" | grep 'ASK-825' | grep -q 'sid-done'; then
+  bad "a real held block never closes a lesson ticket" "THE DEFECT: ASK-825 moved to Done on its own block"
+elif grep -q "ASK-825: .sana-already-done refused, a learned-lesson ticket never closes on a run's own evidence" <<<"$OUT7"; then
+  ok "a real held block never closes a lesson ticket, and the log names the PR to open"
+else
+  bad "the held-block refusal says why" "Output: $(tr '\n' '|' <<<"$OUT7" | grep -o 'ASK-825[^|]*' | head -5 | tr '\n' '|')"
+fi
+
+: > "$OPS"
+printf '[%s]' "$(lesson_json ASK-826)" > "$BOARD_FILE"
+SKEL8="$(lesson_skel "$WORK/run8")"; STATE8="$WORK/state8"
+run_worker "$SKEL8" "$STATE8" "$WORK/run8.out"
+OUT8="$(cat "$WORK/run8.out")
+$(cat "$STATE8/linear-worker.log" 2>/dev/null)"
+if grep -q "start ASK-826" <<<"$OUT8"; then
+  ok "self-test: the run dispatched lesson ticket ASK-826"
+else
+  bad "self-test: the run dispatched ASK-826" "Output: $(tr '\n' '|' <<<"$OUT8" | cut -c1-800)"
+fi
+if grep '"op": "issueUpdate"' "$OPS" | grep 'ASK-826' | grep -q 'sid-done'; then
+  bad "a won't-fix prose claim never closes a lesson ticket" "THE DEFECT: ASK-826 moved to Done on won't-fix: x"
+elif grep -q "ASK-826: .sana-already-done refused, a learned-lesson ticket never closes on a run's own evidence" <<<"$OUT8"; then
+  ok "a won't-fix prose claim never closes a lesson ticket, and the log names the PR to open"
+else
+  bad "the won't-fix refusal says why" "Output: $(tr '\n' '|' <<<"$OUT8" | grep -o 'ASK-826[^|]*' | head -5 | tr '\n' '|')"
 fi
 
 echo

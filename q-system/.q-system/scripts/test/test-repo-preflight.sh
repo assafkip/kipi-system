@@ -289,6 +289,24 @@ OUT="$(run_preflight "$KS" "https://github.com/assafkip/not-killswitch.git")"
 { [ "$(printf '%s\n' "$OUT" | grep -c '^FAIL ')" = "1" ] && printf '%s\n' "$OUT" | grep -q '^FAIL kill-switch:'; } \
   && ok "kill-switch: it short-circuits, so it is the only FAIL line even with a wrong pin" \
   || bad "kill-switch is not the only FAIL line, so dispatch-refusals.py would drop a real fault: $OUT"
+# THE LINE NAMES ITS SOURCE (ASK-7759). From 10:51 PM PT 12-20 to 1:07 AM 12-21
+# this file sat in all 9 non-home repos, 225 refusal lines, and nothing said who
+# set it: the pacer, its only writer in the repo, logged 0 switches. The FAIL line
+# now carries the file's first line and its modified time, so the next one is
+# traceable. Still one FAIL line, still a refusal.
+printf 'hold for the migration, set by hand\nsecond line\n' > "$KS/.kipi-no-dispatch"
+TZ=UTC touch -t 202612210651.07 "$KS/.kipi-no-dispatch"
+OUT="$(run_preflight "$KS")"
+{ [ "$(pf_rc "$KS")" != "0" ] && [ "$(printf '%s\n' "$OUT" | grep -c '^FAIL ')" = "1" ] \
+    && printf '%s\n' "$OUT" | grep -q '^FAIL kill-switch:.*first line "hold for the migration, set by hand"' \
+    && printf '%s\n' "$OUT" | grep -q '^FAIL kill-switch:.*modified 2026-12-21T06:51:07Z'; } \
+  && ok "kill-switch: the FAIL line carries the file's first line and its modified time" \
+  || bad "kill-switch line does not name its source (first line and mtime): $OUT"
+: > "$KS/.kipi-no-dispatch"
+OUT="$(run_preflight "$KS")"
+printf '%s\n' "$OUT" | grep -q '^FAIL kill-switch:.*first line (empty)' \
+  && ok "kill-switch: an empty file says so on the FAIL line" \
+  || bad "an empty kill-switch file is not named as empty: $OUT"
 
 # 2b. control-code is RETIRED (ASK-3526), so the target's worker copy is never a
 # reason to refuse. The dispatcher runs the pinned skeleton's worker against
@@ -1362,6 +1380,100 @@ OUT="$(bash "$FAKEPF25" "$NONINST" "https://github.com/assafkip/noninst.git" 2>&
 { [ "$RC" != "0" ] && echo "$OUT" | grep -q '^FAIL hooks:'; } \
   && ok "no renderer: the non-instance tree is refused on strict parity (fail closed)" \
   || bad "no renderer let a non-instance tree through (rc=$RC): $OUT"
+
+echo
+echo "== 26. a hook-parity gap is refused, naming the job that clears it; preflight runs no updater (ASK-7759) =="
+# PR #1367 ran kipi-update.sh --only <name> from here. Live it never repaired:
+# dispatch runs preflight from a DETACHED-HEAD worktree with an origin remote,
+# the updater aborts there, and each attempt cost ~70 s in the pick loop. Had it
+# run, it would have committed in the instance's MAIN checkout. So this case is
+# built in the shape dispatch really runs in, not a plain scratch copy:
+#   - the skeleton is a git repo with an origin remote, and preflight runs from
+#     a `git worktree add --detach` of it (the pinned dispatch checkout's shape);
+#   - the instance is a git repo with an uncommitted human file.
+# A stub kipi-update.sh sits where the skeleton's updater lives, as a tripwire:
+# any call is the defect. The registry is a fixture inside the skeleton copy.
+SK26SRC="$WORK/skel26src"
+mkdir -p "$SK26SRC/q-system/.q-system/scripts"
+cp "$PREFLIGHT" "$REPO/q-system/.q-system/scripts/skeleton-guard-settings.py" \
+   "$REPO/q-system/.q-system/scripts/com.kipi.lessons-daily.plist" "$SK26SRC/q-system/.q-system/scripts/"
+cp "$SKEL_SETTINGS" "$SK26SRC/settings-template.json"
+copy_guards "$SK26SRC"
+cat > "$SK26SRC/kipi-update.sh" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$WORK/upd26.calls"
+exit 0
+STUB
+DRIFT="$(make_good_repo drift26)"
+drop_stop_logger() {
+  python3 - "$1/.claude/settings.json" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p))
+for ev, groups in d.get("hooks", {}).items():
+    for g in groups:
+        g["hooks"] = [h for h in g.get("hooks", []) if "stop-logger.sh" not in (h.get("command") or "")]
+json.dump(d, open(p, "w"))
+PY
+}
+drop_stop_logger "$DRIFT"
+UNREG="$(make_good_repo unreg26)"; drop_stop_logger "$UNREG"
+printf '{"instances":[{"name":"drift26","path":"%s"}]}\n' "$DRIFT" > "$SK26SRC/instance-registry.json"
+git -C "$SK26SRC" init -q -b main
+git -C "$SK26SRC" add -A
+git -C "$SK26SRC" -c user.email=t@t -c user.name=t commit -q -m skel26
+git init -q --bare "$WORK/skel26.git"
+git -C "$SK26SRC" remote add origin "$WORK/skel26.git"
+git -C "$SK26SRC" push -q origin main
+git -C "$SK26SRC" worktree add -q --detach "$WORK/skel26pin" main
+FAKEPF26="$WORK/skel26pin/q-system/.q-system/scripts/repo-preflight.sh"
+COMMON26="$(git -C "$WORK/skel26pin" rev-parse --path-format=absolute --git-common-dir)"
+# The human's uncommitted file in the instance's main checkout.
+echo "half-written note" > "$DRIFT/human-notes.md"
+calls26() { [ -f "$WORK/upd26.calls" ] && wc -l < "$WORK/upd26.calls" | tr -d ' ' || echo 0; }
+pf26() { bash "$FAKEPF26" "$1" "https://github.com/assafkip/$(basename "$1").git" 2>&1; }
+
+{ [ -z "$(git -C "$WORK/skel26pin" symbolic-ref -q HEAD)" ] \
+    && [ -n "$(git -C "$WORK/skel26pin" remote get-url origin)" ]; } \
+  && ok "control: preflight runs from a detached-HEAD worktree with an origin remote" \
+  || bad "control: the skeleton fixture is not the pinned dispatch checkout's shape"
+
+ST0="$(git -C "$DRIFT" status --porcelain; git -C "$DRIFT" rev-parse HEAD)"
+: > "$WORK/upd26.calls"
+OUT="$(KIPI_PREFLIGHT_CLOCK=2026-12-21T09:30:00 pf26 "$DRIFT")"; RC=$?
+ST1="$(git -C "$DRIFT" status --porcelain; git -C "$DRIFT" rev-parse HEAD)"
+{ [ "$RC" != "0" ] && [ "$(calls26)" = "0" ] \
+    && echo "$OUT" | grep -q '^FAIL hooks:.*stop-logger.sh.*cleared by lessons-daily.sh (com.kipi.lessons-daily).*drift26, next run 2026-12-22 08:00 local; to run it now, kickstart gui/[0-9]*/com.kipi.lessons-daily'; } \
+  && ok "drifted hooks: refused, the updater is never run, the line names lessons-daily and its next run" \
+  || bad "a parity gap ran the updater or the FAIL line does not name the clearing job and time (rc=$RC calls=$(calls26)): $OUT"
+{ [ "$ST0" = "$ST1" ] && [ ! -e "$COMMON26/kipi-update.skeleton.run" ]; } \
+  && ok "the instance's main checkout is untouched (human file uncommitted, same HEAD), no skeleton marker" \
+  || bad "the refusal changed the instance's main checkout or left a skeleton marker: before=[$ST0] after=[$ST1]"
+
+# Before 08:00 the next run is the same day: the time is computed, not a constant.
+OUT="$(KIPI_PREFLIGHT_CLOCK=2026-12-21T07:59:00 pf26 "$DRIFT")"
+echo "$OUT" | grep -q 'next run 2026-12-21 08:00 local' \
+  && ok "before the run time, the next run is today" \
+  || bad "the next run is not today at 07:59: $OUT"
+
+# The time is read from the tracked plist template, not written into preflight
+# (ASK-7759 wave 4: the wave 3 verifier hard-coded 8,0 and all 108 checks stayed
+# green). Move the template's run time and the line must follow it.
+python3 - "$WORK/skel26pin/q-system/.q-system/scripts/com.kipi.lessons-daily.plist" <<'PY'
+import plistlib, sys
+p = sys.argv[1]; d = plistlib.load(open(p, "rb"))
+d["StartCalendarInterval"] = {"Hour": 6, "Minute": 15}
+plistlib.dump(d, open(p, "wb"))
+PY
+OUT="$(KIPI_PREFLIGHT_CLOCK=2026-12-21T09:30:00 pf26 "$DRIFT")"
+echo "$OUT" | grep -q 'next run 2026-12-22 06:15 local' \
+  && ok "the next run time is the plist template's (06:15 after a template edit), not a constant" \
+  || bad "the next run did not follow the plist template's 06:15: $OUT"
+
+# A repo with no registry row is not in the fan-out: the line says nothing picks it up.
+OUT="$(pf26 "$UNREG")"; RC=$?
+{ [ "$RC" != "0" ] && [ "$(calls26)" = "0" ] && echo "$OUT" | grep -q '^FAIL hooks:.*nothing picks this up: no row in instance-registry.json'; } \
+  && ok "no registry row: refused, and the line says no fleet job clears it" \
+  || bad "an unregistered repo's FAIL line names a job that does not reach it (rc=$RC calls=$(calls26)): $OUT"
 
 echo
 echo "-------- $PASS passed, $FAIL failed --------"

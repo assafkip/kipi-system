@@ -232,7 +232,7 @@ review_lean_args "$SCRIPT_DIR"
 # gates every PR in the repo.
 PR=""; ISSUE=""; POST=0; ENGINE="${KIPI_REVIEW_ENGINE:-claude}"; TARGET_REPO_ARG=""
 REVIEW_BASE_ARG=""; DELTA=1; FULL=0; BASE_FLAG=0
-REPLAY=0; REPLAY_HEAD=""; REPLAY_ROUND=""; REPLAY_OUT=""; REPLAY_BEFORE=""
+REPLAY=0; REPLAY_HEAD=""; REPLAY_ROUND=""; REPLAY_OUT=""; REPLAY_BEFORE=""; GATE_ONLY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --issue)  shift; ISSUE="${1:-}" ;;
@@ -254,6 +254,9 @@ while [ $# -gt 0 ]; do
     # reviewed and got the verdict and the commit status.
     --repo)   shift; TARGET_REPO_ARG="${1:-}" ;;
     --post)   POST=1 ;;
+    # Re-run the gate on the head's RECORDED verdict, never a model (ASK-7787): cap-ladder.py's
+    # risk_sweep, for a held head whose second seat died or was refused. See below.
+    --gate-only) GATE_ONLY=1 ;;
     # REPLAY (ASK-6627 job 1): re-run the reviewer on a FROZEN past commit to
     # compare two prompts. Writes only --replay-out and <out>.json. No status, no
     # comment, no verdict record, no round-counted file, no cap, no spillover.
@@ -475,16 +478,22 @@ retire_unverdicted_review() {
 # child, which was reparented to pid 1 still holding inherited stdout/stderr. PR
 # 599 round 3 (2026-11-02): the verdict posted at 22:16Z and `... | tail -12` was
 # still blocked at 22:35Z on a lone `sleep 2400`. Now the sleep is the subshell's
-# own background child, a TERM trap kills it, and the subshell writes to /dev/null.
+# own background child, a TERM trap kills it, and sleeps write to /dev/null.
 run_bounded() {
   local secs="$1"; shift
   "$@" & local job=$!
   ( _s=""
     trap '[ -n "$_s" ] && kill "$_s" 2>/dev/null; exit 0' TERM
-    sleep "$secs" & _s=$!
+    sleep "$secs" >/dev/null 2>&1 & _s=$!
     wait "$_s"
-    kill -0 "$job" 2>/dev/null && { kill -TERM "$job" 2>/dev/null; sleep 5; kill -KILL "$job" 2>/dev/null; }
-  ) >/dev/null 2>&1 &
+    kill -0 "$job" 2>/dev/null && {
+      # ASK-7416: name our timeout before sending the signal, in the caller's log.
+      echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) run_bounded: ${secs}s timeout expired; sending SIGTERM to pid $job" >&2
+      kill -TERM "$job" 2>/dev/null
+      sleep 5 >/dev/null 2>&1
+      kill -KILL "$job" 2>/dev/null
+    }
+  ) >/dev/null &
   local w=$!; wait "$job"; local rc=$?; kill "$w" 2>/dev/null; wait "$w" 2>/dev/null; return "$rc"
 }
 
@@ -660,6 +669,15 @@ post_reviewer_status() {
   if [ "$state" = success ] && [ "$context" = "kipi/reviewer-approved" ] && command -v risk_hold >/dev/null \
      && ! risk_hold "$sha"; then
     state="pending"; risk_kick_second_seat "$sha"
+    # THE SEAT'S REFUSAL IS THE LAST WORD (PR 1453 round 1, the seat's major). The kick may find
+    # the seat already answered with a refusal and demote the record, posting failure. A pending
+    # "risk hold: APPROVE" posted after it would overwrite that failure, and review-redrive.py
+    # would skip the PR for good. Read the record again; if it is no longer an approval, stop.
+    case "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("verdict","") if d.get("head_sha")==sys.argv[2] else "")' \
+            "$(verdict_record_path "$OUT_DIR" "$REVIEW_SLUG" "$PR")" "$sha" 2>/dev/null)" in
+      "APPROVE"|"APPROVE WITH NITS") ;;
+      *) echo "  risk hold on ${sha:0:12}: the second seat's refusal stands; no pending status over it"; return 0 ;;
+    esac
   fi
   # SAY IT IN THE SLOT ITSELF. The page fires once on the transition and is gone;
   # the status description is what a human reads on the PR weeks later. Without
@@ -701,6 +719,10 @@ post_reviewer_status() {
     # ASK-7787: the advisory seat's approval may be the second signal a hold waits on.
     if [ "$state" = success ] && [ "$context" != "kipi/reviewer-approved" ] && command -v risk_promote >/dev/null; then
       risk_promote "$sha"
+    fi
+    # ASK-7787: the advisory seat's refusal is the hold's other exit (review-risk-lib.sh).
+    if [ "$state" != success ] && [ "$context" != "kipi/reviewer-approved" ] && command -v risk_demote >/dev/null; then
+      risk_demote "$sha"
     fi
   else
     # gh's own reason, already captured in $err: an expired reviewer token and a
@@ -883,6 +905,36 @@ fi
 # record is NOT rewritten here. Placed BEFORE the cap check on purpose: an update-branch merge
 # after the round-3 approval is the case this exists for. --full, --base and a reopen never
 # carry: each asks for a read.
+# --gate-only (ASK-7787): the one evaluation of a held head that spends no round and calls no
+# model. It posts this engine's recorded approval of the CURRENT head through
+# post_reviewer_status, the one writer of the gate; a HIGH change then goes through risk_hold,
+# which restarts a dead seat (two-start rule) or makes the seat's refusal stand. Anything else
+# (no record, another head, not usable, not an approval) posts nothing. Before this, only a
+# full reviewer run re-evaluated a held head, and nothing scheduled one: PR 1416 merged only
+# after a lane ran the reviewer by hand.
+if [ "$GATE_ONLY" = "1" ]; then
+  [ "$REPLAY" = "1" ] && { echo "REFUSING: --gate-only and --replay contradict each other." >&2; exit 2; }
+  _go_rec="$(verdict_record_path "$VERDICT_DIR" "$REVIEW_SLUG" "$PR")"
+  _go_fields="$(python3 -c 'import json,sys
+try:
+    d=json.load(open(sys.argv[1]))
+    print("\t".join(["1" if d.get("usable") is True else "0", d.get("verdict","") or "-", d.get("head_sha","") or "-", "1" if d.get("degraded") is True else "0", d.get("review_base","") or ""]))
+except Exception: print("0")' "$_go_rec" 2>/dev/null || echo 0)"
+  IFS=$'\t' read -r _go_usable _go_verdict _go_head _go_degraded _go_base <<<"$_go_fields"
+  case "${_go_verdict:-}" in "APPROVE"|"APPROVE WITH NITS") _go_ok=1 ;; *) _go_ok=0 ;; esac
+  if [ "${_go_usable:-0}" = "1" ] && [ "$_go_ok" = "1" ] && [ -n "$HEAD_SHA" ] && [ "${_go_head:-}" = "$HEAD_SHA" ]; then
+    echo "  gate only: the recorded verdict for PR #$PR is a usable $_go_verdict on the current head ${HEAD_SHA:0:12}. No model call made."
+    if [ "$POST" = "1" ]; then
+      DEGRADED="${_go_degraded:-0}"; REVIEW_BASE="${_go_base:-}"
+      post_reviewer_status "$HEAD_SHA" "$_go_verdict" ""
+    else
+      echo "  dry run: --post would post the recorded verdict ($_go_verdict) as $STATUS_CONTEXT on ${HEAD_SHA:0:12}"
+    fi
+  else
+    echo "  gate only: no usable approval of the current head ${HEAD_SHA:0:12} in $(basename "$_go_rec") (verdict ${_go_verdict:--}, head ${_go_head:0:12}); nothing posted, no model call."
+  fi
+  exit 0
+fi
 CARRY_FROM=""
 if [ "$FULL" = "0" ] && [ -z "$REVIEW_BASE_ARG" ] && [ -z "$REOPEN_OF" ] && [ -n "$HEAD_SHA" ]; then
   _cr_rec="$(verdict_record_path "$VERDICT_DIR" "$REVIEW_SLUG" "$PR")"
@@ -945,7 +997,22 @@ if [ "$REPLAY" != "1" ] && [ "$PRIOR_ROUNDS" -eq "$MAX_ROUNDS" ] && [ -z "$REOPE
     echo "  no cap confirm from ${_cr_head:0:12} to ${HEAD_SHA:0:12}: ${_cf_why#no: }"
   fi
 fi
-if [ "$REPLAY" != "1" ] && [ "$CAP_CONFIRM" != "1" ] && { [ "$PRIOR_ROUNDS" -ge "$MAX_ROUNDS" ] || [ -n "$REOPEN_OF" ]; }; then
+# THE SECOND SEAT'S ONE READ AT THE CAP (ASK-7787). PR 1427's seat at 1b494733 was refused
+# here at 3 codex rounds, so the HIGH gate had no exit for a capped PR, which is every PR
+# cap-ladder.py holds. risk_seat_cap_pass (review-risk-lib.sh) is the bound: only the
+# process risk_kick_second_seat started for this head, starts 1 or 2, no verdict yet.
+SEAT_PASS=""
+if [ "$REPLAY" != "1" ] && [ "$CAP_CONFIRM" != "1" ] && [ -z "$REOPEN_OF" ] && [ "$ENGINE" = "codex" ] \
+   && [ "$STATUS_CONTEXT" != "kipi/reviewer-approved" ] && [ "$PRIOR_ROUNDS" -ge "$MAX_ROUNDS" ] \
+   && [ -n "${HEAD_SHA:-}" ] && command -v risk_seat_cap_pass >/dev/null; then
+  if _sp_why="$(risk_seat_cap_pass "$HEAD_SHA" 2>&1)"; then
+    SEAT_PASS=1
+    echo "  second seat past the cap: $PRIOR_ROUNDS $ENGINE rounds, one read of ${HEAD_SHA:0:12} for the risk hold ($_sp_why)"
+  elif [ -n "${KIPI_RISK_SEAT_SHA:-}" ]; then
+    echo "  second seat not past the cap: ${_sp_why:-refused}"
+  fi
+fi
+if [ "$REPLAY" != "1" ] && [ "$CAP_CONFIRM" != "1" ] && [ "$SEAT_PASS" != "1" ] && { [ "$PRIOR_ROUNDS" -ge "$MAX_ROUNDS" ] || [ -n "$REOPEN_OF" ]; }; then
   CAP_MSG="review cap reached ($MAX_ROUNDS); cap-ladder.py takes this PR (woken when the cap is first hit, else its 2h run)"
   CAP_NOTE="$CAP_MSG"
   [ -z "$REOPEN_OF" ] || CAP_MSG="PR #$PR reopens capped #$REOPEN_OF (same branch or its commits); use cap-ladder.py"
@@ -1014,6 +1081,11 @@ except Exception: print("0")' "$_cap_rec" 2>/dev/null || echo 0)"
       reviewer_status_run gh api -X POST "repos/$STATUS_REPO_PATH/statuses/$HEAD_SHA" \
           -f state=pending -f "context=$STATUS_CONTEXT" -f "description=$CAP_MSG" >/dev/null 2>&1 \
         || echo "  WARN: could not set $STATUS_CONTEXT=pending on $HEAD_SHA" >&2
+    fi
+    # ASK-7787: an advisory seat refused at its cap gives no second signal, ever, at
+    # this head. #1345 sat held on 2026-12-21 with exactly this refusal.
+    if [ "$STATUS_CONTEXT" != "kipi/reviewer-approved" ] && command -v risk_demote >/dev/null; then
+      risk_demote "$HEAD_SHA"
     fi
   fi
   exit 0

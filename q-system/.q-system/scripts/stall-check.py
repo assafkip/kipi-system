@@ -101,7 +101,8 @@ ICEBOX_DAYS = 30            # linear-sync.py ICEBOX_DAYS, the floor when no due 
 # healthy wait as stalled (PR #1330 r1 major). The wait plus one nightly run; the
 # test pins it to the consumer's own constant.
 CAPABILITY_ROUTE_DAYS = 14
-JOB_CADENCE_H = {"com.kipi.linear-alert-triage": 24, "com.kipi.linear-owner-sweep": 24,
+# linear-owner-sweep: 1h since the founder ruling of 2026-12-21 (ASK-7444), StartInterval 3600.
+JOB_CADENCE_H = {"com.kipi.linear-alert-triage": 24, "com.kipi.linear-owner-sweep": 1,
                  "com.kipi.linear-dor": 24, "com.kipi.cap-ladder": 2,
                  "com.kipi.capability-expiry": 24 * (CAPABILITY_ROUTE_DAYS + 1),
                  "com.kipi.dispatch": 0.25}

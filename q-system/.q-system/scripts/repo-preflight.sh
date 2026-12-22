@@ -103,7 +103,16 @@ if [ -f "$REPO_PATH/.kipi-no-dispatch" ]; then
   if [ "$PACER_SWITCH" -eq 0 ]; then
     printf 'PACER PAUSE: %s/.kipi-no-dispatch is the pacer'"'"'s usage pause, not a kill switch; the dispatcher gates it on the model route\n' "$REPO_PATH"
   else
-    printf 'FAIL kill-switch: %s/.kipi-no-dispatch is present, this repo is off limits\n' "$REPO_PATH"
+    # THE LINE NAMES ITS SOURCE (ASK-7759). From 10:51 PM PT 12-20 to 1:07 AM
+    # 12-21 this file sat in all 9 non-home repos (225 refusal lines) and nothing
+    # recorded who set it: the pacer, the only writer in this repo, logged RUN at
+    # 29 to 31 percent with 0 switches. So the refusal now carries the file's
+    # first line and its modified time, the two facts that trace a writer. What
+    # the switch DOES is unchanged: still one FAIL line, still exit 1.
+    KS_FIRST="$(printf '%s' "${PACER_FIRST:-}" | tr -d '\000-\037' | cut -c1-120)"
+    KS_WHEN="$(date -u -r "$REPO_PATH/.kipi-no-dispatch" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)"
+    printf 'FAIL kill-switch: %s/.kipi-no-dispatch is present, this repo is off limits; first line %s, modified %s\n' \
+      "$REPO_PATH" "$([ -n "$KS_FIRST" ] && printf '"%s"' "$KS_FIRST" || printf '(empty)')" "$KS_WHEN"
     exit 1
   fi
 fi
@@ -209,7 +218,10 @@ if [ ! -f "$REPO_PATH/$SETTINGS_REL" ]; then
     refuse "hooks" "$REPO_PATH/$SETTINGS_REL is missing and the skeleton-supplied guard set does not resolve: ${GUARD_SET#skeleton guard set does not resolve: }"
   fi
 else
-  MISSING="$(python3 - "$SKEL_SETTINGS" "$REPO_PATH/$SETTINGS_REL" "$SKELETON" "$REPO_PATH" <<'PY' 2>/dev/null
+  # A FUNCTION, NOT AN INLINE $( ), so the repair below can ask the same question
+  # a second time after the updater ran. One copy of the parity rule, two calls.
+  parity_gap() {
+  python3 - "$SKEL_SETTINGS" "$REPO_PATH/$SETTINGS_REL" "$SKELETON" "$REPO_PATH" <<'PY' 2>/dev/null
 import json, sys
 try:
     skel = json.load(open(sys.argv[1])).get("hooks", {})
@@ -343,11 +355,69 @@ if absent:
     parts.append("absent=" + "/".join(os.path.basename(a) for a in absent[:6]) + ("..." if len(absent) > 6 else ""))
 print(";".join(parts))
 PY
-)"
+  }
+
+  # NO REPAIR HERE: THE REFUSAL NAMES THE JOB THAT CLEARS IT (ASK-7759 wave 3).
+  # PR #1367 ran kipi-update.sh --only <name> from here on a parity gap. Live it
+  # could never repair: dispatch runs this script from its pinned checkout, a
+  # detached-HEAD worktree with an origin remote, and the updater aborts there
+  # ("ABORT: the skeleton is not on main. HEAD is detached."). Every attempt cost
+  # 66 to 71 s inside the dispatcher's serial pick loop and wrote
+  # kipi-update.skeleton.run into the shared .git, so a real update started in
+  # that window refused. Fixing the branch check would have been worse: the
+  # updater commits system-owned dirty files and "untrack never-commit" files in
+  # the instance's MAIN checkout before its dirty-tree guard, which
+  # RULE-2026-10-30-A forbids the worker to do. Refusals for this check: 0 in the
+  # 7 days before 2026-12-21, so a self-repair bought nothing.
+  #
+  # The one unattended writer of instance hooks is lessons-daily.sh
+  # (com.kipi.lessons-daily), whose fan-out runs kipi-update.sh from the shared
+  # main checkout on main. The FAIL line names it, its next run read from the
+  # tracked plist template, and the kickstart that runs it now. Preflight does
+  # not kickstart it: the job distills lessons, fans out to every instance for
+  # about an hour and posts a summary, which is not a per-refusal cost.
+  # A repo with no registry row is not in that fan-out, and the line says so.
+  clear_note() {
+    python3 - "$SKELETON/instance-registry.json" "$REPO_PATH" \
+      "$SKELETON/q-system/.q-system/scripts/com.kipi.lessons-daily.plist" <<'PY' 2>/dev/null \
+      || echo "nothing picks this up: the clearing job could not be named (preflight's own reader failed)"
+import datetime, json, os, plistlib, sys
+reg, repo, plist = sys.argv[1:4]
+try:
+    rows = json.load(open(reg)).get("instances") or []
+except Exception:
+    rows = []
+want = os.path.realpath(repo)
+name = next((r["name"] for r in rows if isinstance(r, dict) and r.get("name") and r.get("path")
+             and os.path.realpath(os.path.expanduser(r["path"])) == want), None)
+if not name:
+    print("nothing picks this up: no row in instance-registry.json names this path, so the "
+          "lessons-daily fan-out never syncs its hooks; a registry row or a hand sync in this repo clears it")
+    sys.exit(0)
+try:
+    cal = plistlib.load(open(plist, "rb"))["StartCalendarInterval"]
+    hh, mm = int(cal["Hour"]), int(cal.get("Minute", 0))
+except Exception as e:
+    print("cleared by lessons-daily.sh (com.kipi.lessons-daily) fanning kipi-update.sh out to %s; "
+          "its run time could not be read from %s (%s)" % (name, plist, type(e).__name__))
+    sys.exit(0)
+# A test pins the clock; the clock only changes the printed time, never the verdict.
+clock = os.environ.get("KIPI_PREFLIGHT_CLOCK")
+now = datetime.datetime.fromisoformat(clock) if clock else datetime.datetime.now()
+nxt = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+if nxt <= now:
+    nxt += datetime.timedelta(days=1)
+print("cleared by lessons-daily.sh (com.kipi.lessons-daily) fanning kipi-update.sh out to %s, "
+      "next run %s local; to run it now, kickstart gui/%d/com.kipi.lessons-daily"
+      % (name, nxt.strftime("%Y-%m-%d %H:%M"), os.getuid()))
+PY
+  }
+
+  MISSING="$(parity_gap)"
   case "$MISSING" in
     UNREADABLE:*) refuse "hooks" "settings.json could not be parsed (${MISSING#UNREADABLE:})" ;;
     "")           : ;;
-    *)            refuse "hooks" "hook parity with the skeleton is incomplete: $MISSING" ;;
+    *)            refuse "hooks" "hook parity with the skeleton is incomplete: $MISSING ($(clear_note))" ;;
   esac
 fi
 

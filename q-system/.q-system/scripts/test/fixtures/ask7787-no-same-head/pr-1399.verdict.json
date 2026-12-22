@@ -1,0 +1,22 @@
+{
+ "pr": 1399,
+ "issue": "ASK-7787",
+ "verdict": "REQUEST CHANGES",
+ "stated": "REQUEST CHANGES",
+ "derived": "REQUEST CHANGES",
+ "source": "findings",
+ "engine": "claude",
+ "reviewed_by": "bedrock:us.moonshotai.kimi-k3.1",
+ "degraded": false,
+ "invoker": "manual",
+ "usable": true,
+ "round": 1,
+ "review": "~/.config/kipi/pr-reviews/codex/assafkip_kipi-system__pr-1399-20261221-173827.md",
+ "head_sha": "b03d9d5b6b3c4edaf81f2c46fa5e975b6d2ff1ce",
+ "ts": "2026-12-22T01:18:17Z",
+ "usable_round": 6,
+ "primary_verdict": "APPROVE",
+ "primary_review": "~/.config/kipi/pr-reviews/assafkip_kipi-system__pr-1399-20261221-171545.md",
+ "verdict_from": "second-seat",
+ "demoted_at": "2026-12-22T01:57:56Z"
+}

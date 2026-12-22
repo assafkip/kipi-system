@@ -33,11 +33,11 @@ that incident:
   SYMLINKS    never followed; a symlinked entry is skipped.
   DRY DEFAULT --dry prints the plan and deletes nothing; only --apply deletes.
   LOG         one JSON line per action in ~/.config/kipi/disk-janitor.log.
-  ALERT       free space still under FLOOR_GB after --apply, or any delete error,
-              goes to slack-notify.sh (Sana's Linear triage, founder-notifications.md).
-              Once per run, on state, never per item. Under HARD_FLOOR_GB it pages
-              once per episode (state in disk-janitor-floor.json; re-armed when
-              free space is back over HARD_REARM_GB).
+  ALERT       a delete error goes to slack-notify.sh (Sana's Linear triage,
+              founder-notifications.md), once per run: a builder can fix it.
+              Free space still under FLOOR_GB, or under HARD_FLOOR_GB, after
+              --apply is a LOG line only (founder ruling 2026-12-21, ASK-7790:
+              "Never open a ticket on that stop").
   ONE WRITER  --apply and --floor-check hold an flock on disk-janitor.lock; a
               second run exits 0 and logs that it waited for nobody.
 
@@ -142,6 +142,24 @@ def floor_gb():
     return FLOOR_GB
 
 
+def memory_cause():
+    """memory_cause.py's one line, found like worktree-disk-floor.py (ASK-7790):
+    on 2026-12-21 the low disk was swap. Never raises."""
+    import importlib.util
+    for d in _floor_script_dirs():
+        path = os.path.join(d, "memory_cause.py")
+        if not os.path.isfile(path):
+            continue
+        try:
+            spec = importlib.util.spec_from_file_location("memory_cause", path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod.cause_line()
+        except Exception:
+            break
+    return "swap: could not read"
+
+
 def largest_dirs(home, min_gb=2.0, top=5, per_dir_s=60.0, total_s=240.0):
     """The biggest directories directly under `home`, for the exhausted alert.
 
@@ -188,10 +206,8 @@ def exhausted_message(after, floor, home, **census_kw):
     return msg + ("; largest under ~: " + "; ".join(parts) if parts else
                   "; no directory under ~ is over the census size")
 # ASK-4228: 2 GB is where reviews started dying on ENOSPC (189 MiB free on
-# 2026-11-09). Re-arm at 5 GB so free space hovering at the line pages once, not
-# on every 5-minute check.
+# 2026-11-09).
 HARD_FLOOR_GB = 2.0
-HARD_REARM_GB = 5.0
 FLOOR_COOLDOWN_S = 3600.0
 UUID_RE = r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
 # pr-review-agent.sh names a tree artifact_key(<owner>/<repo>, n): '/' -> '_'.
@@ -644,6 +660,41 @@ def orphan_archived_gate(ctx, path):
     return ("skip-no-archive", "no verified archive recorded by worktree-reaper.py")
 
 
+# ASK-7790. Temp folders that named tests and scripts make, each with the repo file
+# that makes it. On 2026-12-22 the temp folder held 18,615 entries; these prefixes
+# were over 10,000 of them, and no rule matched any. A prefix is listed only with
+# its creator: the reclaim test fails when that file is gone or no longer carries
+# the prefix, so a rename drops the row instead of leaving a match nobody owns.
+TEST_TEMP_PREFIXES = (
+    ("mcpsql-", "q-system/.q-system/tests/test_destructive_op_mcp_sql.py"),
+    ("rtflags-", "q-system/.q-system/tests/test_destructive_op_runtime_flags.py"),
+    ("fleetprefix-", "q-system/.q-system/tests/test_destructive_op_fleet_prefix.py"),
+    ("argvspell-", "q-system/.q-system/tests/test_guard_argv_spellings.py"),
+    ("mrs-home-", "q-system/.q-system/scripts/test_memory_ruling_select.py"),
+    ("ecl-home-", "q-system/.q-system/scripts/test_enforcement_claim_lint.py"),
+    ("ecl-root-", "q-system/.q-system/scripts/test_enforcement_claim_lint.py"),
+    ("started-window-", "q-system/.q-system/scripts/test/test_started_window_evidence.py"),
+    ("arm-new-jobs-", "q-system/.q-system/scripts/test/test-updater-arms-new-jobs.py"),
+    ("kipi-model-gate-pytest-", "plugins/kipi-core/voiceloop/model_gate.py"),
+)
+TEST_TEMP_RE = r"^(?:%s)" % "|".join(re.escape(p) for p, _ in TEST_TEMP_PREFIXES)
+# model_gate.py names its folder after the pytest process that owns it.
+_PID_NAMED_RE = re.compile(r"^kipi-model-gate-pytest-([0-9]+)$")
+
+
+def test_temp_gate(ctx, path):
+    """tmp-test-prefixes: keep a folder that holds a .git anywhere (a test repo or
+    a registered worktree; git, not this rule, decides those), and a pid-named
+    folder whose pid still runs. The age and live-census gates run before this."""
+    m = _PID_NAMED_RE.match(os.path.basename(path))
+    if m and _pid_alive(int(m.group(1))):
+        return ("skip-pid-live", "its creator pid %s is running" % m.group(1))
+    for root, dirs, files in os.walk(path, followlinks=False):
+        if ".git" in dirs or ".git" in files:
+            return ("skip-git", "holds a .git at %s" % os.path.relpath(root, path))
+    return None
+
+
 RULES = [
     # 1 day, not 2: the 2026-09-10 burst was still "young" at the first live dry
     # run and the disk had 6 GB left. A mkdtemp dir a process still uses shows
@@ -654,6 +705,12 @@ RULES = [
          note="python tempfile.mkdtemp leak; 2026-09-10 burst: 8,776 dirs, 16.7 GB"),
     Rule("tmp-pymp", ["{TMP}/T"], match=r"^pymp-", min_age_days=1,
          note="multiprocessing temp dirs left by killed workers"),
+    # ASK-7790: one day untouched in both triggers, never shorter under the floor:
+    # these are fixtures a running suite may still read, and a day is the bound the
+    # 2026-12-22 cleanup used by hand.
+    Rule("tmp-test-prefixes", ["{TMP}/T"], match=TEST_TEMP_RE, min_age_days=1,
+         gate=test_temp_gate,
+         note="ASK-7790: temp folders of named tests; TEST_TEMP_PREFIXES names each creator"),
     # ORDER MATTERS (codex review, PR 841): this must run before tmp-mktemp-shell. That rule
     # matches the same dirs at 7 days and rmtrees them without pruning the repo
     # registration behind wt/, which leaves a stale .git/worktrees entry.
@@ -1493,28 +1550,21 @@ def save_floor_state(home, state):
     os.replace(tmp, path)
 
 
-def hard_floor(ctx, free, may_page):
-    """Page once per episode under HARD_FLOOR_GB; re-arm over HARD_REARM_GB.
-    Returns True when this call paged."""
-    state = load_floor_state(ctx.home)
-    paged = state.get("hard_paged") is True
-    if free < 0:
+def hard_floor(ctx, free):
+    """Log, never page, under HARD_FLOOR_GB. Returns True when it logged.
+    The page this replaced went through slack-notify.sh to alert-to-linear,
+    whose disk-low route refuses it as "no consumer" (noise.log): it reached
+    nobody, and the founder's 2026-12-21 ruling bars a ticket for a free-disk
+    level anyway (ASK-7790). So the hard_paged episode state went with it."""
+    if free < 0 or free >= HARD_FLOOR_GB:
         return False
-    if free >= HARD_REARM_GB:
-        if paged:
-            state["hard_paged"] = False
-            state["rearmed_at"] = _iso(ctx.now)
-            save_floor_state(ctx.home, state)
-        return False
-    if free < HARD_FLOOR_GB and may_page and not paged:
-        notify(ctx, "disk-janitor: PAGE internal disk at %.2f GB free after cleanup, under the %.0f GB "
-                    "hard floor; jobs that write to disk will fail. Junk rules are exhausted; see "
-                    "~/.config/kipi/disk-janitor.log run %s for what is left" % (free, HARD_FLOOR_GB, ctx.run_id))
-        state["hard_paged"] = True
-        state["hard_paged_at"] = _iso(ctx.now)
-        save_floor_state(ctx.home, state)
-        return True
-    return False
+    line = ("disk-janitor: HARD FLOOR internal disk at %.2f GB free after cleanup, under the %.0f GB "
+            "hard floor; jobs that write to disk will fail. Junk rules are exhausted; see "
+            "~/.config/kipi/disk-janitor.log run %s for what is left; %s" % (
+                free, HARD_FLOOR_GB, ctx.run_id, memory_cause()))
+    ctx.log("floor", "", "hard-floor", reason=line)
+    print(line)
+    return True
 
 
 def notify(ctx, line):
@@ -1600,16 +1650,13 @@ def floor_check(args, rules):
         state = load_floor_state(home)
         if free < 0:
             return 0
-        if free >= HARD_REARM_GB and state.get("hard_paged") is True:
-            state["hard_paged"] = False
-            state["rearmed_at"] = _iso(_now())
-            save_floor_state(home, state)
         if free >= args.floor_gb:
             return 0
         last = float(state.get("last_floor_run") or 0)
         if free >= HARD_FLOOR_GB and _now() - last < FLOOR_COOLDOWN_S:
             return 0
         state["last_floor_run"] = _now()
+        state["memory_cause"] = memory_cause()   # ASK-7790: a field, never a ticket
         save_floor_state(home, state)
         return run_janitor("apply", rules, args, trigger="floor")
     finally:
@@ -1664,14 +1711,17 @@ def run_janitor(mode, rules, args, trigger="run"):
                 print("  %8.2f GB  %-22s %s" % (nb / 1e9, rname, path))
 
     if ctx.mode == "apply":
-        paged = hard_floor(ctx, after, may_page=True)
+        hard = hard_floor(ctx, after)
         if ctx.errors:
             notify(ctx, "disk-janitor: %d delete errors on run %s; see ~/.config/kipi/disk-janitor.log" % (
                 ctx.errors, ctx.run_id))
-        elif not paged and ctx.trigger != "floor" and after >= 0 and after < args.floor_gb:
+        elif not hard and ctx.trigger != "floor" and after >= 0 and after < args.floor_gb:
             # The floor job runs hourly while under FLOOR_GB; this line stays the
-            # daily run's, or it would repeat every hour.
-            notify(ctx, exhausted_message(after, args.floor_gb, ctx.home))
+            # daily run's, or it would repeat every hour. A log line, not a ticket
+            # (ASK-7790 ruling): the 2026-12-21 low disk was swap, not junk.
+            line = exhausted_message(after, args.floor_gb, ctx.home) + "; " + memory_cause()
+            ctx.log("floor", "", "exhausted", reason=line)
+            print(line)
     return 1 if ctx.errors else 0
 
 

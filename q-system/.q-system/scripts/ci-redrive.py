@@ -501,7 +501,9 @@ def lane_live(issue, path=None, now=None):
     dispatched = last_dispatch(issue)
     if dispatched is not None and (began - dispatched).total_seconds() <= DISPATCH_START_SLACK_S:
         return ""
-    if hours < ls.STARTED_STALE_HOURS:
+    # An ended marker ends the guess (ASK-7444): the lane that started it said it is
+    # done. ASK-7444's own PR #1409 was refused here 8h in, its marker ended 05:13Z.
+    if hours < ls.STARTED_STALE_HOURS and not ls.lane_ended(issue, began, now):
         return (f"no fleet run on record, started {hours:.1f}h ago, inside the "
                 f"{ls.STARTED_STALE_HOURS}h lane window")
     return ""
