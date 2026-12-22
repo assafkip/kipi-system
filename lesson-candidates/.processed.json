@@ -1,4 +1,10 @@
 {
+  "hand-tickets-must-name-the-code-and-the-check-not-just-a-plan": {
+    "instance": "skeleton",
+    "status": "hand-authored",
+    "date": "2026-12-11",
+    "lesson_id": "tickets-must-name-the-code-and-the-check-not-just-a-plan"
+  },
   "5f2674980ff5a012": {
     "instance": "ASK_AI_consultant",
     "status": "published",

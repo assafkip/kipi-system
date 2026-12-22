@@ -2781,7 +2781,7 @@ requeue_issue() {  # requeue_issue <issue> <exit> <why>
 # a done claim cannot both be trusted).
 # linear-sync.py done is the one writer: evidence comment first, then the move.
 already_done_exit() {  # already_done_exit <issue> <tree> <evidence>
-  local issue="$1" tree="$2" why="$3" ahead dirty ef out rc=0
+  local issue="$1" tree="$2" why="$3" ahead dirty ef out held rc=0
   [ "$APPLY" = "1" ] || return 1
   ahead="$(git -C "$tree" rev-list --count "origin/$DEFAULT_BRANCH..HEAD" 2>/dev/null || echo 0)"
   # Through the one sentinel list: a sentinel the dispatch clear deleted is the
@@ -2793,6 +2793,15 @@ already_done_exit() {  # already_done_exit <issue> <tree> <evidence>
   fi
   ef="$(mktemp "$STATE_DIR/already-done.XXXXXX")" || return 1
   printf '%s' "$why" > "$ef"
+  # A lesson ticket's held_by claim is re-run here, by the worker, before the
+  # issue can close. Any other evidence prints nothing and exits 0, so the
+  # ordinary already-done path is unchanged (ASK-7701).
+  if grep -Eq '^[[:space:]]*held_by:' "$ef"; then
+    held="$(python3 "$SCRIPT_DIR/improve-ground-gate.py" --already-done-held --tree "$tree" --evidence-file "$ef" 2>>"$LOG")" || {
+      say "${held:-$issue: .sana-already-done refused, the held check failed with no line (ASK-7701)}; counted as a normal no-PR run"
+      rm -f "$ef"; return 1; }
+    [ -n "$held" ] && printf '\n\n%s' "$held" >> "$ef"
+  fi
   out="$(python3 "$SYNC" done "$issue" --evidence-file "$ef" --agent "$AGENT" 2>&1 </dev/null)" || rc=$?
   rm -f "$ef"
   if [ "$rc" != "0" ]; then
@@ -3423,6 +3432,7 @@ while IFS= read -r ISSUE; do
   PICK_STATE=""; PICK_WHY=""
   # Reset per issue: a done claim from the previous issue must never close this one.
   ALREADY_DONE_WHY=""
+  LESSON_ALREADY_DONE=""
   case "$ISSUE" in
     *" "*) PICK_REST="${ISSUE#* }"; ISSUE="${ISSUE%% *}"
            PICK_STATE="${PICK_REST%% *}"
@@ -3537,12 +3547,13 @@ while IFS= read -r ISSUE; do
   # (PR #910 round 1, minor 4).
   STEP0_TEXT_KEY="$(printf '%s' "$PICKED" | python3 -c 'import json,sys
 print(next(("text" in i for i in json.load(sys.stdin).get("ready", []) if i.get("id") == sys.argv[1]), False))' "$ISSUE" 2>/dev/null)"
+  STEP0_TEXT=""
   if [ "$STEP0_TEXT_KEY" = "False" ]; then
     say "step 0 $ISSUE: skipped, a rework row (its ticket was checked when it was first picked)"
   else
-  STEP0_OUT="$(printf '%s' "$PICKED" | python3 -c 'import json,sys
-print(next((i.get("text") or "" for i in json.load(sys.stdin).get("ready", []) if i.get("id") == sys.argv[1]), ""))' "$ISSUE" 2>/dev/null \
-    | python3 "$SCRIPT_DIR/ticket_step0.py" "${STEP0_ARGS[@]}" 2>>"$LOG")" || STEP0_RC=$?
+  STEP0_TEXT="$(printf '%s' "$PICKED" | python3 -c 'import json,sys
+print(next((i.get("text") or "" for i in json.load(sys.stdin).get("ready", []) if i.get("id") == sys.argv[1]), ""))' "$ISSUE" 2>/dev/null)"
+  STEP0_OUT="$(printf '%s' "$STEP0_TEXT" | python3 "$SCRIPT_DIR/ticket_step0.py" "${STEP0_ARGS[@]}" 2>>"$LOG")" || STEP0_RC=$?
   STEP0_LINE="$(printf '%s' "$STEP0_OUT" | python3 -c 'import json,sys;print(json.load(sys.stdin)["line"])' 2>/dev/null)"
   say "${STEP0_LINE:-step 0 $ISSUE: NOT CHECKED (ticket_step0.py exited $STEP0_RC with no line); the ticket proceeds unchecked}"
   fi
@@ -3550,6 +3561,38 @@ print(next((i.get("text") or "" for i in json.load(sys.stdin).get("ready", []) i
     say "skip $ISSUE: stopped at step 0, already built; labelled step0:already-built with the file named (its line above says whether the label landed), nothing canceled"
     continue
   fi
+
+  # A LESSON TICKET'S STEP 0 (ASK-7701). Before any build, name the target file
+  # and the existing test that holds the lesson, read from this repo. When the
+  # holder has a negative case or mutant, the already-done exit re-runs it and
+  # closes with held_by naming it; a canonical spend ruling returns won't-fix.
+  # Any other answer leaves the ordinary path untouched. A dry run names the
+  # outcome and never offers the ticket to the dispatcher.
+  case "$STEP0_TEXT" in
+    *"[learned-lesson:"*)
+      LESSON_STEP0_OUT="$(printf '%s' "$STEP0_TEXT" | python3 "$SCRIPT_DIR/improve-ground-gate.py" --lesson-step0 --repo "$TARGET_REPO" --issue "$ISSUE" 2>>"$LOG")"
+      LESSON_DECISION="$(printf '%s' "$LESSON_STEP0_OUT" | python3 -c 'import json,sys
+try: print(json.load(sys.stdin).get("decision") or "")
+except Exception: print("")' 2>/dev/null)"
+      if [ "$LESSON_DECISION" = "already-done" ] || [ "$LESSON_DECISION" = "won't-fix" ]; then
+        LESSON_LINE="$(printf '%s' "$LESSON_STEP0_OUT" | python3 -c 'import json,sys
+try: print(json.load(sys.stdin).get("line") or "")
+except Exception: print("")' 2>/dev/null)"
+        LESSON_EVIDENCE="$(printf '%s' "$LESSON_STEP0_OUT" | python3 -c 'import json,sys
+try: print(json.load(sys.stdin).get("evidence") or "")
+except Exception: print("")' 2>/dev/null)"
+        say "${LESSON_LINE:-step 0 $ISSUE: $LESSON_DECISION}"
+        if [ "$APPLY" = "1" ]; then
+          # The close happens once the issue's own clean worktree exists, so a
+          # dirty main checkout cannot make a verified holder look like a build.
+          LESSON_ALREADY_DONE=1
+        else
+          say "[dry] would exit already-done $ISSUE ($LESSON_DECISION); no build"
+          DONE=$((DONE+1)); continue
+        fi
+      fi
+      ;;
+  esac
 
   if [ "$APPLY" = "0" ]; then
     # kipi-dispatch.sh greps `[dry] would work ASK-<n>` to choose the next
@@ -3880,6 +3923,17 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
   if [ "$rc" != "0" ]; then
     if [ "$rc" = "3" ]; then say "skip $ISSUE: working tree is claimed by another session"; continue; fi
     say "INFRA: claim failed rc=$rc on $ISSUE (not counted against the issue)"; continue
+  fi
+  # A LESSON HOLDER FOUND AT STEP 0 CLOSES HERE (ASK-7701), before any model
+  # call, on the issue's own clean worktree. The held check re-runs the test
+  # the evidence names; a red holder falls through to the ordinary build.
+  if [ "${LESSON_ALREADY_DONE:-0}" = "1" ]; then
+    if already_done_exit "$ISSUE" "$TREE" "$LESSON_EVIDENCE"; then
+      ( cd "$TREE" && python3 "$CLAIM" release "$ISSUE" --agent "$AGENT" --session "$SESSION" ) >/dev/null 2>&1 || true
+      DONE=$((DONE+1)); continue
+    fi
+    say "$ISSUE: step 0's holder did not pass the worker's own re-run; the ticket proceeds to the ordinary path"
+    LESSON_ALREADY_DONE=""
   fi
   # 3. THE TREE MUST STAND ON THE PR'S HEAD before a round that will push over
   # it. A tree left by an earlier round, or cut by the version of this script

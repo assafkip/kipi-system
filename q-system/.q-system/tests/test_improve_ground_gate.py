@@ -6,9 +6,12 @@ ticket names plus the active-ticket source. Every case runs the hook as a
 subprocess with a temp CLAUDE_PROJECT_DIR and an empty temp lessons corpus,
 so no case reads or writes a live data path and the verdict comes only from
 improve_ground's KNOWN_BUILT table and the docstring under test.
+
+Lesson held here: tickets-must-name-the-code-and-the-check-not-just-a-plan (ASK-7701).
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -183,3 +186,110 @@ def test_scratch_space_is_out_of_scope(tmp_path):
 def test_a_new_test_file_is_out_of_scope(tmp_path):
     r = _run(tmp_path, _target(tmp_path, "repo/plugins/kipi-core/scripts/test_new_thing.py"), _script(REAL_DOC))
     assert r.returncode == 0 and r.stderr == ""
+
+
+def _gate_module():
+    spec = importlib.util.spec_from_file_location("improve_ground_gate_step0", HOOK)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+LESSON_7680 = ("Lesson: Dependabot caps open pull requests at 5 and Renovate at 10, "
+               "a ceiling worth copying for ticket caps [learned-lesson:80b7a7fa]")
+LESSON_7645 = ("Lesson: Count runs already in flight before letting a shared budget admit another one "
+               "[learned-lesson:13021fcb]\n\n"
+               "What he learned: Before admitting a new run against a shared budget, count the ones "
+               "already started, not just the ones not yet begun.\n"
+               "Proof: A daily allowance near eighteen dollars was overshot past thirty three dollars "
+               "because in flight runs kept finishing after new starts were blocked.\n"
+               "Limit: Matters most when a single run can last long enough to cross a budget reset or "
+               "cutoff point.")
+
+
+def test_lesson_step0_names_the_target_and_existing_test_instead_of_building():
+    out = _gate_module().lesson_step0(LESSON_7680, REPO)
+    assert out["decision"] == "already-done", out
+    assert out["target"] == "q-system/.q-system/scripts/linear-worker.sh", out
+    assert out["held_by"] == "q-system/.q-system/scripts/test/test-worker-wip-ceiling.sh", out
+    assert "held_by: q-system/.q-system/scripts/test/test-worker-wip-ceiling.sh" in out["evidence"], out
+    assert "mutant" in out["evidence"].lower(), out
+
+
+def test_lesson_step0_a_spend_hold_names_the_ruling_and_its_test_not_build():
+    out = _gate_module().lesson_step0(LESSON_7645, REPO)
+    assert out["decision"] == "won't-fix", out
+    assert out["rule"] == "RULE-2026-11-13-A", out
+    assert out["test"] == "q-system/.q-system/tests/test_no_spend_cap.py", out
+    assert "RULE-2026-11-13-A" in out["evidence"], out
+    assert "test_no_spend_cap.py" in out["evidence"], out
+
+
+def test_lesson_step0_an_unheld_lesson_still_builds():
+    text = ("Lesson: Zzqv flarn wobble the new qrxv pipeline [learned-lesson:abcdef]\n\n"
+            "What he learned: Zzqv flarn wobble is a wholly new qrxv pipeline.")
+    out = _gate_module().lesson_step0(text, REPO)
+    assert out["decision"] == "build", out
+
+
+def test_lesson_step0_a_matching_test_without_a_negative_case_still_builds(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "q-system/.q-system/scripts/test").mkdir(parents=True)
+    (repo / "q-system/.q-system/scripts/linear-worker.sh").write_text(
+        "#!/usr/bin/env bash\n# WIP ceiling: open PRs are counted before a new ticket starts\n")
+    (repo / "q-system/.q-system/scripts/test/test-worker-wip-ceiling.sh").write_text(
+        "#!/usr/bin/env bash\n# WIP ceiling at 5 open PRs\necho PASS\n")
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@t"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "t"], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "fixture"], check=True)
+    out = _gate_module().lesson_step0(LESSON_7680, repo)
+    assert out["decision"] == "build", out
+
+
+def test_already_done_held_reruns_the_named_test(tmp_path):
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    subprocess.run(["git", "init", "-q", str(tree)], check=True)
+    subprocess.run(["git", "-C", str(tree), "config", "user.email", "t@t"], check=True)
+    subprocess.run(["git", "-C", str(tree), "config", "user.name", "t"], check=True)
+    holder = tree / "test-holder.sh"
+    holder.write_text("#!/usr/bin/env bash\n# negative control: the check can fail\necho ok\n")
+    subprocess.run(["git", "-C", str(tree), "add", "test-holder.sh"], check=True)
+    subprocess.run(["git", "-C", str(tree), "commit", "-q", "-m", "holder"], check=True)
+    evidence = tmp_path / "evidence.txt"
+    evidence.write_text("held_by: test-holder.sh\nnegative: the control case goes red on the mutant\n")
+    p = subprocess.run([sys.executable, str(HOOK), "--already-done-held", "--tree", str(tree),
+                        "--evidence-file", str(evidence)], capture_output=True, text=True, timeout=30)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert "test-holder.sh" in p.stdout and "exit 0" in p.stdout, p.stdout
+
+    evidence.write_text("held_by: test-holder.sh\n")
+    p = subprocess.run([sys.executable, str(HOOK), "--already-done-held", "--tree", str(tree),
+                        "--evidence-file", str(evidence)], capture_output=True, text=True, timeout=30)
+    assert p.returncode == 1 and "negative" in p.stdout, p.stdout
+
+    holder.write_text("#!/usr/bin/env bash\n# negative control: the check can fail\nexit 1\n")
+    subprocess.run(["git", "-C", str(tree), "add", "test-holder.sh"], check=True)
+    subprocess.run(["git", "-C", str(tree), "commit", "-q", "-m", "red"], check=True)
+    evidence.write_text("held_by: test-holder.sh\nnegative: the control case goes red on the mutant\n")
+    p = subprocess.run([sys.executable, str(HOOK), "--already-done-held", "--tree", str(tree),
+                        "--evidence-file", str(evidence)], capture_output=True, text=True, timeout=30)
+    assert p.returncode == 1 and "exited 1" in p.stdout, p.stdout
+
+    p = subprocess.run([sys.executable, str(HOOK), "--already-done-held", "--tree", str(tree),
+                        "--evidence-file", str(tmp_path / "none.txt")], capture_output=True, text=True, timeout=30)
+    assert p.returncode == 1, p.stdout
+    plain = tmp_path / "plain.txt"
+    plain.write_text("recon proved the outcome already holds\n")
+    p = subprocess.run([sys.executable, str(HOOK), "--already-done-held", "--tree", str(tree),
+                        "--evidence-file", str(plain)], capture_output=True, text=True, timeout=30)
+    assert (p.returncode, p.stdout.strip()) == (0, ""), (p.returncode, p.stdout)
+
+
+def test_this_lesson_is_held_by_this_test_file():
+    lesson = REPO / "q-system/lessons/tickets-must-name-the-code-and-the-check-not-just-a-plan.md"
+    body = lesson.read_text()
+    assert "held_by: q-system/.q-system/tests/test_improve_ground_gate.py" in body
+    assert "tickets-must-name-the-code-and-the-check-not-just-a-plan" in Path(__file__).read_text()

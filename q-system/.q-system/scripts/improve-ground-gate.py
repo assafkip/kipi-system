@@ -60,6 +60,7 @@ exit 0 = pass, exit 2 = block. stdlib only.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import subprocess
@@ -84,6 +85,21 @@ CONFIG_SUBDIR = re.compile(r"^[^/]+/(hooks|scripts)/")
 # ~/.config/kipi/worktrees/ are NOT scratch: real lanes build there.
 CONFIG_SCRATCH = ("review-trees", "review-scratch")
 TEST_NAME = re.compile(r"^(test[_-]|.*_test\.py$|conftest\.py$)")
+LESSON_KEY = re.compile(r"\[learned-lesson:[0-9a-f]{6,}\]", re.I)
+HELD_BY_LINE = re.compile(r"^\s*held_by:\s*`?([^\s`,;)]+)", re.I | re.M)
+NEGATIVE_CLAIM = re.compile(r"mutant|negative|control|goes red|turns? [\w ]{0,40}red|red on|can fail|caught",
+                            re.I)
+SPEND_TERMS = frozenset("spend spends budget budgets cost costs credit credits billing usage token tokens money dollar dollars allowance paid pay".split())
+CAP_TERMS = frozenset("cap caps ceiling ceilings limit limits pause gate gates hold holds admit admits admission stop stops block".split())
+STOP_WORDS = frozenset("""
+a an the and or but if then else for to of in on at by with from as is are was were be been being
+it its this that these those not no never every any all can could should would will may might
+must do does did done have has had having about into over under after before between within
+when while per via so such than too very just more most other some only own same now i you he
+she we they them his her our your their what proof limit matters worth copying copied copy wholly
+lesson lessons learned ticket tickets outcome builder names change recon files file check done
+blast radius doing owner consumer action energy time est deep focus definition ready
+""".split())
 
 
 def note(msg: str) -> None:
@@ -252,7 +268,342 @@ def decide(payload: dict, repo: Path, script: Path) -> int:
     return 0
 
 
+def _lesson_files(repo: Path) -> list:
+    try:
+        p = subprocess.run(["git", "-C", str(repo), "ls-files"], capture_output=True,
+                           text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return p.stdout.splitlines() if p.returncode == 0 else []
+
+
+def _stem(word: str) -> str:
+    if word.endswith("ies") and len(word) > 4:
+        return word[:-3] + "y"
+    if word.endswith("s") and not word.endswith("ss") and len(word) > 3:
+        return word[:-1]
+    return word
+
+
+def _words(text: str) -> list:
+    text = re.sub(r"([a-z])([A-Z])", r"\1 \2", text or "")
+    return [_stem(w) for w in re.findall(r"[a-z][a-z0-9]+", text.lower())]
+
+
+def _semantic_text(text: str) -> str:
+    head = (text or "").split("\n## Definition of Ready", 1)[0].split("\n+++", 1)[0]
+    return LESSON_KEY.sub(" ", head)
+
+
+def _query_terms(text: str) -> dict:
+    semantic = _semantic_text(text)
+    out = {}
+    for word in _words(semantic):
+        if word in STOP_WORDS or word.isdigit() or len(word) < 3:
+            continue
+        out[word] = out.get(word, 0) + 1
+    title = semantic.split("\n", 1)[0]
+    for word in _words(title):
+        if word in STOP_WORDS or word.isdigit() or len(word) < 3:
+            continue
+        out[word] = out.get(word, 0) + 3
+    if "pull" in out or "request" in out:
+        out["pr"] = max(out.get("pr", 0), 2)
+        out["prs"] = max(out.get("prs", 0), 2)
+    return out
+
+
+def _is_test_path(rel: str) -> bool:
+    name = rel.rsplit("/", 1)[-1]
+    return ("/test/" in rel or "/tests/" in rel or rel.startswith(("test/", "tests/"))
+            or bool(TEST_NAME.match(name)))
+
+
+def _searchable_file(rel: str) -> bool:
+    if not rel.endswith((".py", ".sh")):
+        return False
+    if "/fixtures/" in rel or rel.startswith(".review-tmp"):
+        return False
+    return True
+
+
+def _corpus(repo: Path, files: list) -> tuple:
+    docs, df = {}, {}
+    for rel in files:
+        if not _searchable_file(rel):
+            continue
+        try:
+            body = (repo / rel).read_text(errors="replace")
+        except OSError:
+            continue
+        tokens = set(_words(body)) | set(_words(rel.rsplit("/", 1)[-1]))
+        docs[rel] = tokens
+        for token in tokens:
+            df[token] = df.get(token, 0) + 1
+    return docs, df
+
+
+def _score(terms: dict, tokens: set, df: dict, total: int) -> float:
+    score = 0.0
+    for term, weight in terms.items():
+        if term in tokens:
+            idf = math.log((total + 1) / (df.get(term, 0) + 1)) + 1
+            score += weight * idf * idf
+    return score
+
+
+def _negative_excerpt(body: str) -> str:
+    m = NEGATIVE_CLAIM.search(body or "")
+    if not m:
+        return ""
+    start = body.rfind("\n", 0, m.start()) + 1
+    end = body.find("\n", m.end())
+    return " ".join(body[start:end if end >= 0 else len(body)].split())[:180]
+
+
+def _target_for_holder(repo: Path, files: list, holder: str, terms: dict, df: dict) -> str:
+    try:
+        body = (repo / holder).read_text(errors="replace")
+    except OSError:
+        body = ""
+    counts = []
+    for rel in files:
+        if not _searchable_file(rel) or _is_test_path(rel):
+            continue
+        name = rel.rsplit("/", 1)[-1]
+        hits = len(re.findall(re.escape(name), body))
+        if hits:
+            counts.append((hits, rel))
+    if counts:
+        return max(counts)[1]
+    scored = []
+    for rel in files:
+        if not _searchable_file(rel) or _is_test_path(rel):
+            continue
+        try:
+            tokens = set(_words((repo / rel).read_text(errors="replace")))
+        except OSError:
+            continue
+        score = _score(terms, tokens, df, len(files))
+        if score:
+            scored.append((score, rel))
+    return max(scored)[1] if scored else ""
+
+
+def _find_holder(repo: Path, files: list, text: str) -> tuple:
+    docs, df = _corpus(repo, files)
+    total = max(len(docs), 1)
+    terms = _query_terms(text)
+    ceiling = max(20, int(total * 0.08))
+    rare = {t: w for t, w in terms.items() if df.get(t, 0) <= ceiling}
+    if not rare:
+        return None
+    scored = []
+    for rel, tokens in docs.items():
+        if rel == "q-system/.q-system/tests/test_improve_ground_gate.py":
+            continue
+        if not _is_test_path(rel):
+            continue
+        path_tokens = set(_words(rel.rsplit("/", 1)[-1]))
+        score = _score(rare, tokens, df, total) + 4 * _score(rare, path_tokens, df, total)
+        floor = min(50.0, max(15.0, total * 0.035))
+        if score >= floor:
+            scored.append((score, rel))
+    for _, rel in sorted(scored, reverse=True)[:12]:
+        try:
+            body = (repo / rel).read_text(errors="replace")
+        except OSError:
+            continue
+        negative = _negative_excerpt(body)
+        if negative:
+            return rel, negative, _target_for_holder(repo, files, rel, rare, df)
+    return None
+
+
+def _rule_for_spend_lesson(repo: Path, text: str) -> dict | None:
+    query = set(_words(_semantic_text(text)))
+    if not (query & SPEND_TERMS and query & CAP_TERMS):
+        return None
+    path = repo / "q-system/canonical/decisions.md"
+    try:
+        body = path.read_text(errors="replace")
+    except OSError:
+        return None
+    expanded = query | (SPEND_TERMS if query & SPEND_TERMS else set()) | (CAP_TERMS if query & CAP_TERMS else set())
+    matches = list(re.finditer(r"^### (RULE-[A-Z0-9-]+):\s*(.+)$", body, re.M))
+    best = None
+    for i, match in enumerate(matches):
+        heading = set(_words(match.group(2)))
+        if not (heading & SPEND_TERMS and heading & CAP_TERMS):
+            continue
+        score = sum(1 for token in heading if token in expanded)
+        score += 2 * bool(heading & SPEND_TERMS) + bool(heading & CAP_TERMS)
+        if best is None or score > best[0]:
+            end = matches[i + 1].start() if i + 1 < len(matches) else len(body)
+            best = (score, match.group(1), body[match.end():end])
+    if not best:
+        return None
+    _, rule, section = best
+    for line in section.splitlines():
+        if not re.search(r"held by|test", line, re.I):
+            continue
+        for candidate in re.findall(r"`([^`]+)`", line):
+            candidate = candidate.strip()
+            if _is_test_path(candidate) and (repo / candidate).is_file():
+                try:
+                    raw = (repo / candidate).read_text(errors="replace")
+                except OSError:
+                    continue
+                return {"rule": rule, "test": candidate, "negative": _negative_excerpt(raw)}
+    return None
+
+
+def is_lesson(text: str) -> bool:
+    return bool(LESSON_KEY.search((text or "").split("\n", 1)[0]))
+
+
+def lesson_step0(text: str, repo: Path, issue: str = "") -> dict:
+    """Name the existing holder for a lesson ticket, or leave it to build.
+
+    A holder is an existing test with a negative case or mutant. A spend lesson
+    whose behavior a canonical ruling forbids instead returns the won't-fix
+    exit, naming the rule and the test that holds it.
+    """
+    repo = Path(repo)
+    who = issue or "the lesson ticket"
+    if not is_lesson(text):
+        return {"decision": "not-a-lesson", "checked": False, "target": "", "test": "",
+                "held_by": "", "rule": "", "evidence": "",
+                "line": f"step 0 {who}: not a learned-lesson ticket"}
+    rule = _rule_for_spend_lesson(repo, text)
+    if rule:
+        evidence = (f"won't-fix: {rule['rule']} already rules this out; "
+                    f"{rule['test']} holds that ruling. No build.\n"
+                    f"rule: {rule['rule']}\ntest: {rule['test']}\n")
+        return {"decision": "won't-fix", "checked": True, "target": "q-system/canonical/decisions.md",
+                "test": rule["test"], "held_by": rule["test"], "rule": rule["rule"],
+                "negative": rule["negative"], "evidence": evidence,
+                "line": f"step 0 {who}: won't-fix, {rule['rule']} and {rule['test']} hold it"}
+    files = _lesson_files(repo)
+    found = _find_holder(repo, files, text) if files else None
+    if not found:
+        return {"decision": "build", "checked": True, "target": "", "test": "", "held_by": "",
+                "rule": "", "negative": "", "evidence": "",
+                "line": f"step 0 {who}: pass (lesson, no existing test with a negative case found)"}
+    holder, negative, target = found
+    evidence = (f"held_by: {holder}\ntarget: {target}\n"
+                f"negative: {negative}\n"
+                f"Step 0 found the existing holder before any build; the lesson is not built again.\n")
+    return {"decision": "already-done", "checked": True, "target": target, "test": holder,
+            "held_by": holder, "rule": "", "negative": negative, "evidence": evidence,
+            "line": f"step 0 {who}: already done, held_by {holder}"}
+
+
+def _resolve_tracked(rel: str, tree: Path, files: list) -> str | None:
+    raw = rel.strip().strip("`")
+    if raw.startswith(str(tree) + "/"):
+        raw = raw[len(str(tree)) + 1:]
+    raw = raw.lstrip("./")
+    if raw in files:
+        return raw
+    if "/" not in raw:
+        hits = [f for f in files if f.rsplit("/", 1)[-1] == raw]
+        return hits[0] if len(hits) == 1 else None
+    return None
+
+
+def _holder_command(tree: Path, rel: str) -> list:
+    if rel.endswith(".sh"):
+        return ["bash", rel]
+    try:
+        body = (tree / rel).read_text(errors="replace")
+    except OSError:
+        body = ""
+    if re.search(r"^\s*def test_", body, re.M):
+        return [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", rel]
+    return [sys.executable, rel]
+
+
+def _run_holder(tree: Path, rel: str) -> tuple:
+    timeout = 300.0
+    try:
+        timeout = float(os.environ.get("KIPI_LESSON_HELD_TIMEOUT", "300"))
+    except ValueError:
+        pass
+    keep = {"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "USER", "LOGNAME", "SHELL", "TERM"}
+    env = {k: v for k, v in os.environ.items() if k in keep}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    try:
+        p = subprocess.run(_holder_command(tree, rel), cwd=tree, capture_output=True, text=True,
+                           timeout=timeout, env=env, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return 124, f"timed out after {timeout:.0f}s"
+    except OSError as exc:
+        return 127, f"did not start: {exc}"
+    tail = (p.stdout + p.stderr).strip().splitlines()[-3:]
+    return p.returncode, " | ".join(tail)[-400:]
+
+
+def check_held_evidence(tree: Path, evidence: str) -> tuple:
+    """(exit, proof). No held_by line is the ordinary already-done path.
+
+    A held_by line is a claim: the test must be tracked, the evidence must name
+    a negative case or mutant, and the worker runs the test itself.
+    """
+    match = HELD_BY_LINE.search(evidence or "")
+    if not match:
+        return 0, ""
+    tree = Path(tree).resolve()
+    files = _lesson_files(tree)
+    rel = _resolve_tracked(match.group(1), tree, files)
+    if not rel:
+        return 1, (f"already-done refused: held_by names {match.group(1)}, which is not a tracked "
+                   "test in the issue tree")
+    negative = NEGATIVE_CLAIM.search(evidence or "")
+    if not negative:
+        return 1, (f"already-done refused: held_by names {rel} but the evidence names no negative "
+                   "case or mutant; a test that cannot say no does not hold a lesson")
+    rc, tail = _run_holder(tree, rel)
+    cmd = " ".join(["python3" if part == sys.executable else part
+                    for part in _holder_command(tree, rel)])
+    if rc != 0:
+        return 1, f"already-done refused: held_by {rel} exited {rc}: {tail[-160:]}"
+    proof = (f"Held check (ASK-7701), re-run by the worker in the issue tree: `{cmd}` exit 0. "
+             f"Output tail: {tail}. Negative case, as the run reported it: "
+             f"...{evidence[max(0, negative.start() - 60):negative.end() + 60]}...")
+    return 0, proof
+
+
+def _arg(args: list, flag: str, default: str = "") -> str:
+    if flag in args:
+        i = args.index(flag)
+        if i + 1 < len(args):
+            return args[i + 1]
+    return default
+
+
 def main() -> int:
+    args = sys.argv[1:]
+    if args and args[0] == "--lesson-step0":
+        repo = Path(_arg(args, "--repo", os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()))
+        out = lesson_step0(sys.stdin.read(), repo, _arg(args, "--issue"))
+        print(json.dumps(out))
+        return 0
+    if args and args[0] == "--already-done-held":
+        tree = Path(_arg(args, "--tree", os.getcwd()))
+        evidence_file = _arg(args, "--evidence-file")
+        try:
+            evidence = Path(evidence_file).read_text(errors="replace")
+        except OSError as exc:
+            print(f"already-done refused: cannot read the evidence: {exc}")
+            return 1
+        try:
+            rc, line = check_held_evidence(tree, evidence)
+        except Exception as exc:  # noqa: BLE001 - refuse on a crash, never close
+            rc, line = 1, f"already-done refused: the held check crashed: {type(exc).__name__}: {exc}"
+        if line:
+            print(line)
+        return rc
     try:
         payload = json.load(sys.stdin)
     except ValueError:
