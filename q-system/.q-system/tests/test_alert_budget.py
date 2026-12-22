@@ -640,6 +640,14 @@ def test_a_repeat_after_the_window_digests(depth_env, tmp_path):
     assert mod.persistent_repeat({"digested_day": mod._budget_day(NOON)}, FANOUT_1219, edge)
 
 
+def test_the_repeat_window_ends_at_seven_days():
+    """In days, not in REPEAT_WINDOW_DAYS: a test written in the constant passes
+    whatever the constant is, so 7 changed to 8 survived."""
+    first = {"digested_day": mod._budget_day(NOON)}
+    assert mod.persistent_repeat(first, FANOUT_1219, NOON + 7 * DAY)
+    assert mod.persistent_repeat(first, FANOUT_1219, NOON + 8 * DAY) == ""
+
+
 def test_a_line_about_an_existing_ticket_stays_in_the_digest(depth_env, tmp_path):
     """47 of the 56 real repeats: the named ticket is already in the queue."""
     _over(tmp_path, NOON)
