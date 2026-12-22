@@ -2751,6 +2751,44 @@ position_tree_on_pr_head() {
   fi
 }
 
+# recut_diverged_tree <tree> <branch>: after position_tree_on_pr_head refused
+# because the tree's own commits exist nowhere else, save them and re-cut.
+# A DIVERGENCE HAD NO EXIT (ASK-7759 wave 4). chief ASK-7576 (PR #778): the tree
+# was re-cut from a newer main and held 2 runner commits, the PR head held 4
+# others, neither contained the other, and the skip below fired on every tick with
+# nothing to take the state. Commits that descend from the PR head never reach
+# here (tree_holds_pr_head is true for them, and the round pushes them on the
+# normal path). These go to a ref and a verified bundle through the reaper's own
+# salvage(), the one the reaper trusts with a removal, and only then is the tree
+# checked out at origin/<branch>. No verified bundle, no re-cut.
+RECUT_NOTE=""
+recut_diverged_tree() {
+  local tree="$1" branch="$2" out bundle ref
+  RECUT_NOTE=""
+  case "$POSITION_REFUSAL" in *"exist nowhere else"*) ;; *) return 1 ;; esac
+  out="$(python3 "$SCRIPT_DIR/worktree-reaper.py" --salvage-only "$tree" 2>>"$LOG")"
+  if [ $? -ne 0 ]; then
+    POSITION_REFUSAL="$POSITION_REFUSAL; no verified bundle ($(printf '%s\n' "$out" | tail -1)), so the tree is kept as it is"
+    return 1
+  fi
+  bundle="$(printf '%s\n' "$out" | tail -1 | python3 -c 'import json,sys; print(json.load(sys.stdin).get("bundle") or "")' 2>/dev/null)"
+  ref="$(printf '%s\n' "$out" | tail -1 | python3 -c 'import json,sys; print(json.load(sys.stdin).get("ref") or "")' 2>/dev/null)"
+  # No bundle with a ref is salvage()'s "every commit is on a remote already": safe.
+  if [ -z "$ref" ]; then
+    POSITION_REFUSAL="$POSITION_REFUSAL; the salvage named no ref, so the tree is kept as it is"
+    return 1
+  fi
+  if ! git -C "$tree" checkout -q -B "$branch" "origin/$branch" 2>>"$LOG" || ! tree_holds_pr_head "$tree" "$branch"; then
+    POSITION_REFUSAL="$POSITION_REFUSAL; saved to $bundle, but the re-cut onto origin/$branch failed (see $LOG)"
+    return 1
+  fi
+  if [ -n "$bundle" ]; then
+    RECUT_NOTE="the tree's commits diverged from origin/$branch; saved to $bundle (ref $ref; restore: git fetch '$bundle' 'refs/kipi-salvage/*:refs/kipi-salvage/*') and the tree re-cut from origin/$branch"
+  else
+    RECUT_NOTE="the tree's commits diverged from origin/$branch; they are on another remote branch already (ref $ref), and the tree re-cut from origin/$branch"
+  fi
+}
+
 # --- BACK TO BACKLOG ON A NON-SUCCESS EXIT (ASK-3825, RULE-2026-11-06-B) -----
 # A ticket that went In Progress (Linear moves it there when the branch or PR
 # appears) stayed there after its run failed, capped or parked, and every drain
@@ -3888,7 +3926,9 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
   # diff. Repositioning happens HERE, after the claim, because it mutates the
   # tree and the claim is what says this session owns it.
   if [ -n "$EXISTING_PR" ] && ! tree_holds_pr_head "$TREE" "$BRANCH"; then
-    if ! position_tree_on_pr_head "$TREE" "$BRANCH"; then
+    if position_tree_on_pr_head "$TREE" "$BRANCH" || recut_diverged_tree "$TREE" "$BRANCH"; then
+      [ -n "$RECUT_NOTE" ] && say "$ISSUE: $RECUT_NOTE"
+    else
       say "skip $ISSUE: $TREE is missing PR #$EXISTING_PR's commits and cannot be moved onto them -- $POSITION_REFUSAL. Refusing a round that would force-push over the PR. wip_release (this file) closes the PR and requeues the ticket at the WIP ceiling; ASK-3962 builds the exit below it. Tree: $TREE"
       if page_once "$ISSUE" tree_paged; then
         bash "$NOTIFY" "worker: $ISSUE worktree does not hold PR #$EXISTING_PR's commits and has local work - $TREE. wip_release closes the PR and requeues the ticket at the WIP ceiling; ASK-3962 builds the exit below it" 2>/dev/null || true

@@ -1769,11 +1769,40 @@ def refresh_deployed_copies(apply: bool) -> int:
     return r.returncode
 
 
+def salvage_only(wt: str, cfg: dict) -> int:
+    """Save one tree's work to a ref and a verified bundle, logged, and never remove it.
+
+    linear-worker.sh calls this before it re-cuts a tree whose commits diverged from its
+    PR's head (ASK-7759 wave 4: chief ASK-7576 was skipped on every tick with "the tree
+    holds 2 commit(s) that exist nowhere else", and nothing took that state). The same
+    salvage() the reaper trusts with a removal, so the re-cut loses nothing. Prints the
+    record as JSON and exits 0, or "not salvaged: <why>" and exits 1.
+    """
+    rec, why = salvage(os.path.realpath(wt), cfg, time.strftime("%Y%m%dT%H%M%S"))
+    if rec is None:
+        print(f"not salvaged: {why}")
+        return 1
+    rec.update(removed=False, by="linear-worker.sh re-cut")
+    try:
+        if rec["target"] == "fallback":
+            os.makedirs(rec["dir"], exist_ok=True)
+        with open(os.path.join(rec["dir"], SALVAGE_LOG), "a") as fh:
+            fh.write(json.dumps(rec) + "\n")
+    except OSError as exc:
+        print(f"worktree-reaper: salvage log not written ({exc})", file=sys.stderr)
+    print(json.dumps(rec))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--apply", action="store_true", help="remove (default: dry run)")
     ap.add_argument("--config", help="path to worktree-reaper.json")
+    ap.add_argument("--salvage-only", metavar="TREE",
+                    help="save one tree to a ref and a verified bundle and keep it (linear-worker.sh)")
     args = ap.parse_args(argv)
+    if args.salvage_only:
+        return salvage_only(args.salvage_only, load_config(args.config))
     refresh_deployed_copies(args.apply)
     reap_hogs(args.apply)
     result = run(load_config(args.config), args.apply)
