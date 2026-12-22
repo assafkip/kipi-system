@@ -79,6 +79,7 @@ Exit is always 0 under launchd; the summary line says what happened.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -890,7 +891,9 @@ def notify_new_asks(apply: bool = True, alert: bool = False, timeout: int = 60) 
     def read_unsent():
         return [r for r in _status_rows() if not r.get("resolved") and not r.get("notified_at") and r.get("id")]
     if not apply:
-        todo = _status_locked(read_unsent)
+        # A DRY RUN TAKES NO LOCK (ASK-7814): every status write is an atomic os.replace,
+        # so a plain read is never torn, and a dry run creates no lock file.
+        todo = read_unsent()
         return f"[dry] founder asks: would send {len(todo)} unsent to chief's phone gate" if todo else "founder asks: none unsent"
     gate = _send_lock(SEND_LOCK_WAIT_S)
     if gate is None:
@@ -2671,10 +2674,15 @@ def main(argv=None) -> int:
     state = read_state()
     report: list = []
     lock_path = STATE.with_suffix(".lock")
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(lock_path, "w") as lock:
+    # A DRY RUN TAKES NO LOCK (ASK-7814). The lock is non-blocking, so a dry run from the
+    # pinned checkout that held it made the scheduled --apply run exit "another cap-ladder
+    # run holds the lock". A dry run writes nothing, so it needs no exclusion.
+    if args.apply:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with (open(lock_path, "w") if args.apply else contextlib.nullcontext()) as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if lock is not None:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             say("another cap-ladder run holds the lock; this one exits")
             return 0
