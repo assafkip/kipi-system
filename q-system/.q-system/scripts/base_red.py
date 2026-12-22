@@ -260,7 +260,9 @@ def still_red(key: str, now: float) -> bool | None:
         return True
     with clean_tree(row["repo"]) as tree:
         got = run_files(row["repo"], tree, row["suite"], row["files"], RECHECK_TIMEOUT_S) if tree else None
-    red = bool(got and set(row["failed"]) & got)
+    # ALL of them, as when the hold was made (PR #1482 round 1). A result that changed is not
+    # the evidence this hold rests on: build it, and a next refusal names what is red now.
+    red = got is not None and set(row["failed"]) <= got
     with ledger() as d:
         if red:
             if key in d["tests"]:

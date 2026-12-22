@@ -153,6 +153,16 @@ def main() -> int:
               led()["held"] and b.held_line("ASK-7573", now=9000) == "" and not led()["held"], led())
         b.run_files = real
 
+        # PR #1482 round 1: half of what justified the hold went green.
+        two = {"tests/test_a.py": "def test_a():\n    assert False\n\n\ndef test_b():\n    assert False\n"}
+        half = repo(tmp, "half", two)
+        build(half, "ASK-8", {"app.py": "x = 1\n"})
+        both = "FAILED tests/test_a.py::test_a\nFAILED tests/test_a.py::test_b\n" + text["chief-pair-order"].splitlines()[-1]
+        rc, line = b.refusal("ASK-8", str(half), both, now=1000)
+        push_main(half, {"tests/test_a.py": two["tests/test_a.py"].replace("test_b():\n    assert False", "test_b():\n    pass")})
+        check("a hold ends when only part of its evidence is still red",
+              rc == b.NEW and b.held_line("ASK-8", now=1100) == "" and not led()["held"], (rc, line, led()))
+
         # Through ticket_step0.py, the door the worker uses.
         (tmp / "base-red.json").write_text(json.dumps({
             "tests": {"k": {"repo": str(chief), "suite": ".", "failed": ["tests/x.py::t"], "files": ["tests/x.py"],
