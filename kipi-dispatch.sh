@@ -1193,9 +1193,13 @@ case "$DISPATCHED_TODAY" in ''|*[!0-9]*) DISPATCHED_TODAY=0 ;; esac
 if [ -n "$DAILY_MAX" ] && [ "$DISPATCHED_TODAY" -ge "$DAILY_MAX" ]; then
   # Say it once per day, not every 15 minutes -- a budget ceiling repeated 96
   # times is the cry-wolf failure, and this is not an error state anyway.
+  # NO PAGE (ASK-7444): page() files a Linear ticket for Sana, and this one said
+  # "Do: nothing". A ticket no builder can act on is refused by the founder ruling of
+  # 2026-12-21, so the cap says it in the log once and files nothing. The cap stays
+  # for the TEST lane only: it does no fleet work (last used 2026-07-30), holds no
+  # live ticket, and is the control test-dispatch-no-daily-cap.sh case 3 fires.
   if [ ! -f "$COUNT_FILE.paged" ]; then
     say "${LANE_TAG}DAILY CAP: $DISPATCHED_TODAY/$DAILY_MAX issues dispatched for budget day $BUDGET_DAY (lane=$DISPATCH_LANE), stopping until ${RESET_HOUR}:00 local"
-    page "kipi dispatch: hit the daily cap of $DAILY_MAX issues (~$((DAILY_MAX * MAX_ROUNDS * 2)) agent sessions). Not an error -- the loop is resting until ${RESET_HOUR}am, then it picks up again on its own. Do: nothing, or raise KIPI_DISPATCH_TEST_MAX to run more proofs."
     : > "$COUNT_FILE.paged"
   fi
   exit 0
