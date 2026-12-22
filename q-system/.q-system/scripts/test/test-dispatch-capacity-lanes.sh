@@ -309,6 +309,34 @@ out="$(refusal_fill "$WORK/pblock.sh")"
   && ok "11 two refusals cost no lane and the fill moves to the next repo: r3 gets both lanes (labels distinct)" \
   || bad "11 parallel-gate refusals and LANE_PASSES" "started|labels: [$out]; log: $(tr '\n' '|' < "$WORK/dispatch.log")"
 
+# Case 13 (ASK-7444, founder ruling 2026-12-21: no caps, keep the work in progress
+# low). The lanes are the limit, not a pass count: with the default LANE_PASSES a
+# repo that keeps starting runs gets one per pass until a pass finds no capacity.
+# Measured 2026-12-22: 10 of 64 ticks in 24h stopped at the old 8 with lanes free.
+capacity_only_fill() {  # capacity_only_fill <pinned block file> <free lanes>; prints runs started
+  : > "$WORK/started.txt"; : > "$WORK/dispatch.log"
+  (
+    unset KIPI_DISPATCH_LANE_PASSES
+    PINNED="$WORK"; PASS_FILE="$WORK/pass.verdict"; LOG="$WORK/dispatch.log"
+    started=0; started_pids=""; rc=0; ROT_SKIP=""; ROT_DISPATCHED=""
+    say() { printf '%s\n' "$*" >> "$LOG"; }
+    # shellcheck disable=SC1091
+    . "$WORK/sblock.sh"; . "$1"
+    FREE="$2"
+    run_capacity_pass() {
+      if [ "$(grep -c . "$WORK/started.txt")" -ge "$FREE" ]; then : > "$PASS_FILE"; return 0; fi
+      echo run >> "$WORK/started.txt"
+      printf 'entered=r1 repos=1 dispatched=ASK-%s pid=1\n' "$(grep -c . "$WORK/started.txt")" > "$PASS_FILE"
+    }
+    capacity_fill
+  )
+  grep -c . "$WORK/started.txt"
+}
+out="$(capacity_only_fill "$WORK/pblock.sh" 12)"
+[ "$out" = "12" ] \
+  && ok "13 12 free lanes and a repo that keeps starting: 12 runs, no pass cap below the lanes" \
+  || bad "13 the pass count is a cap below the lanes" "started $out of 12; log: $(tr '\n' '|' < "$WORK/dispatch.log")"
+
 # --- negative self-tests: each mutant must make a case above go red ----------
 echo "== mutants"
 sed 's/if \[ "\$LANES_FREE" -gt 0 \]; then/if true; then/' "$DISPATCH" > "$WORK/mut-gate.sh"

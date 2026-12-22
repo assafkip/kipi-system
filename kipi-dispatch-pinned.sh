@@ -313,7 +313,15 @@ done
 #   entered=R only    R had nothing else to start; leave R out for this tick.
 #   no verdict / no entered  no capacity, or no busy repo left: stop.
 # Every pass re-runs the memory gate and daily cap with this tick's reservations.
-LANE_PASSES="${KIPI_DISPATCH_LANE_PASSES:-8}"
+# LANE_PASSES IS A LOOP GUARD, NOT A CAP (ASK-7444, founder ruling 2026-12-21:
+# "we don't need these caps ... keep the number of tickets being worked low"). The
+# number of runs in work is held by the lanes: every pass asks linear-lanes.sh for
+# capacity with this tick's runs reserved, and none left ends the loop. At 8 it was a
+# second, lower ceiling: 10 of 64 ticks in the 24h to 2026-12-22 08:50Z ended with all
+# 8 passes spent, starting 4 to 6 runs while lanes were still free. 64 is above the
+# 34 lanes ever measured free plus FILL_MAX refusals, so it binds only if a pass
+# stops lowering capacity, which is a bug the guard keeps from spinning.
+LANE_PASSES="${KIPI_DISPATCH_LANE_PASSES:-64}"
 run_capacity_pass() {  # run_capacity_pass <skip repos> <skip issues> [dispatch args...]
   local skip_repos="$1" skip_issues="$2"
   shift 2
