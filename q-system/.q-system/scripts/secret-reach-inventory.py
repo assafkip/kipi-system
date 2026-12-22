@@ -519,13 +519,23 @@ def _resolve_launchd_env(need, env, home):
         return "missing", f"env {name} empty"
     sana_raw = need.get("sana_file")
     founder_raw = need.get("founder_file")
-    sana_here = bool(sana_raw) and probe_file(expand(home, sana_raw))["state"] == "reachable"
-    if sana_here:
+    sana_path = expand(home, sana_raw) if sana_raw else None
+    sana_state = probe_file(sana_path)["state"] if sana_path else "absent"
+    if sana_state == "reachable" and _secret_value(sana_path):
         return "ok", f"env {name} empty; linear-identity-env.sh sources {sana_raw}"
+    if sana_state == "reachable":
+        sana_reason = f"{sana_raw} is empty"
+    elif sana_raw:
+        sana_reason = f"{sana_raw} absent"
+    else:
+        sana_reason = ""
     if founder_raw and probe_file(expand(home, founder_raw))["state"] == "reachable":
-        return "wrong-identity", f"env {name} empty; resolves to {founder_raw} (founder)"
+        detail = f"env {name} empty"
+        if sana_reason:
+            detail += f"; {sana_reason}"
+        return "wrong-identity", f"{detail}; resolves to {founder_raw} (founder)"
     if sana_raw:
-        return "missing", f"env {name} empty; {sana_raw} absent"
+        return "missing", f"env {name} empty; {sana_reason}"
     return "missing", f"env {name} empty"
 
 
@@ -646,7 +656,12 @@ def _failover_outcomes(home):
             for line in fh:
                 row = _read_json_text(line)
                 if isinstance(row, dict) and row.get("account"):
-                    last[str(row["account"])] = row
+                    labels = {str(row["account"])}
+                    out = row.get("out")
+                    if isinstance(out, list):
+                        labels.update(str(account) for account in out)
+                    for account in labels:
+                        last[account] = row
     except OSError:
         return {}
     outcomes = {}

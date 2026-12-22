@@ -155,6 +155,37 @@ def test_linear_founder_file_is_wrong_identity(tmp_path):
     assert FOUNDER_VALUE not in wrong.stdout + wrong.stderr
 
 
+def test_empty_sana_token_is_not_a_sana_identity(tmp_path):
+    home = tmp_path / "home"
+    need = {"kind": "env", "name": "KIPI_LINEAR_API_KEY", "identity": "sana",
+            "sana_file": "~/.config/kipi/linear-sana-token",
+            "founder_file": "~/.config/kipi/linear-api-key"}
+    registry = {"jobs": [{"label": "com.kipi.dispatch", "needs": [need]}]}
+    founder = home / ".config" / "kipi" / "linear-api-key"
+    founder.parent.mkdir(parents=True)
+    founder.write_text(FOUNDER_VALUE)
+    sana = home / ".config" / "kipi" / "linear-sana-token"
+    sana.write_text("  \n")
+    write_plist(home, "com.kipi.dispatch")
+
+    red = run_launchd(tmp_path, home, registry)
+    assert red.returncode == 1, red.stdout
+    assert "WRONG-IDENTITY" in red.stdout and "founder" in red.stdout
+    assert FOUNDER_VALUE not in red.stdout + red.stderr
+
+    founder.unlink()
+    missing = run_launchd(tmp_path, home, registry)
+    assert missing.returncode == 1, missing.stdout
+    assert "[MISSING] com.kipi.dispatch:env:KIPI_LINEAR_API_KEY" in missing.stdout
+    assert "linear-sana-token" in missing.stdout
+    assert SANA_VALUE not in missing.stdout + missing.stderr
+
+    sana.write_text(SANA_VALUE)
+    green = run_launchd(tmp_path, home, registry)
+    assert green.returncode == 0, green.stdout
+    assert SANA_VALUE not in green.stdout + green.stderr
+
+
 def test_duplicate_codex_account_is_red_then_distinct_green(tmp_path):
     home = tmp_path / "home"
     write_plist(home, "com.kipi.dispatch")
@@ -246,6 +277,25 @@ def test_failover_limit_stays_separate_from_logged_out(tmp_path):
     assert logged_out.returncode == 1
     assert "logged out" in logged_out.stdout
     assert "last-failover limit" in logged_out.stdout
+
+
+def test_fallback_row_reports_the_exhausted_login_too(tmp_path):
+    home = tmp_path / "home"
+    accounts = accounts_file(tmp_path, home, names=(".claude", ".claude-bots"))
+    write_claude(tmp_path, home)
+    log = home / ".config" / "kipi" / "claude-failover.jsonl"
+    log.parent.mkdir(parents=True)
+    log.write_text(json.dumps({
+        "account": "bots", "at": "2026-12-20T00:00:00Z", "caller": "test",
+        "rc": 0, "out": ["default"], "failover": "answered"}) + "\n")
+    proc = run_launchd(tmp_path, home, login_registry(accounts), accounts)
+    assert proc.returncode == 0, proc.stdout
+    default = next(line for line in proc.stdout.splitlines()
+                   if "login:default " in line)
+    bots = next(line for line in proc.stdout.splitlines()
+                if "login:bots " in line)
+    assert "last-failover limit" in default, default
+    assert "last-failover ok" in bots, bots
 
 
 def test_orphan_claude_login_dir_is_reported(tmp_path):
