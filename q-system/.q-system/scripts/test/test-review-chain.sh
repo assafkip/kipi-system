@@ -270,6 +270,32 @@ echo "credit" > "$WORK/mode..codex"; echo "reject" > "$WORK/mode..codex-alt"
 ! grep -q "context=kipi/reviewer-approved" "$WORK/api.calls" || fail "G7: reviewer-approved written for a head the primary never approved"
 ok "G7: second seat rejects a newer head -> the older head's record is untouched"
 
+# G9. --gate-only (ASK-7787): cap-ladder.py's risk_sweep re-runs the gate on a held head with
+# no model call. The recorded approval of the head goes through the one status writer, and the
+# risk hold holds it again (pending, never success on one signal).
+echo "automation/com.kipi.example-job.plist" > "$WORK/names"
+run_case ok credit fail
+: > "$WORK/api.calls"; : > "$WORK/codex.calls"; : > "$WORK/claude.calls"; : > "$WORK/aws.calls"
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+    bash "$AGENT" 1 --gate-only --post ) > "$WORK/out.g9" 2>&1
+grep -q "gate only: the recorded verdict" "$WORK/out.g9" || fail "G9: --gate-only did not read the head's record:
+$(tail -8 "$WORK/out.g9")"
+[ ! -s "$WORK/codex.calls" ] && [ ! -s "$WORK/claude.calls" ] && [ ! -s "$WORK/aws.calls" ] \
+  || fail "G9: --gate-only called a model: $(cat "$WORK"/codex.calls "$WORK"/claude.calls "$WORK"/aws.calls)"
+[ "$(status_of)" = "state=pending" ] || fail "G9: a held head got $(status_of) from --gate-only, want pending"
+grep -q "risk hold" "$WORK/out.g9" || fail "G9: the risk hold did not evaluate the head:
+$(tail -8 "$WORK/out.g9")"
+ok "G9: --gate-only posts the head's recorded approval through the risk hold, no model call"
+# G9b. The head moved past the record: nothing is posted.
+echo "MOVED" >> "$WORK/skel/FILE.txt"; G -C "$WORK/skel" commit -q -am moved
+git -C "$WORK/skel" rev-parse HEAD > "$WORK/head"
+: > "$WORK/api.calls"
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+    bash "$AGENT" 1 --gate-only --post ) > "$WORK/out.g9b" 2>&1
+grep -q "nothing posted, no model call" "$WORK/out.g9b" || fail "G9b: no refusal line: $(tail -5 "$WORK/out.g9b")"
+grep -q "statuses" "$WORK/api.calls" && fail "G9b: --gate-only posted a status for a head no record approves"
+ok "G9b: --gate-only on a head the record does not approve posts nothing"
+
 # G8. The gate's own files are HIGH risk (ASK-7787): #1413 and #1422 changed
 # cap-ladder.py and merged on one model's approval. A neighbour script stays normal.
 for gp in review-tier.py review-risk-lib.sh approved_waits.py arm-automerge.sh cap-ladder.py pr-owner.py; do

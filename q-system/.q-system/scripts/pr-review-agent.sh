@@ -232,7 +232,7 @@ review_lean_args "$SCRIPT_DIR"
 # gates every PR in the repo.
 PR=""; ISSUE=""; POST=0; ENGINE="${KIPI_REVIEW_ENGINE:-claude}"; TARGET_REPO_ARG=""
 REVIEW_BASE_ARG=""; DELTA=1; FULL=0; BASE_FLAG=0
-REPLAY=0; REPLAY_HEAD=""; REPLAY_ROUND=""; REPLAY_OUT=""; REPLAY_BEFORE=""
+REPLAY=0; REPLAY_HEAD=""; REPLAY_ROUND=""; REPLAY_OUT=""; REPLAY_BEFORE=""; GATE_ONLY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --issue)  shift; ISSUE="${1:-}" ;;
@@ -254,6 +254,9 @@ while [ $# -gt 0 ]; do
     # reviewed and got the verdict and the commit status.
     --repo)   shift; TARGET_REPO_ARG="${1:-}" ;;
     --post)   POST=1 ;;
+    # Re-run the gate on the head's RECORDED verdict, never a model (ASK-7787): cap-ladder.py's
+    # risk_sweep, for a held head whose second seat died or was refused. See below.
+    --gate-only) GATE_ONLY=1 ;;
     # REPLAY (ASK-6627 job 1): re-run the reviewer on a FROZEN past commit to
     # compare two prompts. Writes only --replay-out and <out>.json. No status, no
     # comment, no verdict record, no round-counted file, no cap, no spillover.
@@ -893,6 +896,36 @@ fi
 # record is NOT rewritten here. Placed BEFORE the cap check on purpose: an update-branch merge
 # after the round-3 approval is the case this exists for. --full, --base and a reopen never
 # carry: each asks for a read.
+# --gate-only (ASK-7787): the one evaluation of a held head that spends no round and calls no
+# model. It posts this engine's recorded approval of the CURRENT head through
+# post_reviewer_status, the one writer of the gate; a HIGH change then goes through risk_hold,
+# which restarts a dead seat (two-start rule) or makes the seat's refusal stand. Anything else
+# (no record, another head, not usable, not an approval) posts nothing. Before this, only a
+# full reviewer run re-evaluated a held head, and nothing scheduled one: PR 1416 merged only
+# after a lane ran the reviewer by hand.
+if [ "$GATE_ONLY" = "1" ]; then
+  [ "$REPLAY" = "1" ] && { echo "REFUSING: --gate-only and --replay contradict each other." >&2; exit 2; }
+  _go_rec="$(verdict_record_path "$VERDICT_DIR" "$REVIEW_SLUG" "$PR")"
+  _go_fields="$(python3 -c 'import json,sys
+try:
+    d=json.load(open(sys.argv[1]))
+    print("\t".join(["1" if d.get("usable") is True else "0", d.get("verdict","") or "-", d.get("head_sha","") or "-", "1" if d.get("degraded") is True else "0", d.get("review_base","") or ""]))
+except Exception: print("0")' "$_go_rec" 2>/dev/null || echo 0)"
+  IFS=$'\t' read -r _go_usable _go_verdict _go_head _go_degraded _go_base <<<"$_go_fields"
+  case "${_go_verdict:-}" in "APPROVE"|"APPROVE WITH NITS") _go_ok=1 ;; *) _go_ok=0 ;; esac
+  if [ "${_go_usable:-0}" = "1" ] && [ "$_go_ok" = "1" ] && [ -n "$HEAD_SHA" ] && [ "${_go_head:-}" = "$HEAD_SHA" ]; then
+    echo "  gate only: the recorded verdict for PR #$PR is a usable $_go_verdict on the current head ${HEAD_SHA:0:12}. No model call made."
+    if [ "$POST" = "1" ]; then
+      DEGRADED="${_go_degraded:-0}"; REVIEW_BASE="${_go_base:-}"
+      post_reviewer_status "$HEAD_SHA" "$_go_verdict" ""
+    else
+      echo "  dry run: --post would post the recorded verdict ($_go_verdict) as $STATUS_CONTEXT on ${HEAD_SHA:0:12}"
+    fi
+  else
+    echo "  gate only: no usable approval of the current head ${HEAD_SHA:0:12} in $(basename "$_go_rec") (verdict ${_go_verdict:--}, head ${_go_head:0:12}); nothing posted, no model call."
+  fi
+  exit 0
+fi
 CARRY_FROM=""
 if [ "$FULL" = "0" ] && [ -z "$REVIEW_BASE_ARG" ] && [ -z "$REOPEN_OF" ] && [ -n "$HEAD_SHA" ]; then
   _cr_rec="$(verdict_record_path "$VERDICT_DIR" "$REVIEW_SLUG" "$PR")"
