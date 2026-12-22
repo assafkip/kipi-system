@@ -775,7 +775,8 @@ class FloorFilesNoTicket(unittest.TestCase):
         self.dj.free_gb = lambda path: free
 
         def rule(ctx, r):
-            ctx.errors += errors
+            for i in range(errors):
+                ctx.fail(r.name, os.path.join(self.tmp, "home", "x%d" % i), "denied")
         self.dj.run_rule = rule
         try:
             args = argparse.Namespace(floor_gb=5.0, opencode=False, json=False)
@@ -1379,3 +1380,250 @@ class LowDiskRun(unittest.TestCase):
         self.assertNotIn(d, self.janitor("--dry"))
         self.assertIn(d, self.janitor("--dry", "--low-disk"))
         self.assertTrue(os.path.exists(d))
+
+
+class LockedAndGitLeftovers(unittest.TestCase):
+    """ASK-7790, what the check of PR 1476 found. A killed test-kipi-update-safety.sh
+    leaves tmp.X/inst/projects/nested/locked at mode 000; the low-disk run could not
+    delete it, exited 1 and sent Sana a delete-error alert each time it tried."""
+
+    HOUR = 3600.0
+    made = LowDiskRun.made
+
+    def setUp(self):
+        LowDiskRun.setUp(self)
+        self.sent = os.path.join(self.e.home, "sent.txt")
+        scripts = os.path.join(self.e.home, "stubrepo", "q-system", ".q-system", "scripts")
+        os.makedirs(scripts)
+        self.stub = os.path.join(scripts, "slack-notify.sh")
+        self.stub_exits(0)
+
+    def stub_exits(self, code):
+        with open(self.stub, "w") as fh:
+            fh.write('printf "%%s\\n" "$1" >> "%s"\nexit %d\n' % (self.sent, code))
+
+    def run_low(self, ahead_h=0.0, argv=("--floor-check",)):
+        """The real path with a stub alert script. Returns (exit code, stdout)."""
+        env = dict(os.environ, JANITOR_HOME=self.e.home, JANITOR_TMPBASE=self.e.tmpbase,
+                   JANITOR_SYSTMP=self.e.systmp, JANITOR_CLAUDETMP=self.e.claude, JANITOR_LIVE="[]",
+                   JANITOR_FREE_GB="8", JANITOR_NOW=str(time.time() + ahead_h * self.HOUR),
+                   JANITOR_REPO=os.path.join(self.e.home, "stubrepo"), JANITOR_NO_OPENFILES="1",
+                   JANITOR_NO_UV="1", KIPI_WORKTREE_REAPER_CONFIG=self.cfg)
+        for k in ("JANITOR_LOG", "JANITOR_NO_NOTIFY"):
+            env.pop(k, None)
+        r = subprocess.run([sys.executable, SCRIPT] + list(argv), capture_output=True, text=True,
+                           env=env, timeout=120)
+        return r.returncode, r.stdout
+
+    def alerts(self):
+        if not os.path.exists(self.sent):
+            return []
+        with open(self.sent) as fh:
+            return fh.read().splitlines()
+
+    def locked(self, name, inside=()):
+        """The leftover as found: inst/projects/nested/locked at mode 000, no .git."""
+        d = self.made(name, 7, files=("inst/q-system/tracked.md",))
+        lock = os.path.join(d, "inst", "projects", "nested", "locked")
+        os.makedirs(lock)
+        for f in inside:
+            os.makedirs(os.path.dirname(os.path.join(lock, f)), exist_ok=True)
+            with open(os.path.join(lock, f), "w") as fh:
+                fh.write("x")
+        age(d, 7)
+        os.chmod(lock, 0)
+        self.addCleanup(lambda: os.path.isdir(lock) and os.chmod(lock, 0o700))
+        return d, lock
+
+    def undeletable(self, name):
+        """A folder that stays: its parent refuses the unlink. No unlock reaches a
+        rule's parent, so this is a failure the janitor cannot fix itself."""
+        d = self.made(name, 7)
+        os.chmod(self.e.T, 0o555)
+        self.addCleanup(os.chmod, self.e.T, 0o755)
+        return d
+
+    # -- F1: the locked folder
+
+    def test_a_locked_leftover_goes_and_nobody_is_paged(self):
+        for i, name in enumerate(("tmp.8LWc55wJFS", "tmp7iqnmf83", "mcpsql-k3v9x2ab")):
+            d, _ = self.locked(name, inside=("deep/f",) if i else ())
+            code, out = self.run_low(ahead_h=2 * i)
+            self.assertFalse(os.path.exists(d), out)
+            self.assertEqual((code, self.alerts()), (0, []))
+
+    def test_a_git_hidden_in_a_locked_folder_is_kept_and_locked_again(self):
+        _, lock = self.locked("tmp.8LWc55wJFS", inside=("repo/.git/HEAD", "repo/work.txt"))
+        code, _ = self.run_low()
+        self.assertEqual(os.stat(lock).st_mode & 0o777, 0, "its mode was not put back")
+        os.chmod(lock, 0o700)
+        self.assertTrue(os.path.exists(os.path.join(lock, "repo", "work.txt")))
+        self.assertEqual((code, self.alerts()), (0, []))
+
+    def test_nothing_is_unlocked_beside_a_visible_git(self):
+        # tmp-mkdtemp passes a test's own repo, so the .git check here is the unlock's own.
+        d, lock = self.locked("tmp7iqnmf83")
+        git("init", "-q", os.path.join(d, "repo"))
+        age(d, 7)
+        before = os.stat(lock).st_ctime_ns
+        code, _ = self.run_low()
+        self.assertTrue(os.path.exists(os.path.join(d, "repo", ".git")))
+        self.assertEqual(os.stat(lock).st_ctime_ns, before, "it was unlocked")
+        self.assertEqual((code, self.alerts()), (0, []))
+
+    def test_a_young_file_in_a_locked_folder_keeps_it(self):
+        _, lock = self.locked("tmp.8LWc55wJFS", inside=("sub/build.log",))
+        os.chmod(lock, 0o700)
+        os.utime(os.path.join(lock, "sub", "build.log"))
+        os.chmod(lock, 0)
+        self.run_low()
+        self.assertEqual(os.stat(lock).st_mode & 0o777, 0, "its mode was not put back")
+
+    def test_the_unlock_never_follows_a_link(self):
+        out = os.path.join(self.e.home, "outside")
+        os.makedirs(out)
+        os.chmod(out, 0o500)
+        d, _ = self.locked("tmp.8LWc55wJFS")
+        os.symlink(out, os.path.join(d, "inst", "link"))
+        age(d, 7)
+        self.run_low()
+        self.assertFalse(os.path.exists(d))
+        self.assertEqual(os.stat(out).st_mode & 0o777, 0o500)
+
+    # -- F1: one alert for one path
+
+    def test_a_path_that_keeps_failing_is_one_alert(self):
+        d = self.undeletable("tmp.8LWc55wJFS")
+        runs = [self.run_low(ahead_h=h) for h in (0, 7, 14)]
+        self.assertTrue(os.path.exists(d))
+        self.assertEqual(len(self.alerts()), 1, self.alerts())
+        self.assertIn(d, self.alerts()[0])
+        self.assertEqual([c for c, _ in runs], [0, 0, 0], "launchd-health files a second ticket on exit 1")
+        for _, out in runs:
+            self.assertIn("1 delete errors", out.splitlines()[0])
+
+    def test_a_second_path_is_a_second_alert_and_a_gone_one_is_forgotten(self):
+        self.undeletable("tmp.8LWc55wJFS")
+        self.run_low()
+        os.chmod(self.e.T, 0o755)
+        new = self.undeletable("tmp.2WRzML9e8R")
+        self.run_low(ahead_h=7)
+        self.assertEqual(len(self.alerts()), 2, self.alerts())
+        self.assertIn(new, self.alerts()[1])
+        os.chmod(self.e.T, 0o755)
+        self.run_low(ahead_h=14)
+        self.undeletable("tmp.8LWc55wJFS")
+        self.run_low(ahead_h=21)
+        self.assertEqual(len(self.alerts()), 3, "the same name failing again later is a new failure")
+
+    def test_an_alert_that_did_not_go_out_is_sent_again_and_exits_1(self):
+        self.undeletable("tmp.8LWc55wJFS")
+        self.stub_exits(1)
+        self.assertEqual(self.run_low()[0], 1)
+        self.stub_exits(0)
+        self.assertEqual(self.run_low(ahead_h=7)[0], 0)
+        self.assertEqual(len(self.alerts()), 2)
+
+    def test_a_clean_run_in_between_never_hides_a_failure_nobody_heard(self):
+        # PR 1478 review: alert P; P goes; P fails again and the alert does not go out;
+        # a run that never looks at P; P fails once more. It must be said, not swallowed.
+        self.undeletable("tmp.8LWc55wJFS")
+        self.assertEqual(self.run_low()[0], 0)
+        os.chmod(self.e.T, 0o755)
+        self.run_low(ahead_h=7)
+        d = self.undeletable("tmp.8LWc55wJFS")
+        self.stub_exits(1)
+        self.assertEqual(self.run_low(ahead_h=14)[0], 1)
+        self.assertEqual(self.run_low(ahead_h=15, argv=("--apply", "--rules", "npx-cache"))[0], 0)
+        self.assertEqual(self.run_low(ahead_h=21)[0], 1, "still failing, still unheard")
+        self.stub_exits(0)
+        self.assertEqual(self.run_low(ahead_h=28)[0], 0)
+        self.assertEqual(self.run_low(ahead_h=35)[0], 0)
+        self.assertTrue(os.path.exists(d))
+        self.assertEqual(len(self.alerts()), 4, "one heard, two that did not go out, one heard")
+
+    # -- F2: the fleet's unit
+
+    def test_free_space_is_counted_as_the_fleet_counts_it(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("dj_units", SCRIPT)
+        dj = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(dj)
+        # 5.2e9 bytes: the fleet reads 4.84 and has stopped.
+        real, fake = dj.shutil.disk_usage, type("U", (), {"free": int(5.2e9)})
+        old = os.environ.pop("JANITOR_FREE_GB", None)
+        dj.shutil.disk_usage = lambda path: fake
+        try:
+            fleet = dj._fleet_floor()[1].free_gb("/")
+            self.assertLess(fleet, 5)
+            self.assertEqual(dj.free_gb("/"), fleet)
+            seen = []
+            stub = type("R", (), {"free_gb": staticmethod(lambda p: seen.append(p) or 1.5)})
+            dj._fleet_floor = lambda: (None, stub)
+            self.assertEqual((dj.free_gb("/x"), seen), (1.5, ["/x"]), "read from the fleet's module")
+
+            def gone():
+                raise OSError("no module")
+            dj._fleet_floor = gone
+            self.assertAlmostEqual(dj.free_gb("/"), fleet, msg="the fallback counts the same")
+        finally:
+            dj.shutil.disk_usage = real
+            if old is not None:
+                os.environ["JANITOR_FREE_GB"] = old
+
+    # -- F4: entries that hold a .git
+
+    def oc_clone(self, name):
+        c = os.path.join(self.oc, name)
+        git("clone", "-q", self.e.repo, c)
+        return c
+
+    def test_an_opencode_git_folder_with_no_file_in_it_is_not_a_repo(self):
+        # Three of the four on 2026-12-22: .git/hooks and .git/info, both empty.
+        d = os.path.join(self.oc, "salvage.VOkiCs")
+        os.makedirs(os.path.join(d, ".git", "hooks"))
+        self.run_low(ahead_h=7)
+        self.assertFalse(os.path.exists(d))
+
+    def test_a_clean_pushed_opencode_clone_goes_after_a_day_not_six_hours(self):
+        d = self.oc_clone("robin")
+        self.run_low(ahead_h=20)
+        self.assertTrue(os.path.exists(d))
+        self.run_low(ahead_h=25)
+        self.assertFalse(os.path.exists(d))
+
+    def test_opencode_git_work_is_kept_and_named(self):
+        dirty = self.oc_clone("dirty")
+        with open(os.path.join(dirty, "new.py"), "w") as fh:
+            fh.write("x")
+        ahead = self.oc_clone("ahead")
+        git("checkout", "-q", "-b", "local", cwd=ahead)
+        git("commit", "-q", "--allow-empty", "-m", "mine", cwd=ahead)
+        git("checkout", "-q", "main", cwd=ahead)
+        stash = self.oc_clone("stash")
+        with open(os.path.join(stash, "a.txt"), "w") as fh:
+            fh.write("changed")
+        git("stash", "-q", cwd=stash)
+        pack = self.made("opencode/salvage2.8ly9o0", 0, files=(".git/objects/pack/p.pack",))
+        inner = os.path.join(self.oc, "inner")     # its remote is in the entry itself
+        git("clone", "-q", "--bare", self.e.repo, os.path.join(inner, "o.git"))
+        git("clone", "-q", os.path.join(inner, "o.git"), os.path.join(inner, "w"))
+        # Clean and pushed, so only its registration in a repo elsewhere can keep it.
+        main = os.path.join(self.e.home, "main")
+        git("clone", "-q", self.e.repo, main)
+        wt = os.path.join(self.oc, "wt")
+        git("worktree", "add", "-q", "--detach", wt, "HEAD", cwd=main)
+        for argv in (("--floor-check",), ("--apply",)):
+            line = self.run_low(ahead_h=30, argv=argv)[1].splitlines()[0]
+            for d in (dirty, ahead, stash, pack, inner, wt):
+                self.assertTrue(os.path.exists(d), d)
+            self.assertIn("kept for git: 6 (", line)
+
+    def test_the_daily_run_keeps_a_registered_worktree_in_a_python_temp_dir(self):
+        wt = os.path.join(self.e.T, "tmp7iqnmf83", "wt")
+        os.makedirs(os.path.dirname(wt))
+        git("worktree", "add", "-q", "--detach", wt, "HEAD", cwd=self.e.repo)
+        age(os.path.dirname(wt), 30)
+        out = self.run_low(argv=("--apply",))[1]
+        self.assertTrue(os.path.exists(os.path.join(wt, "a.txt")))
+        self.assertIn("kept for git: 1 (", out.splitlines()[0])

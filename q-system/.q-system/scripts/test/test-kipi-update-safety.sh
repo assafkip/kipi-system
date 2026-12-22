@@ -424,6 +424,9 @@ mkdir -p "$I7/projects/nested/locked" && chmod 000 "$I7/projects/nested/locked"
 trap 'chmod 755 "$I7/projects/nested/locked" 2>/dev/null || true' EXIT
 
 OUT7="$(bash "$SK7/kipi-update.sh" --dry-run --only parentinst 2>&1 || true)"
+# Open it as soon as the run that needs it shut is over, not only in the trap: a kill -9
+# skips the trap, and disk_janitor.py then met a folder it could not delete (ASK-7790).
+chmod 755 "$I7/projects/nested/locked"
 echo "$OUT7" | grep -q "could not create disposable dry-run model" && \
   fail "the dry-run model descended into a nested repository and failed on it: $OUT7"
 echo "$OUT7" | grep -q "nested repositor" || \
