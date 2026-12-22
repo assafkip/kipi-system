@@ -170,7 +170,7 @@ def test_a_red_nightly_is_reported(tmp_path):
     p, alerts = _run(tmp_path, t, "--no-local")
     rep = json.loads(p.stdout)
     assert rep["red_nightlies"] == [{"repo": "app", "door": ".github/workflows/nightly.yml",
-                                     "run": 33, "conclusion": "failure", "failed": None}]
+                                     "run": 33, "conclusion": "failure", "suite": True, "failed": None}]
     assert _reds(alerts) == [
         "nightly red: app nightly full suite failed, main is red: .github/workflows/nightly.yml "
         "scheduled run 33 (failure), failing ids unknown: log not read. Reproduce one: "
@@ -377,6 +377,37 @@ def test_local_hook_door_only_in_the_owners_checkouts(tmp_path):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q", *sys.argv[1:]]))
+
+
+def test_a_failed_heartbeat_is_not_sent_as_a_red_main(tmp_path):
+    """End to end on a repo whose scheduled workflow is this repo's real heartbeat.yml."""
+    text = (SCRIPT.parents[3] / ".github" / "workflows" / "heartbeat.yml").read_text()
+
+    def night(run, conclusion):
+        t = _red_table(run, None, conclusion=conclusion)
+        for key, (rc, out) in list(t.items()):
+            if "contents/.github/workflows/nightly.yml" in key:
+                t[key] = [0, json.dumps(_b64(text))]
+        return t
+    _, a1 = _run(tmp_path, night(33, "failure"), "--no-local")
+    assert not _reds(a1)
+    (line,) = [a for a in a1 if a.startswith("scheduled red: app nightly workflow failed")]
+    assert "main is red" not in line and "gh run view 33 -R acme/app --log-failed" in line
+    _, a2 = _run(tmp_path, night(34, "success"), "--no-local")
+    assert [a for a in a2 if a.startswith("--recovered scheduled red: app nightly workflow green again")], a2
+
+
+def test_only_a_suite_workflow_is_a_red_main(tmp_path):
+    """This repo's own heartbeat.yml (no suite) and gates.yml (the nightly gate), real text."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("scan_suite", SCRIPT)
+    scan = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(scan)
+    wf = SCRIPT.parents[3] / ".github" / "workflows"
+    assert scan.runs_suite((wf / "gates.yml").read_text())
+    assert not scan.runs_suite((wf / "heartbeat.yml").read_text())
+    deadman = "on:\n  workflow_dispatch: {}  # lets him run the check on demand to test\n"
+    assert not scan.runs_suite(deadman)
 
 
 def test_a_red_line_is_labelled_and_routed_to_its_repo(tmp_path, monkeypatch):

@@ -110,10 +110,13 @@ class FakeLinear:
             if "description" in variables["input"]:
                 self.description = variables["input"]["description"]
             if "stateId" in variables["input"]:
-                self.state_type = "completed"
+                self.state_type = {"done": "completed"}.get(variables["input"]["stateId"],
+                                                            variables["input"]["stateId"])
             return {"issueUpdate": {"success": True}}
         if query == self.TEAM_STATES_QUERY:
-            return {"team": {"states": {"nodes": [{"id": "done", "type": "completed", "position": 1}]}}}
+            return {"team": {"states": {"nodes": [{"id": "todo", "type": "unstarted", "position": 1},
+                                                   {"id": "done", "type": "completed", "position": 3},
+                                                   {"id": "backlog", "type": "backlog", "position": 0}]}}}
         if query == mod.PROJECTS_QUERY:
             return {"team": {"projects": {"nodes": [{"id": "p-kipi", "name": "kipi-system"},
                                                     {"id": "p-chief", "name": "chief"}]}}}
@@ -161,6 +164,7 @@ def test_the_old_ticket_becomes_one_a_worker_can_pick(fake):
     assert _worker_picks(fake.description, ["owner:sana"])
     assert fake.updates[0]["removedLabelIds"] == ["l-triage", "l-held"]
     assert fake.updates[0]["projectId"] == "p-chief"
+    assert fake.updates[0]["title"] == "[chief] nightly red: chief validate full suite failed, main is red"
     mod.file_alert(NIGHT_1221, now=2000.0)
     assert set(fake.updates[1]) == {"description"}, "a later rewrite never re-routes the ticket"
     assert fake.description.count("## Definition of Ready") == 1
@@ -221,6 +225,44 @@ def test_the_green_line_closes_the_ticket(fake):
     code, line = mod.recover_alert(GREEN, "scheduled run concluded success", now=2000.0)
     assert code == mod.EXIT_OK and "closed ASK-7108 on recovery" in line, line
     assert fake.state_type == "completed"
+
+
+def test_red_green_red_is_one_ticket_that_reopens(fake):
+    """PR #1470 second seat: a flapping nightly filed one permanent ticket per red night."""
+    for night in range(4):
+        code, line = mod.file_alert(NIGHT_1222, now=1000.0 + night * 200000)
+        assert code == mod.EXIT_OK and fake.created == 0 and fake.state_type == "backlog", line
+        assert ("(reopened)" in line) == (night > 0), line
+        mod.recover_alert(GREEN, "scheduled run concluded success", now=2000.0 + night * 200000)
+        assert fake.state_type == "completed"
+
+
+def test_a_red_after_a_builder_closed_it_is_a_fresh_ticket(fake, monkeypatch):
+    """The control: only --recovered's own close is undone."""
+    mod.file_alert(NIGHT_1222, now=1000.0)
+    fake.state_type = "completed"
+    monkeypatch.setattr(mod, "_create_own_ticket", lambda m, fp, ln, now: (mod.EXIT_OK, "filed ASK-9999"))
+    assert mod.file_alert(NIGHT_1221, now=2000.0)[1] == "filed ASK-9999"
+
+
+def test_the_reopen_is_spent_once(fake, monkeypatch):
+    """Reopened, then closed by a builder: the next red is a fresh ticket again."""
+    mod.file_alert(NIGHT_1222, now=1000.0)
+    mod.recover_alert(GREEN, "ok", now=2000.0)
+    mod.file_alert(NIGHT_1222, now=3000.0)
+    fake.state_type = "completed"
+    monkeypatch.setattr(mod, "_create_own_ticket", lambda m, fp, ln, now: (mod.EXIT_OK, "filed ASK-9999"))
+    assert mod.file_alert(NIGHT_1222, now=4000.0)[1] == "filed ASK-9999"
+
+
+def test_a_scheduled_workflow_with_no_suite_is_an_ordinary_alert():
+    r = {"repo": "app", "door": ".github/workflows/heartbeat.yml", "run": 902,
+         "conclusion": "failure", "failed": [], "suite": False}
+    red, green = "[app] " + scan.red_line("acme", r), "[app] " + scan.green_line("acme", r)
+    assert "main is red" not in red and mod.budget_class(red) == "budgeted"
+    assert "Definition of Ready" not in mod._alert_description(red, "f")
+    assert mod.fingerprint(red) == mod.fingerprint(green)
+    assert mod.fingerprint(red) == mod.fingerprint("[app] " + scan.red_line("acme", {**r, "run": 903}))
 
 
 def test_a_closed_successor_files_one_fresh_ticket_not_one_a_night(fake, monkeypatch):

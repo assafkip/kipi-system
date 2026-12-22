@@ -147,7 +147,7 @@ def scan_ci(owner: str) -> tuple[list[dict], int, list[dict], list[dict], int, l
             if fsd.runs_on_pr_or_push(text) and ids.get(path):
                 slow += slow_steps(owner, name, path, ids[path])
             if "schedule" in fsd.triggers(text) and ids.get(path):
-                red += red_nightly(owner, name, path, ids[path], green)
+                red += red_nightly(owner, name, path, ids[path], green, runs_suite(text))
     # PR #493 review: the repo count is fixed before any workflow is fetched, so
     # a scan whose every read failed still said "0 open". Zero workflows read is
     # a scanner that saw nothing.
@@ -156,7 +156,17 @@ def scan_ci(owner: str) -> tuple[list[dict], int, list[dict], list[dict], int, l
     return doors, len(repos), slow, red, read_ok, green
 
 
-def red_nightly(owner: str, repo: str, path: str, wid, green: list | None = None) -> list[dict]:
+def runs_suite(text: str) -> bool:
+    """True when the workflow has a test or gate step. A scheduled deadman or
+    heartbeat that failed is not a red main (PR #1470 second seat): only a suite's
+    red is filed as one. Comments are cut first: a podcast deadman says "on demand
+    to test" in one."""
+    code = re.sub(r"(?m)\s#.*$", "", fsd.code_lines(text))
+    return bool(TESTLIKE.search(code))
+
+
+def red_nightly(owner: str, repo: str, path: str, wid, green: list | None = None,
+                suite: bool = True) -> list[dict]:
     """The nightly is the ONE place the full suite runs, so its result needs a
     reader (cole-gtm PR #16 review: nothing read it). The last completed
     scheduled run, if it did not succeed, is reported here; a green one goes to
@@ -167,10 +177,10 @@ def red_nightly(owner: str, repo: str, path: str, wid, green: list | None = None
     for run in runs.get("workflow_runs", [])[:1]:
         if run.get("conclusion") not in ("success", "skipped"):
             out.append({"repo": repo, "door": path, "run": run["id"],
-                        "conclusion": run.get("conclusion"),
+                        "conclusion": run.get("conclusion"), "suite": suite,
                         "failed": failed_tests(owner, repo, run["id"])})
         elif run.get("conclusion") == "success" and green is not None:
-            green.append({"repo": repo, "door": path, "run": run["id"]})
+            green.append({"repo": repo, "door": path, "run": run["id"], "suite": suite})
     return out
 
 
@@ -219,6 +229,8 @@ def carry_failed(red: list[dict], prev: dict | None) -> None:
 # new failing set is a repeat on the same ticket, and "main is red" is a
 # _BUDGET_EXEMPT class, so the queue line never digests it.
 def nightly_head(r: dict) -> str:
+    if not r.get("suite", True):
+        return f"scheduled red: {r['repo']} {Path(r['door']).stem} workflow"
     return f"nightly red: {r['repo']} {Path(r['door']).stem} full suite"
 
 
@@ -227,6 +239,9 @@ def red_line(owner: str, r: dict, per_run: int = 8) -> str:
     reproduces one, which is what a builder starts from (ASK-7701)."""
     failed = r.get("failed")
     every = f"gh run view {r['run']} -R {owner}/{r['repo']} --log-failed"
+    if not r.get("suite", True):
+        return (f"{nightly_head(r)} failed: {r['door']} run {r['run']} ({r['conclusion']}). "
+                f"Read why: {every}.")
     if failed is None:
         names, repro = "log not read", every
     elif not failed:
