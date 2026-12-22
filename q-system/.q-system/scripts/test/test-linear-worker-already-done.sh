@@ -166,6 +166,13 @@ fi
 if printf '%s' "\$*" | grep -q 'ASK-826'; then
   printf '%s' "$LESSON_WONTFIX" > .sana-already-done
 fi
+# ASK-827 / 828 / 829: resumed on a closed PR's head (ASK-7814). 829 also commits.
+if printf '%s' "\$*" | grep -qE 'ASK-82[789]|ASK-830'; then
+  printf '%s' "$EVIDENCE" > .sana-already-done
+fi
+if printf '%s' "\$*" | grep -q 'ASK-829'; then
+  echo more > more.txt; git add more.txt; git commit --quiet -m "ASK-829 more work" >/dev/null 2>&1
+fi
 # ASK-822: the claim with NO evidence. Not a verified no-op.
 if printf '%s' "\$*" | grep -q 'ASK-822'; then
   : > .sana-already-done
@@ -175,6 +182,15 @@ SH
 cat > "$STUB/gh" <<'SH'
 #!/usr/bin/env bash
 # No PRs exist in this world: `pr create` is a no-op, `pr list` answers nothing.
+# Runs 9 to 12 set CLOSED_HEAD: one closed PR sits at that head of the ticket's branch.
+if [ -n "${CLOSED_HEAD:-}" ]; then
+  case "$*" in
+    *"/commits/"*) echo "$CLOSED_HEAD" ;;
+    *"/branches/"*) echo "$CLOSED_BRANCH" ;;
+    *"matching-refs"*) echo "refs/heads/$CLOSED_BRANCH" ;;
+    *"--state closed"*) printf '[{"number":1223,"headRefOid":"%s","headRefName":"%s","state":"CLOSED","mergedAt":null}]\n' "$CLOSED_HEAD" "$CLOSED_BRANCH" ;;
+  esac
+fi
 exit 0
 SH
 chmod +x "$STUB/claude" "$STUB/gh"
@@ -503,6 +519,70 @@ elif grep -q "ASK-826: .sana-already-done refused, a learned-lesson ticket never
   ok "a won't-fix prose claim never closes a lesson ticket, and the log names the PR to open"
 else
   bad "the won't-fix refusal says why" "Output: $(tr '\n' '|' <<<"$OUT8" | grep -o 'ASK-826[^|]*' | head -5 | tr '\n' '|')"
+fi
+
+# ============================================================================
+# RUNS 9 to 12 -- a tree resumed on a closed PR's head starts ahead of main (ASK-7814)
+# ============================================================================
+# ASK-2551, 2026-12-22 19:15Z: resumed at closed PR #1223's head 1e7434ec, the run
+# proved the work had merged as #1231, and "1 commit(s) ahead ... the diff wins".
+resumed_run() {  # resumed_run <n> <issue> <merged on main: yes (later) | earlier | no>
+  local n="$1" id="$2" low skel head
+  low="$(echo "$id" | tr 'A-Z' 'a-z')"
+  : > "$OPS"
+  printf '[%s]' "$(issue_json "$id")" > "$BOARD_FILE"
+  skel="$(new_skel "$WORK/run$n")"
+  git -C "$skel" checkout --quiet -b "sana/$low"
+  echo old > "$skel/old.txt"; git -C "$skel" add old.txt
+  GIT_COMMITTER_DATE="2026-12-15T21:28:40-08:00" git -C "$skel" commit --quiet -m "old work ($id)"
+  head="$(git -C "$skel" rev-parse HEAD)"
+  git -C "$skel" push --quiet origin "sana/$low" 2>/dev/null
+  git -C "$skel" checkout --quiet main 2>/dev/null || git -C "$skel" checkout --quiet master
+  if [ "$3" != "no" ]; then
+    echo merged > "$skel/merged.txt"; git -C "$skel" add merged.txt
+    GIT_COMMITTER_DATE="$([ "$3" = "yes" ] && echo 2026-12-16T02:36:12-08:00 || echo 2026-12-14T02:36:12-08:00)" git -C "$skel" commit --quiet -m "the recovered lane ($id) (#1231)"
+    git -C "$skel" push --quiet origin HEAD:main 2>/dev/null
+  else   # main moves on with another ticket's work, as it always does
+    echo other > "$skel/other.txt"; git -C "$skel" add other.txt
+    git -C "$skel" commit --quiet -m "another ticket (ASK-8280)"
+    git -C "$skel" push --quiet origin HEAD:main 2>/dev/null
+  fi
+  git -C "$skel" fetch --quiet origin
+  export CLOSED_HEAD="$head" CLOSED_BRANCH="sana/$low"
+  run_worker "$skel" "$WORK/state$n" "$WORK/run$n.out"
+  unset CLOSED_HEAD CLOSED_BRANCH
+  OUTR="$(cat "$WORK/run$n.out") $(cat "$WORK/state$n/linear-worker.log" 2>/dev/null)"
+  if grep -q "$id: no open PR; resuming on origin/sana/$low" <<<"$OUTR"; then
+    ok "self-test: $id resumed on the closed PR's head"
+  else
+    bad "self-test: $id resumed on the closed PR's head" "$(grep -a "$id" <<<"$OUTR" | tail -6 | cut -c1-260 | tr '\n' '|')"
+  fi
+}
+moved_done() { grep '"op": "issueUpdate"' "$OPS" | grep "$1" | grep -q 'sid-done'; }
+
+resumed_run 9 ASK-827 yes
+if moved_done ASK-827 && [ "$(att_count "$WORK/state9" ASK-827)" = "0" ]; then
+  ok "merged later under another branch, no new commit: the claim closes the ticket, no attempt charged"
+else
+  bad "a resumed no-op closes" "count=$(att_count "$WORK/state9" ASK-827); $(grep -o 'ASK-827: .sana-already-done[^|]*' <<<"$OUTR" | head -1)"
+fi
+resumed_run 10 ASK-828 no
+if moved_done ASK-828; then
+  bad "work that never merged is not already done" "THE DEFECT: the run read its own unmerged branch and closed the ticket"
+else
+  ok "no later commit on main for the ticket: the claim is still ignored"
+fi
+resumed_run 12 ASK-830 earlier
+if moved_done ASK-830; then
+  bad "a merge older than the closed head is not its merge" "THE DEFECT: an earlier part of the ticket closed it"
+else
+  ok "only an older commit on main for the ticket: the claim is still ignored"
+fi
+resumed_run 11 ASK-829 yes
+if moved_done ASK-829; then
+  bad "a resumed run that committed keeps its diff" "THE DEFECT: the claim beat a new commit"
+else
+  ok "a resumed run that added a commit: the diff still wins"
 fi
 
 echo
