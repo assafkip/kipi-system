@@ -38,6 +38,11 @@ export KIPI_ROUTE_SEAT=claude
 # exactly as before the fleet door. The door has its own suites
 # (test_fleet_api_credit.py, test-dispatch-api-key-gate.sh, test-worker-usage-brake.sh).
 export KIPI_FLEET_API_KEYS=0
+# THE LIGHT LANE IS OFF HERE (ASK-7490). The real reviewer in this suite sizes the REAL
+# checkout's diff. On a size S branch it took the light lane and polled the stubbed gh for
+# CI up to 1800s, so the suite hit its 600s limit twice on PR #1466. Every case here is
+# about a model review; the light lane has its own suite.
+export KIPI_REVIEW_LIGHT=0
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 LIB="$ROOT/q-system/.q-system/scripts/pr-verdict-lib.sh"
 . "$ROOT/q-system/.q-system/scripts/repo-slug-lib.sh"
