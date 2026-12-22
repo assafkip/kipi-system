@@ -474,6 +474,10 @@ check("a closed ticket is left alone",
 check("another mode's failure is not this mode's recovery",
       fh.close_recovered_sweep(True, linear=SweepBoard(), rows=[row(mode="dry", names=[INST], failed=1), r17],
                                log_block=log17)["closed"], 0)
+check("still failing in another mode's latest sweep closes nothing (the key has no mode)",
+      fh.close_recovered_sweep(True, linear=SweepBoard(),
+                               rows=[fail18, row(mode="dry", updated=13, failed=1, names=[INST]), r17],
+                               log_block=log17)["closed"], 0)
 check("a test without an injected linear never reaches Linear",
       fh.close_recovered_sweep(True, rows=[fail18, r17], log_block=log17).get("skipped"),
       "test run without an injected linear")

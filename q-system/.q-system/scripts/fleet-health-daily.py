@@ -3270,7 +3270,10 @@ def close_recovered_sweep(apply: bool, filer: str = "fleet-health-daily.py", lin
         return result
     latest = rows[-1]
     same_mode = [r for r in rows[:-1] if r.get("mode") == latest.get("mode")]
-    failing_now = set(latest.get("failed_names") or [])
+    # The ticket key has no mode, so an instance still failing in ANOTHER mode's
+    # latest sweep keeps it open; closing would only flap it (PR 1449 review r1).
+    last_by_mode = {r.get("mode"): r for r in rows}
+    failing_now = {n for r in last_by_mode.values() for n in (r.get("failed_names") or [])}
     earlier = {n for r in same_mode for n in (r.get("failed_names") or [])} - failing_now
     if not earlier:
         return result
