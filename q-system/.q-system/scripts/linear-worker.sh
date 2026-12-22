@@ -2979,6 +2979,13 @@ try:
     spec = importlib.util.spec_from_file_location("cap_ladder", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    # NO REMOTE BRANCH IS NOT A FAULT (PR #1440 second seat, major): a first push
+    # that failed leaves none, gh answers 404, and reading that as a fault parked
+    # the ticket under env_halt forever. No branch means no PR can open at any
+    # head: gh pr create fails as it did before, and that run is charged.
+    rc, out = mod.run(mod.GH + ["api", f"repos/{slug}/branches/{branch}", "--jq", ".name"])
+    if rc != 0 and ("HTTP 404" in out or "Branch not found" in out or "Not Found" in out):
+        sys.exit(0)
     got = mod.reviewed_head_pr(slug, branch)
 except Exception as e:  # a broken read is not "no closed PR"
     print("the closed-head check could not run (%s)" % type(e).__name__)

@@ -39,7 +39,12 @@ cat > "$STUBS/gh" <<'GH'
 printf '%s\n' "$*" >> "$GH_CALLS"
 [ "${GH_FAIL:-0}" = "1" ] && { echo "gh: HTTP 502" >&2; exit 1; }
 case "$*" in
-  *"commits/sana/ask-7323"*)            cat "$REMOTE_HEAD_FILE" ;;
+  *"branches/sana/ask-7323"*)
+    if [ "${NO_BRANCH:-0}" = "1" ]; then echo '{"message":"Branch not found","status":"404"}'; echo "gh: Branch not found (HTTP 404)" >&2; exit 1; fi
+    echo sana/ask-7323 ;;
+  *"commits/sana/ask-7323"*)
+    if [ "${NO_BRANCH:-0}" = "1" ]; then echo "gh: No commit found for SHA: sana/ask-7323 (HTTP 422)" >&2; exit 1; fi
+    cat "$REMOTE_HEAD_FILE" ;;
   *"matching-refs/heads/sana/ask-7323"*) echo "refs/heads/sana/ask-7323" ;;
   *"pr list"*"--state closed"*)          cat "$CLOSED_FILE" ;;
 esac
@@ -68,6 +73,13 @@ why="$(closed_head_why sana/ask-7323)"; rc=$?
 
 why="$(GH_FAIL=1 closed_head_why sana/ask-7323)"; rc=$?
 [ "$rc" != "0" ] && [ -n "$why" ] && ok "3. a gh fault opens nothing and says so" || bad "3. a gh fault fails closed" "rc=$rc why='$why'"
+
+# 3c. A first push that failed leaves no remote branch: gh answers 404. That is
+# not a fault (PR #1440 second seat): no PR can open, gh pr create fails as it
+# always did, and the run is charged. Reading it as a fault parked it forever.
+why="$(NO_BRANCH=1 closed_head_why sana/ask-7323)"; rc=$?
+[ "$rc" = "0" ] && [ -z "$why" ] && ok "3c. no remote branch is no closed head (charged as before, never env_halt)" \
+  || bad "3c. a missing remote branch is not a fault" "rc=$rc why='$why'"
 
 mkdir -p "$WORK/broken"; printf 'raise ImportError("fixture: a ladder that cannot load")\n' > "$WORK/broken/cap-ladder.py"
 why="$(SCRIPT_DIR="$WORK/broken" closed_head_why sana/ask-7323)"; rc=$?
