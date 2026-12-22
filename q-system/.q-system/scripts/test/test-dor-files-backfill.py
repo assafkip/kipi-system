@@ -351,7 +351,8 @@ else:
 
 print("== the nightly job runs the backfill in apply mode")
 # PR #1226 review r1, major 1. com.kipi.linear-dor.plist runs
-# `./kipi dor --limit 8 --apply --heartbeat`, so --apply is the THIRD argument and
+# `./kipi dor --limit 40 --apply --heartbeat` (8 until the founder ruling of
+# 2026-12-21, ASK-7444, removed the nightly cap), so --apply is the THIRD argument and
 # the `$1`/`$2` test in the dor branch never saw it: the scheduled sweep ran dry
 # every night and still exited 0. --limit was not forwarded either, so the one
 # argv shape that did pass swept the whole board.
@@ -373,13 +374,13 @@ def dor_argv(args):
     return rows[0].split(" ", 1)[1].strip() if rows else None
 
 
-live = dor_argv(["--limit", "8", "--apply", "--heartbeat"])
+live = dor_argv(["--limit", "40", "--apply", "--heartbeat"])
 if live is not None and "--apply" in live.split():
     ok(f"the plist's own argv reaches the backfill as apply ({live!r})")
 else:
     bad("the plist's own argv reaches the backfill as apply",
-        f"`kipi dor --limit 8 --apply --heartbeat` gave the backfill {live!r}")
-if live is not None and "--limit 8" in live:
+        f"`kipi dor --limit 40 --apply --heartbeat` gave the backfill {live!r}")
+if live is not None and "--limit 40" in live:
     ok("--limit is forwarded, so the sweep is bounded the same way the drafter is")
 else:
     bad("--limit is forwarded", f"got {live!r}")

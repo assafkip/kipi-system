@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Nightly Definition-of-Ready pass over the Linear backlog.
+<!-- Definition-of-Ready pass over the Linear backlog, every 2 hours.
+     NO NIGHTLY CAP (founder ruling 2026-12-21, ASK-7444): this ran 8 a night at
+     03:00, and that night left "122 still queued". Now it runs every 7200 s with
+     a limit of 40 per run, a bound on one run (about 15 s a draft, measured), not
+     a count per day. Pinned by tests/test_dor_schedule_no_nightly_cap.py.
      TEMPLATE, not a loadable plist: __KIPI_REPO__ and __HOME__ are materialized by
      install-plist.sh. Born hardcoding the founder's home directory (b2df00e,
      ASK-113), which made the skeleton unusable on any other machine and failed
@@ -30,9 +34,9 @@
   <key>ProgramArguments</key>
   <array>
     <string>/bin/bash</string><string>-lc</string>
-    <string>cd __KIPI_REPO__ &amp;&amp; ./kipi dor --limit 8 --apply --heartbeat</string>
+    <string>cd __KIPI_REPO__ &amp;&amp; ./kipi dor --limit 40 --apply --heartbeat</string>
   </array>
-  <key>StartCalendarInterval</key><dict><key>Hour</key><integer>3</integer><key>Minute</key><integer>0</integer></dict>
+  <key>StartInterval</key><integer>7200</integer>
   <key>RunAtLoad</key><false/>
   <key>StandardOutPath</key><string>__HOME__/.config/kipi/linear-dor.out</string>
   <key>StandardErrorPath</key><string>__HOME__/.config/kipi/linear-dor.err</string>

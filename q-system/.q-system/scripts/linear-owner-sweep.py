@@ -179,7 +179,7 @@ def next_step(issue: dict) -> str:
     if DOR_HEADING in desc:
         return ("It has a project and a Definition of Ready, so the fleet worker "
                 "(com.kipi.dispatch, linear-worker.sh ready()) can pick it on its next tick.")
-    return ("linear-dor-drafter.py (com.kipi.linear-dor, 03:00) drafts its Definition "
+    return ("linear-dor-drafter.py (com.kipi.linear-dor, every 2h) drafts its Definition "
             "of Ready, then the fleet worker (com.kipi.dispatch) can pick it.")
 
 

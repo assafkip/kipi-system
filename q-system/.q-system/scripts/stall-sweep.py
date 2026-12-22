@@ -713,7 +713,7 @@ def gap_issue_payload(reason: str, g: dict, team_id: str, label_ids: list, proje
             f"Outcome: a job that moves this class of item, so the sweep stops listing "
             f"it. The current items are in the {COMMENT_MARKER} comment below, rewritten "
             f"when the set changes.\n\n"
-            f"Next step: linear-dor-drafter.py (com.kipi.linear-dor, 03:00) drafts the "
+            f"Next step: linear-dor-drafter.py (com.kipi.linear-dor, every 2h) drafts the "
             f"Definition of Ready, then the fleet worker (com.kipi.dispatch) can pick it.")
     payload = {"title": f"Stall sweep: {len(g['items'])} item(s) idle 24h with no consumer ({reason})"[:250],
                "description": body, "teamId": team_id, "labelIds": label_ids}
