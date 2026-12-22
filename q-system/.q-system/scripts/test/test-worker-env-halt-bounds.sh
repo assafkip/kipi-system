@@ -51,7 +51,12 @@ PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); printf '  ok   %s\n' "$1"; }
 bad() { FAIL=$((FAIL+1)); printf '  FAIL %s\n     %s\n' "$1" "${2:-}"; }
 
-run() { bash "$B/$1.sh" 2>&1 | grep -v 'Terminated'; }
+# KIPI_TARGET_REPO outranks KIPI_SKEL in the worker, and kipi-dispatch and
+# converge export it into every fleet build. A build that ran this suite passed
+# it to repro-codex-mute, and the worker cut sana/ask-813 as a worktree of the
+# real kipi-system inside a temp folder (2026-12-22). Each repro names its own
+# fixture repo through KIPI_SKEL, so the inherited value is dropped here.
+run() { env -u KIPI_TARGET_REPO bash "$B/$1.sh" 2>&1 | grep -v 'Terminated'; }
 
 echo "== one outage, one Linear comment"
 OUT="$(run repro-comment-spam2)"

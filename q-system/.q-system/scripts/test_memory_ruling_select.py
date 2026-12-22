@@ -12,6 +12,7 @@ Run: python3 test_memory_ruling_select.py
 """
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import shutil
@@ -19,6 +20,12 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+# Every temp dir this file makes sits under one run root, removed at exit, so a
+# run leaves nothing behind (2026-12-22: 560 ecl-home-* and 676 mrs-home-* in the
+# temp folder, one per case, none removed).
+_RUN_ROOT = tempfile.mkdtemp(prefix="mrs-run-")
+atexit.register(shutil.rmtree, _RUN_ROOT, True)
 
 HERE = Path(__file__).resolve().parent
 SCRIPT = "memory_ruling_select.py"
@@ -34,7 +41,7 @@ def check(name, ok, detail=""):
 def run(script: Path, *args) -> subprocess.CompletedProcess:
     # HOME points at an empty temp dir: the retired check's default glob is
     # ~/.claude, and a test must never read the live memory notes.
-    env = {**os.environ, "HOME": tempfile.mkdtemp(prefix="mrs-home-")}
+    env = {**os.environ, "HOME": tempfile.mkdtemp(prefix="mrs-home-", dir=_RUN_ROOT)}
     env.pop("KIPI_MEMORY_TRIAGE", None)
     return subprocess.run([sys.executable, str(script), *args], capture_output=True, text=True, env=env)
 

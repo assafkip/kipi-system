@@ -16,7 +16,10 @@ export KIPI_ROUTE_SEAT=claude
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../.." && pwd)"
 WORKER="$REPO/q-system/.q-system/scripts/linear-worker.sh"
 WORK="$(mktemp -d)"
-trap 'kill "${SRV_PID:-}" 2>/dev/null' EXIT
+# The server kill alone left WORK behind, 51 MB a run with a worker checkout in
+# it (tmp.B6rHhsAdYy, 2026-12-22). Same cleanup as its sibling repros.
+cleanup() { kill "${SRV_PID:-}" 2>/dev/null; /bin/rm -rf "$WORK"; }
+trap cleanup EXIT
 
 cat > "$WORK/fixture-server.py" <<'PY'
 import json
