@@ -225,11 +225,101 @@ def test_lesson_step0_a_spend_hold_names_the_ruling_and_its_test_not_build():
     assert "test_no_spend_cap.py" in out["evidence"], out
 
 
-def test_lesson_step0_an_unheld_lesson_still_builds():
+def _lesson_fixture(tmp_path, files):
+    repo = tmp_path / "repo"
+    for rel, body in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@t"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "t"], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "fixture"], check=True)
+    return repo
+
+
+def _ordinary_files():
+    return {f"ordinary_{i}.py": f"VALUE_{i} = {i}\n" for i in range(30)}
+
+
+def test_lesson_step0_an_unheld_lesson_with_no_repo_scope_is_not_dispatched():
     text = ("Lesson: Zzqv flarn wobble the new qrxv pipeline [learned-lesson:abcdef]\n\n"
             "What he learned: Zzqv flarn wobble is a wholly new qrxv pipeline.")
     out = _gate_module().lesson_step0(text, REPO)
-    assert out["decision"] == "build", out
+    assert out["decision"] == "needs-scope", out
+    assert out["target"] == "" and out["test"] == "", out
+
+
+def test_lesson_step0_a_test_that_does_not_name_the_code_cannot_hold_a_lesson(tmp_path):
+    files = {
+        "q-system/.q-system/scripts/pipeline_retry.py": "def run_pipeline():\n    retry()\n",
+        "q-system/.q-system/scripts/test/test_unrelated.py":
+            "# pipeline retry: negative control\ndef test_x():\n    assert True\n",
+        **_ordinary_files(),
+    }
+    out = _gate_module().lesson_step0("Lesson: pipeline retry [learned-lesson:abcdef]",
+                                      _lesson_fixture(tmp_path, files))
+    assert out["decision"] != "already-done", out
+
+
+def test_lesson_step0_a_capitalized_novel_term_does_not_make_a_holder(tmp_path):
+    files = {
+        "q-system/.q-system/scripts/pipeline_retry.py": "def run_pipeline():\n    retry()\n",
+        "q-system/.q-system/scripts/test/test_unrelated.py":
+            "# pipeline retry: negative control\n# pipeline_retry.py\n"
+            "def test_x():\n    assert True\n",
+        **_ordinary_files(),
+    }
+    out = _gate_module().lesson_step0("Lesson: Qrxv pipeline retry [learned-lesson:abcdef]",
+                                      _lesson_fixture(tmp_path, files))
+    assert out["decision"] != "already-done", out
+
+
+def test_lesson_step0_incidental_overlap_does_not_make_a_holder(tmp_path):
+    files = {
+        "q-system/.q-system/scripts/pipeline_retry.py": "def run_pipeline():\n    retry()\n",
+        "q-system/.q-system/scripts/test/test_unrelated.py":
+            "# pipeline retry: negative control\n# pipeline_retry.py\n"
+            "def test_x():\n    assert True\n",
+        **_ordinary_files(),
+    }
+    out = _gate_module().lesson_step0("Lesson: qrxv pipeline retry [learned-lesson:abcdef]",
+                                      _lesson_fixture(tmp_path, files))
+    assert out["decision"] != "already-done", out
+    assert out["held_by"] == "", out
+
+
+def test_lesson_step0_no_distinctive_terms_is_not_already_done(tmp_path):
+    files = {
+        "q-system/.q-system/scripts/linear-worker.sh": "#!/usr/bin/env bash\necho worker\n",
+        "q-system/.q-system/scripts/test/test_unrelated.py":
+            "# Dependabot Renovate\n# linear-worker.sh\n# negative control\n"
+            "def test_x():\n    assert True\n",
+        **_ordinary_files(),
+    }
+    out = _gate_module().lesson_step0("Lesson: Dependabot Renovate [learned-lesson:abcdef]",
+                                      _lesson_fixture(tmp_path, files))
+    assert out["decision"] != "already-done", out
+
+
+def test_lesson_step0_a_test_with_no_code_target_cannot_hold_a_lesson(tmp_path):
+    files = {
+        "q-system/.q-system/scripts/test/test_unrelated.py":
+            "# pipeline retry: negative control\ndef test_x():\n    assert True\n",
+        **_ordinary_files(),
+    }
+    out = _gate_module().lesson_step0("Lesson: pipeline retry [learned-lesson:abcdef]",
+                                      _lesson_fixture(tmp_path, files))
+    assert out["decision"] != "already-done", out
+    assert out["target"] == "", out
+
+
+def test_worker_dispatches_a_lesson_build_only_with_a_named_target_and_check():
+    worker = (REPO / "q-system/.q-system/scripts/linear-worker.sh").read_text()
+    assert 'if [ -z "$LESSON_TARGET" ] || [ -z "$LESSON_TEST" ]' in worker
+    assert '"$LESSON_DECISION" = "needs-scope"' in worker
+    assert "${LESSON_SCOPE_BLOCK:-}" in worker
 
 
 def test_lesson_step0_a_matching_test_without_a_negative_case_still_builds(tmp_path):
@@ -246,6 +336,8 @@ def test_lesson_step0_a_matching_test_without_a_negative_case_still_builds(tmp_p
     subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "fixture"], check=True)
     out = _gate_module().lesson_step0(LESSON_7680, repo)
     assert out["decision"] == "build", out
+    assert out["target"] == "q-system/.q-system/scripts/linear-worker.sh", out
+    assert out["test"] == "q-system/.q-system/scripts/test/test-worker-wip-ceiling.sh", out
 
 
 def test_already_done_held_reruns_the_named_test(tmp_path):

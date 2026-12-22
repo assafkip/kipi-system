@@ -313,6 +313,30 @@ def _query_terms(text: str) -> dict:
     return out
 
 
+def _proper_terms(text: str) -> set:
+    """Capitalized title words: a tool or product name, not behavior the holder
+    must contain. "Lesson:" itself is a label, not a proper name."""
+    title = _semantic_text(text).split("\n", 1)[0]
+    title = re.sub(r"^\s*lesson\s*:\s*", "", title, flags=re.I)
+    return {_stem(w.lower()) for w in re.findall(r"[A-Za-z][A-Za-z0-9]+", title)
+            if w[0].isupper()}
+
+
+def _required_terms(text: str, df: dict, total: int) -> set:
+    """The distinctive terms a holder must itself contain to hold this lesson.
+
+    Rare terms are the lesson's identifying vocabulary. A shared common word
+    (or a squared-IDF score built from one) does not show a test holds the
+    lesson. Proper names may be absent: code that copies a tool's behavior need
+    not name the tool.
+    """
+    terms = _query_terms(text)
+    ceiling = max(20, int(total * 0.08))
+    proper = _proper_terms(text)
+    return {t for t in terms if df.get(t, 0) <= ceiling
+            and (t not in proper or df.get(t, 0) == 0)}
+
+
 def _is_test_path(rel: str) -> bool:
     name = rel.rsplit("/", 1)[-1]
     return ("/test/" in rel or "/tests/" in rel or rel.startswith(("test/", "tests/"))
@@ -361,7 +385,9 @@ def _negative_excerpt(body: str) -> str:
     return " ".join(body[start:end if end >= 0 else len(body)].split())[:180]
 
 
-def _target_for_holder(repo: Path, files: list, holder: str, terms: dict, df: dict) -> str:
+def _target_for_holder(repo: Path, files: list, holder: str) -> str:
+    """The code file the test names. A holder that names no code cannot show it
+    exercises the target, so there is no lexical fallback to a plausible file."""
     try:
         body = (repo / holder).read_text(errors="replace")
     except OSError:
@@ -374,8 +400,15 @@ def _target_for_holder(repo: Path, files: list, holder: str, terms: dict, df: di
         hits = len(re.findall(re.escape(name), body))
         if hits:
             counts.append((hits, rel))
-    if counts:
-        return max(counts)[1]
+    return max(counts)[1] if counts else ""
+
+
+def _scope_target(repo: Path, files: list, holder: str, terms: dict, df: dict) -> str:
+    """The target a build should start from. Unlike a holder, a build may use
+    the best lexical code match; it is a starting point, not a close."""
+    named = _target_for_holder(repo, files, holder)
+    if named:
+        return named
     scored = []
     for rel in files:
         if not _searchable_file(rel) or _is_test_path(rel):
@@ -390,7 +423,14 @@ def _target_for_holder(repo: Path, files: list, holder: str, terms: dict, df: di
     return max(scored)[1] if scored else ""
 
 
-def _find_holder(repo: Path, files: list, text: str) -> tuple:
+def _find_holder(repo: Path, files: list, text: str, require_negative: bool = True,
+                 strict: bool = True) -> tuple:
+    """Find a test that names its target code.
+
+    strict + require_negative is the already-done holder: the test must contain
+    the lesson's distinctive terms and a negative case or mutant. The build
+    scope call relaxes both, but still requires a named target and a real test.
+    """
     docs, df = _corpus(repo, files)
     total = max(len(docs), 1)
     terms = _query_terms(text)
@@ -398,6 +438,7 @@ def _find_holder(repo: Path, files: list, text: str) -> tuple:
     rare = {t: w for t, w in terms.items() if df.get(t, 0) <= ceiling}
     if not rare:
         return None
+    required = _required_terms(text, df, total) if strict else set()
     scored = []
     for rel, tokens in docs.items():
         if rel == "q-system/.q-system/tests/test_improve_ground_gate.py":
@@ -414,9 +455,18 @@ def _find_holder(repo: Path, files: list, text: str) -> tuple:
             body = (repo / rel).read_text(errors="replace")
         except OSError:
             continue
+        target = (_target_for_holder(repo, files, rel) if strict
+                  else _scope_target(repo, files, rel, terms, df))
+        if not target:
+            continue
+        if strict:
+            tokens = docs.get(rel, set())
+            if not required or not required <= tokens:
+                continue
         negative = _negative_excerpt(body)
-        if negative:
-            return rel, negative, _target_for_holder(repo, files, rel, rare, df)
+        if require_negative and not negative:
+            continue
+        return rel, negative, target
     return None
 
 
@@ -465,9 +515,12 @@ def is_lesson(text: str) -> bool:
 def lesson_step0(text: str, repo: Path, issue: str = "") -> dict:
     """Name the existing holder for a lesson ticket, or leave it to build.
 
-    A holder is an existing test with a negative case or mutant. A spend lesson
-    whose behavior a canonical ruling forbids instead returns the won't-fix
-    exit, naming the rule and the test that holds it.
+    A holder is an existing test that names its target code, carries the
+    lesson's distinctive terms, and has a negative case or mutant. A spend
+    lesson whose behavior a canonical ruling forbids instead returns the
+    won't-fix exit, naming the rule and the test that holds it. An unheld
+    lesson builds only with a named target and check; with neither, it is not
+    dispatched.
     """
     repo = Path(repo)
     who = issue or "the lesson ticket"
@@ -486,17 +539,28 @@ def lesson_step0(text: str, repo: Path, issue: str = "") -> dict:
                 "line": f"step 0 {who}: won't-fix, {rule['rule']} and {rule['test']} hold it"}
     files = _lesson_files(repo)
     found = _find_holder(repo, files, text) if files else None
-    if not found:
-        return {"decision": "build", "checked": True, "target": "", "test": "", "held_by": "",
-                "rule": "", "negative": "", "evidence": "",
-                "line": f"step 0 {who}: pass (lesson, no existing test with a negative case found)"}
-    holder, negative, target = found
-    evidence = (f"held_by: {holder}\ntarget: {target}\n"
-                f"negative: {negative}\n"
-                f"Step 0 found the existing holder before any build; the lesson is not built again.\n")
-    return {"decision": "already-done", "checked": True, "target": target, "test": holder,
-            "held_by": holder, "rule": "", "negative": negative, "evidence": evidence,
-            "line": f"step 0 {who}: already done, held_by {holder}"}
+    if found:
+        holder, negative, target = found
+        evidence = (f"held_by: {holder}\ntarget: {target}\n"
+                    f"negative: {negative}\n"
+                    f"Step 0 found the existing holder before any build; the lesson is not built again.\n")
+        return {"decision": "already-done", "checked": True, "target": target, "test": holder,
+                "held_by": holder, "rule": "", "negative": negative, "evidence": evidence,
+                "line": f"step 0 {who}: already done, held_by {holder}"}
+    scope = (_find_holder(repo, files, text, require_negative=False, strict=False)
+             if files else None)
+    if scope:
+        test, _, target = scope
+        evidence = (f"target: {target}\ntest: {test}\n"
+                    "Step 0 named the code and the check before any build. "
+                    "No existing test with a negative case was established as the holder, "
+                    "so the build must make the named check prove the lesson.\n")
+        return {"decision": "build", "checked": True, "target": target, "test": test,
+                "held_by": "", "rule": "", "negative": "", "evidence": evidence,
+                "line": f"step 0 {who}: build, target {target}, check {test}"}
+    return {"decision": "needs-scope", "checked": True, "target": "", "test": "",
+            "held_by": "", "rule": "", "negative": "", "evidence": "",
+            "line": f"step 0 {who}: not dispatched, no code and check could be named from this repo"}
 
 
 def _resolve_tracked(rel: str, tree: Path, files: list) -> str | None:

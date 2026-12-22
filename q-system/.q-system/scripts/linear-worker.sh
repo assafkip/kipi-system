@@ -3566,10 +3566,12 @@ print(next((i.get("text") or "" for i in json.load(sys.stdin).get("ready", []) i
   # and the existing test that holds the lesson, read from this repo. When the
   # holder has a negative case or mutant, the already-done exit re-runs it and
   # closes with held_by naming it; a canonical spend ruling returns won't-fix.
-  # Any other answer leaves the ordinary path untouched. A dry run names the
-  # outcome and never offers the ticket to the dispatcher.
+  # An unheld lesson builds only with a named target and check; with neither it
+  # is not dispatched. A dry run names the outcome and never offers a held or
+  # unscoped ticket to the dispatcher.
   case "$STEP0_TEXT" in
     *"[learned-lesson:"*)
+      LESSON_SCOPE_BLOCK=""
       LESSON_STEP0_OUT="$(printf '%s' "$STEP0_TEXT" | python3 "$SCRIPT_DIR/improve-ground-gate.py" --lesson-step0 --repo "$TARGET_REPO" --issue "$ISSUE" 2>>"$LOG")"
       LESSON_DECISION="$(printf '%s' "$LESSON_STEP0_OUT" | python3 -c 'import json,sys
 try: print(json.load(sys.stdin).get("decision") or "")
@@ -3590,7 +3592,34 @@ except Exception: print("")' 2>/dev/null)"
           say "[dry] would exit already-done $ISSUE ($LESSON_DECISION); no build"
           DONE=$((DONE+1)); continue
         fi
+      elif [ "$LESSON_DECISION" = "build" ]; then
+        LESSON_TARGET="$(printf '%s' "$LESSON_STEP0_OUT" | python3 -c 'import json,sys
+try: print(json.load(sys.stdin).get("target") or "")
+except Exception: print("")' 2>/dev/null)"
+        LESSON_TEST="$(printf '%s' "$LESSON_STEP0_OUT" | python3 -c 'import json,sys
+try: print(json.load(sys.stdin).get("test") or "")
+except Exception: print("")' 2>/dev/null)"
+        if [ -z "$LESSON_TARGET" ] || [ -z "$LESSON_TEST" ]; then
+          say "step 0 $ISSUE: not dispatched, the lesson build named no code and check (ASK-7701)"
+          continue
+        fi
+        say "step 0 $ISSUE: build scope, target $LESSON_TARGET, check $LESSON_TEST"
+        LESSON_SCOPE_BLOCK="
+
+## LESSON STEP 0 SCOPE (ASK-7701)
+
+The worker's pre-build step read this repo and named:
+- Code to change: $LESSON_TARGET
+- Check that must prove the lesson: $LESSON_TEST
+
+Work those files. If they are wrong, say so on the issue instead of silently substituting a different file or test."
+      elif [ "$LESSON_DECISION" = "needs-scope" ]; then
+        say "step 0 $ISSUE: not dispatched, no code and check could be named from this repo (ASK-7701)"
+        continue
       fi
+      ;;
+    *)
+      LESSON_SCOPE_BLOCK=""
       ;;
   esac
 
@@ -4168,7 +4197,7 @@ justify it. Silence bought by a fix is the most expensive kind.
 Push to the SAME branch $BRANCH. Do not open a second PR."
   fi
 
-  PROMPT="You are Sana, the kipi Systems Engineer, working Linear issue $ISSUE.$REWORK
+  PROMPT="You are Sana, the kipi Systems Engineer, working Linear issue $ISSUE.$REWORK${LESSON_SCOPE_BLOCK:-}
 
 You are in a DEDICATED GIT WORKTREE at $TREE, already on branch $BRANCH off origin/$DEFAULT_BRANCH.
 Work here. Never \`cd\` to $TARGET_REPO and never switch this branch -- the founder may be using that checkout.
