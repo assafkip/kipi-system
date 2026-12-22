@@ -111,7 +111,7 @@ BOARD = {i["identifier"]: i for i in TICKETS}
 # ASK-7806: two Backlog tickets, each with its own open approved PR, present only
 # while this flag file exists, so no other case sees them in its pool.
 ARMED = os.environ["ARMED_FLAG"]
-ARMED_TICKETS = [issue("ASK-1301", "backlog"), issue("ASK-1302", "backlog"), issue("ASK-1303", "backlog")]
+ARMED_TICKETS = [issue("ASK-%d" % n, "backlog") for n in (1301, 1302, 1303, 1304)]
 ATTACH = {"uuid-ASK-%d" % n: [pr("sana/ask-%d" % n, n)]
           for n in (901, 902, 903, 904, 905, 911, 931, 932, 933, 941, 942, 951, 952)}
 ATTACH["uuid-ASK-921"] = [pr("sana/ask-921-lane-slug", 921)]
@@ -261,6 +261,7 @@ case "$A" in
     case "$A" in
       *mergeStateStatus*) cat "$WIP_GH_DIR/merge-$n" 2>/dev/null ;;
       *headRefOid*)       cat "$WIP_GH_DIR/head-$n" 2>/dev/null ;;
+      *statusCheckRollup*) cat "$WIP_GH_DIR/ci-$n" 2>/dev/null || echo "[]" ;;
     esac ;;
 esac
 exit 0
@@ -657,19 +658,34 @@ done
 # ASK-1301..1303 are Backlog with one open own PR each. #1301 is approved at its
 # head and its auto-merge record says armed. #1302 is approved with no record, so
 # its run is still needed (that run arms it). #1303 is armed but its review asked
-# for changes, so its run is the rework. ASK-7494 was dispatched 15 times in
+# for changes, so its run is the rework. #1304 is approved and armed but its CI is
+# red, so its run is still the one that writes the receipt and re-asks GitHub. ASK-7494 was dispatched 15 times in
 # 7 days on one approved, armed PR, the measured shape.
-prs "$WORK/s13.prs" "1301:sana/ask-1301:01" "1302:sana/ask-1302:02" "1303:sana/ask-1303:03"
+prs "$WORK/s13.prs" "1301:sana/ask-1301:01" "1302:sana/ask-1302:02" "1303:sana/ask-1303:03" "1304:sana/ask-1304:04"
 review 1301 "APPROVE" 1; review 1302 "APPROVE" 1; review 1303 "REQUEST CHANGES" 1
 printf 'armed\n' > "$STATE/pr-reviews/$(artifact_key "$SLUG" 1301).automerge"
 printf 'armed\n' > "$STATE/pr-reviews/$(artifact_key "$SLUG" 1303).automerge"
+review 1304 "APPROVE" 1; printf 'armed\n' > "$STATE/pr-reviews/$(artifact_key "$SLUG" 1304).automerge"
+printf '[{"name":"validate","status":"IN_PROGRESS","conclusion":""}]\n' > "$GHDIR/ci-1301"
+printf '[{"name":"validate","status":"COMPLETED","conclusion":"FAILURE"}]\n' > "$GHDIR/ci-1304"
+# #951 is approved and armed too, but its ticket is In Progress, so it was never in
+# the pool: no skip line may claim it (PR #1384 review, minor).
+printf 'armed\n' > "$STATE/pr-reviews/$(artifact_key "$SLUG" 951).automerge"
 rm -f "$STATE/pr-reviews/$(artifact_key "$SLUG" 1302).automerge"
 : > "$ARMED_FLAG_FILE"; : > "$NO_FRESH"
-run_worker "$WORKER" "$WORK/s13.prs" "$WORK/s13.out" --limit 3
+run_worker "$WORKER" "$WORK/s13.prs" "$WORK/s13.out" --limit 4
+prs "$WORK/s13b.prs" "951:sana/ask-951:01" "1302:sana/ask-1302:02"
+printf '[{"name":"validate","status":"IN_PROGRESS","conclusion":""}]\n' > "$GHDIR/ci-951"
+run_worker "$WORKER" "$WORK/s13b.prs" "$WORK/s13b.out" --limit 2
 rm -f "$ARMED_FLAG_FILE" "$NO_FRESH"
+if ! grep -q 'pick: skip ASK-951' "$WORK/s13b.out" && grep -q 'would work ASK-' "$WORK/s13b.out"; then
+  ok "13b: an approved, armed PR whose ticket is not in the pool gets no skip line"
+else
+  bad "13b: no skip line outside the pool" "picks: '$(picks "$WORK/s13b.out")'; $(grep 'pick: skip' "$WORK/s13b.out" | head -2 | tr '\n' '|')"
+fi
 P13="$(picks "$WORK/s13.out")"
-if [ "$P13" = "ASK-1302 ASK-1303 " ] && grep -q 'pick: skip ASK-1301: PR #1301 is approved at its head and auto-merge is armed' "$WORK/s13.out"; then
-  ok "13: the approved, armed PR's ticket is not picked; approved-unarmed and armed-unapproved still are"
+if [ "$P13" = "ASK-1302 ASK-1303 ASK-1304 " ] && grep -q 'pick: skip ASK-1301: PR #1301 is approved at its head and auto-merge is armed' "$WORK/s13.out"; then
+  ok "13: the approved, armed PR's ticket is not picked; approved-unarmed, armed-unapproved and armed-with-red-CI still are"
 else
   bad "13: approved and armed -> no run" "picks: '$P13'; $(grep -E 'pick: skip|WIP' "$WORK/s13.out" | head -3 | cut -c1-300 | tr '\n' '|')"
 fi
