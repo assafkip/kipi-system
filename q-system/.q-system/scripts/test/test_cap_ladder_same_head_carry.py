@@ -77,6 +77,7 @@ def world(td: str) -> Path:
                                "d=os.path.dirname(__file__)\n"
                                "open(os.path.join(d,'calls.jsonl'),'a').write(json.dumps(sys.argv[1:])+'\\n')\n"
                                "f=os.path.join(d,'gh.fail')\n"
+                               "sys.argv[1]=='reviewer' and open(os.path.join(d,'seat.env'),'a').write(os.environ.get('KIPI_ROUTE_SEAT','-')+'\\n')\n"
                                "if sys.argv[1]=='gh' and os.path.exists(f):\n    os.remove(f); sys.exit(1)\n")
     (t / "reviews/codex").mkdir(parents=True)
     return t
@@ -174,6 +175,37 @@ def case_1385() -> None:
               len(runs) == 1 and "--engine" in runs[0] and "codex" in runs[0] and "--post" in runs[0], calls(t))
         check("#1385: no failure is posted for a hold that is now served",
               not any(c[:1] == ["gh"] for c in calls(t)), calls(t))
+        seats = [x for x in (t / "seat.env").read_text().split()] if (t / "seat.env").exists() else []
+        check("#1385: the seat is another model's (claude, since the primary was kimi)", seats == ["claude"], seats)
+        again = carry(load(), 1345, 1385, H1385)
+        check("#1385: the seat never runs twice", again == "" and len([c for c in calls(t) if c[:1] == ["reviewer"]]) == 1,
+              (again, calls(t)))
+
+
+def case_1385_same_model() -> None:
+    """Live 2026-12-21 01:28Z: the first build ran #1385's seat with no route, and kimi answered again."""
+    with tempfile.TemporaryDirectory() as td:
+        t = world(td)
+        restored = dict(R1345, pr=1385, verdict="APPROVE", stated="APPROVE", derived="APPROVE", carried_from=1345)
+        for k in ("verdict_from", "demoted_at"):
+            restored.pop(k)
+        put(t, f"{KEY}__pr-1345.verdict.json", R1345)
+        put(t, f"{KEY}__pr-1385.verdict.json", restored)
+        put(t, f"codex/{KEY}__pr-1385.verdict.json",
+            {"pr": 1385, "verdict": "APPROVE", "engine": "codex", "usable": True, "head_sha": H1385,
+             "reviewed_by": "bedrock:us.moonshotai.kimi-k3.1"})
+        out = carry(load(), 1345, 1385, H1385)
+        runs = [c for c in calls(t) if c[:1] == ["reviewer"]]
+        check("#1385 live: a same-model second verdict is no second signal: the seat runs once more, on claude",
+              len(runs) == 1 and (t / "seat.env").read_text().split() == ["claude"], (out, calls(t)))
+        put(t, f"codex/{KEY}__pr-1385.verdict.json",
+            {"pr": 1385, "verdict": "APPROVE", "engine": "codex", "usable": True, "head_sha": H1385,
+             "reviewed_by": "claude-opus-5"})
+        put(t, f"{KEY}__pr-1385.verdict.json", restored)
+        before = len(calls(t))
+        out2 = carry(load(), 1345, 1385, H1385)
+        check("#1385 live: a different-model second verdict at the head means nothing runs",
+              out2 == "" and len(calls(t)) == before, out2)
 
 
 def case_other_head() -> None:
@@ -225,6 +257,7 @@ def main() -> int:
     case_1387()
     case_post_retry()
     case_1385()
+    case_1385_same_model()
     case_other_head()
     case_own_verdict_kept()
     case_sweep_and_line()

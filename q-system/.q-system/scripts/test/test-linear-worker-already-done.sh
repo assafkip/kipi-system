@@ -138,6 +138,11 @@ if printf '%s' "\$*" | grep -q 'ASK-821'; then
   git add real-change.txt >/dev/null 2>&1
   git commit --quiet -m "ASK-821 a real change" >/dev/null 2>&1
 fi
+# ASK-823: the chief shape (ASK-7806). Recon proves it, evidence in the file, no
+# diff. The repo tracks .sana-blocked-capability, which the dispatch clear deletes.
+if printf '%s' "\$*" | grep -q 'ASK-823'; then
+  printf '%s' "$EVIDENCE" > .sana-already-done
+fi
 # ASK-822: the claim with NO evidence. Not a verified no-op.
 if printf '%s' "\$*" | grep -q 'ASK-822'; then
   : > .sana-already-done
@@ -309,6 +314,60 @@ if [ "$N3" = "1" ]; then
   ok "an empty claim takes the normal no-PR path and charges its attempt (count=1)"
 else
   bad "an empty claim charges its attempt" "count=$N3"
+fi
+
+# ============================================================================
+# RUN 4 -- the repo TRACKS a sentinel the dispatch clear deletes (ASK-7806)
+# ============================================================================
+# THE SCAR, measured 2026-12-21: chief origin/main tracks .sana-blocked-capability
+# (84eb26ca, ASK-1432). The worker deletes it before every dispatch, so the tree
+# shows " D .sana-blocked-capability", already_done_exit read that as a diff, and
+# every no-change Chief answer was charged. ASK-7669 got through only because its
+# runner hid the file with assume-unchanged by hand. The shape here is chief's:
+# that file tracked on origin/main, and the main checkout carrying a human's
+# uncommitted files, which the worker must leave alone.
+: > "$OPS"
+printf '[%s]' "$(issue_json ASK-823)" > "$BOARD_FILE"
+SKEL4="$(new_skel "$WORK/run4")"
+printf 'BLOCKED at the PR step. (ASK-1432 refusal text, tracked by accident)\n' > "$SKEL4/.sana-blocked-capability"
+git -C "$SKEL4" add -f .sana-blocked-capability
+git -C "$SKEL4" commit --quiet -m "ASK-1432: record the focus-gate block (the chief commit that tracked it)"
+git -C "$SKEL4" push --quiet origin HEAD:main 2>/dev/null
+echo "human draft" > "$SKEL4/notes-in-progress.md"
+echo "human edit" >> "$SKEL4/seed"
+STATE4="$WORK/state4"
+run_worker "$SKEL4" "$STATE4" "$WORK/run4.out"
+OUT4="$(cat "$WORK/run4.out")
+$(cat "$STATE4/linear-worker.log" 2>/dev/null)"
+
+if grep -q "start ASK-823" <<<"$OUT4"; then
+  ok "self-test: the run dispatched ASK-823 in a repo that tracks .sana-blocked-capability"
+else
+  bad "self-test: the run dispatched ASK-823" "Output: $(tr '\n' '|' <<<"$OUT4" | cut -c1-800)"
+fi
+TREE4="$(grep -o 'start ASK-823 on [^ ]* in [^ ]*' <<<"$OUT4" | head -1 | awk '{print $NF}')"
+if [ -n "$TREE4" ] && git -C "$TREE4" ls-files --error-unmatch .sana-blocked-capability >/dev/null 2>&1 \
+   && [ ! -e "$TREE4/.sana-blocked-capability" ]; then
+  ok "control: the tree tracks .sana-blocked-capability and the dispatch clear deleted it"
+else
+  bad "control: tracked sentinel deleted in the tree" "tree=${TREE4:-none}; without this the case cannot fail"
+fi
+if grep '"op": "issueUpdate"' "$OPS" | grep 'ASK-823' | grep -q 'sid-done'; then
+  ok "a deleted tracked sentinel is not a diff: the no-change answer is moved to Done"
+else
+  bad "a deleted tracked sentinel is not a diff" \
+      "THE DEFECT: $(grep -o 'ASK-823[^|]*the diff wins' <<<"$OUT4" | head -1)"
+fi
+N4="$(att_count "$STATE4" ASK-823)"
+if [ "$N4" = "0" ]; then
+  ok "and no attempt is charged (count=0)"
+else
+  bad "no attempt charged for the chief-shaped no-op" "count=$N4"
+fi
+if [ "$(cat "$SKEL4/notes-in-progress.md" 2>/dev/null)" = "human draft" ] && grep -q "human edit" "$SKEL4/seed"; then
+  ok "the human's uncommitted files in the main checkout are untouched"
+else
+  bad "human files untouched" "notes=$(cat "$SKEL4/notes-in-progress.md" 2>/dev/null) seed=$(tr '\n' '|' < "$SKEL4/seed")"
 fi
 
 # ============================================================================

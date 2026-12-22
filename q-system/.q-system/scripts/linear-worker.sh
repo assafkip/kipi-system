@@ -626,7 +626,18 @@ run_bounded() {  # run_bounded <seconds> <cmd...>
 # consumes it the deleted tracked file reads dirty, so position_tree_on_pr_head
 # refuses every later round. Every runner-to-worker file is excluded by pathspec.
 # The commit hooks run (no --no-verify): a gate that refuses it is said, not dodged.
-RUNNER_SENTINEL_EXCLUDES=(':(exclude).sana-needs-scope*' ':(exclude).sana-blocked-capability*' ':(exclude).sana-already-done*' ':(exclude).codex-blocked-capability*' ':(exclude).linear-claims.json*')
+# ONE LIST (ASK-7806). The dispatch clear deletes RUNNER_DISPATCH_CLEARED, and
+# every reader that asks "did the run leave a diff" filters through the excludes
+# built from it. They were two hand-typed lists: chief tracked
+# .sana-blocked-capability on main, the clear deleted it before every dispatch,
+# already_done_exit did not filter it, and every no-change Chief answer read
+# "the diff wins" and was charged (ASK-7669 escaped only by assume-unchanged).
+RUNNER_DISPATCH_CLEARED=(.sana-needs-scope .sana-blocked-capability .sana-already-done)
+RUNNER_SENTINEL_EXCLUDES=()
+for _s in "${RUNNER_DISPATCH_CLEARED[@]}" .codex-blocked-capability .linear-claims.json; do
+  RUNNER_SENTINEL_EXCLUDES+=(":(exclude)$_s*")
+done
+unset _s
 commit_runner_edits() {
   local tree="$1" issue="$2" subject="$3"
   [ -n "$(git -C "$tree" status --porcelain -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" 2>/dev/null)" ] || return 1
@@ -2701,7 +2712,9 @@ position_tree_on_pr_head() {
   # normally consumed in the same run that writes it, but a run killed between the
   # write and the read would otherwise leave a file that makes this tree
   # permanently unrepositionable -- a refusal that wedges the issue it refused.
-  dirty="$(git -C "$tree" status --porcelain 2>/dev/null | grep -v -e '\.linear-claims\.json$' -e '\.sana-needs-scope$' -e '\.sana-already-done$')"
+  # Through the one sentinel list since ASK-7806: a tracked sentinel the
+  # dispatch clear deleted is the loop too, never a human's work.
+  dirty="$(git -C "$tree" status --porcelain -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" 2>/dev/null)"
   if [ -n "$dirty" ]; then
     POSITION_REFUSAL="the tree has uncommitted changes"
     return 1
@@ -2754,7 +2767,9 @@ already_done_exit() {  # already_done_exit <issue> <tree> <evidence>
   local issue="$1" tree="$2" why="$3" ahead dirty ef out rc=0
   [ "$APPLY" = "1" ] || return 1
   ahead="$(git -C "$tree" rev-list --count "origin/$DEFAULT_BRANCH..HEAD" 2>/dev/null || echo 0)"
-  dirty="$(git -C "$tree" status --porcelain 2>/dev/null | grep -v -e '\.linear-claims\.json$' -e '\.sana-needs-scope$' -e '\.sana-already-done$')"
+  # Through the one sentinel list: a sentinel the dispatch clear deleted is the
+  # worker talking to itself, even where a repo still tracks it (ASK-7806).
+  dirty="$(git -C "$tree" status --porcelain -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" 2>/dev/null)"
   if [ "${ahead:-0}" != "0" ] || [ -n "$dirty" ]; then
     say "$issue: .sana-already-done ignored, the run left a diff (${ahead:-0} commit(s) ahead, $(printf '%s' "$dirty" | grep -c .) uncommitted path(s)); the diff wins"
     return 1
@@ -4196,7 +4211,7 @@ Anything real you find and are not fixing: capture it, never just mention it:
   # `.codex-blocked-capability` already had exactly this clear immediately
   # before the Codex dispatch. This is the same move at the Sana dispatch, so
   # both runners establish the freshness their own readers assume.
-  rm -f "$TREE/.sana-needs-scope" "$TREE/.sana-blocked-capability" "$TREE/.sana-already-done"
+  rm -f "${RUNNER_DISPATCH_CLEARED[@]/#/$TREE/}"
   # A PRIVATE CAPTURE, not a byte slice of the shared log (Codex round 3, major).
   # The classifier has to read exactly THIS dispatch's output: a fixed tail of
   # $LOG would let a PREVIOUS dispatch's limit line halt a healthy run, and an

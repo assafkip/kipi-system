@@ -870,6 +870,20 @@ receipt_confirm_origin() {
   return 0
 }
 
+# receipt_not_repo_content <tree>
+# True when this repo's own ignore rules cover .prd-os/receipts.jsonl and no
+# workflow in it runs pr-receipt-gate.py. Then no check reads a receipt there,
+# and `git add` refuses one anyway. Measured 2026-12-21 (ASK-7806): 42 approved,
+# armed PRs in 7 days ended "DONE exit-1 ... BUT no prd-os receipt covers the
+# head", 34 of them in an instance whose .gitignore carries a blanket `*.jsonl`
+# for session transcripts. All of those that GitHub could merge did merge; the
+# page only taught its reader to skim. A repo that ignores receipts AND gates on
+# them still gets the attempt and the page, because there the miss is real.
+receipt_not_repo_content() {
+  git -C "$1" check-ignore -q -- .prd-os/receipts.jsonl 2>/dev/null || return 1
+  ! git -C "$1" grep -q -e 'pr-receipt-gate' -- .github/workflows 2>/dev/null
+}
+
 # receipt_ensure <sha> <verdict-record> <reviewed-sha> <pr>
 # Best-effort by design and NEVER touches this run's exit code, exactly like the
 # worker's auto-merge arm: a ledger that cannot be written is a PR a human has to
@@ -919,6 +933,10 @@ receipt_ensure() {
     say "receipt: no worktree under $TARGET_REPO is on $BRANCH, so there is no tree to commit a receipt into. Write one by hand or PR #23's gate will refuse this PR."
     RECEIPT_MISS="no worktree under $TARGET_REPO is on $BRANCH, so there was no tree to commit into"
     RECEIPT_FIX="git -C $TARGET_REPO worktree add <path> $BRANCH, then write a receipt for $ISSUE at $sha and push it"
+    return 0
+  fi
+  if receipt_not_repo_content "$tree"; then
+    say "receipt: not written. This repo ignores .prd-os/receipts.jsonl ($(git -C "$tree" check-ignore -v -- .prd-os/receipts.jsonl 2>/dev/null | cut -f1)) and no workflow here runs pr-receipt-gate.py, so no check reads one. The review is on the PR and in kipi/reviewer-approved."
     return 0
   fi
   # Everything from the ledger read through the push is ONE transaction under one
