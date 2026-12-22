@@ -63,7 +63,8 @@ else
   bad "self-test: the sentinel list was lifted from the worker" "RUNNER_SENTINEL_EXCLUDES block not found"
 fi
 # The call site is inside the worker's main loop, which cannot be lifted: pin it.
-if grep -qF 'if position_tree_on_pr_head "$TREE" "$BRANCH" || recut_diverged_tree "$TREE" "$BRANCH"; then' "$WORKER"; then
+if grep -A3 -F 'if position_tree_on_pr_head "$TREE" "$BRANCH"; then' "$WORKER" \
+     | grep -A1 -F 'elif recut_diverged_tree "$TREE" "$BRANCH"; then' | grep -qF 'say "$ISSUE: $RECUT_NOTE"'; then
   ok "wiring: the worker's position step falls through to recut_diverged_tree"
 else
   bad "wiring: the worker's position step falls through to recut_diverged_tree" "call site not found in $WORKER"

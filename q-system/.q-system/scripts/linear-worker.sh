@@ -3926,8 +3926,12 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
   # diff. Repositioning happens HERE, after the claim, because it mutates the
   # tree and the claim is what says this session owns it.
   if [ -n "$EXISTING_PR" ] && ! tree_holds_pr_head "$TREE" "$BRANCH"; then
-    if position_tree_on_pr_head "$TREE" "$BRANCH" || recut_diverged_tree "$TREE" "$BRANCH"; then
-      [ -n "$RECUT_NOTE" ] && say "$ISSUE: $RECUT_NOTE"
+    # The note is said only on the branch that just set it: RECUT_NOTE is a global,
+    # and a later issue that only repositioned must not print an earlier bundle (PR #1420 r1).
+    if position_tree_on_pr_head "$TREE" "$BRANCH"; then
+      :
+    elif recut_diverged_tree "$TREE" "$BRANCH"; then
+      say "$ISSUE: $RECUT_NOTE"
     else
       say "skip $ISSUE: $TREE is missing PR #$EXISTING_PR's commits and cannot be moved onto them -- $POSITION_REFUSAL. Refusing a round that would force-push over the PR. wip_release (this file) closes the PR and requeues the ticket at the WIP ceiling; ASK-3962 builds the exit below it. Tree: $TREE"
       if page_once "$ISSUE" tree_paged; then
