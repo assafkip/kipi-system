@@ -1330,7 +1330,15 @@ def no_consumer(message: str, fp: str = "") -> str:
                                  os.path.abspath(__file__))
     if not v["ok"]:
         return "; ".join(v["reasons"])
-    return no_builder_target(message, fp)
+    try:
+        return no_builder_target(message, fp)
+    except Exception as exc:
+        # PR #1405 review r1, major: a crash here must not read as a refusal or
+        # kill intake. Fail toward filing, said on stderr so the job log shows it:
+        # a broken second gate must not mute the fleet (the queue-depth rule).
+        print(f"alert-to-linear: builder-target check failed ({exc.__class__.__name__}: {exc}); "
+              f"judged on the consumer verdict alone", file=sys.stderr)
+        return ""
 
 
 # RULE-2026-12-21-NOUNBUILDABLE (founder, 2026-12-21, by voice): "I don't want

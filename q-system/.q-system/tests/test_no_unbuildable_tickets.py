@@ -181,3 +181,13 @@ def test_an_exempt_alert_files_without_a_target(fake):
 def test_dry_run_says_the_refusal(fake):
     assert "refused, opens no ticket (no builder target" in a2l.intake_decision(NO_TARGET, 1000.0)
     assert "machine-condition" in a2l.intake_decision(MACHINE["ASK-7140-usage-limit"], 1000.0)
+
+
+def test_a_crash_in_the_builder_check_files_and_says_so(fake, monkeypatch, capsys):
+    """PR #1405 review r1: an internal error is not a refusal. It files, loudly."""
+    def boom(*a, **k):
+        raise RuntimeError("builder gate unavailable")
+    monkeypatch.setattr(a2l, "no_builder_target", boom)
+    code, line = a2l.file_alert(NO_TARGET, now=1000.0)
+    assert fake.created == 1, line
+    assert "builder-target check failed (RuntimeError: builder gate unavailable)" in capsys.readouterr().err
