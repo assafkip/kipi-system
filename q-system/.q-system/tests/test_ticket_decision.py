@@ -294,15 +294,31 @@ def test_a_canceled_useless_ticket_is_recorded_once_with_its_producer(ledger):
     assert r["producer"].endswith("launchd-health-check.py") and r["cause"]
 
 
-def test_one_ticket_that_cannot_be_judged_costs_no_other_row(ledger, capsys):
+def test_one_ticket_that_cannot_be_judged_costs_no_other_row_and_is_not_silent(ledger):
     board = Board([_ticket("ASK-40", "x"), _ticket("ASK-41", LINE["ASK-7901"])])
 
     def judged(issue):
         if issue["identifier"] == "ASK-40":
             raise AttributeError("no attribute 'cause_key'")
         return ut.judge(issue, gate, a2l)
-    assert ut.ingest_closed(board, find=lambda line: "", judged=judged) == 1
-    assert "ASK-40 not judged" in capsys.readouterr().err
+    note, found = ut.sync_closed(lambda: ut.ingest_closed(board, find=lambda line: "", judged=judged))
+    assert [r["ticket"] for r in ut.read()] == ["ASK-41"]
+    assert "1 canceled ticket(s) not judged, 1 recorded: ASK-40" in note
+    assert len(found) == 1 and "ASK-40" in found[0]["body"] and gate.names_code(found[0]["title"])
+
+
+def test_a_linear_outage_is_a_note_and_never_a_finding(ledger):
+    def down():
+        raise TimeoutError("read timed out")
+    note, found = ut.sync_closed(down)
+    assert "not read this time" in note and found == []
+
+
+def test_the_command_exits_1_when_the_count_is_short(ledger, monkeypatch, capsys):
+    monkeypatch.setattr(ut, "sync_closed", lambda: ("1 canceled ticket(s) not judged", []))
+    assert ut.main([]) == 1 and "not judged" in capsys.readouterr().out
+    monkeypatch.setattr(ut, "sync_closed", lambda: ("", []))
+    assert ut.main([]) == 0
 
 
 def test_a_deployed_chief_one_merge_behind_still_judges_its_lines():

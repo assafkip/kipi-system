@@ -296,6 +296,10 @@ def judge(issue: dict, gate=None, alerts=None, chief=None) -> dict | None:
             "key": chief.cause_key(gate, title) if hasattr(chief, "cause_key") else None}
 
 
+class NotJudged(RuntimeError):
+    """Some canceled tickets could not be judged. Raised after every other row is written."""
+
+
 def ingest_closed(ln=None, days: float = WINDOW_DAYS, find=None, judged=None) -> int:
     """One row for each ticket that opened, was canceled, carries no PR, and that the rule
     refuses today: a useless ticket that got through, with the file that raised it."""
@@ -308,12 +312,12 @@ def ingest_closed(ln=None, days: float = WINDOW_DAYS, find=None, judged=None) ->
         return 0
     gate = _gate()
     chief = _chief_rule() if judged is None and any(door_of(i) != "kipi" for i in todo) else None
-    new = []
+    new, broken = [], []
     for issue in todo:
         try:
             j = judged(issue) if judged else judge(issue, gate, alerts, chief)
         except Exception as exc:  # one unreadable ticket must not cost every other row
-            print(f"useless-tickets: {issue['identifier']} not judged ({exc.__class__.__name__}: {exc})", file=sys.stderr)
+            broken.append(f"{issue['identifier']} ({exc.__class__.__name__}: {str(exc)[:120]})")
             continue
         if j and j["verdict"] != "file":
             find = find or _finder()
@@ -321,21 +325,36 @@ def ingest_closed(ln=None, days: float = WINDOW_DAYS, find=None, judged=None) ->
             new.append(row(j["door"], producer_of(j["line"], find), j["line"], j["cause"],
                            job=tag.group(1) if tag else None, ticket=issue["identifier"],
                            action="canceled", at=issue.get("canceledAt")))
-    return _write(new) if new else 0
+    wrote = _write(new) if new else 0
+    if broken:
+        raise NotJudged(f"{len(broken)} canceled ticket(s) not judged, {wrote} recorded: {'; '.join(broken[:5])}")
+    return wrote
 
 
-def sync_closed() -> str:
-    """ingest_closed for the daily run and the report. A Linear outage is said, never
-    raised: the rows already on disk still print. Tests drive ingest_closed with a fake."""
-    if _in_test():
-        return ""
+def sync_closed(ingest=None) -> tuple[str, list[dict]]:
+    """(note, findings): ingest_closed for the daily run and the report. An outage is a
+    note, said and never raised, so the rows already on disk still print. A ticket this
+    file cannot judge is a defect in the rule's code, so it is a finding too: without it
+    the daily run read clean while that ticket was missing from the count for good."""
+    if _in_test() and ingest is None:
+        return "", []
     try:
-        ingest_closed()
-        return ""
+        (ingest or ingest_closed)()
+        return "", []
+    except NotJudged as exc:
+        print(f"useless-tickets: {exc}", file=sys.stderr)
+        return str(exc), [{
+            "subject": "useless-tickets-not-judged",
+            "title": "useless_tickets.py cannot judge a canceled ticket, so its count is short",
+            "body": (f"`q-system/.q-system/scripts/useless_tickets.py` `judge()` raised.\n\n{exc}\n\n"
+                     f"## Action\nFix `judge()`, or the `ticket_rule.py` it loads, so each ticket named above is judged.\n\n"
+                     f"## Done when\n`kipi useless-tickets` exits 0, and `q-system/.q-system/tests/test_ticket_decision.py` "
+                     f"holds the line that raised."),
+        }]
     except Exception as exc:
         said = f"canceled tickets not read this time ({exc.__class__.__name__}: {str(exc)[:120]})"
         print(f"useless-tickets: {said}", file=sys.stderr)
-        return said
+        return said, []
 
 
 # --- cleanup: the open tickets the rule refuses today -----------------------
@@ -518,13 +537,13 @@ def main(argv=None) -> int:
         return cleanup_apply(json.loads(Path(args.cleanup_apply).read_text(encoding="utf-8")),
                              _alert_module()._load_linear())
     ingest()
-    note = sync_closed()
+    note, _ = sync_closed()
     rows = read()
     if args.json:
         print(json.dumps(rank(rows, args.days), indent=1, ensure_ascii=False))
     else:
         print(report(rows, args.days) + (f"\n{note}" if note else ""))
-    return 0
+    return 1 if note else 0
 
 
 if __name__ == "__main__":

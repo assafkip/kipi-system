@@ -3416,8 +3416,8 @@ def detect_useless_lines(_ctx) -> list:
     if _under_test() and not (os.environ.get(mod.LEDGER_ENV) and os.environ.get(mod.NOISE_ENV)):
         return []  # test-fleet-health-daily.py runs every detector; this one writes its ledger
     mod.ingest()
-    mod.sync_closed()
-    return mod.findings()
+    _note, broken = mod.sync_closed()
+    return mod.findings() + broken
 
 
 DETECTORS = [
