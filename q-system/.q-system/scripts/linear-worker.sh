@@ -3055,9 +3055,36 @@ approved_head_why() {
   printf 'approved|approved at its head %s (%s), waits on GitHub: CI and auto-merge' "${current:0:7}" "$verdict"
 }
 
+# approved_conflict_why <pr>: "approved|<why>" and rc 0 when the PR is approved AT
+# its head but no longer merges (DIRTY or BEHIND), else nothing and rc 1 (ASK-7814).
+# AN APPROVED PR IS NEVER A WIP CLOSE. Asked before the review cap: approved_head_why
+# needs gate 10, so an approved head that went DIRTY fell through to the cap test and
+# was closed as kind cap. Real cases, 2026-12-22: #1428 (APPROVE at 2616012f, 4 of 3
+# rounds) closed at 1:12 AM PT, then a paid rebuild whose PR #1452 the reviewer
+# refused; consulting #1048 closed at 1:56 AM PT, then three paid builds refused at
+# its head. A merge from main (pr-restack.py), a worker rebase round or cap-ladder.py
+# at the conflict cap moves it; closing it throws the approval away. Both shas must
+# be known, the same rule approved_head_why keeps.
+approved_conflict_why() {
+  local pr="$1" rec verdict reviewed current merge g=0
+  rec="$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$pr")"
+  verdict="$(verdict_from_record "$rec")"
+  reviewed="$(head_sha_from_record "$rec")"
+  test -n "$reviewed" || return 1   # spelled apart from approved_head_why: its mutant anchors on that line
+  current="$(pr_head_sha "$pr")"
+  [ -n "$current" ] || return 1
+  merge="$(pr_merge_state "$pr")"
+  # Code 30 already excludes a moved head (40), so no second sha compare here.
+  rework_gate "$verdict" "$merge" "$reviewed" "$current" >/dev/null || g=$?
+  [ "$g" = "30" ] || return 1
+  printf 'approved|approved at its head %s (%s) but %s; pr-restack.py, a worker rebase round or cap-ladder.py at the conflict cap moves it, never a WIP close' \
+    "${current:0:7}" "$verdict" "$merge"
+}
+
 wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, else "<kind>|<why>"
   local issue="$1" pr="$2" n rounds=0 f rec verdict latest merge reviewed current gate
   approved_head_why "$pr" && return 0
+  approved_conflict_why "$pr" && return 0
   n="$(attempts_for "$issue")"
   if [ "$n" -ge "$MAX_ATTEMPTS" ]; then
     printf 'attempts|%s/%s attempts spent, terminal' "$n" "$MAX_ATTEMPTS"; return 0
