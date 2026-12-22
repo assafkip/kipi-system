@@ -106,7 +106,12 @@ mkdir -p "$WORK/home/.config/kipi/pr-reviews/codex"
 if [ "\$(cat "$WORK/mode.seat" 2>/dev/null)" = empty ]; then V='"verdict": "", "usable": false'
 # "STUB-ANSWER" is a verdict no gate reads (not an approval, not a refusal), so the
 # cases below still decide the hold with their own advisory runs.
-else V='"verdict": "STUB-ANSWER", "usable": true'; fi
+# "samemodel" answers as the primary's own reviewed_by (PR #1399): one opinion, not two.
+elif [ "\$(cat "$WORK/mode.seat" 2>/dev/null)" = samemodel ]; then
+  P="\$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("reviewed_by",""))' \
+       "$WORK/home/.config/kipi/pr-reviews/example-owner_example-repo__pr-1.verdict.json" 2>/dev/null)"
+  V="\"verdict\": \"STUB-ANSWER\", \"usable\": true, \"reviewed_by\": \"\$P\""
+else V='"verdict": "STUB-ANSWER", "usable": true, "reviewed_by": "stub-second-seat"'; fi
 printf '{"head_sha": "%s", %s}\n' "\$2" "\$V" \
   > "$WORK/home/.config/kipi/pr-reviews/codex/example-owner_example-repo__pr-1.verdict.json"
 EOF
@@ -385,6 +390,17 @@ mv "$STUB/sleep" "$WORK/sleep.stub.done"
 [ "$(calls kick)" = 2 ] || fail "G14: dead seat started $(calls kick) times, want 2"
 grep -q "^1 " "$WORK/stamp.at-sleep" 2>/dev/null || fail "G14: stamp during the backoff is '$(cat "$WORK/stamp.at-sleep" 2>/dev/null)', want '1 <pid>'"
 ok "G14: the backoff stamp says one start, so a watcher lost in its sleep is retried, not spent"
+echo answer > "$WORK/mode.seat"
+
+# G15. A verdict from the primary's own model is not an answer (PR #1399 second seat):
+# review-tier.py second_signal needs a different, non-empty reviewed_by, so the watcher
+# must ask the same question, start the seat once more, then end the hold in failure.
+echo samemodel > "$WORK/mode.seat"
+run_case ok credit fail
+[ "$(calls kick)" = 2 ] || fail "G15: a same-model seat was started $(calls kick) times, want 2"
+[ "$(status_of)" = "state=failure" ] || fail "G15: last reviewer-approved is $(status_of), want failure:
+$(cat "$WORK/api.calls")"
+ok "G15: same-model advisory verdict -> not an answer: one more start, then the hold ends"
 echo answer > "$WORK/mode.seat"
 
 echo "PASS: $PASS cases"

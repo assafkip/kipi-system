@@ -71,13 +71,25 @@ risk_hold() {
 # ANSWERED MEANS A VERDICT (PR #1394 round 1, major). A record that only names the sha,
 # such as {"verdict": "", "usable": false} from a seat that died after writing it, is
 # not an answer: counting it skipped both the retry and the demotion, so the hold stayed.
-_risk_seat_answered() {   # _risk_seat_answered <sha>: a usable advisory verdict at this sha
+# ANSWERED ASKS review-tier.py second_signal's OWN QUESTION (PR #1399 second seat, the
+# same finding class as #1394): a verdict from a reviewed_by that is set, is not
+# light-lane and differs from the primary record's. A same-model verdict is the primary
+# opinion twice; counting it as an answer ended the watcher while the gate still held.
+_risk_seat_answered() {   # _risk_seat_answered <sha>: another model's usable verdict at this sha
   python3 -c 'import json,sys
-try: d=json.load(open(sys.argv[1]))
-except Exception: sys.exit(1)
-ok = isinstance(d, dict) and d.get("head_sha")==sys.argv[2] and d.get("usable") is True and bool(d.get("verdict"))
+def load(p):
+    try:
+        d = json.load(open(p))
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+d, prim = load(sys.argv[1]), load(sys.argv[3])
+s_by, p_by = d.get("reviewed_by") or "", prim.get("reviewed_by") or ""
+ok = (d.get("head_sha") == sys.argv[2] and d.get("usable") is True and bool(d.get("verdict"))
+      and bool(s_by) and s_by != "light-lane" and s_by != p_by)
 sys.exit(0 if ok else 1)' \
-    "$(verdict_record_path "$OUT_DIR/codex" "$REVIEW_SLUG" "$PR")" "$1" 2>/dev/null
+    "$(verdict_record_path "$OUT_DIR/codex" "$REVIEW_SLUG" "$PR")" "$1" \
+    "$(verdict_record_path "$OUT_DIR" "$REVIEW_SLUG" "$PR")" 2>/dev/null
 }
 
 _risk_seat_run() {   # _risk_seat_run <sha> <seat>: one advisory run, in the foreground
