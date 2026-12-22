@@ -2965,6 +2965,40 @@ wip_set_aside() {  # wip_set_aside <issue>: is it on the dispatcher set-aside li
 # the one definition of capped, keyed on THIS PR's .round-cap marker. A copy here
 # would be the second writer pr-owner.py already refuses to be. A ladder that
 # cannot answer reads "" so the old reason stands rather than a guess.
+# closed_head_why <branch>: "" and rc 0 when no closed PR had the branch's remote
+# head, else the reason and rc 1 (ASK-7814). ASKED, NOT COPIED: cap-ladder.py
+# reviewed_head_pr is the one read (all of the ticket's lanes, PR #1430). Scar:
+# ASK-7323 at 2026-12-22 03:59Z, a failed push left the remote at e9e6e3a8 and the
+# worker opened #1415 there, the sixth PR number on that sha. A gh fault or a
+# ladder that cannot load fails closed: no PR this run, the next run asks again.
+closed_head_why() {
+  python3 - "$SCRIPT_DIR/cap-ladder.py" "$TARGET_SLUG" "$1" 2>>"$LOG" <<'PY'
+import importlib.util, sys
+path, slug, branch = sys.argv[1:4]
+try:
+    spec = importlib.util.spec_from_file_location("cap_ladder", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    # NO REMOTE BRANCH IS NOT A FAULT (PR #1440 second seat, major): a first push
+    # that failed leaves none, gh answers 404, and reading that as a fault parked
+    # the ticket under env_halt forever. No branch means no PR can open at any
+    # head: gh pr create fails as it did before, and that run is charged.
+    rc, out = mod.run(mod.GH + ["api", f"repos/{slug}/branches/{branch}", "--jq", ".name"])
+    if rc != 0 and ("HTTP 404" in out or "Branch not found" in out or "Not Found" in out):
+        sys.exit(0)
+    got = mod.reviewed_head_pr(slug, branch)
+except Exception as e:  # a broken read is not "no closed PR"
+    print("the closed-head check could not run (%s)" % type(e).__name__)
+    sys.exit(1)
+if got is None:
+    print("gh could not say whether a closed PR already had the head of %s" % branch)
+    sys.exit(1)
+if got:
+    print("closed PR #%d already had head %s" % (got[0], got[1][:8]))
+    sys.exit(1)
+PY
+}
+
 ladder_owner_why() {
   python3 - "$SCRIPT_DIR/cap-ladder.py" "$TARGET_SLUG" "$2" "sana/$(echo "$1" | tr 'A-Z' 'a-z')" "$STATE_DIR" 2>>"$LOG" <<'PY' || true
 import importlib.util, sys
@@ -5156,10 +5190,17 @@ $SCOPE_WHY
   # A WIP SAVED AT THE WALL CLOCK IS NOT A PR (ASK-5847). It is pushed above so it
   # survives the tree, but opening a PR would hand half a build to the reviewer
   # and spend a review round on it. The next attempt resumes and opens the PR.
+  CLOSED_HEAD_WHY=""; CLOSED_HEAD_FAULT=""
   if [ -z "$PR_NUM" ] && [ -n "$RUN_WIP" ] && [ "${AHEAD:-0}" -gt 0 ]; then
     say "$ISSUE: the run timed out with a WIP commit; no PR yet, the next attempt resumes from $BRANCH"
   elif [ -z "$PR_NUM" ]; then
-    if [ "${AHEAD:-0}" -gt 0 ]; then
+    if [ "${AHEAD:-0}" -gt 0 ] && ! CLOSED_WHY="$(closed_head_why "$BRANCH")"; then
+      say "$ISSUE: no PR opened: ${CLOSED_WHY:-the closed-head check gave no answer}. The work stays on $BRANCH; the next worker run pushes again and opens a PR only at a head no closed PR had"
+      # THE REASON TRAVELS (PR #1440 second seat, major): with none, the no-PR
+      # accounting wrote "opened no PR", which converge routes as no-diff.
+      CLOSED_HEAD_WHY="no PR opened: ${CLOSED_WHY:-the closed-head check gave no answer}"
+      case "$CLOSED_WHY" in *"already had head"*) ;; *) CLOSED_HEAD_FAULT=1 ;; esac
+    elif [ "${AHEAD:-0}" -gt 0 ]; then
       say "$ISSUE: $AHEAD commit(s) pushed but no PR; opening it (the agent left it unopened)"
       (cd "$TREE" && gh pr create --head "$BRANCH" --base "$DEFAULT_BRANCH" \
          --title "$(git log -1 --pretty=%s)" \
@@ -5407,6 +5448,11 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
       # The timeout was charged once at step 4; a second charge here for "no PR"
       # would spend two of three attempts on one killed run.
       say "$ISSUE: WIP saved on $BRANCH; the timeout is this run's one charged attempt"
+    elif [ -n "$CLOSED_HEAD_FAULT" ]; then
+      # A closed-head read that failed (gh, or the ladder would not load) is the
+      # machine's, not this ticket's: env_halt so converge charges nothing.
+      say "$ISSUE: no attempt charged: $CLOSED_HEAD_WHY; the next run asks again"
+      python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" env_halt >/dev/null 2>&1 || true
     elif SHAPE_KEY="$(fault_shape_key "$COMMIT_REFUSED_WHY")" \
          && fault_shape_seen "$STATE_DIR" "$ISSUE" "$SHAPE_KEY"; then
       # The same refusal on its third ticket inside the hour is the machine's, not
@@ -5421,7 +5467,7 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
     else
       # The refused commit IS the reason when there is one (ASK-7748); converge
       # reads this why back and routes on it (no-pr-reason-lib.sh).
-      bump_attempt "$ISSUE" "${COMMIT_REFUSED_WHY:-run exited 0 but opened no PR on $BRANCH (no output)}"
+      bump_attempt "$ISSUE" "${COMMIT_REFUSED_WHY:-${CLOSED_HEAD_WHY:-run exited 0 but opened no PR on $BRANCH (no output)}}"
       N3="$(attempts_for "$ISSUE")"
       if [ "${N3:-0}" -ge "$MAX_ATTEMPTS" ]; then
         requeue_issue "$ISSUE" cap "run exited 0 and opened no PR, attempt $N3 of $MAX_ATTEMPTS"
