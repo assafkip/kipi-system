@@ -270,4 +270,17 @@ echo "credit" > "$WORK/mode..codex"; echo "reject" > "$WORK/mode..codex-alt"
 ! grep -q "context=kipi/reviewer-approved" "$WORK/api.calls" || fail "G7: reviewer-approved written for a head the primary never approved"
 ok "G7: second seat rejects a newer head -> the older head's record is untouched"
 
+# G8. The gate's own files are HIGH risk (ASK-7787): #1413 and #1422 changed
+# cap-ladder.py and merged on one model's approval. A neighbour script stays normal.
+for gp in review-tier.py review-risk-lib.sh approved_waits.py arm-automerge.sh cap-ladder.py pr-owner.py; do
+  printf 'q-system/.q-system/scripts/%s\n' "$gp" > "$WORK/gate-paths"
+  out="$(python3 "$SK/scripts/review-tier.py" --risk --paths-file "$WORK/gate-paths" --sha abc 2>&1)"; rc=$?
+  [ "$rc" = 11 ] && case "$out" in *review_gate*) : ;; *) false ;; esac \
+    || fail "G8: $gp is not HIGH review_gate (rc $rc): $out"
+done
+printf 'q-system/.q-system/scripts/review-lean-lib.sh\n' > "$WORK/gate-paths"
+python3 "$SK/scripts/review-tier.py" --risk --paths-file "$WORK/gate-paths" --sha abc >/dev/null 2>&1 \
+  || fail "G8: a neighbour script became HIGH"
+ok "G8: the six gate files are HIGH review_gate; a neighbour script stays normal"
+
 echo "PASS: $PASS cases"
