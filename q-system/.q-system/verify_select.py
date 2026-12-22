@@ -323,6 +323,14 @@ def _selected() -> set[str] | None:
     return _SELECTED
 
 
+def pytest_configure(config):
+    # The marker verify.sh deselects at the commit and push doors (ASK-7814), registered
+    # here so a suite that uses it needs no conftest line of its own.
+    config.addinivalue_line("markers",
+                            "outside_state(reason): grades something no commit in this repo can "
+                            "change; fleet-health-daily.py runs it once a day")
+
+
 def pytest_ignore_collect(collection_path, config):  # noqa: ARG001 - pytest hook signature
     if _phase_ignores(os.path.realpath(str(collection_path))):
         return True

@@ -1,0 +1,109 @@
+"""A test on state no commit can change is kept out of the commit door and run daily (ASK-7814).
+
+The scar, 2026-12-22: test_model_call_sites.py read other repos' checkouts. One of them had
+new call sites, so three finished kipi-system builds were refused for files their diffs
+could not touch. Every tree here is a throwaway repo under tmp_path.
+"""
+from __future__ import annotations
+
+import importlib.util
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+SYS = Path(__file__).resolve().parents[1]
+OUTSIDE = '''import os
+from pathlib import Path
+import pytest
+import mod_a
+
+
+def test_own():
+    assert mod_a.VALUE == 1
+
+
+@pytest.mark.outside_state("reads a file outside the repo")
+def test_other_repo():
+    assert Path(__file__).resolve().parents[2].joinpath("other.txt").read_text() == "in step"
+'''
+
+
+def _git(repo, *a):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", *a],
+                   check=True, capture_output=True, env=env)
+
+
+@pytest.fixture
+def tree(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "q-system" / ".q-system").mkdir(parents=True)
+    (repo / "suite").mkdir()
+    for f in ("verify.sh", "verify_select.py"):
+        shutil.copy(SYS / f, repo / "q-system" / ".q-system" / f)
+    (repo / ".verify-suites").write_text("suite\n")
+    (repo / "suite" / "mod_a.py").write_text("VALUE = 1\n")
+    (repo / "suite" / "test_mod_a.py").write_text(OUTSIDE)
+    (tmp_path / "other.txt").write_text("drifted")
+    _git(tmp_path, "init", "-q", "-b", "main", str(repo))
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "fixture")
+    return repo
+
+
+def _commit_door(repo, value):
+    (repo / "suite" / "mod_a.py").write_text(f"VALUE = {value}\n# touched\n")
+    _git(repo, "add", "-A")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "KIPI_"))}
+    env["KIPI_VERIFY_PYTHON"] = sys.executable
+    return subprocess.run(["bash", "q-system/.q-system/verify.sh", "--staged"], cwd=repo,
+                          env=env, capture_output=True, text=True, timeout=300)
+
+
+def test_the_commit_door_does_not_grade_outside_state(tree):
+    r = _commit_door(tree, 1)
+    assert r.returncode == 0, r.stdout[-1500:]
+    assert "1 selected" in r.stdout  # its own test file did run
+
+
+def test_the_full_suite_fallback_does_not_grade_it_either(tree):
+    # A selector that is missing sends the door to its other pytest line.
+    (tree / "q-system" / ".q-system" / "verify_select.py").write_text("raise SystemExit(3)\n")
+    r = _commit_door(tree, 1)
+    assert r.returncode == 0, r.stdout[-1500:]
+    assert "full suite" in r.stdout
+
+
+def test_the_commit_door_still_refuses_the_repos_own_red_test(tree):
+    r = _commit_door(tree, 2)
+    assert r.returncode == 1 and "test_own" in r.stdout
+
+
+@pytest.fixture
+def fhd(monkeypatch):
+    monkeypatch.setenv("KIPI_VERIFY_PYTHON", sys.executable)
+    spec = importlib.util.spec_from_file_location("fhd_7814", SYS / "scripts" / "fleet-health-daily.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_the_daily_run_names_the_red_one_and_clears_when_it_is_in_step(tree, fhd):
+    [f] = fhd.outside_state_findings([("repo", tree)])
+    assert "suite/test_mod_a.py::test_other_repo" in f["body"] and "test_own" not in f["body"]
+    (tree.parent / "other.txt").write_text("in step")
+    assert fhd.outside_state_findings([("repo", tree)]) == []
+
+
+def test_a_daily_run_that_cannot_finish_is_never_clean(tree, fhd):
+    (tree / "suite" / "mod_a.py").write_text("raise ValueError('broken import')\n")
+    with pytest.raises(RuntimeError, match="test_mod_a.py exit"):
+        fhd.outside_state_findings([("repo", tree)])
+
+
+def test_the_detector_is_registered(fhd):
+    assert [d["detect"] for d in fhd.DETECTORS if d["id"] == "outside-state"] == [fhd.detect_outside_state]
