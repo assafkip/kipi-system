@@ -180,7 +180,7 @@ def sustained_defers(fp: str, observations: int) -> bool:
 BUDGET_GLOBAL_PER_DAY = 25
 BUDGET_PER_DETECTOR_PER_DAY = 2
 
-# Security, data loss, a red main, the disk floor. Code, not config: a class
+# Security, data loss, a red main, the queue's own alarms. Code, not config: a class
 # that pages through any budget is a decision, and a decision is reviewed. The
 # security branch is the same words is_noise's override trusts.
 _BUDGET_EXEMPT = re.compile(
@@ -188,8 +188,15 @@ _BUDGET_EXEMPT = re.compile(
     # The drain's own escalation names an alert about to be lost.
     r"|data loss|lost data|a queued alert failed \d+ retries"
     r"|red on (?:origin/)?main|main is red"
-    # [^\n], not [^.]: "9.0 GB free ... (floor 20 GB)" has a dot in between.
-    r"|disk full|disk[^\n]{0,80}\bfloor\b|\bfloor\b[^\n]{0,80}disk"
+    # THE QUEUE'S OWN ALARMS (ASK-7789, 2026-12-21). Over the queue line every
+    # budgeted alert digests, and these two were budgeted, so the two signals
+    # that say the queue is out of hand vanished into the digest exactly when it
+    # was. Matched on each producer's own words: linear-triage-health.py
+    # breaches() and queue-throughput-watch.py escalation_line().
+    r"|open non-held over the line of \d+"
+    r"|queue-throughput-watch \(ASK-7755\): the queue stopped shipping"
+    # No disk entry: free-disk levels never file (RULE-2026-12-21-NODISKTICKET),
+    # and no_consumer() refuses them before this list is read.
     # RULE-2026-12-16-LOUDCAP: a model-gate cap that refuses calls stops a job's work for the
     # day. 2026-12-17 its one alert was digested and an agent found the cap hours later.
     # model_gate.check sends it once per job per day, so this cannot flood.
@@ -238,8 +245,9 @@ def budget_class(message: str) -> str:
 # Done a day from all sources, so the budget capped a flood and still
 # guaranteed growth: 126 open on 12-13 to 574 on 12-21 with every budget in
 # force. Over the line, a budgeted alert goes to the digest it already uses
-# when the day's budget is spent. Exempt (security, main red, disk, data loss)
-# and spillover still file: the founder, 2026-12-15, "it shouldn't keep the
+# when the day's budget is spent. Exempt (security, main red, data loss, the
+# queue's own depth and yield alarms) and spillover still file (a disk level is
+# refused before this, RULE-2026-12-21-NODISKTICKET): the founder, 2026-12-15, "it shouldn't keep the
 # instances from opening tickets for actual work".
 #
 # The number is not ours. linear-triage-health.py's update_depth() is the one
@@ -397,11 +405,6 @@ _ROLLUP_LISTS = [
     # run; the condition does not, so one condition stays one ticket.
     re.compile(r"(linear-triage-health:.*?drain is owner:sana -> kipi-dispatch\.sh\.).*()$",
                re.DOTALL),
-    # worktree-reaper.py alarm() (ASK-7790): the kept trees by size ride after
-    # the fixed head so the ticket says what can be freed. Names and sizes move
-    # every run; the low-disk condition does not, so it stays one ticket.
-    re.compile(r"(\[disk-floor\] free disk space on this mac is under the .*?"
-               r"worktree-reaper\.out)\b.*()$", re.DOTALL),
 ]
 
 

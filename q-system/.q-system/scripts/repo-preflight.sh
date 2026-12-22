@@ -357,128 +357,67 @@ print(";".join(parts))
 PY
   }
 
-  # REPAIR FIRST, REFUSE ONLY IF THE REPAIR DID NOT HOLD (ASK-7759). Between
-  # 11-15 and 12-05 this check refused 4,500+ times across 9 repos (chief 1,010),
-  # and the cure every time was one command run by hand: kipi-update.sh --only
-  # <registry name>, which renders the instance's settings and guard files from
-  # this skeleton. The check protects real guards, so it stays; only the response
-  # changes. The updater is the fleet's one writer of those files, so preflight
-  # runs it rather than copying anything itself.
+  # NO REPAIR HERE: THE REFUSAL NAMES THE JOB THAT CLEARS IT (ASK-7759 wave 3).
+  # PR #1367 ran kipi-update.sh --only <name> from here on a parity gap. Live it
+  # could never repair: dispatch runs this script from its pinned checkout, a
+  # detached-HEAD worktree with an origin remote, and the updater aborts there
+  # ("ABORT: the skeleton is not on main. HEAD is detached."). Every attempt cost
+  # 66 to 71 s inside the dispatcher's serial pick loop and wrote
+  # kipi-update.skeleton.run into the shared .git, so a real update started in
+  # that window refused. Fixing the branch check would have been worse: the
+  # updater commits system-owned dirty files and "untrack never-commit" files in
+  # the instance's MAIN checkout before its dirty-tree guard, which
+  # RULE-2026-10-30-A forbids the worker to do. Refusals for this check: 0 in the
+  # 7 days before 2026-12-21, so a self-repair bought nothing.
   #
-  # BOUNDED. One attempt per repo per REPAIR_COOLDOWN_S, stamped BEFORE the run so
-  # a hang or crash still counts, and no stamp means no run (fail closed): the
-  # dispatcher and the worker both call this script, and a failing repair must not
-  # cost every tick an updater run. perl alarm caps the run (macOS has no
-  # timeout(1)). Never a loop: one run, then the same parity question again.
-  #
-  # HUMAN WORK IN THE MAIN CHECKOUT. This script adds no git verb. The updater
-  # refuses an instance with tracked changes in its synced scope (its dirty-tree
-  # guard), so a human's uncommitted files make the repair fail, and the repo is
-  # refused as before.
-  #
-  # THE RE-CHECK DECIDES, NOT THE EXIT CODE. An updater that exits 0 and fixed
-  # nothing still refuses. The state dir is a variable only so a test can keep
-  # the stamp and log out of the live state; it cannot let a repo in.
-  REPAIR_STATE="${KIPI_PREFLIGHT_REPAIR_STATE:-$HOME/.local/state/kipi/preflight-repair}"
-  REPAIR_COOLDOWN_S=3600
-  # A test lowers the timeout to prove the group kill; lowering it cannot let a
-  # repo in, because the re-check still decides.
-  REPAIR_TIMEOUT_S="${KIPI_PREFLIGHT_REPAIR_TIMEOUT_S:-900}"
-  case "$REPAIR_TIMEOUT_S" in ''|*[!0-9]*|0) REPAIR_TIMEOUT_S=900 ;; esac
-  REPAIR_NOTE=""
-  parity_repair() {
-    local name key stamp lock now last run_out out rc verdict
-    name="$(python3 - "$SKELETON/instance-registry.json" "$REPO_PATH" <<'PY' 2>/dev/null
-import json, os, sys
+  # The one unattended writer of instance hooks is lessons-daily.sh
+  # (com.kipi.lessons-daily), whose fan-out runs kipi-update.sh from the shared
+  # main checkout on main. The FAIL line names it, its next run read from the
+  # tracked plist template, and the kickstart that runs it now. Preflight does
+  # not kickstart it: the job distills lessons, fans out to every instance for
+  # about an hour and posts a summary, which is not a per-refusal cost.
+  # A repo with no registry row is not in that fan-out, and the line says so.
+  clear_note() {
+    python3 - "$SKELETON/instance-registry.json" "$REPO_PATH" \
+      "$SKELETON/q-system/.q-system/scripts/com.kipi.lessons-daily.plist" <<'PY' 2>/dev/null \
+      || echo "nothing picks this up: the clearing job could not be named (preflight's own reader failed)"
+import datetime, json, os, plistlib, sys
+reg, repo, plist = sys.argv[1:4]
 try:
-    rows = json.load(open(sys.argv[1])).get("instances") or []
+    rows = json.load(open(reg)).get("instances") or []
 except Exception:
     rows = []
-want = os.path.realpath(sys.argv[2])
-for r in rows:
-    if isinstance(r, dict) and r.get("name") and r.get("path") \
-            and os.path.realpath(os.path.expanduser(r["path"])) == want:
-        print(r["name"])
-        break
+want = os.path.realpath(repo)
+name = next((r["name"] for r in rows if isinstance(r, dict) and r.get("name") and r.get("path")
+             and os.path.realpath(os.path.expanduser(r["path"])) == want), None)
+if not name:
+    print("nothing picks this up: no row in instance-registry.json names this path, so the "
+          "lessons-daily fan-out never syncs its hooks; a registry row or a hand sync in this repo clears it")
+    sys.exit(0)
+try:
+    cal = plistlib.load(open(plist, "rb"))["StartCalendarInterval"]
+    hh, mm = int(cal["Hour"]), int(cal.get("Minute", 0))
+except Exception as e:
+    print("cleared by lessons-daily.sh (com.kipi.lessons-daily) fanning kipi-update.sh out to %s; "
+          "its run time could not be read from %s (%s)" % (name, plist, type(e).__name__))
+    sys.exit(0)
+# A test pins the clock; the clock only changes the printed time, never the verdict.
+clock = os.environ.get("KIPI_PREFLIGHT_CLOCK")
+now = datetime.datetime.fromisoformat(clock) if clock else datetime.datetime.now()
+nxt = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+if nxt <= now:
+    nxt += datetime.timedelta(days=1)
+print("cleared by lessons-daily.sh (com.kipi.lessons-daily) fanning kipi-update.sh out to %s, "
+      "next run %s local; to run it now, kickstart gui/%d/com.kipi.lessons-daily"
+      % (name, nxt.strftime("%Y-%m-%d %H:%M"), os.getuid()))
 PY
-)"
-    if [ -z "$name" ]; then
-      REPAIR_NOTE="not run, no registry row names this path, so there is no --only name"
-      return
-    fi
-    mkdir -p "$REPAIR_STATE" 2>/dev/null
-    if [ ! -d "$REPAIR_STATE" ] || [ ! -w "$REPAIR_STATE" ]; then
-      REPAIR_NOTE="not run, the repair state dir $REPAIR_STATE is not writable, so there is no cooldown stamp"
-      return
-    fi
-    key="$(printf '%s' "$REPO_PATH" | shasum | cut -c1-16)"
-    stamp="$REPAIR_STATE/$key.stamp"
-    lock="$REPAIR_STATE/$key.lock"
-    # CHECK AND STAMP UNDER ONE LOCK (PR #1367 round 1). The dispatcher and the
-    # worker both call this script; read-then-write let two of them see an
-    # expired stamp and both run the updater. mkdir is atomic. The lock covers
-    # only the read and the write, so it is held for milliseconds; one older than
-    # 2 minutes is a crashed holder and is cleared.
-    [ -n "$(find "$lock" -maxdepth 0 -mmin +2 2>/dev/null)" ] && rmdir "$lock" 2>/dev/null
-    if ! mkdir "$lock" 2>/dev/null; then
-      REPAIR_NOTE="not run, another preflight holds the repair lock for $name"
-      return
-    fi
-    now="$(date +%s)"
-    last="$(cat "$stamp" 2>/dev/null)"
-    case "$last" in ''|*[!0-9]*) last=0 ;; esac
-    if [ $((now - last)) -lt "$REPAIR_COOLDOWN_S" ]; then
-      rmdir "$lock" 2>/dev/null
-      REPAIR_NOTE="not run, cooldown: the last attempt for $name was $((now - last))s ago, one per ${REPAIR_COOLDOWN_S}s"
-      return
-    fi
-    if ! printf '%s\n' "$now" > "$stamp" 2>/dev/null; then
-      rmdir "$lock" 2>/dev/null
-      REPAIR_NOTE="not run, the cooldown stamp $stamp could not be written"
-      return
-    fi
-    rmdir "$lock" 2>/dev/null
-    # THE TIMEOUT KILLS THE WHOLE PROCESS GROUP (PR #1367 round 1). A plain perl
-    # alarm + exec signals only the updater shell; its children lived on, kept
-    # writing the instance, and held the $( ) capture pipe so preflight hung
-    # anyway. perl forks the updater into its own process group, waits, and on the
-    # alarm sends TERM then KILL to the group. Output goes to a file, not a pipe, so
-    # nothing a straggler holds can block this script. A child that calls setsid
-    # itself escapes the group; the updater has none today.
-    run_out="$REPAIR_STATE/$key.last-run.out"
-    perl -e '
-      my $t = shift @ARGV;
-      my $pid = fork();
-      exit 127 unless defined $pid;
-      if ($pid == 0) { setpgrp(0, 0); exec @ARGV; exit 127; }
-      $SIG{ALRM} = sub { kill("TERM", -$pid); sleep 3; kill("KILL", -$pid); waitpid($pid, 0); exit 124; };
-      alarm $t;
-      waitpid($pid, 0);
-      exit($? >> 8);
-    ' "$REPAIR_TIMEOUT_S" bash "$SKELETON/kipi-update.sh" --only "$name" </dev/null >"$run_out" 2>&1
-    rc=$?
-    out="$(tail -1 "$run_out" 2>/dev/null)"
-    MISSING="$(parity_gap)"
-    if [ -z "$MISSING" ]; then
-      verdict=REPAIRED
-      REPAIR_NOTE="kipi-update.sh --only $name exited $rc and parity now holds"
-    else
-      verdict=REPAIR-FAILED
-      REPAIR_NOTE="kipi-update.sh --only $name exited $rc and parity is still incomplete; its last line: $(printf '%s' "$out" | tail -1 | cut -c1-200)"
-    fi
-    printf '%s %s %s %s: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$verdict" "$name" "$REPO_PATH" "$REPAIR_NOTE" \
-      >> "$REPAIR_STATE/preflight-repair.log" 2>/dev/null
   }
 
   MISSING="$(parity_gap)"
   case "$MISSING" in
-    UNREADABLE:*|"") : ;;
-    *) parity_repair ;;
-  esac
-  case "$MISSING" in
     UNREADABLE:*) refuse "hooks" "settings.json could not be parsed (${MISSING#UNREADABLE:})" ;;
-    "")           [ -z "$REPAIR_NOTE" ] || printf 'REPAIRED hooks: %s\n' "$REPAIR_NOTE" ;;
-    *)            refuse "hooks" "hook parity with the skeleton is incomplete: $MISSING (repair: $REPAIR_NOTE)" ;;
+    "")           : ;;
+    *)            refuse "hooks" "hook parity with the skeleton is incomplete: $MISSING ($(clear_note))" ;;
   esac
 fi
 

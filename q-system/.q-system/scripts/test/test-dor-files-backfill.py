@@ -75,6 +75,21 @@ UNBOLDED_UNKNOWN = DOR + (
     "* Files: decided by the builder from recon; the change lives in chief's repo\n"
     "* Check: the next scheduled learned run delivers\n"
 )
+# The chief learned-lesson DoR, copied off the board 2026-12-21. Its Files value
+# is prose, and the bullets BELOW it are other fields. The block scan used to read
+# them as the Files list and mined `q-system/lessons/` out of "Done when" and
+# `com.kipi.dispatch` out of "Owner", so the nightly `kipi dor --apply` wrote that
+# invented pair onto lesson tickets (ASK-7760; 109 would-write on that dry run).
+LESSON = DOR + (
+    "* Outcome: the builder names the change from recon\n"
+    "* Files: decided by the builder from recon; the change lives in the repo of "
+    "this ticket's project\n"
+    "* Check: the builder proposes the check that would hold this\n"
+    "* Done when: the check is a committed hook, script or test, AND a lesson file "
+    "in the fleet's q-system/lessons/ carries held_by pointing at it (K5).\n"
+    "* Blast radius: this ticket's project only\n"
+    "* Owner: the fleet worker (`kipi work`, com.kipi.dispatch) on this ticket's project\n"
+)
 UNBOLDED_PATHS = DOR + (
     "* Outcome: the digest stops double-counting.\n"
     "* Files: q-system/.q-system/scripts/daily-linear-digest.py, q-system/.q-system/tests/test_digest.py\n"
@@ -120,6 +135,8 @@ CASES = [
     ("leaves the sanctioned unknown alone (ASK-5432 and 4 more)", UNKNOWN, "skip"),
     ("leaves an unbolded line whose value is prose alone (ASK-7112)",
      UNBOLDED_UNKNOWN, "skip"),
+    ("never mines a Files list out of the fields below it (lesson DoR, ASK-7760)",
+     LESSON, "skip"),
     ("leaves a genuinely-outside-the-repo path alone (ASK-6867 and 2 more)",
      OUTSIDE, "skip"),
     ("leaves a ticket with no DoR to the drafter (48 live tickets)", NO_DOR, "skip"),

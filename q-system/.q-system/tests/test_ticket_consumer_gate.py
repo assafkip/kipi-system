@@ -38,9 +38,9 @@ gate = _load("exec_ticket_gate_cg", GATE_PATH)
 FakeLinear = _load("t_a2l_cg", os.path.join(HERE, "test_alert_to_linear.py")).FakeLinear
 
 # Copied from the three tickets (titles and alert bodies), 2026-12-13.
-# ASK-7043 (the reaper's [disk-floor] alarm) left this list on 2026-12-21: the
-# founder's ASK-7790 gave it a consumer and an action, and
-# test_disk_alarm_consumer.py pins that it files.
+# The reaper's [disk-floor] alarm and dispatch's disk hold are pinned in
+# test_disk_alarm_consumer.py: founder 2026-12-21, ASK-7790, "Never open a
+# ticket on that stop".
 DISK_LOW = {
     "ASK-7045": ("[consulting] Disk low on the fleet host: 3992 MB free and falling during the "
                  "2026-12-13 lanes (8.8 GB at 21:30"),

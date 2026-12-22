@@ -240,7 +240,7 @@
         "REFUSE_LABEL=\"blocked:capability\""
       ],
       "sites": 2,
-      "consumer": "capability_block_expiry.py (com.kipi.capability-expiry, nightly 04:20) -- re-runs the recorded probe and clears the label on a pass; a block with no probe takes a route at day 14 by the capability its park names: a .claude/ write goes back through apply-claude-changes.sh, a credential becomes one ask in the morning status file, anything else goes to cap-ladder.py as a capout",
+      "consumer": "capability_block_expiry.py (com.kipi.capability-expiry, every 6h) -- re-runs the recorded probe and clears the label on a pass; a block with no probe takes a route at day 14 by the capability its park names: a .claude/ write goes back through apply-claude-changes.sh, a credential becomes one ask in the morning status file, anything else goes to cap-ladder.py as a capout",
       "consumer_test": "q-system/.q-system/scripts/test/test_capability_route.py",
       "liveness_check": {
         "kind": "launchd",
@@ -882,9 +882,9 @@
       "id": "dispatch-disk-floor",
       "source": "kipi-dispatch",
       "class": "transient",
-      "marker": "page_once disk-floor",
+      "marker": "DISK FLOOR: $FLOOR_LINE",
       "sites": 1,
-      "what": "Free disk is under the worktree floor (refuse_worktree_below_gb) even after one worktree-reaper pass, so the tick dispatches nothing, claims nothing and spends no budget (ASK-3648). It pages once per episode as a notice, because a full disk stops the whole fleet.",
+      "what": "Free disk is under the worktree floor (refuse_worktree_below_gb) even after one worktree-reaper pass, so the tick dispatches nothing, claims nothing and spends no budget (ASK-3648). It logs a DISK FLOOR line and files no ticket or page (founder ruling 2026-12-21, ASK-7790: \"Never open a ticket on that stop\").",
       "consumer": "com.kipi.dispatch -- every tick measures again, runs worktree-reaper.py --apply, and dispatches as soon as free space is back over the floor",
       "liveness_check": {
         "kind": "launchd",
@@ -1439,7 +1439,7 @@
             "path": "q-system/.q-system/scripts/linear-sync.py",
             "marker": "def icebox_plan",
             "test": "q-system/.q-system/scripts/test/test-worker-ready-cap.sh",
-            "what": "Every worker tick: the picker sees at most 35, the overflow is parked icebox with a 30-day review date, and past it icebox hands to parked for chief E2's reversible close (ASK-3950, ASK-3955)."
+            "what": "Every worker tick: no cap since the founder ruling of 2026-12-21 (ASK-7444). The picker sees every ready ticket; an iceboxed one is unlabelled and its stamp cleared, bounded per tick, and nothing is parked or handed to the park close."
           }
         ]
       },

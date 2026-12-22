@@ -37,6 +37,7 @@ import json
 import os
 import plistlib
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -263,6 +264,110 @@ check("a cap status is not red when an APPROVE is recorded for the head (only th
 check("control: approved at head and BEHIND -> still update-branch",
       act_of(verdict_file(pr(number=1311, reviewer=("approved", "APPROVE"), merge_state="BEHIND")),
              {"ASK-2540": ticket("ASK-2540")})["action"], "update")
+
+print("-- approved, armed and CONFLICTING gets pr-restack.py once a day (ASK-7759)")
+# kipi-system #1306 and #1308, 2026-12-21: approved at their heads, auto-merge armed,
+# CONFLICTING. pr-restack.py had no caller, so each sat under the 48h age with nothing
+# to do; run by hand it printed "restacked 2, conflicted 0" and both went MERGEABLE.
+RS_NOW = dict(created=NOW - 3 * H, pushed=NOW - 3 * H, mergeable="CONFLICTING", merge_state="DIRTY",
+              armed=True, reviewer=("approved", "APPROVE"))
+rs = verdict_file(pr(number=1306, branch="sana/ask-7444", title="x (ASK-7444)", **RS_NOW))
+d = act_of(rs, {"ASK-7444": ticket("ASK-7444", "started", started_h=3)})
+check("young, approved at head, armed, CONFLICTING -> restack", d["action"], "restack")
+check("the restack reason names the head and the once-a-day rule",
+      "a6de9861" in d["reason"] and "once a day" in d["reason"], True)
+check("restacked under 24h ago -> not asked again (young as before)",
+      act_of(rs, {"ASK-7444": ticket("ASK-7444", "started", started_h=3)},
+             state={"restacks": {"assafkip/kipi-system#1306": {"at": NOW - 23 * H, "head": "e" * 40}}})["action"],
+      "young")
+check("restacked over 24h ago -> asked again",
+      act_of(rs, {"ASK-7444": ticket("ASK-7444", "started", started_h=3)},
+             state={"restacks": {"assafkip/kipi-system#1306": {"at": NOW - 25 * H, "head": "e" * 40}}})["action"],
+      "restack")
+check("control: not armed -> young as before",
+      act_of(verdict_file(pr(number=1312, **dict(RS_NOW, armed=False))))["action"], "young")
+check("control: approved at an OLDER head -> young as before",
+      act_of(verdict_file(pr(number=1313, **RS_NOW), head="f" * 40))["action"], "young")
+check("control: MERGEABLE -> young as before",
+      act_of(verdict_file(pr(number=1314, **dict(RS_NOW, mergeable="MERGEABLE", merge_state="BLOCKED"))))["action"],
+      "young")
+check("control: a PR the cap ladder owns -> not restack",
+      act_of(verdict_file(pr(number=1316, **dict(RS_NOW, ladder="cap-ladder owns it"))))["action"] != "restack", True)
+check("control: a fork is never pushed to -> not restack",
+      act_of(verdict_file(pr(number=1315, **dict(RS_NOW, provenance="fork"))))["action"] != "restack", True)
+
+RESTACK_RUNS: list = []
+_real_rl = po.run_logged
+
+
+def _rl(argv, log, timeout=2700, cwd=None):
+    RESTACK_RUNS.append(([str(a) for a in argv], cwd))
+    return 0, "examined 1 of 6 open PR(s): restacked 1 (0 needed the capability fix, 0 a plugin version), current 0, conflicted 0, failed 0"
+
+
+po.run_logged = _rl
+_real_tip = po.remote_tip
+po.remote_tip = lambda path, branch: ""  # no ls-remote from a fixture path
+rs_state: dict = {}
+ok_, what, write = po.act(rs, {"action": "restack", "reason": "x"}, rs_state, NOW)
+po.run_logged = _real_rl
+po.remote_tip = _real_tip
+check("act: runs this tree's pr-restack.py --only <n> from the PR's own repo",
+      (RESTACK_RUNS[0][0][1].endswith("/pr-restack.py"), RESTACK_RUNS[0][0][2:], RESTACK_RUNS[0][1])
+      if RESTACK_RUNS else None,
+      (True, ["--only", "1306"], rs["path"]))
+check("act: the attempt is recorded for the once-a-day rule, and the summary line is the outcome",
+      (ok_, rs_state.get("restacks", {}).get("assafkip/kipi-system#1306", {}).get("at"), "restacked 1" in what),
+      (True, NOW, True))
+
+print("-- a conflicted restack is not done, and the same pair of heads is not restacked twice (ASK-7759 wave 3)")
+# The 4 live restacks of 2026-12-21 each printed "restacked 0, conflicted 1" and were
+# counted as success; a day later each would rerun against the same two heads.
+CONFLICTED = ("examined 1 of 4 open PR(s): restacked 0 (0 needed the capability fix, 0 a plugin version, "
+              "0 a union ledger), current 0, conflicted 1, failed 0")
+TIP = "7e604a899bb9e2e6348e55005a60f1cc15dd17a5"
+tips = {"main": TIP}
+po.remote_tip = lambda path, branch: tips.get(branch, "")
+RESTACK_RUNS.clear()
+po.run_logged = lambda argv, log, timeout=2700, cwd=None: (RESTACK_RUNS.append((argv, cwd)), (0, CONFLICTED))[1]
+cf_state: dict = {}
+k = "assafkip/kipi-system#1306"
+ok_, what, write = po.act(rs, {"action": "restack", "reason": "x"}, cf_state, NOW)
+check("conflicted: not done (its own outcome), the line names who takes it next, both heads recorded",
+      (ok_, write, "NOT DONE" in what, "linear-worker.sh" in what and "cap-ladder.py" in what,
+       cf_state["restacks"][k].get("outcome"), cf_state["restacks"][k].get("main"), cf_state["restacks"][k].get("head")),
+      (True, "conflicted", True, True, "conflicted", TIP, rs["head"]))
+ok_, what, write = po.act(rs, {"action": "restack", "reason": "x"}, cf_state, NOW + 25 * H)
+check("same PR head, same main, a day later: pr-restack.py is not run again, still not done",
+      (len(RESTACK_RUNS), write, "not run again" in what, cf_state["restacks"][k]["at"]), (1, "conflicted", True, NOW + 25 * H))
+tips["main"] = "a" * 40
+ok_, what, write = po.act(rs, {"action": "restack", "reason": "x"}, cf_state, NOW + 50 * H)
+check("main moved: the restack runs again", (len(RESTACK_RUNS), cf_state["restacks"][k]["main"]), (2, "a" * 40))
+tips["main"] = ""
+cf_state["restacks"][k]["main"] = ""
+po.act(rs, {"action": "restack", "reason": "x"}, cf_state, NOW + 75 * H)
+check("main unreadable: never matched, so it runs (bounded by the daily rule)", len(RESTACK_RUNS), 3)
+po.run_logged = _real_rl
+po.remote_tip = _real_tip
+cnt = {"restack": 2, "restack-conflicted": 0}
+po.recount(cnt, "restack", True, "conflicted")
+po.recount(cnt, "restack", True, "")
+check("the run summary counts a conflicted restack apart, never as a restack", cnt,
+      {"restack": 1, "restack-conflicted": 1})
+
+# remote_tip on the real shape: a clone with an origin remote, read with no fetch.
+with tempfile.TemporaryDirectory() as _td:
+    _o, _c = Path(_td) / "o.git", Path(_td) / "c"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(_o)], check=True)
+    subprocess.run(["git", "clone", "-q", str(_o), str(_c)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(_c), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q",
+                    "--allow-empty", "-m", "x"], check=True)
+    subprocess.run(["git", "-C", str(_c), "push", "-q", "origin", "main"], check=True, capture_output=True)
+    _sha = subprocess.run(["git", "-C", str(_c), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    po.run = REAL_RUN  # the one real read here: git ls-remote against a temp bare origin
+    _got = (po.remote_tip(_c, "main"), po.remote_tip(_c, "nope"))
+    po.run = blocked_run
+    check("remote_tip reads origin's branch tip from a real clone; a missing branch reads empty", _got, (_sha, ""))
 
 print("-- forks are never acted on (PR #659 round 1, major 1)")
 LOOKED: list[str] = []
