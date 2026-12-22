@@ -219,6 +219,32 @@ print(f"start {s['starts']} of 2")
 PY
 }
 
+# _risk_seat_same_model <primary-record> <seat-record> <sha> -> 0 when the seat's record at <sha>
+# is a usable approval whose model is the primary's (review-tier.py same_model, the gate's rule).
+_risk_seat_same_model() {
+  python3 - "$1" "$2" "$3" "$SCRIPT_DIR/review-tier.py" <<'PY'
+import importlib.util, json, sys
+prim, sec, sha, tier = sys.argv[1:5]
+def load(p):
+    try:
+        d = json.load(open(p))
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+p, s = load(prim), load(sec)
+if not (s.get("head_sha") == sha and s.get("usable") is True and str(s.get("verdict", "")).startswith("APPROVE")):
+    sys.exit(1)
+same = lambda a, b: str(a or "").strip() == str(b or "").strip()
+try:
+    spec = importlib.util.spec_from_file_location("review_tier_seat", tier)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    same = getattr(m, "same_model", same)
+except Exception:
+    pass
+sys.exit(0 if same(s.get("reviewed_by"), p.get("reviewed_by")) else 1)
+PY
+}
+
 risk_promote() {
   [ "${REPLAY:-0}" = "1" ] && return 0
   local sha="$1" rec v
@@ -230,8 +256,13 @@ risk_promote() {
   # primary, the Opus stand-in for the seat), review-tier.py refuses it and nothing here moved:
   # the record kept APPROVE under a pending status that no script reads, where the cap
   # refusal before this change had demoted it and sent the PR to cap-ladder.py.
+  # Only that case (PR 1442 round 2): the seat's record at this head is a usable approval by
+  # the primary's own model. A hold that fails for any other reason (a receipt still to come,
+  # an unusable or older seat record) is left as it was.
   if ! risk_hold "$sha"; then
-    risk_demote "$sha" same-model
+    if _risk_seat_same_model "$rec" "$(verdict_record_path "$OUT_DIR/codex" "$REVIEW_SLUG" "$PR")" "$sha"; then
+      risk_demote "$sha" same-model
+    fi
     return 0
   fi
   local err rc=0

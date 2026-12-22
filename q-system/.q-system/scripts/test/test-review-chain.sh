@@ -279,6 +279,27 @@ grep "context=kipi/reviewer-approved" "$WORK/api.calls" | tail -1 | grep -q "sta
 $(grep -i 'risk\|status' "$WORK/out.g5c")"
 ok "G5c: the seat approves as the primary's model -> approval withdrawn, pending for cap-ladder"
 
+# G5d. A hold that fails for another reason is left alone (PR 1442 round 2): the seat's
+# record names the primary's model but is not usable, so it is not a same-model approval,
+# and nothing is withdrawn.
+run_case ok credit fail
+python3 - "$REVIEWS/codex/example-owner_example-repo__pr-1.verdict.json" "$(cat "$WORK/head")" <<'PY'
+import json, sys
+json.dump({"pr": 1, "head_sha": sys.argv[2], "verdict": "APPROVE", "usable": False,
+           "reviewed_by": "codex:primary/gpt-5.6-sol"}, open(sys.argv[1], "w"))
+PY
+: > "$WORK/api.calls"
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" bash -c '
+    SCRIPT_DIR="$(dirname "$1")"; . "$SCRIPT_DIR/repo-slug-lib.sh"; . "$SCRIPT_DIR/review-risk-lib.sh"
+    reviewer_status_run() { "$@"; }
+    OUT_DIR="$HOME/.config/kipi/pr-reviews"; REVIEW_SLUG=example-owner/example-repo; PR=1
+    STATUS_REPO_PATH=example-owner/example-repo; REPLAY=0; ISSUE=""
+    risk_promote "$2"' _ "$AGENT" "$(cat "$WORK/head")" ) > "$WORK/out.g5d" 2>&1
+[ "$(field verdict)" = "APPROVE" ] || fail "G5d: a hold failing for another reason withdrew the approval: $(field verdict)
+$(cat "$WORK/out.g5d")"
+grep -q "statuses" "$WORK/api.calls" && fail "G5d: a status was posted: $(cat "$WORK/api.calls")"
+ok "G5d: an unusable seat record leaves the held approval as it was"
+
 # G6. A low-risk approval is never demoted: the second seat's REQUEST CHANGES posts its own
 # slot only. (The demote is the hold's exit, not a new veto on every PR.)
 echo "docs/FILE.md" > "$WORK/names"
