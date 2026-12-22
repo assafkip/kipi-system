@@ -232,3 +232,39 @@ def test_an_ignored_file_the_merge_adds_is_an_overlap(world):
     assert (live / "out" / "r.json").read_text() == '{"live": true}\n'
     pages = world["paged"]()
     assert len(pages) == 1 and "dirty-overlap" in pages[0] and "out/r.json" in pages[0], pages
+
+
+def test_ASK_7575_a_ledger_both_sides_appended_to_merges_with_every_line_once(world):
+    """The consulting checkout was held on .prd-os/receipts.jsonl alone on 2026-12-21.
+    Both sides created and appended the ledger; the instance has no .gitattributes."""
+    live = world["live"]
+    (live / ".prd-os").mkdir()
+    (live / ".prd-os" / "receipts.jsonl").write_text('{"id": "local-1"}\n{"id": "local-2"}\n')
+    git(live, "add", ".prd-os/receipts.jsonl")
+    git(live, "commit", "-q", "-m", "local receipts")
+    world["push"](".prd-os/receipts.jsonl", '{"id": "main-1"}\n')
+    out = world["tick"]()
+    assert world["behind"]() == 0, out
+    rows = (live / ".prd-os" / "receipts.jsonl").read_text().splitlines()
+    assert sorted(rows) == ['{"id": "local-1"}', '{"id": "local-2"}', '{"id": "main-1"}']
+    assert git(live, "status", "--porcelain", "--untracked-files=no") == ""
+    assert world["paged"]() == []
+
+
+def test_ASK_7575_NEGATIVE_a_ledger_beside_a_real_conflict_still_holds(world):
+    """The ledger rule resolves the ledger and nothing else: a code conflict stops the merge."""
+    live = world["live"]
+    head_file = live / "job.sh"
+    (live / ".prd-os").mkdir()
+    (live / ".prd-os" / "receipts.jsonl").write_text('{"id": "local-1"}\n')
+    head_file.write_text("echo local\n")
+    git(live, "add", ".prd-os/receipts.jsonl", "job.sh")
+    git(live, "commit", "-q", "-m", "local receipts and code")
+    head = git(live, "rev-parse", "HEAD")
+    world["push"](".prd-os/receipts.jsonl", '{"id": "main-1"}\n')
+    world["push"]("job.sh", "echo main\n")
+    world["tick"]()
+    assert git(live, "rev-parse", "HEAD") == head
+    assert head_file.read_text() == "echo local\n"
+    pages = world["paged"]()
+    assert len(pages) == 1 and "1 path(s): job.sh" in pages[0], pages

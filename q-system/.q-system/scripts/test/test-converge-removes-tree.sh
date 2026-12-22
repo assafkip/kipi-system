@@ -141,4 +141,39 @@ grep -q "tree kept: the lsof cwd census failed" "$WORK/out" || fail "no 'census 
 ok "a failed lsof census, even with partial output -> kept"
 cleanup_tree
 
+# ASK-7814: a kept tree with no commit of its own starts from today's main; a tree with
+# work in it, or with a file in the way, stays exactly where it was.
+cat > "$WORK/bin/lookworker" <<'EOF'
+#!/usr/bin/env bash
+git -C "$KIPI_STATE_DIR/worktrees/ask-t7814" rev-parse HEAD > "$SEEN"
+EOF
+chmod +x "$WORK/bin/lookworker"
+export SEEN="$WORK/seen"
+old="$(git -C "$WORK/primary" rev-parse origin/main)"
+git clone -q "$WORK/origin.git" "$WORK/mover"
+echo fixed > "$WORK/mover/moved.txt"
+git -C "$WORK/mover" add moved.txt
+git -C "$WORK/mover" -c user.name=t -c user.email=t@t commit -qm "main moves"
+git -C "$WORK/mover" push -q origin HEAD:main
+new="$(git -C "$WORK/mover" rev-parse HEAD)"
+T2="$WORK/state/worktrees/ask-t7814"
+look() {  # look <case> <want sha>
+  : > "$WORK/pr"
+  set +e
+  KIPI_CONVERGE_WORKER="$WORK/bin/lookworker" bash "$CONV" --issue ASK-T7814 --max-rounds 1 >"$WORK/out" 2>&1
+  set -e
+  [ "$(cat "$SEEN")" = "$2" ] || fail "$1: the worker saw $(cat "$SEEN"), want $2: $(cat "$WORK/out")"
+  ok "$1"
+  git -C "$WORK/primary" worktree remove --force "$T2"
+}
+cut_tree() { git -C "$WORK/primary" worktree add -q -B sana/ask-t7814 "$T2" "$old"; }
+cut_tree
+look "a kept tree behind main with no commit of its own is moved to main before the worker runs" "$new"
+cut_tree
+echo mine > "$T2/moved.txt"
+look "an uncommitted file in the way keeps the tree where it was" "$old"
+cut_tree
+git -C "$T2" -c user.name=t -c user.email=t@t commit -q --allow-empty -m "real work"
+look "a tree with a commit of its own is not touched" "$(git -C "$T2" rev-parse HEAD)"
+
 echo "PASS: $PASS/$PASS converge tree-removal checks"

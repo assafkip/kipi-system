@@ -63,6 +63,16 @@ SKELETON_ATTRS = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__))))), ".gitattributes")
 
 
+def skeleton_attrs_args() -> list[str]:
+    """The git flags that add the skeleton's attributes beneath a repo's own.
+
+    checkout-follow.py passes these to its merge too (ASK-7575), so which ledgers are
+    append-only is declared once, in the skeleton's .gitattributes."""
+    if not os.path.isfile(SKELETON_ATTRS):
+        return []
+    return ["-c", "core.attributesFile=" + SKELETON_ATTRS]
+
+
 def union_declared(wt: str, rel: str) -> bool:
     """True when `rel` is merge=union in the repo, or, beneath it, in the skeleton.
 
@@ -75,10 +85,7 @@ def union_declared(wt: str, rel: str) -> bool:
     the LOWEST layer: a repo's .gitattributes or .git/info/attributes still
     decides, so a repo that says `-merge` for the path keeps its conflict.
     """
-    args = ["git", "-C", wt]
-    if os.path.isfile(SKELETON_ATTRS):
-        args += ["-c", "core.attributesFile=" + SKELETON_ATTRS]
-    r = run(args + ["check-attr", "merge", "--", rel])
+    r = run(["git", "-C", wt] + skeleton_attrs_args() + ["check-attr", "merge", "--", rel])
     return r.returncode == 0 and r.stdout.strip().endswith(": merge: union")
 
 
