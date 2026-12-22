@@ -108,7 +108,7 @@ SYNC_CARRY_HANDOFF=""
 SYNC_CARRY_OPENED=""
 carry_unlanded_sync() {
   local path="$1" name="$2" mode="$3" prefix="$4" cur remote merge base up tmp tree branch n
-  local skipped sha url tip tip_tree rurl
+  local skipped edits sha url tip tip_tree rurl
   local -a parents repo_arg
   cur="$(git -C "$path" symbolic-ref -q --short HEAD)" || return 0
   remote="$(git -C "$path" config --get "branch.$cur.remote")" || return 0
@@ -123,22 +123,29 @@ carry_unlanded_sync() {
   fi
   git -C "$path" log --no-merges --invert-grep --fixed-strings --grep='[no-issue: fleet updater skeleton sync]' \
     --format= --name-only --no-renames -z "$up..HEAD" > "$tmp/other" 2>/dev/null || true
+  # A synced path that origin holds with content the skeleton never had is a worker's
+  # merged edit (ASK-7575). The carry put the skeleton's version over it: on 2026-12-22,
+  # 16 such files rode in consulting PR #1086 with no line saying so. Left out and named.
   # The raw diff gives each changed path's HEAD mode and blob, or 000000 for a
   # path HEAD deleted, which update-index --index-info reads as a removal. It is
   # filtered in python, not by pathspec: git diff has no --pathspec-from-file
   # (the first build died on it), and consulting's union is hundreds of paths.
   if ! { GIT_INDEX_FILE="$tmp/index" git -C "$path" read-tree "$up" &&
       git -C "$path" diff --raw -z --no-abbrev --no-renames "$up" HEAD > "$tmp/raw" &&
+      python3 "$SCRIPT_DIR/q-system/.q-system/scripts/skeleton_bytes.py" edited --repo "$path" \
+        --base "$up" --skeleton "$SCRIPT_DIR" < "$tmp/sync" > "$tmp/edited" &&
       python3 -c '
 import sys
 def paths(f):
     return set(open(f, "rb").read().split(b"\0")) - {b""}
 pre = sys.argv[4].rstrip("/") + "/"
 scopes = tuple(s.encode() for s in (pre, ".claude/", "plugins/"))
-owned = tuple((pre + s.strip("/") + "/").encode() for s in sys.argv[6:])
+owned = tuple((pre + s.strip("/") + "/").encode() for s in sys.argv[7:])
 sync = {p for p in paths(sys.argv[1]) if p.startswith(scopes)}
 other = paths(sys.argv[2]) | {p for p in sync if p.startswith(owned)}
-keep = sync - other
+edited = (paths(sys.argv[6]) & sync) - other
+keep = sync - other - edited
+open(sys.argv[6] + ".txt", "w").write(", ".join(sorted(p.decode("utf-8", "replace") for p in edited)))
 open(sys.argv[5], "w").write(str(len(sync & other)))
 f = open(sys.argv[3], "rb").read().split(b"\0")
 out = sys.stdout.buffer
@@ -146,7 +153,7 @@ for meta, p in zip(f[0::2], f[1::2]):
     if p in keep:
         m = meta.split()
         out.write(m[1] + b" " + m[3] + b"\t" + p + b"\0")
-' "$tmp/sync" "$tmp/other" "$tmp/raw" "$prefix" "$tmp/skipped" "${INSTANCE_OWNED_SUBTREES[@]}" |
+' "$tmp/sync" "$tmp/other" "$tmp/raw" "$prefix" "$tmp/skipped" "$tmp/edited" "${INSTANCE_OWNED_SUBTREES[@]}" |
         GIT_INDEX_FILE="$tmp/index" git -C "$path" update-index -z --index-info &&
       tree="$(GIT_INDEX_FILE="$tmp/index" git -C "$path" write-tree)"; }; then
     rm -r -- "$tmp"
@@ -155,9 +162,13 @@ for meta, p in zip(f[0::2], f[1::2]):
     return 0
   fi
   skipped="$(cat "$tmp/skipped" 2>/dev/null || echo 0)"
+  edits="$(cat "$tmp/edited.txt" 2>/dev/null || true)"
   rm -r -- "$tmp"
   if [ "$skipped" != "0" ]; then
     echo "  sync carry: left out $skipped synced path(s) that a non-sync commit also touched or that sit in an instance-owned subtree"
+  fi
+  if [ -n "$edits" ]; then
+    echo "  sync carry: left out file(s) that $name's origin edited and the skeleton never held; port the edit to the skeleton: $edits"
   fi
   if [ "$tree" = "$(git -C "$path" rev-parse "$up^{tree}")" ]; then
     return 0
