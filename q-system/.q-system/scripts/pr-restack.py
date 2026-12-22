@@ -57,6 +57,65 @@ UNKNOWN_WAIT_SECONDS = int(os.environ.get("PR_RESTACK_UNKNOWN_WAIT", "10"))
 LEGACY_MANIFEST = "q-system/.q-system/capability-manifest.json"
 FRAGMENT_DIR = "q-system/.q-system/capability"
 
+# The skeleton this script ships in. Its tracked .gitattributes declares the
+# append-only ledgers (`.prd-os/receipts.jsonl merge=union`).
+SKELETON_ATTRS = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
+    os.path.dirname(os.path.abspath(__file__))))), ".gitattributes")
+
+
+def union_declared(wt: str, rel: str) -> bool:
+    """True when `rel` is merge=union in the repo, or, beneath it, in the skeleton.
+
+    WHY THE SKELETON LAYER (ASK-7759 wave 3). The restacks pr-owner ran on
+    2026-12-21 conflicted on .prd-os/receipts.jsonl in assafkip/ASK_AI_consultant
+    (#1048, #1051, #1060) and nowhere else. That repo is a kipi instance with the
+    prd-os ledger the skeleton ships, but it carries no .gitattributes at all
+    (`git check-attr merge` there: unspecified), because kipi-update.sh never
+    ships one. The skeleton's own file is passed as core.attributesFile, which is
+    the LOWEST layer: a repo's .gitattributes or .git/info/attributes still
+    decides, so a repo that says `-merge` for the path keeps its conflict.
+    """
+    args = ["git", "-C", wt]
+    if os.path.isfile(SKELETON_ATTRS):
+        args += ["-c", "core.attributesFile=" + SKELETON_ATTRS]
+    r = run(args + ["check-attr", "merge", "--", rel])
+    return r.returncode == 0 and r.stdout.strip().endswith(": merge: union")
+
+
+def resolve_union(wt: str, files: list[str]) -> list[str]:
+    """Resolve each conflicted merge=union file by keeping both sides' lines.
+
+    The result is main's file, then every line of the PR's file that main does
+    not already hold, each side in its own order, no line added twice. That is
+    what an append-only ledger means: no row replaces another. GitHub never runs
+    the union driver when it computes mergeability, so these PRs read
+    CONFLICTING until a merge like this one is pushed.
+
+    Only a file with both sides present is touched; a delete on either side stays
+    a conflict. Returns the files it resolved; anything else is left as it was.
+    """
+    done = []
+    for rel in files:
+        if not union_declared(wt, rel):
+            continue
+        ours = run(["git", "-C", wt, "show", ":2:" + rel])    # the PR head
+        theirs = run(["git", "-C", wt, "show", ":3:" + rel])  # origin/main
+        if ours.returncode != 0 or theirs.returncode != 0:
+            continue
+        main_lines = [x if x.endswith("\n") else x + "\n" for x in theirs.stdout.splitlines(True)]
+        seen = set(main_lines)
+        out = list(main_lines)
+        for x in ours.stdout.splitlines(True):
+            x = x if x.endswith("\n") else x + "\n"
+            if x not in seen:
+                seen.add(x)
+                out.append(x)
+        with open(os.path.join(wt, rel), "w") as fh:
+            fh.write("".join(out))
+        if run(["git", "-C", wt, "add", "--", rel]).returncode == 0:
+            done.append(rel)
+    return done
+
 
 def resolve_capability_manifest(wt: str, root: str, files: list[str]) -> str | None:
     """Auto-resolve the one conflict that accounts for most of the backlog.
@@ -269,6 +328,7 @@ def main() -> int:
 
     merged, conflicted, failed, already, resolved = [], [], [], [], []
     version_fixed = []
+    union_fixed = []
     try:
         for pr in prs:
             n, ref = pr["number"], pr["headRefName"]
@@ -306,6 +366,16 @@ def main() -> int:
 
                 # Try the one automatic resolution there is. Everything else is
                 # a judgement call and stays one.
+                # An append-only ledger (merge=union) first: it has one right
+                # answer, both sides' rows, and it was the only conflict on 3 of
+                # the 4 restacks pr-owner ran on 2026-12-21 (ASK-7759).
+                union_ran = False
+                if files:
+                    unioned = resolve_union(wt, files)
+                    if unioned:
+                        union_ran = True
+                        union_fixed.append((n, ref, unioned))
+                        files = [f for f in files if f not in unioned]
                 # The version-only plugin.json class, tried first because it is
                 # the cheaper check and the two are independent.
                 if files:
@@ -337,7 +407,10 @@ def main() -> int:
                             # "6 of which 6 needed the capability fix" while 8
                             # branches had taken a version fix.
                             did_cap = capability_ran
-                            label = " +capfix" if did_cap else " +verfix"
+                            label = "".join(tag for on, tag in (
+                                (union_ran, " +unionfix"), (did_cap, " +capfix"),
+                                (bool(version_fixed and version_fixed[-1][0] == n), " +verfix"))
+                                if on) or " +verfix"
                             # `commit --no-verify`: the pre-commit hooks read the
                             # WORKING TREE, so another session's uncommitted file
                             # blocks this commit for reasons that have nothing to
@@ -355,9 +428,7 @@ def main() -> int:
                             if did_cap:
                                 resolved.append((n, ref))
                             if args.dry_run:
-                                merged.append((n, ref, "would push (%s)"
-                                               % ("capability fix" if did_cap
-                                                  else "version fix")))
+                                merged.append((n, ref, "would push (%s)" % label.strip()))
                                 continue
                             head = run(["git", "-C", wt, "rev-parse", "HEAD"]).stdout.strip()
                             p = run(["git", "-C", wt, "push", "origin",
@@ -423,6 +494,12 @@ def main() -> int:
         print("  #%-4d %s%s" % (n, ref, landed))
         for w in what:
             print("        " + w)
+    print("\n=== merge=union ledger conflict auto-resolved (both sides' lines kept) ===")
+    for n, ref, what in union_fixed:
+        landed = " (landed)" if n in restacked_nums else " (other conflicts remain)"
+        print("  #%-4d %s%s" % (n, ref, landed))
+        for w in what:
+            print("        " + w)
     print("\n=== capability-manifest conflict auto-resolved ===")
     for n, ref in resolved:
         print("  #%-4d %s" % (n, ref))
@@ -433,9 +510,10 @@ def main() -> int:
     # SAY HOW MANY WERE LOOKED AT, not only what was found. A count of findings
     # alone cannot distinguish "examined everything, found little" from
     # "examined almost nothing".
+    union_landed = sum(1 for n, _, _ in union_fixed if n in restacked_nums)
     print("\nexamined %d of %d open PR(s): restacked %d (%d needed the capability "
-          "fix, %d a plugin version), current %d, conflicted %d, failed %d"
-          % (len(prs), total_open, len(merged), len(resolved), ver_landed,
+          "fix, %d a plugin version, %d a union ledger), current %d, conflicted %d, failed %d"
+          % (len(prs), total_open, len(merged), len(resolved), ver_landed, union_landed,
              len(already), len(conflicted), len(failed)))
     if unknown:
         print("  WARNING: %d PR(s) never settled out of UNKNOWN after %d attempts "
