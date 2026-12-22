@@ -2781,7 +2781,7 @@ requeue_issue() {  # requeue_issue <issue> <exit> <why>
 # a done claim cannot both be trusted).
 # linear-sync.py done is the one writer: evidence comment first, then the move.
 already_done_exit() {  # already_done_exit <issue> <tree> <evidence>
-  local issue="$1" tree="$2" why="$3" ahead dirty ef out rc=0
+  local issue="$1" tree="$2" why="$3" ahead dirty ef out held rc=0
   [ "$APPLY" = "1" ] || return 1
   ahead="$(git -C "$tree" rev-list --count "origin/$DEFAULT_BRANCH..HEAD" 2>/dev/null || echo 0)"
   # Through the one sentinel list: a sentinel the dispatch clear deleted is the
@@ -2793,6 +2793,16 @@ already_done_exit() {  # already_done_exit <issue> <tree> <evidence>
   fi
   ef="$(mktemp "$STATE_DIR/already-done.XXXXXX")" || return 1
   printf '%s' "$why" > "$ef"
+  # A LEARNED-LESSON TICKET CLOSES ON A TEST, NEVER ON PROSE (ASK-7734). Its DoR
+  # says done is a committed test that holds the lesson, so the worker re-runs
+  # the test the evidence names and appends what it saw; no runnable test with
+  # a named negative case means a normal no-PR run. Step 0's lesson match stays
+  # advisory: measured 2026-12-21 it named the real holder 0 of 5 times.
+  # Any other ticket prints nothing and exits 0, so its exit is unchanged.
+  held="$(printf '%s' "$PICKED" | python3 "$SCRIPT_DIR/lesson_held_check.py" --issue "$issue" --tree "$tree" --evidence-file "$ef" 2>>"$LOG")" || {
+    say "${held:-$issue: .sana-already-done refused, lesson_held_check.py failed with no line (ASK-7734)}; counted as a normal no-PR run"
+    rm -f "$ef"; return 1; }
+  [ -n "$held" ] && printf '\n\n%s' "$held" >> "$ef"
   out="$(python3 "$SYNC" done "$issue" --evidence-file "$ef" --agent "$AGENT" 2>&1 </dev/null)" || rc=$?
   rm -f "$ef"
   if [ "$rc" != "0" ]; then
