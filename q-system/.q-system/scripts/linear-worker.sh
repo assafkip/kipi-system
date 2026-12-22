@@ -5091,11 +5091,16 @@ $SCOPE_WHY
   # A WIP SAVED AT THE WALL CLOCK IS NOT A PR (ASK-5847). It is pushed above so it
   # survives the tree, but opening a PR would hand half a build to the reviewer
   # and spend a review round on it. The next attempt resumes and opens the PR.
+  CLOSED_HEAD_WHY=""; CLOSED_HEAD_FAULT=""
   if [ -z "$PR_NUM" ] && [ -n "$RUN_WIP" ] && [ "${AHEAD:-0}" -gt 0 ]; then
     say "$ISSUE: the run timed out with a WIP commit; no PR yet, the next attempt resumes from $BRANCH"
   elif [ -z "$PR_NUM" ]; then
     if [ "${AHEAD:-0}" -gt 0 ] && ! CLOSED_WHY="$(closed_head_why "$BRANCH")"; then
       say "$ISSUE: no PR opened: ${CLOSED_WHY:-the closed-head check gave no answer}. The work stays on $BRANCH; the next worker run pushes again and opens a PR only at a head no closed PR had"
+      # THE REASON TRAVELS (PR #1440 second seat, major): with none, the no-PR
+      # accounting wrote "opened no PR", which converge routes as no-diff.
+      CLOSED_HEAD_WHY="no PR opened: ${CLOSED_WHY:-the closed-head check gave no answer}"
+      case "$CLOSED_WHY" in *"already had head"*) ;; *) CLOSED_HEAD_FAULT=1 ;; esac
     elif [ "${AHEAD:-0}" -gt 0 ]; then
       say "$ISSUE: $AHEAD commit(s) pushed but no PR; opening it (the agent left it unopened)"
       (cd "$TREE" && gh pr create --head "$BRANCH" --base "$DEFAULT_BRANCH" \
@@ -5340,6 +5345,11 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
       # The timeout was charged once at step 4; a second charge here for "no PR"
       # would spend two of three attempts on one killed run.
       say "$ISSUE: WIP saved on $BRANCH; the timeout is this run's one charged attempt"
+    elif [ -n "$CLOSED_HEAD_FAULT" ]; then
+      # A closed-head read that failed (gh, or the ladder would not load) is the
+      # machine's, not this ticket's: env_halt so converge charges nothing.
+      say "$ISSUE: no attempt charged: $CLOSED_HEAD_WHY; the next run asks again"
+      python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" env_halt >/dev/null 2>&1 || true
     elif SHAPE_KEY="$(fault_shape_key "$COMMIT_REFUSED_WHY")" \
          && fault_shape_seen "$STATE_DIR" "$ISSUE" "$SHAPE_KEY"; then
       # The same refusal on its third ticket inside the hour is the machine's, not
@@ -5354,7 +5364,7 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
     else
       # The refused commit IS the reason when there is one (ASK-7748); converge
       # reads this why back and routes on it (no-pr-reason-lib.sh).
-      bump_attempt "$ISSUE" "${COMMIT_REFUSED_WHY:-run exited 0 but opened no PR on $BRANCH (no output)}"
+      bump_attempt "$ISSUE" "${COMMIT_REFUSED_WHY:-${CLOSED_HEAD_WHY:-run exited 0 but opened no PR on $BRANCH (no output)}}"
       N3="$(attempts_for "$ISSUE")"
       if [ "${N3:-0}" -ge "$MAX_ATTEMPTS" ]; then
         requeue_issue "$ISSUE" cap "run exited 0 and opened no PR, attempt $N3 of $MAX_ATTEMPTS"

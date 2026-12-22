@@ -81,5 +81,26 @@ guard="$(printf '%s\n' "$OPENER" | grep -cxF '    if [ "${AHEAD:-0}" -gt 0 ] && 
   && ok "4. the opener asks closed_head_why first and creates only on a clean answer" \
   || bad "4. the opener asks closed_head_why before gh pr create" "$OPENER"
 
+# 5. The reason travels (PR #1440 second seat, major): the charged why names the
+# closed head, and converge's router (the real no-pr-reason-lib.sh) reads it as
+# closed-head, never no-diff ("the run left no edits").
+ACCT="$(awk '/^    elif \[ -n "\$CLOSED_HEAD_FAULT" \]; then$/ {on=1} on {print} on && /requeue_issue "\$ISSUE" cap "run exited 0/ {exit}' "$WORKER")"
+printf '%s\n' "$ACCT" | grep -qF 'bump_attempt "$ISSUE" "${COMMIT_REFUSED_WHY:-${CLOSED_HEAD_WHY:-run exited 0 but opened no PR on $BRANCH (no output)}}"' \
+  && ok "5a. the charged why is the closed-head reason when there is one" \
+  || bad "5a. the no-PR charge carries CLOSED_HEAD_WHY" "$ACCT"
+# shellcheck disable=SC1091
+. "$SCRIPTS/no-pr-reason-lib.sh"
+echo e9e6e3a8b4e3c4badac87256a0013e62cb932f4e > "$WORK/remote"
+real="no PR opened: $(closed_head_why sana/ask-7323)"
+route="$(no_pr_route "$real")"
+[ "${route%%$'\t'*}" = "closed-head" ] && ok "5b. converge routes the real reason as closed-head" \
+  || bad "5b. the closed-head reason routes as closed-head" "'$real' -> '${route%%$'\t'*}'"
+# 6. A failed read is the machine's: env_halt is claimed and no attempt is charged.
+printf '%s\n' "$ACCT" | awk '/CLOSED_HEAD_FAULT" \]; then/ {on=1} on && /elif SHAPE_KEY/ {exit} on {print}' > "$WORK/fault-arm"
+grep -q 'claim-flag "$ISSUE" env_halt' "$WORK/fault-arm" && ! grep -q 'bump_attempt' "$WORK/fault-arm" \
+  && grep -qF 'case "$CLOSED_WHY" in *"already had head"*) ;; *) CLOSED_HEAD_FAULT=1 ;; esac' "$WORKER" \
+  && ok "6. a failed closed-head read charges nothing and claims env_halt" \
+  || bad "6. the fault arm" "$(cat "$WORK/fault-arm")"
+
 echo "PASS: $PASS  FAIL: $FAIL"
 [ "$FAIL" = 0 ]
