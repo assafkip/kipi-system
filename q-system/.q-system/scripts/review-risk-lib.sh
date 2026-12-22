@@ -152,7 +152,16 @@ if starts >= MAX_STARTS:
     print(f"dead {starts}"); sys.exit(0)
 log = open(stamp + ".log", "ab", buffering=0)
 log.write(f"\n===== seat start {starts + 1} {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} =====\n".encode())
-p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+# The seat's environment (ASK-7787), two scars:
+# - TMPDIR: the caller's TMPDIR is its review-scratch run.X folder, which its cleanup
+#   deletes when it exits. PR 1427's seat at 1b494733 then failed mktemp and read
+#   "ERROR unclassifiable input". The seat makes its own scratch, so it inherits none.
+# - KIPI_RISK_SEAT_SHA: names the head this start is for, so risk_seat_cap_pass lets
+#   this one process past the review round cap (PR 1427: "REFUSING: ... already has
+#   3 codex review round(s)" on the seat, so the HIGH gate had no exit at the cap).
+env = {k: v for k, v in os.environ.items() if k != "TMPDIR"}
+env["KIPI_RISK_SEAT_SHA"] = sha
+p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, env=env)
 tmp = stamp + ".tmp"
 json.dump({"pid": p.pid, "starts": starts + 1,
            "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}, open(tmp, "w"))
@@ -181,13 +190,98 @@ PY
   esac
 }
 
+# risk_seat_cap_pass <sha> -> 0 when THIS process is the second seat risk_kick_second_seat
+# started for <sha> and it may review once past the round cap.
+#
+# WHY A SEAT GOES PAST THE CAP (ASK-7787): the seat is the advisory engine, whose round
+# count is its own directory. The ladder's population is capped PRs, so on PR 1427
+# (2026-12-22, head 1b494733) the seat was refused at 3 codex rounds, the primary's
+# approval was demoted to no verdict, and a ladder rung was spent on a PR whose only
+# missing piece was the second model's read. The gate needs that read, nothing else.
+#
+# THE BOUND, ALL IN CODE: the head is the one the start named (KIPI_RISK_SEAT_SHA, set
+# only in the launcher above); the stamp for this head names THIS pid, so a hand run
+# with the variable set is refused; the stamp's starts is 1 or 2, the two-start rule;
+# and the seat has no verdict at this head yet. So: one answered review per head, plus
+# the one restart of a seat that died, and never a second answer.
+risk_seat_cap_pass() {
+  local sha="$1" stamp
+  [ -n "$sha" ] && [ "${KIPI_RISK_SEAT_SHA:-}" = "$sha" ] || return 1
+  stamp="${KIPI_STATE_DIR:-$HOME/.local/state/kipi}/risk-second-seat/${REVIEW_SLUG:-repo}__pr-$PR.$sha"
+  python3 - "$stamp" "$$" "$sha" "$(verdict_record_path "$OUT_DIR/codex" "$REVIEW_SLUG" "$PR")" <<'PY'
+import json, os, sys, time
+stamp, me, sha, sec = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+# The launcher writes the stamp right after the start returns: wait for it, bounded.
+end = time.time() + float(os.environ.get("KIPI_RISK_SEAT_PASS_WAIT", "15") or 15)
+s = {}
+while True:
+    try:
+        s = json.load(open(stamp))
+    except (OSError, ValueError):
+        s = {}
+    if (isinstance(s, dict) and s.get("pid") == me) or time.time() >= end:
+        break
+    time.sleep(0.2)
+if not (isinstance(s, dict) and type(s.get("pid")) is int and s.get("pid") == me):
+    print("not the started seat"); sys.exit(1)
+if not (type(s.get("starts")) is int and 1 <= s["starts"] <= 2):
+    print(f"stamp starts {s.get('starts')!r} is outside 1..2"); sys.exit(1)
+try:
+    r = json.load(open(sec))
+except (OSError, ValueError):
+    r = {}
+if isinstance(r, dict) and r.get("head_sha") == sha and r.get("verdict"):
+    print("already answered"); sys.exit(1)
+print(f"start {s['starts']} of 2")
+PY
+}
+
+# _risk_seat_same_model <primary-record> <seat-record> <sha> -> 0 when the seat's record at <sha>
+# is a usable approval whose model is the primary's (review-tier.py same_model, the gate's rule).
+_risk_seat_same_model() {
+  python3 - "$1" "$2" "$3" "$SCRIPT_DIR/review-tier.py" <<'PY'
+import importlib.util, json, sys
+prim, sec, sha, tier = sys.argv[1:5]
+def load(p):
+    try:
+        d = json.load(open(p))
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+p, s = load(prim), load(sec)
+if not (s.get("head_sha") == sha and s.get("usable") is True and str(s.get("verdict", "")).startswith("APPROVE")):
+    sys.exit(1)
+same = lambda a, b: str(a or "").strip() == str(b or "").strip()
+try:
+    spec = importlib.util.spec_from_file_location("review_tier_seat", tier)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    same = getattr(m, "same_model", same)
+except Exception:
+    pass
+sys.exit(0 if same(s.get("reviewed_by"), p.get("reviewed_by")) else 1)
+PY
+}
+
 risk_promote() {
   [ "${REPLAY:-0}" = "1" ] && return 0
   local sha="$1" rec v
   rec="$(verdict_record_path "$OUT_DIR" "$REVIEW_SLUG" "$PR")"
   v="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("verdict","") if d.get("head_sha")==sys.argv[2] and d.get("usable") is True else "")' "$rec" "$sha" 2>/dev/null)"
   case "$v" in APPROVE|"APPROVE WITH NITS") ;; *) return 0 ;; esac
-  risk_hold "$sha" || return 0
+  # A SEAT APPROVAL THAT IS NO SECOND SIGNAL HAS AN EXIT (ASK-7787, PR 1442 round 1, the seat's
+  # major). When the seat's route ends on the primary's own model (Codex and Kimi out, an Opus
+  # primary, the Opus stand-in for the seat), review-tier.py refuses it and nothing here moved:
+  # the record kept APPROVE under a pending status that no script reads, where the cap
+  # refusal before this change had demoted it and sent the PR to cap-ladder.py.
+  # Only that case (PR 1442 round 2): the seat's record at this head is a usable approval by
+  # the primary's own model. A hold that fails for any other reason (a receipt still to come,
+  # an unusable or older seat record) is left as it was.
+  if ! risk_hold "$sha"; then
+    if _risk_seat_same_model "$rec" "$(verdict_record_path "$OUT_DIR/codex" "$REVIEW_SLUG" "$PR")" "$sha"; then
+      risk_demote "$sha" same-model
+    fi
+    return 0
+  fi
   local err rc=0
   err="$(reviewer_status_run gh api -X POST "repos/$STATUS_REPO_PATH/statuses/$sha" \
           -f state=success -f context=kipi/reviewer-approved \
@@ -269,6 +363,7 @@ PY
     state="pending"
     desc="risk hold: second seat gave no verdict at this head (refused or capped); cap-ladder.py takes this PR"
     [ "$why" = dead ] && desc="risk hold: second seat died twice at this head with no verdict; cap-ladder.py takes this PR"
+    [ "$why" = same-model ] && desc="risk hold: second seat approved as the primary's own model, no second signal; cap-ladder.py takes this PR"
   fi
   echo "  risk demote on ${sha:0:12}: gating record now '${out/none/}' (was an approval held for a second signal)"
   local err rc=0

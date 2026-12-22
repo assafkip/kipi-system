@@ -426,6 +426,15 @@ check("a pass needs the instance's section and no NOT UPDATED row",
        fh.sweep_passed(INST, "")), (True, False, False, False))
 
 
+# Real, from the same 12-21 block: an instance whose path is gone gets a SKIP
+# section (name and home path generalized). It did not update.
+SKIPPED = ("=== Kipi System Update ===\n--- instance-x (subtree) ---\n"
+           "  SKIP: path ~/projects/consulting/projects/instance-x does not exist\n\n"
+           "--- instance-y (subtree) ---\n  sync guard: 0 refusals\n=== Summary ===\n")
+check("a skipped instance is not a pass; the next section still is",
+      (fh.sweep_passed("instance-x", SKIPPED), fh.sweep_passed("instance-y", SKIPPED)), (False, True))
+
+
 class SweepBoard:
     """In-memory Linear for the close pass: one tracked issue per key."""
     TEAM_STATES_QUERY, COMMENT_CREATE, ISSUE_UPDATE = "states", "comment", "update"

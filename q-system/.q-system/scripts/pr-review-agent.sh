@@ -988,7 +988,22 @@ if [ "$REPLAY" != "1" ] && [ "$PRIOR_ROUNDS" -eq "$MAX_ROUNDS" ] && [ -z "$REOPE
     echo "  no cap confirm from ${_cr_head:0:12} to ${HEAD_SHA:0:12}: ${_cf_why#no: }"
   fi
 fi
-if [ "$REPLAY" != "1" ] && [ "$CAP_CONFIRM" != "1" ] && { [ "$PRIOR_ROUNDS" -ge "$MAX_ROUNDS" ] || [ -n "$REOPEN_OF" ]; }; then
+# THE SECOND SEAT'S ONE READ AT THE CAP (ASK-7787). PR 1427's seat at 1b494733 was refused
+# here at 3 codex rounds, so the HIGH gate had no exit for a capped PR, which is every PR
+# cap-ladder.py holds. risk_seat_cap_pass (review-risk-lib.sh) is the bound: only the
+# process risk_kick_second_seat started for this head, starts 1 or 2, no verdict yet.
+SEAT_PASS=""
+if [ "$REPLAY" != "1" ] && [ "$CAP_CONFIRM" != "1" ] && [ -z "$REOPEN_OF" ] && [ "$ENGINE" = "codex" ] \
+   && [ "$STATUS_CONTEXT" != "kipi/reviewer-approved" ] && [ "$PRIOR_ROUNDS" -ge "$MAX_ROUNDS" ] \
+   && [ -n "${HEAD_SHA:-}" ] && command -v risk_seat_cap_pass >/dev/null; then
+  if _sp_why="$(risk_seat_cap_pass "$HEAD_SHA" 2>&1)"; then
+    SEAT_PASS=1
+    echo "  second seat past the cap: $PRIOR_ROUNDS $ENGINE rounds, one read of ${HEAD_SHA:0:12} for the risk hold ($_sp_why)"
+  elif [ -n "${KIPI_RISK_SEAT_SHA:-}" ]; then
+    echo "  second seat not past the cap: ${_sp_why:-refused}"
+  fi
+fi
+if [ "$REPLAY" != "1" ] && [ "$CAP_CONFIRM" != "1" ] && [ "$SEAT_PASS" != "1" ] && { [ "$PRIOR_ROUNDS" -ge "$MAX_ROUNDS" ] || [ -n "$REOPEN_OF" ]; }; then
   CAP_MSG="review cap reached ($MAX_ROUNDS); cap-ladder.py takes this PR (woken when the cap is first hit, else its 2h run)"
   CAP_NOTE="$CAP_MSG"
   [ -z "$REOPEN_OF" ] || CAP_MSG="PR #$PR reopens capped #$REOPEN_OF (same branch or its commits); use cap-ladder.py"

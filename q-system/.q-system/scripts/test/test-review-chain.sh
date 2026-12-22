@@ -243,6 +243,63 @@ grep "context=kipi/reviewer-approved" "$WORK/api.calls" | tail -1 | grep -q "sta
 $(cat "$WORK/api.calls")"
 ok "G5: second seat refused at its cap -> approval withdrawn, reviewer-approved pending for cap-ladder"
 
+# G5b. The SAME capped seat, when it is the process risk_kick_second_seat started for this
+# head (ASK-7787, PR 1427 at 1b494733 was refused here): it gets its one read past the cap,
+# and a different model's approval promotes the hold. The stamp names this pid, as the
+# launcher writes it; KIPI_RISK_SEAT_SHA is what the launcher sets.
+run_case ok credit fail
+: > "$WORK/api.calls"
+_h="$(cat "$WORK/head")"; _st="$WORK/state/risk-second-seat/example-owner/example-repo__pr-1.$_h"
+mkdir -p "$(dirname "$_st")"
+( cd "$WORK/skel" && printf '{"pid": %s, "starts": 1}' "$BASHPID" > "$_st" \
+  && STUB_ROUNDS=5 STUB_ALLOW=3 HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+     KIPI_RISK_SEAT_SHA="$_h" KIPI_REVIEW_CODEX_MODEL=gpt-6-astra exec bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.g5b" 2>&1
+grep -q "second seat past the cap" "$WORK/out.g5b" || fail "G5b: the started seat was not let past its cap:
+$(tail -8 "$WORK/out.g5b")"
+grep -q "REFUSING" "$WORK/out.g5b" && fail "G5b: the started seat was still refused at its cap"
+[ "$(status_of)" = "state=success" ] || fail "G5b: the seat's approval did not promote the hold: $(status_of)
+$(grep -i 'risk\|status' "$WORK/out.g5b")"
+ok "G5b: the started seat reads its head once past the cap -> its approval promotes the hold"
+
+# G5c. The started seat at the cap approves as the primary's OWN model (PR 1442 round 1): no
+# second signal, and the hold still has an exit: the approval is withdrawn and the status names
+# cap-ladder.py, as the cap refusal did before G5b existed.
+run_case ok credit fail
+: > "$WORK/api.calls"
+_h="$(cat "$WORK/head")"; _st="$WORK/state/risk-second-seat/example-owner/example-repo__pr-1.$_h"
+mkdir -p "$(dirname "$_st")"
+( cd "$WORK/skel" && printf '{"pid": %s, "starts": 1}' "$BASHPID" > "$_st" \
+  && STUB_ROUNDS=5 STUB_ALLOW=3 HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+     KIPI_RISK_SEAT_SHA="$_h" exec bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.g5c" 2>&1
+grep -q "second seat past the cap" "$WORK/out.g5c" || fail "G5c: the started seat was not let past its cap"
+[ "$(status_of)" != "state=success" ] || fail "G5c: one model's two approvals promoted the hold"
+[ "$(field verdict)" = "" ] || fail "G5c: the same-model approval left the gating record at $(field verdict)"
+grep "context=kipi/reviewer-approved" "$WORK/api.calls" | tail -1 | grep -q "state=pending.*primary.s own model.*cap-ladder" \
+  || fail "G5c: no pending cap-ladder status after a same-model seat approval:
+$(grep -i 'risk\|status' "$WORK/out.g5c")"
+ok "G5c: the seat approves as the primary's model -> approval withdrawn, pending for cap-ladder"
+
+# G5d. A hold that fails for another reason is left alone (PR 1442 round 2): the seat's
+# record names the primary's model but is not usable, so it is not a same-model approval,
+# and nothing is withdrawn.
+run_case ok credit fail
+python3 - "$REVIEWS/codex/example-owner_example-repo__pr-1.verdict.json" "$(cat "$WORK/head")" <<'PY'
+import json, sys
+json.dump({"pr": 1, "head_sha": sys.argv[2], "verdict": "APPROVE", "usable": False,
+           "reviewed_by": "codex:primary/gpt-5.6-sol"}, open(sys.argv[1], "w"))
+PY
+: > "$WORK/api.calls"
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" bash -c '
+    SCRIPT_DIR="$(dirname "$1")"; . "$SCRIPT_DIR/repo-slug-lib.sh"; . "$SCRIPT_DIR/review-risk-lib.sh"
+    reviewer_status_run() { "$@"; }
+    OUT_DIR="$HOME/.config/kipi/pr-reviews"; REVIEW_SLUG=example-owner/example-repo; PR=1
+    STATUS_REPO_PATH=example-owner/example-repo; REPLAY=0; ISSUE=""
+    risk_promote "$2"' _ "$AGENT" "$(cat "$WORK/head")" ) > "$WORK/out.g5d" 2>&1
+[ "$(field verdict)" = "APPROVE" ] || fail "G5d: a hold failing for another reason withdrew the approval: $(field verdict)
+$(cat "$WORK/out.g5d")"
+grep -q "statuses" "$WORK/api.calls" && fail "G5d: a status was posted: $(cat "$WORK/api.calls")"
+ok "G5d: an unusable seat record leaves the held approval as it was"
+
 # G6. A low-risk approval is never demoted: the second seat's REQUEST CHANGES posts its own
 # slot only. (The demote is the hold's exit, not a new veto on every PR.)
 echo "docs/FILE.md" > "$WORK/names"
