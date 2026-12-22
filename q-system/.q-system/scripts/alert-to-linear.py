@@ -397,11 +397,6 @@ _ROLLUP_LISTS = [
     # run; the condition does not, so one condition stays one ticket.
     re.compile(r"(linear-triage-health:.*?drain is owner:sana -> kipi-dispatch\.sh\.).*()$",
                re.DOTALL),
-    # worktree-reaper.py alarm() (ASK-7790): the kept trees by size ride after
-    # the fixed head so the ticket says what can be freed. Names and sizes move
-    # every run; the low-disk condition does not, so it stays one ticket.
-    re.compile(r"(\[disk-floor\] free disk space on this mac is under the .*?"
-               r"worktree-reaper\.out)\b.*()$", re.DOTALL),
 ]
 
 
