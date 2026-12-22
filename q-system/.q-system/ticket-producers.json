@@ -97,6 +97,12 @@
         "match": "\\bresumes?\\s+(?:by\\s+itself\\s+|on\\s+its\\s+own\\s+)?(?:after|when)\\b",
         "from": "ASK-7105",
         "why": "a pacer or hold doing its job; it resumes by itself and no code change is owed"
+      },
+      {
+        "id": "second-reviewer-back",
+        "match": "\\breviewer:\\s+codex\\s+is\\s+BACK\\b",
+        "from": "ASK-7818",
+        "why": "the reviewer saying its second model answers again is a recovery; ASK-7818, ASK-7535 and ASK-7402 were never worked, and a later-day repeat of it must not leave the digest as a ticket"
       }
     ]
   },
