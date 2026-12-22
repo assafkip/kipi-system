@@ -191,6 +191,21 @@ if [ "$CALLS_G" = "2" ] && grep -q "commit refused by verify, then after one rew
 else
   bad "F3: one pass only, both refusals charged" "calls=$CALLS_G why='$WHY_G' attempts: $(cat "$WORK/state-g/linear-worker-attempts.json" 2>/dev/null)"
 fi
+
+# H. THE SAME REFUSAL ON A THIRD TICKET IS THE MACHINE'S (ASK-7806). Two other
+# tickets were refused by verify inside the hour (seeded in the worker's own shape
+# log), so ASK-811's refusal, after its one rework pass, is held: no charge.
+mkdir -p "$WORK/state-h"; NOW_H="$(date +%s)"
+printf '%s\t%s\t%s\n' "$((NOW_H-600))" ASK-901 commit-refused:verify "$((NOW_H-300))" ASK-902 commit-refused:verify \
+  > "$WORK/state-h/no-pr-fault-shape.tsv"
+run_worker h true "$WORK/refusing-hook" > /dev/null
+COUNT_H="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1])).get('ASK-811',{}).get('count',0))" "$WORK/state-h/linear-worker-attempts.json" 2>/dev/null || echo 0)"
+if [ "$COUNT_H" = "0" ] && grep -aq "commit-refused:verify on 3 different tickets inside 3600s is the machine's fault" "$WORK/state-h/linear-worker.log" \
+   && grep -aq "worker: HALTED on ASK-811" "$WORK/state-h/linear-worker.log"; then
+  ok "H1: the third ticket refused by the same check inside the hour is held, not charged, and the run halts"
+else
+  bad "H1: shape hold at the no-PR charge" "count=$COUNT_H; log: $(grep -a 'ASK-811\|HALTED' "$WORK/state-h/linear-worker.log" 2>/dev/null | tail -4)"
+fi
 rm -f "$WORK/refuse-mode"
 
 echo "PASS $PASS  FAIL $FAIL"

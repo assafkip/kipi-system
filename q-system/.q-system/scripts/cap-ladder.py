@@ -232,7 +232,7 @@ def _same_log(said: str, path: Path) -> bool:
         return False
 
 
-def worker_refusal_scan(path: Path, at: datetime | None = None) -> tuple[dict, dict, dict]:
+def worker_refusal_scan(path: Path, at: datetime | None = None) -> tuple[dict, dict, dict | None]:
     """({issue: latest check}, {issue: refusal count}, {issue: failing test files}) in 24h.
 
     A commit refusal's WARN names only the ticket. The check that refused it is
@@ -245,7 +245,7 @@ def worker_refusal_scan(path: Path, at: datetime | None = None) -> tuple[dict, d
     try:
         lines = Path(path).read_text(errors="replace").splitlines()
     except OSError:
-        return {}, {}, {}
+        return {}, {}, None     # None: unread, so no fleet hold is released on it
     latest: dict = {}
     counts: dict = {}
     tests: dict = {}
@@ -2350,7 +2350,8 @@ def main(argv=None) -> int:
             caps.setdefault(issue, [f"worker-refusal:{check}"])
     fleet_groups = fleet_refusal_groups(refusal_causes, tests=refusal_tests)
     # None = the log was not read: then no fleet hold is released on its account.
-    live_fleet = fleet_groups if Path(worker_log).is_file() else None
+    # (PR #1381 review, minor: an existing file that fails to read is unread too.)
+    live_fleet = fleet_groups if refusal_tests is not None else None
     active = {check: issues for check, issues in fleet_groups.items()
               if any(issue in caps for issue in issues)}
     fleet_checks = {issue: check for check, issues in active.items() for issue in issues}
