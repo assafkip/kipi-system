@@ -1030,6 +1030,10 @@ check("control: a fork that names its branch kipi-sync/ is still young",
       act_of(pr(reviewer=("unreviewed", FLOOR), provenance="fork", **SY))["action"], "young")
 old_sy = dict(SY, created=NOW - 144 * H, pushed=NOW - 144 * H)
 check("#956's shape, REQUEST CHANGES and no ticket -> one alert, never a close", act_of(pr(**old_sy))["action"], "sync-red")
+check("the same carry when GitHub also says BEHIND -> still the alert, never the ticket table (PR #1486 round 1)",
+      act_of(pr(merge_state="BEHIND", **old_sy))["action"], "sync-red")
+check("an approved, green carry that is only BEHIND -> update-branch",
+      act_of(pr(reviewer=("approved", "APPROVE"), merge_state="BEHIND", **SY))["action"], "update")
 check("a conflict alone -> wait, and it names the next actor",
       [(d["action"], "kipi-update.sh" in d["reason"]) for d in
        [act_of(pr(reviewer=("unreviewed", FLOOR), mergeable="CONFLICTING", **old_sy))]], [("wait", True)])

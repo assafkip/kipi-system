@@ -1223,7 +1223,7 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
                                             f"no PR that is approved at its head"}
     why = "; ".join(red) if red else f"approved, {ci_said}, conflict-free, BEHIND {pr['base']}"
     word = "behind" if behind else "red"
-    if sync and not behind:
+    if sync and red:  # `behind` is set only when nothing is red, so a red BEHIND carry lands here too
         # Before the ticket table: it has no ticket, and "no ticket" there is a close.
         nxt = "the next kipi-update.sh run rebuilds the carry on current main"
         if red == ["conflicts with " + pr["base"]]:
