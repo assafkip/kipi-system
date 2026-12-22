@@ -1211,10 +1211,23 @@ def reviewed_head_pr(slug: str, branch: str):
         return ()
     # KEYED BY THE TICKET'S LANES, NOT THE ONE BRANCH (ASK-7814). A sha a closed PR on
     # sana/ask-N-<suffix> already had is the same reviewed work on sana/ask-N: the per-branch
-    # read opened a PR there (verifier case E2, ASK-7323's two lanes). The branch's own read
-    # stays exact; the ticket-wide read covers its other lanes among the newest closed PRs.
+    # read opened a PR there (verifier case E2, ASK-7323's two lanes). Every live lane gets
+    # the same exact read, and a search by the head sha covers a lane whose branch is gone
+    # or spelled sana/ASK-N. No newest-N window: a window misses an older lane's PR
+    # (PR #1430 round 1, major).
     issue = issue_of_branch(branch)
-    reads = [["--head", branch, "--limit", "30"]] + ([["--limit", "100"]] if issue else [])
+    branches = [branch]
+    if issue:
+        rc, refs = run(GH + ["api", f"repos/{slug}/git/matching-refs/heads/{LANE_PREFIX}{issue.lower()}",
+                             "--jq", ".[].ref"])
+        if rc != 0:
+            return None
+        for ref in refs.splitlines():
+            b = ref.strip().removeprefix("refs/heads/")
+            if b and b not in branches and is_lane_branch(b, issue):
+                branches.append(b)
+    reads = ([["--head", b, "--limit", "30"] for b in branches]
+             + ([["--search", head, "--limit", "30"]] if issue else []))
     rows = []
     for extra in reads:
         rc, out = run(GH + ["pr", "list", "-R", slug, "--state", "closed", *extra,

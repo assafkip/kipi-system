@@ -376,27 +376,40 @@ SUFFIX = "sana/ask-7323-dor-drafter-plan-fallback"     # ASK-7323's real suffix 
 OLD = "740501049d" + "0" * 30                            # PR 1304's head on the bare lane, shortened
 
 
-def _two_lanes(td: str, suffix_branch: str = SUFFIX, fault: bool = False):
+def _two_lanes(td: str, suffix_branch: str = SUFFIX, fault: str = "", live_ref: bool = True,
+               search_miss: bool = False, newer: int = 100):
     """Rung 2 to 3 on ASK-7323 with no open PR. The bare lane sana/ask-7323 is at E9; its own
-    closed PRs are at an older head, and a PR on `suffix_branch` closed at E9."""
-    env = setup(td, [pr(1304, "CLOSED", head=OLD), dict(pr(1273, "CLOSED"), headRefName=suffix_branch)],
+    closed PRs are at an older head, and a PR on `suffix_branch` closed at E9. `newer` closed
+    PRs on other branches come after it (PR #1430 round 1: a newest-100 window missed it).
+    live_ref: the suffix branch still exists; search_miss: GitHub's sha search lags on 1273."""
+    others = [dict(pr(2000 + i, "CLOSED", head=format(i, "x").rjust(40, "9")), headRefName=f"sana/ask-{9000 + i}")
+              for i in range(newer)]
+    env = setup(td, [pr(1304, "CLOSED", head=OLD), dict(pr(1273, "CLOSED"), headRefName=suffix_branch)] + others,
                 real_row(2), attempts=True)
+    T.world(env, lane_refs=[suffix_branch] if live_ref else [],
+            search_misses={"1273": True} if search_miss else {})
     if fault:
-        T.world(env, closed_list_fails=True)
+        T.world(env, **{fault: True})
     return env
 
 
 def case_suffix_lane_closed_head(script: Path) -> bool:
     """The same sha on the ticket's other lane: a PR closed at E9 on the suffix lane means the
-    bare lane at E9 gets no PR. The guard was keyed per branch, so it opened one (verifier E2)."""
-    with tempfile.TemporaryDirectory() as td:
-        env = _two_lanes(td)
-        out = ladder(env, script)
-        ok = not created(td) and "PR #1273" in out and state(td).get("rung") == 3
-        if script == LADDER:
-            check("two lanes: no PR at E9 on sana/ask-7323 when the suffix lane's PR closed there", ok,
-                  (out, created(td)))
-        return ok
+    bare lane at E9 gets no PR. The guard was keyed per branch, so it opened one (verifier E2).
+    Three ways in, each behind 100 newer closed PRs: the suffix branch is live and the sha
+    search lags; the branch is deleted and only the search finds it; both find it."""
+    res = {}
+    for name, kw in (("live ref, search lags", dict(search_miss=True)),
+                     ("branch deleted, search finds it", dict(live_ref=False)),
+                     ("both", {})):
+        with tempfile.TemporaryDirectory() as td:
+            env = _two_lanes(td, **kw)
+            out = ladder(env, script)
+            res[name] = not created(td) and "PR #1273" in out and state(td).get("rung") == 3
+    ok = all(res.values())
+    if script == LADDER:
+        check("two lanes: no PR at E9 on sana/ask-7323 when the suffix lane's PR closed there", ok, res)
+    return ok
 
 
 def case_other_ticket_closed_head(script: Path) -> bool:
@@ -413,15 +426,17 @@ def case_other_ticket_closed_head(script: Path) -> bool:
 
 
 def case_ticket_list_fault(script: Path) -> bool:
-    """The ticket-wide closed-PR read fails: no PR opens and the rung is not spent."""
-    with tempfile.TemporaryDirectory() as td:
-        env = _two_lanes(td, fault=True)
-        out = ladder(env, script)
-        ok = not created(td) and state(td).get("rung") == 2
-        if script == LADDER:
-            check("two lanes: a gh fault on the ticket-wide closed list opens no PR, spends no rung", ok,
-                  (out, created(td)))
-        return ok
+    """The lane-ref read or the sha search fails: no PR opens and the rung is not spent."""
+    res = {}
+    for fault in ("closed_list_fails", "refs_fail"):
+        with tempfile.TemporaryDirectory() as td:
+            env = _two_lanes(td, fault=fault, search_miss=True)
+            ladder(env, script)
+            res[fault] = not created(td) and state(td).get("rung") == 2
+    ok = all(res.values())
+    if script == LADDER:
+        check("two lanes: a gh fault on the lane refs or the sha search opens no PR, spends no rung", ok, res)
+    return ok
 
 
 D0012 = "d0012ef529dcedb7894e94099cd2cef14c9ac243"     # #1399's head after the lane's fix push
