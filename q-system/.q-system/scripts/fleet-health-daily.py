@@ -3040,33 +3040,20 @@ def read_reach_audit():
             for r in parsed if isinstance(r, dict) and r.get("name")}
 
 
-def _correct_refusal(audited: dict) -> bool:
-    """True when this instance's ONLY blockers are a person's own work.
-
-    `founder` is fleet-reach-audit.py's residual class: not a blob the skeleton
-    ever wrote at that path, not staged-only, not in the never-commit stanza. The
-    updater declining it is the guard working, so it is not a regression.
-
-    A single `fleet-written` or `staged-only` path alongside it is still the
-    updater's own abandoned exhaust and still gets filed -- the verdict reads
-    BLOCKED-FOUNDER for the mix, and suppressing the mix would hide the half
-    that is a real defect.
-
-    `never-commit` rides WITH `founder` and not against it (ASK-3678 round-2
-    review, minor). fleet-reach-audit.py's own classify() says it is a tracked
-    path the shipped never-commit stanza ignores, which kipi-update.sh untracks
-    BEFORE its dirty-tree guard runs (ASK-605) -- so it is not what the updater
-    refused over. Demanding every blocker be `founder` filed a correct refusal as
-    a regression the moment one such path appeared next to the person's work, and
-    that is the common case: the stanza covers settings and state files that go
-    dirty on their own. The verdict check still carries the rest of the rule --
-    only a BLOCKED-FOUNDER verdict can be suppressed, so a never-commit-ONLY
-    block reads BLOCKED-FLEET, explains no refusal, and still files.
-    """
-    blocked = audited.get("blocked_by") or []
-    if audited.get("verdict") != "BLOCKED-FOUNDER" or not blocked:
-        return False
-    return all(item.get("kind") in ("founder", "never-commit") for item in blocked)
+# NO "correct refusal" suppression any more (ASK-3678, 2026-12-21). It skipped a
+# regression whose only blockers were `founder` / `never-commit` paths, on the
+# theory that the person clears them. Nothing reads BLOCKED-FOUNDER and acts:
+# the founder never works fleet state, and the fleet never commits, stashes or
+# discards a person's file in a main checkout (RULE-2026-10-30-A). So the
+# suppressed instance stayed unsynced with no ticket. A refusal over a person's
+# file is a gap in the updater, which can sync around the file the way
+# kipi-update.sh now sets aside entries staged before the run, and it files as
+# one; `_reach_reason` says so on the issue.
+PERSON_FILE_LINE = (
+    "A person's uncommitted file blocks this sync. The fleet never commits, "
+    "stashes or discards it (RULE-2026-10-30-A), so the change is in "
+    "`kipi-update.sh`: sync around that path, the way it sets aside entries "
+    "staged before the run, or record in this issue why it cannot.")
 
 
 def _reach_reason(audited: dict) -> str:
@@ -3106,8 +3093,10 @@ def _reach_reason(audited: dict) -> str:
     else:
         detail = "no blocking path reported"
     read_at = audited.get("read_at") or "an unrecorded time"
+    person = any(item.get("kind") == "founder"
+                 for item in (audited.get("blocked_by") or []))
     return (f"\nReason, as `fleet-reach-audit.py` read it at {read_at}: "
-            f"{verdict} - {detail}.\n")
+            f"{verdict} - {detail}.\n" + (f"\n{PERSON_FILE_LINE}\n" if person else ""))
 
 
 def sweep_findings(rows, reach=None) -> list:
@@ -3128,29 +3117,49 @@ def sweep_findings(rows, reach=None) -> list:
                      "Run `python3 fleet-reach-audit.py` in the skeleton for the per-instance "
                      "reason, then clear what is fleet-written."),
         })
-    prev = next((r for r in reversed(rows[:-1]) if r.get("mode") == latest.get("mode")), None)
-    if prev is not None:
-        before = set(prev.get("failed_names") or [])
-        for name in names:
-            if name in before:
-                continue
-            audited = (reach or {}).get(name) or {}
-            # ASK-3678. An instance the audit has no row for, or a run where the
-            # audit could not read anything, files exactly as before.
-            if _correct_refusal(audited):
-                continue
-            findings.append({
-                "subject": f"sweep-regressed-{name}",
-                "title": f"{name} stopped receiving fleet updates",
-                "body": (f"{stamp}.\n\n`{name}` failed this sweep and did not fail the "
-                         f"previous {latest.get('mode', '?')} sweep ({prev.get('ts', '?')}).\n\n"
-                         "## Action\nRun `python3 fleet-reach-audit.py` for the reason."),
-                # Live state, deliberately OUTSIDE the hash. See `issue_description`
-                # and `finding_hash`: the body restates the sweep, which is a
-                # written row and does not move; this restates the audit, which is
-                # today's git status of someone's checkout and moves constantly.
-                "volatile": _reach_reason(audited) if audited else "",
-            })
+    # One row per sweep of THIS mode, oldest first. A dry row is never compared
+    # with a real one.
+    same_mode = [r for r in rows if r.get("mode") == latest.get("mode")]
+    for name in names:
+        # The finding is present for EVERY sweep the instance keeps failing, not
+        # only the first (ASK-3678). Measured 2026-12-21: the consulting instance
+        # failed 12-18 to 12-21 and this filed it on 12-18 alone, because from
+        # 12-19 the name was in the previous row. livegate then closed the ticket
+        # Done while the instance still failed. A present finding reopens it.
+        #
+        # The body is pinned to the FIRST failing sweep of the streak and the row
+        # it last passed, so it is identical every day of the streak: one ticket,
+        # no daily restamp (finding_hash covers the body). Day one renders the
+        # text it always rendered. The day count goes in `volatile`.
+        streak = 0
+        for r in reversed(same_mode):
+            if name not in (r.get("failed_names") or []):
+                break
+            streak += 1
+        if streak >= len(same_mode):
+            # Failed every sweep on record: no "stopped" to report. The ratio
+            # finding above is the detector for that, as before.
+            continue
+        first, passed = same_mode[-streak], same_mode[-streak - 1]
+        first_stamp = (f"run {first.get('ts', '?')}, mode {first.get('mode', '?')}, "
+                       f"skeleton {str(first.get('skeleton_sha', '?'))[:10]}")
+        audited = (reach or {}).get(name) or {}
+        still = ""
+        if streak > 1:
+            still = (f"\nStill failing: {streak} {latest.get('mode', '?')} sweeps in a row, "
+                     f"latest {latest.get('ts', '?')}.\n")
+        findings.append({
+            "subject": f"sweep-regressed-{name}",
+            "title": f"{name} stopped receiving fleet updates",
+            "body": (f"{first_stamp}.\n\n`{name}` failed this sweep and did not fail the "
+                     f"previous {latest.get('mode', '?')} sweep ({passed.get('ts', '?')}).\n\n"
+                     "## Action\nRun `python3 fleet-reach-audit.py` for the reason."),
+            # Live state, deliberately OUTSIDE the hash. See `issue_description`
+            # and `finding_hash`: the body restates the sweep, which is a
+            # written row and does not move; this restates the audit, which is
+            # today's git status of someone's checkout and moves constantly.
+            "volatile": still + (_reach_reason(audited) if audited else ""),
+        })
     return findings
 
 
