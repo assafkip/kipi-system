@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # review-risk-lib.sh -- approval by risk for pr-review-agent.sh (ASK-7787).
 #
-# Sourced, never run. Three functions, each called from one line in
+# Sourced, never run. Four functions, each called from one line in
 # pr-review-agent.sh's post_reviewer_status, so the agent's own logic (rounds,
 # cap, verdict) is untouched:
 #
@@ -18,6 +18,9 @@
 #   risk_promote <sha>  after the advisory engine posts its own approval: if the
 #                       gating record approves this sha and the gate now allows
 #                       it, post kipi/reviewer-approved=success.
+#   risk_demote <sha>   after the advisory engine refuses this sha (findings, or
+#                       its review cap): the held approval stops being one. See
+#                       the function below.
 #
 # WHY A PENDING AND NOT A FAILURE: the reviewer found nothing. A failure reads as
 # findings; a pending reads as "not yet", which is the truth (same choice as the
@@ -97,5 +100,87 @@ risk_promote() {
     echo "  commit status posted: kipi/reviewer-approved=success on $sha (second signal)"
   else
     echo "  WARN: second signal present but kipi/reviewer-approved not posted on $sha: $err" >&2
+  fi
+}
+
+# risk_demote <sha>
+#                     the hold's other exit: called by the advisory (codex) engine
+#                     run when it answers this sha with anything but an approval,
+#                     or is refused at its review cap. While the hold still holds,
+#                     the gating record stops saying APPROVE: its verdict becomes
+#                     the second seat's (REQUEST CHANGES or BLOCK, the review file
+#                     the second seat's, so a rework reads its findings), or empty
+#                     when the second seat gave no verdict at this sha. The old
+#                     verdict and review stay in primary_verdict / primary_review.
+#                     kipi/reviewer-approved then says why: failure on findings,
+#                     pending with "cap" on a refusal, so cap-ladder.py takes it.
+#
+# WHY THE RECORD AND NOT A NEW FLAG: every closer (linear-worker.sh rework_gate,
+# converge.sh, cap-ladder.py, pr-owner.py, stall-sweep.py via approved_waits.py,
+# review-redrive.py) already reads this one record. A held PR whose record still
+# said APPROVE read as "approved, waits on GitHub" to all of them, and since
+# ASK-3866 (#1357, #1358) that state is kept from every close and climb: #1356 and
+# #1345 sat there on 2026-12-21 with nothing that would ever move them. A new flag
+# would need a new reader in each of six scripts; the verdict is already read.
+#
+# WHY A SECOND WRITER TO THE PRIMARY RECORD IS SAFE HERE: it rewrites only when
+# the record's head_sha is this sha and its verdict is still an approval, through
+# a temp file and os.replace, so a primary run on a newer head is never
+# overwritten and a reader never sees half a file.
+risk_demote() {
+  [ "${REPLAY:-0}" = "1" ] && return 0
+  local sha="$1" rec sec out
+  [ -n "$sha" ] || return 0
+  rec="$(verdict_record_write_path "$OUT_DIR" "$REVIEW_SLUG" "$PR" 2>/dev/null)"
+  [ -n "$rec" ] || rec="$(verdict_record_path "$OUT_DIR" "$REVIEW_SLUG" "$PR")"
+  sec="$(verdict_record_path "$OUT_DIR/codex" "$REVIEW_SLUG" "$PR")"
+  # Only a held approval is demoted. A receipt or a second approval that lifted
+  # the hold means the PR is not held, and its approval stands.
+  risk_hold "$sha" && return 0
+  out="$(python3 - "$rec" "$sec" "$sha" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" <<'PY'
+import json, os, sys
+rec, sec, sha, ts = sys.argv[1:5]
+try:
+    d = json.load(open(rec))
+except (OSError, ValueError):
+    sys.exit(0)
+if not (isinstance(d, dict) and d.get("head_sha") == sha and d.get("usable") is True
+        and d.get("verdict") in ("APPROVE", "APPROVE WITH NITS")):
+    sys.exit(0)
+try:
+    s = json.load(open(sec))
+except (OSError, ValueError):
+    s = {}
+s = s if isinstance(s, dict) else {}
+at_head = s.get("head_sha") == sha and s.get("usable") is True
+new = s.get("verdict") if at_head and s.get("verdict") in ("REQUEST CHANGES", "BLOCK") else ""
+d["primary_verdict"], d["primary_review"] = d.get("verdict"), d.get("review")
+d["verdict"] = d["stated"] = d["derived"] = new
+if new:
+    d["review"] = s.get("review") or d.get("review")
+d["verdict_from"] = "second-seat"
+d["demoted_at"] = ts
+tmp = rec + ".demote.tmp"
+json.dump(d, open(tmp, "w"), indent=2)
+os.replace(tmp, rec)
+print(new or "none")
+PY
+)"
+  [ -n "$out" ] || return 0
+  local state="failure" desc
+  desc="risk hold: second seat said $out at this head; rework from its findings"
+  if [ "$out" = none ]; then
+    state="pending"
+    desc="risk hold: second seat gave no verdict at this head (refused or capped); cap-ladder.py takes this PR"
+  fi
+  echo "  risk demote on ${sha:0:12}: gating record now '${out/none/}' (was an approval held for a second signal)"
+  local err rc=0
+  err="$(reviewer_status_run gh api -X POST "repos/$STATUS_REPO_PATH/statuses/$sha" \
+          -f "state=$state" -f context=kipi/reviewer-approved \
+          -f "description=$(printf '%.140s' "$desc")" 2>&1 >/dev/null)" || rc=$?
+  if [ "$rc" = 0 ]; then
+    echo "  commit status posted: kipi/reviewer-approved=$state on $sha (second seat)"
+  else
+    echo "  WARN: gating record demoted but kipi/reviewer-approved not posted on $sha: $err" >&2
   fi
 }

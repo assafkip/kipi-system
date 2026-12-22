@@ -103,7 +103,16 @@ if [ -f "$REPO_PATH/.kipi-no-dispatch" ]; then
   if [ "$PACER_SWITCH" -eq 0 ]; then
     printf 'PACER PAUSE: %s/.kipi-no-dispatch is the pacer'"'"'s usage pause, not a kill switch; the dispatcher gates it on the model route\n' "$REPO_PATH"
   else
-    printf 'FAIL kill-switch: %s/.kipi-no-dispatch is present, this repo is off limits\n' "$REPO_PATH"
+    # THE LINE NAMES ITS SOURCE (ASK-7759). From 10:51 PM PT 12-20 to 1:07 AM
+    # 12-21 this file sat in all 9 non-home repos (225 refusal lines) and nothing
+    # recorded who set it: the pacer, the only writer in this repo, logged RUN at
+    # 29 to 31 percent with 0 switches. So the refusal now carries the file's
+    # first line and its modified time, the two facts that trace a writer. What
+    # the switch DOES is unchanged: still one FAIL line, still exit 1.
+    KS_FIRST="$(printf '%s' "${PACER_FIRST:-}" | tr -d '\000-\037' | cut -c1-120)"
+    KS_WHEN="$(date -u -r "$REPO_PATH/.kipi-no-dispatch" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)"
+    printf 'FAIL kill-switch: %s/.kipi-no-dispatch is present, this repo is off limits; first line %s, modified %s\n' \
+      "$REPO_PATH" "$([ -n "$KS_FIRST" ] && printf '"%s"' "$KS_FIRST" || printf '(empty)')" "$KS_WHEN"
     exit 1
   fi
 fi
@@ -209,7 +218,10 @@ if [ ! -f "$REPO_PATH/$SETTINGS_REL" ]; then
     refuse "hooks" "$REPO_PATH/$SETTINGS_REL is missing and the skeleton-supplied guard set does not resolve: ${GUARD_SET#skeleton guard set does not resolve: }"
   fi
 else
-  MISSING="$(python3 - "$SKEL_SETTINGS" "$REPO_PATH/$SETTINGS_REL" "$SKELETON" "$REPO_PATH" <<'PY' 2>/dev/null
+  # A FUNCTION, NOT AN INLINE $( ), so the repair below can ask the same question
+  # a second time after the updater ran. One copy of the parity rule, two calls.
+  parity_gap() {
+  python3 - "$SKEL_SETTINGS" "$REPO_PATH/$SETTINGS_REL" "$SKELETON" "$REPO_PATH" <<'PY' 2>/dev/null
 import json, sys
 try:
     skel = json.load(open(sys.argv[1])).get("hooks", {})
@@ -343,11 +355,130 @@ if absent:
     parts.append("absent=" + "/".join(os.path.basename(a) for a in absent[:6]) + ("..." if len(absent) > 6 else ""))
 print(";".join(parts))
 PY
+  }
+
+  # REPAIR FIRST, REFUSE ONLY IF THE REPAIR DID NOT HOLD (ASK-7759). Between
+  # 11-15 and 12-05 this check refused 4,500+ times across 9 repos (chief 1,010),
+  # and the cure every time was one command run by hand: kipi-update.sh --only
+  # <registry name>, which renders the instance's settings and guard files from
+  # this skeleton. The check protects real guards, so it stays; only the response
+  # changes. The updater is the fleet's one writer of those files, so preflight
+  # runs it rather than copying anything itself.
+  #
+  # BOUNDED. One attempt per repo per REPAIR_COOLDOWN_S, stamped BEFORE the run so
+  # a hang or crash still counts, and no stamp means no run (fail closed): the
+  # dispatcher and the worker both call this script, and a failing repair must not
+  # cost every tick an updater run. perl alarm caps the run (macOS has no
+  # timeout(1)). Never a loop: one run, then the same parity question again.
+  #
+  # HUMAN WORK IN THE MAIN CHECKOUT. This script adds no git verb. The updater
+  # refuses an instance with tracked changes in its synced scope (its dirty-tree
+  # guard), so a human's uncommitted files make the repair fail, and the repo is
+  # refused as before.
+  #
+  # THE RE-CHECK DECIDES, NOT THE EXIT CODE. An updater that exits 0 and fixed
+  # nothing still refuses. The state dir is a variable only so a test can keep
+  # the stamp and log out of the live state; it cannot let a repo in.
+  REPAIR_STATE="${KIPI_PREFLIGHT_REPAIR_STATE:-$HOME/.local/state/kipi/preflight-repair}"
+  REPAIR_COOLDOWN_S=3600
+  # A test lowers the timeout to prove the group kill; lowering it cannot let a
+  # repo in, because the re-check still decides.
+  REPAIR_TIMEOUT_S="${KIPI_PREFLIGHT_REPAIR_TIMEOUT_S:-900}"
+  case "$REPAIR_TIMEOUT_S" in ''|*[!0-9]*|0) REPAIR_TIMEOUT_S=900 ;; esac
+  REPAIR_NOTE=""
+  parity_repair() {
+    local name key stamp lock now last run_out out rc verdict
+    name="$(python3 - "$SKELETON/instance-registry.json" "$REPO_PATH" <<'PY' 2>/dev/null
+import json, os, sys
+try:
+    rows = json.load(open(sys.argv[1])).get("instances") or []
+except Exception:
+    rows = []
+want = os.path.realpath(sys.argv[2])
+for r in rows:
+    if isinstance(r, dict) and r.get("name") and r.get("path") \
+            and os.path.realpath(os.path.expanduser(r["path"])) == want:
+        print(r["name"])
+        break
+PY
 )"
+    if [ -z "$name" ]; then
+      REPAIR_NOTE="not run, no registry row names this path, so there is no --only name"
+      return
+    fi
+    mkdir -p "$REPAIR_STATE" 2>/dev/null
+    if [ ! -d "$REPAIR_STATE" ] || [ ! -w "$REPAIR_STATE" ]; then
+      REPAIR_NOTE="not run, the repair state dir $REPAIR_STATE is not writable, so there is no cooldown stamp"
+      return
+    fi
+    key="$(printf '%s' "$REPO_PATH" | shasum | cut -c1-16)"
+    stamp="$REPAIR_STATE/$key.stamp"
+    lock="$REPAIR_STATE/$key.lock"
+    # CHECK AND STAMP UNDER ONE LOCK (PR #1367 round 1). The dispatcher and the
+    # worker both call this script; read-then-write let two of them see an
+    # expired stamp and both run the updater. mkdir is atomic. The lock covers
+    # only the read and the write, so it is held for milliseconds; one older than
+    # 2 minutes is a crashed holder and is cleared.
+    [ -n "$(find "$lock" -maxdepth 0 -mmin +2 2>/dev/null)" ] && rmdir "$lock" 2>/dev/null
+    if ! mkdir "$lock" 2>/dev/null; then
+      REPAIR_NOTE="not run, another preflight holds the repair lock for $name"
+      return
+    fi
+    now="$(date +%s)"
+    last="$(cat "$stamp" 2>/dev/null)"
+    case "$last" in ''|*[!0-9]*) last=0 ;; esac
+    if [ $((now - last)) -lt "$REPAIR_COOLDOWN_S" ]; then
+      rmdir "$lock" 2>/dev/null
+      REPAIR_NOTE="not run, cooldown: the last attempt for $name was $((now - last))s ago, one per ${REPAIR_COOLDOWN_S}s"
+      return
+    fi
+    if ! printf '%s\n' "$now" > "$stamp" 2>/dev/null; then
+      rmdir "$lock" 2>/dev/null
+      REPAIR_NOTE="not run, the cooldown stamp $stamp could not be written"
+      return
+    fi
+    rmdir "$lock" 2>/dev/null
+    # THE TIMEOUT KILLS THE WHOLE PROCESS GROUP (PR #1367 round 1). A plain perl
+    # alarm + exec signals only the updater shell; its children lived on, kept
+    # writing the instance, and held the $( ) capture pipe so preflight hung
+    # anyway. perl forks the updater into its own process group, waits, and on the
+    # alarm sends TERM then KILL to the group. Output goes to a file, not a pipe, so
+    # nothing a straggler holds can block this script. A child that calls setsid
+    # itself escapes the group; the updater has none today.
+    run_out="$REPAIR_STATE/$key.last-run.out"
+    perl -e '
+      my $t = shift @ARGV;
+      my $pid = fork();
+      exit 127 unless defined $pid;
+      if ($pid == 0) { setpgrp(0, 0); exec @ARGV; exit 127; }
+      $SIG{ALRM} = sub { kill("TERM", -$pid); sleep 3; kill("KILL", -$pid); waitpid($pid, 0); exit 124; };
+      alarm $t;
+      waitpid($pid, 0);
+      exit($? >> 8);
+    ' "$REPAIR_TIMEOUT_S" bash "$SKELETON/kipi-update.sh" --only "$name" </dev/null >"$run_out" 2>&1
+    rc=$?
+    out="$(tail -1 "$run_out" 2>/dev/null)"
+    MISSING="$(parity_gap)"
+    if [ -z "$MISSING" ]; then
+      verdict=REPAIRED
+      REPAIR_NOTE="kipi-update.sh --only $name exited $rc and parity now holds"
+    else
+      verdict=REPAIR-FAILED
+      REPAIR_NOTE="kipi-update.sh --only $name exited $rc and parity is still incomplete; its last line: $(printf '%s' "$out" | tail -1 | cut -c1-200)"
+    fi
+    printf '%s %s %s %s: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$verdict" "$name" "$REPO_PATH" "$REPAIR_NOTE" \
+      >> "$REPAIR_STATE/preflight-repair.log" 2>/dev/null
+  }
+
+  MISSING="$(parity_gap)"
+  case "$MISSING" in
+    UNREADABLE:*|"") : ;;
+    *) parity_repair ;;
+  esac
   case "$MISSING" in
     UNREADABLE:*) refuse "hooks" "settings.json could not be parsed (${MISSING#UNREADABLE:})" ;;
-    "")           : ;;
-    *)            refuse "hooks" "hook parity with the skeleton is incomplete: $MISSING" ;;
+    "")           [ -z "$REPAIR_NOTE" ] || printf 'REPAIRED hooks: %s\n' "$REPAIR_NOTE" ;;
+    *)            refuse "hooks" "hook parity with the skeleton is incomplete: $MISSING (repair: $REPAIR_NOTE)" ;;
   esac
 fi
 

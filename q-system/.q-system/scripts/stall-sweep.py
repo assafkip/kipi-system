@@ -230,7 +230,7 @@ COMMENT_UPDATE = """mutation($id:String!,$input:CommentUpdateInput!){commentUpda
 
 GITHUB_SLUG = re.compile(r"github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/?$")
 PR_FIELDS = ("number,url,title,headRefName,isCrossRepository,createdAt,commits,reviews,statusCheckRollup,"
-             "headRefOid,mergeable,isDraft")   # the last three: approved_waits (ASK-3866)
+             "headRefOid,mergeable,isDraft,autoMergeRequest")   # the last four: approved_waits (ASK-3866, ASK-7787)
 PR_LIMIT = 30
 
 # KILLED REVIEW STUBS (ASK-7321). pr-review-agent.sh renames a verdict-less review to
@@ -592,8 +592,9 @@ def waits_on_github(pr: dict, reviews) -> str:
     aw = _AW[0]
     line = aw.waits_on(aw.record(reviews, pr.get("repo") or "", pr.get("number")), pr.get("headRefOid") or "",
                        pr.get("mergeable") or "UNKNOWN", aw.ci_word(pr.get("statusCheckRollup")),
-                       draft=bool(pr.get("isDraft")))
-    return f"PR #{pr.get('number')} waits on GitHub: {line}" if line else ""
+                       draft=bool(pr.get("isDraft")), rollup=pr.get("statusCheckRollup") or [],
+                       auto_merge=pr.get("autoMergeRequest"))
+    return f"PR #{pr.get('number')} {aw.kept_word(line)}: {line}" if line else ""
 
 
 def _entry_verdict(pr: dict, entry: dict, owner: str, now: datetime, closable: bool, kept: str = "") -> tuple:

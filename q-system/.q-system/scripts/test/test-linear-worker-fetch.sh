@@ -287,4 +287,23 @@ ok "a healthy no-work run pages nobody"
 bash -n "$WORKER" || fail "linear-worker.sh does not parse"
 ok "linear-worker.sh parses (bash -n)"
 
+# --- 8b. ...and under macOS /bin/bash 3.2 (ASK-7806) -----------------------
+# The pick heredoc sits inside PICKED="$( ... )". bash 3.2 tracks quote state
+# through a quoted heredoc there, so one apostrophe in a Python comment swallows
+# the rest of the file: 8 crept in, and fleet-api-report (which runs the worker
+# under /bin/bash) printed "tickets left: COULD NOT READ". CI runs bash 5, which
+# parses it fine, so the guard is the apostrophe count, not a second bash -n:
+# none in a comment line (the 8 that broke it), and an even total in the code
+# (its quoted strings come in pairs).
+PICK_BODY="$(awk '/^PICKED="\$\(KIPI_ICEBOX_APPLY=/{on=1; next} on && /^PY$/{exit} on' "$WORKER")"
+PICK_APOS="$(printf '%s\n' "$PICK_BODY" | grep -E '^[[:space:]]*#' | grep -c "'")" || true
+PICK_ODD="$(( $(printf '%s' "$PICK_BODY" | tr -cd "'" | wc -c) % 2 ))"
+[ -n "$PICK_BODY" ] || fail "the pick heredoc was not found; this guard reads nothing"
+[ "${PICK_APOS:-0}" = "0" ] && [ "$PICK_ODD" = "0" ] \
+  || fail "the pick heredoc has $PICK_APOS comment line(s) with an apostrophe (odd total: $PICK_ODD); bash 3.2 cannot parse the worker"
+if [ -x /bin/bash ] && /bin/bash -c '[ "${BASH_VERSINFO[0]}" -lt 4 ]'; then
+  /bin/bash -n "$WORKER" || fail "linear-worker.sh does not parse under /bin/bash $(/bin/bash -c 'echo $BASH_VERSION')"
+fi
+ok "the pick heredoc holds no apostrophe, so /bin/bash 3.2 parses the worker"
+
 echo "PASS: linear-worker fetch ($PASS checks)"

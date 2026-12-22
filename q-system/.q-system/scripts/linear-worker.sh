@@ -652,6 +652,8 @@ commit_runner_edits() {
     return 0
   fi
   COMMIT_REFUSED_WHY="$(commit_refused_why "$commit_out")"
+  # Kept whole for the one rework pass the Ergo seat gets (ASK-7806).
+  COMMIT_REFUSED_OUT="$commit_out"
   # Unstage, so the reused tree's index does not carry a half-made commit into
   # the next run (PR #912 review round 2). The edits stay in the working tree.
   git -C "$tree" reset -q -- . >>"$LOG" 2>&1 || true
@@ -1301,12 +1303,12 @@ def held_with(label, scope=in_this_repo):
 # for deciding what to WORK -- "target unknown" and "target is here" are different
 # claims and conflating them is how 18 foreign issues got into this queue. It is
 # wrong for deciding what to REPORT: an owner:assaf issue with no project set is
-# founder-routed work that no repo's worker claims, so under the narrow scope
+# founder-routed work that no worker of any repo claims, so under the narrow scope
 # every worker in the fleet stays silent about it and it is invisible everywhere.
 # That is the precise failure the directive closes -- a refilling founder queue
 # that looks identical to an empty board.
 #
-# Unset is included; ANOTHER repo's project is still excluded. A worker paging
+# Unset is included; the project of ANOTHER repo is still excluded. A worker paging
 # about issues routed at a different checkout would put the same line on every
 # run in the fleet, which is the cry-wolf shape founder-notifications.md names.
 #
@@ -1359,14 +1361,14 @@ step0_held = held_with("step0:already-built")
 pool = [i for i in issues if ready(i)]
 # A CRITICAL TICKET GOES FIRST, AHEAD OF EVERY TIER (ASK-7452). Founder, 2026-12-19:
 # critical tickets stay out of the fleet, "and if they are in the fleet, that they
-# must go first." ASK-7444 sat on kipi-system's critical list 5.5 hours, Todo with no
+# must go first." ASK-7444 sat on the kipi-system critical list 5.5 hours, Todo with no
 # run, behind 25 ready tickets, because this key never read the list. The list is the
-# focus gate's flat one, asked through fleet_door.critical_ticket, never copied here.
+# flat one of the focus gate, asked through fleet_door.critical_ticket, never copied here.
 # It only REORDERS the pool: a held, capped or set-aside critical ticket is skipped by
 # the same rules as any other. A FIXTURE BOARD NEVER READS THE LIVE GATE: with a
 # KIPI_LINEAR_API_URL set (a loopback fixture) and no KIPI_FOCUS_GATE, no gate is
 # read, the way slack-notify.sh refuses a loopback run, so a suite whose fixture ids
-# happen to sit on the live list keeps its order (PR #874's live-gate scar).
+# happen to sit on the live list keeps its order (the PR #874 live-gate scar).
 # ABOVE THE PRIORITY_RANK..pool.sort SPAN ON PURPOSE: test_cap_ladder.py execs that
 # span in a bare namespace and hands is_critical in itself (PR #1296 CI).
 # Loaded by path, like linear-sync.py above: `python3 -` puts the CWD on sys.path,
@@ -1420,14 +1422,14 @@ except Exception:
 # Urgent and High, plus tickets created in the last 2 days, before anything
 # else", his steady-state goal being to close what came in today or yesterday.
 # Before this, a ticket filed this morning at Medium sorted behind every High AND
-# behind every older Medium, so a day's inflow could never be a day's outflow.
+# behind every older Medium, so one day of inflow could never be one day of outflow.
 #
 # ONE TIER, NOT A NEW SORT. Urgent, High and anything newer than the window share
 # tier 0; every other live ticket is tier 1; an expired park still sorts last of
 # all. PRIORITY_RANK is still the next key, so inside tier 0 an Urgent still
-# beats a fresh Medium, and ASK-248's oldest-first rule still bounds the wait
+# beats a fresh Medium, and the ASK-248 oldest-first rule still bounds the wait
 # inside each band. What changes is only that an old low-band ticket now also
-# waits behind fresh ones, which is the founder's trade, stated as such.
+# waits behind fresh ones, which is the trade the founder chose, stated as such.
 #
 # OFF SWITCH: KIPI_WORKER_FRESH_FIRST=0 restores the pre-ASK-4311 order, because
 # this reorders the whole queue and a measured rollback should not need a commit.
@@ -4093,7 +4095,7 @@ that will outlast the time left. Time spent waiting on background work after you
    on ASK-184). If a check is still running, open the PR FIRST and post the result as a comment.
 7. If you cannot finish, REFUSE IN A FILE, not only in prose. TWO different files, and
    picking the right one decides who acts next, so do not guess (and a third, c, when
-   there is nothing to do because it is already done):
+   the right answer is not a repo change at all):
 
    a) THE SPEC IS WRONG (unbounded, contradictory, names files that do not exist,
       no achievable outcome). The environment is fine; the issue is not workable as written:
@@ -4119,13 +4121,21 @@ that will outlast the time left. Time spent waiting on background work after you
       A wrong probe is worse than no probe: it un-parks the issue, spends a dispatch,
       and blocks again.
 
-   c) THE OUTCOME ALREADY HOLDS. Recon proved what the issue asks for is already true,
-      so there is nothing to change. Write the evidence (the commands you ran and
-      their real output) and STOP. No commit, no PR, and never invent a diff (a doc,
-      an RCA) only so a PR can exist:
+   c) THE RIGHT ANSWER IS NOT A REPO CHANGE. Any one of these:
+        - recon proved what the issue asks for is already true;
+        - you made it true with a step outside the repo (a job run or kickstart, a
+          live check, a state read) and that step's output shows it now holds;
+        - no change is the right answer (the premise is false, or the DoR names a
+          won't-fix exit that applies) and you can show why.
+      Write the evidence (what you ran or read, its real output, and which of the
+      three it is) and STOP. No commit, no PR, and never invent a diff (a doc, an
+      RCA) only so a PR can exist:
         printf '%s' \"<commands run and their real output>\" > $TREE/.sana-already-done
       The worker posts it on the issue and moves the issue to Done; this is not a
       failed attempt. If you also leave a diff, the diff wins and the file is ignored.
+      Ending with no diff and NO file is the one wrong ending: the worker cannot tell
+      it from giving up, so it charges an attempt and dispatches the issue again
+      (31 runs in 7 days to 2026-12-21, ASK-7373 and ASK-7668 among them).
 
    Choosing (a) when it is really (b) is the costly mistake: it throws away a good
    spec and hides the real constraint. Ask yourself: would a perfectly written DoR
@@ -4210,9 +4220,30 @@ Anything real you find and are not fixing: capture it, never just mention it:
       # hold below: no attempt charged, no silent Opus build.
       say "$ISSUE: building on $WORK_MODEL through fleet-run.sh"
       run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && KIPI_AGENT='$AGENT' KIPI_DISPATCHED_ISSUE='$ISSUE' bash '$SCRIPT_DIR/fleet-run.sh' build --model \"\$2\" --dir '$TREE' -- \"\$1\" </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$PROMPT$(door_build_note)" "$WORK_MODEL"
-      local brc=$?
+      local brc=$? commit_rc=0
       [ "${RUN_TIMED_OUT:-0}" = "1" ] || [ "$brc" = "75" ] \
-        || commit_runner_edits "$TREE" "$ISSUE" "Ergo build edits, committed by the worker" || true
+        || commit_runner_edits "$TREE" "$ISSUE" "Ergo build edits, committed by the worker" || commit_rc=$?
+      # ONE REWORK PASS ON A REFUSED COMMIT (ASK-7806). The pre-commit checks run
+      # after the builder has exited, so it never saw why: 33 runs in 7 days were
+      # charged on a pytest or verify refusal, and the next dispatch rebuilt blind.
+      # One pass, not a loop: a second refusal is charged as before, with both
+      # reasons in the ledger. Only after a build that exited 0; a failed build
+      # keeps its own failure path.
+      if [ "$commit_rc" = "2" ] && [ "$brc" = "0" ]; then
+        local first_why="$COMMIT_REFUSED_WHY"
+        say "$ISSUE: $first_why; one rework pass with the refusal output, same tree (ASK-7806)"
+        run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && KIPI_AGENT='$AGENT' KIPI_DISPATCHED_ISSUE='$ISSUE' bash '$SCRIPT_DIR/fleet-run.sh' build --model \"\$2\" --dir '$TREE' -- \"\$1\" </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$PROMPT$(door_build_note)
+
+$(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
+        brc=$?
+        COMMIT_REFUSED_WHY=""
+        if [ "${RUN_TIMED_OUT:-0}" != "1" ] && [ "$brc" != "75" ]; then
+          commit_runner_edits "$TREE" "$ISSUE" "Ergo build edits after one rework pass on a refused commit, committed by the worker" || true
+        fi
+        if [ -n "$COMMIT_REFUSED_WHY" ]; then
+          COMMIT_REFUSED_WHY="$first_why, then after one rework pass $COMMIT_REFUSED_WHY"
+        fi
+      fi
       return $brc
     elif [ "$(ladder_runner_for "$ISSUE")" = "codex" ]; then
       say "$ISSUE: cap-ladder rung 2 asked for a different runner, so Codex ($CODEX_CMD) works this attempt"
@@ -4241,7 +4272,7 @@ Anything real you find and are not fixing: capture it, never just mention it:
     fi
   }
   # Per issue: a refusal on the previous ticket must not name this one's stop.
-  COMMIT_REFUSED_WHY=""
+  COMMIT_REFUSED_WHY=""; COMMIT_REFUSED_OUT=""
   primary_run; PRIMARY_RC=$?
   # THE WALL CLOCK SAVES THE TREE, AND EVERY RUN SAYS HOW LONG IT TOOK (ASK-5847).
   # One greppable line per run is the data that decides 30 vs 90 minutes later:

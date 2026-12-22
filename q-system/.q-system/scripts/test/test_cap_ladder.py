@@ -107,7 +107,10 @@ elif a[:2] == ["pr", "create"]:
     head = a[a.index("--head") + 1]
     prs = w.setdefault(slug, [])
     n = max([p["number"] for p in prs] + [0]) + 1
-    prs.append({"number": n, "headRefName": head, "headRefOid": "b" * 40, "title": "t",
+    # A HEAD PER CREATED PR (ASK-7774): the rung walk below models a rework between
+    # rungs. cap-ladder refuses the next rung on a successor still at the head its rung
+    # was taken on; test_cap_ladder_fleet_release.py pins that with an equal head.
+    prs.append({"number": n, "headRefName": head, "headRefOid": w.get("create_head") or format(n, "x").rjust(40, "b"), "title": "t",
                 "baseRefName": "main", "url": "u/%d" % n, "state": "OPEN"})
     save()
     print("https://github.com/%s/pull/%d" % (slug, n))
@@ -1300,7 +1303,7 @@ def fleet_refusal_world(tmp: Path, pairs: list) -> dict:
         ts = f"2026-11-09T04:{10 + n:02d}:00Z"
         lines.append(f"🥊 {check}: refusing the commit")
         lines.append(f"{ts} WARN: {issue}: the commit of the runner's edits was refused "
-                     f"(see /tmp/linear-worker.log); edits left in /tmp/{issue}")
+                     f"(see {log}); edits left in /tmp/{issue}")
     log.write_text("\n".join(lines) + "\n")
     return env
 
@@ -1354,7 +1357,7 @@ def case_fleet_refusal(script: Path = LADDER) -> bool:
             for n in range(2):
                 fh.write(f"🥊 verify: refusing the commit\n"
                          f"2026-11-09T04:{20 + n:02d}:00Z WARN: ASK-4: the commit of the runner's "
-                         f"edits was refused (see /tmp/linear-worker.log); edits left in /tmp/ASK-4\n")
+                         f"edits was refused (see {env['CAP_LADDER_WORKER_LOG']}); edits left in /tmp/ASK-4\n")
         out = ladder(env, "--fixture", "--apply", script=script)
         state = json.loads(Path(env["CAP_LADDER_STATE"]).read_text())
         relates = {tuple(w[k] for k in ("blocker", "blocked")) for w in writes(env) if w["op"] == "relate"}

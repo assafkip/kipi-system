@@ -264,6 +264,58 @@ check("control: approved at head and BEHIND -> still update-branch",
       act_of(verdict_file(pr(number=1311, reviewer=("approved", "APPROVE"), merge_state="BEHIND")),
              {"ASK-2540": ticket("ASK-2540")})["action"], "update")
 
+print("-- approved, armed and CONFLICTING gets pr-restack.py once a day (ASK-7759)")
+# kipi-system #1306 and #1308, 2026-12-21: approved at their heads, auto-merge armed,
+# CONFLICTING. pr-restack.py had no caller, so each sat under the 48h age with nothing
+# to do; run by hand it printed "restacked 2, conflicted 0" and both went MERGEABLE.
+RS_NOW = dict(created=NOW - 3 * H, pushed=NOW - 3 * H, mergeable="CONFLICTING", merge_state="DIRTY",
+              armed=True, reviewer=("approved", "APPROVE"))
+rs = verdict_file(pr(number=1306, branch="sana/ask-7444", title="x (ASK-7444)", **RS_NOW))
+d = act_of(rs, {"ASK-7444": ticket("ASK-7444", "started", started_h=3)})
+check("young, approved at head, armed, CONFLICTING -> restack", d["action"], "restack")
+check("the restack reason names the head and the once-a-day rule",
+      "a6de9861" in d["reason"] and "once a day" in d["reason"], True)
+check("restacked under 24h ago -> not asked again (young as before)",
+      act_of(rs, {"ASK-7444": ticket("ASK-7444", "started", started_h=3)},
+             state={"restacks": {"assafkip/kipi-system#1306": {"at": NOW - 23 * H, "head": "e" * 40}}})["action"],
+      "young")
+check("restacked over 24h ago -> asked again",
+      act_of(rs, {"ASK-7444": ticket("ASK-7444", "started", started_h=3)},
+             state={"restacks": {"assafkip/kipi-system#1306": {"at": NOW - 25 * H, "head": "e" * 40}}})["action"],
+      "restack")
+check("control: not armed -> young as before",
+      act_of(verdict_file(pr(number=1312, **dict(RS_NOW, armed=False))))["action"], "young")
+check("control: approved at an OLDER head -> young as before",
+      act_of(verdict_file(pr(number=1313, **RS_NOW), head="f" * 40))["action"], "young")
+check("control: MERGEABLE -> young as before",
+      act_of(verdict_file(pr(number=1314, **dict(RS_NOW, mergeable="MERGEABLE", merge_state="BLOCKED"))))["action"],
+      "young")
+check("control: a PR the cap ladder owns -> not restack",
+      act_of(verdict_file(pr(number=1316, **dict(RS_NOW, ladder="cap-ladder owns it"))))["action"] != "restack", True)
+check("control: a fork is never pushed to -> not restack",
+      act_of(verdict_file(pr(number=1315, **dict(RS_NOW, provenance="fork"))))["action"] != "restack", True)
+
+RESTACK_RUNS: list = []
+_real_rl = po.run_logged
+
+
+def _rl(argv, log, timeout=2700, cwd=None):
+    RESTACK_RUNS.append(([str(a) for a in argv], cwd))
+    return 0, "examined 1 of 6 open PR(s): restacked 1 (0 needed the capability fix, 0 a plugin version), current 0, conflicted 0, failed 0"
+
+
+po.run_logged = _rl
+rs_state: dict = {}
+ok_, what, write = po.act(rs, {"action": "restack", "reason": "x"}, rs_state, NOW)
+po.run_logged = _real_rl
+check("act: runs this tree's pr-restack.py --only <n> from the PR's own repo",
+      (RESTACK_RUNS[0][0][1].endswith("/pr-restack.py"), RESTACK_RUNS[0][0][2:], RESTACK_RUNS[0][1])
+      if RESTACK_RUNS else None,
+      (True, ["--only", "1306"], rs["path"]))
+check("act: the attempt is recorded for the once-a-day rule, and the summary line is the outcome",
+      (ok_, rs_state.get("restacks", {}).get("assafkip/kipi-system#1306", {}).get("at"), "restacked 1" in what),
+      (True, NOW, True))
+
 print("-- forks are never acted on (PR #659 round 1, major 1)")
 LOOKED: list[str] = []
 

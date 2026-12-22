@@ -140,6 +140,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import urllib.parse
@@ -155,6 +156,9 @@ ROOT = Path(os.environ.get("KIPI_REPO") or SCRIPTS.parents[2])
 # than that with no mover is what the audit counted. 12 hours of quiet before any
 # close: a PR somebody pushed to this morning is somebody's live work.
 AGE_S = 48 * 3600
+# One pr-restack.py run per PR per day (ASK-7759). A restack that conflicts leaves the
+# branch as it was, so asking again sooner repeats the same merge attempt.
+RESTACK_EVERY_S = 24 * 3600
 QUIET_S = 12 * 3600
 # 30 days: how long a record outlives its PR's last appearance in an open list.
 # The close comment says this number in words; the contract test reads both.
@@ -227,7 +231,7 @@ def run(argv, timeout=120, env=None, cwd=None):
         return 127, "", str(exc)
 
 
-def run_logged(argv, log: Path, timeout=2700):
+def run_logged(argv, log: Path, timeout=2700, cwd=None):
     """(rc, tail of the log) for a long child whose output nobody reads live.
 
     A FILE, NEVER A PIPE. pr-review-agent.sh starts a watchdog
@@ -242,13 +246,14 @@ def run_logged(argv, log: Path, timeout=2700):
         log.parent.mkdir(parents=True, exist_ok=True)
         with open(log, "w") as fh:
             rc = subprocess.run(argv, stdout=fh, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, timeout=timeout).returncode
+                                stdin=subprocess.DEVNULL, timeout=timeout, cwd=cwd).returncode
     except subprocess.TimeoutExpired:
         rc = 124
     except OSError as exc:
         return 127, str(exc)
     try:
-        tail = " ".join(log.read_text(errors="replace").split())[-160:]
+        # ASK-7416: keep complete lines, including the watchdog's timeout reason.
+        tail = " ".join(log.read_text(errors="replace").splitlines()[-8:]).strip()
     except OSError:
         tail = ""
     return rc, tail
@@ -468,7 +473,7 @@ def archived(path: str, label: str) -> bool:
 # ---------------------------------------------------------------- reading a PR
 
 PR_FIELDS = ("number,title,url,headRefName,headRefOid,baseRefName,createdAt,isDraft,"
-             "isCrossRepository,mergeable,mergeStateStatus,statusCheckRollup")
+             "isCrossRepository,mergeable,mergeStateStatus,statusCheckRollup,autoMergeRequest")
 # Read per aged PR, never in the list. Measured 2026-11-08, first live dry run:
 # `commits` in a 200-PR list traverses the authors connection and GitHub refuses the
 # whole query ("requesting up to 1,000,000 possible nodes"), so every repo read as
@@ -668,6 +673,7 @@ def normalize(slug: str, name: str, path: str, raw: dict) -> dict:
         "draft": bool(raw.get("isDraft")),
         "mergeable": raw.get("mergeable") or "UNKNOWN",
         "merge_state": raw.get("mergeStateStatus") or "UNKNOWN",
+        "armed": bool(raw.get("autoMergeRequest")),
         "ci": ci, "ci_names": ci_names,
         "touches_ledger": any((f.get("path") or "") == LEDGER for f in raw.get("files") or []),
         "provenance": ci_redrive().head_provenance(raw),
@@ -887,6 +893,11 @@ def held_text(pr: dict, d: dict, what: str, write: str) -> str:
     # asked again (a closed PR leaves the open list): this is where it survives.
     key = f"{pr['slug']}#{pr['number']}"
     t = d.get("ticket")
+    if write == "review-signal":
+        return (f"pr-owner: {pr['slug']} PR #{pr['number']} ({pr['url']}) at {pr['head'][:8]}, "
+                f"decision {d['action']}: {what}. Why it was asked: {d['reason']}. "
+                f"PR left open. Inspect the review log for timeout expiry or an external signal; "
+                f"then record why on this ticket. Dedup key {alert_ref(key)}.")
     return (f"pr-owner: {pr['slug']} PR #{pr['number']} ({pr['url']}) at {pr['head'][:8]}, decision {d['action']}: "
             f"a write of pr-owner's own did not take ({write}): {what}. Why it was asked: {d['reason']}."
             + (f" Ticket {t['id']}: resume from branch {pr['branch']} at {pr['head'][:8]}." if t else "")
@@ -942,7 +953,7 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     of ours at this head that did not take; main() counts it failed and files its alert.
     "held_write" names that write by the name act() gives its failure, so a review that
     crashed and then gave no verdict is one alert, not two. Actions: skip, reopened, young, wait, outside,
-    outside-filed, ladder, hold, merge, update, review, close-superseded, rework,
+    outside-filed, ladder, hold, restack, merge, update, review, close-superseded, rework,
     close-requeue, close-comment.
     """
     key = f"{pr['slug']}#{pr['number']}"
@@ -958,6 +969,22 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
         return {"action": "reopened",
                 "reason": f"pr-owner closed it at {pr['head'][:8]} at {iso(shut['at'])} and it was reopened; "
                           f"a reopen is the undo, so pr-owner leaves it until a new push"}
+    # APPROVED, ARMED AND CONFLICTING GETS RESTACKED, YOUNG OR NOT (ASK-7759). Such a PR
+    # needs one thing, origin/main merged in, and the age gate below made it wait 48h for
+    # it: on 2026-12-21 #1306 and #1308 sat CONFLICTING with an APPROVE at the head and
+    # auto-merge armed, and pr-restack.py, run by hand, printed "restacked 2, conflicted 0"
+    # and both went MERGEABLE. The approval is the verdict record at THIS head, read by the
+    # one shared reader. Not a fork, whose branch is never ours to push; not a PR the cap
+    # ladder owns; and at most one run per PR per RESTACK_EVERY_S, recorded before the run.
+    rs_last = ((state.get("restacks") or {}).get(key) or {}).get("at") or 0
+    if (pr.get("armed") and pr["mergeable"] == "CONFLICTING" and not pr["draft"]
+            and not pr.get("ladder") and pr.get("provenance") == ci_redrive().SAME_REPO
+            and now - rs_last >= RESTACK_EVERY_S
+            and approved_waits().approved_at(
+                approved_waits().record(worker_state_dir() / "pr-reviews", pr["slug"], pr["number"]), pr["head"])):
+        return {"action": "restack",
+                "reason": f"approved at its head {pr['head'][:8]}, auto-merge armed, CONFLICTING with "
+                          f"{pr['base'] or 'its base'}; pr-restack.py merges it in, once a day per PR"}
     # THE GATES COME BEFORE PROVENANCE (PR #659 round 3, minor). They act on
     # nothing and bind no ticket, so a fork reaches them safely, and before this
     # order a fork opened a minute ago was alerted on the next hourly tick.
@@ -1344,6 +1371,19 @@ def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
         state.setdefault("outside", {})[key] = {"head": head, "at": now, "ticket": ident}
         save_state(state_path(), state)
         return True, f"alert filed on {ident} (once per PR)", ""
+    if d["action"] == "restack":
+        # Recorded BEFORE the run, as a review is: a restack that crashes is not asked
+        # again every hour. pr-restack.py works in a throwaway worktree of the PR's own
+        # repo and pushes only a clean merge; a conflict leaves the branch untouched.
+        state.setdefault("restacks", {})[key] = {"head": head, "at": now}
+        save_state(state_path(), state)
+        log = state_path().parent / "restacks" / f"{slug.replace('/', '_')}-pr-{n}.log"
+        rc, tail = run_logged([sys.executable, str(SCRIPTS / "pr-restack.py"), "--only", n], log,
+                              timeout=900, cwd=pr["path"])
+        summary = tail[tail.find("examined"):] if "examined" in tail else tail
+        if rc != 0:
+            return False, f"pr-restack.py exited {rc} (log {log}): {summary}", "restack"
+        return True, f"pr-restack.py ran: {summary}", ""
     if d["action"] == "merge":
         ok, what = merge(pr)
         return ok, what, "" if ok else "merge"
@@ -1388,11 +1428,21 @@ def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
         if rc == REVIEW_ENV_RC:
             state["reviews"].pop(key, None)
             save_state(state_path(), state)
+            detail = f": {tail}" if tail else ""
             return False, (f"the reviewer exited {rc}, its code for a machine condition (no review ran, no status "
-                           f"posted); not recorded as asked, so the next run asks again (log {log}): {tail}"), "review"
+                           f"posted); not recorded as asked, so the next run asks again (log {log}){detail}"), "review"
         if rc == 0:
             return True, "review posted", ""
-        return False, f"review exited {rc} (log {log}): {tail}", "review"
+        if rc >= 128 or rc < 0:
+            sig = rc - 128 if rc >= 128 else -rc
+            try:
+                name = f" ({signal.Signals(sig).name})"
+            except ValueError:
+                name = ""
+            detail = f": {tail}" if tail else ""
+            return False, f"review process terminated by signal {sig}{name} (log {log}){detail}", "review-signal"
+        detail = f": {tail}" if tail else ""
+        return False, f"review exited {rc} (log {log}){detail}", "review"
     if d["action"] == "rework":
         ticket = d["ticket"]
         line = (f"Resume from branch {branch} at {short}. pr-owner (ASK-3962): PR #{n} is red ({d['reason']}). "
@@ -1466,7 +1516,7 @@ def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
 
 # ---------------------------------------------------------------- main
 
-WRITES = ("outside", "merge", "update", "review", "rework", "close-superseded", "close-requeue", "close-comment")
+WRITES = ("outside", "restack", "merge", "update", "review", "rework", "close-superseded", "close-requeue", "close-comment")
 
 
 def main(argv=None) -> int:

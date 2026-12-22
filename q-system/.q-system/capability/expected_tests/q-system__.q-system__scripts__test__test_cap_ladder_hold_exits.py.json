@@ -1,0 +1,5 @@
+{
+ "path": "q-system/.q-system/scripts/test/test_cap_ladder_hold_exits.py",
+ "runner": "python3",
+ "timeout_s": 180
+}

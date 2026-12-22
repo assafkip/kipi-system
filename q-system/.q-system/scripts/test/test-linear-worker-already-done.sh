@@ -129,6 +129,7 @@ cat > "$STUB/claude" <<SH
 # ASK-820: recon proves the outcome holds; evidence in the file, no diff.
 # ASK-821: the same file, AND a committed change. The diff must win.
 if printf '%s' "\$*" | grep -q 'ASK-820'; then
+  printf '%s' "\$*" > "$WORK/prompt-820.txt"
   printf '%s' "$EVIDENCE" > .sana-already-done
 fi
 if printf '%s' "\$*" | grep -q 'ASK-821'; then
@@ -308,6 +309,22 @@ if [ "$N3" = "1" ]; then
   ok "an empty claim takes the normal no-PR path and charges its attempt (count=1)"
 else
   bad "an empty claim charges its attempt" "count=$N3"
+fi
+
+# ============================================================================
+# PROMPT: the sentinel covers every no-diff right answer (ASK-7806)
+# ============================================================================
+# 31 runs in 7 days ended with no diff and no file: ASK-7373 "No repo edits, tests,
+# or PR", ASK-7668 a won't-fix comment. The prompt named the file only for "already
+# true", so a ticket answered by a job run or by "no change needed" had no exit.
+P820="$(cat "$WORK/prompt-820.txt" 2>/dev/null)"
+if grep -q "THE RIGHT ANSWER IS NOT A REPO CHANGE" <<<"$P820" \
+   && grep -q "a step outside the repo" <<<"$P820" \
+   && grep -q "no change is the right answer" <<<"$P820" \
+   && grep -q "Ending with no diff and NO file is the one wrong ending" <<<"$P820"; then
+  ok "the runner prompt sends all three no-diff answers to .sana-already-done and names the wrong ending"
+else
+  bad "prompt names the no-diff answers" "prompt had $(printf '%s' "$P820" | wc -c | tr -d ' ') bytes; section: $(grep -o 'c) THE [A-Z ]*' <<<"$P820" | head -1)"
 fi
 
 echo
