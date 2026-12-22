@@ -480,6 +480,9 @@ unblock_exhaust() {
 STREAK_PY="$SKEL/q-system/.q-system/scripts/lessons_streak.py"
 streak() { python3 "$STREAK_PY" --file "$STREAK_FILE" --ledger "$ESCALATIONS" "$@"; }
 
+# Where this run's fan-out output starts in the log; the failure alert reads from here (ASK-7491).
+PROP_LOG_OFFSET="$(wc -c < "$LOG" 2>/dev/null | tr -d ' ')"
+
 # Rule (finding-10): only a real propagation attempt bumps the streak. In local
 # mode a run that publishes nothing neither resets nor increments it; that is the
 # branch below ("no propagation (nothing published)") and the "nothing new" exit
@@ -488,7 +491,6 @@ if [ "${PERSIST:-}" = "FAILED" ] && [ "$PUBLISH_MODE" != pr ]; then
   PROP="no propagation (lessons commit did not land)"
 elif [ "$PUB" -gt 0 ] || [ "$PUBLISH_MODE" = pr ]; then  # PR mode fans out main every run (ASK-2736)
   [ "$PUBLISH_MODE" = pr ] && sync_skel_to_main
-  PROP_LOG_OFFSET="$(wc -c < "$LOG" 2>/dev/null | tr -d ' ')"
   if fleet_already_current; then PROP="fleet already current"
   elif unblock_exhaust && [ -n "${KIPI_PROPAGATE_CMD:-}" ]; then
     if bash -c "$KIPI_PROPAGATE_CMD" >> "$LOG" 2>&1; then PROP="propagated to fleet"; else PROP="propagate FAILED"; fi
