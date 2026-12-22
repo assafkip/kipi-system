@@ -347,7 +347,7 @@ def fleet_alert_message(check: str, issues: list) -> str:
 # ASK-7774: this read only "filed|repeat", so after PR #1364 a digested alert was
 # "filed no ticket" and ASK-7200 was held with no rung, every run.
 FLEET_REPLY_RE = re.compile(
-    r"^(?:alert-to-linear: )?(filed|repeat #\d+ on|digested into) ([A-Z][A-Z0-9]*-\d+)\b", re.M)
+    r"^(?:alert-to-linear: )?(filed|repeat #\d+ on|digested into|already on) ([A-Z][A-Z0-9]*-\d+)\b", re.M)
 
 
 def file_fleet_ticket(check: str, issues: list, apply: bool) -> tuple[str, str, bool]:

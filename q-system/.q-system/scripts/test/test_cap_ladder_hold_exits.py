@@ -69,7 +69,8 @@ def case_reply_parity(ladder) -> list:
     sink = load(ladder.parent / "alert-to-linear.py", "alert_to_linear_parity")
     bad = []
     for line in ("filed ASK-12 https://linear.app/x/issue/ASK-12/t", "repeat #3 on ASK-40: t",
-                 "digested into ASK-7162 (again today, counted): t", "queued for drain: t", ""):
+                 "digested into ASK-7162 (again today, counted): t",
+                 "already on ASK-41 (repeat 2, counted; opened no ticket), logged to /n: t", "queued for drain: t", ""):
         mine = c_parse(ladder, "alert-to-linear: " + line)
         if mine != sink.ticket_named(line):
             bad.append((line, mine, sink.ticket_named(line)))
@@ -99,8 +100,8 @@ def main() -> int:
         # MUTANT: the pre-ASK-7774 regex, without "digested into". Must turn the case red.
         mut = Path(td) / "cap-ladder.py"
         src = c.LADDER.read_text()
-        old = "(filed|repeat #\\d+ on|digested into)"
-        c.write_ladder_copy(mut, src.replace(old, "(filed|repeat #\\d+ on)", 1))
+        old = "(filed|repeat #\\d+ on|digested into|"
+        c.write_ladder_copy(mut, src.replace(old, "(filed|repeat #\\d+ on|", 1))
         c.check("mutant 1: the regex copy really differs", mut.read_text() != src)
         c.check("mutant 1: a ladder blind to the digest reply turns the case red",
                 bool(case_digest_reply_climbs(c, mut)))

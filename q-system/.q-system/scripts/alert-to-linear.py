@@ -1360,14 +1360,21 @@ _FILED_LINE = re.compile(r"^(?:filed|repeat #\d+ on) ([A-Z][A-Z0-9]*-\d+)\b")
 # digest ticket. Scoring it as a failed retry burned RETRY_CAP on a flood day
 # and retired the entry for good (PR #934 review round 1, finding 2).
 _DIGESTED_LINE = re.compile(r"^digested\b")
+# The same scar for the ticket rule (ASK-7789): an answer that opens no ticket is
+# final. The rule says the same thing on every retry, so five of them retired the
+# entry and raised a "failed 5 retries" alert about a line that was handled.
+_ANSWERED_LINE = re.compile(r"^(?:already on |refused \(|founder told )")
 # THE TICKET A CALLER MAY RECORD for its alert: its own, a counted repeat, or
 # the digest it was put on. pr-owner records this to send one alert per failed
 # write; reading only _FILED_LINE, a digested alert named nothing and pr-owner
 # re-asked every hour (PR #934 CI, test-pr-owner-contract P52). _FILED_LINE
 # stays narrower on purpose: it is what proves Linear answered (file_and_drain)
 # and what a drain adopts as a shape's own ticket, and neither may be the digest.
+# OTHER SCRIPTS READ THESE WORDS AS FACTS, and three rounds of PR #1479 each broke
+# one. A new or reworded answer goes into ANSWERS in test_ticket_decision.py, which
+# runs every reader over the door's real output.
 _TICKET_LINE = re.compile(
-    r"^(?:filed|repeat #\d+ on|digested into) ([A-Z][A-Z0-9]*-\d+)\b")
+    r"^(?:filed|repeat #\d+ on|digested into|already on) ([A-Z][A-Z0-9]*-\d+)\b")
 
 
 def logged_by_rule(line: str) -> bool:
@@ -1567,8 +1574,8 @@ def _attach(message: str, fp: str, ln, d: dict, now: float) -> tuple[int, str]:
     """News about work a ticket already tracks goes on that ticket, once per
     shape per quiet window. Measured 2026-12-22: 48 of 60 lines that should not
     have opened a ticket repeated an open cause or pointed at existing work.
-    The answer uses the door's own words ("repeat #N on ASK-n"), because
-    ticket_named() is how pr-owner and stall-sweep know the line was recorded."""
+    The answer uses the door's own words (_TICKET_LINE), because ticket_named()
+    is how pr-owner and stall-sweep know the line was recorded."""
     ref = d["ref"]
     logged = f"logged to {_noise_log_path()}: {title_for(message)}"
     prior = _read_state(fp)
@@ -1576,7 +1583,9 @@ def _attach(message: str, fp: str, ln, d: dict, now: float) -> tuple[int, str]:
     if prior.get("attached_at") and now - float(prior["attached_at"]) < REPEAT_COMMENT_AFTER_HOURS * 3600:
         _write_state(fp, {**prior, "attached_count": n})
         _log_noise(f"[attached] {message} :: {d['refused']}; {ref} has it", now)
-        return EXIT_OK, f"repeat #{n} on {ref} (counted; opened no ticket), {logged}"
+        # Not "repeat #N on": no Linear call was made, and _FILED_LINE is the proof
+        # that Linear answers, so file_and_drain would burn queued retries (PR #1479 r3).
+        return EXIT_OK, f"already on {ref} (repeat {n}, counted; opened no ticket), {logged}"
     try:
         issue = (ln.graphql(ISSUE_STATE_QUERY, {"id": ref}) or {}).get("issue") or {}
         if not ticket_is_open(issue):
@@ -1584,7 +1593,9 @@ def _attach(message: str, fp: str, ln, d: dict, now: float) -> tuple[int, str]:
             return EXIT_OK, f"refused (no builder target, {ref} is closed), {logged}"
         ln.graphql(COMMENT_CREATE, {"input": {"issueId": issue["id"], "body": f"```\n{message}\n```"}})
     except Exception as exc:
-        return EXIT_FAILED, f"comment on {ref} failed ({exc}); NOT filed: {message}"
+        # Queued like a failed create, or an outage loses the line. Never the words
+        # "on ASK-n": consulting's failure_notice.py file_ticket() records that as filed.
+        return _create_failed(message, fp, f"the comment for {ref} failed ({exc})")
     _write_state(fp, {**prior, "attached_at": now, "attached_to": ref, "attached_count": n})
     _log_noise(f"[attached] {message} :: {d['refused']}; {ref} has it", now)
     return EXIT_OK, f"repeat #{n} on {ref} (comment added; opened no ticket): {title_for(message)}"
@@ -1802,11 +1813,11 @@ def drain_queued_alerts(limit: int = DRAIN_PER_RUN,
                                "identifier": filed.group(1)})
             out.append((True, f"retried {key}: {line}"))
             continue
-        if code == EXIT_OK and _DIGESTED_LINE.match(line):
-            # "digested" is not an identifier, so _drained_identifier never
-            # adopts the digest ticket as this shape's own ticket.
+        if code == EXIT_OK and (_DIGESTED_LINE.match(line) or _ANSWERED_LINE.match(line)):
+            # Neither word is an identifier, so _drained_identifier never adopts
+            # the digest (or a ticket it only commented on) as this shape's own.
             _append_op(queue, {"op": "drain", "key": key,
-                               "identifier": "digested"})
+                               "identifier": "digested" if _DIGESTED_LINE.match(line) else "answered"})
             out.append((True, f"retried {key}: {line}"))
             continue
         tries = failed.get(key, 0) + 1

@@ -187,7 +187,8 @@ def test_news_about_an_open_ticket_is_one_comment_on_it(door):
     code, said = a2l.file_alert(ATTACH, now=1000.0)
     assert door.created == 0 and "comment added" in said and a2l.ticket_named(said), said
     code, said = a2l.file_alert(ATTACH, now=1060.0)
-    assert door.created == 0 and said.startswith("repeat #2 on ASK-") and a2l.ticket_named(said), said
+    assert door.created == 0 and said.startswith("already on ASK-") and a2l.ticket_named(said), said
+    assert not a2l._FILED_LINE.match(said), "no Linear call was made, so this may not start a drain"
     assert door.comments == before + 1
 
 
@@ -307,6 +308,23 @@ def test_one_ticket_that_cannot_be_judged_costs_no_other_row_and_is_not_silent(l
     assert len(found) == 1 and "ASK-40" in found[0]["body"] and gate.names_code(found[0]["title"])
 
 
+def test_cleanup_never_cancels_a_line_no_family_declares():
+    line = ("[consulting] client-d: kipi-web/node_modules is absent and the repo has no CI, so the ~70 vitest "
+            "and playwright gates registered in .prd-os/gates.jsonl cannot run (prd_runner gates run).")
+    plan = ut.cleanup_plan([_ticket("ASK-7177", line), _ticket("ASK-7901", LINE["ASK-7901"])], set(),
+                           lambda i: ut.judge(i, gate, a2l))
+    assert [r["ticket"] for r in plan["cancel"]] == ["ASK-7901"]
+    assert [(r["ticket"], r["kept"]) for r in plan["kept"]] == [("ASK-7177", "no family declares it")]
+
+
+def test_the_not_judged_finding_does_not_change_with_the_write_count():
+    def body(wrote):
+        def ingest():
+            raise ut.NotJudged(["ASK-40 (AttributeError: x)"], wrote)
+        return ut.sync_closed(ingest)[1][0]["body"]
+    assert body(3) == body(0) and "ASK-40" in body(0)
+
+
 def test_a_linear_outage_is_a_note_and_never_a_finding(ledger):
     def down():
         raise TimeoutError("read timed out")
@@ -360,7 +378,7 @@ def test_the_cleanup_takes_only_what_the_rule_refuses_and_nobody_holds():
     plan = ut.cleanup_plan(issues, {"ASK-13"})
     assert [r["ticket"] for r in plan["cancel"]] == ["ASK-10", "ASK-15"]
     assert {r["ticket"]: r["kept"] for r in plan["kept"]} == {
-        "ASK-12": "it has a PR", "ASK-13": "a lane is working it", "ASK-14": "a person commented"}
+        "ASK-12": "it has a PR", "ASK-13": "a lane is working it", "ASK-14": "it was commented on by hand"}
     assert all(r["cause"] and r["line"] and r["door"] == "kipi" for r in plan["cancel"])
 
 
@@ -388,3 +406,202 @@ def test_apply_closes_the_saved_list_reads_it_back_and_can_run_again(capsys):
     closed.clear()
     board.state["ASK-31"] = "canceled"
     assert ut.cleanup_apply(plan, board, close) == 0 and closed == [] and board.state["ASK-32"] == "unstarted"
+
+
+# --- the door's answer, and every script that reads it ----------------------
+# PR #1479 took three rounds because each fix changed these words and a reader took
+# the new ones for a different fact. One table: each answer, driven through the real
+# door, against every reader. consulting's failure_notice.py is not in this checkout,
+# so its pattern is copied (q-consult/pipeline/failure_notice.py file_ticket).
+
+FAILURE_NOTICE = re.compile(r"(?:filed|on)\s+([A-Z]{2,10}-\d+)")
+WORK = "[kipi-system] kipi dispatch: could not launch, so NO work is happening"
+
+
+def _answer(door, name):
+    if name == "filed":
+        return a2l.file_alert(WORK, now=1000.0)
+    if name == "repeat":
+        a2l.file_alert(WORK, now=1000.0)
+        door.calls.clear()
+        return a2l.file_alert(WORK, now=1060.0)
+    if name == "attached":
+        return a2l.file_alert(ATTACH, now=1000.0)
+    if name == "already on":
+        a2l.file_alert(ATTACH, now=1000.0)
+        door.calls.clear()
+        return a2l.file_alert(ATTACH, now=1060.0)
+    if name == "attach, ticket closed":
+        door.state_type = "completed"
+        return a2l.file_alert(ATTACH, now=1000.0)
+    if name == "attach, Linear down":
+        def down(*a, **k):
+            raise TimeoutError("read timed out")
+        door.graphql = down
+        return a2l.file_alert(ATTACH, now=1000.0)
+    if name == "logged":
+        return a2l.file_alert(LINE["ASK-7895"], now=1000.0)
+    if name == "told him":
+        return a2l.file_alert(LINE["ASK-7882"], now=1000.0)
+    door.chief_rc = 1
+    return a2l.file_alert(LINE["ASK-7882"], now=1000.0)
+
+
+#: answer -> (exit 0, names a ticket, proves Linear answered, stall-sweep has a record)
+ANSWERS = {
+    "filed": (True, True, True, True),
+    "repeat": (True, True, True, True),
+    "attached": (True, True, True, True),
+    "already on": (True, True, False, True),
+    "attach, ticket closed": (True, False, False, True),
+    "attach, Linear down": (False, False, False, False),
+    "logged": (True, False, False, True),
+    "told him": (True, False, False, False),
+    "he was not told": (False, False, False, False),
+}
+
+
+@pytest.mark.parametrize("name", list(ANSWERS))
+def test_every_reader_takes_the_same_fact_from_each_answer(name, door):
+    ok, ticket, linear, record = ANSWERS[name]
+    code, said = _answer(door, name)
+    out = f"alert-to-linear: {said}\n"
+    assert (code == a2l.EXIT_OK) is ok, said
+    # The proof of an answering Linear is a call this run made, never the words alone.
+    assert bool(a2l._FILED_LINE.match(said)) is linear, said
+    assert not linear or door.calls, "the words claim a Linear call that was not made"
+    named = a2l.ticket_named(said)
+    assert bool(named) is ticket, said
+
+    ladder = _load("ladder_answers", "cap-ladder.py").FLEET_REPLY_RE.search(out)
+    assert (ladder.group(2) if ladder else "") == named
+    owner = _load("owner_answers", "pr-owner.py").filed_ticket(out)
+    assert owner == named
+    # It ignores the exit code, so a failed line that quotes the alert can still match
+    # on the alert's own words. Only the door's words are pinned here.
+    notice = FAILURE_NOTICE.search(out.replace(ATTACH, "").replace(a2l.title_for(ATTACH), ""))
+    assert (notice.group(1) if notice else "") == named, "failure_notice.py would record a ticket"
+
+    class P:
+        returncode, stdout, stderr = code, out, ""
+    sweep = _load("sweep_answers", "stall-sweep.py")
+    pr = {"repo": "a/x", "number": 2, "url": "u", "headRefName": "b", "title": "t", "body": ""}
+    assert bool(sweep.file_pr_line(pr, "no commit in 24h", run=lambda *a, **k: P())[0]) is record
+
+
+def test_the_spillover_reader_is_never_shown_a_new_answer():
+    """spillover-linear-check.py calls any other wording a failed filing and retries it daily."""
+    line = "[kipi-system] spillover sp-0a1b2c3d (major, source ASK-1): a thing is wrong in no named file"
+    d = a2l.decision(line)
+    assert d["verdict"] in ("file",) or d["refused"].startswith(("not a failure", "no consumer")), d
+
+
+@pytest.mark.parametrize("name", ["already on", "logged", "told him"])
+def test_a_queued_line_the_rule_answers_leaves_the_queue(name, door, monkeypatch):
+    line = {"already on": ATTACH, "logged": LINE["ASK-7895"], "told him": LINE["ASK-7882"]}[name]
+    if name == "already on":
+        a2l.file_alert(line, now=1000.0)
+    a2l._queue_for_retry(line, a2l.fingerprint(line), "HTTP 500")
+    ((ok, said),) = a2l.drain_queued_alerts(now=1060.0)
+    ops = [o["op"] for o in a2l._load_queue().read_ops()]
+    assert ok and ops == ["add", "drain"], (said, ops)
+    assert a2l._drained_identifier(a2l.fingerprint(line)) is None
+
+
+def test_an_attach_during_an_outage_is_queued_and_lands_when_linear_is_back(door):
+    real = door.graphql
+    _answer(door, "attach, Linear down")
+    assert [o["op"] for o in a2l._load_queue().read_ops()] == ["add"]
+    door.graphql = real
+    ((ok, said),) = a2l.drain_queued_alerts(now=1060.0)
+    assert ok and "comment added" in said and door.comments == 1 and door.created == 0
+
+
+# Callers that read exit 0 as "filed" and say so: the card tells the founder "Sent to
+# Sana", the triage dead-man exits green. A line of theirs that is only logged is lost.
+@pytest.mark.parametrize("line", [
+    "triage-liveness (ASK-3816): linear-alert-triage is stale. Consumer: Sana. Last row: None. A pass that writes 0 "
+    "decisions on a non-empty queue is an outage, not a quiet night.",
+    "base44 board: the founder moved deal acme to Parked (tap 12). Parked holds several registry stages, so the board "
+    "cannot pick one. Set the stage with registry_writer, then answer the card.",
+    "voice-scope: example.com took typed text on 4 days (300 words, no receipt). It is in neither list of "
+    "q-consult/config/voice-scope.json. Classify it as lookup or outbound. ASK-6173",
+    "attempts ledger refused (corrupt): every attempt count, cap and once-only flag write is refused until it is fixed "
+    "(ASK-4143). linear-alert-triage.py takes this ticket. Fix: repair the JSON in place.",
+    "main is RED on the full suite: validate schedule run 7 on 0a1b2c3d: failure (u). Owner: Sana; fix it first.",
+    "post-watch FAILED (exit 1). See ~/.local/state/kipi/consulting/logs/ask-post-watch.err",
+    "state-commit died (exit 1) before its own report. See ~/.local/state/kipi/consulting/logs/ask-state-commit.err.",
+    "problem-bank COVERAGE MISSING: reddit",
+    "delivery-watch: RECONCILER CRASHED (KeyError: x), the delivery registry is BLIND; no channel is being checked",
+    "auto-commit could not commit in /x: 'chore' was refused: hook.",
+    "Daily podcast (2026-12-22): video selftest failed. Check the log.",
+    "A LinkedIn post did not go out. It was due 09:00 PT.",
+    "publer-calendar: 3 calendar event(s) failed 5 times and were dropped; first error: 422",
+])
+def test_a_caller_that_trusts_exit_0_gets_a_ticket(line):
+    d = gate.ticket_decision(line, exempt=_exempt(line))
+    assert d["verdict"] == "file", d
+
+
+@pytest.mark.parametrize("line", [
+    LINE["ASK-7856"],
+    "kipi worker: the attempts ledger at /x is not answering (exit 5, first seen on ASK-7613/flag). Do: fix it.",
+    "kipi worker: dispatch HALTED on ASK-7613: the claim check refuses every commit. No attempts were charged.",
+    "converge ASK-7613: the attempts file cannot be read -- the retry cap is not enforceable until it is fixed",
+    "converge ASK-7613: hit 3-round cap, still REQUEST CHANGES, and the cap-out could NOT be recorded in /x, so "
+    "cap-ladder.py cannot see it. linear-alert-triage.py takes this ticket; the fix is the ledger write."])
+def test_a_machine_wide_fault_is_not_a_comment_on_the_ticket_it_happened_to_name(line):
+    d = gate.ticket_decision(line, exempt=_exempt(line))
+    assert (d["verdict"], d["ref"]) == ("file", None), d
+
+
+# --- the launchd summary opens nothing because each job has its own ticket --
+
+def test_a_failing_job_keeps_one_ticket_and_a_new_one_gets_its_own(tmp_path, monkeypatch):
+    """PR #1479 review r4: the summary is logged even when it says "[NOT filed to
+    Linear: N]". True, and nothing is lost: every run files every failing job, not
+    only the due ones, and the key is the job. The real watchdog and the real filer."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    dog = _load("dog_decision", "launchd-health-check.py")
+    health = dog._fleet_health()
+    down, board, made = [True], {}, []
+
+    class Linear:
+        ISSUE_CREATE, ISSUE_UPDATE, COMMENT_CREATE = "create", "update", "comment"
+
+        def fetch_remote_state(self, *a):
+            if down[0]:
+                raise TimeoutError("read timed out")
+            return "team-1", None, board
+
+        def read_ledger(self):
+            return {}
+
+        def append_ledger(self, rows):
+            pass
+
+        def graphql(self, query, variables):
+            assert query == "create", query
+            made.append(variables["input"])
+            return {"issueCreate": {"issue": {"id": f"i{len(made)}", "identifier": f"ASK-{len(made)}", "url": "u"}}}
+
+    real = health.file_findings
+    monkeypatch.setattr(health, "file_findings", lambda f, **k: real(f, linear=Linear(), **k))
+
+    def run(*labels):
+        before = len(made)
+        out = dog.file_linear_findings([(x, "failing", "exit 1") for x in labels])
+        for f in dog.linear_findings([(x, "failing", "exit 1") for x in labels]):
+            if len(made) > before or f["key"] in board:
+                board.setdefault(f["key"], {
+                    "linear_id": "i", "identifier": "ASK-1", "state_type": "unstarted", "title": f["title"],
+                    "description": health.issue_description(f["key"], f, filer="launchd-health-check.py")})
+        return len(made) - before, dog.unfiled_count(out)
+
+    summary = "[kipi-system] launchd watchdog: 1 job issue(s) -- com.example.worker (exit 1) [NOT filed to Linear: 1]"
+    assert gate.ticket_decision(summary)["family"] == "launchd-summary"
+    assert run("com.example.worker") == (0, 1), "Linear is down: nothing lands, and the count says so"
+    down[0] = False
+    assert run("com.example.worker") == (1, 0), "the next run files the job the summary only counted"
+    assert run("com.example.worker") == (0, 0), "still failing: no second ticket"
+    assert run("com.example.worker", "com.example.other") == (1, 0), "a new failure gets its own"

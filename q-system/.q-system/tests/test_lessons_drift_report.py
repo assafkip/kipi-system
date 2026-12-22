@@ -305,7 +305,9 @@ def test_single_caller_the_plist_template_is_the_only_one_in_the_tree():
     # The census lists it in ROUTED_TO_SANA: a check on its route, not a caller (ASK-4479 S2).
     assert rel == ["q-system/.q-system/scripts/com.kipi.lessons-drift.plist",
                    "q-system/.q-system/tests/test_founder_message_census.py",
-                   "q-system/.q-system/tests/test_lessons_drift_report.py"], rel
+                   "q-system/.q-system/tests/test_lessons_drift_report.py",
+                   # The file a builder changes for this alert: a declaration, not a caller (ASK-7789).
+                   "q-system/.q-system/ticket-producers.json"], rel
 
 
 def test_this_file_runs_its_own_tests_under_python3():

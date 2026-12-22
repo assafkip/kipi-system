@@ -297,7 +297,12 @@ def judge(issue: dict, gate=None, alerts=None, chief=None) -> dict | None:
 
 
 class NotJudged(RuntimeError):
-    """Some canceled tickets could not be judged. Raised after every other row is written."""
+    """Some canceled tickets could not be judged. Raised after every other row is written.
+    `tickets` holds only what stays the same tomorrow: a finding's body is hashed."""
+
+    def __init__(self, tickets: list, wrote: int):
+        self.tickets = "; ".join(tickets[:5])
+        super().__init__(f"{len(tickets)} canceled ticket(s) not judged, {wrote} recorded: {self.tickets}")
 
 
 def ingest_closed(ln=None, days: float = WINDOW_DAYS, find=None, judged=None) -> int:
@@ -327,7 +332,7 @@ def ingest_closed(ln=None, days: float = WINDOW_DAYS, find=None, judged=None) ->
                            action="canceled", at=issue.get("canceledAt")))
     wrote = _write(new) if new else 0
     if broken:
-        raise NotJudged(f"{len(broken)} canceled ticket(s) not judged, {wrote} recorded: {'; '.join(broken[:5])}")
+        raise NotJudged(broken, wrote)
     return wrote
 
 
@@ -346,7 +351,7 @@ def sync_closed(ingest=None) -> tuple[str, list[dict]]:
         return str(exc), [{
             "subject": "useless-tickets-not-judged",
             "title": "useless_tickets.py cannot judge a canceled ticket, so its count is short",
-            "body": (f"`q-system/.q-system/scripts/useless_tickets.py` `judge()` raised.\n\n{exc}\n\n"
+            "body": (f"`q-system/.q-system/scripts/useless_tickets.py` `judge()` raised.\n\n{exc.tickets}\n\n"
                      f"## Action\nFix `judge()`, or the `ticket_rule.py` it loads, so each ticket named above is judged.\n\n"
                      f"## Done when\n`kipi useless-tickets` exits 0, and `q-system/.q-system/tests/test_ticket_decision.py` "
                      f"holds the line that raised."),
@@ -389,7 +394,10 @@ def cleanup_plan(issues: list[dict], lanes: set[str], judged=judge) -> dict:
         people = [c for c in ((issue.get("comments") or {}).get("nodes") or [])
                   if not (c.get("user") or {}).get("app", True)]
         hold = ("it has a PR" if has_pr(issue) else "a lane is working it" if issue["identifier"] in lanes
-                else "a person commented" if people else "")
+                else "it was commented on by hand" if people
+                # No family said no: nobody has judged it. ASK-7177 (a repo's test gates cannot
+                # run) is real work and was on the first cancel list (2026-12-22).
+                else "no family declares it" if cause.startswith("undeclared") else "")
         if hold:
             kept.append({**r, "kept": hold})
         else:
