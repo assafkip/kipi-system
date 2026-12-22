@@ -127,15 +127,18 @@ case "$LAST_RUN_RESULT" in
   *) bad "run-result names the refusing check" "$LAST_RUN_RESULT" ;;
 esac
 
-# attempts-ledger.py calls this field `why`; the DoR calls it the reason.
+# attempts-ledger.py calls this field `why`; the DoR calls it the reason. On a
+# worker carrying ASK-7806's rework pass the same refusal is followed by ", then
+# after one rework pass ..."; the recorded cause still starts with the check.
 WHY="$(python3 -c 'import json,sys
 try:
     print(json.load(open(sys.argv[1])).get("ASK-811", {}).get("why", ""))
 except Exception:
     pass' "$LEDGER" 2>/dev/null)"
-[ "$WHY" = "commit refused by linear-identity" ] \
-  && ok "the attempts-ledger reason names the refusing check" \
-  || bad "the attempts-ledger reason names the refusing check" "why='$WHY' ledger=$(cat "$LEDGER" 2>/dev/null)"
+case "$WHY" in
+  "commit refused by linear-identity"*) ok "the attempts-ledger reason names the refusing check" ;;
+  *) bad "the attempts-ledger reason names the refusing check" "why='$WHY' ledger=$(cat "$LEDGER" 2>/dev/null)" ;;
+esac
 
 echo "PASS: $PASS  FAIL: $FAIL"
 [ "$FAIL" -eq 0 ]
