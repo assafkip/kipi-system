@@ -142,6 +142,24 @@ def floor_gb():
     return FLOOR_GB
 
 
+def memory_cause():
+    """memory_cause.py's one line, found like worktree-disk-floor.py (ASK-7790):
+    on 2026-12-21 the low disk was swap. Never raises."""
+    import importlib.util
+    for d in _floor_script_dirs():
+        path = os.path.join(d, "memory_cause.py")
+        if not os.path.isfile(path):
+            continue
+        try:
+            spec = importlib.util.spec_from_file_location("memory_cause", path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod.cause_line()
+        except Exception:
+            break
+    return "swap: could not read"
+
+
 def largest_dirs(home, min_gb=2.0, top=5, per_dir_s=60.0, total_s=240.0):
     """The biggest directories directly under `home`, for the exhausted alert.
 
@@ -1501,7 +1519,8 @@ def hard_floor(ctx, free):
         return False
     line = ("disk-janitor: HARD FLOOR internal disk at %.2f GB free after cleanup, under the %.0f GB "
             "hard floor; jobs that write to disk will fail. Junk rules are exhausted; see "
-            "~/.config/kipi/disk-janitor.log run %s for what is left" % (free, HARD_FLOOR_GB, ctx.run_id))
+            "~/.config/kipi/disk-janitor.log run %s for what is left; %s" % (
+                free, HARD_FLOOR_GB, ctx.run_id, memory_cause()))
     ctx.log("floor", "", "hard-floor", reason=line)
     print(line)
     return True
@@ -1596,6 +1615,7 @@ def floor_check(args, rules):
         if free >= HARD_FLOOR_GB and _now() - last < FLOOR_COOLDOWN_S:
             return 0
         state["last_floor_run"] = _now()
+        state["memory_cause"] = memory_cause()   # ASK-7790: a field, never a ticket
         save_floor_state(home, state)
         return run_janitor("apply", rules, args, trigger="floor")
     finally:
@@ -1658,7 +1678,7 @@ def run_janitor(mode, rules, args, trigger="run"):
             # The floor job runs hourly while under FLOOR_GB; this line stays the
             # daily run's, or it would repeat every hour. A log line, not a ticket
             # (ASK-7790 ruling): the 2026-12-21 low disk was swap, not junk.
-            line = exhausted_message(after, args.floor_gb, ctx.home)
+            line = exhausted_message(after, args.floor_gb, ctx.home) + "; " + memory_cause()
             ctx.log("floor", "", "exhausted", reason=line)
             print(line)
     return 1 if ctx.errors else 0
