@@ -75,7 +75,7 @@ grep -qF 'SALVAGED="$(salvage_brief "$TREE" "$BRANCH")"' "$WORKER" \
   && grep -qF 'working Linear issue $ISSUE.$REWORK${SALVAGED:+' "$WORKER" \
   && ok "wiring: the builder's PROMPT carries salvage_brief's paragraph" \
   || bad "wiring: the builder's PROMPT carries salvage_brief's paragraph" "not found in $WORKER"
-grep -qF 'say "[dry] brief $ISSUE: ' "$WORKER" && ok "wiring: a dry run says the brief's saved-work line" \
+grep -qF '[ -z "$_dry_salv" ] || say "[dry] brief $ISSUE: ' "$WORKER" && ok "wiring: a dry run says the brief's saved-work line" \
   || bad "wiring: a dry run says the brief's saved-work line" "not found in $WORKER"
 LOG="$WORK/worker.log"; : > "$LOG"
 DEFAULT_BRANCH=main
@@ -162,7 +162,14 @@ grep '"by": "linear-worker.sh re-cut"' "$WORK/salvage/salvage.jsonl" 2>/dev/null
 
 # --- 1b. the next round's brief names the saved work (wave 5) ----------------
 # ASK-7576's next round rebuilt from the PR head with no word of the saved commits.
+# Another tree's salvage row, written first, with a real bundle file: the brief must
+# take the bundle of ITS ref, not the first row that has one.
+printf 'x\n' > "$WORK/salvage/other.bundle"
+{ printf '{"ref": "refs/kipi-salvage/other-00000000-20261201T000000", "bundle": "%s"}\n' "$WORK/salvage/other.bundle"
+  cat "$WORK/salvage/salvage.jsonl"; } > "$WORK/salvage/s.tmp" && mv "$WORK/salvage/s.tmp" "$WORK/salvage/salvage.jsonl"
 SB="$(salvage_brief "$TREE" sana/ask-9001)"
+case "$SB" in *other.bundle*) bad "the brief names another tree's bundle" "got: $SB" ;;
+  *) ok "the brief takes the bundle of its own ref, not another row's" ;; esac
 SREF="$(g -C "$TREE" for-each-ref --format='%(refname)' 'refs/kipi-salvage/' | head -1)"
 case "$SB" in
   *"SAVED WORK FROM AN EARLIER ROUND"*"$SREF"*"bundle $BUNDLE"*"do not rebuild it blind"*)
