@@ -2,8 +2,10 @@
 # A refused runner commit names its check in the attempts ledger (ASK-7560).
 #
 # The worker's own commit_runner_edits and no-PR bump_attempt line are lifted
-# from the script under test, so the same cases run against an unmodified
-# worker: there the recorded reason is still "(no output)".
+# from the script under test, so the same cases run against a worker from before
+# ASK-7748: there the recorded reason is still "(no output)". On current main
+# the named check is already recorded, and a hook with no 🥊 line keeps the lib's
+# truthful "no lefthook summary" reason.
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPTS="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -17,11 +19,26 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 LOG="$WORK/worker.log"; : > "$LOG"; export LOG
 lift() { awk -v n="$1" '$0 ~ "^"n"\\(\\) \\{" {on=1} on {print} on && /^}/ {exit}' "$WORKER"; }
+# The sentinel list is built by a loop on main (ASK-7806) and was one populated
+# assignment before it. Lift whichever form the worker under test carries.
+sentinel_defs() {
+  if grep -q '^RUNNER_DISPATCH_CLEARED=' "$WORKER"; then
+    local block
+    block="$(sed -n '/^RUNNER_DISPATCH_CLEARED=/,/^unset _s$/p' "$WORKER")"
+    printf '%s\n' "$block" | grep -q '^unset _s$' || return 1
+    printf '%s\n' "$block"
+  else
+    local line
+    line="$(grep '^RUNNER_SENTINEL_EXCLUDES=(' "$WORKER")"
+    printf '%s\n' "$line" | grep -q ':(exclude)' || return 1
+    printf '%s\n' "$line"
+  fi
+}
 LIB="$WORK/lib.sh"
 {
   echo 'TS() { date -u +%Y-%m-%dT%H:%M:%SZ; }'
   echo 'say() { echo "$(TS) $*" | tee -a "$LOG"; }'
-  grep '^RUNNER_SENTINEL_EXCLUDES=' "$WORKER"
+  sentinel_defs || { echo "FATAL: could not lift the sentinel list from $WORKER" >&2; exit 1; }
   for f in commit_runner_edits bump_attempt; do
     body="$(lift "$f")"
     [ -n "$body" ] || { echo "FATAL: could not lift $f() from $WORKER" >&2; exit 1; }
@@ -87,19 +104,19 @@ record_reason
   && ok "the attempts-ledger reason is exactly 'commit refused by linear-identity'" \
   || bad "the attempts-ledger reason is exactly 'commit refused by linear-identity'" "why='$(why_of)'"
 
-# 2. No 🥊 summary at all: one fallback name, not the lib's generic phrase.
+# 2. No 🥊 summary at all: keep the lib's truthful no-summary reason.
 refuse_with '#!/bin/sh
 echo "plain hook says no"
 exit 1'
 [ "$COMMIT_RC" = "2" ] && ok "a plain hook refusal also returns 2" \
   || bad "a plain hook refusal also returns 2" "rc=$COMMIT_RC"
-[ "$COMMIT_REFUSED_WHY" = "commit refused by unknown-check" ] \
-  && ok "a hook with no 🥊 line falls back to unknown-check" \
-  || bad "a hook with no 🥊 line falls back to unknown-check" "why='$COMMIT_REFUSED_WHY'"
+[ "$COMMIT_REFUSED_WHY" = "commit refused by a pre-commit hook (no lefthook summary)" ] \
+  && ok "a hook with no 🥊 line keeps the no-lefthook-summary reason" \
+  || bad "a hook with no 🥊 line keeps the no-lefthook-summary reason" "why='$COMMIT_REFUSED_WHY'"
 record_reason
-[ "$(why_of)" = "commit refused by unknown-check" ] \
-  && ok "the ledger records unknown-check for a hook with no 🥊 line" \
-  || bad "the ledger records unknown-check for a hook with no 🥊 line" "why='$(why_of)'"
+[ "$(why_of)" = "commit refused by a pre-commit hook (no lefthook summary)" ] \
+  && ok "the ledger records the no-lefthook-summary reason" \
+  || bad "the ledger records the no-lefthook-summary reason" "why='$(why_of)'"
 
 echo "PASS: $PASS  FAIL: $FAIL"
 [ "$FAIL" -eq 0 ]

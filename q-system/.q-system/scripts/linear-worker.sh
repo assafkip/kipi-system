@@ -652,10 +652,6 @@ commit_runner_edits() {
     return 0
   fi
   COMMIT_REFUSED_WHY="$(commit_refused_why "$commit_out")"
-  case "$COMMIT_REFUSED_WHY" in
-    "commit refused by a pre-commit hook (no lefthook summary)")
-      COMMIT_REFUSED_WHY="commit refused by unknown-check" ;;
-  esac
   # Unstage, so the reused tree's index does not carry a half-made commit into
   # the next run (PR #912 review round 2). The edits stay in the working tree.
   git -C "$tree" reset -q -- . >>"$LOG" 2>&1 || true
