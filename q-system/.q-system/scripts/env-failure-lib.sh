@@ -213,6 +213,58 @@ environmental_marker() {  # environmental_marker <runner-output> -> the marker o
     | head -1 | grep -oiE "$ENV_MARKERS" | head -1 | tr -d '\n' | cut -c1-120
 }
 
+# A COMMIT REFUSAL IS NOT THE RUNNER'S WHOLE UTTERANCE (ASK-7565). The hook's
+# output is captured from git itself, or found inside a runner transcript, and it
+# carries many ordinary lines: the banner, a line per check, and the summary. The
+# whole-output rule above therefore cannot see it. This is the narrow exception:
+# the lefthook summary line for the linear-identity check's founder fallback,
+# matched as the WHOLE line (up to 3 leading spaces, the same tolerance as
+# ENV_LINE_RE, and an optional timing tail), never as a substring a sentence can
+# continue.
+COMMIT_ENV_LINE_RE='^[[:space:]]{0,3}🥊[[:space:]]+linear-identity: Linear writes would be recorded as the founder, not Sana\. Run: python3 automation/check_linear_identity\.py([[:space:]]+\([0-9]+([.][0-9]+)? seconds\))?[[:space:]]*$'
+COMMIT_ENV_MARKER='linear-identity: Linear writes would be recorded as the founder, not Sana'
+# A runner transcript is not captured from git, so a line inside one must also
+# carry lefthook's own structure: the real 2026-12-20 refusal had the summary
+# line and the banner. Without one of those, a report that merely quotes the
+# sentence stays the issue's, which is the whole-output rule's false-halt guard.
+COMMIT_ENV_STRUCTURE_RE='^[[:space:]]{0,3}(│ 🥊 lefthook v.*hook: (pre-commit|commit-msg) │|summary: \(done in [0-9]+([.][0-9]+)? seconds\))[[:space:]]*$'
+
+commit_refusal_env_reason() {  # commit_refusal_env_reason <commit-output> -> the line; 0 when the machine's identity refused
+  local line
+  line="$(env_strip_ansi "${1:-}" | grep -E -m1 "$COMMIT_ENV_LINE_RE")" || return 1
+  [ -n "$line" ] || return 1
+  printf '%s' "$line" | tr -d '\n' | cut -c1-160
+}
+
+is_environmental_commit_refusal() {  # is_environmental_commit_refusal <commit-output> -> 0 when the machine's identity refused
+  commit_refusal_env_reason "${1:-}" >/dev/null
+}
+
+commit_refusal_env_marker() {  # commit_refusal_env_marker <commit-output> -> the closed phrase only
+  is_environmental_commit_refusal "${1:-}" || return 1
+  printf '%s' "$COMMIT_ENV_MARKER"
+}
+
+runner_commit_refusal_env_reason() {  # runner_commit_refusal_env_reason <runner-output> -> the line; 0 only as a commit refusal, not a quote
+  local payload spoken machine
+  payload="$(env_strip_ansi "${1:-}")"
+  # Inside a transcript, lefthook's own summary/banner is the proof. A runner
+  # that printed ONLY the refusal line is also the machine: a bare line has no
+  # report around it to be a quote from.
+  if printf '%s\n' "$payload" | grep -qE "$COMMIT_ENV_STRUCTURE_RE"; then
+    commit_refusal_env_reason "$payload"
+    return
+  fi
+  spoken="$(printf '%s' "$payload" | grep -c '[^[:space:]]' 2>/dev/null)"
+  machine="$(printf '%s' "$payload" | grep -cE "$COMMIT_ENV_LINE_RE" 2>/dev/null)"
+  [ "${spoken:-0}" -ge 1 ] && [ "${machine:-0}" -eq "${spoken:-0}" ] || return 1
+  commit_refusal_env_reason "$payload"
+}
+
+is_runner_commit_refusal() {  # is_runner_commit_refusal <runner-output> -> 0 only as a commit refusal, not a quote
+  runner_commit_refusal_env_reason "${1:-}" >/dev/null
+}
+
 # ---------------------------------------------------------------------------
 # CODEX PRINTS A TRANSCRIPT, NOT A REFUSAL (PR #421 round 8, major)
 # ---------------------------------------------------------------------------

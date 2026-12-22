@@ -4328,8 +4328,10 @@ Anything real you find and are not fixing: capture it, never just mention it:
       # charged on a pytest or verify refusal, and the next dispatch rebuilt blind.
       # One pass, not a loop: a second refusal is charged as before, with both
       # reasons in the ledger. Only after a build that exited 0; a failed build
-      # keeps its own failure path.
-      if [ "$commit_rc" = "2" ] && [ "$brc" = "0" ]; then
+      # keeps its own failure path. A machine identity refusal is not reworkable:
+      # the same hook refuses the same commit, so the attempt is held below.
+      if [ "$commit_rc" = "2" ] && [ "$brc" = "0" ] \
+         && ! is_environmental_commit_refusal "$COMMIT_REFUSED_OUT"; then
         local first_why="$COMMIT_REFUSED_WHY"
         say "$ISSUE: $first_why; one rework pass with the refusal output, same tree (ASK-7806)"
         run_bounded "$TIMEOUT_SECONDS" bash -c "set -o pipefail; cd '$TREE' && KIPI_AGENT='$AGENT' KIPI_DISPATCHED_ISSUE='$ISSUE' bash '$SCRIPT_DIR/fleet-run.sh' build --model \"\$2\" --dir '$TREE' -- \"\$1\" </dev/null 2>&1 | tee -a '$LOG' > '$RUN_OUT_FILE'" _ "$PROMPT$(door_build_note)
@@ -4374,6 +4376,10 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
   # Per issue: a refusal on the previous ticket must not name this one's stop.
   COMMIT_REFUSED_WHY=""; COMMIT_REFUSED_OUT=""; COMMIT_REFUSED_FINAL=""
   primary_run; PRIMARY_RC=$?
+  # Keep the runner's own commit refusal: the timeout's WIP commit below may
+  # overwrite the live pair, and it is a different commit (ASK-7565).
+  RUN_COMMIT_REFUSED_WHY="$COMMIT_REFUSED_WHY"
+  RUN_COMMIT_REFUSED_OUT="$COMMIT_REFUSED_OUT"
   # A refused commit is final only after the one rework pass above. A WIP commit
   # refused by the wall clock below is deliberately not cleaned: its edits are
   # the next attempt's starting point.
@@ -4419,6 +4425,12 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
   else
     rc=$PRIMARY_RC
     AGENT_OUT="$(cat "$RUN_OUT_FILE" 2>/dev/null)"
+    COMMIT_ENV_SRC=""
+    if [ -n "$RUN_COMMIT_REFUSED_WHY" ] && is_environmental_commit_refusal "$RUN_COMMIT_REFUSED_OUT"; then
+      COMMIT_ENV_SRC="$RUN_COMMIT_REFUSED_OUT"
+    elif is_runner_commit_refusal "$AGENT_OUT"; then
+      COMMIT_ENV_SRC="$AGENT_OUT"
+    fi
     if is_environmental "$AGENT_OUT"; then
       # NOT bump_attempt. An exhausted account is a property of the machine,
       # identical for every issue the loop has not reached yet; charging it to
@@ -4432,6 +4444,13 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
       # line is the CLI's. Slack and Linear get the marker; this log keeps the line.
       say "$ISSUE: runner refusal read on a failed exit (rc=$rc): $(environmental_reason "$AGENT_OUT")"
       ENV_FAIL="$(environmental_marker "$AGENT_OUT") (the rest of the line is in the worker log, not copied here)"
+    elif [ -n "$COMMIT_ENV_SRC" ]; then
+      # The commit hook's own machine-wide refusal (ASK-7565). The issue cannot
+      # fix the worker's Linear identity, so this is held, not charged.
+      COMMIT_ENV_WHY="$(commit_refusal_env_reason "$COMMIT_ENV_SRC")"
+      COMMIT_ENV_MARK="$(commit_refusal_env_marker "$COMMIT_ENV_SRC")"
+      say "$ISSUE: runner commit refusal read on a failed exit (rc=$rc): $COMMIT_ENV_WHY"
+      ENV_FAIL="linear-identity commit refusal: ${COMMIT_ENV_MARK:-linear-identity: Linear writes would be recorded as the founder, not Sana} (the rest of the line is in the worker log, not copied here)"
     elif SHAPE_KEY="$(fault_shape_key "claude run failed rc=$rc${COMMIT_REFUSED_WHY:+; $COMMIT_REFUSED_WHY}")" \
          && fault_shape_seen "$STATE_DIR" "$ISSUE" "$SHAPE_KEY"; then
       # A fault no marker names yet, on its third ticket inside the hour (ASK-7806,
@@ -5289,6 +5308,12 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
     # start counting every refusal as a failure and mark a correctly-refused
     # issue STUCK after three, which is the founder-queue routing the whole of
     # ASK-275 removed.
+    COMMIT_ENV_SRC=""
+    if [ -n "$COMMIT_REFUSED_WHY" ] && is_environmental_commit_refusal "$COMMIT_REFUSED_OUT"; then
+      COMMIT_ENV_SRC="$COMMIT_REFUSED_OUT"
+    elif is_runner_commit_refusal "${AGENT_OUT:-}"; then
+      COMMIT_ENV_SRC="$AGENT_OUT"
+    fi
     if [ -n "$REFUSED" ]; then
       say "$ISSUE: refused ($REFUSED) and left no PR -- nothing to review, and a refusal is not a failed attempt"
       # SAY SO WHERE converge CAN READ IT (PR #192 review round 2). converge
@@ -5311,6 +5336,17 @@ json.dump(d,open('$ATTEMPTS','w'),indent=2); print(e['rounds'])" 2>/dev/null || 
       # The timeout was charged once at step 4; a second charge here for "no PR"
       # would spend two of three attempts on one killed run.
       say "$ISSUE: WIP saved on $BRANCH; the timeout is this run's one charged attempt"
+    elif [ -n "$COMMIT_ENV_SRC" ]; then
+      # A lefthook linear-identity founder fallback is a property of the machine
+      # (ASK-7565). Held like a marked runner refusal: env_halt so converge
+      # charges nothing, the halt file so the loop's one page fires, no attempt.
+      COMMIT_ENV_WHY="$(commit_refusal_env_reason "$COMMIT_ENV_SRC")"
+      COMMIT_ENV_MARK="$(commit_refusal_env_marker "$COMMIT_ENV_SRC")"
+      say "$ISSUE: NOT ATTEMPTED -- the machine's Linear identity refused the commit ($COMMIT_ENV_WHY). No attempt charged; halting the run."
+      python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" env_halt >/dev/null 2>&1 || true
+      python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" halted_pickup_noted >/dev/null 2>&1 || true
+      printf '%s|%s|%s' "$ISSUE" "$DONE" "${COMMIT_ENV_MARK:-linear-identity: Linear writes would be recorded as the founder, not Sana}" > "$ENV_HALT_FILE" 2>/dev/null || true
+      SHAPE_HALT=1
     elif SHAPE_KEY="$(fault_shape_key "$COMMIT_REFUSED_WHY")" \
          && fault_shape_seen "$STATE_DIR" "$ISSUE" "$SHAPE_KEY"; then
       # The same refusal on its third ticket inside the hour is the machine's, not

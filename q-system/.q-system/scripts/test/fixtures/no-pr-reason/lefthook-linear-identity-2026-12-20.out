@@ -1,0 +1,12 @@
+verify.sh ok (5 checks: python syntax shell syntax json parse mcp-denylist-namespaces pytest:q-consult (2 selected))
+
+summary: (done in 14.95 seconds)
+✔️ large-files (0.04 seconds)
+✔️ manifest-sync (0.04 seconds)
+✔️ strategy-sync (0.04 seconds)
+✔️ canonical-gate (0.05 seconds)
+✔️ blocked-paths (0.05 seconds)
+✔️ push-guard-installed (0.06 seconds)
+✔️ gitleaks (0.10 seconds)
+✔️ verify (14.91 seconds)
+🥊 linear-identity: Linear writes would be recorded as the founder, not Sana. Run: python3 automation/check_linear_identity.py (0.08 seconds)
