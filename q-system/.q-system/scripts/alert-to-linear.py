@@ -1354,10 +1354,12 @@ def no_consumer(message: str, fp: str = "") -> str:
 #
 # why: the consumer check above proves the ROW names a consumer and an action,
 # and this row's action ("fixes the code path the alert names") is true only
-# when the alert names one. Measured 2026-12-21 (r5 replay of 250 alert tickets
-# since 2026-12-08, spillover aside, 12 of them merged): the final gate refuses
-# 27, 17 of them already refused on origin/main; the 10 this rule adds ended in
-# 0 merged PRs. A job, an exception, a file, a commit or PR, a fleet command, or
+# when the alert names one. Measured 2026-12-22 (PR #1416, the verifier's replay
+# of 270 alert tickets since 2026-12-08, spillover aside, 27 of them ended in a
+# merged PR): this gate refuses 30, 18 of them already refused on origin/main;
+# the 12 this rule adds ended in 0 merged PRs. (r5 counted 250 and 12: its pull
+# capped descriptions at 3000 characters and keyed on the fingerprint marker,
+# and dropped 58 alert tickets.) A job, an exception, a file, a commit or PR, a fleet command, or
 # the emitter's own script is something a builder changes; a sentence is not.
 # The check that can fail is the caller's own: the fingerprint repeat counter
 # (ALERT_CHECK_HINT). Exempt classes still file (security, data loss, a red
@@ -1474,28 +1476,58 @@ def _emitter_roots(extra=None) -> list:
     return roots
 
 
+_SEARCH_FAILED = "emitter search failed"
+
+
 def source_emitter(message: str, extra=None) -> str:
-    """The fleet script whose source holds this line's words, or ''."""
+    """The fleet script whose source holds this line's words, or ''.
+
+    A search that could not run returns a non-empty marker, so the line files.
+    PR #1416 verifier, medium: r5 read a git grep error, a timeout, or a list
+    of roots none of which exists as "no emitter", so with
+    KIPI_EMITTER_ROOTS=/nonexistent-root the real ASK-7106 line (merged PR
+    #1232) was refused. A broken search must not mute a buildable alert.
+    One missing root among readable ones is skipped: a registry row whose
+    checkout moved must not open the gate for every line."""
     phrases = _source_phrases(message)
     if not phrases:
         return ""
-    for root in _emitter_roots(extra):
+    roots = _emitter_roots(extra)
+    searched, failed = 0, []
+    for root in roots:
         key = (root, tuple(phrases))
         if key not in _source_cache:
-            hit = ""
-            if os.path.isdir(root):
+            if not os.path.isdir(root):
+                _source_cache[key] = None
+            else:
                 args = ["git", "-C", root, "grep", "-l", "-F", "-I"]
                 for p in phrases:
                     args += ["-e", p]
                 args += ["--", "*.py", "*.sh", ":(exclude)*test*", ":(exclude)*fixture*"]
                 try:
                     r = subprocess.run(args, capture_output=True, text=True, timeout=10)
-                    hit = (r.stdout.splitlines() or [""])[0] if r.returncode == 0 else ""
-                except (OSError, subprocess.SubprocessError):
-                    hit = ""
-            _source_cache[key] = os.path.join(root, hit) if hit else ""
-        if _source_cache[key]:
-            return _source_cache[key]
+                    # git grep: 0 a hit, 1 no hit, anything else the search broke.
+                    if r.returncode == 0:
+                        hit = (r.stdout.splitlines() or [""])[0]
+                        _source_cache[key] = os.path.join(root, hit) if hit else ""
+                    elif r.returncode == 1:
+                        _source_cache[key] = ""
+                    else:
+                        _source_cache[key] = f"{_SEARCH_FAILED} in {root} (git grep exit {r.returncode})"
+                except (OSError, subprocess.SubprocessError) as exc:
+                    _source_cache[key] = f"{_SEARCH_FAILED} in {root} ({exc.__class__.__name__})"
+        got = _source_cache[key]
+        if got is None:
+            continue
+        searched += 1
+        if got.startswith(_SEARCH_FAILED):
+            failed.append(got)
+        elif got:
+            return got
+    if failed or (roots and not searched):
+        why = "; ".join(failed) or f"{_SEARCH_FAILED}: no emitter root exists ({', '.join(roots)})"
+        print(f"alert-to-linear: {why}; filing, not refusing", file=sys.stderr)
+        return why
     return ""
 
 

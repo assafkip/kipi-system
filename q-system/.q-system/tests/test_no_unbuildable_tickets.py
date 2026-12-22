@@ -84,8 +84,10 @@ EXCEPTION = ("chief-bot:chief.chief-alert:3c1d9e81: telegram learned: a turn fai
 
 @pytest.fixture(autouse=True)
 def _no_live_emitter_roots(tmp_path, monkeypatch):
-    """The source search reads fleet repos; a test reads an empty fixture root."""
-    monkeypatch.setenv("KIPI_EMITTER_ROOTS", str(tmp_path / "no-repos"))
+    """The source search reads fleet repos; a test searches none. An empty list
+    is no search at all; a list of roots none of which exists is a failed
+    search, and that files (test_a_failed_emitter_search_files_and_says_so)."""
+    monkeypatch.setenv("KIPI_EMITTER_ROOTS", "")
     a2l._source_cache.clear()
 
 
@@ -363,7 +365,25 @@ PHRASE_LINES = {
     "hit your usage limit": MACHINE["ASK-7140-usage-limit"],
     "fleet key door refused": MACHINE["ASK-7061-key-door"],
     "could not reach the n8n API": MACHINE["ASK-6755-outage"],
+    # PR #1416 verifier: real plan-limit and network lines r5 still filed.
+    # ASK-7391, cancelled by the fleet's own triage as an environmental quota.
+    "hit your weekly limit": ("[kipi-system] kipi worker: dispatch HALTED, the runner itself is unavailable "
+                              "(You've hit your weekly limit (the rest of the line is in the worker log, not "
+                              "copied here)). ASK-7390 was not attempted and neither were 0 issue(s) behind "
+                              "it -- one machine-wide condition, not one fault per issue. No attempts were "
+                              "charged. Nothing to fix per issue; the loop resumes on its own when the runner "
+                              "is available."),
+    # ASK-7383, cancelled the same way.
+    "subscription unavailable under cron": ("[unknown-project] Daily podcast: Claude subscription unavailable "
+                                            "under cron (session limit / auth). Skipping this run; the "
+                                            "catch-up job retries. NOT billing the API."),
+    # linear-worker.sh line 1924 as kipi work logged it, 2026-09-05.
+    "INFRA: linear unreachable": ("infra error from kipi work: 2026-09-05T14:08:38Z INFRA: linear unreachable "
+                                  "(The read operation timed out). Not counted against any issue."),
 }
+# pr-review-agent.sh exit 9 as logged 2026-09-25: same phrase as ASK-7391.
+REVIEWER_WEEKLY = ("the claude reviewer's runner is unavailable (You've hit your weekly limit · resets 7am "
+                   "(America/Los_Angeles)); no review, no status. Exit 9.")
 
 
 def _alternatives():
@@ -464,3 +484,172 @@ def test_a_test_file_holding_the_words_is_not_an_emitter(tmp_path, monkeypatch):
     monkeypatch.setenv("KIPI_EMITTER_ROOTS", str(repo))
     a2l._source_cache.clear()
     assert a2l.source_emitter(CONSULTING_7381) == ""
+
+
+# --- PR #1416: the verifier's false admissions and mutant gaps ---------------
+# Every line below is copied from the Linear ticket or log named beside it.
+
+def test_the_reviewer_weekly_limit_line_files_no_ticket(fake, tmp_path):
+    code, line = a2l.file_alert(REVIEWER_WEEKLY, now=1000.0)
+    assert fake.created == 0, line
+    assert "machine-condition" in _noise(tmp_path), _noise(tmp_path)
+
+
+# ASK-7478 (chief-jobs, open): a job that never wrote a receipt is a code path a
+# builder fixes, and the word "limit" is in it. J9: a bare "limit" must not refuse.
+LIFEGUARD_7478 = ("Lifeguard: chief mail_triage (every 15m) has never written a receipt; the limit "
+                  "is 45 minutes.")
+
+
+def test_a_buildable_line_with_the_word_limit_still_files(fake):
+    code, line = a2l.file_alert(LIFEGUARD_7478, now=1000.0)
+    assert fake.created == 1, line
+
+
+# A real git line from the reviewer's log: the URL is the only "path" in it.
+GIT_FATAL = ("fatal: unable to access 'https://github.com/assafkip/kipi-system.git/': Recv failure: "
+             "Connection reset by peer")
+
+
+def test_a_url_is_not_a_file_a_builder_changes(fake):
+    """BT5: a remote's URL names no fleet file."""
+    assert a2l.builder_targets(GIT_FATAL) == []
+    code, line = a2l.file_alert(GIT_FATAL, now=1000.0)
+    assert fake.created == 0 and "refused (no builder target" in line, line
+
+
+def test_the_word_pr_alone_is_not_a_git_object():
+    """BT8: ASK-6694 says "no PR"; only "PR #n" names one."""
+    assert "git object" not in a2l.builder_targets("[kipi-system] converge ASK-3194: stopped, no PR after round 1")
+
+
+def test_a_lower_case_error_word_is_not_an_exception():
+    """BT9: ASK-6898 quotes an HTTP error type, not a raised exception."""
+    msg = ("[consulting] fleet API paused since 2026-12-06 (5 days): key 1 $0 (HTTP 400 invalid_request_error "
+           "'credit balance is too low' on a direct probe 2026-12-11; ledger estimate $40.77 was wrong)")
+    assert "exception" not in a2l.builder_targets(msg)
+
+
+def test_python_running_a_file_is_not_a_fleet_command():
+    """BT10: ASK-6939 runs a script by path; only `python3 -m <module>` is the command signal."""
+    msg = ("[unknown-project] Daily podcast video 2026-12-12 HELD by the voice gate, not sent: refused: daily "
+           "video 2026-12-12: verify refused: hard row(s) fired: figure-unsourced: figure(s) not found in the "
+           "source this post came from: 00, 19. Next: A hard row fired; fix the copy (the kept stories), then "
+           "run: python3 gtm/scripts/podcast/daily_video.py run --date 2026-12-12")
+    assert "command" not in a2l.builder_targets(msg)
+
+
+def _repo(tmp_path, monkeypatch, files):
+    import subprocess
+    repo = tmp_path / "fleet-repo"
+    for rel, text in files.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    monkeypatch.setenv("KIPI_EMITTER_ROOTS", str(repo))
+    a2l._source_cache.clear()
+    return repo
+
+
+@pytest.mark.parametrize("rel", ["ops/fixtures/lines.py", "docs/notes.md"], ids=["SE3-fixture", "SE4-not-code"])
+def test_a_fixture_or_a_document_quoting_the_line_is_not_an_emitter(rel, tmp_path, monkeypatch, fake):
+    """A fixture copies the line and a .md quotes it; neither raised it."""
+    _repo(tmp_path, monkeypatch, {rel: f'LINE = "{CONSULTING_7381}"\n'})
+    assert a2l.source_emitter(CONSULTING_7381) == ""
+    code, line = a2l.file_alert(CONSULTING_7381, now=1000.0)
+    assert fake.created == 0, line
+
+
+# ASK-7106 ended in merged PR #1232; ASK-7381 is the same shape through a timeout.
+@pytest.mark.parametrize("how", ["no-root-exists", "timeout"])
+def test_a_failed_emitter_search_files_and_says_so(how, tmp_path, monkeypatch, fake, capsys):
+    """SE10: a search that could not run is not "no emitter". It files, on stderr."""
+    import subprocess
+    if how == "no-root-exists":
+        monkeypatch.setenv("KIPI_EMITTER_ROOTS", "/nonexistent-root")
+        a2l._source_cache.clear()
+    else:
+        _repo(tmp_path, monkeypatch, {"ops/x.py": "pass\n"})
+
+        def slow(*a, **k):
+            raise subprocess.TimeoutExpired(a[0] if a else "git", 10)
+        monkeypatch.setattr(a2l.subprocess, "run", slow)
+    code, line = a2l.file_alert(LESSONS_7106, now=1000.0)
+    assert fake.created == 1, line
+    assert "emitter search failed" in capsys.readouterr().err
+
+
+def test_a_clean_search_with_no_hit_still_refuses(tmp_path, monkeypatch, fake, capsys):
+    """The other direction: a search that ran and found nothing is no emitter."""
+    _repo(tmp_path, monkeypatch, {"ops/x.py": "pass\n"})
+    assert a2l._source_phrases(NO_TARGET), "the line must have words to search"
+    code, line = a2l.file_alert(NO_TARGET, now=1000.0)
+    assert fake.created == 0 and "refused (no builder target" in line, line
+    assert "emitter search failed" not in capsys.readouterr().err
+
+
+# ASK-7526 (stall-sweep), as filed.
+STALL_7526 = ("[kipi-system] stall-sweep: assafkip/ASK_AI_consultant PR #1034 (https://github.com/assafkip/"
+              "ASK_AI_consultant/pull/1034) is stuck: no commit, review or check run in 24h, and no lane marker "
+              "or live worker run on ASK-7109; neither review-redrive.py nor cap-ladder.py selects it.")
+
+
+def test_phrases_come_from_the_line_head_without_its_instance_prefix():
+    """SP6: the [instance] prefix is the notifier's, so the 160-character head
+    starts after it. SP4: words past the head are not searched."""
+    assert a2l._source_phrases(STALL_7526) == ["review or check run in"]
+
+
+def test_words_past_the_head_do_not_name_an_emitter(tmp_path, monkeypatch):
+    """SP4: a script holding only a phrase from past character 160 did not raise the line."""
+    _repo(tmp_path, monkeypatch, {"ops/other.py": 'X = "and no lane marker or live worker run on"\n'})
+    assert a2l.source_emitter(STALL_7526) == ""
+
+
+def test_every_head_phrase_is_searched(tmp_path, monkeypatch):
+    """SP5: ASK-7407 (ci-redrive); the emitter here holds the line's second phrase only."""
+    msg = ("[kipi-system] ci-redrive: ASK-7322 PR #1274 is still red on validate after the machine tier. "
+           "What the machine tried: it handed ASK-7322 back to sana once for this failure; no new commit has "
+           "landed on the branch since, so it stopped rather than hand back an unchanged tree.")
+    _repo(tmp_path, monkeypatch, {"ops/redrive.py": 'say("What the machine tried: ...")\n'})
+    assert a2l.source_emitter(msg).endswith("redrive.py")
+
+
+def _alert_emitters():
+    reg = json.load(open(REGISTRY, encoding="utf-8"))
+    return next(r for r in reg["producers"] if r["id"] == "alert-to-linear")["emitters"]
+
+
+# ASK-7774 ended in merged PR #1383; its detector is the script's exact name.
+CAP_7774 = ("cap-ladder: the linear-identity pre-commit check refused commits on 12 tickets in 24h; fix the "
+            "shared check, not the tickets")
+
+
+def test_a_detector_spelling_a_script_exactly_files(fake):
+    """ET6: cap-ladder.py has no longer cap-ladder-* sibling, so only the exact stem finds it."""
+    assert a2l.emitter_target(CAP_7774, _alert_emitters()) == "cap-ladder"
+    code, line = a2l.file_alert(CAP_7774, now=1000.0)
+    assert fake.created == 1, line
+
+
+def test_a_stem_prefix_stops_at_a_hyphen():
+    """ET10: ASK-7854's title; "kipi-update-sh" must not claim kipi-update-shipped-blobs."""
+    title = "kipi-update.sh leak-gate verdict check races under pipefail (printf | grep -q, line 1336)"
+    assert a2l.emitter_target(title, _alert_emitters()) == "kipi-update"
+
+
+def test_the_worker_detector_is_the_worker_script():
+    """J12: ASK-7136, raised by linear-worker.sh as "worker:"."""
+    msg = ("[kipi-system] worker: ASK-7135 PR #544 is NOT armed -- it goes green and sits there forever. "
+           "Needs a human: gh pr merge --auto --squash 544")
+    assert a2l.emitter_target(msg, _alert_emitters()).endswith("linear-worker.sh")
+
+
+def test_one_missing_root_among_readable_ones_does_not_open_the_gate(tmp_path, monkeypatch, fake):
+    """A registry row whose checkout moved is skipped; the readable repos decide."""
+    repo = _repo(tmp_path, monkeypatch, {"ops/x.py": "pass\n"})
+    monkeypatch.setenv("KIPI_EMITTER_ROOTS", os.pathsep.join(["/nonexistent-root", str(repo)]))
+    a2l._source_cache.clear()
+    code, line = a2l.file_alert(NO_TARGET, now=1000.0)
+    assert fake.created == 0 and "refused (no builder target" in line, line
