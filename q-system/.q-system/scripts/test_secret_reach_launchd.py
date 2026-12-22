@@ -426,3 +426,42 @@ def test_launchd_health_plist_wires_the_credential_check():
     plist = SCRIPTS / "com.kipi.launchd-health.plist"
     args = plistlib.loads(plist.read_bytes())["ProgramArguments"]
     assert "--launchd-credentials" in args
+
+
+def test_explicit_spelling_finding_does_not_reach_alert(tmp_path, capsys):
+    home = tmp_path / "home"
+    accounts = accounts_file(tmp_path, home)
+    write_claude(tmp_path, home,
+                 default=claude_payload(days=30),
+                 explicit=claude_payload(logged_in=False, days=None),
+                 other=claude_payload(days=30))
+    registry = write_json(tmp_path / "launchd-needs.json", {
+        "logins": {"accounts_file": str(accounts), "orphan_scan": False},
+        "jobs": [],
+    })
+    wd = load_health()
+    keys = wd.run_credential_check(home, dry_run=True, script=SCRIPT,
+                                   registry=registry)
+    out = capsys.readouterr().out
+    assert keys == []
+    assert "[FINDING] login:default-explicit" in out
+
+
+def test_credential_keys_ignores_finding_rows():
+    wd = load_health()
+    out = ("  [MISSING] real:red  file absent\n"
+           "  [FINDING] login:default-explicit  logged out\n"
+           "  RED: 1 launchd need(s) red\n")
+    assert wd.credential_keys(out) == ["real:red"]
+
+
+def test_live_credential_flag_is_documented_not_refused():
+    wd = load_health()
+    assert "--launchd-credentials" in wd.__doc__
+    assert "Any flag that is not a dry alias is REFUSED" not in wd.__doc__
+
+
+def test_refusal_message_names_the_live_credential_flag(capsys):
+    wd = load_health()
+    assert wd.main(["--bogus"]) == 0
+    assert "--launchd-credentials" in capsys.readouterr().err
