@@ -224,11 +224,34 @@ def case_new_head(script: Path) -> bool:
                   (out, raised(env), lines(td, "reviewer")))
         T.reset(env)
         T.at(env, 1)                          # past the 20 h handled memory
-        ladder(env, script)
-        ok2 = state(td).get("rung") == 3 and len(lines(td, "reviewer")) == 1    # rung 3 keeps #1420: its own round
+        out2 = ladder(env, script)
+        ok2 = (state(td).get("rung") == 2 and len(lines(td, "reviewer")) == 1
+               and "waiting on rework" in out2)
         if script == LADDER:
-            check("new head: still capped a day later is rung 3, never a second new-head review", ok2, (raised(env), lines(td, "reviewer")))
+            check("new head: still capped at the round's head waits for rework, no rung, no second review",
+                  ok2, (out2, raised(env), lines(td, "reviewer")))
         return ok1 and ok2
+
+
+def case_round_then_fix(script: Path) -> bool:
+    """#1399 shape: a fix commit 13 minutes after the new-head round is the next rung now, not 20 h later."""
+    newer = "e" * 40
+    with tempfile.TemporaryDirectory() as td:
+        env = setup(td, [pr(1356, "CLOSED"), pr(1387, "CLOSED"), pr(1420, "OPEN", head=NEW)],
+                    real_row(2), cap_on=1420)
+        T.world(env, branch_heads={BR: NEW})
+        ladder(env, script)
+        w = json.loads(Path(td, "gh-world.json").read_text())
+        w[SLUG][-1]["headRefOid"] = newer
+        w["branch_heads"] = {BR: newer}
+        Path(td, "gh-world.json").write_text(json.dumps(w))
+        T.reset(env)
+        env["CAP_LADDER_NOW"] = "2026-11-09T04:53:00+00:00"     # 13 minutes later
+        out = ladder(env, script)
+        ok = state(td).get("rung") == 3 and "waits 20h" not in out
+        if script == LADDER:
+            check("round then fix commit: the next rung runs now, not after the 20 h memory", ok, out)
+        return ok
 
 
 def case_old_head_pr(script: Path) -> bool:
@@ -349,7 +372,7 @@ def case_1399_reviewed_new_work(script: Path) -> bool:
         return ok
 
 
-CASES = [case_1399_reviewed_new_work, case_new_head_attempts, case_1399_spent_round, case_head_fault, case_other_branch, case_1408, case_1412, case_kept, case_kept_attempts, case_kept_moved, case_new_head,
+CASES = [case_round_then_fix, case_1399_reviewed_new_work, case_new_head_attempts, case_1399_spent_round, case_head_fault, case_other_branch, case_1408, case_1412, case_kept, case_kept_attempts, case_kept_moved, case_new_head,
          case_old_head_pr, case_sweep_wired]
 
 
