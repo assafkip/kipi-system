@@ -2107,13 +2107,33 @@ def _post_gate(slug: str, head: str, state: str, desc: str) -> bool:
     return rc == 0
 
 
+def _seat_for(primary_by: str) -> str:
+    """The second seat's route, the same rule as risk_kick_second_seat in review-risk-lib.sh.
+
+    Both engines walk the same chain, so a codex-engine run with no seat asks the primary's
+    model again (#1385, 2026-12-21: primary and second seat were both kimi-k3.1, and
+    review-tier.py rightly refused it as a second signal).
+    """
+    return "route" if primary_by.startswith(("claude", "opus", "anthropic")) else "claude"
+
+
+def _seat_due(prim_rec: dict, sec_rec: dict, old: int) -> bool:
+    """A carried held approval with no second-seat verdict from another model, seat not yet run."""
+    if prim_rec.get("carried_from") != old or prim_rec.get("carry_second_seat"):
+        return False
+    held = _no_verdict_demotion(prim_rec) or (prim_rec.get("verdict") in APPROVALS
+                                              and prim_rec.get("primary_verdict") in APPROVALS)
+    other = bool(sec_rec.get("verdict")) and sec_rec.get("reviewed_by") != prim_rec.get("reviewed_by")
+    return held and not other
+
+
 def _second_seat_once(slug: str, new: int, head: str, prim: Path, issue: str, tgts: list) -> str:
     """#1385's shape: one approval held, the second seat refused at its cap, no verdict.
 
     The approval is restored at the same sha by the same reviewer (the demotion kept it in
     primary_verdict), the codex engine gets the ladder's one raise for this PR, and the seat
-    runs once now. risk_promote / risk_demote in that run write the outcome. A second
-    no-verdict leaves a demotion the predecessor cannot beat, so this never repeats.
+    runs once now on a different model's seat. risk_promote / risk_demote in that run write
+    the outcome. carry_second_seat on the record is written first, so it never runs twice.
     """
     d = _record_at(prim, head)
     if d.get("primary_verdict") not in APPROVALS:
@@ -2123,16 +2143,17 @@ def _second_seat_once(slug: str, new: int, head: str, prim: Path, issue: str, tg
         return f"no checkout path for {slug}; the second seat did not run"
     if os.environ.get("PYTEST_CURRENT_TEST") and not os.environ.get("CAP_LADDER_REVIEWER"):
         return "REFUSED under pytest: CAP_LADDER_REVIEWER not redirected (live reviewer)"
+    seat = _seat_for(str(d.get("reviewed_by") or ""))
     restored = {k: v for k, v in d.items() if k not in ("verdict_from", "demoted_at")}
     restored.update(verdict=d["primary_verdict"], stated=d["primary_verdict"], derived=d["primary_verdict"],
-                    review=d.get("primary_review") or d.get("review"))
+                    review=d.get("primary_review") or d.get("review"), carry_second_seat=seat)
     write_json(prim, restored)
     _rounds_mod().write_raise(str(REVIEWS / "codex"), slug, str(new), now().isoformat(),
                               str(STATE.parent / "raises.jsonl"))
     log = STATE.parent / "reviews" / f"{slug.replace('/', '_')}-pr-{new}-second-seat.log"
     rc = run_logged(REVIEWER + [str(new), "--engine", "codex", "--repo", path, "--issue", issue, "--post"],
-                    log, dict(os.environ, KIPI_FLEET_API_KEYS="0"))
-    return f"second seat ran once on its own raise (rc {rc}, log {log})"
+                    log, dict(os.environ, KIPI_FLEET_API_KEYS="0", KIPI_ROUTE_SEAT=seat))
+    return f"second seat ran once on its own raise, seat {seat} (rc {rc}, log {log})"
 
 
 def carry_same_head(slug: str, old: int, new: int, head: str, issue: str, tgts: list) -> str:
@@ -2151,7 +2172,9 @@ def carry_same_head(slug: str, old: int, new: int, head: str, issue: str, tgts: 
     now_rec = _record_at(prim, head)
     v = now_rec.get("verdict") or ""
     post_due = now_rec.get("carried_from") == old and v in REFUSAL_VERDICTS and not now_rec.get("carried_gate_posted")
-    if not (got or sec or stamp or post_due):
+    sec_now = _record_at(REVIEWS / "codex" / f"{key}__pr-{new}.verdict.json", head)
+    seat_due = not post_due and _seat_due(now_rec, sec_now, old)
+    if not (got or sec or stamp or post_due or seat_due):
         return ""
     out = f"#{new} carries #{old}'s review state at {head[:10]}"
     if post_due:
@@ -2161,7 +2184,7 @@ def carry_same_head(slug: str, old: int, new: int, head: str, issue: str, tgts: 
             write_json(prim, dict(now_rec, carried_gate_posted=True))
         out += (f": {v}, gate failure posted; review-redrive.py (dispatch, 15 min) reworks it" if ok
                 else f": {v}, gate failure NOT posted; this sweep retries it every run (cap-ladder.py, 2h)")
-    elif got and _no_verdict_demotion(got) and not answered:
+    elif seat_due:
         out += ": no second-seat verdict; " + _second_seat_once(slug, new, head, prim, issue, tgts)
     return out
 
