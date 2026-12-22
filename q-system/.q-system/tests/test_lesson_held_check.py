@@ -70,6 +70,9 @@ def make_tree(root: Path, files: dict) -> Path:
     subprocess.run(["git", "init", "-q", str(root)], check=True)
     for k, v in (("user.email", "t@t"), ("user.name", "t")):
         subprocess.run(["git", "-C", str(root), "config", k, v], check=True)
+    # As every real tree does: CI writes bytecode where a laptop with
+    # PYTHONDONTWRITEBYTECODE does not, and __pycache__ read as a dirty tree.
+    files = {".gitignore": "__pycache__/\n", **files}
     for rel, body in files.items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_text(body)
