@@ -4075,6 +4075,12 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
   # answer every finding" against a review with no findings is how ASK-208's
   # rounds 1 and 2 both did code polish while the conflict went untouched. The
   # spec for this pass is the conflict and nothing else.
+  # Work a re-cut saved from this tree, for the PROMPT below (salvage_brief). A blank
+  # line ahead of it, none when there is none, so the PROMPT line stays placeholders.
+  SALVAGED="$(salvage_brief "$TREE" "$BRANCH")"
+  [ -z "$SALVAGED" ] || SALVAGED="
+
+$SALVAGED"
   if [ -n "$CONFLICT_ROUND" ]; then
     REWORK="
 
@@ -4225,10 +4231,7 @@ justify it. Silence bought by a fix is the most expensive kind.
 Push to the SAME branch $BRANCH. Do not open a second PR."
   fi
 
-  SALVAGED="$(salvage_brief "$TREE" "$BRANCH")"
-  PROMPT="You are Sana, the kipi Systems Engineer, working Linear issue $ISSUE.$REWORK${SALVAGED:+
-
-$SALVAGED}
+  PROMPT="You are Sana, the kipi Systems Engineer, working Linear issue $ISSUE.$REWORK$SALVAGED
 
 You are in a DEDICATED GIT WORKTREE at $TREE, already on branch $BRANCH off origin/$DEFAULT_BRANCH.
 Work here. Never \`cd\` to $TARGET_REPO and never switch this branch -- the founder may be using that checkout.

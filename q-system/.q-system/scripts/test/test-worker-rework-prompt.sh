@@ -138,6 +138,9 @@ render() {
     EXISTING_PR= CONFLICT_ROUND= DRIFT_ROUND= MAX_CONFLICT_ROUNDS=3 MAX_DRIFT_ROUNDS=3
     REVIEWED_SHA=aaaaaaa CURRENT_SHA=bbbbbbb SCOPE_WHY="stub reason" REWORK=""
     TIMEOUT_SECONDS=1800
+    # SALVAGED is set by the worker just above this builder (salvage_brief, tested
+    # in test-worker-recut-diverged.sh); here a tree with nothing saved.
+    SALVAGED=""
     local kv
     for kv in "$@"; do eval "$kv"; done
     eval "$src"

@@ -72,7 +72,7 @@ else
 fi
 # The brief the builder reads, and the dry run, carry salvage_brief (wave 5): pin both.
 grep -qF 'SALVAGED="$(salvage_brief "$TREE" "$BRANCH")"' "$WORKER" \
-  && grep -qF 'working Linear issue $ISSUE.$REWORK${SALVAGED:+' "$WORKER" \
+  && grep -qF 'working Linear issue $ISSUE.$REWORK$SALVAGED' "$WORKER" \
   && ok "wiring: the builder's PROMPT carries salvage_brief's paragraph" \
   || bad "wiring: the builder's PROMPT carries salvage_brief's paragraph" "not found in $WORKER"
 grep -qF '[ -z "$_dry_salv" ] || say "[dry] brief $ISSUE: ' "$WORKER" && ok "wiring: a dry run says the brief's saved-work line" \
