@@ -22,7 +22,7 @@
       "consumer": {
         "path": "q-system/.q-system/scripts/linear-owner-sweep.py",
         "job": "com.kipi.linear-owner-sweep",
-        "what": "Nightly at 02:00: any open fleet ticket with no owner:* label gets owner:sana and one comment naming its next consumer (ASK-4010)."
+        "what": "Hourly (StartInterval 3600 since 2026-12-21): any open fleet ticket with no owner:* label gets owner:sana and one comment naming its next consumer (ASK-4010)."
       }
     },
     "owner:assaf": {
