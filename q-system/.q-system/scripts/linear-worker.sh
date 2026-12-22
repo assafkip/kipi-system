@@ -4177,8 +4177,10 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
       say "$ISSUE: $RECUT_NOTE"
     else
       say "skip $ISSUE: $TREE is missing the commits of $HELD_BY and cannot be moved onto them -- $POSITION_REFUSAL. Refusing a round that would force-push over them. requeue_issue (this file) parks the ticket with this reason; with an open PR, wip_release closes it at the WIP ceiling. Tree: $TREE"
-      if page_once "$ISSUE" tree_paged; then
-        bash "$NOTIFY" "worker: $ISSUE worktree does not hold the commits of $HELD_BY and has local work - $TREE. the ticket is parked with the reason; with an open PR, wip_release closes it at the WIP ceiling" 2>/dev/null || true
+      # The page keeps its words: linear-alert-triage.py closes it by "worktree does not
+      # hold PR #<n>". A resume has no PR to key on; its park comment carries the reason.
+      if [ -n "$EXISTING_PR" ] && page_once "$ISSUE" tree_paged; then
+        bash "$NOTIFY" "worker: $ISSUE worktree does not hold PR #$EXISTING_PR's commits and has local work - $TREE. The ticket is parked with the reason; wip_release closes the PR and requeues the ticket at the WIP ceiling" 2>/dev/null || true
       fi
       # Release before skipping: a claim held by a run that did nothing wedges
       # this issue for every later run, which is the failure this refusal exists
