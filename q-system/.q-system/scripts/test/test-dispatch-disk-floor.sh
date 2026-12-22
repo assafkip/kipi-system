@@ -296,8 +296,8 @@ grep -q "INFRA: disk-floor: .* -> UNDER; no worktree for ASK-AAA" "$WORK/under.o
   && ok "case 5d: the issue carries the env_halt flag converge.sh reads" \
   || bad "case 5d: env_halt is set" "env_halt=[$(flag under ASK-AAA env_halt)]"
 
-[ ! -e "$WORK/state-under/env-alert.claim" ] && grep -q "the page is kipi-dispatch.sh's" "$WORK/under.out" \
-  && ok "case 5f: the disk halt takes no shared env-alert claim; dispatch owns the disk page" \
+[ ! -e "$WORK/state-under/env-alert.claim" ] && grep -q "nothing filed: kipi-dispatch.sh logs the DISK FLOOR hold" "$WORK/under.out" \
+  && ok "case 5f: the disk halt takes no shared env-alert claim and files nothing" \
   || bad "case 5f: the disk halt leaves env-alert.claim alone" "claim=$([ -e "$WORK/state-under/env-alert.claim" ] && echo present || echo absent) $(grep -E 'HALTED|disk-floor halt' "$WORK/under.out" | head -2 | tr '\n' '|')"
 
 # --- 5e: converge over a held worker charges nothing ---------------------------

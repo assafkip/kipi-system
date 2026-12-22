@@ -3732,7 +3732,7 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
     # ENV_HALT_MARK branch) to exit 9 with nothing charged and no page, and
     # $ENV_HALT_FILE sends this run to the halt block after the loop and exit 9.
     # Same two markers as step 4a. That block files NO page or note for a disk
-    # halt: kipi-dispatch.sh owns the disk page (page_once disk-floor), and the
+    # halt: a free-disk level files nothing anywhere (ASK-7790 ruling), and the
     # shared env-alert claim holds one slot for every condition, so taking it here
     # would silence a usage-limit page for up to a day (PR #656 review round 2,
     # finding 3).
@@ -5245,10 +5245,11 @@ print(max(0, min(behind, budget)))
   # A DISK HALT FILES NOTHING HERE (ASK-3648, PR #656 review round 2, finding 3).
   # The claim below is one condition-free slot (env-alert.claim), so a disk halt
   # taking it would swallow a usage-limit page for up to ENV_OUTAGE_MAX_AGE.
-  # kipi-dispatch.sh pages the disk condition itself, once per episode.
+  # A free-disk level files no ticket or page anywhere (ASK-7790 ruling);
+  # kipi-dispatch.sh logs the hold as its DISK FLOOR line.
   case "$HALT_REASON" in
     "the disk is under the worktree floor"*)
-      say "worker: disk-floor halt; the page is kipi-dispatch.sh's (page_once disk-floor), not filed here"
+      say "worker: disk-floor halt; nothing filed: kipi-dispatch.sh logs the DISK FLOOR hold (ASK-7790 ruling)"
       exit 9 ;;
   esac
   # ONE PAGE PER CONDITION, NOT ONE PER RUN (Codex round 5 on PR #200, major).

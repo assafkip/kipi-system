@@ -760,7 +760,7 @@ class FloorFilesNoTicket(unittest.TestCase):
             fh.write('printf "%%s\\n" "$1" >> "%s"\n' % self.sent)
         env = {"JANITOR_HOME": dirs["home"], "JANITOR_TMPBASE": dirs["tmpbase"],
                "JANITOR_CLAUDETMP": dirs["claudetmp"], "JANITOR_SYSTMP": dirs["systmp"],
-               "JANITOR_REPO": dirs["repo"]}
+               "JANITOR_REPO": dirs["repo"], "JANITOR_NO_UV": "1"}
         for k, v in env.items():
             old = os.environ.get(k)
             os.environ[k] = v
