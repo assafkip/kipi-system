@@ -26,6 +26,11 @@ Contract (called from linear-worker.sh already_done_exit, the one call site):
   --issue ASK-n   --tree <issue worktree>   --evidence-file <the run's evidence>
   exit 0  not a learned-lesson ticket, or no ticket text (a WIP rework row):
           stdout empty, so the exit behaves exactly as before.
+          A row this check cannot read (no text, null text, empty or broken
+          stdin, no matching id) also exits 0, ON PURPOSE: linear-sync.py done,
+          the one writer this exit calls next, reads Linear's own title and
+          labels and refuses every lesson for every caller (ASK-7734). This
+          check is the early, readable line, not the guard.
   exit 1  a learned-lesson ticket, with the refusal on stdout. A crash also
           refuses: a wrong close is the harm this guards.
 --tree and --evidence-file are kept for the caller's contract and not read.
@@ -38,7 +43,10 @@ import json
 import re
 import sys
 
-LESSON_KEY = re.compile(r"\[learned-lesson:[0-9a-f]{6,}\]")
+# The same mark linear-sync.py LESSON_TITLE_MARK reads, case-blind: a hand-typed
+# or upper-case key, a key with no brackets, or a short key is still a lesson.
+# The old pattern ([0-9a-f]{6,} in brackets) passed all four (verifier, 2026-12-22).
+LESSON_KEY = re.compile(r"learned-lesson:", re.IGNORECASE)
 
 ENDINGS = (
     "a learned-lesson ticket never closes on a run's own evidence (a held block, prose or "
@@ -52,25 +60,28 @@ ENDINGS = (
 )
 
 
-def ticket_text(picked: str, issue: str) -> str | None:
-    """The ready row's text, or None when the row carries none (WIP rework)."""
+def ticket_texts(picked: str, issue: str) -> list:
+    """Every text this issue's ready rows carry; none for a WIP rework row.
+
+    Every row, not the first: two rows with one id, the first with no text,
+    once let the second's lesson title through.
+    """
     try:
         rows = json.loads(picked).get("ready", [])
     except (ValueError, AttributeError):
-        return None
-    for row in rows:
-        if isinstance(row, dict) and row.get("id") == issue:
-            return row.get("text") if "text" in row else None
-    return None
+        return []
+    return [row["text"] for row in rows
+            if isinstance(row, dict) and row.get("id") == issue and row.get("text") is not None]
 
 
 def is_lesson(text: str) -> bool:
-    return bool(LESSON_KEY.search(text.split("\n", 1)[0]))
+    # The title is the first non-blank line: a row whose text starts with a
+    # blank line once hid its title on line 2.
+    return bool(LESSON_KEY.search(text.lstrip().split("\n", 1)[0]))
 
 
 def check(issue: str, picked: str) -> tuple[int, str]:
-    text = ticket_text(picked, issue)
-    if text is None or not is_lesson(text):
+    if not any(is_lesson(text) for text in ticket_texts(picked, issue)):
         return 0, ""
     return 1, f"{issue}: .sana-already-done refused, {ENDINGS} (ASK-7734)"
 

@@ -8,9 +8,11 @@ history, and nothing is filed: the detectors' pure halves are called directly.
 Run: python3 test-fleet-health-stranded-sweep.py   (exit 0 = pass)
 """
 
+import atexit
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -56,6 +58,9 @@ NOW = time.time()
 OLD = NOW - 2 * 86400
 
 tmp = Path(tempfile.mkdtemp())
+# Every run left this folder in the system temp dir (9 after one mutation pass on
+# 2026-12-22, while the disk floor was near), so it goes at exit, pass or fail.
+atexit.register(shutil.rmtree, tmp, True)
 bare = tmp / "remote.git"
 subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True, env=ENV)
 repo = tmp / "repo"
@@ -496,6 +501,51 @@ hist.write_text(json.dumps(row()) + "\n{torn\n" + json.dumps(row(ts="t2")) + "\n
 check("a torn line is skipped, the rest are read",
       [r["ts"] for r in fh.read_sweep_history(hist)], ["t", "t2"])
 check("a missing history file reads as empty", fh.read_sweep_history(tmp / "nope"), [])
+
+# --- ASK-6093, 2026-12-22: the log path is the one the installed job writes ---
+# lessons-daily.sh writes <its checkout>/q-system/output/lessons-daily.log unless
+# KIPI_LESSONS_LOG is set. A pinned job runs the pinned tree's copy, so the reader
+# follows the installed plist, not a fixed shared-checkout path.
+import plistlib  # noqa: E402
+
+os.environ.pop("KIPI_LESSONS_LOG", None)
+
+
+def job_plist(name, args, env=None):
+    doc = {"Label": "com.kipi.lessons-daily", "ProgramArguments": args}
+    if env:
+        doc["EnvironmentVariables"] = env
+    p = tmp / name
+    p.write_bytes(plistlib.dumps(doc))
+    return p
+
+
+PIN = "/h/.local/state/kipi/jobs/com.kipi.lessons-daily/kipi-system"
+check("a pinned job's log is in its pinned tree",
+      fh.lessons_log_path(job_plist("pin.plist", [
+          "/bin/bash", f"{PIN}/q-system/.q-system/scripts/kipi-job-pinned.sh",
+          "/bin/bash", f"{PIN}/q-system/.q-system/scripts/lessons-daily.sh"])),
+      Path(PIN) / "q-system" / "output" / "lessons-daily.log")
+check("the job's own KIPI_LESSONS_LOG wins over its script path",
+      fh.lessons_log_path(job_plist("env.plist", [
+          "/bin/bash", f"{PIN}/q-system/.q-system/scripts/lessons-daily.sh"],
+          {"KIPI_LESSONS_LOG": "/h/.config/kipi/logs/lessons-daily.log"})),
+      Path("/h/.config/kipi/logs/lessons-daily.log"))
+check("a missing plist or one without the script keeps the fixed path",
+      (fh.lessons_log_path(tmp / "nope.plist"),
+       fh.lessons_log_path(job_plist("other.plist", ["/bin/bash", "/x/other.sh"]))),
+      (fh.LESSONS_LOG, fh.LESSONS_LOG))
+os.environ["KIPI_LESSONS_LOG"] = str(tmp / "override.log")
+check("this run's own KIPI_LESSONS_LOG override is kept",
+      fh.lessons_log_path(tmp / "pin.plist"), fh.LESSONS_LOG)
+os.environ.pop("KIPI_LESSONS_LOG", None)
+pinned = tmp / "pinned"
+(pinned / "q-system" / "output").mkdir(parents=True)
+(pinned / "q-system" / "output" / "lessons-daily.log").write_text(LOG21.read_text())
+fh.LESSONS_PLIST = job_plist("live.plist", [
+    "/bin/bash", str(pinned / "q-system" / ".q-system" / "scripts" / "lessons-daily.sh")])
+check("with no path given, the sweep reader opens the installed job's log",
+      fh.sweep_log_block(r21) == b21 and b21 != "", True)
 
 by_id = {d["id"]: d for d in fh.DETECTORS}
 check("both detectors are registered",

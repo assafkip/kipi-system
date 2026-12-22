@@ -1,0 +1,74 @@
+{
+  "autoMergeRequest": null,
+  "headRefName": "sana/ask-7564",
+  "headRefOid": "2616012f500cf608fa2944779337f737e3cad846",
+  "isDraft": false,
+  "mergeable": "CONFLICTING",
+  "number": 1428,
+  "statusCheckRollup": [
+    {
+      "__typename": "CheckRun",
+      "context": null,
+      "name": "reviewer-floor",
+      "state": null,
+      "description": null,
+      "status": "COMPLETED",
+      "conclusion": "SUCCESS"
+    },
+    {
+      "__typename": "CheckRun",
+      "context": null,
+      "name": "reviewer-hosted",
+      "state": null,
+      "description": null,
+      "status": "COMPLETED",
+      "conclusion": "SUCCESS"
+    },
+    {
+      "__typename": "CheckRun",
+      "context": null,
+      "name": "py39-load",
+      "state": null,
+      "description": null,
+      "status": "COMPLETED",
+      "conclusion": "SUCCESS"
+    },
+    {
+      "__typename": "CheckRun",
+      "context": null,
+      "name": "verify",
+      "state": null,
+      "description": null,
+      "status": "COMPLETED",
+      "conclusion": "SUCCESS"
+    },
+    {
+      "__typename": "CheckRun",
+      "context": null,
+      "name": "validate",
+      "state": null,
+      "description": null,
+      "status": "COMPLETED",
+      "conclusion": "SUCCESS"
+    },
+    {
+      "__typename": "StatusContext",
+      "context": "kipi/codex-approved",
+      "name": null,
+      "state": "FAILURE",
+      "description": null,
+      "status": null,
+      "conclusion": null
+    },
+    {
+      "__typename": "StatusContext",
+      "context": "kipi/reviewer-approved",
+      "name": null,
+      "state": "PENDING",
+      "description": null,
+      "status": null,
+      "conclusion": null
+    }
+  ],
+  "title": "Ergo build edits, committed by the worker (ASK-7564)"
+}

@@ -734,8 +734,15 @@ _ISSUE_Q = ("query($id:String!){issue(id:$id){description team{states{nodes{id n
 
 def _linear(query, variables):
     import urllib.request
-    key = os.environ.get("KIPI_LINEAR_API_KEY", "").strip() or open(
-        os.path.expanduser("~/.config/kipi/linear-api-key")).read().strip()
+    key = os.environ.get("KIPI_LINEAR_API_KEY", "").strip()
+    if not key:
+        path = os.path.expanduser("~/.config/kipi/linear-api-key")
+        sana = os.path.expanduser("~/.config/kipi/linear-sana-token")
+        if (os.environ.get("KIPI_LINEAR_IDENTITY") != "founder"
+                and os.path.isfile(sana)):
+            path = sana
+        with open(path, encoding="utf-8") as fh:
+            key = fh.read().strip()
     req = urllib.request.Request("https://api.linear.app/graphql",
                                  data=json.dumps({"query": query, "variables": variables}).encode(),
                                  headers={"Content-Type": "application/json", "Authorization": key})

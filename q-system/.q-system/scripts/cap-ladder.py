@@ -2184,6 +2184,19 @@ def _record_at(path: Path, head: str) -> dict:
     return d if isinstance(d, dict) and d.get("usable") is True and d.get("head_sha") == head else {}
 
 
+def _seat_answered(path: Path, head: str) -> bool:
+    """Any verdict at head, usable or not: review-risk-lib.sh's kick never restarts such a seat.
+
+    PR 1453 round 2 (the seat's major): this guard read only USABLE records while the kick reads
+    any, so a seat that answered unusably was restored and re-gated every run, the record flipping
+    APPROVE and demoted every 2h with starts never moving."""
+    try:
+        d = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return False
+    return isinstance(d, dict) and d.get("head_sha") == head and bool(d.get("verdict"))
+
+
 def _no_verdict_demotion(d: dict) -> bool:
     return bool(d) and not d.get("verdict") and d.get("verdict_from") == "second-seat"
 
@@ -2320,6 +2333,119 @@ def carry_sweep(listed: list, tgts: list, apply: bool) -> list:
         line = carry_same_head(slug, int(m.group(1)), int(pr["number"]), pr["headRefOid"], issue, tgts)
         if line:
             out.append(f"{issue}: {line}")
+    return out
+
+
+def _seat_stamp(slug: str, n: int, head: str) -> dict:
+    """The risk seat's stamp {pid, starts} for this PR and head (review-risk-lib.sh writes it), or {}."""
+    try:
+        d = json.loads((SEAT_STAMPS / f"{slug}__pr-{n}.{head}").read_text())
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def _seat_alive(pid) -> bool:
+    """Same rule as the lib: a pid is the seat only while ps shows it running pr-review-agent.sh."""
+    if type(pid) is not int or pid <= 0:
+        return False
+    rc, out = run(["ps", "-o", "command=", "-p", str(pid)])
+    return rc == 0 and "pr-review-agent.sh" in (out or "")
+
+
+def _gate_state(pr: dict) -> str:
+    for c in pr.get("statusCheckRollup") or []:
+        if (c.get("context") or c.get("name")) == "kipi/reviewer-approved":
+            return (c.get("state") or c.get("conclusion") or "").upper()
+    return ""
+
+
+def _high_risk(slug: str, n: int) -> bool:
+    """review-tier.py's own classes on the PR's files; a failed read is not HIGH (nothing runs)."""
+    rc, out = run(GH + ["pr", "diff", str(n), "-R", slug, "--name-only"])
+    if rc != 0 or not (out or "").strip():
+        return False
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("review_tier_sweep", str(HERE / "review-tier.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return bool(mod.risk_classes([x for x in out.splitlines() if x.strip()]))
+
+
+SEAT_MAX_STARTS = 2   # review-risk-lib.sh MAX_STARTS: the two-start rule this sweep is bounded by
+
+
+def risk_sweep(listed: list, tgts: list, apply: bool) -> list:
+    """Every open fleet PR whose gate is held at its head while its second seat is dead or refused.
+
+    THE CONSUMER OF A HELD HEAD (ASK-7787). The risk hold's only other evaluator was a run of the
+    reviewer at that head, and none was scheduled: PR 1428 (seat REQUEST CHANGES under a later
+    primary APPROVE at 2616012f) read "waits on GitHub" every run, PR 1427 (seat refused at its cap,
+    approval demoted at 1b494733) cost a rung, and PR 1416 merged only because a lane ran the
+    reviewer by hand. So every run, for each such head, this runs the reviewer ONCE with
+    --gate-only: no model call, it posts the head's recorded approval through the one status
+    writer, whose risk hold restarts a dead seat (the lib's two-start rule) or makes a seat's
+    refusal stand. A no-verdict demotion is restored first, the way _second_seat_once does, only
+    while the seat has a start left. Keyed on the gating status not being success: gh's rollup
+    carries no description, so the "risk hold" text is not readable here.
+    """
+    out = []
+    for slug, pr in listed:
+        head = pr.get("headRefOid") or ""
+        n = pr.get("number")
+        # The hold posts PENDING over an approval; success is done, failure is a finding.
+        if not (head and n) or _gate_state(pr) != "PENDING":
+            continue
+        key = slug.replace("/", "_")
+        prim = REVIEWS / f"{key}__pr-{n}.verdict.json"
+        d = _record_at(prim, head)
+        if not d:
+            continue
+        held = d.get("verdict") in APPROVALS
+        demoted = _no_verdict_demotion(d) and d.get("primary_verdict") in APPROVALS
+        if not (held or demoted):
+            continue
+        st = _seat_stamp(slug, int(n), head)
+        # No stamp and no demotion: only a HIGH change has a seat to be absent. A NORMAL approval
+        # waiting on CI is not this sweep's (review-redrive.py and the reviewer own it).
+        if not st and not demoted and not _high_risk(slug, int(n)):
+            continue
+        starts = st.get("starts") if type(st.get("starts")) is int else (SEAT_MAX_STARTS if st else 0)
+        issue = issue_of_pr(pr.get("headRefName", ""), pr.get("title", "")) or f"PR #{n}"
+        if _seat_alive(st.get("pid")):
+            out.append(f"{issue}: PR #{n} held at {head[:10]}: second seat pid {st.get('pid')} still running; "
+                       "its verdict decides, this sweep looks again next run")
+            continue
+        if demoted and starts >= SEAT_MAX_STARTS:
+            continue          # the seat spent both starts here: the ladder's rungs own this cap
+        if demoted and _seat_answered(REVIEWS / "codex" / f"{key}__pr-{n}.verdict.json", head):
+            continue          # the seat answered here: no restore (the kick's own rule, see _seat_answered)
+        path = next((t.get("path") for t in tgts if t.get("slug") == slug and t.get("path")), "")
+        what = ("restore the held approval and re-run the gate" if demoted else "re-run the gate")
+        if not apply:
+            out.append(f"[dry] {issue}: PR #{n} held at {head[:10]}, seat start {starts} of "
+                       f"{SEAT_MAX_STARTS} and not running: would {what} (--gate-only, no model call)")
+            continue
+        if not path:
+            out.append(f"{issue}: PR #{n} held at {head[:10]}: no checkout path for {slug}; not re-run")
+            continue
+        if os.environ.get("PYTEST_CURRENT_TEST") and not os.environ.get("CAP_LADDER_REVIEWER"):
+            out.append("REFUSED under pytest: CAP_LADDER_REVIEWER not redirected (live reviewer)")
+            continue
+        if demoted:
+            restored = {k: v for k, v in d.items() if k not in ("verdict_from", "demoted_at")}
+            restored.update(verdict=d["primary_verdict"], stated=d["primary_verdict"],
+                            derived=d["primary_verdict"], review=d.get("primary_review") or d.get("review"),
+                            risk_restored_at=now().isoformat())
+            write_json(prim, restored)
+        log = STATE.parent / "reviews" / f"{key}-pr-{n}-gate-only.log"
+        argv = REVIEWER + [str(n), "--repo", path, "--post", "--gate-only"]
+        if issue.startswith("ASK-"):
+            argv += ["--issue", issue]
+        rc = run_logged(argv, log, dict(os.environ, KIPI_FLEET_API_KEYS="0"))
+        out.append(f"{issue}: PR #{n} held at {head[:10]}, seat start {starts} of {SEAT_MAX_STARTS} and not "
+                   f"running: {what} ran (rc {rc}, log {log}); the seat's verdict or the two-start rule "
+                   "ends the hold")
     return out
 
 
@@ -2669,6 +2795,8 @@ def main(argv=None) -> int:
     prs_by_issue, slug_by_pr = {}, {}
     listed = [(tg["slug"], pr) for tg in tgts for pr in open_prs(tg["slug"])]
     for line in carry_sweep(listed, tgts, args.apply):
+        say(line)
+    for line in risk_sweep(listed, tgts, args.apply):
         say(line)
     # BRANCH FIRST, TITLE SECOND (PR #913 round 1, finding 3): a newer PR whose
     # title mentions ASK-1 must never shadow ASK-1's own sana/ask-1 PR.
