@@ -115,7 +115,8 @@ def test_a_declared_status_failure_admits_a_title_that_looks_like_a_recovery():
     # separate no-consumer ruling this test is not about.
     v = gate.consumer_verdict("machine-health: Mac ok (was warn): pressure 1",
                               "Status: failure\nswap is still climbing", A2L)
-    assert v["ok"], v["reasons"]
+    # What a builder changes is a separate question, and this title answers it nowhere.
+    assert "not a failure" not in "; ".join(v["reasons"]), v["reasons"]
 
 
 def test_a_hand_filed_work_ticket_that_says_recovered_is_not_judged_by_text():

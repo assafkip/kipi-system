@@ -14,7 +14,10 @@ How rows get in, one way per door so no line is counted twice:
   * alert-to-linear.py already writes each refusal to noise.log. `ingest` copies the
     new ones and finds the file with that script's own source_emitter(). Only tagged
     rows count: an untagged row is routine progress that was never ticket-shaped.
-  * A cleanup pass calls `append` with action="canceled" and the ticket id.
+  * `ingest_closed` reads the tickets that did open and were then canceled or marked
+    duplicate, whoever closed them (this file's cleanup, triage, a person), and writes
+    one action="canceled" row for each the rule refuses. Nothing wrote those rows before
+    2026-12-22, so the report could not see a ticket that got through.
 
 Who reads it: `kipi useless-tickets`, and fleet-health-daily.py's useless-lines
 detector, which files one ticket per producer that keeps doing it."""
@@ -28,6 +31,7 @@ import importlib.util
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -47,6 +51,10 @@ MIN_LINES = 10
 #: A producer that stopped was fixed, or its cause passed. kipi-dispatch.sh raised 35
 #: and then none: a ticket for it would ask for work already done.
 STILL_RAISING_DAYS = 1
+#: The gate logs a line no `families` entry knows. That default would mute a new
+#: emitter's real failure for good, so one seen on two days is told to declare itself.
+UNDECLARED = "undeclared: no family"
+UNDECLARED_DAYS = 2
 
 _NOISE_ROW = re.compile(r"^(\d{9,}) \[(no-consumer|not-a-failure|no-builder)\] (.*)$")
 _TAG = re.compile(r"^\[([^\]]+)\]\s*")
@@ -146,9 +154,36 @@ def _alert_module():
     return mod
 
 
+def _module(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _gate():
+    return _module("exec_ticket_gate_for_ledger", HERE / "exec_ticket_gate.py")
+
+
+_CHIEF_KEY = re.compile(r"^chief-bot:\S+?:\s+")
+
+
+def _finder():
+    """source_emitter() over the fleet repos and chief, one search per distinct line."""
+    mod, rows = _alert_module(), _gate()._registry().get("producers") or []
+    extra = next((r.get("emitter_repos") for r in rows if r.get("id") == "alert-to-linear"), None)
+    found: dict = {}
+
+    def find(line):
+        if line not in found:
+            found[line] = mod.source_emitter(_CHIEF_KEY.sub("", line), extra)
+        return found[line]
+    return find
+
+
 def producer_of(line: str, find=None) -> str:
     """"kipi-system:kipi-dispatch.sh" for the script whose source holds these words."""
-    path = (find or _alert_module().source_emitter)(line)
+    path = (find or _finder())(line)
     if path and os.path.isabs(path):
         p = Path(path)
         root = next((d for d in p.parents if (d / ".git").exists()), None)
@@ -168,16 +203,6 @@ def ingest(find=None) -> int:
     except FileNotFoundError:
         return 0
     have = {_id(r) for r in read()}
-    if find is None:
-        found: dict = {}
-        mod = None
-
-        def find(line):
-            nonlocal mod
-            mod = mod or _alert_module()
-            if line not in found:
-                found[line] = mod.source_emitter(line)
-            return found[line]
     new = []
     for raw in text.splitlines():
         m = _NOISE_ROW.match(raw)
@@ -189,9 +214,194 @@ def ingest(find=None) -> int:
         job = _TAG.match(line)
         r = row("kipi", UNNAMED, line, f"{m.group(2)}: {why}", job=job.group(1) if job else None, at=int(m.group(1)))
         if _id(r) not in have:
+            find = find or _finder()
             r["producer"] = producer_of(line, find)
             new.append(r)
     return _write(new) if new else 0
+
+
+CLOSED_Q = """query($team: String!, $since: DateTimeOrDuration!, $after: String) {
+  issues(first: 50, after: $after, filter: { team: { key: { eq: $team } }, canceledAt: { gte: $since } }) {
+    pageInfo { hasNextPage endCursor }
+    nodes { identifier title description createdAt canceledAt attachments(first: 10) { nodes { url } } } } }"""
+OPEN_Q = """query($team: String!, $since: DateTimeOrDuration!, $after: String) {
+  issues(first: 50, after: $after, filter: { team: { key: { eq: $team } }, createdAt: { gte: $since },
+      state: { type: { in: ["triage", "backlog", "unstarted"] } } }) {
+    pageInfo { hasNextPage endCursor }
+    nodes { identifier title description createdAt attachments(first: 10) { nodes { url } }
+            comments(first: 50) { nodes { user { app } } } } } }"""
+
+
+def _pull(ln, query: str, days: float) -> list[dict]:
+    nodes, after = [], None
+    while True:
+        page = (ln.graphql(query, {"team": "ASK", "since": f"-P{int(days)}D", "after": after}) or {}).get("issues") or {}
+        nodes += page.get("nodes") or []
+        info = page.get("pageInfo") or {}
+        if not info.get("hasNextPage") or not info.get("endCursor"):
+            return nodes
+        after = info["endCursor"]
+
+
+def has_pr(issue: dict) -> bool:
+    return any("/pull/" in (a.get("url") or "") for a in ((issue.get("attachments") or {}).get("nodes") or []))
+
+
+_PRODUCER_LINE = re.compile(r"^producer: (\S+)", re.M)
+#: Chief's own work asks: a lesson to build, a build he asked for. Never alerts.
+_CHIEF_WORK = ("learned-lesson:", "sana-build")
+
+
+def door_of(issue: dict) -> str | None:
+    """Which alert door opened this ticket; None for work a session or a sweep filed."""
+    body = issue.get("description") or ""
+    if "Filed automatically by the fleet alert path" in body:
+        return "kipi"
+    if "Filed by the cloud health check" in body:
+        return "chief-cloud"
+    pid = _PRODUCER_LINE.search(body)
+    return "chief" if pid and not pid.group(1).startswith(_CHIEF_WORK) else None
+
+
+CHIEF_ROOT_ENV = "KIPI_CHIEF_RUNTIME"
+
+
+def _chief_rule():
+    root = Path(os.environ.get(CHIEF_ROOT_ENV) or Path.home() / ".local/state/chief/runtime/chief")
+    return _module("chief_ticket_rule", root / "chief" / "ticket_rule.py")
+
+
+def judge(issue: dict, gate=None, alerts=None, chief=None) -> dict | None:
+    """What the door that opened this ticket says about its line today: {door, line,
+    cause, verdict, key}. None when no alert door opened it. Chief's door adds what only
+    its run records know, so its own module answers for its lines."""
+    door = door_of(issue)
+    if not door:
+        return None
+    gate, title, body = gate or _gate(), issue.get("title") or "", issue.get("description") or ""
+    if door == "kipi":
+        line = gate.raw_line(title, body)
+        if "spillover sp-" in line[:80]:
+            return None
+        alerts = alerts or _alert_module()
+        d = gate.ticket_decision(line, exempt=alerts.budget_class(line) != "budgeted")
+        return {"door": door, "line": line, "cause": d["cause"], "verdict": d["verdict"], "key": d["key"]}
+    chief = chief or _chief_rule()
+    at = dt.datetime.fromisoformat(issue["createdAt"].replace("Z", "+00:00")) if issue.get("createdAt") else None
+    why = chief.refusal(gate, title, body, now=at, root=Path.home() / ".config")
+    return {"door": door, "line": title, "cause": why, "verdict": "log" if why else "file",
+            "key": chief.cause_key(gate, title)}
+
+
+def ingest_closed(ln=None, days: float = WINDOW_DAYS, find=None, judged=None) -> int:
+    """One row for each ticket that opened, was canceled, carries no PR, and that the rule
+    refuses today: a useless ticket that got through, with the file that raised it."""
+    alerts = _alert_module()
+    ln = ln or alerts._load_linear()
+    have = {_id(r) for r in read()}
+    todo = [i for i in _pull(ln, CLOSED_Q, days)
+            if ("ticket", i["identifier"]) not in have and not has_pr(i) and door_of(i)]
+    if not todo:
+        return 0
+    gate = _gate()
+    chief = _chief_rule() if judged is None and any(door_of(i) != "kipi" for i in todo) else None
+    new = []
+    for issue in todo:
+        j = judged(issue) if judged else judge(issue, gate, alerts, chief)
+        if j and j["verdict"] != "file":
+            find = find or _finder()
+            tag = _TAG.match(j["line"])
+            new.append(row(j["door"], producer_of(j["line"], find), j["line"], j["cause"],
+                           job=tag.group(1) if tag else None, ticket=issue["identifier"],
+                           action="canceled", at=issue.get("canceledAt")))
+    return _write(new) if new else 0
+
+
+def sync_closed() -> str:
+    """ingest_closed for the daily run and the report. A Linear outage is said, never
+    raised: the rows already on disk still print. Tests drive ingest_closed with a fake."""
+    if _in_test():
+        return ""
+    try:
+        ingest_closed()
+        return ""
+    except Exception as exc:
+        said = f"canceled tickets not read this time ({exc.__class__.__name__}: {str(exc)[:120]})"
+        print(f"useless-tickets: {said}", file=sys.stderr)
+        return said
+
+
+# --- cleanup: the open tickets the rule refuses today -----------------------
+
+CLOSED_TYPES = ("canceled", "duplicate", "completed")
+
+
+def _lanes() -> set[str]:
+    mod = _module("lane_mark_for_ledger", HERE / "lane-mark.py")
+    return {lane[0] for lane in mod.live_lanes(dt.datetime.now(dt.timezone.utc))}
+
+
+def cleanup_plan(issues: list[dict], lanes: set[str], judged=judge) -> dict:
+    """{cancel: [...], kept: [...]}. A ticket goes when its own door refuses its line
+    today, or when an older open ticket holds the same cause. Kept whatever the rule
+    says: one with a PR, a live lane, or a comment a person wrote."""
+    cancel, kept, first = [], [], {}
+    for issue in sorted(issues, key=lambda i: (i.get("createdAt") or "", i["identifier"])):
+        j = judged(issue)
+        if not j:
+            continue
+        cause = j["cause"] if j["verdict"] != "file" else ""
+        if not cause and j["key"]:
+            if j["key"] in first:
+                cause = f"same cause as {first[j['key']]}, which is open and holds it ({j['key']})"
+            else:
+                first[j["key"]] = issue["identifier"]
+        if not cause:
+            continue
+        r = {"ticket": issue["identifier"], "door": j["door"],
+             "line": " ".join(j["line"].split())[:300], "cause": cause}
+        people = [c for c in ((issue.get("comments") or {}).get("nodes") or [])
+                  if not (c.get("user") or {}).get("app", True)]
+        hold = ("it has a PR" if has_pr(issue) else "a lane is working it" if issue["identifier"] in lanes
+                else "a person commented" if people else "")
+        if hold:
+            kept.append({**r, "kept": hold})
+        else:
+            cancel.append(r)
+    return {"cancel": cancel, "kept": kept}
+
+
+STATE_Q = "query($id: String!) { issue(id: $id) { identifier state { name type } } }"
+
+
+def _close(ticket: str, why: str) -> str:
+    """linear-sync.py's own close verb: it comments first, refuses work in flight, and
+    writes the undo command on the ticket."""
+    r = subprocess.run([sys.executable, str(HERE / "linear-sync.py"), "close", ticket,
+                        "--source", "the ASK-7789 cleanup", "--reason", why, "--apply"],
+                       capture_output=True, text=True)
+    return "" if r.returncode == 0 else (r.stderr or r.stdout).strip()[-200:]
+
+
+def cleanup_apply(plan: dict, ln, close=_close) -> int:
+    """Cancel exactly the saved list, then read every one back. Safe to run again: a
+    ticket already closed is only read."""
+    left = []
+    for r in plan["cancel"]:
+        def state():
+            return (((ln.graphql(STATE_Q, {"id": r["ticket"]}) or {}).get("issue") or {}).get("state") or {})
+        now, said = state(), ""
+        if now.get("type") not in CLOSED_TYPES:
+            said = close(r["ticket"], "No builder can fix this line, so it is not a ticket "
+                         "(RULE-2026-12-21-NOUNBUILDABLE, ASK-7789).\n"
+                         f"Cause: {r['cause']}\nLine: `{r['line'].replace('`', chr(39))}`")
+            now = state()
+        print(f"{r['ticket']}  {now.get('name')}  {said}".rstrip())
+        if now.get("type") not in CLOSED_TYPES:
+            left.append(r["ticket"])
+    n = len(plan["cancel"])
+    print(f"{n - len(left)} of {n} read back closed" + (f"; still open: {', '.join(left)}" if left else ""))
+    return 1 if left else 0
 
 
 def shape(line: str) -> str:
@@ -214,6 +424,7 @@ def rank(rows: list[dict], days: float, now: dt.datetime | None = None) -> list[
                     "refused": sum(r.get("action") == "refused" for r in rs),
                     "canceled": sum(r.get("action") == "canceled" for r in rs),
                     "last": max(r["at"] for r in rs),
+                    "undeclared_days": len({r["at"][:10] for r in rs if UNDECLARED in (r.get("cause") or "")}),
                     "shapes": collections.Counter(shape(r.get("line") or "") for r in rs),
                     "causes": collections.Counter((r.get("cause") or "")[:90] for r in rs),
                     "jobs": sorted({str(r["job"]) for r in rs if r.get("job")})})
@@ -231,10 +442,27 @@ def findings(rows: list[dict] | None = None, now: dt.datetime | None = None) -> 
     fresh = _iso(now - dt.timedelta(days=STILL_RAISING_DAYS))
     out = []
     for r in rank(read() if rows is None else rows, WINDOW_DAYS, now):
-        if r["producer"].startswith(UNNAMED) or r["lines"] < MIN_LINES or r["last"] < fresh:
+        declare = r["undeclared_days"] >= UNDECLARED_DAYS
+        if r["producer"].startswith(UNNAMED) or r["last"] < fresh or not (declare or r["lines"] >= MIN_LINES):
             continue
         repo, _, path = r["producer"].partition(":")
         kinds = "\n".join(f"- `{s.replace('`', chr(39))}`" for s in sorted(r["shapes"])[:12])
+        if declare:
+            out.append({
+                "subject": r["producer"],
+                "title": f"{os.path.basename(path)} raises alerts it never declared, so they are only logged",
+                "body": (f"`{path}` in {repo} raises lines on more than one day that no `families` entry in "
+                         f"`q-system/.q-system/ticket-producers.json` knows. The door logs them and opens no "
+                         f"ticket (RULE-2026-12-21-NOUNBUILDABLE).\n\n"
+                         f"## Lines it raised\n{kinds}\n\n"
+                         f"## Action\nAdd one `families` entry per kind of line to "
+                         f"`q-system/.q-system/ticket-producers.json`: verdict `file` with `builds` naming the "
+                         f"file a builder changes, or `log` with why it is not work.\n\n"
+                         f"## Done when\n`q-system/.q-system/tests/test_ticket_decision.py` holds each line "
+                         f"above and is red without the entry."),
+                "volatile": f"\nNow: {r['lines']} lines in {WINDOW_DAYS} days.\n",
+            })
+            continue
         out.append({
             "subject": r["producer"],
             "title": f"{os.path.basename(path)} keeps raising alerts no builder can fix",
@@ -266,13 +494,29 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="kipi useless-tickets", description=__doc__.split("\n\n")[0])
     ap.add_argument("--days", type=float, default=WINDOW_DAYS, help=f"window (default {WINDOW_DAYS})")
     ap.add_argument("--json", action="store_true", help="the same ranking as JSON")
+    ap.add_argument("--cleanup-dry", metavar="FILE", help="save the open tickets the rule refuses today; change nothing")
+    ap.add_argument("--cleanup-apply", metavar="FILE", help="cancel exactly the tickets in FILE, then read each back")
+    ap.add_argument("--cleanup-days", type=int, default=60, help="how old an open ticket may be (default 60)")
     args = ap.parse_args(argv)
+    if args.cleanup_dry:
+        alerts, gate, chief = _alert_module(), _gate(), _chief_rule()
+        plan = cleanup_plan(_pull(alerts._load_linear(), OPEN_Q, args.cleanup_days), _lanes(),
+                            lambda i: judge(i, gate, alerts, chief))
+        Path(args.cleanup_dry).write_text(json.dumps(plan, indent=1, ensure_ascii=False), encoding="utf-8")
+        for r in plan["cancel"] + plan["kept"]:
+            print(f"{r['ticket']}  {r['door']:11}  {'KEPT, ' + r['kept'] + ': ' if r.get('kept') else ''}{r['cause'][:90]}")
+        print(f"{len(plan['cancel'])} to cancel, {len(plan['kept'])} kept, saved to {args.cleanup_dry}")
+        return 0
+    if args.cleanup_apply:
+        return cleanup_apply(json.loads(Path(args.cleanup_apply).read_text(encoding="utf-8")),
+                             _alert_module()._load_linear())
     ingest()
+    note = sync_closed()
     rows = read()
     if args.json:
         print(json.dumps(rank(rows, args.days), indent=1, ensure_ascii=False))
     else:
-        print(report(rows, args.days))
+        print(report(rows, args.days) + (f"\n{note}" if note else ""))
     return 0
 
 

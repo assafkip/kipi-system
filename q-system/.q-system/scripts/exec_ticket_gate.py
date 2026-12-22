@@ -387,7 +387,7 @@ def route(caller: str, text: str, path=None):
     out = {"producer": row.get("id"), "consumer": row.get("consumer"), "action": row.get("action"),
            "why": row.get("why", ""), "declare": row.get("declare"),
            "admission": row.get("admission"), "builds": row.get("builds"),
-           "emitters": row.get("emitters"), "emitter_repos": row.get("emitter_repos")}
+           "by_line": row.get("builds") == "named-in-message"}
     for rt in row.get("routes") or []:
         if re.search(route_regex(rt, reg), text or "", re.I | re.M):
             if rt.get("yields_to_defect") and names_defect(text):
@@ -453,6 +453,105 @@ def admission_problems(title: str, description: str, row: dict | None, path=None
     return []
 
 
+# ---------------------------------------------------------------------------
+# CAN A BUILDER FIX THIS LINE? One decision, for every door (ASK-7789).
+#
+# Founder, 2026-12-21, by voice: "I don't want any tickets. Created that can't
+# work. Uh, that no builder can fix. I don't understand why I would have those."
+#
+# WHY A DECLARED LIST AND NOT A WORD TEST. Three PRs asked "does this line name
+# something?", and the last version said yes when any fleet script held the
+# line's words. An alert always comes from a script, so on 2026-12-22 it said yes
+# to 48 of the 50 kipi lines it admitted, and to all 26 that no builder could
+# fix (rca-ask7789-ticket-rule-three-rounds-2026-12-22.md). Which lines ask for a
+# change is a fact about the emitter, so ticket-producers.json `families` states
+# it, each entry with the real tickets it came from. The default is a log line.
+#
+# Judged on the RAW line. The founder-route judge reads prose and drops code
+# fences, and the alert door puts its line in one: ASK-7882 ("run `nlm login`")
+# passed it and sat in the queue as work.
+# ---------------------------------------------------------------------------
+
+BUILD_RULE_ID = "RULE-2026-12-21-NOUNBUILDABLE"
+ALERT_ROW = "q-system/.q-system/scripts/alert-to-linear.py"
+UNDECLARED = "undeclared"
+_CRASH = re.compile(r"\bTraceback\b|\b[A-Z]\w*(?:Error|Exception): ")
+_MODULE_RUN = re.compile(r"\bpython3?\s+-m\s+[a-z_][\w.]*")
+_FENCED = re.compile(r"```\n(.*?)\n```", re.S)
+
+
+def names_code(text: str) -> bool:
+    """The line itself says what to change: a script, a failing function, an
+    exception or a python -m command. A log path, a job label, a PR number and a
+    commit are where to look, not what to change."""
+    text = _URL.sub(" ", text or "")
+    return bool(_DEFECT_FILE.search(text) or _DEFECT.search(text) or _CRASH.search(text)
+                or _MODULE_RUN.search(text))
+
+
+def ticket_decision(line: str, body: str = "", exempt: bool = False, path=None) -> dict:
+    """{verdict, family, cause, builds, key, say, ref, clears} for one raw line.
+
+    verdict: `file` (open or count on its ticket), `attach` (comment on the open
+    ticket `ref`), `founder` (tell him `say` once, no ticket) or `log`.
+    `exempt` is the caller's own always-file class (security, data loss, red main):
+    it skips the families, never the machine conditions.
+    An unreadable registry FILES the line: a broken rule must not mute the fleet.
+    """
+    out = {"verdict": "file", "family": None, "cause": "", "builds": None, "key": None,
+           "say": None, "ref": None, "clears": None}
+    try:
+        reg = _registry(path)
+        families = reg["families"]
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"exec-ticket-gate: ticket-producers.json families are unreadable "
+              f"({exc.__class__.__name__}: {exc}); filing, not judged", file=sys.stderr)
+        return {**out, "cause": "registry unreadable"}
+    r = route(ALERT_ROW, f"{line or ''}\n{body or ''}", path) or {}
+    if r.get("route") and not r.get("consumer"):
+        return {**out, "verdict": "log", "family": r["route"],
+                "cause": f"{r['route']}: {r.get('why') or 'no consumer works this shape'}"}
+    if r.get("route"):
+        # A route that sends work names the file its builder changes; the registry lint
+        # holds that at CI, and this holds a copy that skipped it.
+        return {**out, "family": r["route"], "builds": r.get("builds"), "verdict": "file" if r.get("builds") else "log",
+                "cause": f"route {r['route']}" + ("" if r.get("builds") else " names a consumer but no `builds` file")}
+    for f in families:
+        # An alarm that quotes a ticket's title ("Chief main is red in 30 tests") reads
+        # as the exempt class and is not one: 4 of the 12 critical-stall lines did.
+        if exempt and not f.get("over_exempt"):
+            continue
+        if not re.search(f["match"], line or "", re.I | re.M):
+            continue
+        if f.get("yields_to_defect") and names_defect(line):
+            continue
+        ref = re.findall(r"\bASK-\d+\b", _TICKET_PAREN.sub(" ", line)) if f["verdict"] == "attach" else []
+        return {**out, "verdict": f["verdict"], "family": f["id"], "builds": f.get("builds"),
+                "key": f.get("key"), "say": f.get("say"), "clears": f.get("clears"),
+                "ref": ref[0] if ref else None,
+                "cause": f"{f['id']}: {f.get('why') or 'a builder changes ' + str(f.get('builds'))}"}
+    if exempt:
+        return {**out, "family": "exempt", "builds": "named-in-line"}
+    adm = admission_problems(line, body, {"admission": "report"}, path)
+    if adm:
+        return {**out, "verdict": "log", "family": "not-a-failure", "cause": adm[0]}
+    if names_code(line):
+        return {**out, "family": "names-code", "builds": "named-in-line"}
+    return {**out, "verdict": "log", "family": UNDECLARED,
+            "cause": f"{UNDECLARED}: no family in ticket-producers.json says what a builder "
+                     f"changes for this line, and it names no code"}
+
+
+# "critical-stall (ASK-7452):" is the detector's own ticket, never the subject.
+_TICKET_PAREN = re.compile(r"\(ASK-\d+\)")
+
+
+def raw_line(title: str, description: str) -> str:
+    """The line as its emitter wrote it: the alert door keeps it in the ticket's fence."""
+    m = _FENCED.search(description or "") if is_machine_report(title, description or "") else None
+    return m.group(1) if m else title or ""
+
+
 def _route_fallbacks(r: dict, text: str, path=None) -> list:
     """The consumers after the route's own, in registry order.
 
@@ -503,7 +602,8 @@ def _unique_pairs(pairs) -> list:
     return out
 
 
-def consumer_verdict(title: str, description: str, caller: str, path=None) -> dict:
+def consumer_verdict(title: str, description: str, caller: str, path=None,
+                     line: str | None = None, exempt: bool = False) -> dict:
     """{ok, consumer, action, reasons, producer, declared}. A per-ticket
     declaration wins over the row's; a row that says declare: per-ticket (the
     hand-filed door) has no default, so the filer must write both lines.
@@ -524,6 +624,26 @@ def consumer_verdict(title: str, description: str, caller: str, path=None) -> di
     if r is None and c is None and a is None:
         return {"ok": True, "skipped": True, "reasons": []}
     r = r or {}
+    if r.get("route") == "registry-unreadable" and os.path.basename(caller or "") == os.path.basename(ALERT_ROW):
+        # An alert is a failure someone must see. The other doors still fail closed.
+        print("exec-ticket-gate: " + r["why"].replace("the consumer gate fails closed", "alert filed, not judged"),
+              file=sys.stderr)
+        return {"ok": True, "skipped": True, "reasons": []}
+    # A stopped route keeps its own refusal below, with the reason on record there.
+    if r.get("by_line") and not (r.get("route") and not r.get("consumer")):
+        try:
+            d = ticket_decision(raw_line(title, description) if line is None else line,
+                                description, exempt=exempt, path=path)
+        except Exception as exc:
+            # A crash in the rule is not a refusal: the alert files, loudly (PR #1405 r1).
+            print(f"exec-ticket-gate: the ticket decision failed ({exc.__class__.__name__}: {exc}); "
+                  f"filing, not judged", file=sys.stderr)
+            d = {"verdict": "file"}
+        if d["verdict"] != "file":
+            return {"ok": False, "consumer": None, "action": None,
+                    "reasons": [f"no builder target ({BUILD_RULE_ID}): {d['cause']}"],
+                    "producer": r.get("producer"), "route": d["family"], "declared": False,
+                    "decision": d}
     stopped_route = bool(r.get("route") and r.get("consumer") is None)
     if stopped_route:
         # A route that names no consumer is the ruling itself (disk-low): a
@@ -623,13 +743,14 @@ def founder_route_problems(title: str, description: str, transcript_path=None) -
 
 
 def ensure(title: str, description: str, check_hint: str = "", defect: bool = False,
-           caller: str | None = None) -> str:
+           caller: str | None = None, line: str | None = None, exempt: bool = False) -> str:
     """For scripts. Returns the description to file, or raises PlanTicketRefused
     (NoConsumerRefused when no consumer or action, RULE-2026-12-13-CONSUMER).
 
     `caller` defaults to the calling script's file, which names its row in
     ticket-producers.json; every filer already calls ensure() at its create.
     A plan shape always raises: a hint never launders a plan.
+    `line` and `exempt` are the alert door's: its raw line, and its always-file class.
     `check_hint` is a check the CALLER actually runs (the alert's repeat
     counter); it is appended only when the text names no check.
     `defect=True` is for machine filers of failures (alerts, spillover). Their
@@ -640,7 +761,8 @@ def ensure(title: str, description: str, check_hint: str = "", defect: bool = Fa
     v = check(title, description)
     if v["plan"]:
         raise PlanTicketRefused(refusal_text(v))
-    cv = consumer_verdict(title, description, caller if caller is not None else _caller_file())
+    cv = consumer_verdict(title, description, caller if caller is not None else _caller_file(),
+                          line=line, exempt=exempt)
     if not cv["ok"]:
         raise NoConsumerRefused(consumer_refusal_text(cv))
     fr = founder_route_problems(title, description)

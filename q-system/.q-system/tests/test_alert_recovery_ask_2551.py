@@ -8,8 +8,12 @@ module's PYTEST refusal is asserted too, so no test here can reach the board.
 import importlib.util
 import os
 import subprocess
+import sys
 
 import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from ticket_decision_double import every_line_files  # noqa: E402
 
 SCRIPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts")
 
@@ -84,10 +88,9 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("KIPI_LINEAR_QUEUE", str(tmp_path / "linear-queue.jsonl"))
     monkeypatch.setattr(mod, "_load_linear", lambda: fake)
     monkeypatch.setattr(mod, "_noise_log_path", lambda: str(tmp_path / "noise.log"))
-    # This suite tests failure and recovery pairing, not RULE-2026-12-21-NOUNBUILDABLE: its synthetic lines
-    # name no file, so the builder-target gate is held open here. The real gate
-    # runs in test_no_unbuildable_tickets.py.
-    monkeypatch.setattr(mod, "no_builder_target", lambda *a, **k: "")
+    # This suite tests failure and recovery pairing, not RULE-2026-12-21-NOUNBUILDABLE: so every line
+    # files here. The real decision runs in test_ticket_decision.py.
+    every_line_files(monkeypatch, mod)
     return fake
 
 

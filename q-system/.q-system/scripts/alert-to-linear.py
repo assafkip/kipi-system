@@ -1494,112 +1494,94 @@ def _gate():
 
 
 def no_consumer(message: str, fp: str = "") -> str:
-    """'' when this alert has a consumer and an action, else the refusal.
+    """'' when this alert opens a ticket, else the refusal. decision() is the
+    same answer with the parts a caller acts on (attach, founder)."""
+    return decision(message, fp)["refused"]
 
-    RULE-2026-12-13-CONSUMER (ASK-7043). Asked BEFORE the fingerprint lock, the
-    key lookup and the repeat path: a disk-low alert has nobody to work it, so
-    it opens no ticket and comments on none. The same consumer_verdict() runs
-    again inside ensure() at the create, so the two cannot disagree.
+
+def decision(message: str, fp: str = "") -> dict:
+    """{refused, verdict, ref, key, say, clears}: what this door does with the line.
+
+    RULE-2026-12-13-CONSUMER (ASK-7043) and RULE-2026-12-21-NOUNBUILDABLE. Asked
+    BEFORE the fingerprint lock, the key lookup and the repeat path: a disk-low
+    alert has nobody to work it, so it opens no ticket and comments on none. The
+    rule is the gate's (exec_ticket_gate.ticket_decision, called inside
+    consumer_verdict); ensure() asks it again at the create with the same raw
+    line, so the two cannot disagree. This file holds no rule of its own.
     """
-    v = _gate().consumer_verdict(title_for(message), _alert_description(message, fp),
-                                 os.path.abspath(__file__))
-    if not v["ok"]:
-        return "; ".join(v["reasons"])
     try:
-        return no_builder_target(message, fp)
+        v = _gate().consumer_verdict(title_for(message), _alert_description(message, fp),
+                                     os.path.abspath(__file__), line=message,
+                                     exempt=budget_class(message) != "budgeted")
     except Exception as exc:
         # PR #1405 review r1, major: a crash here must not read as a refusal or
-        # kill intake. Fail toward filing, said on stderr so the job log shows it:
-        # a broken second gate must not mute the fleet (the queue-depth rule).
-        print(f"alert-to-linear: builder-target check failed ({exc.__class__.__name__}: {exc}); "
-              f"judged on the consumer verdict alone", file=sys.stderr)
-        return ""
+        # kill intake. Fail toward filing, said on stderr so the job log shows it.
+        print(f"alert-to-linear: the ticket decision failed ({exc.__class__.__name__}: {exc}); "
+              f"filing, not judged", file=sys.stderr)
+        v = {"ok": True, "reasons": []}
+    d = v.get("decision") or {}
+    return {"refused": "" if v["ok"] else "; ".join(v["reasons"]),
+            "verdict": "file" if v["ok"] else d.get("verdict", "log"),
+            "ref": d.get("ref"), "key": d.get("key"), "say": d.get("say"), "clears": d.get("clears")}
 
 
-# RULE-2026-12-21-NOUNBUILDABLE (founder, 2026-12-21, by voice): "I don't want
-# any tickets. Created that can't work. Uh, that no builder can fix."
-#
-# why: the consumer check above proves the ROW names a consumer and an action,
-# and this row's action ("fixes the code path the alert names") is true only
-# when the alert names one. Measured 2026-12-22 (PR #1416, the verifier's replay
-# of 270 alert tickets since 2026-12-08, spillover aside, 27 of them ended in a
-# merged PR): this gate refuses 30, 18 of them already refused on origin/main;
-# the 12 this rule adds ended in 0 merged PRs. (r5 counted 250 and 12: its pull
-# capped descriptions at 3000 characters and keyed on the fingerprint marker,
-# and dropped 58 alert tickets.) A job, an exception, a file, a commit or PR, a fleet command, or
-# the emitter's own script is something a builder changes; a sentence is not.
-# The check that can fail is the caller's own: the fingerprint repeat counter
-# (ALERT_CHECK_HINT). Exempt classes still file (security, data loss, a red
-# main, the model-gate cap): those are pages through any gate by decision.
-_JOB = re.compile(r"\b(?:com|io)\.[a-z0-9][\w-]*\.[\w.-]+\b")
-_EXCEPTION = re.compile(r"\bTraceback\b|\b[A-Z]\w*(?:Error|Exception)\b")
-# r5: a commit or a PR is a git object a builder works (ASK-6878 named commit
-# e029c5e8 and PR #1011, and ended in merged PR #1095). A bare hex word is not
-# enough: the word "commit"/"sha" or "PR #" must name it.
-_GIT_OBJECT = re.compile(r"\b(?:commit|sha)\s+[0-9a-f]{7,40}\b|\bPR\s+#\d+\b", re.I)
-# r5: a fleet command the line tells a builder to run (ASK-7827: "Fix: python3 -m
-# chief.agent probe-cli") is code by name, the way a file path is.
-_COMMAND = re.compile(r"\bpython3?\s+-m\s+[a-z_][\w.]*")
+# THE FOUNDER ROUTE (ASK-7789). A condition only he can clear (an expired login to
+# his own account) is no builder's work and must not sit in the queue: ASK-7882 did,
+# while the daily podcast stayed paused. Chief owns every message to him, so this
+# door asks Chief's command to say one line and holds no send path of its own.
+# Chief records the key only after a delivered send and says it once per outage.
+_CHIEF_RUNTIME = os.path.expanduser("~/.local/state/chief/runtime/chief")
 
 
-def builder_targets(message: str) -> list:
-    """What in this line a builder would change: the code signals the
-    exec-ticket gate already reads (_exec_shape, ASK-6861), plus a launchd job
-    label or an exception. [] when it names none."""
-    g = _gate()
-    got = g._signals(g._CODE, g._URL.sub(" ", message or ""))
-    if _JOB.search(message or ""):
-        got.append("job")
-    if _EXCEPTION.search(message or ""):
-        got.append("exception")
-    if _GIT_OBJECT.search(message or ""):
-        got.append("git object")
-    if _COMMAND.search(message or ""):
-        got.append("command")
-    return got
+def _chief_alert(*args) -> tuple[int, str]:
+    # 15 s: slack-notify.sh gives this whole script 20.
+    env = os.environ.get("KIPI_CHIEF_RUNTIME")
+    if not env and "_pytest" in sys.modules:
+        raise RuntimeError("a test must set KIPI_CHIEF_RUNTIME or fake _chief_alert; the default messages a real person")
+    home = env or _CHIEF_RUNTIME
+    r = subprocess.run([os.path.join(home, ".venv", "bin", "python3"), "-m", "chief.telegram_out",
+                        "alert", *args], cwd=home, capture_output=True, text=True, timeout=15)
+    return r.returncode, (r.stdout.strip() or r.stderr.strip())[-300:]
+
+
+def _tell_founder(message: str, d: dict, now: float) -> tuple[int, str]:
+    """One plain line to him, never a ticket. A send that did not land exits
+    EXIT_FAILED, so the emitter's own log and retry still see it."""
+    try:
+        rc, said = _chief_alert("--key", d["key"], "--text", d["say"])
+    except Exception as exc:
+        rc, said = 1, f"{exc.__class__.__name__}: {exc}"
+    _log_noise(f"[founder] {message} :: {d['refused']}; chief: {said}", now)
+    if rc:
+        return EXIT_FAILED, f"founder line NOT delivered ({said}); no ticket opened: {title_for(message)}"
+    return EXIT_OK, f"founder told by Chief ({said}); no ticket opened: {title_for(message)}"
+
+
+def _attach(message: str, fp: str, ln, d: dict, now: float) -> tuple[int, str]:
+    """News about work a ticket already tracks goes on that ticket, once per
+    shape per quiet window. Measured 2026-12-22: 48 of 60 lines that should not
+    have opened a ticket repeated an open cause or pointed at existing work."""
+    ref = d["ref"]
+    logged = f"logged to {_noise_log_path()}: {title_for(message)}"
+    prior = _read_state(fp)
+    if prior.get("attached_at") and now - float(prior["attached_at"]) < REPEAT_COMMENT_AFTER_HOURS * 3600:
+        _log_noise(f"[attached] {message} :: {d['refused']}; {ref} has it", now)
+        return EXIT_OK, f"already on {ref}; {logged}"
+    try:
+        issue = (ln.graphql(ISSUE_STATE_QUERY, {"id": ref}) or {}).get("issue") or {}
+        if not ticket_is_open(issue):
+            _log_noise(f"[no-builder] {message} :: {d['refused']}; {ref} is closed", now)
+            return EXIT_OK, f"refused (no builder target, {ref} is closed), {logged}"
+        ln.graphql(COMMENT_CREATE, {"input": {"issueId": issue["id"], "body": f"```\n{message}\n```"}})
+    except Exception as exc:
+        return EXIT_FAILED, f"comment on {ref} failed ({exc}); NOT filed: {message}"
+    _write_state(fp, {**prior, "attached_at": now, "attached_to": ref})
+    _log_noise(f"[attached] {message} :: {d['refused']}; {ref} has it", now)
+    return EXIT_OK, f"commented on {ref}, opened no ticket: {title_for(message)}"
 
 
 _HERE_SCRIPTS = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.abspath(os.path.join(_HERE_SCRIPTS, "..", "..", ".."))
-
-
-def _fleet_stems() -> set:
-    """Script names (no extension) a builder of this checkout can change."""
-    out = set()
-    for d in (_HERE_SCRIPTS, _ROOT):
-        try:
-            names = os.listdir(d)
-        except OSError:
-            continue
-        out.update(os.path.splitext(n)[0] for n in names if n.endswith((".py", ".sh")))
-    return out
-
-
-def emitter_target(message: str, emitters: dict | None = None) -> str:
-    """The fleet script that raised this alert, or ''.
-
-    PR #1405 second seat, major: fleet stop-pages ("kipi dispatch: paused --
-    this checkout is behind origin/main", "pr-owner: ... decision", "critical-
-    stall (ASK-7452): ...") name no path, yet their emitter IS the file a
-    builder changes. The detector name resolves to that emitter: the registry's
-    `emitters` map first (names that are not file names, such as "reviewer"),
-    then a script whose name the detector spells ("kipi dispatch" ->
-    kipi-dispatch.sh, "critical-stall" -> critical-stall-alarm.py). A single
-    word counts only as a whole file name, so "kipi" alone matches nothing.
-    """
-    det = alert_detector(message)
-    for name, path in (emitters or {}).items():
-        if det == name or det.startswith(name + " "):
-            return path
-    stems = _fleet_stems()
-    words = det.split()
-    for k in range(len(words), 0, -1):
-        slug = "-".join(words[:k]).strip("-")
-        if not slug:
-            continue
-        if slug in stems or ("-" in slug and any(s.startswith(slug + "-") for s in stems)):
-            return slug
-    return ""
 
 
 # PR #1405 r5 (ASK-7789): the r4 gate refused ASK-7106 ("Fleet learning ...
@@ -1698,29 +1680,7 @@ def source_emitter(message: str, extra=None) -> str:
     return ""
 
 
-def no_builder_target(message: str, fp: str = "") -> str:
-    """'' when a builder has something to change for this alert, else why not."""
-    r = _gate().route(os.path.abspath(__file__),
-                      f"{title_for(message)}\n{_alert_description(message, fp)}") or {}
-    if r.get("route"):
-        # A route that sends work names the file its builder changes; the
-        # registry lint holds that at CI, and this holds a copy that skipped it.
-        if r.get("consumer") and not r.get("builds"):
-            return (f"no builder target: route {r['route']} names a consumer but no `builds` "
-                    f"file (RULE-2026-12-21-NOUNBUILDABLE)")
-        return ""
-    if r.get("builds") != "named-in-message" or budget_class(message) != "budgeted":
-        return ""
-    if (builder_targets(message) or emitter_target(message, r.get("emitters"))
-            or source_emitter(message, r.get("emitter_repos"))):
-        return ""
-    return ("no builder target: the alert names no file, script, function, launchd job, "
-            "exception, commit, PR or command a builder would change, and no fleet script "
-            "raised it "
-            "(RULE-2026-12-21-NOUNBUILDABLE)")
-
-
-def _exec_shape(title: str, description: str, check_hint: str) -> str:
+def _exec_shape(title: str, description: str, check_hint: str, message: str | None = None) -> str:
     """The execution-ticket check every filer runs before a create (ASK-6861).
 
     One rule, owned by exec_ticket_gate.py and loaded by path, so this filer and
@@ -1730,7 +1690,8 @@ def _exec_shape(title: str, description: str, check_hint: str) -> str:
     caller records the create as failed, never silently dropped.
     """
     return _gate().ensure(title, description, check_hint=check_hint, defect=True,
-                          caller=os.path.abspath(__file__))
+                          caller=os.path.abspath(__file__), line=message,
+                          exempt=budget_class(message or title) != "budgeted")
 
 
 ALERT_CHECK_HINT = ("after the fix merges, this alert's fingerprint does not fire again; "
@@ -2064,7 +2025,7 @@ def _digest(message: str, fp: str, ln, now: float, reason: str,
                         f"<!-- kipi-alert-fingerprint: {key} -->"),
                 }
                 payload["description"] = _exec_shape(payload["title"], payload["description"],
-                                                     ALERT_CHECK_HINT)
+                                                     ALERT_CHECK_HINT, message)
                 label_ids = _label_ids(ln, nodes[0]["id"], [OWNER_LABEL, TRIAGE_LABEL],
                                        unresolved_labels)
                 if label_ids:
@@ -2347,8 +2308,14 @@ def file_alert(message: str, now: float | None = None) -> tuple[int, str]:
         _log_noise(message, now)
         return EXIT_OK, f"suppressed (noise, logged not filed): {title_for(message)}"
     fp = fingerprint(message)
-    why = no_consumer(message, fp)
-    if why:
+    d = decision(message, fp)
+    why = d["refused"]
+    if d["clears"]:
+        with contextlib.suppress(Exception):
+            _chief_alert("--clear", "--key", d["clears"])
+    if d["verdict"] == "founder":
+        return _tell_founder(message, d, now)
+    if why and d["verdict"] != "attach":
         # Logged, never dropped: noise.log is this path's own local record of
         # every alert it chose not to file. EXIT_OK like noise, so a caller's
         # halt branch does not turn a ruled-out ticket into a failure page.
@@ -2376,6 +2343,8 @@ def file_alert(message: str, now: float | None = None) -> tuple[int, str]:
         return EXIT_NO_KEY, f"no Linear key configured ({exc}); NOT filed: {message}"
 
     with _fingerprint_lock(fp) as held:
+        if d["verdict"] == "attach":
+            return _attach(message, fp, ln, d, now)
         return _file_alert_serialized(message, fp, ln, now, may_create=held)
 
 
@@ -2554,7 +2523,7 @@ def _create_own_ticket(message: str, fp: str, ln, now: float) -> tuple[int, str]
             "description": _alert_description(message, fp),
         }
         payload["description"] = _exec_shape(payload["title"], payload["description"],
-                                             ALERT_CHECK_HINT)
+                                             ALERT_CHECK_HINT, message)
         # BOTH labels, and `needs-triage` only on a ticket being CREATED. A
         # repeat lands in the branch above and never reaches here, so re-marking
         # an issue a human already routed is structurally impossible rather than

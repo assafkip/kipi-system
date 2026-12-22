@@ -15,6 +15,9 @@ import time
 
 import pytest
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from ticket_decision_double import every_line_files  # noqa: E402
+
 SCRIPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts")
 
 
@@ -216,7 +219,7 @@ def isolated_state(tmp_path, monkeypatch):
     # These tests cover routing, the repeat path and the retry queue, not
     # RULE-2026-12-21-NOUNBUILDABLE: their synthetic lines name no file, so the
     # builder-target gate is held open. The real gate runs in test_no_unbuildable_tickets.py.
-    monkeypatch.setattr(mod, "no_builder_target", lambda *a, **k: "")
+    every_line_files(monkeypatch, mod)
     return tmp_path
 
 
@@ -815,7 +818,7 @@ def no_registry_env(monkeypatch, tmp_path):
     # These tests cover routing, the repeat path and the retry queue, not
     # RULE-2026-12-21-NOUNBUILDABLE: their synthetic lines name no file, so the
     # builder-target gate is held open. The real gate runs in test_no_unbuildable_tickets.py.
-    monkeypatch.setattr(mod, "no_builder_target", lambda *a, **k: "")
+    every_line_files(monkeypatch, mod)
     return empty_home
 
 

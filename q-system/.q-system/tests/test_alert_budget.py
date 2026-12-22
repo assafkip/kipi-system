@@ -13,8 +13,12 @@ reach ~/.cache/kipi or the real board.
 # Holds memory note ticket-creation-is-the-backlog-problem (ASK-7149): a bot's filing is capped in code, not by an instruction.
 import importlib.util
 import os
+import sys
 
 import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from ticket_decision_double import every_line_files  # noqa: E402
 
 SCRIPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts")
 SCRIPT = os.environ.get("KIPI_ALERT_SCRIPT_UNDER_TEST",
@@ -81,10 +85,9 @@ class StubLinear:
 @pytest.fixture
 def stub(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "_state_dir", lambda: str(tmp_path))
-    # This suite tests the intake budget and the digest, not RULE-2026-12-21-NOUNBUILDABLE: its synthetic lines
-    # name no file, so the builder-target gate is held open here. The real gate
-    # runs in test_no_unbuildable_tickets.py.
-    monkeypatch.setattr(mod, "no_builder_target", lambda *a, **k: "")
+    # This suite tests the intake budget and the digest, not RULE-2026-12-21-NOUNBUILDABLE: so every line
+    # files here. The real decision runs in test_ticket_decision.py.
+    every_line_files(monkeypatch, mod)
     monkeypatch.setenv("KIPI_LINEAR_QUEUE", str(tmp_path / "linear-queue.jsonl"))
     monkeypatch.setenv("KIPI_ALERT_LOCK_WAIT_SECONDS", "2")
     fake = StubLinear()

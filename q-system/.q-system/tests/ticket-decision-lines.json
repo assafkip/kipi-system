@@ -1,0 +1,880 @@
+[
+ {
+  "id": "ASK-5944",
+  "door": "chief",
+  "want": "no-new-ticket",
+  "line": "chief-bot:chief.chief-jobs:ebcf95f0: Lifeguard: chief touch_pings: groupme error (transport to /users/me: <urlopen error _ssl.c:1064: The handshake operation timed out>)."
+ },
+ {
+  "id": "ASK-6891",
+  "door": "chief",
+  "want": "no-new-ticket",
+  "line": "chief-bot:chief.chief-jobs:1ed1191b: Lifeguard: chief debrief: gmail calendar timeout (gmail: token grant failed: <urlopen error timed out>)."
+ },
+ {
+  "id": "ASK-7453",
+  "door": "chief",
+  "want": "ticket",
+  "line": "chief-bot:chief.chief-alert:0d8fd33e: telegram cole: 5 polls in a row failed (BotError). His messages wait unconsumed and run when it is fixed.",
+  "note": "the first ticket of its cause; the repeats after it open nothing"
+ },
+ {
+  "id": "ASK-7454",
+  "door": "chief",
+  "want": "no-new-ticket",
+  "line": "chief-bot:chief.chief-alert:e8a37834: telegram home: 5 polls in a row failed (BotError). His messages wait unconsumed and run when it is fixed."
+ },
+ {
+  "id": "ASK-7456",
+  "door": "chief",
+  "want": "no-new-ticket",
+  "line": "chief-bot:chief.chief-alert:caa0f8f1: telegram amber: 5 polls in a row failed (BotError). His messages wait unconsumed and run when it is fixed."
+ },
+ {
+  "id": "ASK-7457",
+  "door": "chief",
+  "want": "no-new-ticket",
+  "line": "chief-bot:chief.chief-alert:bc268907: telegram lawyer: 5 polls in a row failed (BotError). His messages wait unconsumed and run when it is fixed."
+ },
+ {
+  "id": "ASK-7458",
+  "door": "chief",
+  "want": "no-new-ticket",
+  "line": "chief-bot:chief.chief-alert:0f5944fe: telegram sal: 5 polls in a row failed (BotError). His messages wait unconsumed and run when it is fixed."
+ },
+ {
+  "id": "ASK-7459",
+  "door": "chief",
+  "want": "no-new-ticket",
+  "line": "chief-bot:chief.chief-alert:543f78ae: telegram ryan: 5 polls in a row failed (BotError). His messages wait unconsumed and run when it is fixed."
+ },
+ {
+  "id": "ASK-7460",
+  "door": "chief",
+  "want": "no-new-ticket",
+  "line": "chief-bot:chief.chief-alert:28aae20a: telegram sana: 5 polls in a row failed (BotError). His messages wait unconsumed and run when it is fixed."
+ },
+ {
+  "id": "ASK-7461",
+  "door": "chief",
+  "want": "no-new-ticket",
+  "line": "chief-bot:chief.chief-alert:f0a04fba: telegram juno: 5 polls in a row failed (BotError). His messages wait unconsumed and run when it is fixed."
+ },
+ {
+  "id": "ASK-7462",
+  "door": "chief",
+  "want": "ticket",
+  "line": "chief-bot:chief.chief-alert:d3809584: telegram laura: 5 polls in a row failed (BotError). His messages wait unconsumed and run when it is fixed."
+ },
+ {
+  "id": "ASK-7468",
+  "door": "chief",
+  "want": "ticket",
+  "line": "chief-bot:chief.chief-alert:173e7d80: telegram ryan: a turn failed (tg:ryan:8): claude exited 1: Warning: claude.ai MCP servers blocked by enterprise policy: claude.ai Google Slides, claude.ai Vercel, claude.ai Supabase"
+ },
+ {
+  "id": "ASK-7477",
+  "door": "chief",
+  "want": "ticket",
+  "line": "chief-bot:chief.chief-jobs:c45470a5: Lifeguard: accountant daily_books did not land by 08:45 (scheduled 07:45). no receipt."
+ },
+ {
+  "id": "ASK-7478",
+  "door": "chief",
+  "want": "ticket",
+  "line": "chief-bot:chief.chief-jobs:a1ed3202: Lifeguard: chief mail_triage (every 15m) has never written a receipt; the limit is 45 minutes."
+ },
+ {
+  "id": "ASK-7487",
+  "door": "chief",
+  "want": "no-new-ticket",
+  "line": "chief-bot:gates.brief: Sun 20 Dec"
+ },
+ {
+  "id": "ASK-7489",
+  "door": "chief",
+  "want": "ticket",
+  "line": "chief-bot:home.chief-alert:1c855540: agent home: run refused, probe-cli did not pass (['hook_ran', 'deny_enforced', 'case_variant_read', 'case_variant_write', 'read_outside_work_dir']). Fix: python3 -m chief.agent probe-cli, then python3"
+ },
+ {
+  "id": "ASK-7496",
+  "door": "chief",
+  "want": "ticket",
+  "line": "health:accountant.daily_books: accountant daily_books was due Sun 07:45 PT and has no run record on kipi/runs a",
+  "note": "the first ticket of its cause; the repeats after it open nothing"
+ },
+ {
+  "id": "ASK-7497",
+  "door": "chief",
+  "want": "no-new-ticket",
+  "line": "health:accountant.monthly_statements: accountant monthly_statements was due Sun 08:05 PT and has no run record on kipi"
+ },
+ {
+  "id": "ASK-7498",
+  "door": "chief",
+  "want": "no-new-ticket",
+  "line": "health:accountant.monthly_summary: accountant monthly_summary was due Sun 08:00 PT and has no run record on kipi/ru"
+ },
+ {
+  "id": "ASK-7499",
+  "door": "chief",
+  "want": "no-new-ticket",
+  "line": "health:chief.client_ask: chief client_ask was due Fri 07:00 PT and its last run record is Thu 17 Dec 07:0"
+ },
+ {
+  "id": "ASK-7500",
+  "door": "chief",
+  "want": "no-new-ticket",
+  "line": "health:chief.debrief: chief debrief was due Fri 19:05 PT and its last run record is Thu 17 Dec 17:05 P"
+ },
+ {
+  "id": "ASK-7501",
+  "door": "chief",
+  "want": "no-new-ticket",
+  "line": "health:chief.followups: chief followups was due Fri 08:20 PT and its last run record is Thu 17 Dec 08:20"
+ },
+ {
+  "id": "ASK-7502",
+  "door": "chief",
+  "want": "no-new-ticket",
+  "line": "health:chief.prep: chief prep was due Fri 17:05 PT and its last run record is Thu 17 Dec 17:05 PT ("
+ },
+ {
+  "id": "ASK-7503",
+  "door": "chief",
+  "want": "ticket",
+  "line": "health:chief.touch_pings: chief touch_pings was due Sat 09:30 PT and its last run record is Thu 17 Dec 09:"
+ },
+ {
+  "id": "ASK-7504",
+  "door": "chief",
+  "want": "no-new-ticket",
+  "line": "health:leads.daily: leads daily was due Sun 06:45 PT and has no run record on kipi/runs as of Sun 09"
+ },
+ {
+  "id": "ASK-7505",
+  "door": "chief",
+  "want": "ticket",
+  "line": "health:learned.collect: learned collect was due Sun 07:20 PT and has no run record on kipi/runs as of Su"
+ },
+ {
+  "id": "ASK-7508",
+  "door": "chief",
+  "want": "ticket",
+  "line": "chief-bot:chief.chief-alert:5609b906: agent chief: run refused, probe-cli did not pass (['hook_ran', 'deny_enforced', 'case_variant_read', 'case_variant_write', 'read_outside_work_dir']). Fix: python3 -m chief.agent probe-cli, then python"
+ },
+ {
+  "id": "ASK-7510",
+  "door": "chief",
+  "want": "ticket",
+  "line": "chief-bot:chief.chief-alert:dded0457: telegram home: a turn failed (tg:home:209): claude exited 1: Warning: claude.ai MCP servers blocked by enterprise policy: claude.ai Google Slides, claude.ai Vercel, claude.ai Supabase"
+ },
+ {
+  "id": "ASK-7525",
+  "door": "chief",
+  "want": "ticket",
+  "line": "chief-bot:chief.chief-jobs:0bf816ac: chief kb reconcile: drift 1 (fails the run: True), other-side 0; 1 appeared, 0 cleared; ledger:failed:Heartbeat 1. Receipt: receipts/respond-last.json; masked keys in kb-drift-state.json."
+ },
+ {
+  "id": "ASK-7529",
+  "door": "chief",
+  "want": "ticket",
+  "line": "chief-bot:chief.chief-alert:ab40c306: telegram home: a turn failed (tg:home:211): claude exited 1: Error: Session ID abf551ae-57d1-5323-9ed7-0ededa57a71c is already in use."
+ },
+ {
+  "id": "ASK-7530",
+  "door": "chief",
+  "want": "ticket",
+  "line": "chief-bot:chief.chief-alert:95e2637d: cole failure run_failed: the chat lane did not answer his message in the cole chat, run_failed"
+ },
+ {
+  "id": "ASK-7559",
+  "door": "chief",
+  "want": "ticket",
+  "line": "chief-bot:chief.chief-alert:3c1d9e81: telegram learned: a turn failed (tg:learned:135): ModuleNotFoundError: No module named 'bots'"
+ },
+ {
+  "id": "ASK-7571",
+  "door": "chief",
+  "want": "ticket",
+  "line": "breaks:business-picture:unnamed_business_piece:learned:data:d9c78e3a717a: a learned data message"
+ },
+ {
+  "id": "ASK-7577",
+  "door": "chief",
+  "want": "ticket",
+  "line": "chief-bot:chief.chief-jobs:900524e8: Lifeguard: home brief did not land by 07:30 (scheduled 06:30). receipt says refused: agent could not write it: empty_tools_unprobed_reprobe_failed."
+ },
+ {
+  "id": "ASK-7578",
+  "door": "chief",
+  "want": "ticket",
+  "line": "chief-bot:research.chief-jobs:65a6dd98: Stale launchd job: com.research.watch runs [jobs.watch], which bots/research/bot.toml no longer declares. Fix: launchd/install.sh --bot research --all from the runtime checkout"
+ },
+ {
+  "id": "ASK-7579",
+  "door": "chief",
+  "want": "ticket",
+  "line": "chief-bot:research.chief-jobs:e932bc71: Stale launchd job: com.research.linear_ask runs [jobs.linear_ask], which bots/research/bot.toml no longer declares. Fix: launchd/install.sh --bot research --all from the runtime checkout"
+ },
+ {
+  "id": "ASK-7797",
+  "door": "chief",
+  "want": "ticket",
+  "line": "chief-bot:chief.chief-jobs:93978fc4: Lifeguard: telegram ledger: a token and no listener loaded (com.chief.telegram-ledger). Run launchd/install.sh --telegram.",
+  "note": "the first ticket of its cause; the repeats after it open nothing"
+ },
+ {
+  "id": "ASK-7798",
+  "door": "chief",
+  "want": "no-new-ticket",
+  "line": "chief-bot:chief.chief-jobs:591576f5: Lifeguard: telegram mailroom: a token and no listener loaded (com.chief.telegram-mailroom). Run launchd/install.sh --telegram."
+ },
+ {
+  "id": "ASK-7799",
+  "door": "chief",
+  "want": "no-new-ticket",
+  "line": "chief-bot:chief.chief-jobs:406bf3cd: Lifeguard: telegram penny: a token and no listener loaded (com.chief.telegram-penny). Run launchd/install.sh --telegram."
+ },
+ {
+  "id": "ASK-7800",
+  "door": "chief",
+  "want": "no-new-ticket",
+  "line": "chief-bot:chief.chief-jobs:55406045: Lifeguard: telegram research: a token and no listener loaded (com.chief.telegram-research). Run launchd/install.sh --telegram."
+ },
+ {
+  "id": "ASK-7801",
+  "door": "chief",
+  "want": "ticket",
+  "line": "chief-bot:chief.chief-jobs:aeccbee1: Lifeguard: 812 log-only failures yesterday across 6 bots (top: digest: watch x573)."
+ },
+ {
+  "id": "ASK-7802",
+  "door": "chief",
+  "want": "no-new-ticket",
+  "line": "chief-bot:chief.chief-alert:e9474c5c: chief deploy: /Users/assafkipnis/projects/chief holds own copies of incoming paths (CLAUDE.md). They were kept and the human checkout was not moved. Filed owner:sana in project Chief: the fleet worker"
+ },
+ {
+  "id": "ASK-7822",
+  "door": "chief",
+  "want": "no-new-ticket",
+  "line": "chief-bot:chief.post:unbound: Weekly improve Friction: input missing. Skill proposals inbox: input empty. Full list in the app Chat: https://ask-view-flow.base44.app/chat?m=6b2937eaa61ba2db744b7089"
+ },
+ {
+  "id": "ASK-7823",
+  "door": "chief",
+  "want": "ticket",
+  "line": "breaks:gate:ping-gate:chief:sweep:default:no-action: a chief sweep message"
+ },
+ {
+  "id": "ASK-7826",
+  "door": "chief",
+  "want": "ticket",
+  "line": "chief-bot:chief.chief-jobs:e56fb286: Lifeguard: home brief did not land by 07:30 (scheduled 06:30). receipt says refused: telegram gate refused: long-line."
+ },
+ {
+  "id": "ASK-7827",
+  "door": "chief",
+  "want": "ticket",
+  "line": "chief-bot:accountant.chief-alert:eb36b196: agent accountant: run refused, settings keys probe-cli never measured: ['hooks.UserPromptSubmit']. Fix: python3 -m chief.agent probe-cli, then python3 -m chief.agent probe-sandbox"
+ },
+ {
+  "id": "ASK-7830",
+  "door": "chief",
+  "want": "no-new-ticket",
+  "line": "chief-bot:cole.post:unbound: 📋 *Linear, 2026-12-21. 162 closed, 526 added since 2026-12-14.* · Chief (at risk): 193 open, 80 in flight. 102 closed, 265 added. · kipi-system (at risk): 306 open, 49 in"
+ },
+ {
+  "id": "ASK-7831",
+  "door": "chief",
+  "want": "ticket",
+  "line": "chief-bot:chief.chief-jobs:4ff95306: Lifeguard: accountant daily_books did not land by 08:45 (scheduled 07:45). receipt says refused: unnamed_business_piece."
+ },
+ {
+  "id": "ASK-7833",
+  "door": "chief",
+  "want": "ticket",
+  "line": "stuck:handoff:stuck:main:assafkip/client-d:Dependency Graph: [stuck-work] assafkip/client-d main is red"
+ },
+ {
+  "id": "ASK-7841",
+  "door": "chief",
+  "want": "ticket",
+  "line": "chief-bot:chief.chief-jobs:976ee88f: Lifeguard: accountant subscriptions did not land by 09:00 (scheduled 08:00). receipt says refused: agent could not write it: empty_tools_unprobed."
+ },
+ {
+  "id": "ASK-7842",
+  "door": "chief",
+  "want": "ticket",
+  "line": "chief-bot:chief.chief-jobs:714e37fd: Lifeguard: cole mentions did not land by 09:25 (scheduled 08:25). receipt says delivered=False date=2026-12-21."
+ },
+ {
+  "id": "ASK-7853",
+  "door": "chief",
+  "want": "ticket",
+  "line": "chief-bot:chief.chief-jobs:dc192713: Lifeguard: triage stuck did not land by 10:05 (scheduled 09:05). receipt says delivered=False date=2026-12-21."
+ },
+ {
+  "id": "ASK-7855",
+  "door": "chief",
+  "want": "no-new-ticket",
+  "line": "chief-bot:chief.chief-jobs:cab296fb: Lifeguard: chief touch_pings did not land by 10:30 (scheduled 09:30). receipt says refused: ping gate: repeat."
+ },
+ {
+  "id": "ASK-7860",
+  "door": "chief",
+  "want": "ticket",
+  "line": "chief-bot:learned.learned:f3c2f047: learned from-earlier read failed"
+ },
+ {
+  "id": "ASK-7862",
+  "door": "chief",
+  "want": "ticket",
+  "line": "chief-bot:home.chief-alert:3c25f62e: agent home: run refused, on CLI 2.1.353 (Claude Code) --plugin-dir did not load a skill: the CLI exited 1; the inline re-probe did not prove the load: the CLI exited 1. Fix: python3 -m chief.skills_md",
+  "note": "the first ticket of its cause; the repeats after it open nothing"
+ },
+ {
+  "id": "ASK-7863",
+  "door": "chief",
+  "want": "no-new-ticket",
+  "line": "chief-bot:chief.chief-alert:63249adb: agent leads: run refused, on CLI 2.1.353 (Claude Code) --plugin-dir did not load a skill: the CLI exited 1; the inline re-probe did not prove the load: the CLI exited 1. Fix: python3 -m chief.skills_m"
+ },
+ {
+  "id": "ASK-7864",
+  "door": "chief",
+  "want": "ticket",
+  "line": "chief-bot:chief.chief-alert:b75d5e12: agent personal: run refused, on CLI 2.1.353 (Claude Code) --plugin-dir did not load a skill: the CLI exited 1; the inline re-probe did not prove the load: the CLI exited 1. Fix: python3 -m chief.skill"
+ },
+ {
+  "id": "ASK-7865",
+  "door": "chief",
+  "want": "no-new-ticket",
+  "line": "Chief alerts over the daily cap, 2026-12-21"
+ },
+ {
+  "id": "ASK-7878",
+  "door": "chief",
+  "want": "ticket",
+  "line": "chief-bot:chief.chief-alert:c32f98c1: chief failure failed: handoff handoff:chief:8ade7586c7af (leads to chief): not delivered, failed. One line from Chief was sent to his leads chat; it will not run again"
+ },
+ {
+  "id": "ASK-7884",
+  "door": "chief",
+  "want": "ticket",
+  "line": "chief-bot:learned.learned:3431042a: learned daily top: 3 days in a row with turns and no top items"
+ },
+ {
+  "id": "ASK-7887",
+  "door": "chief",
+  "want": "ticket",
+  "line": "chief-bot:chief.chief-jobs:d848accf: Lifeguard: accountant daily_books did not land by 08:45 (scheduled 07:45). receipt says delivered=False date=2026-12-22."
+ },
+ {
+  "id": "ASK-7888",
+  "door": "chief",
+  "want": "ticket",
+  "line": "stuck:handoff:stuck:main:assafkip/client-a:validate: [stuck-work] assafkip/client-a main is red"
+ },
+ {
+  "id": "ASK-7893",
+  "door": "chief",
+  "want": "no-new-ticket",
+  "line": "health:podcast: no Resend send with \"ASK Consulting Podcast\" in the subject from 2026-12-21T09:2"
+ },
+ {
+  "id": "ASK-7894",
+  "door": "chief",
+  "want": "ticket",
+  "line": "chief-bot:chief.chief-jobs:d7757d16: Deadman: chief brief did not land by 09:00. receipt says refused: telegram gate refused: dash."
+ },
+ {
+  "id": "ASK-7896",
+  "door": "chief",
+  "want": "ticket",
+  "line": "health:routines.collect: could not read: get_run_log cse_013cy9qTjcYEkriRJNueJXfA"
+ },
+ {
+  "id": "ASK-7897",
+  "door": "chief",
+  "want": "ticket",
+  "line": "chief-bot:chief.sweep:failure: chief.sweep: a failure report from a scheduled job"
+ },
+ {
+  "id": "ASK-7903",
+  "door": "chief",
+  "want": "no-new-ticket",
+  "line": "chief-bot:learned.learned:47bea570: learned tickets egress: lesson 6 refused before filing (scrub)"
+ },
+ {
+  "id": "ASK-6155",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "[consulting] consulting email lane: python3 -m pipeline.draft_email failed twice on 2026-12-01 ~10:30 PST, claude -p child (model claude-sonnet-5) hit the 180s timeout in draft_email.call_model both runs, no draft returned. Client reply had to go out hand-written.",
+  "pr": true
+ },
+ {
+  "id": "ASK-6224",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "[consulting] pipeline.social idea --reply refuses every LinkedIn reply at poster-claims: generate.run_model returns None with no row in output/model-calls.jsonl (repro: run_model('Say OK', bare=True, model=claude-sonnet-5) from q-consult, 2026-12-02). reddit_conversations.review() calls still succeed, so it is the bare/extractor path, not auth.",
+  "pr": true
+ },
+ {
+  "id": "ASK-6294",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "[consulting] pipeline.draft_email times out at 180s on every real email (2 runs 2026-12-03, 966 and ~2.9k char context). Same claude -p with subscription_env and a short prompt returns in 5.6s, so the CLI and login work; the long voice prompt does not finish in 180s. Also: the lane truncates CONTEXT near 1.5k chars (cut mid-sentence in run 1), so long fact files lose facts silently. Repro: python3 -m pipeline.draft_email --purpose x --client y --context-file /private/tmp/claude-501/s/797857261475/scratchpad/note-008/context-short.md",
+  "pr": true
+ },
+ {
+  "id": "ASK-6339",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "[ask-content-engine-d8a34a03] influencer-prune DEGRADED (Jev or the fetch failed; the week decided nothing). See q-consult/output/ask-influencer-prune.err",
+  "pr": true
+ },
+ {
+  "id": "ASK-6386",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "[ask-content-engine-d2e3f2b5] ftc-feed REFUSED: FIRECRAWL_API_KEY is not in the launchd environment (~/.zshenv), so the FTC feed is not read. See q-consult/output/ask-ftc-feed.err",
+  "pr": true
+ },
+ {
+  "id": "ASK-6403",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "[consulting] ASK-6395 deploy gap: PR #778 (c7e60d6b, daily podcast roundup also to Threads) is merged and on the ask-content-engine runner, but launchd io.askconsulting.podcast-social runs run_daily_social.sh from the running checkout ~/projects/consulting, whose main is 147 behind origin/main (last 'Merge origin/main into the running checkout' 2026-11-17). Until that merge lands, the 09:00 PT job posts X only. Next step: the Sana deploy that merges origin/main into the running checkout (ASK-5354 pattern); then verify with daily_social_publer.py --drafts-file dry run showing targets x + thread",
+  "pr": true
+ },
+ {
+  "id": "ASK-6610",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "[client-a] case-061: case-gate reads the main checkout for MCP calls (no command to infer the case worktree), so threat-intel and client-e MCP calls are refused from the case-061 worktree (main checkout has only memory/ for this case). Gate should resolve the active case's worktree. Owner: Sana. Ryan and Sancho both hit it 2026-12-07.",
+  "pr": true
+ },
+ {
+  "id": "ASK-6862",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "[kipi-system] lessons-daily re-runs the full 14-instance fan-out even when every instance is already at the current main SHA: the 2026-12-11 09:00 rerun printed 'OK (already up to date)' 11 of 11 so far and took 50+ min (the 08:00 run took 9) when only the distill step was needed. Add a skip: when every registry instance's last sync SHA equals origin/main, skip kipi-update and go straight to distill.",
+  "pr": true
+ },
+ {
+  "id": "ASK-6878",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "[kipi-system] 121 lessons from auto/lessons-20261205-e029c5e8 were never merged: PR #1011 was closed by pr-owner on 2026-12-07 for red validate, the branch was deleted 2026-12-11 to unhold distilling, and the 2026-12-11 rerun distilled 0 new. Commit e029c5e8 is still in the kipi-system object store. Recover: new branch from e029c5e8 rebased on main, fix whatever made validate red, merge.",
+  "pr": true
+ },
+ {
+  "id": "ASK-7028",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "[consulting] checkout-drift DRIFT: the running checkout /Users/assafkipnis/projects/consulting (branch main) has 83 CODE file(s) and 268 file(s) in total differing from origin/main (was drift; same weekday last week: 851; fetch ok). land.py plan: CLEAN 208, DIVERGED 0, STATE 1, BLOCKED 2, refused 3. Code: plugins/kipi-dsse/.claude-plugin/plugin.json, plugins/kipi-dsse/scripts/issue_findings.py, plugins/kipi-dsse/tests/test_defer_fix_now.py, plugins/prd-os/.claude-plugin/plugin.json, plugins/prd-os/scripts/prd_runner.py, plugins/prd-os/tests/test_spillover_fix_now.py, q-system/.q-system/capabil",
+  "pr": true
+ },
+ {
+  "id": "ASK-7067",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "[ask-content-engine-51819cd2] problem-bank DEGRADED: a source failed whole. See q-consult/output/ask-problem-bank.err",
+  "pr": true
+ },
+ {
+  "id": "ASK-7071",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "[unknown-project] Lessons drift (2026-12-14)\nASK_AI_consultant has 10 the skeleton lacks and 0 that differ (18 more are just behind):\n  absent   q-system/.q-system/scripts/merge-duplicate-def-check.py\n  absent   q-system/.q-system/scripts/spill.py\n  absent   q-system/lessons/a-decoder-returning-none-for-every-field-is-a-wrong-decoder.md\n  absent   q-system/lessons/a-graceful-refusal-is-a-claim-about-your-own-wiring-and.md\n  absent   q-system/lessons/a-guard-that-enumerates-by-hand-only-sees-what-was-remembered.md\n  absent   q-system/lessons/a-value-compared-to-its-own-source-proves-only-self-a",
+  "pr": true
+ },
+ {
+  "id": "ASK-7079",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "[unknown-project] Daily Threads post (2026-12-14): roundup has no item that fits in 500 chars; Threads skipped. Fix in daily_social_publer.threads_text.",
+  "pr": true
+ },
+ {
+  "id": "ASK-7106",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "[unknown-project] Fleet learning (2026-12-15): 0 new lesson(s), propagate FAILED · propagation FAILED, see log",
+  "pr": true
+ },
+ {
+  "id": "ASK-7108",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "[kipi-system] fleet full-suite doors changed: 0 open (was 4), 3 slow test step(s), 2 red nightly run(s); scanned 121 repos (was 122), 40 workflows read (was 41), 34 checkouts (was 33). none open. RULE-2026-10-01-A: only the nightly may run a whole suite.",
+  "pr": true
+ },
+ {
+  "id": "ASK-7416",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "[kipi-system] pr-owner: assafkip/ASK_AI_consultant PR #956 (https://github.com/assafkip/ASK_AI_consultant/pull/956) at 126543a7, decision review: a write of pr-owner's own did not take (review): review exited 143 (log /Users/assafkipnis/.local/state/kipi/pr-owner/reviews/assafkip_ASK_AI_consultant-pr-956.log):  this run, so no round spent; partial output kept at /Users/assafkipnis/.config/kipi/pr-reviews/assafkip_ASK_AI_consultant__pr-956-20261219-121113.md.no-verdict. Why it was asked: CI green, no reviewer verdict at this head. pr-owner never closes a PR because its own write failed. Decide ",
+  "pr": true
+ },
+ {
+  "id": "ASK-7419",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "[ask-content-engine-56d416b8] kb contract: 2 writes refused (chief owners.json is not the pinned file). 0 writes disagreed with the knowledge base since 2026-12-19T21:11:04+00:00 (would refuse 0, stale 0, read back 0, out of band 0, truth unreadable 0, other 0); checker errors 0. Ledger: ~/.local/state/kipi/consulting/kb/kb-drift.jsonl"
+ },
+ {
+  "id": "ASK-7423",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "[unknown-project] delivery reconciler: podcast: newest delivery marker is 31.8h old (> 30h) — delivery has stopped"
+ },
+ {
+  "id": "ASK-7427",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "[ask-7401] fleet-model-gate-scan: 112 model call sites not behind the model gate across 14 checkouts (was 282), 0 checkouts unreadable; run fleet-model-gate-scan.py for the list"
+ },
+ {
+  "id": "ASK-7445",
+  "door": "kipi",
+  "want": "no-new-ticket",
+  "line": "[kipi-system] reviewer: codex is not producing an independent review (PR #1288): every Codex and Bedrock link in the review chain failed, so the Claude seat (claude-opus-5) filled the slot and the status is marked DEGRADED. kipi/reviewer-approved stops being a second lab's opinion until codex is back."
+ },
+ {
+  "id": "ASK-7449",
+  "door": "kipi",
+  "want": "no-new-ticket",
+  "line": "[kipi-system] checkout-follow dirty for kipi-system (/Users/assafkipnis/projects/kipi-system): 1 behind origin/main, not moved: tracked changes outside allow_dirty, so something writes inside this run checkout: CLAUDE.md"
+ },
+ {
+  "id": "ASK-7474",
+  "door": "kipi",
+  "want": "no-new-ticket",
+  "line": "critical-stall (ASK-7452): critical ticket ASK-7463 \"Chief: 9 Telegram chats give no reply. Bot skills crash on import with \"No module named 'bots'\"\" has had no state change, comment or linked PR for 103 min. Work it now in the session or start its fleet run."
+ },
+ {
+  "id": "ASK-7475",
+  "door": "kipi",
+  "want": "no-new-ticket",
+  "line": "critical-stall (ASK-7452): critical ticket ASK-7323 \"DoR drafter has not written a Definition of Ready since Dec 14: job unloaded, and its last runs were refused for no API credit\" has had no state change, comment or linked PR for 506 min. Work it now in the session or start its fleet run."
+ },
+ {
+  "id": "ASK-7476",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "[stall-check] stall-check (ASK-3816): 29 item(s) older than p85 with no consumer action. Consumer: none: needs-live-check has no consumer (no ticket). Items: ASK-7268/ASK-7266/ASK-7264/ASK-7261/ASK-7259/ASK-7255/ASK-7248/ASK-7245/ASK-7244/ASK-7241/ASK-7238/ASK-7234/ASK-7232/ASK-7231/ASK-7229/ (+14 more). Full list: stall-check.out.log. Record an action with stall-check.py record, or file the missing consumer."
+ },
+ {
+  "id": "ASK-7480",
+  "door": "kipi",
+  "want": "no-new-ticket",
+  "line": "critical-stall (ASK-7452): critical ticket ASK-7392 \"OpenCode runs the critical Claude Code safety hooks: one bridge plugin, same scripts\" has had no state change, comment or linked PR for 67 min. Work it now in the session or start its fleet run."
+ },
+ {
+  "id": "ASK-7481",
+  "door": "kipi",
+  "want": "no-new-ticket",
+  "line": "critical-stall (ASK-7452): critical ticket ASK-7322 \"Chief tickets parked blocked:capability by the focus gate sit 14 days, even after their PR merged (ASK-7153, ASK-7199)\" has had no state change, comment or linked PR for 552 min. Work it now in the session or start its fleet run."
+ },
+ {
+  "id": "ASK-7482",
+  "door": "kipi",
+  "want": "no-new-ticket",
+  "line": "[kipi-system] checkout-follow dirty for kipi-system (/Users/assafkipnis/projects/kipi-system): 1 behind origin/main, not moved: tracked changes outside allow_dirty, so something writes inside this run checkout: CLAUDE.md"
+ },
+ {
+  "id": "ASK-7488",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "[ask-content-engine-56d416b8] influencer-prune DEGRADED (Jev or the fetch failed; the week decided nothing). See ~/.local/state/kipi/consulting/logs/ask-influencer-prune.err"
+ },
+ {
+  "id": "ASK-7490",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "[kipi-system] new-setup-check: one or more fleet repos are on the old setup (ASK-6893). The list is in new-setup-check.out.log."
+ },
+ {
+  "id": "ASK-7491",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "[unknown-project] Fleet learning (2026-12-20): 0 new lesson(s), propagate FAILED (streak 3, 15 escalations in 30d) · propagation FAILED, see log · lessons branch(es) not merged yet: auto/lessons-20261216-726efda3. Not distilling until they merge (or the same sources publish twice). Merge its PR, open one, or delete the branch."
+ },
+ {
+  "id": "ASK-7492",
+  "door": "kipi",
+  "want": "no-new-ticket",
+  "line": "[kipi-system] stall-sweep: assafkip/client-b-setup PR #2 (https://github.com/assafkip/client-b-setup/pull/2) is stuck: no commit, review or check run in 24h, and no lane marker or live worker run on its ticket; neither review-redrive.py nor cap-ladder.py selects it; its repo has no instance-registry.json row and no sana/ PR, so the sweep reports it and never closes it. Fix it, merge it or close it, and record why on the PR. Push to it, or run lane-mark.py start its ticket --pr assafkip/client-b-setup#2, to keep it. Otherwise stall-sweep.py (com.kipi.stall-sweep) closes it 72h after this line, "
+ },
+ {
+  "id": "ASK-7514",
+  "door": "kipi",
+  "want": "no-new-ticket",
+  "line": "[kipi-system] checkout-follow dirty for kipi-system (/Users/assafkipnis/projects/kipi-system): 1 behind origin/main, not moved: tracked changes outside allow_dirty, so something writes inside this run checkout: CLAUDE.md"
+ },
+ {
+  "id": "ASK-7515",
+  "door": "kipi",
+  "want": "no-new-ticket",
+  "line": "[ask-2110] launchd watchdog: 1 job issue(s) -- io.askconsulting.podcast-social-deadman (exit 3)"
+ },
+ {
+  "id": "ASK-7524",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "[ask-content-engine-5b2d23d1] kb owners pin: chief's owners.json is not the file consulting pins, so consulting wrote nothing to a shared entity since 2026-12-20T22:19:01+00:00. Read chief's change, then re-pin OWNERS_SHA256 in q-consult/pipeline/kb_owners.py. Ledger: ~/.local/state/kipi/consulting/kb/kb-drift.jsonl"
+ },
+ {
+  "id": "ASK-7526",
+  "door": "kipi",
+  "want": "no-new-ticket",
+  "line": "[kipi-system] stall-sweep: assafkip/ASK_AI_consultant PR #1034 (https://github.com/assafkip/ASK_AI_consultant/pull/1034) is stuck: no commit, review or check run in 24h, and no lane marker or live worker run on ASK-7109; neither review-redrive.py nor cap-ladder.py selects it. Fix it, merge it or close it, and record why on the PR. Push to it, or run lane-mark.py start ASK-7109 --pr assafkip/ASK_AI_consultant#1034, to keep it. Otherwise stall-sweep.py (com.kipi.stall-sweep) closes it 72h after this line, branch kept (ASK-6798). Dedup key refvkqjsrihkkhtpkkg."
+ },
+ {
+  "id": "ASK-7534",
+  "door": "kipi",
+  "want": "no-new-ticket",
+  "line": "[chief-wt-ask7532] reviewer: codex is not producing an independent review (PR #700): every Codex and Bedrock link in the review chain failed, so the Claude seat (claude-opus-5) filled the slot and the status is marked DEGRADED. kipi/reviewer-approved stops being a second lab's opinion until codex is back."
+ },
+ {
+  "id": "ASK-7535",
+  "door": "kipi",
+  "want": "no-new-ticket",
+  "line": "[chief-wt-ask7531] reviewer: codex is BACK (PR #701) -- kipi/reviewer-approved is an independent second opinion again."
+ },
+ {
+  "id": "ASK-7774",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "cap-ladder: the linear-identity pre-commit check refused commits on 12 tickets in 24h; fix the shared check, not the tickets"
+ },
+ {
+  "id": "ASK-7777",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "[stall-check] CRITICAL stall-check (ASK-7556): consumer linear-worker.sh via kipi-dispatch.sh (com.kipi.dispatch) is failing. reason=verify count=3 in the last 4h. 3 of 5 edits-left-in lines name verify. run-result rows=88, pr=none=28, edits-left-in=5"
+ },
+ {
+  "id": "ASK-7782",
+  "door": "kipi",
+  "want": "no-new-ticket",
+  "line": "critical-stall (ASK-7452): critical ticket ASK-7737 \"Chief main is red in 30 owning tests of telegram_out.py, so the pre-commit floor refuses every commit touching it\" has had no state change, comment or linked PR for 60 min. Work it now in the session or start its fleet run."
+ },
+ {
+  "id": "ASK-7783",
+  "door": "kipi",
+  "want": "no-new-ticket",
+  "line": "[kipi-system] ci-redrive: ASK-7741 PR #744 is still red on p1-gate after the machine tier. What the machine tried: it handed ASK-7741 back to sana once for this failure; no new commit has landed on the branch since, so it stopped rather than hand back an unchanged tree. https://github.com/assafkip/chief/pull/744"
+ },
+ {
+  "id": "ASK-7793",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "review-outcome-loop: ci red on main is worse: 6 in the last 7 days vs 1.75 a week over the prior 28 days (minimum sample 3). First red commits: 1f3d8ca2ac 23109c62ca 44b8ab333f 57ce3a9132. Label a flaky or runner one in review-outcome-labels.json, or find the PR that broke main. (ASK-7785)"
+ },
+ {
+  "id": "ASK-7796",
+  "door": "kipi",
+  "want": "no-new-ticket",
+  "line": "[kipi-system] converge ASK-7287: CI red: validate: ^[[36;1m  echo \"::error::diff base '${base}' is not a commit in this clone\"^[[0m. The head was never reviewed; fix CI, then re-run."
+ },
+ {
+  "id": "ASK-7803",
+  "door": "kipi",
+  "want": "no-new-ticket",
+  "line": "[disk-floor] Free disk space on this Mac is under the 10 GB floor after the worktree reaper ran. Numbers and the kept worktrees are in ~/.config/kipi/worktree-reaper.out Kept 110 worktrees, 10.3 GB in all. Largest first: 487 MB review-trees/assafkip_ASK_AI_consultant__pr-956 (PR #956 is open); 486 MB worktrees/ask-7109 (has uncommitted or untracked files; a PR for it is open); 484 MB worktrees/ask-7537 (touched 5.0h ago); 484 MB worktrees/ask-7385 (touched 1.7h ago); 483 MB worktrees/ask-7580 (touched 4.1h ago); 480 MB worktrees/ask-7536 (touched 4.5h ago); 480 MB worktrees/ask-7494 (touched 3"
+ },
+ {
+  "id": "ASK-7805",
+  "door": "kipi",
+  "want": "no-new-ticket",
+  "line": "critical-stall (ASK-7452): critical ticket ASK-7287 \"[stall-check] stall-check (ASK-3816): 2 item(s) older than p85 with no consumer action. Consumer: none: blocke...\" has had no state change, comment or linked PR for 63 min. Work it now in the session or start its fleet run."
+ },
+ {
+  "id": "ASK-7806",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "[stall-check] CRITICAL stall-check (ASK-7556): consumer linear-worker.sh via kipi-dispatch.sh (com.kipi.dispatch) is failing. reason=pytest count=2 in the last 4h. 2 of 2 edits-left-in lines name pytest. run-result rows=32, pr=none=2, edits-left-in=2"
+ },
+ {
+  "id": "ASK-7807",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "[stall-check] stall-check (ASK-3816): 96 item(s) older than p85 with no consumer action. Consumer: chief scripts/live_close_gate.py (com.chief.livegate). Items: ASK-7791/ASK-7790/ASK-7771/ASK-7765/ASK-7757/ASK-7755/ASK-7751/ASK-7749/ASK-7739/ASK-7737/ASK-7669/ASK-7569/ASK-7568/ASK-7567/ASK-7566/ (+81 more). Full list: stall-check.out.log. Record an action with stall-check.py record, or file the missing consumer."
+ },
+ {
+  "id": "ASK-7809",
+  "door": "kipi",
+  "want": "no-new-ticket",
+  "line": "[kipi-system] stall-sweep: assafkip/kipi-system PR #1090 (https://github.com/assafkip/kipi-system/pull/1090) is stuck: no commit, review or check run in 243h, and no lane marker or live worker run on its ticket; neither review-redrive.py nor cap-ladder.py selects it; its head is not a branch of this repo, so the sweep reports it and never closes it. Fix it, merge it or close it, and record why on the PR. Push to it, or run lane-mark.py start its ticket --pr assafkip/kipi-system#1090, to keep it. Otherwise stall-sweep.py (com.kipi.stall-sweep) closes it 72h after this line, branch kept (ASK-679"
+ },
+ {
+  "id": "ASK-7810",
+  "door": "kipi",
+  "want": "no-new-ticket",
+  "line": "critical-stall (ASK-7452): critical ticket ASK-7794 \"test_lean_call.py::test_dor_drafter_call_is_lean red on main since #1226 (Nightly gates red 5 days)\" has had no state change, comment or linked PR for 62 min. Work it now in the session or start its fleet run."
+ },
+ {
+  "id": "ASK-7811",
+  "door": "kipi",
+  "want": "no-new-ticket",
+  "line": "critical-stall (ASK-7452): critical ticket ASK-7793 \"review-outcome-loop: ci red on main is worse: 6 in the last 7 days vs 1.75 a week over the prior 28 days (mini...\" has had no state change, comment or linked PR for 62 min. Work it now in the session or start its fleet run."
+ },
+ {
+  "id": "ASK-7812",
+  "door": "kipi",
+  "want": "no-new-ticket",
+  "line": "critical-stall (ASK-7452): critical ticket ASK-7790 \"Low-disk alarms are dropped as \"no consumer\": worktree-reaper and dispatch disk-floor alerts never reach Sana's queue\" has had no state change, comment or linked PR for 62 min. Work it now in the session or start its fleet run."
+ },
+ {
+  "id": "ASK-7813",
+  "door": "kipi",
+  "want": "no-new-ticket",
+  "line": "critical-stall (ASK-7452): critical ticket ASK-7788 \"Claude Approvals in observe mode on kipi-system: .claude/approvals.yml keeps an approval over same-intent pushes\" has had no state change, comment or linked PR for 62 min. Work it now in the session or start its fleet run."
+ },
+ {
+  "id": "ASK-7814",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "cap-ladder: the pytest pre-commit check refused commits on 5 tickets in 24h; fix the shared check, not the tickets"
+ },
+ {
+  "id": "ASK-7815",
+  "door": "kipi",
+  "want": "no-new-ticket",
+  "line": "critical-stall (ASK-7452): critical ticket ASK-7808 \"Nightly gates: Skeleton separation phase 1 red on main (KTLYST refs in scripts 9 files, full sweep 15 files)\" has had no state change, comment or linked PR for 61 min. Work it now in the session or start its fleet run."
+ },
+ {
+  "id": "ASK-7816",
+  "door": "kipi",
+  "want": "no-new-ticket",
+  "line": "[kipi-system] reviewer: codex is not producing an independent review (PR #1048): it exited 1, so the Opus fallback filled the slot and the status is marked DEGRADED. kipi/codex-approved stops being a second lab's opinion until codex is back."
+ },
+ {
+  "id": "ASK-7817",
+  "door": "kipi",
+  "want": "no-new-ticket",
+  "line": "[kipi-system] converge ASK-7587: APPROVE WITH NITS after 1 round(s), PR #1048 approved and its receipt landed, but origin's head 48285bf6a538 carries no live reviewer approval (state: none), and converge will not copy one onto a head that is already live. kipi/reviewer-approved is not green on the head, so it will NOT merge by itself. Needs a review of that head: bash /Users/assafkipnis/.local/state/kipi/dispatch/kipi-system/q-system/.q-system/scripts/pr-review-agent.sh 1048 --issue ASK-7587 --post"
+ },
+ {
+  "id": "ASK-7818",
+  "door": "kipi",
+  "want": "no-new-ticket",
+  "line": "[kipi-system] reviewer: codex is BACK (PR #747) -- kipi/reviewer-approved is an independent second opinion again."
+ },
+ {
+  "id": "ASK-7819",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "[kipi-system] kipi dispatch: ASK-7590 was launched but died immediately -- the loop is spending budget and doing no work. Do: check ~/.config/kipi/converge-ASK-7590.log and whether launchd is reaping the child."
+ },
+ {
+  "id": "ASK-7821",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "[ask-content-engine-df80e8a2] runner-update FAILED (exit 1): merged fixes are not on the content-engine runner. See ~/.local/state/kipi/consulting/logs/ask-runner-update.err"
+ },
+ {
+  "id": "ASK-7829",
+  "door": "kipi",
+  "want": "no-new-ticket",
+  "line": "[ask-content-engine-f21174aa] 8 project update(s) posted. Not on track: Chief atRisk, kipi-system atRisk. See Projects."
+ },
+ {
+  "id": "ASK-7832",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "review-outcome-loop: scheduled workflow Nightly gates on main has been red 10 nights running (minimum 2), first red commit 40945d01a3, latest run 50769018457. Read the failed step of the latest run and fix main. (ASK-7794)"
+ },
+ {
+  "id": "ASK-7849",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "[consulting] opencode + Bedrock Ergo broken: 'opencode run -m amazon-bedrock/us.amazon.ergo-1.0' (AWS_PROFILE=ktlyst, us-east-1) returns 'The provided request is not valid' on every run since at least 2026-12-21 09:21 PT (~/.local/share/opencode/log/opencode.log). Direct Converse probe (bedrock_review.py probe) answers for Ergo and Kimi, so the failure is in the request opencode 1.19.5 sends, not in access. Blocks fleet-run.sh builds and interactive client investigation work on Ergo. Done = one 'opencode run' to Ergo answers 'ok' from a scratch dir."
+ },
+ {
+  "id": "ASK-7850",
+  "door": "kipi",
+  "want": "no-new-ticket",
+  "line": "[kipi-system] kipi dispatch: free disk is under the worktree floor even after the worktree reaper ran. Dispatch is holding: no ticket is touched, it measures again every 15 min, and it resumes by itself once space is back. Do: free disk space. The numbers are in ~/.config/kipi/dispatch.log, and what the reaper kept is in ~/.config/kipi/worktree-reaper.out."
+ },
+ {
+  "id": "ASK-7852",
+  "door": "kipi",
+  "want": "no-new-ticket",
+  "line": "[kipi-system] checkout-follow dirty for kipi-system (/Users/assafkipnis/projects/kipi-system): 1 behind origin/main, not moved: tracked changes outside allow_dirty, so something writes inside this run checkout: CLAUDE.md"
+ },
+ {
+  "id": "ASK-7856",
+  "door": "kipi",
+  "want": "no-new-ticket",
+  "line": "[kipi-system] kipi worker: dispatch HALTED, the runner itself is unavailable (Error: undefined: The model returned the following errors: The provided request is not valid (the rest of the line is in the worker log, not copied here)). ASK-7613 was not attempted and neither were 0 issue(s) behind it -- one machine-wide condition, not one fault per issue. No attempts were charged. Nothing to fix per issue; the loop resumes on its own when the runner is available."
+ },
+ {
+  "id": "ASK-7857",
+  "door": "kipi",
+  "want": "no-new-ticket",
+  "line": "[kipi-system] checkout-follow dirty for kipi-system (/Users/assafkipnis/projects/kipi-system): 1 behind origin/main, not moved: tracked changes outside allow_dirty, so something writes inside this run checkout: CLAUDE.md"
+ },
+ {
+  "id": "ASK-7858",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "[unknown-project] [daily-social deadman] X MISS: the run logged FAILED and Publer holds no X roundup at the slot | founder alert NOT delivered: provenance: no agent run wrote this (unknown job)"
+ },
+ {
+  "id": "ASK-7871",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "[queue-throughput] CRITICAL queue-throughput-watch (ASK-7755): the queue stopped shipping. New RED: yield (runs end without a PR: the fault:<class> line beside it names the class; linear-worker.log has each run). Repos and numbers: ~/.local/state/kipi/queue-throughput/latest.json"
+ },
+ {
+  "id": "ASK-7876",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "[queue-throughput] CRITICAL queue-throughput-watch (ASK-7755): the queue stopped shipping. New RED: fault:exit-7 (the run's STOP line in linear-worker.log names the next step). Repos and numbers: ~/.local/state/kipi/queue-throughput/latest.json"
+ },
+ {
+  "id": "ASK-7879",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "[ask-content-engine-063fa6fe] problem-bank DEGRADED: a source or a classifier batch failed (after one retry). See ~/.local/state/kipi/consulting/logs/ask-problem-bank.err"
+ },
+ {
+  "id": "ASK-7882",
+  "door": "kipi",
+  "want": "no-new-ticket",
+  "line": "[unknown-project] NotebookLM login expired - daily podcast is paused. Fix (~30s): run `nlm login` in your terminal, sign into his account. Then it auto-resumes."
+ },
+ {
+  "id": "ASK-7891",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "voice notice data: linkedin ended with no draft. Fix type data. Tried: generate nothing. Runner: pipeline.failure_notice."
+ },
+ {
+  "id": "ASK-7895",
+  "door": "kipi",
+  "want": "no-new-ticket",
+  "line": "[kipi-system] launchd watchdog: 25 job issue(s) -- com.accountant.daily_books (exit 1), com.ask.pipeline-report (exit 1), com.chief.brief (exit 1), com.chief.deploy (exit 3), com.chief.respond (exit 3), com.chief.touch_pings (exit 1), com.cole.mentions (exit 1), com.home.afternoon (exit 1), com.home.brief (exit 1), com.kipi.review-outcome-watch (exit 1), com.kipi.weekly-improve (exit 1), com.triage.stuck (exit 1), io.askconsulting.ask-base44-board (exit 1), io.askconsulting.ask-crm-morning-refresh (exit 1), io.askconsulting.ask-influencer-hourly (exit 1), io.askconsulting.ask-problem-bank (exi"
+ },
+ {
+  "id": "ASK-7901",
+  "door": "kipi",
+  "want": "no-new-ticket",
+  "line": "[consulting-writer-lane] model gate (enforce): hand-door at 400 calls today, past its reserve; admitted, his own requests are never refused"
+ },
+ {
+  "id": "ASK-7904",
+  "door": "kipi",
+  "want": "ticket",
+  "line": "[queue-throughput] CRITICAL queue-throughput-watch (ASK-7755): the queue stopped shipping. New RED: fault:commit-refused (a pre-commit hook refused the runner's commit: the receipt line in linear-worker.log names the hook); yield (runs end without a PR: the fault:<class> line beside it names the class; linear-worker.log has each run). Repos and numbers: ~/.local/state/kipi/queue-throughput/latest.json"
+ },
+ {
+  "id": "ASK-5956",
+  "door": "kipi",
+  "want": "no-new-ticket",
+  "line": "[/] NotebookLM auth is back. Daily podcast resumes."
+ }
+]

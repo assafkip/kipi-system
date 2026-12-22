@@ -180,12 +180,6 @@ def row_problems(row, reg: dict, root: str, states: set | None = None) -> list:
                     if p:
                         out.append(f"{rw}: {p}")
 
-    # The detector-name -> fleet file map alert-to-linear's builder check reads
-    # (RULE-2026-12-21-NOUNBUILDABLE): a name that maps to no file is no target.
-    for name, ref in (row.get("emitters") or {}).items():
-        p = _repo_ref_problem(str(ref).strip(), f"emitters[{name}]", reg, root)
-        if p:
-            out.append(f"{who}: {p}")
     ex = row.get("exit")
     kinds = reg.get("exit_kinds") or {}
     if not isinstance(ex, dict) or not str(ex.get("kind") or "").strip() or not str(ex.get("by") or "").strip():
@@ -267,8 +261,40 @@ def lint(reg: dict, root: str) -> list:
                 out.append(f"producer `{row.get('id')}` is listed twice")
             seen.add(row.get("id"))
             fallbacks += 1 if row.get("fallback") else 0
+    out.extend(family_problems(reg, root))
     if fallbacks > 1:
         out.append(f"{fallbacks} rows say fallback: true; at most one may")
+    return out
+
+
+def family_problems(reg: dict, root: str) -> list:
+    """The `families` list exec_ticket_gate.ticket_decision() reads (ASK-7789). A line
+    that files names the file a builder changes; every other one says why it does not."""
+    out, seen = [], set()
+    for f in reg.get("families") or []:
+        who = f"family `{f.get('id')}`"
+        if not f.get("id") or f["id"] in seen:
+            out.append(f"{who}: id is missing or listed twice")
+        seen.add(f.get("id"))
+        try:
+            re.compile(f.get("match") or "")
+        except re.error as exc:
+            out.append(f"{who}: match does not compile: {exc}")
+        verdict = f.get("verdict")
+        if not f.get("match") or verdict not in ("file", "log", "attach", "founder"):
+            out.append(f"{who}: needs a match and a verdict of file, log, attach or founder")
+        if not re.search(r"ASK-\d+", str(f.get("from") or "")):
+            out.append(f"{who}: `from` must name the real ticket the line came from")
+        if verdict == "file":
+            ref = str(f.get("builds") or "").strip()
+            p = ("" if ref == "named-in-line" else _repo_ref_problem(ref, "builds", reg, root) if ref
+                 else "a line that files needs `builds`, the file a builder changes")
+            if p:
+                out.append(f"{who}: {p}")
+        elif not f.get("why"):
+            out.append(f"{who}: a line that opens no ticket needs `why`, the cause on record")
+        if verdict == "founder" and not (f.get("key") and f.get("say")):
+            out.append(f"{who}: founder needs `key` and `say`, the one line he reads")
     return out
 
 
