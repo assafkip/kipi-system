@@ -1,5 +1,7 @@
 """Problem classes and the stop before a third patch (ASK-7785).
 
+Rule-ID: RULE-2026-12-22-CORE
+
 The log lines and PR titles are copied from real runs (2026-12-19 to 12-22). Every test
 runs in a temp home: no GitHub, no Linear, no live log.
 """
@@ -253,6 +255,62 @@ def test_refresh_writes_the_state_the_doors_read(home, monkeypatch):
     assert later["held"] == {"C02": pc.iso(now)}, "a hold keeps the time it was first said"
     assert "RCA FIRST" in pc.report([CLS], state, judged)
     assert pc.stop_answer(TITLE, now=at(32), classes=[CLS])["stop"]
+
+
+def two_failed_patches(home, monkeypatch):
+    p = home / LOG
+    p.parent.mkdir(parents=True)
+    p.write_text("".join(f"{pc.iso(at(h))} {REFUSED}\n" for h in (5, 30)))
+    prs = [{"repo": "kipi-system", "number": n, "title": TITLE, "body": "", "headRefName": "", "mergedAt": pc.iso(at(h))}
+           for n, h in ((1285, 0), (1366, 24))]
+    monkeypatch.setattr(pc, "load_ledger", lambda *a: [CLS])
+    monkeypatch.setattr(pc, "read_prs", lambda since: [x for x in prs if pc.parse_ts(x["mergedAt"]) >= since])
+    monkeypatch.setattr(pc, "rca_dirs", lambda: [])
+    assert pc.refresh(at(31))[1]["C02"]["state"] == "rca-required"
+    return p
+
+
+def test_lost_evidence_never_lifts_a_hold(home, monkeypatch):
+    # PR #1485 r1: only an RCA lifts it, not a missing log, a rotated one, or age.
+    log = two_failed_patches(home, monkeypatch)
+    log.unlink()
+    state, judged = pc.refresh(at(33))
+    assert state["missing_logs"] and judged["C02"]["state"] == "rca-required"
+    log.write_text(f"{pc.iso(at(33))} a fresh log\n")
+    assert pc.refresh(at(34))[1]["C02"]["state"] == "rca-required"
+    state, judged = pc.refresh(at(24 * 60))
+    assert judged["C02"]["state"] == "rca-required" and state["held"]["C02"] == pc.iso(at(31))
+
+
+def test_a_corrected_symptom_drops_the_old_sightings(home, monkeypatch):
+    two_failed_patches(home, monkeypatch)
+    fixed = {**CLS, "symptom": [{"log": LOG, "re": "a line that never prints"}]}
+    monkeypatch.setattr(pc, "load_ledger", lambda *a: [fixed])
+    assert pc.refresh(at(33))[1]["C02"]["state"] == "fixed-watching"
+
+
+def test_an_unreadable_log_never_closes_a_class():
+    st = {**held_state(), "seen": {"C02": []}, "held": {}}
+    later = at(24 * 30)
+    assert pc.judge_all([CLS], st, later, [])["C02"]["state"] == "closed"
+    st["missing_logs"] = [f"{LOG}: No such file or directory"]
+    assert pc.judge_all([CLS], st, later, [])["C02"]["state"] == "fixed-watching"
+
+
+def test_the_pr_reader_asks_for_files_and_refuses_a_cut_off_page(monkeypatch):
+    row = {"number": 1, "title": "Tidy", "body": "refused commit, red on clean main", "headRefName": "",
+           "mergedAt": pc.iso(T0), "files": [{"path": "scripts/env-failure-lib.sh"}]}
+    out = []
+
+    def run(cmd, **kw):
+        fields = cmd[cmd.index("--json") + 1].split(",")
+        return subprocess.CompletedProcess(cmd, 0, json.dumps([{k: r[k] for k in fields} for r in out]), "")
+    monkeypatch.setattr(pc.subprocess, "run", run)
+    out[:] = [row]
+    assert len(pc.place_prs([CLS], pc.read_prs(T0))[0]["C02"]) == len(pc.REPOS)
+    out[:] = [row] * 1000
+    with pytest.raises(pc.SourceError):
+        pc.read_prs(T0)
 
 
 def test_refresh_never_goes_live_from_a_test(monkeypatch):

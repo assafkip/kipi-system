@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Problem classes: count fixes per PROBLEM, and stop the third patch (ASK-7785).
 
+Rule-ID: RULE-2026-12-22-CORE
+
 WHY. Founder, 2026-12-22: "if ... an issue keeps coming back and we keep doing patches,
 that after we do that 3 times, the work needs to stop and do a root cause analysis of
 what's causing these multiple patches, because we don't do patches, we fix things at the
@@ -260,9 +262,11 @@ def merged_fixes(cls: dict, state: dict | None) -> list[dict]:
 
 def judge_all(classes: list[dict], state: dict, now: datetime, dirs: list[Path] | None = None) -> dict[str, dict]:
     out = {}
+    lost = {m.split(": ")[0] for m in state.get("missing_logs", [])}
     for c in classes:
         seen = [parse_ts(s) for s in state.get("seen", {}).get(c["id"], [])]
-        r = judge(c, merged_fixes(c, state), seen, now, class_rca(c, now, dirs))
+        # A log this refresh could not read proves no quiet days, so it cannot close a class.
+        r = judge({**c, "symptom": [s for s in c["symptom"] if s["log"] not in lost]}, merged_fixes(c, state), seen, now, class_rca(c, now, dirs))
         r["held_since"] = (state.get("held") or {}).get(c["id"]) or r["since"]
         out[c["id"]] = r
     return out
@@ -344,13 +348,13 @@ def read_prs(since: datetime) -> list[dict]:
     for name, slug in REPOS.items():
         r = subprocess.run(["gh", "pr", "list", "--repo", slug, "--state", "merged", "--base", "main", "--limit", "1000",
                             "--search", f"merged:>={since.date().isoformat()}",
-                            "--json", "number,title,body,headRefName,mergedAt"], capture_output=True, text=True, timeout=180)
+                            "--json", "number,title,body,headRefName,mergedAt,files"], capture_output=True, text=True, timeout=180)
         if r.returncode != 0:
             raise SourceError(f"gh pr list {slug} rc={r.returncode}: {r.stderr.strip()[:200]}")
         rows = json.loads(r.stdout or "[]")
         if len(rows) >= 1000:  # a full page is a cut-off page: older fixes would vanish
             raise SourceError(f"gh pr list {slug} returned a full page; fixes truncated")
-        out += [{**p, "repo": name} for p in rows]
+        out += [{**p, "repo": name, "files": [f["path"] for f in p.get("files") or []]} for p in rows]
     return out
 
 
@@ -368,6 +372,21 @@ def place_prs(classes: list[dict], prs: list[dict]) -> tuple[dict[str, list[dict
     return fixes, unplaced
 
 
+def carry_over(classes: list[dict], old: dict, since: datetime, seen: dict, fixes: dict) -> None:
+    """Add what an earlier refresh saw and this one no longer can (PR #1485 r1).
+
+    A log that is missing, rotated or older than LOOKBACK reads as "no symptom", which made
+    two patches one and lifted a hold with no RCA. Evidence is only ever added. Two things
+    reset it, both reviewed edits of the ledger: a changed symptom drops the old sightings,
+    and a fix inside LOOKBACK is placed again from the current rules."""
+    for c in classes:
+        cid = c["id"]
+        if (old.get("symptoms") or {}).get(cid) == c["symptom"]:
+            by_hour = {t[:13]: t for t in (old.get("seen") or {}).get(cid, [])}
+            seen[cid] = sorted({**by_hour, **{t[:13]: t for t in seen[cid]}}.values())
+        fixes[cid] = [f for f in (old.get("fixes") or {}).get(cid, []) if parse_ts(f["at"]) < since] + fixes[cid]
+
+
 def refresh(now: datetime | None = None) -> tuple[dict, dict[str, dict]]:
     now = now or datetime.now(timezone.utc)
     if os.environ.get("PYTEST_CURRENT_TEST") and not os.environ.get("KIPI_CLASS_HOME"):
@@ -377,7 +396,8 @@ def refresh(now: datetime | None = None) -> tuple[dict, dict[str, dict]]:
     since = now - LOOKBACK
     seen, missing = read_seen(classes, since)
     fixes, unplaced = place_prs(classes, read_prs(since))
-    state = {"at": iso(now), "seen": seen, "fixes": fixes, "unplaced": unplaced, "missing_logs": missing,
+    carry_over(classes, old, since, seen, fixes)
+    state = {"at": iso(now), "symptoms": {c["id"]: c["symptom"] for c in classes}, "seen": seen, "fixes": fixes, "unplaced": unplaced, "missing_logs": missing,
              "held": old.get("held") or {}}
     judged = judge_all(classes, state, now)
     # `held` is when the stop was first SAID. Work that started before it finishes: the rule
