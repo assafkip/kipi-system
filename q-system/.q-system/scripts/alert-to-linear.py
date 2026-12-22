@@ -1336,7 +1336,221 @@ def no_consumer(message: str, fp: str = "") -> str:
     """
     v = _gate().consumer_verdict(title_for(message), _alert_description(message, fp),
                                  os.path.abspath(__file__))
-    return "" if v["ok"] else "; ".join(v["reasons"])
+    if not v["ok"]:
+        return "; ".join(v["reasons"])
+    try:
+        return no_builder_target(message, fp)
+    except Exception as exc:
+        # PR #1405 review r1, major: a crash here must not read as a refusal or
+        # kill intake. Fail toward filing, said on stderr so the job log shows it:
+        # a broken second gate must not mute the fleet (the queue-depth rule).
+        print(f"alert-to-linear: builder-target check failed ({exc.__class__.__name__}: {exc}); "
+              f"judged on the consumer verdict alone", file=sys.stderr)
+        return ""
+
+
+# RULE-2026-12-21-NOUNBUILDABLE (founder, 2026-12-21, by voice): "I don't want
+# any tickets. Created that can't work. Uh, that no builder can fix."
+#
+# why: the consumer check above proves the ROW names a consumer and an action,
+# and this row's action ("fixes the code path the alert names") is true only
+# when the alert names one. Measured 2026-12-22 (PR #1416, the verifier's replay
+# of 270 alert tickets since 2026-12-08, spillover aside, 27 of them ended in a
+# merged PR): this gate refuses 30, 18 of them already refused on origin/main;
+# the 12 this rule adds ended in 0 merged PRs. (r5 counted 250 and 12: its pull
+# capped descriptions at 3000 characters and keyed on the fingerprint marker,
+# and dropped 58 alert tickets.) A job, an exception, a file, a commit or PR, a fleet command, or
+# the emitter's own script is something a builder changes; a sentence is not.
+# The check that can fail is the caller's own: the fingerprint repeat counter
+# (ALERT_CHECK_HINT). Exempt classes still file (security, data loss, a red
+# main, the model-gate cap): those are pages through any gate by decision.
+_JOB = re.compile(r"\b(?:com|io)\.[a-z0-9][\w-]*\.[\w.-]+\b")
+_EXCEPTION = re.compile(r"\bTraceback\b|\b[A-Z]\w*(?:Error|Exception)\b")
+# r5: a commit or a PR is a git object a builder works (ASK-6878 named commit
+# e029c5e8 and PR #1011, and ended in merged PR #1095). A bare hex word is not
+# enough: the word "commit"/"sha" or "PR #" must name it.
+_GIT_OBJECT = re.compile(r"\b(?:commit|sha)\s+[0-9a-f]{7,40}\b|\bPR\s+#\d+\b", re.I)
+# r5: a fleet command the line tells a builder to run (ASK-7827: "Fix: python3 -m
+# chief.agent probe-cli") is code by name, the way a file path is.
+_COMMAND = re.compile(r"\bpython3?\s+-m\s+[a-z_][\w.]*")
+
+
+def builder_targets(message: str) -> list:
+    """What in this line a builder would change: the code signals the
+    exec-ticket gate already reads (_exec_shape, ASK-6861), plus a launchd job
+    label or an exception. [] when it names none."""
+    g = _gate()
+    got = g._signals(g._CODE, g._URL.sub(" ", message or ""))
+    if _JOB.search(message or ""):
+        got.append("job")
+    if _EXCEPTION.search(message or ""):
+        got.append("exception")
+    if _GIT_OBJECT.search(message or ""):
+        got.append("git object")
+    if _COMMAND.search(message or ""):
+        got.append("command")
+    return got
+
+
+_HERE_SCRIPTS = os.path.dirname(os.path.abspath(__file__))
+_ROOT = os.path.abspath(os.path.join(_HERE_SCRIPTS, "..", "..", ".."))
+
+
+def _fleet_stems() -> set:
+    """Script names (no extension) a builder of this checkout can change."""
+    out = set()
+    for d in (_HERE_SCRIPTS, _ROOT):
+        try:
+            names = os.listdir(d)
+        except OSError:
+            continue
+        out.update(os.path.splitext(n)[0] for n in names if n.endswith((".py", ".sh")))
+    return out
+
+
+def emitter_target(message: str, emitters: dict | None = None) -> str:
+    """The fleet script that raised this alert, or ''.
+
+    PR #1405 second seat, major: fleet stop-pages ("kipi dispatch: paused --
+    this checkout is behind origin/main", "pr-owner: ... decision", "critical-
+    stall (ASK-7452): ...") name no path, yet their emitter IS the file a
+    builder changes. The detector name resolves to that emitter: the registry's
+    `emitters` map first (names that are not file names, such as "reviewer"),
+    then a script whose name the detector spells ("kipi dispatch" ->
+    kipi-dispatch.sh, "critical-stall" -> critical-stall-alarm.py). A single
+    word counts only as a whole file name, so "kipi" alone matches nothing.
+    """
+    det = alert_detector(message)
+    for name, path in (emitters or {}).items():
+        if det == name or det.startswith(name + " "):
+            return path
+    stems = _fleet_stems()
+    words = det.split()
+    for k in range(len(words), 0, -1):
+        slug = "-".join(words[:k]).strip("-")
+        if not slug:
+            continue
+        if slug in stems or ("-" in slug and any(s.startswith(slug + "-") for s in stems)):
+            return slug
+    return ""
+
+
+# PR #1405 r5 (ASK-7789): the r4 gate refused ASK-7106 ("Fleet learning ...
+# propagate FAILED", 12 PRs attached) and ASK-6878 (merged PR #1095). It knew an
+# emitter only by a script NAMED like the detector, in this checkout, so every
+# line a consulting or chief script raises read as "no fleet script". The
+# emitter is found by its own words instead: a non-test .py/.sh in a fleet repo
+# that holds a phrase of the line. Fails toward filing, the same direction as a
+# crash in this check.
+_PHRASE = re.compile(r"[A-Za-z][A-Za-z'\-]*(?: [A-Za-z][A-Za-z'\-]*)+")
+_source_cache: dict = {}
+
+
+def _source_phrases(message: str) -> list:
+    """Word runs from the line's head that only an emitter's literal would hold:
+    3+ words, or 2 words of 14+ characters ("Fleet learning")."""
+    body = _INSTANCE_PREFIX.sub("", message or "")[:160]
+    out = []
+    for m in _PHRASE.finditer(body):
+        p, n = m.group(0), len(m.group(0).split())
+        if n >= 3 or (n == 2 and len(p) >= 14):
+            out.append(p)
+    return out[:4]
+
+
+def _emitter_roots(extra=None) -> list:
+    """The fleet repos whose scripts can raise an alert: this checkout, the
+    alert's own repo, every registry row (skeleton and instances), and the
+    registry's `emitter_repos` (repos with no row, such as chief).
+    KIPI_EMITTER_ROOTS replaces the list (the test seam)."""
+    env = os.environ.get("KIPI_EMITTER_ROOTS")
+    if env is not None:
+        return [p for p in env.split(os.pathsep) if p]
+    out = [_ROOT, (os.environ.get("KIPI_ALERT_REPO_PATH") or "").strip()]
+    out += [str(r.get("path") or "") for r in _registry_rows()]
+    out += [os.path.expanduser(str(p)) for p in (extra or [])]
+    seen, roots = set(), []
+    for p in out:
+        if p and p not in seen:
+            seen.add(p); roots.append(p)
+    return roots
+
+
+_SEARCH_FAILED = "emitter search failed"
+
+
+def source_emitter(message: str, extra=None) -> str:
+    """The fleet script whose source holds this line's words, or ''.
+
+    A search that could not run returns a non-empty marker, so the line files.
+    PR #1416 verifier, medium: r5 read a git grep error, a timeout, or a list
+    of roots none of which exists as "no emitter", so with
+    KIPI_EMITTER_ROOTS=/nonexistent-root the real ASK-7106 line (merged PR
+    #1232) was refused. A broken search must not mute a buildable alert.
+    One missing root among readable ones is skipped: a registry row whose
+    checkout moved must not open the gate for every line."""
+    phrases = _source_phrases(message)
+    if not phrases:
+        return ""
+    roots = _emitter_roots(extra)
+    searched, failed = 0, []
+    for root in roots:
+        key = (root, tuple(phrases))
+        if key not in _source_cache:
+            if not os.path.isdir(root):
+                _source_cache[key] = None
+            else:
+                args = ["git", "-C", root, "grep", "-l", "-F", "-I"]
+                for p in phrases:
+                    args += ["-e", p]
+                args += ["--", "*.py", "*.sh", ":(exclude)*test*", ":(exclude)*fixture*"]
+                try:
+                    r = subprocess.run(args, capture_output=True, text=True, timeout=10)
+                    # git grep: 0 a hit, 1 no hit, anything else the search broke.
+                    if r.returncode == 0:
+                        hit = (r.stdout.splitlines() or [""])[0]
+                        _source_cache[key] = os.path.join(root, hit) if hit else ""
+                    elif r.returncode == 1:
+                        _source_cache[key] = ""
+                    else:
+                        _source_cache[key] = f"{_SEARCH_FAILED} in {root} (git grep exit {r.returncode})"
+                except (OSError, subprocess.SubprocessError) as exc:
+                    _source_cache[key] = f"{_SEARCH_FAILED} in {root} ({exc.__class__.__name__})"
+        got = _source_cache[key]
+        if got is None:
+            continue
+        searched += 1
+        if got.startswith(_SEARCH_FAILED):
+            failed.append(got)
+        elif got:
+            return got
+    if failed or (roots and not searched):
+        why = "; ".join(failed) or f"{_SEARCH_FAILED}: no emitter root exists ({', '.join(roots)})"
+        print(f"alert-to-linear: {why}; filing, not refusing", file=sys.stderr)
+        return why
+    return ""
+
+
+def no_builder_target(message: str, fp: str = "") -> str:
+    """'' when a builder has something to change for this alert, else why not."""
+    r = _gate().route(os.path.abspath(__file__),
+                      f"{title_for(message)}\n{_alert_description(message, fp)}") or {}
+    if r.get("route"):
+        # A route that sends work names the file its builder changes; the
+        # registry lint holds that at CI, and this holds a copy that skipped it.
+        if r.get("consumer") and not r.get("builds"):
+            return (f"no builder target: route {r['route']} names a consumer but no `builds` "
+                    f"file (RULE-2026-12-21-NOUNBUILDABLE)")
+        return ""
+    if r.get("builds") != "named-in-message" or budget_class(message) != "budgeted":
+        return ""
+    if (builder_targets(message) or emitter_target(message, r.get("emitters"))
+            or source_emitter(message, r.get("emitter_repos"))):
+        return ""
+    return ("no builder target: the alert names no file, script, function, launchd job, "
+            "exception, commit, PR or command a builder would change, and no fleet script "
+            "raised it "
+            "(RULE-2026-12-21-NOUNBUILDABLE)")
 
 
 def _exec_shape(title: str, description: str, check_hint: str) -> str:
@@ -1586,6 +1800,11 @@ def intake_decision(message: str, now: float) -> str:
     before these and are not judged here; the line says so."""
     detector, klass = alert_detector(message), budget_class(message)
     head = f"class={klass} detector='{detector}'"
+    # The refusals file_alert asks first (RULE-2026-12-13-CONSUMER and
+    # NOUNBUILDABLE), so a dry run of a memory or disk line says what production does.
+    why = no_consumer(message, fingerprint(message))
+    if why:
+        return f"{head}: refused, opens no ticket ({why})"
     if klass == "budgeted":
         low = precision_floored(detector, now)
         if low is not None:
@@ -1964,10 +2183,16 @@ def file_alert(message: str, now: float | None = None) -> tuple[int, str]:
         # Two refusals share this exit: the row has no consumer (disk-low), or
         # the message is a report with nothing to fix (ASK-2551: "Everything on
         # track", "ok (was warn)"). The tag keeps them countable apart.
-        tag = "not-a-failure" if why.startswith("not a failure") else "no-consumer"
+        # A third: nothing in the line for a builder to change (NOUNBUILDABLE).
+        tag = ("not-a-failure" if why.startswith("not a failure")
+               else "no-builder" if why.startswith("no builder target") else "no-consumer")
         _log_noise(f"[{tag}] {message} :: {why}", now)
         # spillover-linear-check.py reads "refused (no consumer" / "refused (not
-        # a failure" as terminal, so the words stay fixed.
+        # a failure" as terminal, so the words stay fixed. Spillover is never
+        # judged for a builder target, so it never sees the third wording.
+        if tag == "no-builder":
+            return EXIT_OK, (f"refused (no builder target, RULE-2026-12-21-NOUNBUILDABLE), "
+                             f"logged to {_noise_log_path()}: {title_for(message)}")
         said = "not a failure" if tag == "not-a-failure" else "no consumer"
         return EXIT_OK, (f"refused ({said}, RULE-2026-12-13-CONSUMER), logged to "
                          f"{_noise_log_path()}: {title_for(message)}")

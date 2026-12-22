@@ -59,7 +59,9 @@ INFO_ONLY = {
 }
 # Real failures from the same window. Each must still file.
 FAILURES = {
-    "ASK-7101": "[unknown-project] Daily podcast failed (2026-12-15): Resend send failed",
+    # ASK-7101 ("Daily podcast failed: Resend send failed", Canceled) left this list on
+    # 2026-12-21: it names nothing a builder changes, so RULE-2026-12-21-NOUNBUILDABLE
+    # refuses it (test_no_unbuildable_tickets.py).
     "ASK-7102": ("[ask-content-engine-b03c80fc] ftc-feed DEGRADED (Apify read the FTC feed and got "
                  "nothing usable; last good snapshot kept). The cause is the last lines of "
                  "<home>/.local/state/kipi/consulting/logs/ask-ftc-feed.err"),

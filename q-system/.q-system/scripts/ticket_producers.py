@@ -165,7 +165,27 @@ def row_problems(row, reg: dict, root: str, states: set | None = None) -> list:
         else:
             for why in gate_mod.consumer_problems(rt.get("consumer"), rt.get("action")):
                 out.append(f"{rw}: {why}")
+            # RULE-2026-12-21-NOUNBUILDABLE: a consumer and an action are words.
+            # PR #1329 routed two disk alarms to "sana" with a fine-sounding
+            # action, the consumer check passed, and ASK-7803/7850 asked a
+            # builder to free macOS swap. A route that sends work to a builder
+            # names the fleet file that builder changes, and the file exists.
+            builds = rt.get("builds")
+            if not isinstance(builds, list) or not builds:
+                out.append(f"{rw}: a route with a consumer needs `builds`, the fleet file(s) its "
+                           f"builder changes (RULE-2026-12-21-NOUNBUILDABLE)")
+            else:
+                for ref in builds:
+                    p = _repo_ref_problem(str(ref).strip(), "builds", reg, root)
+                    if p:
+                        out.append(f"{rw}: {p}")
 
+    # The detector-name -> fleet file map alert-to-linear's builder check reads
+    # (RULE-2026-12-21-NOUNBUILDABLE): a name that maps to no file is no target.
+    for name, ref in (row.get("emitters") or {}).items():
+        p = _repo_ref_problem(str(ref).strip(), f"emitters[{name}]", reg, root)
+        if p:
+            out.append(f"{who}: {p}")
     ex = row.get("exit")
     kinds = reg.get("exit_kinds") or {}
     if not isinstance(ex, dict) or not str(ex.get("kind") or "").strip() or not str(ex.get("by") or "").strip():

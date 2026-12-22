@@ -81,6 +81,10 @@ class StubLinear:
 @pytest.fixture
 def stub(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "_state_dir", lambda: str(tmp_path))
+    # This suite tests the intake budget and the digest, not RULE-2026-12-21-NOUNBUILDABLE: its synthetic lines
+    # name no file, so the builder-target gate is held open here. The real gate
+    # runs in test_no_unbuildable_tickets.py.
+    monkeypatch.setattr(mod, "no_builder_target", lambda *a, **k: "")
     monkeypatch.setenv("KIPI_LINEAR_QUEUE", str(tmp_path / "linear-queue.jsonl"))
     monkeypatch.setenv("KIPI_ALERT_LOCK_WAIT_SECONDS", "2")
     fake = StubLinear()
@@ -537,3 +541,26 @@ def test_every_dropped_disk_shape_is_refused_before_the_budget(line, stub):
     assert "free disk is an environment condition" in mod.no_consumer(line)
     code, out = mod.file_alert(line, now=NOON)
     assert own_tickets(stub) == [] and "refused (no consumer" in out, out
+
+
+# PR #1405 r5 (finding f from PR #1407's verifier): three widenings of the two
+# queue-alarm exempt entries passed every test above. A3 "over the line" alone,
+# A6 "open non-held" alone: this real line from ~/.config/kipi/converge-ASK-7200.log
+# (2026-12-21) carries both words and is an ordinary converge alert, so it must
+# stay budgeted.
+CONVERGE_DIGEST_LINE = ("alert-to-linear: digested into ASK-7162 (queue over the line: 359 open non-held, "
+                        "line 150): [kipi-system] converge ASK-7200: stopped, no PR after round 1 "
+                        "[commit-refused] commit refused by verify, then ...")
+
+
+def test_the_queue_words_alone_do_not_exempt():
+    assert mod.budget_class(CONVERGE_DIGEST_LINE) == "budgeted"
+
+
+def test_the_yield_exemption_names_its_producer():
+    """A4, "the queue stopped shipping" alone: no real line in 14 days carries
+    those words without the producer, so the pin is the entry itself. The words
+    are exempt only after queue-throughput-watch's own name and ticket."""
+    src = mod._BUDGET_EXEMPT.pattern
+    assert r"|queue-throughput-watch \(ASK-7755\): the queue stopped shipping" in src
+    assert "|the queue stopped shipping" not in src
