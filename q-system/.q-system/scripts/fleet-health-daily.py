@@ -3054,6 +3054,34 @@ def read_reach_audit():
 LESSONS_LOG = Path(os.environ.get("KIPI_LESSONS_LOG")
                    or Path.home() / "projects" / "kipi-system" / "q-system" / "output"
                    / "lessons-daily.log")
+LESSONS_PLIST = LAUNCH_AGENTS / "com.kipi.lessons-daily.plist"
+
+
+def lessons_log_path(plist=None) -> Path:
+    """Where the installed lessons-daily job writes its log, worked out the way
+    lessons-daily.sh works it out: KIPI_LESSONS_LOG, else <its checkout>/q-system/
+    output/lessons-daily.log, its checkout being three levels above the script.
+
+    why: the path was fixed at the shared checkout while lessons-daily.sh derives it
+    from its own location. Once the job runs from a pinned tree the two disagree and
+    every sweep reason reads "Reason still unknown" (ASK-6093, 2026-12-22). The
+    installed plist is what launchd runs, so it is the one place both can agree on.
+    An override in this run's environment, or a plist that cannot be read, keeps
+    LESSONS_LOG."""
+    if os.environ.get("KIPI_LESSONS_LOG"):
+        return LESSONS_LOG
+    try:
+        pairs = plist_pairs(Path(plist or LESSONS_PLIST).read_bytes())
+    except (OSError, ValueError):
+        return LESSONS_LOG
+    if pairs.get("EnvironmentVariables.KIPI_LESSONS_LOG"):
+        return Path(pairs["EnvironmentVariables.KIPI_LESSONS_LOG"])
+    for key, value in pairs.items():
+        if key.startswith("ProgramArguments[") and value.endswith("/scripts/lessons-daily.sh"):
+            return Path(value).parents[3] / "q-system" / "output" / "lessons-daily.log"
+    return LESSONS_LOG
+
+
 SWEEP_LOG_SLACK_S = 600
 _LOG_TS = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d{4}) ")
 
@@ -3063,7 +3091,7 @@ def sweep_log_block(row: dict, path=None) -> str:
     cannot show it (no log, no ts, no block closing within the slack)."""
     try:
         ts = datetime.strptime(str(row.get("ts")), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-        lines = Path(path or LESSONS_LOG).read_text(encoding="utf-8", errors="replace").splitlines()
+        lines = Path(path or lessons_log_path()).read_text(encoding="utf-8", errors="replace").splitlines()
     except (OSError, ValueError):
         return ""
     start, summary = None, False
