@@ -36,6 +36,7 @@ import importlib.util
 import json
 import os
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -265,7 +266,7 @@ check("control: approved at head and BEHIND -> still update-branch",
       act_of(verdict_file(pr(number=1311, reviewer=("approved", "APPROVE"), merge_state="BEHIND")),
              {"ASK-2540": ticket("ASK-2540")})["action"], "update")
 
-print("-- approved, armed and CONFLICTING gets pr-restack.py once a day (ASK-7759)")
+print("-- approved, armed and CONFLICTING gets pr-restack.py, never twice on the same heads (ASK-7759)")
 # kipi-system #1306 and #1308, 2026-12-21: approved at their heads, auto-merge armed,
 # CONFLICTING. pr-restack.py had no caller, so each sat under the 48h age with nothing
 # to do; run by hand it printed "restacked 2, conflicted 0" and both went MERGEABLE.
@@ -274,16 +275,25 @@ RS_NOW = dict(created=NOW - 3 * H, pushed=NOW - 3 * H, mergeable="CONFLICTING", 
 rs = verdict_file(pr(number=1306, branch="sana/ask-7444", title="x (ASK-7444)", **RS_NOW))
 d = act_of(rs, {"ASK-7444": ticket("ASK-7444", "started", started_h=3)})
 check("young, approved at head, armed, CONFLICTING -> restack", d["action"], "restack")
-check("the restack reason names the head and the once-a-day rule",
-      "a6de9861" in d["reason"] and "once a day" in d["reason"], True)
-check("restacked under 24h ago -> not asked again (young as before)",
+check("the restack reason names the head and the same-heads rule",
+      "a6de9861" in d["reason"] and "never twice on the same PR head and main tip" in d["reason"], True)
+# ASK_AI_consultant #1048, 2026-12-22: stamped at 15:33 PT by the code that could not
+# resolve a union ledger, then held a day by the day rule while the resolver sat merged.
+check("restacked 1h ago (a record with no outcome, from before outcomes) -> restack now, no day wait (wave 4)",
       act_of(rs, {"ASK-7444": ticket("ASK-7444", "started", started_h=3)},
-             state={"restacks": {"assafkip/kipi-system#1306": {"at": NOW - 23 * H, "head": "e" * 40}}})["action"],
-      "young")
-check("restacked over 24h ago -> asked again",
-      act_of(rs, {"ASK-7444": ticket("ASK-7444", "started", started_h=3)},
-             state={"restacks": {"assafkip/kipi-system#1306": {"at": NOW - 25 * H, "head": "e" * 40}}})["action"],
+             state={"restacks": {"assafkip/kipi-system#1306": {"at": NOW - 1 * H, "head": "e" * 40}}})["action"],
       "restack")
+# Wave 3 verifier, finding b: a same-repo human branch with a fleet APPROVE at its head,
+# auto-merge armed, CONFLICTING, 3h old, no ticket. It belongs to whoever opened it.
+check("a branch the fleet did not open (assaf/site-copy, no ticket, 3h) -> never restack, young as before (wave 4)",
+      act_of(verdict_file(pr(number=1317, branch="assaf/site-copy", title="site copy", **RS_NOW)))["action"],
+      "young")
+check("control: the updater's own branch (kipi-sync/master) -> restack",
+      act_of(verdict_file(pr(number=1318, branch="kipi-sync/master", title="kipi sync", **RS_NOW)))["action"],
+      "restack")
+check("control: a title naming a ticket does not make a human branch the fleet's",
+      act_of(verdict_file(pr(number=1319, branch="assaf/site-copy", title="site copy (ASK-7444)", **RS_NOW)),
+             {"ASK-7444": ticket("ASK-7444", "started", started_h=3)})["action"] != "restack", True)
 check("control: not armed -> young as before",
       act_of(verdict_file(pr(number=1312, **dict(RS_NOW, armed=False))))["action"], "young")
 check("control: approved at an OLDER head -> young as before",
@@ -316,7 +326,7 @@ check("act: runs this tree's pr-restack.py --only <n> from the PR's own repo",
       (RESTACK_RUNS[0][0][1].endswith("/pr-restack.py"), RESTACK_RUNS[0][0][2:], RESTACK_RUNS[0][1])
       if RESTACK_RUNS else None,
       (True, ["--only", "1306"], rs["path"]))
-check("act: the attempt is recorded for the once-a-day rule, and the summary line is the outcome",
+check("act: the attempt is recorded with its head, and the summary line is the outcome",
       (ok_, rs_state.get("restacks", {}).get("assafkip/kipi-system#1306", {}).get("at"), "restacked 1" in what),
       (True, NOW, True))
 
@@ -346,14 +356,79 @@ check("main moved: the restack runs again", (len(RESTACK_RUNS), cf_state["restac
 tips["main"] = ""
 cf_state["restacks"][k]["main"] = ""
 po.act(rs, {"action": "restack", "reason": "x"}, cf_state, NOW + 75 * H)
-check("main unreadable: never matched, so it runs (bounded by the daily rule)", len(RESTACK_RUNS), 3)
+check("main unreadable: never matched, so it runs", len(RESTACK_RUNS), 3)
+po.act(rs, {"action": "restack", "reason": "x"}, cf_state, NOW + 76 * H)
+check("main still unreadable 1h later, same PR head: the day rule left for this case holds it", len(RESTACK_RUNS), 3)
+po.act(rs, {"action": "restack", "reason": "x"}, cf_state, NOW + 100 * H)
+check("main unreadable, over a day later: it runs again", len(RESTACK_RUNS), 4)
+
+print("-- wave 4: the PR-head half of the not-twice guard, a ran restack, a crash, a refused push")
+tips["main"] = TIP
+cf_state = {"restacks": {k: {"head": "b" * 40, "at": NOW, "main": TIP, "outcome": "conflicted"}}}
+po.act(rs, {"action": "restack", "reason": "x"}, cf_state, NOW + H)
+check("same main, the PR head moved: the restack runs again (finding c, the PR-head half)", len(RESTACK_RUNS), 5)
+CURRENT = ("examined 1 of 4 open PR(s): restacked 0 (0 needed the capability fix, 0 a plugin version, "
+           "0 a union ledger), current 1, conflicted 0, failed 0")
+po.run_logged = lambda argv, log, timeout=2700, cwd=None: (RESTACK_RUNS.append((argv, cwd)), (0, CURRENT))[1]
+ran_state: dict = {}
+po.act(rs, {"action": "restack", "reason": "x"}, ran_state, NOW)
+ok_, what, write = po.act(rs, {"action": "restack", "reason": "x"}, ran_state, NOW + H)
+check("ran but nothing pushed, same heads an hour later: not run again, counted apart as skipped",
+      (len(RESTACK_RUNS), write, "not run again" in what), (6, "skipped", True))
+check("the skipped line gives pr-owner's next run as a Pacific time, not a cadence (finding d)",
+      re.search(r"looks again at \d{4}-\d\d-\d\d \d\d:\d\d PT", what) is not None, True)
+po.run_logged = lambda argv, log, timeout=2700, cwd=None: (RESTACK_RUNS.append((argv, cwd)), (1, "Traceback"))[1]
+cr_state: dict = {}
+ok_, what, write = po.act(rs, {"action": "restack", "reason": "x"}, cr_state, NOW)
+check("a crash is a failed write of ours (alerted), recorded as crashed",
+      (ok_, write, cr_state["restacks"][k].get("outcome")), (False, "restack", "crashed"))
+ok_, what, write = po.act(rs, {"action": "restack", "reason": "x"}, cr_state, NOW + H)
+check("a crash on the same head is not rerun hourly (the day rule's other kept case)",
+      (len(RESTACK_RUNS), write, "crashed" in what), (7, "skipped", True))
+po.act(rs, {"action": "restack", "reason": "x"}, cr_state, NOW + 25 * H)
+check("a crash on the same heads is retried a day later: only a finished outcome holds a pair of heads",
+      len(RESTACK_RUNS), 8)
+# Wave 3 verifier, finding a: a bare origin with a pre-receive reject; pr-restack.py
+# printed "failed 1" with rc 0 and act() recorded "ran" and reran it 25h later.
+REFUSED = ("examined 1 of 4 open PR(s): restacked 0 (0 needed the capability fix, 0 a plugin version, "
+           "0 a union ledger), current 0, conflicted 0, failed 1")
+
+
+def _refused(argv, log, timeout=2700, cwd=None):
+    RESTACK_RUNS.append((argv, cwd))
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text("\n=== failed ===\n  #1306 sana/ask-7444" + " " * 36
+                   + "[\"error: failed to push some refs to '/tmp/o.git'\"]\n\n" + REFUSED + "\n")
+    return 0, REFUSED
+
+
+po.run_logged = _refused
+rf_state: dict = {}
+ok_, what, write = po.act(rs, {"action": "restack", "reason": "x"}, rf_state, NOW)
+rec = rf_state["restacks"][k]
+check("a refused push is not done: recorded as failed with pr-restack.py's reason, counted apart",
+      (ok_, write, rec.get("outcome"), "failed to push some refs" in (rec.get("why") or ""), rec.get("refusals"),
+       "recorded as failed" in what and "linear-worker.sh" in what and "cap-ladder.py" in what),
+      (True, "refused", "refused", True, 1, True))
+po.act(rs, {"action": "restack", "reason": "x"}, rf_state, NOW + 25 * H)
+check("refused, same heads a day later: not run again", len(RESTACK_RUNS), 9)
+rs2 = dict(rs, head="c" * 40)
+po.act(rs2, {"action": "restack", "reason": "x"}, rf_state, NOW + 26 * H)
+check("refused, then the PR head moved: tried again, refusal 2", (len(RESTACK_RUNS), rf_state["restacks"][k]["refusals"]),
+      (10, 2))
+rs3 = dict(rs, head="d" * 40)
+ok_, what, write = po.act(rs3, {"action": "restack", "reason": "x"}, rf_state, NOW + 27 * H)
+check("after 2 refusals a new head is not tried: the line names the worker's round, then cap-ladder.py",
+      (len(RESTACK_RUNS), write, "refused 2 times" in what and "cap-ladder.py" in what), (10, "refused", True))
 po.run_logged = _real_rl
 po.remote_tip = _real_tip
-cnt = {"restack": 2, "restack-conflicted": 0}
+cnt = {"restack": 4, "restack-conflicted": 0}
 po.recount(cnt, "restack", True, "conflicted")
+po.recount(cnt, "restack", True, "refused")
+po.recount(cnt, "restack", True, "skipped")
 po.recount(cnt, "restack", True, "")
-check("the run summary counts a conflicted restack apart, never as a restack", cnt,
-      {"restack": 1, "restack-conflicted": 1})
+check("the run summary counts a restack that did not land apart, never as a restack", cnt,
+      {"restack": 1, "restack-conflicted": 1, "restack-refused": 1, "restack-skipped": 1})
 
 # remote_tip on the real shape: a clone with an origin remote, read with no fetch.
 with tempfile.TemporaryDirectory() as _td:
@@ -939,6 +1014,30 @@ check("... its kipi-sync PR is owned: decided, never unowned",
       ("unowned o/fx#2" in out_sx, out_sx.count("o/fx#2 (kipi-sync/main)") >= 2), (False, True))
 check("... and a registry path missing on this machine is excluded with its reason",
       "EXCLUDED gone: the registry path" in out_sx, True)
+
+print("-- the run's summary line counts a conflicted restack apart (wave 3 verifier, finding c: recount in _run)")
+# ASK_AI_consultant #1048, 2026-12-21 15:33 PT: the log line said "restacked 0 ... conflicted 1"
+# and the run summary said "0 failed" with the restack counted as a restack.
+_now_env = os.environ.get("KIPI_PR_OWNER_NOW")
+os.environ["KIPI_PR_OWNER_NOW"] = str(NOW)
+PRS[:] = [raw(13, "sana/ask-7587", title="x (ASK-7587)", createdAt=po.iso(NOW - 3 * H), mergeable="CONFLICTING",
+              mergeStateStatus="DIRTY", autoMergeRequest={"enabledAt": FRESH})]
+verdict_file({"slug": SLUG, "number": 13, "head": SHA[13]})
+_save_rl2, _save_tip2 = po.run_logged, po.remote_tip
+po.run_logged = lambda argv, log, timeout=2700, cwd=None: (0, CONFLICTED)
+po.remote_tip = lambda path, branch: TIP
+with contextlib.redirect_stdout(io.StringIO()) as buf:
+    po.main(["--apply"])
+po.run_logged, po.remote_tip = _save_rl2, _save_tip2
+out_rs = buf.getvalue()
+PRS[:] = keep
+if _now_env is None:
+    os.environ.pop("KIPI_PR_OWNER_NOW", None)
+else:
+    os.environ["KIPI_PR_OWNER_NOW"] = _now_env
+check("the summary says restack-conflicted 1 and no restack",
+      (re.search(r"open PR\(s\): .*restack-conflicted 1", out_rs) is not None,
+       re.search(r"open PR\(s\): (.*, )?restack 1", out_rs) is None), (True, True))
 po.state_path().write_text("{not json")
 try:
     rc_refused = po.main(["--apply"])

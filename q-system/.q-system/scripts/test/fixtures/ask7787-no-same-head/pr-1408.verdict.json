@@ -1,0 +1,22 @@
+{
+ "pr": 1408,
+ "issue": "ASK-7323",
+ "verdict": "",
+ "stated": "",
+ "derived": "",
+ "source": "findings",
+ "engine": "claude",
+ "reviewed_by": "bedrock:us.moonshotai.kimi-k3.1",
+ "degraded": false,
+ "invoker": "dispatcher",
+ "usable": true,
+ "round": 1,
+ "review": "~/.config/kipi/pr-reviews/assafkip_kipi-system__pr-1408-20261221-182630.md",
+ "head_sha": "e9e6e3a8b4e3c4badac87256a0013e62cb932f4e",
+ "ts": "2026-12-22T02:28:42Z",
+ "usable_round": 7,
+ "primary_verdict": "APPROVE",
+ "primary_review": "~/.config/kipi/pr-reviews/assafkip_kipi-system__pr-1408-20261221-182630.md",
+ "verdict_from": "second-seat",
+ "demoted_at": "2026-12-22T02:28:53Z"
+}

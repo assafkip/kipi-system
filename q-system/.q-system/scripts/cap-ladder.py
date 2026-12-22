@@ -1183,6 +1183,37 @@ def close_pr(slug: str, pr: dict, note: str) -> bool:
 LADDER_SUCCESSOR_TAG = "Ladder-successor: opened by cap-ladder.py"
 
 
+# NO NEW PR AT A HEAD A CLOSED PR ALREADY HAD (ASK-7787). A new PR number at an unchanged
+# head is the reopen-to-reset ASK-5485 ruled out, done by a script: its review state is
+# keyed per PR, so the same sha was reviewed again. Measured 2026-12-21: 45 ladder
+# successors in 14 days, 0 of the 21 that never moved off the old head merged; ASK-7323
+# had PRs 1356, 1387, 1408 and 1412 at e9e6e3a8, the last two from paths with no open
+# predecessor (rung 3 after the worker's WIP release, then a BLOCKED-ON re-entry). Every
+# PR this script opens goes through open_from_branch, so the guard sits here, once.
+def reviewed_head_pr(slug: str, branch: str):
+    """(pr, head) of a closed PR whose head is the branch's head now; () when none; None on a gh fault."""
+    rc, head = run(GH + ["api", f"repos/{slug}/commits/{branch}", "--jq", ".sha"])
+    if rc != 0:
+        return None
+    head = head.strip()
+    if not head:
+        return ()
+    rc, out = run(GH + ["pr", "list", "-R", slug, "--head", branch, "--state", "closed", "--limit", "30",
+                        "--json", "number,headRefOid,headRefName,state"])
+    if rc != 0:
+        return None
+    try:
+        rows = json.loads(out or "[]")
+    except ValueError:
+        return None
+    rows = rows if isinstance(rows, list) else []
+    for p in sorted(rows, key=lambda r: -int(r.get("number") or 0)):     # the newest names it
+        if (p.get("headRefName") == branch and p.get("state") != "OPEN"
+                and p.get("headRefOid") == head):
+            return (int(p["number"]), head)
+    return ()
+
+
 def open_from_branch(slug: str, branch: str, title: str, body: str) -> tuple[bool, str]:
     """(ok, url). ok is False only when the branch holds work and the PR would not open."""
     body = LADDER_SUCCESSOR_TAG + "\n\n" + body
@@ -1194,6 +1225,13 @@ def open_from_branch(slug: str, branch: str, title: str, body: str) -> tuple[boo
         return ("404" in ahead or "Not Found" in ahead), ""
     if not ahead.strip().isdigit() or int(ahead) == 0:
         return True, ""        # the branch exists and holds nothing to resume
+    seen = reviewed_head_pr(slug, branch)
+    if seen is None:
+        return False, ""       # a gh fault: the cap stays, the next run retries
+    if seen:
+        say(f"no new PR from {branch}: it is still at {seen[1][:10]}, the head PR #{seen[0]} "
+            "already closed at; the next commit there opens one")
+        return True, ""
     rc, out = run(GH + ["pr", "create", "-R", slug, "--head", branch, "--base", "main",
                         "--title", title, "--body", body])
     url = out.splitlines()[-1] if rc == 0 and out else ""
@@ -2226,6 +2264,64 @@ def gate_note(slug: str, pr: dict | None) -> str:
             f" verdict_from {d.get('verdict_from') or 'primary'}")
 
 
+def _raised_since(slug: str, number: int, at: str) -> bool:
+    """True when the ladder's own raises.jsonl holds a raise for this PR written at or after `at`."""
+    try:
+        lines = (STATE.parent / "raises.jsonl").read_text().splitlines()
+    except OSError:
+        return False
+    for raw in lines:
+        try:
+            r = json.loads(raw)
+        except ValueError:
+            continue
+        if (isinstance(r, dict) and r.get("slug") == slug and str(r.get("pr")) == str(number)
+                and str(r.get("at") or "") >= at):
+            return True
+    return False
+
+
+# A RUNG BUYS ONE REVIEW OF THE NEXT HEAD (ASK-7787). With no successor PR, the commit a
+# rung asked for lands on the kept PR (its raise was written at the rung) or, when the PR
+# was closed first (the worker's WIP release), on a PR the worker opens at the new head.
+# That PR inherits the work's round count (ASK-6627) and is capped on arrival with no
+# raise. Without this the ladder read that arrival cap as the next rung, with no review.
+# One raise per PR per rung, verified against raises.jsonl, never at a head a closed PR
+# on the branch already had.
+def new_head_round(issue: str, pr: dict | None, slug: str, row: dict, last: dict, apply: bool,
+                   tgts: list, report: list, state: dict, sigs: list) -> str:
+    if not pr or not last.get("rung") or not last.get("at"):
+        return ""
+    head = pr.get("headRefOid") or ""
+    if not head or last.get("head") == head:
+        return ""
+    if last.get("branch") and pr.get("headRefName") != last["branch"]:
+        return ""
+    n = int(pr["number"])
+    if last.get("pr") == n:
+        return ""        # the rung's own round went to this kept PR already
+    if str(last.get("new_pr") or "").rstrip("/").endswith(f"/pull/{n}"):
+        # A successor opened before this change got its raise at open, and the
+        # reviewer spent it on the old head (#1399 at b03d9d5b after rung 3): its
+        # record is AT the head the rung was taken on. That round reviewed no new
+        # work, so the first new head gets the round the rung meant to buy.
+        if str(review_record(REVIEWS, slug, n).get("head_sha") or "") != str(last.get("head") or "-"):
+            return ""
+    key = f"{slug}#{n}@rung{last['rung']}"
+    if key in (row.get("new_head_rounds") or []) or _raised_since(slug, n, str(last["at"])):
+        return ""
+    seen = reviewed_head_pr(slug, pr.get("headRefName") or "")
+    if seen is None or seen:
+        return ""        # a gh fault, or a head a closed PR already had: no round for it
+    if not apply:
+        return f"[dry] {issue}: PR #{n} is new work at {head[:10]} after rung {last['rung']}: would give it one ladder round"
+    raise_one_round(slug, n)
+    mark_handled(state, issue, row, sigs, new_head_rounds=(row.get("new_head_rounds") or [])[-20:] + [key])
+    reviewed = review_successor(issue, slug, f"https://github.com/{slug}/pull/{n}", tgts, report, int(last["rung"]))
+    return (f"{issue}: PR #{n} is new work at {head[:10]} after rung {last['rung']}: one ladder round, "
+            f"review {reviewed}; {NO_RUNG}")
+
+
 def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: dict,
           apply: bool, tgts: list, report: list) -> str:
     row = state.get(issue) or {}
@@ -2244,8 +2340,17 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     # waits for rework instead of spending the next rung.
     head = (pr or {}).get("headRefOid") or ""
     last = (row.get("history") or [{}])[-1]
-    successor = bool(pr) and str(last.get("new_pr") or "").rstrip("/").endswith(f"/pull/{pr['number']}")
-    if head and successor and last.get("head") == head:
+    successor = bool(pr) and (str(last.get("new_pr") or "").rstrip("/").endswith(f"/pull/{pr['number']}")
+                              or last.get("pr") == pr["number"])
+    # A worker attempts cap is an attempt that ran and failed, so it climbs (ASK-7787):
+    # with no successor any more, the PR a rung kept is the one an attempt worked on.
+    attempted = any(s.startswith("attempts:") for s in sigs)
+    # Only a review cap on arrival is the round a rung bought; an attempts cap is the
+    # worker's own stop on that new head, so it climbs (PR #1413 round 1, major).
+    out = "" if attempted else new_head_round(issue, pr, slug, row, last, apply, tgts, report, state, sigs)
+    if out:
+        return out
+    if head and successor and last.get("head") == head and not attempted:
         report.append({"issue": issue, "rung": row.get("rung", 0),
                        "waiting_on": f"rework on {head[:10]} (rung {last.get('rung')} was taken at this head)"})
         return (f"{issue}: waiting on rework: PR #{pr['number']} is still at {head[:10]}, the head rung "
@@ -2337,22 +2442,16 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     branch = pr["headRefName"] if pr and (title_mapped(pr) or is_lane_branch(pr["headRefName"], issue)) else lane
     body = (f"{issue}, cap ladder rung {r} ({name}). RCA: {rca_path or 'none produced'}. "
             f"Read the RCA comment on {issue} first: its STOP section names the approach that looped.")
-    new_pr = ""
+    new_pr, kept_pr = "", None
     if pr and pr["headRefName"] == branch:
-        if not close_pr(slug, pr, f"Closed by {JOB}, rung {r} ({name}). Branch {branch} is kept; "
-                                  f"the work continues on a new PR from it. Reopen this PR to undo."):
-            report.append({"issue": issue, "rung": r, "decision": "RETRY", "red": True})   # PR #928 r2
-            mark_handled(state, issue, row, sigs)
-            return f"{issue}: rung {r} could not close PR #{pr['number']}; the cap stays, a run after 20h retries"
-        ok, new_pr = open_from_branch(slug, branch, pr.get("title") or issue, f"Resumes #{pr['number']}. " + body)
-        if not ok:
-            report.append({"issue": issue, "rung": r, "decision": "RETRY", "red": True})   # PR #928 r2
-            mark_handled(state, issue, row, sigs)
-            return f"{issue}: rung {r} closed PR #{pr['number']} but could not open its successor; a run after 20h retries"
-        m = re.search(r"/pull/(\d+)\s*$", new_pr or "")
-        carried = carry_same_head(slug, int(pr["number"]), int(m.group(1)), head, issue, tgts) if m else ""
-        if carried:
-            say(f"{issue}: {carried}")
+        # THE OPEN PR CONTINUES (ASK-7787). A rung brings an RCA, a runner flag or a new
+        # Definition of Ready to the next attempt; its output is a commit on this branch,
+        # never a new PR number. Closing this PR and opening a successor at the same head
+        # lost its review state three times on ASK-7323. The one ladder round goes to this
+        # PR, and the reviewer reuses its record until the head moves, so it is spent on
+        # the next commit.
+        kept_pr = int(pr["number"])
+        raise_one_round(slug, kept_pr)
     else:
         ok, new_pr = open_from_branch(slug, branch, t.get("title") or issue, body)
         if not ok:
@@ -2367,8 +2466,11 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     # No successor (the branch held nothing ahead of main) is nothing to review:
     # the ticket is requeued like a bare lane, or it would sit with no PR and no
     # attempt, so it could never cap again (PR #982 round 2, finding B).
-    suffix = bool(pr) and bool(new_pr) and not title_mapped(pr) and branch.lower() != lane
-    reviewed = review_successor(issue, slug, new_pr, tgts, report, r) if suffix else ""
+    suffix = bool(pr) and bool(new_pr or kept_pr) and not title_mapped(pr) and branch.lower() != lane
+    # A kept PR at its old head is not re-reviewed: the reviewer would reuse the same record.
+    reviewed = (review_successor(issue, slug, new_pr, tgts, report, r) if new_pr else
+                f"none at {head[:10]}, the head already reviewed; the next commit gets the ladder round"
+                ) if suffix else ""
     if not suffix:
         run(SYNC + ["requeue", issue, "--exit", f"cap-ladder-rung-{r}",
                     "--why", f"{why}; rung {r} ({name}); RCA {rca_path or 'none'}", "--agent", "sana"])
@@ -2376,6 +2478,10 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
         run(DRAFTER + ["--issue", issue, "--limit", "1", "--apply"], timeout=900)
     note = (f"**Cap ladder, rung {r} ({name}).** {issue} hit a {why}. RCA: {rca_path or 'none produced'}. "
             + (f"New PR {new_pr} on {branch}, which is kept. " if new_pr else "")
+            + (f"PR #{kept_pr} stays open on {branch}; the next commit there is reviewed on it "
+               f"(one ladder round). " if kept_pr else "")
+            + (f"No PR is open: {branch} opens one when a commit moves it. "
+               if not new_pr and not kept_pr else "")
             + (f"Not requeued now: linear-worker.sh works {lane} only, so a requeue would start a fresh "
                f"attempt beside this PR. Review of the new PR: {reviewed}. If that review asks for changes, "
                f"pr-owner.py takes the PR after 48h and may close it and requeue {issue} on {lane}. "
@@ -2387,9 +2493,12 @@ def climb(issue: str, sigs: list, t: dict, pr: dict | None, slug: str, state: di
     # The state is written LAST: a run that dies above leaves the rung unspent.
     mark_handled(state, issue, row, sigs, rung=r)
     row["history"] = (row.get("history") or [])[-20:] + [{"rung": r, "at": now().isoformat(), "sigs": sigs,
-                                                          "rca": rca_path, "new_pr": new_pr, "head": head}]
+                                                          "rca": rca_path, "new_pr": new_pr, "head": head,
+                                                          "pr": kept_pr, "branch": branch}]
     state[issue] = row
     return (f"{issue}: rung {r} ({name}) taken on its {why}" + (f", new PR {new_pr}" if new_pr else "")
+            + (f", PR #{kept_pr} continues at {head[:10]} (no new PR)" if kept_pr else "")
+            + ("" if new_pr or kept_pr else ", no new PR")
             + gate_line)
 
 

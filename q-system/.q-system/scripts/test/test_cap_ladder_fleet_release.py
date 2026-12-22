@@ -134,20 +134,20 @@ def case_release(c, script: Path) -> list:
 
 
 def case_unchanged_head(c, script: Path) -> list:
-    """Rung 1 opens successor #11 at the old head; its cap at that head spends no rung 2."""
+    """Rung 1 keeps PR #10 (ASK-7787: no successor); a cap at the head it was taken on spends no rung 2."""
     bad = []
     for same in (True, False):
         with tempfile.TemporaryDirectory() as td:
             env = c.make_world(Path(td))
             c.led(env, "record-capout", "ASK-1", "hit the 3-round cap still at 'REQUEST CHANGES' on PR #10")
-            if same:
-                c.world(env, create_head="a" * 40)     # the real successor carries the old head
             c.ladder(env, "--apply", script=script)
-            c.led(env, "record-capout", "ASK-1", "hit the 3-round cap still at 'REQUEST CHANGES' on PR #11")
+            if same:
+                env["CAP_TEST_NO_REWORK"] = "1"         # no commit after the rung: the head stays
+            c.led(env, "record-capout", "ASK-1", "hit the 3-round cap still at 'REQUEST CHANGES' on PR #10")
             c.at(env, 1)
             out = c.ladder(env, "--apply", script=script)
             rung = (state(env).get("ASK-1") or {}).get("rung")
-            if same and (rung != 1 or "ASK-1: waiting on rework: PR #11 is still at aaaaaaaaaa" not in out):
+            if same and (rung != 1 or "ASK-1: waiting on rework: PR #10 is still at " not in out):
                 bad.append(("same head: no rung 2, one waiting-on-rework line", rung, out[-500:]))
             if not same and rung != 2:
                 bad.append(("control: a new head on the successor climbs to rung 2", rung, out[-500:]))
@@ -192,7 +192,7 @@ def main() -> int:
          "    live_fleet = fleet_groups if refusal_tests is not None else None\n",
          "    live_fleet = fleet_groups if Path(worker_log).is_file() else None\n", case_release),
         ("mutant 4: a climb that ignores the recorded head",
-         "    if head and successor and last.get(\"head\") == head:\n",
+         "    if head and successor and last.get(\"head\") == head and not attempted:\n",
          "    if False:\n", case_unchanged_head),
         ("mutant 5: dead caps counted in the capped total",
          "    say(f\"run complete: {len(caps) - len(dead)} capped, {done} climbed, \"\n",

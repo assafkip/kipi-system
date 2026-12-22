@@ -2751,6 +2751,44 @@ position_tree_on_pr_head() {
   fi
 }
 
+# recut_diverged_tree <tree> <branch>: after position_tree_on_pr_head refused
+# because the tree's own commits exist nowhere else, save them and re-cut.
+# A DIVERGENCE HAD NO EXIT (ASK-7759 wave 4). chief ASK-7576 (PR #778): the tree
+# was re-cut from a newer main and held 2 runner commits, the PR head held 4
+# others, neither contained the other, and the skip below fired on every tick with
+# nothing to take the state. Commits that descend from the PR head never reach
+# here (tree_holds_pr_head is true for them, and the round pushes them on the
+# normal path). These go to a ref and a verified bundle through the reaper's own
+# salvage(), the one the reaper trusts with a removal, and only then is the tree
+# checked out at origin/<branch>. No verified bundle, no re-cut.
+RECUT_NOTE=""
+recut_diverged_tree() {
+  local tree="$1" branch="$2" out bundle ref
+  RECUT_NOTE=""
+  case "$POSITION_REFUSAL" in *"exist nowhere else"*) ;; *) return 1 ;; esac
+  out="$(python3 "$SCRIPT_DIR/worktree-reaper.py" --salvage-only "$tree" 2>>"$LOG")"
+  if [ $? -ne 0 ]; then
+    POSITION_REFUSAL="$POSITION_REFUSAL; no verified bundle ($(printf '%s\n' "$out" | tail -1)), so the tree is kept as it is"
+    return 1
+  fi
+  bundle="$(printf '%s\n' "$out" | tail -1 | python3 -c 'import json,sys; print(json.load(sys.stdin).get("bundle") or "")' 2>/dev/null)"
+  ref="$(printf '%s\n' "$out" | tail -1 | python3 -c 'import json,sys; print(json.load(sys.stdin).get("ref") or "")' 2>/dev/null)"
+  # No bundle with a ref is salvage()'s "every commit is on a remote already": safe.
+  if [ -z "$ref" ]; then
+    POSITION_REFUSAL="$POSITION_REFUSAL; the salvage named no ref, so the tree is kept as it is"
+    return 1
+  fi
+  if ! git -C "$tree" checkout -q -B "$branch" "origin/$branch" 2>>"$LOG" || ! tree_holds_pr_head "$tree" "$branch"; then
+    POSITION_REFUSAL="$POSITION_REFUSAL; saved to $bundle, but the re-cut onto origin/$branch failed (see $LOG)"
+    return 1
+  fi
+  if [ -n "$bundle" ]; then
+    RECUT_NOTE="the tree's commits diverged from origin/$branch; saved to $bundle (ref $ref; restore: git fetch '$bundle' 'refs/kipi-salvage/*:refs/kipi-salvage/*') and the tree re-cut from origin/$branch"
+  else
+    RECUT_NOTE="the tree's commits diverged from origin/$branch; they are on another remote branch already (ref $ref), and the tree re-cut from origin/$branch"
+  fi
+}
+
 # --- BACK TO BACKLOG ON A NON-SUCCESS EXIT (ASK-3825, RULE-2026-11-06-B) -----
 # A ticket that went In Progress (Linear moves it there when the branch or PR
 # appears) stayed there after its run failed, capped or parked, and every drain
@@ -2781,7 +2819,7 @@ requeue_issue() {  # requeue_issue <issue> <exit> <why>
 # a done claim cannot both be trusted).
 # linear-sync.py done is the one writer: evidence comment first, then the move.
 already_done_exit() {  # already_done_exit <issue> <tree> <evidence>
-  local issue="$1" tree="$2" why="$3" ahead dirty ef out rc=0
+  local issue="$1" tree="$2" why="$3" ahead dirty ef out held rc=0
   [ "$APPLY" = "1" ] || return 1
   ahead="$(git -C "$tree" rev-list --count "origin/$DEFAULT_BRANCH..HEAD" 2>/dev/null || echo 0)"
   # Through the one sentinel list: a sentinel the dispatch clear deleted is the
@@ -2793,6 +2831,16 @@ already_done_exit() {  # already_done_exit <issue> <tree> <evidence>
   fi
   ef="$(mktemp "$STATE_DIR/already-done.XXXXXX")" || return 1
   printf '%s' "$why" > "$ef"
+  # A LEARNED-LESSON TICKET CLOSES ON A TEST, NEVER ON PROSE (ASK-7734). Its DoR
+  # says done is a committed test that holds the lesson, so the worker re-runs
+  # the test the evidence names and appends what it saw; no runnable test with
+  # a named negative case means a normal no-PR run. Step 0's lesson match stays
+  # advisory: measured 2026-12-21 it named the real holder 0 of 5 times.
+  # Any other ticket prints nothing and exits 0, so its exit is unchanged.
+  held="$(printf '%s' "$PICKED" | python3 "$SCRIPT_DIR/lesson_held_check.py" --issue "$issue" --tree "$tree" --evidence-file "$ef" 2>>"$LOG")" || {
+    say "${held:-$issue: .sana-already-done refused, lesson_held_check.py failed with no line (ASK-7734)}; counted as a normal no-PR run"
+    rm -f "$ef"; return 1; }
+  [ -n "$held" ] && printf '\n\n%s' "$held" >> "$ef"
   out="$(python3 "$SYNC" done "$issue" --evidence-file "$ef" --agent "$AGENT" 2>&1 </dev/null)" || rc=$?
   rm -f "$ef"
   if [ "$rc" != "0" ]; then
@@ -3888,7 +3936,9 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
   # diff. Repositioning happens HERE, after the claim, because it mutates the
   # tree and the claim is what says this session owns it.
   if [ -n "$EXISTING_PR" ] && ! tree_holds_pr_head "$TREE" "$BRANCH"; then
-    if ! position_tree_on_pr_head "$TREE" "$BRANCH"; then
+    if position_tree_on_pr_head "$TREE" "$BRANCH" || recut_diverged_tree "$TREE" "$BRANCH"; then
+      [ -n "$RECUT_NOTE" ] && say "$ISSUE: $RECUT_NOTE"
+    else
       say "skip $ISSUE: $TREE is missing PR #$EXISTING_PR's commits and cannot be moved onto them -- $POSITION_REFUSAL. Refusing a round that would force-push over the PR. wip_release (this file) closes the PR and requeues the ticket at the WIP ceiling; ASK-3962 builds the exit below it. Tree: $TREE"
       if page_once "$ISSUE" tree_paged; then
         bash "$NOTIFY" "worker: $ISSUE worktree does not hold PR #$EXISTING_PR's commits and has local work - $TREE. wip_release closes the PR and requeues the ticket at the WIP ceiling; ASK-3962 builds the exit below it" 2>/dev/null || true

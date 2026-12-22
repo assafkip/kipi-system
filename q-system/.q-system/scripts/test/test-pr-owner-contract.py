@@ -207,14 +207,24 @@ promise("P55", "after merge-bypass-gate.py, the merge is asked of spec-merge-gat
 promise("P56", "a registry repo outside the dispatch set is read; only the fleet's kipi-sync PRs there are owned, every other PR is printed unowned and gets no write",
         "owns ONLY their kipi-sync PRs", "printed as unowned, never acted on", "pr-owner owns only the ")
 
-promise("P57", "an approved, armed, CONFLICTING PR gets pr-restack.py at most once a day; never a fork; the run "
-        "pushes only a clean merge",
-        "whose branch is never ours to push", "at most one run per PR per RESTACK_EVERY_S",
-        "once a day per PR", "pushes only a clean merge")
+promise("P57", "an approved, armed, CONFLICTING PR on a branch the fleet opened gets pr-restack.py; never a fork, "
+        "never a human's branch; the run pushes only a clean merge",
+        "whose branch is never ours to push", "ONLY A BRANCH THE FLEET OPENED",
+        "never twice on the same PR head and main tip", "act() never repeats a restack", "pushes only a clean merge")
 
 promise("P58", "a restack that conflicted is not done: counted apart, it names linear-worker.sh then cap-ladder.py, "
         "and the same PR head and main tip are never restacked twice; an unreadable tip never matches",
-        "at most 2 rounds", "never matches a recorded tip")
+        "picks its ticket, at most 2", "never matches a recorded tip")
+
+promise("P59", "no day wait on a moved head: whatever the outcome, only the same PR head and main tip hold a restack; "
+        "the day rule is left only for an unreadable tip or a crash; a refused push is recorded failed, tried "
+        "again on a new head up to RESTACK_MAX_REFUSED times; the line gives pr-owner's next run in PT",
+        "THE DAY RULE IS GONE", "the day rule only held", "so only then the day", "RESTACK_MAX_REFUSED",
+        "NEVER TWICE ON THE SAME PAIR OF HEADS", 'outcome in ("ran", "conflicted", "refused")',
+        "A REFUSED PUSH IS ABOUT THE BRANCH", "restacks only if", "RESTACK_APART", "the remote refused twice",
+        "refused (the remote rejected", "push was refused", "refusals = ", "outcome=\"refused\"",
+        '"refused" if outcome == "refused"', "was refused (", '{nxt}"), "refused"',
+        "a PR head is restacked once per")
 
 EXEMPT = [
     ('"pr-restack.py"), "--only", n]', "a CLI flag of pr-restack.py, not a promise"),
@@ -1642,7 +1652,7 @@ holds("P30", "the one state writer is save_state(): temp file plus rename",
       ("os.replace(tmp, path)" in SRC, len(re.findall(r"\.write_text\(json\.dumps\(state", SRC))), (True, 1))
 
 # ================================================================ restack (ASK-7759)
-print("-- an approved, armed, CONFLICTING PR is restacked, at most once a day")
+print("-- an approved, armed, CONFLICTING PR on a fleet branch is restacked")
 _rs_dir = Path(os.environ["KIPI_STATE_DIR"]) / "pr-reviews"
 _rs_dir.mkdir(parents=True, exist_ok=True)
 _rs_head = "b" * 40
@@ -1655,9 +1665,11 @@ _rs = {"slug": "o/fx", "repo": "fx", "path": "/fx", "number": 1306, "title": "x"
        "reviewer": ("approved", "APPROVE")}
 _dec = lambda p, st=None: po.decide(p, NOW, st or {}, lambda i: None, 1, set())["action"]
 holds("P57", "approved at head, armed, CONFLICTING, opened an hour ago -> restack", _dec(_rs), "restack")
-holds("P57", "restacked 23h ago -> not restacked again",
-      _dec(_rs, {"restacks": {"o/fx#1306": {"at": NOW - 23 * 3600}}}) != "restack", True)
+holds("P59", "restacked 1h ago by a run that kept no outcome -> restacked now, no day wait",
+      _dec(_rs, {"restacks": {"o/fx#1306": {"at": NOW - 3600}}}), "restack")
 holds("P57", "the same shape from a fork -> never restack", _dec(dict(_rs, provenance="fork")) != "restack", True)
+holds("P57", "the same shape on a human's branch (assaf/site-copy) -> never restack",
+      _dec(dict(_rs, branch="assaf/site-copy")) != "restack", True)
 
 print("-- a conflicted restack is not done and is not repeated on the same two heads (ASK-7759 wave 3)")
 _cf_runs: list = []
@@ -1678,6 +1690,21 @@ holds("P58", "conflicted: not done, and the line names the next two consumers",
 holds("P58", "same head and same main tip a day later: pr-restack.py is not run again", (_n2, _a2[2]),
       (1, "conflicted"))
 holds("P58", "an unreadable main tip never matches, so the restack runs", len(_cf_runs), 2)
+_save_rl, _save_tip = po.run_logged, po.remote_tip
+po.remote_tip = lambda path, branch: "c" * 40
+po.run_logged = lambda argv, log, timeout=2700, cwd=None: (_cf_runs.append(argv), (0, "examined 1 of 1 open PR(s): "
+                "restacked 0 (0 needed the capability fix, 0 a plugin version, 0 a union ledger), current 0, "
+                "conflicted 0, failed 1"))[1]
+_rf_st: dict = {}
+_r1 = po.act(_rs, {"action": "restack", "reason": "x"}, _rf_st, NOW)
+_r2 = po.act(dict(_rs, head="d" * 40), {"action": "restack", "reason": "x"}, _rf_st, NOW + 3600)
+_r3 = po.act(dict(_rs, head="e" * 40), {"action": "restack", "reason": "x"}, _rf_st, NOW + 7200)
+po.run_logged, po.remote_tip = _save_rl, _save_tip
+holds("P59", "a refused push is recorded failed, tried on a new head, then held at RESTACK_MAX_REFUSED",
+      (_r1[2], _rf_st["restacks"]["o/fx#1306"]["outcome"], len(_cf_runs), _r3[2], "refused 2 times" in _r3[1]),
+      ("refused", "refused", 4, "refused", True))
+holds("P59", "the next-step line gives pr-owner's next run as a PT time",
+      re.search(r"looks again at \d{4}-\d\d-\d\d \d\d:\d\d PT", _r1[1]) is not None, True)
 
 # ================================================================ coverage
 print("-- coverage: every promise-shaped line of pr-owner.py has a row")
