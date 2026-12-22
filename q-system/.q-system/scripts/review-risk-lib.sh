@@ -122,8 +122,11 @@ try:
     r = json.load(open(sec))
 except (OSError, ValueError):
     r = {}
+# A seat that answered is not started again. Its answer is said, so the caller can make
+# a refusal stand on the gating record (PR 1428, see the case below).
 if isinstance(r, dict) and r.get("head_sha") == sha and r.get("verdict"):
-    print("answered"); sys.exit(0)
+    v = str(r.get("verdict"))
+    print("answered" if v.startswith("APPROVE") else "answered-refusal"); sys.exit(0)
 def alive(pid):
     # A pid alone can be reused; it is the seat only if it still runs the agent.
     if not isinstance(pid, int) or pid <= 0:
@@ -139,7 +142,10 @@ if s is not None:
     s = s if isinstance(s, dict) else {}
     if alive(s.get("pid")):
         print(f"alive {s.get('pid')}"); sys.exit(0)
-    starts = s.get("starts") if isinstance(s.get("starts"), int) else 1
+    # A stamp the launcher did not write is spent, never a fresh count (ASK-7787): a
+    # hand-written {"starts": -50} with a dead pid got 4 starts in 4 evaluations.
+    n = s.get("starts", 1)
+    starts = n if type(n) is int and 0 <= n <= MAX_STARTS else MAX_STARTS
 # Test seam: widens read-to-write so a test can prove the lock, not luck, serialises.
 time.sleep(float(os.environ.get("KIPI_RISK_SEAT_DECIDE_DELAY", "0") or 0))
 if starts >= MAX_STARTS:
@@ -156,6 +162,17 @@ PY
 )" || { echo "  WARN: second seat launcher failed for ${sha:0:12}: $out" >&2; return 0; }
   case "$out" in
     answered) echo "  second seat already answered ${sha:0:12}" ;;
+    # THE SEAT'S REFUSAL STANDS AT ITS HEAD (ASK-7787). PR 1428 at 2616012f: the seat's
+    # REQUEST CHANGES (07:13Z) demoted the gating record; after the ladder's raise the
+    # primary's round 4 wrote APPROVE over it at the same head (07:46Z), and this branch
+    # read "already answered" and did nothing, so the record said APPROVE and no script
+    # moved the PR. Each verdict lives in its own writer's record: the seat's in
+    # pr-reviews/codex/, the primary's in the gating record. risk_demote derives the
+    # gating verdict from both again (the primary's goes to primary_verdict), and is a
+    # no-op once it stands, so every evaluation of this head can call it.
+    answered-refusal)
+              echo "  second seat already answered ${sha:0:12} with a refusal; it stands on the gating record"
+              risk_demote "$sha" ;;
     alive*)   echo "  second seat still running for ${sha:0:12} (pid ${out#alive })" ;;
     started*) set -- $out
               echo "  second seat started for ${sha:0:12} (seat=$seat, engine codex, pid $2, start $3 of 2, log $stamp.log)" ;;

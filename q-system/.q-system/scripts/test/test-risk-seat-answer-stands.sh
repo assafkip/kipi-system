@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# The second seat's answer stands at its head, and a bad stamp gets no extra start (ASK-7787).
+#
+# Scar (c), PR 1428 at head 2616012f, 2026-12-22: the seat (claude-opus-5) said REQUEST
+# CHANGES at 07:13Z and the gating record was demoted. The ladder raised the cap, and the
+# primary's round 4 (kimi-k3.1) wrote APPROVE over the record at the SAME head at 07:46Z,
+# with no primary_verdict and no verdict_from. The lib then read the seat as "already
+# answered" and did nothing, so the record said APPROVE, the status said pending, and
+# cap-ladder.py read "approved, waits on GitHub". The fixtures are those two real records
+# and that PR's real path list.
+# Scar (f): a stamp with starts -50 and a dead pid got 4 starts in 4 evaluations.
+#
+# WHAT IS PINNED, through the real review-risk-lib.sh, repo-slug-lib.sh and review-tier.py:
+#   C1. seat REQUEST CHANGES at the head + a later primary APPROVE at the same head ->
+#       the gating record takes the seat's verdict again, the primary's APPROVE is kept in
+#       primary_verdict, the seat's own record is untouched, the status goes to failure
+#   C2. an evaluation after C1 changes nothing (idempotent) and starts no seat
+#   C3. a seat APPROVE at the head is still "answered": no demote, no start
+#   F1. stamps whose starts is negative, a string, a list, a bool or over 2, with a dead
+#       pid -> no seat is started; the hold demotes with reason dead
+# No network, no real model: records, stamp and logs live under a temp dir.
+set -uo pipefail
+SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+FX="$SRC_DIR/test/fixtures/ask7787-seat-answer"
+PASS=0
+fail() { echo "FAIL: $1" >&2; exit 1; }
+ok()   { PASS=$((PASS + 1)); echo "  ok: $1"; }
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+mkdir -p "$WORK/scripts" "$WORK/state" "$WORK/out/codex" "$WORK/bin"
+python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["head_sha"])' "$FX/pr-1428.primary.json" > "$WORK/sha"
+SHA="$(cat "$WORK/sha")"
+cp "$SRC_DIR/review-tier.py" "$SRC_DIR/review-outcome-watch.py" "$WORK/scripts/" 2>/dev/null || cp "$SRC_DIR/review-tier.py" "$WORK/scripts/"
+
+# gh: the PR's real paths for the risk check; every status write is logged, never sent.
+cat > "$WORK/bin/gh" <<EOF
+#!/usr/bin/env bash
+case "\$*" in
+  *"pr diff"*"--name-only"*) cat "$FX/pr-1428.paths" ;;
+  *) printf '%s\n' "\$*" >> "$WORK/gh.calls" ;;
+esac
+EOF
+chmod +x "$WORK/bin/gh"
+# A seat start would be a real paid review: the stub agent only records that it ran.
+printf '#!/usr/bin/env bash\necho started >> "%s/seat.calls"\n' "$WORK" > "$WORK/scripts/pr-review-agent.sh"
+
+cat > "$WORK/caller.sh" <<EOF
+#!/usr/bin/env bash
+export PATH="$WORK/bin:\$PATH"
+. "$SRC_DIR/repo-slug-lib.sh"
+. "$SRC_DIR/review-risk-lib.sh"
+reviewer_status_run() { "\$@"; }
+SCRIPT_DIR="$WORK/scripts"; OUT_DIR="$WORK/out"; REVIEW_SLUG=assafkip/kipi-system; PR=1428; REPLAY=0
+STATUS_REPO_PATH=assafkip/kipi-system; ISSUE=""
+KIPI_LIVE_RECEIPTS="$WORK/no-receipts.jsonl"
+risk_kick_second_seat "$SHA"
+EOF
+
+export KIPI_STATE_DIR="$WORK/state" KIPI_RISK_SEAT_STUB_OK=1
+unset KIPI_RISK_SECOND_SEAT_KICK KIPI_RISK_SEAT_SHA 2>/dev/null || true
+PRIM="$(bash -c ". '$SRC_DIR/repo-slug-lib.sh'; verdict_record_path '$WORK/out' assafkip/kipi-system 1428")"
+SEC="$(bash -c ". '$SRC_DIR/repo-slug-lib.sh'; verdict_record_path '$WORK/out/codex' assafkip/kipi-system 1428")"
+STAMP="$WORK/state/risk-second-seat/assafkip/kipi-system__pr-1428.$SHA"
+mkdir -p "$(dirname "$STAMP")"
+field() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2]))' "$1" "$2" 2>/dev/null; }
+reset() {
+  rm -f "$WORK/gh.calls" "$WORK/seat.calls" "$STAMP" "$STAMP.log"
+  cp "$FX/pr-1428.primary.json" "$PRIM"; cp "$FX/pr-1428.second.json" "$SEC"
+}
+dead_pid() { bash -c 'exit 0' & local p=$!; wait "$p"; echo "$p"; }
+
+# C1. The real 1428 state: seat REQUEST CHANGES, later primary APPROVE, same head.
+reset
+printf '{"pid": %s, "starts": 1}' "$(dead_pid)" > "$STAMP"
+sec_before="$(shasum "$SEC")"
+bash "$WORK/caller.sh" > "$WORK/c1.out" 2>&1
+[ "$(field "$PRIM" verdict)" = "REQUEST CHANGES" ] \
+  || fail "C1: the seat's REQUEST CHANGES did not reach the gating record (verdict $(field "$PRIM" verdict)): $(cat "$WORK/c1.out")"
+[ "$(field "$PRIM" primary_verdict)" = "APPROVE" ] || fail "C1: the primary's APPROVE was not kept: $(field "$PRIM" primary_verdict)"
+[ "$(field "$PRIM" verdict_from)" = "second-seat" ] || fail "C1: verdict_from is $(field "$PRIM" verdict_from)"
+[ "$(shasum "$SEC")" = "$sec_before" ] || fail "C1: the seat's own record was rewritten"
+grep -q "state=failure" "$WORK/gh.calls" 2>/dev/null || fail "C1: no failure status posted: $(cat "$WORK/gh.calls" 2>/dev/null)"
+[ ! -f "$WORK/seat.calls" ] || fail "C1: a seat was started although it had answered"
+ok "C1: seat REQUEST CHANGES survives a later primary APPROVE at the same head; both verdicts kept, status failure"
+
+# C2. Idempotent: the next evaluation rewrites nothing and starts nothing.
+rm -f "$WORK/gh.calls"
+prim_before="$(shasum "$PRIM")"
+bash "$WORK/caller.sh" > "$WORK/c2.out" 2>&1
+[ "$(shasum "$PRIM")" = "$prim_before" ] || fail "C2: a second evaluation rewrote the gating record"
+[ ! -f "$WORK/seat.calls" ] || fail "C2: a seat was started"
+ok "C2: a later evaluation leaves both records as they are"
+
+# C3. A seat approval at the head is answered: nothing to demote, nothing to start.
+reset
+python3 - "$SEC" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); d["verdict"] = "APPROVE"; json.dump(d, open(sys.argv[1], "w"))
+PY
+prim_before="$(shasum "$PRIM")"
+bash "$WORK/caller.sh" > "$WORK/c3.out" 2>&1
+[ "$(shasum "$PRIM")" = "$prim_before" ] || fail "C3: a seat approval changed the gating record"
+[ ! -f "$WORK/seat.calls" ] || fail "C3: a seat was started"
+grep -q "already answered" "$WORK/c3.out" || fail "C3: not read as answered: $(cat "$WORK/c3.out")"
+ok "C3: a seat APPROVE at the head stays answered: no demote, no start"
+
+# F1. Bad starts with a dead pid: no extra start, demoted with reason dead.
+for bad in -50 '"1"' '[1]' true 3; do
+  reset
+  rm -f "$SEC"
+  printf '{"pid": %s, "starts": %s}' "$(dead_pid)" "$bad" > "$STAMP"
+  bash "$WORK/caller.sh" > "$WORK/f1.out" 2>&1
+  [ ! -f "$WORK/seat.calls" ] || fail "F1: stamp starts $bad started a seat: $(cat "$WORK/f1.out")"
+  grep -q "died .* times" "$WORK/f1.out" || fail "F1: stamp starts $bad did not demote dead: $(cat "$WORK/f1.out")"
+done
+ok "F1: stamp starts -50, a string, a list, a bool or 3 with a dead pid -> no start, demoted dead"
+
+echo "PASS: $PASS checks"
