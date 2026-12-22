@@ -2789,6 +2789,56 @@ recut_diverged_tree() {
   fi
 }
 
+# salvage_brief <tree> <branch>: the paragraph for the builder's brief naming work
+# saved from this tree that the PR branch does not hold, or nothing.
+# SAVED IS NOT REUSED (ASK-7759 wave 5). chief ASK-7576: the re-cut saved e74bab60 and
+# 1ff460a9 to refs/kipi-salvage/ask-7576-cca3dd50-20261221T210120 and a bundle, the
+# RECUT_NOTE went to the log only, and the next round rebuilt from the PR head with no
+# word of them (6fc9853d, 39291112). The record read here is the ref itself, in the
+# repo the tree shares, so it holds after the re-cut and after a reaper removal; the
+# bundle path comes from the reaper's own salvage.jsonl, in the dirs its config names.
+# A ref whose commit the branch already contains is done and is not named.
+salvage_brief() {
+  local tree="$1" branch="$2" name refs line b out=""
+  [ -e "$tree/.git" ] || return 0
+  name="$(basename "$tree")"
+  refs="$(git -C "$tree" for-each-ref --format='%(refname) %(objectname)' "refs/kipi-salvage/$name-*" 2>/dev/null)"
+  [ -n "$refs" ] || return 0
+  while read -r ref sha; do
+    [ -n "$sha" ] || continue
+    git -C "$tree" merge-base --is-ancestor "$sha" "origin/$branch" 2>/dev/null && continue
+    line="$ref (commit ${sha:0:8}; see it: git -C $tree log --oneline origin/$branch..$ref)"
+    b="$(python3 - "$SCRIPT_DIR/worktree-reaper.py" "$ref" 2>/dev/null <<'PY'
+import importlib.util, json, os, sys
+spec = importlib.util.spec_from_file_location("reaper", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+cfg = mod.load_config()
+for d in (cfg.get("salvage_dir"), cfg.get("salvage_fallback_dir")):
+    p = os.path.join(os.path.expanduser(d or ""), mod.SALVAGE_LOG)
+    if not d or not os.path.isfile(p):
+        continue
+    for row in open(p, encoding="utf-8"):
+        try:
+            r = json.loads(row)
+        except ValueError:
+            continue
+        if r.get("ref") == sys.argv[2] and r.get("bundle") and os.path.isfile(r["bundle"]):
+            print(r["bundle"])
+            sys.exit(0)
+PY
+)"
+    [ -z "$b" ] || line="$line, bundle $b"
+    out="${out:+$out
+}- $line"
+  done <<EOF
+$refs
+EOF
+  [ -n "$out" ] || return 0
+  printf 'SAVED WORK FROM AN EARLIER ROUND OF THIS TICKET. Commits from this tree were saved before it was re-cut onto origin/%s, and that branch does not hold them:\n%s\nRead them before you build. Reuse what still applies (cherry-pick or port it onto %s); do not rebuild it blind, and say on the PR which of it you kept.' \
+    "$branch" "$out" "$branch"
+}
+
 # --- BACK TO BACKLOG ON A NON-SUCCESS EXIT (ASK-3825, RULE-2026-11-06-B) -----
 # A ticket that went In Progress (Linear moves it there when the branch or PR
 # appears) stayed there after its run failed, capped or parked, and every drain
@@ -3477,6 +3527,13 @@ while IFS= read -r ISSUE; do
            case "$PICK_REST" in *" "*) PICK_WHY="${PICK_REST#* }" ;; esac ;;
   esac
   [ "$DONE" -ge "$LIMIT" ] && break
+  # The saved-work paragraph the builder's brief would carry (salvage_brief), said by
+  # a dry run before any hold below, so a hold that fires first cannot hide it.
+  if [ "$APPLY" = "0" ]; then
+    _dry_lc="$(echo "$ISSUE" | tr 'A-Z' 'a-z')"
+    _dry_salv="$(salvage_brief "$STATE_DIR/worktrees/$_dry_lc" "sana/$_dry_lc")"
+    [ -z "$_dry_salv" ] || say "[dry] brief $ISSUE: $(printf '%s' "$_dry_salv" | tr '\n' ' ')"
+  fi
 
   N="$(attempts_for "$ISSUE")"
   if [ "$N" -ge "$MAX_ATTEMPTS" ]; then
@@ -4168,7 +4225,10 @@ justify it. Silence bought by a fix is the most expensive kind.
 Push to the SAME branch $BRANCH. Do not open a second PR."
   fi
 
-  PROMPT="You are Sana, the kipi Systems Engineer, working Linear issue $ISSUE.$REWORK
+  SALVAGED="$(salvage_brief "$TREE" "$BRANCH")"
+  PROMPT="You are Sana, the kipi Systems Engineer, working Linear issue $ISSUE.$REWORK${SALVAGED:+
+
+$SALVAGED}
 
 You are in a DEDICATED GIT WORKTREE at $TREE, already on branch $BRANCH off origin/$DEFAULT_BRANCH.
 Work here. Never \`cd\` to $TARGET_REPO and never switch this branch -- the founder may be using that checkout.

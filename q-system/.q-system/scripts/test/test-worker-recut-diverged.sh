@@ -49,8 +49,9 @@ extract_fn() {  # extract_fn <name> <file>
 SRC="$(sed -n '/^RUNNER_DISPATCH_CLEARED=(/,/^unset _s$/p' "$WORKER")
 $(extract_fn tree_holds_pr_head "$WORKER")
 $(extract_fn position_tree_on_pr_head "$WORKER")
-$(extract_fn recut_diverged_tree "$WORKER")"
-for fn in tree_holds_pr_head position_tree_on_pr_head recut_diverged_tree; do
+$(extract_fn recut_diverged_tree "$WORKER")
+$(extract_fn salvage_brief "$WORKER")"
+for fn in tree_holds_pr_head position_tree_on_pr_head recut_diverged_tree salvage_brief; do
   if printf '%s\n' "$SRC" | grep -q "^$fn() {"; then
     ok "self-test: $fn was lifted from the worker"
   else
@@ -69,6 +70,13 @@ if grep -A3 -F 'if position_tree_on_pr_head "$TREE" "$BRANCH"; then' "$WORKER" \
 else
   bad "wiring: the worker's position step falls through to recut_diverged_tree" "call site not found in $WORKER"
 fi
+# The brief the builder reads, and the dry run, carry salvage_brief (wave 5): pin both.
+grep -qF 'SALVAGED="$(salvage_brief "$TREE" "$BRANCH")"' "$WORKER" \
+  && grep -qF 'working Linear issue $ISSUE.$REWORK${SALVAGED:+' "$WORKER" \
+  && ok "wiring: the builder's PROMPT carries salvage_brief's paragraph" \
+  || bad "wiring: the builder's PROMPT carries salvage_brief's paragraph" "not found in $WORKER"
+grep -qF 'say "[dry] brief $ISSUE: ' "$WORKER" && ok "wiring: a dry run says the brief's saved-work line" \
+  || bad "wiring: a dry run says the brief's saved-work line" "not found in $WORKER"
 LOG="$WORK/worker.log"; : > "$LOG"
 DEFAULT_BRANCH=main
 SCRIPT_DIR="$(cd "$(dirname "$REAPER")" && pwd)"
@@ -146,6 +154,30 @@ else
 fi
 grep -q '"by": "linear-worker.sh re-cut"' "$WORK/salvage/salvage.jsonl" 2>/dev/null \
   && ok "the salvage is in the reaper's own salvage log" || bad "the salvage is in the reaper's own salvage log" "$(cat "$WORK/salvage/salvage.jsonl" 2>/dev/null)"
+# Mutant wr03: the row said removed true. The re-cut keeps the tree, and a reader of
+# the log (the nightly reaper, an operator) must not think the tree is gone.
+grep '"by": "linear-worker.sh re-cut"' "$WORK/salvage/salvage.jsonl" 2>/dev/null | grep -qF '"removed": false' \
+  && ok "the re-cut's salvage row says the tree was not removed" \
+  || bad "the re-cut's salvage row says the tree was not removed" "$(cat "$WORK/salvage/salvage.jsonl" 2>/dev/null)"
+
+# --- 1b. the next round's brief names the saved work (wave 5) ----------------
+# ASK-7576's next round rebuilt from the PR head with no word of the saved commits.
+SB="$(salvage_brief "$TREE" sana/ask-9001)"
+SREF="$(g -C "$TREE" for-each-ref --format='%(refname)' 'refs/kipi-salvage/' | head -1)"
+case "$SB" in
+  *"SAVED WORK FROM AN EARLIER ROUND"*"$SREF"*"bundle $BUNDLE"*"do not rebuild it blind"*)
+    [ -n "$SREF" ] && [ -n "$BUNDLE" ] && ok "the brief names the saved ref and its bundle" \
+      || bad "the brief names the saved ref and its bundle" "no ref or bundle in the fixture" ;;
+  *) bad "the brief names the saved ref and its bundle" "got: $SB" ;;
+esac
+SHA="$(g -C "$TREE" rev-parse "$SREF")"
+case "$SB" in *"commit ${SHA:0:8}"*"log --oneline origin/sana/ask-9001..$SREF"*) ok "the brief gives the command that shows the saved commits" ;;
+  *) bad "the brief gives the command that shows the saved commits" "got: $SB" ;; esac
+[ -z "$(salvage_brief "$D/repo" sana/ask-9001)" ] && ok "a tree with no saved ref gets no paragraph" \
+  || bad "a tree with no saved ref gets no paragraph" "got: $(salvage_brief "$D/repo" sana/ask-9001)"
+g -C "$TREE" push -q origin "$SREF:refs/heads/landed" 2>/dev/null && g -C "$TREE" fetch -q origin
+[ -z "$(salvage_brief "$TREE" landed)" ] && ok "once the branch holds the saved commit, the paragraph is gone" \
+  || bad "once the branch holds the saved commit, the paragraph is gone" "got: $(salvage_brief "$TREE" landed)"
 
 # --- 2. no verified bundle, no re-cut ----------------------------------------
 D2="$(build two)"
