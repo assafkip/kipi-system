@@ -837,3 +837,13 @@ secret has no row, or an authority row has no tagged decision here that names it
 - **Date:** 2026-12-19
 - **Held by:** pending, ASK-7417 (the lane launcher and its guard test). Until it lands, nothing runs more than one lane per repo.
 - **Revisit:** When the queue reaches zero, or when a lane's PRs conflict with another lane's.
+
+### RULE-2026-12-21-NODISKTICKET: A free-disk level never opens a ticket or a page
+- **Origin:** [USER-DIRECTED] (founder, voice, 2026-12-21 about 4:05 PM Pacific, speech-recognized, verbatim: "the 5 gigabyte stop shouldn't open a ticket. That's a useless ticket. Never open a ticket on that stop." And: "figure out what's going on with the processes, if they should be closed. Processes should not be draining memory like this.")
+- **Decision:** No emitter files a Linear ticket or a page because free disk is under a level: the dispatcher's disk-floor hold, the worktree reaper's ALARM at `alarm_below_gb`, the disk janitor's exhausted line and its HARD_FLOOR_GB (2 GB) line. Each keeps its log line, its stop and its automated action (the reaper run, the janitor run). A janitor delete error still files: it is a script defect a builder can fix.
+- **Why:** on 2026-12-21 the low disk was macOS swap (swapfile13 to swapfile16 in /System/Volumes/VM, vm.swapusage 17.1 GB used of 17.4 GB, fseventsd at 15 GB), so ASK-7803 and ASK-7850 asked for disk no ticket builder can free. The janitor's 2 GB page already went to alert-to-linear's disk-low refusal (noise.log), so it reached nobody.
+- **Supersedes:** PR #1329's two `ticket-producers.json` routes (reaper-disk-alarm, dispatch-disk-hold), removed; the disk-low refusal is back as the backstop for a deployed copy not yet advanced.
+- **Date:** 2026-12-21
+- **Enforcement:** CODE
+- **Held by:** `kipi-dispatch.sh` (no page_once disk-floor), `worktree-reaper.py` `alarm()`, `disk_janitor.py` `hard_floor()` and `run_janitor()`, the disk-low route in `ticket-producers.json`; tested by `scripts/test/test-dispatch-disk-floor.sh` case 1d, `tests/test_worktree_reaper.py::test_alarm_logs_and_files_no_ticket_under_the_floor`, `tests/test_disk_janitor_reclaim.py::FloorFilesNoTicket`, `tests/test_disk_alarm_consumer.py`.
+- **Revisit:** If a free-disk condition appears that a code change can fix; that one names its own consumer and action.

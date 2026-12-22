@@ -1441,8 +1441,11 @@ fi
 # trees, never with --force), measure again, and if still under, dispatch
 # nothing. No ticket is claimed, counted or set aside, because a full disk is not
 # the ticket's fault. The next heartbeat (15 min) measures again and resumes by
-# itself. The page goes out once per episode (page_once) and clears when space
-# is back. A full disk stops the whole fleet, which is a build-killing break.
+# itself. NO TICKET AND NO PAGE (founder ruling 2026-12-21, ASK-7790: "Never
+# open a ticket on that stop"). On 2026-12-21 the low disk was macOS swap (17 GB
+# of swapfiles in /System/Volumes/VM), which no ticket builder can free, so the
+# page_once disk-floor ticket (ASK-7850) had no action. The DISK FLOOR line below
+# and the reaper run are the record and the automated action.
 # On a broken measurement (exit 2) the tick proceeds: `git worktree add` fails
 # loudly on a full disk anyway, and refusing on a bad reading would hold every
 # tick with nothing that clears it.
@@ -1460,14 +1463,9 @@ if [ "$FLOOR_RC" -eq 1 ]; then
 fi
 if [ "$FLOOR_RC" -eq 1 ]; then
   say "DISK FLOOR: $FLOOR_LINE after the reaper ran. No dispatch this tick and no ticket touched; the next heartbeat measures again."
-  # The page text is fixed, so page_once's hash holds across ticks: a free-space
-  # number in it would change every tick and page again each time. The number is
-  # in the say line above.
-  page_once disk-floor "kipi dispatch: free disk is under the worktree floor even after the worktree reaper ran. Dispatch is holding: no ticket is touched, it measures again every 15 min, and it resumes by itself once space is back. Do: free disk space. The numbers are in ~/.config/kipi/dispatch.log, and what the reaper kept is in ~/.config/kipi/worktree-reaper.out."
   exit 0
 fi
 [ "$FLOOR_RC" -eq 2 ] && say "disk floor: $FLOOR_LINE; proceeding (a full disk still fails git worktree add loudly)"
-page_clear disk-floor
 
 # --- WHICH REPO GETS THIS TURN -------------------------------------------
 # pick_list() has already refused every candidate that failed its preflight, so

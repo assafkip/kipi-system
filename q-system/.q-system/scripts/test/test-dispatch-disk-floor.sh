@@ -9,9 +9,11 @@
 #
 # WHAT IS PINNED, through the REAL scripts:
 #   1. under the floor, dispatch runs the worktree reaper once, then dispatches
-#      nothing: no `kipi` call, no count, and one page;
-#   2. a second tick still under the floor pages nothing new (page_once);
-#   3. a reaper that frees space lets the same tick dispatch, and the page clears;
+#      nothing: no `kipi` call, no count, and NO page or ticket (founder ruling
+#      2026-12-21, ASK-7790: "Never open a ticket on that stop"; the DISK FLOOR
+#      log line is the record);
+#   2. a second tick still under the floor pages nothing either;
+#   3. a reaper that frees space lets the same tick dispatch;
 #   4. over the floor, dispatch does not run the reaper and dispatches;
 #   5. under the floor, the worker cuts no tree, starts no session, and says so;
 #   6. over the floor, the same worker run cuts the tree and starts the session;
@@ -181,9 +183,9 @@ grep -q "REAPER --apply" "$WORK/reaper-calls.txt" \
 grep -q "DISK FLOOR: disk-floor: .* -> UNDER after the reaper ran" "$DLOG" 2>/dev/null \
   && ok "case 1c: the log says the tick held, with the numbers" \
   || bad "case 1c: the log says the tick held" "$(ctx)"
-[ "$(floor_pages)" = "1" ] \
-  && ok "case 1d: one page goes out" \
-  || bad "case 1d: one page goes out" "$(ctx)"
+[ "$(floor_pages)" = "0" ] && [ ! -e "$WORK/home/.config/kipi/paged-disk-floor" ] \
+  && ok "case 1d: no page and no ticket goes out for the stop (ASK-7790 ruling)" \
+  || bad "case 1d: no page and no ticket for the stop" "$(ctx)"
 [ ! -f "$WORK/home/.config/kipi/dispatch-count-$BUDGET_DAY" ] \
   && ok "case 1e: the held tick spends no daily budget" \
   || bad "case 1e: the held tick spends no daily budget" "count=$(cat "$WORK/home/.config/kipi/dispatch-count-$BUDGET_DAY")"
@@ -192,7 +194,7 @@ grep -q "DISK FLOOR: disk-floor: .* -> UNDER after the reaper ran" "$DLOG" 2>/de
 : > "$WORK/pages.txt"; : > "$WORK/reaper-calls.txt"
 run_dispatch
 if [ "$(floor_pages)" = "0" ] && [ "$(n "$WORK/kipi-calls.txt")" = "0" ]; then
-  ok "case 2: the next tick under the floor holds again and pages nothing new"
+  ok "case 2: the next tick under the floor holds again and pages nothing"
 else
   bad "case 2: the next tick holds and stays quiet" "$(ctx)"
 fi
@@ -205,9 +207,6 @@ if [ "$(n "$WORK/reaper-calls.txt")" = "1" ] && [ "$(n "$WORK/kipi-calls.txt")" 
 else
   bad "case 3: space freed by the reaper means dispatch" "$(ctx)"
 fi
-[ ! -f "$WORK/home/.config/kipi/paged-disk-floor" ] \
-  && ok "case 3b: the page clears once space is back" \
-  || bad "case 3b: the page clears once space is back" "$(ctx)"
 
 # --- 4: over the floor --------------------------------------------------------
 new_tick_state "$OVER"
@@ -297,8 +296,8 @@ grep -q "INFRA: disk-floor: .* -> UNDER; no worktree for ASK-AAA" "$WORK/under.o
   && ok "case 5d: the issue carries the env_halt flag converge.sh reads" \
   || bad "case 5d: env_halt is set" "env_halt=[$(flag under ASK-AAA env_halt)]"
 
-[ ! -e "$WORK/state-under/env-alert.claim" ] && grep -q "the page is kipi-dispatch.sh's" "$WORK/under.out" \
-  && ok "case 5f: the disk halt takes no shared env-alert claim; dispatch owns the disk page" \
+[ ! -e "$WORK/state-under/env-alert.claim" ] && grep -q "nothing filed: kipi-dispatch.sh logs the DISK FLOOR hold" "$WORK/under.out" \
+  && ok "case 5f: the disk halt takes no shared env-alert claim and files nothing" \
   || bad "case 5f: the disk halt leaves env-alert.claim alone" "claim=$([ -e "$WORK/state-under/env-alert.claim" ] && echo present || echo absent) $(grep -E 'HALTED|disk-floor halt' "$WORK/under.out" | head -2 | tr '\n' '|')"
 
 # --- 5e: converge over a held worker charges nothing ---------------------------

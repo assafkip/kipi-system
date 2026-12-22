@@ -33,11 +33,11 @@ that incident:
   SYMLINKS    never followed; a symlinked entry is skipped.
   DRY DEFAULT --dry prints the plan and deletes nothing; only --apply deletes.
   LOG         one JSON line per action in ~/.config/kipi/disk-janitor.log.
-  ALERT       free space still under FLOOR_GB after --apply, or any delete error,
-              goes to slack-notify.sh (Sana's Linear triage, founder-notifications.md).
-              Once per run, on state, never per item. Under HARD_FLOOR_GB it pages
-              once per episode (state in disk-janitor-floor.json; re-armed when
-              free space is back over HARD_REARM_GB).
+  ALERT       a delete error goes to slack-notify.sh (Sana's Linear triage,
+              founder-notifications.md), once per run: a builder can fix it.
+              Free space still under FLOOR_GB, or under HARD_FLOOR_GB, after
+              --apply is a LOG line only (founder ruling 2026-12-21, ASK-7790:
+              "Never open a ticket on that stop").
   ONE WRITER  --apply and --floor-check hold an flock on disk-janitor.lock; a
               second run exits 0 and logs that it waited for nobody.
 
@@ -188,10 +188,8 @@ def exhausted_message(after, floor, home, **census_kw):
     return msg + ("; largest under ~: " + "; ".join(parts) if parts else
                   "; no directory under ~ is over the census size")
 # ASK-4228: 2 GB is where reviews started dying on ENOSPC (189 MiB free on
-# 2026-11-09). Re-arm at 5 GB so free space hovering at the line pages once, not
-# on every 5-minute check.
+# 2026-11-09).
 HARD_FLOOR_GB = 2.0
-HARD_REARM_GB = 5.0
 FLOOR_COOLDOWN_S = 3600.0
 UUID_RE = r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
 # pr-review-agent.sh names a tree artifact_key(<owner>/<repo>, n): '/' -> '_'.
@@ -1493,28 +1491,20 @@ def save_floor_state(home, state):
     os.replace(tmp, path)
 
 
-def hard_floor(ctx, free, may_page):
-    """Page once per episode under HARD_FLOOR_GB; re-arm over HARD_REARM_GB.
-    Returns True when this call paged."""
-    state = load_floor_state(ctx.home)
-    paged = state.get("hard_paged") is True
-    if free < 0:
+def hard_floor(ctx, free):
+    """Log, never page, under HARD_FLOOR_GB. Returns True when it logged.
+    The page this replaced went through slack-notify.sh to alert-to-linear,
+    whose disk-low route refuses it as "no consumer" (noise.log): it reached
+    nobody, and the founder's 2026-12-21 ruling bars a ticket for a free-disk
+    level anyway (ASK-7790). So the hard_paged episode state went with it."""
+    if free < 0 or free >= HARD_FLOOR_GB:
         return False
-    if free >= HARD_REARM_GB:
-        if paged:
-            state["hard_paged"] = False
-            state["rearmed_at"] = _iso(ctx.now)
-            save_floor_state(ctx.home, state)
-        return False
-    if free < HARD_FLOOR_GB and may_page and not paged:
-        notify(ctx, "disk-janitor: PAGE internal disk at %.2f GB free after cleanup, under the %.0f GB "
-                    "hard floor; jobs that write to disk will fail. Junk rules are exhausted; see "
-                    "~/.config/kipi/disk-janitor.log run %s for what is left" % (free, HARD_FLOOR_GB, ctx.run_id))
-        state["hard_paged"] = True
-        state["hard_paged_at"] = _iso(ctx.now)
-        save_floor_state(ctx.home, state)
-        return True
-    return False
+    line = ("disk-janitor: HARD FLOOR internal disk at %.2f GB free after cleanup, under the %.0f GB "
+            "hard floor; jobs that write to disk will fail. Junk rules are exhausted; see "
+            "~/.config/kipi/disk-janitor.log run %s for what is left" % (free, HARD_FLOOR_GB, ctx.run_id))
+    ctx.log("floor", "", "hard-floor", reason=line)
+    print(line)
+    return True
 
 
 def notify(ctx, line):
@@ -1600,10 +1590,6 @@ def floor_check(args, rules):
         state = load_floor_state(home)
         if free < 0:
             return 0
-        if free >= HARD_REARM_GB and state.get("hard_paged") is True:
-            state["hard_paged"] = False
-            state["rearmed_at"] = _iso(_now())
-            save_floor_state(home, state)
         if free >= args.floor_gb:
             return 0
         last = float(state.get("last_floor_run") or 0)
@@ -1664,14 +1650,17 @@ def run_janitor(mode, rules, args, trigger="run"):
                 print("  %8.2f GB  %-22s %s" % (nb / 1e9, rname, path))
 
     if ctx.mode == "apply":
-        paged = hard_floor(ctx, after, may_page=True)
+        hard = hard_floor(ctx, after)
         if ctx.errors:
             notify(ctx, "disk-janitor: %d delete errors on run %s; see ~/.config/kipi/disk-janitor.log" % (
                 ctx.errors, ctx.run_id))
-        elif not paged and ctx.trigger != "floor" and after >= 0 and after < args.floor_gb:
+        elif not hard and ctx.trigger != "floor" and after >= 0 and after < args.floor_gb:
             # The floor job runs hourly while under FLOOR_GB; this line stays the
-            # daily run's, or it would repeat every hour.
-            notify(ctx, exhausted_message(after, args.floor_gb, ctx.home))
+            # daily run's, or it would repeat every hour. A log line, not a ticket
+            # (ASK-7790 ruling): the 2026-12-21 low disk was swap, not junk.
+            line = exhausted_message(after, args.floor_gb, ctx.home)
+            ctx.log("floor", "", "exhausted", reason=line)
+            print(line)
     return 1 if ctx.errors else 0
 
 
