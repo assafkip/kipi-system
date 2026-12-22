@@ -79,6 +79,7 @@ Exit is always 0 under launchd; the summary line says what happened.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -225,6 +226,8 @@ COMMIT_REFUSAL_RE = re.compile(
 SEE_LOG_RE = re.compile(r"\bsee (/[^\s;)]+)\)")
 # A pytest failure line under a refusal: "FAILED tests/test_x.py::test_y" or "ERROR ...".
 FAILED_TEST_RE = re.compile(r"\b(?:FAILED|ERROR) ([\w./-]+\.py)(?:::|\s|$)")
+# The banner that opens one lefthook pre-commit run: "│ 🥊 lefthook v2.1.6  hook: pre-commit │".
+LEFTHOOK_RUN_RE = re.compile(r"lefthook v[\d.]+\s+hook: pre-commit")
 
 
 def _same_log(said: str, path: Path) -> bool:
@@ -258,6 +261,12 @@ def worker_refusal_scan(path: Path, at: datetime | None = None) -> tuple[dict, d
         check = REFUSING_CHECK_RE.search(line)
         if check:
             pending = check.group(1)
+            continue
+        # A REFUSAL'S TESTS ARE ITS OWN RUN'S (ASK-7814). Collected back to the previous WARN,
+        # ASK-7784's 10:37Z refusal named 9 test files, 8 from its runner's own earlier
+        # output, and test_launchd.py put ASK-7567, ASK-7741 and ASK-7784 in one false group.
+        if LEFTHOOK_RUN_RE.search(line):
+            block_tests = set()
             continue
         m = COMMIT_REFUSAL_RE.match(line)
         if not m:
@@ -890,7 +899,9 @@ def notify_new_asks(apply: bool = True, alert: bool = False, timeout: int = 60) 
     def read_unsent():
         return [r for r in _status_rows() if not r.get("resolved") and not r.get("notified_at") and r.get("id")]
     if not apply:
-        todo = _status_locked(read_unsent)
+        # A DRY RUN TAKES NO LOCK (ASK-7814): every status write is an atomic os.replace,
+        # so a plain read is never torn, and a dry run creates no lock file.
+        todo = read_unsent()
         return f"[dry] founder asks: would send {len(todo)} unsent to chief's phone gate" if todo else "founder asks: none unsent"
     gate = _send_lock(SEND_LOCK_WAIT_S)
     if gate is None:
@@ -1198,17 +1209,39 @@ def reviewed_head_pr(slug: str, branch: str):
     head = head.strip()
     if not head:
         return ()
-    rc, out = run(GH + ["pr", "list", "-R", slug, "--head", branch, "--state", "closed", "--limit", "30",
-                        "--json", "number,headRefOid,headRefName,state"])
-    if rc != 0:
-        return None
-    try:
-        rows = json.loads(out or "[]")
-    except ValueError:
-        return None
-    rows = rows if isinstance(rows, list) else []
+    # KEYED BY THE TICKET'S LANES, NOT THE ONE BRANCH (ASK-7814). A sha a closed PR on
+    # sana/ask-N-<suffix> already had is the same reviewed work on sana/ask-N: the per-branch
+    # read opened a PR there (verifier case E2, ASK-7323's two lanes). Every live lane gets
+    # the same exact read, and a search by the head sha covers a lane whose branch is gone
+    # or spelled sana/ASK-N. No newest-N window: a window misses an older lane's PR
+    # (PR #1430 round 1, major).
+    issue = issue_of_branch(branch)
+    branches = [branch]
+    if issue:
+        rc, refs = run(GH + ["api", f"repos/{slug}/git/matching-refs/heads/{LANE_PREFIX}{issue.lower()}",
+                             "--jq", ".[].ref"])
+        if rc != 0:
+            return None
+        for ref in refs.splitlines():
+            b = ref.strip().removeprefix("refs/heads/")
+            if b and b not in branches and is_lane_branch(b, issue):
+                branches.append(b)
+    reads = ([["--head", b, "--limit", "30"] for b in branches]
+             + ([["--search", head, "--limit", "30"]] if issue else []))
+    rows = []
+    for extra in reads:
+        rc, out = run(GH + ["pr", "list", "-R", slug, "--state", "closed", *extra,
+                            "--json", "number,headRefOid,headRefName,state"])
+        if rc != 0:
+            return None
+        try:
+            got = json.loads(out or "[]")
+        except ValueError:
+            return None
+        rows += got if isinstance(got, list) else []
     for p in sorted(rows, key=lambda r: -int(r.get("number") or 0)):     # the newest names it
-        if (p.get("headRefName") == branch and p.get("state") != "OPEN"
+        name = p.get("headRefName") or ""
+        if ((name == branch or (issue and is_lane_branch(name, issue))) and p.get("state") != "OPEN"
                 and p.get("headRefOid") == head):
             return (int(p["number"]), head)
     return ()
@@ -1683,6 +1716,11 @@ def event_for(issue: str, row: dict, t: dict, slug: str, fleet_groups: dict | No
     if check and fleet_groups is not None and check not in fleet_groups:
         return (f"(e) the {check} refusal is no longer fleet-wide "
                 f"(under {FLEET_MIN_TICKETS} tickets in {FLEET_WINDOW_HOURS}h on one cause)")
+    # RELEASE BY MEMBERSHIP (ASK-7814): the group can stand on other tickets after this
+    # one's refusal aged out or stopped matching; then this hold waits on nothing of its own.
+    if check and fleet_groups is not None and issue not in fleet_groups.get(check, []):
+        return (f"(e) {issue} is no longer in the {check} refusal group "
+                f"({', '.join(fleet_groups[check])} still are)")
     elif d.get("target_kind") == "pr":
         m = re.fullmatch(r"https://github\.com/([^/\s]+/[^/\s]+)/pull/(\d+)", target)
         if m:
@@ -1890,6 +1928,38 @@ def mark_handled(state: dict, issue: str, row: dict, sigs: list, **fields) -> No
     """
     row.update(last_at=now().isoformat(), handled=sigs, **fields)
     state[issue] = row
+
+
+def handled_head_of(row: dict, pr: dict | None, slug: str) -> str:
+    """The head the 20 h handled memory was written for; "" when nothing records one.
+
+    A ROW FROM BEFORE handled_head (ASK-7814). Every row in state.json on 2026-12-22 at
+    06:30Z was written before PR #1422 stored handled_head, so a new commit on any of
+    them waited out the full 20 h. For such a row the head comes from what the row was
+    written for, nearest first: the new-head round on this PR, the PR's own verdict
+    record (the review the cap is about), then the head the last rung was taken on.
+    """
+    if row.get("handled_head"):
+        return str(row["handled_head"])
+    if not pr:
+        return ""
+    last = (row.get("history") or [{}])[-1]
+    if last.get("round_pr") == pr.get("number") and last.get("round_head"):
+        return str(last["round_head"])
+    if slug:
+        got = str(review_record(REVIEWS, slug, pr["number"]).get("head_sha") or "")
+        if got:
+            return got
+    return str(last.get("head") or "")
+
+
+def head_moved(row: dict, pr: dict | None, slug: str) -> bool:
+    """True when the open PR is at another head than the one the handled memory was written
+    for. No open PR, or no recorded head, is no move: the memory holds (ASK-5849, a stuck
+    ticket re-run every 2 h paid for twelve RCAs a day)."""
+    seen = handled_head_of(row, pr, slug)
+    now_head = (pr or {}).get("headRefOid") or ""
+    return bool(seen and now_head and seen != now_head)
 
 
 def fleet_hold(issue: str, target: str, check: str, t: dict, pr: dict | None,
@@ -2671,10 +2741,15 @@ def main(argv=None) -> int:
     state = read_state()
     report: list = []
     lock_path = STATE.with_suffix(".lock")
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(lock_path, "w") as lock:
+    # A DRY RUN TAKES NO LOCK (ASK-7814). The lock is non-blocking, so a dry run from the
+    # pinned checkout that held it made the scheduled --apply run exit "another cap-ladder
+    # run holds the lock". A dry run writes nothing, so it needs no exclusion.
+    if args.apply:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with (open(lock_path, "w") if args.apply else contextlib.nullcontext()) as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if lock is not None:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             say("another cap-ladder run holds the lock; this one exits")
             return 0
@@ -2689,8 +2764,8 @@ def main(argv=None) -> int:
             # A MOVED HEAD IS NEW WORK, NOT THE SAME CAP (ASK-7787): since the ladder keeps
             # the PR, its cap signature no longer changes with a new PR number. #1399 got a
             # fix commit 13 minutes after its new-head round and waited 20 h on this memory.
-            moved = bool(row.get("handled_head")) and row.get("handled_head") != (
-                (prs_by_issue.get(issue) or {}).get("headRefOid") or row.get("handled_head"))
+            cur = prs_by_issue.get(issue)
+            moved = head_moved(row, cur, slug_by_pr.get((issue, cur["number"])) if cur else "")
             if (hold_applies(row, sigs) and set(sigs) <= set(row.get("handled") or []) and row.get("last_at")
                     and not moved
                     and now() - datetime.fromisoformat(row["last_at"]) < timedelta(hours=20)):

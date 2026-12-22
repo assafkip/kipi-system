@@ -97,6 +97,70 @@ def case_own_tests(c, script: Path) -> list:
     return bad
 
 
+BANNER = "│ 🥊 lefthook v2.1.6  hook: pre-commit │"     # the real banner, linear-worker.log line 1038385
+
+
+def own_run(log: str, issue: str, minute: int, own: str, earlier: str = "") -> str:
+    """ASK-7784's real 10:37Z shape: its runner's earlier FAILED output, then one lefthook
+    pre-commit run whose only FAILED line is the ticket's own test, then the pytest WARN."""
+    lines = [f"FAILED tests/{earlier}::test_other - AssertionError"] if earlier else []
+    lines += [BANNER, f"FAILED tests/{own}::test_it - AssertionError",
+              "🥊 pytest: Tests red. The owning tests are the floor for a commit here. (0.74 seconds)"]
+    warn = (f"2026-11-09T04:{minute:02d}:00Z WARN: {issue}: the commit of the runner's edits was refused "
+            f"(see {log}); edits left in /tmp/worktrees/{issue.lower()}")
+    return "\n".join(lines + [warn, warn]) + "\n"
+
+
+def case_own_run_span(c, script: Path) -> list:
+    """Three refusals, each red on its own test inside its own lefthook run. test_launchd.py
+    failed earlier in each runner's output, not in the refused run: no fleet. Main counted it."""
+    bad = []
+    with tempfile.TemporaryDirectory() as td:
+        env = tickets_world(c, td, ["ASK-1", "ASK-2", "ASK-3"])
+        log = env["CAP_LADDER_WORKER_LOG"]
+        Path(log).write_text(own_run(log, "ASK-1", 10, "test_no_whatsapp.py", "test_launchd.py")
+                             + own_run(log, "ASK-2", 11, "test_chief_updates.py", "test_launchd.py")
+                             + own_run(log, "ASK-3", 12, "test_sana_bot_build.py", "test_launchd.py"))
+        out = c.ladder(env, "--fixture", "--apply", script=script)
+        if c.log(env, "fleet-alert"):
+            bad.append(("a test that failed before the refused run is not that run's", c.log(env, "fleet-alert"),
+                        out[-500:]))
+    with tempfile.TemporaryDirectory() as td:
+        env = tickets_world(c, td, ["ASK-1", "ASK-2", "ASK-3"])
+        log = env["CAP_LADDER_WORKER_LOG"]
+        Path(log).write_text("".join(own_run(log, i, 10 + n, "test_shared.py", "test_launchd.py")
+                                     for n, i in enumerate(["ASK-1", "ASK-2", "ASK-3"])))
+        c.ladder(env, "--fixture", "--apply", script=script)
+        if len(c.log(env, "fleet-alert")) != 1:
+            bad.append(("control: one test red inside 3 refused runs is still a fleet", c.log(env, "fleet-alert")))
+    return bad
+
+
+def case_release_by_membership(c, script: Path) -> list:
+    """ASK-60..62 held on one pytest group. ASK-60's refusal ages out while ASK-61, 62 and a new
+    ASK-63 keep the group standing: ASK-60 re-enters, ASK-61 stays held."""
+    with tempfile.TemporaryDirectory() as td:
+        pairs = [(i, "pytest") for i in ("ASK-60", "ASK-61", "ASK-62", "ASK-63")]
+        env = c.fleet_refusal_world(Path(td), pairs[:3])
+        fx = Path(env["CAP_LADDER_LINEAR_FIXTURE"])
+        tk = json.loads(fx.read_text())
+        tk["ASK-63"] = dict(tk["ASK-60"], title="work ASK-63")
+        fx.write_text(json.dumps(tk))
+        log = env["CAP_LADDER_WORKER_LOG"]
+        Path(log).write_text("".join(own_run(log, i, 10 + n, "test_shared.py") for n, (i, _) in enumerate(pairs[:3])))
+        c.ladder(env, "--fixture", "--apply", script=script)
+        if not (state(env).get("ASK-60") or {}).get("held"):
+            return [("setup: ASK-60 held on the pytest group", state(env).get("ASK-60"))]
+        Path(log).write_text("".join(own_run(log, i, 20 + n, "test_shared.py") for n, (i, _) in enumerate(pairs[1:])))
+        out = c.ladder(env, "--apply", script=script)
+        bad = []
+        if "ASK-60: re-entered on (e) ASK-60 is no longer in the pytest refusal group" not in out:
+            bad.append(("a ticket that left a standing group re-enters", out[-700:]))
+        if not (state(env).get("ASK-61") or {}).get("held"):
+            bad.append(("control: a member of the standing group stays held", state(env).get("ASK-61")))
+        return bad
+
+
 def case_release(c, script: Path) -> list:
     """Held on the linear-identity fleet ticket; the refusals stop; the next run releases."""
     bad = []
@@ -174,7 +238,9 @@ def main() -> int:
              ("only a test failing on 3 tickets makes a pytest fleet", case_own_tests),
              ("a fleet-refusal hold ends when its group ends", case_release),
              ("no rung on a successor still at the head its rung was taken on", case_unchanged_head),
-             ("a closed ticket's stale cap is counted apart, with one line", case_dead_caps)]
+             ("a closed ticket's stale cap is counted apart, with one line", case_dead_caps),
+             ("a refusal's failing tests are its own lefthook run's (ASK-7814)", case_own_run_span),
+             ("a held ticket that left a standing group re-enters (ASK-7814)", case_release_by_membership)]
     for name, fn in cases:
         bad = fn(c, c.LADDER)
         c.check(name, not bad, bad)
@@ -197,6 +263,12 @@ def main() -> int:
         ("mutant 5: dead caps counted in the capped total",
          "    say(f\"run complete: {len(caps) - len(dead)} capped, {done} climbed, \"\n",
          "    say(f\"run complete: {len(caps)} capped, {done} climbed, \"\n", case_dead_caps),
+        ("mutant 7: the tests span back to the previous WARN, not the run's banner",
+         "        if LEFTHOOK_RUN_RE.search(line):\n",
+         "        if False:\n", case_own_run_span),
+        ("mutant 8: a hold ends only when its whole group ends",
+         "    if check and fleet_groups is not None and issue not in fleet_groups.get(check, []):\n",
+         "    if False:\n", case_release_by_membership),
     ]
     for name, old, new, fn in mutants:
         with tempfile.TemporaryDirectory() as td:

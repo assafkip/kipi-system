@@ -72,7 +72,16 @@ if a[:2] == ["pr", "list"] and "merged" in a:
     print(json.dumps(rows))
 elif a[:2] == ["pr", "list"] and "closed" in a:            # ASK-7787: a closed PR's head on a branch
     b = a[a.index("--head") + 1] if "--head" in a else None
-    print(json.dumps([p for p in w.get(slug, []) if p["state"] != "OPEN" and b in (None, p["headRefName"])]))
+    q = a[a.index("--search") + 1] if "--search" in a else None
+    if q is not None and w.get("closed_list_fails"):       # ASK-7814: the ticket-wide sha search
+        sys.stderr.write("HTTP 502: Bad Gateway\n"); sys.exit(1)
+    if w.get("closed_list_garbage"):                       # ASK-7814: rc 0 with a truncated body
+        print("[{\"number\": 13"); sys.exit(0)
+    rows = [p for p in w.get(slug, []) if p["state"] != "OPEN" and b in (None, p["headRefName"])]
+    if q is not None:                                      # GitHub's search by commit sha
+        rows = [p for p in rows if p.get("headRefOid") == q and not w.get("search_misses", {}).get(str(p["number"]))]
+    rows.sort(key=lambda p: -int(p["number"]))            # gh lists the newest first
+    print(json.dumps(rows[:int(a[a.index("--limit") + 1])] if "--limit" in a else rows))
 elif a[:2] == ["pr", "list"]:
     print(json.dumps([p for p in w.get(slug, []) if p["state"] == "OPEN"]))
 elif a[:2] == ["pr", "view"]:
@@ -89,6 +98,12 @@ elif a[:1] == ["api"]:
     path, jq = a[1], a[-1]
     if path.endswith("/commits/main"):
         print(w.get("main_sha", "m1"))
+    elif "/git/matching-refs/heads/" in path:                 # a ticket's lane branches (ASK-7814)
+        if w.get("refs_fail"):
+            sys.stderr.write("HTTP 502: Bad Gateway\n"); sys.exit(1)
+        pre = path.split("/git/matching-refs/heads/", 1)[1]
+        names = set(w.get("branch_heads", {})) | set(w.get("branches", {})) | set(w.get("lane_refs", []))
+        print("\n".join("refs/heads/" + n for n in sorted(names) if n.startswith(pre)))
     elif "/commits/" in path:                                 # a branch head (ASK-7787)
         if w.get("head_fails"):
             sys.stderr.write("HTTP 502: Bad Gateway\n"); sys.exit(1)
