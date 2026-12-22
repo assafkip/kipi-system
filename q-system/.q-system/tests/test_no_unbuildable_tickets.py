@@ -82,6 +82,13 @@ EXCEPTION = ("chief-bot:chief.chief-alert:3c1d9e81: telegram learned: a turn fai
              "ModuleNotFoundError: No module named 'bots'")
 
 
+@pytest.fixture(autouse=True)
+def _no_live_emitter_roots(tmp_path, monkeypatch):
+    """The source search reads fleet repos; a test reads an empty fixture root."""
+    monkeypatch.setenv("KIPI_EMITTER_ROOTS", str(tmp_path / "no-repos"))
+    a2l._source_cache.clear()
+
+
 @pytest.fixture
 def fake(tmp_path, monkeypatch):
     monkeypatch.setattr(a2l, "_state_dir", lambda: str(tmp_path))
@@ -232,3 +239,228 @@ def test_an_emitter_entry_naming_no_file_fails_the_lint():
     row = next(r for r in reg2["producers"] if r["id"] == "alert-to-linear")
     row["emitters"]["ghost"] = "q-system/.q-system/scripts/no-such-emitter.sh"
     assert "emitters[ghost] `q-system/.q-system/scripts/no-such-emitter.sh` does not exist" in "\n".join(tp.lint(reg2, ROOT))
+
+
+# --- ASK-7789 r5: the emitter can live in any fleet repo -------------------
+# The second seat's verifier replayed 250 real alert tickets: the r4 gate refused
+# ASK-7106 (completed, 12 PRs attached) and ASK-6878 (merged PR #1095). Both
+# lines are fixable work. ASK-7106's emitter is lessons-daily.sh, whose source
+# holds the line's own words; ASK-6878 names a commit and a PR. The r4 rule only
+# looked for a script NAMED like the detector, in this checkout, so every line
+# raised by a consulting or chief script read as "no fleet script".
+LESSONS_7106 = ("[unknown-project] Fleet learning (2026-12-15): 0 new lesson(s), propagate FAILED "
+                "· propagation FAILED, see log")
+LESSONS_6878 = ("[kipi-system] 121 lessons from auto/lessons-20261205-e029c5e8 were never merged: PR #1011 "
+                "was closed by pr-owner on 2026-12-07 for red validate, the branch was deleted 2026-12-11 to "
+                "unhold distilling, and the 2026-12-11 rerun distilled 0 new. Commit e029c5e8 is still in the "
+                "kipi-system object store. Recover: new branch from e029c5e8 rebased on main, fix whatever "
+                "made validate red, merge.")
+# ASK-7381, a consulting emitter (gtm/cloud-brain/ops/delivery_watch_run.py prints it).
+CONSULTING_7381 = NO_TARGET
+# Real lines whose words no fleet script holds and that name nothing: ASK-7146
+# (the bare "--help" a caller sent) and ASK-7487 (a chief brief header).
+NOTHING = {"ASK-7146": "--help", "ASK-7487": "chief-bot:gates.brief: Sun 20 Dec"}
+
+
+@pytest.fixture
+def roots(tmp_path, monkeypatch):
+    """A fleet of two fixture repos; never the live ones."""
+    a = tmp_path / "skel" / "q-system" / ".q-system" / "scripts"
+    b = tmp_path / "consulting" / "gtm" / "cloud-brain" / "ops"
+    a.mkdir(parents=True); b.mkdir(parents=True)
+    # The emitters' own source lines, copied from each repo.
+    (a / "lessons-daily.sh").write_text(
+        'MSG="Fleet learning ($(date +%Y-%m-%d)): ${PUB} new lesson(s), ${PROP_TXT}"\n')
+    (b / "delivery_watch_run.py").write_text(
+        'line = f"content delivery watcher: {why}"\n')
+    # A test file holding the words must not count: tests are not emitters.
+    (b / "test_quiet.py").write_text('X = "Sun 20 Dec"\n')
+    import subprocess
+    for repo in (tmp_path / "skel", tmp_path / "consulting"):
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    monkeypatch.setenv("KIPI_EMITTER_ROOTS", os.pathsep.join([str(tmp_path / "skel"), str(tmp_path / "consulting")]))
+    a2l._source_cache.clear()
+    return tmp_path
+
+
+@pytest.mark.parametrize("msg", [LESSONS_7106, CONSULTING_7381], ids=["ASK-7106", "ASK-7381"])
+def test_a_line_whose_words_a_fleet_script_holds_files(msg, roots, fake):
+    code, line = a2l.file_alert(msg, now=1000.0)
+    assert fake.created == 1, line
+
+
+# ASK-7827, open: chief prints the fix command in the line.
+CHIEF_7827 = ("chief-bot:accountant.chief-alert:eb36b196: agent accountant: run refused, settings keys "
+              "probe-cli never measured: ['hooks.UserPromptSubmit']. Fix: python3 -m chief.agent probe-cli, "
+              "then python3 -m chief.agent probe-sandbox")
+
+
+@pytest.mark.parametrize("msg,sig", [(LESSONS_6878, "git object"), (CHIEF_7827, "command")],
+                         ids=["ASK-6878-commit-pr", "ASK-7827-command"])
+def test_a_line_naming_a_git_object_or_a_command_files(msg, sig, roots, fake):
+    assert sig in a2l.builder_targets(msg)
+    code, line = a2l.file_alert(msg, now=1000.0)
+    assert fake.created == 1, line
+
+
+@pytest.mark.parametrize("msg", ["[x] job ran: sha e029c5e8 checked", "[x] see PR #1011 for it"])
+def test_each_git_object_form_alone_is_a_target(msg):
+    assert "git object" in a2l.builder_targets(msg)
+
+
+def test_a_bare_hex_word_is_not_a_git_object():
+    assert "git object" not in a2l.builder_targets("[x] key deadbeef12 rotated")
+
+
+@pytest.mark.parametrize("tid", list(NOTHING), ids=list(NOTHING))
+def test_a_line_no_fleet_script_holds_and_naming_nothing_is_refused(tid, roots, fake, tmp_path):
+    code, line = a2l.file_alert(NOTHING[tid], now=1000.0)
+    assert fake.created == 0 and "refused (no builder target" in line, line
+
+
+def test_source_emitter_names_the_script_and_skips_tests(roots):
+    assert a2l.source_emitter(LESSONS_7106).endswith("lessons-daily.sh")
+    assert a2l.source_emitter(CONSULTING_7381).endswith("delivery_watch_run.py")
+    assert a2l.source_emitter(NOTHING["ASK-7487"]) == ""
+
+
+def test_two_short_words_are_not_a_phrase(roots):
+    """A 2-word run under 14 characters ("new lesson") is too common to name an emitter."""
+    assert a2l._source_phrases("[x] new lesson: ok") == []
+    assert a2l._source_phrases(LESSONS_7106)[0] == "Fleet learning"
+
+
+def test_the_emitter_roots_default_to_the_fleet_repos(monkeypatch, tmp_path):
+    monkeypatch.delenv("KIPI_EMITTER_ROOTS", raising=False)
+    reg = tmp_path / "reg.json"
+    reg.write_text(json.dumps({"skeleton": {"path": str(tmp_path / "s")},
+                               "instances": [{"name": "c", "path": str(tmp_path / "c")}]}))
+    monkeypatch.setenv("KIPI_INSTANCE_REGISTRY", str(reg))
+    monkeypatch.setenv("KIPI_ALERT_REPO_PATH", str(tmp_path / "r"))
+    got = a2l._emitter_roots(["~/x-extra"])
+    for want in (str(tmp_path / "s"), str(tmp_path / "c"), str(tmp_path / "r"), os.path.expanduser("~/x-extra"), a2l._ROOT):
+        assert want in got, got
+
+
+# --- r5: one real line per machine-condition phrase ------------------------
+# Each line matches ONE alternative of the route, so deleting that alternative
+# turns this test red (the r4 suite let 8 of 12 go). The phrases with no real
+# line in the 14 days of tickets and logs were removed from the route instead:
+# memory pressure, network down/unreachable, could not resolve host (last seen
+# 2026-11-29), is unreachable or auth expired (never fired). load average was
+# removed too: its 9 real tickets (ASK-7205, 7206, 7300, 7152 ...) were code
+# defects measured under load, so the phrase would refuse buildable work.
+PHRASE_LINES = {
+    "short of memory": MACHINE["memory-words"],  # the dispatch page minus its self-paced clause
+    "credit balance is too low": ("[kipi-system] key 1 $0.00 (refused by the API on 2026-12-12, HTTP 400, "
+                                  "'credit balance is too low'; ledger estimate $40.77)"),  # ASK-6940, its clause
+    "credit read as exhausted": ("[kipi-system] kipi dispatch: every known API key's credit read as exhausted, "
+                                 "so the fleet is paused. It re-probes once at the start of the next budget day "
+                                 "and the first success resumes it. Nothing buys credit. Do: nothing, or check "
+                                 "`fleet_api_key.py status`."),  # ASK-6695
+    "fleet API paused since": "[consulting] fleet API paused since 2026-12-06 (5 days): key 1 $0",  # ASK-6898, its head
+    "hit your usage limit": MACHINE["ASK-7140-usage-limit"],
+    "fleet key door refused": MACHINE["ASK-7061-key-door"],
+    "could not reach the n8n API": MACHINE["ASK-6755-outage"],
+}
+
+
+def _alternatives():
+    import re as _re
+    reg = json.load(open(REGISTRY, encoding="utf-8"))
+    pat = reg["route_patterns"]["machine-condition"]
+    body = pat[len("\\b(?:"):-1]
+    return [p for p in body.split("|")], _re
+
+
+def test_every_route_phrase_has_a_real_line_and_no_other():
+    alts, _re = _alternatives()
+    assert len(alts) == len(PHRASE_LINES), alts
+    for phrase, line in PHRASE_LINES.items():
+        hits = [a for a in alts if _re.search(a, line, _re.I)]
+        assert len(hits) == 1, (phrase, hits)
+
+
+@pytest.mark.parametrize("phrase", list(PHRASE_LINES), ids=list(PHRASE_LINES))
+def test_each_real_machine_line_files_no_ticket(phrase, fake, tmp_path):
+    code, line = a2l.file_alert(PHRASE_LINES[phrase], now=1000.0)
+    assert fake.created == 0, line
+    assert "machine-condition" in _noise(tmp_path), (phrase, _noise(tmp_path))
+
+
+@pytest.mark.parametrize("line", [
+    # ASK-7205 / ASK-7300 shapes: a code defect seen under load still files.
+    "[kipi-system] verify.sh test copies outlive their commit and pile up (load average 434 to 442)",
+], ids=["load-average-defect"])
+def test_load_average_is_not_a_machine_condition(line, fake):
+    code, out = a2l.file_alert(line, now=1000.0)
+    assert fake.created == 1, out
+
+
+# --- r5: the survivors the verifier named -----------------------------------
+# kipi worker emitter: ASK-6701 (repo identity matches no project) names no file;
+# its emitter is linear-worker.sh by the registry's map, no file spells "kipi worker".
+KIPI_WORKER_6701 = ("[ask6627-skel-remote] kipi worker: repo identity 'ask6627-skel-remote' matches no "
+                    "Linear project, so the queue reads empty and NO work can ever be picked. Do: set "
+                    "KIPI_LINEAR_PROJECT in the worker's environment, or rename the project to match the checkout.")
+# usage-breaker: no real UNMETERED page in 14 days; this is the source line of
+# plugins/kipi-core/voiceloop/usage_breaker.py rendered with its WINDOW_DAYS and
+# the one bot in ~/.config/kipi/usage-breaker.json (second-seat minor on r4).
+USAGE_BREAKER = ("[kipi-system] usage-breaker: worker is UNMETERED -- no usage rows in the 7-day window ending "
+                 "2026-12-21, so its brake can never fire. Wire it into the usage ledger (ASK-2008) or stop "
+                 "checking it.")
+
+
+@pytest.mark.parametrize("msg", [KIPI_WORKER_6701, USAGE_BREAKER], ids=["kipi-worker", "usage-breaker"])
+def test_an_emitter_known_only_by_the_map_files(msg, fake):
+    code, line = a2l.file_alert(msg, now=1000.0)
+    assert fake.created == 1, line
+
+
+def test_the_map_needs_a_whole_name_not_a_prefix():
+    """N16: "reviewer" must not claim a "reviewerbot" detector."""
+    em = {"reviewer": "q-system/.q-system/scripts/pr-review-agent.sh"}
+    assert a2l.emitter_target("[x] reviewerbot: odd", em) == ""
+    assert a2l.emitter_target("[x] reviewer: odd", em).endswith("pr-review-agent.sh")
+
+
+def test_a_row_that_does_not_build_from_the_message_is_not_judged(monkeypatch):
+    """N9: only the alert row's `builds: named-in-message` is judged here."""
+    g = a2l._gate()
+    real = g.route
+    monkeypatch.setattr(g, "route", lambda *a, **k: {**real(*a, **k), "builds": None})
+    monkeypatch.setattr(a2l, "_gate", lambda: g)
+    assert a2l.no_builder_target(NOTHING["ASK-7146"]) == ""
+
+
+def test_a_matched_route_with_builds_is_not_refused(monkeypatch, tmp_path):
+    """G3: a route that names a consumer AND its `builds` file passes at runtime."""
+    reg, reg2 = _with_pr1329_routes()
+    row = next(r for r in reg2["producers"] if r["id"] == "alert-to-linear")
+    row["routes"][0]["builds"] = ["q-system/.q-system/scripts/worktree-reaper.py"]
+    p = tmp_path / "reg.json"
+    p.write_text(json.dumps(reg2))
+    g = a2l._gate()
+    real = g.route
+    monkeypatch.setattr(g, "route", lambda caller, text, path=None: real(caller, text, str(p)))
+    monkeypatch.setattr(a2l, "_gate", lambda: g)
+    assert a2l.no_builder_target(REAPER) == ""
+
+
+def test_the_alert_row_searches_chief_for_emitters():
+    """chief has no registry row, and its bots raise chief-bot: alerts."""
+    r = a2l._gate().route(os.path.join(SCRIPTS, "alert-to-linear.py"), "x")
+    assert "~/projects/chief" in (r.get("emitter_repos") or []), r
+
+
+def test_a_test_file_holding_the_words_is_not_an_emitter(tmp_path, monkeypatch):
+    import subprocess
+    repo = tmp_path / "only-tests"
+    (repo / "tests").mkdir(parents=True)
+    (repo / "tests" / "test_watch.py").write_text('LINE = "content delivery watcher: x"\n')
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    monkeypatch.setenv("KIPI_EMITTER_ROOTS", str(repo))
+    a2l._source_cache.clear()
+    assert a2l.source_emitter(CONSULTING_7381) == ""

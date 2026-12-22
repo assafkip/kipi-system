@@ -1354,15 +1354,23 @@ def no_consumer(message: str, fp: str = "") -> str:
 #
 # why: the consumer check above proves the ROW names a consumer and an action,
 # and this row's action ("fixes the code path the alert names") is true only
-# when the alert names one. Measured 2026-12-21 over 14 days: 250 alert tickets
-# (spillover aside), 12 ended in a merged PR; the 77 whose line named no code
-# path ended in 2 merged PRs, 30 canceled and 43 still open. A job, an
-# exception or a file is something a builder changes; a sentence is not.
+# when the alert names one. Measured 2026-12-21 (r5 replay of 250 alert tickets
+# since 2026-12-08, spillover aside, 12 of them merged): the final gate refuses
+# 27, 17 of them already refused on origin/main; the 10 this rule adds ended in
+# 0 merged PRs. A job, an exception, a file, a commit or PR, a fleet command, or
+# the emitter's own script is something a builder changes; a sentence is not.
 # The check that can fail is the caller's own: the fingerprint repeat counter
 # (ALERT_CHECK_HINT). Exempt classes still file (security, data loss, a red
 # main, the model-gate cap): those are pages through any gate by decision.
 _JOB = re.compile(r"\b(?:com|io)\.[a-z0-9][\w-]*\.[\w.-]+\b")
 _EXCEPTION = re.compile(r"\bTraceback\b|\b[A-Z]\w*(?:Error|Exception)\b")
+# r5: a commit or a PR is a git object a builder works (ASK-6878 named commit
+# e029c5e8 and PR #1011, and ended in merged PR #1095). A bare hex word is not
+# enough: the word "commit"/"sha" or "PR #" must name it.
+_GIT_OBJECT = re.compile(r"\b(?:commit|sha)\s+[0-9a-f]{7,40}\b|\bPR\s+#\d+\b", re.I)
+# r5: a fleet command the line tells a builder to run (ASK-7827: "Fix: python3 -m
+# chief.agent probe-cli") is code by name, the way a file path is.
+_COMMAND = re.compile(r"\bpython3?\s+-m\s+[a-z_][\w.]*")
 
 
 def builder_targets(message: str) -> list:
@@ -1375,6 +1383,10 @@ def builder_targets(message: str) -> list:
         got.append("job")
     if _EXCEPTION.search(message or ""):
         got.append("exception")
+    if _GIT_OBJECT.search(message or ""):
+        got.append("git object")
+    if _COMMAND.search(message or ""):
+        got.append("command")
     return got
 
 
@@ -1421,6 +1433,72 @@ def emitter_target(message: str, emitters: dict | None = None) -> str:
     return ""
 
 
+# PR #1405 r5 (ASK-7789): the r4 gate refused ASK-7106 ("Fleet learning ...
+# propagate FAILED", 12 PRs attached) and ASK-6878 (merged PR #1095). It knew an
+# emitter only by a script NAMED like the detector, in this checkout, so every
+# line a consulting or chief script raises read as "no fleet script". The
+# emitter is found by its own words instead: a non-test .py/.sh in a fleet repo
+# that holds a phrase of the line. Fails toward filing, the same direction as a
+# crash in this check.
+_PHRASE = re.compile(r"[A-Za-z][A-Za-z'\-]*(?: [A-Za-z][A-Za-z'\-]*)+")
+_source_cache: dict = {}
+
+
+def _source_phrases(message: str) -> list:
+    """Word runs from the line's head that only an emitter's literal would hold:
+    3+ words, or 2 words of 14+ characters ("Fleet learning")."""
+    body = _INSTANCE_PREFIX.sub("", message or "")[:160]
+    out = []
+    for m in _PHRASE.finditer(body):
+        p, n = m.group(0), len(m.group(0).split())
+        if n >= 3 or (n == 2 and len(p) >= 14):
+            out.append(p)
+    return out[:4]
+
+
+def _emitter_roots(extra=None) -> list:
+    """The fleet repos whose scripts can raise an alert: this checkout, the
+    alert's own repo, every registry row (skeleton and instances), and the
+    registry's `emitter_repos` (repos with no row, such as chief).
+    KIPI_EMITTER_ROOTS replaces the list (the test seam)."""
+    env = os.environ.get("KIPI_EMITTER_ROOTS")
+    if env is not None:
+        return [p for p in env.split(os.pathsep) if p]
+    out = [_ROOT, (os.environ.get("KIPI_ALERT_REPO_PATH") or "").strip()]
+    out += [str(r.get("path") or "") for r in _registry_rows()]
+    out += [os.path.expanduser(str(p)) for p in (extra or [])]
+    seen, roots = set(), []
+    for p in out:
+        if p and p not in seen:
+            seen.add(p); roots.append(p)
+    return roots
+
+
+def source_emitter(message: str, extra=None) -> str:
+    """The fleet script whose source holds this line's words, or ''."""
+    phrases = _source_phrases(message)
+    if not phrases:
+        return ""
+    for root in _emitter_roots(extra):
+        key = (root, tuple(phrases))
+        if key not in _source_cache:
+            hit = ""
+            if os.path.isdir(root):
+                args = ["git", "-C", root, "grep", "-l", "-F", "-I"]
+                for p in phrases:
+                    args += ["-e", p]
+                args += ["--", "*.py", "*.sh", ":(exclude)*test*", ":(exclude)*fixture*"]
+                try:
+                    r = subprocess.run(args, capture_output=True, text=True, timeout=10)
+                    hit = (r.stdout.splitlines() or [""])[0] if r.returncode == 0 else ""
+                except (OSError, subprocess.SubprocessError):
+                    hit = ""
+            _source_cache[key] = os.path.join(root, hit) if hit else ""
+        if _source_cache[key]:
+            return _source_cache[key]
+    return ""
+
+
 def no_builder_target(message: str, fp: str = "") -> str:
     """'' when a builder has something to change for this alert, else why not."""
     r = _gate().route(os.path.abspath(__file__),
@@ -1434,10 +1512,12 @@ def no_builder_target(message: str, fp: str = "") -> str:
         return ""
     if r.get("builds") != "named-in-message" or budget_class(message) != "budgeted":
         return ""
-    if builder_targets(message) or emitter_target(message, r.get("emitters")):
+    if (builder_targets(message) or emitter_target(message, r.get("emitters"))
+            or source_emitter(message, r.get("emitter_repos"))):
         return ""
-    return ("no builder target: the alert names no file, script, function, launchd job or "
-            "exception a builder would change, and its detector is no fleet script "
+    return ("no builder target: the alert names no file, script, function, launchd job, "
+            "exception, commit, PR or command a builder would change, and no fleet script "
+            "raised it "
             "(RULE-2026-12-21-NOUNBUILDABLE)")
 
 
