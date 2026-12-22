@@ -92,6 +92,8 @@ EOF
 cat > "$STUB/claude" <<EOF
 #!/usr/bin/env bash
 echo call >> "$WORK/claude.calls"
+[ "\$(cat "$WORK/mode.claude" 2>/dev/null)" = limit ] && { echo "You've hit your weekly limit - resets 2pm"; exit 1; }
+[ "\$(cat "$WORK/mode.claude" 2>/dev/null)" = limit0 ] && { echo "You've hit your weekly limit - resets 2pm"; exit 0; }
 printf '%s\n' "$APPROVE"
 EOF
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/notify"
@@ -232,6 +234,22 @@ case "$sec_by" in claude*|opus*) : ;; *) fail "G3c: the seat's record names $sec
 $(grep -i 'risk\|status' "$WORK/out.g3c")"
 ok "G3c: Codex primary, KIPI_ROUTE_SEAT=claude seat -> the Claude model reads it and its approval promotes the hold"
 echo "crash" > "$WORK/mode.none"   # the single-login arm crashes again for the cases below
+# G3d. The Claude seat's runner is out (PR 1439 round 2, the seat's major): exit 9, no status,
+# and the primary's held approval is not demoted on a machine outage.
+for g3d_mode in limit limit0; do
+echo "automation/com.kipi.example-job.plist" > "$WORK/names"
+run_case ok credit fail
+: > "$WORK/api.calls"; echo "$g3d_mode" > "$WORK/mode.claude"
+( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
+    KIPI_ROUTE_SEAT=claude KIPI_RISK_SEAT_ROUTE=claude bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.g3d" 2>&1
+g3d_rc=$?
+echo ok > "$WORK/mode.claude"
+[ "$g3d_rc" = 9 ] || fail "G3d: a Claude seat outage exited $g3d_rc ($g3d_mode), want 9:
+$(tail -6 "$WORK/out.g3d")"
+grep -q "statuses" "$WORK/api.calls" && fail "G3d: a status was posted on a runner outage: $(cat "$WORK/api.calls")"
+[ "$(field verdict)" = "APPROVE" ] || fail "G3d: the held approval was demoted on an outage: $(field verdict)"
+done
+ok "G3d: Claude seat runner outage -> exit 9, no status, the held approval stands"
 
 echo "docs/FILE.md" > "$WORK/names"
 run_case ok credit fail

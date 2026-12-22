@@ -2829,12 +2829,30 @@ elif [ "$CHAIN_TRIED" = "0" ] && [ "$ENGINE" = "codex" ] && [ "${KIPI_RISK_SEAT_
   # reviewed_by "gpt-5.6-sol" next to a "codex:primary/gpt-5.6-sol" primary: one model,
   # which review-tier.py now refuses, so the hold could never lift. Not DEGRADED: this is
   # the seat that was asked for, not a stand-in for a Codex outage.
+  # A runner outage is the machine, not the review, exactly as in the claude branch above
+  # (PR 1439 round 2): exit 9 with no status, so the held approval is not demoted on it.
   SEAT_CLAUDE=1
-  if run_engine claude "$REVIEW" && review_is_usable "$REVIEW"; then
-    echo "$(TS) review written by the Claude seat ($CLAUDE_MODEL): $REVIEW"
+  if run_engine claude "$REVIEW"; then
+    if review_is_usable "$REVIEW"; then
+      echo "$(TS) review written by the Claude seat ($CLAUDE_MODEL): $REVIEW"
+    elif is_environmental "$(cat "$REVIEW" 2>/dev/null)"; then
+      echo "$(TS) the Claude seat's runner is unavailable ($(environmental_reason "$(cat "$REVIEW")")); no review, no status. Exit 9." >&2
+      retire_unverdicted_review
+      exit 9
+    else
+      REVIEW_UNUSABLE=1
+      echo "$(TS) the Claude seat answered with no complete FINDINGS block (empty or truncated); verdict stays UNSTATED. Output kept at: $REVIEW" >&2
+    fi
   else
-    REVIEW_UNUSABLE=1
-    echo "$(TS) the Claude seat gave no usable review; verdict stays UNSTATED. Output kept at: $REVIEW" >&2
+    rc=$?
+    if is_environmental "$(cat "$REVIEW" 2>/dev/null)"; then
+      echo "$(TS) the Claude seat's runner is unavailable ($(environmental_reason "$(cat "$REVIEW")")); no review, no status. Exit 9." >&2
+      retire_unverdicted_review
+      exit 9
+    fi
+    echo "$(TS) the Claude seat failed or timed out (rc=$rc). Partial output: $REVIEW" >&2
+    retire_unverdicted_review
+    exit "$rc"
   fi
 elif [ "$CHAIN_TRIED" = "0" ] && run_engine codex "$REVIEW"; then
   if review_is_usable "$REVIEW"; then
