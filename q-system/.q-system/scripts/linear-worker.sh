@@ -4547,7 +4547,7 @@ $(refusal_rework_note "$COMMIT_REFUSED_OUT")" "$WORK_MODEL"
   # bump and the budget spend), and this loop reuses every variable across
   # iterations -- a value that survived would make the issue AFTER a refusal
   # inherit its exemptions.
-  SENTINEL=""; REFUSE_LABEL=""; REFUSE_KIND=""; REFUSED=""
+  SENTINEL=""; REFUSE_LABEL=""; REFUSE_KIND=""; REFUSED=""; SECOND_RUNNER_COMMIT_ENV=""
   # THE THIRD OUTCOME FILE: .sana-already-done (ASK-7448). Recon proved the
   # outcome already holds. Without it, ASK-7377 ran 5 times on 2026-12-19, each
   # "verified, no diff" run was a failed attempt, and run 5 invented an RCA doc
@@ -4712,6 +4712,7 @@ its job -- if the guard is the blocker, that is exactly what step 5 is for."
       fi
       # Before the outcome is scored on HEAD moving: Codex edits, the worker commits.
       if [ "$(tree_fingerprint "$TREE")" != "$PRE_SECOND_RUNNER_TREE" ]; then
+        COMMIT_REFUSED_WHY=""; COMMIT_REFUSED_OUT=""
         commit_runner_edits "$TREE" "$ISSUE" "Codex (second runner) edits, committed by the worker" || true
       fi
       CODEX_OUT="$(cat "$RUN_OUT_FILE" 2>/dev/null)"
@@ -4734,8 +4735,15 @@ its job -- if the guard is the blocker, that is exactly what step 5 is for."
         CODEX_OUT="$(cat "$RUN_OUT_FILE" 2>/dev/null)"
         # Same prompt, so the stand-in was also told to leave its edits to the worker.
         if [ "$(tree_fingerprint "$TREE")" != "$PRE_SECOND_RUNNER_TREE" ]; then
+          COMMIT_REFUSED_WHY=""; COMMIT_REFUSED_OUT=""
           commit_runner_edits "$TREE" "$ISSUE" "$SECOND_RUNNER_STANDIN stand-in (second runner) edits, committed by the worker" || true
         fi
+      fi
+      # The refusal may be Sana's own commit or the second runner's. Both are
+      # captured by commit_runner_edits; the reset before each second-runner
+      # commit means a successful one leaves this empty.
+      if is_environmental_commit_refusal "${COMMIT_REFUSED_OUT:-}"; then
+        SECOND_RUNNER_COMMIT_ENV="$COMMIT_REFUSED_OUT"
       fi
       CODEX_ENV=""
       # codex_env_reason, not is_environmental: Codex prints a transcript, and
@@ -4832,7 +4840,22 @@ its job -- if the guard is the blocker, that is exactly what step 5 is for."
       # the false-halt cost env-failure-lib.sh spent two review rounds refusing.
       # The issue simply is not parked: it keeps no label, returns to the pool,
       # and the next run retries both runners once the account can answer again.
-      if [ -n "$CODEX_ENV" ]; then
+      # THE WORKER'S OWN COMMIT CAN REFUSE TOO (ASK-7565). Codex edits, the worker
+      # commits, and the same machine-wide linear-identity hook that refuses Sana's
+      # commit refuses this one. HEAD then cannot move, which is not evidence that
+      # Codex did no work, and parking it `blocked:capability` would pull a
+      # healthy issue out of the picker for a condition of the machine. Hold it
+      # the way the failed-run and no-PR paths hold the same refusal.
+      if [ -n "$SECOND_RUNNER_COMMIT_ENV" ]; then
+        COMMIT_ENV_WHY="$(commit_refusal_env_reason "$SECOND_RUNNER_COMMIT_ENV")"
+        COMMIT_ENV_MARK="$(commit_refusal_env_marker "$SECOND_RUNNER_COMMIT_ENV")"
+        say "$ISSUE: the second runner's commit was refused by the machine's Linear identity ($COMMIT_ENV_WHY) -- NOT parking it. No attempt charged; halting the run."
+        REFUSE_LABEL=""
+        python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" env_halt >/dev/null 2>&1 || true
+        python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ISSUE" halted_pickup_noted >/dev/null 2>&1 || true
+        printf '%s|%s|%s' "$ISSUE" "$DONE" "${COMMIT_ENV_MARK:-linear-identity: Linear writes would be recorded as the founder, not Sana}" > "$ENV_HALT_FILE" 2>/dev/null || true
+        SHAPE_HALT=1
+      elif [ -n "$CODEX_ENV" ]; then
         say "$ISSUE the second runner is unavailable ($CODEX_ENV) -- a condition of the machine, not of this issue. NOT parking it."
         # The label is the permanent damage; withholding it is the entire fix.
         REFUSE_LABEL=""
@@ -4967,8 +4990,11 @@ $SCOPE_WHY
     # major; per issue since round 8): posted every tick it wrote one "Not
     # parked" comment per tick on the same issue. CODEX_OUTAGE_NEW is set by
     # this issue's own claim above. Every other refusal note is a decision
-    # about this issue and still posts each time.
-    if [ -z "$CODEX_ENV" ] || [ -n "$CODEX_OUTAGE_NEW" ]; then
+    # about this issue and still posts each time. An identity-refused second-runner
+    # commit is not a refusal at all: the one env-halt note after the loop is its
+    # record, so it posts no park note here.
+    if [ -z "$SECOND_RUNNER_COMMIT_ENV" ] \
+       && { [ -z "$CODEX_ENV" ] || [ -n "$CODEX_OUTAGE_NEW" ]; }; then
       python3 "$SYNC" progress "$ISSUE" "$REFUSE_NOTE" --agent "$AGENT" >/dev/null 2>&1 || true
     fi
     # A REFUSAL DOES NOT SKIP THE REVIEW (ASK-275, 2026-08-01).
@@ -5019,7 +5045,12 @@ $SCOPE_WHY
     #     and does belong to the counter, whichever runner produced them.
     # The label was already cleared above; this is the same fact reaching the rest
     # of the loop instead of stopping at the label.
-    [ -n "$CODEX_CONTINUED" ] || REFUSED="$REFUSE_KIND"
+    # AN IDENTITY-REFUSED SECOND-RUNNER COMMIT IS NOT A REFUSAL (ASK-7565): it
+    # halted the run on a machine condition, so leaving REFUSED set here would
+    # make step 5 skip the env-halt arm and march the queue into the same wall.
+    if [ -z "$SECOND_RUNNER_COMMIT_ENV" ]; then
+      [ -n "$CODEX_CONTINUED" ] || REFUSED="$REFUSE_KIND"
+    fi
   fi
 
   # THE REFUSAL IS FINAL and the rework pass has had its one chance. Stash the
@@ -5438,6 +5469,7 @@ print(max(0, min(behind, budget)))
   # A shape halt's runner answered (PR #1382 review, minor): its line names a shared fault.
   case "$HALT_REASON" in
     "the same no-PR fault ("*) HALT_WHAT="a shared check or route failed the same way" ;;
+    "linear-identity:"*|"linear-identity commit refusal:"*) HALT_WHAT="the worker's commit identity is the founder, not Sana" ;;
     *) HALT_WHAT="the runner itself is unavailable" ;;
   esac
   say "worker: HALTED on $HALT_ISSUE -- $HALT_WHAT ($HALT_REASON). $UNATTEMPTED issue(s) not attempted."
@@ -5459,6 +5491,19 @@ print(max(0, min(behind, budget)))
           "**Not charged.** $HALT_REASON, so the fault is shared, not this issue's. No attempt was charged and the dispatcher halted. Fix the shared check or route; this issue is picked up normally after that." \
           --agent "$AGENT" >/dev/null 2>&1 || true
         bash "$NOTIFY" "kipi worker: dispatch HALTED on $HALT_ISSUE: $HALT_REASON. No attempts were charged. Fix the shared check or route, not the tickets; $UNATTEMPTED issue(s) behind it were not attempted." 2>/dev/null || true
+      else
+        say "worker: this condition is already filed by another run; not filing a duplicate ticket for it"
+      fi
+      exit 9 ;;
+    # AN IDENTITY REFUSAL IS NOT A DEAD RUNNER (ASK-7565). The runner answered
+    # and may even have done the work; the worker's own git identity refused the
+    # commit. No runner comes back on its own, so the page names the fix.
+    "linear-identity:"*|"linear-identity commit refusal:"*)
+      if env_alert_claim "$STATE_DIR" "$ENV_OUTAGE_MAX_AGE"; then
+        python3 "$SYNC" progress "$HALT_ISSUE" \
+          "**Not attempted.** The worker's git commit was refused because Linear writes would be recorded as the founder, not Sana ($HALT_REASON). This is a condition of the machine, not of this issue. No attempt was charged and the dispatcher halted. Restore the worker's KIPI_LINEAR_API_KEY; this does not resolve on its own." \
+          --agent "$AGENT" >/dev/null 2>&1 || true
+        bash "$NOTIFY" "kipi worker: dispatch HALTED on $HALT_ISSUE: the worker's commit identity is the founder, not Sana ($HALT_REASON). No attempts were charged. Restore KIPI_LINEAR_API_KEY for the worker; $UNATTEMPTED issue(s) behind it were not attempted." 2>/dev/null || true
       else
         say "worker: this condition is already filed by another run; not filing a duplicate ticket for it"
       fi
