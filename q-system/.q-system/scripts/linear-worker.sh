@@ -1674,7 +1674,11 @@ def live_evidence(i, stamp_counts=True):
     # stamp_counts False skips the stamp: live_ticket passes it for a ticket the
     # fleet itself ran, whose fresh stamp is the worker own start.
     began = ls._parse_stamp(i.get("startedAt"))
-    if stamp_counts and began is not None and (now - began).total_seconds() < ls.STARTED_STALE_HOURS * 3600:
+    # An ended lane mark ends the window here too, the same rule started_hold_reason
+    # applies (ls.lane_ended): #1409 and #1447 sat outside the WIP count after
+    # their marks ended at 1:33 and 2:32 AM PT on 2026-12-22.
+    if (stamp_counts and began is not None and (now - began).total_seconds() < ls.STARTED_STALE_HOURS * 3600
+            and not ls.lane_ended(i["identifier"], began, now)):
         return "started %.1fh ago, inside the %dh lane window" % (
             (now - began).total_seconds() / 3600.0, ls.STARTED_STALE_HOURS)
     # A lane-mark.py marker is positive evidence too, and it outlives the 24h
@@ -2831,12 +2835,11 @@ already_done_exit() {  # already_done_exit <issue> <tree> <evidence>
   fi
   ef="$(mktemp "$STATE_DIR/already-done.XXXXXX")" || return 1
   printf '%s' "$why" > "$ef"
-  # A LEARNED-LESSON TICKET CLOSES ON A TEST, NEVER ON PROSE (ASK-7734). Its DoR
-  # says done is a committed test that holds the lesson, so the worker re-runs
-  # the test the evidence names and appends what it saw; no runnable test with
-  # a named negative case means a normal no-PR run. Step 0's lesson match stays
-  # advisory: measured 2026-12-21 it named the real holder 0 of 5 times.
-  # Any other ticket prints nothing and exits 0, so its exit is unchanged.
+  # A LEARNED-LESSON TICKET NEVER CLOSES HERE (ASK-7734). Whether a test holds a
+  # lesson is a judgment of meaning, which the run that wants the ticket closed
+  # cannot be trusted to make (two rounds of checks were broken by a verifier);
+  # lesson_held_check.py refuses every lesson claim and names the reviewed PR to
+  # open. Any other ticket prints nothing and exits 0, so its exit is unchanged.
   held="$(printf '%s' "$PICKED" | python3 "$SCRIPT_DIR/lesson_held_check.py" --issue "$issue" --tree "$tree" --evidence-file "$ef" 2>>"$LOG")" || {
     say "${held:-$issue: .sana-already-done refused, lesson_held_check.py failed with no line (ASK-7734)}; counted as a normal no-PR run"
     rm -f "$ef"; return 1; }
@@ -4299,6 +4302,13 @@ that will outlast the time left. Time spent waiting on background work after you
           live check, a state read) and that step's output shows it now holds;
         - no change is the right answer (the premise is false, or the DoR names a
           won't-fix exit that applies) and you can show why.
+      EXCEPT a learned-lesson ticket (its title ends \"[learned-lesson:<hex>]\"): it
+      never ends in .sana-already-done; the worker refuses that file for it. Its one
+      ending is a small PR the reviewer judges: a build (the check plus the change,
+      held_by on the lesson file), a held record (held_by naming the test that
+      already enforces it, with a one-line break that makes that test fail shown
+      in the PR body), or a refusal record (prose_accepted: <date> <reason> on the
+      lesson file, naming the ruling it conflicts with or why no check can hold it).
       Write the evidence (what you ran or read, its real output, and which of the
       three it is) and STOP. No commit, no PR, and never invent a diff (a doc, an
       RCA) only so a PR can exist:
