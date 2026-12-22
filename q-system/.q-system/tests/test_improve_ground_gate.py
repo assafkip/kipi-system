@@ -252,6 +252,14 @@ def test_lesson_step0_a_spend_hold_names_the_ruling_and_its_test_not_build():
     assert "test_no_spend_cap.py" in out["evidence"], out
 
 
+def test_lesson_step0_the_work_unit_vocabulary_names_the_lessons_plural_runs():
+    mod = _gate_module()
+    assert "runs" in mod.WORK_TERMS, "the canonical spend lesson's work unit must be explicit"
+    out = mod.lesson_step0(LESSON_7645, REPO)
+    assert out["decision"] == "won't-fix", out
+    assert out["rule"] == "RULE-2026-11-13-A", out
+
+
 def _lesson_fixture(tmp_path, files):
     repo = tmp_path / "repo"
     for rel, body in files.items():

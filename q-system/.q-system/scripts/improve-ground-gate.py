@@ -98,7 +98,9 @@ CAP_REMOVAL_TERMS = frozenset(
 # A spend ruling is about work admission: it needs the work unit as well as a
 # spend word and a cap word. "Credit" in a publishing lesson and "test budget"
 # in a sizing lesson are not the token-spend gate RULE-2026-11-13-A forbids.
-WORK_TERMS = frozenset("run worker work dispatch job agent session fleet build token ticket issue pr queue".split())
+# Name the canonical lesson's plural "runs" explicitly: the work-unit gate must
+# not depend on the tokenizer's stemming to recognize the work being admitted.
+WORK_TERMS = frozenset("run runs worker work dispatch job agent session fleet build token ticket issue pr queue".split())
 STOP_WORDS = frozenset("""
 a an the and or but if then else for to of in on at by with from as is are was were be been being
 it its this that these those not no never every any all can could should would will may might
