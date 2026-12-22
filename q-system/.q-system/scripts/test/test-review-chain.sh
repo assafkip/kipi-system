@@ -99,7 +99,7 @@ printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/notify"
 # sha the way a real seat leaves it (an advisory record naming that head).
 cat > "$STUB/kick" <<EOF
 #!/usr/bin/env bash
-echo "\$KIPI_ROUTE_SEAT \$*" >> "$WORK/kick.calls"
+echo "\$KIPI_ROUTE_SEAT \$* \$(date +%s)" >> "$WORK/kick.calls"
 [ "\$(cat "$WORK/mode.seat" 2>/dev/null)" = dead ] && exit 0
 mkdir -p "$WORK/home/.config/kipi/pr-reviews/codex"
 printf '{"head_sha": "%s", "verdict": "", "usable": false}\n' "\$2" \
@@ -108,6 +108,8 @@ EOF
 echo "docs/FILE.md" > "$WORK/names"
 chmod +x "$STUB"/*
 export PATH="$STUB:$PATH" KIPI_AWS_BIN="$STUB/aws" KIPI_RISK_SECOND_SEAT_KICK="$STUB/kick"
+# The retry backoff, timed below in G12; every other case runs it at 0.
+export KIPI_RISK_SEAT_RETRY_WAIT_S=0
 [ "$(command -v git)" = "$REAL_GIT" ] || fail "git was shadowed by a stub"
 
 REVIEWS="$WORK/home/.config/kipi/pr-reviews"
@@ -344,6 +346,16 @@ $(grep -i 'seat' "$WORK/out.g11")"
 [ "$(status_of)" = "state=failure" ] || fail "G11: last reviewer-approved is $(status_of), want failure:
 $(cat "$WORK/api.calls")"
 ok "G11: stale stamp with no watcher -> one more start, then the hold ends in failure"
+echo answer > "$WORK/mode.seat"
+
+# G12. The retry of a dead seat waits before it starts (KIPI_RISK_SEAT_RETRY_WAIT_S), so it
+# does not walk into the same outage. Measured: the run takes at least the wait.
+echo dead > "$WORK/mode.seat"
+KIPI_RISK_SEAT_RETRY_WAIT_S=3 run_case ok credit fail
+[ "$(calls kick)" = 2 ] || fail "G12: dead seat started $(calls kick) times, want 2"
+G12_DT=$(( $(sed -n 2p "$WORK/kick.calls" | awk '{print $NF}') - $(sed -n 1p "$WORK/kick.calls" | awk '{print $NF}') ))
+[ "$G12_DT" -ge 3 ] || fail "G12: the retry started ${G12_DT}s after the first start, want at least the 3s wait"
+ok "G12: the dead seat's retry waits its backoff before the second start"
 echo answer > "$WORK/mode.seat"
 
 echo "PASS: $PASS cases"
