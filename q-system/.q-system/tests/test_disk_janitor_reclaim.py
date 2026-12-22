@@ -1590,14 +1590,16 @@ class LockedAndGitLeftovers(unittest.TestCase):
         inner = os.path.join(self.oc, "inner")     # its remote is in the entry itself
         git("clone", "-q", "--bare", self.e.repo, os.path.join(inner, "o.git"))
         git("clone", "-q", os.path.join(inner, "o.git"), os.path.join(inner, "w"))
+        # Clean and pushed, so only its registration in a repo elsewhere can keep it.
+        main = os.path.join(self.e.home, "main")
+        git("clone", "-q", self.e.repo, main)
         wt = os.path.join(self.oc, "wt")
-        git("worktree", "add", "-q", "--detach", wt, "HEAD", cwd=self.e.repo)
+        git("worktree", "add", "-q", "--detach", wt, "HEAD", cwd=main)
         for argv in (("--floor-check",), ("--apply",)):
             line = self.run_low(ahead_h=30, argv=argv)[1].splitlines()[0]
             for d in (dirty, ahead, stash, pack, inner, wt):
                 self.assertTrue(os.path.exists(d), d)
             self.assertIn("kept for git: 6 (", line)
-        self.assertIn(wt, self.e.worktrees())
 
     def test_the_daily_run_keeps_a_registered_worktree_in_a_python_temp_dir(self):
         wt = os.path.join(self.e.T, "tmp7iqnmf83", "wt")
