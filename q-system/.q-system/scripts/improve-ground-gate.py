@@ -91,6 +91,10 @@ NEGATIVE_CLAIM = re.compile(r"mutant|negative|control|goes red|turns? [\w ]{0,40
                             re.I)
 SPEND_TERMS = frozenset("spend spends budget budgets cost costs credit credits billing usage token tokens money dollar dollars allowance paid pay".split())
 CAP_TERMS = frozenset("cap caps ceiling ceilings limit limits pause gate gates hold holds admit admits admission stop stops block".split())
+CAP_REMOVAL_TERMS = frozenset(
+    "remove removed removing delete deleted deleting eliminate eliminated eliminating "
+    "drop dropped dropping lift lifted lifting retire retired retiring".split()
+)
 # A spend ruling is about work admission: it needs the work unit as well as a
 # spend word and a cap word. "Credit" in a publishing lesson and "test budget"
 # in a sizing lesson are not the token-spend gate RULE-2026-11-13-A forbids.
@@ -543,6 +547,8 @@ def _rule_for_spend_lesson(repo: Path, text: str) -> dict | None:
     title = _semantic_text(text).split("\n", 1)[0]
     title = re.sub(r"^\s*lesson\s*:\s*", "", title, flags=re.I)
     query = set(_words(title))
+    if query & CAP_REMOVAL_TERMS:
+        return None
     if not (query & SPEND_TERMS and query & CAP_TERMS and query & WORK_TERMS):
         return None
     path = repo / "q-system/canonical/decisions.md"

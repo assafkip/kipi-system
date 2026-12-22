@@ -191,6 +191,18 @@ def test_lesson_step0_spend_words_in_the_body_do_not_make_a_ruling():
     assert out["decision"] != "won't-fix", out
 
 
+def test_lesson_step0_removing_a_spend_cap_is_not_a_spend_admission_ruling():
+    removed = _gate_module().lesson_step0(
+        "Lesson: Remove all token budget caps from the dispatcher and worker "
+        "[learned-lesson:abcdef12]", REPO)
+    assert removed["decision"] != "won't-fix", removed
+
+    added = _gate_module().lesson_step0(
+        "Lesson: Add a token budget cap to the dispatcher worker "
+        "[learned-lesson:abcdef12]", REPO)
+    assert added["decision"] == "won't-fix", added
+
+
 def _worker_lesson_case():
     worker = (REPO / "q-system/.q-system/scripts/linear-worker.sh").read_text()
     start = worker.index('  LESSON_FIRST_LINE=')
