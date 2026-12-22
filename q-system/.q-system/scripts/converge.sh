@@ -1101,6 +1101,28 @@ receipt_transaction() {
   return 0
 }
 
+# A KEPT TREE WITH NO COMMIT OF ITS OWN STARTS FROM TODAY'S MAIN (ASK-7814). The worker cuts
+# a tree once and reuses it. 2026-12-22: a refused chief ticket was built again in a tree 6
+# commits behind, after main got the fix for the very test that had refused it. Only when
+# the branch was never pushed and HEAD is already in main, so nothing can be lost. --ff-only
+# refuses, and the tree stays as it was, when an uncommitted file is in the way.
+catch_up_tree() {
+  local tree def before
+  tree="$STATE_DIR/worktrees/$(printf '%s' "$ISSUE" | tr 'A-Z' 'a-z')"
+  [ -f "$tree/.git" ] || return 0
+  git -C "$tree" rev-parse -q --verify "refs/remotes/origin/$BRANCH" >/dev/null 2>&1 && return 0
+  def="$(git -C "$tree" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)" || def="origin/main"
+  git -C "$tree" fetch -q origin "${def#origin/}" 2>>"$LOG" || { say "tree not caught up: fetch failed in $tree"; return 0; }
+  before="$(git -C "$tree" rev-parse --short HEAD 2>/dev/null)"
+  git -C "$tree" merge-base --is-ancestor HEAD "$def" 2>/dev/null || return 0
+  if ! git -C "$tree" -c core.hooksPath=/dev/null merge -q --ff-only "$def" >>"$LOG" 2>&1; then
+    say "tree not caught up: $tree stays at $before, an uncommitted file is in the way of $def"; return 0
+  fi
+  [ "$before" = "$(git -C "$tree" rev-parse --short HEAD)" ] \
+    || say "tree caught up: $tree had no commit of its own, moved $before to $def"
+}
+catch_up_tree
+
 # Stamped once, before round 1, so "a PR this run opened" has one meaning in
 # every round (ASK-4112, merged_pr_for_branch_since).
 RUN_START="$(TS)"
