@@ -26,6 +26,11 @@ T7644 = ("Lesson: Give cleanup or cap jobs a lane marker so they skip tickets so
 E7644 = "cap-ladder.py:1141-1149 reads the lane_marker. test_cap_ladder.py case_lane_marker ran: PASS 0 failed."
 T7734 = ("Lesson: Batching a large ticket into about 4 big PRs instead of many small ones cut its rev... "
          "[learned-lesson:7495409e]")
+T7645 = ("Lesson: Count runs already in flight before letting a shared budget admit another one "
+         "[learned-lesson:13021fcb]")
+# The first lines of the real ASK-7645 closeout, 2026-12-22 03:36 UTC.
+E7645 = ("won't-fix: no check can hold this admission pattern without breaking RULE-2026-11-13-A, "
+         "so the DoR's won't-fix exit applies.\n\nThis is outcome (c): no repo change is the right answer.")
 T7759 = "Restack resolves a union-ledger conflict; pr-owner counts a conflict as not done (ASK-7759)"
 
 
@@ -80,3 +85,13 @@ def test_a_rework_row_with_no_text_keeps_todays_exit(tmp_path):
     rc, out = run("ASK-7663", T7663, "prose only", tmp=tmp_path,
                   stdin=json.dumps({"ready": [{"id": "ASK-7663", "ready": True}]}))
     assert (rc, out) == (0, "")
+
+
+def test_the_dor_wont_fix_exit_still_closes_a_lesson(tmp_path):
+    rc, out = run("ASK-7645", T7645, E7645, tmp=tmp_path)
+    assert (rc, out) == (0, "")
+
+
+def test_wont_fix_later_in_prose_is_not_the_exit(tmp_path):
+    rc, out = run("ASK-7645", T7645, "Already covered by the lesson file; arguably won't-fix: maybe.", tmp=tmp_path)
+    assert rc == 1, out

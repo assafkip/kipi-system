@@ -17,8 +17,9 @@ says done is "a committed hook, script or test" that holds the lesson. Prose
 Contract (called from linear-worker.sh already_done_exit, the one call site):
   stdin   the worker's PICKED json (its ready rows carry "text": title + body)
   --issue ASK-n   --tree <issue worktree>   --evidence-file <the run's evidence>
-  exit 0  not a learned-lesson ticket, or no ticket text to read (a WIP rework
-          row): stdout empty, the exit behaves as before. Or a lesson ticket
+  exit 0  not a learned-lesson ticket, no ticket text to read (a WIP rework
+          row), or evidence that opens "won't-fix: <reason>" (the lesson DoR's
+          own second exit): stdout empty, the exit behaves as before. Or a lesson ticket
           whose evidence names a test file the tree tracks and a negative case
           or mutant, and that test exits 0 when the worker runs it here: stdout
           is the proof line (command, exit, output tail) for the comment.
@@ -53,6 +54,7 @@ TEST_PATH = re.compile(r"(?<![\w./-])((?:[\w.-]+/)*(?:test_[\w-]+\.py|test-[\w-]
 NEGATIVE_CLAIM = re.compile(r"mutant|negative|control|goes red|turns? [\w ]{0,40}red|red on|can fail|caught",
                             re.I)
 MAX_CANDIDATES = 3
+WONT_FIX = re.compile(r"\s*won['\u2019]t-fix:\s*\S", re.I)
 
 
 def _timeout() -> float:
@@ -134,6 +136,11 @@ def run(tree: Path, rel: str) -> tuple[int, str]:
 def check(issue: str, picked: str, tree: Path, evidence: str) -> tuple[int, str]:
     text = ticket_text(picked, issue)
     if text is None or not is_lesson(text):
+        return 0, ""
+    if WONT_FIX.match(evidence):
+        # The lesson DoR's second exit: "closes as won't-fix with a comment that
+        # starts 'won't-fix:' and gives the reason". ASK-7645 closed that way on
+        # 2026-12-22 under RULE-2026-11-13-A; a test is not what that exit owes.
         return 0, ""
     found = candidates(evidence, tree)
     if not found:
