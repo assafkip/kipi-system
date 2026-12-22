@@ -3086,6 +3086,32 @@ wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, 
   return 0
 }
 
+# capped_rework_why <issue> <pr>: "" when a rework round on this PR can make
+# progress, else the reason it cannot (ASK-7814). A REQUEST CHANGES recorded at an
+# older sha than the head, on a PR at the review cap, means the last round already
+# reworked and pushed, and its review was refused at the cap. Another rework reads
+# the same findings and changes nothing, and its review is refused again: 24 runs
+# in the 48h to 2026-12-22, 21 of this shape (PR #1418 at 05:50:36Z the scar).
+# Only cap-ladder.py reviews that head. The cap is wip_move_why's own answer, so a
+# ladder raise still lets the paid round through; a verdict AT the head still gets
+# its rework, the path cap-ladder.py's new-head round waits on.
+capped_rework_why() {
+  local issue="$1" pr="$2" rec verdict reviewed current cap
+  rec="$(verdict_record_path "$REVIEWS_DIR" "$TARGET_SLUG" "$pr")"
+  verdict="$(verdict_from_record "$rec")"
+  case "$verdict" in "REQUEST CHANGES"|"BLOCK") ;; *) return 0 ;; esac
+  reviewed="$(head_sha_from_record "$rec")"
+  current="$(pr_head_sha "$pr")"
+  [ -n "$reviewed" ] && [ -n "$current" ] || return 0
+  [ "$(_sha_norm "$reviewed")" != "$(_sha_norm "$current")" ] || return 0
+  cap="$(wip_move_why "$issue" "$pr")"
+  case "$cap" in
+    cap\|*) printf "PR #%s's head %s has no review yet ('%s' was recorded at %s) and it is %s; a rework would answer findings already answered and its review would be refused. cap-ladder.py reviews this head (com.kipi.cap-ladder, every 2h)" \
+              "$pr" "${current:0:8}" "$verdict" "${reviewed:0:8}" "${cap#cap|}" ;;
+  esac
+  return 0
+}
+
 # --- THE WIP RELEASE (ASK-3866, RULE-2026-11-07-A) ---------------------------
 # THE CEILING WAS HALF A PATTERN. chief pairs WIP_CAP 5 with a drain (LGTM
 # closes a PR idle 14 days, branch kept, issue back to the queue). ASK-3826
@@ -3596,6 +3622,18 @@ print(next((i.get("text") or "" for i in json.load(sys.stdin).get("ready", []) i
   fi
   if [ "$STEP0_RC" = "3" ]; then
     say "skip $ISSUE: stopped at step 0, already built; labelled step0:already-built with the file named (its line above says whether the label landed), nothing canceled"
+    continue
+  fi
+
+  # A CAPPED PR WAITING ON ITS OWN REVIEW IS NOT A PICK (ASK-7814). Asked before the
+  # dry line because kipi-dispatch.sh takes the first `[dry] would work` it reads:
+  # the severity gate below runs only on --apply, so the dispatcher picked these.
+  # shellcheck disable=SC2086  # unquoted on purpose: empty must expand to nothing
+  CAP_PR="$(gh pr list $KIPI_GH_REPO_ARGS --head "sana/$(echo "$ISSUE" | tr 'A-Z' 'a-z')" --json number -q '.[0].number' 2>/dev/null)"
+  CAP_WHY=""
+  [ -n "$CAP_PR" ] && CAP_WHY="$(capped_rework_why "$ISSUE" "$CAP_PR")"
+  if [ -n "$CAP_WHY" ]; then
+    say "skip $ISSUE: $CAP_WHY"
     continue
   fi
 
