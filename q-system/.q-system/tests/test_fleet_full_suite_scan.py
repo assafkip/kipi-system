@@ -209,6 +209,13 @@ def test_a_nightly_red_on_a_new_test_alerts_again(tmp_path):
     assert len(a3) == 2 and "tests/test_c.py::test_z" in a3[-1]
 
 
+def test_an_unread_log_between_two_readable_ones_is_no_change(tmp_path):
+    _, a1 = _run(tmp_path, _red_table(33, LOG_A), "--no-local")
+    _, a2 = _run(tmp_path, _red_table(34, None), "--no-local")
+    _, a3 = _run(tmp_path, _red_table(35, LOG_A), "--no-local")
+    assert len(a1) == len(a2) == len(a3) == 1, "one unread log is not a new state"
+
+
 def test_an_unread_log_says_how_to_read_it(tmp_path):
     _, alerts = _run(tmp_path, _red_table(33, None), "--no-local")
     assert "run 33: log not read; gh run view 33 -R <owner>/app --log-failed" in alerts[-1]

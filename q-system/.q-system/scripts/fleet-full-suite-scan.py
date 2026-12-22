@@ -192,6 +192,19 @@ def failed_tests(owner: str, repo: str, run_id) -> list[str] | None:
     return sorted(set(_FAILED.findall(p.stdout)))
 
 
+def carry_failed(red: list[dict], prev: dict | None) -> None:
+    """A red run whose log could not be read keeps the failing set the last
+    recorded state had for the same repo and workflow (review r1): otherwise
+    one unread log, then a readable one, is two state changes and two alerts
+    for a nightly that never changed."""
+    known = {(r.get("repo"), r.get("door")): r.get("failed")
+             for r in (prev or {}).get("red_nightlies", []) if r.get("failed") is not None}
+    for r in red:
+        if r.get("failed") is None and (r["repo"], r["door"]) in known:
+            r["failed"] = known[(r["repo"], r["door"])]
+            r["failed_from"] = "last recorded state; this run's log was not read"
+
+
 def red_line(red: list[dict], per_run: int = 8) -> str:
     """Each red nightly with the checks and files its log names, for the alert."""
     parts = []
@@ -386,10 +399,11 @@ def main(argv=None) -> int:
         print(f"fleet-full-suite-scan: could not read the population: {exc}", file=sys.stderr)
         return 2
 
+    prev = read_state(state_dir)
+    carry_failed(red, prev)
     report = {"doors": doors, "slow_steps": slow, "red_nightlies": red,
               "fingerprint": fingerprint(doors, slow, red),
               "repos_scanned": nrepos, "workflows_read": nwf, "checkouts_scanned": nlocal}
-    prev = read_state(state_dir)
     changed = prev is None or prev.get("fingerprint") != report["fingerprint"]
     if a.json:
         print(json.dumps(report, indent=1))
