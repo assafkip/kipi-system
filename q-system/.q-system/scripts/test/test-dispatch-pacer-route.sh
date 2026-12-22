@@ -208,5 +208,24 @@ else
   bad "a pacer-paused target still has to pass every other preflight check" "picks: $BAD_PICKS"
 fi
 
+# --- 6. a test-lane dispatch draws its own counter, never the live one -----
+# ASK-7732, lesson a-dry-run-draws-its-own-counter-not-the-live-one: a proof run
+# that shared a 400-call daily cap with the live engine used almost all of it
+# and hid the real cause of a refusal. This fixture is the one that reaches
+# "dispatching", so it is the one that can watch the counter move. Case 1's
+# conditions (pacer marker at home, Bedrock route), plus the test lane.
+printf '%s\n' "$PACER_LINE" > "$HOMEREPO/.kipi-no-dispatch"
+: > "$WORK/kipi-calls.txt"; : > "$WORK/starts.txt"
+KIPI_DISPATCH_LANE=test run_dispatch "$WORK/home-g" "$REG_EMPTY" route g
+CNT="$WORK/home-g/.config/kipi"
+TESTC="$(cat "$CNT"/dispatch-count-test-* 2>/dev/null)"
+if grep -q "dispatching ASK-73940" <<<"$(dispatch_log "$WORK/home-g")" && [ "$TESTC" = "1" ] \
+   && [ -z "$(ls "$CNT" | grep -E '^dispatch-count-[0-9]' || true)" ]; then
+  ok "a test-lane dispatch counts 1 on the test counter and writes no production counter"
+else
+  bad "a test-lane dispatch draws its own counter" \
+      "test count: [$TESTC] counters: $(ls "$CNT" | grep '^dispatch-count' | tr '\n' ' ') out=$(tail -c 300 "$WORK/run-g.out")"
+fi
+
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]
