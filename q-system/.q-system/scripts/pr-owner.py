@@ -159,6 +159,11 @@ AGE_S = 48 * 3600
 # One pr-restack.py run per PR per day (ASK-7759). A restack that conflicts leaves the
 # branch as it was, so asking again sooner repeats the same merge attempt.
 RESTACK_EVERY_S = 24 * 3600
+# Who takes a PR whose restack conflicted (ASK-7759 wave 3). linear-worker.sh gives an
+# approved, conflicting PR a rebase round when it picks the ticket (MAX_CONFLICT_ROUNDS
+# 2), and cap-ladder.py takes it at that cap.
+RESTACK_NEXT = ("next: linear-worker.sh gives it a rebase round when com.kipi.dispatch (every 15 min) picks "
+                "its ticket, at most 2 rounds, then cap-ladder.py (com.kipi.cap-ladder, every 2h) takes the cap")
 QUIET_S = 12 * 3600
 # 30 days: how long a record outlives its PR's last appearance in an open list.
 # The close comment says this number in words; the contract test reads both.
@@ -229,6 +234,27 @@ def run(argv, timeout=120, env=None, cwd=None):
         return 124, "", f"timed out after {timeout}s"
     except OSError as exc:
         return 127, "", str(exc)
+
+
+def recount(counts: dict, action: str, ok: bool, write: str) -> None:
+    """A restack that conflicted is not done, and not a write of ours that failed:
+    it moves from "restack" to "restack-conflicted" in the run's summary."""
+    if action == "restack" and ok and write == "conflicted":
+        counts["restack"] -= 1
+        counts["restack-conflicted"] = counts.get("restack-conflicted", 0) + 1
+
+
+def remote_tip(path, branch: str) -> str:
+    """origin's tip of `branch`, read without a fetch; "" when it cannot be read.
+
+    An empty answer never matches a recorded tip, so an unreadable remote restacks
+    as before (bounded by RESTACK_EVERY_S) rather than being skipped on a guess.
+    """
+    if not path or not branch:
+        return ""
+    rc, out, _ = run(["git", "-C", str(path), "ls-remote", "origin", "refs/heads/" + branch], timeout=60)
+    sha = (out.split() or [""])[0] if rc == 0 else ""
+    return sha if re.fullmatch(r"[0-9a-f]{40}", sha) else ""
 
 
 def run_logged(argv, log: Path, timeout=2700, cwd=None):
@@ -1375,7 +1401,22 @@ def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
         # Recorded BEFORE the run, as a review is: a restack that crashes is not asked
         # again every hour. pr-restack.py works in a throwaway worktree of the PR's own
         # repo and pushes only a clean merge; a conflict leaves the branch untouched.
-        state.setdefault("restacks", {})[key] = {"head": head, "at": now}
+        # A CONFLICT IS NOT DONE, AND THE SAME PAIR OF HEADS IS NOT ASKED TWICE (ASK-7759
+        # wave 3). The first 4 live restacks all printed "restacked 0, conflicted 1" and
+        # were counted as success ("0 failed"), and each would rerun a day later against
+        # the same PR head and the same main for the same conflict. Now a conflict is
+        # recorded with both heads, counted apart ("restack-conflicted"), and its line
+        # names who takes the PR next. Not an alert: a consumer exists.
+        prior = (state.get("restacks") or {}).get(key) or {}
+        base = pr["base"] or "main"
+        tip = remote_tip(pr["path"], base)
+        if (prior.get("outcome") == "conflicted" and prior.get("head") == head
+                and tip and prior.get("main") == tip):
+            state.setdefault("restacks", {})[key] = {**prior, "at": now}
+            save_state(state_path(), state)
+            return True, (f"NOT DONE, not run again: the restack at {iso(prior.get('at') or now)} conflicted and "
+                          f"neither head moved (PR {short}, {base} {tip[:8]}); {RESTACK_NEXT}"), "conflicted"
+        state.setdefault("restacks", {})[key] = {"head": head, "at": now, "main": tip}
         save_state(state_path(), state)
         log = state_path().parent / "restacks" / f"{slug.replace('/', '_')}-pr-{n}.log"
         rc, tail = run_logged([sys.executable, str(SCRIPTS / "pr-restack.py"), "--only", n], log,
@@ -1383,6 +1424,13 @@ def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
         summary = tail[tail.find("examined"):] if "examined" in tail else tail
         if rc != 0:
             return False, f"pr-restack.py exited {rc} (log {log}): {summary}", "restack"
+        m_rs, m_cf = re.search(r"restacked (\d+)", summary), re.search(r"conflicted (\d+)", summary)
+        if m_cf and int(m_cf.group(1)) > 0 and not (m_rs and int(m_rs.group(1)) > 0):
+            state["restacks"][key]["outcome"] = "conflicted"
+            save_state(state_path(), state)
+            return True, f"NOT DONE, conflicted (log {log}): {summary}; {RESTACK_NEXT}", "conflicted"
+        state["restacks"][key]["outcome"] = "ran"
+        save_state(state_path(), state)
         return True, f"pr-restack.py ran: {summary}", ""
     if d["action"] == "merge":
         ok, what = merge(pr)
@@ -1571,7 +1619,8 @@ def _run(argv=None) -> int:
     if not rows:
         print("REFUSED: fleet_candidates returned no repo at all, not even home", file=sys.stderr)
         return 3
-    counts = {k: 0 for k in ("skip", "reopened", "outside-filed", "ladder", "young", "wait", "hold", "unowned") + WRITES}
+    counts = {k: 0 for k in ("skip", "reopened", "outside-filed", "ladder", "young", "wait", "hold", "unowned") + WRITES
+              + ("restack-conflicted",)}
     n_repos = n_excluded = n_unreadable = n_prs = n_failed = 0
     review_left = 1
     listed: dict = {}   # slug -> every open PR key, for repos listed in full (prune_state)
@@ -1673,6 +1722,7 @@ def _run(argv=None) -> int:
             if d.get("held"):
                 # decide() saw a write of ours that did not take; asking again can land, but this run did not prove it.
                 ok, what, write = False, f"held, not closed (the reason says why); {what}", write or d.get("held_write") or "held"
+            recount(counts, d["action"], ok, write)
             if not ok:
                 n_failed += 1
                 if d["action"] != "outside":  # a fork's alert failing is its own retry, at act()

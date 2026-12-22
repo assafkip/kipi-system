@@ -212,6 +212,10 @@ promise("P57", "an approved, armed, CONFLICTING PR gets pr-restack.py at most on
         "whose branch is never ours to push", "at most one run per PR per RESTACK_EVERY_S",
         "once a day per PR", "pushes only a clean merge")
 
+promise("P58", "a restack that conflicted is not done: counted apart, it names linear-worker.sh then cap-ladder.py, "
+        "and the same PR head and main tip are never restacked twice; an unreadable tip never matches",
+        "at most 2 rounds", "never matches a recorded tip")
+
 EXEMPT = [
     ('"pr-restack.py"), "--only", n]', "a CLI flag of pr-restack.py, not a promise"),
     ("select `sana` branches only", "history: what the 2026-11-08 audit found in other scripts"),
@@ -1654,6 +1658,26 @@ holds("P57", "approved at head, armed, CONFLICTING, opened an hour ago -> restac
 holds("P57", "restacked 23h ago -> not restacked again",
       _dec(_rs, {"restacks": {"o/fx#1306": {"at": NOW - 23 * 3600}}}) != "restack", True)
 holds("P57", "the same shape from a fork -> never restack", _dec(dict(_rs, provenance="fork")) != "restack", True)
+
+print("-- a conflicted restack is not done and is not repeated on the same two heads (ASK-7759 wave 3)")
+_cf_runs: list = []
+_save_rl, _save_tip = po.run_logged, po.remote_tip
+po.run_logged = lambda argv, log, timeout=2700, cwd=None: (_cf_runs.append(argv), (0, "examined 1 of 1 open PR(s): "
+                "restacked 0 (0 needed the capability fix, 0 a plugin version, 0 a union ledger), current 0, "
+                "conflicted 1, failed 0"))[1]
+po.remote_tip = lambda path, branch: "c" * 40
+_cf_st: dict = {}
+_a1 = po.act(_rs, {"action": "restack", "reason": "x"}, _cf_st, NOW)
+_a2 = po.act(_rs, {"action": "restack", "reason": "x"}, _cf_st, NOW + 25 * 3600)
+_n2 = len(_cf_runs)
+po.remote_tip = lambda path, branch: ""
+_a3 = po.act(_rs, {"action": "restack", "reason": "x"}, _cf_st, NOW + 50 * 3600)
+po.run_logged, po.remote_tip = _save_rl, _save_tip
+holds("P58", "conflicted: not done, and the line names the next two consumers",
+      (_a1[2], "linear-worker.sh" in _a1[1] and "cap-ladder.py" in _a1[1]), ("conflicted", True))
+holds("P58", "same head and same main tip a day later: pr-restack.py is not run again", (_n2, _a2[2]),
+      (1, "conflicted"))
+holds("P58", "an unreadable main tip never matches, so the restack runs", len(_cf_runs), 2)
 
 # ================================================================ coverage
 print("-- coverage: every promise-shaped line of pr-owner.py has a row")
