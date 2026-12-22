@@ -295,15 +295,27 @@ ok "linear-worker.sh parses (bash -n)"
 # parses it fine, so the guard is the apostrophe count, not a second bash -n:
 # none in a comment line (the 8 that broke it), and an even total in the code
 # (its quoted strings come in pairs).
-PICK_BODY="$(awk '/^PICKED="\$\(KIPI_ICEBOX_APPLY=/{on=1; next} on && /^PY$/{exit} on' "$WORKER")"
-PICK_APOS="$(printf '%s\n' "$PICK_BODY" | grep -E '^[[:space:]]*#' | grep -c "'")" || true
-PICK_ODD="$(( $(printf '%s' "$PICK_BODY" | tr -cd "'" | wc -c) % 2 ))"
-[ -n "$PICK_BODY" ] || fail "the pick heredoc was not found; this guard reads nothing"
-[ "${PICK_APOS:-0}" = "0" ] && [ "$PICK_ODD" = "0" ] \
-  || fail "the pick heredoc has $PICK_APOS comment line(s) with an apostrophe (odd total: $PICK_ODD); bash 3.2 cannot parse the worker"
+# EVERY QUOTED HEREDOC INSIDE A $( ), not only the pick (PR #1380 review, minor):
+# REGISTRY_FACTS="$( ... <<'PY' ... )" has the same shape, so one apostrophe there
+# would break bash 3.2 the same way while a pick-only guard stayed green.
+# awk prints "<start-line> <comment-lines-with-apostrophe> <total-apostrophes>"
+# per heredoc that opens on a line holding "$(".
+# "pend" carries an open "$(" across backslash continuations: REGISTRY_FACTS opens
+# its "$(" one line above its <<'PY'.
+SUBST_DOCS="$(awk -v q="'" '
+  !on && (pend || /\$\(/) && match($0, /<<'"'"'[A-Za-z_]+'"'"'/) {
+    tag = substr($0, RSTART + 3, RLENGTH - 4); on = 1; start = NR; c = 0; t = 0; pend = 0; next }
+  on && $0 == tag { print start, c, t; on = 0; next }
+  on { n = gsub(q, q); t += n; if ($0 ~ /^[[:space:]]*#/ && n > 0) c++; next }
+  { pend = (/\$\(/ && /\\$/) || (pend && /\\$/) }
+' "$WORKER")"
+[ "$(printf '%s\n' "$SUBST_DOCS" | grep -c .)" -ge 3 ] \
+  || fail "found $(printf '%s\n' "$SUBST_DOCS" | grep -c .) heredoc(s) inside a command substitution; REGISTRY_FACTS, the pick and one more are three, so this guard reads too little"
+BAD_DOCS="$(printf '%s\n' "$SUBST_DOCS" | awk '$2 > 0 || $3 % 2 { print "line " $1 ": " $2 " comment line(s) with an apostrophe, total " $3 }')"
+[ -z "$BAD_DOCS" ] || fail "a heredoc inside a command substitution breaks bash 3.2: $BAD_DOCS"
 if [ -x /bin/bash ] && /bin/bash -c '[ "${BASH_VERSINFO[0]}" -lt 4 ]'; then
   /bin/bash -n "$WORKER" || fail "linear-worker.sh does not parse under /bin/bash $(/bin/bash -c 'echo $BASH_VERSION')"
 fi
-ok "the pick heredoc holds no apostrophe, so /bin/bash 3.2 parses the worker"
+ok "no heredoc inside a command substitution holds a stray apostrophe, so /bin/bash 3.2 parses the worker"
 
 echo "PASS: linear-worker fetch ($PASS checks)"

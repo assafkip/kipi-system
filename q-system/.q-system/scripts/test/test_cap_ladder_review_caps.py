@@ -66,8 +66,21 @@ def record(env: dict, pr: int, round_: int, verdict: str, head: str, blips: int 
          "head_sha": head}))
 
 
+def _last_rung(env: dict) -> dict:
+    try:
+        st = json.loads(Path(env["CAP_LADDER_STATE"]).read_text())
+    except (OSError, ValueError):
+        return {}
+    rows = [r for row in st.values() if isinstance(row, dict) for r in (row.get("history") or [])]
+    return rows[-1] if rows else {}
+
+
 def closed(env: dict, pr: int) -> bool:
-    return any(c[:3] == ["pr", "close", str(pr)] for c in T.log(env, "gh"))
+    """The rung took PR `pr`. Since ASK-7787 it keeps the PR open (never `pr close`) and
+    records it in the rung's history row, so that row is the evidence, not a close."""
+    if any(c[:2] == ["pr", "close"] for c in T.log(env, "gh")):
+        return False
+    return _last_rung(env).get("pr") == pr
 
 
 def case_title_mapping() -> None:
@@ -81,8 +94,9 @@ def case_title_mapping() -> None:
         gh = T.log(env, "gh")
         T.check("title: a capped PR with no ASK id in its branch climbs by the ASK id in its title",
                 "ASK-2: rung 1" in out and closed(env, 20), out)
-        T.check("title: it continues on its own branch, not a sana/ask-2 that does not exist",
-                any(c[:2] == ["pr", "create"] and "fix/weekly-45" in c for c in gh), gh)
+        T.check("title: it continues on its own branch, not a sana/ask-2 that does not exist (kept PR)",
+                _last_rung(env).get("branch") == "fix/weekly-45"
+                and not any(c[:2] == ["pr", "create"] for c in gh), (gh, _last_rung(env)))
 
 
 def case_last_round() -> None:
@@ -139,8 +153,9 @@ def case_upper_case_lane() -> None:
         T.led(env, "record-capout", "ASK-1", "capped")
         out = T.ladder(env, "--apply")
         gh = T.log(env, "gh")
-        T.check("upper case: the successor opens from the PR's own branch spelling",
-                closed(env, 10) and any(c[:2] == ["pr", "create"] and "sana/ASK-1" in c for c in gh), (out, gh))
+        T.check("upper case: the rung keeps the PR on its own branch spelling",
+                closed(env, 10) and _last_rung(env).get("branch") == "sana/ASK-1"
+                and not any(c[:2] == ["pr", "create"] for c in gh), (out, gh))
 
 
 def case_approved_head() -> None:

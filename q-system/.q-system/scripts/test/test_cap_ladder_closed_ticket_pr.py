@@ -59,8 +59,9 @@ def case_work_not_landed(c) -> None:
         out = c.ladder(env, "--apply")
         gh = c.log(env, "gh")
         c.check("completed ticket, diff NOT on main: the PR is climbed, and a line says why",
-                "climbed anyway" in out and "PR #10" in out
-                and any(x[:3] == ["pr", "close", "10"] for x in gh) and any(x[:2] == ["pr", "create"] for x in gh),
+                # ASK-7787: the rung keeps PR #10 open, no successor.
+                "climbed anyway" in out and "PR #10 continues" in out
+                and not any(x[:2] in (["pr", "close"], ["pr", "create"]) for x in gh),
                 (out, gh))
 
 

@@ -59,22 +59,18 @@ def case_suffix_rung(c) -> None:
         out = c.ladder(env, "--apply")
         gh, sync = c.log(env, "gh"), c.log(env, "sync")
         rv = c.log(env, "reviewer")
-        c.check("suffix lane: rung 1 closes the capped PR on sana/ask-1-<suffix>, branch kept",
-                any(x[:3] == ["pr", "close", "10"] for x in gh) and not any("--delete-branch" in x for x in gh),
-                (gh, out))
-        c.check("suffix lane: rung 1 reopens on the PR's own branch, never on bare sana/ask-1",
-                any(x[:2] == ["pr", "create"] and BRANCH in x for x in gh)
-                and not any(x[:2] == ["pr", "create"] and "sana/ask-1" in x for x in gh), gh)
+        # ASK-7787: no successor at an unchanged head; the capped PR continues with the ladder round.
+        c.check("suffix lane: rung 1 keeps the capped PR on sana/ask-1-<suffix>: nothing closed, no new PR",
+                not any(x[:2] in (["pr", "close"], ["pr", "create"]) for x in gh)
+                and c.raised_prs(env) == [10], (gh, out))
         c.check("suffix lane: not deferred to pr-owner.py", "owns lane PRs" not in out, out)
         c.check("suffix lane: no requeue, the worker only reads sana/ask-1 (round 1, major 2)",
                 not any(x[:2] == ["requeue", "ASK-1"] for x in sync), sync)
-        new = [x for x in gh if x[:2] == ["pr", "create"]]
-        c.check("suffix lane: the reviewer runs once, on the successor PR, with --post",
-                len(rv) == 1 and rv[0][0].isdigit() and rv[0][0] != "10" and "--post" in rv[0]
-                and rv[0][rv[0].index("--repo") + 1] == td, (rv, new))
+        c.check("suffix lane: no review of the unchanged head (the reviewer would reuse its record)",
+                not rv, rv)
         c.check("suffix lane: the Linear note says why there is no requeue and what pr-owner.py may do (r2, C)",
                 any(x[0] == "progress" and "Not requeued now" in x[2] and "may close it and requeue" in x[2]
-                    and "Review of the new PR: ran (rc 0" in x[2] for x in sync), sync)
+                    and "the head already reviewed" in x[2] for x in sync), sync)
     # The bare lane keeps its old path: requeue, no successor review.
     with tempfile.TemporaryDirectory() as td:
         env = suffix_world(c, td, [(10, "sana/ask-1")])
@@ -90,10 +86,10 @@ def case_nothing_to_resume(c) -> None:
         env = suffix_world(c, td, [(10, BRANCH)], ahead=0)
         c.ladder(env, "--apply")
         gh, sync = c.log(env, "gh"), c.log(env, "sync")
-        c.check("suffix lane, nothing to resume: no successor, so requeued like a bare lane, no review, no false note",
-                not any(x[:2] == ["pr", "create"] for x in gh)
-                and any(x[:2] == ["requeue", "ASK-1"] for x in sync) and not c.log(env, "reviewer")
-                and not any(x[0] == "progress" and "Not requeued" in x[2] for x in sync), (gh, sync))
+        # ASK-7787: the PR is kept, so it is never left with no PR (round 2, finding B's worry).
+        c.check("suffix lane, nothing to resume: the PR is kept, no successor, no review",
+                not any(x[:2] in (["pr", "create"], ["pr", "close"]) for x in gh)
+                and not c.log(env, "reviewer"), (gh, sync))
 
 
 def case_own_cap_wins(c) -> None:
@@ -105,8 +101,9 @@ def case_own_cap_wins(c) -> None:
             out = c.ladder(env, "--apply")
             gh = c.log(env, "gh")
             closed = [x[2] for x in gh if x[:2] == ["pr", "close"]]
-            c.check(f"own cap wins, list order {[n for n, _ in order]}: capped suffix #11 is closed and resumed, bare #10 untouched",
-                    closed == ["11"] and any(x[:2] == ["pr", "create"] and BRANCH in x for x in gh), (closed, out))
+            c.check(f"own cap wins, list order {[n for n, _ in order]}: capped suffix #11 gets the round, bare #10 untouched",
+                    closed == [] and c.raised_prs(env) == [11] and not any(x[:2] == ["pr", "create"] for x in gh),
+                    (closed, c.raised_prs(env), out))
 
 
 def case_owner_agrees(c) -> None:
@@ -126,8 +123,8 @@ def case_two_prs(c) -> None:
             env = suffix_world(c, td, order)
             c.ladder(env, "--apply")
             closed = [x[2] for x in c.log(env, "gh") if x[:2] == ["pr", "close"]]
-            c.check(f"two PRs, list order {[n for n, _ in order]}: the bare lane #10 is the one closed",
-                    closed == ["10"], closed)
+            c.check(f"two PRs, list order {[n for n, _ in order]}: the bare lane #10 is the one the rung acts on",
+                    closed == [] and c.raised_prs(env) == [10], (closed, c.raised_prs(env)))
 
 
 def main() -> int:

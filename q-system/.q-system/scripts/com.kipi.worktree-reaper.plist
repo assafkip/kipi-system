@@ -7,8 +7,9 @@
 
      WHY. 2026-10-22 the disk reached 0 bytes free under 14 GB of finished agent
      worktrees that nothing ever removed. This removes the clean, idle, merged
-     ones with `git worktree remove` (never rm), then files one Linear alert when
-     free space is still under the floor in worktree-reaper.json.
+     ones with `git worktree remove` (never rm), then logs one ALARM line when
+     free space is still under the floor in worktree-reaper.json. It files no
+     ticket (founder ruling 2026-12-21, ASK-7790).
 
      Every 2 hours (ASK-7156, founder 2026-12-16), because five build lanes filled
      the disk faster than a daily pass could clear it. Runs now overlap working
