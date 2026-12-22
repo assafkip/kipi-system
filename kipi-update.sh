@@ -1798,6 +1798,10 @@ cleanup_updater_temps() {
     rm -f -- "$SHIPPED_BLOB_MAP"
     SHIPPED_BLOB_MAP=""
   fi
+  if [ -n "${PRESTAGED_FILE:-}" ]; then
+    rm -f -- "$PRESTAGED_FILE"
+    PRESTAGED_FILE=""
+  fi
   clear_run_marker
   clear_skeleton_marker
   cleanup_dry_model
@@ -2298,6 +2302,21 @@ guarded_commit() {
     rm -r -- "$guard_dir"
     return 1
   }
+  # Park what was staged before this run (ASK-7491), so the commit and the
+  # instance's pre-commit see only the updater's own staging. A failed commit
+  # puts index.before back, which still holds the parked entries.
+  if ! park_prestaged "$target" "$guard_dir"; then
+    cp "$guard_dir/index.before" "$index_path" || true
+    rm -r -- "$guard_dir"
+    return 1
+  fi
+  if [ -s "$guard_dir/park.info" ] && git -C "$target" diff --cached --quiet; then
+    echo "  only work staged before this run is in the index; no updater commit needed"
+    unpark_prestaged "$target" "$guard_dir"
+    rc=$?
+    rm -r -- "$guard_dir"
+    return "$rc"
+  fi
   git -C "$target" diff --cached --name-only -z > "$guard_dir/allowed"
 
   original_hooks=""
@@ -2366,9 +2385,86 @@ SH
   set -e
   if [ "$rc" -ne 0 ]; then
     cp "$guard_dir/index.before" "$index_path" || true
+  elif ! unpark_prestaged "$target" "$guard_dir"; then
+    echo "  ERROR: the commit landed but the index entries staged before this run were not put back; copies of their blobs are in the object store (ASK-7491)" >&2
+    rc=1
   fi
   rm -r -- "$guard_dir"
   return "$rc"
+}
+
+# WORK STAGED BEFORE THE RUN (ASK-7491). guarded_commit used to commit the WHOLE
+# index. 2026-12-17 19:55 PT one file of a four-file origin commit was staged in
+# the consulting main checkout, outside the sync scope; every sync commit then
+# carried that half-commit into the instance's own pre-commit, whose tests failed
+# on it, and the instance missed four daily syncs (12-18 to 12-21). The dirty
+# guard reads only the sync scope, so it let the entry through, and refusing the
+# instance would have left it unsynced until a person noticed. So the entry is
+# recorded before this run writes the index, kept out of the commit, and put back
+# byte-identical afterwards. The person's staging is untouched; it is never ours.
+PRESTAGED_FILE=""
+prestaged_snapshot() {
+  local target="$1"
+  if [ -z "$PRESTAGED_FILE" ]; then
+    PRESTAGED_FILE="$(mktemp)" || return 1
+  fi
+  python3 - "$target" "$PRESTAGED_FILE" <<'PY'
+import subprocess, sys
+target, out = sys.argv[1], sys.argv[2]
+def git(*a):
+    return subprocess.run(["git", "-C", target, *a], capture_output=True, check=True).stdout
+names = [n for n in git("diff", "--cached", "--name-only", "-z", "--no-renames").split(b"\0") if n]
+entries = {}
+for rec in git("ls-files", "-s", "-z", "--", *[b":(literal)" + n for n in names]).split(b"\0") if names else []:
+    if rec:
+        meta, path = rec.split(b"\t", 1)
+        entries.setdefault(path, []).append(meta)
+with open(out, "wb") as fh:
+    for name in names:
+        metas = entries.get(name, [])
+        if any(not m.endswith(b" 0") for m in metas):
+            continue  # a conflicted path is not parked; the commit refuses it as before
+        meta = metas[0] if metas else b"0 " + b"0" * 40 + b" 0"
+        fh.write(meta + b"\t" + name + b"\0")
+PY
+}
+
+# Writes <guard>/park.info (records to restore) and parks each recorded path
+# whose index entry is still the one recorded; a path the updater re-staged is
+# the updater's and stays in the commit.
+park_prestaged() {
+  local target="$1" guard="$2"
+  : > "$guard/park.info" || return 1
+  [ -s "${PRESTAGED_FILE:-}" ] || return 0
+  python3 - "$target" "$PRESTAGED_FILE" "$guard/park.info" "$guard/park.paths" <<'PY' || return 1
+import subprocess, sys
+target, snap, info, paths = sys.argv[1:5]
+def current(path):
+    out = subprocess.run(["git", "-C", target, "ls-files", "-s", "-z", "--", b":(literal)" + path],
+                         capture_output=True, check=True).stdout
+    recs = [r for r in out.split(b"\0") if r]
+    return recs[0].split(b"\t", 1)[0] if len(recs) == 1 else (b"0 " + b"0" * 40 + b" 0" if not recs else None)
+keep = []
+for rec in open(snap, "rb").read().split(b"\0"):
+    if rec:
+        meta, path = rec.split(b"\t", 1)
+        if current(path) == meta:
+            keep.append((meta, path))
+with open(info, "wb") as fi, open(paths, "wb") as fp:
+    for meta, path in keep:
+        mode, sha, _stage = meta.split(b" ")
+        fi.write(mode + b" " + sha + b"\t" + path + b"\0")
+        fp.write(path + b"\0")
+PY
+  [ -s "$guard/park.info" ] || return 0
+  GIT_LITERAL_PATHSPECS=1 git -C "$target" reset -q HEAD \
+    --pathspec-from-file="$guard/park.paths" --pathspec-file-nul
+}
+
+unpark_prestaged() {
+  local target="$1" guard="$2"
+  [ -s "$guard/park.info" ] || return 0
+  git -C "$target" update-index -z --index-info < "$guard/park.info"
 }
 
 # A LIVE index.lock is another writer, not debris, and the answer is to wait.
@@ -3503,6 +3599,11 @@ PY
     if [ -f "$path/.git/MERGE_HEAD" ]; then
       echo "  Aborting zombie merge..."
       git merge --abort 2>/dev/null || true
+    fi
+    # Before this run writes the index, record what someone else already
+    # staged; guarded_commit keeps it out of the updater's commits (ASK-7491).
+    if ! prestaged_snapshot "$path"; then
+      abandon_instance "  ERROR: could not record the index's pre-staged entries (ASK-7491)" && continue
     fi
 
     # THE OTHER HALF OF THE UNTRACK BELOW, and it must run FIRST (sp-097d2e23).
