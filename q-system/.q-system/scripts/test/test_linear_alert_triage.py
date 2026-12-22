@@ -2150,16 +2150,25 @@ class TestQ1AHeldAlertThatStoppedFiringCloses(DedupScratch):
                         count=1, last_at=NOW - hours_ago * 3600)
         return a, notes
 
-    def test_held_and_quiet_for_a_day_closes_with_its_reason(self):
-        b = board_with(self.held_seen("ASK-1", 30))
+    def test_held_and_quiet_for_two_days_closes_with_its_reason(self):
+        b = board_with(self.held_seen("ASK-1", 50))
         rc, seen, out, err = quiet_lane(b)
         self.assertEqual(closes(b), ["ASK-1"], out + err)
         self.assertEqual(seen, [], "a quiet alert went to the model")
         note = b.comments["uuid-ASK-1"][-1]
-        self.assertIn("30h ago", note)
+        self.assertIn("50h ago", note)
         self.assertIn("files a new ticket", note)
         self.assertIn("(quiet 1)", out)
         self.assertEqual(rc, 0, err)
+
+    def test_quiet_for_less_than_two_days_stays_open(self):
+        # ASK-7491, measured 2026-12-22: of the first 42 quiet closes, 3 fired
+        # again within 48h (ASK-7535 after 28h, ASK-7474 and ASK-7481 after 40h
+        # and 41h). All three were then digested, so no builder saw them.
+        for hours in (25, 41, 47):
+            b = board_with(self.held_seen("ASK-1", hours))
+            _, _, out, err = quiet_lane(b)
+            self.assertEqual(closes(b), [], f"{hours}h: {out}{err}")
 
     def test_held_and_seen_recently_stays_open(self):
         b = board_with(self.held_seen("ASK-1", 2))
@@ -2189,7 +2198,7 @@ class TestQ1AHeldAlertThatStoppedFiringCloses(DedupScratch):
         self.assertEqual(closes(b), [], out + err)
 
     def test_a_dry_run_previews_and_writes_nothing(self):
-        b = board_with(self.held_seen("ASK-1", 30))
+        b = board_with(self.held_seen("ASK-1", 50))
         _, _, out, _ = quiet_lane(b, apply=False)
         self.assertEqual(b.mutations(), [])
         self.assertIn("1 would close (quiet 1)", out)

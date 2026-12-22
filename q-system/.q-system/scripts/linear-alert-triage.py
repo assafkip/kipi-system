@@ -1530,7 +1530,11 @@ def _why_duplicate(ls, issue: dict, kept: dict, reads: _Reads) -> tuple[str | No
 # persists is still judged. The time is alert-to-linear's own last_at for THIS
 # ticket; with no such time nothing closes. A refire after the close files a
 # new ticket (alert-to-linear never counts on a canceled one).
-QUIET_HOURS = 24
+# 48, NOT 24 (ASK-7491). The first two nights at 24h closed 42 quiet alerts, and
+# 3 fired again inside 48h (after 28h, 40h and 41h: their producers run less
+# often than daily). Over the queue line each refire was digested, so the
+# condition went on with no ticket a builder reads.
+QUIET_HOURS = 48
 
 
 def _wall_now() -> float:
