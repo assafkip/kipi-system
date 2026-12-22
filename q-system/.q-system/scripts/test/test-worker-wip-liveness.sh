@@ -872,13 +872,14 @@ review 1309 "APPROVE" 3 CLEAN                                     # capped, reco
 printf '{"verdict": "APPROVE", "degraded": false}\n' > "$STATE/pr-reviews/$(artifact_key "$SLUG" 1309).verdict.json"
 review 1304 "APPROVE" 3 CLEAN moved                               # capped, head moved after the approval
 review 1305 "APPROVE" 3 DIRTY                                     # capped, conflicting: kept since ASK-7814
+review 1311 "APPROVE" 3 DIRTY                                     # lane, conflicting (#1439)
 review 1306 "REQUEST CHANGES" 3 CLEAN                             # capped, not approved
 review 1308 "APPROVE" 1 CLEAN                                     # its ticket was canceled
 review 1307 "REQUEST CHANGES" 1 CLEAN                             # movable
 prs "$WORK/approved.prs" "1301:sana/ask-1301:2026-10-01T12:00:00Z" "1302:sana/ask-1302:2026-10-02T12:00:00Z" \
     "1303:sana/review-escape-diff:2026-10-03T12:00:00Z" "1300:sana/ask-3574:2026-10-04T12:00:00Z" \
     "1310:sana/ask-3830-approved-lane:2026-10-05T12:00:00Z" "1309:sana/ask-1309:2026-10-06T12:00:00Z" \
-    "1304:sana/ask-1304:2026-10-07T12:00:00Z" "1305:sana/ask-1305:2026-10-08T12:00:00Z" \
+    "1311:sana/ask-3830-conflict-lane:2026-10-05T18:00:00Z" "1304:sana/ask-1304:2026-10-07T12:00:00Z" "1305:sana/ask-1305:2026-10-08T12:00:00Z" \
     "1306:sana/ask-1306:2026-10-09T12:00:00Z" "1308:sana/ask-3575:2026-10-10T12:00:00Z" \
     "1307:sana/ask-1307:2026-10-11T12:00:00Z"
 APS="$WORK/state-approved"; fresh_state "$APS"
@@ -892,7 +893,8 @@ approved_case() {  # approved_case <worker> <out> -> prints the problems, none w
   local n
   [ "$(releases "$2")" = "[dry] would release PR #1309 (cap);" ] || echo "release: $(releases "$2")"
   for n in "1301 (ASK-1301)" "1302 (ASK-1302)" "1303 (sana/review-escape-diff)" "1300 (ASK-3574)" \
-           "1310 (sana/ask-3830-approved-lane)" "1305 (ASK-1305)"; do
+           "1310 (sana/ask-3830-approved-lane)" "1305 (ASK-1305)" \
+           "1311 (sana/ask-3830-conflict-lane)"; do
     grep -qF "WIP release: keeps PR #$n: approved at its head" "$2" || echo "not kept: #$n"
   done
   for n in 1309 1304 1306 1308; do
@@ -922,7 +924,9 @@ l18_mutant "approval asked after the cap (#1301 is released as cap)" \
   '  approved_head_why "$pr" && return 0
 ' ''
 l18_mutant "a hold skips the approval question (#1303 is released as not-on-board)" \
-  'w_ap="$(approved_head_why "$w_pr")" && w_why="$w_ap" ;;' ':;;'
+  'w_ap="$(approved_head_why "$w_pr" || approved_conflict_why "$w_pr")" && w_why="$w_ap" ;;' ':;;'
+l18_mutant "a held PR that went DIRTY is not asked (#1311 is released as lane)" \
+  ' || approved_conflict_why "$w_pr")"' ')"'
 l18_mutant "an absent head_sha reads as approved (#1309 is kept)" \
   '[ -n "$reviewed" ] || return 1' ':'
 l18_mutant "a moved head reads as approved (#1304 kept)" \

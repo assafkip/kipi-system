@@ -40,7 +40,7 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 export HOME="$WORK/home"; mkdir -p "$HOME"
 
-for f in attempts_for approved_head_why wip_move_why capped_rework_why; do
+for f in attempts_for approved_head_why approved_conflict_why wip_move_why capped_rework_why; do
   body="$(awk -v f="$f" '$0 ~ "^"f"\\(\\) *\\{" {on=1} on {print} on && /^}/ {exit}' "$WORKER")"
   [ -n "$body" ] || { echo "FATAL: $f() is not in $WORKER" >&2; bad "$f() exists in linear-worker.sh"; echo "PASS: $PASS  FAIL: $FAIL"; exit 1; }
   eval "$body"

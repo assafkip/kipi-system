@@ -3441,9 +3441,11 @@ print(m.ci_word(json.load(sys.stdin)))' "$SCRIPT_DIR/approved_waits.py" 2>/dev/n
         # and ticket-closed on a COMPLETED ticket (its PR is about to merge). Not spared:
         # ticket-closed on a canceled ticket and refused-label (owner:assaf, needs-scope,
         # step0:already-built, not owner:sana), a deliberate stop, so closing is fair.
+        # Approved but DIRTY is asked too (ASK-7814): lane PR #1439 was kept for 3 hours
+        # as approved, went DIRTY, and was closed here at 6:18 AM PT 2026-12-22.
         case "$w_kind:$w_state" in
           lane:*|not-on-board:*|alert:*|off-repo:*|no-dor:*|ticket-closed:completed)
-            w_ap="$(approved_head_why "$w_pr")" && w_why="$w_ap" ;;
+            w_ap="$(approved_head_why "$w_pr" || approved_conflict_why "$w_pr")" && w_why="$w_ap" ;;
         esac
       else
         w_why="$(wip_move_why "$w_issue" "$w_pr")"
