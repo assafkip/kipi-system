@@ -188,7 +188,7 @@ cases = [
     # Was "23 hours: inside the lane window" -> held. Founder ruling 2026-12-21
     # (ASK-7444): the 24h clock is gone, a fleet-run ticket with no evidence is free.
     ("23 hours, fleet ran it, no evidence: no clock holds it", started(23), ""),
-    ("1 hour, fleet ran it, no evidence: no clock holds it", started(1), ""),
+    ("2 hours, fleet ran it, no evidence: past the 1h run guard", started(2), ""),
 ]
 for label, node, want in cases:
     got = mod.started_hold_reason(node, NOW, trees)
@@ -346,6 +346,13 @@ with open(os.path.join(lanes, "ASK-1.json"), "w") as fh:
 got = with_recorder(Recorder()).started_hold_reason(fleet_ran, NOW, trees)
 check("lane marker" in got, "a lane marker holds a ticket the fleet ran before, now that no clock does", got)
 os.remove(os.path.join(lanes, "ASK-1.json"))
+# PR #1388 second seat, major: the worker's own run opened its PR 0.5h ago and
+# Linear has not attached it yet. FLEET_RUN_GUARD_HOURS (1h) holds it.
+own = started(0.5, ident="ASK-1")
+just = (NOW - timedelta(hours=0.5)).isoformat().replace("+00:00", "Z")
+got = with_recorder(Recorder(updated_at=just)).started_hold_reason(own, NOW, trees)
+check("the fleet ran it and it started 0.5h ago" in got,
+      "a fleet-run ticket started 0.5h ago, PR not yet attached, is held by the 1h run guard", got)
 hand = (NOW - timedelta(hours=1)).isoformat().replace("+00:00", "Z")
 got = with_recorder(Recorder(updated_at=hand)).started_hold_reason(started(1, ident="ASK-7"), NOW, quiet_state)
 check("quiet window" in got, "a never-run ticket moved by hand 1h ago is held by the 6h quiet window", got)

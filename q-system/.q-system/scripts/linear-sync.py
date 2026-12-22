@@ -700,6 +700,11 @@ query($id: String!) {
 # The measured abandoned population is 7 to 43 days old, far past it.
 STARTED_STALE_HOURS = 24
 
+# The one clock started_hold_reason keeps (founder ruling 2026-12-21, ASK-7444, see
+# there): a worker run is bounded at 1800 s, and the PR it opens reaches Linear's
+# attachments within minutes. One hour covers both; it guards one run per ticket.
+FLEET_RUN_GUARD_HOURS = 1
+
 # ANY OPEN PR HOLDS A STARTED TICKET, whatever branch it is on. A PR on a lane's
 # branch is someone's live work the worker cannot see as EXISTING_PR, so picking
 # the ticket would open a duplicate beside it. A PR on the worker's own branch
@@ -854,8 +859,8 @@ def worker_history(state_dir: str, identifier: str) -> str:
     in the attempts ledger is proof the fleet worker, the redrives or converge
     took the issue, so a started ticket WITHOUT one was started by someone the
     fleet cannot see. Since ASK-5845 that alone no longer holds it forever:
-    started_hold_reason releases it after 24h of age AND 6h without a Linear
-    update, a lane marker, a live claim or an open PR. Measured 2026-11-06: none
+    started_hold_reason releases it after 6h without a Linear update, a lane
+    marker, a live claim or an open PR (no age clock since 2026-12-21, ASK-7444). Measured 2026-11-06: none
     of the 19 lane tickets ASK-3815 to ASK-3833 has a row; every started ticket
     the fleet worked (ASK-2058, ASK-1876, ASK-2810, ASK-3036, ASK-142, ASK-767)
     has one. FAIL CLOSED: an unreadable ledger proves nothing.
@@ -913,10 +918,11 @@ def quiet_hours(issue: dict, now) -> tuple:
 def started_hold_reason(issue: dict, now=None, state_dir: str = "") -> str:
     """"" when a STARTED issue is abandoned and a drain may take it; else why not.
 
-    Two ways to be abandoned. The fleet ran it (a ledger row): started longer
-    than STARTED_STALE_HOURS ago, no live worker claim, no open PR. The fleet
-    never ran it: no Linear update for STARTED_ABANDONED_QUIET_HOURS, no lane
-    marker, no live claim, no open PR. `state_dir` is the worker's
+    Abandoned means no positive evidence anyone is on it: no lane marker, no
+    live worker claim, no open PR; for a never-run ticket also no Linear update
+    for STARTED_ABANDONED_QUIET_HOURS, and for a ticket the fleet ran, not inside
+    FLEET_RUN_GUARD_HOURS of its start. No 24h lane window since the founder
+    ruling of 2026-12-21 (ASK-7444). `state_dir` is the worker's
     KIPI_STATE_DIR: its worktrees/ and its attempts ledger are both read from
     there. Cheap checks first; the Linear reads run only for a ticket that
     passed every local one. Any doubt holds the ticket (fail closed): an
@@ -936,10 +942,16 @@ def started_hold_reason(issue: dict, now=None, state_dir: str = "") -> str:
     # NO CLOCK HERE (founder ruling 2026-12-21, ASK-7444): the 24h lane window held
     # 79 distinct tickets in one day, ASK-7787 at 15.8h among them, while only
     # positive evidence says someone is on a ticket. That evidence still holds it:
-    # a lane-mark.py marker (now asked of EVERY started ticket, since the clock no
-    # longer covers a lane on a ticket the fleet ran before), a live claim, an open
-    # PR, and for a never-run ticket the 6h quiet window, which on a hand move is a
-    # 6h window from the move (PR #906 review, finding 1: updatedAt == startedAt).
+    # a lane-mark.py marker (now asked of EVERY started ticket), a live claim, an
+    # open PR, and for a never-run ticket the 6h quiet window, which on a hand move
+    # is a 6h window from the move (PR #906 review, finding 1: updatedAt == startedAt).
+    # ONE GUARD STAYS, and it is not a lane window: a ticket the fleet ran is held for
+    # FLEET_RUN_GUARD_HOURS after its start, the run bound (1800 s) plus the time Linear
+    # takes to attach the PR the run opened. Without it the worker re-picked its own
+    # 0.5h-old tickets whose PR GitHub had and Linear had not attached (PR #1388 second
+    # seat, major: test-worker-wip-ceiling.sh 53/0 -> 46/7). A quiet-window read there
+    # instead held every own PR in the WIP rework walk (35/18), so it is a clock on the
+    # run, not a Linear read.
     # STARTED_STALE_HOURS stays for its other readers (the WIP walk's live_evidence
     # in linear-worker.sh, ci-redrive.py, pr-owner.py), which ask a different question.
     marker = lane_marker(ident, now)
@@ -948,6 +960,11 @@ def started_hold_reason(issue: dict, now=None, state_dir: str = "") -> str:
     claim = live_claim(os.path.join(state_dir, "worktrees"), ident)
     if claim:
         return claim
+    if not never_ran:
+        hours = (now - started).total_seconds() / 3600.0
+        if hours < FLEET_RUN_GUARD_HOURS:
+            return (f"the fleet ran it and it started {hours:.1f}h ago, inside the "
+                    f"{FLEET_RUN_GUARD_HOURS}h a run and its PR attachment take")
     if never_ran:
         quiet, unknown = quiet_hours(issue, now)
         if unknown:
