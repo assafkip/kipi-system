@@ -481,11 +481,11 @@ _FENCE = re.compile(r"```\n.*?\n```", re.DOTALL)
 def _keyed_body(desc: str, message: str) -> str:
     """`desc` with its first fenced block swapped for `message`, the alert marker
     turned into KEYED_MARKER and the Definition of Ready added when it has none.
-    Everything else (an agent's note, a triage section) is kept. '' when there is
-    no block to swap."""
-    if not _FENCE.search(desc or ""):
-        return ""
-    new = _FENCE.sub(lambda _m: f"```\n{message}\n```", desc, count=1)
+    Everything else (an agent's note, a triage section) is kept. A body whose
+    block was edited away gets it back on top."""
+    block = f"```\n{message}\n```"
+    new = (_FENCE.sub(lambda _m: block, desc, count=1) if _FENCE.search(desc or "")
+           else f"{block}\n\n{desc or ''}")
     new = _ALERT_COMMENT.sub(lambda m: f"<!-- {KEYED_MARKER}: {m.group(1)} -->", new)
     if not _DOR_HEADING.search(_FENCE.sub("", new)):
         new = f"{new.rstrip()}\n\n{KEYED_DOR}"
@@ -494,18 +494,18 @@ def _keyed_body(desc: str, message: str) -> str:
 
 def _replace_keyed_content(ln, issue_id: str, message: str) -> bool:
     """Put the new failing set on the ticket. True when Linear took it; a failure
-    leaves the ticket as it was and is said by the caller's line, never raised.
+    leaves the ticket as it was; the caller answers EXIT_FAILED, so the scan does
+    not record the set as told and sends it again next run.
 
     A ticket that still carries the alert marker was filed before the key: it also
     loses the two triage labels and moves to the repo's project. Only then, so a
     later rewrite never undoes a route someone chose."""
     try:
         issue = (ln.graphql(ISSUE_DESC_QUERY, {"id": issue_id}) or {}).get("issue") or {}
-        desc = issue.get("description") or ""
-        new = _keyed_body(desc, message)
-        if not new:
+        if not issue.get("id"):
             return False
-        change = {"description": new}
+        desc = issue.get("description") or ""
+        change = {"description": _keyed_body(desc, message)}
         if _ALERT_COMMENT.search(desc):
             drop = [n["id"] for n in ((issue.get("labels") or {}).get("nodes") or [])
                     if n.get("name") in (TRIAGE_LABEL, "triage:held")]
@@ -2409,6 +2409,12 @@ def _file_alert_serialized(message: str, fp: str, ln, now: float,
             # now, not after the quiet window, and its ticket is rewritten.
             keyed = bool(_KEYED.search(message))
             new_content = keyed and prior.get("last_message") != message
+            # Rewritten first: a comment about a set the body does not carry would
+            # repeat on every retry (PR #1470 review r1).
+            rewritten = new_content and _replace_keyed_content(ln, prior["issue_id"], message)
+            if new_content and not rewritten:
+                return EXIT_FAILED, (f"the new content did not reach {prior.get('identifier', '?')}; "
+                                     f"the ticket is unchanged. NOT filed: {message}")
             if new_content or (now - last_comment) >= REPEAT_COMMENT_AFTER_HOURS * 3600:
                 try:
                     ln.graphql(COMMENT_CREATE, {"input": {
@@ -2419,14 +2425,12 @@ def _file_alert_serialized(message: str, fp: str, ln, now: float,
                     said = True
                 except Exception:
                     pass
-            rewritten = new_content and _replace_keyed_content(ln, prior["issue_id"], message)
             state = {**prior, "count": count, "last_at": now,
                      "last_comment_at": now if said else last_comment}
-            if keyed and (rewritten or not new_content):
+            if keyed:
                 state["last_message"] = message
             _write_state(fp, state)
-            tail = (" (description replaced)" if rewritten
-                    else " (description NOT replaced)" if new_content else "")
+            tail = " (description replaced)" if rewritten else ""
             return EXIT_OK, (f"repeat #{count} on {prior.get('identifier', '?')}"
                              f"{' (commented)' if said else ' (counted)'}{tail}")
         # Closed or gone: Sana dealt with it and it came back. That is a NEW

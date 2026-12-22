@@ -190,6 +190,26 @@ def test_the_next_night_with_a_new_set_updates_the_same_ticket_now(fake):
     assert NIGHT_1221 in fake.description and NIGHT_1222 not in fake.description
 
 
+def test_a_failed_rewrite_is_a_failure_and_the_retry_lands(fake, monkeypatch):
+    """PR #1470 review r1: exit 0 here made the scan record the set as told, so
+    the ticket kept last night's ids until the set changed again."""
+    mod.file_alert(NIGHT_1222, now=1000.0)
+    real = fake.graphql
+    monkeypatch.setattr(fake, "graphql", lambda q, v: {"issueUpdate": {"success": False}}
+                        if q == fake.ISSUE_UPDATE else real(q, v))
+    code, line = mod.file_alert(NIGHT_1221, now=2000.0)
+    assert code == mod.EXIT_FAILED and fake.comments == 1, line
+    monkeypatch.setattr(fake, "graphql", real)
+    code, line = mod.file_alert(NIGHT_1221, now=3000.0)
+    assert code == mod.EXIT_OK and NIGHT_1221 in fake.description and fake.comments == 2
+
+
+def test_a_body_without_its_block_gets_it_back(fake):
+    fake.description = "Someone rewrote this.\n\n<!-- kipi-alert-fingerprint: 681ae47a2ac12829 -->"
+    code, _ = mod.file_alert(NIGHT_1222, now=1000.0)
+    assert code == mod.EXIT_OK and NIGHT_1222 in fake.description and "Someone rewrote" in fake.description
+
+
 def test_the_same_set_again_inside_the_window_only_counts(fake):
     mod.file_alert(NIGHT_1222, now=1000.0)
     code, line = mod.file_alert(NIGHT_1222, now=1000.0 + 60)
