@@ -130,7 +130,8 @@ def test_a_holder_that_goes_red_on_the_break_closes_with_both_runs(tmp_path):
 
 def test_a_pytest_holder_closes_and_the_indent_is_kept(tmp_path):
     tree = make_tree(tmp_path / "tree", {"rules.py": RULES, "test_rules.py": TEST_RULES})
-    ev = block("test_rules.py", "rules.py", "hits = find(text)", "hits = []")
+    # Key case is not the claim: a run that writes "Held-By:" still gets checked.
+    ev = block("test_rules.py", "rules.py", "hits = find(text)", "hits = []").replace("held-by:", "Held-By:")
     rc, out = run(ev, tree, tmp_path)
     assert rc == 0, out
     assert "python3 -m pytest -q -p no:cacheprovider test_rules.py` exit 1" in out
@@ -314,6 +315,9 @@ def test_a_restore_that_did_not_land_is_refused(tmp_path, monkeypatch):
         return real(self, data[:-1] if len(seen) == 2 else data)  # the restore write loses a byte
 
     monkeypatch.setattr(mod.Path, "write_bytes", short)
+    real_git = mod.git
+    # git is told nothing changed, so only the byte compare can see the loss.
+    monkeypatch.setattr(mod, "git", lambda tree, *a: "" if a[0] == "status" else real_git(tree, *a))
     rc, out = mod.check("ASK-7663", picked("ASK-7663", T7663), tree, block())
     monkeypatch.undo()
     assert rc == 1 and "did not come back byte-identical" in out, out
@@ -324,6 +328,28 @@ def test_a_git_failure_is_refused(tmp_path):
     tree.mkdir()
     rc, out = run(block(), tree, tmp_path)
     assert rc == 1 and "git ls-files failed" in out, out
+
+
+def test_git_that_does_not_start_is_refused(tmp_path, monkeypatch):
+    mod = load()
+    tree = gate_tree(tmp_path)
+    real = mod.subprocess.run
+
+    def fake(cmd, *a, **k):
+        if cmd[0] == "git":
+            raise OSError("git not on PATH")
+        return real(cmd, *a, **k)
+
+    monkeypatch.setattr(mod.subprocess, "run", fake)
+    rc, out = mod.check("ASK-7663", picked("ASK-7663", T7663), tree, block())
+    assert rc == 1 and "git ls-files did not run: git not on PATH" in out, out
+
+
+def test_a_lesson_key_outside_the_title_is_not_a_lesson_ticket(tmp_path):
+    # A plain ticket whose body cites a lesson keeps today's exit.
+    body = json.dumps({"ready": [{"id": "ASK-7759", "text": f"{T7759}\n\nSee [learned-lesson:cd2587ff]."}]})
+    rc, out = run("prose only", tmp_path, tmp_path, issue="ASK-7759", stdin=body)
+    assert (rc, out) == (0, "")
 
 
 def test_a_crash_refuses(tmp_path):
