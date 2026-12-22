@@ -34,6 +34,9 @@ key = " ".join(sys.argv[2:])
 with open(sys.argv[1] + ".calls", "a") as f:
     f.write(key + "\n")
 rc, out = table.get(key, [1, "gh: Not Found (HTTP 404)"])
+if out == "__HANG__":
+    import time
+    time.sleep(10)
 print(out)
 sys.exit(rc)
 '''
@@ -163,7 +166,7 @@ def test_a_red_nightly_is_reported(tmp_path):
     p, alerts = _run(tmp_path, t, "--no-local")
     rep = json.loads(p.stdout)
     assert rep["red_nightlies"] == [{"repo": "app", "door": ".github/workflows/nightly.yml",
-                                     "run": 33, "conclusion": "failure"}]
+                                     "run": 33, "conclusion": "failure", "failed": None}]
     assert "1 red nightly" in alerts[-1]
 
 
@@ -175,6 +178,53 @@ def test_a_persistently_red_nightly_alerts_once(tmp_path):
     t[key] = [0, json.dumps({"workflow_runs": [{"id": 34, "conclusion": "failure"}]})]
     _, a2 = _run(tmp_path, t, "--no-local")
     assert len(a1) == len(a2) == 1, "a new red run of the same nightly is the same state"
+
+
+LOG_A = ("validate\tpytest\tFAILED tests/test_a.py::test_x - AssertionError: boom\n"
+         "validate\tpytest\tERROR tests/test_b.py::test_y\n"
+         "validate\tpytest\tE       FAILED tests/test_a.py::test_x - repeated inside a nested run\n")
+
+
+def _red_table(run_id, log):
+    t = _table(["app"])
+    t[f"api repos/{OWNER}/app/actions/workflows/3/runs?event=schedule&status=completed&per_page=1"] = \
+        [0, json.dumps({"workflow_runs": [{"id": run_id, "conclusion": "failure"}]})]
+    if log is not None:
+        t[f"run view {run_id} -R {OWNER}/app --log-failed"] = [0, log]
+    return t
+
+
+def test_the_alert_names_the_failing_checks_and_their_files(tmp_path):
+    """ASK-7701: a builder starts from a node id, not from "1 red nightly"."""
+    p, alerts = _run(tmp_path, _red_table(33, LOG_A), "--no-local")
+    assert json.loads(p.stdout)["red_nightlies"][0]["failed"] == ["tests/test_a.py::test_x", "tests/test_b.py::test_y"]
+    assert "app .github/workflows/nightly.yml run 33: tests/test_a.py::test_x, tests/test_b.py::test_y" in alerts[-1]
+
+
+def test_a_nightly_red_on_a_new_test_alerts_again(tmp_path):
+    _, a1 = _run(tmp_path, _red_table(33, LOG_A), "--no-local")
+    _, a2 = _run(tmp_path, _red_table(34, LOG_A), "--no-local")
+    assert len(a2) == len(a1) == 1, "the same failing set is one state"
+    _, a3 = _run(tmp_path, _red_table(35, LOG_A + "validate\tpytest\tFAILED tests/test_c.py::test_z\n"), "--no-local")
+    assert len(a3) == 2 and "tests/test_c.py::test_z" in a3[-1]
+
+
+def test_an_unread_log_between_two_readable_ones_is_no_change(tmp_path):
+    _, a1 = _run(tmp_path, _red_table(33, LOG_A), "--no-local")
+    _, a2 = _run(tmp_path, _red_table(34, None), "--no-local")
+    _, a3 = _run(tmp_path, _red_table(35, LOG_A), "--no-local")
+    assert len(a1) == len(a2) == len(a3) == 1, "one unread log is not a new state"
+
+
+def test_an_unread_log_says_how_to_read_it(tmp_path):
+    _, alerts = _run(tmp_path, _red_table(33, None), "--no-local")
+    assert "run 33: log not read; gh run view 33 -R <owner>/app --log-failed" in alerts[-1]
+
+
+def test_a_hung_log_read_is_named_not_a_blind_scan(tmp_path):
+    p, alerts = _run(tmp_path, _red_table(33, "__HANG__"), "--no-local", env_extra={"KIPI_GH_TIMEOUT_S": "2"})
+    assert p.returncode == 0, p.stderr
+    assert "run 33: log not read" in alerts[-1]
 
 
 def test_the_alert_names_the_population_it_saw(tmp_path):
