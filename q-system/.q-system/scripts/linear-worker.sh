@@ -2712,7 +2712,9 @@ position_tree_on_pr_head() {
   # normally consumed in the same run that writes it, but a run killed between the
   # write and the read would otherwise leave a file that makes this tree
   # permanently unrepositionable -- a refusal that wedges the issue it refused.
-  dirty="$(git -C "$tree" status --porcelain 2>/dev/null | grep -v -e '\.linear-claims\.json$' -e '\.sana-needs-scope$' -e '\.sana-already-done$')"
+  # Through the one sentinel list since ASK-7806: a tracked sentinel the
+  # dispatch clear deleted is the loop too, never a human's work.
+  dirty="$(git -C "$tree" status --porcelain -- . "${RUNNER_SENTINEL_EXCLUDES[@]}" 2>/dev/null)"
   if [ -n "$dirty" ]; then
     POSITION_REFUSAL="the tree has uncommitted changes"
     return 1
