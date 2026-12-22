@@ -1,0 +1,46 @@
+│ 🥊 lefthook v2.1.6  hook: pre-commit │
+pytest:tests (57 selected)
+        test_accountant.py
+        test_agent_jobs.py
+        test_base44_busy_and_lane_kill.py
+        test_bot_dirs.py
+        test_bots.py
+        test_chat_surfaces.py
+        test_chief_deploy.py
+        test_chief_prep.py
+        test_chief_unknown_terms.py
+        test_closeout_check.py
+        test_cloud_bots.py
+        test_cole.py
+        test_event_triggers.py
+        test_every_day_watch.py
+        test_file_drop.py
+        test_fleet.py
+        test_gates.py
+        test_gates_removed.py
+        test_gs_health_receipts.py
+        test_gs_runtime_checkout.py
+        test_handoff.py
+        test_hands.py
+        test_health.py
+        test_jobs.py
+        test_kb_reconcile_loud.py
+        test_launchd.py
+        test_ledger.py
+        test_linear_identity.py
+        test_live_check_runner_task.py
+        test_live_close_gate.py
+        test_mailroom.py
+        test_mailroom_trash.py
+        test_mr_mail_triage.py
+        test_no_whatsapp.py
+        test_outside_callers.py
+        test_penny.py
+        test_ping_gate.py
+        test_precommit_select.py
+        test_radar_removed.py
+        test_research.py
+        ... and 17 more
+FAILED tests/test_skills_import_isolated.py::test_skills_keeps_a_submodule_already_imported_from_its_own_folder
+summary: (done in 1.57 seconds)       
+🥊 pytest: Tests red. The owning tests are the floor for a commit here; the full suite runs nightly in CI. (1.17 seconds)

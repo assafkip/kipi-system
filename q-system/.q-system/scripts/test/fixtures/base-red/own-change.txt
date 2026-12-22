@@ -1,0 +1,21 @@
+│ 🥊 lefthook v2.1.6  hook: pre-commit │
+  pytest:automation            skipped (no staged files)
+        tests/test_luar_env_guard.py
+        tests/test_luar_shared_worker.py
+        tests/test_luar_windowed_many.py
+  pytest:plugins/kipi-core/voiceloop (3 selected) FAILED
+      FAILED tests/test_luar_env_guard.py::LuarEnvGuard::test_built_env_worker_keeps_the_hub_online
+      FAILED tests/test_luar_env_guard.py::LuarEnvGuard::test_built_env_worker_keeps_the_hub_online
+      1 failed, 32 passed in 3.99s
+  pytest:q-consult             skipped (no staged files)
+  pytest:q-consult/email-watch skipped (no staged files)
+        tests/test_luar_env_guard.py
+        tests/test_luar_shared_worker.py
+        tests/test_luar_windowed_many.py
+  pytest:plugins/kipi-core/voiceloop (3 selected) FAILED
+      FAILED tests/test_luar_env_guard.py::LuarEnvGuard::test_built_env_worker_keeps_the_hub_online
+      FAILED tests/test_luar_env_guard.py::LuarEnvGuard::test_built_env_worker_keeps_the_hub_online
+      1 failed, 32 passed in 4.01s
+verify.sh FAILED (2/6): pytest:plugins/kipi-core/voiceloop (3 selected) pytest:plugins/kipi-core/voiceloop (3 selected)
+summary: (done in 25.49 seconds)      
+🥊 verify: verify.sh failed on the STAGED snapshot. Same script runs at pre-push and CI, so this will not pass later. (25.41 seconds)

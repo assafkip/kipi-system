@@ -737,7 +737,46 @@ for case_ in "refusedcommitworker|ASK-T7748|commit-refused|commit refused by lin
     || fail "ASK-7748 ($cls_): the page lost its triage prefix or carries no reason: $(cat "$FAKE_PAGES")"
   ok "ASK-7748: exit-7 names [$cls_] and its consumer; the page keeps its triage prefix and adds the reason"
 done
-unset REAL_LEDGER ISSUE_UNDER_TEST FAKE_PAGES
+
+# --- ASK-7814: a commit refused by a test that is red on clean main is not charged ---
+# 2026-12-22: 12 finished builds in 24 hours were refused that way, charged, and built
+# again. The worker writes the refusal's output and the charge, as linear-worker.sh does
+# through commit_refused_why; the test repo's main decides who is to blame.
+BR="$WORK/br"; mkdir -p "$BR/seed/tests"
+printf 'def test_red():\n    assert False\n' > "$BR/seed/tests/test_red.py"
+printf 'def test_green():\n    pass\n' > "$BR/seed/tests/test_green.py"
+gitq() { git -c user.name=t -c user.email=t@t "$@" >/dev/null 2>&1; }
+gitq -C "$BR/seed" init -b main; gitq -C "$BR/seed" add -A; gitq -C "$BR/seed" commit -m seed
+gitq clone "$BR/seed" "$BR/repo"
+cat > "$WORK/bin/baseredworker" <<'EOF'
+#!/usr/bin/env bash
+STATE_DIR="$KIPI_STATE_DIR"; ISSUE="$ISSUE_UNDER_TEST"
+. "$REAL_LIB"
+git -C "$BR_REPO" branch -f "sana/$(printf '%s' "$ISSUE" | tr '[:upper:]' '[:lower:]')" main
+echo x > "$BR_REPO/built.py"
+git -C "$BR_REPO" -c user.name=t -c user.email=t@t stash push -q -u -m "$ISSUE: pre-commit refusal"
+WHY="$(commit_refused_why "FAILED tests/$BR_TEST.py::$BR_TEST
+🥊 pytest: Tests red. (1.17 seconds)")"
+python3 "$REAL_LEDGER" "$KIPI_STATE_DIR/linear-worker-attempts.json" bump-attempt "$ISSUE" "$WHY"
+EOF
+chmod +x "$WORK/bin/baseredworker"
+export REAL_LIB="$ROOT/q-system/.q-system/scripts/no-pr-reason-lib.sh" BR_REPO="$BR/repo"
+for case_ in "ASK-T8141|test_red|base-red|0|1" "ASK-T8142|test_red|base-red|0|0" "ASK-T8143|test_green|commit-refused|1|1"; do
+  IFS='|' read -r iss_ BR_TEST cls_ want_count want_pages <<<"$case_"
+  export ISSUE_UNDER_TEST="$iss_" BR_TEST
+  printf '{}' > "$ATT"; : > "$FAKE_PAGES"; echo "" > "$FAKE_PR_FILE"; echo "0" > "$FAKE_ROUND_FILE"
+  set +e
+  KIPI_CONVERGE_WORKER="$WORK/bin/baseredworker" KIPI_NOTIFY="$WORK/bin/pagesink" KIPI_TARGET_REPO="$BR/repo" \
+    KIPI_VERIFY_PYTHON="$(command -v python3)" bash "$CONV" --issue "$iss_" --max-rounds 4 >"$WORK/out" 2>&1
+  RC=$?
+  set -e
+  [ "$RC" = "7" ] || fail "ASK-7814 ($iss_): want exit 7, got rc=$RC: $(cat "$WORK/out")"
+  grep -qF "Reason [$cls_]" "$WORK/out" || fail "ASK-7814 ($iss_): want class $cls_: $(cat "$WORK/out")"
+  [ "$(att_count "$iss_")" = "$want_count" ] || fail "ASK-7814 ($iss_): attempts=$(att_count "$iss_"), want $want_count"
+  [ "$(grep -c . "$FAKE_PAGES")" = "$want_pages" ] || fail "ASK-7814 ($iss_): want $want_pages page(s): $(cat "$FAKE_PAGES")"
+  ok "ASK-7814: $iss_ refused by $BR_TEST -> [$cls_], attempts $want_count, pages $want_pages"
+done
+unset REAL_LEDGER ISSUE_UNDER_TEST FAKE_PAGES REAL_LIB BR_REPO BR_TEST
 
 # --- wiring ------------------------------------------------------------------
 grep -q 'pr-verdict-lib.sh' "$CONV" || fail "converge.sh must use the shared verdict lib"

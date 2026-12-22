@@ -1,0 +1,18 @@
+│ 🥊 lefthook v2.1.6  hook: pre-commit │
+  pytest:plugins/prd-os        skipped (no staged files)
+  pytest:plugins/kipi-dsse     skipped (no staged files)
+  pytest:plugins/kipi-core/voiceloop skipped (no staged files)
+  pytest:plugins/kipi-core/reddit_arctic skipped (no staged files)
+  pytest:automation            skipped (no staged files)
+  pytest:rescued/memory-lifecycle skipped (no staged files)
+  pytest:q-system/.q-system/tests FAILED
+      FAILED test_model_call_sites.py::test_each_registered_instance_has_no_unlisted_model_call[ASK_AI_consultant-path1]
+      FAILED test_model_call_sites.py::test_each_registered_instance_has_no_unlisted_model_call[ASK_AI_consultant-path1]
+      1 failed, 4397 passed, 3 skipped, 15 subtests passed in 268.01s (0:04:28)
+  pytest:test_destructive_op_deny_anchor.py skipped (not staged)
+  pytest:test_fleet_unblock.py skipped (not staged)
+  pytest:q-system/hooks/test/test_auto_commit_run_marker.py skipped (not staged)
+  pytest:q-system/hooks/test/test_auto_commit_skeleton_memory.py skipped (not staged)
+verify.sh FAILED (1/5): pytest:q-system/.q-system/tests
+summary: (done in 296.74 seconds)     
+🥊 verify: verify.sh failed on the STAGED snapshot. The same script runs in CI, so this will not pass later. (296.70 seconds)
