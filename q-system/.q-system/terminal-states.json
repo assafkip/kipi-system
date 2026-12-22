@@ -1531,7 +1531,8 @@
           "tree-position-refused",
           "converge-no-progress-stall",
           "converge-round-cap-out",
-          "dispatch-branch-target-refused"
+          "dispatch-branch-target-refused",
+          "worker-capped-unreviewed-head"
         ],
         "what": "An open fleet PR held by a cap, a refused branch, or a stalled converge.",
         "exits": [
