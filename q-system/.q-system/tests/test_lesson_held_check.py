@@ -138,6 +138,49 @@ def test_unreadable_picked_is_not_a_lesson(tmp_path):
     assert run(tmp_path, "ASK-9001", T_LESSON, "x", stdin="not json")[:2] == (0, "")
 
 
+# THE ODD ROW SHAPES (verifier, 2026-12-22): every shape of the picked row the
+# old check passed with exit 0. Each one now either refuses or is pinned here
+# with its reason. A pinned exit 0 is safe because linear-sync.py done, the
+# writer the worker calls next, reads Linear's own title and labels and refuses
+# every lesson (test_done_refuses_lessons.py); this check only gives the early line.
+T_7734 = ("Lesson: Batching a large ticket into about 4 big PRs instead of many small ones cut its rev... "
+          "[learned-lesson:7495409e]")   # the real ASK-7734 title, off the board
+REFUSES = {
+    "upper-case hex key": json.dumps({"ready": [{"id": "ASK-9001", "text": T_7734.replace("7495409e", "7495409E") + "\n\nb"}]}),
+    "upper-case mark": json.dumps({"ready": [{"id": "ASK-9001", "text": T_7734.upper() + "\n\nb"}]}),
+    "key with no brackets": json.dumps({"ready": [{"id": "ASK-9001", "text": "Lesson: x learned-lesson:7495409e\n\nb"}]}),
+    "short key": json.dumps({"ready": [{"id": "ASK-9001", "text": "Lesson: x [learned-lesson:749]\n\nb"}]}),
+    "blank line before the title": json.dumps({"ready": [{"id": "ASK-9001", "text": f"\n\n{T_7734}\n\nb"}]}),
+    "second row with the same id is the lesson": json.dumps(
+        {"ready": [{"id": "ASK-9001"}, {"id": "ASK-9001", "text": f"{T_7734}\n\nb"}]}),
+    "text is not a string (crash refuses)": json.dumps({"ready": [{"id": "ASK-9001", "text": 7495409}]}),
+}
+PINNED_EXIT_0 = {
+    # A WIP rework row: the WIP feed rewrites "ready" with no text (linear-worker.sh).
+    "no text key": json.dumps({"ready": [{"id": "ASK-9001"}]}),
+    "null text": json.dumps({"ready": [{"id": "ASK-9001", "text": None}]}),
+    # The title is the lesson's mark; a ticket quoting a lesson key in its body is not one.
+    "key only in the body": json.dumps({"ready": [{"id": "ASK-9001", "text": f"{T_OTHER}\n\n{T_7734}"}]}),
+    # Nothing this check can read: the writer reads Linear and refuses.
+    "stdin empty": "",
+    "top level is a list": json.dumps([{"id": "ASK-9001", "text": T_7734}]),
+    "ready is not a list": json.dumps({"ready": {"id": "ASK-9001", "text": T_7734}}),
+    "no row with this id": json.dumps({"ready": [{"id": "ask-9001", "text": T_7734}]}),
+}
+
+
+@pytest.mark.parametrize("label", sorted(REFUSES))
+def test_odd_row_shapes_that_refuse(tmp_path, label):
+    rc, out, err = run(tmp_path, "ASK-9001", T_7734, "won't-fix: x", stdin=REFUSES[label])
+    assert rc == 1, (label, out, err)
+    assert out.startswith("ASK-9001: .sana-already-done refused"), out
+
+
+@pytest.mark.parametrize("label", sorted(PINNED_EXIT_0))
+def test_odd_row_shapes_pinned_to_exit_0(tmp_path, label):
+    assert run(tmp_path, "ASK-9001", T_7734, "won't-fix: x", stdin=PINNED_EXIT_0[label])[:2] == (0, ""), label
+
+
 def test_a_crash_refuses(monkeypatch, capsys):
     spec = importlib.util.spec_from_file_location("lesson_held_check", SCRIPT)
     mod = importlib.util.module_from_spec(spec)
