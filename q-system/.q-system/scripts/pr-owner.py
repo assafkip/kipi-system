@@ -1070,12 +1070,21 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
             return {"action": "restack",
                     "reason": f"approved at its head {pr['head'][:8]}, auto-merge armed, CONFLICTING with "
                               f"{pr['base'] or 'its base'}; pr-restack.py merges it in, never twice on the same PR head and main tip"}
-        # The rest of the rules decide it, as for any PR that is not restacked, and its
-        # line says why the restack was not pushed (a held restack is never silent).
+        # A WRITER HOLD IS NEVER A CLOSE (PR #1427 round 1, major). kipi-sync/ (the
+        # updater's carry owns it) and a live lane or worker claim (the writer is on the
+        # branch now) fell through to the close rules: an old armed kipi-sync PR read
+        # close-comment where main restacked it. Those wait, and the line names the owner.
+        # Only a branch with no fleet record goes to the other rules, as any PR pr-owner
+        # does not own a write to; its line says why it was not restacked.
+        if not held.startswith(NO_RECORD):
+            return {"action": "wait", "reason": f"approved, armed, CONFLICTING; not restacked: {held}"}
         d = _decide_rest(pr, now, state, load_ticket, review_left)
         d["reason"] = f"{d['reason']}; not restacked: {held}"
         return d
     return _decide_rest(pr, now, state, load_ticket, review_left)
+
+
+NO_RECORD = "no fleet record says the fleet opened"
 
 
 def fleet_record(pr: dict) -> str:
@@ -1127,7 +1136,7 @@ def restack_hold(pr: dict, now: int) -> str:
                 f"takes the conflict")
     rec = fleet_record(pr)
     if not rec:
-        return (f"no fleet record says the fleet opened {branch} (no attempts-ledger row and no lane marker "
+        return (f"{NO_RECORD} {branch} (no attempts-ledger row and no lane marker "
                 f"for its ticket); pr-owner never pushes to a branch on its name alone")
     ident = branch_ticket(branch)
     try:

@@ -220,7 +220,7 @@ promise("P60", "a restack needs the fleet's own record for a sana/ branch (attem
         "and no live lane or worker claim on its ticket; kipi-sync/ is never restacked; at the refusal cap "
         "the line never promises a restack",
         "an unreadable ledger is no record", "never pushes to a branch on its name alone",
-        "kipi-update.sh's sync carry refuses to write", "a held restack is never silent",
+        "kipi-update.sh's sync carry refuses to write", "A WRITER HOLD IS NEVER A CLOSE", "Only a branch with no fleet record goes to the other rules",
         "refusal cap: there it never restacks again", "refused_cap", "only if the PR head or main moved\", which at the cap",
         "restack_next(now, int(prior.get('refusals')", "The push was not refused",
         "only a run that was not refused sets it back")
@@ -1690,6 +1690,8 @@ holds("P60", "kipi-sync/ is never restacked: the updater's carry would read the 
 (TMP / "lanes").mkdir(parents=True, exist_ok=True)
 (TMP / "lanes" / "ASK-7444.json").write_text(json.dumps({"agent": "a", "until": po.iso(NOW + 3600)}))
 holds("P60", "a live lane marker on the ticket -> never restack", _dec(_rs) != "restack", True)
+holds("P60", "an old live-lane-held PR is a wait, never a close",
+      _dec(dict(_rs, created=NOW - 60 * 3600, pushed=NOW - 60 * 3600)), "wait")
 (TMP / "lanes" / "ASK-7444.json").unlink()
 
 print("-- a conflicted restack is not done and is not repeated on the same two heads (ASK-7759 wave 3)")

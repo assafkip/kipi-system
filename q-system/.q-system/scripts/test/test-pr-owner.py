@@ -302,7 +302,7 @@ check("a branch the fleet did not open (assaf/site-copy, no ticket, 3h) -> never
 _ks = act_of(verdict_file(pr(number=1318, branch="kipi-sync/master", title="kipi sync", **RS_NOW)))
 check("the updater's own branch (kipi-sync/master) -> never restacked; the line names the carry (wave 5)",
       (_ks["action"], "not restacked: kipi-sync/master is kipi-update.sh's sync-carry branch" in _ks["reason"],
-       "kipi-update.sh's next carry" in _ks["reason"]), ("young", True, True))
+       "kipi-update.sh's next carry" in _ks["reason"]), ("wait", True, True))
 check("control: a title naming a ticket does not make a human branch the fleet's",
       act_of(verdict_file(pr(number=1319, branch="assaf/site-copy", title="site copy (ASK-7444)", **RS_NOW)),
              {"ASK-7444": ticket("ASK-7444", "started", started_h=3)})["action"] != "restack", True)
@@ -350,17 +350,17 @@ check("sana/ask-9002 with an ENDED lane marker (the record that the lane ran) ->
 lane_file("ASK-9003", until_h=+3)
 _d = act_of(rs_pr(1334, "sana/ask-9003"))
 check("sana/ask-9003 with a LIVE lane marker -> not restacked; the line names the lane",
-      (_d["action"], "not restacked: lane marker: session-sana holds ASK-9003" in _d["reason"]), ("young", True))
+      (_d["action"], "not restacked: lane marker: session-sana holds ASK-9003" in _d["reason"]), ("wait", True))
 lane_file("ASK-9004", until_h=0, raw="{not json")
 _d = act_of(rs_pr(1335, "sana/ask-9004"))
 check("an unreadable lane marker is respected (fail closed) -> not restacked",
-      (_d["action"], "is unreadable" in _d["reason"]), ("young", True))
+      (_d["action"], "is unreadable" in _d["reason"]), ("wait", True))
 _claim = Path(os.environ["KIPI_STATE_DIR"]) / "worktrees" / "ask-7444"
 _claim.mkdir(parents=True, exist_ok=True)
 (_claim / ".linear-claims.json").write_text(json.dumps({"agent": "linear-worker", "holder_pid": os.getpid()}))
 _d = act_of(rs_pr(1336, "sana/ask-7444"))
 check("a worker run holds the ticket's tree (a live claim, the dispatcher's lock) -> not restacked",
-      (_d["action"], "that worker run is the writer on sana/ask-7444" in _d["reason"]), ("young", True))
+      (_d["action"], "that worker run is the writer on sana/ask-7444" in _d["reason"]), ("wait", True))
 (_claim / ".linear-claims.json").write_text(json.dumps({"agent": "linear-worker", "holder_pid": 2 ** 22 + 12345}))
 check("... the same claim with its holder process gone -> restack",
       act_of(rs_pr(1337, "sana/ask-7444"))["action"], "restack")
@@ -380,9 +380,20 @@ po.linear_sync = lambda: _BrokenSync()
 _d = act_of(rs_pr(1339, "sana/ask-7444"))
 po.linear_sync = _real_ls
 check("the lane and claim readers cannot run -> not restacked (fail closed, as cap-ladder's lane_hold)",
-      (_d["action"], "could not run" in _d["reason"]), ("young", True))
+      (_d["action"], "could not run" in _d["reason"]), ("wait", True))
 _d = act_of(dict(rs_pr(1338, "sana/ask-9001"), created=NOW - 50 * H, pushed=NOW - 50 * H),
             {"ASK-9001": ticket("ASK-9001", "backlog")})
+# PR #1427 round 1, major: an OLD armed kipi-sync PR and an old lane-held PR whose
+# ticket is Done fell through to the close rules and read close-comment.
+_old = dict(created=NOW - 60 * H, pushed=NOW - 60 * H)
+_o = act_of(dict(rs_pr(1340, "kipi-sync/main"), **_old))
+check("an OLD armed, approved, CONFLICTING kipi-sync PR -> wait on the carry, never a close",
+      (_o["action"], "kipi-update.sh's next carry" in _o["reason"]), ("wait", True))
+lane_file("ASK-7444", until_h=+3)
+_o = act_of(dict(rs_pr(1341, "sana/ask-7444-slug"), **_old), {"ASK-7444": ticket("ASK-7444", "completed")})
+(LANES / "ASK-7444.json").unlink()
+check("an OLD lane-held PR whose ticket is Done -> wait on the lane, never a close",
+      (_o["action"], "the lane is the writer" in _o["reason"]), ("wait", True))
 check("an old held restack falls through to the other rules (never silent): its line still says not restacked",
       (_d["action"] != "restack", "not restacked: no fleet record" in _d["reason"]), (True, True))
 
