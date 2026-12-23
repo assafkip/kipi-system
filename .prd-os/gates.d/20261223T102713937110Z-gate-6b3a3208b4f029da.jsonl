@@ -1,0 +1,1 @@
+{"gate_id": "road-03-prdos-takes-tickets-693714e5", "prd_id": "prd-one-road-2026-12-23", "issue_id": "road-03-prdos-takes-tickets", "command": "python3 -m pytest -q plugins/kipi-dsse/scripts/test_worker_ticket_road.py", "lifecycle": "regression", "registered_at": "2026-12-23T10:27:13Z", "protects": "PRD OS accepts real worker tickets and closes them before the merge"}
