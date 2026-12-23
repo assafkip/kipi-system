@@ -3,7 +3,7 @@
 **Date:** 2026-12-22
 **Trigger:** founder, 2026-12-22: "Ensure that the work trees that are stale are continuously getting removed because that's what it's supposed to be doing." The lead found 22 linked worktrees under ~/projects that never appear in the reaper's log.
 **Surface-fix commit:** none on purpose. A sixth glob is the patch RULE-2026-12-22-CORE stops.
-**Structural-fix commit:** pending (ASK-7790, branch sana/ask-7790-one-census)
+**Structural-fix commit:** the second commit of branch sana/ask-7790-one-census (ASK-7790)
 **Ticket:** ASK-7790
 
 Problem-class: C15
@@ -59,7 +59,7 @@ No. Searched origin/main for `worktree list` in `*.py`, `*.sh` and `kipi`. It is
 
 ## Verification
 
-This is the diagnosis. The fix is not shipped at the time of writing.
+This is the diagnosis, measured before the fix.
 
 - Ran the census script against the shipped config, got: listed 97, unseen 71, pinned 46, agent trees 25.
 - Ran the id derivation on this session: the first 8 bytes of sha256(session UUID), big endian, mod 10^12, gave 356927675798, which is this session's scratch folder. The other hash and slice combinations tried did not match.
@@ -79,13 +79,16 @@ This is the diagnosis. The fix is not shipped at the time of writing.
 
 ## Fixes shipped
 
-None yet. The PR for ASK-7790 carries:
+The PR for ASK-7790 carries all of these:
 
 - Candidates from `git worktree list` of every repo under ~/projects, plus folders git has lost. The `roots` key is gone, and a test refuses its return.
 - An explicit `pinned` list, plus any tree a launchd plist names. Each pinned tree gets a line.
 - A repo that cannot be read is counted and printed, never silent.
 - A tree cut in the last 6 hours with no commit yet is kept, because the job now sees lanes at the moment they start.
 - The janitor reads the 12-digit folder name back to a session, and takes orphans from the archive record, not from a list of parents.
+- A session's scratch folder that holds a worktree of an outside repo, or a clone with work no remote has, stays. One of each was there on 2026-12-22, among 3,654 test fixture repos.
+- `/private/tmp` is one place with two rules. At 7:22 PM Pacific the same day it held 5.8 GB of idle folders named after tickets and 0.8 GB of pytest runs, and no rule looked there. A ticket number in the name shows a fleet lane made the folder. A document whose exact bytes are in no repo keeps its folder: 4,035 documents were there and one was the only copy. Any other name stays.
+- A finished lane can release its folder inside a live session's scratchpad with a `.scratch-released` file.
 
 ## Action items
 

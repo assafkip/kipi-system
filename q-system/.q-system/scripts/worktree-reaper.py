@@ -7,8 +7,8 @@ about 35 consulting worktrees at ~390 MB each, most for PRs merged days before.
 Agents create worktrees and nothing ever removed them.
 
 WHAT "FINISHED" MEANS. A worktree is removed only when ALL of these hold:
-  - it sits under one of the configured roots (worktree-reaper.json), and is a
-    linked worktree (`.git` is a file), never a primary checkout;
+  - it is a linked worktree git lists for a repo under repo_homes, or a lost
+    folder git no longer lists (candidates()), never a primary checkout;
   - `git status --porcelain` is empty: no modified and no untracked files, OR
     every changed path is RUN LITTER (LITTER_PATHS, ASK-7128) -- state a finished
     run wrote into the checkout instead of under ~/.config/kipi, which is the one
@@ -68,6 +68,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -104,7 +105,9 @@ LITTER_PATHS = [
     ".sana-needs-scope", ".codex-blocked-capability",
     ".pr-body*.md", ".fetch-issue.py",
 ]
-DEFAULTS = {"roots": [], "min_idle_hours": 6, "alarm_below_gb": 10,
+DEFAULTS = {"repo_homes": [], "lost_homes": [], "pinned": [],
+            "launch_agents": "~/Library/LaunchAgents",
+            "min_idle_hours": 6, "alarm_below_gb": 10,
             "refuse_worktree_below_gb": 5, "litter_paths": LITTER_PATHS,
             # ASK-7790: the alarm ticket points here for every kept tree by size.
             "kept_report": "~/.config/kipi/worktree-reaper-kept.txt",
@@ -113,6 +116,15 @@ DEFAULTS = {"roots": [], "min_idle_hours": 6, "alarm_below_gb": 10,
             "lock_stale_days": 14}
 LOOKUP_FAILED = "PR lookup failed"
 COMMIT_LOOKUP_FAILED = "commit lookup failed"
+PLISTS_UNREAD = "launchd plists could not be read"
+JUST_CUT = "cut recently and not committed to yet"
+# The census is one bounded walk, not a list of names agents happened to use.
+# 23 patterns extended five times matched 26 of 97 trees (ASK-7790, 2026-12-22).
+# Six folders deep covers the fleet's repos and stops the walk before it reads
+# every file under ~/projects. A linked tree's .git file stops the descent there;
+# a primary is entered because client repos sit inside consulting.
+WALK_DEPTH = 6
+WALK_SKIP = {"node_modules", ".venv", "venv", "__pycache__", ".git"}
 # pr-review-agent.sh review_tree_path: <state>/review-trees/<artifact_key>__pr-<N>.
 REVIEW_TREE = re.compile(r"^(?P<key>.+)__pr-(?P<n>[0-9]+)$")
 # acquire_wt_lock's mutex: ONE per review-trees directory, never unlinked.
@@ -153,6 +165,8 @@ KEEP_EXITS = (
     ("review lock could not be taken", "next run retries"),
     (LOOKUP_FAILED, "next run retries the lookup"),
     (COMMIT_LOOKUP_FAILED, "next run retries the lookup"),
+    (PLISTS_UNREAD, "next run retries"),
+    (JUST_CUT, "idle wait ends"),
     ("process census failed", "next run retries"),
     ("check failed", "next run retries"),
     ("the tree changed during salvage", "next run salvages again"),
@@ -210,14 +224,194 @@ def _git(cwd: str, *args: str, timeout: int = 60) -> subprocess.CompletedProcess
                           timeout=timeout)
 
 
-def candidates(roots: list[str]) -> list[str]:
-    """Linked worktrees under the roots. A primary checkout has a .git DIRECTORY."""
+def candidates(cfg: dict, unread: list[str] | None = None) -> list[str]:
+    """Every linked tree git knows, plus the folders git has lost.
+
+    ASK-7790: roots was a list of 23 names agents had used, extended five times,
+    and it matched 26 of 97 trees. A name is not a fact about a tree. Git's own
+    worktree list is. `unread` collects repos whose list failed, so the run can
+    say the census is incomplete instead of reading it as "no trees".
+    """
     found = set()
-    for root in roots:
-        for p in glob.glob(os.path.expanduser(root)):
-            if os.path.isfile(os.path.join(p, ".git")):
-                found.add(os.path.realpath(p))
+    repos = set()
+    for home in cfg.get("repo_homes") or []:
+        root = os.path.realpath(os.path.expanduser(home))
+        # A home that is not there or cannot be read means the census is
+        # partial. Say so, instead of letting zero trees look like a clean disk.
+        if not os.path.isdir(root) or not os.access(root, os.R_OK | os.X_OK):
+            if unread is not None:
+                unread.append(root)
+            print(f"worktree-reaper: repo not read: {root}")
+            continue
+        repos.update(_walk_homes(home, "dir"))
+    for repo in sorted(repos):
+        found.update(_repo_worktrees(repo, unread))
+    for entry in cfg.get("lost_homes") or []:
+        # lost_homes may name a glob: opencode's T folder is per-user.
+        for home in glob.glob(os.path.expanduser(entry)):
+            for wt in _walk_homes(home, "file"):
+                if _lost_repo(wt, cfg) is not None:
+                    found.add(wt)
     return sorted(found)
+
+
+def _walk_homes(home: str, want: str) -> list[str]:
+    """Folders under home with a `.git` directory (want "dir") or file ("file").
+
+    One walk for both censuses. It enters a primary, because client repos sit
+    inside consulting, and stops at a linked tree, because nothing of the
+    reaper's lives inside one. Links are never followed.
+    """
+    found = []
+    root = os.path.realpath(os.path.expanduser(home))
+    if not os.path.isdir(root):
+        return found
+
+    def visit(path: str, depth: int) -> None:
+        try:
+            st = os.lstat(os.path.join(path, ".git"))
+        except OSError:
+            st = None
+        is_dir = st is not None and stat.S_ISDIR(st.st_mode)
+        is_file = st is not None and stat.S_ISREG(st.st_mode)
+        is_link = st is not None and stat.S_ISLNK(st.st_mode)
+        if want == "dir" and is_dir:
+            found.append(os.path.realpath(path))
+        if want == "file" and is_file:
+            found.append(os.path.realpath(path))
+            return
+        if is_file or is_link:
+            return   # a linked tree or submodule: not the reaper's to enter
+        if depth >= WALK_DEPTH:
+            return
+        try:
+            entries = list(os.scandir(path))
+        except OSError:
+            return
+        for entry in entries:
+            if entry.name in WALK_SKIP:
+                continue
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    visit(entry.path, depth + 1)
+            except OSError:
+                continue
+
+    visit(root, 0)
+    return found
+
+
+def _repo_worktrees(repo: str, unread: list[str] | None) -> list[str]:
+    """Linked worktrees from one repo's own porcelain list, primary first removed.
+
+    --git-dir is explicit because a broken .git otherwise lets git walk up and
+    answer for a parent repo. A timeout or error is unread, never an empty list.
+    """
+    gitdir = os.path.join(repo, ".git")
+    try:
+        r = subprocess.run(
+            ["git", "-C", repo, "--git-dir=" + gitdir, "worktree", "list", "--porcelain"],
+            capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        r = None
+    if r is None or r.returncode != 0:
+        if unread is not None:
+            unread.append(repo)
+        print(f"worktree-reaper: repo not read: {repo}")
+        return []
+    paths = []
+    for block in re.split(r"\n\s*\n", r.stdout.strip()):
+        lines = block.splitlines()
+        if lines and lines[0].startswith("worktree "):
+            paths.append(os.path.realpath(lines[0][len("worktree "):]))
+    return paths[1:]     # the first block is the primary checkout
+
+
+def _lost_repo(wt: str, cfg: dict) -> str | None:
+    """The fleet repo a linked tree's `.git` file points into, or None.
+
+    Git may have dropped the tree from its list; the file still names the repo.
+    Only `<repo>/.git/worktrees/<id>` counts. A submodule's
+    `<repo>/.git/modules/<name>` is not a tree.
+    """
+    try:
+        with open(os.path.join(wt, ".git"), encoding="utf-8", errors="replace") as fh:
+            line = fh.readline().strip()
+    except OSError:
+        return None
+    if not line.startswith("gitdir: "):
+        return None
+    gd = line[len("gitdir: "):].strip()
+    gd = gd if os.path.isabs(gd) else os.path.join(wt, gd)
+    gd = os.path.realpath(gd)
+    marker = os.sep + ".git" + os.sep + "worktrees" + os.sep
+    idx = gd.find(marker)
+    if idx < 0:
+        return None
+    repo = os.path.realpath(gd[:idx])
+    for home in cfg.get("repo_homes") or []:
+        base = os.path.realpath(os.path.expanduser(home))
+        if repo == base or repo.startswith(base + os.sep):
+            return repo
+    return None
+
+
+def _pattern_pin(wt: str, cfg: dict) -> str | None:
+    """The written pin that matches this real path, or None."""
+    for pattern in cfg.get("pinned") or []:
+        pat = os.path.realpath(os.path.expanduser(pattern))
+        if fnmatch.fnmatch(wt, pat):
+            return "pinned by a pattern"
+    return None
+
+
+def read_plists(cfg: dict) -> tuple[str, bool]:
+    """(text of every launch agent plist, read ok). A missing folder is no text.
+
+    Any other read error is different: the file may name a live job checkout,
+    so the caller keeps everything it cannot clear by pattern.
+    """
+    folder = os.path.realpath(os.path.expanduser(
+        cfg.get("launch_agents") or "~/Library/LaunchAgents"))
+    try:
+        names = os.listdir(folder)
+    except FileNotFoundError:
+        return "", True
+    except OSError:
+        return "", False
+    chunks = []
+    for name in sorted(names):
+        if not name.endswith(".plist"):
+            continue
+        try:
+            with open(os.path.join(folder, name), encoding="utf-8", errors="replace") as fh:
+                chunks.append(fh.read())
+        except OSError:
+            return "", False
+    return "\n".join(chunks), True
+
+
+def pinned_why(wt: str, cfg: dict, plists: str) -> str | None:
+    """Why this tree is pinned, or None. A longer name sharing a prefix is not.
+
+    A plist names the tree itself or a path inside it only when the next
+    character is a boundary, so new-runner-2 does not pin new-runner.
+    """
+    real = os.path.realpath(wt)
+    why = _pattern_pin(real, cfg)
+    if why:
+        return why
+    if not plists:
+        return None
+    boundary = r"""(?=$|[/<"'\s:;])"""
+    forms = [real]
+    home = os.path.realpath(os.path.expanduser("~"))
+    if real == home or real.startswith(home + os.sep):
+        tail = real[len(home):]
+        forms += ["$HOME" + tail, "${HOME}" + tail, "~" + tail]
+    if any(re.search(re.escape(form) + boundary, plists) for form in forms):
+        return "a launchd plist names it"
+    return None
 
 
 def held_dirs() -> list[str] | None:
@@ -577,6 +771,31 @@ def _litter_only(wt: str, out: str, cfg: dict) -> bool:
     return _all_litter(paths, cfg)
 
 
+def _just_cut(gitdir: str, cfg: dict, now: float) -> bool:
+    """A lane made less than min_idle_hours ago with no commit of its own.
+
+    It sits exactly on the default branch, so "already on main" would remove it
+    in its first minute. The commondir file is written when git cuts the tree;
+    its own logs/HEAD has one line until the lane commits.
+    """
+    try:
+        age = (now - os.path.getmtime(os.path.join(gitdir, "commondir"))) / 3600
+    except OSError:
+        return False
+    if age >= cfg.get("min_idle_hours", 6):
+        return False
+    try:
+        with open(os.path.join(gitdir, "logs", "HEAD"), encoding="utf-8",
+                  errors="replace") as fh:
+            # `worktree add -b` writes its own checkout and reset lines; they
+            # are not commits, and git 2.54 writes two of them for a new branch.
+            lines = [ln for ln in fh if "\treset: " not in ln
+                     and "\tcheckout: " not in ln]
+    except OSError:
+        lines = []
+    return len(lines) <= 1
+
+
 def verdict(wt: str, repos: dict, held: list[str], cfg: dict, now: float) -> tuple[bool, str]:
     """(remove?, reason). Every keep names the check that kept it."""
     r = _git(wt, "rev-parse", "--absolute-git-dir", "--git-common-dir", "HEAD")
@@ -632,6 +851,8 @@ def verdict(wt: str, repos: dict, held: list[str], cfg: dict, now: float) -> tup
     ref = repo.default_ref()
     tail = LITTER_SUFFIX if litter else ""
     if ref and _git(wt, "merge-base", "--is-ancestor", head, ref).returncode == 0:
+        if _just_cut(gitdir, cfg, now):
+            return False, JUST_CUT
         return True, f"already on {ref}{tail}"
     if recent:
         merged = _tree_prs(wt, repo, head)
@@ -1317,7 +1538,14 @@ def archive_orphan(wt: str, why: str, cfg: dict) -> str:
                     rec = json.loads(line)
                 except ValueError:
                     continue
-                if (rec.get("tree") == real and rec.get("verified") and os.path.isfile(rec.get("tar", ""))
+                same_tree = rec.get("tree") == real
+                # A restored copy is the same archive: same folder name and
+                # the same fingerprinted content. Re-archiving it added a
+                # second row and a second tar for one lost tree (ASK-7790).
+                same_copy = (os.path.basename(rec.get("tree") or "") == os.path.basename(real)
+                             and rec.get("fingerprint") == fp)
+                if ((same_tree or same_copy) and rec.get("verified")
+                        and os.path.isfile(rec.get("tar", ""))
                         and rec.get("fingerprint") == fp):
                     return f"{why}; archived to {rec['tar']}; {JANITOR_EXIT}"
     except OSError:
@@ -1487,8 +1715,30 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
         print("worktree-reaper: could not list open working directories; removing nothing")
     repos: dict = {}
     removed, kept, failed, gone = [], [], [], []
+    pinned = []
+    unread = []
     planned = 0
-    trees = candidates(cfg["roots"])
+    trees = candidates(cfg, unread)
+    plists, plists_ok = read_plists(cfg)
+    if plists_ok:
+        rest = []
+        for wt in trees:
+            why = pinned_why(wt, cfg, plists)
+            if why:
+                pinned.append((wt, why))
+            else:
+                rest.append(wt)
+        trees = rest
+    else:
+        # Fail closed: a plist we could not read may name a live checkout.
+        # Pattern pins are still known; nothing else is judged or removed.
+        for wt in trees:
+            why = _pattern_pin(wt, cfg)
+            if why:
+                pinned.append((wt, why))
+            else:
+                kept.append((wt, PLISTS_UNREAD))
+        trees = []
     closed = closed_tickets(cfg, trees) if held is not None else {}
     for wt in trees:
         if held is None:
@@ -1571,6 +1821,9 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
             print(f"{label}: {wt} ({why})")
     for wt in gone:
         print(f"gone: {wt} ({GONE})")
+    for wt, why in pinned:
+        print(f"pinned: {wt} ({why})")
+    unread = sorted(set(unread))
     free = free_gb()
     lookup_failed = sum(1 for _, why in kept if why == LOOKUP_FAILED)
     # A tree the reaper tried and failed to remove still holds its disk, so
@@ -1579,7 +1832,8 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
     no_exit = [wt for wt, why in held_disk if keep_exit(why) is None]
     print(f"worktree-reaper: removed={len(removed)} kept={len(kept)} failed={len(failed)} "
           f"pr_lookup_failed={lookup_failed} no_exit={len(no_exit)} "
-          f"ticket_closed={len(closed)} free={free:.1f}GB apply={apply}")
+          f"ticket_closed={len(closed)} pinned={len(pinned)} "
+          f"unread_repos={len(unread)} free={free:.1f}GB apply={apply}")
     for wt in no_exit:
         print(f"worktree-reaper: {NO_EXIT}: {wt} ({dict(held_disk)[wt]})")
     if apply:
@@ -1598,7 +1852,8 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
         alarm(cfg, free, held_disk, rows)
     return {"removed": [w for w, _ in removed], "kept": dict(kept),
             "failed": [w for w, _ in failed], "free_gb": free, "alarmed": alarmed,
-            "pr_lookup_failed": lookup_failed, "planned": planned, "gone": gone}
+            "pr_lookup_failed": lookup_failed, "planned": planned, "gone": gone,
+            "pinned": [w for w, _ in pinned], "unread": unread}
 
 
 # ASK-5858 SCAR, 2026-11-27/28: an agent's capability-gate load test left 9

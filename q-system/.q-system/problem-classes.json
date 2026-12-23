@@ -1334,7 +1334,10 @@
     "tickets": [],
     "not_tickets": {}
    },
-   "rca": null,
+   "rca": {
+     "file": "rca-cleanup-misses-trees-2026-12-22.md",
+     "whole_fix": "The cleanup jobs take what they consider from the record that already knows: git's own worktree list for trees, the session id for scratch folders, git's stored bytes for documents. What they leave out is a written list, and what they could not read is counted."
+   },
    "fixes": [
     {
      "pr": "kipi-system#556",

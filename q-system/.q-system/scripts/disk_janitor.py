@@ -20,8 +20,8 @@ that incident:
 
   ALLOWLIST   only the RULES below run; every target must sit directly under the
               rule's parent, which must resolve under $HOME, the per-user temp
-              base or the Claude temp root (/private/tmp/claude-<uid>). Anything
-              else is refused and logged, never deleted.
+              base, the Claude temp root (/private/tmp/claude-<uid>) or
+              /private/tmp. Anything else is refused and logged, never deleted.
   AGE GATE    per rule, measured on the NEWEST mtime inside the tree, so a tree
               still being written to is young even if its top dir is old.
   GIT GATE    a checkout with a dirty `git status` is skipped; a checkout whose
@@ -54,9 +54,11 @@ of an age gate:
                           plus the git and live gates.
   claude-mcp-logs         .jsonl files over 1 day under claude-cli-nodejs/*/mcp-logs-*.
   claude-session-scratch  /private/tmp/claude-<uid>/<project>/<session>/scratchpad
-                          whose session has ended: not in ~/.claude/sessions under a
-                          live pid, uuid in no process command line and no open
-                          file, newest write over 6h. REPORT-ONLY until
+                          whose session has ended. A session is a UUID or the
+                          12-digit short id Claude Code now uses. It is live when
+                          ~/.claude/sessions holds it under a live pid, or when
+                          its UUID or short id is in a command line or open file.
+                          Newest write over 6h. REPORT-ONLY until
                           "session_scratch_apply": true in disk-janitor.json.
   FLOOR TRIGGER           --floor-check (launchd com.kipi.disk-janitor-floor, every
                           5 min) runs --apply when free space is under low_disk_gb(),
@@ -70,6 +72,16 @@ carries floor_min_age_days = 2h, used only when trigger == "floor" (the same idl
 rule as ~/.local/bin/disk-clean-tmp). The 04:30 --apply keeps 1 day; the live,
 symlink and newest-mtime gates are unchanged.
 
+ASK-7790 (2026-12-22): /private/tmp held 5.8 GB of idle folders named after
+tickets and 0.8 GB of pytest runs that no rule looked at. The new classes are:
+  systmp-ticket-scratch  ask<3-5 digits> direct children of /private/tmp and
+                         /private/tmp/opencode. The opencode gate, then a
+                         document check: one of the 4,035 documents measured
+                         was in no repo, so a folder holding one is kept.
+  systmp-pytest          pytest-N under /private/tmp/pytest-of-*.
+  scratch-released       a folder in a live session's scratchpad whose
+                         .scratch-released marker says the owning lane is done.
+
 Test env overrides (all optional): JANITOR_HOME, JANITOR_TMPBASE, JANITOR_NOW
 (epoch seconds), JANITOR_LOG, JANITOR_LIVE (JSON list of paths; replaces the
 lsof census), JANITOR_NO_OPENFILES=1 (skip the per-rule lsof +D check),
@@ -81,6 +93,7 @@ or null for an unreadable process table), JANITOR_APPS (where installed apps liv
 """
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -243,7 +256,17 @@ def exhausted_message(after, floor, home, **census_kw):
 # 2026-11-09).
 HARD_FLOOR_GB = 2.0
 FLOOR_COOLDOWN_S = 3600.0
-UUID_RE = r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+UUID_BODY = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+UUID_RE = r"^%s$" % UUID_BODY
+UUID_FIND_RE = re.compile(UUID_BODY, re.I)
+SESSION_PARENT_RE = r"^(?:%s|[0-9]{12})$" % UUID_BODY
+
+
+# Claude Code names a session folder with the first 8 bytes of sha256 of its
+# UUID, big endian, mod 10^12, as 12 digits (measured 2026-12-22).
+def short_session_id(sid):
+    digest = hashlib.sha256(str(sid).encode("utf-8")).digest()[:8]
+    return "%012d" % (int.from_bytes(digest, "big") % (10 ** 12))
 # pr-review-agent.sh names a tree artifact_key(<owner>/<repo>, n): '/' -> '_'.
 # A GitHub owner cannot contain '_', so the first '_' splits owner from repo.
 REVIEW_TREE_RE = re.compile(r"^([A-Za-z0-9-]+)_([A-Za-z0-9._-]+)__pr-([0-9]+)$")
@@ -508,11 +531,16 @@ def _git_out(path, *args):
 
 
 def session_ended_gate(ctx, path):
-    """claude-session-scratch: pass only when the session is provably over. An idle
-    interactive session holds no file and carries no uuid in its command line
-    (measured 2026-11-09 on 6 live sessions), so the registry Claude Code keeps in
-    ~/.claude/sessions/<pid>.json is the signal that sees it. Anything this
-    cannot read is 'unknown', and unknown keeps the folder."""
+    """claude-session-scratch: pass only when the session is provably over.
+
+    An idle interactive session holds no file and carries no uuid in its command
+    line (measured 2026-11-09 on 6 live sessions), so the registry Claude Code
+    keeps in ~/.claude/sessions/<pid>.json is the signal that sees it. A folder
+    named with 12 digits is live when it is the short id of a registered UUID,
+    or of a UUID in a command line or open file. Anything this cannot read is
+    'unknown', and unknown keeps the folder. When it is over, scratch_git_work
+    keeps a checkout whose work would be lost.
+    """
     sid = os.path.basename(os.path.dirname(path))
     live = ctx.session_liveness()
     if live is None:
@@ -520,9 +548,16 @@ def session_ended_gate(ctx, path):
     ids, haystack = live
     if sid in ids:
         return ("skip-session-live", "session %s is registered to a live pid" % sid)
+    shorts = getattr(ctx, "_short_live_ids", None)
+    if shorts is None:
+        shorts = set(short_session_id(x) for x in ids)
+        shorts.update(short_session_id(x) for x in UUID_FIND_RE.findall(haystack))
+        ctx._short_live_ids = shorts
+    if sid in shorts:
+        return ("skip-session-live", "session %s is the short id of a live session" % sid)
     if sid in haystack:
         return ("skip-session-live", "session %s is in a running process or open file" % sid)
-    return None
+    return scratch_git_work(ctx, path)
 
 
 CLONE_WINDOW_S = 10.0
@@ -865,6 +900,40 @@ def git_keep_reason(entry, checkout):
     return None
 
 
+def scratch_git_work(ctx, path):
+    """Why deleting a session scratch folder would lose git work, or None.
+
+    ASK-7790, 2026-12-22: of 2,204 session folders one held a live worktree
+    and one a clone with an unpushed commit. 3,654 other repos were test
+    fixtures, so "holds a .git" cannot be the question. A fixture has no
+    remote or only local-path remotes, and is skipped.
+    """
+    verdict = registered_worktree_gate(ctx, path)
+    if verdict is not None:
+        return verdict
+    for root, dirs, _files in os.walk(path, followlinks=False):
+        if ".git" not in dirs:
+            continue
+        dirs.remove(".git")
+        urls, code = _git_out(root, "config", "--get-regexp", r"^remote\..*\.url$")
+        # 1 is git's "no such key", a fixture. Anything else is unread, so it stays.
+        network = code not in (0, 1)
+        for line in urls.splitlines():
+            fields = line.split(None, 1)
+            url = fields[1] if len(fields) > 1 else ""
+            if (("://" in url and not url.startswith("file://"))
+                    or re.match(r"^[^@/\s]+@[^/:\s]+:.+", url)):
+                network = True
+                break
+        if not network:
+            continue
+        why = git_keep_reason(path, root)
+        if why:
+            ctx.kept_git.append("%s: %s" % (path, why))
+            return ("skip-git", "%s: %s" % (os.path.relpath(root, path), why))
+    return None
+
+
 OPENCODE_TMP_DAYS = 1.0     # the daily run's age for an entry of T/opencode
 
 
@@ -901,6 +970,163 @@ def opencode_tmp_gate(ctx, path):
     return None
 
 
+TICKET_SCRATCH_RE = r"(?i)(?<![^\W\d_])ask[-_]?[0-9]{3,5}(?![0-9])"
+DOCUMENT_EXTENSIONS = frozenset(
+    ".pdf .doc .docx .ppt .pptx .xls .xlsx .pages .key .numbers .rtf .heic "
+    ".jpg .jpeg .mov .mp4 .m4a .mp3 .wav".split())
+DOCUMENT_GIT_TIMEOUT = 120
+
+
+class _DocumentCheckFailed(Exception):
+    pass
+
+
+def _document_paths(path):
+    """Every document under path, skipping symlinks and .git folders. A path
+    with a newline cannot be sent to git's line-based stdin, so it is a failure."""
+    docs = []
+    walk_errors = []
+
+    def onerror(exc):
+        walk_errors.append(exc)
+
+    for root, dirs, files in os.walk(path, onerror=onerror, followlinks=False):
+        if any("\n" in part for part in [root] + dirs + files):
+            raise _DocumentCheckFailed("a path contains a newline under %s" % path)
+        if ".git" in dirs:
+            dirs.remove(".git")
+        for name in files:
+            full = os.path.join(root, name)
+            if os.path.islink(full):
+                continue
+            if os.path.splitext(name)[1].lower() in DOCUMENT_EXTENSIONS:
+                docs.append(full)
+    if walk_errors:
+        raise _DocumentCheckFailed("cannot walk %s: %s" % (path, walk_errors[0]))
+    return sorted(docs)
+
+
+def _document_hashes(paths):
+    """git hash-object for the exact bytes of each path, in order."""
+    if not paths:
+        return []
+    try:
+        r = subprocess.run(
+            ["git", "hash-object", "--no-filters", "--stdin-paths"],
+            input="\n".join(paths) + "\n", capture_output=True, text=True,
+            timeout=DOCUMENT_GIT_TIMEOUT, cwd="/")
+    except (OSError, subprocess.TimeoutExpired, UnicodeError) as e:
+        raise _DocumentCheckFailed("git hash-object failed: %s" % e)
+    if r.returncode != 0 or r.stderr.strip():
+        detail = (r.stderr or r.stdout).strip()[:200]
+        raise _DocumentCheckFailed("git hash-object failed: %s" % detail)
+    hashes = r.stdout.splitlines()
+    if len(hashes) != len(paths):
+        raise _DocumentCheckFailed(
+            "git hash-object returned %d hashes for %d paths" % (len(hashes), len(paths)))
+    for digest in hashes:
+        if len(digest) not in (40, 64) or any(c not in "0123456789abcdef" for c in digest):
+            raise _DocumentCheckFailed("git hash-object returned an invalid hash")
+    return hashes
+
+
+def _document_repos(ctx):
+    """The repos under ~/projects with a .git directory, listed once per run."""
+    repos = getattr(ctx, "document_repos", None)
+    if repos is None:
+        import glob
+        found = []
+        for pattern in (os.path.join(ctx.home, "projects", "*"),
+                        os.path.join(ctx.home, "projects", "*", "projects", "*")):
+            found.extend(glob.glob(pattern))
+        repos = [repo for repo in sorted(set(found))
+                 if os.path.isdir(repo) and os.path.isdir(os.path.join(repo, ".git"))]
+        ctx.document_repos = repos
+    return repos
+
+
+def _ensure_document_blobs(ctx, hashes):
+    """Fill ctx.document_blobs for each hash. A cat-file failure means the whole
+    folder stays: 4,035 documents had 549 distinct contents, so the answer is
+    cached by content hash, not by path."""
+    cache = getattr(ctx, "document_blobs", None)
+    if cache is None:
+        cache = ctx.document_blobs = {}
+    pending = sorted(set(h for h in hashes if h not in cache))
+    if not pending:
+        return cache
+    for repo in _document_repos(ctx):
+        if not pending:
+            break
+        try:
+            r = subprocess.run(
+                ["git", "-C", repo, "cat-file", "--batch-check"],
+                input="\n".join(pending) + "\n", capture_output=True, text=True,
+                timeout=DOCUMENT_GIT_TIMEOUT)
+        except (OSError, subprocess.TimeoutExpired, UnicodeError) as e:
+            raise _DocumentCheckFailed("git cat-file failed in %s: %s" % (repo, e))
+        if r.returncode != 0 or r.stderr.strip():
+            detail = (r.stderr or r.stdout).strip()[:200]
+            raise _DocumentCheckFailed("git cat-file failed in %s: %s" % (repo, detail))
+        lines = r.stdout.splitlines()
+        if len(lines) != len(pending):
+            raise _DocumentCheckFailed(
+                "git cat-file returned %d lines for %d hashes in %s"
+                % (len(lines), len(pending), repo))
+        still_missing = []
+        for digest, line in zip(pending, lines):
+            fields = line.split()
+            if len(fields) < 2 or fields[0] != digest:
+                raise _DocumentCheckFailed("git cat-file returned an unknown line in %s" % repo)
+            if fields[1] == "blob":
+                cache[digest] = True
+            elif fields[1] == "missing" or fields[1] in ("tree", "commit", "tag"):
+                still_missing.append(digest)
+            else:
+                raise _DocumentCheckFailed("git cat-file returned an unknown type in %s" % repo)
+        pending = still_missing
+    for digest in pending:
+        cache[digest] = False
+    return cache
+
+
+def ticket_scratch_gate(ctx, path):
+    """systmp-ticket-scratch: run the OpenCode ctime and git gate first, then
+    keep the folder when a document in it is not a blob in a repo under
+    ~/projects. Unknown means keep: a folder with an unreadable walk or a git
+    failure is not provably a copy."""
+    verdict = opencode_tmp_gate(ctx, path)
+    if verdict is not None:
+        return verdict
+    try:
+        docs = _document_paths(path)
+        if not docs:
+            return None
+        hashes = _document_hashes(docs)
+        cache = _ensure_document_blobs(ctx, hashes)
+    except _DocumentCheckFailed as e:
+        return ("skip-document", "document check failed: %s" % e)
+    for doc, digest in zip(docs, hashes):
+        if cache.get(digest) is not True:
+            return ("skip-document", "%s is a document git does not hold"
+                    % os.path.relpath(doc, path))
+    return None
+
+
+def released_scratch_gate(ctx, path):
+    """scratch-released: pass only with a regular .scratch-released marker, and
+    then only when scratch_git_work passes. The session rule keeps a live
+    session's whole scratchpad, so the lane that owns a folder in it says it is
+    done with the marker. A folder without the marker is the normal case."""
+    try:
+        mode = os.lstat(os.path.join(path, ".scratch-released")).st_mode
+    except OSError:
+        return ("skip-unreleased", "no .scratch-released marker")
+    if not stat.S_ISREG(mode):
+        return ("skip-unreleased", ".scratch-released is not a regular file")
+    return scratch_git_work(ctx, path)
+
+
 RULES = [
     # 1 day, not 2: the 2026-09-10 burst was still "young" at the first live dry
     # run and the disk had 6 GB left. A mkdtemp dir a process still uses shows
@@ -925,6 +1151,22 @@ RULES = [
     Rule("opencode-tmp", ["{TMP}/T/opencode"], kind="any", min_age_days=OPENCODE_TMP_DAYS,
          floor_min_age_days=LOW_DISK_IDLE_DAYS, gate=opencode_tmp_gate, unlock=UNLOCK_NO_GIT,
          note="ASK-7790: scratch of finished OpenCode builds"),
+    # ASK-7790 (2026-12-22): /private/tmp held 5.8 GB of idle ticket folders and
+    # 0.8 GB of pytest runs that no rule looked at. The ticket rule deletes only
+    # when no document is the only copy: one of the 4,035 measured was in no repo.
+    Rule("systmp-ticket-scratch", ["{SYSTMP}", "{SYSTMP}/opencode"], kind="dir",
+         match=TICKET_SCRATCH_RE, min_age_days=OPENCODE_TMP_DAYS,
+         floor_min_age_days=LOW_DISK_IDLE_DAYS, gate=ticket_scratch_gate,
+         unlock=UNLOCK_NO_GIT,
+         note="ASK-7790: idle ticket-named scratch; an unheld document keeps it"),
+    Rule("systmp-pytest", ["{SYSTMP}/pytest-of-*"], kind="dir",
+         match=r"^pytest-[0-9]+$", min_age_days=1,
+         floor_min_age_days=LOW_DISK_IDLE_DAYS, gate=registered_worktree_gate,
+         unlock=UNLOCK_NO_GIT,
+         note="ASK-7790: idle pytest runs under /private/tmp"),
+    Rule("scratch-released", ["{CLAUDETMP}/*/*/scratchpad"], min_age_days=0,
+         gate=released_scratch_gate,
+         note="ASK-7790: a lane marks its scratchpad folder done with .scratch-released"),
     # ORDER MATTERS (codex review, PR 841): this must run before tmp-mktemp-shell. That rule
     # matches the same dirs at 7 days and rmtrees them without pruning the repo
     # registration behind wt/, which leaves a stale .git/worktrees entry.
@@ -986,7 +1228,7 @@ RULES = [
     # session's work might not be finished. So this class logs what it would free
     # and deletes nothing until "session_scratch_apply": true in disk-janitor.json.
     Rule("claude-session-scratch", ["{CLAUDETMP}/*/*"], match=r"^scratchpad$", min_age_days=0.25,
-         parent_match=UUID_RE, gate=session_ended_gate, apply_switch="session_scratch_apply",
+         parent_match=SESSION_PARENT_RE, gate=session_ended_gate, apply_switch="session_scratch_apply",
          note="ASK-4228: scratch of ended Claude sessions; 7.8 GB on 2026-11-09"),
     Rule("docker-install-leftover", ["{HOME}/Library/Application Support/com.docker.install"],
          match=r"^in_progress$", min_age_days=1),
@@ -1029,13 +1271,13 @@ class Ctx(object):
         self.tmp = os.path.realpath(os.environ.get("JANITOR_TMPBASE") or _darwin_tmp_base())
         self.claudetmp = os.path.realpath(os.environ.get("JANITOR_CLAUDETMP")
                                           or "/tmp/claude-%d" % os.getuid())
-        # ASK-7790: /private/tmp, for the reaper-orphans rule only. No other rule
-        # names a {SYSTMP} parent, and that rule deletes only a folder the reaper
-        # has archived and recorded.
+        # ASK-7790: /private/tmp. reaper-orphans deletes only a folder the reaper
+        # has archived and recorded; the two systmp rules carry their own gates.
         self.systmp = os.path.realpath(os.environ.get("JANITOR_SYSTMP") or "/private/tmp")
         self.roots = [self.home, self.tmp, self.claudetmp, self.systmp]
-        # The one root that may itself be a rule's parent: reaper-orphans lists
-        # /private/tmp's direct children. Every other parent sits under a root.
+        # /private/tmp may itself be a parent: reaper-orphans and
+        # systmp-ticket-scratch list its direct children. Every other parent
+        # sits under a root.
         self.parent_roots = {self.systmp}
         self.log_path = _log_path(self.home)
         self.run_id = uuid.uuid4().hex[:8]
@@ -1053,6 +1295,8 @@ class Ctx(object):
         self._sessions = False  # not computed yet; None = unknown
         self.session_err = ""
         self.pr_cache = {}
+        self.document_repos = None  # repos under ~/projects, listed once per run
+        self.document_blobs = {}    # document hash -> a repo under ~/projects holds it
         self._procs = False     # not read yet; None = unknown
         self.bundle_cache = {}
         self.apps_dir = os.environ.get("JANITOR_APPS") or "/Applications"
@@ -1554,7 +1798,21 @@ def run_rule(ctx, rule):
         ctx.bump(rule.name, "skip-census-unknown")
         ctx.log(rule.name, "", "skip", reason="the lsof census failed and this rule needs it")
         return
-    for parent in expand_parents(ctx, rule):
+    wanted = rule.listed(ctx) if rule.listed is not None else None
+    parents = expand_parents(ctx, rule)
+    if wanted is not None:
+        # ASK-7790: an orphan can be anywhere, and the reaper's manifest says
+        # where. Walk each recorded tree's parent too, not only the five
+        # configured ones. consider() still refuses one outside the roots.
+        seen = set(os.path.realpath(p) for p in parents)
+        for tree in sorted(wanted):
+            parent = os.path.dirname(tree)
+            real = os.path.realpath(parent)
+            if real in seen or not os.path.isdir(parent) or os.path.islink(parent):
+                continue
+            seen.add(real)
+            parents.append(parent)
+    for parent in parents:
         if rule.recursive:
             for root, dirs, files in os.walk(parent, followlinks=False):
                 for name in files:
@@ -1564,8 +1822,7 @@ def run_rule(ctx, rule):
             entries = sorted(os.listdir(parent))
         except OSError:
             continue
-        if rule.listed is not None:
-            wanted = rule.listed(ctx)
+        if wanted is not None:
             entries = [n for n in entries if os.path.realpath(os.path.join(parent, n)) in wanted]
         for name in entries:
             consider(ctx, rule, parent, os.path.join(parent, name))
