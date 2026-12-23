@@ -29,10 +29,10 @@ required_checks:
 required_reviews: []
 bypass_check: "python3 -m pytest -q q-system/.q-system/tests/test_close_paths.py"
 gate_lifecycle: regression
-depends_on: [road-02-filing-decision, road-14-one-light]
+depends_on: [road-02-filing-decision, road-14-one-light, road-27-session-lanes, road-29-ask-ledger]
 deliverables_count: 5
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-17 at=2026-12-23T00:34:18Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-17 at=2026-12-23T02:04:20Z -->
 
 # The close gate checks every close and only reports
 

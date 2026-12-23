@@ -20,10 +20,10 @@ required_checks:
 required_reviews: []
 bypass_check: "python3 -m pytest -q plugins/prd-os/skills/fable-discipline/scripts/test_fable_discipline_lint.py"
 gate_lifecycle: regression
-depends_on: [road-01-red-base, road-03-prdos-takes-tickets]
+depends_on: [road-01-red-base, road-03-prdos-takes-tickets, road-29-ask-ledger]
 deliverables_count: 3
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-23 at=2026-12-23T00:34:18Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-23 at=2026-12-23T02:04:20Z -->
 
 # A test cannot use the clock, the network or a live file unless it asks
 
