@@ -2886,9 +2886,14 @@ class PartsBesideASecret(LaneCase):
         self.assertEqual(len(self.left(lane)), 5, log_text(self.e.home))
 
     def test_every_part_of_a_ticket_folder_goes_in_one_run(self):
+        """A delete renews the ctime of the folder above. The clock stands one second past
+        the rule's day, so that new ctime reads as "put here just now"."""
         top = self.lane_with_secret(os.path.join(self.e.systmp, "ask7790-parts"))
         self.write(os.path.join(top, "more", "m.txt"), b"third")
-        rc, out = self.run_rule(self.module("ticket"), rule="systmp-ticket-scratch", ahead_h=30)
+        made = time.time()
+        time.sleep(2)
+        rc, out = self.run_rule(self.module("ticket"), rule="systmp-ticket-scratch",
+                                now=made + 86400 + 1)
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.left(top), self.STAY, log_text(self.e.home))
 
