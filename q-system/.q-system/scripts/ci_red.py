@@ -181,6 +181,21 @@ def _ci_redrive():
     return _CI_REDRIVE
 
 
+def is_ci_check(name: str) -> bool:
+    """True when a check name is real CI, not a review slot or a review gate.
+
+    ci-redrive owns the rules and they are imported, not copied: it is the one
+    place that decides what a red CI check is.
+    """
+    redrive = _ci_redrive()
+    return not (redrive.is_reviewer_slot(name) or redrive.is_review_gate(name))
+
+
+def record_ci_checks(rec: dict) -> list:
+    """The record's check names that are real CI, not a review slot or gate."""
+    return [n for n in record_checks(rec) if is_ci_check(n)]
+
+
 def any_ci_red(buckets: dict) -> bool:
     """True when any current CI check is failing or cancelled.
 
@@ -190,11 +205,7 @@ def any_ci_red(buckets: dict) -> bool:
     review gate are not CI (ci-redrive's rules, imported not copied), so neither
     a REQUEST CHANGES status nor p1-gate's P1 can hold a recovered record open.
     """
-    redrive = _ci_redrive()
-    is_slot = redrive.is_reviewer_slot
-    is_gate = redrive.is_review_gate
-    return any(bucket in ("fail", "cancel")
-               and not (is_slot(name) or is_gate(name))
+    return any(bucket in ("fail", "cancel") and is_ci_check(name)
                for name, bucket in buckets.items())
 
 
@@ -239,12 +250,13 @@ def rollup_buckets(rollup, failed_states, failed_conclusions) -> dict:
 
 
 def read_live(path: str, head: str, repo: str, pr):
-    """read(), but a record whose checks have all turned green is cleared and None.
+    """read(), but a record whose CI checks have all turned green is cleared and None.
 
     Clearing needs the whole head to be clear, not only the checks the record
     happened to name: a re-run can move the red to another check, and that head
     still must not be reviewed. The reviewer's own verdict slots and a required
-    review gate are not CI, so neither can hold a recovered record open.
+    review gate are not CI, so a record naming only those is not a CI-red record
+    at all, and neither can hold a recovered one open.
     """
     rec = read(path, head)
     if rec is None:
@@ -252,7 +264,11 @@ def read_live(path: str, head: str, repo: str, pr):
     buckets = current_buckets(repo, pr)
     if any_ci_red(buckets):
         return rec
-    if recovered(rec, buckets):
+    ci_names = record_ci_checks(rec)
+    if not ci_names:
+        clear(path)
+        return None
+    if all(buckets.get(n) in ("pass", "skipping") for n in ci_names):
         clear(path)
         return None
     return rec

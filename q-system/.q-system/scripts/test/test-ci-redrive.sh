@@ -326,7 +326,8 @@ REDRIVE="$REAL_REDRIVE"
 check "mutant killed: without the review-gate exclusion p1-gate IS offered" "$MRC" "0"
 
 CI_RED_UNDER_TEST="${CI_RED_UNDER_TEST:-$REPO_ROOT/q-system/.q-system/scripts/ci_red.py}"
-if CI_RED_UNDER_TEST="$CI_RED_UNDER_TEST" python3 - <<'PY'
+ci_red_contract_checks() {
+CI_RED_UNDER_TEST="$1" python3 - <<'PY'
 import importlib.util
 import os
 import sys
@@ -370,12 +371,79 @@ check("read_live keeps the record while the build is red",
       mod.read_live("/tmp/ci-red-record", "head", "assafkip/chief", 744), rec)
 check("a live red build clears nothing", cleared, [])
 
+# The producer shape: light_ci_state records every failing check except the
+# reviewer's own slots, so a p1-gate-only refusal writes a record naming p1-gate.
+gate_rec = {"pr": 744, "checks": ["p1-gate"], "check": "p1-gate",
+            "first_error": "P1 open"}
+cleared = []
+mod.read = lambda path, head: dict(gate_rec)
+mod.current_buckets = lambda repo, pr: {"validate": "pass", "p1-gate": "fail"}
+mod.clear = lambda path: cleared.append(path)
+check("a record naming only the review gate is not live CI",
+      mod.read_live("/tmp/ci-red-record", "head", "assafkip/chief", 744), None)
+check("the review-gate record is removed", cleared, ["/tmp/ci-red-record"])
+
+# A mixed record: the real build failure is green now, and the gate is still red.
+# The gate is not CI, so it cannot hold the recovered build-failure record open.
+mixed_rec = {"pr": 744, "checks": ["validate", "p1-gate"], "check": "validate",
+             "first_error": "old build failure"}
+cleared = []
+mod.read = lambda path, head: dict(mixed_rec)
+mod.current_buckets = lambda repo, pr: {"validate": "pass", "p1-gate": "fail"}
+mod.clear = lambda path: cleared.append(path)
+check("a recovered validate beside a red gate is not live CI",
+      mod.read_live("/tmp/ci-red-record", "head", "assafkip/chief", 744), None)
+check("the mixed record is removed once its CI check is green",
+      cleared, ["/tmp/ci-red-record"])
+
 if failures:
     print("\n".join("  " + failure for failure in failures))
     sys.exit(1)
 print("ci_red: the review gate is not CI at either reader")
 PY
-then ok "ci_red.any_ci_red and read_live apply the review-gate rule"; else bad "ci_red.any_ci_red and read_live apply the review-gate rule"; fi
+}
+if ci_red_contract_checks "$CI_RED_UNDER_TEST"; then
+  ok "ci_red.any_ci_red and read_live apply the review-gate rule"
+else
+  bad "ci_red.any_ci_red and read_live apply the review-gate rule"
+fi
+
+# --- mutants for the ci_red record rule ---------------------------------------
+# One per new decision point, each against this file's own ci_red contract
+# checks, which are the ones that must kill it. The mutations run against a copy
+# of ci_red.py beside a copy of ci-redrive.py, so they never touch the real file.
+MUT_CI_DIR="$TMP/mut-ci-red-record"
+mkdir -p "$MUT_CI_DIR"
+cp "$(dirname "$CI_RED_UNDER_TEST")/ci-redrive.py" "$MUT_CI_DIR/"
+
+python3 - "$CI_RED_UNDER_TEST" "$MUT_CI_DIR/ci_red.py" <<'PY'
+import sys
+src, dst = sys.argv[1:3]
+s = open(src).read()
+a = '''    redrive = _ci_redrive()
+    return not (redrive.is_reviewer_slot(name) or redrive.is_review_gate(name))
+'''
+assert s.count(a) == 1, "anchor"
+open(dst, "w").write(s.replace(a, '''    return True
+'''))
+PY
+MUT_OUT="$(ci_red_contract_checks "$MUT_CI_DIR/ci_red.py" 2>&1)"; MRC=$?
+check "mutant killed: treating the review gate as CI makes the ci_red checks fail" "$MRC" "1"
+contains "the any_ci_red mutant is caught by the gate check" \
+  "$MUT_OUT" "a review gate alone is not red CI"
+
+python3 - "$CI_RED_UNDER_TEST" "$MUT_CI_DIR/ci_red.py" <<'PY'
+import sys
+src, dst = sys.argv[1:3]
+s = open(src).read()
+a = '    return [n for n in record_checks(rec) if is_ci_check(n)]\n'
+assert s.count(a) == 1, "anchor"
+open(dst, "w").write(s.replace(a, '    return list(record_checks(rec))\n'))
+PY
+MUT_OUT="$(ci_red_contract_checks "$MUT_CI_DIR/ci_red.py" 2>&1)"; MRC=$?
+check "mutant killed: an unfiltered record keeps a review-gate record live" "$MRC" "1"
+contains "the record-filter mutant is caught by the producer-shaped record" \
+  "$MUT_OUT" "a record naming only the review gate is not live CI"
 
 # A third-party commit status is still real CI. The exclusion is the reviewer's
 # own two slots, not the whole StatusContext half of the rollup.
