@@ -908,7 +908,7 @@ PACER_ROUTE_EOF
 # already runs costs nothing extra and means the same thing the pass would find.
 #
 # ONLY A COUNT OF 0 IS REMEMBERED. "nothing ready (3 ready issue)" is a repo held
-# by its WIP ceiling or a hold that can lift any minute; skipping it for an hour
+# by a hold that can lift any minute; skipping it for an hour
 # would starve the busiest repo. The cost of the hour: a ticket made ready in an
 # empty repo waits up to EMPTY_REPO_TTL_S for its first pass.
 #
@@ -1055,7 +1055,7 @@ case "$LAST_BEAT" in ''|*[!0-9]*) LAST_BEAT="" ;; esac
 
 if [ -z "$LAST_BEAT" ]; then
   say "heartbeat: first beat on record"
-  page "kipi heartbeat: STARTED. The Linear loop is live and will check for ready issues every 15 min (no daily issue cap; live concurrency, the WIP ceiling and the usage stop bound it). Nothing to do."
+  page "kipi heartbeat: STARTED. The Linear loop is live and will check for ready issues every 15 min (no daily issue cap; live concurrency and the usage stop bound it). Nothing to do."
 else
   GAP=$(( (NOW_EPOCH - LAST_BEAT) / 60 ))
   if [ "$GAP" -ge "$GAP_MINUTES" ]; then
@@ -1113,7 +1113,8 @@ fi
 #      kipi/reviewer-approved, and the round cap holds per issue.
 #   3. Review rounds are load-bearing: unchanged, enforced per issue.
 #   4. The evidence gaps (sp-48688b24, sp-1d1ad606) were fixed long ago.
-# Still bounding the loop: live concurrency, one run per repo, the WIP ceiling of
+# Still bounding the loop: live concurrency, one run per repo and the lanes free;
+# no count of open PRs (RULE-2026-12-23-NOPRCOUNT). Until then it also named the ceiling of
 # 5 and the tick. Lower the cap only on measured evidence.
 #
 # THE 96 IS GONE TOO (ASK-7528, 2026-12-20). D28 lifted the cap by setting the
@@ -1677,7 +1678,7 @@ branch_refused_record() {  # branch_refused_record <issue> [repo-path]: the writ
     && mv -f "$tmp" "$BRANCH_REFUSED_FILE"
 }
 BRANCH_EXCLUDE="$(branch_refused_active)"
-[ -z "$BRANCH_EXCLUDE" ] || say "set aside for a day after a branch refusal, left out of the fresh pick and the WIP rework pick: $BRANCH_EXCLUDE (a redrive is kept off by its spent attempt, per PR head)"
+[ -z "$BRANCH_EXCLUDE" ] || say "set aside for a day after a branch refusal, left out of the fresh pick and the rework offer: $BRANCH_EXCLUDE (a redrive is kept off by its spent attempt, per PR head)"
 # --- END BRANCH REFUSAL EXIT ---
 
 # --- URGENT SLOT (ASK-3996, D25) ----------------------------------------------
@@ -2040,10 +2041,9 @@ NEXT="$(printf '%s' "$WORK_OUT" | grep -oE '\[dry\] would work ASK-[0-9]+' | gre
 # --- WIP-RELEASE-APPLY:BEGIN (ASK-3866, RULE-2026-11-07-A) -------------------
 # The pick above is a DRY run, and this loop never runs the worker with --apply
 # outside --issue: the round it launches is converge --issue, which never reaches
-# the WIP block. So a release the dry pick only NAMES would never happen, and
-# the 2026-11-07 deadlock (8 unmovable PRs over a ceiling of 5, "Starting
-# nothing" every tick) would come back with a better log line. When the dry pick
-# names one, this pass applies it: the worker counts and picks again from fresh
+# the open-PR block. So a release the dry pick only NAMES would never happen, and a
+# PR whose ticket is closed would stay open for good. When the dry pick
+# names one, this pass applies it: the worker picks again from fresh
 # state, releases at most one PR, and stops before its issue loop
 # (--release-only), so it starts no agent and spends no model call. Before the
 # red-CI redrive and the empty-NEXT exit, because the release matters most on
@@ -2055,7 +2055,7 @@ if printf '%s' "$WORK_OUT" | grep -qE '\[dry\] would release PR #[0-9]+'; then
   # release, or it recomputes the hold kinds without it and closes a different
   # PR than the log names (ASK-3993 follow-up, PR #651 round 2, major).
   REL_OUT="$(KIPI_PICK_EXCLUDE="$BRANCH_EXCLUDE" bash ./kipi work $WORK_ARGS --release-only --apply 2>&1)"; REL_RC=$?
-  say "WIP release pass (rc=$REL_RC): $(printf '%s\n' "$REL_OUT" | grep -E 'release PR #|WARN' | tail -3 | tr '\n' ' ')"
+  say "PR release pass (rc=$REL_RC): $(printf '%s\n' "$REL_OUT" | grep -E 'release PR #|WARN' | tail -3 | tr '\n' ' ')"
 fi
 # --- WIP-RELEASE-APPLY:END ---------------------------------------------------
 

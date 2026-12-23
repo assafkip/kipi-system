@@ -965,7 +965,7 @@ SKELETON_PROJECT="$(_facts_get skeleton_project)"
 REPO_ROUTES="$(_facts_json repo_routes)"
 export LOCAL_REPOS REGISTRY_OK SKELETON_PROJECT REPO_ROUTES
 
-# --- the open PRs, for the WIP ceiling (ASK-3826) ---------------------------
+# --- the open PRs, for the rework offer and the release (ASK-3826) ---------------------------
 # Counted BEFORE the pick because the picker below holds the board, and the
 # ceiling needs the board to judge each PR's ticket. One gh call, -q so an
 # empty answer means no open PRs (real gh prints nothing for an empty list
@@ -982,7 +982,7 @@ export LOCAL_REPOS REGISTRY_OK SKELETON_PROJECT REPO_ROUTES
 # pinned remote (kipi-dispatch.sh fleet_candidates).
 WIP_OWN_RC=""; WIP_OWN_PRS=""; WIP_GH_ERRLINE=""
 if [ -z "$ONLY_ISSUE" ] && [ -z "$TARGET_SLUG" ]; then
-  say "WIP: $TARGET_REPO has no GitHub slug, so its open PRs are not counted and the ceiling does not apply"
+  say "WIP: $TARGET_REPO has no GitHub slug, so its open PRs are not read: no rework is offered and none is closed"
 elif [ -z "$ONLY_ISSUE" ]; then
   # gh's own words are kept for the page (PR #613 review round 1, major 1:
   # 2>/dev/null left the operator "exited 1" and nothing else).
@@ -1593,11 +1593,12 @@ def pick_why(i):
         return STARTED_WHY
     return "started, named by --issue"
 
-# THE WIP CEILING (ASK-3826, RULE-2026-11-06-B). No WIP limit existed here:
-# 8 open sana/* PRs in kipi-system on 2026-11-06 while each tick started a new
-# issue. The rule is ported from chief/cloud_worker.py:66 to :75 (WIP_CAP 5,
-# added after 82 open sana/* PRs where no fire went back to one): at 5 open
-# fleet-own PRs in a repo, rework the oldest one that can move instead.
+# NO COUNT OF OPEN PRs HOLDS A TICKET OR CLOSES A PR (ASK-7444, founder 2026-12-23,
+# RULE-2026-12-23-NOPRCOUNT). A limit of 5 stood here from 2026-11-06: an agent set
+# the number. At 5 the worker started nothing new and closed one PR a tick, 26 closes
+# on 2026-12-22 and 12-23, 22 of them for "cap" or "lane", with the work unfinished.
+# What stays is the reason it was built (82 PRs nobody went back to): every pass
+# offers a PR that a round can move, beside the new tickets.
 # This half judges each PR by its TICKET, because only the picker holds the
 # board; the shell block before the issue loop judges the PR itself.
 #
@@ -1605,10 +1606,7 @@ def pick_why(i):
 # account, so the author cannot tell fleet from human. The worker and converge
 # open sana/<id> (linear-worker.sh BRANCH, converge.sh:123) and the lanes open
 # sana/<id>-<slug>; lessons/weekly-* and human branches are not fleet WIP.
-WIP_CEILING = 5
 OWN_PREFIX = "sana/"
-# A walk bound, as in chief (MAX_WALK): each candidate may cost two Linear reads.
-WIP_WALK = 10
 by_ident = {i["identifier"]: i for i in issues}
 
 
@@ -1656,8 +1654,8 @@ def ticket_is_live(i):
     # inside the lane window, or a worker claim on its tree is live. The same two
     # predicates ls.started_hold_reason asks, called directly so the kind never
     # rests on that function prose. A PR in this state is never released, not even
-    # by the backstop: on a ceiling of old PRs, converge reworking one of them
-    # holds a live claim, and closing it mid-run would throw away that round.
+    # when its ticket is done: converge reworking it holds a live claim, and closing
+    # it mid-run would throw away that round.
     # An unreadable start stamp reads live here: a PR is never closed on a guess.
     if ls._parse_stamp(i.get("startedAt")) is None:
         return True
@@ -1669,8 +1667,7 @@ def live_evidence(i, stamp_counts=True):
     # ticket now: a start stamp that parses and is inside the lane window, a
     # lane-mark.py marker, or a live worker claim. Else "". The WIP walk asks
     # this, not ticket_is_live (PR #671 round 1, major): an unreadable stamp reads
-    # live forever, so a PR on it would sit outside the count and outside every
-    # exit for good. The prose is what the run log names for a left-out PR.
+    # live forever, so a PR on it would sit outside every exit for good. The prose is what the run log names for a left-out PR.
     # stamp_counts False skips the stamp: live_ticket passes it for a ticket the
     # fleet itself ran, whose fresh stamp is the worker own start.
     began = ls._parse_stamp(i.get("startedAt"))
@@ -1697,8 +1694,8 @@ def live_ticket(ident, worker_issue):
     # THE WORKER OWN START IS NOT A LANE (PR #692 round 1, major). Linear moves a
     # ticket to In Progress when the worker branch or PR appears (BACK TO BACKLOG
     # below), so every PR the worker pushed in the last day has a fresh stamp.
-    # Read as lane evidence, round 1 counted five such PRs as 0 and a sixth issue
-    # started: the ceiling held for nobody. On a worker branch (sana/<id>) whose
+    # Read as lane evidence, the worker would never offer its own PRs for a day.
+    # On a worker branch (sana/<id>) whose
     # ticket has a row in the attempts ledger, the fleet ran it, so the stamp is
     # the worker own and only a lane marker or a live claim leaves the PR out.
     # ls.worker_history is the proof started_hold_reason uses to tell a fleet-run
@@ -1708,11 +1705,10 @@ def live_ticket(ident, worker_issue):
     #
     # ONLY A READ THAT FOUND NO ROW MEANS A LANE (PR #692 round 2, major). The
     # first form asked for "" (a row), so an absent, unreadable or non-object
-    # ledger read as "never ran" and the worker own pile left the count again.
+    # ledger read as "never ran" and the worker own PRs were never offered again.
     # worker_history says "no worker history" only after it read the ledger and
     # found no row; its other answers are read failures and prove nothing, so
-    # they count the PR, the way the ceiling read before ASK-4111. Ceiling cases
-    # 10 and 12-corrupt pin this prefix from both sides.
+    # they leave the PR in the walk.
     if not ident:
         return ""
     fleet_ran = bool(worker_issue) and not ls.worker_history(state_dir, ident).startswith("no worker history")
@@ -1744,12 +1740,10 @@ def refusal(i):
         # NOT LIVE HERE, WHATEVER THE STAMP SAYS (ASK-4068, PR #671 delta major). The
         # WIP walk already left out every ticket with positive evidence (ASK-4111).
         # What is left is a stale start, or a stamp that cannot be read. The second used to
-        # read as ticket-live, which has no backstop, so such a PR left the ceiling
-        # by no coded exit while the run log said the wait ends on its own. It is
-        # ticket-held now: it waits, and the backstop takes it past the age bar,
-        # with a page. Lanes keep their own rule (lane_hold).
+        # read as ticket-live, which nothing ends. It is ticket-held now: it waits, and
+        # pr-owner.py moves the PR by its age. Lanes keep their own rule (lane_hold).
         if ls._parse_stamp(i.get("startedAt")) is None:
-            return hold("ticket-held", "ticket held: its start stamp cannot be read, so nothing shows anyone is on it; the backstop takes it past the age bar")
+            return hold("ticket-held", "ticket held: its start stamp cannot be read, so nothing shows anyone is on it; pr-owner.py moves the PR by its age")
         return hold("ticket-held", "ticket held: " + (started_hold(i) or "not released"))
     name = "ticket is " + (i["state"].get("name") or i["state"]["type"])
     if i["state"]["type"] in ("completed", "canceled"):
@@ -1794,12 +1788,10 @@ LANE_WHY = "lane branch, the worker commits only onto sana/<id>, so it cannot re
 
 
 def lane_hold(ident):
-    # A LIVE LANE IS NEVER RELEASED. The orchestrator moves a lane ticket to In
-    # Progress by hand when the lane starts (linear-sync.py STARTED_STALE_HOURS),
-    # and on 2026-11-07 three supervised lanes were finishing PRs while the
-    # ceiling held. Closing one of those mid-review is the lane race of
-    # ASK-3826 trap 1 with a worse outcome, so a lane ticket started inside the
-    # same window is held. A lane on a closed or missing ticket takes that exit.
+    # A LIVE LANE IS NEVER CLOSED. The orchestrator moves a lane ticket to In
+    # Progress by hand when the lane starts (linear-sync.py STARTED_STALE_HOURS), so
+    # a lane ticket started inside that window is held. A lane on a closed ticket
+    # takes that exit.
     # Since ASK-4111 the WIP walk leaves out a lane with live evidence before
     # this runs, so the lane-live kind here is a started ticket whose start stamp
     # cannot be read: ticket_is_live reads that as live, never a close on a guess.
@@ -1816,7 +1808,7 @@ def lane_hold(ident):
 
 wip = {"asked": False}
 if os.environ.get("WIP_OWN_RC", "") != "":
-    wip = {"asked": True, "ceiling": WIP_CEILING, "known": True, "error": ""}
+    wip = {"asked": True, "known": True, "error": ""}
     rows = []
     if os.environ.get("WIP_OWN_RC") != "0":
         wip["error"] = "gh pr list exited " + os.environ.get("WIP_OWN_RC", "?")
@@ -1835,28 +1827,30 @@ if os.environ.get("WIP_OWN_RC", "") != "":
         # The ticket a release comments on: the worker issue, or the lane ticket.
         r["ticket"] = r["issue"] or lane_branch_issue(r["branch"])
         r["live"] = live_ticket(r["ticket"], r["issue"])
-    # ONLY PRs A WORKER ROUND COULD OWN COUNT (ASK-4111). 16 of 34 kipi-system
-    # runs from 2026-11-02 to 2026-11-09 started nothing over a median of 11 open
-    # sana/ PRs, and at 01:07:45Z all 12 were lane work with a live ticket: no
-    # worker round could move one, so the ceiling held for PRs nobody here owned.
-    # A PR whose ticket has live evidence is left out of the count, never judged
-    # and never a release candidate; the release loop skips it before any kind
-    # (see LIVE FIRST there). The ceiling of 5 still holds for the rest.
-    counted = [r for r in own if not r["live"]]
+    # A PR WHOSE TICKET HAS LIVE EVIDENCE IS LEFT ALONE (ASK-4111): never judged,
+    # never offered, never closed. Every other one is judged on every pass, all of
+    # them: a walk bound of 10 stood here and hid the 11th PR for good.
     wip["known"] = not wip["error"]
-    wip["count"] = len(counted)
-    wip["lane_live"] = len(own) - len(counted)
-    wip["at_ceiling"] = wip["known"] and wip["count"] >= WIP_CEILING
-    walked = 0
+    wip["count"] = sum(1 for r in own if not r["live"])
+    wip["lane_live"] = len(own) - wip["count"]
+    # A rework round of this repo running now: the shell then puts new tickets first.
+    # A run whose claim is OLDER than its PR is a new build that opened it, not a
+    # rework: counted as one, a busy repo would never offer its old PRs again.
+    def reworking(r):
+        if not (r["issue"] and ls.live_claim(os.path.join(state_dir, "worktrees"), r["issue"])):
+            return False
+        try:
+            with open(os.path.join(state_dir, "worktrees", r["issue"].lower(), ".linear-claims.json"), encoding="utf-8") as fh:
+                return str(json.load(fh).get("acquired_at") or "") > r["created_at"]
+        except (OSError, ValueError, AttributeError):
+            return False
+    wip["rework_live"] = any(reworking(r) for r in own)
     for r in own:
-        if r["live"] or not wip["at_ceiling"]:
+        if r["live"] or not wip["known"]:
             r["kind"], r["hold"] = "", ""
         elif not r["issue"]:
             r["kind"], r["hold"] = lane_hold(r["ticket"])
-        elif walked >= WIP_WALK:
-            r["kind"], r["hold"] = hold("walk", "not checked, past the first " + str(WIP_WALK) + " candidates")
         else:
-            walked += 1
             r["kind"], r["hold"] = rework_hold(r["issue"], r["url"])
         r["state"] = ((by_ident.get(r["ticket"]) or {}).get("state") or {}).get("type") or "-"
     wip["own"] = own
@@ -2290,14 +2284,13 @@ if [ "${EXPIRED_PARKS:-0}" != "0" ] && [ -z "$ONLY_ISSUE" ] && [ "${WIP_OWN_RC:-
   say "worker: $EXPIRED_PARKS issue(s) parked past the review date sort last: worked after every live ticket (D32; first ids: $EXPIRED_IDS)"
 fi
 
-# AN EMPTY QUEUE DOES NOT END THE RUN WHILE THE CEILING HOLDS (PR #613 review
-# round 1, major 2). The WIP block sits below this line, so with nothing ready
-# it never ran: the oldest movable own PR waited on DoR inflow and the log said
-# "nothing ready" over a pile at the ceiling, which is "no fire went back to
-# one" again. An uncounted pile gets through for its page too.
+# AN EMPTY QUEUE DOES NOT END THE RUN WHILE A PR MAY MOVE (PR #613 review round 1,
+# major 2). The PR block sits below this line, so with nothing ready it never ran
+# and the oldest movable own PR waited on new tickets. An unread list gets through
+# for its page too.
 read -r WIP_HOLDS WIP_COUNTED <<<"$(printf '%s' "$PICKED" | python3 -c 'import json,sys
 w = json.load(sys.stdin).get("wip") or {}
-holds = w.get("asked") and (w.get("at_ceiling") or not w.get("known"))
+holds = w.get("asked") and (w.get("count") or not w.get("known"))
 print("1" if holds else "0", "1" if w.get("asked") and w.get("known") else "0")' 2>/dev/null)"
 # A COUNTED PILE ENDS A COUNT OUTAGE. Released here, above the early exit, so
 # a good count re-arms the page whether or not anything is ready; the page
@@ -2892,7 +2885,7 @@ for _stale in "$STATE_DIR"/linear-worker-env-halt.* "$STATE_DIR"/linear-worker-r
   kill -0 "$_pid" 2>/dev/null || rm -f "$_stale" 2>/dev/null || true
 done
 
-# --- THE WIP CEILING, PR HALF (ASK-3826, RULE-2026-11-06-B) -----------------
+# --- WHICH OPEN PR A ROUND CAN MOVE, PR HALF (ASK-3826) ----------------------
 # The picker judged each open fleet-own PR by its TICKET (the ASK-3825 rule,
 # inside ready()). This judges the PR: would one worker round on it change
 # anything? Each check is a decision the issue loop below already makes about
@@ -2910,9 +2903,6 @@ done
 #               #543, #559, #584, #606, #609 at 3 of 3.
 #   the gate    rework_gate: 10 approved at its head and 20 never reviewed have
 #               nothing to rework; 30 and 40 are rounds until their caps spend.
-# WHEN NOTHING CAN MOVE, NOTHING STARTS. The ceiling means stop starting new
-# work, so falling back to a fresh issue would be the defect this ports out of
-# chief. The run names the count and the consumer instead.
 # A constant: pr-review-agent.sh no longer reads KIPI_REVIEW_MAX_ROUNDS (ASK-6627), so a
 # worker that still read it would call a PR open that the reviewer refuses.
 REVIEW_MAX_ROUNDS=3
@@ -3036,9 +3026,7 @@ PY
 # review cap is caught earlier in wip_move_why as kind cap; what reaches gate 20
 # with a ladder owner is a codex-engine cap, an escalation, a cap-out or a held
 # ticket, and it was named "the reviewer redrive owns it" while cap-ladder.py
-# owned it (ASK-5844). The KIND stays unreviewed
-# (exit: wait): only the owner named was wrong, and kind cap would close-requeue
-# a PR the ladder is about to act on.
+# owned it (ASK-5844). The KIND stays unreviewed: only the owner named was wrong.
 unreviewed_reason() {
   local owner
   owner="$(ladder_owner_why "$1" "$2")"
@@ -3096,14 +3084,28 @@ approved_conflict_why() {
   # Code 30 already excludes a moved head (40), so no second sha compare here.
   rework_gate "$verdict" "$merge" "$reviewed" "$current" >/dev/null || g=$?
   [ "$g" = "30" ] || return 1
-  printf 'approved|approved at its head %s (%s) but %s; pr-restack.py, a worker rebase round or cap-ladder.py at the conflict cap moves it, never a WIP close' \
+  printf 'approved|approved at its head %s (%s) but %s; pr-restack.py, a worker rebase round or cap-ladder.py at the conflict cap moves it' \
     "${current:0:7}" "$verdict" "$merge"
 }
 
+# restack_conflicted <pr>: rc 0 when pr-owner.py's free merge of main hit a text
+# conflict at this PR's head. Its restack_next() then names the worker's rebase round
+# as the next step, and until ASK-7444 no pick ever offered that round.
+restack_conflicted() {
+  python3 - "${KIPI_PR_OWNER_STATE:-$HOME/.local/state/kipi/pr-owner/state.json}" "$TARGET_SLUG#$1" "$(pr_head_sha "$1")" <<'RESTACK'
+import json, sys
+try:
+    row = json.load(open(sys.argv[1], encoding="utf-8"))["restacks"][sys.argv[2]]
+    sys.exit(0 if row["outcome"] == "conflicted" and row["head"] == sys.argv[3] else 1)
+except (OSError, ValueError, KeyError, TypeError):
+    sys.exit(1)
+RESTACK
+}
+
 wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, else "<kind>|<why>"
-  local issue="$1" pr="$2" n rounds=0 f rec verdict latest merge reviewed current gate
+  local issue="$1" pr="$2" n rounds=0 f rec verdict latest merge reviewed current gate ap
   approved_head_why "$pr" && return 0
-  approved_conflict_why "$pr" && return 0
+  ap="$(approved_conflict_why "$pr")" && ! restack_conflicted "$pr" && { printf '%s' "$ap"; return 0; }
   n="$(attempts_for "$issue")"
   if [ "$n" -ge "$MAX_ATTEMPTS" ]; then
     printf 'attempts|%s/%s attempts spent, terminal' "$n" "$MAX_ATTEMPTS"; return 0
@@ -3134,8 +3136,7 @@ wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, 
   fi
   # THE LADDER'S RAISE IS PART OF THE ALLOWANCE (PR #1225 round 2): the successor the ladder opens
   # inherits the work's rounds and carries a one-shot raise for exactly one more. Without asking
-  # the reviewer's own `allow`, this classed it `cap` and close-requeue closed it before the
-  # round the ladder paid for ran. `allow` returns 3 unless a valid, unspent raise exists.
+  # the reviewer's own `allow`, this classed it `cap` before the round the ladder paid for ran. `allow` returns 3 unless a valid, unspent raise exists.
   # (Spelled with -gt: test-worker-wip-ceiling.sh mutant 9c anchors on the one `-ge` cap compare
   # below and asserts it occurs exactly once.)
   if [ "$rounds" -gt "$((REVIEW_MAX_ROUNDS - 1))" ]; then
@@ -3145,6 +3146,7 @@ wip_move_why() {  # wip_move_why <issue> <pr> -> "" when a round would move it, 
     [ "$_al" -gt "$rounds" ] && rounds=0
   fi
   if [ "$rounds" -ge "$REVIEW_MAX_ROUNDS" ]; then
+    [ -n "$ap" ] && { printf '%s' "$ap"; return 0; }   # a rebase round would push a head nobody may review
     printf 'cap|at the review round cap (%s of %s usable rounds), so a push gets no new review' "$rounds" "$REVIEW_MAX_ROUNDS"; return 0
   fi
   # The gate's inputs, read the way the issue loop reads them for EXISTING_PR.
@@ -3311,34 +3313,17 @@ print(mod.lane_marker(sys.argv[2]) or "")' "$SYNC" "$issue" 2>/dev/null)" || lan
   return 0
 }
 
-# --- THE WIP RELEASE (ASK-3866, RULE-2026-11-07-A) ---------------------------
-# THE CEILING WAS HALF A PATTERN. chief pairs WIP_CAP 5 with a drain (LGTM
-# closes a PR idle 14 days, branch kept, issue back to the queue). ASK-3826
-# ported the stop and wrote the exit as a ticket name, and no tracked code
-# closed a PR. Measured 2026-11-07: 9 open own PRs in kipi-system, 1 movable;
-# after it, 8 that no round could move held the ceiling of 5, and every tick
-# printed "Starting nothing" and paged no one. The orchestrator cleared it by
-# closing 5 PRs by hand. RCA: q-system/output/rca/rca-worker-wip-deadlock-2026-11-07.md.
-#
-# So every tick at the ceiling now releases ONE passed-over PR, oldest first,
-# through the exit its hold kind names in ONE table (terminal-states.json,
-# wip_release.kinds; this block is its one reader):
-#   close-requeue  close it (last FINDINGS block in the comment), keep the
-#                  branch, ticket back to Backlog with "resume from branch X at
-#                  sha Y", one attempt charged. The attempt budget is what bounds
-#                  rounds across PRs: the closed PR keeps its review records, so
-#                  its own cap is never reset.
-#   close-comment  close it, keep the branch, one comment on the ticket.
-#   wait           no direct exit: a named consumer with an expiry owns it. The
-#                  backstop below covers it once it outlives the age bar, unless
-#                  its row says backstop false (someone may be on it now).
-# A kind with no row is treated as wait, so a hold nobody listed still reaches
-# the backstop; test-worker-wip-liveness.sh L11 lints that every kind has a row.
-# NEVER --delete-branch and never a review-record write: a release is undone by
-# reopening the PR.
+# --- THE OPEN PRs OF THIS REPO (ASK-3866, RULE-2026-11-07-A, ASK-7444) -------
+# Every pass does two things with them, whatever their number:
+#   1. OFFER one PR a worker round can move, oldest first, beside the new tickets.
+#   2. CLOSE one PR whose ticket is done or canceled. No other kind closes here.
+# Every other kind waits on the mover its row names in ONE table
+# (terminal-states.json, wip_release.kinds; this block is its one reader): cap-ladder,
+# the redrives, the reviewer, auto-merge, and pr-owner.py, which takes every open PR
+# by age, hourly. A kind with no row waits, and test-worker-wip-liveness.sh L11 fails.
+# NEVER --delete-branch and never a review-record write: reopening the PR undoes it.
 WIP_EXITS_FILE="$SCRIPT_DIR/../terminal-states.json"
-WIP_EXITS=""
-wip_exit_rows() {  # kind<TAB>exit<TAB>backstop, one line per row of the table
+wip_exit_rows() {  # kind<TAB>exit, one line per row of the table
   python3 - "$WIP_EXITS_FILE" <<'PY' 2>/dev/null
 import json, sys
 try:
@@ -3346,130 +3331,29 @@ try:
 except Exception:
     raise SystemExit(0)
 for kind, row in rows.items():
-    print("\t".join([kind, str(row.get("exit") or ""), "1" if row.get("backstop", True) else "0"]))
+    print(kind + "\t" + str(row.get("exit") or ""))
 PY
 }
-wip_exit_for() {  # wip_exit_for <kind> -> "<exit> <backstop>"; "wait 1" when no row
-  local got
-  got="$(printf '%s\n' "$WIP_EXITS" | awk -F'\t' -v k="$1" '$1 == k { print $2 " " $3; exit }')"
-  printf '%s' "${got:-wait 1}"
-}
 
-# THE BACKSTOP AGE BAR: the larger of 10 x the p85 merged cycle time of own PRs
-# and 3 days. 3 days because the merged sana/ PRs since 2026-10-24 had a max
-# cycle time of 2.99 days, and no PR older than that ever merged. The p85 is
-# work_item_age.py tail_seconds (one percentile definition, nearest rank, at
-# least MIN_MERGED merges) fed the PR instrument, created to merged, because the
-# age it is compared with is a PR age from the same createdAt field. Any failure
-# answers the floor.
-WIP_BACKSTOP_FLOOR_S=259200
-wip_backstop_bar() {
-  local merged
-  # shellcheck disable=SC2086  # unquoted on purpose: empty must expand to nothing
-  merged="$(gh pr list $KIPI_GH_REPO_ARGS --state merged --limit 100 \
-    --json headRefName,createdAt,mergedAt -q '.[] | [.headRefName, .createdAt, .mergedAt] | @tsv' 2>/dev/null </dev/null)"
-  WIP_MERGED="$merged" python3 - "$SCRIPT_DIR/../../../plugins/kipi-dsse/scripts" "$WIP_BACKSTOP_FLOOR_S" <<'PY' 2>/dev/null \
-    || printf '%s' "$WIP_BACKSTOP_FLOOR_S"
-import os, sys
-floor = int(sys.argv[2])
-sys.path.insert(0, sys.argv[1])
-try:
-    import work_item_age as wia
-except Exception:
-    print(floor); raise SystemExit(0)
-items, receipts = [], []
-for n, line in enumerate((os.environ.get("WIP_MERGED") or "").splitlines()):
-    parts = line.split("\t")
-    if len(parts) != 3 or not parts[0].startswith("sana/"):
-        continue
-    items.append({"id": str(n), "status": "closed", "at": wia._ts(parts[1])})
-    receipts.append({"issue_id": str(n), "closed_at": parts[2]})
-tail, _count = wia.tail_seconds(items, receipts)
-print(max(floor, int(10 * tail)) if tail else floor)
-PY
-}
-# The timestamp goes in through the environment, not argv: with `pass' "$1"` on
-# the line after `except Exception:`, validate-separation.py read the pair as a
-# label and a dollar amount, and the propagation leak gate aborted the fleet
-# updater on a "pricing" fact (test-updater-arms-new-jobs.py, PR #629 validate).
-iso_age_s() {  # iso_age_s <2026-11-07T12:00:00Z> -> seconds since then, or "" when unreadable
-  WIP_ISO="$1" python3 -c 'import os,datetime as d
-try:
-    t = d.datetime.strptime(os.environ["WIP_ISO"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=d.timezone.utc)
-    print(int((d.datetime.now(d.timezone.utc) - t).total_seconds()))
-except Exception:
-    pass' 2>/dev/null
-}
-
-wip_release() {  # wip_release <pr> <ticket> <kind> <exit> <branch> <state> <why> <created> [backstop]
-  local pr="$1" ticket="$2" kind="$3" exit="$4" branch="$5" state="$6" why="$7" created="$8" mode="${9:-}"
-  local label words sha f findings body line old out rc=0
-  label="$kind"; [ "$mode" = "backstop" ] && label="backstop: $kind"
-  if [ "$exit" = "close-requeue" ]; then
-    words="close it with its last FINDINGS block, keep branch $branch, requeue $ticket and charge one attempt"
-  else
-    words="close it, keep branch $branch, comment on $ticket"
-  fi
-  [ "$mode" = "backstop" ] && words="$words, page once"
+wip_release() {  # wip_release <pr> <ticket> <kind> <branch> <why>
+  local pr="$1" ticket="$2" kind="$3" branch="$4" why="$5" sha line out
   # A DRY RUN STAYS DRY: kipi-dispatch.sh greps this line and applies it with
   # --release-only --apply (its WIP-RELEASE-APPLY block).
   if [ "$APPLY" != "1" ]; then
-    say "[dry] would release PR #$pr ($label): $words"
+    say "[dry] would release PR #$pr ($kind): close it, keep branch $branch, comment on $ticket"
     return 0
   fi
   sha="$(pr_head_sha "$pr")"
-  # The newest review that HAS a findings block: the reviewer writes its .md
-  # empty first, so the newest file can be a review still in flight.
-  findings=""
-  while IFS= read -r f; do
-    { [ -n "$f" ] && grep -q '^FINDINGS:' "$f" 2>/dev/null; } || continue
-    findings="$(awk '/^FINDINGS:/{on=1} on{print} /^END FINDINGS/{if(on) exit}' "$f" | head -60)"
-    break
-  done < <(review_mds_newest_first "$REVIEWS_DIR" "$TARGET_SLUG" "$pr")
-  body="Closed by the fleet worker WIP release (ASK-3866, RULE-2026-11-07-A). $WIP_COUNT open own PRs hold the ceiling of $WIP_CEIL, and no worker round can move this one.
-
-Kind: $label. $why
-
-Branch $branch is kept at ${sha:-its last head}. Nothing was deleted. Reopen this PR to undo."
-  [ "$exit" = "close-requeue" ] && body="$body
-$ticket goes back to Backlog with one attempt charged. Resume from branch $branch at ${sha:-its last head}."
-  body="$body
-
-Last review findings:
-${findings:-(no FINDINGS block recorded for this PR)}"
   # shellcheck disable=SC2086  # unquoted on purpose: empty must expand to nothing
-  if ! gh pr close "$pr" $KIPI_GH_REPO_ARGS --comment "$body" >/dev/null 2>>"$LOG" </dev/null; then
-    say "WARN: WIP release could not close PR #$pr ($label); it stays open and counted, and the next tick tries again (see $LOG)"
+  if ! gh pr close "$pr" $KIPI_GH_REPO_ARGS --comment "Closed by the fleet worker (ASK-3866): its ticket is closed. $why
+
+Branch $branch is kept at ${sha:-its last head}. Nothing was deleted. Reopen this PR to undo." >/dev/null 2>>"$LOG" </dev/null; then
+    say "WARN: could not close PR #$pr ($kind); it stays open, and the next tick tries again (see $LOG)"
     return 1
   fi
-  say "release PR #$pr ($label): closed, branch $branch kept at ${sha:-an unknown head}"
-  if [ "$ticket" = "-" ]; then
-    say "release PR #$pr: its branch names no ticket, so there is no ticket to comment on"
-    return 0
-  fi
-  # RESUME FIRST: linear-sync.py requeue cuts its reason at 300 characters.
-  line="PR #$pr was closed by the WIP release ($label: $why). Branch $branch is kept at ${sha:-its last head}; reopen the PR to undo."
-  [ "$exit" = "close-requeue" ] && line="Resume from branch $branch at ${sha:-its last head}. $line"
-  # ONE ATTEMPTS-LEDGER ROW, through the one writer. A requeue kind charges the
-  # attempt (the bound across PRs); the old reason rides along so a third
-  # attempt does not lose the diagnosis of the first two.
-  if [ "$exit" = "close-requeue" ]; then
-    old="$(python3 "$LEDGER" "$ATTEMPTS" get "$ticket" why "" 2>/dev/null </dev/null)"
-    bump_attempt "$ticket" "$(printf '%s' "$line${old:+ Before: $old}" | cut -c1-300)" </dev/null \
-      || say "WARN: $ticket: the attempt for the release of PR #$pr was not recorded"
-  else
-    python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ticket" "wip_released_pr$pr" >/dev/null 2>&1 </dev/null; rc=$?
-    if [ "$mode" = "backstop" ] && [ "$rc" = "0" ]; then
-      bash "$NOTIFY" "kipi worker: WIP backstop released PR #$pr in $WIP_WHERE ($kind: $why; open since $created, past the age bar). No exit-table row releases this kind, so classify it: add a row to terminal-states.json wip_release.kinds. The branch is kept; reopen the PR to undo. One page per PR." 2>/dev/null || true
-    fi
-  fi
-  # ONE LINEAR COMMENT. A started ticket goes back to Backlog through the one
-  # state writer, whose single line is the comment; anything else gets a note.
-  if [ "$state" = "started" ] && { [ "$exit" = "close-requeue" ] || [ "$mode" = "backstop" ]; }; then
-    out="$(python3 "$SYNC" requeue "$ticket" --exit wip-release --why "$line" --agent "$AGENT" 2>&1 </dev/null)"; rc=$?
-    say "$ticket: ${out:-requeue printed nothing}"
-    [ "$rc" = "0" ] && return 0
-  fi
+  say "release PR #$pr ($kind): closed, branch $branch kept at ${sha:-an unknown head}"
+  python3 "$LEDGER" "$ATTEMPTS" claim-flag "$ticket" "wip_released_pr$pr" >/dev/null 2>&1 </dev/null || true
+  line="PR #$pr was closed because this ticket is closed ($why). Branch $branch is kept at ${sha:-its last head}; reopen the PR to undo."
   out="$(python3 "$SYNC" progress "$ticket" "$line" --agent "$AGENT" 2>&1 </dev/null)" \
     || say "WARN: $ticket: the release comment did not post: $(printf '%s\n' "$out" | tail -1)"
   return 0
@@ -3482,49 +3366,43 @@ w = json.load(sys.stdin).get("wip") or {}
 if not w.get("asked"):
     raise SystemExit(0)
 clean = lambda v: " ".join(str(v).split()) or "-"
-print("\t".join(["meta", clean(w.get("known")), clean(w.get("at_ceiling")),
-                 clean(w.get("count", 0)), clean(w.get("ceiling", 5)), clean(w.get("error") or "-"),
-                 clean(w.get("lane_live", 0))]))
+print("\t".join(["meta", clean(w.get("known")), clean(w.get("count", 0)), clean(w.get("error") or "-"),
+                 clean(w.get("lane_live", 0)), "1" if w.get("rework_live") else "0"]))
 for r in w.get("own") or []:
     print("\t".join(["pr", clean(r["pr"]), clean(r.get("issue") or "-"), clean(r.get("state") or "-"),
                      clean(r["branch"]), clean(r.get("kind") or "-"), clean(r.get("ticket") or "-"),
                      clean(r.get("created_at") or "-"), clean(r.get("hold") or "-"),
                      clean(r.get("live") or "-")]))
 ' 2>/dev/null)"
-WIP_REPLACE=0; WIP_FEED=""
+WIP_REPLACE=0; WIP_FEED=""; WIP_FRONT=1
 if [ -n "$WIP_ROWS" ]; then
-  IFS=$'\t' read -r _wk WIP_KNOWN WIP_AT WIP_COUNT WIP_CEIL WIP_ERR WIP_LIVE <<<"$(printf '%s\n' "$WIP_ROWS" | head -1)"
+  IFS=$'\t' read -r _wk WIP_KNOWN WIP_COUNT WIP_ERR WIP_LIVE WIP_REWORK_LIVE <<<"$(printf '%s\n' "$WIP_ROWS" | head -1)"
   WIP_WHERE="${TARGET_SLUG:-$REPO_PROJECT}"
-  # The PRs left out as lane-live (ASK-4111), oldest first, each with the
-  # evidence that left it out: column 10 of a pr row.
-  WIP_LIVE_SAID="${WIP_LIVE:-0} more left out as lane-live"
-  WIP_LIVE_LIST="$(printf '%s\n' "$WIP_ROWS" | awk -F'\t' '$1 == "pr" && $10 != "-" {
-    label = ($3 == "-") ? "#" $2 " (" $5 ")" : "#" $2 " (" $3 ")"
-    out = out (out == "" ? "" : "; ") label ": " $10
-  } END { print out }')"
   if [ "$WIP_KNOWN" != "True" ]; then
-    say "WIP ceiling: could not count the open own PRs in $WIP_WHERE ($WIP_ERR). Starting nothing this run: an uncounted pile is not a pile under the ceiling."
-    # A STOP NOBODY IS TOLD ABOUT IS A SILENT HALT (PR #613 review round 1,
-    # major 1). This branch starts nothing in this repo on every tick while gh
-    # cannot answer, so it pages, ONCE per outage: the same claim the runner
-    # outages use, taken over after a day so a long outage is re-announced
-    # daily, released above by the first good count. gh's own line goes to the
-    # page and the log, never to stdout: kipi-dispatch.sh greps this run's
-    # stdout for "authentication" to call LINEAR down, and gh says that word.
-    [ -n "$WIP_GH_ERRLINE" ] && echo "$(TS) WIP ceiling: gh said: $WIP_GH_ERRLINE" >> "$LOG"
+    # AN OUTAGE, NOT A COUNT. gh cannot answer, so a build could open no PR, and the
+    # expired-park rule cannot see which tickets have one. It pages ONCE per outage
+    # (PR #613 review round 1, major 1), taken over after a day, released above by
+    # the first good read. gh's own line goes to the page and the log, never to
+    # stdout: kipi-dispatch.sh greps this run's stdout for "authentication".
+    say "open PRs: could not list the open own PRs in $WIP_WHERE ($WIP_ERR). GitHub does not answer, so nothing starts this run."
+    [ -n "$WIP_GH_ERRLINE" ] && echo "$(TS) open PRs: gh said: $WIP_GH_ERRLINE" >> "$LOG"
     if env_alert_claim "$WIP_COUNT_CLAIM" "$ENV_OUTAGE_MAX_AGE"; then
-      bash "$NOTIFY" "kipi worker: could not count the open PRs in $WIP_WHERE ($WIP_ERR${WIP_GH_ERRLINE:+; gh said: $WIP_GH_ERRLINE}), so the WIP ceiling cannot be checked and the worker starts no new issue there until it can. Do: run gh pr list -R $WIP_WHERE --state open by hand and fix the gh login or wait out the GitHub outage. One page per outage." 2>/dev/null || true
+      bash "$NOTIFY" "kipi worker: could not list the open PRs in $WIP_WHERE ($WIP_ERR${WIP_GH_ERRLINE:+; gh said: $WIP_GH_ERRLINE}), so the worker starts nothing there until GitHub answers. Do: run gh pr list -R $WIP_WHERE --state open by hand and fix the gh login or wait out the GitHub outage. One page per outage." 2>/dev/null || true
     fi
     WIP_REPLACE=1
-  elif [ "$WIP_AT" != "True" ]; then
-    say "WIP: $WIP_COUNT open own PRs in $WIP_WHERE, $WIP_LIVE_SAID (ceiling $WIP_CEIL)"
-    [ -n "$WIP_LIVE_LIST" ] && say "WIP: left out as lane-live: $WIP_LIVE_LIST"
-    # AN APPROVED, ARMED PR NEEDS NO RUN (ASK-7806). Under the ceiling the pick took
-    # its ticket like any other, and the run then skipped at gate 10: 9 converge runs
-    # in 24h on 2026-12-21 (ASK-7494 dispatched 15 times on one approved PR). The
-    # same two reads that run makes, asked here: approved_head_why (approved at its
-    # current head, no conflict) and the auto-merge record arm_automerge writes. Not
-    # armed, or the record absent, keeps the pick: that run is what arms it.
+  else
+    WIP_LIVE_LIST="$(printf '%s\n' "$WIP_ROWS" | awk -F'\t' '$1 == "pr" && $10 != "-" {
+      label = ($3 == "-") ? "#" $2 " (" $5 ")" : "#" $2 " (" $3 ")"
+      out = out (out == "" ? "" : "; ") label ": " $10
+    } END { print out }')"
+    say "open PRs: $WIP_COUNT own in $WIP_WHERE, ${WIP_LIVE:-0} more with someone on them; no count holds a ticket or closes a PR"
+    [ -n "$WIP_LIVE_LIST" ] && say "open PRs: someone is on: $WIP_LIVE_LIST"
+    # AN APPROVED, ARMED PR NEEDS NO RUN (ASK-7806). The pick took its ticket like any
+    # other, and the run then skipped at gate 10: 9 converge runs in 24h on 2026-12-21
+    # (ASK-7494 dispatched 15 times on one approved PR). The same two reads that run
+    # makes, asked here: approved_head_why (approved at its current head, no conflict)
+    # and the auto-merge record arm_automerge writes. Not armed, or the record absent,
+    # keeps the pick: that run is what arms it.
     # CI RED KEEPS IT TOO (PR #1384 review, major): the run is also what writes the
     # receipt validate requires and re-asks GitHub, so only a PR that waits on CI
     # (pending or green, approved_waits.ci_word: the closers' one answer) is skipped.
@@ -3546,140 +3424,83 @@ print(m.ci_word(json.load(sys.stdin)))' "$SCRIPT_DIR/approved_waits.py" 2>/dev/n
       WIP_ARMED_SKIP="${WIP_ARMED_SKIP:-} $w_issue"
       say "pick: skip $w_issue: PR #$w_pr is approved at its head and auto-merge is armed; GitHub merges it, no run needed"
     done <<<"$WIP_ROWS"
-  else
-    WIP_REPLACE=1
-    WIP_PICKED=0; WIP_FIRST=""; WIP_PASSED=""
-    WIP_CAPPED=0; WIP_LANE=0; WIP_HELD=0; WIP_WAIT=0
     WIP_EXITS="$(wip_exit_rows)"
-    [ -n "$WIP_EXITS" ] || say "WARN: WIP release: no exit table at $WIP_EXITS_FILE (wip_release.kinds), so every hold waits on the backstop"
-    # WIP_REL: the oldest passed-over PR whose kind has a close exit, released
-    # this tick. WIP_OLD: the oldest passed-over PR with no exit the backstop may
-    # take. One row each, tab-separated: pr ticket kind exit branch state why created.
-    WIP_REL=""; WIP_OLD=""
-    while IFS=$'\t' read -r _wk w_pr w_issue w_state w_branch w_kind w_ticket w_created w_hold w_live; do
+    [ -n "$WIP_EXITS" ] || say "WARN: no exit table at $WIP_EXITS_FILE (wip_release.kinds), so no PR is closed this run"
+    WIP_PICKED=0; WIP_PASSED=""; WIP_REL=""
+    while IFS=$'\t' read -r _wk w_pr w_issue w_state w_branch w_kind w_ticket _w_created w_hold w_live; do
       [ "$_wk" = "pr" ] || continue
       # LIVE FIRST, BEFORE ANY KIND (ASK-4111). A PR whose ticket has live
-      # evidence is not a candidate for a rework or a release, whatever its
-      # PR-side kind. 2026-11-09T00:36:40Z: PR #666 was closed here as cap, with
-      # its ticket in Backlog after a failed run and its start stamp 6.5h old; a
-      # lane moved it back to In Progress 14 minutes later. The ticket-side
-      # live check (ASK-4057) never ran, because wip_move_why judged the PR.
+      # evidence is not a candidate for a rework or a close, whatever its
+      # PR-side kind. 2026-11-09T00:36:40Z: PR #666 was closed here with its ticket
+      # in Backlog after a failed run; a lane moved it back 14 minutes later.
       [ "$w_live" != "-" ] && continue
-      [ "$WIP_PICKED" -ge "$LIMIT" ] && break
       if [ "$w_issue" = "-" ]; then w_label="#$w_pr ($w_branch)"; else w_label="#$w_pr ($w_issue)"; fi
       if [ "$w_hold" != "-" ]; then
         w_why="$w_kind|$w_hold"
-        # A HOLD DOES NOT SKIP THE APPROVAL QUESTION (ASK-3866). PR #1346 (a lane branch
-        # with no ticket id, approved at its head, CI running) was closed here as
-        # not-on-board. Spared when approved at head: lane and not-on-board (no ticket
-        # says stop), alert, off-repo and no-dor (facts about the ticket, not the code),
-        # and ticket-closed on a COMPLETED ticket (its PR is about to merge). Not spared:
-        # ticket-closed on a canceled ticket and refused-label (owner:assaf, needs-scope,
-        # step0:already-built, not owner:sana), a deliberate stop, so closing is fair.
-        # Approved but DIRTY is asked too (ASK-7814): lane PR #1439 was kept for 3 hours
-        # as approved, went DIRTY, and was closed here at 6:18 AM PT 2026-12-22.
-        case "$w_kind:$w_state" in
-          lane:*|not-on-board:*|alert:*|off-repo:*|no-dor:*|ticket-closed:completed)
-            w_ap="$(approved_head_why "$w_pr" || approved_conflict_why "$w_pr")" && w_why="$w_ap" ;;
-        esac
+        # AN APPROVED PR IS NOT CLOSED UNDER A COMPLETED TICKET (ASK-3866, ASK-7814):
+        # it is about to merge, or a merge from main moves it. A canceled ticket is a
+        # deliberate stop, so its PR still closes.
+        if [ "$w_kind:$w_state" = "ticket-closed:completed" ]; then
+          w_ap="$(approved_head_why "$w_pr" || approved_conflict_why "$w_pr")" && w_why="$w_ap"
+        fi
+      elif [ "$WIP_PICKED" -ge 1 ]; then
+        # ONE OFFER A PASS. wip_move_why reads GitHub about six times per PR, and the
+        # dispatcher asks again in this tick with the offered ticket left out.
+        continue
       else
         w_why="$(wip_move_why "$w_issue" "$w_pr")"
-        # THE REWORK PICK HONOURS THE SET-ASIDE LIST (ASK-3993, PR #651 round 1,
-        # major). At the ceiling this feed replaces the fresh pool, so a set-aside
-        # issue came straight back as the pick and the dispatcher refused it every
-        # tick. Asked LAST, of a PR every other check calls movable (PR #651 round
-        # 2, minor): a cap, a drift, an attempts limit or a refusal label keeps its
-        # own kind and its own exit instead of waiting a day behind this one.
+        # SPENT ROUNDS GET ONE MORE RUN, WITH NO BUILD: cap-ladder.py reads only the
+        # conflict_paged flag and the redrive only drift_paged, and the run's own gate
+        # sets them. Read as a wait here, a PR with neither flag had no mover at all.
+        case "${w_why%%|*}" in conflict|drift)
+          [ "$(python3 "$LEDGER" "$ATTEMPTS" get "$w_issue" "${w_why%%|*}_paged" "" 2>/dev/null </dev/null)" = "True" ] || w_why="" ;;
+        esac
+        # THE OFFER HONOURS THE SET-ASIDE LIST (ASK-3993, PR #651 round 1, major): a
+        # set-aside issue came straight back as the pick and the dispatcher refused it
+        # every tick. Asked LAST, of a PR every other check calls movable (round 2,
+        # minor), so a cap or a drift keeps its own kind and its own mover.
         if [ -z "$w_why" ] && wip_set_aside "$w_issue"; then
-          w_why="$(printf 'set-aside|%s' "set aside for a day after a branch refusal (ASK-3993)")"
+          w_why="$(printf 'set-aside|%s' "set aside for a day after a branch refusal, or already offered in this tick (ASK-3993)")"
         fi
       fi
       if [ -n "$w_why" ]; then
         w_kind="${w_why%%|*}"
-        case "$w_kind" in
-          cap)                 WIP_CAPPED=$((WIP_CAPPED + 1)) ;;
-          lane|lane-live)      WIP_LANE=$((WIP_LANE + 1)) ;;
-          approved|unreviewed) WIP_WAIT=$((WIP_WAIT + 1)) ;;
-          *)                   WIP_HELD=$((WIP_HELD + 1)) ;;
-        esac
         WIP_PASSED="${WIP_PASSED:+$WIP_PASSED; }$w_label: ${w_why#*|}"
-        [ "$w_kind" = "approved" ] && say "WIP release: keeps PR $w_label: ${w_why#*|}"
-        read -r w_exit w_back <<<"$(wip_exit_for "$w_kind")"
-        w_row="$w_pr"$'\t'"$w_ticket"$'\t'"$w_kind"$'\t'"$w_exit"$'\t'"$w_branch"$'\t'"$w_state"$'\t'"${w_why#*|}"$'\t'"$w_created"
-        case "$w_exit" in
-          close-requeue|close-comment) [ -z "$WIP_REL" ] && WIP_REL="$w_row" ;;
-          *) [ -z "$WIP_OLD" ] && [ "$w_back" = "1" ] && WIP_OLD="$w_row" ;;
-        esac
+        if [ -z "$WIP_REL" ] && printf '%s\n' "$WIP_EXITS" | grep -qxF "$w_kind"$'\t'"close-comment"; then
+          WIP_REL="$w_pr"$'\t'"$w_ticket"$'\t'"$w_kind"$'\t'"$w_branch"$'\t'"${w_why#*|}"
+        fi
         continue
       fi
-      if [ -z "$WIP_FIRST" ]; then
-        WIP_FIRST="PR #$w_pr ($w_issue)"
-        w_pick_why="WIP ceiling: rework PR #$w_pr, the oldest movable of $WIP_COUNT open own PRs (ceiling $WIP_CEIL)"
-      else
-        w_pick_why="WIP ceiling: rework PR #$w_pr, the next movable of $WIP_COUNT open own PRs (ceiling $WIP_CEIL)"
-      fi
       WIP_PICKED=$((WIP_PICKED + 1))
-      WIP_FEED="$WIP_FEED$(python3 -c 'import json,sys;print(json.dumps({"id": sys.argv[1], "state": sys.argv[2], "why": sys.argv[3]}))' "$w_issue" "$w_state" "$w_pick_why")"$'\n'
+      say "open PRs: offers a rework of PR $w_label, the oldest one a worker round can move"
+      WIP_FEED="$WIP_FEED$(python3 -c 'import json,sys;print(json.dumps({"id": sys.argv[1], "state": sys.argv[2], "why": sys.argv[3]}))' "$w_issue" "$w_state" "rework PR #$w_pr, the oldest movable of $WIP_COUNT open own PRs")"$'\n'
     done <<<"$WIP_ROWS"
-    # THE BACKSTOP (RULE-2026-11-07-A): nothing movable and no close exit, so
-    # the oldest PR whose kind lets the backstop take it goes once it outlives
-    # the age bar, with one page naming its kind so the table gets a row.
-    WIP_REL_MODE=""; WIP_NEXT=""
-    if [ -z "$WIP_REL" ] && [ "$WIP_PICKED" = "0" ]; then
-      if [ -n "$WIP_OLD" ]; then
-        IFS=$'\t' read -r b_pr _b_ticket b_kind _b_exit _b_branch _b_state _b_why b_created <<<"$WIP_OLD"
-        b_bar="$(wip_backstop_bar)"; b_age="$(iso_age_s "$b_created")"
-        case "$b_bar" in ''|*[!0-9]*) b_bar="$WIP_BACKSTOP_FLOOR_S" ;; esac
-        if [ -n "$b_age" ] && [ "$b_age" -ge "$b_bar" ]; then
-          WIP_REL="$WIP_OLD"; WIP_REL_MODE="backstop"
-        else
-          WIP_NEXT="the backstop releases PR #$b_pr ($b_kind) once it has been open $((b_bar / 3600))h, the larger of 10 x the merged p85 cycle time and 3 days (open since $b_created)"
-        fi
-      else
-        # Live PRs never reach this loop since ASK-4111, so the one kind with no
-        # backstop left is lane-live from lane_hold: an unreadable start stamp.
-        WIP_NEXT="every one is a lane branch whose started ticket has no readable start stamp (lane-live, no backstop); nothing releases those yet, ASK-4124 builds that exit"
-      fi
-    fi
-    WIP_REL_PR=""; r_label=""
-    if [ -n "$WIP_REL" ]; then
-      IFS=$'\t' read -r WIP_REL_PR r_ticket r_kind r_exit r_branch r_state r_why r_created <<<"$WIP_REL"
-      r_label="$r_kind"; [ "$WIP_REL_MODE" = "backstop" ] && r_label="backstop: $r_kind"
-    fi
-    WIP_STUCK="$WIP_CAPPED at the review round cap; $WIP_LANE on lane branches; $WIP_HELD held; $WIP_WAIT waiting on a review or a merge"
-    if [ "$WIP_PICKED" -gt 0 ]; then
-      say "WIP ceiling: $WIP_COUNT open own PRs in $WIP_WHERE, $WIP_LIVE_SAID (ceiling $WIP_CEIL). No new issue starts; this run reworks the oldest one a worker round can move: $WIP_FIRST${WIP_REL_PR:+, and releases PR #$WIP_REL_PR ($r_label)}."
-    elif [ -n "$WIP_REL_PR" ]; then
-      say "WIP ceiling: $WIP_COUNT open own PRs in $WIP_WHERE, $WIP_LIVE_SAID (ceiling $WIP_CEIL). No new issue starts, and none of the $WIP_COUNT can be moved by a worker round now ($WIP_STUCK). This run releases the oldest one through its exit: PR #$WIP_REL_PR ($r_label)."
-    else
-      say "WIP ceiling: $WIP_COUNT open own PRs in $WIP_WHERE, $WIP_LIVE_SAID (ceiling $WIP_CEIL). No new issue starts, and none of the $WIP_COUNT can be moved by a worker round now ($WIP_STUCK). Nothing is released this tick: each one waits on a consumer with an expiry, and $WIP_NEXT."
-    fi
-    [ -n "$WIP_PASSED" ] && say "WIP ceiling: passed over, oldest first: $WIP_PASSED"
-    [ -n "$WIP_LIVE_LIST" ] && say "WIP ceiling: left out as lane-live: $WIP_LIVE_LIST"
+    # BESIDE NEW TICKETS, NOT INSTEAD OF THEM (ASK-7444). The dispatcher takes the
+    # first line of this list. A rework leads only while no rework round runs in this
+    # repo; with one running, the new tickets lead and the other lanes take them.
+    [ "${WIP_REWORK_LIVE:-0}" = "1" ] && WIP_FRONT=0
+    [ -n "$WIP_PASSED" ] && say "open PRs: not offered, oldest first, each with its own mover: $WIP_PASSED"
     # ONE CALL SITE, AFTER THE LOOP: the loop reads $WIP_ROWS on stdin, and a
-    # release reads gh and Linear. test-worker-wip-liveness.sh L12 cuts this
-    # call and must go red.
-    if [ -n "$WIP_REL_PR" ]; then
-      wip_release "$WIP_REL_PR" "$r_ticket" "$r_kind" "$r_exit" "$r_branch" "$r_state" "$r_why" "$r_created" "$WIP_REL_MODE"
+    # release reads gh and Linear. test-worker-wip-liveness.sh L12 cuts this call.
+    if [ -n "$WIP_REL" ]; then
+      IFS=$'\t' read -r r_pr r_ticket r_kind r_branch r_why <<<"$WIP_REL"
+      wip_release "$r_pr" "$r_ticket" "$r_kind" "$r_branch" "$r_why"
     fi
   fi
 fi
 # ONE REWRITE OF THE LOOP FEED, and the halt report after the loop reads the
 # same list, so what the loop was handed and what it reports cannot disagree.
-if [ "$WIP_REPLACE" = "1" ]; then
+if [ "$WIP_REPLACE" = "1" ] || [ -n "$WIP_FEED${WIP_ARMED_SKIP:-}" ]; then
   PICKED="$(printf '%s' "$PICKED" | python3 -c 'import json,sys
 d = json.load(sys.stdin)
-d["ready"] = [json.loads(l) for l in sys.argv[1].splitlines() if l.strip()]
-print(json.dumps(d))' "$WIP_FEED")"
-elif [ -n "${WIP_ARMED_SKIP:-}" ]; then
-  PICKED="$(printf '%s' "$PICKED" | python3 -c 'import json,sys
-d = json.load(sys.stdin)
-skip = set(sys.argv[1].split())
-d["ready"] = [r for r in d["ready"] if r.get("id") not in skip]
-print(json.dumps(d))' "$WIP_ARMED_SKIP")"
+feed = [json.loads(l) for l in sys.argv[1].splitlines() if l.strip()]
+skip = set(sys.argv[2].split()) | {r["id"] for r in feed}
+fresh = [] if sys.argv[4] == "1" else [r for r in d["ready"] if r.get("id") not in skip]
+d["ready"] = feed + fresh if sys.argv[3] == "1" else fresh + feed
+print(json.dumps(d))' "$WIP_FEED" "${WIP_ARMED_SKIP:-}" "$WIP_FRONT" "$WIP_REPLACE")"
 fi
 # THE APPLY PASS STOPS HERE (ASK-3866). kipi-dispatch.sh picks with a dry run
-# and launches converge --issue, which never reaches the WIP block, so the
+# and launches converge --issue, which never reaches the block above, so the
 # dispatcher applies a release its dry pick named with --release-only --apply.
 # That pass must start no issue and no rework round: those go through converge.
 if [ "$RELEASE_ONLY" = "1" ]; then
@@ -4197,11 +4018,11 @@ print(p[0] if p and p[0] is not None else 0)' "$ISSUE" 2>/dev/null || echo 0)"
     elif recut_diverged_tree "$TREE" "$BRANCH"; then
       say "$ISSUE: $RECUT_NOTE"
     else
-      say "skip $ISSUE: $TREE is missing the commits of $HELD_BY and cannot be moved onto them -- $POSITION_REFUSAL. Refusing a round that would force-push over them. requeue_issue (this file) parks the ticket with this reason; with an open PR, wip_release closes it at the WIP ceiling. Tree: $TREE"
+      say "skip $ISSUE: $TREE is missing the commits of $HELD_BY and cannot be moved onto them -- $POSITION_REFUSAL. Refusing a round that would force-push over them. requeue_issue (this file) parks the ticket with this reason; pr-owner.py moves an open PR by its age. Tree: $TREE"
       # The page keeps its words: linear-alert-triage.py closes it by "worktree does not
       # hold PR #<n>". A resume has no PR to key on; its park comment carries the reason.
       if [ -n "$EXISTING_PR" ] && page_once "$ISSUE" tree_paged; then
-        bash "$NOTIFY" "worker: $ISSUE worktree does not hold PR #$EXISTING_PR's commits and has local work - $TREE. The ticket is parked with the reason; wip_release closes the PR and requeues the ticket at the WIP ceiling" 2>/dev/null || true
+        bash "$NOTIFY" "worker: $ISSUE worktree does not hold PR #$EXISTING_PR's commits and has local work - $TREE. The ticket is parked with the reason; pr-owner.py moves the PR by its age" 2>/dev/null || true
       fi
       # Release before skipping: a claim held by a run that did nothing wedges
       # this issue for every later run, which is the failure this refusal exists
