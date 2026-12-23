@@ -31,9 +31,9 @@ required_reviews: []
 bypass_check: "python3 -m pytest -q q-system/.q-system/tests/test_model_routing.py"
 gate_lifecycle: regression
 depends_on: [road-08b-cap-keeps-the-work]
-deliverables_count: 10
+deliverables_count: 12
 ---
-<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-10 at=2026-12-23T02:04:20Z -->
+<!-- generated-by: prd_split.py prd=prd-one-road-2026-12-23 finding=finding-10 at=2026-12-23T07:07:58Z -->
 
 # A review that needs tools goes to a seat with tools, and a text-only review goes to Kimi or Ergo
 
@@ -68,7 +68,17 @@ One function in `model_route.py`, called by `pick`. It reads the changed file li
 - The checks that hold this are `test_model_routing.py` (the fork and the table), `test_review_risk.py` (the second signal) and `test-review-chain.sh` (the door, the record and the wait).
 - Builds do not move. `pick --job worker` still answers Ergo, then Kimi, then Opus. OpenCode gives the builder its tools.
 
-`fleet-run.sh review` is the door every caller uses, so it checks too. With a `bedrock:` seat it reads the `diff --git` lines of the prompt and of `pr.diff` in the context folder, and refuses when one needs tools. That stops the Kimi row in `/issue-review` on a code diff with no edit to that command. The row's text stays there, and no issue edits it. The PRD review has no diff, so it still goes to Kimi. Limit: a prompt that describes code and carries no diff passes the door.
+`fleet-run.sh review` is the door every caller uses, so it checks too. With a `bedrock:` seat it reads the `diff --git` lines of the prompt and of `pr.diff` in the context folder, and refuses when one needs tools. That stops the Kimi row in `/issue-review` on a code diff with no edit to that command. The row's text stays there.
+
+The door fails closed. For a `bedrock:` review the file list comes from three places: a new `--files-from <file>` argument, the `diff --git` lines of the prompt, the `diff --git` lines of `pr.diff` in the context folder. Every list that is there is joined with the others, so an argument that says text cannot hide a diff that has code. With no list, or an empty one, the door exits 2 before any call and prints: `no file list: pass --files-from <file>, or use codex:primary, codex:secondary or claude:seat`. A caller with a text job, such as `/prd-review`, passes the path of the PRD that way. `road-29-ask-ledger` puts the argument in that command's text. Until then the refusal line tells the caller what to pass, and Codex is first in that command's table anyway.
+
+### The light lane is not a seat
+
+`pr-review-agent.sh` has a light lane: a very small change with no risk class goes green on its tests, with no model read. The founder asked for that on 2026-12-02 ("File it, don't do a full review on a tiny change"), and it stays. It has its own record writer, and today it also answers a push that comes after a model has already read the PR. On PR 1325 a push at the review cap got a green light with 0 model reads, and each later push would too. The re-review proved it on main (ledger row 1325, `repro-1.sh`).
+
+- The light lane runs only when the PR has no usable model round on any earlier head. With one, the push gets a delta review by a tools seat, also at the cap. A small push is a cheap delta.
+- Its record says `lane: light`, `tools: false`, `needs_tools` from the fork, and 0 rounds. It is the one record without tools that stays usable on a code change, and only under the rule above. `second_signal` never takes it. The done number counts these apart from seat reviews and prints how many there were.
+- The light lane's own record writer goes. It uses the one writer every other record uses, so it cannot leave out a field.
 
 ### When no tools seat answers
 
@@ -97,8 +107,10 @@ Red on main first. Add cases to `test_model_routing.py`, `test_review_risk.py` a
 - ASK-7789, PR 1479. Six main reviews by Kimi. Last record: head `a7744954d`.
 - The other side: this PRD and the road specs alone, all .md. The fork answers Kimi, then Ergo. Add one .json to the list: it answers Codex. Both are asserted.
 - 20 recorded builds: 0 change seat.
+- An empty context: a prompt that describes a code change, no `pr.diff`, no argument. Main calls Kimi. The door must exit 2 with 0 calls.
+- PR 1325, from its rounds and file list: three model rounds, the last one an approval, then a small push. Main posts green with 0 reads. The new head must get a delta review.
 
-One mutant for each decision point, and each must turn a named test red: (1) an unknown suffix reads as text; (2) an empty list reads as text; (3) one code file among text files is ignored; (4) a missing `tools` on a seat reads as true; (5) the door skips its check; (6) `second_signal` accepts a record without tools; (7) the no-seat wait falls through to Kimi; (8) the build job goes through the fork.
+One mutant for each decision point, and each must turn a named test red: (1) an unknown suffix reads as text; (2) an empty list reads as text; (3) one code file among text files is ignored; (4) a missing `tools` on a seat reads as true; (5) the door skips its check; (6) `second_signal` accepts a record without tools; (7) the no-seat wait falls through to Kimi; (8) the build job goes through the fork; (9) a bedrock review with no file list passes the door; (10) `--files-from` with a text path hides a code diff in the prompt; (11) the light lane answers a push after a model round.
 
 ### Order
 
@@ -146,3 +158,5 @@ The status words are PLANNED, BUILT, RUN, VERIFIED. The issue closes at VERIFIED
 - [ ] Every round starts in a fresh context. Rounds two and three read only the new commits. A seat that is down is skipped in under 60 seconds
 - [ ] The round ends as approved when the checks are green and no critical finding is open. Three rounds is the limit
 - [ ] The ruling is in decisions.md as [USER-DIRECTED] with the verbatim quote. It names the parts of RULE-2026-12-19-ROUTE it replaces for reviews that need tools: 'then us.moonshotai.kimi-k3.1 on Bedrock' and 'Opus only when Kimi cannot be reached, stamped as degraded'
+- [ ] The door refuses a Bedrock review with no file list, before any call, and prints what to pass
+- [ ] The light lane never answers a push on a change that a model has already reviewed, and its record says it is the light lane
