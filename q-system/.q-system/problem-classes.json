@@ -546,7 +546,9 @@
      "scripts/passive_canary.py"
     ],
     "tickets": [],
-    "not_tickets": {}
+    "not_tickets": {
+     "ASK-3829": "The PRD OS issue runner and the One Road plan in kipi-system. 'live check' there is a field of a work order; nothing in it touches Chief's live gate, its receipts or its canary."
+    }
    },
    "rca": null,
    "fixes": [

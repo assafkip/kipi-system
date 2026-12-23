@@ -1,0 +1,4 @@
+{
+ "path": "plugins/kipi-dsse/scripts/test_run_receipt.py",
+ "runner": "pytest"
+}

@@ -134,6 +134,44 @@ runtime_receipt as free text|{"issue_id":"x","runtime_receipt":"ran it, call acm
 CASES
 ok "$i runtime_receipt leak shapes all blocked"
 
+# --- ASK-3829: ran_evidence, which issue_runner writes when the run step passed ---------
+# Built by the producer's own _public_ran, so a key added there fails here and not at a close.
+RAN=$(python3 - "$ROOT/plugins/kipi-dsse/scripts" <<'PY'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import issue_runner
+row = issue_runner._public_ran({
+    "command": "python3 plugins/kipi-dsse/scripts/road_walk.py --repo o/n --pr 7 --ticket ASK-1",
+    "exit_code": 0, "output_sha256": "0" * 64, "output_path": "/Users/x/out.log",
+    "checkout": "/Users/x/.local/state/kipi/jobs/com.kipi.dispatch/kipi-system",
+    "checkout_head": "a" * 40, "repo": "o/n", "pr": 7, "merge_commit": "b" * 40,
+    "issue_head": "c" * 40, "ran_at": "2026-12-23T01:00:00Z"})
+print(json.dumps({"issue_id": "x", "reopened_from": "a" * 40, "ran_evidence": row}))
+PY
+)
+stage "$RAN"
+allows || fail "the runner's own ran_evidence row was refused (ASK-3829)"
+ok "a receipt carrying ran_evidence passes"
+i=0
+while IFS='|' read -r label py; do
+  [ -n "$label" ] || continue
+  stage "$(printf '%s' "$RAN" | python3 -c "import json,sys; r=json.load(sys.stdin); e=r['ran_evidence']; $py; print(json.dumps(r))")"
+  allows && fail "ran_evidence with $label was allowed"
+  i=$((i + 1))
+done <<'CASES'
+the absolute checkout|e['checkout']='/Users/someone/kipi-system'
+the output path|e['output_path']='runs/out.log'
+the output pasted in|e['output']='Acme Corp invoice sent'
+a home path in the command|e['command']='python3 /Users/someone/x.py'
+a missing hash|e.pop('output_sha256')
+a short merge commit|e['merge_commit']='abc123'
+a string exit code|e['exit_code']='zero'
+free text for the run time|e['ran_at']='last Tuesday'
+free text in place of the object|r['ran_evidence']='ran it, call acme'
+free text for the reopened commit|r['reopened_from']='acme'
+CASES
+ok "$i ran_evidence leak shapes all blocked"
+
 # --- ASK-3829: receipt fragments, one new file per close ----------------------
 # Every close now writes its receipt as a fragment (GitHub ignores merge=union, so
 # parallel closes conflicted on the one ledger). Same public repo, same content rule,
