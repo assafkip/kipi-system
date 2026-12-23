@@ -31,6 +31,16 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+# CI went red once: test_ticket_scratch_with_unpushed_commits_goes_and_is_saved
+# listed files while git's background maintenance held .git/objects/maintenance.lock.
+os.environ["GIT_CONFIG_COUNT"] = "3"
+os.environ["GIT_CONFIG_KEY_0"] = "gc.auto"
+os.environ["GIT_CONFIG_VALUE_0"] = "0"
+os.environ["GIT_CONFIG_KEY_1"] = "maintenance.auto"
+os.environ["GIT_CONFIG_VALUE_1"] = "false"
+os.environ["GIT_CONFIG_KEY_2"] = "gc.autoDetach"
+os.environ["GIT_CONFIG_VALUE_2"] = "false"
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_disk_janitor_reclaim import SCRIPT, Env, _load, age, fingerprint  # noqa: E402
 
@@ -249,6 +259,14 @@ class GitWorkInScratch(unittest.TestCase):
         if pushed:
             self.git("update-ref", "refs/remotes/origin/main", "HEAD", cwd=d)
         return d
+
+    def test_git_config_turns_off_background_maintenance(self):
+        d = os.path.join(self.pad, "fresh")
+        os.makedirs(d)
+        git_cmd("init", "-q", cwd=d)
+        out = subprocess.check_output(
+            ["git", "config", "--get", "maintenance.auto"], cwd=d, text=True)
+        self.assertEqual(out.strip(), "false")
 
     def run_now(self):
         # The clock moves, not the files: age() does not reach files this deep, and a
