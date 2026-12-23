@@ -55,6 +55,7 @@ echo "code" > "$R/FILE.txt"
 echo "rule" > "$R/.claude/rule.md"
 cp "$SRC_DIR/pr-review-agent.sh" "$SRC_DIR/fleet-run.sh" "$SRC_DIR/pr-verdict-lib.sh" "$SRC_DIR/repo-slug-lib.sh" \
    "$SRC_DIR/env-failure-lib.sh" "$SRC_DIR/reviewer-token-lib.sh" "$SRC_DIR/review-lean-lib.sh" \
+   "$SRC_DIR/change-size.py" "$SRC_DIR/review-tier.py" "$SRC_DIR/review-rounds.py" "$SRC_DIR/ci_red.py" \
    "$R/q-system/.q-system/scripts/"
 if [ "${KIPI_TEST_MUTANT:-}" = "anyconfirm" ]; then
   python3 - "$R/q-system/.q-system/scripts/pr-verdict-lib.sh" <<'PY' || fail "mutant anchor missing"
@@ -63,6 +64,15 @@ p = sys.argv[1]; s = open(p).read()
 anchor = "approval_confirm_paths() {\n"
 assert anchor in s
 open(p, "w").write(s.replace(anchor, anchor + "  echo confirm; return 0\n", 1))
+PY
+fi
+if [ "${KIPI_TEST_MUTANT:-}" = "lightcap" ]; then
+  python3 - "$R/q-system/.q-system/scripts/pr-review-agent.sh" <<'PY' || fail "mutant anchor missing"
+import sys
+p = sys.argv[1]; s = open(p).read()
+anchor = '  [ "$PRIOR_ROUNDS" -lt 3 ] || { echo "$PRIOR_ROUNDS model rounds already used; past the cap only a model read approves"; return; }\n'
+assert anchor in s
+open(p, "w").write(s.replace(anchor, "", 1))
 PY
 fi
 G -C "$R" add -A; G -C "$R" commit -q -m "the PR"
@@ -78,7 +88,9 @@ cat > "$STUB/gh" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$GH_LOG"
 case "\$*" in
+  *"pr checks"*)             echo '[{"name":"ci","bucket":"pass"}]' ;;
   *"pr view"*"headRefOid"*) printf '%s\t%s\n' "\$(cat "$WORK/pr-head")" "a PR title" ;;
+  *"pr view"*"headRefName,title"*) [ -f "$WORK/pr-branch" ] && printf '%s\t%s\n' "\$(cat "$WORK/pr-branch")" "Ergo build edits (ASK-7321)" ;;
   *"pr view"*"baseRefName"*) echo base ;;
   *"pr diff"*)              echo "diff --git a/FILE.txt b/FILE.txt" ;;
   *"pr comment"*)           echo "https://github.com/example-owner/example-repo/pull/1#issuecomment-1" ;;
@@ -111,7 +123,7 @@ calls() { wc -l <"$CLAUDE_LOG" | tr -d ' '; }
 run_reviewer() {  # run_reviewer <out-file> [extra args...]
   local out="$1"; shift
   ( cd "$R" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
-       bash "$AGENT" 1 --engine claude "$@" ) >"$out" 2>&1
+       bash "$AGENT" "${RUN_PR:-1}" --engine claude "$@" ) >"$out" 2>&1
   echo $? > "$out.rc"
 }
 posts_on() { grep "statuses/$1" "$GH_LOG" | grep -v 'commits/' | grep "state=$2" | grep -c 'context=kipi/reviewer-approved' || true; }
@@ -183,5 +195,103 @@ push "$H" edit; H2="$(cat "$WORK/pr-head")"
 [ "$(posts_on "$H2" success)" = "0" ] || fail "a second post-approval push got success"
 grep -q 'REFUSING' "$WORK/neg-again.out" || fail "a second post-approval push was not refused"
 ok "a second push after the confirm round: refused, 0 model calls"
+
+# ASK-3829: past the cap, the confirm path must spend a real model read. The light
+# lane used to approve the shrunken PR with no model call, no review .md, and no
+# round spent, so every later push got the same free green.
+cp "$R/q-system/.q-system/scripts/pr-review-agent.sh" "$WORK/agent-under-test.sh"
+git -C "$R" checkout -q base
+mkdir -p "$R/q-system/.q-system/scripts"
+cp "$SRC_DIR/pr-review-agent.sh" "$SRC_DIR/fleet-run.sh" "$SRC_DIR/pr-verdict-lib.sh" "$SRC_DIR/repo-slug-lib.sh" \
+   "$SRC_DIR/env-failure-lib.sh" "$SRC_DIR/reviewer-token-lib.sh" "$SRC_DIR/review-lean-lib.sh" \
+   "$SRC_DIR/change-size.py" "$SRC_DIR/review-tier.py" "$SRC_DIR/review-rounds.py" "$SRC_DIR/ci_red.py" \
+   "$R/q-system/.q-system/scripts/"
+cp "$WORK/agent-under-test.sh" "$R/q-system/.q-system/scripts/pr-review-agent.sh"
+G -C "$R" add -A; G -C "$R" commit -q -m "base with the scripts under test"
+git -C "$R" update-ref refs/remotes/origin/base HEAD
+# THE REAL CASE, 2026-12-23: PR #1506. Its branch sana/ask-7321 had spent three rounds as #1305,
+# the ladder raised #1506 for one more read, and its 2-line change went light and merged with none.
+git -C "$R" checkout -q -b sana/ask-7321
+mkdir -p "$R/tools"; echo 'x = 1' > "$R/tools/sweep.py"
+G -C "$R" add -A; G -C "$R" commit -q -m "Ergo build edits, committed by the worker"
+RC_SHA="$(git -C "$R" rev-parse HEAD)"; echo "$RC_SHA" > "$WORK/pr-head"
+echo "sana/ask-7321" > "$WORK/pr-branch"
+for n in 1 2 3; do
+  python3 "$SRC_DIR/review-rounds.py" record --dir "$(dirname "$REC")" --slug example-owner/example-repo --pr 1305 \
+    --issue ASK-7321 --branch sana/ask-7321 --head "$SHA" --review "pr-1305-round-$n.md" >/dev/null
+done
+python3 "$SRC_DIR/review-rounds.py" raise --dir "$(dirname "$REC")" --slug example-owner/example-repo --pr 1506 \
+  --at 2026-12-23T05:09:17Z --ladder-log "$WORK/home/.local/state/kipi/cap-ladder/raises.jsonl" >/dev/null
+: > "$GH_LOG"; before="$(calls)"; RUN_PR=1506 run_reviewer "$WORK/real-1506.out" --post
+[ "$(calls)" = "$((before + 1))" ] || fail "PR #1506 replayed: a raised PR did not get exactly one model call ($before -> $(calls)):
+$(grep -iE 'cap|light|refus|raise' "$WORK/real-1506.out")"
+grep -q '3 model rounds already used' "$WORK/real-1506.out" || fail "PR #1506 replayed: the run did not count the branch's three rounds"
+rm -f "$WORK/pr-branch"
+ok "PR #1506 replayed: the raise buys one model read, no light approval"
+
+git -C "$R" checkout -q -b lightcap-30 base
+mkdir -p "$R/tools"
+python3 -c "import sys; open(sys.argv[1],'w').write(''.join('x%d = %d\n' % (i,i) for i in range(30)))" "$R/tools/widget.py"
+G -C "$R" add -A; G -C "$R" commit -q -m "30 app lines (tier M)"
+CAP_SHA="$(git -C "$R" rev-parse HEAD)"
+echo "$CAP_SHA" > "$WORK/pr-head"
+python3 -c "import shutil,sys; [shutil.rmtree(p, ignore_errors=True) for p in sys.argv[1:]]" "$WORK/home" "$WORK/state"
+: > "$GH_LOG"; : > "$CLAUDE_LOG"
+for n in 1 2 3; do run_reviewer "$WORK/light-r$n.out" --full; sleep 1; done
+[ "$(calls)" = "3" ] || fail "the light-case control rounds did not each call the model ($(calls) calls): $(tail -20 "$WORK/light-r3.out")"
+LC_REC="$(find "$WORK/home" -name '*.verdict.json' | head -1)"
+[ -n "$LC_REC" ] || fail "no verdict record after the light-case control rounds"
+python3 - "$LC_REC" "$CAP_SHA" <<'PY' || fail "the light-case round-3 record is not a usable approval on the 30-line head: $(cat "$LC_REC")"
+import json,sys
+d=json.load(open(sys.argv[1]))
+assert d["usable"] is True and d["verdict"].startswith("APPROVE") and d["head_sha"]==sys.argv[2], d
+PY
+ok "light-case control: three real rounds left a usable approval on the 30-line head"
+
+python3 -c "import sys; open(sys.argv[1],'w').write(''.join('x%d = %d\n' % (i,i) for i in range(12)))" "$R/tools/widget.py"
+G -C "$R" add -A; G -C "$R" commit -q -m "fix: drop 18 lines"
+H="$(git -C "$R" rev-parse HEAD)"; echo "$H" > "$WORK/pr-head"
+: > "$GH_LOG"; before="$(calls)"; mds_before="$(find "$WORK/home" -name '*pr-1-*.md' | wc -l | tr -d ' ')"
+run_reviewer "$WORK/light-push1.out" --post
+[ "$(calls)" = "$((before + 1))" ] || fail "the cap-confirm run did not get exactly one model call ($before -> $(calls)):
+$(grep -iE 'cap|light|refus|delta' "$WORK/light-push1.out")"
+! grep -q 'light-lane verdict' "$WORK/light-push1.out" || fail "the cap-confirm run took the light lane:
+$(grep -iE 'cap|light' "$WORK/light-push1.out")"
+[ "$(find "$WORK/home" -name '*pr-1-*.md' | wc -l | tr -d ' ')" = "$((mds_before + 1))" ] || fail "the cap-confirm run wrote no review file"
+[ "$(posts_on "$H" success)" -ge 1 ] || fail "the cap-confirm run did not post success on the new head:
+$(cat "$GH_LOG")"
+ok "a shrunken PR at the cap: one model call, a new review file, success only after it"
+
+python3 -c "import sys; open(sys.argv[1],'w').write(''.join('y%d = %d\n' % (i,i) for i in range(12)))" "$R/tools/widget.py"
+G -C "$R" add -A; G -C "$R" commit -q -m "another in-files fix"
+H2="$(git -C "$R" rev-parse HEAD)"; echo "$H2" > "$WORK/pr-head"
+: > "$GH_LOG"; before="$(calls)"; run_reviewer "$WORK/light-push2.out" --post
+[ "$(calls)" = "$before" ] || fail "a second push after the cap-confirm round got a model call"
+[ "$(posts_on "$H2" success)" = "0" ] || fail "a second push after the cap-confirm round got success"
+grep -q 'REFUSING' "$WORK/light-push2.out" || fail "a second push after the cap-confirm round was not refused"
+ok "the second push at the cap: refused, 0 model calls"
+
+# The ladder's one-round raise lifts MAX_ROUNDS above the count, so a check against MAX_ROUNDS
+# would still call this PR light. The raise buys a model read, never a free approval.
+python3 "$SRC_DIR/review-rounds.py" raise --dir "$(dirname "$LC_REC")" --slug example-owner/example-repo --pr 1 \
+  --at 2026-12-23T00:00:00Z --ladder-log "$WORK/home/.local/state/kipi/cap-ladder/raises.jsonl" >/dev/null
+: > "$GH_LOG"; before="$(calls)"; run_reviewer "$WORK/light-raise.out" --post
+[ "$(calls)" = "$((before + 1))" ] || fail "a raised round did not get exactly one model call ($before -> $(calls)):
+$(grep -iE 'cap|light|refus|raise' "$WORK/light-raise.out")"
+ok "a ladder raise on a size S PR at the cap: one model call, no light approval"
+
+# Control: the same 12-line PR with no round yet still takes the light lane.
+git -C "$R" checkout -q -b lightcap-control base
+mkdir -p "$R/tools"
+python3 -c "import sys; open(sys.argv[1],'w').write(''.join('x%d = %d\n' % (i,i) for i in range(12)))" "$R/tools/widget.py"
+G -C "$R" add -A; G -C "$R" commit -q -m "12 app lines (tier S)"
+C_SHA="$(git -C "$R" rev-parse HEAD)"; echo "$C_SHA" > "$WORK/pr-head"
+python3 -c "import shutil,sys; [shutil.rmtree(p, ignore_errors=True) for p in sys.argv[1:]]" "$WORK/home" "$WORK/state"
+: > "$GH_LOG"; : > "$CLAUDE_LOG"
+run_reviewer "$WORK/light-control.out" --post
+[ "$(calls)" = "0" ] || fail "a small PR with no round yet did not take the light lane: $(tail -20 "$WORK/light-control.out")"
+grep -q 'light-lane verdict: APPROVE' "$WORK/light-control.out" || fail "the control small PR did not print the light-lane verdict: $(tail -20 "$WORK/light-control.out")"
+[ "$(posts_on "$C_SHA" success)" -ge 1 ] || fail "the control small PR did not post success: $(cat "$GH_LOG")"
+ok "control: a small PR with no round yet still takes the light lane, 0 model calls"
 
 echo "PASS ($PASS checks) test-review-cap-confirm-delta.sh"
