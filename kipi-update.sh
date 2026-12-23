@@ -126,6 +126,9 @@ carry_unlanded_sync() {
   # A synced path that origin holds with content the skeleton never had is a worker's
   # merged edit (ASK-7575). The carry put the skeleton's version over it: on 2026-12-22,
   # 16 such files rode in consulting PR #1086 with no line saying so. Left out and named.
+  # settings.json is exempt, as in reject_untracked_config_collisions: it is GENERATED per
+  # instance from settings-template.json, so the skeleton never holds its bytes and it would
+  # be left out and named on every run (PR #1488, second seat).
   # The raw diff gives each changed path's HEAD mode and blob, or 000000 for a
   # path HEAD deleted, which update-index --index-info reads as a removal. It is
   # filtered in python, not by pathspec: git diff has no --pathspec-from-file
@@ -143,7 +146,7 @@ scopes = tuple(s.encode() for s in (pre, ".claude/", "plugins/"))
 owned = tuple((pre + s.strip("/") + "/").encode() for s in sys.argv[7:])
 sync = {p for p in paths(sys.argv[1]) if p.startswith(scopes)}
 other = paths(sys.argv[2]) | {p for p in sync if p.startswith(owned)}
-edited = (paths(sys.argv[6]) & sync) - other
+edited = (paths(sys.argv[6]) & sync) - other - {b".claude/settings.json"}
 keep = sync - other - edited
 open(sys.argv[6] + ".txt", "w").write(", ".join(sorted(p.decode("utf-8", "replace") for p in edited)))
 open(sys.argv[5], "w").write(str(len(sync & other)))

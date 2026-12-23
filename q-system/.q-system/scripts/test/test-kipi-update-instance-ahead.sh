@@ -268,7 +268,14 @@ assert_the_sync_is_carried_to_origin_through_a_pr_not_main() {
     G -C "$sk" add -A -f && G -C "$sk" commit -qm "steady v$v"
   done
   printf 'skeleton v1\n' > "$inst/q-system/.q-system/scripts/steady.txt"
-  G -C "$inst" add -A && G -C "$inst" commit -qm "seed steady (ASK-3)"
+  # settings.json is generated per instance, so the skeleton never holds these bytes.
+  mkdir -p "$inst/.claude" "$sk/.claude"
+  printf '{"model": "instance"}\n' > "$inst/.claude/settings.json"
+  printf '{}\n' > "$sk/.claude/settings.json"
+  cp "$ROOT/kipi-settings-merge.py" "$sk/kipi-settings-merge.py"
+  printf '{"env": {"FROM_TEMPLATE": "1"}, "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "true"}]}]}}\n' > "$sk/settings-template.json"
+  G -C "$sk" add -A -f && G -C "$sk" commit -qm "settings"
+  G -C "$inst" add -A -f && G -C "$inst" commit -qm "seed steady (ASK-3)"
   G -C "$inst" remote add origin "$origin"
   G -C "$inst" push -q -u origin main
   # Founder work on the same checkout, not on origin: it must never ride along.
@@ -316,6 +323,14 @@ GH
     fail "the carry put the skeleton's gate.py over an edit merged on origin"
   grep -q "port the edit to the skeleton: .*q-system/.q-system/scripts/gate.py" "$work/out" || \
     fail "the left-out edit is not named: $(grep 'sync carry' "$work/out")"
+  # settings.json: carried as this instance generated it, never named as an edit to port.
+  [ "$(G -C "$inst" rev-parse HEAD:.claude/settings.json)" != "$(G -C "$origin" rev-parse main:.claude/settings.json)" ] || \
+    fail "fixture: the sync did not regenerate settings.json, so this proves nothing"
+  [ "$(G -C "$origin" rev-parse "$branch:.claude/settings.json")" = "$(G -C "$inst" rev-parse HEAD:.claude/settings.json)" ] || \
+    fail "the carry dropped the regenerated settings.json"
+  if grep "port the edit to the skeleton" "$work/out" | grep -q "settings.json"; then
+    fail "the generated settings.json is named as an edit to port"
+  fi
   [ "$(G -C "$origin" rev-parse "$branch^")" = "$main_before" ] || fail "the carry branch is not cut from origin main"
   if G -C "$origin" cat-file -e "$branch:notes.md" 2>/dev/null; then
     fail "the founder's own commit rode along on the carry branch"
