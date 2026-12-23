@@ -18,7 +18,7 @@ One tick, per row of checkout-follow.json (the owner of each checkout and why):
   hold      nothing moves it.
 
 A target that cannot move pages ONCE per state change through slack-notify.sh (a Linear
-ticket for Sana), and the state advances only once the page is delivered: advancing first
+ticket for Sana), says it again every RESAY_S while it lasts, and the state advances only once the page is delivered: advancing first
 turned one dropped alert into a silent stall in follow_main.sh (PR 247 review major).
 
 Exit 0 always after a tick it could read; 2 when the policy or registry cannot be read
@@ -47,6 +47,13 @@ NOTIFY = os.environ.get("KIPI_NOTIFY", str(HERE / "slack-notify.sh"))
 FETCH_S = int(os.environ.get("KIPI_CHECKOUT_FOLLOW_FETCH_S", "120"))
 DELEGATE_S = int(os.environ.get("KIPI_CHECKOUT_FOLLOW_DELEGATE_S", "900"))
 DELEGATE_RETRY_S = int(os.environ.get("KIPI_CHECKOUT_FOLLOW_DELEGATE_RETRY_S", "3600"))
+# A held state is reported again this often, with the same text, for as long as it lasts.
+# THE SCAR (ASK-7575). This script paged once per state. linear-alert-triage.py's quiet rule
+# (ASK-7845) closes a held alert that nothing counted for 24h, as a condition that stopped.
+# So consulting's checkout stayed held for a week while its tickets were closed as recovered.
+# alert-to-linear counts a repeat on the open ticket, so this adds no second ticket. It has to
+# stay under that rule's QUIET_HOURS, which the test compares.
+RESAY_S = 20 * 3600
 # A run that stays busy this long is stuck, not busy: it pages (once).
 BUSY_PAGE_S = int(os.environ.get("KIPI_CHECKOUT_FOLLOW_BUSY_PAGE_S", "3600"))
 MARKER_MAX_AGE_S = int(os.environ.get("KIPI_UPDATE_RUN_MARKER_MAX_AGE_S", "7200"))
@@ -169,6 +176,7 @@ def outcome(target: dict, state: str, detail: str) -> str:
     # SAME alert (ASK-2551). Re-deriving it from a later `detail` would give a
     # different message and the ticket the page opened would stay open.
     paged_msgs = {} if state == "ok" else dict(prev.get("paged_msgs", {}))
+    said_at = {} if state == "ok" else dict(prev.get("said_at", {}))
     if state == "ok" and prev.get("paged"):
         # A real recovery after pages: close every ticket those pages opened. Only
         # a delivered page is in `paged`, so a state that never paged has nothing
@@ -187,9 +195,11 @@ def outcome(target: dict, state: str, detail: str) -> str:
             if rc != 0:
                 log(f"{name}: recovery report failed (rc {rc}); state kept at {prev.get('state')} so the next tick reports again")
                 return prev.get("state", "ok")
-    if (state not in ("ok", "busy") and state not in paged
-            and target.get("page", True)):
-        msg = f"checkout-follow {state} for {name} ({target['path']}): {detail}"
+    if (state not in ("ok", "busy") and target.get("page", True)
+            and (state not in paged or time.time() - said_at.get(state, 0) >= RESAY_S)):
+        # A repeat carries the text of the first page: a new one would open a second ticket
+        # and the recovery below would close only one of them.
+        msg = paged_msgs.get(state) or f"checkout-follow {state} for {name} ({target['path']}): {detail}"
         try:
             rc = subprocess.run(["bash", NOTIFY, msg], capture_output=True, timeout=120).returncode
         except (OSError, subprocess.TimeoutExpired):
@@ -197,12 +207,14 @@ def outcome(target: dict, state: str, detail: str) -> str:
         if rc != 0:
             log(f"{name}: page failed (rc {rc}); state kept at {prev.get('state')} so the next tick pages again")
             return prev.get("state", "ok")
-        paged.append(state)
+        if state not in paged:
+            paged.append(state)
         paged_msgs[state] = msg
+        said_at[state] = time.time()
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     tmp = _state_file(name).with_suffix(".tmp")
     tmp.write_text(json.dumps({"state": state, "since": since, "detail": detail, "at": now_iso(),
-                               "paged": paged, "paged_msgs": paged_msgs}))
+                               "paged": paged, "paged_msgs": paged_msgs, "said_at": said_at}))
     os.replace(tmp, _state_file(name))
     return state
 
