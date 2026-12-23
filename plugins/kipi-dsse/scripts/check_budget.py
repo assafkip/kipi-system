@@ -137,8 +137,8 @@ def judge(front: dict) -> tuple[str, list[str]]:
 # M's repeats are L's on purpose: the ruling sized M's review (1 plus 1), not its repeats.
 DEPTH = {
     "S": {"review_cap": {"standard": 1, "adversarial": 0}, "repeat_min": 2, "repeat_max": 2},
-    "M": {"review_cap": {"standard": 1, "adversarial": 1}, "repeat_min": 5, "repeat_max": 10},
-    "L": {"review_cap": {"standard": 2, "adversarial": 1}, "repeat_min": 5, "repeat_max": 10},
+    "M": {"review_cap": {"standard": 1, "adversarial": 1}, "repeat_min": 5, "repeat_max": 5},
+    "L": {"review_cap": {"standard": 2, "adversarial": 1}, "repeat_min": 5, "repeat_max": 5},
 }
 STRICT_CLASS = "L"
 CLASSIFIER_RELPATH = "q-system/.q-system/scripts/change-size.py"

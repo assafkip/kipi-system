@@ -1282,7 +1282,7 @@ def retire_review_stubs(stubs: list, notify) -> tuple:
     report, failed = [], []
     for f in stubs[:MAX_STUB_LINES]:
         slug, n = stub_pr(f)
-        ref = hashlib.sha1(f.name.encode()).hexdigest()[:10]
+        ref = _load_pr_owner().alert_ref(f"{slug}#{n}")
         ident = notify(stub_line_text(f, ref))
         if not ident:
             failed.append(f"{f.name}: line not filed; kept for the next run")

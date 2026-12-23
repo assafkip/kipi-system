@@ -215,6 +215,21 @@ def test_a_failed_alert_keeps_the_stub_for_the_next_run(tmp_path):
     assert bill.exists() and len(failed) == 1
 
 
+def test_stub_alerts_for_different_repos_have_distinct_fingerprints(tmp_path):
+    chief = _review(tmp_path, "assafkip_chief__pr-597-20261216-160648.md", BILLING, 29)
+    kipi = _review(tmp_path, "assafkip_kipi-system__pr-1210-20261215-145337.md", BILLING, 29)
+    sink = _load("alert_to_linear_for_stubs", SCRIPTS / "alert-to-linear.py")
+    sent = []
+
+    def notify(text):
+        sent.append(text)
+        return "ASK-9999"
+
+    report, failed = sweep.retire_review_stubs([chief, kipi], notify)
+    assert failed == [] and len(report) == 2 and len(sent) == 2
+    assert len({sink.fingerprint(text) for text in sent}) == 2
+
+
 def test_the_rename_suffix_is_the_reviews_own():
     """One suffix, two writers that never run on the same file at once: the review
     renames its own output, this sweep renames only files older than any review run."""
