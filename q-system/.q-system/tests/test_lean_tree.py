@@ -456,3 +456,64 @@ def test_verify_staged_really_runs_lean_tree(tmp_path):
     r = run(["bash", "q-system/.q-system/verify.sh", "--staged"], cwd=work, env=env, check=False)
     assert r.returncode == 0, r.stdout + r.stderr
     assert "lean-tree: left out" in r.stdout
+
+
+# Third copy of the same defect, rca-snapshot-assumes-full-tree-2026-12-23.
+def snapshot_builders_without_sparse(files):
+    bad = []
+    for name, text in files:
+        lines = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
+        sets_index = any("GIT_INDEX_FILE=" in line or '"GIT_INDEX_FILE":' in line
+                         or '["GIT_INDEX_FILE"] =' in line for line in lines)
+        if not sets_index:
+            continue
+        if any('"add", "-A"' in line and "--sparse" not in line for line in lines):
+            bad.append(name)
+    return bad
+
+
+def test_every_snapshot_builder_reads_hidden_paths():
+    root = Path(__file__).resolve().parents[3]
+    tracked = run(["git", "ls-files", "*.py"], cwd=root).stdout.splitlines()
+    files = []
+    for name in tracked:
+        wrapped = "/" + name
+        if (name.rsplit("/", 1)[-1].startswith("test_")
+                or "/test/" in wrapped or "/tests/" in wrapped):
+            continue
+        files.append((name, (root / name).read_text()))
+    assert snapshot_builders_without_sparse(files) == []
+    looked = [name for name, _ in files]
+    assert "q-system/hooks/auto-commit.py" in looked
+    assert "q-system/.q-system/scripts/worktree-reaper.py" in looked
+    assert "plugins/kipi-dsse/scripts/issue_runner.py" in looked
+
+
+def test_snapshot_builder_check_names_a_bad_file():
+    bad = (
+        "import os\n"
+        "env = dict(os.environ, GIT_INDEX_FILE='/tmp/index')\n"
+        "subprocess.run([\"git\", \"add\", \"-A\"], env=env)\n"
+    )
+    good = (
+        "import os\n"
+        "env = dict(os.environ, GIT_INDEX_FILE='/tmp/index')\n"
+        "subprocess.run([\"git\", \"add\", \"-A\", \"--sparse\"], env=env)\n"
+    )
+    assert snapshot_builders_without_sparse([("bad.py", bad), ("good.py", good)]) == ["bad.py"]
+
+
+def test_failed_temp_write_is_not_an_empty_rule(repo, tmp_path):
+    # A full disk: the write fails, and an empty rule would bring every picture back.
+    repo.set_rule_on_main("pics/old.png\n")
+    tree = repo.make_tree("tree", "topic")
+    assert repo.lean(tree).returncode == 0
+    assert not (tree / "pics/old.png").exists()
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "awk").write_text("#!/bin/sh\necho 'awk: No space left on device' >&2\nexit 2\n")
+    (fake / "awk").chmod(0o755)
+    r = repo.lean(tree, {"PATH": "%s:%s" % (fake, os.environ["PATH"])})
+    assert r.returncode == 1
+    assert "could not write a temp file" in r.stdout
+    assert not (tree / "pics/old.png").exists()

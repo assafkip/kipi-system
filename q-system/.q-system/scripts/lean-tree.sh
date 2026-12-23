@@ -6,7 +6,7 @@
 # The caller runs a plain `git worktree add` first and this removes files afterwards, so a failure
 # here leaves a complete tree, never an empty one. A tree whose own commits change a named file
 # stays full. Bring the files back by hand with: git sparse-checkout disable
-# Exit 0: done, or nothing to do. Exit 1: the tree stays full and one line says why.
+# Exit 0: done, or nothing to do. Exit 1: the tree stays full, or as it was, and one line says why.
 set -uo pipefail
 export LC_ALL=C
 # git exports these to a hook, and verify.sh runs inside one.
@@ -40,9 +40,11 @@ fi
 tmp=""
 if [ "$have_rule" -eq 0 ]; then
   tmp="$(mktemp "${TMPDIR:-/tmp}/lean-tree.XXXXXX")" || {
-    echo "lean-tree: stays full: no temp file could be made"; exit 1; }
+    printf 'lean-tree: no temp file could be made; %s is left as it is\n' "$tree"; exit 1; }
   trap 'rm -f "$tmp"' EXIT
-  printf '%s\n' "$rule" | tr -d '\r' | awk 'NF && $0 !~ /^#/ {print}' >"$tmp"
+  # On a full disk this write fails. Read as an empty rule it would bring every file back.
+  printf '%s\n' "$rule" | tr -d '\r' | awk 'NF && $0 !~ /^#/ {print}' >"$tmp" || {
+    printf 'lean-tree: could not write a temp file; %s is left as it is\n' "$tree"; exit 1; }
 fi
 if [ "$have_rule" -ne 0 ] || [ ! -s "$tmp" ]; then
   if ours; then
