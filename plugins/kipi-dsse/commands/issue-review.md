@@ -45,6 +45,7 @@ Run the required reviews for the active DSSE issue. Execute in order:
    |---|---|---|
    | Codex | `codex-review` | `codex-adversarial` |
    | Claude senior-staff-engineer subagent | `claude-review` | `claude-adversarial` |
+   | Kimi on Bedrock (`fleet-run.sh review --model bedrock:<id from routes.review> --prompt-file <f>`) | `kimi-review` | `kimi-adversarial` |
 
    Pick the row for the reviewer that ACTUALLY ran. Stamping `codex-*` for a pass Codex did not run puts a false provenance record in the findings ledger — worse than being blocked, in a repo whose whole thesis is receipts. If one reviewer is unavailable (no credits, missing auth), use another row and stamp what ran. Do NOT hardcode an outage into this file: a stale availability note outlives the outage and sends every later session to the wrong reviewer. `manual` and `plan` are the author's own words and the writer refuses them here by design.
 
