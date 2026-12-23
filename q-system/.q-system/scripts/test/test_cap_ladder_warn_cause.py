@@ -130,15 +130,23 @@ def main() -> int:
                   multi_check_case(load(mut, f"mutant_{len(FAILS)}"), at) is False)
     cases = load(SCRIPTS / "test" / "test_cap_ladder.py", "cap_ladder_cases_for_digest")
     with tempfile.TemporaryDirectory() as td:
-        mut = Path(td) / "cap-ladder.py"
         src = (SCRIPTS / "cap-ladder.py").read_text()
         anchor = ("    if digested_checks:\n"
                   "        kept = {issue: check for check, issues in active.items()\n"
                   "                if check not in digested_checks for issue in issues}\n"
                   "        for issue, check in kept.items():\n"
                   "            fleet_checks.setdefault(issue, check)\n")
-        cases.write_ladder_copy(mut, src.replace(anchor, "", 1))
+        control = Path(td) / "control" / "cap-ladder.py"
+        mut = Path(td) / "mutant" / "cap-ladder.py"
+        control.parent.mkdir()
+        mut.parent.mkdir()
+        for path, text in ((control, src), (mut, src.replace(anchor, "", 1))):
+            cases.write_ladder_copy(path, text)
+            for dep in ("attempts-ledger.py", "linear-sync.py"):
+                shutil.copy(SCRIPTS / dep, path.parent / dep)
         check("mutant 8: the digest-restore copy really differs", mut.read_text() != src)
+        check("mutant 8 control: an unmutated copy keeps the case green",
+              cases.case_multi_check_digest_keeps_real_fleet_hold(script=control) is True)
         check("mutant 8: dropping a real hold behind a digested check turns the case red",
               cases.case_multi_check_digest_keeps_real_fleet_hold(script=mut) is False)
     print(f"\n{'FAIL' if FAILS else 'PASS'}: {len(FAILS)} failed")
