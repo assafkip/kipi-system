@@ -12,8 +12,11 @@ routine, run by code instead of by hand (ASK-7149).
 """
 import json
 import os
+import shutil
+import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import unittest
@@ -22,9 +25,9 @@ SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts
 
 
 def git(*a, cwd=None):
-    subprocess.run(["git"] + list(a), cwd=cwd, check=True, capture_output=True, text=True,
-                   env=dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
-                            GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t"))
+    return subprocess.run(["git"] + list(a), cwd=cwd, check=True, capture_output=True, text=True,
+                          env=dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
+                                   GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")).stdout.strip()
 
 
 def age(path, hours):
@@ -973,10 +976,6 @@ class OpenCodeEventTrim(unittest.TestCase):
         self.assertIn("free disk under the db size", out)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 def _load(name, path):
     import importlib.util
     spec = importlib.util.spec_from_file_location(name, path)
@@ -1314,14 +1313,15 @@ class LowDiskRun(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(wt, "a.txt")), wt)
             self.assertIn(wt, self.e.worktrees())
 
-    def test_a_worktree_of_a_repo_in_the_same_folder_does_not_keep_it(self):
+    def test_a_test_repo_with_its_own_worktree_stays_and_is_named(self):
         # What a test leaves: its own repo and that repo's worktree, both in one mkdtemp.
         d = os.path.join(self.e.T, "tmp7iqnmf83")
         git("clone", "-q", self.e.repo, os.path.join(d, "repo"))
         git("worktree", "add", "-q", "--detach", os.path.join(d, "wt"), cwd=os.path.join(d, "repo"))
         age(d, 7)
-        self.low_disk()
-        self.assertFalse(os.path.exists(d))
+        s = self.low_disk()
+        self.assertTrue(os.path.exists(d))
+        self.assertIn(d + ": holds a .git", s)
 
     def test_a_clone_deep_in_a_shell_temp_dir_stays(self):
         d = os.path.join(self.e.T, "tmp.EKpWOtmlJf")
@@ -1578,19 +1578,18 @@ class LockedAndGitLeftovers(unittest.TestCase):
         git("clone", "-q", self.e.repo, c)
         return c
 
-    def test_an_opencode_git_folder_with_no_file_in_it_is_not_a_repo(self):
-        # Three of the four on 2026-12-22: .git/hooks and .git/info, both empty.
+    def test_an_opencode_folder_with_an_empty_git_folder_stays(self):
+        # Three of the four on 2026-12-22 were this. It went; now any .git keeps it.
         d = os.path.join(self.oc, "salvage.VOkiCs")
         os.makedirs(os.path.join(d, ".git", "hooks"))
         self.run_low(ahead_h=7)
-        self.assertFalse(os.path.exists(d))
-
-    def test_a_clean_pushed_opencode_clone_goes_after_a_day_not_six_hours(self):
-        d = self.oc_clone("robin")
-        self.run_low(ahead_h=20)
         self.assertTrue(os.path.exists(d))
+
+    def test_a_clean_pushed_opencode_clone_stays_too(self):
+        # It went after a day. Until this rule is on the proof, any git keeps it.
+        d = self.oc_clone("robin")
         self.run_low(ahead_h=25)
-        self.assertFalse(os.path.exists(d))
+        self.assertTrue(os.path.exists(d))
 
     def test_opencode_git_work_is_kept_and_named(self):
         dirty = self.oc_clone("dirty")
@@ -1627,3 +1626,52 @@ class LockedAndGitLeftovers(unittest.TestCase):
         out = self.run_low(argv=("--apply",))[1]
         self.assertTrue(os.path.exists(os.path.join(wt, "a.txt")))
         self.assertIn("kept for git: 1 (", out.splitlines()[0])
+
+    # Each of these was deleted on main at e39591e73, in both runs (ASK-7790).
+    def stays_in_both_runs(self, d, inside):
+        for ahead, argv in ((30, ("--floor-check",)), (30, ("--apply",))):
+            self.run_low(ahead_h=ahead, argv=argv)
+            self.assertTrue(os.path.exists(os.path.join(d, inside)), argv)
+
+    def test_a_worktree_with_a_relative_link_stays(self):
+        d = os.path.join(self.e.T, "tmprelative")
+        wt = os.path.join(d, "wt")
+        os.makedirs(d)
+        git("worktree", "add", "-q", "--detach", wt, "HEAD", cwd=self.e.repo)
+        with open(os.path.join(wt, ".git")) as fh:
+            target = fh.read().split("gitdir:")[1].strip()
+        with open(os.path.join(wt, ".git"), "w") as fh:
+            fh.write("gitdir: %s\n" % os.path.relpath(target, os.path.realpath(wt)))
+        age(d, 30)
+        self.stays_in_both_runs(d, "wt/a.txt")
+
+    def test_a_worktree_of_a_bare_hub_elsewhere_stays(self):
+        hub = os.path.join(self.e.home, "hub.git")
+        git("clone", "-q", "--bare", self.e.repo, hub)
+        d = os.path.join(self.e.T, "tmpbarehub1")
+        os.makedirs(d)
+        git("worktree", "add", "-q", "--detach", os.path.join(d, "wt"), "HEAD", cwd=hub)
+        age(d, 30)
+        self.stays_in_both_runs(d, "wt/a.txt")
+
+    def test_a_bare_repo_stays(self):
+        for parent, name in ((self.oc, "work"), (self.e.T, "tmpbarework")):
+            with self.subTest(parent=parent):
+                d = os.path.join(parent, name)
+                git("clone", "-q", "--bare", self.e.repo, os.path.join(d, "o.git"))
+                age(d, 30)
+                self.stays_in_both_runs(d, "o.git/HEAD")
+
+    def test_a_shut_folder_that_hides_a_bare_repo_stays(self):
+        d = os.path.join(self.e.T, "tmp7shutbar")
+        shut = os.path.join(d, "shut")
+        git("clone", "-q", "--bare", self.e.repo, os.path.join(shut, "o.git"))
+        age(d, 30)
+        os.chmod(shut, 0)
+        self.addCleanup(os.chmod, shut, 0o700)
+        self.run_low()
+        self.assertTrue(os.path.exists(shut))
+
+
+if __name__ == "__main__":
+    unittest.main()
