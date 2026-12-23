@@ -100,13 +100,13 @@ EXCL="$(
     printf "%s\n" "${MODEL_EXCLUDES[@]}"
   ' 2>/dev/null
 )"
-if printf '%s' "$EXCL" | grep -q -- "--exclude=node_modules/"; then
+if grep -q -- "--exclude=node_modules/" <<<"$EXCL"; then
   echo "  OK: untracked node_modules/ still stripped"
 else
   echo "  FAIL: node_modules/ no longer excluded -- the 8.7G regression is back"
   FAILURES=$((FAILURES + 1))
 fi
-if printf '%s' "$EXCL" | grep -q -- "--exclude=build/"; then
+if grep -q -- "--exclude=build/" <<<"$EXCL"; then
   echo "  FAIL: build/ excluded despite holding a tracked file"
   FAILURES=$((FAILURES + 1))
 else
@@ -142,7 +142,7 @@ then
     MODEL_SKIPPED_PATHS=()
     model_rsync_excludes "'"$INST"'" 2>/dev/null
     printf "%s\n" "${MODEL_EXCLUDES[@]}"' 2>/dev/null)"
-  if printf '%s' "$MUT_EXCL" | grep -q -- "--exclude=build/"; then
+  if grep -q -- "--exclude=build/" <<<"$MUT_EXCL"; then
     echo "  OK [mutant]: reverting the fix re-excludes build/, so the check can fail"
   else
     echo "  FAIL [mutant]: the mutant did NOT re-exclude build/."

@@ -106,7 +106,7 @@ PY
     # (pr-review-agent.sh:2290), which is empty when the model probe fails.
     echo "  FAIL $row  <- no reviewed_by on the record, so nothing names who reviewed it"
     fails=$((fails + 1))
-  elif printf '%s' "$reviewed_by" | grep -qiE 'claude|opus|sonnet|haiku'; then
+  elif grep -qiE 'claude|opus|sonnet|haiku' <<<"$reviewed_by"; then
     echo "  FAIL $row  <- reviewed by a Claude model, which is what this batch is re-reviewing"
     fails=$((fails + 1))
   else

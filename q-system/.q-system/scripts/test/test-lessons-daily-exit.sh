@@ -133,7 +133,7 @@ msg_case() {
   PATH="$tmp/bin:$PATH" \
     bash "$tmp/skel/q-system/.q-system/scripts/lessons-daily.sh" >/dev/null 2>&1
   line="$(grep ' slacked: ' "$tmp/skel/q-system/output/lessons-daily.log" | tail -1)"
-  if printf '%s' "$line" | grep -qF -- "$want"; then
+  if grep -qF -- "$want" <<<"$line"; then
     echo "PASS  $name"
     PASS=$((PASS + 1))
   else

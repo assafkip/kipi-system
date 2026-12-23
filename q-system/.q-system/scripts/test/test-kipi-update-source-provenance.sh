@@ -95,11 +95,11 @@ assert_aborts_untouched() {
   before="$(instance_fingerprint "$inst")"
   out="$(bash "$sk/kipi-update.sh" 2>&1)" || true
   after="$(instance_fingerprint "$inst")"
-  if echo "$out" | grep -q -- "--- testinst"; then
+  if grep -q -- "--- testinst" <<<"$out"; then
     fail "$what: the instance loop was ENTERED instead of aborting: $out"
   fi
-  echo "$out" | grep -qi "ABORT" || fail "$what aborted without saying so: $out"
-  echo "$out" | grep -q -- "$needle" || \
+  grep -qi "ABORT" <<<"$out" || fail "$what aborted without saying so: $out"
+  grep -q -- "$needle" <<<"$out" || \
     fail "$what did not name what was wrong ('$needle'): $out"
   [ "$before" = "$after" ] || fail "$what: instance was touched"
 }
@@ -115,7 +115,7 @@ assert_dirty_sync_scope_aborts() {
   # Clean baseline: the guard must not fire on a skeleton that is fine, or it
   # gets switched off and protects nothing.
   out="$(bash "$sk/kipi-update.sh" 2>&1)" || true
-  if echo "$out" | grep -q "ABORT: the skeleton"; then
+  if grep -q "ABORT: the skeleton" <<<"$out"; then
     fail "the guard fired on a clean skeleton: $out"
   fi
 
@@ -171,7 +171,7 @@ assert_unsynced_claude_paths_do_not_abort() {
   printf 'not markdown\n' > "$sk/.claude/agents/notes.txt"
 
   out="$(bash "$sk/kipi-update.sh" 2>&1)" || true
-  if echo "$out" | grep -q "ABORT: the skeleton"; then
+  if grep -q "ABORT: the skeleton" <<<"$out"; then
     fail "the guard fired on .claude/ paths that never rsync: $out"
   fi
 
@@ -205,7 +205,7 @@ assert_ignored_plugin_files_abort_but_pruned_ones_do_not() {
   printf 'cache\n' > "$sk/plugins/demo/.pytest_cache/CACHEDIR.TAG"
   printf 'compiled\n' > "$sk/plugins/demo/stale.pyc"
   out="$(bash "$sk/kipi-update.sh" 2>&1)" || true
-  if echo "$out" | grep -q "ABORT: the skeleton"; then
+  if grep -q "ABORT: the skeleton" <<<"$out"; then
     fail "the guard fired on classes the plugin rsync excludes: $out"
   fi
 
@@ -226,7 +226,7 @@ assert_ignored_plugin_files_abort_but_pruned_ones_do_not() {
   printf 'ANTHROPIC_API_KEY=sk-not-a-real-key\n' > "$sk/plugins/demo/.env"
   printf 'OPENAI_API_KEY=sk-also-not-real\n' > "$sk/plugins/demo/.env.local"
   out="$(bash "$sk/kipi-update.sh" 2>&1)" || true
-  if echo "$out" | grep -q "ABORT: the skeleton"; then
+  if grep -q "ABORT: the skeleton" <<<"$out"; then
     fail "the guard fired on a .env the plugin copy now excludes: $out"
   fi
   rm -f "$sk/plugins/demo/.env" "$sk/plugins/demo/.env.local"
@@ -253,7 +253,7 @@ assert_off_branch_aborts() {
   # On main with an origin: still clean, still must not fire.
   ( cd "$sk" && G checkout -q -B main )
   out="$(bash "$sk/kipi-update.sh" 2>&1)" || true
-  if echo "$out" | grep -q "ABORT: the skeleton"; then
+  if grep -q "ABORT: the skeleton" <<<"$out"; then
     fail "the guard fired on a clean skeleton sitting on main: $out"
   fi
 
@@ -288,7 +288,7 @@ assert_main_that_is_not_at_origin_aborts() {
   # In sync: must pass. Without this the two aborts below prove nothing, since a
   # guard that always fires would satisfy them.
   out="$(bash "$sk/kipi-update.sh" 2>&1)" || true
-  if echo "$out" | grep -q "ABORT: the skeleton"; then
+  if grep -q "ABORT: the skeleton" <<<"$out"; then
     fail "the guard fired on a main that IS at origin/main: $out"
   fi
 
@@ -324,10 +324,10 @@ assert_no_origin_disarms_the_branch_half_loudly() {
   build_skeleton "$work"
   ( cd "$sk" && G checkout -q -b sana/some-feature )
   out="$(bash "$sk/kipi-update.sh" 2>&1)" || true
-  if echo "$out" | grep -q "ABORT: the skeleton"; then
+  if grep -q "ABORT: the skeleton" <<<"$out"; then
     fail "the branch half fired on a repo with no origin: $out"
   fi
-  echo "$out" | grep -q "no origin remote" || \
+  grep -q "no origin remote" <<<"$out" || \
     fail "the disarmed branch half did not announce itself: $out"
 
   echo "PASS: no origin disarms the branch half and says so"
@@ -348,10 +348,10 @@ assert_override_without_origin_still_proves_provenance() {
   git -C "$sk" remote get-url origin >/dev/null 2>&1 && fail "fixture has an origin"
 
   out="$(KIPI_SKELETON_REMOTE="$fork" bash "$sk/kipi-update.sh" 2>&1)" || true
-  if echo "$out" | grep -q "ABORT: the skeleton"; then
+  if grep -q "ABORT: the skeleton" <<<"$out"; then
     fail "the override fired on a main that IS at the override's main: $out"
   fi
-  echo "$out" | grep -q "provenance: OK" || \
+  grep -q "provenance: OK" <<<"$out" || \
     fail "override set, no origin: provenance never ran: $out"
 
   printf 'never pushed\n' >> "$sk/plugins/demo/README.md"

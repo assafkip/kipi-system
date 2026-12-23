@@ -124,9 +124,9 @@ cat > "$STATE/pr-reviews/pr-900.verdict.json" <<'JSON'
  "round":1,"head_sha":"deadbeefdeadbeef","ts":"2026-07-30T00:00:00Z"}
 JSON
 OUT="$(KIPI_STATE_DIR="$STATE" bash "$VERIFIER" 2>&1 | grep -E 'RECEIPT|dispatcher' || true)"
-if echo "$OUT" | grep -qi 'dispatcher-driven'; then
+if grep -qi 'dispatcher-driven' <<<"$OUT"; then
   # It may legitimately report "no dispatcher-driven receipt"; only a positive claim is wrong.
-  if echo "$OUT" | grep -qiE 'no dispatcher-driven|not dispatcher-driven|hand-run'; then
+  if grep -qiE 'no dispatcher-driven|not dispatcher-driven|hand-run' <<<"$OUT"; then
     ok "a legacy record without an invoker is not claimed as dispatcher-driven"
   else
     bad "THE DEFECT: a legacy record with no invoker was reported as dispatcher-driven proof"
@@ -144,7 +144,7 @@ JSON
 OUT="$(KIPI_STATE_DIR="$STATE" bash "$VERIFIER" 2>&1 | grep -E 'RECEIPT|dispatcher' || true)"
 # Require the PR NUMBER, not just the phrase. The phrase also appears in the
 # NO-receipt message, so the loose form passed against a crashed verifier.
-if echo "$OUT" | grep -qi 'DISPATCHER-DRIVEN RECEIPT FOUND' && echo "$OUT" | grep -q '901'; then
+if grep -qi 'DISPATCHER-DRIVEN RECEIPT FOUND' <<<"$OUT" && grep -q '901' <<<"$OUT"; then
   ok "a worker-labelled record is reported as the dispatcher-driven receipt"
 else
   bad "a worker-labelled record was NOT reported as dispatcher-driven, so the proof stays invisible"
@@ -159,7 +159,7 @@ cat > "$STATE/pr-reviews/pr-902.verdict.json" <<'JSON'
  "round":1,"head_sha":"0123456789abcdef","ts":"2026-07-30T02:00:00Z"}
 JSON
 OUT="$(KIPI_STATE_DIR="$STATE" bash "$VERIFIER" 2>&1 | grep -iE 'dispatcher-driven' || true)"
-if echo "$OUT" | grep -q '901'; then
+if grep -q '901' <<<"$OUT"; then
   ok "a newer hand run does not hide the dispatcher receipt (PR #901 still named)"
 else
   bad "a newer manual review displaced the dispatcher receipt in the report"

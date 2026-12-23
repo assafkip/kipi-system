@@ -112,7 +112,7 @@ review_unreviewed_pr 80 ASK-80 >/dev/null
 
 # 4. The gate-20 branch runs it; the print-the-command line is gone.
 G20="$(awk '/if \[ "\$GATE" = "20" \]; then/ {on=1} on {print} on && /^    fi$/ {exit}' "$WORKER")"
-printf '%s' "$G20" | grep -q 'review_unreviewed_pr "\$EXISTING_PR" "\$ISSUE"' \
+grep -q 'review_unreviewed_pr "\$EXISTING_PR" "\$ISSUE"' <<<"$G20" \
   && ok "the gate-20 branch starts the review" || bad "gate 20 does not call review_unreviewed_pr" "$G20"
 grep -q -- '-- run: kipi review \$EXISTING_PR' "$WORKER" \
   && bad "the worker still prints the review command for nobody" || ok "the print-the-command skip is gone"

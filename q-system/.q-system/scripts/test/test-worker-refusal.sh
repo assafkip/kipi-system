@@ -109,10 +109,10 @@ cat > "$STUB/claude" <<'SH'
 #!/usr/bin/env bash
 # ASK-801 refuses on SCOPE, ASK-802 refuses on CAPABILITY. Two classes, so the
 # suite can prove they are routed differently rather than merely both excluded.
-if printf '%s' "$*" | grep -q 'ASK-801'; then
+if grep -q 'ASK-801' <<<"$*"; then
   printf '%s' "the DoR asks for 304 spillover triages, which is not one bounded change" > .sana-needs-scope
 fi
-if printf '%s' "$*" | grep -q 'ASK-802'; then
+if grep -q 'ASK-802' <<<"$*"; then
   printf '%s' "Edit(.claude/rules/**) refused by the harness sensitive-path guard" > .sana-blocked-capability
 fi
 # ASK-803 is the PARTIAL capability block, the shape all three live PRs had:
@@ -120,7 +120,7 @@ fi
 # run ends refusing WITH a PR open. Nothing here is a second refusal class --
 # it is the same blocked:capability sentinel, plus the state the live runs
 # actually left behind.
-if printf '%s' "$*" | grep -q 'ASK-803'; then
+if grep -q 'ASK-803' <<<"$*"; then
   printf '%s' "PARTIAL: 3 of 4 files shipped; Edit(.claude/rules/**) refused for the 4th" > .sana-blocked-capability
   : > shipped-half.txt
   git add shipped-half.txt >/dev/null 2>&1
@@ -134,7 +134,7 @@ fi
 # Same sentinel as 802/803 -- the difference is entirely in what the OTHER
 # runner does with it, which is the point: a capability Sana lacks is not
 # automatically a capability the fleet lacks.
-if printf '%s' "$*" | grep -q 'ASK-804'; then
+if grep -q 'ASK-804' <<<"$*"; then
   printf '%s' "Edit(.claude/rules/**) refused by the Claude Code sensitive-path guard" > .sana-blocked-capability
   # SHE SHIPS A HALF AND OPENS THE PR BEFORE SHE BLOCKS. That ordering is the
   # whole of case 12: a capability block is usually partial, so by the time the
@@ -150,13 +150,13 @@ fi
 # ASK-805 blocks identically to 804. The difference is entirely in what Codex
 # leaves behind (an EMPTY commit), which is the point of the case: the worker
 # must judge the WORK, not the fact that HEAD moved.
-if printf '%s' "$*" | grep -q 'ASK-805'; then
+if grep -q 'ASK-805' <<<"$*"; then
   printf '%s' "Edit(.claude/rules/**) refused by the Claude Code sensitive-path guard" > .sana-blocked-capability
 fi
 # ASK-806 is the SECOND continuation. Two are needed, not one: --limit is 2, so a
 # single continuation can never take DONE to the cap and the budget assertion
 # would pass on a worker that spends nothing.
-if printf '%s' "$*" | grep -q 'ASK-806'; then
+if grep -q 'ASK-806' <<<"$*"; then
   printf '%s' "Edit(.claude/rules/**) refused by the Claude Code sensitive-path guard" > .sana-blocked-capability
 fi
 # ASK-807 has no stub behaviour at all. It is the MARKER: it exists only so that
@@ -218,7 +218,7 @@ printf '%s\n' "\$*" >> "$WORK/codex-prompts.log"
 # A commit is the bar on purpose -- "exited 0 having done nothing" is the exact
 # shape that made ASK-221 invisible to the attempt counter, and treating it as a
 # success here would silently un-park an issue nobody worked.
-if printf '%s' "\$*" | grep -q 'ASK-804'; then
+if grep -q 'ASK-804' <<<"\$*"; then
   : > codex-continued.txt
   git add codex-continued.txt >/dev/null 2>&1
   git commit --quiet -m "ASK-804 Codex continued what Sana could not" >/dev/null 2>&1
@@ -226,7 +226,7 @@ if printf '%s' "\$*" | grep -q 'ASK-804'; then
 fi
 # ASK-806: the same real continuation as 804. Present so the two of them together
 # reach --limit 2 and the budget spend has an observable edge (ASK-807 unreached).
-if printf '%s' "\$*" | grep -q 'ASK-806'; then
+if grep -q 'ASK-806' <<<"\$*"; then
   : > codex-continued-806.txt
   git add codex-continued-806.txt >/dev/null 2>&1
   git commit --quiet -m "ASK-806 Codex continued what Sana could not" >/dev/null 2>&1
@@ -238,7 +238,7 @@ fi
 # that drops the only hunk, and a commit of an already-committed tree all land
 # here. If a moved HEAD alone counts as proof, this un-parks an issue nobody
 # worked, which is precisely what the commit bar exists to prevent.
-if printf '%s' "\$*" | grep -q 'ASK-805'; then
+if grep -q 'ASK-805' <<<"\$*"; then
   git commit --quiet --allow-empty -m "ASK-805 Codex committed nothing at all" >/dev/null 2>&1
   exit 0
 fi

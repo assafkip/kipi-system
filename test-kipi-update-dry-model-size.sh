@@ -147,7 +147,7 @@ if ! grep -q -- "--- fake (subtree) ---" "$LOG"; then
 fi
 LINE="$(grep "dry-run model: byte-copied" "$LOG" | head -1)"
 RUN_COPIED="$(printf '%s' "$LINE" | sed -n 's/.*byte-copied \([0-9]*\) KB.*/\1/p')"
-if [ -n "$RUN_COPIED" ] && [ "$RUN_COPIED" -lt 1024 ] && printf '%s' "$LINE" | grep -q "cloned 1 file"; then
+if [ -n "$RUN_COPIED" ] && [ "$RUN_COPIED" -lt 1024 ] && grep -q "cloned 1 file" <<<"$LINE"; then
   pass "real run: $LINE"
 else
   fail "real run did not clone the large file: '${LINE}'"

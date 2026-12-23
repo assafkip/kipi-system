@@ -186,7 +186,7 @@ cat > "$STUB/claude" <<SH
 #!/usr/bin/env bash
 # ASK-810 blocks on CAPABILITY. ASK-811 does nothing at all -- it is the control
 # that proves the picker still dispatches an unrefused issue.
-if printf '%s' "\$*" | grep -q 'ASK-810'; then
+if grep -q 'ASK-810' <<<"\$*"; then
   printf '%s' "$BLOCK_REASON" > .sana-blocked-capability
 fi
 exit 0

@@ -389,10 +389,10 @@ verdict_from_findings() {
   local f="$1" block
   [ -s "$f" ] || return 0
   block="$(findings_block "$f")"
-  printf '%s' "$block" | grep -q '^FINDINGS:' || return 0
-  if   printf '%s' "$block" | grep -qE '^blocker\|';    then printf 'BLOCK'
+  grep -q '^FINDINGS:' <<<"$block" || return 0
+  if   grep -qE '^blocker\|' <<<"$block";    then printf 'BLOCK'
   elif printf '%s' "$block" | _blocking_majors | grep -q .; then printf 'REQUEST CHANGES'
-  elif printf '%s' "$block" | grep -qE '^(major|minor|nit)\|'; then printf 'APPROVE WITH NITS'
+  elif grep -qE '^(major|minor|nit)\|' <<<"$block"; then printf 'APPROVE WITH NITS'
   # An empty block deriving APPROVE is a DELIBERATE contract, pinned by name in
   # test-severity-floor.sh: a round 2 that refutes everything must be able to land,
   # or approved PRs wedge forever. ASK-312 tried removing it and collided with that
@@ -1148,7 +1148,7 @@ approval_confirm_paths() {
   [ -n "$ns" ] || { echo "no: the delta is empty"; return 0; }
   while IFS=$'\t' read -r st p; do
     [ "$st" = "M" ] || { echo "no: the delta does not only modify files ($st $p)"; return 0; }
-    printf '%s\n' "$pr_files" | grep -qxF -- "$p" || { echo "no: $p is outside the approved PR files"; return 0; }
+    grep -qxF -- "$p" <<<"$pr_files" || { echo "no: $p is outside the approved PR files"; return 0; }
     case "/$p" in
       */.claude/*|/.github/*|*/hooks/*|*destructive*) echo "no: $p is a protected path, which always re-reviews in full"; return 0 ;;
     esac
