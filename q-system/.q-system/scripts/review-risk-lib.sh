@@ -106,7 +106,7 @@ risk_kick_second_seat() {
   local args=("$PR" --engine codex --post) out
   [ -n "${ISSUE:-}" ] && args+=(--issue "$ISSUE")
   [ -n "${TARGET_REPO_ARG:-}" ] && args+=(--repo "$TARGET_REPO_ARG")
-  out="$(KIPI_ROUTE_SEAT="$seat" python3 - "$stamp" "$sha" \
+  out="$(KIPI_ROUTE_SEAT="$seat" KIPI_REVIEW_SEAT="$seat" python3 - "$stamp" "$sha" \
            "$(verdict_record_path "$OUT_DIR/codex" "$REVIEW_SLUG" "$PR")" \
            bash "$SCRIPT_DIR/pr-review-agent.sh" "${args[@]}" <<'PY'
 import fcntl, json, os, subprocess, sys, time

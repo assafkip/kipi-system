@@ -3147,7 +3147,7 @@ def delta_review(issue: str, sigs: list, pr: dict, slug: str, row: dict, state: 
             # normal rung, not another delta review.
             state[issue] = row
             write_state(state)
-            armed = "; the delta was refused, so the normal rung follows"
+            armed = "; the delta was refused, so not armed; the normal rung follows"
     else:
         # NO RECORD IS NO VERDICT. An rc 0 with no verdict at this head must
         # not spend the one-shot delta, arm auto-merge, or mark the PR handled.
@@ -3390,7 +3390,7 @@ def _second_seat_once(slug: str, new: int, head: str, prim: Path, issue: str, tg
                               str(STATE.parent / "raises.jsonl"), head)
     log = STATE.parent / "reviews" / f"{slug.replace('/', '_')}-pr-{new}-second-seat.log"
     rc = run_logged(REVIEWER + [str(new), "--engine", "codex", "--repo", path, "--issue", issue, "--post"],
-                    log, dict(os.environ, KIPI_FLEET_API_KEYS="0", KIPI_ROUTE_SEAT=seat))
+                    log, dict(os.environ, KIPI_FLEET_API_KEYS="0", KIPI_ROUTE_SEAT=seat, KIPI_REVIEW_SEAT=seat))
     return f"second seat ran once on its own raise, seat {seat} (rc {rc}, log {log})"
 
 

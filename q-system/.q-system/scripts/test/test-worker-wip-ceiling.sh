@@ -390,9 +390,9 @@ fi
 # a PR that would otherwise be reworked.
 KIPI_PICK_EXCLUDE="ASK-931" run_worker "$WORKER" "$WORK/s3.prs" "$WORK/s1g.out" --limit 1
 if grep -q '#931 (ASK-931): at the review round cap' "$WORK/s1g.out" \
-   && grep -q '\[dry\] would release PR #931 (cap)' "$WORK/s1g.out" \
+   && ! grep -q 'release PR #931' "$WORK/s1g.out" \
    && ! grep -q '#931 (ASK-931): set aside' "$WORK/s1g.out"; then
-  ok "case 1g: a capped PR keeps its cap kind and its release though its ticket is set aside"
+  ok "case 1g: a capped PR keeps its cap kind though its ticket is set aside, and the worker never releases it"
 else
   bad "case 1g: the set-aside list does not mask a terminal reason" "$(grep -E '#931|release' "$WORK/s1g.out" | head -3 | tr '\n' '|')"
 fi
@@ -427,9 +427,9 @@ fi
 # Since ASK-3866 the stop names its action: the oldest PR goes through its exit.
 # Since ASK-4111 the live lane #921 is left out of the count, and the line says so.
 STOP="$(grep 'WIP ceiling: 5 open own PRs in [^ ]*, 1 more left out as lane-live (ceiling 5)' "$WORK/s3.out" | grep 'No new issue starts, and none of the 5')"
-if [ "$(printf '%s\n' "$STOP" | grep -c .)" = "1" ] && grep -q 'releases the oldest one through its exit: PR #931 (cap)' <<<"$STOP" \
-   && grep -q '3 at the review round cap' <<<"$STOP" && grep -q '\[dry\] would release PR #931 (cap)' "$WORK/s3.out"; then
-  ok "case 3b: ONE line names the count (5, plus 1 lane-live), the 3 capped PRs and the release of the oldest, PR #931 (cap)"
+if [ "$(printf '%s\n' "$STOP" | grep -c .)" = "1" ] && grep -q 'releases the oldest one through its exit: PR #941 (attempts)' <<<"$STOP" \
+   && grep -q '3 at the review round cap' <<<"$STOP" && grep -q '\[dry\] would release PR #941 (attempts)' "$WORK/s3.out" && ! grep -q 'release PR #931' "$WORK/s3.out"; then
+  ok "case 3b: ONE line names the count (5, plus 1 lane-live), the 3 capped PRs and the release of the oldest it may close, PR #941 (attempts); the capped ones wait for cap-ladder.py"
 else
   bad "case 3b: one stop line naming the count and the release" "stop line(s): ${STOP:-none}. Output: $(flat "$WORK/s3.out")"
 fi
@@ -446,7 +446,8 @@ grep -q '#941 (ASK-941): 3/3 attempts spent' "$WORK/s3.out" \
 rm -f "$WORK/claude-ran.log"; : > "$FIXLOG"
 run_worker "$WORKER" "$WORK/s3.prs" "$WORK/s3-apply.out" --apply --limit 1
 if [ ! -e "$WORK/claude-ran.log" ] && ! grep -q '^.* start ASK-' "$WORK/s3-apply.out" \
-   && grep -q 'release PR #931 (cap): closed' "$WORK/s3-apply.out"; then
+   && grep -q 'release PR #941 (attempts): closed' "$WORK/s3-apply.out" \
+   && ! grep -q 'release PR #931' "$WORK/s3-apply.out"; then
   ok "case 3e: under --apply the ceiling starts no agent run either"
 else
   bad "case 3e: --apply at the ceiling starts nothing" \

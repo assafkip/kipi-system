@@ -1698,21 +1698,24 @@ def rr_append_case_and_run(source_name, marker, case, tmp_path):
 
 
 RR_REVIEW_CHAIN_CASE = r'''
-# KIPI_ROUTE_SEAT=claude on an --engine codex run must use the Claude arm.
-unset KIPI_ROUTE_SEAT
+# KIPI_REVIEW_SEAT=claude on an --engine codex run must use the Claude arm.
+# KIPI_ROUTE_SEAT=claude alone means "no chain": a healthy Codex login still reviews.
+unset KIPI_REVIEW_SEAT
+export KIPI_ROUTE_SEAT=claude
+echo ok > "$WORK/mode.none"  # the single-login arm sets no CODEX_HOME
 REC_AT="$REVIEWS/codex/example-owner_example-repo__pr-1.verdict.json"
 CASE_ENGINE=codex run_case ok credit fail
 [ ! -s "$WORK/codex.calls" ] && fail "control: the codex single-login arm did not run"
-control_by="$(field reviewed_by)"
-export KIPI_ROUTE_SEAT=claude
+[ ! -s "$WORK/claude.calls" ] || fail "control: a healthy Codex review also ran Claude"
+export KIPI_REVIEW_SEAT=claude
 CASE_ENGINE=codex run_case ok credit fail
-unset KIPI_ROUTE_SEAT
+unset KIPI_ROUTE_SEAT KIPI_REVIEW_SEAT
 [ -s "$WORK/claude.calls" ] || fail "route seat claude on engine codex never called the claude stub"
 [ ! -s "$WORK/codex.calls" ] || fail "route seat claude on engine codex called the codex stub"
 case "$(field reviewed_by)" in *claude*|*opus*|*anthropic*|*seat*) ;; *)
   fail "route seat claude on engine codex recorded reviewed_by=$(field reviewed_by)" ;; esac
 unset REC_AT
-ok "KIPI_ROUTE_SEAT=claude with --engine codex calls Claude, names it, and never calls Codex"
+ok "KIPI_REVIEW_SEAT=claude with --engine codex calls Claude, names it, and never calls Codex"
 '''
 
 

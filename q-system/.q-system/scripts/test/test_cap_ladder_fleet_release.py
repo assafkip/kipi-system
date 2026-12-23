@@ -258,7 +258,7 @@ def main() -> int:
          "    live_fleet = fleet_groups if refusal_tests is not None else None\n",
          "    live_fleet = fleet_groups if Path(worker_log).is_file() else None\n", case_release),
         ("mutant 4: a climb that ignores the recorded head",
-         "    if head and successor and last.get(\"head\") == head and not attempted:\n",
+         "    if rung_at is not None:\n",
          "    if False:\n", case_unchanged_head),
         ("mutant 5: dead caps counted in the capped total",
          "    say(f\"run complete: {len(caps) - len(dead)} capped, {done} climbed, \"\n",

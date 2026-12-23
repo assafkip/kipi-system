@@ -2853,6 +2853,8 @@ echo "$(TS) running the $ENGINE reviewer (bounded at ${TIMEOUT_SECONDS}s)..."
 # so it never makes the Claude seat degraded. The Claude seat below is DEGRADED only
 # when at least one non-Claude link was really tried and failed.
 CHAIN_TRIED=0
+# Read once and dropped, so a ladder or seat this run starts does not inherit it.
+REVIEW_SEAT="${KIPI_REVIEW_SEAT:-}"; unset KIPI_REVIEW_SEAT
 # EVERY ENGINE WALKS IT, `--engine codex` included (PR #1278 round 1, major): that
 # path used to try the primary login once and drop straight to Opus, skipping the
 # second login and Kimi. Its own single-login arm below now runs only when no chain
@@ -2875,8 +2877,10 @@ done
 if [ -n "$CHAIN_BY" ]; then
   note_degraded_transition 0
   echo "$(TS) review written by $CHAIN_BY: $REVIEW"
-elif [ "$ENGINE" != "codex" ] || [ "${KIPI_ROUTE_SEAT:-}" = "claude" ]; then
-  # KIPI_ROUTE_SEAT=claude asks for the Claude arm even on --engine codex.
+elif [ "$ENGINE" != "codex" ] || [ "$REVIEW_SEAT" = "claude" ]; then
+  # KIPI_REVIEW_SEAT=claude asks for the Claude arm even on --engine codex. Not
+  # KIPI_ROUTE_SEAT: that one means "no chain, the single Codex login", and reading
+  # it here skipped a healthy Codex (CI run 51437003638).
   # A claude:seat chain link is a request, not a failed non-Claude link.
   if [ "$CHAIN_TRIED" = "1" ]; then
     DEGRADED=1
@@ -3136,7 +3140,7 @@ REVIEWED_BY="$CODEX_MODEL"
 [ "$DEGRADED" = "1" ] && REVIEWED_BY="$CLAUDE_MODEL"
 # The route-seat Claude arm on an --engine codex run wrote this, not the
 # primary's own Codex login.
-[ "${KIPI_ROUTE_SEAT:-}" = "claude" ] && [ -z "$CHAIN_BY" ] && REVIEWED_BY="$CLAUDE_MODEL"
+[ "${REVIEW_SEAT:-}" = "claude" ] && [ -z "$CHAIN_BY" ] && REVIEWED_BY="$CLAUDE_MODEL"
 # A chain link that reviewed is named as itself (ASK-7393), never as the Claude seat.
 [ -n "$CHAIN_BY" ] && REVIEWED_BY="$CHAIN_BY"
 # A bedrock seat could not use tools, so its round spends no cap round. Keep

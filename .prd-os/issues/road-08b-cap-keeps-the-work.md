@@ -54,6 +54,12 @@ allowed_files:
   - q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_review_caps.py.json
   - q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-worker-dispute.sh.json
   - q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test-review-reopen-refusal.sh.json
+  - .gitignore
+  - q-system/.q-system/scripts/linear-alert-triage.py
+  - q-system/.q-system/scripts/test/test-worker-wip-ceiling.sh
+  - q-system/.q-system/scripts/test/test_cap_ladder_fleet_release.py
+  - q-system/.q-system/scripts/test/test-pr-owner-contract.py
+  - q-system/.q-system/capability/expected_tests/q-system__.q-system__scripts__test__test_cap_ladder_no_same_head.py.json
 disallowed_files: []
 required_checks:
   - python3 -m pytest -q q-system/.q-system/tests/test_fable_escalation.py

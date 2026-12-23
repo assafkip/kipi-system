@@ -518,6 +518,46 @@
       "rationale": "Not an issue state at all -- it is the caller's own --apply flag, and a live run never takes this branch. Registered rather than exempted because the enumerator finds every continue in the loop, and an exit that is genuinely not a dead end still has to be examined once and said out loud. Silence here would be indistinguishable from an unregistered exit."
     },
     {
+      "id": "finish-unreadable",
+      "source": "linear-worker",
+      "class": "transient",
+      "marker": "the ladder finish row could not be read (cap_states.py exit 3)",
+      "sites": 1,
+      "what": "cap_states.py could not read the ladder's finish row, so the worker does not know which branch this ticket builds on. No attempt is charged and nothing is built.",
+      "consumer": "com.kipi.dispatch -- the next worker run reads the row again; the read has no state of its own to clear",
+      "liveness_check": {
+        "kind": "launchd",
+        "label": "com.kipi.dispatch",
+        "run_evidence": "~/.config/kipi/dispatch-lastbeat",
+        "max_age_s": 3600
+      },
+      "reentry": {
+        "path": "kipi-dispatch.sh",
+        "marker": "DISPATCH_ARGV=(./kipi converge --issue",
+        "why": "The dispatcher's launch line re-runs the loop on the issue, and nothing was written that would keep the next run out."
+      }
+    },
+    {
+      "id": "finish-branch-held",
+      "source": "linear-worker",
+      "class": "transient",
+      "marker": "finish branch $BRANCH is already checked out in worktree",
+      "sites": 1,
+      "what": "The finish branch is checked out in another live worktree, and git refuses one branch in two trees. No attempt is charged and that tree is left alone.",
+      "consumer": "com.kipi.dispatch -- the next worker run tries the same finish row again, and it passes once the other tree is gone (worktree-reaper removes finished trees)",
+      "liveness_check": {
+        "kind": "launchd",
+        "label": "com.kipi.dispatch",
+        "run_evidence": "~/.config/kipi/dispatch-lastbeat",
+        "max_age_s": 3600
+      },
+      "reentry": {
+        "path": "kipi-dispatch.sh",
+        "marker": "DISPATCH_ARGV=(./kipi converge --issue",
+        "why": "The dispatcher's launch line re-runs the loop on the issue, and nothing was written that would keep the next run out."
+      }
+    },
+    {
       "id": "converge-bad-invocation",
       "source": "converge",
       "class": "caller-error",
@@ -737,6 +777,26 @@
         "path": "kipi-dispatch.sh",
         "marker": "DISPATCH_ARGV=(./kipi converge --issue",
         "why": "The dispatcher's launch line -- the same re-entry converge-no-pr-opened names, and it is reached here for the same reason: a released claim puts the issue back in the ready pool. UNLIKE that row, re-entry here is NOT bounded by the attempts cap. The signal arrives before the ledger bump, so no attempt is recorded and the round is free. That is right for an operator pressing Ctrl-C and wrong if something starts killing converge on a clock: nothing in this tree does today (no timeout wraps the launch in kipi-dispatch.sh), and the residual is captured in the spillover ledger rather than dressed up as bounded here."
+      }
+    },
+    {
+      "id": "converge-finish-unreadable",
+      "source": "converge",
+      "class": "transient",
+      "marker": "could not read the ladder finish branch for $ISSUE",
+      "sites": 1,
+      "what": "converge could not read the ladder's finish branch, so it stops before a round. No attempt is charged.",
+      "consumer": "com.kipi.dispatch -- the next tick starts converge on the issue again and the read is repeated",
+      "liveness_check": {
+        "kind": "launchd",
+        "label": "com.kipi.dispatch",
+        "run_evidence": "~/.config/kipi/dispatch-lastbeat",
+        "max_age_s": 3600
+      },
+      "reentry": {
+        "path": "kipi-dispatch.sh",
+        "marker": "DISPATCH_ARGV=(./kipi converge --issue",
+        "why": "The dispatcher's launch line re-runs the loop on the issue, and nothing was written that would keep the next run out."
       }
     },
     {
@@ -1118,7 +1178,7 @@
       "id": "dispatch-branch-target-refused",
       "source": "kipi-dispatch",
       "class": "durable-queue",
-      "marker": "if ! branch_guard; then",
+      "marker": "could not record $NEXT in $BRANCH_REFUSED_FILE",
       "sites": 1,
       "what": "branch_guard (ASK-358) refused this dispatch: the issue's open PR is on a branch converge would not commit into, or the issue maps to more than one live branch. The refusing tick spends a redrive's attempt at that head (mark-dispatched) and sets the issue aside for a day in ~/.config/kipi/dispatch-branch-refused.tsv, then exits 0 (ASK-3993).",
       "consumer": "com.kipi.dispatch -- the next tick passes the set-aside list to the worker as KIPI_PICK_EXCLUDE and the spent attempt keeps the redrive selector off that PR head, so the queue moves past the issue; after a day the list drops it and the guard re-tests it, where a closed or renamed PR passes and page_clear turns the recovery into silence. This replaces the OPERATOR-BLOCKED reading of PR #266 round 1: the condition still needs the branch owner, but the queue no longer waits on it, and the PR itself is carried by the open-pr board state (wip_release, ASK-3962).",
@@ -1193,6 +1253,26 @@
       "what": "The tail of the dispatch confirmation block, both arms: exit 1 when the launched converge is gone after 10s, and the final exit 0 when it is confirmed running. Registered as one row because the two arms sit inside one if/else with nothing between them a marker could anchor to -- claiming otherwise would be a marker inventing a boundary the source does not have.",
       "terminal": true,
       "rationale": "The failing arm is environmental-trigger: the process launched and died immediately, which is a broken interpreter or a crashing ./kipi, and the budget slot is already spent -- so a retry tier would burn the daily cap on a process that cannot stay up. It pages with the log path. The succeeding arm is not a dead end at all: the converge run IS the consumer and its own exits are registered under the converge source above. Both are honest ends of this driver's cycle, which is why one rationale covers the pair."
+    },
+    {
+      "id": "dispatch-finish-unreadable",
+      "source": "kipi-dispatch",
+      "class": "transient",
+      "marker": "was not set aside because the ladder finish branch could not be read",
+      "sites": 1,
+      "what": "branch_guard could not read the ladder's finish branch. This tick starts nothing and does not set the issue aside.",
+      "consumer": "com.kipi.dispatch -- the next tick asks again; at the third failure in a row the issue is set aside for a day, so other work starts",
+      "liveness_check": {
+        "kind": "launchd",
+        "label": "com.kipi.dispatch",
+        "run_evidence": "~/.config/kipi/dispatch-lastbeat",
+        "max_age_s": 3600
+      },
+      "reentry": {
+        "path": "kipi-dispatch.sh",
+        "marker": "DISPATCH_ARGV=(./kipi converge --issue",
+        "why": "The dispatcher's launch line re-runs the loop on the issue, and nothing was written that would keep the next run out."
+      }
     }
   ],
   "wip_release": {

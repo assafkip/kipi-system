@@ -204,7 +204,7 @@ ok "G: plist change, one approval -> PENDING risk hold, second seat kicked on an
 : > "$WORK/api.calls"
 echo "credit" > "$WORK/mode..codex"; echo "ok" > "$WORK/mode..codex-alt"
 ( cd "$WORK/skel" && HOME="$WORK/home" KIPI_STATE_DIR="$WORK/state" KIPI_NOTIFY="$STUB/notify" \
-    KIPI_ROUTE_SEAT=claude bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.g3" 2>&1
+    KIPI_ROUTE_SEAT=claude KIPI_REVIEW_SEAT=claude bash "$AGENT" 1 --engine codex --post ) > "$WORK/out.g3" 2>&1
 grep -q "context=kipi/codex-approved" "$WORK/api.calls" || fail "G3: the advisory engine posted nothing:
 $(tail -15 "$WORK/out.g3")"
 [ "$(status_of)" = "state=success" ] || fail "G3: second seat approved, reviewer-approved is $(status_of):

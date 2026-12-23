@@ -230,6 +230,10 @@ promise("P60", "a same-repo kipi-sync/ carry waits for no 48h and no 12h, and a 
         "no 48h age and no 12h quiet", "Red files one alert per head", "IS NEVER CLOSED HERE",
         "plus one alert per head when", "Same repo only: a fork can name", "never closed here", "so the wait was a wait on nobody")
 
+promise("P61", "the reviewer's exit 14 is a refusal (cap or reopen), not a failed review: no alert, not asked again at that "
+        "head; cap-ladder.py owns the next step",
+        "REVIEW_REFUSED_RC", "the reviewer refused this head (cap or reopen)")
+
 EXEMPT = [
     ('"pr-restack.py"), "--only", n]', "a CLI flag of pr-restack.py, not a promise"),
     ("select `sana` branches only", "history: what the 2026-11-08 audit found in other scripts"),
@@ -1477,6 +1481,21 @@ holds("P12", "the reviewer's exit 9 (no review ran, a machine condition): exit 2
 holds("P12", "... and 9 is the code pr-review-agent.sh itself names as the machine's, not the PR's",
       (po.REVIEW_ENV_RC, "A condition of the machine (exit 9), not of the PR" in (SCRIPTS / "pr-review-agent.sh").read_text()),
       (9, True))
+
+REPOS.clear()
+sp = fresh_state("G6r")
+GRF = repo("o/grefused", "grefused")
+add(GRF, 1, "feat/a")
+REVIEW_RC[0] = 14
+rc0, G6c = run_main("G6c", ["--apply"], NOW)
+rec14 = (json.loads(sp.read_text()).get("reviews") or {}).get(f"{GRF}#1")
+rc1, G6d = run_main("G6d", ["--apply"], NOW + H)
+REVIEW_RC[0] = 0
+holds("P61", "the reviewer's exit 14: recorded as asked, no alert, exit 0, and not asked again an hour later",
+      ([a[3] for a in reviews(G6c)], rc0, bool(rec14), len(sink_calls(G6c, 1)), [a[3] for a in reviews(G6d)], rc1),
+      (["1"], 0, True, 0, [], 0))
+holds("P61", "... and 14 is the code pr-review-agent.sh itself exits with on a refusal",
+      (po.REVIEW_REFUSED_RC, "REVIEW_REFUSED=14" in (SCRIPTS / "pr-review-agent.sh").read_text()), (14, True))
 
 REPOS.clear()
 fresh_state("G7")
