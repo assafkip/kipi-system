@@ -9,6 +9,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import plistlib
 import shutil
 import subprocess
 import tarfile
@@ -230,14 +231,10 @@ def test_the_status_check_does_not_make_an_idle_tree_look_touched(env):
 
 
 @pytest.mark.parametrize("machine_checkout", [
-    "~/.local/state/kipi/dispatch-main",          # kipi-dispatch-pinned.sh KIPI_REPO_MAIN
     "~/.local/state/kipi/dispatch/kipi-system",   # kipi-dispatch-pinned.sh PINNED
-    "~/.local/state/kipi/dispatch-checkout",
     "~/projects/kipi-scheduled",                  # the launchd jobs' checkout
     # ASK-7790 added /private/tmp and other roots; these job checkouts stay out.
     "~/.local/state/kipi/checkouts/consulting-sent-audit",
-    "~/.config/kipi/pinned/client-b",
-    "~/.config/kipi/writer-lane/consulting",
     "~/.local/state/chief/runtime/chief",
     "~/projects/_runners/kipi-accountant-main",
 ])
@@ -250,6 +247,27 @@ def test_shipped_config_pins_the_fleets_own_checkouts(machine_checkout, tmp_path
     os.makedirs(here)
     why = mod.pinned_why(here, mod.load_config(), "")
     assert why, machine_checkout
+
+
+@pytest.mark.parametrize("unused", [
+    "~/.local/state/kipi/dispatch-main",       # the job reads its own tree under jobs/ now
+    "~/.local/state/kipi/dispatch-checkout",
+    "~/.config/kipi/pinned/client-b",
+    "~/.config/kipi/writer-lane/consulting",
+])
+def test_a_checkout_no_job_names_is_not_pinned(unused, tmp_path, monkeypatch):
+    # 2026-12-23: these patterns held two trees from August and 509 MB more that no
+    # installed plist and no script names. A plist that names one still pins it.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    here = os.path.expanduser(unused)
+    os.makedirs(here)
+    assert not mod.pinned_why(here, mod.load_config(), "")
+    agents = tmp_path / "Library" / "LaunchAgents"
+    agents.mkdir(parents=True)
+    (agents / "com.kipi.x.plist").write_bytes(plistlib.dumps(
+        {"Label": "com.kipi.x", "ProgramArguments": ["/bin/bash", f"{here}/run.sh"]}))
+    paths, bad = mod.read_plists(mod.load_config())
+    assert not bad and mod.pinned_why(here, mod.load_config(), paths) == "a launchd plist names it"
 
 
 def test_locked_tree_is_kept(env):
@@ -445,12 +463,35 @@ def test_review_tree_of_a_merged_pr_is_found_by_its_number(env):
     assert not wt.exists()
 
 
-def test_review_tree_of_an_open_pr_is_kept(env):
-    wt = _review_tree(env, 12)
-    env.prs.write_text(json.dumps([_pr(12, "OPEN")]))
-    out = mod.run(env.cfg, apply=True, now=LATER)
-    assert out["kept"][os.path.realpath(wt)] == "PR #12 is open"
-    assert wt.exists()
+@pytest.mark.parametrize("dirty", [False, True])
+def test_an_idle_review_tree_of_an_open_pr_goes(salv, dirty):
+    # Kept for the open PR, these filled the disk until the reviewer could not make a new
+    # tree (2026-12-23). It makes this one again.
+    wt = _review_tree(salv, 12)
+    if dirty:
+        (wt / "notes.md").write_text("unsaved work\n")
+    salv.prs.write_text(json.dumps([_pr(12, "OPEN")]))
+    assert mod.run(salv.cfg, apply=True, now=time.time())["removed"] == [], "it waits first"
+    assert mod.run(salv.cfg, apply=True, now=LATER)["removed"] == [os.path.realpath(wt)]
+    assert len(list(salv.dest.glob("tree__*"))) == dirty
+
+
+@pytest.mark.parametrize("dirty", [False, True])
+def test_a_live_review_lock_keeps_the_review_tree_of_an_open_pr(salv, dirty):
+    wt = _review_tree(salv, 12)
+    if dirty:
+        (wt / "notes.md").write_text("unsaved work\n")
+    salv.prs.write_text(json.dumps([_pr(12, "OPEN")]))
+    (wt.parent / (wt.name + ".lock")).write_text(str(os.getpid()))
+    assert os.path.realpath(wt) in mod.run(salv.cfg, apply=True, now=LATER)["kept"] and wt.exists()
+
+
+@pytest.mark.parametrize("dirty", [False, True])
+def test_an_idle_worker_tree_of_an_open_pr_is_kept(salv, dirty):
+    wt = _dirty(salv, "feat", merged=False) if dirty else salv.make("feat")
+    salv.prs.write_text(json.dumps([_pr(12, "OPEN")]))
+    out = mod.run(salv.cfg, apply=True, now=LATER)
+    assert "is open" in out["kept"][os.path.realpath(wt)] and wt.exists()
 
 
 def test_review_tree_is_kept_when_the_lookup_fails(env):
@@ -1400,6 +1441,8 @@ def test_every_reason_literal_in_the_source_is_classified():
 def test_files_that_would_pass_the_floor_keep_the_tree_and_the_run_is_red(blocked, monkeypatch):
     # PR #1348 round 1, major: a path once skipped every check of the room left.
     wt = _dirty(blocked, "dirty")
+    with open(wt / "big.bin", "wb") as fh:      # holes: it takes no disk, its save does
+        fh.truncate(20 * 2**20)
     blocked.cfg["refuse_worktree_below_gb"] = 5
     monkeypatch.setattr(mod, "free_gb", lambda *_a: 5.0)
     out = mod.run(blocked.cfg, apply=True, now=LATER)

@@ -17,7 +17,8 @@ WHAT "FINISHED" MEANS. A worktree is removed only when ALL of these hold:
     stands in front of every removal, a merged PR's and a closed ticket's too;
   - its HEAD is already on origin's default branch, OR a GitHub PR for its
     branch or HEAD is merged or closed and no PR for it is open. A review tree
-    (review-trees/<owner>_<repo>__pr-<N>) is matched by the N in its name;
+    (review-trees/<owner>_<repo>__pr-<N>) is matched by the N in its name, and an open
+    PR does not hold it: the reviewer makes it again;
   - THE PROOF passes: every file in it is HEAD's own at that path, or the main
     checkout's, or saved, and GitHub serves HEAD or a ref here holds it.
 Anything else is kept, and the log says why. A PR lookup that FAILED keeps the
@@ -39,7 +40,8 @@ by bytes. salvage.jsonl gets one row. A save is never deleted here.
 When salvage_dir fails a 15s write probe (TCC under launchd, ASK-6433) or is not
 mounted, saves go to `salvage_fallback_dir` on the internal disk. The probe writes and
 removes one file even in a dry run, so a dry run reports the target --apply would use. The
-one stop on a save is the fleet's disk floor, `refuse_worktree_below_gb`.
+one stop on a save is the fleet's disk floor, `refuse_worktree_below_gb`, and only when the
+save writes more than the removal gives back on that disk.
 To restore: `git worktree add --detach <path> <commit>` with the row's commit, remove what
 the row lists as deleted (where it is there) and each folder that leaves empty, then
 `python3 -c "import sys, tarfile; t = tarfile.open(sys.argv[1]);
@@ -823,6 +825,10 @@ def verdict(wt: str, repos: dict, held: frozenset, cfg: dict, now: float) -> tup
     if not mine:
         return False, NO_PR
     open_ = [p for p in mine if p.get("state") == "OPEN"]
+    if open_ and _is_review_tree(wt):
+        # The reviewer makes its tree again. Kept for the open PR, these filled the disk
+        # until the reviewer could not make a new one (2026-12-23).
+        return True, f"PR #{open_[0].get('number')} is open, its review tree is made again{tail}"
     if open_:
         return False, f"PR #{open_[0].get('number')} is open{_open_for(open_[0], now)}"
     p = mine[0]
@@ -974,7 +980,7 @@ def salvage_verdict(wt: str, why: str, repos: dict, held: frozenset, cfg: dict,
     mine = _tree_prs(wt, repo, head)
     if mine is None:
         return False, LOOKUP_FAILED
-    if any(p.get("state") == "OPEN" for p in mine):
+    if any(p.get("state") == "OPEN" for p in mine) and not _is_review_tree(wt):
         return False, f"{why}; a PR for it is open"
     return True, f"{why}; salvage"
 
@@ -1242,6 +1248,8 @@ class Proof:
         self.twins = {}
         self.save = _files_to_save(wt, repo.primary, self.head, self.seen, self.twins)
         self.nbytes = sum(self.seen[rel].st_size for rel in self.save)
+        # What the removal gives back. A file with a second name elsewhere gives nothing.
+        self.frees = sum(st.st_blocks * 512 for st in self.seen.values() if st.st_nlink == 1)
         # A ref, a remote's address or a pack on this machine proves nothing: an address
         # can change after a clone from a folder. Only GitHub's own answer counts.
         self.served = repo.on_github(self.head)
@@ -1264,9 +1272,18 @@ class Proof:
                 raise Keep(CHANGED)
 
 
-def _place(wt: str, cfg: dict, nbytes: float, make: bool = False) -> str:
+def _disk_of(path: str) -> int:
+    return os.stat(path).st_dev
+
+
+def _place(wt: str, cfg: dict, nbytes: float, make: bool = False, frees: float = 0) -> str:
     """The folder a save of nbytes goes to, or Keep. The one stop on a save is the
-    fleet's disk floor. Founder, 2026-12-22: no made-up resource limits."""
+    fleet's disk floor. Founder, 2026-12-22: no made-up resource limits.
+
+    `frees` is what the removal after this save gives back. A save that writes less than
+    that on the same disk leaves it with more room, so the floor does not stop it:
+    under the floor every tree with work stayed, 0.0 MB to write included, and the cleanup
+    could not end the shortage it was for (2026-12-23). It still has to fit."""
     if not cfg.get("salvage_dir"):
         raise Keep(f"{NOWHERE}: no salvage_dir")
     dest, why = _salvage_target(cfg, wt)
@@ -1276,7 +1293,11 @@ def _place(wt: str, cfg: dict, nbytes: float, make: bool = False) -> str:
     while not os.path.exists(disk):
         disk = os.path.dirname(disk)
     free = free_gb(disk)
-    if nbytes and not free - nbytes / 2**30 >= floor:
+    if nbytes and nbytes / 2**30 >= free:
+        raise Keep(f"{NOWHERE}: {nbytes / 1e6:.1f} MB to write does not fit, {free:.2f} GB "
+                   f"free at {disk}")
+    gains = nbytes < frees and _disk_of(wt) == _disk_of(disk)
+    if nbytes and not gains and not free - nbytes / 2**30 >= floor:
         raise Keep(f"{NOWHERE}: {nbytes / 1e6:.1f} MB to write, {free:.2f} GB free at "
                    f"{disk}, and that would pass the {floor:g} GB floor")
     if make and dest == _fallback(cfg):       # never mkdir under /Volumes (unmount)
@@ -1413,7 +1434,7 @@ def _salvage_commit(wt: str, proof: Proof) -> str:
         return _git_bytes(wt, *args, env=env).decode().strip()
 
 
-def _bundle(wt: str, repo: Repo, cfg: dict, ref: str, commit: str) -> str | None:
+def _bundle(wt: str, repo: Repo, cfg: dict, ref: str, commit: str, proof: Proof) -> str | None:
     """A second copy of the ref's commits on the save folder, for linear-worker.sh and for
     a repo that is lost later. The ref is the save: a commit is in the repo's own store
     before and after its tree goes. None when a remote ref here reaches every commit.
@@ -1424,7 +1445,9 @@ def _bundle(wt: str, repo: Repo, cfg: dict, ref: str, commit: str) -> str | None
         return None
     size = int(_git_bytes(wt, "rev-list", "--objects", "--disk-usage", commit,
                           "--not", "--remotes"))
-    dest = _place(wt, cfg, size, make=True)
+    # The archive is written after this, so both count here: each passed alone, and the two
+    # together went under the floor (PR #1505, GitHub's Codex).
+    dest = _place(wt, cfg, size + proof.nbytes, make=True, frees=proof.frees)
     final = os.path.join(dest, f"{os.path.basename(repo.primary)}__"
                                f"{os.path.basename(ref)}.bundle")
     part = f"{final}.{os.getpid()}.part"
@@ -1449,7 +1472,7 @@ def _save(wt: str, repo: Repo, cfg: dict, proof: Proof, by: str | None = None) -
     want_ref = by is not None or commit != proof.head or proof.served is False
     if not want_ref and not proof.save and not proof.deleted:
         return None
-    dest = _place(wt, cfg, proof.nbytes, make=True)
+    dest = _place(wt, cfg, proof.nbytes, make=True, frees=proof.frees)
     branch = _git(wt, "symbolic-ref", "--short", "-q", "HEAD")
     rec = {
         "tree": wt,
@@ -1472,7 +1495,7 @@ def _save(wt: str, repo: Repo, cfg: dict, proof: Proof, by: str | None = None) -
         tag = hashlib.sha1(wt.encode()).hexdigest()[:8]
         rec["ref"] = f"{SALVAGE_REF}{name}-{tag}-{commit}"
         _git_bytes(wt, "update-ref", rec["ref"], commit)
-        rec["bundle"] = _bundle(wt, repo, cfg, rec["ref"], commit)
+        rec["bundle"] = _bundle(wt, repo, cfg, rec["ref"], commit, proof)
     rec["files_tar"] = _save_files(wt, dest, proof.seen, proof.save, "tree")
     if not _log_salvage(rec):
         raise Keep(f"{NOWHERE}: {SALVAGE_LOG} could not be written")
@@ -1821,7 +1844,7 @@ def run(cfg: dict, apply: bool, now: float | None = None) -> dict:
                 repo = repos.setdefault(common, Repo(common))
                 proof = Proof(wt, repo, now, wait)
                 if proof.save or proof.deleted or proof.lost or not proof.served:
-                    _place(wt, cfg, proof.nbytes)
+                    _place(wt, cfg, proof.nbytes, frees=proof.frees)
             except Keep as exc:
                 ok, why = False, f"{why}; {exc}"
             except (OSError, ValueError, subprocess.TimeoutExpired) as exc:

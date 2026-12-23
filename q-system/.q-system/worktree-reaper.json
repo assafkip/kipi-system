@@ -10,11 +10,9 @@
     "/private/var/folders/*/*/T/opencode"
   ],
   "pinned": [
-    "~/.local/state/kipi/dispatch*",
+    "~/.local/state/kipi/dispatch/*",
     "~/.local/state/kipi/checkouts/*",
     "~/.local/state/chief/*",
-    "~/.config/kipi/pinned/*",
-    "~/.config/kipi/writer-lane/*",
     "~/projects/_runners/*",
     "~/projects/kipi-scheduled"
   ],
