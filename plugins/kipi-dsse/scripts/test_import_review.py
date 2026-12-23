@@ -12,8 +12,10 @@ that answers from a JSON file, so no test reaches GitHub.
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -94,8 +96,26 @@ def _import(repo: Path, env: dict):
     return _issue(repo, "import-review", "--pr", str(PR), "--repo", REPO, env_extra=env)
 
 
+_BUILT: dict = {}   # one built repo per diff, for this process
+
+
+def _built(tmp_path: Path, files: dict) -> Path:
+    """A copy of the repo the real builder makes for `files`, built once per process.
+
+    All 30 tests here start from one of three repos, and each built its own through the
+    splitter, load, approve and verify. That was most of 60 seconds, the capability gate's
+    limit, and CI stopped the file halfway (PR #1511). A test still owns its copy."""
+    key = json.dumps(files, sort_keys=True)
+    if key not in _BUILT:
+        home = tempfile.TemporaryDirectory(prefix="kipi-import-review-")
+        _BUILT[key] = (home, _sz._sized_repo(Path(home.name), files))
+    source = _BUILT[key][1]
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    return Path(shutil.copytree(source, tmp_path / source.name, symlinks=True))
+
+
 def _s_repo(tmp_path):
-    return _sz._sized_repo(tmp_path, {"scripts/tool.py": _sz.SMALL_EDIT})
+    return _built(tmp_path, {"scripts/tool.py": _sz.SMALL_EDIT})
 
 
 def test_an_approve_on_the_current_head_imports_and_writes_the_receipt(tmp_path):
@@ -115,7 +135,7 @@ def test_an_approve_on_the_current_head_imports_and_writes_the_receipt(tmp_path)
 
 
 def _l_repo(tmp_path):
-    return _sz._sized_repo(tmp_path, {"scripts/big.py": _sz.BIG_FILE})
+    return _built(tmp_path, {"scripts/big.py": _sz.BIG_FILE})
 
 
 def test_an_l_diff_with_one_imported_approve_gets_the_reviewed_receipt(tmp_path):
@@ -382,7 +402,7 @@ def test_a_refused_import_writes_no_findings(tmp_path):
 # --- ASK-4990 and PR 815 round 2 minor: a completed kind is skipped, never re-claimed ---
 
 def test_on_m_a_completed_standard_is_kept_and_the_import_fills_adversarial(tmp_path):
-    repo = _sz._sized_repo(tmp_path, {"scripts/mid.py": _sz.MID_FILE})
+    repo = _built(tmp_path, {"scripts/mid.py": _sz.MID_FILE})
     assert json.loads(_issue(repo, "record-review", "standard", "--dry").stdout)["size_class"] == "M"
     assert _issue(repo, "record-review", "standard").returncode == 0
     art = repo / "std.md"
@@ -419,6 +439,21 @@ def test_a_public_counts_only_round_reads_its_rows_from_the_local_review_record(
     assert [(x["severity"], x["affected_path"]) for x in rows] == [("nit", "scripts/tool.py")], rows
 
 
+def test_the_second_seats_local_record_reaches_the_ledger_too(tmp_path):
+    # PR #1511: the second seat asked for changes with three findings, in codex/. The import
+    # read the first seat's folder, wrote one finding, and nothing said three were missing.
+    repo = _l_repo(tmp_path)
+    sha = _head(repo)
+    env = _env(tmp_path, {"head": sha, **_verdict(sha, "success", PUBLIC_BODY)})
+    seat = tmp_path / "pr-reviews/codex"
+    seat.mkdir()
+    (seat / f"{REPO.replace('/', '_')}__pr-{PR}-20261114-000100.md").write_text(
+        "review...\nFINDINGS:\nmajor|the lock is gone|scripts/tool.py:9\nEND FINDINGS\n")
+    r = _import(repo, env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert sorted(x["severity"] for x in _ledger(repo)) == ["major", "nit"], _ledger(repo)
+
+
 def test_a_public_round_with_no_local_record_refuses_and_claims_nothing(tmp_path):
     repo = _l_repo(tmp_path)
     sha = _head(repo)
@@ -435,7 +470,7 @@ def test_a_completed_request_changes_is_not_skipped(tmp_path):
     # Minor: a completed REQUEST CHANGES was skipped and the import sealed `reviewed` with no
     # override. It stays in the precheck and refuses at its cap, as before the PR. M, so
     # standard's cap is 1 (on L a second standard round is a legitimate new round).
-    repo = _sz._sized_repo(tmp_path, {"scripts/mid.py": _sz.MID_FILE})
+    repo = _built(tmp_path, {"scripts/mid.py": _sz.MID_FILE})
     assert _issue(repo, "record-review", "standard").returncode == 0
     art = repo / "std.md"
     art.write_text("standard reviewer found a blocker\n")

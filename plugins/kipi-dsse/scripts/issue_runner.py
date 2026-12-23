@@ -3349,10 +3349,14 @@ def _local_review_rows(repo: str, pr: str) -> list[dict]:
     each file's LAST complete block is its verdict block, as findings_block reads it.
     Every record of the PR is read: an extra round's rows are still this reviewer's
     findings on this PR, and over-reading is the safe direction for triage.
+
+    The second seat keeps its records one folder down, in codex/. Only the first folder was
+    read, so PR #1511's import took one finding of four and said nothing about the rest.
     """
     d = Path(os.environ.get("KIPI_PR_REVIEWS_DIR") or Path.home() / ".config/kipi/pr-reviews")
     rows = []
-    for f in sorted(d.glob(f"{repo.replace('/', '_')}__pr-{pr}-*.md")):
+    name = f"{repo.replace('/', '_')}__pr-{pr}-*.md"
+    for f in sorted([*d.glob(name), *d.glob(f"codex/{name}")]):
         try:
             text = f.read_text(errors="replace")
         except OSError:

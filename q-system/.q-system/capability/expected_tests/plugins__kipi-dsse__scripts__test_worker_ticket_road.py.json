@@ -4,5 +4,6 @@
  "covers": [
   "plugins/kipi-dsse/scripts/issue_runner.py",
   "plugins/prd-os/scripts/prd_split.py"
- ]
+ ],
+ "timeout_s": 180
 }
