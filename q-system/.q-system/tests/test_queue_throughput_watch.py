@@ -111,6 +111,21 @@ def test_a_concurrency_cap_skip_names_capacity_not_after_dispatch():
     assert "stall-check" not in qtw.escalation_line(rep["red"])
 
 
+def test_a_current_concurrency_cap_is_not_masked_by_an_older_nothing_ready():
+    # PR #1515 review major 2: the capacity stop happened now; the idle line is 5h old.
+    ev = events([(5, NOTHING), (1 / 60, CAP_SKIP)])
+    rep = qtw.evaluate(ev, [], NOW, DELIB)
+    assert [r["item"] for r in rep["red"]] == ["global:concurrency-cap"]
+
+
+def test_a_later_nothing_ready_supersedes_an_older_concurrency_cap():
+    # The inverse: the queue drained after the capacity stop, so it is idle, not stalled.
+    ev = events([(5, CAP_SKIP), (1 / 60, NOTHING)])
+    rep = qtw.evaluate(ev, [], NOW, DELIB)
+    assert rep["red"] == [], rep["red"]
+    assert rep["status"] == "GREEN"
+
+
 def test_a_missing_api_key_names_its_own_hard_stage():
     lines = [(h / 4, NO_KEY) for h in range(0, 24)] + [(1, NOTHING)]
     rep = qtw.evaluate(events(lines), [], NOW, DELIB)

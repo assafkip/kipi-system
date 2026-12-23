@@ -72,8 +72,10 @@ Inputs: KIPI_DISPATCH_LOG (default ~/.config/kipi/dispatch.log), KIPI_WORKER_LOG
 (default ~/.config/kipi/linear-worker.log). A live --apply run also merges its verdict
 into the queue-depth file (linear-triage-health.py update_depth, the one writer).
 Exit: 0 GREEN, 1 RED, 2 usage, 9 incomplete (a read failed; never read as GREEN).
-  1 and 9 are declared verdict exits in launchd-verdict-exits.json (ASK-7755
-  re-review): the launchd watchdogs file only exits outside that map.
+  1 is a declared verdict exit in launchd-verdict-exits.json (ASK-7755 re-review):
+  a stall is the watch's answer, not a crash. 9 is deliberately NOT declared (PR #1515
+  review): it means the watch could not read its inputs and filed nothing, so the
+  launchd watchdogs must keep surfacing it as a failed job.
 """
 from __future__ import annotations
 
@@ -319,14 +321,23 @@ def evaluate(events: list, wmerges: list, now: datetime, deliberate: frozenset,
 
     counts = {name: 0 for name, _, _ in STAGES}
     dispatched = nothing_ready = 0
-    for _, text in window:
+    latest_soft = None       # (when, stage): a non-hard, non-deliberate stop
+    latest_quiet = None      # when: a deliberate pause
+    latest_nothing = None    # when: an idle queue
+    for t, text in window:
         if DISPATCHED.match(text):
             dispatched += 1
         elif NOTHING_READY.match(text):
             nothing_ready += 1
-        for name, _, rx in STAGES:
+            latest_nothing = t
+        for name, is_hard, rx in STAGES:
             if rx.match(text):
                 counts[name] += 1
+                if not is_hard:
+                    if name in QUIET_STAGES:
+                        latest_quiet = t
+                    else:
+                        latest_soft = (t, name)
     hard = [n for n, h, _ in STAGES if h and counts[n]]
 
     red = []
@@ -337,16 +348,25 @@ def evaluate(events: list, wmerges: list, now: datetime, deliberate: frozenset,
             stage = max(hard, key=lambda n: counts[n])
         elif dispatched:
             stage = "after-dispatch"
-        elif nothing_ready:
-            stage = None  # idle: nothing to ship, nothing blocking
         else:
-            soft = [n for n, h, _ in STAGES if not h and counts[n] and n not in QUIET_STAGES]
-            if soft:
-                stage = max(soft, key=lambda n: counts[n])
-            elif any(counts[n] for n in QUIET_STAGES):
-                stage = None  # a deliberate pause: nothing is wrong
-            else:
+            # The newest non-hard signal says whether the queue is idle now.
+            # A capacity stop after "nothing ready" is work blocked now; one
+            # before it has drained into an idle queue (PR #1515 review major 2).
+            latest = max(
+                (entry for entry in (
+                    (latest_soft[0], latest_soft[1]) if latest_soft else None,
+                    (latest_quiet, None) if latest_quiet else None,
+                    (latest_nothing, None) if latest_nothing else None,
+                ) if entry is not None),
+                key=lambda entry: entry[0],
+                default=None,
+            )
+            if latest is None:
                 stage = "after-dispatch"
+            elif latest[1]:
+                stage = latest[1]
+            else:
+                stage = None  # a deliberate pause or nothing ready
         if stage:
             red.append({"item": f"global:{stage}", "stage": stage,
                         "why": f"0 worker merges in {WINDOW_H:g}h"})

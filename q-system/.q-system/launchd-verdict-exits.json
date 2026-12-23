@@ -10,8 +10,7 @@
       "1": "the sameness gate's content verdict ('channels linkedin: FAIL n=16'); triage ruled it not a job fault on ASK-1687, 2026-12-14"
     },
     "com.kipi.queue-throughput": {
-      "1": "the watch's RED verdict (0 worker merges in 6h, or a repo refused 6h+): repro-1.sh on ASK-7755's 2026-12-23 re-review printed 'exit code of `run --apply` on a RED run: 1'",
-      "9": "the watch's incomplete-read verdict (a gh/log read failed, so it files nothing): the same re-review printed 'exit code of `run --apply` on an incomplete read: 9'"
+      "1": "the watch's RED verdict (0 worker merges in 6h, or a repo refused 6h+): repro-1.sh on ASK-7755's 2026-12-23 re-review printed 'exit code of `run --apply` on a RED run: 1'"
     }
   }
 }
