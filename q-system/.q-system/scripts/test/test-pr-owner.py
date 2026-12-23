@@ -68,6 +68,8 @@ if not SUBJECT.is_file():
 TMP = Path(tempfile.mkdtemp(prefix="pr-owner-test-"))
 os.environ["KIPI_PR_OWNER_STATE"] = str(TMP / "state" / "state.json")
 os.environ["KIPI_STATE_DIR"] = str(TMP / "worker")
+# Never the live lane markers, process table or ladder record.
+os.environ.update(KIPI_LANES_DIR=str(TMP / "lanes"), KIPI_PS="true", CAP_LADDER_STATE=str(TMP / "ladder.json"))
 os.environ.pop("KIPI_PR_OWNER_NOW", None)
 
 spec = importlib.util.spec_from_file_location("pr_owner", SUBJECT)
@@ -776,14 +778,13 @@ PRS = [raw(1, "fix/thing-ask-2540"), raw(2, "sana/ask-3036"), raw(3, "feat/ok", 
        raw(4, "feat/a"), raw(5, "feat/b"), raw(6, "feat/fresh"), raw(7, "lessons/weekly-2026-10-19"),
        raw(8, "sana/ask-142"), raw(9, "sana/ask-3036", title="fork (ASK-2540)", isCrossRepository=True),
        raw(10, "sana/ask-777"), raw(11, "feat/other-fork", isCrossRepository=True),
-       raw(12, "feat/new-fork", isCrossRepository=True, createdAt=FRESH),
-       raw(14, "feat/busy-fork", isCrossRepository=True)]
+       raw(12, "feat/new-fork", isCrossRepository=True, createdAt=FRESH)]
 PUSHED = {n: (FRESH if n in (6, 14) else OLD) for n in SHA}
 REVIEWER = {1: ("failure", "delta x..y: REQUEST CHANGES"), 2: ("failure", "unstated: no verdict parsed from the review"),
             3: ("success", "APPROVE"), 4: ("failure", FLOOR), 5: ("failure", FLOOR), 6: ("failure", FLOOR),
             7: ("failure", FLOOR), 8: ("failure", "delta x..y: REQUEST CHANGES"),
             9: ("failure", "delta x..y: REQUEST CHANGES"), 10: ("failure", "delta x..y: REQUEST CHANGES"),
-            11: ("failure", FLOOR), 12: ("failure", FLOOR), 14: ("failure", FLOOR)}
+            11: ("failure", FLOOR), 12: ("failure", FLOOR), 13: ("success", "APPROVE"), 14: ("failure", FLOOR)}
 LEDGERS = {SHA[7]: {"k1": {"status": "published"}, "k2": {"status": "published"}}, "mb7": {}, "main": {"k1": {}, "k2": {}, "k0": {}}}
 TICKETS = {"ASK-2540": ticket("ASK-2540", "backlog"), "ASK-3036": ticket("ASK-3036", "started", started_h=400),
            "ASK-142": ticket("ASK-142", "started", started_h=200), "ASK-777": ticket("ASK-777", "backlog")}
@@ -803,9 +804,12 @@ def fake_run(argv, timeout=120, env=None, cwd=None):
     if argv[:3] == ["gh", "pr", "view"]:
         n = int(argv[3])
         files = [{"path": "lesson-candidates/.processed.json"}] if n == 7 else [{"path": "x.py"}]
-        return ok({"commits": [{"committedDate": PUSHED[n]}], "files": files,
-                   "url": f"https://github.com/{SLUG}/pull/{n}", "headRefOid": SHA[n],
-                   "state": "MERGED" if n in MERGED else "OPEN", "autoMergeRequest": None})
+        said = {"commits": [{"committedDate": PUSHED[n]}], "files": files,
+                "url": f"https://github.com/{SLUG}/pull/{n}", "headRefOid": SHA[n],
+                "state": "MERGED" if n in MERGED else "OPEN", "autoMergeRequest": None}
+        # Only the asked fields, as gh does: autoMergeRequest None unasked hid an armed PR.
+        asked = argv[argv.index("--json") + 1].split(",")
+        return ok({k: v for k, v in said.items() if k in asked})
     if argv[:2] == ["gh", "api"]:
         path = argv[2]
         if "/status" in path:
@@ -914,15 +918,13 @@ issues = linear_db()["issues"]
 import re as _re
 names = lambda i: _re.findall(r"PR #(\d+) \(", i["description"])
 check("each old fork gets its own Linear ticket from the real sink, naming it (round 3 major)",
-      sorted(names(i)[0] for i in issues if names(i)), ["11", "9"])
+      sorted(names(i)[0] for i in issues if names(i)), ["11", "12", "9"])
 by_pr = {names(i)[0]: i["identifier"] for i in issues if names(i)}
 check("pr-owner records the ticket the sink named, per PR",
       {k: (st.get("outside") or {}).get(f"o/fx#{k}", {}).get("ticket") for k in ("9", "11")},
       {"9": by_pr.get("9", "none"), "11": by_pr.get("11", "none")})
-check("#12, a fork opened an hour ago, gets no alert and no record (round 3 minor)",
-      ("o/fx#12" in (st.get("outside") or {}), [i for i in issues if "PR #12 (" in i["description"]]), (False, []))
-check("#14, an old fork pushed an hour ago, gets no alert (the quiet gate reads its commits)",
-      ("o/fx#14" in (st.get("outside") or {}), [i for i in issues if "PR #14 (" in i["description"]]), (False, []))
+check("#12, a fork opened an hour ago, gets its alert on this run (2026-12-23: no age wait)",
+      ("o/fx#12" in (st.get("outside") or {}), len([i for i in issues if "PR #12 (" in i["description"]])), (True, 1))
 check("#10 (cap-ladder owns ASK-777) gets no write at all",
       [a for a in writes() if "10" in a[3:4] or "ASK-777" in a], [])
 check("the strike on #2 is recorded at its head", st["strikes"]["o/fx#2"]["head"], SHA[2])
@@ -941,7 +943,7 @@ check("49h later, #1, reopened at the head pr-owner closed, gets no second close
 fork_alert = lambda a: a[1].endswith("slack-notify.sh") and ("PR #9 (" in a[2] or "PR #11 (" in a[2])  # noqa: E731
 check("49h later, neither fork's alert is filed a second time",
       ([a for a in writes() if fork_alert(a)], len([i for i in linear_db()["issues"] if names(i) and names(i)[0] in ("9", "11")]),
-       linear_db()["comments"]), ([], 2, []))
+       [c for c in linear_db()["comments"] if "PR #9 (" in c["body"] or "PR #11 (" in c["body"]]), ([], 2, []))
 check("49h later, #4's review that never landed files its one held alert (PR #693 round 4)",
       len([a for a in writes() if a[1].endswith("slack-notify.sh") and "PR #4 (" in a[2]]), 1)
 check("... and its ticket gets the resume note", any(a[3] == "ASK-3036" for a in writes() if a[1].endswith("linear-sync.py")), True)
@@ -1009,9 +1011,10 @@ out_sx = buf.getvalue()
 PRS[:] = keep
 SYNC_ROWS[:] = []
 check("a registry repo outside the dispatch set is read, and its feature PR is printed unowned",
-      out_sx.count("unowned o/fx#1 (fix/thing-ask-2540): sx is not a dispatch repo"), 1)
+      [("NOBODY" in ln, "unowned: sx is not a dispatch repo" in ln) for ln in out_sx.splitlines()
+       if "no-owner o/fx#1 (" in ln], [(True, True)])
 check("... its kipi-sync PR is owned: decided, never unowned",
-      ("unowned o/fx#2" in out_sx, out_sx.count("o/fx#2 (kipi-sync/main)") >= 2), (False, True))
+      ("no-owner o/fx#2" in out_sx, out_sx.count("o/fx#2 (kipi-sync/main)") >= 2), (False, True))
 check("... and a registry path missing on this machine is excluded with its reason",
       "EXCLUDED gone: the registry path" in out_sx, True)
 

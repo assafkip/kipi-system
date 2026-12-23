@@ -33,11 +33,19 @@ switch), and the archived engagement (RULE-2026-10-23-B) is asked of the founder
 hook ps-archive-deny.sh before anything reads the repo. A missing hook refuses the
 run. Client repos are in (RULE-2026-10-30-A).
 
-WHAT IT DOES TO ONE PR, decide() below. A PR younger than 48 hours belongs to
-whatever opened it, and a PR pushed in the last 12 hours belongs to whoever pushed.
-The design on ASK-3962 put the 12 hours in front of closes only; the second live
-dry run (2026-11-08 20:4xZ) would then have run a review on acme #8 minutes after
-an agent pushed it and held its review on purpose. So it gates every write. Then:
+A PR IS OWNED BY WHAT IS LIVE ON IT NOW, NOT BY ITS AGE (founder, 2026-12-23: "we
+can't have PRs with no owners"). Until that day a PR under 48 hours "belonged to
+whatever opened it", and 18 of 32 open PRs read "young" while their opener was a run
+that had ended. lane_on() reads the live records instead: a lane marker, a worker
+claim, a running converge, a running review. One of them: no write at all, at any age.
+None of them: the PR's next move (merge, update, review, restack, rework, a fork's
+alert) runs now. The 48 hours of age, the 12 hours of quiet and the 24 hour started
+window stand in front of a CLOSE only, unchanged, and an early rework does not make
+its close come sooner (the strike, in decide_pr()). A PR whose only move is a close
+that is not due yet has NO OWNER: its line says so, the run fails, and one alert is
+filed per head. Every line names who owns the PR and what happens next, owner_line().
+
+WHAT IT DOES TO ONE PR, decide() below:
   * a lessons PR whose every ledger entry is already on its base: close as
     superseded. Decided by content, the way the 4 weekly batches (#515, #518, #536,
     #539) were measured and closed on 2026-11-08, not by age or branch name.
@@ -55,7 +63,8 @@ an agent pushed it and held its review on purpose. So it gates every write. Then
     update-branch`, asked again each run until GitHub moves the head (BEHIND IS
     UPDATED, NOT CLOSED, in decide()).
   * CI green and never reviewed: `kipi review <n> --repo <path> --post`, at most one
-    per run, at most one per head per 48 hours.
+    per run, at most one per head per 48 hours. A review the machine refused (exit 9)
+    gives its place back once, so one PR cannot hold the queue for every other PR.
   * red (CI failure, conflict, REQUEST CHANGES or BLOCK or no verdict, review cap,
     draft, approved but not mergeable, no check at a head whose base has workflows):
       - open ticket whose worker branch sana/<id> this is, in a state the worker
@@ -95,8 +104,8 @@ ticket here. A stranger's PR on `sana/ask-2540` would have moved a live lane's
 ticket to Backlog 48 hours later. So provenance is read before any ticket is,
 through ci-redrive.py's head_provenance (the rule review-redrive.py imports too),
 and a fork or an unstated head gets `outside`: no read of Linear, no comment, no
-close. It waits behind the same 48h age and 12h quiet as every PR (round 3,
-minor: a drive-by PR reached Sana's queue within the hour). Its next actor is the
+close. Its alert goes out on the first run that sees it (the 48h wait it had is gone
+with the age rule, 2026-12-23). Its next actor is the
 alert lane: --apply files one alert per PR through slack-notify.sh (a Linear
 ticket for Sana, which linear-alert-triage.py takes nightly), and never a second
 for the same PR (PR #659 round 2: a line in pr-owner.log alone is read by nothing).
@@ -109,6 +118,12 @@ paged conflict, an escalated review, a review round cap. Two writers on one PR
 is how it gets reworked by one job while the other splits its ticket. So any PR
 its ladder_owns() claims gets `ladder`, nothing else. Before PR #662 is in this
 checkout, pr-owner yields every PR the ladder COULD own (see ladder_check).
+ONE EXCEPTION, NEVER A CLOSE (2026-12-23). After a rung the ladder waits for a new
+commit on the PR and names pr-owner or the worker; pr-owner yielded to the ladder; and
+the worker held the ticket because its PR was open. #1432, #1452, #1514 and chief #856
+sat in that ring. When the ladder's own record says it is done with this head
+(ladder_waits()), pr-owner puts the ticket of a plain sana/<id> branch back in the
+worker's queue (capped()). A suffix branch stays with the ladder.
 
 A LIVE LANE IS NEVER CLOSED. A ticket started inside linear-sync.py's
 STARTED_STALE_HOURS window, or with a live worker claim, holds its PR. Same rule
@@ -173,6 +188,12 @@ RESTACK_MAX_REFUSED = 2
 # How often com.kipi.pr-owner runs (StartInterval in its plist template), so the line
 # can say when this job looks again instead of "every hour" (ASK-7759 wave 4, finding d).
 PR_OWNER_INTERVAL_S = 3600
+# The two other jobs a line can name, from their plists; test-pr-owner-contract.py compares them.
+CAP_LADDER_INTERVAL_S = 7200
+DISPATCH_INTERVAL_S = 900
+# A ticket put back in the queue and left started again with no commit is put back at most
+# this often: the worker's own MAX_ATTEMPTS, after which its cap goes to cap-ladder.py.
+MAX_REQUEUES = 3
 
 
 def restack_next(now: int) -> str:
@@ -193,7 +214,7 @@ QUIET_S = 12 * 3600
 KEEP_DAYS = 30
 KEEP_S = KEEP_DAYS * 86400
 LIST_LIMIT = 200
-PER_PR_MAPS = ("closed", "strikes", "reviews", "outside", "updates", "held")
+PER_PR_MAPS = ("closed", "strikes", "reviews", "outside", "updates", "held", "capped")
 # EXIT 9 IS THE MACHINE, NOT THE PR. pr-review-agent.sh exits 9 when no review ran
 # for a reason of the machine (disk floor, GitHub unreachable, the runner out of
 # usage) and says "the next run reviews it". Read as a crash, it was not asked
@@ -986,6 +1007,10 @@ def held_text(pr: dict, d: dict, what: str, write: str) -> str:
                 f"The synced files are the skeleton's, so fix what is red in kipi-system; the next "
                 f"kipi-update.sh run then carries it here and pr-owner reviews the new head within the hour. "
                 f"PR left open. Dedup key {alert_ref(key)}.")
+    if write == "no-owner":
+        return (f"pr-owner: {pr['slug']} PR #{pr['number']} ({pr['url']}) at {pr['head'][:8]} has no owner: "
+                f"nothing live is on it and no job can move it. {d['reason']}. "
+                f"Push a fix to {pr['branch']}, or mark a lane on it with lane-mark.py. Dedup key {alert_ref(key)}.")
     if write == "review-signal":
         return (f"pr-owner: {pr['slug']} PR #{pr['number']} ({pr['url']}) at {pr['head'][:8]}, "
                 f"decision {d['action']}: {what}. Why it was asked: {d['reason']}. "
@@ -1037,16 +1062,195 @@ def held_alert(pr: dict, d: dict, what: str, write: str, state: dict, now: int) 
     return f"alert filed on {ident} (one alert per PR, head and failed write)"
 
 
+# ---------------------------------------------------------------- who owns it now
+
+_RR = None
+
+
+def review_redrive():
+    # Imported for reviewer_live(), the one answer to "is a review of this PR running".
+    global _RR
+    if _RR is None:
+        spec = importlib.util.spec_from_file_location("review_redrive", SCRIPTS / "review-redrive.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _RR = mod
+    return _RR
+
+
+def lanes_on_pr(pr: dict) -> list:
+    """Ticket ids whose lane marker names THIS PR in its "pr" field.
+
+    A lessons PR (auto/lessons-*) names no ticket, so a lane on it is visible only here.
+    A bare number is read only for such a PR: numbers repeat across repos."""
+    base = Path(os.environ.get("KIPI_LANES_DIR") or Path.home() / ".config" / "kipi" / "lanes")
+    wanted = {f"{pr['slug']}#{pr['number']}", f"{pr['slug'].split('/')[-1]}#{pr['number']}"}
+    if not ticket_candidates(pr["branch"], pr["title"]):
+        wanted.add(str(pr["number"]))
+    out = []
+    for f in sorted(base.glob("*.json")) if base.is_dir() else []:
+        try:
+            rec = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue   # its own ticket's PR still reads it, as unreadable and so live
+        if isinstance(rec, dict) and str(rec.get("pr") or "").lstrip("#") in wanted:
+            out.append(f.stem)
+    return out
+
+
+def lane_on(pr: dict) -> str:
+    """"" when nothing is live on this PR now, else who is.
+
+    FOUR RECORDS, EACH READ THROUGH ITS OWNER'S CODE: the lane marker and the worker claim
+    (linear-sync.py), a running converge (ci-redrive.py), a running review
+    (review-redrive.py). A record that cannot be read is somebody, never nobody
+    (PR #1489 round 4), and one PR's bad record never ends the run."""
+    try:
+        ls = linear_sync()
+        named = ticket_candidates(pr["branch"], pr["title"])
+        for ident in named + [i for i in lanes_on_pr(pr) if i not in named]:
+            who = ls.lane_marker(ident)
+            if not who and ident in named:
+                who = ls.live_claim(str(worker_state_dir() / "worktrees"), ident)
+                if not who and ci_redrive().converge_live(ident):
+                    who = "a running converge"
+            if who:
+                return who if ident in who else f"{ident}: {who}"
+        return "a running review of this PR" if review_redrive().reviewer_live(pr["number"]) else ""
+    except Exception as exc:  # noqa: BLE001 - unread is not empty
+        return f"a lane record that could not be read ({type(exc).__name__}: {str(exc)[:80]})"
+
+
+def ladder_waits(pr: dict) -> bool:
+    """True when cap-ladder.py has done what it does at this PR's head and waits for a commit.
+
+    Its own record and its own reader (handled_head_of), so the two jobs cannot disagree.
+    No record, or one that cannot be read, is False: the PR stays with the ladder."""
+    mod = _LADDER_MODS.get(str(CAP_LADDER))
+    if mod is None:
+        return False
+    try:
+        row = (json.loads(Path(mod.STATE).read_text()) or {}).get(mod.issue_of_pr(pr["branch"], pr["title"])) or {}
+        return bool(row.get("handled")) and pr["head"] == mod.handled_head_of(
+            row, {"number": pr["number"], "headRefOid": pr["head"]}, pr["slug"])
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def ladder_sweeps(pr: dict) -> bool:
+    """True when cap-ladder.py's risk sweep enters this PR's repo."""
+    mod = _LADDER_MODS.get(str(CAP_LADDER))
+    try:
+        return mod is not None and any(t.get("slug") == pr["slug"] for t in mod.targets())
+    except Exception:  # noqa: BLE001 - not known to sweep it is not an owner
+        return False
+
+
+def by_pt(at: int) -> str:
+    return datetime.fromtimestamp(at, ZoneInfo("America/Los_Angeles")).strftime("%Y-%m-%d %H:%M PT")
+
+
+def owner_line(pr: dict, d: dict, now: int) -> str:
+    """"owner: <who>; next: <what, and by when>", for every line of the run.
+
+    "by" is the latest start of the job's next run, from its interval. decide() sets
+    "owner" and "next" where the answer is not this job's own next run."""
+    again = f"pr-owner reads it again by {by_pt(now + PR_OWNER_INTERVAL_S)}"
+    ladder = f"its next run, by {by_pt(now + CAP_LADDER_INTERVAL_S)}"
+    worker = f"its next pick with a free slot, first try by {by_pt(now + DISPATCH_INTERVAL_S)}"
+    said = {
+        "skip": ("whoever passed --skip", "the next run without it decides"),
+        "lane": (pr.get("lane") or "a live lane", f"it pushes or ends; {again}"),
+        "ladder": ("cap-ladder.py", ladder),
+        "queued": ("linear-worker.sh", worker),
+        "rework": ("linear-worker.sh", worker),
+        "close-requeue": ("linear-worker.sh", worker),
+        "outside": ("linear-alert-triage.py", "its next nightly run takes the alert"),
+        "outside-filed": ("linear-alert-triage.py", "its next nightly run takes the alert"),
+        "sync-red": ("kipi-update.sh", "its next daily run rebuilds the carry"),
+        "no-owner": ("NOBODY", "one alert for this head goes to linear-alert-triage.py"),
+    }
+    who, nxt = said.get(d["action"], ("pr-owner.py", again))
+    if d["action"] in ("merge", "update", "restack", "review", "close-superseded", "close-comment"):
+        nxt = f"{d['action']} in this run; {again} if it stays open"
+    return f"owner: {d.get('owner') or who}; next: {d.get('next') or nxt}"
+
+
 # ---------------------------------------------------------------- the decision
 
+CLOSES = ("close-superseded", "close-requeue", "close-comment")
+
+
+def rework_since(pr: dict, asked: int) -> int:
+    """When the one age a rework gets starts: never before the PR is AGE_S old and QUIET_S quiet."""
+    return max(asked, (pr["created"] or asked) + AGE_S, (pr["pushed"] or pr["created"] or asked) + QUIET_S)
+
+
+def close_due(pr: dict, ticket: dict | None, now: int) -> int:
+    """When the clocks in front of a close are up for this PR, if nothing changes."""
+    at = max((pr["created"] or now) + AGE_S, (pr["pushed"] or pr["created"] or now) + QUIET_S)
+    if ticket and ticket["state_type"] == "started" and ticket.get("started"):
+        at = max(at, ticket["started"] + ticket["lane_hours"] * 3600)
+    return at
+
+
 def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=()) -> dict:
+    """decide_pr(), with ownership read as evidence once somebody looked (main() sets pr["lane"]).
+
+    THE CLOCKS GUARD CLOSES, NOTHING ELSE (2026-12-23). The table is asked with no clock.
+    A move runs now. A close runs only when the same table WITH every clock says close too,
+    so no close comes sooner than it did. A close that is not due leaves nobody to move the
+    PR, which is the one state the founder ruled out, so it is said and alerted, not waited
+    on. pr["lane"] None means nobody looked, and then every clock stands as before.
+    """
+    if pr.get("lane") is None:
+        return decide_pr(pr, now, state, load_ticket, review_left, skip)
+    d = decide_pr(pr, now, state, load_ticket, review_left, skip, clocks=False)
+    if d["action"] not in CLOSES:
+        return d
+    if decide_pr(pr, now, state, load_ticket, review_left, skip)["action"] in CLOSES:
+        return d
+    undone = ((state.get("closed") or {}).get(f"{pr['slug']}#{pr['number']}") or {}).get("head") == pr["head"]
+    end = ("it was closed at this head and reopened, so pr-owner does not close it again" if undone
+           else f"pr-owner closes it, branch kept, from {by_pt(close_due(pr, d.get('ticket'), now))} if no commit comes")
+    if d["action"] == "close-superseded" and not undone:
+        return {"action": "wait", "reason": d["reason"], "next": end}
+    return {"action": "no-owner", "reason": f"{d['reason']}; {end}", "ticket": d.get("ticket")}
+
+
+def capped(pr: dict, state: dict, load_ticket) -> dict:
+    """A capped PR the ladder is done with at this head: its ticket goes back to the worker. Never a close."""
+    ident = worker_branch_issue(pr["branch"])
+    yielded = {"action": "ladder", "reason": pr["ladder"] + "; cap-ladder.py takes it, pr-owner writes nothing"}
+    if not ident:
+        return yielded
+    try:
+        ticket = load_ticket(ident)
+    except Exception as exc:  # noqa: BLE001 - could not look is not "there is none"
+        return {"action": "hold", "reason": f"Linear could not answer for {ident} ({str(exc)[:100]})"}
+    if not ticket or ticket["state_type"] in ("completed", "canceled"):
+        return yielded
+    why = f"{pr['ladder']}; cap-ladder.py is done at {pr['head'][:8]} and waits for a new commit"
+    if ticket["state_type"] != "started":
+        if ticket["state_type"] in worker_queue_states():
+            return {"action": "queued", "ticket": ticket, "reason": f"{why}; {ident} is {ticket['state_name']}, in the worker's queue"}
+        return {"action": "no-owner", "ticket": ticket,
+                "reason": f"{why}; {ident} is {ticket['state_name']}, which linear-worker.sh does not pick"}
+    past = (state.get("capped") or {}).get(f"{pr['slug']}#{pr['number']}") or {}
+    if past.get("head") == pr["head"] and past.get("asks", 0) >= MAX_REQUEUES:
+        return {"action": "no-owner", "ticket": ticket,
+                "reason": f"{why}; {ident} went back to the worker {past['asks']} times at this head and no commit came"}
+    return {"action": "rework", "capped": True, "ticket": ticket, "reason": why}
+
+
+def decide_pr(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=(), clocks=True) -> dict:
     """What to do with one open PR. Pure apart from load_ticket, which a test fakes.
 
     Returns {"action", "reason", "ticket"?, "held"?, "held_write"?}. "held" names a write
     of ours at this head that did not take; main() counts it failed and files its alert.
     "held_write" names that write by the name act() gives its failure, so a review that
     crashed and then gave no verdict is one alert, not two. Actions: skip, reopened, young, wait, outside,
-    outside-filed, ladder, hold, sync-red, restack, merge, update, review, close-superseded, rework,
+    outside-filed, ladder, lane, queued, no-owner, hold, sync-red, restack, merge, update, review, close-superseded, rework,
     close-requeue, close-comment.
     """
     key = f"{pr['slug']}#{pr['number']}"
@@ -1057,11 +1261,14 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     # so the next hourly run closed a reopened PR again at the same head. A PR
     # open at the head pr-owner closed it at was reopened on purpose, by whoever
     # reopened it; it is theirs until a new push, then it is decided again.
+    # With no clock (decide()) it is still moved forward; only the close stays refused.
     shut = (state.get("closed") or {}).get(key) or {}
-    if shut.get("head") and shut["head"] == pr["head"]:
+    if clocks and shut.get("head") and shut["head"] == pr["head"]:
         return {"action": "reopened",
                 "reason": f"pr-owner closed it at {pr['head'][:8]} at {iso(shut['at'])} and it was reopened; "
                           f"a reopen is the undo, so pr-owner leaves it until a new push"}
+    if pr.get("lane"):
+        return {"action": "lane", "reason": "it is live on this PR now, so pr-owner writes nothing"}
     # APPROVED, ARMED AND CONFLICTING GETS RESTACKED, YOUNG OR NOT (ASK-7759). Such a PR
     # needs one thing, origin/main merged in, and the age gate below made it wait 48h for
     # it: on 2026-12-21 #1306 and #1308 sat CONFLICTING with an APPROVE at the head and
@@ -1089,10 +1296,10 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     # order a fork opened a minute ago was alerted on the next hourly tick.
     age = now - (pr["created"] or now)
     sync = is_sync_pr(pr)
-    if age < AGE_S and not sync:
+    if clocks and age < AGE_S and not sync:
         return {"action": "young", "reason": f"open {hours(age)}, under the {hours(AGE_S)} age; whatever opened it still owns it"}
     quiet = now - (pr["pushed"] or pr["created"] or now)
-    if quiet < QUIET_S and not sync:
+    if clocks and quiet < QUIET_S and not sync:
         return {"action": "wait", "reason": f"pushed {hours(quiet)} ago, under {hours(QUIET_S)} of quiet; whoever pushed still owns it"}
     if pr.get("provenance") != ci_redrive().SAME_REPO:
         filed = (state.get("outside") or {}).get(key)
@@ -1122,6 +1329,8 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
                     "reason": f"outside the fleet; its alert {filed.get('ticket') or ''} was filed at {iso(filed['at'])}".replace("  ", " ")}
         return {"action": "outside",
                 "reason": f"head provenance is {pr.get('provenance') or 'unstated'}: its branch and title are its author's, so it binds no ticket and pr-owner does not act on it"}
+    if pr.get("ladder") and pr.get("ladder_waits") and not clocks:
+        return capped(pr, state, load_ticket)
     if pr.get("ladder"):
         return {"action": "ladder", "reason": pr["ladder"] + "; cap-ladder.py takes it, pr-owner writes nothing"}
     rv, rv_desc = pr.get("reviewer", ("unreviewed", ""))
@@ -1140,9 +1349,9 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
                 "reason": f"every entry this batch adds to {LEDGER} is already on {pr['base']} ({lv['on_base']} of {lv['batch']})"}
 
     if pr["mergeable"] == "UNKNOWN":
-        return {"action": "wait", "reason": "GitHub has not computed mergeability yet"}
+        return {"action": "wait", "owner": "GitHub", "reason": "GitHub has not computed mergeability yet"}
     if pr["ci"] == "running":
-        return {"action": "wait", "reason": "checks still running: " + ", ".join(pr["ci_names"][:4])}
+        return {"action": "wait", "owner": "GitHub Actions", "reason": "checks still running: " + ", ".join(pr["ci_names"][:4])}
     # NO CHECK IS NOT GREEN (see ci_state). main() reads the base's workflow files
     # for a "none" PR; without that read there is nothing true to say about its CI.
     no_ci = pr.get("no_ci")
@@ -1156,7 +1365,18 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
             and pr["merge_state"] in MERGE_READY and not pr["draft"]):
         return {"action": "merge", "reason": f"approved ({rv_desc}), {ci_said}, mergeable, merge state {pr['merge_state']}"}
     if rv == "pending":
-        return {"action": "wait", "reason": f"reviewer status pending: {rv_desc}"}
+        said = f"reviewer status pending: {rv_desc}"
+        if clocks:
+            return {"action": "wait", "reason": said}
+        # THE SAME GATE GIVES THE SAME ANSWER (2026-12-23). cap-ladder.py re-runs a held risk
+        # gate every 2h, and on two skeleton-sync PRs it did so 18 times: the gate says ERROR
+        # (it could not classify the change), which no re-run changes.
+        if "ERROR" in rv_desc or not pr.get("risk_swept"):
+            return {"action": "no-owner", "reason": said + (
+                "; the risk gate could not classify the change, so running it again gives the same answer"
+                if "ERROR" in rv_desc else "; no job re-reads that hold in this repo")}
+        return {"action": "wait", "owner": "cap-ladder.py (risk sweep)",
+                "next": f"its next run, by {by_pt(now + CAP_LADDER_INTERVAL_S)}", "reason": said}
 
     red = []
     if pr["draft"]:
@@ -1176,7 +1396,7 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     if not red and rv == "approved":
         gate = approved_gate(pr["merge_state"])
         if gate == 10:
-            return {"action": "wait",
+            return {"action": "wait" if clocks or pr.get("armed") else "no-owner", "owner": "GitHub auto-merge" if pr.get("armed") else None,
                     "reason": f"approved and {ci_said}, but GitHub says merge state {pr['merge_state']}; "
                               f"pr-verdict-lib.sh rework_gate calls that terminal, so it is never reworked or closed for it. "
                               f"pr-owner reads it again next hour; a mover for it is ASK-4061"}
@@ -1208,7 +1428,12 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
         past = (state.get("reviews") or {}).get(key) or {}
         if past.get("head") == pr["head"]:
             if now - past.get("at", now) < AGE_S:
-                return {"action": "wait", "reason": f"a review was asked at this head at {iso(past['at'])}; waiting for its verdict"}
+                if clocks:
+                    return {"action": "wait", "reason": f"a review was asked at this head at {iso(past['at'])}; waiting for its verdict"}
+                # Nothing is live here, so that review is over. Not asked again at once: it
+                # would take the run's one review from a PR nobody has read yet.
+                return {"action": "no-owner", "reason": f"a review was asked at this head at {iso(past['at'])}, none is running "
+                                                        f"and no verdict landed; asked again from {by_pt(past['at'] + AGE_S)}"}
             # A review that crashed or did not land is a write of ours (HELD IS
             # NOT RED). It went to the red table, and a green PR closed 48h later.
             held = f"a review was asked at this head at {iso(past['at'])} and no verdict landed; asked again"
@@ -1219,7 +1444,8 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
                 "reason": held or f"{ci_said}, no reviewer verdict at this head"}
     if kept and not behind:
         # BEHIND still goes on to update-branch below: that is a move, not a close.
-        return {"action": "wait", "reason": f"PR #{pr['number']} waits on GitHub: {kept}; pr-owner closes "
+        return {"action": "wait" if clocks or pr.get("armed") else "no-owner", "owner": "GitHub auto-merge" if pr.get("armed") else None,
+                "reason": f"PR #{pr['number']} waits on GitHub: {kept}; pr-owner closes "
                                             f"no PR that is approved at its head"}
     why = "; ".join(red) if red else f"approved, {ci_said}, conflict-free, BEHIND {pr['base']}"
     word = "behind" if behind else "red"
@@ -1227,7 +1453,7 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
         # Before the ticket table: it has no ticket, and "no ticket" there is a close.
         nxt = "the next kipi-update.sh run rebuilds the carry on current main"
         if red == ["conflicts with " + pr["base"]]:
-            return {"action": "wait", "reason": f"sync carry: {why}; {nxt}"}
+            return {"action": "wait", "owner": "kipi-update.sh", "next": nxt, "reason": f"sync carry: {why}; {nxt}"}
         return {"action": "sync-red", "reason": f"sync carry: {why}; {nxt}, never closed here"}
 
     # A BEHIND PR READS ITS TICKET TOO (PR #693 round 1, minor, kept on purpose).
@@ -1241,7 +1467,8 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
     open_ticket = bool(ticket) and ticket["state_type"] not in ("completed", "canceled")
     if open_ticket and ticket["state_type"] == "started":
         lane_s = ticket["lane_hours"] * 3600
-        if ticket.get("started") and now - ticket["started"] < lane_s:
+        # The window guesses at a lane that wrote no marker; decide() asked for the lane.
+        if clocks and ticket.get("started") and now - ticket["started"] < lane_s:
             return {"action": "wait", "ticket": ticket,
                     "reason": f"{word} ({why}), but {ticket['id']} started {hours(now - ticket['started'])} ago, inside the {ticket['lane_hours']}h lane window"}
         if ticket.get("claim"):
@@ -1278,8 +1505,20 @@ def decide(pr: dict, now: int, state: dict, load_ticket, review_left: int, skip=
                     return {"action": "rework", "ticket": ticket,
                             "reason": f"{why}; the rework comment went up at {iso(strike['at'])}, but "
                                       f"{ticket['id']}'s ticket note did not land, so the note is asked again"}
-                if now - strike.get("at", now) < AGE_S:
-                    return {"action": "wait", "ticket": ticket,
+                # NO CLOSE COMES SOONER (2026-12-23). A rework used to be asked at 48h of age
+                # and 12h of quiet at the earliest, so its close stood one age after that. A
+                # rework asked in the first hour keeps that same close time.
+                since = rework_since(pr, strike.get("at", now))
+                if now - since < AGE_S:
+                    # Started AFTER the ask: the worker took it and left no commit. Started
+                    # before it: the requeue did not take, and its one alert is the exit.
+                    if (not clocks and ticket["state_type"] == "started" and strike.get("asks", 1) < MAX_REQUEUES
+                            and (ticket.get("started") or 0) > strike.get("at", now)):
+                        return {"action": "rework", "ticket": ticket, "again": True,
+                                "reason": f"{why}; {ticket['id']} was started again and nothing is live on it"}
+                    return {"action": "wait", "ticket": ticket, "owner": "linear-worker.sh",
+                            "next": f"its next pick of {ticket['id']}, first try by {by_pt(now + DISPATCH_INTERVAL_S)}; "
+                                    f"no commit by {by_pt(since + AGE_S)} closes the PR, branch kept",
                             "reason": f"rework asked at {iso(strike['at'])}; waiting one age for a push"}
                 return {"action": "close-requeue", "ticket": ticket,
                         "reason": f"{why}; rework asked at {iso(strike['at'])} and still red at the same head"}
@@ -1613,10 +1852,31 @@ def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
             return False, f"review process terminated by signal {sig}{name} (log {log}){detail}", "review-signal"
         detail = f": {tail}" if tail else ""
         return False, f"review exited {rc} (log {log}){detail}", "review"
+    if d["action"] == "no-owner":
+        # ONE ALERT PER HEAD: a write of ours that already alerted at this head named it.
+        rec = (state.get("held") or {}).get(key) or {}
+        if rec.get("head") == head and rec.get("filed"):
+            return False, f"its alert {next(iter(rec['filed'].values())) or '?'} is filed at this head already", "no-owner"
+        return False, held_alert(pr, d, d["reason"], "no-owner", state, now), "no-owner"
+    if d["action"] == "rework" and (d.get("capped") or d.get("again")):
+        # Back to the queue, no PR comment and no close clock: a capped PR is never closed
+        # here, and a second ask at one head keeps the first one's close time.
+        ticket, which = d["ticket"], "capped" if d.get("capped") else "strikes"
+        requeued, noted, what = ticket_note(ticket, f"Resume from branch {branch} at {short}. pr-owner (ASK-3962): "
+                                                    f"nothing is live on PR #{n} and it needs a commit ({d['reason']}).")
+        # Counted whether or not it took, so a Linear outage posts at most MAX_REQUEUES notes.
+        rec = (state.get(which) or {}).get(key) or {}
+        rec = rec if rec.get("head") == head else {"head": head, "at": now}
+        rec["asks"] = rec.get("asks", 0 if d.get("capped") else 1) + 1
+        state.setdefault(which, {})[key] = rec
+        save_state(state_path(), state)
+        write = note_write(requeued, noted)
+        return not write, f"{ticket['id']} back in the worker's queue; {what}", write
     if d["action"] == "rework":
         ticket = d["ticket"]
+        left = hours(rework_since(pr, now) + AGE_S - now)
         line = (f"Resume from branch {branch} at {short}. pr-owner (ASK-3962): PR #{n} is red ({d['reason']}). "
-                f"It stays open once; still red at {short} after {hours(AGE_S)}, it closes with the branch kept.")
+                f"It stays open once; still red at {short} after {left}, it closes with the branch kept.")
         # THE COMMENT SAYS WHAT ticket_note() DOES (PR #659 contract test). Only a
         # started ticket is requeued. A Backlog or Todo one is already in the
         # worker's queue and gets the resume note; "goes back to Backlog" on a Todo
@@ -1627,7 +1887,7 @@ def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
                      else f"{ticket['id']} stays {ticket['state_name'] or ticket['state_type']} and gets a resume note")
             body = (f"pr-owner (ASK-3962): this PR is red and nothing has pushed for {hours(now - (pr['pushed'] or now))}.\n\n"
                     f"Why: {d['reason']}\n\n{where} so the worker reworks it on {branch}. "
-                    f"If the head is still {short} after {hours(AGE_S)}, this PR closes with the branch kept.")
+                    f"If the head is still {short} after {left}, this PR closes with the branch kept.")
             rc, out, err = gh_write(["pr", "comment", n, "-R", slug, "--body", body])
             if rc != 0:
                 return False, f"comment failed: {' '.join(err.split())[:160]}; no strike, the next run asks again", "comment"
@@ -1686,7 +1946,12 @@ def act(pr: dict, d: dict, state: dict, now: int) -> tuple[bool, str, str]:
 
 # ---------------------------------------------------------------- main
 
-WRITES = ("outside", "sync-red", "restack", "merge", "update", "review", "rework", "close-superseded", "close-requeue", "close-comment")
+WRITES = ("outside", "sync-red", "no-owner", "restack", "merge", "update", "review", "rework", "close-superseded", "close-requeue", "close-comment")
+
+
+def key_unasked(state: dict, pr: dict) -> bool:
+    """True when act() took its review record back: the reviewer exited 9, no review ran."""
+    return f"{pr['slug']}#{pr['number']}" not in (state.get("reviews") or {})
 
 
 def main(argv=None) -> int:
@@ -1741,10 +2006,11 @@ def _run(argv=None) -> int:
     if not rows:
         print("REFUSED: fleet_candidates returned no repo at all, not even home", file=sys.stderr)
         return 3
-    counts = {k: 0 for k in ("skip", "reopened", "outside-filed", "ladder", "young", "wait", "hold", "unowned") + WRITES
+    counts = {k: 0 for k in ("skip", "reopened", "outside-filed", "ladder", "lane", "queued", "young", "wait", "hold") + WRITES
               + tuple(f"restack-{w}" for w in RESTACK_APART)}
     n_repos = n_excluded = n_unreadable = n_prs = n_failed = 0
     review_left = 1
+    gave_back = False   # a review the machine refused gives its place back once per run
     listed: dict = {}   # slug -> every open PR key, for repos listed in full (prune_state)
     no_ci_at: dict = {}  # (slug, base) -> no_workflows(), one read per base per run
     sync_only = sync_repos(ROOT, rows, targets)
@@ -1797,11 +2063,11 @@ def _run(argv=None) -> int:
             pr = normalize(slug, name, path, item)
             tag = f"{slug}#{pr['number']} ({pr['branch']})"
             if only_sync and not pr["branch"].startswith(SYNC_PREFIX):
-                counts["unowned"] += 1
-                print(f"unowned {tag}: {name} is not a dispatch repo; pr-owner owns only the "
-                      f"fleet's {SYNC_PREFIX}* PRs there")
-                continue
-            if now - (pr["created"] or now) >= AGE_S or is_sync_pr(pr):
+                d = {"action": "no-owner", "reason": f"unowned: {name} is not a dispatch repo; pr-owner owns only "
+                                                     f"the fleet's {SYNC_PREFIX}* PRs there"}
+            else:
+                # Every PR is read in full, at any age: a decision on a list row alone is what
+                # "young" was.
                 try:
                     if pr["provenance"] == ci_redrive().SAME_REPO:
                         detail = gh_json(["pr", "view", str(pr["number"]), "-R", slug, "--json", DETAIL_FIELDS])
@@ -1815,17 +2081,22 @@ def _run(argv=None) -> int:
                                 no_ci_at[(slug, pr["base"])] = no_workflows(slug, pr["base"])
                             pr["no_ci"] = no_ci_at[(slug, pr["base"])]
                         pr["ladder"] = ladder_check(pr)
+                        pr["ladder_waits"] = bool(pr["ladder"]) and ladder_waits(pr)
+                        pr["risk_swept"] = pr["reviewer"][0] == "pending" and ladder_sweeps(pr)
+                        pr["lane"] = lane_on(pr)
                     else:
                         # A fork's commits and nothing else: the 12h quiet gate needs
                         # its last push (round 3, minor). No status, no Linear.
                         detail = gh_json(["pr", "view", str(pr["number"]), "-R", slug, "--json", "commits"])
                         pr = normalize(slug, name, path, {**item, **(detail or {})})
+                        pr["lane"] = ""   # its names are its author's, so no lane of ours is read from them
                 except (RuntimeError, ValueError) as exc:
                     counts["hold"] += 1
                     n_unreadable += 1
-                    print(f"hold {tag}: could not read it ({exc})")
+                    print(f"hold {tag}: {owner_line(pr, {'action': 'hold'}, now)}; why: could not read it ({exc})")
                     continue
-            d = decide(pr, now, state, read_ticket, review_left, set(args.skip))
+                d = decide(pr, now, state, read_ticket, review_left, set(args.skip))
+            said = f"{owner_line(pr, d, now)}; why: {d['reason']}"
             counts[d["action"]] += 1
             if d["action"] == "hold":
                 # A HOLD IS AN UNREAD PR (PR #659 round 5, minor). With Linear down
@@ -1835,21 +2106,25 @@ def _run(argv=None) -> int:
             if d["action"] == "review":
                 review_left -= 1
             if d["action"] not in WRITES:
-                print(f"{d['action']} {tag}: {d['reason']}")
+                print(f"{d['action']} {tag}: {said}")
                 continue
             if mode == "dry":
-                print(f"[dry] would {d['action']} {tag}: {d['reason']}")
+                print(f"[dry] would {d['action']} {tag}: {said}")
                 continue
             ok, what, write = act(pr, d, state, now)
+            if d["action"] == "review" and not ok and key_unasked(state, pr) and not gave_back:
+                # One sync PR exited 9 every hour, and two PRs behind it in the list read
+                # "this run's one review is spent" every hour (2026-12-23).
+                gave_back, review_left = True, review_left + 1
             if d.get("held"):
                 # decide() saw a write of ours that did not take; asking again can land, but this run did not prove it.
                 ok, what, write = False, f"held, not closed (the reason says why); {what}", write or d.get("held_write") or "held"
             recount(counts, d["action"], ok, write)
             if not ok:
                 n_failed += 1
-                if d["action"] not in ("outside", "sync-red"):  # an alert failing is its own retry, at act()
+                if d["action"] not in ("outside", "sync-red", "no-owner"):  # an alert failing is its own retry, at act()
                     what += "; " + held_alert(pr, d, what, write, state, now)
-            print(f"{d['action'].upper()} {tag}: {d['reason']} -> {what}")
+            print(f"{d['action'].upper()} {tag}: {said} -> {what}")
 
     # A dry run prunes a copy, so it can say what --apply would drop and still write nothing.
     pruned = prune_state(state if args.apply else json.loads(json.dumps(state)), listed, now)

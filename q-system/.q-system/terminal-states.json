@@ -1550,7 +1550,7 @@
             "path": "q-system/.q-system/scripts/pr-owner.py",
             "marker": "def decide(",
             "test": "q-system/.q-system/scripts/test/test-pr-owner.py",
-            "what": "com.kipi.pr-owner, hourly: every open PR in a dispatch repo, any branch, below the ceiling too. At 48h old and 12h quiet it merges, reviews, reworks once, or closes with the branch kept (ASK-3962)."
+            "what": "com.kipi.pr-owner, hourly: every open PR in a dispatch repo, any branch, below the ceiling too. With nothing live on it, at any age, it merges, reviews or reworks it; at 48h old and 12h quiet it closes it with the branch kept (ASK-3962)."
           }
         ]
       },
