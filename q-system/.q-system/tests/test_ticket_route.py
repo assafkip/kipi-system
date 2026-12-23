@@ -387,7 +387,10 @@ class BuildFallbackChain(unittest.TestCase):
 
 class ErgoBuildBudget(unittest.TestCase):
     """ASK-7422: the build door carries the fixed test budget and a hard
-    per-command shell timeout. No live model: opencode is a stub."""
+    per-command shell timeout. No live model: opencode is a stub.
+
+    Holds run-scoped-test-files-instead-of-the-full-suite: this prompt check is
+    the door's hold against a build running the full suite."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
