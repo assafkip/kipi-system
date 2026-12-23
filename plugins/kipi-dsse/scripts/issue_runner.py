@@ -415,7 +415,9 @@ def _worktree_tree(repo_root: Path, exclude: tuple = ()) -> str | None:
         if real_index.is_file():
             shutil.copyfile(real_index, idx)
         env = {**os.environ, "GIT_INDEX_FILE": str(idx)}
-        if git("add", "-A", env=env).returncode != 0:
+        # In a lean tree a plain add refuses a new file on a hidden path (ASK-7790), and
+        # None here means the drift check is skipped.
+        if git("add", "-A", "--sparse", env=env).returncode != 0:
             return None
         for gone in exclude:
             if git("rm", "-r", "--cached", "--ignore-unmatch", "-q", "--", gone, env=env).returncode != 0:
