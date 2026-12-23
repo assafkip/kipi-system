@@ -433,3 +433,121 @@ if __name__ == "__main__":
         [sys.executable, "-m", "pytest", str(Path(__file__).resolve()), "-q"],
         cwd=str(PLUGIN_ROOT.parent.parent),
     ).returncode)
+
+
+# ---------------------------------------------------------------------------
+# the work order, and a ticket built from its diff (ASK-3829)
+# ---------------------------------------------------------------------------
+
+ORDER = {
+    "outcome": "answer() returns 42",
+    "files": ["scripts/tool.py", "tests/test_tool.py"],
+    "new_files": ["tests/test_tool.py"],
+    "readers": ["scripts/report.py"],
+    "writers": [],
+    "callers": ["scripts/cli.py"],
+    "copies": ["plugins/x/tool.py"],
+    "test": ["python3 -m pytest -q tests/test_tool.py"],
+    "live_check": "python3 scripts/cli.py --dry",
+    "deliberate_break": "make answer() return 41",
+}
+
+
+def _order(repo: Path, **change) -> str:
+    order = {**ORDER, **change}
+    path = repo.parent / "order.json"
+    path.write_text(json.dumps({k: v for k, v in order.items() if v is not None}))
+    return str(path)
+
+
+def _git_repo(repo: Path) -> None:
+    """Swap the fixture's empty .git marker for a real repository with a main and a change."""
+    (repo / ".git").rmdir()
+
+    def git(*args):
+        r = subprocess.run(["git", "-c", "user.email=t@t.co", "-c", "user.name=t", *args],
+                           cwd=repo, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+    git("init", "-q")
+    (repo / "scripts").mkdir()
+    (repo / "scripts/tool.py").write_text("x = 0\n")
+    git("add", "-A")
+    git("commit", "-qm", "main")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    (repo / "scripts/tool.py").write_text("x = 1\n")
+    (repo / "tests").mkdir()
+    (repo / "tests/test_tool.py").write_text("def test_x():\n    pass\n")
+    (repo / ".prd-os/receipts.jsonl").write_text("{}\n")
+    git("add", "-A")
+    git("commit", "-qm", "change")
+
+
+def test_a_work_order_becomes_the_spec(fake_repo, write_config, run_prd_split):
+    _bootstrap(fake_repo, write_config)
+    (fake_repo / "scripts").mkdir()
+    (fake_repo / "scripts/tool.py").write_text("x = 0\n")
+    result = run_prd_split(fake_repo, "--from-linear", "ASK-999", "--linear-json",
+                           _payload(fake_repo, description="prose only"),
+                           "--work-order", _order(fake_repo))
+    assert result.returncode == 0, result.stderr
+    spec = (fake_repo / ".prd-os/issues/ASK-999.md").read_text()
+    front, body = spec.split("\n---\n", 1)
+    assert "work_order: stated" in front
+    assert "new_files:\n  - tests/test_tool.py" in front
+    for line in ORDER["files"] + ORDER["test"]:
+        assert f"  - {line}\n" in front
+    for line in ("scripts/report.py", "scripts/cli.py", "plugins/x/tool.py", ORDER["live_check"],
+                 ORDER["deliberate_break"], ORDER["outcome"]):
+        assert line in body, line
+    assert _run_issue_runner(fake_repo, "load", "ASK-999").returncode == 0
+
+
+@pytest.mark.parametrize("field", ["outcome", "files", "readers", "writers", "callers", "copies",
+                                   "test", "live_check"])
+def test_a_work_order_missing_a_field_is_refused_by_its_name(
+    fake_repo, write_config, run_prd_split, field
+):
+    _bootstrap(fake_repo, write_config)
+    result = run_prd_split(fake_repo, "--from-linear", "ASK-999", "--linear-json",
+                           _payload(fake_repo, description="prose only"),
+                           "--work-order", _order(fake_repo, **{field: None}))
+    assert result.returncode == 2
+    assert f"missing field: {field}" in result.stderr
+    assert not (fake_repo / ".prd-os/issues/ASK-999.md").exists()
+
+
+def test_a_work_order_naming_a_file_that_is_not_there_is_refused(
+    fake_repo, write_config, run_prd_split
+):
+    _bootstrap(fake_repo, write_config)
+    result = run_prd_split(fake_repo, "--from-linear", "ASK-999", "--linear-json",
+                           _payload(fake_repo, description="prose only"),
+                           "--work-order", _order(fake_repo))
+    assert result.returncode == 2
+    assert "scripts/tool.py" in result.stderr and "new_files" in result.stderr
+
+
+def test_a_ticket_with_no_order_is_built_from_its_diff(fake_repo, write_config, run_prd_split):
+    _bootstrap(fake_repo, write_config)
+    _git_repo(fake_repo)
+    result = run_prd_split(fake_repo, "--from-linear", "ASK-999", "--linear-json",
+                           _payload(fake_repo, description="## Definition of Ready\n\n"
+                                    "* **Files:** unknown - needs a recon pass\n"
+                                    "* **Check:** look at it\n"))
+    assert result.returncode == 0, result.stderr
+    front = (fake_repo / ".prd-os/issues/ASK-999.md").read_text().split("\n---\n", 1)[0]
+    assert "work_order: diff" in front
+    assert "allowed_files:\n  - scripts/tool.py\n  - tests/test_tool.py\n" in front
+    assert "receipts.jsonl" not in front
+    assert "required_checks:\n  - python3 -m pytest -q tests/test_tool.py\n" in front
+    assert "new_files:\n  - tests/test_tool.py" in front
+
+
+def test_a_folder_in_files_covers_what_is_under_it(fake_repo, write_config, run_prd_split):
+    _bootstrap(fake_repo, write_config)
+    result = run_prd_split(fake_repo, "--from-linear", "ASK-999", "--linear-json",
+                           _payload(fake_repo, description="## Definition of Ready\n\n"
+                                    "* **Files:** scripts/tool/, tests/test_tool.py\n"
+                                    "* **Check:** `python3 -m pytest -q tests/test_tool.py`\n"))
+    assert result.returncode == 0, result.stderr
+    assert "  - scripts/tool/**\n" in (fake_repo / ".prd-os/issues/ASK-999.md").read_text()

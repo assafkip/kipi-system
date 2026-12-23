@@ -182,8 +182,8 @@ def test_a_check_that_fails_one_run_in_three_is_refused(tmp_path):
     repo = _repo(tmp_path, {"flaky.py": FLAKY}, ["README.md"], "python3 flaky.py")
     r = _issue(repo, "verify")
     assert r.returncode == 2, r.stdout + r.stderr
-    assert "green" in r.stderr and "of 10" in r.stderr
-    assert int((repo / "counter").read_text()) == 10, "it did not run the check ten times"
+    assert "green" in r.stderr and "of 5" in r.stderr
+    assert int((repo / "counter").read_text()) == 5, "it did not run the check five times"
 
 
 def test_checks_too_slow_for_five_runs_in_the_budget_are_refused(tmp_path):
@@ -243,7 +243,7 @@ def test_an_issue_loaded_before_contract_2_keeps_the_old_verify(tmp_path):
     repo = _repo(tmp_path, {"flaky.py": FLAKY}, ["README.md"], "python3 flaky.py")
     state_path = repo / ".claude/state/active-issue.json"
     state = json.loads(state_path.read_text())
-    assert state.pop("verify_contract") == 2, "load did not stamp the contract"
+    assert state.pop("verify_contract") == 3, "load did not stamp the contract"
     state_path.write_text(json.dumps(state))
     r = _issue(repo, "verify")
     assert r.returncode == 0, r.stderr
@@ -283,11 +283,22 @@ def test_a_ran_line_printed_by_a_test_does_not_count(tmp_path):
     assert "2 defined, 1 ran" in r.stderr
 
 
+def test_a_check_run_from_a_folder_of_the_repo_is_counted(tmp_path):
+    # ASK-3829: tickets of a repo with a nested project write their check this way, so the file
+    # is resolved from that folder and counted, where the whole check used to be refused.
+    repo = _tool_repo(tmp_path, REAL_TEST, check="cd tests && python3 -m pytest test_tool.py -q")
+    r = _issue(repo, "verify")
+    assert r.returncode == 0, r.stdout + r.stderr
+    row = json.loads(r.stdout)["defined_vs_ran"][0]
+    assert row["ran"] == row["defined"] >= 1
+
+
 @pytest.mark.parametrize("check", ["python3 -m pytest tests -q", "python3 -m pytest . -q",
-                                   "cd tests && python3 -m pytest test_tool.py -q",
+                                   "cd /tmp && python3 -m pytest test_tool.py -q",
                                    "python3 -m unittest discover"])
 def test_a_test_runner_given_no_test_file_is_refused_before_anything_runs(tmp_path, check):
-    # finding-5 and finding-8: a directory, '.', a cd or discover skipped the count entirely
+    # finding-5 and finding-8: a directory, '.', a cd out of the repo or discover skipped the
+    # count entirely
     repo = _tool_repo(tmp_path, REAL_TEST, check=check + " && touch ran-it")
     r = _issue(repo, "verify")
     assert r.returncode == 2, r.stdout + r.stderr
@@ -358,14 +369,14 @@ def test_amend_lifts_an_issue_onto_the_current_contract_and_never_lowers_it(tmp_
     # cap, so amend is the one way up (Sana, 2026-09-19)
     repo = _repo(tmp_path, {}, ["README.md"], "python3 -c \"print('ok')\"")
     state_path = repo / ".claude/state/active-issue.json"
-    for before in (None, 1, "2"):
+    for before in (None, 1, "2", 2):
         state = json.loads(state_path.read_text())
         state.pop("verify_contract", None)
         if before is not None:
             state["verify_contract"] = before
         state_path.write_text(json.dumps(state))
         assert _issue(repo, "amend", "--reason", "probe").returncode == 0
-        assert json.loads(state_path.read_text())["verify_contract"] == 2, before
+        assert json.loads(state_path.read_text())["verify_contract"] == 3, before
 
 
 def test_the_observer_reports_an_error_in_the_chained_sitecustomize(tmp_path):

@@ -462,3 +462,95 @@ def test_import_precheck_names_the_second_round_rule_below_the_cap(tmp_path):
     assert r.returncode == 2, r.stdout + r.stderr
     assert "cap reached" not in r.stderr, r.stderr
     assert "blocker or major" in r.stderr, r.stderr
+
+
+# --- the approval forms the reviewer really posts (ASK-3829) -----------------------------
+# Measured on live heads 2026-12-22. Only the linked comment imported; a carried approval and
+# a second-seat release both link nothing, so an approved ticket could not close.
+
+
+def _row(state, desc, url=None, context="kipi/reviewer-approved", by="reviewer"):
+    return {"context": context, "state": state, "description": desc, "target_url": url,
+            "creator": {"login": by}}
+
+
+def _url(n):
+    return f"https://github.com/{REPO}/pull/{PR}#issuecomment-{n}"
+
+
+def _comment(body, by="reviewer"):
+    return {"user": {"login": by}, "body": body,
+            "issue_url": f"https://api.github.com/repos/{REPO}/issues/{PR}"}
+
+
+CARRIED = _row("success", "carried from dc67d525e321 (receipt-only delta): delta a..b: APPROVE")
+
+
+def test_a_carried_approval_imports_the_verdict_it_was_carried_from(tmp_path):
+    repo = _s_repo(tmp_path)
+    fx = {"head": _head(repo), "comments": {"555": _comment(APPROVE_BODY)},
+          "statuses": {_head(repo): [CARRIED],
+                       "dc67d525e321": [_row("success", "APPROVE", _url(555))]}}
+    r = _import(repo, _env(tmp_path, fx))
+    assert r.returncode == 0, r.stdout + r.stderr
+    imported = _state(repo)["review_completions"]["standard"]["imported"]
+    assert imported["form"] == "carried approval" and imported["carried_from"] == "dc67d525e321"
+    assert imported["comment_url"] == _url(555) and imported["head"] == _head(repo)
+
+
+def test_a_carried_approval_whose_source_did_not_approve_is_refused(tmp_path):
+    repo = _s_repo(tmp_path)
+    for src in ([], [_row("failure", "REQUEST CHANGES", _url(555))],
+                [_row("success", "APPROVE", _url(555), by="somebody")]):
+        fx = {"head": _head(repo), "comments": {"555": _comment(APPROVE_BODY)},
+              "statuses": {_head(repo): [CARRIED], "dc67d525e321": src}}
+        r = _import(repo, _env(tmp_path, fx))
+        assert r.returncode == 2 and "refusing import" in r.stderr, r.stdout + r.stderr
+    assert not _state(repo).get("review_completions")
+
+
+def _second_seat(repo, second):
+    return {"head": _head(repo),
+            "comments": {"555": _comment(APPROVE_BODY), "777": _comment(second)},
+            "statuses": {_head(repo): [
+                _row("success", "risk: reviewer + second signal: APPROVE"),
+                _row("success", "APPROVE", _url(777), context="kipi/codex-approved"),
+                _row("pending", "risk hold: second seat died once"),
+                _row("pending", "risk hold (high x): delta a..b: APPROVE", _url(555))]}}
+
+
+def test_a_second_seat_release_imports_the_held_verdict_and_names_both_seats(tmp_path):
+    repo = _s_repo(tmp_path)
+    r = _import(repo, _env(tmp_path, _second_seat(repo, "## Verdict: APPROVE\n\nFindings: 0.\n")))
+    assert r.returncode == 0, r.stdout + r.stderr
+    imported = _state(repo)["review_completions"]["standard"]["imported"]
+    assert imported["form"] == "second seat"
+    assert imported["comment_url"] == _url(555) and imported["second_seat_url"] == _url(777)
+
+
+def test_a_second_seat_that_did_not_approve_is_refused(tmp_path):
+    repo = _s_repo(tmp_path)
+    r = _import(repo, _env(tmp_path, _second_seat(repo, CHANGES_BODY)))
+    assert r.returncode == 2 and "second seat" in r.stderr, r.stdout + r.stderr
+
+
+def test_a_light_lane_status_is_not_a_review(tmp_path):
+    # Its own words are "no model review". It opens the merge gate; it proves no review ran.
+    repo = _s_repo(tmp_path)
+    fx = {"head": _head(repo), "comments": {}, "statuses": {_head(repo): [
+        _row("success", "light lane, size S (3 lines), CI green, no model review: APPROVE")]}}
+    r = _import(repo, _env(tmp_path, fx))
+    assert r.returncode == 2 and "no model review" in r.stderr, r.stdout + r.stderr
+
+
+def test_the_comment_forms_name_themselves(tmp_path):
+    for i, (body, form) in enumerate([
+            (APPROVE_BODY, "linked comment"),
+            ("Verdict: APPROVE. Findings: 0. Blockers: 0.\n", "public floor line")]):
+        base = tmp_path / str(i)
+        base.mkdir()
+        repo = _s_repo(base)
+        sha = _head(repo)
+        r = _import(repo, _env(base, {"head": sha, **_verdict(sha, "success", body)}))
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert _state(repo)["review_completions"]["standard"]["imported"]["form"] == form

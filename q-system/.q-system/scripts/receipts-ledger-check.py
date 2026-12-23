@@ -79,7 +79,16 @@ ALLOWED_KEYS = {
     # holds every field to its own shape; it never takes the slug-only rule, because
     # the command has spaces.
     "runtime_receipt",
+    # ASK-3829: the sealed commit a reopened issue came back from (a sha), and the run
+    # step's proof. check_ran_evidence holds every field of the second to its own shape.
+    "reopened_from",
+    "ran_evidence",
 }
+# issue_runner._public_ran's keys. The output's own path and the checkout's absolute path stay
+# in the state file: both name a home folder. Restated, not imported, as above.
+RAN_EVIDENCE_KEYS = {"command", "exit_code", "output_sha256", "checkout", "checkout_head", "pr",
+                     "merge_commit", "ran_at"}
+FULL_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 # runtime_receipt.load_receipt's return dict. Restated, not imported, as above.
 RUNTIME_RECEIPT_KEYS = {"path", "sha256", "command", "ran_at", "exit_code", "claim_terms"}
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -178,7 +187,7 @@ def check_value(where: str, key: str, value) -> list[str]:
         )
     if key.endswith("_at") and not ISO_RE.match(value):
         problems.append(f"{where}: `{key}`={value!r} is not an ISO-8601 timestamp")
-    elif key == "commit_sha" and not SHA_RE.match(value):
+    elif key in ("commit_sha", "reopened_from") and not SHA_RE.match(value):
         problems.append(f"{where}: `commit_sha`={value!r} is not a hex sha")
     elif key == "prd_id" and LINEAR_PRD_RE.match(value):
         pass
@@ -297,6 +306,30 @@ def check_runtime_receipt(where: str, rec) -> list[str]:
     return problems
 
 
+def check_ran_evidence(where: str, rec) -> list[str]:
+    """Shape rules for the nested ran_evidence object (ASK-3829). Every key is required: a run
+    step's row that lost its hash or its commit proves nothing and must not read as proof."""
+    if not isinstance(rec, dict):
+        return [f"{where}: `ran_evidence` is not an object"]
+    if set(rec) != RAN_EVIDENCE_KEYS:
+        return [f"{where}: ran_evidence key(s) {sorted(set(rec) ^ RAN_EVIDENCE_KEYS)} "
+                "unknown or missing"]
+    problems = check_text(where, "ran_evidence.command", rec["command"], leak=True)
+    problems.extend(check_value(where, "ran_evidence.ran_at", rec["ran_at"]))
+    for key, shape in (("output_sha256", SHA256_RE), ("checkout_head", FULL_SHA_RE),
+                       ("merge_commit", FULL_SHA_RE)):
+        if not (isinstance(rec[key], str) and shape.match(rec[key])):
+            problems.append(f"{where}: `ran_evidence.{key}` is not a hex digest of its length")
+    for key in ("exit_code", "pr"):
+        if isinstance(rec[key], bool) or not isinstance(rec[key], int):
+            problems.append(f"{where}: `ran_evidence.{key}` is not an integer")
+    checkout = rec["checkout"]
+    if not (isinstance(checkout, str) and len(checkout) <= MAX_VALUE_LEN
+            and re.fullmatch(r"[\w.-]+/[\w.-]+", checkout)):
+        problems.append(f"{where}: `ran_evidence.checkout` is not the checkout's last two folders")
+    return problems
+
+
 def check_fragment(status: str, path: str) -> list[str]:
     is_gate = path.startswith(GATE_PREFIX)
     kind = "gate" if is_gate else "receipt"
@@ -349,6 +382,8 @@ def check_record(number: int, record, source: str = LEDGER) -> list[str]:
                 problems.extend(check_value(where, f"receipts.{nested_key}", nested_value))
         elif key == "runtime_receipt":
             problems.extend(check_runtime_receipt(where, value))
+        elif key == "ran_evidence":
+            problems.extend(check_ran_evidence(where, value))
         elif key in ALLOWED_KEYS:
             problems.extend(check_value(where, key, value))
     return problems

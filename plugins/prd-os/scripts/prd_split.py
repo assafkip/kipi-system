@@ -52,8 +52,13 @@ runner will then `load` one at a time.
 from __future__ import annotations
 
 import argparse
+import fnmatch
+import glob
 import json
+import posixpath
 import re
+import shlex
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -249,6 +254,27 @@ def _validate_entry(entry: object, index: int, id_re: re.Pattern = ISSUE_ID_RE) 
                     raise ValueError(f"entry #{index}: deletes must be a list of regex strings")
             elif not isinstance(entry[key], str) or not entry[key].strip():
                 raise ValueError(f"entry #{index}: {key} must be a non-empty string")
+    if "run_step" in entry and (
+        not isinstance(entry["run_step"], str) or not entry["run_step"].strip()
+    ):
+        raise ValueError(f"entry #{index}: run_step must be a non-empty string")
+    if "new_files" in entry:
+        new_files = entry["new_files"]
+        if not isinstance(new_files, list) or not all(
+            isinstance(path, str) and path for path in new_files
+        ):
+            raise ValueError(
+                f"entry #{index}: new_files must be a list of non-empty strings"
+            )
+        for path in new_files:
+            if not any(
+                fnmatch.fnmatchcase(path, pattern)
+                for pattern in entry["allowed_files"]
+            ):
+                raise ValueError(
+                    f"entry #{index}: new_files path {path!r} is not covered by "
+                    "allowed_files"
+                )
     gate_lifecycle = entry.get("gate_lifecycle", "historical-receipt")
     if gate_lifecycle not in GATE_LIFECYCLES:
         raise ValueError(
@@ -337,6 +363,23 @@ def _validate_entry(entry: object, index: int, id_re: re.Pattern = ISSUE_ID_RE) 
         "deletes": list(entry.get("deletes", [])),
         "bypass_exempt": entry.get("bypass_exempt", ""),
         "depends_on": list(depends_on),
+        **{
+            key: list(entry[key]) if isinstance(entry[key], list) else entry[key]
+            for key in (
+                "new_files",
+                "run_step",
+                "work_order",
+                "work_order_outcome",
+                "readers",
+                "writers",
+                "callers",
+                "copies",
+                "deliberate_break",
+                "live_check",
+                "omit_deliverables_count",
+            )
+            if key in entry
+        },
     }
 
 
@@ -406,6 +449,37 @@ def _yaml_list(values: list[str]) -> str:
     return "\n" + "\n".join(f"  - {v}" for v in values)
 
 
+def _work_order_section(entry: dict) -> str:
+    kind = entry.get("work_order")
+    if kind == "diff":
+        return (
+            "## Work order\n\n"
+            "built from the diff, readers/writers/callers/copies not stated."
+        )
+    if kind != "stated":
+        return ""
+
+    def listed(values) -> str:
+        items = [_flatten(str(value)) for value in (values or []) if str(value).strip()]
+        return ", ".join(items) if items else "none found"
+
+    outcome = _flatten(str(
+        entry.get("work_order_outcome") or entry.get("acceptance") or ""
+    ))
+    deliberate = _flatten(str(entry.get("deliberate_break") or ""))
+    return "\n".join([
+        "## Work order",
+        "",
+        f"Outcome: {outcome}",
+        f"Readers: {listed(entry.get('readers'))}",
+        f"Writers: {listed(entry.get('writers'))}",
+        f"Callers: {listed(entry.get('callers'))}",
+        f"Copies: {listed(entry.get('copies'))}",
+        f"Deliberate break: {deliberate or 'none stated'}",
+        f"Live check: {_flatten(str(entry.get('live_check') or ''))}",
+    ])
+
+
 def _render_spec(
     entry: dict,
     parent_prd_id: str,
@@ -439,17 +513,33 @@ def _render_spec(
         extra.append(f"bypass_exempt: {json.dumps(entry['bypass_exempt'])}")
     if entry.get("depends_on"):
         extra.append("depends_on: [" + ", ".join(entry["depends_on"]) + "]")
+    if entry.get("work_order") in ("stated", "diff"):
+        extra.append(f"work_order: {entry['work_order']}")
+    if "new_files" in entry:
+        extra.append("new_files:" + _yaml_list(entry["new_files"]))
+    if entry.get("run_step"):
+        extra.append(f"run_step: {json.dumps(entry['run_step'])}")
     deliverables = entry.get("deliverables") or [entry["title"]]
-    extra.append(f"deliverables_count: {len(deliverables)}")
+    include_count = not entry.get("omit_deliverables_count")
+    if include_count:
+        extra.append(f"deliverables_count: {len(deliverables)}")
     if extra:
         end = rendered.find("\n---", 3)
         rendered = rendered[:end] + "\n" + "\n".join(extra) + rendered[end:]
+    section = _work_order_section(entry)
+    if section:
+        rendered = rendered.rstrip("\n") + "\n\n" + section + "\n"
     boxes = "\n".join(f"- [ ] {d}" for d in deliverables)
+    if include_count:
+        count_note = (
+            "<!-- Check each box when it ships; close refuses until checked count"
+            " equals deliverables_count (locked at issue-start). -->\n"
+        )
+    else:
+        count_note = "<!-- Check each box when it ships. -->\n"
     rendered = rendered.rstrip("\n") + (
         "\n\n## Deliverables\n\n"
-        "<!-- Check each box when it ships; close refuses until checked count"
-        " equals deliverables_count (locked at issue-start). -->\n"
-        f"{boxes}\n"
+        f"{count_note}{boxes}\n"
     )
     return _inject_marker(rendered, marker)
 
@@ -483,6 +573,10 @@ LINEAR_ISSUE_ID_RE = re.compile(r"^[A-Z][A-Z0-9]{0,9}-\d+$")
 LINEAR_PRD_PREFIX = "linear:"
 LINEAR_FINDING_ID = "linear-dor"
 LINEAR_ISSUE_URL = "https://linear.app/ask-consulting/issue/{id}"
+WORK_ORDER_REQUIRED_KEYS = (
+    "outcome", "files", "readers", "writers", "callers", "copies", "test",
+    "live_check",
+)
 
 _DOR_HEADING_RE = re.compile(r"(?mi)^#{1,6}\s*Definition of Ready\s*$")
 _HEADING_RE = re.compile(r"^#{1,6}\s+\S")
@@ -585,6 +679,57 @@ def _extract_paths(value: str) -> list[str]:
     return out
 
 
+def _folder_glob(path: str) -> str:
+    if path.endswith("/"):
+        return path.rstrip("/") + "/**"
+    return path
+
+
+def _add_allowed(paths: list[str], seen: set[str], path: str) -> None:
+    value = _folder_glob(path)
+    if value not in seen:
+        seen.add(value)
+        paths.append(value)
+
+
+def _is_prd_os_path(path: str) -> bool:
+    return path == ".prd-os" or path.startswith(".prd-os/")
+
+
+def _diff_rows(diff: list[dict]) -> list[dict]:
+    rows = []
+    for row in diff:
+        if not isinstance(row, dict):
+            continue
+        path = row.get("path")
+        if not isinstance(path, str) or not path:
+            continue
+        status = str(row.get("status") or "")[:1].upper()
+        rows.append({"status": status, "path": path})
+    return [row for row in rows if not _is_prd_os_path(row["path"])]
+
+
+def _present(path: str, exists) -> bool:
+    if exists is None:
+        return True
+    try:
+        return bool(exists(path))
+    except Exception:
+        return False
+
+
+def _read_changed(path: str, exists) -> Optional[str]:
+    if not _present(path, exists):
+        return None
+    reader = getattr(exists, "read_text", None)
+    if not callable(reader):
+        return None
+    try:
+        return reader(path)
+    except Exception:
+        return None
+
+
 def _as_disallowed(paths: list[str]) -> list[str]:
     """Deny patterns for `issue_runner.py scope`, which fnmatches repo-relative
     paths. A bare basename (`converge.sh`) would then only match a file at the
@@ -601,7 +746,260 @@ def _flatten(text: str) -> str:
     return " ".join(text.split())
 
 
-def _entry_from_dor(issue_id: str, title: str, description: str) -> dict:
+_TEST_FILE_PATTERNS = (
+    "test_*.py",
+    "*_test.py",
+    "test-*.sh",
+    "test_*.sh",
+    "*-test.sh",
+    "test-*.py",
+)
+_RUNNERS = {"python3", "python", "pytest", "bash", "sh", "node", "npm", "npx"}
+_PYTEST_VALUE_OPTS = {"-k", "-m", "-p", "-c", "-o", "-n", "--rootdir", "--maxfail"}
+_CHECK_BUDGET = None
+_CHECK_BUDGET_LOADED = False
+
+
+def _check_budget_module():
+    global _CHECK_BUDGET, _CHECK_BUDGET_LOADED
+    if _CHECK_BUDGET_LOADED:
+        return _CHECK_BUDGET
+    _CHECK_BUDGET_LOADED = True
+    path = (
+        Path(__file__).resolve().parents[2]
+        / "kipi-dsse" / "scripts" / "check_budget.py"
+    )
+    if not path.is_file():
+        return None
+    try:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("prd_os_check_budget", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _CHECK_BUDGET = module
+    except Exception:
+        _CHECK_BUDGET = None
+    return _CHECK_BUDGET
+
+
+def _command_parts(command: str) -> tuple[list[str], Optional[str]]:
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        tokens = command.split()
+    if len(tokens) >= 4 and tokens[0] == "cd" and tokens[2] == "&&":
+        return tokens[3:], tokens[1]
+    return tokens, None
+
+
+def _pytest_has_target(args: list[str]) -> bool:
+    skip = False
+    for token in args:
+        if skip:
+            skip = False
+        elif token in _PYTEST_VALUE_OPTS:
+            skip = True
+        elif not token.startswith("-"):
+            return True
+    return False
+
+
+def _has_target(tokens: list[str]) -> bool:
+    runner = tokens[0]
+    args = tokens[1:]
+    if not args:
+        return False
+    if runner in ("python", "python3"):
+        if args[0] == "-m":
+            if len(args) == 1:
+                return False
+            if args[1] == "pytest":
+                return _pytest_has_target(args[2:])
+            return True
+        return True
+    if runner == "pytest":
+        return _pytest_has_target(args)
+    return True
+
+
+def _is_full_suite(command: str, tokens: list[str]) -> bool:
+    module = _check_budget_module()
+    if module is not None:
+        try:
+            return bool(module.full_suite_checks([command]))
+        except Exception:
+            pass
+    runner = tokens[0]
+    is_pytest = runner == "pytest" or (
+        runner in ("python", "python3") and "-m" in tokens and "pytest" in tokens
+    )
+    if not is_pytest:
+        return False
+    return not any(re.search(r"\.py(?:$|::)", token) for token in tokens)
+
+
+def _has_placeholder(command: str) -> bool:
+    if "<" in command or ">" in command:
+        return True
+    if "..." in command or "\u2026" in command:
+        return True
+    return bool(re.search(
+        r"\b(?:placeholder|changeme|your[_-](?:path|file|command|test))\b",
+        command,
+        re.IGNORECASE,
+    ))
+
+
+def _runnable(command: str) -> bool:
+    if not command or command.startswith("#"):
+        return False
+    if "launchctl" in command or _has_placeholder(command):
+        return False
+    tokens, _ = _command_parts(command)
+    if not tokens or tokens[0] not in _RUNNERS:
+        return False
+    if not _has_target(tokens):
+        return False
+    return not _is_full_suite(command, tokens)
+
+
+def _backtick_commands(section: Optional[str]) -> list[str]:
+    commands: list[str] = []
+    seen: set[str] = set()
+    for raw in re.findall(r"`([^`]+)`", section or ""):
+        command = _flatten(raw)
+        if _runnable(command) and command not in seen:
+            seen.add(command)
+            commands.append(command)
+    return commands
+
+
+def _target_words(tokens: list[str]) -> list[str]:
+    words: list[str] = []
+    skip = False
+    for token in tokens:
+        if skip:
+            skip = False
+        elif token in _PYTEST_VALUE_OPTS:
+            skip = True
+        elif not token.startswith("-"):
+            words.append(token)
+    return words
+
+
+def _command_names_path(command: str, path: str) -> bool:
+    tokens, cwd = _command_parts(command)
+    target = posixpath.normpath(path)
+    for word in _target_words(tokens):
+        candidate = word.split("::", 1)[0]
+        if not candidate:
+            continue
+        if posixpath.normpath(candidate) == target:
+            return True
+        if cwd:
+            if posixpath.normpath(posixpath.join(cwd, candidate)) == target:
+                return True
+        elif "/" in candidate and target.endswith("/" + posixpath.normpath(candidate)):
+            return True
+    return False
+
+
+def _is_test_path(path: str) -> bool:
+    name = path.replace("\\", "/").rsplit("/", 1)[-1]
+    return any(fnmatch.fnmatchcase(name, pattern) for pattern in _TEST_FILE_PATTERNS)
+
+
+def _as_run_here(command: str, diff_paths: list[str], exists) -> str:
+    """The ticket's command in the form that runs from the repo root of a fleet machine.
+
+    `python` is not on the PATH of the Mac that runs the fleet, `python3` is. And a ticket of a
+    repo with a nested project often writes its command from inside that project (`pytest
+    pipeline/tests/x.py` for q-consult/pipeline/tests/x.py). Run from the repo root it finds no
+    file, so the `cd` it assumes is written in."""
+    command = re.sub(r"^((?:cd \S+ && )?)python(?= )", r"\1python3", command)
+    tokens, cwd = _command_parts(command)
+    if cwd is not None:
+        return command
+    for token in tokens:
+        name = posixpath.normpath(token.split("::", 1)[0])
+        if "/" not in name or _present(name, exists):
+            continue
+        for path in diff_paths:
+            if _is_test_path(path) and path.endswith("/" + name):
+                return f"cd {shlex.quote(path[:-len(name) - 1])} && {command}"
+    return command
+
+
+def _test_command(path: str, exists) -> str:
+    name = path.replace("\\", "/").rsplit("/", 1)[-1]
+    if name.endswith(".sh"):
+        return f"bash {path}"
+    text = _read_changed(path, exists)
+    if (
+        text is None
+        or re.search(r"(?m)^\s*def\s+test", text)
+        or re.search(r"\b(?:unittest\.)?TestCase\b", text)
+    ):
+        return f"python3 -m pytest -q {path}"
+    return f"python3 {path}"
+
+
+def _test_checks(rows: list[dict], commands: list[str], exists) -> list[str]:
+    checks: list[str] = []
+    for row in rows:
+        if row["status"] == "D":
+            continue
+        path = row["path"]
+        if not _is_test_path(path):
+            continue
+        if any(_command_names_path(command, path) for command in commands):
+            continue
+        command = _test_command(path, exists)
+        if command not in checks:
+            checks.append(command)
+    return checks
+
+
+def _lesson_checks(rows: list[dict], exists) -> list[str]:
+    validator = "q-system/.q-system/scripts/lessons-validator.py"
+    if not _present(validator, exists):
+        return []
+    checks: list[str] = []
+    for row in rows:
+        if row["status"] == "D":
+            continue
+        path = row["path"]
+        if not re.fullmatch(r"q-system/lessons/[^/]+\.md", path):
+            continue
+        payload = json.dumps({
+            "tool_name": "Write",
+            "tool_input": {"file_path": path},
+        })
+        command = f"echo '{payload}' | python3 {validator}"
+        if command not in checks:
+            checks.append(command)
+    return checks
+
+
+def _rca_checks(rows: list[dict], exists) -> list[str]:
+    """A root cause document has a linter of its own, and rca-mode.md already holds every file in
+    that folder to it. A ticket whose whole change is one of them has no test and does have this."""
+    linter = "plugins/kipi-core/skills/rca/scripts/rca-lint.py"
+    if not _present(linter, exists):
+        return []
+    return [f"python3 {linter} {shlex.quote(row['path'])}" for row in rows
+            if row["status"] != "D"
+            and re.fullmatch(r"q-system/output/rca/[^/]+\.md", row["path"])]
+
+
+def _entry_from_dor(
+    issue_id: str,
+    title: str,
+    description: str,
+    diff: Optional[list[dict]] = None,
+    exists=None,
+) -> dict:
     """Build a manifest entry from a Linear issue's Definition of Ready.
 
     Field mapping (settled in ASK-214, matching linear-dor-drafter.py's prompt):
@@ -611,6 +1009,8 @@ def _entry_from_dor(issue_id: str, title: str, description: str) -> dict:
       **Outcome:**   -> the `## Acceptance` body
     """
     section = _dor_section(description or "")
+    if diff is not None:
+        return _entry_from_diff(issue_id, title, description, diff, exists)
     if section is None:
         raise LinearDoRError(
             f"{issue_id}: no '## Definition of Ready' section in the issue "
@@ -632,13 +1032,17 @@ def _entry_from_dor(issue_id: str, title: str, description: str) -> dict:
             f"({_flatten(files_value)[:120]!r}). An issue with no known files "
             "cannot produce a diff; do the recon pass first, then re-run."
         )
-    allowed = _extract_paths(files_value)
-    if not allowed:
+    stated = _extract_paths(files_value)
+    if not stated:
         raise LinearDoRError(
             f"{issue_id}: DoR '**Files:**' names no path-shaped token "
             f"({_flatten(files_value)[:120]!r}). Write explicit repo-relative "
             "paths and re-run."
         )
+    allowed: list[str] = []
+    seen: set[str] = set()
+    for path in stated:
+        _add_allowed(allowed, seen, path)
 
     check_value = fields.get("check", "")
     checks = [_flatten(c) for c in _split_candidates(check_value)]
@@ -671,7 +1075,257 @@ def _entry_from_dor(issue_id: str, title: str, description: str) -> dict:
         "disallowed_files": disallowed,
         "required_checks": checks,
         "acceptance": outcome or "<!-- fill in -->",
+        "omit_deliverables_count": True,
     }
+
+
+def _dor_label_values(section: str, wanted: str) -> list[str]:
+    values: list[str] = []
+    current: Optional[str] = None
+    buf: list[str] = []
+
+    def _flush() -> None:
+        nonlocal current, buf
+        if current == wanted:
+            values.append("\n".join(buf).strip())
+        current, buf = None, []
+
+    for line in section.splitlines():
+        if _HEADING_RE.match(line):
+            break
+        match = _LABEL_LINE_RE.match(line)
+        if match:
+            _flush()
+            current = match.group(1).strip().lower()
+            buf = [match.group(2)]
+            continue
+        if current is None:
+            continue
+        if not line.strip():
+            _flush()
+            continue
+        buf.append(line)
+    _flush()
+    return values
+
+
+def _entry_from_diff(
+    issue_id: str,
+    title: str,
+    description: str,
+    diff: list[dict],
+    exists,
+) -> dict:
+    rows = _diff_rows(diff)
+    if not rows:
+        raise LinearDoRError(
+            f"{issue_id}: missing field: files. The diff has no path outside "
+            ".prd-os/."
+        )
+    section = _dor_section(description or "")
+    fields = _dor_fields(section) if section is not None else {}
+
+    stated: list[str] = []
+    if section is not None:
+        for value in _dor_label_values(section, "files"):
+            if not value or _UNKNOWN_RE.search(value):
+                continue
+            stated.extend(_extract_paths(value))
+
+    diff_paths: list[str] = []
+    for row in rows:
+        if row["path"] not in diff_paths:
+            diff_paths.append(row["path"])
+
+    allowed: list[str] = []
+    seen: set[str] = set()
+    for path in stated:
+        if path.endswith("/") or path in diff_paths or _present(path, exists):
+            _add_allowed(allowed, seen, path)
+    for path in diff_paths:
+        _add_allowed(allowed, seen, path)
+
+    new_files: list[str] = []
+    for row in rows:
+        if row["status"] == "A" and row["path"] not in new_files:
+            new_files.append(row["path"])
+
+    commands = [_as_run_here(c, diff_paths, exists) for c in _backtick_commands(section)]
+    checks = list(commands)
+    for command in _test_checks(rows, commands, exists):
+        if command not in checks:
+            checks.append(command)
+    if not checks:
+        checks = _lesson_checks(rows, exists) + _rca_checks(rows, exists)
+    if not checks:
+        raise LinearDoRError(
+            f"{issue_id}: missing field: test. Nothing in the ticket or the diff "
+            "names a test."
+        )
+
+    disallowed = _as_disallowed(_extract_paths(fields.get("not doing", "")))
+    conflict = [p for p in disallowed if p in allowed or p.lstrip("*/") in allowed]
+    if conflict:
+        raise LinearDoRError(
+            f"{issue_id}: DoR lists {', '.join(conflict)} under both "
+            "'**Files:**' and '**Not doing:**'. scope denies before it allows, "
+            "so that spec would block its own work. Fix the DoR and re-run."
+        )
+
+    outcome = fields.get("outcome", "").strip()
+    return {
+        "id": issue_id,
+        "title": _flatten(title) or issue_id,
+        "finding_id": LINEAR_FINDING_ID,
+        "allowed_files": allowed,
+        "disallowed_files": disallowed,
+        "required_checks": checks,
+        "acceptance": outcome or "<!-- fill in -->",
+        "work_order": "diff",
+        "new_files": new_files,
+        "omit_deliverables_count": True,
+    }
+
+
+def _work_order_error(issue_id: str, key: str) -> LinearDoRError:
+    return LinearDoRError(
+        f"{issue_id}: missing field: {key}. The work order must provide a valid "
+        f"{key}."
+    )
+
+
+def _string_list(value, *, allow_empty: bool) -> bool:
+    if not isinstance(value, list) or (not allow_empty and not value):
+        return False
+    return all(isinstance(item, str) and item.strip() for item in value)
+
+
+def _entry_from_work_order(
+    cfg: Config, issue_id: str, title: str, path_value: str
+) -> dict:
+    path = Path(path_value)
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        raise LinearDoRError(
+            f"{issue_id}: missing field: work_order. Cannot read {path}: {exc}"
+        ) from exc
+    if not isinstance(data, dict):
+        raise LinearDoRError(
+            f"{issue_id}: missing field: work_order. The work order must be a "
+            "JSON object."
+        )
+
+    for key in WORK_ORDER_REQUIRED_KEYS:
+        if key not in data:
+            raise _work_order_error(issue_id, key)
+    for key in ("outcome", "live_check"):
+        if not isinstance(data[key], str) or not data[key].strip():
+            raise _work_order_error(issue_id, key)
+    for key in ("files", "test"):
+        if not _string_list(data[key], allow_empty=False):
+            raise _work_order_error(issue_id, key)
+    for key in ("readers", "writers", "callers", "copies"):
+        if not _string_list(data[key], allow_empty=True):
+            raise _work_order_error(issue_id, key)
+
+    new_files = None
+    if "new_files" in data:
+        if not _string_list(data["new_files"], allow_empty=True):
+            raise _work_order_error(issue_id, "new_files")
+        new_files = list(data["new_files"])
+    if "deliberate_break" in data and not isinstance(data["deliberate_break"], str):
+        raise _work_order_error(issue_id, "deliberate_break")
+
+    new_names = set(new_files or [])
+    for file_path in data["files"]:
+        if file_path in new_names or file_path.endswith("/"):
+            continue
+        if glob.has_magic(file_path):
+            continue
+        if (cfg.repo_root / file_path).exists():
+            continue
+        raise LinearDoRError(
+            f"{issue_id}: file {file_path} is not on disk. Add it to new_files "
+            "if this work order creates it."
+        )
+
+    allowed: list[str] = []
+    seen: set[str] = set()
+    for file_path in data["files"]:
+        _add_allowed(allowed, seen, file_path)
+
+    entry = {
+        "id": issue_id,
+        "title": _flatten(title) or issue_id,
+        "finding_id": LINEAR_FINDING_ID,
+        "allowed_files": allowed,
+        "disallowed_files": [],
+        "required_checks": list(data["test"]),
+        "acceptance": data["outcome"],
+        "work_order": "stated",
+        "work_order_outcome": data["outcome"],
+        "readers": list(data["readers"]),
+        "writers": list(data["writers"]),
+        "callers": list(data["callers"]),
+        "copies": list(data["copies"]),
+        "deliberate_break": data.get("deliberate_break", ""),
+        "live_check": data["live_check"],
+        "omit_deliverables_count": True,
+    }
+    if new_files is not None:
+        entry["new_files"] = new_files
+    return entry
+
+
+class _RepoExists:
+    def __init__(self, root: Path):
+        self.root = Path(root)
+
+    def __call__(self, path: str) -> bool:
+        return (self.root / path).exists()
+
+    def read_text(self, path: str) -> Optional[str]:
+        try:
+            return (self.root / path).read_text()
+        except (OSError, UnicodeError):
+            return None
+
+
+def _git_diff(cfg: Config, from_diff: Optional[str]) -> Optional[list[dict]]:
+    def run(args: list[str]):
+        return subprocess.run(
+            ["git", *args],
+            cwd=str(cfg.repo_root),
+            capture_output=True,
+            text=True,
+        )
+
+    base = from_diff
+    if base is None:
+        merged = run(["merge-base", "HEAD", "origin/main"])
+        if merged.returncode != 0:
+            return None
+        base = merged.stdout.strip()
+        if not base:
+            return None
+    # No rename detection: a renamed file is a deleted path and a new one, and the scope check
+    # sees both. quotePath off, or a path with a non-ASCII letter comes back quoted.
+    changed = run(["-c", "core.quotePath=false", "diff", "--name-status", "--no-renames", base, "HEAD"])
+    if changed.returncode != 0:
+        return None
+
+    rows: list[dict] = []
+    for line in changed.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 2:
+            continue
+        status = parts[0].strip()[:1].upper()
+        if parts[1]:
+            rows.append({"status": status, "path": parts[1]})
+    if not any(not _is_prd_os_path(row["path"]) for row in rows):
+        return None
+    return rows
 
 
 def _fetch_linear_issue(cfg: Config, issue_id: str) -> dict:
@@ -684,10 +1338,15 @@ def _fetch_linear_issue(cfg: Config, issue_id: str) -> dict:
     """
     import importlib.util
 
-    client_path = cfg.repo_root / "q-system/.q-system/scripts/linear-sync.py"
-    if not client_path.is_file():
+    client_paths = [
+        cfg.repo_root / "q-system/.q-system/scripts/linear-sync.py",
+        Path(__file__).resolve().parents[3]
+        / "q-system/.q-system/scripts/linear-sync.py",
+    ]
+    client_path = next((path for path in client_paths if path.is_file()), None)
+    if client_path is None:
         raise LinearDoRError(
-            f"{issue_id}: no Linear client at {client_path}. Pass "
+            f"{issue_id}: no Linear client at {client_paths[0]}. Pass "
             "--linear-json <path> with the issue payload instead."
         )
     spec = importlib.util.spec_from_file_location("kipi_linear_sync", client_path)
@@ -736,11 +1395,20 @@ def _split_from_linear(cfg: Config, args: argparse.Namespace) -> int:
         return 2
     try:
         payload = _load_linear_payload(cfg, issue_id, args.linear_json)
-        entry = _entry_from_dor(
-            issue_id,
-            str(payload.get("title") or ""),
-            str(payload.get("description") or ""),
-        )
+        title = str(payload.get("title") or "")
+        work_order = getattr(args, "work_order", None)
+        if work_order is not None:
+            entry = _entry_from_work_order(cfg, issue_id, title, work_order)
+        else:
+            diff = _git_diff(cfg, getattr(args, "from_diff", None))
+            exists = _RepoExists(cfg.repo_root) if diff is not None else None
+            entry = _entry_from_dor(
+                issue_id,
+                title,
+                str(payload.get("description") or ""),
+                diff=diff,
+                exists=exists,
+            )
         entry = _validate_entry(entry, 0, id_re=LINEAR_ISSUE_ID_RE)
     except LinearDoRError as exc:
         sys.stderr.write(f"{exc}\n")
@@ -837,6 +1505,16 @@ def main(argv: list[str] | None = None) -> int:
         help="read the --from-linear issue payload from a JSON file "
              "(offline/test transport) instead of calling Linear",
     )
+    parser.add_argument(
+        "--from-diff",
+        metavar="BASE",
+        help="build the --from-linear spec from the diff against BASE",
+    )
+    parser.add_argument(
+        "--work-order",
+        metavar="PATH",
+        help="build the --from-linear spec from a work-order JSON file",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -859,6 +1537,12 @@ def main(argv: list[str] | None = None) -> int:
         return _split_from_linear(cfg, args)
     if args.linear_json:
         sys.stderr.write("--linear-json requires --from-linear\n")
+        return 2
+    if getattr(args, "from_diff", None) is not None:
+        sys.stderr.write("--from-diff requires --from-linear\n")
+        return 2
+    if getattr(args, "work_order", None) is not None:
+        sys.stderr.write("--work-order requires --from-linear\n")
         return 2
 
     try:
