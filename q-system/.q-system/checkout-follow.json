@@ -14,6 +14,8 @@
     "The skeleton and every registry instance are covered: a named row, else `default`. Without a `default`, an unnamed",
     "instance pages once (no-decision). Rows with a `path` are checkouts the registry does not name.",
     "",
+    "`carry_rows`: a registry file whose appended machine-local rows are carried over a fast-forward that also changes it",
+    "(ASK-6093). A file whose bytes are exactly the rule gate's own revert never holds a target; any other edit does.",
     "`clean_required`: a run checkout. Any tracked change outside `allow_dirty` means something wrote inside it; the",
     "target pages once and does not move (the plan's check). `page: false`: no job runs from that tree (measured",
     "2026-12-14: 0 LaunchAgents name it), so being behind runs no stale code and the log line is the record.",
@@ -35,6 +37,7 @@
         ".prd-os/",
         "q-system/output/lessons-daily.out"
       ],
+      "carry_rows": "instance-registry.json",
       "hold_helper": "q-system/.q-system/scripts/skeleton-memory-hold.py",
       "busy_labels_from": "job-checkouts.json:shared_exceptions",
       "why": "Five launchd jobs still run from this tree (job-checkouts.json shared_exceptions). It was 29 behind for two days because nothing moved it except lessons-daily before a fan-out (ASK-7023). It is never ahead (auto-commit does not commit on the skeleton's main), so --ff-only is the whole move. allow_dirty is the known writers, each with a scheduled move: the registry's machine-local rows (ASK-7012, never on origin), session memory and ledgers that auto-commit leaves uncommitted here (ASK-3525; skeleton-memory-hold.py holds an overlapping one aside, as lessons-daily does), and lessons-daily.out (moves in step 2). Any other tracked change is an agent or job writing in the run tree: page, do not move. It waits while any of those jobs is running, so no script is rewritten under a running bash."
