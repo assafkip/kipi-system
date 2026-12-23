@@ -1058,7 +1058,10 @@ def lane_on(pr: dict) -> str:
     worker claim, the two records of a second writer. An unreadable marker reads live."""
     ls = linear_sync()
     for ident in ticket_candidates(pr["branch"], pr["title"]):
-        who = ls.lane_marker(ident) or ls.live_claim(str(worker_state_dir() / "worktrees"), ident)
+        try:
+            who = ls.lane_marker(ident) or ls.live_claim(str(worker_state_dir() / "worktrees"), ident)
+        except Exception as exc:  # noqa: BLE001 - unread is not empty, and one ticket never ends the run
+            who = f"a lane record that could not be read ({type(exc).__name__})"
         if who:
             return f"{ident} has {who}"
     return ""

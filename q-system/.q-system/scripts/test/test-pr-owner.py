@@ -288,6 +288,36 @@ check("restacked 1h ago (a record with no outcome, from before outcomes) -> rest
 print("-- a fleet branch nobody is on does not wait for the clock (2026-12-22)")
 YOUNG_OK = dict(created=NOW - 3 * H, pushed=NOW - 1 * H, branch="sana/ask-7444", title="x (ASK-7444)",
                 reviewer=("approved", "APPROVE"), merge_state="CLEAN")
+print("-- an unreadable lane record is a lane, never an early merge (PR #1489 round 4)")
+_lanes = Path(tempfile.mkdtemp(prefix="pr-owner-lanes-"))
+_env = {k: os.environ.get(k) for k in ("KIPI_LANES_DIR", "KIPI_STATE_DIR")}
+os.environ.update(KIPI_LANES_DIR=str(_lanes / "lanes"), KIPI_STATE_DIR=str(_lanes / "state"))
+_young = dict(created=NOW - 3 * H, pushed=NOW - 3 * H, branch="sana/ask-7444", title="x (ASK-7444)")
+check("no record at all reads as nobody", po.lane_on(pr(number=1340, **_young)), "")
+(_lanes / "lanes").mkdir()
+(_lanes / "lanes" / "ASK-7444.json").write_text("{torn")
+_who = po.lane_on(pr(number=1341, **_young))
+check("a torn marker is somebody", "unreadable" in _who, True)
+check("and an approved green PR is not merged early", act_of(pr(number=1341, lane=_who, **YOUNG_OK))["action"], "young")
+(_lanes / "lanes" / "ASK-7444.json").unlink()
+_tree = _lanes / "state" / "worktrees" / "ask-7444"
+_tree.mkdir(parents=True)
+(_tree / ".linear-claims.json").write_text("{torn")
+check("a torn claim is somebody", "not valid JSON" in po.lane_on(pr(number=1342, **_young)), True)
+
+
+class _Raises:
+    def lane_marker(self, ident):
+        raise OSError("disk")
+
+
+_real, po.linear_sync = po.linear_sync, lambda: _Raises()
+check("a reader that raises is somebody, and does not end the run",
+      "could not be read (OSError)" in po.lane_on(pr(number=1343, **_young)), True)
+po.linear_sync = _real
+for _k, _v in _env.items():
+    os.environ.pop(_k) if _v is None else os.environ.__setitem__(_k, _v)
+shutil.rmtree(_lanes)
 check("3h old, approved, green, no lane on it -> merge", act_of(pr(number=1330, lane="", **YOUNG_OK))["action"], "merge")
 check("3h old, never reviewed, no lane on it -> review",
       act_of(pr(number=1331, lane="", **dict(YOUNG_OK, reviewer=("unreviewed", ""))))["action"], "review")
