@@ -246,7 +246,7 @@ OUT4="$(env KIPI_SKEL="$ROOT" KIPI_STATE_DIR="$WORK/state" KIPI_LINEAR_API_URL="
     bash "$WORKER" --icebox-only 2>&1)"
 NREM="$(python3 -c 'import json,sys; print(sum(1 for l in open(sys.argv[1]) if json.loads(l)["op"]=="remove" and json.loads(l)["vars"]["labelId"]=="L-icebox"))' "$WORK/mut.log")"
 NADD="$(python3 -c 'import json,sys; print(sum(1 for l in open(sys.argv[1]) if json.loads(l)["op"]=="add"))' "$WORK/mut.log")"
-if [ "$NREM" = "61" ] && [ "$NADD" = "0" ] && ! printf '%s' "$OUT4" | grep -q 'would work\|starting\|claim'; then
+if [ "$NREM" = "61" ] && [ "$NADD" = "0" ] && ! grep -q 'would work\|starting\|claim' <<<"$OUT4"; then
   ok "--icebox-only unlabels the 61 in one tick, adds none, and starts no issue"
 else
   bad "--icebox-only unlabels and starts nothing" "removes=$NREM adds=$NADD $(printf '%s\n' "$OUT4" | tail -3 | cut -c1-200)"
@@ -259,8 +259,10 @@ DISPATCH="$(git -C "$REPO_SCRIPTS" rev-parse --show-toplevel 2>/dev/null)/kipi-d
 board real
 DRYOUT="$(run_worker "$WORKER" 999)"
 PAT="$(grep -o "grep -q 'worker: ready cap: '" "$DISPATCH" | sed "s/grep -q '//;s/'$//")"
-if [ -n "$PAT" ] && printf '%s' "$DRYOUT" | grep -qF "$PAT" \
-   && printf '%s' "$DRYOUT" | grep -q 'ready cap: 0 to icebox, 61 back from icebox' \
+# No pipe into grep -q: it exits at the first match, printf dies on the closed pipe, and
+# pipefail reads that as "no match" on a busy runner (validate run 51189308760).
+if [ -n "$PAT" ] && grep -qF "$PAT" <<<"$DRYOUT" \
+   && grep -q 'ready cap: 0 to icebox, 61 back from icebox' <<<"$DRYOUT" \
    && grep -q 'kipi work \$WORK_ARGS --icebox-only' "$DISPATCH"; then
   ok "the dispatcher sees the drain line (0 to icebox, 61 back) and runs the label pass"
 else
